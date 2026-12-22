@@ -479,11 +479,37 @@ export const projectExpenseProposeFinanceVoucher = defineCommand({
         'Khoản chi phí này gắn với lệnh giao việc đã nghiệm thu (bao gồm cấu trúc thuế GTGT công nợ riêng) nên không thể gửi đề xuất chi phí thông thường',
       );
     }
+    const linkedAdvanceSettlement = await ctx.trx
+      .selectFrom('ludy_projects.project_cash_advance_settlement')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('expense_id', '=', existing.id)
+      .executeTakeFirst();
+    if (linkedAdvanceSettlement) {
+      throw new DomainError(
+        'PROJECT_EXPENSE_LINKED_ADVANCE_SETTLEMENT',
+        409,
+        'Khoản chi phí này gắn với quyết toán tạm ứng TK 141 nên hãy gửi đề xuất quyết toán từ mục Tạm ứng dự án thay vì gửi phiếu chi thường',
+      );
+    }
     if (existing.voucher_handoff_status !== 'none' || existing.finance_voucher_proposal_id !== null) {
       throw new DomainError(
         'PROJECT_EXPENSE_ALREADY_PROPOSED',
         409,
         'Khoản chi phí này đã gửi đề xuất hoặc đã hạch toán sang Tài chính',
+      );
+    }
+
+    const tenantLocale = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select('base_currency')
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirstOrThrow();
+    if (tenantLocale.base_currency !== 'VND') {
+      throw new DomainError(
+        'PROJECT_EXPENSE_FINANCE_REQUIRES_VND',
+        422,
+        'Chuyển chi phí dự án sang Tài chính hiện chỉ hỗ trợ tổ chức dùng đồng tiền cơ sở VND',
       );
     }
 
@@ -689,6 +715,19 @@ export const projectExpenseResetRejectedProposal = defineCommand({
         'PROJECT_EXPENSE_LINKED_WORK_ORDER',
         409,
         'Khoản chi phí này gắn với lệnh giao việc đã nghiệm thu nên không thể đặt lại đề xuất chi phí thông thường',
+      );
+    }
+    const linkedAdvanceSettlement = await ctx.trx
+      .selectFrom('ludy_projects.project_cash_advance_settlement')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('expense_id', '=', existing.id)
+      .executeTakeFirst();
+    if (linkedAdvanceSettlement) {
+      throw new DomainError(
+        'PROJECT_EXPENSE_LINKED_ADVANCE_SETTLEMENT',
+        409,
+        'Khoản chi phí này gắn với quyết toán tạm ứng TK 141 nên không thể đặt lại đề xuất phiếu chi thông thường',
       );
     }
     if (existing.voucher_handoff_status === 'none' || existing.finance_voucher_proposal_id === null) {
@@ -1099,6 +1138,7 @@ export const projectExpenseCreatePassthroughInvoiceDraft = defineCommand({
       SELECT
         pe.id,
         pe.project_id,
+        pe.budget_line_id,
         pe.category,
         pe.title,
         pe.vendor_name,
@@ -1351,6 +1391,7 @@ export const projectExpenseUnmarkBilled = defineCommand({
       SELECT
         pe.id,
         pe.project_id,
+        pe.budget_line_id,
         pe.category,
         pe.title,
         pe.vendor_name,

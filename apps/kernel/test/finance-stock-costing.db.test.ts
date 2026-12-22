@@ -11,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { StockCostingView, StockPeriod, StockReportRow } from '@ludy/kernel-contract';
+import type { StockCard, StockCostingView, StockPeriod, StockReportRow } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { buildStockWorkbook, financeCommands, financeQueries } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -259,6 +259,304 @@ suite('stock costing methods (#7039)', () => {
     expect(bytes.byteLength).toBeGreaterThan(100);
     expect(bytes[0]).toBe(0x50);
     expect(bytes[1]).toBe(0x4b);
+  });
+
+  it('returns exact per-move FIFO unitCost on open/closed stock cards and closes cross-period returns after an exhausted closed month (#11700)', async () => {
+    const o = await org();
+    await execute<StockCostingView>(o, 'finance.stock_costing.set', { fiscalYear: 2026, method: 'fifo' });
+    const item = await makeItem(o, 'FIFO-M11700');
+
+    // Month 1 (2026-01): buy 10 @ 100,000 (1,000,000) and buy 10 @ 150,000 (1,500,000).
+    // Two distinct outbound moves exhaust stock: moveA draws 10 @ 100,000; moveB draws 10 @ 150,000.
+    await valuedMove(o, item, '2026-01-02', '10', '1000000');
+    await valuedMove(o, item, '2026-01-04', '10', '1500000');
+    const moveA = await outMove(o, item, '2026-01-10', '10');
+    const moveB = await outMove(o, item, '2026-01-12', '10');
+
+    // Open-month stock card carries monthly average 125,000 AND exact per-move FIFO unit costs 100,000 / 150,000.
+    const openCard = await query<StockCard>(o, 'finance.stock.card', { itemId: item, month: '2026-01' });
+    expect(openCard.provisional).toBe(true);
+    expect(openCard.unitCost).toBe('125000');
+    expect(openCard.moves.find((m) => m.id === moveA)?.unitCost).toBe('100000');
+    expect(openCard.moves.find((m) => m.id === moveB)?.unitCost).toBe('150000');
+
+    // Close Month 1 (closing_quantity = 0, exhausted stock).
+    const { proposalId: prop1 } = await askClose(o, '2026-01');
+    await approveClose(o, prop1);
+
+    // Closed-month stock card STILL exposes exact per-move FIFO unit costs (100,000 / 150,000), not blended 125,000.
+    const closedCard = await query<StockCard>(o, 'finance.stock.card', { itemId: item, month: '2026-01' });
+    expect(closedCard.provisional).toBe(false);
+    expect(closedCard.unitCost).toBe('125000');
+    expect(closedCard.closingQuantity).toBe('0');
+    expect(closedCard.moves.find((m) => m.id === moveA)?.unitCost).toBe('100000');
+    expect(closedCard.moves.find((m) => m.id === moveB)?.unitCost).toBe('150000');
+
+    // Month 2 (2026-02): prior month exhausted stock and closed with 0 on hand.
+    // Reversing moveA in Month 2 returns 10 units priced at moveA's exact 100,000 FIFO cost (not 125,000 and no STOCK_CLOSE_UNPRICED).
+    const [revA] = await rows<{ id: string }>(
+      "INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type, reverses_move_id) VALUES ($1, $2, '2026-02-05', '10', 'reversal', $3) RETURNING id::text AS id",
+      [o.orgId, item, moveA],
+    );
+    const report2 = await query<StockReportRow[]>(o, 'finance.stock.report', { month: '2026-02', legalEntityId: o.entityId });
+    expect(report2.find((r) => r.itemId === item)).toMatchObject({
+      openingQuantity: '0',
+      openingValue: '0',
+      outQuantity: '-10',
+      outValue: '-1000000',
+      closingQuantity: '10',
+      closingValue: '1000000',
+      unitCost: '100000',
+    });
+
+    const { proposalId: prop2 } = await askClose(o, '2026-02');
+    const closed2 = await approveClose(o, prop2);
+    const gl2 = await rows<{ account_code: string; debit: string; credit: string }>(
+      'SELECT account_code, debit::bigint::text AS debit, credit::bigint::text AS credit FROM ludy_finance.journal_line WHERE org_id = $1 AND entry_id = $2 ORDER BY account_code',
+      [o.orgId, closed2.journalEntryId],
+    );
+    expect(gl2).toEqual([
+      { account_code: '156', debit: '1000000', credit: '0' },
+      { account_code: '632', debit: '0', credit: '1000000' },
+    ]);
+    const layers2 = await rows<{ source_move_id: string | null; remaining_quantity: string; remaining_value: string }>(
+      'SELECT source_move_id::text AS source_move_id, remaining_quantity::text AS remaining_quantity, remaining_value::text AS remaining_value FROM ludy_finance.stock_period_layer WHERE org_id = $1 AND period_id = $2',
+      [o.orgId, closed2.periodId],
+    );
+    expect(layers2).toHaveLength(1);
+    expect(layers2[0]?.source_move_id).toBe(revA?.id);
+    expect(Number(layers2[0]?.remaining_quantity)).toBe(10);
+    expect(Number(layers2[0]?.remaining_value)).toBe(1000000);
+
+    // Same cross-period return after exhausted closed month under monthly_weighted_average (sale_return).
+    const oWavg = await org();
+    const wItem = await makeItem(oWavg, 'WAVG-M11700');
+    await valuedMove(oWavg, wItem, '2026-01-02', '10', '1000000');
+    const [saleMove] = await rows<{ id: string }>(
+      "INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type, crm_order_id, crm_order_line_no) VALUES ($1, $2, '2026-01-10', '-10', 'crm_order_line', $3, 1) RETURNING id::text AS id",
+      [oWavg.orgId, wItem, randomUUID()],
+    );
+    const { proposalId: wProp1 } = await askClose(oWavg, '2026-01');
+    await approveClose(oWavg, wProp1);
+    await rows(
+      "INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type, return_of_move_id) VALUES ($1, $2, '2026-02-05', '4', 'sale_return', $3)",
+      [oWavg.orgId, wItem, saleMove?.id],
+    );
+    const { proposalId: wProp2 } = await askClose(oWavg, '2026-02');
+    const wClosed2 = await approveClose(oWavg, wProp2);
+    const wGl2 = await rows<{ account_code: string; debit: string; credit: string }>(
+      'SELECT account_code, debit::bigint::text AS debit, credit::bigint::text AS credit FROM ludy_finance.journal_line WHERE org_id = $1 AND entry_id = $2 ORDER BY account_code',
+      [oWavg.orgId, wClosed2.journalEntryId],
+    );
+    expect(wGl2).toEqual([
+      { account_code: '156', debit: '400000', credit: '0' },
+      { account_code: '632', debit: '0', credit: '400000' },
+    ]);
+
+    // Weighted-average full precision on large repeating-decimal return (3,000,000 units for 4,000,000 VND -> exact 4,000,000 restored).
+    const oPrec = await org();
+    const pItem = await makeItem(oPrec, 'WAVG-PREC');
+    await valuedMove(oPrec, pItem, '2026-01-02', '3000000', '4000000');
+    const pOut = await outMove(oPrec, pItem, '2026-01-10', '3000000');
+    const { proposalId: pProp1 } = await askClose(oPrec, '2026-01');
+    await approveClose(oPrec, pProp1);
+    await rows(
+      "INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type, reverses_move_id) VALUES ($1, $2, '2026-02-05', '3000000', 'reversal', $3)",
+      [oPrec.orgId, pItem, pOut],
+    );
+    const { proposalId: pProp2 } = await askClose(oPrec, '2026-02');
+    const pClosed2 = await approveClose(oPrec, pProp2);
+    const pGl2 = await rows<{ account_code: string; debit: string; credit: string }>(
+      'SELECT account_code, debit::bigint::text AS debit, credit::bigint::text AS credit FROM ludy_finance.journal_line WHERE org_id = $1 AND entry_id = $2 ORDER BY account_code',
+      [oPrec.orgId, pClosed2.journalEntryId],
+    );
+    expect(pGl2).toEqual([
+      { account_code: '156', debit: '4000000', credit: '0' },
+      { account_code: '632', debit: '0', credit: '4000000' },
+    ]);
+
+    // Stock count after a cross-period FIFO return whose cost differs from current stock uses on-hand
+    // average cost (90,000 / 9 = 10,000), never the distorted net ratio 1,910,000.
+    const oCount = await org();
+    await execute<StockCostingView>(oCount, 'finance.stock_costing.set', { fiscalYear: 2026, method: 'fifo' });
+    const cItem = await makeItem(oCount, 'FIFO-COUNT');
+    await valuedMove(oCount, cItem, '2026-01-02', '9', '90000');
+    const cheapOut = await outMove(oCount, cItem, '2026-01-05', '9');
+    await valuedMove(oCount, cItem, '2026-01-20', '10', '2000000');
+    const { proposalId: cProp1 } = await askClose(oCount, '2026-01');
+    await approveClose(oCount, cProp1);
+
+    // Month 2: issue the 10 @ 200,000, then return the 9 @ 10,000 from closed Month 1.
+    await outMove(oCount, cItem, '2026-02-02', '10');
+    await rows(
+      "INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type, reverses_move_id) VALUES ($1, $2, '2026-02-05', '9', 'reversal', $3)",
+      [oCount.orgId, cItem, cheapOut],
+    );
+    const cReport2 = await query<StockReportRow[]>(oCount, 'finance.stock.report', { month: '2026-02', legalEntityId: oCount.entityId });
+    expect(cReport2.find((r) => r.itemId === cItem)).toMatchObject({
+      closingQuantity: '9',
+      closingValue: '90000',
+      unitCost: '200000',
+    });
+    const cPreview = await query<Array<{ itemId: string; bookQuantity: string; averageCost: string | null }>>(
+      oCount,
+      'finance.stock_count.preview',
+      { legalEntityId: oCount.entityId, countDate: '2026-02-10' },
+    );
+    expect(cPreview.find((r) => r.itemId === cItem)).toMatchObject({
+      bookQuantity: '9',
+      averageCost: '10000',
+    });
+
+    // Open-prior-month variant: January NOT closed yet; February issues 10 @ 200,000 and returns 9 @ 10,000 from Jan.
+    // Stock count preview still prices on-hand stock at 10,000 (90,000 / 9), never 200,000.
+    const oOpenCount = await org();
+    await execute<StockCostingView>(oOpenCount, 'finance.stock_costing.set', { fiscalYear: 2026, method: 'fifo' });
+    const ocItem = await makeItem(oOpenCount, 'FIFO-OPEN-COUNT');
+    await valuedMove(oOpenCount, ocItem, '2026-01-02', '9', '90000');
+    const ocCheapOut = await outMove(oOpenCount, ocItem, '2026-01-05', '9');
+    await valuedMove(oOpenCount, ocItem, '2026-01-20', '10', '2000000');
+    await outMove(oOpenCount, ocItem, '2026-02-02', '10');
+    await rows(
+      "INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type, reverses_move_id) VALUES ($1, $2, '2026-02-05', '9', 'reversal', $3)",
+      [oOpenCount.orgId, ocItem, ocCheapOut],
+    );
+    const ocPreview = await query<Array<{ itemId: string; bookQuantity: string; averageCost: string | null }>>(
+      oOpenCount,
+      'finance.stock_count.preview',
+      { legalEntityId: oOpenCount.entityId, countDate: '2026-02-10' },
+    );
+    expect(ocPreview.find((r) => r.itemId === ocItem)).toMatchObject({
+      bookQuantity: '9',
+      averageCost: '10000',
+    });
+
+    // Unvalued manual receipt (+10) + linked prior-period return (+5 @ 100) after exhausted closed month:
+    // fold is unpriced (unitCost === null), so stock_count.preview MUST keep averageCost === null (never override
+    // with 500/15 = 33.333333) and let the user's typed unitCost apply under both FIFO and moving_average.
+    for (const method of ['fifo', 'moving_average'] as const) {
+      const oUnp = await org();
+      await execute<StockCostingView>(oUnp, 'finance.stock_costing.set', { fiscalYear: 2026, method });
+      const uItem = await makeItem(oUnp, `UNP-${method.toUpperCase()}`);
+      await valuedMove(oUnp, uItem, '2026-01-02', '5', '500');
+      const uOut = await outMove(oUnp, uItem, '2026-01-10', '5');
+      const { proposalId: uProp1 } = await askClose(oUnp, '2026-01');
+      await approveClose(oUnp, uProp1);
+
+      await rows(
+        "INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type) VALUES ($1, $2, '2026-02-02', '10', 'manual')",
+        [oUnp.orgId, uItem],
+      );
+      await rows(
+        "INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type, reverses_move_id) VALUES ($1, $2, '2026-02-05', '5', 'reversal', $3)",
+        [oUnp.orgId, uItem, uOut],
+      );
+      const uPreview = await query<Array<{ itemId: string; bookQuantity: string; averageCost: string | null }>>(
+        oUnp,
+        'finance.stock_count.preview',
+        { legalEntityId: oUnp.entityId, countDate: '2026-02-10' },
+      );
+      expect(uPreview.find((r) => r.itemId === uItem)).toMatchObject({
+        bookQuantity: '15',
+        averageCost: null,
+      });
+    }
+
+    // Return in Month 3 against a closed Month 2 weighted-average period that had both a count shortage
+    // and a linked prior-period return honors Month 2's stored snap.unit_cost (70), not in_value/in_qty (130).
+    const oCase1 = await org();
+    const c1Item = await makeItem(oCase1, 'WAVG-CASE1');
+    await valuedMove(oCase1, c1Item, '2026-01-02', '5', '50');
+    const c1JanOut = await outMove(oCase1, c1Item, '2026-01-10', '5');
+    const { proposalId: c1Prop1 } = await askClose(oCase1, '2026-01');
+    await approveClose(oCase1, c1Prop1);
+
+    await valuedMove(oCase1, c1Item, '2026-02-01', '10', '1000');
+    await rows(
+      "INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type, reverses_move_id) VALUES ($1, $2, '2026-02-05', '5', 'reversal', $3)",
+      [oCase1.orgId, c1Item, c1JanOut],
+    );
+    // Unified weighted-average basis prices the -5 shortage at (1000 + 50) / 15 = 70 (-350),
+    // so after issuing 10, Month 2 closes with snap.unit_cost = 70 (while in_value/in_qty = 650/5 = 130).
+    const c1Count = await execute<{ id: string }>(oCase1, 'finance.stock_count.create', {
+      legalEntityId: oCase1.entityId,
+      countDate: '2026-02-10',
+      lossNormPercent: '0',
+      lines: [{ itemId: c1Item, countedQuantity: '10' }],
+    });
+    const { proposalId: c1CntProp } = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      { command: 'finance.stock.count_confirm', input: { countId: c1Count.id } },
+      { actor: asUser(oCase1.member), orgId: oCase1.orgId, idempotencyKey: randomUUID() },
+    );
+    await approveClose(oCase1, c1CntProp);
+    const c1FebOut = await outMove(oCase1, c1Item, '2026-02-20', '10');
+    const { proposalId: c1Prop2 } = await askClose(oCase1, '2026-02');
+    await approveClose(oCase1, c1Prop2);
+
+    // Month 3 (2026-03): reverse c1FebOut (10 units) -> must restore exact 700 (10 * 70), not 1300 (10 * 130).
+    await rows(
+      "INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type, reverses_move_id) VALUES ($1, $2, '2026-03-05', '10', 'reversal', $3)",
+      [oCase1.orgId, c1Item, c1FebOut],
+    );
+    const { proposalId: c1Prop3 } = await askClose(oCase1, '2026-03');
+    const c1Closed3 = await approveClose(oCase1, c1Prop3);
+    const c1Gl3 = await rows<{ account_code: string; debit: string; credit: string }>(
+      'SELECT account_code, debit::bigint::text AS debit, credit::bigint::text AS credit FROM ludy_finance.journal_line WHERE org_id = $1 AND entry_id = $2 ORDER BY account_code',
+      [oCase1.orgId, c1Closed3.journalEntryId],
+    );
+    expect(c1Gl3).toEqual([
+      { account_code: '156', debit: '700', credit: '0' },
+      { account_code: '632', debit: '0', credit: '700' },
+    ]);
+
+    // Deep >12-month FIFO return chain (14 consecutive closed months: 2024-11 .. 2025-12 -> 2026-01):
+    // verifies termination by strictly-earlier month preserves exact 100,000 FIFO cost with zero cap fallback.
+    const oChain = await org();
+    for (const fy of [2024, 2025, 2026]) {
+      await execute<StockCostingView>(oChain, 'finance.stock_costing.set', { fiscalYear: fy, method: 'fifo' });
+    }
+    const chItem = await makeItem(oChain, 'FIFO-CHAIN14');
+    const chainMonths = [
+      '2024-11', '2024-12',
+      '2025-01', '2025-02', '2025-03', '2025-04', '2025-05', '2025-06',
+      '2025-07', '2025-08', '2025-09', '2025-10', '2025-11', '2025-12',
+    ];
+    await valuedMove(oChain, chItem, '2024-11-01', '1', '100000');
+    await valuedMove(oChain, chItem, '2024-11-02', '1', '500000');
+    let prevOut = await outMove(oChain, chItem, '2024-11-10', '1');
+    await outMove(oChain, chItem, '2024-11-15', '1');
+    const { proposalId: chProp0 } = await askClose(oChain, '2024-11');
+    await approveClose(oChain, chProp0);
+
+    for (let idx = 1; idx < chainMonths.length; idx += 1) {
+      const m = chainMonths[idx]!;
+      await rows(
+        'INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type, reverses_move_id) VALUES ($1, $2, $3, \'1\', \'reversal\', $4)',
+        [oChain.orgId, chItem, `${m}-05`, prevOut],
+      );
+      await valuedMove(oChain, chItem, `${m}-10`, '1', '500000');
+      prevOut = await outMove(oChain, chItem, `${m}-15`, '1');
+      await outMove(oChain, chItem, `${m}-20`, '1');
+      const { proposalId: p } = await askClose(oChain, m);
+      await approveClose(oChain, p);
+    }
+
+    // Month 15 (2026-01): reverse 2025-12's first outbound move -> must restore exact 100,000 (not 300,000 blended avg).
+    await rows(
+      "INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type, reverses_move_id) VALUES ($1, $2, '2026-01-05', '1', 'reversal', $3)",
+      [oChain.orgId, chItem, prevOut],
+    );
+    const { proposalId: chPropFinal } = await askClose(oChain, '2026-01');
+    const chClosedFinal = await approveClose(oChain, chPropFinal);
+    const chGlFinal = await rows<{ account_code: string; debit: string; credit: string }>(
+      'SELECT account_code, debit::bigint::text AS debit, credit::bigint::text AS credit FROM ludy_finance.journal_line WHERE org_id = $1 AND entry_id = $2 ORDER BY account_code',
+      [oChain.orgId, chClosedFinal.journalEntryId],
+    );
+    expect(chGlFinal).toEqual([
+      { account_code: '156', debit: '100000', credit: '0' },
+      { account_code: '632', debit: '0', credit: '100000' },
+    ]);
   });
 
   it('enforces cross-org tenant isolation on legalEntityId', async () => {

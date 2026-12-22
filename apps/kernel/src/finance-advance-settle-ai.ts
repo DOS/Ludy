@@ -27,6 +27,7 @@ export async function proposeAdvanceSettle(
   userId: string,
   source: AdvanceSettleCandidates,
   language: 'vi' | 'en',
+  currency: string = 'VND',
 ): Promise<AdvanceSettleProposal> {
   if (source.candidates.length === 0) {
     return zAdvanceSettleProposal.parse({
@@ -67,7 +68,8 @@ export async function proposeAdvanceSettle(
       partyName: source.partyName,
       openBalance: source.openBalance,
       oldestDate: source.oldestDate,
-                  language,
+      ...(currency !== 'VND' ? { currency } : {}),
+      language,
       candidates: source.candidates.map((c) => ({
         documentId: c.documentId,
         invoiceSeries: c.invoiceSeries,
@@ -118,6 +120,7 @@ export async function proposeAdvanceSettle(
       raw.selectedIds,
       raw.note,
       source.openBalance,
+      currency,
     );
     return zAdvanceSettleProposal.parse({
       ...source,

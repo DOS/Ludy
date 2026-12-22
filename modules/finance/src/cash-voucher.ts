@@ -26,6 +26,7 @@ import {
   VOUCHER_KIND,
   VOUCHER_PAGE_SIZE,
   isInflow,
+  isInternationalRegime,
   voucherCode,
   zCashVoucherProposal,
   zCashVoucherRequest,
@@ -33,6 +34,7 @@ import {
   zLocalDate,
   zVoucherCursor,
   zVoucherType,
+  type AccountingRegime,
   type BankMatchedBy,
   type CashVoucherPage,
   type CashVoucherPrintView,
@@ -59,6 +61,7 @@ import {
   VOUCHER_LABELS,
   VOUCHER_SOURCE,
   buildVoucherJournalEntries,
+  isFxGainAccount,
   voucherEntryDescription,
   voucherProblems,
   voucherTitle,
@@ -77,7 +80,8 @@ import { learnFromVoucher } from './bank-rules.ts';
 import { postNewEntry } from './ledger.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { dateLabel, periodLockedThrough } from './period-lock.ts';
-import { booksOn, lockBooks } from './books.ts';
+import { booksOn, lockBooks, regimeOf } from './books.ts';
+import { accountFor } from './domain/account-map.ts';
 import { latestRevision, reversedSource } from './source-entry.ts';
 import type { CashVoucher } from './misa.ts';
 import { JOURNAL_EXPORT_LIMIT } from './queries.ts';
@@ -110,14 +114,17 @@ async function findParty(ctx: QueryContext, partyId: string, lock: boolean) {
   return party;
 }
 
-// The checks of a voucher that need no entity: its shape. Its accounts follow the books of the entity the voucher goes to, which is known only once that entity is resolved (checkVoucherAccounts).
-function checkVoucher(voucher: {
-  type: VoucherType;
-  cashAccount: string;
-  partyId: string | null;
-  lines: ReadonlyArray<{ account: string; amount: string; memo?: string | undefined; fxSettlement?: unknown }>;
-}) {
-  refuseProblems(voucher.type, voucherProblems(voucher));
+// The checks of a voucher that depend on the entity's effective books regime (cash/bank root, party-required control accounts, FX settlement control account).
+function checkVoucher(
+  voucher: {
+    type: VoucherType;
+    cashAccount: string;
+    partyId: string | null;
+    lines: ReadonlyArray<{ account: string; amount: string; memo?: string | undefined; fxSettlement?: unknown }>;
+  },
+  regime?: AccountingRegime,
+) {
+  refuseProblems(voucher.type, voucherProblems(voucher, regime));
 }
 
 // The accounts of a voucher, when it is asked for and again when it is posted: in the chart of the entity's books on the voucher's date (the org's TT133 chart and in use, or the regime's own chart, #1403).
@@ -190,8 +197,9 @@ async function payrollPayableVoucherCheck(
   legalEntityId: string,
 ): Promise<Check | null> {
   if (type !== 'cash_payment' && type !== 'bank_debit') return null;
-  if (!lines.some((l) => PAYROLL_PAYABLE_PREFIXES.some((prefix) => l.account.startsWith(prefix)))) return null;
   const { regime } = await booksOn(ctx, legalEntityId, date);
+  if (isInternationalRegime(regime)) return null;
+  if (!lines.some((l) => PAYROLL_PAYABLE_PREFIXES.some((prefix) => l.account.startsWith(prefix)))) return null;
   const map = PAYROLL_POSTING_MAPS[regime as PayrollRegime] ?? PAYROLL_POSTING_MAPS.tt133;
   const rootsByKind: ReadonlyArray<readonly [PayrollPaymentKind, readonly string[]]> = [
     ['net_pay', [map.wages]],
@@ -336,7 +344,6 @@ export async function buildVoucherProposal(
     assertBookAmount(input.feeSettlement.invoiceOpenAmount, bookCurrency);
   }
   const partyId = input.partyId ?? null;
-  checkVoucher({ type: input.type, cashAccount: input.cashAccount, partyId, lines: input.lines });
   // The legal entity whose books the voucher goes to (#1280): a bank line's own, else the one resolved for the caller.
   // It is stored with the proposal, so the approver posts it there.
   let legalEntityId: string;
@@ -371,6 +378,8 @@ export async function buildVoucherProposal(
   } else {
     legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
   }
+  const books = await booksOn(ctx, legalEntityId, input.date);
+  checkVoucher({ type: input.type, cashAccount: input.cashAccount, partyId, lines: input.lines }, regimeOf(books));
   const lockedThrough = await periodLockedThrough(ctx, legalEntityId);
   if (lockedThrough && input.date <= lockedThrough) {
     throw new DomainError('PERIOD_LOCKED', 409, `Sổ đã khóa đến hết ngày ${dateLabel(lockedThrough)}, nên không ghi được bút toán ngày ${dateLabel(input.date)}`, {
@@ -492,9 +501,6 @@ export async function recordVoucherPayload(
   }
   assertBookAmount(payload.total, bookCurrency);
   const partyId = payload.party?.id ?? null;
-  // The stored payload is checked as if new: a sub-account deactivated or a party gone since it was asked for is
-  // refused here. The total is the lines' sum, never taken from the payload as is.
-  checkVoucher({ type: payload.type, cashAccount: payload.cashAccount, partyId, lines: payload.lines });
   const total = voucherTotal(payload.lines);
   if (!money(total).equals(money(payload.total))) throw new DomainError('VOUCHER_INVALID', 422, 'Tổng số tiền không khớp các dòng của chứng từ', { problems: ['TOTAL_MISMATCH'] });
   // The line it settles is checked again: another voucher may have settled it since the proposal was made. The
@@ -530,6 +536,10 @@ export async function recordVoucherPayload(
   }
   // Posting: the entity's books are locked before the first read of them (the accounts below, the pay checks after): a switch of regime cannot commit in between.
   await lockBooks(ctx, legalEntityId);
+  const books = await booksOn(ctx, legalEntityId, payload.date);
+  const regime = regimeOf(books);
+  // The stored payload is checked as if new under the locked books regime.
+  checkVoucher({ type: payload.type, cashAccount: payload.cashAccount, partyId, lines: payload.lines }, regime);
   const fxDocIds = [...new Set(payload.lines.flatMap((l) => (l.fxSettlement ? [l.fxSettlement.documentId.toLowerCase()] : [])))].sort();
   const allocDocIds = [...new Set((payload.invoiceAllocations ?? []).map((a) => a.documentId.toLowerCase()))].sort();
   const feeDocIds = payload.feeSettlement ? [payload.feeSettlement.documentId.toLowerCase()] : [];
@@ -540,7 +550,11 @@ export async function recordVoucherPayload(
   await checkVoucherAccounts(ctx, payload, { legalEntityId, date: payload.date });
   const party = partyId ? await findParty(ctx, partyId, true) : null;
   const partyGroupId = party ? (party.duplicate_of ?? party.id) : null;
-  const controlPrefix = isInflow(payload.type) ? '131' : '331';
+  const controlPrefix = isInternationalRegime(regime)
+    ? accountFor(regime, isInflow(payload.type) ? 'accounts_receivable' : 'accounts_payable')
+    : isInflow(payload.type)
+      ? '131'
+      : '331';
   const touchesPartyLedger = payload.lines.some((l) => l.account.startsWith(controlPrefix));
   if ((lockedDocIds.length > 0 || touchesPartyLedger) && partyGroupId) {
     await lockFxPartyBalance(ctx, legalEntityId, isInflow(payload.type) ? 'sale' : 'purchase', partyGroupId);
@@ -951,15 +965,15 @@ export const cashVouchers = defineQuery({
       const fxList = voucher.fx_settlements ?? [];
       const fxSettle = fxList.find((fx) => fx.settlementJournalLineNo === l.line_no);
       const fxDiff = fxList.find((fx) => fx.diffJournalLineNo === l.line_no);
-      if (fxSettle && ((inflow && fxSettle.fxDiffAccount === '635') || (!inflow && fxSettle.fxDiffAccount === '515'))) {
+      if (fxSettle && fxSettle.fxDiffAccount !== null && ((inflow && !isFxGainAccount(fxSettle.fxDiffAccount)) || (!inflow && isFxGainAccount(fxSettle.fxDiffAccount)))) {
         // Pair the cash/bank account strictly for actual paid/received cash so bank turnover is never inflated.
         list.push({ lineNo: l.line_no, account: l.account_code, amount: canonical(money(fxSettle.paidVnd)), memo: l.memo });
-      } else if (fxDiff && !inflow && fxDiff.fxDiffAccount === '515') {
-        // Offset payment FX gain directly between 331 and 515 with zero cash-account movement.
-        list.push({ lineNo: l.line_no, account: l.account_code, amount: canonical(money(fxDiff.fxDiffVnd)), memo: l.memo, debitAccount: fxDiff.accountCode, creditAccount: '515' });
-      } else if (fxDiff && inflow && fxDiff.fxDiffAccount === '635') {
-        // Offset receipt FX loss directly between 635 and 131 with zero cash-account movement.
-        list.push({ lineNo: l.line_no, account: l.account_code, amount: canonical(money(fxDiff.fxDiffVnd)), memo: l.memo, debitAccount: '635', creditAccount: fxDiff.accountCode });
+      } else if (fxDiff && !inflow && fxDiff.fxDiffAccount !== null && isFxGainAccount(fxDiff.fxDiffAccount)) {
+        // Offset payment FX gain directly between AP (331/2000) and FX gain (515/7050) with zero cash-account movement.
+        list.push({ lineNo: l.line_no, account: l.account_code, amount: canonical(money(fxDiff.fxDiffVnd)), memo: l.memo, debitAccount: fxDiff.accountCode, creditAccount: fxDiff.fxDiffAccount });
+      } else if (fxDiff && inflow && fxDiff.fxDiffAccount !== null && !isFxGainAccount(fxDiff.fxDiffAccount)) {
+        // Offset receipt FX loss directly between FX loss (635/7150) and AR (131/1100) with zero cash-account movement.
+        list.push({ lineNo: l.line_no, account: l.account_code, amount: canonical(money(fxDiff.fxDiffVnd)), memo: l.memo, debitAccount: fxDiff.fxDiffAccount, creditAccount: fxDiff.accountCode });
       } else {
         const isDebit = money(l.debit).greaterThan(0);
         const side = isDebit ? 'debit' : 'credit';

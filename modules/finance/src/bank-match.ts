@@ -51,6 +51,8 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, money, type DecimalValue } from '@ludy/l10n-vn';
 import { chartAccounts } from './accounts.ts';
+import { booksOn, regimeOf } from './books.ts';
+import { accountFor, isInternationalRegime } from './domain/account-map.ts';
 import { minorUnits, orgBookCurrency } from './book-currency.ts';
 import { canonical } from './domain/money.ts';
 import { learnedParties, learnedPartiesBatch } from './bank-rules.ts';
@@ -382,7 +384,7 @@ async function lineVoucherFor(ctx: QueryContext, line: StoredBankLine, state: Ba
 // newest first, the oldest taken as paid first, whole invoices only (an invoice the balance covers only in part is left out, and so is everything older). The database does the laying (a running total over the
 // party's invoices, kept while it stays within the balance), so only open invoices come back, oldest first within a party. Two bounded reads (OPEN_PARTIES parties, OPEN_INVOICE_ROWS open invoices); `complete` is
 // false when either bound was hit. It follows aging and the reminders in laying the balance newest first, but not in grouping duplicate parties or settling foreign-currency invoices: a hint, which a person confirms.
-async function openInvoicesOf(ctx: QueryContext, line: StoredBankLine, inflow: boolean, amount: string): Promise<OpenInvoices> {
+async function openInvoicesOf(ctx: QueryContext, line: StoredBankLine, inflow: boolean, amount: string, controlPrefix: string): Promise<OpenInvoices> {
   const side = inflow ? sql<string>`pg_catalog.sum(l.debit) - pg_catalog.sum(l.credit)` : sql<string>`pg_catalog.sum(l.credit) - pg_catalog.sum(l.debit)`;
   const holders = await ctx.trx
     .selectFrom('ludy_finance.journal_line as l')
@@ -391,7 +393,7 @@ async function openInvoicesOf(ctx: QueryContext, line: StoredBankLine, inflow: b
     .where('l.org_id', '=', ctx.orgId)
     .where('l.legal_entity_id', '=', line.legalEntityId)
     .where('l.party_id', 'is not', null)
-    .where('l.account_code', 'like', inflow ? '131%' : '331%')
+    .where('l.account_code', 'like', `${controlPrefix}%`)
     .where('e.entry_date', '<=', line.date)
     .groupBy('l.party_id')
     .having(side, '>=', amount)
@@ -476,8 +478,15 @@ export async function lineMatchFor(
       matchedInvoices.push(candidate);
     }
   }
-  // Parties whose open balance on the line's side equals the amount on the line's date: owed to the org on 131 for
-  // money in, owed by the org on 331 for money out.
+  const books = await booksOn(ctx, line.legalEntityId, line.date);
+  const regime = regimeOf(books);
+  const controlPrefix = isInternationalRegime(regime)
+    ? accountFor(regime, inflow ? 'accounts_receivable' : 'accounts_payable')
+    : inflow
+      ? '131'
+      : '331';
+  // Parties whose open balance on the line's side equals the amount on the line's date: owed to the org on AR for
+  // money in, owed by the org on AP for money out.
   const side = inflow ? sql<string>`pg_catalog.sum(l.debit) - pg_catalog.sum(l.credit)` : sql<string>`pg_catalog.sum(l.credit) - pg_catalog.sum(l.debit)`;
   const balances = !withBalances
     ? []
@@ -488,14 +497,14 @@ export async function lineMatchFor(
         .where('l.org_id', '=', ctx.orgId)
         .where('l.legal_entity_id', '=', line.legalEntityId)
         .where('l.party_id', 'is not', null)
-        .where('l.account_code', 'like', inflow ? '131%' : '331%')
+        .where('l.account_code', 'like', `${controlPrefix}%`)
         .where('e.entry_date', '<=', line.date)
         .groupBy('l.party_id')
         .having(side, '=', amount.toFixed())
         .limit(CANDIDATE_ROWS)
         .execute();
 
-  const open = withBalances ? await openInvoicesOf(ctx, line, inflow, amount.toFixed()) : undefined;
+  const open = withBalances ? await openInvoicesOf(ctx, line, inflow, amount.toFixed(), controlPrefix) : undefined;
   const learnedHits = await learnedParties(ctx, line);
   // The payment reminders whose transfer note the line writes (#6709): a customer pays, so only money in, and read only when the text holds a code of that shape.
   const remindedHits = inflow ? await remindedParties(ctx, line) : [];
@@ -529,7 +538,7 @@ export async function lineMatchFor(
             date: line.date,
             amount: formattedVoucherAmount,
             description: description || (inflow ? 'Thu tiền qua ngân hàng' : 'Chi tiền qua ngân hàng'),
-            counterAccount: defaultCounterAccount(type),
+            counterAccount: defaultCounterAccount(type, regime),
           }
         : null,
     suggested: match.suggested ? (view(match.suggested)[0] ?? null) : null,
@@ -670,6 +679,8 @@ export async function lineMatchesFor(
 
     const learnedByLine = await learnedPartiesBatch(ctx, legalEntityId, entityLines);
     const remindedByLine = await remindedPartiesBatch(ctx, legalEntityId, inflowLines);
+    const maxLineDate = entityLines.reduce((max, l) => (l.date > max ? l.date : max), entityLines[0]!.date);
+    const entityRegime = regimeOf(await booksOn(ctx, legalEntityId, maxLineDate));
 
     for (const line of entityLines) {
       const amount = new Decimal(line.amount).abs();
@@ -718,7 +729,7 @@ export async function lineMatchesFor(
                 date: line.date,
                 amount: formattedVoucherAmount,
                 description: description || (inflow ? 'Thu tiền qua ngân hàng' : 'Chi tiền qua ngân hàng'),
-                counterAccount: defaultCounterAccount(type),
+                counterAccount: defaultCounterAccount(type, entityRegime),
               }
             : null,
         suggested: match.suggested ? (view(match.suggested)[0] ?? null) : null,

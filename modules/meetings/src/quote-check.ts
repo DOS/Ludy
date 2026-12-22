@@ -28,10 +28,13 @@ import { DomainError, defineCommand, defineQuery, type QueryContext } from '@lud
 import { vyReason } from './ask.ts';
 import { vnDay } from './retention.ts';
 import { isSummaryEnabled } from './summary-run.ts';
-import { userOf } from './transcript.ts';
+import { clockNow, stripUnsafeUnicode, userOf } from './transcript.ts';
 
 const QUOTE_CHECK_FEATURE = 'meetings.quote_check';
-const QUOTE_CHECK_START_LOCK_PREFIX = 'meetings.quote_check.start';
+export const QUOTE_CHECK_START_LOCK_PREFIX = 'meetings.quote_check.start';
+export const QUOTE_CHECK_DECISIONS_SCAN_MAX = 500;
+// Matches zQuoteCheckMeeting.decisions[].index max(200) and zQuoteCheckCitation.decisionIndex max(200).
+const QUOTE_CHECK_DECISION_INDEX_MAX = 200;
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 // Fixed UTF-8 byte overhead of the system instruction + nonce wrapper tags in `checkQuoteAgainstMinutes` (~1550 bytes).
 const PROMPT_OVERHEAD_BYTES = 1600;
@@ -46,22 +49,50 @@ const NULL_TRANSCRIPT_SECONDS = 2_147_483_647;
 // overflow meetings paginate in bounded 200-row batches (up to 20 extra pages) before a bounded SQL count fallback.
 const ACTION_ITEMS_FETCH_PER_MEETING = 200;
 const MAX_ACTION_ITEM_OVERFLOW_BATCHES = 20;
+// Strip variation selectors (U+FE00..U+FE0F, U+E0100..U+E01EF), invisible Hangul/Mongolian/Braille fillers,
+// and Mongolian free variation selectors (U+180B..U+180D kept outside [...] for lint) in addition to stripUnsafeUnicode.
+const EXTRA_INVISIBLE_RE = /(?:[\u115f\u1160\u180e\u180f\u2800\u3164\uffa0]|[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]|\u180b|\u180c|\u180d)+/gu;
+const COMBINING_MARK_RE = /^\p{M}$/u;
 
-function clip(value: string, max: number): string {
-  const cleaned = value.replace(/[\p{Cc}\p{Cf}]+/gu, ' ').replace(/\s+/gu, ' ').trim();
-  if (cleaned.length <= max) return cleaned;
-  const end = cleaned.charCodeAt(max - 1) >= 0xd800 && cleaned.charCodeAt(max - 1) <= 0xdbff ? max - 1 : max;
-  return cleaned.slice(0, end).trim();
+/**
+ * Strips lone surrogates, controls, BiDi/zero-width format chars, tags, variation selectors, and invisible fillers,
+ * normalizes to NFC, collapses whitespace, and truncates by code points (also respecting UTF-16 length <= max for
+ * contract schemas) without splitting surrogate pairs or detaching trailing combining marks (\p{M}).
+ */
+export function clip(value: string, max: number): string {
+  if (max <= 0 || typeof value !== 'string') return '';
+  const cleaned = stripUnsafeUnicode(value)
+    .replace(EXTRA_INVISIBLE_RE, '')
+    .normalize('NFC')
+    .replace(/\s+/gu, ' ')
+    .trim();
+  if (cleaned === '') return '';
+  const points = Array.from(cleaned);
+  if (points.length <= max && cleaned.length <= max) return cleaned;
+  let end = 0;
+  let utf16 = 0;
+  while (end < points.length && end < max) {
+    const unitLen = (points[end] as string).length;
+    if (utf16 + unitLen > max) break;
+    utf16 += unitLen;
+    end += 1;
+  }
+  const nextPoint = points[end];
+  if (nextPoint !== undefined && COMBINING_MARK_RE.test(nextPoint)) {
+    while (end > 0 && COMBINING_MARK_RE.test(points[end - 1] ?? '')) end -= 1;
+    if (end > 0) end -= 1;
+  }
+  return points.slice(0, end).join('').trim();
 }
 
-// CommandContext carries a deterministic ctx.now; QueryContext has no ctx.now on the runtime, so queries capture
-// one Date per invocation (honoring ctx.now whenever present and mocked Date in tests).
-function clockNow(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Date {
-  return 'now' in ctx && ctx.now instanceof Date ? ctx.now : new Date();
+/** Canonical case-folded advisory lock key serializing concurrent `meetings.quote_check.start` calls per (org, quote). */
+export function quoteCheckStartLockKey(orgId: string, quoteId: string): string {
+  return `${QUOTE_CHECK_START_LOCK_PREFIX}:${orgId.toLowerCase()}:${quoteId.toLowerCase()}`;
 }
 
 async function lockQuoteCheckStart(trx: QueryContext['trx'], orgId: string, quoteId: string): Promise<void> {
-  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`${QUOTE_CHECK_START_LOCK_PREFIX}:${orgId.toLowerCase()}:${quoteId.toLowerCase()}`}, 0))`.execute(trx);
+  const key = quoteCheckStartLockKey(orgId, quoteId);
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`.execute(trx);
 }
 
 async function assertVyReady(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<void> {
@@ -133,7 +164,10 @@ interface ActionItemRow {
   created_at_raw: string;
 }
 
-async function loadDealPublishedMeetings(ctx: Pick<QueryContext, 'trx' | 'orgId'>, dealId: string): Promise<DealMeetingsResult> {
+async function loadDealPublishedMeetings(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'> & { now?: Date | undefined },
+  dealId: string,
+): Promise<DealMeetingsResult> {
   const today = vnDay(clockNow(ctx));
   const anyLinked = await ctx.trx
     .selectFrom('ludy_meetings.meeting_link as l')
@@ -274,16 +308,21 @@ async function loadDealPublishedMeetings(ctx: Pick<QueryContext, 'trx' | 'orgId'
       const rawDecisionsValue = decisionsByMeeting.get(row.id);
       const rawDecisions = Array.isArray(rawDecisionsValue) ? (rawDecisionsValue as unknown[]) : [];
       const decisions: QuoteCheckMeeting['decisions'] = [];
-      for (let i = 0; i < rawDecisions.length; i += 1) {
+      let meetingCut = 0;
+      const decisionScanLimit = Math.min(rawDecisions.length, QUOTE_CHECK_DECISIONS_SCAN_MAX);
+      for (let i = 0; i < decisionScanLimit; i += 1) {
         const raw = rawDecisions[i];
         if (typeof raw !== 'string') continue;
         const text = clip(raw, QUOTE_CHECK_LINE_CHARS_MAX);
         if (text === '') continue;
-        if (decisions.length >= QUOTE_CHECK_DECISIONS_MAX) {
-          cut = Math.min(QUOTE_CHECK_CUT_MAX, cut + 1);
+        if (decisions.length >= QUOTE_CHECK_DECISIONS_MAX || i + 1 > QUOTE_CHECK_DECISION_INDEX_MAX) {
+          meetingCut = Math.min(QUOTE_CHECK_CUT_MAX, meetingCut + 1);
           continue;
         }
         decisions.push({ index: i + 1, text });
+      }
+      if (rawDecisions.length > decisionScanLimit) {
+        meetingCut = Math.min(QUOTE_CHECK_CUT_MAX, meetingCut + (rawDecisions.length - decisionScanLimit));
       }
 
       const meetingItems: QuoteCheckMeeting['items'] = [];
@@ -293,7 +332,7 @@ async function loadDealPublishedMeetings(ctx: Pick<QueryContext, 'trx' | 'orgId'
           // The stored flag keeps an item out in SQL; the rule of today judges the title again (#8989), the raw one as well as the cut one.
           if (title === '' || holdsContactDetail(item.title) || holdsContactDetail(title)) continue;
           if (meetingItems.length >= QUOTE_CHECK_ITEMS_MAX) {
-            cut = Math.min(QUOTE_CHECK_CUT_MAX, cut + 1);
+            meetingCut = Math.min(QUOTE_CHECK_CUT_MAX, meetingCut + 1);
             continue;
           }
           meetingItems.push({
@@ -308,11 +347,11 @@ async function loadDealPublishedMeetings(ctx: Pick<QueryContext, 'trx' | 'orgId'
       const initialItems = itemsByMeeting.get(row.id) ?? [];
       processActionItems(initialItems);
 
-      if (overflowedMeetings.has(row.id) && !(meetingItems.length >= QUOTE_CHECK_ITEMS_MAX && cut >= QUOTE_CHECK_CUT_MAX)) {
+      if (overflowedMeetings.has(row.id) && !(meetingItems.length >= QUOTE_CHECK_ITEMS_MAX && cut + meetingCut >= QUOTE_CHECK_CUT_MAX)) {
         let lastItem = initialItems[initialItems.length - 1];
         let hitPageCap = false;
         for (let itemPage = 0; itemPage < MAX_ACTION_ITEM_OVERFLOW_BATCHES && lastItem !== undefined; itemPage += 1) {
-          if (meetingItems.length >= QUOTE_CHECK_ITEMS_MAX && cut >= QUOTE_CHECK_CUT_MAX) break;
+          if (meetingItems.length >= QUOTE_CHECK_ITEMS_MAX && cut + meetingCut >= QUOTE_CHECK_CUT_MAX) break;
           const extraRows = (
             await sql<ActionItemRow>`
               SELECT
@@ -346,8 +385,8 @@ async function loadDealPublishedMeetings(ctx: Pick<QueryContext, 'trx' | 'orgId'
 
         // Extreme fallback (> 4,200 published rows on a single meeting): bound JS memory and count remaining rows
         // capped at QUOTE_CHECK_CUT_MAX (safe-side upper bound if unflagged contact items exist past row 4,200).
-        if (hitPageCap && lastItem !== undefined && meetingItems.length >= QUOTE_CHECK_ITEMS_MAX && cut < QUOTE_CHECK_CUT_MAX) {
-          const remainingCut = QUOTE_CHECK_CUT_MAX - cut;
+        if (hitPageCap && lastItem !== undefined && meetingItems.length >= QUOTE_CHECK_ITEMS_MAX && cut + meetingCut < QUOTE_CHECK_CUT_MAX) {
+          const remainingCut = QUOTE_CHECK_CUT_MAX - (cut + meetingCut);
           const { rows: countRows } = await sql<{ n: number }>`
             SELECT pg_catalog.count(*)::int AS n
             FROM (
@@ -363,10 +402,11 @@ async function loadDealPublishedMeetings(ctx: Pick<QueryContext, 'trx' | 'orgId'
               LIMIT ${remainingCut}
             ) AS bounded
           `.execute(ctx.trx);
-          cut = Math.min(QUOTE_CHECK_CUT_MAX, cut + Number(countRows[0]?.n ?? 0));
+          meetingCut = Math.min(QUOTE_CHECK_CUT_MAX, meetingCut + Number(countRows[0]?.n ?? 0));
         }
       }
 
+      cut = Math.min(QUOTE_CHECK_CUT_MAX, cut + meetingCut);
       if (decisions.length === 0 && meetingItems.length === 0) continue;
 
       if (meetings.length === 0) {
@@ -427,13 +467,14 @@ export const quoteCheckStatus = defineQuery({
   access: EDITORS,
   handler: async (ctx, input): Promise<QuoteCheckStatus> => {
     userOf(ctx.actor);
-    const loadedQuote = await loadQuoteForCheck(ctx, input.quoteId, input.quoteVersion);
+    const normalizedQuoteId = input.quoteId.toLowerCase();
+    const loadedQuote = await loadQuoteForCheck(ctx, normalizedQuoteId, input.quoteVersion);
     if (!loadedQuote.ok) {
       if (loadedQuote.reason === 'stale') {
         throw new DomainError('STALE_VERSION', 409, 'Báo giá này vừa được người khác sửa; hãy mở lại để xem bản mới');
       }
       return zQuoteCheckStatus.parse({
-        quoteId: input.quoteId,
+        quoteId: normalizedQuoteId,
         available: false,
         enabled: false,
         reason: loadedQuote.reason,
@@ -445,7 +486,7 @@ export const quoteCheckStatus = defineQuery({
     const loadedMeetings = await loadDealPublishedMeetings(ctx, loadedQuote.quote.dealId);
     if (loadedMeetings.reason !== null) {
       return zQuoteCheckStatus.parse({
-        quoteId: input.quoteId,
+        quoteId: normalizedQuoteId,
         available: false,
         enabled: false,
         reason: loadedMeetings.reason,
@@ -466,7 +507,7 @@ export const quoteCheckStatus = defineQuery({
 
     if (reason !== null) {
       return zQuoteCheckStatus.parse({
-        quoteId: input.quoteId,
+        quoteId: normalizedQuoteId,
         available: true,
         enabled: false,
         reason,
@@ -477,7 +518,7 @@ export const quoteCheckStatus = defineQuery({
 
     const est = estimateTokens(loadedQuote.quote, loadedMeetings.meetings);
     return zQuoteCheckStatus.parse({
-      quoteId: input.quoteId,
+      quoteId: normalizedQuoteId,
       available: true,
       enabled: true,
       reason: null,
@@ -496,14 +537,15 @@ export const quoteCheckFacts = defineQuery({
   input: zQuoteCheckInput,
   access: EDITORS,
   sensitive: true,
-  target: (input) => ({ type: 'crm.quote', id: input.quoteId }),
+  target: (input) => ({ type: 'crm.quote', id: input.quoteId.toLowerCase() }),
   handler: async (ctx, input): Promise<QuoteCheckFacts> => {
     userOf(ctx.actor);
+    const normalizedQuoteId = input.quoteId.toLowerCase();
     await assertVyReady(ctx);
     if (!(await isConversationAutoDraftEnabled(ctx))) {
       throw new DomainError('QUOTE_CHECK_AUTO_DRAFT_OFF', 422, 'Tổ chức đang tắt tính năng cho AI đọc nội dung khách hàng');
     }
-    const loadedQuote = await loadQuoteForCheck(ctx, input.quoteId, input.quoteVersion);
+    const loadedQuote = await loadQuoteForCheck(ctx, normalizedQuoteId, input.quoteVersion);
     if (!loadedQuote.ok) {
       if (loadedQuote.reason === 'no_crm') {
         throw new DomainError('MODULE_OFF', 404, 'Ứng dụng crm chưa được bật cho công ty này', { module: 'crm' });
@@ -517,7 +559,7 @@ export const quoteCheckFacts = defineQuery({
     const loadedMeetings = await loadDealPublishedMeetings(ctx, loadedQuote.quote.dealId);
     const q = loadedQuote.quote;
     return zQuoteCheckFacts.parse({
-      quoteId: q.id,
+      quoteId: q.id.toLowerCase(),
       dealId: q.dealId,
       language: loadedMeetings.language,
       quote: {
@@ -551,15 +593,22 @@ export const quoteCheckStart = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: EDITORS,
-  target: (input) => ({ type: 'crm.quote', id: input.quoteId }),
+  target: (input) => ({ type: 'crm.quote', id: input.quoteId.toLowerCase() }),
   handler: async (ctx, input) => {
     userOf(ctx.actor);
+    const normalizedQuoteId = input.quoteId.toLowerCase();
+    // Pre-lock fail-fast checks so disallowed callers never contend on the advisory lock.
     await assertVyReady(ctx);
     if (!(await isConversationAutoDraftEnabled(ctx))) {
       throw new DomainError('QUOTE_CHECK_AUTO_DRAFT_OFF', 422, 'Tổ chức đang tắt tính năng cho AI đọc nội dung khách hàng');
     }
-    await lockQuoteCheckStart(ctx.trx, ctx.orgId, input.quoteId);
-    const loadedQuote = await loadQuoteForCheck(ctx, input.quoteId, input.quoteVersion);
+    await lockQuoteCheckStart(ctx.trx, ctx.orgId, normalizedQuoteId);
+    // Post-lock re-checks so kill-switch, vy.use, budget, or auto-draft toggles cannot race past pre-lock checks.
+    await assertVyReady(ctx);
+    if (!(await isConversationAutoDraftEnabled(ctx))) {
+      throw new DomainError('QUOTE_CHECK_AUTO_DRAFT_OFF', 422, 'Tổ chức đang tắt tính năng cho AI đọc nội dung khách hàng');
+    }
+    const loadedQuote = await loadQuoteForCheck(ctx, normalizedQuoteId, input.quoteVersion);
     if (!loadedQuote.ok) {
       if (loadedQuote.reason === 'no_crm') {
         throw new DomainError('MODULE_OFF', 404, 'Ứng dụng crm chưa được bật cho công ty này', { module: 'crm' });
@@ -580,12 +629,12 @@ export const quoteCheckStart = defineCommand({
       subjectId: randomUUID(),
     });
     ctx.audit({
-      quoteId: input.quoteId,
+      quoteId: normalizedQuoteId,
       dealId: loadedQuote.quote.dealId,
       meetingIds: loadedMeetings.meetings.map((m) => m.meetingId),
       runId: started.runId,
     });
-    return zQuoteCheckStarted.parse({ quoteId: input.quoteId, runId: started.runId });
+    return zQuoteCheckStarted.parse({ quoteId: normalizedQuoteId, runId: started.runId });
   },
 });
 

@@ -26,6 +26,7 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { DataTable, Empty, LoadError, MoneyText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
+import { useHrCurrency } from '../lib/hr-currency.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const REFRESH_ON_MOUNT = {
@@ -96,15 +97,16 @@ export function shouldHideSelfCommissionCard(
   return data.activePlan === null && data.items.length === 0;
 }
 
-/** Formats a progressive VND bracket or quota-attainment percentage bracket for display. */
+/** Formats a progressive money bracket or quota-attainment percentage bracket for display. */
 export function formatCommissionTierLabel(
   tier: HrCommissionTier,
-  formatMoney: (value: string, currency: string) => string,
+  formatMoney: (value: string, currency?: string) => string,
   aboveLabel: string,
+  currency?: string,
 ): string {
   if ('minVnd' in tier) {
-    const minText = formatMoney(tier.minVnd, 'VND');
-    const range = tier.maxVnd !== null ? `${minText} - ${formatMoney(tier.maxVnd, 'VND')}` : `${aboveLabel} ${minText}`;
+    const minText = formatMoney(tier.minVnd, currency);
+    const range = tier.maxVnd !== null ? `${minText} - ${formatMoney(tier.maxVnd, currency)}` : `${aboveLabel} ${minText}`;
     return `${range}: ${tier.ratePct}%`;
   }
   const minText = `${tier.minAttainmentPct}%`;
@@ -157,7 +159,7 @@ function renderPlanSummary(
         <div className="flex flex-wrap gap-1.5" data-testid="hr-self-commission-tier-breakdown">
           {plan.tiers.map((tier, idx) => (
             <Badge key={idx} variant="outline" className="tabular-nums">
-              {formatCommissionTierLabel(tier, f.money, t('tierAbovePrefix'))}
+              {formatCommissionTierLabel(tier, f.money, t('tierAbovePrefix'), 'VND')}
             </Badge>
           ))}
         </div>
@@ -174,6 +176,7 @@ export function HrSelfCommissionStatementCard({
 }: HrSelfCommissionStatementCardProps = {}) {
   const t = useTranslations('hrMy.stage39c');
   const f = useFormat();
+  const orgCurrency = useHrCurrency();
   const defaultMonth = initialMonth ?? vietnamToday().slice(0, 7);
   const [monthFilter, setMonthFilter] = useState<string>(defaultMonth);
   const [monthTouched, setMonthTouched] = useState<boolean>(false);
@@ -255,7 +258,7 @@ export function HrSelfCommissionStatementCard({
     );
   }
 
-  if (hidden) {
+  if (hidden || (orgCurrency !== 'VND' && (data?.items.length ?? 0) === 0)) {
     return null;
   }
 

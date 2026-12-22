@@ -129,7 +129,7 @@ describe('extension linkTargets (#8723)', () => {
         { id: PROJECT_C, name: `${'A'.repeat(199)}🚀` },
       ],
       parties: [
-        { id: PARTY_A, name: 'Khách\ufffd hàng' },
+        { id: PARTY_A, name: 'Khách hàng' },
         { id: PARTY_B, name: 'B'.repeat(199) },
       ],
     });

@@ -3,6 +3,7 @@
 // Party Concentration Risk & Credit-Risk Watchlist (Wave 7C-2A, issue #10960).
 // Zero DB/IO dependencies; all monetary, ratio, percentage, and share math uses
 // decimal.js (@ludy/l10n-vn), never JS floating-point arithmetic.
+import type { AccountingRegime } from '@ludy/kernel-contract';
 import { Decimal, money } from '@ludy/l10n-vn';
 import { AGING_BUCKETS, agingBucketOf, type AgingBucket, type AgingInvoice } from './aging.ts';
 import { COSTING_THIN_MARGIN_THRESHOLD_PCT, computeGrossMarginPct } from './costing.ts';
@@ -137,7 +138,7 @@ export interface WorkingCapitalWorkbench {
   readonly flowTo: string;
   readonly asOf: string;
   readonly legalEntityId: string;
-  readonly regime: 'tt133' | 'tt99';
+  readonly regime: AccountingRegime;
   readonly arAging: WorkingCapitalAgingSide;
   readonly apAging: WorkingCapitalAgingSide;
   readonly ratios: WorkingCapitalRatios;
@@ -155,7 +156,7 @@ export interface BuildWorkingCapitalWorkbenchInput {
   readonly asOf: string;
   readonly periodDays?: number | undefined;
   readonly legalEntityId: string;
-  readonly regime: 'tt133' | 'tt99';
+  readonly regime: AccountingRegime;
   readonly arInvoices: readonly AgingInvoice[];
   readonly arUndatedByParty?: readonly PartyAmountInput[] | undefined;
   readonly arPartylessUndated?: string | undefined;

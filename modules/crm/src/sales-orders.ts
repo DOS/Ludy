@@ -12,6 +12,7 @@ import { sql } from 'kysely';
 import {
   CRM_QUOTE_SELF_ACCEPTED_EVENT,
   CRM_SALES_ORDER_COMMISSION_FACTS_MAX,
+  CURRENCY_MINOR_UNITS,
   SALES_ORDER_PAGE_SIZE,
   vietnamToday,
   zId,
@@ -24,6 +25,7 @@ import {
   zSalesOrderListQuery,
   zSalesOrderRef,
   zSalesOrderUndeliver,
+  type OrderLineInvoiceStates,
   type QuoteAcceptedVia,
   type QuoteDecided,
   type SalesOrder,
@@ -77,8 +79,10 @@ interface QuoteForDecision {
   deal_id: string;
   party_id: string;
   status: string;
+  payment_status: string;
   version: number;
   valid_until: Date | string;
+  currency: string;
   subtotal: string;
   vat_amount: string;
   total: string;
@@ -96,7 +100,7 @@ interface QuoteForDecision {
 async function loadQuoteForDecision(ctx: Pick<CommandContext, 'trx' | 'orgId'>, quoteId: string): Promise<QuoteForDecision> {
   const quote = await ctx.trx
     .selectFrom('ludy_crm.quote')
-    .select(['id', 'deal_id', 'party_id', 'status', 'version', 'valid_until', 'subtotal', 'vat_amount', 'total', 'issuer_entity_id', 'sent_at', 'sent_pdf_sha256', 'seller_logo_file_id', 'seller_logo_frozen', 'buyer_name', 'buyer_tax_code', 'buyer_address', 'buyer_email'])
+    .select(['id', 'deal_id', 'party_id', 'status', 'payment_status', 'version', 'valid_until', 'currency', 'subtotal', 'vat_amount', 'total', 'issuer_entity_id', 'sent_at', 'sent_pdf_sha256', 'seller_logo_file_id', 'seller_logo_frozen', 'buyer_name', 'buyer_tax_code', 'buyer_address', 'buyer_email'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', quoteId)
     .forUpdate()
@@ -248,6 +252,7 @@ export const quoteAccept = defineCommand({
         issuer_entity_id: quote.issuer_entity_id,
         number,
         order_date: acceptedOn,
+        currency: quote.currency,
         buyer_name: quote.buyer_name,
         buyer_tax_code: quote.buyer_tax_code,
         buyer_address: quote.buyer_address,
@@ -321,6 +326,12 @@ export const quoteDecline = defineCommand({
     const userId = userOf(ctx.actor);
     const quote = await loadQuoteForDecision(ctx, input.quoteId);
     await checkDecidable(ctx, quote, input.version);
+    if (quote.payment_status === 'paid') {
+      throw new DomainError('QUOTE_ALREADY_PAID', 409, 'Báo giá đã được xác nhận thanh toán nên không thể đánh dấu từ chối');
+    }
+    if (quote.payment_status === 'proposed') {
+      throw new DomainError('QUOTE_PAYMENT_PROPOSAL_PENDING', 409, 'Báo giá đang có đề xuất thanh toán chờ xác nhận; hãy xác nhận hoặc bỏ qua trước khi từ chối');
+    }
     const reason = input.reason === undefined || input.reason === null || input.reason === '' ? null : input.reason;
     await ctx.trx
       .updateTable('ludy_crm.quote')
@@ -359,6 +370,7 @@ interface SelfAcceptedQuoteRow {
   buyer_tax_code: string | null;
   buyer_address: string | null;
   buyer_email: string | null;
+  currency: string;
   subtotal: string;
   vat_amount: string;
   total: string;
@@ -465,6 +477,7 @@ async function ensurePublicAcceptedSalesOrder(
       issuer_entity_id: quote.issuer_entity_id,
       number: orderNumber,
       order_date: acceptedOn,
+      currency: quote.currency,
       buyer_name: quote.buyer_name,
       buyer_tax_code: quote.buyer_tax_code,
       buyer_address: quote.buyer_address,
@@ -549,6 +562,7 @@ export const quotePublicAcceptFinalize = defineCommand({
         'buyer_tax_code',
         'buyer_address',
         'buyer_email',
+        'currency',
         'subtotal',
         'vat_amount',
         'total',
@@ -633,6 +647,7 @@ export const quotePublicAcceptRecover = defineCommand({
         'q.buyer_tax_code',
         'q.buyer_address',
         'q.buyer_email',
+        'q.currency',
         'q.subtotal',
         'q.vat_amount',
         'q.total',
@@ -691,6 +706,7 @@ interface OrderRow {
   party_id: string;
   buyer_name: string;
   order_date: Date | string;
+  currency: string;
   status: string;
   subtotal: string;
   vat_amount: string;
@@ -718,6 +734,7 @@ function base(ctx: Reader) {
       'o.party_id',
       'o.buyer_name',
       'o.order_date',
+      'o.currency',
       'o.status',
       'o.subtotal',
       'o.vat_amount',
@@ -745,6 +762,7 @@ function summary(r: OrderRow): SalesOrderSummary {
     partyId: r.party_id,
     buyerName: r.buyer_name,
     orderDate: day(r.order_date),
+    currency: r.currency,
     status: r.status as SalesOrderStatus,
     subtotal: money(r.subtotal).toFixed(),
     vatAmount: money(r.vat_amount).toFixed(),
@@ -816,7 +834,7 @@ async function loadOrder(ctx: Reader, orderId: string): Promise<SalesOrder> {
   return {
     ...summary(row),
     issuerEntityId: extra.issuer_entity_id,
-    currency: 'VND',
+    currency: row.currency,
     buyer: buyerOf({ buyer_name: row.buyer_name, buyer_tax_code: extra.buyer_tax_code, buyer_address: extra.buyer_address, buyer_email: extra.buyer_email }),
     acceptedVia: (row.accepted_via as QuoteAcceptedVia | null) ?? null,
     cancelReason: extra.cancel_reason,
@@ -870,12 +888,13 @@ export const salesOrderHandoff = defineQuery({
   handler: async (ctx, input): Promise<SalesOrderHandoff> => {
     const order = await loadOrder(ctx, input.orderId);
     if (order.status !== 'confirmed') throw new DomainError('ORDER_CANCELLED', 409, 'Đơn hàng đã hủy nên không lập hóa đơn được');
+    const minorUnits = CURRENCY_MINOR_UNITS[order.currency] ?? 0;
     return {
       orderId: order.id,
       orderNumber: order.number,
       orderDate: order.orderDate,
       legalEntityId: order.issuerEntityId,
-      currency: 'VND',
+      currency: order.currency,
       buyer: order.buyer,
       lines: order.lines.map((l) => ({
         lineNo: l.lineNo,
@@ -888,7 +907,7 @@ export const salesOrderHandoff = defineQuery({
         discountPercent: l.discountPercent,
         discountAmount:
           l.kind === 'item' && l.quantity !== null && l.unitPrice !== null
-            ? money(l.quantity).times(money(l.unitPrice)).times(money(l.discountPercent)).dividedBy(100).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toFixed()
+            ? money(l.quantity).times(money(l.unitPrice)).times(money(l.discountPercent)).dividedBy(100).toDecimalPlaces(minorUnits, Decimal.ROUND_HALF_UP).toFixed()
             : '0',
         amount: l.amount,
         vatRate: l.vatRate,
@@ -905,10 +924,52 @@ export const salesOrderHandoff = defineQuery({
 // Cancel
 // ---------------------------------------------------------------------------------------------------------------
 
-// A confirmed order is cancelled with a reason, once. What Kế toán has made from it (a draft) is read from Kế toán and cannot be checked here (no module reads the other's
-// tables, ADR-0050 "Consequences"): the Orders screen disables the action while Kế toán says a line of the order is on a draft or issued (`einvoice.drafts.orderLines`, #3477), and a
-// draft is only a draft until finance issues it. That is a hint on the screen, not a rule: this command still cancels such an order (open point A7 of ADR-0050 stays open). An order
-// with a delivery that was not taken back is refused here (and by the database guard).
+// Serialize crm.sales_order.cancel and finance.einvoice.draft_from_order on the same (orgId, orderId) so a
+// concurrent cancel and fresh e-invoice draft cannot both succeed (#8198, ADR-0050 open point A7).
+function orderEinvoiceLockKey(orgId: string, orderId: string): string {
+  return `crm.sales_order.einvoice:${orgId.toLowerCase()}:${orderId.toLowerCase()}`;
+}
+
+// Refuse cancellation when Kế toán holds a drafted or issued e-invoice line for this order (#8198, ADR-0050 A7).
+// Reads Finance strictly through ctx.query('finance.einvoice_draft.order_lines') (zero cross-module table reads).
+// When Finance is not installed or disabled for the org, skips the check and lets cancellation proceed as today.
+async function assertOrderNotInvoiced(ctx: CommandContext, orderId: string): Promise<void> {
+  if (!ctx.installed('finance')) return;
+  if (ctx.appEnabled && !(await ctx.appEnabled('finance'))) return;
+  // Require whole-org legal-entity scope ('*') while Finance is enabled so Finance's le_scope RLS cannot hide an
+  // e-invoice draft or issued invoice stored under another legal entity (for example legacy rows or rows created
+  // while CRM was disabled) and let a partial-scope caller bypass the cancel guard.
+  const { rows: scopeRows } = await sql<{ scope: string[] | null }>`SELECT ludy_kernel.ctx_le_scope()::text[] AS scope`.execute(ctx.trx);
+  const scope = (scopeRows[0]?.scope ?? []).map((entry) => entry.toLowerCase());
+  if (!scope.includes('*')) {
+    throw new DomainError(
+      'FORBIDDEN',
+      403,
+      'Chỉ thành viên có phạm vi toàn doanh nghiệp mới có thể hủy đơn hàng khi bật Kế toán để kiểm tra đủ hóa đơn ở mọi pháp nhân',
+    );
+  }
+  const lookup = await ctx.query<OrderLineInvoiceStates>('finance.einvoice_draft.order_lines', { orderIds: [orderId] });
+  if (lookup.status !== 'ok') return;
+  const orderEntry = lookup.value.orders.find((entry) => entry.orderId === orderId);
+  if (!orderEntry || orderEntry.lines.length === 0) return;
+  if (orderEntry.lines.some((line) => line.state === 'issued')) {
+    throw new DomainError(
+      'ORDER_INVOICED',
+      409,
+      'Đơn hàng đã có hóa đơn điện tử phát hành nên không thể hủy; hãy lập hóa đơn điều chỉnh hoặc thay thế bên Kế toán',
+    );
+  }
+  throw new DomainError(
+    'ORDER_HAS_INVOICE_DRAFT',
+    409,
+    'Đơn hàng đang có nháp hóa đơn bên Kế toán, cần xóa hoặc xử lý nháp hóa đơn trước khi hủy',
+  );
+}
+
+// A confirmed order is cancelled with a reason, once. An order with a delivery that was not taken back is refused here
+// (and by the database guard). When Kế toán is installed and enabled, an order with an issued or drafted e-invoice line
+// is also refused here via Finance's read-only query `finance.einvoice_draft.order_lines` under a shared per-order
+// advisory lock with `finance.einvoice.draft_from_order` (#8198, closing ADR-0050 open point A7).
 export const salesOrderCancel = defineCommand({
   name: 'crm.sales_order.cancel',
   input: zSalesOrderCancel,
@@ -918,6 +979,7 @@ export const salesOrderCancel = defineCommand({
   target: (input) => ({ type: 'crm.sales_order', id: input.orderId }),
   handler: async (ctx, input): Promise<SalesOrderSummary> => {
     const userId = userOf(ctx.actor);
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${orderEinvoiceLockKey(ctx.orgId, input.orderId)}, 0))`.execute(ctx.trx);
     const order = await ctx.trx
       .selectFrom('ludy_crm.sales_order')
       .select(['id', 'deal_id', 'party_id', 'status', 'version'])
@@ -930,6 +992,7 @@ export const salesOrderCancel = defineCommand({
     if (order.version !== input.version) throw new DomainError('STALE_VERSION', 409, 'Đơn hàng này vừa được người khác sửa; hãy mở lại để xem bản mới');
     // A delivery nobody took back means goods left: the order is kept (the database guard says the same).
     if ((await loadDeliveries(ctx, order.id)).some((d) => !d.reversed)) throw new DomainError('ORDER_DELIVERED', 409, 'Đơn hàng đã giao hàng nên không hủy được');
+    await assertOrderNotInvoiced(ctx, order.id);
     await ctx.trx
       .updateTable('ludy_crm.sales_order')
       .set({ status: 'cancelled', cancelled_at: ctx.now, cancel_reason: input.reason, version: order.version + 1, updated_by: userId, updated_at: ctx.now })
@@ -1075,6 +1138,7 @@ export const salesOrderCommissionFacts = defineQuery({
         'o.created_by',
         'o.order_date',
         'o.status',
+        'o.currency',
         'o.subtotal',
         'o.vat_amount',
         'o.total',
@@ -1139,6 +1203,7 @@ export const salesOrderCommissionFacts = defineQuery({
       createdBy: r.created_by ?? null,
       orderDate: day(r.order_date),
       status: r.status as SalesOrderStatus,
+      currency: r.currency,
       subtotal: r.subtotal,
       vatAmount: r.vat_amount,
       total: r.total,

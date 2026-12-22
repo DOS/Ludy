@@ -60,52 +60,99 @@ interface PendingEntry {
 // #10803 (Projects Wave 35A Slice 1, graduated from Step 0 #10807): ludy_projects.portal_csat_submit graduated to CHECKED below.
 // #10875 (Email Huong 2 Slice 2, graduated from Step 0 #10885): ludy_email.api_v1_resolve_send_context(text,text,uuid,text) graduated to CHECKED and ludy_email.api_guard_resume(timestamp with time zone) graduated to EXEMPT below.
 // #11031 (Projects Wave 36A Slice 1, graduated from Step 0 #10977): ludy_projects.work_order_public_{view,preflight_attachment,record_attachment,submit} graduated to CHECKED below.
+// #11080 (Projects Wave 36A follow-up, graduated from Step 0 #11199): ludy_projects.work_order_public_delete_attachment graduated to CHECKED below.
 const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
-  // #11199 (Step 0 -> #11080): public subcontractor work order pending attachment removal RPC.
+  // #11285 (eSign Wave 37C Slice 105): ludy_sign.public_record_page_engagement(text,integer,integer) graduated to CHECKED below.
+  // #11757 (Messenger Pillar 2, graduated from Step 0 #11777): ludy_messenger.incoming_webhook_{resolve,post} graduated to CHECKED below.
+  // #11819 (External Email API v1.3, Step 0): orgless ludy_app definers enforcing ludy_kernel.org_app_on(..., 'email') + entitledTo(..., 'email') in email-api-v1.ts.
   {
-    fn: 'ludy_projects.work_order_public_delete_attachment(text,uuid)',
+    fn: 'ludy_email.api_v1_send(text,text,text,text,text,text,jsonb,text,timestamp with time zone,jsonb)',
+    app: 'email',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'email-api-v1.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#11819 (External Email API v1.3 Step 0: scheduled sendAt and custom tags overload for api_v1_send gated by email:send scope, org_app_on(org_id, email), and edge entitledTo)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_email.api_v1_resolve_batch_context(text,text[],uuid[],text[])',
+    app: 'email',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'email-api-v1.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#11819 (External Email API v1.3 Step 0: batch sender domain and template resolver gated by email:send scope, org_app_on(org_id, email), and edge entitledTo)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_email.api_v1_send_batch(text,text,text,jsonb)',
+    app: 'email',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'email-api-v1.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#11819 (External Email API v1.3 Step 0: idempotent batch transactional send for 1..100 items gated by email:send scope, org_app_on(org_id, email), and edge entitledTo)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_email.api_v1_message_cancel(text,uuid)',
+    app: 'email',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'email-api-v1.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#11819 (External Email API v1.3 Step 0: atomic cancel for still-scheduled source = email.api_v1 messages gated by email:send scope, org_app_on(org_id, email), and edge entitledTo)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_email.api_v1_suppressions_list(text,text,text,integer,integer)',
+    app: 'email',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'email-api-v1.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#11819 (External Email API v1.3 Step 0: paginated org-scoped suppression list read with masked hash prefixes gated by email:read scope, org_app_on(org_id, email), and edge entitledTo)',
+    expires: '2027-07-31',
+  },
+  // #11829 (Projects Wave 37C Slice 1, Step 0b #11836): orgless ludy_app definers enforcing ludy_kernel.org_app_on(..., 'projects') + publicPageAllowed in projects-portal.ts.
+  {
+    fn: 'ludy_projects.portal_defect_submit(text,text,text,text,text,uuid,text,text,text,text)',
     app: 'projects',
     mode: 'direct',
     entitlement: 'public_page_gate',
-    callerFile: 'projects-work-order-link.ts',
+    callerFile: 'projects-portal.ts',
     secdef: true,
     appExecutable: true,
-    reason: '#11080 subcontractor pending attachment removal',
-    expires: '2027-01-20',
-  },
-  // #11262 (eSign Wave 37C Slice 105 Step 0): privacy-preserving page-by-page signer engagement telemetry RPC.
-  {
-    fn: 'ludy_sign.public_record_page_engagement(text,integer,integer)',
-    app: 'sign',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'sign-link.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#11262 (eSign Wave 37C Slice 105 privacy-preserving page-by-page signer engagement telemetry RPC enforcing org_app_on(org_id, sign) and passcode verification)',
-    expires: '2027-06-30',
+    reason: '#11836 (Wave 37C Step 0b for #11829: public client portal warranty defect intake definer gated by org_app_on(org_id, projects), allow_defect_intake, optional OTP, and publicPageAllowed)',
+    expires: '2027-07-31',
   },
   {
-    fn: 'ludy_messenger.incoming_webhook_resolve(text)',
-    app: 'messenger',
+    fn: 'ludy_projects.portal_defect_photo_preflight(text,uuid,text)',
+    app: 'projects',
     mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'messenger-incoming-webhook.ts',
+    entitlement: 'public_page_gate',
+    callerFile: 'projects-portal.ts',
     secdef: true,
     appExecutable: true,
-    reason: '#11757 (Messenger Pillar 2 incoming webhook lookup checking org_app_on, Step 1 pending)',
-    expires: '2027-06-30',
+    reason: '#11836 (Wave 37C Step 0b for #11829: public client portal warranty defect photo preflight definer gated by org_app_on(org_id, projects), allow_defect_intake, optional OTP, and publicPageAllowed)',
+    expires: '2027-07-31',
   },
   {
-    fn: 'ludy_messenger.incoming_webhook_post(uuid,uuid,uuid,text,text,jsonb,text)',
-    app: 'messenger',
+    fn: 'ludy_projects.portal_defect_photo_commit(text,uuid,text,text,text,text,bigint,text)',
+    app: 'projects',
     mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'messenger-incoming-webhook.ts',
+    entitlement: 'public_page_gate',
+    callerFile: 'projects-portal.ts',
     secdef: true,
     appExecutable: true,
-    reason: '#11757 (Messenger Pillar 2 incoming webhook app message post checking org_app_on, Step 1 pending)',
-    expires: '2027-06-30',
+    reason: '#11836 (Wave 37C Step 0b for #11829: public client portal warranty defect photo commit definer gated by org_app_on(org_id, projects), allow_defect_intake, optional OTP, and publicPageAllowed)',
+    expires: '2027-07-31',
   },
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
@@ -114,70 +161,12 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
 // not gate on org_app_on on purpose (a stream that ended must end its capture even when the app was switched off meanwhile, a keeping duty). They write org rows, so the promotion target is CHECKED (which
 // verifies the org_app_on claim in the SQL body) for ring and launch claim; the date is the longest this may stay pending.
 const BOT_RTMS_PENDING: PendingEntry = { reason: '#7112 (meeting bot RTMS wiring, launch route not built yet)', expires: '2027-01-31' };
-const MESSENGER_WEBHOOK_PENDING: PendingEntry = { reason: '#11757 (Messenger Pillar 2 incoming and outgoing webhooks, Step 1 pending)', expires: '2027-06-30' };
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
   // #10094 (Stage 38B S38B-1): all 8 ludy_hr sealed rotating QR & kiosk PIN definers graduated to EXEMPT below.
   // #10370 (External Email API v1.1 Slice 3): all 8 ludy_email.webhook_* sealed definers graduated to EXEMPT below.
-  [
-    'ludy_messenger.incoming_webhook_list(uuid)',
-    'sealed-context owner/admin definer listing channel-scoped incoming webhook metadata (never returning token hashes) after Runtime enforces MODULE_OFF and RBAC (#11757)',
-    MESSENGER_WEBHOOK_PENDING,
-  ],
-  [
-    'ludy_messenger.incoming_webhook_create(uuid,uuid,text,text,text,text,text)',
-    'sealed-context owner/admin definer creating a channel-scoped incoming webhook storing SHA-256 hook key and token hashes only after Runtime enforces MODULE_OFF and RBAC (#11757)',
-    MESSENGER_WEBHOOK_PENDING,
-  ],
-  [
-    'ludy_messenger.incoming_webhook_rotate(uuid,text,text)',
-    'sealed-context owner/admin definer rotating an incoming webhook token hash with 24h dual-token grace after Runtime enforces MODULE_OFF and RBAC (#11757)',
-    MESSENGER_WEBHOOK_PENDING,
-  ],
-  [
-    'ludy_messenger.incoming_webhook_revoke(uuid)',
-    'sealed-context owner/admin definer revoking an incoming webhook and clearing grace-window hashes after Runtime enforces MODULE_OFF and RBAC (#11757)',
-    MESSENGER_WEBHOOK_PENDING,
-  ],
-  [
-    'ludy_messenger.outgoing_webhook_list(uuid)',
-    'sealed-context owner/admin definer listing outgoing webhook metadata (never returning sealed envelopes) after Runtime enforces MODULE_OFF and RBAC (#11757)',
-    MESSENGER_WEBHOOK_PENDING,
-  ],
-  [
-    'ludy_messenger.outgoing_webhook_create(uuid,uuid,text,text,text[],boolean,text,text,text)',
-    'sealed-context owner/admin definer creating an outgoing webhook with CredentialBroker-sealed HMAC secret envelope after Runtime enforces MODULE_OFF and RBAC (#11757)',
-    MESSENGER_WEBHOOK_PENDING,
-  ],
-  [
-    'ludy_messenger.outgoing_webhook_update(uuid,text,text,text[],boolean)',
-    'sealed-context owner/admin definer updating an outgoing webhook endpoint URL, event list, or enabled flag after Runtime enforces MODULE_OFF and RBAC (#11757)',
-    MESSENGER_WEBHOOK_PENDING,
-  ],
-  [
-    'ludy_messenger.outgoing_webhook_rotate(uuid,text,text,text)',
-    'sealed-context owner/admin definer rotating an outgoing webhook sealed HMAC secret with 24h grace window after Runtime enforces MODULE_OFF and RBAC (#11757)',
-    MESSENGER_WEBHOOK_PENDING,
-  ],
-  [
-    'ludy_messenger.outgoing_webhook_delete(uuid)',
-    'sealed-context owner/admin definer deleting an outgoing webhook endpoint after Runtime enforces MODULE_OFF and RBAC (#11757)',
-    MESSENGER_WEBHOOK_PENDING,
-  ],
-  [
-    'ludy_messenger.outgoing_webhook_ping(uuid)',
-    'sealed-context owner/admin definer enqueueing a rate-limited ping delivery for an outgoing webhook after Runtime enforces MODULE_OFF and RBAC (#11757)',
-    MESSENGER_WEBHOOK_PENDING,
-  ],
-  [
-    'ludy_messenger.outgoing_webhook_deliveries_list(uuid,integer,text)',
-    'sealed-context owner/admin definer listing outgoing webhook delivery metadata after Runtime enforces MODULE_OFF and RBAC (#11757)',
-    MESSENGER_WEBHOOK_PENDING,
-  ],
-  [
-    'ludy_messenger.outgoing_webhook_enqueue_event(text,uuid,uuid,text,text,boolean,timestamp with time zone)',
-    'sealed-context definer enqueueing safe metadata-only outgoing webhook deliveries for matching Messenger events after Runtime enforces MODULE_OFF (#11757)',
-    MESSENGER_WEBHOOK_PENDING,
-  ],
+  // #11135 (Stage 39D S39D-1, Step 0 #11143 -> S39D-1): ludy_hr.manager_headcount_budget_slots(uuid,integer) graduated to EXEMPT below.
+  // #11552 (Step 0 #11563 -> Step 1): ludy_sign.ca_connection_update_session_cas(uuid,text,text,text,text,text) graduated to EXEMPT below.
+  // #11757 (Messenger Pillar 2, graduated from Step 0 #11777): all 12 ludy_messenger.*_webhook_* sealed definers graduated to EXEMPT below.
   [
     'ludy_meetings.bot_rtms_launch_claim(text)',
     'orgless launch claim for the bot agent (claims one bound, unlaunched session and replaces its grant hash in one statement; only a waiting, unexpired session; org_app_on, active tenant and recorder checked in SQL; reached only through the launch route behind the deployment secret, which waits for the owner decision on ADR-0052)',
@@ -234,81 +223,12 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     { reason: '#10383 (one-time Ludy welcome email atomic claim, Step 1 PR pending)', expires: '2027-06-30' },
   ],
   [
-    'ludy_hr.manager_headcount_budget_slots(uuid,integer)',
-    'sealed-context definer (requires ctx_org_id, ctx_user_id, ctx_le_scope, and owner/admin or active L1 department/branch manager scope); only reachable after Runtime enforces MODULE_OFF and entitlement, and returns strictly non-monetary headcount slot columns with zero VND fields (#11135)',
-    { reason: '#11135 (Stage 39D S39D-1 salary-isolated manager headcount budget slots definer, Step 1 PR pending)', expires: '2027-07-31' },
-  ],
-  [
     'ludy_finance.configure_global_books(uuid,text,integer)',
     "sealed-context definer (requires ctx_org_id, ctx_user_id owner/admin role, ludy_kernel.org_app_on(ctx_org_id, 'finance'), active global tenant, period_lock FOR UPDATE, and zero posted journal entries or pending posting proposals); configures international books regime and optional fiscal year-end before first posting (#11393)",
     { reason: '#11393 (International Accounting Standards Slice 1 configure_global_books definer, Step 1 PR pending)', expires: '2027-06-30' },
   ],
-  [
-    'ludy_sign.ca_connection_update_session_cas(uuid,text,text,text,text,text)',
-    'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement',
-    { reason: '#11552 (Step 0: pre-register atomic CAS definer for CA 2FA OTP session updates)', expires: '2027-02-28' },
-  ],
-  // #11699 (Accounting Partner Connect Slice 1, ADR-0070): pre-registered partner_grant_* and partner_access_audit_record definers mirroring mcp_grant_*.
-  [
-    'ludy_kernel.partner_grant_account_email(uuid)',
-    'ludy_kernel core OAuth partner grant definer reading the consenting user email for AUTH_ALLOWED_EMAILS checks without mutating last_used_at (kernel is always effective per ADR-0053, #11699)',
-    { reason: '#11699 (Accounting Partner Connect Slice 1 partner_grant_account_email definer, Step 1 PR pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_kernel.partner_grant_approve(text,text,text,text[],text,timestamp with time zone)',
-    'sealed-context ludy_kernel OAuth partner grant definer (requires ctx_org_id, ctx_user_id active owner/admin role, valid partner scopes) recording a legal-entity-scoped partner_grant and revoking any prior grant for the same org and client (#11699)',
-    { reason: '#11699 (Accounting Partner Connect Slice 1 partner_grant_approve definer, Step 1 PR pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_kernel.partner_grant_check(uuid,uuid,uuid)',
-    'ludy_kernel core OAuth partner grant transaction re-check definer verifying partner_grant_standing(grant_id, org_id, user_id) inside each request transaction and raising PARTNER_GRANT_INVALID on revocation, expiry, or role demotion (#11699)',
-    { reason: '#11699 (Accounting Partner Connect Slice 1 partner_grant_check definer, Step 1 PR pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_kernel.partner_grant_for_oauth(text)',
-    'ludy_kernel core OAuth authorization server definer resolving live partner_grant standing by oauth_grant_id for token minting and refresh refusal on revoke, expiry, or actor demotion (#11699)',
-    { reason: '#11699 (Accounting Partner Connect Slice 1 partner_grant_for_oauth definer, Step 1 PR pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_kernel.partner_grant_list()',
-    'sealed-context ludy_kernel OAuth partner grant definer (requires ctx_org_id, ctx_user_id owner/admin role) listing active and recently revoked or expired partner grants of the org in context without exposing tokens (#11699)',
-    { reason: '#11699 (Accounting Partner Connect Slice 1 partner_grant_list definer, Step 1 PR pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_kernel.partner_grant_revoke(uuid)',
-    'sealed-context ludy_kernel OAuth partner grant definer (requires ctx_org_id, ctx_user_id owner/admin or consenting user) marking revoked_at and revoked_by and atomically destroying associated oauth_record refresh tokens and codes (#11699)',
-    { reason: '#11699 (Accounting Partner Connect Slice 1 partner_grant_revoke definer, Step 1 PR pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_kernel.partner_grant_standing(uuid,uuid,uuid)',
-    'ludy_kernel core OAuth partner grant standing predicate checking active tenant, non-revoked unexpired partner_grant, and live owner/admin membership of consented_by (#11699)',
-    { reason: '#11699 (Accounting Partner Connect Slice 1 partner_grant_standing definer, Step 1 PR pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_kernel.partner_grant_verify(uuid,text)',
-    'ludy_kernel core OAuth partner grant edge verification definer checking partner_grant_standing for (grant_id, client_id) and throttling last_used_at updates (#11699)',
-    { reason: '#11699 (Accounting Partner Connect Slice 1 partner_grant_verify definer, Step 1 PR pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_finance.partner_access_audit_record(uuid,uuid,text,text,text,text,integer,text)',
-    'sealed partner access audit definer appending one immutable row into ludy_finance.partner_access_audit after verifying (org_id, grant_id) ownership in ludy_kernel.partner_grant; stores structured endpoint, scope, status, and opaque request_ref only (#11699)',
-    { reason: '#11699 (Accounting Partner Connect Slice 1 partner_access_audit_record definer, Step 1 PR pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_kernel.external_mcp_secret_put(uuid,text,bytea)',
-    'sealed-context ludy_kernel definer (requires ctx_org_id, ctx_user_id, active tenant, and owner/admin role); stores CredentialBroker-sealed bearer/OAuth token envelope for an org external Remote MCP server (kernel is always effective per ADR-0053, #11758)',
-    { reason: '#11758 (Pillar 3 External MCP server secret seal definer, Step 1 PR pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_kernel.external_mcp_secret_get(uuid)',
-    'sealed-context ludy_kernel definer (requires ctx_org_id, active tenant, and active org member role in user context, limiting non-admin members to enabled servers); reads CredentialBroker-sealed token envelope for SSRF-guarded MCP calls (kernel is always effective per ADR-0053, #11758)',
-    { reason: '#11758 (Pillar 3 External MCP server secret read definer, Step 1 PR pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_kernel.external_mcp_secret_drop(uuid)',
-    'sealed-context ludy_kernel definer (requires ctx_org_id, ctx_user_id, active tenant, and owner/admin role); drops CredentialBroker-sealed token envelope when removing or clearing credentials of an external Remote MCP server (kernel is always effective per ADR-0053, #11758)',
-    { reason: '#11758 (Pillar 3 External MCP server secret drop definer, Step 1 PR pending)', expires: '2027-06-30' },
-  ],
+  // #11699 (Accounting Partner Connect Slice 1, graduated from Step 0 #11706, ADR-0070): all 9 partner_grant_* and partner_access_audit_record definers graduated to EXEMPT below.
+  // #11758 (Pillar 3 External MCP Connectors, graduated from Step 0 #11796): all 3 external_mcp_secret_{put,get,drop} definers graduated to EXEMPT below.
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
@@ -368,6 +288,7 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_sign.public_pdf_source(text,uuid)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.public_verify_certificate(text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.public_record_view(text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_record_page_engagement(text,integer,integer)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.public_request_otp(text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.public_request_otp(text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.public_verify_otp(text,text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
@@ -436,6 +357,7 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_projects.work_order_public_preflight_attachment(text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-work-order-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.work_order_public_record_attachment(text,uuid,text,text,integer,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-work-order-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.work_order_public_submit(text,numeric,text,jsonb,jsonb,text,text,uuid[],text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-work-order-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.work_order_public_delete_attachment(text,uuid)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-work-order-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.github_webhook_hook_find(text)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-github-webhook.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.github_webhook_hook_put(uuid,text,integer,text,text,text,bytea)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-github-webhook.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_hr.public_careers_resolve_opening(text,uuid)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-careers-http.ts', secdef: true, appExecutable: true },
@@ -489,6 +411,8 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_finance.document_request_public_record_upload(text,uuid,text,text,integer,text,text,text)', app: 'finance', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'document-request-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_finance.balance_confirmation_public_view(text)', app: 'finance', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'balance-confirm-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_finance.balance_confirmation_public_respond(text,text,text,text,numeric)', app: 'finance', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'balance-confirm-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_messenger.incoming_webhook_resolve(text)', app: 'messenger', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'messenger-incoming-webhook.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_messenger.incoming_webhook_post(uuid,uuid,uuid,text,text,jsonb,text)', app: 'messenger', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'messenger-incoming-webhook.ts', secdef: true, appExecutable: true },
 ];
 
 // Every SECURITY DEFINER in ludy_* schemas executable by ludy_app that is not a public/webhook org-lookup definer.
@@ -601,6 +525,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_hr.lock_active_department_l1_actor(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.lock_active_department_manager(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.lock_shift_employee_active(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.manager_headcount_budget_slots(uuid,integer)', 'sealed-context definer (requires ctx_org_id, ctx_user_id, ctx_le_scope, and owner/admin or active L1 department/branch manager scope); only reachable after Runtime enforces MODULE_OFF and entitlement, and returns strictly non-monetary headcount slot columns with zero VND fields (#11135)'],
   ['ludy_hr.okr_department_owner_allowed(uuid,uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.okr_employee_in_department(uuid,uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.okr_employee_is_erased(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
@@ -677,6 +602,9 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_kernel.enter_mcp_company_write_context(uuid,uuid,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.enter_mcp_member_context(uuid,uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.enter_user_context(uuid,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.external_mcp_secret_drop(uuid)', 'sealed-context ludy_kernel definer (requires ctx_org_id, ctx_user_id, active tenant, and owner/admin role); drops CredentialBroker-sealed token envelope for an external Remote MCP server (kernel is always effective per ADR-0053, #11758)'],
+  ['ludy_kernel.external_mcp_secret_get(uuid)', 'sealed-context ludy_kernel definer (requires ctx_org_id, active tenant, and active org member role in user context, limiting non-admin members to enabled servers); reads CredentialBroker-sealed token envelope for SSRF-guarded MCP calls (kernel is always effective per ADR-0053, #11758)'],
+  ['ludy_kernel.external_mcp_secret_put(uuid,text,bytea)', 'sealed-context ludy_kernel definer (requires ctx_org_id, ctx_user_id, active tenant, and owner/admin role); stores CredentialBroker-sealed bearer/OAuth token envelope for an org external Remote MCP server (kernel is always effective per ADR-0053, #11758)'],
   ['ludy_kernel.external_org_list_for_user(uuid,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053; ADR-0068 list externally synced orgs for user and issuer)'],
   ['ludy_kernel.external_org_lookup(text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053; ADR-0068 immutable external org lookup)'],
   ['ludy_kernel.external_org_provision_or_link(uuid,text,text,text,text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053; ADR-0068 atomic external org provision-or-link)'],
@@ -725,6 +653,15 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_kernel.mcp_grant_set_coworker(uuid,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.mcp_grant_standing(uuid,uuid,uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.mcp_grant_verify(uuid,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.partner_grant_account_email(uuid)', 'ludy_kernel core OAuth partner grant definer reading the consenting user email for AUTH_ALLOWED_EMAILS checks without mutating last_used_at (kernel is always effective per ADR-0053, #11699)'],
+  ['ludy_kernel.partner_grant_approve(text,text,text,text[],text,timestamp with time zone)', 'sealed-context ludy_kernel OAuth partner grant definer (requires ctx_org_id, ctx_user_id active owner/admin role, valid partner scopes) recording a legal-entity-scoped partner_grant and revoking any prior grant for the same org and client (#11699)'],
+  ['ludy_kernel.partner_grant_check(uuid,uuid,uuid)', 'ludy_kernel core OAuth partner grant transaction re-check definer verifying partner_grant_standing(grant_id, org_id, user_id) inside each request transaction and raising PARTNER_GRANT_INVALID on revocation, expiry, or role demotion (#11699)'],
+  ['ludy_kernel.partner_grant_for_oauth(text)', 'ludy_kernel core OAuth authorization server definer resolving live partner_grant standing by oauth_grant_id for token minting and refresh refusal on revoke, expiry, or actor demotion (#11699)'],
+  ['ludy_kernel.partner_grant_list()', 'sealed-context ludy_kernel OAuth partner grant definer (requires ctx_org_id, ctx_user_id owner/admin role) listing active and recently revoked or expired partner grants of the org in context without exposing tokens (#11699)'],
+  ['ludy_kernel.partner_grant_revoke(uuid)', 'sealed-context ludy_kernel OAuth partner grant definer (requires ctx_org_id, ctx_user_id owner/admin or consenting user) marking revoked_at and revoked_by and atomically destroying associated oauth_record refresh tokens and codes (#11699)'],
+  ['ludy_kernel.partner_grant_standing(uuid,uuid,uuid)', 'ludy_kernel core OAuth partner grant standing predicate checking active tenant, non-revoked unexpired partner_grant, and live owner/admin membership of consented_by (#11699)'],
+  ['ludy_kernel.partner_grant_verify(uuid,text)', 'ludy_kernel core OAuth partner grant edge verification definer checking partner_grant_standing for (grant_id, client_id) and throttling last_used_at updates (#11699)'],
+  ['ludy_finance.partner_access_audit_record(uuid,uuid,text,text,text,text,integer,text)', 'sealed partner access audit definer appending one immutable row into ludy_finance.partner_access_audit after verifying (org_id, grant_id) ownership in ludy_kernel.partner_grant; stores structured endpoint, scope, status, and opaque request_ref only (#11699)'],
   ['ludy_kernel.mcp_member_grant_approve(text,text,text,text[],text,timestamp with time zone)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.mcp_member_grants_for_user(uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.mcp_member_grants_get()', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
@@ -905,6 +842,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_sign.ca_connection_list()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_sign.ca_connection_lookup_id(text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_sign.ca_connection_record_test(uuid,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.ca_connection_update_session_cas(uuid,text,text,text,text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement'],
   ['ludy_sign.ca_connection_upsert(uuid,text,text,text,text,text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_sign.can_access_meeting_minutes_envelope(uuid,uuid,uuid)', 'ludy_tenant RLS/policy or sealed-query helper; executes only within Runtime-gated queries/commands that enforce MODULE_OFF and entitlement'],
   ['ludy_sign.can_access_meeting_minutes_envelope_row(uuid,uuid,uuid,text,boolean,uuid[])', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
@@ -964,6 +902,18 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_kernel.api_key_rotate(uuid,uuid,text,text,text,timestamp with time zone)', 'sealed-context definer (requires ctx_org_id, ctx_user_id, owner/admin role, and human user actor with ctx_agent_id IS NULL); atomically mints a replacement org API key inheriting scopes and applies immediate or 24h/72h grace expiry to the source key only through authenticated kernel.api_key.rotate command (#10876)'],
   ['ludy_email.api_daily_usage_today()', 'sealed-context definer (requires ctx_org_id and ctx_user_id); returns integer count of today API sends only after Runtime enforces MODULE_OFF and entitlement (#10368)'],
   ['ludy_email.api_guard_resume(timestamp with time zone)', 'sealed-context definer (requires ctx_org_id, ctx_user_id, owner/admin role, and human user actor with ctx_agent_id IS NULL); clears api_guard_paused_at and resets api_guard_resumed_at only after Runtime enforces MODULE_OFF and entitlement via email.api_guard.resume (#10875)'],
+  ['ludy_messenger.incoming_webhook_list(uuid)', 'sealed-context owner/admin definer listing channel-scoped incoming webhook metadata (never returning token hashes) after Runtime enforces MODULE_OFF and RBAC (#11757)'],
+  ['ludy_messenger.incoming_webhook_create(uuid,uuid,text,text,text,text,text)', 'sealed-context owner/admin definer creating a channel-scoped incoming webhook storing SHA-256 hook key and token hashes only after Runtime enforces MODULE_OFF and RBAC (#11757)'],
+  ['ludy_messenger.incoming_webhook_rotate(uuid,text,text)', 'sealed-context owner/admin definer rotating an incoming webhook token hash with 24h dual-token grace after Runtime enforces MODULE_OFF and RBAC (#11757)'],
+  ['ludy_messenger.incoming_webhook_revoke(uuid)', 'sealed-context owner/admin definer revoking an incoming webhook and clearing grace-window hashes after Runtime enforces MODULE_OFF and RBAC (#11757)'],
+  ['ludy_messenger.outgoing_webhook_list(uuid)', 'sealed-context owner/admin definer listing outgoing webhook metadata (never returning sealed envelopes) after Runtime enforces MODULE_OFF and RBAC (#11757)'],
+  ['ludy_messenger.outgoing_webhook_create(uuid,uuid,text,text,text[],boolean,text,text,text)', 'sealed-context owner/admin definer creating an outgoing webhook with CredentialBroker-sealed HMAC secret envelope after Runtime enforces MODULE_OFF and RBAC (#11757)'],
+  ['ludy_messenger.outgoing_webhook_update(uuid,text,text,text[],boolean)', 'sealed-context owner/admin definer updating an outgoing webhook endpoint URL, event list, or enabled flag after Runtime enforces MODULE_OFF and RBAC (#11757)'],
+  ['ludy_messenger.outgoing_webhook_rotate(uuid,text,text,text)', 'sealed-context owner/admin definer rotating an outgoing webhook sealed HMAC secret with 24h grace window after Runtime enforces MODULE_OFF and RBAC (#11757)'],
+  ['ludy_messenger.outgoing_webhook_delete(uuid)', 'sealed-context owner/admin definer deleting an outgoing webhook endpoint after Runtime enforces MODULE_OFF and RBAC (#11757)'],
+  ['ludy_messenger.outgoing_webhook_ping(uuid)', 'sealed-context owner/admin definer enqueueing a rate-limited ping delivery for an outgoing webhook after Runtime enforces MODULE_OFF and RBAC (#11757)'],
+  ['ludy_messenger.outgoing_webhook_deliveries_list(uuid,integer,text)', 'sealed-context owner/admin definer listing outgoing webhook delivery metadata after Runtime enforces MODULE_OFF and RBAC (#11757)'],
+  ['ludy_messenger.outgoing_webhook_enqueue_event(text,uuid,uuid,text,text,boolean,timestamp with time zone)', 'sealed-context definer enforcing ctx_org_id, ctx_actor_type, and channel access to enqueue safe metadata-only outgoing webhook deliveries after Runtime enforces MODULE_OFF (#11757)'],
 ];
 function escapeRegex(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

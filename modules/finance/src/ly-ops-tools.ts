@@ -162,6 +162,7 @@ export interface LyFinanceToolActorContext {
   readonly actor: UserActor;
   readonly orgId: string;
   readonly legalEntityId?: string | undefined;
+  readonly currency?: string | undefined;
   readonly shield?: PiiShield | undefined;
   readonly step?: number | undefined;
 }
@@ -202,6 +203,11 @@ function isForbiddenError(err: unknown): err is DomainError {
 
 function optionalField<K extends string, V>(key: K, value: V | undefined): Partial<Record<K, V>> {
   return value === undefined ? {} : ({ [key]: value } as Partial<Record<K, V>>);
+}
+
+function normalizeToolCurrency(currency: string | undefined): string {
+  const trimmed = currency?.trim().toUpperCase();
+  return trimmed && /^[A-Z]{3}$/.test(trimmed) ? trimmed : 'VND';
 }
 
 interface RawToolOutput {
@@ -592,6 +598,7 @@ export async function executeLyFinanceTool(
   }
 
   const shield = actorCtx.shield ?? createPiiShield();
+  const bookCurrency = normalizeToolCurrency(actorCtx.currency);
   const queryOpts = { actor: actorCtx.actor, orgId: actorCtx.orgId };
   const startedAt = Date.now();
 
@@ -624,7 +631,14 @@ export async function executeLyFinanceTool(
         break;
     }
 
-    const maskedPayload = shield.maskValue(rawOutput.payload);
+    const enrichedPayload =
+      typeof rawOutput.payload === 'object' &&
+      rawOutput.payload !== null &&
+      !Array.isArray(rawOutput.payload) &&
+      !Object.hasOwn(rawOutput.payload, 'currency')
+        ? { ...(rawOutput.payload as Record<string, unknown>), currency: bookCurrency }
+        : rawOutput.payload;
+    const maskedPayload = shield.maskValue(enrichedPayload);
     const durationMs = Math.max(0, Date.now() - startedAt);
     const traceChip: LyFinanceToolTraceChip = {
       tool: toolName,

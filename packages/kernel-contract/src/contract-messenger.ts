@@ -27,6 +27,29 @@ import {
   zMessengerReadCursorView,
   zMessengerReadMarkInput,
 } from './messenger.ts';
+import {
+  zMessengerIncomingWebhookCreateInput,
+  zMessengerIncomingWebhookCreateResult,
+  zMessengerIncomingWebhookListInput,
+  zMessengerIncomingWebhookRecord,
+  zMessengerIncomingWebhookRevokeInput,
+  zMessengerIncomingWebhookRotateInput,
+  zMessengerIncomingWebhookRotateResult,
+  zMessengerIncomingWebhookTestInput,
+  zMessengerOutgoingWebhookCreateInput,
+  zMessengerOutgoingWebhookCreateResult,
+  zMessengerOutgoingWebhookDeleteInput,
+  zMessengerOutgoingWebhookDeliveriesInput,
+  zMessengerOutgoingWebhookDeliveryRecord,
+  zMessengerOutgoingWebhookListInput,
+  zMessengerOutgoingWebhookListResult,
+  zMessengerOutgoingWebhookPingInput,
+  zMessengerOutgoingWebhookPingResult,
+  zMessengerOutgoingWebhookRecord,
+  zMessengerOutgoingWebhookRotateInput,
+  zMessengerOutgoingWebhookRotateResult,
+  zMessengerOutgoingWebhookUpdateInput,
+} from './messenger-webhooks.ts';
 
 const zIdempotencyKey = z.string().min(1).max(128).optional();
 
@@ -65,4 +88,40 @@ export const messengerContract = {
   readMark: oc
     .input(zMessengerReadMarkInput.extend({ idempotencyKey: zIdempotencyKey }))
     .output(zMessengerReadCursorView),
+  incomingWebhookList: oc
+    .input(zMessengerIncomingWebhookListInput)
+    .output(z.array(zMessengerIncomingWebhookRecord)),
+  incomingWebhookCreate: oc
+    .input(zMessengerIncomingWebhookCreateInput)
+    .output(zMessengerIncomingWebhookCreateResult),
+  incomingWebhookRotate: oc
+    .input(zMessengerIncomingWebhookRotateInput)
+    .output(zMessengerIncomingWebhookRotateResult),
+  incomingWebhookRevoke: oc
+    .input(zMessengerIncomingWebhookRevokeInput.extend({ idempotencyKey: zIdempotencyKey }))
+    .output(zMessengerIncomingWebhookRecord),
+  incomingWebhookTest: oc
+    .input(zMessengerIncomingWebhookTestInput.extend({ idempotencyKey: zIdempotencyKey }))
+    .output(z.object({ message: zMessengerMessageView })),
+  outgoingWebhookList: oc
+    .input(zMessengerOutgoingWebhookListInput)
+    .output(zMessengerOutgoingWebhookListResult),
+  outgoingWebhookCreate: oc
+    .input(zMessengerOutgoingWebhookCreateInput)
+    .output(zMessengerOutgoingWebhookCreateResult),
+  outgoingWebhookUpdate: oc
+    .input(zMessengerOutgoingWebhookUpdateInput.extend({ idempotencyKey: zIdempotencyKey }))
+    .output(zMessengerOutgoingWebhookRecord),
+  outgoingWebhookRotate: oc
+    .input(zMessengerOutgoingWebhookRotateInput)
+    .output(zMessengerOutgoingWebhookRotateResult),
+  outgoingWebhookDelete: oc
+    .input(zMessengerOutgoingWebhookDeleteInput.extend({ idempotencyKey: zIdempotencyKey }))
+    .output(z.object({ deleted: z.boolean() })),
+  outgoingWebhookPing: oc
+    .input(zMessengerOutgoingWebhookPingInput.extend({ idempotencyKey: zIdempotencyKey }))
+    .output(zMessengerOutgoingWebhookPingResult),
+  outgoingWebhookDeliveries: oc
+    .input(zMessengerOutgoingWebhookDeliveriesInput)
+    .output(z.object({ items: z.array(zMessengerOutgoingWebhookDeliveryRecord) })),
 };

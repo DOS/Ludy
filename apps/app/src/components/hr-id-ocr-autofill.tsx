@@ -15,11 +15,13 @@ import {
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { ErrorText } from './ui.tsx';
 import { client, errorMessage } from '../lib/api.ts';
 
 export interface HrIdOcrAutofillProps {
   mode: 'self' | 'admin';
+  compact?: boolean;
   disabled?: boolean;
   onRunOcr?: (input: HrIdOcrAutofillInput) => Promise<HrIdOcrAutofillResult>;
   onApplyDraft: (draft: HrIdOcrProposalDraftContract) => void;
@@ -48,7 +50,7 @@ function inferMimeType(file: File): HrIdOcrAllowedMime | null {
   return null;
 }
 
-export function HrIdOcrAutofill({ mode, disabled = false, onRunOcr, onApplyDraft }: HrIdOcrAutofillProps) {
+export function HrIdOcrAutofill({ mode, compact = false, disabled = false, onRunOcr, onApplyDraft }: HrIdOcrAutofillProps) {
   const t = useTranslations('hrEmployees.ocr');
   const inputId = useId();
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -113,12 +115,21 @@ export function HrIdOcrAutofill({ mode, disabled = false, onRunOcr, onApplyDraft
   const draft = result?.draft ?? null;
 
   return (
-    <div className="rounded-lg border bg-muted/30 p-3" data-testid="hr-id-ocr-panel">
+    <div className={compact ? 'rounded-lg border bg-muted/30 px-3 py-2' : 'rounded-lg border bg-muted/30 p-3'} data-testid="hr-id-ocr-panel">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <p className="text-sm font-medium text-foreground">{t('title')}</p>
-          <p className="mt-0.5 text-xs text-muted-foreground">{t('pdplNotice')}</p>
-        </div>
+        {compact ? (
+          <div className="flex min-w-0 items-center gap-1">
+            <p className="text-sm font-medium text-foreground">{t('compactTitle')}</p>
+            <InfoPopover label={t('pdplInfoLabel')} title={t('title')} side="bottom" align="start">
+              {t('pdplNotice')}
+            </InfoPopover>
+          </div>
+        ) : (
+          <div>
+            <p className="text-sm font-medium text-foreground">{t('title')}</p>
+            <p className="mt-0.5 text-xs text-muted-foreground">{t('pdplNotice')}</p>
+          </div>
+        )}
         <div className="flex items-center gap-2">
           <input
             ref={fileRef}
@@ -142,7 +153,7 @@ export function HrIdOcrAutofill({ mode, disabled = false, onRunOcr, onApplyDraft
             onClick={() => fileRef.current?.click()}
             data-testid="hr-id-ocr-upload"
           >
-            {scan.isPending ? t('scanning') : t('uploadButton')}
+            {scan.isPending ? t('scanning') : compact ? t('compactUploadButton') : t('uploadButton')}
           </Button>
         </div>
       </div>

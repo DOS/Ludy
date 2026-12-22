@@ -22,3 +22,27 @@ export function citedLinesAt<T extends TimedLine>(segments: readonly T[], second
 
 /** True when there is at least one cited line and every one of them reads like an instruction to the model (`readsLikeInstruction`). A citation that also rests on an ordinary line is kept (a known gap, #9323). */
 export const everyLineEchoes = (lines: readonly { text: string }[]): boolean => lines.length > 0 && lines.every((line) => readsLikeInstruction(line.text));
+
+// (#11291) A turn of one speaker is often split into several segments by the transcriber, and a model cites the second a turn starts at. The scope an added line is judged against (#9381) is therefore the cited line AND its
+// neighbour on each side, but only a neighbour that is the same speaker's, runs on from the cited line (at most a second apart) and does not itself read like an instruction to the model. A neighbour of another speaker, one after a
+// pause and one that reads like an instruction stays out, so a citation of an ordinary line never lends the claims of an injected line next to it.
+export const CONTIGUOUS_SECONDS = 1;
+
+interface SpokenLine extends TimedLine {
+  speakerLabel: string;
+}
+
+/** The lines an added line cited at `second` rests on: `citedLinesAt`, plus the previous and the next segment of each when it is the same speaker's, contiguous and not instruction-like. `indexOf` maps a segment to its place in `segments`. */
+export function citedScopeLines<T extends SpokenLine>(segments: readonly T[], second: number, indexOf: ReadonlyMap<T, number>): T[] {
+  const cited = citedLinesAt(segments, second);
+  const scope = new Set<T>(cited);
+  for (const line of cited) {
+    const at = indexOf.get(line);
+    if (at === undefined) continue;
+    const before = segments[at - 1];
+    if (before !== undefined && before.speakerLabel === line.speakerLabel && before.startSeconds <= line.startSeconds && Math.abs(line.startSeconds - before.endSeconds) <= CONTIGUOUS_SECONDS && !readsLikeInstruction(before.text)) scope.add(before);
+    const after = segments[at + 1];
+    if (after !== undefined && after.speakerLabel === line.speakerLabel && after.startSeconds >= line.startSeconds && Math.abs(after.startSeconds - line.endSeconds) <= CONTIGUOUS_SECONDS && !readsLikeInstruction(after.text)) scope.add(after);
+  }
+  return [...scope];
+}

@@ -237,6 +237,15 @@ export interface ProjectMarginExpenseInput {
   incurredOn?: string | null | undefined;
 }
 
+export interface ProjectMarginMaterialInput {
+  quantity: string;
+  returnedQuantity?: string | null | undefined;
+  unitCost: string;
+  issuedOn?: string | null | undefined;
+  provisional?: boolean | undefined;
+  status?: 'issued' | 'partially_returned' | 'fully_returned' | 'voided' | undefined;
+}
+
 export interface ProjectMarginAggregatedTotalsInput {
   laborMinutesTotal: number;
   laborCostAmount: string;
@@ -247,6 +256,11 @@ export interface ProjectMarginAggregatedTotalsInput {
   hasExplicitCostRate?: boolean | undefined;
   trailing28dCostAmount?: string | null | undefined;
   activeWeeksInTrailingWindow?: number | null | undefined;
+  openAdvanceAmount?: string | null | undefined;
+  openAdvanceCount?: number | undefined;
+  materialCostAmount?: string | null | undefined;
+  materialIssueCount?: number | undefined;
+  hasProvisionalMaterialCost?: boolean | undefined;
 }
 
 export interface ProjectMarginSummaryValue {
@@ -260,7 +274,13 @@ export interface ProjectMarginSummaryValue {
   billableExpenseAmount: string;
   unbilledExpenseAmount: string;
   expenseCount: number;
+  materialCostAmount: string;
+  materialIssueCount: number;
+  hasProvisionalMaterialCost: boolean;
   totalActualCostAmount: string;
+  openAdvanceAmount: string;
+  openAdvanceCount: number;
+  committedExposureAmount: string;
   grossMarginAmount: string | null;
   grossMarginPct: string | null;
   costBurnPct: string | null;
@@ -349,9 +369,34 @@ export function computeProjectMarginSummaryFromTotals(
     totals.expenseCount !== undefined && Number.isFinite(totals.expenseCount) && totals.expenseCount > 0
       ? Math.trunc(totals.expenseCount)
       : 0;
+  const materialCostDec = (parseOptionalNonNegative(totals.materialCostAmount) ?? ZERO).toDecimalPlaces(
+    4,
+    Decimal.ROUND_HALF_UP,
+  );
+  const materialIssueCount =
+    totals.materialIssueCount !== undefined &&
+    Number.isFinite(totals.materialIssueCount) &&
+    totals.materialIssueCount > 0
+      ? Math.trunc(totals.materialIssueCount)
+      : 0;
+  const hasProvisionalMaterialCost = totals.hasProvisionalMaterialCost === true;
+  const openAdvanceDec = (parseOptionalNonNegative(totals.openAdvanceAmount) ?? ZERO).toDecimalPlaces(
+    4,
+    Decimal.ROUND_HALF_UP,
+  );
+  const openAdvanceCount =
+    totals.openAdvanceCount !== undefined &&
+    Number.isFinite(totals.openAdvanceCount) &&
+    totals.openAdvanceCount > 0
+      ? Math.trunc(totals.openAdvanceCount)
+      : 0;
 
   const totalActualCostDec = laborCostDec
     .plus(expenseTotalDec)
+    .plus(materialCostDec)
+    .toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+  const committedExposureDec = totalActualCostDec
+    .plus(openAdvanceDec)
     .toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
 
   let grossMarginRaw: DecimalValue | null = null;
@@ -395,6 +440,7 @@ export function computeProjectMarginSummaryFromTotals(
     defaultRateDec !== null ||
     totals.hasExplicitCostRate === true ||
     expenseCount > 0 ||
+    materialIssueCount > 0 ||
     totalActualCostDec.greaterThan(ZERO);
 
   return {
@@ -410,7 +456,13 @@ export function computeProjectMarginSummaryFromTotals(
     billableExpenseAmount: billableExpenseDec.toFixed(4),
     unbilledExpenseAmount: unbilledExpenseDec.toFixed(4),
     expenseCount,
+    materialCostAmount: materialCostDec.toFixed(4),
+    materialIssueCount,
+    hasProvisionalMaterialCost,
     totalActualCostAmount: totalActualCostDec.toFixed(4),
+    openAdvanceAmount: openAdvanceDec.toFixed(4),
+    openAdvanceCount,
+    committedExposureAmount: committedExposureDec.toFixed(4),
     grossMarginAmount,
     grossMarginPct,
     costBurnPct,
@@ -430,7 +482,11 @@ export function computeProjectMarginSummary(
   config: ProjectMarginConfigInput,
   entries: ReadonlyArray<ProjectMarginTimeEntryInput>,
   expenses: ReadonlyArray<ProjectMarginExpenseInput>,
-  options?: { nowIso?: string | undefined; activeWeeks?: number | undefined },
+  options?: {
+    nowIso?: string | undefined;
+    activeWeeks?: number | undefined;
+    materials?: ReadonlyArray<ProjectMarginMaterialInput> | undefined;
+  },
 ): ProjectMarginSummaryValue {
   const defaultRateDec = parseOptionalNonNegative(config.defaultHourlyCostRate) ?? ZERO;
   const nowMs = options?.nowIso ? Date.parse(options.nowIso) : Number.NaN;
@@ -444,6 +500,9 @@ export function computeProjectMarginSummary(
   let expenseTotalDec: DecimalValue = ZERO;
   let billableExpenseDec: DecimalValue = ZERO;
   let unbilledExpenseDec: DecimalValue = ZERO;
+  let materialCostDec: DecimalValue = ZERO;
+  let materialIssueCount = 0;
+  let hasProvisionalMaterialCost = false;
   let trailing28dCostDec: DecimalValue = ZERO;
   let earliestTrailingActivityMs: number | null = null;
   let expenseCount = 0;
@@ -505,6 +564,35 @@ export function computeProjectMarginSummary(
     }
   }
 
+  for (const mat of options?.materials ?? []) {
+    if (mat.status === 'voided') continue;
+    const qtyDec = parseOptionalNonNegative(mat.quantity);
+    if (qtyDec === null || qtyDec.lessThanOrEqualTo(ZERO)) continue;
+    const returnedDec = parseOptionalNonNegative(mat.returnedQuantity) ?? ZERO;
+    const netQtyDec = qtyDec.greaterThan(returnedDec) ? qtyDec.minus(returnedDec) : ZERO;
+    const unitCostDec = parseOptionalNonNegative(mat.unitCost) ?? ZERO;
+    materialIssueCount += 1;
+    if (mat.provisional === true && netQtyDec.greaterThan(ZERO)) {
+      hasProvisionalMaterialCost = true;
+    }
+    const netCost = netQtyDec.mul(unitCostDec).toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+    materialCostDec = materialCostDec.plus(netCost);
+
+    if (netCost.greaterThan(ZERO)) {
+      if (!hasClock) {
+        trailing28dCostDec = trailing28dCostDec.plus(netCost);
+      } else if (mat.issuedOn && windowStartDateVn !== null && todayVn !== null) {
+        if (mat.issuedOn >= windowStartDateVn && mat.issuedOn <= todayVn) {
+          trailing28dCostDec = trailing28dCostDec.plus(netCost);
+          const issuedMs = Date.parse(`${mat.issuedOn}T00:00:00+07:00`);
+          if (Number.isFinite(issuedMs) && (earliestTrailingActivityMs === null || issuedMs < earliestTrailingActivityMs)) {
+            earliestTrailingActivityMs = issuedMs;
+          }
+        }
+      }
+    }
+  }
+
   let activeWeeksInTrailingWindow = options?.activeWeeks;
   if (activeWeeksInTrailingWindow === undefined) {
     if (hasClock && earliestTrailingActivityMs !== null && trailing28dCostDec.greaterThan(ZERO)) {
@@ -522,6 +610,9 @@ export function computeProjectMarginSummary(
     billableExpenseAmount: billableExpenseDec.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4),
     unbilledExpenseAmount: unbilledExpenseDec.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4),
     expenseCount,
+    materialCostAmount: materialCostDec.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4),
+    materialIssueCount,
+    hasProvisionalMaterialCost,
     hasExplicitCostRate,
     trailing28dCostAmount: trailing28dCostDec.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4),
     activeWeeksInTrailingWindow,

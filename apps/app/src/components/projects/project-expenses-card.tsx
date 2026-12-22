@@ -448,6 +448,7 @@ export function ProjectExpensesCard({
   financeEnabled,
   initialLiveFinanceStatus,
   workOrderLinkedExpenseIds,
+  advanceLinkedExpenseIds,
 }: {
   slug?: string | undefined;
   projectId: string;
@@ -459,6 +460,7 @@ export function ProjectExpensesCard({
   financeEnabled?: boolean | undefined;
   initialLiveFinanceStatus?: ProjectExpenseLiveFinanceStatusResult | undefined;
   workOrderLinkedExpenseIds?: ReadonlySet<string> | undefined;
+  advanceLinkedExpenseIds?: ReadonlySet<string> | undefined;
 }) {
   const t = useTranslations('projects.expenses');
   const f = useFormat();
@@ -795,8 +797,9 @@ export function ProjectExpensesCard({
           {combinedExpenses.map((expense) => {
             const liveItem = liveByExpenseId.get(expense.id) ?? null;
             const isWorkOrderLinked = workOrderLinkedExpenseIds?.has(expense.id) ?? false;
+            const isAdvanceLinked = advanceLinkedExpenseIds?.has(expense.id) ?? false;
             const isFinanceLocked = isExpenseFinanceLocked(expense);
-            const isLocked = isFinanceLocked || isWorkOrderLinked;
+            const isLocked = isFinanceLocked || isWorkOrderLinked || isAdvanceLinked;
             const isBilled = expense.billedAt !== null;
             const canSelectForPassthrough =
               effectiveCanManage &&
@@ -819,12 +822,14 @@ export function ProjectExpensesCard({
               expense.canManage &&
               effectiveFinanceEnabled &&
               !isWorkOrderLinked &&
+              !isAdvanceLinked &&
               expense.voucherHandoffStatus === 'none' &&
               expense.financeVoucherProposalId === null;
             const showResetProposal =
               effectiveCanManage &&
               expense.canManage &&
               !isWorkOrderLinked &&
+              !isAdvanceLinked &&
               liveItem?.canResetProposal === true;
             const showUnmarkBilled =
               effectiveCanManage && expense.canManage && canUnmarkExpenseBilled(expense, liveItem);
@@ -939,6 +944,23 @@ export function ProjectExpensesCard({
                             {t('workOrderLockedBadge')}
                           </TooltipTrigger>
                           <TooltipContent>{t('workOrderLockedTooltip')}</TooltipContent>
+                        </Tooltip>
+                      )}
+
+                      {isAdvanceLinked && (
+                        <Tooltip>
+                          <TooltipTrigger
+                            render={
+                              <Badge
+                                variant="outline"
+                                className="h-5 px-1.5 text-xs text-muted-foreground"
+                                data-testid={`expense-advance-locked-badge-${expense.id}`}
+                              />
+                            }
+                          >
+                            {t('advanceSettlementLockedBadge')}
+                          </TooltipTrigger>
+                          <TooltipContent>{t('advanceSettlementLockedTooltip')}</TooltipContent>
                         </Tooltip>
                       )}
 

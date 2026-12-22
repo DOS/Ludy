@@ -441,6 +441,26 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_projects_subcontractor_work_orders.sql',
       // #11180 (Projects Wave 36B Slice 1): org_purge restates the full table list adding ludy_projects.portal_notification, portal_zns_consent, and portal_messaging_settings ahead of ludy_projects.portal_link, preserving the meetings translation policy intact.
       'ludy_projects_portal_notifications.sql',
+      // #11285 (eSign Wave 37C Slice 105): org_purge restates the full table list adding ludy_sign.signer_page_view ahead of ludy_sign.signer, preserving the meetings translation policy intact.
+      'ludy_sign_page_engagement.sql',
+      // #11284 (eSign Wave 37A-2 Slice 103 Part 2): org_purge restates the full table list adding ludy_sign.template_catalog_source ahead of ludy_sign.template_direct_link, preserving the meetings translation policy intact.
+      'ludy_sign_template_catalog_source.sql',
+      // #11135 (HR Stage 39D S39D-1): org_purge restates the full table list adding ludy_hr.headcount_budget_line and ludy_hr.payroll_budget_plan ahead of ludy_hr.department and ludy_hr.work_location, preserving the meetings translation policy intact.
+      'ludy_hr_stage39d_payroll_budget_planner.sql',
+      // #11286 (eSign Wave 37D Slice 106): org_purge restates the full table list adding ludy_sign.org_seal_config next to ludy_sign.messaging_settings, preserving the meetings translation policy intact.
+      'ludy_sign_org_seal_config.sql',
+      // #11385 (Projects Wave 36C Slice 1): org_purge restates the full table list adding ludy_projects.project_cash_advance_settlement, project_cash_advance, project_material_return, and project_material_issue ahead of ludy_projects.project_expense and ludy_projects.project, preserving the meetings translation policy intact.
+      'ludy_projects_cash_advance_materials.sql',
+      // #11624 (HR Stage 40 S40-1): org_purge restates the full table list adding ludy_hr.global_deduction_rule ahead of ludy_hr.payroll_employee and ludy_kernel.legal_entity, preserving the meetings translation policy intact.
+      'ludy_hr_stage40_global_mode_payroll.sql',
+      // #11699 (Accounting Partner Connect Slice 1, ADR-0070): org_purge restates the full table list adding ludy_kernel.partner_grant next to ludy_kernel.agent_grant, preserving the meetings translation policy intact.
+      'ludy_kernel_partner_connect.sql',
+      // #11757 (Messenger Pillar 2): org_purge restates the full table list adding ludy_messenger.outgoing_webhook_delivery, outgoing_webhook, and incoming_webhook ahead of ludy_messenger.message, preserving the meetings translation policy intact.
+      'ludy_messenger_apps_webhooks.sql',
+      // #11758 (Pillar 3 External MCP Connectors): org_purge restates the full table list adding external_mcp_action_proposal, external_mcp_tool, external_mcp_server_secret, and external_mcp_server, preserving the meetings translation policy intact.
+      'ludy_kernel_external_mcp_connectors.sql',
+      // #11763 (Projects Wave 37A Slice 1): org_purge restates the full table list adding ludy_projects.project_budget_line after expenses/materials/work orders/cash advances and before change_order/milestone/project, preserving the meetings translation policy intact.
+      'ludy_projects_budget_lines.sql',
     ]);
   });
 });

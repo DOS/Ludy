@@ -55,7 +55,7 @@ import {
   PeekSheet,
   TableSkeleton,
 } from '../components/ui.tsx';
-import { useFormat } from '../i18n/provider.tsx';
+import { useFormat, useOrgCurrency } from '../i18n/provider.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import {
@@ -1388,6 +1388,7 @@ export function CustomerTermsSection({ canEdit }: { canEdit: boolean }) {
 export function PaymentRemindersPage() {
   const t = useTranslations('paymentReminders');
   const f = useFormat();
+  const bookCurrency = useOrgCurrency();
   const entity = useChosenEntity();
   const list = useQuery({ ...orpc.paymentReminders.list.queryOptions({ input: { legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
   const org = useQuery(orpc.org.get.queryOptions());
@@ -1402,7 +1403,7 @@ export function PaymentRemindersPage() {
   const today = vietnamToday();
 
   const customers = useMemo(() => list.data?.customers ?? [], [list.data?.customers]);
-  const currency = list.data?.currency ?? 'VND';
+  const currency = list.data?.currency ?? bookCurrency;
   const pausedCount = list.data?.paused.length ?? 0;
 
   const counts = useMemo(() => {

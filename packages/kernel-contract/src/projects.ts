@@ -419,7 +419,13 @@ export const zProjectMarginSummary = z.object({
   billableExpenseAmount: zProjectExpenseNonNegMoney,
   unbilledExpenseAmount: zProjectExpenseNonNegMoney,
   expenseCount: z.number().int().nonnegative(),
+  materialCostAmount: zProjectExpenseNonNegMoney.optional(),
+  materialIssueCount: z.number().int().nonnegative().optional(),
+  hasProvisionalMaterialCost: z.boolean().optional(),
   totalActualCostAmount: zProjectExpenseNonNegMoney,
+  openAdvanceAmount: zProjectExpenseNonNegMoney.optional(),
+  openAdvanceCount: z.number().int().nonnegative().optional(),
+  committedExposureAmount: zProjectExpenseNonNegMoney.optional(),
   grossMarginAmount: zProjectExpenseSignedMoney.nullable(),
   grossMarginPct: z.string().nullable(),
   costBurnPct: z.string().nullable(),
@@ -4211,6 +4217,7 @@ export * from './projects-meta-fields.ts';
 export const zProjectExpense = z.object({
   id: zId,
   projectId: zId,
+  budgetLineId: zId.nullable(),
   category: zProjectExpenseCategory,
   title: z.string(),
   vendorName: z.string().nullable(),
@@ -4235,6 +4242,7 @@ export type ProjectExpense = z.infer<typeof zProjectExpense>;
 export const zProjectExpenseListInput = z
   .strictObject({
     projectId: zId,
+    budgetLineId: zId.optional(),
     category: zProjectExpenseCategory.optional(),
     from: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').optional(),
     to: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').optional(),
@@ -4263,6 +4271,7 @@ export type ProjectExpenseListResult = z.infer<typeof zProjectExpenseListResult>
 
 export const zProjectExpenseCreateInput = z.strictObject({
   projectId: zId,
+  budgetLineId: zId.nullable().optional(),
   category: zProjectExpenseCategory,
   title: z.string().trim().min(1).max(PROJECT_EXPENSE_TITLE_MAX),
   vendorName: z.string().trim().max(PROJECT_EXPENSE_VENDOR_MAX).nullable().optional(),
@@ -4277,6 +4286,7 @@ export type ProjectExpenseCreateInput = z.input<typeof zProjectExpenseCreateInpu
 export const zProjectExpenseUpdateFields = z.strictObject({
   projectId: zId,
   expenseId: zId,
+  budgetLineId: zId.nullable().optional(),
   category: zProjectExpenseCategory.optional(),
   title: z.string().trim().min(1).max(PROJECT_EXPENSE_TITLE_MAX).optional(),
   vendorName: z.string().trim().max(PROJECT_EXPENSE_VENDOR_MAX).nullable().optional(),
@@ -4288,6 +4298,7 @@ export const zProjectExpenseUpdateFields = z.strictObject({
 });
 
 export const validProjectExpenseUpdateInput = (v: {
+  budgetLineId?: string | null | undefined;
   category?: ProjectExpenseCategory | undefined;
   title?: string | undefined;
   vendorName?: string | null | undefined;
@@ -4297,6 +4308,7 @@ export const validProjectExpenseUpdateInput = (v: {
   billable?: boolean | undefined;
   note?: string | null | undefined;
 }): boolean =>
+  v.budgetLineId !== undefined ||
   v.category !== undefined ||
   v.title !== undefined ||
   v.vendorName !== undefined ||
@@ -5254,6 +5266,7 @@ export const zProjectCreateFromCrmQuoteFields = z.strictObject({
   builtinKey: zBuiltinProjectTemplateKey.optional(),
   playbookId: zId.optional(),
   createMilestonesFromLines: z.boolean().optional(),
+  createBudgetLinesFromQuote: z.boolean().optional(),
   selectedLineNos: z.array(z.number().int().min(1)).max(PROJECT_CRM_QUOTE_SELECTED_LINES_MAX).optional(),
   enableClientPortal: z.boolean().optional(),
   portalLabel: z
@@ -5314,6 +5327,7 @@ export const zProjectCreateFromCrmQuoteResult = z.object({
   budgetCurrency: zProjectBudgetCurrency,
   taskIds: z.array(zId),
   createdMilestonesCount: z.number().int().nonnegative(),
+  createdBudgetLinesCount: z.number().int().nonnegative(),
   playbookRunId: zId.nullable(),
   playbookTasksCreatedCount: z.number().int().nonnegative(),
   portalLinkId: zId.nullable(),
@@ -6452,6 +6466,7 @@ const zProjectPortfolioProfitabilityRow = z.object({
   recognizedRevenueAmount: z.string(),
   laborCostAmount: z.string(),
   directExpenseAmount: z.string(),
+  materialCostAmount: z.string().optional(),
   totalCostAmount: z.string(),
   netProfitAmount: z.string(),
   netMarginPct: z.string().nullable(),
@@ -6477,6 +6492,7 @@ const zProjectPortfolioProfitabilityCurrencyBucket = z.object({
   recognizedRevenueAmount: z.string(),
   laborCostAmount: z.string(),
   directExpenseAmount: z.string(),
+  materialCostAmount: z.string().optional(),
   totalCostAmount: z.string(),
   netProfitAmount: z.string(),
   netMarginPct: z.string().nullable(),
@@ -6500,6 +6516,7 @@ const zProjectPortfolioProfitabilityClientRollup = z.object({
   recognizedRevenueAmount: z.string(),
   laborCostAmount: z.string(),
   directExpenseAmount: z.string(),
+  materialCostAmount: z.string().optional(),
   totalCostAmount: z.string(),
   netProfitAmount: z.string(),
   netMarginPct: z.string().nullable(),
@@ -6728,6 +6745,7 @@ const zProjectPortfolioMarginAuditCurrencyTotal = z.object({
   recognizedRevenueAmount: z.string(),
   laborCostAmount: z.string(),
   directExpenseAmount: z.string(),
+  materialCostAmount: z.string().optional(),
   totalCostAmount: z.string(),
   netProfitAmount: z.string(),
   netMarginPct: z.string().nullable(),

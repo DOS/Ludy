@@ -433,7 +433,7 @@ export function HrLeaveCarryoverPanel({ legalEntityId }: { legalEntityId?: strin
           <div>
             <div className="text-xs text-muted-foreground">{t('summaryPayoutAmount')}</div>
             <div className="mt-0.5 text-sm font-semibold tabular-nums" data-testid="hr-carryover-summary-payout">
-              {f.money(summary.totalPayoutAmount, 'VND')}
+              {f.money(summary.totalPayoutAmount)}
             </div>
           </div>
         </div>
@@ -496,7 +496,7 @@ export function HrLeaveCarryoverPanel({ legalEntityId }: { legalEntityId?: strin
                   {f.date(item.expiresOn)}
                 </TableCell>
                 <TableCell data-label={t('colPayout')} className="text-right tabular-nums">
-                  <div>{f.money(item.payoutAmount, 'VND')}</div>
+                  <div>{f.money(item.payoutAmount)}</div>
                   {Number(item.payoutDays) > 0 && (
                     <div className="text-xs text-muted-foreground">
                       {t('payoutDaysMeta', { days: item.payoutDays })}

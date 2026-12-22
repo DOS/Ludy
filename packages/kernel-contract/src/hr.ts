@@ -62,8 +62,8 @@ export const HR_RETENTION_YEARS = 10;
 // What an erased name reads as: the row keeps a name (it cannot be empty), nothing ties it to the person.
 export const HR_ERASED_NAME = 'Đã xóa theo yêu cầu';
 
-// A wage as a decimal string of at most two decimals (VND has none in practice), never a JS number.
-export const zHrWage = z.string().regex(/^\d{1,16}(\.\d{1,2})?$/, 'decimal string');
+// A wage as a decimal string of at most four decimals (supports VND, USD/EUR/GBP 2dp, KWD/BHD 3dp, CLF 4dp), never a JS number.
+export const zHrWage = z.string().regex(/^\d{1,16}(\.\d{1,4})?$/, 'decimal string');
 // Contractual scheduled hours per day for hourly/part-time workers (> 0 and <= 24, at most 2 decimals; VN Labor Code Art. 112 paid public holidays).
 export function isValidScheduledHoursPerDay(value: string): boolean {
   const trimmed = value.trim();
@@ -208,6 +208,7 @@ export const zHrBankCode = z.string().regex(/^[A-Z0-9]{2,12}$/, 'bank code: 2 to
 
 export const zHrEmployeeAdd = z.strictObject({
   displayName: zName,
+  userId: zId.optional(),
   address: zAddress.optional(),
   phone: zPhone.optional(),
   emergencyContact: zEmergencyContact.optional(),
@@ -317,6 +318,13 @@ export const zHrEmployeeLinkMember = z.strictObject({
   userId: zId.nullable(),
 });
 export type HrEmployeeLinkMember = z.infer<typeof zHrEmployeeLinkMember>;
+
+export const zHrEmployeeLinkSummaryInput = z.strictObject({}).default({});
+export const zHrEmployeeLinkSummary = z.object({
+  totalCount: z.number().int().nonnegative(),
+  linkedUserIds: z.array(zId),
+});
+export type HrEmployeeLinkSummary = z.infer<typeof zHrEmployeeLinkSummary>;
 
 export const zHrEmployeeList = z.strictObject({
   status: z.enum(['active', 'ended', 'all']).default('active'),

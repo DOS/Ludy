@@ -6,9 +6,12 @@ import { useCallback, useMemo, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { useTranslations } from 'use-intl';
 import { useNavigate, useParams } from '@tanstack/react-router';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { COWORKER_ROSTER, type TodayCoworkers, type TodayItem } from '@ludy/kernel-contract';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { orpc } from '../lib/api.ts';
+import { createOrgScopedKeepPreviousData } from '../lib/cache-epoch.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { OPEN_TASK_STATUSES } from '../lib/agents.ts';
 import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { useOrgPermissions } from '../lib/permissions.ts';
@@ -42,6 +45,7 @@ function mapTaskStatus(status: string): TaskStatus {
 
 export function VyWorkspacePage() {
   const t = useTranslations('vyWorkspace');
+  const tc = useTranslations('common');
   const tToday = useTranslations('today');
   const tTodayItems = useTranslations('today.items');
   const tDock = useTranslations('nav.vyDock');
@@ -54,7 +58,12 @@ export function VyWorkspacePage() {
   const live = useStreamLive();
   const every = pollEvery(live, 60_000, SAFETY_POLL_MS);
   const { slug } = useParams({ strict: false }) as { slug: string };
-  const me = useQuery(orpc.me.get.queryOptions());
+  const activeQueryClient = useQueryClient();
+  const keepPreviousOrgData = useMemo(
+    () => createOrgScopedKeepPreviousData(activeQueryClient, slug, getCurrentOrg),
+    [activeQueryClient, slug],
+  );
+  const me = useQuery({ ...orpc.me.get.queryOptions(), staleTime: 60_000 });
   const orgEntry = me.data?.orgs.find((o) => o.slug === slug);
   const orgId = orgEntry?.orgId ?? '';
   const roleHere = orgEntry?.role;
@@ -65,6 +74,8 @@ export function VyWorkspacePage() {
   const aiMeter = useQuery({
     ...orpc.ai.meter.queryOptions({ input: {} }),
     enabled: Boolean(orgId),
+    staleTime: 60_000,
+    placeholderData: keepPreviousOrgData,
     refetchInterval: every,
   });
 
@@ -81,12 +92,16 @@ export function VyWorkspacePage() {
 
   const todayQuery = useQuery({
     ...orpc.today.list.queryOptions(),
+    staleTime: 30_000,
+    placeholderData: keepPreviousOrgData,
     refetchInterval: every,
     enabled: Boolean(orgId),
   });
 
   const tasksQuery = useQuery({
     ...orpc.tasks.list.queryOptions({ input: { mine: true, status: [...OPEN_TASK_STATUSES] } }),
+    staleTime: 30_000,
+    placeholderData: keepPreviousOrgData,
     refetchInterval: every,
     enabled: Boolean(orgId),
   });
@@ -228,7 +243,16 @@ export function VyWorkspacePage() {
 
   // One click on a Today item or HR watch navigates to its validated in-app screen; user tasks open their detail dialog.
   const openRailItem = (item: VyRailItem) => {
-    if (item.source === 'today' || item.source === 'hrWatch') {
+    if (item.source === 'hrWatch') {
+      const prefix = `/${encodeURIComponent(slug)}`;
+      const relative = item.href?.startsWith(`${prefix}/`) ? item.href.slice(prefix.length) : item.href;
+      const safe = relative ? safeHrHref(relative) : null;
+      if (safe !== null) {
+        void navigate({ href: todayPath(slug, safe) });
+      }
+      return;
+    }
+    if (item.source === 'today') {
       if (item.href && safeTodayHref(item.href) !== null) {
         void navigate({ href: item.href });
       }
@@ -286,6 +310,19 @@ export function VyWorkspacePage() {
                 starterPrompts={starterPrompts}
                 hideComposer={false}
               />
+            ) : me.isPending ? (
+              <div
+                aria-busy="true"
+                data-testid="vy-workspace-chat-skeleton"
+                className="flex min-h-0 flex-1 flex-col justify-between rounded-2xl border border-border/60 bg-card/40 p-4"
+              >
+                <span className="sr-only">{tc('loading')}</span>
+                <div className="space-y-3">
+                  <Skeleton className="h-5 w-48" />
+                  <Skeleton className="h-4 w-72 max-w-full" />
+                </div>
+                <Skeleton className="h-12 w-full rounded-xl" />
+              </div>
             ) : null}
           </div>
         </div>
@@ -297,6 +334,7 @@ export function VyWorkspacePage() {
         filter={filter}
         onFilterChange={setFilter}
         items={railItems}
+        isPending={(!orgId && me.isPending) || (Boolean(orgId) && (todayQuery.isPending || tasksQuery.isPending))}
         onSelectItem={openRailItem}
       />
 

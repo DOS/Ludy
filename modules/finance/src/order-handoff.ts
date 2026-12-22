@@ -11,6 +11,7 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import {
+  CURRENCY_MINOR_UNITS,
   EINVOICE_DRAFT_MAX_LINES,
   ORDER_SOURCE_KIND,
   zEInvoiceDraftFromOrder,
@@ -19,6 +20,7 @@ import {
   zStockMoveFromOrderLine,
   type EInvoiceDraft,
   type OrderLineInvoiceStates,
+  type SalesOrder,
   type SalesOrderHandoff,
   type SalesOrderHandoffLine,
   type StockMoveFromOrderLineResult,
@@ -56,6 +58,7 @@ function decimal(value: string): ReturnType<typeof money> {
 // What the code recomputes from the lines of the payload must equal what the payload says: every item line's amount and VAT, a text line's none, and the totals as the sum of the
 // lines. A payload read from the CRM and carried by the browser can be forged, but only by someone who can already write any draft by hand; this keeps a stale or damaged one out.
 export function verifyHandoff(handoff: SalesOrderHandoff): void {
+  const minorUnits = CURRENCY_MINOR_UNITS[handoff.currency] ?? 0;
   const seen = new Set<number>();
   for (const line of handoff.lines) {
     if (seen.has(line.lineNo)) throw mismatch();
@@ -67,7 +70,7 @@ export function verifyHandoff(handoff: SalesOrderHandoff): void {
     if (line.quantity === null || line.unitPrice === null || line.vatRate === null) throw mismatch();
     let computed: ReturnType<typeof computeLineTotals>;
     try {
-      computed = computeLineTotals({ quantity: line.quantity, unitPrice: line.unitPrice, vatRate: line.vatRate, discountPercent: line.discountPercent });
+      computed = computeLineTotals({ quantity: line.quantity, unitPrice: line.unitPrice, vatRate: line.vatRate, discountPercent: line.discountPercent, minorUnits });
     } catch {
       throw mismatch();
     }
@@ -94,7 +97,24 @@ export const einvoiceDraftFromOrder = defineCommand({
   handler: async (ctx, input): Promise<EInvoiceDraft> => {
     const { handoff } = input;
     verifyHandoff(handoff);
+    if (handoff.currency !== 'VND') {
+      throw new DomainError('EINVOICE_CURRENCY_UNSUPPORTED', 422, 'Hóa đơn điện tử Việt Nam chỉ hỗ trợ đơn hàng bằng VND');
+    }
     const entity = await resolveLegalEntity(ctx, handoff.legalEntityId);
+    // Serialize with crm.sales_order.cancel (#8198, ADR-0050 A7) before writing draft rows so a concurrent cancel and
+    // fresh draft cannot both succeed, and verify the real CRM order exists and is still confirmed under the same legal entity.
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`crm.sales_order.einvoice:${ctx.orgId.toLowerCase()}:${handoff.orderId.toLowerCase()}`}, 0))`.execute(ctx.trx);
+    if (ctx.installed('crm') && (!ctx.appEnabled || (await ctx.appEnabled('crm')))) {
+      const orderLookup = await ctx.query<SalesOrder>('crm.sales_order.get', { orderId: handoff.orderId });
+      if (orderLookup.status === 'ok') {
+        if (orderLookup.value.status !== 'confirmed') {
+          throw new DomainError('ORDER_CANCELLED', 409, 'Đơn hàng đã hủy nên không lập hóa đơn được');
+        }
+        if (orderLookup.value.issuerEntityId !== entity) {
+          throw mismatch();
+        }
+      }
+    }
 
     // The order's lines that are on a draft already (a draft that was deleted took its lines with it, so they are open again).
     const claimed = new Set(
@@ -318,8 +338,9 @@ export async function orderSourcesOfInvoice(ctx: CommandContext, legalEntityId: 
   return sources;
 }
 
-// Which lines of these orders a draft holds, and whether the draft is issued (#3477, ADR-0050): the order screen's per-line label and the reason it does not offer to cancel a drafted
-// order. A hint for the screen, never the rule: `draft_from_order` still refuses a line twice (ORDER_LINE_ALREADY_INVOICED) and the cancel rule is the CRM's. It runs on the caller's
+// Which lines of these orders a draft holds, and whether the draft is issued (#3477, #8198, ADR-0050): used both by the
+// order screen's per-line label and by `crm.sales_order.cancel` (via `ctx.query`) to refuse cancelling an invoiced or drafted
+// order without cross-module table reads. `draft_from_order` still refuses a line twice (ORDER_LINE_ALREADY_INVOICED). It runs on the caller's
 // transaction, so the tables' own policies apply (organisation isolation and the legal-entity scope: a member limited to some entities sees only the drafts of those). An order is
 // asked by id and never listed, so this walks no draft and reconciles nothing. `issued` is the draft's `issued` state; every other state keeps the line held and reads `draft`
 // (a deleted draft took its lines with it, so its lines are not listed and read as open). Only ids, a line number and a state leave: no number, buyer, amount or text.

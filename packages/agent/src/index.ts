@@ -18,8 +18,10 @@ export * from './email.ts';
 export * from './email-reply-opt-out.ts';
 export * from './errors.ts';
 export * from './eval.ts';
+export * from './external-agent-connectors.ts';
 export * from './external-agent-http.ts';
 export * from './external-agent-port.ts';
+export * from './external-mcp-client.ts';
 export * from './inbox.ts';
 export * from './reminder.ts';
 export * from './followup.ts';
@@ -63,6 +65,13 @@ export * from './owner-tax-brief.ts';
 export * from './supplier-risk-summary.ts';
 export * from './cit-evidence-summary.ts';
 export * from './tax-dossier-readiness.ts';
+export {
+  agentCurrencyMinorUnits,
+  normalizeAgentCurrency,
+  normalizeAgentDecimalToken,
+  normalizeCanonicalAgentDecimal,
+  type NormalizeAgentDecimalOptions,
+} from './currency.ts';
 export * from './working-capital-commentary.ts';
 export * from './inventory-health-commentary.ts';
 export * from './statement-variance-commentary.ts';
@@ -112,6 +121,9 @@ export * from './project-time-billing-audit.ts';
 export * from './project-change-order-draft.ts';
 export * from './project-esign-handoff-draft.ts';
 export * from './project-work-order-audit.ts';
+export * from './project-cost-control-audit.ts';
+export * from './project-import-assist.ts';
+export * from './project-voice-capture.ts';
 export * from './project-crm-kickoff.ts';
 export * from './teamwork-mobile-brief.ts';
 export * from './project-handover.ts';
@@ -150,6 +162,8 @@ export * from './hr-offboarding-blocker.ts';
 export * from './hr-attendance-pay-coworker.ts';
 export * from './hr-staff-expense-coworker.ts';
 export * from './hr-commission-coworker.ts';
+export * from './hr-budget-coworker.ts';
+export * from './hr-global-payroll-coworker.ts';
 export * from './meter.ts';
 export * from './pii-shield.ts';
 export * from './ly-action-draft.ts';
@@ -239,6 +253,7 @@ export * from './transcribe-eval.ts';
 export * from './sign-ai.ts';
 export * from './sign-acceptance.ts';
 export * from './project-portal-cash-csat-draft.ts';
+export * from './project-portal-notification-draft.ts';
 
 export interface AiConfig {
   baseURL: string;

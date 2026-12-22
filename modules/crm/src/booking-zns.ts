@@ -14,6 +14,7 @@ import { mailAddressHash, notifyMembers, orgOwners } from '@ludy/kernel';
 import {
   BOOKING_ZNS_CONSENT_VERSION,
   BOOKING_ZNS_PER_PHONE_MONTHLY_MAX,
+  CURRENCY_MINOR_UNITS,
   isProvenZnsConsentSource,
   normalizeVietnamZnsPhone,
   zBookingConfirmZnsConsent,
@@ -105,6 +106,20 @@ export async function monthPhoneSendCount(ctx: Pick<CommandContext, 'trx' | 'org
 
 export function formatMoney2(value: ReturnType<typeof money>): string {
   return value.toDecimalPlaces(2).toFixed(2);
+}
+
+// Formats an order amount for outbound WhatsApp/ZNS templates using ISO 4217 minor units from CURRENCY_MINOR_UNITS
+// (0 for VND/JPY/KRW, 2 for USD/EUR, 3 for KWD/BHD, 4 for CLF), never truncating unlisted 3/4-decimal currencies.
+export function formatOrderAmountDisplay(raw: string, currency: string | null | undefined): string {
+  const code = (currency ?? 'VND').trim().toUpperCase() || 'VND';
+  const amount = money(raw);
+  const knownMinorUnits = Object.prototype.hasOwnProperty.call(CURRENCY_MINOR_UNITS, code)
+    ? CURRENCY_MINOR_UNITS[code]
+    : undefined;
+  const minorUnits = knownMinorUnits ?? Math.min(4, Math.max(2, amount.decimalPlaces()));
+  const rounded = amount.toDecimalPlaces(minorUnits);
+  const normalized = rounded.isZero() ? money('0') : rounded;
+  return `${normalized.toFixed(minorUnits)} ${code}`;
 }
 
 export function znsMonthKey(now: Date): string {

@@ -367,6 +367,32 @@ describe('the numbers of the report', () => {
     expect(formatCommitmentsGoldReport(counted)).toContain('1 of 1 in 1 cases');
   });
 
+  it('keep the tokens of a call that threw after the model answered, and leave a run that never reached the model out of the means', async () => {
+    const c = COMMITMENTS_GOLD_CASES[0] as CommitmentsGoldCase;
+    // A clock that throws once, after the model answered (the second reading is the one taken for the result): the call was paid for, so its usage stays.
+    let readings = 0;
+    const clock = (): number => {
+      readings += 1;
+      if (readings === 2) throw new Error('clock');
+      return readings * 1000;
+    };
+    const afterAnswer = await runCommitmentsCase(c, ports(() => goldReply(c)), clock);
+    expect(afterAnswer.state).toBe('failed');
+    expect(afterAnswer.error).toBe('Error');
+    expect([afterAnswer.inputTokens, afterAnswer.outputTokens]).toEqual([USAGE.inputTokens, USAGE.outputTokens]);
+    // A call that threw before any answer has no usage.
+    const never = await runCommitmentsCase(c, ports(() => { throw new Error('boom'); }));
+    expect([never.state, never.inputTokens, never.outputTokens]).toEqual(['failed', 0, 0]);
+    // The means are over the runs that reached the model: the paid failure is in, the run that never reached it is not.
+    const answered = await runCommitmentsCase(c, ports(() => goldReply(c)));
+    const summary = summarizeCommitmentsGold([c], [afterAnswer, never, answered]);
+    expect(summary.failed).toBe(2);
+    expect(summary.meanInputTokens).toBe(USAGE.inputTokens);
+    expect(summary.meanOutputTokens).toBe(USAGE.outputTokens);
+    // No run reached the model: no mean.
+    expect(summarizeCommitmentsGold([c], [never]).meanInputTokens).toBeNull();
+  });
+
   it('count a call that throws as failed and name only the kind of error, never its message', async () => {
     const broken = ports(() => {
       throw new Error('boom: secret-body-of-the-provider');

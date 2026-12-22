@@ -18,15 +18,33 @@ export type WindowPage = { hits: ReadonlyArray<MeetingSearchHit>; hasMore: boole
  * At most WINDOW_REACH / WINDOW_PAGE reads, so the work is bounded whatever the org holds.
  */
 export async function pageWithinWindow(readPage: (offset: number) => Promise<WindowPage>, startMs: number): Promise<{ hits: MeetingSearchHit[]; cut: boolean }> {
+  if (!Number.isFinite(startMs)) return { hits: [], cut: false };
   const kept: MeetingSearchHit[] = [];
+  const seen = new Set<string>();
   for (let offset = 0; offset < WINDOW_REACH; offset += WINDOW_PAGE) {
     const page = await readPage(offset);
     let passed = false;
+    let reachedCapWithMore = false;
     for (const hit of page.hits) {
-      if (Date.parse(hit.heldAt) >= startMs) kept.push(hit);
-      else passed = true;
+      const heldMs = Date.parse(hit.heldAt);
+      // Skip corrupt timestamps without setting `passed` so one malformed row never aborts valid paging (#11356).
+      if (!Number.isFinite(heldMs)) continue;
+      if (heldMs < startMs) {
+        passed = true;
+        continue;
+      }
+      const key = `${hit.meetingId.toLowerCase()}:${hit.segmentId.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      if (kept.length >= WINDOW_REACH) {
+        reachedCapWithMore = true;
+        break;
+      }
+      seen.add(key);
+      kept.push(hit);
     }
+    if (reachedCapWithMore) return { hits: kept, cut: true };
     if (passed || !page.hasMore) return { hits: kept, cut: false };
+    if (kept.length >= WINDOW_REACH) return { hits: kept, cut: true };
   }
   return { hits: kept, cut: true };
 }

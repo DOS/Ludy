@@ -32,12 +32,13 @@ import { money } from '@ludy/l10n-vn';
 import { stampBooks } from './books-stamp.ts';
 import { orgBookCurrency } from './book-currency.ts';
 import { assertUsableAccounts } from './accounts.ts';
-import { lockBooks } from './books.ts';
+import { booksOn, lockBooks, regimeOf } from './books.ts';
+import { accountFor, isInternationalRegime } from './domain/account-map.ts';
 import { journalVoucherProblems, journalVoucherTitle } from './domain/journal-voucher.ts';
 import { stockMoveLockKey } from './domain/stock-close.ts';
 import { surplusAmount } from './domain/stock-surplus.ts';
 import { surplusSource } from './stock-surplus.ts';
-import { countDescription, countDifferences, type CountItem, type CountLine, type CountResult } from './domain/stock-count.ts';
+import { SHORTAGE_NORM_ACCOUNT, SHORTAGE_OTHER_ACCOUNT, SURPLUS_ACCOUNT, countDescription, countDifferences, type CountItem, type CountLine, type CountResult } from './domain/stock-count.ts';
 import { monthFigures, nextMonth, previousMonth } from './domain/stock-cost.ts';
 import { postJournalVoucher } from './journal-voucher.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -45,7 +46,7 @@ import { databaseToday, dateLabel, periodLockedThrough } from './period-lock.ts'
 import { writeStockMovesBatch, type StockMoveWrite } from './stock.ts';
 import { readStockCostingMethod } from './stock-costing.ts';
 import { validateLotForItem } from './stock-lot.ts';
-import { closedMonths, costOf, movesUpTo } from './stock-report.ts';
+import { closedMonths, costOf, movesUpTo, resolvePriorMoveContext } from './stock-report.ts';
 import { loadWarehouseForRead, resolveWarehouseId } from './stock-warehouse.ts';
 
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -194,6 +195,10 @@ async function bookFigures(
   const last = closed.lastByEntity.get(legalEntityId);
   const method = await readStockCostingMethod(ctx, legalEntityId, Number(month.slice(0, 4)));
   const moves = (await movesUpTo(ctx, month, { legalEntityId, ...(last === undefined ? {} : { from: `${nextMonth(last)}-01` }) })).filter((m) => m.move_date <= countDate);
+  const priorCtx =
+    last !== undefined
+      ? await resolvePriorMoveContext(ctx, moves)
+      : { unitCostsByItem: new Map(), returnsByItem: new Map() };
   const byItem = new Map<string, typeof moves>();
   for (const move of moves) {
     const bucket = byItem.get(move.item_id);
@@ -221,12 +226,37 @@ async function bookFigures(
     const opening = snapshot ? { quantity: snapshot.closing_quantity, value: snapshot.closing_value } : undefined;
     const openingLayers = method === 'fifo' && last !== undefined ? closed.layers.get(itemId) : undefined;
     const entityQuantity = own.reduce((sum, m) => sum.plus(money(m.quantity)), money(snapshot ? snapshot.closing_quantity : '0'));
-    const average =
-      monthFigures(own.map(costOf), month, {
-        method,
-        ...(opening ? { opening } : {}),
-        ...(openingLayers ? { openingLayers } : {}),
-      })?.unitCost ?? null;
+    const priorForItem = priorCtx.unitCostsByItem.get(itemId);
+    const priorReturnsForItem = priorCtx.returnsByItem.get(itemId);
+    const hasPriorReturns = priorForItem !== undefined && priorForItem.size > 0;
+    const inMonthIds = new Set(own.filter((m) => m.move_date.slice(0, 7) === month).map((m) => m.id));
+    const hasCrossPeriodReturn =
+      hasPriorReturns ||
+      own.some((m) => {
+        if (m.value !== null || m.is_transfer_move || m.move_date.slice(0, 7) !== month) return false;
+        if (!money(m.quantity).greaterThan(0)) return false;
+        const refId = m.return_of_move_id ?? m.reverses_move_id;
+        return refId !== null && !inMonthIds.has(refId);
+      });
+    const fig = monthFigures(own.map(costOf), month, {
+      method,
+      ...(opening ? { opening } : {}),
+      ...(openingLayers ? { openingLayers } : {}),
+      ...(hasPriorReturns ? { priorMoveUnitCosts: priorForItem } : {}),
+      ...(priorReturnsForItem && priorReturnsForItem.size > 0 ? { priorMoveReturns: priorReturnsForItem } : {}),
+    });
+    // When cross-period returns (whether the prior month is closed or still open) sit in an open FIFO
+    // or moving-average month alongside different-cost layers, value stock-count differences at on-hand
+    // average cost (closingValue / closingQuantity) so a shortage never writes off more than on-hand value.
+    let average: string | null = fig?.unitCost ?? null;
+    if (hasCrossPeriodReturn && method !== 'monthly_weighted_average' && fig && fig.unitCost !== null) {
+      const closingQty = money(fig.closingQuantity);
+      const closingVal = money(fig.closingValue);
+      if (closingQty.greaterThan(0) && closingVal.greaterThanOrEqualTo(0)) {
+        const text = closingVal.dividedBy(closingQty).toDecimalPlaces(6).toFixed();
+        average = text === '-0' ? '0' : text;
+      }
+    }
     const bookQuantity = whQtyByItem ? (whQtyByItem.get(itemId) ?? '0') : entityQuantity.toFixed();
     figures.set(itemId, { bookQuantity, averageCost: average });
   }
@@ -303,7 +333,19 @@ async function buildCount(
       unitCost: line.unit_cost,
     };
   });
-  const result = countDifferences(inputs, head.loss_norm_percent, currency);
+  const regime = regimeOf(await booksOn(ctx, head.legal_entity_id, head.count_date));
+  const countAccounts = isInternationalRegime(regime)
+    ? {
+        shortageNorm: accountFor(regime, 'cost_of_goods_sold'),
+        shortageOther: accountFor(regime, 'other_receivables'),
+        surplus: accountFor(regime, 'other_payables'),
+      }
+    : {
+        shortageNorm: SHORTAGE_NORM_ACCOUNT,
+        shortageOther: SHORTAGE_OTHER_ACCOUNT,
+        surplus: SURPLUS_ACCOUNT,
+      };
+  const result = countDifferences(inputs, head.loss_norm_percent, currency, countAccounts);
   return { head, worked: result, hash: fingerprint(result, lines) };
 }
 

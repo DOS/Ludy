@@ -33,6 +33,7 @@ export type ContractRouter = {
   mcp: typeof coreContractParts.mcp;
   extension: typeof coreContractParts.extension;
   channels: typeof coreContractParts.channels;
+  externalMcp: typeof coreContractParts.externalMcp;
   crm: typeof crmContract;
   hr: typeof hrContract;
   notes: typeof notesContract;
@@ -118,6 +119,7 @@ export type ContractRouter = {
   bankAccountNumbers: typeof financeContractParts.bankAccountNumbers;
   exportTemplates: typeof financeContractParts.exportTemplates;
   integrationProbes: typeof financeContractParts.integrationProbes;
+  financePartnerConnect: typeof financeContractParts.financePartnerConnect;
   ads: typeof adsContract;
   email: typeof emailContract;
   chart: typeof inboxContractParts.chart;
@@ -144,6 +146,7 @@ export const contract: ContractRouter = {
   mcp: coreContractParts.mcp,
   extension: coreContractParts.extension,
   channels: coreContractParts.channels,
+  externalMcp: coreContractParts.externalMcp,
   crm: crmContract,
   hr: hrContract,
   notes: notesContract,
@@ -231,6 +234,7 @@ export const contract: ContractRouter = {
   bankAccountNumbers: financeContractParts.bankAccountNumbers,
   exportTemplates: financeContractParts.exportTemplates,
   integrationProbes: financeContractParts.integrationProbes,
+  financePartnerConnect: financeContractParts.financePartnerConnect,
   ads: adsContract,
   email: emailContract,
   chart: inboxContractParts.chart,

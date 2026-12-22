@@ -25,6 +25,7 @@ import {
   vietnamToday,
   zId,
   zSignDrafterRenderPdfInput,
+  zSignEnvelopeEngagementInput,
   zSignEnvelopeFieldResponsesInput,
   zSignFollowupRenderPdfInput,
   zSignPricingTableConfig,
@@ -32,6 +33,9 @@ import {
   zSignSignerDirectoryInput,
   type SignDrafterRenderPdfResult,
   type SignEnvelopeBySourceItem,
+  type SignEnvelopeEngagementPageItem,
+  type SignEnvelopeEngagementResult,
+  type SignEnvelopeEngagementSignerItem,
   type SignEnvelopeFieldResponsesResult,
   type SignEnvelopeLineageNode,
   type SignEnvelopeLineageResult,
@@ -50,6 +54,8 @@ import { signBrandingQueries } from './branding.ts';
 import { signClauseSnippetQueries } from './clause-snippets.ts';
 import { computeRecipientInitials, signFolderQueries } from './folders.ts';
 import { signMessagingQueries } from './messaging.ts';
+import { signSealConfigQueries } from './seal-config.ts';
+import { signTemplateCatalogQueries } from './template-catalog.ts';
 import { signReminderQueries } from './reminders.ts';
 import { signSignalQueries } from './signals.ts';
 import { signApiKeyQueries } from './api-keys.ts';
@@ -632,7 +638,7 @@ export const envelopeGet = defineQuery({
     assertCanAccessEnvelopeRow(ctx, env);
     await assertCanAccessMeetingMinutesEnvelopeRow(ctx, env);
 
-    const [signers, fields, docRows, depositRow, isDirectLink, approvalSteps] = await Promise.all([
+    const [signers, fields, docRows, depositRow, isDirectLink, approvalSteps, createdEventRow] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_sign.signer')
         .select([
@@ -756,6 +762,15 @@ export const envelopeGet = defineQuery({
             .executeTakeFirst(),
       isDirectLinkEnvelopeInTrx(ctx.trx, ctx.orgId, env.id, env.direct_link_id),
       listEnvelopeApprovalStepsWithNames(ctx.trx, ctx.orgId, env.id),
+      ctx.trx
+        .selectFrom('ludy_sign.signing_event')
+        .select(['payload_json'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', env.id)
+        .where('event_type', '=', 'envelope_created')
+        .orderBy('seq', 'asc')
+        .limit(1)
+        .executeTakeFirst(),
     ]);
 
     const remindedSignerIds = signers
@@ -825,6 +840,16 @@ export const envelopeGet = defineQuery({
             },
           ];
 
+    const createdEventPayload =
+      createdEventRow?.payload_json && typeof createdEventRow.payload_json === 'object'
+        ? (createdEventRow.payload_json as Record<string, unknown>)
+        : null;
+    const directIntakePairs = parseJsonStringRecord(createdEventPayload?.intakeValues);
+    const directIntakeValues =
+      directIntakePairs.length > 0
+        ? Object.fromEntries(directIntakePairs.map((pair) => [pair.key, pair.value]))
+        : null;
+
     return {
       envelope: {
         id: env.id,
@@ -837,6 +862,7 @@ export const envelopeGet = defineQuery({
         sourceKind: env.source_kind,
         sourceId: env.source_id,
         isDirectLink,
+        ...(directIntakeValues ? { directIntakeValues } : {}),
         parentEnvelopeId: env.parent_envelope_id ?? null,
         relationshipKind: env.relationship_kind ?? null,
         sourceFileId: docRows[0]?.file_id ?? env.source_file_id,
@@ -2119,7 +2145,7 @@ const signAiIntakeCheckSource = defineQuery({
       if (!tpl) {
         throw new DomainError('SIGN_TEMPLATE_NOT_FOUND', 404, 'Template not found');
       }
-      const [docRows, roleRows] = await Promise.all([
+      const [docRows, roleRows, directLinkRows] = await Promise.all([
         ctx.trx
           .selectFrom('ludy_sign.template_document')
           .select(['merge_variables_json'])
@@ -2134,6 +2160,9 @@ const signAiIntakeCheckSource = defineQuery({
           .where('template_id', '=', tpl.id)
           .orderBy('routing_order', 'asc')
           .execute(),
+        sql<{ state: unknown }>`
+          SELECT ludy_sign.template_direct_link_state(${tpl.id}::uuid) AS state
+        `.execute(ctx.trx),
       ]);
       const unionVars: string[] = [];
       const seen = new Set<string>();
@@ -2145,7 +2174,24 @@ const signAiIntakeCheckSource = defineQuery({
           }
         }
       }
-      const mergeVariables = unionVars.length > 0 ? unionVars : parseJsonStringArray(tpl.merge_variables_json);
+      const baseVars = unionVars.length > 0 ? unionVars : parseJsonStringArray(tpl.merge_variables_json);
+      const mergeVariables: string[] = [...baseVars];
+      const mergeSeen = new Set<string>(mergeVariables);
+      const directState = directLinkRows.rows[0]?.state;
+      if (directState && typeof directState === 'object') {
+        const rawSchema = (directState as Record<string, unknown>).intakeSchema;
+        if (Array.isArray(rawSchema)) {
+          for (const item of rawSchema) {
+            if (item && typeof item === 'object' && typeof (item as Record<string, unknown>).key === 'string') {
+              const k = String((item as Record<string, unknown>).key).trim();
+              if (k && !mergeSeen.has(k)) {
+                mergeSeen.add(k);
+                mergeVariables.push(k);
+              }
+            }
+          }
+        }
+      }
       return {
         aiStopped,
         mode: 'template',
@@ -2172,7 +2218,7 @@ const signAiIntakeCheckSource = defineQuery({
     assertCanAccessEnvelopeRow(ctx, envelope);
     await assertCanAccessMeetingMinutesEnvelopeRow(ctx, envelope);
 
-    const [fieldRows, signerRows] = await Promise.all([
+    const [fieldRows, signerRows, createdEventRow] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_sign.field')
         .select(['field_key', 'label', 'field_type', 'value_text'])
@@ -2188,11 +2234,34 @@ const signAiIntakeCheckSource = defineQuery({
         .where('signer_role', '<>', 'cc')
         .orderBy('routing_order', 'asc')
         .execute(),
+      ctx.trx
+        .selectFrom('ludy_sign.signing_event')
+        .select(['payload_json'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', envelope.id)
+        .where('event_type', '=', 'envelope_created')
+        .orderBy('seq', 'asc')
+        .limit(1)
+        .executeTakeFirst(),
     ]);
 
     const submittedValues: Array<{ key: string; label: string | null; value: string; isPricingTable?: boolean }> = [];
+    const seenSubmittedKeys = new Set<string>();
+    const createdPayload =
+      createdEventRow?.payload_json && typeof createdEventRow.payload_json === 'object'
+        ? (createdEventRow.payload_json as Record<string, unknown>)
+        : null;
+    for (const pair of parseJsonStringRecord(createdPayload?.intakeValues)) {
+      if (!seenSubmittedKeys.has(pair.key)) {
+        seenSubmittedKeys.add(pair.key);
+        submittedValues.push({ key: pair.key, label: null, value: pair.value });
+      }
+    }
     for (const pair of parseJsonStringRecord(envelope.pending_merge_values_json)) {
-      submittedValues.push({ key: pair.key, label: null, value: pair.value });
+      if (!seenSubmittedKeys.has(pair.key)) {
+        seenSubmittedKeys.add(pair.key);
+        submittedValues.push({ key: pair.key, label: null, value: pair.value });
+      }
     }
     for (const field of fieldRows) {
       const val = field.value_text?.trim() ?? '';
@@ -3536,6 +3605,164 @@ const envelopePrepPagesSource = defineQuery({
   },
 });
 
+export const envelopeEngagement = defineQuery({
+  name: 'sign.envelope.engagement',
+  input: zSignEnvelopeEngagementInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<SignEnvelopeEngagementResult> => {
+    assertUser(ctx);
+    const env = await ctx.trx
+      .selectFrom('ludy_sign.envelope')
+      .select([
+        'id',
+        'status',
+        'page_count',
+        'source_kind',
+        'source_id',
+        'created_by',
+        'retained_org_visible',
+        'retained_reader_ids',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.envelopeId)
+      .executeTakeFirst();
+    if (!env) throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+    assertCanAccessEnvelopeRow(ctx, env);
+    await assertCanAccessMeetingMinutesEnvelopeRow(ctx, env);
+
+    const [signerRows, viewRows] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_sign.signer')
+        .select(['id', 'name', 'role_label', 'status', 'signer_role', 'routing_order'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', env.id)
+        .where('signer_role', '!=', 'cc')
+        .orderBy('routing_order', 'asc')
+        .orderBy('id', 'asc')
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_sign.signer_page_view')
+        .select(['signer_id', 'page_number', 'view_count', 'dwell_ms', 'last_viewed_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', env.id)
+        .orderBy('page_number', 'asc')
+        .execute(),
+    ]);
+
+    const pickTopPage = (items: readonly SignEnvelopeEngagementPageItem[]): number | null => {
+      let best: SignEnvelopeEngagementPageItem | null = null;
+      for (const item of items) {
+        if (item.viewCount <= 0 && item.dwellMs <= 0) continue;
+        if (
+          !best ||
+          item.dwellMs > best.dwellMs ||
+          (item.dwellMs === best.dwellMs && item.viewCount > best.viewCount) ||
+          (item.dwellMs === best.dwellMs && item.viewCount === best.viewCount && item.pageNumber < best.pageNumber)
+        ) {
+          best = item;
+        }
+      }
+      return best ? best.pageNumber : null;
+    };
+
+    const bySigner = new Map<string, SignEnvelopeEngagementPageItem[]>();
+    const aggregateByPage = new Map<
+      number,
+      { viewCount: number; dwellMs: number; lastViewedAtMs: number | null; lastViewedAt: string | null }
+    >();
+
+    for (const row of viewRows) {
+      const lastViewedAt = isoOrNull(row.last_viewed_at);
+      const lastViewedAtMs = row.last_viewed_at ? new Date(row.last_viewed_at).getTime() : null;
+      const pageItem: SignEnvelopeEngagementPageItem = {
+        pageNumber: row.page_number,
+        viewCount: row.view_count,
+        dwellMs: row.dwell_ms,
+        lastViewedAt,
+      };
+      const existingList = bySigner.get(row.signer_id);
+      if (existingList) {
+        existingList.push(pageItem);
+      } else {
+        bySigner.set(row.signer_id, [pageItem]);
+      }
+
+      const agg = aggregateByPage.get(row.page_number);
+      if (agg) {
+        agg.viewCount += row.view_count;
+        agg.dwellMs += row.dwell_ms;
+        if (lastViewedAtMs !== null && (agg.lastViewedAtMs === null || lastViewedAtMs > agg.lastViewedAtMs)) {
+          agg.lastViewedAtMs = lastViewedAtMs;
+          agg.lastViewedAt = lastViewedAt;
+        }
+      } else {
+        aggregateByPage.set(row.page_number, {
+          viewCount: row.view_count,
+          dwellMs: row.dwell_ms,
+          lastViewedAtMs,
+          lastViewedAt,
+        });
+      }
+    }
+
+    const signers: SignEnvelopeEngagementSignerItem[] = signerRows.map((s) => {
+      const pages = (bySigner.get(s.id) ?? []).slice().sort((a, b) => a.pageNumber - b.pageNumber);
+      let totalViewCount = 0;
+      let totalDwellMs = 0;
+      let latestMs: number | null = null;
+      let latestIso: string | null = null;
+      for (const p of pages) {
+        totalViewCount += p.viewCount;
+        totalDwellMs += p.dwellMs;
+        if (p.lastViewedAt) {
+          const ms = new Date(p.lastViewedAt).getTime();
+          if (latestMs === null || ms > latestMs) {
+            latestMs = ms;
+            latestIso = p.lastViewedAt;
+          }
+        }
+      }
+      return {
+        signerId: s.id,
+        signerName: s.name,
+        roleLabel: s.role_label,
+        status: s.status,
+        totalViewCount,
+        totalDwellMs,
+        topPageNumber: pickTopPage(pages),
+        lastViewedAt: latestIso,
+        pages,
+      };
+    });
+
+    const pages: SignEnvelopeEngagementPageItem[] = [...aggregateByPage.entries()]
+      .sort(([a], [b]) => a - b)
+      .map(([pageNumber, agg]) => ({
+        pageNumber,
+        viewCount: agg.viewCount,
+        dwellMs: agg.dwellMs,
+        lastViewedAt: agg.lastViewedAt,
+      }));
+
+    let totalViewCount = 0;
+    let totalDwellMs = 0;
+    for (const p of pages) {
+      totalViewCount += p.viewCount;
+      totalDwellMs += p.dwellMs;
+    }
+
+    return {
+      envelopeId: env.id,
+      pageCount: env.page_count,
+      totalViewCount,
+      totalDwellMs,
+      topPageNumber: pickTopPage(pages),
+      pages,
+      signers,
+    };
+  },
+});
+
 export const signQueries: SignQueryList = [
   envelopePrepPagesSource,
   envelopeList,
@@ -3544,6 +3771,7 @@ export const signQueries: SignQueryList = [
   envelopeBySource,
   envelopeGet,
   envelopeEvents,
+  envelopeEngagement,
   envelopeLineage,
   envelopeVerify,
   envelopeInspectJobData,
@@ -3586,6 +3814,8 @@ export const signQueries: SignQueryList = [
   ...signFolderQueries,
   ...signClauseSnippetQueries,
   ...signMessagingQueries,
+  ...signSealConfigQueries,
+  ...signTemplateCatalogQueries,
   ...signReminderQueries,
   ...signPartyBriefQueries,
   ...signPulseQueries,

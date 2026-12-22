@@ -30,11 +30,13 @@ import {
   replaceDraftTranscriptWord,
   type MeetingActionFailureReason,
 } from './actions.ts';
+import { sanitizeHermesDisplayLine } from './hermes-unicode.ts';
 import {
   buildTranscriptReplaceWordPayload,
   buildTranscriptWordLookalikesInput,
   buildTranscriptWordMatchesInput,
   canBulkReplaceDraftTranscript,
+  clearRevokedMeetingsQueries,
   formatAskEstimateCost,
   formatTranscriptClock,
   invalidateMeetingQueriesAfterWordReplace,
@@ -86,8 +88,118 @@ function createStaleSessionError(): QueryReasonError {
   });
 }
 
-function hasMatchingBoundUser(bound: string | null, userId: string | null): boolean {
-  return typeof userId === 'string' && userId.trim().length > 0 && bound === userId;
+export const VY_SUGGESTIONS_MAX = 20;
+const WORD_REPLACE_RETRY_AFTER_MAX_SECONDS = 86_400;
+
+function hasNonBlankScopePart(value: string | null | undefined): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+export function hasValidDraftWordReplaceScope(scope: {
+  serverUrl: string;
+  orgSlug: string;
+  userId: string | null;
+}): boolean {
+  return (
+    hasNonBlankScopePart(scope.serverUrl) &&
+    hasNonBlankScopePart(scope.orgSlug) &&
+    hasNonBlankScopePart(scope.userId)
+  );
+}
+
+export function hasMatchingBoundUser(
+  bound: string | null,
+  userId: string | null,
+  serverUrl: string,
+  orgSlug: string,
+): boolean {
+  return hasValidDraftWordReplaceScope({ serverUrl, orgSlug, userId }) && bound === userId;
+}
+
+export function normalizeNonNegativeInt(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    return 0;
+  }
+  const floored = Math.floor(value);
+  return Number.isSafeInteger(floored) ? floored : 0;
+}
+
+export function computeVyEstimateTokens(
+  estimate: MeetingTranscriptWordLookalikesStatus['estimate'],
+): number | null {
+  if (!estimate) return null;
+  const { inputTokens, outputTokens } = estimate;
+  if (
+    typeof inputTokens !== 'number' ||
+    typeof outputTokens !== 'number' ||
+    !Number.isFinite(inputTokens) ||
+    !Number.isFinite(outputTokens) ||
+    inputTokens < 0 ||
+    outputTokens < 0
+  ) {
+    return null;
+  }
+  const total = Math.trunc(inputTokens) + Math.trunc(outputTokens);
+  return Number.isSafeInteger(total) && total >= 0 ? total : null;
+}
+
+export function normalizeVySuggestionKey(rawToken: unknown): string {
+  return sanitizeHermesDisplayLine(rawToken);
+}
+
+export interface NormalizedVySuggestion {
+  key: string;
+  displayToken: string;
+  candidate: MeetingTranscriptWordLookalike;
+}
+
+export function selectVisibleVySuggestions(
+  suggestions: readonly MeetingTranscriptWordLookalike[] | null | undefined,
+  dismissedKeys: ReadonlySet<string>,
+  maxItems: number = VY_SUGGESTIONS_MAX,
+): NormalizedVySuggestion[] {
+  const cap = normalizeNonNegativeInt(maxItems);
+  if (!Array.isArray(suggestions) || suggestions.length === 0 || cap === 0) {
+    return [];
+  }
+  const normalizedDismissed = new Set<string>();
+  for (const token of dismissedKeys) {
+    const key = normalizeVySuggestionKey(token);
+    if (key.length > 0) normalizedDismissed.add(key);
+  }
+  const seen = new Set<string>();
+  const out: NormalizedVySuggestion[] = [];
+  for (const candidate of suggestions) {
+    if (out.length >= cap) break;
+    if (!candidate || typeof candidate.token !== 'string') continue;
+    const key = normalizeVySuggestionKey(candidate.token);
+    if (key.length === 0 || seen.has(key)) continue;
+    seen.add(key);
+    if (normalizedDismissed.has(key)) continue;
+    out.push({ key, displayToken: key, candidate });
+  }
+  return out;
+}
+
+function summarizeSafeWordMatches(
+  matches: readonly MeetingTranscriptWordMatch[] | null | undefined,
+  selectedVersions?: ReadonlyMap<string, string>,
+) {
+  if (!Array.isArray(matches) || matches.length === 0) {
+    return {
+      totalLines: 0,
+      totalOccurrences: 0,
+      selectedLines: 0,
+      selectedOccurrences: 0,
+    };
+  }
+  return summarizeWordMatches(
+    matches.map((match) => ({
+      ...match,
+      occurrences: normalizeNonNegativeInt(match.occurrences),
+    })),
+    selectedVersions,
+  );
 }
 
 interface PreviewState {
@@ -127,10 +239,16 @@ function formatWordReplaceError(outcome: {
   }
   if (
     (outcome.reason === 'rate-limited' || outcome.reason === 'word-lookalikes-busy') &&
-    outcome.retryAfterSeconds
+    typeof outcome.retryAfterSeconds === 'number' &&
+    Number.isFinite(outcome.retryAfterSeconds) &&
+    outcome.retryAfterSeconds > 0
   ) {
+    const seconds = Math.min(
+      WORD_REPLACE_RETRY_AFTER_MAX_SECONDS,
+      Math.ceil(outcome.retryAfterSeconds),
+    );
     return t('meetings.detail.error.rateLimitedWait', {
-      seconds: String(outcome.retryAfterSeconds),
+      seconds: String(seconds),
     });
   }
   return t(safeMeetingErrorKey(outcome.reason));
@@ -208,7 +326,7 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
     [segments],
   );
 
-  const hasValidUserId = typeof userId === 'string' && userId.trim().length > 0;
+  const hasValidUserId = hasValidDraftWordReplaceScope({ serverUrl, orgSlug, userId });
 
   const isOpen =
     visible &&
@@ -241,6 +359,19 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
   const idempotencyKeyRef = useRef<string>(createIdempotencyKey(deviceCrypto));
   const revokedErrRef = useRef<Error | null>(null);
   const notFoundErrRef = useRef<Error | null>(null);
+
+  const purgeLookalikesStatusQuery = useCallback(
+    (includeRevokedMeetingsScope: boolean) => {
+      void qc
+        .cancelQueries({ queryKey: lookalikesStatusQueryKey, exact: true })
+        .catch(() => undefined);
+      qc.removeQueries({ queryKey: lookalikesStatusQueryKey, exact: true });
+      if (includeRevokedMeetingsScope) {
+        clearRevokedMeetingsQueries(qc, { serverUrl, orgSlug });
+      }
+    },
+    [qc, lookalikesStatusQueryKey, serverUrl, orgSlug],
+  );
 
   const wipeModalState = useCallback(() => {
     actingRef.current = false;
@@ -319,19 +450,16 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
         !cur.readOnly &&
         cur.serverUrl === serverUrl &&
         cur.orgSlug === orgSlug &&
-        hasMatchingBoundUser(bound, userId);
+        hasMatchingBoundUser(bound, userId, serverUrl, orgSlug);
       if (!stillValid) {
-        void qc
-          .cancelQueries({ queryKey: lookalikesStatusQueryKey, exact: true })
-          .catch(() => undefined);
-        qc.removeQueries({ queryKey: lookalikesStatusQueryKey, exact: true });
+        purgeLookalikesStatusQuery(false);
         wipeModalState();
         if (mountedRef.current && visibleRef.current) {
           onCloseRef.current();
         }
       }
     });
-  }, [serverUrl, orgSlug, userId, qc, lookalikesStatusQueryKey, wipeModalState]);
+  }, [serverUrl, orgSlug, userId, purgeLookalikesStatusQuery, wipeModalState]);
 
   const segmentById = useMemo(
     () => new Map(segments.map((seg) => [seg.id, seg])),
@@ -346,7 +474,7 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
       cur.status === 'active' &&
       cur.serverUrl === serverUrl &&
       cur.orgSlug === orgSlug &&
-      hasMatchingBoundUser(bound, userId)
+      hasMatchingBoundUser(bound, userId, serverUrl, orgSlug)
     );
   }
 
@@ -380,7 +508,7 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
     !currentSessionState.readOnly &&
     currentSessionState.serverUrl === serverUrl &&
     currentSessionState.orgSlug === orgSlug &&
-    hasMatchingBoundUser(session.boundUserId(), userId);
+    hasMatchingBoundUser(session.boundUserId(), userId, serverUrl, orgSlug);
 
   const lookalikesStatusQuery = useQuery<MeetingTranscriptWordLookalikesStatus, QueryReasonError>({
     queryKey: lookalikesStatusQueryKey,
@@ -454,7 +582,7 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
       !cur.readOnly &&
       cur.serverUrl === serverUrl &&
       cur.orgSlug === orgSlug &&
-      hasMatchingBoundUser(bound, userId);
+      hasMatchingBoundUser(bound, userId, serverUrl, orgSlug);
     const errMatchesScope =
       (err.scope === undefined || err.scope === currentScope) &&
       (err.epoch === undefined || meetingsCache.epoch() === err.epoch);
@@ -464,6 +592,7 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
     if (err.reason === 'module-disabled' || err.reason === 'auth') {
       if (revokedErrRef.current !== err) {
         revokedErrRef.current = err;
+        purgeLookalikesStatusQuery(true);
         onCloseRef.current();
         onScopeRevokedRef.current();
       }
@@ -473,13 +602,22 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
     if (err.reason === 'not-found') {
       if (notFoundErrRef.current !== err) {
         notFoundErrRef.current = err;
+        purgeLookalikesStatusQuery(false);
         onCloseRef.current();
         onMeetingNotFoundRef.current();
       }
     } else {
       notFoundErrRef.current = null;
     }
-  }, [lookalikesStatusQuery.error, isOpen, currentScope, serverUrl, orgSlug, userId]);
+  }, [
+    lookalikesStatusQuery.error,
+    isOpen,
+    currentScope,
+    serverUrl,
+    orgSlug,
+    userId,
+    purgeLookalikesStatusQuery,
+  ]);
 
   function handleRequestClose() {
     if (actingRef.current || applying || previewing || vyLoading) return;
@@ -535,6 +673,14 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
           hasDraftSegments,
         },
       );
+
+      if (!outcome.ok && isSameReadableTenantSessionEpoch(startEpoch)) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          purgeLookalikesStatusQuery(true);
+        } else if (outcome.reason === 'not-found') {
+          purgeLookalikesStatusQuery(false);
+        }
+      }
 
       if (!isSameTenantEpoch(activeScope, startEpoch) || requestSeqRef.current !== seq) {
         return;
@@ -645,6 +791,13 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
       );
 
       if (!outcome.ok) {
+        if (isSameReadableTenantSessionEpoch(startEpoch)) {
+          if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+            purgeLookalikesStatusQuery(true);
+          } else if (outcome.reason === 'not-found') {
+            purgeLookalikesStatusQuery(false);
+          }
+        }
         // Keep the same idempotencyKey on transient offline/network drops so a retry replays cleanly;
         // rotate on deterministic/domain/stale refusals before the recorder submits a revised batch.
         if (
@@ -684,6 +837,8 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
           shouldReloadAfterDrift = false;
         }
       } else {
+        const safeReplacedSegments = normalizeNonNegativeInt(outcome.value.segments);
+        const safeReplacedOccurrences = normalizeNonNegativeInt(outcome.value.occurrences);
         // Immediately evict offline `meetingsCache` and refresh draft transcript state so pre-edit
         // text never lingers offline, even if the modal unmounts or connectivity drops mid-request.
         if (isSameReadableTenantSessionEpoch(startEpoch)) {
@@ -710,8 +865,8 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
           if (isSameTenantEpoch(activeScope, startEpoch) && requestSeqRef.current === seq) {
             try {
               await onReplacedRef.current({
-                segments: outcome.value.segments,
-                occurrences: outcome.value.occurrences,
+                segments: safeReplacedSegments,
+                occurrences: safeReplacedOccurrences,
               });
             } catch {
               // Parent callback errors must not skip post-replace cleanup or leave the modal stuck.
@@ -723,8 +878,8 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
           idempotencyKeyRef.current = createIdempotencyKey(deviceCrypto);
           setAppliedBanner(
             t('meetings.detail.wordReplace.appliedSuccess', {
-              occurrences: String(outcome.value.occurrences),
-              segments: String(outcome.value.segments),
+              occurrences: String(safeReplacedOccurrences),
+              segments: String(safeReplacedSegments),
             }),
           );
           // Clear Vy candidates because segment versions changed after replacement.
@@ -802,7 +957,8 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
     setVyAnswer(null);
     setDismissedTokens(new Set());
 
-    let revokedOrMissing = false;
+    let revokedScope = false;
+    let missingMeeting = false;
 
     try {
       const outcome = await fetchWordLookalikeSuggestions(
@@ -824,12 +980,16 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
       );
 
       if (!outcome.ok) {
-        if (
-          outcome.reason === 'module-disabled' ||
-          outcome.reason === 'auth' ||
-          outcome.reason === 'not-found'
-        ) {
-          revokedOrMissing = true;
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          revokedScope = true;
+          if (isSameReadableTenantSessionEpoch(startEpoch)) {
+            purgeLookalikesStatusQuery(true);
+          }
+        } else if (outcome.reason === 'not-found') {
+          missingMeeting = true;
+          if (isSameReadableTenantSessionEpoch(startEpoch)) {
+            purgeLookalikesStatusQuery(false);
+          }
         }
       }
 
@@ -858,14 +1018,10 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
         setVyError(t(lookalikeErrorCodeMessageKey(outcome.value.errorCode)));
       }
     } finally {
-      if (isSameReadableTenantSessionEpoch(startEpoch)) {
-        if (revokedOrMissing) {
-          qc.removeQueries({ queryKey: lookalikesStatusQueryKey, exact: true });
-        } else {
-          void qc
-            .invalidateQueries({ queryKey: lookalikesStatusQueryKey, exact: true })
-            .catch(() => undefined);
-        }
+      if (!revokedScope && !missingMeeting && isSameReadableTenantSessionEpoch(startEpoch)) {
+        void qc
+          .invalidateQueries({ queryKey: lookalikesStatusQueryKey, exact: true })
+          .catch(() => undefined);
       }
       if (scopeRef.current === activeScope && requestSeqRef.current === seq) {
         actingRef.current = false;
@@ -887,8 +1043,8 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
     }
     setPreviewState({
       from: candidate.token,
-      matches: candidate.matches,
-      capped: candidate.capped,
+      matches: Array.isArray(candidate.matches) ? candidate.matches : [],
+      capped: candidate.capped === true,
       fromVyCandidate: true,
     });
     setSelectedVersions(new Map());
@@ -914,20 +1070,20 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
 
   const busy = previewing || applying || vyLoading;
   const previewSummary = previewState
-    ? summarizeWordMatches(previewState.matches, selectedVersions)
+    ? summarizeSafeWordMatches(previewState.matches, selectedVersions)
     : null;
+  const safePreviewFrom = previewState ? sanitizeHermesDisplayLine(previewState.from) : '';
   const vyBlockedKey = vyStatus && !vyStatus.available ? vyBlockedStatusKey(vyStatus.reason) : null;
-  const vyEstimateTokens =
-    vyStatus?.available && vyStatus.estimate
-      ? vyStatus.estimate.inputTokens + vyStatus.estimate.outputTokens
-      : null;
+  const vyEstimateTokens = vyStatus?.available ? computeVyEstimateTokens(vyStatus.estimate) : null;
   const vyEstimateCost =
-    vyStatus?.available && vyStatus.estimate
+    vyEstimateTokens !== null && vyStatus?.available && vyStatus.estimate
       ? formatAskEstimateCost(vyStatus.estimate.cost, locale)
       : null;
-  const visibleVySuggestions = (vyAnswer?.suggestions ?? []).filter(
-    (item) => !dismissedTokens.has(item.token),
+  const visibleVySuggestions = useMemo(
+    () => selectVisibleVySuggestions(vyAnswer?.suggestions, dismissedTokens),
+    [vyAnswer, dismissedTokens],
   );
+  const safeTargetWord = sanitizeHermesDisplayLine(toInput.trim() || vyForTo);
   const canAskVy =
     aiEnabled &&
     vyStatus?.available === true &&
@@ -1032,19 +1188,19 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
           </View>
 
           {validationError ? (
-            <Banner tone="danger">
+            <Banner tone="danger" accessibilityRole="alert" accessibilityLiveRegion="assertive">
               <Body tone="danger">{validationError}</Body>
             </Banner>
           ) : null}
 
           {submitError ? (
-            <Banner tone="danger">
+            <Banner tone="danger" accessibilityRole="alert" accessibilityLiveRegion="assertive">
               <Body tone="danger">{submitError}</Body>
             </Banner>
           ) : null}
 
           {appliedBanner ? (
-            <Banner tone="info">
+            <Banner tone="info" accessibilityLiveRegion="polite">
               <Body>{appliedBanner}</Body>
             </Banner>
           ) : null}
@@ -1060,7 +1216,7 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
                 <Banner tone="warn">
                   <Body tone="warning">
                     {t('meetings.detail.wordReplace.vyCandidateLoadedNotice', {
-                      token: previewState.from,
+                      token: safePreviewFrom,
                     })}
                   </Body>
                 </Banner>
@@ -1068,7 +1224,7 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
 
               {previewSummary.totalLines === 0 ? (
                 <Body tone="muted">
-                  {t('meetings.detail.wordReplace.previewEmpty', { word: previewState.from })}
+                  {t('meetings.detail.wordReplace.previewEmpty', { word: safePreviewFrom })}
                 </Body>
               ) : (
                 <View style={{ gap: 10 }}>
@@ -1122,6 +1278,11 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
                       const seg = segmentById.get(match.segmentId);
                       const hasVisibleLine = seg !== undefined;
                       const timeLabel = formatTranscriptClock(seg?.startSeconds ?? 0) ?? '00:00';
+                      const safeOccurrences = normalizeNonNegativeInt(match.occurrences);
+                      const safeSpeakerLabel = seg?.speakerLabel
+                        ? sanitizeHermesDisplayLine(seg.speakerLabel)
+                        : '';
+                      const safeSegText = seg ? sanitizeHermesDisplayLine(seg.text) : '';
                       const checked =
                         hasVisibleLine && selectedVersions.get(match.segmentId) === match.version;
                       const rowDisabled = busy || !hasVisibleLine;
@@ -1132,7 +1293,7 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
                           accessibilityRole="checkbox"
                           accessibilityLabel={t('meetings.detail.wordReplace.lineToggleA11y', {
                             time: timeLabel,
-                            occurrences: String(match.occurrences),
+                            occurrences: String(safeOccurrences),
                           })}
                           accessibilityState={{ checked, disabled: rowDisabled }}
                           disabled={rowDisabled}
@@ -1160,17 +1321,19 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
                             >
                               {`${checked ? '[x]' : '[ ]'} ${t('meetings.detail.wordReplace.lineMeta', {
                                 time: timeLabel,
-                                occurrences: String(match.occurrences),
+                                occurrences: String(safeOccurrences),
                               })}`}
                             </Text>
-                            {seg?.speakerLabel ? (
+                            {safeSpeakerLabel ? (
                               <Text style={[styles.meta, { color: palette.muted }]}>
-                                {seg.speakerLabel}
+                                {safeSpeakerLabel}
                               </Text>
                             ) : null}
                           </View>
                           {hasVisibleLine ? (
-                            <Text style={[styles.body, { color: palette.text }]}>{seg.text}</Text>
+                            <Text style={[styles.body, { color: palette.text }]}>
+                              {safeSegText}
+                            </Text>
                           ) : (
                             <Text style={[styles.meta, { color: palette.muted }]}>
                               {t('meetings.detail.wordReplace.lineSyncing')}
@@ -1267,7 +1430,7 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
               ) : null}
 
               {vyError ? (
-                <Banner tone="danger">
+                <Banner tone="danger" accessibilityRole="alert" accessibilityLiveRegion="assertive">
                   <Body tone="danger">{vyError}</Body>
                 </Banner>
               ) : null}
@@ -1278,12 +1441,11 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
 
               {visibleVySuggestions.length > 0 ? (
                 <View style={{ gap: 8 }}>
-                  {visibleVySuggestions.map((candidate) => {
-                    const summary = summarizeWordMatches(candidate.matches);
-                    const targetWord = toInput.trim() || vyForTo;
+                  {visibleVySuggestions.map(({ key, displayToken, candidate }) => {
+                    const summary = summarizeSafeWordMatches(candidate.matches);
                     return (
                       <View
-                        key={candidate.token}
+                        key={key}
                         style={{
                           borderWidth: 1,
                           borderColor: palette.border,
@@ -1301,8 +1463,8 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
                             ]}
                           >
                             {t('meetings.detail.wordReplace.vyCandidateMeta', {
-                              token: candidate.token,
-                              to: targetWord,
+                              token: displayToken,
+                              to: safeTargetWord,
                               lines: String(summary.totalLines),
                               occurrences: String(summary.totalOccurrences),
                             })}
@@ -1314,7 +1476,7 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
                             label={t('meetings.detail.wordReplace.vyPreviewCandidate')}
                             accessibilityLabel={t(
                               'meetings.detail.wordReplace.vyPreviewCandidateA11y',
-                              { token: candidate.token, to: targetWord },
+                              { token: displayToken, to: safeTargetWord },
                             )}
                             disabled={busy}
                             onPress={() => handleSelectVyCandidate(candidate)}
@@ -1323,14 +1485,14 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
                             label={t('meetings.detail.wordReplace.vyDismissCandidate')}
                             accessibilityLabel={t(
                               'meetings.detail.wordReplace.vyDismissCandidateA11y',
-                              { token: candidate.token },
+                              { token: displayToken },
                             )}
                             disabled={busy}
                             onPress={() => {
                               if (actingRef.current || busy) return;
                               setDismissedTokens((prev) => {
                                 const next = new Set(prev);
-                                next.add(candidate.token);
+                                next.add(key);
                                 return next;
                               });
                             }}

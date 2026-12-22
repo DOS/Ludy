@@ -355,7 +355,14 @@ export const projectUpdate = defineCommand({
       }
     }
     if (nextBudgetCurrency !== row.budget_currency) {
-      const [existingExpense, existingCostTimeEntry, existingWorkOrder] = await Promise.all([
+      const [
+        existingExpense,
+        existingCostTimeEntry,
+        existingWorkOrder,
+        existingCashAdvance,
+        existingMaterialIssue,
+        existingBudgetLine,
+      ] = await Promise.all([
         ctx.trx
           .selectFrom('ludy_projects.project_expense')
           .select('id')
@@ -379,12 +386,42 @@ export const projectUpdate = defineCommand({
           .where('status', '!=', 'cancelled')
           .limit(1)
           .executeTakeFirst(),
+        ctx.trx
+          .selectFrom('ludy_projects.project_cash_advance')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', row.id)
+          .where('status', '!=', 'cancelled')
+          .limit(1)
+          .executeTakeFirst(),
+        ctx.trx
+          .selectFrom('ludy_projects.project_material_issue')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', row.id)
+          .where('status', '!=', 'voided')
+          .limit(1)
+          .executeTakeFirst(),
+        ctx.trx
+          .selectFrom('ludy_projects.project_budget_line')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', row.id)
+          .limit(1)
+          .executeTakeFirst(),
       ]);
-      if (existingExpense || existingCostTimeEntry || existingWorkOrder) {
+      if (
+        existingExpense ||
+        existingCostTimeEntry ||
+        existingWorkOrder ||
+        existingCashAdvance ||
+        existingMaterialIssue ||
+        existingBudgetLine
+      ) {
         throw new DomainError(
           'PROJECT_EXPENSE_CURRENCY_MISMATCH',
           409,
-          'Không thể đổi đơn vị tiền tệ dự toán khi dự án đã có chi phí, đơn giá vốn theo giờ hoặc lệnh giao việc đang hiệu lực',
+          'Không thể đổi đơn vị tiền tệ dự toán khi dự án đã có chi phí, đơn giá vốn theo giờ, lệnh giao việc, tạm ứng, vật tư hoặc hạng mục dự toán',
         );
       }
     }
@@ -831,6 +868,8 @@ export const projectTaskRemove = defineCommand({
     tableWrite(TABLES, 'ludy_projects', 'time_entry', ['task_id']),
     tableWrite(TABLES, 'ludy_projects', 'portal_feedback', ['linked_task_id']),
     tableWrite(TABLES, 'ludy_projects', 'project_work_order', ['task_id']),
+    tableWrite(TABLES, 'ludy_projects', 'project_cash_advance', ['task_id']),
+    tableWrite(TABLES, 'ludy_projects', 'project_material_issue', ['task_id']),
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<{ projectId: string; taskId: string; removed: boolean }> => {
@@ -2106,6 +2145,11 @@ export const projectMemberCompletedTasks = defineQuery({
          AND t.completed_by IS NOT NULL
          AND t.completed_by = ${input.userId}::uuid
          AND t.done_at IS NOT NULL
+         AND NOT (
+           COALESCE(t.source_ref ->> 'type', '') = 'projects.import'
+           AND COALESCE(t.source_ref ->> 'importedDone', '') = 'true'
+           AND t.done_at = t.created_at
+         )
          AND t.done_at >= (${input.from}::date::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
          AND t.done_at < ((${input.to}::date + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')`.execute(ctx.trx);
 
@@ -2137,6 +2181,11 @@ export const projectMemberCompletedTasks = defineQuery({
          AND t.completed_by IS NOT NULL
          AND t.completed_by = ${input.userId}::uuid
          AND t.done_at IS NOT NULL
+         AND NOT (
+           COALESCE(t.source_ref ->> 'type', '') = 'projects.import'
+           AND COALESCE(t.source_ref ->> 'importedDone', '') = 'true'
+           AND t.done_at = t.created_at
+         )
          AND t.done_at >= (${input.from}::date::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
          AND t.done_at < ((${input.to}::date + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
        ORDER BY t.done_at DESC, t.id DESC

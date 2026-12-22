@@ -204,6 +204,113 @@ export {
   projectWorkOrderUpdate,
 };
 import {
+  computeAdvanceOpenRemaining,
+  convertAdvanceAmountToBookCurrency,
+  projectCashAdvanceCancel,
+  projectCashAdvanceCommands,
+  projectCashAdvanceCreate,
+  projectCashAdvanceGet,
+  projectCashAdvanceLinkFinanceAdvance,
+  projectCashAdvanceList,
+  projectCashAdvanceLiveFinanceStatus,
+  projectCashAdvanceProposeFinanceAdvance,
+  projectCashAdvanceProposeFinanceSettlement,
+  projectCashAdvanceQueries,
+  projectCashAdvanceRecordCashReturn,
+  projectCashAdvanceResetFinanceLink,
+  projectCashAdvanceSettleExpense,
+  projectCashAdvanceUpdate,
+} from './cash-advances.ts';
+export {
+  computeAdvanceOpenRemaining,
+  convertAdvanceAmountToBookCurrency,
+  projectCashAdvanceCancel,
+  projectCashAdvanceCreate,
+  projectCashAdvanceGet,
+  projectCashAdvanceLinkFinanceAdvance,
+  projectCashAdvanceList,
+  projectCashAdvanceLiveFinanceStatus,
+  projectCashAdvanceProposeFinanceAdvance,
+  projectCashAdvanceProposeFinanceSettlement,
+  projectCashAdvanceRecordCashReturn,
+  projectCashAdvanceResetFinanceLink,
+  projectCashAdvanceSettleExpense,
+  projectCashAdvanceUpdate,
+};
+import {
+  computeMaterialNetAmount,
+  convertBookUnitCostToProjectCurrency,
+  projectMaterialCommands,
+  projectMaterialFinanceCatalog,
+  projectMaterialGet,
+  projectMaterialIssue,
+  projectMaterialLinkFinanceMove,
+  projectMaterialList,
+  projectMaterialQueries,
+  projectMaterialReturn,
+  projectMaterialSyncFinanceCosts,
+  projectMaterialUpdateManual,
+} from './materials.ts';
+export {
+  computeMaterialNetAmount,
+  convertBookUnitCostToProjectCurrency,
+  projectMaterialFinanceCatalog,
+  projectMaterialGet,
+  projectMaterialIssue,
+  projectMaterialLinkFinanceMove,
+  projectMaterialList,
+  projectMaterialReturn,
+  projectMaterialSyncFinanceCosts,
+  projectMaterialUpdateManual,
+};
+import {
+  projectBudgetLineBatchAssign,
+  projectBudgetLineBulkUpsert,
+  projectBudgetLineCommands,
+  projectBudgetLineCreate,
+  projectBudgetLineDelete,
+  projectBudgetLineList,
+  projectBudgetLineQueries,
+  projectBudgetLineReorder,
+  projectBudgetLineUpdate,
+  projectBudgetLineVarianceSummary,
+} from './budget-lines.ts';
+export {
+  projectBudgetLineBatchAssign,
+  projectBudgetLineBulkUpsert,
+  projectBudgetLineCreate,
+  projectBudgetLineDelete,
+  projectBudgetLineList,
+  projectBudgetLineReorder,
+  projectBudgetLineUpdate,
+  projectBudgetLineVarianceSummary,
+};
+import {
+  projectCostControlAuditQueries,
+  projectCostControlAuditSource,
+  type ProjectCostControlAuditSource,
+} from './cost-control-audit.ts';
+export {
+  projectCostControlAuditQueries,
+  projectCostControlAuditSource,
+  type ProjectCostControlAuditSource,
+};
+import {
+  projectImportAssistQueries,
+  projectImportAssistSource,
+  type ProjectImportAssistSource,
+} from './import-assist.ts';
+export {
+  projectImportAssistQueries,
+  projectImportAssistSource,
+  type ProjectImportAssistSource,
+};
+import {
+  projectVoiceCaptureQueries,
+  type ProjectVoiceCaptureContextSource,
+} from './voice-capture.ts';
+export { type ProjectVoiceCaptureContextSource };
+import {
   projectWorkOrderAuditQueries,
   projectWorkOrderAuditSubmissionSource,
   projectWorkOrderDraftBriefSource,
@@ -250,6 +357,18 @@ export {
   portalNotificationMonthKey,
   projectPortalNotificationCommands,
   projectPortalNotificationQueries,
+};
+import {
+  projectPortalNotificationDraftQueries,
+  projectPortalNotificationVyDraftSource,
+  type PortalNotificationVyDraftSource,
+  type PortalNotificationVyDraftSourceItem,
+} from './portal-notification-draft.ts';
+export {
+  projectPortalNotificationDraftQueries,
+  projectPortalNotificationVyDraftSource,
+  type PortalNotificationVyDraftSource,
+  type PortalNotificationVyDraftSourceItem,
 };
 import {
   projectPortalCashCsatDraftQueries,
@@ -322,6 +441,13 @@ import {
   projectTemplateCreate,
   projectTemplateList,
 } from './templates.ts';
+import {
+  projectImport,
+  projectImportCommands,
+  projectImportQueries,
+  projectImportSeats,
+} from './import.ts';
+export { projectImport, projectImportSeats };
 import {
   projectByCrmSource,
   projectCreateFromCrmQuote,
@@ -1161,6 +1287,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   projectTemplateCreate,
   projectTemplateArchive,
   projectCreateFromTemplate,
+  ...projectImportCommands,
   projectTaskRecurrenceSet,
   projectTaskRecurrenceClear,
   projectRecurringAdvance,
@@ -1208,6 +1335,9 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectMessengerBridgeCommands,
   ...projectChangeOrderCommands,
   ...projectWorkOrderCommands,
+  ...projectCashAdvanceCommands,
+  ...projectMaterialCommands,
+  ...projectBudgetLineCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -1236,6 +1366,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   tasksFromSourceSeats,
   kickoffFromNoteStatus,
   projectTemplateList,
+  ...projectImportQueries,
   projectTaskRecurrenceGet,
   projectDependencyList,
   projectTimeline,
@@ -1268,6 +1399,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectsWorkloadQueries,
   ...projectPortalQueries,
   ...projectPortalNotificationQueries,
+  ...projectPortalNotificationDraftQueries,
   ...projectIntakeFormQueries,
   ...projectDeliveryAnalyticsQueries,
   ...projectAutomationQueries,
@@ -1292,4 +1424,10 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectPortalCashCsatDraftQueries,
   ...projectWorkOrderQueries,
   ...projectWorkOrderAuditQueries,
+  ...projectCashAdvanceQueries,
+  ...projectMaterialQueries,
+  ...projectBudgetLineQueries,
+  ...projectCostControlAuditQueries,
+  ...projectImportAssistQueries,
+  ...projectVoiceCaptureQueries,
 ] as unknown as QueryDef<unknown, unknown>[];

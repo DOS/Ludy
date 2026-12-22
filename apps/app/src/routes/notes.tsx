@@ -85,10 +85,22 @@ import {
 } from '../components/note-wiki-controls.tsx';
 import { VisibilityBadge, refreshNotes } from '../components/notes-panel.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError, Spinner } from '../components/ui.tsx';
+import { VoiceMicIcon } from '../components/projects/voice-mic-icon.tsx';
+
+const LazyNoteVoiceCaptureDialog = lazy(() =>
+  import('../components/notes/note-voice-capture-dialog.tsx').then((m) => ({
+    default: m.NoteVoiceCaptureDialog,
+  })),
+);
 
 const LazyNoteImportDialog = lazy(() =>
   import('../components/note-import-dialog.tsx').then((m) => ({
     default: m.NoteImportDialog,
+  })),
+);
+const LazyNoteArchiveImportDialog = lazy(() =>
+  import('../components/notes/note-archive-import-dialog.tsx').then((m) => ({
+    default: m.NoteArchiveImportDialog,
   })),
 );
 const LazyNotePrintDialog = lazy(() =>
@@ -930,6 +942,7 @@ function Editor({
         docKind: payload.docKind,
         ...(payload.sopStatus !== undefined ? { sopStatus: payload.sopStatus } : {}),
         ...(payload.reviewDueOn !== undefined ? { reviewDueOn: payload.reviewDueOn } : {}),
+        ...(payload.signoffNote !== undefined ? { signoffNote: payload.signoffNote } : {}),
       });
     },
     onMutate: () => ({ originOrg: slug }),
@@ -3138,6 +3151,8 @@ export function NotesPage() {
   };
   const dailyPendingRef = useRef(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [archiveImportOpen, setArchiveImportOpen] = useState(false);
+  const [voiceCaptureOpen, setVoiceCaptureOpen] = useState(false);
   const go = (next: NotesSearch) => void navigate({ to: '/$slug/notes', params: { slug }, search: next });
 
   // StrictMode-safe sidebar navigation sync (Wave 14D Slice 1, #6953):
@@ -3220,6 +3235,7 @@ export function NotesPage() {
       prevQaSlugRef.current = slug;
       setKnowledgeQaOpen(search.askVy === '1');
       setKnowledgeQaInitialQuestion(search.askVy === '1' && search.askQ ? search.askQ : '');
+      setVoiceCaptureOpen(false);
     }
     if (search.askVy === '1') {
       if (search.askQ) {
@@ -3249,11 +3265,11 @@ export function NotesPage() {
   // Preview-only duplicate estimates capped at the notes.list schema max (200); the server import command checks all rows under lock.
   const importMineNotes = useQuery({
     ...orpc.notes.list.queryOptions({ input: { view: 'mine', limit: 200 } }),
-    enabled: writer && importOpen,
+    enabled: writer && (importOpen || archiveImportOpen),
   });
   const importArchivedNotes = useQuery({
     ...orpc.notes.list.queryOptions({ input: { view: 'archived', limit: 200 } }),
-    enabled: writer && importOpen,
+    enabled: writer && (importOpen || archiveImportOpen),
   });
   const existingPrivateNotesForImport = useMemo(() => {
     const active = importMineNotes.data ?? mineLinkable.data ?? (view === 'mine' ? all.data : undefined) ?? [];
@@ -3502,6 +3518,19 @@ export function NotesPage() {
         </div>
         {role !== undefined && (
           <div className="flex flex-wrap items-center gap-1.5">
+            {writer && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setVoiceCaptureOpen(true)}
+                data-testid="notes-voice-capture-btn"
+                className="gap-1.5 max-md:min-h-11"
+              >
+                <VoiceMicIcon className="size-3.5" />
+                <span>{t('voiceCapture.button')}</span>
+              </Button>
+            )}
             <Button
               type="button"
               variant="outline"
@@ -3589,6 +3618,16 @@ export function NotesPage() {
                 className="w-60 max-w-[calc(100vw-2rem)]"
                 data-testid="notes-workspace-more-menu"
               >
+                {writer && (
+                  <DropdownMenuItem
+                    onClick={() => setArchiveImportOpen(true)}
+                    data-testid="notes-import-archive-btn"
+                    className="max-md:min-h-11"
+                  >
+                    <ProjectIcon name="upload" className="size-3.5" />
+                    <span>{t('archiveImport.button')}</span>
+                  </DropdownMenuItem>
+                )}
                 {writer && (
                   <DropdownMenuItem
                     onClick={() => setImportOpen(true)}
@@ -4238,6 +4277,70 @@ export function NotesPage() {
               if (!isSameOrgContext(slug, activePageSlugRef)) return;
               void refreshNotes();
               go(resolveEnexPostImportSearch(result, meta?.targetNotebookId ?? null));
+            }}
+          />
+        </Suspense>
+      )}
+      {writer && archiveImportOpen && (
+        <Suspense fallback={null}>
+          <LazyNoteArchiveImportDialog
+            open={archiveImportOpen}
+            onOpenChange={setArchiveImportOpen}
+            slug={slug}
+            notebooks={notebooksList}
+            existingNotes={existingPrivateNotesForImport}
+            defaultNotebookId={selectedNotebookObj?.id ?? null}
+            onImported={(result, meta) => {
+              if (!isSameOrgContext(slug, activePageSlugRef)) return;
+              void refreshNotes();
+              go(resolveEnexPostImportSearch(result, meta?.targetNotebookId ?? null));
+            }}
+          />
+        </Suspense>
+      )}
+      {writer && voiceCaptureOpen && (
+        <Suspense fallback={null}>
+          <LazyNoteVoiceCaptureDialog
+            open={voiceCaptureOpen}
+            onOpenChange={setVoiceCaptureOpen}
+            slug={slug}
+            notebooks={notebooksList}
+            defaultNotebookId={selectedNotebookObj?.id ?? null}
+            activeNote={
+              !isGovernanceView &&
+              Boolean(search.note) &&
+              open.data &&
+              !open.isPlaceholderData &&
+              open.data.deletedAt === null &&
+              (open.data.mine || (open.data.visibility === 'org' && open.data.editableByOrg === true))
+                ? {
+                    id: open.data.id,
+                    title: open.data.title,
+                    revision: open.data.revision,
+                    body: open.data.body,
+                    editable: true,
+                    tainted: open.data.tainted,
+                  }
+                : null
+            }
+            beforeAppend={async () => {
+              const savers = [...openSavers];
+              await Promise.allSettled(savers.map((s) => s.settle()));
+              if (savers.some((s) => s.dirty())) {
+                throw new Error(t('conflict'));
+              }
+            }}
+            onSaved={(result) => {
+              if (!isSameOrgContext(slug, activePageSlugRef)) return;
+              if (result.mode === 'create') {
+                setCreated(null);
+                setFocusBodyNoteId(null);
+                go({
+                  list: result.visibility === 'org' ? 'shared' : 'mine',
+                  ...(result.notebookId ? { notebook: result.notebookId } : {}),
+                  note: result.noteId,
+                });
+              }
             }}
           />
         </Suspense>

@@ -7,8 +7,9 @@
 //     largest amount (the first of them on a tie);
 //   - the invoice's VAT table is fitted the same way to the converted subtotal of its rows and to the converted VAT.
 // Exchange differences on payment (515, 635) are not booked here.
-import { isInflow, type OpenForeignInvoice, type VoucherFxSettlement, type VoucherType } from '@ludy/kernel-contract';
+import { isInflow, isInternationalRegime, type AccountingRegime, type OpenForeignInvoice, type VoucherFxSettlement, type VoucherType } from '@ludy/kernel-contract';
 import { Decimal, allocateResidual, money, type DecimalValue, type Money } from '@ludy/l10n-vn';
+import { accountFor } from './account-map.ts';
 import { AMOUNT_LIMIT, AMOUNT_SCALE, CURRENCY_MINOR_UNITS, FX_RATE_LIMIT, FX_RATE_SCALE, MoneyError, canonical, minorUnitStep, parseDecimal, roundToCurrency } from './money.ts';
 
 export const BOOK_CURRENCY = 'VND';
@@ -139,6 +140,7 @@ export function computeFxSettlement(params: {
   foreignAmount: string;
   settlementRate: string;
   bookCurrency?: string | undefined;
+  regime?: AccountingRegime | undefined;
 }): VoucherFxSettlement {
   const { voucherType, invoice, foreignAmount, settlementRate } = params;
   const bookCurrency = (params.bookCurrency ?? BOOK_CURRENCY).trim().toUpperCase();
@@ -208,15 +210,21 @@ export function computeFxSettlement(params: {
   const diff = paidVnd.minus(bookVnd);
   const fxDiffVnd = canonical(diff.abs());
   const inflow = isInflow(voucherType);
+  const gainAccount = (params.regime && isInternationalRegime(params.regime)
+    ? accountFor(params.regime, 'fx_gain')
+    : FX_GAIN_ACCOUNT) as VoucherFxSettlement['fxDiffAccount'];
+  const lossAccount = (params.regime && isInternationalRegime(params.regime)
+    ? accountFor(params.regime, 'fx_loss')
+    : FX_LOSS_ACCOUNT) as VoucherFxSettlement['fxDiffAccount'];
   const fxDiffAccount = diff.isZero()
     ? null
     : inflow
       ? diff.isPositive()
-        ? FX_GAIN_ACCOUNT
-        : FX_LOSS_ACCOUNT
+        ? gainAccount
+        : lossAccount
       : diff.isPositive()
-        ? FX_LOSS_ACCOUNT
-        : FX_GAIN_ACCOUNT;
+        ? lossAccount
+        : gainAccount;
 
   return {
     documentId: invoice.documentId.toLowerCase(),

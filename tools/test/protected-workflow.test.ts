@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regression checks for .github/workflows/protected.yml (#4660, #4672): preserves the required check name,
-// fail-closed aggregation across 4 shards, base-branch suite/integrity guards (#1644, #1647, #1786, #498),
+// Regression checks for .github/workflows/protected.yml (#4660, #4672, #9386): preserves the required check name,
+// fail-closed aggregation across 6 shards, base-branch suite/integrity guards (#1644, #1647, #1786, #498),
 // pull_request-only trigger, pinned SHAs, persist-credentials: false, least-privilege permissions, and
 // script-injection hygiene.
 import { readFileSync } from 'node:fs';
@@ -92,7 +92,7 @@ function findRunInterpolations(yamlText: string): Array<{ line: number; text: st
 }
 
 describe('.github/workflows/protected.yml sharding and security guards (#4660)', () => {
-  it('defines detect (without postgres), 4 parallel invariant-shard runners, and fail-closed invariant aggregator', () => {
+  it('defines detect (without postgres), 6 parallel invariant-shard runners, and fail-closed invariant aggregator', () => {
     const detect = jobBlock('detect');
     expect(detect).toContain('name: Detect protected paths (from base)');
     expect(detect).toContain('timeout-minutes: 5');
@@ -103,19 +103,19 @@ describe('.github/workflows/protected.yml sharding and security guards (#4660)',
     expect(detect).toContain('No committed node_modules');
 
     const shard = jobBlock('invariant-shard');
-    expect(shard).toContain('name: Invariant suite (from base, shard ${{ matrix.shard }} of 4)');
+    expect(shard).toContain('name: Invariant suite (from base, shard ${{ matrix.shard }} of 6)');
     expect(shard).toContain('needs: [detect]');
     expect(shard).toContain("if: needs.detect.outputs.protected == 'true'");
     expect(shard).toContain('timeout-minutes: 30');
     expect(shard).toContain('fail-fast: false');
-    expect(shard).toContain('shard: [1, 2, 3, 4]');
+    expect(shard).toContain('shard: [1, 2, 3, 4, 5, 6]');
     expect(shard).not.toContain('steps.detect.outputs.protected');
     expect(shard).toContain('image: mirror.gcr.io/library/postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3');
     expect(shard).toContain('Take the invariant suite from the base branch');
     expect(shard).toContain('The base suite is still on disk after the install');
     expect(shard).toContain('Keep the database log short');
     expect(shard).toContain('SHARD: ${{ matrix.shard }}');
-    expect(shard).toContain('--config vitest.invariant.config.ts --shard="${SHARD}/4"');
+    expect(shard).toContain('--config vitest.invariant.config.ts --shard="${SHARD}/6"');
     expect(shard).toContain('Fail if any invariant test was skipped');
     expect(shard).toContain('r.numPassedTests === 0 || skipped > 0 || r.numPassedTests !== r.numTotalTests');
     expect(shard).toContain("if: ${{ !cancelled() && steps.take.outcome == 'success' }}");

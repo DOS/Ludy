@@ -42,6 +42,8 @@ export const AI_FEATURES = {
   'today.weekly': 'kernel',
   // Interactive coworker chat routed through an external agent gateway (#5681, #5673): counts against kernel budget and requires withAiScope.
   'kernel.coworker_chat': 'kernel',
+  // Pillar 3 External MCP Connectors read-only tool invocation by Vy (gm) (#11758): counts against kernel budget and requires withAiScope.
+  'kernel.external_mcp_tool': 'kernel',
   // The AI coworker's campaign drafts for running ads (W1b, #2295): the creative part only, never money.
   'ads.campaign_draft': 'ads',
   // The Inbox's suggestions (CV3, #2306): the intent of a conversation, and which contact a customer most likely is.
@@ -302,6 +304,12 @@ export const AI_FEATURES = {
   'projects.esign_handoff_draft': 'projects',
   // Vy's on-demand Subcontractor Brief Drafter & Pre-Acceptance Delivery Auditor (#11108, Wave 36A Slice 3): zero tools, <<< >>> fenced untrusted freelancer submissions, deterministic decimal.js risk flags & PIT reminder, fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
   'projects.work_order_audit': 'projects',
+  // Vy's on-demand Project Cost-Control Auditor (#11387, Wave 36C Slice 3): read-only, manager-gated, <<< >>> fenced advance purposes / material item names / expense titles, deterministic decimal.js flags (TK 141 advances, exposure erosion, provisional/overrun materials, material-vs-expense duplicates), fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
+  'projects.cost_control_audit': 'projects',
+  // Vy's on-demand Import Cleanup & Smart Column/Status Mapping Assistant (#11628, Wave 36D Slice 3): read-only, <= 30 headers + <= 5 PII-redacted sample rows (zero emails/phones sent to model) + <= 30 raw statuses, <<< >>> fenced untrusted text, closed-enum fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
+  'projects.import_assist': 'projects',
+  // Vy's on-demand Mobile Voice-to-Task Structuring (#11627, Wave 36D Slice 2): read-only, <<< >>> fenced spoken transcript and caller-scoped writable project/list names, strict allowlist UUID intersection, viewer zero-spend, fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
+  'projects.voice_capture': 'projects',
   // Vy's on-demand CRM Quote Scope-to-Plan Kickoff Advisor (#10315, Wave 32A Slice 3): proposal-only, caller-scoped crm.quote.get + PII-stripped quote lines + active SOP playbooks (no Wiki markdown per ADR-0037), <<< >>> fenced text, fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
   'projects.crm_kickoff_plan': 'projects',
   // Vy's on-demand Messenger Thread-to-Action & Decision Packager (#10474, Wave 33C Slice 3): read-only, caller-scoped Messenger reads, <<< >>> fenced untrusted text, strict sourceMessageId grounding, ADR-0037 private visibility lock, fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
@@ -320,6 +328,8 @@ export const AI_FEATURES = {
   'projects.portal_reply_draft': 'projects',
   // Vy's client-safe missing-docs reminder drafter for client portal document requests (#10331, Wave 32B Slice 3): zero tools, <<< >>> fenced untrusted text, link-free Zalo + Email drafts, fail-closed verifier, 100% deterministic VI/EN fallback across polite/firm/empty; zero DB writes and zero auto-send.
   'projects.portal_doc_reminder_draft': 'projects',
+  // Vy's client-safe omnichannel approval-reminder & portal-update drafter (#11179, Wave 36B Slice 3): zero tools, <<< >>> fenced untrusted text, Email & Manual Zalo only (ZNS remains deterministic server-owned fields with zero AI spend), fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes and zero auto-send.
+  'projects.portal_notification_draft': 'projects',
   // Vy's metered client account delivery health & renewal brief inside Customer 360 Projects Strip (#10461, Wave 33A Slice 3): zero tools, <<< >>> fenced party/project/milestone names, strict financial/PII exclusion, fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
   'projects.client_delivery_brief': 'projects',
   // Vy's schedule & deadline risk helper (#8918, Wave 19C Slice 4): <<< >>> fenced board tasks/milestones/seats, strict taskId & weekday YYYY-MM-DD grounding, deterministic AI-off fallback, strictly read-only.
@@ -452,6 +462,10 @@ export const AI_FEATURES = {
   'hr.staff_expense_brief': 'hr',
   // Ly's pseudonymized sales commission & clawback brief (#10856 Stage 39C S39C-2): reads E1..En employee aliases, O1..On order aliases, decimal totals, percentages, and closed check codes only (0 employee/buyer names, 0 order numbers, 0 IDs/base salary PII); tainted output, human approval required, deterministic AI-off fallback.
   'hr.commission_brief': 'hr',
+  // Ly's pseudonymized payroll budget vs actual & 3/6/12-month cash-outflow brief (#11136 Stage 39D S39D-2): reads D1..Dn department aliases, B1..Bn branch aliases, decimal totals, percentages, YYYY-MM months, and closed check codes only (0 employee names/PII, 0 real department/branch names, 0 IDs); tainted output, human approval required, deterministic AI-off fallback.
+  'hr.budget_brief': 'hr',
+  // Ly's pseudonymized Global Mode multi-currency payroll checks & narrative brief (#11626 Stage 40 S40-2): reads E1..En employee aliases, ISO 4217 currency code, decimal totals, percentages, YYYY-MM months, and closed check codes only (0 employee names/PII, 0 bank accounts, 0 IDs); tainted output, human approval required, deterministic EN/VI AI-off fallback.
+  'hr.global_payroll_brief': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.

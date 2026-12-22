@@ -1,4 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import {
+  zAccountingPartnerDirectory,
+  zPartnerAuditListInput,
+  zPartnerAuditListItem,
+  zPartnerGrantListItem,
+  zPartnerGrantRevokeInput,
+  zPartnerGrantRevokedOutput,
+} from './accounting-partner-connect.ts';
+import { zBooksConfigureGlobalInput, zBooksConfigureGlobalResult, zBooksEffective, zBooksEffectiveInput } from './finance-books.ts';
 import { zFinanceBooksHealthInput, zFinanceBooksHealthResult } from './finance-books-health.ts';
 import {
   zAdvanceRequestCancelInput,
@@ -828,7 +837,7 @@ export const financeContractParts = {
   },
   // The org's chart: the TT133 accounts and its own sub-accounts (#319), inactive ones included (pickers hide them).
   accounts: {
-    list: oc.output(z.array(zAccount)),
+    list: oc.input(z.object({ legalEntityId: zId.optional(), date: zLocalDate.optional() }).optional()).output(z.array(zAccount)),
     // Owners and admins (R1): a sub-account under a TT133 account or a digit sub-account (11211, 1121.VCB).
     create: oc
       .input(z.object({ parentCode: zAccountCode, code: zAccountCode, name: z.string().trim().min(1).max(200) }))
@@ -1686,7 +1695,9 @@ export const financeContractParts = {
   // saying the tax authority has been told) and an owner or an admin takes back a choice for a year nobody has posted in yet. A retry with the same idempotencyKey returns the first result.
   booksRegime: {
     state: oc.output(zBooksRegimeState),
+    effective: oc.input(zBooksEffectiveInput.optional()).output(zBooksEffective),
     set: oc.input(zBooksRegimeSetInput.extend({ idempotencyKey: zId })).output(zBooksRegimeResult),
+    configureGlobal: oc.input(zBooksConfigureGlobalInput.extend({ idempotencyKey: zId })).output(zBooksConfigureGlobalResult),
     cancel: oc.input(zBooksRegimeCancelInput.extend({ idempotencyKey: zId })).output(zBooksRegimeResult),
   },
   // Circular 58/2026/TT-BTC micro-enterprise opt-in profile (#8905, TT58-1), Draft/Preview B01-DNSN & B02-DNSN
@@ -1895,5 +1906,13 @@ export const financeContractParts = {
     cancel: oc.input(zExpenseClaimCancelInput).output(zExpenseClaimDetailView),
     list: oc.input(zExpenseClaimListInput.optional()).output(zExpenseClaimListResult),
     get: oc.input(zExpenseClaimGetInput).output(zExpenseClaimDetailView.nullable()),
+  },
+  // Accounting Partner Connect Slice 3 (#11761, Refs #11267, ADR-0070): configurable partner directory,
+  // tenant-scoped OAuth 2.1 partner grants, 1-click instant revoke, and immutable access audit log.
+  financePartnerConnect: {
+    partnerDirectory: oc.input(z.strictObject({}).optional()).output(zAccountingPartnerDirectory),
+    partnerGrantList: oc.input(z.strictObject({}).optional()).output(z.array(zPartnerGrantListItem)),
+    partnerGrantRevoke: oc.input(zPartnerGrantRevokeInput).output(zPartnerGrantRevokedOutput),
+    partnerAuditList: oc.input(zPartnerAuditListInput.optional()).output(z.array(zPartnerAuditListItem)),
   },
 };

@@ -6,9 +6,17 @@
 import type { LudyClient } from '@ludy/client';
 import type { QueryClient } from '@tanstack/react-query';
 import type { MessageKey } from '../../i18n.ts';
-import { formatMoney, isPositiveMoney, isZeroMoney, type Locale } from '../approvals/format.ts';
+import { isPositiveMoney, isZeroMoney, type Locale } from '../approvals/format.ts';
 import { readErrorCodeAndStatus } from '../approvals/model.ts';
 import type { OrgRole } from '../conversations/model.ts';
+import {
+  formatHrMoney,
+  formatSignedHrMoneyDelta,
+  isGlobalHrPack,
+  normalizeHrCurrency,
+  resolveHrCurrency,
+  type HrLocalizationPack,
+} from './currency.ts';
 import {
   canAccessHrSelfService,
   classifyHrActionError,
@@ -72,10 +80,38 @@ export type HrSelfAttendanceBonusStatus = NonNullable<
   HrSelfAttendancePayResult['attendanceBonus']
 >;
 
+export type HrGlobalPayrollBriefResult = Awaited<
+  ReturnType<LudyClient['hr']['payroll']['globalBrief']>
+>;
+export type HrGlobalPayrollAiStatusResult = Awaited<
+  ReturnType<LudyClient['hr']['payroll']['globalAiStatus']>
+>;
+export type HrGlobalPayrollDeterministicCheck = HrGlobalPayrollBriefResult['checks'][number];
+export type HrGlobalPayrollCheckCode = HrGlobalPayrollDeterministicCheck['code'];
+export type HrGlobalPayrollBriefAiReason = HrGlobalPayrollBriefResult['ai']['reason'];
+
+export const HR_GLOBAL_PAYROLL_CHECK_CODES = [
+  'global_missing_payout_details',
+  'global_net_variance_outlier',
+  'global_vn_statutory_leak_guard',
+] as const satisfies readonly HrGlobalPayrollCheckCode[];
+
 export const HR_PAYROLL_CLOSE_QUERY_PREFIX = ['hr', 'payroll-close'] as const;
 export const HR_PAYROLL_VIETQR_QUERY_PREFIX = ['hr', 'payroll-vietqr'] as const;
 export const HR_BRANCH_PAYROLL_COST_QUERY_PREFIX = ['hr', 'branch-payroll-cost'] as const;
 export const HR_ATTENDANCE_PAY_QUERY_PREFIX = ['hr', 'attendance-pay'] as const;
+export const HR_GLOBAL_PAYROLL_QUERY_PREFIX = ['hr', 'global-payroll'] as const;
+
+export const GLOBAL_PAYROLL_CACHE_PURGE_TRIGGERS = [
+  'tab-leave',
+  'app-background',
+  'org-switch',
+  'session-revoked',
+  'not-linked',
+] as const;
+export type GlobalPayrollCachePurgeTrigger =
+  (typeof GLOBAL_PAYROLL_CACHE_PURGE_TRIGGERS)[number];
+
 export const HR_PAYROLL_RUNS_DEFAULT_LIMIT = 24;
 export const HR_PAYROLL_RUNS_MAX_LIMIT = 120;
 
@@ -180,6 +216,31 @@ export function hrAttendancePayPreviewQueryKey(
   return ['hr', 'attendance-pay', 'preview', serverUrl, orgSlug, userId ?? '', runId] as const;
 }
 
+export function hrGlobalPayrollScopeKey(
+  serverUrl: string,
+  orgSlug: string,
+): readonly ['hr', 'global-payroll', string, string] {
+  return ['hr', 'global-payroll', serverUrl, orgSlug] as const;
+}
+
+export function hrGlobalPayrollAiStatusQueryKey(
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null,
+): readonly ['hr', 'global-payroll', string, string, string, 'ai-status'] {
+  return ['hr', 'global-payroll', serverUrl, orgSlug, userId ?? '', 'ai-status'] as const;
+}
+
+export function hrGlobalPayrollBriefQueryKey(
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null,
+  runId: string,
+  lang: Locale,
+): readonly ['hr', 'global-payroll', string, string, string, 'brief', string, Locale] {
+  return ['hr', 'global-payroll', serverUrl, orgSlug, userId ?? '', 'brief', runId, lang] as const;
+}
+
 /**
  * Cancels and removes cached branch-payroll-cost and attendance-pay preview entries belonging
  * to payroll runs other than `activeRunId`, without aborting the newly selected run's query.
@@ -231,8 +292,22 @@ type PayrollCloseQueryClientPort = Pick<QueryClient, 'removeQueries'> &
   Partial<Pick<QueryClient, 'cancelQueries'>>;
 
 /**
+ * Cancels in-flight requests and purges all memory-only Global Mode payroll queries (`['hr', 'global-payroll']`).
+ * Must be invoked on all 5 cache-purge triggers: tab leave, AppState inactive/background,
+ * org switch, session lock/revocation, and not-linked revocation.
+ */
+export function purgeGlobalPayrollQueries(qc: PayrollCloseQueryClientPort): void {
+  qc.removeQueries({ queryKey: HR_GLOBAL_PAYROLL_QUERY_PREFIX });
+  void Promise.resolve(qc.cancelQueries?.({ queryKey: HR_GLOBAL_PAYROLL_QUERY_PREFIX }))
+    .catch(() => undefined)
+    .finally(() => {
+      qc.removeQueries({ queryKey: HR_GLOBAL_PAYROLL_QUERY_PREFIX });
+    });
+}
+
+/**
  * Cancels in-flight requests and purges all memory-only payroll-close, VietQR,
- * actual branch payroll cost, and attendance-pay caches.
+ * actual branch payroll cost, attendance-pay, and global-payroll caches.
  * Must be invoked on Hide, tab leave, pill switch, backgrounding, org switch, and session lock.
  */
 export function purgePayrollCloseQueries(qc: PayrollCloseQueryClientPort): void {
@@ -252,6 +327,19 @@ export function purgePayrollCloseQueries(qc: PayrollCloseQueryClientPort): void 
   qc.removeQueries({ queryKey: HR_PAYROLL_VIETQR_QUERY_PREFIX });
   qc.removeQueries({ queryKey: HR_BRANCH_PAYROLL_COST_QUERY_PREFIX });
   qc.removeQueries({ queryKey: HR_ATTENDANCE_PAY_QUERY_PREFIX });
+  purgeGlobalPayrollQueries(qc);
+}
+
+/**
+ * Purges all sensitive Global Mode & Payroll Close caches across the 5 lifecycle triggers:
+ * tab-leave, app-background (inactive/background), org-switch, session-revoked, and not-linked.
+ */
+export function purgeGlobalPayrollQueriesForTrigger(
+  qc: PayrollCloseQueryClientPort,
+  _trigger: GlobalPayrollCachePurgeTrigger,
+): void {
+  purgePayrollCloseQueries(qc);
+  purgeGlobalPayrollQueries(qc);
 }
 
 export function createPayrollCloseGate(deps: {
@@ -419,28 +507,391 @@ export function buildPayrollRunIdInput(
   return { ok: true, payload: { runId: trimmed } };
 }
 
+export function buildGlobalPayrollBriefInput(params: {
+  runId: string;
+  lang: Locale;
+}):
+  | { ok: true; payload: { runId: string; lang: Locale } }
+  | { ok: false; reason: 'invalid-run-id' } {
+  const runId = params.runId.trim();
+  if (!runId) {
+    return { ok: false, reason: 'invalid-run-id' };
+  }
+  return {
+    ok: true,
+    payload: {
+      runId,
+      lang: params.lang === 'en' ? 'en' : 'vi',
+    },
+  };
+}
+
+/**
+ * Filters close-hub checklist stages for the active localization pack:
+ * Global Mode hides Vietnam-only BHXH C12-TS reconciliation (`bhxh_c12`), while VN keeps all 6 stages.
+ */
+export function filterCloseHubStepsForPack(
+  steps: readonly HrPayrollCloseStep[],
+  pack: HrLocalizationPack,
+): HrPayrollCloseStep[] {
+  if (isGlobalHrPack(pack)) {
+    return steps.filter((step) => step.id !== 'bhxh_c12');
+  }
+  return [...steps];
+}
+
+export function resolveVisibleCloseHubReadiness(steps: readonly HrPayrollCloseStep[]): {
+  completed: number;
+  total: number;
+  pct: number;
+} {
+  const total = steps.length;
+  if (total === 0) return { completed: 0, total: 0, pct: 0 };
+  const completed = steps.filter((step) => step.status === 'done').length;
+  const pct = Math.round((completed / total) * 100);
+  return { completed, total, pct };
+}
+
+/**
+ * Derives Close Hub overallStatus from the visible step list for Global Mode using
+ * the server's exact precedence (blocked -> closed -> attention -> ready), so hiding
+ * Vietnam-only `bhxh_c12` never leaves an unrelated attention/blocked badge on 5/5 clean runs.
+ */
+export function resolveVisibleCloseHubOverallStatus(params: {
+  steps: readonly HrPayrollCloseStep[];
+  runState: HrPayrollCloseRunState;
+  fallbackOverallStatus: HrPayrollCloseOverallStatus;
+  pack: HrLocalizationPack;
+}): HrPayrollCloseOverallStatus {
+  if (!isGlobalHrPack(params.pack)) {
+    return params.fallbackOverallStatus;
+  }
+  const blockingCount = params.steps.reduce((acc, s) => acc + s.blockingCount, 0);
+  if (blockingCount > 0) return 'blocked';
+  if (params.runState === 'closed') return 'closed';
+  const warningCount = params.steps.reduce((acc, s) => acc + s.warningCount, 0);
+  const completedCount = params.steps.filter((s) => s.status === 'done').length;
+  if (warningCount > 0 || completedCount < params.steps.length) return 'attention';
+  return 'ready';
+}
+
+/**
+ * VietQR payout is strictly Vietnam (`vn`) + `'VND'` only.
+ */
+export function shouldShowVietQrSection(pack: HrLocalizationPack, currency: string): boolean {
+  return !isGlobalHrPack(pack) && normalizeHrCurrency(currency) === 'VND';
+}
+
+export function globalPayrollCheckCodeMessageKey(code: HrGlobalPayrollCheckCode): MessageKey {
+  switch (code) {
+    case 'global_missing_payout_details':
+      return 'hr.payrollClose.global.ly.check.global_missing_payout_details';
+    case 'global_net_variance_outlier':
+      return 'hr.payrollClose.global.ly.check.global_net_variance_outlier';
+    case 'global_vn_statutory_leak_guard':
+      return 'hr.payrollClose.global.ly.check.global_vn_statutory_leak_guard';
+  }
+}
+
+export function globalPayrollCheckUnavailableMessageKey(
+  code: HrGlobalPayrollCheckCode,
+): MessageKey {
+  switch (code) {
+    case 'global_missing_payout_details':
+      return 'hr.payrollClose.global.ly.checkUnavailable.global_missing_payout_details';
+    case 'global_net_variance_outlier':
+      return 'hr.payrollClose.global.ly.checkUnavailable.global_net_variance_outlier';
+    case 'global_vn_statutory_leak_guard':
+      return 'hr.payrollClose.global.ly.checkUnavailable.global_vn_statutory_leak_guard';
+  }
+}
+
+export interface GlobalPayrollCheckDisplayItem {
+  check: HrGlobalPayrollDeterministicCheck;
+  unavailable: boolean;
+}
+
+export interface GlobalPayrollBriefState {
+  source: 'server' | 'local';
+  data: HrGlobalPayrollBriefResult;
+}
+
+/**
+ * Only server-computed Global Payroll briefs may override live check badges. Local fallback
+ * briefs preserve unavailable/pending states so a failed brief never masks live or late-arriving
+ * missing-payout / variance warnings.
+ */
+export function selectServerGlobalPayrollBrief(
+  state: GlobalPayrollBriefState | null | undefined,
+): HrGlobalPayrollBriefResult | null {
+  if (!state || state.source !== 'server') return null;
+  return state.data;
+}
+
+/**
+ * Resets all run-scoped UI state and stale per-run React Query caches when switching
+ * between pay runs (Run A -> Run B) or clearing the active run (Run B -> '').
+ */
+export function resetPayrollCloseRunScopedState(params: {
+  qc: QueryClient;
+  nextRunId: string;
+  bumpRequestEpoch: () => void;
+  clearAuditState: () => void;
+  clearGlobalBriefState: () => void;
+  clearVietQrState: () => void;
+  evictStaleAttendancePay?: (qc: QueryClient, runId: string) => void;
+}): void {
+  params.bumpRequestEpoch();
+  params.clearAuditState();
+  params.clearGlobalBriefState();
+  params.clearVietQrState();
+  void Promise.resolve(
+    params.qc.cancelQueries({ queryKey: HR_PAYROLL_VIETQR_QUERY_PREFIX }),
+  ).catch(() => undefined);
+  params.qc.removeQueries({ queryKey: HR_PAYROLL_VIETQR_QUERY_PREFIX });
+  const evict = params.evictStaleAttendancePay ?? evictStaleRunAttendancePayQueries;
+  evict(params.qc, params.nextRunId);
+}
+
+export function globalPayrollCheckTone(
+  check: Pick<HrGlobalPayrollDeterministicCheck, 'severity' | 'count'>,
+): 'warn' | 'info' {
+  if (check.severity === 'warn' || check.count > 0) return 'warn';
+  return 'info';
+}
+
+export function globalPayrollBriefAiReasonTone(
+  reason: HrGlobalPayrollBriefAiReason,
+): 'info' | 'warn' {
+  if (reason === 'ok' || reason === 'off') return 'info';
+  return 'warn';
+}
+
+export function globalPayrollBriefAiReasonMessageKey(
+  reason: HrGlobalPayrollBriefAiReason,
+): MessageKey {
+  switch (reason) {
+    case 'ok':
+      return 'hr.payrollClose.global.ly.aiState.ok';
+    case 'off':
+      return 'hr.payrollClose.global.ly.aiState.off';
+    case 'budget':
+      return 'hr.payrollClose.global.ly.aiState.budget';
+    case 'rate_limited':
+      return 'hr.payrollClose.global.ly.aiState.rate_limited';
+    case 'refused':
+      return 'hr.payrollClose.global.ly.aiState.refused';
+    case 'unavailable':
+      return 'hr.payrollClose.global.ly.aiState.unavailable';
+  }
+}
+
+/**
+ * Resolves all 3 Ly deterministic llmCost: 0 Global Payroll checks along with explicit
+ * `unavailable` flags when upstream bank-summary, close-hub, or run totals have not loaded
+ * yet, preventing false all-clear badges while queries are pending or failed.
+ */
+export function resolveGlobalPayrollCheckDisplayItems(params: {
+  brief?: HrGlobalPayrollBriefResult | null;
+  missingPayoutCount?: number | null;
+  varianceAnomalyCount?: number | null;
+  run?: HrPayrollRunSummary | null;
+}): GlobalPayrollCheckDisplayItem[] {
+  const byCode = new Map<HrGlobalPayrollCheckCode, HrGlobalPayrollDeterministicCheck>();
+  if (params.brief) {
+    for (const check of params.brief.checks) {
+      byCode.set(check.code, {
+        ...check,
+        llmCost: 0,
+      });
+    }
+  }
+
+  const missingKnown =
+    typeof params.missingPayoutCount === 'number' && Number.isFinite(params.missingPayoutCount);
+  const missingCount = missingKnown ? Math.max(0, Math.trunc(params.missingPayoutCount!)) : 0;
+
+  const varianceKnown =
+    typeof params.varianceAnomalyCount === 'number' &&
+    Number.isFinite(params.varianceAnomalyCount);
+  const varianceCount = varianceKnown ? Math.max(0, Math.trunc(params.varianceAnomalyCount!)) : 0;
+
+  const runTotals = params.run?.totals ?? null;
+  const runKnown = runTotals !== null;
+  const hasVnLeak = Boolean(
+    runTotals &&
+      (!isZeroMoney(runTotals.employeeInsurance) ||
+        !isZeroMoney(runTotals.employerInsurance) ||
+        !isZeroMoney(runTotals.unionFee)),
+  );
+  const vnLeakCount = hasVnLeak ? 1 : 0;
+
+  const fallbackByCode: Record<HrGlobalPayrollCheckCode, GlobalPayrollCheckDisplayItem> = {
+    global_missing_payout_details: {
+      unavailable: !missingKnown,
+      check: {
+        code: 'global_missing_payout_details',
+        severity: missingKnown && missingCount > 0 ? 'warn' : 'info',
+        count: missingCount,
+        llmCost: 0,
+        aliases: [],
+        summaryVi: !missingKnown
+          ? 'Chưa có dữ liệu kiểm tra tài khoản nhận lương (đang tải hoặc lỗi truy vấn).'
+          : missingCount > 0
+            ? `Có ${missingCount} nhân sự cần chi lương đang thiếu thông tin tài khoản ngân hàng.`
+            : 'Tất cả nhân sự cần chi lương đã có đủ thông tin tài khoản nhận lương.',
+        summaryEn: !missingKnown
+          ? 'Bank payout readiness data is unavailable (still loading or failed to load).'
+          : missingCount > 0
+            ? `${missingCount} payable employee(s) are missing bank payout details.`
+            : 'All payable employees have bank payout details on file.',
+      },
+    },
+    global_net_variance_outlier: {
+      unavailable: !varianceKnown,
+      check: {
+        code: 'global_net_variance_outlier',
+        severity: varianceKnown && varianceCount > 0 ? 'warn' : 'info',
+        count: varianceCount,
+        llmCost: 0,
+        aliases: [],
+        summaryVi: !varianceKnown
+          ? 'Chưa có dữ liệu kiểm tra biến động thực lĩnh (đang tải hoặc lỗi truy vấn).'
+          : varianceCount > 0
+            ? `Có ${varianceCount} nhân sự có biến động thực lĩnh trên 20% hoặc dòng bị từ chối cần kiểm tra.`
+            : 'Chưa ghi nhận biến động thực lĩnh trên 20% hoặc dòng bị từ chối trong kỳ.',
+        summaryEn: !varianceKnown
+          ? 'Net variance check data is unavailable (still loading or failed to load).'
+          : varianceCount > 0
+            ? `${varianceCount} employee(s) have a net pay variance over 20% or refused lines to review.`
+            : 'No net pay variances over 20% or refused lines detected in the close hub.',
+      },
+    },
+    global_vn_statutory_leak_guard: {
+      unavailable: !runKnown,
+      check: {
+        code: 'global_vn_statutory_leak_guard',
+        severity: runKnown && vnLeakCount > 0 ? 'warn' : 'info',
+        count: vnLeakCount,
+        llmCost: 0,
+        aliases: [],
+        summaryVi: !runKnown
+          ? 'Chưa có dữ liệu tổng bảng lương để kiểm soát rò rỉ BHXH/TNCN Việt Nam.'
+          : vnLeakCount > 0
+            ? 'Phát hiện khoản bảo hiểm hoặc công đoàn Việt Nam khác 0 trong bảng lương chế độ Toàn cầu.'
+            : 'Đảm bảo sạch BHXH/BHYT/BHTN/KPCĐ Việt Nam trên bảng lương chế độ Toàn cầu.',
+        summaryEn: !runKnown
+          ? 'Pay run totals are unavailable to verify Vietnam statutory leakage.'
+          : vnLeakCount > 0
+            ? 'Detected non-zero Vietnam statutory insurance or union amounts on a Global Mode payroll run.'
+            : 'Verified zero Vietnam statutory BHXH/BHYT/BHTN/union amounts on this Global Mode run.',
+      },
+    },
+  };
+
+  return HR_GLOBAL_PAYROLL_CHECK_CODES.map((code) => {
+    const fromBrief = byCode.get(code);
+    if (fromBrief) {
+      return { check: fromBrief, unavailable: false };
+    }
+    return fallbackByCode[code];
+  });
+}
+
+/**
+ * Ensures all 3 Ly deterministic llmCost: 0 Global Payroll checks
+ * (`global_missing_payout_details`, `global_net_variance_outlier`, `global_vn_statutory_leak_guard`)
+ * are always surfaced in canonical order with 100% AI-off parity.
+ */
+export function resolveDeterministicGlobalPayrollChecks(params: {
+  brief?: HrGlobalPayrollBriefResult | null;
+  missingPayoutCount?: number | null;
+  varianceAnomalyCount?: number | null;
+  run?: HrPayrollRunSummary | null;
+}): HrGlobalPayrollDeterministicCheck[] {
+  return resolveGlobalPayrollCheckDisplayItems(params).map((item) => item.check);
+}
+
+/**
+ * 100% deterministic AI-off fallback brief for Global Mode Payroll Close.
+ */
+export function buildDeterministicGlobalPayrollBrief(params: {
+  run: HrPayrollRunSummary;
+  locale: Locale;
+  orgBaseCurrency?: string | null;
+  missingPayoutCount?: number | null;
+  varianceAnomalyCount?: number | null;
+  reason?: Exclude<HrGlobalPayrollBriefAiReason, 'ok'>;
+}): HrGlobalPayrollBriefResult {
+  const { run, locale } = params;
+  const currency = resolveHrCurrency(run.currency, params.orgBaseCurrency);
+  const displayItems = resolveGlobalPayrollCheckDisplayItems({
+    run,
+    missingPayoutCount: params.missingPayoutCount,
+    varianceAnomalyCount: params.varianceAnomalyCount,
+  });
+  const checks = displayItems.map((item) => item.check);
+  const vi = locale === 'vi';
+  const grossFmt = formatHrMoney(run.totals.gross, currency, locale);
+  const netFmt = formatHrMoney(run.totals.net, currency, locale);
+  const withholdingFmt = formatHrMoney(run.totals.pit, currency, locale);
+
+  const summary = vi
+    ? `Kỳ lương Toàn cầu ${run.month} (${currency}): ${run.lines} nhân sự, tổng thu nhập ${grossFmt}, khấu trừ thuế tự nguyện ${withholdingFmt}, tổng thực chi ${netFmt}.`
+    : `Global payroll run ${run.month} (${currency}): ${run.lines} employee(s), gross ${grossFmt}, voluntary withholding ${withholdingFmt}, net payout ${netFmt}.`;
+
+  const highlights: string[] = [];
+  for (const item of displayItems) {
+    if (item.unavailable || item.check.count > 0) {
+      highlights.push(vi ? item.check.summaryVi : item.check.summaryEn);
+    }
+  }
+  const allChecksKnownAndClear = displayItems.every(
+    (item) => !item.unavailable && item.check.count === 0,
+  );
+  if (allChecksKnownAndClear) {
+    highlights.push(
+      vi
+        ? 'Cả 3 chỉ báo chuẩn xác đều sạch: đủ tài khoản nhận lương, không có biến động bất thường và không rò rỉ khấu trừ bắt buộc VN.'
+        : 'All 3 deterministic checks are clear: payout accounts on file, no net variance outliers, and zero Vietnam statutory leakage.',
+    );
+  }
+
+  const nextActions: string[] = [
+    vi
+      ? `Chủ doanh nghiệp rà soát bảng lương ${currency} và xuất file CSV chi trả ngân hàng trên Ludy web khi sẵn sàng.`
+      : `Owner verifies ${currency} run totals and exports the RFC 4180 CSV bank payout file on Ludy web when ready.`,
+  ];
+
+  return {
+    runId: run.id,
+    month: run.month,
+    currency,
+    localizationPack: 'global',
+    checks,
+    summary,
+    highlights,
+    nextActions,
+    ai: {
+      ok: false,
+      reason: params.reason ?? 'off',
+    },
+    tainted: true,
+    humanApprovalRequired: true,
+  };
+}
+
 const UNSIGNED_DECIMAL_RE = /^\d+(?:\.\d+)?$/;
 
 /**
- * Formats a signed VND decimal-string delta without converting through JS `number`.
+ * Formats a signed currency decimal-string delta without converting through JS `number`.
  */
 export function formatSignedVndDelta(
   raw: string | null | undefined,
   locale: Locale = 'vi',
   currency = 'VND',
 ): string {
-  const code = currency.trim().toUpperCase() || 'VND';
-  if (!raw || isZeroMoney(raw)) {
-    return formatMoney('0', code, locale);
-  }
-  const trimmed = raw.trim();
-  const isNegative = trimmed.startsWith('-');
-  const unsigned = isNegative || trimmed.startsWith('+') ? trimmed.slice(1) : trimmed;
-  if (!UNSIGNED_DECIMAL_RE.test(unsigned) || isZeroMoney(unsigned)) {
-    return formatMoney('0', code, locale);
-  }
-  const formatted = formatMoney(unsigned, code, locale);
-  return isNegative ? `-${formatted}` : `+${formatted}`;
+  return formatSignedHrMoneyDelta(raw, currency, locale);
 }
 
 export interface PayrollCloseAuditDisplay {
@@ -536,6 +987,7 @@ export function buildVietQrShareText(params: {
   item: HrPayrollVietQrItem;
   month: string;
   locale: Locale;
+  currency?: string | null;
   labels: {
     heading: string;
     recipient: string;
@@ -552,7 +1004,7 @@ export function buildVietQrShareText(params: {
       ? `${item.bankShortName} (${item.bankCode})`
       : (item.bankShortName ?? item.bankCode ?? '-');
   const accountText = item.accountNumber ?? item.maskedAccount ?? '-';
-  const formattedAmount = formatMoney(item.amount, 'VND', locale);
+  const formattedAmount = formatHrMoney(item.amount, resolveHrCurrency(params.currency), locale);
   const lines = [
     `${labels.heading} (${month})`,
     `${labels.recipient}: ${item.displayName}`,
@@ -697,11 +1149,17 @@ export interface AttendancePayReadinessSummary {
 
 export function resolveAttendancePayReadiness(
   preview: HrAttendancePayPreviewResult,
+  pack: HrLocalizationPack = 'vn',
 ): AttendancePayReadinessSummary {
   const { totals, deterministicChecks } = preview;
+  const isGlobal = isGlobalHrPack(pack);
+  const visibleChecks = isGlobal
+    ? deterministicChecks.filter((c) => c.code !== 'meal_pit_cap_exceeded')
+    : deterministicChecks;
+  const effectiveMealCapExceededCount = isGlobal ? 0 : totals.mealPitCapExceededCount;
   const isDraftRun = preview.runStatus === 'draft';
-  const hasCriticalCheck = deterministicChecks.some((c) => c.severity === 'critical');
-  const hasWarnCheck = deterministicChecks.some((c) => c.severity === 'warn');
+  const hasCriticalCheck = visibleChecks.some((c) => c.severity === 'critical');
+  const hasWarnCheck = visibleChecks.some((c) => c.severity === 'warn');
 
   let status: AttendancePayReadinessStatus = 'synced';
   let tone: 'success' | 'warn' | 'danger' = 'success';
@@ -711,7 +1169,7 @@ export function resolveAttendancePayReadiness(
     tone = hasCriticalCheck ? 'danger' : 'warn';
   } else if (
     totals.nearMissCount > 0 ||
-    totals.mealPitCapExceededCount > 0 ||
+    effectiveMealCapExceededCount > 0 ||
     hasCriticalCheck ||
     hasWarnCheck
   ) {
@@ -729,8 +1187,8 @@ export function resolveAttendancePayReadiness(
     nearMissCount: totals.nearMissCount,
     changedLineCount: totals.changedLineCount,
     manualOverrideCount: totals.manualOverrideCount,
-    mealPitCapExceededCount: totals.mealPitCapExceededCount,
-    checks: deterministicChecks,
+    mealPitCapExceededCount: effectiveMealCapExceededCount,
+    checks: visibleChecks,
   };
 }
 

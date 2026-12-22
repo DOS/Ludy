@@ -101,6 +101,7 @@ import {
 import { ProjectMeetingsCard } from '../components/project-meetings-card.tsx';
 import { ProjectMilestonesDialog, ProjectMilestonesStrip } from '../components/project-milestones-panel.tsx';
 import { ProjectBudgetPill } from '../components/projects/project-budget-card.tsx';
+import { VoiceMicIcon } from '../components/projects/voice-mic-icon.tsx';
 import {
   ProjectHrOkrBadge,
   useHrOkrAlignmentOptions,
@@ -233,9 +234,19 @@ const LazyProjectTemplateDialog = lazy(() =>
     default: m.ProjectTemplateDialog,
   })),
 );
+const LazyProjectImportDialog = lazy(() =>
+  import('../components/projects/project-import-dialog.tsx').then((m) => ({
+    default: m.ProjectImportDialog,
+  })),
+);
 const LazyProjectCrmKickoffPickerDialog = lazy(() =>
   import('../components/projects/project-crm-kickoff-picker-dialog.tsx').then((m) => ({
     default: m.ProjectCrmKickoffPickerDialog,
+  })),
+);
+const LazyVoiceTaskCaptureSheet = lazy(() =>
+  import('../components/projects/voice-task-capture-sheet.tsx').then((m) => ({
+    default: m.VoiceTaskCaptureSheet,
   })),
 );
 const LazyProjectTimeTab = lazy(() =>
@@ -641,7 +652,9 @@ export function ProjectsPage() {
   const [portfolioIncludeArchived, setPortfolioIncludeArchived] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [templateOpen, setTemplateOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [crmKickoffOpen, setCrmKickoffOpen] = useState(false);
+  const [voiceCaptureOpen, setVoiceCaptureOpen] = useState(false);
   const [metaFieldsOpen, setMetaFieldsOpen] = useState(false);
   const [settingsPopoverOpen, setSettingsPopoverOpen] = useState(false);
   const debouncedPortfolioSearch = useDebounced(search.trim(), 200);
@@ -803,6 +816,16 @@ export function ProjectsPage() {
               )}
               {canWrite && workspaceTab === 'projects' && (
                 <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="min-h-11 gap-1.5 md:min-h-9"
+                    onClick={() => setVoiceCaptureOpen(true)}
+                    data-testid="projects-voice-capture-button"
+                  >
+                    <VoiceMicIcon />
+                    <span>{t('voiceCapture.openBtn')}</span>
+                  </Button>
                   {crmEnabled && (
                     <Button
                       variant="outline"
@@ -814,6 +837,15 @@ export function ProjectsPage() {
                       {t('crmKickoff.openPickerBtn')}
                     </Button>
                   )}
+                  <Button
+                    variant="outline"
+                    className="min-h-11 md:min-h-9"
+                    onClick={() => setImportOpen(true)}
+                    data-testid="projects-import-button"
+                  >
+                    <ProjectIcon name="upload" />
+                    {t('import.openButton')}
+                  </Button>
                   <Button variant="outline" onClick={() => setTemplateOpen(true)} data-testid="create-from-template-button">
                     <ProjectIcon name="template" />
                     {t('createFromTemplate')}
@@ -979,6 +1011,37 @@ export function ProjectsPage() {
                 open={crmKickoffOpen}
                 onOpenChange={setCrmKickoffOpen}
                 slug={slug}
+              />
+            </Suspense>
+          )}
+
+          {importOpen && (
+            <Suspense fallback={null}>
+              <LazyProjectImportDialog
+                open={importOpen}
+                onOpenChange={setImportOpen}
+                mode="new"
+                onImported={(result) => {
+                  void navigate({ to: '/$slug/projects/$id', params: { slug, id: result.projectId } });
+                }}
+              />
+            </Suspense>
+          )}
+
+          {canWrite && voiceCaptureOpen && (
+            <Suspense fallback={null}>
+              <LazyVoiceTaskCaptureSheet
+                key={slug}
+                open={voiceCaptureOpen}
+                onOpenChange={setVoiceCaptureOpen}
+                orgSlug={slug}
+                defaultTarget="project_task"
+                initialProjects={(query.data?.projects ?? [])
+                  .filter((p) => p.status !== 'archived')
+                  .map((p) => ({ id: p.id, name: p.name }))}
+                onCreated={() => {
+                  refreshProjectQueries();
+                }}
               />
             </Suspense>
           )}
@@ -1669,6 +1732,7 @@ export function ProjectDetailView({
   const [attachOpen, setAttachOpen] = useState(false);
   const [proposeSourceOpen, setProposeSourceOpen] = useState(false);
   const [saveTemplateOpen, setSaveTemplateOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [columnsOpen, setColumnsOpen] = useState(false);
   const [labelsOpen, setLabelsOpen] = useState(false);
   const [milestonesOpen, setMilestonesOpen] = useState(false);
@@ -1877,6 +1941,7 @@ export function ProjectDetailView({
       attachOpen ||
       proposeSourceOpen ||
       saveTemplateOpen ||
+      importOpen ||
       columnsOpen ||
       labelsOpen ||
       milestonesOpen ||
@@ -1903,6 +1968,7 @@ export function ProjectDetailView({
     attachOpen,
     proposeSourceOpen,
     saveTemplateOpen,
+    importOpen,
     columnsOpen,
     labelsOpen,
     milestonesOpen,
@@ -4252,6 +4318,9 @@ export function ProjectDetailView({
             showExportCsv={true}
             exportCsvDisabled={tasks.length === 0}
             onExportCsv={handleExportCsv}
+            onOpenImport={
+              project.canWrite && project.status !== 'archived' ? () => setImportOpen(true) : undefined
+            }
             searchInputRef={inlineSearchRef}
             disableBuiltInSearchShortcut
             onOpenShortcuts={() => setShortcutsOpen(true)}
@@ -4822,6 +4891,8 @@ export function ProjectDetailView({
             <LazyProjectPortalPanel
               key={project.id}
               projectId={project.id}
+              projectName={project.name}
+              orgName={me.data?.orgs.find((o) => o.slug === slug)?.name}
               projectStatus={project.status}
               slug={slug}
               isOrgAdmin={currentOrgRole === 'owner' || currentOrgRole === 'admin'}
@@ -5760,6 +5831,17 @@ export function ProjectDetailView({
             projectId={project.id}
             initialName={project.name}
             initialDescription={project.description}
+          />
+        </Suspense>
+      )}
+      {importOpen && (
+        <Suspense fallback={null}>
+          <LazyProjectImportDialog
+            open={importOpen}
+            onOpenChange={setImportOpen}
+            mode="existing"
+            targetProjectId={project.id}
+            targetProjectName={project.name}
           />
         </Suspense>
       )}

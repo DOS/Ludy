@@ -87,6 +87,7 @@ import { createSessionStatusSource } from '../../src/sessions.ts';
 import {
   createDbPool,
   createRawPool,
+  dropTestDatabase,
   resolveDbIdentifiers,
   setActiveRolePasswords,
   type DbIdentifiers,
@@ -377,12 +378,9 @@ suite(
     }, 420_000);
 
     afterAll(async () => {
-      await Promise.all([appPool?.end(), workerPool?.end(), adminPool?.end()]);
+      await Promise.allSettled([appPool?.end(), workerPool?.end(), adminPool?.end()]);
       if (!ADMIN) return;
-      const rootClient = new pg.Client({ connectionString: ADMIN });
-      await rootClient.connect();
-      await rootClient.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-      await rootClient.end();
+      await dropTestDatabase(ADMIN, dbName);
     });
 
     it('1. enforces cross-org, legal-entity le_scope, sealed mcp/member_vy RLS, DELETE false, pg_proc hardening, and org_purge cleanup', async () => {

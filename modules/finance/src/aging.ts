@@ -14,10 +14,11 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
-import { CASH_FORECAST_DOCUMENTS_MAX, CASH_FORECAST_PARTIES_MAX, zId, zLocalDate } from '@ludy/kernel-contract';
+import { CASH_FORECAST_DOCUMENTS_MAX, CASH_FORECAST_PARTIES_MAX, isInternationalRegime, zId, zLocalDate } from '@ludy/kernel-contract';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, PAYABLE_ACCOUNT, RECEIVABLE_ACCOUNT } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
+import { accountFor } from './domain/account-map.ts';
 import { allocatePayable } from './domain/cash-forecast.ts';
 import { buildAging, type AgingBucket, type AgingInvoice } from './domain/aging.ts';
 import { canonical } from './domain/money.ts';
@@ -25,6 +26,7 @@ import { resolveLegalEntity } from './legal-entity.ts';
 import { partylessPayables, payableParties, purchaseDocuments } from './open-payables.ts';
 import { databaseToday } from './period-lock.ts';
 import { loadCustomers } from './payment-reminders.ts';
+import { effectiveBooksRegime } from './statements-regime.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
@@ -56,9 +58,14 @@ export interface FinanceAging {
 
 // What parties hold on the other side of the account (the debit side of 331, the credit side of 131), as of a day: the sum of their balances in that direction. A party and the parties marked as its duplicates are one;
 // lines that name no party are not here.
-async function advanceTotal(ctx: QueryContext, entity: string, side: 'receivable' | 'payable', asOf: string): Promise<string> {
+async function advanceTotal(
+  ctx: QueryContext,
+  entity: string,
+  side: 'receivable' | 'payable',
+  asOf: string,
+  accountPrefix: string,
+): Promise<string> {
   const balance = side === 'receivable' ? sql`l.debit - l.credit` : sql`l.credit - l.debit`;
-  const accountPrefix = side === 'receivable' ? RECEIVABLE_ACCOUNT : PAYABLE_ACCOUNT;
   const { rows } = await sql<{ total: string | null }>`
     SELECT sum(-t.balance) AS total FROM (
       SELECT sum(${balance}) AS balance
@@ -81,6 +88,9 @@ async function financeAging(ctx: QueryContext, input: FinanceAgingInput): Promis
   const entity = await resolveLegalEntity(ctx, input.legalEntityId);
   const today = await databaseToday(ctx.trx);
   const asOf = input.asOf !== undefined && input.asOf < today ? input.asOf : today;
+  const { regime } = await effectiveBooksRegime(ctx, entity, asOf);
+  const arPrefix = isInternationalRegime(regime) ? accountFor(regime, 'accounts_receivable') : RECEIVABLE_ACCOUNT;
+  const apPrefix = isInternationalRegime(regime) ? accountFor(regime, 'accounts_payable') : PAYABLE_ACCOUNT;
   let truncated = false;
   let estimated = false;
   let undated = new Decimal(0);
@@ -89,17 +99,23 @@ async function financeAging(ctx: QueryContext, input: FinanceAgingInput): Promis
   if (input.side === 'receivable') {
     // One row more than a bound tells whether the bound was hit.
     const seen = { documents: 0 };
-    const customers = await loadCustomers(ctx, entity, asOf, undefined, { customers: CASH_FORECAST_PARTIES_MAX + 1, documents: CASH_FORECAST_DOCUMENTS_MAX, entriesTo: asOf, seen });
+    const customers = await loadCustomers(ctx, entity, asOf, undefined, {
+      customers: CASH_FORECAST_PARTIES_MAX + 1,
+      documents: CASH_FORECAST_DOCUMENTS_MAX,
+      entriesTo: asOf,
+      seen,
+      accountPrefix: arPrefix,
+    });
     if (customers.length > CASH_FORECAST_PARTIES_MAX || seen.documents > CASH_FORECAST_DOCUMENTS_MAX) truncated = true;
     for (const customer of customers.slice(0, CASH_FORECAST_PARTIES_MAX)) {
       invoices.push(...customer.receivable.open.map((i) => ({ partyId: customer.partyId, partyName: customer.name, amountDue: i.amountDue, daysOverdue: i.daysOverdue })));
       undated = undated.plus(customer.receivable.other);
     }
   } else {
-    const found = await payableParties(ctx, entity, asOf, CASH_FORECAST_PARTIES_MAX + 1);
+    const found = await payableParties(ctx, entity, asOf, CASH_FORECAST_PARTIES_MAX + 1, apPrefix);
     if (found.length > CASH_FORECAST_PARTIES_MAX) truncated = true;
     // A payment that names no supplier lowers what is owed, the largest supplier first; a debt that names none is undated with the rest no invoice covers (the forecast's own rule).
-    const partyless = new Decimal(await partylessPayables(ctx, entity, asOf));
+    const partyless = new Decimal(await partylessPayables(ctx, entity, asOf, apPrefix));
     let unnamedPaid = partyless.isNegative() ? partyless.negated() : new Decimal(0);
     if (partyless.greaterThan(0)) undated = undated.plus(partyless);
     const suppliers = found.slice(0, CASH_FORECAST_PARTIES_MAX).map((supplier) => {
@@ -107,7 +123,7 @@ async function financeAging(ctx: QueryContext, input: FinanceAgingInput): Promis
       unnamedPaid = unnamedPaid.minus(take);
       return { partyId: supplier.partyId, balance: new Decimal(supplier.balance).minus(take).toFixed() };
     });
-    const probed = await purchaseDocuments(ctx, entity, asOf, suppliers.map((s) => s.partyId), CASH_FORECAST_DOCUMENTS_MAX + 1);
+    const probed = await purchaseDocuments(ctx, entity, asOf, suppliers.map((s) => s.partyId), CASH_FORECAST_DOCUMENTS_MAX + 1, apPrefix);
     if (probed.length > CASH_FORECAST_DOCUMENTS_MAX) truncated = true;
     const documents = probed.slice(0, CASH_FORECAST_DOCUMENTS_MAX);
     const names = await partyNames(ctx, suppliers.map((s) => s.partyId));
@@ -128,7 +144,7 @@ async function financeAging(ctx: QueryContext, input: FinanceAgingInput): Promis
     legalEntityId: entity,
     buckets: aging.buckets,
     undated: canonical(undated),
-    advances: await advanceTotal(ctx, entity, input.side, asOf),
+    advances: await advanceTotal(ctx, entity, input.side, asOf, input.side === 'receivable' ? arPrefix : apPrefix),
     overdue: aging.overdue,
     estimatedDueDates: estimated,
     truncated,

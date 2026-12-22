@@ -3068,7 +3068,15 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       exact: true,
     });
     qc.removeQueries({
-      queryKey: ['meetings', 'catch-up', serverUrl, orgSlug, userId ?? '', meetingId],
+      // Same normalized key CatchUpCard reads with (#11357).
+      queryKey: [
+        'meetings',
+        'catch-up',
+        serverUrl,
+        orgSlug,
+        (userId ?? '').trim().toLowerCase(),
+        meetingId.trim().toLowerCase(),
+      ],
       exact: true,
     });
     qc.removeQueries({
@@ -3155,7 +3163,15 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       exact: true,
     });
     void qc.invalidateQueries({
-      queryKey: ['meetings', 'catch-up', serverUrl, orgSlug, userId ?? '', meetingId],
+      // Same normalized key CatchUpCard reads with (#11357).
+      queryKey: [
+        'meetings',
+        'catch-up',
+        serverUrl,
+        orgSlug,
+        (userId ?? '').trim().toLowerCase(),
+        meetingId.trim().toLowerCase(),
+      ],
       exact: true,
     });
     void qc.invalidateQueries({

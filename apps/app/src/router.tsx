@@ -115,6 +115,7 @@ const ResetPasswordPage = lazyRouteComponent(() => import('./routes/reset-passwo
 const SettingsAccountingPage = lazyRouteComponent(() => import('./routes/settings/pages.tsx'), 'SettingsAccountingPage');
 const SettingsAppsPage = lazyRouteComponent(() => import('./routes/settings/pages.tsx'), 'SettingsAppsPage');
 const SettingsConnectionsPage = lazyRouteComponent(() => import('./routes/settings/pages.tsx'), 'SettingsConnectionsPage');
+const SettingsIntegrationsHubPage = lazyRouteComponent(() => import('./routes/settings-integrations.tsx'), 'SettingsIntegrationsHubPage');
 const SettingsDataPage = lazyRouteComponent(() => import('./routes/settings/pages.tsx'), 'SettingsDataPage');
 const SettingsMembersPage = lazyRouteComponent(() => import('./routes/settings/pages.tsx'), 'SettingsMembersPage');
 const SettingsOrgPage = lazyRouteComponent(() => import('./routes/settings/pages.tsx'), 'SettingsOrgPage');
@@ -898,6 +899,10 @@ export const orgRoute = createRoute({
     // Never mutate the active org or clear its cache while hovering a link to another org.
     if (preload && getCurrentOrg() !== params.slug) return;
     await enterOrg(params.slug);
+    // Warm core shell boot queries in parallel with org.apps so OrgLayout renders with zero waterfall (#11741).
+    prefetchActiveOrg(params.slug, orpc.me.get.queryOptions());
+    prefetchActiveOrg(params.slug, orpc.org.get.queryOptions());
+    prefetchActiveOrg(params.slug, orpc.ai.meter.queryOptions({ input: {} }));
     await loadOrgApps(params.slug);
     requireInstalledScreen(params.slug, matches);
   },
@@ -1362,6 +1367,7 @@ const settingsAppsRoute = createRoute({ getParentRoute: () => orgRoute, path: 's
 const settingsSalesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'settings/sales', component: SettingsSalesPage });
 const settingsAccountingRoute = createRoute({ getParentRoute: () => orgRoute, path: 'settings/accounting', component: SettingsAccountingPage });
 const settingsConnectionsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'settings/connections', component: SettingsConnectionsPage });
+const settingsIntegrationsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'settings/integrations', component: SettingsIntegrationsHubPage });
 // The pages that were merged into another (lean nav F9, #4799) keep their addresses: an old link, a mail, a bookmark lands on the page that holds the card now, with its #fragment (the card its page held when the link names none) and its search.
 const movedSettingsRedirect = (page: keyof typeof MOVED_SETTINGS_PAGES, params: unknown, search: { todayMail?: 'off' }, hash: string) => {
   const moved = MOVED_SETTINGS_PAGES[page];
@@ -1853,7 +1859,7 @@ const routeTree = rootRoute.addChildren([
   marketplaceOAuthCallbackRoute,
   legacyOrgIndexRoute,
   legacyOrgSplatRoute,
-  orgRoute.addChildren([orgIndexRoute, vyWorkspaceRoute, overviewRoute, accountingOverviewRoute, monthEndHubRoute, financeReportsRoute, riskControlRoute, form01TndnRoute, fctRoute, taxCalendarRoute, accountingAdvancesRoute, voucherRecoveryRoute, financeCostingRoute, inboxRoute, inboxDetailRoute, intakeRoute, documentsRoute, customersRoute, paymentRemindersRoute, salesInvoicesRoute, recurringSalesInvoicesRoute, stockRoute, householdRoute, marketplaceRoute, vendorsRoute, journalRoute, vouchersRoute, voucherPrintRoute, fixedAssetsRoute, financeBudgetsRoute, vatRoute, portalListRoute, ledgerRoute, bankRoute, bankMatchedRoute, openingBalanceRoute, socialRoute.addChildren([socialIndexRoute, socialNewRoute, socialChannelsRoute, socialImportRoute, socialSnippetsRoute, socialLabelsRoute, socialIdeasRoute, socialFeedsRoute, socialListeningRoute, socialBioRoute, socialNotificationsRoute, socialInboxRoute, socialCommentsRoute, socialPostRoute]), notificationsRoute, agentsRoute, aiUsageRoute, aiConnectionsRoute, tasksRoute, taskDetailRoute, projectsRoute, projectDetailRoute, signEnvelopesRoute, signEnvelopeDetailRoute, signTemplatesRoute, signBulkRoute, signBulkDetailRoute, signVerifyRoute, signSettingsRoute, bookingsRoute, dealsRoute, dealDetailRoute, quotesRoute, salesOrdersRoute, contactsRoute, contactImportRoute, contactDetailRoute, companiesRoute, companyImportRoute, companyDetailRoute, crmRoute, crmBookingsRoute, crmDealsRoute, crmContactsRoute, crmContactImportRoute, notesRoute, myWorkRoute, hrEmployeesRoute, hrAttendanceRoute, hrRecruitingRoute, hrPayrollRoute, hrDeclarationsRoute, hrBankTemplatesRoute, hrMyRoute, meetingsRoute, meetingRecordRoute, meetingSampleRoute, meetingDetailRoute, messengerRoute, adsRoute, adsCampaignsRoute, emailRoute, analyticsRoute, reportsRoute, settingsRoute, settingsMembersRoute, settingsAppsRoute, settingsBookingsRoute, settingsSalesRoute, settingsQuotesRoute, settingsAccountingRoute, settingsConnectionsRoute, settingsNotificationsRoute, settingsSecurityRoute, settingsDataRoute, auditRoute, personalDataRoute, guideRoute]),
+  orgRoute.addChildren([orgIndexRoute, vyWorkspaceRoute, overviewRoute, accountingOverviewRoute, monthEndHubRoute, financeReportsRoute, riskControlRoute, form01TndnRoute, fctRoute, taxCalendarRoute, accountingAdvancesRoute, voucherRecoveryRoute, financeCostingRoute, inboxRoute, inboxDetailRoute, intakeRoute, documentsRoute, customersRoute, paymentRemindersRoute, salesInvoicesRoute, recurringSalesInvoicesRoute, stockRoute, householdRoute, marketplaceRoute, vendorsRoute, journalRoute, vouchersRoute, voucherPrintRoute, fixedAssetsRoute, financeBudgetsRoute, vatRoute, portalListRoute, ledgerRoute, bankRoute, bankMatchedRoute, openingBalanceRoute, socialRoute.addChildren([socialIndexRoute, socialNewRoute, socialChannelsRoute, socialImportRoute, socialSnippetsRoute, socialLabelsRoute, socialIdeasRoute, socialFeedsRoute, socialListeningRoute, socialBioRoute, socialNotificationsRoute, socialInboxRoute, socialCommentsRoute, socialPostRoute]), notificationsRoute, agentsRoute, aiUsageRoute, aiConnectionsRoute, tasksRoute, taskDetailRoute, projectsRoute, projectDetailRoute, signEnvelopesRoute, signEnvelopeDetailRoute, signTemplatesRoute, signBulkRoute, signBulkDetailRoute, signVerifyRoute, signSettingsRoute, bookingsRoute, dealsRoute, dealDetailRoute, quotesRoute, salesOrdersRoute, contactsRoute, contactImportRoute, contactDetailRoute, companiesRoute, companyImportRoute, companyDetailRoute, crmRoute, crmBookingsRoute, crmDealsRoute, crmContactsRoute, crmContactImportRoute, notesRoute, myWorkRoute, hrEmployeesRoute, hrAttendanceRoute, hrRecruitingRoute, hrPayrollRoute, hrDeclarationsRoute, hrBankTemplatesRoute, hrMyRoute, meetingsRoute, meetingRecordRoute, meetingSampleRoute, meetingDetailRoute, messengerRoute, adsRoute, adsCampaignsRoute, emailRoute, analyticsRoute, reportsRoute, settingsRoute, settingsMembersRoute, settingsAppsRoute, settingsBookingsRoute, settingsSalesRoute, settingsQuotesRoute, settingsAccountingRoute, settingsConnectionsRoute, settingsIntegrationsRoute, settingsNotificationsRoute, settingsSecurityRoute, settingsDataRoute, auditRoute, personalDataRoute, guideRoute]),
 ]);
 
 export const router = createRouter({

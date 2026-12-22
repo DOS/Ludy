@@ -182,7 +182,7 @@ function ProjectCrmKickoffPickerBody({
                   <p className="truncate text-xs text-muted-foreground tabular-nums">
                     {t('quoteMeta', {
                       party: quote.partyName,
-                      total: formatMoney(quote.total, locale, 'VND'),
+                      total: formatMoney(quote.total, locale, quote.currency?.trim().toUpperCase() || 'VND'),
                     })}
                   </p>
                 </div>

@@ -18,7 +18,8 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
-import { booksOn } from './books.ts';
+import { booksOn, regimeOf } from './books.ts';
+import { accountFor, isInternationalRegime } from './domain/account-map.ts';
 import { addMonths, firstScheduledMonth, monthsBetween, remainingValue } from './domain/depreciation.ts';
 import { journalVoucherTotal } from './domain/journal-voucher.ts';
 import { canonical } from './domain/money.ts';
@@ -246,9 +247,11 @@ export async function disposalVoucherRequest(ctx: QueryContext, asset: AssetRow,
   const remaining = remainingValue(asset.cost, [accumulated]);
   const label = disposal === 'disposed' ? 'Thanh lý' : 'Xóa sổ';
   const memo = `${label} ${asset.name}`.slice(0, 300).trim();
+  const regime = regimeOf(books);
+  const disposalLossAccount = isInternationalRegime(regime) ? accountFor(regime, 'other_expense') : DISPOSAL_LOSS_ACCOUNT;
   const lines: JournalVoucherRequest['lines'] = [];
   if (money(accumulated).greaterThan(0)) lines.push({ account: asset.accumulated_account, debit: accumulated, credit: '0', memo });
-  if (money(remaining).greaterThan(0)) lines.push({ account: DISPOSAL_LOSS_ACCOUNT, debit: remaining, credit: '0', memo });
+  if (money(remaining).greaterThan(0)) lines.push({ account: disposalLossAccount, debit: remaining, credit: '0', memo });
   lines.push({ account: asset.asset_account, debit: '0', credit: canonical(money(asset.cost)), memo });
   return { date, description: memo, lines, legalEntityId: asset.legal_entity_id };
 }

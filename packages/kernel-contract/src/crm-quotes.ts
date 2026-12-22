@@ -4,7 +4,7 @@
 // uses), never taken from the caller.
 import { z } from 'zod';
 import type { PublicPaymentCollectionView } from './payment-collection.ts';
-import { zId } from './schemas.ts';
+import { zBaseCurrency, zId, zLocalizationPack, type LocalizationPack } from './schemas.ts';
 
 // The sets are the product's: the CHECK constraints of ludy_crm.quote say the same (packages/db/test/check-unions.db.test.ts compares them).
 export const QUOTE_STATUSES = ['draft', 'sent', 'accepted', 'declined', 'superseded'] as const;
@@ -47,6 +47,16 @@ export const QUOTE_ACCEPTED_NOTE_MAX = 500;
 export const CRM_QUOTE_SELF_ACCEPTED_EVENT = 'crm.quote.self_accepted' as const;
 export const CRM_QUOTE_ACCEPTED_WAKE_TYPE = 'engage.quote_accepted' as const;
 
+// Quote VietQR unique transfer code & human-confirmed payment status (#6822).
+export const QUOTE_PAYMENT_CODE_PREFIX = 'LDYQ' as const;
+export const QUOTE_PAYMENT_CODE_PATTERN = /^LDYQ[A-Z0-9]{8}$/;
+export const QUOTE_PAYMENT_STATUSES = ['unpaid', 'proposed', 'paid'] as const;
+export type QuotePaymentStatus = (typeof QUOTE_PAYMENT_STATUSES)[number];
+export const QUOTE_PAYMENT_PROPOSED_SOURCES = ['bank_feed', 'payment_collection'] as const;
+export type QuotePaymentProposedSource = (typeof QUOTE_PAYMENT_PROPOSED_SOURCES)[number];
+export const QUOTE_PAYMENT_PAID_SOURCES = ['bank_feed', 'payment_collection', 'manual'] as const;
+export type QuotePaymentPaidSource = (typeof QUOTE_PAYMENT_PAID_SOURCES)[number];
+
 const zDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD');
 // The columns' domains: quantity numeric(20,6), unit price numeric(24,8), a discount of at most two decimals.
 const zQuantity = z.string().regex(/^\d{1,14}(\.\d{1,6})?$/, 'decimal string, at most six decimals');
@@ -88,6 +98,7 @@ export const zQuoteSave = z
     dealId: zId.optional(),
     version: z.number().int().min(1).optional(),
     validUntil: zDate.optional(),
+    currency: zBaseCurrency.optional(),
     notes: zText.nullable().optional(),
     terms: zText.nullable().optional(),
     lines: z.array(zQuoteLineInput).max(QUOTE_LINES_MAX),
@@ -100,7 +111,7 @@ export type QuoteSave = z.infer<typeof zQuoteSave>;
 
 export const zQuoteRef = z.strictObject({ quoteId: zId });
 export const zDealQuotesQuery = z.strictObject({ dealId: zId });
-export const zQuoteDefaultsQuery = z.strictObject({ partyId: zId });
+export const zQuoteDefaultsQuery = z.strictObject({ partyId: zId, currency: zBaseCurrency.optional() });
 export const zQuoteListQuery = z.strictObject({
   dealId: zId.optional(),
   partyId: zId.optional(),
@@ -157,6 +168,7 @@ export const zQuoteSummary = z.strictObject({
   status: z.enum(QUOTE_STATUSES),
   expired: z.boolean(),
   validUntil: z.string(),
+  currency: z.string().optional(),
   subtotal: z.string(),
   vatAmount: z.string(),
   total: z.string(),
@@ -181,6 +193,15 @@ export const zQuoteSummary = z.strictObject({
   acceptedNote: z.string().nullable().optional(),
   acceptedAt: z.string().nullable().optional(),
   acceptedLineNos: z.array(z.number().int()).nullable().optional(),
+  // Quote VietQR unique transfer code, bank-feed match proposal, and human-confirmed paid status (#6822).
+  paymentCode: z.string().regex(QUOTE_PAYMENT_CODE_PATTERN).nullable().optional(),
+  paymentStatus: z.enum(QUOTE_PAYMENT_STATUSES).optional(),
+  paymentProposedAt: z.string().nullable().optional(),
+  paymentProposedSource: z.enum(QUOTE_PAYMENT_PROPOSED_SOURCES).nullable().optional(),
+  paymentProposedAmount: z.string().nullable().optional(),
+  paymentPaidAt: z.string().nullable().optional(),
+  paymentPaidSource: z.enum(QUOTE_PAYMENT_PAID_SOURCES).nullable().optional(),
+  paymentPaidAmount: z.string().nullable().optional(),
 });
 export type QuoteSummary = z.infer<typeof zQuoteSummary>;
 
@@ -219,6 +240,8 @@ export const zQuoteDefaults = z.strictObject({
   validDays: z.number().int(),
   defaultVat: z.string(),
   defaultTerms: z.string().nullable(),
+  baseCurrency: z.string().optional(),
+  localizationPack: zLocalizationPack.optional(),
   hints: z.array(zQuoteHint),
 });
 export type QuoteDefaults = z.infer<typeof zQuoteDefaults>;
@@ -265,6 +288,8 @@ export interface QuoteDocument {
   sentAt: string;
   notes: string | null;
   terms: string | null;
+  currency?: string | undefined;
+  localizationPack?: LocalizationPack | undefined;
   subtotal: string;
   vatAmount: string;
   total: string;
@@ -293,7 +318,81 @@ export interface QuoteDocument {
   acceptedAt?: string | null | undefined;
   // Active or paid Tingee/sandbox payment collection checkout details, if configured (#6822, #9534).
   paymentCollection?: PublicPaymentCollectionView | null | undefined;
+  // Local VND VietQR transfer code and payment status when Finance is enabled & configured (#6822).
+  paymentStatus?: QuotePaymentStatus | undefined;
+  paymentPaidAt?: string | null | undefined;
+  vietQr?: PublicQuoteVietQr | null | undefined;
 }
+
+export const zPublicQuoteVietQr = z.strictObject({
+  status: z.enum(['pending', 'paid']),
+  transferCode: z.string().regex(QUOTE_PAYMENT_CODE_PATTERN),
+  amount: z.string().regex(/^\d{1,16}(\.\d{1,4})?$/),
+  currency: z.literal('VND'),
+  bankCode: z.string().min(1).max(32).nullable(),
+  accountNumber: z.string().min(1).max(40).nullable(),
+  qrData: z.string().min(1).max(1024).nullable(),
+  paidAt: z.string().nullable(),
+});
+export type PublicQuoteVietQr = z.infer<typeof zPublicQuoteVietQr>;
+
+// Human-only quote payment confirmation, proposal dismissal, and bank-feed match sync (#6822).
+export const zQuoteConfirmPayment = z.strictObject({
+  quoteId: zId,
+  version: z.number().int().min(1),
+  mode: z.enum(['confirm_proposal', 'manual']).default('confirm_proposal'),
+});
+export type QuoteConfirmPayment = z.infer<typeof zQuoteConfirmPayment>;
+
+export const zQuoteDismissPaymentProposal = z.strictObject({
+  quoteId: zId,
+  version: z.number().int().min(1),
+});
+export type QuoteDismissPaymentProposal = z.infer<typeof zQuoteDismissPaymentProposal>;
+
+export const zQuoteSyncPaymentMatches = z.strictObject({
+  quoteId: zId.optional(),
+  referenceId: z.string().trim().min(1).max(128).optional(),
+});
+export type QuoteSyncPaymentMatches = z.infer<typeof zQuoteSyncPaymentMatches>;
+
+export const zQuoteSyncPaymentMatchesResult = z.strictObject({
+  checked: z.number().int().min(0),
+  proposed: z.number().int().min(0),
+  proposedQuoteIds: z.array(zId),
+});
+export type QuoteSyncPaymentMatchesResult = z.infer<typeof zQuoteSyncPaymentMatchesResult>;
+
+// Cross-module deterministic Finance query contract for matching unpaid VND quotes
+// against incoming VND bank_line credits and paid payment_collection_intent records (#6822).
+export const zFinanceQuotePaymentMatchCandidate = z.strictObject({
+  quoteId: zId,
+  issuerEntityId: zId,
+  paymentCode: z.string().regex(QUOTE_PAYMENT_CODE_PATTERN),
+  total: z.string().regex(/^\d{1,16}(\.\d{1,4})?$/),
+  currency: z.literal('VND'),
+  sentOn: zDate,
+});
+export type FinanceQuotePaymentMatchCandidate = z.infer<typeof zFinanceQuotePaymentMatchCandidate>;
+
+export const zFinanceQuotePaymentMatchQuery = z.strictObject({
+  quotes: z.array(zFinanceQuotePaymentMatchCandidate).max(200),
+});
+export type FinanceQuotePaymentMatchQuery = z.infer<typeof zFinanceQuotePaymentMatchQuery>;
+
+export const zFinanceQuotePaymentMatchItem = z.strictObject({
+  quoteId: zId,
+  source: z.enum(QUOTE_PAYMENT_PROPOSED_SOURCES),
+  refId: zId,
+  amount: z.string().regex(/^\d{1,16}(\.\d{1,4})?$/),
+  matchedOn: zDate,
+});
+export type FinanceQuotePaymentMatchItem = z.infer<typeof zFinanceQuotePaymentMatchItem>;
+
+export const zFinanceQuotePaymentMatchResult = z.strictObject({
+  matches: z.array(zFinanceQuotePaymentMatchItem),
+});
+export type FinanceQuotePaymentMatchResult = z.infer<typeof zFinanceQuotePaymentMatchResult>;
 // The token of a public link: 32 random bytes in base64url, 43 characters.
 export const QUOTE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 // Where the page of a link is: the token stays after the # and goes to the API in a POST body only.
@@ -339,7 +438,7 @@ export type QuoteSelfAcceptedEventPayload = z.infer<typeof zQuoteSelfAcceptedEve
 export const QUOTE_SUGGEST_STATES = ['used', 'off', 'busy', 'budget', 'failed', 'refused', 'words_off', 'no_text'] as const;
 export type QuoteSuggestState = (typeof QUOTE_SUGGEST_STATES)[number];
 export const QUOTE_PRICE_FROM = ['earlier', 'preset', 'message', 'deal'] as const;
-export const zQuoteSuggestInput = z.strictObject({ dealId: zId });
+export const zQuoteSuggestInput = z.strictObject({ dealId: zId, currency: zBaseCurrency.optional() });
 export type QuoteSuggestInput = z.infer<typeof zQuoteSuggestInput>;
 export const zQuoteSuggestedLine = z.strictObject({
   description: z.string().min(1).max(QUOTE_DESCRIPTION_MAX),
@@ -359,10 +458,19 @@ export const QUOTE_REPORT_DAYS = [30, 90, 365] as const;
 export const zQuoteReportQuery = z.strictObject({ days: z.union([z.literal(30), z.literal(90), z.literal(365), z.null()]).optional() });
 export type QuoteReportQuery = z.infer<typeof zQuoteReportQuery>;
 export const zQuoteReportFigure = z.strictObject({ count: z.number().int(), total: z.string() });
-export const zQuoteReport = z.strictObject({
-  days: z.number().int().nullable(),
+export const zQuoteReportCurrencyGroup = z.strictObject({
+  currency: z.string(),
   sent: zQuoteReportFigure,
   byStatus: z.array(zQuoteReportFigure.extend({ status: z.enum(QUOTE_STATUSES) })),
+});
+export type QuoteReportCurrencyGroup = z.infer<typeof zQuoteReportCurrencyGroup>;
+export const zQuoteReport = z.strictObject({
+  days: z.number().int().nullable(),
+  currency: z.string().nullable().optional(),
+  mixedCurrencies: z.boolean().optional(),
+  sent: zQuoteReportFigure,
+  byStatus: z.array(zQuoteReportFigure.extend({ status: z.enum(QUOTE_STATUSES) })),
+  byCurrency: z.array(zQuoteReportCurrencyGroup).optional(),
 });
 export type QuoteReport = z.infer<typeof zQuoteReport>;
 

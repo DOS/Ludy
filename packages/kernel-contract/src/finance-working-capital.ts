@@ -2,6 +2,7 @@
 // Contract schemas for Working Capital (DSO/DPO), Live AR/AP Aging, Party Concentration
 // & Credit-Risk Watchlist + metered PII-free Ly commentary (Wave 7C-2A, issue #10960).
 import { z } from 'zod';
+import { zAccountingRegime } from './accounting-standards.ts';
 import { zId, zLedgerPeriod, zLocalDate, zMoney } from './schemas.ts';
 
 export const WORKING_CAPITAL_AGING_BUCKET_KEYS = [
@@ -171,7 +172,7 @@ export const zFinanceWorkingCapitalOut = z.object({
   flowTo: zLocalDate,
   asOf: zLocalDate,
   legalEntityId: zId,
-  regime: z.enum(['tt133', 'tt99']),
+  regime: zAccountingRegime,
   arAging: zWorkingCapitalAgingSide,
   apAging: zWorkingCapitalAgingSide,
   ratios: zWorkingCapitalRatios,

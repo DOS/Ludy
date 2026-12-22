@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The CRM coworker's draft of a follow-up message to a customer (issue #3101, docs/plan/crm.md 4.4a and docs/plan/crm-quotes.md section 7). A "Cần theo dõi" step on a deal (a quiet
 // deal, a deal past its expected close, a sent quote with no answer or about to expire) gets a message that the person reads, edits and sends. The message is built by code around the
-// facts: the greeting names the contact, a fact line says how long the deal has been quiet, and a quote line gives the quote's number, its total as a decimal string (written in dong
-// by code) and its validity, with the link. The model writes only a lead-in and a closing, and it is told none of the facts: not the contact's name, a quote, an amount, a date, a link
+// facts: the greeting names the contact, a fact line says how long the deal has been quiet, and a quote line gives the quote's number, its total as a decimal string (formatted in the
+// quote's currency by code) and its validity, with the link. The model writes only a lead-in and a closing, and it is told none of the facts: not the contact's name, a quote, an amount, a date, a link
 // or a number of days. It sees the reason of the step, the language and a hint the person may type.
 //
 // What the checks keep out, whatever the model wrote (they do not trust the instructions, and the output is tainted until the person has read it):
@@ -13,6 +13,7 @@
 // So even a model that tried to state a price or to point at another address cannot put a figure or a link in front of a customer that the books do not hold. Nothing is sent here.
 import { money } from '@ludy/l10n-vn';
 import { draftFiguresOutside, draftLinksOutside } from './conversation.ts';
+import { agentCurrencyMinorUnits, normalizeAgentCurrency } from './currency.ts';
 import { NAME_GLUE } from './name-glue.ts';
 import { reminderTextProblem } from './reminder.ts';
 
@@ -52,6 +53,8 @@ export interface CrmFollowupQuote {
   label: string;
   // A decimal string, as stored.
   total: string;
+  // ISO 4217 currency code of the quote (defaults to 'VND' when omitted).
+  currency?: string | undefined;
   // A day, YYYY-MM-DD.
   validUntil: string;
   // The address the customer opens the quote at, or the place it takes in the text until the person uses it (the API passes CRM_FOLLOWUP_LINK_SLOT, #3114), or null for no link.
@@ -144,6 +147,20 @@ export function crmFollowupDong(total: string): string {
   return `${sign}${digits.replace(/\B(?=(\d{3})+(?!\d))/g, '.')}${fraction ? `,${fraction}` : ''} đồng`;
 }
 
+// Formats a quote total from its stored decimal string using its ISO 4217 currency (never a JS number).
+// VND preserves existing dong formatting ("19.800.000 đồng"); non-VND uses ISO minor units and code ("500,00 USD", "15.000 JPY").
+export function crmFollowupAmount(total: string, currency?: string | null): string {
+  const code = normalizeAgentCurrency(currency);
+  if (code === 'VND') return crmFollowupDong(total);
+  const minor = agentCurrencyMinorUnits(code);
+  const value = money(total);
+  const [whole = '0', fraction] = value.toFixed(minor).split('.');
+  const sign = whole.startsWith('-') ? '-' : '';
+  const digits = sign ? whole.slice(1) : whole;
+  const grouped = digits.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return `${sign}${grouped}${fraction ? `,${fraction}` : ''} ${code}`;
+}
+
 const dateVi = (day: string): string => {
   const [y, m, d] = day.split('-');
   return `${d}/${m}/${y}`;
@@ -178,7 +195,7 @@ function reasonLine(facts: CrmFollowupFacts): string {
 export function composeCrmFollowup(facts: CrmFollowupFacts, words: CrmFollowupWords): string {
   const lines = [`Chào ${oneLine(facts.contactName, 100)},`, '', words.lead, '', reasonLine(facts)];
   if (facts.quote) {
-    lines.push(`Báo giá số ${facts.quote.label}: tổng cộng ${crmFollowupDong(facts.quote.total)}, có hiệu lực đến ngày ${dateVi(facts.quote.validUntil)}.`);
+    lines.push(`Báo giá số ${facts.quote.label}: tổng cộng ${crmFollowupAmount(facts.quote.total, facts.quote.currency)}, có hiệu lực đến ngày ${dateVi(facts.quote.validUntil)}.`);
     if (facts.quote.url) lines.push(`Xem báo giá: ${facts.quote.url}`);
   }
   lines.push('', words.closing);
@@ -262,12 +279,13 @@ export type CrmFollowupDraftProblem = 'MISMATCH' | 'FIGURES' | 'LINK' | 'MISSING
 export function checkCrmFollowupDraft(facts: CrmFollowupFacts, words: CrmFollowupWords, text: string): CrmFollowupDraftProblem | null {
   if (text !== composeCrmFollowup(facts, words)) return 'MISMATCH';
   const trusted = [facts.contactName, String(facts.days)];
-  if (facts.quote) trusted.push(facts.quote.label, crmFollowupDong(facts.quote.total), dateVi(facts.quote.validUntil));
+  const formattedTotal = facts.quote ? crmFollowupAmount(facts.quote.total, facts.quote.currency) : null;
+  if (facts.quote && formattedTotal) trusted.push(facts.quote.label, formattedTotal, dateVi(facts.quote.validUntil));
   const url = facts.quote?.url ?? null;
   // The link is held to the facts' own link by the link check below (the digits of its token are not figures of the message), so it is cut out before the figures are read.
   if (draftFiguresOutside(url ? text.split(url).join(' ') : text, trusted).length > 0) return 'FIGURES';
   if (draftLinksOutside(text, [facts.contactName, ...(url ? [url] : [])]).length > 0) return 'LINK';
-  if (facts.quote && !text.includes(crmFollowupDong(facts.quote.total))) return 'MISSING_TOTAL';
+  if (facts.quote && formattedTotal && !text.includes(formattedTotal)) return 'MISSING_TOTAL';
   if (url && !text.includes(url)) return 'MISSING_LINK';
   return null;
 }

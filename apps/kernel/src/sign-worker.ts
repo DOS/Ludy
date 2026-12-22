@@ -17,6 +17,7 @@ import {
   BlobTooLargeError,
   CredentialError,
   DomainError,
+  EgressError,
   fileKey,
   putFile,
   readVerified,
@@ -52,6 +53,7 @@ import {
   type SignInspectJobData,
   type SignKycInspectJobData,
   type SignPreExpirySweepResult,
+  type SignSealConfigSystemRecord,
   type SignSealJobData,
 } from '@ludy/mod-sign';
 import {
@@ -63,6 +65,11 @@ import {
   type CaSigningAdapter,
 } from '@ludy/sign';
 import { sweepSignPendingBulkWork } from './sign-bulk-worker.ts';
+import {
+  openOrgSealCredential,
+  signDigestWithCscCloudHsm,
+  signDigestWithLocalSealKey,
+} from './sign-seal-config.ts';
 
 export const SIGN_ACTOR = { type: 'system' as const, component: 'sign.worker' };
 export const SIGN_EXPIRE_SWEEP_CRON = '*/5 * * * *';
@@ -135,7 +142,11 @@ export interface SignWorkerDeps {
   runtime: Runtime;
   store: BlobStore;
   extract: ExtractClient;
+  broker?: CredentialBroker | undefined;
   publicUrl?: string | undefined;
+  finalAttempt?: boolean | undefined;
+  enqueueCscSeal?: ((orgId: string, envelopeId: string) => Promise<void>) | undefined;
+  cscFetchImpl?: ((url: string, init?: RequestInit) => Promise<Response>) | undefined;
 }
 
 export interface SignCaWorkerDeps extends SignWorkerDeps {
@@ -416,10 +427,22 @@ export async function runSignPdfInspectJob(
   );
 }
 
-export async function runSignPdfSealJob(
+type CscDigestSigner = (input: {
+  cscBaseUrl: string;
+  cscCredentialId: string;
+  cscApiSecret: string;
+  digestSha256: string;
+  certPem: string;
+}) => Promise<{
+  cmsDer: Uint8Array;
+  subFilter: 'ETSI.CAdES.detached' | 'adbe.pkcs7.detached';
+}>;
+
+async function executeSignPdfSealJob(
   deps: SignWorkerDeps,
   job: SignEnvelopeJob,
-): Promise<{ status: 'skipped_app_off' | 'skipped' | 'sealed' | 'failed'; certificateCode?: string }> {
+  cscSigner?: CscDigestSigner,
+): Promise<{ status: 'skipped_app_off' | 'skipped' | 'delegated_csc' | 'sealed' | 'failed'; certificateCode?: string }> {
   if (!(await deps.runtime.appOn(job.orgId, 'sign', { fresh: true }))) {
     return { status: 'skipped_app_off' };
   }
@@ -436,6 +459,21 @@ export async function runSignPdfSealJob(
   const documents = data.documents ?? [];
   if (envelope.status !== 'completed' || envelope.sealStatus === 'sealed' || envelope.pageCount === null) {
     return { status: 'skipped' };
+  }
+
+  // Wave 37D (#11286, #11801): sign-pdf-seal (egress: 'none') delegates CSC-mode envelopes to
+  // sign-pdf-seal-csc (egress: ['tenant_url']) before doing any PDF work, making zero HTTP calls.
+  const initialSealConfig = await deps.runtime.query<SignSealConfigSystemRecord | null>(
+    'sign.seal_config.system_get',
+    {},
+    options,
+  );
+  if (!cscSigner && initialSealConfig?.enabled && initialSealConfig.mode === 'csc') {
+    if (!deps.enqueueCscSeal) {
+      throw new Error('CSC PDF sealing requires enqueueCscSeal delegation from sign-pdf-seal');
+    }
+    await deps.enqueueCscSeal(job.orgId, job.envelopeId);
+    return { status: 'delegated_csc' };
   }
 
   const chain = verifyEventChain(events);
@@ -648,7 +686,7 @@ export async function runSignPdfSealJob(
     throw new Error(`crove-extract pdf_seal ${res.code}: ${res.message}`);
   }
 
-  const sealedBytes = Buffer.from(res.sealedPdfBase64, 'base64');
+  let sealedBytes: Uint8Array = Buffer.from(res.sealedPdfBase64, 'base64');
   if (sealedBytes.byteLength === 0) {
     await deps.runtime.execute(
       'sign.envelope.seal_complete',
@@ -656,6 +694,175 @@ export async function runSignPdfSealJob(
       options,
     );
     return { status: 'failed' };
+  }
+
+  // Wave 37D (#11286): re-read BYO seal config right before signing so a mid-job disable, credential
+  // revocation, or mode switch is respected before touching credentials or external CSC endpoints.
+  const sealConfig = await deps.runtime.query<SignSealConfigSystemRecord | null>(
+    'sign.seal_config.system_get',
+    {},
+    options,
+  );
+  if (!cscSigner && sealConfig?.enabled && sealConfig.mode === 'csc') {
+    if (!deps.enqueueCscSeal) {
+      throw new Error('CSC PDF sealing requires enqueueCscSeal delegation from sign-pdf-seal');
+    }
+    await deps.enqueueCscSeal(job.orgId, job.envelopeId);
+    return { status: 'delegated_csc' };
+  }
+  if (
+    sealConfig &&
+    sealConfig.enabled &&
+    sealConfig.mode !== 'self_signed' &&
+    sealConfig.credentialKeyId &&
+    sealConfig.credentialEnvelopeBase64 &&
+    deps.broker &&
+    deps.broker.id !== 'none'
+  ) {
+    try {
+      if (sealConfig.certValidUntil && new Date(sealConfig.certValidUntil).getTime() <= Date.now()) {
+        throw new DomainError('SIGN_SEAL_CERT_EXPIRED', 422, 'Configured BYO sealing certificate has expired');
+      }
+      const secretPayload = openOrgSealCredential(
+        deps.broker,
+        job.orgId,
+        sealConfig.credentialKeyId,
+        sealConfig.credentialEnvelopeBase64,
+      );
+      const canSignLocal =
+        sealConfig.mode === 'pkcs12' && Boolean(secretPayload.certPem && secretPayload.privateKeyPem);
+      const canSignCsc =
+        sealConfig.mode === 'csc' &&
+        Boolean(
+          sealConfig.cscBaseUrl &&
+            sealConfig.cscCredentialId &&
+            secretPayload.cscApiSecret &&
+            secretPayload.certPem,
+        );
+      if (!canSignLocal && !canSignCsc) {
+        throw new DomainError(
+          'SIGN_SEAL_CREDENTIAL_INCOMPLETE',
+          422,
+          'Active BYO PDF seal configuration is missing signing key, X.509 certificate, or CSC Cloud HSM credentials',
+        );
+      }
+      const signerName = sealConfig.label?.trim() || 'Ludy eSign BYO Seal';
+      const reason = `Document seal for ${envelope.title.slice(0, 120)}`;
+      const fieldName = `LudySeal_${envelope.id.replace(/-/g, '').slice(0, 16)}`;
+      const expectedSubFilter = 'ETSI.CAdES.detached' as const;
+      const prepPayload = encodePdfEmbedCmsInput({
+        pdfBase64: Buffer.from(sealedBytes).toString('base64'),
+        cmsDerBase64: PLACEHOLDER_DER_SEQUENCE_BASE64,
+        placeholderBytes: PADES_PLACEHOLDER_BYTES,
+        signerName,
+        reason,
+        signedAtIso: completedAtIso,
+        fieldName,
+        subFilter: expectedSubFilter,
+      });
+      const prepRes = await deps.extract.extract('pdf_embed_cms', prepPayload);
+      if (!prepRes.ok) {
+        if (INPUT_ERROR_CODES.includes(prepRes.code)) {
+          throw new DomainError(
+            `PDF_EMBED_${prepRes.code.toUpperCase()}`,
+            422,
+            `pdf_embed_cms placeholder rejected PDF (${prepRes.code}): ${prepRes.message}`,
+          );
+        }
+        throw new Error(`pdf_embed_cms placeholder transient failure (${prepRes.code}): ${prepRes.message}`);
+      }
+      const prepBytes = Uint8Array.from(Buffer.from(prepRes.pdfBase64, 'base64'));
+      const digestSha256 = byteRangeSha256Hex(prepBytes, prepRes.byteRange);
+      const signed = canSignLocal
+        ? signDigestWithLocalSealKey({
+            digestSha256,
+            certPem: secretPayload.certPem!,
+            privateKeyPem: secretPayload.privateKeyPem!,
+            ...(secretPayload.pkcs12Passphrase ? { passphrase: secretPayload.pkcs12Passphrase } : {}),
+          })
+        : await cscSigner!({
+            cscBaseUrl: sealConfig.cscBaseUrl!,
+            cscCredentialId: sealConfig.cscCredentialId!,
+            cscApiSecret: secretPayload.cscApiSecret!,
+            digestSha256,
+            certPem: secretPayload.certPem!,
+          });
+      if (signed.subFilter !== expectedSubFilter) {
+        throw new DomainError(
+          'SIGN_SEAL_SUBFILTER_MISMATCH',
+          422,
+          `BYO seal subFilter mismatch (expected ${expectedSubFilter}, got ${signed.subFilter})`,
+        );
+      }
+      const finalPayload = encodePdfEmbedCmsInput({
+        pdfBase64: Buffer.from(sealedBytes).toString('base64'),
+        cmsDerBase64: Buffer.from(signed.cmsDer).toString('base64'),
+        placeholderBytes: PADES_PLACEHOLDER_BYTES,
+        signerName,
+        reason,
+        signedAtIso: completedAtIso,
+        fieldName,
+        subFilter: expectedSubFilter,
+      });
+      const finalRes = await deps.extract.extract('pdf_embed_cms', finalPayload);
+      if (!finalRes.ok) {
+        if (INPUT_ERROR_CODES.includes(finalRes.code)) {
+          throw new DomainError(
+            `PDF_EMBED_${finalRes.code.toUpperCase()}`,
+            422,
+            `pdf_embed_cms final embed rejected PDF (${finalRes.code}): ${finalRes.message}`,
+          );
+        }
+        throw new Error(`pdf_embed_cms final embed transient failure (${finalRes.code}): ${finalRes.message}`);
+      }
+      const byoSealedBytes = Uint8Array.from(Buffer.from(finalRes.pdfBase64, 'base64'));
+      const verifiedDigest = byteRangeSha256Hex(byoSealedBytes, finalRes.byteRange);
+      if (verifiedDigest !== digestSha256) {
+        throw new DomainError(
+          'SIGN_SEAL_DIGEST_MISMATCH',
+          422,
+          'BYO seal ByteRange digest mismatch after CMS embedding',
+        );
+      }
+      if (byoSealedBytes.byteLength > EXTRACT_LIMITS.maxFileBytes) {
+        throw new DomainError('SIGN_SEAL_PDF_TOO_LARGE', 422, 'BYO sealed PDF exceeds maximum allowed file size');
+      }
+      sealedBytes = byoSealedBytes;
+    } catch (error) {
+      // On permanent 4xx BYO configuration/certificate/auth/egress-policy/key errors,
+      // preserve the valid $0 self-signed sealedBytes so a lapsed org cert never fails a fully signed contract.
+      // Transient 5xx/429/timeout/network errors rethrow so pg-boss retries the job.
+      const isPermanentDomain = error instanceof DomainError && error.status >= 400 && error.status < 500;
+      const isPermanentCa =
+        error instanceof CaProviderError &&
+        (error.kind === 'credentials' ||
+          error.kind === 'unsafe_url' ||
+          error.kind === 'invalid_request');
+      const isPermanentEgress =
+        error instanceof EgressError &&
+        (error.code === 'blocked' ||
+          error.code === 'invalid_url' ||
+          error.code === 'redirects' ||
+          error.code === 'too_large');
+      const isPermanentCred = error instanceof CredentialError;
+      if (isPermanentDomain || isPermanentCa || isPermanentEgress || isPermanentCred || deps.finalAttempt) {
+        const reasonCode =
+          error instanceof DomainError
+            ? error.code
+            : error instanceof CaProviderError
+              ? `CSC_${error.kind.toUpperCase()}`
+              : error instanceof EgressError
+                ? `EGRESS_${error.code.toUpperCase()}`
+                : error instanceof CredentialError
+                  ? 'CREDENTIAL_OPEN_FAILED'
+                  : 'BYO_TRANSIENT_EXHAUSTED';
+        console.warn(
+          `[sign-seal] BYO seal skipped (${reasonCode}) for org ${job.orgId.slice(0, 8)}; preserving $0 self-signed seal`,
+        );
+      } else {
+        throw error;
+      }
+    }
   }
 
   const sealedSha256 = sha256Hex(sealedBytes);
@@ -735,6 +942,26 @@ export async function runSignPdfSealJob(
   );
 
   return { status: 'sealed', certificateCode };
+}
+
+export async function runSignPdfSealJob(
+  deps: SignWorkerDeps,
+  job: SignEnvelopeJob,
+): Promise<{ status: 'skipped_app_off' | 'skipped' | 'delegated_csc' | 'sealed' | 'failed'; certificateCode?: string }> {
+  return executeSignPdfSealJob(deps, job);
+}
+
+export async function runSignPdfSealCscJob(
+  deps: SignWorkerDeps,
+  job: SignEnvelopeJob,
+): Promise<{ status: 'skipped_app_off' | 'skipped' | 'sealed' | 'failed'; certificateCode?: string }> {
+  const signer: CscDigestSigner = (input) =>
+    signDigestWithCscCloudHsm({
+      ...input,
+      ...(deps.cscFetchImpl ? { fetchImpl: deps.cscFetchImpl } : {}),
+    });
+  const result = await executeSignPdfSealJob(deps, job, signer);
+  return result as { status: 'skipped_app_off' | 'skipped' | 'sealed' | 'failed'; certificateCode?: string };
 }
 
 function sweepErrorLabel(error: unknown): string {

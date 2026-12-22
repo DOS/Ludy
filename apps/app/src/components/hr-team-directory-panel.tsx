@@ -156,7 +156,7 @@ export function HrAbsenceCoverageCard({
                 carried: brief.carryoverSummary.totalCarriedDays,
                 expiring: String(brief.carryoverSummary.expiringSoonEntries),
                 payoutDays: brief.carryoverSummary.totalPayoutDays,
-                payoutAmount: f.money(brief.carryoverSummary.totalPayoutAmount, 'VND'),
+                payoutAmount: f.money(brief.carryoverSummary.totalPayoutAmount),
               })}
             </p>
           )}

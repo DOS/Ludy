@@ -124,8 +124,8 @@ describe('live-notes-session Vietnamese NFD-to-NFC hygiene and grapheme-safe tru
     expect(cleaned).toBe(`${'a'.repeat(LIVE_NOTE_TEXT_MAX - 2)}x`);
     expect(/\p{M}$/u.test(cleaned)).toBe(false);
 
-    // Astral combining mark (U+E0100, variation selector supplement) at truncation boundary.
-    const astralMarks = `${'a'.repeat(LIVE_NOTE_TEXT_MAX - 2)}x\uDB40\uDD00\u0301`;
+    // Astral combining mark (U+1D165, Musical Symbol Combining Stem) at truncation boundary.
+    const astralMarks = `${'a'.repeat(LIVE_NOTE_TEXT_MAX - 2)}x\uD834\uDD65\u0301`;
     const cleanedAstral = cleanQuickNoteText(astralMarks);
     expect(cleanedAstral).toBe(`${'a'.repeat(LIVE_NOTE_TEXT_MAX - 2)}x`);
     expect(hasLoneSurrogate(cleanedAstral)).toBe(false);

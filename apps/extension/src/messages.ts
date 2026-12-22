@@ -17,15 +17,19 @@ import {
 import { parseAddress } from './ludy-address.ts';
 
 const TITLE_MAX_CODE_POINTS = 200;
+const TITLE_MAX_RAW_LENGTH = 4096;
 const MAX_IDENTIFIER_LENGTH = 2048;
 const MAX_TAB_URL_RAW_LENGTH = 16_384;
 // Strict disallow list for IDs, tokens, consent methods, origins, and tab URLs:
 // controls (\p{Cc}), invisible/format/bidi (\p{Cf}), lone UTF-16 surrogates (\p{Cs}),
-// Mongolian vowel separator (\u180E), line/paragraph separators (\u2028/\u2029),
-// interlinear annotations (\uFFF9-\uFFFB), and Unicode tag characters (\u{E0000}-\u{E007F}).
-const CONTROL_OR_BIDI_RE = /[\p{Cc}\p{Cf}\p{Cs}\u180E\u2028\u2029\uFFF9-\uFFFB\u{E0000}-\u{E007F}]/u;
+// invisible fillers (\u034F, \u115F, \u1160, \u2800, \u3164, \uFFA0), Mongolian vowel separator (\u180E),
+// line/paragraph separators (\u2028/\u2029), interlinear annotations (\uFFF9-\uFFFB),
+// and Unicode tag characters (\u{E0000}-\u{E007F}).
+const CONTROL_OR_BIDI_RE =
+  /[\p{Cc}\p{Cf}\p{Cs}\u034F\u115F\u1160\u180E\u2028\u2029\u2800\u3164\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}]/u;
 // Strips all disallowed chars from titles except U+200D (ZWJ), which is filtered below so interior emoji ZWJ sequences stay intact.
-const TITLE_DISALLOWED_NON_ZWJ_RE = /(?:[\p{Cc}\p{Cs}\u180E\u2028\u2029\uFFF9-\uFFFB\u{E0000}-\u{E007F}]|(?!\u200D)\p{Cf})+/gu;
+const TITLE_DISALLOWED_NON_ZWJ_RE =
+  /(?:[\p{Cc}\p{Cs}\u034F\u115F\u1160\u180E\u2028\u2029\u2800\u3164\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}]|(?!\u200D)\p{Cf})+/gu;
 const NON_EMOJI_ZWJ_RE = /(?<!(?:\p{Extended_Pictographic}\uFE0F?|\p{Emoji_Modifier}))\u200D|\u200D(?!\p{Extended_Pictographic})/gu;
 const WHITESPACE_RE = /\s/u;
 const EXPLICIT_HTTP_SCHEME_RE = /^https?:\/\//i;
@@ -33,12 +37,20 @@ const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: 'graphem
 
 function isObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null) return false;
-  const proto: unknown = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
+  try {
+    const proto: unknown = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
 }
 
 function readOwn(record: Record<string, unknown>, key: string): unknown {
-  return Object.hasOwn(record, key) ? record[key] : undefined;
+  try {
+    return Object.hasOwn(record, key) ? record[key] : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 const isFiniteNonNegative = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
@@ -66,11 +78,22 @@ function cleanNonEmptyString(value: unknown, maxLength = MAX_IDENTIFIER_LENGTH):
     return undefined;
   }
   const trimmed = value.trim();
-  return trimmed === '' ? undefined : trimmed;
+  return trimmed === '' || WHITESPACE_RE.test(trimmed) ? undefined : trimmed;
+}
+
+function boundRawTitle(raw: string): string {
+  if (raw.length <= TITLE_MAX_RAW_LENGTH) return raw;
+  let end = TITLE_MAX_RAW_LENGTH;
+  const prev = raw.charCodeAt(end - 1);
+  const next = raw.charCodeAt(end);
+  if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+    end -= 1;
+  }
+  return raw.slice(0, end);
 }
 
 function sanitizeTitle(raw: string): string {
-  const stripped = raw
+  const stripped = boundRawTitle(raw)
     .replace(TITLE_DISALLOWED_NON_ZWJ_RE, '')
     .replace(NON_EMOJI_ZWJ_RE, '')
     .normalize('NFC');
@@ -323,12 +346,13 @@ export const isOwnSender = (sender: unknown, ownId: string | undefined): boolean
   if (typeof ownId !== 'string') return false;
   const validOwnId = cleanNonEmptyString(ownId);
   if (!validOwnId || validOwnId !== ownId) return false;
-  if (!isObject(sender) || !Object.hasOwn(sender, 'id')) return false;
-  return sender.id === validOwnId;
+  if (!isObject(sender)) return false;
+  return readOwn(sender, 'id') === validOwnId;
 };
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const optionalUuid = (value: unknown): string | undefined => (typeof value === 'string' && UUID_RE.test(value) ? value : undefined);
+const optionalUuid = (value: unknown): string | undefined =>
+  typeof value === 'string' && value.length === 36 && UUID_RE.test(value) ? value.toLowerCase() : undefined;
 const optionalSummaryTemplate = (value: unknown): BuiltInSummaryTemplate | undefined =>
   isBuiltInSummaryTemplate(value) ? value : undefined;
 const optionalMeetingLanguage = (value: unknown): MeetingLanguage | undefined =>

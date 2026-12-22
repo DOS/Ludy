@@ -321,4 +321,98 @@ describe('Wave 16B Slice 3: Inline metadata editors & shortcuts dialog SSR (#797
     );
     expect(typeof html).toBe('string');
   });
+
+  it('guards Projects List row wrapping, title min-width, assignee truncation, and >=24px desktop target sizes (#11790)', () => {
+    const extractClassByTestId = (html: string, testId: string): string => {
+      const tagMatch = html.match(new RegExp(`<[^>]+data-testid="${testId}"[^>]*>`));
+      expect(tagMatch, `expected element with data-testid="${testId}"`).toBeTruthy();
+      const classMatch = tagMatch![0].match(/class="([^"]+)"/);
+      expect(classMatch, `expected class attribute on data-testid="${testId}"`).toBeTruthy();
+      return classMatch![1]!;
+    };
+
+    const longEmailSeat: ProjectSeat = {
+      id: '00000000-0000-4000-8000-000000000012',
+      title: 'Trưởng nhóm kỹ thuật',
+      status: 'active',
+      onProject: true,
+      holder: {
+        type: 'user',
+        userId: 'u-lead',
+        displayName: '',
+        email: 'e2e-proj-w22-motion-1797938691571-948210@example.com',
+      },
+    };
+    const task = sampleTask({
+      assigneePositionId: longEmailSeat.id,
+      priority: 'high',
+      milestoneId: MILESTONE_V1.id,
+      milestoneName: MILESTONE_V1.name,
+      due: '2027-07-20T12:00:00.000Z',
+    });
+
+    const listHtml = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <ProjectBoardView
+          slug="demo-org"
+          projectId={PROJECT_ID}
+          view="list"
+          tasks={[task]}
+          seats={[longEmailSeat]}
+          milestones={[MILESTONE_V1]}
+          canEdit
+          includeCancelled={false}
+          creatingTask={false}
+          onToggleTaskSelect={() => undefined}
+          onMoveStatus={() => undefined}
+          onCreateTask={() => undefined}
+          onEditTask={() => undefined}
+          onRemoveTask={() => undefined}
+        />,
+      ),
+    );
+
+    // List rows must wrap instead of forcing sm:flex-nowrap so wide metadata never obscures list-row-status-trigger.
+    const rowClass = extractClassByTestId(listHtml, 'project-list-row');
+    expect(rowClass).toContain('flex-wrap');
+    expect(rowClass).not.toContain('sm:flex-nowrap');
+    expect(listHtml).not.toContain('sm:flex-nowrap');
+
+    // Left title group reserves space for checkbox + status trigger + title; right metadata group stays bounded.
+    expect(listHtml).toContain('flex min-w-0 flex-1 items-center gap-1.5 sm:min-w-48');
+    expect(listHtml).toContain(
+      'flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5 max-sm:w-full max-sm:justify-between',
+    );
+    expect(listHtml).toContain('inline-flex min-h-11 min-w-0 items-center rounded text-sm font-medium');
+    expect(listHtml).toContain('md:min-h-6');
+
+    // Interactive Base UI triggers meet WCAG 2.2 AA 24x24px minimum on desktop and 44px on mobile.
+    const statusTriggerClass = extractClassByTestId(listHtml, 'list-row-status-trigger');
+    expect(statusTriggerClass).toContain('size-11');
+    expect(statusTriggerClass).toContain('shrink-0');
+    expect(statusTriggerClass).toContain('md:size-6');
+
+    for (const testId of [
+      'task-priority-badge',
+      'task-assignee-chip',
+      'task-milestone-badge',
+      'task-due-badge',
+    ] as const) {
+      const triggerClass = extractClassByTestId(listHtml, testId);
+      expect(triggerClass).toContain('min-h-11');
+      expect(triggerClass).toContain('md:min-h-6');
+      expect(triggerClass).toContain('min-w-6');
+      expect(triggerClass).not.toContain('md:min-h-5');
+    }
+
+    // List-variant assignee chip truncates long seat/email strings instead of overflowing the row.
+    expect(extractClassByTestId(listHtml, 'task-assignee-chip')).toContain('sm:max-w-44');
+
+    const readOnlyListAssigneeHtml = renderToStaticMarkup(
+      wrap('vi', <InlineAssigneeEditor task={task} seats={[longEmailSeat]} canEdit={false} variant="list" />),
+    );
+    expect(extractClassByTestId(readOnlyListAssigneeHtml, 'task-assignee-chip')).toContain('max-w-44');
+    expect(readOnlyListAssigneeHtml).toContain('class="truncate"');
+  });
 });

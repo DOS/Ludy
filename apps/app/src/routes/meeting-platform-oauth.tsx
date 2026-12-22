@@ -3,57 +3,131 @@
 // then the attempt is finished for the org it was started in. The same shape as the calendar's page (calendar-oauth.tsx): the screen that started the attempt remembered its org under the state.
 import { useMutation } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { zMeetingPlatformConnectProvider } from '@ludy/kernel-contract';
+import { zMeetingPlatformConnectProvider, type MeetingPlatformConnectProvider } from '@ludy/kernel-contract';
 import { Card } from '@ludy/ui/components/card';
 import { ErrorText, ScreenTitle, Spinner } from '../components/ui.tsx';
-import { client, errorMessage, queryClient, setCurrentOrg } from '../lib/api.ts';
+import { clientForOrg, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { needsAdminConsent, takeAdminLink } from '../lib/calendar-oauth.ts';
 import { MEETINGS_TEAMS_GUIDE } from '../lib/meeting-platform.ts';
 import { takeOAuthAttempt } from '../lib/oauth.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
-type Callback =
-  | { kind: 'finish'; slug: string; state: string; code: string; adminLink: string | null }
-  | { kind: 'cancelled'; slug: string | null; adminConsent: boolean; adminLink: string | null }
-  | { kind: 'lost' };
+const SAFE_ORG_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+const BIDI_OR_CONTROL_RE = /[\p{Cc}\p{Cf}\p{Cs}]/gu;
+const MAX_ADMIN_CONSENT_LINK_LENGTH = 4096;
+const ADMIN_CONSENT_REQUIRED_CODE = 'OAUTH_MEETINGS_ADMIN_CONSENT_REQUIRED';
 
-// Read once per page load: the address bar is cleaned right after, so a reload never replays the code.
-function readCallback(known: boolean, provider: string): Callback {
+export function parseSafeOrgSlug(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  if (!SAFE_ORG_SLUG_RE.test(raw)) return null;
+  return raw;
+}
+
+// Scrubs BiDi/control/surrogate characters and validates that an admin-consent link is a clean https: URL without embedded credentials.
+export function sanitizeAdminConsentLink(link: string | null | undefined): string | null {
+  if (typeof link !== 'string' || link.length === 0 || link.length > MAX_ADMIN_CONSENT_LINK_LENGTH * 2) return null;
+  const scrubbed = link.replace(BIDI_OR_CONTROL_RE, '').trim();
+  if (scrubbed === '' || scrubbed.length > MAX_ADMIN_CONSENT_LINK_LENGTH) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(scrubbed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' || parsed.hostname === '' || parsed.username !== '' || parsed.password !== '') {
+    return null;
+  }
+  const canonical = parsed.toString();
+  return canonical.length <= MAX_ADMIN_CONSENT_LINK_LENGTH ? canonical : null;
+}
+
+function safeProp(value: unknown, key: string): unknown {
+  if (typeof value !== 'object' || value === null) return undefined;
+  try {
+    return Reflect.get(value, key);
+  } catch {
+    return undefined;
+  }
+}
+
+export function isAdminConsentRequiredError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  if (safeProp(error, 'code') === ADMIN_CONSENT_REQUIRED_CODE) return true;
+  const data = safeProp(error, 'data');
+  if (safeProp(data, 'code') === ADMIN_CONSENT_REQUIRED_CODE) return true;
+  const cause = safeProp(error, 'cause');
+  if (safeProp(cause, 'code') === ADMIN_CONSENT_REQUIRED_CODE) return true;
+  const causeData = safeProp(cause, 'data');
+  return safeProp(causeData, 'code') === ADMIN_CONSENT_REQUIRED_CODE;
+}
+
+type FinishCallback = {
+  kind: 'finish';
+  runKey: string;
+  provider: MeetingPlatformConnectProvider;
+  slug: string;
+  state: string;
+  code: string;
+  adminLink: string | null;
+};
+
+type Callback =
+  | FinishCallback
+  | { kind: 'cancelled'; runKey: string; slug: string | null; adminConsent: boolean; adminLink: string | null }
+  | { kind: 'lost'; runKey: string };
+
+type FinishResult =
+  | { runKey: string; kind: 'success'; data: { displayName: string } }
+  | { runKey: string; kind: 'error'; error: unknown };
+
+// Read once per active route instance and provider: the address bar is cleaned right after, so a reload never replays the code.
+function readCallback(knownProvider: MeetingPlatformConnectProvider | null, provider: string, runKey: string): Callback {
   const params = new URLSearchParams(window.location.search);
-  window.history.replaceState(null, '', window.location.pathname);
+  try {
+    window.history.replaceState(null, '', window.location.pathname);
+  } catch {
+    // Restricted history environments (e.g., sandboxed frames) must not abort the OAuth callback.
+  }
   // An address with a platform name this app does not connect finishes nothing: the same words as a lost attempt, and nothing is taken out of the browser's storage.
-  if (!known) return { kind: 'lost' };
+  if (knownProvider === null) return { kind: 'lost', runKey };
   const state = params.get('state') ?? '';
-  const slug = state ? takeOAuthAttempt(state) : null;
+  const slug = parseSafeOrgSlug(state ? takeOAuthAttempt(state) : null);
   // Kept for either way an administrator's consent can turn up: Microsoft's redirect with an error, or its refusal of the code a moment later.
-  const adminLink = state ? takeAdminLink(state) : null;
+  const adminLink = sanitizeAdminConsentLink(state ? takeAdminLink(state) : null);
   if (params.get('error')) {
     // A refusal a Microsoft tenant's administrator has to lift is told apart from the member's own "no".
     const adminConsent = needsAdminConsent(provider, params);
-    return { kind: 'cancelled', slug, adminConsent, adminLink: adminConsent ? adminLink : null };
+    return { kind: 'cancelled', runKey, slug, adminConsent, adminLink: adminConsent ? adminLink : null };
   }
   const code = params.get('code');
-  if (!slug || !code) return { kind: 'lost' };
-  return { kind: 'finish', slug, state, code, adminLink };
+  if (!slug || !code) return { kind: 'lost', runKey };
+  return { kind: 'finish', runKey, provider: knownProvider, slug, state, code, adminLink };
 }
 
 // What to do when the member's Microsoft 365 administrator has not allowed the app: said plainly (Ludy cannot do it), the address to hand over when it is known, and the guide for the administrator.
 export function AdminConsent({ link }: { link: string | null }) {
   const t = useTranslations('meetings.platform.oauth');
+  const safeLink = sanitizeAdminConsentLink(link);
   return (
     <div className="space-y-2 text-sm text-foreground" data-testid="meeting-platform-admin-consent">
       <p>{t('adminConsent')}</p>
-      {link && (
+      {safeLink && (
         <>
           <p className="text-xs text-muted-foreground">{t('adminConsentLink')}</p>
           <code className="block break-all rounded bg-muted p-2 text-xs" data-testid="meeting-platform-admin-link">
-            {link}
+            {safeLink}
           </code>
         </>
       )}
-      <a href={MEETINGS_TEAMS_GUIDE} target="_blank" rel="noreferrer" className={`text-xs font-medium text-primary hover:underline ${PHONE_TARGET}`} data-testid="meeting-platform-guide">
+      <a
+        href={MEETINGS_TEAMS_GUIDE}
+        target="_blank"
+        rel="noopener noreferrer"
+        className={`text-xs font-medium text-primary hover:underline ${PHONE_TARGET}`}
+        data-testid="meeting-platform-guide"
+      >
         {t('guide')}
       </a>
     </div>
@@ -61,35 +135,90 @@ export function AdminConsent({ link }: { link: string | null }) {
 }
 
 export function MeetingPlatformOAuthCallbackPage() {
-  const { provider } = useParams({ strict: false }) as { provider: string };
+  const { provider: rawProvider } = useParams({ strict: false }) as { provider?: string };
+  const provider = typeof rawProvider === 'string' ? rawProvider : '';
   const t = useTranslations('meetings.platform.oauth');
-  // Read in an effect, not during render: reading takes the entry out of sessionStorage and cleans the address bar. The ref keeps the first read when Strict Mode runs the effect twice.
-  const read = useRef<Callback | null>(null);
+  const instanceId = useId();
+  const [trackedProvider, setTrackedProvider] = useState(provider);
+  const [transitionEpoch, setTransitionEpoch] = useState(0);
   const [callback, setCallback] = useState<Callback | null>(null);
-  // The platforms with a connect dialog are a fixed list in the contract; an address with any other name finishes nothing.
-  const known = zMeetingPlatformConnectProvider.safeParse(provider);
-  useEffect(() => {
-    read.current ??= readCallback(known.success, provider);
-    setCallback(read.current);
-  }, [known.success, provider]);
-  const started = useRef(false);
-  const finish = useMutation({
-    mutationFn: (c: Extract<Callback, { kind: 'finish' }>) => {
-      if (!known.success) throw new Error('unknown provider');
-      setCurrentOrg(c.slug);
-      return client.meetingPlatform.connectFinish({ provider: known.data, state: c.state, code: c.code });
-    },
-    onSuccess: () => void queryClient.invalidateQueries(),
-  });
-  useEffect(() => {
-    if (callback?.kind !== 'finish' || started.current) return;
-    started.current = true;
-    finish.mutate(callback);
-  }, [callback, finish]);
+  const [finishResult, setFinishResult] = useState<FinishResult | null>(null);
 
-  const slug = !callback || callback.kind === 'lost' ? null : callback.slug;
+  if (trackedProvider !== provider) {
+    setTrackedProvider(provider);
+    setTransitionEpoch((n) => n + 1);
+    setCallback(null);
+    setFinishResult(null);
+  }
+
+  // Key one-shot read/start guards to this route instance, transition epoch, and active provider so StrictMode double-invokes stay idempotent while SPA provider transitions start cleanly.
+  const routeKey = `${instanceId}\0${transitionEpoch}\0${provider}`;
+
+  // The platforms with a connect dialog are a fixed list in the contract; an address with any other name finishes nothing.
+  const parsedProvider = zMeetingPlatformConnectProvider.safeParse(provider);
+  const knownProvider = parsedProvider.success ? parsedProvider.data : null;
+
+  const mountedRef = useRef(true);
+  const activeRunKeyRef = useRef(routeKey);
+  activeRunKeyRef.current = routeKey;
+  const readRef = useRef<{ key: string; callback: Callback } | null>(null);
+  const startedKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // Read in an effect, not during render: reading takes the entry out of sessionStorage and cleans the address bar.
+  useEffect(() => {
+    if (readRef.current?.key !== routeKey) {
+      readRef.current = {
+        key: routeKey,
+        callback: readCallback(knownProvider, provider, routeKey),
+      };
+    }
+    setCallback(readRef.current.callback);
+  }, [knownProvider, provider, routeKey]);
+
+  const finish = useMutation({
+    mutationFn: (c: FinishCallback) => {
+      const safeSlug = parseSafeOrgSlug(c.slug);
+      if (!safeSlug) throw new Error('invalid org slug');
+      return clientForOrg(safeSlug).meetingPlatform.connectFinish({
+        provider: c.provider,
+        state: c.state,
+        code: c.code,
+      });
+    },
+    onSuccess: (data, vars) => {
+      if (!mountedRef.current || activeRunKeyRef.current !== vars.runKey) return;
+      setFinishResult({ runKey: vars.runKey, kind: 'success', data });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetingPlatform.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.calendar.key() });
+    },
+    onError: (error, vars) => {
+      if (!mountedRef.current || activeRunKeyRef.current !== vars.runKey) return;
+      setFinishResult({ runKey: vars.runKey, kind: 'error', error });
+    },
+  });
+
+  const mutateFinishRef = useRef(finish.mutate);
+  mutateFinishRef.current = finish.mutate;
+
+  useEffect(() => {
+    if (!callback || callback.runKey !== routeKey || callback.kind !== 'finish') return;
+    if (startedKeyRef.current === routeKey) return;
+    startedKeyRef.current = routeKey;
+    mutateFinishRef.current(callback);
+  }, [callback, routeKey]);
+
+  const activeCallback = callback?.runKey === routeKey ? callback : null;
+  const activeResult = finishResult?.runKey === routeKey ? finishResult : null;
+  const slug = parseSafeOrgSlug(!activeCallback || activeCallback.kind === 'lost' ? null : activeCallback.slug);
   // Waiting for the first read or for the server.
-  const busy = !callback || (callback.kind === 'finish' && (finish.isPending || finish.isIdle));
+  const busy = !activeCallback || (activeCallback.kind === 'finish' && activeResult === null);
   const back = slug ? (
     <Link to="/$slug/settings/security" params={{ slug }} hash="meeting-platforms" className={`text-sm font-medium text-primary hover:underline ${PHONE_TARGET}`}>
       {t('back')}
@@ -105,17 +234,23 @@ export function MeetingPlatformOAuthCallbackPage() {
       <Card className="block w-full max-w-md space-y-4 p-6">
         <ScreenTitle name={t('title')} />
         <h1 className="text-lg font-semibold text-foreground">{t('title')}</h1>
-        {callback?.kind === 'cancelled' && !callback.adminConsent && <p className="text-sm text-muted-foreground">{t('cancelled')}</p>}
-        {callback?.kind === 'cancelled' && callback.adminConsent && <AdminConsent link={callback.adminLink} />}
-        {callback?.kind === 'lost' && <ErrorText>{t('lost')}</ErrorText>}
+        {activeCallback?.kind === 'cancelled' && !activeCallback.adminConsent && <p className="text-sm text-muted-foreground">{t('cancelled')}</p>}
+        {activeCallback?.kind === 'cancelled' && activeCallback.adminConsent && <AdminConsent link={activeCallback.adminLink} />}
+        {activeCallback?.kind === 'lost' && <ErrorText>{t('lost')}</ErrorText>}
         {busy && (
-          <div className="flex items-center gap-2 text-sm text-muted-foreground">
+          <div role="status" aria-live="polite" className="flex items-center gap-2 text-sm text-muted-foreground" data-testid="meeting-platform-oauth-loading">
             <Spinner /> {t('finishing')}
           </div>
         )}
-        {finish.data && <p className="text-sm text-foreground">{t('connected', { name: finish.data.displayName })}</p>}
-        {finish.error && <ErrorText>{errorMessage(finish.error)}</ErrorText>}
-        {finish.error && (finish.error as { code?: string }).code === 'OAUTH_MEETINGS_ADMIN_CONSENT_REQUIRED' && <AdminConsent link={callback?.kind === 'finish' ? callback.adminLink : null} />}
+        {activeResult?.kind === 'success' && (
+          <p role="status" aria-live="polite" className="text-sm text-foreground" data-testid="meeting-platform-oauth-connected">
+            {t('connected', { name: activeResult.data.displayName })}
+          </p>
+        )}
+        {activeResult?.kind === 'error' && <ErrorText>{errorMessage(activeResult.error)}</ErrorText>}
+        {activeResult?.kind === 'error' && isAdminConsentRequiredError(activeResult.error) && (
+          <AdminConsent link={activeCallback?.kind === 'finish' ? activeCallback.adminLink : null} />
+        )}
         {!busy && back}
       </Card>
     </main>

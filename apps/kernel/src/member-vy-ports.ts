@@ -89,7 +89,7 @@ import {
   PROJECT_STATUS_ESTIMATE, projectStatusEligibleCount, projectStatusLines, projectStatusOpen, projectStatusPointOf, projectStatusTimeline, type ProjectStatusAnswer, type ProjectStatusFacts, type ProjectStatusStatus, type ProjectStatusWhy,
   ASK_ESTIMATE, ASK_HITS_MAX, DIGEST_ESTIMATE, digestLines, factsKeyOf, type DigestAnswer, type DigestAsk,
   type DigestFacts, type DigestStatus, type AssigneeAnswer, type AssigneeAsk, type AssigneeFacts,
-  type AssigneeStatus, BRIEF_ESTIMATE, briefLines, type BriefAnswer, type BriefFacts, type BriefStatus,
+  type AssigneeStatus, BRIEF_ESTIMATE, briefLines, briefTypedPieces, type BriefAnswer, type BriefFacts, type BriefStatus,
   type BriefTarget, DEFAULT_TIME_ZONE, todoLocalTime, zNoteTodoSuggestion, zTranscriptTranslationResult, zonedDate,
   templateSections, type AskAnswer, type AskInput, type AskLines, type AskTarget, type AskStatus, type AskWindow,
   type FollowupDraft, type FollowupNoteAnswer, type FollowupNoteAsk, type FollowupNoteStatus,
@@ -2817,6 +2817,7 @@ export async function runMeetingBrief(deps: MeetingBriefDeps, orgId: string, act
     // 2. The facts, as the member reads them. Nothing to say: no run and no call.
     const facts = await deps.runtime.query<BriefFacts>('meetings.brief.facts', target, as);
     const lines = briefLines(facts);
+    const typedPieces = briefTypedPieces(facts);
     if (facts.empty || lines.length === 0) {
       // No model call is made: the member's slot of the rate limit and the org's are given back, as the other modules' runners do (#6031).
       ticket.refund?.();
@@ -2852,7 +2853,7 @@ export async function runMeetingBrief(deps: MeetingBriefDeps, orgId: string, act
     try {
       const ports: Ports = { model, memory: nothingToRemember, knowledge: noKnowledge };
       const result = await withDeadline(
-        withAiScope({ orgId, memberRunId: runId, meter }, () => writeBrief({ facts: lines.map((l) => ({ kind: l.kind, text: l.text })) }, bindPorts({ orgId, memberUserId: actor.userId }, ports))),
+        withAiScope({ orgId, memberRunId: runId, meter }, () => writeBrief({ facts: lines.map((l, i) => ({ kind: l.kind, text: l.text, ...(l.title !== undefined ? { title: l.title } : {}), ...(typedPieces[i] !== undefined ? { typed: typedPieces[i] } : {}) })) }, bindPorts({ orgId, memberUserId: actor.userId }, ports))),
         timeoutMs,
       );
       checked = result.answer;
@@ -2890,7 +2891,7 @@ export type MeetingsBriefWriteResult =
 export interface MeetingsBriefWriter {
   writeDailyBrief(
     member: MemberRef,
-    facts: readonly { kind: 'decision' | 'item' | 'deal'; text: string }[],
+    facts: readonly { kind: 'decision' | 'item' | 'deal'; text: string; title?: string }[],
   ): Promise<MeetingsBriefWriteResult>;
 }
 
@@ -3099,7 +3100,7 @@ export async function runMeetingDigest(deps: MeetingBriefDeps, orgId: string, ac
     try {
       const ports: Ports = { model, memory: nothingToRemember, knowledge: noKnowledge };
       const result = await withDeadline(
-        withAiScope({ orgId, memberRunId: runId, meter }, () => writeDigest({ facts: lines.map((l) => ({ kind: l.kind, text: l.text, meeting: l.meeting, date: l.date })), days: facts.days }, bindPorts({ orgId, memberUserId: actor.userId }, ports))),
+        withAiScope({ orgId, memberRunId: runId, meter }, () => writeDigest({ facts: lines.map((l) => ({ kind: l.kind, text: l.text, ...(l.title !== undefined ? { title: l.title } : {}), meeting: l.meeting, date: l.date })), days: facts.days }, bindPorts({ orgId, memberUserId: actor.userId }, ports))),
         timeoutMs,
       );
       checked = result.answer;

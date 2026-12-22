@@ -12,6 +12,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { sql, type Nullable, type SelectQueryBuilder } from 'kysely';
 import { z } from 'zod';
 import {
+  CURRENCY_MINOR_UNITS,
   QUOTE_DEFAULT_VAT,
   QUOTE_HINTS_MAX,
   QUOTE_LOGO_MAX_BYTES,
@@ -34,6 +35,7 @@ import {
   zQuoteSave,
   zQuoteSend,
   zQuoteSettingSet,
+  type LocalizationPack,
   type Quote,
   type QuoteDefaults,
   type QuoteDeleted,
@@ -55,6 +57,7 @@ import { createMailMessage } from '@ludy/kernel';
 import { computeLineTotals, money, normalizeVatRate, sumLineTotals } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { QUOTE_MAIL_SOURCE, QUOTE_MAIL_TEMPLATE, zQuoteMail } from './quote-mail.ts';
+import { allocateQuotePaymentCode } from './quote-payments.ts';
 import { sentQuotePdfSha256, type QuoteParty } from './pdf/quote-document.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -87,15 +90,37 @@ const MAX_AMOUNT_DIGITS = 15;
 // Settings and defaults
 // ---------------------------------------------------------------------------------------------------------------
 
-async function loadSetting(ctx: Reader): Promise<QuoteSetting> {
+async function readOrgLocale(ctx: Pick<Reader, 'trx' | 'orgId'>): Promise<{ baseCurrency: string; localizationPack: LocalizationPack }> {
+  const row = await ctx.trx
+    .selectFrom('ludy_kernel.tenant')
+    .select(['base_currency', 'localization_pack'])
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  return {
+    baseCurrency: row?.base_currency ?? 'VND',
+    localizationPack: row?.localization_pack === 'global' ? 'global' : 'vn',
+  };
+}
+
+async function loadSetting(ctx: Reader, orgLocale?: { localizationPack: LocalizationPack }): Promise<QuoteSetting> {
   const row = await ctx.trx
     .selectFrom('ludy_crm.quote_setting')
     .select(['valid_days', 'default_vat', 'default_terms', 'phone', 'email', 'bank_note', 'logo_file_id'])
     .where('org_id', '=', ctx.orgId)
     .executeTakeFirst();
-  return row
-    ? { validDays: row.valid_days, defaultVat: row.default_vat, defaultTerms: row.default_terms, phone: row.phone, email: row.email, bankNote: row.bank_note, logoFileId: row.logo_file_id }
-    : { validDays: QUOTE_VALID_DAYS_DEFAULT, defaultVat: QUOTE_DEFAULT_VAT, defaultTerms: null, phone: null, email: null, bankNote: null, logoFileId: null };
+  if (row) {
+    return { validDays: row.valid_days, defaultVat: row.default_vat, defaultTerms: row.default_terms, phone: row.phone, email: row.email, bankNote: row.bank_note, logoFileId: row.logo_file_id };
+  }
+  const locale = orgLocale ?? (await readOrgLocale(ctx));
+  return {
+    validDays: QUOTE_VALID_DAYS_DEFAULT,
+    defaultVat: locale.localizationPack === 'global' ? '0%' : QUOTE_DEFAULT_VAT,
+    defaultTerms: null,
+    phone: null,
+    email: null,
+    bankNote: null,
+    logoFileId: null,
+  };
 }
 
 function addDays(date: string, days: number): string {
@@ -159,14 +184,16 @@ export const quoteLogoSet = defineCommand({
     if (file.image_width > QUOTE_LOGO_MAX_SIDE || file.image_height > QUOTE_LOGO_MAX_SIDE || file.image_width * file.image_height > QUOTE_LOGO_MAX_PIXELS) {
       throw new DomainError('QUOTE_LOGO_DIMENSIONS', 422, `Logo lớn hơn ${QUOTE_LOGO_MAX_SIDE} x ${QUOTE_LOGO_MAX_SIDE} điểm ảnh; hãy thu nhỏ ảnh rồi chọn lại`);
     }
+    const orgLocale = await readOrgLocale(ctx);
+    const defaultVat = orgLocale.localizationPack === 'global' ? '0%' : '10%';
     const values = { logo_file_id: input.fileId, set_by: userId, updated_at: ctx.now };
     await ctx.trx
       .insertInto('ludy_crm.quote_setting')
-      .values({ org_id: ctx.orgId, created_at: ctx.now, ...values })
+      .values({ org_id: ctx.orgId, default_vat: defaultVat, created_at: ctx.now, ...values })
       .onConflict((oc) => oc.column('org_id').doUpdateSet(values))
       .execute();
     ctx.audit({ fileId: input.fileId });
-    return loadSetting(ctx);
+    return loadSetting(ctx, orgLocale);
   },
 });
 
@@ -221,19 +248,28 @@ export const quoteDefaults = defineQuery({
   input: zQuoteDefaultsQuery,
   access: ALL,
   handler: async (ctx, input): Promise<QuoteDefaults> => {
-    const setting = await loadSetting(ctx);
+    const orgLocale = await readOrgLocale(ctx);
+    const setting = await loadSetting(ctx, orgLocale);
+    const targetCurrency = input.currency ?? orgLocale.baseCurrency;
     const rows = await sql<{ description: string; unit: string | null; unit_price: string; vat_rate: string; quote_id: string }>`
       SELECT h.description, h.unit, h.unit_price, h.vat_rate, h.quote_id FROM (
         SELECT DISTINCT ON (pg_catalog.lower(l.description)) l.description, l.unit, l.unit_price::text AS unit_price, l.vat_rate, q.id AS quote_id, q.created_at
         FROM ludy_crm.quote_line l
         JOIN ludy_crm.quote q ON q.org_id = l.org_id AND q.id = l.quote_id
-        WHERE q.org_id = ${ctx.orgId}::uuid AND q.party_id = ${input.partyId}::uuid AND l.kind = 'item'
+        WHERE q.org_id = ${ctx.orgId}::uuid AND q.party_id = ${input.partyId}::uuid AND q.currency = ${targetCurrency} AND l.kind = 'item'
         ORDER BY pg_catalog.lower(l.description), q.created_at DESC, l.line_no
       ) h
       ORDER BY h.created_at DESC, h.description
       LIMIT ${QUOTE_HINTS_MAX}`.execute(ctx.trx);
     const hints: QuoteHint[] = rows.rows.map((r) => ({ description: r.description, unit: r.unit, unitPrice: trimDecimal(r.unit_price), vatRate: r.vat_rate, quoteId: r.quote_id }));
-    return { validDays: setting.validDays, defaultVat: hints[0]?.vatRate ?? setting.defaultVat, defaultTerms: setting.defaultTerms, hints };
+    return {
+      validDays: setting.validDays,
+      defaultVat: hints[0]?.vatRate ?? setting.defaultVat,
+      defaultTerms: setting.defaultTerms,
+      baseCurrency: orgLocale.baseCurrency,
+      localizationPack: orgLocale.localizationPack,
+      hints,
+    };
   },
 });
 
@@ -254,6 +290,7 @@ export interface SummaryRow {
   revises_id: string | null;
   status: string;
   valid_until: Date | string;
+  currency: string;
   remarks: string | null;
   terms: string | null;
   subtotal: string;
@@ -282,6 +319,14 @@ export interface SummaryRow {
   accepted_note: string | null;
   accepted_at: Date | string | null;
   accepted_line_nos: number[] | null;
+  payment_code: string | null;
+  payment_status: string;
+  payment_proposed_at: Date | string | null;
+  payment_proposed_source: string | null;
+  payment_proposed_amount: string | null;
+  payment_paid_at: Date | string | null;
+  payment_paid_source: string | null;
+  payment_paid_amount: string | null;
 }
 
 export type QuoteBaseDb = Database & {
@@ -306,6 +351,7 @@ function base(ctx: Reader): SelectQueryBuilder<QuoteBaseDb, 'q' | 'd' | 'p' | 'r
       'q.revises_id',
       'q.status',
       'q.valid_until',
+      'q.currency',
       'q.remarks',
       'q.terms',
       'q.subtotal',
@@ -326,6 +372,14 @@ function base(ctx: Reader): SelectQueryBuilder<QuoteBaseDb, 'q' | 'd' | 'p' | 'r
       'q.accepted_note',
       'q.accepted_at',
       'q.accepted_line_nos',
+      'q.payment_code',
+      'q.payment_status',
+      'q.payment_proposed_at',
+      'q.payment_proposed_source',
+      'q.payment_proposed_amount',
+      'q.payment_paid_at',
+      'q.payment_paid_source',
+      'q.payment_paid_amount',
       'q.buyer_name',
       'q.buyer_tax_code',
       'q.buyer_address',
@@ -354,6 +408,7 @@ function summary(r: SummaryRow, now: Date): QuoteSummary {
     status: r.status as QuoteStatus,
     expired: r.status === 'sent' && validUntil < vietnamToday(now),
     validUntil,
+    currency: r.currency,
     subtotal: money(r.subtotal).toFixed(),
     vatAmount: money(r.vat_amount).toFixed(),
     total: money(r.total).toFixed(),
@@ -373,6 +428,14 @@ function summary(r: SummaryRow, now: Date): QuoteSummary {
     acceptedNote: r.accepted_note ?? null,
     acceptedAt: r.accepted_at === null || r.accepted_at === undefined ? null : iso(r.accepted_at),
     acceptedLineNos: r.accepted_line_nos ?? null,
+    paymentCode: r.payment_code ?? null,
+    paymentStatus: (r.payment_status ?? 'unpaid') as QuoteSummary['paymentStatus'],
+    paymentProposedAt: r.payment_proposed_at === null || r.payment_proposed_at === undefined ? null : iso(r.payment_proposed_at),
+    paymentProposedSource: (r.payment_proposed_source ?? null) as QuoteSummary['paymentProposedSource'],
+    paymentProposedAmount: r.payment_proposed_amount === null || r.payment_proposed_amount === undefined ? null : money(r.payment_proposed_amount).toFixed(),
+    paymentPaidAt: r.payment_paid_at === null || r.payment_paid_at === undefined ? null : iso(r.payment_paid_at),
+    paymentPaidSource: (r.payment_paid_source ?? null) as QuoteSummary['paymentPaidSource'],
+    paymentPaidAmount: r.payment_paid_amount === null || r.payment_paid_amount === undefined ? null : money(r.payment_paid_amount).toFixed(),
   };
 }
 
@@ -514,7 +577,8 @@ const tooLarge = () => new DomainError('QUOTE_TOTAL_TOO_LARGE', 422, 'Số tiề
 
 // The lines as rows, with each amount and its VAT from the shared rule, and the totals as the sums of the selected rounded lines. A line with a quantity or price of
 // zero or below, a rate outside the set or a discount over 100 is refused with a typed error.
-function computeRows(lines: readonly QuoteLineInput[]): { rows: LineRow[]; subtotal: string; vatAmount: string; total: string } {
+function computeRows(lines: readonly QuoteLineInput[], currency: string = 'VND'): { rows: LineRow[]; subtotal: string; vatAmount: string; total: string } {
+  const minorUnits = CURRENCY_MINOR_UNITS[currency] ?? 0;
   const rows: LineRow[] = lines.map((line, i): LineRow => {
     const lineNo = i + 1;
     if (line.kind === 'text') {
@@ -532,7 +596,7 @@ function computeRows(lines: readonly QuoteLineInput[]): { rows: LineRow[]; subto
     if (!optional && line.selected === false) {
       throw new DomainError('QUOTE_MANDATORY_LINE_REQUIRED', 422, `Dòng ${lineNo}: mục bắt buộc không thể bỏ chọn`);
     }
-    const totals = computeLineTotals({ quantity: line.quantity, unitPrice: line.unitPrice, discountPercent: discount, vatRate: rate });
+    const totals = computeLineTotals({ quantity: line.quantity, unitPrice: line.unitPrice, discountPercent: discount, vatRate: rate, minorUnits });
     if (money(totals.amount).toFixed(0).length > MAX_AMOUNT_DIGITS) throw tooLarge();
     return {
       line_no: lineNo,
@@ -578,19 +642,25 @@ export const quoteSave = defineCommand({
   handler: async (ctx, input): Promise<Quote> => {
     const userId = userOf(ctx.actor);
     if (input.validUntil !== undefined && !validDate(input.validUntil)) throw new DomainError('QUOTE_DATE_INVALID', 422, 'Ngày hiệu lực không hợp lệ');
-    const computed = computeRows(input.lines);
     const notes = oneText(input.notes);
     const terms = oneText(input.terms);
     if (input.quoteId === undefined) {
-      const deal = await ctx.trx.selectFrom('ludy_crm.deal').select(['id', 'party_id']).where('org_id', '=', ctx.orgId).where('id', '=', input.dealId as string).executeTakeFirst();
+      const deal = await ctx.trx.selectFrom('ludy_crm.deal').select(['id', 'party_id', 'currency']).where('org_id', '=', ctx.orgId).where('id', '=', input.dealId as string).executeTakeFirst();
       if (!deal) throw new DomainError('DEAL_NOT_FOUND', 404, 'Không tìm thấy cơ hội này');
-      const setting = await loadSetting(ctx);
+      const orgLocale = await readOrgLocale(ctx);
+      const setting = await loadSetting(ctx, orgLocale);
+      // Respect the linked deal's currency (including an explicit 'VND' deal on a non-VND global org);
+      // fall back to orgLocale.baseCurrency only when the deal has no currency set.
+      const dealCurrency = deal.currency?.trim().toUpperCase();
+      const currency = input.currency ?? (dealCurrency || orgLocale.baseCurrency);
+      const computed = computeRows(input.lines, currency);
       const row = await ctx.trx
         .insertInto('ludy_crm.quote')
         .values({
           org_id: ctx.orgId,
           deal_id: deal.id,
           party_id: deal.party_id,
+          currency,
           valid_until: input.validUntil ?? addDays(vietnamToday(ctx.now), setting.validDays),
           remarks: notes ?? null,
           terms: terms === undefined ? setting.defaultTerms : terms,
@@ -611,7 +681,7 @@ export const quoteSave = defineCommand({
     }
     const before = await ctx.trx
       .selectFrom('ludy_crm.quote')
-      .select(['id', 'deal_id', 'party_id', 'status', 'version', 'valid_until', 'remarks', 'terms'])
+      .select(['id', 'deal_id', 'party_id', 'status', 'version', 'valid_until', 'currency', 'remarks', 'terms'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.quoteId)
       .executeTakeFirst();
@@ -621,11 +691,14 @@ export const quoteSave = defineCommand({
     const locked = await lockDraft(ctx, before.id);
     if (!locked) throw notFound();
     if (locked.version !== input.version) throw stale();
+    const currency = input.currency ?? before.currency;
+    const computed = computeRows(input.lines, currency);
     await ctx.trx.deleteFrom('ludy_crm.quote_line').where('org_id', '=', ctx.orgId).where('quote_id', '=', before.id).execute();
     await insertLines(ctx, before.id, computed.rows);
     await ctx.trx
       .updateTable('ludy_crm.quote')
       .set({
+        currency,
         valid_until: input.validUntil ?? day(before.valid_until),
         remarks: notes === undefined ? before.remarks : notes,
         terms: terms === undefined ? before.terms : terms,
@@ -685,13 +758,20 @@ export const quoteRevise = defineCommand({
     const userId = userOf(ctx.actor);
     const source = await ctx.trx
       .selectFrom('ludy_crm.quote')
-      .select(['id', 'deal_id', 'party_id', 'status', 'revision', 'remarks', 'terms'])
+      .select(['id', 'deal_id', 'party_id', 'status', 'payment_status', 'revision', 'currency', 'remarks', 'terms'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.quoteId)
+      .forUpdate()
       .executeTakeFirst();
     if (!source) throw notFound();
     if (source.status !== 'sent' && source.status !== 'declined') {
       throw new DomainError('QUOTE_NOT_REVISABLE', 409, source.status === 'draft' ? 'Báo giá nháp được sửa trực tiếp' : 'Báo giá này không tạo được bản sửa đổi');
+    }
+    if (source.payment_status === 'paid') {
+      throw new DomainError('QUOTE_ALREADY_PAID', 409, 'Báo giá đã được xác nhận thanh toán nên không thể tạo bản sửa đổi');
+    }
+    if (source.payment_status === 'proposed') {
+      throw new DomainError('QUOTE_PAYMENT_PROPOSAL_PENDING', 409, 'Báo giá đang có đề xuất thanh toán chờ xác nhận; hãy xác nhận hoặc bỏ qua trước khi sửa đổi');
     }
     const existing = await ctx.trx.selectFrom('ludy_crm.quote').select('id').where('org_id', '=', ctx.orgId).where('revises_id', '=', source.id).executeTakeFirst();
     if (existing) throw new DomainError('QUOTE_ALREADY_REVISED', 409, 'Báo giá này đã có một bản sửa đổi');
@@ -711,6 +791,7 @@ export const quoteRevise = defineCommand({
         org_id: ctx.orgId,
         deal_id: source.deal_id,
         party_id: source.party_id,
+        currency: source.currency,
         revision: source.revision + 1,
         revises_id: source.id,
         valid_until: addDays(vietnamToday(ctx.now), setting.validDays),
@@ -811,7 +892,7 @@ export const quoteSend = defineCommand({
     if (locked.version !== input.version) throw stale();
     const quote = await ctx.trx
       .selectFrom('ludy_crm.quote')
-      .select(['id', 'deal_id', 'party_id', 'status', 'valid_until', 'remarks', 'terms', 'subtotal', 'vat_amount', 'total', 'revises_id', 'revision'])
+      .select(['id', 'deal_id', 'party_id', 'status', 'valid_until', 'currency', 'remarks', 'terms', 'subtotal', 'vat_amount', 'total', 'revises_id', 'revision'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.quoteId)
       .executeTakeFirstOrThrow();
@@ -840,8 +921,20 @@ export const quoteSend = defineCommand({
     if (!issuer) throw new DomainError('QUOTE_ISSUER_MISSING', 422, 'Tổ chức chưa có pháp nhân để phát hành báo giá');
     let number: string;
     if (quote.revises_id) {
-      const source = await ctx.trx.selectFrom('ludy_crm.quote').select(['number', 'status', 'issuer_entity_id']).where('org_id', '=', ctx.orgId).where('id', '=', quote.revises_id).executeTakeFirst();
+      const source = await ctx.trx
+        .selectFrom('ludy_crm.quote')
+        .select(['number', 'status', 'payment_status', 'issuer_entity_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', quote.revises_id)
+        .forUpdate()
+        .executeTakeFirst();
       if (!source?.number || (source.status !== 'sent' && source.status !== 'declined')) throw new DomainError('QUOTE_NOT_REVISABLE', 409, 'Báo giá gốc của bản sửa đổi này không còn gửi lại được');
+      if (source.payment_status === 'paid') {
+        throw new DomainError('QUOTE_ALREADY_PAID', 409, 'Báo giá gốc đã được xác nhận thanh toán nên không thể thay thế bằng bản sửa đổi');
+      }
+      if (source.payment_status === 'proposed') {
+        throw new DomainError('QUOTE_PAYMENT_PROPOSAL_PENDING', 409, 'Báo giá gốc đang có đề xuất thanh toán chờ xác nhận; hãy xác nhận hoặc bỏ qua trước khi gửi bản sửa đổi');
+      }
       number = source.number;
       // The revision keeps the number, so it keeps the entity whose series gave it: with the default entity changed in between, the number would otherwise sit in another
       // entity's key and collide with a quote of that entity's own series.
@@ -856,7 +949,8 @@ export const quoteSend = defineCommand({
       number = `BG-${year}-${String(allocated.number).padStart(4, '0')}`;
     }
     // The seller as the document will show it, frozen with the quote (#2826): a change to the letterhead later does not change a quote that was sent.
-    const org = await ctx.trx.selectFrom('ludy_kernel.tenant').select(['name', 'address']).where('org_id', '=', ctx.orgId).executeTakeFirstOrThrow();
+    const org = await ctx.trx.selectFrom('ludy_kernel.tenant').select(['name', 'address', 'localization_pack']).where('org_id', '=', ctx.orgId).executeTakeFirstOrThrow();
+    const localizationPack: LocalizationPack = org.localization_pack === 'global' ? 'global' : 'vn';
     const letterhead = await ctx.trx.selectFrom('ludy_crm.quote_setting').select(['phone', 'email', 'bank_note', 'logo_file_id']).where('org_id', '=', ctx.orgId).executeTakeFirst();
     const text = (value: string | null | undefined, max: number): string | null => {
       const trimmed = value?.trim() ?? '';
@@ -867,7 +961,7 @@ export const quoteSend = defineCommand({
     const logo = await logoFileOf(ctx, letterhead?.logo_file_id ?? null);
     const quoteLines = await loadLines(ctx, quote.id);
     const sellerSnapshot = {
-      name: text(issuer.name, 400) ?? text(org.name, 400) ?? 'Người bán',
+      name: text(issuer.name, 400) ?? text(org.name, 400) ?? (localizationPack === 'global' ? 'Seller' : 'Người bán'),
       taxCode: text(issuer.tax_code, 40),
       address: text(org.address, 1000),
       phone: text(letterhead?.phone, 40),
@@ -905,7 +999,10 @@ export const quoteSend = defineCommand({
       seller: sellerSnapshot,
       buyer: buyerSnapshot,
       issuedOn,
+      currency: quote.currency,
+      localizationPack,
     });
+    const paymentCode = quote.currency === 'VND' ? await allocateQuotePaymentCode(ctx) : null;
     await ctx.trx
       .updateTable('ludy_crm.quote')
       .set({
@@ -922,11 +1019,13 @@ export const quoteSend = defineCommand({
         sent_at: sentAt,
         sent_via: input.via,
         sent_pdf_sha256: sentPdfSha256,
+        sent_localization_pack: localizationPack,
         issuer_entity_id: issuer.id,
         buyer_name: buyerName,
         buyer_tax_code: party.tax_code,
         buyer_address: party.address,
         buyer_email: buyerEmail,
+        payment_code: paymentCode,
         version: locked.version + 1,
         updated_by: userId,
         updated_at: sentAt,
@@ -938,6 +1037,7 @@ export const quoteSend = defineCommand({
       .catch((error: unknown) => {
         const { code, constraint } = error as { code?: string; constraint?: string };
         if (code === '23505' && constraint === 'quote_number_entity_uq') throw new DomainError('QUOTE_NUMBER_TAKEN', 409, 'Số báo giá này đã có trong pháp nhân; hãy thử lại');
+        if (code === '23505' && constraint === 'quote_payment_code_uq') throw new DomainError('QUOTE_PAYMENT_CODE_TAKEN', 409, 'Mã chuyển khoản báo giá vừa trùng; hãy gửi lại');
         throw error;
       });
     let revoked = 0;
@@ -959,14 +1059,16 @@ export const quoteSend = defineCommand({
     if (input.via === 'email') {
       // The merge data names the quote and holds no token: the template mints the link when the mail is sent (crm.quote.mail_data), so only its hash is ever stored.
       const total = money(quote.total).toFixed();
-      const payload = zQuoteMail.parse({ lang: 'vi', org: issuer.name, number, revision: quote.revision, total, validUntil: day(quote.valid_until), quoteId: quote.id });
+      const mailLang = localizationPack === 'global' ? 'en' : 'vi';
+      const payload = zQuoteMail.parse({ lang: mailLang, currency: quote.currency, org: issuer.name, number, revision: quote.revision, total, validUntil: day(quote.valid_until), quoteId: quote.id });
+      const subject = mailLang === 'en' ? `Quote ${number} from ${issuer.name}` : `Báo giá ${number} của ${issuer.name}`;
       const queued = await createMailMessage(ctx, {
         stream: 'transactional',
         source: QUOTE_MAIL_SOURCE,
         sourceId: quote.id,
         templateKey: QUOTE_MAIL_TEMPLATE,
         to: recipient,
-        subject: `Báo giá ${number} của ${issuer.name}`.slice(0, 300),
+        subject: subject.slice(0, 300),
         payload,
         status: 'queued',
       });

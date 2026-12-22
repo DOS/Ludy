@@ -680,7 +680,7 @@ describe('MeetingTemplateSuggest mounted DOM hardening (#10503)', () => {
     );
 
     const picker = document.createElement('select') as unknown as FakeDomNode;
-    picker.setAttribute('id', 'minutes-template');
+    picker.setAttribute('data-minutes-template-select', '');
     view.body.appendChild(picker);
 
     let nextRafId = 100;
@@ -711,7 +711,7 @@ describe('MeetingTemplateSuggest mounted DOM hardening (#10503)', () => {
     expect(document.activeElement).not.toBe(picker);
   });
 
-  it('moves focus to #minutes-template after take succeeds even if template flips before rAF, and cancels prior rAF before re-scheduling', async () => {
+  it('moves focus to the template select after take succeeds even if template flips before rAF, and cancels prior rAF before re-scheduling', async () => {
     seedMeeting(MEETING, {
       code: suggestion({ meetingId: MEETING, state: 'suggested', template: 'customer', reasons: ['deal'] }),
     });
@@ -724,7 +724,7 @@ describe('MeetingTemplateSuggest mounted DOM hardening (#10503)', () => {
       <MeetingTemplateSuggest meetingId={MEETING} isRecorder hasTranscript template="general" onJump={() => undefined} />,
     );
     const picker = document.createElement('select') as unknown as FakeDomNode;
-    picker.setAttribute('id', 'minutes-template');
+    picker.setAttribute('data-minutes-template-select', '');
     view.body.appendChild(picker);
 
     let nextRafId = 200;

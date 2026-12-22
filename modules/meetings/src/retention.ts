@@ -44,25 +44,98 @@ async function clearDraftCopies(ctx: CommandContext, meetingId: string): Promise
 // The retention periods count calendar days in Vietnam (UTC+7, no daylight saving), the zone the nightly job and the database's due check use.
 const VN_OFFSET_MS = 7 * 3_600_000;
 const DAY_MS = 86_400_000;
+const MIN_UTC_DATE_MS = Date.parse('0001-01-01T00:00:00.000Z');
+const MAX_UTC_DATE_MS = Date.parse('9999-12-31T23:59:59.999Z');
+const ISO_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+function assertFiniteDateMs(at: Date): number {
+  if (!(at instanceof Date)) {
+    throw new DomainError('INVALID', 422, 'Date must be a Date instance');
+  }
+  const ms = at.getTime();
+  if (!Number.isFinite(ms)) {
+    throw new DomainError('INVALID', 422, 'Date must be finite');
+  }
+  return ms;
+}
+
+function parseStrictGregorianDay(day: string): { day: string; utcMidnightMs: number } {
+  const match = ISO_DAY_RE.exec(day);
+  if (!match) {
+    throw new DomainError('INVALID', 422, 'Calendar date must be formatted as YYYY-MM-DD');
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const dayOfMonth = Number(match[3]);
+  if (year < 1 || year > 9999 || month < 1 || month > 12 || dayOfMonth < 1 || dayOfMonth > 31) {
+    throw new DomainError('INVALID', 422, 'Calendar date is out of Gregorian bounds');
+  }
+  // Use setUTCFullYear rather than Date.UTC(year, ...) so years 0001..0099 are never remapped to 1901..1999.
+  const probe = new Date(0);
+  probe.setUTCFullYear(year, month - 1, dayOfMonth);
+  probe.setUTCHours(0, 0, 0, 0);
+  const utcMidnightMs = probe.getTime();
+  if (
+    !Number.isFinite(utcMidnightMs) ||
+    probe.getUTCFullYear() !== year ||
+    probe.getUTCMonth() !== month - 1 ||
+    probe.getUTCDate() !== dayOfMonth
+  ) {
+    throw new DomainError('INVALID', 422, 'Calendar date does not exist in the Gregorian calendar');
+  }
+  return { day, utcMidnightMs };
+}
 
 /** The Vietnam calendar day of an instant, as YYYY-MM-DD. */
 export function vnDay(at: Date): string {
-  return new Date(at.getTime() + VN_OFFSET_MS).toISOString().slice(0, 10);
+  const ms = assertFiniteDateMs(at);
+  const shifted = ms + VN_OFFSET_MS;
+  if (!Number.isFinite(shifted) || shifted < MIN_UTC_DATE_MS || shifted > MAX_UTC_DATE_MS) {
+    throw new DomainError('INVALID', 422, 'Date is out of valid calendar range');
+  }
+  return new Date(shifted).toISOString().slice(0, 10);
 }
 
 /** The instant a Vietnam calendar day (YYYY-MM-DD) begins, as an ISO 8601 UTC timestamp: the due moment of a date said in a meeting. */
 export function vnDayStart(day: string): string {
-  return new Date(Date.parse(`${day}T00:00:00Z`) - VN_OFFSET_MS).toISOString();
+  if (typeof day !== 'string') {
+    throw new DomainError('INVALID', 422, 'Calendar date must be a string');
+  }
+  const { utcMidnightMs } = parseStrictGregorianDay(day);
+  const startMs = utcMidnightMs - VN_OFFSET_MS;
+  if (!Number.isFinite(startMs)) {
+    throw new DomainError('INVALID', 422, 'Calendar date is out of range');
+  }
+  return new Date(startMs).toISOString();
 }
 
 /** The Vietnam calendar day `days` days after an instant. */
 export function dayAfter(at: Date, days: number): string {
-  return vnDay(new Date(at.getTime() + days * DAY_MS));
+  const ms = assertFiniteDateMs(at);
+  if (typeof days !== 'number' || !Number.isSafeInteger(days)) {
+    throw new DomainError('INVALID', 422, 'Retention day offset must be a finite integer');
+  }
+  const targetMs = ms + days * DAY_MS;
+  if (!Number.isFinite(targetMs)) {
+    throw new DomainError('INVALID', 422, 'Computed retention date is out of range');
+  }
+  return vnDay(new Date(targetMs));
 }
 
 /** A date column's value as YYYY-MM-DD (a Date from the driver is read in UTC, as the migrations' date arithmetic is for these columns). */
 export function dayText(value: Date | string): string {
-  return typeof value === 'string' ? value.slice(0, 10) : value.toISOString().slice(0, 10);
+  if (typeof value === 'string') {
+    const prefix = value.slice(0, 10);
+    if (value.length > 10 && value[10] !== 'T' && value[10] !== ' ') {
+      throw new DomainError('INVALID', 422, 'Date text must start with YYYY-MM-DD');
+    }
+    return parseStrictGregorianDay(prefix).day;
+  }
+  const ms = assertFiniteDateMs(value);
+  if (ms < MIN_UTC_DATE_MS || ms > MAX_UTC_DATE_MS) {
+    throw new DomainError('INVALID', 422, 'Date value is out of valid calendar range');
+  }
+  return value.toISOString().slice(0, 10);
 }
 
 export interface RetentionDates {
@@ -104,18 +177,33 @@ function settingsOf(row: TenantRetentionRow): MeetingSettings {
 }
 
 /** The org's retention settings; the defaults for an org whose row cannot be read. */
-export async function readRetentionSettings(trx: QueryContext['trx'], orgId: string): Promise<MeetingSettings> {
-  const row = await trx
+export async function readRetentionSettings(
+  trx: QueryContext['trx'],
+  orgId: string,
+  options?: { lockForUpdate?: boolean },
+): Promise<MeetingSettings> {
+  let query = trx
     .selectFrom('ludy_kernel.tenant')
     .select(['meeting_audio_retention_days', 'meeting_video_retention_days', 'meeting_text_retention_days'])
-    .where('org_id', '=', orgId)
-    .executeTakeFirst();
+    .where('org_id', '=', orgId);
+  if (options?.lockForUpdate) {
+    query = query.forUpdate();
+  }
+  const row = await query.executeTakeFirst();
   return row ? settingsOf(row) : { ...MEETING_RETENTION_DEFAULTS };
 }
 
 /** The org's consent policy (A2, #3160); 'standard' for an org whose row cannot be read. */
-export async function readConsentPolicy(trx: QueryContext['trx'], orgId: string): Promise<MeetingConsentPolicy> {
-  const row = await trx.selectFrom('ludy_kernel.tenant').select(['meeting_consent_policy']).where('org_id', '=', orgId).executeTakeFirst();
+export async function readConsentPolicy(
+  trx: QueryContext['trx'],
+  orgId: string,
+  options?: { lockForUpdate?: boolean },
+): Promise<MeetingConsentPolicy> {
+  let query = trx.selectFrom('ludy_kernel.tenant').select(['meeting_consent_policy']).where('org_id', '=', orgId);
+  if (options?.lockForUpdate) {
+    query = query.forUpdate();
+  }
+  const row = await query.executeTakeFirst();
   return row?.meeting_consent_policy ?? 'standard';
 }
 
@@ -137,7 +225,7 @@ export const meetingConsentPolicySet = defineCommand({
   access: ['owner', 'admin'],
   handler: async (ctx, input): Promise<MeetingConsentPolicyState> => {
     if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Only authenticated members can perform this action');
-    const previous = await readConsentPolicy(ctx.trx, ctx.orgId);
+    const previous = await readConsentPolicy(ctx.trx, ctx.orgId, { lockForUpdate: true });
     await ctx.trx.updateTable('ludy_kernel.tenant').set({ meeting_consent_policy: input.policy }).where('org_id', '=', ctx.orgId).execute();
     ctx.audit({ policy: input.policy, previous });
     return { policy: input.policy };
@@ -163,7 +251,7 @@ export const meetingSettingsSet = defineCommand({
     if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Only authenticated members can perform this action');
     const problem = meetingSettingsProblem(input);
     if (problem) throw new DomainError('MEETING_SETTINGS_INVALID', 422, 'A kept video cannot outlast the audio', { problem });
-    const before = await readRetentionSettings(ctx.trx, ctx.orgId);
+    const before = await readRetentionSettings(ctx.trx, ctx.orgId, { lockForUpdate: true });
     // Audio may not drop below the video in the same stroke: the table's check holds the pair, so write both in one statement.
     await ctx.trx
       .updateTable('ludy_kernel.tenant')
@@ -276,11 +364,21 @@ export const meetingMediaOrphanKeys = defineQuery({
   access: 'system',
   handler: async (ctx, input): Promise<Array<{ fileId: string; storageKey: string; shared: boolean }>> => {
     requireSystem(ctx);
+    if (input.fileIds.length === 0) return [];
+    const seen = new Set<string>();
+    const uniqueFileIds: string[] = [];
+    for (const id of input.fileIds) {
+      const normalized = id.trim().toLowerCase();
+      if (normalized === '' || seen.has(normalized)) continue;
+      seen.add(normalized);
+      uniqueFileIds.push(normalized);
+    }
+    if (uniqueFileIds.length === 0) return [];
     const { rows } = await sql<{ id: string; storage_key: string; shared: boolean }>`
       SELECT f.id, f.storage_key,
              EXISTS (SELECT 1 FROM ludy_kernel.file o WHERE o.org_id = f.org_id AND o.storage_key = f.storage_key AND o.id <> f.id) AS shared
         FROM ludy_kernel.file f
-       WHERE f.org_id = ${ctx.orgId}::uuid AND f.id = ANY (${input.fileIds}::uuid[]) AND f.source IN ('meeting_audio', 'meeting_video')`.execute(ctx.trx);
+       WHERE f.org_id = ${ctx.orgId}::uuid AND f.id = ANY (${uniqueFileIds}::uuid[]) AND f.source IN ('meeting_audio', 'meeting_video')`.execute(ctx.trx);
     return rows.map((r) => ({ fileId: r.id, storageKey: r.storage_key, shared: r.shared }));
   },
 });

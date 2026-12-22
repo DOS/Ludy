@@ -25,6 +25,7 @@ import {
   type QueryContext,
 } from '@ludy/kernel-runtime';
 import { userOf } from './employees.ts';
+import { orgIncludeVietnamHolidays } from './holidays.ts';
 import { hrManifest } from './manifest.ts';
 import { isoDate } from './payroll-dates.ts';
 import { VN_OFFSET_MS } from './shifts.ts';
@@ -218,6 +219,7 @@ function computeRemindersPlanFromSnapshot(
   snapshot: HrRemindersSnapshot,
   clock: VnClockSnapshot,
   workweek: Workweek,
+  includeVietnamDefaults = true,
 ): RemindersPlan {
   const roleByUserId = new Map<string, MemberRole>();
   const leScopeByUserId = new Map<string, readonly string[]>();
@@ -327,16 +329,16 @@ function computeRemindersPlanFromSnapshot(
   }
   const onApprovedLeave = new Set(snapshot.approvedLeaves.map((l) => l.employee_id));
 
-  let anyWorkday = isEffectiveWorkday(clock.dateVn, undefined, workweek);
+  let anyWorkday = isEffectiveWorkday(clock.dateVn, undefined, workweek, includeVietnamDefaults);
   if (activeLinkedEmployees.length > 0) {
     anyWorkday = activeLinkedEmployees.some((emp) => {
       const overrides = holidayByLe.get(emp.legal_entity_id);
-      if (isEffectiveHoliday(clock.dateVn, overrides)) return false;
-      return shiftByEmployee.has(emp.id) || isEffectiveWorkday(clock.dateVn, overrides, workweek);
+      if (isEffectiveHoliday(clock.dateVn, overrides, includeVietnamDefaults)) return false;
+      return shiftByEmployee.has(emp.id) || isEffectiveWorkday(clock.dateVn, overrides, workweek, includeVietnamDefaults);
     });
   } else if (snapshot.holidays.length > 0) {
     const firstLeOverrides = holidayByLe.values().next().value;
-    anyWorkday = isEffectiveWorkday(clock.dateVn, firstLeOverrides, workweek);
+    anyWorkday = isEffectiveWorkday(clock.dateVn, firstLeOverrides, workweek, includeVietnamDefaults);
   }
 
   if (clock.quietHours) {
@@ -365,9 +367,9 @@ function computeRemindersPlanFromSnapshot(
   // 1. Missing-punch attendance reminders (workdays only, non-leave, non-holiday, active consented Telegram link).
   for (const emp of activeLinkedEmployees) {
     const overrides = holidayByLe.get(emp.legal_entity_id);
-    if (isEffectiveHoliday(clock.dateVn, overrides)) continue;
+    if (isEffectiveHoliday(clock.dateVn, overrides, includeVietnamDefaults)) continue;
     const shift = shiftByEmployee.get(emp.id);
-    if (!shift && !isEffectiveWorkday(clock.dateVn, overrides, workweek)) continue;
+    if (!shift && !isEffectiveWorkday(clock.dateVn, overrides, workweek, includeVietnamDefaults)) continue;
     if (onApprovedLeave.has(emp.id)) continue;
 
     const inThreshold = shift
@@ -800,6 +802,7 @@ async function evaluateRemindersPlan(
     };
   });
 
+  const includeVietnamDefaults = await orgIncludeVietnamHolidays(trx, orgId);
   return computeRemindersPlanFromSnapshot(
     {
       tenantSlug: tenantRow?.slug ?? null,
@@ -824,6 +827,7 @@ async function evaluateRemindersPlan(
     },
     clock,
     workweek,
+    includeVietnamDefaults,
   );
 }
 
@@ -1002,7 +1006,8 @@ const hrChatRemindersSweep = defineCommand({
       });
     }
 
-    const plan = computeRemindersPlanFromSnapshot(snap, clock, workweek);
+    const includeVietnamDefaults = await orgIncludeVietnamHolidays(ctx.trx, ctx.orgId);
+    const plan = computeRemindersPlanFromSnapshot(snap, clock, workweek, includeVietnamDefaults);
     let attendanceQueued = 0;
     let approvalDigestQueued = 0;
     let deduplicated = 0;

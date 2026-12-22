@@ -6,6 +6,13 @@
 import { sql } from 'kysely';
 import {
   DEFAULT_TIME_ZONE,
+  PROJECT_BUDGET_CURRENCIES,
+  PROJECT_BUDGET_LINES_ACTIVE_MAX,
+  PROJECT_BUDGET_LINE_ALERT_THRESHOLD_DEFAULT,
+  PROJECT_BUDGET_LINE_AMOUNT_MAX,
+  PROJECT_BUDGET_LINE_CODE_MAX,
+  PROJECT_BUDGET_LINE_NAME_MAX,
+  PROJECT_BUDGET_LINE_UNIT_MAX,
   PROJECT_MILESTONE_DESCRIPTION_MAX,
   PROJECT_MILESTONE_NAME_MAX,
   PROJECT_MILESTONES_ACTIVE_MAX,
@@ -20,6 +27,7 @@ import {
   zonedDate,
   type ProjectBillingMode,
   type ProjectBudgetCurrency,
+  type ProjectBudgetLineCategoryContract,
   type ProjectByCrmSourceItem,
   type ProjectByCrmSourceResult,
   type ProjectCreateFromCrmQuoteResult,
@@ -35,7 +43,7 @@ import {
   type SignEnvelopeBySourceItem,
   type SopPlaybookRunNowResult,
 } from '@ludy/kernel-contract';
-import { money } from '@ludy/l10n-vn';
+import { Decimal, money } from '@ludy/l10n-vn';
 import {
   DomainError,
   defineCommand,
@@ -65,6 +73,18 @@ import { parseStoredTemplateTasks, starterProjectTemplates } from './templates.t
 const TABLES = projectsManifest.tables;
 const PROJECT = TABLES.ludy_projects.project;
 const CRM_SOURCE_PROJECT_LIST_LIMIT = 200;
+const BUDGET_LINE_AMOUNT_MAX_DEC = new Decimal(PROJECT_BUDGET_LINE_AMOUNT_MAX);
+const BUDGET_LINE_QTY_MAX_DEC = new Decimal('99999999999999.999999');
+
+function sliceUtf16Safe(text: string, maxLen: number): string {
+  if (text.length <= maxLen) return text;
+  let end = maxLen;
+  const code = text.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) {
+    end -= 1;
+  }
+  return text.slice(0, end);
+}
 
 async function isModuleActive(
   ctx: Pick<CommandContext, 'installed' | 'appEnabled'> | Pick<QueryContext, 'installed' | 'appEnabled'>,
@@ -125,6 +145,126 @@ interface PendingMilestone {
   targetOn: string | null;
   billableAmount: string | null;
   billingCurrency: ProjectBudgetCurrency;
+  sourceQuoteLineNo: number | null;
+}
+
+interface PendingBudgetLine {
+  code: string;
+  name: string;
+  category: ProjectBudgetLineCategoryContract;
+  unit: string | null;
+  plannedQuantity: string | null;
+  plannedUnitRate: string | null;
+  plannedAmount: string;
+  revisedAmount: string;
+  sourceQuoteLineNo: number;
+}
+
+function dedupeBudgetLineCode(lineNo: number, usedLower: Set<string>): string {
+  const base = `BOQ-${String(lineNo).padStart(2, '0')}`.slice(0, PROJECT_BUDGET_LINE_CODE_MAX);
+  if (!usedLower.has(base.toLowerCase())) {
+    usedLower.add(base.toLowerCase());
+    return base;
+  }
+  for (let n = 2; n <= 999; n += 1) {
+    const suffix = `-${n}`;
+    const candidate = `${base.slice(0, Math.max(1, PROJECT_BUDGET_LINE_CODE_MAX - suffix.length))}${suffix}`;
+    if (!usedLower.has(candidate.toLowerCase())) {
+      usedLower.add(candidate.toLowerCase());
+      return candidate;
+    }
+  }
+  throw new DomainError(
+    'PROJECT_BUDGET_LINE_CODE_DUPLICATE',
+    409,
+    'Không thể tạo mã hạng mục dự toán duy nhất từ báo giá',
+  );
+}
+
+function normalizeQuoteLineBudgetLine(
+  line: QuoteLine,
+  usedLowerCodes: Set<string>,
+): PendingBudgetLine {
+  let amountDec: ReturnType<typeof money>;
+  try {
+    amountDec = money(line.amount);
+  } catch {
+    throw new DomainError(
+      'PROJECT_CRM_QUOTE_INVALID_AMOUNT',
+      422,
+      'Giá trị hạng mục trên báo giá không hợp lệ',
+    );
+  }
+  if (!amountDec.isFinite() || amountDec.isNegative()) {
+    throw new DomainError(
+      'PROJECT_CRM_QUOTE_INVALID_AMOUNT',
+      422,
+      'Giá trị hạng mục dự toán trên báo giá không được âm',
+    );
+  }
+  const roundedAmount = amountDec.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+  if (roundedAmount.greaterThan(BUDGET_LINE_AMOUNT_MAX_DEC)) {
+    throw new DomainError(
+      'PROJECT_CRM_QUOTE_INVALID_AMOUNT',
+      422,
+      'Giá trị hạng mục dự toán trên báo giá vượt quá giới hạn cho phép',
+    );
+  }
+  const plannedAmount = roundedAmount.toFixed(4);
+
+  let plannedQuantity: string | null = null;
+  if (typeof line.quantity === 'string' && line.quantity.trim().length > 0) {
+    try {
+      const qtyDec = money(line.quantity.trim());
+      if (qtyDec.isFinite() && qtyDec.greaterThan(0)) {
+        const roundedQty = qtyDec.toDecimalPlaces(6, Decimal.ROUND_HALF_UP);
+        if (roundedQty.greaterThan(0) && roundedQty.lessThanOrEqualTo(BUDGET_LINE_QTY_MAX_DEC)) {
+          plannedQuantity = roundedQty.toFixed(6);
+        }
+      }
+    } catch {
+      plannedQuantity = null;
+    }
+  }
+
+  let plannedUnitRate: string | null = null;
+  if (typeof line.unitPrice === 'string' && line.unitPrice.trim().length > 0) {
+    try {
+      const rateDec = money(line.unitPrice.trim());
+      if (rateDec.isFinite() && rateDec.greaterThanOrEqualTo(0)) {
+        const roundedRate = rateDec.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+        if (roundedRate.lessThanOrEqualTo(BUDGET_LINE_AMOUNT_MAX_DEC)) {
+          plannedUnitRate = roundedRate.toFixed(4);
+        }
+      }
+    } catch {
+      plannedUnitRate = null;
+    }
+  }
+
+  const cleanedName = sliceUtf16Safe(
+    line.description.replaceAll('\u0000', '').trim(),
+    PROJECT_BUDGET_LINE_NAME_MAX,
+  ).trim();
+  const name = cleanedName.length > 0 ? cleanedName : `Hạng mục #${line.lineNo}`;
+  const cleanedUnit =
+    typeof line.unit === 'string'
+      ? sliceUtf16Safe(line.unit.replaceAll('\u0000', '').trim(), PROJECT_BUDGET_LINE_UNIT_MAX).trim()
+      : '';
+  const unit = cleanedUnit.length > 0 ? cleanedUnit : null;
+  const category: ProjectBudgetLineCategoryContract = line.stockItemId ? 'materials' : 'other';
+
+  return {
+    code: dedupeBudgetLineCode(line.lineNo, usedLowerCodes),
+    name,
+    category,
+    unit,
+    plannedQuantity,
+    plannedUnitRate,
+    plannedAmount,
+    revisedAmount: plannedAmount,
+    sourceQuoteLineNo: line.lineNo,
+  };
 }
 
 function selectQuoteItemLines(quote: Quote, selectedLineNos?: readonly number[]): QuoteLine[] {
@@ -318,7 +458,16 @@ export const projectCreateFromCrmQuote = defineCommand({
 
     const crmSalesOrderId = await resolveCrmSalesOrderId(ctx, quote, input.salesOrderId);
     const budgetAmount = resolveQuoteBudgetAmount(quote);
-    const budgetCurrency: ProjectBudgetCurrency = 'VND';
+    const rawQuoteCurrency = (quote.currency ?? 'VND').trim().toUpperCase();
+    if (!(PROJECT_BUDGET_CURRENCIES as readonly string[]).includes(rawQuoteCurrency)) {
+      throw new DomainError(
+        'PROJECT_BUDGET_CURRENCY_UNSUPPORTED',
+        422,
+        `Dự án hiện chỉ hỗ trợ ngân sách bằng ${PROJECT_BUDGET_CURRENCIES.join(', ')}`,
+        { currency: rawQuoteCurrency },
+      );
+    }
+    const budgetCurrency = rawQuoteCurrency as ProjectBudgetCurrency;
     const billingMode: ProjectBillingMode = input.billingMode ?? 'fixed_fee';
 
     // Pre-check caller-visible duplicate before creating any kernel tasks to fail fast cleanly.
@@ -385,12 +534,17 @@ export const projectCreateFromCrmQuote = defineCommand({
         targetOn: addLocalDays(startDate, ms.dueOffsetDays),
         billableAmount: null,
         billingCurrency: budgetCurrency,
+        sourceQuoteLineNo: null,
       });
     }
 
+    const selectedQuoteLines =
+      input.createMilestonesFromLines === true || input.createBudgetLinesFromQuote === true
+        ? selectQuoteItemLines(quote, input.selectedLineNos)
+        : [];
+
     if (input.createMilestonesFromLines === true) {
-      const selectedLines = selectQuoteItemLines(quote, input.selectedLineNos);
-      for (const line of selectedLines) {
+      for (const line of selectedQuoteLines) {
         const msName = dedupeMilestoneName(line.description, line.lineNo, usedMilestoneNames);
         const trimmedDesc = line.description.replaceAll('\u0000', '').trim();
         const msDescription =
@@ -403,7 +557,23 @@ export const projectCreateFromCrmQuote = defineCommand({
           targetOn: input.targetOn ?? null,
           billableAmount: normalizeQuoteLineBillableAmount(line.amount),
           billingCurrency: budgetCurrency,
+          sourceQuoteLineNo: line.lineNo,
         });
+      }
+    }
+
+    const pendingBudgetLines: PendingBudgetLine[] = [];
+    if (input.createBudgetLinesFromQuote === true) {
+      if (selectedQuoteLines.length > PROJECT_BUDGET_LINES_ACTIVE_MAX) {
+        throw new DomainError(
+          'PROJECT_BUDGET_LINES_MAX',
+          422,
+          `Dự án chỉ hỗ trợ tối đa ${PROJECT_BUDGET_LINES_ACTIVE_MAX} hạng mục dự toán đang hoạt động`,
+        );
+      }
+      const usedBudgetCodes = new Set<string>();
+      for (const line of selectedQuoteLines) {
+        pendingBudgetLines.push(normalizeQuoteLineBudgetLine(line, usedBudgetCodes));
       }
     }
 
@@ -519,9 +689,10 @@ export const projectCreateFromCrmQuote = defineCommand({
         : [];
     const defaultTodoColumnId = resolveTaskColumnId(createdColumns, null, 'todo');
 
+    const milestoneIdByQuoteLineNo = new Map<number, string>();
     if (pendingMilestones.length > 0) {
       const milestoneKeys = spreadKeys(pendingMilestones.length);
-      await ctx.trx
+      const insertedMilestones = await ctx.trx
         .insertInto('ludy_projects.project_milestone')
         .values(
           pendingMilestones.map((ms, i) => ({
@@ -534,6 +705,46 @@ export const projectCreateFromCrmQuote = defineCommand({
             sort_key: milestoneKeys[i]!,
             billable_amount: ms.billableAmount,
             billing_currency: ms.billingCurrency,
+            created_by: userId,
+            created_at: ctx.now,
+            updated_at: ctx.now,
+          })),
+        )
+        .returning('id')
+        .execute();
+      for (let i = 0; i < pendingMilestones.length; i += 1) {
+        const lineNo = pendingMilestones[i]?.sourceQuoteLineNo;
+        const msId = insertedMilestones[i]?.id;
+        if (lineNo !== null && lineNo !== undefined && msId) {
+          milestoneIdByQuoteLineNo.set(lineNo, msId);
+        }
+      }
+    }
+
+    if (pendingBudgetLines.length > 0) {
+      await ctx.trx
+        .insertInto('ludy_projects.project_budget_line')
+        .values(
+          pendingBudgetLines.map((bl, idx) => ({
+            org_id: ctx.orgId,
+            project_id: created.id,
+            code: bl.code,
+            name: bl.name,
+            category: bl.category,
+            unit: bl.unit,
+            planned_quantity: bl.plannedQuantity,
+            planned_unit_rate: bl.plannedUnitRate,
+            planned_amount: bl.plannedAmount,
+            revised_amount: bl.revisedAmount,
+            currency: budgetCurrency,
+            milestone_id: milestoneIdByQuoteLineNo.get(bl.sourceQuoteLineNo) ?? null,
+            change_order_id: null,
+            source_kind: 'crm_quote',
+            source_quote_line_no: bl.sourceQuoteLineNo,
+            alert_threshold_pct: PROJECT_BUDGET_LINE_ALERT_THRESHOLD_DEFAULT,
+            status: 'active',
+            sort_order: idx,
+            note: null,
             created_by: userId,
             created_at: ctx.now,
             updated_at: ctx.now,
@@ -637,6 +848,7 @@ export const projectCreateFromCrmQuote = defineCommand({
       playbookRunId,
       taskCount: allTaskIds.length,
       milestoneCount: totalMilestonesCount,
+      budgetLinesCount: pendingBudgetLines.length,
       portalLinkId,
       tainted: quoteTainted,
     });
@@ -659,6 +871,7 @@ export const projectCreateFromCrmQuote = defineCommand({
       budgetCurrency,
       taskIds: allTaskIds,
       createdMilestonesCount: totalMilestonesCount,
+      createdBudgetLinesCount: pendingBudgetLines.length,
       playbookRunId,
       playbookTasksCreatedCount: playbookTaskIds.length,
       portalLinkId,

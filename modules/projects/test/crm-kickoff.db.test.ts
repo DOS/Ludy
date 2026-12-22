@@ -254,6 +254,7 @@ suite('Wave 32A Slice 1: CRM Quote/Deal -> Project Kickoff Engine (#10249)', () 
     sentAt?: string | null;
     dealTitle?: string;
     number?: string;
+    currency?: string;
     subtotal?: string;
     total?: string;
     tainted?: boolean;
@@ -352,6 +353,7 @@ suite('Wave 32A Slice 1: CRM Quote/Deal -> Project Kickoff Engine (#10249)', () 
       status: params.status,
       expired: params.expired ?? false,
       validUntil: '2027-07-31',
+      currency: params.currency ?? 'VND',
       subtotal: params.subtotal ?? '25000000',
       vatAmount: '2500000',
       total: params.total ?? '27500000',
@@ -990,5 +992,88 @@ suite('Wave 32A Slice 1: CRM Quote/Deal -> Project Kickoff Engine (#10249)', () 
     await expect(
       query(rtFull, owner.userId, orgId, 'projects.project.by_crm_source', { quoteIds: tooManyIds }),
     ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+
+    // 10. Non-VND USD quote persists budgetCurrency='USD' on project and billingCurrency='USD' on milestones,
+    // while unsupported currencies (e.g. JPY) reject with 422 PROJECT_BUDGET_CURRENCY_UNSUPPORTED (#11549).
+    const usdQuote = makeQuote({
+      orgId,
+      partyId: clientPartyId,
+      status: 'accepted',
+      currency: 'USD',
+      dealTitle: 'US SaaS Onboarding',
+      subtotal: '1000',
+      total: '1000',
+      lines: [
+        {
+          lineNo: 1,
+          kind: 'item',
+          description: 'Discovery',
+          unit: 'pkg',
+          quantity: '1',
+          unitPrice: '400',
+          discountPercent: '0',
+          vatRate: '0%',
+          amount: '400',
+          vatAmount: '0',
+          stockItemId: null,
+          optional: false,
+          selected: true,
+        },
+        {
+          lineNo: 2,
+          kind: 'item',
+          description: 'Rollout',
+          unit: 'pkg',
+          quantity: '1',
+          unitPrice: '600',
+          discountPercent: '0',
+          vatRate: '0%',
+          amount: '600',
+          vatAmount: '0',
+          stockItemId: null,
+          optional: false,
+          selected: true,
+        },
+      ],
+    });
+    const usdKickoff = await exec<ProjectCreateFromCrmQuoteResult>(
+      rtFull,
+      owner.userId,
+      orgId,
+      'projects.project.create_from_crm_quote',
+      {
+        quoteId: usdQuote.id,
+        createMilestonesFromLines: true,
+      },
+    );
+    expect(usdKickoff.budgetAmount).toBe('1000.00');
+    expect(usdKickoff.budgetCurrency).toBe('USD');
+    const usdDetail = await query<ProjectDetail>(rtFull, owner.userId, orgId, 'projects.project.get', {
+      id: usdKickoff.projectId,
+    });
+    expect(usdDetail.budgetCurrency).toBe('USD');
+    const usdMilestones = await query<ProjectMilestonesListResult>(
+      rtFull,
+      owner.userId,
+      orgId,
+      'projects.milestone.list',
+      { projectId: usdKickoff.projectId },
+    );
+    expect(usdMilestones.milestones).toHaveLength(2);
+    expect(usdMilestones.milestones.every((m) => m.billingCurrency === 'USD')).toBe(true);
+
+    const jpyQuote = makeQuote({
+      orgId,
+      partyId: clientPartyId,
+      status: 'accepted',
+      currency: 'JPY',
+      subtotal: '100000',
+      total: '100000',
+    });
+    await expect(
+      exec(rtFull, owner.userId, orgId, 'projects.project.create_from_crm_quote', {
+        quoteId: jpyQuote.id,
+      }),
+    ).rejects.toMatchObject({ code: 'PROJECT_BUDGET_CURRENCY_UNSUPPORTED', status: 422 });
   }, 120_000);
 });

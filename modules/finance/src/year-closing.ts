@@ -12,8 +12,10 @@ import { z } from 'zod';
 import {
   JOURNAL_VOUCHER_KIND,
   YEAR_CLOSING_COMMAND,
+  isInternationalRegime,
   zYearClosingProposal,
   zYearClosingRequest,
+  type AccountingRegime,
   type YearClosingProposal,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
@@ -21,6 +23,7 @@ import { DomainError, defineCommand, type QueryContext } from '@ludy/kernel-runt
 import { sql } from 'kysely';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { orgBookCurrency } from './book-currency.ts';
+import { booksOn, regimeOf } from './books.ts';
 import { stampBooks } from './books-stamp.ts';
 import { JOURNAL_VOUCHER_SOURCE, journalVoucherTitle, journalVoucherTotal } from './domain/journal-voucher.ts';
 import { closingDescription, closingLines, type AccountBalance, type ClosingLine } from './domain/year-closing.ts';
@@ -36,9 +39,15 @@ export { isClosed };
 
 const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 
-// Each class 5 to 9 account's debits and credits through the fiscal year's last day, every entry and reversal included, so
+// Each result account's debits and credits through the fiscal year's last day, every entry and reversal included, so
 // what an earlier closing moved is already netted out. Of one legal entity (#1280: each entity closes its own books).
-async function resultBalances(ctx: QueryContext, yearEndDate: string, legalEntityId: string): Promise<AccountBalance[]> {
+async function resultBalances(
+  ctx: QueryContext,
+  yearEndDate: string,
+  legalEntityId: string,
+  regime: AccountingRegime,
+): Promise<AccountBalance[]> {
+  const prefixes = isInternationalRegime(regime) ? ['4', '5', '6', '7', '8'] : ['5', '6', '7', '8', '9'];
   const rows = await ctx.trx
     .selectFrom('ludy_finance.journal_line as l')
     .innerJoin('ludy_finance.journal_entry as j', (join) => join.onRef('j.org_id', '=', 'l.org_id').onRef('j.id', '=', 'l.entry_id'))
@@ -47,24 +56,27 @@ async function resultBalances(ctx: QueryContext, yearEndDate: string, legalEntit
     .where('l.org_id', '=', ctx.orgId)
     .where('l.legal_entity_id', '=', legalEntityId)
     .where('j.entry_date', '<=', yearEndDate)
-    .where((eb) => eb.or(['5', '6', '7', '8', '9'].map((c) => prefixConditionSql(sql.ref('l.account_code'), c))))
+    .where((eb) => eb.or(prefixes.map((c) => prefixConditionSql(sql.ref('l.account_code'), c))))
     .groupBy('l.account_code')
     .execute();
   return rows.map((r) => ({ accountCode: r.account_code, debit: r.debit ?? '0', credit: r.credit ?? '0' }));
 }
 
-// Whether a closing that is in force no longer covers the books (#6761): classes 5 to 8 or 911 have a balance at the year's last day, which is what an entry dated in the year and posted after the closing leaves.
+// Whether a closing that is in force no longer covers the books (#6761): result accounts or P&L summary have a balance at the year's last day, which is what an entry dated in the year and posted after the closing leaves.
 // The same ledger read and the same rule as the closing itself (closingLines is empty exactly when every such balance is zero), so a closing made again from this ledger is never empty here. Call it only for a
 // year that isClosed says is closed; for a year with no closing the answer is a plain "not closed" and this says nothing. A late entry is legitimate and is not refused: this only tells the person.
 export async function closingIsStale(ctx: QueryContext, year: number, legalEntityId: string, fiscalYearEndMonth: number): Promise<boolean> {
-  return closingLines(await resultBalances(ctx, yearEnd(year, fiscalYearEndMonth), legalEntityId)).length > 0;
+  const endDate = yearEnd(year, fiscalYearEndMonth);
+  const regime = regimeOf(await booksOn(ctx, legalEntityId, endDate));
+  return closingLines(await resultBalances(ctx, endDate, legalEntityId, regime), regime).length > 0;
 }
 
 // The closing of the fiscal year as a proposal payload, from the ledger as it reads now. Refuses a year with nothing to
 // close, and lines a voucher cannot hold (more than its line limit, or a fraction of a dong). Unlike a voucher entered
 // by hand, an inactive sub-account is not refused: its balance must be closed too.
 async function buildClosing(ctx: QueryContext, year: number, yearEndDate: string, legalEntityId: string): Promise<YearClosingProposal> {
-  const lines = closingLines(await resultBalances(ctx, yearEndDate, legalEntityId));
+  const regime = regimeOf(await booksOn(ctx, legalEntityId, yearEndDate));
+  const lines = closingLines(await resultBalances(ctx, yearEndDate, legalEntityId, regime), regime);
   if (lines.length === 0) throw new DomainError('CLOSING_EMPTY', 422, `Năm ${year} không có số dư doanh thu, chi phí để kết chuyển`);
   const built = {
     date: yearEndDate,
@@ -168,7 +180,8 @@ export const recordYearClosing = defineCommand({
     }
     // The lines are built again from the ledger as it reads now; a posting dated in the year since the proposal was
     // made changes them, and the proposal is refused rather than posting a closing that leaves balances behind.
-    const current = closingLines(await resultBalances(ctx, yearEndDate, legalEntityId));
+    const regime = regimeOf(await booksOn(ctx, legalEntityId, yearEndDate));
+    const current = closingLines(await resultBalances(ctx, yearEndDate, legalEntityId, regime), regime);
     if (!sameLines(current, payload.lines) || journalVoucherTotal(payload.lines) !== payload.total) {
       throw new DomainError('CLOSING_STALE', 409, `Sổ năm ${year} đã thay đổi từ khi lập đề xuất kết chuyển; hãy từ chối đề xuất này và lập lại`);
     }

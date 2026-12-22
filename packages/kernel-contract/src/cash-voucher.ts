@@ -72,19 +72,29 @@ export function isInflow(type: VoucherType): boolean {
   return type === 'cash_receipt' || type === 'bank_credit';
 }
 
-// The TT133 account the voucher's cash account must be or roll up to: 111 for cash, 112 for bank.
-export function cashRootOf(type: VoucherType): '111' | '112' {
+const isIntlRegime = (regime?: string): boolean => regime === 'us_gaap' || regime === 'uk_gaap' || regime === 'ifrs_sme';
+
+// The chart account the voucher's cash account must be or roll up to: 111/112 for Vietnam, 1000/1010 for international regimes.
+export function cashRootOf(type: VoucherType, regime?: string): '111' | '112' | '1000' | '1010' {
+  if (isIntlRegime(regime)) {
+    return type === 'cash_receipt' || type === 'cash_payment' ? '1000' : '1010';
+  }
   return type === 'cash_receipt' || type === 'cash_payment' ? '111' : '112';
 }
 
-// The line account proposed first: a receipt usually collects a customer's debt (131), a payment settles a vendor's
-// (331).
-export function defaultCounterAccount(type: VoucherType): '131' | '331' {
+// The line account proposed first: a receipt usually collects a customer's debt (131 or 1100), a payment settles a vendor's
+// (331 or 2000).
+export function defaultCounterAccount(type: VoucherType, regime?: string): '131' | '331' | '1100' | '2000' {
+  if (isIntlRegime(regime)) {
+    return isInflow(type) ? '1100' : '2000';
+  }
   return isInflow(type) ? '131' : '331';
 }
 
-// Accounts whose lines must name the party: receivables and payables are kept per party (TT133 sổ chi tiết 131, 331).
+// Accounts whose lines must name the party: receivables and payables are kept per party (TT133 sổ chi tiết 131, 331;
+// international 1100, 2000).
 export const PARTY_ACCOUNTS: readonly string[] = ['131', '331'];
+export const INTL_PARTY_ACCOUNTS: readonly string[] = ['1100', '2000'];
 
 // Every account code starts with its TT133 level-1 account (sub-account codes extend their parent's), so the first
 // three characters tell which one it rolls up to.
@@ -92,7 +102,10 @@ export function levelOneAccount(code: string): string {
   return code.slice(0, 3);
 }
 
-export function needsParty(account: string): boolean {
+export function needsParty(account: string, regime?: string): boolean {
+  if (isIntlRegime(regime)) {
+    return INTL_PARTY_ACCOUNTS.some((root) => account === root || account.startsWith(`${root}.`));
+  }
   return PARTY_ACCOUNTS.includes(levelOneAccount(account));
 }
 

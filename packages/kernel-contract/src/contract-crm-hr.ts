@@ -102,6 +102,48 @@ import {
   zHrSelfCommissionStatementList,
   zHrSelfCommissionStatementListResult,
 } from './hr-stage39c.ts';
+import {
+  zHrBudgetAdvisoryCheck,
+  zHrBudgetAdvisoryCheckResult,
+  zHrBudgetAiStatusAsk,
+  zHrBudgetAiStatusResult,
+  zHrBudgetBriefAsk,
+  zHrBudgetBriefResult,
+  zHrBudgetExportXlsxAsk,
+  zHrBudgetExportXlsxResult,
+  zHrBudgetForecastGet,
+  zHrBudgetForecastResult,
+  zHrBudgetPlanActionResult,
+  zHrBudgetPlanList,
+  zHrBudgetPlanListResult,
+  zHrBudgetPlanRef,
+  zHrBudgetPlanSeedBaseline,
+  zHrBudgetPlanSeedBaselineResult,
+  zHrBudgetPlanUpsert,
+  zHrBudgetSimulateHire,
+  zHrBudgetSimulateHireResult,
+  zHrHeadcountLineActionResult,
+  zHrHeadcountLineList,
+  zHrHeadcountLineListResult,
+  zHrHeadcountLineRef,
+  zHrHeadcountLineUpsert,
+  zHrHeadcountSlotList,
+  zHrHeadcountSlotListResult,
+} from './hr-stage39d.ts';
+import {
+  zHrBankFileCsvExportInput,
+  zHrBankFileCsvExportResult,
+  zHrGlobalDeductionRuleActionResult,
+  zHrGlobalDeductionRuleArchive,
+  zHrGlobalDeductionRuleList,
+  zHrGlobalDeductionRuleListResult,
+  zHrGlobalDeductionRuleUpsert,
+  zHrGlobalPayrollAiStatusInput,
+  zHrGlobalPayrollAiStatusResult,
+  zHrGlobalPayrollBriefAsk,
+  zHrGlobalPayrollBriefResult,
+  zHrPayslipPdfResult,
+} from './hr-stage40.ts';
 import { z } from 'zod';
 import {
   zContact,
@@ -353,9 +395,11 @@ import { zMeetingBrief, zMeetingBriefInput } from './crm-meeting-brief.ts';
 import {
   zDealQuotesQuery,
   zQuote,
+  zQuoteConfirmPayment,
   zQuoteDefaults,
   zQuoteDefaultsQuery,
   zQuoteDeleted,
+  zQuoteDismissPaymentProposal,
   zQuotePreset,
   zQuotePresetArchive,
   zQuotePresetCreate,
@@ -379,6 +423,8 @@ import {
   zQuoteSuggestInput,
   zQuoteSuggested,
   zQuoteSummary,
+  zQuoteSyncPaymentMatches,
+  zQuoteSyncPaymentMatchesResult,
 } from './crm-quotes.ts';
 import {
   zBoard,
@@ -510,6 +556,7 @@ import {
   zHrEmployeeJobLossAsk,
   zHrEmployeeJobLossResult,
   zHrEmployeeLinkMember,
+  zHrEmployeeLinkSummary,
   zHrEmployeeList,
   zHrEmployeeRef,
   zHrEmployeeSeveranceAsk,
@@ -1546,6 +1593,10 @@ export const crmContract = {
     // A person records that the customer accepted (one frozen sales order is made) or declined a sent quote (#2696, ADR-0050).
     accept: oc.input(zQuoteAccept).output(zQuoteDecided),
     decline: oc.input(zQuoteDecline).output(zQuoteDecided),
+    // Human-only quote payment confirmation, proposal dismissal, and bank-feed match sync (#6822).
+    confirmPayment: oc.input(zQuoteConfirmPayment).output(zQuote),
+    dismissPaymentProposal: oc.input(zQuoteDismissPaymentProposal).output(zQuote),
+    syncPaymentMatches: oc.input(zQuoteSyncPaymentMatches).output(zQuoteSyncPaymentMatchesResult),
     setSetting: oc.input(zQuoteSettingSet).output(zQuoteSetting),
     setLogo: oc.input(zQuoteLogoSet).output(zQuoteSetting),
     removeLogo: oc.input(z.strictObject({})).output(zQuoteSetting),
@@ -1649,6 +1700,7 @@ export const hrContract = {
     payslips: {
       list: oc.input(zHrSelfPayslipsList).output(z.array(zHrSelfPayslipSummary)),
       get: oc.input(zHrPayslipRef).output(zHrPayslip),
+      pdf: oc.input(zHrPayslipRef).output(zHrPayslipPdfResult),
       receipts: oc.input(zHrSelfPayslipReceiptList).output(z.array(zHrSelfPayslipReceiptView)),
       markViewed: oc.input(zHrSelfPayslipReceiptRef).output(zHrSelfPayslipReceiptView),
       confirm: oc.input(zHrSelfPayslipReceiptRef).output(zHrSelfPayslipReceiptView),
@@ -2031,6 +2083,35 @@ export const hrContract = {
     exportXlsx: oc.input(zHrCommissionExportXlsxAsk).output(zHrCommissionExportXlsxResult),
     brief: oc.input(zHrCommissionBriefAsk).output(zHrCommissionBriefResult),
   },
+  budget: {
+    plan: {
+      list: oc.input(zHrBudgetPlanList).output(zHrBudgetPlanListResult),
+      upsert: oc.input(zHrBudgetPlanUpsert).output(zHrBudgetPlanActionResult),
+      archive: oc.input(zHrBudgetPlanRef).output(zHrBudgetPlanActionResult),
+      seedBaseline: oc.input(zHrBudgetPlanSeedBaseline).output(zHrBudgetPlanSeedBaselineResult),
+    },
+    headcount: {
+      list: oc.input(zHrHeadcountLineList).output(zHrHeadcountLineListResult),
+      upsert: oc.input(zHrHeadcountLineUpsert).output(zHrHeadcountLineActionResult),
+      archive: oc.input(zHrHeadcountLineRef).output(zHrHeadcountLineActionResult),
+      slots: oc.input(zHrHeadcountSlotList).output(zHrHeadcountSlotListResult),
+    },
+    forecast: {
+      get: oc.input(zHrBudgetForecastGet).output(zHrBudgetForecastResult),
+    },
+    simulateHire: oc.input(zHrBudgetSimulateHire).output(zHrBudgetSimulateHireResult),
+    advisoryCheck: oc.input(zHrBudgetAdvisoryCheck).output(zHrBudgetAdvisoryCheckResult),
+    exportXlsx: oc.input(zHrBudgetExportXlsxAsk).output(zHrBudgetExportXlsxResult),
+    brief: oc.input(zHrBudgetBriefAsk).output(zHrBudgetBriefResult),
+    aiStatus: oc.input(zHrBudgetAiStatusAsk).output(zHrBudgetAiStatusResult),
+  },
+  globalDeduction: {
+    rule: {
+      list: oc.input(zHrGlobalDeductionRuleList).output(zHrGlobalDeductionRuleListResult),
+      upsert: oc.input(zHrGlobalDeductionRuleUpsert).output(zHrGlobalDeductionRuleActionResult),
+      archive: oc.input(zHrGlobalDeductionRuleArchive).output(zHrGlobalDeductionRuleActionResult),
+    },
+  },
   probation: {
     preview: oc.input(zHrProbationPreviewAsk).output(zHrProbationPreviewResult),
     draftSummary: oc.input(zHrProbationDraftAsk).output(zHrProbationDraftResult),
@@ -2125,6 +2206,7 @@ export const hrContract = {
   payroll: {
     employees: {
       list: oc.input(zHrEmployeeList).output(z.array(zHrEmployeeSummary)),
+      linkSummary: oc.output(zHrEmployeeLinkSummary),
       get: oc.input(zHrEmployeeRef).output(zHrEmployee),
       add: oc.input(zHrEmployeeAdd).output(zHrWritten),
       edit: oc.input(zHrEmployeeEdit).output(zHrWritten),
@@ -2245,6 +2327,10 @@ export const hrContract = {
     vietqrList: oc.input(zHrPayrollVietQrQuery).output(zHrPayrollVietQrList),
     // Stage 20 (S20-3, #8139): Zero-PII bank readiness summary for an approved run (counts by bank, missing account/bank counts).
     bankFileSummary: oc.input(zHrBankFileSummaryQuery).output(zHrBankFileSummary),
+    // Stage 40 (S40-2, #11626): Step-up-MFA formula-safe generic CSV bank payout export & Ly Global Mode payroll brief.
+    bankFileExportCsv: oc.input(zHrBankFileCsvExportInput).output(zHrBankFileCsvExportResult),
+    globalBrief: oc.input(zHrGlobalPayrollBriefAsk).output(zHrGlobalPayrollBriefResult),
+    globalAiStatus: oc.input(zHrGlobalPayrollAiStatusInput).output(zHrGlobalPayrollAiStatusResult),
     // Stage 24 (S24-2, #8528): 1-Click monthly filing pack readiness summary & audited .xlsx export (GL Tie-Out + D02-LT + 05/KK-TNCN).
     filingPack: {
       summary: oc.input(zHrFilingPackAsk).output(zHrFilingPackSummary),
@@ -2290,6 +2376,7 @@ export const hrContract = {
       setInputs: oc.input(zHrLineInputsSet).output(zHrRunWritten),
       adjust: oc.input(zHrLineAdjust).output(zHrRunWritten),
       payslip: oc.input(zHrPayslipRef).output(zHrPayslip),
+      payslipPdf: oc.input(zHrPayslipRef).output(zHrPayslipPdfResult),
     },
     // The finance coworker's part (#2534, #4445): prepare the month, flag anomalies, explain a payslip, narrate a What-Changed diff, on pseudonymized sheets. Read-only, owners and admins, AI off or spent: `ai` says so.
     coworker: {

@@ -641,10 +641,11 @@ describe('MeetingChaptersCard hardening (#10120)', () => {
     (retryBtn!.props['onPress'] as () => void)();
     expect(statusRefetch).toHaveBeenCalledTimes(1);
 
-    // Untagged status error falls back to chapters.vy.codes.default
+    // Untagged non-stale status error falls back to chapters.vy.codes.default
+    // ('stale-session' errors are now intentionally suppressed per #11278)
     queryHarness.statusState = {
       ...queryHarness.statusState,
-      error: new Error('stale-session'),
+      error: new Error('unexpected'),
     };
     tree = driver.render(props);
     expect(findBodyText(tree, t('meetings.detail.chapters.vy.codes.default'))).toBe(true);

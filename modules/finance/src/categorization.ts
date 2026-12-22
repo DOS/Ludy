@@ -17,11 +17,13 @@
 // and the lookup reads at most LEARNED_RULE_LIMIT rules of each scope.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { isRevenueAccount, zAccountCode, zDocumentDirection, zId, type CategorizationRule, type DocumentDirection } from '@ludy/kernel-contract';
+import { isRevenueAccount, vietnamToday, zAccountCode, zDocumentDirection, zId, type CategorizationRule, type DocumentDirection } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { descriptionRuleText, keywordRuleText, money, type LearnedRule, type ProposedLine } from '@ludy/l10n-vn';
 import { assertUsableAccounts } from './accounts.ts';
+import { booksOn, regimeOf } from './books.ts';
+import { isInternationalRegime } from './domain/account-map.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -86,8 +88,10 @@ export async function rulesForSuggestion(
   partyId: string | null,
   legalEntityId: string,
   direction: DocumentDirection = 'purchase',
+  books?: { regime: string; version: string },
 ): Promise<LearnedRule[]> {
   const sale = direction === 'sale';
+  const regime = books?.regime;
   const normalizedPartyId = normalizeOptionalPartyId(partyId);
   const load = async (vendor: boolean) => {
     if (vendor && normalizedPartyId === null) return [];
@@ -99,7 +103,15 @@ export async function rulesForSuggestion(
       .where('r.direction', '=', direction)
       .where(({ or, exists, selectFrom }) =>
         or([
-          exists(selectFrom('ludy_finance.account as a').select('a.code').whereRef('a.code', '=', 'r.debit_account')),
+          books && regime && isInternationalRegime(regime)
+            ? exists(
+                selectFrom('ludy_finance.chart_account as ac')
+                  .select('ac.code')
+                  .where('ac.regime', '=', books.regime)
+                  .where('ac.version', '=', books.version)
+                  .whereRef('ac.code', '=', 'r.debit_account'),
+              )
+            : exists(selectFrom('ludy_finance.account as a').select('a.code').whereRef('a.code', '=', 'r.debit_account')),
           exists(
             selectFrom('ludy_finance.org_account as o')
               .select('o.code')
@@ -132,7 +144,7 @@ export async function rulesForSuggestion(
             .limit(LEARNED_RULE_LIMIT)
             .execute();
     return rows
-      .filter((r) => isRevenueAccount(r.debit_account) === sale)
+      .filter((r) => isRevenueAccount(r.debit_account, regime) === sale)
       .map((r) => ({ id: r.id, direction: r.direction, vendor, kind: r.match_kind, text: r.match_text, label: r.label, account: r.debit_account }));
   };
   return [...(await load(true)), ...(await load(false))];
@@ -155,6 +167,7 @@ export async function learnFromApproval(
     partyId: string;
     documentId: string;
     lines: ReadonlyArray<Pick<ProposedLine, 'lineNo' | 'description' | 'amount' | 'account' | 'reason' | 'accountRule'>>;
+    regime?: string | undefined;
   },
 ): Promise<Array<{ ruleId: string; lineNo: number; account: string; created: boolean }>> {
   if (ctx.actor.type !== 'user') return [];
@@ -162,9 +175,11 @@ export async function learnFromApproval(
   if (normalizedPartyId === null) return [];
   const direction = input.direction ?? 'purchase';
   const sale = direction === 'sale';
+  const chosen = userChosenLines(input.lines);
+  if (chosen.length === 0) return [];
   const byText = new Map<string, (typeof input.lines)[number]>();
-  for (const line of userChosenLines(input.lines)) {
-    if (isRevenueAccount(line.account) !== sale) continue;
+  for (const line of chosen) {
+    if (isRevenueAccount(line.account, input.regime) !== sale) continue;
     const text = descriptionRuleText(line.description);
     if (text === null) continue;
     const kept = byText.get(text);
@@ -285,22 +300,24 @@ export const createCategorizationRule = defineCommand({
       throw new DomainError('RULE_TEXT_TOO_SHORT', 422, 'Từ khóa cần có ít nhất hai chữ cái hoặc chữ số');
     }
     const sale = input.direction === 'sale';
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const today = vietnamToday();
+    const ruleRegime = regimeOf(await booksOn(ctx, legalEntityId, today));
     // Purchase rules never propose revenue accounts; sales rules propose only revenue accounts (#430, #1452).
-    if (!sale && isRevenueAccount(input.accountCode)) {
+    if (!sale && isRevenueAccount(input.accountCode, ruleRegime)) {
       throw new DomainError('REVENUE_ACCOUNT_ON_PURCHASE', 422, `Quy tắc dùng cho hàng hóa, dịch vụ mua vào nên không chọn tài khoản doanh thu ${input.accountCode}`, {
         account: input.accountCode,
       });
     }
-    if (sale && !isRevenueAccount(input.accountCode)) {
+    if (sale && !isRevenueAccount(input.accountCode, ruleRegime)) {
       throw new DomainError(
         'NOT_REVENUE_ACCOUNT',
         422,
-        `Quy tắc dùng cho hàng hóa, dịch vụ bán ra nên phải chọn tài khoản doanh thu (511, 515, 711, 3387 hoặc tài khoản con của chúng), không phải ${input.accountCode}`,
+        `Quy tắc dùng cho hàng hóa, dịch vụ bán ra nên phải chọn tài khoản doanh thu, không phải ${input.accountCode}`,
         { account: input.accountCode },
       );
     }
-    await assertUsableAccounts(ctx, [input.accountCode]);
-    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    await assertUsableAccounts(ctx, [input.accountCode], isInternationalRegime(ruleRegime) ? { legalEntityId, date: today } : undefined);
     const requestedPartyId = input.vendorPartyId ?? null;
     const vendorPartyId = requestedPartyId !== null ? await canonicalPartyId(ctx, requestedPartyId, { lock: true }) : null;
     if (requestedPartyId !== null && vendorPartyId === null) {

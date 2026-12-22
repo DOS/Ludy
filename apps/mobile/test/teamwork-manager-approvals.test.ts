@@ -254,6 +254,7 @@ function makeExpensesListResult(projectId: string): ProjectExpensesListApiResult
       {
         id: EXPENSE_1_ID,
         projectId,
+        budgetLineId: null,
         category: 'travel',
         title: 'Vé máy bay khảo sát hiện trường',
         vendorName: 'Vietnam Airlines',
@@ -276,6 +277,7 @@ function makeExpensesListResult(projectId: string): ProjectExpensesListApiResult
       {
         id: EXPENSE_2_ID,
         projectId,
+        budgetLineId: null,
         category: 'software',
         title: 'Bản quyền thiết kế tháng 12',
         vendorName: 'Figma',
@@ -298,6 +300,7 @@ function makeExpensesListResult(projectId: string): ProjectExpensesListApiResult
       {
         id: EXPENSE_POSTED_ID,
         projectId,
+        budgetLineId: null,
         category: 'equipment',
         title: 'Chi phí đã hạch toán',
         vendorName: null,
@@ -562,12 +565,19 @@ function makeCachedSnapshot(
     isManagerScoped: true,
     savedAt: 1_760_000_000_000,
     financeEnabled: true,
+    orgBaseCurrency: 'VND',
     projects: [{ id: PROJECT_1_ID, name: 'Triển khai bán lẻ Q4', status: 'active', currency: 'VND' }],
     truncated: false,
     timesheetsTruncated: false,
     expensesTruncated: false,
+    changeOrdersTruncated: false,
+    workOrdersTruncated: false,
+    cashAdvancesTruncated: false,
     totalManageableProjects: 1,
     partialFailureCount: 0,
+    changeOrders: [],
+    workOrders: [],
+    cashAdvances: [],
     timesheets: [
       {
         id: ENTRY_1_ID,

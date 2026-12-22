@@ -4,6 +4,7 @@ import { useState, type ComponentProps } from 'react';
 import { Input } from '@ludy/ui/components/input';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { groupAmount } from '../lib/amount-input.ts';
+import { minorUnitsOf } from '../lib/vouchers.ts';
 
 type Passed = Omit<ComponentProps<typeof Input>, 'value' | 'onChange' | 'type'>;
 
@@ -12,17 +13,19 @@ export function AmountInput({
   onChange,
   onFocus,
   onBlur,
-  inputMode = 'numeric',
+  inputMode,
+  currency = 'VND',
   ...props
-}: Passed & { value: string; onChange: (value: string) => void }) {
+}: Passed & { value: string; onChange: (value: string) => void; currency?: string | undefined }) {
   const { locale } = useLocaleSetting();
+  const resolvedInputMode = inputMode ?? (minorUnitsOf(currency) > 0 ? 'decimal' : 'numeric');
   const [focused, setFocused] = useState(false);
   return (
     <Input
       {...props}
-      inputMode={inputMode}
+      inputMode={resolvedInputMode}
       autoComplete="off"
-      value={focused ? value : groupAmount(value, locale)}
+      value={focused ? value : groupAmount(value, locale, currency)}
       onChange={(e) => onChange(e.target.value)}
       onFocus={(e) => {
         setFocused(true);

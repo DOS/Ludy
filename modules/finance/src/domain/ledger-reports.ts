@@ -187,7 +187,12 @@ function sideSplit(nets: Iterable<DecimalValue>): { debit: DecimalValue; credit:
 const partyKey = (partyId: string | null) => partyId ?? '';
 
 // The trial balance of the period: the opening balances (entries dated before it) and the period's lines.
-export function trialBalance(chartAccounts: ReadonlyArray<ChartAccount>, opening: ReadonlyArray<OpeningBalance>, lines: ReadonlyArray<PeriodLine>): TrialBalance {
+export function trialBalance(
+  chartAccounts: ReadonlyArray<ChartAccount>,
+  opening: ReadonlyArray<OpeningBalance>,
+  lines: ReadonlyArray<PeriodLine>,
+  partyAccounts: readonly string[] = PARTY_BALANCE_ACCOUNTS,
+): TrialBalance {
   const chart = new Chart(chartAccounts);
   // Per account posted to: the opening net balance (debit minus credit) and the period's net change per party, and
   // the period's debits and credits.
@@ -215,7 +220,7 @@ export function trialBalance(chartAccounts: ReadonlyArray<ChartAccount>, opening
     entry.change.set(key, (entry.change.get(key) ?? money(0)).plus(debit).minus(credit));
   }
 
-  const isPartyAccount = (code: string) => PARTY_BALANCE_ACCOUNTS.some((root) => chart.within(code, root));
+  const isPartyAccount = (code: string) => partyAccounts.some((root) => chart.within(code, root));
   // The amounts of each account's own lines.
   const ownAmounts = new Map<string, Amounts>();
   for (const [code, entry] of own) {
@@ -402,12 +407,14 @@ export function partyLedger(
   chartAccounts: ReadonlyArray<ChartAccount>,
   opening: ReadonlyArray<OpeningBalance>,
   lines: ReadonlyArray<PeriodLine>,
-  accountCode: typeof RECEIVABLE_ACCOUNT | typeof PAYABLE_ACCOUNT,
+  accountCode: string,
   parties: ReadonlyMap<string, PartyInfo>,
+  side?: 'receivable' | 'payable',
 ): PartyLedger {
   const chart = new Chart(chartAccounts);
-  // +1: the balance is debit minus credit (131); -1: credit minus debit (331).
-  const sign = accountCode === RECEIVABLE_ACCOUNT ? 1 : -1;
+  // +1: the balance is debit minus credit (receivable); -1: credit minus debit (payable).
+  const effectiveSide = side ?? (accountCode === RECEIVABLE_ACCOUNT ? 'receivable' : 'payable');
+  const sign = effectiveSide === 'receivable' ? 1 : -1;
   const byParty = new Map<string, { partyId: string | null; opening: DecimalValue; increase: DecimalValue; decrease: DecimalValue }>();
   const of = (partyId: string | null) => {
     const key = partyKey(partyId);

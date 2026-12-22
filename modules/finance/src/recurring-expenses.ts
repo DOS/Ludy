@@ -12,6 +12,7 @@
 //   (org_id, template_id, period_ym), blocking duplicates while pending/approved/executed and allowing regeneration
 //   after rejected/failed/expired proposals. NEVER posts journal_entry or cash_voucher directly; human approval is always required.
 import { sql } from 'kysely';
+import { booksOn, regimeOf } from './books.ts';
 import type { ExpenseBudgetCategory, MemberRole, RecurringExpenseVoucherType } from '@ludy/db';
 import {
   RECURRING_EXPENSE_TEMPLATES_MAX,
@@ -237,12 +238,21 @@ export const financeRecurringExpenseTemplateSetCommand = defineCommand({
 
     const canonicalAmount = canonicalMoney(input.amount);
     const partyId = input.partyId ?? null;
-    const problems = voucherProblems({
-      type: input.voucherType,
-      cashAccount: input.cashAccount,
-      partyId,
-      lines: [{ account: input.expenseAccount, amount: canonicalAmount }],
-    });
+    const today = await databaseToday(ctx.trx);
+    const existingForRegime = input.id ? await templateById(ctx, input.id) : undefined;
+    const entityForRegime = existingForRegime
+      ? existingForRegime.legal_entity_id
+      : await resolveLegalEntity(ctx, input.legalEntityId);
+    const regime = regimeOf(await booksOn(ctx, entityForRegime, today));
+    const problems = voucherProblems(
+      {
+        type: input.voucherType,
+        cashAccount: input.cashAccount,
+        partyId,
+        lines: [{ account: input.expenseAccount, amount: canonicalAmount }],
+      },
+      regime,
+    );
     const firstProblem = problems[0];
     if (firstProblem) {
       throw new DomainError('VOUCHER_INVALID', 422, PROBLEM_MESSAGES[firstProblem](input.voucherType), { problems });
@@ -250,8 +260,6 @@ export const financeRecurringExpenseTemplateSetCommand = defineCommand({
     if (partyId !== null) {
       await assertPartyExists(ctx, partyId);
     }
-
-    const today = await databaseToday(ctx.trx);
 
     if (input.id) {
       const before = await templateById(ctx, input.id);

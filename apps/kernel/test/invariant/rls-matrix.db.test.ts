@@ -222,8 +222,7 @@ const PENDING_TABLES = new Set<string>([
   // #8905 (TT58-1, step 1; Refs #8461): ludy_finance.micro_enterprise_profile graduated to active RLS checks in Step 1.
   // #10102 (Wave 5C-B1, Step 0 #10109 -> Slice 1; Refs #10099): ludy_finance.employee_advance, ludy_finance.expense_claim, and ludy_finance.expense_claim_line graduated to active RLS checks.
   // #10100 (Wave 5C-A1, Step 1; Refs #10099): ludy_finance.recurring_sales_invoice and ludy_finance.recurring_sales_invoice_run graduated to active RLS checks in Step 1.
-  // #11699 (Accounting Partner Connect Slice 1, ADR-0070): append-only tenant-isolated partner API access audit log. Lands before its table.
-  'ludy_finance.partner_access_audit',
+  // #11699 (Accounting Partner Connect Slice 1, graduated from Step 0 #11706, ADR-0070): ludy_finance.partner_access_audit graduated to active APPEND_ONLY RLS checks.
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing policy and append-only FIFO closing layers. Lands before their tables.
   'ludy_finance.stock_costing_policy',
   // #7042 (Optional lot and expiry tracking, Build 14d; Refs #2525): ludy_finance.stock_lot graduated to active RLS checks in Step 1.
@@ -235,11 +234,8 @@ const PENDING_TABLES = new Set<string>([
   // Stage 39A HR (#10359, Step 0 #10367 -> S39A-1): ludy_hr.attendance_bonus_policy and ludy_hr.payroll_branch_allocation graduated to active RLS checks in S39A-1.
   // Stage 39B HR (#10650, Step 0 #10671 -> S39B-1): ludy_hr.staff_expense_claim and ludy_hr.staff_expense_policy graduated to active RLS checks in S39B-1.
   // Stage 39C HR (#10855, Step 0 #10864 -> S39C-1): ludy_hr.commission_plan and ludy_hr.commission_statement_line graduated to active RLS checks in S39C-1.
-  // Stage 40 HR (#11624, Step 0): global mode voluntary payroll deduction rules. Lands before its table.
-  'ludy_hr.global_deduction_rule',
-  // Stage 39D HR (#11135, Step 0): workforce headcount budget lines and monthly payroll budget plans. Land before their tables.
-  'ludy_hr.headcount_budget_line',
-  'ludy_hr.payroll_budget_plan',
+  // Stage 39D HR (#11135, Step 0 #11143 -> S39D-1): ludy_hr.headcount_budget_line and ludy_hr.payroll_budget_plan graduated to active RLS checks in S39D-1.
+  // Stage 40 HR (#11624, Step 0 #11639 -> S40-1): ludy_hr.global_deduction_rule graduated to active RLS checks in S40-1.
   // #10094 (Stage 38B, S38B-1): branch_qr_secret, employee_kiosk_pin, kiosk_device, and kiosk_offline_punch graduated to active RLS checks.
   // Stage 38A HR (#9861, #9869): shift_staffing_target and work_location graduated to active RLS checks in S38A-1.
   // Stage 19 HR (#8004, #8005): timesheet_confirmation and timesheet_period graduated to active RLS checks in S19-1.
@@ -253,22 +249,14 @@ const PENDING_TABLES = new Set<string>([
   // #10368 (Unified org API keys, graduated from Step 0 #10378): ludy_kernel.api_key graduated to active MACHINERY RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
-  // #11758 (Pillar 3 External MCP Connectors, Step 0): org-scoped external Remote MCP server registry, definer-only sealed credentials (MACHINERY), cached tool schemas with per-tool toggles, and human-approved action proposal queue. Land before their tables.
-  'ludy_kernel.external_mcp_action_proposal',
-  'ludy_kernel.external_mcp_server',
-  'ludy_kernel.external_mcp_server_secret',
-  'ludy_kernel.external_mcp_tool',
-  // #11699 (Accounting Partner Connect Slice 1, ADR-0070): legal-entity-scoped OAuth 2.1 partner grants with optional expiry and instant revoke. Lands before its table.
-  'ludy_kernel.partner_grant',
+  // #11758 (Pillar 3 External MCP Connectors, graduated from Step 0 #11796): external_mcp_action_proposal, external_mcp_server, external_mcp_server_secret (MACHINERY), and external_mcp_tool graduated to active RLS checks.
+  // #11699 (Accounting Partner Connect Slice 1, graduated from Step 0 #11706, ADR-0070): ludy_kernel.partner_grant graduated to active RLS checks.
   // #8183 (Zalo OA share-info card, Step 1 graduated from Step 0 #8313): ludy_kernel.contact_share_consent graduated to active RLS checks.
   // #8182 (Zalo OA follower broadcast, Step 1 graduated from Step 0 #8304): ludy_kernel.zalo_broadcast, ludy_kernel.zalo_broadcast_config, and ludy_kernel.zalo_broadcast_opt_out graduated to active RLS checks.
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
   // #9580 (Phase 2A Ludy Messenger core, step 0 #9581 -> step 1; Refs #9274): ludy_messenger.channel, channel_member, message, message_reaction, and read_cursor graduated to active RLS checks.
-  // #11757 (Messenger Pillar 2, step 0): MACHINERY incoming/outgoing webhooks and outbound delivery logs. Land before their tables.
-  'ludy_messenger.incoming_webhook',
-  'ludy_messenger.outgoing_webhook',
-  'ludy_messenger.outgoing_webhook_delivery',
+  // #11757 (Messenger Pillar 2, graduated from Step 0 #11777): ludy_messenger.incoming_webhook, outgoing_webhook, and outgoing_webhook_delivery graduated to active MACHINERY RLS checks.
   // #7656 (the metadata of a member's own notes): ludy_notes.note_meta graduated to active RLS checks.
   // #8344 (Wave 17A Slice 2, step 0 -> Slice 2): ludy_notes.note_share_link and ludy_notes.note_share_otp graduated to active RLS checks.
   // #6748 / #6749 Step 0 -> #6752 (Wave 14A Slice 3, ADR-0067): ludy_notes.todo_feed graduated to active RLS checks.
@@ -292,19 +280,17 @@ const PENDING_TABLES = new Set<string>([
   // #10803 Step 0 (#10807) -> Slice 1 (Wave 35A): ludy_projects.portal_csat_rating graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed + tainted = true.
   // #11031 Step 0 (#10977) -> Slice 1 (Wave 36A): ludy_projects.project_work_order, project_work_order_attachment, and project_work_order_submission graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #11180 Step 0 (#11199) -> Slice 1 (Wave 36B): ludy_projects.portal_messaging_settings, portal_notification, and portal_zns_consent graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + owner/admin write + briefing_sealed_closed.
-  // #11746 (Projects Wave 37A Step 0): per-project budget line table. Lands before its migration.
-  'ludy_projects.project_budget_line',
-  // #11384 Step 0 -> #11385 (Projects Wave 36C Slice 1): project cash advance (TK 141), cash advance settlement, material issue, and material return tables. Land before their migration.
-  'ludy_projects.project_cash_advance',
-  'ludy_projects.project_cash_advance_settlement',
-  'ludy_projects.project_material_issue',
-  'ludy_projects.project_material_return',
+  // #11385 Step 0 (#11384) -> Slice 1 (Wave 36C): ludy_projects.project_cash_advance, project_cash_advance_settlement, project_material_issue, and project_material_return graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
+  // #11763 Step 0 (#11746) -> Slice 1 (Wave 37A): ludy_projects.project_budget_line graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
+  // #11799 (Projects Wave 37C Step 0): per-project defect snag and warranty tables. Land before their migration.
+  'ludy_projects.project_snag',
+  'ludy_projects.project_warranty',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
-  // #11262 (eSign Wave 37 Step 0 -> 37D, 37C, 37A-2): opt-in BYO PDF document sealing config, privacy-preserving page-by-page signer engagement telemetry, and opt-in external template catalog sources. Land before their tables.
-  'ludy_sign.org_seal_config',
-  'ludy_sign.signer_page_view',
+  // #11262 (eSign Wave 37 Step 0 -> 37A-2): opt-in external template catalog sources. Lands before its table.
+  // #11262 Step 0 -> #11285 (eSign Wave 37C Slice 105): ludy_sign.signer_page_view graduated to active RLS checks.
+  // #11262 Step 0 -> #11286 (eSign Wave 37D Slice 106): ludy_sign.org_seal_config graduated to active RLS checks.
   'ludy_sign.template_catalog_source',
   // #10246 Step 0 -> #10247 (eSign Wave 35B Slice 102, Gap A10): ludy_sign.messaging_delivery and ludy_sign.messaging_settings graduated to active RLS checks.
   // #9180 Step 0 -> #9230 (eSign Slice 95d, ADR-0069): ludy_sign.envelope_anchor_receipt graduated to active RLS checks.
@@ -580,8 +566,10 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.project_meta_field_value', () => 'false'], // Projects Wave 24 Slice 1 (#9476 / #9475); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_milestone', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_saved_view', () => 'false'], // Projects Software Delivery Pro (#6483 / #6484 / #6486, ADR-0065); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_snag', () => 'false'], // Projects Wave 37C Step 0 (#11799); per-project defect snags, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_task_field_value', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6620, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_task_label', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_warranty', () => 'false'], // Projects Wave 37C Step 0 (#11799); per-project handover warranties, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_work_order', () => 'false'], // Projects Wave 36A Step 0 (#10977); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_work_order_attachment', () => 'false'], // Projects Wave 36A Step 0 (#10977); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_work_order_submission', () => 'false'], // Projects Wave 36A Step 0 (#10977); read in user and system contexts only, agent contexts read none.
@@ -1027,8 +1015,10 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_projects.project_meta_field_value',
   'ludy_projects.project_milestone',
   'ludy_projects.project_saved_view',
+  'ludy_projects.project_snag',
   'ludy_projects.project_task_field_value',
   'ludy_projects.project_task_label',
+  'ludy_projects.project_warranty',
   'ludy_projects.project_work_order',
   'ludy_projects.project_work_order_attachment',
   'ludy_projects.project_work_order_submission',
@@ -1054,6 +1044,7 @@ const PROJECT_OWNER_WRITE_TABLES = new Set<string>([
   'ludy_projects.project_material_return',
   'ludy_projects.project_meta_field_value',
   'ludy_projects.project_milestone',
+  'ludy_projects.project_warranty',
   'ludy_projects.project_work_order',
   'ludy_projects.project_work_order_attachment',
   'ludy_projects.project_work_order_submission',
@@ -1103,8 +1094,10 @@ const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_projects.project_meta_field_value', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_milestone', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_saved_view', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_snag', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_task_field_value', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_task_label', ['SELECT', 'INSERT', 'DELETE']],
+  ['ludy_projects.project_warranty', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_work_order', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_work_order_attachment', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_work_order_submission', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -4916,7 +4909,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
               client_name: 'Example Accounting Partner',
               consented_by: o.owner,
               scopes: '{finance:partner:read}',
-              expires_at: new Date(Date.now() + 86_400_000 * 30).toISOString(),
+              expires_at: '2027-06-30T00:00:00Z',
             },
           },
         ],
@@ -6148,7 +6141,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #11624 (Stage 40, Step 0): global mode voluntary payroll deduction rule per legal entity (strict owner/admin-only SELECT/INSERT/UPDATE in a user context; apply_tenant_rls, le_scope, mcp_sealed_closed, member_vy_sealed_closed, DELETE false; system and agent contexts read and write none). Omits legal_entity_id for b_legal_entity and created_by for DEFAULT ludy_kernel.ctx_user_id(); active stays 'false' to avoid colliding with the partial unique index on active rules. Lands in PENDING_TABLES before its migration.
+  // #11624 (Stage 40, S40-1): global mode voluntary payroll deduction rule per legal entity (strict owner/admin-only SELECT/INSERT/UPDATE in a user context; apply_tenant_rls, le_scope, mcp_sealed_closed, member_vy_sealed_closed, DELETE false; system and agent contexts read and write none). Omits legal_entity_id for b_legal_entity and created_by for DEFAULT ludy_kernel.ctx_user_id(); active stays 'false' to avoid colliding with the partial unique index on active rules.
   'ludy_hr.global_deduction_rule': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => ({
@@ -7992,7 +7985,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         client_name: 'Example Accounting Partner',
         consented_by: o.owner,
         scopes: '{finance:partner:read}',
-        expires_at: new Date(Date.now() + 86_400_000 * 30).toISOString(),
+        expires_at: '2027-06-30T00:00:00Z',
       },
     }),
   },
@@ -10120,6 +10113,29 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // Projects Wave 37C Step 0 (#11799): per-project defect snag under #2604 project_visibility + user/system read + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_snag': {
+    update: { set: 'title = title', blindSet: "title = 'RLS matrix snag updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          project_id: project.id,
+          seq_no: 1,
+          code: 'SNAG-001',
+          title: 'RLS matrix snag',
+          severity: 'major',
+          status: 'open',
+          origin: 'internal',
+          tainted: 'false',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
   'ludy_projects.project_task': {
     make: (o) => {
       const project = projectsProjectRow(o);
@@ -10185,6 +10201,33 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           title: 'RLS matrix triage item',
           description: 'RLS matrix triage description',
           tainted: 'true',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
+  // Projects Wave 37C Step 0 (#11799): per-project handover warranty under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_warranty': {
+    update: { set: 'title = title', blindSet: "title = 'RLS matrix warranty updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          project_id: project.id,
+          seq_no: 1,
+          code: 'WAR-001',
+          title: 'RLS matrix warranty',
+          warranty_start_on: '2026-12-22',
+          warranty_end_on: '2027-12-22',
+          sla_response_hours: 24,
+          retention_amount: '0.0000',
+          retention_currency: 'VND',
+          retention_status: 'none',
+          maintenance_cadence: 'none',
+          status: 'active',
           created_by: o.owner,
         },
       };
@@ -13859,6 +13902,8 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               ...(table === 'ludy_projects.project_work_order_submission' && 'round_no' in baseRow ? { round_no: ++freshSeqNo } : {}),
               ...(table === 'ludy_projects.portal_csat_rating' && 'target_id' in baseRow ? { target_id: randomUUID() } : {}),
               ...(table === 'ludy_projects.project_budget_line' && 'code' in baseRow ? { code: `BOQ-${String(++freshSeqNo).padStart(2, '0')}` } : {}),
+              ...(table === 'ludy_projects.project_snag' && 'code' in baseRow ? { code: `SNAG-${String('seq_no' in baseRow ? freshSeqNo : ++freshSeqNo).padStart(3, '0')}` } : {}),
+              ...(table === 'ludy_projects.project_warranty' && 'code' in baseRow ? { code: `WAR-${String('seq_no' in baseRow ? freshSeqNo : ++freshSeqNo).padStart(3, '0')}` } : {}),
               ...(extra?.labelId ? { label_id: extra.labelId } : {}),
               ...(extra?.fieldId ? { field_id: extra.fieldId } : {}),
               ...(extra?.goalId ? { goal_id: extra.goalId } : {}),

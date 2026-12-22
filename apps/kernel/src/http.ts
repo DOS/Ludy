@@ -278,6 +278,17 @@ import {
   isValidListeningHookKey,
   verifyListeningWebhookHeaders,
 } from './social-listening-webhook.ts';
+import {
+  MESSENGER_INCOMING_WEBHOOK_HOOK_LIMIT_PER_MINUTE,
+  MESSENGER_INCOMING_WEBHOOK_IP_LIMIT_PER_MINUTE,
+  MESSENGER_INCOMING_WEBHOOK_MAX_BYTES,
+  MESSENGER_INCOMING_WEBHOOK_PATH,
+  MESSENGER_WEBHOOK_TOKEN_HEADER,
+  extractMessengerWebhookToken,
+  handleMessengerIncomingWebhook,
+  isValidMessengerHookKey,
+  sha256HexUtf8,
+} from './messenger-incoming-webhook.ts';
 import { MAX_MISA_AMIS_CALLBACK_BYTES, acceptMisaAmisCallback, unsignedMisaAmisLimiterFor } from './misa-amis-callback.ts';
 import type { AmisCallbackKey } from '@ludy/misa-amis';
 import { FACEBOOK_MAX_NOTICE_BYTES, TELEGRAM_MAX_NOTICE_BYTES, WHATSAPP_MAX_NOTICE_BYTES, ZALO_MAX_NOTICE_BYTES } from '@ludy/channel';
@@ -297,6 +308,7 @@ import type { MailProvider } from './mail.ts';
 import { RateLimiter, type RateLimitDecision } from './rate-limit.ts';
 import { DraftBudget } from './ai-draft-limit.ts';
 import { mountMcp, mountOauthProvider } from './mcp-endpoint.ts';
+import { mountPartnerApiV1 } from './partner-api-v1.ts';
 import type { OauthServer } from './oauth-server.ts';
 import { reviewAnswer, reviewFile, reviewMedia, reviewView, REVIEW_ANSWERS_PER_MINUTE, REVIEW_ANSWERS_PER_TOKEN_PER_MINUTE, REVIEW_FILES_PER_MINUTE, REVIEW_VIEWS_PER_MINUTE } from './review-link.ts';
 import { minutesView, MINUTES_VIEWS_PER_MINUTE } from './minutes-link.ts';
@@ -480,7 +492,9 @@ import {
   projectIntakeView,
 } from './projects-intake-link.ts';
 import {
+  WORK_ORDER_PUBLIC_ATTACHMENT_DELETES_PER_MINUTE,
   WORK_ORDER_PUBLIC_SUBMITS_PER_MINUTE,
+  WORK_ORDER_PUBLIC_TOKEN_ATTACHMENT_DELETES_PER_MINUTE,
   WORK_ORDER_PUBLIC_TOKEN_SUBMITS_PER_MINUTE,
   WORK_ORDER_PUBLIC_TOKEN_UPLOADS_PER_MINUTE,
   WORK_ORDER_PUBLIC_TOKEN_VIEWS_PER_MINUTE,
@@ -489,6 +503,7 @@ import {
   WORK_ORDER_PUBLIC_UPLOADS_PER_MINUTE,
   WORK_ORDER_PUBLIC_VIEWS_PER_MINUTE,
   handleProjectWorkOrderAttachmentDownload,
+  workOrderPublicAttachmentDelete,
   workOrderPublicAttachmentUpload,
   workOrderPublicSubmit,
   workOrderPublicView,
@@ -527,6 +542,9 @@ import {
   SIGN_ATTACHMENTS_PER_MINUTE,
   SIGN_DELEGATES_PER_MINUTE,
   SIGN_COMMENTS_PER_MINUTE,
+  SIGN_ENGAGEMENT_PER_MINUTE,
+  SIGN_TOKEN_ENGAGEMENT_PER_MINUTE,
+  runSignPageEngagement,
   SIGN_DEPOSIT_NOTICE_PER_MINUTE,
   SIGN_DEPOSIT_NOTICE_UPLOADS_MAX,
   SIGN_DEPOSIT_QR_PER_MINUTE,
@@ -653,9 +671,19 @@ import { WEB_MANIFEST_PATH, brandedManifest } from './web-manifest.ts';
 import { opsAlert } from './ops-alert.ts';
 import { shortLinkTarget, SHORT_LINK_HITS_PER_MINUTE } from './short-link.ts';
 import { ORG_SLUG, attachmentDisposition } from './attachment.ts';
-import { createExternalAgentHttpClient, NOOP_EXTERNAL_AGENT_CHAT_PORT, withAiScope, type AiMeter, type ExternalAgentChatPort } from '@ludy/agent';
+import {
+  createExternalAgentConnectorsHttpClient,
+  createExternalAgentHttpClient,
+  NOOP_EXTERNAL_AGENT_CHAT_PORT,
+  NOOP_EXTERNAL_AGENT_CONNECTORS_PORT,
+  withAiScope,
+  type AiMeter,
+  type ExternalAgentChatPort,
+  type ExternalAgentConnectorsPort,
+} from '@ludy/agent';
 import { mountAdsManagedSpendRoutes } from './ads-managed-spend.ts';
 import { mountCoworkerChatRoutes } from './coworker-chat.ts';
+import { mountExternalConnectorRoutes } from './external-connectors.ts';
 import { CRM_DOSSIER_UPLOAD_MAX_BODY_BYTES, handleCrmCompanyDossierUpload } from './crm-company-dossier-http.ts';
 import { handleHrCvExtractPoll, handleHrCvExtractUpload } from './hr-cv-http.ts';
 import { mountMeetingTranscriptExtractRoutes } from './meeting-transcript-extract-http.ts';
@@ -896,6 +924,8 @@ export interface HttpDeps {
     tokenDelegate: RateLimiter;
     comment: RateLimiter;
     tokenComment: RateLimiter;
+    engagement: RateLimiter;
+    tokenEngagement: RateLimiter;
     attachment: RateLimiter;
     tokenAttachment: RateLimiter;
     attachmentUploads: ConcurrencyLimiter;
@@ -976,6 +1006,8 @@ export interface HttpDeps {
     workOrderUploads: RateLimiter;
     workOrderTokenUploads: RateLimiter;
     workOrderUploadSlots: ConcurrencyLimiter;
+    workOrderAttachmentDeletes: RateLimiter;
+    workOrderTokenAttachmentDeletes: RateLimiter;
   }>;
   // Per-client rate limiters for Notes public read-only share link routes (#8344, Wave 17A Slice 2).
   noteShareLimits?: Partial<{
@@ -1119,6 +1151,8 @@ export interface HttpDeps {
   socialListeningNow?: () => number;
   // External AI coworker chat gateway port (#5682); defaults to NOOP_EXTERNAL_AGENT_CHAT_PORT when AGENT_GATEWAY_URL is unset.
   externalAgentChat?: ExternalAgentChatPort | null;
+  // External AI agent connectors bridge port (#11756); defaults to NOOP_EXTERNAL_AGENT_CONNECTORS_PORT when AGENT_GATEWAY_URL is unset.
+  externalAgentConnectors?: ExternalAgentConnectorsPort | null;
   coworkerChatConcurrency?: ConcurrencyLimiter;
 }
 
@@ -1867,6 +1901,12 @@ export function createHttpApp(deps: HttpDeps) {
       serverVersion: config.LUDY_BUILD ?? 'dev',
       draftBudget: drafts,
     });
+    mountPartnerApiV1(app, {
+      config,
+      runtime,
+      oauth: deps.oauth,
+      clientKey: (c) => clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)),
+    });
   }
 
   // OpenAI Apps / Connectors Directory domain verification challenge (#9027, docs/plan/mcp-directory-submission.md):
@@ -1907,6 +1947,8 @@ export function createHttpApp(deps: HttpDeps) {
       aiEnabled: deps.aiEnabled,
       // The MCP endpoint and its authorization server are on (OAUTH_SERVER=on, #2975): Settings then lists the connected AI apps.
       mcpEnabled: deps.oauth !== undefined,
+      // External Agent Gateway (DOS Claw) is configured (AGENT_GATEWAY_URL, #5682, #11756); false in standalone self-host mode.
+      externalAgentEnabled: Boolean(config.externalAgentGateway),
       // presigned: the app uploads to a staging key and downloads from the bucket (plan §7.6); direct: through the kernel.
       uploads: store.direct ? 'presigned' : 'direct',
       // Active Social video upload ceiling in bytes (#414; up to 500 MiB, configurable via SOCIAL_VIDEO_MAX_BYTES).
@@ -2729,6 +2771,77 @@ export function createHttpApp(deps: HttpDeps) {
         return problem(c, error);
       }
     });
+  }
+
+  // Messenger Pillar 2 channel-scoped Incoming Webhook ingress (#11757):
+  // Enforces pre-body hookKey & token format check, per-IP and per-hookKey-hash rate limits, 32 KB body cap,
+  // constant-time SHA-256 token verification (with 24h rotation grace), and Zod App Card validation.
+  if (runtime.installed('messenger')) {
+    const messengerWebhookIpLimit = new RateLimiter({ perMinute: MESSENGER_INCOMING_WEBHOOK_IP_LIMIT_PER_MINUTE });
+    const messengerWebhookHookLimit = new RateLimiter({ perMinute: MESSENGER_INCOMING_WEBHOOK_HOOK_LIMIT_PER_MINUTE });
+    const messengerBilling = deps.billing ?? { entitlements: async () => ['full'] };
+
+    app.post(
+      MESSENGER_INCOMING_WEBHOOK_PATH,
+      async (c, next) => {
+        const hookKey = c.req.param('hookKey') ?? '';
+        const token = extractMessengerWebhookToken({
+          authorization: c.req.header('authorization'),
+          webhookToken: c.req.header(MESSENGER_WEBHOOK_TOKEN_HEADER),
+        });
+        if (!isValidMessengerHookKey(hookKey) || !token) {
+          c.header('connection', 'close');
+          return c.json({ code: 'UNAUTHORIZED' }, 401);
+        }
+        const ipDecision = messengerWebhookIpLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!ipDecision.allowed) {
+          warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+          c.header('retry-after', String(ipDecision.retryAfterSeconds));
+          c.header('connection', 'close');
+          return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: ipDecision.retryAfterSeconds }, 429);
+        }
+        const hookDecision = messengerWebhookHookLimit.take(sha256HexUtf8(hookKey));
+        if (!hookDecision.allowed) {
+          c.header('retry-after', String(hookDecision.retryAfterSeconds));
+          c.header('connection', 'close');
+          return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: hookDecision.retryAfterSeconds }, 429);
+        }
+        await next();
+      },
+      bodyLimit({ maxSize: MESSENGER_INCOMING_WEBHOOK_MAX_BYTES }),
+      async (c) => {
+        try {
+          const hookKey = c.req.param('hookKey') ?? '';
+          const token = extractMessengerWebhookToken({
+            authorization: c.req.header('authorization'),
+            webhookToken: c.req.header(MESSENGER_WEBHOOK_TOKEN_HEADER),
+          });
+          if (!token) {
+            return c.json({ code: 'UNAUTHORIZED' }, 401);
+          }
+          const rawBytes = new Uint8Array(await c.req.arrayBuffer());
+          let rawBody: string;
+          try {
+            rawBody = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(rawBytes);
+          } catch {
+            return c.json({ code: 'INVALID_PAYLOAD' }, 400);
+          }
+          const outcome = await handleMessengerIncomingWebhook(
+            { runtime, billing: messengerBilling },
+            {
+              hookKey,
+              token,
+              rawBody,
+              idempotencyKeyHeader: c.req.header('idempotency-key'),
+            },
+          );
+          c.header('cache-control', 'no-store');
+          return c.json(outcome.body, outcome.status);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
   }
 
   // Vendor-neutral optional signed webhook port for external OIDC organization lifecycle events (ADR-0068 Step 2, #8037).
@@ -3719,6 +3832,8 @@ export function createHttpApp(deps: HttpDeps) {
     const signTokenDelegateLimit = deps.signLimits?.tokenDelegate ?? new RateLimiter({ perMinute: SIGN_TOKEN_DELEGATES_PER_MINUTE });
     const signCommentLimit = deps.signLimits?.comment ?? new RateLimiter({ perMinute: SIGN_COMMENTS_PER_MINUTE });
     const signTokenCommentLimit = deps.signLimits?.tokenComment ?? new RateLimiter({ perMinute: SIGN_TOKEN_COMMENTS_PER_MINUTE });
+    const signEngagementLimit = deps.signLimits?.engagement ?? new RateLimiter({ perMinute: SIGN_ENGAGEMENT_PER_MINUTE });
+    const signTokenEngagementLimit = deps.signLimits?.tokenEngagement ?? new RateLimiter({ perMinute: SIGN_TOKEN_ENGAGEMENT_PER_MINUTE });
     const signAttachmentLimit = deps.signLimits?.attachment ?? new RateLimiter({ perMinute: SIGN_ATTACHMENTS_PER_MINUTE });
     const signTokenAttachmentLimit = deps.signLimits?.tokenAttachment ?? new RateLimiter({ perMinute: SIGN_TOKEN_ATTACHMENTS_PER_MINUTE });
     const signAttachmentUploads = deps.signLimits?.attachmentUploads ?? new ConcurrencyLimiter({ total: SIGN_ATTACHMENT_UPLOADS_MAX, perKey: SIGN_ATTACHMENT_UPLOADS_MAX });
@@ -3915,6 +4030,22 @@ export function createHttpApp(deps: HttpDeps) {
         if (res.status === 'rate_limited') return signRateLimited(c, res.retryAfterSeconds);
         if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
         return c.json(res.result);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/public/sign/engagement', signEdgeGuard(signEngagementLimit), signBodyLimit(2048), async (c) => {
+      try {
+        const res = await runSignPageEngagement(
+          runtime,
+          signBilling,
+          await c.req.json().catch(() => null),
+          (hash) => signTokenEngagementLimit.take(hash),
+        );
+        if (res.status === 'not_found') return signOpaqueNotFound(c);
+        if (res.status === 'rate_limited') return signRateLimited(c, res.retryAfterSeconds);
+        return c.body(null, 204);
       } catch (error) {
         return problem(c, error);
       }
@@ -5130,6 +5261,12 @@ export function createHttpApp(deps: HttpDeps) {
         total: WORK_ORDER_PUBLIC_UPLOAD_MAX_CONCURRENT,
         perKey: WORK_ORDER_PUBLIC_UPLOAD_PER_IP_CONCURRENT,
       });
+    const workOrderAttachmentDeleteLimit =
+      deps.portalLimits?.workOrderAttachmentDeletes ??
+      new RateLimiter({ perMinute: WORK_ORDER_PUBLIC_ATTACHMENT_DELETES_PER_MINUTE });
+    const workOrderTokenAttachmentDeleteLimit =
+      deps.portalLimits?.workOrderTokenAttachmentDeletes ??
+      new RateLimiter({ perMinute: WORK_ORDER_PUBLIC_TOKEN_ATTACHMENT_DELETES_PER_MINUTE });
 
     const setPortalSecurityHeaders = (c: Context) => {
       setRoadmapSecurityHeaders(c);
@@ -5796,6 +5933,38 @@ export function createHttpApp(deps: HttpDeps) {
           if (res.status === 'conflict') return c.json({ code: res.code, message: res.message }, 409);
           if (res.status === 'validation_error') return c.json({ code: res.code, message: res.message }, 422);
           return c.json(res.result, 201);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    app.delete(
+      '/api/projects/work-order/attachments/:id',
+      portalEdgeGuard(workOrderAttachmentDeleteLimit),
+      workOrderPreBodyTokenGuard(workOrderTokenAttachmentDeleteLimit),
+      portalBodyLimit(2048),
+      async (c) => {
+        try {
+          const headerToken = c.req.header(WORK_ORDER_TOKEN_HEADER)?.trim() ?? '';
+          const headerTokenAlreadyCharged =
+            headerToken.length > 0 && PROJECT_WORK_ORDER_TOKEN_PATTERN.test(headerToken);
+          const attachmentId = c.req.param('id')?.trim() ?? '';
+          const res = await workOrderPublicAttachmentDelete(
+            runtime,
+            store,
+            { token: headerToken, attachmentId },
+            headerTokenAlreadyCharged
+              ? undefined
+              : (tokenHash) => workOrderTokenAttachmentDeleteLimit.take(tokenHash),
+          );
+          if (res.status === 'not_found') return workOrderOpaqueInvalid(c);
+          if (res.status === 'attachment_not_found') {
+            return c.json({ code: res.code, message: res.message }, 404);
+          }
+          if (res.status === 'rate_limited') return roadmapRateLimited(c, res.retryAfterSeconds);
+          if (res.status === 'conflict') return c.json({ code: res.code, message: res.message }, 409);
+          return c.json(res.result, 200);
         } catch (error) {
           return problem(c, error);
         }
@@ -8093,6 +8262,17 @@ export function createHttpApp(deps: HttpDeps) {
     externalAgentChat,
     aiMeter: deps.aiMeter,
     turnSlots: deps.coworkerChatConcurrency,
+    problem,
+  });
+  const externalAgentConnectors =
+    deps.externalAgentConnectors ??
+    (config.externalAgentGateway
+      ? createExternalAgentConnectorsHttpClient(config.externalAgentGateway)
+      : NOOP_EXTERNAL_AGENT_CONNECTORS_PORT);
+  mountExternalConnectorRoutes(app, {
+    config,
+    runtime,
+    externalAgentConnectors,
     problem,
   });
   mountAdsManagedSpendRoutes(app, { runtime, problem });

@@ -102,7 +102,7 @@ suite('Analytics V1 Wave 1 Slice 2B BigQuery push-down and D-3 byte caps (#9128)
     const url = new URL(adminUrl);
     url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     url.password = 'test-app-pw';
-    pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds);
+    pool = createDbPool({ connectionString: url.toString(), max: 6 }, dbIds);
 
     rt = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...analyticsCommands],
@@ -539,20 +539,22 @@ suite('Analytics V1 Wave 1 Slice 2B BigQuery push-down and D-3 byte caps (#9128)
     );
 
     const actualBilledPerQuery = 100 * 1_048_576; // 100 MiB actual vs 1 GiB reserved.
+    let barrierReleased = false;
     let releaseBarrier!: () => void;
     const barrier = new Promise<void>((resolve) => {
       releaseBarrier = resolve;
     });
     let arrived = 0;
-    let allThreeArrived!: () => void;
-    const threeInFlight = new Promise<void>((resolve) => {
-      allThreeArrived = resolve;
+    let rejectedBeforeBarrier = 0;
+    let markAllDecided!: () => void;
+    const allDecided = new Promise<void>((resolve) => {
+      markAllDecided = resolve;
     });
 
     const fake = makeFakeBigQueryClient(async (req, idx) => {
       arrived += 1;
-      if (arrived === 3) {
-        allThreeArrived();
+      if (!barrierReleased && arrived + rejectedBeforeBarrier === 5) {
+        markAllDecided();
       }
       await barrier;
       return {
@@ -577,24 +579,41 @@ suite('Analytics V1 Wave 1 Slice 2B BigQuery push-down and D-3 byte caps (#9128)
           usageDate: '2026-12-20',
           idempotencyKey: randomUUID(),
         },
+      }).catch((error: unknown) => {
+        if (!barrierReleased) {
+          rejectedBeforeBarrier += 1;
+          if (arrived + rejectedBeforeBarrier === 5) {
+            markAllDecided();
+          }
+        }
+        throw error;
       }),
     );
 
     const settledPromise = Promise.allSettled(attempts);
 
-    await threeInFlight;
+    try {
+      // Wait until all 5 concurrent attempts have either entered client.query() (parked at barrier)
+      // or rejected with 429; releasing barrier earlier lets a reconciled 100 MiB query free quota
+      // before a lagging 4th/5th attempt reaches analytics.bigquery.reserve.
+      await allDecided;
 
-    // While 3 queries are still in-flight, all 3 GiB are reserved so remainingBytesToday is 0.
-    const midUsage = await rt.execute<AnalyticsBigQueryUsageView>(
-      'analytics.bigquery.usage',
-      { connectionId: source.id, usageDate: '2026-12-20' },
-      { actor: asUser(owner), orgId: org.orgId },
-    );
-    expect(midUsage.bytesBilled).toBe(GIB * 3);
-    expect(midUsage.remainingBytesToday).toBe(0);
-    expect(midUsage.queryCount).toBe(0);
+      expect(arrived).toBe(3);
+      expect(rejectedBeforeBarrier).toBe(2);
 
-    releaseBarrier();
+      // While 3 queries are still in-flight, all 3 GiB are reserved so remainingBytesToday is 0.
+      const midUsage = await rt.execute<AnalyticsBigQueryUsageView>(
+        'analytics.bigquery.usage',
+        { connectionId: source.id, usageDate: '2026-12-20' },
+        { actor: asUser(owner), orgId: org.orgId },
+      );
+      expect(midUsage.bytesBilled).toBe(GIB * 3);
+      expect(midUsage.remainingBytesToday).toBe(0);
+      expect(midUsage.queryCount).toBe(0);
+    } finally {
+      barrierReleased = true;
+      releaseBarrier();
+    }
     const settled = await settledPromise;
 
     const fulfilled = settled.filter((r) => r.status === 'fulfilled');

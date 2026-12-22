@@ -64,6 +64,23 @@ export type Refine<Table, R extends Refinement<Table, R, ByTrigger>, ByTrigger e
 };
 type Tables<R extends { [K in keyof R]: K extends keyof G.Database ? unknown : 'not a table of the generated Database' }> = R;
 
+export const PARTNER_ACCESS_AUDIT_SCOPES = [
+  'finance:partner:read',
+  'finance:partner:dossier',
+  'finance:partner:doc-request',
+  'finance:partner:propose',
+] as const;
+export type PartnerAccessAuditScope = (typeof PARTNER_ACCESS_AUDIT_SCOPES)[number];
+export const PARTNER_ACCESS_AUDIT_HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] as const;
+export type PartnerAccessAuditHttpMethod = (typeof PARTNER_ACCESS_AUDIT_HTTP_METHODS)[number];
+export type PartnerAccessAuditTable = Refine<
+  G.FinancePartnerAccessAuditTable,
+  {
+    scope_used: ColumnType<PartnerAccessAuditScope | null, PartnerAccessAuditScope | null, never>;
+    http_method: ColumnType<PartnerAccessAuditHttpMethod, PartnerAccessAuditHttpMethod, never>;
+  }
+>;
+
 export const MEMBER_ROLES = ['owner', 'admin', 'member', 'viewer'] as const;
 export type MemberRole = (typeof MEMBER_ROLES)[number];
 export const ACTOR_TYPES = ['user', 'system', 'agent'] as const;
@@ -449,6 +466,36 @@ export type ExternalCallTable = Refine<
   }
 >;
 
+// Pillar 3 External MCP Connectors (#11758).
+export const EXTERNAL_MCP_AUTH_MODES = ['none', 'bearer', 'oauth_bearer'] as const;
+export type ExternalMcpAuthMode = (typeof EXTERNAL_MCP_AUTH_MODES)[number];
+export const EXTERNAL_MCP_SERVER_STATUSES = ['pending', 'connected', 'error', 'disabled'] as const;
+export type ExternalMcpServerStatus = (typeof EXTERNAL_MCP_SERVER_STATUSES)[number];
+export const EXTERNAL_MCP_TOOL_ACCESS_MODES = ['read_only', 'approval_required'] as const;
+export type ExternalMcpToolAccessMode = (typeof EXTERNAL_MCP_TOOL_ACCESS_MODES)[number];
+export const EXTERNAL_MCP_PROPOSAL_STATUSES = ['pending', 'approved', 'rejected', 'executed', 'failed', 'unknown'] as const;
+export type ExternalMcpProposalStatus = (typeof EXTERNAL_MCP_PROPOSAL_STATUSES)[number];
+
+export type ExternalMcpServerTable = Refine<
+  G.KernelExternalMcpServerTable,
+  {
+    auth_mode: Generated<ExternalMcpAuthMode>;
+    status: Generated<ExternalMcpServerStatus>;
+  }
+>;
+export type ExternalMcpToolTable = Refine<
+  G.KernelExternalMcpToolTable,
+  {
+    access_mode: Generated<ExternalMcpToolAccessMode>;
+  }
+>;
+export type ExternalMcpActionProposalTable = Refine<
+  G.KernelExternalMcpActionProposalTable,
+  {
+    status: Generated<ExternalMcpProposalStatus>;
+  }
+>;
+
 // Outbound mail (Email plan §3.2-3.3, #538): one row per mail, and the addresses an org must not mail.
 export const MAIL_STREAMS = ['system', 'transactional', 'marketing'] as const;
 export const MAIL_STATUSES = ['queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'suppressed', 'failed', 'ambiguous'] as const;
@@ -570,7 +617,7 @@ export interface StoredCashVoucherFxSettlement {
   settlementRate: string;
   bookVnd: string;
   paidVnd: string;
-  fxDiffAccount: '515' | '635' | null;
+  fxDiffAccount: '515' | '635' | '7050' | '7150' | null;
   fxDiffVnd: string;
 }
 
@@ -616,8 +663,7 @@ export type CashForecastItemTable = Refine<
 >;
 
 // Standalone TK 141 Employee Advances & Multi-line Expense Claims (#10102, Wave 5C-B1; Refs #10099).
-export const EMPLOYEE_ADVANCE_CURRENCIES = ['VND'] as const;
-export type EmployeeAdvanceCurrency = (typeof EMPLOYEE_ADVANCE_CURRENCIES)[number];
+// currency widened to ISO-4217 enforced against tenant.base_currency in Slice 4 (#11185).
 export const EMPLOYEE_ADVANCE_STATUSES = ['draft', 'pending_approval', 'disbursed', 'partially_settled', 'settled', 'cancelled'] as const;
 export type EmployeeAdvanceStatus = (typeof EMPLOYEE_ADVANCE_STATUSES)[number];
 export const EXPENSE_CLAIM_KINDS = ['advance_settlement', 'direct_reimbursement'] as const;
@@ -632,7 +678,6 @@ export type ExpenseClaimLinePaymentMethod = (typeof EXPENSE_CLAIM_LINE_PAYMENT_M
 export type EmployeeAdvanceTable = Refine<
   G.FinanceEmployeeAdvanceTable,
   {
-    currency: ColumnType<EmployeeAdvanceCurrency, EmployeeAdvanceCurrency | undefined, EmployeeAdvanceCurrency>;
     status: ColumnType<EmployeeAdvanceStatus, EmployeeAdvanceStatus | undefined, EmployeeAdvanceStatus>;
   }
 >;
@@ -833,7 +878,7 @@ export type HouseholdRuleStatus = (typeof HOUSEHOLD_RULE_STATUSES)[number];
 export type HouseholdExpenseGroup = (typeof HOUSEHOLD_EXPENSE_GROUPS)[number];
 export type HouseholdBook = (typeof HOUSEHOLD_BOOKS)[number];
 export type HouseholdReturnForm = (typeof HOUSEHOLD_RETURN_FORMS)[number];
-export const STOCK_MOVE_SOURCES = ['document_line', 'manual', 'reversal', 'order_line', 'count', 'crm_order_line', 'sale_return', 'transfer'] as const;
+export const STOCK_MOVE_SOURCES = ['document_line', 'manual', 'manual_return', 'reversal', 'order_line', 'count', 'crm_order_line', 'sale_return', 'transfer'] as const;
 export type StockMoveSource = (typeof STOCK_MOVE_SOURCES)[number];
 export const STOCK_TRANSFER_STATUSES = ['draft', 'confirmed', 'cancelled'] as const;
 export type StockTransferStatus = (typeof STOCK_TRANSFER_STATUSES)[number];
@@ -1257,8 +1302,8 @@ export type IntakeItemTable = Refine<
   'legal_entity_id'
 >;
 
-// The charts of accounts Ludy knows (#1403): a regime and its version. Read only for tenant roles.
-export const BOOKS_REGIMES = ['tt133', 'tt99'] as const;
+// The charts of accounts Ludy knows (#1403, #11393): a regime and its version. Read only for tenant roles.
+export const BOOKS_REGIMES = ['tt133', 'tt99', 'us_gaap', 'uk_gaap', 'ifrs_sme'] as const;
 export type BooksRegime = (typeof BOOKS_REGIMES)[number];
 export type ChartTable = Refine<G.FinanceChartTable, { regime: ColumnType<BooksRegime, never, never> }>;
 // The chart an entity's books follow from a fiscal year on (no row: TT133 2026.1). Read only for tenant roles.
@@ -1605,9 +1650,20 @@ export type CrmDealTable = Refine<G.CrmDealTable, { actor_origin: Generated<Acto
 export const QUOTE_STATUSES = ['draft', 'sent', 'accepted', 'declined', 'superseded'] as const;
 export const QUOTE_SENT_VIA = ['link', 'email'] as const;
 export const QUOTE_LINE_KINDS = ['item', 'text'] as const;
+export const QUOTE_PAYMENT_STATUSES = ['unpaid', 'proposed', 'paid'] as const;
+export const QUOTE_PAYMENT_PROPOSED_SOURCES = ['bank_feed', 'payment_collection'] as const;
+export const QUOTE_PAYMENT_PAID_SOURCES = ['bank_feed', 'payment_collection', 'manual'] as const;
 export type CrmQuoteTable = Refine<
   G.CrmQuoteTable,
-  { status: Generated<(typeof QUOTE_STATUSES)[number]>; sent_via: (typeof QUOTE_SENT_VIA)[number] | null; actor_origin: Generated<ActorOrigin> }
+  {
+    status: Generated<(typeof QUOTE_STATUSES)[number]>;
+    sent_via: (typeof QUOTE_SENT_VIA)[number] | null;
+    actor_origin: Generated<ActorOrigin>;
+    payment_status: Generated<(typeof QUOTE_PAYMENT_STATUSES)[number]>;
+    payment_proposed_source: (typeof QUOTE_PAYMENT_PROPOSED_SOURCES)[number] | null;
+    payment_dismissed_source: (typeof QUOTE_PAYMENT_PROPOSED_SOURCES)[number] | null;
+    payment_paid_source: (typeof QUOTE_PAYMENT_PAID_SOURCES)[number] | null;
+  }
 >;
 export type CrmQuoteLineTable = Refine<G.CrmQuoteLineTable, { kind: (typeof QUOTE_LINE_KINDS)[number]; actor_origin: Generated<ActorOrigin> }>;
 // The sales order of an accepted quote (#2696, ADR-0050): confirmed until a person cancels it; a person records how the customer's yes arrived.
@@ -2143,7 +2199,7 @@ export const EMAIL_AB_PHASES = ['test', 'remainder'] as const;
 export type EmailAbPhase = (typeof EMAIL_AB_PHASES)[number];
 export const EMAIL_LINK_AB_VARIANTS = ['', 'A', 'B', 'winner'] as const;
 export type EmailLinkAbVariant = (typeof EMAIL_LINK_AB_VARIANTS)[number];
-export const EMAIL_SEQUENCE_TRIGGER_KINDS = ['topic_subscribed'] as const;
+export const EMAIL_SEQUENCE_TRIGGER_KINDS = ['topic_subscribed', 'tag_added', 'deal_won', 'deal_lost', 'manual_api'] as const;
 export type EmailSequenceTriggerKind = (typeof EMAIL_SEQUENCE_TRIGGER_KINDS)[number];
 export const EMAIL_SEQUENCE_STATUSES = ['draft', 'pending_approval', 'active', 'paused', 'archived'] as const;
 export type EmailSequenceStatus = (typeof EMAIL_SEQUENCE_STATUSES)[number];
@@ -2840,6 +2896,28 @@ export type HrCommissionStatementLineTable = Refine<
   },
   'legal_entity_id'
 >;
+export const HR_BUDGET_SCOPE_TYPES = ['org', 'department', 'work_location'] as const;
+export type HrBudgetScopeType = (typeof HR_BUDGET_SCOPE_TYPES)[number];
+export const HR_BUDGET_STATUSES = ['active', 'archived'] as const;
+export type HrBudgetStatus = (typeof HR_BUDGET_STATUSES)[number];
+export type HrPayrollBudgetPlanTable = Refine<
+  G.HrPayrollBudgetPlanTable,
+  {
+    scope_type: HrBudgetScopeType;
+    status: Generated<HrBudgetStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export type HrHeadcountBudgetLineTable = Refine<
+  G.HrHeadcountBudgetLineTable,
+  {
+    scope_type: HrBudgetScopeType;
+    status: Generated<HrBudgetStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
 export const HR_ADDENDUM_STATUSES = ['draft', 'issued', 'voided'] as const;
 export type HrAddendumStatus = (typeof HR_ADDENDUM_STATUSES)[number];
 export const HR_ADDENDUM_ESIGN_STATUSES = ['pending_sign', 'completed', 'declined', 'voided', 'expired'] as const;
@@ -2887,6 +2965,7 @@ export type HrContractorPayoutTable = Refine<
     cost_function: Generated<(typeof HR_PAY_FUNCTIONS)[number]>;
     status: Generated<HrContractorPayoutStatus>;
     payment_method: Generated<HrContractorPaymentMethod>;
+    localization_pack: Generated<LocalizationPack>;
     legal_entity_id: LegalEntityColumn;
   },
   'legal_entity_id'
@@ -3183,7 +3262,26 @@ export type HrRecordMinutesTable = Refine<
   },
   'legal_entity_id'
 >;
-export type HrPayrollRunTable = Refine<G.HrPayrollRunTable, { status: Generated<(typeof HR_RUN_STATUSES)[number]> }>;
+export const HR_GLOBAL_DEDUCTION_RULE_KINDS = ['withholding_tax', 'benefit_deduction', 'other_deduction'] as const;
+export type HrGlobalDeductionRuleKind = (typeof HR_GLOBAL_DEDUCTION_RULE_KINDS)[number];
+export const HR_GLOBAL_DEDUCTION_CALC_MODES = ['flat', 'pct_of_gross'] as const;
+export type HrGlobalDeductionCalcMode = (typeof HR_GLOBAL_DEDUCTION_CALC_MODES)[number];
+export type HrGlobalDeductionRuleTable = Refine<
+  G.HrGlobalDeductionRuleTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    kind: HrGlobalDeductionRuleKind;
+    calc_mode: HrGlobalDeductionCalcMode;
+  },
+  'legal_entity_id'
+>;
+export type HrPayrollRunTable = Refine<
+  G.HrPayrollRunTable,
+  {
+    status: Generated<(typeof HR_RUN_STATUSES)[number]>;
+    localization_pack: ColumnType<LocalizationPack, LocalizationPack | undefined, G.NotGranted>;
+  }
+>;
 export type HrPayrollLineTable = Refine<
   G.HrPayrollLineTable,
   { kind: ColumnType<(typeof HR_LINE_KINDS)[number], (typeof HR_LINE_KINDS)[number] | undefined, never>; status: Generated<(typeof HR_LINE_STATUSES)[number]> }
@@ -3769,6 +3867,100 @@ export type ProjectsProjectWorkOrderAttachmentTable = Refine<
   }
 >;
 
+export const PROJECT_CASH_ADVANCE_STATUSES = [
+  'open',
+  'partially_settled',
+  'settled',
+  'cancelled',
+] as const;
+export type ProjectCashAdvanceStatus = (typeof PROJECT_CASH_ADVANCE_STATUSES)[number];
+
+export type ProjectsProjectCashAdvanceTable = Refine<
+  G.ProjectsProjectCashAdvanceTable,
+  {
+    currency: Generated<ProjectBudgetCurrency>;
+    status: Generated<ProjectCashAdvanceStatus>;
+  }
+>;
+
+export const PROJECT_CASH_ADVANCE_SETTLEMENT_KINDS = [
+  'expense_receipt',
+  'cash_return',
+] as const;
+export type ProjectCashAdvanceSettlementKind =
+  (typeof PROJECT_CASH_ADVANCE_SETTLEMENT_KINDS)[number];
+
+export type ProjectsProjectCashAdvanceSettlementTable = Refine<
+  G.ProjectsProjectCashAdvanceSettlementTable,
+  {
+    settlement_kind: ProjectCashAdvanceSettlementKind;
+  }
+>;
+
+export const PROJECT_MATERIAL_ISSUE_SOURCE_KINDS = ['manual', 'finance_stock'] as const;
+export type ProjectMaterialIssueSourceKind = (typeof PROJECT_MATERIAL_ISSUE_SOURCE_KINDS)[number];
+
+export const PROJECT_MATERIAL_ISSUE_STATUSES = [
+  'issued',
+  'partially_returned',
+  'fully_returned',
+  'voided',
+] as const;
+export type ProjectMaterialIssueStatus = (typeof PROJECT_MATERIAL_ISSUE_STATUSES)[number];
+
+export type ProjectsProjectMaterialIssueTable = Refine<
+  G.ProjectsProjectMaterialIssueTable,
+  {
+    source_kind: Generated<ProjectMaterialIssueSourceKind>;
+    currency: Generated<ProjectBudgetCurrency>;
+    status: Generated<ProjectMaterialIssueStatus>;
+  }
+>;
+
+export const PROJECT_MATERIAL_RETURN_KINDS = ['partial_return', 'full_return', 'void'] as const;
+export type ProjectMaterialReturnKind = (typeof PROJECT_MATERIAL_RETURN_KINDS)[number];
+
+export type ProjectsProjectMaterialReturnTable = Refine<
+  G.ProjectsProjectMaterialReturnTable,
+  {
+    return_kind: Generated<ProjectMaterialReturnKind>;
+  }
+>;
+
+export const PROJECT_BUDGET_LINE_CATEGORIES = [
+  'materials',
+  'subcontractor',
+  'labor',
+  'equipment',
+  'travel',
+  'software',
+  'overhead',
+  'other',
+] as const;
+export type ProjectBudgetLineCategory = (typeof PROJECT_BUDGET_LINE_CATEGORIES)[number];
+
+export const PROJECT_BUDGET_LINE_SOURCE_KINDS = [
+  'manual',
+  'crm_quote',
+  'change_order',
+  'csv_import',
+  'template',
+] as const;
+export type ProjectBudgetLineSourceKind = (typeof PROJECT_BUDGET_LINE_SOURCE_KINDS)[number];
+
+export const PROJECT_BUDGET_LINE_STATUSES = ['active', 'locked', 'archived'] as const;
+export type ProjectBudgetLineStatus = (typeof PROJECT_BUDGET_LINE_STATUSES)[number];
+
+export type ProjectsProjectBudgetLineTable = Refine<
+  G.ProjectsProjectBudgetLineTable,
+  {
+    category: ProjectBudgetLineCategory;
+    currency: Generated<ProjectBudgetCurrency>;
+    source_kind: Generated<ProjectBudgetLineSourceKind>;
+    status: Generated<ProjectBudgetLineStatus>;
+  }
+>;
+
 export const PORTAL_UPDATE_STATUSES = ['draft', 'published'] as const;
 export type PortalUpdateStatus = (typeof PORTAL_UPDATE_STATUSES)[number];
 
@@ -4339,6 +4531,16 @@ export type SignMessagingKind = (typeof SIGN_MESSAGING_KINDS)[number];
 export const SIGN_MESSAGING_STATUSES = ['queued', 'claimed', 'sent', 'failed', 'unknown'] as const;
 export type SignMessagingStatus = (typeof SIGN_MESSAGING_STATUSES)[number];
 
+export const SIGN_SEAL_MODES = ['self_signed', 'pkcs12', 'csc'] as const;
+export type SignSealMode = (typeof SIGN_SEAL_MODES)[number];
+
+export type SignOrgSealConfigTable = Refine<
+  G.SignOrgSealConfigTable,
+  {
+    mode: Generated<SignSealMode>;
+  }
+>;
+
 export type SignMessagingDeliveryTable = Refine<
   G.SignMessagingDeliveryTable,
   {
@@ -4484,7 +4686,7 @@ export const MESSENGER_OBJECT_TYPES = [
 export type MessengerObjectType = (typeof MESSENGER_OBJECT_TYPES)[number];
 export const MESSENGER_CHANNEL_MEMBER_ROLES = ['owner', 'member'] as const;
 export type MessengerChannelMemberRole = (typeof MESSENGER_CHANNEL_MEMBER_ROLES)[number];
-export const MESSENGER_MESSAGE_SENDER_KINDS = ['user', 'vy', 'system'] as const;
+export const MESSENGER_MESSAGE_SENDER_KINDS = ['user', 'vy', 'system', 'app'] as const;
 export type MessengerMessageSenderKind = (typeof MESSENGER_MESSAGE_SENDER_KINDS)[number];
 
 export type MessengerChannelTable = Refine<
@@ -4608,6 +4810,8 @@ type Refined = Tables<{
   'ludy_hr.employee_profile_change_request': HrEmployeeProfileChangeRequestTable;
   'ludy_hr.employee_recognition_discipline': HrEmployeeRecognitionDisciplineTable;
   'ludy_hr.employment_letter_request': HrEmploymentLetterRequestTable;
+  'ludy_hr.global_deduction_rule': HrGlobalDeductionRuleTable;
+  'ludy_hr.headcount_budget_line': HrHeadcountBudgetLineTable;
   'ludy_hr.interview_booking_link': HrInterviewBookingLinkTable;
   'ludy_hr.interview_scorecard': HrInterviewScorecardTable;
   'ludy_hr.job_offer': HrJobOfferTable;
@@ -4628,6 +4832,7 @@ type Refined = Tables<{
   'ludy_hr.payroll_adjustment_item': HrPayrollAdjustmentItemTable;
   'ludy_hr.payroll_bank_template': HrPayrollBankTemplateTable;
   'ludy_hr.payroll_branch_allocation': HrPayrollBranchAllocationTable;
+  'ludy_hr.payroll_budget_plan': HrPayrollBudgetPlanTable;
   'ludy_hr.payroll_employee': HrPayrollEmployeeTable;
   'ludy_hr.payroll_employment': HrPayrollEmploymentTable;
   'ludy_hr.payroll_leave_entry': HrPayrollLeaveEntryTable;
@@ -4695,7 +4900,10 @@ type Refined = Tables<{
   'ludy_projects.project_automation_proposal': ProjectsProjectAutomationProposalTable;
   'ludy_projects.project_automation_rule': ProjectsProjectAutomationRuleTable;
   'ludy_projects.project_automation_run': ProjectsProjectAutomationRunTable;
+  'ludy_projects.project_budget_line': ProjectsProjectBudgetLineTable;
   'ludy_projects.project_calendar_feed': G.ProjectsProjectCalendarFeedTable;
+  'ludy_projects.project_cash_advance': ProjectsProjectCashAdvanceTable;
+  'ludy_projects.project_cash_advance_settlement': ProjectsProjectCashAdvanceSettlementTable;
   'ludy_projects.project_change_order': ProjectsProjectChangeOrderTable;
   'ludy_projects.project_column': ProjectsProjectColumnTable;
   'ludy_projects.project_comms_attachment': G.ProjectsProjectCommsAttachmentTable;
@@ -4713,6 +4921,8 @@ type Refined = Tables<{
   'ludy_projects.project_handover_pack': ProjectsProjectHandoverPackTable;
   'ludy_projects.project_issue_template': ProjectsProjectIssueTemplateTable;
   'ludy_projects.project_label': ProjectsProjectLabelTable;
+  'ludy_projects.project_material_issue': ProjectsProjectMaterialIssueTable;
+  'ludy_projects.project_material_return': ProjectsProjectMaterialReturnTable;
   'ludy_projects.project_meta_field': ProjectsProjectMetaFieldTable;
   'ludy_projects.project_meta_field_value': G.ProjectsProjectMetaFieldValueTable;
   'ludy_projects.project_milestone': ProjectsProjectMilestoneTable;
@@ -4754,14 +4964,17 @@ type Refined = Tables<{
   'ludy_sign.member_signature': SignMemberSignatureTable;
   'ludy_sign.messaging_delivery': SignMessagingDeliveryTable;
   'ludy_sign.messaging_settings': G.SignMessagingSettingsTable;
+  'ludy_sign.org_seal_config': SignOrgSealConfigTable;
   'ludy_sign.org_stamp': SignOrgStampTable;
   'ludy_sign.playbook_check': SignPlaybookCheckTable;
   'ludy_sign.playbook_rule': SignPlaybookRuleTable;
   'ludy_sign.reminder_settings': G.SignReminderSettingsTable;
   'ludy_sign.signer': SignSignerTable;
+  'ludy_sign.signer_page_view': G.SignSignerPageViewTable;
   'ludy_sign.signing_event': SignSigningEventTable;
   'ludy_sign.template': SignTemplateTable;
   'ludy_sign.template_approver': SignTemplateApproverTable;
+  'ludy_sign.template_catalog_source': G.SignTemplateCatalogSourceTable;
   'ludy_sign.template_document': SignTemplateDocumentTable;
   'ludy_sign.template_field': SignTemplateFieldTable;
   'ludy_sign.template_role': SignTemplateRoleTable;
@@ -4808,6 +5021,9 @@ type Refined = Tables<{
   'ludy_kernel.conversation_draft': ConversationDraftTable;
   'ludy_kernel.conversation_note': ConversationNoteTable;
   'ludy_kernel.external_call': ExternalCallTable;
+  'ludy_kernel.external_mcp_action_proposal': ExternalMcpActionProposalTable;
+  'ludy_kernel.external_mcp_server': ExternalMcpServerTable;
+  'ludy_kernel.external_mcp_tool': ExternalMcpToolTable;
   'ludy_kernel.activity': ActivityTable;
   'ludy_kernel.member_availability': MemberAvailabilityTable;
   'ludy_kernel.member_permission_override': MemberPermissionOverrideTable;
@@ -4912,6 +5128,7 @@ type Refined = Tables<{
   'ludy_finance.tax_filing_receipt': TaxFilingReceiptTable;
   'ludy_finance.tax_risk_explanation': TaxRiskExplanationTable;
   'ludy_finance.owner_tax_confirmation': OwnerTaxConfirmationTable;
+  'ludy_finance.partner_access_audit': PartnerAccessAuditTable;
   'ludy_finance.period_carry_forward': PeriodCarryForwardTable;
   'ludy_finance.vat_return_filed': VatReturnFiledTable;
   'ludy_finance.journal_voucher': JournalVoucherTable;

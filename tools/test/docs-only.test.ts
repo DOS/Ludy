@@ -154,11 +154,19 @@ describe('the workflows (#9454)', () => {
       expect(job).not.toMatch(/\n {4}if:/);
     });
 
-    it(`${file}: ${heavy} wait for the changes job and skip only on docs_only == 'true'`, () => {
+    it(`${file}: ${heavy} wait for the changes job and skip only on docs_only == 'true' (or its declared path fast-path)`, () => {
+      const extraFastPath: Record<string, Record<string, string>> = {
+        'ci.yml': { web: " && needs.changes.outputs.skip_web != 'true'" },
+        'e2e.yml': {
+          shard: " && needs.changes.outputs.invariant_only != 'true'",
+          ai: " && needs.changes.outputs.invariant_only != 'true'",
+        },
+      };
       for (const id of jobIds(workflow).filter((j) => j !== 'changes' && j !== gate)) {
         const job = jobBlock(workflow, id);
+        const suffix = extraFastPath[file]?.[id] ?? '';
         expect(job, id).toContain('    needs: [changes]\n');
-        expect(job, id).toContain("    if: needs.changes.outputs.docs_only != 'true'\n");
+        expect(job, id).toContain(`    if: needs.changes.outputs.docs_only != 'true'${suffix}\n`);
       }
     });
 

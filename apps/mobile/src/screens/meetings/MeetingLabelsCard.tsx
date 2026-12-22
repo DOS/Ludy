@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Mobile meeting labels card: inspect plain-text labels and allow recorders to add/remove labels
-// with contract-aligned validation, org quick-pick chips, and list cache sync (issue #9610, Refs #4889).
+// with contract-aligned validation, org quick-pick chips, and list cache sync (issue #9610, #11693, Refs #4889).
 
 import { type InfiniteData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -22,6 +22,7 @@ import {
   removeMeetingLabel,
   type MeetingActionFailureReason,
 } from './actions.ts';
+import { sanitizeHermesDisplayLine } from './hermes-unicode.ts';
 import {
   canManageMeetingLabels,
   canViewMeetingLabels,
@@ -30,6 +31,7 @@ import {
   hasDuplicateMeetingLabel,
   MEETING_LABEL_LENGTH_MAX,
   MEETING_LABELS_MAX,
+  meetingLabelKey,
   meetingLabelProblemKey,
   safeMeetingErrorKey,
   updateMeetingLabelsInCaches,
@@ -57,7 +59,43 @@ export interface MeetingLabelsCardProps {
 type QueryReasonError = Error & {
   reason?: MeetingActionFailureReason;
   retryAfterSeconds?: number | null;
+  epoch?: number;
+  scope?: string;
 };
+
+/**
+ * Strict fail-closed user binding check (#11693): returns true only when both IDs are null
+ * or when expectedUserId is non-null and matches boundUserId exactly. A session dropping
+ * boundUserId to null while expectedUserId is concrete fails closed immediately.
+ */
+export function isStrictMeetingLabelsUserMatch(
+  boundUserId: string | null | undefined,
+  expectedUserId: string | null | undefined,
+): boolean {
+  const bound = boundUserId ?? null;
+  const expected = expectedUserId ?? null;
+  return (expected === null && bound === null) || (expected !== null && bound === expected);
+}
+
+/**
+ * Validates retry-after seconds as a finite positive number and rounds up to whole seconds,
+ * returning null for missing, non-finite, zero, or negative inputs (#11693).
+ */
+export function clampMeetingLabelsRetryAfterSeconds(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    return null;
+  }
+  return Math.ceil(value);
+}
+
+/**
+ * Hermes-safe display sanitizer for rendered meeting label strings (#11693):
+ * strips control/format/bidi/invisible/lone-surrogate characters, NFC-normalizes,
+ * collapses whitespace, and trims.
+ */
+export function sanitizeMeetingLabelDisplay(raw: unknown): string {
+  return sanitizeHermesDisplayLine(raw);
+}
 
 interface LatestMeetingLabelsContext {
   isReadOnly: boolean;
@@ -95,11 +133,15 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
   const [draftText, setDraftText] = useState('');
   const [addingLabel, setAddingLabel] = useState(false);
   const [removingLabelId, setRemovingLabelId] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: 'info' | 'danger'; text: string } | null>(null);
+  const [, setSessionRevision] = useState(0);
 
   const mountedRef = useRef(true);
   const actingRef = useRef(false);
+  const retryingRef = useRef(false);
   const requestSeqRef = useRef(0);
+  const retrySeqRef = useRef(0);
   const alertOpenRef = useRef(false);
   const alertSeqRef = useRef(0);
   const revokedErrRef = useRef<Error | null>(null);
@@ -110,18 +152,44 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
   scopeRef.current = currentScope;
   const latestRef = useRef<LatestMeetingLabelsContext | null>(null);
 
+  const labelsQueryKey = useMemo(
+    () => ['meetings', 'labels', serverUrl, orgSlug, userId ?? '', meetingId] as const,
+    [serverUrl, orgSlug, userId, meetingId],
+  );
+
   const canView = canViewMeetingLabels({ role });
   const canManage = canManageMeetingLabels({ isRecorder, role, isReadOnly: false });
 
+  function purgeLabelsQueryCache() {
+    if (typeof qc.removeQueries === 'function') {
+      qc.removeQueries({ queryKey: labelsQueryKey, exact: true });
+    }
+  }
+
+  function isLiveSessionBoundToScope(): boolean {
+    const cur = session.state();
+    const bound = session.boundUserId();
+    return (
+      cur.status === 'active' &&
+      !cur.readOnly &&
+      cur.serverUrl === serverUrl &&
+      cur.orgSlug === orgSlug &&
+      isStrictMeetingLabelsUserMatch(bound, userId)
+    );
+  }
+
   function resetTransientState() {
     requestSeqRef.current += 1;
+    retrySeqRef.current += 1;
     alertSeqRef.current += 1;
     actingRef.current = false;
+    retryingRef.current = false;
     alertOpenRef.current = false;
     if (!mountedRef.current) return;
     setDraftText('');
     setAddingLabel(false);
     setRemovingLabelId(null);
+    setRetrying(false);
     setFeedback(null);
   }
 
@@ -130,8 +198,10 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
     return () => {
       mountedRef.current = false;
       requestSeqRef.current += 1;
+      retrySeqRef.current += 1;
       alertSeqRef.current += 1;
       actingRef.current = false;
+      retryingRef.current = false;
       alertOpenRef.current = false;
     };
   }, []);
@@ -152,6 +222,7 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
 
   useEffect(() => {
     let observedEpoch = meetingsCache.epoch();
+    let wasValid = !isReadOnly && isLiveSessionBoundToScope();
     return session.subscribe(() => {
       const cur = session.state();
       const bound = session.boundUserId();
@@ -164,24 +235,22 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
         !cur.readOnly &&
         cur.serverUrl === serverUrl &&
         cur.orgSlug === orgSlug &&
-        (bound === null || bound === userId);
+        isStrictMeetingLabelsUserMatch(bound, userId);
       if (!stillValid) {
+        purgeLabelsQueryCache();
         resetTransientState();
+        if (mountedRef.current) {
+          setSessionRevision((prev) => prev + 1);
+        }
+      } else if (!wasValid && mountedRef.current) {
+        setSessionRevision((prev) => prev + 1);
       }
+      wasValid = stillValid;
     });
-  }, [serverUrl, orgSlug, userId, meetingId]);
+  }, [qc, labelsQueryKey, serverUrl, orgSlug, userId, meetingId, isReadOnly]);
 
   function isSameTenantSessionEpoch(startEpoch: number): boolean {
-    const cur = session.state();
-    const bound = session.boundUserId();
-    return (
-      meetingsCache.epoch() === startEpoch &&
-      cur.status === 'active' &&
-      !cur.readOnly &&
-      cur.serverUrl === serverUrl &&
-      cur.orgSlug === orgSlug &&
-      (bound === null || bound === userId)
-    );
+    return meetingsCache.epoch() === startEpoch && isLiveSessionBoundToScope();
   }
 
   function isSameTenantEpoch(activeScope: string, startEpoch: number): boolean {
@@ -196,46 +265,79 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
     reason: MeetingActionFailureReason;
     retryAfterSeconds?: number | null | undefined;
   }): string {
-    if (outcome.reason === 'rate-limited' && outcome.retryAfterSeconds) {
+    const retrySeconds =
+      outcome.reason === 'rate-limited'
+        ? clampMeetingLabelsRetryAfterSeconds(outcome.retryAfterSeconds)
+        : null;
+    if (retrySeconds !== null) {
       return t('meetings.detail.error.rateLimitedWait', {
-        seconds: String(outcome.retryAfterSeconds),
+        seconds: String(retrySeconds),
       });
     }
     return t(safeMeetingErrorKey(outcome.reason));
   }
 
-  const labelsQueryKey = useMemo(
-    () => ['meetings', 'labels', serverUrl, orgSlug, userId ?? '', meetingId] as const,
-    [serverUrl, orgSlug, userId, meetingId],
-  );
+  const curSession = session.state();
+  const curBoundUserId = session.boundUserId();
+  const isSessionScopeMatched =
+    curSession.status === 'active' &&
+    curSession.serverUrl === serverUrl &&
+    curSession.orgSlug === orgSlug &&
+    isStrictMeetingLabelsUserMatch(curBoundUserId, userId);
+  const isLiveBoundSession = isSessionScopeMatched && !curSession.readOnly;
 
   const labelsQuery = useQuery<MeetingLabelItem[], QueryReasonError>({
     queryKey: labelsQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const startScope = currentScope;
+      if (!isSameTenantSessionEpoch(startEpoch)) {
+        throw Object.assign(new Error('stale-session'), {
+          epoch: startEpoch,
+          scope: startScope,
+        });
+      }
       const outcome = await loadMeetingLabels(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (
+              !signal.aborted &&
+              mountedRef.current &&
+              scopeRef.current === startScope &&
+              isSameTenantSessionEpoch(startEpoch)
+            ) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         { meetingId, role },
       );
 
-      if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
-        throw new Error('stale-session');
+      if (
+        signal.aborted ||
+        scopeRef.current !== startScope ||
+        !isSameTenantSessionEpoch(startEpoch)
+      ) {
+        throw Object.assign(new Error('stale-session'), {
+          epoch: startEpoch,
+          scope: startScope,
+        });
       }
 
       if (!outcome.ok) {
         throw Object.assign(new Error(outcome.reason), {
           reason: outcome.reason,
           retryAfterSeconds: outcome.retryAfterSeconds ?? null,
+          epoch: startEpoch,
+          scope: startScope,
         });
       }
 
       return outcome.value;
     },
-    enabled: canView && !isReadOnly && hasLiveDetail,
+    enabled: canView && !isReadOnly && hasLiveDetail && isLiveBoundSession,
     staleTime: 60_000,
     retry: false,
     refetchOnWindowFocus: false,
@@ -250,29 +352,32 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
     }
     const err = labelsQuery.error;
     if (!err || isReadOnly) return;
-    if (err.message === 'stale-session') {
-      const cur = session.state();
-      const bound = session.boundUserId();
+    if (err.message === 'stale-session' && err.reason === undefined) {
       const stillActiveForScope =
         canView &&
         hasLiveDetail &&
         !labelsQuery.isFetching &&
-        cur.status === 'active' &&
-        !cur.readOnly &&
-        cur.serverUrl === serverUrl &&
-        cur.orgSlug === orgSlug &&
-        (bound === null || bound === userId);
+        (err.scope === undefined || err.scope === currentScope) &&
+        isLiveSessionBoundToScope();
       if (stillActiveForScope && err !== staleRefetchErrRef.current) {
         staleRefetchErrRef.current = err;
         void labelsQuery.refetch();
       }
       return;
     }
+    const matchesErrorContext =
+      (err.scope === undefined || err.scope === currentScope) &&
+      (err.epoch === undefined || err.epoch === meetingsCache.epoch());
+    if (!matchesErrorContext || !isLiveSessionBoundToScope()) {
+      return;
+    }
     if ((err.reason === 'module-disabled' || err.reason === 'auth') && err !== revokedErrRef.current) {
       revokedErrRef.current = err;
+      purgeLabelsQueryCache();
       onScopeRevoked();
     } else if (err.reason === 'not-found' && err !== notFoundErrRef.current) {
       notFoundErrRef.current = err;
+      purgeLabelsQueryCache();
       onMeetingNotFound();
     }
   }, [
@@ -283,6 +388,9 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
     canView,
     hasLiveDetail,
     isReadOnly,
+    qc,
+    labelsQueryKey,
+    currentScope,
     serverUrl,
     orgSlug,
     userId,
@@ -290,17 +398,75 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
     onMeetingNotFound,
   ]);
 
-  const liveLabels = labelsQuery.data;
-  const displayLabels = useMemo<MeetingLabelItem[]>(() => {
-    if (liveLabels) return liveLabels;
-    return initialLabels
-      .map((label, idx) => ({ id: `cached-${idx}`, label: cleanMeetingLabelText(label) }))
-      .filter((entry) => entry.label.length > 0)
-      .slice(0, MEETING_LABELS_MAX);
-  }, [liveLabels, initialLabels]);
+  const canDisplayLabels = isReadOnly ? isSessionScopeMatched : isLiveBoundSession;
+  const rawLiveLabels = canDisplayLabels ? labelsQuery.data : undefined;
+  const liveLabels = useMemo<MeetingLabelItem[] | undefined>(() => {
+    if (!Array.isArray(rawLiveLabels)) return undefined;
+    const out: MeetingLabelItem[] = [];
+    const seenIds = new Set<string>();
+    for (const entry of rawLiveLabels) {
+      if (!entry || typeof entry.id !== 'string') continue;
+      const idKey = entry.id.trim().toLowerCase();
+      if (idKey.length === 0 || seenIds.has(idKey)) continue;
+      const safeLabel = sanitizeMeetingLabelDisplay(entry.label);
+      if (safeLabel.length === 0) continue;
+      seenIds.add(idKey);
+      out.push({ id: entry.id, label: safeLabel });
+      if (out.length >= MEETING_LABELS_MAX) break;
+    }
+    return out;
+  }, [rawLiveLabels]);
 
-  const orgQuickPickLabels = useMemo(() => {
-    if (!canManage || isReadOnly) return [];
+  const rawLabelsForComparison = useMemo<MeetingLabelItem[]>(() => {
+    if (!canDisplayLabels) return [];
+    if (Array.isArray(rawLiveLabels)) {
+      const out: MeetingLabelItem[] = [];
+      const seenIds = new Set<string>();
+      for (const entry of rawLiveLabels) {
+        if (!entry || typeof entry.id !== 'string') continue;
+        const idKey = entry.id.trim().toLowerCase();
+        if (idKey.length === 0 || seenIds.has(idKey)) continue;
+        if (sanitizeMeetingLabelDisplay(entry.label).length === 0) continue;
+        seenIds.add(idKey);
+        out.push({ id: entry.id, label: cleanMeetingLabelText(entry.label) });
+        if (out.length >= MEETING_LABELS_MAX) break;
+      }
+      return out;
+    }
+    const out: MeetingLabelItem[] = [];
+    const seenKeys = new Set<string>();
+    for (let idx = 0; idx < initialLabels.length; idx += 1) {
+      const raw = initialLabels[idx];
+      if (typeof raw !== 'string' || sanitizeMeetingLabelDisplay(raw).length === 0) continue;
+      const cleaned = cleanMeetingLabelText(raw);
+      const key = meetingLabelKey(cleaned);
+      if (key.length === 0 || seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      out.push({ id: `cached-${idx}`, label: cleaned });
+      if (out.length >= MEETING_LABELS_MAX) break;
+    }
+    return out;
+  }, [canDisplayLabels, rawLiveLabels, initialLabels]);
+
+  const displayLabels = useMemo<MeetingLabelItem[]>(() => {
+    if (!canDisplayLabels) return [];
+    if (liveLabels) return liveLabels;
+    const out: MeetingLabelItem[] = [];
+    const seenKeys = new Set<string>();
+    for (let idx = 0; idx < initialLabels.length; idx += 1) {
+      const safeLabel = sanitizeMeetingLabelDisplay(initialLabels[idx]);
+      if (safeLabel.length === 0) continue;
+      const key = safeLabel.toLowerCase();
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      out.push({ id: `cached-${idx}`, label: safeLabel });
+      if (out.length >= MEETING_LABELS_MAX) break;
+    }
+    return out;
+  }, [canDisplayLabels, liveLabels, initialLabels]);
+
+  const orgQuickPickLabels = useMemo<Array<{ value: string; display: string }>>(() => {
+    if (!canManage || isReadOnly || !isLiveBoundSession) return [];
     const listQueries = qc.getQueriesData<InfiniteData<MeetingListItem[]>>({
       queryKey: ['meetings', 'list', serverUrl, orgSlug, userId ?? ''],
     });
@@ -317,32 +483,94 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
         }
       }
     }
-    return collectKnownOrgLabels({
+    const rawQuickPicks = collectKnownOrgLabels({
       meetings,
-      currentLabels: displayLabels,
+      currentLabels: rawLabelsForComparison,
     });
-  }, [canManage, isReadOnly, qc, serverUrl, orgSlug, userId, displayLabels]);
+    const excludedKeys = new Set(
+      rawLabelsForComparison.map((item) => meetingLabelKey(item.label)),
+    );
+    const seenDisplay = new Set<string>();
+    const out: Array<{ value: string; display: string }> = [];
+    for (const candidate of rawQuickPicks) {
+      const safeDisplay = sanitizeMeetingLabelDisplay(candidate);
+      if (safeDisplay.length === 0) continue;
+      const contractKey = meetingLabelKey(candidate);
+      if (contractKey.length === 0 || excludedKeys.has(contractKey)) continue;
+      const displayKey = safeDisplay.toLowerCase();
+      if (seenDisplay.has(displayKey)) continue;
+      seenDisplay.add(displayKey);
+      out.push({ value: candidate, display: safeDisplay });
+    }
+    return out;
+  }, [
+    canManage,
+    isReadOnly,
+    isLiveBoundSession,
+    qc,
+    serverUrl,
+    orgSlug,
+    userId,
+    rawLabelsForComparison,
+  ]);
 
   const atLimit = displayLabels.length >= MEETING_LABELS_MAX;
-  const trimmedDraft = draftText.trim();
-  const validationProblem = trimmedDraft.length === 0 ? null : validateMeetingLabel(draftText);
+  const cleanedDraft = cleanMeetingLabelText(draftText);
+  const visibleDraft = sanitizeMeetingLabelDisplay(draftText);
+  const hasDraftContent = cleanedDraft.length > 0 && visibleDraft.length > 0;
+  const validationProblem = !hasDraftContent ? null : validateMeetingLabel(draftText);
   const isDuplicateDraft =
-    trimmedDraft.length > 0 &&
+    hasDraftContent &&
     validationProblem === null &&
-    hasDuplicateMeetingLabel(displayLabels, draftText);
+    hasDuplicateMeetingLabel(rawLabelsForComparison, cleanedDraft);
 
   const anyBusy = addingLabel || removingLabelId !== null;
   const actionsDisabled =
     isReadOnly ||
+    !isLiveBoundSession ||
     isDetailPending ||
     !hasLiveDetail ||
     (canView && (labelsQuery.isPending || !liveLabels));
 
+  async function handleRetryLoad() {
+    if (
+      !mountedRef.current ||
+      isReadOnly ||
+      !canView ||
+      !hasLiveDetail ||
+      retryingRef.current ||
+      labelsQuery.isFetching
+    ) {
+      return;
+    }
+    const activeScope = currentScope;
+    const startEpoch = meetingsCache.epoch();
+    if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      return;
+    }
+    const retrySeq = ++retrySeqRef.current;
+    retryingRef.current = true;
+    setRetrying(true);
+    try {
+      await labelsQuery.refetch();
+    } catch {
+      // TanStack Query tracks refetch failures on query state; avoid unhandled rejections.
+    } finally {
+      if (retrySeqRef.current === retrySeq && scopeRef.current === activeScope) {
+        retryingRef.current = false;
+        if (mountedRef.current) {
+          setRetrying(false);
+        }
+      }
+    }
+  }
+
   async function syncCachesAfterLabelMutation(
+    activeScope: string,
     startEpoch: number,
     nextLabels: readonly MeetingLabelItem[],
   ): Promise<void> {
-    if (!isSameTenantSessionEpoch(startEpoch)) return;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) return;
     qc.setQueryData<MeetingLabelItem[]>(labelsQueryKey, [...nextLabels]);
     updateMeetingLabelsInCaches(qc, {
       serverUrl,
@@ -361,7 +589,10 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
   async function handleAddLabel(rawLabel: string, options?: { clearDraft?: boolean }) {
     const clearDraft = options?.clearDraft ?? false;
     if (!mountedRef.current || actingRef.current || anyBusy || actionsDisabled || !canManage) return;
-    const problem = validateMeetingLabel(rawLabel);
+    const problem =
+      sanitizeMeetingLabelDisplay(rawLabel).length === 0
+        ? 'empty'
+        : validateMeetingLabel(rawLabel);
     if (problem !== null) {
       setFeedback({
         tone: 'danger',
@@ -371,10 +602,11 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
     }
 
     const startEpoch = meetingsCache.epoch();
-    const activeScope = scopeRef.current;
+    const activeScope = currentScope;
     if (!isSameTenantEpoch(activeScope, startEpoch)) return;
     const seq = ++requestSeqRef.current;
-    const existing = qc.getQueryData<MeetingLabelItem[]>(labelsQueryKey) ?? liveLabels ?? [];
+    const existing =
+      qc.getQueryData<MeetingLabelItem[]>(labelsQueryKey) ?? rawLabelsForComparison;
     actingRef.current = true;
     setAddingLabel(true);
     setFeedback(null);
@@ -384,7 +616,15 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (
+              requestSeqRef.current === seq &&
+              scopeRef.current === activeScope &&
+              isSameTenantEpoch(activeScope, startEpoch)
+            ) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         {
           meetingId,
@@ -399,25 +639,34 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
 
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          purgeLabelsQueryCache();
           onScopeRevoked();
         } else if (outcome.reason === 'not-found') {
+          purgeLabelsQueryCache();
           onMeetingNotFound();
         }
         setFeedback({ tone: 'danger', text: formatOutcomeError(outcome) });
         return;
       }
 
+      const safeOutcomeLabel =
+        sanitizeMeetingLabelDisplay(outcome.value.label) || sanitizeMeetingLabelDisplay(rawLabel);
+      const cacheOutcomeLabel =
+        validateMeetingLabel(outcome.value.label) === null
+          ? cleanMeetingLabelText(outcome.value.label)
+          : safeOutcomeLabel;
+      const addedIdKey = outcome.value.labelId.trim().toLowerCase();
       const latest = qc.getQueryData<MeetingLabelItem[]>(labelsQueryKey) ?? existing;
-      const nextLabels: MeetingLabelItem[] = latest.some(
-        (item) => item.id === outcome.value.labelId,
-      )
-        ? latest
-        : [...latest, { id: outcome.value.labelId, label: outcome.value.label }].slice(
-            0,
-            MEETING_LABELS_MAX,
-          );
+      const nextLabels: MeetingLabelItem[] =
+        safeOutcomeLabel.length === 0 ||
+        latest.some((item) => item.id.trim().toLowerCase() === addedIdKey)
+          ? latest
+          : [...latest, { id: outcome.value.labelId, label: cacheOutcomeLabel }].slice(
+              0,
+              MEETING_LABELS_MAX,
+            );
 
-      await syncCachesAfterLabelMutation(startEpoch, nextLabels);
+      await syncCachesAfterLabelMutation(activeScope, startEpoch, nextLabels);
       if (requestSeqRef.current !== seq || !isSameTenantEpoch(activeScope, startEpoch)) return;
 
       if (clearDraft) {
@@ -426,8 +675,8 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
       setFeedback({
         tone: 'info',
         text: outcome.value.created
-          ? t('meetings.detail.labels.addedSuccess', { label: outcome.value.label })
-          : t('meetings.detail.labels.duplicateNotice', { label: outcome.value.label }),
+          ? t('meetings.detail.labels.addedSuccess', { label: safeOutcomeLabel })
+          : t('meetings.detail.labels.duplicateNotice', { label: safeOutcomeLabel }),
       });
     } finally {
       if (requestSeqRef.current === seq && scopeRef.current === activeScope) {
@@ -465,7 +714,15 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (
+              requestSeqRef.current === seq &&
+              scopeRef.current === activeScope &&
+              isSameTenantEpoch(activeScope, startEpoch)
+            ) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         {
           meetingId,
@@ -482,12 +739,14 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
         if (outcome.reason === 'label-not-found') {
           const latest = qc.getQueryData<MeetingLabelItem[]>(labelsQueryKey) ?? existing;
           const nextLabels = latest.filter((entry) => entry.id !== item.id);
-          await syncCachesAfterLabelMutation(startEpoch, nextLabels);
+          await syncCachesAfterLabelMutation(activeScope, startEpoch, nextLabels);
           if (requestSeqRef.current !== seq || !isSameTenantEpoch(activeScope, startEpoch)) return;
         }
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          purgeLabelsQueryCache();
           onScopeRevoked();
         } else if (outcome.reason === 'not-found') {
+          purgeLabelsQueryCache();
           onMeetingNotFound();
         }
         setFeedback({ tone: 'danger', text: formatOutcomeError(outcome) });
@@ -496,12 +755,14 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
 
       const latest = qc.getQueryData<MeetingLabelItem[]>(labelsQueryKey) ?? existing;
       const nextLabels = latest.filter((entry) => entry.id !== item.id);
-      await syncCachesAfterLabelMutation(startEpoch, nextLabels);
+      await syncCachesAfterLabelMutation(activeScope, startEpoch, nextLabels);
       if (requestSeqRef.current !== seq || !isSameTenantEpoch(activeScope, startEpoch)) return;
 
       setFeedback({
         tone: 'info',
-        text: t('meetings.detail.labels.removedSuccess', { label: item.label }),
+        text: t('meetings.detail.labels.removedSuccess', {
+          label: sanitizeMeetingLabelDisplay(item.label),
+        }),
       });
     } finally {
       if (requestSeqRef.current === seq && scopeRef.current === activeScope) {
@@ -537,9 +798,13 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
     ) {
       return;
     }
-    const targetScope = scopeRef.current;
+    const targetScope = currentScope;
     const startEpoch = meetingsCache.epoch();
     if (!current.isSameTenantEpoch(targetScope, startEpoch)) {
+      return;
+    }
+    const safeLabel = sanitizeMeetingLabelDisplay(item.label);
+    if (safeLabel.length === 0) {
       return;
     }
     const alertSeq = ++alertSeqRef.current;
@@ -553,7 +818,7 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
     try {
       Alert.alert(
         t('meetings.detail.labels.removeConfirmTitle'),
-        t('meetings.detail.labels.removeConfirmBody', { label: item.label }),
+        t('meetings.detail.labels.removeConfirmBody', { label: safeLabel }),
         [
           {
             text: t('meetings.detail.labels.removeCancel'),
@@ -600,6 +865,11 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
     }
   }
 
+  const retryBusy = retrying || labelsQuery.isFetching;
+  const loadErrorMatchesContext =
+    (labelsQuery.error?.scope === undefined || labelsQuery.error?.scope === currentScope) &&
+    (labelsQuery.error?.epoch === undefined || labelsQuery.error?.epoch === meetingsCache.epoch());
+
   return (
     <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
       <View style={styles.row}>
@@ -623,7 +893,7 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
             <Body tone="muted">{t('meetings.detail.labels.offlineNote')}</Body>
           ) : null}
 
-          {labelsQuery.isPending && !isReadOnly && hasLiveDetail && displayLabels.length === 0 ? (
+          {labelsQuery.isPending && !isReadOnly && hasLiveDetail && isLiveBoundSession && displayLabels.length === 0 ? (
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
               <ActivityIndicator accessibilityLabel={t('meetings.detail.labels.loading')} />
               <Body tone="muted">{t('meetings.detail.labels.loading')}</Body>
@@ -632,34 +902,35 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
 
           {labelsQuery.isError &&
           !isReadOnly &&
-          labelsQuery.error?.message !== 'stale-session' &&
+          isLiveBoundSession &&
+          loadErrorMatchesContext &&
+          !(labelsQuery.error?.message === 'stale-session' && labelsQuery.error?.reason === undefined) &&
           labelsQuery.error?.reason !== 'module-disabled' &&
           labelsQuery.error?.reason !== 'auth' &&
           labelsQuery.error?.reason !== 'not-found' ? (
             <View style={{ gap: 8 }}>
-              <Banner tone="danger">
-                <Body tone="danger">
-                  {labelsQuery.error?.reason
-                    ? formatOutcomeError({
-                        reason: labelsQuery.error.reason,
-                        retryAfterSeconds: labelsQuery.error.retryAfterSeconds,
-                      })
-                    : t('meetings.detail.labels.loadError')}
-                </Body>
-              </Banner>
+              <View accessibilityRole="alert" accessibilityLiveRegion="polite">
+                <Banner tone="danger">
+                  <Body tone="danger">
+                    {labelsQuery.error?.reason
+                      ? formatOutcomeError({
+                          reason: labelsQuery.error.reason,
+                          retryAfterSeconds: labelsQuery.error.retryAfterSeconds,
+                        })
+                      : t('meetings.detail.labels.loadError')}
+                  </Body>
+                </Banner>
+              </View>
               <SecondaryButton
                 label={t('meetings.detail.labels.retry')}
-                busy={labelsQuery.isFetching}
-                disabled={labelsQuery.isFetching}
-                onPress={() => {
-                  if (labelsQuery.isFetching) return;
-                  void labelsQuery.refetch();
-                }}
+                busy={retryBusy}
+                disabled={retryBusy || !isLiveBoundSession}
+                onPress={() => void handleRetryLoad()}
               />
             </View>
           ) : null}
 
-          {!labelsQuery.isPending && !labelsQuery.isError && displayLabels.length === 0 ? (
+          {canDisplayLabels && !labelsQuery.isPending && !labelsQuery.isError && displayLabels.length === 0 ? (
             <Body tone="muted">{t('meetings.detail.labels.empty')}</Body>
           ) : null}
 
@@ -745,7 +1016,7 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
                 editable={!atLimit && !actionsDisabled && !anyBusy}
                 returnKeyType="done"
                 onSubmitEditing={() => {
-                  if (!atLimit && trimmedDraft.length > 0 && validationProblem === null && !isDuplicateDraft) {
+                  if (!atLimit && hasDraftContent && validationProblem === null && !isDuplicateDraft) {
                     void handleAddLabel(draftText, { clearDraft: true });
                   }
                 }}
@@ -769,17 +1040,19 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
               </Text>
 
               {validationProblem !== null ? (
-                <Banner tone="danger">
-                  <Body tone="danger">
-                    {t(meetingLabelProblemKey(validationProblem), {
-                      max: String(MEETING_LABEL_LENGTH_MAX),
-                    })}
-                  </Body>
-                </Banner>
+                <View accessibilityRole="alert" accessibilityLiveRegion="polite">
+                  <Banner tone="danger">
+                    <Body tone="danger">
+                      {t(meetingLabelProblemKey(validationProblem), {
+                        max: String(MEETING_LABEL_LENGTH_MAX),
+                      })}
+                    </Body>
+                  </Banner>
+                </View>
               ) : isDuplicateDraft ? (
                 <Body tone="muted">
                   {t('meetings.detail.labels.duplicateNotice', {
-                    label: cleanMeetingLabelText(draftText),
+                    label: visibleDraft,
                   })}
                 </Body>
               ) : null}
@@ -796,7 +1069,7 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
                   atLimit ||
                   actionsDisabled ||
                   anyBusy ||
-                  trimmedDraft.length === 0 ||
+                  !hasDraftContent ||
                   validationProblem !== null ||
                   isDuplicateDraft
                 }
@@ -809,14 +1082,16 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
                     {t('meetings.detail.labels.quickPickHeading')}
                   </Text>
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                    {orgQuickPickLabels.map((label) => (
+                    {orgQuickPickLabels.map((chip) => (
                       <Pressable
-                        key={label}
+                        key={chip.value}
                         accessibilityRole="button"
-                        accessibilityLabel={t('meetings.detail.labels.quickPickA11y', { label })}
+                        accessibilityLabel={t('meetings.detail.labels.quickPickA11y', {
+                          label: chip.display,
+                        })}
                         accessibilityState={{ disabled: actionsDisabled || anyBusy }}
                         disabled={actionsDisabled || anyBusy}
-                        onPress={() => void handleAddLabel(label, { clearDraft: false })}
+                        onPress={() => void handleAddLabel(chip.value, { clearDraft: false })}
                         style={{
                           minHeight: 48,
                           paddingHorizontal: 14,
@@ -830,7 +1105,7 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
                         }}
                       >
                         <Text style={{ fontSize: 14, fontWeight: '600', color: palette.text }}>
-                          {`+ ${label}`}
+                          {`+ ${chip.display}`}
                         </Text>
                       </Pressable>
                     ))}
@@ -841,9 +1116,14 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
           ) : null}
 
           {feedback ? (
-            <Banner tone={feedback.tone}>
-              <Body tone={feedback.tone === 'danger' ? 'danger' : 'normal'}>{feedback.text}</Body>
-            </Banner>
+            <View
+              accessibilityRole={feedback.tone === 'danger' ? 'alert' : undefined}
+              accessibilityLiveRegion="polite"
+            >
+              <Banner tone={feedback.tone}>
+                <Body tone={feedback.tone === 'danger' ? 'danger' : 'normal'}>{feedback.text}</Body>
+              </Banner>
+            </View>
           ) : null}
         </>
       )}

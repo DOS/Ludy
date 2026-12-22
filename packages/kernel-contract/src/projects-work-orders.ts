@@ -22,6 +22,8 @@ export const PROJECT_WORK_ORDER_SUBMITS_PER_MINUTE = 15;
 export const PROJECT_WORK_ORDER_TOKEN_SUBMITS_PER_MINUTE = 10;
 export const PROJECT_WORK_ORDER_UPLOADS_PER_MINUTE = 20;
 export const PROJECT_WORK_ORDER_TOKEN_UPLOADS_PER_MINUTE = 15;
+export const PROJECT_WORK_ORDER_ATTACHMENT_DELETES_PER_MINUTE = 30;
+export const PROJECT_WORK_ORDER_TOKEN_ATTACHMENT_DELETES_PER_MINUTE = 20;
 
 export const PROJECT_WORK_ORDER_VENDOR_NAME_MAX = 120;
 export const PROJECT_WORK_ORDER_VENDOR_CONTACT_MAX = 200;
@@ -264,6 +266,7 @@ export const zProjectWorkOrderItem = z.object({
   projectId: zId,
   taskId: zId.nullable(),
   milestoneId: zId.nullable(),
+  budgetLineId: zId.nullable(),
   vendorPartyId: zId.nullable(),
   vendorName: z.string(),
   vendorKind: zProjectWorkOrderVendorKind,
@@ -305,6 +308,7 @@ export type ProjectWorkOrderDetail = z.infer<typeof zProjectWorkOrderDetail>;
 
 export const zProjectWorkOrderListInput = z.object({
   projectId: zId,
+  budgetLineId: zId.optional(),
   status: zProjectWorkOrderStatus.optional(),
   limit: z.number().int().min(1).max(100).default(50),
   offset: z.number().int().min(0).max(5000).default(0),
@@ -345,6 +349,7 @@ export const zProjectWorkOrderCreateInput = z.object({
   projectId: zId,
   taskId: zId.nullable().optional(),
   milestoneId: zId.nullable().optional(),
+  budgetLineId: zId.nullable().optional(),
   vendorPartyId: zId.nullable().optional(),
   vendorName: zProjectWorkOrderVendorName,
   vendorKind: zProjectWorkOrderVendorKind.default('person'),
@@ -372,6 +377,7 @@ export const zProjectWorkOrderUpdateInput = z.object({
   workOrderId: zId,
   taskId: zId.nullable().optional(),
   milestoneId: zId.nullable().optional(),
+  budgetLineId: zId.nullable().optional(),
   vendorPartyId: zId.nullable().optional(),
   vendorName: zProjectWorkOrderVendorName.optional(),
   vendorKind: zProjectWorkOrderVendorKind.optional(),
@@ -447,6 +453,7 @@ export const zProjectWorkOrderAcceptInput = z.object({
   vatAccount: zAccountCode.optional(),
   payableAccount: zAccountCode.optional(),
   legalEntityId: zId.optional(),
+  budgetLineId: zId.nullable().optional(),
 });
 export type ProjectWorkOrderAcceptInput = z.infer<typeof zProjectWorkOrderAcceptInput>;
 
@@ -568,6 +575,14 @@ export const zProjectWorkOrderPublicAttachmentResult = z.object({
 });
 export type ProjectWorkOrderPublicAttachmentResult = z.infer<
   typeof zProjectWorkOrderPublicAttachmentResult
+>;
+
+export const zProjectWorkOrderPublicDeleteAttachmentResult = z.object({
+  ok: z.literal(true),
+  id: zId,
+});
+export type ProjectWorkOrderPublicDeleteAttachmentResult = z.infer<
+  typeof zProjectWorkOrderPublicDeleteAttachmentResult
 >;
 
 // Wave 36A Slice 3 (#11108): Metered @Vy Subcontractor Brief Drafter & Pre-Acceptance Delivery Auditor.

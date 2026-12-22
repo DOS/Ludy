@@ -38,6 +38,9 @@ import { DomainError, defineCommand, defineQuery, type CommandContext, type Quer
 import { resolveLegalEntity } from './legal-entity.ts';
 import { Decimal } from '@ludy/l10n-vn';
 import { chartAccounts } from './accounts.ts';
+import { booksOn, regimeOf } from './books.ts';
+import { accountFor, isInternationalRegime } from './domain/account-map.ts';
+import { databaseToday } from './period-lock.ts';
 import { bankLineStates } from './bank-match.ts';
 import { checkLines, checkStatement, readFeedLines, readStatement, skipFedLines, type StatementCheck, type StoredChainLine, type StoredDateAmount, type StoredFacts } from './domain/bank-statement.ts';
 import { ledgerPeriod } from './domain/ledger-reports.ts';
@@ -48,8 +51,27 @@ const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const IMPORTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 export const BANK_IMPORT_KIND = 'finance.bank_statement';
 
-// A bank account of the org: a TT133 account under 112, or a sub-account rolling up to one. An import needs it active.
-export async function bankAccount(ctx: QueryContext, code: string, active: boolean) {
+// A bank account of the org: under Vietnam regimes a TT133 account under 112 (or sub-account rolling up to one);
+// under international regimes, account 1010 in the entity's chart. An import needs it active.
+export async function bankAccount(
+  ctx: QueryContext,
+  code: string,
+  active: boolean,
+  books?: { legalEntityId: string; date?: string | undefined },
+) {
+  if (books) {
+    const onDate = books.date ?? (await databaseToday(ctx.trx));
+    const effective = await booksOn(ctx, books.legalEntityId, onDate);
+    const regime = regimeOf(effective);
+    if (isInternationalRegime(regime)) {
+      const bankCode = accountFor(regime, 'bank_account');
+      const account = (await chartAccounts(ctx, [code], { legalEntityId: books.legalEntityId, date: onDate })).get(code);
+      if (!account || account.code !== bankCode) {
+        throw new DomainError('NOT_A_BANK_ACCOUNT', 422, `Account ${code} is not a bank account (${bankCode}) for this legal entity`, { code });
+      }
+      return account;
+    }
+  }
   const account = (await chartAccounts(ctx, [code])).get(code);
   if (!account || !account.rootCode.startsWith('112')) {
     throw new DomainError('NOT_A_BANK_ACCOUNT', 422, `Tài khoản ${code} không phải tài khoản tiền gửi ngân hàng (112) của tổ chức`, { code });
@@ -243,15 +265,16 @@ export const bankPreview = defineQuery({
   input: zBankStatementImport,
   access: IMPORTERS,
   handler: async (ctx, input): Promise<BankImportPreview> => {
-    await bankAccount(ctx, input.bankAccount, true);
-    return (await check(ctx, input, await resolveLegalEntity(ctx, input.legalEntityId))).preview;
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    await bankAccount(ctx, input.bankAccount, true, { legalEntityId });
+    return (await check(ctx, input, legalEntityId)).preview;
   },
 });
 
 // A statement file checked against the account and what it already has, writing nothing: what a file received is staged
 // with (#2142), so a member sees the account, the lines, the period and the totals before anything is stored.
 export async function previewStatement(ctx: QueryContext, input: BankStatementImport, legalEntityId: string): Promise<BankImportPreview> {
-  await bankAccount(ctx, input.bankAccount, true);
+  await bankAccount(ctx, input.bankAccount, true, { legalEntityId });
   return (await check(ctx, input, legalEntityId)).preview;
 }
 
@@ -264,7 +287,7 @@ export async function previewStatement(ctx: QueryContext, input: BankStatementIm
 // anything is written, so the member never imports a conflict they were not shown. Compared by row, not by count: a
 // conflict that went away while another appeared leaves the count as it was.
 export async function importStatement(ctx: CommandContext, input: BankStatementImport, legalEntityId: string, fileId?: string, shownConflicts?: ReadonlySet<number>): Promise<BankImportResult> {
-  await bankAccount(ctx, input.bankAccount, true);
+  await bankAccount(ctx, input.bankAccount, true, { legalEntityId });
   await lockAccount(ctx, legalEntityId, input.bankAccount);
   const { preview, lines } = await check(ctx, input, legalEntityId);
   if (!preview.ok) {
@@ -336,8 +359,8 @@ export const bankIngest = defineCommand({
 // A feed's lines checked and stored as one import of the account (ADR-0039 point 1): finance.bank.ingest, and the
 // pull of a mapped bank feed account (finance.bank_feed.record_pull), which names the account and entity itself.
 export async function ingestFeedLines(ctx: CommandContext, input: BankFeedIngest): Promise<BankImportResult> {
-  await bankAccount(ctx, input.bankAccount, true);
   const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+  await bankAccount(ctx, input.bankAccount, true, { legalEntityId });
   const read = readFeedLines(input.lines);
   if (!read.ok) throw new DomainError('BANK_FEED_INVALID', 422, 'Nguồn giao dịch ngân hàng gửi dòng không hợp lệ', { rows: read.rows });
   await lockAccount(ctx, legalEntityId, input.bankAccount);
@@ -372,9 +395,9 @@ export const bankLines = defineQuery({
   input: z.object({ bankAccount: z.string().max(50), period: zLedgerPeriod, legalEntityId: zId.optional() }),
   access: ALL,
   handler: async (ctx, input): Promise<BankLines> => {
-    await bankAccount(ctx, input.bankAccount, false);
     // The lines of one legal entity (#1280).
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    await bankAccount(ctx, input.bankAccount, false, { legalEntityId });
     const period = ledgerPeriod(input.period, await fiscalYearEndMonthForPeriod(ctx, input.period, legalEntityId));
     const rows = await ctx.trx
       .selectFrom('ludy_finance.bank_line')

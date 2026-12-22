@@ -3,6 +3,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { capDeals, stageNamesOnce } from '../src/brief.ts';
 import { dedupeCachedEvents } from '../src/agenda.ts';
+import { resolveReminderDueDay } from '../src/reminder.ts';
+import { vietnamClock } from '../src/today-home.ts';
 import { occupiedMinutes } from '../src/today.ts';
 
 const at = (hhmm: string) => `2026-11-19T${hhmm}:00+07:00`;
@@ -66,6 +68,51 @@ describe('occupiedMinutes inside a Vietnam day (#7310)', () => {
   it('merges what overlaps after the clamp, and leaves an event wholly inside the day as it was', () => {
     expect(occupiedMinutes([ev('09:00', '10:00'), ev('09:30', '11:00')], DAY)).toBe(120);
     expect(occupiedMinutes([{ startsAt: '2026-11-18T22:00:00+07:00', endsAt: '2026-11-19T01:00:00+07:00' }, ev('00:30', '02:00')], DAY)).toBe(120);
+  });
+
+  it('returns 0 when day bounds are non-finite or reversed', () => {
+    const sample = [ev('09:00', '10:00')];
+    expect(occupiedMinutes(sample, { from: Number.NaN, to: DAY.to })).toBe(0);
+    expect(occupiedMinutes(sample, { from: DAY.from, to: Number.NaN })).toBe(0);
+    expect(occupiedMinutes(sample, { from: Number.NEGATIVE_INFINITY, to: Number.POSITIVE_INFINITY })).toBe(0);
+    expect(occupiedMinutes(sample, { from: DAY.to, to: DAY.from })).toBe(0);
+    expect(occupiedMinutes(sample, { from: DAY.from, to: DAY.from })).toBe(0);
+  });
+});
+
+describe('vietnamClock hardening (#11256)', () => {
+  it('formats standard, midnight wraparound, pre-epoch, and extreme finite Dates without RangeError', () => {
+    expect(vietnamClock(new Date('2026-11-19T08:00:00.000Z'))).toBe('15:00');
+    expect(vietnamClock(new Date('2026-11-19T17:00:00.000Z'))).toBe('00:00');
+    expect(vietnamClock(new Date('2026-11-19T16:59:59.999Z'))).toBe('23:59');
+    expect(vietnamClock(new Date('1969-12-31T16:59:59.999Z'))).toBe('23:59');
+    expect(vietnamClock(new Date('9999-12-31T20:15:00.000Z'))).toBe('03:15');
+    expect(vietnamClock(new Date(8_640_000_000_000_000))).toBe('07:00');
+    expect(vietnamClock(new Date(-8_640_000_000_000_000))).toBe('07:00');
+  });
+
+  it('returns safe fallback 00:00 for invalid Date values', () => {
+    expect(vietnamClock(new Date(Number.NaN))).toBe('00:00');
+    expect(vietnamClock(new Date('not-a-date'))).toBe('00:00');
+  });
+});
+
+describe('resolveReminderDueDay hardening (#11256)', () => {
+  it('prefers valid task due timestamp converted to Vietnam calendar day', () => {
+    expect(resolveReminderDueDay('2026-11-18T17:30:00.000Z', '2026-11-10')).toBe('2026-11-19');
+  });
+
+  it('falls back to valid whenDate when task due is malformed or out of Vietnam date range', () => {
+    expect(resolveReminderDueDay('not-a-date', '2026-11-10')).toBe('2026-11-10');
+    expect(resolveReminderDueDay('9999-12-31T20:00:00.000Z', '2026-11-10')).toBe('2026-11-10');
+    expect(resolveReminderDueDay('+275760-09-13T00:00:00.000Z', '2026-11-10')).toBe('2026-11-10');
+  });
+
+  it('returns null when both due and whenDate are invalid or impossible calendar dates', () => {
+    expect(resolveReminderDueDay('not-a-date', null)).toBeNull();
+    expect(resolveReminderDueDay('not-a-date', '2026-02-30')).toBeNull();
+    expect(resolveReminderDueDay(null, '0000-01-01')).toBeNull();
+    expect(resolveReminderDueDay(null, 'invalid')).toBeNull();
   });
 });
 

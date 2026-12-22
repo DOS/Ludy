@@ -198,6 +198,17 @@ vi.mock('../src/lib/api.ts', async () => {
               if (joined === 'hr.minutesCopy.list') {
                 return { queryKey, queryFn: async () => ({ items: [] }) };
               }
+              if (joined === 'hr.budget.headcount.slots') {
+                return {
+                  queryKey,
+                  queryFn: async () => ({
+                    legalEntityId: LE_ID,
+                    fiscalYear: 2026,
+                    scopeRole: 'admin',
+                    slots: [],
+                  }),
+                };
+              }
             }
             return {
               queryKey,
@@ -843,7 +854,9 @@ describe('Stage 32 S32-1 /hr/recruiting UI/UX craft and optimistic updates (#945
     expect(pageHtml).toContain('max-sm:[&amp;_tr]:block');
     expect(pageHtml).toContain(`data-label="${viMessages.hrRecruiting.fields.openingTitle}"`);
     expect(pageHtml).toContain(`data-label="${viMessages.hrRecruiting.fields.candidateName}"`);
-    expect(pageHtml).toContain(`data-label="${viMessages.hrRecruiting.fields.expectedWage}"`);
+    expect(pageHtml).toContain(
+      `data-label="${viMessages.hrRecruiting.fields.expectedWage.replace('{currency}', 'VND')}"`,
+    );
 
     const followUpHtml = renderSsr(
       <HrRecruitingFollowUpPanel queueOverride={makeFollowUpQueue()} entities={ENTITIES} />,

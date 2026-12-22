@@ -913,6 +913,9 @@ export const projectMilestoneDelete = defineCommand({
     tableWrite(TABLES, 'ludy_projects', 'project_milestone', ['org_id', 'project_id', 'id']),
     tableWrite(TABLES, 'ludy_projects', 'project_task', ['milestone_id']),
     tableWrite(TABLES, 'ludy_projects', 'project_work_order', ['milestone_id']),
+    tableWrite(TABLES, 'ludy_projects', 'project_cash_advance', ['milestone_id']),
+    tableWrite(TABLES, 'ludy_projects', 'project_material_issue', ['milestone_id']),
+    tableWrite(TABLES, 'ludy_projects', 'project_budget_line', ['milestone_id']),
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectMilestoneDeleteResult> => {

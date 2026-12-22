@@ -356,11 +356,12 @@
       },
       "inputProperties": [
         "limit",
-        "status"
+        "status",
+        "triggerKind"
       ],
       "required": [],
-      "inputSchemaSha256": "f3248bb21200a61817a9e9117ef16e0a7e96f1ad74e6ec566b5bb73f939637a3",
-      "outputSchemaSha256": "09114338abc0fdfa2d3b042cec3d050cd2c66d4ed8070edc0cc459a50004a61b"
+      "inputSchemaSha256": "8c1a59c236ea3324396862e87d426798ef10890b730225e405cc53fabab293a1",
+      "outputSchemaSha256": "01669039e3a4f920847ae6413644502f727f649533d6d6555e61566e9648d493"
     },
     {
       "name": "ludy_email_templates",
@@ -766,7 +767,7 @@
         "quoteId"
       ],
       "inputSchemaSha256": "f21ff351883f84827ca1fe85f61626069e524c2357ffdfc00d2e0064b9ea6da6",
-      "outputSchemaSha256": "a7048adb1cafcad29837540142d071235c20dc88fb82d47b7c9a29135857aef6"
+      "outputSchemaSha256": "41bd8af59a97a0305639adcaaaf9c0e854b62c264398d9c010ecd01de81d7278"
     },
     {
       "name": "ludy_quote_presets",
@@ -807,7 +808,7 @@
       ],
       "required": [],
       "inputSchemaSha256": "941c00cda13b87d184a5a97ef952355abf1a30677bfcd680bfc27173f279a947",
-      "outputSchemaSha256": "8a89cd445b358a606782524b379d2cd3a70f730081130b83308cf6cb6b575ce9"
+      "outputSchemaSha256": "a286b4d89223449c27214139a092c211693f043068ab090ddb9574cf1ec55e8f"
     },
     {
       "name": "ludy_review_link",
@@ -841,7 +842,7 @@
         "orderId"
       ],
       "inputSchemaSha256": "7bb272652e21d5b3940df424a525b2dd0191e5cc09ce0cf4d4b4b685135216c3",
-      "outputSchemaSha256": "c35686c7113242ba0155d4eba98be0f588d1368a97279577e7c350954c595bdc"
+      "outputSchemaSha256": "607361cca2357189711a25f181287fbba75f518da3aeb46e519d3a12fda761e8"
     },
     {
       "name": "ludy_sales_orders_list",
@@ -862,7 +863,7 @@
       ],
       "required": [],
       "inputSchemaSha256": "bcd985464cc7f4889ae00395a1a1be316114baf834690f92d50300093430a628",
-      "outputSchemaSha256": "5a9fc5ac17f1cebf38b083eef62283ed37c60e0650483eb953896b679efe2fe0"
+      "outputSchemaSha256": "25fe6770267e4ae3dd8e758a84bea1709fa7d249318732f07f0ae24ca3d458de"
     },
     {
       "name": "ludy_sales_week_summary",
@@ -2373,6 +2374,7 @@
         "stopOnReply",
         "stopOnUnsubscribe",
         "topicId",
+        "triggerConfig",
         "triggerKind",
         "utmCampaign",
         "utmContent",
@@ -2385,7 +2387,7 @@
         "steps",
         "topicId"
       ],
-      "inputSchemaSha256": "08d485d6510f27cbc6112c97791562c2a33e029eaced61b7d82c68cf5218be64",
+      "inputSchemaSha256": "2942cdb4b17b3ced5969fd35a75470c8e76264f8fef5023d031bfe333e70a303",
       "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
     },
     {
@@ -2419,11 +2421,12 @@
       },
       "inputProperties": [
         "limit",
-        "status"
+        "status",
+        "triggerKind"
       ],
       "required": [],
-      "inputSchemaSha256": "f3248bb21200a61817a9e9117ef16e0a7e96f1ad74e6ec566b5bb73f939637a3",
-      "outputSchemaSha256": "09114338abc0fdfa2d3b042cec3d050cd2c66d4ed8070edc0cc459a50004a61b"
+      "inputSchemaSha256": "8c1a59c236ea3324396862e87d426798ef10890b730225e405cc53fabab293a1",
+      "outputSchemaSha256": "01669039e3a4f920847ae6413644502f727f649533d6d6555e61566e9648d493"
     },
     {
       "name": "ludy_email_template_draft_save",
@@ -3217,7 +3220,7 @@
         "quoteId"
       ],
       "inputSchemaSha256": "f21ff351883f84827ca1fe85f61626069e524c2357ffdfc00d2e0064b9ea6da6",
-      "outputSchemaSha256": "a7048adb1cafcad29837540142d071235c20dc88fb82d47b7c9a29135857aef6"
+      "outputSchemaSha256": "41bd8af59a97a0305639adcaaaf9c0e854b62c264398d9c010ecd01de81d7278"
     },
     {
       "name": "ludy_quote_accept",
@@ -3294,6 +3297,7 @@
         "openWorldHint": false
       },
       "inputProperties": [
+        "currency",
         "dealId",
         "lines",
         "notes",
@@ -3305,7 +3309,7 @@
       "required": [
         "lines"
       ],
-      "inputSchemaSha256": "629c08bf15cbd15f65ac708cd55a97cdc8c449943857ea63adbb80d1371d11b8",
+      "inputSchemaSha256": "611770eaf94957e41b2186d87ab3fbf5a1118c0b0b77d7ddad14ee9dbc1fa205",
       "outputSchemaSha256": "98f21e47bda6c89e0a79072942da0f8b531c75e5f1e790186fb8720ba06135f2"
     },
     {
@@ -3351,7 +3355,7 @@
       ],
       "required": [],
       "inputSchemaSha256": "941c00cda13b87d184a5a97ef952355abf1a30677bfcd680bfc27173f279a947",
-      "outputSchemaSha256": "8a89cd445b358a606782524b379d2cd3a70f730081130b83308cf6cb6b575ce9"
+      "outputSchemaSha256": "a286b4d89223449c27214139a092c211693f043068ab090ddb9574cf1ec55e8f"
     },
     {
       "name": "ludy_rep_style_get",
@@ -3402,7 +3406,7 @@
         "orderId"
       ],
       "inputSchemaSha256": "7bb272652e21d5b3940df424a525b2dd0191e5cc09ce0cf4d4b4b685135216c3",
-      "outputSchemaSha256": "c35686c7113242ba0155d4eba98be0f588d1368a97279577e7c350954c595bdc"
+      "outputSchemaSha256": "607361cca2357189711a25f181287fbba75f518da3aeb46e519d3a12fda761e8"
     },
     {
       "name": "ludy_sales_order_cancel",
@@ -3468,7 +3472,7 @@
       ],
       "required": [],
       "inputSchemaSha256": "bcd985464cc7f4889ae00395a1a1be316114baf834690f92d50300093430a628",
-      "outputSchemaSha256": "5a9fc5ac17f1cebf38b083eef62283ed37c60e0650483eb953896b679efe2fe0"
+      "outputSchemaSha256": "25fe6770267e4ae3dd8e758a84bea1709fa7d249318732f07f0ae24ca3d458de"
     },
     {
       "name": "ludy_sales_week_summary",
@@ -4182,7 +4186,7 @@
         "quoteId"
       ],
       "inputSchemaSha256": "f21ff351883f84827ca1fe85f61626069e524c2357ffdfc00d2e0064b9ea6da6",
-      "outputSchemaSha256": "a7048adb1cafcad29837540142d071235c20dc88fb82d47b7c9a29135857aef6"
+      "outputSchemaSha256": "41bd8af59a97a0305639adcaaaf9c0e854b62c264398d9c010ecd01de81d7278"
     },
     {
       "name": "ludy_quote_presets",
@@ -4223,7 +4227,7 @@
       ],
       "required": [],
       "inputSchemaSha256": "941c00cda13b87d184a5a97ef952355abf1a30677bfcd680bfc27173f279a947",
-      "outputSchemaSha256": "8a89cd445b358a606782524b379d2cd3a70f730081130b83308cf6cb6b575ce9"
+      "outputSchemaSha256": "a286b4d89223449c27214139a092c211693f043068ab090ddb9574cf1ec55e8f"
     },
     {
       "name": "ludy_sales_order",
@@ -4242,7 +4246,7 @@
         "orderId"
       ],
       "inputSchemaSha256": "7bb272652e21d5b3940df424a525b2dd0191e5cc09ce0cf4d4b4b685135216c3",
-      "outputSchemaSha256": "c35686c7113242ba0155d4eba98be0f588d1368a97279577e7c350954c595bdc"
+      "outputSchemaSha256": "607361cca2357189711a25f181287fbba75f518da3aeb46e519d3a12fda761e8"
     },
     {
       "name": "ludy_sales_orders_list",
@@ -4263,7 +4267,7 @@
       ],
       "required": [],
       "inputSchemaSha256": "bcd985464cc7f4889ae00395a1a1be316114baf834690f92d50300093430a628",
-      "outputSchemaSha256": "5a9fc5ac17f1cebf38b083eef62283ed37c60e0650483eb953896b679efe2fe0"
+      "outputSchemaSha256": "25fe6770267e4ae3dd8e758a84bea1709fa7d249318732f07f0ae24ca3d458de"
     },
     {
       "name": "ludy_sales_week_summary",
@@ -4562,7 +4566,7 @@
         "quoteId"
       ],
       "inputSchemaSha256": "f21ff351883f84827ca1fe85f61626069e524c2357ffdfc00d2e0064b9ea6da6",
-      "outputSchemaSha256": "a7048adb1cafcad29837540142d071235c20dc88fb82d47b7c9a29135857aef6"
+      "outputSchemaSha256": "41bd8af59a97a0305639adcaaaf9c0e854b62c264398d9c010ecd01de81d7278"
     },
     {
       "name": "ludy_quote_presets",
@@ -4603,7 +4607,7 @@
       ],
       "required": [],
       "inputSchemaSha256": "941c00cda13b87d184a5a97ef952355abf1a30677bfcd680bfc27173f279a947",
-      "outputSchemaSha256": "8a89cd445b358a606782524b379d2cd3a70f730081130b83308cf6cb6b575ce9"
+      "outputSchemaSha256": "a286b4d89223449c27214139a092c211693f043068ab090ddb9574cf1ec55e8f"
     },
     {
       "name": "ludy_sales_order",
@@ -4622,7 +4626,7 @@
         "orderId"
       ],
       "inputSchemaSha256": "7bb272652e21d5b3940df424a525b2dd0191e5cc09ce0cf4d4b4b685135216c3",
-      "outputSchemaSha256": "c35686c7113242ba0155d4eba98be0f588d1368a97279577e7c350954c595bdc"
+      "outputSchemaSha256": "607361cca2357189711a25f181287fbba75f518da3aeb46e519d3a12fda761e8"
     },
     {
       "name": "ludy_sales_orders_list",
@@ -4643,7 +4647,7 @@
       ],
       "required": [],
       "inputSchemaSha256": "bcd985464cc7f4889ae00395a1a1be316114baf834690f92d50300093430a628",
-      "outputSchemaSha256": "5a9fc5ac17f1cebf38b083eef62283ed37c60e0650483eb953896b679efe2fe0"
+      "outputSchemaSha256": "25fe6770267e4ae3dd8e758a84bea1709fa7d249318732f07f0ae24ca3d458de"
     },
     {
       "name": "ludy_sales_week_summary",

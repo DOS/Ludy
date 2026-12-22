@@ -5,9 +5,10 @@
 
 import type { LudyClient } from '@ludy/client';
 import type { MessageKey } from '../../i18n.ts';
-import { formatMoney, type Locale } from '../approvals/format.ts';
+import type { Locale } from '../approvals/format.ts';
 import { readErrorCodeAndStatus } from '../approvals/model.ts';
 import type { OrgRole } from '../conversations/model.ts';
+import { formatHrMoney } from './currency.ts';
 import {
   canAccessHrSelfService,
   classifyHrActionError,
@@ -685,9 +686,10 @@ export function formatOkrMetricValue(
   metricType: HrOkrMetricType,
   unit: string | null | undefined,
   locale: Locale = 'vi',
+  currency = 'VND',
 ): string {
   if (metricType === 'currency') {
-    return formatMoney(raw, 'VND', locale) || raw;
+    return formatHrMoney(raw, currency, locale) || raw;
   }
   const formatted = formatDecimalString(raw, locale) || raw;
   if (metricType === 'percent') {

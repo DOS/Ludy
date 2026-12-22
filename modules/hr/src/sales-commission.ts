@@ -2910,6 +2910,10 @@ async function buildCommissionAttributionPlan(
   let totalProjected = ZERO;
 
   for (const order of orders) {
+    // Stage 39C commission calculation is VND-only; skip non-VND orders rather than summing foreign amounts as VND.
+    if ((order.currency ?? 'VND').trim().toUpperCase() !== 'VND') {
+      continue;
+    }
     const orderIdLower = order.orderId.toLowerCase();
     const isPriorMonthOrder = order.orderDate < periodStart;
     const repUserId = order.ownerUserId ?? order.createdBy;

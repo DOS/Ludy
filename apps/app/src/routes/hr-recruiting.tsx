@@ -75,6 +75,10 @@ import { HrRecruitingFollowUpPanel } from '../components/hr-recruiting-followup-
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { HrRecordMinutesPanel } from '../components/hr-record-minutes-panel.tsx';
 import { HrHireHandoverPanel } from '../components/hr-hire-handover-panel.tsx';
+import {
+  HrHeadcountQuotaStrip,
+  HrOpeningBudgetAdvisoryBanner,
+} from '../components/hr-headcount-quota-strip.tsx';
 
 export {
   CandidateCvAndConsentSummary,
@@ -94,6 +98,13 @@ export {
 import { DateInput, datesBlockSave } from '../components/date-input.tsx';
 import { DataTable, Empty, ErrorText, MoneyText, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
+import type { Locale } from '../i18n/locale.ts';
+import {
+  formatHrCanonicalForLocale,
+  normalizeHrCurrencyInput,
+  sanitizeHrMoneyInput,
+  useHrCurrency,
+} from '../lib/hr-currency.ts';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { messengerObjectThreadPath } from '../lib/messenger.ts';
@@ -201,16 +212,20 @@ export function OpeningForm({
   departments,
   entities,
   orgSlug,
+  isOwnerOrAdmin = false,
   onClose,
 }: {
   opening?: HrOpeningView;
   departments: readonly HrDepartmentView[];
   entities: readonly LegalEntity[];
   orgSlug?: string | null;
+  isOwnerOrAdmin?: boolean;
   onClose: () => void;
 }) {
   const t = useTranslations('hrRecruiting');
+  const orgCurrency = useHrCurrency();
   const locale = useLocale();
+  const uiLocale: Locale = locale === 'vi' ? 'vi' : 'en';
   const defaultEntityId = entities.find((e) => e.isDefault)?.id ?? entities[0]?.id ?? '';
   const [legalEntityId, setLegalEntityId] = useState(opening?.legalEntityId ?? '');
   const targetEntityId = legalEntityId || defaultEntityId;
@@ -224,8 +239,12 @@ export function OpeningForm({
   const [region, setRegion] = useState<HrRegion>(opening?.region ?? 'I');
   const [payFunction, setPayFunction] = useState<HrPayFunction>(opening?.payFunction ?? 'admin');
   const [payFunctionManual, setPayFunctionManual] = useState(false);
-  const [budgetMinWage, setBudgetMinWage] = useState(opening?.budgetMinWage ?? '');
-  const [budgetMaxWage, setBudgetMaxWage] = useState(opening?.budgetMaxWage ?? '');
+  const [budgetMinWage, setBudgetMinWage] = useState(() =>
+    formatHrCanonicalForLocale(opening?.budgetMinWage, uiLocale, orgCurrency),
+  );
+  const [budgetMaxWage, setBudgetMaxWage] = useState(() =>
+    formatHrCanonicalForLocale(opening?.budgetMaxWage, uiLocale, orgCurrency),
+  );
   const [skillsText, setSkillsText] = useState(opening ? opening.requiredSkills.join(', ') : '');
   const [publicEnabled, setPublicEnabled] = useState(opening?.publicEnabled ?? false);
   const [workLocation, setWorkLocation] = useState(opening?.workLocation ?? '');
@@ -242,8 +261,10 @@ export function OpeningForm({
     ? HR_SME_JD_TEMPLATES.find((tpl) => tpl.roleKey === selectedTemplateKey) ?? null
     : null;
 
-  const minOk = budgetMinWage.trim() === '' || WAGE_RE.test(budgetMinWage.trim());
-  const maxOk = budgetMaxWage.trim() === '' || WAGE_RE.test(budgetMaxWage.trim());
+  const parsedMinWage = budgetMinWage.trim() === '' ? '' : normalizeHrCurrencyInput(budgetMinWage, orgCurrency, uiLocale, 2);
+  const parsedMaxWage = budgetMaxWage.trim() === '' ? '' : normalizeHrCurrencyInput(budgetMaxWage, orgCurrency, uiLocale, 2);
+  const minOk = budgetMinWage.trim() === '' || (parsedMinWage !== '' && WAGE_RE.test(parsedMinWage));
+  const maxOk = budgetMaxWage.trim() === '' || (parsedMaxWage !== '' && WAGE_RE.test(parsedMaxWage));
   const canSave = title.trim().length > 0 && minOk && maxOk;
 
   const draftJd = useMutation({
@@ -311,8 +332,8 @@ export function OpeningForm({
     mutationFn: () => {
       const skills = parseSkillsInput(skillsText);
       const cleanDeptName = departmentName.trim() || null;
-      const minVal = budgetMinWage.trim() || null;
-      const maxVal = budgetMaxWage.trim() || null;
+      const minVal = parsedMinWage || null;
+      const maxVal = parsedMaxWage || null;
       const cleanLocation = workLocation.trim() || null;
       const cleanPublicDesc = publicDescription.trim() || null;
       if (opening) {
@@ -506,12 +527,12 @@ export function OpeningForm({
           </NativeSelect>
         </div>
         <div className="space-y-1">
-          <Label htmlFor="hr-open-min">{t('fields.budgetMin')}</Label>
-          <Input id="hr-open-min" inputMode="numeric" value={budgetMinWage} onChange={(e) => setBudgetMinWage(e.target.value)} />
+          <Label htmlFor="hr-open-min">{t('fields.budgetMin', { currency: orgCurrency })}</Label>
+          <Input id="hr-open-min" inputMode="decimal" value={budgetMinWage} onChange={(e) => setBudgetMinWage(sanitizeHrMoneyInput(e.target.value))} />
         </div>
         <div className="space-y-1">
-          <Label htmlFor="hr-open-max">{t('fields.budgetMax')}</Label>
-          <Input id="hr-open-max" inputMode="numeric" value={budgetMaxWage} onChange={(e) => setBudgetMaxWage(e.target.value)} />
+          <Label htmlFor="hr-open-max">{t('fields.budgetMax', { currency: orgCurrency })}</Label>
+          <Input id="hr-open-max" inputMode="decimal" value={budgetMaxWage} onChange={(e) => setBudgetMaxWage(sanitizeHrMoneyInput(e.target.value))} />
         </div>
         <div className="space-y-1 sm:col-span-2 lg:col-span-3">
           <Label htmlFor="hr-open-skills">{t('fields.requiredSkills')}</Label>
@@ -580,6 +601,15 @@ export function OpeningForm({
           {draftJd.error && <ErrorText>{errorMessage(draftJd.error)}</ErrorText>}
         </div>
       </div>
+      {!opening && (
+        <HrOpeningBudgetAdvisoryBanner
+          isOwnerOrAdmin={isOwnerOrAdmin}
+          legalEntityId={targetEntityId || undefined}
+          departmentId={departmentId || null}
+          proposedMonthlyGrossVnd={parsedMaxWage || parsedMinWage || null}
+          region={region}
+        />
+      )}
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
       <div className="mt-4 flex gap-2">
         <Button className="max-md:min-w-11" loading={save.isPending} disabled={!canSave} onClick={() => save.mutate()} data-testid="hr-opening-save">
@@ -641,6 +671,8 @@ export function CandidateForm({
   onClose: () => void;
 }) {
   const t = useTranslations('hrRecruiting');
+  const orgCurrency = useHrCurrency();
+  const candLocale: Locale = useLocale() === 'vi' ? 'vi' : 'en';
   const openOptions = openings.filter((o) => o.status === 'open' || o.id === candidate?.openingId);
   const [openingId, setOpeningId] = useState(
     candidate ? (candidate.openingId ?? '') : cvDraft ? (cvDraft.openingId ?? '') : (defaultOpeningId ?? ''),
@@ -668,14 +700,20 @@ export function CandidateForm({
   const [skillsText, setSkillsText] = useState(
     candidate ? candidate.matchedSkills.join(', ') : cvDraft ? cvDraft.matchedSkills.join(', ') : '',
   );
-  const [expectedWage, setExpectedWage] = useState(candidate?.expectedWage ?? '');
-  const [agreedWage, setAgreedWage] = useState(candidate?.agreedWage ?? '');
+  const [expectedWage, setExpectedWage] = useState(() =>
+    formatHrCanonicalForLocale(candidate?.expectedWage, candLocale, orgCurrency),
+  );
+  const [agreedWage, setAgreedWage] = useState(() =>
+    formatHrCanonicalForLocale(candidate?.agreedWage, candLocale, orgCurrency),
+  );
   const [plannedStartOn, setPlannedStartOn] = useState(candidate?.plannedStartOn ?? '');
   const [notes, setNotes] = useState(candidate?.notes ?? cvDraft?.notes ?? '');
   const [aiSummaryText, setAiSummaryText] = useState(cvDraft?.aiSummary ?? '');
 
-  const expectedOk = expectedWage.trim() === '' || WAGE_RE.test(expectedWage.trim());
-  const agreedOk = agreedWage.trim() === '' || WAGE_RE.test(agreedWage.trim());
+  const parsedExpected = expectedWage.trim() === '' ? '' : normalizeHrCurrencyInput(expectedWage, orgCurrency, candLocale, 2);
+  const parsedAgreed = agreedWage.trim() === '' ? '' : normalizeHrCurrencyInput(agreedWage, orgCurrency, candLocale, 2);
+  const expectedOk = expectedWage.trim() === '' || (parsedExpected !== '' && WAGE_RE.test(parsedExpected));
+  const agreedOk = agreedWage.trim() === '' || (parsedAgreed !== '' && WAGE_RE.test(parsedAgreed));
   const yearsNum = yearsExperience.trim() === '' ? null : Number(yearsExperience.trim());
   const yearsOk = yearsNum === null || (Number.isInteger(yearsNum) && yearsNum >= 0 && yearsNum <= 80);
   const canSave = displayName.trim().length > 0 && expectedOk && agreedOk && yearsOk;
@@ -685,8 +723,8 @@ export function CandidateForm({
       const skills = parseSkillsInput(skillsText);
       const cleanEmail = email.trim() || null;
       const cleanPhone = phone.trim() || null;
-      const cleanExpected = expectedWage.trim() || null;
-      const cleanAgreed = agreedWage.trim() || null;
+      const cleanExpected = parsedExpected || null;
+      const cleanAgreed = parsedAgreed || null;
       const cleanStart = plannedStartOn.trim() || null;
       const cleanNotes = notes.trim() || null;
       const cleanReferrer = referredByEmployeeId.trim() || null;
@@ -866,12 +904,12 @@ export function CandidateForm({
           <Input id="hr-cand-exp" inputMode="numeric" value={yearsExperience} onChange={(e) => setYearsExperience(e.target.value)} />
         </div>
         <div className="space-y-1">
-          <Label htmlFor="hr-cand-expected">{t('fields.expectedWage')}</Label>
-          <Input id="hr-cand-expected" inputMode="numeric" value={expectedWage} onChange={(e) => setExpectedWage(e.target.value)} />
+          <Label htmlFor="hr-cand-expected">{t('fields.expectedWage', { currency: orgCurrency })}</Label>
+          <Input id="hr-cand-expected" inputMode="decimal" value={expectedWage} onChange={(e) => setExpectedWage(sanitizeHrMoneyInput(e.target.value))} />
         </div>
         <div className="space-y-1">
-          <Label htmlFor="hr-cand-agreed">{t('fields.agreedWage')}</Label>
-          <Input id="hr-cand-agreed" inputMode="numeric" value={agreedWage} onChange={(e) => setAgreedWage(e.target.value)} />
+          <Label htmlFor="hr-cand-agreed">{t('fields.agreedWage', { currency: orgCurrency })}</Label>
+          <Input id="hr-cand-agreed" inputMode="decimal" value={agreedWage} onChange={(e) => setAgreedWage(sanitizeHrMoneyInput(e.target.value))} />
         </div>
         <div className="space-y-1">
           <Label htmlFor="hr-cand-start">{t('fields.plannedStartOn')}</Label>
@@ -1435,6 +1473,8 @@ export function HireCandidatePanel({
   departments: readonly HrDepartmentView[];
 }) {
   const t = useTranslations('hrRecruiting');
+  const orgCurrency = useHrCurrency();
+  const hireLocale: Locale = useLocale() === 'vi' ? 'vi' : 'en';
   const canHireState = candidate.stage !== 'hired' && candidate.stage !== 'rejected' && candidate.erasedAt === null;
   const hirePreviewQuery = useQuery({
     ...orpc.hr.recruiting.candidates.hirePreview.queryOptions({
@@ -1456,7 +1496,11 @@ export function HireCandidatePanel({
     : matchedOfferDeptId;
   const effectiveDefaultFrom =
     preview?.acceptedOffer?.startOn ?? preview?.preboarding?.expectedStartDate ?? rawDefaults.effectiveFrom;
-  const effectiveDefaultWage = preview?.acceptedOffer?.offeredBaseWage ?? rawDefaults.baseWage;
+  const effectiveDefaultWage = formatHrCanonicalForLocale(
+    preview?.acceptedOffer?.offeredBaseWage ?? rawDefaults.baseWage,
+    hireLocale,
+    orgCurrency,
+  );
   const effectiveDefaultContractType = preview?.acceptedOffer?.contractType ?? rawDefaults.contractType;
   const effectiveDefaultJobTitle = preview?.acceptedOffer?.jobTitle ?? rawDefaults.jobTitle;
   const initialDraft: HireFormDraft = {
@@ -1476,7 +1520,9 @@ export function HireCandidatePanel({
   const dirtyProbationRef = useRef(new Set<'probationWage' | 'probationEndOn'>());
   const [draft, setDraft] = useState<HireFormDraft>(initialDraft);
   const [syncPreboarding, setSyncPreboarding] = useState(true);
-  const [probationWage, setProbationWage] = useState(preview?.acceptedOffer?.probationWage ?? '');
+  const [probationWage, setProbationWage] = useState(() =>
+    formatHrCanonicalForLocale(preview?.acceptedOffer?.probationWage, hireLocale, orgCurrency),
+  );
   const [probationEndOn, setProbationEndOn] = useState(preview?.acceptedOffer?.suggestedProbationEndOn ?? '');
 
   useEffect(() => {
@@ -1489,7 +1535,11 @@ export function HireCandidatePanel({
       departmentId: defaultDepartmentId,
       jobTitle: effectiveDefaultJobTitle,
     };
-    const nextProbationWage = preview?.acceptedOffer?.probationWage ?? '';
+    const nextProbationWage = formatHrCanonicalForLocale(
+      preview?.acceptedOffer?.probationWage,
+      hireLocale,
+      orgCurrency,
+    );
     const nextProbationEndOn = preview?.acceptedOffer?.suggestedProbationEndOn ?? '';
     if (candidateIdRef.current !== candidate.id) {
       candidateIdRef.current = candidate.id;
@@ -1520,6 +1570,8 @@ export function HireCandidatePanel({
     effectiveDefaultJobTitle,
     preview?.acceptedOffer?.probationWage,
     preview?.acceptedOffer?.suggestedProbationEndOn,
+    hireLocale,
+    orgCurrency,
   ]);
 
   const updateField = <K extends HireDraftField>(field: K, value: HireFormDraft[K]) => {
@@ -1538,16 +1590,22 @@ export function HireCandidatePanel({
   const fixedTermValid = draft.contractType !== 'fixed_term' || (termMonthsValid && !fixedTermMissing && !fixedTermEndBeforeStart);
   const trimmedProbationWage = probationWage.trim();
   const trimmedProbationEndOn = probationEndOn.trim();
-  const probationWageValid = trimmedProbationWage === '' || WAGE_RE.test(trimmedProbationWage);
+  const parsedHireBaseWage = normalizeHrCurrencyInput(draft.baseWage, orgCurrency, hireLocale, 2);
+  const parsedHireProbationWage =
+    trimmedProbationWage === ''
+      ? ''
+      : normalizeHrCurrencyInput(trimmedProbationWage, orgCurrency, hireLocale, 2);
+  const probationWageValid =
+    trimmedProbationWage === '' || (parsedHireProbationWage !== '' && WAGE_RE.test(parsedHireProbationWage));
 
   const hire = useMutation({
     mutationFn: () => {
       const includeProbation = draft.contractType !== 'none';
-      const hasProbationTerms = includeProbation && (trimmedProbationWage !== '' || trimmedProbationEndOn !== '');
+      const hasProbationTerms = includeProbation && (parsedHireProbationWage !== '' || trimmedProbationEndOn !== '');
       return client.hr.recruiting.candidates.hire({
         candidateId: candidate.id,
         effectiveFrom: draft.effectiveFrom,
-        baseWage: draft.baseWage.trim(),
+        baseWage: parsedHireBaseWage,
         contractType: draft.contractType,
         region: draft.region,
         payFunction: draft.payFunction,
@@ -1555,8 +1613,8 @@ export function HireCandidatePanel({
         ...(draft.contractType === 'fixed_term' && draft.contractEndOn ? { contractEndOn: draft.contractEndOn } : {}),
         ...(draft.departmentId ? { departmentId: draft.departmentId } : { departmentId: null }),
         ...(draft.jobTitle.trim() ? { jobTitle: draft.jobTitle.trim() } : { jobTitle: null }),
-        ...(includeProbation && trimmedProbationWage !== ''
-          ? { probationWage: trimmedProbationWage }
+        ...(includeProbation && parsedHireProbationWage !== ''
+          ? { probationWage: parsedHireProbationWage }
           : includeProbation && dirtyProbationRef.current.has('probationWage')
             ? { probationWage: null }
             : {}),
@@ -1594,7 +1652,8 @@ export function HireCandidatePanel({
 
   const canSubmit =
     draft.effectiveFrom.trim() !== '' &&
-    WAGE_RE.test(draft.baseWage.trim()) &&
+    parsedHireBaseWage !== '' &&
+    WAGE_RE.test(parsedHireBaseWage) &&
     probationWageValid &&
     fixedTermValid &&
     (!needsOverride || draft.allowDirectHire);
@@ -1615,8 +1674,8 @@ export function HireCandidatePanel({
           <DateInput id="hr-hire-date" value={draft.effectiveFrom} onChange={(v) => updateField('effectiveFrom', v)} />
         </div>
         <div className="space-y-1">
-          <Label htmlFor="hr-hire-wage">{t('fields.agreedWage')}</Label>
-          <Input id="hr-hire-wage" inputMode="numeric" value={draft.baseWage} onChange={(e) => updateField('baseWage', e.target.value)} />
+          <Label htmlFor="hr-hire-wage">{t('fields.agreedWage', { currency: orgCurrency })}</Label>
+          <Input id="hr-hire-wage" inputMode="decimal" value={draft.baseWage} onChange={(e) => updateField('baseWage', sanitizeHrMoneyInput(e.target.value))} />
         </div>
         <div className="space-y-1">
           <Label htmlFor="hr-hire-title">{t('fields.jobTitle')}</Label>
@@ -1691,7 +1750,7 @@ export function HireCandidatePanel({
         {draft.contractType !== 'none' && (
           <>
             <div className="space-y-1">
-              <Label htmlFor="hr-hire-probation-wage">{t('fields.probationWage')}</Label>
+              <Label htmlFor="hr-hire-probation-wage">{t('fields.probationWage', { currency: orgCurrency })}</Label>
               <Input
                 id="hr-hire-probation-wage"
                 data-testid="hr-hire-probation-wage"
@@ -1875,6 +1934,7 @@ export function CandidateDetailPanel({
 }) {
   const t = useTranslations('hrRecruiting');
   const f = useFormat();
+  const orgCurrency = useHrCurrency();
   const mountedRef = useMountedRef();
   const [editing, setEditing] = useState(false);
   const [confirmErase, setConfirmErase] = useState(false);
@@ -2025,12 +2085,12 @@ export function CandidateDetailPanel({
           <dd>{activeCandidate.yearsExperience !== null ? String(activeCandidate.yearsExperience) : '-'}</dd>
         </div>
         <div>
-          <dt className="text-xs text-muted-foreground">{t('fields.expectedWage')}</dt>
-          <dd className="tabular-nums">{activeCandidate.expectedWage ? f.money(activeCandidate.expectedWage, 'VND') : '-'}</dd>
+          <dt className="text-xs text-muted-foreground">{t('fields.expectedWage', { currency: orgCurrency })}</dt>
+          <dd className="tabular-nums">{activeCandidate.expectedWage ? f.money(activeCandidate.expectedWage) : '-'}</dd>
         </div>
         <div>
-          <dt className="text-xs text-muted-foreground">{t('fields.agreedWage')}</dt>
-          <dd className="tabular-nums">{activeCandidate.agreedWage ? f.money(activeCandidate.agreedWage, 'VND') : '-'}</dd>
+          <dt className="text-xs text-muted-foreground">{t('fields.agreedWage', { currency: orgCurrency })}</dt>
+          <dd className="tabular-nums">{activeCandidate.agreedWage ? f.money(activeCandidate.agreedWage) : '-'}</dd>
         </div>
         <div>
           <dt className="text-xs text-muted-foreground">{t('sourceLabel')}</dt>
@@ -2179,10 +2239,19 @@ function readInitialCandidateId(): string | null {
 export function HrRecruitingContent() {
   const t = useTranslations('hrRecruiting');
   const f = useFormat();
+  const orgCurrency = useHrCurrency();
   const mountedRef = useMountedRef();
   const org = useQuery(orpc.org.get.queryOptions());
   const owner = org.data?.role === 'owner';
   const isManager = org.data?.role === 'owner' || org.data?.role === 'admin';
+  const canQueryHeadcountQuota = isManager || org.data?.role === 'member';
+  const deepLinkedHeadcountSlots =
+    typeof window !== 'undefined' && window.location
+      ? (() => {
+          const qs = new URLSearchParams(window.location.search);
+          return qs.get('tab') === 'headcount_slots' || qs.get('section') === 'headcount_slots';
+        })()
+      : false;
   const [showClosed, setShowClosed] = useState(false);
   const [selectedOpeningId, setSelectedOpeningId] = useState('');
   const [selectedStage, setSelectedStage] = useState<HrCandidateStage | ''>('');
@@ -2334,6 +2403,7 @@ export function HrRecruitingContent() {
         <OpeningForm
           departments={departments}
           entities={entities}
+          isOwnerOrAdmin={isManager}
           {...(org.data?.slug ? { orgSlug: org.data.slug } : {})}
           onClose={() => setAddingOpening(false)}
         />
@@ -2344,6 +2414,7 @@ export function HrRecruitingContent() {
           opening={editingOpening}
           departments={departments}
           entities={entities}
+          isOwnerOrAdmin={isManager}
           {...(org.data?.slug ? { orgSlug: org.data.slug } : {})}
           onClose={() => setEditingOpening(null)}
         />
@@ -2430,6 +2501,13 @@ export function HrRecruitingContent() {
         />
       </StatStrip>
 
+      <HrHeadcountQuotaStrip
+        id="hr-recruiting-headcount-quota"
+        enabled={canQueryHeadcountQuota}
+        isOwnerOrAdmin={isManager}
+        scrollOnReady={deepLinkedHeadcountSlots}
+      />
+
       {isManager && (
         <div className="min-w-0 [contain:layout_style_paint] print:[contain:none]">
           <FunnelAnalyticsSection {...(selectedOpeningId ? { selectedOpeningId } : {})} />
@@ -2474,11 +2552,11 @@ export function HrRecruitingContent() {
             {visibleOpenings.map((o) => {
               const band =
                 o.budgetMinWage && o.budgetMaxWage
-                  ? `${f.money(o.budgetMinWage, 'VND')} - ${f.money(o.budgetMaxWage, 'VND')}`
+                  ? `${f.money(o.budgetMinWage)} - ${f.money(o.budgetMaxWage)}`
                   : o.budgetMinWage
-                    ? `>= ${f.money(o.budgetMinWage, 'VND')}`
+                    ? `>= ${f.money(o.budgetMinWage)}`
                     : o.budgetMaxWage
-                      ? `<= ${f.money(o.budgetMaxWage, 'VND')}`
+                      ? `<= ${f.money(o.budgetMaxWage)}`
                       : '-';
               return (
                 <TableRow key={o.id} data-testid="hr-opening-row">
@@ -2621,7 +2699,7 @@ export function HrRecruitingContent() {
               <Empty title={t('emptyCandidates')} hint={t('emptyCandidatesHint')} compact />
             </div>
           ) : (
-            <DataTable stacked head={[t('fields.candidateName'), t('fields.opening'), t('sourceLabel'), t('fields.stage'), t('fields.expectedWage'), t('fields.interview'), '']} numeric={[4]}>
+            <DataTable stacked head={[t('fields.candidateName'), t('fields.opening'), t('sourceLabel'), t('fields.stage'), t('fields.expectedWage', { currency: orgCurrency }), t('fields.interview'), '']} numeric={[4]}>
               {candidates.map((c) => (
                 <TableRow key={c.id} data-testid="hr-candidate-row">
                   <TableCell data-label={t('fields.candidateName')} className="font-medium">
@@ -2637,11 +2715,11 @@ export function HrRecruitingContent() {
                   <TableCell data-label={t('fields.stage')}>
                     <Badge variant="outline">{t(`stages.${c.stage}`)}</Badge>
                   </TableCell>
-                  <TableCell data-label={t('fields.expectedWage')} className={NUM}>
+                  <TableCell data-label={t('fields.expectedWage', { currency: orgCurrency })} className={NUM}>
                     {c.agreedWage ? (
-                      <MoneyText>{f.money(c.agreedWage, 'VND')}</MoneyText>
+                      <MoneyText>{f.money(c.agreedWage)}</MoneyText>
                     ) : c.expectedWage ? (
-                      <MoneyText>{f.money(c.expectedWage, 'VND')}</MoneyText>
+                      <MoneyText>{f.money(c.expectedWage)}</MoneyText>
                     ) : (
                       '-'
                     )}

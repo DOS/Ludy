@@ -188,6 +188,14 @@ export function HrActionFeedPanel({
         return t('brief.commissionPendingApproval', { count });
       case 'commissionClawbackReview':
         return t('brief.commissionClawbackReview', { count });
+      case 'payrollBudgetOverrun':
+        return t('brief.payrollBudgetOverrun', { count });
+      case 'hiringBudgetAlert':
+        return t('brief.hiringBudgetAlert', { count });
+      case 'globalPayrollDraftOpen':
+        return t('brief.globalPayrollDraftOpen', { count });
+      case 'globalPayrollMissingPayoutDetails':
+        return t('brief.globalPayrollMissingPayoutDetails', { count });
     }
   };
 

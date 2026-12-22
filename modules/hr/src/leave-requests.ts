@@ -37,7 +37,7 @@ import { money, toMoney } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { assertSufficientCompOffForLeaveRequest, debitLeaveFromCompOff } from './comp-off.ts';
 import { lockEmployeeErasure, MANAGERS, memberLabel, userOf } from './employees.ts';
-import { loadHolidayOverrides } from './holidays.ts';
+import { loadHolidayOverrides, orgIncludeVietnamHolidays } from './holidays.ts';
 import { erasedError, evaluateLeaveBalanceSummary, loadEmployeeForLeave, validateMonthlyLeaveBounds } from './leave.ts';
 import { hrManifest } from './manifest.ts';
 import { isoDate as iso } from './payroll-dates.ts';
@@ -494,8 +494,17 @@ export const selfLeaveRequestSubmit = defineCommand({
       overlapCount = Number(rows[0]?.n ?? 0);
     }
 
-    const holidayOverrides = await loadHolidayOverrides(ctx.trx, ctx.orgId, emp.legal_entity_id, input.startOn, input.endOn);
-    const workdaySummary = countEffectiveLeaveWorkdays(input.startOn, input.endOn, holidayOverrides, 'mon_sat');
+    const [holidayOverrides, includeVietnamDefaults] = await Promise.all([
+      loadHolidayOverrides(ctx.trx, ctx.orgId, emp.legal_entity_id, input.startOn, input.endOn),
+      orgIncludeVietnamHolidays(ctx.trx, ctx.orgId),
+    ]);
+    const workdaySummary = countEffectiveLeaveWorkdays(
+      input.startOn,
+      input.endOn,
+      holidayOverrides,
+      'mon_sat',
+      includeVietnamDefaults,
+    );
 
     const saved = await ctx.trx
       .insertInto('ludy_hr.leave_request')
@@ -612,7 +621,7 @@ export const selfPayslipsList = defineQuery({
     const rows = await ctx.trx
       .selectFrom('ludy_hr.payroll_line as l')
       .innerJoin('ludy_hr.payroll_run as r', (j) => j.onRef('r.org_id', '=', 'l.org_id').onRef('r.id', '=', 'l.run_id'))
-      .select(['l.id as line_id', 'r.id as run_id', 'r.month', 'r.status', 'l.gross', 'l.net', 'r.approved_at'])
+      .select(['l.id as line_id', 'r.id as run_id', 'r.month', 'r.status', 'r.currency', 'r.localization_pack', 'l.gross', 'l.net', 'r.approved_at'])
       .where('l.org_id', '=', ctx.orgId)
       .where('l.employee_id', '=', emp.id)
       .where('l.kind', '=', 'pay')
@@ -628,6 +637,8 @@ export const selfPayslipsList = defineQuery({
       runId: r.run_id,
       month: r.month,
       status: r.status,
+      currency: r.currency,
+      localizationPack: r.localization_pack,
       gross: r.gross ?? '0',
       net: r.net ?? '0',
       approvedAt: r.approved_at === null ? null : new Date(r.approved_at).toISOString(),
@@ -660,7 +671,7 @@ export const selfPayslipGet = defineQuery({
 
     const run = await ctx.trx
       .selectFrom('ludy_hr.payroll_run')
-      .select(['id', 'legal_entity_id', 'month', 'status'])
+      .select(['id', 'legal_entity_id', 'month', 'status', 'currency', 'localization_pack'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', line.run_id)
       .where('status', 'in', ['approved', 'paid', 'closed'])
@@ -675,6 +686,8 @@ export const selfPayslipGet = defineQuery({
       runId: run.id,
       month: run.month,
       status: run.status,
+      currency: run.currency,
+      localizationPack: run.localization_pack,
       employerName: await employerName(ctx, run.legal_entity_id),
       employeeName: emp.display_name,
       figures,
@@ -1243,11 +1256,12 @@ export const workloadAvailability = defineQuery({
       });
     }
 
+    const includeVietnamDefaults = await orgIncludeVietnamHolidays(ctx.trx, ctx.orgId);
     const startYear = Number(input.startOn.slice(0, 4));
     const endYear = Number(input.endOn.slice(0, 4));
     const holidays: HrWorkloadHoliday[] = [];
     for (let year = startYear; year <= endYear; year += 1) {
-      for (const entry of listEffectiveHolidaysForYear(year, overrideEntries)) {
+      for (const entry of listEffectiveHolidaysForYear(year, overrideEntries, { includeVietnamDefaults })) {
         if (entry.date < input.startOn || entry.date > input.endOn) continue;
         holidays.push({
           date: entry.date,

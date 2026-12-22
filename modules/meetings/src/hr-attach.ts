@@ -28,12 +28,42 @@ import {
   type MeetingsHrStatusResult,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, sha256Hex, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { lockMeeting, openMeeting, userOf } from './transcript.ts';
+import { dayText, vnDay } from './retention.ts';
+import { clockNow, lockMeeting, openMeeting, stripUnsafeUnicode, userOf } from './transcript.ts';
 
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 const MAX_ACTION_ITEMS = 200;
+const HR_LINKS_LIMIT = 50;
+const HR_STATUS_AUDIT_COMMANDS = ['meetings.transcript.redact', 'meetings.result.publish'] as const;
 type Trx = QueryContext['trx'];
+
+function sameUuid(a: string, b: string): boolean {
+  return a.toLowerCase() === b.toLowerCase();
+}
+
+/** Converts a DB timestamp (`Date`, ISO string, or finite epoch ms) to ISO 8601 without throwing `RangeError`, falling back to empty string when invalid. */
+export function safeIsoTimestamp(raw: unknown): string {
+  if (raw instanceof Date) {
+    const ms = raw.getTime();
+    return Number.isFinite(ms) ? raw.toISOString() : '';
+  }
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const parsed = new Date(raw);
+    const ms = parsed.getTime();
+    return Number.isFinite(ms) ? parsed.toISOString() : '';
+  }
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const parsed = new Date(raw);
+    const ms = parsed.getTime();
+    return Number.isFinite(ms) ? parsed.toISOString() : '';
+  }
+  return '';
+}
+
+function hasVisibleSummary(raw: string): boolean {
+  return stripUnsafeUnicode(raw).length > 0;
+}
 
 function clipUtf16(value: string, max: number): string {
   if (max <= 0) return '';
@@ -111,11 +141,11 @@ function buildPublishedSnapshot(
   result: PublishedResultRow | undefined,
   items: readonly PublishedActionItemRow[],
 ): PublishedMinutesSnapshot | null {
-  const trimmedSummary = result?.summary.trim() ?? '';
-  if (!result || trimmedSummary === '') return null;
+  if (!result || !hasVisibleSummary(result.summary)) return null;
+  const trimmedSummary = result.summary.trim();
   const language = normalizeLanguage(meetingLanguage);
   const summary = clipUtf16(trimmedSummary, 8000).trim();
-  if (summary === '') return null;
+  if (summary === '' || !hasVisibleSummary(summary)) return null;
   const decisions = normalizeDecisions(result.decisions);
   const actionItems: HrMinutesCopyActionItem[] = items.slice(0, MAX_ACTION_ITEMS).map((item) => ({
     title: clipUtf16(item.title, 300),
@@ -141,7 +171,7 @@ async function readPublishedSnapshot(
     .where('stage', '=', 'published')
     .executeTakeFirst();
 
-  if (!result || result.summary.trim() === '') return null;
+  if (!result || !hasVisibleSummary(result.summary)) return null;
 
   const items = await trx
     .selectFrom('ludy_meetings.action_item')
@@ -165,16 +195,26 @@ async function readPublishedSnapshotsBatch(
 ): Promise<Map<string, PublishedMinutesSnapshot | null>> {
   const map = new Map<string, PublishedMinutesSnapshot | null>();
   if (meetings.length === 0) return map;
-  const ids = meetings.map((m) => m.id);
-  const [results, itemResult] = await Promise.all([
-    trx
-      .selectFrom('ludy_meetings.meeting_result')
-      .select(['meeting_id', 'summary', 'decisions', 'feature'])
-      .where('org_id', '=', orgId)
-      .where('meeting_id', 'in', ids)
-      .where('stage', '=', 'published')
-      .execute(),
-    sql<{
+  const ids = [...new Set(meetings.map((m) => m.id.toLowerCase()))];
+
+  const results = await trx
+    .selectFrom('ludy_meetings.meeting_result')
+    .select(['meeting_id', 'summary', 'decisions', 'feature'])
+    .where('org_id', '=', orgId)
+    .where('meeting_id', 'in', ids)
+    .where('stage', '=', 'published')
+    .limit(ids.length)
+    .execute();
+
+  const resultByMeeting = new Map(results.map((r) => [r.meeting_id.toLowerCase(), r]));
+  const validMeetingIds = [
+    ...new Set(results.filter((r) => hasVisibleSummary(r.summary)).map((r) => r.meeting_id.toLowerCase())),
+  ];
+
+  const itemsByMeeting = new Map<string, PublishedActionItemRow[]>();
+  if (validMeetingIds.length > 0) {
+    const maxActionRows = validMeetingIds.length * MAX_ACTION_ITEMS;
+    const itemResult = await sql<{
       meeting_id: string;
       title: string;
       who_drafted: string | null;
@@ -189,23 +229,22 @@ async function readPublishedSnapshotsBatch(
                  ) AS rn
             FROM ludy_meetings.action_item a
            WHERE a.org_id = ${orgId}::uuid
-             AND a.meeting_id = ANY(${ids}::uuid[])
+             AND a.meeting_id = ANY(${validMeetingIds}::uuid[])
              AND a.stage = 'published'
         ) x
        WHERE x.rn <= ${MAX_ACTION_ITEMS}
-       ORDER BY x.meeting_id, x.rn`.execute(trx),
-  ]);
+       ORDER BY x.meeting_id, x.rn
+       LIMIT ${maxActionRows}`.execute(trx);
 
-  const resultByMeeting = new Map(results.map((r) => [r.meeting_id.toLowerCase(), r]));
-  const itemsByMeeting = new Map<string, PublishedActionItemRow[]>();
-  for (const item of itemResult.rows) {
-    const key = item.meeting_id.toLowerCase();
-    let bucket = itemsByMeeting.get(key);
-    if (!bucket) {
-      bucket = [];
-      itemsByMeeting.set(key, bucket);
+    for (const item of itemResult.rows) {
+      const key = item.meeting_id.toLowerCase();
+      let bucket = itemsByMeeting.get(key);
+      if (!bucket) {
+        bucket = [];
+        itemsByMeeting.set(key, bucket);
+      }
+      bucket.push(item);
     }
-    bucket.push(item);
   }
 
   for (const m of meetings) {
@@ -239,6 +278,7 @@ export function buildMeetingsHrAttachCommands(
     access: WRITERS,
     target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
     handler: async (ctx: CommandContext, input): Promise<MeetingsAttachHrResult> => {
+      const now = clockNow(ctx);
       const userId = userOf(ctx.actor);
 
       if (!approvedNoticeVersions.includes(input.consentNoticeVersion)) {
@@ -261,19 +301,57 @@ export function buildMeetingsHrAttachCommands(
         );
       }
 
-      const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-      if (meeting.recorder_user_id !== userId) {
+      const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
+      if (!sameUuid(meeting.recorder_user_id, userId)) {
         throw new DomainError('FORBIDDEN', 403, 'Chỉ người ghi cuộc họp mới gắn được biên bản vào hồ sơ nhân sự');
       }
 
-      await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
+      try {
+        await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
+      } catch (err) {
+        if (err instanceof DomainError && err.code === 'MEETING_NOT_FOUND') {
+          const readable = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
+          if (!sameUuid(readable.recorder_user_id, userId)) {
+            throw new DomainError('FORBIDDEN', 403, 'Chỉ người ghi cuộc họp mới gắn được biên bản vào hồ sơ nhân sự');
+          }
+        }
+        throw err;
+      }
       await lockHrAttach(ctx.trx, ctx.orgId, input.meetingId);
+
+      // Post-lock TOCTOU re-checks: org toggle, manager role, meeting existence/retention, recorder ownership, visibility.
+      if (!(await readHrMinutesAttach(ctx.trx, ctx.orgId))) {
+        throw new DomainError('HR_MINUTES_OFF', 409, 'Tổ chức chưa bật gắn biên bản vào hồ sơ nhân sự');
+      }
+
+      const currentRole = await memberRole(ctx.trx, ctx.orgId, userId);
+      if (currentRole !== 'owner' && currentRole !== 'admin') {
+        throw new DomainError(
+          'FORBIDDEN',
+          403,
+          'Chỉ chủ sở hữu hoặc quản trị viên mới gắn được biên bản vào hồ sơ nhân sự',
+        );
+      }
+
       const mtgRow = await ctx.trx
         .selectFrom('ludy_meetings.meeting')
-        .select(['visibility', 'language'])
+        .select([
+          'recorder_user_id',
+          'visibility',
+          'language',
+          sql<string | null>`text_retention_date::text`.as('text_day'),
+        ])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.meetingId)
-        .executeTakeFirstOrThrow();
+        .executeTakeFirst();
+
+      if (!mtgRow || (mtgRow.text_day !== null && dayText(mtgRow.text_day) <= vnDay(now))) {
+        throw new DomainError('MEETING_NOT_FOUND', 404, 'Không tìm thấy cuộc họp này');
+      }
+
+      if (!sameUuid(mtgRow.recorder_user_id, userId)) {
+        throw new DomainError('FORBIDDEN', 403, 'Chỉ người ghi cuộc họp mới gắn được biên bản vào hồ sơ nhân sự');
+      }
 
       if (mtgRow.visibility !== 'attendees') {
         throw new DomainError(
@@ -307,7 +385,7 @@ export function buildMeetingsHrAttachCommands(
         actionItems: published.actionItems,
         feature: published.feature,
         consentMethod: input.consentMethod,
-        consentConfirmedAt: ctx.now.toISOString(),
+        consentConfirmedAt: now.toISOString(),
         consentNoticeVersion: input.consentNoticeVersion,
         consentSubjectName: input.consentSubjectName,
         ...(input.confirmRepeat ? { confirmRepeat: true } : {}),
@@ -329,7 +407,7 @@ export function buildMeetingsHrAttachCommands(
           meeting_id: input.meetingId,
           copy_id: created.copyId,
           created_by: userId,
-          created_at: ctx.now,
+          created_at: now,
         })
         .returning('id')
         .executeTakeFirstOrThrow();
@@ -367,18 +445,16 @@ export function buildMeetingsHrAttachCommands(
     target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
     handler: async (ctx: CommandContext, input): Promise<MeetingsDetachHrResult> => {
       const userId = userOf(ctx.actor);
-      const [meeting, role] = await Promise.all([
-        ctx.trx
-          .selectFrom('ludy_meetings.meeting')
-          .select(['recorder_user_id'])
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', input.meetingId)
-          .executeTakeFirst(),
-        memberRole(ctx.trx, ctx.orgId, userId),
-      ]);
+      const meeting = await ctx.trx
+        .selectFrom('ludy_meetings.meeting')
+        .select(['recorder_user_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.meetingId)
+        .executeTakeFirst();
+      const role = await memberRole(ctx.trx, ctx.orgId, userId);
 
       const isManager = role === 'owner' || role === 'admin';
-      const isRecorder = meeting?.recorder_user_id === userId;
+      const isRecorder = meeting !== undefined && sameUuid(meeting.recorder_user_id, userId);
       if (!isManager && !isRecorder) {
         if (!meeting) throw new DomainError('MEETING_NOT_FOUND', 404, 'Không tìm thấy cuộc họp này');
         throw new DomainError(
@@ -408,7 +484,7 @@ export function buildMeetingsHrAttachCommands(
 
         const currentRole = await memberRole(ctx.trx, ctx.orgId, userId);
         const stillManager = currentRole === 'owner' || currentRole === 'admin';
-        const stillRecorder = lockedMeeting?.recorder_user_id === userId;
+        const stillRecorder = lockedMeeting !== undefined && sameUuid(lockedMeeting.recorder_user_id, userId);
         if (!stillManager && !stillRecorder) {
           if (!lockedMeeting) throw new DomainError('MEETING_NOT_FOUND', 404, 'Không tìm thấy cuộc họp này');
           throw new DomainError(
@@ -475,18 +551,16 @@ export function buildMeetingsHrAttachQueries(
     access: WRITERS,
     handler: async (ctx, input): Promise<MeetingsHrLinksResult> => {
       const userId = userOf(ctx.actor);
-      const [meeting, role] = await Promise.all([
-        ctx.trx
-          .selectFrom('ludy_meetings.meeting')
-          .select(['recorder_user_id'])
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', input.meetingId)
-          .executeTakeFirst(),
-        memberRole(ctx.trx, ctx.orgId, userId),
-      ]);
+      const meeting = await ctx.trx
+        .selectFrom('ludy_meetings.meeting')
+        .select(['recorder_user_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.meetingId)
+        .executeTakeFirst();
+      const role = await memberRole(ctx.trx, ctx.orgId, userId);
 
       const isManager = role === 'owner' || role === 'admin';
-      const isRecorder = meeting?.recorder_user_id === userId;
+      const isRecorder = meeting !== undefined && sameUuid(meeting.recorder_user_id, userId);
       if (!isManager && !isRecorder) {
         if (!meeting) throw new DomainError('MEETING_NOT_FOUND', 404, 'Không tìm thấy cuộc họp này');
         throw new DomainError(
@@ -496,18 +570,16 @@ export function buildMeetingsHrAttachQueries(
         );
       }
 
-      const [enabled, rows] = await Promise.all([
-        readHrMinutesAttach(ctx.trx, ctx.orgId),
-        ctx.trx
-          .selectFrom('ludy_meetings.minutes_hr_link')
-          .select(['id', 'copy_id', 'created_at'])
-          .where('org_id', '=', ctx.orgId)
-          .where('meeting_id', '=', input.meetingId)
-          .orderBy('created_at', 'desc')
-          .orderBy('id', 'desc')
-          .limit(50)
-          .execute(),
-      ]);
+      const enabled = await readHrMinutesAttach(ctx.trx, ctx.orgId);
+      const rows = await ctx.trx
+        .selectFrom('ludy_meetings.minutes_hr_link')
+        .select(['id', 'copy_id', 'created_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('meeting_id', '=', input.meetingId)
+        .orderBy('created_at', 'desc')
+        .orderBy('id', 'desc')
+        .limit(HR_LINKS_LIMIT)
+        .execute();
 
       return zMeetingsHrLinksResult.parse({
         enabled,
@@ -515,7 +587,7 @@ export function buildMeetingsHrAttachQueries(
         items: rows.map((r) => ({
           id: r.id,
           copyId: r.copy_id,
-          createdAt: new Date(r.created_at).toISOString(),
+          createdAt: safeIsoTimestamp(r.created_at),
         })),
       });
     },
@@ -534,7 +606,8 @@ export function buildMeetingsHrAttachQueries(
       }
       if (input.items.length === 0) return { items: [] };
 
-      const copyIds = [...new Set(input.items.map((item) => item.copyId))];
+      const today = vnDay(clockNow(ctx));
+      const copyIds = [...new Set(input.items.map((item) => item.copyId.toLowerCase()))];
 
       // Verify (copyId, meetingId) links first so forged pairs can never probe audit_event or meeting rows.
       const linkRows = await ctx.trx
@@ -542,6 +615,7 @@ export function buildMeetingsHrAttachQueries(
         .select(['copy_id', 'meeting_id'])
         .where('org_id', '=', ctx.orgId)
         .where('copy_id', 'in', copyIds)
+        .limit(copyIds.length)
         .execute();
 
       const liveMeetingByCopy = new Map<string, string>(
@@ -561,24 +635,26 @@ export function buildMeetingsHrAttachQueries(
         });
       }
 
-      const [auditRows, readableMeetings] = await Promise.all([
-        ctx.trx
-          .selectFrom('ludy_kernel.audit_event')
-          .select(['target_id', 'command', sql<Date | string>`max(occurred_at)`.as('latest_at')])
-          .where('org_id', '=', ctx.orgId)
-          .where('target_type', '=', 'meetings.meeting')
-          .where('target_id', 'in', verifiedMeetingIds)
-          .where('outcome', '=', 'ok')
-          .where('command', 'in', ['meetings.transcript.redact', 'meetings.result.publish'])
-          .groupBy(['target_id', 'command'])
-          .execute(),
-        ctx.trx
-          .selectFrom('ludy_meetings.meeting')
-          .select(['id', 'language'])
-          .where('org_id', '=', ctx.orgId)
-          .where('id', 'in', verifiedMeetingIds)
-          .execute(),
-      ]);
+      const auditRows = await ctx.trx
+        .selectFrom('ludy_kernel.audit_event')
+        .select(['target_id', 'command', sql<Date | string>`max(occurred_at)`.as('latest_at')])
+        .where('org_id', '=', ctx.orgId)
+        .where('target_type', '=', 'meetings.meeting')
+        .where('target_id', 'in', verifiedMeetingIds)
+        .where('outcome', '=', 'ok')
+        .where('command', 'in', [...HR_STATUS_AUDIT_COMMANDS])
+        .groupBy(['target_id', 'command'])
+        .limit(verifiedMeetingIds.length * HR_STATUS_AUDIT_COMMANDS.length)
+        .execute();
+
+      const readableMeetings = await ctx.trx
+        .selectFrom('ludy_meetings.meeting')
+        .select(['id', 'language'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', verifiedMeetingIds)
+        .where((eb) => eb.or([eb('text_retention_date', 'is', null), eb('text_retention_date', '>', today)]))
+        .limit(verifiedMeetingIds.length)
+        .execute();
 
       const readableLanguageByMeeting = new Map(readableMeetings.map((m) => [m.id.toLowerCase(), m.language]));
       const snapshotByMeeting = await readPublishedSnapshotsBatch(ctx.trx, ctx.orgId, readableMeetings);

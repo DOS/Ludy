@@ -109,7 +109,7 @@ describe('speaker-guess helpers (#10436)', () => {
     }
   });
 
-  it('fetchDealPartyIds runs crm.deal.get concurrently via Promise.all, caps at 3 deals, and tolerates recoverable errors', async () => {
+  it('fetchDealPartyIds runs crm.deal.get sequentially (maxInFlight === 1), caps at 3 deals, and tolerates recoverable errors', async () => {
     let inFlight = 0;
     let maxInFlight = 0;
     const called: string[] = [];
@@ -132,7 +132,7 @@ describe('speaker-guess helpers (#10436)', () => {
 
     const parties = await fetchDealPartyIds(ctx, ['deal-1', 'deal-2', 'deal-3', 'deal-4']);
     expect(called).toEqual(['deal-1', 'deal-2', 'deal-3']);
-    expect(maxInFlight).toBe(3);
+    expect(maxInFlight).toBe(1);
     expect(parties).toEqual(['party-for-deal-1', 'party-for-deal-3']);
 
     // Non-recoverable errors surface instead of being swallowed.

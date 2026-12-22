@@ -34,6 +34,7 @@ import {
   type OrgHolidayOverrideEntry,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
+import { orgIncludeVietnamHolidays } from './holidays.ts';
 import { isoDate } from './payroll-dates.ts';
 import { VN_OFFSET_MS } from './shifts.ts';
 
@@ -135,10 +136,16 @@ export const hrNotificationDispatch = defineCommand({
       const { requestKind, requestId, legalEntityId, branchManagerUserId, departmentManagerUserId } =
         parsed.data;
 
-      // Stage 39B S39B-2 (#10651) & Stage 39C S39C-2 (#10856): staff_expense & commission_statement
+      // Stage 39B S39B-2 (#10651), Stage 39C S39C-2 (#10856) & Stage 39D S39D-2 (#11136):
+      // staff_expense, commission_statement, payroll_budget_overrun & hiring_budget_alert
       // recipient routing uses kernel membership + LE scope directly under ludy_worker
-      // (zero SQL migrations, zero user_account access, strictly content-free).
-      if (requestKind === 'staff_expense' || requestKind === 'commission_statement') {
+      // (zero SQL migrations, zero user_account access, strictly content-free detail: {}).
+      if (
+        requestKind === 'staff_expense' ||
+        requestKind === 'commission_statement' ||
+        requestKind === 'payroll_budget_overrun' ||
+        requestKind === 'hiring_budget_alert'
+      ) {
         const tenant = await ctx.trx
           .selectFrom('ludy_kernel.tenant')
           .select(['status', 'apps_off'])
@@ -148,10 +155,16 @@ export const hrNotificationDispatch = defineCommand({
           return { sent: 0 };
         }
 
-        const l1ManagerUserId =
-          requestKind === 'staff_expense'
-            ? (branchManagerUserId ?? null)
-            : (departmentManagerUserId ?? null);
+        // payroll_budget_overrun is strictly owner/admin only (zero money notifications to L1/branch managers).
+        const allowedManagers: string[] = [];
+        if (requestKind === 'staff_expense' && branchManagerUserId) {
+          allowedManagers.push(branchManagerUserId);
+        } else if (requestKind === 'commission_statement' && departmentManagerUserId) {
+          allowedManagers.push(departmentManagerUserId);
+        } else if (requestKind === 'hiring_budget_alert') {
+          if (departmentManagerUserId) allowedManagers.push(departmentManagerUserId);
+          if (branchManagerUserId) allowedManagers.push(branchManagerUserId);
+        }
 
         const { rows: recipientRows } = await sql<{ user_id: string }>`
           SELECT m.user_id
@@ -160,8 +173,8 @@ export const hrNotificationDispatch = defineCommand({
             AND (
               m.role IN ('owner', 'admin')
               OR (
-                ${l1ManagerUserId}::uuid IS NOT NULL
-                AND m.user_id = ${l1ManagerUserId}::uuid
+                ${allowedManagers.length > 0}::boolean
+                AND m.user_id = ANY(${allowedManagers}::uuid[])
                 AND m.role = 'member'
               )
             )
@@ -182,15 +195,26 @@ export const hrNotificationDispatch = defineCommand({
         const users = recipientRows.map((r) => r.user_id);
         if (users.length === 0) return { sent: 0 };
 
+        const subjectType =
+          requestKind === 'staff_expense'
+            ? 'hr.staff_expense_request'
+            : requestKind === 'commission_statement'
+              ? 'hr.commission_statement_line'
+              : requestKind === 'payroll_budget_overrun'
+                ? 'hr.payroll_budget_plan'
+                : 'hr.headcount_budget_line';
+
+        const dedupeKey =
+          requestKind === 'payroll_budget_overrun' || requestKind === 'hiring_budget_alert'
+            ? `hr_approval_waiting:${requestKind}:${requestId}:${event.id}`
+            : `hr_approval_waiting:${requestKind}:${requestId}`;
+
         const sent = await notifyMembers(ctx, {
           kind: HR_APPROVAL_WAITING_KIND,
           users,
-          key: `hr_approval_waiting:${requestKind}:${requestId}`,
+          key: dedupeKey,
           subject: {
-            type:
-              requestKind === 'staff_expense'
-                ? 'hr.staff_expense_request'
-                : 'hr.commission_statement_line',
+            type: subjectType,
             id: requestId,
           },
           legalEntityId,
@@ -444,16 +468,17 @@ export const hrNotificationRemindersSweep = defineCommand({
       );
     });
 
-    let anyWorkday = isEffectiveWorkday(clock.dateVn, undefined, workweek);
+    const includeVietnamDefaults = await orgIncludeVietnamHolidays(ctx.trx, ctx.orgId);
+    let anyWorkday = isEffectiveWorkday(clock.dateVn, undefined, workweek, includeVietnamDefaults);
     if (eligibleEmployees.length > 0) {
       anyWorkday = eligibleEmployees.some((emp) => {
         const overrides = holidayByLe.get(emp.legal_entity_id);
-        if (isEffectiveHoliday(clock.dateVn, overrides)) return false;
-        return shiftByEmployee.has(emp.id) || isEffectiveWorkday(clock.dateVn, overrides, workweek);
+        if (isEffectiveHoliday(clock.dateVn, overrides, includeVietnamDefaults)) return false;
+        return shiftByEmployee.has(emp.id) || isEffectiveWorkday(clock.dateVn, overrides, workweek, includeVietnamDefaults);
       });
     } else if (snap.holidays.length > 0) {
       const firstLeOverrides = holidayByLe.values().next().value;
-      anyWorkday = isEffectiveWorkday(clock.dateVn, firstLeOverrides, workweek);
+      anyWorkday = isEffectiveWorkday(clock.dateVn, firstLeOverrides, workweek, includeVietnamDefaults);
     }
 
     const plannedGroups = new Map<string, { legalEntityId: string; phase: 'in' | 'out'; dedupeKey: string; users: Set<string> }>();
@@ -461,9 +486,9 @@ export const hrNotificationRemindersSweep = defineCommand({
 
     for (const emp of eligibleEmployees) {
       const overrides = holidayByLe.get(emp.legal_entity_id);
-      if (isEffectiveHoliday(clock.dateVn, overrides)) continue;
+      if (isEffectiveHoliday(clock.dateVn, overrides, includeVietnamDefaults)) continue;
       const shift = shiftByEmployee.get(emp.id);
-      if (!shift && !isEffectiveWorkday(clock.dateVn, overrides, workweek)) continue;
+      if (!shift && !isEffectiveWorkday(clock.dateVn, overrides, workweek, includeVietnamDefaults)) continue;
       if (onApprovedLeave.has(emp.id)) continue;
 
       const inThreshold = shift

@@ -4,13 +4,16 @@
 // zero-setup default tolerance: 0 < delta <= max(50,000 VND, 2% of invoiceOpenAmount).
 // All money arithmetic uses decimal.js (money() / Decimal), never JS floats.
 import {
+  isInternationalRegime,
   levelOneAccount,
+  type AccountingRegime,
   type BankFeeSettlementConfidence,
   type BankFeeSettlementDirection,
   type BankFeeSettlementJournalLine,
   type VoucherType,
 } from '@ludy/kernel-contract';
 import { Decimal, journalIsBalanced, money, type DecimalValue } from '@ludy/l10n-vn';
+import { accountFor } from './account-map.ts';
 import { canonical, minorUnits } from './money.ts';
 
 export const DEFAULT_BANK_FEE_TOLERANCE_MIN_VND = '50000';
@@ -18,6 +21,7 @@ export const DEFAULT_BANK_FEE_TOLERANCE_RATE = '0.02';
 export const DEFAULT_BANK_FEE_ACCOUNT = '6425';
 export const DEFAULT_BANK_FEE_ACCOUNT_TT133 = '6422';
 export const LEARNABLE_BANK_FEE_ACCOUNTS: readonly string[] = ['6425', '6422', '6427', '6428', '635'];
+export const INTL_BANK_FEE_ACCOUNTS: readonly string[] = ['6300', '6200', '7100'];
 
 /** Zero-setup default fee tolerance floor per book currency (50,000 VND; equivalent ~$2 for other currencies). */
 export function defaultBankFeeToleranceMin(bookCurrency = 'VND'): string {
@@ -32,8 +36,9 @@ export type BankFeeGatewayHint = 'vnpay' | 'momo' | 'zalopay' | 'napas' | 'vietq
 
 const MAX_VND_AMOUNT = '999999999999999';
 
-export function isAllowedBankFeeAccount(code: string): boolean {
-  return LEARNABLE_BANK_FEE_ACCOUNTS.some((root) => code === root || code.startsWith(`${root}.`));
+export function isAllowedBankFeeAccount(code: string, regime?: AccountingRegime): boolean {
+  const roots = regime && isInternationalRegime(regime) ? INTL_BANK_FEE_ACCOUNTS : LEARNABLE_BANK_FEE_ACCOUNTS;
+  return roots.some((root) => code === root || code.startsWith(`${root}.`));
 }
 
 export type BankFeeSettlementProblem =
@@ -62,6 +67,7 @@ export interface BankFeeSettlementInput {
   invoiceSeries: string;
   invoiceNumber: string;
   description?: string | undefined;
+  regime?: AccountingRegime | undefined;
 }
 
 export interface BankFeeSettlementPlan {
@@ -163,20 +169,28 @@ export function buildBankFeeSettlementPlan(input: BankFeeSettlementInput): BankF
     problems.push('NON_VND_CURRENCY');
   }
 
-  const controlAccount = input.controlAccount ?? (input.direction === 'sale' ? '131' : '331');
-  const feeAccount = input.feeAccount ?? DEFAULT_BANK_FEE_ACCOUNT;
+  const intl = input.regime !== undefined && isInternationalRegime(input.regime);
+  const expectedBankRoot = intl ? accountFor(input.regime!, 'bank_account') : '112';
+  const expectedControlRoot = intl
+    ? accountFor(input.regime!, input.direction === 'sale' ? 'accounts_receivable' : 'accounts_payable')
+    : input.direction === 'sale'
+      ? '131'
+      : '331';
+  const controlAccount = input.controlAccount ?? expectedControlRoot;
+  const feeAccount = input.feeAccount ?? (intl ? accountFor(input.regime!, 'operating_expense') : DEFAULT_BANK_FEE_ACCOUNT);
 
-  if (levelOneAccount(input.cashAccount) !== '112') {
+  const cashOk = intl ? input.cashAccount === expectedBankRoot : levelOneAccount(input.cashAccount) === expectedBankRoot;
+  if (!cashOk) {
     problems.push('CASH_ACCOUNT_TYPE');
   }
-  const expectedControlRoot = input.direction === 'sale' ? '131' : '331';
-  if (levelOneAccount(controlAccount) !== expectedControlRoot) {
+  const controlOk = intl ? controlAccount === expectedControlRoot : levelOneAccount(controlAccount) === expectedControlRoot;
+  if (!controlOk) {
     problems.push('CONTROL_ACCOUNT_INVALID');
   }
   if (
     feeAccount === input.cashAccount ||
     feeAccount === controlAccount ||
-    !isAllowedBankFeeAccount(feeAccount)
+    !isAllowedBankFeeAccount(feeAccount, input.regime)
   ) {
     problems.push('FEE_ACCOUNT_INVALID');
   }

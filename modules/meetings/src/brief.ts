@@ -42,35 +42,105 @@ import { DomainError, defineCommand, defineQuery, type Lookup, type QueryContext
 import { vyReason } from './ask.ts';
 import { openItemsOf, previousMeetingOf } from './series.ts';
 import { isSummaryEnabled } from './summary-run.ts';
-import { ROLES, openMeeting, userOf } from './transcript.ts';
+import { ROLES, clockNow, openMeeting, stripUnsafeUnicode, userOf } from './transcript.ts';
 
 export const BRIEF_FEATURE = 'meetings.brief';
+export const BRIEF_LINKS_SCAN_MAX = 100;
+export const BRIEF_PARTIES_BATCH_MAX = 50;
+export const BRIEF_DEAL_PROBES_MAX = 20;
+export const BRIEF_START_LOCK_PREFIX = 'meetings.brief.start';
+export const BRIEF_STORE_LINES_LOCK_PREFIX = 'meetings.brief.store_lines';
+
 type Trx = QueryContext['trx'];
+type BriefClockCtx = { trx: Trx; orgId: string; now?: Date | undefined };
+type BriefReadCtx = { trx: Trx; orgId: string; query: QueryContext['query']; now?: Date | undefined };
+
+/** Canonical case-folded advisory lock key serializing concurrent `meetings.brief.start` calls per (org, user). */
+export function briefStartLockKey(orgId: string, userId: string): string {
+  return `${BRIEF_START_LOCK_PREFIX}:${orgId.trim().toLowerCase()}:${userId.trim().toLowerCase()}`;
+}
+
+/** Canonical case-folded advisory lock key serializing concurrent `meetings.brief.store_lines` calls per (org, user, meeting). */
+export function briefStoreLinesLockKey(orgId: string, userId: string, meetingId: string): string {
+  return `${BRIEF_STORE_LINES_LOCK_PREFIX}:${orgId.trim().toLowerCase()}:${userId.trim().toLowerCase()}:${meetingId.trim().toLowerCase()}`;
+}
+
+async function lockBriefStart(trx: Trx, orgId: string, userId: string): Promise<void> {
+  const key = briefStartLockKey(orgId, userId);
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`.execute(trx);
+}
+
+async function lockBriefStoreLines(trx: Trx, orgId: string, userId: string, meetingId: string): Promise<void> {
+  const key = briefStoreLinesLockKey(orgId, userId, meetingId);
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`.execute(trx);
+}
+
+/** Case-normalizes and deduplicates UUID lists while preserving first-seen order. */
+export function dedupeUuidList(ids: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of ids) {
+    const normalized = raw.trim().toLowerCase();
+    if (normalized === '' || seen.has(normalized)) continue;
+    seen.add(normalized);
+    out.push(normalized);
+  }
+  return out;
+}
+
+/** Parses a Date or ISO timestamp string into a finite Date, throwing registered DomainError('INVALID', 400) otherwise. */
+export function parseFiniteTimestamp(raw: unknown, message: string): Date {
+  const parsed = raw instanceof Date ? raw : typeof raw === 'string' && raw.trim() !== '' ? new Date(raw) : new Date(Number.NaN);
+  if (!Number.isFinite(parsed.getTime())) {
+    throw new DomainError('INVALID', 400, message);
+  }
+  return parsed;
+}
+
+/** Safely converts a Date or ISO timestamp string to an ISO string, returning null for non-finite or unparseable values. */
+export function safeOptionalIso(raw: unknown): string | null {
+  if (raw === null || raw === undefined) return null;
+  const parsed = raw instanceof Date ? raw : typeof raw === 'string' && raw.trim() !== '' ? new Date(raw) : new Date(Number.NaN);
+  return Number.isFinite(parsed.getTime()) ? parsed.toISOString() : null;
+}
+
+/** Normalizes zero/signed-zero/blank decimal amount strings to null while preserving trimmed non-zero decimal strings. */
+export function normalizeDealAmount(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (trimmed === '' || /^[+-]?0+(?:\.0+)?$/.test(trimmed)) return null;
+  return trimmed;
+}
 
 // The meeting or the calendar event the brief is for: its series, when it starts (the previous meeting is the latest one before that) and the meeting itself when it is recorded.
-async function targetOf(trx: Trx, orgId: string, target: { meetingId: string | null; agendaId: string | null }): Promise<{ meetingId: string | null; seriesId: string | null; at: Date }> {
+async function targetOf(ctx: BriefClockCtx, target: { meetingId: string | null; agendaId: string | null }): Promise<{ meetingId: string | null; seriesId: string | null; at: Date }> {
+  const now = clockNow(ctx);
   if (target.meetingId !== null) {
-    await openMeeting(trx, orgId, target.meetingId);
-    const row = await trx
+    await openMeeting(ctx.trx, ctx.orgId, target.meetingId, now);
+    const row = await ctx.trx
       .selectFrom('ludy_meetings.meeting')
-      .select(['series_id', sql<Date>`coalesce(started_at, created_at)`.as('at')])
-      .where('org_id', '=', orgId)
+      .select(['series_id', sql<Date | string>`coalesce(started_at, created_at)`.as('at')])
+      .where('org_id', '=', ctx.orgId)
       .where('id', '=', target.meetingId)
-      .executeTakeFirstOrThrow();
-    return { meetingId: target.meetingId, seriesId: row.series_id, at: row.at };
+      .executeTakeFirst();
+    if (!row) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+    return { meetingId: target.meetingId, seriesId: row.series_id, at: parseFiniteTimestamp(row.at, 'Meeting has an invalid timestamp') };
+  }
+  if (target.agendaId === null) {
+    throw new DomainError('AGENDA_NOT_FOUND', 404, 'That calendar event is not in your calendar any more');
   }
   // A calendar event is the member's own: row security shows no other member's.
-  const event = await trx
+  const event = await ctx.trx
     .selectFrom('ludy_meetings.calendar_agenda')
     .select(['series_id', 'starts_at', 'meeting_id'])
-    .where('org_id', '=', orgId)
-    .where('id', '=', target.agendaId as string)
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', target.agendaId)
     .executeTakeFirst();
   if (!event) throw new DomainError('AGENDA_NOT_FOUND', 404, 'That calendar event is not in your calendar any more');
   let meetingId = event.meeting_id;
   if (meetingId !== null) {
     try {
-      await openMeeting(trx, orgId, meetingId);
+      await openMeeting(ctx.trx, ctx.orgId, meetingId, now);
     } catch (error) {
       if (error instanceof DomainError && error.code === 'MEETING_NOT_FOUND') {
         meetingId = null;
@@ -79,7 +149,7 @@ async function targetOf(trx: Trx, orgId: string, target: { meetingId: string | n
       }
     }
   }
-  return { meetingId, seriesId: event.series_id, at: new Date(event.starts_at) };
+  return { meetingId, seriesId: event.series_id, at: parseFiniteTimestamp(event.starts_at, 'Calendar event has an invalid start time') };
 }
 
 export const briefFacts = defineQuery({
@@ -97,7 +167,7 @@ export const briefFacts = defineQuery({
  * The facts of one brief, read in the caller's own transaction (row security on every one): shared by `meetings.brief.facts` and the Today view (#3955), so a day's briefs are exactly the briefs the member would open
  * one by one. Throws MEETING_NOT_FOUND for a meeting the caller does not read and AGENDA_NOT_FOUND for a calendar event that is not in their agenda.
  */
-export async function briefFactsOf(ctx: { trx: Trx; orgId: string; query: QueryContext['query'] }, input: { meetingId: string | null; agendaId: string | null }, stageNames: StageNames = stageNamesOnce(ctx)): Promise<BriefFacts> {
+export async function briefFactsOf(ctx: BriefReadCtx, input: { meetingId: string | null; agendaId: string | null }, stageNames: StageNames = stageNamesOnce(ctx)): Promise<BriefFacts> {
   const { brief } = await briefFactsWithPartyVersion(ctx, input, stageNames);
   return brief;
 }
@@ -143,16 +213,19 @@ async function signSummaryOf(ctx: { query: QueryContext['query'] }, partyId: str
 }
 
 async function briefFactsWithPartyVersion(
-  ctx: { trx: Trx; orgId: string; query: QueryContext['query'] },
+  ctx: BriefReadCtx,
   input: { meetingId: string | null; agendaId: string | null },
   stageNames: StageNames,
   includeSupplier = true,
   includeReceivable = true,
   includeSign = true,
-): Promise<{ brief: BriefFacts; partyVersion: number | null }> {
-  const target = await targetOf(ctx.trx, ctx.orgId, input);
-  const previous = target.seriesId === null ? undefined : await previousMeetingOf(ctx.trx, ctx.orgId, target.seriesId, target.at, target.meetingId);
+): Promise<{ brief: BriefFacts; partyVersion: number | null; digestDecisions: string[] }> {
+  const now = clockNow(ctx);
+  const target = await targetOf({ trx: ctx.trx, orgId: ctx.orgId, now }, input);
+  const previous = target.seriesId === null ? undefined : await previousMeetingOf(ctx.trx, ctx.orgId, target.seriesId, target.at, target.meetingId, now);
+  const previousAt = previous ? parseFiniteTimestamp(previous.at, 'Previous meeting has an invalid timestamp') : null;
   let decisions: string[] = [];
+  let digestDecisions: string[] = [];
   let items: BriefFacts['items'] = [];
   // What the caps left out (#7309), told to the page so a cut list is not read as the whole list.
   let omittedDecisions = 0;
@@ -172,6 +245,7 @@ async function briefFactsWithPartyVersion(
     const allDecisions = sourceDecisionsOf(result?.decisions);
     decisions = allDecisions.slice(0, BRIEF_DECISIONS_MAX);
     omittedDecisions = allDecisions.length - decisions.length;
+    digestDecisions = rawDigestDecisionsOf(result?.decisions);
     const openItems = await openItemsOf(ctx.trx, ctx.orgId, previous.id);
     items = openItems.slice(0, BRIEF_ITEMS_MAX);
     omittedItems = openItems.length - items.length;
@@ -181,7 +255,7 @@ async function briefFactsWithPartyVersion(
   const receivable = includeReceivable && customer !== null ? await receivableSummaryOf(ctx, customer.partyId) : null;
   const sign = includeSign && customer !== null ? await signSummaryOf(ctx, customer.partyId) : null;
   const brief = zBriefFacts.parse({
-    previous: previous ? { meetingId: previous.id, title: previous.title, startedAt: previous.at.toISOString() } : null,
+    previous: previous && previousAt ? { meetingId: previous.id, title: previous.title, startedAt: previousAt.toISOString() } : null,
     decisions,
     items,
     customer,
@@ -193,7 +267,7 @@ async function briefFactsWithPartyVersion(
     // Only when something was cut: a brief that shows everything it has carries nothing here.
     ...(omittedDecisions > 0 || omittedItems > 0 || moreDeals ? { omitted: { decisions: omittedDecisions, items: omittedItems, moreDeals } } : {}),
   });
-  return { brief, partyVersion };
+  return { brief, partyVersion, digestDecisions };
 }
 
 async function readablePartiesOf(
@@ -201,15 +275,24 @@ async function readablePartiesOf(
   orgId: string,
   partyIds: readonly string[],
 ): Promise<Map<string, { id: string; name: string; version: number }>> {
-  if (partyIds.length === 0) return new Map();
-  const rows = await trx
-    .selectFrom('ludy_kernel.party')
-    .select(['id', 'name', 'version'])
-    .where('org_id', '=', orgId)
-    .where('id', 'in', partyIds)
-    .where('erased_at', 'is', null)
-    .execute();
-  return new Map(rows.map((r) => [r.id, r] as const));
+  const uniqueIds = dedupeUuidList(partyIds).slice(0, BRIEF_LINKS_SCAN_MAX);
+  if (uniqueIds.length === 0) return new Map();
+  const result = new Map<string, { id: string; name: string; version: number }>();
+  for (let i = 0; i < uniqueIds.length; i += BRIEF_PARTIES_BATCH_MAX) {
+    const batch = uniqueIds.slice(i, i + BRIEF_PARTIES_BATCH_MAX);
+    const rows = await trx
+      .selectFrom('ludy_kernel.party')
+      .select(['id', 'name', 'version'])
+      .where('org_id', '=', orgId)
+      .where('id', 'in', batch)
+      .where('erased_at', 'is', null)
+      .limit(batch.length)
+      .execute();
+    for (const r of rows) {
+      result.set(r.id.toLowerCase(), r);
+    }
+  }
+  return result;
 }
 
 // The customer linked to the meeting, else to the previous meeting of the series (a party link, else the party of a linked deal), and that customer's open deals with their stage. A party is read under the
@@ -222,9 +305,15 @@ async function customerOfWithVersion(
 ): Promise<{ customer: { partyId: string; name: string } | null; partyVersion: number | null; deals: BriefDeal[]; moreDeals: boolean }> {
   const none = { customer: null, partyVersion: null, deals: [], moreDeals: false };
   const triedParties = new Set<string>();
+  const triedDeals = new Set<string>();
+  const seenMeetings = new Set<string>();
   let crmInstalled = true;
+  let dealProbes = 0;
   for (const id of [meetingId, previousId]) {
     if (id === null) continue;
+    const meetingKey = id.toLowerCase();
+    if (seenMeetings.has(meetingKey)) continue;
+    seenMeetings.add(meetingKey);
     const links = await ctx.trx
       .selectFrom('ludy_meetings.meeting_link')
       .select(['party_id', 'deal_id'])
@@ -233,26 +322,35 @@ async function customerOfWithVersion(
       .where((eb) => eb.or([eb('party_id', 'is not', null), eb('deal_id', 'is not', null)]))
       .orderBy('created_at')
       .orderBy('id')
+      .limit(BRIEF_LINKS_SCAN_MAX)
       .execute();
     const candidatePartyIds: string[] = [];
     for (const link of links) {
-      if (link.party_id === null || triedParties.has(link.party_id)) continue;
-      triedParties.add(link.party_id);
+      if (link.party_id === null) continue;
+      const partyKey = link.party_id.toLowerCase();
+      if (triedParties.has(partyKey)) continue;
+      triedParties.add(partyKey);
       candidatePartyIds.push(link.party_id);
     }
-    if (candidatePartyIds.length > 0) {
+    for (let i = 0; i < candidatePartyIds.length; i += BRIEF_PARTIES_BATCH_MAX) {
+      const batch = candidatePartyIds.slice(i, i + BRIEF_PARTIES_BATCH_MAX);
       // A party the caller may not read or that was erased is no customer for them; duplicate_of is intentionally not filtered so legacy links to merged parties still resolve.
-      const parties = await readablePartiesOf(ctx.trx, ctx.orgId, candidatePartyIds);
-      for (const candidateId of candidatePartyIds) {
-        const party = parties.get(candidateId);
+      const parties = await readablePartiesOf(ctx.trx, ctx.orgId, batch);
+      for (const candidateId of batch) {
+        const party = parties.get(candidateId.toLowerCase());
         if (!party) continue;
         const { deals, more } = await openDealsOf(ctx, party.id, stageNames);
         return { customer: { partyId: party.id, name: party.name }, partyVersion: party.version, deals, moreDeals: more };
       }
     }
-    if (!crmInstalled) continue;
+    if (!crmInstalled || dealProbes >= BRIEF_DEAL_PROBES_MAX) continue;
     for (const link of links) {
       if (link.deal_id === null) continue;
+      const dealKey = link.deal_id.toLowerCase();
+      if (triedDeals.has(dealKey)) continue;
+      if (dealProbes >= BRIEF_DEAL_PROBES_MAX) break;
+      triedDeals.add(dealKey);
+      dealProbes += 1;
       let partyId: string | null = null;
       try {
         const deal = await ctx.query<{ partyId: string }>('crm.deal.get', { dealId: link.deal_id });
@@ -271,9 +369,11 @@ async function customerOfWithVersion(
         }
         throw error;
       }
-      if (partyId === null || triedParties.has(partyId)) continue;
-      triedParties.add(partyId);
-      const party = (await readablePartiesOf(ctx.trx, ctx.orgId, [partyId])).get(partyId);
+      if (partyId === null) continue;
+      const partyKey = partyId.toLowerCase();
+      if (triedParties.has(partyKey)) continue;
+      triedParties.add(partyKey);
+      const party = (await readablePartiesOf(ctx.trx, ctx.orgId, [partyId])).get(partyKey);
       if (!party) continue;
       const { deals, more } = await openDealsOf(ctx, party.id, stageNames);
       return { customer: { partyId: party.id, name: party.name }, partyVersion: party.version, deals, moreDeals: more };
@@ -345,8 +445,8 @@ async function openDealsOf(ctx: { query: QueryContext['query'] }, partyId: strin
     id: d.id,
     title: d.title,
     stage: names.get(d.stageId) ?? '',
-    // A decimal string from the CRM module, kept as it is; a deal with no amount yet has "0".
-    amount: /^0+(?:\.0+)?$/.test(d.amount) ? null : d.amount,
+    // A decimal string from the CRM module, kept as it is; a deal with no amount yet has "0" (or signed/padded zero).
+    amount: normalizeDealAmount(d.amount),
     expectedClose: d.expectedClose,
   }));
   return { deals, more };
@@ -375,7 +475,9 @@ export const briefStart = defineCommand({
   sideEffect: 'internal',
   access: ROLES,
   handler: async (ctx) => {
-    userOf(ctx.actor);
+    const userId = userOf(ctx.actor);
+    if (!isSummaryEnabled()) throw new DomainError('BRIEF_OFF', 422, 'Vy writing a brief is not turned on here');
+    await lockBriefStart(ctx.trx, ctx.orgId, userId);
     if (!isSummaryEnabled()) throw new DomainError('BRIEF_OFF', 422, 'Vy writing a brief is not turned on here');
     const started = await ctx.run<{ runId: string }>('kernel.member_vy.run.start', { feature: BRIEF_FEATURE, subjectType: BRIEF_FEATURE, subjectId: randomUUID() });
     ctx.audit({ runId: started.runId });
@@ -388,9 +490,23 @@ const DAILY_BRIEF_SCAN_MAX = 20;
 type SourceItemTuple = readonly [string, string, string, string, string, string, string];
 
 // All the published decisions of a result, as text (the caller cuts them to BRIEF_DECISIONS_MAX and says how many it left out).
-function sourceDecisionsOf(raw: unknown): string[] {
+export function sourceDecisionsOf(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
-  return raw.filter((d): d is string => typeof d === 'string' && d.trim() !== '');
+  const out: string[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== 'string') continue;
+    const cleaned = stripUnsafeUnicode(entry);
+    if (cleaned === '') continue;
+    out.push(cleaned);
+  }
+  return out;
+}
+
+// Raw published decision strings matching SQL ludy_meetings.morning_brief_lines_store (btrim on JS whitespace + FEFF, LIMIT BRIEF_DECISIONS_MAX)
+// so morning_brief_digest_of stays in parity with stored JSONB rows even when a legacy decision holds leading/trailing spaces or NFD chars.
+function rawDigestDecisionsOf(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((d): d is string => typeof d === 'string' && d.trim() !== '').slice(0, BRIEF_DECISIONS_MAX);
 }
 
 function uuidArraySql(ids: readonly string[]) {
@@ -426,7 +542,13 @@ export const briefDailyFacts = defineQuery({
   memberVy: { reads: ['crm.deal.get', 'crm.deal.list', 'crm.stage.list'] },
   handler: async (ctx, input): Promise<DailyBriefFacts> => {
     if (!ctx.memberVy) throw new DomainError('FORBIDDEN', 403, 'Chỉ Vy cá nhân mới được chạy truy vấn này');
-    if (input.connectionIds !== undefined && input.connectionIds.length === 0) {
+    const fromDate = parseFiniteTimestamp(input.from, 'Invalid briefing window start');
+    const toDate = parseFiniteTimestamp(input.to, 'Invalid briefing window end');
+    if (fromDate.getTime() >= toDate.getTime()) {
+      return zDailyBriefFacts.parse({ items: [] });
+    }
+    const connectionIds = input.connectionIds !== undefined ? dedupeUuidList(input.connectionIds) : undefined;
+    if (connectionIds !== undefined && connectionIds.length === 0) {
       return zDailyBriefFacts.parse({ items: [] });
     }
     let query = ctx.trx
@@ -434,22 +556,24 @@ export const briefDailyFacts = defineQuery({
       .select(['id', 'external_id', 'starts_at', 'meeting_id', 'series_id'])
       .where('org_id', '=', ctx.orgId)
       .where('user_id', '=', ctx.memberVy.memberUserId)
-      .where('starts_at', '>=', new Date(input.from))
-      .where('starts_at', '<', new Date(input.to));
-    if (input.connectionIds !== undefined) {
-      query = query.where('connection_id', 'in', input.connectionIds);
+      .where('starts_at', '>=', fromDate)
+      .where('starts_at', '<', toDate);
+    if (connectionIds !== undefined) {
+      query = query.where('connection_id', 'in', connectionIds);
     }
     if (input.agendaId !== undefined) {
       query = query.where('id', '=', input.agendaId);
     }
     const rows = await query.orderBy('starts_at').orderBy('id').limit(AGENDA_LIST_MAX).execute();
 
-    const deduped = new Map<string, (typeof rows)[number]>();
+    const deduped = new Map<string, (typeof rows)[number] & { startsAtIso: string }>();
     for (const row of rows) {
-      const key = `${row.external_id}\0${row.starts_at.toISOString()}`;
+      const startsAtIso = safeOptionalIso(row.starts_at);
+      if (startsAtIso === null) continue;
+      const key = `${row.external_id}\0${startsAtIso}`;
       const existing = deduped.get(key);
       if (!existing || agendaLinkRank(row) > agendaLinkRank(existing)) {
-        deduped.set(key, row);
+        deduped.set(key, { ...row, startsAtIso });
       }
     }
 
@@ -460,6 +584,7 @@ export const briefDailyFacts = defineQuery({
       if (items.length >= DAILY_BRIEF_MEETINGS_MAX) break;
       let brief: BriefFacts;
       let partyVersion: number | null;
+      let digestDecisions: string[];
       try {
         const res = await briefFactsWithPartyVersion(
           ctx,
@@ -471,6 +596,7 @@ export const briefDailyFacts = defineQuery({
         );
         brief = res.brief;
         partyVersion = res.partyVersion;
+        digestDecisions = res.digestDecisions;
       } catch (error) {
         if (error instanceof DomainError && (error.code === 'MEETING_NOT_FOUND' || error.code === 'AGENDA_NOT_FOUND')) {
           continue;
@@ -480,7 +606,7 @@ export const briefDailyFacts = defineQuery({
       if (brief.empty) continue;
 
       const crmChecked = (await readStages()).ok;
-      const itemIds = brief.items.map((it) => it.id);
+      const itemIds = dedupeUuidList(brief.items.map((it) => it.id));
       let sourceItems: SourceItemTuple[] = [];
       if (brief.previous !== null && itemIds.length > 0) {
         const { rows: itemRows } = await sql<{
@@ -525,7 +651,7 @@ export const briefDailyFacts = defineQuery({
             ${brief.customer?.partyId ?? null}::uuid,
             ${partyVersion}::integer,
             ${crmChecked}::boolean,
-            ${JSON.stringify(brief.decisions)}::jsonb,
+            ${JSON.stringify(digestDecisions)}::jsonb,
             ${JSON.stringify(sourceItems)}::jsonb,
             ${brief.customer?.name ?? null}::text,
             ${JSON.stringify(dealsPayload)}::jsonb
@@ -537,7 +663,7 @@ export const briefDailyFacts = defineQuery({
       items.push({
         agendaId: row.id,
         meetingId: row.meeting_id,
-        startsAt: row.starts_at.toISOString(),
+        startsAt: row.startsAtIso,
         brief,
         crmChecked,
         sourceKey,
@@ -558,6 +684,8 @@ export const briefStoreLines = defineCommand({
     if (ctx.actor.type !== 'system') {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới lưu được dòng chuẩn bị buổi sáng');
     }
+    await lockBriefStoreLines(ctx.trx, ctx.orgId, input.userId, input.meetingId);
+    const sourceItemIds = dedupeUuidList(input.sourceItemIds);
     let stored = false;
     try {
       const { rows } = await sql<{ stored: boolean }>`
@@ -567,7 +695,7 @@ export const briefStoreLines = defineCommand({
           ${input.meetingId}::uuid,
           ${input.sourceMeetingId}::uuid,
           ${input.customerPartyId}::uuid,
-          ${uuidArraySql(input.sourceItemIds)},
+          ${uuidArraySql(sourceItemIds)},
           ${input.checkCrm}::boolean,
           pg_catalog.decode(${input.sourceKey}, 'hex'),
           ${JSON.stringify(input.lines)}::jsonb,

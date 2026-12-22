@@ -33,6 +33,11 @@ interface FakeEvent {
   key?: string;
   isComposing?: boolean;
   keyCode?: number;
+  defaultPrevented?: boolean;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  altKey?: boolean;
+  shiftKey?: boolean;
 }
 
 type FakeListener = (ev: FakeEvent) => void;
@@ -93,6 +98,7 @@ function makeTrackedElement() {
   const classes = new Set<string>();
   const attrs = new Map<string, string>();
   const children: FakeOption[] = [];
+  const containedElements = new Set<unknown>();
   let curValue = '';
   let focused = false;
   let replaceChildrenCalls = 0;
@@ -107,6 +113,10 @@ function makeTrackedElement() {
     resetFocus: () => {
       focused = false;
     },
+    addContained: (el: unknown) => {
+      containedElements.add(el);
+    },
+    contains: (el: unknown) => containedElements.has(el),
     replaceChildrenCalls: () => replaceChildrenCalls,
     innerHtmlWrites: () => innerHtmlWrites,
     listenerCount: (type?: string) => {
@@ -266,11 +276,13 @@ function makeHarness(options?: {
   const prevWindow = g.window;
   const prevDocument = g.document;
 
-  g.document = {
+  const docMock = {
     documentElement: { lang: 'vi' },
+    activeElement: null as unknown,
     getElementById: (id: string) => byId.get(id) ?? null,
     createElement: () => ({ value: '', textContent: '', dataset: {} }),
   };
+  g.document = docMock;
 
   g.window = {
     ludyDesktopBridge: {
@@ -339,6 +351,7 @@ function makeHarness(options?: {
 
   return {
     byId,
+    docMock,
     defaultState,
     startDrafts,
     pushRawState: (state: unknown) => {
@@ -792,36 +805,45 @@ describe('consent-ui hardening (#10527)', () => {
       expect(cancelBtn.disabled).toBe(false);
       expect(copyBtn.disabled).toBe(false);
 
-      // 2. copyBtn aria-busy/re-entrancy: overlapping clicks keep aria-busy until newest copy settles, and langToggle clears aria-busy.
+      // 2. copyBtn synchronous single-flight lock + aria-busy + copySeq fencing via langToggle.
       copyBtn.dispatch('click');
       expect(copyCalls).toBe(1);
       expect(copyBtn.getAttribute('aria-busy')).toBe('true');
 
+      // Re-entrant click while copying is rejected synchronously without firing a second IPC call.
       copyBtn.dispatch('click');
-      expect(copyCalls).toBe(2);
+      expect(copyCalls).toBe(1);
       expect(copyBtn.getAttribute('aria-busy')).toBe('true');
 
-      // Stale copy #1 settles -> must NOT clear aria-busy or write status while copy #2 is still in-flight.
-      pendingCopies[0]!.reject(new Error('stale copy'));
-      await flushMicrotasks();
-      expect(copyBtn.getAttribute('aria-busy')).toBe('true');
-      expect(copyStatus.textContent).toBe('');
-
-      // Active copy #2 resolves -> updates status and clears aria-busy.
-      pendingCopies[1]!.resolve();
+      // Active copy #1 resolves -> updates status and clears aria-busy.
+      pendingCopies[0]!.resolve();
       await flushMicrotasks();
       expect(copyBtn.getAttribute('aria-busy')).toBeNull();
       expect(copyStatus.textContent).toContain('Đã sao chép thông báo');
 
-      // Switching language while copy #3 is in-flight clears aria-busy and drops late resolution.
+      // Switching language while copy #2 is in-flight clears aria-busy, unlocks retry #3, and fences stale copy #2.
       copyBtn.dispatch('click');
+      expect(copyCalls).toBe(2);
       expect(copyBtn.getAttribute('aria-busy')).toBe('true');
       langToggle.dispatch('click');
       expect(copyBtn.getAttribute('aria-busy')).toBeNull();
       expect(copyStatus.textContent).toBe('');
+
+      copyBtn.dispatch('click');
+      expect(copyCalls).toBe(3);
+      expect(copyBtn.getAttribute('aria-busy')).toBe('true');
+
+      // Stale copy #2 settles -> must NOT clear aria-busy or write status while copy #3 is still in-flight.
+      pendingCopies[1]!.reject(new Error('stale copy'));
+      await flushMicrotasks();
+      expect(copyBtn.getAttribute('aria-busy')).toBe('true');
+      expect(copyStatus.textContent).toBe('');
+
+      // Active copy #3 resolves cleanly.
       pendingCopies[2]!.resolve();
       await flushMicrotasks();
-      expect(copyStatus.textContent).toBe('');
+      expect(copyBtn.getAttribute('aria-busy')).toBeNull();
+      expect(copyStatus.textContent).toContain('Đã sao chép thông báo');
 
       // Copy is blocked while current.busy === true.
       harness.pushRawState(makeDefaultState({ busy: true, macAudioSettingsAvailable: true }));
@@ -1311,6 +1333,399 @@ describe('consent-ui hardening (#10527)', () => {
       form.dispatch('submit');
       await flushMicrotasks();
       expect(errorBox.textContent).toBe('Không thể bắt đầu ghi cuộc họp.');
+    } finally {
+      dispose();
+      harness.cleanup();
+    }
+  });
+
+  it('aligns Unicode/NFC invisible-char parity with consent.ts and caps labels on grapheme boundaries (#11477)', () => {
+    // 1. Braille Pattern Blank (\u2800), Interlinear Annotations (\uFFF9-\uFFFB), and Mongolian FVS (\u180B-\u180D) are stripped.
+    for (const invisibleOnly of ['\u2800', '\uFFF9\uFFFA\uFFFB', '\u180B\u180C\u180D', '\u2800\u200B\uFFF9']) {
+      expect(cleanSingleLine(invisibleOnly)).toBe('');
+      expect(
+        consentStartBlocker({
+          title: invisibleOnly,
+          consentMethod: 'told_at_start',
+          consentAgreed: true,
+        }),
+      ).toMatchObject({ kind: 'title' });
+    }
+    expect(cleanSingleLine('Họp\u2800 tuần\uFFF9 50\u180B')).toBe('Họp tuần 50');
+
+    // Join URLs reject \u2800, \uFFF9-\uFFFB, and \u180B-\u180D.
+    for (const badUrl of [
+      'https://meet.google.com/\u2800abc',
+      'https://meet.google.com/\uFFF9abc',
+      'https://meet.google.com/\uFFFBabc',
+      'https://meet.google.com/\u180Babc',
+    ]) {
+      expect(isValidHttpsJoinUrl(badUrl)).toBe(false);
+    }
+
+    // 2. NFC normalization occurs before whitespace trimming and capping.
+    const nfdSpaced = `  ${'Tiếng Việt'.normalize('NFD')}  `;
+    expect(cleanSingleLine(nfdSpaced)).toBe('Tiếng Việt');
+
+    // 3. Grapheme-safe capping never splits multi-code-point combining marks, flag emojis, skin-tone emojis, or keycaps.
+    const combiningCluster = 'e\u0301\u0308'; // NFC: 'é\u0308' (2 code points, 1 grapheme)
+    const cappedCombining = cleanSingleLine(`${'a'.repeat(9)}${combiningCluster}z`, 10);
+    expect(cappedCombining).toBe('a'.repeat(9));
+    expect(cleanSingleLine(`${'a'.repeat(8)}${combiningCluster}z`, 10)).toBe(`${'a'.repeat(8)}${combiningCluster.normalize('NFC')}`);
+
+    const cappedFlag = cleanSingleLine(`${'a'.repeat(9)}🇻🇳z`, 10);
+    expect(cappedFlag).toBe('a'.repeat(9));
+    expect(cleanSingleLine(`${'a'.repeat(8)}🇻🇳z`, 10)).toBe(`${'a'.repeat(8)}🇻🇳`);
+
+    const cappedSkinTone = cleanSingleLine(`${'a'.repeat(9)}👍🏽z`, 10);
+    expect(cappedSkinTone).toBe('a'.repeat(9));
+
+    const cappedKeycap = cleanSingleLine(`${'a'.repeat(8)}1\uFE0F\u20E3z`, 10);
+    expect(cappedKeycap).toBe('a'.repeat(8));
+
+    // Oversized combining-mark cluster (Zalgo DoS) cannot bypass maxChars.
+    const zalgo = `ok ${'a'}${'\u0301'.repeat(300)}`;
+    const cappedZalgo = cleanSingleLine(zalgo, 20);
+    expect(cappedZalgo).toBe('ok');
+    expect(Array.from(cappedZalgo).length).toBeLessThanOrEqual(20);
+  });
+
+  it('guards helpers and IPC payloads against null, prototype-inherited keys, and throwing getters (#11477)', async () => {
+    // 1. Direct helper guards on null / non-object / inherited prototype / throwing getters.
+    expect(consentStartBlocker(null as unknown as Parameters<typeof consentStartBlocker>[0])).toMatchObject({ kind: 'title' });
+    expect(consentStartBlocker(undefined as unknown as Parameters<typeof consentStartBlocker>[0])).toMatchObject({ kind: 'title' });
+    expect(consentStartBlocker('bad' as unknown as Parameters<typeof consentStartBlocker>[0])).toMatchObject({ kind: 'title' });
+
+    const protoBlocker = Object.create({
+      title: 'Inherited Title',
+      consentMethod: 'in_call_chat',
+      consentAgreed: true,
+    }) as Parameters<typeof consentStartBlocker>[0];
+    expect(consentStartBlocker(protoBlocker)).toMatchObject({ kind: 'title' });
+
+    const protoStrictAgreed = Object.assign(Object.create({ consentAgreed: true, consentMethod: 'in_call_chat' }), {
+      title: 'Họp riêng',
+      strictConsentPolicy: true,
+    }) as Parameters<typeof consentStartBlocker>[0];
+    expect(consentStartBlocker(protoStrictAgreed)).toMatchObject({ kind: 'consentMethod' });
+
+    const throwingTitleBlocker = {};
+    Object.defineProperty(throwingTitleBlocker, 'title', {
+      enumerable: true,
+      get() {
+        throw new Error('boom title');
+      },
+    });
+    expect(consentStartBlocker(throwingTitleBlocker as Parameters<typeof consentStartBlocker>[0])).toMatchObject({
+      kind: 'title',
+    });
+
+    const throwingStrictBlocker = { title: 'Họp chuẩn', consentMethod: 'told_at_start', consentAgreed: true };
+    Object.defineProperty(throwingStrictBlocker, 'strictConsentPolicy', {
+      enumerable: true,
+      get() {
+        throw new Error('boom strict');
+      },
+    });
+    expect(consentStartBlocker(throwingStrictBlocker)).toMatchObject({ kind: 'consentMethod' });
+
+    const throwingFallbackBlocker = { title: 'Họp chuẩn', consentMethod: 'told_at_start', consentAgreed: true };
+    Object.defineProperty(throwingFallbackBlocker, 'systemFallbackRequired', {
+      enumerable: true,
+      get() {
+        throw new Error('boom fallback');
+      },
+    });
+    expect(consentStartBlocker(throwingFallbackBlocker)).toMatchObject({ kind: 'systemFallback' });
+
+    // formatConsentOptionsSummary guards null, inherited keys, and throwing getters.
+    expect(formatConsentOptionsSummary(null as unknown as Parameters<typeof formatConsentOptionsSummary>[0])).toBe(
+      'Tóm tắt chung · Tiếng Việt · Người dự họp',
+    );
+    const protoSummary = Object.create({
+      summaryTemplate: 'supplier',
+      language: 'en',
+      visibility: 'org',
+      projectName: 'Inherited Project',
+      partyName: 'Inherited Party',
+    }) as Parameters<typeof formatConsentOptionsSummary>[0];
+    expect(formatConsentOptionsSummary(protoSummary)).toBe('Tóm tắt chung · Tiếng Việt · Người dự họp');
+    const throwingSummary = {};
+    Object.defineProperty(throwingSummary, 'projectName', {
+      enumerable: true,
+      get() {
+        throw new Error('boom project');
+      },
+    });
+    expect(formatConsentOptionsSummary(throwingSummary as Parameters<typeof formatConsentOptionsSummary>[0])).toBe(
+      'Tóm tắt chung · Tiếng Việt · Người dự họp',
+    );
+
+    // cleanOfferedWindowTitle guards prototype-inherited keys and throwing getters.
+    const protoWin = Object.create({ appName: 'Zoom', title: 'Inherited Meeting - Zoom' });
+    expect(cleanOfferedWindowTitle(protoWin)).toBeNull();
+    const throwingWin = {};
+    Object.defineProperty(throwingWin, 'title', {
+      enumerable: true,
+      get() {
+        throw new Error('boom win title');
+      },
+    });
+    expect(cleanOfferedWindowTitle(throwingWin as Parameters<typeof cleanOfferedWindowTitle>[0])).toBeNull();
+
+    // 2. IPC payloads with throwing getters on individual window/agenda/link-target entries skip bad entries without crashing.
+    const badWindow = { hwnd: 'bad', pid: 999, client: 'zoom', appName: 'Zoom' };
+    Object.defineProperty(badWindow, 'title', {
+      enumerable: true,
+      get() {
+        throw new Error('bad window title getter');
+      },
+    });
+    const badAgenda = { id: 'ev-bad', startsAt: '', endsAt: '', joinHost: null };
+    Object.defineProperty(badAgenda, 'title', {
+      enumerable: true,
+      get() {
+        throw new Error('bad agenda getter');
+      },
+    });
+    const badProject = { id: 'proj-bad' };
+    Object.defineProperty(badProject, 'name', {
+      enumerable: true,
+      get() {
+        throw new Error('bad project getter');
+      },
+    });
+
+    const throwingConsentView = { noticeText: RECORDING_NOTICE.text };
+    Object.defineProperty(throwingConsentView, 'windows', {
+      enumerable: true,
+      get() {
+        throw new Error('boom windows');
+      },
+    });
+
+    let startResponseMode: 'throwing-ok' | 'proto-ok' = 'throwing-ok';
+    const harness = makeHarness({
+      consentInit: async () =>
+        makeDefaultState({
+          windows: [
+            badWindow as unknown as ConsentViewState['windows'][number],
+            { hwnd: '1', pid: 101, client: 'zoom', appName: 'Zoom', title: 'Họp an toàn - Zoom' },
+          ],
+          agendaEnabled: true,
+          agendaEvents: [
+            badAgenda as unknown as ConsentViewState['agendaEvents'][number],
+            {
+              id: 'ev-good',
+              title: 'Lịch hợp lệ',
+              startsAt: '2026-12-18T10:00:00.000Z',
+              endsAt: '2026-12-18T10:30:00.000Z',
+              joinHost: null,
+            },
+          ],
+          suggestedEventId: 'ev-good',
+          linkTargets: {
+            projects: [
+              badProject as unknown as NonNullable<ConsentViewState['linkTargets']>['projects'][number],
+              { id: 'proj-good', name: 'Dự án An Toàn' },
+            ],
+            parties: [],
+          },
+        }),
+      consentStart: async () => {
+        if (startResponseMode === 'throwing-ok') {
+          const hostile = {};
+          Object.defineProperty(hostile, 'ok', {
+            enumerable: true,
+            get() {
+              throw new Error('boom ok');
+            },
+          });
+          return hostile as { ok: boolean };
+        }
+        return Object.create({ ok: true }) as { ok: boolean };
+      },
+    });
+
+    let dispose: () => void = () => undefined;
+    try {
+      dispose = bootConsentUi();
+      await flushMicrotasks();
+
+      const windowSelect = harness.byId.get('window-select')!;
+      const agendaSelect = harness.byId.get('agenda-select')!;
+      const projectSelect = harness.byId.get('project-select')!;
+      const titleInput = harness.byId.get('title-input')!;
+      const form = harness.byId.get('consent-form')!;
+      const errorBox = harness.byId.get('error-box')!;
+
+      // Good entries survived while throwing entries were skipped.
+      expect(windowSelect.options.map((o) => o.value)).toEqual(['pid:101', 'mic-only']);
+      expect(agendaSelect.options.map((o) => o.dataset.agendaId)).toEqual([undefined, 'ev-good']);
+      expect(projectSelect.options.map((o) => o.value)).toEqual(['', 'proj-good']);
+
+      // Pushing a ConsentView whose windows getter throws is safely rejected without clobbering UI.
+      expect(() => harness.pushRawState(throwingConsentView)).not.toThrow();
+      expect(windowSelect.options.map((o) => o.value)).toEqual(['pid:101', 'mic-only']);
+
+      // onFormSubmit handles throwing `res.ok` getter and prototype-inherited `ok: true` safely (never wipes titleInput).
+      titleInput.value = 'Cuộc họp kiểm tra IPC';
+      form.dispatch('submit');
+      await flushMicrotasks();
+      expect(titleInput.value).toBe('Cuộc họp kiểm tra IPC');
+      expect(errorBox.classList.contains('hidden')).toBe(false);
+
+      startResponseMode = 'proto-ok';
+      form.dispatch('submit');
+      await flushMicrotasks();
+      expect(titleInput.value).toBe('Cuộc họp kiểm tra IPC');
+      expect(errorBox.classList.contains('hidden')).toBe(false);
+    } finally {
+      dispose();
+      harness.cleanup();
+    }
+  });
+
+  it('guards modifier/defaultPrevented Escape, rescues focus when hiding active sections, bounds countdowns, and sanitizes DOM fallback link target names (#11477)', async () => {
+    // 1. Countdown bounds: <= 7 days produces label, > 7 days returns null.
+    const baseNow = Date.parse('2026-12-22T00:00:00.000Z');
+    const exactSevenDays = new Date(baseNow + 7 * 24 * 60 * 60_000).toISOString();
+    const overSevenDays = new Date(baseNow + 7 * 24 * 60 * 60_000 + 1).toISOString();
+    const distantEnd = new Date(baseNow + 8 * 24 * 60 * 60_000).toISOString();
+    expect(formatConsentAgendaCountdown(exactSevenDays, distantEnd, baseNow)).toEqual({
+      kind: 'upcoming',
+      label: 'Còn 168 giờ',
+    });
+    expect(formatConsentAgendaCountdown(overSevenDays, distantEnd, baseNow)).toBeNull();
+
+    // 2. DOM integration: Escape guards, focus rescue on hide, refresh synchronous lock, and DOM fallback sanitization.
+    let cancelCalls = 0;
+    let refreshCalls = 0;
+    let resolveRefresh: ((wins: ConsentViewState['windows']) => void) | null = null;
+    const harness = makeHarness({
+      consentInit: async () =>
+        makeDefaultState({
+          systemFallbackRequired: true,
+          macAudioSettingsAvailable: true,
+          error: 'Cần xác nhận ghi âm',
+        }),
+      consentCancel: async () => {
+        cancelCalls += 1;
+      },
+      consentRefreshWindows: () => {
+        refreshCalls += 1;
+        return new Promise((resolve) => {
+          resolveRefresh = resolve;
+        });
+      },
+    });
+
+    let dispose: () => void = () => undefined;
+    try {
+      dispose = bootConsentUi();
+      await flushMicrotasks();
+
+      const titleInput = harness.byId.get('title-input')!;
+      const heading = harness.byId.get('heading')!;
+      const fillWrap = harness.byId.get('window-title-fill-wrap')!;
+      const fillBtn = harness.byId.get('window-title-fill')!;
+      const suggestBox = harness.byId.get('suggest-box')!;
+      const suggestYes = harness.byId.get('suggest-yes')!;
+      const fallbackBox = harness.byId.get('fallback-box')!;
+      const fallbackConfirm = harness.byId.get('fallback-confirm')!;
+      const macSettingsBtn = harness.byId.get('mac-settings-btn')!;
+      const refreshBtn = harness.byId.get('refresh-btn')!;
+      const projectSelect = harness.byId.get('project-select')!;
+      const optionsSummaryEl = harness.byId.get('consent-options-summary')!;
+
+      fillWrap.addContained(fillBtn);
+      suggestBox.addContained(suggestYes);
+      fallbackBox.addContained(fallbackConfirm);
+
+      // Synchronous refresh lock rejects re-entrant calls while refreshing === true.
+      refreshBtn.dispatch('click');
+      refreshBtn.dispatch('click');
+      expect(refreshCalls).toBe(1);
+      resolveRefresh!([...harness.defaultState.windows]);
+      await flushMicrotasks();
+
+      // Modifier and defaultPrevented Escape keys do not trigger cancelConsent.
+      expect(harness.dispatchWindow('keydown', { key: 'Escape', defaultPrevented: true })).toBe(false);
+      expect(harness.dispatchWindow('keydown', { key: 'Escape', ctrlKey: true })).toBe(false);
+      expect(harness.dispatchWindow('keydown', { key: 'Escape', metaKey: true })).toBe(false);
+      expect(harness.dispatchWindow('keydown', { key: 'Escape', altKey: true })).toBe(false);
+      expect(harness.dispatchWindow('keydown', { key: 'Escape', shiftKey: true })).toBe(false);
+      expect(cancelCalls).toBe(0);
+
+      // Focus rescue when windowTitleFillWrap hides while fillBtn is focused.
+      titleInput.resetFocus();
+      harness.docMock.activeElement = fillBtn;
+      titleInput.value = 'Họp sản phẩm';
+      titleInput.dispatch('input');
+      expect(fillWrap.classList.contains('hidden')).toBe(true);
+      expect(titleInput.focused()).toBe(true);
+
+      // Focus rescue when suggestBox hides while suggestYes is focused.
+      titleInput.resetFocus();
+      harness.docMock.activeElement = suggestYes;
+      harness.pushRawState(
+        makeDefaultState({
+          agendaEnabled: false,
+          systemFallbackRequired: true,
+          macAudioSettingsAvailable: true,
+        }),
+      );
+      expect(suggestBox.classList.contains('hidden')).toBe(true);
+      expect(titleInput.focused()).toBe(true);
+
+      // Focus rescue when fallbackBox hides while fallbackConfirm is focused.
+      titleInput.resetFocus();
+      harness.docMock.activeElement = fallbackConfirm;
+      harness.pushRawState(
+        makeDefaultState({
+          agendaEnabled: false,
+          systemFallbackRequired: false,
+          macAudioSettingsAvailable: true,
+        }),
+      );
+      expect(fallbackBox.classList.contains('hidden')).toBe(true);
+      expect(titleInput.focused()).toBe(true);
+
+      // Focus rescue when macSettingsBtn hides while focused (falls back to heading when titleInput is disabled).
+      titleInput.resetFocus();
+      heading.resetFocus();
+      titleInput.disabled = true;
+      harness.docMock.activeElement = macSettingsBtn;
+      harness.pushRawState(
+        makeDefaultState({
+          agendaEnabled: false,
+          systemFallbackRequired: false,
+          macAudioSettingsAvailable: false,
+        }),
+      );
+      expect(macSettingsBtn.classList.contains('hidden')).toBe(true);
+      expect(titleInput.focused()).toBe(false);
+      expect(heading.focused()).toBe(true);
+      titleInput.disabled = false;
+
+      // DOM fallback link-target option text is sanitized and capped to CONSENT_OPTION_NAME_MAX_CHARS.
+      projectSelect.appendChild({
+        value: 'proj-dom-only',
+        textContent: `\u202E\u2800${'Dự án '.normalize('NFD')}${'X'.repeat(100)}`,
+        dataset: {},
+      });
+      projectSelect.value = 'proj-dom-only';
+      projectSelect.dispatch('change');
+      const summaryParts = optionsSummaryEl.textContent.split(' · ');
+      expect(summaryParts).toHaveLength(4);
+      expect(summaryParts[3]).toBe(`Dự án ${'X'.repeat(74)}`);
+      expect(summaryParts[3]).not.toContain('\u202E');
+      expect(summaryParts[3]).not.toContain('\u2800');
+
+      // Plain Escape still cancels cleanly.
+      expect(harness.dispatchWindow('keydown', { key: 'Escape' })).toBe(true);
+      await flushMicrotasks();
+      expect(cancelCalls).toBe(1);
     } finally {
       dispose();
       harness.cleanup();

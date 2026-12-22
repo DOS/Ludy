@@ -307,6 +307,7 @@ vi.mock('../src/lib/api.ts', async () => {
                   budgetCurrency: 'VND',
                   taskIds: [],
                   createdMilestonesCount: 2,
+                  createdBudgetLinesCount: 0,
                   playbookRunId: null,
                   playbookTasksCreatedCount: 0,
                   portalLinkId: null,
@@ -970,6 +971,7 @@ describe('Wave 32A Slice 2 QuoteProjectKickoffDialog & ProjectCrmKickoffPickerDi
         budgetCurrency: 'VND',
         taskIds: [],
         createdMilestonesCount: 2,
+        createdBudgetLinesCount: 0,
         playbookRunId: null,
         playbookTasksCreatedCount: 0,
         portalLinkId: null,
@@ -1099,5 +1101,118 @@ describe('Wave 32A Slice 2 QuoteProjectKickoffDialog & ProjectCrmKickoffPickerDi
     expect(openPickerHtml).toContain(`/acme/projects/${PROJECT_1_ID}`);
     expect(openPickerHtml).toContain('Mở dự án');
     expect(openPickerHtml).toContain('Chọn để khởi tạo');
+  });
+
+  it('displays quote.currency (e.g. USD) instead of hardcoded VND in QuoteProjectKickoffDialog and ProjectCrmKickoffPickerDialog (#11549)', async () => {
+    const usdQuote: Quote = {
+      ...makeQuoteDetail(QUOTE_1_ID),
+      currency: 'USD',
+      subtotal: '1000',
+      vatAmount: '0',
+      total: '1000',
+      lines: [
+        {
+          lineNo: 1,
+          kind: 'item',
+          description: 'Phase 1: Discovery',
+          unit: 'pkg',
+          quantity: '1',
+          unitPrice: '400',
+          discountPercent: '0',
+          vatRate: '0%',
+          amount: '400',
+          vatAmount: '0',
+          stockItemId: null,
+          selected: true,
+        },
+        {
+          lineNo: 2,
+          kind: 'item',
+          description: 'Phase 2: Delivery',
+          unit: 'pkg',
+          quantity: '1',
+          unitPrice: '600',
+          discountPercent: '0',
+          vatRate: '0%',
+          amount: '600',
+          vatAmount: '0',
+          stockItemId: null,
+          selected: true,
+        },
+      ],
+    };
+
+    // 1. QuoteProjectKickoffDialog displays USD for budget pill and line amounts in EN and VI (never ₫).
+    const enDialogHtml = renderToStaticMarkup(
+      wrapIntl('en', <QuoteProjectKickoffDialog open onOpenChange={() => undefined} quote={usdQuote} slug="acme" />),
+    );
+    expect(enDialogHtml).toContain('$1,000.00');
+    expect(enDialogHtml).toContain('$400.00');
+    expect(enDialogHtml).toContain('$600.00');
+    expect(enDialogHtml).not.toContain('₫');
+
+    const viDialogHtml = renderToStaticMarkup(
+      wrapIntl('vi', <QuoteProjectKickoffDialog open onOpenChange={() => undefined} quote={usdQuote} slug="acme" />),
+    );
+    expect(viDialogHtml).toContain('US$');
+    expect(viDialogHtml).not.toContain('₫');
+
+    // 2. ProjectCrmKickoffPickerDialog displays each quote's own currency (USD alongside VND) without hardcoding VND.
+    const usdSummary = makeQuoteSummary(QUOTE_1_ID, {
+      number: 'BG-2026-0099',
+      dealTitle: 'US SaaS Rollout',
+      currency: 'USD',
+      subtotal: '1000',
+      total: '1000',
+    });
+    const vndSummary = makeQuoteSummary(QUOTE_2_ID, {
+      number: 'BG-2026-0100',
+      dealTitle: 'Gói nội địa',
+      currency: 'VND',
+      subtotal: '5000000',
+      total: '5500000',
+    });
+    state.queryClient.setQueryData(['crm', 'quotes', 'list', { status: 'accepted', limit: 50 }], {
+      items: [usdSummary, vndSummary],
+      next: null,
+    });
+    state.queryClient.setQueryData(['projects', 'byCrmSource', { quoteIds: [QUOTE_1_ID, QUOTE_2_ID] }], {
+      projects: [],
+    });
+
+    const pickerHtml = renderToStaticMarkup(
+      wrapIntl('en', <ProjectCrmKickoffPickerDialog open onOpenChange={() => undefined} slug="acme" />),
+    );
+    expect(pickerHtml).toContain('$1,000.00');
+    expect(pickerHtml).toContain('₫5,500,000');
+
+    // 3. Summary without currency resolves currency from crm.quotes.get detail query once loaded (never flashes VND).
+    state.quoteDetail = usdQuote;
+    const summaryWithoutCurrency = makeQuoteSummary(QUOTE_1_ID, {
+      subtotal: '1000',
+      total: '1000',
+    });
+    delete (summaryWithoutCurrency as { currency?: string }).currency;
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+    await act(async () => {
+      root.render(
+        wrapIntl(
+          'en',
+          <QuoteProjectKickoffDialog open onOpenChange={() => undefined} quote={summaryWithoutCurrency} slug="acme" />,
+        ),
+      );
+      await flushAsync();
+    });
+    await waitUntil(
+      () => (container.querySelector('[data-testid="quote-kickoff-budget-pill"]')?.textContent ?? '').includes('$1,000.00'),
+      'USD budget pill hydrated from quote detail',
+    );
+    expect(container.querySelector('[data-testid="quote-kickoff-lines-checklist"]')?.textContent).toContain('$400.00');
+    expect(container.querySelector('[data-testid="quote-kickoff-lines-checklist"]')?.textContent).not.toContain('₫');
   });
 });

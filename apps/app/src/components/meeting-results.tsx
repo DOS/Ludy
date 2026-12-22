@@ -6,7 +6,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import { DEFAULT_TIME_ZONE, ITEM_TEXT_MAX, ITEM_TITLE_MAX, isSopReviewOverdue, MEETING_SUMMARY_TEMPLATES, templateSections, textToSections, vietnamToday, zonedDate, type ActionItemView, type AssigneeAnswer, type MeetingLanguage, type MeetingResults as MeetingResultsData, type MeetingSummaryTemplate, type MeetingVisibility, type MinutesTemplateCopy, type NotebookSummary, type NoteDocKind, type NoteMeetingHandoffActionItemTodo, type NoteSopStatus, type TranscriptRedacted } from '@ludy/kernel-contract';
+import { DEFAULT_TIME_ZONE, ITEM_TEXT_MAX, ITEM_TITLE_MAX, isSopReviewOverdue, MEETING_SUMMARY_TEMPLATES, SECTION_TEXT_MAX, templateSections, textToSections, vietnamToday, zonedDate, type ActionItemView, type AssigneeAnswer, type MeetingLanguage, type MeetingResults as MeetingResultsData, type MeetingSummaryTemplate, type MeetingVisibility, type MinutesTemplateCopy, type NotebookSummary, type NoteDocKind, type NoteMeetingHandoffActionItemTodo, type NoteSopStatus, type TranscriptRedacted } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
@@ -43,6 +43,7 @@ import {
   MeetingResultsTriageEmpty,
 } from './meeting-results-triage-bar.tsx';
 import { kernelErrorMessage } from '../lib/kernel-errors.ts';
+import { dateFieldError } from '../lib/date-input.ts';
 import { isImeComposing } from '../lib/ime.ts';
 import {
   buildResultsMinutesPlainText,
@@ -64,20 +65,56 @@ import { browserTimeZone } from '../lib/my-work.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { toast } from '../lib/toast.ts';
 
+// Characters nobody sees: format and direction marks, controls, fillers that render blank and lone surrogates. A zero-width joiner in front of an emoji stays, since it joins two into one.
+const LINE_BREAKS = /\r\n?|[\u0085\u2028\u2029]/gu;
+const INVISIBLE_CHARS = /(?!\u200D)\p{Cf}|\u200D(?!\p{Extended_Pictographic})|(?![\t\n])\p{Cc}|\p{Cs}|[\u034F\u17B4\u17B5\u180B-\u180D\u180F]|[\u115F\u1160\u2800\u3164\uFFA0]/gu;
+const VARIATION_SELECTORS = /[\uFE00-\uFE0F]/gu;
+
+/** Typed text as it is sent: no invisible characters, one form per letter (NFC), trimmed; line breaks stay. Text with nothing to see is ''. */
+export function cleanTypedText(value: string): string {
+  const text = value.replace(LINE_BREAKS, '\n').replace(INVISIBLE_CHARS, '').normalize('NFC').trim();
+  return text.replace(VARIATION_SELECTORS, '').trim() === '' ? '' : text;
+}
+
+/** `cleanTypedText` for a field of one line. */
+export function cleanTypedLine(value: string): string {
+  return cleanTypedText(value).replace(/[\t\n]+/gu, ' ');
+}
+
+// One request at a time, from the click itself: `isPending` is true only after the next render, so a second click before it would send a second request.
+function useRequestLock() {
+  const held = useRef(false);
+  const take = useCallback((): boolean => {
+    if (held.current) return false;
+    held.current = true;
+    return true;
+  }, []);
+  const release = useCallback(() => {
+    held.current = false;
+  }, []);
+  return { take, release };
+}
+
 // A member as people read them: the name, else the email, else a plain fallback; never an id.
 export function memberLabel(members: ReadonlyArray<{ userId: string; displayName: string | null; email: string }>, userId: string, fallback: string): string {
-  const m = members.find((x) => x.userId === userId);
-  return m ? (m.displayName?.trim() || m.email || fallback) : fallback;
+  const wanted = userId.toLowerCase();
+  const m = members.find((x) => x.userId.toLowerCase() === wanted);
+  return m ? (cleanTypedLine(m.displayName ?? '') || m.email || fallback) : fallback;
 }
 
 // Reading the results is a sensitive read that leaves an audit row: no refetch on focus or remount.
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
 const EMPTY_ORG_MEMBERS: ReadonlyArray<{ userId: string; displayName: string | null; email: string }> = [];
 const EMPTY_ACTION_ITEMS: readonly ActionItemView[] = [];
-const refresh = () => {
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.key() });
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.redactCandidates.key() });
+// Only the meeting that changed is read again: each of these reads leaves an audit row, so another meeting's cached results stay as they are.
+// The promise is the results' own: what waits for it shows the new results, and the redaction scan follows by itself.
+const refreshMeeting = (meetingId: string): Promise<void> => {
+  const input = { meetingId };
+  void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.redactCandidates.key({ input }) });
+  return queryClient.invalidateQueries({ queryKey: orpc.meetings.results.get.key({ input }) });
 };
+// Sharing and reviewing reach the chapters too, which are read on their own.
+const refreshChapters = (meetingId: string): Promise<void> => queryClient.invalidateQueries({ queryKey: orpc.meetings.results.chaptersGet.key({ input: { meetingId } }) });
 
 // The recorder picks the minutes template of their meeting (A4, #3162): the sections Vy fills and the sections they type under. The five built-in ones, then the templates the org wrote
 // (#3578), listed by name. Picking an org template makes the meeting its own copy of it, so a later edit or archive of the template changes nothing here; picking the same one again takes
@@ -87,23 +124,36 @@ export function TemplatePicker({ meetingId, template, copy }: { meetingId: strin
   const t = useTranslations('meetings');
   const org = useQuery(orpc.meetings.template.list.queryOptions({ input: {} }));
   const own = (org.data?.templates ?? []).filter((x) => !x.archived);
+  const selectId = useId();
+  const lock = useRequestLock();
   const pick = useMutation({
     mutationFn: (value: string) =>
       value.startsWith('org:')
         ? orpc.meetings.setTemplate.call({ meetingId, summaryTemplate: 'custom', templateId: value.slice('org:'.length) })
         : orpc.meetings.setTemplate.call({ meetingId, summaryTemplate: value as Exclude<MeetingSummaryTemplate, 'custom'> }),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.get.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.get.key({ input: { meetingId } }) });
     },
+    onSettled: lock.release,
   });
   // Code without a copy treats a custom meeting as the general summary (the contract), so that is what the select shows then.
   const current = template === 'custom' ? (copy ? CURRENT_COPY : 'general') : template;
   return (
     <div className="space-y-1" data-testid="template-picker">
-      <label htmlFor="minutes-template" className="text-xs font-medium text-muted-foreground">
+      <label htmlFor={selectId} className="text-xs font-medium text-muted-foreground">
         {t('templates.label')}
       </label>
-      <NativeSelect id="minutes-template" value={current} disabled={pick.isPending} onChange={(e) => e.target.value !== CURRENT_COPY && pick.mutate(e.target.value)}>
+      {/* The template suggestion hands the focus to this select, by its data attribute. */}
+      <NativeSelect
+        id={selectId}
+        data-minutes-template-select=""
+        className="max-md:min-h-11"
+        value={current}
+        disabled={pick.isPending}
+        onChange={(e) => {
+          if (e.target.value !== CURRENT_COPY && lock.take()) pick.mutate(e.target.value);
+        }}
+      >
         {MEETING_SUMMARY_TEMPLATES.map((code) => (
           <NativeSelectOption key={code} value={code}>
             {t(`templates.names.${code}`)}
@@ -223,23 +273,27 @@ function SummaryEditor({
       setLines(decisionsKey);
     }
   }, [summary, decisionsKey, template, copy, copyHash]);
-  const decisionList = lines.split('\n').map((l) => l.trim()).filter(Boolean);
-  const sections = defs.map((d) => ({ key: d.key, text: (values[d.key] ?? '').trim() })).filter((x) => x.text !== '');
-  // A section holds at most 1200 characters; text reflowed into the first one can be longer, and the recorder splits it before saving.
-  const tooLong = defs.some((d) => (values[d.key] ?? '').length > 1200);
+  const sectionIdBase = useId();
+  const lock = useRequestLock();
+  const cleanSummary = cleanTypedText(text);
+  const decisionList = cleanTypedText(lines).split('\n').map(cleanTypedLine).filter(Boolean);
+  const sections = defs.map((d) => ({ key: d.key, text: cleanTypedText(values[d.key] ?? '') })).filter((x) => x.text !== '');
+  // Text reflowed into the first section can be longer than a section holds, and the recorder splits it before saving. Counted as the contract counts it, on the text that is sent.
+  const tooLong = sections.some((s) => s.text.length > SECTION_TEXT_MAX);
+  const nothingToSave = defs.length === 0 ? cleanSummary === '' : sections.length === 0 || tooLong;
   const save = useMutation({
     mutationFn: () =>
       orpc.meetings.results.saveSummary.call({
-        ...(defs.length === 0 ? { meetingId, summary: text.trim(), decisions: decisionList } : { meetingId, sections, decisions: decisionList }),
+        ...(defs.length === 0 ? { meetingId, summary: cleanSummary, decisions: decisionList } : { meetingId, sections, decisions: decisionList }),
         ...(basedOn === undefined ? {} : { basedOn }),
       }),
     onSuccess: async () => {
-      if (defs.length === 0) setText((current) => current.trim());
-      else setValues((current) => Object.fromEntries(defs.map((d) => [d.key, (current[d.key] ?? '').trim()])));
+      if (defs.length === 0) setText(cleanTypedText);
+      else setValues((current) => Object.fromEntries(defs.map((d) => [d.key, cleanTypedText(current[d.key] ?? '')])));
       setLines(decisionList.join('\n'));
-      await queryClient.invalidateQueries({ queryKey: orpc.meetings.results.key() });
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.redactCandidates.key() });
+      await refreshMeeting(meetingId);
     },
+    onSettled: lock.release,
   });
   const dirty = isSummaryDraftDirty({ summary, decisions, template, copy, text, values, lines });
   const unsavedOrPending = dirty || save.isPending;
@@ -257,17 +311,26 @@ function SummaryEditor({
           {tooLong && <ErrorText>{tm('templates.tooLong')}</ErrorText>}
           {defs.map((d) => (
             <div key={d.key} className="space-y-1">
-              <label htmlFor={`section-${d.key}`} className="text-xs font-medium">
+              <label htmlFor={`${sectionIdBase}-section-${d.key}`} className="text-xs font-medium">
                 {heading(d.key)}
               </label>
-              <Textarea id={`section-${d.key}`} value={values[d.key] ?? ''} maxLength={1200} rows={3} onChange={(e) => setValues((v) => ({ ...v, [d.key]: e.target.value }))} />
+              <Textarea id={`${sectionIdBase}-section-${d.key}`} value={values[d.key] ?? ''} maxLength={SECTION_TEXT_MAX} rows={3} onChange={(e) => setValues((v) => ({ ...v, [d.key]: e.target.value }))} />
             </div>
           ))}
         </div>
       )}
       <Textarea aria-label={t('decisions')} placeholder={t('decisionsHint')} value={lines} rows={3} onChange={(e) => setLines(e.target.value)} />
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
-      <Button size="sm" loading={save.isPending} disabled={defs.length === 0 ? text.trim() === '' : sections.length === 0 || tooLong} onClick={() => save.mutate()}>
+      <Button
+        size="sm"
+        className="max-md:min-h-11"
+        loading={save.isPending}
+        disabled={nothingToSave}
+        onClick={() => {
+          if (!nothingToSave && lock.take()) save.mutate();
+        }}
+        data-testid="save-summary-button"
+      >
         {t('saveDraft')}
       </Button>
     </div>
@@ -314,30 +377,47 @@ function NewItem({ meetingId, readers }: { meetingId: string; readers: readonly 
   const [whoUserId, setWhoUserId] = useState('');
   const [when, setWhen] = useState('');
   const [whenDate, setWhenDate] = useState('');
+  const [dateHalfTyped, setDateHalfTyped] = useState(false);
+  const composing = useRef(false);
+  const lock = useRequestLock();
+  const cleanTitle = cleanTypedLine(title);
   const create = useMutation({
     mutationFn: () =>
-      orpc.meetings.actionItems.create.call({ meetingId, title: title.trim(), who: who.trim(), whoUserId: whoUserId || null, when: when.trim(), whenDate: whenDate || null, transcriptSeconds: null }),
+      orpc.meetings.actionItems.create.call({ meetingId, title: cleanTitle, who: cleanTypedLine(who), whoUserId: whoUserId || null, when: cleanTypedLine(when), whenDate: whenDate || null, transcriptSeconds: null }),
     onSuccess: () => {
       setTitle('');
       setWho('');
       setWhoUserId('');
       setWhen('');
       setWhenDate('');
-      refresh();
+      void refreshMeeting(meetingId);
     },
+    onSettled: lock.release,
   });
   return (
     <form
       className="space-y-2 rounded-lg border p-3"
+      data-testid="new-item-form"
+      onCompositionStart={() => {
+        composing.current = true;
+      }}
+      onCompositionEnd={() => {
+        composing.current = false;
+      }}
+      // The Enter that ends a composition is not a submit; Safari sends it after the composition ended.
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' && isImeComposing(e)) e.preventDefault();
+      }}
       onSubmit={(e) => {
         e.preventDefault();
-        if (title.trim()) create.mutate();
+        if (cleanTitle === '' || composing.current || hasInvalidDate(e.currentTarget)) return;
+        if (lock.take()) create.mutate();
       }}
     >
       <Input aria-label={t('itemTitle')} placeholder={t('itemTitle')} value={title} maxLength={300} onChange={(e) => setTitle(e.target.value)} />
       <div className="flex flex-wrap items-center gap-2">
         <Input aria-label={t('who')} placeholder={t('who')} value={who} maxLength={200} onChange={(e) => setWho(e.target.value)} className="w-40" />
-        <NativeSelect aria-label={t('attendee')} value={whoUserId} onChange={(e) => setWhoUserId(e.target.value)}>
+        <NativeSelect aria-label={t('attendee')} className="max-md:min-h-11" value={whoUserId} onChange={(e) => setWhoUserId(e.target.value)}>
           <option value="">{t('noAttendee')}</option>
           {readers.map((r) => (
             <option key={r} value={r}>
@@ -346,10 +426,18 @@ function NewItem({ meetingId, readers }: { meetingId: string; readers: readonly 
           ))}
         </NativeSelect>
         <Input aria-label={t('when')} placeholder={t('when')} value={when} maxLength={200} onChange={(e) => setWhen(e.target.value)} className="w-40" />
-        <DateInput aria-label={t('date')} value={whenDate} onChange={setWhenDate} />
+        {/* The field keeps a half-typed date to itself and drops it on leaving, so the button is off while the date is half typed. */}
+        <span
+          onInput={(e) => {
+            if (e.target instanceof HTMLInputElement) setDateHalfTyped(e.target.type === 'text' && dateFieldError(e.target.value, 'day') !== null);
+          }}
+          onBlur={() => setDateHalfTyped(false)}
+        >
+          <DateInput aria-label={t('date')} value={whenDate} onChange={setWhenDate} />
+        </span>
       </div>
       {create.error && <ErrorText>{errorMessage(create.error)}</ErrorText>}
-      <Button size="sm" type="submit" loading={create.isPending} disabled={title.trim() === ''}>
+      <Button size="sm" type="submit" className="max-md:min-h-11" loading={create.isPending} disabled={cleanTitle === '' || dateHalfTyped} data-testid="new-item-submit">
         {t('addItem')}
       </Button>
     </form>
@@ -362,13 +450,24 @@ function NewItem({ meetingId, readers }: { meetingId: string; readers: readonly 
 function AskVy({ itemId, answer, onAnswer }: { itemId: string; answer: AssigneeAnswer | null; onAnswer: (answer: AssigneeAnswer) => void }) {
   const t = useTranslations('meetings.results');
   const status = useQuery({ ...orpc.meetings.assignee.status.queryOptions({ input: {} }), ...READ_ONCE });
-  const ask = useMutation({ mutationFn: (): Promise<AssigneeAnswer> => orpc.meetings.assignee.suggest.call({ itemId }), onSuccess: onAnswer });
+  const lock = useRequestLock();
+  const ask = useMutation({ mutationFn: (): Promise<AssigneeAnswer> => orpc.meetings.assignee.suggest.call({ itemId }), onSuccess: onAnswer, onSettled: lock.release });
   if (status.data?.enabled !== true) return null;
   const code = answer?.errorCode ?? null;
   return (
     <div className="flex flex-wrap items-center gap-2" data-testid="assignee-ask">
       {answer?.state !== 'suggested' && (
-        <Button size="sm" variant="ghost" loading={ask.isPending} disabled={ask.isPending} onClick={() => ask.mutate()} data-testid="assignee-ask-button">
+        <Button
+          size="sm"
+          variant="ghost"
+          className="max-md:min-h-11"
+          loading={ask.isPending}
+          disabled={ask.isPending}
+          onClick={() => {
+            if (lock.take()) ask.mutate();
+          }}
+          data-testid="assignee-ask-button"
+        >
           {t('askVy')}
         </Button>
       )}
@@ -923,7 +1022,7 @@ function Item({
   const accept = useMutation({
     mutationFn: () =>
       orpc.meetings.actionItems.accept.call({ itemId: item.id, confirmed: true, title: title.trim(), due: due || null, positionId: seat, ...(item.updatedAt === undefined ? {} : { basedOn: item.updatedAt }) }),
-    onSuccess: refresh,
+    onSuccess: () => void refreshMeeting(meetingId),
   });
   const saveTodo = useMutation({
     mutationFn: () =>
@@ -947,10 +1046,10 @@ function Item({
         });
       }
       void queryClient.invalidateQueries({ queryKey: orpc.notes.key() });
-      void queryClient.invalidateQueries({ queryKey: orpc.notes.meetingHandoffState.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.notes.meetingHandoffState.key({ input: { meetingId } }) });
     },
   });
-  const remove = useMutation({ mutationFn: () => orpc.meetings.actionItems.delete.call({ itemId: item.id }), onSuccess: refresh });
+  const remove = useMutation({ mutationFn: () => orpc.meetings.actionItems.delete.call({ itemId: item.id }), onSuccess: () => void refreshMeeting(meetingId) });
   const editable = canEditActionItem({ isRecorder, orgRole, stage: item.stage, status: item.status });
   const openEdit = () => {
     setEditTitle(item.title);
@@ -1312,8 +1411,8 @@ export function SpeakerSuggestions({ meetingId, runId }: { meetingId: string; ru
     onSuccess: () => {
       void list.refetch();
       // Narrow to transcript.get: redactCandidates is a sensitive audit-logged scan and refetches when the redaction dialog opens (#7525).
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key() });
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key({ input: { meetingId } }) });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.get.key({ input: { meetingId } }) });
     },
   });
   const suggestions = list.data?.suggestions ?? [];
@@ -1345,6 +1444,7 @@ function VySummary({ meetingId, hasModelDraft }: { meetingId: string; hasModelDr
   const status = useQuery(orpc.meetings.results.summaryStatus.queryOptions({ input: { meetingId } }));
   // The run whose speaker suggestions are shown: kept after the copy below resets the answer, so the recorder can still accept a name once the draft is theirs.
   const [suggestRun, setSuggestRun] = useState<string | null>(null);
+  const lock = useRequestLock();
   const ask = useMutation({
     mutationFn: () => {
       setSuggestRun(null);
@@ -1353,12 +1453,14 @@ function VySummary({ meetingId, hasModelDraft }: { meetingId: string; hasModelDr
       return orpc.meetings.results.summarize.call({ meetingId });
     },
     onSuccess: (r) => setSuggestRun(r.state === 'ready' ? r.runId : null),
+    onSettled: lock.release,
   });
   const copy = useMutation({
     mutationFn: (runId: string) => orpc.meetings.results.copySummary.call({ meetingId, runId }),
     onSuccess: () => {
       ask.reset();
-      refresh();
+      void refreshMeeting(meetingId);
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.summaryStatus.key({ input: { meetingId } }) });
     },
   });
   if (!status.data?.enabled) return null;
@@ -1387,7 +1489,7 @@ function VySummary({ meetingId, hasModelDraft }: { meetingId: string; hasModelDr
       {answer?.state === 'failed' && <ErrorText>{`${t('vy.failed')} ${codeText(t, answer.errorCode) ?? t('vy.codes.default')}`}</ErrorText>}
       {refusal && <ErrorText>{errorMessage(refusal)}</ErrorText>}
       {!ask.isPending && answer?.state !== 'ready' && (
-        <Button size="sm" variant={answer ? 'outline' : 'default'} loading={ask.isPending} onClick={() => ask.mutate()}>
+        <Button size="sm" variant={answer ? 'outline' : 'default'} loading={ask.isPending} onClick={() => { if (lock.take()) ask.mutate(); }} data-testid="vy-summary-ask">
           {answer ? t('vy.restart') : t('vy.start')}
         </Button>
       )}
@@ -1772,20 +1874,7 @@ export interface MeetingRedactionControl {
 
 // `template` is the meeting's minutes template (A4, #3162); `minutesLink` is the "Xem biên bản" link the page puts beside the title (it knows the route; this panel does not); `title` is
 // the meeting's title, for the heading of the text "Gửi qua Zalo" prepares (B5, #3169).
-export function MeetingResults({
-  meetingId,
-  readers,
-  template = 'general',
-  minutesTemplate = null,
-  title = '',
-  visibility,
-  language,
-  slug,
-  minutesLink,
-  signInfo,
-  redaction,
-  onJump,
-}: {
+interface MeetingResultsProps {
   meetingId: string;
   readers: readonly string[];
   template?: MeetingSummaryTemplate;
@@ -1807,7 +1896,34 @@ export function MeetingResults({
   };
   redaction?: MeetingRedactionControl;
   onJump?: ((second: number) => void) | undefined;
-}) {
+}
+
+// Everything typed, opened or in flight belongs to one meeting of one org. Another meeting or org is a new panel, so nothing of the old one shows there and a late answer finds no state to write to.
+export function MeetingResults(props: MeetingResultsProps) {
+  const org = useQuery(orpc.org.get.queryOptions());
+  const orgId = org.data?.orgId ?? null;
+  // An org that is still loading is not a switch: what was typed meanwhile stays.
+  const [scope, setScope] = useState({ orgId, epoch: 0 });
+  if (orgId !== null && orgId !== scope.orgId) {
+    setScope({ orgId, epoch: scope.orgId === null ? scope.epoch : scope.epoch + 1 });
+  }
+  return <MeetingResultsPanel key={`${props.meetingId}:${scope.epoch}`} {...props} />;
+}
+
+function MeetingResultsPanel({
+  meetingId,
+  readers,
+  template = 'general',
+  minutesTemplate = null,
+  title = '',
+  visibility,
+  language,
+  slug,
+  minutesLink,
+  signInfo,
+  redaction,
+  onJump,
+}: MeetingResultsProps) {
   const t = useTranslations('meetings.results');
   const rootT = useTranslations();
   const locale = useLocale();
@@ -1844,6 +1960,10 @@ export function MeetingResults({
   const publishHandoffHintId = useId();
   const publishNotebookSelectId = useId();
   const itemEditGuardId = useId();
+  const publishEditGuardId = useId();
+  const publishLock = useRequestLock();
+  const reviewLock = useRequestLock();
+  const acceptCleanLock = useRequestLock();
   const handleItemEditingChange = useCallback((itemId: string, active: boolean) => {
     setEditingItemIds((prev) => {
       const has = prev.has(itemId);
@@ -1854,13 +1974,6 @@ export function MeetingResults({
       return next;
     });
   }, []);
-  useEffect(() => {
-    setHasUnsavedDraft(false);
-    setEditingItemIds(new Set());
-    setActionFilter('all');
-    setHandoffOnPublish(true);
-    setHandoffNotebookId('');
-  }, [meetingId]);
   const today = vietnamToday();
   const loadedItems = query.data?.items ?? EMPTY_ACTION_ITEMS;
   const loadedIsRecorder = query.data?.isRecorder ?? false;
@@ -1949,24 +2062,34 @@ export function MeetingResults({
       ),
     // Waits for the results to be read again, so the heading is the one of the result that was just shared.
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: orpc.meetings.results.key() });
-      await queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.redactCandidates.key() });
+      void refreshChapters(meetingId);
+      // No draft line is left to name once it is shared, so Vy's name suggestions are read again.
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.speakerSuggestions.key({ input: { meetingId } }) });
+      await refreshMeeting(meetingId);
       // The transcript lines are shared with the summary (#4899): invalidate transcript.get only so redactCandidates is not invalidated twice (#7525).
-      await queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key() });
+      await queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key({ input: { meetingId } }) });
       if (notesOn) {
         await queryClient.invalidateQueries({ queryKey: orpc.notes.key() });
       }
       setFocusPublished(true);
     },
+    onSettled: publishLock.release,
   });
-  const review = useMutation({ mutationFn: (read: { ids: string[]; transcript: string | undefined }) => orpc.meetings.results.review.call({ meetingId, confirmed: true, ids: read.ids, transcript: read.transcript }), onSuccess: refresh, onError: refresh });
-  const acceptClean = useMutation({ mutationFn: () => orpc.meetings.actionItems.acceptClean.call({ meetingId, confirmed: true }), onSuccess: refresh });
+  const review = useMutation({
+    mutationFn: (read: { ids: string[]; transcript: string | undefined }) => orpc.meetings.results.review.call({ meetingId, confirmed: true, ids: read.ids, transcript: read.transcript }),
+    onSettled: () => {
+      reviewLock.release();
+      void refreshMeeting(meetingId);
+      void refreshChapters(meetingId);
+    },
+  });
+  const acceptClean = useMutation({ mutationFn: () => orpc.meetings.actionItems.acceptClean.call({ meetingId, confirmed: true }), onSuccess: () => void refreshMeeting(meetingId), onSettled: acceptCleanLock.release });
   const effectiveRedactedEpoch = redaction ? redaction.redactedEpoch : localRedactedEpoch;
   useEffect(() => {
     if (notesOn && effectiveRedactedEpoch > 0) {
-      void queryClient.invalidateQueries({ queryKey: orpc.notes.meetingHandoffState.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.notes.meetingHandoffState.key({ input: { meetingId } }) });
     }
-  }, [notesOn, effectiveRedactedEpoch]);
+  }, [notesOn, effectiveRedactedEpoch, meetingId]);
   useEffect(() => {
     if (!accessRevoked) return;
     queryClient.removeQueries({ queryKey: orpc.meetings.transcript.redactCandidates.key({ input: { meetingId } }) });
@@ -2165,7 +2288,7 @@ export function MeetingResults({
                   disabled={acceptClean.isPending || hasActiveItemEdit}
                   {...(hasActiveItemEdit ? { 'aria-describedby': itemEditGuardId } : {})}
                   onClick={() => {
-                    if (!hasActiveItemEdit && !acceptClean.isPending) acceptClean.mutate();
+                    if (!hasActiveItemEdit && !acceptClean.isPending && acceptCleanLock.take()) acceptClean.mutate();
                   }}
                   data-testid="accept-clean-button"
                 >
@@ -2252,7 +2375,16 @@ export function MeetingResults({
                 {unreadIds.length > 0 && <p className="text-sm">{t('reviewNote')}</p>}
                 {unreadLines > 0 && <p className="text-sm">{t('reviewNoteTranscript', { count: String(unreadLines) })}</p>}
                 {review.error && <ErrorText>{errorMessage(review.error)}</ErrorText>}
-                <Button size="sm" variant="outline" loading={review.isPending} onClick={() => review.mutate({ ids: unreadIds, transcript: unreadLines > 0 ? data.transcriptUnreadKey : undefined })}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="max-md:min-h-11"
+                  loading={review.isPending}
+                  onClick={() => {
+                    if (reviewLock.take()) review.mutate({ ids: unreadIds, transcript: unreadLines > 0 ? data.transcriptUnreadKey : undefined });
+                  }}
+                  data-testid="review-draft-button"
+                >
                   {t('reviewed')}
                 </Button>
               </div>
@@ -2307,17 +2439,18 @@ export function MeetingResults({
               </div>
             )}
             {hasActiveItemEdit && (
-              <p role="status" className="text-xs text-warning" data-testid="publish-item-edit-guard">
+              <p id={publishEditGuardId} role="status" className="text-xs text-warning" data-testid="publish-item-edit-guard">
                 {t('editPendingBulkGuard')}
               </p>
             )}
             <Button
               size="sm"
+              className="max-md:min-h-11"
               loading={publish.isPending}
               disabled={unread || publish.isPending || hasActiveItemEdit}
-              {...(hasActiveItemEdit ? { 'aria-describedby': itemEditGuardId } : {})}
+              {...(hasActiveItemEdit ? { 'aria-describedby': publishEditGuardId } : {})}
               onClick={() => {
-                if (!unread && !publish.isPending && !hasActiveItemEdit) publish.mutate();
+                if (!unread && !publish.isPending && !hasActiveItemEdit && publishLock.take()) publish.mutate();
               }}
               data-testid="publish-results-button"
             >

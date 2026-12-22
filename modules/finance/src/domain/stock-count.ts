@@ -70,8 +70,25 @@ const plain = (value: { toFixed(): string }): string => {
   return text === '-0' ? '0' : text;
 };
 
+export interface CountAccounts {
+  shortageNorm: string;
+  shortageOther: string;
+  surplus: string;
+}
+
+const DEFAULT_COUNT_ACCOUNTS: CountAccounts = {
+  shortageNorm: SHORTAGE_NORM_ACCOUNT,
+  shortageOther: SHORTAGE_OTHER_ACCOUNT,
+  surplus: SURPLUS_ACCOUNT,
+};
+
 // `normPercent` is a percentage of the book quantity, 0 to 100.
-export function countDifferences(items: readonly CountItem[], normPercent: string, bookCurrency = 'VND'): CountResult {
+export function countDifferences(
+  items: readonly CountItem[],
+  normPercent: string,
+  bookCurrency = 'VND',
+  accounts: CountAccounts = DEFAULT_COUNT_ACCOUNTS,
+): CountResult {
   const currency = bookCurrency.trim().toUpperCase();
   const scale = minorUnits(currency);
   const minStep = money(minorUnitStep(currency));
@@ -122,11 +139,11 @@ export function countDifferences(items: readonly CountItem[], normPercent: strin
       const worth = value.negated();
       const within = money(line.withinNorm);
       add(line.stockAccount, 'credit', worth);
-      add(SHORTAGE_NORM_ACCOUNT, 'debit', within);
-      add(SHORTAGE_OTHER_ACCOUNT, 'debit', worth.minus(within));
+      add(accounts.shortageNorm, 'debit', within);
+      add(accounts.shortageOther, 'debit', worth.minus(within));
     } else {
       add(line.stockAccount, 'debit', value);
-      add(SURPLUS_ACCOUNT, 'credit', value);
+      add(accounts.surplus, 'credit', value);
     }
   }
   const entry: CountEntryLine[] = [...sides.keys()]

@@ -3,6 +3,7 @@
 // line (ludy_finance.check_account_ref, 20261103020000 and 20270403010000), so the checks that come first in the app agree
 // with the one that cannot be skipped.
 import { sql } from 'kysely';
+import { isAccountingRegime, type AccountingRegime } from '@ludy/kernel-contract';
 import type { QueryContext } from '@ludy/kernel-runtime';
 
 // The entity and the date a posting's accounts are checked for: the books row in force on that date picks the chart.
@@ -77,7 +78,39 @@ export function dayAfter(date: string): string {
   return new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
 }
 
+// Resolves effective books via the database helper ludy_finance.effective_books(org_id, entity_id, date).
+export async function effectiveBooks(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  legalEntityId: string,
+  date?: string | null,
+): Promise<BooksOn> {
+  const { rows } = await sql<{ regime: string; chart_version: string }>`
+    SELECT regime, chart_version
+      FROM ludy_finance.effective_books(${ctx.orgId}::uuid, ${legalEntityId}::uuid, ${date ?? null}::date)
+  `.execute(ctx.trx);
+  const row = rows[0];
+  return row ? { regime: row.regime, version: row.chart_version } : TT133_BOOKS;
+}
+
+export function regimeOf(books: Pick<BooksOn, 'regime'> | string | null | undefined): AccountingRegime {
+  const raw = typeof books === 'string' ? books : books?.regime;
+  return raw && isAccountingRegime(raw) ? raw : 'tt133';
+}
+
 // The name of a regime in a message to a person.
 export function regimeLabel(regime: string): string {
-  return regime === 'tt99' ? 'Thông tư 99' : regime === 'tt133' ? 'Thông tư 133' : regime;
+  switch (regime) {
+    case 'tt99':
+      return 'Thông tư 99';
+    case 'tt133':
+      return 'Thông tư 133';
+    case 'us_gaap':
+      return 'US GAAP';
+    case 'uk_gaap':
+      return 'UK GAAP';
+    case 'ifrs_sme':
+      return 'IFRS for SMEs';
+    default:
+      return regime;
+  }
 }

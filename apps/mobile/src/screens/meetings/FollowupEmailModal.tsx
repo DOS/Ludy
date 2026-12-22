@@ -38,6 +38,11 @@ import {
   type MeetingActionFailureReason,
 } from './actions.ts';
 import {
+  hasVisibleHermesText,
+  isUnicodeControlOrFormat,
+  sanitizeHermesDisplayLine,
+} from './hermes-unicode.ts';
+import {
   addFollowupExtraRecipient,
   bilingualAfterFollowupLoadError,
   buildFollowupSendPayload,
@@ -104,57 +109,292 @@ function isStaleSessionError(err: QueryReasonError | null | undefined): boolean 
   return Boolean(err && err.message === 'stale-session' && !err.reason);
 }
 
-function matchesReadableTenant(
-  cur: ReturnType<typeof session.state>,
-  bound: string | null,
+function safeNormalizeNfc(raw: string): string {
+  if (typeof raw.normalize !== 'function') return raw;
+  try {
+    return raw.normalize('NFC');
+  } catch {
+    return raw;
+  }
+}
+
+/**
+ * Hermes-safe multi-line text sanitizer: strips lone UTF-16 surrogates, C0/C1 controls,
+ * BiDi overrides, invisible fillers, Unicode tags, and variation selectors while preserving
+ * intentional line breaks. Returns empty string for invisible-only or whitespace-only input.
+ */
+export function sanitizeHermesMultilineText(raw: unknown): string {
+  if (typeof raw !== 'string' || raw.length === 0) return '';
+  let out = '';
+  let chunkStart = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < raw.length) {
+        const next = raw.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          const cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+          if (isUnicodeControlOrFormat(cp)) {
+            if (i > chunkStart) out += raw.slice(chunkStart, i);
+            chunkStart = i + 2;
+          }
+          i += 1;
+          continue;
+        }
+      }
+      if (i > chunkStart) out += raw.slice(chunkStart, i);
+      chunkStart = i + 1;
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      if (i > chunkStart) out += raw.slice(chunkStart, i);
+      chunkStart = i + 1;
+      continue;
+    }
+    if (
+      code === 0x0a ||
+      code === 0x0d ||
+      code === 0x85 ||
+      code === 0x2028 ||
+      code === 0x2029
+    ) {
+      if (code === 0x0a) {
+        continue;
+      }
+      if (i > chunkStart) out += raw.slice(chunkStart, i);
+      out += '\n';
+      if (code === 0x0d && i + 1 < raw.length && raw.charCodeAt(i + 1) === 0x0a) {
+        i += 1;
+      }
+      chunkStart = i + 1;
+      continue;
+    }
+    if (code === 0x09 || code === 0x0b || code === 0x0c) {
+      if (i > chunkStart) out += raw.slice(chunkStart, i);
+      out += ' ';
+      chunkStart = i + 1;
+      continue;
+    }
+    if (isUnicodeControlOrFormat(code)) {
+      if (i > chunkStart) out += raw.slice(chunkStart, i);
+      chunkStart = i + 1;
+    }
+  }
+  const cleaned =
+    chunkStart === 0 ? raw : chunkStart < raw.length ? out + raw.slice(chunkStart) : out;
+  const normalized = safeNormalizeNfc(cleaned);
+  const lines = normalized
+    .split('\n')
+    .map((line) => line.replace(/[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]+/g, ' ').trim());
+  let start = 0;
+  while (start < lines.length && lines[start] === '') start += 1;
+  let end = lines.length - 1;
+  while (end >= start && lines[end] === '') end -= 1;
+  if (start > end) return '';
+  const compact: string[] = [];
+  let prevBlank = false;
+  for (let i = start; i <= end; i += 1) {
+    const line = lines[i] ?? '';
+    if (line.length === 0) {
+      if (!prevBlank) {
+        compact.push('');
+        prevBlank = true;
+      }
+    } else {
+      compact.push(line);
+      prevBlank = false;
+    }
+  }
+  const joined = compact.join('\n');
+  return hasVisibleHermesText(joined) ? joined : '';
+}
+
+/**
+ * Hermes-safe Vy hint cleaner: returns `undefined` when empty or invisible-only so
+ * hidden/BiDi/control-only hints are never sent to Vy endpoints.
+ */
+export function sanitizeFollowupVyHint(raw: unknown): string | undefined {
+  if (typeof raw !== 'string' || !hasVisibleHermesText(raw)) {
+    return undefined;
+  }
+  const cleaned = sanitizeHermesDisplayLine(raw);
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+/**
+ * Hermes-safe share sheet title resolver: prefers sanitized `subject`, falls back to
+ * sanitized `meetingTitle`, and returns `undefined` when both are empty or invisible-only.
+ */
+export function sanitizeFollowupShareTitle(
+  subject: unknown,
+  meetingTitle: unknown,
+): string | undefined {
+  const safeSubject = sanitizeHermesDisplayLine(subject);
+  if (safeSubject.length > 0) return safeSubject;
+  const safeMeetingTitle = sanitizeHermesDisplayLine(meetingTitle);
+  return safeMeetingTitle.length > 0 ? safeMeetingTitle : undefined;
+}
+
+/**
+ * Hermes-safe recipient display label formatter: strips controls, BiDi overrides, invisible
+ * fillers, and lone surrogates from both name and email.
+ */
+export function formatFollowupRecipientLabel(name: unknown, email: unknown): string {
+  const safeName = sanitizeHermesDisplayLine(name);
+  const safeEmail = sanitizeHermesDisplayLine(email);
+  if (safeName.length > 0 && safeEmail.length > 0) {
+    return `${safeName} (${safeEmail})`;
+  }
+  return safeName || safeEmail;
+}
+
+export function buildFollowupDraftQueryPrefix(
   serverUrl: string,
   orgSlug: string,
   userId: string | null,
+  meetingId: string,
+): readonly ['meetings', 'followup-draft', string, string, string, string] {
+  return ['meetings', 'followup-draft', serverUrl, orgSlug, userId ?? '', meetingId] as const;
+}
+
+export function buildFollowupNoteStatusQueryKey(
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null,
+  meetingId: string,
+): readonly ['meetings', 'followup-note-status', string, string, string, string] {
+  return ['meetings', 'followup-note-status', serverUrl, orgSlug, userId ?? '', meetingId] as const;
+}
+
+/**
+ * Strict fail-closed readable tenant/user binding check (#11480): fails closed whenever
+ * `serverUrl`, `orgSlug`, `userId`, or `bound` is null/empty/whitespace-only or mismatched.
+ */
+export function matchesReadableTenant(
+  cur: ReturnType<typeof session.state>,
+  bound: string | null | undefined,
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null | undefined,
 ): boolean {
-  const userMatches = userId === null ? bound === null : bound === userId;
+  const normalizedServerUrl = typeof serverUrl === 'string' ? serverUrl.trim() : '';
+  const normalizedOrgSlug = typeof orgSlug === 'string' ? orgSlug.trim() : '';
+  const normalizedUserId = typeof userId === 'string' ? userId.trim().toLowerCase() : '';
+  const normalizedBound = typeof bound === 'string' ? bound.trim().toLowerCase() : '';
+  if (
+    normalizedServerUrl.length === 0 ||
+    normalizedOrgSlug.length === 0 ||
+    normalizedUserId.length === 0 ||
+    normalizedBound.length === 0
+  ) {
+    return false;
+  }
   return (
     cur.status === 'active' &&
     cur.serverUrl === serverUrl &&
     cur.orgSlug === orgSlug &&
-    userMatches
+    normalizedBound === normalizedUserId
   );
 }
 
 // Authenticated online queries/mutations deliberately fail closed when userId or boundUserId is null.
-function matchesOnlineTenant(
+export function matchesOnlineTenant(
   cur: ReturnType<typeof session.state>,
-  bound: string | null,
+  bound: string | null | undefined,
   serverUrl: string,
   orgSlug: string,
-  userId: string | null,
+  userId: string | null | undefined,
 ): boolean {
   return (
     cur.status === 'active' &&
     !cur.readOnly &&
-    cur.serverUrl === serverUrl &&
-    cur.orgSlug === orgSlug &&
-    userId !== null &&
-    bound !== null &&
-    bound === userId
+    matchesReadableTenant(cur, bound, serverUrl, orgSlug, userId)
   );
 }
 
-function formatNumberForLocale(value: number, locale: Locale): string {
+/**
+ * Formats finite non-negative numbers for locale display; non-finite or negative values
+ * clamp safely to `"0"` so `"NaN"`, `"Infinity"`, or negative counts never render.
+ */
+export function formatNumberForLocale(value: number, locale: Locale): string {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    return '0';
+  }
+  const safeValue = Object.is(value, -0) ? 0 : value;
   try {
-    return new Intl.NumberFormat(locale === 'vi' ? 'vi-VN' : 'en-US').format(value);
+    return new Intl.NumberFormat(locale === 'vi' ? 'vi-VN' : 'en-US').format(safeValue);
   } catch {
-    return String(value);
+    return String(safeValue);
   }
 }
 
-function formatFollowupActionError(outcome: {
+/**
+ * Validates `estimate.inputTokens` and `estimate.outputTokens` as finite non-negative numbers
+ * and returns their floored finite sum, or `null` when either input is invalid or negative.
+ */
+export function safeFollowupEstimateTokens(
+  estimate: { inputTokens: unknown; outputTokens: unknown } | null | undefined,
+): number | null {
+  if (!estimate || typeof estimate !== 'object') return null;
+  const { inputTokens, outputTokens } = estimate;
+  if (
+    typeof inputTokens !== 'number' ||
+    !Number.isFinite(inputTokens) ||
+    inputTokens < 0 ||
+    typeof outputTokens !== 'number' ||
+    !Number.isFinite(outputTokens) ||
+    outputTokens < 0
+  ) {
+    return null;
+  }
+  const total = inputTokens + outputTokens;
+  if (!Number.isFinite(total) || total < 0) {
+    return null;
+  }
+  const floored = Math.floor(total);
+  return Object.is(floored, -0) ? 0 : floored;
+}
+
+/**
+ * Normalizes `draft.sendsLeft` to a finite non-negative integer (treating `NaN`, `Infinity`,
+ * and `<= 0` as `0` so the limit-reached banner and send validation trigger fail-closed).
+ */
+export function normalizeFollowupSendsLeft(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+    return 0;
+  }
+  const floored = Math.floor(raw);
+  return Number.isFinite(floored) && floored > 0 ? floored : 0;
+}
+
+/**
+ * Validates `retryAfterSeconds` as a finite positive number and returns `String(Math.ceil(n))`,
+ * or `null` when invalid/non-positive so callers fall back to generic rate-limit copy.
+ */
+export function formatFollowupRetrySeconds(retryAfterSeconds: unknown): string | null {
+  if (
+    typeof retryAfterSeconds !== 'number' ||
+    !Number.isFinite(retryAfterSeconds) ||
+    retryAfterSeconds <= 0
+  ) {
+    return null;
+  }
+  const rounded = Math.ceil(retryAfterSeconds);
+  if (!Number.isFinite(rounded) || rounded <= 0) {
+    return null;
+  }
+  return String(rounded);
+}
+
+export function formatFollowupActionError(outcome: {
   reason: MeetingActionFailureReason;
   retryAfterSeconds?: number | null;
 }): string {
-  if (outcome.reason === 'rate-limited' && outcome.retryAfterSeconds) {
-    return t('meetings.detail.error.rateLimitedWait', {
-      seconds: String(outcome.retryAfterSeconds),
-    });
+  if (outcome.reason === 'rate-limited') {
+    const seconds = formatFollowupRetrySeconds(outcome.retryAfterSeconds);
+    if (seconds !== null) {
+      return t('meetings.detail.error.rateLimitedWait', { seconds });
+    }
   }
   return t(safeMeetingErrorKey(outcome.reason));
 }
@@ -192,7 +432,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
   const palette = usePalette();
   const qc = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
-  const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+  const currentScope = `${serverUrl}\u001f${orgSlug}\u001f${userId ?? ''}\u001f${meetingId}`;
 
   const [stageChoice, setStageChoice] = useState<MeetingFollowupStage | undefined>(undefined);
   const [versionChoice, setVersionChoice] = useState<MeetingFollowupLanguage | undefined>(undefined);
@@ -246,6 +486,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
   const hydratedDraftSigRef = useRef<string | null>(null);
   const idempotencyKeyRef = useRef<string>(createIdempotencyKey(deviceCrypto));
   const mountedRef = useRef(true);
+  const qcRef = useRef(qc);
   const actingRef = useRef(false);
   const activeActionRef = useRef<'send' | 'wording' | 'note' | null>(null);
   const reloadingRef = useRef(false);
@@ -254,6 +495,14 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
   const reloadLockSeqRef = useRef(0);
   const fallbackLockSeqRef = useRef(0);
   const scopeRef = useRef(currentScope);
+  const latestScopeParamsRef = useRef({ serverUrl, orgSlug, userId, meetingId });
+  const prevScopeRef = useRef({
+    scope: currentScope,
+    serverUrl,
+    orgSlug,
+    userId,
+    meetingId,
+  });
   const visibleRef = useRef(visible);
   const accessRevokedRef = useRef(accessRevoked);
   const isReadOnlyRef = useRef(isReadOnly);
@@ -264,6 +513,58 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
   const onMeetingNotFoundRef = useRef(onMeetingNotFound);
   const revokedErrRef = useRef<Error | null>(null);
   const notFoundErrRef = useRef<Error | null>(null);
+
+  function purgeQueryTarget(
+    target: { queryKey: readonly unknown[]; exact?: boolean },
+    targetQc: ReturnType<typeof useQueryClient> = qcRef.current,
+  ) {
+    if (typeof targetQc.cancelQueries === 'function') {
+      try {
+        void Promise.resolve(targetQc.cancelQueries(target)).catch(() => undefined);
+      } catch {
+        // Never block teardown or revocation on query cancel failures.
+      }
+    }
+    if (typeof targetQc.removeQueries === 'function') {
+      try {
+        targetQc.removeQueries(target);
+      } catch {
+        // Never block teardown or revocation on query cache purge failures.
+      }
+    }
+  }
+
+  function purgeFollowupQueries(
+    targetServerUrl: string,
+    targetOrgSlug: string,
+    targetUserId: string | null,
+    targetMeetingId: string,
+    targetQc: ReturnType<typeof useQueryClient> = qcRef.current,
+  ) {
+    purgeQueryTarget(
+      {
+        queryKey: buildFollowupDraftQueryPrefix(
+          targetServerUrl,
+          targetOrgSlug,
+          targetUserId,
+          targetMeetingId,
+        ),
+      },
+      targetQc,
+    );
+    purgeQueryTarget(
+      {
+        queryKey: buildFollowupNoteStatusQueryKey(
+          targetServerUrl,
+          targetOrgSlug,
+          targetUserId,
+          targetMeetingId,
+        ),
+        exact: true,
+      },
+      targetQc,
+    );
+  }
 
   useEffect(() => {
     mountedRef.current = true;
@@ -276,12 +577,39 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
       requestSeqRef.current += 1;
       reloadLockSeqRef.current += 1;
       fallbackLockSeqRef.current += 1;
+      const latest = latestScopeParamsRef.current;
+      purgeFollowupQueries(
+        latest.serverUrl,
+        latest.orgSlug,
+        latest.userId,
+        latest.meetingId,
+        qcRef.current,
+      );
     };
   }, []);
 
   useEffect(() => {
+    qcRef.current = qc;
+  }, [qc]);
+
+  useEffect(() => {
     scopeRef.current = currentScope;
-  }, [currentScope]);
+    latestScopeParamsRef.current = { serverUrl, orgSlug, userId, meetingId };
+  }, [currentScope, serverUrl, orgSlug, userId, meetingId]);
+
+  useEffect(() => {
+    const prev = prevScopeRef.current;
+    if (prev.scope !== currentScope) {
+      purgeFollowupQueries(prev.serverUrl, prev.orgSlug, prev.userId, prev.meetingId);
+      prevScopeRef.current = {
+        scope: currentScope,
+        serverUrl,
+        orgSlug,
+        userId,
+        meetingId,
+      };
+    }
+  }, [currentScope, serverUrl, orgSlug, userId, meetingId]);
 
   useEffect(() => {
     visibleRef.current = visible;
@@ -366,7 +694,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
   }
 
   const noteStatusQueryKey = useMemo(
-    () => ['meetings', 'followup-note-status', serverUrl, orgSlug, userId ?? '', meetingId] as const,
+    () => buildFollowupNoteStatusQueryKey(serverUrl, orgSlug, userId, meetingId),
     [serverUrl, orgSlug, userId, meetingId],
   );
 
@@ -380,11 +708,8 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
   useEffect(() => {
     if (!accessRevoked) return;
     resetComposerState();
-    qc.removeQueries({
-      queryKey: ['meetings', 'followup-draft', serverUrl, orgSlug, userId ?? '', meetingId],
-    });
-    qc.removeQueries({ queryKey: noteStatusQueryKey, exact: true });
-  }, [accessRevoked, serverUrl, orgSlug, userId, meetingId, noteStatusQueryKey, qc]);
+    purgeFollowupQueries(serverUrl, orgSlug, userId, meetingId);
+  }, [accessRevoked, serverUrl, orgSlug, userId, meetingId]);
 
   // Cancel in-flight online operations if device enters offline read-only mode.
   useEffect(() => {
@@ -432,10 +757,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
         matchesReadableTenant(cur, bound, serverUrl, orgSlug, userId);
       if (!sameReadableTenant) {
         resetComposerState();
-        qc.removeQueries({
-          queryKey: ['meetings', 'followup-draft', serverUrl, orgSlug, userId ?? '', meetingId],
-        });
-        qc.removeQueries({ queryKey: noteStatusQueryKey, exact: true });
+        purgeFollowupQueries(serverUrl, orgSlug, userId, meetingId);
         if (mountedRef.current) {
           setSessionInvalidated(true);
           if (visibleRef.current) {
@@ -458,7 +780,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
         }
       }
     });
-  }, [serverUrl, orgSlug, userId, meetingId, noteStatusQueryKey, qc]);
+  }, [serverUrl, orgSlug, userId, meetingId]);
 
   function isSameReadableTenantEpoch(startEpoch: number): boolean {
     return (
@@ -489,12 +811,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
   const draftQueryKey = useMemo(
     () =>
       [
-        'meetings',
-        'followup-draft',
-        serverUrl,
-        orgSlug,
-        userId ?? '',
-        meetingId,
+        ...buildFollowupDraftQueryPrefix(serverUrl, orgSlug, userId, meetingId),
         stageChoice ?? 'default',
         effectiveVersionChoice ?? 'orig',
         effectiveBilingualChoice ? 'bi' : 'mono',
@@ -728,6 +1045,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
           return;
         }
         resetComposerState();
+        purgeFollowupQueries(serverUrl, orgSlug, userId, meetingId);
         revokedErrRef.current = revokedErr;
         onCloseRef.current();
         onScopeRevokedRef.current();
@@ -746,6 +1064,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
           return;
         }
         resetComposerState();
+        purgeFollowupQueries(serverUrl, orgSlug, userId, meetingId);
         notFoundErrRef.current = notFoundErr;
         onCloseRef.current();
         onMeetingNotFoundRef.current();
@@ -760,6 +1079,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
     serverUrl,
     orgSlug,
     userId,
+    meetingId,
   ]);
 
   const draft = sessionOnline && !isReadOnly && !accessRevoked ? (draftQuery.data ?? null) : null;
@@ -864,6 +1184,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
   );
 
   const askRepeat = recipientClassification.repeats.length > 0 || serverRequiredRepeat;
+  const safeSendsLeft = draft ? normalizeFollowupSendsLeft(draft.sendsLeft) : 0;
 
   const sendValidation = useMemo(() => {
     if (!draft) return null;
@@ -888,7 +1209,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
       confirmRepeat,
       requireRepeatConfirm: serverRequiredRepeat,
       recorderEmail,
-      sendsLeft: draft.sendsLeft,
+      sendsLeft: safeSendsLeft,
       idempotencyKey: idempotencyKeyRef.current,
     });
   }, [
@@ -912,6 +1233,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
     confirmRepeat,
     serverRequiredRepeat,
     recorderEmail,
+    safeSendsLeft,
   ]);
 
   const offlineFallbackText = useMemo(
@@ -951,9 +1273,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
   const busy = sending || wordingPending || notePending;
   const noteStatus = aiEnabled ? noteStatusQuery.data?.status ?? null : null;
   const noteEstimate = aiEnabled ? noteStatusQuery.data?.estimate ?? null : null;
-  const noteEstimateTokens = noteEstimate
-    ? noteEstimate.inputTokens + noteEstimate.outputTokens
-    : null;
+  const noteEstimateTokens = safeFollowupEstimateTokens(noteEstimate);
   const noteFormattedCost = noteEstimate ? formatAskEstimateCost(noteEstimate.cost, locale) : null;
   const noteAiOff = noteStatus !== null && !noteStatus.enabled && noteStatus.reason === 'off';
   const noteDisabledReason =
@@ -1077,7 +1397,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
           meetingId: draft.meetingId,
           stage: effectiveStage,
           versionLanguage: activeVersionLanguage,
-          hint: hint.trim() || undefined,
+          hint: sanitizeFollowupVyHint(hint),
           role,
           isRecorder,
           aiEnabled,
@@ -1099,7 +1419,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
           shouldInvalidateNoteStatus = false;
-          qc.removeQueries({ queryKey: noteStatusQueryKey, exact: true });
+          purgeFollowupQueries(serverUrl, orgSlug, userId, meetingId);
           resetComposerState();
           onCloseRef.current();
           onScopeRevokedRef.current();
@@ -1107,7 +1427,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
         }
         if (outcome.reason === 'not-found') {
           shouldInvalidateNoteStatus = false;
-          qc.removeQueries({ queryKey: noteStatusQueryKey, exact: true });
+          purgeFollowupQueries(serverUrl, orgSlug, userId, meetingId);
           resetComposerState();
           onCloseRef.current();
           onMeetingNotFoundRef.current();
@@ -1154,7 +1474,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
         !isReadOnlyRef.current &&
         isSameOnlineTenantEpoch(startEpoch)
       ) {
-        void qc.invalidateQueries({ queryKey: noteStatusQueryKey, exact: true });
+        void qcRef.current.invalidateQueries({ queryKey: noteStatusQueryKey, exact: true });
       }
     }
   }
@@ -1209,7 +1529,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
           meetingId: draft.meetingId,
           stage: effectiveStage,
           versionLanguage: activeVersionLanguage,
-          hint: noteHint.trim() || undefined,
+          hint: sanitizeFollowupVyHint(noteHint),
           role,
           isRecorder,
           aiEnabled,
@@ -1231,7 +1551,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
           shouldInvalidateNoteStatus = false;
-          qc.removeQueries({ queryKey: noteStatusQueryKey, exact: true });
+          purgeFollowupQueries(serverUrl, orgSlug, userId, meetingId);
           resetComposerState();
           onCloseRef.current();
           onScopeRevokedRef.current();
@@ -1239,7 +1559,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
         }
         if (outcome.reason === 'not-found') {
           shouldInvalidateNoteStatus = false;
-          qc.removeQueries({ queryKey: noteStatusQueryKey, exact: true });
+          purgeFollowupQueries(serverUrl, orgSlug, userId, meetingId);
           resetComposerState();
           onCloseRef.current();
           onMeetingNotFoundRef.current();
@@ -1285,7 +1605,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
         !isReadOnlyRef.current &&
         isSameOnlineTenantEpoch(startEpoch)
       ) {
-        void qc.invalidateQueries({ queryKey: noteStatusQueryKey, exact: true });
+        void qcRef.current.invalidateQueries({ queryKey: noteStatusQueryKey, exact: true });
       }
     }
   }
@@ -1415,7 +1735,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
           confirmRepeat,
           requireRepeatConfirm: serverRequiredRepeat,
           recorderEmail,
-          sendsLeft: draft.sendsLeft,
+          sendsLeft: safeSendsLeft,
           idempotencyKey: snapshotKey,
           role,
           isRecorder,
@@ -1435,12 +1755,14 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
       }
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          purgeFollowupQueries(serverUrl, orgSlug, userId, meetingId);
           resetComposerState();
           onCloseRef.current();
           onScopeRevokedRef.current();
           return;
         }
         if (outcome.reason === 'not-found') {
+          purgeFollowupQueries(serverUrl, orgSlug, userId, meetingId);
           resetComposerState();
           onCloseRef.current();
           onMeetingNotFoundRef.current();
@@ -1462,7 +1784,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
       }
 
       touchIdempotencyKey();
-      void qc.invalidateQueries({
+      void qcRef.current.invalidateQueries({
         queryKey: ['meetings', 'followup-replies', serverUrl, orgSlug, userId ?? '', meetingId],
         exact: true,
       });
@@ -1495,6 +1817,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
     const text = plainTextFallback.trim();
     if (
       !text ||
+      !hasVisibleHermesText(text) ||
       !visible ||
       !visibleRef.current ||
       accessRevoked ||
@@ -1557,6 +1880,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
     const text = plainTextFallback.trim();
     if (
       !text ||
+      !hasVisibleHermesText(text) ||
       !visible ||
       !visibleRef.current ||
       accessRevoked ||
@@ -1588,7 +1912,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
 
     try {
       const result = await sharePort.shareText({
-        title: subject.trim() || meetingTitle.trim() || undefined,
+        title: sanitizeFollowupShareTitle(subject, meetingTitle),
         message: text,
       });
       if (!isStillValid()) {
@@ -1615,8 +1939,66 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
     }
   }
 
-  function renderFactsPreview(noteKey: 'meetings.detail.followup.factsStructuredNote' | 'meetings.detail.followup.factsCompareNote') {
+  const sanitizedFactsPreview = useMemo(() => {
     if (!draft) return null;
+    const ownerLabel = t('meetings.detail.followup.factsOwner');
+    const dueLabel = t('meetings.detail.followup.factsDue');
+    const sanitizeFactItems = (
+      items: readonly { title: string; who?: string | null; when?: string | null }[],
+    ): string[] =>
+      items
+        .map((item) => {
+          const parts: string[] = [];
+          const safeTitle = sanitizeHermesDisplayLine(item.title);
+          const safeWho = sanitizeHermesDisplayLine(item.who);
+          const safeWhen = sanitizeHermesDisplayLine(item.when);
+          if (safeTitle.length > 0) parts.push(safeTitle);
+          if (safeWho.length > 0) parts.push(`${ownerLabel}: ${safeWho}`);
+          if (safeWhen.length > 0) parts.push(`${dueLabel}: ${safeWhen}`);
+          return parts.join(', ');
+        })
+        .filter((line) => line.length > 0);
+
+    const summary = sanitizeHermesMultilineText(draft.facts.summary);
+    const decisions = draft.facts.decisions
+      .map((decision) => sanitizeHermesDisplayLine(decision))
+      .filter((decision) => decision.length > 0);
+    const items = sanitizeFactItems(draft.facts.items);
+
+    const secondary = draft.secondary
+      ? {
+          lang: draft.secondary.lang,
+          summary: sanitizeHermesMultilineText(draft.secondary.facts.summary),
+          decisions: draft.secondary.facts.decisions
+            .map((decision) => sanitizeHermesDisplayLine(decision))
+            .filter((decision) => decision.length > 0),
+          items: sanitizeFactItems(draft.secondary.facts.items),
+        }
+      : null;
+
+    return {
+      summary,
+      decisions,
+      items,
+      secondary:
+        secondary &&
+        (secondary.summary.length > 0 ||
+          secondary.decisions.length > 0 ||
+          secondary.items.length > 0)
+          ? secondary
+          : null,
+    };
+  }, [draft, locale]);
+
+  function renderFactsPreview(noteKey: 'meetings.detail.followup.factsStructuredNote' | 'meetings.detail.followup.factsCompareNote') {
+    if (!sanitizedFactsPreview) return null;
+    const {
+      summary: safeSummary,
+      decisions: safeDecisions,
+      items: safeItems,
+      secondary: safeSecondary,
+    } = sanitizedFactsPreview;
+
     return (
       <View
         style={[
@@ -1627,31 +2009,28 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
         <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
           {t('meetings.detail.followup.factsTitle')}
         </Text>
-        {draft.facts.summary.trim().length > 0 ? <Body>{draft.facts.summary.trim()}</Body> : null}
-        {draft.facts.decisions.length > 0 ? (
+        {safeSummary.length > 0 ? <Body>{safeSummary}</Body> : null}
+        {safeDecisions.length > 0 ? (
           <View style={{ gap: 4 }}>
             <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
               {t('meetings.detail.followup.factsDecisions')}
             </Text>
-            {draft.facts.decisions.map((decision, idx) => (
+            {safeDecisions.map((decision, idx) => (
               <Body key={`dec-${idx}`}>{`- ${decision}`}</Body>
             ))}
           </View>
         ) : null}
-        {draft.facts.items.length > 0 ? (
+        {safeItems.length > 0 ? (
           <View style={{ gap: 4 }}>
             <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
               {t('meetings.detail.followup.factsItems')}
             </Text>
-            {draft.facts.items.map((item, idx) => {
-              const parts = [item.title];
-              if (item.who) parts.push(`${t('meetings.detail.followup.factsOwner')}: ${item.who}`);
-              if (item.when) parts.push(`${t('meetings.detail.followup.factsDue')}: ${item.when}`);
-              return <Body key={`item-${idx}`}>{`- ${parts.join(', ')}`}</Body>;
-            })}
+            {safeItems.map((line, idx) => (
+              <Body key={`item-${idx}`}>{`- ${line}`}</Body>
+            ))}
           </View>
         ) : null}
-        {draft.secondary ? (
+        {safeSecondary ? (
           <View
             style={{
               gap: 6,
@@ -1662,21 +2041,16 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
           >
             <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
               {t('meetings.detail.followup.secondaryFactsTitle', {
-                language: versionLanguageLabel(draft.secondary.lang),
+                language: versionLanguageLabel(safeSecondary.lang),
               })}
             </Text>
-            {draft.secondary.facts.summary.trim().length > 0 ? (
-              <Body>{draft.secondary.facts.summary.trim()}</Body>
-            ) : null}
-            {draft.secondary.facts.decisions.map((decision, idx) => (
+            {safeSecondary.summary.length > 0 ? <Body>{safeSecondary.summary}</Body> : null}
+            {safeSecondary.decisions.map((decision, idx) => (
               <Body key={`sdec-${idx}`}>{`- ${decision}`}</Body>
             ))}
-            {draft.secondary.facts.items.map((item, idx) => {
-              const parts = [item.title];
-              if (item.who) parts.push(`${t('meetings.detail.followup.factsOwner')}: ${item.who}`);
-              if (item.when) parts.push(`${t('meetings.detail.followup.factsDue')}: ${item.when}`);
-              return <Body key={`sitem-${idx}`}>{`- ${parts.join(', ')}`}</Body>;
-            })}
+            {safeSecondary.items.map((line, idx) => (
+              <Body key={`sitem-${idx}`}>{`- ${line}`}</Body>
+            ))}
           </View>
         ) : null}
         <Body tone="muted">{t(noteKey)}</Body>
@@ -1715,20 +2089,23 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
           <Body tone="muted">{t('meetings.detail.followup.modalSubtitle')}</Body>
 
           {isReadOnly ? (
-            <Banner tone="warn">
+            <Banner tone="warn" accessibilityLiveRegion="polite">
               <Body tone="warning">{t('meetings.detail.followup.offlineNotice')}</Body>
             </Banner>
           ) : null}
 
           {versionNotice ? (
-            <Banner tone="warn">
+            <Banner tone="warn" accessibilityLiveRegion="polite">
               <Body tone="warning">{versionNotice}</Body>
             </Banner>
           ) : null}
 
           {!isReadOnly && sessionOnline && !accessRevoked && (draftQuery.isPending || waitingFallback) ? (
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 12 }}>
-              <ActivityIndicator color={palette.primary} />
+              <ActivityIndicator
+                color={palette.primary}
+                accessibilityLabel={t('meetings.detail.followup.loading')}
+              />
               <Body tone="muted">{t('meetings.detail.followup.loading')}</Body>
             </View>
           ) : null}
@@ -1739,7 +2116,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
           !waitingFallback &&
           draftQuery.error &&
           !isStaleSessionError(draftQuery.error) ? (
-            <Banner tone="danger">
+            <Banner tone="danger" accessibilityRole="alert" accessibilityLiveRegion="assertive">
               <Body tone="danger">
                 {formatFollowupActionError({
                   reason: draftQuery.error.reason ?? 'refused',
@@ -1826,7 +2203,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
               ) : null}
 
               {effectiveStage === 'draft' ? (
-                <Banner tone="warn">
+                <Banner tone="warn" accessibilityLiveRegion="polite">
                   <Body tone="warning">{t('meetings.detail.followup.unpublishedNotice')}</Body>
                   <CheckboxRow
                     label={t('meetings.detail.followup.confirmUnpublished')}
@@ -2097,12 +2474,16 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
                       <Body tone="muted">{t(followupWordingStateKey(wordingAnswer.ai))}</Body>
                     ) : null}
                     {wordingError ? (
-                      <Banner tone="danger">
+                      <Banner
+                        tone="danger"
+                        accessibilityRole="alert"
+                        accessibilityLiveRegion="assertive"
+                      >
                         <Body tone="danger">{wordingError}</Body>
                       </Banner>
                     ) : null}
                     {fromVy ? (
-                      <Banner tone="warn">
+                      <Banner tone="warn" accessibilityLiveRegion="polite">
                         <Badge label={t('meetings.detail.followup.vyTaintedBadge')} tone="warn" />
                         <CheckboxRow
                           label={t('meetings.detail.followup.vyTaintedConfirm')}
@@ -2204,12 +2585,16 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
                       <Body tone="muted">{t(followupNoteStateKey(noteAnswer.ai))}</Body>
                     ) : null}
                     {noteError ? (
-                      <Banner tone="danger">
+                      <Banner
+                        tone="danger"
+                        accessibilityRole="alert"
+                        accessibilityLiveRegion="assertive"
+                      >
                         <Body tone="danger">{noteError}</Body>
                       </Banner>
                     ) : null}
                     {noteFromVy ? (
-                      <Banner tone="warn">
+                      <Banner tone="warn" accessibilityLiveRegion="polite">
                         <Badge label={t('meetings.detail.followup.vyTaintedBadge')} tone="warn" />
                         <CheckboxRow
                           label={t('meetings.detail.followup.vyTaintedConfirm')}
@@ -2245,10 +2630,14 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
 
                 {draft.recipients.map((recipient) => {
                   const selected = chosenEmails.includes(recipient.email);
+                  const recipientLabel = formatFollowupRecipientLabel(
+                    recipient.name,
+                    recipient.email,
+                  );
                   return (
                     <View key={recipient.email} style={{ gap: 4 }}>
                       <CheckboxRow
-                        label={`${recipient.name} (${recipient.email})`}
+                        label={recipientLabel}
                         checked={selected}
                         disabled={busy}
                         onToggle={() => handleToggleRecipient(recipient.email)}
@@ -2267,10 +2656,11 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
                   const isOwnRecorderEmail =
                     normalizedRecorderEmail !== null && email === normalizedRecorderEmail;
                   const isOutsider = recipientClassification.outsiders.includes(email);
+                  const safeEmailDisplay = sanitizeHermesDisplayLine(email) || email;
                   return (
                     <View key={email} style={{ gap: 4 }}>
                       <CheckboxRow
-                        label={email}
+                        label={safeEmailDisplay}
                         checked={selected}
                         disabled={busy}
                         onToggle={() => handleToggleRecipient(email)}
@@ -2283,7 +2673,9 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
                       {selected && isOutsider ? (
                         <View style={{ paddingLeft: 24 }}>
                           <CheckboxRow
-                            label={t('meetings.detail.followup.confirmOutsider', { email })}
+                            label={t('meetings.detail.followup.confirmOutsider', {
+                              email: safeEmailDisplay,
+                            })}
                             checked={confirmedOutsiders.includes(email)}
                             disabled={busy}
                             onToggle={() => handleToggleOutsiderConfirm(email)}
@@ -2325,15 +2717,23 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
                   <View style={{ alignSelf: 'flex-start' }}>
                     <SecondaryButton
                       label={t('meetings.detail.followup.addAddressButton')}
-                      disabled={busy || extraText.trim().length === 0}
+                      disabled={busy || !hasVisibleHermesText(extraText)}
                       onPress={handleAddExtraEmail}
                     />
                   </View>
-                  {extraErrorText ? <Body tone="danger">{extraErrorText}</Body> : null}
+                  {extraErrorText ? (
+                    <Banner
+                      tone="danger"
+                      accessibilityRole="alert"
+                      accessibilityLiveRegion="assertive"
+                    >
+                      <Body tone="danger">{extraErrorText}</Body>
+                    </Banner>
+                  ) : null}
                 </View>
 
                 {askRepeat ? (
-                  <Banner tone="warn">
+                  <Banner tone="warn" accessibilityLiveRegion="polite">
                     <CheckboxRow
                       label={t('meetings.detail.followup.confirmRepeat', {
                         count: String(Math.max(recipientClassification.repeats.length, 1)),
@@ -2351,14 +2751,16 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
               </View>
 
               <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface, gap: 10 }]}>
-                <Body tone={draft.sendsLeft === 0 ? 'warning' : 'muted'}>
-                  {draft.sendsLeft === 0
+                <Body tone={safeSendsLeft === 0 ? 'warning' : 'muted'}>
+                  {safeSendsLeft === 0
                     ? t('meetings.detail.followup.limitReached')
-                    : t('meetings.detail.followup.sendsLeft', { count: String(draft.sendsLeft) })}
+                    : t('meetings.detail.followup.sendsLeft', {
+                        count: formatNumberForLocale(safeSendsLeft, locale),
+                      })}
                 </Body>
 
                 {staleRequired ? (
-                  <Banner tone="warn">
+                  <Banner tone="warn" accessibilityRole="alert" accessibilityLiveRegion="assertive">
                     <Body tone="warning">{t('meetings.detail.followup.staleTitle')}</Body>
                     <View style={{ alignSelf: 'flex-start' }}>
                       <SecondaryButton
@@ -2372,7 +2774,11 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
                 ) : null}
 
                 {sendError ? (
-                  <Banner tone="danger">
+                  <Banner
+                    tone="danger"
+                    accessibilityRole="alert"
+                    accessibilityLiveRegion="assertive"
+                  >
                     <Body tone="danger">{sendError}</Body>
                   </Banner>
                 ) : null}
@@ -2422,7 +2828,13 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
                 />
               </View>
               {fallbackFeedback ? (
-                <Banner tone={fallbackFeedback.tone === 'danger' ? 'danger' : 'info'}>
+                <Banner
+                  tone={fallbackFeedback.tone === 'danger' ? 'danger' : 'info'}
+                  accessibilityRole={fallbackFeedback.tone === 'danger' ? 'alert' : 'summary'}
+                  accessibilityLiveRegion={
+                    fallbackFeedback.tone === 'danger' ? 'assertive' : 'polite'
+                  }
+                >
                   <Body tone={fallbackFeedback.tone === 'danger' ? 'danger' : 'normal'}>
                     {fallbackFeedback.text}
                   </Body>

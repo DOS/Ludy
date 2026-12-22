@@ -14,6 +14,7 @@
 // What it does not read: numbers written in words ("two million", "hai triệu"), "rưỡi" and other fractions of a scale word, and currencies other than dong, dollar, euro, yen, yuan and won. "¥" is written for both the yen and the yuan: it stands for either, and each of them passes where the other is named with it.
 // Linear in the length of the text: one pass for the numbers, a bounded look at what follows each.
 import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
+import { safeNormalize } from '../mark-run-cap.ts';
 
 type Currency = 'VND' | 'USD' | 'EUR' | 'JPY' | 'CNY' | 'KRW' | 'YEN';
 
@@ -355,8 +356,8 @@ function trailingValue(text: string, parts: readonly Part[], i: number): Decimal
 // Whether the translation holds an amount the original does not: a value that is not one of its values, a currency it does not name, or a number that is the unscaled digits of one of its scaled amounts.
 export function amountsDisagree(rawSource: string, rawTranslation: string): boolean {
   // Compatibility composed forms, so a decomposed "triệu" reads like a composed one, a full-width digit like an ASCII one, and the positions below are those of the same strings.
-  const source = rawSource.normalize('NFKC');
-  const translation = rawTranslation.normalize('NFKC');
+  const source = safeNormalize(rawSource, 'NFKC');
+  const translation = safeNormalize(rawTranslation, 'NFKC');
   const from = partsIn(source);
   const to = partsIn(translation);
   if (to.length === 0) return false;
@@ -417,9 +418,9 @@ export function amountsDisagree(rawSource: string, rawTranslation: string): bool
  * a figure the source does not hold at all is the digit rules' to find, so a line is dropped only for the swap a reader cannot see.
  */
 export function swappedAmountGuard(rawSource: string): (line: string) => boolean {
-  const from = partsIn(rawSource.normalize('NFKC'));
+  const from = partsIn(safeNormalize(rawSource, 'NFKC'));
   const written = new Set<string>();
   for (const part of from) if (part.scaled || part.currency !== null) written.add(part.raw.toString());
   if (written.size === 0) return () => false;
-  return (line) => partsIn(line.normalize('NFKC')).some((part) => (part.scaled || part.currency !== null) && written.has(part.raw.toString())) && amountsDisagree(rawSource, line);
+  return (line) => partsIn(safeNormalize(line, 'NFKC')).some((part) => (part.scaled || part.currency !== null) && written.has(part.raw.toString())) && amountsDisagree(rawSource, line);
 }

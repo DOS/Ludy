@@ -6,7 +6,7 @@
 // rules as the other exports (export.ts): amounts exact through moneyCell, text never read as a formula. Labels stay
 // Vietnamese in every locale.
 import ExcelJS from 'exceljs';
-import type { StatementVarianceMap } from '@ludy/kernel-contract';
+import { isInternationalRegime, type StatementVarianceMap } from '@ludy/kernel-contract';
 import {
   resolveBookUnit,
   writeBookHeader,
@@ -14,6 +14,7 @@ import {
   type BookExportUnit,
 } from './book-export-chrome.ts';
 import { decimalCell, setMoneyCell as setMoney, setTextCell as setText } from './export.ts';
+import { buildInternationalStatementsWorkbook } from './intl-statements-export.ts';
 import type { B09AccountLine, B09NotesReport, B09PartyLine } from './domain/b09-notes.ts';
 import { computeLineVariance } from './domain/statement-variance.ts';
 import { b01For } from './domain/tt99-reports.ts';
@@ -151,6 +152,9 @@ export async function buildStatementsWorkbook(
   brand = 'Ludy',
   unit?: BookExportUnit,
 ): Promise<Uint8Array> {
+  if (statements.international || (statements.regime && isInternationalRegime(statements.regime))) {
+    return buildInternationalStatementsWorkbook(statements, orgName, brand, unit);
+  }
   const workbook = new ExcelJS.Workbook();
   const resolvedUnit = resolveBookUnit(unit ?? statements.unit, orgName);
   workbook.creator = brand;
@@ -159,7 +163,7 @@ export async function buildStatementsWorkbook(
   const tt99 = statements.regime === 'tt99';
   // The form's own name: B01-DNN / B02-DNN under Circular 133, B 01-DN / B 02-DN under Circular 99.
   const form = tt99 ? 'DN' : 'DNN';
-  const totals = b01For(statements.regime ?? 'tt133');
+  const totals = b01For(tt99 ? 'tt99' : 'tt133');
   const currency = (statements.currency ?? 'VND').trim().toUpperCase();
   const b01 = statementSheet(
     workbook,

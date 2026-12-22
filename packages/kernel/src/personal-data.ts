@@ -34,6 +34,7 @@ import {
   NOTE_BODY_MAX,
   NOTE_COMMENT_BODY_MAX,
   NOTE_COMMENT_SECTION_HEADING_MAX,
+  NOTE_SOP_SIGNOFF_NOTE_MAX,
   NOTE_TEMPLATE_NAME_MAX,
   NOTE_TITLE_MAX,
   NOTEBOOK_NAME_MAX,
@@ -60,6 +61,15 @@ import {
   PROJECT_WORK_ORDER_VENDOR_CONTACT_MAX,
   PROJECT_WORK_ORDER_VENDOR_NAME_MAX,
   PROJECT_WORK_ORDER_VENDOR_TAX_CODE_MAX,
+  PROJECT_CASH_ADVANCE_NOTE_MAX,
+  PROJECT_CASH_ADVANCE_PURPOSE_MAX,
+  PROJECT_CASH_ADVANCE_RECIPIENT_NAME_MAX,
+  PROJECT_CASH_ADVANCE_SETTLEMENT_NOTE_MAX,
+  PROJECT_BUDGET_LINE_NAME_MAX,
+  PROJECT_BUDGET_LINE_NOTE_MAX,
+  PROJECT_MATERIAL_ITEM_NAME_MAX,
+  PROJECT_MATERIAL_NOTE_MAX,
+  PROJECT_MATERIAL_RETURN_NOTE_MAX,
   PROJECT_COLUMN_NAME_MAX,
   PROJECT_CUSTOM_FIELD_NAME_MAX,
   PROJECT_CUSTOM_FIELD_OPTIONS_MAX_BYTES,
@@ -940,6 +950,12 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_notes.note.title': { kind: 'free_text', handling: 'erase', reason: 'A shared note: the erasure edits the value out of its title, body and tags, and the note stays', privateRows: 'unless_shared' },
   'ludy_notes.note.body': { kind: 'free_text', handling: 'erase', reason: 'A shared note: the erasure edits the value out of its title, body and tags, and the note stays', privateRows: 'unless_shared' },
   'ludy_notes.note.tags': { kind: 'free_text', handling: 'erase', reason: 'A shared note: the erasure edits the value out of its title, body and tags, and the note stays', privateRows: 'unless_shared', list: true },
+  'ludy_notes.note.verified_signoff_note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional SOP sign-off note (#11751): on a shared note, the erasure redacts the value out of it in place (or clears all sign-off fields when title or body changed); on a private note, counted per author and deleted once the author was told',
+    privateRows: 'unless_shared',
+  },
   // Review comments on shared org notes (#8778, Wave 19B Slice 2): free text redacted in place on erasure.
   'ludy_notes.note_comment.section_heading': { kind: 'free_text', handling: 'erase', reason: 'Optional section heading anchor on a shared note review comment (#8778): the erasure redacts the value out of it and clears it if empty' },
   'ludy_notes.note_comment.body': { kind: 'free_text', handling: 'erase', reason: 'Review comment text on a shared note (#8778): the erasure redacts the value out of it in place while keeping the thread structure' },
@@ -1272,6 +1288,10 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_hr.commission_statement_line.source_order_number': { kind: 'other', handling: 'erase', reason: "Reference label on a manual commission statement line; hr.payroll.employee.erase clears it on manual_batch lines while keeping CRM order numbers for statutory accounting audit trails" },
   'ludy_hr.commission_statement_line.note': { kind: 'other', handling: 'erase', reason: "Optional free-text note on an employee's sales commission statement line; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.commission_statement_line.decision_note': { kind: 'other', handling: 'erase', reason: "An approver's decision note on an employee's sales commission statement line; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.payroll_budget_plan.note': { kind: 'other', handling: 'keep_record', reason: 'Optional planning note on a legal-entity, department, or branch payroll budget cap (#11135 Stage 39D); has no employee link and is deleted with the org by org_purge' },
+  'ludy_hr.headcount_budget_line.note': { kind: 'other', handling: 'keep_record', reason: 'Optional planning note on an approved headcount budget line (#11135 Stage 39D); has no employee link and is deleted with the org by org_purge' },
+  'ludy_hr.global_deduction_rule.label': { kind: 'other', handling: 'erase', reason: "Display label on a Global Mode voluntary payroll deduction rule (#11624 Stage 40, which may reference an employee-specific reason); hr.payroll.employee.erase replaces it with a neutral constant on employee-scoped rules once retention has passed" },
+  'ludy_hr.global_deduction_rule.note': { kind: 'other', handling: 'erase', reason: "Optional note on a Global Mode voluntary payroll deduction rule (#11624 Stage 40, which may be scoped to a single employee); hr.payroll.employee.erase deactivates and clears it on employee-scoped rules once the retention after the last day of work has passed" },
   'ludy_hr.contract_addendum.change_summary': { kind: 'other', handling: 'erase', reason: "Free-text contract amendment summary on an employee's addendum; hr.payroll.employee.erase redacts it once the retention after the last day of work has passed" },
   'ludy_hr.contract_addendum.previous_title': { kind: 'other', handling: 'erase', reason: "Previous role title recorded on an employee's contract addendum; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.contract_addendum.new_title': { kind: 'other', handling: 'erase', reason: "New role title recorded on an employee's contract addendum; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
@@ -1796,6 +1816,61 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'hashed',
     reason: 'SHA-256 hash of external uploader IP address preserved for upload integrity without storing raw IP',
   },
+  'ludy_projects.project_cash_advance.recipient_user_id': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Internal UUID reference to tenant_member on a project cash advance (#11385); cleared via ON DELETE SET NULL and holds no personal text directly',
+  },
+  'ludy_projects.project_cash_advance.recipient_party_id': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Internal UUID reference to ludy_kernel.party on a project cash advance (#11385); cleared via ON DELETE SET NULL and holds no personal text directly',
+  },
+  'ludy_projects.project_cash_advance.recipient_name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Recipient display name on a project cash advance (#11385); mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_cash_advance.purpose': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'User-entered purpose on a project cash advance (#11385) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_cash_advance.note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional note on a project cash advance (#11385) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_cash_advance_settlement.note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional note on a project cash advance settlement (#11385) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_material_issue.item_name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'User-entered material item name on a project material issue (#11385) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_material_issue.note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional note on a project material issue (#11385) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_material_return.return_note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional note on a project material return (#11385) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_budget_line.name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'User-entered BOQ budget line name (#11763) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_budget_line.note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional note on a project BOQ budget line (#11763) which may mention a person; mentions are replaced with a redaction marker',
+  },
   'ludy_projects.portal_feedback.author_name': {
     kind: 'free_text',
     handling: 'erase',
@@ -2152,6 +2227,11 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'keep_org',
     machinery: true,
     reason: 'The sealed HMAC signing secret of an org eSign webhook endpoint (sealed with CredentialBroker, bound to org, provider, and webhook id); never readable by the tenant and deleted with the webhook or org',
+  },
+  'ludy_sign.template_catalog_source.credential_ciphertext': {
+    kind: 'other',
+    handling: 'keep_org',
+    reason: 'The sealed optional bearer API key of an org external template catalog source (sealed with CredentialBroker, bound to org and base_url); never returned in API responses and deleted with the source or org',
   },
   'ludy_sign.webhook.previous_secret_envelope': {
     kind: 'other',
@@ -5227,6 +5307,15 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_work_order_submission.submitter_name',
   'ludy_projects.project_work_order_submission.decision_note',
   'ludy_projects.project_work_order_attachment.filename',
+  'ludy_projects.project_cash_advance.recipient_name',
+  'ludy_projects.project_cash_advance.purpose',
+  'ludy_projects.project_cash_advance.note',
+  'ludy_projects.project_cash_advance_settlement.note',
+  'ludy_projects.project_material_issue.item_name',
+  'ludy_projects.project_material_issue.note',
+  'ludy_projects.project_material_return.return_note',
+  'ludy_projects.project_budget_line.name',
+  'ludy_projects.project_budget_line.note',
   'ludy_projects.portal_feedback.author_name',
   'ludy_projects.portal_feedback.body',
   'ludy_projects.portal_feedback.reply_body',
@@ -6796,6 +6885,7 @@ export const personalDataErase = defineCommand({
       SELECT n.id FROM ludy_notes.note n
        WHERE n.org_id = ${ctx.orgId}::uuid AND n.visibility = 'org'
          AND (${mentions('n.title')} OR ${mentions('n.body')} OR ${freeTextMatch(probe, tagsOf('n'))}
+              OR (n.verified_signoff_note IS NOT NULL AND ${mentions('n.verified_signoff_note')})
               OR EXISTS (
                 SELECT 1 FROM ludy_notes.note_version v
                  WHERE v.org_id = n.org_id AND v.note_id = n.id
@@ -6812,19 +6902,30 @@ export const personalDataErase = defineCommand({
        -- personalDataErase only redacts non-key text columns on shared notes; FOR NO KEY UPDATE blocks concurrent edits without conflicting with FK FOR KEY SHARE inserts (e.g. todoCreate/todoAcceptSuggestions).
        FOR NO KEY UPDATE OF n`.execute(ctx.trx);
     const lockedSharedNoteIds = lockedSharedNotes.map((n) => n.id);
-    const { rows: notes } = await sql<{ title: boolean; body: boolean; tags: boolean }>`
+    const { rows: notes } = await sql<{ title: boolean; body: boolean; tags: boolean; verified_signoff_note: boolean }>`
       UPDATE ludy_notes.note t
          SET title = pg_catalog.left(${freeTextRedact(probe, sql.ref('t.title'), ERASED_TEXT_MARK)}, ${NOTE_TITLE_MAX}::int),
              body = pg_catalog.left(${freeTextRedact(probe, sql.ref('t.body'), ERASED_TEXT_MARK)}, ${NOTE_BODY_MAX}::int),
              tags = CASE WHEN ${stillAcross} THEN '{}'::text[] ELSE ${keptTags} END,
+             verified_by = CASE WHEN t.doc_kind = 'sop' AND (${mentions('t.title')} OR ${mentions('t.body')}) THEN NULL ELSE t.verified_by END,
+             verified_at = CASE WHEN t.doc_kind = 'sop' AND (${mentions('t.title')} OR ${mentions('t.body')}) THEN NULL ELSE t.verified_at END,
+             verified_revision = CASE WHEN t.doc_kind = 'sop' AND (${mentions('t.title')} OR ${mentions('t.body')}) THEN NULL ELSE t.verified_revision END,
+             verified_content_sha256 = CASE WHEN t.doc_kind = 'sop' AND (${mentions('t.title')} OR ${mentions('t.body')}) THEN NULL ELSE t.verified_content_sha256 END,
+             verified_signoff_note = CASE
+               WHEN t.doc_kind = 'sop' AND (${mentions('t.title')} OR ${mentions('t.body')}) THEN NULL
+               WHEN t.verified_signoff_note IS NOT NULL AND ${mentions('t.verified_signoff_note')}
+                 THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('t.verified_signoff_note'), ERASED_TEXT_MARK)}, ${NOTE_SOP_SIGNOFF_NOTE_MAX}::int)
+               ELSE t.verified_signoff_note
+             END,
              revision = t.revision + 1, updated_at = GREATEST(t.updated_at, pg_catalog.clock_timestamp(), ${ctx.now})
         FROM ludy_notes.note o
        WHERE o.org_id = t.org_id AND o.id = t.id AND t.org_id = ${ctx.orgId}::uuid AND t.visibility = 'org'
-         AND (${mentions('t.title')} OR ${mentions('t.body')} OR ${freeTextMatch(probe, tagsOf('t'))})
-       RETURNING ${mentions('o.title')} AS title, ${mentions('o.body')} AS body, ${freeTextMatch(probe, tagsOf('o'))} AS tags`.execute(ctx.trx);
+         AND (${mentions('t.title')} OR ${mentions('t.body')} OR ${freeTextMatch(probe, tagsOf('t'))} OR (t.verified_signoff_note IS NOT NULL AND ${mentions('t.verified_signoff_note')}))
+       RETURNING ${mentions('o.title')} AS title, ${mentions('o.body')} AS body, ${freeTextMatch(probe, tagsOf('o'))} AS tags, (o.verified_signoff_note IS NOT NULL AND ${mentions('o.verified_signoff_note')}) AS verified_signoff_note`.execute(ctx.trx);
     add('ludy_notes.note.title', notes.filter((n) => n.title).length);
     add('ludy_notes.note.body', notes.filter((n) => n.body).length);
     add('ludy_notes.note.tags', notes.filter((n) => n.tags).length);
+    add('ludy_notes.note.verified_signoff_note', notes.filter((n) => n.verified_signoff_note).length);
     // Shared note templates (#3562): redact mentions in place so the org's template stays usable, matching shared notes.
     const { rows: noteTemplates } = await sql<{ name: boolean; title: boolean; body: boolean; tags: boolean }>`
       UPDATE ludy_notes.note_template t
@@ -7942,6 +8043,141 @@ export const personalDataErase = defineCommand({
       add('ludy_projects.project_work_order.vendor_tax_code', woRows.filter((r) => r.vendor_tax_code).length);
       add('ludy_projects.project_work_order.title', woRows.filter((r) => r.title).length);
       add('ludy_projects.project_work_order.scope_md', woRows.filter((r) => r.scope_md).length);
+
+      // Project Cash Advances & Material Consumption (#11385, Wave 36C Slice 1): redact free-text columns across all 4 tables.
+      const cashAdvSettlementNoteMatch = freeTextMatch(probe, sql.ref('pcas.note'));
+      const { rows: cashAdvSettlementRows } = await sql<{ note: boolean }>`
+        UPDATE ludy_projects.project_cash_advance_settlement pcas
+           SET note = CASE
+                        WHEN pcas.note IS NOT NULL AND ${cashAdvSettlementNoteMatch}
+                          THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pcas.note'), REDACTED_MARK)}, ${PROJECT_CASH_ADVANCE_SETTLEMENT_NOTE_MAX}::int)
+                        ELSE pcas.note
+                      END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_cash_advance_settlement o
+         WHERE o.org_id = pcas.org_id AND o.id = pcas.id AND pcas.org_id = ${ctx.orgId}::uuid
+           AND pcas.note IS NOT NULL AND coalesce(${cashAdvSettlementNoteMatch}, false)
+         RETURNING (o.note IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.note'))}, false)) AS note`.execute(ctx.trx);
+      add('ludy_projects.project_cash_advance_settlement.note', cashAdvSettlementRows.filter((r) => r.note).length);
+
+      const cashAdvRecipientNameMatch = freeTextMatch(probe, sql.ref('pca.recipient_name'));
+      const cashAdvPurposeMatch = freeTextMatch(probe, sql.ref('pca.purpose'));
+      const cashAdvNoteMatch = freeTextMatch(probe, sql.ref('pca.note'));
+      const { rows: cashAdvRows } = await sql<{
+        recipient_name: boolean;
+        purpose: boolean;
+        note: boolean;
+      }>`
+        UPDATE ludy_projects.project_cash_advance pca
+           SET recipient_name = CASE
+                                  WHEN ${cashAdvRecipientNameMatch}
+                                    THEN COALESCE(
+                                      NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pca.recipient_name'), REDACTED_MARK)}, ${PROJECT_CASH_ADVANCE_RECIPIENT_NAME_MAX}::int)), ''),
+                                      ${REDACTED_MARK}
+                                    )
+                                  ELSE pca.recipient_name
+                                END,
+               purpose = CASE
+                           WHEN ${cashAdvPurposeMatch}
+                             THEN COALESCE(
+                               NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pca.purpose'), REDACTED_MARK)}, ${PROJECT_CASH_ADVANCE_PURPOSE_MAX}::int)), ''),
+                               ${REDACTED_MARK}
+                             )
+                           ELSE pca.purpose
+                         END,
+               note = CASE
+                        WHEN pca.note IS NOT NULL AND ${cashAdvNoteMatch}
+                          THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pca.note'), REDACTED_MARK)}, ${PROJECT_CASH_ADVANCE_NOTE_MAX}::int)
+                        ELSE pca.note
+                      END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_cash_advance o
+         WHERE o.org_id = pca.org_id AND o.id = pca.id AND pca.org_id = ${ctx.orgId}::uuid
+           AND (
+             ${cashAdvRecipientNameMatch}
+             OR ${cashAdvPurposeMatch}
+             OR (pca.note IS NOT NULL AND coalesce(${cashAdvNoteMatch}, false))
+           )
+         RETURNING ${freeTextMatch(probe, sql.ref('o.recipient_name'))} AS recipient_name,
+                   ${freeTextMatch(probe, sql.ref('o.purpose'))} AS purpose,
+                   (o.note IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.note'))}, false)) AS note`.execute(ctx.trx);
+      add('ludy_projects.project_cash_advance.recipient_name', cashAdvRows.filter((r) => r.recipient_name).length);
+      add('ludy_projects.project_cash_advance.purpose', cashAdvRows.filter((r) => r.purpose).length);
+      add('ludy_projects.project_cash_advance.note', cashAdvRows.filter((r) => r.note).length);
+
+      const matReturnNoteMatch = freeTextMatch(probe, sql.ref('pmr.return_note'));
+      const { rows: matReturnRows } = await sql<{ return_note: boolean }>`
+        UPDATE ludy_projects.project_material_return pmr
+           SET return_note = CASE
+                               WHEN pmr.return_note IS NOT NULL AND ${matReturnNoteMatch}
+                                 THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pmr.return_note'), REDACTED_MARK)}, ${PROJECT_MATERIAL_RETURN_NOTE_MAX}::int)
+                               ELSE pmr.return_note
+                             END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_material_return o
+         WHERE o.org_id = pmr.org_id AND o.id = pmr.id AND pmr.org_id = ${ctx.orgId}::uuid
+           AND pmr.return_note IS NOT NULL AND coalesce(${matReturnNoteMatch}, false)
+         RETURNING (o.return_note IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.return_note'))}, false)) AS return_note`.execute(ctx.trx);
+      add('ludy_projects.project_material_return.return_note', matReturnRows.filter((r) => r.return_note).length);
+
+      const matIssueItemNameMatch = freeTextMatch(probe, sql.ref('pmi.item_name'));
+      const matIssueNoteMatch = freeTextMatch(probe, sql.ref('pmi.note'));
+      const { rows: matIssueRows } = await sql<{ item_name: boolean; note: boolean }>`
+        UPDATE ludy_projects.project_material_issue pmi
+           SET item_name = CASE
+                             WHEN ${matIssueItemNameMatch}
+                               THEN COALESCE(
+                                 NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pmi.item_name'), REDACTED_MARK)}, ${PROJECT_MATERIAL_ITEM_NAME_MAX}::int)), ''),
+                                 ${REDACTED_MARK}
+                               )
+                             ELSE pmi.item_name
+                           END,
+               note = CASE
+                        WHEN pmi.note IS NOT NULL AND ${matIssueNoteMatch}
+                          THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pmi.note'), REDACTED_MARK)}, ${PROJECT_MATERIAL_NOTE_MAX}::int)
+                        ELSE pmi.note
+                      END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_material_issue o
+         WHERE o.org_id = pmi.org_id AND o.id = pmi.id AND pmi.org_id = ${ctx.orgId}::uuid
+           AND (
+             ${matIssueItemNameMatch}
+             OR (pmi.note IS NOT NULL AND coalesce(${matIssueNoteMatch}, false))
+           )
+         RETURNING ${freeTextMatch(probe, sql.ref('o.item_name'))} AS item_name,
+                   (o.note IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.note'))}, false)) AS note`.execute(ctx.trx);
+      add('ludy_projects.project_material_issue.item_name', matIssueRows.filter((r) => r.item_name).length);
+      add('ludy_projects.project_material_issue.note', matIssueRows.filter((r) => r.note).length);
+
+      // Project BOQ Budget Lines (#11763, Wave 37A Slice 1): redact free-text name and note columns.
+      const budgetLineNameMatch = freeTextMatch(probe, sql.ref('pbl.name'));
+      const budgetLineNoteMatch = freeTextMatch(probe, sql.ref('pbl.note'));
+      const { rows: budgetLineRows } = await sql<{ name: boolean; note: boolean }>`
+        UPDATE ludy_projects.project_budget_line pbl
+           SET name = CASE
+                        WHEN ${budgetLineNameMatch}
+                          THEN COALESCE(
+                            NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pbl.name'), REDACTED_MARK)}, ${PROJECT_BUDGET_LINE_NAME_MAX}::int)), ''),
+                            ${REDACTED_MARK}
+                          )
+                        ELSE pbl.name
+                      END,
+               note = CASE
+                        WHEN pbl.note IS NOT NULL AND ${budgetLineNoteMatch}
+                          THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pbl.note'), REDACTED_MARK)}, ${PROJECT_BUDGET_LINE_NOTE_MAX}::int)
+                        ELSE pbl.note
+                      END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_budget_line o
+         WHERE o.org_id = pbl.org_id AND o.id = pbl.id AND pbl.org_id = ${ctx.orgId}::uuid
+           AND (
+             ${budgetLineNameMatch}
+             OR (pbl.note IS NOT NULL AND coalesce(${budgetLineNoteMatch}, false))
+           )
+         RETURNING ${freeTextMatch(probe, sql.ref('o.name'))} AS name,
+                   (o.note IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.note'))}, false)) AS note`.execute(ctx.trx);
+      add('ludy_projects.project_budget_line.name', budgetLineRows.filter((r) => r.name).length);
+      add('ludy_projects.project_budget_line.note', budgetLineRows.filter((r) => r.note).length);
 
       const portalFbAuthorMatch = freeTextMatch(probe, sql.ref('pf.author_name'));
       const portalFbBodyMatch = freeTextMatch(probe, sql.ref('pf.body'));

@@ -26,16 +26,17 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { stampBooks } from './books-stamp.ts';
 import { orgBookCurrency } from './book-currency.ts';
-import { closeDescription, closeMonth, monthEnd, stockMoveLockKey, type CloseItem, type CloseResult } from './domain/stock-close.ts';
+import { COGS_ACCOUNT, closeDescription, closeMonth, monthEnd, stockMoveLockKey, type CloseItem, type CloseResult } from './domain/stock-close.ts';
 import { assertUsableAccounts } from './accounts.ts';
-import { lockBooks } from './books.ts';
+import { booksOn, lockBooks, regimeOf } from './books.ts';
+import { accountFor, isInternationalRegime } from './domain/account-map.ts';
 import { nextMonth, previousMonth } from './domain/stock-cost.ts';
 import { journalVoucherProblems, journalVoucherTitle } from './domain/journal-voucher.ts';
 import { postJournalVoucher } from './journal-voucher.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday, dateLabel, periodLockedThrough } from './period-lock.ts';
 import { readStockCostingMethod } from './stock-costing.ts';
-import { closedMonths, costOf, movesUpTo } from './stock-report.ts';
+import { closedMonths, costOf, movesUpTo, resolvePriorMoveContext } from './stock-report.ts';
 
 const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const CLOSERS: readonly MemberRole[] = ['owner', 'admin'];
@@ -95,13 +96,23 @@ async function build(ctx: QueryContext, month: string, legalEntityId: string): P
     if (bucket) bucket.push(costOf(move));
     else byItem.set(move.item_id, [costOf(move)]);
   }
-  const [method, bookCurrency] = await Promise.all([
+  const [method, bookCurrency, books] = await Promise.all([
     readStockCostingMethod(ctx, legalEntityId, Number(month.slice(0, 4))),
     orgBookCurrency(ctx),
+    booksOn(ctx, legalEntityId, monthEnd(month)),
   ]);
+  const priorCtx = await resolvePriorMoveContext(
+    ctx,
+    moves.filter((m) => m.move_date >= gapFrom),
+    bookCurrency,
+  );
+  const regime = regimeOf(books);
+  const cogsAccount = isInternationalRegime(regime) ? accountFor(regime, 'cost_of_goods_sold') : COGS_ACCOUNT;
   const closeItems: CloseItem[] = items.map((item) => {
     const snapshot = closed.snapshots.get(item.id);
     const openingLayers = method === 'fifo' ? closed.layers.get(item.id) : undefined;
+    const priorForItem = priorCtx.unitCostsByItem.get(item.id);
+    const priorReturnsForItem = priorCtx.returnsByItem.get(item.id);
     return {
       itemId: item.id,
       code: item.code,
@@ -111,9 +122,11 @@ async function build(ctx: QueryContext, month: string, legalEntityId: string): P
       moves: byItem.get(item.id) ?? [],
       ...(snapshot ? { opening: { quantity: snapshot.closing_quantity, value: snapshot.closing_value } } : {}),
       ...(openingLayers ? { openingLayers } : {}),
+      ...(priorForItem && priorForItem.size > 0 ? { priorMoveUnitCosts: priorForItem } : {}),
+      ...(priorReturnsForItem && priorReturnsForItem.size > 0 ? { priorMoveReturns: priorReturnsForItem } : {}),
     };
   });
-  const result = closeMonth(closeItems, month, method, bookCurrency);
+  const result = closeMonth(closeItems, month, method, bookCurrency, cogsAccount);
   if (result.negative.length > 0) {
     const named = result.negative.slice(0, 5).map((n) => n.code).join(', ');
     throw new DomainError(

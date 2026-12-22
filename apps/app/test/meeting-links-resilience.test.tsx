@@ -338,9 +338,9 @@ describe('MeetingLinks interactive resilience (#10119)', () => {
 
     const invalidateSpy = vi.spyOn(state.queryClient, 'invalidateQueries');
     const { container, rerender } = await mountNode(<MeetingLinks meetingId={MEETING_1} isRecorder />);
-    await waitUntil(() => container.querySelector('#link-project') !== null, 'project selector rendered');
+    await waitUntil(() => container.querySelector('[data-testid="link-project"]') !== null, 'project selector rendered');
 
-    const projectSelect = container.querySelector('#link-project')!;
+    const projectSelect = container.querySelector('[data-testid="link-project"]')!;
     await act(async () => {
       setSelectValue(projectSelect, PROJECT_1);
     });
@@ -402,14 +402,14 @@ describe('MeetingLinks interactive resilience (#10119)', () => {
     const { container } = await mountNode(<MeetingLinks meetingId={MEETING_1} isRecorder />);
     await waitUntil(
       () =>
-        container.querySelector('#link-project') !== null &&
-        container.querySelector('#link-deal') !== null &&
+        container.querySelector('[data-testid="link-project"]') !== null &&
+        container.querySelector('[data-testid="link-deal"]') !== null &&
         container.querySelector('[data-testid="suggested-party"]') !== null,
       'all link controls rendered',
     );
 
-    const projectSelect = container.querySelector('#link-project')!;
-    const dealSelect = container.querySelector('#link-deal')!;
+    const projectSelect = container.querySelector('[data-testid="link-project"]')!;
+    const dealSelect = container.querySelector('[data-testid="link-deal"]')!;
     const removeBtn = container.querySelector('[data-testid="meeting-link"]')!.querySelector('button')!;
     const suggestedPartyBtn = container.querySelector('[data-testid="suggested-party"]')!.querySelector('button')!;
     const dismissBtn = container.querySelector('[data-testid="suggested-links-dismiss"]')!;
@@ -525,10 +525,10 @@ describe('MeetingLinks interactive resilience (#10119)', () => {
   it('guards AddParty rapid double-clicks, surfaces search errors with retry, and hides stale results during debounce', async () => {
     seedMeetingScopedCaches(MEETING_1, []);
     const { container } = await mountNode(<MeetingLinks meetingId={MEETING_1} isRecorder />);
-    await waitUntil(() => container.querySelector('#link-party-search') !== null, 'search box rendered');
+    await waitUntil(() => container.querySelector('[data-testid="link-party-search"]') !== null, 'search box rendered');
 
     vi.useFakeTimers();
-    const searchInput = container.querySelector('#link-party-search')!;
+    const searchInput = container.querySelector('[data-testid="link-party-search"]')!;
 
     // 1. Search "Ac" succeeds -> renders hit.
     state.partySearch.mockResolvedValueOnce([{ id: PARTY_3, name: 'Acme Vietnam' }]);
@@ -651,9 +651,9 @@ describe('MeetingLinks interactive resilience (#10119)', () => {
     await waitUntil(() => container.textContent.includes('Acme Corp'), 'initial link rendered');
 
     // CRM and Projects pickers/queries remain off while disabled.
-    expect(container.querySelector('#link-party-search')).toBeNull();
-    expect(container.querySelector('#link-deal')).toBeNull();
-    expect(container.querySelector('#link-project')).toBeNull();
+    expect(container.querySelector('[data-testid="link-party-search"]')).toBeNull();
+    expect(container.querySelector('[data-testid="link-deal"]')).toBeNull();
+    expect(container.querySelector('[data-testid="link-project"]')).toBeNull();
     expect(container.querySelector('[data-testid="suggested-links"]')).toBeNull();
     expect(state.fetches).not.toContain('projects.list');
     expect(state.fetches).not.toContain('crm.deals.byParty');
@@ -665,9 +665,9 @@ describe('MeetingLinks interactive resilience (#10119)', () => {
     });
     await waitUntil(
       () =>
-        container.querySelector('#link-party-search') !== null &&
-        container.querySelector('#link-deal') !== null &&
-        container.querySelector('#link-project') !== null &&
+        container.querySelector('[data-testid="link-party-search"]') !== null &&
+        container.querySelector('[data-testid="link-deal"]') !== null &&
+        container.querySelector('[data-testid="link-project"]') !== null &&
         container.querySelector('[data-testid="suggested-links"]') !== null,
       'CRM and Projects controls appeared reactively',
     );
@@ -679,9 +679,9 @@ describe('MeetingLinks interactive resilience (#10119)', () => {
     await act(async () => {
       setOrgModules(['kernel', 'meetings']);
     });
-    expect(container.querySelector('#link-party-search')).toBeNull();
-    expect(container.querySelector('#link-deal')).toBeNull();
-    expect(container.querySelector('#link-project')).toBeNull();
+    expect(container.querySelector('[data-testid="link-party-search"]')).toBeNull();
+    expect(container.querySelector('[data-testid="link-deal"]')).toBeNull();
+    expect(container.querySelector('[data-testid="link-project"]')).toBeNull();
     expect(container.querySelector('[data-testid="suggested-links"]')).toBeNull();
 
     // Also verify DealName and ProjectName reactively fetch when links contain deal and project targets.

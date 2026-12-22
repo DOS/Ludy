@@ -1282,9 +1282,29 @@ export const zEmailCampaignLinkAnalytics = z.strictObject({
   revision: z.number().int().min(1),
   targetUrl: z.string(),
   clickCount: z.number().int().min(0),
+  clickShare: z.number().min(0).max(1),
   lastClickedAt: z.iso.datetime({ offset: true }).nullable(),
 });
 export type EmailCampaignLinkAnalytics = z.infer<typeof zEmailCampaignLinkAnalytics>;
+
+export const zEmailCampaignLinkBreakdownItem = z.strictObject({
+  rank: z.number().int().min(1),
+  url: z.string(),
+  totalClicks: z.number().int().min(0),
+  // Zero-PII PDPL click tracking (ludy_email.campaign_link) stores aggregate counts only; never per-recipient clicks.
+  uniqueClicks: z.number().int().min(0).nullable(),
+  clickShare: z.number().min(0).max(1),
+  lastClickedAt: z.iso.datetime({ offset: true }).nullable(),
+});
+export type EmailCampaignLinkBreakdownItem = z.infer<typeof zEmailCampaignLinkBreakdownItem>;
+
+export const zEmailCampaignLinkBreakdown = z.strictObject({
+  campaignId: zId,
+  clickTrackingEnabled: z.boolean(),
+  totalClicks: z.number().int().min(0),
+  links: z.array(zEmailCampaignLinkBreakdownItem),
+});
+export type EmailCampaignLinkBreakdown = z.infer<typeof zEmailCampaignLinkBreakdown>;
 
 export const zEmailCampaignReplyThread = z.strictObject({
   conversationId: zId,
@@ -1657,9 +1677,93 @@ export const zEmailContactInviteResult = z.strictObject({
 });
 export type EmailContactInviteResult = z.infer<typeof zEmailContactInviteResult>;
 
-// Multi-step drip email automation sequences (#8770).
-export const EMAIL_SEQUENCE_TRIGGER_KINDS = ['topic_subscribed'] as const;
+// Multi-step drip email automation sequences (#8770, #11817).
+export const EMAIL_SEQUENCE_TRIGGER_KINDS = [
+  'topic_subscribed',
+  'tag_added',
+  'deal_won',
+  'deal_lost',
+  'manual_api',
+] as const;
 export type EmailSequenceTriggerKind = (typeof EMAIL_SEQUENCE_TRIGGER_KINDS)[number];
+
+export const EMAIL_SEQUENCE_TRIGGER_TAG_MAX_LENGTH = 50;
+
+export const zEmailSequenceTriggerConfig = z.strictObject({
+  tag: z
+    .string()
+    .trim()
+    .min(1)
+    .max(EMAIL_SEQUENCE_TRIGGER_TAG_MAX_LENGTH)
+    .regex(/^\P{Cc}*$/u)
+    .optional(),
+  stageId: zId.optional(),
+});
+export type EmailSequenceTriggerConfig = z.infer<typeof zEmailSequenceTriggerConfig>;
+
+export function normalizeEmailSequenceTriggerConfig(
+  triggerKind: EmailSequenceTriggerKind,
+  raw: EmailSequenceTriggerConfig | null | undefined,
+): { ok: true; value: EmailSequenceTriggerConfig | null } | { ok: false; message: string } {
+  const rawTag = raw?.tag;
+  const rawStageId = raw?.stageId;
+
+  if (triggerKind === 'topic_subscribed' || triggerKind === 'manual_api') {
+    if (rawTag !== undefined || rawStageId !== undefined) {
+      return {
+        ok: false,
+        message: 'Điều kiện kích hoạt này không nhận cấu hình thẻ hay giai đoạn',
+      };
+    }
+    return { ok: true, value: null };
+  }
+
+  if (triggerKind === 'tag_added') {
+    if (rawStageId !== undefined) {
+      return {
+        ok: false,
+        message: 'Điều kiện gắn thẻ không nhận mã giai đoạn cơ hội',
+      };
+    }
+    if (typeof rawTag !== 'string') {
+      return {
+        ok: false,
+        message: 'Cần nhập tên thẻ CRM cho điều kiện kích hoạt khi gắn thẻ',
+      };
+    }
+    const collapsed = rawTag.replace(/\s+/g, ' ').trim();
+    if (
+      collapsed.length === 0 ||
+      collapsed.length > EMAIL_SEQUENCE_TRIGGER_TAG_MAX_LENGTH ||
+      /\p{Cc}/u.test(collapsed)
+    ) {
+      return {
+        ok: false,
+        message: `Tên thẻ CRM không hợp lệ (1 đến ${EMAIL_SEQUENCE_TRIGGER_TAG_MAX_LENGTH} ký tự, không chứa ký tự điều khiển)`,
+      };
+    }
+    return { ok: true, value: { tag: collapsed } };
+  }
+
+  // deal_won | deal_lost
+  if (rawTag !== undefined) {
+    return {
+      ok: false,
+      message: 'Điều kiện thắng hoặc thua cơ hội không nhận cấu hình thẻ CRM',
+    };
+  }
+  if (rawStageId === undefined) {
+    return { ok: true, value: null };
+  }
+  const parsedStage = zId.safeParse(rawStageId);
+  if (!parsedStage.success) {
+    return {
+      ok: false,
+      message: 'Mã giai đoạn cơ hội không hợp lệ',
+    };
+  }
+  return { ok: true, value: { stageId: parsedStage.data } };
+}
 
 export const EMAIL_SEQUENCE_STATUSES = ['draft', 'pending_approval', 'active', 'paused', 'archived'] as const;
 export type EmailSequenceStatus = (typeof EMAIL_SEQUENCE_STATUSES)[number];
@@ -1738,6 +1842,7 @@ export const zEmailSequenceSummary = z.strictObject({
   topicId: zId,
   topicName: z.string(),
   triggerKind: z.enum(EMAIL_SEQUENCE_TRIGGER_KINDS),
+  triggerConfig: zEmailSequenceTriggerConfig.nullable(),
   status: z.enum(EMAIL_SEQUENCE_STATUSES),
   stopOnReply: z.boolean(),
   stopOnUnsubscribe: z.boolean(),
@@ -1775,6 +1880,7 @@ export type EmailSequenceDetail = z.infer<typeof zEmailSequenceDetail>;
 export const zEmailSequenceListInput = z.strictObject({
   status: z.enum(EMAIL_SEQUENCE_STATUSES).optional(),
   topicId: zId.optional(),
+  triggerKind: z.enum(EMAIL_SEQUENCE_TRIGGER_KINDS).optional(),
 });
 export type EmailSequenceListInput = z.infer<typeof zEmailSequenceListInput>;
 
@@ -1792,6 +1898,7 @@ export const zEmailSequenceCreateCall = z.strictObject({
   name: z.string().trim().min(1).max(160).regex(NO_CTRL_RE),
   topicId: zId,
   triggerKind: z.enum(EMAIL_SEQUENCE_TRIGGER_KINDS).default('topic_subscribed'),
+  triggerConfig: zEmailSequenceTriggerConfig.nullable().optional(),
   stopOnReply: z.boolean().default(true),
   stopOnUnsubscribe: z.boolean().default(true),
   utmEnabled: z.boolean().default(true),
@@ -1809,6 +1916,8 @@ export const zEmailSequenceUpdateCall = z.strictObject({
   id: zId,
   name: z.string().trim().min(1).max(160).regex(NO_CTRL_RE).optional(),
   topicId: zId.optional(),
+  triggerKind: z.enum(EMAIL_SEQUENCE_TRIGGER_KINDS).optional(),
+  triggerConfig: zEmailSequenceTriggerConfig.nullable().optional(),
   stopOnReply: z.boolean().optional(),
   stopOnUnsubscribe: z.boolean().optional(),
   utmEnabled: z.boolean().optional(),
@@ -1842,6 +1951,45 @@ export const zEmailSequenceStopEnrollmentCall = z.strictObject({
   idempotencyKey: zId,
 });
 export type EmailSequenceStopEnrollmentCall = z.infer<typeof zEmailSequenceStopEnrollmentCall>;
+
+export const zEmailSequenceEnrollCall = z.strictObject({
+  sequenceId: zId,
+  contactPointId: zId,
+  idempotencyKey: zId,
+});
+export type EmailSequenceEnrollCall = z.infer<typeof zEmailSequenceEnrollCall>;
+
+export const zEmailSequenceEnrollResult = z.strictObject({
+  enrollment: zEmailSequenceEnrollmentView,
+  alreadyEnrolled: z.boolean(),
+});
+export type EmailSequenceEnrollResult = z.infer<typeof zEmailSequenceEnrollResult>;
+
+export const zEmailSequenceCrmTriggerInput = z.discriminatedUnion('triggerKind', [
+  z.strictObject({
+    triggerKind: z.literal('tag_added'),
+    partyIds: z.array(zId).min(1).max(100),
+    tags: z.array(z.string().trim().min(1).max(EMAIL_SEQUENCE_TRIGGER_TAG_MAX_LENGTH).regex(NO_CTRL_RE)).min(1).max(50),
+  }),
+  z.strictObject({
+    triggerKind: z.literal('deal_won'),
+    partyIds: z.array(zId).min(1).max(50),
+    stageId: zId,
+  }),
+  z.strictObject({
+    triggerKind: z.literal('deal_lost'),
+    partyIds: z.array(zId).min(1).max(50),
+    stageId: zId,
+  }),
+]);
+export type EmailSequenceCrmTriggerInput = z.infer<typeof zEmailSequenceCrmTriggerInput>;
+
+export const zEmailSequenceCrmTriggerResult = z.strictObject({
+  matchedSequences: z.number().int().min(0),
+  enrolledCount: z.number().int().min(0),
+  skippedCount: z.number().int().min(0),
+});
+export type EmailSequenceCrmTriggerResult = z.infer<typeof zEmailSequenceCrmTriggerResult>;
 
 export const zEmailSequenceAiDraftCall = z.strictObject({
   goal: z.string().trim().min(1).max(2000),
@@ -2808,6 +2956,83 @@ export const zEmailDeliverabilityHealth = z.strictObject({
   domains: z.array(zEmailDeliverabilityDomainItem),
 });
 export type EmailDeliverabilityHealth = z.infer<typeof zEmailDeliverabilityHealth>;
+
+// Org Suppression List Manager (#11818): paginated org-scoped suppression view, manual suppression add,
+// and safe R2 lift strictly limited to manual suppressions (never complaint, hard_bounce, or PDPL erasure).
+export const EMAIL_SUPPRESSION_SCOPES = ['all', 'marketing'] as const;
+export type EmailSuppressionScope = (typeof EMAIL_SUPPRESSION_SCOPES)[number];
+export const EMAIL_SUPPRESSION_REASONS = [
+  'hard_bounce',
+  'complaint',
+  'unsubscribe_all',
+  'manual',
+  'provider',
+  'erasure',
+] as const;
+export type EmailSuppressionReason = (typeof EMAIL_SUPPRESSION_REASONS)[number];
+
+export const EMAIL_SUPPRESSION_DEFAULT_LIMIT = 25 as const;
+export const EMAIL_SUPPRESSION_MAX_LIMIT = 100 as const;
+export const EMAIL_SUPPRESSION_MAX_OFFSET = 5000 as const;
+
+export function canLiftEmailSuppressionReason(reason: EmailSuppressionReason): boolean {
+  return reason === 'manual';
+}
+
+export const zEmailSuppressionListInput = z.strictObject({
+  scope: z.enum(EMAIL_SUPPRESSION_SCOPES).optional(),
+  reason: z.enum(EMAIL_SUPPRESSION_REASONS).optional(),
+  email: z.string().trim().max(320).optional(),
+  limit: z.number().int().min(1).max(EMAIL_SUPPRESSION_MAX_LIMIT).default(EMAIL_SUPPRESSION_DEFAULT_LIMIT),
+  offset: z.number().int().min(0).max(EMAIL_SUPPRESSION_MAX_OFFSET).default(0),
+});
+export type EmailSuppressionListInput = z.infer<typeof zEmailSuppressionListInput>;
+
+export const zEmailSuppressionItem = z.strictObject({
+  id: zId,
+  toHashPrefix: z.string().regex(/^[0-9a-f]{12}$/),
+  maskedEmail: z.string().nullable(),
+  scope: z.enum(EMAIL_SUPPRESSION_SCOPES),
+  reason: z.enum(EMAIL_SUPPRESSION_REASONS),
+  createdAt: z.iso.datetime({ offset: true }),
+  canLift: z.boolean(),
+});
+export type EmailSuppressionItem = z.infer<typeof zEmailSuppressionItem>;
+
+export const zEmailSuppressionListResult = z.strictObject({
+  suppressions: z.array(zEmailSuppressionItem),
+  total: z.number().int().min(0),
+  limit: z.number().int().min(1).max(EMAIL_SUPPRESSION_MAX_LIMIT),
+  offset: z.number().int().min(0).max(EMAIL_SUPPRESSION_MAX_OFFSET),
+});
+export type EmailSuppressionListResult = z.infer<typeof zEmailSuppressionListResult>;
+
+export const zEmailSuppressionAddCall = z.strictObject({
+  email: z.string().trim().min(1).max(320),
+  scope: z.enum(EMAIL_SUPPRESSION_SCOPES).default('marketing'),
+  idempotencyKey: zId,
+});
+export type EmailSuppressionAddCall = z.infer<typeof zEmailSuppressionAddCall>;
+
+export const zEmailSuppressionAddResult = z.strictObject({
+  added: z.boolean(),
+  scope: z.enum(EMAIL_SUPPRESSION_SCOPES),
+});
+export type EmailSuppressionAddResult = z.infer<typeof zEmailSuppressionAddResult>;
+
+export const zEmailSuppressionRemoveCall = z.strictObject({
+  id: zId,
+  reason: z.string().trim().min(3).max(500),
+  idempotencyKey: zId,
+});
+export type EmailSuppressionRemoveCall = z.infer<typeof zEmailSuppressionRemoveCall>;
+
+export const zEmailSuppressionRemoveResult = z.strictObject({
+  id: zId,
+  lifted: z.literal(true),
+  liftedAt: z.iso.datetime({ offset: true }),
+});
+export type EmailSuppressionRemoveResult = z.infer<typeof zEmailSuppressionRemoveResult>;
 
 
 

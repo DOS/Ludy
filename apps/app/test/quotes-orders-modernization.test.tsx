@@ -22,10 +22,14 @@ const ORDER_1_ID = '00000000-0000-4000-8000-000000000210';
 const testState = vi.hoisted(() => ({
   queryClient: null as unknown as import('@tanstack/react-query').QueryClient,
   modules: ['finance'] as string[],
+  org: { role: 'owner', members: [] } as { role: string; members: unknown[]; baseCurrency?: string; localizationPack?: 'vn' | 'global' },
   quotesById: {} as Record<string, Quote>,
   quotesByDeal: [] as QuoteSummary[],
   ordersByDeal: [] as SalesOrderSummary[],
   orderLinesById: {} as Record<string, Array<{ lineNo: number; state: 'draft' | 'issued' }>>,
+  saveCalls: [] as unknown[],
+  suggestResponses: [] as unknown[],
+  suggestCalls: [] as unknown[],
 }));
 
 vi.mock('../src/lib/auth.ts', () => ({
@@ -77,7 +81,8 @@ vi.mock('../src/lib/api.ts', async () => {
             return {
               queryKey: input === undefined ? path : [...path, input],
               queryFn: async () => {
-                if (route === 'org.get') return { role: 'owner', members: [] };
+                if (route === 'org.get') return testState.org;
+                if (route === 'channels.list') return [];
                 if (route === 'crm.deals.get') return sampleDeal;
                 if (route === 'crm.pipeline.stages') return [];
                 if (route === 'crm.contacts.hygiene') return null;
@@ -153,9 +158,30 @@ vi.mock('../src/lib/api.ts', async () => {
             };
           };
         }
-        if (prop === 'mutationOptions') return () => ({ mutationFn: async () => ({}) });
+        if (prop === 'mutationOptions') {
+          return (opts?: Record<string, unknown>) => ({
+            ...opts,
+            mutationFn: async (input: unknown) => {
+              const route = path.join('.');
+              if (route === 'crm.quotes.save') {
+                testState.saveCalls.push(input);
+                return { id: QUOTE_1_ID };
+              }
+              return {};
+            },
+          });
+        }
         if (prop === 'key' || prop === 'queryKey') return () => path;
         return node([...path, prop]);
+      },
+      apply: async (_t, _thisArg, args: unknown[]) => {
+        const route = path.join('.');
+        if (route === 'crm.quotes.suggest') {
+          testState.suggestCalls.push(args[0]);
+          const next = testState.suggestResponses.shift();
+          return next ?? { ai: 'used', lines: [] };
+        }
+        return {};
       },
     });
   return {
@@ -169,12 +195,14 @@ vi.mock('../src/lib/api.ts', async () => {
 
 const bootstrapDom = createScopedDomHarness();
 bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
 const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
 const { setActiveLocale } = await import('../src/i18n/runtime.ts');
-const { DealQuotes, summarizeDealQuotes } = await import('../src/components/deal-quotes.tsx');
+const { DealQuotes, QuoteEditor, summarizeDealQuotes, summarizeDealQuotesByCurrency } = await import('../src/components/deal-quotes.tsx');
 const { DealOrders } = await import('../src/components/deal-orders.tsx');
 
 const sampleDeal = {
@@ -299,6 +327,7 @@ describe('CRM UX Wave 2 Slice 1A: Quotes & Sales Orders modernization (#10656)',
     setActiveLocale('vi');
     testState.queryClient.clear();
     testState.modules = ['finance'];
+    testState.org = { role: 'owner', members: [] };
     testState.quotesById = {};
     testState.quotesByDeal = [];
     testState.ordersByDeal = [];
@@ -619,5 +648,139 @@ describe('CRM UX Wave 2 Slice 1A: Quotes & Sales Orders modernization (#10656)',
     });
     expect(container.querySelector('[data-testid="order-shipping-panel"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="order-delivery"]')).toBeNull();
+  });
+
+  it('groups mixed accepted currencies without summing them and renders USD totals for global orgs (#11194)', () => {
+    const grouped = summarizeDealQuotesByCurrency(
+      [
+        makeQuoteSummary(QUOTE_1_ID, { status: 'accepted', total: '1000.25', currency: 'USD' }),
+        makeQuoteSummary(QUOTE_2_ID, { status: 'accepted', total: '500.00', currency: 'EUR' }),
+        makeQuoteSummary('00000000-0000-4000-8000-000000000130', { status: 'accepted', total: '250.75', currency: 'USD' }),
+      ],
+      'USD',
+    );
+    expect(grouped).toEqual({
+      totalCount: 3,
+      draftCount: 0,
+      sentCount: 0,
+      acceptedCount: 3,
+      acceptedByCurrency: [
+        { currency: 'USD', count: 2, total: '1251' },
+        { currency: 'EUR', count: 1, total: '500' },
+      ],
+    });
+
+    setActiveLocale('en');
+    testState.queryClient.setQueryData(['org', 'get'], { role: 'owner', members: [], baseCurrency: 'USD', localizationPack: 'global' });
+    testState.queryClient.setQueryData(['crm', 'quotes', 'byDeal', { dealId: DEAL_ID }], [
+      makeQuoteSummary(QUOTE_1_ID, { status: 'accepted', number: 'BG-2026-0001', total: '1000.25', currency: 'USD' }),
+      makeQuoteSummary(QUOTE_2_ID, { status: 'accepted', number: 'BG-2026-0002', total: '500.00', currency: 'EUR' }),
+    ]);
+    testState.queryClient.setQueryData(['crm', 'salesOrders', 'byDeal', { dealId: DEAL_ID }], [
+      makeOrderSummary(ORDER_1_ID, { total: '1000.25', currency: 'USD' }),
+    ]);
+
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={testState.queryClient}>
+        <I18nProvider>
+          <DealQuotes deal={{ ...sampleDeal, currency: 'USD' }} canEdit />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(html).toContain('$1,000.25 · €500.00');
+    expect(html).not.toContain('1,500.25');
+    expect(html).not.toContain('₫');
+  });
+
+  it('preserves explicit VND deal currency on USD global orgs and resets QuoteSuggestions on QuoteEditor currency switch (#11549)', async () => {
+    setActiveLocale('en');
+    testState.saveCalls = [];
+    testState.suggestCalls = [];
+    testState.suggestResponses = [
+      {
+        ai: 'used',
+        lines: [{ description: 'USD Seat', unit: 'seat', quantity: '2', unitPrice: '49.99', priceFrom: 'message', vatRate: '0%' }],
+      },
+    ];
+    testState.org = { role: 'owner', members: [], baseCurrency: 'USD', localizationPack: 'global' };
+    testState.queryClient.setQueryData(['org', 'get'], testState.org);
+    testState.quotesByDeal = [];
+    testState.ordersByDeal = [];
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    // 1. Explicit VND deal on a USD Global org must pass currency: 'VND' when creating a draft quote.
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <DealQuotes deal={{ ...sampleDeal, currency: 'VND' }} canEdit />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await waitUntil(() => container.querySelector('[data-testid="deal-quotes"]') !== null, 'deal quotes mounted');
+    const buttons = container.querySelectorAll('button');
+    const createBtn = buttons.find((b) => (b.textContent ?? '').includes(en.quotes.create));
+    expect(createBtn).toBeDefined();
+    await act(async () => {
+      clickNode(createBtn!);
+      await Promise.resolve();
+    });
+    await waitUntil(() => testState.saveCalls.length === 1, 'crm.quotes.save called');
+    expect(testState.saveCalls[0]).toEqual({ dealId: DEAL_ID, currency: 'VND', lines: [] });
+
+    // 2. VND draft on a USD Global org must NOT show USD org presets even when defaults omits baseCurrency.
+    const vndDraft = makeQuoteDetail(QUOTE_2_ID, { status: 'draft', currency: 'VND', lines: [] });
+    const vndEditorHtml = renderToStaticMarkup(
+      <QueryClientProvider client={testState.queryClient}>
+        <I18nProvider>
+          <QuoteEditor
+            quote={vndDraft}
+            canEdit
+            sent={null}
+            onSent={() => undefined}
+            onClose={() => undefined}
+            fallbackCurrency="VND"
+            orgBaseCurrency="USD"
+            isGlobal
+          />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(vndEditorHtml).not.toContain('quote-preset-select');
+
+    // 3. Switching draft currency in QuoteEditor from USD to EUR remounts/resets QuoteSuggestions so USD prices vanish.
+    const usdDraft = makeQuoteDetail(QUOTE_1_ID, { status: 'draft', currency: 'USD', lines: [] });
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <QuoteEditor quote={usdDraft} canEdit sent={null} onSent={() => undefined} onClose={() => undefined} fallbackCurrency="USD" isGlobal />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await waitUntil(() => container.querySelector('[data-testid="quote-suggest-ask"]') !== null, 'quote editor mounted');
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="quote-suggest-ask"]')!);
+    });
+    await waitUntil(() => container.querySelector('[data-testid="quote-suggest-line"]') !== null, 'USD suggestion shown');
+    expect(container.querySelector('[data-testid="quote-suggest-line"]')?.textContent).toContain('$49.99');
+
+    const currencySelect = container.querySelector('[data-testid="quote-currency-select"]');
+    expect(currencySelect).not.toBeNull();
+    const selectValueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+    await act(async () => {
+      selectValueSetter.call(currencySelect!, 'EUR');
+      currencySelect!.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+    expect(container.querySelector('[data-testid="quote-suggest-line"]')).toBeNull();
+    expect(container.querySelector('[data-testid="quote-suggest-state"]')).toBeNull();
   });
 });

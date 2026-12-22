@@ -42,6 +42,14 @@ import {
   purgeOpsBranchCostQueries,
 } from './branch-coverage-model.ts';
 import {
+  HR_BUDGET_FORECAST_QUERY_PREFIX,
+  HR_HEADCOUNT_SLOTS_QUERY_PREFIX,
+  hrBudgetForecastScopeKey,
+  hrHeadcountSlotsScopeKey,
+  purgeBudgetForecastQueries,
+  purgeHeadcountSlotsQueries,
+} from './budget-forecast-model.ts';
+import {
   HR_COMMISSION_APPROVAL_QUERY_PREFIX,
   HR_SELF_COMMISSION_QUERY_PREFIX,
   hrCommissionApprovalScopeKey,
@@ -70,9 +78,16 @@ import {
 import {
   HR_ATTENDANCE_PAY_QUERY_PREFIX,
   HR_BRANCH_PAYROLL_COST_QUERY_PREFIX,
+  HR_GLOBAL_PAYROLL_QUERY_PREFIX,
+  hrGlobalPayrollScopeKey,
   hrSelfAttendancePayScopeKey,
+  purgeGlobalPayrollQueries,
   purgePayrollCloseQueries,
 } from './payroll-close-model.ts';
+import {
+  resolveHrCurrency,
+  resolveHrLocalizationPack,
+} from './currency.ts';
 import { purgePayslipQueries } from './payslip-gate.ts';
 import { canOpenPeopleDocsSubTab } from './people-docs-model.ts';
 import { hrRecruitingScopeKey } from './recruiting-model.ts';
@@ -88,7 +103,10 @@ import {
 import { purgeSalaryAdvanceQueries } from './trips-advance-model.ts';
 import {
   canAccessHrSelfService,
+  classifyHrActionError,
   hrFailureMessageKey,
+  hrOrgDetailQueryKey,
+  hrOrgDetailScopeKey,
   type HrActionFailureReason,
   type HrSelfProfile,
 } from './model.ts';
@@ -210,6 +228,9 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     purgeStaffExpenseApprovalQueries(qc);
     purgeSelfCommissionQueries(qc);
     purgeCommissionApprovalQueries(qc);
+    purgeBudgetForecastQueries(qc);
+    purgeHeadcountSlotsQueries(qc);
+    purgeGlobalPayrollQueries(qc);
   }, [serverUrl, orgSlug, userId, qc]);
 
   useEffect(() => {
@@ -218,6 +239,9 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       purgeStaffExpenseApprovalQueries(qc);
       purgeSelfCommissionQueries(qc);
       purgeCommissionApprovalQueries(qc);
+      purgeBudgetForecastQueries(qc);
+      purgeHeadcountSlotsQueries(qc);
+      purgeGlobalPayrollQueries(qc);
     }
   }, [isActiveTab, qc]);
 
@@ -228,6 +252,9 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
         purgeStaffExpenseApprovalQueries(qc);
         purgeSelfCommissionQueries(qc);
         purgeCommissionApprovalQueries(qc);
+        purgeBudgetForecastQueries(qc);
+        purgeHeadcountSlotsQueries(qc);
+        purgeGlobalPayrollQueries(qc);
       }
     });
     return () => subscription.remove();
@@ -248,6 +275,9 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
         purgeStaffExpenseApprovalQueries(qc);
         purgeSelfCommissionQueries(qc);
         purgeCommissionApprovalQueries(qc);
+        purgeBudgetForecastQueries(qc);
+        purgeHeadcountSlotsQueries(qc);
+        purgeGlobalPayrollQueries(qc);
       }
     });
   }, [serverUrl, orgSlug, userId, qc]);
@@ -277,10 +307,19 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     qc.removeQueries({ queryKey: hrSelfCommissionScopeKey(serverUrl, orgSlug) });
     purgeSalaryAdvanceQueries(qc);
     purgePayrollCloseQueries(qc);
+    purgeGlobalPayrollQueries(qc);
+    qc.removeQueries({ queryKey: HR_GLOBAL_PAYROLL_QUERY_PREFIX });
+    qc.removeQueries({ queryKey: hrGlobalPayrollScopeKey(serverUrl, orgSlug) });
     qc.removeQueries({ queryKey: HR_BRANCH_PAYROLL_COST_QUERY_PREFIX });
     qc.removeQueries({ queryKey: HR_ATTENDANCE_PAY_QUERY_PREFIX });
     qc.removeQueries({ queryKey: hrSelfAttendancePayScopeKey(serverUrl, orgSlug) });
     purgeOpsBranchCostQueries(qc);
+    purgeBudgetForecastQueries(qc);
+    qc.removeQueries({ queryKey: HR_BUDGET_FORECAST_QUERY_PREFIX });
+    qc.removeQueries({ queryKey: hrBudgetForecastScopeKey(serverUrl, orgSlug) });
+    purgeHeadcountSlotsQueries(qc);
+    qc.removeQueries({ queryKey: HR_HEADCOUNT_SLOTS_QUERY_PREFIX });
+    qc.removeQueries({ queryKey: hrHeadcountSlotsScopeKey(serverUrl, orgSlug) });
     qc.removeQueries({ queryKey: ['hr', 'policies', serverUrl, orgSlug] });
     qc.removeQueries({ queryKey: ['hr', 'assets', serverUrl, orgSlug] });
     qc.removeQueries({ queryKey: ['hr', 'self-profile-changes', serverUrl, orgSlug] });
@@ -314,6 +353,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       purgeCommissionApprovalQueries(qc);
       qc.removeQueries({ queryKey: HR_COMMISSION_APPROVAL_QUERY_PREFIX });
       qc.removeQueries({ queryKey: hrCommissionApprovalScopeKey(serverUrl, orgSlug) });
+      qc.removeQueries({ queryKey: hrOrgDetailScopeKey(serverUrl, orgSlug) });
     }
   }
 
@@ -376,6 +416,63 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     retry: false,
     staleTime: 30_000,
   });
+
+  const orgDetailQueryKey = useMemo(
+    () => hrOrgDetailQueryKey(serverUrl, orgSlug, userId),
+    [serverUrl, orgSlug, userId],
+  );
+
+  const orgDetailQuery = useQuery<
+    Awaited<ReturnType<ReturnType<typeof clientFor>['org']['get']>>,
+    Error & { reason?: HrActionFailureReason }
+  >({
+    queryKey: orgDetailQueryKey,
+    queryFn: async ({ signal }) => {
+      try {
+        const value = await client.org.get();
+        const cur = session.state();
+        const bound = session.boundUserId();
+        const stillActive =
+          !signal.aborted &&
+          cur.status === 'active' &&
+          !cur.readOnly &&
+          cur.serverUrl === serverUrl &&
+          cur.orgSlug === orgSlug &&
+          (!userId || bound === null || bound === userId);
+        if (!stillActive) {
+          throw new Error('stale-session');
+        }
+        return value;
+      } catch (err) {
+        if (err instanceof Error && err.message === 'stale-session') {
+          throw err;
+        }
+        const classified = classifyHrActionError(err);
+        if (classified.reason === 'auth') {
+          void session.reportKernelError(err);
+        }
+        throw Object.assign(new Error(classified.message ?? classified.reason), {
+          reason: classified.reason,
+        });
+      }
+    },
+    enabled: !isReadOnly && isActiveTab && !isViewer && Boolean(orgSlug),
+    retry: false,
+    staleTime: 60_000,
+  });
+
+  const isOrgDetailPending = !isViewer && !isReadOnly && Boolean(orgSlug) && orgDetailQuery.isPending;
+  const isStaleOrgDetailError =
+    orgDetailQuery.isError && orgDetailQuery.error.message === 'stale-session';
+  const orgDetailErrorReason =
+    orgDetailQuery.isError && !isStaleOrgDetailError
+      ? (orgDetailQuery.error.reason ?? 'refused')
+      : null;
+
+  // Only resolve currency/pack after org.get succeeds (defaulting to VND/vn only when a
+  // successful response omits them); money views stay in loading/error state until then.
+  const baseCurrency = resolveHrCurrency(orgDetailQuery.data?.baseCurrency);
+  const localizationPack = resolveHrLocalizationPack(orgDetailQuery.data?.localizationPack);
 
   const isStaleProfileError = profileQuery.isError && profileQuery.error.message === 'stale-session';
   const profileErrorReason =
@@ -541,12 +638,15 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       qc.removeQueries({ queryKey: hrOpsBranchGapsScopeKey(serverUrl, orgSlug) });
       qc.removeQueries({ queryKey: hrRecruitingScopeKey(serverUrl, orgSlug) });
       purgePayrollCloseQueries(qc);
+      purgeGlobalPayrollQueries(qc);
       purgeOpsBranchCostQueries(qc);
+      purgeBudgetForecastQueries(qc);
     }
     if (!canOpenHrOps && !canOpenTeam) {
       qc.removeQueries({ queryKey: hrKioskOfflinePunchScopeKey(serverUrl, orgSlug) });
       purgeStaffExpenseApprovalQueries(qc);
       purgeCommissionApprovalQueries(qc);
+      purgeHeadcountSlotsQueries(qc);
     }
     if (subTab === 'hr-ops' && !canOpenHrOps) {
       if (canOpenAttendance) {
@@ -664,7 +764,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       }
       setChildRevokedReason(null);
       await qc.invalidateQueries({ queryKey: ['hr'] });
-      await profileQuery.refetch();
+      await Promise.all([profileQuery.refetch(), orgDetailQuery.refetch()]);
       if (!profile?.linked && profile?.managesDepartmentCount === 0) {
         void teamProbeQuery.refetch();
       }
@@ -678,12 +778,14 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     setChildRevokedReason(null);
     setMfaFeedback(null);
     void profileQuery.refetch();
+    void orgDetailQuery.refetch();
     if (profile && !profile.linked && profile.managesDepartmentCount === 0) {
       void teamProbeQuery.refetch();
     }
   }
 
-  const effectiveBlockedReason = childRevokedReason ?? profileErrorReason ?? teamProbeErrorReason;
+  const effectiveBlockedReason =
+    childRevokedReason ?? profileErrorReason ?? teamProbeErrorReason ?? orgDetailErrorReason;
   const fatalBlockedReason =
     effectiveBlockedReason !== null && effectiveBlockedReason !== 'not-linked'
       ? effectiveBlockedReason
@@ -712,6 +814,8 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     !isReadOnly &&
     fatalBlockedReason === null &&
     profile !== null &&
+    !isOrgDetailPending &&
+    (!orgSlug || orgDetailQuery.isSuccess) &&
     !isTeamProbePending &&
     ((canOpenAttendance || canOpenTeam || canOpenPeopleDocs || canOpenHrOps) || canOpenSelfGrowth)
   ) {
@@ -781,7 +885,12 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
                 }
                 if (subTab === 'hr-ops' && tabItem.id !== 'hr-ops') {
                   purgePayrollCloseQueries(qc);
+                  purgeGlobalPayrollQueries(qc);
                   purgeOpsBranchCostQueries(qc);
+                  purgeBudgetForecastQueries(qc);
+                }
+                if (subTab === 'team' && tabItem.id !== 'team') {
+                  purgeHeadcountSlotsQueries(qc);
                 }
                 if (
                   (subTab === 'hr-ops' || subTab === 'team') &&
@@ -816,6 +925,8 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
           orgSlug={orgSlug}
           userId={userId}
           locale={locale}
+          baseCurrency={baseCurrency}
+          localizationPack={localizationPack}
           isActive={isActiveTab && subTab === 'payslips'}
           isReadOnly={isReadOnly}
           headerContent={workspaceHeader}
@@ -853,6 +964,8 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
           userId={userId}
           role={role}
           locale={locale}
+          baseCurrency={baseCurrency}
+          localizationPack={localizationPack}
           employeeLinked={Boolean(profile.linked && childRevokedReason !== 'not-linked')}
           employeeStatus={profile.status}
           isActiveTab={isActiveTab && subTab === 'self-growth'}
@@ -872,6 +985,8 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
           selfEmployeeId={profile.employeeId}
           role={role}
           locale={locale}
+          baseCurrency={baseCurrency}
+          localizationPack={localizationPack}
           canOpenTeam={canOpenTeam}
           isActiveTab={isActiveTab && subTab === 'hr-ops'}
           isReadOnly={isReadOnly}
@@ -891,6 +1006,8 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
           selfEmployeeId={profile.employeeId}
           role={role}
           locale={locale}
+          baseCurrency={baseCurrency}
+          localizationPack={localizationPack}
           isUnlinkedManager={unlinkedManager}
           initialFocusKioskOffline={pendingFocusKioskOffline}
           initialFocusKioskHighSkew={pendingFocusKioskHighSkew}
@@ -911,6 +1028,8 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
           role={role}
           employeeLinked={canOpenAttendance}
           locale={locale}
+          baseCurrency={baseCurrency}
+          localizationPack={localizationPack}
           employeeStatus={profile.status}
           isActiveTab={isActiveTab && subTab === 'attendance'}
           isReadOnly={isReadOnly}
@@ -964,6 +1083,8 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
           userId={userId}
           role={role}
           locale={locale}
+          baseCurrency={baseCurrency}
+          localizationPack={localizationPack}
           employeeStatus={profile.status}
           isActiveTab={isActiveTab && subTab === 'trips-advance'}
           isReadOnly={isReadOnly}
@@ -1026,6 +1147,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
           <Body tone="warning">{t('hr.error.offline')}</Body>
         </Banner>
       ) : profileQuery.isPending ||
+        isOrgDetailPending ||
         (profile !== null &&
           !profile.linked &&
           profile.managesDepartmentCount === 0 &&

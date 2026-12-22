@@ -31,6 +31,7 @@ import {
 import { styles, usePalette } from '../../ui/theme.ts';
 import { formatDateShort, formatDateTimeShort, type Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
+import { DEFAULT_HR_CURRENCY, resolveHrCurrency } from './currency.ts';
 import {
   loadCandidateScorecards,
   loadRecruitingCandidateDetail,
@@ -110,6 +111,7 @@ export interface HrRecruitingSectionProps {
   userId: string | null;
   role: OrgRole;
   locale: Locale;
+  baseCurrency?: string;
   isActive: boolean;
   isReadOnly: boolean;
   headerContent?: ReactNode;
@@ -153,15 +155,16 @@ function formatFollowUpHoursLabel(
 interface CandidateListRowProps {
   candidate: HrCandidateView;
   locale: Locale;
+  currency: string;
   onSelect: (candidateId: string) => void;
 }
 
 // Privacy/clarity rule: never render candidate phone or email in list rows (detail card only).
 const CandidateListRow = memo(function CandidateListRow(props: CandidateListRowProps) {
-  const { candidate, locale, onSelect } = props;
+  const { candidate, locale, currency, onSelect } = props;
   const palette = usePalette();
   const erased = isCandidateErased(candidate);
-  const wageText = formatRecruitingWage(candidate.expectedWage, locale);
+  const wageText = formatRecruitingWage(candidate.expectedWage, locale, currency);
   const openingLabel = candidate.openingTitle?.trim() || t('hr.recruiting.candidates.noOpening');
   const metaParts = [
     openingLabel,
@@ -228,11 +231,13 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
     userId,
     role,
     locale,
+    baseCurrency = DEFAULT_HR_CURRENCY,
     isActive,
     isReadOnly,
     headerContent,
     onScopeRevoked,
   } = props;
+  const currency = resolveHrCurrency(baseCurrency);
   const palette = usePalette();
   const qc = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
@@ -581,10 +586,11 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
       <CandidateListRow
         candidate={item}
         locale={locale}
+        currency={currency}
         onSelect={handleSelectCandidate}
       />
     ),
-    [locale, handleSelectCandidate],
+    [locale, currency, handleSelectCandidate],
   );
 
   const handleRefreshList = useCallback(() => {
@@ -1081,7 +1087,7 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
               {candidate.expectedWage ? (
                 <Text style={[styles.meta, { color: palette.text }]}>
                   {t('hr.recruiting.detail.expectedWage', {
-                    wage: formatRecruitingWage(candidate.expectedWage, locale),
+                    wage: formatRecruitingWage(candidate.expectedWage, locale, currency),
                   })}
                 </Text>
               ) : null}
@@ -1089,7 +1095,7 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
               {candidate.agreedWage ? (
                 <Text style={[styles.meta, { color: palette.text }]}>
                   {t('hr.recruiting.detail.agreedWage', {
-                    wage: formatRecruitingWage(candidate.agreedWage, locale),
+                    wage: formatRecruitingWage(candidate.agreedWage, locale, currency),
                   })}
                 </Text>
               ) : null}
@@ -1196,7 +1202,7 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
                         </Banner>
                       ) : null}
                       <Text style={[styles.meta, { color: palette.text }]}>
-                        {t('hr.recruiting.moveStage.agreedWageLabel')}
+                        {t('hr.recruiting.moveStage.agreedWageLabel', { currency })}
                       </Text>
                       <TextInput
                         value={offerAgreedWage}
@@ -1205,7 +1211,9 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
                         placeholderTextColor={palette.muted}
                         keyboardType="decimal-pad"
                         editable={!submittingStage && !isReadOnly}
-                        accessibilityLabel={t('hr.recruiting.moveStage.agreedWageLabel')}
+                        accessibilityLabel={t('hr.recruiting.moveStage.agreedWageLabel', {
+                          currency,
+                        })}
                         style={[
                           styles.input,
                           {
@@ -1605,7 +1613,11 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
                     {briefResult.readiness.wageVariance ? (
                       <Text style={[styles.meta, { color: palette.text }]}>
                         {t('hr.recruiting.ly.wageVariance', {
-                          variance: formatRecruitingWage(briefResult.readiness.wageVariance, locale),
+                          variance: formatRecruitingWage(
+                            briefResult.readiness.wageVariance,
+                            locale,
+                            currency,
+                          ),
                         })}
                       </Text>
                     ) : null}
@@ -1806,7 +1818,12 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
   const candidates = candidatesQuery.data ?? [];
   const selectedOpening = openings.find((op) => op.id === selectedOpeningId) ?? null;
   const selectedOpeningBudget = selectedOpening
-    ? formatOpeningBudgetRange(selectedOpening.budgetMinWage, selectedOpening.budgetMaxWage, locale)
+    ? formatOpeningBudgetRange(
+        selectedOpening.budgetMinWage,
+        selectedOpening.budgetMaxWage,
+        locale,
+        currency,
+      )
     : '';
   const listErrorReason =
     candidatesQuery.isError && candidatesQuery.error.message !== 'stale-session'

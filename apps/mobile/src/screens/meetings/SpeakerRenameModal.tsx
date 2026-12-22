@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Lightweight modal sheet to rename a draft speaker across all matching transcript lines: deterministic attendee/contact quick-picks + optional Vy speakerSuggestions + custom name input + merge confirmation (issue #9459, #4889 Slice 3h).
 
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { clientFor, meetingsCache, session, t } from '../../runtime.ts';
@@ -14,6 +14,7 @@ import {
   renameMeetingSpeaker,
   type DeterministicSpeakerQuickPicks,
 } from './actions.ts';
+import { sanitizeHermesDisplayLine } from './hermes-unicode.ts';
 import {
   buildSpeakerSuggestionOptions,
   formatTranscriptClock,
@@ -48,9 +49,29 @@ export interface SpeakerRenameModalProps {
   onMeetingNotFound: () => void;
 }
 
-/** Fail closed: a missing user or an unbound session never matches. */
-function isBoundTo(bound: string | null, userId: string | null): boolean {
-  return userId !== null && bound !== null && bound === userId;
+/** Fail closed: a missing or blank user or an unbound session never matches. */
+export function isBoundTo(bound: string | null, userId: string | null): boolean {
+  return (
+    typeof userId === 'string' &&
+    typeof bound === 'string' &&
+    userId.trim().length > 0 &&
+    bound.trim().length > 0 &&
+    bound === userId
+  );
+}
+
+/** Clamps affected speaker line count to a finite positive integer (>= 1). */
+export function safeAffectedLineCount(count: unknown): number {
+  if (typeof count !== 'number' || !Number.isFinite(count)) return 1;
+  return Math.max(1, Math.floor(count));
+}
+
+/** Returns a positive integer wait duration in seconds, or null for non-finite/non-positive values. */
+export function safeRetryAfterSeconds(seconds: unknown): number | null {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) {
+    return null;
+  }
+  return Math.ceil(seconds);
 }
 
 function SuggestionChip(props: {
@@ -69,9 +90,11 @@ function SuggestionChip(props: {
         : option.source === 'contact'
           ? t('meetings.detail.speaker.contactTag')
           : t('meetings.detail.speaker.mergeTag');
+  const safeName = sanitizeHermesDisplayLine(option.name);
+  if (!safeName) return null;
   const timeText = option.seconds !== undefined ? formatTranscriptClock(option.seconds) : null;
-  const suffix = timeText ? `${tag}, ${timeText}` : tag;
-  const chipText = `${option.name} (${suffix})`;
+  const safeSuffix = sanitizeHermesDisplayLine(timeText ? `${tag}, ${timeText}` : tag);
+  const chipText = sanitizeHermesDisplayLine(`${safeName} (${safeSuffix})`);
 
   return (
     <Pressable
@@ -132,77 +155,8 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
     onMeetingNotFound,
   } = props;
   const palette = usePalette();
+  const queryClient = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
-
-  const [customName, setCustomName] = useState('');
-  const [submitting, setSubmitting] = useState(false);
-  const [validationError, setValidationError] = useState<string | null>(null);
-  const [submitError, setSubmitError] = useState<string | null>(null);
-  const [pendingMerge, setPendingMerge] = useState<{ label: string; name: string } | null>(null);
-
-  const mountedRef = useRef(true);
-  const actingRef = useRef(false);
-  const requestSeqRef = useRef(0);
-  const onCloseRef = useRef(onClose);
-  const onRenamedRef = useRef(onRenamed);
-  const onLabelGoneRef = useRef(onLabelGone);
-  const onScopeRevokedRef = useRef(onScopeRevoked);
-  const onMeetingNotFoundRef = useRef(onMeetingNotFound);
-  const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}:${targetLabel ?? ''}`;
-  const scopeRef = useRef(currentScope);
-
-  // Keep the latest callbacks and scope in refs without writing refs during render.
-  useEffect(() => {
-    onCloseRef.current = onClose;
-    onRenamedRef.current = onRenamed;
-    onLabelGoneRef.current = onLabelGone;
-    onScopeRevokedRef.current = onScopeRevoked;
-    onMeetingNotFoundRef.current = onMeetingNotFound;
-    scopeRef.current = currentScope;
-  }, [onClose, onRenamed, onLabelGone, onScopeRevoked, onMeetingNotFound, currentScope]);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  function resetModalState() {
-    actingRef.current = false;
-    requestSeqRef.current += 1;
-    setCustomName('');
-    setSubmitting(false);
-    setValidationError(null);
-    setSubmitError(null);
-    setPendingMerge(null);
-  }
-
-  useEffect(() => {
-    resetModalState();
-  }, [visible, targetLabel, serverUrl, orgSlug, userId, meetingId, isReadOnly, isRecorder, role]);
-
-  useEffect(() => {
-    if (!visible) return undefined;
-    const subscribedEpoch = meetingsCache.epoch();
-    return session.subscribe(() => {
-      const cur = session.state();
-      const bound = session.boundUserId();
-      const stillValid =
-        cur.status === 'active' &&
-        !cur.readOnly &&
-        cur.serverUrl === serverUrl &&
-        cur.orgSlug === orgSlug &&
-        isBoundTo(bound, userId) &&
-        meetingsCache.epoch() === subscribedEpoch;
-      if (!stillValid && mountedRef.current) {
-        resetModalState();
-        onCloseRef.current();
-      }
-    });
-  }, [visible, serverUrl, orgSlug, userId]);
-
-  const isOpen = visible && targetLabel !== null && role !== 'viewer' && isRecorder && !isReadOnly;
 
   const suggestionsQueryKey = useMemo(
     () =>
@@ -218,12 +172,240 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
     [serverUrl, orgSlug, userId, meetingId, summaryRunId],
   );
 
+  const quickPicksQueryKey = useMemo(
+    () => ['meetings', 'speaker-links', serverUrl, orgSlug, userId ?? '', meetingId] as const,
+    [serverUrl, orgSlug, userId, meetingId],
+  );
+
+  const [customName, setCustomName] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [validationError, setValidationError] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [pendingMerge, setPendingMerge] = useState<{ label: string; name: string } | null>(null);
+
+  const hasBoundUser = typeof userId === 'string' && userId.trim().length > 0;
+  const tenantScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+  const currentScope = `${tenantScope}:${targetLabel ?? ''}`;
+
+  const mountedRef = useRef(true);
+  const actingRef = useRef(false);
+  const requestSeqRef = useRef(0);
+  const visibleRef = useRef(visible);
+  const queryClientRef = useRef(queryClient);
+  const observedEpochRef = useRef(meetingsCache.epoch());
+  const onCloseRef = useRef(onClose);
+  const onRenamedRef = useRef(onRenamed);
+  const onLabelGoneRef = useRef(onLabelGone);
+  const onScopeRevokedRef = useRef(onScopeRevoked);
+  const onMeetingNotFoundRef = useRef(onMeetingNotFound);
+  const scopeRef = useRef(currentScope);
+  const latestQueryKeysRef = useRef<{
+    suggestions: readonly unknown[];
+    quickPicks: readonly unknown[];
+  }>({
+    suggestions: suggestionsQueryKey,
+    quickPicks: quickPicksQueryKey,
+  });
+  const prevQueryKeysRef = useRef<{
+    tenantScope: string;
+    summaryRunId: string;
+    suggestions: readonly unknown[];
+    quickPicks: readonly unknown[];
+  }>({
+    tenantScope,
+    summaryRunId: summaryRunId ?? '',
+    suggestions: suggestionsQueryKey,
+    quickPicks: quickPicksQueryKey,
+  });
+
+  function purgeQueryKey(
+    queryKey: readonly unknown[],
+    targetQc: ReturnType<typeof useQueryClient> = queryClientRef.current,
+  ) {
+    if (typeof targetQc?.cancelQueries === 'function') {
+      try {
+        void Promise.resolve(targetQc.cancelQueries({ queryKey, exact: true })).catch(
+          () => undefined,
+        );
+      } catch {
+        // Never block teardown or revocation on query cancel failures.
+      }
+    }
+    if (typeof targetQc?.removeQueries === 'function') {
+      try {
+        targetQc.removeQueries({ queryKey, exact: true });
+      } catch {
+        // Never block teardown or revocation on query cache purge failures.
+      }
+    }
+  }
+
+  function purgeSpeakerQueries(
+    keys: {
+      suggestions: readonly unknown[];
+      quickPicks: readonly unknown[];
+    } = latestQueryKeysRef.current,
+    targetQc: ReturnType<typeof useQueryClient> = queryClientRef.current,
+  ) {
+    purgeQueryKey(keys.suggestions, targetQc);
+    purgeQueryKey(keys.quickPicks, targetQc);
+  }
+
+  // Keep the latest callbacks, visibility, query keys, and scope in refs without writing refs during render.
+  useEffect(() => {
+    visibleRef.current = visible;
+    queryClientRef.current = queryClient;
+    latestQueryKeysRef.current = {
+      suggestions: suggestionsQueryKey,
+      quickPicks: quickPicksQueryKey,
+    };
+    onCloseRef.current = onClose;
+    onRenamedRef.current = onRenamed;
+    onLabelGoneRef.current = onLabelGone;
+    onScopeRevokedRef.current = onScopeRevoked;
+    onMeetingNotFoundRef.current = onMeetingNotFound;
+    scopeRef.current = currentScope;
+  }, [
+    visible,
+    queryClient,
+    suggestionsQueryKey,
+    quickPicksQueryKey,
+    onClose,
+    onRenamed,
+    onLabelGone,
+    onScopeRevoked,
+    onMeetingNotFound,
+    currentScope,
+  ]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      actingRef.current = false;
+      requestSeqRef.current += 1;
+      purgeSpeakerQueries(latestQueryKeysRef.current, queryClientRef.current);
+    };
+  }, []);
+
+  function resetModalState() {
+    actingRef.current = false;
+    requestSeqRef.current += 1;
+    if (!mountedRef.current) return;
+    setCustomName('');
+    setSubmitting(false);
+    setValidationError(null);
+    setSubmitError(null);
+    setPendingMerge(null);
+  }
+
+  useEffect(() => {
+    resetModalState();
+  }, [visible, targetLabel, serverUrl, orgSlug, userId, meetingId, isReadOnly, isRecorder, role]);
+
+  useEffect(() => {
+    const prev = prevQueryKeysRef.current;
+    if (prev.tenantScope !== tenantScope) {
+      purgeSpeakerQueries({
+        suggestions: prev.suggestions,
+        quickPicks: prev.quickPicks,
+      });
+    } else if (prev.summaryRunId !== (summaryRunId ?? '')) {
+      purgeQueryKey(prev.suggestions);
+    }
+    prevQueryKeysRef.current = {
+      tenantScope,
+      summaryRunId: summaryRunId ?? '',
+      suggestions: suggestionsQueryKey,
+      quickPicks: quickPicksQueryKey,
+    };
+  }, [tenantScope, summaryRunId, suggestionsQueryKey, quickPicksQueryKey]);
+
+  useEffect(() => {
+    if (isReadOnly || role === 'viewer' || !isRecorder || !hasBoundUser) {
+      purgeSpeakerQueries({
+        suggestions: suggestionsQueryKey,
+        quickPicks: quickPicksQueryKey,
+      });
+    }
+  }, [isReadOnly, role, isRecorder, hasBoundUser, suggestionsQueryKey, quickPicksQueryKey]);
+
+  useEffect(() => {
+    if (!aiEnabled) {
+      purgeQueryKey(suggestionsQueryKey);
+    }
+  }, [aiEnabled, suggestionsQueryKey]);
+
+  useEffect(() => {
+    const curEpoch = meetingsCache.epoch();
+    if (curEpoch !== observedEpochRef.current) {
+      observedEpochRef.current = curEpoch;
+      purgeSpeakerQueries({
+        suggestions: suggestionsQueryKey,
+        quickPicks: quickPicksQueryKey,
+      });
+    }
+  }, [visible, suggestionsQueryKey, quickPicksQueryKey]);
+
+  useEffect(() => {
+    observedEpochRef.current = meetingsCache.epoch();
+    return session.subscribe(() => {
+      const cur = session.state();
+      const bound = session.boundUserId();
+      const subscribedEpoch = observedEpochRef.current;
+      const nextEpoch = meetingsCache.epoch();
+      const stillValid =
+        cur.status === 'active' &&
+        !cur.readOnly &&
+        cur.serverUrl === serverUrl &&
+        cur.orgSlug === orgSlug &&
+        isBoundTo(bound, userId) &&
+        nextEpoch === subscribedEpoch;
+      observedEpochRef.current = nextEpoch;
+      if (!stillValid) {
+        purgeSpeakerQueries({
+          suggestions: suggestionsQueryKey,
+          quickPicks: quickPicksQueryKey,
+        });
+        if (mountedRef.current) {
+          resetModalState();
+          if (visibleRef.current) {
+            onCloseRef.current();
+          }
+        }
+      }
+    });
+  }, [serverUrl, orgSlug, userId, suggestionsQueryKey, quickPicksQueryKey]);
+
+  function isActiveBoundSession(): boolean {
+    const cur = session.state();
+    const bound = session.boundUserId();
+    return (
+      cur.status === 'active' &&
+      !cur.readOnly &&
+      cur.serverUrl === serverUrl &&
+      cur.orgSlug === orgSlug &&
+      isBoundTo(bound, userId)
+    );
+  }
+
+  const isOpen =
+    visible &&
+    targetLabel !== null &&
+    role !== 'viewer' &&
+    isRecorder &&
+    !isReadOnly &&
+    isActiveBoundSession();
+
   const vySuggestionsQuery = useQuery<readonly MeetingSpeakerSuggestion[]>({
     queryKey: suggestionsQueryKey,
     queryFn: async ({ signal }) => {
       if (!summaryRunId) return [];
       const startEpoch = meetingsCache.epoch();
-      const activeScope = scopeRef.current;
+      const activeScope = currentScope;
+      if (signal?.aborted || !mountedRef.current || !isActiveBoundSession()) {
+        throw new Error('stale-session');
+      }
       const outcome = await loadMeetingSpeakerSuggestions(
         {
           client,
@@ -238,17 +420,33 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
         },
       );
 
-      const stillActive = !signal.aborted && isSameTenantEpoch(activeScope, startEpoch);
+      const stillActive = !signal?.aborted && isSameTenantEpoch(activeScope, startEpoch);
 
       if (!stillActive) {
+        if (!signal?.aborted && (!isActiveBoundSession() || meetingsCache.epoch() !== startEpoch)) {
+          purgeSpeakerQueries({
+            suggestions: suggestionsQueryKey,
+            quickPicks: quickPicksQueryKey,
+          });
+        }
         throw new Error('stale-session');
       }
 
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          purgeSpeakerQueries({
+            suggestions: suggestionsQueryKey,
+            quickPicks: quickPicksQueryKey,
+          });
+          resetModalState();
           onCloseRef.current();
           onScopeRevokedRef.current();
         } else if (outcome.reason === 'not-found') {
+          purgeSpeakerQueries({
+            suggestions: suggestionsQueryKey,
+            quickPicks: quickPicksQueryKey,
+          });
+          resetModalState();
           onCloseRef.current();
           onMeetingNotFoundRef.current();
         }
@@ -263,16 +461,14 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
     refetchOnWindowFocus: false,
   });
 
-  const quickPicksQueryKey = useMemo(
-    () => ['meetings', 'speaker-links', serverUrl, orgSlug, userId ?? '', meetingId] as const,
-    [serverUrl, orgSlug, userId, meetingId],
-  );
-
   const quickPicksQuery = useQuery<DeterministicSpeakerQuickPicks>({
     queryKey: quickPicksQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
-      const activeScope = scopeRef.current;
+      const activeScope = currentScope;
+      if (signal?.aborted || !mountedRef.current || !isActiveBoundSession()) {
+        throw new Error('stale-session');
+      }
       const picks = await loadDeterministicSpeakerQuickPicks(
         {
           client,
@@ -288,9 +484,15 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
         },
       );
 
-      const stillActive = !signal.aborted && isSameTenantEpoch(activeScope, startEpoch);
+      const stillActive = !signal?.aborted && isSameTenantEpoch(activeScope, startEpoch);
 
       if (!stillActive) {
+        if (!signal?.aborted && (!isActiveBoundSession() || meetingsCache.epoch() !== startEpoch)) {
+          purgeSpeakerQueries({
+            suggestions: suggestionsQueryKey,
+            quickPicks: quickPicksQueryKey,
+          });
+        }
         throw new Error('stale-session');
       }
 
@@ -310,7 +512,7 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
       attendeeNames: quickPicksQuery.data?.attendeeNames ?? [],
       contactNames: quickPicksQuery.data?.contactNames ?? [],
       existingLabels,
-    });
+    }).filter((option) => sanitizeHermesDisplayLine(option.name).length > 0);
   }, [targetLabel, aiEnabled, vySuggestionsQuery.data, quickPicksQuery.data, existingLabels]);
 
   const vyOptions = useMemo(
@@ -330,17 +532,11 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
   );
 
   function isSameTenantEpoch(activeScope: string, startEpoch: number): boolean {
-    const cur = session.state();
-    const bound = session.boundUserId();
     return (
       mountedRef.current &&
       scopeRef.current === activeScope &&
       meetingsCache.epoch() === startEpoch &&
-      cur.status === 'active' &&
-      !cur.readOnly &&
-      cur.serverUrl === serverUrl &&
-      cur.orgSlug === orgSlug &&
-      isBoundTo(bound, userId)
+      isActiveBoundSession()
     );
   }
 
@@ -359,7 +555,21 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
   }
 
   async function handleSubmit(confirmMerge: boolean) {
-    if (!mountedRef.current || actingRef.current || !targetLabel || isReadOnly || role === 'viewer' || !isRecorder) {
+    if (
+      !mountedRef.current ||
+      actingRef.current ||
+      !targetLabel ||
+      isReadOnly ||
+      role === 'viewer' ||
+      !isRecorder ||
+      !isActiveBoundSession()
+    ) {
+      return;
+    }
+
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = currentScope;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) {
       return;
     }
 
@@ -389,8 +599,6 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
       return;
     }
 
-    const startEpoch = meetingsCache.epoch();
-    const activeScope = scopeRef.current;
     const seq = ++requestSeqRef.current;
     actingRef.current = true;
     setSubmitting(true);
@@ -420,11 +628,21 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
 
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          purgeSpeakerQueries({
+            suggestions: suggestionsQueryKey,
+            quickPicks: quickPicksQueryKey,
+          });
+          resetModalState();
           onCloseRef.current();
           onScopeRevokedRef.current();
           return;
         }
         if (outcome.reason === 'not-found') {
+          purgeSpeakerQueries({
+            suggestions: suggestionsQueryKey,
+            quickPicks: quickPicksQueryKey,
+          });
+          resetModalState();
           onCloseRef.current();
           onMeetingNotFoundRef.current();
           return;
@@ -443,9 +661,13 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
           }
           return;
         }
+        const retrySeconds =
+          outcome.reason === 'rate-limited'
+            ? safeRetryAfterSeconds(outcome.retryAfterSeconds)
+            : null;
         setSubmitError(
-          outcome.reason === 'rate-limited' && outcome.retryAfterSeconds
-            ? t('meetings.detail.error.rateLimitedWait', { seconds: String(outcome.retryAfterSeconds) })
+          retrySeconds !== null
+            ? t('meetings.detail.error.rateLimitedWait', { seconds: String(retrySeconds) })
             : t(safeMeetingErrorKey(outcome.reason)),
         );
         return;
@@ -478,7 +700,8 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
     }
   }
 
-  const normalizedTyped = normalizeSpeakerDisplayText(customName);
+  const normalizedTyped = sanitizeHermesDisplayLine(normalizeSpeakerDisplayText(customName));
+  const displayTargetLabel = targetLabel ? sanitizeHermesDisplayLine(targetLabel) : '';
   const suggestionsLoading =
     (aiEnabled && Boolean(summaryRunId) && vySuggestionsQuery.isPending) || quickPicksQuery.isPending;
 
@@ -495,17 +718,20 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
             />
           </View>
 
-          {targetLabel ? (
+          {displayTargetLabel ? (
             <Body tone="muted">
               {t('meetings.detail.speaker.modalSubtitle', {
-                label: targetLabel,
-                count: String(Math.max(1, affectedLineCount)),
+                label: displayTargetLabel,
+                count: String(safeAffectedLineCount(affectedLineCount)),
               })}
             </Body>
           ) : null}
 
           {suggestionsLoading ? (
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <View
+              accessibilityLiveRegion="polite"
+              style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}
+            >
               <ActivityIndicator accessibilityLabel={t('meetings.detail.speaker.suggestionsLoading')} />
               <Body tone="muted">{t('meetings.detail.speaker.suggestionsLoading')}</Body>
             </View>
@@ -521,10 +747,10 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
                   <SuggestionChip
                     key={`vy:${option.name}`}
                     option={option}
-                    selected={normalizedTyped === option.name}
+                    selected={normalizedTyped === sanitizeHermesDisplayLine(option.name)}
                     disabled={submitting || isReadOnly}
                     onPress={() => {
-                      setCustomName(option.name);
+                      setCustomName(sanitizeHermesDisplayLine(option.name));
                       setValidationError(null);
                       setSubmitError(null);
                       setPendingMerge(null);
@@ -545,10 +771,10 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
                   <SuggestionChip
                     key={`${option.source}:${option.name}`}
                     option={option}
-                    selected={normalizedTyped === option.name}
+                    selected={normalizedTyped === sanitizeHermesDisplayLine(option.name)}
                     disabled={submitting || isReadOnly}
                     onPress={() => {
-                      setCustomName(option.name);
+                      setCustomName(sanitizeHermesDisplayLine(option.name));
                       setValidationError(null);
                       setSubmitError(null);
                       setPendingMerge(null);
@@ -569,10 +795,10 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
                   <SuggestionChip
                     key={`existing:${option.name}`}
                     option={option}
-                    selected={normalizedTyped === option.name}
+                    selected={normalizedTyped === sanitizeHermesDisplayLine(option.name)}
                     disabled={submitting || isReadOnly}
                     onPress={() => {
-                      setCustomName(option.name);
+                      setCustomName(sanitizeHermesDisplayLine(option.name));
                       setValidationError(null);
                       setSubmitError(null);
                       setPendingMerge(null);
@@ -612,19 +838,21 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
           </View>
 
           {validationError ? (
-            <Banner tone="danger">
+            <Banner tone="danger" accessibilityRole="alert" accessibilityLiveRegion="assertive">
               <Body tone="danger">{validationError}</Body>
             </Banner>
           ) : null}
 
           {submitError ? (
-            <Banner tone="danger">
+            <Banner tone="danger" accessibilityRole="alert" accessibilityLiveRegion="assertive">
               <Body tone="danger">{submitError}</Body>
             </Banner>
           ) : null}
 
           {pendingMerge ? (
             <View
+              accessibilityRole="alert"
+              accessibilityLiveRegion="assertive"
               style={[
                 styles.card,
                 {
@@ -639,8 +867,8 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
               </Text>
               <Body tone="warning">
                 {t('meetings.detail.speaker.confirmMergeBody', {
-                  label: pendingMerge.label,
-                  name: pendingMerge.name,
+                  label: sanitizeHermesDisplayLine(pendingMerge.label),
+                  name: sanitizeHermesDisplayLine(pendingMerge.name),
                 })}
               </Body>
               <View style={styles.actionsRow}>
@@ -651,7 +879,7 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
                       : t('meetings.detail.speaker.confirmMergeAction')
                   }
                   busy={submitting}
-                  disabled={submitting}
+                  disabled={submitting || isReadOnly}
                   onPress={() => void handleSubmit(true)}
                 />
                 <SecondaryButton

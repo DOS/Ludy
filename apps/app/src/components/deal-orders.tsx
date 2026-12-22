@@ -503,6 +503,7 @@ type OrderActivePanel = 'invoice' | 'delivery' | 'shipping' | 'zns' | 'cancel' |
 function OrderRow({
   order,
   canEdit,
+  fallbackCurrency = 'VND',
   held,
   settlement,
   signEnabled,
@@ -516,6 +517,7 @@ function OrderRow({
 }: {
   order: SalesOrderSummary;
   canEdit: boolean;
+  fallbackCurrency?: string | undefined;
   held: ReadonlyMap<number, 'draft' | 'issued'> | undefined;
   settlement: SalesOrderSettlementItem | null;
   signEnabled: boolean;
@@ -537,7 +539,8 @@ function OrderRow({
   // Defaults to the invoice panel when Finance is enabled so per-line invoice state and "Lập hóa đơn" remain immediately visible.
   const [activePanel, setActivePanel] = useState<OrderActivePanel>(confirmed && withFinance ? 'invoice' : null);
   const draft = useInvoiceDraft(order, confirmed && withFinance && canEdit, held);
-  // A hint, not the rule: an order with a line on a draft or issued invoice does not offer to cancel from here (A7 of ADR-0050 stays open: the server does not refuse it).
+  // UI hint aligned with the server-side cancel guard (#8198, closing ADR-0050 A7): crm.sales_order.cancel also refuses
+  // orders with drafted or issued e-invoice lines (ORDER_HAS_INVOICE_DRAFT / ORDER_INVOICED) while Finance is enabled.
   const cancelBlocked = withFinance && held !== undefined && held.size > 0;
   const acceptedViaEsign = order.acceptedVia === 'esign' || Boolean(order.acceptedEnvelopeId);
   const matchingQuoteCert =
@@ -587,7 +590,7 @@ function OrderRow({
         </div>
         <div className="flex flex-wrap items-center gap-2 sm:justify-end">
           <MoneyText className="text-sm font-semibold text-foreground" data-testid="order-row-total">
-            {formatMoney(order.total, locale, 'VND')}
+            {formatMoney(order.total, locale, order.currency ?? fallbackCurrency)}
           </MoneyText>
           <div className="flex flex-wrap items-center gap-1.5">
             {confirmed && canEdit && reviewAsk && reviewLinks.length > 0 && (
@@ -735,13 +738,17 @@ function OrderRow({
 export function DealOrders({
   dealId,
   canEdit,
+  fallbackCurrency,
   quoteEnvelopesByQuoteId,
 }: {
   dealId: string;
   canEdit: boolean;
+  fallbackCurrency?: string | undefined;
   quoteEnvelopesByQuoteId?: ReadonlyMap<string, SignEnvelopeBySourceItem> | undefined;
 }) {
   const t = useTranslations('quotes.orders');
+  const org = useQuery(orpc.org.get.queryOptions());
+  const defaultCurrency = fallbackCurrency ?? org.data?.baseCurrency ?? 'VND';
   const signEnabled = useSignAppEnabled(true);
   const znsVisible = useZaloZnsVisible();
   const orders = useQuery(orpc.crm.salesOrders.byDeal.queryOptions({ input: { dealId } }));
@@ -825,6 +832,7 @@ export function DealOrders({
               key={o.id}
               order={o}
               canEdit={canEdit}
+              fallbackCurrency={defaultCurrency}
               held={heldOf(o.id)}
               settlement={settlements.itemsByOrderId.get(o.id) ?? null}
               signEnabled={signEnabled}

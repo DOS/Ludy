@@ -178,6 +178,7 @@ export interface LudyFinanceSchema {
   'ludy_finance.opening_invoice': FinanceOpeningInvoiceTable;
   'ludy_finance.org_account': FinanceOrgAccountTable;
   'ludy_finance.owner_tax_confirmation': FinanceOwnerTaxConfirmationTable;
+  'ludy_finance.partner_access_audit': FinancePartnerAccessAuditTable;
   'ludy_finance.payment_collection_intent': FinancePaymentCollectionIntentTable;
   'ludy_finance.payment_collection_webhook_event': FinancePaymentCollectionWebhookEventTable;
   'ludy_finance.payment_reminder_log': FinancePaymentReminderLogTable;
@@ -247,6 +248,8 @@ export interface LudyHrSchema {
   'ludy_hr.employee_profile_change_request': HrEmployeeProfileChangeRequestTable;
   'ludy_hr.employee_recognition_discipline': HrEmployeeRecognitionDisciplineTable;
   'ludy_hr.employment_letter_request': HrEmploymentLetterRequestTable;
+  'ludy_hr.global_deduction_rule': HrGlobalDeductionRuleTable;
+  'ludy_hr.headcount_budget_line': HrHeadcountBudgetLineTable;
   'ludy_hr.interview_booking_link': HrInterviewBookingLinkTable;
   'ludy_hr.interview_scorecard': HrInterviewScorecardTable;
   'ludy_hr.job_offer': HrJobOfferTable;
@@ -267,6 +270,7 @@ export interface LudyHrSchema {
   'ludy_hr.payroll_adjustment_item': HrPayrollAdjustmentItemTable;
   'ludy_hr.payroll_bank_template': HrPayrollBankTemplateTable;
   'ludy_hr.payroll_branch_allocation': HrPayrollBranchAllocationTable;
+  'ludy_hr.payroll_budget_plan': HrPayrollBudgetPlanTable;
   'ludy_hr.payroll_dependent': HrPayrollDependentTable;
   'ludy_hr.payroll_employee': HrPayrollEmployeeTable;
   'ludy_hr.payroll_employment': HrPayrollEmploymentTable;
@@ -330,6 +334,9 @@ export interface LudyKernelSchema {
   'ludy_kernel.conversation_setting': KernelConversationSettingTable;
   'ludy_kernel.currency': KernelCurrencyTable;
   'ludy_kernel.external_call': KernelExternalCallTable;
+  'ludy_kernel.external_mcp_action_proposal': KernelExternalMcpActionProposalTable;
+  'ludy_kernel.external_mcp_server': KernelExternalMcpServerTable;
+  'ludy_kernel.external_mcp_tool': KernelExternalMcpToolTable;
   'ludy_kernel.extraction': KernelExtractionTable;
   'ludy_kernel.file': KernelFileTable;
   'ludy_kernel.file_upload': KernelFileUploadTable;
@@ -367,6 +374,7 @@ export interface LudyKernelSchema {
   'ludy_kernel.org_external_link': KernelOrgExternalLinkTable;
   'ludy_kernel.org_usage': KernelOrgUsageTable;
   'ludy_kernel.outbox_event': KernelOutboxEventTable;
+  'ludy_kernel.partner_grant': KernelPartnerGrantTable;
   'ludy_kernel.party': KernelPartyTable;
   'ludy_kernel.permission_catalog': KernelPermissionCatalogTable;
   'ludy_kernel.permission_default': KernelPermissionDefaultTable;
@@ -476,7 +484,10 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_automation_proposal': ProjectsProjectAutomationProposalTable;
   'ludy_projects.project_automation_rule': ProjectsProjectAutomationRuleTable;
   'ludy_projects.project_automation_run': ProjectsProjectAutomationRunTable;
+  'ludy_projects.project_budget_line': ProjectsProjectBudgetLineTable;
   'ludy_projects.project_calendar_feed': ProjectsProjectCalendarFeedTable;
+  'ludy_projects.project_cash_advance': ProjectsProjectCashAdvanceTable;
+  'ludy_projects.project_cash_advance_settlement': ProjectsProjectCashAdvanceSettlementTable;
   'ludy_projects.project_change_order': ProjectsProjectChangeOrderTable;
   'ludy_projects.project_column': ProjectsProjectColumnTable;
   'ludy_projects.project_comms_attachment': ProjectsProjectCommsAttachmentTable;
@@ -496,6 +507,8 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_intake_form': ProjectsProjectIntakeFormTable;
   'ludy_projects.project_issue_template': ProjectsProjectIssueTemplateTable;
   'ludy_projects.project_label': ProjectsProjectLabelTable;
+  'ludy_projects.project_material_issue': ProjectsProjectMaterialIssueTable;
+  'ludy_projects.project_material_return': ProjectsProjectMaterialReturnTable;
   'ludy_projects.project_member': ProjectsProjectMemberTable;
   'ludy_projects.project_meta_field': ProjectsProjectMetaFieldTable;
   'ludy_projects.project_meta_field_value': ProjectsProjectMetaFieldValueTable;
@@ -545,14 +558,17 @@ export interface LudySignSchema {
   'ludy_sign.member_signature': SignMemberSignatureTable;
   'ludy_sign.messaging_delivery': SignMessagingDeliveryTable;
   'ludy_sign.messaging_settings': SignMessagingSettingsTable;
+  'ludy_sign.org_seal_config': SignOrgSealConfigTable;
   'ludy_sign.org_stamp': SignOrgStampTable;
   'ludy_sign.playbook_check': SignPlaybookCheckTable;
   'ludy_sign.playbook_rule': SignPlaybookRuleTable;
   'ludy_sign.reminder_settings': SignReminderSettingsTable;
   'ludy_sign.signer': SignSignerTable;
+  'ludy_sign.signer_page_view': SignSignerPageViewTable;
   'ludy_sign.signing_event': SignSigningEventTable;
   'ludy_sign.template': SignTemplateTable;
   'ludy_sign.template_approver': SignTemplateApproverTable;
+  'ludy_sign.template_catalog_source': SignTemplateCatalogSourceTable;
   'ludy_sign.template_document': SignTemplateDocumentTable;
   'ludy_sign.template_field': SignTemplateFieldTable;
   'ludy_sign.template_role': SignTemplateRoleTable;
@@ -1652,6 +1668,21 @@ export interface CrmQuoteTable {
   accepted_at: ColumnType<Date | null, Date | string | null, NotGranted>;
   accepted_line_nos: ColumnType<number[] | null, number[] | null, NotGranted>;
   accepted_idempotency_key: ColumnType<string | null, string | null, NotGranted>;
+  currency: Generated<string>;
+  sent_localization_pack: string | null;
+  payment_code: string | null;
+  payment_status: Generated<string>;
+  payment_proposed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  payment_proposed_source: string | null;
+  payment_proposed_ref_id: string | null;
+  payment_proposed_amount: string | null;
+  payment_dismissed_source: string | null;
+  payment_dismissed_ref_id: string | null;
+  payment_paid_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  payment_paid_by: string | null;
+  payment_paid_source: string | null;
+  payment_paid_ref_id: string | null;
+  payment_paid_amount: string | null;
 }
 
 /** ludy_crm.rep_style_profile */
@@ -1764,6 +1795,7 @@ export interface CrmSalesOrderTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_by: string | null;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  currency: ColumnType<string, string | undefined, NotGranted>;
 }
 
 /** ludy_crm.sales_target */
@@ -2107,6 +2139,7 @@ export interface EmailSequenceTable {
   utm_medium: string | null;
   utm_campaign: string | null;
   utm_content: string | null;
+  trigger_config: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_email.signup_form */
@@ -3449,6 +3482,20 @@ export interface FinanceOwnerTaxConfirmationTable {
   risk_level: ColumnType<string, string, NotGranted>;
 }
 
+/** ludy_finance.partner_access_audit */
+export interface FinancePartnerAccessAuditTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  grant_id: ColumnType<string, string, NotGranted>;
+  client_id: ColumnType<string, string, NotGranted>;
+  scope_used: ColumnType<string | null, string | null, NotGranted>;
+  http_method: ColumnType<string, string, NotGranted>;
+  endpoint: ColumnType<string, string, NotGranted>;
+  http_status: ColumnType<number, number, NotGranted>;
+  request_ref: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
 /** ludy_finance.payment_collection_intent */
 export interface FinancePaymentCollectionIntentTable {
   org_id: string;
@@ -4590,6 +4637,8 @@ export interface HrContractorPayoutTable {
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  currency: Generated<string>;
+  localization_pack: Generated<string>;
 }
 
 /** ludy_hr.contractor */
@@ -4795,6 +4844,47 @@ export interface HrEmploymentLetterRequestTable {
   decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   sign_envelope_id: string | null;
   pdf_file_id: string | null;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.global_deduction_rule */
+export interface HrGlobalDeductionRuleTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  code: string;
+  label: string;
+  kind: string;
+  calc_mode: string;
+  flat_amount: string | null;
+  rate_pct: string | null;
+  currency: ColumnType<string, string, NotGranted>;
+  applies_to_all: Generated<boolean>;
+  employee_id: string | null;
+  active: Generated<boolean>;
+  note: string | null;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.headcount_budget_line */
+export interface HrHeadcountBudgetLineTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  fiscal_year: number;
+  scope_type: string;
+  department_id: string | null;
+  work_location_id: string | null;
+  role_title: string;
+  approved_headcount: number;
+  planned_monthly_gross_vnd: string | null;
+  planned_start_month: string | null;
+  status: Generated<string>;
+  note: string | null;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
@@ -5226,6 +5316,27 @@ export interface HrPayrollBranchAllocationTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_hr.payroll_budget_plan */
+export interface HrPayrollBudgetPlanTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  fiscal_year: number;
+  period_month: string | null;
+  scope_type: string;
+  department_id: string | null;
+  work_location_id: string | null;
+  payroll_cap_vnd: string;
+  target_revenue_vnd: string | null;
+  target_payroll_pct_of_revenue: string | null;
+  employer_burden_included: Generated<boolean>;
+  status: Generated<string>;
+  note: string | null;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_hr.payroll_dependent */
 export interface HrPayrollDependentTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -5363,6 +5474,8 @@ export interface HrPayrollRunTable {
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  currency: ColumnType<string, string | undefined, NotGranted>;
+  localization_pack: ColumnType<string, string | undefined, NotGranted>;
 }
 
 /** ludy_hr.payslip_email_delivery */
@@ -6493,6 +6606,64 @@ export interface KernelExternalCallTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_kernel.external_mcp_action_proposal */
+export interface KernelExternalMcpActionProposalTable {
+  org_id: string;
+  id: Generated<string>;
+  server_id: string;
+  tool_name: string;
+  arguments: ColumnType<unknown, string | undefined, string>;
+  summary: string;
+  tainted: Generated<boolean>;
+  status: Generated<string>;
+  proposed_by: string;
+  decided_by: string | null;
+  decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  decision_note: string | null;
+  executed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  result_preview: string | null;
+  error_message: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_kernel.external_mcp_server */
+export interface KernelExternalMcpServerTable {
+  org_id: string;
+  id: Generated<string>;
+  name: string;
+  server_url: string;
+  auth_mode: Generated<string>;
+  auth_header_name: Generated<string>;
+  masked_token_suffix: string | null;
+  enabled: Generated<boolean>;
+  status: Generated<string>;
+  last_tested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  last_error: string | null;
+  protocol_version: string | null;
+  server_info: ColumnType<unknown, string | undefined, string>;
+  created_by: string;
+  updated_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_kernel.external_mcp_tool */
+export interface KernelExternalMcpToolTable {
+  org_id: string;
+  id: Generated<string>;
+  server_id: string;
+  tool_name: string;
+  description: Generated<string>;
+  input_schema: ColumnType<unknown, string | undefined, string>;
+  annotations: ColumnType<unknown, string | undefined, string>;
+  enabled: Generated<boolean>;
+  access_mode: Generated<string>;
+  discovered_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_kernel.extraction */
 export interface KernelExtractionTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -6993,6 +7164,24 @@ export interface KernelOutboxEventTable {
   actor_type: ColumnType<string | null, NotGranted, NotGranted>;
   agent_id: ColumnType<string | null, NotGranted, NotGranted>;
   agent_run: ColumnType<string | null, NotGranted, NotGranted>;
+}
+
+/** ludy_kernel.partner_grant */
+export interface KernelPartnerGrantTable {
+  org_id: string;
+  id: Generated<string>;
+  oauth_grant_id: string;
+  client_id: string;
+  client_name: string;
+  directory_partner_id: string | null;
+  consented_by: string;
+  scopes: string[];
+  expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  revoked_by: string | null;
+  last_used_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_kernel.party */
@@ -7907,6 +8096,8 @@ export interface MessengerMessageTable {
   deleted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  app_name: string | null;
+  app_card: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_messenger.read_cursor */
@@ -8041,6 +8232,9 @@ export interface NotesNoteTable {
   verified_by: string | null;
   verified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   linked_note_ids: Generated<string[]>;
+  verified_revision: number | null;
+  verified_content_sha256: string | null;
+  verified_signoff_note: string | null;
 }
 
 /** ludy_notes.note_template */
@@ -8579,6 +8773,33 @@ export interface ProjectsProjectAutomationRunTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_projects.project_budget_line */
+export interface ProjectsProjectBudgetLineTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  code: string;
+  name: string;
+  category: string;
+  unit: string | null;
+  planned_quantity: string | null;
+  planned_unit_rate: string | null;
+  planned_amount: string;
+  revised_amount: string;
+  currency: Generated<string>;
+  milestone_id: string | null;
+  change_order_id: string | null;
+  source_kind: Generated<string>;
+  source_quote_line_no: number | null;
+  alert_threshold_pct: Generated<number>;
+  status: Generated<string>;
+  sort_order: Generated<number>;
+  note: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_projects.project_calendar_feed */
 export interface ProjectsProjectCalendarFeedTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -8592,6 +8813,54 @@ export interface ProjectsProjectCalendarFeedTable {
   revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_cash_advance_settlement */
+export interface ProjectsProjectCashAdvanceSettlementTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  advance_id: string;
+  settlement_kind: string;
+  expense_id: string | null;
+  settled_on: string;
+  amount: string;
+  applied_to_advance_amount: string;
+  overspend_amount: Generated<string>;
+  finance_claim_id: string | null;
+  finance_claim_proposal_id: string | null;
+  note: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_cash_advance */
+export interface ProjectsProjectCashAdvanceTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  task_id: string | null;
+  milestone_id: string | null;
+  recipient_user_id: string | null;
+  recipient_party_id: string | null;
+  recipient_name: string;
+  advance_date: string;
+  due_date: string | null;
+  amount: string;
+  settled_expense_amount: Generated<string>;
+  returned_cash_amount: Generated<string>;
+  overspend_reimbursed_amount: Generated<string>;
+  currency: Generated<string>;
+  purpose: string;
+  note: string | null;
+  status: Generated<string>;
+  finance_advance_id: string | null;
+  finance_advance_proposal_id: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  budget_line_id: string | null;
 }
 
 /** ludy_projects.project_change_order */
@@ -8816,6 +9085,7 @@ export interface ProjectsProjectExpenseTable {
   voucher_handoff_status: Generated<string>;
   finance_voucher_proposal_id: string | null;
   finance_invoice_draft_id: string | null;
+  budget_line_id: string | null;
 }
 
 /** ludy_projects.project_goal_link */
@@ -8922,6 +9192,52 @@ export interface ProjectsProjectLabelTable {
   color_token: Generated<string>;
   description: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_material_issue */
+export interface ProjectsProjectMaterialIssueTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  task_id: string | null;
+  milestone_id: string | null;
+  source_kind: Generated<string>;
+  finance_stock_item_id: string | null;
+  finance_warehouse_id: string | null;
+  finance_stock_move_id: string | null;
+  finance_proposal_id: string | null;
+  item_code: string | null;
+  item_name: string;
+  unit: string;
+  issued_on: string;
+  quantity: string;
+  returned_quantity: Generated<string>;
+  unit_cost: string;
+  unit_cost_provisional: Generated<boolean>;
+  currency: Generated<string>;
+  status: Generated<string>;
+  note: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  budget_line_id: string | null;
+}
+
+/** ludy_projects.project_material_return */
+export interface ProjectsProjectMaterialReturnTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  issue_id: string;
+  returned_on: string;
+  quantity: string;
+  return_kind: Generated<string>;
+  return_note: string | null;
+  finance_return_move_id: string | null;
+  finance_return_proposal_id: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_projects.project_member */
@@ -9215,6 +9531,7 @@ export interface ProjectsProjectWorkOrderTable {
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  budget_line_id: string | null;
 }
 
 /** ludy_projects.roadmap_announcement */
@@ -9952,6 +10269,28 @@ export interface SignMessagingSettingsTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_sign.org_seal_config */
+export interface SignOrgSealConfigTable {
+  org_id: string;
+  id: Generated<string>;
+  mode: Generated<string>;
+  enabled: Generated<boolean>;
+  label: string | null;
+  csc_base_url: string | null;
+  csc_credential_id: string | null;
+  credential_key_id: string | null;
+  credential_ciphertext: Buffer | null;
+  credential_hint: string | null;
+  cert_subject: string | null;
+  cert_issuer: string | null;
+  cert_serial: string | null;
+  cert_valid_from: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  cert_valid_until: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  updated_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_sign.org_stamp */
 export interface SignOrgStampTable {
   org_id: string;
@@ -10018,6 +10357,20 @@ export interface SignReminderSettingsTable {
   approval_threshold_enabled: Generated<boolean>;
   approval_threshold_vnd: string | null;
   reminder_templates_json: ColumnType<unknown, string | undefined, string>;
+}
+
+/** ludy_sign.signer_page_view */
+export interface SignSignerPageViewTable {
+  org_id: string;
+  id: Generated<string>;
+  envelope_id: string;
+  signer_id: string;
+  page_number: number;
+  view_count: Generated<number>;
+  dwell_ms: Generated<number>;
+  last_viewed_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_sign.signer */
@@ -10091,6 +10444,22 @@ export interface SignTemplateApproverTable {
   template_id: string;
   step_order: number;
   approver_user_id: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_sign.template_catalog_source */
+export interface SignTemplateCatalogSourceTable {
+  org_id: string;
+  id: Generated<string>;
+  name: string;
+  base_url: string;
+  enabled: Generated<boolean>;
+  credential_key_id: string | null;
+  credential_ciphertext: Buffer | null;
+  credential_hint: string | null;
+  created_by: string;
+  updated_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }

@@ -723,25 +723,25 @@ export function FctPage() {
           <StatStrip columns={4} className="mb-6" data-testid="fct-kpis">
             <StatCard
               label={t('kpi.baseVnd')}
-              value={<MoneyText>{f.money(report.totals.baseVnd)}</MoneyText>}
+              value={<MoneyText>{f.money(report.totals.baseVnd, 'VND')}</MoneyText>}
               hint={t('kpi.countHint', { count: String(report.totals.count) })}
               data-testid="fct-kpi-base"
             />
             <StatCard
               label={t('kpi.vatAmount')}
-              value={<MoneyText>{f.money(report.totals.vatAmountVnd)}</MoneyText>}
+              value={<MoneyText>{f.money(report.totals.vatAmountVnd, 'VND')}</MoneyText>}
               hint={t('kpi.vatHint')}
               data-testid="fct-kpi-vat"
             />
             <StatCard
               label={t('kpi.citAmount')}
-              value={<MoneyText>{f.money(report.totals.citAmountVnd)}</MoneyText>}
+              value={<MoneyText>{f.money(report.totals.citAmountVnd, 'VND')}</MoneyText>}
               hint={t('kpi.citHint')}
               data-testid="fct-kpi-cit"
             />
             <StatCard
               label={t('kpi.totalPayable')}
-              value={<MoneyText>{f.money(report.totals.totalTaxVnd)}</MoneyText>}
+              value={<MoneyText>{f.money(report.totals.totalTaxVnd, 'VND')}</MoneyText>}
               hint={t('kpi.statusBreakdown', {
                 draft: String(report.totals.draftCount),
                 posted: String(report.totals.postedCount),
@@ -813,7 +813,7 @@ export function FctPage() {
                                 {t('candidates.amountLine', {
                                   foreign: candidate.foreignTotal ?? candidate.totalVnd,
                                   currency: candidate.currency,
-                                  vnd: f.money(candidate.totalVnd),
+                                  vnd: f.money(candidate.totalVnd, 'VND'),
                                 })}
                               </span>
                             </div>
@@ -988,19 +988,19 @@ export function FctPage() {
                         >
                           <div>
                             <p className="text-muted-foreground">{t('kpi.baseVnd')}</p>
-                            <p className="font-mono font-semibold tabular-nums">{f.money(livePreview.baseVnd)}</p>
+                            <p className="font-mono font-semibold tabular-nums">{f.money(livePreview.baseVnd, 'VND')}</p>
                           </div>
                           <div>
                             <p className="text-muted-foreground">{t('kpi.vatAmount')}</p>
-                            <p className="font-mono font-semibold tabular-nums">{f.money(livePreview.vatAmountVnd)}</p>
+                            <p className="font-mono font-semibold tabular-nums">{f.money(livePreview.vatAmountVnd, 'VND')}</p>
                           </div>
                           <div>
                             <p className="text-muted-foreground">{t('kpi.citAmount')}</p>
-                            <p className="font-mono font-semibold tabular-nums">{f.money(livePreview.citAmountVnd)}</p>
+                            <p className="font-mono font-semibold tabular-nums">{f.money(livePreview.citAmountVnd, 'VND')}</p>
                           </div>
                           <div>
                             <p className="text-muted-foreground">{t('kpi.totalPayable')}</p>
-                            <p className="font-mono font-semibold tabular-nums">{f.money(livePreview.totalTaxVnd)}</p>
+                            <p className="font-mono font-semibold tabular-nums">{f.money(livePreview.totalTaxVnd, 'VND')}</p>
                           </div>
                         </div>
                       )}
@@ -1081,16 +1081,16 @@ export function FctPage() {
                           {formatPercentRate(row.vatRate)} / {formatPercentRate(row.citRate)}
                         </TableCell>
                         <TableCell data-label={t('table.baseVnd')} className="whitespace-nowrap text-right font-mono tabular-nums">
-                          {f.money(row.baseVnd)}
+                          {f.money(row.baseVnd, 'VND')}
                         </TableCell>
                         <TableCell data-label={t('table.vatAmount')} className="whitespace-nowrap text-right font-mono tabular-nums">
-                          {f.money(row.vatAmountVnd)}
+                          {f.money(row.vatAmountVnd, 'VND')}
                         </TableCell>
                         <TableCell data-label={t('table.citAmount')} className="whitespace-nowrap text-right font-mono tabular-nums">
-                          {f.money(row.citAmountVnd)}
+                          {f.money(row.citAmountVnd, 'VND')}
                         </TableCell>
                         <TableCell data-label={t('table.totalTax')} className="whitespace-nowrap text-right font-mono font-semibold tabular-nums">
-                          {f.money(row.totalTaxVnd)}
+                          {f.money(row.totalTaxVnd, 'VND')}
                         </TableCell>
                         <TableCell data-label={t('table.status')}>
                           <Badge variant={statusBadgeVariant(row.status)} data-testid={`fct-status-${row.id}`}>
@@ -1326,7 +1326,7 @@ export function FctPage() {
         title={t('dialogs.voidTitle')}
         description={t('dialogs.voidDescription', {
           contractor: voidTarget?.partyName ?? t('table.unnamedContractor'),
-          total: voidTarget ? f.money(voidTarget.totalTaxVnd) : '0',
+          total: voidTarget ? f.money(voidTarget.totalTaxVnd, 'VND') : '0',
         })}
         confirm={t('dialogs.voidConfirm')}
         onConfirm={() => {
@@ -1343,7 +1343,7 @@ export function FctPage() {
         title={t('dialogs.postTitle')}
         description={t('dialogs.postDescription', {
           contractor: postTarget?.partyName ?? t('table.unnamedContractor'),
-          total: postTarget ? f.money(postTarget.totalTaxVnd) : '0',
+          total: postTarget ? f.money(postTarget.totalTaxVnd, 'VND') : '0',
           date: postingDate.length === 10 ? f.date(postingDate) : postingDate,
         })}
         confirm={t('dialogs.postConfirm')}

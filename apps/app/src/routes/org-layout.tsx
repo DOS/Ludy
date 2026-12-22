@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Outlet, useLocation, useNavigate, useParams, useRouter, useRouterState } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { COWORKER_ROSTER, isGlobalPack } from '@ludy/kernel-contract';
@@ -23,11 +23,14 @@ import { QuickCaptureDialog } from '../components/todo-quick-add.tsx';
 import { OrgLeftNotice } from '../components/ui.tsx';
 import { isDesktopLgViewport, VyDrawer } from '../components/vy-drawer.tsx';
 import { VyFloatingDock } from '../components/vy-floating-dock.tsx';
-import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
+import { normalizeOrgCurrency, OrgCurrencyProvider, useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { agentPermissions, aiConnectionsVisible } from '../lib/agents.ts';
 import { useAnimatedPresence } from '../lib/animated-presence.ts';
 
 import { orpc } from '../lib/api.ts';
+import { createOrgScopedKeepPreviousData } from '../lib/cache-epoch.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
+import { reconcileShellCacheUser } from '../lib/shell-cache.ts';
 import { ALL_NAV, NAV_KEYWORDS, SETTINGS_ITEMS, appOfPath, installedApps, isShellItemHidden, paletteName, visibleApps } from '../lib/apps.ts';
 import { getConfig } from '../lib/auth.ts';
 import { effectiveModules, installedItems } from '../lib/modules.ts';
@@ -43,6 +46,7 @@ import {
   type HrQuickActionRole,
 } from '../lib/palette-entries.ts';
 import {
+  clearRecentItems,
   detailSectionKeyForPath,
   isRecentItemVisible,
   normalizeOrgRelativePath,
@@ -57,7 +61,7 @@ import { documentNumber } from '../lib/search.ts';
 import { canApproveProposals, proposalName } from '../lib/review.ts';
 import { useThemeSetting } from '../lib/theme-runtime.ts';
 import { signOut } from '../lib/session-actions.ts';
-import { hasSecondaryNav, isSidebarToggleShortcut, useSidebarCollapsed } from '../lib/sidebar-rail.ts';
+import { DESKTOP_SUB_SIDEBAR_WIDTH_CLASS, hasSecondaryNav, isSidebarToggleShortcut, useSidebarCollapsed } from '../lib/sidebar-rail.ts';
 import { signApi } from '../lib/sign-api.ts';
 import { computeDashboardStatusCounts } from '../lib/sign-dashboard-layout.ts';
 import { isFullBleedWorkspacePath } from '../lib/project-nav-prefs.ts';
@@ -88,10 +92,21 @@ function useSettled<T>(value: T, ms: number): T {
 }
 
 export function OrgLayout() {
+  const { slug } = useParams({ strict: false }) as { slug: string };
+  const activeQueryClient = useQueryClient();
+  const keepPreviousOrgData = useMemo(
+    () => createOrgScopedKeepPreviousData(activeQueryClient, slug, getCurrentOrg),
+    [activeQueryClient, slug],
+  );
   // The org's own apps (ADR-0053, slice d): the router read them before this screen opened; the stream's org_apps hint, or this tab's own switch, makes this read them again, and a change
   // rebuilds the menus and remounts the screen so every "is this app installed" question below it answers again. A failed read leaves the deployment's list.
   const appsLive = useStreamLive();
-  const orgApps = useQuery({ ...orpc.org.apps.queryOptions(), refetchInterval: pollEvery(appsLive, 60_000, SAFETY_POLL_MS) });
+  const orgApps = useQuery({
+    ...orpc.org.apps.queryOptions(),
+    staleTime: 60_000,
+    placeholderData: keepPreviousOrgData,
+    refetchInterval: pollEvery(appsLive, 60_000, SAFETY_POLL_MS),
+  });
   useEffect(() => {
     if (orgApps.data) setOrgModules(effectiveModules(getConfig().modules, orgApps.data.apps));
   }, [orgApps.data]);
@@ -110,7 +125,6 @@ export function OrgLayout() {
   const main = useRef<HTMLElement>(null);
   const screenName = useRouteFocus(main);
   useScrollRoom(topChrome, 'top');
-  const { slug } = useParams({ strict: false }) as { slug: string };
   const navigate = useNavigate();
   // A change of the apps runs the router's guards and renders the screen again (router.invalidate): a screen of an app that was just switched off goes to the overview, as one opened
   // by address does (ADR-0053 section 3), and every other screen is rendered again with the new list, keeping what its user has typed. Not on the first render.
@@ -123,7 +137,12 @@ export function OrgLayout() {
   }, [modulesVersion, router]);
   const t = useTranslations('nav');
   const tc = useTranslations('common');
-  const me = useQuery(orpc.me.get.queryOptions());
+  const me = useQuery({ ...orpc.me.get.queryOptions(), staleTime: 60_000 });
+  useEffect(() => {
+    if (me.data?.userId) {
+      reconcileShellCacheUser(me.data.userId, { onUserSwitch: clearRecentItems });
+    }
+  }, [me.data?.userId]);
   // Hints of this org's changes (issue #69); the counts below poll only while the stream is down.
   useInvalidationStream(slug);
   const live = useStreamLive();
@@ -139,8 +158,14 @@ export function OrgLayout() {
   const attention = useQuery({ ...orpc.social.attentionInbox.queryOptions({ input: {} }), enabled: socialOn, refetchInterval: pollEvery(live, 30_000, SAFETY_POLL_MS) });
   // And background work that failed (#1720), which only owners and admins see.
   const org = me.data?.orgs.find((o) => o.slug === slug);
-  const orgDetail = useQuery({ ...orpc.org.get.queryOptions(), enabled: Boolean(org) });
+  const orgDetail = useQuery({
+    ...orpc.org.get.queryOptions(),
+    enabled: Boolean(org),
+    staleTime: 60_000,
+    placeholderData: keepPreviousOrgData,
+  });
   const isGlobalOrg = orgDetail.data?.slug === slug && isGlobalPack(orgDetail.data);
+  const bookCurrency = normalizeOrgCurrency(orgDetail.data?.slug === slug ? orgDetail.data.baseCurrency : undefined);
   const roleHere = org?.role;
   // HR payroll/admin screens stay restricted to owners and admins, while Cổng nhân viên (`hrMy`) is open to org members too (viewers still see none).
   const managerHere = roleHere === 'owner' || roleHere === 'admin';
@@ -369,7 +394,8 @@ export function OrgLayout() {
     ...orpc.ai.meter.queryOptions({ input: {} }),
     enabled: Boolean(org),
     refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
-    staleTime: 15_000,
+    staleTime: 60_000,
+    placeholderData: keepPreviousOrgData,
   });
   const vyToday = useQuery({ ...orpc.today.list.queryOptions(), enabled: vyDrawerOpen && !isVyWorkspace && Boolean(org) });
   const canUseVy = hasVyPermission(orgDetail.data?.permissions);
@@ -594,7 +620,7 @@ export function OrgLayout() {
         id: `proposal:${item.id}`,
         group: 'proposals' as const,
         label: proposalName(item),
-        detail: `${item.title}, ${f.money(item.total)}`,
+        detail: `${item.title}, ${f.money(item.total, bookCurrency)}`,
         run: () => void navigate({ to: '/$slug/inbox/$id', params: { slug, id: item.id } }),
       })),
       ...buildQuickActionEntries({
@@ -663,7 +689,7 @@ export function OrgLayout() {
         onSignOut: () => void signOut(),
       }),
     ],
-    [recentEntries, NAV, pending.data, reviews.data, socialOn, notesOn, hrQuickActionRole, me.data?.orgs, org?.name, slug, locale, theme, canQuickCapture, canCreateTeamTask, t, tp, tmw, tc, f, navigate, setLocale, setTheme],
+    [recentEntries, NAV, pending.data, reviews.data, socialOn, notesOn, hrQuickActionRole, me.data?.orgs, org?.name, slug, locale, theme, canQuickCapture, canCreateTeamTask, t, tp, tmw, tc, f, bookCurrency, navigate, setLocale, setTheme],
   );
   const foundEntries = useMemo<PaletteEntry[]>(() => {
     const settled = typed !== null && term === typed;
@@ -766,7 +792,7 @@ export function OrgLayout() {
         const detail = [
           d.direction === 'sale' ? tp('saleDocument') : null,
           d.voided ? tp('voidedDocument') : null,
-          tp('documentDetail', { party: d.partyName, date: f.date(d.issueDate), total: f.money(d.total) }),
+          tp('documentDetail', { party: d.partyName, date: f.date(d.issueDate), total: f.money(d.total, bookCurrency) }),
         ]
           .filter(Boolean)
           .join(', ');
@@ -787,7 +813,7 @@ export function OrgLayout() {
         };
       }),
       ...data.entries.map((e) => {
-        const detail = tp('entryDetail', { date: f.date(e.entryDate), amount: f.money(e.amount) });
+        const detail = tp('entryDetail', { date: f.date(e.entryDate), amount: f.money(e.amount, bookCurrency) });
         return {
           id: `entry:${e.id}`,
           group: 'entries' as const,
@@ -807,7 +833,7 @@ export function OrgLayout() {
       ...commsEntries,
       ...employeeEntries,
     ];
-  }, [found.data, notesFound.data, commsFound.data, employeesFound.data, financeOn, notesOn, projectsOn, hrEmployeeSearchOn, typed, term, slug, resolvedPathname, orgIdHere, userIdHere, tp, f, navigate]);
+  }, [found.data, notesFound.data, commsFound.data, employeesFound.data, financeOn, notesOn, projectsOn, hrEmployeeSearchOn, typed, term, slug, resolvedPathname, orgIdHere, userIdHere, tp, f, bookCurrency, navigate]);
 
   const shellNav = ({
     mode,
@@ -858,6 +884,7 @@ export function OrgLayout() {
   );
 
   return (
+    <OrgCurrencyProvider currency={bookCurrency}>
     <TooltipProvider>
     <div className="flex min-h-full w-full max-w-full flex-col overflow-x-clip bg-background">
       {/* The first stop of the keyboard (WCAG 2.4.1, #2115): fixed, so the sticky top bar / phone header never covers it. */}
@@ -875,7 +902,7 @@ export function OrgLayout() {
       <div role="status" aria-live="polite" data-route-announcer className="sr-only">
         <span key={screenName.seq}>{screenName.name}</span>
       </div>
-      <div ref={topChrome} className="app-shell-header sticky top-0 z-30 print:hidden">
+      <div ref={topChrome} className="app-shell-header sticky top-0 z-30 min-h-15 md:min-h-12 print:hidden">
         <GlobalTopBar
           slug={slug}
           pathname={pathname}
@@ -943,10 +970,10 @@ export function OrgLayout() {
               'app-shell-sidebar sticky top-12 hidden h-[calc(100dvh-3rem)] shrink-0 flex-col overflow-hidden bg-sidebar motion-safe:transition-[width,opacity] motion-safe:duration-(--dur-med) motion-safe:ease-(--ease-out-expo) md:flex print:hidden',
               sidebarCollapsed
                 ? 'pointer-events-none w-0 border-r-0 opacity-0'
-                : 'w-48 border-r border-sidebar-border opacity-100',
+                : `${DESKTOP_SUB_SIDEBAR_WIDTH_CLASS} border-r border-sidebar-border opacity-100`,
             )}
           >
-            <div className="flex min-h-0 w-48 flex-1 flex-col">
+            <div className={cn('flex min-h-0 flex-1 flex-col', DESKTOP_SUB_SIDEBAR_WIDTH_CLASS)}>
               {shellNav({ mode: 'sidebar', sidebarContentCollapsed: !sidebarPresence.mounted })}
             </div>
           </aside>
@@ -975,7 +1002,7 @@ export function OrgLayout() {
             tabIndex={-1}
             data-full-bleed={fullBleed ? 'true' : undefined}
             className={cn(
-              'mx-auto w-full flex-1 outline-none print:max-w-none print:p-0',
+              'mx-auto w-full min-w-0 flex-1 outline-none print:max-w-none print:p-0',
               fullBleed ? 'max-w-none px-0 py-0' : 'max-w-6xl px-4 py-6 md:px-8 md:py-8',
               showVyDock && !fullBleed && 'md:pb-20',
             )}
@@ -1034,5 +1061,6 @@ export function OrgLayout() {
       </div>
     </div>
     </TooltipProvider>
+    </OrgCurrencyProvider>
   );
 }

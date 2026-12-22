@@ -131,7 +131,7 @@ function S1aBook({ entityId }: { entityId: string }) {
                   </Badge>
                 )}
               </TableCell>
-              <TableCell className="text-right tabular-nums">{f.money(r.amount)}</TableCell>
+              <TableCell className="text-right tabular-nums">{f.money(r.amount, 'VND')}</TableCell>
             </TableRow>
           ))}
           <TableRow>
@@ -139,7 +139,7 @@ function S1aBook({ entityId }: { entityId: string }) {
               {t('total')}
             </TableCell>
             <TableCell className="text-right font-medium tabular-nums" data-testid="household-s1a-total">
-              {f.money(book.data.total)}
+              {f.money(book.data.total, 'VND')}
             </TableCell>
           </TableRow>
         </DataTable>
@@ -331,11 +331,11 @@ function S2aBook({ entityId, variant = 'S2a' }: { entityId: string; variant?: 'S
                 <TableCell className="text-xs text-muted-foreground">
                   {r.parts.map((pt) => (
                     <span key={pt.trade} className="block whitespace-nowrap" data-testid={`household-${p}-part-${pt.trade}`}>
-                      {tradeName(pt.trade)}: {f.money(pt.amount)}
+                      {tradeName(pt.trade)}: {f.money(pt.amount, 'VND')}
                     </span>
                   ))}
                 </TableCell>
-                <TableCell className="text-right tabular-nums">{f.money(r.amount)}</TableCell>
+                <TableCell className="text-right tabular-nums">{f.money(r.amount, 'VND')}</TableCell>
               </TableRow>
             ))}
             <TableRow>
@@ -343,7 +343,7 @@ function S2aBook({ entityId, variant = 'S2a' }: { entityId: string; variant?: 'S
                 {t('total')}
               </TableCell>
               <TableCell className="text-right font-medium tabular-nums" data-testid={`household-${p}-total`}>
-                {f.money(data.total)}
+                {f.money(data.total, 'VND')}
               </TableCell>
             </TableRow>
           </DataTable>
@@ -356,16 +356,16 @@ function S2aBook({ entityId, variant = 'S2a' }: { entityId: string; variant?: 'S
                   {tradeName(l.trade)}
                   {provisional}
                 </TableCell>
-                <TableCell className="text-right tabular-nums">{f.money(l.revenue)}</TableCell>
+                <TableCell className="text-right tabular-nums">{f.money(l.revenue, 'VND')}</TableCell>
                 <TableCell className="text-right tabular-nums">{l.vatPercent}</TableCell>
                 <TableCell className="text-right tabular-nums">
-                  {f.money(l.vat)}
+                  {f.money(l.vat, 'VND')}
                   {provisionalForReader}
                 </TableCell>
                 {withPit && <TableCell className="text-right tabular-nums">{l.pitPercent}</TableCell>}
                 {withPit && (
                   <TableCell className="text-right tabular-nums">
-                    {f.money(l.pit ?? '0')}
+                    {f.money(l.pit ?? '0', 'VND')}
                     {provisionalForReader}
                   </TableCell>
                 )}
@@ -374,13 +374,13 @@ function S2aBook({ entityId, variant = 'S2a' }: { entityId: string; variant?: 'S
           </DataTable>
           {data.totals === null ? (
             <Alert className="mt-3" data-testid={`household-${p}-unassigned`}>
-              <AlertDescription>{t('s2aUnassigned', { amount: f.money(data.unassignedGross) })}</AlertDescription>
+              <AlertDescription>{t('s2aUnassigned', { amount: f.money(data.unassignedGross, 'VND') })}</AlertDescription>
             </Alert>
           ) : (
             <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm" data-testid={`household-${p}-totals`}>
               <dt className="text-subtle-foreground">{t(withPit ? 'cnkdTotalTax' : 's2bTotalVat')}</dt>
               <dd className="text-right font-medium tabular-nums">
-                {f.money((withPit ? data.totals.tax : data.totals.vat) ?? '0')}
+                {f.money((withPit ? data.totals.tax : data.totals.vat) ?? '0', 'VND')}
                 {provisional}
               </dd>
             </dl>
@@ -517,7 +517,7 @@ function S2cBook({ entityId }: { entityId: string }) {
                     </Badge>
                   )}
                 </TableCell>
-                <TableCell className="text-right tabular-nums">{f.money(r.amount)}</TableCell>
+                <TableCell className="text-right tabular-nums">{f.money(r.amount, 'VND')}</TableCell>
               </TableRow>
             ))}
             <TableRow>
@@ -525,7 +525,7 @@ function S2cBook({ entityId }: { entityId: string }) {
                 {t('total')}
               </TableCell>
               <TableCell className="text-right font-medium tabular-nums" data-testid="household-s2c-revenue-total">
-                {f.money(data.revenue)}
+                {f.money(data.revenue, 'VND')}
               </TableCell>
             </TableRow>
           </DataTable>
@@ -548,7 +548,7 @@ function S2cBook({ entityId }: { entityId: string }) {
                 <TableCell className="text-xs text-muted-foreground" data-testid={`household-s2c-group-${r.group ?? 'unmapped'}`}>
                   {groupName(r.group)}
                 </TableCell>
-                <TableCell className="text-right tabular-nums">{f.money(r.amount)}</TableCell>
+                <TableCell className="text-right tabular-nums">{f.money(r.amount, 'VND')}</TableCell>
               </TableRow>
             ))}
           </DataTable>
@@ -562,7 +562,7 @@ function S2cBook({ entityId }: { entityId: string }) {
                   {provisional}
                 </TableCell>
                 <TableCell className="text-right tabular-nums" data-testid={`household-s2c-group-total-${g.group}`}>
-                  {f.money(g.amount)}
+                  {f.money(g.amount, 'VND')}
                   {provisionalForReader}
                 </TableCell>
               </TableRow>
@@ -570,18 +570,18 @@ function S2cBook({ entityId }: { entityId: string }) {
           </DataTable>
           {data.unmappedGross !== '0' && (
             <Alert className="mt-3" data-testid="household-s2c-unmapped">
-              <AlertDescription>{t('s2cUnmapped', { amount: f.money(data.unmappedGross) })}</AlertDescription>
+              <AlertDescription>{t('s2cUnmapped', { amount: f.money(data.unmappedGross, 'VND') })}</AlertDescription>
             </Alert>
           )}
           <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm" data-testid="household-s2c-totals">
             <dt className="text-subtle-foreground">{t('s2cExpenseTotal')}</dt>
             <dd className="text-right font-medium tabular-nums" data-testid="household-s2c-expense-total">
-              {f.money(data.expenseTotal)}
+              {f.money(data.expenseTotal, 'VND')}
               {provisional}
             </dd>
             <dt className="font-medium text-foreground">{t('s2cIncome')}</dt>
             <dd className="text-right font-medium tabular-nums" data-testid="household-s2c-income">
-              {data.income === null ? '' : f.money(data.income)}
+              {data.income === null ? '' : f.money(data.income, 'VND')}
               {provisional}
             </dd>
           </dl>
@@ -693,7 +693,7 @@ function S2eBook({ entityId }: { entityId: string }) {
                     {t('s2eOpening')}
                   </TableCell>
                   <TableCell className="text-right tabular-nums" data-testid={`household-s2e-opening-${a.accountCode}`}>
-                    {f.money(a.opening)}
+                    {f.money(a.opening, 'VND')}
                   </TableCell>
                 </TableRow>
                 {a.rows.map((r) => (
@@ -709,17 +709,17 @@ function S2eBook({ entityId }: { entityId: string }) {
                       )}
                     </TableCell>
                     <TableCell className="font-mono text-xs">{r.counterAccounts.join(', ')}</TableCell>
-                    <TableCell className="text-right tabular-nums">{f.money(r.cashIn)}</TableCell>
-                    <TableCell className="text-right tabular-nums">{f.money(r.cashOut)}</TableCell>
-                    <TableCell className="text-right tabular-nums">{f.money(r.balance)}</TableCell>
+                    <TableCell className="text-right tabular-nums">{f.money(r.cashIn, 'VND')}</TableCell>
+                    <TableCell className="text-right tabular-nums">{f.money(r.cashOut, 'VND')}</TableCell>
+                    <TableCell className="text-right tabular-nums">{f.money(r.balance, 'VND')}</TableCell>
                   </TableRow>
                 ))}
                 <TableRow>
                   <TableCell className="font-medium text-foreground" colSpan={4}>
                     {t('s2eTotals')}
                   </TableCell>
-                  <TableCell className="text-right font-medium tabular-nums">{f.money(a.totalIn)}</TableCell>
-                  <TableCell className="text-right font-medium tabular-nums">{f.money(a.totalOut)}</TableCell>
+                  <TableCell className="text-right font-medium tabular-nums">{f.money(a.totalIn, 'VND')}</TableCell>
+                  <TableCell className="text-right font-medium tabular-nums">{f.money(a.totalOut, 'VND')}</TableCell>
                   <TableCell />
                 </TableRow>
                 <TableRow>
@@ -727,7 +727,7 @@ function S2eBook({ entityId }: { entityId: string }) {
                     {t('s2eClosing')}
                   </TableCell>
                   <TableCell className="text-right font-medium tabular-nums" data-testid={`household-s2e-closing-${a.accountCode}`}>
-                    {f.money(a.closing)}
+                    {f.money(a.closing, 'VND')}
                     {provisional}
                   </TableCell>
                 </TableRow>
@@ -743,11 +743,11 @@ function S2eBook({ entityId }: { entityId: string }) {
           <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm" data-testid="household-s2e-totals">
             <dt className="text-subtle-foreground">{t('s2eAllAccounts')}: {t('s2eOpening')}</dt>
             <dd className="text-right tabular-nums" data-testid="household-s2e-total-opening">
-              {f.money(data.totals.opening)}
+              {f.money(data.totals.opening, 'VND')}
             </dd>
             <dt className="font-medium text-foreground">{t('s2eAllAccounts')}: {t('s2eClosing')}</dt>
             <dd className="text-right font-medium tabular-nums" data-testid="household-s2e-total-closing">
-              {f.money(data.totals.closing)}
+              {f.money(data.totals.closing, 'VND')}
               {provisional}
             </dd>
           </dl>
@@ -830,7 +830,7 @@ function S2dBook({ entityId }: { entityId: string }) {
                     {t('s2dOpening')}
                   </TableCell>
                   <TableCell className="text-muted-foreground" colSpan={4}>
-                    {t('s2dOpeningValue', { value: f.money(item.openingValue) })}
+                    {t('s2dOpeningValue', { value: f.money(item.openingValue, 'VND') })}
                   </TableCell>
                   <TableCell className="text-right tabular-nums">{item.openingQuantity}</TableCell>
                 </TableRow>
@@ -841,7 +841,7 @@ function S2dBook({ entityId }: { entityId: string }) {
                     <TableCell className="text-foreground">{ts(`sources.${r.source}`)}</TableCell>
                     <TableCell className="text-right tabular-nums">{r.quantityIn}</TableCell>
                     <TableCell className="text-right tabular-nums">{r.quantityOut}</TableCell>
-                    <TableCell className="text-right tabular-nums">{r.valueIn === null ? '' : f.money(r.valueIn)}</TableCell>
+                    <TableCell className="text-right tabular-nums">{r.valueIn === null ? '' : f.money(r.valueIn, 'VND')}</TableCell>
                     <TableCell className="text-right tabular-nums">{r.balanceQuantity}</TableCell>
                   </TableRow>
                 ))}
@@ -852,10 +852,10 @@ function S2dBook({ entityId }: { entityId: string }) {
                   <TableCell className="text-muted-foreground" colSpan={4}>
                     {t('s2dTotalsLine', {
                       inQuantity: item.inQuantity,
-                      inValue: f.money(item.inValue),
+                      inValue: f.money(item.inValue, 'VND'),
                       outQuantity: item.outQuantity,
-                      outValue: f.money(item.outValue),
-                      unitCost: item.unitCost === null ? '' : f.money(item.unitCost),
+                      outValue: f.money(item.outValue, 'VND'),
+                      unitCost: item.unitCost === null ? '' : f.money(item.unitCost, 'VND'),
                     })}
                   </TableCell>
                   <TableCell className="text-right font-medium tabular-nums">{item.closingQuantity}</TableCell>
@@ -865,7 +865,7 @@ function S2dBook({ entityId }: { entityId: string }) {
                     {t('s2dClosing')}
                   </TableCell>
                   <TableCell className="text-right font-medium tabular-nums" data-testid={`household-s2d-closing-${item.code}`}>
-                    {f.money(item.closingValue)}
+                    {f.money(item.closingValue, 'VND')}
                     {provisional}
                   </TableCell>
                 </TableRow>
@@ -875,14 +875,14 @@ function S2dBook({ entityId }: { entityId: string }) {
           {data.items.length === 0 && <p className="mt-2 text-sm text-muted-foreground">{t('s2dNoItems')}</p>}
           <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm" data-testid="household-s2d-totals">
             <dt className="text-subtle-foreground">{t('s2dTotalOpening')}</dt>
-            <dd className="text-right tabular-nums">{f.money(data.totals.openingValue)}</dd>
+            <dd className="text-right tabular-nums">{f.money(data.totals.openingValue, 'VND')}</dd>
             <dt className="text-subtle-foreground">{t('s2dTotalIn')}</dt>
-            <dd className="text-right tabular-nums">{f.money(data.totals.inValue)}</dd>
+            <dd className="text-right tabular-nums">{f.money(data.totals.inValue, 'VND')}</dd>
             <dt className="text-subtle-foreground">{t('s2dTotalOut')}</dt>
-            <dd className="text-right tabular-nums">{f.money(data.totals.outValue)}</dd>
+            <dd className="text-right tabular-nums">{f.money(data.totals.outValue, 'VND')}</dd>
             <dt className="font-medium text-foreground">{t('s2dTotalClosing')}</dt>
             <dd className="text-right font-medium tabular-nums" data-testid="household-s2d-total-closing">
-              {f.money(data.totals.closingValue)}
+              {f.money(data.totals.closingValue, 'VND')}
               {provisional}
             </dd>
           </dl>
@@ -1062,7 +1062,7 @@ function QttReturn({ entityId, canEdit }: { entityId: string; canEdit: boolean }
           )}
           {data.holds.map((hold) => (
             <Alert key={hold} className="mb-3" data-testid={`household-qtt-hold-${hold}`}>
-              <AlertDescription>{t(`qttHolds.${hold}`, { amount: hold === 'unmapped_costs' ? f.money(data.unmappedCosts) : f.money(data.threshold) })}</AlertDescription>
+              <AlertDescription>{t(`qttHolds.${hold}`, { amount: hold === 'unmapped_costs' ? f.money(data.unmappedCosts, 'VND') : f.money(data.threshold, 'VND') })}</AlertDescription>
             </Alert>
           ))}
           <p className="mb-2 text-sm text-muted-foreground">{t('qttPeriod', { year: String(data.period.year), from: f.date(data.period.from), to: f.date(data.period.to) })}</p>
@@ -1072,13 +1072,13 @@ function QttReturn({ entityId, canEdit }: { entityId: string; canEdit: boolean }
                 <TableCell className="whitespace-nowrap text-foreground">{`[${l.code}]`}</TableCell>
                 <TableCell className="text-foreground">{l.label}</TableCell>
                 <TableCell className="text-right tabular-nums">
-                  {l.amount === null ? t('qttHeld') : l.code === '12' ? `${l.amount}%` : f.money(l.amount)}
+                  {l.amount === null ? t('qttHeld') : l.code === '12' ? `${l.amount}%` : f.money(l.amount, 'VND')}
                   {provisional(l.code, l.amount)}
                 </TableCell>
               </TableRow>
             ))}
           </DataTable>
-          {data.rate && <p className="mt-2 text-sm text-muted-foreground">{t('qttRate', { percent: data.rate.percent, over: f.money(data.rate.revenueOver) })}</p>}
+          {data.rate && <p className="mt-2 text-sm text-muted-foreground">{t('qttRate', { percent: data.rate.percent, over: f.money(data.rate.revenueOver, 'VND') })}</p>}
           {data.flaggedExpenses.length > 0 && (
             <section className="mt-4" data-testid="household-qtt-flagged-expenses">
               <div className="flex items-center gap-1.5">
@@ -1090,7 +1090,7 @@ function QttReturn({ entityId, canEdit }: { entityId: string; canEdit: boolean }
               <p className="mb-2 text-xs text-muted-foreground">{t('qttExpenses.hint')}</p>
               <p className="mb-2 text-xs font-medium text-foreground" data-testid="household-qtt-excluded-summary">
                 {t('qttExpenses.excludedSummary', {
-                  total: f.money(data.excludedExpensesTotal),
+                  total: f.money(data.excludedExpensesTotal, 'VND'),
                   count: String(data.flaggedExpenses.filter((item) => item.status !== 'overridden_deductible').length),
                 })}
               </p>
@@ -1133,7 +1133,7 @@ function QttReturn({ entityId, canEdit }: { entityId: string; canEdit: boolean }
                         {item.reference && <div className="text-xs text-muted-foreground">{item.reference}</div>}
                         {item.note && <div className="text-xs text-muted-foreground">{item.note}</div>}
                       </TableCell>
-                      <TableCell className="text-right tabular-nums text-foreground">{f.money(item.amount)}</TableCell>
+                      <TableCell className="text-right tabular-nums text-foreground">{f.money(item.amount, 'VND')}</TableCell>
                       <TableCell>
                         <div className="flex flex-wrap gap-1">
                           {item.reasons.map((r) => (
@@ -1208,13 +1208,13 @@ function QttReturn({ entityId, canEdit }: { entityId: string; canEdit: boolean }
             <section className="mt-4" data-testid="household-qtt-cut">
               <h3 className="text-sm font-semibold text-foreground">{t('qttCutTitle', { percent: reduction.percent })}</h3>
               <p className="mb-2 text-xs text-muted-foreground">{t('qttCutHint')}</p>
-              {!reduction.applies && <p className="mb-2 text-sm text-foreground">{t('qttCutNotApplies', { ceiling: reduction.ceiling === null ? '' : f.money(reduction.ceiling) })}</p>}
+              {!reduction.applies && <p className="mb-2 text-sm text-foreground">{t('qttCutNotApplies', { ceiling: reduction.ceiling === null ? '' : f.money(reduction.ceiling, 'VND') })}</p>}
               <DataTable numeric={[1, 2]} head={[t('qttCutColumns.item'), t('qttCutColumns.before'), t('qttCutColumns.after')]}>
                 {(['tax', 'cut', 'payable', 'exempt', 'due', 'overpaid'] as const).map((row) => (
                   <TableRow key={row} data-testid={`household-qtt-cut-${row}`}>
                     <TableCell className="text-foreground">{t(`qttCutRows.${row}`)}</TableCell>
-                    <TableCell className="text-right tabular-nums">{f.money(row === 'cut' ? '0' : reduction.before[row])}</TableCell>
-                    <TableCell className="text-right tabular-nums">{f.money(row === 'cut' ? reduction.cut : reduction.after[row])}</TableCell>
+                    <TableCell className="text-right tabular-nums">{f.money(row === 'cut' ? '0' : reduction.before[row], 'VND')}</TableCell>
+                    <TableCell className="text-right tabular-nums">{f.money(row === 'cut' ? reduction.cut : reduction.after[row], 'VND')}</TableCell>
                   </TableRow>
                 ))}
               </DataTable>
@@ -1463,7 +1463,7 @@ export function CnkdReturn({ entityId, trades, income = false, initialCadence = 
       {askBefore && beforeAmount !== null && !/^0+(\.0+)?$/.test(beforeAmount) && (
         <fieldset className="mb-3" data-testid="household-cnkd-split-before">
           <legend className="mb-1 text-xs text-subtle-foreground">{t(cadence === 'month' ? 'splitBeforeTitleMonthly' : 'splitBeforeTitle')}</legend>
-          <p className="mb-2 text-xs text-muted-foreground">{t(cadence === 'month' ? 'splitBeforeHintMonthly' : 'splitBeforeHint', { amount: f.money(beforeAmount) })}</p>
+          <p className="mb-2 text-xs text-muted-foreground">{t(cadence === 'month' ? 'splitBeforeHintMonthly' : 'splitBeforeHint', { amount: f.money(beforeAmount, 'VND') })}</p>
           {badBefore && (
             <p className="mb-2 text-xs text-destructive" role="alert" data-testid="household-cnkd-split-before-invalid">
               {t('splitInvalid')}
@@ -1509,7 +1509,7 @@ export function CnkdReturn({ entityId, trades, income = false, initialCadence = 
               <AlertDescription>{t(isMonthlySheet ? 'cnkdPitHeldMonthly' : 'cnkdPitHeld')}</AlertDescription>
             </Alert>
           )}
-          <p className="mb-2 text-sm text-muted-foreground">{t('cnkdPeriod', { from: f.date(data.period.from), to: f.date(data.period.to), revenue: f.money(data.revenue) })}</p>
+          <p className="mb-2 text-sm text-muted-foreground">{t('cnkdPeriod', { from: f.date(data.period.from), to: f.date(data.period.to), revenue: f.money(data.revenue, 'VND') })}</p>
           {data.period.dueDate && (
             <p className="mb-2 text-sm text-muted-foreground" data-testid="household-cnkd-due-date">
               {t(isMonthlySheet ? 'cnkdMonthlyDueDate' : 'cnkdQuarterlyDueDate', { date: f.date(data.period.dueDate) })}
@@ -1526,16 +1526,16 @@ export function CnkdReturn({ entityId, trades, income = false, initialCadence = 
                   {t(`tradeNames.${l.trade}`)}
                   {provisional}
                 </TableCell>
-                <TableCell className="text-right tabular-nums">{f.money(l.revenue)}</TableCell>
+                <TableCell className="text-right tabular-nums">{f.money(l.revenue, 'VND')}</TableCell>
                 <TableCell className="text-right tabular-nums">{l.vatPercent}</TableCell>
                 <TableCell className="text-right tabular-nums">
-                  {f.money(l.vat)}
+                  {f.money(l.vat, 'VND')}
                   {provisionalForReader}
                 </TableCell>
                 {!held && <TableCell className="text-right tabular-nums">{l.pitPercent}</TableCell>}
                 {!held && (
                   <TableCell className="text-right tabular-nums">
-                    {f.money(l.pit)}
+                    {f.money(l.pit, 'VND')}
                     {provisionalForReader}
                   </TableCell>
                 )}
@@ -1544,38 +1544,38 @@ export function CnkdReturn({ entityId, trades, income = false, initialCadence = 
           </DataTable>
           {data.totals === null ? (
             <Alert className="mt-3" data-testid="household-cnkd-unassigned">
-              <AlertDescription>{t('cnkdUnassigned', { amount: f.money(data.unassigned) })}</AlertDescription>
+              <AlertDescription>{t('cnkdUnassigned', { amount: f.money(data.unassigned, 'VND') })}</AlertDescription>
             </Alert>
           ) : (
             <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm" data-testid="household-cnkd-totals">
               <dt className="text-subtle-foreground">{t(held ? 'cnkdTotalVat' : 'cnkdTotalTax')}</dt>
               <dd className="tabular-nums" data-testid="household-cnkd-tax">
-                {f.money(data.totals.tax)}
+                {f.money(data.totals.tax, 'VND')}
                 {provisional}
               </dd>
               <dt className="text-subtle-foreground">{t('cnkdWithheld')}</dt>
               <dd className="tabular-nums" data-testid="household-cnkd-withheld">
-                {f.money(data.withheld.total)}
+                {f.money(data.withheld.total, 'VND')}
               </dd>
               {data.exempt && data.exempt !== '0' && (
                 <>
                   <dt className="text-subtle-foreground">{t('cnkdExempt')}</dt>
                   <dd className="tabular-nums" data-testid="household-cnkd-exempt">
-                    {f.money(data.exempt)}
+                    {f.money(data.exempt, 'VND')}
                     {provisional}
                   </dd>
                 </>
               )}
               <dt className="font-medium text-foreground">{t('cnkdDue')}</dt>
               <dd className="font-medium tabular-nums" data-testid="household-cnkd-due">
-                {data.due === null ? t(data.pitHeld ? 'cnkdDuePitHeld' : 'cnkdDuePending') : f.money(data.due)}
+                {data.due === null ? t(data.pitHeld ? 'cnkdDuePitHeld' : 'cnkdDuePending') : f.money(data.due, 'VND')}
                 {data.due === null ? null : provisional}
               </dd>
               {data.overpaid && data.overpaid !== '0' && (
                 <>
                   <dt className="text-subtle-foreground">{t('cnkdOverpaid')}</dt>
                   <dd className="tabular-nums">
-                    {f.money(data.overpaid)}
+                    {f.money(data.overpaid, 'VND')}
                     {provisional}
                   </dd>
                 </>
@@ -1606,7 +1606,7 @@ export function CnkdReturn({ entityId, trades, income = false, initialCadence = 
             <div className="mt-3 rounded-md border border-border bg-muted/40 p-3 text-sm" data-testid="household-cnkd-platform-revenue">
               <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
                 <dt className="text-subtle-foreground">{t('cnkdPlatformRevenue')}</dt>
-                <dd className="tabular-nums font-medium">{f.money(data.platformWithheldRevenue)}</dd>
+                <dd className="tabular-nums font-medium">{f.money(data.platformWithheldRevenue, 'VND')}</dd>
               </dl>
               <p className="mt-1 text-xs text-muted-foreground">{t('cnkdPlatformRevenueHint')}</p>
             </div>
@@ -1615,7 +1615,7 @@ export function CnkdReturn({ entityId, trades, income = false, initialCadence = 
           {data.withheld.settlements.length > 0 && (
             <ul className="mt-1 list-disc pl-5 text-sm">
               {data.withheld.settlements.map((w) => (
-                <li key={w.id}>{t('cnkdWithheldLine', { platform: w.platform, from: f.date(w.periodStart), to: f.date(w.periodEnd), amount: f.money(w.taxWithheld) })}</li>
+                <li key={w.id}>{t('cnkdWithheldLine', { platform: w.platform, from: f.date(w.periodStart), to: f.date(w.periodEnd), amount: f.money(w.taxWithheld, 'VND') })}</li>
               ))}
             </ul>
           )}
@@ -1636,12 +1636,12 @@ function VatCutNotes({ cut, prefix, mark }: { cut: HouseholdVatCut; prefix: stri
         <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm" data-testid={`${prefix}-vatcut`}>
           <dt className="text-subtle-foreground">{t('vatCutLine', { percent: cut.percent })}</dt>
           <dd className="tabular-nums" data-testid={`${prefix}-vatcut-amount`}>
-            {f.money(cut.total.cut)}
+            {f.money(cut.total.cut, 'VND')}
             {mark}
           </dd>
           <dt className="text-subtle-foreground">{t('vatCutPayable')}</dt>
           <dd className="tabular-nums" data-testid={`${prefix}-vatcut-payable`}>
-            {f.money(cut.total.vatPayable)}
+            {f.money(cut.total.vatPayable, 'VND')}
             {mark}
           </dd>
         </dl>
@@ -1649,7 +1649,7 @@ function VatCutNotes({ cut, prefix, mark }: { cut: HouseholdVatCut; prefix: stri
       {cut.ifEligible && (
         <Alert className="mt-3" data-testid={`${prefix}-vatcut-ask`}>
           <AlertDescription>
-            {t('vatCutIfEligible', { vat: f.money(cut.ifEligible.vatPayable), cut: f.money(cut.ifEligible.cut) })}
+            {t('vatCutIfEligible', { vat: f.money(cut.ifEligible.vatPayable, 'VND'), cut: f.money(cut.ifEligible.cut, 'VND') })}
             {mark}
           </AlertDescription>
         </Alert>
@@ -1686,7 +1686,7 @@ function YearToDateNotes({
   const t = useTranslations('household');
   const f = useFormat();
   const pay = ytd.payable;
-  const amount = ytd.threshold ? f.money(ytd.threshold.amount) : '';
+  const amount = ytd.threshold ? f.money(ytd.threshold.amount, 'VND') : '';
   const allocMap = new Map<string, string>(ytd.deductionAllocation.map((a) => [a.trade, a.amount]));
   const isCustom = draft !== null || ytd.deductionMode === 'custom';
   const showAllocation = withPit && ytd.crossed && (pay !== null || draft !== null) && trades.length > 0;
@@ -1696,13 +1696,13 @@ function YearToDateNotes({
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
         <dt className="text-subtle-foreground">{t('ytdRevenue')}</dt>
         <dd className="tabular-nums" data-testid={`${prefix}-revenue`}>
-          {f.money(ytd.revenueToDate)}
+          {f.money(ytd.revenueToDate, 'VND')}
         </dd>
         {ytd.threshold && (
           <>
             <dt className="text-subtle-foreground">{t('ytdThreshold')}</dt>
             <dd className="tabular-nums" data-testid={`${prefix}-threshold`}>
-              {f.money(ytd.threshold.amount)}
+              {f.money(ytd.threshold.amount, 'VND')}
             </dd>
           </>
         )}
@@ -1752,7 +1752,7 @@ function YearToDateNotes({
             <ul className="mt-2 list-disc pl-5 text-xs text-muted-foreground" data-testid={`${prefix}-deduction-summary`}>
               {ytd.deductionAllocation.map((a) => (
                 <li key={a.trade} data-testid={`${prefix}-deduction-item-${a.trade}`}>
-                  {t(`tradeNames.${a.trade}`)}: <span className="tabular-nums font-medium text-foreground">{f.money(a.amount)}</span>
+                  {t(`tradeNames.${a.trade}`)}: <span className="tabular-nums font-medium text-foreground">{f.money(a.amount, 'VND')}</span>
                 </li>
               ))}
             </ul>
@@ -1779,14 +1779,14 @@ function YearToDateNotes({
         <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm" data-testid={`${prefix}-payable`}>
           <dt className="text-subtle-foreground">{t('ytdVatPayable')}</dt>
           <dd className="tabular-nums whitespace-nowrap" data-testid={`${prefix}-vat`}>
-            {f.money(pay.vat)}
+            {f.money(pay.vat, 'VND')}
             {mark}
           </dd>
           {!isZeroAmount(pay.vatCut) && (
             <>
               <dt className="text-subtle-foreground">{t('ytdVatCut')}</dt>
               <dd className="tabular-nums whitespace-nowrap" data-testid={`${prefix}-vatcut`}>
-                {f.money(pay.vatCut)}
+                {f.money(pay.vatCut, 'VND')}
                 {mark}
               </dd>
             </>
@@ -1795,7 +1795,7 @@ function YearToDateNotes({
             <>
               <dt className="text-subtle-foreground">{t(separatePitCut ? 'ytdPitPayableCnkd' : 'ytdPitPayable')}</dt>
               <dd className="tabular-nums whitespace-nowrap" data-testid={`${prefix}-pit`}>
-                {f.money(separatePitCut ? pay.pitBefore : pay.pit)}
+                {f.money(separatePitCut ? pay.pitBefore : pay.pit, 'VND')}
                 {mark}
               </dd>
             </>
@@ -1804,7 +1804,7 @@ function YearToDateNotes({
             <>
               <dt className="text-subtle-foreground">{t(separatePitCut ? 'ytdPitCutSeparate' : 'ytdPitCut', { percent: ytd.pitCut.percent })}</dt>
               <dd className="tabular-nums whitespace-nowrap" data-testid={`${prefix}-pitcut`}>
-                {f.money(pay.pitCut)}
+                {f.money(pay.pitCut, 'VND')}
                 {mark}
               </dd>
             </>

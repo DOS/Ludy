@@ -7,6 +7,9 @@ import { buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { GlobalFinanceInfoNote } from '../../components/vn-only-guard.tsx';
+import { useLegalEntity } from '../../components/entity-switcher.tsx';
+import { GlobalBooksSettingsCard } from '../../components/finance/global-books-settings-card.tsx';
+import { AccountingPartnerSettingsCard } from '../../components/finance/accounting-partner-settings-card.tsx';
 import { AwayAutoReplyCard } from '../../components/away-auto-reply-card.tsx';
 import { ZaloShareInfoCard } from '../../components/zalo-share-info-card.tsx';
 import { ZaloBroadcastPanel } from '../../components/zalo-broadcast-panel.tsx';
@@ -18,6 +21,7 @@ import { MeetingPlatforms } from '../../components/meeting-platforms.tsx';
 import { GlossaryCard } from '../../components/glossary-card.tsx';
 import { MinutesTemplatesCard } from '../../components/minutes-templates.tsx';
 import { OrgApiKeysCard } from '../../components/org-api-keys-card.tsx';
+import { ExternalMcpConnectorsCard } from '../../components/external-mcp-connectors.tsx';
 import { EmailWebhooksCard } from '../../components/email-webhooks-card.tsx';
 import { OrgAppsCard } from '../../components/org-apps.tsx';
 import { OrgExtensionDevices } from '../../components/org-extension-devices.tsx';
@@ -60,14 +64,14 @@ export function SettingsOrgPage() {
     <SettingsFrame>
       {({ org, canManage, modules }) => (
         <>
-          <Card padding="md" className="block">
+          <Card padding="md" className="block min-w-0">
             <p className="text-sm font-semibold text-foreground">{t('org')}</p>
             <dl className="mt-3 space-y-3 text-sm">
-              <div>
+              <div className="min-w-0">
                 <dt className="text-subtle-foreground">{t('name')}</dt>
-                <dd className="text-foreground">{org.name}</dd>
+                <dd className="break-words text-foreground">{org.name}</dd>
               </div>
-              <div>
+              <div className="min-w-0">
                 <dt className="flex flex-wrap items-center gap-2 text-subtle-foreground">
                   <span>{t('slug')}</span>
                   {org.externallySynced && (
@@ -90,14 +94,14 @@ export function SettingsOrgPage() {
                         className="max-w-xs cursor-default bg-muted/50 font-mono text-foreground"
                       />
                     </dd>
-                    <dd id="org-slug-synced-hint" className="mt-1 text-xs text-subtle-foreground">
+                    <dd id="org-slug-synced-hint" className="mt-1 break-words text-xs text-subtle-foreground">
                       {t('slugSyncedHint')}
                     </dd>
                   </>
                 ) : org.role === 'owner' ? (
                   <OrgSlugField key={`slug:${org.slug}`} slug={org.slug} />
                 ) : (
-                  <dd className="font-mono text-foreground">{org.slug}</dd>
+                  <dd className="break-all font-mono text-foreground">{org.slug}</dd>
                 )}
               </div>
               {/* Global Mode v1 (#11155): region/pack, ISO-2 country, and base currency. */}
@@ -113,12 +117,12 @@ export function SettingsOrgPage() {
               {modules.includes('finance') && (
                 <ContactEmailField key={`contact-email:${org.slug}:${org.contactEmail ?? ''}`} email={org.contactEmail ?? null} canManage={canManage} />
               )}
-              <div>
+              <div className="min-w-0">
                 <dt className="text-subtle-foreground">{t('inboundAddress')}</dt>
                 <dd className="break-all font-mono text-foreground">{org.inboundAddress ?? t('inboundOff')}</dd>
                 {/* Mail to an address retired in the last 30 days is dropped without a bounce; only the count is kept (#139). */}
                 {(org.inboundDroppedCount ?? 0) > 0 && (
-                  <dd className="mt-1 text-xs text-warning" role="status">
+                  <dd className="mt-1 break-words text-xs text-warning" role="status">
                     {t('inboundDropped', { count: org.inboundDroppedCount ?? 0 })}
                   </dd>
                 )}
@@ -133,7 +137,7 @@ export function SettingsOrgPage() {
           {/* What the tax office knows of the org: its tax code, VAT filing period and tax calendar, one value then "Sửa" each (ST-6). */}
           {modules.includes('finance') && org.localizationPack !== 'global' && (
           <Anchor id={SETTINGS_CARD.taxProfile}>
-            <Card padding="md" className="block">
+            <Card padding="md" className="block min-w-0">
               <h2 className="text-sm font-semibold text-foreground">{t('taxProfile')}</h2>
               <dl className="mt-3 space-y-3 text-sm">
                 <TaxCodeField key={`tax-code:${org.slug}:${org.taxCode ?? ''}`} taxCode={org.taxCode ?? null} canManage={canManage} name={org.name} address={org.address ?? null} />
@@ -259,8 +263,38 @@ export function SettingsSalesPage() {
   );
 }
 
+function GlobalBooksSettingsSlot({
+  slug,
+  role,
+  countryCode,
+}: {
+  slug: string;
+  role: string | null | undefined;
+  countryCode?: string | null | undefined;
+}) {
+  const { entities, entityId, settled } = useLegalEntity(slug);
+  const chosenEntity =
+    entities.find((e) => e.id === entityId) ??
+    entities.find((e) => e.isDefault) ??
+    entities[0];
+  return (
+    <GlobalBooksSettingsCard
+      key={`global-books-settings:${slug}:${entityId ?? 'default'}`}
+      role={role}
+      countryCode={countryCode}
+      isGlobalOrg
+      legalEntityId={entityId ?? undefined}
+      entityKind={chosenEntity?.kind}
+      entityName={entities.length > 1 ? chosenEntity?.name : undefined}
+      hasOtherEntities={entities.length > 1}
+      ready={settled}
+    />
+  );
+}
+
 // Kế toán và thuế, with the finance module: the master data the books and the exports read.
 export function SettingsAccountingPage() {
+  const tPartner = useTranslations('accountingPartnerSettings');
   return (
     <SettingsFrame>
       {({ org, canManage }) => {
@@ -268,6 +302,12 @@ export function SettingsAccountingPage() {
         return (
           <>
             {isGlobal && <GlobalFinanceInfoNote />}
+            {/* International accounting standard settings card (#11660, Refs #11253) for Global orgs. */}
+            {isGlobal && (
+              <Anchor id={SETTINGS_CARD.booksRegime}>
+                <GlobalBooksSettingsSlot slug={org.slug} role={org.role} countryCode={org.countryCode} />
+              </Anchor>
+            )}
             {/* The regime the books follow, Circular 133 or 99, and the switch (#1403). Every member reads it; an owner chooses, an owner or an admin takes a choice back. */}
             {!isGlobal && (
               <Anchor id={SETTINGS_CARD.booksRegime}>
@@ -305,6 +345,17 @@ export function SettingsAccountingPage() {
             </Card>
             {/* The VAT of marketplace sales (#4303): one closed line until opened, only where marketplace sales can exist. */}
             {!isGlobal && <MarketplaceVatRateCard key={`marketplace-vat-rate:${org.slug}`} role={org.role} />}
+            {/* Accounting Partner Connect (#11761, Refs #11267, ADR-0070): collapsed by default so SettingsAccountingPage stays under 1200 px; opens automatically when linked via #accounting-partner. */}
+            <SettingsSection
+              id="accounting-partner"
+              title={tPartner('title')}
+              cards={[SETTINGS_CARD.accountingPartner]}
+              defaultOpen={false}
+            >
+              <Anchor id={SETTINGS_CARD.accountingPartner}>
+                <AccountingPartnerSettingsCard key={`accounting-partner:${org.slug}`} canManage={canManage} members={org.members} />
+              </Anchor>
+            </SettingsSection>
           </>
         );
       }}
@@ -317,7 +368,18 @@ export function SettingsConnectionsPage() {
   const t = useTranslations('settings');
   const root = useTranslations();
   return (
-    <SettingsFrame>
+    <SettingsFrame
+      actions={({ org }) => (
+        <Link
+          to="/$slug/settings/integrations"
+          params={{ slug: org.slug }}
+          className={buttonVariants({ variant: 'outline', size: 'lg' })}
+          data-testid="settings-integrations-hub-link"
+        >
+          {root('integrationsHub.openHub')}
+        </Link>
+      )}
+    >
       {({ org, canManage, modules }) => (
         <>
           {/* The bank feed (ADR-0039, #2099) and the e-invoice provider (ADR-0044, #2501), each only where the deployment offers one or the org has one connected. */}
@@ -354,11 +416,15 @@ export function SettingsConnectionsPage() {
               </Card>
             </Anchor>
           )}
-          {/* Unified organization API keys (#10368) and External Email API v1.1 signed delivery webhooks (#10370): share one collapsed section so Connections stays under 1200 px; opens automatically when linked via #org-api-keys or #email-webhooks. */}
+          {/* Unified organization API keys (#10368), External Email API v1.1 signed delivery webhooks (#10370), and Pillar 3 External MCP Connectors (#11758): share one collapsed section so Connections stays under 1200 px; opens automatically when linked via #org-api-keys, #email-webhooks, or #external-mcp-connectors. */}
           <SettingsSection
             id="org-api-keys"
             title={modules.includes('email') ? t('emailWebhooks.combinedSectionTitle') : t('apiKeys.sectionTitle')}
-            cards={modules.includes('email') ? [SETTINGS_CARD.orgApiKeys, SETTINGS_CARD.emailWebhooks] : [SETTINGS_CARD.orgApiKeys]}
+            cards={
+              modules.includes('email')
+                ? [SETTINGS_CARD.orgApiKeys, SETTINGS_CARD.emailWebhooks, SETTINGS_CARD.externalMcpConnectors]
+                : [SETTINGS_CARD.orgApiKeys, SETTINGS_CARD.externalMcpConnectors]
+            }
             defaultOpen={false}
           >
             <Anchor id={SETTINGS_CARD.orgApiKeys}>
@@ -369,6 +435,9 @@ export function SettingsConnectionsPage() {
                 <EmailWebhooksCard key={`email-webhooks:${org.slug}`} slug={org.slug} role={org.role} />
               </Anchor>
             )}
+            <Anchor id={SETTINGS_CARD.externalMcpConnectors}>
+              <ExternalMcpConnectorsCard key={`external-mcp:${org.slug}`} canManage={canManage} />
+            </Anchor>
           </SettingsSection>
           {/* The connections of other AI tools (MCP) sit here with the other integrations (lean nav F8, #4798); the route keeps its address, and the deployment's rule (`aiConnectionsVisible`) still decides whether it shows. */}
           {aiConnectionsVisible(getConfig().mcpEnabled) && (
