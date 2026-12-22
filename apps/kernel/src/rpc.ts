@@ -15919,6 +15919,24 @@ export function createRpcHandler(
           projectsCommand('projects.material.sync_finance_costs'),
         ),
       },
+      budgetLines: {
+        list: os.projects.budgetLines.list.handler(projectsQuery('projects.budget_line.list')),
+        varianceSummary: os.projects.budgetLines.varianceSummary.handler(
+          projectsQuery('projects.budget_line.variance_summary'),
+        ),
+        create: os.projects.budgetLines.create.handler(projectsCommand('projects.budget_line.create')),
+        update: os.projects.budgetLines.update.handler(projectsCommand('projects.budget_line.update')),
+        delete: os.projects.budgetLines.delete.handler(projectsCommand('projects.budget_line.delete')),
+        bulkUpsert: os.projects.budgetLines.bulkUpsert.handler(
+          projectsCommand('projects.budget_line.bulk_upsert'),
+        ),
+        reorder: os.projects.budgetLines.reorder.handler(
+          projectsCommand('projects.budget_line.reorder'),
+        ),
+        batchAssign: os.projects.budgetLines.batchAssign.handler(
+          projectsCommand('projects.budget_line.batch_assign'),
+        ),
+      },
       costControl: {
         summary: os.projects.costControl.summary.handler(({ context, input }) =>
           inProjects(context, async (orgId, actor) => {

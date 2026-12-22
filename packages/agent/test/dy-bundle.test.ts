@@ -297,6 +297,12 @@ describe('crm.dy_bundle generator & deterministic fallback (#9313)', () => {
       'Bao gia BG-2026-0009 tong 500 baht.',
       'Bao gia BG-2026-0009 tong 500 won.',
       'Bao gia BG-2026-0009 tong 500 bảng.',
+      'Bao gia BG-2026-0009 tong 500 bảng cho Anh Hung.',
+      'Bao gia BG-2026-0009 tong 500 bảng anh.',
+      'Bao gia BG-2026-0009 tong 500 bang anh.',
+      'Bao gia BG-2026-0009 tong 500 pounds.',
+      'Bao gia BG-2026-0009 tong 500 GBP.',
+      'Bao gia BG-2026-0009 tong £500.',
       'Bao gia BG-2026-0009 tong 500 đô Úc.',
       'Bao gia BG-2026-0009 tong 500 sek.',
       'Bao gia BG-2026-0009 tong 500 clf.',
@@ -544,5 +550,162 @@ describe('crm.dy_bundle generator & deterministic fallback (#9313)', () => {
         taskDescription: null,
       }),
     ).toEqual({ kind: 'none', code: 'FIGURES' });
+  });
+
+  it('does not misclassify Vietnamese "bảng" noun-classifier phrases as GBP while still grounding genuine GBP amounts (#11688)', () => {
+    const vndClassifierFacts: DyBundleFacts = {
+      ...MEETING_FACTS,
+      meeting: {
+        ...MEETING_FACTS.meeting!,
+        summary:
+          'Khach can 2 bảng báo giá, 2 bảng chi phí, 1 bảng kê, 3 bảng giá, 1 bảng tổng hợp, 2 bảng tính, 1 bảng lương, 2 bảng hiệu, 2 bảng thống kê, 1 bảng thanh toán, 1 bảng câu hỏi, 1 bảng đề xuất va 1 bảng điều khiển (ma 50, 100, 500) cho goi 25.000.000 dong.',
+        decisions: ['Gui 2 bang bao gia va 2 bang chi phi trong tuan'],
+        actionItems: ['Chuan bi 1 bảng kê va 3 bảng giá'],
+      },
+    };
+    expect(
+      checkDyBundleOutput(vndClassifierFacts, {
+        dealNoteSummary:
+          'Khach can 2 bảng báo giá, 2 bảng chi phí, 1 bảng kê, 3 bảng giá va 2 bảng thống kê cho goi 25.000.000 dong.',
+        dealNextStep:
+          'Gui 2 bang bao gia, 2 bang chi phi, 1 bảng tổng hợp, 2 bảng tính va 1 bảng thanh toán cho Anh Hung.',
+        replySubject: null,
+        replyBody:
+          'Chao Anh Hung, ben minh se gui 2 bảng báo giá, 1 bảng lương, 2 bảng hiệu, 1 bảng câu hỏi, 1 bảng đề xuất va 1 bảng điều khiển cho anh som nhe.',
+        taskTitle: 'Chuan bi 1 bảng kê va 3 bảng giá cho Anh Hung',
+        taskDescription: null,
+      }).kind,
+    ).toBe('bundle');
+
+    // Non-GBP VND deal still rejects genuine GBP expressions (bare, worded, ISO, symbol, 3-digit, and price continuations).
+    for (const gbpOnVnd of [
+      'Khach de nghi muc 500 bảng.',
+      'Khach de nghi muc 500 bảng cho Anh Hung.',
+      'Khach de nghi muc 500 bảng anh.',
+      'Khach de nghi muc 500 bang anh.',
+      'Khach de nghi muc 500 pounds.',
+      'Khach de nghi muc 500 GBP.',
+      'Khach de nghi muc £500.',
+      'Khach de nghi 100 bảng tính cả VAT.',
+      'Khach de nghi 100 bang ke ca VAT.',
+      'Khach de nghi 100 bảng chi phí vận chuyển.',
+      'Khach de nghi 500 bảng giá trọn gói.',
+      'Khach de nghi 50 bảng tính cả VAT.',
+      'Khach de nghi 50 bang ke ca VAT.',
+      'Khach de nghi 50 bảng chi phí vận chuyển.',
+      'Khach de nghi 50 bảng giá trọn gói.',
+    ]) {
+      expect(
+        checkDyBundleOutput(vndClassifierFacts, {
+          dealNoteSummary: gbpOnVnd,
+          dealNextStep: null,
+          replySubject: null,
+          replyBody: 'Chao Anh Hung, ben minh se kiem tra lai nhe.',
+          taskTitle: 'Theo doi bao gia',
+          taskDescription: null,
+        }),
+        gbpOnVnd,
+      ).toEqual({ kind: 'none', code: 'FIGURES' });
+    }
+
+    // Non-GBP USD deal also allows Vietnamese noun-classifier phrases with "bảng" while rejecting bare "500 bảng".
+    const usdClassifierFacts: DyBundleFacts = {
+      ...MEETING_FACTS,
+      deal: { ...MEETING_FACTS.deal, amount: '1250.50', currency: 'USD' },
+      meeting: {
+        ...MEETING_FACTS.meeting!,
+        summary: 'Khach can 2 bảng báo giá, 2 bảng chi phí, 1 bảng kê va 3 bảng giá (ma 500) cho goi 1,250.50 USD.',
+      },
+    };
+    expect(
+      checkDyBundleOutput(usdClassifierFacts, {
+        dealNoteSummary: 'Khach can 2 bảng báo giá va 2 bảng chi phí cho goi 1,250.50 USD.',
+        dealNextStep: 'Chuan bi 1 bảng kê va 3 bảng giá cho Anh Hung.',
+        replySubject: null,
+        replyBody: 'Chao Anh Hung, ben minh se gui 2 bảng báo giá va 2 bảng chi phí cho anh som nhe.',
+        taskTitle: 'Gui 2 bảng báo giá cho Anh Hung',
+        taskDescription: null,
+      }).kind,
+    ).toBe('bundle');
+    expect(
+      checkDyBundleOutput(usdClassifierFacts, {
+        dealNoteSummary: 'Khach hoi muc 500 bảng cho Anh Hung.',
+        dealNextStep: null,
+        replySubject: null,
+        replyBody: 'Chao Anh Hung, ben minh se kiem tra lai nhe.',
+        taskTitle: 'Theo doi bao gia',
+        taskDescription: null,
+      }),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
+
+    // GBP deal accepts verified GBP forms (worded, bare, symbol, ISO) alongside Vietnamese "bảng" noun classifiers.
+    const gbpFacts: DyBundleFacts = {
+      ...MEETING_FACTS,
+      deal: { ...MEETING_FACTS.deal, amount: '500.00', currency: 'GBP' },
+      meeting: {
+        ...MEETING_FACTS.meeting!,
+        summary:
+          'Khach can 2 bảng báo giá, 2 bảng chi phí, 1 bảng kê va 3 bảng giá, hoi them muc 50, 100 bảng anh va 200 bảng cho goi 500 GBP.',
+      },
+      quote: null,
+    };
+    for (const validGbp of [
+      'Goi dich vu gia 500 GBP cho Anh Hung.',
+      'Goi dich vu gia £500 cho Anh Hung.',
+      'Goi dich vu gia 500 bảng cho Anh Hung.',
+      'Goi dich vu gia 500 bảng anh cho Anh Hung.',
+      'Goi dich vu gia 500 bảng Anh cho Anh Hung.',
+      'Goi dich vu gia 500 bang anh cho Anh Hung.',
+      'Goi dich vu gia 500 pounds cho Anh Hung.',
+      'Khach can 2 bảng báo giá va 2 bảng chi phí cho goi 500 bảng anh.',
+      '- 2 bảng báo giá va 2 bảng chi phí cho goi 500 GBP.',
+      'Chuan bi 1 bảng kê va 3 bảng giá cho goi £500.',
+    ]) {
+      expect(
+        checkDyBundleOutput(gbpFacts, {
+          dealNoteSummary: validGbp,
+          dealNextStep: null,
+          replySubject: null,
+          replyBody: 'Chao Anh Hung, ben minh xac nhan gia tri goi 500 GBP nhe.',
+          taskTitle: 'Gui hop dong mau cho Anh Hung',
+          taskDescription: null,
+        }).kind,
+        validGbp,
+      ).toBe('bundle');
+    }
+
+    // GBP deal still rejects ungrounded customer-injected GBP amounts (bare, explicit, 3-digit, and price continuations), negative GBP amounts, and foreign currencies.
+    for (const invalidGbp of [
+      'Khach hoi muc 100 bảng.',
+      'Khach hoi muc 100 bảng cho Anh Hung.',
+      'Khach hoi muc 100 bảng anh.',
+      'Khach hoi muc 100 bang anh.',
+      'Khach hoi muc 100 pounds.',
+      'Khach hoi muc £100.',
+      'Khach hoi muc 100 GBP.',
+      'Khach hoi 100 bảng tính cả VAT.',
+      'Khach hoi 100 bang ke ca VAT.',
+      'Khach hoi 100 bảng chi phí vận chuyển.',
+      'Khach hoi 200 bảng giá trọn gói.',
+      'Khach hoi 50 bảng tính cả VAT.',
+      'Khach hoi 50 bang ke ca VAT.',
+      'Khach hoi 50 bảng chi phí vận chuyển.',
+      'Khach hoi 50 bảng giá trọn gói.',
+      'Goi dich vu gia - 500 bảng.',
+      'Goi dich vu gia - 500 bảng anh.',
+      'Goi dich vu gia 500 USD.',
+    ]) {
+      expect(
+        checkDyBundleOutput(gbpFacts, {
+          dealNoteSummary: invalidGbp,
+          dealNextStep: null,
+          replySubject: null,
+          replyBody: 'Chao Anh Hung, ben minh se kiem tra lai nhe.',
+          taskTitle: 'Theo doi bao gia',
+          taskDescription: null,
+        }),
+        invalidGbp,
+      ).toEqual({ kind: 'none', code: 'FIGURES' });
+    }
   });
 });
