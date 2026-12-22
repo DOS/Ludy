@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The minutes templates an organization writes (#3578, part 3; workbench #9838): the settings card of an owner or admin. A template is a name and 1 to 8 sections, each a title and a hint for Vy; the keys
+// The minutes templates an organization writes (#3578, part 3; workbench #9838; hardening #11642): the settings card of an owner or admin. A template is a name and 1 to 8 sections, each a title and a hint for Vy; the keys
 // are code's, made by the kernel. Archive only: an archived template is listed read only and a meeting that used it keeps its own copy. The card says in one line that a template is
 // layout, not a place for names or personal details, because every member reads the active ones and Vy reads the hints.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   SECTIONS_MAX,
@@ -22,6 +22,9 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { ErrorText, RowsSkeleton } from './ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { getCacheEpoch } from '../lib/cache-epoch.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
+import { isImeComposing, type ImeKeyboardEventLike } from '../lib/ime.ts';
 import {
   TEMPLATES_SEARCH_THRESHOLD,
   capacitySummary,
@@ -34,21 +37,141 @@ import {
 } from '../lib/meeting-settings-workbench.ts';
 import { toast } from '../lib/toast.ts';
 
-const refresh = () => {
+interface OrgSnapshot {
+  orgSlug: string;
+  cachedOrgSlug: string;
+  orgId: string;
+  cacheEpoch: number;
+}
+
+function readActiveOrgSlug(): string {
+  const slug = getCurrentOrg();
+  return typeof slug === 'string' ? slug.trim() : '';
+}
+
+function readCachedOrgIdentity(): { orgId: string; slug: string } {
+  if (typeof queryClient.getQueryData !== 'function') return { orgId: '', slug: '' };
+  try {
+    const queryKey = orpc.org.get.queryOptions().queryKey;
+    const data = queryClient.getQueryData<{ orgId?: unknown; slug?: unknown }>(queryKey);
+    return {
+      orgId: typeof data?.orgId === 'string' ? data.orgId.trim() : '',
+      slug: typeof data?.slug === 'string' ? data.slug.trim() : '',
+    };
+  } catch {
+    return { orgId: '', slug: '' };
+  }
+}
+
+function captureOrgSnapshot(): OrgSnapshot {
+  const cached = readCachedOrgIdentity();
+  return {
+    orgSlug: readActiveOrgSlug(),
+    cachedOrgSlug: cached.slug,
+    orgId: cached.orgId,
+    cacheEpoch: getCacheEpoch(queryClient),
+  };
+}
+
+function didOrgIdentityChange(prev: OrgSnapshot, next: OrgSnapshot): boolean {
+  if (prev.cacheEpoch !== next.cacheEpoch) return true;
+  if (prev.orgSlug !== next.orgSlug) return true;
+  if (prev.orgId !== '' && next.orgId !== prev.orgId) return true;
+  if (prev.cachedOrgSlug !== '' && next.cachedOrgSlug !== prev.cachedOrgSlug) return true;
+  if (prev.orgSlug === '' && prev.orgId === '' && prev.cachedOrgSlug === '' && (next.orgId !== '' || next.cachedOrgSlug !== '')) {
+    return true;
+  }
+  return false;
+}
+
+function isSameOrgSnapshot(origin: OrgSnapshot): boolean {
+  return !didOrgIdentityChange(origin, captureOrgSnapshot());
+}
+
+const refresh = (origin: OrgSnapshot) => {
+  if (!isSameOrgSnapshot(origin)) return;
   void queryClient.invalidateQueries({ queryKey: orpc.meetings.template.key() });
 };
 
+function safeTemplateSections(raw: unknown): MinutesTemplateView['sections'] {
+  if (!Array.isArray(raw)) return [];
+  const out: MinutesTemplateView['sections'] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const entry = raw[i];
+    if (!entry || typeof entry !== 'object') continue;
+    const rec = entry as { key?: unknown; title?: unknown; hint?: unknown };
+    const key = typeof rec.key === 'string' && rec.key.trim() !== '' ? rec.key : `section-${i + 1}`;
+    const title = typeof rec.title === 'string' ? rec.title : '';
+    const hint = typeof rec.hint === 'string' ? rec.hint : '';
+    out.push({ key, title, hint });
+  }
+  return out;
+}
+
+function normalizeTemplatesList(raw: unknown): MinutesTemplateView[] {
+  if (!Array.isArray(raw)) return [];
+  const out: MinutesTemplateView[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const rec = entry as Partial<MinutesTemplateView>;
+    if (typeof rec.id !== 'string' || rec.id.trim() === '') continue;
+    out.push({
+      id: rec.id,
+      name: typeof rec.name === 'string' ? rec.name : '',
+      sections: safeTemplateSections(rec.sections),
+      archived: Boolean(rec.archived),
+      createdAt: typeof rec.createdAt === 'string' ? rec.createdAt : '',
+      updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : '',
+    });
+  }
+  return out;
+}
+
 // Focus the first matching control once React has drawn it: a removed or moved control would otherwise drop the keyboard user back to the top of the page (WCAG 2.4.3).
-function focusLater(...ids: string[]): void {
-  requestAnimationFrame(() => {
-    for (const id of ids) {
-      const el = document.getElementById(id);
-      if (el) {
-        el.focus();
-        return;
+// Tracks the scheduled rAF handle so unmount, reset, or a newer focus request cancels any stale pending callback.
+function useFocusLater() {
+  const rafRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+
+  const cancelFocus = useCallback(() => {
+    if (rafRef.current !== null) {
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafRef.current);
       }
+      rafRef.current = null;
     }
-  });
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      cancelFocus();
+    };
+  }, [cancelFocus]);
+
+  const focusLater = useCallback(
+    (...ids: string[]) => {
+      cancelFocus();
+      if (typeof requestAnimationFrame !== 'function' || typeof document === 'undefined') return;
+      const handle = requestAnimationFrame(() => {
+        if (rafRef.current !== handle) return;
+        rafRef.current = null;
+        if (!mountedRef.current) return;
+        for (const id of ids) {
+          const el = document.getElementById(id);
+          if (el && typeof el.focus === 'function') {
+            el.focus();
+            return;
+          }
+        }
+      });
+      rafRef.current = handle;
+    },
+    [cancelFocus],
+  );
+
+  return { focusLater, cancelFocus };
 }
 
 interface DraftSection {
@@ -60,6 +183,7 @@ interface DraftSection {
 
 function TemplateForm({
   template,
+  idPrefix,
   submitLabel,
   pending,
   error,
@@ -67,54 +191,113 @@ function TemplateForm({
   onCancel,
 }: {
   template: MinutesTemplateView | null;
+  idPrefix: string;
   submitLabel: string;
   pending: boolean;
   error: unknown;
-  onSubmit: (name: string, sections: DraftSection[]) => void;
+  onSubmit: (name: string, sections: DraftSection[], onSettled: () => void) => boolean;
   onCancel?: () => void;
 }) {
   const t = useTranslations('minutesTemplates');
   const idBase = template?.id ?? 'new';
-  const [name, setName] = useState(template?.name ?? '');
+  const initialSections = safeTemplateSections(template?.sections);
+  const [name, setName] = useState(typeof template?.name === 'string' ? template.name : '');
   const [sections, setSections] = useState<DraftSection[]>(
-    template ? template.sections.map((s) => ({ key: s.key, title: s.title, hint: s.hint })) : [{ title: '', hint: '' }],
+    initialSections.length > 0
+      ? initialSections.map((s) => ({ key: s.key, title: s.title, hint: s.hint }))
+      : [{ title: '', hint: '' }],
   );
-  const change = (i: number, patch: Partial<DraftSection>) => setSections((all) => all.map((s, at) => (at === i ? { ...s, ...patch } : s)));
+  const { focusLater } = useFocusLater();
+  const composingRef = useRef(false);
+  const submittingRef = useRef(false);
+  const submitSeqRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      submitSeqRef.current += 1;
+      submittingRef.current = false;
+      composingRef.current = false;
+    };
+  }, []);
+
+  const change = (i: number, patch: Partial<DraftSection>) =>
+    setSections((all) => all.map((s, at) => (at === i ? { ...s, ...patch } : s)));
   const move = (i: number, by: -1 | 1) => {
     const j = i + by;
     if (j < 0 || j >= sections.length) return;
+    const last = sections.length - 1;
     setSections((all) => {
+      if (j < 0 || j >= all.length) return all;
       const next = [...all];
       [next[i], next[j]] = [next[j] as DraftSection, next[i] as DraftSection];
       return next;
     });
     // The section went to row j: the same button of that row keeps the keyboard user on it, or its twin when it is now the first or the last.
-    const last = sections.length - 1;
-    focusLater(`mt-${idBase}-${by === -1 ? (j === 0 ? 'down' : 'up') : j === last ? 'up' : 'down'}-${j}`);
+    focusLater(`${idPrefix}-${by === -1 ? (j === 0 ? 'down' : 'up') : j === last ? 'up' : 'down'}-${j}`);
   };
   const remove = (i: number) => {
-    setSections((all) => all.filter((_, at) => at !== i));
+    if (sections.length <= 1) return;
+    const targetIndex = Math.min(i, sections.length - 2);
+    setSections((all) => (all.length <= 1 ? all : all.filter((_, at) => at !== i)));
     // The row that takes its place (or the one before, when it was the last).
-    focusLater(`mt-title-${idBase}-${Math.min(i, sections.length - 2)}`);
+    focusLater(`${idPrefix}-title-${targetIndex}`);
   };
   const duplicateIndexes = duplicateSectionTitleIndexes(sections);
-  const nameLength = codePointLength(cleanTemplateText(name));
+  const cleanedName = cleanTemplateText(name);
+  const nameLength = codePointLength(cleanedName);
   const ready =
-    cleanTemplateText(name) !== '' &&
+    cleanedName !== '' &&
+    nameLength <= TEMPLATE_NAME_MAX &&
     sections.length > 0 &&
-    sections.every((s) => cleanTemplateText(s.title) !== '') &&
+    sections.length <= SECTIONS_MAX &&
+    sections.every((s) => {
+      const cleanedTitle = cleanTemplateText(s.title);
+      const cleanedHint = cleanTemplateText(s.hint);
+      return (
+        cleanedTitle !== '' &&
+        codePointLength(cleanedTitle) <= SECTION_TITLE_MAX &&
+        codePointLength(cleanedHint) <= SECTION_HINT_MAX
+      );
+    }) &&
     duplicateIndexes.size === 0;
   return (
     <form
       className="mt-3 space-y-3 rounded-lg border p-3"
+      onCompositionStart={() => {
+        composingRef.current = true;
+      }}
+      onCompositionEnd={() => {
+        composingRef.current = false;
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' && (composingRef.current || isImeComposing(e))) {
+          e.preventDefault();
+        }
+      }}
       onSubmit={(e) => {
         e.preventDefault();
-        if (ready) onSubmit(name, sections);
+        if (composingRef.current || isImeComposing(e as unknown as ImeKeyboardEventLike)) return;
+        if (!ready || pending || submittingRef.current) return;
+        const normalizedSections: DraftSection[] = sections.map((s) => {
+          const title = cleanTemplateText(s.title);
+          const hint = cleanTemplateText(s.hint);
+          return s.key !== undefined ? { key: s.key, title, hint } : { title, hint };
+        });
+        const seq = ++submitSeqRef.current;
+        submittingRef.current = true;
+        const started = onSubmit(cleanedName, normalizedSections, () => {
+          if (submitSeqRef.current === seq) {
+            submittingRef.current = false;
+          }
+        });
+        if (!started && submitSeqRef.current === seq) {
+          submittingRef.current = false;
+        }
       }}
     >
       <div className="space-y-1">
         <div className="flex items-center justify-between gap-2">
-          <label htmlFor={`mt-name-${idBase}`} className="text-xs font-medium">
+          <label htmlFor={`${idPrefix}-name`} className="text-xs font-medium">
             {t('name')}
           </label>
           <span
@@ -125,10 +308,11 @@ function TemplateForm({
           </span>
         </div>
         <Input
-          id={`mt-name-${idBase}`}
+          id={`${idPrefix}-name`}
           className="max-md:min-h-11"
           value={name}
           maxLength={TEMPLATE_NAME_MAX}
+          aria-invalid={nameLength > TEMPLATE_NAME_MAX || undefined}
           onChange={(e) => setName(e.target.value)}
         />
       </div>
@@ -149,7 +333,7 @@ function TemplateForm({
             <li key={s.key ?? `new-${i}`} className="space-y-1 rounded border p-2" data-testid="minutes-template-section">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <label htmlFor={`mt-title-${idBase}-${i}`} className="text-xs font-medium">
+                  <label htmlFor={`${idPrefix}-title-${i}`} className="text-xs font-medium">
                     {t('sectionTitle', { n: String(i + 1) })}
                   </label>
                   <span className={`text-xs tabular-nums ${titleLength > SECTION_TITLE_MAX ? 'text-destructive' : 'text-muted-foreground'}`}>
@@ -159,7 +343,7 @@ function TemplateForm({
                 <div className="flex gap-1">
                   <Button
                     type="button"
-                    id={`mt-${idBase}-up-${i}`}
+                    id={`${idPrefix}-up-${i}`}
                     size="sm"
                     variant="ghost"
                     className="max-md:min-h-11 max-md:min-w-11"
@@ -171,7 +355,7 @@ function TemplateForm({
                   </Button>
                   <Button
                     type="button"
-                    id={`mt-${idBase}-down-${i}`}
+                    id={`${idPrefix}-down-${i}`}
                     size="sm"
                     variant="ghost"
                     className="max-md:min-h-11 max-md:min-w-11"
@@ -195,21 +379,21 @@ function TemplateForm({
                 </div>
               </div>
               <Input
-                id={`mt-title-${idBase}-${i}`}
+                id={`${idPrefix}-title-${i}`}
                 className="max-md:min-h-11"
                 value={s.title}
                 maxLength={SECTION_TITLE_MAX}
-                aria-invalid={isDuplicateTitle || undefined}
-                aria-describedby={isDuplicateTitle ? `mt-dup-${idBase}-${i}` : undefined}
+                aria-invalid={isDuplicateTitle || titleLength > SECTION_TITLE_MAX || undefined}
+                aria-describedby={isDuplicateTitle ? `${idPrefix}-dup-${i}` : undefined}
                 onChange={(e) => change(i, { title: e.target.value })}
               />
               {isDuplicateTitle && (
-                <p id={`mt-dup-${idBase}-${i}`} className="text-xs text-destructive" role="alert" data-testid="minutes-templates-duplicate-section">
+                <p id={`${idPrefix}-dup-${i}`} className="text-xs text-destructive" role="alert" data-testid="minutes-templates-duplicate-section">
                   {t('duplicateSectionTitle')}
                 </p>
               )}
               <div className="flex items-center justify-between gap-2">
-                <label htmlFor={`mt-hint-${idBase}-${i}`} className="text-xs font-medium text-muted-foreground">
+                <label htmlFor={`${idPrefix}-hint-${i}`} className="text-xs font-medium text-muted-foreground">
                   {t('sectionHint')}
                 </label>
                 <span className={`text-xs tabular-nums ${hintLength > SECTION_HINT_MAX ? 'text-destructive' : 'text-muted-foreground'}`}>
@@ -217,9 +401,10 @@ function TemplateForm({
                 </span>
               </div>
               <Textarea
-                id={`mt-hint-${idBase}-${i}`}
+                id={`${idPrefix}-hint-${i}`}
                 value={s.hint}
                 maxLength={SECTION_HINT_MAX}
+                aria-invalid={hintLength > SECTION_HINT_MAX || undefined}
                 rows={2}
                 onChange={(e) => change(i, { hint: e.target.value })}
               />
@@ -236,13 +421,15 @@ function TemplateForm({
           className="max-md:min-h-11 max-md:min-w-11"
           disabled={sections.length >= SECTIONS_MAX}
           onClick={() => {
-            setSections((all) => [...all, { title: '', hint: '' }]);
-            focusLater(`mt-title-${idBase}-${sections.length}`);
+            if (sections.length >= SECTIONS_MAX) return;
+            const nextIndex = sections.length;
+            setSections((all) => (all.length >= SECTIONS_MAX ? all : [...all, { title: '', hint: '' }]));
+            focusLater(`${idPrefix}-title-${nextIndex}`);
           }}
         >
           {t('addSection')}
         </Button>
-        <Button type="submit" size="sm" className="max-md:min-h-11 max-md:min-w-11" loading={pending} disabled={!ready}>
+        <Button type="submit" size="sm" className="max-md:min-h-11 max-md:min-w-11" loading={pending} disabled={!ready || pending}>
           {submitLabel}
         </Button>
         {onCancel && (
@@ -257,50 +444,196 @@ function TemplateForm({
 
 function TemplateRow({
   template,
+  cardId,
   canDuplicate,
   activeNames,
 }: {
   template: MinutesTemplateView;
+  cardId: string;
   canDuplicate: boolean;
   activeNames: readonly string[];
 }) {
   const t = useTranslations('minutesTemplates');
   const [editing, setEditing] = useState(false);
+  const [updateError, setUpdateError] = useState<unknown>(null);
+  const [archiveError, setArchiveError] = useState<unknown>(null);
+  const [duplicateError, setDuplicateError] = useState<unknown>(null);
+  const mountedRef = useRef(true);
+  const templateIdRef = useRef(template.id);
+  templateIdRef.current = template.id;
+  const updateInFlightRef = useRef(false);
+  const updateSeqRef = useRef(0);
+  const archiveInFlightRef = useRef(false);
+  const archiveSeqRef = useRef(0);
+  const duplicateInFlightRef = useRef(false);
+  const duplicateSeqRef = useRef(0);
+  const { focusLater, cancelFocus } = useFocusLater();
+
+  const nameTextId = `${cardId}-mt-name-text-${template.id}`;
+  const editId = `${cardId}-mt-edit-${template.id}`;
+  const formIdPrefix = `${cardId}-mt-${template.id}`;
+  const formNameId = `${formIdPrefix}-name`;
+  const sections = safeTemplateSections(template.sections);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      updateSeqRef.current += 1;
+      archiveSeqRef.current += 1;
+      duplicateSeqRef.current += 1;
+      updateInFlightRef.current = false;
+      archiveInFlightRef.current = false;
+      duplicateInFlightRef.current = false;
+      cancelFocus();
+    };
+  }, [cancelFocus]);
+
   const update = useMutation({
-    mutationFn: (v: { name: string; sections: DraftSection[] }) =>
-      orpc.meetings.template.update.call({ templateId: template.id, name: v.name, sections: v.sections }),
-    onSuccess: () => {
+    mutationFn: (v: {
+      templateId: string;
+      name: string;
+      sections: DraftSection[];
+      org: OrgSnapshot;
+      seq: number;
+      onDone: () => void;
+    }) => orpc.meetings.template.update.call({ templateId: v.templateId, name: v.name, sections: v.sections }),
+    onSuccess: (_data, vars) => {
+      refresh(vars.org);
+      if (
+        !mountedRef.current ||
+        updateSeqRef.current !== vars.seq ||
+        templateIdRef.current !== vars.templateId ||
+        !isSameOrgSnapshot(vars.org)
+      ) {
+        return;
+      }
+      setUpdateError(null);
       setEditing(false);
-      refresh();
       toast(t('saved'), 'success');
-      focusLater(`mt-edit-${template.id}`);
+      focusLater(editId);
+    },
+    onError: (err, vars) => {
+      if (
+        !mountedRef.current ||
+        updateSeqRef.current !== vars.seq ||
+        templateIdRef.current !== vars.templateId ||
+        !isSameOrgSnapshot(vars.org)
+      ) {
+        return;
+      }
+      setUpdateError(err);
+    },
+    onSettled: (_data, _err, vars) => {
+      if (updateSeqRef.current === vars.seq) {
+        updateInFlightRef.current = false;
+      }
+      vars.onDone();
     },
   });
+
   const archive = useMutation({
-    mutationFn: () => orpc.meetings.template.archive.call({ templateId: template.id }),
-    onSuccess: () => {
-      refresh();
+    mutationFn: (v: { templateId: string; org: OrgSnapshot; seq: number }) =>
+      orpc.meetings.template.archive.call({ templateId: v.templateId }),
+    onSuccess: (_data, vars) => {
+      refresh(vars.org);
+      if (
+        !mountedRef.current ||
+        archiveSeqRef.current !== vars.seq ||
+        templateIdRef.current !== vars.templateId ||
+        !isSameOrgSnapshot(vars.org)
+      ) {
+        return;
+      }
+      setArchiveError(null);
+      setEditing(false);
       toast(t('archivedDone'), 'success');
       // Its Edit and Archive buttons are gone: the focus goes to the template's name.
-      focusLater(`mt-name-text-${template.id}`);
+      focusLater(nameTextId);
+    },
+    onError: (err, vars) => {
+      if (
+        !mountedRef.current ||
+        archiveSeqRef.current !== vars.seq ||
+        templateIdRef.current !== vars.templateId ||
+        !isSameOrgSnapshot(vars.org)
+      ) {
+        return;
+      }
+      setArchiveError(err);
+    },
+    onSettled: (_data, _err, vars) => {
+      if (archiveSeqRef.current === vars.seq) {
+        archiveInFlightRef.current = false;
+      }
     },
   });
+
   const duplicate = useMutation({
-    mutationFn: () => orpc.meetings.template.create.call(duplicateTemplatePayload(template, t('copySuffix'), activeNames)),
-    onSuccess: () => {
-      refresh();
+    mutationFn: (v: {
+      payload: { name: string; sections: Array<{ title: string; hint: string }> };
+      org: OrgSnapshot;
+      seq: number;
+    }) => orpc.meetings.template.create.call(v.payload),
+    onSuccess: (_data, vars) => {
+      refresh(vars.org);
+      if (!mountedRef.current || duplicateSeqRef.current !== vars.seq || !isSameOrgSnapshot(vars.org)) {
+        return;
+      }
+      setDuplicateError(null);
       toast(t('duplicated'), 'success');
     },
+    onError: (err, vars) => {
+      if (!mountedRef.current || duplicateSeqRef.current !== vars.seq || !isSameOrgSnapshot(vars.org)) {
+        return;
+      }
+      setDuplicateError(err);
+    },
+    onSettled: (_data, _err, vars) => {
+      if (duplicateSeqRef.current === vars.seq) {
+        duplicateInFlightRef.current = false;
+      }
+    },
   });
+
+  const handleUpdate = (nextName: string, nextSections: DraftSection[], onDone: () => void): boolean => {
+    if (updateInFlightRef.current || update.isPending || template.archived) return false;
+    const org = captureOrgSnapshot();
+    const seq = ++updateSeqRef.current;
+    updateInFlightRef.current = true;
+    setUpdateError(null);
+    update.mutate({ templateId: template.id, name: nextName, sections: nextSections, org, seq, onDone });
+    return true;
+  };
+
+  const handleArchive = () => {
+    if (archiveInFlightRef.current || archive.isPending || template.archived) return;
+    const org = captureOrgSnapshot();
+    const seq = ++archiveSeqRef.current;
+    archiveInFlightRef.current = true;
+    setArchiveError(null);
+    archive.mutate({ templateId: template.id, org, seq });
+  };
+
+  const handleDuplicate = () => {
+    if (duplicateInFlightRef.current || duplicate.isPending || !canDuplicate || sections.length === 0) return;
+    const payload = duplicateTemplatePayload({ name: template.name, sections }, t('copySuffix'), activeNames);
+    const org = captureOrgSnapshot();
+    const seq = ++duplicateSeqRef.current;
+    duplicateInFlightRef.current = true;
+    setDuplicateError(null);
+    duplicate.mutate({ payload, org, seq });
+  };
+
   return (
     <li className="py-3" data-testid="minutes-template">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           {/* React renders the name as text: markup typed into it is shown as typed. */}
-          <p id={`mt-name-text-${template.id}`} tabIndex={-1} className="text-sm font-medium outline-none">
+          <p id={nameTextId} tabIndex={-1} className="text-sm font-medium outline-none">
             {template.name}
           </p>
-          <p className="text-xs text-muted-foreground">{t('sectionCount', { count: template.sections.length })}</p>
+          <p className="text-xs text-muted-foreground">{t('sectionCount', { count: sections.length })}</p>
         </div>
         {template.archived ? (
           <div className="flex flex-wrap items-center gap-2">
@@ -312,9 +645,10 @@ function TemplateRow({
                 variant="outline"
                 className="max-md:min-h-11 max-md:min-w-11"
                 loading={duplicate.isPending}
-                aria-describedby={`mt-name-text-${template.id}`}
+                disabled={duplicate.isPending || sections.length === 0}
+                aria-describedby={nameTextId}
                 data-testid="minutes-templates-duplicate"
-                onClick={() => duplicate.mutate()}
+                onClick={handleDuplicate}
               >
                 {t('duplicate')}
               </Button>
@@ -324,14 +658,21 @@ function TemplateRow({
           <div className="flex flex-wrap gap-2">
             {/* Every row has the same words: the template's name is the button's description, so a screen reader hears which one it is on. */}
             <Button
-              id={`mt-edit-${template.id}`}
+              id={editId}
+              type="button"
               size="sm"
               variant="outline"
               className="max-md:min-h-11 max-md:min-w-11"
               aria-expanded={editing}
-              aria-describedby={`mt-name-text-${template.id}`}
+              aria-describedby={nameTextId}
+              disabled={archive.isPending}
               onClick={() => {
-                if (!editing) focusLater(`mt-name-${template.id}`);
+                if (!editing) {
+                  setUpdateError(null);
+                  focusLater(formNameId);
+                } else {
+                  setUpdateError(null);
+                }
                 setEditing((v) => !v);
               }}
             >
@@ -344,16 +685,26 @@ function TemplateRow({
                 variant="outline"
                 className="max-md:min-h-11 max-md:min-w-11"
                 loading={duplicate.isPending}
-                aria-describedby={`mt-name-text-${template.id}`}
+                disabled={duplicate.isPending || archive.isPending || sections.length === 0}
+                aria-describedby={nameTextId}
                 data-testid="minutes-templates-duplicate"
-                onClick={() => duplicate.mutate()}
+                onClick={handleDuplicate}
               >
                 {t('duplicate')}
               </Button>
             )}
             <ConfirmDialog
+              disabled={archive.isPending}
               render={
-                <Button size="sm" variant="outline" className="max-md:min-h-11 max-md:min-w-11" aria-describedby={`mt-name-text-${template.id}`}>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  loading={archive.isPending}
+                  disabled={archive.isPending}
+                  className="max-md:min-h-11 max-md:min-w-11"
+                  aria-describedby={nameTextId}
+                >
                   {t('archive')}
                 </Button>
               }
@@ -361,30 +712,32 @@ function TemplateRow({
               description={t('archiveDescription')}
               confirm={t('archiveConfirm')}
               destructive
-              onConfirm={() => archive.mutate()}
+              onConfirm={handleArchive}
             />
           </div>
         )}
       </div>
-      {!editing && (
+      {!editing && sections.length > 0 && (
         <ol className="mt-2 list-decimal space-y-0.5 pl-5 text-xs text-muted-foreground">
-          {template.sections.map((s) => (
+          {sections.map((s) => (
             <li key={s.key}>{s.title}</li>
           ))}
         </ol>
       )}
-      {archive.error ? <ErrorText>{errorMessage(archive.error)}</ErrorText> : null}
-      {duplicate.error ? <ErrorText>{errorMessage(duplicate.error)}</ErrorText> : null}
+      {archiveError ? <ErrorText>{errorMessage(archiveError)}</ErrorText> : null}
+      {duplicateError ? <ErrorText>{errorMessage(duplicateError)}</ErrorText> : null}
       {editing && !template.archived && (
         <TemplateForm
           template={template}
+          idPrefix={formIdPrefix}
           submitLabel={t('save')}
           pending={update.isPending}
-          error={update.error}
-          onSubmit={(name, sections) => update.mutate({ name, sections })}
+          error={updateError}
+          onSubmit={handleUpdate}
           onCancel={() => {
+            setUpdateError(null);
             setEditing(false);
-            focusLater(`mt-edit-${template.id}`);
+            focusLater(editId);
           }}
         />
       )}
@@ -392,49 +745,119 @@ function TemplateRow({
   );
 }
 
-function NewTemplate({ activeCount }: { activeCount: number }) {
+function NewTemplate({
+  activeCount,
+  cardId,
+  openButtonId,
+}: {
+  activeCount: number;
+  cardId: string;
+  openButtonId: string;
+}) {
   const t = useTranslations('minutesTemplates');
   const [open, setOpen] = useState(false);
   const [round, setRound] = useState(0);
+  const [createError, setCreateError] = useState<unknown>(null);
+  const mountedRef = useRef(true);
+  const createInFlightRef = useRef(false);
+  const createSeqRef = useRef(0);
+  const { focusLater, cancelFocus } = useFocusLater();
+
+  const formIdPrefix = `${cardId}-mt-new`;
+  const formNameId = `${formIdPrefix}-name`;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      createSeqRef.current += 1;
+      createInFlightRef.current = false;
+      cancelFocus();
+    };
+  }, [cancelFocus]);
+
   const create = useMutation({
-    mutationFn: (v: { name: string; sections: DraftSection[] }) =>
-      orpc.meetings.template.create.call({ name: v.name, sections: v.sections.map(({ title, hint }) => ({ title, hint })) }),
-    onSuccess: () => {
+    mutationFn: (v: {
+      name: string;
+      sections: DraftSection[];
+      org: OrgSnapshot;
+      seq: number;
+      onDone: () => void;
+    }) =>
+      orpc.meetings.template.create.call({
+        name: v.name,
+        sections: v.sections.map(({ title, hint }) => ({ title, hint })),
+      }),
+    onSuccess: (_data, vars) => {
+      refresh(vars.org);
+      if (!mountedRef.current || createSeqRef.current !== vars.seq || !isSameOrgSnapshot(vars.org)) {
+        return;
+      }
+      setCreateError(null);
       setOpen(false);
       setRound((r) => r + 1);
-      refresh();
       toast(t('created'), 'success');
-      focusLater('mt-new-open');
+      focusLater(openButtonId);
+    },
+    onError: (err, vars) => {
+      if (!mountedRef.current || createSeqRef.current !== vars.seq || !isSameOrgSnapshot(vars.org)) {
+        return;
+      }
+      setCreateError(err);
+    },
+    onSettled: (_data, _err, vars) => {
+      if (createSeqRef.current === vars.seq) {
+        createInFlightRef.current = false;
+      }
+      vars.onDone();
     },
   });
-  if (activeCount >= TEMPLATES_ACTIVE_MAX) return <p className="mt-3 text-xs text-muted-foreground">{t('limit', { max: String(TEMPLATES_ACTIVE_MAX) })}</p>;
-  if (!open)
+
+  const handleCreate = (nextName: string, nextSections: DraftSection[], onDone: () => void): boolean => {
+    if (createInFlightRef.current || create.isPending || activeCount >= TEMPLATES_ACTIVE_MAX) return false;
+    const org = captureOrgSnapshot();
+    const seq = ++createSeqRef.current;
+    createInFlightRef.current = true;
+    setCreateError(null);
+    create.mutate({ name: nextName, sections: nextSections, org, seq, onDone });
+    return true;
+  };
+
+  if (activeCount >= TEMPLATES_ACTIVE_MAX) {
+    return <p className="mt-3 text-xs text-muted-foreground">{t('limit', { max: String(TEMPLATES_ACTIVE_MAX) })}</p>;
+  }
+  if (!open) {
     return (
       <Button
-        id="mt-new-open"
+        id={openButtonId}
+        type="button"
         className="mt-3 max-md:min-h-11 max-md:min-w-11"
         size="sm"
         variant="outline"
         aria-expanded={false}
         onClick={() => {
+          setCreateError(null);
           setOpen(true);
-          focusLater('mt-name-new');
+          focusLater(formNameId);
         }}
       >
         {t('create')}
       </Button>
     );
+  }
   return (
     <TemplateForm
       key={round}
       template={null}
+      idPrefix={formIdPrefix}
       submitLabel={t('createSubmit')}
       pending={create.isPending}
-      error={create.error}
-      onSubmit={(name, sections) => create.mutate({ name, sections })}
+      error={createError}
+      onSubmit={handleCreate}
       onCancel={() => {
+        setCreateError(null);
         setOpen(false);
-        focusLater('mt-new-open');
+        focusLater(openButtonId);
       }}
     />
   );
@@ -443,10 +866,98 @@ function NewTemplate({ activeCount }: { activeCount: number }) {
 // Owners and admins only: the commands are theirs (meetings.template.create, update, archive); every member reads the active templates in the meeting's picker.
 export function MinutesTemplatesCard() {
   const t = useTranslations('minutesTemplates');
+  const tc = useTranslations('common');
+  const cardId = useId();
+  const titleId = `${cardId}-minutes-templates-title`;
+  const filterAllId = `${cardId}-mt-filter-all`;
+  const searchId = `${cardId}-mt-search`;
+  const newOpenId = `${cardId}-mt-new-open`;
+
+  // Passively subscribe to cached org identity so org switches re-render and reset local workbench state without triggering extra fetches.
+  useQuery({ ...orpc.org.get.queryOptions(), enabled: false });
   const list = useQuery(orpc.meetings.template.list.queryOptions({ input: {} }));
+
   const [statusFilter, setStatusFilter] = useState<TemplateStatusFilter>('all');
   const [query, setQuery] = useState('');
-  const templates = list.data?.templates ?? [];
+  const [orgGeneration, setOrgGeneration] = useState(0);
+  const [retryingList, setRetryingList] = useState(false);
+  const [lastListError, setLastListError] = useState<unknown>(null);
+
+  const mountedRef = useRef(true);
+  const retryingListRef = useRef(false);
+  const retryListReqRef = useRef(0);
+  const { focusLater, cancelFocus } = useFocusLater();
+
+  const currentOrg = captureOrgSnapshot();
+  const prevOrgRef = useRef<OrgSnapshot>(currentOrg);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      retryListReqRef.current += 1;
+      retryingListRef.current = false;
+      cancelFocus();
+    };
+  }, [cancelFocus]);
+
+  useEffect(() => {
+    const prev = prevOrgRef.current;
+    const next: OrgSnapshot = {
+      orgSlug: currentOrg.orgSlug,
+      cachedOrgSlug: currentOrg.cachedOrgSlug,
+      orgId: currentOrg.orgId,
+      cacheEpoch: currentOrg.cacheEpoch,
+    };
+    if (didOrgIdentityChange(prev, next)) {
+      prevOrgRef.current = next;
+      cancelFocus();
+      retryListReqRef.current += 1;
+      retryingListRef.current = false;
+      setRetryingList(false);
+      setLastListError(null);
+      setStatusFilter('all');
+      setQuery('');
+      setOrgGeneration((g) => g + 1);
+    } else if ((prev.orgId === '' && next.orgId !== '') || (prev.cachedOrgSlug === '' && next.cachedOrgSlug !== '')) {
+      prevOrgRef.current = next;
+    }
+  }, [currentOrg.orgSlug, currentOrg.cachedOrgSlug, currentOrg.orgId, currentOrg.cacheEpoch, cancelFocus]);
+
+  useEffect(() => {
+    if (list.error) {
+      setLastListError(list.error);
+    } else if (list.data !== undefined && !list.isFetching) {
+      setLastListError(null);
+    }
+  }, [list.error, list.data, list.isFetching]);
+
+  const handleRetryList = () => {
+    if (retryingListRef.current || list.isFetching) return;
+    const origin = captureOrgSnapshot();
+    const reqId = ++retryListReqRef.current;
+    retryingListRef.current = true;
+    setLastListError((prev: unknown) => list.error ?? prev);
+    setRetryingList(true);
+    let pending: Promise<unknown>;
+    try {
+      pending = Promise.resolve(list.refetch({ cancelRefetch: false }));
+    } catch {
+      pending = Promise.resolve();
+    }
+    void pending.finally(() => {
+      if (retryListReqRef.current === reqId) {
+        retryingListRef.current = false;
+      }
+      if (mountedRef.current && isSameOrgSnapshot(origin) && retryListReqRef.current === reqId) {
+        setRetryingList(false);
+      }
+    });
+  };
+
+  const activeListError = list.error ?? (retryingList ? lastListError : null);
+  const showListError = Boolean(activeListError);
+  const templates = normalizeTemplatesList(list.data?.templates);
   const counts = templateCounts(templates);
   const activeNames = templates.filter((tpl) => !tpl.archived).map((tpl) => tpl.name);
   const capacity = capacitySummary(counts.active, TEMPLATES_ACTIVE_MAX);
@@ -456,12 +967,12 @@ export function MinutesTemplatesCard() {
   const filtered = filterMinutesTemplates(templates, { status: statusFilter, query });
   const barTone = capacity.tone === 'full' ? 'bg-destructive' : capacity.tone === 'warning' ? 'bg-warning' : 'bg-primary';
   return (
-    <Card role="region" aria-labelledby="minutes-templates-title" className="block p-4" data-testid="minutes-templates-card">
+    <Card role="region" aria-labelledby={titleId} className="block p-4" data-testid="minutes-templates-card">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 id="minutes-templates-title" className="text-sm font-medium text-muted-foreground">
+        <h2 id={titleId} className="text-sm font-medium text-muted-foreground">
           {t('title')}
         </h2>
-        {!list.isLoading && !list.error && (
+        {!list.isLoading && !showListError && (
           <div className="flex items-center gap-2">
             <Badge variant={capacity.tone === 'full' ? 'destructive' : 'outline'} data-testid="minutes-templates-capacity-badge">
               {t('capacityBadge', { active: String(counts.active), max: String(TEMPLATES_ACTIVE_MAX) })}
@@ -482,10 +993,26 @@ export function MinutesTemplatesCard() {
       </div>
       <p className="mt-2 text-sm text-muted-foreground">{t('intro')}</p>
       <p className="mt-1 text-sm font-medium">{t('noPersonalData')}</p>
-      {list.isLoading ? (
+      {list.isLoading && !showListError ? (
         <RowsSkeleton />
-      ) : list.error ? (
-        <ErrorText>{errorMessage(list.error)}</ErrorText>
+      ) : showListError ? (
+        <div className="mt-3 space-y-2" data-testid="minutes-templates-error">
+          <div role="alert" aria-live="assertive">
+            <ErrorText>{errorMessage(activeListError)}</ErrorText>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="max-md:min-h-11 max-md:min-w-11"
+            loading={retryingList || list.isFetching}
+            disabled={retryingList || list.isFetching}
+            data-testid="minutes-templates-retry"
+            onClick={handleRetryList}
+          >
+            {tc('retry')}
+          </Button>
+        </div>
       ) : (
         <>
           {templates.length > 0 && (showStatusFilters || showSearch) && (
@@ -493,7 +1020,7 @@ export function MinutesTemplatesCard() {
               {showStatusFilters && (
                 <div role="group" aria-label={t('filterLabel')} className="flex flex-wrap items-center gap-1.5" data-testid="minutes-templates-filters">
                   <Button
-                    id="mt-filter-all"
+                    id={filterAllId}
                     type="button"
                     size="sm"
                     variant={statusFilter === 'all' ? 'secondary' : 'outline'}
@@ -530,11 +1057,11 @@ export function MinutesTemplatesCard() {
               )}
               {showSearch && (
                 <div className="flex flex-wrap items-center gap-2">
-                  <label htmlFor="mt-search" className="sr-only">
+                  <label htmlFor={searchId} className="sr-only">
                     {t('searchLabel')}
                   </label>
                   <Input
-                    id="mt-search"
+                    id={searchId}
                     type="search"
                     className="w-56 max-w-full max-md:min-h-11"
                     placeholder={t('searchPlaceholder')}
@@ -551,7 +1078,7 @@ export function MinutesTemplatesCard() {
                       data-testid="minutes-templates-search-clear"
                       onClick={() => {
                         setQuery('');
-                        focusLater('mt-search', 'mt-filter-all', 'mt-new-open');
+                        focusLater(searchId, filterAllId, newOpenId);
                       }}
                     >
                       {t('clearSearch')}
@@ -578,7 +1105,7 @@ export function MinutesTemplatesCard() {
                 onClick={() => {
                   setStatusFilter('all');
                   setQuery('');
-                  focusLater('mt-search', 'mt-filter-all', 'mt-new-open');
+                  focusLater(searchId, filterAllId, newOpenId);
                 }}
               >
                 {t('filterReset')}
@@ -587,11 +1114,17 @@ export function MinutesTemplatesCard() {
           ) : (
             <ul className="mt-3 divide-y">
               {filtered.map((tpl) => (
-                <TemplateRow key={tpl.id} template={tpl} canDuplicate={counts.active < TEMPLATES_ACTIVE_MAX} activeNames={activeNames} />
+                <TemplateRow
+                  key={`${orgGeneration}:${tpl.id}`}
+                  template={tpl}
+                  cardId={cardId}
+                  canDuplicate={counts.active < TEMPLATES_ACTIVE_MAX}
+                  activeNames={activeNames}
+                />
               ))}
             </ul>
           )}
-          <NewTemplate activeCount={counts.active} />
+          <NewTemplate key={orgGeneration} activeCount={counts.active} cardId={cardId} openButtonId={newOpenId} />
         </>
       )}
     </Card>
