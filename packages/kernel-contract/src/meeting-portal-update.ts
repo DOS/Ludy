@@ -170,6 +170,8 @@ const UNSEEN_CHARS = new RegExp(
 // A mark drawn over or around a digit (a keycap, a strike) leaves the digit readable.
 const DIGIT_MARKS = new RegExp('(\\d)[\\u0300-\\u036f\\u20d0-\\u20f0]+', 'gu');
 
+// A phone prefix in brackets, (0912) or (+84). Other brackets stay: 200 (2014) is two numbers.
+const PHONE_PREFIX = /\((0\d{1,3}|\+?84)\)(?=[ .-]?\d)/gu;
 const DASHES = /[\u2010-\u2015\u2212]/gu;
 
 // Digits joined by dots, slashes or hyphens, read as one token: 09.12.20.12.34 is a phone number, not the date 09.12.20 with something after it.
@@ -209,6 +211,8 @@ function isRangeToken(token: string): boolean {
   if (/^20\d{2}-20\d{2}$/u.test(token)) return true;
   const iso = token.split('/');
   if (iso.length === 2 && iso.every((day) => /^\d{4}-/u.test(day) && isDateToken(day))) return true;
+  const pair = /^(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}-\d{1,2}-\d{4})-(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}-\d{1,2}-\d{4})$/u.exec(token);
+  if (pair) return isDateToken(pair[1] ?? '') && isDateToken(pair[2] ?? '');
   const ends = token.split('-');
   const [start, end] = [ends[0] ?? '', ends[1] ?? ''];
   if (ends.length !== 2) return false;
@@ -233,7 +237,7 @@ function holdsContactOrAmount(text: string): boolean {
     // Only a date with its whole year is never an amount: 5/10/20 or 1.5-2.5 can be days or prices, and the unit after them tells.
     if (CONTACT_OR_AMOUNT.test(withoutTokens(plain, isFullDateToken))) return true;
     // A phone number is also written with other dashes and with its prefix in brackets. A date or a range is not one.
-    const joined = plain.replace(DASHES, '-').replace(/[()]/gu, '');
+    const joined = plain.replace(DASHES, '-').replace(PHONE_PREFIX, '$1');
     return BARE_DIGITS.test(withoutTokens(joined, (token) => isDateToken(token) || isRangeToken(token)));
   });
 }
