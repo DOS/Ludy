@@ -21,6 +21,7 @@ import { MeetingPlatforms } from '../../components/meeting-platforms.tsx';
 import { GlossaryCard } from '../../components/glossary-card.tsx';
 import { MinutesTemplatesCard } from '../../components/minutes-templates.tsx';
 import { OrgApiKeysCard } from '../../components/org-api-keys-card.tsx';
+import { ExternalMcpConnectorsCard } from '../../components/external-mcp-connectors.tsx';
 import { EmailWebhooksCard } from '../../components/email-webhooks-card.tsx';
 import { OrgAppsCard } from '../../components/org-apps.tsx';
 import { OrgExtensionDevices } from '../../components/org-extension-devices.tsx';
@@ -448,6 +449,15 @@ export function SettingsConnectionsPage() {
               </Link>
             </Card>
           )}
+          {/* Pillar 3 External MCP Connectors (#11758): collapsed by default so Connections stays compact. */}
+          <SettingsSection
+            id="external-mcp-connectors"
+            title={root('externalMcp.sectionTitle')}
+            cards={[]}
+            defaultOpen={false}
+          >
+            <ExternalMcpConnectorsCard key={`external-mcp:${org.slug}`} canManage={canManage} />
+          </SettingsSection>
         </>
       )}
     </SettingsFrame>

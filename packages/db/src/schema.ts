@@ -466,6 +466,36 @@ export type ExternalCallTable = Refine<
   }
 >;
 
+// Pillar 3 External MCP Connectors (#11758).
+export const EXTERNAL_MCP_AUTH_MODES = ['none', 'bearer', 'oauth_bearer'] as const;
+export type ExternalMcpAuthMode = (typeof EXTERNAL_MCP_AUTH_MODES)[number];
+export const EXTERNAL_MCP_SERVER_STATUSES = ['pending', 'connected', 'error', 'disabled'] as const;
+export type ExternalMcpServerStatus = (typeof EXTERNAL_MCP_SERVER_STATUSES)[number];
+export const EXTERNAL_MCP_TOOL_ACCESS_MODES = ['read_only', 'approval_required'] as const;
+export type ExternalMcpToolAccessMode = (typeof EXTERNAL_MCP_TOOL_ACCESS_MODES)[number];
+export const EXTERNAL_MCP_PROPOSAL_STATUSES = ['pending', 'approved', 'rejected', 'executed', 'failed'] as const;
+export type ExternalMcpProposalStatus = (typeof EXTERNAL_MCP_PROPOSAL_STATUSES)[number];
+
+export type ExternalMcpServerTable = Refine<
+  G.KernelExternalMcpServerTable,
+  {
+    auth_mode: Generated<ExternalMcpAuthMode>;
+    status: Generated<ExternalMcpServerStatus>;
+  }
+>;
+export type ExternalMcpToolTable = Refine<
+  G.KernelExternalMcpToolTable,
+  {
+    access_mode: Generated<ExternalMcpToolAccessMode>;
+  }
+>;
+export type ExternalMcpActionProposalTable = Refine<
+  G.KernelExternalMcpActionProposalTable,
+  {
+    status: Generated<ExternalMcpProposalStatus>;
+  }
+>;
+
 // Outbound mail (Email plan §3.2-3.3, #538): one row per mail, and the addresses an org must not mail.
 export const MAIL_STREAMS = ['system', 'transactional', 'marketing'] as const;
 export const MAIL_STATUSES = ['queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'suppressed', 'failed', 'ambiguous'] as const;
@@ -4945,6 +4975,9 @@ type Refined = Tables<{
   'ludy_kernel.conversation_draft': ConversationDraftTable;
   'ludy_kernel.conversation_note': ConversationNoteTable;
   'ludy_kernel.external_call': ExternalCallTable;
+  'ludy_kernel.external_mcp_action_proposal': ExternalMcpActionProposalTable;
+  'ludy_kernel.external_mcp_server': ExternalMcpServerTable;
+  'ludy_kernel.external_mcp_tool': ExternalMcpToolTable;
   'ludy_kernel.activity': ActivityTable;
   'ludy_kernel.member_availability': MemberAvailabilityTable;
   'ludy_kernel.member_permission_override': MemberPermissionOverrideTable;

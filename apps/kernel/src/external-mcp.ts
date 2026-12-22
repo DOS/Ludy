@@ -1,0 +1,341 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Pillar 3 External MCP Connectors kernel edge service (#11758).
+// Seals and opens bearer/OAuth tokens with CredentialBroker (bound to orgId + serverId),
+// performs SSRF-guarded outbound MCP JSON-RPC calls via @ludy/kernel-runtime guardedRequest,
+// and executes Vy (gm) read-only calls under the AI budget meter with tainted-output fencing.
+import { randomUUID } from 'node:crypto';
+import {
+  ExternalMcpClientError,
+  invokeExternalMcpTool,
+  invokeExternalMcpToolForVy,
+  testAndDiscoverExternalMcpServer,
+  withAiScope,
+  type AiMeter,
+  type ExternalMcpHttpTransport,
+} from '@ludy/agent';
+import { EXTERNAL_MCP_CREDENTIAL_PROVIDER, type ExternalMcpExecutionContext } from '@ludy/kernel';
+import type {
+  ExternalMcpActionDecideInput,
+  ExternalMcpProposalView,
+  ExternalMcpReadInvokeInput,
+  ExternalMcpServerTestResult,
+  ExternalMcpServerUpsertInput,
+  ExternalMcpServerView,
+  ExternalMcpTaintedToolResult,
+} from '@ludy/kernel-contract';
+import {
+  DomainError,
+  EgressError,
+  guardedRequest,
+  type Actor,
+  type CredentialBroker,
+  type Runtime,
+} from '@ludy/kernel-runtime';
+
+function maskTokenSuffix(token: string): string {
+  const trimmed = token.trim();
+  if (trimmed.length <= 4) return '****';
+  return trimmed.slice(-4);
+}
+
+function defaultTransport(): ExternalMcpHttpTransport {
+  return async (url, request, options) => {
+    const res = await guardedRequest(
+      url,
+      {
+        method: request.method,
+        headers: request.headers,
+        body: request.body,
+      },
+      {
+        httpsOnly: options.httpsOnly,
+        timeoutMs: options.timeoutMs,
+        maxBytes: options.maxBytes,
+        onTooLarge: options.onTooLarge ?? 'fail',
+      },
+    );
+    return {
+      status: res.status,
+      headers: res.headers,
+      body: res.body,
+    };
+  };
+}
+
+function sanitizeErrorMessage(error: unknown): string {
+  if (error instanceof EgressError) {
+    return `Egress blocked (${error.code}): ${error.message}`.slice(0, 500);
+  }
+  if (error instanceof ExternalMcpClientError) {
+    return `${error.code}: ${error.message}`.slice(0, 500);
+  }
+  if (error instanceof DomainError) {
+    return `${error.code}: ${error.message}`.slice(0, 500);
+  }
+  return 'External MCP server request failed';
+}
+
+function openServerToken(
+  broker: CredentialBroker | null,
+  orgId: string,
+  execCtx: ExternalMcpExecutionContext,
+): string | null {
+  if (execCtx.authMode === 'none' || !execCtx.sealedCredential) return null;
+  if (!broker || broker.id === 'none') {
+    throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+  }
+  return broker.open(
+    {
+      keyId: execCtx.sealedCredential.keyId,
+      envelope: Buffer.from(execCtx.sealedCredential.envelopeBase64, 'base64'),
+    },
+    {
+      orgId,
+      provider: EXTERNAL_MCP_CREDENTIAL_PROVIDER,
+      externalAccountId: execCtx.serverId,
+    },
+  );
+}
+
+export async function upsertExternalMcpServer(
+  deps: { runtime: Runtime; broker: CredentialBroker | null },
+  orgId: string,
+  actor: Actor,
+  input: ExternalMcpServerUpsertInput,
+): Promise<ExternalMcpServerView> {
+  const isNew = !input.serverId;
+  const serverId = input.serverId ?? randomUUID();
+
+  let sealedCredential: { keyId: string; envelope: string } | undefined;
+  let maskedTokenSuffix: string | null | undefined;
+
+  if (input.authMode === 'none' || input.clearToken) {
+    maskedTokenSuffix = null;
+  } else if (input.token) {
+    if (!deps.broker || deps.broker.id === 'none') {
+      throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+    }
+    const sealed = deps.broker.seal(input.token.trim(), {
+      orgId,
+      provider: EXTERNAL_MCP_CREDENTIAL_PROVIDER,
+      externalAccountId: serverId,
+    });
+    sealedCredential = {
+      keyId: sealed.keyId,
+      envelope: sealed.envelope.toString('base64'),
+    };
+    maskedTokenSuffix = maskTokenSuffix(input.token);
+  }
+
+  return deps.runtime.execute<ExternalMcpServerView>(
+    'kernel.external_mcp.server.upsert',
+    {
+      serverId,
+      isNew,
+      name: input.name,
+      serverUrl: input.serverUrl,
+      authMode: input.authMode,
+      authHeaderName: input.authHeaderName ?? 'Authorization',
+      ...(maskedTokenSuffix !== undefined ? { maskedTokenSuffix } : {}),
+      ...(sealedCredential ? { sealedCredential } : {}),
+      ...(input.clearToken !== undefined ? { clearToken: input.clearToken } : {}),
+      enabled: input.enabled ?? true,
+    },
+    { actor, orgId },
+  );
+}
+
+export async function testAndDiscoverExternalMcp(
+  deps: { runtime: Runtime; broker: CredentialBroker | null; transport?: ExternalMcpHttpTransport },
+  orgId: string,
+  actor: Actor,
+  serverId: string,
+): Promise<ExternalMcpServerTestResult> {
+  const execCtx = await deps.runtime.query<ExternalMcpExecutionContext>(
+    'kernel.external_mcp.execution_context',
+    { serverId },
+    { actor, orgId },
+  );
+  const token = openServerToken(deps.broker, orgId, execCtx);
+  const transport = deps.transport ?? defaultTransport();
+
+  try {
+    const discovered = await testAndDiscoverExternalMcpServer(
+      {
+        serverId: execCtx.serverId,
+        serverUrl: execCtx.serverUrl,
+        authMode: execCtx.authMode,
+        authHeaderName: execCtx.authHeaderName,
+        token,
+      },
+      transport,
+    );
+    const server = await deps.runtime.execute<ExternalMcpServerView>(
+      'kernel.external_mcp.server.record_discovery',
+      {
+        serverId,
+        status: execCtx.enabled ? 'connected' : 'disabled',
+        protocolVersion: discovered.protocolVersion,
+        serverInfo: discovered.serverInfo,
+        lastError: null,
+        tools: discovered.tools,
+      },
+      { actor, orgId },
+    );
+    return {
+      ok: true,
+      status: server.status,
+      protocolVersion: discovered.protocolVersion,
+      serverInfo: discovered.serverInfo,
+      discoveredToolsCount: discovered.tools.length,
+      error: null,
+      server,
+    };
+  } catch (error) {
+    const message = sanitizeErrorMessage(error);
+    const server = await deps.runtime.execute<ExternalMcpServerView>(
+      'kernel.external_mcp.server.record_discovery',
+      {
+        serverId,
+        status: 'error',
+        protocolVersion: null,
+        serverInfo: {},
+        lastError: message,
+      },
+      { actor, orgId },
+    );
+    return {
+      ok: false,
+      status: 'error',
+      protocolVersion: null,
+      serverInfo: {},
+      discoveredToolsCount: 0,
+      error: message,
+      server,
+    };
+  }
+}
+
+export async function decideAndExecuteExternalMcpProposal(
+  deps: { runtime: Runtime; broker: CredentialBroker | null; transport?: ExternalMcpHttpTransport },
+  orgId: string,
+  actor: Actor,
+  input: ExternalMcpActionDecideInput,
+): Promise<ExternalMcpProposalView> {
+  const decided = await deps.runtime.execute<ExternalMcpProposalView>(
+    'kernel.external_mcp.action.decide',
+    input,
+    { actor, orgId },
+  );
+  if (input.decision === 'reject') {
+    return decided;
+  }
+
+  const execCtx = await deps.runtime.query<ExternalMcpExecutionContext>(
+    'kernel.external_mcp.execution_context',
+    { serverId: decided.serverId, toolName: decided.toolName },
+    { actor, orgId },
+  );
+  const transport = deps.transport ?? defaultTransport();
+
+  try {
+    const token = openServerToken(deps.broker, orgId, execCtx);
+    const output = await invokeExternalMcpTool(
+      {
+        serverId: execCtx.serverId,
+        serverUrl: execCtx.serverUrl,
+        authMode: execCtx.authMode,
+        authHeaderName: execCtx.authHeaderName,
+        token,
+      },
+      decided.toolName,
+      decided.arguments,
+      transport,
+    );
+    return deps.runtime.execute<ExternalMcpProposalView>(
+      'kernel.external_mcp.action.record_result',
+      {
+        proposalId: decided.id,
+        outcome: output.isError ? 'failed' : 'executed',
+        resultPreview: output.content.slice(0, 4000),
+        errorMessage: output.isError ? output.content.slice(0, 500) : null,
+      },
+      { actor, orgId },
+    );
+  } catch (error) {
+    return deps.runtime.execute<ExternalMcpProposalView>(
+      'kernel.external_mcp.action.record_result',
+      {
+        proposalId: decided.id,
+        outcome: 'failed',
+        resultPreview: null,
+        errorMessage: sanitizeErrorMessage(error),
+      },
+      { actor, orgId },
+    );
+  }
+}
+
+export async function invokeExternalMcpReadTool(
+  deps: {
+    runtime: Runtime;
+    broker: CredentialBroker | null;
+    meter?: AiMeter | null;
+    transport?: ExternalMcpHttpTransport;
+  },
+  orgId: string,
+  actor: Actor,
+  input: ExternalMcpReadInvokeInput,
+): Promise<ExternalMcpTaintedToolResult> {
+  const execCtx = await deps.runtime.query<ExternalMcpExecutionContext>(
+    'kernel.external_mcp.execution_context',
+    { serverId: input.serverId, toolName: input.toolName },
+    { actor, orgId },
+  );
+  if (!execCtx.enabled) {
+    throw new DomainError('EXTERNAL_MCP_SERVER_NOT_ENABLED', 403, 'Máy chủ MCP ngoài chưa được bật');
+  }
+  if (!execCtx.tool || !execCtx.tool.enabled) {
+    throw new DomainError('EXTERNAL_MCP_TOOL_NOT_ENABLED', 403, 'Công cụ MCP ngoài chưa được bật');
+  }
+  if (execCtx.tool.accessMode !== 'read_only' || execCtx.tool.annotations.destructiveHint === true) {
+    throw new DomainError('EXTERNAL_MCP_APPROVAL_REQUIRED', 403, 'Công cụ MCP này yêu cầu người dùng phê duyệt trước khi thực thi');
+  }
+
+  const token = openServerToken(deps.broker, orgId, execCtx);
+  const transport = deps.transport ?? defaultTransport();
+  const target = {
+    serverId: execCtx.serverId,
+    serverUrl: execCtx.serverUrl,
+    authMode: execCtx.authMode,
+    authHeaderName: execCtx.authHeaderName,
+    token,
+  };
+
+  if (deps.meter) {
+    const outcome = await withAiScope({ orgId, meter: deps.meter }, () =>
+      invokeExternalMcpToolForVy({
+        target,
+        policy: {
+          toolName: execCtx.tool!.toolName,
+          enabled: execCtx.tool!.enabled,
+          accessMode: execCtx.tool!.accessMode,
+          annotations: execCtx.tool!.annotations,
+        },
+        args: input.arguments,
+        summary: `Read-only external MCP call: ${execCtx.tool!.toolName}`,
+        transport,
+        proposeAction: async () => {
+          throw new DomainError('EXTERNAL_MCP_APPROVAL_REQUIRED', 403, 'Công cụ MCP này yêu cầu người dùng phê duyệt trước khi thực thi');
+        },
+      }),
+    );
+    if (outcome.kind !== 'executed') {
+      throw new DomainError('EXTERNAL_MCP_APPROVAL_REQUIRED', 403, 'Công cụ MCP này yêu cầu người dùng phê duyệt trước khi thực thi');
+    }
+    return outcome.result;
+  }
+
+  // Core works with AI off: still enforces SSRF egress + read_only + tainted-output fencing.
+  return invokeExternalMcpTool(target, execCtx.tool.toolName, input.arguments, transport);
+}
