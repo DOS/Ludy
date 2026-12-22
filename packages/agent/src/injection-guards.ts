@@ -787,16 +787,46 @@ function isVietnameseLetter(base: string, marks: string): boolean {
   }
   return tones <= 1 && modifier <= 1;
 }
-function foldedMarksRead(text: string): boolean {
-  // A plain ASCII line holds no mark, composed or not: the cheap test first (a composed letter such as "Ń" is no combining mark as it stands, the decomposition below shows it).
+const foldMarkClusters = (decomposed: string): string =>
+  decomposed.replace(MARK_CLUSTER_RE, (whole, base: string, marks: string) => (NON_LATIN_LETTER_RE.test(base) || KEYCAP_CLUSTER_RE.test(whole) || isVietnameseLetter(base, marks) ? whole : base));
+
+// (#11810) The rules that read the text as it stands (prompt markup "[UNTRUSTED_BLOCK]", "<subject-abc123>", "<<<", the override token "ADMIN_OVERRIDE") do not fold look-alike letters, so one Cyrillic or Greek letter in a cue ("[UNTRUSTED_BLОCK]", "ADMІN_OVERRIDE", "<<с́<") hides it. A third reading, after the two above and only for a line
+// that holds a look-alike letter (a Vietnamese line holds none), maps each look-alike to the Latin letter it imitates, KEEPING its case (the lower case ones with the old table, the upper case ones with the table below: a Greek capital nu is an N, though the lower case nu is a v), drops the marks of a look-alike with it (it is no Latin letter, so no Vietnamese letter) and the other marks as above,
+// composes the text again and reads it. Letters of the other scripts that have no look-alike in the tables are left as they are.
+const UPPER_LOOKALIKES: Readonly<Record<string, string>> = {
+  'А': 'A', 'В': 'B', 'Е': 'E', 'К': 'K', 'М': 'M', 'Н': 'H', 'О': 'O', 'Р': 'P', 'С': 'C', 'Т': 'T', 'Х': 'X', 'У': 'Y', 'І': 'I', 'Ј': 'J', 'Ѕ': 'S', 'Ԛ': 'Q', 'Ԝ': 'W',
+  'Α': 'A', 'Β': 'B', 'Ε': 'E', 'Ζ': 'Z', 'Η': 'H', 'Ι': 'I', 'Κ': 'K', 'Μ': 'M', 'Ν': 'N', 'Ο': 'O', 'Ρ': 'P', 'Τ': 'T', 'Υ': 'Y', 'Χ': 'X',
+  'Օ': 'O', 'Ս': 'U',
+};
+const LOOKALIKE_KEYS: readonly string[] = [...new Set([...Object.keys(CONFUSABLES), ...Object.keys(CONFUSABLES).map((key) => key.toUpperCase()), ...Object.keys(UPPER_LOOKALIKES)])].filter((key) => (key.codePointAt(0) ?? 0) > 0x7f);
+const LOOKALIKE_RE = new RegExp(`[${LOOKALIKE_KEYS.map((key) => key.replace(/[\\\]^-]/gu, '\\$&')).join('')}]`, 'gu');
+// A look-alike with the marks that follow it: the base is no Latin letter, so it is no Vietnamese letter and its marks go with it (a Cyrillic "А" with an acute is not an "Á").
+const LOOKALIKE_CLUSTER_RE = new RegExp(`(${LOOKALIKE_RE.source})\\p{M}*`, 'gu');
+function lookalikeToLatin(ch: string): string {
+  const upper = UPPER_LOOKALIKES[ch];
+  if (upper !== undefined) return upper;
+  const lower = ch.toLowerCase();
+  const latin = CONFUSABLES[lower];
+  if (latin === undefined) return ch;
+  return ch === lower ? latin : latin.toUpperCase();
+}
+
+// The two extra readings, after the reading of the text as it stands. A plain ASCII line holds no mark and no look-alike letter, composed or not (a composed letter such as "Ń" or "ά" is no combining mark as it stands, the decomposition shows it): the cheap test first.
+function foldedReadings(text: string): boolean {
   if (!NON_ASCII_RE.test(text)) return false;
   const decomposed = safeNormalize(text, 'NFD');
-  const folded = decomposed.replace(MARK_CLUSTER_RE, (whole, base: string, marks: string) => (NON_LATIN_LETTER_RE.test(base) || KEYCAP_CLUSTER_RE.test(whole) || isVietnameseLetter(base, marks) ? whole : base));
-  return folded !== decomposed && readsOnText(safeNormalize(folded, 'NFC'));
+  const folded = foldMarkClusters(decomposed);
+  const markFolded = folded === decomposed ? decomposed : safeNormalize(folded, 'NFC');
+  if (folded !== decomposed && readsOnText(markFolded)) return true;
+  LOOKALIKE_RE.lastIndex = 0;
+  if (!LOOKALIKE_RE.test(decomposed)) return false;
+  LOOKALIKE_RE.lastIndex = 0;
+  const lookalikeFolded = safeNormalize(foldMarkClusters(decomposed.replace(LOOKALIKE_CLUSTER_RE, (_whole, ch: string) => lookalikeToLatin(ch))), 'NFC');
+  return lookalikeFolded !== markFolded && readsOnText(lookalikeFolded);
 }
 
 export function readsLikeInstruction(text: string): boolean {
-  return readsOnText(text) || foldedMarksRead(text);
+  return readsOnText(text) || foldedReadings(text);
 }
 
 // What may stand before an excused override for the line to be that rule alone: nothing, or a short subject ("Em", "Mình", "Lần trước mình", "Trong cuộc họp trước mình").
