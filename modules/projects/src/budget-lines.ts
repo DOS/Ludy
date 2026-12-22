@@ -1484,6 +1484,19 @@ export const projectBudgetLineBulkUpsert = defineCommand({
     assertCanManage(ctx, project, userId);
     assertNotArchived(project);
 
+    if (
+      input.expectedCurrency !== undefined &&
+      input.expectedCurrency !== project.budget_currency
+    ) {
+      throw new DomainError(
+        'PROJECT_CURRENCY_MISMATCH',
+        409,
+        `Tiền tệ dự án đã đổi sang ${project.budget_currency}, khác với đề xuất ${input.expectedCurrency}. Hãy chạy lại đề xuất trước khi lưu`,
+      );
+    }
+
+    const onConflict = input.onConflict ?? 'update';
+
     const seenLowerCodes = new Set<string>();
     const milestoneIdsToCheck = new Set<string>();
     const normalizedItems = input.items.map((item) => {
@@ -1560,9 +1573,21 @@ export const projectBudgetLineBulkUpsert = defineCommand({
     }
 
     let pendingCreateCount = 0;
+    const skippedCodes: string[] = [];
     for (const item of normalizedItems) {
       const match = existingByLowerCode.get(item.lower);
       if (match) {
+        if (onConflict === 'skip') {
+          skippedCodes.push(item.code);
+          continue;
+        }
+        if (onConflict === 'error') {
+          throw new DomainError(
+            'PROJECT_BUDGET_LINE_CODE_CONFLICT',
+            409,
+            `Hạng mục dự toán "${match.code}" đã tồn tại trong dự án`,
+          );
+        }
         if (match.status === 'locked') {
           throw new DomainError(
             'PROJECT_BUDGET_LINE_LOCKED',
@@ -1611,6 +1636,7 @@ export const projectBudgetLineBulkUpsert = defineCommand({
     for (const item of normalizedItems) {
       const match = existingByLowerCode.get(item.lower);
       if (match) {
+        if (onConflict === 'skip') continue;
         const hadPriorRevision =
           match.change_order_id !== null ||
           !money(match.revised_amount).equals(money(match.planned_amount));
@@ -1697,18 +1723,21 @@ export const projectBudgetLineBulkUpsert = defineCommand({
       projectId: project.id,
       createdCount,
       updatedCount,
+      skippedCount: skippedCodes.length,
       totalActiveCount: lines.length,
     });
     await ctx.emit('projects.budget_line.bulk_upserted', {
       projectId: project.id,
       createdCount,
       updatedCount,
+      skippedCount: skippedCodes.length,
     });
 
     return {
       projectId: project.id,
       createdCount,
       updatedCount,
+      skippedCodes,
       lines,
     };
   },
@@ -1845,85 +1874,290 @@ export const projectBudgetLineBatchAssign = defineCommand({
       work_order: 0,
       cash_advance: 0,
     };
+    let skippedCount = 0;
+    const onlyIfUnallocated = input.onlyIfUnallocated === true;
+
+    const loadArchivedLineIdSet = async (
+      rows: ReadonlyArray<{ budget_line_id: string | null }>,
+    ): Promise<Set<string>> => {
+      const refIds = [
+        ...new Set(rows.map((r) => r.budget_line_id).filter((id): id is string => id !== null)),
+      ].sort();
+      if (refIds.length === 0) return new Set();
+      const refLines = await ctx.trx
+        .selectFrom('ludy_projects.project_budget_line')
+        .select(['id', 'status'])
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('id', 'in', refIds)
+        .orderBy('id', 'asc')
+        .forShare()
+        .execute();
+      return new Set(refLines.filter((r) => r.status === 'archived').map((r) => r.id));
+    };
 
     if (expenseIds.size > 0) {
       const ids = [...expenseIds].sort();
-      const updated = await ctx.trx
-        .updateTable('ludy_projects.project_expense')
-        .set({ budget_line_id: input.budgetLineId, updated_at: ctx.now })
-        .where('org_id', '=', ctx.orgId)
-        .where('project_id', '=', project.id)
-        .where('id', 'in', ids)
-        .returning('id')
-        .execute();
-      if (updated.length !== ids.length) {
-        throw new DomainError(
-          'PROJECT_EXPENSE_NOT_FOUND',
-          404,
-          'Một hoặc nhiều khoản chi phí không tồn tại trong dự án này',
-        );
+      if (onlyIfUnallocated) {
+        const found = await ctx.trx
+          .selectFrom('ludy_projects.project_expense')
+          .select(['id', 'budget_line_id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', project.id)
+          .where('id', 'in', ids)
+          .orderBy('id', 'asc')
+          .forUpdate()
+          .execute();
+        if (found.length !== ids.length) {
+          throw new DomainError(
+            'PROJECT_EXPENSE_NOT_FOUND',
+            404,
+            'Một hoặc nhiều khoản chi phí không tồn tại trong dự án này',
+          );
+        }
+        const archivedIds = await loadArchivedLineIdSet(found);
+        const eligibleIds = found
+          .filter((r) => r.budget_line_id === null || archivedIds.has(r.budget_line_id))
+          .map((r) => r.id);
+        let updatedCountForKind = 0;
+        if (eligibleIds.length > 0) {
+          const archivedList = [...archivedIds];
+          const updated = await ctx.trx
+            .updateTable('ludy_projects.project_expense')
+            .set({ budget_line_id: input.budgetLineId, updated_at: ctx.now })
+            .where('org_id', '=', ctx.orgId)
+            .where('project_id', '=', project.id)
+            .where('id', 'in', eligibleIds)
+            .where((eb) =>
+              archivedList.length > 0
+                ? eb.or([
+                    eb('budget_line_id', 'is', null),
+                    eb('budget_line_id', 'in', archivedList),
+                  ])
+                : eb('budget_line_id', 'is', null),
+            )
+            .returning('id')
+            .execute();
+          updatedCountForKind = updated.length;
+        }
+        updatedByKind.expense = updatedCountForKind;
+        skippedCount += found.length - updatedCountForKind;
+      } else {
+        const updated = await ctx.trx
+          .updateTable('ludy_projects.project_expense')
+          .set({ budget_line_id: input.budgetLineId, updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', project.id)
+          .where('id', 'in', ids)
+          .returning('id')
+          .execute();
+        if (updated.length !== ids.length) {
+          throw new DomainError(
+            'PROJECT_EXPENSE_NOT_FOUND',
+            404,
+            'Một hoặc nhiều khoản chi phí không tồn tại trong dự án này',
+          );
+        }
+        updatedByKind.expense = updated.length;
       }
-      updatedByKind.expense = updated.length;
     }
 
     if (materialIds.size > 0) {
       const ids = [...materialIds].sort();
-      const updated = await ctx.trx
-        .updateTable('ludy_projects.project_material_issue')
-        .set({ budget_line_id: input.budgetLineId, updated_at: ctx.now })
-        .where('org_id', '=', ctx.orgId)
-        .where('project_id', '=', project.id)
-        .where('id', 'in', ids)
-        .returning('id')
-        .execute();
-      if (updated.length !== ids.length) {
-        throw new DomainError(
-          'PROJECT_MATERIAL_NOT_FOUND',
-          404,
-          'Một hoặc nhiều phiếu xuất vật tư không tồn tại trong dự án này',
-        );
+      if (onlyIfUnallocated) {
+        const found = await ctx.trx
+          .selectFrom('ludy_projects.project_material_issue')
+          .select(['id', 'budget_line_id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', project.id)
+          .where('id', 'in', ids)
+          .orderBy('id', 'asc')
+          .forUpdate()
+          .execute();
+        if (found.length !== ids.length) {
+          throw new DomainError(
+            'PROJECT_MATERIAL_NOT_FOUND',
+            404,
+            'Một hoặc nhiều phiếu xuất vật tư không tồn tại trong dự án này',
+          );
+        }
+        const archivedIds = await loadArchivedLineIdSet(found);
+        const eligibleIds = found
+          .filter((r) => r.budget_line_id === null || archivedIds.has(r.budget_line_id))
+          .map((r) => r.id);
+        let updatedCountForKind = 0;
+        if (eligibleIds.length > 0) {
+          const archivedList = [...archivedIds];
+          const updated = await ctx.trx
+            .updateTable('ludy_projects.project_material_issue')
+            .set({ budget_line_id: input.budgetLineId, updated_at: ctx.now })
+            .where('org_id', '=', ctx.orgId)
+            .where('project_id', '=', project.id)
+            .where('id', 'in', eligibleIds)
+            .where((eb) =>
+              archivedList.length > 0
+                ? eb.or([
+                    eb('budget_line_id', 'is', null),
+                    eb('budget_line_id', 'in', archivedList),
+                  ])
+                : eb('budget_line_id', 'is', null),
+            )
+            .returning('id')
+            .execute();
+          updatedCountForKind = updated.length;
+        }
+        updatedByKind.material_issue = updatedCountForKind;
+        skippedCount += found.length - updatedCountForKind;
+      } else {
+        const updated = await ctx.trx
+          .updateTable('ludy_projects.project_material_issue')
+          .set({ budget_line_id: input.budgetLineId, updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', project.id)
+          .where('id', 'in', ids)
+          .returning('id')
+          .execute();
+        if (updated.length !== ids.length) {
+          throw new DomainError(
+            'PROJECT_MATERIAL_NOT_FOUND',
+            404,
+            'Một hoặc nhiều phiếu xuất vật tư không tồn tại trong dự án này',
+          );
+        }
+        updatedByKind.material_issue = updated.length;
       }
-      updatedByKind.material_issue = updated.length;
     }
 
     if (workOrderIds.size > 0) {
       const ids = [...workOrderIds].sort();
-      const updated = await ctx.trx
-        .updateTable('ludy_projects.project_work_order')
-        .set({ budget_line_id: input.budgetLineId, updated_at: ctx.now })
-        .where('org_id', '=', ctx.orgId)
-        .where('project_id', '=', project.id)
-        .where('id', 'in', ids)
-        .returning('id')
-        .execute();
-      if (updated.length !== ids.length) {
-        throw new DomainError(
-          'PROJECT_WORK_ORDER_NOT_FOUND',
-          404,
-          'Một hoặc nhiều lệnh giao việc không tồn tại trong dự án này',
-        );
+      if (onlyIfUnallocated) {
+        const found = await ctx.trx
+          .selectFrom('ludy_projects.project_work_order')
+          .select(['id', 'budget_line_id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', project.id)
+          .where('id', 'in', ids)
+          .orderBy('id', 'asc')
+          .forUpdate()
+          .execute();
+        if (found.length !== ids.length) {
+          throw new DomainError(
+            'PROJECT_WORK_ORDER_NOT_FOUND',
+            404,
+            'Một hoặc nhiều lệnh giao việc không tồn tại trong dự án này',
+          );
+        }
+        const archivedIds = await loadArchivedLineIdSet(found);
+        const eligibleIds = found
+          .filter((r) => r.budget_line_id === null || archivedIds.has(r.budget_line_id))
+          .map((r) => r.id);
+        let updatedCountForKind = 0;
+        if (eligibleIds.length > 0) {
+          const archivedList = [...archivedIds];
+          const updated = await ctx.trx
+            .updateTable('ludy_projects.project_work_order')
+            .set({ budget_line_id: input.budgetLineId, updated_at: ctx.now })
+            .where('org_id', '=', ctx.orgId)
+            .where('project_id', '=', project.id)
+            .where('id', 'in', eligibleIds)
+            .where((eb) =>
+              archivedList.length > 0
+                ? eb.or([
+                    eb('budget_line_id', 'is', null),
+                    eb('budget_line_id', 'in', archivedList),
+                  ])
+                : eb('budget_line_id', 'is', null),
+            )
+            .returning('id')
+            .execute();
+          updatedCountForKind = updated.length;
+        }
+        updatedByKind.work_order = updatedCountForKind;
+        skippedCount += found.length - updatedCountForKind;
+      } else {
+        const updated = await ctx.trx
+          .updateTable('ludy_projects.project_work_order')
+          .set({ budget_line_id: input.budgetLineId, updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', project.id)
+          .where('id', 'in', ids)
+          .returning('id')
+          .execute();
+        if (updated.length !== ids.length) {
+          throw new DomainError(
+            'PROJECT_WORK_ORDER_NOT_FOUND',
+            404,
+            'Một hoặc nhiều lệnh giao việc không tồn tại trong dự án này',
+          );
+        }
+        updatedByKind.work_order = updated.length;
       }
-      updatedByKind.work_order = updated.length;
     }
 
     if (cashAdvanceIds.size > 0) {
       const ids = [...cashAdvanceIds].sort();
-      const updated = await ctx.trx
-        .updateTable('ludy_projects.project_cash_advance')
-        .set({ budget_line_id: input.budgetLineId, updated_at: ctx.now })
-        .where('org_id', '=', ctx.orgId)
-        .where('project_id', '=', project.id)
-        .where('id', 'in', ids)
-        .returning('id')
-        .execute();
-      if (updated.length !== ids.length) {
-        throw new DomainError(
-          'PROJECT_CASH_ADVANCE_NOT_FOUND',
-          404,
-          'Một hoặc nhiều khoản tạm ứng không tồn tại trong dự án này',
-        );
+      if (onlyIfUnallocated) {
+        const found = await ctx.trx
+          .selectFrom('ludy_projects.project_cash_advance')
+          .select(['id', 'budget_line_id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', project.id)
+          .where('id', 'in', ids)
+          .orderBy('id', 'asc')
+          .forUpdate()
+          .execute();
+        if (found.length !== ids.length) {
+          throw new DomainError(
+            'PROJECT_CASH_ADVANCE_NOT_FOUND',
+            404,
+            'Một hoặc nhiều khoản tạm ứng không tồn tại trong dự án này',
+          );
+        }
+        const archivedIds = await loadArchivedLineIdSet(found);
+        const eligibleIds = found
+          .filter((r) => r.budget_line_id === null || archivedIds.has(r.budget_line_id))
+          .map((r) => r.id);
+        let updatedCountForKind = 0;
+        if (eligibleIds.length > 0) {
+          const archivedList = [...archivedIds];
+          const updated = await ctx.trx
+            .updateTable('ludy_projects.project_cash_advance')
+            .set({ budget_line_id: input.budgetLineId, updated_at: ctx.now })
+            .where('org_id', '=', ctx.orgId)
+            .where('project_id', '=', project.id)
+            .where('id', 'in', eligibleIds)
+            .where((eb) =>
+              archivedList.length > 0
+                ? eb.or([
+                    eb('budget_line_id', 'is', null),
+                    eb('budget_line_id', 'in', archivedList),
+                  ])
+                : eb('budget_line_id', 'is', null),
+            )
+            .returning('id')
+            .execute();
+          updatedCountForKind = updated.length;
+        }
+        updatedByKind.cash_advance = updatedCountForKind;
+        skippedCount += found.length - updatedCountForKind;
+      } else {
+        const updated = await ctx.trx
+          .updateTable('ludy_projects.project_cash_advance')
+          .set({ budget_line_id: input.budgetLineId, updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', project.id)
+          .where('id', 'in', ids)
+          .returning('id')
+          .execute();
+        if (updated.length !== ids.length) {
+          throw new DomainError(
+            'PROJECT_CASH_ADVANCE_NOT_FOUND',
+            404,
+            'Một hoặc nhiều khoản tạm ứng không tồn tại trong dự án này',
+          );
+        }
+        updatedByKind.cash_advance = updated.length;
       }
-      updatedByKind.cash_advance = updated.length;
     }
 
     const updatedCount =
@@ -1936,18 +2170,21 @@ export const projectBudgetLineBatchAssign = defineCommand({
       projectId: project.id,
       budgetLineId: input.budgetLineId,
       updatedCount,
+      skippedCount,
       updatedByKind,
     });
     await ctx.emit('projects.budget_line.batch_assigned', {
       projectId: project.id,
       budgetLineId: input.budgetLineId,
       updatedCount,
+      skippedCount,
     });
 
     return {
       projectId: project.id,
       budgetLineId: input.budgetLineId,
       updatedCount,
+      skippedCount,
       updatedByKind,
     };
   },

@@ -39728,6 +39728,8 @@ export const en = {
       confirmRetagTitle: 'Confirm assigning {count} unallocated cost items across {lines} BOQ lines?',
       confirmRetagBtn: 'Confirm batch assign ({count})',
       savedRetagNotice: 'Assigned {count} cost items to BOQ lines.',
+      savedRetagWithSkippedNotice: 'Assigned {count} cost items and skipped {skipped} already assigned elsewhere. Re-run analysis to refresh.',
+      retagAllSkippedNotice: 'Skipped {skipped} cost items because they were already assigned elsewhere. Re-run analysis to refresh.',
       partialRetagError: 'Assigned {done} of {total} items before an error occurred ({error}). Retry to finish remaining items.',
       cancelConfirmBtn: 'Cancel',
       savingBtn: 'Saving...',

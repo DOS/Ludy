@@ -366,41 +366,36 @@ export function ProjectBoqVyAdvisorCard({
   );
 
   const saveStarterMutation = useMutation({
-    mutationFn: async (args: { rows: ProjectBoqAdvisorStarterRow[]; normalizedAmounts: string[] }) => {
-      const existing = await client.projects.budgetLines.list({ projectId });
-      const existingCodes = new Set(existing.lines.map((l) => l.code.trim().toLowerCase()));
-      const freshEntries: Array<{ row: ProjectBoqAdvisorStarterRow; amount: string }> = [];
-      const skippedCodes: string[] = [];
-      for (let i = 0; i < args.rows.length; i += 1) {
-        const row = args.rows[i]!;
-        const amount = args.normalizedAmounts[i]!;
-        if (existingCodes.has(row.code.trim().toLowerCase())) {
-          skippedCodes.push(row.code);
-        } else {
-          freshEntries.push({ row, amount });
-        }
-      }
-      if (freshEntries.length === 0) {
-        return { savedCount: 0, skippedCodes, savedCodes: [] as string[] };
-      }
+    mutationFn: async (args: {
+      rows: ProjectBoqAdvisorStarterRow[];
+      normalizedAmounts: string[];
+      expectedCurrency: ProjectBoqAdvisorResult['metrics']['currency'];
+    }) => {
       const res = await client.projects.budgetLines.bulkUpsert({
         projectId,
         idempotencyKey: crypto.randomUUID(),
-        items: freshEntries.map(({ row, amount }) => ({
+        expectedCurrency: args.expectedCurrency,
+        onConflict: 'skip',
+        items: args.rows.map((row, idx) => ({
           code: row.code,
           name: row.name.trim(),
           category: row.category,
           unit: row.unit && row.unit.trim().length > 0 ? row.unit.trim() : null,
-          plannedAmount: amount,
+          plannedAmount: args.normalizedAmounts[idx]!,
           sourceKind: 'template' as const,
           alertThresholdPct: row.alertThresholdPct,
           note: row.rationale,
         })),
       });
+      const skippedCodes = res.skippedCodes ?? [];
+      const skippedSet = new Set(skippedCodes.map((c) => c.trim().toLowerCase()));
+      const savedCodes = args.rows
+        .filter((row) => !skippedSet.has(row.code.trim().toLowerCase()))
+        .map((row) => row.code);
       return {
         savedCount: res.createdCount + res.updatedCount,
         skippedCodes,
-        savedCodes: freshEntries.map(({ row }) => row.code),
+        savedCodes,
       };
     },
     onMutate: () => {
@@ -477,15 +472,18 @@ export function ProjectBoqVyAdvisorCard({
       const totalRequested = [...grouped.values()].reduce((acc, list) => acc + list.length, 0);
       const newlyCompletedKeys: string[] = [];
       let totalUpdated = 0;
+      let totalSkipped = 0;
       for (const [budgetLineId, entries] of grouped.entries()) {
         try {
           const res = await client.projects.budgetLines.batchAssign({
             projectId,
             budgetLineId,
+            onlyIfUnallocated: true,
             items: entries.map(({ kind, id }) => ({ kind, id })),
             idempotencyKey: crypto.randomUUID(),
           });
           totalUpdated += res.updatedCount;
+          totalSkipped += res.skippedCount ?? 0;
           for (const entry of entries) newlyCompletedKeys.push(entry.key);
         } catch (causeError: unknown) {
           if (newlyCompletedKeys.length > 0) {
@@ -499,7 +497,7 @@ export function ProjectBoqVyAdvisorCard({
           throw causeError;
         }
       }
-      return { totalUpdated, completedKeys: newlyCompletedKeys };
+      return { totalUpdated, totalSkipped, completedKeys: newlyCompletedKeys };
     },
     onMutate: () => {
       // Invalidate any stale in-flight advisor run so it cannot overwrite post-save state.
@@ -525,6 +523,17 @@ export function ProjectBoqVyAdvisorCard({
       });
       setPendingConfirm(null);
       setActionError(null);
+      if (res.totalSkipped > 0) {
+        setAppliedNotice(
+          res.totalUpdated === 0
+            ? t('retagAllSkippedNotice', { skipped: String(res.totalSkipped) })
+            : t('savedRetagWithSkippedNotice', {
+                count: String(res.totalUpdated),
+                skipped: String(res.totalSkipped),
+              }),
+        );
+        return;
+      }
       setAppliedNotice(t('savedRetagNotice', { count: String(res.totalUpdated) }));
     },
     onError: (err, _vars, context) => {
@@ -677,6 +686,7 @@ export function ProjectBoqVyAdvisorCard({
     saveStarterMutation.mutate({
       rows: editableStarterRows,
       normalizedAmounts: parsedStarter.normalizedAmounts,
+      expectedCurrency: activeResult.metrics.currency,
     });
   };
 

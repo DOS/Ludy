@@ -429,24 +429,18 @@ describe('ProjectBoqVyAdvisorCard (#11828, Wave 37A Slice 3)', () => {
       const req = input as { mode: string };
       return req.mode === 'starter' ? SAMPLE_STARTER_RESULT : SAMPLE_VARIANCE_RESULT;
     });
-    state.mutationHandlers.set('projects.budgetLines.list', async () => ({
-      projectId: PROJECT_A,
-      projectCurrency: 'VND',
-      lines: [],
-      activeCount: 0,
-      canManageProject: true,
-      canWrite: true,
-    }));
     state.mutationHandlers.set('projects.budgetLines.bulkUpsert', async () => ({
       projectId: PROJECT_A,
       createdCount: 2,
       updatedCount: 0,
+      skippedCodes: [],
       lines: [],
     }));
     state.mutationHandlers.set('projects.budgetLines.batchAssign', async () => ({
       projectId: PROJECT_A,
       budgetLineId: LINE_1,
       updatedCount: 1,
+      skippedCount: 0,
       updatedByKind: { expense: 0, material_issue: 1, work_order: 0, cash_advance: 0 },
     }));
     const invalidateSpy = vi.spyOn(state.client, 'invalidateQueries');
@@ -477,15 +471,22 @@ describe('ProjectBoqVyAdvisorCard (#11828, Wave 37A Slice 3)', () => {
     await act(async () => {
       clickNode(findByTestId(container, 'project-boq-vy-confirm-starter-btn')!);
     });
+    const bulkUpsertCalls = state.mutationCalls.filter(
+      (c) => c.route === 'projects.budgetLines.bulkUpsert',
+    );
+    expect(bulkUpsertCalls.length).toBe(1);
     expect(
-      state.mutationCalls.filter((c) => c.route === 'projects.budgetLines.bulkUpsert').length,
-    ).toBe(1);
+      bulkUpsertCalls[0]?.input as { expectedCurrency?: string; onConflict?: string },
+    ).toMatchObject({
+      expectedCurrency: 'VND',
+      onConflict: 'skip',
+    });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['projects'] });
     expect(findByTestId(container, 'project-boq-vy-applied-notice')).not.toBeNull();
     // Starter Apply button is disabled after save to prevent accidental overwrite.
     expect(findByTestId(container, 'project-boq-vy-apply-starter')?.getAttribute('disabled')).not.toBeNull();
 
-    // Run Variance -> Apply opens explicit confirmation -> Confirm writes via batchAssign.
+    // Run Variance -> Apply opens explicit confirmation -> Confirm writes via batchAssign with onlyIfUnallocated: true.
     await act(async () => {
       clickNode(findByTestId(container, 'project-boq-vy-run-variance')!);
     });
@@ -499,9 +500,13 @@ describe('ProjectBoqVyAdvisorCard (#11828, Wave 37A Slice 3)', () => {
     await act(async () => {
       clickNode(findByTestId(container, 'project-boq-vy-confirm-retag-btn')!);
     });
+    const batchAssignCalls = state.mutationCalls.filter(
+      (c) => c.route === 'projects.budgetLines.batchAssign',
+    );
+    expect(batchAssignCalls.length).toBe(1);
     expect(
-      state.mutationCalls.filter((c) => c.route === 'projects.budgetLines.batchAssign').length,
-    ).toBe(1);
+      batchAssignCalls[0]?.input as { onlyIfUnallocated?: boolean },
+    ).toMatchObject({ onlyIfUnallocated: true });
     expect(findByTestId(container, 'project-boq-vy-applied-notice')).not.toBeNull();
 
     await act(async () => {
@@ -516,20 +521,13 @@ describe('ProjectBoqVyAdvisorCard (#11828, Wave 37A Slice 3)', () => {
     const root = createRoot(container as unknown as Element);
 
     state.mutationHandlers.set('projects.budgetLines.vyAdvise', async () => SAMPLE_STARTER_RESULT);
-    state.mutationHandlers.set('projects.budgetLines.list', async () => ({
-      projectId: PROJECT_A,
-      projectCurrency: 'VND',
-      lines: [],
-      activeCount: 0,
-      canManageProject: true,
-      canWrite: true,
-    }));
     state.mutationHandlers.set('projects.budgetLines.bulkUpsert', async (input) => {
       const req = input as { items: unknown[] };
       return {
         projectId: PROJECT_A,
         createdCount: req.items.length,
         updatedCount: 0,
+        skippedCodes: [],
         lines: [],
       };
     });
@@ -595,14 +593,13 @@ describe('ProjectBoqVyAdvisorCard (#11828, Wave 37A Slice 3)', () => {
     expect(items[0]?.code).toBe('BOQ-01');
     expect(items[0]?.plannedAmount).toBe('500000');
 
-    // Re-run Starter with BOQ-01 already existing -> BOQ-02 saves, BOQ-01 is skipped, remains editable, and notice names BOQ-01.
-    state.mutationHandlers.set('projects.budgetLines.list', async () => ({
+    // Re-run Starter with atomic server-side onConflict='skip' returning BOQ-01 as skipped -> BOQ-02 saves, BOQ-01 stays editable, and notice names BOQ-01.
+    state.mutationHandlers.set('projects.budgetLines.bulkUpsert', async () => ({
       projectId: PROJECT_A,
-      projectCurrency: 'VND',
-      lines: [{ id: LINE_1, code: 'BOQ-01' }],
-      activeCount: 1,
-      canManageProject: true,
-      canWrite: true,
+      createdCount: 1,
+      updatedCount: 0,
+      skippedCodes: ['BOQ-01'],
+      lines: [],
     }));
     await act(async () => {
       clickNode(findByTestId(container, 'project-boq-vy-run-starter')!);
@@ -620,6 +617,20 @@ describe('ProjectBoqVyAdvisorCard (#11828, Wave 37A Slice 3)', () => {
     expect(findByTestId(container, 'project-boq-vy-starter-amount-BOQ-01')).not.toBeNull();
     expect(findByTestId(container, 'project-boq-vy-starter-amount-BOQ-02')).toBeNull();
     expect(findByTestId(container, 'project-boq-vy-apply-starter')?.getAttribute('disabled')).toBeNull();
+
+    // Server currency mismatch (PROJECT_CURRENCY_MISMATCH) surfaces error without marking saved.
+    state.mutationHandlers.set('projects.budgetLines.bulkUpsert', async () => {
+      throw new Error('PROJECT_CURRENCY_MISMATCH');
+    });
+    await act(async () => {
+      clickNode(findByTestId(container, 'project-boq-vy-apply-starter')!);
+    });
+    await act(async () => {
+      clickNode(findByTestId(container, 'project-boq-vy-confirm-starter-btn')!);
+    });
+    expect(findByTestId(container, 'project-boq-vy-error')?.textContent).toContain(
+      'PROJECT_CURRENCY_MISMATCH',
+    );
 
     await act(async () => {
       root.unmount();

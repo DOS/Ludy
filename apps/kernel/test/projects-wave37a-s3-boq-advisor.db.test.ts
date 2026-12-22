@@ -697,4 +697,173 @@ suite('Projects Wave 37A Slice 3: Metered @Vy BOQ Starter & Variance/Re-Tagging 
       'keep_monitoring',
     );
   });
+
+  it('enforces atomic expectedCurrency, onConflict=skip on bulk_upsert, and onlyIfUnallocated on batch_assign', async () => {
+    const { orgId, ownerId } = await seedOrgWithOwner();
+
+    // 1. Project starts in VND, then switches to USD before starter save -> expectedCurrency='VND' rejects with 409.
+    const { projectId } = await exec<{ projectId: string }>(orgId, ownerId, 'projects.project.create', {
+      name: 'Du an kiem tra atomic BOQ',
+      budgetAmount: '10000',
+      budgetCurrency: 'USD',
+    });
+
+    await expect(
+      exec(orgId, ownerId, 'projects.budget_line.bulk_upsert', {
+        projectId,
+        expectedCurrency: 'VND',
+        onConflict: 'skip',
+        items: [
+          {
+            code: 'BOQ-01',
+            name: 'Vat tu chinh',
+            category: 'materials',
+            plannedAmount: '25000000',
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: 'PROJECT_CURRENCY_MISMATCH', status: 409 });
+
+    const afterMismatch = await query<{ lines: unknown[] }>(orgId, ownerId, 'projects.budget_line.list', {
+      projectId,
+    });
+    expect(afterMismatch.lines).toHaveLength(0);
+
+    // 2. Create BOQ-01 in USD, lock it, then run bulk_upsert with onConflict='skip' containing BOQ-01 + BOQ-02.
+    const created1 = await exec<{ line: { id: string; code: string } }>(
+      orgId,
+      ownerId,
+      'projects.budget_line.create',
+      {
+        projectId,
+        code: 'BOQ-01',
+        name: 'Original Material Line',
+        category: 'materials',
+        plannedAmount: '4000',
+      },
+    );
+    await exec(orgId, ownerId, 'projects.budget_line.update', {
+      projectId,
+      budgetLineId: created1.line.id,
+      status: 'locked',
+    });
+
+    const skippedRes = await exec<{
+      createdCount: number;
+      updatedCount: number;
+      skippedCodes?: string[];
+      lines: Array<{ id: string; code: string; name: string; plannedAmount: string }>;
+    }>(orgId, ownerId, 'projects.budget_line.bulk_upsert', {
+      projectId,
+      expectedCurrency: 'USD',
+      onConflict: 'skip',
+      items: [
+        {
+          code: 'BOQ-01',
+          name: 'Should Not Overwrite',
+          category: 'materials',
+          plannedAmount: '9999',
+        },
+        {
+          code: 'BOQ-02',
+          name: 'Fresh Subcontractor Line',
+          category: 'subcontractor',
+          plannedAmount: '3000',
+        },
+      ],
+    });
+    expect(skippedRes.createdCount).toBe(1);
+    expect(skippedRes.updatedCount).toBe(0);
+    expect(skippedRes.skippedCodes).toEqual(['BOQ-01']);
+    const line1After = skippedRes.lines.find((l) => l.code === 'BOQ-01');
+    const line2After = skippedRes.lines.find((l) => l.code === 'BOQ-02');
+    expect(line1After?.name).toBe('Original Material Line');
+    expect(line1After?.plannedAmount).toBe('4000.0000');
+    expect(line2After?.name).toBe('Fresh Subcontractor Line');
+
+    // 3. batch_assign with onlyIfUnallocated=true assigns null + archived-line expenses, skips active-assigned expense.
+    const archivedCreated = await exec<{ line: { id: string } }>(
+      orgId,
+      ownerId,
+      'projects.budget_line.create',
+      {
+        projectId,
+        code: 'BOQ-OLD',
+        name: 'Archived Line',
+        category: 'other',
+        plannedAmount: '1000',
+      },
+    );
+    const expNull = await exec<{ expense: { id: string } }>(orgId, ownerId, 'projects.expense.create', {
+      projectId,
+      title: 'Unallocated expense',
+      category: 'other',
+      amount: '500',
+      currency: 'USD',
+      spentOn: '2026-12-20',
+    });
+    const expArchived = await exec<{ expense: { id: string } }>(
+      orgId,
+      ownerId,
+      'projects.expense.create',
+      {
+        projectId,
+        title: 'Expense on archived line',
+        category: 'other',
+        amount: '400',
+        currency: 'USD',
+        spentOn: '2026-12-20',
+        budgetLineId: archivedCreated.line.id,
+      },
+    );
+    const expAssigned = await exec<{ expense: { id: string } }>(
+      orgId,
+      ownerId,
+      'projects.expense.create',
+      {
+        projectId,
+        title: 'Already assigned expense',
+        category: 'other',
+        amount: '300',
+        currency: 'USD',
+        spentOn: '2026-12-20',
+        budgetLineId: created1.line.id,
+      },
+    );
+    await exec(orgId, ownerId, 'projects.budget_line.update', {
+      projectId,
+      budgetLineId: archivedCreated.line.id,
+      status: 'archived',
+    });
+
+    const assignRes = await exec<{
+      updatedCount: number;
+      skippedCount?: number;
+      updatedByKind: { expense: number };
+    }>(orgId, ownerId, 'projects.budget_line.batch_assign', {
+      projectId,
+      budgetLineId: line2After!.id,
+      onlyIfUnallocated: true,
+      items: [
+        { kind: 'expense', id: expNull.expense.id },
+        { kind: 'expense', id: expArchived.expense.id },
+        { kind: 'expense', id: expAssigned.expense.id },
+      ],
+    });
+    expect(assignRes.updatedCount).toBe(2);
+    expect(assignRes.skippedCount).toBe(1);
+    expect(assignRes.updatedByKind.expense).toBe(2);
+
+    const rows = await adminDb
+      .selectFrom('ludy_projects.project_expense')
+      .select(['id', 'budget_line_id'])
+      .where('org_id', '=', orgId)
+      .where('project_id', '=', projectId)
+      .execute();
+    const byId = new Map(rows.map((r) => [r.id, r.budget_line_id]));
+    expect(byId.get(expNull.expense.id)).toBe(line2After!.id);
+    expect(byId.get(expArchived.expense.id)).toBe(line2After!.id);
+    // Must remain on BOQ-01 untouched!
+    expect(byId.get(expAssigned.expense.id)).toBe(created1.line.id);
+  });
 });

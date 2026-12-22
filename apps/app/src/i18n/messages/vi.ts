@@ -39752,6 +39752,8 @@ export const vi = {
       confirmRetagTitle: 'Xác nhận gán {count} khoản chi phí chưa phân bổ vào {lines} hạng mục BOQ?',
       confirmRetagBtn: 'Xác nhận gán hàng loạt ({count})',
       savedRetagNotice: 'Đã gán {count} khoản chi phí vào các hạng mục BOQ.',
+      savedRetagWithSkippedNotice: 'Đã gán mã cho {count} khoản chi và bỏ qua {skipped} khoản đã được gán hạng mục khác. Chạy lại phân tích để cập nhật.',
+      retagAllSkippedNotice: 'Đã bỏ qua {skipped} khoản chi vì đã được gán hạng mục khác trước đó. Chạy lại phân tích để cập nhật.',
       partialRetagError: 'Đã gán {done}/{total} khoản trước khi gặp lỗi ({error}). Bấm xác nhận lại để gán phần còn lại.',
       cancelConfirmBtn: 'Hủy',
       savingBtn: 'Đang lưu...',
