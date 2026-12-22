@@ -956,7 +956,7 @@ describe('Meeting Organization Workbench mounted StrictMode DOM flows (#9874)', 
 
   it('MeetingTemplateSuggest: dismisses code and Vy banners with focus return and isolates stale Vy response across meetingId switch', async () => {
     const templatePicker = document.createElement('select') as unknown as FakeDomNode;
-    templatePicker.setAttribute('id', 'minutes-template');
+    templatePicker.setAttribute('data-minutes-template-select', '');
     document.body.appendChild(templatePicker as unknown as Node);
 
     const codeSuggested: TemplateSuggestion = { meetingId: M1, state: 'suggested', template: 'customer', reasons: ['deal'] };
@@ -976,7 +976,7 @@ describe('Meeting Organization Workbench mounted StrictMode DOM flows (#9874)', 
     );
     await render();
 
-    // Code suggestion dismiss button has no data-testid (preserving existing test contract), >= 44px touch target, and returns focus to #minutes-template.
+    // Code suggestion dismiss button has no data-testid (preserving existing test contract), >= 44px touch target, and returns focus to the template select.
     const dismissCode = container.querySelector('[data-dismiss="template-suggest-code"]');
     expect(dismissCode).not.toBeNull();
     expect(dismissCode?.className).toContain('max-md:min-h-11');
