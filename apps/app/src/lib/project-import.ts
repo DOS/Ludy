@@ -14,7 +14,6 @@ import {
   buildProjectTasksFromTable,
   deduplicateHeaders,
   defaultColumnColorForStatus,
-  foldProjectImportHeader,
   guessProjectColumnMapping,
   inferImportTaskStatus,
   neutralizeFormulaCell,
@@ -242,11 +241,11 @@ export function matchSeatForHint(
   const lower = trimmed.toLowerCase();
   const emailHit = seats.find((s) => s.email && s.email.trim().toLowerCase() === lower);
   if (emailHit) return emailHit;
-  const folded = foldProjectImportHeader(trimmed);
-  if (!folded) return null;
+  const nameKey = projectImportTitleKey(trimmed);
+  if (!nameKey) return null;
   const matchedUsers = new Map<string, ProjectImportSeatOption>();
   for (const s of seats) {
-    if (s.displayName && foldProjectImportHeader(s.displayName) === folded) {
+    if (s.displayName && projectImportTitleKey(s.displayName) === nameKey) {
       if (!matchedUsers.has(s.userId)) matchedUsers.set(s.userId, s);
     }
   }
@@ -461,8 +460,19 @@ function quoteCell(cell: string): string {
   return `"${neutralizeFormulaCell(cell).replace(/"/g, '""')}"`;
 }
 
-// UTF-8 BOM formula-safe sample CSV template with 3 realistic SME project tasks.
+function offsetIsoDate(baseIso: string, deltaDays: number): string {
+  const [y, m, d] = baseIso.split('-').map(Number);
+  const dt = new Date(Date.UTC(y ?? 2026, (m ?? 1) - 1, (d ?? 1) + deltaDays));
+  return dt.toISOString().slice(0, 10);
+}
+
+// UTF-8 BOM formula-safe sample CSV template with 3 realistic SME project tasks using relative dates.
 export function buildProjectSampleCsv(locale: string): string {
+  const today = localTodayIso();
+  const dueInOneWeek = offsetIsoDate(today, 7);
+  const dueInTwoWeeks = offsetIsoDate(today, 14);
+  const doneRecently = offsetIsoDate(today, -2);
+
   if (locale === 'en') {
     const header = [
       'Task Name',
@@ -477,11 +487,11 @@ export function buildProjectSampleCsv(locale: string): string {
     ];
     const rows = [
       [
-        'Finalize Q2 client kickoff deck',
+        'Finalize client kickoff deck',
         'Align scope, milestones, and deliverables before kickoff call.',
         'To do',
         'To do',
-        '2026-06-15',
+        dueInOneWeek,
         'High',
         'Client,Kickoff',
         'lan@example.com',
@@ -492,7 +502,7 @@ export function buildProjectSampleCsv(locale: string): string {
         'Verify SSL, webhook secrets, and backup schedule.',
         'In progress',
         'In progress',
-        '2026-06-20',
+        dueInTwoWeeks,
         'Urgent',
         'Ops,Infra',
         '',
@@ -503,7 +513,7 @@ export function buildProjectSampleCsv(locale: string): string {
         'Archive approved requirements in the project wiki.',
         'Done',
         'Done',
-        '2026-06-10',
+        doneRecently,
         'Medium',
         'Discovery',
         '',
@@ -527,11 +537,11 @@ export function buildProjectSampleCsv(locale: string): string {
   ];
   const rows = [
     [
-      'Hoàn thiện tài liệu khởi động dự án Q2',
+      'Hoàn thiện tài liệu khởi động dự án',
       'Chốt phạm vi, cột mốc nghiệm thu và kế hoạch bàn giao với khách hàng.',
       'Cần làm',
       'Cần làm',
-      '2026-06-15',
+      dueInOneWeek,
       'Cao',
       'Khách hàng,Khởi động',
       'lan@example.com',
@@ -542,7 +552,7 @@ export function buildProjectSampleCsv(locale: string): string {
       'Kiểm tra tên miền, chứng chỉ bảo mật và sao lưu dữ liệu tự động.',
       'Đang làm',
       'Đang làm',
-      '2026-06-20',
+      dueInTwoWeeks,
       'Khẩn cấp',
       'Kỹ thuật,Hạ tầng',
       '',
@@ -553,7 +563,7 @@ export function buildProjectSampleCsv(locale: string): string {
       'Lưu bản đã chốt vào hồ sơ dự án để đội ngũ triển khai.',
       'Xong',
       'Xong',
-      '2026-06-10',
+      doneRecently,
       'Trung bình',
       'Khảo sát',
       '',

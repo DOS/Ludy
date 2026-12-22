@@ -291,13 +291,16 @@ export function inferImportTaskStatus(raw: string | null | undefined): ProjectIm
     folded === 'resolved' ||
     folded === 'xong' ||
     folded === 'hoan thanh' ||
+    folded === 'hoan tat' ||
     folded === 'da xong' ||
     folded === 'da hoan thanh' ||
+    folded === 'da dong' ||
+    folded === 'da duyet' ||
     folded === 'ket thuc' ||
     folded === 'dong' ||
     folded === 'true' ||
     folded === 'yes' ||
-    /\b(hoan thanh|da xong|done|completed|finished)\b/.test(folded)
+    /\b(hoan thanh|hoan tat|da xong|da dong|da duyet|done|completed|finished)\b/.test(folded)
   ) {
     return 'done';
   }
@@ -1471,6 +1474,8 @@ export function buildProjectTasksFromTable(params: {
         ? (statusMapping[statusKeyLabel] as ProjectImportStatus)
         : inferImportTaskStatus(statusKeyLabel);
 
+    let effectiveColumnName: string | null = null;
+    let fallbackSectionLabel: string | null = null;
     if (rawColumn) {
       const colKey = rawColumn.toLowerCase();
       allColumnKeys.add(colKey);
@@ -1484,11 +1489,26 @@ export function buildProjectTasksFromTable(params: {
           color: defaultColumnColorForStatus(colStatus),
         });
       }
+      const colSpec = columnMap.get(colKey);
+      if (colSpec && colSpec.taskStatus === status) {
+        effectiveColumnName = colSpec.name;
+      } else {
+        // When a task's status disagrees with its section's board column (or exceeds the 12-column cap),
+        // preserve the section name as a task label so context like "Marketing" is never silently lost.
+        fallbackSectionLabel = cleanSingleLine(rawColumn, PROJECT_IMPORT_LABEL_NAME_MAX) || null;
+      }
     }
 
     const description = cleanMultiline(pick(cells, 'description'), PROJECT_IMPORT_DESCRIPTION_MAX);
     const priority = normalizeImportPriority(pick(cells, 'priority'));
     const taskLabels = parseImportLabelsCell(pick(cells, 'labels'));
+    if (
+      fallbackSectionLabel &&
+      taskLabels.length < PROJECT_IMPORT_MAX_TASK_LABELS &&
+      !taskLabels.some((l) => l.toLowerCase() === fallbackSectionLabel.toLowerCase())
+    ) {
+      taskLabels.push(fallbackSectionLabel);
+    }
     for (const labelName of taskLabels) {
       const lk = labelName.toLowerCase();
       if (!labelMap.has(lk) && labelMap.size < PROJECT_IMPORT_MAX_LABELS) {
@@ -1508,7 +1528,7 @@ export function buildProjectTasksFromTable(params: {
       description,
       status,
       rawStatusLabel: statusKeyLabel,
-      columnName: rawColumn,
+      columnName: effectiveColumnName,
       dueOn,
       priority,
       labels: taskLabels,

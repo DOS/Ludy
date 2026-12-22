@@ -245,6 +245,9 @@ describe('Wave 36D Slice 1: Project Migration Importer pure parsers & bounds (#1
     expect(built.overdueCount).toBe(1);
 
     expect(inferImportTaskStatus('Đã hoàn thành')).toBe('done');
+    expect(inferImportTaskStatus('Hoàn tất')).toBe('done');
+    expect(inferImportTaskStatus('Đã đóng')).toBe('done');
+    expect(inferImportTaskStatus('Đã duyệt')).toBe('done');
     expect(inferImportTaskStatus('Chưa hoàn thành')).toBe('todo');
     expect(inferImportTaskStatus('Chưa xong')).toBe('todo');
     expect(inferImportTaskStatus('Cần hoàn thành')).toBe('todo');
@@ -257,6 +260,20 @@ describe('Wave 36D Slice 1: Project Migration Importer pure parsers & bounds (#1
     expect(inferImportTaskStatus('Incomplete')).toBe('todo');
     expect(inferImportTaskStatus('In progress')).toBe('in_progress');
     expect(inferImportTaskStatus('In review')).toBe('in_review');
+    // When Section and Status disagree (e.g. Section=Marketing, Status=Đang làm), preserve section as a task label
+    const mismatchedSection = buildProjectTasksFromTable({
+      headers: ['Tên việc', 'Cột', 'Trạng thái'],
+      rows: [['Chạy chiến dịch Q3', 'Marketing', 'Đang làm']],
+      columnMapping: { 'Tên việc': 'title', Cột: 'column', 'Trạng thái': 'status' },
+      statusMapping: {},
+      skipDuplicates: true,
+      todayIso: '2026-06-01',
+    });
+    expect(mismatchedSection.tasks).toHaveLength(1);
+    expect(mismatchedSection.tasks[0]!.status).toBe('in_progress');
+    expect(mismatchedSection.tasks[0]!.columnName).toBeNull();
+    expect(mismatchedSection.tasks[0]!.labels).toEqual(['Marketing']);
+    expect(mismatchedSection.labels.map((l) => l.name)).toContain('Marketing');
     expect(normalizeImportPriority('P0')).toBe('urgent');
     expect(normalizeImportDueDate('15 May 2026')).toBe('2026-05-15');
     expect(normalizeImportDueDate('2026/06/15')).toBe('2026-06-15');

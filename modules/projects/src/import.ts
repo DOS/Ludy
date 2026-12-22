@@ -11,11 +11,11 @@ import { sql } from 'kysely';
 import {
   DEFAULT_TIME_ZONE,
   PROJECT_COLUMNS_MAX,
+  PROJECT_IMPORT_LABEL_NAME_MAX,
   PROJECT_LABELS_MAX,
   PROJECT_TASK_LABELS_MAX,
   REBALANCE_AT,
   defaultColumnColorForStatus,
-  foldProjectImportHeader,
   keyBetween,
   projectImportTitleKey,
   spreadKeys,
@@ -140,7 +140,8 @@ async function loadEligibleImportSeats(
       if (emailKey && !byEmail.has(emailKey)) byEmail.set(emailKey, seat);
     }
     if (seat.displayName) {
-      const nameKey = foldProjectImportHeader(seat.displayName);
+      // Exact NFC case-insensitive match preserves Vietnamese diacritics so distinct names never collide.
+      const nameKey = projectImportTitleKey(seat.displayName);
       if (nameKey) {
         const set = byName.get(nameKey) ?? new Set<string>();
         set.add(uid);
@@ -161,7 +162,7 @@ function resolveSeatFromHint(
   if (!trimmed) return null;
   const emailHit = lookup.byEmail.get(trimmed.toLowerCase());
   if (emailHit) return emailHit;
-  const nameKey = foldProjectImportHeader(trimmed);
+  const nameKey = projectImportTitleKey(trimmed);
   if (!nameKey) return null;
   const users = lookup.byName.get(nameKey);
   if (users && users.size === 1) {
@@ -714,6 +715,26 @@ export const projectImport = defineCommand({
       }
     }
 
+    // Build name:status column lookup now so tasks whose section disagrees with their status
+    // preserve that section as a task label (within the 10/task and 50/project caps) instead of losing it.
+    const colIdByNameAndStatus = new Map<string, string>();
+    for (const col of projectColumns) {
+      colIdByNameAndStatus.set(`${col.name.trim().toLowerCase()}:${col.taskStatus}`, col.id);
+    }
+    for (const task of plannedTasks) {
+      if (!task.columnName) continue;
+      const matchKey = `${task.columnName.trim().toLowerCase()}:${task.status}`;
+      if (colIdByNameAndStatus.has(matchKey)) continue;
+      const sectionLabel = task.columnName.trim().slice(0, PROJECT_IMPORT_LABEL_NAME_MAX).trim();
+      if (
+        sectionLabel &&
+        task.labels.length < PROJECT_TASK_LABELS_MAX &&
+        !task.labels.some((l) => l.trim().toLowerCase() === sectionLabel.toLowerCase())
+      ) {
+        task.labels.push(sectionLabel);
+      }
+    }
+
     // 8. Reuse or create scoped project labels (up to PROJECT_LABELS_MAX = 50 per project).
     const requestedLabelsByLower = new Map<string, { name: string; colorToken: ProjectLabelColorToken }>();
     for (const l of input.labels) {
@@ -845,11 +866,6 @@ export const projectImport = defineCommand({
           }
           sortKeys = fresh.slice(existingOrderRows.length);
         }
-      }
-
-      const colIdByNameAndStatus = new Map<string, string>();
-      for (const col of projectColumns) {
-        colIdByNameAndStatus.set(`${col.name.trim().toLowerCase()}:${col.taskStatus}`, col.id);
       }
 
       const insertedProjectTasks = await ctx.trx

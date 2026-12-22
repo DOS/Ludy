@@ -354,7 +354,15 @@ describe.skipIf(!ADMIN)('Wave 36D Slice 1 (#11625): Project Migration Importer (
         targetProjectId: manualProj.id,
         tasks: [
           { rowNo: 1, title: 'Imported after manual 1', status: 'todo', priority: 'none', labels: [], checklist: [] },
-          { rowNo: 2, title: 'Imported after manual 2', status: 'todo', priority: 'none', labels: [], checklist: [] },
+          {
+            rowNo: 2,
+            title: 'Imported after manual 2',
+            status: 'in_progress',
+            columnName: 'Marketing',
+            priority: 'none',
+            labels: [],
+            checklist: [],
+          },
         ],
         skipDuplicates: true,
       },
@@ -372,6 +380,11 @@ describe.skipIf(!ADMIN)('Wave 36D Slice 1 (#11625): Project Migration Importer (
       appendIntoManual.taskIds[0],
       appendIntoManual.taskIds[1],
     ]);
+    // Mismatched section ("Marketing" vs status "in_progress") is preserved as a project label on the task.
+    const marketingLabel = manualBoard.labels?.find((l) => l.name === 'Marketing');
+    expect(marketingLabel).toBeDefined();
+    const marketingTask = manualBoard.tasks.find((t) => t.id === appendIntoManual.taskIds[1]);
+    expect(marketingTask?.labels?.map((l) => l.id)).toContain(marketingLabel!.id);
 
     // 4. Zero-PII audit verification: neither projects.project.import nor kernel.task.create_from_import logs PII.
     const { rows: auditRows } = await adminPool!.query<{ command: string; detail: unknown }>(
