@@ -288,6 +288,7 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
     }
   });
   it.todo('keeps "Hợp đồng có tổng 2 người ký (1 chưa ký)." and "(1 chờ ký)" for a signing line of 1 of 2 (the stretch after the figure is not a signing allow-list: "(2 chưa ký)" must still drop; the second count needs a reading of its own) #11539');
+  it.todo('drops a negated qualifier after a single head noun, which dev reads as the qualifier: "Có 1 nghĩa vụ chả quá hạn.", "Có 1 nghĩa vụ, không quá hạn." for 1 pending (1 overdue) are kept on dev (dev residual, not touched by the nearest-noun rule) #11695');
   it.todo('keeps "Nghĩa vụ có tổng 2 người ký (1 đã ký)." for a signing line of 1 of 2 (dev drops it too: it needs an honestShape row bound to one signing fact, with an oracle sweep) #11539');
   it.todo('keeps "Có 1 người đã ký, 1 người sẽ ký.", "Có 1 người đã ký và 1 người chưa ký." and "1 người đã ký, 1 người đang xem xét." for a signing line of 1 of 2 (two counts in one clause; dev drops them too, each needs its own exact honestShape row) #11539');
 

@@ -226,6 +226,15 @@ const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = 
   ['Hóa đơn: 1 nghĩa vụ.', [OBLIGATION_1_1, RECEIVABLE_3_2]],
   ['Có 1 nghĩa vụ xuất hóa đơn không quá hạn.', [OBLIGATION_TASK_1]],
   ['Có 1 nghĩa vụ xuất hóa đơn chưa quá hạn.', [OBLIGATION_TASK_1]],
+  // negated wordings after a mark or in any spelling stay dropped: the nearest noun counts only in a plain window to the end of the sentence (nouns, a link word, at most one state; #11539)
+  ['Có 1 nghĩa vụ xuất hóa đơn, không quá hạn.', [OBLIGATION_TASK_1]],
+  ['Có 1 nghĩa vụ xuất hóa đơn nhưng không quá hạn.', [OBLIGATION_TASK_1]],
+  ['Có 1 nghĩa vụ xuất hóa đơn chưa từng quá hạn.', [OBLIGATION_TASK_1]],
+  ['Có 1 nghĩa vụ xuất hóa đơn chả quá hạn.', [OBLIGATION_TASK_1]],
+  ['Có 1 nghĩa vụ xuất hóa đơn not overdue.', [OBLIGATION_TASK_1]],
+  ['Có 1 nghĩa vụ xuất hóa đơn đâu có quá hạn.', [OBLIGATION_TASK_1]],
+  ['Có 1 nghĩa vụ xuất hóa đơn, chưa hề quá hạn.', [OBLIGATION_TASK_1]],
+  ['Có 1 nghĩa vụ xuất hóa đơn và không quá hạn.', [OBLIGATION_TASK_1]],
   // a count of people with a tail that is not on the list is not held by the number that a title writes ("Hợp đồng 2 bên ...", #11547)
   ['Có 2 người sẽ ký.', [SIGN_FREE]],
   ['Có 2 bên sẽ ký.', [SIGN_FREE]],

@@ -374,7 +374,9 @@ function countLabelsAgree(sentenceText: string, citedTexts: readonly string[], t
     if (holders.length === 0) return false;
     const labelledHolders = holders.filter((h) => h.labelled !== null);
     if (labelledHolders.length === 0) continue;
-    const counts = sentenceCountsOf(clauseNoDays);
+    // No clause follows this one in the sentence (only separators and blanks): the noun next to a figure may then stand for the count in a plain window (#11539).
+    const restEmpty = parts.every((part, k) => k <= i || k % 2 === 1 || part.trim() === '');
+    const counts = sentenceCountsOf(clauseNoDays, restEmpty);
     if (counts.length === 0) continue;
     const leaders = sureLeaders(clauseNoDays, clauseFigures, clauseDays, holders, facts);
     const named = leaders === null ? [] : labelledHolders.filter((h) => leaders.includes(h));

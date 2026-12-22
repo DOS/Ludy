@@ -318,16 +318,30 @@ interface Around {
 function classAround(tokens: readonly Token[], i: number, afterFrom: number, quantifier = true, near = false): SentenceClass[] {
   return around(tokens, i, afterFrom, quantifier, near).classes;
 }
-// A negator in the stretch after the figure, up to the end of the clause: "không", "chẳng", "ko", and "chưa" in front of "quá" ("chưa quá hạn"; "chưa trả" is a wording of the list, not a negator).
-function negatedWindow(tokens: readonly Token[], i: number, afterFrom: number): boolean {
-  for (let k = afterFrom; k < Math.min(tokens.length, afterFrom + AFTER); k += 1) {
-    const word = tokens[k]!;
-    if (word.figure || word.barrier) return false;
-    if (word.text === 'khong' || word.text === 'chang' || word.text === 'ko' || (word.text === 'chua' && tokens[k + 1]?.text === 'qua')) return true;
+// The stretch from the figure to the end of the sentence, across every mark, is made of nothing but the head nouns, a link word of a task ("xuất hóa đơn", "của", "cho", "thuộc", "về") and at most one state of the list: the only
+// window in which the noun next to the figure may stand for the count (an ALLOW-list that fails closed, #11539). Any other word, a negator of any wording, a comma or a second state keeps the window closed as dev reads it.
+const PLAIN_PHRASES: ReadonlyArray<readonly string[]> = [['nghĩa', 'vụ'], ['hóa', 'đơn']];
+const PLAIN_LINKS = new Set(['xuất', 'lập', 'gửi', 'nhận', 'giao', 'của', 'cho', 'thuộc', 'về']);
+const PLAIN_STATES: ReadonlyArray<readonly string[]> = [['quá', 'hạn'], ['chờ', 'xử', 'lý'], ['chờ'], ['mở'], ['chưa', 'trả']];
+function plainNounWindow(tokens: readonly Token[], from: number, restEmpty: boolean): boolean {
+  // Nothing may follow this clause in the sentence (the caller splits a sentence at its marks and passes whether the rest is empty).
+  if (!restEmpty) return false;
+  let end = tokens.length;
+  while (end > from && /^[.!?]$/u.test(tokens[end - 1]!.raw)) end -= 1;
+  const matches = (words: readonly string[], at: number): boolean => words.every((word, k) => at + k < end && !tokens[at + k]!.figure && tokens[at + k]!.raw.normalize('NFC') === word);
+  let states = 0;
+  let at = from;
+  while (at < end) {
+    const noun = PLAIN_PHRASES.find((words) => matches(words, at));
+    if (noun !== undefined) { at += noun.length; continue; }
+    const state = PLAIN_STATES.find((words) => matches(words, at));
+    if (state !== undefined) { states += 1; at += state.length; if (states > 1) return false; continue; }
+    if (PLAIN_LINKS.has(tokens[at]!.raw.normalize('NFC')) && !tokens[at]!.figure) { at += 1; continue; }
+    return false;
   }
-  return false;
+  return true;
 }
-function around(tokens: readonly Token[], i: number, afterFrom: number, quantifier = true, near = false): Around {
+function around(tokens: readonly Token[], i: number, afterFrom: number, quantifier = true, near = false, restEmpty = false): Around {
   const found: Found[] = [];
   foundIn(tokens, afterFrom, afterFrom + (near ? AFTER_WORD : AFTER) - 1, i, found);
   let from = Math.max(0, i - (near ? BEFORE_WORD : BEFORE));
@@ -354,8 +368,8 @@ function around(tokens: readonly Token[], i: number, afterFrom: number, quantifi
   // Two head nouns of different kinds in one window ("1 nghĩa vụ xuất hóa đơn"): the count is of the noun next to the figure (several at the same distance all stay: fail closed, #11539).
   // Only where every noun stands AFTER the figure: a noun in front ("Hóa đơn có 1 nghĩa vụ quá hạn", "Hóa đơn quá hạn: 1 nghĩa vụ") is a competing subject and keeps the window closed as before.
   const nounHits = own.filter((hit) => hit.noun);
-  // And only where no negator stands in the window ("1 nghĩa vụ xuất hóa đơn không quá hạn"): dev reads a negated qualifier as the qualifier, so those sentences stay dropped as they are today.
-  const nounBefore = nounHits.some((hit) => hit.before === true) || negatedWindow(tokens, i, afterFrom);
+  // And only where the rest of the sentence is a plain window (`plainNounWindow`: nouns, a link word, at most one state): a negator of any wording, a comma or any other word keeps the window closed as dev reads it.
+  const nounBefore = nounHits.some((hit) => hit.before === true) || !plainNounWindow(tokens, afterFrom, restEmpty);
   const nearestNoun = Math.min(...nounHits.map((hit) => hit.distance));
   const ownNouns = (!nounBefore && new Set(nounHits.map((hit) => hit.cls)).size > 1 ? nounHits.filter((hit) => hit.distance === nearestNoun) : nounHits).map((hit) => hit.cls);
   const orphans = found.filter((hit) => hit.orphan === true && !hit.noun).map((hit) => hit.cls);
@@ -376,7 +390,7 @@ function around(tokens: readonly Token[], i: number, afterFrom: number, quantifi
   const ownSubjectHits = own.filter((hit) => hit.subject !== undefined && !(titleNoun(hit) && signingOnly));
   const nearestSubject = Math.min(...ownSubjectHits.map((hit) => hit.distance));
   const ownSubjects = new Set(ownSubjectHits.map((hit) => hit.subject as Subject));
-  const subjectBefore = ownSubjectHits.some((hit) => hit.before === true) || negatedWindow(tokens, i, afterFrom);
+  const subjectBefore = ownSubjectHits.some((hit) => hit.before === true) || !plainNounWindow(tokens, afterFrom, restEmpty);
   let subjects = [...new Set([...(!subjectBefore && ownSubjects.size > 1 ? ownSubjectHits.filter((hit) => hit.distance === nearestSubject) : ownSubjectHits).map((hit) => hit.subject as Subject), ...orphanSubjects])];
   const signing = (cls: SentenceClass): boolean => cls === 'signed' || cls === 'signing' || cls === 'all_signed';
   if (quantifier && [...classes].some(signing) && ALL_BEFORE.some((words) => words.every((word, k) => tokens[i - words.length + k]?.text === word && !tokens[i - words.length + k]!.figure))) {
@@ -453,8 +467,8 @@ function afterTitleHead(tokens: readonly Token[], at: number): boolean {
   return TITLE_HEADS.some((words) => at === words.length && words.every((word, k) => tokens[k]?.text === word && tokens[k]!.figure === false));
 }
 
-/** The counts of one clause of a sentence (dates already taken out), each with every class its wordings give it, ['unknown'] when no wording is on the list. Linear in the clause. */
-export function sentenceCountsOf(clause: string): SentenceCount[] {
+/** The counts of one clause of a sentence (dates already taken out), each with every class its wordings give it, ['unknown'] when no wording is on the list. `restEmpty`: no other clause follows it in the sentence (see `plainNounWindow`). Linear in the clause. */
+export function sentenceCountsOf(clause: string, restEmpty = false): SentenceCount[] {
   const tokens = tokensOf(clause);
   const out: SentenceCount[] = [];
   const taken = new Set<number>();
@@ -478,7 +492,7 @@ export function sentenceCountsOf(clause: string): SentenceCount[] {
         return;
       }
     }
-    const found = around(tokens, i, i + 1);
+    const found = around(tokens, i, i + 1, true, false, restEmpty);
     const unlisted = found.classes.length === 0;
     out.push({ value: noZeros(token.text), classes: unlisted ? ['unknown'] : found.classes, subjects: found.subjects, ...(unlisted && peopleWordAfterFigure(tokens, i + 1) && !afterTitleHead(tokens, i) ? { people: true as const } : {}) });
   });
