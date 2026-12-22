@@ -87,6 +87,8 @@ suite('Accounting Partner Connect Slice 2 /partner/v1/* product flow (#11760, AD
   let bankLineId1 = '';
   let bankLineId2 = '';
   let cashVoucherId = '';
+  let foreignDocId = '';
+  let orgSlug = '';
   let partnerAccess = '';
   let partnerGrantId = '';
 
@@ -200,8 +202,9 @@ suite('Accounting Partner Connect Slice 2 /partner/v1/* product flow (#11760, AD
       body: JSON.stringify({ json: { name: 'Partner Flow SME Co', idempotencyKey: randomUUID() } }),
     });
     expect(createRes.status).toBe(200);
-    const created = ((await createRes.json()) as { json: { orgId: string } }).json;
+    const created = ((await createRes.json()) as { json: { orgId: string; slug: string } }).json;
     orgId = created.orgId;
+    orgSlug = created.slug;
 
     // Seed realistic finance records via admin connection
     await admin(async (c) => {
@@ -247,6 +250,30 @@ suite('Accounting Partner Connect Slice 2 /partner/v1/* product flow (#11760, AD
            VALUES ($1, $2, $3, 1, '6422', '1500000', '0', 'Expense'),
                   ($1, $2, $3, 2, '1121', '0', '1500000', 'Bank')`,
           [orgId, legalEntityId, entryId],
+        );
+
+        // Seed a foreign-currency purchase bill (USD 1,000 booked at 25,000 VND/USD)
+        const party = await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.party (org_id, kind, name, created_by)
+           VALUES ($1, 'vendor', 'Global SaaS Vendor', $2) RETURNING id`,
+          [orgId, ownerUserId],
+        );
+        const pd = await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.purchase_document (org_id, legal_entity_id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, exchange_rate, foreign_subtotal, foreign_vat_amount, foreign_total, direction, created_by)
+           VALUES ($1, $2, $3, 'INV', 'USD-001', '2026-05-11', 'USD', '25000000', '0', '25000000', '25000', '1000', '0', '1000', 'purchase', $4) RETURNING id`,
+          [orgId, legalEntityId, party.rows[0]!.id, ownerUserId],
+        );
+        foreignDocId = pd.rows[0]!.id;
+        const jeFx = await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.journal_entry (org_id, legal_entity_id, entry_date, source_type, source_id, description, created_by)
+           VALUES ($1, $2, '2026-05-11', 'finance.purchase_document', $3, 'Foreign SaaS bill', $4) RETURNING id`,
+          [orgId, legalEntityId, foreignDocId, ownerUserId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, legal_entity_id, entry_id, line_no, account_code, debit, credit, memo)
+           VALUES ($1, $2, $3, 1, '6422', '25000000', '0', 'SaaS'),
+                  ($1, $2, $3, 2, '331', '0', '25000000', 'Payable')`,
+          [orgId, legalEntityId, jeFx.rows[0]!.id],
         );
         await c.query('COMMIT');
       } catch (err) {
@@ -369,16 +396,17 @@ suite('Accounting Partner Connect Slice 2 /partner/v1/* product flow (#11760, AD
     });
     expect(tbRes.status).toBe(200);
     const tbDto = zPartnerTrialBalanceResponse.parse(await tbRes.json());
-    expect(tbDto.totals.movementDebit).toBe('1500000');
-    expect(tbDto.totals.movementCredit).toBe('1500000');
+    expect(tbDto.totals.movementDebit).toBe('26500000');
+    expect(tbDto.totals.movementCredit).toBe('26500000');
 
-    // 3. GET /partner/v1/vouchers
+    // 3. GET /partner/v1/vouchers (includes both VND cash voucher and USD foreign-currency bill)
     const vouchersRes = await fetch(`${base}/partner/v1/vouchers?fromDate=2026-05-01&toDate=2026-05-31`, {
       headers: authHeaders(),
     });
     expect(vouchersRes.status).toBe(200);
     const vouchersDto = zPartnerVouchersResponse.parse(await vouchersRes.json());
-    expect(vouchersDto.items.some((v) => v.id === cashVoucherId && v.total === '1500000')).toBe(true);
+    expect(vouchersDto.items.some((v) => v.id === cashVoucherId && v.currency === 'VND' && v.total === '1500000')).toBe(true);
+    expect(vouchersDto.items.some((v) => v.id === foreignDocId && v.currency === 'USD' && v.total === '1000')).toBe(true);
 
     // 4. GET /partner/v1/bank-lines (with bounded pagination limit=1)
     const blPage1Res = await fetch(`${base}/partner/v1/bank-lines?limit=1`, { headers: authHeaders() });
@@ -396,13 +424,21 @@ suite('Accounting Partner Connect Slice 2 /partner/v1/* product flow (#11760, AD
     expect(blPage2.items.length).toBe(1);
     expect(blPage2.items[0]!.id).not.toBe(blPage1.items[0]!.id);
 
-    // 5. GET /partner/v1/tax/snapshots
-    const taxRes = await fetch(`${base}/partner/v1/tax/snapshots`, { headers: authHeaders() });
-    expect(taxRes.status).toBe(200);
-    const taxDto = zPartnerTaxSnapshotsResponse.parse(await taxRes.json());
-    expect(taxDto.items.some((t) => t.taxType === 'vat' && t.period === '2026-05' && t.outputTax === '250000' && t.netPayable === '100000')).toBe(true);
-    expect(taxDto.items.some((t) => t.taxType === 'vat' && t.period === '2026-Q2' && t.inputTax === '150000')).toBe(true);
-    expect(taxDto.items.some((t) => t.taxType === 'cit' && t.period === '2026-05' && t.netPayable === '2000000')).toBe(true);
+    // 5. GET /partner/v1/tax/snapshots (also verifies limit=1 pagination across VAT + CIT sharing same confirmation id)
+    const taxPage1Res = await fetch(`${base}/partner/v1/tax/snapshots?limit=1`, { headers: authHeaders() });
+    expect(taxPage1Res.status).toBe(200);
+    const taxPage1 = zPartnerTaxSnapshotsResponse.parse(await taxPage1Res.json());
+    expect(taxPage1.items.length).toBe(1);
+    expect(taxPage1.hasMore).toBe(true);
+    const taxPage2Res = await fetch(`${base}/partner/v1/tax/snapshots?limit=1&cursor=${encodeURIComponent(taxPage1.nextCursor!)}`, {
+      headers: authHeaders(),
+    });
+    expect(taxPage2Res.status).toBe(200);
+    const taxPage2 = zPartnerTaxSnapshotsResponse.parse(await taxPage2Res.json());
+    expect(taxPage2.items.length).toBe(1);
+    const bothTax = [...taxPage1.items, ...taxPage2.items];
+    expect(bothTax.some((t) => t.taxType === 'vat' && t.period === '2026-05' && t.outputTax === '250000' && t.netPayable === '100000')).toBe(true);
+    expect(bothTax.some((t) => t.taxType === 'cit' && t.period === '2026-05' && t.netPayable === '2000000')).toBe(true);
 
     // 6. GET /partner/v1/sync/delta
     const deltaRes = await fetch(`${base}/partner/v1/sync/delta?limit=50`, { headers: authHeaders() });
@@ -497,6 +533,32 @@ suite('Accounting Partner Connect Slice 2 /partner/v1/* product flow (#11760, AD
     const propsListDto = zPartnerProposalsListResponse.parse(await propsListRes.json());
     expect(propsListDto.items.some((p) => p.id === journalPropDto.proposal.id)).toBe(true);
     expect(propsListDto.items.some((p) => p.id === reconPropDto.proposal.id)).toBe(true);
+
+    // Approve both partner proposals as the human owner via /api/rpc/proposal/approve
+    const ownerHeaders = { ...(await asBrowser('owner')), 'x-ludy-org': orgSlug };
+    const approveJournalRes = await fetch(`${base}/api/rpc/proposal/approve`, {
+      method: 'POST',
+      headers: ownerHeaders,
+      body: JSON.stringify({ json: { id: journalPropDto.proposal.id, revision: 1, idempotencyKey: randomUUID() } }),
+    });
+    expect(approveJournalRes.status).toBe(200);
+
+    const approveReconRes = await fetch(`${base}/api/rpc/proposal/approve`, {
+      method: 'POST',
+      headers: ownerHeaders,
+      body: JSON.stringify({ json: { id: reconPropDto.proposal.id, revision: 1, idempotencyKey: randomUUID() } }),
+    });
+    expect(approveReconRes.status).toBe(200);
+
+    // Verify bank line is now linked after human approval
+    const linkCount = await admin(async (c) => {
+      const r = await c.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM ludy_finance.bank_line_voucher_link WHERE org_id = $1 AND bank_line_id = $2 AND voucher_id = $3 AND unlinked_at IS NULL`,
+        [orgId, bankLineId1, cashVoucherId],
+      );
+      return r.rows[0]?.n ?? 0;
+    });
+    expect(linkCount).toBe(1);
 
     // Verify synchronous audit rows recorded for this grant
     const auditRows = await admin(async (c) => {

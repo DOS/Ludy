@@ -8,14 +8,16 @@ import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
-import { eligibleApprovers, ownersAndAdmins } from '@ludy/kernel';
+import { eligibleApprovers } from '@ludy/kernel';
 import {
   JOURNAL_VOUCHER_COMMAND,
   JOURNAL_VOUCHER_KIND,
   vietnamToday,
   voucherCode,
   zCountryCode,
+  zId,
   zJournalVoucherProposal,
+  zLocalDate,
   zLocalizationPack,
   zPartnerBankLinesQuery,
   zPartnerDocumentRequestCreateInput,
@@ -139,10 +141,39 @@ function decodeTimestampCursor(raw: string): { ts: string; id: string } {
 
 function decodeLocalDateCursor(raw: string): { date: string; id: string } {
   const { d, id } = decodeCursor(raw);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) {
+  if (!zLocalDate.safeParse(d).success) {
     throw new DomainError('INVALID_CURSOR', 400, 'Invalid pagination cursor');
   }
   return { date: d, id };
+}
+
+const zTaxSnapshotCursor = z.strictObject({
+  d: z.string().regex(ISO_TS_US_RE),
+  t: z.enum(['vat', 'cit']),
+  id: z.uuid(),
+});
+
+function encodeTaxSnapshotCursor(d: string, t: PartnerTaxType, id: string): string {
+  return Buffer.from(JSON.stringify({ d, t, id }), 'utf8').toString('base64url');
+}
+
+function decodeTaxSnapshotCursor(raw: string): { ts: string; taxType: PartnerTaxType; id: string } {
+  try {
+    const parsed = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as unknown;
+    const result = zTaxSnapshotCursor.safeParse(parsed);
+    if (!result.success || !Number.isFinite(Date.parse(result.data.d))) {
+      throw new DomainError('INVALID_CURSOR', 400, 'Invalid pagination cursor');
+    }
+    return { ts: result.data.d, taxType: result.data.t, id: result.data.id };
+  } catch (err) {
+    if (err instanceof DomainError) throw err;
+    throw new DomainError('INVALID_CURSOR', 400, 'Invalid pagination cursor');
+  }
+}
+
+function committedBeforeInFlight(alias: string) {
+  const xminCol = sql.ref(`${alias}.xmin`);
+  return sql<boolean>`pg_catalog.age(${xminCol}) > pg_catalog.age(((pg_catalog.pg_snapshot_xmin(pg_catalog.pg_current_snapshot())::text::bigint) % 4294967296)::text::xid)`;
 }
 
 function mapProposalStatus(dbStatus: string): PartnerProposalStatus {
@@ -362,10 +393,26 @@ export const partnerVouchersList = defineQuery({
           pd.legal_entity_id,
           pa.name AS party_name,
           pa.tax_code AS party_tax_code,
-          COALESCE(NULLIF(pg_catalog.upper(pg_catalog.btrim(pd.currency)), ''), ${currency}::text) AS currency,
-          pd.subtotal::text AS subtotal,
-          pd.vat_amount::text AS vat_total,
-          pd.total::text AS total,
+          CASE
+            WHEN pd.foreign_total IS NOT NULL AND NULLIF(pg_catalog.upper(pg_catalog.btrim(pd.currency)), '') IS NOT NULL
+              THEN pg_catalog.upper(pg_catalog.btrim(pd.currency))
+            ELSE ${currency}::text
+          END AS currency,
+          CASE
+            WHEN pd.foreign_total IS NOT NULL AND NULLIF(pg_catalog.upper(pg_catalog.btrim(pd.currency)), '') IS NOT NULL
+              THEN COALESCE(pd.foreign_subtotal, 0)::text
+            ELSE pd.subtotal::text
+          END AS subtotal,
+          CASE
+            WHEN pd.foreign_total IS NOT NULL AND NULLIF(pg_catalog.upper(pg_catalog.btrim(pd.currency)), '') IS NOT NULL
+              THEN COALESCE(pd.foreign_vat_amount, 0)::text
+            ELSE pd.vat_amount::text
+          END AS vat_total,
+          CASE
+            WHEN pd.foreign_total IS NOT NULL AND NULLIF(pg_catalog.upper(pg_catalog.btrim(pd.currency)), '') IS NOT NULL
+              THEN pd.foreign_total::text
+            ELSE pd.total::text
+          END AS total,
           CASE
             WHEN EXISTS (
               SELECT 1 FROM ludy_finance.purchase_document_void v
@@ -536,12 +583,22 @@ export const partnerBankLinesList = defineQuery({
                 FROM ludy_finance.cash_voucher cv
                 WHERE cv.org_id = bl.org_id
                   AND (cv.bank_line_id = bl.id OR cv.counter_bank_line_id = bl.id)
+                  AND NOT ${reversedSource('cv', VOUCHER_SOURCE)}
                 UNION ALL
                 SELECT blvl.voucher_id AS vid
                 FROM ludy_finance.bank_line_voucher_link blvl
+                JOIN ludy_finance.cash_voucher cv
+                  ON cv.org_id = blvl.org_id AND cv.id = blvl.voucher_id
                 WHERE blvl.org_id = bl.org_id
                   AND blvl.bank_line_id = bl.id
                   AND blvl.unlinked_at IS NULL
+                  AND NOT ${reversedSource('cv', VOUCHER_SOURCE)}
+                UNION ALL
+                SELECT jv.id AS vid
+                FROM ludy_finance.journal_voucher jv
+                WHERE jv.org_id = bl.org_id
+                  AND jv.payout_bank_line_id = bl.id
+                  AND NOT ${reversedSource('jv', JOURNAL_VOUCHER_SOURCE)}
               ) links
               ORDER BY vid
             ),
@@ -615,7 +672,7 @@ export const partnerTaxSnapshotsList = defineQuery({
   handler: async (ctx, input): Promise<PartnerTaxSnapshotsResponse> => {
     requirePartner(ctx);
     const currency = await orgBookCurrency(ctx);
-    const cursor = input.cursor ? decodeTimestampCursor(input.cursor) : null;
+    const cursor = input.cursor ? decodeTaxSnapshotCursor(input.cursor) : null;
     const limit = input.limit;
 
     const { rows } = await sql<{
@@ -640,18 +697,6 @@ export const partnerTaxSnapshotsList = defineQuery({
         WHERE otc.org_id = ${ctx.orgId}::uuid
         ORDER BY otc.legal_entity_id, otc.period, otc.confirmed_at DESC, otc.id DESC
       ),
-      latest_vat_filed AS (
-        SELECT DISTINCT ON (vrf.legal_entity_id, vrf.period)
-          vrf.id,
-          vrf.legal_entity_id,
-          vrf.period,
-          vrf.status,
-          vrf.deductible_amount,
-          vrf.created_at
-        FROM ludy_finance.vat_return_filed vrf
-        WHERE vrf.org_id = ${ctx.orgId}::uuid
-        ORDER BY vrf.legal_entity_id, vrf.period, vrf.created_at DESC, vrf.id DESC
-      ),
       snapshots AS (
         SELECT
           lb.id,
@@ -664,24 +709,6 @@ export const partnerTaxSnapshotsList = defineQuery({
           lb.confirmed_at AS calculated_at
         FROM latest_brief lb
         WHERE lb.brief_snapshot ? 'vat'
-
-        UNION ALL
-
-        SELECT
-          lvf.id,
-          'vat'::text AS tax_type,
-          lvf.period,
-          '0'::text AS taxable_base,
-          '0'::text AS output_tax,
-          COALESCE(lvf.deductible_amount, 0)::text AS input_tax,
-          '0'::text AS net_payable,
-          lvf.created_at AS calculated_at
-        FROM latest_vat_filed lvf
-        WHERE lvf.status = 'filed'
-          AND NOT EXISTS (
-            SELECT 1 FROM latest_brief lb
-            WHERE lb.legal_entity_id = lvf.legal_entity_id AND lb.period = lvf.period
-          )
 
         UNION ALL
 
@@ -711,8 +738,11 @@ export const partnerTaxSnapshotsList = defineQuery({
       WHERE period ~ '^[0-9]{4}-(0[1-9]|1[0-2]|Q[1-4])$'
         AND (${input.period ?? null}::text IS NULL OR period = ${input.period ?? null}::text)
         AND (${input.taxType ?? null}::text IS NULL OR tax_type = ${input.taxType ?? null}::text)
-        AND (${cursor?.ts ?? null}::timestamptz IS NULL OR (calculated_at, id) < (${cursor?.ts ?? null}::timestamptz, ${cursor?.id ?? null}::uuid))
-      ORDER BY calculated_at DESC, id DESC
+        AND (
+          ${cursor?.ts ?? null}::timestamptz IS NULL
+          OR (calculated_at, tax_type, id) < (${cursor?.ts ?? null}::timestamptz, ${cursor?.taxType ?? null}::text, ${cursor?.id ?? null}::uuid)
+        )
+      ORDER BY calculated_at DESC, tax_type DESC, id DESC
       LIMIT ${limit + 1}
     `.execute(ctx.trx);
 
@@ -734,7 +764,7 @@ export const partnerTaxSnapshotsList = defineQuery({
     const lastRow = page[page.length - 1];
     return {
       items,
-      nextCursor: hasMore && lastRow ? encodeCursor(lastRow.cursor_ts, lastRow.id) : null,
+      nextCursor: hasMore && lastRow ? encodeTaxSnapshotCursor(lastRow.cursor_ts, lastRow.tax_type, lastRow.id) : null,
       hasMore,
     };
   },
@@ -765,18 +795,21 @@ export const partnerSyncDeltaList = defineQuery({
         SELECT 'voucher'::text AS entity_type, pd.id AS entity_id, 'created'::text AS change_type, pd.created_at AS occurred_at
         FROM ludy_finance.purchase_document pd
         WHERE pd.org_id = ${ctx.orgId}::uuid
+          AND ${committedBeforeInFlight('pd')}
 
         UNION ALL
 
         SELECT 'voucher'::text AS entity_type, pdv.document_id AS entity_id, 'voided'::text AS change_type, pdv.created_at AS occurred_at
         FROM ludy_finance.purchase_document_void pdv
         WHERE pdv.org_id = ${ctx.orgId}::uuid
+          AND ${committedBeforeInFlight('pdv')}
 
         UNION ALL
 
         SELECT 'voucher'::text AS entity_type, cv.id AS entity_id, 'created'::text AS change_type, cv.created_at AS occurred_at
         FROM ludy_finance.cash_voucher cv
         WHERE cv.org_id = ${ctx.orgId}::uuid
+          AND ${committedBeforeInFlight('cv')}
 
         UNION ALL
 
@@ -787,18 +820,21 @@ export const partnerSyncDeltaList = defineQuery({
         WHERE rev.org_id = ${ctx.orgId}::uuid
           AND orig.source_type IN (${VOUCHER_SOURCE}, ${JOURNAL_VOUCHER_SOURCE})
           AND orig.source_id IS NOT NULL
+          AND ${committedBeforeInFlight('rev')}
 
         UNION ALL
 
         SELECT 'voucher'::text AS entity_type, jv.id AS entity_id, 'created'::text AS change_type, jv.created_at AS occurred_at
         FROM ludy_finance.journal_voucher jv
         WHERE jv.org_id = ${ctx.orgId}::uuid
+          AND ${committedBeforeInFlight('jv')}
 
         UNION ALL
 
         SELECT 'bank_line'::text AS entity_type, bl.id AS entity_id, 'created'::text AS change_type, bl.created_at AS occurred_at
         FROM ludy_finance.bank_line bl
         WHERE bl.org_id = ${ctx.orgId}::uuid
+          AND ${committedBeforeInFlight('bl')}
 
         UNION ALL
 
@@ -809,6 +845,7 @@ export const partnerSyncDeltaList = defineQuery({
           dr.updated_at AS occurred_at
         FROM ludy_finance.document_request dr
         WHERE dr.org_id = ${ctx.orgId}::uuid
+          AND ${committedBeforeInFlight('dr')}
 
         UNION ALL
 
@@ -821,6 +858,7 @@ export const partnerSyncDeltaList = defineQuery({
         WHERE p.org_id = ${ctx.orgId}::uuid
           AND p.policy_flags @> ARRAY[${PARTNER_PROPOSAL_FLAG}, ${clientFlag}]::text[]
           AND p.decided_at IS NOT NULL
+          AND ${committedBeforeInFlight('p')}
       )
       SELECT
         entity_type,
@@ -904,7 +942,7 @@ export const partnerDossiersList = defineQuery({
         WHERE ae.org_id = ${ctx.orgId}::uuid
           AND ae.command IN ('finance.period_archive.build', 'finance.archive.record', 'finance.tax_audit_dossier.export')
           AND ae.outcome = 'ok'
-          AND COALESCE(ae.detail ->> 'outcome', 'recorded') NOT IN ('duplicate', 'superseded')
+          AND NOT (ae.detail ? 'duplicate' OR ae.detail ? 'superseded')
           AND (${cursor?.ts ?? null}::timestamptz IS NULL OR (ae.occurred_at, ae.id) < (${cursor?.ts ?? null}::timestamptz, ${cursor?.id ?? null}::uuid))
 
         UNION ALL
@@ -1389,7 +1427,7 @@ export const partnerReconciliationProposalCreate = defineCommand({
       note: input.note ?? null,
     };
 
-    const approvers = await ownersAndAdmins(ctx);
+    const approvers = await eligibleApprovers(ctx.trx, ctx.orgId, 'finance.partner_reconciliation.apply');
     const authorRef = { type: 'system' as const, component: `partner:${grant.grantId}` };
 
     const inserted = await ctx.trx
@@ -1397,7 +1435,7 @@ export const partnerReconciliationProposalCreate = defineCommand({
       .values({
         org_id: ctx.orgId,
         kind: 'finance.partner_reconciliation',
-        command: 'finance.bank.link_voucher',
+        command: 'finance.partner_reconciliation.apply',
         title: summary,
         payload: JSON.stringify(payload),
         request_input: JSON.stringify({ legalEntityId, bankLineId: input.bankLineId, voucherId: input.voucherId }),
@@ -1540,8 +1578,37 @@ export const partnerApiQueries = [
   partnerProposalsList,
 ];
 
+// Proposal-only command executed via kernel.proposal.approve when a human approves a partner reconciliation proposal.
+const zPartnerReconciliationApplyInput = z.object({
+  payload: z.object({
+    legalEntityId: zId,
+    bankLineId: zId,
+    voucherId: zId,
+    matchedAmount: z.string(),
+    currency: z.string(),
+    note: z.string().nullable().optional(),
+  }),
+  acceptFailedChecks: z.boolean().optional(),
+});
+
+export const partnerReconciliationApply = defineCommand({
+  name: 'finance.partner_reconciliation.apply',
+  input: zPartnerReconciliationApplyInput,
+  risk: 'R3',
+  sideEffect: 'internal',
+  access: 'proposal',
+  handler: async (ctx, input) => {
+    return ctx.run('finance.bank.link_voucher', {
+      legalEntityId: input.payload.legalEntityId,
+      bankLineId: input.payload.bankLineId,
+      voucherId: input.payload.voucherId,
+    });
+  },
+});
+
 export const partnerApiCommands = [
   partnerDocumentRequestCreate,
   partnerJournalProposalCreate,
   partnerReconciliationProposalCreate,
+  partnerReconciliationApply,
 ];

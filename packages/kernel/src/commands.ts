@@ -156,6 +156,8 @@ const PROPOSAL_COMMANDS = new Set([
   // Standalone TK 141 employee advance disbursement and expense claim / settlement (#10102, Wave 5C-B1): posts to the ledger under lockBooks.
   'finance.advance_request.approve',
   'finance.expense_claim.approve',
+  // Accounting Partner Connect Slice 2 reconciliation proposal apply (#11760, ADR-0070): links bank line to posted bank voucher after human approval.
+  'finance.partner_reconciliation.apply',
   // What an AI coworker proposes in the Engage lines (E4 #3863): the proposal-only twins of a reply, a quote, a booking change, a post and the ads that only reduce spend. Each runs its original as the approver.
   ...ENGAGE_PROPOSALS.map((p) => p.command),
   // Campaign reply opt-out suppression proposed by Uy (#9834): runs kernel.mail.suppression.add as the approving owner or admin.
