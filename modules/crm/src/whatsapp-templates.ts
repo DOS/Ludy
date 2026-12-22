@@ -134,10 +134,6 @@ function parseParamMap(raw: unknown, noticeType: WhatsAppTemplateNoticeType): Wh
   return parsed.success ? parsed.data : { ...DEFAULT_TEMPLATES[noticeType].paramMap };
 }
 
-function formatVndDisplay(raw: string): string {
-  return `${formatMoney2(money(raw))} VND`;
-}
-
 export function buildWhatsAppTemplateBodyParams(input: {
   noticeType: WhatsAppTemplateNoticeType;
   paramMap: unknown;
@@ -161,7 +157,7 @@ export function buildWhatsAppTemplateBodyParams(input: {
     order_number: orderNumber,
     order_total: input.orderTotal ? formatOrderAmountDisplay(input.orderTotal, input.orderCurrency) : '',
     order_date: input.orderDate ?? '',
-    payment_amount: input.receiptAmountVnd ? formatVndDisplay(input.receiptAmountVnd) : '',
+    payment_amount: input.receiptAmountVnd ? formatOrderAmountDisplay(input.receiptAmountVnd, 'VND') : '',
     payment_date: input.receiptDate ?? '',
     receipt_reference: orderNumber,
   };

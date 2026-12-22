@@ -75,6 +75,21 @@ describe('WhatsApp and ZNS order notification amount rendering (#11701)', () => 
     expect(params).toEqual(['Acme Buyer', 'DH-2026-0100', expected, '2026-12-22']);
   });
 
+  it('formats payment_receipt VND payment_amount consistently with 0-decimal VND order_total', () => {
+    const params = buildWhatsAppTemplateBodyParams({
+      noticeType: 'payment_receipt',
+      paramMap: { '1': 'customer_name', '2': 'business_name', '3': 'payment_amount', '4': 'order_total', '5': 'receipt_reference' },
+      customerName: 'Acme Buyer',
+      businessName: 'Ludy Shop',
+      orderNumber: 'DH-2026-0100',
+      orderTotal: '500000.00',
+      orderCurrency: 'VND',
+      receiptAmountVnd: '500000.00',
+      receiptDate: '22/12/2026',
+    });
+    expect(params).toEqual(['Acme Buyer', 'Ludy Shop', '500000 VND', '500000 VND', 'DH-2026-0100']);
+  });
+
   it.each(cases)('formats $currency order_total as $expected in Zalo ZNS templateData', ({ raw, currency, expected }) => {
     const data = buildOrderZnsTemplateData({
       paramMap: { order_code: 'order_number', total: 'order_total', shop: 'business_name' },
