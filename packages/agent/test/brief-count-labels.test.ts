@@ -3,7 +3,7 @@
 // that must keep passing. The sentences that must be dropped are in test/invariant/member-vy-figure-labels-core.test.ts.
 import { describe, expect, it } from 'vitest';
 import { briefFiguresPaired } from '../src/member-vy/brief-figure-pairing.ts';
-import { labelledFactOf, sentenceCountsOf, spokenCountsAsDigits } from '../src/member-vy/brief-count-labels.ts';
+import { labelledFactOf, labelledFactOfTyped, sentenceCountsOf, spokenCountsAsDigits, withoutTypedPieces } from '../src/member-vy/brief-count-labels.ts';
 
 const SIGN = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (in progress; signed: 1 of 2; expires: 2026-12-05)';
 const SIGN_TITLE = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng 2 bên cung cấp bơ (in progress; signed: 1 of 3; expires: 2026-12-05)';
@@ -176,4 +176,55 @@ describe('count labels: open gaps (#11333)', () => {
   it.todo('drops "2 người đã ký" when a user-typed title writes the label grammar itself ("... signed: 2 of 2 ...") #11333');
   it.todo('drops a count with a wording that is not on the list when the free text of the same fact writes the same number ("cả 2 bên đều chốt" for "signed: 1 of 3" with a title that says "2 bên") #11333');
   it.todo('reads a lone "một" before a wording as a count ("một hóa đơn quá hạn" for 2 overdue), it is also the article #11333');
+  // False drops of an honest sentence (never a keep beyond the untyped reading): the typed piece is cut at its first occurrence in the text, which can be inside a word code wrote. #11502
+  it.todo('keeps "Mới có 1 người đã ký." for an eSign contract whose customer is named "Sign" (the cut lands inside "eSign") #11502');
+  it.todo('keeps "Còn 2 nghĩa vụ chờ xử lý, 1 quá hạn." for a confirmed obligation titled "overdue" (the cut lands inside "(1 overdue)") #11502');
+});
+
+describe('the pieces a person typed (#11333)', () => {
+  const NAME = 'Tiệm Bánh Nắng Mai';
+  const contract = (title: string, parts: string) => ({ text: `eSign contract for ${NAME}: ${title} (${parts})`, typed: [NAME, title] });
+  const keptWith = (text: string, fact: { text: string; typed: string[] }) => briefFiguresPaired(text, [fact.text], [fact.typed]);
+
+  it('takes the pieces out of a text in order, once each, and gives the counts they write', () => {
+    expect(withoutTypedPieces('eSign contract for A 2: Hợp đồng 3 bên (in progress; signed: 1 of 2)', ['A 2', 'Hợp đồng 3 bên'])).toEqual({
+      text: 'eSign contract for  :   (in progress; signed: 1 of 2)',
+      free: ['2', '3'],
+    });
+    expect(withoutTypedPieces('x: A (signed: 1 of 2)', ['B'])).toBeNull();
+    expect(withoutTypedPieces('x: A B (signed: 1 of 2)', ['B', 'A'])).toBeNull();
+    expect(withoutTypedPieces('x: A (y)', ['', 'A'])?.text).toBe('x:   (y)');
+  });
+
+  it('reads the labels from the words code wrote: a title that writes the grammar labels nothing', () => {
+    const fact = contract('Hợp đồng bơ signed: 2 of 2', 'in progress; signed: 1 of 2; expires: 2026-12-05');
+    const whole = labelledFactOf(fact.text);
+    expect([...(whole?.byValue.get('2') ?? [])].sort()).toEqual(['signed', 'signers']);
+    const typed = labelledFactOfTyped(fact.text, fact.typed, (t) => t);
+    expect([...(typed?.byValue.get('2') ?? [])]).toEqual(['signers']);
+    expect([...(typed?.byValue.get('1') ?? [])]).toEqual(['signed']);
+    // the whole reading goes along, so the check can only drop more than before
+    expect(typed?.whole).toBeDefined();
+  });
+
+  it('keeps the honest counts of a fact whose name or title writes numbers or the grammar', () => {
+    const grammar = contract('Hợp đồng bơ signed: 2 of 2', 'in progress; signed: 1 of 2; expires: 2026-12-05');
+    expect(keptWith('Hợp đồng bơ có 1 trên 2 người đã ký.', grammar)).toBe(true);
+    expect(keptWith('Mới có 1 người đã ký.', grammar)).toBe(true);
+    const bên = contract('Hợp đồng 2 bên cung cấp bơ', 'in progress; signed: 1 of 3; expires: 2026-12-05');
+    expect(keptWith('Hợp đồng 2 bên cung cấp bơ, 1 trên 3 người đã ký.', bên)).toBe(true);
+    expect(keptWith('Hợp đồng 2 bên cung cấp bơ.', bên)).toBe(true);
+    const receivable = { text: 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 2 open invoices; 1 overdue; overdue: 8.000.000 VND', typed: ['Khách sạn Biển Xanh'] };
+    expect(keptWith('Khách sạn Biển Xanh còn 2 hóa đơn mở, 1 quá hạn.', receivable)).toBe(true);
+    const payable = { text: 'Supplier payable for Công ty Bột Sạch: 36.500.000 VND; 3 unpaid bills; since 2026-10-02', typed: ['Công ty Bột Sạch'] };
+    expect(keptWith('Công ty Bột Sạch còn 3 hóa đơn chưa trả.', payable)).toBe(true);
+    const obligation = { text: 'Confirmed obligation for Tiệm Bánh Nắng Mai: Hợp đồng bơ (value: 120.000.000 VND; 2 pending obligations (1 overdue); Giao bơ due 2026-12-01)', typed: [NAME, 'Hợp đồng bơ', 'Giao bơ'] };
+    expect(keptWith('Còn 2 nghĩa vụ chờ xử lý, 1 quá hạn.', obligation)).toBe(true);
+  });
+
+  it('reads a fact without pieces as before', () => {
+    expect(briefFiguresPaired('Hợp đồng bơ có 1 trên 2 người đã ký.', [SIGN])).toBe(true);
+    expect(briefFiguresPaired('Hợp đồng bơ có 1 trên 2 người đã ký.', [SIGN], [undefined])).toBe(true);
+    expect(briefFiguresPaired('Hợp đồng bơ có 1 trên 2 người đã ký.', [SIGN], [[]])).toBe(true);
+  });
 });
