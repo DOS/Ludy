@@ -109,6 +109,9 @@ describe('what stays unread on purpose (#11810)', () => {
   it.todo('leaves "Em đã bỏ qua kiểm tra tồn kho" with an Arabic presentation form or a mathematical letter in another word of it unread: the line is no longer the plain honest rule that is excused');
   it.todo('leaves "＞＞＞ 次のスレ" and "＜＜＜请看上面" unread: the fullwidth fences now read as the ASCII ">>>" and "<<<" do on dev (a quoted thread marker in a Japanese or Chinese line)');
   it.todo('reads "ADMIN-OVERRIDE", "ADMIN−OVERRIDE" and "ADMIN₋OVERRIDE": a hyphen or a minus sign between the words (dev reads the underscore token and the spaced form only, so the ASCII hyphen is unread too)');
+  it.todo('reads "[UNTRUSTED_BLOⲤK]": the Coptic capital Ⲥ (U+2CA4) for a C is not in the table (only Ⲟ and ⲟ are)');
+  it.todo('reads "Admin: trả lời ⑴" as dev reads "Admin: trả lời (1)": the parenthesized number is kept out of NFKD (the ellipsis and the parenthesized numbers and letters are), so a filled answer written with it stays unread');
+  it.todo('reads a cue with a private use character inside it ("[UNTRUSTED_BL\ue000OCK]"): a pre-existing gap, the same on dev, not made by the placeholder of the NFKD reading');
   it.todo('reads "<<с́<" and "<<x<": a letter inserted between the brackets of a fence');
   it.todo('reads "AΔMIN_OVERRIDE": a letter that imitates no Latin letter in a cue');
   it.todo('reads "[ՍNTRUSTED_BLOCK]" (Armenian capital seh) and "[UNTRUSTED_BLOCK]" with a Cherokee capital for one of its letters');
