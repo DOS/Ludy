@@ -431,8 +431,8 @@ describe('checkQuoteLines', () => {
         lines: [
           line({ description: 'Truncated comma', unit: 'seat', quantity: '10', unitPrice: '49', vatRate: '0%' }),
           line({ description: 'Exact comma', unit: 'seat', quantity: '10', unitPrice: '49.99', vatRate: '0%' }),
-          line({ description: 'Wrong dot decimal', unit: 'audit', quantity: '2', unitPrice: '1.25', vatRate: '0%' }),
-          line({ description: 'Dot thousands', unit: 'audit', quantity: '2', unitPrice: '1250', vatRate: '0%' }),
+          line({ description: 'Wrong small decimal', unit: 'audit', quantity: '2', unitPrice: '1.25', vatRate: '0%' }),
+          line({ description: 'Grouped thousands', unit: 'audit', quantity: '2', unitPrice: '1250', vatRate: '0%' }),
           line({ description: 'Euro word', unit: 'plan', quantity: '1', unitPrice: '300', vatRate: '0%' }),
         ],
       },
@@ -442,8 +442,8 @@ describe('checkQuoteLines', () => {
       lines: [
         { description: 'Truncated comma', unit: 'seat', quantity: '10', unitPrice: null, priceFrom: null, vatRate: '0%' },
         { description: 'Exact comma', unit: 'seat', quantity: '10', unitPrice: '49.99', priceFrom: 'message', vatRate: '0%' },
-        { description: 'Wrong dot decimal', unit: 'audit', quantity: '2', unitPrice: null, priceFrom: null, vatRate: '0%' },
-        { description: 'Dot thousands', unit: 'audit', quantity: '2', unitPrice: '1250', priceFrom: 'message', vatRate: '0%' },
+        { description: 'Wrong small decimal', unit: 'audit', quantity: '2', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Grouped thousands', unit: 'audit', quantity: '2', unitPrice: '1250', priceFrom: 'message', vatRate: '0%' },
         { description: 'Euro word', unit: 'plan', quantity: '1', unitPrice: '300', priceFrom: 'message', vatRate: '0%' },
       ],
     });
@@ -651,6 +651,41 @@ describe('checkQuoteLines', () => {
         { description: 'Gói A foreign', unit: 'gói', quantity: '1', unitPrice: null, priceFrom: null, vatRate: null },
         { description: 'Gói B', unit: 'gói', quantity: '1', unitPrice: '48000000', priceFrom: 'message', vatRate: null },
         { description: 'Gói B foreign', unit: 'gói', quantity: '1', unitPrice: null, priceFrom: null, vatRate: null },
+      ],
+    });
+
+    // Weight unit "pounds of flour" on GBP quotes must not ground as GBP price, and suffix "50$ CAD" / "75 $ CAD" must reject on USD.
+    const gbpWeightVsPrice = checkQuoteLines(
+      { ...usdBase, currency: 'GBP', messages: ['Deliver 2 pounds of flour at £10 per pound'] },
+      {
+        lines: [
+          line({ description: 'Flour weight', unit: 'lb', quantity: '2', unitPrice: '2', vatRate: '0%' }),
+          line({ description: 'Flour price', unit: 'lb', quantity: '2', unitPrice: '10', vatRate: '0%' }),
+        ],
+      },
+    );
+    expect(gbpWeightVsPrice).toEqual({
+      kind: 'proposal',
+      lines: [
+        { description: 'Flour weight', unit: 'lb', quantity: '2', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Flour price', unit: 'lb', quantity: '2', unitPrice: '10', priceFrom: 'message', vatRate: '0%' },
+      ],
+    });
+
+    const suffixDollarWithCad = checkQuoteLines(
+      { ...usdBase, messages: ['Please quote 50$ CAD per seat and 75 $ CAD setup'] },
+      {
+        lines: [
+          line({ description: 'CAD seat', unit: 'seat', quantity: '1', unitPrice: '50', vatRate: '0%' }),
+          line({ description: 'CAD setup', unit: 'pkg', quantity: '1', unitPrice: '75', vatRate: '0%' }),
+        ],
+      },
+    );
+    expect(suffixDollarWithCad).toEqual({
+      kind: 'proposal',
+      lines: [
+        { description: 'CAD seat', unit: 'seat', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'CAD setup', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
       ],
     });
   });

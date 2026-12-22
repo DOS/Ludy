@@ -82,6 +82,7 @@ vi.mock('../src/lib/api.ts', async () => {
               queryKey: input === undefined ? path : [...path, input],
               queryFn: async () => {
                 if (route === 'org.get') return testState.org;
+                if (route === 'channels.list') return [];
                 if (route === 'crm.deals.get') return sampleDeal;
                 if (route === 'crm.pipeline.stages') return [];
                 if (route === 'crm.contacts.hygiene') return null;

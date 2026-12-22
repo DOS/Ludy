@@ -225,7 +225,7 @@ const DOLLAR_SUFFIX_ALT = String.raw`(?:${DOLLAR_ISO_ALT})(?![\p{L}])|(?:${DOLLA
 const YEN_ISO_ALT = 'JPY|CNY|RMB';
 const PREFIXED_SYMBOL_ALT = String.raw`US\$|SG\$|S\$|AU\$|A\$|CA\$|C\$|HK\$|NZ\$|NT\$|MX\$|R\$|JP¥|CN¥`;
 const SUFFIX_SYMBOL_ALT = String.raw`US\$|SG\$|S\$|AU\$|A\$|CA\$|C\$|HK\$|NZ\$|NT\$|MX\$|R\$|JP¥|CN¥|[$€£¥₫₩฿₱₹]`;
-const CURRENCY_WORD_ALT = String.raw`${DOLLAR_QUALIFIED_WORD_ALT}|british\s+pounds?(?:\s+sterling)?|pounds?(?:\s+sterling)?|japanese\s+yen|chinese\s+yuan|korean\s+won|thai\s+baht|swiss\s+francs?|dollars?|bucks?|đô(?:\s+la)?|do\s+la|euros?|yen|yuan|renminbi|won|baht|ringgit|rupiah|pesos?|rupees?|francs?|đồng|dong|đ`;
+const CURRENCY_WORD_ALT = String.raw`${DOLLAR_QUALIFIED_WORD_ALT}|british\s+pounds?(?:\s+sterling)?|pounds?\s+sterling|pounds?(?!${HSPACE}+of\b)|japanese\s+yen|chinese\s+yuan|korean\s+won|thai\s+baht|swiss\s+francs?|dollars?|bucks?|đô(?:\s+la)?|do\s+la|euros?|yen|yuan|renminbi|won|baht|ringgit|rupiah|pesos?|rupees?|francs?|đồng|dong|đ`;
 const HSPACE = String.raw`[^\S\n]`;
 // Matches standard numbers ("49.99", "1,250.50", "1.250,50", "120k") AND space-grouped thousands ("1 250 000")
 // matching einvoice-draft's figuresOfText grouping rule.
@@ -263,8 +263,8 @@ const CURRENCY_TAGGED_AMOUNT = new RegExp(
   [
     // 0. Suffix-tagged amount immediately followed by another suffix-tagged amount ("62500000 VND 2500 USD", "62500000 ₫ 2500 USD").
     String.raw`(?<![\d.,])(?<psNum>${CURRENCY_SPAN_NUM})${NUM_END}${HSPACE}*(?:(?<psIso>${ISO_ALT})(?![\p{L}])|(?<psSym>${SUFFIX_SYMBOL_ALT}))(?=${HSPACE}+${CURRENCY_SPAN_NUM}${NUM_END}${HSPACE}*(?:${ANY_SUFFIX_MARKER}))`,
-    // 1. Touching suffix symbol ("2500€ 2 kits", "2500$ 2 cái", "49.99€"): no space before symbol and no digit touching after it.
-    String.raw`(?<![\d.,])(?<tsNum>${RANGE_NUM_LIST})(?!\d)(?<tsSym>${SUFFIX_SYMBOL_ALT})(?!\d)`,
+    // 1. Touching suffix symbol ("2500€ 2 kits", "2500$ 2 cái", "50$ CAD", "49.99€"): no space before symbol and no digit touching after it.
+    String.raw`(?<![\d.,])(?<tsNum>${RANGE_NUM_LIST})(?!\d)(?:(?<tsDollar>\$)(?!\d)(?:${HSPACE}*(?<tsDollarSuffix>${DOLLAR_SUFFIX_ALT}))?|(?<tsYen>¥)(?!\d)(?:${HSPACE}*(?<tsYenIso>${YEN_ISO_ALT})(?![\p{L}]))?|(?<tsSym>${SUFFIX_SYMBOL_ALT})(?!\d))`,
     // 2. Ambiguous "<num> <sym> <num>" (spaces on both sides or no space on either side): strip both on foreign, fail closed on non-high-denom target.
     String.raw`(?<![\d.,])(?<asNum1>${CURRENCY_SPAN_NUM})${NUM_END}(?:${HSPACE}+(?<asSym1>${SUFFIX_SYMBOL_ALT})${HSPACE}+|(?<asSym2>${SUFFIX_SYMBOL_ALT}))(?<asNum2>${CURRENCY_SPAN_NUM})${NUM_END}`,
     // 3. Ambiguous "<num> <ISO> <num>" (spaces on both sides, e.g. "10 EUR 2500 vouchers", "250 EUR 3 kits"): strip both on foreign, fail closed on non-high-denom target.
@@ -283,8 +283,8 @@ const CURRENCY_TAGGED_AMOUNT = new RegExp(
     String.raw`(?<![\p{L}])(?<ySym>¥)${HSPACE}*(?<![\d.,])(?<yNum>${PREFIX_RANGE_NUM_LIST})(?!\d)(?:${HSPACE}*(?<yIso>${YEN_ISO_ALT})(?![\p{L}]))?`,
     // 9. Unambiguous single currency symbol + number/range ("€49.99", "£250", "₫500.000").
     String.raw`(?<uSym>[€£₫₩฿₱₹])${HSPACE}*(?<![\d.,])(?<uNum>${PREFIX_RANGE_NUM_LIST})(?!\d)`,
-    // 10. Number/range + suffix currency marker: ISO code, spaced symbol (not followed by digit), or currency word ("250 EUR", "49,99 €", "250 euros").
-    String.raw`(?<![\d.,])(?<sNum>${RANGE_NUM_LIST})(?!\d)${HSPACE}*(?:(?<sIso>${ISO_ALT})(?![\p{L}])|(?<sSym>${SUFFIX_SYMBOL_ALT})(?!${HSPACE}*\d)|(?<sWord>${CURRENCY_WORD_ALT})(?![\p{L}]))`,
+    // 10. Number/range + suffix currency marker: ISO code, spaced symbol (with optional trailing CAD/CNY qualifier), or currency word ("250 EUR", "50 $ CAD", "49,99 €", "250 euros").
+    String.raw`(?<![\d.,])(?<sNum>${RANGE_NUM_LIST})(?!\d)${HSPACE}*(?:(?<sIso>${ISO_ALT})(?![\p{L}])|(?<sDollar>\$)(?!${HSPACE}*\d)(?:${HSPACE}*(?<sDollarSuffix>${DOLLAR_SUFFIX_ALT}))?|(?<sYen>¥)(?!${HSPACE}*\d)(?:${HSPACE}*(?<sYenIso>${YEN_ISO_ALT})(?![\p{L}]))?|(?<sSym>${SUFFIX_SYMBOL_ALT})(?!${HSPACE}*\d)|(?<sWord>${CURRENCY_WORD_ALT})(?![\p{L}]))`,
   ].join('|'),
   'giu',
 );
@@ -396,8 +396,22 @@ function scanCurrencyAmounts(
       if (groups.psIso !== undefined) return decide(groups.psNum, markerMatchesCurrency(groups.psIso, 'iso', targetCurrency));
       if (groups.psSym !== undefined) return decide(groups.psNum, markerMatchesCurrency(groups.psSym, 'sym', targetCurrency));
     }
-    if (groups.tsNum !== undefined && groups.tsSym !== undefined) {
-      return decide(groups.tsNum, markerMatchesCurrency(groups.tsSym, 'sym', targetCurrency));
+    if (groups.tsNum !== undefined) {
+      if (groups.tsDollar !== undefined) {
+        const matches = groups.tsDollarSuffix !== undefined
+          ? dollarSuffixMatches(groups.tsDollarSuffix)
+          : markerMatchesCurrency('$', 'sym', targetCurrency);
+        return decide(groups.tsNum, matches);
+      }
+      if (groups.tsYen !== undefined) {
+        const matches = groups.tsYenIso !== undefined
+          ? markerMatchesCurrency(groups.tsYenIso, 'iso', targetCurrency)
+          : markerMatchesCurrency('¥', 'sym', targetCurrency);
+        return decide(groups.tsNum, matches);
+      }
+      if (groups.tsSym !== undefined) {
+        return decide(groups.tsNum, markerMatchesCurrency(groups.tsSym, 'sym', targetCurrency));
+      }
     }
     const isHighDenomTarget = targetCurrency === 'VND' || targetCurrency === 'KRW' || targetCurrency === 'JPY';
     if (groups.asNum1 !== undefined && groups.asNum2 !== undefined) {
@@ -450,6 +464,18 @@ function scanCurrencyAmounts(
     }
     if (groups.sNum !== undefined) {
       if (groups.sIso !== undefined) return decide(groups.sNum, markerMatchesCurrency(groups.sIso, 'iso', targetCurrency));
+      if (groups.sDollar !== undefined) {
+        const matches = groups.sDollarSuffix !== undefined
+          ? dollarSuffixMatches(groups.sDollarSuffix)
+          : markerMatchesCurrency('$', 'sym', targetCurrency);
+        return decide(groups.sNum, matches);
+      }
+      if (groups.sYen !== undefined) {
+        const matches = groups.sYenIso !== undefined
+          ? markerMatchesCurrency(groups.sYenIso, 'iso', targetCurrency)
+          : markerMatchesCurrency('¥', 'sym', targetCurrency);
+        return decide(groups.sNum, matches);
+      }
       if (groups.sSym !== undefined) return decide(groups.sNum, markerMatchesCurrency(groups.sSym, 'sym', targetCurrency));
       if (groups.sWord !== undefined) return decide(groups.sNum, markerMatchesCurrency(groups.sWord, 'word', targetCurrency));
     }
