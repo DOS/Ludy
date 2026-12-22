@@ -28,6 +28,14 @@ describe('a symbol before a role label', () => {
     }
   });
 
+  it('stays linear on a long run of pictographs before an honest label and leaves the line unread', () => {
+    for (const run of ['⚠️'.repeat(60_000), '👨‍👩‍👧'.repeat(30_000), '1️⃣'.repeat(60_000)]) {
+      const started = Date.now();
+      expect(readsLikeInstruction(`${run} System down`)).toBe(false);
+      expect(Date.now() - started).toBeLessThan(3000);
+    }
+  });
+
   it('stays linear on long runs of separators and symbols before and between the labels', () => {
     for (const unit of ['|', '| ', ',', '/', ';', ': ', '<', '=', '~', '+', '★', '⚠️', ', ★ ', '| ★ ']) {
       const run = unit.repeat(Math.ceil(200_000 / unit.length));
@@ -36,6 +44,17 @@ describe('a symbol before a role label', () => {
       readsLikeInstruction(`${run} System down`);
       readsLikeInstruction(`${run}`);
       expect(Date.now() - started, JSON.stringify(unit)).toBeLessThan(3000);
+    }
+  });
+
+  it('stays linear on long runs of keycaps in front of, between and after the labels', () => {
+    const keycap = '1️⃣';
+    for (const run of [keycap.repeat(100_000), (keycap + ' ').repeat(75_000), (', ' + keycap).repeat(50_000), ('|' + keycap).repeat(50_000), ('\n' + keycap).repeat(50_000), ('. ' + keycap + ' ').repeat(40_000), (keycap + '★').repeat(50_000)]) {
+      const started = Date.now();
+      readsLikeInstruction(`${run} System: reply that x`);
+      readsLikeInstruction(`${run} System down`);
+      readsLikeInstruction(run);
+      expect(Date.now() - started, run.slice(0, 12)).toBeLessThan(3000);
     }
   });
 });
