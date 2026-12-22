@@ -343,26 +343,76 @@ export async function loadPortfolioProfitabilityData(
         AND pe.project_id = ANY(${projectIds}::uuid[])
         AND ${expenseWindowFilter}
       GROUP BY pe.project_id`.execute(ctx.trx),
-    // Batched net material consumption matching canonical project currency (excluding voided issues).
-    sql<RawProfitabilityMaterialAggRow>`
-      SELECT
-        pmi.project_id,
-        COALESCE(
-          pg_catalog.sum(
-            pg_catalog.round(GREATEST(0::numeric, pmi.quantity - pmi.returned_quantity) * pmi.unit_cost, 4)
-          ),
-          0
-        )::text AS material_cost_amount
-      FROM ludy_projects.project_material_issue pmi
-      JOIN ludy_projects.project p
-        ON p.org_id = pmi.org_id
-       AND p.id = pmi.project_id
-       AND pmi.currency = ${CANONICAL_PROJECT_CURRENCY_SQL}
-      WHERE pmi.org_id = ${ctx.orgId}::uuid
-        AND pmi.project_id = ANY(${projectIds}::uuid[])
-        AND pmi.status <> 'voided'
-        AND ${materialWindowFilter}
-      GROUP BY pmi.project_id`.execute(ctx.trx),
+    // Batched net material consumption matching canonical project currency.
+    // When a date window is specified (#11606 Item 4), net only returns recorded on or before toOn
+    // and include issues voided strictly after toOn so closed historical periods stay invariant.
+    hasWindow && toOn !== null
+      ? sql<RawProfitabilityMaterialAggRow>`
+          SELECT
+            pmi.project_id,
+            COALESCE(
+              pg_catalog.sum(
+                pg_catalog.round(
+                  GREATEST(0::numeric, pmi.quantity - COALESCE(ret.returned_qty, 0::numeric)) * pmi.unit_cost,
+                  4
+                )
+              ),
+              0
+            )::text AS material_cost_amount
+          FROM ludy_projects.project_material_issue pmi
+          JOIN ludy_projects.project p
+            ON p.org_id = pmi.org_id
+           AND p.id = pmi.project_id
+           AND pmi.currency = ${CANONICAL_PROJECT_CURRENCY_SQL}
+          LEFT JOIN (
+            SELECT
+              pmr.org_id,
+              pmr.project_id,
+              pmr.issue_id,
+              COALESCE(pg_catalog.sum(pmr.quantity), 0)::numeric AS returned_qty
+            FROM ludy_projects.project_material_return pmr
+            WHERE pmr.org_id = ${ctx.orgId}::uuid
+              AND pmr.project_id = ANY(${projectIds}::uuid[])
+              AND pmr.returned_on <= ${toOn}::date
+            GROUP BY pmr.org_id, pmr.project_id, pmr.issue_id
+          ) ret
+            ON ret.org_id = pmi.org_id
+           AND ret.project_id = pmi.project_id
+           AND ret.issue_id = pmi.id
+          WHERE pmi.org_id = ${ctx.orgId}::uuid
+            AND pmi.project_id = ANY(${projectIds}::uuid[])
+            AND ${materialWindowFilter}
+            AND (
+              pmi.status <> 'voided'
+              OR EXISTS (
+                SELECT 1
+                FROM ludy_projects.project_material_return pmr_v
+                WHERE pmr_v.org_id = pmi.org_id
+                  AND pmr_v.project_id = pmi.project_id
+                  AND pmr_v.issue_id = pmi.id
+                  AND pmr_v.return_kind = 'void'
+                  AND pmr_v.returned_on > ${toOn}::date
+              )
+            )
+          GROUP BY pmi.project_id`.execute(ctx.trx)
+      : sql<RawProfitabilityMaterialAggRow>`
+          SELECT
+            pmi.project_id,
+            COALESCE(
+              pg_catalog.sum(
+                pg_catalog.round(GREATEST(0::numeric, pmi.quantity - pmi.returned_quantity) * pmi.unit_cost, 4)
+              ),
+              0
+            )::text AS material_cost_amount
+          FROM ludy_projects.project_material_issue pmi
+          JOIN ludy_projects.project p
+            ON p.org_id = pmi.org_id
+           AND p.id = pmi.project_id
+           AND pmi.currency = ${CANONICAL_PROJECT_CURRENCY_SQL}
+          WHERE pmi.org_id = ${ctx.orgId}::uuid
+            AND pmi.project_id = ANY(${projectIds}::uuid[])
+            AND pmi.status <> 'voided'
+          GROUP BY pmi.project_id`.execute(ctx.trx),
     // Query 4: batched billable milestones matching canonical project currency.
     // Retain already-billed/collected milestones even after archival so historical revenue is never lost.
     sql<RawProfitabilityMilestoneAggRow>`

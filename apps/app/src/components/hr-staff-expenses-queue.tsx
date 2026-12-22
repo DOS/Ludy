@@ -653,9 +653,9 @@ export function HrStaffExpensesQueue({
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/20 px-3 py-2">
         <p className="text-xs text-muted-foreground tabular-nums" data-testid="hr-staff-expense-totals">
           {t('totalsSummary', {
-            submitted: f.money(totals.submittedTotal, 'VND'),
-            approved: f.money(totals.approvedTotal, 'VND'),
-            rejected: f.money(totals.rejectedTotal, 'VND'),
+            submitted: f.money(totals.submittedTotal),
+            approved: f.money(totals.approvedTotal),
+            rejected: f.money(totals.rejectedTotal),
           })}
         </p>
         <div className="flex flex-wrap items-center gap-1.5" data-testid="hr-staff-expense-deterministic-strip">
@@ -1008,10 +1008,10 @@ export function HrStaffExpensesQueue({
                       <p className="text-muted-foreground tabular-nums">
                         {t('policyRowSummary', {
                           softCap: pol.monthlySoftCapVnd
-                            ? f.money(pol.monthlySoftCapVnd, 'VND')
+                            ? f.money(pol.monthlySoftCapVnd)
                             : t('policyNoCap'),
-                          branchCap: f.money(pol.branchManagerMaxApproveVnd, 'VND'),
-                          vatThreshold: f.money(pol.vatInvoiceThresholdVnd, 'VND'),
+                          branchCap: f.money(pol.branchManagerMaxApproveVnd),
+                          vatThreshold: f.money(pol.vatInvoiceThresholdVnd),
                         })}
                       </p>
                     </div>
@@ -1109,7 +1109,7 @@ export function HrStaffExpensesQueue({
                   <div className="flex flex-wrap items-center gap-1.5 font-medium">
                     <span>
                       {item.employeeName} | {tm(`categories.${item.category}`)} | {item.expenseOn} |{' '}
-                      <span className="tabular-nums">{f.money(item.amount, 'VND')}</span>
+                      <span className="tabular-nums">{f.money(item.amount)}</span>
                     </span>
                     {item.workLocationName && (
                       <Badge variant="outline" data-testid="hr-staff-expense-row-branch">
@@ -1163,7 +1163,7 @@ export function HrStaffExpensesQueue({
                     data-testid="hr-staff-expense-escalation-notice"
                   >
                     {t('branchCapEscalationNotice', {
-                      cap: f.money(item.branchCapVnd ?? HR_STAFF_EXPENSE_DEFAULT_BRANCH_CAP_VND, 'VND'),
+                      cap: f.money(item.branchCapVnd ?? HR_STAFF_EXPENSE_DEFAULT_BRANCH_CAP_VND),
                     })}
                   </p>
                 )}

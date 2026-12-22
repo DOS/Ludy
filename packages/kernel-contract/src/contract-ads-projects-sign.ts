@@ -89,12 +89,35 @@ import {
   zProjectMaterialLinkFinanceMoveInput,
   zProjectMaterialListInput,
   zProjectMaterialListResult,
+  PROJECT_MATERIAL_SYNC_MUTUALLY_EXCLUSIVE_ISSUE,
+  validProjectMaterialSyncFinanceCostsInput,
   zProjectMaterialReturnInput,
   zProjectMaterialReturnResult,
-  zProjectMaterialSyncFinanceCostsInput,
+  zProjectMaterialSyncFinanceCostsFields,
   zProjectMaterialSyncFinanceCostsResult,
   zProjectMaterialUpdateManualInput,
 } from './projects-materials.ts';
+import {
+  PROJECT_BUDGET_LINE_CREATE_AMOUNT_ISSUE,
+  PROJECT_BUDGET_LINE_UPDATE_ISSUE,
+  validProjectBudgetLineCreateAmount,
+  validProjectBudgetLineUpdateInput,
+  zProjectBudgetLineBatchAssignInput,
+  zProjectBudgetLineBatchAssignResult,
+  zProjectBudgetLineBulkUpsertInput,
+  zProjectBudgetLineBulkUpsertResult,
+  zProjectBudgetLineCreateFields,
+  zProjectBudgetLineDeleteInput,
+  zProjectBudgetLineDeleteResult,
+  zProjectBudgetLineListInput,
+  zProjectBudgetLineListResult,
+  zProjectBudgetLineMutateResult,
+  zProjectBudgetLineReorderInput,
+  zProjectBudgetLineReorderResult,
+  zProjectBudgetLineUpdateFields,
+  zProjectBudgetLineVarianceSummaryInput,
+  zProjectBudgetLineVarianceSummaryResult,
+} from './projects-budget-lines.ts';
 import {
   zProjectCostControlAuditInput,
   zProjectCostControlAuditResult,
@@ -935,6 +958,7 @@ import {
   zEmailCampaignDecideCall,
   zEmailCampaignDetail,
   zEmailCampaignGetInput,
+  zEmailCampaignLinkBreakdown,
   zEmailCampaignList,
   zEmailCampaignListInput,
   zEmailCampaignPickWinnerCall,
@@ -979,6 +1003,12 @@ import {
   zEmailStarterTemplateListInput,
   zEmailSubscriptionChangeCall,
   zEmailSubscriptionSummary,
+  zEmailSuppressionAddCall,
+  zEmailSuppressionAddResult,
+  zEmailSuppressionListInput,
+  zEmailSuppressionListResult,
+  zEmailSuppressionRemoveCall,
+  zEmailSuppressionRemoveResult,
   zEmailTemplateCreateCall,
   zEmailTemplateDetail,
   zEmailTemplateGetInput,
@@ -1087,6 +1117,10 @@ export const emailContract = {
   campaigns: oc.input(zEmailCampaignListInput).output(zEmailCampaignList),
   campaign: oc.input(zEmailCampaignGetInput).output(zEmailCampaignDetail),
   campaignAnalytics: oc.input(zEmailCampaignGetInput).output(zEmailCampaignAnalytics),
+  campaignLinkAnalytics: oc.input(zEmailCampaignGetInput).output(zEmailCampaignLinkBreakdown),
+  suppressions: oc.input(zEmailSuppressionListInput).output(zEmailSuppressionListResult),
+  addSuppression: oc.input(zEmailSuppressionAddCall).output(zEmailSuppressionAddResult),
+  removeSuppression: oc.input(zEmailSuppressionRemoveCall).output(zEmailSuppressionRemoveResult),
   createCampaign: oc.input(zEmailCampaignCreateCall).output(zEmailCampaign),
   updateCampaign: oc.input(zEmailCampaignUpdateCall).output(zEmailCampaign),
   cloneCampaign: oc.input(zEmailCampaignCloneCall).output(zEmailCampaign),
@@ -2296,8 +2330,47 @@ export const projectsContract = {
       .input(zProjectMaterialReturnInput.extend({ idempotencyKey: zId }))
       .output(zProjectMaterialReturnResult),
     syncFinanceCosts: oc
-      .input(zProjectMaterialSyncFinanceCostsInput.extend({ idempotencyKey: zId }))
+      .input(
+        zProjectMaterialSyncFinanceCostsFields
+          .extend({ idempotencyKey: zId })
+          .refine(
+            validProjectMaterialSyncFinanceCostsInput,
+            PROJECT_MATERIAL_SYNC_MUTUALLY_EXCLUSIVE_ISSUE,
+          ),
+      )
       .output(zProjectMaterialSyncFinanceCostsResult),
+  },
+  budgetLines: {
+    list: oc.input(zProjectBudgetLineListInput).output(zProjectBudgetLineListResult),
+    varianceSummary: oc
+      .input(zProjectBudgetLineVarianceSummaryInput)
+      .output(zProjectBudgetLineVarianceSummaryResult),
+    create: oc
+      .input(
+        zProjectBudgetLineCreateFields
+          .extend({ idempotencyKey: zId })
+          .refine(validProjectBudgetLineCreateAmount, PROJECT_BUDGET_LINE_CREATE_AMOUNT_ISSUE),
+      )
+      .output(zProjectBudgetLineMutateResult),
+    update: oc
+      .input(
+        zProjectBudgetLineUpdateFields
+          .extend({ idempotencyKey: zId })
+          .refine(validProjectBudgetLineUpdateInput, PROJECT_BUDGET_LINE_UPDATE_ISSUE),
+      )
+      .output(zProjectBudgetLineMutateResult),
+    delete: oc
+      .input(zProjectBudgetLineDeleteInput.extend({ idempotencyKey: zId }))
+      .output(zProjectBudgetLineDeleteResult),
+    bulkUpsert: oc
+      .input(zProjectBudgetLineBulkUpsertInput.extend({ idempotencyKey: zId }))
+      .output(zProjectBudgetLineBulkUpsertResult),
+    reorder: oc
+      .input(zProjectBudgetLineReorderInput.extend({ idempotencyKey: zId }))
+      .output(zProjectBudgetLineReorderResult),
+    batchAssign: oc
+      .input(zProjectBudgetLineBatchAssignInput.extend({ idempotencyKey: zId }))
+      .output(zProjectBudgetLineBatchAssignResult),
   },
   costControl: {
     summary: oc

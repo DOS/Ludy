@@ -62,7 +62,7 @@ import {
   type SignSealConfigSystemRecord,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignSealConfigView, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
+import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignLinkBreakdown, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignSealConfigView, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
 import type {
   ContactProfileExtractSourceOutput,
   CrmEnrichmentApplyOutput,
@@ -12365,6 +12365,24 @@ export function createRpcHandler(
       campaigns: os.email.campaigns.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.campaign.list', input, { actor, orgId }))),
       campaign: os.email.campaign.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.campaign.get', input, { actor, orgId }))),
       campaignAnalytics: os.email.campaignAnalytics.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.campaign.analytics', input, { actor, orgId }))),
+      campaignLinkAnalytics: os.email.campaignLinkAnalytics.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => runtime.query('email.campaign.link_analytics', input, { actor, orgId })),
+      ),
+      suppressions: os.email.suppressions.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => runtime.query('email.suppression.list', input, { actor, orgId })),
+      ),
+      addSuppression: os.email.addSuppression.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.suppression.add', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      removeSuppression: os.email.removeSuppression.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.suppression.remove', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
       createCampaign: os.email.createCampaign.handler(({ context, input }) =>
         inEmail(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
@@ -12666,6 +12684,18 @@ export function createRpcHandler(
           }
           let summaryResult: Awaited<ReturnType<NonNullable<Pick<EmailWriter, 'summarizeCampaign'>['summarizeCampaign']>>>;
           try {
+            let clickedLinksCount = 0;
+            let topLinkClicks: number[] = [];
+            if (detail.analytics.clickTrackingEnabled && detail.analytics.totalClicks > 0) {
+              const breakdown = await runtime.query<EmailCampaignLinkBreakdown>(
+                'email.campaign.link_analytics',
+                { id: input.campaignId },
+                { actor, orgId },
+              );
+              const positive = breakdown.links.filter((link) => link.totalClicks > 0);
+              clickedLinksCount = positive.length;
+              topLinkClicks = positive.slice(0, 3).map((link) => link.totalClicks);
+            }
             summaryResult = await emailWriter.summarizeCampaign({
               campaignName: detail.campaign.name,
               status: detail.campaign.status,
@@ -12679,6 +12709,12 @@ export function createRpcHandler(
               unsubscribedCount: detail.analytics.unsubscribedCount,
               clickTrackingEnabled: detail.analytics.clickTrackingEnabled,
               totalClicks: detail.analytics.totalClicks,
+              ...(detail.analytics.clickTrackingEnabled && topLinkClicks.length > 0
+                ? {
+                    clickedLinksCount,
+                    topLinkClicks,
+                  }
+                : {}),
               openTrackingEnabled: detail.analytics.openTrackingEnabled,
               openCount: detail.analytics.openCount,
               ...(detail.analytics.ab
@@ -15911,6 +15947,24 @@ export function createRpcHandler(
         ),
         syncFinanceCosts: os.projects.materials.syncFinanceCosts.handler(
           projectsCommand('projects.material.sync_finance_costs'),
+        ),
+      },
+      budgetLines: {
+        list: os.projects.budgetLines.list.handler(projectsQuery('projects.budget_line.list')),
+        varianceSummary: os.projects.budgetLines.varianceSummary.handler(
+          projectsQuery('projects.budget_line.variance_summary'),
+        ),
+        create: os.projects.budgetLines.create.handler(projectsCommand('projects.budget_line.create')),
+        update: os.projects.budgetLines.update.handler(projectsCommand('projects.budget_line.update')),
+        delete: os.projects.budgetLines.delete.handler(projectsCommand('projects.budget_line.delete')),
+        bulkUpsert: os.projects.budgetLines.bulkUpsert.handler(
+          projectsCommand('projects.budget_line.bulk_upsert'),
+        ),
+        reorder: os.projects.budgetLines.reorder.handler(
+          projectsCommand('projects.budget_line.reorder'),
+        ),
+        batchAssign: os.projects.budgetLines.batchAssign.handler(
+          projectsCommand('projects.budget_line.batch_assign'),
         ),
       },
       costControl: {

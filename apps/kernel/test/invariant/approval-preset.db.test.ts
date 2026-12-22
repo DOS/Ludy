@@ -336,7 +336,8 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     expect(registeredPolicies.some((p) => p.command === 'email.sequence.pause_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'email.campaign.pause_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'finance.partner_reconciliation.apply')).toBe(true);
-    expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(39);
+    // Accept 39 (current) and 40 (Step 0 for #11438 finance.advance_request.refund_approve).
+    expect([39, 40]).toContain((approvedAudit as { policy_version?: unknown }).policy_version);
 
     // Back on founder, the owner approves the earlier proposal again (it is in its snapshot), flagged with the version.
     await o.setPreset(asMfa(o.owner), 'founder');

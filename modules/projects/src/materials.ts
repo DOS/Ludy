@@ -48,6 +48,7 @@ import { projectsManifest } from './manifest.ts';
 import {
   READERS,
   WRITERS,
+  assertActiveBudgetLineBelongsToProject,
   assertCanManage,
   assertNotArchived,
   canManageProject,
@@ -245,6 +246,7 @@ interface RawMaterialIssueRow {
   project_id: string;
   task_id: string | null;
   milestone_id: string | null;
+  budget_line_id: string | null;
   source_kind: string;
   finance_stock_item_id: string | null;
   finance_warehouse_id: string | null;
@@ -295,6 +297,7 @@ function hydrateMaterialIssues(
       projectId: row.project_id,
       taskId: row.task_id,
       milestoneId: row.milestone_id,
+      budgetLineId: row.budget_line_id,
       sourceKind: row.source_kind as ProjectMaterialSourceKindContract,
       financeStockItemId: row.finance_stock_item_id,
       financeWarehouseId: row.finance_warehouse_id,
@@ -373,6 +376,7 @@ async function fetchMaterialIssueRowById(
       pmi.project_id,
       pmi.task_id,
       pmi.milestone_id,
+      pmi.budget_line_id,
       pmi.source_kind,
       pmi.finance_stock_item_id,
       pmi.finance_warehouse_id,
@@ -551,6 +555,9 @@ export const projectMaterialList = defineQuery({
     const offset = input.offset ?? 0;
 
     let filterSql = sql`pmi.org_id = ${ctx.orgId}::uuid AND pmi.project_id = ${project.id}::uuid`;
+    if (input.budgetLineId !== undefined) {
+      filterSql = sql`${filterSql} AND pmi.budget_line_id = ${input.budgetLineId}::uuid`;
+    }
     if (input.status !== undefined) {
       filterSql = sql`${filterSql} AND pmi.status = ${input.status}`;
     }
@@ -570,6 +577,7 @@ export const projectMaterialList = defineQuery({
             pmi.project_id,
             pmi.task_id,
             pmi.milestone_id,
+            pmi.budget_line_id,
             pmi.source_kind,
             pmi.finance_stock_item_id,
             pmi.finance_warehouse_id,
@@ -901,6 +909,9 @@ export const projectMaterialIssue = defineCommand({
     if (input.milestoneId) {
       await assertMilestoneBelongsToProject(ctx.trx, ctx.orgId, project.id, input.milestoneId);
     }
+    if (input.budgetLineId) {
+      await assertActiveBudgetLineBelongsToProject(ctx.trx, ctx.orgId, project.id, input.budgetLineId);
+    }
 
     let sourceKind: ProjectMaterialSourceKindContract = input.sourceKind;
     let financeStockItemId: string | null = null;
@@ -989,6 +1000,7 @@ export const projectMaterialIssue = defineCommand({
         project_id: project.id,
         task_id: input.taskId ?? null,
         milestone_id: input.milestoneId ?? null,
+        budget_line_id: input.budgetLineId ?? null,
         source_kind: sourceKind,
         finance_stock_item_id: financeStockItemId,
         finance_warehouse_id: financeWarehouseId,
@@ -1071,6 +1083,7 @@ export const projectMaterialLinkFinanceMove = defineCommand({
       'project_id',
       'task_id',
       'milestone_id',
+      'budget_line_id',
       'source_kind',
       'finance_stock_item_id',
       'finance_warehouse_id',
@@ -1115,6 +1128,9 @@ export const projectMaterialLinkFinanceMove = defineCommand({
     }
     if (input.milestoneId) {
       await assertMilestoneBelongsToProject(ctx.trx, ctx.orgId, project.id, input.milestoneId);
+    }
+    if (input.budgetLineId) {
+      await assertActiveBudgetLineBelongsToProject(ctx.trx, ctx.orgId, project.id, input.budgetLineId);
     }
 
     const currency = project.budget_currency;
@@ -1202,6 +1218,7 @@ export const projectMaterialLinkFinanceMove = defineCommand({
           project_id: project.id,
           task_id: input.taskId ?? null,
           milestone_id: input.milestoneId ?? null,
+          budget_line_id: input.budgetLineId ?? null,
           source_kind: 'finance_stock',
           finance_stock_item_id: card.item.id,
           finance_warehouse_id: move.warehouseId ?? null,
@@ -1287,6 +1304,7 @@ export const projectMaterialUpdateManual = defineCommand({
     tableWrite(TABLES, 'ludy_projects', 'project_material_issue', [
       'task_id',
       'milestone_id',
+      'budget_line_id',
       'item_code',
       'item_name',
       'unit',
@@ -1334,6 +1352,13 @@ export const projectMaterialUpdateManual = defineCommand({
     }
     if (input.milestoneId !== undefined && input.milestoneId !== null) {
       await assertMilestoneBelongsToProject(ctx.trx, ctx.orgId, project.id, input.milestoneId);
+    }
+    if (
+      input.budgetLineId !== undefined &&
+      input.budgetLineId !== null &&
+      input.budgetLineId !== existing.budget_line_id
+    ) {
+      await assertActiveBudgetLineBelongsToProject(ctx.trx, ctx.orgId, project.id, input.budgetLineId);
     }
 
     const nextQuantity =
@@ -1393,6 +1418,8 @@ export const projectMaterialUpdateManual = defineCommand({
       .set({
         task_id: input.taskId !== undefined ? input.taskId : existing.task_id,
         milestone_id: input.milestoneId !== undefined ? input.milestoneId : existing.milestone_id,
+        budget_line_id:
+          input.budgetLineId !== undefined ? input.budgetLineId : existing.budget_line_id,
         item_code: nextItemCode,
         item_name: nextItemName,
         unit: nextUnit,
@@ -1764,12 +1791,17 @@ export const projectMaterialSyncFinanceCosts = defineCommand({
     const bookCurrency = await loadTenantBookCurrency(ctx.trx, ctx.orgId);
     convertBookUnitCostToProjectCurrency('0', project.budget_currency, bookCurrency, input.exchangeRate);
 
-    const filterClause =
-      input.issueIds !== undefined && input.issueIds.length > 0
-        ? sql`pmi.id = ANY(${input.issueIds}::uuid[])`
-        : sql`pmi.unit_cost_provisional IS TRUE`;
+    const byExplicitIds = input.issueIds !== undefined && input.issueIds.length > 0;
+    const filterClause = byExplicitIds
+      ? sql`pmi.id = ANY(${input.issueIds!}::uuid[])`
+      : sql`pmi.unit_cost_provisional IS TRUE`;
+    const cursorClause =
+      !byExplicitIds && input.cursor !== undefined
+        ? sql`AND (pmi.issued_on, pmi.id) > (${input.cursor.issuedOn}::date, ${input.cursor.id}::uuid)`
+        : sql``;
+    const fetchLimit = byExplicitIds ? PROJECT_MATERIAL_SYNC_MAX : PROJECT_MATERIAL_SYNC_MAX + 1;
 
-    const { rows: targetRows } = await sql<{
+    const { rows: fetchedRows } = await sql<{
       id: string;
       finance_stock_item_id: string | null;
       finance_stock_move_id: string | null;
@@ -1793,9 +1825,18 @@ export const projectMaterialSyncFinanceCosts = defineCommand({
         AND pmi.status <> 'voided'
         AND pmi.finance_stock_item_id IS NOT NULL
         AND ${filterClause}
-      ORDER BY pmi.id ASC
-      LIMIT ${PROJECT_MATERIAL_SYNC_MAX}
+        ${cursorClause}
+      ORDER BY pmi.issued_on ASC, pmi.id ASC
+      LIMIT ${fetchLimit}
       FOR UPDATE OF pmi`.execute(ctx.trx);
+
+    const hasMore = !byExplicitIds && fetchedRows.length > PROJECT_MATERIAL_SYNC_MAX;
+    const targetRows = hasMore ? fetchedRows.slice(0, PROJECT_MATERIAL_SYNC_MAX) : fetchedRows;
+    const lastProcessed = targetRows[targetRows.length - 1];
+    const nextCursor =
+      hasMore && lastProcessed !== undefined
+        ? { issuedOn: lastProcessed.issued_on, id: lastProcessed.id }
+        : null;
 
     const orNullWhenHidden = async <T>(read: Promise<T>): Promise<T | null> => {
       try {
@@ -1883,14 +1924,29 @@ export const projectMaterialSyncFinanceCosts = defineCommand({
       }
     }
 
-    const marginSummary = await syncProjectCostAlertState(ctx, project);
+    const [{ rows: remainingRows }, marginSummary] = await Promise.all([
+      sql<{ cnt: number }>`
+        SELECT pg_catalog.count(*)::int AS cnt
+        FROM ludy_projects.project_material_issue pmi
+        WHERE pmi.org_id = ${ctx.orgId}::uuid
+          AND pmi.project_id = ${project.id}::uuid
+          AND pmi.source_kind = 'finance_stock'
+          AND pmi.status <> 'voided'
+          AND pmi.finance_stock_item_id IS NOT NULL
+          AND pmi.unit_cost_provisional IS TRUE`.execute(ctx.trx),
+      syncProjectCostAlertState(ctx, project),
+    ]);
+    const remainingProvisionalCount = Number(remainingRows[0]?.cnt ?? 0);
 
     ctx.audit({
       projectId: project.id,
       checkedCount: targetRows.length,
+      processedCount: targetRows.length,
       updatedCount,
       finalizedCount,
       stillProvisionalCount,
+      hasMore,
+      remainingProvisionalCount,
     });
     if (updatedCount > 0) {
       await ctx.emit('projects.material.costs_synced', {
@@ -1905,9 +1961,13 @@ export const projectMaterialSyncFinanceCosts = defineCommand({
     return {
       projectId: project.id,
       checkedCount: targetRows.length,
+      processedCount: targetRows.length,
       updatedCount,
       finalizedCount,
       stillProvisionalCount,
+      hasMore,
+      nextCursor,
+      remainingProvisionalCount,
       marginSummary,
     };
   },

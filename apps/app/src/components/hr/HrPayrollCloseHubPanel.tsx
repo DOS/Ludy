@@ -64,11 +64,12 @@ function aiModeBadgeVariant(mode: HrPayrollCloseAiMode): 'proposal' | 'warning' 
 export function formatSignedVndDelta(
   value: string,
   formatMoney: (v: string, currency?: string) => string,
+  currency?: string,
 ): string {
   const dec = money(value);
-  if (dec.isZero()) return formatMoney('0', 'VND');
+  if (dec.isZero()) return formatMoney('0', currency);
   const absStr = toMoney(dec.abs());
-  return `${dec.greaterThan(0) ? '+' : '-'}${formatMoney(absStr, 'VND')}`;
+  return `${dec.greaterThan(0) ? '+' : '-'}${formatMoney(absStr, currency)}`;
 }
 
 export function buildCloseHubMonthOptions(
@@ -715,7 +716,7 @@ export function HrPayrollCloseHubPanel({
             >
               <p className="text-xs text-muted-foreground">{t('kpis.gross')}</p>
               <p className="mt-1 text-base font-semibold text-foreground tabular-nums">
-                {f.money(data.gates.runApproval.totals.gross, 'VND')}
+                {f.money(data.gates.runApproval.totals.gross)}
               </p>
               <p className="mt-1 text-xs text-muted-foreground tabular-nums">
                 {t('kpis.headcountMeta', {
@@ -731,12 +732,12 @@ export function HrPayrollCloseHubPanel({
             >
               <p className="text-xs text-muted-foreground">{t('kpis.net')}</p>
               <p className="mt-1 text-base font-semibold text-foreground tabular-nums">
-                {f.money(data.gates.runApproval.totals.net, 'VND')}
+                {f.money(data.gates.runApproval.totals.net)}
               </p>
               <p className="mt-1 text-xs text-muted-foreground tabular-nums">
                 {t('kpis.deductionsMeta', {
-                  ins: f.money(data.gates.runApproval.totals.employeeInsurance, 'VND'),
-                  pit: f.money(data.gates.runApproval.totals.pit, 'VND'),
+                  ins: f.money(data.gates.runApproval.totals.employeeInsurance),
+                  pit: f.money(data.gates.runApproval.totals.pit),
                 })}
               </p>
             </div>
@@ -747,7 +748,7 @@ export function HrPayrollCloseHubPanel({
             >
               <p className="text-xs text-muted-foreground">{t('kpis.employerCost')}</p>
               <p className="mt-1 text-base font-semibold text-foreground tabular-nums">
-                {f.money(data.gates.runApproval.totals.employerCost, 'VND')}
+                {f.money(data.gates.runApproval.totals.employerCost)}
               </p>
               <p className="mt-1 text-xs text-muted-foreground">{t('kpis.employerCostMeta')}</p>
             </div>
