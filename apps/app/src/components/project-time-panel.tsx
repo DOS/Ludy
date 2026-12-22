@@ -1852,6 +1852,12 @@ export function ProjectTimeTab({
             canManage={effectiveCanWrite && summary.canManageProject}
             canView={summary.canManageProject}
             projectCurrency={summary.projectCurrency}
+            advisorSlot={
+              <ProjectBoqVyAdvisorCard
+                projectId={projectId}
+                canWrite={effectiveCanWrite}
+              />
+            }
           />
 
           <ProjectWorkOrdersCard
@@ -1887,22 +1893,6 @@ export function ProjectTimeTab({
           {summary.canManageProject && (
             <ProjectCostControlVyCard projectId={projectId} />
           )}
-
-          <ProjectBudgetLinesCard
-            slug={slug}
-            projectId={projectId}
-            project={project}
-            canManage={effectiveCanWrite && summary.canManageProject}
-            canView={summary.canManageProject}
-            advisorSlot={({ openImportWithRows, openBatchAssignWithSuggestions }) => (
-              <ProjectBoqVyAdvisorCard
-                projectId={projectId}
-                canWrite={effectiveCanWrite}
-                onApplyStarterRows={openImportWithRows}
-                onApplyRetagSuggestions={openBatchAssignWithSuggestions}
-              />
-            )}
-          />
 
           <ProjectExpensesCard
             slug={slug}
