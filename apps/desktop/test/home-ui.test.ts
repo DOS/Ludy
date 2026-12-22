@@ -250,13 +250,14 @@ describe('home-ui.ts hardening (#10743)', () => {
       '\uFEFF\u200D\u00AD\u200B\u200C\u2060\u{E0001}\u{E0061}\u{E007F}Họp \u200Dnhóm\u200D 👩‍💻\u200D\u200B';
     expect(cleanInlineTextLocal(invisible, 160)).toBe('Họp nhóm 👩‍💻');
 
-    // Standalone or whitespace-only ZWJ becomes empty; truncation never leaves a trailing ZWJ.
+    // Standalone or whitespace-only ZWJ becomes empty; non-emoji ZWJ is stripped and emoji ZWJ is never split mid-cluster (#11690).
     expect(cleanInlineTextLocal('\u200D', 10)).toBe('');
     expect(cleanInlineTextLocal(' \u200D \u200B ', 10)).toBe('');
-    expect(cleanInlineTextLocal('ABCD\u200DEFGH', 5)).toBe('ABCD');
+    expect(cleanInlineTextLocal('ABCD\u200DEFGH', 5)).toBe('ABCDE');
+    expect(cleanInlineTextLocal('Hi 👨‍👩‍👧‍👦', 5)).toBe('Hi');
 
-    // Long internal ZWJ run completes linearly without ReDoS and strips trailing ZWJ after truncation.
-    expect(cleanInlineTextLocal(`a${'\u200D'.repeat(10_000)}b`, 10)).toBe('a');
+    // Long non-emoji ZWJ run completes linearly without ReDoS and strips non-emoji ZWJ cleanly (#11690).
+    expect(cleanInlineTextLocal(`a${'\u200D'.repeat(10_000)}b`, 10)).toBe('ab');
 
     // Non-positive or non-finite limits return empty.
     expect(cleanInlineTextLocal('Hello', 0)).toBe('');
