@@ -30,7 +30,6 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { StepUpPrompt } from './two-factor.tsx';
 import { ErrorText, LoadError, Notice } from './ui.tsx';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
-import { useCoworkerNames } from '../lib/coworker-names.ts';
 import {
   downloadBase64File,
   downloadTextFile,
@@ -105,7 +104,6 @@ export function HrGlobalPayrollClosePanel({
   csvResultOverride,
 }: HrGlobalPayrollClosePanelProps) {
   const t = useTranslations('hrPayroll.globalClose');
-  const financeName = useCoworkerNames().finance;
   const lang = useLocale() === 'en' ? 'en' : 'vi';
   const uid = useId();
   const activeCurrency = normalizeHrCurrency(currencyProp ?? briefOverride?.currency);
@@ -268,7 +266,7 @@ export function HrGlobalPayrollClosePanel({
               </Badge>
             )}
           </div>
-          <p className="text-sm text-muted-foreground">{t('subtitle', { finance: financeName })}</p>
+          <p className="text-sm text-muted-foreground">{t('subtitle')}</p>
         </div>
 
         {isOwnerOrAdmin && onOpenDeductionRules && (
@@ -516,7 +514,7 @@ export function HrGlobalPayrollClosePanel({
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <h3 id={`${uid}-ly-heading`} className="text-sm font-semibold text-foreground">
-                    {t('lySectionTitle', { finance: financeName })}
+                    {t('lySectionTitle')}
                   </h3>
                   <Badge variant="secondary" data-testid="hr-global-ly-deterministic-badge">
                     {t('lyZeroCostChecksBadge')}
@@ -532,7 +530,7 @@ export function HrGlobalPayrollClosePanel({
                     </Badge>
                   )}
                 </div>
-                <p className="text-xs text-muted-foreground">{t('lySectionHint', { finance: financeName })}</p>
+                <p className="text-xs text-muted-foreground">{t('lySectionHint')}</p>
               </div>
 
               <Button
@@ -545,7 +543,7 @@ export function HrGlobalPayrollClosePanel({
                 onClick={() => briefMut.mutate()}
                 data-testid="hr-global-ly-run-check-btn"
               >
-                {brief ? t('lyRefreshCheckBtn', { finance: financeName }) : t('lyRunCheckBtn', { finance: financeName })}
+                {brief ? t('lyRefreshCheckBtn') : t('lyRunCheckBtn')}
               </Button>
             </div>
 

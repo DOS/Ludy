@@ -770,7 +770,10 @@ export function HrContractorPayoutsPanel({
       ) : !initialPayoutsOverride && payoutsQ.error ? (
         <ErrorText>{errorMessage(payoutsQ.error)}</ErrorText>
       ) : payouts.length === 0 ? (
-        <Empty title={t('payouts.emptyTitle')} hint={t('payouts.emptyHint')} />
+        <Empty
+          title={t('payouts.emptyTitle')}
+          hint={isGlobalOrg ? t('payouts.globalEmptyHint') : t('payouts.emptyHint')}
+        />
       ) : (
         <DataTable
           head={[

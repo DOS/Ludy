@@ -4292,6 +4292,7 @@ export const vi = {
         showAccount: 'Hiện số tài khoản',
         emptyTitle: 'Chưa có khoản chi trả CTV nào',
         emptyHint: 'Tạo khoản chi trả đầu tiên cho cộng tác viên đang hợp tác để tính thuế TNCN 0% / 10% / 20% và tạo mã VietQR.',
+        globalEmptyHint: 'Tạo khoản chi trả cho cộng tác viên theo đồng tiền cơ sở và lập đề xuất hạch toán sổ cái.',
         invalidInput: 'Vui lòng chọn CTV, nhập nội dung và số tiền nguyên dương (VND).',
         createdNotice: 'Đã tạo khoản chi trả CTV ở trạng thái nháp.',
         createdSplitWarningNotice: 'Đã tạo khoản chi trả CTV (lưu ý cảnh báo tổng chi trả tháng đạt ngưỡng >= 2.000.000 đ).',

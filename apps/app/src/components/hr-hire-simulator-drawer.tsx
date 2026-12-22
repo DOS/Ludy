@@ -53,10 +53,11 @@ export function normalizeBudgetMoneyInput(
   const compact = raw.trim().replace(/\s+/g, '');
   if (!compact || !/^[\d.,]+$/.test(compact)) return '';
 
-  const decimalRe = new RegExp(`^\\d+\\.\\d{1,${maxDecimals}}$`);
-  const fracRe = new RegExp(`^\\d{1,${maxDecimals}}$`);
-  if (decimalRe.test(compact) && !(locale === 'vi' && /^\d{1,3}\.\d{3}$/.test(compact))) {
-    return compact;
+  if (maxDecimals > 0) {
+    const decimalRe = new RegExp(`^\\d+\\.\\d{1,${maxDecimals}}$`);
+    if (decimalRe.test(compact) && !(locale === 'vi' && /^\d{1,3}\.\d{3}$/.test(compact))) {
+      return compact;
+    }
   }
 
   const groupSep = locale === 'vi' ? '.' : ',';
@@ -81,7 +82,9 @@ export function normalizeBudgetMoneyInput(
   const cleanInteger = integerPart.replaceAll(groupSep, '');
   if (!/^\d+$/.test(cleanInteger)) return '';
   if (decimalPart !== undefined) {
-    if (decimalPart.length === 0 || !fracRe.test(decimalPart)) return '';
+    if (maxDecimals <= 0 || decimalPart.length === 0) return '';
+    const fracRe = new RegExp(`^\\d{1,${maxDecimals}}$`);
+    if (!fracRe.test(decimalPart)) return '';
     return `${cleanInteger}.${decimalPart}`;
   }
   return cleanInteger;

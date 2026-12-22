@@ -195,6 +195,7 @@ const {
 } = await import('../src/routes/hr-payroll.tsx');
 const bootstrapDom = createScopedDomHarness();
 bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
 (globalThis.document as unknown as Record<string, unknown>).onchange = null;
 const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
@@ -1255,6 +1256,7 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
       // KWD attendance bonus policy rejects 3-decimal 10.125 with inline error while accepting 10.12
       const domHarness = createScopedDomHarness();
       const body = domHarness.installScopedDom();
+      (globalThis.document as unknown as Record<string, unknown>).oninput = null;
       (globalThis.document as unknown as Record<string, unknown>).onchange = null;
       const container = new FakeDomNode(1, 'div');
       body.appendChild(container);
@@ -1403,6 +1405,7 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
     it('enables HrKpiCommissionsPanel submit for valid grouped en and vi amounts and disables invalid vi dot-decimals', async () => {
       const domHarness = createScopedDomHarness();
       const body = domHarness.installScopedDom();
+      (globalThis.document as unknown as Record<string, unknown>).oninput = null;
       (globalThis.document as unknown as Record<string, unknown>).onchange = null;
       const container = new FakeDomNode(1, 'div');
       body.appendChild(container);
