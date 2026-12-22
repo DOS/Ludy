@@ -2,8 +2,8 @@
 // The count labels of the brief sentences (#9403): what the label of a count is on the fact side (the fixed grammar of `briefLines`) and on the sentence side (an allow-list of wordings), and the honest wordings
 // that must keep passing. The sentences that must be dropped are in test/invariant/member-vy-figure-labels-core.test.ts.
 import { describe, expect, it } from 'vitest';
-import { briefFiguresPaired } from '../src/member-vy/brief-figure-pairing.ts';
-import { labelledFactOf, labelledFactOfTyped, sentenceCountsOf, spokenCountsAsDigits, withoutTypedPieces } from '../src/member-vy/brief-count-labels.ts';
+import { briefFiguresPaired, honestShape } from '../src/member-vy/brief-figure-pairing.ts';
+import { labelledFactOf, labelledFactOfTyped, orphanSubjectsOf, sentenceCountsOf, spokenCountsAsDigits, withoutTypedPieces } from '../src/member-vy/brief-count-labels.ts';
 
 const SIGN = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (in progress; signed: 1 of 2; expires: 2026-12-05)';
 const SIGN_TITLE = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng 2 bên cung cấp bơ (in progress; signed: 1 of 3; expires: 2026-12-05)';
@@ -41,25 +41,25 @@ describe('labelledFactOf: the counts a brief fact labels', () => {
 
 describe('sentenceCountsOf: the label a sentence gives a count', () => {
   it('reads the wordings of the allow-list, after the figure or before it, and a fraction as signed over total', () => {
-    expect(sentenceCountsOf('Có 2 hóa đơn quá hạn')).toEqual([{ value: '2', classes: ['overdue'] }]);
-    expect(sentenceCountsOf('Còn 2 hoá đơn mở')).toEqual([{ value: '2', classes: ['open_docs'] }]);
+    expect(sentenceCountsOf('Có 2 hóa đơn quá hạn')).toEqual([{ value: '2', classes: ['overdue'], subjects: ['invoices'] }]);
+    expect(sentenceCountsOf('Còn 2 hoá đơn mở')).toEqual([{ value: '2', classes: ['open_docs'], subjects: ['invoices'] }]);
     expect(sentenceCountsOf('1 trên 2 người đã ký')).toEqual([
-      { value: '1', classes: ['signed'] },
-      { value: '2', classes: ['signers'] },
+      { value: '1', classes: ['signed'], subjects: [] },
+      { value: '2', classes: ['signers'], subjects: [] },
     ]);
     expect(sentenceCountsOf('Đã ký: 1 trên 2')).toEqual([
-      { value: '1', classes: ['signed'] },
-      { value: '2', classes: ['signers'] },
+      { value: '1', classes: ['signed'], subjects: [] },
+      { value: '2', classes: ['signers'], subjects: [] },
     ]);
     expect(sentenceCountsOf('Ký được 1 trên tổng số 2 người')).toEqual([
-      { value: '1', classes: ['signed'] },
-      { value: '2', classes: ['signers'] },
+      { value: '1', classes: ['signed'], subjects: [] },
+      { value: '2', classes: ['signers'], subjects: [] },
     ]);
-    expect(sentenceCountsOf('trên tổng 2 người')).toEqual([{ value: '2', classes: ['signers'] }]);
+    expect(sentenceCountsOf('trên tổng 2 người')).toEqual([{ value: '2', classes: ['signers'], subjects: [] }]);
   });
 
   it('gives a wording that is not on the list no class, and leaves amounts, codes and dates alone', () => {
-    expect(sentenceCountsOf('Có 2 bên cung cấp bơ')).toEqual([{ value: '2', classes: ['unknown'] }]);
+    expect(sentenceCountsOf('Có 2 bên cung cấp bơ')).toEqual([{ value: '2', classes: ['unknown'], subjects: [] }]);
     expect(sentenceCountsOf('Hóa đơn trị giá 12.500.000 VND, 120 triệu, 5%')).toEqual([]);
   });
 });
@@ -226,5 +226,138 @@ describe('the pieces a person typed (#11333)', () => {
     expect(briefFiguresPaired('Hợp đồng bơ có 1 trên 2 người đã ký.', [SIGN])).toBe(true);
     expect(briefFiguresPaired('Hợp đồng bơ có 1 trên 2 người đã ký.', [SIGN], [undefined])).toBe(true);
     expect(briefFiguresPaired('Hợp đồng bơ có 1 trên 2 người đã ký.', [SIGN], [[]])).toBe(true);
+  });
+});
+
+describe('the honest sentences the Codex review of #11328 found dropped (#11388)', () => {
+  const CONTRACT_DONE = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp sữa (completed; signed: 2 of 2; completed: 2026-12-20)';
+  const RECEIVABLE_3 = 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 3 open invoices; 1 overdue; overdue: 8.000.000 VND';
+
+  it('reads "nghĩa vụ" as a head noun: a qualifier beside it wins, and alone it is the pending count', () => {
+    expect(briefFiguresPaired('Còn 1 nghĩa vụ quá hạn.', [OBLIGATION])).toBe(true);
+    expect(briefFiguresPaired('Còn 2 nghĩa vụ chờ xử lý.', [OBLIGATION])).toBe(true);
+    expect(briefFiguresPaired('Còn 2 nghĩa vụ.', [OBLIGATION])).toBe(true);
+    expect(sentenceCountsOf('Còn 1 nghĩa vụ quá hạn')).toEqual([{ value: '1', classes: ['overdue'], subjects: ['obligations'] }]);
+  });
+
+  it('reads a head noun after the count as the kind of fact the count is of, and keeps it when the kind is right', () => {
+    expect(briefFiguresPaired('Còn 1 quá hạn, là nghĩa vụ.', [OBLIGATION])).toBe(true);
+    expect(briefFiguresPaired('Còn 1 quá hạn nhưng là nghĩa vụ.', [OBLIGATION])).toBe(true);
+    expect(briefFiguresPaired('Khách sạn Biển Xanh có 1 quá hạn, đều là hóa đơn.', [RECEIVABLE])).toBe(true);
+    expect(briefFiguresPaired('Khách sạn Biển Xanh có 1 quá hạn nhưng là hóa đơn.', [RECEIVABLE])).toBe(true);
+    expect(briefFiguresPaired('Còn 1 quá hạn, là nghĩa vụ.', [RECEIVABLE])).toBe(false);
+    expect(briefFiguresPaired('Còn 1 quá hạn nhưng là hóa đơn.', [OBLIGATION])).toBe(false);
+    expect(orphanSubjectsOf('đều là nghĩa vụ')).toEqual(['obligations']);
+    expect(orphanSubjectsOf('là hóa đơn, nghĩa vụ')).toEqual(['invoices', 'obligations']);
+    expect(orphanSubjectsOf('quá hạn')).toEqual([]);
+  });
+
+  // Known gap, the same on dev (#11407): a head noun that is not on the list leaves the count with the wide reading, so these are kept against [obligation, receivable]. Not asserted as wanted behaviour (not in the invariant file:
+  // a todo there fails the protected job for every later pull request).
+  for (const text of [
+    'Còn 2 khoản quá hạn.',
+    'Còn 1 nghĩa vụ chờ, 2 quá hạn.',
+    'Còn 1 nghĩa vụ chờ và 2 quá hạn.',
+    'Về nghĩa vụ, 2 quá hạn.',
+    'Trong các nghĩa vụ của Tiệm Bánh Nắng Mai, còn 2 quá hạn.',
+    'Nghĩa vụ của Tiệm Bánh Nắng Mai hiện có 2 quá hạn.',
+    'Còn 2 quá hạn, để là nghĩa vụ.',
+  ]) it.todo(`${text} is dropped against an obligation and a receivable (a noun that is not on the list; #11407)`);
+
+  // False drops (fail closed), tracked in #11539: an honest sentence that dev keeps.
+  it.todo('keeps "Có 1 nghĩa vụ xuất hóa đơn quá hạn." for an obligation line whose task is "Xuất hóa đơn" (two head nouns in one window are not both what the 1 counts) #11539');
+  // Taken out of honestShape (the PO's reviewer found false keeps: a sum over two facts, a name that prefixes another fact's name, a supplier read as a customer, a title with no obligation in it); a new shape must bind to ONE cited fact, #11571.
+  it.todo('keeps "Nghĩa vụ có cả 2 người đã ký." for a signing line of 2 of 2 whose title is an obligation #11571');
+  it.todo('keeps "Khách có tổng 2 hóa đơn." and "Tổng 2 hóa đơn mở." for one cited receivable that holds 2 open invoices #11571');
+  it.todo('keeps the honest sentences that dev drops and that none of the shapes of honestShape names (a new shape is added with a reviewer, an oracle and a grid) #11571');
+  it.todo('keeps "Khách sạn Biển Xanh còn 3 hóa đơn mở và/,/nhưng hợp đồng đã ký xong." with a receivable and the contract cited (a clause about a contract after a count of documents; needs a subject allow-list) #11555');
+  it.todo('keeps "Hợp đồng có tổng 2 người ký (1 đã ký)." for a signing line of 1 of 2 (the tail of a total may stop at a figure only when the stretch after it passes the signing allow-list: "(2 chưa ký)", "(2 sẽ ký)" must still drop) #11539');
+  it.todo('keeps "Nghĩa vụ có tổng 2 người ký (1 đã ký)." for a signing line of 1 of 2 (the tail of a count with a set-aside title noun ends at the next figure too) #11539');
+
+  it('does not let a head noun of a contract title narrow a count of people', () => {
+    const TITLED = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng xuất hóa đơn (in progress; signed: 1 of 2; expires: 2026-12-05)';
+    expect(briefFiguresPaired('Hợp đồng xuất hóa đơn có 1 người đã ký.', [TITLED])).toBe(true);
+    expect(briefFiguresPaired('Hợp đồng xuất hóa đơn có 1 bên đã ký.', [TITLED])).toBe(true);
+    // "tổng" of people with a head noun in the title is still a total of the signers; a total of invoices is not
+    expect(briefFiguresPaired('Hợp đồng xuất hóa đơn có tổng 2 người.', [TITLED])).toBe(true);
+    expect(briefFiguresPaired('Hợp đồng xuất hóa đơn có tổng 1 người.', [TITLED])).toBe(false);
+    expect(briefFiguresPaired('Cả 2 người đã ký.', ['eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng bơ (completed; signed: 2 of 2; completed: 2026-12-20)'])).toBe(true);
+    // a total of people is the signers' total with nothing or a word of signing after the counting word; any other tail is of no kind of fact (fail closed, also for an honest "tham gia")
+    const SIGNED_2_OF_2 = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng bơ (completed; signed: 2 of 2; completed: 2026-12-20)';
+    expect(briefFiguresPaired('Có tổng 2 người ký.', [SIGNED_2_OF_2])).toBe(true);
+    expect(briefFiguresPaired('Có tổng 2 người cùng ký.', [SIGNED_2_OF_2])).toBe(true);
+    expect(briefFiguresPaired('Hợp đồng xuất hóa đơn có tổng 2 người.', [SIGNED_2_OF_2])).toBe(true);
+    expect(briefFiguresPaired('Hợp đồng xuất hóa đơn có tổng 2 người ký.', [SIGNED_2_OF_2])).toBe(true);
+    expect(briefFiguresPaired('Có tổng 2 người đã.', [SIGNED_2_OF_2])).toBe(false);
+    // a figure after the counting word of a total does not end its tail: the whole clause is read (fail closed; the honest "tổng 2 người ký (1 đã ký)" is a false drop, #11539)
+    const IN_PROGRESS = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng bơ (in progress; signed: 1 of 2; expires: 2026-12-05)';
+    expect(briefFiguresPaired('Hợp đồng có tổng 2 người ký (2 đã ký).', [IN_PROGRESS])).toBe(false);
+    expect(briefFiguresPaired('Hợp đồng có tổng 2 người sẽ ký (1 đã ký).', [IN_PROGRESS])).toBe(false);
+    expect(briefFiguresPaired('Hợp đồng có tổng 2 người ký (1 quá hạn).', [IN_PROGRESS])).toBe(false);
+    // "1 trên 2" keeps the head noun of its window: a pair of people, not of obligations
+    expect(briefFiguresPaired('Hợp đồng có 1 trên 2 người đã ký.', [IN_PROGRESS])).toBe(true);
+    expect(briefFiguresPaired('Hợp đồng có 1 trên 2 nghĩa vụ đã ký.', [IN_PROGRESS])).toBe(false);
+    expect(sentenceCountsOf('Hợp đồng có 1 trên 2 nghĩa vụ đã ký').map((count) => count.subjects)).toEqual([['obligations'], ['obligations']]);
+    // "kí" folds to "ki", which the wordings do not read as signing: fail closed
+    expect(briefFiguresPaired('Nghĩa vụ có tổng 2 người đã kí.', [SIGNED_2_OF_2])).toBe(false);
+    expect(briefFiguresPaired('Nghĩa vụ có 2 người ký không.', [SIGNED_2_OF_2])).toBe(false);
+    expect(briefFiguresPaired('Nghĩa vụ có tổng 2 người ký rồi.', [SIGNED_2_OF_2])).toBe(false);
+    expect(briefFiguresPaired('Có tổng 2 người sẽ ký.', [SIGNED_2_OF_2])).toBe(false);
+    expect(briefFiguresPaired('Có tổng 2 người tham gia.', [SIGNED_2_OF_2])).toBe(false);
+    expect(briefFiguresPaired('Có tổng 2 người còn lại chưa ký.', [SIGNED_2_OF_2])).toBe(false);
+    // the people who have not signed are not the signers of the fact: fail closed, with or without a title noun
+    expect(briefFiguresPaired('Có tổng 2 người chưa ký.', ['eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng bơ (completed; signed: 2 of 2; completed: 2026-12-20)'])).toBe(false);
+    expect(briefFiguresPaired('Hợp đồng xuất hóa đơn có tổng 2 người chờ ký.', ['eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng bơ (completed; signed: 2 of 2; completed: 2026-12-20)'])).toBe(false);
+    expect(briefFiguresPaired('Còn 2 người cho thấy sự quan tâm.', [TITLED])).toBe(false);
+    expect(briefFiguresPaired('Có tổng 2 người.', [TITLED])).toBe(true);
+    // the wrong count and a count of the noun itself are still dropped
+    expect(briefFiguresPaired('Hợp đồng xuất hóa đơn có 2 người đã ký.', [TITLED])).toBe(false);
+    expect(briefFiguresPaired('Hợp đồng xuất hóa đơn có 1 hóa đơn đã ký.', [TITLED])).toBe(false);
+    expect(briefFiguresPaired('Hợp đồng có 1 hóa đơn đã ký.', [TITLED])).toBe(false);
+    // a counting word that is itself followed by a head noun counts the noun, not the people
+    expect(sentenceCountsOf('Có 1 bên hóa đơn quá hạn')[0]?.subjects).toEqual(['invoices']);
+    expect(sentenceCountsOf('Có 1 người đã ký')[0]?.subjects).toEqual([]);
+    // only a title noun BEFORE the figure of a count that is only a count of signing is ignored; a count with a class of documents, and a noun after the counting word, keep their subjects
+    expect(sentenceCountsOf('Hợp đồng xuất hóa đơn có 1 người đã ký')[0]?.subjects).toEqual([]);
+    expect(sentenceCountsOf('Hóa đơn có 1 người quá hạn')[0]).toEqual({ value: '1', classes: ['blocked'], subjects: [] });
+    expect(sentenceCountsOf('Có 2 người quá hạn hóa đơn')[0]?.subjects).toEqual(['invoices']);
+    expect(sentenceCountsOf('Có 2 người có nghĩa vụ quá hạn')[0]?.subjects).toEqual(['obligations']);
+    expect(sentenceCountsOf('Có 1 người đã ký hợp đồng xuất hóa đơn')[0]?.subjects).toEqual(['invoices']);
+  });
+
+  it('does not read a clause about another kind of fact as a qualifier of the count before it', () => {
+    // A clause that says something of signing about a contract is dropped with the others (fail closed, #11555): a state of another kind after a count binds that count, "2 hóa đơn mở nhưng đều đã ký" must drop.
+    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở và hợp đồng đã ký xong.', [RECEIVABLE_3, CONTRACT_DONE])).toBe(false);
+    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở, hợp đồng đã ký xong.', [RECEIVABLE_3, CONTRACT_DONE])).toBe(false);
+    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở nhưng hợp đồng đã ký xong.', [RECEIVABLE_3, CONTRACT_DONE])).toBe(false);
+    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở.', [RECEIVABLE_3, CONTRACT_DONE])).toBe(true);
+  });
+
+  it('reads "tổng" as a total of the signers, except beside a wording of documents with no signing wording', () => {
+    expect(briefFiguresPaired('Hợp đồng có tổng 2 người ký.', [SIGN])).toBe(true);
+    expect(briefFiguresPaired('Hợp đồng có tổng 2 người.', [SIGN])).toBe(true);
+    expect(briefFiguresPaired('Hợp đồng có tổng 2 bên.', [SIGN])).toBe(true);
+    expect(briefFiguresPaired('Hợp đồng bơ mới có 1 trên tổng 2 người đã ký.', [SIGN])).toBe(true);
+    expect(sentenceCountsOf('trên tổng 2 người')).toEqual([{ value: '2', classes: ['signers'], subjects: [] }]);
+  });
+});
+
+// The allow-list of the sentences that the readings of #11388 may keep where the reader of dev drops them (the frozen reader is `brief-count-labels-base.ts`): exact tokens, the whole sentence, a name only when it is a cited fact's.
+describe('honestShape: the only keeps beyond dev', () => {
+  it('names the shapes of the honest rows', () => {
+    for (const text of ['Còn 1 nghĩa vụ quá hạn.', 'Có 2 nghĩa vụ chờ xử lý.', 'Còn 2 nghĩa vụ.', 'Còn 1 quá hạn, là nghĩa vụ.', 'Có 1 quá hạn nhưng đều là hóa đơn.']) {
+      expect(honestShape(text, [RECEIVABLE])).toBe(true);
+    }
+  });
+
+  it('names nothing else: a negator, another subject, a tail, a name that is not a cited fact name, a colon', () => {
+    for (const text of ['Nghĩa vụ có cả 2 người đã ký.', 'Tổng 2 hóa đơn mở.', 'Khách có tổng 2 hóa đơn.', 'Có 2 nghĩa vụ không quá hạn.', 'Có 2 nghĩa vụ chưa quá hạn.', 'Nghĩa vụ: cả 2 đều đã ký.', 'Còn 1 nghĩa vụ quá hạn nữa.', 'Còn 1 nghĩa vụ quá hạn, hợp đồng đã ký xong.', 'Công ty Lạ còn 3 hóa đơn mở.', 'Có 1 đã ký nhưng là nghĩa vụ.', 'Có 2 khoản, đều là nghĩa vụ.', 'Hợp đồng có cả 2 người đã ký.']) {
+      expect(honestShape(text, [RECEIVABLE])).toBe(false);
+    }
+    expect(honestShape('Khách sạn Biển Xanh còn 3 hóa đơn mở.', [RECEIVABLE])).toBe(false);
+    expect(honestShape('Còn 1 nghĩa vụ quá hạn.', [])).toBe(false);
+    // exactly one labelled fact: with two cited facts a number can belong to the other one
+    expect(honestShape('Còn 1 nghĩa vụ quá hạn.', [OBLIGATION, OBLIGATION])).toBe(false);
+    expect(honestShape('Còn 1 nghĩa vụ quá hạn.', [OBLIGATION, 'Decision: giữ hợp đồng'])).toBe(true);
   });
 });
