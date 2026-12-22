@@ -16,6 +16,8 @@ export interface LabelledFact {
   readonly byValue: ReadonlyMap<string, ReadonlySet<FactClass>>;
   /** The values of the counts that the fact writes without one of its labels (a title that says "2 bên"). */
   readonly free: ReadonlySet<string>;
+  /** The fact read as a whole, the pieces a person typed included (see `labelledFactOfTyped`): a count must agree with this reading too, so reading the labels from the words code wrote only ever drops more. */
+  readonly whole?: LabelledFact | undefined;
 }
 
 const noZeros = (digits: string): string => digits.replace(/^0+(?=\d)/u, '');
@@ -40,6 +42,31 @@ const COUNT_FIGURE =
 // The kinds of facts that write these labels, by the words that open the line (`briefLines`): the receivable and payable of the linked customer or supplier, the eSign contracts and the confirmed obligations. A line of
 // any other kind (a decision, an open item, a deal, a bill, an invoice, the facts of the other features that use `briefFiguresPaired`) is never labelled, whatever its text says.
 const LABELLED_KINDS = /^(?:Customer receivable|Supplier payable|eSign contract|Confirmed obligation)(?![\p{L}\p{N}])/u;
+
+// The most pieces a line has (a name, a title, the titles of its pending items) and the longest one: the caps of the lines of `briefLines`, with room.
+const MAX_TYPED_PIECES = 16;
+const MAX_TYPED_CHARS = 300;
+
+/**
+ * The text of a fact with every piece a person typed taken out, and the counts those pieces write. `typed` is the pieces in the order they sit in the text (`BriefLine.typed`): each is looked for after the one before, and
+ * taken out once. A piece that cannot be found in order (a caller whose pieces do not match its line) gives null, and the fact is then read as having no label of its own. Linear: one scan of the text.
+ */
+export function withoutTypedPieces(factText: string, typed: readonly string[]): { text: string; free: string[] } | null {
+  // More pieces than a line has, or a piece longer than any the code writes, is a caller that does not match its line: not found (fail closed).
+  if (typed.length > MAX_TYPED_PIECES || typed.some((piece) => piece.length > MAX_TYPED_CHARS)) return null;
+  let text = '';
+  let at = 0;
+  const free: string[] = [];
+  for (const piece of typed) {
+    if (piece === '') continue;
+    const found = factText.indexOf(piece, at);
+    if (found < 0) return null;
+    text += `${factText.slice(at, found)} `;
+    at = found + piece.length;
+    for (const match of piece.normalize('NFKC').matchAll(COUNT_FIGURE)) free.push(noZeros(match[1] as string));
+  }
+  return { text: text + factText.slice(at), free };
+}
 
 /** The labelled counts of a fact (text without its dates), or null when the fact writes none of the labels: such a fact is left to the other rules. Linear. */
 export function labelledFactOf(factText: string): LabelledFact | null {
@@ -67,6 +94,21 @@ export function labelledFactOf(factText: string): LabelledFact | null {
   const free = new Set<string>();
   for (const match of text.matchAll(COUNT_FIGURE)) if (!spans.has(match.index)) free.add(noZeros(match[1] as string));
   return { byValue, free };
+}
+
+/**
+ * The labelled counts of a fact whose line carries the pieces a person typed (`BriefLine.typed`, #11333): the pieces are taken out of the raw text first (`withoutTypedPieces`), then `strip` takes the dates out of what is left
+ * and the labels are read from the words code wrote; the counts the pieces write are free counts. The fact read as a whole, as `labelledFactOf` reads it, goes along as `whole`, and a count must agree with both readings, so
+ * this only ever drops more than the whole reading does. A fact whose pieces cannot be found in its text has no label of its own: it is labelled with no count, so every count of it with a wording of the allow-list is
+ * dropped (fail closed). The same as `labelledFactOf` of the stripped text when there are no pieces.
+ */
+export function labelledFactOfTyped(rawText: string, typed: readonly string[] | undefined, strip: (text: string) => string): LabelledFact | null {
+  const whole = labelledFactOf(strip(rawText));
+  if (typed === undefined || typed.length === 0 || whole === null) return whole;
+  const taken = withoutTypedPieces(rawText, typed);
+  if (taken === null) return { byValue: new Map(), free: new Set<string>(), whole };
+  const inner = labelledFactOf(strip(taken.text));
+  return { byValue: inner?.byValue ?? new Map(), free: new Set([...(inner?.free ?? []), ...taken.free]), whole };
 }
 
 // ---- the sentence side: the allow-list of wordings. Matched on tokens without marks (hóa/hoá, ký/ky), lower case.
@@ -339,6 +381,10 @@ const COMPATIBLE: Readonly<Record<SentenceClass, readonly FactClass[]>> = {
  * that the free text of the SAME fact also holds (a title that says "2 bên").
  */
 export function countsAgreeWith(counts: readonly SentenceCount[], fact: LabelledFact): boolean {
+  return agreeWith(counts, fact) && (fact.whole === undefined || agreeWith(counts, fact.whole));
+}
+
+function agreeWith(counts: readonly SentenceCount[], fact: LabelledFact): boolean {
   return counts.every((count) => {
     const held = fact.byValue.get(count.value);
     // Every class the wordings give the count has to be one the fact gives to a count of that value.

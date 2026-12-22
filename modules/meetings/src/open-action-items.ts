@@ -29,16 +29,17 @@ import {
   type OpenActionItemsResponse,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { itemIsClean, seatsOf, stampOf } from './results.ts';
+import { itemIsClean, seatsOf } from './results.ts';
 import { VI_FOLD_FROM, VI_FOLD_TO, unfoldedSearchTerms } from './search-fold.ts';
 import { vnDay } from './retention.ts';
-import { ROLES, userOf } from './transcript.ts';
+import { ROLES, clockNow, stripUnsafeUnicode, userOf } from './transcript.ts';
 
 const HELD_AT = sql`coalesce(m.started_at, m.created_at)`;
 // The day an item is due: the task's own due date once a task the caller can read exists (a person who cleared it on accept chose no date), the date spoken in the meeting otherwise (no task yet, or one the caller cannot read).
 const EFFECTIVE_DUE = sql`(CASE WHEN t.id IS NOT NULL THEN (t.due AT TIME ZONE 'Asia/Ho_Chi_Minh')::date ELSE a.when_parsed END)`;
-const TITLE_BATCH_MAX = 50;
+export const TITLE_BATCH_MAX = 50;
 const LINKS_PER_MEETING_MAX = 10;
+export const MEETING_LINKS_BATCH_LIMIT = TITLE_BATCH_MAX * LINKS_PER_MEETING_MAX * 2;
 const LINKS_READ = 50;
 // Intentional hard scan ceiling for cross-module deal/project filter options (5 * 50 = 250 distinct targets).
 const TARGET_SCAN_BATCHES_MAX = 5;
@@ -57,16 +58,51 @@ interface BatchTitlesResult<T> {
   moduleUnavailable: boolean;
 }
 
-const wordsOf = (q: string | undefined): string[] =>
-  Array.from(new Set((q ?? '').split(/\s+/u).filter((w) => w !== ''))).slice(0, OPEN_ACTIONS_WORDS_MAX);
+/** Converts a DB timestamp (`Date`, ISO string, or finite epoch ms) to ISO 8601 without throwing `RangeError`, falling back to empty string when invalid. */
+export function safeIsoTimestamp(raw: unknown): string {
+  if (raw instanceof Date) {
+    const ms = raw.getTime();
+    return Number.isFinite(ms) ? raw.toISOString() : '';
+  }
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const parsed = new Date(raw);
+    const ms = parsed.getTime();
+    return Number.isFinite(ms) ? parsed.toISOString() : '';
+  }
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const parsed = new Date(raw);
+    const ms = parsed.getTime();
+    return Number.isFinite(ms) ? parsed.toISOString() : '';
+  }
+  return '';
+}
+
+export function wordsOf(q: string | undefined): string[] {
+  if (typeof q !== 'string' || q === '') return [];
+  const cleaned = stripUnsafeUnicode(q);
+  if (cleaned === '') return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const token of cleaned.split(/\s+/u)) {
+    if (token === '') continue;
+    const key = token.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(token);
+    if (out.length >= OPEN_ACTIONS_WORDS_MAX) break;
+  }
+  return out;
+}
 
 function uniqueStrings(values: readonly (string | null | undefined)[]): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const v of values) {
-    if (v !== null && v !== undefined && !seen.has(v)) {
-      seen.add(v);
-      out.push(v);
+    if (v === null || v === undefined) continue;
+    const normalized = v.trim().toLowerCase();
+    if (normalized !== '' && !seen.has(normalized)) {
+      seen.add(normalized);
+      out.push(normalized);
     }
   }
   return out;
@@ -84,9 +120,10 @@ export async function resolvePartyNamesBatch(ctx: QueryContext, partyIds: readon
       .where(sql<boolean>`id = ANY(${sql.val(chunk)}::uuid[])`)
       .where('duplicate_of', 'is', null)
       .where('erased_at', 'is', null)
+      .limit(TITLE_BATCH_MAX)
       .execute();
     for (const row of rows) {
-      out.set(row.id, row.name);
+      out.set(row.id.toLowerCase(), row.name);
     }
   }
   return out;
@@ -108,7 +145,7 @@ async function resolveDealTitlesBatchWithStatus(
         break;
       }
       for (const deal of answer.value) {
-        titles.set(deal.id, { title: deal.title, partyName: deal.partyName });
+        titles.set(deal.id.toLowerCase(), { title: deal.title, partyName: deal.partyName });
       }
     } catch (error: unknown) {
       if (isDomainErrorCode(error, MODULE_UNAVAILABLE_CODES)) {
@@ -145,7 +182,7 @@ async function resolveProjectTitlesBatchWithStatus(
         break;
       }
       for (const project of answer.value) {
-        titles.set(project.id, project.name);
+        titles.set(project.id.toLowerCase(), project.name);
       }
     } catch (error: unknown) {
       if (isDomainErrorCode(error, MODULE_UNAVAILABLE_CODES)) {
@@ -163,27 +200,28 @@ export async function resolveProjectTitlesBatch(ctx: QueryContext, projectIds: r
   return (await resolveProjectTitlesBatchWithStatus(ctx, projectIds)).titles;
 }
 
-async function resolveSavedTodosBatch(
+export async function resolveSavedTodosBatch(
   ctx: QueryContext,
   actionItemIds: readonly string[],
 ): Promise<Map<string, NoteMeetingHandoffActionItemTodo>> {
   const unique = uniqueStrings(actionItemIds);
   const out = new Map<string, NoteMeetingHandoffActionItemTodo>();
-  if (unique.length === 0) return out;
-  try {
-    const answer = await ctx.query<NoteMeetingHandoffActionItemTodo[]>(
-      'notes.meeting_handoff.action_item_todos',
-      { actionItemIds: unique },
-    );
-    if (answer.status !== 'ok') return out;
-    for (const todo of answer.value) {
-      out.set(todo.actionItemId.toLowerCase(), todo);
+  for (let i = 0; i < unique.length; i += TITLE_BATCH_MAX) {
+    const chunk = unique.slice(i, i + TITLE_BATCH_MAX);
+    try {
+      const answer = await ctx.query<NoteMeetingHandoffActionItemTodo[]>(
+        'notes.meeting_handoff.action_item_todos',
+        { actionItemIds: chunk },
+      );
+      if (answer.status !== 'ok') break;
+      for (const todo of answer.value) {
+        out.set(todo.actionItemId.toLowerCase(), todo);
+      }
+    } catch (error: unknown) {
+      if (isDomainErrorCode(error, MODULE_UNAVAILABLE_CODES)) break;
+      if (isDomainErrorCode(error, NOTES_EMPTY_CODES)) continue;
+      throw error;
     }
-  } catch (error: unknown) {
-    if (isDomainErrorCode(error, MODULE_UNAVAILABLE_CODES) || isDomainErrorCode(error, NOTES_EMPTY_CODES)) {
-      return out;
-    }
-    throw error;
   }
   return out;
 }
@@ -195,17 +233,17 @@ export async function canReadFilterTargets(
 ): Promise<boolean> {
   // The resolvers key their maps by the id the database returns (lower case), so a UUID the caller wrote in upper case is canonicalized first; the same lower-case form is what the link filter compares.
   if (input.partyId !== undefined) {
-    const partyId = input.partyId.toLowerCase();
+    const partyId = input.partyId.trim().toLowerCase();
     const parties = await resolvePartyNamesBatch(ctx, [partyId]);
     if (!parties.has(partyId)) return false;
   }
   if (input.dealId !== undefined) {
-    const dealId = input.dealId.toLowerCase();
+    const dealId = input.dealId.trim().toLowerCase();
     const deals = await resolveDealTitlesBatch(ctx, [dealId]);
     if (!deals.has(dealId)) return false;
   }
   if (input.projectId !== undefined) {
-    const projectId = input.projectId.toLowerCase();
+    const projectId = input.projectId.trim().toLowerCase();
     const projects = await resolveProjectTitlesBatch(ctx, [projectId]);
     if (!projects.has(projectId)) return false;
   }
@@ -221,15 +259,26 @@ export async function resolveMeetingLinksBatch(
   const out = new Map<string, MeetingListLink[]>();
   if (uniqueIds.length === 0) return out;
 
-  const linkRows = await ctx.trx
-    .selectFrom('ludy_meetings.meeting_link')
-    .select(['meeting_id', 'party_id', 'deal_id', 'project_id'])
-    .where('org_id', '=', ctx.orgId)
-    .where(sql<boolean>`meeting_id = ANY(${sql.val(uniqueIds)}::uuid[])`)
-    .where((eb) => eb.or([eb('party_id', 'is not', null), eb('deal_id', 'is not', null), eb('project_id', 'is not', null)]))
-    .orderBy('created_at')
-    .orderBy('id')
-    .execute();
+  const linkRows: Array<{
+    meeting_id: string;
+    party_id: string | null;
+    deal_id: string | null;
+    project_id: string | null;
+  }> = [];
+  for (let i = 0; i < uniqueIds.length; i += TITLE_BATCH_MAX) {
+    const chunk = uniqueIds.slice(i, i + TITLE_BATCH_MAX);
+    const chunkRows = await ctx.trx
+      .selectFrom('ludy_meetings.meeting_link')
+      .select(['meeting_id', 'party_id', 'deal_id', 'project_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where(sql<boolean>`meeting_id = ANY(${sql.val(chunk)}::uuid[])`)
+      .where((eb) => eb.or([eb('party_id', 'is not', null), eb('deal_id', 'is not', null), eb('project_id', 'is not', null)]))
+      .orderBy('created_at')
+      .orderBy('id')
+      .limit(MEETING_LINKS_BATCH_LIMIT)
+      .execute();
+    linkRows.push(...chunkRows);
+  }
 
   if (linkRows.length === 0) return out;
 
@@ -259,17 +308,21 @@ export async function resolveMeetingLinksBatch(
   };
 
   for (const row of linkRows) {
+    const meetingId = row.meeting_id.toLowerCase();
     if (row.party_id !== null) {
-      const name = partyNames.get(row.party_id);
-      if (name !== undefined) pushLink(row.meeting_id, { kind: 'party', id: row.party_id, name });
+      const partyId = row.party_id.toLowerCase();
+      const name = partyNames.get(partyId);
+      if (name !== undefined) pushLink(meetingId, { kind: 'party', id: partyId, name });
     }
     if (row.deal_id !== null) {
-      const deal = dealTitles.get(row.deal_id);
-      if (deal !== undefined) pushLink(row.meeting_id, { kind: 'deal', id: row.deal_id, name: deal.title });
+      const dealId = row.deal_id.toLowerCase();
+      const deal = dealTitles.get(dealId);
+      if (deal !== undefined) pushLink(meetingId, { kind: 'deal', id: dealId, name: deal.title });
     }
     if (row.project_id !== null) {
-      const name = projectTitles.get(row.project_id);
-      if (name !== undefined) pushLink(row.meeting_id, { kind: 'project', id: row.project_id, name });
+      const projectId = row.project_id.toLowerCase();
+      const name = projectTitles.get(projectId);
+      if (name !== undefined) pushLink(meetingId, { kind: 'project', id: projectId, name });
     }
   }
 
@@ -326,7 +379,7 @@ async function linkedOpenActionPartyOptions(ctx: QueryContext, today: string): P
     GROUP BY p.id, p.name
     ORDER BY pg_catalog.max(${HELD_AT}) DESC, p.id DESC
     LIMIT ${OPEN_ACTIONS_OPTIONS_MAX}`.execute(ctx.trx);
-  return rows.map((r) => ({ id: r.id, name: r.name }));
+  return rows.map((r) => ({ id: r.id.toLowerCase(), name: r.name }));
 }
 
 async function linkedOpenActionTargets(
@@ -362,7 +415,8 @@ async function scanFilterTargetOptions<T>(
     const targetIds = await linkedOpenActionTargets(ctx, column, today, batchIndex * LINKS_READ);
     if (targetIds.length === 0) break;
     const { titles, moduleUnavailable } = await resolveBatch(targetIds);
-    for (const id of targetIds) {
+    for (const rawId of targetIds) {
+      const id = rawId.toLowerCase();
       if (seen.has(id)) continue;
       const value = titles.get(id);
       if (value === undefined) continue;
@@ -409,14 +463,14 @@ const rawFolded = (text: RawBuilder<unknown>) =>
  * One search word as a condition, the rule of meetings.meeting.list: a word the SQL fold empties is matched on the raw text, never as "matches every row" (an empty fold is a substring of anything);
  * a mixed word keeps the folded part and also needs each unfolded run in the text.
  */
-function wordCondition(word: string): RawBuilder<unknown> {
-  const normalized = word.normalize('NFC');
+export function wordCondition(word: string): RawBuilder<unknown> {
+  const normalized = stripUnsafeUnicode(word);
   const extraTerms = unfoldedSearchTerms(normalized);
   if (extraTerms.length > 0) {
-    return sql`((ludy_kernel.search_fold(${word}) = '' OR pg_catalog.strpos(ludy_kernel.search_fold(${SEARCH_TEXT}), ludy_kernel.search_fold(${word})) > 0)
+    return sql`((ludy_kernel.search_fold(${normalized}) = '' OR pg_catalog.strpos(ludy_kernel.search_fold(${SEARCH_TEXT}), ludy_kernel.search_fold(${normalized})) > 0)
       AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(${sql.val(extraTerms)}::text[]) AS t(term) WHERE pg_catalog.strpos(${rawFolded(SEARCH_TEXT)}, pg_catalog.lower(pg_catalog.translate(t.term, ${VI_FOLD_FROM}, ${VI_FOLD_TO}))) = 0))`;
   }
-  return sql`(CASE WHEN ludy_kernel.search_fold(${word}) = '' THEN pg_catalog.strpos(${rawFolded(SEARCH_TEXT)}, pg_catalog.lower(pg_catalog.translate(${normalized}, ${VI_FOLD_FROM}, ${VI_FOLD_TO}))) > 0 ELSE pg_catalog.strpos(ludy_kernel.search_fold(${SEARCH_TEXT}), ludy_kernel.search_fold(${word})) > 0 END)`;
+  return sql`(CASE WHEN ludy_kernel.search_fold(${normalized}) = '' THEN pg_catalog.strpos(${rawFolded(SEARCH_TEXT)}, pg_catalog.lower(pg_catalog.translate(${normalized}, ${VI_FOLD_FROM}, ${VI_FOLD_TO}))) > 0 ELSE pg_catalog.strpos(ludy_kernel.search_fold(${SEARCH_TEXT}), ludy_kernel.search_fold(${normalized})) > 0 END)`;
 }
 
 export const openActionItemsList = defineQuery({
@@ -426,7 +480,7 @@ export const openActionItemsList = defineQuery({
   sensitive: true,
   handler: async (ctx, input): Promise<OpenActionItemsResponse> => {
     const userId = userOf(ctx.actor);
-    const today = vnDay(new Date());
+    const today = vnDay(clockNow(ctx));
     const limit = input.limit ?? OPEN_ACTIONS_PAGE_DEFAULT;
     const offset = input.offset ?? 0;
     const ownerScope = input.ownerScope ?? 'all';
@@ -450,19 +504,19 @@ export const openActionItemsList = defineQuery({
     // The filters bind the same lower-case id that passed the readable-target check above.
     const baseConditions: RawBuilder<unknown>[] = [];
     if (input.partyId !== undefined) {
-      const partyId = input.partyId.toLowerCase();
+      const partyId = input.partyId.trim().toLowerCase();
       baseConditions.push(
         sql`EXISTS (SELECT 1 FROM ludy_meetings.meeting_link l WHERE l.org_id = m.org_id AND l.meeting_id = m.id AND l.party_id = ${partyId}::uuid)`,
       );
     }
     if (input.dealId !== undefined) {
-      const dealId = input.dealId.toLowerCase();
+      const dealId = input.dealId.trim().toLowerCase();
       baseConditions.push(
         sql`EXISTS (SELECT 1 FROM ludy_meetings.meeting_link l WHERE l.org_id = m.org_id AND l.meeting_id = m.id AND l.deal_id = ${dealId}::uuid)`,
       );
     }
     if (input.projectId !== undefined) {
-      const projectId = input.projectId.toLowerCase();
+      const projectId = input.projectId.trim().toLowerCase();
       baseConditions.push(
         sql`EXISTS (SELECT 1 FROM ludy_meetings.meeting_link l WHERE l.org_id = m.org_id AND l.meeting_id = m.id AND l.project_id = ${projectId}::uuid)`,
       );
@@ -550,18 +604,24 @@ export const openActionItemsList = defineQuery({
     const unassignedWhoIds = uniqueStrings(unassignedRows.map((r) => r.who_parsed));
     const unassignedIds = uniqueStrings(unassignedRows.map((r) => r.id));
     const seatsByUser = await seatsOf(ctx.trx, ctx.orgId, unassignedWhoIds);
+    const seatsByUserLower = new Map<string, Array<{ id: string; title: string }>>();
+    for (const [uid, list] of seatsByUser) {
+      seatsByUserLower.set(uid.toLowerCase(), list);
+    }
     const savedTodosByItem = await resolveSavedTodosBatch(ctx, unassignedIds);
 
     const rows: OpenActionItemRow[] = pageRaw.map((r) => {
       const taskHidden = r.task_id !== null && r.task_status === null;
       const assigned = r.status === 'accepted';
       const flags = ITEM_FLAGS.filter((flag) => Array.isArray(r.flags) && r.flags.includes(flag));
-      const seats = r.who_parsed !== null ? (seatsByUser.get(r.who_parsed) ?? []) : [];
+      const seats = r.who_parsed !== null ? (seatsByUserLower.get(r.who_parsed.toLowerCase()) ?? []) : [];
+      const rowId = r.id.toLowerCase();
+      const rowMeetingId = r.meeting_id.toLowerCase();
       return {
-        id: r.id,
-        meetingId: r.meeting_id,
+        id: rowId,
+        meetingId: rowMeetingId,
         meetingTitle: r.meeting_title,
-        heldAt: new Date(r.held_at).toISOString(),
+        heldAt: safeIsoTimestamp(r.held_at),
         title: r.title,
         who: r.who_drafted,
         whoUserId: r.seat_holder ?? r.who_parsed,
@@ -574,9 +634,9 @@ export const openActionItemsList = defineQuery({
         ...(taskHidden ? { taskHidden: true } : {}),
         flags,
         clean: !assigned && itemIsClean({ flags, whoUserId: r.who_parsed, whenDate: r.effective_due }, seats.length),
-        links: linksByMeeting.get(r.meeting_id) ?? [],
-        updatedAt: stampOf(r.updated_at),
-        ...(!assigned ? { positions: seats, savedTodo: savedTodosByItem.get(r.id.toLowerCase()) ?? null } : {}),
+        links: linksByMeeting.get(rowMeetingId) ?? [],
+        updatedAt: safeIsoTimestamp(r.updated_at),
+        ...(!assigned ? { positions: seats, savedTodo: savedTodosByItem.get(rowId) ?? null } : {}),
         isRecorder: r.is_recorder === true,
       };
     });
