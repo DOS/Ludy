@@ -31,6 +31,7 @@
 // Part of the invariant suite (docs/security/invariant-suite.md): imports only code under test and ./fixtures/.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { inflateSync } from 'node:zlib';
 import { sql } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -45,8 +46,9 @@ import {
 import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type {
-  HrActionFeedResult,
+import {
+  isVietnamHoliday,
+  type HrActionFeedResult,
   HrAttendanceListResult,
   HrBankFileCsvExportResult,
   HrBudgetForecastResult,
@@ -139,6 +141,90 @@ class MemoryStore implements BlobStore {
   async delete(key: string) {
     this.blobs.delete(key);
   }
+}
+
+/** Self-contained PDF ToUnicode stream decoder for Identity-H payslip PDF verification. */
+function decodePdfUnicode(b64: string): string {
+  const raw = Buffer.from(b64, 'base64').toString('latin1');
+  const objs = new Map<number, { dict: string; stream: Buffer | null }>();
+  for (const m of raw.matchAll(/(\d+) 0 obj\n([\s\S]*?)\nendobj\n/g)) {
+    const sm = /^([\s\S]*?)\nstream\n([\s\S]*)\nendstream$/.exec(m[2] ?? '');
+    objs.set(
+      Number(m[1]),
+      sm
+        ? { dict: sm[1] ?? '', stream: inflateSync(Buffer.from(sm[2] ?? '', 'latin1')) }
+        : { dict: m[2] ?? '', stream: null },
+    );
+  }
+  const pagesDict = objs.get(2)?.dict ?? '';
+  const fmaps = new Map<string, Map<number, string>>();
+  for (const fm of pagesDict.matchAll(/\/(F\d+) (\d+) 0 R/g)) {
+    const fd = objs.get(Number(fm[2]))?.dict ?? '';
+    const tu = Number(/\/ToUnicode (\d+) 0 R/.exec(fd)?.[1] ?? 0);
+    const cmap = objs.get(tu)?.stream?.toString('latin1') ?? '';
+    const gm = new Map<number, string>();
+    for (const r of cmap.matchAll(/<([0-9a-fA-F]{4})> <([0-9a-fA-F]+)>/g)) {
+      const units: number[] = [];
+      const hx = r[2] ?? '';
+      for (let i = 0; i < hx.length; i += 4) units.push(Number.parseInt(hx.slice(i, i + 4), 16));
+      gm.set(Number.parseInt(r[1] ?? '0', 16), String.fromCharCode(...units));
+    }
+    fmaps.set(fm[1] ?? '', gm);
+  }
+  const kids = /\/Kids \[([^\]]+)\]/.exec(pagesDict)?.[1] ?? '';
+  const pages: string[] = [];
+  for (const pm of kids.matchAll(/(\d+) 0 R/g)) {
+    const cid = Number(/\/Contents (\d+) 0 R/.exec(objs.get(Number(pm[1]))?.dict ?? '')?.[1] ?? 0);
+    const cs = objs.get(cid)?.stream?.toString('latin1') ?? '';
+    const linesByY: Array<{ y: string; text: string }> = [];
+    for (const tj of cs.matchAll(/\/(F\d+) [\d.]+ Tf [\d.]+ ([\d.]+) Td <([0-9a-fA-F]+)> Tj/g)) {
+      const gm = fmaps.get(tj[1] ?? '');
+      const y = tj[2] ?? '';
+      const hx = tj[3] ?? '';
+      let txt = '';
+      for (let i = 0; i < hx.length; i += 4) {
+        txt += gm?.get(Number.parseInt(hx.slice(i, i + 4), 16)) ?? '';
+      }
+      const prev = linesByY.at(-1);
+      if (prev && prev.y === y) prev.text += txt;
+      else linesByY.push({ y, text: txt });
+    }
+    pages.push(linesByY.map((l) => l.text).join(' '));
+  }
+  return pages.join(' ').replace(/\s+/g, ' ');
+}
+
+/** Picks the next future weekday among Vietnam fixed holidays (30/4, 1/5, 2/9) and a nearby non-holiday weekday. */
+function nextFutureVnFixedHolidayPair(): { holidayDate: string; ordinaryWeekday: string } {
+  const minDate = new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10);
+  const startYear = Number(minDate.slice(0, 4));
+  let holidayDate: string | null = null;
+  for (let year = startYear; year <= startYear + 8 && !holidayDate; year += 1) {
+    for (const md of ['04-30', '05-01', '09-02'] as const) {
+      const candidate = `${year}-${md}`;
+      if (candidate <= minDate) continue;
+      const dow = new Date(`${candidate}T00:00:00Z`).getUTCDay();
+      if (dow >= 1 && dow <= 5) {
+        holidayDate = candidate;
+        break;
+      }
+    }
+  }
+  if (!holidayDate) throw new Error('Could not resolve a future weekday Vietnam fixed holiday');
+
+  let ordinaryWeekday: string | null = null;
+  const baseMs = Date.parse(`${holidayDate}T00:00:00Z`);
+  for (let offset = 1; offset <= 14; offset += 1) {
+    const d = new Date(baseMs + offset * 86_400_000);
+    const iso = d.toISOString().slice(0, 10);
+    const dow = d.getUTCDay();
+    if (dow >= 1 && dow <= 5 && !isVietnamHoliday(iso)) {
+      ordinaryWeekday = iso;
+      break;
+    }
+  }
+  if (!ordinaryWeekday) throw new Error('Could not resolve a nearby ordinary weekday');
+  return { holidayDate, ordinaryWeekday };
 }
 
 suite('Stage 40 S40-5 Wave 2 Global Mode HR & Multi-Currency Payroll Security Invariants (#11631)', () => {
@@ -1016,19 +1102,31 @@ suite('Stage 40 S40-5 Wave 2 Global Mode HR & Multi-Currency Payroll Security In
     });
     expect(vnCov.conflicts.some((c) => c.kind === 'public_holiday')).toBe(true);
 
-    // (f) Recruiting: interview slots on future VN statutory holiday (2027-04-30 Friday) available in Global, blocked in VN.
+    // (f) Recruiting: interview slots on the next future weekday VN fixed holiday (30/4, 1/5, or 2/9)
+    //     are available in Global and blocked in VN, while VN still returns slots on a nearby ordinary weekday.
+    const { holidayDate, ordinaryWeekday } = nextFutureVnFixedHolidayPair();
     const usSlots = await usOrg.query<HrInterviewSlotsResult>(usOrg.owner, 'hr.recruiting.interview_slots', {
       interviewerUserId: usOrg.owner,
-      from: '2027-04-30T00:00:00Z',
-      to: '2027-04-30T23:59:59Z',
+      from: `${holidayDate}T00:00:00Z`,
+      to: `${holidayDate}T23:59:59Z`,
     });
     expect(usSlots.slots.length).toBeGreaterThan(0);
-    const vnSlots = await vnOrg.query<HrInterviewSlotsResult>(vnOrg.owner, 'hr.recruiting.interview_slots', {
+    const vnSlotsOnHoliday = await vnOrg.query<HrInterviewSlotsResult>(vnOrg.owner, 'hr.recruiting.interview_slots', {
       interviewerUserId: vnOrg.owner,
-      from: '2027-04-30T00:00:00Z',
-      to: '2027-04-30T23:59:59Z',
+      from: `${holidayDate}T00:00:00Z`,
+      to: `${holidayDate}T23:59:59Z`,
     });
-    expect(vnSlots.slots).toEqual([]);
+    expect(vnSlotsOnHoliday.slots).toEqual([]);
+    const vnSlotsOnOrdinaryDay = await vnOrg.query<HrInterviewSlotsResult>(
+      vnOrg.owner,
+      'hr.recruiting.interview_slots',
+      {
+        interviewerUserId: vnOrg.owner,
+        from: `${ordinaryWeekday}T00:00:00Z`,
+        to: `${ordinaryWeekday}T23:59:59Z`,
+      },
+    );
+    expect(vnSlotsOnOrdinaryDay.slots.length).toBeGreaterThan(0);
 
     // 2. Multi-currency Global payroll lines across USD (2dp), EUR (2dp), JPY (0dp):
     //    zero VN statutory fields, rules_used = [], exact decimal.js net, and cashLarge = 0.
@@ -1472,6 +1570,7 @@ suite('Stage 40 S40-5 Wave 2 Global Mode HR & Multi-Currency Payroll Security In
     const linePlus = sheet.lines.find((l) => l.employeeId === empPlus.employeeId)!;
 
     // 1. Payslip PDF: owner/admin allowed; member/viewer refused on admin route; self route enforces self-only isolation.
+    //    Decode deflated Identity-H Unicode text (ToUnicode CMap) on Global admin/self PDFs AND a VN positive control.
     const adminPdf = await o.query<HrPayslipPdfResult>(o.owner, 'hr.payroll.line.payslipPdf', {
       lineId: lineEq.id,
     });
@@ -1479,8 +1578,11 @@ suite('Stage 40 S40-5 Wave 2 Global Mode HR & Multi-Currency Payroll Security In
     expect(adminPdf.localizationPack).toBe('global');
     const adminPdfBytes = Buffer.from(adminPdf.pdfBase64, 'base64');
     expect(adminPdfBytes.subarray(0, 8).toString('ascii')).toBe('%PDF-1.7');
-    const adminPdfLatin1 = adminPdfBytes.toString('latin1');
-    expect(adminPdfLatin1).not.toMatch(/BHXH|BHYT|BHTN|KPCD/);
+    const adminPdfText = decodePdfUnicode(adminPdf.pdfBase64);
+    expect(adminPdfText).toContain('PAYSLIP');
+    expect(adminPdfText).toContain('NET PAY');
+    expect(adminPdfText).toContain('USD');
+    expect(adminPdfText).not.toMatch(/PHIẾU LƯƠNG|Bảo hiểm bắt buộc|Thuế TNCN|BHXH|BHYT|BHTN|KPCD/);
 
     await expect(
       o.query(o.member, 'hr.payroll.line.payslipPdf', { lineId: lineEq.id }),
@@ -1493,7 +1595,31 @@ suite('Stage 40 S40-5 Wave 2 Global Mode HR & Multi-Currency Payroll Security In
       lineId: lineEq.id,
     });
     expect(Buffer.from(selfPdf.pdfBase64, 'base64').subarray(0, 8).toString('ascii')).toBe('%PDF-1.7');
-    expect(Buffer.from(selfPdf.pdfBase64, 'base64').toString('latin1')).not.toMatch(/BHXH|BHYT|BHTN|KPCD/);
+    const selfPdfText = decodePdfUnicode(selfPdf.pdfBase64);
+    expect(selfPdfText).toContain('PAYSLIP');
+    expect(selfPdfText).toContain('NET PAY');
+    expect(selfPdfText).toContain('USD');
+    expect(selfPdfText).not.toMatch(/PHIẾU LƯƠNG|Bảo hiểm bắt buộc|Thuế TNCN|BHXH|BHYT|BHTN|KPCD/);
+
+    // Positive control: a Vietnam (vn) payslip PDF decodes to Vietnamese statutory headings & deduction lines.
+    const vnPdfCtrl = await setupOrg('p5-vn-pdf-ctrl');
+    await vnPdfCtrl.exec<HrWritten>(vnPdfCtrl.owner, 'hr.payroll.employee.add', {
+      legalEntityId: vnPdfCtrl.legalEntityId,
+      displayName: 'Nguyen Van Control',
+      employment: { effectiveFrom: '2026-01-01', contractType: 'indefinite', baseWage: '25000000', region: 'I' },
+    });
+    const vnCtrlRun = await vnPdfCtrl.exec<HrRunWritten>(vnPdfCtrl.owner, 'hr.payroll.run.open', { month: '2026-10' });
+    const vnCtrlSheet = await vnPdfCtrl.query<HrRunSheet>(vnPdfCtrl.owner, 'hr.payroll.run.sheet', {
+      runId: vnCtrlRun.runId,
+    });
+    const vnCtrlPdf = await vnPdfCtrl.query<HrPayslipPdfResult>(vnPdfCtrl.owner, 'hr.payroll.line.payslipPdf', {
+      lineId: vnCtrlSheet.lines[0]!.id,
+    });
+    expect(Buffer.from(vnCtrlPdf.pdfBase64, 'base64').subarray(0, 8).toString('ascii')).toBe('%PDF-1.7');
+    const vnCtrlText = decodePdfUnicode(vnCtrlPdf.pdfBase64);
+    expect(vnCtrlText).toContain('PHIẾU LƯƠNG');
+    expect(vnCtrlText).toContain('Bảo hiểm bắt buộc');
+    expect(vnCtrlText).toContain('Thuế TNCN');
 
     // Peer member and viewer cannot download another employee's payslip PDF (404 / 403).
     await expect(
