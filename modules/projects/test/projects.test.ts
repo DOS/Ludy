@@ -282,7 +282,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 228 commands and 151 queries with consistent module prefix', () => {
+  it('exports all 233 commands and 155 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.attachment.set_portal_curated',
       'projects.automation.dispatch',
@@ -397,6 +397,11 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.label.create',
       'projects.label.delete',
       'projects.label.update',
+      'projects.material.issue',
+      'projects.material.link_finance_move',
+      'projects.material.return',
+      'projects.material.sync_finance_costs',
+      'projects.material.update_manual',
       'projects.member.add',
       'projects.member.remove',
       'projects.meta_field.archive',
@@ -610,6 +615,9 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.issue_template.list',
       'projects.kickoff_from_note.status',
       'projects.label.list',
+      'projects.material.finance_catalog',
+      'projects.material.get',
+      'projects.material.list',
       'projects.mcp.roadmap_demand_summary',
       'projects.mcp.roadmap_ideas',
       'projects.mcp.triage_summary',
@@ -744,7 +752,9 @@ describe('@ludy/mod-projects (#2591)', () => {
       } else if (
         command.name === 'projects.roadmap.board.create' ||
         command.name === 'projects.roadmap.board.update' ||
-        command.name === 'projects.change_order.apply'
+        command.name === 'projects.change_order.apply' ||
+        command.name === 'projects.material.issue' ||
+        command.name === 'projects.material.return'
       ) {
         expect(command.risk).toBe('R2');
         expect(command.sideEffect).toBe('internal');
@@ -791,7 +801,9 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.work_order.accept' ||
         command.name === 'projects.cash_advance.propose_finance_advance' ||
         command.name === 'projects.cash_advance.propose_finance_settlement' ||
-        command.name === 'projects.cash_advance.reset_finance_link'
+        command.name === 'projects.cash_advance.reset_finance_link' ||
+        command.name === 'projects.material.issue' ||
+        command.name === 'projects.material.return'
       ) {
         expect(command.writes).toBeUndefined();
       } else {

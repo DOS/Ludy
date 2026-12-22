@@ -37,11 +37,13 @@ import {
 } from './actions.ts';
 import {
   buildDigestNumberedLines,
+  canIncludeDigestRecapInShare,
   canViewWeeklyDigest,
   clearRevokedMeetingsQueries,
   DIGEST_DAYS,
   digestItemDueDate,
   digestItemOwner,
+  digestPageFactsKey,
   formatAskEstimateCost,
   formatWeeklyDigestForShare,
   isDigestRecapStale,
@@ -56,6 +58,7 @@ import {
   type DigestNumberedLine,
   type DigestStatus,
 } from './model.ts';
+import { sanitizeHermesDisplayLine } from './hermes-unicode.ts';
 import { copyOrShareQuoteText } from './transcript-search.ts';
 
 export interface WeeklyDigestViewProps {
@@ -76,7 +79,39 @@ export interface WeeklyDigestViewProps {
 type QueryReasonError = Error & {
   reason?: MeetingActionFailureReason;
   retryAfterSeconds?: number | null;
+  isStaleSession?: true;
+  epoch?: number;
+  scope?: string;
 };
+
+function createStaleSessionError(startEpoch: number, startScope: string): QueryReasonError {
+  return Object.assign(new Error('stale-session'), {
+    isStaleSession: true as const,
+    epoch: startEpoch,
+    scope: startScope,
+  });
+}
+
+/**
+ * Identifies internal `stale-session` query aborts thrown on tenant, user, or epoch mismatch
+ * so danger banners never flash during sign-out or account switching (#11559).
+ */
+export function isStaleDigestSessionError(
+  error:
+    | {
+        message?: string;
+        reason?: MeetingActionFailureReason;
+        isStaleSession?: boolean;
+      }
+    | null
+    | undefined,
+): boolean {
+  return Boolean(
+    error &&
+      (error.isStaleSession === true ||
+        (error.message === 'stale-session' && error.reason === undefined)),
+  );
+}
 
 function isRevocationReason(
   reason: MeetingActionFailureReason | undefined,
@@ -85,24 +120,320 @@ function isRevocationReason(
 }
 
 /**
- * Fail-closed user binding: an unbound session (`boundUserId() === null`) or a view rendered
- * without a user never counts as the same user (#10504).
+ * Fail-closed user binding: rejects null, undefined, empty, or whitespace-only user IDs
+ * and requires an exact trimmed match against `session.boundUserId()` (#10504, #11559).
  */
-export function isDigestBoundUser(bound: string | null, userId: string | null): boolean {
-  return bound !== null && userId !== null && bound === userId;
+export function isDigestBoundUser(
+  bound: string | null | undefined,
+  userId: string | null | undefined,
+): boolean {
+  if (typeof bound !== 'string' || typeof userId !== 'string') return false;
+  const trimmedBound = bound.trim();
+  const trimmedUser = userId.trim();
+  return trimmedBound.length > 0 && trimmedUser.length > 0 && trimmedBound === trimmedUser;
 }
 
 /**
  * Picks the revocation error (`module-disabled` | `auth`) from either digest query, so a
  * transient facts error (rate limit, offline) never shadows a revoked status read (#10504).
  */
-export function pickDigestRevocationError<E extends { reason?: MeetingActionFailureReason }>(
-  factsError: E | null | undefined,
-  statusError: E | null | undefined,
-): E | null {
-  if (factsError && isRevocationReason(factsError.reason)) return factsError;
-  if (statusError && isRevocationReason(statusError.reason)) return statusError;
+export function pickDigestRevocationError<
+  E extends {
+    message?: string;
+    reason?: MeetingActionFailureReason;
+    isStaleSession?: boolean;
+  },
+>(factsError: E | null | undefined, statusError: E | null | undefined): E | null {
+  if (factsError && !isStaleDigestSessionError(factsError) && isRevocationReason(factsError.reason)) {
+    return factsError;
+  }
+  if (
+    statusError &&
+    !isStaleDigestSessionError(statusError) &&
+    isRevocationReason(statusError.reason)
+  ) {
+    return statusError;
+  }
   return null;
+}
+
+/**
+ * Clamps a retry-after duration to a finite positive integer (rounded up) or `null` when
+ * missing, non-finite, zero, or negative (#11559).
+ */
+export function clampDigestRetryAfterSeconds(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    return null;
+  }
+  const rounded = Math.ceil(value);
+  return Number.isFinite(rounded) && rounded > 0 ? rounded : null;
+}
+
+/**
+ * Validates `estimate.inputTokens` and `estimate.outputTokens` as finite non-negative numbers
+ * and returns their floored finite non-negative integer sum, or `null` if invalid (#11559).
+ */
+export function safeDigestEstimateTokens(
+  estimate: { inputTokens: unknown; outputTokens: unknown } | null | undefined,
+): number | null {
+  if (!estimate || typeof estimate !== 'object') return null;
+  const { inputTokens, outputTokens } = estimate;
+  if (
+    typeof inputTokens !== 'number' ||
+    !Number.isFinite(inputTokens) ||
+    inputTokens < 0 ||
+    typeof outputTokens !== 'number' ||
+    !Number.isFinite(outputTokens) ||
+    outputTokens < 0
+  ) {
+    return null;
+  }
+  const total = inputTokens + outputTokens;
+  if (!Number.isFinite(total) || total < 0) return null;
+  const floored = Math.floor(total);
+  return Object.is(floored, -0) ? 0 : floored;
+}
+
+/**
+ * Guards `recapAnswer.dropped` so only finite positive integers render (#11559).
+ */
+export function safeDigestDroppedCount(dropped: unknown): number {
+  if (typeof dropped !== 'number' || !Number.isFinite(dropped) || dropped <= 0) {
+    return 0;
+  }
+  const floored = Math.floor(dropped);
+  return Number.isFinite(floored) && floored > 0 ? floored : 0;
+}
+
+/**
+ * Filters Vy citation fact numbers to unique finite positive integers (`>= 1`) (#11559).
+ */
+export function sanitizeDigestFactNumbers(facts: unknown): number[] {
+  if (!Array.isArray(facts)) return [];
+  const seen = new Set<number>();
+  const out: number[] = [];
+  for (const entry of facts) {
+    if (
+      typeof entry !== 'number' ||
+      !Number.isFinite(entry) ||
+      !Number.isInteger(entry) ||
+      entry <= 0
+    ) {
+      continue;
+    }
+    if (seen.has(entry)) continue;
+    seen.add(entry);
+    out.push(entry);
+  }
+  return out;
+}
+
+const ISO_YMD_PREFIX_RE = /^(\d{4})-(\d{2})-(\d{2})(?:$|[T ])/;
+
+/**
+ * Validates and formats a digest meeting or due date safely, returning `''` for non-string,
+ * invalid calendar (e.g. `2026-02-31`), out-of-range, or unparseable inputs (#11559).
+ */
+export function formatDigestDate(value: unknown, locale: Locale): string {
+  const cleaned = sanitizeHermesDisplayLine(value);
+  if (cleaned.length === 0) return '';
+  const ymd = ISO_YMD_PREFIX_RE.exec(cleaned);
+  if (ymd?.[1] && ymd[2] && ymd[3]) {
+    const year = Number(ymd[1]);
+    const month = Number(ymd[2]);
+    const day = Number(ymd[3]);
+    if (year < 1970 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31) {
+      return '';
+    }
+    const check = new Date(Date.UTC(year, month - 1, day));
+    if (
+      !Number.isFinite(check.getTime()) ||
+      check.getUTCFullYear() !== year ||
+      check.getUTCMonth() + 1 !== month ||
+      check.getUTCDate() !== day
+    ) {
+      return '';
+    }
+    if (cleaned.length === 10) {
+      return sanitizeHermesDisplayLine(formatDateShort(cleaned, locale));
+    }
+  }
+  const parsed = new Date(cleaned);
+  if (!Number.isFinite(parsed.getTime())) return '';
+  const parsedYear = parsed.getUTCFullYear();
+  if (parsedYear < 1970 || parsedYear > 9999) return '';
+  const formatted = sanitizeHermesDisplayLine(formatDateShort(cleaned, locale));
+  if (formatted.length === 0 || formatted.toLowerCase() === 'invalid date') return '';
+  return formatted;
+}
+
+/**
+ * Sanitizes multi-line share text line-by-line via Hermes-safe Unicode scrubbing while
+ * preserving single blank lines between sections (#11559).
+ */
+export function sanitizeDigestShareText(raw: string | null | undefined): string {
+  if (typeof raw !== 'string' || raw.length === 0) return '';
+  const lines = raw
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => (line.trim().length === 0 ? '' : sanitizeHermesDisplayLine(line)));
+  const collapsed: string[] = [];
+  for (const line of lines) {
+    if (line === '' && collapsed[collapsed.length - 1] === '') continue;
+    collapsed.push(line);
+  }
+  return collapsed.join('\n').trim();
+}
+
+/**
+ * Builds Hermes-safe plain-text share content from digest facts and optional Vy recap,
+ * enforcing `factsKey` freshness on the raw facts before sanitizing all rendered fields (#11559).
+ */
+export function buildSanitizedWeeklyDigestShareText(input: {
+  facts: DigestFacts | null | undefined;
+  recap?: DigestAnswer | null;
+  locale: Locale;
+}): string | null {
+  const { facts, recap, locale } = input;
+  if (!facts || facts.empty) return null;
+
+  const includeRecap = canIncludeDigestRecapInShare(recap, facts);
+  const safeDays: DigestDays =
+    facts.days === 7 || facts.days === 14 || facts.days === 30 ? facts.days : 7;
+  const sanitizedFacts: DigestFacts = {
+    ...facts,
+    days: safeDays,
+    meetings: Array.isArray(facts.meetings)
+      ? facts.meetings.map((meeting) => {
+          const cleanStartedAt = sanitizeHermesDisplayLine(meeting.startedAt);
+          return {
+            ...meeting,
+            title: sanitizeHermesDisplayLine(meeting.title),
+            startedAt: formatDigestDate(cleanStartedAt, 'en') ? cleanStartedAt : '',
+            decisions: Array.isArray(meeting.decisions)
+              ? meeting.decisions.map((decision) => sanitizeHermesDisplayLine(decision))
+              : [],
+            items: Array.isArray(meeting.items)
+              ? meeting.items.map((item) => {
+                  const cleanDue =
+                    typeof item.due === 'string' ? sanitizeHermesDisplayLine(item.due) : '';
+                  const safeDue =
+                    cleanDue && formatDigestDate(cleanDue, 'en') ? cleanDue : null;
+                  const cleanWhenDate =
+                    typeof item.whenDate === 'string'
+                      ? sanitizeHermesDisplayLine(item.whenDate)
+                      : '';
+                  const safeWhenDate =
+                    cleanWhenDate && formatDigestDate(cleanWhenDate, 'en')
+                      ? cleanWhenDate
+                      : null;
+                  return {
+                    ...item,
+                    title: sanitizeHermesDisplayLine(item.title),
+                    who: sanitizeHermesDisplayLine(item.who),
+                    assigneeSeat:
+                      typeof item.assigneeSeat === 'string'
+                        ? sanitizeHermesDisplayLine(item.assigneeSeat)
+                        : null,
+                    due: safeDue,
+                    whenDate: safeWhenDate,
+                  };
+                })
+              : [],
+          };
+        })
+      : [],
+  };
+
+  let sanitizedRecap: DigestAnswer | null = null;
+  if (includeRecap && recap) {
+    const cleanSentences = recap.sentences
+      .map((sentence) => ({
+        text: sanitizeHermesDisplayLine(sentence.text),
+        facts: sanitizeDigestFactNumbers(sentence.facts),
+      }))
+      .filter((sentence) => sentence.text.length > 0);
+    if (cleanSentences.length > 0) {
+      const sanitizedLines = buildDigestNumberedLines(sanitizedFacts);
+      sanitizedRecap = {
+        ...recap,
+        sentences: cleanSentences,
+        lines: sanitizedLines.length,
+        factsKey: digestPageFactsKey(sanitizedFacts),
+      };
+    }
+  }
+
+  const formatted = formatWeeklyDigestForShare({
+    facts: sanitizedFacts,
+    recap: sanitizedRecap,
+    locale,
+  });
+  if (!formatted) return null;
+  const withoutEmptyCites = formatted
+    .replace(/ \[(?:Căn cứ|Based on): \]/g, '')
+    .replace(/ \[(?:Căn cứ|Based on):\]/g, '');
+  const sanitized = sanitizeDigestShareText(withoutEmptyCites);
+  return sanitized.length > 0 ? sanitized : null;
+}
+
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return (
+    value !== null &&
+    (typeof value === 'object' || typeof value === 'function') &&
+    typeof (value as { then?: unknown }).then === 'function'
+  );
+}
+
+function cancelDigestQueries(
+  targetQc: ReturnType<typeof useQueryClient>,
+  scope: { serverUrl: string; orgSlug: string; userId?: string },
+): void {
+  if (typeof targetQc.cancelQueries !== 'function') return;
+  const digestKey =
+    scope.userId !== undefined
+      ? (['meetings', 'digest', scope.serverUrl, scope.orgSlug, scope.userId] as const)
+      : (['meetings', 'digest', scope.serverUrl, scope.orgSlug] as const);
+  const statusKey =
+    scope.userId !== undefined
+      ? (['meetings', 'digest-status', scope.serverUrl, scope.orgSlug, scope.userId] as const)
+      : (['meetings', 'digest-status', scope.serverUrl, scope.orgSlug] as const);
+  try {
+    void Promise.resolve(targetQc.cancelQueries({ queryKey: digestKey })).catch(() => undefined);
+  } catch {
+    // Never block teardown or revocation on query cancel failures.
+  }
+  try {
+    void Promise.resolve(targetQc.cancelQueries({ queryKey: statusKey })).catch(() => undefined);
+  } catch {
+    // Never block teardown or revocation on query cancel failures.
+  }
+}
+
+function purgeDigestQueries(
+  targetQc: ReturnType<typeof useQueryClient>,
+  scope: { serverUrl: string; orgSlug: string; userId?: string },
+): void {
+  cancelDigestQueries(targetQc, scope);
+  if (typeof targetQc.removeQueries !== 'function') return;
+  const digestKey =
+    scope.userId !== undefined
+      ? (['meetings', 'digest', scope.serverUrl, scope.orgSlug, scope.userId] as const)
+      : (['meetings', 'digest', scope.serverUrl, scope.orgSlug] as const);
+  const statusKey =
+    scope.userId !== undefined
+      ? (['meetings', 'digest-status', scope.serverUrl, scope.orgSlug, scope.userId] as const)
+      : (['meetings', 'digest-status', scope.serverUrl, scope.orgSlug] as const);
+  try {
+    targetQc.removeQueries({ queryKey: digestKey });
+  } catch {
+    // Never block teardown or revocation on query remove failures.
+  }
+  try {
+    targetQc.removeQueries({ queryKey: statusKey });
+  } catch {
+    // Never block teardown or revocation on query remove failures.
+  }
 }
 
 interface GroupedDigestMeeting {
@@ -134,10 +465,22 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
     () =>
       sharePort ??
       createSharePort({
-        openShareSheet: (content) => Share.share(content),
+        openShareSheet: (content) => {
+          const cleanTitle = content.title ? sanitizeHermesDisplayLine(content.title) : '';
+          return Share.share({
+            message: sanitizeDigestShareText(content.message),
+            ...(cleanTitle ? { title: cleanTitle } : {}),
+          });
+        },
       }),
     [sharePort],
   );
+
+  const trimmedServerUrl = serverUrl.trim();
+  const trimmedOrgSlug = orgSlug.trim();
+  const normalizedUserId = typeof userId === 'string' ? userId.trim() : '';
+  const hasBoundUser = normalizedUserId.length > 0;
+  const canView = canViewWeeklyDigest({ role });
 
   const [days, setDays] = useState<DigestDays>(7);
   const [recapBusy, setRecapBusy] = useState(false);
@@ -145,62 +488,182 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
   const [recapError, setRecapError] = useState<string | null>(null);
   const [sharingDigest, setSharingDigest] = useState(false);
   const [shareFeedback, setShareFeedback] = useState<{ tone: 'info' | 'danger'; text: string } | null>(null);
+  const [factsRetrying, setFactsRetrying] = useState(false);
+  const [statusRetrying, setStatusRetrying] = useState(false);
   // Session state is not reactive: re-render on every session change so `sessionBound` (and the
   // query `enabled` flags) follow a user binding that lands after the first render.
   const [, setSessionTick] = useState(0);
 
-  const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
+  const currentScope = `${serverUrl}\u001f${orgSlug}\u001f${normalizedUserId}`;
   const mountedRef = useRef(true);
   const scopeRef = useRef(currentScope);
+  const observedEpochRef = useRef(meetingsCache.epoch());
+  const qcRef = useRef(qc);
+  const onScopeRevokedRef = useRef(onScopeRevoked);
+  const onOpenMeetingRef = useRef(onOpenMeeting);
+  const latestScopeRef = useRef({
+    serverUrl,
+    orgSlug,
+    userId: normalizedUserId,
+  });
+  const prevScopeRef = useRef({
+    scope: currentScope,
+    serverUrl,
+    orgSlug,
+    userId: normalizedUserId,
+  });
   const recapSeqRef = useRef(0);
   const shareSeqRef = useRef(0);
+  const factsRetrySeqRef = useRef(0);
+  const statusRetrySeqRef = useRef(0);
+  const openTapEpochRef = useRef(0);
   const revokedErrRef = useRef<Error | null>(null);
   // Synchronous single-flight locks: React state updates land only on the next render, so two
-  // taps in the same frame would otherwise both pass a `recapBusy` / `sharingDigest` check.
+  // taps in the same frame would otherwise both pass a busy check.
   const recapInFlightRef = useRef(false);
   const shareInFlightRef = useRef(false);
+  const factsRetryInFlightRef = useRef(false);
+  const statusRetryInFlightRef = useRef(false);
+  const openMeetingTapLockedRef = useRef(false);
 
-  function resetVyRecapState() {
+  function resetVyRecapState(updateState = true) {
     recapSeqRef.current += 1;
     recapInFlightRef.current = false;
-    setRecapBusy(false);
-    setRecapAnswer(null);
-    setRecapError(null);
+    if (updateState && mountedRef.current) {
+      setRecapBusy(false);
+      setRecapAnswer(null);
+      setRecapError(null);
+    }
   }
 
-  function resetShareState() {
+  function resetShareState(updateState = true) {
     shareSeqRef.current += 1;
     shareInFlightRef.current = false;
-    setSharingDigest(false);
-    setShareFeedback(null);
+    if (updateState && mountedRef.current) {
+      setSharingDigest(false);
+      setShareFeedback(null);
+    }
   }
+
+  function resetRetryAndTapLocks(updateState = true) {
+    factsRetrySeqRef.current += 1;
+    statusRetrySeqRef.current += 1;
+    openTapEpochRef.current += 1;
+    factsRetryInFlightRef.current = false;
+    statusRetryInFlightRef.current = false;
+    openMeetingTapLockedRef.current = false;
+    if (updateState && mountedRef.current) {
+      setFactsRetrying(false);
+      setStatusRetrying(false);
+    }
+  }
+
+  function resetAllTransientState(updateState = true) {
+    revokedErrRef.current = null;
+    resetVyRecapState(updateState);
+    resetShareState(updateState);
+    resetRetryAndTapLocks(updateState);
+  }
+
+  function isActiveBoundSession(): boolean {
+    const cur = session.state();
+    return (
+      cur.status === 'active' &&
+      !cur.readOnly &&
+      trimmedServerUrl.length > 0 &&
+      trimmedOrgSlug.length > 0 &&
+      cur.serverUrl === serverUrl &&
+      cur.orgSlug === orgSlug &&
+      isDigestBoundUser(session.boundUserId(), userId)
+    );
+  }
+
+  function isSameTenantSessionEpoch(startEpoch: number): boolean {
+    return meetingsCache.epoch() === startEpoch && isActiveBoundSession();
+  }
+
+  function isSameTenantMountedEpoch(activeScope: string, startEpoch: number): boolean {
+    return (
+      mountedRef.current &&
+      scopeRef.current === activeScope &&
+      isSameTenantSessionEpoch(startEpoch)
+    );
+  }
+
+  useEffect(() => {
+    qcRef.current = qc;
+    onScopeRevokedRef.current = onScopeRevoked;
+    onOpenMeetingRef.current = onOpenMeeting;
+    latestScopeRef.current = { serverUrl, orgSlug, userId: normalizedUserId };
+  }, [qc, onScopeRevoked, onOpenMeeting, serverUrl, orgSlug, normalizedUserId]);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      resetAllTransientState(false);
+      purgeDigestQueries(qcRef.current, latestScopeRef.current);
     };
   }, []);
 
   useEffect(() => {
+    const prev = prevScopeRef.current;
+    if (prev.scope !== currentScope) {
+      purgeDigestQueries(qcRef.current, {
+        serverUrl: prev.serverUrl,
+        orgSlug: prev.orgSlug,
+        userId: prev.userId,
+      });
+      prevScopeRef.current = {
+        scope: currentScope,
+        serverUrl,
+        orgSlug,
+        userId: normalizedUserId,
+      };
+    }
     scopeRef.current = currentScope;
-    revokedErrRef.current = null;
+    observedEpochRef.current = meetingsCache.epoch();
     setDays(7);
-    resetVyRecapState();
-    resetShareState();
+    resetAllTransientState(true);
   }, [currentScope]);
+
+  const liveEpoch = meetingsCache.epoch();
+  useEffect(() => {
+    if (liveEpoch !== observedEpochRef.current) {
+      observedEpochRef.current = liveEpoch;
+      resetAllTransientState(true);
+      purgeDigestQueries(qcRef.current, latestScopeRef.current);
+    }
+  }, [liveEpoch]);
+
+  useEffect(() => {
+    if (!canView || !hasBoundUser) {
+      resetAllTransientState(true);
+      purgeDigestQueries(qcRef.current, latestScopeRef.current);
+    }
+  }, [canView, hasBoundUser]);
 
   useEffect(() => {
     return session.subscribe(() => {
-      if (!mountedRef.current) return;
-      setSessionTick((n) => n + 1);
-      if (!isActiveBoundSession()) {
-        revokedErrRef.current = null;
-        resetVyRecapState();
-        resetShareState();
+      const curEpoch = meetingsCache.epoch();
+      const epochChanged = curEpoch !== observedEpochRef.current;
+      if (epochChanged) {
+        observedEpochRef.current = curEpoch;
+      }
+      const stillValid = !epochChanged && isActiveBoundSession();
+      if (!stillValid) {
+        purgeDigestQueries(qcRef.current, {
+          serverUrl,
+          orgSlug,
+          userId: normalizedUserId,
+        });
+        resetAllTransientState(mountedRef.current);
+      }
+      if (mountedRef.current) {
+        setSessionTick((n) => n + 1);
       }
     });
-  }, [serverUrl, orgSlug, userId]);
+  }, [serverUrl, orgSlug, normalizedUserId]);
 
   // Clear ephemeral Vy recap whenever the selected window changes.
   useEffect(() => {
@@ -216,33 +679,12 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
     }
   }, [aiEnabled]);
 
-  const canView = canViewWeeklyDigest({ role });
-
-  function isActiveBoundSession(): boolean {
-    const cur = session.state();
-    return (
-      cur.status === 'active' &&
-      !cur.readOnly &&
-      cur.serverUrl === serverUrl &&
-      cur.orgSlug === orgSlug &&
-      isDigestBoundUser(session.boundUserId(), userId)
-    );
-  }
-
-  function isSameTenantSessionEpoch(startEpoch: number): boolean {
-    return meetingsCache.epoch() === startEpoch && isActiveBoundSession();
-  }
-
-  // Online reads need a signed-in user bound to this active session; fail closed otherwise.
-  const sessionBound = Boolean(userId) && isActiveBoundSession();
-
-  function isSameTenantMountedEpoch(activeScope: string, startEpoch: number): boolean {
-    return mountedRef.current && scopeRef.current === activeScope && isSameTenantSessionEpoch(startEpoch);
-  }
+  // Online reads need a signed-in non-blank user bound to this active session; fail closed otherwise.
+  const sessionBound = hasBoundUser && isActiveBoundSession();
 
   const factsQueryKey = useMemo(
-    () => ['meetings', 'digest', serverUrl, orgSlug, userId ?? '', days] as const,
-    [serverUrl, orgSlug, userId, days],
+    () => ['meetings', 'digest', serverUrl, orgSlug, normalizedUserId, days] as const,
+    [serverUrl, orgSlug, normalizedUserId, days],
   );
 
   // `meetings.digest.facts` is an audited sensitive read; keep refetchOnWindowFocus disabled.
@@ -250,28 +692,33 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
     queryKey: factsQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
-      if (!isSameTenantSessionEpoch(startEpoch)) {
-        throw new Error('stale-session');
+      const startScope = currentScope;
+      if (signal.aborted || !isSameTenantMountedEpoch(startScope, startEpoch)) {
+        throw createStaleSessionError(startEpoch, startScope);
       }
       const outcome = await loadWeeklyDigestFacts(
         {
           client,
           isOffline: isReadOnly,
           onKernelError: (err) => {
-            if (isSameTenantSessionEpoch(startEpoch)) void session.reportKernelError(err);
+            if (!signal.aborted && isSameTenantMountedEpoch(startScope, startEpoch)) {
+              void session.reportKernelError(err);
+            }
           },
         },
         { role, days },
       );
 
-      if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
-        throw new Error('stale-session');
+      if (signal.aborted || !isSameTenantMountedEpoch(startScope, startEpoch)) {
+        throw createStaleSessionError(startEpoch, startScope);
       }
 
       if (!outcome.ok) {
         throw Object.assign(new Error(outcome.reason), {
           reason: outcome.reason,
           retryAfterSeconds: outcome.retryAfterSeconds ?? null,
+          epoch: startEpoch,
+          scope: startScope,
         });
       }
 
@@ -286,36 +733,48 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
   const facts = factsQuery.data ?? null;
   const statusQueryKey = useMemo(
     () =>
-      ['meetings', 'digest-status', serverUrl, orgSlug, userId ?? '', aiEnabled ? 'ai1' : 'ai0'] as const,
-    [serverUrl, orgSlug, userId, aiEnabled],
+      [
+        'meetings',
+        'digest-status',
+        serverUrl,
+        orgSlug,
+        normalizedUserId,
+        aiEnabled ? 'ai1' : 'ai0',
+      ] as const,
+    [serverUrl, orgSlug, normalizedUserId, aiEnabled],
   );
 
   const statusQuery = useQuery<DigestStatus, QueryReasonError>({
     queryKey: statusQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
-      if (!isSameTenantSessionEpoch(startEpoch)) {
-        throw new Error('stale-session');
+      const startScope = currentScope;
+      if (signal.aborted || !isSameTenantMountedEpoch(startScope, startEpoch)) {
+        throw createStaleSessionError(startEpoch, startScope);
       }
       const outcome = await loadWeeklyDigestStatus(
         {
           client,
           isOffline: isReadOnly,
           onKernelError: (err) => {
-            if (isSameTenantSessionEpoch(startEpoch)) void session.reportKernelError(err);
+            if (!signal.aborted && isSameTenantMountedEpoch(startScope, startEpoch)) {
+              void session.reportKernelError(err);
+            }
           },
         },
         { role, aiEnabled },
       );
 
-      if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
-        throw new Error('stale-session');
+      if (signal.aborted || !isSameTenantMountedEpoch(startScope, startEpoch)) {
+        throw createStaleSessionError(startEpoch, startScope);
       }
 
       if (!outcome.ok) {
         throw Object.assign(new Error(outcome.reason), {
           reason: outcome.reason,
           retryAfterSeconds: outcome.retryAfterSeconds ?? null,
+          epoch: startEpoch,
+          scope: startScope,
         });
       }
 
@@ -337,15 +796,35 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
     // Inspect both queries: a non-revocation facts error must not hide a revoked status read.
     const revoked = pickDigestRevocationError(factsQuery.error, statusQuery.error);
     if (revoked && isRevocationReason(revoked.reason)) {
+      if (revoked.scope && revoked.scope !== scopeRef.current) {
+        return;
+      }
+      const errEpoch = typeof revoked.epoch === 'number' ? revoked.epoch : meetingsCache.epoch();
+      if (!isSameTenantMountedEpoch(currentScope, errEpoch)) {
+        return;
+      }
       if (revokedErrRef.current !== revoked) {
         revokedErrRef.current = revoked;
-        void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
-        clearRevokedMeetingsQueries(qc, {
+        resetVyRecapState();
+        resetShareState();
+        resetRetryAndTapLocks();
+        void Promise.resolve(
+          meetingsCache.clearScope({
+            serverUrl,
+            orgSlug,
+            userId: normalizedUserId || null,
+          }),
+        ).catch(() => undefined);
+        // Sync observed epoch after clearScope (which bumps meetingsCache.epoch() synchronously)
+        // so a subsequent re-render does not purge the preserved error query or clear revokedErrRef.
+        observedEpochRef.current = meetingsCache.epoch();
+        cancelDigestQueries(qcRef.current, { serverUrl, orgSlug });
+        clearRevokedMeetingsQueries(qcRef.current, {
           serverUrl,
           orgSlug,
           preserveQueryKey: revoked === factsQuery.error ? factsQueryKey : statusQueryKey,
         });
-        onScopeRevoked?.(revoked.reason);
+        onScopeRevokedRef.current?.(revoked.reason);
       }
     } else if (!factsQuery.error && !statusQuery.error) {
       revokedErrRef.current = null;
@@ -355,11 +834,10 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
     statusQuery.error,
     serverUrl,
     orgSlug,
-    userId,
-    qc,
+    normalizedUserId,
+    currentScope,
     factsQueryKey,
     statusQueryKey,
-    onScopeRevoked,
   ]);
 
   const numberedLines = useMemo(() => buildDigestNumberedLines(facts), [facts]);
@@ -372,7 +850,7 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
       } else {
         map.set(line.meetingId, {
           meetingId: line.meetingId,
-          title: line.meeting,
+          title: sanitizeHermesDisplayLine(line.meeting),
           date: line.date,
           lines: [line],
         });
@@ -391,25 +869,151 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
     vyAvailability.canSubmit
       ? formatAskEstimateCost(digestStatus?.estimate?.cost ?? null, locale)
       : null;
-  const estimateTokens =
-    vyAvailability.canSubmit && digestStatus?.estimate
-      ? digestStatus.estimate.inputTokens + digestStatus.estimate.outputTokens
-      : null;
+  const estimateTokens = vyAvailability.canSubmit
+    ? safeDigestEstimateTokens(digestStatus?.estimate)
+    : null;
 
   const recapIsStale = useMemo(
     () => isDigestRecapStale(recapAnswer, facts),
     [recapAnswer, facts],
   );
 
-  const factsErrorReason = factsQuery.isError ? (factsQuery.error.reason ?? null) : null;
+  const factsError = factsQuery.isError ? factsQuery.error : null;
+  const factsIsStaleSession = isStaleDigestSessionError(factsError);
+  const showFactsError = factsQuery.isError && !factsIsStaleSession;
+  const factsErrorReason = showFactsError ? (factsError?.reason ?? null) : null;
+  const factsRetryAfter = clampDigestRetryAfterSeconds(factsError?.retryAfterSeconds);
+
+  const statusError = statusQuery.isError ? statusQuery.error : null;
+  const statusIsStaleSession = isStaleDigestSessionError(statusError);
+  const showStatusError = statusQuery.isError && !statusIsStaleSession;
+  const statusErrorReason = showStatusError ? (statusError?.reason ?? null) : null;
+  const statusRetryAfter = clampDigestRetryAfterSeconds(statusError?.retryAfterSeconds);
+
   const effectiveOffline = isReadOnly || factsErrorReason === 'offline';
   const canRetryOffline = !isReadOnly && factsErrorReason === 'offline';
+  const factsRetryBusy = factsRetrying || factsQuery.isFetching;
+  const statusRetryBusy = statusRetrying || statusQuery.isFetching;
+
+  function handleOpenMeeting(rawMeetingId: string): void {
+    if (
+      !mountedRef.current ||
+      !canView ||
+      !hasBoundUser ||
+      openMeetingTapLockedRef.current ||
+      !isSameTenantMountedEpoch(currentScope, observedEpochRef.current)
+    ) {
+      return;
+    }
+    const safeMeetingId = sanitizeHermesDisplayLine(rawMeetingId);
+    if (safeMeetingId.length === 0) return;
+
+    const tapEpoch = openTapEpochRef.current;
+    openMeetingTapLockedRef.current = true;
+    let releasedByPromise = false;
+    try {
+      const result: unknown = onOpenMeetingRef.current(safeMeetingId);
+      if (isPromiseLike(result)) {
+        releasedByPromise = true;
+        void Promise.resolve(result).then(
+          () => {
+            if (openTapEpochRef.current === tapEpoch) {
+              openMeetingTapLockedRef.current = false;
+            }
+          },
+          () => {
+            if (openTapEpochRef.current === tapEpoch) {
+              openMeetingTapLockedRef.current = false;
+            }
+          },
+        );
+      }
+    } finally {
+      if (!releasedByPromise) {
+        queueMicrotask(() => {
+          if (openTapEpochRef.current === tapEpoch) {
+            openMeetingTapLockedRef.current = false;
+          }
+        });
+      }
+    }
+  }
+
+  async function handleRetryFacts() {
+    if (
+      !mountedRef.current ||
+      !canView ||
+      isReadOnly ||
+      !hasBoundUser ||
+      factsRetryInFlightRef.current ||
+      factsRetrying ||
+      factsQuery.isFetching
+    ) {
+      return;
+    }
+    const startEpoch = observedEpochRef.current;
+    const activeScope = currentScope;
+    if (!isSameTenantMountedEpoch(activeScope, startEpoch)) {
+      return;
+    }
+    const seq = ++factsRetrySeqRef.current;
+    factsRetryInFlightRef.current = true;
+    setFactsRetrying(true);
+    setShareFeedback(null);
+    try {
+      await factsQuery.refetch();
+    } catch {
+      // Query error state remains surfaced by factsQuery.
+    } finally {
+      if (factsRetrySeqRef.current === seq) {
+        factsRetryInFlightRef.current = false;
+        if (mountedRef.current && scopeRef.current === activeScope) {
+          setFactsRetrying(false);
+        }
+      }
+    }
+  }
+
+  async function handleRetryStatus() {
+    if (
+      !mountedRef.current ||
+      !canView ||
+      isReadOnly ||
+      !aiEnabled ||
+      !hasBoundUser ||
+      statusRetryInFlightRef.current ||
+      statusRetrying ||
+      statusQuery.isFetching
+    ) {
+      return;
+    }
+    const startEpoch = observedEpochRef.current;
+    const activeScope = currentScope;
+    if (!isSameTenantMountedEpoch(activeScope, startEpoch)) {
+      return;
+    }
+    const seq = ++statusRetrySeqRef.current;
+    statusRetryInFlightRef.current = true;
+    setStatusRetrying(true);
+    try {
+      await statusQuery.refetch();
+    } catch {
+      // Query error state remains surfaced by statusQuery.
+    } finally {
+      if (statusRetrySeqRef.current === seq) {
+        statusRetryInFlightRef.current = false;
+        if (mountedRef.current && scopeRef.current === activeScope) {
+          setStatusRetrying(false);
+        }
+      }
+    }
+  }
 
   async function handleRunVyRecap() {
     if (
       !mountedRef.current ||
       !canView ||
-      !userId ||
+      !hasBoundUser ||
       effectiveOffline ||
       !aiEnabled ||
       !vyAvailability.canSubmit ||
@@ -421,10 +1025,10 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
       return;
     }
 
-    const startEpoch = meetingsCache.epoch();
-    if (!isSameTenantSessionEpoch(startEpoch)) return;
-    recapInFlightRef.current = true;
+    const startEpoch = observedEpochRef.current;
     const activeScope = currentScope;
+    if (!isSameTenantMountedEpoch(activeScope, startEpoch)) return;
+    recapInFlightRef.current = true;
     const seq = ++recapSeqRef.current;
     setRecapBusy(true);
     setRecapError(null);
@@ -436,7 +1040,9 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
           client,
           isOffline: effectiveOffline,
           onKernelError: (err) => {
-            if (isSameTenantSessionEpoch(startEpoch)) void session.reportKernelError(err);
+            if (isSameTenantMountedEpoch(activeScope, startEpoch)) {
+              void session.reportKernelError(err);
+            }
           },
         },
         { role, days, aiEnabled },
@@ -451,21 +1057,31 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
           if (isSameTenantMountedEpoch(activeScope, startEpoch)) {
             resetVyRecapState();
             resetShareState();
+            resetRetryAndTapLocks();
           }
-          void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
-          clearRevokedMeetingsQueries(qc, { serverUrl, orgSlug });
-          onScopeRevoked?.(outcome.reason);
+          void Promise.resolve(
+            meetingsCache.clearScope({
+              serverUrl,
+              orgSlug,
+              userId: normalizedUserId || null,
+            }),
+          ).catch(() => undefined);
+          observedEpochRef.current = meetingsCache.epoch();
+          cancelDigestQueries(qcRef.current, { serverUrl, orgSlug });
+          clearRevokedMeetingsQueries(qcRef.current, { serverUrl, orgSlug });
+          onScopeRevokedRef.current?.(outcome.reason);
           return;
         }
         if (isSameTenantMountedEpoch(activeScope, startEpoch) && recapSeqRef.current === seq) {
-          if (outcome.reason === 'digest-busy' && outcome.retryAfterSeconds) {
+          const clampedRetryAfter = clampDigestRetryAfterSeconds(outcome.retryAfterSeconds);
+          if (outcome.reason === 'digest-busy' && clampedRetryAfter !== null) {
             setRecapError(
-              t('meetings.digest.error.busyWait', { seconds: String(outcome.retryAfterSeconds) }),
+              t('meetings.digest.error.busyWait', { seconds: String(clampedRetryAfter) }),
             );
-          } else if (outcome.reason === 'rate-limited' && outcome.retryAfterSeconds) {
+          } else if (outcome.reason === 'rate-limited' && clampedRetryAfter !== null) {
             setRecapError(
               t('meetings.detail.error.rateLimitedWait', {
-                seconds: String(outcome.retryAfterSeconds),
+                seconds: String(clampedRetryAfter),
               }),
             );
           } else {
@@ -477,7 +1093,7 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
             outcome.reason === 'ai-stopped' ||
             outcome.reason === 'vy-not-allowed'
           ) {
-            void statusQuery.refetch();
+            void statusQuery.refetch().catch(() => undefined);
           }
         }
         return;
@@ -489,7 +1105,7 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
           (outcome.value.errorCode === 'AI_BUDGET_EXHAUSTED' ||
             outcome.value.errorCode === 'AI_STOPPED')
         ) {
-          void statusQuery.refetch();
+          void statusQuery.refetch().catch(() => undefined);
         }
         setRecapAnswer(outcome.value);
       }
@@ -506,6 +1122,7 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
   async function handleShareDigest() {
     if (
       !mountedRef.current ||
+      !hasBoundUser ||
       shareInFlightRef.current ||
       sharingDigest ||
       !facts ||
@@ -514,7 +1131,14 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
     ) {
       return;
     }
-    const text = formatWeeklyDigestForShare({
+
+    const startEpoch = observedEpochRef.current;
+    const activeScope = currentScope;
+    if (!isSameTenantMountedEpoch(activeScope, startEpoch)) {
+      return;
+    }
+
+    const text = buildSanitizedWeeklyDigestShareText({
       facts,
       // Vy recap is shared only while AI is on; the deterministic digest never depends on it.
       recap: aiEnabled ? recapAnswer : null,
@@ -522,9 +1146,7 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
     });
     if (!text) return;
 
-    const startEpoch = meetingsCache.epoch();
     shareInFlightRef.current = true;
-    const activeScope = currentScope;
     const seq = ++shareSeqRef.current;
     setSharingDigest(true);
     setShareFeedback(null);
@@ -533,7 +1155,7 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
       const outcome = await copyOrShareQuoteText(
         text,
         activeSharePort,
-        t('meetings.digest.shareTitle'),
+        sanitizeHermesDisplayLine(t('meetings.digest.shareTitle')),
       );
       if (!isSameTenantMountedEpoch(activeScope, startEpoch) || shareSeqRef.current !== seq) {
         return;
@@ -556,13 +1178,16 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
   }
 
   function handleRefresh() {
-    if (!canView || isReadOnly) return;
+    if (!mountedRef.current || !canView || isReadOnly || !hasBoundUser) return;
+    if (!isSameTenantMountedEpoch(currentScope, observedEpochRef.current)) return;
     setShareFeedback(null);
-    void factsQuery.refetch();
+    void handleRetryFacts();
     if (aiEnabled && facts && !facts.empty) {
-      void statusQuery.refetch();
+      void handleRetryStatus();
     }
   }
+
+  const safeDroppedCount = recapAnswer ? safeDigestDroppedCount(recapAnswer.dropped) : 0;
 
   return (
     <View style={{ flex: 1, backgroundColor: palette.background }}>
@@ -570,7 +1195,7 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
         contentContainerStyle={styles.scrollContent}
         refreshControl={
           <RefreshControl
-            refreshing={canView && !isReadOnly && factsQuery.isFetching && !factsQuery.isPending}
+            refreshing={canView && !isReadOnly && factsRetryBusy && !factsQuery.isPending}
             onRefresh={handleRefresh}
           />
         }
@@ -589,15 +1214,15 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
             </Banner>
           ) : effectiveOffline ? (
             <View style={{ gap: 8 }}>
-              <Banner tone="warn">
+              <Banner tone="warn" accessibilityRole="alert" accessibilityLiveRegion="polite">
                 <Body tone="warning">{t('meetings.digest.offline')}</Body>
               </Banner>
               {canRetryOffline ? (
                 <SecondaryButton
                   label={t('meetings.digest.retry')}
-                  busy={factsQuery.isFetching}
-                  disabled={factsQuery.isFetching}
-                  onPress={() => void factsQuery.refetch()}
+                  busy={factsRetryBusy}
+                  disabled={factsRetryBusy}
+                  onPress={() => void handleRetryFacts()}
                 />
               ) : null}
             </View>
@@ -618,7 +1243,8 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
                   ))}
                   <SecondaryButton
                     label={t('meetings.refresh')}
-                    busy={factsQuery.isFetching && !factsQuery.isPending}
+                    busy={factsRetryBusy && !factsQuery.isPending}
+                    disabled={factsRetryBusy}
                     onPress={handleRefresh}
                   />
                 </View>
@@ -629,25 +1255,35 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
                   <ActivityIndicator accessibilityLabel={t('meetings.digest.loading')} />
                   <Body tone="muted">{t('meetings.digest.loading')}</Body>
                 </View>
-              ) : factsQuery.isError ? (
+              ) : showFactsError ? (
                 <View style={{ gap: 8 }}>
-                  <Banner tone="danger">
+                  <Banner
+                    tone="danger"
+                    accessibilityRole="alert"
+                    accessibilityLiveRegion="assertive"
+                  >
                     <Body tone="danger">
-                      {factsErrorReason === 'rate-limited' && factsQuery.error.retryAfterSeconds
+                      {factsErrorReason === 'rate-limited' && factsRetryAfter !== null
                         ? t('meetings.detail.error.rateLimitedWait', {
-                            seconds: String(factsQuery.error.retryAfterSeconds),
+                            seconds: String(factsRetryAfter),
                           })
-                        : factsErrorReason === 'rate-limited' || factsErrorReason === 'kernel-step-up'
+                        : factsErrorReason === 'rate-limited' ||
+                            factsErrorReason === 'kernel-step-up'
                           ? t(safeMeetingErrorKey(factsErrorReason))
                           : t('meetings.digest.error')}
                     </Body>
                   </Banner>
-                  <SecondaryButton
-                    label={t('meetings.digest.retry')}
-                    onPress={() => void factsQuery.refetch()}
-                  />
+                  {isRevocationReason(factsErrorReason ?? undefined) ? null : (
+                    <SecondaryButton
+                      label={t('meetings.digest.retry')}
+                      busy={factsRetryBusy}
+                      disabled={factsRetryBusy}
+                      onPress={() => void handleRetryFacts()}
+                    />
+                  )}
                 </View>
-              ) : facts && (facts.empty || numberedLines.length === 0) ? (
+              ) : factsIsStaleSession ? null : facts &&
+                (facts.empty || numberedLines.length === 0) ? (
                 <View style={{ gap: 8 }}>
                   <Banner tone="info">
                     <Body tone="muted">
@@ -672,7 +1308,13 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
                   </View>
 
                   {shareFeedback ? (
-                    <Banner tone={shareFeedback.tone}>
+                    <Banner
+                      tone={shareFeedback.tone}
+                      accessibilityRole="alert"
+                      accessibilityLiveRegion={
+                        shareFeedback.tone === 'danger' ? 'assertive' : 'polite'
+                      }
+                    >
                       <Body tone={shareFeedback.tone === 'danger' ? 'danger' : 'normal'}>
                         {shareFeedback.text}
                       </Body>
@@ -696,30 +1338,33 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
                           <ActivityIndicator accessibilityLabel={t('meetings.digest.vyChecking')} />
                           <Body tone="muted">{t('meetings.digest.vyChecking')}</Body>
                         </View>
-                      ) : statusQuery.isError ? (
+                      ) : showStatusError ? (
                         <View style={{ gap: 8 }}>
-                          <Banner tone="danger">
+                          <Banner
+                            tone="danger"
+                            accessibilityRole="alert"
+                            accessibilityLiveRegion="assertive"
+                          >
                             <Body tone="danger">
-                              {statusQuery.error.reason === 'rate-limited' &&
-                              statusQuery.error.retryAfterSeconds
+                              {statusErrorReason === 'rate-limited' && statusRetryAfter !== null
                                 ? t('meetings.detail.error.rateLimitedWait', {
-                                    seconds: String(statusQuery.error.retryAfterSeconds),
+                                    seconds: String(statusRetryAfter),
                                   })
-                                : statusQuery.error.reason
-                                  ? t(safeMeetingErrorKey(statusQuery.error.reason))
+                                : statusErrorReason
+                                  ? t(safeMeetingErrorKey(statusErrorReason))
                                   : t('meetings.digest.error')}
                             </Body>
                           </Banner>
-                          {isRevocationReason(statusQuery.error.reason) ? null : (
+                          {isRevocationReason(statusErrorReason ?? undefined) ? null : (
                             <SecondaryButton
                               label={t('meetings.digest.retry')}
-                              busy={statusQuery.isFetching}
-                              disabled={statusQuery.isFetching}
-                              onPress={() => void statusQuery.refetch()}
+                              busy={statusRetryBusy}
+                              disabled={statusRetryBusy}
+                              onPress={() => void handleRetryStatus()}
                             />
                           )}
                         </View>
-                      ) : vyAvailability.blockedReason ? (
+                      ) : statusIsStaleSession ? null : vyAvailability.blockedReason ? (
                         <Banner tone="info">
                           <Body tone="muted">
                             {t(mapDigestBlockedReasonKey(vyAvailability.blockedReason))}
@@ -765,7 +1410,11 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
                       )}
 
                       {recapError ? (
-                        <Banner tone="danger">
+                        <Banner
+                          tone="danger"
+                          accessibilityRole="alert"
+                          accessibilityLiveRegion="assertive"
+                        >
                           <Body tone="danger">{recapError}</Body>
                         </Banner>
                       ) : null}
@@ -791,26 +1440,37 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
                             </View>
 
                             {recapIsStale ? (
-                              <Banner tone="warn">
+                              <Banner
+                                tone="warn"
+                                accessibilityRole="alert"
+                                accessibilityLiveRegion="polite"
+                              >
                                 <Body tone="warning">{t('meetings.digest.vyStale')}</Body>
                               </Banner>
                             ) : null}
 
-                            {recapAnswer.sentences.map((sentence, idx) => (
-                              <View key={`digest-sent-${idx}`} style={{ gap: 4 }}>
-                                <Body>{sentence.text}</Body>
-                                <Text style={[styles.meta, { color: palette.muted }]}>
-                                  {t('meetings.digest.vyCites', {
-                                    numbers: sentence.facts.join(', '),
-                                  })}
-                                </Text>
-                              </View>
-                            ))}
+                            {recapAnswer.sentences.map((sentence, idx) => {
+                              const safeSentenceText = sanitizeHermesDisplayLine(sentence.text);
+                              if (!safeSentenceText) return null;
+                              const safeFacts = sanitizeDigestFactNumbers(sentence.facts);
+                              return (
+                                <View key={`digest-sent-${idx}`} style={{ gap: 4 }}>
+                                  <Body>{safeSentenceText}</Body>
+                                  {safeFacts.length > 0 ? (
+                                    <Text style={[styles.meta, { color: palette.muted }]}>
+                                      {t('meetings.digest.vyCites', {
+                                        numbers: safeFacts.join(', '),
+                                      })}
+                                    </Text>
+                                  ) : null}
+                                </View>
+                              );
+                            })}
 
-                            {recapAnswer.dropped > 0 ? (
+                            {safeDroppedCount > 0 ? (
                               <Text style={[styles.meta, { color: palette.muted }]}>
                                 {t('meetings.digest.vyDropped', {
-                                  count: String(recapAnswer.dropped),
+                                  count: String(safeDroppedCount),
                                 })}
                               </Text>
                             ) : null}
@@ -820,7 +1480,11 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
                             </Text>
                           </View>
                         ) : recapAnswer.state === 'failed' ? (
-                          <Banner tone="danger">
+                          <Banner
+                            tone="danger"
+                            accessibilityRole="alert"
+                            accessibilityLiveRegion="assertive"
+                          >
                             <Body tone="danger">
                               {`${t('meetings.digest.vyFailed')} ${t(mapDigestErrorCodeKey(recapAnswer.errorCode))}`}
                             </Body>
@@ -833,9 +1497,12 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
                   ) : null}
 
                   {groupedMeetings.map((meeting) => {
-                    const meetingDateLabel = meeting.date
-                      ? formatDateShort(meeting.date, locale)
-                      : '';
+                    const meetingDateLabel = formatDigestDate(meeting.date, locale);
+                    const meetingA11yLabel = sanitizeHermesDisplayLine(
+                      t('meetings.digest.openMeetingA11y', {
+                        title: meeting.title,
+                      }),
+                    );
                     return (
                       <View
                         key={meeting.meetingId}
@@ -846,10 +1513,10 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
                       >
                         <Pressable
                           accessibilityRole="button"
-                          accessibilityLabel={t('meetings.digest.openMeetingA11y', {
-                            title: meeting.title,
-                          })}
-                          onPress={() => onOpenMeeting(meeting.meetingId)}
+                          accessibilityLabel={meetingA11yLabel}
+                          accessibilityState={{ disabled: !sessionBound }}
+                          disabled={!sessionBound}
+                          onPress={() => handleOpenMeeting(meeting.meetingId)}
                           style={{
                             minHeight: 48,
                             justifyContent: 'center',
@@ -869,18 +1536,30 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
                         <View style={{ gap: 6 }}>
                           {meeting.lines.map((line) => {
                             const item = line.item;
-                            const ownerText = item ? digestItemOwner(item).trim() : '';
+                            const ownerText = item
+                              ? sanitizeHermesDisplayLine(digestItemOwner(item))
+                              : '';
                             const dueRaw = item ? digestItemDueDate(item) : null;
-                            const dueText = dueRaw ? formatDateShort(dueRaw, locale) : '';
+                            const dueText = formatDigestDate(dueRaw, locale);
+                            const lineBodyText = sanitizeHermesDisplayLine(
+                              line.kind === 'decision'
+                                ? (line.rawDecision ?? line.text)
+                                : (item?.title ?? line.text),
+                            );
+                            const factA11yLabel = sanitizeHermesDisplayLine(
+                              t('meetings.digest.openFactA11y', {
+                                number: String(line.n),
+                                title: meeting.title,
+                              }),
+                            );
                             return (
                               <Pressable
                                 key={`fact-${line.n}`}
                                 accessibilityRole="button"
-                                accessibilityLabel={t('meetings.digest.openFactA11y', {
-                                  number: String(line.n),
-                                  title: meeting.title,
-                                })}
-                                onPress={() => onOpenMeeting(line.meetingId)}
+                                accessibilityLabel={factA11yLabel}
+                                accessibilityState={{ disabled: !sessionBound }}
+                                disabled={!sessionBound}
+                                onPress={() => handleOpenMeeting(line.meetingId)}
                                 style={{
                                   minHeight: 48,
                                   padding: 10,
@@ -919,9 +1598,7 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
                                 </View>
 
                                 <Text style={[styles.body, { color: palette.text }]}>
-                                  {line.kind === 'decision'
-                                    ? (line.rawDecision ?? line.text)
-                                    : (item?.title ?? line.text)}
+                                  {lineBodyText}
                                 </Text>
 
                                 {ownerText || dueText ? (

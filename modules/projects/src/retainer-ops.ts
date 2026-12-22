@@ -231,11 +231,12 @@ interface ConsoleDailyTimeRow {
   labor_cost_amount: string;
 }
 
-interface ConsoleDailyExpenseRow {
+interface ConsoleDailyCostRow {
+  kind: 'expense' | 'material';
   project_id: string;
   work_date: string;
   currency: ProjectBudgetCurrency;
-  expense_amount: string;
+  amount: string;
 }
 
 interface ConsoleSopReadinessRow {
@@ -425,7 +426,7 @@ export async function loadRetainerMonthEndConsole(
     );
 
     // Queries 3, 4, 5, 6 in parallel (total <= 6 SQL queries across the entire handler).
-    const [{ rows: timeRows }, { rows: expenseRows }, { rows: sopReadinessRows }, ownerProfiles] =
+    const [{ rows: timeRows }, { rows: costRows }, { rows: sopReadinessRows }, ownerProfiles] =
       await Promise.all([
         // Query 3: Batched daily time + labor cost with mandatory LE task visibility check.
         sql<ConsoleDailyTimeRow>`
@@ -465,19 +466,43 @@ export async function loadRetainerMonthEndConsole(
             )
           GROUP BY te.project_id, 2`.execute(ctx.trx),
 
-        // Query 4: Batched direct project expenses grouped by currency (matched strictly to canonicalCurrency in JS).
-        sql<ConsoleDailyExpenseRow>`
+        // Query 4: Combined batched direct project expenses and net non-voided material costs grouped by currency
+        // (matched strictly to canonicalCurrency in JS; keeps total data queries <= 6).
+        sql<ConsoleDailyCostRow>`
           SELECT
+            'expense'::text AS kind,
             pe.project_id,
             pe.incurred_on::text AS work_date,
             pe.currency,
-            COALESCE(pg_catalog.sum(pe.amount), 0)::text AS expense_amount
+            COALESCE(pg_catalog.sum(pe.amount), 0)::text AS amount
           FROM ludy_projects.project_expense pe
           WHERE pe.org_id = ${ctx.orgId}::uuid
             AND pe.project_id = ANY(${projectIds}::uuid[])
             AND pe.incurred_on >= ${minCurrentStartOn}::date
             AND pe.incurred_on <= ${maxCurrentEndOn}::date
-          GROUP BY pe.project_id, 2, pe.currency`.execute(ctx.trx),
+          GROUP BY pe.project_id, 3, pe.currency
+          UNION ALL
+          SELECT
+            'material'::text AS kind,
+            pmi.project_id,
+            pmi.issued_on::text AS work_date,
+            pmi.currency,
+            COALESCE(
+              pg_catalog.sum(
+                pg_catalog.round(
+                  GREATEST(0::numeric, pmi.quantity - pmi.returned_quantity) * pmi.unit_cost,
+                  4
+                )
+              ),
+              0
+            )::text AS amount
+          FROM ludy_projects.project_material_issue pmi
+          WHERE pmi.org_id = ${ctx.orgId}::uuid
+            AND pmi.project_id = ANY(${projectIds}::uuid[])
+            AND pmi.status <> 'voided'
+            AND pmi.issued_on >= ${minCurrentStartOn}::date
+            AND pmi.issued_on <= ${maxCurrentEndOn}::date
+          GROUP BY pmi.project_id, 3, pmi.currency`.execute(ctx.trx),
 
         // Query 5: Combined next-month SOP playbook & retainer template readiness (single UNION ALL).
         // Matches both manual retainer-ops runs (`retainer-ops:<periodKey>`) and scheduled worker runs (`sched:<playbookId>:<periodKey>`).
@@ -549,12 +574,14 @@ export async function loadRetainerMonthEndConsole(
       bucket.push(row);
     }
 
-    const expenseByProject = new Map<string, ConsoleDailyExpenseRow[]>();
-    for (const row of expenseRows) {
-      let bucket = expenseByProject.get(row.project_id);
+    const expenseByProject = new Map<string, ConsoleDailyCostRow[]>();
+    const materialByProject = new Map<string, ConsoleDailyCostRow[]>();
+    for (const row of costRows) {
+      const target = row.kind === 'material' ? materialByProject : expenseByProject;
+      let bucket = target.get(row.project_id);
       if (!bucket) {
         bucket = [];
-        expenseByProject.set(row.project_id, bucket);
+        target.set(row.project_id, bucket);
       }
       bucket.push(row);
     }
@@ -660,7 +687,19 @@ export async function loadRetainerMonthEndConsole(
           e.work_date >= cycleWindow.startOn &&
           e.work_date <= cycleWindow.endOn
         ) {
-          directExpenseDec = directExpenseDec.plus(money(e.expense_amount));
+          directExpenseDec = directExpenseDec.plus(money(e.amount));
+        }
+      }
+
+      const projectMaterialRows = materialByProject.get(project.id) ?? [];
+      let materialCostDec: DecimalValue = ZERO;
+      for (const m of projectMaterialRows) {
+        if (
+          m.currency === canonicalCurrency &&
+          m.work_date >= cycleWindow.startOn &&
+          m.work_date <= cycleWindow.endOn
+        ) {
+          materialCostDec = materialCostDec.plus(money(m.amount));
         }
       }
 
@@ -723,7 +762,7 @@ export async function loadRetainerMonthEndConsole(
             : currentMilestone.billable_amount
           : project.retainer_fee_amount;
       const feeDec = rawFee !== null ? money(rawFee) : null;
-      const totalCostDec = laborCostDec.plus(directExpenseDec);
+      const totalCostDec = laborCostDec.plus(directExpenseDec).plus(materialCostDec);
       const netMarginDec = feeDec !== null ? feeDec.minus(totalCostDec) : null;
 
       let feeAmount: string | null = null;
