@@ -9,15 +9,16 @@ import { sql } from 'kysely';
 import {
   JOURNAL_VOUCHER_KIND,
   fiscalYearBounds,
+  type AccountingRegime,
   type CarryResultProposalRequest,
   type JournalVoucherProposal,
   type JournalVoucherRequest,
 } from '@ludy/kernel-contract';
 import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
+import { booksOn, regimeOf } from './books.ts';
 import { JOURNAL_VOUCHER_SOURCE, journalVoucherTotal } from './domain/journal-voucher.ts';
 import {
-  PRIOR_RETAINED_EARNINGS_ACCOUNT,
-  RETAINED_EARNINGS_ACCOUNT,
+  carryResultAccounts,
   carryResultDescription,
   carryResultKey,
   carryResultLines,
@@ -37,22 +38,33 @@ export interface StandingCarryResultEntry {
   entryDate: string;
 }
 
-// The 4212 balance of one legal entity through the fiscal year's last day, every entry and reversal included.
-export async function retainedEarningsBalance(ctx: Ctx, legalEntityId: string, yearEndDate: string): Promise<{ debit: string; credit: string }> {
+// The current-year earnings balance (4212 for Vietnam, 3200 for international) of one legal entity through the fiscal year's last day, every entry and reversal included.
+export async function retainedEarningsBalance(
+  ctx: Ctx,
+  legalEntityId: string,
+  yearEndDate: string,
+  regime?: AccountingRegime,
+): Promise<{ debit: string; credit: string }> {
+  const resolvedRegime = regime ?? regimeOf(await booksOn(ctx, legalEntityId, yearEndDate));
+  const { current } = carryResultAccounts(resolvedRegime);
   const row = await ctx.trx
     .selectFrom('ludy_finance.journal_line as l')
     .innerJoin('ludy_finance.journal_entry as j', (join) => join.onRef('j.org_id', '=', 'l.org_id').onRef('j.id', '=', 'l.entry_id'))
     .select((eb) => [eb.fn.sum<string>('l.debit').as('debit'), eb.fn.sum<string>('l.credit').as('credit')])
     .where('l.org_id', '=', ctx.orgId)
     .where('l.legal_entity_id', '=', legalEntityId)
-    .where('l.account_code', '=', RETAINED_EARNINGS_ACCOUNT)
+    .where('l.account_code', '=', current)
     .where('j.entry_date', '<=', yearEndDate)
     .executeTakeFirst();
   return { debit: row?.debit ?? '0', credit: row?.credit ?? '0' };
 }
 
-// Non-reversed carry-forward entries for one entity and closed fiscal year: original voucher entries carrying the key and touching both 4212 and 4211.
+// Non-reversed carry-forward entries for one entity and closed fiscal year: original voucher entries carrying the key and touching both current-year and prior retained earnings accounts (4212/4211 for VN or 3200/3100 for international).
 export async function standingCarryResultEntries(ctx: Ctx, legalEntityId: string, year: number): Promise<StandingCarryResultEntry[]> {
+  const vnAccounts = carryResultAccounts('tt133');
+  const intlAccounts = carryResultAccounts('us_gaap');
+  const vnKey = carryResultKey(year, 'tt133');
+  const intlKey = carryResultKey(year, 'us_gaap');
   const rows = await ctx.trx
     .selectFrom('ludy_finance.journal_entry as e')
     .select(['e.id', 'e.entry_date'])
@@ -60,10 +72,18 @@ export async function standingCarryResultEntries(ctx: Ctx, legalEntityId: string
     .where('e.legal_entity_id', '=', legalEntityId)
     .where('e.source_type', '=', JOURNAL_VOUCHER_SOURCE)
     .where('e.reverses_entry_id', 'is', null)
-    .where(sql<boolean>`pg_catalog.strpos(e.description, ${carryResultKey(year)}) > 0`)
     .where(sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id)`)
-    .where(sql<boolean>`EXISTS (SELECT 1 FROM ludy_finance.journal_line a WHERE a.org_id = e.org_id AND a.entry_id = e.id AND a.account_code = ${RETAINED_EARNINGS_ACCOUNT})`)
-    .where(sql<boolean>`EXISTS (SELECT 1 FROM ludy_finance.journal_line b WHERE b.org_id = e.org_id AND b.entry_id = e.id AND b.account_code = ${PRIOR_RETAINED_EARNINGS_ACCOUNT})`)
+    .where(
+      sql<boolean>`(
+        (pg_catalog.strpos(e.description, ${vnKey}) > 0
+          AND EXISTS (SELECT 1 FROM ludy_finance.journal_line a WHERE a.org_id = e.org_id AND a.entry_id = e.id AND a.account_code = ${vnAccounts.current})
+          AND EXISTS (SELECT 1 FROM ludy_finance.journal_line b WHERE b.org_id = e.org_id AND b.entry_id = e.id AND b.account_code = ${vnAccounts.prior}))
+        OR
+        (pg_catalog.strpos(e.description, ${intlKey}) > 0
+          AND EXISTS (SELECT 1 FROM ludy_finance.journal_line a WHERE a.org_id = e.org_id AND a.entry_id = e.id AND a.account_code = ${intlAccounts.current})
+          AND EXISTS (SELECT 1 FROM ludy_finance.journal_line b WHERE b.org_id = e.org_id AND b.entry_id = e.id AND b.account_code = ${intlAccounts.prior}))
+      )`,
+    )
     .orderBy('e.entry_date')
     .orderBy('e.id')
     .execute();
@@ -75,6 +95,8 @@ export async function isResultCarried(ctx: Ctx, year: number, legalEntityId: str
 }
 
 export async function pendingCarryResultProposal(ctx: Ctx, legalEntityId: string, year: number, ownProposalId?: string): Promise<string | null> {
+  const vnKey = carryResultKey(year, 'tt133');
+  const intlKey = carryResultKey(year, 'us_gaap');
   let query = ctx.trx
     .selectFrom('ludy_kernel.proposal')
     .select('id')
@@ -82,7 +104,7 @@ export async function pendingCarryResultProposal(ctx: Ctx, legalEntityId: string
     .where('kind', '=', JOURNAL_VOUCHER_KIND)
     .where('status', 'in', ['pending', 'approved'])
     .where(sql<boolean>`payload->>'legalEntityId' = ${legalEntityId}`)
-    .where(sql<boolean>`pg_catalog.strpos(payload->>'description', ${carryResultKey(year)}) > 0`)
+    .where(sql<boolean>`(pg_catalog.strpos(payload->>'description', ${vnKey}) > 0 OR pg_catalog.strpos(payload->>'description', ${intlKey}) > 0)`)
     .orderBy('created_at')
     .orderBy('id');
   if (ownProposalId) query = query.where('id', '<>', ownProposalId);
@@ -104,7 +126,7 @@ async function assertNoStandingCarryResult(ctx: Ctx, legalEntityId: string, year
     throw new DomainError(
       'CARRY_RESULT_EXISTS',
       409,
-      `Đã có bút toán chuyển số dư 4212 năm ${year} sang 4211 chưa đảo; hãy đảo bút toán đó trước khi lập lại`,
+      `Đã có bút toán chuyển số dư lợi nhuận năm ${year} chưa đảo; hãy đảo bút toán đó trước khi lập lại`,
       { entryId: standing.entryId },
     );
   }
@@ -119,7 +141,7 @@ export async function refuseSecondCarryResult(ctx: Ctx, legalEntityId: string, d
     throw new DomainError(
       'CARRY_RESULT_PENDING',
       409,
-      `Đã có đề xuất chuyển số dư 4212 năm ${year} sang 4211 đang chờ duyệt; hãy duyệt hoặc từ chối đề xuất đó trước`,
+      `Đã có đề xuất chuyển số dư lợi nhuận năm ${year} đang chờ duyệt; hãy duyệt hoặc từ chối đề xuất đó trước`,
     );
   }
 }
@@ -136,20 +158,22 @@ async function carryResultExpected(ctx: QueryContext, legalEntityId: string, yea
   }
   const fyEndMonth = await readFiscalYearEndMonth(ctx, legalEntityId);
   const yearEndDate = yearEnd(year, fyEndMonth);
+  const regime = regimeOf(await booksOn(ctx, legalEntityId, yearEndDate));
+  const { current, prior } = carryResultAccounts(regime);
   const today = await databaseToday(ctx.trx);
   if (yearEndDate >= today) {
-    throw new DomainError('CARRY_RESULT_YEAR_NOT_ENDED', 422, `Năm ${year} chưa kết thúc nên chưa chuyển số dư 4212 sang 4211 được`);
+    throw new DomainError('CARRY_RESULT_YEAR_NOT_ENDED', 422, `Năm ${year} chưa kết thúc nên chưa chuyển số dư ${current} sang ${prior} được`);
   }
   if (!(await isClosed(ctx, year, legalEntityId, fyEndMonth))) {
-    throw new DomainError('CARRY_RESULT_YEAR_NOT_CLOSED', 409, `Năm ${year} chưa kết chuyển cuối năm về 4212; hãy lập bút toán kết chuyển cuối năm trước`);
+    throw new DomainError('CARRY_RESULT_YEAR_NOT_CLOSED', 409, `Năm ${year} chưa kết chuyển cuối năm về ${current}; hãy lập bút toán kết chuyển cuối năm trước`);
   }
-  const balance = await retainedEarningsBalance(ctx, legalEntityId, yearEndDate);
-  const lines = carryResultLines(balance);
+  const balance = await retainedEarningsBalance(ctx, legalEntityId, yearEndDate, regime);
+  const lines = carryResultLines(balance, regime);
   if (lines.length === 0) {
-    throw new DomainError('CARRY_RESULT_ZERO', 422, `Tài khoản 4212 tại cuối năm ${year} có số dư bằng 0 nên không cần chuyển sang 4211`);
+    throw new DomainError('CARRY_RESULT_ZERO', 422, `Tài khoản ${current} tại cuối năm ${year} có số dư bằng 0 nên không cần chuyển sang ${prior}`);
   }
   const carryDate = fiscalYearBounds(year + 1, fyEndMonth).from;
-  return { year, date: carryDate, lines, total: journalVoucherTotal(lines) };
+  return { year, date: carryDate, lines, total: journalVoucherTotal(lines), regime };
 }
 
 export async function carryResultVoucherRequest(ctx: QueryContext, request: CarryResultProposalRequest): Promise<JournalVoucherRequest> {
@@ -159,7 +183,7 @@ export async function carryResultVoucherRequest(ctx: QueryContext, request: Carr
   const expected = await carryResultExpected(ctx, legalEntityId, year);
   return {
     date: expected.date,
-    description: carryResultDescription(year),
+    description: carryResultDescription(year, expected.regime),
     legalEntityId,
     lines: expected.lines.map((l) => ({ account: l.account, partyId: null, debit: l.debit, credit: l.credit })),
   };
@@ -168,12 +192,17 @@ export async function carryResultVoucherRequest(ctx: QueryContext, request: Carr
 export async function checkCarryResultVoucher(ctx: QueryContext, payload: JournalVoucherProposal): Promise<void> {
   const year = parseCarryResultKey(payload.description);
   if (year === null) return;
-  const stale = () =>
-    new DomainError('CARRY_RESULT_STALE', 409, `Số dư 4212 cuối năm ${year} đã thay đổi từ khi lập đề xuất; hãy từ chối đề xuất này và lập lại`);
+  const stale = (currentAccount?: string) =>
+    new DomainError(
+      'CARRY_RESULT_STALE',
+      409,
+      `Số dư ${currentAccount ?? 'lợi nhuận'} cuối năm ${year} đã thay đổi từ khi lập đề xuất; hãy từ chối đề xuất này và lập lại`,
+    );
   if (!payload.legalEntityId) throw stale();
   await lockCarryResult(ctx, payload.legalEntityId, year);
   await assertNoStandingCarryResult(ctx, payload.legalEntityId, year);
   await lockCarryResultTaxProfile(ctx, payload.description);
   const expected = await carryResultExpected(ctx, payload.legalEntityId, year);
-  if (!isCarryResultVoucher(payload, expected)) throw stale();
+  const { current } = carryResultAccounts(expected.regime);
+  if (!isCarryResultVoucher(payload, expected)) throw stale(current);
 }

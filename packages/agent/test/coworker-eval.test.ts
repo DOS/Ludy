@@ -881,6 +881,27 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectImportAssist: async () => ({
+      output: {
+        summary:
+          'Đã gợi ý ghép 4 cột và 2 trạng thái; lưu ý 1 việc trùng tiêu đề và 2 dòng quá hạn cần rà soát.',
+        columnMappings: [
+          { columnIndex: 0, field: 'title', confidence: 'high', reason: 'Cột tiêu đề công việc chính.' },
+          { columnIndex: 1, field: 'status', confidence: 'high', reason: 'Cột trạng thái tiến độ.' },
+          { columnIndex: 2, field: 'due_date', confidence: 'high', reason: 'Cột hạn hoàn thành.' },
+          { columnIndex: 3, field: 'priority', confidence: 'high', reason: 'Cột mức độ ưu tiên.' },
+        ],
+        statusMappings: [
+          { statusIndex: 0, targetStatus: 'in_review', confidence: 'high', reason: 'Đang chờ khách hàng duyệt.' },
+          { statusIndex: 1, targetStatus: 'in_progress', confidence: 'high', reason: 'Công việc đang triển khai.' },
+        ],
+        cleanupNotes: [
+          { kind: 'duplicate_titles', severity: 'warn', message: 'Phát hiện 1 đầu việc trùng tiêu đề cần kiểm tra.' },
+          { kind: 'overdue_tasks', severity: 'warn', message: 'Phát hiện 2 dòng quá hạn cần rà soát.' },
+        ],
+      },
+      usage: zeroUsage,
+    }),
     projectVoiceCapture: async () => ({
       output: {
         target: 'project_task',

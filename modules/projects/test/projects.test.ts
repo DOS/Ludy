@@ -612,6 +612,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.handover_pack.vy_client_summary_source',
       'projects.handover_pack.vy_retrospective_source',
       'projects.import.seats',
+      'projects.import_assist.source',
       'projects.intake_form.list',
       'projects.issue.triage_suggest_source',
       'projects.issue_template.list',

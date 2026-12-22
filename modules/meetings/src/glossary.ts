@@ -22,12 +22,70 @@ import {
   type GlossaryTerms,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { ROLES, openMeeting, userOf } from './transcript.ts';
+import { ROLES, clockNow, openMeeting, stripUnsafeUnicode, userOf } from './transcript.ts';
 
 type Trx = QueryContext['trx'];
 
+const ERROR_CAUSE_MAX_DEPTH = 8;
+const MIN_VALID_DATE_MS = Date.parse('0001-01-01T00:00:00.000Z');
+const MAX_VALID_DATE_MS = Date.parse('9999-12-31T23:59:59.999Z');
+
 const notFound = () => new DomainError('GLOSSARY_TERM_NOT_FOUND', 404, 'Term not found');
 const taken = () => new DomainError('GLOSSARY_TERM_TAKEN', 409, 'The glossary already has this term');
+
+function canonicalUuid(raw: string | null | undefined): string {
+  return typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+}
+
+/** Canonical case-folded advisory lock key serializing glossary mutations per organization. */
+export function glossaryOrgLockKey(orgId: string): string {
+  return `crove.meetings.glossary:${canonicalUuid(orgId)}`;
+}
+
+async function acquireGlossaryOrgLock(trx: Trx, orgId: string): Promise<void> {
+  const key = glossaryOrgLockKey(orgId);
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`.execute(trx);
+}
+
+function safeIsoFallback(fallback: Date): string {
+  if (fallback instanceof Date) {
+    try {
+      const ms = fallback.getTime();
+      if (Number.isFinite(ms) && ms >= MIN_VALID_DATE_MS && ms <= MAX_VALID_DATE_MS) {
+        return fallback.toISOString();
+      }
+    } catch {
+      // fall through to current valid instant
+    }
+  }
+  return new Date().toISOString();
+}
+
+/** Formats a Date or ISO timestamp string within 4-digit ISO years (0001..9999), falling back to `fallback` on malformed values. */
+export function formatGlossaryTimestamp(value: unknown, fallback: Date): string {
+  if (value instanceof Date) {
+    try {
+      const ms = value.getTime();
+      if (Number.isFinite(ms) && ms >= MIN_VALID_DATE_MS && ms <= MAX_VALID_DATE_MS) {
+        return value.toISOString();
+      }
+    } catch {
+      // fall through to fallback
+    }
+    return safeIsoFallback(fallback);
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed !== '') {
+      const parsed = new Date(trimmed);
+      const ms = parsed.getTime();
+      if (Number.isFinite(ms) && ms >= MIN_VALID_DATE_MS && ms <= MAX_VALID_DATE_MS) {
+        return parsed.toISOString();
+      }
+    }
+  }
+  return safeIsoFallback(fallback);
+}
 
 // An owner or admin of the org, as the caller. The database policy says the same; the command answers 403 first.
 async function requireOwnerOrAdmin(trx: Trx, orgId: string, userId: string): Promise<void> {
@@ -35,9 +93,34 @@ async function requireOwnerOrAdmin(trx: Trx, orgId: string, userId: string): Pro
   if (row?.role !== 'owner' && row?.role !== 'admin') throw new DomainError('FORBIDDEN', 403, 'Only an owner or admin keeps the glossary');
 }
 
+/** True when an error (or its nested `cause` chain, bounded to depth 8 and cycle-safe) carries Postgres unique violation code `23505`. */
+export function isUniqueViolationError(error: unknown): boolean {
+  let current: unknown = error;
+  const visited = new Set<object>();
+  for (let depth = 0; depth <= ERROR_CAUSE_MAX_DEPTH; depth += 1) {
+    if (typeof current !== 'object' || current === null) return false;
+    if (visited.has(current)) return false;
+    visited.add(current);
+    const candidate = current as { code?: unknown; cause?: unknown };
+    let code: unknown;
+    try {
+      code = candidate.code;
+    } catch {
+      code = undefined;
+    }
+    if (code === '23505') return true;
+    try {
+      current = candidate.cause;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 // A write that loses the race for a term is the unique index's refusal (23505), told to the person as the term being taken.
 function termTaken(error: unknown): never {
-  if (typeof error === 'object' && error !== null && (error as { code?: string }).code === '23505') throw taken();
+  if (isUniqueViolationError(error)) throw taken();
   throw error;
 }
 
@@ -61,14 +144,15 @@ export const glossaryAdd = defineCommand({
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
     await requireOwnerOrAdmin(ctx.trx, ctx.orgId, userId);
-    // Two adds at 59 terms would both pass the count: one add at a time per org keeps the cap at 60.
-    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`crove.meetings.glossary:${ctx.orgId}`}, 0))`.execute(ctx.trx);
+    // Serialize glossary mutations per org so concurrent adds/updates/removes keep the cap at 60 and audit termCount accurately.
+    await acquireGlossaryOrgLock(ctx.trx, ctx.orgId);
+    const now = clockNow(ctx);
     const count = await countTerms(ctx.trx, ctx.orgId);
     if (count >= GLOSSARY_TERMS_MAX) throw new DomainError('GLOSSARY_MAX', 422, `An organization keeps at most ${GLOSSARY_TERMS_MAX} terms; remove one first`);
     if (await termInUse(ctx.trx, ctx.orgId, input.term, null)) throw taken();
     const row = await ctx.trx
       .insertInto('ludy_meetings.glossary_term')
-      .values({ org_id: ctx.orgId, term: input.term, created_by: userId, created_at: ctx.now, updated_at: ctx.now })
+      .values({ org_id: ctx.orgId, term: input.term, created_by: userId, created_at: now, updated_at: now })
       .returning('id')
       .executeTakeFirstOrThrow()
       .catch(termTaken);
@@ -87,12 +171,14 @@ export const glossaryUpdate = defineCommand({
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
     await requireOwnerOrAdmin(ctx.trx, ctx.orgId, userId);
+    await acquireGlossaryOrgLock(ctx.trx, ctx.orgId);
+    const now = clockNow(ctx);
     const row = await ctx.trx.selectFrom('ludy_meetings.glossary_term').select('id').where('org_id', '=', ctx.orgId).where('id', '=', input.termId).forUpdate().executeTakeFirst();
     if (!row) throw notFound();
     if (await termInUse(ctx.trx, ctx.orgId, input.term, input.termId)) throw taken();
     await ctx.trx
       .updateTable('ludy_meetings.glossary_term')
-      .set({ term: input.term, updated_at: ctx.now })
+      .set({ term: input.term, updated_at: now })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.termId)
       .execute()
@@ -112,6 +198,7 @@ export const glossaryRemove = defineCommand({
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
     await requireOwnerOrAdmin(ctx.trx, ctx.orgId, userId);
+    await acquireGlossaryOrgLock(ctx.trx, ctx.orgId);
     const gone = await ctx.trx.deleteFrom('ludy_meetings.glossary_term').where('org_id', '=', ctx.orgId).where('id', '=', input.termId).returning('id').executeTakeFirst();
     if (!gone) throw notFound();
     ctx.audit({ termId: input.termId, termCount: await countTerms(ctx.trx, ctx.orgId) });
@@ -125,6 +212,7 @@ export const glossaryList = defineQuery({
   access: ['owner', 'admin'],
   handler: async (ctx): Promise<GlossaryTerms> => {
     const userId = userOf(ctx.actor);
+    const now = clockNow(ctx);
     await requireOwnerOrAdmin(ctx.trx, ctx.orgId, userId);
     const rows = await ctx.trx
       .selectFrom('ludy_meetings.glossary_term')
@@ -134,7 +222,19 @@ export const glossaryList = defineQuery({
       .orderBy('id')
       .limit(GLOSSARY_TERMS_MAX)
       .execute();
-    return zGlossaryTerms.parse({ terms: rows.map((r) => ({ id: r.id, term: r.term, createdAt: r.created_at.toISOString(), updatedAt: r.updated_at.toISOString() })) });
+    const terms: GlossaryTerms['terms'] = [];
+    for (const r of rows) {
+      if (terms.length >= GLOSSARY_TERMS_MAX) break;
+      const term = typeof r.term === 'string' ? stripUnsafeUnicode(r.term) : '';
+      if (term === '') continue;
+      terms.push({
+        id: r.id,
+        term,
+        createdAt: formatGlossaryTimestamp(r.created_at, now),
+        updatedAt: formatGlossaryTimestamp(r.updated_at, now),
+      });
+    }
+    return zGlossaryTerms.parse({ terms });
   },
 });
 
@@ -146,10 +246,20 @@ export const glossaryForMeeting = defineQuery({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<{ meetingId: string; terms: string[] }> => {
     const userId = userOf(ctx.actor);
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can read the glossary for this meeting');
+    const now = clockNow(ctx);
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
+    if (canonicalUuid(meeting.recorder_user_id) !== canonicalUuid(userId)) {
+      throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can read the glossary for this meeting');
+    }
     const { rows } = await sql<{ term: string }>`SELECT term FROM ludy_meetings.glossary_for_recorder(${input.meetingId}::uuid)`.execute(ctx.trx);
-    return { meetingId: input.meetingId, terms: rows.map((r) => r.term) };
+    const terms: string[] = [];
+    for (const r of rows) {
+      if (terms.length >= GLOSSARY_TERMS_MAX) break;
+      const cleaned = typeof r.term === 'string' ? stripUnsafeUnicode(r.term) : '';
+      if (cleaned === '') continue;
+      terms.push(cleaned);
+    }
+    return { meetingId: input.meetingId, terms };
   },
 });
 
