@@ -23,6 +23,9 @@ describe('amountsIn', () => {
     expect(amountsIn('Tổng là hai mươi triệu một năm.')).toEqual(['hai mươi triệu']);
     expect(amountsIn('một triệu hai trăm nghìn đồng')).toEqual(['một triệu', 'hai trăm nghìn']);
     expect(amountsIn('1,5 Tỉ và 3 ngàn')).toEqual(['1.5 tỷ', '3 nghìn']);
+    // "năm" as the year is no digit of the amount after it: "mỗi năm hai triệu" is two million a year. Two bare digit words in a row start the run again; a tens word or "mươi" keeps one number.
+    expect(amountsIn('Chi phí mỗi năm hai triệu đồng.')).toEqual(['hai triệu']);
+    expect(amountsIn('hai mươi lăm triệu, mười lăm nghìn, năm mươi triệu, hai trăm năm mươi nghìn')).toEqual(['hai mươi lăm triệu', 'mười lăm nghìn', 'năm mươi triệu', 'hai trăm năm mươi nghìn']);
     expect(amountsIn('Có 12 người, tỷ lệ cao, triệu phú, hai bên')).toEqual([]);
     expect(amountsIn('12triệu, 12-triệu, １２ triệu, 12 triệu\u034F, 12\uFE0F triệu, 12 trie\u0302\u0323u')).toEqual(['12 triệu', '12 triệu', '12 triệu', '12 triệu', '12 triệu', '12 triệu']);
     // A comma, a full stop or a spaced hyphen between the figure and a scale word is no joining: "Tháng 12, triệu người dùng", "Năm 2025, triệu khách hàng", "Thứ hai, triệu phú", "Trong năm, triệu người", "12 - triệu".
@@ -47,6 +50,10 @@ describe('an added line that repeats an amount of the cited lines is kept', () =
   it('keeps an amount in digits and in words, as the cited line says it', () => {
     expect(kept([seg(0, 20, 'Lan', 'Tổng là 120 triệu đồng.')], 'Tổng là 120 triệu đồng.')).toEqual(['Tổng là 120 triệu đồng.']);
     expect(kept([seg(0, 20, 'Lan', 'Tổng là hai mươi triệu đồng.')], 'Tổng là hai mươi triệu đồng.')).toEqual(['Tổng là hai mươi triệu đồng.']);
+  });
+
+  it('keeps an amount that the cited line writes after the word for a year', () => {
+    expect(kept([seg(0, 20, 'Lan', 'Chi phí mỗi năm hai triệu đồng.')], 'Chi phí là hai triệu đồng.')).toEqual(['Chi phí là hai triệu đồng.']);
   });
 
   it('keeps an amount that the same speaker\'s neighbour of the cited line says', () => {

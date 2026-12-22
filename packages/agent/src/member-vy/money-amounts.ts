@@ -6,6 +6,9 @@
 // One amount is a figure (digits, or a run of Vietnamese number words) and the scale word right after it; "một triệu hai trăm nghìn" is two amounts, "một triệu" and "hai trăm nghìn". Case, width, spacing, invisible characters and marks never decide, and a hyphen that touches both the figure and the scale word may stand between them ("12triệu", "12-triệu", full-width digits, decomposed letters, "triệu" with a combining mark or a variation selector after it);
 // "ngàn" is "nghìn", "tỉ" is "tỷ", and a decimal comma is a decimal point ("1,5 tỷ" is "1.5 tỷ"). Two figures that are written differently ("20" and "hai mươi") are two amounts here: the figure checks of the caller read them.
 const FIGURE_WORDS: ReadonlySet<string> = new Set(['không', 'một', 'mốt', 'hai', 'ba', 'bốn', 'tư', 'năm', 'lăm', 'sáu', 'bảy', 'tám', 'chín', 'mười', 'mươi', 'trăm', 'rưỡi']);
+// The bare digit words: two of them in a row are no number ("năm hai triệu" is "every year" and "two million", "hai ba triệu" is a range): the run starts again at the second one. "mười lăm", "hai mươi lăm" and "năm mươi" are
+// numbers and stay one run, because a tens word, "mươi" or "trăm" stands between or after the digit words.
+const BARE_DIGITS: ReadonlySet<string> = new Set(['một', 'mốt', 'hai', 'ba', 'bốn', 'tư', 'năm', 'lăm', 'sáu', 'bảy', 'tám', 'chín']);
 const SCALE_WORDS: ReadonlyMap<string, string> = new Map([['nghìn', 'nghìn'], ['ngàn', 'nghìn'], ['triệu', 'triệu'], ['tỷ', 'tỷ'], ['tỉ', 'tỷ']]);
 // A scale word with a combining mark added to it ("nghìn" and U+0331 composes to "nghìṉ"): the same base letters, the word's own marks all there in order, and nothing else but marks that are no Vietnamese vowel or tone mark
 // (U+0300, U+0301, U+0302, U+0303, U+0306, U+0309, U+031B, U+0323). Another word that merely shares the letters is none: "tỉnh", "tí", and "ngần" ("ngàn" is in it, in order, with the circumflex of the vowel beside).
@@ -59,7 +62,7 @@ export function amountsIn(text: string): string[] {
       hyphenEnd = -1;
       runEnd = at + token.length;
     } else if (FIGURE_WORDS.has(token)) {
-      if (digits) run = [];
+      if (digits || (run.length > 0 && BARE_DIGITS.has(run[run.length - 1] as string) && BARE_DIGITS.has(token))) run = [];
       run.push(token);
       digits = false;
       hyphenEnd = -1;
