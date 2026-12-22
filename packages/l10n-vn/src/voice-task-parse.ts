@@ -442,10 +442,10 @@ const VOICE_PRIORITY_RULES_COMMON: readonly PriorityRule[] = [
   },
 ];
 
-// Diacritic-free Vietnamese "gap" (= gấp) is gated away from English locale and away from verb "gặp" ("gap khach hang"):
-// only match bare ASCII "gap" at clause end or after an urgency verb/noun cue like "can gap" / "viec gap".
+// Diacritic-free Vietnamese "gap" (= gấp) is gated away from English locale and away from verb "gặp" ("can gap khach hang"):
+// match bare ASCII "gap" strictly at a clause end.
 const VN_ASCII_GAP_RULE: PriorityRule = {
-  re: /(?:(?<=[\s,.;:(])(?:can|viec)\s+gap(?=$|[\s,.;:!?)])|(?<=[\s,.;:(])gap(?=\s*(?:$|[.,;!?)\]])))/iu,
+  re: /(?:(?<=[\s,.;:(])(?:(?:can|viec)\s+)?gap(?=\s*(?:$|[.,;!?)\]])))/iu,
   todoPriority: 1,
   projectPriority: 'urgent',
 };
@@ -453,10 +453,11 @@ const VN_ASCII_GAP_RULE: PriorityRule = {
 function extractSpokenPriority(text: string, locale?: 'vi' | 'en'): PriorityExtraction | null {
   const nfc = text.normalize('NFC');
   // Avoid matching negated urgent/high phrases ("không gấp", "chưa gấp", "không khẩn cấp", "không quan trọng", "not urgent", "not important").
+  // ASCII "gap" is only negated at a clause end so "chua gap khach hang" / "khong gap khach hang" (= gặp) stays intact.
   const negatedPriorityRe =
     locale === 'en'
       ? /(?:^|(?<=[\s,.;:(]))(?:không|khong|chưa|chua|not)\s+(?:rất\s+|rat\s+)?(?:gấp|khẩn\s+cấp|khan\s+cap|urgent(?:\s+priority)?|quan\s+trọng|quan\s+trong|important|ưu\s+tiên\s+cao|uu\s+tien\s+cao|high\s+priority)(?=$|[\s,.;:!?)])/iu
-      : /(?:^|(?<=[\s,.;:(]))(?:không|khong|chưa|chua|not)\s+(?:rất\s+|rat\s+)?(?:gấp|gap|khẩn\s+cấp|khan\s+cap|urgent(?:\s+priority)?|quan\s+trọng|quan\s+trong|important|ưu\s+tiên\s+cao|uu\s+tien\s+cao|high\s+priority)(?=$|[\s,.;:!?)])/iu;
+      : /(?:^|(?<=[\s,.;:(]))(?:không|khong|chưa|chua|not)\s+(?:rất\s+|rat\s+)?(?:(?:gấp|khẩn\s+cấp|khan\s+cap|urgent(?:\s+priority)?|quan\s+trọng|quan\s+trong|important|ưu\s+tiên\s+cao|uu\s+tien\s+cao|high\s+priority)(?=$|[\s,.;:!?)])|gap(?=\s*(?:$|[.,;!?)\]])))/iu;
   const notUrgentMatch = negatedPriorityRe.exec(nfc);
   if (notUrgentMatch) {
     const start = notUrgentMatch.index;
@@ -571,9 +572,13 @@ export function parseVoiceTaskTranscript(
   }
 
   let titleCandidate = quick.title;
-  const nonRecurrenceTokens = quick.tokens.filter((t) => t.kind !== 'recurrence');
+  const projectStrippedTokens = quick.tokens.filter(
+    (t) => t.kind !== 'recurrence' && t.kind !== 'tag',
+  );
   let projectTitleCandidate =
-    quick.recurrence !== null ? buildTitleWithoutSpans(working, nonRecurrenceTokens) : quick.title;
+    quick.recurrence !== null || quick.tags.length > 0
+      ? buildTitleWithoutSpans(working, projectStrippedTokens)
+      : quick.title;
   let todoPriority: VoiceTaskTodoPriority = quick.priority ?? 4;
   let projectPriority: VoiceTaskProjectPriority =
     quick.priority !== null ? todoPriorityToProjectPriority(quick.priority) : 'none';
@@ -624,13 +629,13 @@ export function parseVoiceTaskTranscript(
       }
     }
 
-    // 2. Contiguous trailing date/time suffix only (never strip mid-step dates, #tags, /List, or recurrence)
+    // 2. Contiguous trailing date/time suffix only (never strip mid-step dates, #tags, /List, or repeating steps)
     if (dueOn === null) {
       const tailQuick = parseTodoQuickAdd(lastStep, { now, timeZone: timezone });
       const dtTokens = tailQuick.tokens
         .filter((t) => t.kind === 'date' || t.kind === 'time')
         .sort((a, b) => a.start - b.start);
-      if (tailQuick.dueOn !== null && dtTokens.length > 0) {
+      if (tailQuick.recurrence === null && tailQuick.dueOn !== null && dtTokens.length > 0) {
         let contiguousSuffix = true;
         for (let i = 0; i < dtTokens.length - 1; i += 1) {
           const gap = lastStep.slice(dtTokens[i]!.end, dtTokens[i + 1]!.start);

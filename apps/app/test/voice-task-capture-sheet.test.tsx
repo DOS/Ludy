@@ -945,6 +945,63 @@ describe('VoiceTaskCaptureSheet SSR, DOM, staleness guards, and VI/EN parity (#1
       });
       expect(transcriptEl.value).toBe('');
       expect(titleInput.value).toBe('');
+
+      // 5. Manually edit title, due date, description, and checklist, then run @Vy -> manual edits stay preserved
+      await act(async () => {
+        setFieldValue(transcriptEl, 'Gửi báo giá gấp');
+      });
+      const dueOnInput = container.querySelector('[data-testid="voice-capture-due-on"]')!;
+      const descInput = container.querySelector('[data-testid="voice-capture-description"]')!;
+      const newStepInput = container.querySelector('[data-testid="voice-capture-new-step"]')!;
+      const addStepBtn = container.querySelector('[data-testid="voice-capture-add-step-btn"]')!;
+      await act(async () => {
+        setFieldValue(titleInput, 'Tiêu đề người dùng tự sửa');
+        setFieldValue(dueOnInput, '2026-12-30');
+        setFieldValue(descInput, 'Ghi chú người dùng tự nhập');
+        setFieldValue(newStepInput, 'Bước người dùng tự thêm');
+      });
+      await act(async () => {
+        addStepBtn.click();
+      });
+      state.handlers.set('projects.voiceCapture.structure', async () => ({
+        agent: 'gm',
+        operation: 'projects.voice_capture',
+        locale: 'vi',
+        timeZone: 'Asia/Ho_Chi_Minh',
+        draft: {
+          target: 'todo',
+          projectId: null,
+          projectName: null,
+          listId: null,
+          listName: null,
+          title: 'Vy Title Should Not Overwrite Manual Title',
+          description: 'Vy Note Should Not Overwrite Manual Note',
+          dueOn: null,
+          dueTime: null,
+          todoPriority: 1,
+          projectPriority: 'urgent',
+          checklist: ['Vy Step Should Not Overwrite Manual Step'],
+        },
+        notesEnabled: true,
+        canCreateTodo: true,
+        canCreateProjectTask: true,
+        projects: [],
+        lists: [],
+        source: 'ai',
+        aiState: 'used',
+        tainted: true,
+        humanApprovalRequired: true,
+      }));
+      await act(async () => {
+        vyBtn.click();
+        await Promise.resolve();
+      });
+      expect(titleInput.value).toBe('Tiêu đề người dùng tự sửa');
+      expect(dueOnInput.value).toBe('2026-12-30');
+      expect(descInput.value).toBe('Ghi chú người dùng tự nhập');
+      expect(container.querySelector('[data-testid="voice-capture-step-0"]')?.value).toBe(
+        'Bước người dùng tự thêm',
+      );
     } finally {
       if (origSpeech === undefined) {
         delete (globalThis as Record<string, unknown>).SpeechRecognition;

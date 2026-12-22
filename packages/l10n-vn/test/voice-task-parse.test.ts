@@ -98,9 +98,12 @@ describe('parseVoiceTaskTranscript (#11627)', () => {
       expect(neg.title.toLowerCase(), phrase).not.toMatch(/\b(?:không|chưa|not)\s*$/u);
     }
 
-    // Diacritic-free "gap khach hang" (= gặp khách hàng) and multiplier "gấp đôi" / "gấp 3 lần" must not be misparsed as urgent
+    // Diacritic-free "gap" (= gặp, meet) and multiplier "gấp đôi" / "gấp 3 lần" must not be misparsed as urgent or low
     for (const nonUrgent of [
       'Mai 9h gap khach hang',
+      'Anh Minh can gap khach hang',
+      'Anh Minh chua gap khach hang',
+      'Anh Minh khong gap khach hang',
       'Tăng doanh số gấp đôi',
       'Tăng công suất gấp 3 lần',
     ]) {
@@ -111,6 +114,9 @@ describe('parseVoiceTaskTranscript (#11627)', () => {
       });
       expect(parsed.hasExplicitPriority, nonUrgent).toBe(false);
       expect(parsed.projectPriority, nonUrgent).toBe('none');
+      if (nonUrgent.includes('gap khach')) {
+        expect(parsed.title.toLowerCase(), nonUrgent).toContain('gap khach hang');
+      }
     }
 
     // English "gap" must not be misparsed as Vietnamese "gấp"
@@ -189,6 +195,14 @@ describe('parseVoiceTaskTranscript (#11627)', () => {
     expect(midStepPriority.hasExplicitPriority).toBe(false);
     expect(midStepPriority.checklist[1]).toContain('quan trọng');
 
+    // A repeating last step must not set a one-off due date on the whole task
+    const repeatingTailStep = parseVoiceTaskTranscript(
+      'Chạy vận hành gồm các bước 1. Mở máy 2. Gửi báo cáo hàng ngày 9h',
+      { now: NOW_VN, timezone: 'Asia/Ho_Chi_Minh', locale: 'vi' },
+    );
+    expect(repeatingTailStep.dueOn).toBeNull();
+    expect(repeatingTailStep.checklist[1]).toContain('9h');
+
     // Project names with "/" or "&" match cleanly
     const punctuatedProjects = [
       { id: '55555555-5555-4555-8555-555555555555', name: 'Q4/2026' },
@@ -251,6 +265,8 @@ describe('parseVoiceTaskTranscript (#11627)', () => {
     expect(viRecur.tags).toEqual(['kho', 'vanhanh']);
     expect(viRecur.title).toBe('Kiểm tra tồn kho');
     expect(viRecur.projectTitle.toLowerCase()).toContain('hàng tuần');
+    expect(viRecur.projectTitle).toContain('#kho');
+    expect(viRecur.projectTitle).toContain('#vanhanh');
 
     const enRecur = parseVoiceTaskTranscript(
       'Send status digest every Monday #ops',
@@ -260,6 +276,7 @@ describe('parseVoiceTaskTranscript (#11627)', () => {
     expect(enRecur.tags).toEqual(['ops']);
     expect(enRecur.title).toBe('Send status digest');
     expect(enRecur.projectTitle.toLowerCase()).toContain('every monday');
+    expect(enRecur.projectTitle).toContain('#ops');
   });
 
   it('maps priorities symmetrically between personal to-do and project task scales', () => {

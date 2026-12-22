@@ -474,22 +474,31 @@ export function VoiceTaskCaptureSheet({
         return;
       }
       const d = result.draft;
-      setTarget(d.target);
-      setProjectId(d.projectId ?? '');
-      setListId(d.listId ?? '');
-      setTitle(d.title);
-      if (d.description.trim().length > 0) {
-        setDescription(d.description);
-        dirtyFieldsRef.current.delete('description');
-      } else if (!dirtyFieldsRef.current.has('description')) {
-        setDescription('');
+      const dirty = dirtyFieldsRef.current;
+      if (!dirty.has('target') && !dirty.has('project') && !dirty.has('list')) {
+        setTarget(d.target);
+        setProjectId(d.projectId ?? '');
+        setListId(d.listId ?? '');
       }
-      setDueOn(d.dueOn ?? '');
-      setDueTime(d.dueOn ? (d.dueTime ?? '') : '');
-      if (!d.dueOn) setRecurrence(null);
-      setProjectPriority(d.projectPriority);
-      setTodoPriority(d.todoPriority);
-      setChecklist(d.checklist);
+      if (!dirty.has('title')) {
+        setTitle(d.title);
+      }
+      if (!dirty.has('description')) {
+        setDescription(d.description.trim());
+      }
+      if (!dirty.has('due')) {
+        const nextDueOn = d.dueOn ?? defaultDueOn ?? '';
+        setDueOn(nextDueOn);
+        setDueTime(d.dueOn ? (d.dueTime ?? '') : '');
+        if (!nextDueOn) setRecurrence(null);
+      }
+      if (!dirty.has('priority')) {
+        setProjectPriority(d.projectPriority);
+        setTodoPriority(d.todoPriority);
+      }
+      if (!dirty.has('checklist')) {
+        setChecklist(d.checklist);
+      }
     },
     onError: (err, vars) => {
       if (
