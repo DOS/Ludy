@@ -63,6 +63,8 @@ import {
   effectiveWorkedDaysForAllowances,
   figuresOf,
   loadActiveRecurringAllowancesByEmployee,
+  loadGlobalRulesForRun,
+  rulesForEmployee,
   loadRun,
   loadRunMeta,
   lockOvertimeRun,
@@ -840,6 +842,11 @@ export const hrPayrollRunSyncAttendancePay = defineCommand({
       },
     );
 
+    const globalRules = await loadGlobalRulesForRun(
+      ctx,
+      payRun,
+      lines.map((l) => l.employee_id),
+    );
     const updates: {
       lineId: string;
       employmentId: string;
@@ -931,7 +938,11 @@ export const hrPayrollRunSyncAttendancePay = defineCommand({
         lineId: line.id,
         employmentId: person.terms.id,
         inputs: merged,
-        figures: figuresOf(person, merged, payRun.month, payRun.working_days),
+        figures: figuresOf(person, merged, payRun.month, payRun.working_days, {
+          localizationPack: payRun.localization_pack,
+          currency: payRun.currency,
+          globalRules: rulesForEmployee(globalRules, line.employee_id),
+        }),
       });
     }
 

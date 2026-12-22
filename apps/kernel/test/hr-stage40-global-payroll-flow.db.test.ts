@@ -33,7 +33,7 @@ import type {
   HrBudgetForecastResult,
   HrBudgetPlanSeedBaselineResult,
   HrBudgetSimulateHireResult,
-  HrContractorPayoutListResult,
+  HrContractorPayoutSummary,
   HrContractorPayoutWriteResult,
   HrContractorPostingResult,
   HrGlobalPayrollAiStatusResult,
@@ -287,14 +287,14 @@ suite('HR Stage 40 S40-2 Global payroll engines, multi-currency GL, PDF, CSV, Ly
     // Verify zero VN statutory amounts or VN rules_used.
     const emp1SepLine = sepSheet.lines.find((l) => l.employeeId === emp1.employeeId)!;
     expect(emp1SepLine.status).toBe('calculated');
-    expect(Number(emp1SepLine.gross)).toBe(5000);
-    expect(Number(emp1SepLine.employeeInsurance)).toBe(0);
-    expect(Number(emp1SepLine.employerInsurance)).toBe(0);
-    expect(Number(emp1SepLine.unionFee)).toBe(0);
-    expect(Number(emp1SepLine.pit)).toBe(500); // 10% withholding_tax
-    expect(Number(emp1SepLine.net)).toBe(4349.5); // 5000 - 500 - 150.50
-    expect(Number(emp1SepLine.employerCost)).toBe(5000);
-    expect(emp1SepLine.rulesUsed).toEqual([]);
+    expect(Number(emp1SepLine.figures?.gross)).toBe(5000);
+    expect(Number(emp1SepLine.figures?.employeeInsurance)).toBe(0);
+    expect(Number(emp1SepLine.figures?.employerInsurance)).toBe(0);
+    expect(Number(emp1SepLine.figures?.unionFee)).toBe(0);
+    expect(Number(emp1SepLine.figures?.pit)).toBe(500); // 10% withholding_tax
+    expect(Number(emp1SepLine.figures?.net)).toBe(4349.5); // 5000 - 500 - 150.50
+    expect(Number(emp1SepLine.figures?.employerCost)).toBe(5000);
+    expect(sepSheet.rules).toEqual([]);
 
     await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.approve', {
       runId: sepRun.runId,
@@ -397,6 +397,23 @@ suite('HR Stage 40 S40-2 Global payroll engines, multi-currency GL, PDF, CSV, Ly
     expect(briefAudits.rows.length).toBeGreaterThanOrEqual(1);
     expect(JSON.stringify(briefAudits.rows)).not.toContain('Alice');
     expect(JSON.stringify(briefAudits.rows)).not.toContain('7000');
+
+    // Global adjustment guard: rejects non-zero VN insurance/union fee on a Global run.
+    await expect(
+      o.exec(o.owner, 'hr.payroll.line.adjust', {
+        runId: octRun.runId,
+        adjustsRunId: sepRun.runId,
+        employeeId: emp1.employeeId,
+        gross: '100.00',
+        employeeInsurance: '10.00',
+        employerInsurance: '0',
+        unionFee: '0',
+        taxableIncome: '90.00',
+        pit: '0',
+        funds: [{ fund: 'bhxh_huu_tri', employee: '10.00', employer: '0' }],
+        note: 'Invalid VN insurance adjustment on global run',
+      }),
+    ).rejects.toMatchObject({ code: 'HR_ADJUST_FUNDS', status: 422 });
 
     // Add bank details for emp2 so CSV export succeeds after approval.
     await o.exec(o.owner, 'hr.payroll.employee.edit', {
@@ -501,6 +518,14 @@ suite('HR Stage 40 S40-2 Global payroll engines, multi-currency GL, PDF, CSV, Ly
       o.query(o.owner, 'hr.payroll.bank_file.exportCsv', { runId: octRun.runId }, asUser(o.owner)),
     ).rejects.toMatchObject({ code: 'STEP_UP_REQUIRED', status: 403 });
 
+    // VN-only VietQR and VN bank file templates refuse Global runs cleanly (422) before opening bank accounts.
+    await expect(
+      o.query(o.owner, 'hr.payroll.vietqr.list', { runId: octRun.runId }, asMfa(o.owner)),
+    ).rejects.toMatchObject({ code: 'HR_VIETQR_VN_ONLY', status: 422 });
+    await expect(
+      o.query(o.owner, 'hr.payroll.bank_file.get', { runId: octRun.runId, bankName: 'VCB' }, asMfa(o.owner)),
+    ).rejects.toMatchObject({ code: 'HR_BANK_FILE_VN_ONLY', status: 422 });
+
     const csvRes = await o.query<HrBankFileCsvExportResult>(
       o.owner,
       'hr.payroll.bank_file.exportCsv',
@@ -552,7 +577,7 @@ suite('HR Stage 40 S40-2 Global payroll engines, multi-currency GL, PDF, CSV, Ly
         description: 'October advisory sprint',
         costFunction: 'admin',
         grossAmount: '2500.50',
-        withholdingMode: 'pct',
+        withholdingMode: 'pct_of_gross',
         withholdingRatePct: '20',
         paymentMethod: 'bank',
       },
@@ -563,12 +588,15 @@ suite('HR Stage 40 S40-2 Global payroll engines, multi-currency GL, PDF, CSV, Ly
     expect(payout.netAmount).toBe('2000.40');
 
     await ukOrg.exec(ukOrg.owner, 'hr.contractor.payout.approve', { payoutId: payout.payoutId });
-    const listRes = await ukOrg.query<HrContractorPayoutListResult>(
+    await expect(
+      ukOrg.query(ukOrg.owner, 'hr.contractor.vietqr.get', { payoutId: payout.payoutId }, asMfa(ukOrg.owner)),
+    ).rejects.toMatchObject({ code: 'HR_VIETQR_VN_ONLY', status: 422 });
+    const listRes = await ukOrg.query<HrContractorPayoutSummary[]>(
       ukOrg.owner,
       'hr.contractor.payout.list',
       { payoutMonth: '2026-10' },
     );
-    expect(listRes.items[0]).toMatchObject({ currency: 'GBP', localizationPack: 'global' });
+    expect(listRes[0]).toMatchObject({ currency: 'GBP', localizationPack: 'global' });
 
     // Submit multi-currency UK GAAP contractor GL posting proposal & approve.
     const postSubmit = await ukOrg.exec<HrContractorPostingResult>(
@@ -624,7 +652,7 @@ suite('HR Stage 40 S40-2 Global payroll engines, multi-currency GL, PDF, CSV, Ly
     const jpRun = await jpOrg.exec<HrRunWritten>(jpOrg.owner, 'hr.payroll.run.open', { month: '2026-10' });
     const jpSheet = await jpOrg.query<HrRunSheet>(jpOrg.owner, 'hr.payroll.run.sheet', { runId: jpRun.runId });
     expect(jpSheet.run.currency).toBe('JPY');
-    expect(Number(jpSheet.lines[0]?.net)).toBe(550000);
+    expect(Number(jpSheet.lines[0]?.figures?.net)).toBe(550000);
     await jpOrg.exec(jpOrg.owner, 'hr.payroll.run.approve', {
       runId: jpRun.runId,
       fingerprint: jpSheet.fingerprint,
@@ -710,8 +738,7 @@ suite('HR Stage 40 S40-2 Global payroll engines, multi-currency GL, PDF, CSV, Ly
     expect(forecast.currency).toBe('USD');
     expect(forecast.localizationPack).toBe('global');
     expect(forecast.revenueBridge.financeAppEnabled).toBe(true);
-    expect(forecast.revenueBridge.cashReserveSource).toBe('finance_ledger');
-    expect(forecast.revenueBridge.cashReserveVnd).toBe('120000.00');
+    expect(forecast.revenueBridge.cashBalanceVnd).toBe('120000.00');
     expect(forecast.totals.totalEmployerBurdenVnd).toBe('0');
     expect(forecast.totals.totalTetAccrualVnd).toBe('0');
     expect(forecast.totals.totalTetPayoutCliffVnd).toBe('0');
@@ -726,6 +753,8 @@ suite('HR Stage 40 S40-2 Global payroll engines, multi-currency GL, PDF, CSV, Ly
     });
     expect(sim.currency).toBe('USD');
     expect(sim.localizationPack).toBe('global');
+    expect(sim.cashReserveSource).toBe('finance_ledger');
+    expect(sim.cashReserveVnd).toBe('120000.00');
     expect(sim.simulation.perHireEmployerBurdenVnd).toBe('0');
     expect(sim.simulation.perHireTetAccrualVnd).toBe('0');
     expect(sim.simulation.unionFeeEmployerVnd).toBe('0');
@@ -770,8 +799,8 @@ suite('HR Stage 40 S40-2 Global payroll engines, multi-currency GL, PDF, CSV, Ly
     const vnSheet = await vn.query<HrRunSheet>(vn.owner, 'hr.payroll.run.sheet', { runId: vnRun.runId });
     expect(vnSheet.run.currency).toBe('VND');
     expect(vnSheet.run.localizationPack).toBe('vn');
-    expect(Number(vnSheet.lines[0]?.employeeInsurance ?? '0')).toBeGreaterThan(0);
-    expect(Number(vnSheet.lines[0]?.employerInsurance ?? '0')).toBeGreaterThan(0);
+    expect(Number(vnSheet.lines[0]?.figures?.employeeInsurance ?? '0')).toBeGreaterThan(0);
+    expect(Number(vnSheet.lines[0]?.figures?.employerInsurance ?? '0')).toBeGreaterThan(0);
 
     // VN org never receives Global Mode Vy watches.
     const vnFeed = await vn.query<HrActionFeedResult>(vn.owner, 'hr.action_feed', {});

@@ -35,8 +35,10 @@ import {
   initialInputsFor,
   loadApprovedStage6bByEmployee,
   loadBhxhLeaveByEmployee,
+  loadGlobalRulesForRun,
   parseInputs,
   peopleOf,
+  rulesForEmployee,
   runNotFound,
   type StoredLine,
 } from './payroll-run.ts';
@@ -681,8 +683,20 @@ async function buildProjectedSnapshot(
   month: string,
 ): Promise<PreviewPeriodSnapshot> {
   const workingDays = HR_DEFAULT_WORKING_DAYS;
+  const tenantLocale = await ctx.trx
+    .selectFrom('ludy_kernel.tenant')
+    .select(['localization_pack', 'base_currency'])
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  const localizationPack: 'vn' | 'global' = tenantLocale?.localization_pack === 'global' ? 'global' : 'vn';
+  const currency = tenantLocale?.base_currency ?? 'VND';
   const people = await peopleOf(ctx, legalEntityId, month);
   const employeeIds = people.map((p) => p.employeeId);
+  const globalRules = await loadGlobalRulesForRun(
+    ctx,
+    { legal_entity_id: legalEntityId, localization_pack: localizationPack },
+    employeeIds,
+  );
 
   const prevMonthLines =
     people.length === 0
@@ -739,7 +753,11 @@ async function buildProjectedSnapshot(
     if (inputs.sicknessBhxhDays !== '0') formatSyncBhxhDays(inputs.sicknessBhxhDays);
     if (inputs.maternityBhxhDays !== '0') formatSyncBhxhDays(inputs.maternityBhxhDays);
 
-    const calc = figuresOf(person, inputs, month, workingDays);
+    const calc = figuresOf(person, inputs, month, workingDays, {
+      localizationPack,
+      currency,
+      globalRules: rulesForEmployee(globalRules, person.employeeId),
+    });
     const figures: HrRunFigures | null =
       calc.status === 'refused' || calc.gross === null
         ? null

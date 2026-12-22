@@ -2980,8 +2980,7 @@ async function appendGlobalPayrollWatches(
       count: missingPayoutCount,
       dueDate: null,
       daysRemaining: null,
-      href: '/hr/payroll',
-      tabHint: 'global_close',
+      href: '/hr/employees',
       severity: 'warn',
     });
   }

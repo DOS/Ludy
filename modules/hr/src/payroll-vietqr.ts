@@ -181,7 +181,7 @@ export const payrollVietQrList = defineQuery({
 
     const run = await ctx.trx
       .selectFrom('ludy_hr.payroll_run')
-      .select(['id', 'legal_entity_id', 'month', 'status', 'approval'])
+      .select(['id', 'legal_entity_id', 'month', 'status', 'approval', 'currency', 'localization_pack'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.runId)
       .executeTakeFirst();
@@ -197,6 +197,14 @@ export const payrollVietQrList = defineQuery({
       .map((entry) => entry.toLowerCase());
     if (!scope.includes('*') && !scope.includes(run.legal_entity_id.toLowerCase())) {
       throw new DomainError('FORBIDDEN', 403, 'Pháp nhân nằm ngoài phạm vi quản lý của bạn');
+    }
+
+    if (run.localization_pack !== 'vn' || run.currency !== 'VND') {
+      throw new DomainError(
+        'HR_VIETQR_VN_ONLY',
+        422,
+        'VietQR payroll payout codes are only available for Vietnam VND payroll runs; use CSV bank export for Global Mode runs',
+      );
     }
 
     if (run.status !== 'approved') {

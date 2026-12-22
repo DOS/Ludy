@@ -145,7 +145,7 @@ describe('HR Stage 40 S40-2 Ly Global Mode payroll coworker (hr.global_payroll_b
   });
 
   it('builds a clean pseudonymized prompt with E1..En aliases and throws PayrollPromptLeakError on any leak before early return', async () => {
-    const prompt = buildGlobalPayrollBriefPrompt(
+    const { prompt } = buildGlobalPayrollBriefPrompt(
       { language: 'en', source: sampleSource() },
       ['Alice Johnson', 'Acme Global LLC'],
     );
@@ -207,7 +207,7 @@ describe('HR Stage 40 S40-2 Ly Global Mode payroll coworker (hr.global_payroll_b
 
     const budgetRes = await askGlobalPayrollBrief(inputVi, {
       generate: async () => {
-        throw new AiBudgetExhaustedError('org-1', '1000', '1000');
+        throw new AiBudgetExhaustedError('org', null);
       },
     });
     expect(budgetRes.status).toBe('budget');

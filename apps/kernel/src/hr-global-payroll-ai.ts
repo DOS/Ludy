@@ -12,7 +12,7 @@ import {
   PayrollPromptLeakError,
   askGlobalPayrollBrief,
   buildDeterministicGlobalPayrollBrief,
-  evaluateGlobalPayrollDeterministicChecks,
+  evaluateGlobalPayrollChecksFromSource,
   withAiScope,
   type AiMeter,
   type HrGlobalPayrollBriefOutcome,
@@ -76,18 +76,7 @@ function isRateLimitError(error: unknown): boolean {
 function buildRefusedFallback(sourceData: HrGlobalPayrollBriefSourceData): HrGlobalPayrollBriefResult {
   const briefInput = { language: sourceData.lang, source: sourceData.source };
   const deterministic = buildDeterministicGlobalPayrollBrief(briefInput);
-  const checks = evaluateGlobalPayrollDeterministicChecks({
-    currency: sourceData.source.currency,
-    priorMonth: sourceData.source.priorMonth,
-    rows: sourceData.source.employees.map((e) => ({
-      alias: e.alias,
-      currentNet: e.currentNet,
-      priorNet: e.priorNet,
-      sameCurrency: true,
-      missingPayoutDetails: e.missingPayoutDetails,
-      vnStatutoryLeak: e.vnStatutoryLeak,
-    })),
-  });
+  const checks = evaluateGlobalPayrollChecksFromSource(sourceData.source);
   return {
     runId: sourceData.runId,
     month: sourceData.month,

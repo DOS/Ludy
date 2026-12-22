@@ -225,7 +225,7 @@ export interface FiguresOfOptions {
 
 type ScopedGlobalRule = GlobalDeductionRuleInput & { appliesToAll: boolean; employeeId: string | null };
 
-async function loadGlobalRulesForRun(
+export async function loadGlobalRulesForRun(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   run: { legal_entity_id: string; localization_pack: 'vn' | 'global' },
   employeeIds?: readonly string[],
@@ -234,7 +234,7 @@ async function loadGlobalRulesForRun(
   return loadActiveGlobalDeductionRules(ctx.trx, ctx.orgId, run.legal_entity_id, employeeIds);
 }
 
-function rulesForEmployee(
+export function rulesForEmployee(
   allRules: readonly ScopedGlobalRule[] | undefined,
   employeeId: string,
 ): GlobalDeductionRuleInput[] | undefined {
@@ -256,6 +256,17 @@ function globalFiguresOf(
     }
     if (person.terms.payBasis === 'piece_rate' && inputs.pieceCount === null) {
       throw new PayrollRefusedError('invalid_input', 'pieceCount is required for piece_rate payBasis');
+    }
+    if (
+      !money(inputs.sicknessBhxhDays).isZero() ||
+      !money(inputs.maternityBhxhDays).isZero() ||
+      !money(inputs.nightHours).isZero() ||
+      !money(inputs.voluntaryPension).isZero()
+    ) {
+      throw new PayrollRefusedError(
+        'invalid_input',
+        'Vietnam statutory leave, night-shift, or voluntary pension inputs are not supported in Global Mode payroll runs',
+      );
     }
     const minorUnits = payrollCurrencyMinorUnits(currency);
     const fmt = (v: Decimal) => formatPayrollAmount(v, minorUnits);
@@ -3520,9 +3531,35 @@ export const lineAdjust = defineCommand({
     if (!employeeSplit.equals(money(input.employeeInsurance)) || !employerSplit.equals(money(input.employerInsurance))) {
       throw new DomainError('HR_ADJUST_FUNDS', 422, 'Số bảo hiểm chia theo từng quỹ phải bằng tổng bảo hiểm đã nhập (phần người lao động và phần doanh nghiệp)');
     }
+    if (run.localization_pack === 'global') {
+      if (
+        !money(input.employeeInsurance).isZero() ||
+        !money(input.employerInsurance).isZero() ||
+        !money(input.unionFee).isZero() ||
+        input.funds.length > 0
+      ) {
+        throw new DomainError(
+          'HR_ADJUST_FUNDS',
+          422,
+          'Vietnam statutory insurance, funds, and union fee must be zero on Global Mode payroll adjustments',
+        );
+      }
+      const minorUnits = payrollCurrencyMinorUnits(run.currency);
+      for (const rawAmt of [input.gross, input.taxableIncome, input.pit]) {
+        if (money(rawAmt).decimalPlaces() > minorUnits) {
+          throw new DomainError(
+            'HR_GLOBAL_DEDUCTION_AMOUNT_PRECISION',
+            422,
+            `Adjustment amounts for ${run.currency} support at most ${minorUnits} decimal place(s)`,
+          );
+        }
+      }
+    }
     const gross = money(input.gross);
     const net = gross.minus(money(input.employeeInsurance)).minus(money(input.pit));
     const employerCost = gross.plus(money(input.employerInsurance)).plus(money(input.unionFee));
+    const fmtAdj = (v: Decimal) =>
+      run.localization_pack === 'global' ? formatPayrollAmount(v, payrollCurrencyMinorUnits(run.currency)) : toMoney(v);
     const line = await ctx.trx
       .insertInto('ludy_hr.payroll_line')
       .values({
@@ -3533,14 +3570,14 @@ export const lineAdjust = defineCommand({
         employment_id: paid.employment_id,
         kind: 'adjustment',
         status: 'calculated',
-        gross: toMoney(gross),
-        employee_insurance: toMoney(money(input.employeeInsurance)),
-        employer_insurance: toMoney(money(input.employerInsurance)),
-        union_fee: toMoney(money(input.unionFee)),
-        taxable_income: toMoney(money(input.taxableIncome)),
-        pit: toMoney(money(input.pit)),
-        net: toMoney(net),
-        employer_cost: toMoney(employerCost),
+        gross: fmtAdj(gross),
+        employee_insurance: fmtAdj(money(input.employeeInsurance)),
+        employer_insurance: fmtAdj(money(input.employerInsurance)),
+        union_fee: fmtAdj(money(input.unionFee)),
+        taxable_income: fmtAdj(money(input.taxableIncome)),
+        pit: fmtAdj(money(input.pit)),
+        net: fmtAdj(net),
+        employer_cost: fmtAdj(employerCost),
         // The same shape a pay line's breakdown holds, so the posting reads both alike: the split across the funds, and no deductions of the person's own (the net is gross less insurance and tax).
         breakdown: JSON.stringify({
           insurance: { funds: input.funds.map((f) => ({ fund: f.fund, employee: toMoney(money(f.employee)), employer: toMoney(money(f.employer)) })) },

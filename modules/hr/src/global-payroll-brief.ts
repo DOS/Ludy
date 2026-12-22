@@ -300,7 +300,7 @@ export const globalPayrollBriefRead = defineQuery({
       if (priorNetDec !== null && priorNetDec.greaterThan(ZERO)) {
         const deltaPct = net.minus(priorNetDec).times(PERCENT_SCALE).div(priorNetDec);
         netVariancePct = deltaPct.toDecimalPlaces(2).toFixed(2);
-        if (deltaPct.abs().greaterThan(VARIANCE_OUTLIER_THRESHOLD_PCT)) {
+        if (deltaPct.abs().greaterThanOrEqualTo(VARIANCE_OUTLIER_THRESHOLD_PCT)) {
           isVarianceOutlier = true;
           varianceOutlierAliases.push(alias);
         }

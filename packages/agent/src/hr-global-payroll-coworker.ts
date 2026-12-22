@@ -173,7 +173,74 @@ function isRowVarianceOutlier(row: EvaluateGlobalPayrollCheckRow): boolean {
   if (prior.lte(ZERO)) return false;
   const current = new Decimal(row.currentNet);
   const deltaPct = current.minus(prior).times(HUNDRED).div(prior).abs();
-  return deltaPct.greaterThan(OUTLIER_THRESHOLD);
+  return deltaPct.greaterThanOrEqualTo(OUTLIER_THRESHOLD);
+}
+
+function buildChecksFromAliases(
+  currency: string,
+  priorMonth: string | null | undefined,
+  missingAliases: readonly string[],
+  outlierAliases: readonly string[],
+  leakAliases: readonly string[],
+): HrGlobalPayrollDeterministicCheck[] {
+  const missingList = [...missingAliases];
+  const outlierList = [...outlierAliases];
+  const leakList = [...leakAliases];
+
+  const missingCheck: HrGlobalPayrollDeterministicCheck = {
+    code: 'global_missing_payout_details',
+    severity: missingList.length > 0 ? 'warn' : 'info',
+    count: missingList.length,
+    llmCost: 0,
+    aliases: missingList,
+    summaryVi:
+      missingList.length > 0
+        ? `${missingList.length} nhân sự nhận lương trong kỳ chưa có thông tin tài khoản nhận lương (${missingList.slice(0, 6).join(', ')}); cần bổ sung trước khi xuất CSV chuyển lương.`
+        : 'Tất cả nhân sự nhận lương trong kỳ đã có thông tin tài khoản nhận lương.',
+    summaryEn:
+      missingList.length > 0
+        ? `${missingList.length} payable employee(s) are missing payout account details (${missingList.slice(0, 6).join(', ')}); update payout details before exporting the CSV bank file.`
+        : 'All payable employees in this run have payout account details on file.',
+  };
+
+  const priorLabel = priorMonth ? ` (${priorMonth})` : '';
+  const outlierCheck: HrGlobalPayrollDeterministicCheck = {
+    code: 'global_net_variance_outlier',
+    severity: outlierList.length > 0 ? 'warn' : 'info',
+    count: outlierList.length,
+    llmCost: 0,
+    aliases: outlierList,
+    summaryVi:
+      outlierList.length > 0
+        ? `Phát hiện ${outlierList.length} nhân sự có thực lĩnh biến động vượt +/-25% so với kỳ đã duyệt trước đó cùng tiền tệ ${currency}${priorLabel} (${outlierList.slice(0, 6).join(', ')}).`
+        : priorMonth
+          ? `Không có nhân sự nào biến động thực lĩnh vượt +/-25% so với kỳ ${priorMonth} (${currency}).`
+          : `Chưa có kỳ lương đã duyệt trước đó cùng tiền tệ ${currency} để so sánh biến động +/-25%.`,
+    summaryEn:
+      outlierList.length > 0
+        ? `Detected ${outlierList.length} employee(s) with net pay shifting beyond +/-25% vs the prior approved ${currency} run${priorLabel} (${outlierList.slice(0, 6).join(', ')}).`
+        : priorMonth
+          ? `No employee net pay shifted beyond +/-25% versus the prior approved ${currency} run (${priorMonth}).`
+          : `No prior approved ${currency} payroll run is available yet for +/-25% variance comparison.`,
+  };
+
+  const leakCheck: HrGlobalPayrollDeterministicCheck = {
+    code: 'global_vn_statutory_leak_guard',
+    severity: leakList.length > 0 ? 'warn' : 'info',
+    count: leakList.length,
+    llmCost: 0,
+    aliases: leakList,
+    summaryVi:
+      leakList.length > 0
+        ? `Cảnh báo an toàn: ${leakList.length} dòng lương chế độ toàn cầu đang chứa khoản bảo hiểm/công đoàn hoặc quy tắc bắt buộc Việt Nam (${leakList.slice(0, 6).join(', ')}); cần tính lại trước khi duyệt.`
+        : 'Đạt kiểm tra an toàn chế độ toàn cầu: không phát hiện rò rỉ bảo hiểm hay quy tắc bắt buộc Việt Nam.',
+    summaryEn:
+      leakList.length > 0
+        ? `Safety alert: ${leakList.length} Global Mode line(s) contain Vietnam statutory insurance, union fee, or statutory rule references (${leakList.slice(0, 6).join(', ')}); recalculate before approving.`
+        : 'Global Mode safety guard passed: zero Vietnam statutory insurance, union fee, or statutory rule leaks detected.',
+  };
+
+  return [missingCheck, outlierCheck, leakCheck];
 }
 
 /**
@@ -200,60 +267,53 @@ export function evaluateGlobalPayrollDeterministicChecks(
     }
   }
 
-  const missingCheck: HrGlobalPayrollDeterministicCheck = {
-    code: 'global_missing_payout_details',
-    severity: missingAliases.length > 0 ? 'warn' : 'info',
-    count: missingAliases.length,
-    llmCost: 0,
-    aliases: missingAliases,
-    summaryVi:
-      missingAliases.length > 0
-        ? `${missingAliases.length} nhân sự nhận lương trong kỳ chưa có thông tin tài khoản nhận lương (${missingAliases.slice(0, 6).join(', ')}); cần bổ sung trước khi xuất CSV chuyển lương.`
-        : 'Tất cả nhân sự nhận lương trong kỳ đã có thông tin tài khoản nhận lương.',
-    summaryEn:
-      missingAliases.length > 0
-        ? `${missingAliases.length} payable employee(s) are missing payout account details (${missingAliases.slice(0, 6).join(', ')}); update payout details before exporting the CSV bank file.`
-        : 'All payable employees in this run have payout account details on file.',
-  };
+  return buildChecksFromAliases(
+    input.currency,
+    input.priorMonth,
+    missingAliases,
+    outlierAliases,
+    leakAliases,
+  );
+}
 
-  const priorLabel = input.priorMonth ? ` (${input.priorMonth})` : '';
-  const outlierCheck: HrGlobalPayrollDeterministicCheck = {
-    code: 'global_net_variance_outlier',
-    severity: outlierAliases.length > 0 ? 'warn' : 'info',
-    count: outlierAliases.length,
-    llmCost: 0,
-    aliases: outlierAliases,
-    summaryVi:
-      outlierAliases.length > 0
-        ? `Phát hiện ${outlierAliases.length} nhân sự có thực lĩnh biến động vượt +/-25% so với kỳ đã duyệt trước đó cùng tiền tệ ${input.currency}${priorLabel} (${outlierAliases.slice(0, 6).join(', ')}).`
-        : input.priorMonth
-          ? `Không có nhân sự nào biến động thực lĩnh vượt +/-25% so với kỳ ${input.priorMonth} (${input.currency}).`
-          : `Chưa có kỳ lương đã duyệt trước đó cùng tiền tệ ${input.currency} để so sánh biến động +/-25%.`,
-    summaryEn:
-      outlierAliases.length > 0
-        ? `Detected ${outlierAliases.length} employee(s) with net pay shifting beyond +/-25% vs the prior approved ${input.currency} run${priorLabel} (${outlierAliases.slice(0, 6).join(', ')}).`
-        : input.priorMonth
-          ? `No employee net pay shifted beyond +/-25% versus the prior approved ${input.currency} run (${input.priorMonth}).`
-          : `No prior approved ${input.currency} payroll run is available yet for +/-25% variance comparison.`,
-  };
-
-  const leakCheck: HrGlobalPayrollDeterministicCheck = {
-    code: 'global_vn_statutory_leak_guard',
-    severity: leakAliases.length > 0 ? 'warn' : 'info',
-    count: leakAliases.length,
-    llmCost: 0,
-    aliases: leakAliases,
-    summaryVi:
-      leakAliases.length > 0
-        ? `Cảnh báo an toàn: ${leakAliases.length} dòng lương chế độ toàn cầu đang chứa khoản bảo hiểm/công đoàn hoặc quy tắc bắt buộc Việt Nam (${leakAliases.slice(0, 6).join(', ')}); cần tính lại trước khi duyệt.`
-        : 'Đạt kiểm tra an toàn chế độ toàn cầu: không phát hiện rò rỉ bảo hiểm hay quy tắc bắt buộc Việt Nam.',
-    summaryEn:
-      leakAliases.length > 0
-        ? `Safety alert: ${leakAliases.length} Global Mode line(s) contain Vietnam statutory insurance, union fee, or statutory rule references (${leakAliases.slice(0, 6).join(', ')}); recalculate before approving.`
-        : 'Global Mode safety guard passed: zero Vietnam statutory insurance, union fee, or statutory rule leaks detected.',
-  };
-
-  return [missingCheck, outlierCheck, leakCheck];
+/**
+ * Evaluates the 3 deterministic checks from a full `HrGlobalPayrollBriefSource`, preserving
+ * summary-level aliases when a run exceeds the 60-employee prompt cap and keeping summary text exact.
+ */
+export function evaluateGlobalPayrollChecksFromSource(
+  source: HrGlobalPayrollBriefSource,
+): HrGlobalPayrollDeterministicCheck[] {
+  const rowChecks = evaluateGlobalPayrollDeterministicChecks({
+    currency: source.currency,
+    priorMonth: source.priorMonth,
+    rows: source.employees.map((e) => ({
+      alias: e.alias,
+      currentNet: e.currentNet,
+      priorNet: e.priorNet,
+      sameCurrency: true,
+      missingPayoutDetails: e.missingPayoutDetails,
+      vnStatutoryLeak: e.vnStatutoryLeak,
+    })),
+  });
+  const missingAliases =
+    source.missingPayoutAliases.length > rowChecks[0]!.count
+      ? [...source.missingPayoutAliases]
+      : rowChecks[0]!.aliases;
+  const outlierAliases =
+    source.varianceOutlierAliases.length > rowChecks[1]!.count
+      ? [...source.varianceOutlierAliases]
+      : rowChecks[1]!.aliases;
+  const leakAliases =
+    source.vnStatutoryLeakAliases.length > rowChecks[2]!.count
+      ? [...source.vnStatutoryLeakAliases]
+      : rowChecks[2]!.aliases;
+  return buildChecksFromAliases(
+    source.currency,
+    source.priorMonth,
+    missingAliases,
+    outlierAliases,
+    leakAliases,
+  );
 }
 
 const zHrGlobalPayrollBriefAiOut = z.object({
@@ -419,27 +479,14 @@ export function buildGlobalPayrollBriefPrompt(
   }
 
   const allowedAliases = new Set<string>();
-  const missingPayoutAliases = s.missingPayoutAliases
-    .slice(0, GLOBAL_PAYROLL_BRIEF_EMPLOYEE_LIMIT)
-    .map((a, idx) => {
-      const alias = assertAlias(a, `missingPayoutAliases[${idx}]`);
-      allowedAliases.add(alias);
-      return alias;
-    });
-  const varianceOutlierAliases = s.varianceOutlierAliases
-    .slice(0, GLOBAL_PAYROLL_BRIEF_EMPLOYEE_LIMIT)
-    .map((a, idx) => {
-      const alias = assertAlias(a, `varianceOutlierAliases[${idx}]`);
-      allowedAliases.add(alias);
-      return alias;
-    });
-  const vnStatutoryLeakAliases = s.vnStatutoryLeakAliases
-    .slice(0, GLOBAL_PAYROLL_BRIEF_EMPLOYEE_LIMIT)
-    .map((a, idx) => {
-      const alias = assertAlias(a, `vnStatutoryLeakAliases[${idx}]`);
-      allowedAliases.add(alias);
-      return alias;
-    });
+  const validateAliasList = (list: readonly unknown[], label: string): string[] => {
+    const validated = list.map((a, idx) => assertAlias(a, `${label}[${idx}]`));
+    for (const alias of validated) allowedAliases.add(alias);
+    return validated.slice(0, GLOBAL_PAYROLL_BRIEF_EMPLOYEE_LIMIT);
+  };
+  const missingPayoutAliases = validateAliasList(s.missingPayoutAliases, 'missingPayoutAliases');
+  const varianceOutlierAliases = validateAliasList(s.varianceOutlierAliases, 'varianceOutlierAliases');
+  const vnStatutoryLeakAliases = validateAliasList(s.vnStatutoryLeakAliases, 'vnStatutoryLeakAliases');
 
   const employees = s.employees.slice(0, GLOBAL_PAYROLL_BRIEF_EMPLOYEE_LIMIT).map((emp, idx) => {
     assertOnlyKeys(emp, ALLOWED_EMPLOYEE_KEYS, `employees[${idx}]`);
@@ -670,34 +717,7 @@ export async function askGlobalPayrollBrief(
   const { prompt, allowedAliases } = buildGlobalPayrollBriefPrompt(input, forbidden);
 
   const s = input.source;
-  const checks = evaluateGlobalPayrollDeterministicChecks({
-    currency: s.currency,
-    priorMonth: s.priorMonth,
-    rows: s.employees.map((e) => ({
-      alias: e.alias,
-      currentNet: e.currentNet,
-      priorNet: e.priorNet,
-      sameCurrency: true,
-      missingPayoutDetails: e.missingPayoutDetails,
-      vnStatutoryLeak: e.vnStatutoryLeak,
-    })),
-  });
-  // Ensure summary-level aliases beyond the 60-row prompt cap are preserved accurately when source lists them.
-  if (s.missingPayoutAliases.length > checks[0]!.count) {
-    checks[0]!.count = s.missingPayoutAliases.length;
-    checks[0]!.aliases = [...s.missingPayoutAliases];
-    checks[0]!.severity = 'warn';
-  }
-  if (s.varianceOutlierAliases.length > checks[1]!.count) {
-    checks[1]!.count = s.varianceOutlierAliases.length;
-    checks[1]!.aliases = [...s.varianceOutlierAliases];
-    checks[1]!.severity = 'warn';
-  }
-  if (s.vnStatutoryLeakAliases.length > checks[2]!.count) {
-    checks[2]!.count = s.vnStatutoryLeakAliases.length;
-    checks[2]!.aliases = [...s.vnStatutoryLeakAliases];
-    checks[2]!.severity = 'warn';
-  }
+  const checks = evaluateGlobalPayrollChecksFromSource(s);
 
   const deterministic = buildDeterministicGlobalPayrollBrief(input);
 
@@ -754,6 +774,39 @@ export async function askGlobalPayrollBrief(
     return [ym, y ?? '', m ?? '', `${m}/${y}`].filter(Boolean);
   };
 
+  const CURRENCY_SYMBOLS: Record<string, string> = {
+    USD: '$',
+    EUR: '€',
+    GBP: '£',
+    JPY: '¥',
+    CNY: '¥',
+  };
+  const addCurrencyAmountVariants = (target: string[], raw: string, currency: string): void => {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const neg = trimmed.startsWith('-');
+    const absStr = neg ? trimmed.slice(1) : trimmed;
+    const [intPart = '0', fracPart] = absStr.split('.');
+    const sign = neg ? '-' : '';
+    const groupedEn = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    const groupedVi = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+    const variants = new Set<string>([
+      trimmed,
+      `${sign}${groupedEn}${fracPart !== undefined ? `.${fracPart}` : ''}`,
+      `${sign}${groupedVi}${fracPart !== undefined ? `,${fracPart}` : ''}`,
+    ]);
+    if (fracPart !== undefined && /^0+$/u.test(fracPart)) {
+      variants.add(`${sign}${intPart}`);
+      variants.add(`${sign}${groupedEn}`);
+      variants.add(`${sign}${groupedVi}`);
+    }
+    const sym = CURRENCY_SYMBOLS[currency];
+    for (const v of variants) {
+      target.push(v, `${v} ${currency}`, `${currency} ${v}`);
+      if (sym) target.push(`${sym}${v}`);
+    }
+  };
+
   const allowedFacts: string[] = [
     prompt,
     '0',
@@ -769,14 +822,24 @@ export async function askGlobalPayrollBrief(
     String(s.missingPayoutAliases.length),
     String(s.varianceOutlierAliases.length),
     String(s.vnStatutoryLeakAliases.length),
-    s.totalGross,
-    s.totalWithholding,
-    s.totalNet,
   ];
+  addCurrencyAmountVariants(allowedFacts, s.totalGross, s.currency);
+  addCurrencyAmountVariants(allowedFacts, s.totalWithholding, s.currency);
+  addCurrencyAmountVariants(allowedFacts, s.totalNet, s.currency);
   for (const emp of s.employees) {
-    allowedFacts.push(emp.currentGross, emp.currentNet);
-    if (emp.priorNet !== null) allowedFacts.push(emp.priorNet);
-    if (emp.netVariancePct !== null) allowedFacts.push(emp.netVariancePct, `${emp.netVariancePct}%`);
+    addCurrencyAmountVariants(allowedFacts, emp.currentGross, s.currency);
+    addCurrencyAmountVariants(allowedFacts, emp.currentNet, s.currency);
+    if (emp.priorNet !== null) addCurrencyAmountVariants(allowedFacts, emp.priorNet, s.currency);
+    if (emp.netVariancePct !== null) {
+      const pctVi = emp.netVariancePct.replace('.', ',');
+      allowedFacts.push(
+        emp.netVariancePct,
+        `${emp.netVariancePct}%`,
+        `+${emp.netVariancePct}%`,
+        pctVi,
+        `${pctVi}%`,
+      );
+    }
   }
 
   const out = generated.output;

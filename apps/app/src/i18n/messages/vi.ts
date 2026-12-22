@@ -44327,6 +44327,8 @@ export const vi = {
       HR_GLOBAL_PAYROLL_NOT_ENABLED: 'Bảng lương và chi trả cộng tác viên chế độ toàn cầu chưa được bật trong phiên bản này',
       HR_POSTING_CURRENCY_MISMATCH: 'Tiền tệ của bảng lương hoặc khoản chi cộng tác viên không khớp với tiền tệ cơ sở của tổ chức',
       HR_BANK_CSV_GLOBAL_ONLY: 'Xuất tệp CSV thanh toán ngân hàng chỉ áp dụng cho bảng lương chế độ toàn cầu',
+      HR_BANK_FILE_VN_ONLY: 'Mẫu tệp chuyển khoản ngân hàng Việt Nam chỉ áp dụng cho bảng lương VND Việt Nam; hãy dùng xuất CSV cho bảng lương chế độ toàn cầu',
+      HR_VIETQR_VN_ONLY: 'Mã VietQR chỉ áp dụng cho bảng lương và khoản chi cộng tác viên VND Việt Nam',
       HR_GLOBAL_PAYROLL_ONLY: 'Tóm tắt bảng lương chế độ toàn cầu chỉ áp dụng cho tổ chức ở chế độ toàn cầu',
       HOUSEHOLD_NOT_HOUSEHOLD: 'Chỉ pháp nhân là hộ kinh doanh mới có hồ sơ hộ kinh doanh',
       HOUSEHOLD_PROFILE_METHOD: 'Nhóm thuế và phương pháp tính thuế thu nhập cá nhân không khớp nhau: nhóm 1 không có phương pháp, nhóm 2 theo tỷ lệ trên doanh thu hoặc theo thu nhập, nhóm 3 theo thu nhập',

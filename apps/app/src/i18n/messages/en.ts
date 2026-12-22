@@ -44302,6 +44302,8 @@ export const en = {
       HR_GLOBAL_PAYROLL_NOT_ENABLED: 'Global Mode payroll runs and contractor payouts are not yet enabled in this release',
       HR_POSTING_CURRENCY_MISMATCH: 'The payroll or contractor currency does not match the organization base currency',
       HR_BANK_CSV_GLOBAL_ONLY: 'Generic CSV bank payout export is only available for Global Mode payroll runs',
+      HR_BANK_FILE_VN_ONLY: 'Vietnam bank file templates are only available for Vietnam VND payroll runs; use CSV bank export for Global Mode runs',
+      HR_VIETQR_VN_ONLY: 'VietQR payout codes are only available for Vietnam VND payroll runs and contractor payouts',
       HR_GLOBAL_PAYROLL_ONLY: 'This Global Mode payroll brief is only available for Global Mode organizations',
       HOUSEHOLD_NOT_HOUSEHOLD: 'Only a legal entity that is a household business can have a household profile',
       HOUSEHOLD_PROFILE_METHOD: 'The tax group and the personal income tax method do not fit: group 1 has no method, group 2 is a percentage of revenue or income, group 3 is income',

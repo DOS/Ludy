@@ -3725,10 +3725,12 @@ async function maybeEmitPayrollBudgetOverrunAlert(
   saved: RawBudgetPlanRow,
 ): Promise<void> {
   if (saved.status !== 'active') return;
+  const tenantLocale = await readBudgetTenantLocale(ctx.trx, ctx.orgId);
+  const minorUnits = payrollCurrencyMinorUnits(tenantLocale.baseCurrency);
   const capMonthly =
     saved.period_month !== null
-      ? money(saved.payroll_cap_vnd).toDecimalPlaces(0)
-      : money(saved.payroll_cap_vnd).div(MONTHS_PER_YEAR).toDecimalPlaces(0);
+      ? roundBudgetAmount(money(saved.payroll_cap_vnd), minorUnits)
+      : roundBudgetAmount(money(saved.payroll_cap_vnd).div(MONTHS_PER_YEAR), minorUnits);
   if (!capMonthly.greaterThan(ZERO)) return;
 
   const todayMonth = currentVietnamMonth();
@@ -4150,6 +4152,7 @@ export const budgetAdvisoryCheck = defineQuery({
         skipFinanceBridge: true,
       }),
     ]);
+    const minorUnits = payrollCurrencyMinorUnits(computed.result.currency ?? 'VND');
 
     // Prefer department/branch plan when configured for that scope, else fall back to org plan.
     const deptPlan =
@@ -4200,7 +4203,7 @@ export const budgetAdvisoryCheck = defineQuery({
         openingRow?.budget_max_wage ??
         openingRow?.budget_min_wage ??
         '0';
-      const unitGross = money(unitGrossRaw).toDecimalPlaces(0);
+      const unitGross = roundBudgetAmount(money(unitGrossRaw), minorUnits);
       // Only subtract live offers already counted inside the chosen baseline
       // (branch splits omit committedOffers; dept splits include offers only for that department).
       const baselineIncludesOpeningOffers =
@@ -4423,11 +4426,11 @@ export const budgetAdvisoryCheck = defineQuery({
       advisoryStatus,
       hasConfiguredBudget,
       hasConfiguredHeadcount,
-      budgetCapVnd: cap !== null ? dongStr(cap) : null,
-      currentCommittedPayrollVnd: dongStr(currentCommittedPayroll),
-      proposedIncrementalCostVnd: dongStr(proposedIncrementalCost),
-      projectedTotalPayrollVnd: dongStr(projectedTotal),
-      varianceVnd: variance !== null ? dongStr(variance) : null,
+      budgetCapVnd: cap !== null ? fmtBudgetAmount(cap, minorUnits) : null,
+      currentCommittedPayrollVnd: fmtBudgetAmount(currentCommittedPayroll, minorUnits),
+      proposedIncrementalCostVnd: fmtBudgetAmount(proposedIncrementalCost, minorUnits),
+      projectedTotalPayrollVnd: fmtBudgetAmount(projectedTotal, minorUnits),
+      varianceVnd: variance !== null ? fmtBudgetAmount(variance, minorUnits) : null,
       utilizationPct,
       approvedHeadcount,
       activeHeadcount,

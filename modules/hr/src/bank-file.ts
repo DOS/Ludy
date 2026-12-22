@@ -154,8 +154,20 @@ export const bankFileGet = defineQuery({
     // The bank is a bank of the list, never free text: a code that is not in it is refused before anything is read.
     const bank = bankByCode(input.bankName);
     if (!bank) throw new DomainError('HR_BANK_UNKNOWN', 422, 'Ngân hàng này không có trong danh sách ngân hàng của Ludy');
-    const run = await ctx.trx.selectFrom('ludy_hr.payroll_run').select(['id', 'legal_entity_id', 'month', 'status', 'approval']).where('org_id', '=', ctx.orgId).where('id', '=', input.runId).executeTakeFirst();
+    const run = await ctx.trx
+      .selectFrom('ludy_hr.payroll_run')
+      .select(['id', 'legal_entity_id', 'month', 'status', 'approval', 'currency', 'localization_pack'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.runId)
+      .executeTakeFirst();
     if (!run) throw new DomainError('HR_RUN_NOT_FOUND', 404, 'Không tìm thấy bảng lương này');
+    if (run.localization_pack !== 'vn' || run.currency !== 'VND') {
+      throw new DomainError(
+        'HR_BANK_FILE_VN_ONLY',
+        422,
+        'Vietnam bank file templates only support Vietnam VND payroll runs; use hr.payroll.bank_file.exportCsv for Global Mode runs',
+      );
+    }
     if (!(APPROVED as readonly string[]).includes(run.status)) throw new DomainError('HR_RUN_NOT_APPROVED', 409, 'Chỉ bảng lương đã được duyệt mới xuất được file chuyển lương');
     // Saved template or built-in VN bank preset: resolved to columns, headers, and cleaned `{month}` content.
     let resolvedLayout: { columns: HrBankFileColumn[]; headers: string[]; content: string } | null = null;

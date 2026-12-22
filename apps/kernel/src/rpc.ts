@@ -4746,28 +4746,7 @@ export function createRpcHandler(
         // Stage 20 (S20-3, #8139): Zero-PII bank readiness summary for an approved run.
         bankFileSummary: os.hr.payroll.bankFileSummary.handler(hrQuery('hr.payroll.bank_file.summary')),
         // Stage 40 (S40-2, #11626): Step-up-MFA formula-safe generic CSV bank export (audit-before-decrypt) & Ly Global Mode payroll brief.
-        bankFileExportCsv: os.hr.payroll.bankFileExportCsv.handler(({ context, input }) =>
-          inHr(context, async (orgId, actor) => {
-            const exported = await runtime.query<{
-              runId: string;
-              month: string;
-              currency: string;
-              filename: string;
-              contentType: 'text/csv; charset=utf-8';
-              rowCount: number;
-              totalAmount: string;
-              csv: string;
-            }>('hr.payroll.bank_file.exportCsv', input, { actor, orgId });
-            await runtime
-              .execute(
-                'hr.payroll.bank_file.export',
-                { runId: exported.runId, rows: exported.rowCount, columns: 7 },
-                { actor, orgId },
-              )
-              .catch(() => {});
-            return exported;
-          }),
-        ),
+        bankFileExportCsv: os.hr.payroll.bankFileExportCsv.handler(hrQuery('hr.payroll.bank_file.exportCsv')),
         globalBrief: os.hr.payroll.globalBrief.handler(({ context, input }) =>
           inHr(context, (orgId, actor) =>
             generateHrGlobalPayrollBrief(

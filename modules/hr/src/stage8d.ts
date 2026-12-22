@@ -97,7 +97,15 @@ import {
   renderOffboardingMinutesPdf,
 } from './offboarding-pdf.ts';
 import { isoDate as iso, monthEnd, previousMonth, termsInForceForMonth } from './payroll-dates.ts';
-import { LINE_UPDATE_COLUMNS, figuresOf, parseInputs, peopleOf, type Person } from './payroll-run.ts';
+import {
+  LINE_UPDATE_COLUMNS,
+  figuresOf,
+  loadGlobalRulesForRun,
+  parseInputs,
+  peopleOf,
+  rulesForEmployee,
+  type Person,
+} from './payroll-run.ts';
 
 const OWNERS = ['owner'] as const;
 const APPROVED_PAYROLL_STATUSES = ['approved', 'paid', 'closed'] as const;
@@ -2224,7 +2232,27 @@ export async function persistSettlementInputsToDraftPayLine(
     offboardingLeavePayout: opts.offboardingLeavePayout,
     offboardingSeverance: opts.offboardingSeverance,
   });
-  const figures = figuresOf(calcPerson, nextInputs, opts.month, opts.workingDays);
+  const runMeta = await ctx.trx
+    .selectFrom('ludy_hr.payroll_line as l')
+    .innerJoin('ludy_hr.payroll_run as r', (j) =>
+      j.onRef('r.org_id', '=', 'l.org_id').onRef('r.id', '=', 'l.run_id'),
+    )
+    .select(['r.legal_entity_id', 'r.currency', 'r.localization_pack'])
+    .where('l.org_id', '=', ctx.orgId)
+    .where('l.id', '=', opts.lineId)
+    .executeTakeFirst();
+  const localizationPack: 'vn' | 'global' = runMeta?.localization_pack === 'global' ? 'global' : 'vn';
+  const currency = runMeta?.currency ?? 'VND';
+  const globalRules = await loadGlobalRulesForRun(
+    ctx,
+    { legal_entity_id: runMeta?.legal_entity_id ?? opts.legalEntityId, localization_pack: localizationPack },
+    [opts.employeeId],
+  );
+  const figures = figuresOf(calcPerson, nextInputs, opts.month, opts.workingDays, {
+    localizationPack,
+    currency,
+    globalRules: rulesForEmployee(globalRules, opts.employeeId),
+  });
   if (figures.status === 'refused') {
     throw new DomainError(
       'HR_OFFBOARDING_PAYROLL_LINE_REFUSED',
