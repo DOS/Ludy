@@ -1619,6 +1619,8 @@ const BRIEF_KEY_BY_ITEM_ID: Record<HrActionFeedItem['id'], HrActionFeedBriefKey>
   'commission-clawback-review': 'commissionClawbackReview',
   'payroll-budget-overrun': 'payrollBudgetOverrun',
   'hiring-budget-alert': 'hiringBudgetAlert',
+  'global-payroll-draft-open': 'globalPayrollDraftOpen',
+  'global-payroll-missing-payout-details': 'globalPayrollMissingPayoutDetails',
 };
 
 function buildActionFeedBrief(
@@ -1826,6 +1828,7 @@ async function hrActionFeedForManager(
   todayVn: string,
   windowDays: number,
   legalEntityId?: string,
+  localizationPack: 'vn' | 'global' = 'vn',
 ): Promise<{ items: HrActionFeedItem[]; pliPeriod: string | null }> {
   const items: HrActionFeedItem[] = [];
   const todayCal = parseIsoCalendarDate(todayVn);
@@ -2126,27 +2129,29 @@ async function hrActionFeedForManager(
     });
   }
 
-  // Unlocked draft payroll runs
-  const draftPayrollRow = await ctx.trx
-    .selectFrom('ludy_hr.payroll_run')
-    .select(sql<number>`pg_catalog.count(*)::int`.as('total'))
-    .where('org_id', '=', ctx.orgId)
-    .where('status', '=', 'draft')
-    .where(leFilterSql('legal_entity_id', legalEntityId))
-    .executeTakeFirst();
-  const draftPayrollCount = Number(draftPayrollRow?.total ?? 0);
-  if (draftPayrollCount > 0) {
-    items.push({
-      id: 'draft-payroll-runs',
-      category: 'draft_payroll_runs',
-      bucket: 'attention',
-      count: draftPayrollCount,
-      dueDate: null,
-      daysRemaining: null,
-      href: '/hr/payroll',
-      tabHint: 'payroll_runs',
-      severity: 'warn',
-    });
+  // Unlocked draft payroll runs (VN orgs; Global orgs emit dedicated `global-payroll-draft-open` watch)
+  if (localizationPack !== 'global') {
+    const draftPayrollRow = await ctx.trx
+      .selectFrom('ludy_hr.payroll_run')
+      .select(sql<number>`pg_catalog.count(*)::int`.as('total'))
+      .where('org_id', '=', ctx.orgId)
+      .where('status', '=', 'draft')
+      .where(leFilterSql('legal_entity_id', legalEntityId))
+      .executeTakeFirst();
+    const draftPayrollCount = Number(draftPayrollRow?.total ?? 0);
+    if (draftPayrollCount > 0) {
+      items.push({
+        id: 'draft-payroll-runs',
+        category: 'draft_payroll_runs',
+        bucket: 'attention',
+        count: draftPayrollCount,
+        dueDate: null,
+        daysRemaining: null,
+        href: '/hr/payroll',
+        tabHint: 'payroll_runs',
+        severity: 'warn',
+      });
+    }
   }
 
   // Open appraisal cycles
@@ -2336,6 +2341,10 @@ async function hrActionFeedForManager(
       managedLocationIds: new Set<string>(),
       legalEntityId,
     }),
+    // Stage 40 S40-2 (#11626): Deterministic content-free Global Mode payroll watches (emitted ONLY for `global` orgs; zero amounts/PII, llmCost: 0).
+    ...(localizationPack === 'global'
+      ? [appendGlobalPayrollWatches(ctx, items, legalEntityId)]
+      : []),
   ]);
 
   return { items, pliPeriod };
@@ -2910,6 +2919,73 @@ async function appendBudgetWatches(
   }
 }
 
+async function appendGlobalPayrollWatches(
+  ctx: QueryContext,
+  items: HrActionFeedItem[],
+  legalEntityId?: string,
+): Promise<void> {
+  // Strictly content-free presence & count queries (llmCost: 0, zero amounts, zero PII, zero ctx.openMany).
+  const [draftRow, missingPayoutRow] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_hr.payroll_run')
+      .select(sql<number>`pg_catalog.count(*)::int`.as('total'))
+      .where('org_id', '=', ctx.orgId)
+      .where('localization_pack', '=', 'global')
+      .where('status', '=', 'draft')
+      .where(leFilterSql('legal_entity_id', legalEntityId))
+      .executeTakeFirst(),
+    ctx.trx
+      .selectFrom('ludy_hr.payroll_run as r')
+      .innerJoin('ludy_hr.payroll_line as l', (j) =>
+        j.onRef('l.org_id', '=', 'r.org_id').onRef('l.run_id', '=', 'r.id'),
+      )
+      .innerJoin('ludy_hr.payroll_employee as e', (j) =>
+        j.onRef('e.org_id', '=', 'l.org_id').onRef('e.id', '=', 'l.employee_id'),
+      )
+      .select(sql<number>`pg_catalog.count(DISTINCT l.employee_id)::int`.as('total'))
+      .where('r.org_id', '=', ctx.orgId)
+      .where('r.localization_pack', '=', 'global')
+      .where('r.status', 'in', ['draft', 'approved'])
+      .where('l.kind', '=', 'pay')
+      .where('l.status', '=', 'calculated')
+      .where('l.net', '>', '0')
+      .where((eb) =>
+        eb.or([eb('e.erased_at', 'is not', null), eb('e.bank_account_sealed', 'is', null)]),
+      )
+      .where(leFilterSql('r.legal_entity_id', legalEntityId))
+      .executeTakeFirst(),
+  ]);
+
+  const draftCount = Number(draftRow?.total ?? 0);
+  if (draftCount > 0) {
+    items.push({
+      id: 'global-payroll-draft-open',
+      category: 'global_payroll_draft_open',
+      bucket: 'attention',
+      count: draftCount,
+      dueDate: null,
+      daysRemaining: null,
+      href: '/hr/payroll',
+      tabHint: 'global_close',
+      severity: 'warn',
+    });
+  }
+
+  const missingPayoutCount = Number(missingPayoutRow?.total ?? 0);
+  if (missingPayoutCount > 0) {
+    items.push({
+      id: 'global-payroll-missing-payout-details',
+      category: 'global_payroll_missing_payout_details',
+      bucket: 'attention',
+      count: missingPayoutCount,
+      dueDate: null,
+      daysRemaining: null,
+      href: '/hr/employees',
+      severity: 'warn',
+    });
+  }
+}
+
 async function hrActionFeedForL1Manager(
   ctx: QueryContext,
   userId: string,
@@ -3084,7 +3160,7 @@ export const hrActionFeed = defineQuery({
 
     const tenant = await ctx.trx
       .selectFrom('ludy_kernel.tenant')
-      .select(['status', 'apps_off'])
+      .select(['status', 'apps_off', 'localization_pack'])
       .where('org_id', '=', ctx.orgId)
       .executeTakeFirst();
     if (!tenant || tenant.status !== 'active' || tenant.apps_off.includes('hr')) {
@@ -3092,7 +3168,13 @@ export const hrActionFeed = defineQuery({
     }
 
     if (ctx.role === 'owner' || ctx.role === 'admin') {
-      const { items, pliPeriod } = await hrActionFeedForManager(ctx, todayVn, windowDays, input.legalEntityId);
+      const { items, pliPeriod } = await hrActionFeedForManager(
+        ctx,
+        todayVn,
+        windowDays,
+        input.legalEntityId,
+        tenant.localization_pack === 'global' ? 'global' : 'vn',
+      );
       const sorted = sortActionFeedItems(items);
       return zHrActionFeedResult.parse({
         todayVn,

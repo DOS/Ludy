@@ -307,18 +307,18 @@ describe('Stage 40 international posting maps (us_gaap, uk_gaap, ifrs_sme) (#116
 
       const cMap = CONTRACTOR_POSTING_MAPS[regime];
       expect(Object.keys(cMap.expense).sort()).toEqual([...PAY_FUNCTIONS].sort());
-      expect(cMap.payable).toEqual({ '3388': '2000', '1121': '1010', '1111': '1000' });
+      expect(cMap.payable).toEqual({ '3388': '2390', '1121': '1010', '1111': '1000' });
       const cPosting = buildContractorPostingLines({
         regime,
         payableChoice: '3388',
         currency: 'USD',
         items: [{ costFunction: 'sales', grossAmount: '2000.00', pitAmount: '200.00', netAmount: '1800.00' }],
       });
-      expect(cPosting.payableAccount).toBe('2000');
+      expect(cPosting.payableAccount).toBe('2390');
       expect(cPosting.lines).toEqual([
         { account: '6100', debit: '2000.00', credit: '0' },
         { account: '2220', debit: '0', credit: '200.00' },
-        { account: '2000', debit: '0', credit: '1800.00' },
+        { account: '2390', debit: '0', credit: '1800.00' },
       ]);
     }
   });

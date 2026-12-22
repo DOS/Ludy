@@ -462,6 +462,8 @@ export const AI_FEATURES = {
   'hr.commission_brief': 'hr',
   // Ly's pseudonymized payroll budget vs actual & 3/6/12-month cash-outflow brief (#11136 Stage 39D S39D-2): reads D1..Dn department aliases, B1..Bn branch aliases, decimal totals, percentages, YYYY-MM months, and closed check codes only (0 employee names/PII, 0 real department/branch names, 0 IDs); tainted output, human approval required, deterministic AI-off fallback.
   'hr.budget_brief': 'hr',
+  // Ly's pseudonymized Global Mode multi-currency payroll checks & narrative brief (#11626 Stage 40 S40-2): reads E1..En employee aliases, ISO 4217 currency code, decimal totals, percentages, YYYY-MM months, and closed check codes only (0 employee names/PII, 0 bank accounts, 0 IDs); tainted output, human approval required, deterministic EN/VI AI-off fallback.
+  'hr.global_payroll_brief': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.
