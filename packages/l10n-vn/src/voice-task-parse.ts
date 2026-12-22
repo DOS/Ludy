@@ -1,0 +1,538 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Deterministic Vietnamese (with or without diacritics) and English Voice-to-Task transcript parser (#11627).
+// Zero AI calls, zero async I/O, pure synchronous TypeScript building on parseTodoQuickAdd.
+
+import { assertValidTimeZone } from './time-zone.ts';
+import { parseTodoQuickAdd } from './todo-quick-add.ts';
+
+export const VOICE_TASK_TRANSCRIPT_MAX = 2000;
+export const VOICE_TASK_TITLE_MAX = 300;
+export const VOICE_TASK_CHECKLIST_MAX = 20;
+export const VOICE_TASK_CHECKLIST_ITEM_MAX = 200;
+export const DEFAULT_VOICE_TASK_TIMEZONE = 'Asia/Ho_Chi_Minh';
+
+export type VoiceTaskTodoPriority = 1 | 2 | 3 | 4;
+export type VoiceTaskProjectPriority = 'urgent' | 'high' | 'medium' | 'low' | 'none';
+
+interface VoiceTaskTargetCandidate {
+  id: string;
+  name: string;
+}
+
+interface VoiceTaskHintMatch {
+  id: string;
+  name: string;
+  matchedText: string;
+}
+
+interface VoiceTaskParseOptions {
+  now?: Date | undefined;
+  timezone?: string | undefined;
+  timeZone?: string | undefined;
+  locale?: 'vi' | 'en' | undefined;
+  projects?: readonly VoiceTaskTargetCandidate[] | undefined;
+  lists?: readonly VoiceTaskTargetCandidate[] | undefined;
+}
+
+interface VoiceTaskParseResult {
+  transcript: string;
+  title: string;
+  description: string;
+  dueOn: string | null;
+  dueTime: string | null;
+  dueAt: string | null;
+  remindAt: string | null;
+  timezone: string;
+  todoPriority: VoiceTaskTodoPriority;
+  projectPriority: VoiceTaskProjectPriority;
+  hasExplicitPriority: boolean;
+  checklist: string[];
+  tags: string[];
+  projectHint: VoiceTaskHintMatch | null;
+  listHint: VoiceTaskHintMatch | null;
+  suggestedTarget: 'todo' | 'project_task';
+}
+
+const EM_OR_EN_DASH_RE = /[\u2013\u2014]/g;
+
+function stripControlChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if ((code >= 0 && code <= 8) || code === 11 || code === 12 || (code >= 14 && code <= 31) || code === 127) {
+      out += ' ';
+    } else {
+      out += raw[i]!;
+    }
+  }
+  return out;
+}
+
+/** Maps a personal to-do priority (1..4) into a project task priority enum. */
+export function todoPriorityToProjectPriority(
+  priority: VoiceTaskTodoPriority | null | undefined,
+): VoiceTaskProjectPriority {
+  if (priority === 1) return 'urgent';
+  if (priority === 2) return 'high';
+  if (priority === 3) return 'medium';
+  if (priority === 4) return 'low';
+  return 'none';
+}
+
+/** Maps a project task priority enum into a personal to-do priority (1..4). */
+export function projectPriorityToTodoPriority(
+  priority: VoiceTaskProjectPriority | null | undefined,
+): VoiceTaskTodoPriority {
+  if (priority === 'urgent') return 1;
+  if (priority === 'high') return 2;
+  if (priority === 'medium') return 3;
+  return 4;
+}
+
+function foldVn(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase();
+}
+
+function normalizeLookup(text: string): string {
+  return foldVn(text)
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
+function escapeRegExp(raw: string): string {
+  return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function cleanTextFragment(raw: string, maxLen: number): string {
+  return stripControlChars(raw)
+    .replace(EM_OR_EN_DASH_RE, '-')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s,.;:\u2013\u2014•*-]+/, '')
+    .replace(/[\s,.;:-]+$/, '')
+    .trim()
+    .slice(0, maxLen)
+    .trim();
+}
+
+function normalizeTranscript(raw: string): string {
+  return stripControlChars(raw.replace(/\r\n?/g, '\n'))
+    .replace(EM_OR_EN_DASH_RE, '-')
+    .trim()
+    .slice(0, VOICE_TASK_TRANSCRIPT_MAX)
+    .trim();
+}
+
+function dedupeChecklist(items: readonly string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of items) {
+    const cleaned = cleanTextFragment(
+      item.replace(/^(?:(?:bước|buoc|step)\s*\d+\s*[:.)-]?|\d+\s*[.)]|[-*•])\s*/iu, ''),
+      VOICE_TASK_CHECKLIST_ITEM_MAX,
+    );
+    if (!cleaned) continue;
+    const key = foldVn(cleaned);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+    if (out.length >= VOICE_TASK_CHECKLIST_MAX) break;
+  }
+  return out;
+}
+
+function splitChecklistBody(body: string, explicitCue: boolean): string[] {
+  const trimmed = body.trim();
+  if (!trimmed) return [];
+
+  // 1. Explicit numbered items ("1. ... 2. ...", "1) ... 2) ...") or spoken "bước 1 ... bước 2 ..."
+  const numberedMarkerRe =
+    /(?:^|[\s,;.\n])(?:(?:bước|buoc|step)\s*\d+\s*[:.)-]?|\d+\s*[.)])(?=\s+\S)/giu;
+  const numberedMatches = [...trimmed.matchAll(numberedMarkerRe)];
+  if (numberedMatches.length >= 2) {
+    const parts: string[] = [];
+    for (let i = 0; i < numberedMatches.length; i += 1) {
+      const m = numberedMatches[i]!;
+      const start = (m.index ?? 0) + m[0].length;
+      const end = i + 1 < numberedMatches.length ? (numberedMatches[i + 1]!.index ?? trimmed.length) : trimmed.length;
+      const seg = trimmed.slice(start, end).trim();
+      if (seg) parts.push(seg);
+    }
+    return dedupeChecklist(parts);
+  }
+
+  // 2. Multiline bullet/dash lines
+  const lines = trimmed
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  if (lines.length >= 2) {
+    const bulletLines = lines.filter((line) => /^(?:[-*•]|\d+[.)]|(?:bước|buoc|step)\s*\d+)/iu.test(line));
+    if (explicitCue || bulletLines.length >= 2) {
+      return dedupeChecklist(lines);
+    }
+  }
+
+  // 3. Explicit cue followed by semicolon / comma / "và" / "and" separated items
+  if (explicitCue) {
+    if (trimmed.includes(';')) {
+      return dedupeChecklist(trimmed.split(';'));
+    }
+    const commaParts = trimmed
+      .split(/\s*,\s*|\s+(?:và|va|and)\s+/iu)
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    if (commaParts.length >= 2) {
+      return dedupeChecklist(commaParts);
+    }
+    if (lines.length === 1 && lines[0]) {
+      return dedupeChecklist([lines[0]]);
+    }
+  }
+
+  return [];
+}
+
+function extractChecklist(transcript: string): { header: string; checklist: string[] } {
+  // Explicit VI/EN checklist introducers
+  const cuePatterns: readonly RegExp[] = [
+    /(?:^|[\s,.;(\n])((?:bao\s+gồm|bao\s+gom|gồm|gom)\s+(?:các\s+bước|cac\s+buoc|các\s+đầu\s+việc|cac\s+dau\s+viec|các\s+việc|cac\s+viec))\s*[:,-]?\s*/iu,
+    /(?:^|[\s,.;(\n])((?:các\s+bước|cac\s+buoc|danh\s+sách\s+kiểm\s+tra|danh\s+sach\s+kiem\s+tra|đầu\s+việc|dau\s+viec))\s*[:,-]\s*/iu,
+    /(?:^|[\s,.;(\n])((?:with\s+|including\s+)?(?:checklist|subtasks|sub-tasks|action\s+steps|steps))\s*[:,-]\s*/iu,
+    /(?:^|[\s,.;(\n])((?:gồm|gom)\s*[:,-]?)\s*(?=(?:1\s*[.)]|(?:bước|buoc)\s*1\b))/iu,
+  ];
+
+  for (const re of cuePatterns) {
+    const match = re.exec(transcript);
+    if (!match) continue;
+    const cueStart = match.index;
+    const bodyStart = cueStart + match[0].length;
+    const body = transcript.slice(bodyStart);
+    const items = splitChecklistBody(body, true);
+    if (items.length > 0) {
+      const header = transcript.slice(0, cueStart).trim();
+      return { header, checklist: items };
+    }
+  }
+
+  // Implicit inline numbered list ("... 1. Foo 2. Bar")
+  const inlineFirstNum = /(?:^|[\s,.;:\n])(?:(?:bước|buoc|step)\s*1\s*[:.)-]?|1\s*[.)])(?=\s+\S)/iu.exec(
+    transcript,
+  );
+  if (inlineFirstNum) {
+    const start = inlineFirstNum.index;
+    const body = transcript.slice(start);
+    const items = splitChecklistBody(body, false);
+    if (items.length >= 2) {
+      const header = transcript.slice(0, start).trim();
+      return { header, checklist: items };
+    }
+  }
+
+  // Implicit multiline bullet list ("\n- Foo\n- Bar")
+  const lines = transcript.split('\n');
+  const firstBulletIdx = lines.findIndex((line, idx) => idx > 0 && /^(?:[-*•]|\d+[.)])\s+\S/u.test(line.trim()));
+  if (firstBulletIdx > 0) {
+    const body = lines.slice(firstBulletIdx).join('\n');
+    const items = splitChecklistBody(body, false);
+    if (items.length >= 2) {
+      const header = lines.slice(0, firstBulletIdx).join(' ').trim();
+      return { header, checklist: items };
+    }
+  }
+
+  return { header: transcript, checklist: [] };
+}
+
+interface CandidateMatchResult {
+  match: VoiceTaskHintMatch | null;
+  cleanedText: string;
+}
+
+function buildFoldedIndexMap(text: string): { folded: string; toOrigStart: number[]; toOrigEnd: number[] } {
+  let folded = '';
+  const toOrigStart: number[] = [];
+  const toOrigEnd: number[] = [];
+  let idx = 0;
+  while (idx < text.length) {
+    const cp = text.codePointAt(idx)!;
+    const ch = String.fromCodePoint(cp);
+    const step = ch.length;
+    const foldedChar = foldVn(ch);
+    for (let k = 0; k < foldedChar.length; k += 1) {
+      folded += foldedChar[k]!;
+      toOrigStart.push(idx);
+      toOrigEnd.push(idx + step);
+    }
+    idx += step;
+  }
+  return { folded, toOrigStart, toOrigEnd };
+}
+
+function matchCandidateHint(
+  text: string,
+  candidates: readonly VoiceTaskTargetCandidate[] | undefined,
+  cuePrefixes: readonly string[],
+): CandidateMatchResult {
+  if (!candidates || candidates.length === 0 || !text.trim()) {
+    return { match: null, cleanedText: text };
+  }
+
+  const normalizedCandidates = candidates
+    .map((c) => ({
+      id: c.id,
+      name: c.name,
+      norm: normalizeLookup(c.name),
+    }))
+    .filter((c) => c.norm.length >= 2)
+    .sort((a, b) => b.norm.length - a.norm.length);
+
+  if (normalizedCandidates.length === 0) {
+    return { match: null, cleanedText: text };
+  }
+
+  const { folded, toOrigStart, toOrigEnd } = buildFoldedIndexMap(text);
+  const prefixAlternation = cuePrefixes.map(escapeRegExp).join('|');
+
+  // Pass 1: explicit spoken routing cue + candidate name (strips routing phrase cleanly from title)
+  for (const cand of normalizedCandidates) {
+    const wordsPattern = cand.norm.split(' ').map(escapeRegExp).join('[\\s\\-_]+');
+    const explicitRe = new RegExp(
+      `(?:^|(?<=[\\s,.;:(]))(?:(?:cho|thuoc|trong|vao|o|for|in|to|under)\\s+)?(?:${prefixAlternation})\\s+(?:["'“”]?)(${wordsPattern})(?:["'“”]?)(?=$|[\\s,.;:!?)]|$)`,
+      'iu',
+    );
+    const m = explicitRe.exec(folded);
+    if (!m) continue;
+    const startIdx = toOrigStart[m.index] ?? 0;
+    const endFoldedPos = m.index + m[0].length - 1;
+    const endIdx = toOrigEnd[endFoldedPos] ?? text.length;
+    const matchedText = text.slice(startIdx, endIdx).trim();
+    const cleaned = `${text.slice(0, startIdx)} ${text.slice(endIdx)}`.replace(/\s+/g, ' ').trim();
+    return {
+      match: { id: cand.id, name: cand.name, matchedText },
+      cleanedText: cleaned,
+    };
+  }
+
+  // Pass 2: best-effort exact candidate name match in text (keeps title intact when no explicit cue)
+  for (const cand of normalizedCandidates) {
+    if (cand.norm.length < 3) continue;
+    const wordsPattern = cand.norm.split(' ').map(escapeRegExp).join('[\\s\\-_]+');
+    const bareRe = new RegExp(`(?:^|(?<=[\\s,.;:("']))(${wordsPattern})(?=$|[\\s,.;:!?)"'])`, 'iu');
+    const m = bareRe.exec(folded);
+    if (!m) continue;
+    const startIdx = toOrigStart[m.index] ?? 0;
+    const endFoldedPos = m.index + m[0].length - 1;
+    const endIdx = toOrigEnd[endFoldedPos] ?? text.length;
+    const matchedText = text.slice(startIdx, endIdx).trim();
+    return {
+      match: { id: cand.id, name: cand.name, matchedText },
+      cleanedText: text,
+    };
+  }
+
+  return { match: null, cleanedText: text };
+}
+
+interface PriorityExtraction {
+  todoPriority: VoiceTaskTodoPriority;
+  projectPriority: VoiceTaskProjectPriority;
+  hasExplicitPriority: boolean;
+  cleanedText: string;
+}
+
+interface PriorityRule {
+  re: RegExp;
+  todoPriority: VoiceTaskTodoPriority;
+  projectPriority: VoiceTaskProjectPriority;
+}
+
+const VOICE_PRIORITY_RULES_COMMON: readonly PriorityRule[] = [
+  {
+    re: /(?:^|(?<=[\s,.;:(]))(?:rất\s+gấp|rat\s+gap|cực\s+gấp|cuc\s+gap|gấp\s+lắm|gap\s+lam|khẩn\s+cấp|khan\s+cap|ưu\s+tiên\s+khẩn(?:\s+cấp)?|uu\s+tien\s+khan(?:\s+cap)?|urgent(?:\s+priority)?|priority\s*[:=]?\s*urgent|asap|critical(?:\s+priority)?)(?=$|[\s,.;:!?)])/iu,
+    todoPriority: 1,
+    projectPriority: 'urgent',
+  },
+  {
+    re: /(?:^|(?<=[\s,.;:(]))gấp(?=$|[\s,.;:!?)])/iu,
+    todoPriority: 1,
+    projectPriority: 'urgent',
+  },
+  {
+    re: /(?:^|(?<=[\s,.;:(]))(?:ưu\s+tiên\s+cao|uu\s+tien\s+cao|quan\s+trọng|quan\s+trong|high\s+priority|priority\s*[:=]?\s*high|important)(?=$|[\s,.;:!?)])/iu,
+    todoPriority: 2,
+    projectPriority: 'high',
+  },
+  {
+    re: /(?:^|(?<=[\s,.;:(]))(?:ưu\s+tiên\s+trung\s+bình|uu\s+tien\s+trung\s+binh|medium\s+priority|priority\s*[:=]?\s*medium|normal\s+priority)(?=$|[\s,.;:!?)])/iu,
+    todoPriority: 3,
+    projectPriority: 'medium',
+  },
+  {
+    re: /(?:^|(?<=[\s,.;:(]))(?:ưu\s+tiên\s+thấp|uu\s+tien\s+thap|không\s+gấp|khong\s+gap|low\s+priority|priority\s*[:=]?\s*low)(?=$|[\s,.;:!?)])/iu,
+    todoPriority: 4,
+    projectPriority: 'low',
+  },
+];
+
+// Diacritic-free Vietnamese "gap" (= gấp) is gated away from English locale so "cash gap" / "UI gap" never misparses.
+const VN_ASCII_GAP_RULE: PriorityRule = {
+  re: /(?:^|(?<=[\s,.;:(]))(?<![\p{L}])gap(?![\p{L}])(?=$|[\s,.;:!?)])/iu,
+  todoPriority: 1,
+  projectPriority: 'urgent',
+};
+
+function extractSpokenPriority(text: string, locale?: 'vi' | 'en'): PriorityExtraction | null {
+  const nfc = text.normalize('NFC');
+  // Avoid matching "không gấp" as urgent "gấp": test "không gấp" before standalone "gấp".
+  const notUrgentRe =
+    /(?:^|(?<=[\s,.;:(]))(?:không\s+gấp|khong\s+gap|not\s+urgent)(?=$|[\s,.;:!?)])/iu;
+  const notUrgentMatch = notUrgentRe.exec(nfc);
+  if (notUrgentMatch) {
+    const cleaned = `${nfc.slice(0, notUrgentMatch.index)} ${nfc.slice(notUrgentMatch.index + notUrgentMatch[0].length)}`
+      .replace(/\s+/g, ' ')
+      .trim();
+    return {
+      todoPriority: 4,
+      projectPriority: 'low',
+      hasExplicitPriority: true,
+      cleanedText: cleaned,
+    };
+  }
+
+  const rules = locale === 'en' ? VOICE_PRIORITY_RULES_COMMON : [
+    VOICE_PRIORITY_RULES_COMMON[0]!,
+    VOICE_PRIORITY_RULES_COMMON[1]!,
+    VN_ASCII_GAP_RULE,
+    ...VOICE_PRIORITY_RULES_COMMON.slice(2),
+  ];
+
+  for (const rule of rules) {
+    const m = rule.re.exec(nfc);
+    if (!m) continue;
+    const start = m.index;
+    const end = start + m[0].length;
+    // Strip optional enclosing parentheses like "(gấp)" cleanly.
+    const before = nfc.slice(0, start);
+    const after = nfc.slice(end);
+    let cleaned: string;
+    if (before.endsWith('(') && after.startsWith(')')) {
+      cleaned = `${before.slice(0, -1)} ${after.slice(1)}`;
+    } else {
+      cleaned = `${before} ${after}`;
+    }
+    return {
+      todoPriority: rule.todoPriority,
+      projectPriority: rule.projectPriority,
+      hasExplicitPriority: true,
+      cleanedText: cleaned.replace(/\s+/g, ' ').trim(),
+    };
+  }
+  return null;
+}
+
+/**
+ * Deterministically parses a Vietnamese or English spoken task transcript into structured
+ * title, due date/time, priority, checklist items, and caller-scoped project/list hints.
+ */
+export function parseVoiceTaskTranscript(
+  rawTranscript: string,
+  options: VoiceTaskParseOptions = {},
+): VoiceTaskParseResult {
+  const now = options.now ?? new Date();
+  const timezone = options.timezone ?? options.timeZone ?? DEFAULT_VOICE_TASK_TIMEZONE;
+  assertValidTimeZone(timezone);
+
+  const transcript = normalizeTranscript(rawTranscript);
+  if (!transcript) {
+    return {
+      transcript: '',
+      title: '',
+      description: '',
+      dueOn: null,
+      dueTime: null,
+      dueAt: null,
+      remindAt: null,
+      timezone,
+      todoPriority: 4,
+      projectPriority: 'none',
+      hasExplicitPriority: false,
+      checklist: [],
+      tags: [],
+      projectHint: null,
+      listHint: null,
+      suggestedTarget: 'todo',
+    };
+  }
+
+  const { header, checklist } = extractChecklist(transcript);
+  let working = header || checklist[0] || transcript;
+
+  // Match caller-provided project and list hints (explicit cues strip routing phrase cleanly)
+  const projectMatch = matchCandidateHint(working, options.projects, ['du an', 'project']);
+  working = projectMatch.cleanedText;
+
+  const listMatch = matchCandidateHint(working, options.lists, ['danh sach', 'list']);
+  working = listMatch.cleanedText;
+
+  // Run parseTodoQuickAdd for dates, times, !p1..p4 priority, #tags, and /List tokens
+  const quick = parseTodoQuickAdd(working, { now, timeZone: timezone });
+
+  // Match /ListName token from parseTodoQuickAdd against caller's lists when no explicit list hint matched yet
+  let finalListHint = listMatch.match;
+  if (!finalListHint && quick.listName && options.lists && options.lists.length > 0) {
+    const targetNorm = normalizeLookup(quick.listName);
+    const matched = options.lists.find((l) => normalizeLookup(l.name) === targetNorm);
+    if (matched) {
+      finalListHint = { id: matched.id, name: matched.name, matchedText: `/${quick.listName}` };
+    }
+  }
+
+  let titleCandidate = quick.title;
+  let todoPriority: VoiceTaskTodoPriority = quick.priority ?? 4;
+  let projectPriority: VoiceTaskProjectPriority =
+    quick.priority !== null ? todoPriorityToProjectPriority(quick.priority) : 'none';
+  let hasExplicitPriority = quick.priority !== null;
+
+  if (!hasExplicitPriority) {
+    const spokenPriority = extractSpokenPriority(titleCandidate, options.locale);
+    if (spokenPriority) {
+      todoPriority = spokenPriority.todoPriority;
+      projectPriority = spokenPriority.projectPriority;
+      hasExplicitPriority = true;
+      if (cleanTextFragment(spokenPriority.cleanedText, VOICE_TASK_TITLE_MAX).length > 0) {
+        titleCandidate = spokenPriority.cleanedText;
+      }
+    }
+  }
+
+  let title = cleanTextFragment(titleCandidate, VOICE_TASK_TITLE_MAX);
+  if (!title) {
+    title = cleanTextFragment(header || checklist[0] || transcript, VOICE_TASK_TITLE_MAX);
+  }
+
+  const suggestedTarget: 'todo' | 'project_task' = projectMatch.match !== null ? 'project_task' : 'todo';
+
+  return {
+    transcript,
+    title,
+    description: '',
+    dueOn: quick.dueOn,
+    dueTime: quick.dueTime,
+    dueAt: quick.dueAt,
+    remindAt: quick.remindAt,
+    timezone,
+    todoPriority,
+    projectPriority,
+    hasExplicitPriority,
+    checklist,
+    tags: quick.tags,
+    projectHint: projectMatch.match,
+    listHint: finalListHint,
+    suggestedTarget,
+  };
+}

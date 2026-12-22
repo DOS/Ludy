@@ -1,0 +1,546 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Frontend unit, SSR, and mounted FakeDomNode tests for Wave 36D Slice 2 (#11627):
+// Mobile-First Voice-to-Task Capture Sheet, Web Speech adapter, Quick Bar & Projects mounting,
+// staleness fencing, and deep VI/EN i18n parity.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, type ReactElement, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { IntlProvider } from 'use-intl';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_TIME_ZONE, type ProjectVoiceCaptureResult } from '@ludy/kernel-contract';
+import { en } from '../src/i18n/messages/en.ts';
+import { vi as viMessages } from '../src/i18n/messages/vi.ts';
+import { catalog } from '../src/i18n/runtime.ts';
+import { bumpCacheEpoch } from '../src/lib/cache-epoch.ts';
+import {
+  createVoiceSpeechSession,
+  isVoiceSpeechSupported,
+  mapSpeechRecognitionError,
+  voiceSpeechLocaleFor,
+  type SpeechRecognitionLike,
+  type VoiceSpeechState,
+} from '../src/lib/voice-speech.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason?: unknown) => void;
+}
+
+function createDeferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+const state = vi.hoisted(() => ({
+  client: null as unknown as QueryClient,
+  currentOrg: 'org-a' as string | null,
+  calls: [] as Array<{ route: string; input: unknown }>,
+  handlers: new Map<string, (input: unknown) => Promise<unknown>>(),
+  toasts: [] as Array<{ message: string; tone?: string | undefined }>,
+}));
+
+vi.mock('../src/lib/toast.ts', () => ({
+  toast: (message: string, tone?: string) => {
+    state.toasts.push({ message, tone });
+    return 1;
+  },
+}));
+
+vi.mock('@ludy/ui/components/sheet', () => ({
+  Sheet: ({ open, children }: { open?: boolean; children?: ReactNode }) => (open ? <>{children}</> : null),
+  SheetContent: ({
+    children,
+    closeLabel: _c,
+    ...rest
+  }: { children?: ReactNode; closeLabel?: string } & Record<string, unknown>) => (
+    <div role="dialog" {...rest}>
+      {children}
+    </div>
+  ),
+  SheetHeader: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => (
+    <div {...rest}>{children}</div>
+  ),
+  SheetTitle: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => (
+    <h2 {...rest}>{children}</h2>
+  ),
+  SheetDescription: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => (
+    <p {...rest}>{children}</p>
+  ),
+  SheetBody: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => (
+    <div {...rest}>{children}</div>
+  ),
+  SheetFooter: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => (
+    <div {...rest}>{children}</div>
+  ),
+}));
+
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  state.client = new QC({
+    defaultOptions: {
+      queries: {
+        retry: false,
+        staleTime: Number.POSITIVE_INFINITY,
+        refetchOnMount: false,
+        refetchOnWindowFocus: false,
+      },
+      mutations: { retry: false },
+    },
+  });
+  const invoke = (route: string, input: unknown) => {
+    state.calls.push({ route, input });
+    const handler = state.handlers.get(route);
+    if (handler) return handler(input);
+    return Promise.resolve({});
+  };
+  const node = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'call') {
+          return (input: unknown) => invoke(path.join('.'), input);
+        }
+        if (prop === 'queryOptions') {
+          return (opts?: { input?: unknown }) => ({
+            queryKey: [...path, opts?.input ?? null],
+            queryFn: () =>
+              Promise.resolve(state.client.getQueryData([...path, opts?.input ?? null]) ?? null),
+            enabled: false,
+          });
+        }
+        if (prop === 'key') return () => path;
+        return node([...path, prop]);
+      },
+      apply: (_t, _thisArg, args: unknown[]) => invoke(path.join('.'), args[0]),
+    });
+  return {
+    orpc: node([]),
+    client: node([]),
+    queryClient: state.client,
+    errorMessage: (err: unknown) => (err instanceof Error ? err.message : String(err)),
+    getCurrentOrg: () => state.currentOrg,
+    setCurrentOrg: (slug: string | null) => {
+      state.currentOrg = slug;
+    },
+  };
+});
+
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
+const { VoiceTaskCaptureSheet } = await import(
+  '../src/components/projects/voice-task-capture-sheet.tsx'
+);
+
+const PROJ_1 = '11111111-1111-4111-8111-111111111111';
+const LIST_1 = '22222222-2222-4222-8222-222222222222';
+
+const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+function setFieldValue(node: FakeDomNode, nextValue: string): void {
+  if (node.tagName === 'INPUT' && node.type === '') node.type = 'text';
+  valueSetter.call(node, nextValue);
+  node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+  node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+}
+
+function collectLeafKeys(obj: unknown, prefix = ''): string[] {
+  if (typeof obj !== 'object' || obj === null) return [prefix];
+  const out: string[] = [];
+  for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+    const next = prefix ? `${prefix}.${k}` : k;
+    if (typeof v === 'object' && v !== null && !Array.isArray(v)) {
+      out.push(...collectLeafKeys(v, next));
+    } else {
+      out.push(next);
+    }
+  }
+  return out.sort();
+}
+
+function collectLeafValues(obj: unknown): string[] {
+  if (typeof obj === 'string') return [obj];
+  if (typeof obj !== 'object' || obj === null) return [];
+  const out: string[] = [];
+  for (const v of Object.values(obj as Record<string, unknown>)) {
+    out.push(...collectLeafValues(v));
+  }
+  return out;
+}
+
+describe('Web Speech browser adapter (voice-speech.ts, #11627)', () => {
+  it('maps UI locales and error codes cleanly and reports unsupported when unavailable', () => {
+    expect(voiceSpeechLocaleFor('vi')).toBe('vi-VN');
+    expect(voiceSpeechLocaleFor('vi-VN')).toBe('vi-VN');
+    expect(voiceSpeechLocaleFor('en')).toBe('en-US');
+    expect(voiceSpeechLocaleFor('en-GB')).toBe('en-US');
+    expect(mapSpeechRecognitionError('not-allowed')).toBe('permission_denied');
+    expect(mapSpeechRecognitionError('audio-capture')).toBe('permission_denied');
+    expect(mapSpeechRecognitionError('no-speech')).toBe('no_speech');
+    expect(mapSpeechRecognitionError('network')).toBe('network');
+    expect(mapSpeechRecognitionError('unknown-code')).toBe('error');
+
+    const emptyHost = {};
+    expect(isVoiceSpeechSupported(emptyHost)).toBe(false);
+    const states: VoiceSpeechState[] = [];
+    const session = createVoiceSpeechSession({
+      lang: 'vi-VN',
+      windowRef: emptyHost,
+      onStateChange: (s) => states.push(s),
+      onTranscript: () => {},
+    });
+    expect(session.isSupported).toBe(false);
+    expect(session.start()).toBe(false);
+    expect(states).toEqual(['unsupported']);
+  });
+
+  it('streams live interim and final webkitSpeechRecognition transcripts and cleans up on dispose', () => {
+    let lastInstance: SpeechRecognitionLike & { started: boolean; aborted: boolean; stopped: boolean } | null = null;
+    function FakeRecognition(this: unknown) {
+      const instance: SpeechRecognitionLike & { started: boolean; aborted: boolean; stopped: boolean } = {
+        lang: '',
+        continuous: false,
+        interimResults: false,
+        maxAlternatives: 1,
+        onstart: null,
+        onresult: null,
+        onerror: null,
+        onend: null,
+        started: false,
+        aborted: false,
+        stopped: false,
+        start() {
+          instance.started = true;
+          instance.onstart?.();
+        },
+        stop() {
+          instance.stopped = true;
+          instance.onend?.();
+        },
+        abort() {
+          instance.aborted = true;
+        },
+      };
+      lastInstance = instance;
+      return instance;
+    }
+
+    const host = { webkitSpeechRecognition: FakeRecognition };
+    expect(isVoiceSpeechSupported(host)).toBe(true);
+
+    const states: VoiceSpeechState[] = [];
+    const transcripts: string[] = [];
+    const session = createVoiceSpeechSession({
+      lang: 'vi-VN',
+      windowRef: host,
+      onStateChange: (s) => states.push(s),
+      onTranscript: (u) => transcripts.push(u.combinedTranscript),
+    });
+
+    expect(session.start('Ghi chú')).toBe(true);
+    expect(lastInstance).not.toBeNull();
+    expect(lastInstance!.lang).toBe('vi-VN');
+    expect(lastInstance!.interimResults).toBe(true);
+    expect(states).toContain('listening');
+
+    lastInstance!.onresult?.({
+      results: {
+        length: 2,
+        0: { isFinal: true, length: 1, 0: { transcript: 'gửi báo giá' } },
+        1: { isFinal: false, length: 1, 0: { transcript: 'ngày mai' } },
+      },
+    });
+    expect(transcripts[transcripts.length - 1]).toBe('Ghi chú gửi báo giá ngày mai');
+
+    // Error classification
+    lastInstance!.onerror?.({ error: 'no-speech' });
+    expect(states[states.length - 1]).toBe('no_speech');
+
+    // Dispose aborts and detaches handlers so post-unmount callbacks cannot fire
+    session.dispose();
+    expect(lastInstance!.aborted).toBe(true);
+    expect(lastInstance!.onresult).toBeNull();
+    expect(lastInstance!.onerror).toBeNull();
+  });
+});
+
+describe('VoiceTaskCaptureSheet SSR, DOM, staleness guards, and VI/EN parity (#11627)', () => {
+  const domHarness = createScopedDomHarness();
+
+  beforeEach(() => {
+    state.calls.length = 0;
+    state.handlers.clear();
+    state.toasts.length = 0;
+    state.currentOrg = 'org-a';
+    state.client.clear();
+  });
+
+  afterEach(async () => {
+    await domHarness.teardownScopedDom();
+  });
+
+  function wrap(el: ReactElement, locale: 'vi' | 'en' = 'vi') {
+    return (
+      <QueryClientProvider client={state.client}>
+        <IntlProvider locale={locale} timeZone={DEFAULT_TIME_ZONE} messages={catalog(locale)}>
+          {el}
+        </IntlProvider>
+      </QueryClientProvider>
+    );
+  }
+
+  it('renders accessible sheet with >=44px targets and zero auto-spend on mount', () => {
+    const html = renderToStaticMarkup(
+      wrap(
+        <VoiceTaskCaptureSheet
+          open={true}
+          onOpenChange={() => {}}
+          orgSlug="org-a"
+          initialProjects={[{ id: PROJ_1, name: 'Gian hàng Q4' }]}
+          initialLists={[{ id: LIST_1, name: 'Kế toán' }]}
+          timeZoneOverride="Asia/Ho_Chi_Minh"
+        />,
+      ),
+    );
+
+    expect(html).toContain('data-testid="voice-task-capture-sheet"');
+    expect(html).toContain('role="dialog"');
+    expect(html).toContain('min-h-11');
+    expect(html).toContain('data-testid="voice-capture-record-btn"');
+    expect(html).toContain('data-testid="voice-capture-vy-btn"');
+    expect(html).toContain('data-testid="voice-capture-confirm-btn"');
+    expect(state.calls.filter((c) => c.route === 'projects.voiceCapture.structure')).toHaveLength(0);
+    expect(state.calls.filter((c) => c.route === 'notes.todos.create')).toHaveLength(0);
+    expect(state.calls.filter((c) => c.route === 'projects.createTask')).toHaveLength(0);
+
+    // Pre-seeded initialTranscript populates editable title & checklist immediately on mount
+    const seededHtml = renderToStaticMarkup(
+      wrap(
+        <VoiceTaskCaptureSheet
+          open={true}
+          onOpenChange={() => {}}
+          orgSlug="org-a"
+          initialProjects={[{ id: PROJ_1, name: 'Gian hàng Q4' }]}
+          initialLists={[{ id: LIST_1, name: 'Kế toán' }]}
+          initialTranscript="Gửi báo giá dự án Gian hàng Q4 gấp gồm các bước 1. Kiểm tra vật tư 2. Chốt giá"
+          timeZoneOverride="Asia/Ho_Chi_Minh"
+        />,
+      ),
+    );
+    expect(seededHtml).toContain('Gửi báo giá');
+    expect(seededHtml).toContain('Kiểm tra vật tư');
+    expect(seededHtml).toContain('Chốt giá');
+  });
+
+  it('parses transcript deterministically, runs @Vy on demand with staleness guard, and creates only on Confirm', async () => {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const deferredVy = createDeferred<ProjectVoiceCaptureResult>();
+    state.handlers.set('projects.voiceCapture.structure', () => deferredVy.promise);
+    state.handlers.set('projects.createTask', async () => ({ projectId: PROJ_1, taskId: 'task-1' }));
+    state.handlers.set('notes.todos.create', async () => ({ todoId: 'todo-1', revision: 1 }));
+
+    const createdItems: Array<{ target: string; title: string }> = [];
+    const onOpenChange = vi.fn();
+
+    await act(async () => {
+      root.render(
+        wrap(
+          <VoiceTaskCaptureSheet
+            open={true}
+            onOpenChange={onOpenChange}
+            orgSlug="org-a"
+            initialProjects={[{ id: PROJ_1, name: 'Gian hàng Q4' }]}
+            initialLists={[{ id: LIST_1, name: 'Kế toán' }]}
+            timeZoneOverride="Asia/Ho_Chi_Minh"
+            onCreated={(c) => createdItems.push(c)}
+          />,
+        ),
+      );
+    });
+
+    // Zero AI spend and zero writes on mount
+    expect(state.calls).toEqual([]);
+
+    // Paste transcript -> instant deterministic chips & checklist without AI call
+    const transcriptEl = container.querySelector('[data-testid="voice-capture-transcript"]')!;
+    await act(async () => {
+      setFieldValue(
+        transcriptEl,
+        'Ngày mai 9h gửi báo giá cho khách dự án Gian hàng Q4 gấp gồm các bước 1. Kiểm tra vật tư 2. Chốt đơn giá',
+      );
+    });
+    expect(container.querySelector('[data-testid="voice-chip-priority"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="voice-chip-checklist"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="voice-capture-step-0"]')).not.toBeNull();
+    expect(state.calls.filter((c) => c.route === 'projects.voiceCapture.structure')).toHaveLength(0);
+
+    // Tap "Nhờ Vy tách gọn" -> triggers on-demand metered call
+    const vyBtn = container.querySelector('[data-testid="voice-capture-vy-btn"]')!;
+    await act(async () => {
+      vyBtn.click();
+    });
+    expect(state.calls.filter((c) => c.route === 'projects.voiceCapture.structure')).toHaveLength(1);
+
+    // Bump cache epoch before Vy resolves -> stale response is discarded cleanly
+    bumpCacheEpoch(state.client);
+    await act(async () => {
+      deferredVy.resolve({
+        agent: 'gm',
+        operation: 'projects.voice_capture',
+        locale: 'vi',
+        timeZone: 'Asia/Ho_Chi_Minh',
+        draft: {
+          target: 'project_task',
+          projectId: PROJ_1,
+          projectName: 'Gian hàng Q4',
+          listId: null,
+          listName: null,
+          title: 'STALE TITLE MUST BE IGNORED',
+          description: '',
+          dueOn: '2026-12-23',
+          dueTime: '09:00',
+          todoPriority: 1,
+          projectPriority: 'urgent',
+          checklist: ['Stale step'],
+        },
+        notesEnabled: true,
+        canCreateTodo: true,
+        canCreateProjectTask: true,
+        projects: [{ id: PROJ_1, name: 'Gian hàng Q4' }],
+        lists: [{ id: LIST_1, name: 'Kế toán' }],
+        source: 'ai',
+        aiState: 'used',
+        tainted: true,
+        humanApprovalRequired: true,
+      });
+      await Promise.resolve();
+    });
+    const titleInput = container.querySelector('[data-testid="voice-capture-title"]')!;
+    expect(titleInput.value).not.toBe('STALE TITLE MUST BE IGNORED');
+
+    // Fresh @Vy structuring applies cleanly
+    state.handlers.set('projects.voiceCapture.structure', async () => ({
+      agent: 'gm',
+      operation: 'projects.voice_capture',
+      locale: 'vi',
+      timeZone: 'Asia/Ho_Chi_Minh',
+      draft: {
+        target: 'project_task',
+        projectId: PROJ_1,
+        projectName: 'Gian hàng Q4',
+        listId: null,
+        listName: null,
+        title: 'Gửi báo giá Gian hàng Q4',
+        description: 'Kiểm tra kỹ đơn giá trước khi gửi.',
+        dueOn: '2026-12-23',
+        dueTime: '09:00',
+        todoPriority: 1,
+        projectPriority: 'urgent',
+        checklist: ['Kiểm tra vật tư', 'Chốt đơn giá'],
+      },
+      notesEnabled: true,
+      canCreateTodo: true,
+      canCreateProjectTask: true,
+      projects: [{ id: PROJ_1, name: 'Gian hàng Q4' }],
+      lists: [{ id: LIST_1, name: 'Kế toán' }],
+      source: 'ai',
+      aiState: 'used',
+      tainted: true,
+      humanApprovalRequired: true,
+    }));
+
+    await act(async () => {
+      vyBtn.click();
+      await Promise.resolve();
+    });
+    expect(titleInput.value).toBe('Gửi báo giá Gian hàng Q4');
+    expect(container.querySelector('[data-testid="voice-capture-vy-surface"]')).not.toBeNull();
+    // Still zero DB writes before Confirm!
+    expect(state.calls.filter((c) => c.route === 'projects.createTask')).toHaveLength(0);
+
+    // Human taps Confirm -> creates project task via projects.createTask
+    const confirmBtn = container.querySelector('[data-testid="voice-capture-confirm-btn"]')!;
+    await act(async () => {
+      confirmBtn.click();
+      await Promise.resolve();
+    });
+
+    const createCalls = state.calls.filter((c) => c.route === 'projects.createTask');
+    expect(createCalls).toHaveLength(1);
+    expect(createCalls[0]!.input).toMatchObject({
+      projectId: PROJ_1,
+      title: 'Gửi báo giá Gian hàng Q4',
+      priority: 'urgent',
+      checklist: [
+        { text: 'Kiểm tra vật tư', done: false },
+        { text: 'Chốt đơn giá', done: false },
+      ],
+    });
+    expect(createdItems).toHaveLength(1);
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('enforces VI/EN i18n parity, Vy-only {gm} placeholders, zero forbidden words, and route/bar/meter wiring', () => {
+    expect(collectLeafKeys(viMessages.projects.voiceCapture)).toEqual(
+      collectLeafKeys(en.projects.voiceCapture),
+    );
+    expect(viMessages.aiMeter.features.projects_voice_capture).toContain('{gm}');
+    expect(en.aiMeter.features.projects_voice_capture).toContain('{gm}');
+    expect(viMessages.projects.voiceCapture.vyStructureBtn).toContain('{gm}');
+    expect(en.projects.voiceCapture.vyStructureBtn).toContain('{gm}');
+    expect(viMessages.myWork.mobileQuickBar.voiceCapture.length).toBeGreaterThan(0);
+    expect(en.myWork.mobileQuickBar.voiceCapture.length).toBeGreaterThan(0);
+    expect(viMessages.commands.projects.voice_capture.context.length).toBeGreaterThan(0);
+    expect(en.commands.projects.voice_capture.context.length).toBeGreaterThan(0);
+
+    const allStrings = [
+      ...collectLeafValues(viMessages.projects.voiceCapture),
+      ...collectLeafValues(en.projects.voiceCapture),
+      viMessages.aiMeter.features.projects_voice_capture,
+      en.aiMeter.features.projects_voice_capture,
+      viMessages.myWork.mobileQuickBar.voiceCapture,
+      en.myWork.mobileQuickBar.voiceCapture,
+      viMessages.commands.projects.voice_capture.context,
+      en.commands.projects.voice_capture.context,
+    ];
+    for (const text of allStrings) {
+      expect(text).not.toMatch(/[\u2013\u2014]/);
+      expect(text.normalize('NFC')).not.toMatch(/\bassistant\b|trợ\s*lý/i);
+      expect(text).not.toMatch(/\bVy\b/);
+      expect(text).not.toMatch(/Hỏi\s+(?:Ly|Uy|Dy|My|Ty|\{(?:finance|sales|marketing|analytics)\})/i);
+    }
+
+    const agentsSrc = readFileSync(join(import.meta.dirname, '..', 'src/routes/agents.tsx'), 'utf8');
+    expect(agentsSrc).toContain("'projects_voice_capture'");
+
+    const quickBarSrc = readFileSync(
+      join(import.meta.dirname, '..', 'src/components/projects/teamwork-mobile-quick-bar.tsx'),
+      'utf8',
+    );
+    expect(quickBarSrc).toContain('teamwork-mobile-quick-bar-voice');
+    expect(quickBarSrc).toContain('LazyVoiceTaskCaptureSheet');
+
+    const projectsSrc = readFileSync(
+      join(import.meta.dirname, '..', 'src/routes/projects.tsx'),
+      'utf8',
+    );
+    expect(projectsSrc).toContain('projects-voice-capture-button');
+    expect(projectsSrc).toContain('LazyVoiceTaskCaptureSheet');
+  });
+});

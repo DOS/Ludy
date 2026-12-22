@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Deterministic unit tests for VI/EN Voice-to-Task transcript parser (#11627).
+import { describe, expect, it } from 'vitest';
+import {
+  VOICE_TASK_CHECKLIST_MAX,
+  VOICE_TASK_TRANSCRIPT_MAX,
+  parseVoiceTaskTranscript,
+  projectPriorityToTodoPriority,
+  todoPriorityToProjectPriority,
+} from '../src/index.ts';
+
+const NOW_VN = new Date('2026-12-22T02:00:00.000Z'); // 2026-12-22 09:00 Asia/Ho_Chi_Minh
+
+const PROJECTS = [
+  { id: '11111111-1111-4111-8111-111111111111', name: 'Gian hàng Q4' },
+  { id: '22222222-2222-4222-8222-222222222222', name: 'Website Bán Hàng' },
+] as const;
+
+const LISTS = [
+  { id: '33333333-3333-4333-8333-333333333333', name: 'Kế toán' },
+  { id: '44444444-4444-4444-8444-444444444444', name: 'Personal Ops' },
+] as const;
+
+describe('parseVoiceTaskTranscript (#11627)', () => {
+  it('parses Vietnamese transcript with due date, clock time, urgent cue, project hint, and numbered checklist', () => {
+    const out = parseVoiceTaskTranscript(
+      'Ngày mai 9h gửi báo giá cho khách thuộc dự án Gian hàng Q4 gấp gồm các bước 1. Kiểm tra vật tư 2. Chốt đơn giá 3. Gửi email xác nhận',
+      {
+        now: NOW_VN,
+        timezone: 'Asia/Ho_Chi_Minh',
+        locale: 'vi',
+        projects: PROJECTS,
+        lists: LISTS,
+      },
+    );
+
+    expect(out.dueOn).toBe('2026-12-23');
+    expect(out.dueTime).toBe('09:00');
+    expect(out.timezone).toBe('Asia/Ho_Chi_Minh');
+    expect(out.todoPriority).toBe(1);
+    expect(out.projectPriority).toBe('urgent');
+    expect(out.hasExplicitPriority).toBe(true);
+    expect(out.projectHint?.id).toBe(PROJECTS[0].id);
+    expect(out.suggestedTarget).toBe('project_task');
+    expect(out.title).toContain('gửi báo giá cho khách');
+    expect(out.title.toLowerCase()).not.toContain('gian hàng q4');
+    expect(out.checklist).toEqual(['Kiểm tra vật tư', 'Chốt đơn giá', 'Gửi email xác nhận']);
+  });
+
+  it('parses English transcript with checklist cue, high priority, and list hint', () => {
+    const out = parseVoiceTaskTranscript(
+      'Prepare monthly VAT filing tomorrow 2pm high priority in list Personal Ops checklist: collect invoices, verify totals, send for review',
+      {
+        now: NOW_VN,
+        timezone: 'Asia/Ho_Chi_Minh',
+        locale: 'en',
+        projects: PROJECTS,
+        lists: LISTS,
+      },
+    );
+
+    expect(out.dueOn).toBe('2026-12-23');
+    expect(out.dueTime).toBe('14:00');
+    expect(out.todoPriority).toBe(2);
+    expect(out.projectPriority).toBe('high');
+    expect(out.listHint?.id).toBe(LISTS[1].id);
+    expect(out.suggestedTarget).toBe('todo');
+    expect(out.checklist).toEqual(['collect invoices', 'verify totals', 'send for review']);
+  });
+
+  it('does not confuse Vietnamese "gặp" (meet) with "gấp" (urgent) and respects "không gấp"', () => {
+    const meet = parseVoiceTaskTranscript('Chiều mai 3h gặp khách hàng bàn hợp đồng', {
+      now: NOW_VN,
+      timezone: 'Asia/Ho_Chi_Minh',
+    });
+    expect(meet.hasExplicitPriority).toBe(false);
+    expect(meet.projectPriority).toBe('none');
+    expect(meet.todoPriority).toBe(4);
+    expect(meet.title).toContain('gặp khách hàng');
+
+    const notUrgent = parseVoiceTaskTranscript('Dọn kho vật tư không gấp', {
+      now: NOW_VN,
+      timezone: 'Asia/Ho_Chi_Minh',
+    });
+    expect(notUrgent.hasExplicitPriority).toBe(true);
+    expect(notUrgent.projectPriority).toBe('low');
+    expect(notUrgent.todoPriority).toBe(4);
+
+    // English "gap" must not be misparsed as Vietnamese "gấp"
+    const enGap = parseVoiceTaskTranscript('Review cash gap report tomorrow', {
+      now: NOW_VN,
+      timezone: 'Asia/Ho_Chi_Minh',
+      locale: 'en',
+    });
+    expect(enGap.hasExplicitPriority).toBe(false);
+    expect(enGap.projectPriority).toBe('none');
+    expect(enGap.title).toContain('cash gap');
+  });
+
+  it('supports diacritic-free Vietnamese cues, bullet lists, and Vietnam timezone day rollover', () => {
+    // 2026-12-22T18:30:00Z is already 2026-12-23 01:30 in Asia/Ho_Chi_Minh
+    const lateUtc = new Date('2026-12-22T18:30:00.000Z');
+    const out = parseVoiceTaskTranscript(
+      'Kiem tra don hang hom nay uu tien cao cho du an website ban hang\n- Kiem tra kho\n- Xac nhan van don\n- Bao khach',
+      {
+        now: lateUtc,
+        timezone: 'Asia/Ho_Chi_Minh',
+        projects: PROJECTS,
+      },
+    );
+
+    expect(out.dueOn).toBe('2026-12-23');
+    expect(out.projectPriority).toBe('high');
+    expect(out.todoPriority).toBe(2);
+    expect(out.projectHint?.id).toBe(PROJECTS[1].id);
+    expect(out.checklist).toEqual(['Kiem tra kho', 'Xac nhan van don', 'Bao khach']);
+  });
+
+  it('caps transcript length and checklist count cleanly and handles empty input', () => {
+    const empty = parseVoiceTaskTranscript('   ', { now: NOW_VN });
+    expect(empty.title).toBe('');
+    expect(empty.checklist).toEqual([]);
+    expect(empty.suggestedTarget).toBe('todo');
+
+    const manySteps = Array.from({ length: 30 }, (_, i) => `${i + 1}. Buoc so ${i + 1}`).join(' ');
+    const longTranscript = `${'A'.repeat(2500)} ${manySteps}`;
+    const bounded = parseVoiceTaskTranscript(longTranscript, { now: NOW_VN });
+    expect(bounded.transcript.length).toBeLessThanOrEqual(VOICE_TASK_TRANSCRIPT_MAX);
+
+    const checklistCap = parseVoiceTaskTranscript(`Kiem tra ${manySteps}`, { now: NOW_VN });
+    expect(checklistCap.checklist.length).toBe(VOICE_TASK_CHECKLIST_MAX);
+  });
+
+  it('maps priorities symmetrically between personal to-do and project task scales', () => {
+    expect(todoPriorityToProjectPriority(1)).toBe('urgent');
+    expect(todoPriorityToProjectPriority(2)).toBe('high');
+    expect(todoPriorityToProjectPriority(3)).toBe('medium');
+    expect(todoPriorityToProjectPriority(4)).toBe('low');
+    expect(todoPriorityToProjectPriority(null)).toBe('none');
+
+    expect(projectPriorityToTodoPriority('urgent')).toBe(1);
+    expect(projectPriorityToTodoPriority('high')).toBe(2);
+    expect(projectPriorityToTodoPriority('medium')).toBe(3);
+    expect(projectPriorityToTodoPriority('low')).toBe(4);
+    expect(projectPriorityToTodoPriority('none')).toBe(4);
+  });
+});

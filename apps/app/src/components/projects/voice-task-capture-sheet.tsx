@@ -1,0 +1,1050 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Wave 36D Slice 2 (#11627): Mobile-First Voice-to-Task Capture Sheet with live Web Speech
+// dictation (vi-VN / en-US), graceful text/paste fallback, instant deterministic VI/EN parsing,
+// optional on-demand metered @Vy structuring (zero auto-spend on mount), org/cache-epoch/scope
+// staleness fencing, and 1-tap human-confirmed creation (zero auto-create).
+
+import { useMutation, useQuery } from '@tanstack/react-query';
+import {
+  PROJECT_VOICE_CAPTURE_CHECKLIST_ITEM_MAX,
+  PROJECT_VOICE_CAPTURE_CHECKLIST_MAX,
+  PROJECT_VOICE_CAPTURE_DESCRIPTION_MAX,
+  PROJECT_VOICE_CAPTURE_TITLE_MAX,
+  PROJECT_VOICE_CAPTURE_TRANSCRIPT_MAX,
+  todoDueInstant,
+  type ProjectTaskPriority,
+  type ProjectVoiceCaptureAiState,
+  type ProjectVoiceCaptureCandidate,
+  type ProjectVoiceCaptureResult,
+  type ProjectVoiceCaptureTarget,
+  type TodoPriority,
+} from '@ludy/kernel-contract';
+import {
+  parseVoiceTaskTranscript,
+  projectPriorityToTodoPriority,
+  todoPriorityToProjectPriority,
+} from '@ludy/l10n-vn';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLocale, useTranslations } from 'use-intl';
+import { Alert, AlertDescription } from '@ludy/ui/components/alert';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
+import {
+  Sheet,
+  SheetBody,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+} from '@ludy/ui/components/sheet';
+import { Textarea } from '@ludy/ui/components/textarea';
+import { cn } from '@ludy/ui/lib/utils';
+import { client, errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import { getCacheEpoch } from '../../lib/cache-epoch.ts';
+import { browserTimeZone } from '../../lib/my-work.ts';
+import { captureCurrentOrg, isSameOrgContext } from '../../lib/project-optimistic.ts';
+import { toast } from '../../lib/toast.ts';
+import {
+  createVoiceSpeechSession,
+  isVoiceSpeechSupported,
+  voiceSpeechLocaleFor,
+  type VoiceSpeechLocale,
+  type VoiceSpeechSession,
+  type VoiceSpeechState,
+} from '../../lib/voice-speech.ts';
+import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
+import { VoiceMicIcon } from './voice-mic-icon.tsx';
+
+interface VoiceTaskCaptureSheetProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  orgSlug: string;
+  defaultTarget?: ProjectVoiceCaptureTarget | undefined;
+  defaultProjectId?: string | null | undefined;
+  defaultListId?: string | null | undefined;
+  defaultDueOn?: string | null | undefined;
+  initialProjects?: readonly ProjectVoiceCaptureCandidate[] | undefined;
+  initialLists?: readonly ProjectVoiceCaptureCandidate[] | undefined;
+  timeZoneOverride?: string | undefined;
+  initialTranscript?: string | undefined;
+  onCreated?: ((created: { target: ProjectVoiceCaptureTarget; title: string; projectId?: string | null }) => void) | undefined;
+}
+
+type VoiceAiNoticeKey =
+  | 'aiStateOff'
+  | 'aiStatePaused'
+  | 'aiStateForbidden'
+  | 'aiStateBudget'
+  | 'aiStateBusy'
+  | 'aiStateRefused'
+  | 'aiStateUnavailable';
+
+function aiStateToNoticeKey(state: ProjectVoiceCaptureAiState): VoiceAiNoticeKey | null {
+  switch (state) {
+    case 'off':
+      return 'aiStateOff';
+    case 'paused':
+      return 'aiStatePaused';
+    case 'forbidden':
+      return 'aiStateForbidden';
+    case 'budget':
+      return 'aiStateBudget';
+    case 'busy':
+      return 'aiStateBusy';
+    case 'refused':
+      return 'aiStateRefused';
+    case 'unavailable':
+      return 'aiStateUnavailable';
+    default:
+      return null;
+  }
+}
+
+export function VoiceTaskCaptureSheet({
+  open,
+  onOpenChange,
+  orgSlug,
+  defaultTarget = 'todo',
+  defaultProjectId = null,
+  defaultListId = null,
+  defaultDueOn = null,
+  initialProjects = [],
+  initialLists = [],
+  timeZoneOverride,
+  initialTranscript = '',
+  onCreated,
+}: VoiceTaskCaptureSheetProps) {
+  const t = useTranslations('projects.voiceCapture');
+  const tc = useTranslations('common');
+  const rawLocale = useLocale();
+  const locale: 'vi' | 'en' = rawLocale.toLowerCase().startsWith('en') ? 'en' : 'vi';
+  const timeZone = timeZoneOverride ?? browserTimeZone();
+
+  const initialClippedTranscript = initialTranscript.slice(0, PROJECT_VOICE_CAPTURE_TRANSCRIPT_MAX);
+  const initialParsed = useMemo(
+    () =>
+      initialClippedTranscript.trim().length > 0
+        ? parseVoiceTaskTranscript(initialClippedTranscript, {
+            timezone: timeZone,
+            locale,
+            projects: initialProjects,
+            lists: initialLists,
+          })
+        : null,
+    // Computed once for initial field seeding on mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+
+  const [speechLang, setSpeechLang] = useState<VoiceSpeechLocale>(() => voiceSpeechLocaleFor(locale));
+  const [speechState, setSpeechState] = useState<VoiceSpeechState>(() =>
+    isVoiceSpeechSupported() ? 'idle' : 'unsupported',
+  );
+  const [transcript, setTranscript] = useState<string>(initialClippedTranscript);
+  const [interimText, setInterimText] = useState<string>('');
+
+  // Editable confirmation fields (populated deterministically on mount/change, or by @Vy on demand)
+  const [target, setTarget] = useState<ProjectVoiceCaptureTarget>(
+    initialParsed?.projectHint ? 'project_task' : defaultTarget,
+  );
+  const [projectId, setProjectId] = useState<string>(
+    initialParsed?.projectHint?.id ?? defaultProjectId ?? '',
+  );
+  const [listId, setListId] = useState<string>(
+    initialParsed?.listHint?.id ?? defaultListId ?? '',
+  );
+  const [title, setTitle] = useState<string>(initialParsed?.title ?? '');
+  const [description, setDescription] = useState<string>('');
+  const [dueOn, setDueOn] = useState<string>(initialParsed?.dueOn ?? defaultDueOn ?? '');
+  const [dueTime, setDueTime] = useState<string>(
+    initialParsed?.dueOn ? (initialParsed.dueTime ?? '') : '',
+  );
+  const [projectPriority, setProjectPriority] = useState<ProjectTaskPriority>(
+    initialParsed?.projectPriority ?? 'none',
+  );
+  const [todoPriority, setTodoPriority] = useState<TodoPriority>(
+    initialParsed?.todoPriority ?? 4,
+  );
+  const [checklist, setChecklist] = useState<string[]>(initialParsed?.checklist ?? []);
+  const [newStepText, setNewStepText] = useState<string>('');
+
+  const [vyResult, setVyResult] = useState<ProjectVoiceCaptureResult | null>(null);
+  const [vyError, setVyError] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+
+  const sessionRef = useRef<VoiceSpeechSession | null>(null);
+  const requestSeqRef = useRef(0);
+  const scopeKeyRef = useRef('');
+  const scopeKey = `${orgSlug}:${defaultTarget}:${defaultProjectId ?? ''}:${defaultListId ?? ''}`;
+  scopeKeyRef.current = scopeKey;
+
+  // Read-only context query: zero AI spend on mount, fetches caller-scoped writable projects/lists.
+  const contextQuery = useQuery({
+    ...orpc.projects.voiceCapture.context.queryOptions({ input: {} }),
+    enabled: open,
+  });
+
+  const projects = useMemo<readonly ProjectVoiceCaptureCandidate[]>(() => {
+    if (contextQuery.data) return contextQuery.data.projects;
+    return initialProjects;
+  }, [contextQuery.data, initialProjects]);
+
+  const lists = useMemo<readonly ProjectVoiceCaptureCandidate[]>(() => {
+    if (contextQuery.data) return contextQuery.data.lists;
+    return initialLists;
+  }, [contextQuery.data, initialLists]);
+
+  const canCreateTodo = contextQuery.data ? contextQuery.data.canCreateTodo : true;
+  const canCreateProjectTask = contextQuery.data
+    ? contextQuery.data.canCreateProjectTask
+    : projects.length > 0 || defaultTarget === 'project_task';
+
+  // Instant deterministic parse preview (zero AI calls)
+  const deterministicPreview = useMemo(
+    () =>
+      parseVoiceTaskTranscript(transcript, {
+        timezone: timeZone,
+        locale,
+        projects,
+        lists,
+      }),
+    [transcript, timeZone, locale, projects, lists],
+  );
+
+  // Reset state cleanly when org/scope changes or sheet opens/closes
+  const prevScopeRef = useRef(scopeKey);
+  useEffect(() => {
+    if (prevScopeRef.current !== scopeKey) {
+      prevScopeRef.current = scopeKey;
+      requestSeqRef.current += 1;
+      sessionRef.current?.dispose();
+      sessionRef.current = null;
+      setSpeechState(isVoiceSpeechSupported() ? 'idle' : 'unsupported');
+      setInterimText('');
+      setTarget(defaultTarget);
+      setProjectId(defaultProjectId ?? '');
+      setListId(defaultListId ?? '');
+      setDueOn(defaultDueOn ?? '');
+      setDueTime('');
+      setVyResult(null);
+      setVyError(null);
+      setSubmitError(null);
+    }
+  }, [scopeKey, defaultTarget, defaultProjectId, defaultListId, defaultDueOn]);
+
+  useEffect(() => {
+    if (!open) {
+      requestSeqRef.current += 1;
+      sessionRef.current?.dispose();
+      sessionRef.current = null;
+      setSpeechState(isVoiceSpeechSupported() ? 'idle' : 'unsupported');
+      setInterimText('');
+      return;
+    }
+    setSpeechState(isVoiceSpeechSupported() ? 'idle' : 'unsupported');
+  }, [open]);
+
+  // Dispose Web Speech recognition on unmount
+  useEffect(() => {
+    return () => {
+      sessionRef.current?.dispose();
+      sessionRef.current = null;
+    };
+  }, []);
+
+  // Keep target valid if Notes is disabled
+  useEffect(() => {
+    if (target === 'todo' && !canCreateTodo && canCreateProjectTask) {
+      setTarget('project_task');
+    }
+  }, [target, canCreateTodo, canCreateProjectTask]);
+
+  function applyDeterministicToFields(nextTranscript: string) {
+    const parsed = parseVoiceTaskTranscript(nextTranscript, {
+      timezone: timeZone,
+      locale,
+      projects,
+      lists,
+    });
+    setTitle(parsed.title);
+    setDueOn(parsed.dueOn ?? defaultDueOn ?? '');
+    setDueTime(parsed.dueOn ? (parsed.dueTime ?? '') : '');
+    setProjectPriority(parsed.projectPriority);
+    setTodoPriority(parsed.todoPriority);
+    setChecklist(parsed.checklist);
+    if (parsed.projectHint && canCreateProjectTask) {
+      setProjectId(parsed.projectHint.id);
+      setTarget('project_task');
+    } else if (parsed.listHint && canCreateTodo) {
+      setListId(parsed.listHint.id);
+    }
+  }
+
+  const applyDeterministicRef = useRef(applyDeterministicToFields);
+  applyDeterministicRef.current = applyDeterministicToFields;
+
+  function handleTranscriptChange(nextRaw: string) {
+    const clipped = nextRaw.slice(0, PROJECT_VOICE_CAPTURE_TRANSCRIPT_MAX);
+    setTranscript(clipped);
+    setVyResult(null);
+    setVyError(null);
+    setSubmitError(null);
+    applyDeterministicRef.current(clipped);
+  }
+
+  function handleToggleDictation() {
+    setSubmitError(null);
+    if (speechState === 'listening') {
+      sessionRef.current?.stop();
+      return;
+    }
+    if (!isVoiceSpeechSupported()) {
+      setSpeechState('unsupported');
+      return;
+    }
+    sessionRef.current?.dispose();
+    const session = createVoiceSpeechSession({
+      lang: speechLang,
+      continuous: true,
+      interimResults: true,
+      initialTranscript: transcript,
+      onStateChange: (nextState) => {
+        setSpeechState(nextState);
+        if (nextState !== 'listening') {
+          setInterimText('');
+        }
+      },
+      onTranscript: ({ combinedTranscript, interimTranscript }) => {
+        const clipped = combinedTranscript.slice(0, PROJECT_VOICE_CAPTURE_TRANSCRIPT_MAX);
+        setInterimText(interimTranscript);
+        setTranscript(clipped);
+        setVyResult(null);
+        setVyError(null);
+        applyDeterministicRef.current(clipped);
+      },
+    });
+    sessionRef.current = session;
+    session.start(transcript);
+  }
+
+  // Optional on-demand @Vy structuring mutation (ZERO auto-spend on mount)
+  const structureMutation = useMutation({
+    mutationFn: async (vars: {
+      seq: number;
+      org: string | null;
+      epoch: number;
+      scope: string;
+      text: string;
+    }) => {
+      const result = await client.projects.voiceCapture.structure({
+        transcript: vars.text,
+        locale,
+        timeZone,
+        preferredTarget: target,
+        preferredProjectId: projectId || null,
+        preferredListId: listId || null,
+      });
+      return { vars, result };
+    },
+    onSuccess: ({ vars, result }) => {
+      if (
+        vars.seq !== requestSeqRef.current ||
+        !isSameOrgContext(vars.org) ||
+        vars.epoch !== getCacheEpoch(queryClient) ||
+        vars.scope !== scopeKeyRef.current
+      ) {
+        return;
+      }
+      setVyResult(result);
+      setVyError(null);
+      const d = result.draft;
+      setTarget(d.target);
+      setProjectId(d.projectId ?? '');
+      setListId(d.listId ?? '');
+      setTitle(d.title);
+      setDescription(d.description);
+      setDueOn(d.dueOn ?? '');
+      setDueTime(d.dueOn ? (d.dueTime ?? '') : '');
+      setProjectPriority(d.projectPriority);
+      setTodoPriority(d.todoPriority);
+      setChecklist(d.checklist);
+    },
+    onError: (err, vars) => {
+      if (
+        vars.seq !== requestSeqRef.current ||
+        !isSameOrgContext(vars.org) ||
+        vars.epoch !== getCacheEpoch(queryClient) ||
+        vars.scope !== scopeKeyRef.current
+      ) {
+        return;
+      }
+      setVyError(errorMessage(err));
+    },
+  });
+
+  function handleAskVyStructure() {
+    const trimmed = transcript.trim();
+    if (!trimmed || structureMutation.isPending) return;
+    if (speechState === 'listening') {
+      sessionRef.current?.stop();
+    }
+    const seq = ++requestSeqRef.current;
+    setVyError(null);
+    structureMutation.mutate({
+      seq,
+      org: captureCurrentOrg(),
+      epoch: getCacheEpoch(queryClient),
+      scope: scopeKeyRef.current,
+      text: trimmed,
+    });
+  }
+
+  // Human-confirmed creation mutation (ZERO auto-create)
+  const confirmMutation = useMutation({
+    mutationFn: async (vars: {
+      org: string | null;
+      epoch: number;
+      scope: string;
+      target: ProjectVoiceCaptureTarget;
+      title: string;
+      description: string;
+      projectId: string;
+      listId: string;
+      dueOn: string;
+      dueTime: string;
+      todoPriority: TodoPriority;
+      projectPriority: ProjectTaskPriority;
+      checklist: string[];
+    }) => {
+      const cleanChecklist = vars.checklist
+        .map((step) => step.trim().slice(0, PROJECT_VOICE_CAPTURE_CHECKLIST_ITEM_MAX))
+        .filter((step) => step.length > 0)
+        .slice(0, PROJECT_VOICE_CAPTURE_CHECKLIST_MAX)
+        .map((text) => ({ text, done: false }));
+
+      if (vars.target === 'project_task') {
+        if (!vars.projectId) {
+          throw new Error('PROJECT_REQUIRED');
+        }
+        const dueIso = vars.dueOn
+          ? todoDueInstant(vars.dueOn, vars.dueTime || '17:00', timeZone).toISOString()
+          : undefined;
+        await client.projects.createTask({
+          idempotencyKey: crypto.randomUUID(),
+          projectId: vars.projectId,
+          title: vars.title,
+          ...(vars.description ? { description: vars.description } : {}),
+          assigneePositionId: null,
+          ...(dueIso ? { due: dueIso } : {}),
+          priority: vars.projectPriority,
+          ...(cleanChecklist.length > 0 ? { checklist: cleanChecklist } : {}),
+        });
+        return { vars };
+      }
+
+      await client.notes.todos.create({
+        title: vars.title,
+        details: vars.description,
+        checklist: cleanChecklist,
+        priority: vars.todoPriority,
+        listId: vars.listId || null,
+        dueOn: vars.dueOn || null,
+        dueTime: vars.dueOn && vars.dueTime ? vars.dueTime : null,
+        timeZone,
+        reminder: 'auto',
+      });
+      return { vars };
+    },
+    onSuccess: ({ vars }) => {
+      if (
+        !isSameOrgContext(vars.org) ||
+        vars.epoch !== getCacheEpoch(queryClient) ||
+        vars.scope !== scopeKeyRef.current
+      ) {
+        return;
+      }
+      if (vars.target === 'project_task') {
+        void queryClient.invalidateQueries({ queryKey: orpc.projects.key() });
+      } else {
+        void queryClient.invalidateQueries({ queryKey: orpc.notes.todos.key() });
+      }
+      toast(t('createdToast', { title: vars.title }), 'success');
+      onCreated?.({
+        target: vars.target,
+        title: vars.title,
+        projectId: vars.target === 'project_task' ? vars.projectId : null,
+      });
+      setTranscript('');
+      setTitle('');
+      setDescription('');
+      setDueOn(defaultDueOn ?? '');
+      setDueTime('');
+      setProjectPriority('none');
+      setTodoPriority(4);
+      setChecklist([]);
+      setNewStepText('');
+      setVyResult(null);
+      setVyError(null);
+      setSubmitError(null);
+      onOpenChange(false);
+    },
+    onError: (err, vars) => {
+      if (
+        !isSameOrgContext(vars.org) ||
+        vars.epoch !== getCacheEpoch(queryClient) ||
+        vars.scope !== scopeKeyRef.current
+      ) {
+        return;
+      }
+      if (err instanceof Error && err.message === 'PROJECT_REQUIRED') {
+        setSubmitError(t('projectRequiredError'));
+        return;
+      }
+      setSubmitError(errorMessage(err));
+    },
+  });
+
+  function handleConfirmCreate() {
+    if (confirmMutation.isPending) return;
+    if (speechState === 'listening') {
+      sessionRef.current?.stop();
+    }
+    const cleanTitle = title.trim().slice(0, PROJECT_VOICE_CAPTURE_TITLE_MAX);
+    if (!cleanTitle) {
+      setSubmitError(t('titleRequiredError'));
+      return;
+    }
+    if (target === 'project_task' && !projectId) {
+      setSubmitError(t('projectRequiredError'));
+      return;
+    }
+    setSubmitError(null);
+    confirmMutation.mutate({
+      org: captureCurrentOrg(),
+      epoch: getCacheEpoch(queryClient),
+      scope: scopeKeyRef.current,
+      target,
+      title: cleanTitle,
+      description: description.trim().slice(0, PROJECT_VOICE_CAPTURE_DESCRIPTION_MAX),
+      projectId,
+      listId,
+      dueOn: dueOn.trim(),
+      dueTime: dueTime.trim(),
+      todoPriority,
+      projectPriority,
+      checklist,
+    });
+  }
+
+  function handleAddStep() {
+    const clean = newStepText.trim().slice(0, PROJECT_VOICE_CAPTURE_CHECKLIST_ITEM_MAX);
+    if (!clean || checklist.length >= PROJECT_VOICE_CAPTURE_CHECKLIST_MAX) return;
+    setChecklist((prev) => [...prev, clean]);
+    setNewStepText('');
+  }
+
+  function handleUpdateStep(index: number, value: string) {
+    const clipped = value.slice(0, PROJECT_VOICE_CAPTURE_CHECKLIST_ITEM_MAX);
+    setChecklist((prev) => prev.map((item, i) => (i === index ? clipped : item)));
+  }
+
+  function handleRemoveStep(index: number) {
+    setChecklist((prev) => prev.filter((_, i) => i !== index));
+  }
+
+  const aiNoticeKey = vyResult ? aiStateToNoticeKey(vyResult.aiState) : null;
+  const speechStatusText =
+    speechState === 'listening'
+      ? t('statusListening')
+      : speechState === 'unsupported'
+        ? t('statusUnsupported')
+        : speechState === 'permission_denied'
+          ? t('statusPermissionDenied')
+          : speechState === 'no_speech'
+            ? t('statusNoSpeech')
+            : speechState === 'network'
+              ? t('statusNetwork')
+              : speechState === 'error'
+                ? t('statusError')
+                : null;
+
+  const canConfirm =
+    title.trim().length > 0 &&
+    !confirmMutation.isPending &&
+    (target === 'todo' ? canCreateTodo : canCreateProjectTask && projectId.length > 0);
+
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent
+        closeLabel={tc('close')}
+        className="sm:max-w-lg"
+        data-testid="voice-task-capture-sheet"
+      >
+        <SheetHeader>
+          <SheetTitle>{t('title')}</SheetTitle>
+          <SheetDescription>{t('subtitle')}</SheetDescription>
+        </SheetHeader>
+
+        <SheetBody className="space-y-4 p-4">
+          {/* Voice recording bar + language toggle */}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant={speechState === 'listening' ? 'destructive' : 'default'}
+              disabled={speechState === 'unsupported' || confirmMutation.isPending}
+              onClick={handleToggleDictation}
+              data-testid="voice-capture-record-btn"
+              aria-pressed={speechState === 'listening'}
+              className="min-h-11 flex-1 gap-2"
+            >
+              <VoiceMicIcon />
+              <span>{speechState === 'listening' ? t('stopDictation') : t('startDictation')}</span>
+            </Button>
+
+            <div className="flex items-center gap-1 rounded-md border border-border p-0.5">
+              <Button
+                type="button"
+                size="sm"
+                variant={speechLang === 'vi-VN' ? 'secondary' : 'ghost'}
+                disabled={speechState === 'listening'}
+                aria-pressed={speechLang === 'vi-VN'}
+                onClick={() => setSpeechLang('vi-VN')}
+                data-testid="voice-capture-lang-vi"
+                className="min-h-11 px-2.5 text-xs md:min-h-9"
+              >
+                VI
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={speechLang === 'en-US' ? 'secondary' : 'ghost'}
+                disabled={speechState === 'listening'}
+                aria-pressed={speechLang === 'en-US'}
+                onClick={() => setSpeechLang('en-US')}
+                data-testid="voice-capture-lang-en"
+                className="min-h-11 px-2.5 text-xs md:min-h-9"
+              >
+                EN
+              </Button>
+            </div>
+          </div>
+
+          {speechStatusText && (
+            <p
+              role={speechState === 'permission_denied' || speechState === 'network' || speechState === 'error' ? 'alert' : 'status'}
+              aria-live="polite"
+              data-testid="voice-capture-speech-status"
+              className={cn(
+                'rounded-md border px-3 py-2 text-xs font-medium',
+                speechState === 'listening'
+                  ? 'border-primary/40 bg-primary/10 text-foreground'
+                  : speechState === 'unsupported' || speechState === 'no_speech'
+                    ? 'border-warning/40 bg-warning/10 text-warning'
+                    : 'border-destructive/40 bg-destructive/10 text-destructive',
+              )}
+            >
+              {speechStatusText}
+            </p>
+          )}
+
+          {/* Editable transcript box (always works for paste / typing fallback) */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="voice-capture-transcript">{t('transcriptLabel')}</Label>
+              <span className="text-xs text-muted-foreground">
+                {transcript.length}/{PROJECT_VOICE_CAPTURE_TRANSCRIPT_MAX}
+              </span>
+            </div>
+            <Textarea
+              id="voice-capture-transcript"
+              rows={3}
+              value={transcript}
+              maxLength={PROJECT_VOICE_CAPTURE_TRANSCRIPT_MAX}
+              onChange={(e) => handleTranscriptChange(e.target.value)}
+              placeholder={t('transcriptPlaceholder')}
+              data-testid="voice-capture-transcript"
+            />
+            {interimText && (
+              <p className="text-xs italic text-muted-foreground" data-testid="voice-capture-interim">
+                {interimText}
+              </p>
+            )}
+          </div>
+
+          {/* Live deterministic preview chips */}
+          {transcript.trim().length > 0 && (
+            <div
+              className="flex flex-wrap items-center gap-1.5"
+              data-testid="voice-capture-preview-chips"
+            >
+              <Badge variant="secondary">{t('deterministicBadge')}</Badge>
+              {deterministicPreview.dueOn && (
+                <Badge variant="outline" data-testid="voice-chip-due">
+                  {deterministicPreview.dueOn}
+                  {deterministicPreview.dueTime ? ` ${deterministicPreview.dueTime}` : ''}
+                </Badge>
+              )}
+              {deterministicPreview.hasExplicitPriority && (
+                <Badge variant="warning" data-testid="voice-chip-priority">
+                  {t(`priorities.${deterministicPreview.projectPriority}`)}
+                </Badge>
+              )}
+              {deterministicPreview.checklist.length > 0 && (
+                <Badge variant="outline" data-testid="voice-chip-checklist">
+                  {t('checklistCountChip', { count: String(deterministicPreview.checklist.length) })}
+                </Badge>
+              )}
+              {deterministicPreview.projectHint && (
+                <Badge variant="outline" data-testid="voice-chip-project">
+                  {deterministicPreview.projectHint.name}
+                </Badge>
+              )}
+              {deterministicPreview.listHint && (
+                <Badge variant="outline" data-testid="voice-chip-list">
+                  {deterministicPreview.listHint.name}
+                </Badge>
+              )}
+            </div>
+          )}
+
+          {/* Optional on-demand @Vy structuring trigger (zero auto-spend on mount) */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={transcript.trim().length === 0 || structureMutation.isPending || confirmMutation.isPending}
+              onClick={handleAskVyStructure}
+              data-testid="voice-capture-vy-btn"
+              className="min-h-11 gap-1.5"
+            >
+              <ProjectIcon name="sparkles" />
+              <span>{structureMutation.isPending ? t('vyStructuring') : t('vyStructureBtn')}</span>
+            </Button>
+            <span className="text-xs text-muted-foreground">{t('manualConfirmHint')}</span>
+          </div>
+
+          {vyError && (
+            <Alert
+              variant="destructive"
+              className="border-destructive/30 bg-destructive/10"
+              data-testid="voice-capture-vy-error"
+            >
+              <AlertDescription>{vyError}</AlertDescription>
+            </Alert>
+          )}
+
+          {vyResult && (
+            <ProposalSurface
+              proposed={vyResult.source === 'ai'}
+              data-testid="voice-capture-vy-surface"
+            >
+              <CoworkerAttribution
+                coworker="gm"
+                badgeLabel={vyResult.source === 'ai' ? t('vyBadgeAi') : t('vyBadgeDeterministic')}
+                badgeVariant={vyResult.source === 'ai' ? 'proposal' : 'secondary'}
+                badgeTestId="voice-capture-vy-badge"
+                source={aiNoticeKey ? t(aiNoticeKey) : t('vyStructuredProvenance')}
+              />
+            </ProposalSurface>
+          )}
+
+          {/* Target toggle: My Work To-Do vs Project Task */}
+          <div className="space-y-1.5">
+            <Label>{t('targetLabel')}</Label>
+            <div className="grid grid-cols-2 gap-2" role="group" aria-label={t('targetLabel')}>
+              <Button
+                type="button"
+                variant={target === 'todo' ? 'default' : 'outline'}
+                aria-pressed={target === 'todo'}
+                disabled={!canCreateTodo || confirmMutation.isPending}
+                onClick={() => {
+                  setTarget('todo');
+                  setSubmitError(null);
+                }}
+                data-testid="voice-capture-target-todo"
+                className="min-h-11 text-xs"
+              >
+                {t('targetTodo')}
+              </Button>
+              <Button
+                type="button"
+                variant={target === 'project_task' ? 'default' : 'outline'}
+                aria-pressed={target === 'project_task'}
+                disabled={!canCreateProjectTask || confirmMutation.isPending}
+                onClick={() => {
+                  setTarget('project_task');
+                  setSubmitError(null);
+                }}
+                data-testid="voice-capture-target-project"
+                className="min-h-11 text-xs"
+              >
+                {t('targetProjectTask')}
+              </Button>
+            </div>
+          </div>
+
+          {/* Project or List selector */}
+          {target === 'project_task' ? (
+            <div className="space-y-1.5">
+              <Label htmlFor="voice-capture-project">{t('projectLabel')}</Label>
+              <NativeSelect
+                id="voice-capture-project"
+                value={projectId}
+                disabled={confirmMutation.isPending}
+                onChange={(e) => {
+                  setProjectId(e.target.value);
+                  setSubmitError(null);
+                }}
+                data-testid="voice-capture-project-select"
+                className="min-h-11 w-full"
+              >
+                <NativeSelectOption value="">{t('projectPlaceholder')}</NativeSelectOption>
+                {projects.map((p) => (
+                  <NativeSelectOption key={p.id} value={p.id}>
+                    {p.name}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              <Label htmlFor="voice-capture-list">{t('listLabel')}</Label>
+              <NativeSelect
+                id="voice-capture-list"
+                value={listId}
+                disabled={confirmMutation.isPending}
+                onChange={(e) => setListId(e.target.value)}
+                data-testid="voice-capture-list-select"
+                className="min-h-11 w-full"
+              >
+                <NativeSelectOption value="">{t('listInbox')}</NativeSelectOption>
+                {lists.map((l) => (
+                  <NativeSelectOption key={l.id} value={l.id}>
+                    {l.name}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          )}
+
+          {/* Editable Title */}
+          <div className="space-y-1.5">
+            <Label htmlFor="voice-capture-title">{t('titleLabel')}</Label>
+            <Input
+              id="voice-capture-title"
+              value={title}
+              maxLength={PROJECT_VOICE_CAPTURE_TITLE_MAX}
+              disabled={confirmMutation.isPending}
+              onChange={(e) => {
+                setTitle(e.target.value);
+                setSubmitError(null);
+              }}
+              placeholder={t('titlePlaceholder')}
+              data-testid="voice-capture-title"
+              className="min-h-11"
+            />
+          </div>
+
+          {/* Editable Due Date, Due Time & Priority */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="voice-capture-due-on">{t('dueDateLabel')}</Label>
+              <Input
+                id="voice-capture-due-on"
+                type="date"
+                value={dueOn}
+                disabled={confirmMutation.isPending}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setDueOn(next);
+                  if (!next) setDueTime('');
+                }}
+                data-testid="voice-capture-due-on"
+                className="min-h-11"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="voice-capture-due-time">{t('dueTimeLabel')}</Label>
+              <Input
+                id="voice-capture-due-time"
+                type="time"
+                value={dueTime}
+                disabled={confirmMutation.isPending || dueOn.length === 0}
+                onChange={(e) => setDueTime(e.target.value)}
+                data-testid="voice-capture-due-time"
+                className="min-h-11"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="voice-capture-priority">{t('priorityLabel')}</Label>
+              {target === 'project_task' ? (
+                <NativeSelect
+                  id="voice-capture-priority"
+                  value={projectPriority}
+                  disabled={confirmMutation.isPending}
+                  onChange={(e) => {
+                    const next = e.target.value as ProjectTaskPriority;
+                    setProjectPriority(next);
+                    setTodoPriority(projectPriorityToTodoPriority(next));
+                  }}
+                  data-testid="voice-capture-priority"
+                  className="min-h-11 w-full"
+                >
+                  <NativeSelectOption value="none">{t('priorities.none')}</NativeSelectOption>
+                  <NativeSelectOption value="low">{t('priorities.low')}</NativeSelectOption>
+                  <NativeSelectOption value="medium">{t('priorities.medium')}</NativeSelectOption>
+                  <NativeSelectOption value="high">{t('priorities.high')}</NativeSelectOption>
+                  <NativeSelectOption value="urgent">{t('priorities.urgent')}</NativeSelectOption>
+                </NativeSelect>
+              ) : (
+                <NativeSelect
+                  id="voice-capture-priority"
+                  value={String(todoPriority)}
+                  disabled={confirmMutation.isPending}
+                  onChange={(e) => {
+                    const next = Number(e.target.value) as TodoPriority;
+                    setTodoPriority(next);
+                    setProjectPriority(todoPriorityToProjectPriority(next));
+                  }}
+                  data-testid="voice-capture-priority"
+                  className="min-h-11 w-full"
+                >
+                  <NativeSelectOption value="4">{t('priorities.low')}</NativeSelectOption>
+                  <NativeSelectOption value="3">{t('priorities.medium')}</NativeSelectOption>
+                  <NativeSelectOption value="2">{t('priorities.high')}</NativeSelectOption>
+                  <NativeSelectOption value="1">{t('priorities.urgent')}</NativeSelectOption>
+                </NativeSelect>
+              )}
+            </div>
+          </div>
+
+          {/* Optional description */}
+          <div className="space-y-1.5">
+            <Label htmlFor="voice-capture-description">{t('descriptionLabel')}</Label>
+            <Textarea
+              id="voice-capture-description"
+              rows={2}
+              value={description}
+              maxLength={PROJECT_VOICE_CAPTURE_DESCRIPTION_MAX}
+              disabled={confirmMutation.isPending}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder={t('descriptionPlaceholder')}
+              data-testid="voice-capture-description"
+            />
+          </div>
+
+          {/* Editable checklist */}
+          <div className="space-y-2">
+            <Label>{t('checklistLabel')}</Label>
+            {checklist.length > 0 && (
+              <ul className="space-y-1.5" data-testid="voice-capture-checklist">
+                {checklist.map((step, idx) => (
+                  <li key={idx} className="flex items-center gap-1.5">
+                    <Input
+                      value={step}
+                      maxLength={PROJECT_VOICE_CAPTURE_CHECKLIST_ITEM_MAX}
+                      disabled={confirmMutation.isPending}
+                      aria-label={t('checklistStepAria', { index: String(idx + 1) })}
+                      onChange={(e) => handleUpdateStep(idx, e.target.value)}
+                      data-testid={`voice-capture-step-${idx}`}
+                      className="min-h-11 flex-1 text-sm"
+                    />
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      disabled={confirmMutation.isPending}
+                      onClick={() => handleRemoveStep(idx)}
+                      aria-label={t('removeStepAria', { index: String(idx + 1) })}
+                      data-testid={`voice-capture-remove-step-${idx}`}
+                      className="min-h-11 min-w-11 shrink-0"
+                    >
+                      <ProjectIcon name="remove" />
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {checklist.length < PROJECT_VOICE_CAPTURE_CHECKLIST_MAX && (
+              <div className="flex items-center gap-2">
+                <Input
+                  value={newStepText}
+                  maxLength={PROJECT_VOICE_CAPTURE_CHECKLIST_ITEM_MAX}
+                  disabled={confirmMutation.isPending}
+                  onChange={(e) => setNewStepText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddStep();
+                    }
+                  }}
+                  placeholder={t('addStepPlaceholder')}
+                  aria-label={t('addStepPlaceholder')}
+                  data-testid="voice-capture-new-step"
+                  className="min-h-11 flex-1 text-sm"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={confirmMutation.isPending || newStepText.trim().length === 0}
+                  onClick={handleAddStep}
+                  data-testid="voice-capture-add-step-btn"
+                  className="min-h-11 min-w-11 shrink-0"
+                >
+                  <ProjectIcon name="plus" />
+                  <span>{t('addStepBtn')}</span>
+                </Button>
+              </div>
+            )}
+          </div>
+
+          {submitError && (
+            <Alert
+              variant="destructive"
+              className="border-destructive/30 bg-destructive/10"
+              data-testid="voice-capture-submit-error"
+            >
+              <AlertDescription>{submitError}</AlertDescription>
+            </Alert>
+          )}
+        </SheetBody>
+
+        <SheetFooter className="border-t border-border p-4">
+          <div className="flex w-full items-center justify-end gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={confirmMutation.isPending}
+              onClick={() => onOpenChange(false)}
+              className="min-h-11"
+            >
+              {tc('cancel')}
+            </Button>
+            <Button
+              type="button"
+              disabled={!canConfirm}
+              onClick={handleConfirmCreate}
+              data-testid="voice-capture-confirm-btn"
+              className="min-h-11 gap-1.5"
+            >
+              <ProjectIcon name="check" />
+              <span>
+                {confirmMutation.isPending
+                  ? t('creatingBtn')
+                  : target === 'project_task'
+                    ? t('confirmProjectTaskBtn')
+                    : t('confirmTodoBtn')}
+              </span>
+            </Button>
+          </div>
+        </SheetFooter>
+      </SheetContent>
+    </Sheet>
+  );
+}
