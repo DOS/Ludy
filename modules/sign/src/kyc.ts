@@ -542,12 +542,14 @@ export function evaluateDeterministicKycAttachment(input: DeterministicKycEvalIn
         const matchedId = extractedNationalIds.find((id) => id === expectedNationalIdDigits) ?? null;
         deterministicChecks.push({
           category: 'national_id',
-          status: matchedId ? 'matched' : 'mismatch',
+          status: matchedId ? 'matched' : documentKind === 'cccd' ? 'mismatch' : 'needs_review',
           extractedValue: maskIdNumberLast4(matchedId ?? extractedNationalIds[0]!),
           expectedValue: maskIdNumberLast4(expectedNationalIdDigits),
           detail: matchedId
             ? 'Detected CCCD number matches contract field.'
-            : 'Detected CCCD number differs from contract field; verify before countersigning.',
+            : documentKind === 'cccd'
+              ? 'Detected CCCD number differs from contract field; verify before countersigning.'
+              : 'Detected CCCD number in non-CCCD document differs from signer contract field; verify manually.',
         });
       } else if (expectedNationalIdDigits.length === 9) {
         deterministicChecks.push({
@@ -1366,6 +1368,8 @@ const signKycRunDeterministic = defineCommand({
       : hasInlinePages
         ? 'inspected'
         : 'pending';
+    const prelimDocKind = detectKycDocumentKind(loaded.field.label, loaded.field.filename);
+    const applyCorporateContractDefaults = priorFindings === null && prelimDocKind !== 'cccd';
 
     const evaluated = evaluateDeterministicKycAttachment({
       fieldLabel: loaded.field.label,
@@ -1381,11 +1385,19 @@ const signKycRunDeterministic = defineCommand({
       expectedEntityName:
         input.expectedEntityName !== undefined
           ? input.expectedEntityName
-          : (priorFindings?.expectedEntityName ?? loaded.obligationCounterpartyName ?? loaded.contractExpectations.companyName ?? undefined),
+          : priorFindings !== null
+            ? priorFindings.expectedEntityName
+            : applyCorporateContractDefaults
+              ? (loaded.obligationCounterpartyName ?? loaded.contractExpectations.companyName ?? undefined)
+              : undefined,
       expectedTaxCode:
         input.expectedTaxCode !== undefined
           ? input.expectedTaxCode
-          : (priorFindings?.expectedTaxCode ?? loaded.contractExpectations.taxCode),
+          : priorFindings !== null
+            ? priorFindings.expectedTaxCode
+            : applyCorporateContractDefaults
+              ? loaded.contractExpectations.taxCode
+              : null,
       expectedNationalId: loaded.contractExpectations.nationalId,
       ...(input.idQrOrText !== undefined ? { idQrOrText: input.idQrOrText } : {}),
       pages: input.attachmentPages ?? null,
@@ -1557,12 +1569,8 @@ const signKycInspectComplete = defineCommand({
       signerName: signer.name,
       obligationCounterpartyName: obligation?.status === 'confirmed' ? obligation.counterparty_name : null,
       expectedSignerName: prior.expectedSignerName,
-      expectedEntityName:
-        prior.expectedEntityName ??
-        (obligation?.status === 'confirmed' ? obligation.counterparty_name : null) ??
-        contractExpectations.companyName ??
-        undefined,
-      expectedTaxCode: prior.expectedTaxCode ?? contractExpectations.taxCode,
+      expectedEntityName: prior.expectedEntityName,
+      expectedTaxCode: prior.expectedTaxCode,
       expectedNationalId: contractExpectations.nationalId,
       pages: input.outcome === 'passed' ? (input.pages ?? []) : [],
       inspectState: input.outcome === 'passed' ? 'inspected' : 'failed',
@@ -1692,6 +1700,8 @@ export const signKycProposeAi = defineCommand({
     };
 
     const isImage = loaded.field.contentType === 'image/png' || loaded.field.contentType === 'image/jpeg';
+    const prelimDocKind = detectKycDocumentKind(loaded.field.label, loaded.field.filename);
+    const applyCorporateContractDefaults = priorFindings === null && prelimDocKind !== 'cccd';
     const evaluated = evaluateDeterministicKycAttachment({
       fieldLabel: loaded.field.label,
       filename: loaded.field.filename,
@@ -1706,11 +1716,19 @@ export const signKycProposeAi = defineCommand({
       expectedEntityName:
         input.expectedEntityName !== undefined
           ? input.expectedEntityName
-          : (priorFindings?.expectedEntityName ?? loaded.obligationCounterpartyName ?? loaded.contractExpectations.companyName ?? undefined),
+          : priorFindings !== null
+            ? priorFindings.expectedEntityName
+            : applyCorporateContractDefaults
+              ? (loaded.obligationCounterpartyName ?? loaded.contractExpectations.companyName ?? undefined)
+              : undefined,
       expectedTaxCode:
         input.expectedTaxCode !== undefined
           ? input.expectedTaxCode
-          : (priorFindings?.expectedTaxCode ?? loaded.contractExpectations.taxCode),
+          : priorFindings !== null
+            ? priorFindings.expectedTaxCode
+            : applyCorporateContractDefaults
+              ? loaded.contractExpectations.taxCode
+              : null,
       expectedNationalId: loaded.contractExpectations.nationalId,
       pages: input.extractedPages,
       inspectState: isImage && input.extractedPages.length === 0 ? 'image_metadata_only' : 'inspected',

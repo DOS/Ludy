@@ -221,13 +221,15 @@ function KycSlotRow({
   const confirmMutation = useMutation({
     mutationFn: async (nextStatus: 'matched' | 'mismatch') => {
       setSlotError(null);
+      const trimmedEntity = expectedEntity.trim();
+      const trimmedTaxCode = expectedTaxCode.trim();
       return signApi.confirmKycCheck({
         envelopeId,
         fieldId: slot.fieldId,
         status: nextStatus,
         manualNote: manualNote.trim() || null,
-        expectedEntityName: expectedEntity.trim() || null,
-        expectedTaxCode: expectedTaxCode.trim() || null,
+        ...(entityDirty || trimmedEntity ? { expectedEntityName: trimmedEntity || null } : {}),
+        ...(taxCodeDirty || trimmedTaxCode ? { expectedTaxCode: trimmedTaxCode || null } : {}),
       });
     },
     onSuccess: async (saved) => {

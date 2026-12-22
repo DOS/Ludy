@@ -139,13 +139,14 @@ function paethPredictor(a: number, b: number, c: number): number {
 
 export function decodePngToRgb(
   bytes: Uint8Array,
-  maxPixels: number = MAX_PNG_PIXELS,
+  pixelBudgetOrMax: number | { remaining: number } = MAX_PNG_PIXELS,
 ): {
   readonly width: number;
   readonly height: number;
   readonly data: Uint8Array;
 } | null {
-  if (bytes.byteLength < 33) return null;
+  const maxPixels = typeof pixelBudgetOrMax === 'number' ? pixelBudgetOrMax : pixelBudgetOrMax.remaining;
+  if (bytes.byteLength < 33 || maxPixels <= 0) return null;
   for (let i = 0; i < PNG_MAGIC.length; i += 1) {
     if (bytes[i] !== PNG_MAGIC[i]) return null;
   }
@@ -222,6 +223,11 @@ export function decodePngToRgb(
 
   if (!sawIhdr || !sawIend || idatParts.length === 0) return null;
   if (colorType === 3 && !palette) return null;
+
+  // Charge the shared PNG pixel budget once IHDR validates, before inflateSync, so corrupt IDAT streams cannot bypass the cap.
+  if (typeof pixelBudgetOrMax !== 'number') {
+    pixelBudgetOrMax.remaining = Math.max(0, pixelBudgetOrMax.remaining - width * height);
+  }
 
   const bpp = colorType === 0 || colorType === 3 ? 1 : colorType === 2 ? 3 : colorType === 4 ? 2 : 4;
   const rowBytes = width * bpp;
@@ -326,7 +332,7 @@ export function decodePngToRgb(
 function decodeAttachmentImage(
   contentType: string,
   bytes: Uint8Array,
-  remainingPngPixels: number,
+  pngPixelBudget: { remaining: number },
 ): SignPdfImageInput | null {
   if (contentType === 'image/jpeg') {
     const header = parseJpegHeader(bytes);
@@ -340,8 +346,8 @@ function decodeAttachmentImage(
     };
   }
   if (contentType === 'image/png') {
-    if (remainingPngPixels <= 0) return null;
-    const decoded = decodePngToRgb(bytes, remainingPngPixels);
+    if (pngPixelBudget.remaining <= 0) return null;
+    const decoded = decodePngToRgb(bytes, pngPixelBudget);
     if (!decoded) return null;
     return {
       kind: 'rgb',
@@ -474,10 +480,7 @@ export function buildWatermarkedKycAuditPdf(input: WatermarkedKycAuditPdfInput):
       lineWidth: 0.8,
     });
 
-    const decoded = decodeAttachmentImage(att.contentType, att.bytes, pngPixelBudget.remaining);
-    if (decoded && decoded.kind === 'rgb') {
-      pngPixelBudget.remaining = Math.max(0, pngPixelBudget.remaining - decoded.width * decoded.height);
-    }
+    const decoded = decodeAttachmentImage(att.contentType, att.bytes, pngPixelBudget);
     if (decoded) {
       const pad = 12;
       const availW = contentW - pad * 2;

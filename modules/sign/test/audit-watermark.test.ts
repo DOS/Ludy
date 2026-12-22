@@ -298,6 +298,35 @@ describe('Contract-field KYC consistency check & confidential AI exclusion (#118
       extractedValue: '********3456',
       expectedValue: '********3456',
     });
+
+    // A DKKD listing a different legal representative's CCCD should flag needs_review, not a false mismatch.
+    const dkkdOtherCccd = evaluateDeterministicKycAttachment({
+      fieldLabel: 'Giấy ĐKKD',
+      filename: 'dkkd.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 12_000,
+      attachmentSha256: VALID_SHA,
+      storedFileSha256: VALID_SHA,
+      signerName: 'Nguyễn Văn An',
+      obligationCounterpartyName: 'Công ty TNHH Minh Anh',
+      expectedTaxCode: '0312345678',
+      expectedNationalId: '079099123456',
+      inspectState: 'inspected',
+      pages: [
+        {
+          page: 1,
+          text: [
+            'GIẤY CHỨNG NHẬN ĐĂNG KÝ DOANH NGHIỆP',
+            'Tên công ty: Công ty TNHH Minh Anh',
+            'MST: 0312345678',
+            'Người đại diện: Nguyễn Văn An',
+            'CCCD người đại diện khác: 001088000111',
+          ].join('\n'),
+        },
+      ],
+    });
+    expect(dkkdOtherCccd.status).toBe('matched');
+    expect(dkkdOtherCccd.findings.deterministicChecks.find((c) => c.category === 'national_id')?.status).toBe('needs_review');
   });
 
   it.each(['hr_contract', 'meeting_minutes'] as const)(

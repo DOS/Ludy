@@ -20,6 +20,17 @@ const ORG_ID = '01900000-0000-7000-8000-000000000010';
 const USER_ID = '01900000-0000-7000-8000-000000000020';
 const ENVELOPE_ID = '01900000-0000-7000-8000-000000000030';
 const SEALED_FILE_ID = '01900000-0000-7000-8000-000000000040';
+const IMAGE_FILE_ID = '01900000-0000-7000-8000-000000000041';
+
+const SAMPLE_JPEG_BYTES = Uint8Array.of(
+  0xff, 0xd8,
+  0xff, 0xe0, 0x00, 0x10,
+  0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+  0xff, 0xc0, 0x00, 0x11,
+  0x08, 0x00, 0x40, 0x00, 0x60, 0x03,
+  0x01, 0x11, 0x00, 0x02, 0x11, 0x00, 0x03, 0x11, 0x00,
+  0xff, 0xd9,
+);
 
 const WEB_DIST = mkdtempSync(join(tmpdir(), 'ludy-sign-dossier-http-'));
 writeFileSync(join(WEB_DIST, 'index.html'), '<!doctype html><title>Ludy</title>');
@@ -93,9 +104,12 @@ function createHarness(options: {
   extension?: boolean;
   busy?: boolean;
   oversizedFile?: boolean;
+  includeImageAttachment?: boolean;
 } = {}) {
   const sealedBytes = Buffer.from('%PDF-1.4\n% sealed-pdf\n%%EOF\n', 'utf8');
   const sealedSha = sha256Hex(sealedBytes);
+  const imageBytes = Buffer.from(SAMPLE_JPEG_BYTES);
+  const imageSha = sha256Hex(imageBytes);
   const executed: Array<{ name: string; input: unknown }> = [];
 
   const dossierData: SignDossierDataResult = {
@@ -184,6 +198,23 @@ function createHarness(options: {
             filename: 'sealed.pdf',
             contentType: 'application/pdf',
           },
+          ...(options.includeImageAttachment
+            ? [
+                {
+                  fileId: IMAGE_FILE_ID,
+                  entryName: 'attachments/01-cccd.jpg',
+                  kind: 'attachment' as const,
+                  storageKey: `org/${ORG_ID}/${imageSha}`,
+                  generation: 'gen-2',
+                  sha256: imageSha,
+                  sizeBytes: options.oversizedFile ? SIGN_DOSSIER_MAX_RAW_BYTES + 1 : imageBytes.byteLength,
+                  filename: 'cccd.jpg',
+                  contentType: 'image/jpeg',
+                  fieldLabel: 'Ảnh CCCD',
+                  signerName: 'Nguyễn Văn An',
+                },
+              ]
+            : []),
         ],
       },
     ],
@@ -216,7 +247,9 @@ function createHarness(options: {
   } as unknown as Runtime;
 
   const store = {
-    get: vi.fn(async () => sealedBytes),
+    get: vi.fn(async (ref: { key: string }) =>
+      ref.key === `org/${ORG_ID}/${imageSha}` ? imageBytes : sealedBytes,
+    ),
   } as unknown as BlobStore;
 
   const exportsLimiter = new ConcurrencyLimiter({ total: 1, perKey: 1 });
@@ -323,5 +356,92 @@ describe('sign-dossier-http endpoints (#5965)', () => {
     });
     expect(oversizedRes.status).toBe(413);
     expect(await oversizedRes.json()).toMatchObject({ code: 'SIGN_DOSSIER_TOO_LARGE' });
+  });
+
+  it('embeds watermarked KYC PDF in dossier ZIP and serves /kyc-audit.pdf with full auth/security guards (#11873)', async () => {
+    const withImage = createHarness({ includeImageAttachment: true });
+    const zipRes = await withImage.app.request(`/api/sign/envelopes/${ENVELOPE_ID}/dossier.zip`, {
+      method: 'GET',
+      headers: { authorization: 'Bearer test', [ORG_HEADER]: 'acme' },
+    });
+    expect(zipRes.status).toBe(200);
+    const zipEntries = parseZipEntries(new Uint8Array(await zipRes.arrayBuffer()));
+    expect(zipEntries.has('attachments/kyc-attachments-watermarked.pdf')).toBe(true);
+    expect(zipEntries.get('attachments/kyc-attachments-watermarked.pdf')!.text.startsWith('%PDF-1.7\n')).toBe(true);
+    expect(withImage.executed[0]).toMatchObject({
+      name: 'sign.dossier.export',
+      input: expect.objectContaining({ entryCount: 6 }),
+    });
+
+    const pdfRes = await withImage.app.request(`/api/sign/envelopes/${ENVELOPE_ID}/kyc-audit.pdf`, {
+      method: 'GET',
+      headers: { authorization: 'Bearer test', [ORG_HEADER]: 'acme' },
+    });
+    expect(pdfRes.status).toBe(200);
+    expect(pdfRes.headers.get('content-type')).toBe('application/pdf');
+    expect(pdfRes.headers.get('cache-control')).toBe('private, no-store');
+    expect(pdfRes.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(pdfRes.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox");
+    const pdfBytes = Buffer.from(await pdfRes.arrayBuffer());
+    expect(pdfBytes.toString('latin1').startsWith('%PDF-1.7\n')).toBe(true);
+    expect(withImage.executed[1]).toMatchObject({
+      name: 'sign.dossier.export',
+      input: expect.objectContaining({ mode: 'single', envelopeId: ENVELOPE_ID, entryCount: 1 }),
+    });
+
+    const headRes = await withImage.app.request(`/api/sign/envelopes/${ENVELOPE_ID}/kyc-audit.pdf`, {
+      method: 'HEAD',
+      headers: { authorization: 'Bearer test', [ORG_HEADER]: 'acme' },
+    });
+    expect(headRes.status).toBe(405);
+    expect(headRes.headers.get('allow')).toBe('GET');
+
+    const noImg = createHarness();
+    const noImgRes = await noImg.app.request(`/api/sign/envelopes/${ENVELOPE_ID}/kyc-audit.pdf`, {
+      method: 'GET',
+      headers: { authorization: 'Bearer test', [ORG_HEADER]: 'acme' },
+    });
+    expect(noImgRes.status).toBe(404);
+    expect(await noImgRes.json()).toMatchObject({ code: 'SIGN_NO_IMAGE_ATTACHMENTS' });
+
+    const ext = createHarness({ extension: true, includeImageAttachment: true });
+    expect(
+      (
+        await ext.app.request(`/api/sign/envelopes/${ENVELOPE_ID}/kyc-audit.pdf`, {
+          method: 'GET',
+          headers: { authorization: 'Bearer test', [ORG_HEADER]: 'acme' },
+        })
+      ).status,
+    ).toBe(403);
+
+    const modOff = createHarness({ signOn: false, includeImageAttachment: true });
+    expect(
+      (
+        await modOff.app.request(`/api/sign/envelopes/${ENVELOPE_ID}/kyc-audit.pdf`, {
+          method: 'GET',
+          headers: { authorization: 'Bearer test', [ORG_HEADER]: 'acme' },
+        })
+      ).status,
+    ).toBe(404);
+
+    const busy = createHarness({ busy: true, includeImageAttachment: true });
+    try {
+      const busyRes = await busy.app.request(`/api/sign/envelopes/${ENVELOPE_ID}/kyc-audit.pdf`, {
+        method: 'GET',
+        headers: { authorization: 'Bearer test', [ORG_HEADER]: 'acme' },
+      });
+      expect(busyRes.status).toBe(503);
+      expect(busyRes.headers.get('retry-after')).toBe('2');
+    } finally {
+      busy.holdRelease?.();
+    }
+
+    const oversizedImg = createHarness({ oversizedFile: true, includeImageAttachment: true });
+    const oversizedImgRes = await oversizedImg.app.request(`/api/sign/envelopes/${ENVELOPE_ID}/kyc-audit.pdf`, {
+      method: 'GET',
+      headers: { authorization: 'Bearer test', [ORG_HEADER]: 'acme' },
+    });
+    expect(oversizedImgRes.status).toBe(413);
+    expect(await oversizedImgRes.json()).toMatchObject({ code: 'SIGN_DOSSIER_TOO_LARGE' });
   });
 });
