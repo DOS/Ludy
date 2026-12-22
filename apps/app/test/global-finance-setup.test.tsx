@@ -448,9 +448,10 @@ describe('International Accounting Standards Slice 5 UI (#11660)', () => {
     await view.unmount();
   });
 
-  it('preserves explicitly saved org December FY end for a second GB entity and December for a household entity', async () => {
-    // Second entity in GB org where org tax_profile already explicitly saved December (since !== null): must keep 12, not overwrite with March (3).
-    testState.taxProfileSince = '2026-01-01';
+  it('preserves org December FY end for a second GB entity even when taxProfile.since is null, and December for a household entity', async () => {
+    // Second entity in multi-entity GB org where entity A saved December (leaving taxProfile.since === null):
+    // hasOtherEntities keeps effective.fiscalYearEndMonth (12), never overwriting with March (3).
+    testState.taxProfileSince = null;
     testState.effective = makeEffective({
       legalEntityId: '00000000-0000-7000-8000-000000000022',
       regime: 'tt133',
@@ -465,6 +466,7 @@ describe('International Accounting Standards Slice 5 UI (#11660)', () => {
         countryCode="GB"
         legalEntityId="00000000-0000-7000-8000-000000000022"
         entityKind="company"
+        hasOtherEntities
       />,
     );
     await view.render();

@@ -284,6 +284,7 @@ function GlobalBooksSettingsSlot({
       legalEntityId={entityId ?? undefined}
       entityKind={chosenEntity?.kind}
       entityName={entities.length > 1 ? chosenEntity?.name : undefined}
+      hasOtherEntities={entities.length > 1}
       ready={settled}
     />
   );

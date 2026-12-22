@@ -316,6 +316,7 @@ export function AccountingOverviewPage() {
           countryCode={org.data?.countryCode}
           legalEntityId={entity.legalEntityId}
           entityKind={chosenKind}
+          hasOtherEntities={entity.entities.length > 1}
           ready={entity.ready}
         />
       )}
