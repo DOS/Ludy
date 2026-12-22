@@ -52,7 +52,7 @@ import {
   type MonthlyEmployeeSnapshotMetrics,
 } from './attendance.ts';
 import { materializeDraftBranchAllocations } from './branch-payroll-cost.ts';
-import { loadHolidayOverrides } from './holidays.ts';
+import { loadHolidayOverrides, orgIncludeVietnamHolidays } from './holidays.ts';
 import { MANAGERS, userOf } from './employees.ts';
 import { BRANCH_ALLOCATION_WRITE_COLUMNS, hrManifest } from './manifest.ts';
 import { isoDate as iso, monthEnd, monthStart } from './payroll-dates.ts';
@@ -986,7 +986,7 @@ export const hrSelfAttendancePayGet = defineQuery({
     // Note: `computeMonthlyTimesheetSnapshots` reads owner/admin-only RLS tables (`payroll_leave_entry`, draft `payroll_run`),
     // so `hr.self.attendance_pay.get` reads only member-scoped tables directly. `payroll_run` returns `working_days`
     // under member RLS once approved/paid/closed and falls back to `HR_DEFAULT_WORKING_DAYS` while draft/absent.
-    const [empLocRow, visibleRunRow, logRows, shiftRows, leaveRows, policyRows, perDayRows, holidayOverrides] =
+    const [empLocRow, visibleRunRow, logRows, shiftRows, leaveRows, policyRows, perDayRows, holidayOverrides, includeVietnamDefaults] =
       await Promise.all([
         ctx.trx
           .selectFrom('ludy_hr.payroll_employee')
@@ -1091,6 +1091,7 @@ export const hrSelfAttendancePayGet = defineQuery({
         .orderBy('id', 'asc')
         .execute(),
       loadHolidayOverrides(ctx.trx, ctx.orgId, selfEmp.legal_entity_id, start, end),
+      orgIncludeVietnamHolidays(ctx.trx, ctx.orgId),
     ]);
 
     const shiftByDate = new Map<string, ShiftTemplateWindow>();
@@ -1127,7 +1128,7 @@ export const hrSelfAttendancePayGet = defineQuery({
       const mins = Math.max(0, Math.min(1440, r.worked_minutes));
       // Mirror `computeEmployeeAttendanceRollup`: only `normal_day` logs accrue worked days
       // (Sundays and statutory/org holidays count as rest/holiday overtime, not standard worked days).
-      if (resolveEffectiveDayKind(workDate, holidayOverrides) === 'normal_day') {
+      if (resolveEffectiveDayKind(workDate, holidayOverrides, includeVietnamDefaults) === 'normal_day') {
         if (r.status === 'present') {
           workedDaysDec = workedDaysDec.plus('1');
         } else if (r.status === 'half_day') {

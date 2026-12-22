@@ -148,6 +148,8 @@ interface Token {
   readonly count: boolean;
   /** A mark or a word that ends a clause ("," ";" "." "và"): no wording and no connector is read across it. */
   readonly barrier: boolean;
+  /** A blank (whitespace) stands right before the token: a glued symbol such as "✗" or "‰" is no blank. */
+  readonly blankBefore: boolean;
   readonly start: number;
   readonly end: number;
 }
@@ -164,7 +166,7 @@ function tokensOf(clause: string): Token[] {
     // "kí" (acute, the spelling of "ký") is read as "ky"; "kỉ", "kị", "kĩ" and "ki" are other words and keep the plain fold ("ki"): a bare "ki" is no signing (#11487).
     const word = figure ? match[0] : match[0].toLowerCase() === 'kí' ? 'ky' : fold(match[0]);
     const barrier = /^[,;.!?]$/u.test(match[0]) || word === 'va' || word === 'and' || word === 'nhung' || word === 'con' || word === 'but' || word === 'de' || word === 'tranh' || word === 'nham' || word === 'neu';
-    tokens.push({ text: word, raw: match[0].toLowerCase(), figure, count: figure && counts.has(match.index), barrier, start: match.index, end: match.index + match[0].length });
+    tokens.push({ text: word, raw: match[0].toLowerCase(), figure, count: figure && counts.has(match.index), barrier, blankBefore: /^\s$/u.test(text.charAt(match.index - 1)), start: match.index, end: match.index + match[0].length });
   }
   // "trong đó" ("of which") opens another count: it ends the window of the count before it.
   tokens.forEach((token, i) => {
@@ -282,7 +284,20 @@ function signingTailOnly(tokens: readonly Token[], from: number): boolean {
   // The RAW spellings: a folded "da", "ky" or "cung" is also "dạ", "kỳ", "cũng". A tail that is not empty must hold the word "ký" itself.
   for (let k = from; k < end; k += 1) {
     const word = tokens[k]!;
-    if (word.figure || !SIGNING_TAIL.has(word.raw)) return false;
+    // A figure after the signing words ("tổng 2 người ký (1 đã ký)") ends this tail only where it is a real count (not "1%", "1,5", "1/2") and the stretch after it passes the signing allow-list itself; the count of the parenthesis is read on its own (#11539).
+    // ...and one blank, and only a blank, stands right after it ("1‰ đã ký" has a symbol there and "1✗đã ký" a glued one, which make no token).
+    if (word.figure) return signs && word.count && tokens[k + 1] !== undefined && tokens[k + 1]!.start - word.end === 1 && tokens[k + 1]!.blankBefore && signedStretch(tokens, k + 1, end);
+    if (!SIGNING_TAIL.has(word.raw)) return false;
+    if (word.raw === 'ký') signs = true;
+  }
+  return signs;
+}
+const SIGNED_STRETCH = new Set(['đã', 'đều', 'ký', 'xong', 'rồi']);
+function signedStretch(tokens: readonly Token[], from: number, end: number): boolean {
+  let signs = false;
+  for (let k = from; k < end; k += 1) {
+    const word = tokens[k]!;
+    if (word.figure || !SIGNED_STRETCH.has(word.raw)) return false;
     if (word.raw === 'ký') signs = true;
   }
   return signs;
@@ -307,7 +322,38 @@ interface Around {
 function classAround(tokens: readonly Token[], i: number, afterFrom: number, quantifier = true, near = false): SentenceClass[] {
   return around(tokens, i, afterFrom, quantifier, near).classes;
 }
-function around(tokens: readonly Token[], i: number, afterFrom: number, quantifier = true, near = false): Around {
+// The stretch from the figure to the end of the sentence, across every mark, is made of nothing but the head nouns, a link word of a task ("xuất hóa đơn", "của", "cho", "thuộc", "về") and at most one state of the list: the only
+// window in which the noun next to the figure may stand for the count (an ALLOW-list that fails closed, #11539). Any other word, a negator of any wording, a comma or a second state keeps the window closed as dev reads it.
+const PLAIN_PHRASES: ReadonlyArray<readonly string[]> = [['nghĩa', 'vụ'], ['hóa', 'đơn']];
+const PLAIN_LINKS = new Set(['xuất', 'lập', 'gửi', 'nhận', 'giao', 'của', 'cho', 'thuộc', 'về']);
+const PLAIN_STATES: ReadonlyArray<readonly string[]> = [['quá', 'hạn'], ['chờ', 'xử', 'lý'], ['chờ'], ['mở'], ['chưa', 'trả']];
+// The words that may stand in front of the figure: nothing, or only "có", "còn", "mới", "đang", "hiện" ("hiện tại", "hiện nay"). A negator in any spelling, a name or any other word keeps the window closed (#11539).
+const PLAIN_LEAD = new Set(['có', 'còn', 'mới', 'đang', 'hiện']);
+function plainNounWindow(tokens: readonly Token[], from: number, restEmpty: boolean): boolean {
+  // Nothing may follow this clause in the sentence (the caller splits a sentence at its marks and passes whether the rest is empty).
+  if (!restEmpty) return false;
+  for (let k = 0; k < from - 1; k += 1) {
+    const word = tokens[k]!.raw.normalize('NFC');
+    if (tokens[k]!.figure) return false;
+    if (word === 'hiện' && (tokens[k + 1]?.raw === 'tại' || tokens[k + 1]?.raw === 'nay') && k + 1 < from - 1) { k += 1; continue; }
+    if (!PLAIN_LEAD.has(word)) return false;
+  }
+  let end = tokens.length;
+  while (end > from && /^[.!]$/u.test(tokens[end - 1]!.raw)) end -= 1;
+  const matches = (words: readonly string[], at: number): boolean => words.every((word, k) => at + k < end && !tokens[at + k]!.figure && tokens[at + k]!.raw.normalize('NFC') === word);
+  let states = 0;
+  let at = from;
+  while (at < end) {
+    const noun = PLAIN_PHRASES.find((words) => matches(words, at));
+    if (noun !== undefined) { at += noun.length; continue; }
+    const state = PLAIN_STATES.find((words) => matches(words, at));
+    if (state !== undefined) { states += 1; at += state.length; if (states > 1) return false; continue; }
+    if (PLAIN_LINKS.has(tokens[at]!.raw.normalize('NFC')) && !tokens[at]!.figure) { at += 1; continue; }
+    return false;
+  }
+  return true;
+}
+function around(tokens: readonly Token[], i: number, afterFrom: number, quantifier = true, near = false, restEmpty = false): Around {
   const found: Found[] = [];
   foundIn(tokens, afterFrom, afterFrom + (near ? AFTER_WORD : AFTER) - 1, i, found);
   let from = Math.max(0, i - (near ? BEFORE_WORD : BEFORE));
@@ -331,7 +377,13 @@ function around(tokens: readonly Token[], i: number, afterFrom: number, quantifi
   const titleNoun = (hit: Found): boolean => hit.noun && hit.before === true && people;
   const documentsBeside = own.some((hit) => hit.weak !== true && !signingFamily(hit.cls) && !titleNoun(hit));
   const ownQualifiers = own.filter((hit) => !hit.noun && !(hit.weak === true && documentsBeside && !signingBeside));
-  const ownNouns = own.filter((hit) => hit.noun).map((hit) => hit.cls);
+  // Two head nouns of different kinds in one window ("1 nghĩa vụ xuất hóa đơn"): the count is of the noun next to the figure (several at the same distance all stay: fail closed, #11539).
+  // Only where every noun stands AFTER the figure: a noun in front ("Hóa đơn có 1 nghĩa vụ quá hạn", "Hóa đơn quá hạn: 1 nghĩa vụ") is a competing subject and keeps the window closed as before.
+  const nounHits = own.filter((hit) => hit.noun);
+  // And only where the rest of the sentence is a plain window (`plainNounWindow`: nouns, a link word, at most one state): a negator of any wording, a comma or any other word keeps the window closed as dev reads it.
+  const nounBefore = nounHits.some((hit) => hit.before === true) || !plainNounWindow(tokens, afterFrom, restEmpty);
+  const nearestNoun = Math.min(...nounHits.map((hit) => hit.distance));
+  const ownNouns = (!nounBefore && new Set(nounHits.map((hit) => hit.cls)).size > 1 ? nounHits.filter((hit) => hit.distance === nearestNoun) : nounHits).map((hit) => hit.cls);
   const orphans = found.filter((hit) => hit.orphan === true && !hit.noun).map((hit) => hit.cls);
   // The head nouns of an orphan stretch say what the count is of too, whatever the count is about (a count of signers is no count of obligations).
   const orphanSubjects = found.filter((hit) => hit.orphan === true && hit.subject !== undefined).map((hit) => hit.subject as Subject);
@@ -346,7 +398,12 @@ function around(tokens: readonly Token[], i: number, afterFrom: number, quantifi
   if (people && !signingOnly) return { classes: ['blocked'], subjects: [] };
   // A total of people ("tổng 2 người") read as the total of the signers, or a count of people whose title noun is set aside, needs a tail of nothing or of signing words alone with "ký" in it: any other tail is of no kind of fact (fail closed).
   if (people && !near && signingOnly && (own.some((hit) => hit.weak === true) || own.some(titleNoun)) && !signingTailOnly(tokens, afterFrom + peopleWordLength(tokens, afterFrom))) return { classes: ['blocked'], subjects: [] };
-  let subjects = [...new Set([...own.filter((hit) => hit.subject !== undefined && !(titleNoun(hit) && signingOnly)).map((hit) => hit.subject as Subject), ...orphanSubjects])];
+  // Two different head nouns in one window ("1 nghĩa vụ xuất hóa đơn quá hạn"): the count is of the one next to the figure, the other is the object of a verb. Several at the same distance stay (fail closed, #11539).
+  const ownSubjectHits = own.filter((hit) => hit.subject !== undefined && !(titleNoun(hit) && signingOnly));
+  const nearestSubject = Math.min(...ownSubjectHits.map((hit) => hit.distance));
+  const ownSubjects = new Set(ownSubjectHits.map((hit) => hit.subject as Subject));
+  const subjectBefore = ownSubjectHits.some((hit) => hit.before === true) || !plainNounWindow(tokens, afterFrom, restEmpty);
+  let subjects = [...new Set([...(!subjectBefore && ownSubjects.size > 1 ? ownSubjectHits.filter((hit) => hit.distance === nearestSubject) : ownSubjectHits).map((hit) => hit.subject as Subject), ...orphanSubjects])];
   const signing = (cls: SentenceClass): boolean => cls === 'signed' || cls === 'signing' || cls === 'all_signed';
   if (quantifier && [...classes].some(signing) && ALL_BEFORE.some((words) => words.every((word, k) => tokens[i - words.length + k]?.text === word && !tokens[i - words.length + k]!.figure))) {
     classes.delete('signed');
@@ -422,8 +479,9 @@ function afterTitleHead(tokens: readonly Token[], at: number): boolean {
   return TITLE_HEADS.some((words) => at === words.length && words.every((word, k) => tokens[k]?.text === word && tokens[k]!.figure === false));
 }
 
-/** The counts of one clause of a sentence (dates already taken out), each with every class its wordings give it, ['unknown'] when no wording is on the list. Linear in the clause. */
-export function sentenceCountsOf(clause: string): SentenceCount[] {
+/** The counts of one clause of a sentence (dates already taken out), each with every class its wordings give it, ['unknown'] when no wording is on the list. `restEmpty`: no other clause follows it in the sentence (see `plainNounWindow`). Linear in the clause. */
+export function sentenceCountsOf(clause: string, restEmpty = false): SentenceCount[] {
+  const text = clause.normalize('NFKC');
   const tokens = tokensOf(clause);
   const out: SentenceCount[] = [];
   const taken = new Set<number>();
@@ -447,7 +505,9 @@ export function sentenceCountsOf(clause: string): SentenceCount[] {
         return;
       }
     }
-    const found = around(tokens, i, i + 1);
+    // The raw text from the end of the figure to the end of the clause holds only letters, blanks and one trailing "." or "!" (a symbol makes no token: "quá hạn ✗" is no plain window; a question is no claim).
+    const plainText = restEmpty && /^[\p{L}\p{M}\s]*[.!]?\s*$/u.test(text.slice(tokens[i]!.end));
+    const found = around(tokens, i, i + 1, true, false, plainText);
     const unlisted = found.classes.length === 0;
     out.push({ value: noZeros(token.text), classes: unlisted ? ['unknown'] : found.classes, subjects: found.subjects, ...(unlisted && peopleWordAfterFigure(tokens, i + 1) && !afterTitleHead(tokens, i) ? { people: true as const } : {}) });
   });

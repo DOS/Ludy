@@ -116,6 +116,8 @@ describe('module manifests declare their permissions (#1630)', () => {
       'command hr.employee_document.verify: hr.payroll.run',
       'command hr.employment_letter.attach_envelope: hr.payroll.run',
       'command hr.employment_letter.decide: hr.payroll.run',
+      'command hr.globalDeduction.rule.archive: hr.payroll.run',
+      'command hr.globalDeduction.rule.upsert: hr.payroll.run',
       'command hr.leave_request.approve_final: hr.payroll.run',
       'command hr.offboarding.bootstrap: hr.payroll.run',
       'command hr.offboarding.clearance_remind: hr.payroll.run',

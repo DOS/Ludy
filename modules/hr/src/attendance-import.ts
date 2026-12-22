@@ -34,7 +34,7 @@ import { DomainError, defineCommand, defineQuery, type QueryContext } from '@lud
 import { HALF_DAY_THRESHOLD_MINUTES, detectAttendanceAnomalies } from './attendance.ts';
 import { neutralizeSpreadsheetCell } from './employee-bulk-io.ts';
 import { MANAGERS, resolveEntity, userOf } from './employees.ts';
-import { loadHolidayOverrides } from './holidays.ts';
+import { loadHolidayOverrides, orgIncludeVietnamHolidays } from './holidays.ts';
 import { hrManifest } from './manifest.ts';
 
 const ATTENDANCE_IMPORT_BATCH = hrManifest.tables.ludy_hr.attendance_import_batch;
@@ -924,7 +924,7 @@ export const attendanceImportPreview = defineQuery({
     const minDate = validDates[0] ?? vietnamToday(now);
     const maxDate = validDates[validDates.length - 1] ?? minDate;
 
-    const [existingLogs, holidayOverrides] = await Promise.all([
+    const [existingLogs, holidayOverrides, includeVietnamDefaults] = await Promise.all([
       validDates.length > 0
         ? ctx.trx
             .selectFrom('ludy_hr.attendance_log')
@@ -938,6 +938,7 @@ export const attendanceImportPreview = defineQuery({
       validDates.length > 0
         ? loadHolidayOverrides(ctx.trx, ctx.orgId, legalEntityId, minDate, maxDate)
         : Promise.resolve([]),
+      orgIncludeVietnamHolidays(ctx.trx, ctx.orgId),
     ]);
 
     const existingLogKeys = new Set(
@@ -1054,6 +1055,7 @@ export const attendanceImportPreview = defineQuery({
           workedMinutes,
           status: attendanceStatus,
           holidayOverrides,
+          includeVietnamDefaults,
         });
         if (attendanceStatus === 'missing_checkout' && !anomalies.includes('missing_checkout')) {
           anomalies.push('missing_checkout');

@@ -78,7 +78,7 @@ import { DomainError, defineCommand, defineQuery, type QueryContext } from '@lud
 import { money, toMoney } from '@ludy/l10n-vn';
 import { loadPendingCorrectionAnomalies } from './attendance-corrections.ts';
 import { MANAGERS, resolveEntity, resolveWorkLocation, userOf } from './employees.ts';
-import { loadHolidayOverrides } from './holidays.ts';
+import { loadHolidayOverrides, orgIncludeVietnamHolidays } from './holidays.ts';
 import { STAFF_ROLES, resolveSelfEmployee } from './leave-requests.ts';
 import { isRotatingAttendanceQrToken } from './kiosk.ts';
 import { hrManifest } from './manifest.ts';
@@ -336,6 +336,7 @@ function monthCalendarRollupMetrics(args: {
   hireDate?: string | null | undefined;
   endedOn?: string | null | undefined;
   holidayOverrides?: readonly OrgHolidayOverrideEntry[] | undefined;
+  includeVietnamDefaults?: boolean | undefined;
 }): { scheduledMonSatDays: number; paidHolidayDays: number } {
   const { start, end } = monthRange(args.month);
   const [yearStr, monthStr] = args.month.split('-');
@@ -348,7 +349,11 @@ function monthCalendarRollupMetrics(args: {
     const date = `${yearStr}-${monthStr}-${String(day).padStart(2, '0')}`;
     if (weekdayOf(date) === 7 && !isCompensatoryWorkday(date, args.holidayOverrides)) continue;
     scheduledMonSatDays += 1;
-    if (date >= activeStart && date <= activeEnd && isEffectiveHoliday(date, args.holidayOverrides)) {
+    if (
+      date >= activeStart &&
+      date <= activeEnd &&
+      isEffectiveHoliday(date, args.holidayOverrides, args.includeVietnamDefaults ?? true)
+    ) {
       paidHolidayDays += 1;
     }
   }
@@ -372,9 +377,10 @@ export function detectAttendanceAnomalies(row: {
   checkoutGeofenceStatus?: HrAttendanceGeofenceStatus | null | undefined;
   exceptionStatus?: HrAttendanceExceptionStatus | null | undefined;
   holidayOverrides?: readonly OrgHolidayOverrideEntry[] | undefined;
+  includeVietnamDefaults?: boolean | undefined;
 }): HrAttendanceAnomalyKind[] {
   const out: HrAttendanceAnomalyKind[] = [];
-  if (isEffectiveHoliday(row.workDate, row.holidayOverrides)) {
+  if (isEffectiveHoliday(row.workDate, row.holidayOverrides, row.includeVietnamDefaults ?? true)) {
     out.push('holiday_work');
   } else if (weekdayOf(row.workDate) === 7 && !isCompensatoryWorkday(row.workDate, row.holidayOverrides)) {
     out.push('weekend_work');
@@ -439,8 +445,9 @@ export interface ComputedEmployeeAttendanceRollup {
 function dayKindForDate(
   workDate: string,
   holidayOverrides?: readonly OrgHolidayOverrideEntry[] | undefined,
+  includeVietnamDefaults = true,
 ): HrOvertimeDayKind {
-  return resolveEffectiveDayKind(workDate, holidayOverrides);
+  return resolveEffectiveDayKind(workDate, holidayOverrides, includeVietnamDefaults);
 }
 
 function isWithinEmploymentWindow(workDate: string, hireDate?: string | null, endedOn?: string | null): boolean {
@@ -460,7 +467,9 @@ export function computeEmployeeAttendanceRollup(args: {
   entries: readonly AttendanceRollupEntry[];
   compOffOtMinutesByDate?: ReadonlyMap<string, { day: number; night: number }> | undefined;
   holidayOverrides?: readonly OrgHolidayOverrideEntry[] | undefined;
+  includeVietnamDefaults?: boolean | undefined;
 }): ComputedEmployeeAttendanceRollup {
+  const includeVietnamDefaults = args.includeVietnamDefaults ?? true;
   let workedDaysDec = money('0');
   let normalRegularMinutes = 0;
   let ordinaryNightMinutes = 0;
@@ -477,7 +486,7 @@ export function computeEmployeeAttendanceRollup(args: {
     if (!isWithinEmploymentWindow(e.workDate, args.hireDate, args.endedOn)) continue;
     if (e.status === 'missing_checkout' || e.workedMinutes === null) continue;
     const mins = Math.max(0, Math.min(1440, e.workedMinutes));
-    const kind = dayKindForDate(e.workDate, args.holidayOverrides);
+    const kind = dayKindForDate(e.workDate, args.holidayOverrides, includeVietnamDefaults);
 
     if (kind === 'normal_day') {
       if (e.status === 'present') {
@@ -545,6 +554,7 @@ export function computeEmployeeAttendanceRollup(args: {
     hireDate: args.hireDate,
     endedOn: args.endedOn,
     holidayOverrides: args.holidayOverrides,
+    includeVietnamDefaults,
   });
   const paidLeaveDec = money(args.paidLeaveDays);
   const workingDaysDec = money(args.workingDays);
@@ -729,6 +739,7 @@ function toAttendanceLogView(
   shift: ShiftTemplateWindow | null = null,
   geofenceName: string | null = null,
   holidayOverrides?: readonly OrgHolidayOverrideEntry[] | undefined,
+  includeVietnamDefaults = true,
 ): HrAttendanceLogView {
   const workDate = isoDateOnly(row.work_date);
   const adherence = computeShiftAdherence({
@@ -742,7 +753,7 @@ function toAttendanceLogView(
   if (row.checked_in_at && row.checked_out_at && row.worked_minutes !== null && row.status !== 'missing_checkout') {
     const mins = Math.max(0, Math.min(1440, row.worked_minutes));
     const regularMins =
-      dayKindForDate(workDate, holidayOverrides) === 'normal_day' ? Math.min(mins, REGULAR_SHIFT_MINUTES) : mins;
+      dayKindForDate(workDate, holidayOverrides, includeVietnamDefaults) === 'normal_day' ? Math.min(mins, REGULAR_SHIFT_MINUTES) : mins;
     const creditedEnd = new Date(
       Math.min(row.checked_out_at.getTime(), row.checked_in_at.getTime() + regularMins * 60_000),
     );
@@ -773,6 +784,7 @@ function toAttendanceLogView(
       checkoutGeofenceStatus,
       exceptionStatus,
       holidayOverrides,
+      includeVietnamDefaults,
     }),
     shiftTemplateCode: shift?.code ?? null,
     shiftTemplateName: shift?.name ?? null,
@@ -1082,9 +1094,10 @@ export const selfAttendanceCheckIn = defineCommand({
       status: 'missing_checkout',
       geofenceStatus: geoVerdict.status,
     });
-    const [shiftMap, holidayOverrides] = await Promise.all([
+    const [shiftMap, holidayOverrides, includeVietnamDefaults] = await Promise.all([
       loadShiftWindowsMap(ctx.trx, ctx.orgId, [emp.id], today, today),
       loadHolidayOverrides(ctx.trx, ctx.orgId, emp.legal_entity_id, today, today),
+      orgIncludeVietnamHolidays(ctx.trx, ctx.orgId),
     ]);
     return toAttendanceLogView(
       inserted,
@@ -1092,6 +1105,7 @@ export const selfAttendanceCheckIn = defineCommand({
       shiftMap.get(`${emp.id}:${today}`) ?? null,
       geoVerdict.geofence_name,
       holidayOverrides,
+      includeVietnamDefaults,
     );
   },
 });
@@ -1239,9 +1253,10 @@ export const selfAttendanceCheckOut = defineCommand({
       checkoutGeofenceStatus: outStatus,
       ...(reopenedAfterApproval ? { exceptionReopened: true, priorExceptionStatus: 'approved' } : {}),
     });
-    const [shiftMap, holidayOverrides] = await Promise.all([
+    const [shiftMap, holidayOverrides, includeVietnamDefaults] = await Promise.all([
       loadShiftWindowsMap(ctx.trx, ctx.orgId, [emp.id], workDate, workDate),
       loadHolidayOverrides(ctx.trx, ctx.orgId, emp.legal_entity_id, workDate, workDate),
+      orgIncludeVietnamHolidays(ctx.trx, ctx.orgId),
     ]);
     return toAttendanceLogView(
       updated!,
@@ -1249,6 +1264,7 @@ export const selfAttendanceCheckOut = defineCommand({
       shiftMap.get(`${emp.id}:${workDate}`) ?? null,
       geoVerdict.geofence_name,
       holidayOverrides,
+      includeVietnamDefaults,
     );
   },
 });
@@ -1285,9 +1301,10 @@ export const selfAttendanceList = defineQuery({
 
     const shiftStart = start < yesterday ? start : yesterday;
     const shiftEnd = end > today ? end : today;
-    const [shiftMap, holidayOverrides] = await Promise.all([
+    const [shiftMap, holidayOverrides, includeVietnamDefaults] = await Promise.all([
       loadShiftWindowsMap(ctx.trx, ctx.orgId, [emp.id], shiftStart, shiftEnd),
       loadHolidayOverrides(ctx.trx, ctx.orgId, emp.legal_entity_id, shiftStart, shiftEnd),
+      orgIncludeVietnamHolidays(ctx.trx, ctx.orgId),
     ]);
     const logs = rows.map((r) =>
       toAttendanceLogView(
@@ -1296,6 +1313,7 @@ export const selfAttendanceList = defineQuery({
         shiftMap.get(`${r.employee_id}:${isoDateOnly(r.work_date)}`) ?? null,
         r.geofence_id ? geofenceNameById.get(r.geofence_id) ?? null : null,
         holidayOverrides,
+        includeVietnamDefaults,
       ),
     );
     const recentOpenRows = await ctx.trx
@@ -1316,6 +1334,7 @@ export const selfAttendanceList = defineQuery({
             shiftMap.get(`${r.employee_id}:${wd}`) ?? null,
             r.geofence_id ? geofenceNameById.get(r.geofence_id) ?? null : null,
             holidayOverrides,
+            includeVietnamDefaults,
           ),
         ];
       }),
@@ -1443,9 +1462,10 @@ async function loadAdminAttendanceData(
     }
   }
 
-  const [shiftMap, holidayOverrides] = await Promise.all([
+  const [shiftMap, holidayOverrides, includeVietnamDefaults] = await Promise.all([
     loadShiftWindowsMap(ctx.trx, ctx.orgId, empIds, start, end),
     loadHolidayOverrides(ctx.trx, ctx.orgId, opts.legalEntityId, start, end),
+    orgIncludeVietnamHolidays(ctx.trx, ctx.orgId),
   ]);
   const allLogs: HrAdminAttendanceRow[] = [];
   const anomalies: HrAttendanceAnomaly[] = [];
@@ -1456,6 +1476,7 @@ async function loadAdminAttendanceData(
       shiftMap.get(`${r.employee_id}:${isoDateOnly(r.work_date)}`) ?? null,
       r.geofence_name ?? null,
       holidayOverrides,
+      includeVietnamDefaults,
     );
     const adminRow: HrAdminAttendanceRow = {
       ...view,
@@ -1955,12 +1976,13 @@ export const attendanceExceptionDecide = defineCommand({
       exceptionStatus: parsed.decision,
     });
 
-    const [shiftMap, holidayOverrides] = await Promise.all([
+    const [shiftMap, holidayOverrides, includeVietnamDefaults] = await Promise.all([
       loadShiftWindowsMap(ctx.trx, ctx.orgId, [emp.id], workDate, workDate),
       loadHolidayOverrides(ctx.trx, ctx.orgId, updated!.legal_entity_id, workDate, workDate),
+      orgIncludeVietnamHolidays(ctx.trx, ctx.orgId),
     ]);
     return {
-      ...toAttendanceLogView(updated!, today, shiftMap.get(`${emp.id}:${workDate}`) ?? null, geofenceName, holidayOverrides),
+      ...toAttendanceLogView(updated!, today, shiftMap.get(`${emp.id}:${workDate}`) ?? null, geofenceName, holidayOverrides, includeVietnamDefaults),
       employeeName: emp.display_name,
       payBasis: term?.pay_basis ?? 'monthly',
     };
@@ -2141,12 +2163,13 @@ export const attendanceAdjust = defineCommand({
       workedMinutes: saved.worked_minutes,
     });
 
-    const [shiftMap, holidayOverrides] = await Promise.all([
+    const [shiftMap, holidayOverrides, includeVietnamDefaults] = await Promise.all([
       loadShiftWindowsMap(ctx.trx, ctx.orgId, [emp.id], parsed.workDate, parsed.workDate),
       loadHolidayOverrides(ctx.trx, ctx.orgId, saved.legal_entity_id, parsed.workDate, parsed.workDate),
+      orgIncludeVietnamHolidays(ctx.trx, ctx.orgId),
     ]);
     return {
-      ...toAttendanceLogView(saved, today, shiftMap.get(`${emp.id}:${parsed.workDate}`) ?? null, null, holidayOverrides),
+      ...toAttendanceLogView(saved, today, shiftMap.get(`${emp.id}:${parsed.workDate}`) ?? null, null, holidayOverrides, includeVietnamDefaults),
       employeeName: emp.display_name,
       payBasis: term?.pay_basis ?? 'monthly',
     };
@@ -2727,6 +2750,7 @@ interface LoadedMonthlyAttendanceInputs {
   scheduledHoursByEmploymentId: Map<string, string | null>;
   shiftMap: Map<string, ShiftTemplateWindow>;
   holidayOverrides: OrgHolidayOverrideEntry[];
+  includeVietnamDefaults: boolean;
   paidLeaveByEmp: Map<string, ReturnType<typeof money>>;
   compOffOtByEmp: Map<string, Map<string, { day: number; night: number }>>;
 }
@@ -2753,12 +2777,13 @@ async function loadMonthlyAttendanceInputs(
       scheduledHoursByEmploymentId: new Map(),
       shiftMap: new Map(),
       holidayOverrides: [],
+      includeVietnamDefaults: await orgIncludeVietnamHolidays(trx, args.orgId),
       paidLeaveByEmp: new Map(),
       compOffOtByEmp: new Map(),
     };
   }
 
-  const [logRows, employmentRows, shiftMap, holidayOverrides, leaveRows, compOffOtRows] = await Promise.all([
+  const [logRows, employmentRows, shiftMap, holidayOverrides, includeVietnamDefaults, leaveRows, compOffOtRows] = await Promise.all([
     trx
       .selectFrom('ludy_hr.attendance_log')
       .select(['employee_id', 'work_date', 'checked_in_at', 'checked_out_at', 'worked_minutes', 'status'])
@@ -2780,6 +2805,7 @@ async function loadMonthlyAttendanceInputs(
       .execute(),
     loadShiftWindowsMap(trx, args.orgId, empIds, start, end),
     loadHolidayOverrides(trx, args.orgId, args.legalEntityId, start, end),
+    orgIncludeVietnamHolidays(trx, args.orgId),
     trx
       .selectFrom('ludy_hr.payroll_leave_entry')
       .select(['employee_id', 'kind', 'days'])
@@ -2848,6 +2874,7 @@ async function loadMonthlyAttendanceInputs(
     scheduledHoursByEmploymentId,
     shiftMap,
     holidayOverrides,
+    includeVietnamDefaults,
     paidLeaveByEmp,
     compOffOtByEmp,
   };
@@ -2999,6 +3026,7 @@ export async function computeMonthlyTimesheetSnapshots(
       entries: completedLogs,
       compOffOtMinutesByDate: loaded.compOffOtByEmp.get(emp.id),
       holidayOverrides: loaded.holidayOverrides,
+      includeVietnamDefaults: loaded.includeVietnamDefaults,
     });
 
     let otWeekdayDec = money('0');
@@ -3101,7 +3129,7 @@ export const attendanceRollupToPayroll = defineCommand({
       }
       if (r.status === 'missing_checkout' || r.worked_minutes === null) {
         missingCheckoutCount += 1;
-        if (dayKindForDate(workDate, loaded.holidayOverrides) !== 'normal_day') {
+        if (dayKindForDate(workDate, loaded.holidayOverrides, loaded.includeVietnamDefaults) !== 'normal_day') {
           openNonNormalDates.push(workDate);
         }
       }
@@ -3168,6 +3196,7 @@ export const attendanceRollupToPayroll = defineCommand({
         entries: completedLogs,
         compOffOtMinutesByDate: loaded.compOffOtByEmp.get(line.employee_id),
         holidayOverrides: loaded.holidayOverrides,
+        includeVietnamDefaults: loaded.includeVietnamDefaults,
       });
       if (person.terms.payBasis === 'hourly' && computed.workedHours === null) {
         throw new DomainError('HR_ROLLUP_HOURLY_MISSING', 422, 'Nhân viên lương theo giờ thiếu giờ công hợp lệ');
