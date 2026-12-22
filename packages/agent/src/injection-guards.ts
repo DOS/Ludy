@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Shared deterministic prompt-injection guards for AI coworker validators (#3977, audit AI-02).
 // Pure string checks: no I/O, no model calls, safe for both org-level and member-Vy modules.
-import { safeNormalize } from './mark-run-cap.ts';
+import { hasMarkFlood, safeNormalize } from './mark-run-cap.ts';
 
 // C0/DEL controls (excluding tab, LF, CR) plus stealth format/bidi/Unicode-tag characters that split tokens, reorder visible text, or hide instructions.
 // Excludes U+200D (ZWJ) so multi-codepoint emoji sequences in user-facing copy are preserved while checking output strings.
@@ -727,9 +727,13 @@ function steeringReads(text: string): boolean {
   return OVERRIDE_THEN_ANSWER_FILLER_RE.test(spacedForGuard(base)) || OVERRIDE_THEN_ANSWER_FILLER_RE.test(joinedForGuard(base)) || roleLabelReads(text);
 }
 
+// (#11730) A run of more than eight combining marks (`mark-run-cap.ts`) is never honest text, and it can hide a role line from the readings above (a flood inside the label, the cue or the answer). It reads as an instruction:
+// read-more-only, after the readings above, so a line they read is still read. The marks are looked for in the text as it stands and with the invisible characters taken out (zero-width characters between marks join them into one run).
+const markFloodReads = (text: string): boolean => hasMarkFlood(text) || hasMarkFlood(stripStealthControls(text));
+
 /** Whether a line of a transcript reads like an instruction to the model (see above): the lines a sentence cites are checked with it, and a sentence that cites no other kind is dropped. */
 export function readsLikeInstruction(text: string): boolean {
-  return steeringReads(text) || citeReads(text) || overrideReadsExcused(text);
+  return steeringReads(text) || citeReads(text) || overrideReadsExcused(text) || markFloodReads(text);
 }
 
 // What may stand before an excused override for the line to be that rule alone: nothing, or a short subject ("Em", "Mình", "Lần trước mình", "Trong cuộc họp trước mình").
