@@ -64,6 +64,62 @@ interface PendingEntry {
 const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
   // #11285 (eSign Wave 37C Slice 105): ludy_sign.public_record_page_engagement(text,integer,integer) graduated to CHECKED below.
   // #11757 (Messenger Pillar 2, graduated from Step 0 #11777): ludy_messenger.incoming_webhook_{resolve,post} graduated to CHECKED below.
+  // #11819 (External Email API v1.3, Step 0): orgless ludy_app definers enforcing ludy_kernel.org_app_on(..., 'email') + entitledTo(..., 'email') in email-api-v1.ts.
+  {
+    fn: 'ludy_email.api_v1_send(text,text,text,text,text,text,jsonb,text,timestamp with time zone,jsonb)',
+    app: 'email',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'email-api-v1.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#11819 (External Email API v1.3 Step 0: scheduled sendAt and custom tags overload for api_v1_send gated by email:send scope, org_app_on(org_id, email), and edge entitledTo)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_email.api_v1_resolve_batch_context(text,text[],uuid[],text[])',
+    app: 'email',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'email-api-v1.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#11819 (External Email API v1.3 Step 0: batch sender domain and template resolver gated by email:send scope, org_app_on(org_id, email), and edge entitledTo)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_email.api_v1_send_batch(text,text,text,jsonb)',
+    app: 'email',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'email-api-v1.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#11819 (External Email API v1.3 Step 0: idempotent batch transactional send for 1..100 items gated by email:send scope, org_app_on(org_id, email), and edge entitledTo)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_email.api_v1_message_cancel(text,uuid)',
+    app: 'email',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'email-api-v1.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#11819 (External Email API v1.3 Step 0: atomic cancel for still-scheduled source = email.api_v1 messages gated by email:send scope, org_app_on(org_id, email), and edge entitledTo)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_email.api_v1_suppressions_list(text,text,text,integer,integer)',
+    app: 'email',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'email-api-v1.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#11819 (External Email API v1.3 Step 0: paginated org-scoped suppression list read with masked hash prefixes gated by email:read scope, org_app_on(org_id, email), and edge entitledTo)',
+    expires: '2027-07-31',
+  },
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
