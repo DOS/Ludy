@@ -64,3 +64,8 @@ describe('what the cited reading leaves (#11517)', () => {
 describe('what the sentence side leaves (#11517)', () => {
   it.todo('drops "Có hai mươi tư\ufe0f vấn viên." for a cited "Có hai mươi bốn người.": a mark on the sentence side ends the run and "tư" reads as "bốn"');
 });
+
+// Not asserted on purpose (a test must not pin a weakness): a cited "tư" run is held with the word that follows it, so a sentence that carries "tư" before another word is no longer grounded by it, although dev keeps the pair: "Có hai mươi tư khách." for a cited "Chi hai mươi tư cho khách." (an honest 24 guests, and the cited line says "tư" before "cho"). It fails closed (a drop, LOW). It is the price of closing "tư khách" against "tư vấn viên" (a false keep on dev); a narrower rule would tag only where "tư" + the following word is a known compound ("tư vấn", "tư nhân", "tư liệu", "tư pháp", "tư cách", "tư duy").
+describe('what the "tư" tag drops beyond the false keeps (#11517)', () => {
+  it.todo('keeps "Có hai mươi tư khách." for a cited "Chi hai mươi tư cho khách.": tag a cited "tư" with the following word only where the pair is a known compound');
+});
