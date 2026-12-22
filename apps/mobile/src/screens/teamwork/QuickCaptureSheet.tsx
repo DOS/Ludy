@@ -87,6 +87,7 @@ export interface QuickCaptureSheetProps {
   voiceAiStructuring?: boolean;
   voiceAiResult?: VoiceCaptureStructureApiResult | null;
   voiceAiError?: string | null;
+  voiceHasPendingOnlineRetry?: boolean;
   onClose?: () => void;
   onSubmit: (draft: QuickCaptureSubmitDraft) => Promise<boolean>;
   onStructureVoice?: (input: VoiceStructureRequestInput) => void;
@@ -187,6 +188,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
     voiceAiStructuring = false,
     voiceAiResult = null,
     voiceAiError = null,
+    voiceHasPendingOnlineRetry = false,
     onClose,
     onSubmit,
     onStructureVoice,
@@ -746,11 +748,12 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
     const cleanDraft = validated.draft;
     if (
       cleanDraft.target === 'todo' &&
-      !isOfflineOrReadOnly &&
       onSubmitVoiceOnlineTodo &&
-      (cleanDraft.listId !== null ||
-        cleanDraft.checklist.length > 0 ||
-        cleanDraft.dueTime !== null)
+      (voiceHasPendingOnlineRetry ||
+        (!isOfflineOrReadOnly &&
+          (cleanDraft.listId !== null ||
+            cleanDraft.checklist.length > 0 ||
+            cleanDraft.dueTime !== null)))
     ) {
       const savedOnline = await onSubmitVoiceOnlineTodo(cleanDraft);
       if (savedOnline) {
@@ -1053,7 +1056,9 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
                 selected={speechLang === 'vi-VN'}
                 disabled={speechState === 'listening' || submitting}
                 onPress={() => {
+                  if (speechLang === 'vi-VN') return;
                   setSpeechLang('vi-VN');
+                  onResetVoiceAi?.();
                   if (transcript.trim().length > 0) {
                     applyOfflineParse(transcript, { localeOverride: 'vi' });
                   }
@@ -1064,7 +1069,9 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
                 selected={speechLang === 'en-US'}
                 disabled={speechState === 'listening' || submitting}
                 onPress={() => {
+                  if (speechLang === 'en-US') return;
                   setSpeechLang('en-US');
+                  onResetVoiceAi?.();
                   if (transcript.trim().length > 0) {
                     applyOfflineParse(transcript, { localeOverride: 'en' });
                   }
@@ -1200,10 +1207,12 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
               selected={voiceTarget === 'todo'}
               disabled={submitting || !canCreateTodo}
               onPress={() => {
+                if (voiceTarget === 'todo') return;
                 markDirty('target');
                 setVoiceTarget('todo');
                 setVoiceValidationError(null);
-                if (transcript.trim().length > 0) {
+                // Preserve metered @Vy structured fields when switching between todo and project_task.
+                if (voiceAiResult?.source !== 'ai' && transcript.trim().length > 0) {
                   applyOfflineParse(transcript, { targetOverride: 'todo' });
                 }
               }}
@@ -1213,10 +1222,12 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
               selected={voiceTarget === 'project_task'}
               disabled={submitting || isOfflineOrReadOnly || !canCreateProjectTask}
               onPress={() => {
+                if (voiceTarget === 'project_task') return;
                 markDirty('target');
                 setVoiceTarget('project_task');
                 setVoiceValidationError(null);
-                if (transcript.trim().length > 0) {
+                // Preserve metered @Vy structured fields when switching between todo and project_task.
+                if (voiceAiResult?.source !== 'ai' && transcript.trim().length > 0) {
                   applyOfflineParse(transcript, { targetOverride: 'project_task' });
                 }
               }}
@@ -1226,9 +1237,13 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
               selected={voiceTarget === 'note'}
               disabled={submitting || !canCreateNote}
               onPress={() => {
+                if (voiceTarget === 'note') return;
                 markDirty('target');
                 setVoiceTarget('note');
                 setVoiceValidationError(null);
+                // Switching to a private note drops any @Vy task-structuring badge and restores
+                // full unstripped dictated text via local note parsing.
+                onResetVoiceAi?.();
                 if (transcript.trim().length > 0) {
                   applyOfflineParse(transcript, { targetOverride: 'note' });
                 }

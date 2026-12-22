@@ -422,7 +422,11 @@ function splitChecklistCommaOrAnd(body: string): string[] {
   return expanded;
 }
 
-function splitSequentialSteps(body: string): { items: string[]; overflow: string[] } {
+function splitSequentialSteps(body: string): {
+  items: string[];
+  overflow: string[];
+  leadingPrefix: string;
+} {
   const { folded, map } = foldWithIndexMap(body);
   const re = /(?:^|[\s,;.\n])(?:(?:buoc|step)\s*(\d+)\s*[:.)-]?|(\d+)\s*[.)])\s+/g;
   const starts: Array<{ matchStartOrig: number; contentStartOrig: number }> = [];
@@ -438,7 +442,8 @@ function splitSequentialSteps(body: string): { items: string[]; overflow: string
     }
     m = re.exec(folded);
   }
-  if (starts.length < 2) return { items: [], overflow: [] };
+  if (starts.length < 2) return { items: [], overflow: [], leadingPrefix: '' };
+  const leadingPrefix = body.slice(0, starts[0]!.matchStartOrig).trim();
   const items: string[] = [];
   for (let i = 0; i < starts.length; i += 1) {
     const cur = starts[i]!;
@@ -446,7 +451,8 @@ function splitSequentialSteps(body: string): { items: string[]; overflow: string
     const seg = body.slice(cur.contentStartOrig, end).trim();
     if (seg) items.push(seg);
   }
-  return dedupeChecklist(items, false);
+  const deduped = dedupeChecklist(items, false);
+  return { items: deduped.items, overflow: deduped.overflow, leadingPrefix };
 }
 
 function appendChecklistOverflow(baseDescription: string, overflow: readonly string[]): string {
@@ -473,25 +479,28 @@ function extractChecklistAndBody(transcript: string): {
     const bodyStartOrig = map[cueMatch.index + cueMatch[0].length] ?? transcript.length;
     const body = transcript.slice(bodyStartOrig).trim();
     if (body) {
-      let extracted = splitSequentialSteps(body);
+      let extracted: { items: string[]; overflow: string[]; leadingPrefix: string } =
+        splitSequentialSteps(body);
       if (extracted.items.length === 0) {
         const lines = body
           .split('\n')
           .map((l) => l.trim())
           .filter((l) => l.length > 0);
         if (lines.length >= 2) {
-          extracted = dedupeChecklist(lines, true);
+          extracted = { ...dedupeChecklist(lines, true), leadingPrefix: '' };
         } else if (body.includes(';')) {
-          extracted = dedupeChecklist(body.split(';'), true);
+          extracted = { ...dedupeChecklist(body.split(';'), true), leadingPrefix: '' };
         } else {
           const commaAnd = splitChecklistCommaOrAnd(body);
           if (commaAnd.length >= 2 || sep === ':') {
-            extracted = dedupeChecklist(commaAnd, true);
+            extracted = { ...dedupeChecklist(commaAnd, true), leadingPrefix: '' };
           }
         }
       }
       if (extracted.items.length > 0 && (sep === ':' || extracted.items.length >= 2)) {
-        const header = transcript.slice(0, cueStartOrig).trim();
+        const beforeCue = transcript.slice(0, cueStartOrig).trim();
+        const cleanedPrefix = extracted.leadingPrefix.replace(/[\s,.;:-]+$/, '').trim();
+        const header = [beforeCue, cleanedPrefix].filter((p) => p.length > 0).join(' ');
         return {
           header,
           description: appendChecklistOverflow('', extracted.overflow),
@@ -633,79 +642,112 @@ function parseDueDateAndTime(
       toi: /^tối$/i,
       dem: /^đêm$/i,
     };
+    const durationPrefixRe = /(?:^|[\s,])(?:trong|khoang|mat|het|duoc|for|about|in|after)$/;
     const timePatterns: RegExp[] = [
       /(?:^|[\s,])(?:luc\s+|at\s+)?([01]?\d|2[0-3])\s*:\s*([0-5]\d)(?:\s*(am|pm|sang|trua|chieu|toi|dem))?(?=$|[\s,.;!?])/g,
-      /(?:^|[\s,])(?:luc\s+|at\s+)?([01]?\d|2[0-3])h([0-5]\d)?(?:\s*(sang|trua|chieu|toi|dem))?(?=$|[\s,.;!?])/g,
+      /(?:^|[\s,])(?:luc\s+|at\s+)?([01]?\d|2[0-3])(?:h|\s+gio)(?:\s*([0-5]\d)(?:\s*phut)?)?(?:\s*(sang|trua|chieu|toi|dem))?(?=$|[\s,.;!?])/g,
       /(?:^|[\s,])(?:at\s+)([1-9]|1[0-2])\s*(am|pm)(?=$|[\s,.;!?])/g,
     ];
     for (const re of timePatterns) {
-      const m = re.exec(folded);
-      if (!m) continue;
-      let hour = Number(m[1]);
-      const minute = m[2] && /^\d+$/.test(m[2]) ? Number(m[2]) : 0;
-      let period = (m[3] ?? (m[2] === 'am' || m[2] === 'pm' ? m[2] : '')) || '';
-      const spanStart = m.index + (m[0].startsWith(' ') || m[0].startsWith(',') ? 1 : 0);
-      let spanEnd = m.index + m[0].length;
+      re.lastIndex = 0;
+      let m = re.exec(folded);
+      let matched = false;
+      while (m) {
+        const spanStart = m.index + (m[0].startsWith(' ') || m[0].startsWith(',') ? 1 : 0);
+        let spanEnd = m.index + m[0].length;
 
-      // Guard ALL Vietnamese day periods ("đem" != "đêm", "tôi" != "tối", "sang" != "sáng", etc.)
-      const expectedPeriodRe = vnPeriodAccentRe[period];
-      if (period && expectedPeriodRe) {
-        const periodFoldStart = spanEnd - period.length;
-        const origPeriod = sliceOriginalByFoldedSpan(working, map, periodFoldStart, spanEnd).trim();
-        if (
-          (hasNonAsciiChar(origPeriod) || workingHasDiacritics) &&
-          !expectedPeriodRe.test(origPeriod)
-        ) {
-          period = '';
-          let trimmedEnd = periodFoldStart;
-          while (trimmedEnd > spanStart && folded[trimmedEnd - 1] === ' ') {
-            trimmedEnd -= 1;
-          }
-          spanEnd = trimmedEnd;
+        // Guard durations ("trong 3 giờ", "mất 2 giờ") and accented non-"giờ" words ("giỏ", "gió")
+        const beforeTime = folded.slice(0, spanStart).trimEnd();
+        const origFullTime = sliceOriginalByFoldedSpan(working, map, spanStart, spanEnd);
+        if (durationPrefixRe.test(beforeTime)) {
+          m = re.exec(folded);
+          continue;
         }
-      }
+        if (/\bgio\b/.test(m[0]) && workingHasDiacritics && !/(?:^|\s)giờ(?=$|[\s,.;!?])/i.test(origFullTime)) {
+          m = re.exec(folded);
+          continue;
+        }
 
-      timeHadExplicitPeriod = period.length > 0;
-      if (period === 'trua') {
-        if (hour >= 1 && hour <= 2) hour += 12;
-      } else if (period === 'pm' || period === 'chieu') {
-        if (hour >= 1 && hour < 12) hour += 12;
-      } else if (period === 'toi') {
-        if (hour === 12) hour = 0;
-        else if (hour >= 1 && hour < 12) hour += 12;
-      } else if (period === 'dem') {
-        if (hour === 12) hour = 0;
-        else if (hour >= 6 && hour <= 11) hour += 12;
-      } else if (period === 'am' || period === 'sang') {
-        if (hour === 12) hour = 0;
-      }
+        let hour = Number(m[1]);
+        const minute = m[2] && /^\d+$/.test(m[2]) ? Number(m[2]) : 0;
+        let period = (m[3] ?? (m[2] === 'am' || m[2] === 'pm' ? m[2] : '')) || '';
 
-      if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) {
-        dueTime = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
-        // Handle "3h chiều mai" / "9h sáng mai" where the day-period word precedes bare "mai"
-        if (period === 'sang' || period === 'trua' || period === 'chieu' || period === 'toi' || period === 'dem') {
-          const afterTime = folded.slice(spanEnd);
-          const maiFollow = /^\s+mai(?=$|[\s,.;!?])/.exec(afterTime);
-          if (maiFollow) {
-            const maiOrig = sliceOriginalByFoldedSpan(working, map, spanEnd, spanEnd + maiFollow[0].length);
-            if (!hasNonAsciiChar(maiOrig)) {
-              spanEnd += maiFollow[0].length;
-              const nextDay = validateDueDateYmd(addLocalDays(todayIso, 1));
-              if (nextDay.ok) {
-                dueOn = nextDay.ymd;
+        // Guard ALL Vietnamese day periods ("đem" != "đêm", "tôi" != "tối", "sang" != "sáng", etc.)
+        const expectedPeriodRe = vnPeriodAccentRe[period];
+        if (period && expectedPeriodRe) {
+          const periodFoldStart = spanEnd - period.length;
+          const origPeriod = sliceOriginalByFoldedSpan(working, map, periodFoldStart, spanEnd).trim();
+          if (
+            (hasNonAsciiChar(origPeriod) || workingHasDiacritics) &&
+            !expectedPeriodRe.test(origPeriod)
+          ) {
+            period = '';
+            let trimmedEnd = periodFoldStart;
+            while (trimmedEnd > spanStart && folded[trimmedEnd - 1] === ' ') {
+              trimmedEnd -= 1;
+            }
+            spanEnd = trimmedEnd;
+          }
+        }
+
+        timeHadExplicitPeriod = period.length > 0;
+        if (period === 'trua') {
+          if (hour >= 1 && hour <= 2) hour += 12;
+        } else if (period === 'pm' || period === 'chieu') {
+          if (hour >= 1 && hour < 12) hour += 12;
+        } else if (period === 'toi') {
+          if (hour === 12) hour = 0;
+          else if (hour >= 1 && hour < 12) hour += 12;
+        } else if (period === 'dem') {
+          if (hour === 12) hour = 0;
+          else if (hour >= 6 && hour <= 11) hour += 12;
+        } else if (period === 'am' || period === 'sang') {
+          if (hour === 12) hour = 0;
+        }
+
+        if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) {
+          dueTime = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+          // Handle "3h chiều nay" / "3h chiều mai" / "9h sáng nay" / "8h tối nay"
+          if (
+            period === 'sang' ||
+            period === 'trua' ||
+            period === 'chieu' ||
+            period === 'toi' ||
+            period === 'dem'
+          ) {
+            const afterTime = folded.slice(spanEnd);
+            const dayFollow = /^\s+(mai|nay)(?=$|[\s,.;!?])/.exec(afterTime);
+            if (dayFollow?.[1]) {
+              const followOrig = sliceOriginalByFoldedSpan(
+                working,
+                map,
+                spanEnd,
+                spanEnd + dayFollow[0].length,
+              );
+              if (!hasNonAsciiChar(followOrig)) {
+                spanEnd += dayFollow[0].length;
+                const resolvedDay =
+                  dayFollow[1] === 'mai' ? addLocalDays(todayIso, 1) : todayIso;
+                const validDay = validateDueDateYmd(resolvedDay);
+                if (validDay.ok) {
+                  dueOn = validDay.ymd;
+                }
               }
             }
           }
+          const candidate = removeFoldedSpan(working, map, spanStart, spanEnd);
+          if (cleanFragment(candidate, VOICE_DESCRIPTION_MAX).length > 0) {
+            workingAfterTime = candidate;
+          }
+          if (dueOn !== null) {
+            return { dueOn, dueTime, cleanedText: workingAfterTime };
+          }
+          matched = true;
+          break;
         }
-        const candidate = removeFoldedSpan(working, map, spanStart, spanEnd);
-        if (cleanFragment(candidate, VOICE_DESCRIPTION_MAX).length > 0) {
-          workingAfterTime = candidate;
-        }
-        if (dueOn !== null) {
-          return { dueOn, dueTime, cleanedText: workingAfterTime };
-        }
-        break;
+        m = re.exec(folded);
       }
+      if (matched) break;
     }
   }
 

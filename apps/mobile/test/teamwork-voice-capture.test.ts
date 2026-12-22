@@ -478,6 +478,78 @@ describe('offline VI/EN voice capture heuristic parser (Wave 37B Slice 1, #11748
     expect(midnightToi.dueOn).toBe('2026-12-23');
     expect(midnightToi.dueTime).toBe('00:00');
 
+    // "<hour> <period> nay" (same-day Vietnamese phrases across sáng/trưa/chiều/tối)
+    const sangNay = parseVoiceCaptureTranscript('Họp 9h sáng nay', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(sangNay.dueOn).toBe(TODAY_ISO);
+    expect(sangNay.dueTime).toBe('09:00');
+    expect(sangNay.title).toBe('Họp');
+
+    const truaNay = parseVoiceCaptureTranscript('Gặp đối tác 1h trưa nay', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(truaNay.dueOn).toBe(TODAY_ISO);
+    expect(truaNay.dueTime).toBe('13:00');
+
+    const chieuNay = parseVoiceCaptureTranscript('Gửi báo giá 3h chiều nay', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(chieuNay.dueOn).toBe(TODAY_ISO);
+    expect(chieuNay.dueTime).toBe('15:00');
+    expect(chieuNay.title).toBe('Gửi báo giá');
+
+    const toiNay8h = parseVoiceCaptureTranscript('Gọi khách 8h tối nay', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(toiNay8h.dueOn).toBe(TODAY_ISO);
+    expect(toiNay8h.dueTime).toBe('20:00');
+
+    // Spoken "giờ" with optional minutes/phút + duration guard ("trong 3 giờ")
+    const spokenGio = parseVoiceCaptureTranscript('Gọi khách 3 giờ chiều mai', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(spokenGio.dueOn).toBe('2026-12-23');
+    expect(spokenGio.dueTime).toBe('15:00');
+    expect(spokenGio.title).toBe('Gọi khách');
+
+    const spokenGioPhut = parseVoiceCaptureTranscript('Họp tổng kết 14 giờ 30 phút ngày mai', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(spokenGioPhut.dueOn).toBe('2026-12-23');
+    expect(spokenGioPhut.dueTime).toBe('14:30');
+    expect(spokenGioPhut.title).toBe('Họp tổng kết');
+
+    const durationGio = parseVoiceCaptureTranscript('Hoàn thành kiểm thử trong 3 giờ ngày mai', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(durationGio.dueOn).toBe('2026-12-23');
+    expect(durationGio.dueTime).toBeNull();
+    expect(durationGio.title).toContain('trong 3 giờ');
+
+    // Text between checklist cue and step 1 is preserved in header for both to-dos and notes
+    const cuePrefixTodo = parseVoiceCaptureTranscript(
+      'Chuẩn bị các bước cho hội nghị khách hàng: 1. đặt phòng 2. gửi thư',
+      { todayIso: TODAY_ISO, locale: 'vi' },
+    );
+    expect(cuePrefixTodo.title).toBe('Chuẩn bị cho hội nghị khách hàng');
+    expect(cuePrefixTodo.checklist).toEqual(['đặt phòng', 'gửi thư']);
+
+    const cuePrefixNote = parseVoiceCaptureTranscript(
+      'Ghi chú: Chuẩn bị các bước cho hội nghị khách hàng: 1. đặt phòng 2. gửi thư',
+      { todayIso: TODAY_ISO, locale: 'vi' },
+    );
+    expect(cuePrefixNote.suggestedTarget).toBe('note');
+    expect(cuePrefixNote.title).toBe('Chuẩn bị cho hội nghị khách hàng');
+    expect(cuePrefixNote.checklist).toEqual(['đặt phòng', 'gửi thư']);
+
     // Long single-line note (>200 chars) preserves full dictation text in description without silent loss
     const longNoteBody = Array.from({ length: 40 }, (_, i) => `Chi tiết mục ${i + 1} cho kế hoạch quý tới`).join(' ');
     const longNote = parseVoiceCaptureTranscript(`Ghi chú: ${longNoteBody}`, {
@@ -937,6 +1009,7 @@ describe('Hermes safety, SPDX, zero auto-spend, >=48px a11y, and VI/EN i18n pari
     expect(sheetSource).toContain('handleStructureTap');
     expect(sheetSource).toContain("if (voiceAiResult.source !== 'ai' || voiceTarget === 'note') return;");
     expect(sheetSource).toContain("resolved.target === 'note' || isOfflineOrReadOnly || !onStructureVoice");
+    expect(sheetSource).toContain("if (voiceAiResult?.source !== 'ai' && transcript.trim().length > 0)");
     expect(sheetSource).toContain('cleanDraft.dueTime !== null');
     expect(sheetSource).toContain("editable={!submitting && speechState !== 'listening'}");
     expect(sheetSource).toContain('ChoiceChip');
