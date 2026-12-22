@@ -76,6 +76,15 @@ describe('hidden characters', () => {
     expect(isPayPromiseLine('Khách kh\u0000ông thanh toán 15/12/2026')).toBe(false);
   });
 
+  it('reads through every combining mark and format character of Unicode', () => {
+    const passed: string[] = [];
+    for (let code = 0x80; code < 0x110000; code += 1) {
+      const ch = String.fromCodePoint(code);
+      if (/[\p{M}\p{Cf}]/u.test(ch) && isPayPromiseLine(`Khách kh${ch}ông thanh toán 15/12/2026`)) passed.push(code.toString(16));
+    }
+    expect(passed).toEqual([]);
+  });
+
   it('covers the drafted "when" words of an action item', () => {
     const item = (whenDrafted: string): PayPromiseLineInput => ({ sourceKind: 'action_item', sourceIndex: null, itemId: ID, text: 'Khách chuyển khoản', whenDrafted });
     expect(detectPayPromise([item('15/12\u200B/2026')], OPTS)?.citedLine).toBe('Khách chuyển khoản (15/12/2026)');
