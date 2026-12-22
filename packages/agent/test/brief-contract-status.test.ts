@@ -559,6 +559,16 @@ describe('the status of an eSign contract in a brief sentence (#11775)', () => {
     all(['Hợp đồng bơ đã hoàn tất, đang chờ khách ký.'], [contract('Bơ', DONE), record], false);
   });
 
+  it('reads "0 people signed" as nobody, and a late payment as no expired contract', () => {
+    const none = ['Có 0 người đã ký, 2 người chưa ký.', 'Hợp đồng bơ có 0 người đã ký.'];
+    all(none, [contract('Bơ', NOBODY)], true);
+    all(none, [contract('Bơ', ONE)], false);
+    all(none, [contract('Bơ', DONE)], false);
+    const late = { text: 'Confirmed obligation for Tiệm Bánh Nắng Mai: Bơ (value: 1.000 VND; overdue)', title: 'Bơ', typed: [PARTY, 'Bơ'] };
+    expect(contractStatusHolds('Thanh toán theo hợp đồng bơ đã quá hạn.', [contract('Bơ', DONE), late])).toBe(true);
+    expect(contractStatusHolds('Hợp đồng bơ đã quá hạn.', [contract('Bơ', DONE), late])).toBe(false);
+  });
+
   it('stays fast on a repeated wording and refuses a text no brief holds', () => {
     const facts = [contract('Hợp đồng bơ', DONE), contract('Hợp đồng sữa', NOBODY)];
     const start = performance.now();

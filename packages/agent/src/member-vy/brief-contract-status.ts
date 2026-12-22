@@ -107,6 +107,8 @@ const DEADLINE = /^ (?!trước (?:thời )?hạn)(?:(?:\S+ ){0,2}|(?:(?:việc 
 const PAST_BEFORE = /(?<!\p{L})(?:đã|vừa)(?: (?:chính thức|kịp(?: thời)?|sớm|vừa|mới|thực sự|cuối cùng|cùng|đều|cơ bản|nhanh chóng|gần đây)){0,2} $/u;
 // "0 trên 2 người đã ký": a count before the verb, which the count labels check too.
 const COUNT_BEFORE = /(?<!\d)\d+ (?:trên|trong|of) \d+ (?:người|bên|chữ ký)(?: đã)? $/u;
+// "có 0 người đã ký": nobody signed.
+const ZERO_BEFORE = /(?<![\d.,/])(?<!(?:trên|trong|of) )0 (?:người|bên|chữ ký)(?: (?:đã|là))? $/u;
 // "phí hủy hợp đồng", "điều khoản chấm dứt hợp đồng", "khách dọa hủy hợp đồng": talk of a cancellation, not one.
 const CANCEL_TALK = /(?<!\p{L})(?:phí|điều khoản|quyền|đề nghị|yêu cầu|muốn|định|dọa|đòi|xin|hỏi|bàn|thảo luận|xem xét|cân nhắc|việc|thủ tục|nguy cơ|rủi ro|về)(?: \S+)? ?$/u;
 const COUNTED = /^(?: được)?[ :]*\d{1,4} ?(?:(?:trên|trong|of)(?!\p{L})|\/|(?:bên|người|chữ ký|phần)(?!\p{L}))/u;
@@ -149,7 +151,7 @@ const BOTH_SIGNERS = new RegExp(`${SIGNER}(?: (?!(?:ký|đã|chưa|đang|chờ|�
 // "việc gửi hợp đồng cho khách (đã hoàn thành)": a task is the subject up to the verb; "việc chuẩn bị đã xong nên hợp đồng ..." has a new one.
 const TASK_SUBJECT = /^ ?(?:công )?việc (?!ký)(?:(?!(?:đã|xong|nên|vì|do|mà|để|thì|nhưng|khiến|làm|giúp)(?!\p{L}))\S+ )*$/u;
 // "nghĩa vụ thanh toán theo hợp đồng đã quá hạn" beside a fact code marked overdue: the obligation or the payment is late, the contract has not expired.
-const LATE_SUBJECT = /(?<!\p{L})(?:nghĩa vụ|khoản|công nợ|hóa đơn)(?: (?!(?:vì|do|bởi|tại|mà|nên|khi|thì|là|để)(?!\p{L}))\S+)* ?$/u;
+const LATE_SUBJECT = /(?:(?<!\p{L})(?:nghĩa vụ|khoản|công nợ|hóa đơn)|^ ?(?:việc )?thanh toán)(?: (?!(?:vì|do|bởi|tại|mà|nên|khi|thì|là|để)(?!\p{L}))\S+)* ?$/u;
 const OVERDUE = /(?<!(?<!\d)0 )(?<!\p{L})overdue(?!\p{L})/u;
 // "hợp đồng bơ khách đã ký": the signer right before the verb; "hợp đồng với khách đã ký" speaks of the contract.
 const NEXT_SIGNER = /(?<!(?:với|của|cho|giữa)(?: bên)? )(?<!\p{L})(?:khách(?: hàng)?|đối tác|bên mình) $/u;
@@ -237,6 +239,10 @@ function claimsOf(clause: string, { someSigned = false, oneSide = true, onSigner
       }
       if (past && ASKS_WHETHER.test(after)) continue;
       if (claim === 'cancelled' && !past && CANCEL_TALK.test(before)) continue;
+      if (claim === 'signed' && ZERO_BEFORE.test(before)) {
+        claims.push({ claim: 'nobody', words: match[0], verbFirst });
+        continue;
+      }
       if (unfinished && (COUNTED.test(after) || COUNT_BEFORE.test(before) || /\d+ trên \d/u.test(match[0]) || /^ bởi \d+ trên \d/u.test(after))) continue;
       if (claim === 'signed' && someSigned && oneSide && !/(?<!\p{L})đều(?!\p{L})/u.test(before)) {
         if (PARTIAL_AFTER.test(after) && !EVERY_AFTER.test(match[0] + after)) {
