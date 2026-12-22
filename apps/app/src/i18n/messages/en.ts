@@ -699,6 +699,7 @@ export const en = {
     approve: 'Approve & Run',
     reject: 'Reject',
     markStaleUnknown: 'Mark outcome unknown',
+    stepUpAction: 'confirm external MCP connector changes or action approval',
     proposalStatus: {
       pending: 'Pending',
       approved: 'Approved',

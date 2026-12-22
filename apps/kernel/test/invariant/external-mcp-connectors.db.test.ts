@@ -409,5 +409,48 @@ suite('External MCP Connectors invariants on PostgreSQL (#11758)', () => {
     );
     expect(executed.status).toBe('executed');
     expect(executed.resultPreview).toBe('OK:create_page');
+
+    // Post-dispatch timeout records 'unknown' (never 'failed') so operators check remote state before retrying.
+    const proposal2 = await api.execute<{ id: string }>(
+      'kernel.external_mcp.action.propose',
+      { serverId: server.id, toolName: 'create_page', arguments: { title: 'Ambiguous' }, summary: 'Ambiguous write' },
+      { actor: asUser(a.users[0]!), orgId: a.orgId },
+    );
+    const timeoutAfterDispatch = async (_url: string, req: { body: string }) => {
+      const parsed = JSON.parse(req.body) as { method: string; id: number };
+      if (parsed.method === 'initialize') {
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: parsed.id, result: { protocolVersion: '2025-03-26' } })),
+        };
+      }
+      if (parsed.method === 'notifications/initialized') {
+        return { status: 202, headers: {}, body: Buffer.alloc(0) };
+      }
+      throw new Error('socket hang up after dispatch');
+    };
+    const unknownOut = await decideAndExecuteExternalMcpProposal(
+      { runtime: api, broker: vault, transport: timeoutAfterDispatch },
+      a.orgId,
+      asUser(a.owner),
+      { proposalId: proposal2.id, decision: 'approve' },
+    );
+    expect(unknownOut.status).toBe('unknown');
+
+    // Stale recovery refuses recently approved in-flight proposals (< 2 min).
+    const proposal3 = await api.execute<{ id: string }>(
+      'kernel.external_mcp.action.propose',
+      { serverId: server.id, toolName: 'create_page', arguments: { title: 'InFlight' }, summary: 'In-flight write' },
+      { actor: asUser(a.users[0]!), orgId: a.orgId },
+    );
+    await api.execute(
+      'kernel.external_mcp.action.decide',
+      { proposalId: proposal3.id, decision: 'approve' },
+      { actor: asUser(a.owner), orgId: a.orgId },
+    );
+    await expect(
+      api.execute('kernel.external_mcp.action.resolve_stale', { proposalId: proposal3.id }, { actor: asUser(a.owner), orgId: a.orgId }),
+    ).rejects.toMatchObject({ code: 'EXTERNAL_MCP_PROPOSAL_IN_FLIGHT' });
   });
 });

@@ -159,11 +159,11 @@ const zHttpsUrl = z
   .refine((v) => {
     try {
       const u = new URL(v);
-      return u.protocol === 'https:' && u.username === '' && u.password === '';
+      return u.protocol === 'https:' && u.username === '' && u.password === '' && (u.port === '' || u.port === '443');
     } catch {
       return false;
     }
-  }, 'Server URL must be HTTPS without embedded credentials');
+  }, 'Server URL must be HTTPS on default port 443 without embedded credentials');
 
 const zServerUpsertCmdInput = z.object({
   serverId: zId,
@@ -916,6 +916,14 @@ export const externalMcpActionResolveStale = defineCommand({
     }
     if (existing.status !== 'approved') {
       throw new DomainError('EXTERNAL_MCP_PROPOSAL_NOT_APPROVED', 409, 'Chỉ đề xuất đang ở trạng thái đã duyệt mới cần chốt lại kết quả');
+    }
+    const decidedMs = existing.decided_at ? new Date(existing.decided_at).getTime() : 0;
+    if (Date.now() - decidedMs < 120_000) {
+      throw new DomainError(
+        'EXTERNAL_MCP_PROPOSAL_IN_FLIGHT',
+        409,
+        'Đề xuất đang được thực thi, vui lòng chờ ít nhất 2 phút trước khi đánh dấu không rõ kết quả',
+      );
     }
     const server = await ctx.trx
       .selectFrom('ludy_kernel.external_mcp_server')

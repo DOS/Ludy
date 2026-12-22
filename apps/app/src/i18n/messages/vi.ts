@@ -721,6 +721,7 @@ export const vi = {
     approve: 'Duyệt & Chạy',
     reject: 'Từ chối',
     markStaleUnknown: 'Đánh dấu không rõ kết quả',
+    stepUpAction: 'xác nhận thay đổi kết nối hoặc phê duyệt hành động MCP ngoài',
     proposalStatus: {
       pending: 'Chờ duyệt',
       approved: 'Đã duyệt',

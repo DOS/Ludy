@@ -52,11 +52,16 @@ const zHttpsServerUrl = z
   .refine((value) => {
     try {
       const parsed = new URL(value);
-      return parsed.protocol === 'https:' && parsed.username === '' && parsed.password === '';
+      return (
+        parsed.protocol === 'https:' &&
+        parsed.username === '' &&
+        parsed.password === '' &&
+        (parsed.port === '' || parsed.port === '443')
+      );
     } catch {
       return false;
     }
-  }, 'Server URL must be a valid HTTPS URL without embedded credentials');
+  }, 'Server URL must be a valid HTTPS URL on default port 443 without embedded credentials');
 
 export const zExternalMcpToolView = z.object({
   id: zId,

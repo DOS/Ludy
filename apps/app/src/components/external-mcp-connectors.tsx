@@ -12,7 +12,8 @@ import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
-import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
+import { StepUpPrompt } from './two-factor.tsx';
 import { ErrorText, RowsSkeleton } from './ui.tsx';
 
 function statusBadgeVariant(status: ExternalMcpServerView['status']): 'default' | 'secondary' | 'destructive' | 'outline' {
@@ -41,6 +42,7 @@ export function ExternalMcpConnectorsCard({ canManage }: { canManage: boolean })
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [stepUpRetry, setStepUpRetry] = useState<(() => void) | null>(null);
 
   const serversQuery = useQuery(orpc.externalMcp.listServers.queryOptions({ input: undefined }));
   const pendingProposalsQuery = useQuery(
@@ -67,7 +69,13 @@ export function ExternalMcpConnectorsCard({ canManage }: { canManage: boolean })
         setToken('');
         invalidateAll();
       },
-      onError: (err) => setActionError(errorMessage(err)),
+      onError: (err, variables) => {
+        if (isStepUpRequired(err)) {
+          setStepUpRetry(() => () => upsertMutation.mutate(variables));
+          return;
+        }
+        setActionError(errorMessage(err));
+      },
     }),
   );
 
@@ -98,7 +106,13 @@ export function ExternalMcpConnectorsCard({ canManage }: { canManage: boolean })
         setActionError(null);
         invalidateAll();
       },
-      onError: (err) => setActionError(errorMessage(err)),
+      onError: (err, variables) => {
+        if (isStepUpRequired(err)) {
+          setStepUpRetry(() => () => updateToolMutation.mutate(variables));
+          return;
+        }
+        setActionError(errorMessage(err));
+      },
     }),
   );
 
@@ -120,7 +134,11 @@ export function ExternalMcpConnectorsCard({ canManage }: { canManage: boolean })
         }
         invalidateAll();
       },
-      onError: (err) => {
+      onError: (err, variables) => {
+        if (isStepUpRequired(err)) {
+          setStepUpRetry(() => () => decideProposalMutation.mutate(variables));
+          return;
+        }
         setActionNotice(null);
         setActionError(errorMessage(err));
       },
@@ -175,7 +193,10 @@ export function ExternalMcpConnectorsCard({ canManage }: { canManage: boolean })
   const servers = serversQuery.data ?? [];
   const serverById = new Map(servers.map((s) => [s.id, s]));
   const pendingProposals = pendingProposalsQuery.data ?? [];
-  const recentDecidedProposals = (decidedProposalsQuery.data ?? []).slice(0, 5);
+  const decidedAll = decidedProposalsQuery.data ?? [];
+  const inFlightApproved = decidedAll.filter((p) => p.status === 'approved');
+  const terminalDecided = decidedAll.filter((p) => p.status !== 'approved').slice(0, 5);
+  const recentDecidedProposals = [...inFlightApproved, ...terminalDecided];
 
   return (
     <Card padding="md" className="space-y-4" data-testid="external-mcp-connectors-card">
@@ -199,6 +220,20 @@ export function ExternalMcpConnectorsCard({ canManage }: { canManage: boolean })
       </div>
 
       {actionError && <ErrorText>{actionError}</ErrorText>}
+      {stepUpRetry && (
+        <div data-testid="external-mcp-step-up">
+          <StepUpPrompt
+            enroll={false}
+            action={t('stepUpAction')}
+            onVerified={() => {
+              const retry = stepUpRetry;
+              setStepUpRetry(null);
+              retry();
+            }}
+            onCancel={() => setStepUpRetry(null)}
+          />
+        </div>
+      )}
       {actionNotice && (
         <p className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-foreground" role="status">
           {actionNotice}
@@ -575,7 +610,10 @@ export function ExternalMcpConnectorsCard({ canManage }: { canManage: boolean })
                           {t(`proposalStatus.${proposal.status}`)}
                         </Badge>
                       </div>
-                      {canManage && proposal.status === 'approved' && (
+                      {canManage &&
+                        proposal.status === 'approved' &&
+                        proposal.decidedAt !== null &&
+                        Date.now() - Date.parse(proposal.decidedAt) >= 120_000 && (
                         <Button
                           type="button"
                           variant="outline"
