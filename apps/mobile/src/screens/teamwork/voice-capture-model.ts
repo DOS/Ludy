@@ -435,10 +435,10 @@ function extractChecklistAndBody(transcript: string): {
   description: string;
   checklist: string[];
 } {
-  // 1. Check explicit inline checklist introducer (VI or EN)
+  // 1. Check explicit inline checklist introducer (VI or EN) with strict trailing word boundary
   const { folded, map } = foldWithIndexMap(transcript);
   const cueRe =
-    /(?:^|[\s,.;(\n])(?:bao gom cac buoc|gom cac buoc|bao gom|cac buoc|dau viec|danh sach kiem tra|checklist|subtasks|sub-tasks|action steps|steps)\s*(?:sau day|sau|below)?\s*([:,-])?\s*/g;
+    /(?:^|[\s,.;(\n])(?:bao gom cac buoc|gom cac buoc|bao gom|cac buoc|dau viec|danh sach kiem tra|checklist|subtasks|sub-tasks|action steps|steps)(?=$|[\s:,.;-])(?:\s*(?:sau day|sau|below)(?=$|[\s:,.;-]))?\s*([:,-])?\s*/g;
   let cueMatch = cueRe.exec(folded);
   while (cueMatch) {
     const sep = cueMatch[1] ?? '';
@@ -588,7 +588,7 @@ function parseDueDateAndTime(
   {
     const { folded, map } = foldWithIndexMap(working);
     const timePatterns: RegExp[] = [
-      /(?:^|[\s,])(?:luc\s+|at\s+)?([01]?\d|2[0-3])\s*:\s*([0-5]\d)\s*(am|pm|sang|trua|chieu|toi|dem)?(?=$|[\s,.;!?])/g,
+      /(?:^|[\s,])(?:luc\s+|at\s+)?([01]?\d|2[0-3])\s*:\s*([0-5]\d)(?:\s*(am|pm|sang|trua|chieu|toi|dem))?(?=$|[\s,.;!?])/g,
       /(?:^|[\s,])(?:luc\s+|at\s+)?([01]?\d|2[0-3])h([0-5]\d)?(?:\s*(sang|trua|chieu|toi|dem))?(?=$|[\s,.;!?])/g,
       /(?:^|[\s,])(?:at\s+)([1-9]|1[0-2])\s*(am|pm)(?=$|[\s,.;!?])/g,
     ];
@@ -597,16 +597,37 @@ function parseDueDateAndTime(
       if (!m) continue;
       let hour = Number(m[1]);
       const minute = m[2] && /^\d+$/.test(m[2]) ? Number(m[2]) : 0;
-      const period = (m[3] ?? (m[2] === 'am' || m[2] === 'pm' ? m[2] : '')) || '';
-      if ((period === 'pm' || period === 'chieu' || period === 'toi' || period === 'dem') && hour >= 1 && hour < 12) {
-        hour += 12;
-      } else if ((period === 'am' || period === 'sang') && hour === 12) {
-        hour = 0;
+      let period = (m[3] ?? (m[2] === 'am' || m[2] === 'pm' ? m[2] : '')) || '';
+      const spanStart = m.index + (m[0].startsWith(' ') || m[0].startsWith(',') ? 1 : 0);
+      let spanEnd = m.index + m[0].length;
+
+      // Reject Vietnamese pronoun "tôi" (has "ô", not "tối") misread as evening period "toi".
+      if (period === 'toi') {
+        const periodFoldStart = spanEnd - 3;
+        const origPeriod = sliceOriginalByFoldedSpan(working, map, periodFoldStart, spanEnd).trim();
+        if (hasNonAsciiChar(origPeriod) && !/^tối$/i.test(origPeriod)) {
+          period = '';
+          let trimmedEnd = periodFoldStart;
+          while (trimmedEnd > spanStart && folded[trimmedEnd - 1] === ' ') {
+            trimmedEnd -= 1;
+          }
+          spanEnd = trimmedEnd;
+        }
       }
+
+      if (period === 'trua') {
+        if (hour >= 1 && hour <= 2) hour += 12;
+      } else if (period === 'pm' || period === 'chieu' || period === 'toi') {
+        if (hour >= 1 && hour < 12) hour += 12;
+      } else if (period === 'dem') {
+        if (hour === 12) hour = 0;
+        else if (hour >= 6 && hour <= 11) hour += 12;
+      } else if (period === 'am' || period === 'sang') {
+        if (hour === 12) hour = 0;
+      }
+
       if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) {
         dueTime = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
-        const spanStart = m.index + (m[0].startsWith(' ') || m[0].startsWith(',') ? 1 : 0);
-        let spanEnd = m.index + m[0].length;
         // Handle "3h chiều mai" / "9h sáng mai" where the day-period word precedes bare "mai"
         if (period === 'sang' || period === 'trua' || period === 'chieu' || period === 'toi' || period === 'dem') {
           const afterTime = folded.slice(spanEnd);
@@ -623,7 +644,7 @@ function parseDueDateAndTime(
           }
         }
         const candidate = removeFoldedSpan(working, map, spanStart, spanEnd);
-        if (cleanFragment(candidate, VOICE_TITLE_MAX).length > 0) {
+        if (cleanFragment(candidate, VOICE_DESCRIPTION_MAX).length > 0) {
           workingAfterTime = candidate;
         }
         if (dueOn !== null) {
@@ -758,26 +779,55 @@ function parseDueDateAndTime(
       bay: 6,
     };
     const vnRe =
-      /(?:^|[\s,])(?:han\s+|truoc\s+|vao\s+)?(?:thu\s+(2|3|4|5|6|7|hai|ba|tu|bon|nam|sau|bay)|t([2-7])|(chu nhat|cn))(?:\s+(tuan sau|tuan toi|tuan nay|toi))?(?=$|[\s,.;!?])/;
-    const m = vnRe.exec(folded);
-    if (m) {
+      /(?:^|[\s,])(?:han\s+|truoc\s+|vao\s+)?(?:(thu)\s+(2|3|4|5|6|7|hai|ba|tu|bon|nam|sau|bay)|t([2-7])|(chu nhat|cn))(?:\s+(tuan sau|tuan toi|tuan nay|toi))?(?=$|[\s,.;!?])/g;
+    const textHasDiacritics = hasNonAsciiChar(workingAfterTime);
+    const amountUnitAfterRe =
+      /^\s*(?:trieu|tr|nghin|ngan|ty|ti|k|dong|vnd|usd|ngay|thang|nam|cai|chiec|bo|phan|trang|buoc|gio|phut)(?=$|[\s,.;!?])/;
+    let m = vnRe.exec(folded);
+    while (m) {
       let targetDow: number | null = null;
-      if (m[1]) targetDow = vnWeekdayMap[m[1]] ?? null;
-      else if (m[2]) targetDow = vnWeekdayMap[m[2]] ?? null;
-      else if (m[3]) targetDow = 0;
+      if (m[2]) targetDow = vnWeekdayMap[m[2]] ?? null;
+      else if (m[3]) targetDow = vnWeekdayMap[m[3]] ?? null;
+      else if (m[4]) targetDow = 0;
+
       if (targetDow !== null) {
-        const forceNextWeek = m[4] === 'tuan sau' || m[4] === 'tuan toi';
         const offset = m[0].startsWith(' ') || m[0].startsWith(',') ? 1 : 0;
-        if (
-          tryApplyDate(
-            resolveNextWeekday(todayIso, targetDow, forceNextWeek),
-            m.index + offset,
-            m.index + m[0].length,
-          )
-        ) {
-          return { dueOn, dueTime, cleanedText: working };
+        const spanStart = m.index + offset;
+        const spanEnd = m.index + m[0].length;
+
+        let rejected = false;
+        if (m[1]) {
+          // Guard "Thu 5 triệu tiền hàng" / "Thu 2 trieu cua khach A":
+          // 1) In accented Vietnamese text, weekday must be written "thứ" (not "thu" = collect).
+          // 2) Even in unaccented text, reject "thu <n>" when followed by a currency/quantity unit.
+          const origSpan = sliceOriginalByFoldedSpan(workingAfterTime, map, spanStart, spanEnd);
+          const thuTokenMatch = /(?:^|[\s,])(?:hạn\s+|trước\s+|vào\s+|han\s+|truoc\s+|vao\s+)?([^\s,]+)/i.exec(
+            origSpan,
+          );
+          const origThuWord = thuTokenMatch?.[1]?.trim() ?? '';
+          if (textHasDiacritics && !/^thứ$/i.test(origThuWord)) {
+            rejected = true;
+          }
+          const afterSpan = folded.slice(spanEnd);
+          if (!rejected && amountUnitAfterRe.test(afterSpan)) {
+            rejected = true;
+          }
+        }
+
+        if (!rejected) {
+          const forceNextWeek = m[5] === 'tuan sau' || m[5] === 'tuan toi';
+          if (
+            tryApplyDate(
+              resolveNextWeekday(todayIso, targetDow, forceNextWeek),
+              spanStart,
+              spanEnd,
+            )
+          ) {
+            return { dueOn, dueTime, cleanedText: working };
+          }
         }
       }
+      m = vnRe.exec(folded);
     }
   }
 
@@ -878,25 +928,25 @@ function parsePriority(text: string): {
     projectPriority: VoiceCaptureProjectPriority;
   }> = [
     {
-      re: /(?:^|[\s,([!])(?:p1|uu tien cao nhat|khan cap|khan|gap|urgent|asap)(?=$|[\s,.)\]!?:;])/,
+      re: /(?:^|[\s,([!])(?:p1|uu tien cao nhat|khan cap|khan|gap|urgent|asap)(?=$|[\s,.)\]!?:;])/g,
       accentedAllowRe: /^(?:p1|ưu tiên cao nhất|khẩn cấp|khẩn|gấp|urgent|asap)$/i,
       todoPriority: 1,
       projectPriority: 'urgent',
     },
     {
-      re: /(?:^|[\s,([!])(?:p2|uu tien cao|quan trong|high priority|priority high|important)(?=$|[\s,.)\]!?:;])/,
+      re: /(?:^|[\s,([!])(?:p2|uu tien cao|quan trong|high priority|priority high|important)(?=$|[\s,.)\]!?:;])/g,
       accentedAllowRe: /^(?:p2|ưu tiên cao|quan trọng|high priority|priority high|important)$/i,
       todoPriority: 2,
       projectPriority: 'high',
     },
     {
-      re: /(?:^|[\s,([!])(?:p3|uu tien vua|trung binh|medium priority|priority medium)(?=$|[\s,.)\]!?:;])/,
+      re: /(?:^|[\s,([!])(?:p3|uu tien vua|trung binh|medium priority|priority medium)(?=$|[\s,.)\]!?:;])/g,
       accentedAllowRe: /^(?:p3|ưu tiên vừa|trung bình|medium priority|priority medium)$/i,
       todoPriority: 3,
       projectPriority: 'medium',
     },
     {
-      re: /(?:^|[\s,([!])(?:p4|uu tien thap|low priority|priority low)(?=$|[\s,.)\]!?:;])/,
+      re: /(?:^|[\s,([!])(?:p4|uu tien thap|low priority|priority low)(?=$|[\s,.)\]!?:;])/g,
       accentedAllowRe: /^(?:p4|ưu tiên thấp|low priority|priority low)$/i,
       todoPriority: 4,
       projectPriority: 'low',
@@ -904,27 +954,30 @@ function parsePriority(text: string): {
   ];
 
   for (const rule of rules) {
-    const m = rule.re.exec(folded);
-    if (!m) continue;
-    const first = m[0][0] ?? '';
-    const offset = first === ' ' || first === ',' || first === '(' || first === '[' ? 1 : 0;
-    const spanStart = m.index + offset;
-    const spanEnd = m.index + m[0].length;
-    const origSpan = sliceOriginalByFoldedSpan(text, map, spanStart, spanEnd).trim();
-    // When original token contains Vietnamese diacritics, verify exact accented word
-    // so "Gặp khách hàng" ("gặp") never matches "gấp" and "khăn" never matches "khẩn".
-    if (hasNonAsciiChar(origSpan) && rule.accentedAllowRe && !rule.accentedAllowRe.test(origSpan)) {
-      continue;
+    rule.re.lastIndex = 0;
+    let m = rule.re.exec(folded);
+    while (m) {
+      const first = m[0][0] ?? '';
+      const offset = first === ' ' || first === ',' || first === '(' || first === '[' ? 1 : 0;
+      const spanStart = m.index + offset;
+      const spanEnd = m.index + m[0].length;
+      const origSpan = sliceOriginalByFoldedSpan(text, map, spanStart, spanEnd).trim();
+      // When original token contains Vietnamese diacritics, verify exact accented word
+      // so "Gặp khách hàng A gấp" skips "Gặp" and still matches the later "gấp".
+      if (hasNonAsciiChar(origSpan) && rule.accentedAllowRe && !rule.accentedAllowRe.test(origSpan)) {
+        m = rule.re.exec(folded);
+        continue;
+      }
+      const candidate = removeFoldedSpan(text, map, spanStart, spanEnd);
+      const cleanedText =
+        cleanFragment(candidate, VOICE_DESCRIPTION_MAX).length > 0 ? candidate : text;
+      return {
+        todoPriority: rule.todoPriority,
+        projectPriority: rule.projectPriority,
+        hasExplicitPriority: true,
+        cleanedText,
+      };
     }
-    const candidate = removeFoldedSpan(text, map, spanStart, spanEnd);
-    const cleanedText =
-      cleanFragment(candidate, VOICE_TITLE_MAX).length > 0 ? candidate : text;
-    return {
-      todoPriority: rule.todoPriority,
-      projectPriority: rule.projectPriority,
-      hasExplicitPriority: true,
-      cleanedText,
-    };
   }
 
   return {
@@ -1103,14 +1156,24 @@ export function parseVoiceCaptureTranscript(
   working = dueResult.cleanedText;
 
   const maxTitleLen = suggestedTarget === 'note' ? VOICE_NOTE_TITLE_MAX : VOICE_TITLE_MAX;
-  const cleanedTitle =
-    cleanFragment(working, maxTitleLen) ||
-    cleanFragment(header || transcript, maxTitleLen);
+  const fullCleaned =
+    cleanFragment(working, VOICE_DESCRIPTION_MAX) ||
+    cleanFragment(header || transcript, VOICE_DESCRIPTION_MAX);
+
+  let cleanedTitle = fullCleaned;
+  let finalDescription = description.trim();
+  if (fullCleaned.length > maxTitleLen) {
+    const slice = fullCleaned.slice(0, maxTitleLen);
+    const lastSpace = slice.lastIndexOf(' ');
+    cleanedTitle =
+      lastSpace >= Math.floor(maxTitleLen * 0.6) ? slice.slice(0, lastSpace).trim() : slice.trim();
+    finalDescription = finalDescription ? `${fullCleaned}\n\n${finalDescription}` : fullCleaned;
+  }
 
   return {
     transcript,
     title: cleanedTitle,
-    description: description.trim().slice(0, VOICE_DESCRIPTION_MAX),
+    description: finalDescription.slice(0, VOICE_DESCRIPTION_MAX),
     dueOn: dueResult.dueOn,
     dueTime: dueResult.dueOn ? dueResult.dueTime : null,
     todoPriority: priorityResult.todoPriority,
@@ -1636,8 +1699,9 @@ export async function createConfirmedProjectTaskOnServer(params: {
 }
 
 /**
- * Explicitly creates a human-confirmed personal to-do online when listId or checklist is present.
- * Callers fall back to offline-queue.ts if this returns kind === 'offline'.
+ * Explicitly creates a human-confirmed personal to-do online when listId, dueTime, or checklist
+ * is present. On transient/offline failures, callers keep the draft open with the same
+ * idempotencyKey so retrying cannot create a duplicate if the timed-out request already committed.
  */
 export async function createConfirmedOnlineTodoOnServer(params: {
   client: Pick<VoiceCaptureClient, 'notes'>;

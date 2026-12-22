@@ -283,6 +283,91 @@ describe('offline VI/EN voice capture heuristic parser (Wave 37B Slice 1, #11748
     });
     expect(phaseRange.dueOn).toBeNull();
     expect(phaseRange.title).toBe('Giai đoạn 1-2 và hoàn thành 1/2 báo cáo');
+
+    // "Thu 5 triệu tiền hàng" & unaccented "Thu 2 trieu cua khach A" must NOT parse as weekday
+    const thu5Trieu = parseVoiceCaptureTranscript('Thu 5 triệu tiền hàng', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(thu5Trieu.dueOn).toBeNull();
+    expect(thu5Trieu.title).toBe('Thu 5 triệu tiền hàng');
+
+    const thu2TrieuUnaccented = parseVoiceCaptureTranscript('Thu 2 trieu cua khach A', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(thu2TrieuUnaccented.dueOn).toBeNull();
+    expect(thu2TrieuUnaccented.title).toBe('Thu 2 trieu cua khach A');
+
+    // Rejected accent match ("Gặp") must not hide a later valid priority ("gấp")
+    const gapThenGap = parseVoiceCaptureTranscript('Gặp khách hàng A gấp', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(gapThenGap.todoPriority).toBe(1);
+    expect(gapThenGap.projectPriority).toBe('urgent');
+    expect(gapThenGap.title).toBe('Gặp khách hàng A');
+
+    // Checklist cue word boundary: "Review checklists and forms" must NOT split on "checklist"
+    const pluralChecklists = parseVoiceCaptureTranscript('Review checklists and forms', {
+      todayIso: TODAY_ISO,
+      locale: 'en',
+    });
+    expect(pluralChecklists.checklist).toEqual([]);
+    expect(pluralChecklists.title).toBe('Review checklists and forms');
+  });
+
+  it('handles Vietnamese day periods (trưa/đêm/tối vs tôi) and preserves long single-line dictation in description', () => {
+    const trua = parseVoiceCaptureTranscript('Họp 1h trưa mai', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(trua.dueOn).toBe('2026-12-23');
+    expect(trua.dueTime).toBe('13:00');
+    expect(trua.title).toBe('Họp');
+
+    const dem2h = parseVoiceCaptureTranscript('Chạy batch 2h đêm ngày mai', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(dem2h.dueOn).toBe('2026-12-23');
+    expect(dem2h.dueTime).toBe('02:00');
+
+    const dem12h = parseVoiceCaptureTranscript('Khóa sổ 12h đêm ngày mai', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(dem12h.dueOn).toBe('2026-12-23');
+    expect(dem12h.dueTime).toBe('00:00');
+
+    const pronounToi = parseVoiceCaptureTranscript('Lúc 8h tôi gọi khách ngày mai', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(pronounToi.dueOn).toBe('2026-12-23');
+    expect(pronounToi.dueTime).toBe('08:00');
+    expect(pronounToi.title).toBe('tôi gọi khách');
+
+    // Long single-line note (>200 chars) preserves full dictation text in description without silent loss
+    const longNoteBody = Array.from({ length: 40 }, (_, i) => `Chi tiết mục ${i + 1} cho kế hoạch quý tới`).join(' ');
+    const longNote = parseVoiceCaptureTranscript(`Ghi chú: ${longNoteBody}`, {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(longNote.suggestedTarget).toBe('note');
+    expect(longNote.title.length).toBeLessThanOrEqual(VOICE_NOTE_TITLE_MAX);
+    expect(longNote.title.length).toBeGreaterThan(100);
+    expect(longNote.description).toBe(longNoteBody);
+
+    // Long single-line to-do (>300 chars) preserves full text in description
+    const longTodoText = Array.from({ length: 45 }, (_, i) => `Kiểm tra hạng mục số ${i + 1}`).join(' ');
+    const longTodo = parseVoiceCaptureTranscript(longTodoText, {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(longTodo.suggestedTarget).toBe('todo');
+    expect(longTodo.title.length).toBeLessThanOrEqual(VOICE_TITLE_MAX);
+    expect(longTodo.description).toBe(longTodoText);
   });
 
   it('parses English transcripts with priority, relative dates, project cues, and multiline/numbered checklists', () => {
