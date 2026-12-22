@@ -24,6 +24,8 @@ const SIGN_FREE = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng 2 b
 
 const RECEIVABLE_NAME_2 = 'Customer receivable for Công ty 2: 12.000.000 VND; 3 open invoices; 1 overdue; overdue: 8.000.000 VND';
 
+const RECEIVABLE_NAME_1 = 'Customer receivable for Công ty 1: 12.000.000 VND; 3 open invoices; 2 overdue; overdue: 8.000.000 VND';
+
 const SIGN_1_3 = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (in progress; signed: 1 of 3; expires: 2026-12-05)';
 
 const SIGN_1_1 = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ (completed; signed: 1 of 1; completed: 2026-12-20)';
@@ -81,6 +83,16 @@ const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = 
   ['Có 2 người ký nhưng đều quá hạn.', [SIGN]],
   ['Có 2 người ký, đều quá hạn.', [SIGN]],
   ['Có 2 khoản, đều là nghĩa vụ.', [RECEIVABLE_NAME_2]],
+  // a head noun of the next clause says what the count is of whatever the count is about: a count of signers is no count of obligations or invoices
+  ['Có 1 đã ký nhưng là nghĩa vụ.', [SIGN]],
+  ['Có 1 đã ký, đều là nghĩa vụ.', [SIGN]],
+  ['Có 1 người đã ký nhưng là nghĩa vụ.', [SIGN]],
+  ['Có 1 người đã ký, là hóa đơn.', [SIGN]],
+  ['Có 1 người ký, là hóa đơn.', [SIGN]],
+  ['Có 2 người ký, đều thuộc nghĩa vụ.', [SIGN]],
+  // a head noun of an orphan stretch after a count with no wording of the list: held by a count of that kind, not by the number that a name writes
+  ['Có 1 khoản nhưng là nghĩa vụ.', [RECEIVABLE_NAME_1]],
+  ['Có 1 khoản còn là hóa đơn quá hạn.', [OBLIGATION_1]],
   ['Có 1 hóa đơn quá hạn.', [OBLIGATION]],
   ['Còn 2 hóa đơn chờ.', [OBLIGATION]],
   ['Hợp đồng có 1 hóa đơn đã ký.', [SIGN]],

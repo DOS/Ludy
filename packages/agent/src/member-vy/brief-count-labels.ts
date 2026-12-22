@@ -198,16 +198,6 @@ function domainOf(cls: SentenceClass): Domain | null {
   return cls === 'unknown' || cls === 'blocked' ? null : 'documents';
 }
 
-/**
- * Whether the classes of a count say it is a count of documents, or say nothing a domain names (fail closed): the count that a head noun of a clause with no figure of its own ("đều là nghĩa vụ") may narrow. The orphan classes of
- * a stretch after a count are never filtered by domain: "2 hóa đơn mở nhưng đều đã ký" and "2 người ký nhưng đều quá hạn" go on about the same count, and a state that the fact does not write of it must not pass (the Codex reviews
- * of #11401). A stretch about a subject of its own ("nhưng hợp đồng đã ký xong") is dropped with them (fail closed, #11546).
- */
-export function countsDocuments(reference: readonly SentenceClass[]): boolean {
-  const domains = reference.map(domainOf).filter((domain): domain is Domain => domain !== null);
-  return domains.length === 0 || domains.includes('documents');
-}
-
 interface Found {
   readonly cls: SentenceClass;
   /** Words from the figure: 1 is the word next to it. */
@@ -343,10 +333,11 @@ function around(tokens: readonly Token[], i: number, afterFrom: number, quantifi
   const ownClasses = ownQualifiers.length > 0 ? ownQualifiers.map((hit) => hit.cls) : ownNouns;
   const orphans = found.filter((hit) => hit.orphan === true && !hit.noun).map((hit) => hit.cls);
   // The head nouns of an orphan stretch say what the count is of too, unless the count is about the people who sign.
-  const orphanSubjects = countsDocuments(ownClasses) ? found.filter((hit) => hit.orphan === true && hit.subject !== undefined).map((hit) => hit.subject as Subject) : [];
+  const orphanSubjects = found.filter((hit) => hit.orphan === true && hit.subject !== undefined).map((hit) => hit.subject as Subject);
   // A qualifier of any kind, an orphan one included, beats the head noun; the noun alone labels a count only when there is none.
   const classes = new Set<SentenceClass>(ownQualifiers.length > 0 || orphans.length > 0 ? [...ownQualifiers.map((hit) => hit.cls), ...orphans] : ownNouns);
-  if (classes.size === 0) return { classes: [], subjects: [] };
+  // No wording of the list, but a head noun of an orphan stretch says what the count is of ("1 khoản nhưng là nghĩa vụ"): the subjects go on, and the count is held by a count of that kind, not by a number that a name writes.
+  if (classes.size === 0) return { classes: [], subjects: orphanSubjects };
   // A counting word of people right after the figure ("1 người", "2 bên", "3 chữ ký") on a count that is ONLY a count of signing ("1 người đã ký") says what the count is of: a head noun in front of the figure ("Hợp đồng xuất hóa đơn
   // có 1 người đã ký": the noun is part of a title) narrows nothing then. Every other subject stays: a noun after the counting word, an orphan one, and every noun of a count that has a class of documents ("2 người quá hạn hóa đơn").
   const signingOnly = [...classes].every((cls) => cls === 'signed' || cls === 'signing' || cls === 'all_signed' || cls === 'signers');
@@ -438,7 +429,7 @@ export function sentenceCountsOf(clause: string): SentenceCount[] {
       }
     }
     const found = around(tokens, i, i + 1);
-    out.push({ value: noZeros(token.text), classes: found.classes.length > 0 ? found.classes : ['unknown'], subjects: found.classes.length > 0 ? found.subjects : [] });
+    out.push({ value: noZeros(token.text), classes: found.classes.length > 0 ? found.classes : ['unknown'], subjects: found.subjects });
   });
   return out;
 }
@@ -534,8 +525,9 @@ function agreeWith(counts: readonly SentenceCount[], fact: LabelledFact): boolea
     return count.classes.every((cls) => {
       // A reading that fails closed is dropped whenever the fact writes the count at all, and never through a count that a title or a name writes (the Codex review of #11401).
       if (cls === 'blocked') return false;
-      // A count of no wording that a head noun gives a kind of fact ("2 khoản, đều là nghĩa vụ") is held by a count of that kind, never by a number that a name or a title writes.
-      if (cls === 'unknown' && count.subjects.length > 0) return held !== undefined && [...held].some((fc) => count.subjects.every((subject) => SUBJECT_KINDS[subject].has(fc)));
+      // A count of no wording of the list that a head noun of a later clause gives a kind of fact ("2 khoản, đều là nghĩa vụ"; "2 khoản nhưng hóa đơn") says nothing the fact can hold: dropped (fail closed), never through a number
+      // that a name or a title writes, and never as a count of that kind either.
+      if (cls === 'unknown' && count.subjects.length > 0) return false;
       if (cls === 'unknown') return held === undefined || fact.free.has(count.value);
       // "All of them signed" needs a fact whose signed count is its total, both written with this value ("signed: 2 of 2").
       // A head noun of the count ("Cả 2 nghĩa vụ đã ký") counts something else than the people who signed.
