@@ -279,6 +279,10 @@ const PENDING: Record<string, string> = {
     'external Email API v1.3 scheduled transactional message cancel (#11819, Step 0): Bearer unified org API key hashed via SHA-256, enforces email:send scope, org_app_on + entitlement opaque 404, per-IP + per-key rate limits, and atomically cancels only source = email.api_v1 rows in status = scheduled (409 otherwise) via ludy_email.api_v1_message_cancel',
   '/api/v1/email/suppressions':
     'external Email API v1.3 org-scoped suppression list read (#11819, Step 0): Bearer unified org API key hashed via SHA-256, enforces email:read scope, org_app_on + entitlement opaque 404, per-IP + per-key rate limits, no-store/no-referrer/nosniff headers, and returns paginated active org suppressions with masked hash prefixes (never raw PII) via ludy_email.api_v1_suppressions_list',
+  '/api/projects/portal/defect':
+    'public Projects client portal warranty defect intake (#11829, Wave 37C Step 0b #11836): POST JSON with 43-char 256-bit capability token in x-portal-token header (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, allow_defect_intake = true, optional OTP cookie/header when allowed_emails is set, per-IP + per-token-hash rate limits before portalBodyLimit, and writes exclusively via ludy_projects.portal_defect_submit with origin = portal_defect, tainted = true, and advisory-locked 100-ticket cap',
+  '/api/projects/portal/defect/photo':
+    'public Projects client portal warranty defect photo upload (#11829, Wave 37C Step 0b #11836): POST multipart/form-data with 43-char 256-bit capability token in x-portal-token header or form field (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, allow_defect_intake = true, optional OTP cookie/header when allowed_emails is set, per-IP + per-token-hash rate limits and concurrency caps before bodyLimit, <= 10 MiB magic-byte image/PDF allowlist, and writes exclusively via ludy_projects.portal_defect_photo_preflight and ludy_projects.portal_defect_photo_commit',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
