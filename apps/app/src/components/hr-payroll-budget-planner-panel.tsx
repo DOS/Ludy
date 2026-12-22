@@ -17,8 +17,11 @@ import {
   type HrBudgetBriefResult,
   type HrBudgetForecastResult,
   type HrBudgetHorizonMonths,
+  type HrBudgetPlanListResult,
+  type HrBudgetPlanSeedBaseline,
   type HrBudgetPlanSeedBaselineResult,
   type HrBudgetPlanUpsert,
+  type HrBudgetPlanView,
   type HrBudgetRevenueSourceValue,
   type HrBudgetScopeVariance,
   type HrBudgetSimulateHireResult,
@@ -116,6 +119,8 @@ export function revenueSourceBadgeVariant(
  * Builds an annual org-level `hr.budget.plan.upsert` payload (`periodMonth: null`) from monthly user inputs.
  * The server divides annual rows (`period_month IS NULL`) by 12 (`resolveScopePlanForMonth`), so both monthly cap
  * and monthly target revenue are multiplied by 12 via `decimal.js` before saving.
+ * When editing an existing plan's cap only, untouched saved targets are preserved rather than wiped to NULL.
+ * On a first-time manual-cap-only save with no existing plan, target revenue and % are omitted completely.
  */
 export function buildAnnualOrgBudgetUpsertInput(params: {
   legalEntityId?: string | undefined;
@@ -123,6 +128,7 @@ export function buildAnnualOrgBudgetUpsertInput(params: {
   manualMonthlyCapVnd?: string | undefined;
   targetMonthlyRevenueVnd?: string | undefined;
   targetPayrollPctOfRevenue?: string | undefined;
+  existingPlan?: Pick<HrBudgetPlanView, 'targetRevenueVnd' | 'targetPayrollPctOfRevenue'> | null | undefined;
 }): {
   payload: HrBudgetPlanUpsert;
   monthlyCapVnd: string;
@@ -131,6 +137,7 @@ export function buildAnnualOrgBudgetUpsertInput(params: {
   const manualCap = params.manualMonthlyCapVnd?.trim() || '';
   const targetRev = params.targetMonthlyRevenueVnd?.trim() || '';
   const targetPct = params.targetPayrollPctOfRevenue?.trim() || '';
+  const existing = params.existingPlan ?? null;
 
   const sourceKind: 'manual_cap' | 'target_revenue_pct' = manualCap
     ? 'manual_cap'
@@ -143,7 +150,8 @@ export function buildAnnualOrgBudgetUpsertInput(params: {
   const annualCapVnd = monthlyCapDecimal.times(12).toFixed(0);
   const annualTargetRevVnd = targetRev
     ? money(targetRev).toDecimalPlaces(0).times(12).toFixed(0)
-    : undefined;
+    : existing?.targetRevenueVnd ?? undefined;
+  const resolvedTargetPct = targetPct || existing?.targetPayrollPctOfRevenue || undefined;
 
   return {
     payload: {
@@ -153,11 +161,43 @@ export function buildAnnualOrgBudgetUpsertInput(params: {
       scopeType: 'org',
       payrollCapVnd: annualCapVnd,
       ...(annualTargetRevVnd !== undefined ? { targetRevenueVnd: annualTargetRevVnd } : {}),
-      ...(targetPct ? { targetPayrollPctOfRevenue: targetPct } : {}),
+      ...(resolvedTargetPct !== undefined ? { targetPayrollPctOfRevenue: resolvedTargetPct } : {}),
       employerBurdenIncluded: true,
     },
     monthlyCapVnd: monthlyCapDecimal.toFixed(0),
     sourceKind,
+  };
+}
+
+/**
+ * Builds the `hr.budget.plan.seedBaseline` payload.
+ * Defaults to `overwriteExisting: false` so an accidental click never wipes an existing plan;
+ * on explicit overwrite confirmation, forwards existing revenue targets (converted to monthly) so
+ * the server does not replace saved `target_revenue_vnd` or `target_payroll_pct_of_revenue` with NULL.
+ */
+export function buildSeedBaselineInput(params: {
+  legalEntityId?: string | undefined;
+  fiscalYear: number;
+  overwriteExisting?: boolean | undefined;
+  fallbackMonthlyCapVnd?: string | undefined;
+  existingPlan?: Pick<HrBudgetPlanView, 'targetRevenueVnd' | 'targetPayrollPctOfRevenue'> | null | undefined;
+}): HrBudgetPlanSeedBaseline {
+  const existing = params.existingPlan ?? null;
+  const existingMonthlyRev = existing?.targetRevenueVnd
+    ? money(existing.targetRevenueVnd).div(12).toDecimalPlaces(0).toFixed(0)
+    : undefined;
+  const existingTargetPct = existing?.targetPayrollPctOfRevenue ?? undefined;
+  const fallbackCap = params.fallbackMonthlyCapVnd?.trim() || undefined;
+
+  return {
+    ...(params.legalEntityId ? { legalEntityId: params.legalEntityId } : {}),
+    fiscalYear: params.fiscalYear,
+    mode: 'annual_org',
+    ...(existingMonthlyRev !== undefined ? { targetRevenueVnd: existingMonthlyRev } : {}),
+    ...(existingTargetPct !== undefined ? { targetPayrollPctOfRevenue: existingTargetPct } : {}),
+    ...(fallbackCap !== undefined ? { fallbackMonthlyCapVnd: fallbackCap } : {}),
+    employerBurdenIncluded: true,
+    overwriteExisting: params.overwriteExisting ?? false,
   };
 }
 
@@ -291,6 +331,7 @@ export interface HrPayrollBudgetPlannerPanelProps {
   sectionId?: string | undefined;
   /** Optional overrides for SSR and unit testing. */
   forecastOverride?: HrBudgetForecastResult | undefined;
+  plansOverride?: HrBudgetPlanListResult | undefined;
   headcountLinesOverride?: HrHeadcountLineListResult | undefined;
   briefOverride?: HrBudgetBriefResult | undefined;
   aiStatusOverride?: HrBudgetAiStatusResult | undefined;
@@ -306,6 +347,7 @@ export function HrPayrollBudgetPlannerPanel({
   legalEntityId: legalEntityIdProp,
   sectionId = 'hr-payroll-budget-planner',
   forecastOverride,
+  plansOverride,
   headcountLinesOverride,
   briefOverride,
   aiStatusOverride,
@@ -336,8 +378,9 @@ export function HrPayrollBudgetPlannerPanel({
   // Zero-setup baseline / cap form state (works for 1-person OPC planning hire #1)
   const [showCapForm, setShowCapForm] = useState(false);
   const [targetRevenueInput, setTargetRevenueInput] = useState('');
-  const [targetPctInput, setTargetPctInput] = useState('25');
+  const [targetPctInput, setTargetPctInput] = useState('');
   const [manualCapInput, setManualCapInput] = useState('');
+  const [capFormDirty, setCapFormDirty] = useState(false);
   const [seedNotice, setSeedNotice] = useState<HrBudgetPlanSeedBaselineResult | null>(null);
   const [exportNotice, setExportNotice] = useState<{ filename: string; sheets: readonly string[] } | null>(null);
   const [briefResult, setBriefResult] = useState<HrBudgetBriefResult | null>(briefOverride ?? null);
@@ -356,17 +399,22 @@ export function HrPayrollBudgetPlannerPanel({
   const monthValid = MONTH_RE.test(startMonth);
   const fiscalYear = monthValid ? Number.parseInt(startMonth.slice(0, 4), 10) : Number.parseInt(vietnamToday().slice(0, 4), 10);
 
-  // Keep entity-scoped selectors, notices, and brief clean when legal entity changes.
+  // Keep entity-scoped selectors, notices, and cap form clean when legal entity or fiscal year changes.
   useEffect(() => {
-    briefSeqRef.current += 1;
     setHcDeptId('');
     setHcBranchId('');
     setSeedNotice(null);
     setExportNotice(null);
+    setCapFormDirty(false);
+  }, [activeLegalEntityId, fiscalYear]);
+
+  // Invalidate any displayed or in-flight Ly brief whenever forecast inputs change.
+  useEffect(() => {
+    briefSeqRef.current += 1;
     if (briefOverride === undefined) {
       setBriefResult(null);
     }
-  }, [activeLegalEntityId, briefOverride]);
+  }, [activeLegalEntityId, startMonth, horizonMonths, includeTetAccrual, briefOverride]);
 
   // Keep headcount planned start month aligned to the active fiscal year when startMonth changes years.
   useEffect(() => {
@@ -407,6 +455,23 @@ export function HrPayrollBudgetPlannerPanel({
     ...REFRESH_ON_MOUNT,
   });
 
+  const plansQ = useQuery({
+    ...orpc.hr.budget.plan.list.queryOptions({
+      input: {
+        ...(activeLegalEntityId ? { legalEntityId: activeLegalEntityId } : {}),
+        fiscalYear,
+        scopeType: 'org',
+      },
+    }),
+    enabled:
+      isOwnerOrAdmin &&
+      plansOverride === undefined &&
+      forecastOverride === undefined &&
+      errorOverride === undefined,
+    retry: false,
+    ...REFRESH_ON_MOUNT,
+  });
+
   const headcountLinesQ = useQuery({
     ...orpc.hr.budget.headcount.list.queryOptions({
       input: {
@@ -427,11 +492,40 @@ export function HrPayrollBudgetPlannerPanel({
   });
 
   const data = forecastOverride ?? forecastQ.data;
+  const plansData = plansOverride ?? plansQ.data;
+  const existingAnnualOrgPlan =
+    (plansData?.plans ?? []).find(
+      (p) => p.scopeType === 'org' && p.periodMonth === null && p.status === 'active',
+    ) ?? null;
   const headcountData = headcountLinesOverride ?? headcountLinesQ.data;
   const aiStatus = aiStatusOverride ?? aiStatusQ.data;
   const queryError = errorOverride ?? forecastQ.error;
 
+  // Prefill cap form from the active annual org plan when untouched so edits preserve saved fields.
+  useEffect(() => {
+    if (capFormDirty) return;
+    if (existingAnnualOrgPlan) {
+      setManualCapInput(
+        money(existingAnnualOrgPlan.payrollCapVnd).div(12).toDecimalPlaces(0).toFixed(0),
+      );
+      setTargetRevenueInput(
+        existingAnnualOrgPlan.targetRevenueVnd
+          ? money(existingAnnualOrgPlan.targetRevenueVnd).div(12).toDecimalPlaces(0).toFixed(0)
+          : '',
+      );
+      setTargetPctInput(existingAnnualOrgPlan.targetPayrollPctOfRevenue ?? '');
+    } else {
+      setManualCapInput('');
+      setTargetRevenueInput('');
+      setTargetPctInput('');
+    }
+  }, [existingAnnualOrgPlan, capFormDirty]);
+
   const refreshBudgetQueries = async () => {
+    briefSeqRef.current += 1;
+    if (briefOverride === undefined) {
+      setBriefResult(null);
+    }
     await queryClient.invalidateQueries({ queryKey: orpc.hr.budget.key() });
     await queryClient.invalidateQueries({ queryKey: orpc.hr.today.actionFeed.key() });
   };
@@ -441,23 +535,27 @@ export function HrPayrollBudgetPlannerPanel({
       setSeedNotice(null);
       return { startedOrg: getCurrentOrg() };
     },
-    mutationFn: () => {
+    mutationFn: (opts?: { overwriteExisting?: boolean }) => {
       const normalizedManualCap = manualCapInput.trim()
         ? normalizeBudgetMoneyInput(manualCapInput, locale)
         : '';
-      return client.hr.budget.plan.seedBaseline({
-        ...(activeLegalEntityId ? { legalEntityId: activeLegalEntityId } : {}),
-        fiscalYear,
-        mode: 'annual_org',
-        ...(normalizedManualCap ? { fallbackMonthlyCapVnd: normalizedManualCap } : {}),
-        employerBurdenIncluded: true,
-        overwriteExisting: true,
-      });
+      return client.hr.budget.plan.seedBaseline(
+        buildSeedBaselineInput({
+          legalEntityId: activeLegalEntityId || undefined,
+          fiscalYear,
+          overwriteExisting: opts?.overwriteExisting ?? false,
+          fallbackMonthlyCapVnd: normalizedManualCap || undefined,
+          existingPlan: existingAnnualOrgPlan,
+        }),
+      );
     },
     onSuccess: async (res, _vars, ctx) => {
       if (ctx && ctx.startedOrg !== getCurrentOrg()) return;
       setSeedNotice(res);
-      setShowCapForm(false);
+      if (res.createdCount + res.updatedCount > 0) {
+        setShowCapForm(false);
+        setCapFormDirty(false);
+      }
       await refreshBudgetQueries();
     },
   });
@@ -482,6 +580,7 @@ export function HrPayrollBudgetPlannerPanel({
         manualMonthlyCapVnd: cleanManualCap || undefined,
         targetMonthlyRevenueVnd: cleanRevenue || undefined,
         targetPayrollPctOfRevenue: cleanPct || undefined,
+        existingPlan: existingAnnualOrgPlan,
       });
 
       const upsertRes = await client.hr.budget.plan.upsert(payload);
@@ -501,6 +600,7 @@ export function HrPayrollBudgetPlannerPanel({
       if (ctx && ctx.startedOrg !== getCurrentOrg()) return;
       setSeedNotice(res);
       setShowCapForm(false);
+      setCapFormDirty(false);
       await refreshBudgetQueries();
     },
   });
@@ -835,14 +935,31 @@ export function HrPayrollBudgetPlannerPanel({
         )}
         {seedNotice && (
           <Notice id="hr-budget-seed-notice">
-            {seedNotice.createdCount + seedNotice.updatedCount > 0
-              ? t('seedDone', {
-                  cap: f.money(seedNotice.baselineMonthlyCapVnd, 'VND'),
-                  source: t(`baselineSources.${seedNotice.sourceKind}`),
-                })
-              : t('seedKeptExisting', {
-                  cap: f.money(seedNotice.baselineMonthlyCapVnd, 'VND'),
-                })}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>
+                {seedNotice.createdCount + seedNotice.updatedCount > 0
+                  ? t('seedDone', {
+                      cap: f.money(seedNotice.baselineMonthlyCapVnd, 'VND'),
+                      source: t(`baselineSources.${seedNotice.sourceKind}`),
+                    })
+                  : t('seedKeptExisting', {
+                      cap: f.money(seedNotice.baselineMonthlyCapVnd, 'VND'),
+                    })}
+              </span>
+              {seedNotice.createdCount + seedNotice.updatedCount === 0 && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className={PHONE_TARGET}
+                  loading={seedFromPayrollMut.isPending}
+                  onClick={() => seedFromPayrollMut.mutate({ overwriteExisting: true })}
+                  data-testid="hr-budget-seed-confirm-overwrite"
+                >
+                  {t('onboarding.confirmOverwriteBtn')}
+                </Button>
+              )}
+            </div>
           </Notice>
         )}
 
@@ -862,7 +979,7 @@ export function HrPayrollBudgetPlannerPanel({
                 size="sm"
                 className={PHONE_TARGET}
                 loading={seedFromPayrollMut.isPending}
-                onClick={() => seedFromPayrollMut.mutate()}
+                onClick={() => seedFromPayrollMut.mutate({ overwriteExisting: false })}
                 data-testid="hr-budget-seed-last-run"
               >
                 {t('onboarding.seedLastRunBtn')}
@@ -881,7 +998,10 @@ export function HrPayrollBudgetPlannerPanel({
                   className={PHONE_INPUT}
                   inputMode="decimal"
                   value={targetRevenueInput}
-                  onChange={(e) => setTargetRevenueInput(e.target.value)}
+                  onChange={(e) => {
+                    setCapFormDirty(true);
+                    setTargetRevenueInput(e.target.value);
+                  }}
                   placeholder={t('onboarding.targetRevenuePlaceholder')}
                   aria-invalid={!revenueInputValid}
                   data-testid="hr-budget-target-revenue"
@@ -896,7 +1016,10 @@ export function HrPayrollBudgetPlannerPanel({
                   className={PHONE_INPUT}
                   inputMode="decimal"
                   value={targetPctInput}
-                  onChange={(e) => setTargetPctInput(e.target.value)}
+                  onChange={(e) => {
+                    setCapFormDirty(true);
+                    setTargetPctInput(e.target.value);
+                  }}
                   placeholder="25"
                   aria-invalid={!pctInputValid}
                   data-testid="hr-budget-target-pct"
@@ -911,7 +1034,10 @@ export function HrPayrollBudgetPlannerPanel({
                   className={PHONE_INPUT}
                   inputMode="decimal"
                   value={manualCapInput}
-                  onChange={(e) => setManualCapInput(e.target.value)}
+                  onChange={(e) => {
+                    setCapFormDirty(true);
+                    setManualCapInput(e.target.value);
+                  }}
                   placeholder={t('onboarding.manualCapPlaceholder')}
                   aria-invalid={!manualCapInputValid}
                   data-testid="hr-budget-manual-cap"
@@ -1270,12 +1396,13 @@ export function HrPayrollBudgetPlannerPanel({
                 t('timeline.colActiveRunRate'),
                 t('timeline.colEmployerBurden'),
                 t('timeline.colOffersAndPlanned'),
+                t('timeline.colTetAccrual'),
                 t('timeline.colTet'),
                 t('timeline.colTotalCash'),
                 t('timeline.colBudgetVariance'),
                 t('timeline.colRevenuePct'),
               ]}
-              numeric={[1, 2, 3, 4, 5, 6, 7, 8]}
+              numeric={[1, 2, 3, 4, 5, 6, 7, 8, 9]}
               foot={(() => {
                 const totalActiveGross = data.months
                   .reduce((acc, m) => acc.plus(money(m.activeGrossVnd)), money(0))
@@ -1312,7 +1439,18 @@ export function HrPayrollBudgetPlannerPanel({
                     >
                       <MoneyText>{f.money(totalOffersAndPlannedGross, 'VND')}</MoneyText>
                     </TableCell>
-                    <TableCell data-label={t('timeline.colTet')} className={`${NUM} font-semibold`}>
+                    <TableCell
+                      data-label={t('timeline.colTetAccrual')}
+                      className={`${NUM} font-semibold`}
+                      data-testid="hr-budget-timeline-total-tet-accrual"
+                    >
+                      <MoneyText>{f.money(data.totals.totalTetAccrualVnd, 'VND')}</MoneyText>
+                    </TableCell>
+                    <TableCell
+                      data-label={t('timeline.colTet')}
+                      className={`${NUM} font-semibold`}
+                      data-testid="hr-budget-timeline-total-tet-payout"
+                    >
                       <MoneyText>{f.money(data.totals.totalTetPayoutCliffVnd, 'VND')}</MoneyText>
                     </TableCell>
                     <TableCell data-label={t('timeline.colTotalCash')} className={`${NUM} font-semibold`}>
@@ -1372,13 +1510,16 @@ export function HrPayrollBudgetPlannerPanel({
                     <TableCell data-label={t('timeline.colOffersAndPlanned')} className={NUM}>
                       <MoneyText>{f.money(offersAndPlannedGross, 'VND')}</MoneyText>
                     </TableCell>
+                    <TableCell data-label={t('timeline.colTetAccrual')} className={NUM}>
+                      <MoneyText>{f.money(m.tetAccrualVnd, 'VND')}</MoneyText>
+                    </TableCell>
                     <TableCell data-label={t('timeline.colTet')} className={NUM}>
                       {hasTetCliff ? (
                         <MoneyText className="font-semibold text-warning">
                           {f.money(m.tetPayoutCliffVnd, 'VND')}
                         </MoneyText>
                       ) : (
-                        <MoneyText>{f.money(m.tetAccrualVnd, 'VND')}</MoneyText>
+                        <MoneyText>{f.money(m.tetPayoutCliffVnd, 'VND')}</MoneyText>
                       )}
                     </TableCell>
                     <TableCell data-label={t('timeline.colTotalCash')} className={`${NUM} font-medium`}>

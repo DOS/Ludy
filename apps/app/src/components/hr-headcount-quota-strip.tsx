@@ -17,10 +17,15 @@ import {
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Card } from '@ludy/ui/components/card';
+import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { scrollAndHighlightTarget } from './hr/hr-scroll-arrival.ts';
 import { useFormat } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
 import { formatSignedVnd } from './hr-hire-simulator-drawer.tsx';
+
+const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
+const PHONE_SELECT = 'max-md:min-h-11 [&_select]:max-md:min-h-11';
 
 const REFRESH_ON_MOUNT = {
   staleTime: 0,
@@ -131,6 +136,47 @@ function slotBadgeVariant(remainingSlots: number): 'destructive' | 'warning' | '
   return 'success';
 }
 
+export interface HeadcountScopeGroup {
+  scopeKey: string;
+  scopeType: HrHeadcountSlotView['scopeType'];
+  scopeName: string | null;
+  approvedHeadcount: number;
+  activeHeadcount: number;
+  openJobOpeningCount: number;
+  remainingSlots: number;
+  roles: readonly HrHeadcountSlotView[];
+}
+
+/** Groups headcount slot rows by unique scope so scope-wide active/open/remaining counts are never repeated or misattributed per role. */
+export function groupHeadcountSlotsByScope(
+  slots: readonly HrHeadcountSlotView[],
+): HeadcountScopeGroup[] {
+  const map = new Map<string, Omit<HeadcountScopeGroup, 'roles'> & { roles: HrHeadcountSlotView[] }>();
+  for (const slot of slots) {
+    const scopeKey = `${slot.scopeType}:${slot.departmentId ?? ''}:${slot.workLocationId ?? ''}`;
+    const existing = map.get(scopeKey);
+    if (existing) {
+      existing.approvedHeadcount += slot.approvedHeadcount;
+      existing.remainingSlots =
+        existing.approvedHeadcount - existing.activeHeadcount - existing.openJobOpeningCount;
+      existing.roles.push(slot);
+    } else {
+      map.set(scopeKey, {
+        scopeKey,
+        scopeType: slot.scopeType,
+        scopeName: slot.departmentName ?? slot.workLocationName ?? null,
+        approvedHeadcount: slot.approvedHeadcount,
+        activeHeadcount: slot.activeHeadcount,
+        openJobOpeningCount: slot.openJobOpeningCount,
+        remainingSlots:
+          slot.approvedHeadcount - slot.activeHeadcount - slot.openJobOpeningCount,
+        roles: [slot],
+      });
+    }
+  }
+  return [...map.values()];
+}
+
 export interface HrHeadcountQuotaStripProps {
   /** Controls whether the strip queries `hr.budget.headcount.slots`. */
   enabled: boolean;
@@ -144,6 +190,8 @@ export interface HrHeadcountQuotaStripProps {
   scrollOnReady?: boolean | undefined;
   /** Optional test data override (strictly non-monetary slot list). */
   dataOverride?: HrHeadcountSlotListResult | undefined;
+  /** Optional test legal entities override for multi-entity selector testing. */
+  entitiesOverride?: ReadonlyArray<{ id: string; name: string }> | undefined;
   /** Optional test error override. */
   errorOverride?: unknown;
 }
@@ -159,18 +207,33 @@ export function HrHeadcountQuotaStrip({
   id = 'hr-headcount-quota-strip',
   scrollOnReady = false,
   dataOverride,
+  entitiesOverride,
   errorOverride,
 }: HrHeadcountQuotaStripProps) {
   const t = useTranslations('hrRecruiting.headcountQuota');
   const f = useFormat();
   const scrolledRef = useRef(false);
+  const [selectedEntityId, setSelectedEntityId] = useState(legalEntityId ?? '');
 
   const resolvedYear = fiscalYear ?? Number.parseInt(vietnamToday().slice(0, 4), 10);
+  const activeEntityId = legalEntityId ?? selectedEntityId;
+
+  const entitiesQ = useQuery({
+    ...orpc.legalEntities.list.queryOptions(),
+    enabled:
+      enabled &&
+      legalEntityId === undefined &&
+      dataOverride === undefined &&
+      entitiesOverride === undefined &&
+      errorOverride === undefined,
+    retry: false,
+    ...ONCE,
+  });
 
   const slotsQ = useQuery({
     ...orpc.hr.budget.headcount.slots.queryOptions({
       input: {
-        ...(legalEntityId ? { legalEntityId } : {}),
+        ...(activeEntityId ? { legalEntityId: activeEntityId } : {}),
         fiscalYear: resolvedYear,
       },
     }),
@@ -179,6 +242,8 @@ export function HrHeadcountQuotaStrip({
     ...REFRESH_ON_MOUNT,
   });
 
+  const entities = entitiesOverride ?? (Array.isArray(entitiesQ.data) ? entitiesQ.data : []);
+  const canSwitchEntities = legalEntityId === undefined && entities.length > 1;
   const data = dataOverride ?? slotsQ.data;
   const queryError = errorOverride ?? slotsQ.error;
 
@@ -193,9 +258,10 @@ export function HrHeadcountQuotaStrip({
 
   if (!enabled) return null;
   if (queryError && isForbiddenSlotError(queryError)) return null;
-  if (!data || data.slots.length === 0) return null;
+  if (!data || (data.slots.length === 0 && !canSwitchEntities)) return null;
 
   const summary = summarizeHeadcountSlots(data.slots);
+  const scopeGroups = groupHeadcountSlotsByScope(data.slots);
 
   return (
     <Card
@@ -211,83 +277,122 @@ export function HrHeadcountQuotaStrip({
           <Badge variant="outline" data-testid="hr-headcount-quota-year">
             {t('fiscalYearBadge', { year: String(data.fiscalYear) })}
           </Badge>
-          <Badge variant={slotBadgeVariant(summary.remainingSlots)} data-testid="hr-headcount-quota-status">
-            {summary.remainingSlots < 0
-              ? t('statusExceeded', { count: String(Math.abs(summary.remainingSlots)) })
-              : summary.remainingSlots === 0
-                ? t('statusFull')
-                : t('statusRemaining', { count: String(summary.remainingSlots) })}
-          </Badge>
+          {data.slots.length > 0 && (
+            <Badge variant={slotBadgeVariant(summary.remainingSlots)} data-testid="hr-headcount-quota-status">
+              {summary.remainingSlots < 0
+                ? t('statusExceeded', { count: String(Math.abs(summary.remainingSlots)) })
+                : summary.remainingSlots === 0
+                  ? t('statusFull')
+                  : t('statusRemaining', { count: String(summary.remainingSlots) })}
+            </Badge>
+          )}
         </div>
-        <span className="text-xs text-muted-foreground">
-          {t('scopeRoleHint', {
-            scope: data.scopeRole === 'admin' ? t('scopeAdmin') : t('scopeManager'),
-          })}
-        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          {canSwitchEntities && (
+            <div className="flex items-center gap-2">
+              <Label htmlFor={`${id}-entity`} className="text-xs text-muted-foreground">
+                {t('entityLabel')}
+              </Label>
+              <NativeSelect
+                id={`${id}-entity`}
+                className={PHONE_SELECT}
+                value={activeEntityId || data.legalEntityId || entities[0]?.id || ''}
+                onChange={(e) => setSelectedEntityId(e.target.value)}
+                data-testid="hr-headcount-quota-entity-select"
+              >
+                {entities.map((entity) => (
+                  <NativeSelectOption key={entity.id} value={entity.id}>
+                    {entity.name}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          )}
+          <span className="text-xs text-muted-foreground">
+            {t('scopeRoleHint', {
+              scope: data.scopeRole === 'admin' ? t('scopeAdmin') : t('scopeManager'),
+            })}
+          </span>
+        </div>
       </div>
 
-      <dl className="grid grid-cols-2 gap-3 rounded-lg border border-border bg-muted/25 p-3 text-sm sm:grid-cols-4">
-        <div>
-          <dt className="text-xs text-muted-foreground">{t('approvedLabel')}</dt>
-          <dd className="font-semibold tabular-nums text-foreground" data-testid="hr-headcount-approved-total">
-            {f.number(summary.approvedHeadcount)}
-          </dd>
-        </div>
-        <div>
-          <dt className="text-xs text-muted-foreground">{t('activeLabel')}</dt>
-          <dd className="font-semibold tabular-nums text-foreground" data-testid="hr-headcount-active-total">
-            {f.number(summary.activeHeadcount)}
-          </dd>
-        </div>
-        <div>
-          <dt className="text-xs text-muted-foreground">{t('openOpeningsLabel')}</dt>
-          <dd className="font-semibold tabular-nums text-foreground" data-testid="hr-headcount-open-total">
-            {f.number(summary.openJobOpeningCount)}
-          </dd>
-        </div>
-        <div>
-          <dt className="text-xs text-muted-foreground">{t('remainingLabel')}</dt>
-          <dd className="font-semibold tabular-nums text-foreground" data-testid="hr-headcount-remaining-total">
-            {f.number(summary.remainingSlots)}
-          </dd>
-        </div>
-      </dl>
-
-      <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3" data-testid="hr-headcount-slot-list">
-        {data.slots.map((slot) => (
-          <li
-            key={slot.id}
-            className="flex flex-col justify-between gap-1.5 rounded-lg border border-border bg-card p-3 text-xs"
-            data-testid="hr-headcount-slot-item"
-          >
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div className="min-w-0">
-                <p className="font-medium text-foreground">{slot.roleTitle}</p>
-                {(slot.departmentName || slot.workLocationName) && (
-                  <p className="text-muted-foreground">
-                    {slot.departmentName ?? slot.workLocationName}
-                  </p>
-                )}
-              </div>
-              <Badge variant={slotBadgeVariant(slot.remainingSlots)}>
-                {t('slotRemainingShort', { count: String(slot.remainingSlots) })}
-              </Badge>
+      {data.slots.length === 0 ? (
+        <p className="text-xs text-muted-foreground">{t('emptyEntitySlots')}</p>
+      ) : (
+        <>
+          <dl className="grid grid-cols-2 gap-3 rounded-lg border border-border bg-muted/25 p-3 text-sm sm:grid-cols-4">
+            <div>
+              <dt className="text-xs text-muted-foreground">{t('approvedLabel')}</dt>
+              <dd className="font-semibold tabular-nums text-foreground" data-testid="hr-headcount-approved-total">
+                {f.number(summary.approvedHeadcount)}
+              </dd>
             </div>
-            <p className="tabular-nums text-muted-foreground">
-              {t('slotBreakdown', {
-                approved: String(slot.approvedHeadcount),
-                active: String(slot.activeHeadcount),
-                open: String(slot.openJobOpeningCount),
-              })}
-            </p>
-            {slot.plannedStartMonth && (
-              <p className="tabular-nums text-muted-foreground">
-                {t('plannedStartMonth', { month: slot.plannedStartMonth })}
-              </p>
-            )}
-          </li>
-        ))}
-      </ul>
+            <div>
+              <dt className="text-xs text-muted-foreground">{t('activeLabel')}</dt>
+              <dd className="font-semibold tabular-nums text-foreground" data-testid="hr-headcount-active-total">
+                {f.number(summary.activeHeadcount)}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">{t('openOpeningsLabel')}</dt>
+              <dd className="font-semibold tabular-nums text-foreground" data-testid="hr-headcount-open-total">
+                {f.number(summary.openJobOpeningCount)}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">{t('remainingLabel')}</dt>
+              <dd className="font-semibold tabular-nums text-foreground" data-testid="hr-headcount-remaining-total">
+                {f.number(summary.remainingSlots)}
+              </dd>
+            </div>
+          </dl>
+
+          <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3" data-testid="hr-headcount-slot-list">
+            {scopeGroups.map((group) => (
+              <li
+                key={group.scopeKey}
+                className="flex flex-col justify-between gap-2 rounded-lg border border-border bg-card p-3 text-xs"
+                data-testid="hr-headcount-slot-item"
+              >
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <p className="font-semibold text-foreground">
+                      {group.scopeName ?? t('scopeAdmin')}
+                    </p>
+                    <Badge variant={slotBadgeVariant(group.remainingSlots)}>
+                      {t('slotRemainingShort', { count: String(group.remainingSlots) })}
+                    </Badge>
+                  </div>
+                  <p className="tabular-nums text-muted-foreground">
+                    {t('slotBreakdown', {
+                      approved: String(group.approvedHeadcount),
+                      active: String(group.activeHeadcount),
+                      open: String(group.openJobOpeningCount),
+                    })}
+                  </p>
+                </div>
+                <ul className="space-y-1 border-t border-border/60 pt-1.5">
+                  {group.roles.map((role) => (
+                    <li
+                      key={role.id}
+                      className="flex flex-wrap items-center justify-between gap-1 text-foreground"
+                      data-testid="hr-headcount-role-line"
+                    >
+                      <span className="font-medium">{role.roleTitle}</span>
+                      <span className="tabular-nums text-muted-foreground">
+                        {t('roleApprovedOnly', { approved: String(role.approvedHeadcount) })}
+                        {role.plannedStartMonth
+                          ? ` · ${t('plannedStartMonth', { month: role.plannedStartMonth })}`
+                          : ''}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
     </Card>
   );
 }

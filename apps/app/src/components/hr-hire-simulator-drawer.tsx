@@ -459,8 +459,21 @@ export function HrHireSimulatorDrawer({
                   <Badge variant="outline" data-testid="hr-hire-sim-burden-rate">
                     {t('effectiveBurdenBadge', { pct: sim.effectiveBurdenRatePct })}
                   </Badge>
-                  <Badge variant={sim.exceedsBudget ? 'warning' : 'success'} data-testid="hr-hire-sim-status">
-                    {sim.exceedsBudget ? t('statusExceedsBudget') : t('statusWithinBudget')}
+                  <Badge
+                    variant={
+                      sim.monthlyBudgetCapVnd === null
+                        ? 'secondary'
+                        : sim.exceedsBudget
+                          ? 'warning'
+                          : 'success'
+                    }
+                    data-testid="hr-hire-sim-status"
+                  >
+                    {sim.monthlyBudgetCapVnd === null
+                      ? t('noBudgetCapSet')
+                      : sim.exceedsBudget
+                        ? t('statusExceedsBudget')
+                        : t('statusWithinBudget')}
                   </Badge>
                 </div>
               </div>

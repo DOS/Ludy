@@ -119,12 +119,14 @@ const {
   HrPayrollBudgetPlannerPanel,
   HrPayrollRunBudgetAdvisoryBanner,
   buildAnnualOrgBudgetUpsertInput,
+  buildSeedBaselineInput,
   normalizeBudgetPctInput,
   visibleBudgetSplitViews,
 } = await import('../src/components/hr-payroll-budget-planner-panel.tsx');
 const {
   HrHeadcountQuotaStrip,
   HrOpeningBudgetAdvisoryBanner,
+  groupHeadcountSlotsByScope,
   summarizeHeadcountSlots,
 } = await import('../src/components/hr-headcount-quota-strip.tsx');
 const { resolvePayrollTabParam } = await import('../src/routes/hr-payroll.tsx');
@@ -561,11 +563,16 @@ describe('HR Stage 39D S39D-3: Payroll Budget Planner, +1 Hire Simulator, Headco
     expect(viHtml).toContain('data-testid="hr-budget-cliff-60d-2027-01"');
     expect(viHtml).toContain('data-testid="hr-budget-export-xlsx"');
 
-    // Timeline footer reconciles Active Gross (80M + 100M = 180M) and Offers & Planned Gross (20M + 15M = 35M)
+    // Timeline footer reconciles Active Gross (80M + 100M = 180M), Offers & Planned Gross (20M + 15M = 35M),
+    // separate 13th-month accrual total (17,916,666), and Tet cash payout total (100M).
     expect(viHtml).toContain('data-testid="hr-budget-timeline-total-active-gross"');
     expect(viHtml).toContain('180.000.000');
     expect(viHtml).toContain('data-testid="hr-budget-timeline-total-offers-planned"');
     expect(viHtml).toContain('35.000.000');
+    expect(viHtml).toContain('data-testid="hr-budget-timeline-total-tet-accrual"');
+    expect(viHtml).toContain('17.916.666');
+    expect(viHtml).toContain('data-testid="hr-budget-timeline-total-tet-payout"');
+    expect(viHtml).toContain('100.000.000');
 
     // Ly 3 deterministic llmCost:0 badges + task-framed brief + tainted badge + AI-off fallback
     expect(viHtml).toContain('data-testid="hr-budget-check-budget_overrun"');
@@ -661,6 +668,30 @@ describe('HR Stage 39D S39D-3: Payroll Budget Planner, +1 Hire Simulator, Headco
       expect(html).not.toContain('data-testid="hr-hire-sim-dept"');
       expect(html).not.toContain('data-testid="hr-hire-sim-branch"');
     }
+
+    // When no monthly budget cap is configured, simulator shows neutral "No budget cap set" badge (not "Within budget cap").
+    const noCapHtml = renderWithLocale(
+      <HrHireSimulatorDrawer
+        open={true}
+        onOpenChange={() => undefined}
+        legalEntityId={LE_ID}
+        month="2026-12"
+        departments={[]}
+        workLocations={[]}
+        resultOverride={makeSimulation({
+          simulation: {
+            ...makeSimulation().simulation,
+            monthlyBudgetCapVnd: null,
+            budgetVarianceBeforeVnd: null,
+            budgetVarianceAfterVnd: null,
+            exceedsBudget: false,
+          },
+        })}
+      />,
+      'en',
+    );
+    expect(noCapHtml).toContain('No monthly budget cap set');
+    expect(noCapHtml).not.toContain('Within budget cap');
   });
 
   it('renders non-blocking payroll run budget advisory banner strictly for owner/admin', () => {
@@ -738,6 +769,27 @@ describe('HR Stage 39D S39D-3: Payroll Budget Planner, +1 Hire Simulator, Headco
       remainingSlots: 2,
       hasFullOrExceeded: false,
     });
+    const groupedMultiRole = groupHeadcountSlotsByScope(multiRoleDeptSlots.slots);
+    expect(groupedMultiRole).toHaveLength(1);
+    expect(groupedMultiRole[0]?.roles).toHaveLength(2);
+    expect(groupedMultiRole[0]?.approvedHeadcount).toBe(6);
+    expect(groupedMultiRole[0]?.remainingSlots).toBe(2);
+
+    const multiRoleHtml = renderWithLocale(
+      <HrHeadcountQuotaStrip
+        enabled={true}
+        dataOverride={multiRoleDeptSlots}
+        entitiesOverride={[
+          { id: LE_ID, name: 'Ludy VN' },
+          { id: '00000000-0000-7000-8000-000000009002', name: 'Ludy Studio' },
+        ]}
+      />,
+      'en',
+    );
+    expect(multiRoleHtml).toContain('data-testid="hr-headcount-quota-entity-select"');
+    expect(multiRoleHtml).toContain('Approved 6 · Active 4 · Open 0');
+    expect(multiRoleHtml).toContain('Approved 3');
+    expect(multiRoleHtml).not.toMatch(/VND|₫|gross|salary|payrollCap/i);
 
     // Overlapping org + department scopes must not double-count org active on top of department active.
     const overlappingOrgAndDept = summarizeHeadcountSlots([
@@ -987,6 +1039,63 @@ describe('HR Stage 39D S39D-3: Payroll Budget Planner, +1 Hire Simulator, Headco
       },
       monthlyCapVnd: '75000000',
       sourceKind: 'target_revenue_pct',
+    });
+
+    // Cap-only edit on an existing plan preserves saved annual targetRevenueVnd and targetPayrollPctOfRevenue
+    const capOnlyEdit = buildAnnualOrgBudgetUpsertInput({
+      legalEntityId: LE_ID,
+      fiscalYear: 2026,
+      manualMonthlyCapVnd: '80000000',
+      existingPlan: {
+        targetRevenueVnd: '3600000000',
+        targetPayrollPctOfRevenue: '40',
+      },
+    });
+    expect(capOnlyEdit).toEqual({
+      payload: {
+        legalEntityId: LE_ID,
+        fiscalYear: 2026,
+        periodMonth: null,
+        scopeType: 'org',
+        payrollCapVnd: '960000000',
+        targetRevenueVnd: '3600000000',
+        targetPayrollPctOfRevenue: '40',
+        employerBurdenIncluded: true,
+      },
+      monthlyCapVnd: '80000000',
+      sourceKind: 'manual_cap',
+    });
+
+    // Seed baseline defaults to overwriteExisting: false and preserves existing targets on overwrite
+    const defaultSeed = buildSeedBaselineInput({
+      legalEntityId: LE_ID,
+      fiscalYear: 2026,
+    });
+    expect(defaultSeed).toEqual({
+      legalEntityId: LE_ID,
+      fiscalYear: 2026,
+      mode: 'annual_org',
+      employerBurdenIncluded: true,
+      overwriteExisting: false,
+    });
+
+    const overwriteSeed = buildSeedBaselineInput({
+      legalEntityId: LE_ID,
+      fiscalYear: 2026,
+      overwriteExisting: true,
+      existingPlan: {
+        targetRevenueVnd: '3600000000',
+        targetPayrollPctOfRevenue: '30',
+      },
+    });
+    expect(overwriteSeed).toEqual({
+      legalEntityId: LE_ID,
+      fiscalYear: 2026,
+      mode: 'annual_org',
+      targetRevenueVnd: '300000000',
+      targetPayrollPctOfRevenue: '30',
+      employerBurdenIncluded: true,
+      overwriteExisting: true,
     });
   });
 
