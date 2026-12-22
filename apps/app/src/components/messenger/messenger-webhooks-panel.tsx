@@ -231,7 +231,8 @@ export function MessengerWebhooksPanel({ open, onOpenChange, channel }: Messenge
   const incomingItems = incomingQuery.data ?? [];
   const outgoingItems = outgoingQuery.data?.items ?? [];
   const brokerAvailable = outgoingQuery.data?.brokerAvailable ?? true;
-  const deliveries = deliveriesQuery.data?.items ?? [];
+  const visibleWebhookIds = new Set(outgoingItems.map((w) => w.id));
+  const deliveries = (deliveriesQuery.data?.items ?? []).filter((d) => visibleWebhookIds.has(d.webhookId));
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>

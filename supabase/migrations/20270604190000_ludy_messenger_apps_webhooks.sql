@@ -1129,9 +1129,12 @@ BEGIN
             'createdAt', pg_catalog.to_char(d.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
           ) AS item
         FROM ludy_messenger.outgoing_webhook_delivery d
+        JOIN ludy_messenger.outgoing_webhook w ON w.org_id = d.org_id AND w.id = d.webhook_id
         WHERE d.org_id = v_org
           AND (p_webhook_id IS NULL OR d.webhook_id = p_webhook_id)
           AND (p_status IS NULL OR d.status = p_status)
+          AND (w.channel_id IS NULL OR ludy_messenger.can_access_channel(v_org, w.channel_id))
+          AND (d.channel_id IS NULL OR ludy_messenger.can_access_channel(v_org, d.channel_id))
         ORDER BY d.created_at DESC, d.id DESC
         LIMIT v_limit
       ) sub
@@ -1270,7 +1273,10 @@ AS $$
       d.created_at < pg_catalog.now() - interval '8 hours'
       OR (
         ludy_kernel.org_app_on(d.org_id, 'messenger')
-        AND (d.handed_at IS NULL OR d.handed_at < pg_catalog.now() - interval '10 minutes')
+        AND (
+          d.handed_at IS NULL
+          OR (d.attempts = 0 AND d.handed_at <= pg_catalog.clock_timestamp() - interval '3 minutes')
+        )
       )
     )
   ORDER BY d.created_at ASC, d.id ASC
@@ -1384,10 +1390,20 @@ DECLARE
   v_now timestamptz := pg_catalog.now();
   v_webhook_id uuid;
   v_failing_since timestamptz;
+  v_updated integer;
 BEGIN
+  -- Lockless lookup of parent webhook_id, then lock parent outgoing_webhook BEFORE delivery
+  -- to match outgoing_webhook_update / outgoing_webhook_delete lock order and prevent 40P01 deadlocks.
   SELECT d.webhook_id INTO v_webhook_id
   FROM ludy_messenger.outgoing_webhook_delivery d
-  WHERE d.org_id = v_org AND d.id = p_id AND d.status = 'queued'
+  WHERE d.org_id = v_org AND d.id = p_id AND d.status = 'queued';
+  IF NOT FOUND THEN
+    RETURN false;
+  END IF;
+
+  SELECT COALESCE(w.failing_since, v_now) INTO v_failing_since
+  FROM ludy_messenger.outgoing_webhook w
+  WHERE w.org_id = v_org AND w.id = v_webhook_id
   FOR UPDATE;
   IF NOT FOUND THEN
     RETURN false;
@@ -1400,7 +1416,11 @@ BEGIN
            last_code = p_code,
            sent_at = v_now,
            payload_json = NULL
-     WHERE org_id = v_org AND id = p_id;
+     WHERE org_id = v_org AND id = p_id AND status = 'queued';
+    GET DIAGNOSTICS v_updated = ROW_COUNT;
+    IF v_updated = 0 THEN
+      RETURN false;
+    END IF;
 
     UPDATE ludy_messenger.outgoing_webhook
        SET consecutive_failures = 0,
@@ -1410,6 +1430,11 @@ BEGIN
            last_status = 'sent',
            updated_at = v_now
      WHERE org_id = v_org AND id = v_webhook_id;
+
+    DELETE FROM ludy_messenger.outgoing_webhook_delivery
+     WHERE org_id = v_org
+       AND status <> 'queued'
+       AND created_at < v_now - interval '30 days';
     RETURN true;
   END IF;
 
@@ -1417,40 +1442,48 @@ BEGIN
     UPDATE ludy_messenger.outgoing_webhook_delivery
        SET attempts = attempts + 1,
            last_code = p_code
-     WHERE org_id = v_org AND id = p_id;
-    RETURN true;
+     WHERE org_id = v_org AND id = p_id AND status = 'queued';
+    GET DIAGNOSTICS v_updated = ROW_COUNT;
+    RETURN v_updated > 0;
   END IF;
 
   IF p_outcome = 'dropped' THEN
     UPDATE ludy_messenger.outgoing_webhook_delivery
        SET status = 'dropped',
            payload_json = NULL
-     WHERE org_id = v_org AND id = p_id;
-    RETURN true;
+     WHERE org_id = v_org AND id = p_id AND status = 'queued';
+    GET DIAGNOSTICS v_updated = ROW_COUNT;
+    RETURN v_updated > 0;
   END IF;
 
-  -- failed or expired
+  -- failed or expired: only real delivery failures ('failed') increment receiver circuit-breaker counters.
   UPDATE ludy_messenger.outgoing_webhook_delivery
      SET status = 'failed',
          attempts = attempts + CASE WHEN p_outcome = 'failed' THEN 1 ELSE 0 END,
          last_code = COALESCE(p_code, last_code),
          payload_json = NULL
-   WHERE org_id = v_org AND id = p_id;
+   WHERE org_id = v_org AND id = p_id AND status = 'queued';
+  GET DIAGNOSTICS v_updated = ROW_COUNT;
+  IF v_updated = 0 THEN
+    RETURN false;
+  END IF;
 
-  SELECT COALESCE(w.failing_since, v_now) INTO v_failing_since
-  FROM ludy_messenger.outgoing_webhook w
-  WHERE w.org_id = v_org AND w.id = v_webhook_id
-  FOR UPDATE;
+  IF p_outcome = 'failed' THEN
+    UPDATE ludy_messenger.outgoing_webhook
+       SET consecutive_failures = consecutive_failures + 1,
+           failing_since = v_failing_since,
+           last_delivery_at = v_now,
+           last_status = 'failed',
+           enabled = CASE WHEN v_failing_since <= v_now - interval '7 days' THEN false ELSE enabled END,
+           paused_reason = CASE WHEN v_failing_since <= v_now - interval '7 days' THEN 'failing' ELSE paused_reason END,
+           updated_at = v_now
+     WHERE org_id = v_org AND id = v_webhook_id;
+  END IF;
 
-  UPDATE ludy_messenger.outgoing_webhook
-     SET consecutive_failures = consecutive_failures + 1,
-         failing_since = v_failing_since,
-         last_delivery_at = v_now,
-         last_status = 'failed',
-         enabled = CASE WHEN v_failing_since <= v_now - interval '7 days' THEN false ELSE enabled END,
-         paused_reason = CASE WHEN v_failing_since <= v_now - interval '7 days' THEN 'failing' ELSE paused_reason END,
-         updated_at = v_now
-   WHERE org_id = v_org AND id = v_webhook_id;
+  DELETE FROM ludy_messenger.outgoing_webhook_delivery
+   WHERE org_id = v_org
+     AND status <> 'queued'
+     AND created_at < v_now - interval '30 days';
 
   RETURN true;
 END $$;

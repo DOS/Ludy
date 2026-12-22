@@ -49,7 +49,7 @@ export function MessengerComposer({
 
   useEffect(() => {
     if (!prefillDraft) return;
-    setDraft(prefillDraft.text);
+    setDraft((prev) => (prev.trim().length > 0 ? `${prev.trimEnd()}\n${prefillDraft.text}` : prefillDraft.text));
     textareaRef.current?.focus();
   }, [prefillDraft]);
 

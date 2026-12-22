@@ -264,6 +264,82 @@ suite('Messenger Pillar 2 webhooks security invariants (#11757)', () => {
     );
     expect(ping.status).toBe('queued');
 
+    // Sending a normal message in channelA enqueues a message.created delivery cleanly
+    const msgRes = await rt.execute(
+      'messenger.message.send',
+      { channelId: channelA.id, body: 'Trigger outgoing webhook event' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(msgRes).toBeTruthy();
+
+    const deliveriesA = await rt.query<{ items: Array<{ eventType: string; webhookId: string }> }>(
+      'messenger.outgoing_webhook.deliveries',
+      { webhookId: outId, limit: 10 },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(deliveriesA.items.some((d) => d.eventType === 'message.created')).toBe(true);
+
+    // Non-member admin cannot create/list webhooks or read deliveries for a private channel
+    const nonMemberAdmin = await upsertIdentity(createDb(pool), {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: 'wh-admin-nonmember@example.test',
+      name: 'Non-member Admin',
+    });
+    await withAdmin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`,
+        [orgA, nonMemberAdmin],
+      );
+    });
+    const privChannel = await rt.execute<MessengerChannelView>(
+      'messenger.channel.create',
+      { kind: 'private', name: 'Secret Ops', slug: 'secret-ops' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    const privOutId = randomUUID();
+    await rt.execute(
+      'messenger.outgoing_webhook.create',
+      {
+        id: privOutId,
+        channelId: privChannel.id,
+        name: 'Private Hook',
+        url: 'https://hooks.example.com/private',
+        events: ['message.created'],
+        enabled: true,
+        keyId: 'test-key',
+        secretEnvelope: 'A'.repeat(32),
+        secretHint: 'whk_5678efab',
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    await rt.execute('messenger.outgoing_webhook.ping', { webhookId: privOutId }, { actor: asUser(ownerA), orgId: orgA });
+
+    await expect(
+      rt.execute(
+        'messenger.outgoing_webhook.create',
+        {
+          id: randomUUID(),
+          channelId: privChannel.id,
+          name: 'Unauthorized Private Hook',
+          url: 'https://hooks.example.com/evil',
+          events: ['message.created'],
+          enabled: true,
+          keyId: 'test-key',
+          secretEnvelope: 'A'.repeat(32),
+          secretHint: 'whk_9999aaaa',
+        },
+        { actor: asUser(nonMemberAdmin), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ status: 404 });
+
+    const nonMemberDeliveries = await rt.query<{ items: Array<{ webhookId: string }> }>(
+      'messenger.outgoing_webhook.deliveries',
+      { limit: 50 },
+      { actor: asUser(nonMemberAdmin), orgId: orgA },
+    );
+    expect(nonMemberDeliveries.items.some((d) => d.webhookId === privOutId)).toBe(false);
+
     // Cross-tenant ownerB cannot delete Org A's outgoing webhook
     await expect(
       rt.execute('messenger.outgoing_webhook.delete', { webhookId: outId }, { actor: asUser(ownerB), orgId: orgB }),
