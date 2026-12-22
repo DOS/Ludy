@@ -289,9 +289,11 @@ export {
   type EmploymentLetterDocument,
 } from './employment-letter-pdf.ts';
 export {
+  buildVietnamPayslipRows,
   formatPayslipMoney,
   payslipPdfFilename,
   renderPayslipPdf,
+  type PayslipItemizedRows,
   type PayslipPdfDocument,
 } from './payslip-pdf.ts';
 export type {

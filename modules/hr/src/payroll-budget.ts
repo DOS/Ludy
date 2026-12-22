@@ -3610,7 +3610,10 @@ async function computeBudgetForecastSnapshotInner(
         (baselineMonthlyOutflow.greaterThan(ZERO) &&
           pctSpike !== null &&
           pctSpike.gte(CASH_CLIFF_SPIKE_PCT)) ||
-        (baselineMonthlyOutflow.isZero() && spike.gte(CASH_CLIFF_MIN_ZERO_BASE_VND));
+        (baselineMonthlyOutflow.isZero() &&
+          (tenantLocale.baseCurrency === 'VND'
+            ? spike.gte(CASH_CLIFF_MIN_ZERO_BASE_VND)
+            : spike.greaterThan(ZERO)));
 
       if (exceedsCliffThreshold) {
         if (hasTetCliff) reasons.push('tet_payout');

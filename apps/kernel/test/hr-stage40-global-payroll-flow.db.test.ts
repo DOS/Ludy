@@ -59,6 +59,7 @@ import {
 } from '@ludy/l10n-vn';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import {
+  buildVietnamPayslipRows,
   computeBranchAllocationPure,
   computeOffboardingSettlementFromData,
   hrCommands,
@@ -1190,5 +1191,75 @@ suite('HR Stage 40 S40-2 Global payroll engines, multi-currency GL, PDF, CSV, Ly
         runId: run13.runId,
       }),
     ).rejects.toMatchObject({ code: 'HR_POSTING_REQUIRES_VND', status: 422 });
+
+    // 10. Vietnam payslip PDF itemizes overtime, night work, allowances, and expense reimbursement so rows add up to net.
+    const vnPdfOrg = await setupOrg('vn-pdf-itemized');
+    await vnPdfOrg.exec<HrWritten>(vnPdfOrg.owner, 'hr.payroll.employee.add', {
+      legalEntityId: vnPdfOrg.legalEntityId,
+      displayName: 'Le Minh Tuan',
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        baseWage: '20000000',
+        region: 'I',
+      },
+    });
+    const vnPdfRun = await vnPdfOrg.exec<HrRunWritten>(vnPdfOrg.owner, 'hr.payroll.run.open', { month: '2026-10' });
+    const vnPdfSheet0 = await vnPdfOrg.query<HrRunSheet>(vnPdfOrg.owner, 'hr.payroll.run.sheet', { runId: vnPdfRun.runId });
+    const vnPdfLineId = vnPdfSheet0.lines[0]!.id;
+    await vnPdfOrg.exec(vnPdfOrg.owner, 'hr.payroll.line.inputs.set', {
+      runId: vnPdfRun.runId,
+      lineId: vnPdfLineId,
+      inputs: {
+        allowances: [{ label: 'Lunch', amount: '730000', type: 'meal_cash', namedInContract: false }],
+        overtime: [{ dayKind: 'weekday', night: false, hours: '4' }],
+        nightHours: '3',
+        expenseReimbursement: '500000',
+      },
+    });
+    const vnPdfLine = (
+      await adminPool.query<{
+        gross: string;
+        employee_insurance: string;
+        pit: string;
+        net: string;
+        breakdown: Record<string, unknown>;
+      }>(
+        `SELECT gross::text, employee_insurance::text, pit::text, net::text, breakdown
+         FROM ludy_hr.payroll_line WHERE org_id = $1 AND id = $2`,
+        [vnPdfOrg.orgId, vnPdfLineId],
+      )
+    ).rows[0]!;
+    const itemized = buildVietnamPayslipRows({
+      lineId: vnPdfLineId,
+      runId: vnPdfRun.runId!,
+      month: '2026-10',
+      status: 'draft',
+      workingDays: '22',
+      currency: 'VND',
+      localizationPack: 'vn',
+      employerName: 'VN Co',
+      employeeName: 'Le Minh Tuan',
+      gross: vnPdfLine.gross,
+      employeeInsurance: vnPdfLine.employee_insurance,
+      pit: vnPdfLine.pit,
+      net: vnPdfLine.net,
+      breakdown: vnPdfLine.breakdown,
+    });
+    expect(itemized.earnings.some((r) => r.label.includes('Lunch'))).toBe(true);
+    expect(itemized.earnings.some((r) => r.label.includes('làm thêm giờ'))).toBe(true);
+    expect(itemized.earnings.some((r) => r.label.includes('ban đêm'))).toBe(true);
+    expect(itemized.reimbursements).toHaveLength(1);
+    const earnSum = itemized.earnings.reduce((acc, r) => acc.plus(money(r.amount)), money('0'));
+    const dedSum = itemized.deductions.reduce((acc, r) => acc.plus(money(r.amount)), money('0'));
+    const reimbSum = itemized.reimbursements.reduce((acc, r) => acc.plus(money(r.amount)), money('0'));
+    expect(earnSum.equals(money(vnPdfLine.gross))).toBe(true);
+    expect(earnSum.minus(dedSum).plus(reimbSum).equals(money(vnPdfLine.net))).toBe(true);
+
+    const vnPdfRes = await vnPdfOrg.query<HrPayslipPdfResult>(vnPdfOrg.owner, 'hr.payroll.line.payslipPdf', {
+      lineId: vnPdfLineId,
+    });
+    expect(vnPdfRes.filename).toMatch(/^phieu-luong-2026-10-.*\.pdf$/);
+    expect(Buffer.from(vnPdfRes.pdfBase64, 'base64').subarray(0, 8).toString('ascii')).toBe('%PDF-1.7');
   });
 });

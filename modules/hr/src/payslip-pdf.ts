@@ -345,10 +345,95 @@ function renderGlobalEnglishPayslip(doc: PayslipPdfDocument, w: PayslipPdfWriter
   );
 }
 
-function renderVietnamPayslip(doc: PayslipPdfDocument, w: PayslipPdfWriter): void {
-  const fmt = (raw: string | null | undefined) => formatPayslipMoney(raw, doc.currency);
+export interface PayslipItemizedRows {
+  earnings: Array<{ label: string; amount: string }>;
+  deductions: Array<{ label: string; amount: string }>;
+  reimbursements: Array<{ label: string; amount: string }>;
+}
+
+export function buildVietnamPayslipRows(doc: PayslipPdfDocument): PayslipItemizedRows {
   const pay = asObj(doc.breakdown.pay);
   const deductions = asObj(doc.breakdown.deductions);
+  const earnings: Array<{ label: string; amount: string }> = [];
+  const deductionRows: Array<{ label: string; amount: string }> = [];
+  const reimbursements: Array<{ label: string; amount: string }> = [];
+
+  if (pay) {
+    const baseWage = typeof pay.baseWage === 'string' ? pay.baseWage : doc.gross;
+    earnings.push({ label: 'Lương cơ bản thực hưởng', amount: baseWage });
+    if (Array.isArray(pay.allowances)) {
+      for (const item of pay.allowances) {
+        const obj = asObj(item);
+        if (obj && isPositiveMoney(obj.paid)) {
+          const label = typeof obj.label === 'string' && obj.label.trim() ? obj.label.trim() : 'Phụ cấp';
+          earnings.push({ label: `Phụ cấp: ${label}`, amount: obj.paid });
+        }
+      }
+    }
+    if (isPositiveMoney(pay.otherRegularPay)) {
+      earnings.push({ label: 'Thu nhập thường xuyên khác', amount: pay.otherRegularPay });
+    }
+    if (Array.isArray(pay.overtime)) {
+      let otTotal = money(0);
+      for (const item of pay.overtime) {
+        const obj = asObj(item);
+        if (obj && typeof obj.pay === 'string') {
+          otTotal = otTotal.plus(money(obj.pay));
+        }
+      }
+      if (otTotal.greaterThan(0)) {
+        earnings.push({ label: 'Tiền làm thêm giờ', amount: otTotal.toFixed() });
+      }
+    }
+    const nightWork = asObj(pay.nightWork);
+    if (nightWork && isPositiveMoney(nightWork.pay)) {
+      earnings.push({ label: 'Phụ cấp làm việc ban đêm', amount: nightWork.pay });
+    }
+    if (isPositiveMoney(pay.bonus)) earnings.push({ label: 'Thưởng', amount: pay.bonus });
+    if (isPositiveMoney(pay.retroPay)) earnings.push({ label: 'Truy lĩnh lương', amount: pay.retroPay });
+    if (isPositiveMoney(pay.kpiCommission)) earnings.push({ label: 'Hoa hồng / KPI', amount: pay.kpiCommission });
+    if (isPositiveMoney(pay.attendanceBonus)) earnings.push({ label: 'Thưởng chuyên cần', amount: pay.attendanceBonus });
+    if (isPositiveMoney(pay.offboardingLeavePayout)) {
+      earnings.push({ label: 'Thanh toán phép năm chưa nghỉ', amount: pay.offboardingLeavePayout });
+    }
+    if (isPositiveMoney(pay.offboardingSeverance)) {
+      earnings.push({ label: 'Trợ cấp thôi việc / mất việc', amount: pay.offboardingSeverance });
+    }
+    if (isPositiveMoney(pay.expenseReimbursement)) {
+      reimbursements.push({ label: 'Hoàn ứng chi phí công tác / nhân sự', amount: pay.expenseReimbursement });
+    }
+  } else {
+    earnings.push({ label: 'Lương cơ bản thực hưởng', amount: doc.gross });
+  }
+
+  deductionRows.push({ label: 'Bảo hiểm bắt buộc (NLĐ)', amount: doc.employeeInsurance });
+  deductionRows.push({ label: 'Thuế TNCN khấu trừ', amount: doc.pit });
+  if (deductions) {
+    const hasSplit =
+      isPositiveMoney(deductions.advance) ||
+      isPositiveMoney(deductions.damage) ||
+      isPositiveMoney(deductions.other);
+    if (hasSplit) {
+      if (isPositiveMoney(deductions.advance)) {
+        deductionRows.push({ label: 'Khấu trừ tạm ứng lương', amount: deductions.advance });
+      }
+      if (isPositiveMoney(deductions.damage)) {
+        deductionRows.push({ label: 'Khấu trừ bồi thường thiệt hại', amount: deductions.damage });
+      }
+      if (isPositiveMoney(deductions.other)) {
+        deductionRows.push({ label: 'Khấu trừ khác', amount: deductions.other });
+      }
+    } else if (isPositiveMoney(deductions.total)) {
+      deductionRows.push({ label: 'Tạm ứng & khấu trừ khác', amount: deductions.total });
+    }
+  }
+
+  return { earnings, deductions: deductionRows, reimbursements };
+}
+
+function renderVietnamPayslip(doc: PayslipPdfDocument, w: PayslipPdfWriter): void {
+  const fmt = (raw: string | null | undefined) => formatPayslipMoney(raw, doc.currency);
+  const itemized = buildVietnamPayslipRows(doc);
 
   w.heading('PHIẾU LƯƠNG', TITLE, 22);
   w.heading(`${doc.employerName}`, BOLD, 15);
@@ -362,16 +447,22 @@ function renderVietnamPayslip(doc: PayslipPdfDocument, w: PayslipPdfWriter): voi
   w.row('Ngày công chuẩn', doc.workingDays);
 
   w.section('THU NHẬP');
-  if (pay && typeof pay.baseWage === 'string') {
-    w.row('Lương cơ bản thực hưởng', fmt(pay.baseWage));
+  for (const row of itemized.earnings) {
+    w.row(row.label, fmt(row.amount));
   }
+  w.rule(0.5);
   w.row('Tổng thu nhập gộp (Gross)', fmt(doc.gross), BOLD);
 
   w.section('KHẤU TRỪ');
-  w.row('Bảo hiểm bắt buộc (NLĐ)', `-${fmt(doc.employeeInsurance)}`);
-  w.row('Thuế TNCN khấu trừ', `-${fmt(doc.pit)}`);
-  if (deductions && isPositiveMoney(deductions.total)) {
-    w.row('Tạm ứng & khấu trừ khác', `-${fmt(deductions.total)}`);
+  for (const row of itemized.deductions) {
+    w.row(row.label, `-${fmt(row.amount)}`);
+  }
+
+  if (itemized.reimbursements.length > 0) {
+    w.section('HOÀN ỨNG CHI PHÍ');
+    for (const row of itemized.reimbursements) {
+      w.row(row.label, fmt(row.amount));
+    }
   }
 
   w.highlightBox('THỰC LĨNH (NET)', fmt(doc.net));
