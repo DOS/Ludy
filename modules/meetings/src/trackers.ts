@@ -16,6 +16,7 @@ import {
   TRACKER_TERMS_MAX,
   TRACKER_WEEK_LISTED_MAX,
   TRACKER_WEEK_MEETINGS_MAX,
+  glossaryTermProblem,
   zTrackerAdd,
   zTrackerDone,
   zTrackerHits,
@@ -33,7 +34,7 @@ import { DomainError, defineCommand, defineQuery, type QueryContext } from '@lud
 import { weekBounds } from './load.ts';
 import { vnDay, vnDayStart } from './retention.ts';
 import { countNeedle, lineWords, needleOf, type Needle } from './tracker-count.ts';
-import { ROLES, openMeeting, userOf } from './transcript.ts';
+import { ROLES, clockNow, openMeeting, stripUnsafeUnicode, userOf } from './transcript.ts';
 
 type Trx = QueryContext['trx'];
 
@@ -41,9 +42,40 @@ type Trx = QueryContext['trx'];
 const MEETING_LINES_MAX = 20_000;
 const WEEK_LINES_MAX = 60_000;
 const ERROR_CAUSE_MAX_DEPTH = 8;
+// Strip variation selectors (U+FE00..U+FE0F, U+E0100..U+E01EF), invisible Hangul/Mongolian/Braille fillers,
+// and Mongolian free variation selectors (U+180B..U+180D kept outside [...] for lint) in addition to stripUnsafeUnicode.
+const EXTRA_INVISIBLE_RE = /(?:[\u115f\u1160\u180e\u180f\u2800\u3164\uffa0]|[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]|\u180b|\u180c|\u180d)+/gu;
 
 const notFound = () => new DomainError('TRACKER_TERM_NOT_FOUND', 404, 'Term not found');
 const taken = () => new DomainError('TRACKER_TERM_TAKEN', 409, 'This word is already tracked');
+
+function readProp(target: unknown, key: string): unknown {
+  if (typeof target !== 'object' || target === null) return undefined;
+  try {
+    return (target as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function canonicalUuid(raw: unknown): string {
+  return typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+}
+
+/** Strips lone surrogates, controls, BiDi/zero-width invisibles, tags, variation selectors, and invisible fillers, collapses whitespace, composes NFC, and trims. */
+export function cleanTrackerText(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return stripUnsafeUnicode(raw)
+    .replace(EXTRA_INVISIBLE_RE, '')
+    .replace(/[\p{Zl}\p{Zp}\s]+/gu, ' ')
+    .normalize('NFC')
+    .trim();
+}
+
+/** Canonical case-folded advisory lock key serializing tracker mutations per organization. */
+export function trackerOrgLockKey(orgId: string): string {
+  return `ludy.meetings.tracker:${canonicalUuid(orgId)}`;
+}
 
 export interface TrackerTermInput {
   readonly id: string;
@@ -85,8 +117,18 @@ export function isUniqueViolationError(error: unknown): boolean {
     if (visited.has(current)) return false;
     visited.add(current);
     const candidate = current as { code?: unknown; cause?: unknown };
-    if (candidate.code === '23505') return true;
-    current = candidate.cause;
+    let code: unknown;
+    try {
+      code = candidate.code;
+    } catch {
+      code = undefined;
+    }
+    if (code === '23505') return true;
+    try {
+      current = candidate.cause;
+    } catch {
+      return false;
+    }
   }
   return false;
 }
@@ -96,31 +138,35 @@ export function clampSecond(second: number): number {
   return typeof second === 'number' && Number.isFinite(second) ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.floor(second))) : 0;
 }
 
-function safeCount(count: number): number {
+function safeCount(count: unknown): number {
   return typeof count === 'number' && Number.isFinite(count) ? count : 0;
 }
 
-/** Strict weak-ordering comparator for meetings under a weekly tracked term (count desc, meetingId asc). */
+/** Strict weak-ordering comparator for meetings under a weekly tracked term (count desc, canonical meetingId asc). */
 export function compareTrackerMeetings(a: TrackerMeetingRankable, b: TrackerMeetingRankable): number {
-  const countA = safeCount(a.count);
-  const countB = safeCount(b.count);
+  const countA = safeCount(readProp(a, 'count'));
+  const countB = safeCount(readProp(b, 'count'));
   if (countA !== countB) return countB > countA ? 1 : -1;
-  if (a.meetingId < b.meetingId) return -1;
-  if (a.meetingId > b.meetingId) return 1;
+  const idA = canonicalUuid(readProp(a, 'meetingId'));
+  const idB = canonicalUuid(readProp(b, 'meetingId'));
+  if (idA < idB) return -1;
+  if (idA > idB) return 1;
   return 0;
 }
 
-/** Strict weak-ordering comparator for weekly tracked terms (count desc, Vietnamese NFC lowercase term asc, id asc). */
+/** Strict weak-ordering comparator for weekly tracked terms (count desc, sanitized Vietnamese NFC lowercase term asc, canonical id asc). */
 export function compareTrackerTerms(a: TrackerTermRankable, b: TrackerTermRankable): number {
-  const countA = safeCount(a.count);
-  const countB = safeCount(b.count);
+  const countA = safeCount(readProp(a, 'count'));
+  const countB = safeCount(readProp(b, 'count'));
   if (countA !== countB) return countB > countA ? 1 : -1;
-  const termA = (typeof a.term === 'string' ? a.term : '').normalize('NFC').toLowerCase();
-  const termB = (typeof b.term === 'string' ? b.term : '').normalize('NFC').toLowerCase();
+  const termA = cleanTrackerText(readProp(a, 'term')).toLowerCase();
+  const termB = cleanTrackerText(readProp(b, 'term')).toLowerCase();
   if (termA < termB) return -1;
   if (termA > termB) return 1;
-  if (a.id < b.id) return -1;
-  if (a.id > b.id) return 1;
+  const idA = canonicalUuid(readProp(a, 'id'));
+  const idB = canonicalUuid(readProp(b, 'id'));
+  if (idA < idB) return -1;
+  if (idA > idB) return 1;
   return 0;
 }
 
@@ -139,7 +185,8 @@ async function requireOwnerOrAdmin(trx: Trx, orgId: string, userId: string): Pro
 
 async function acquireTrackerOrgLock(trx: Trx, orgId: string): Promise<void> {
   // Serialize tracker adds and removes per org so concurrent mutations cannot race at TRACKER_TERMS_MAX or skew termCount audits.
-  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy.meetings.tracker:${orgId}`}, 0))`.execute(trx);
+  const key = trackerOrgLockKey(orgId);
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`.execute(trx);
 }
 
 function termTaken(error: unknown): never {
@@ -148,15 +195,29 @@ function termTaken(error: unknown): never {
 }
 
 async function readTerms(trx: Trx, orgId: string): Promise<Array<{ id: string; term: string }>> {
-  return trx.selectFrom('ludy_meetings.tracker_term').select(['id', 'term']).where('org_id', '=', orgId).orderBy(sql`pg_catalog.lower(term)`).orderBy('id').limit(TRACKER_TERMS_MAX).execute();
+  const rows = await trx
+    .selectFrom('ludy_meetings.tracker_term')
+    .select(['id', 'term'])
+    .where('org_id', '=', orgId)
+    .orderBy(sql`pg_catalog.lower(term)`)
+    .orderBy('id')
+    .limit(TRACKER_TERMS_MAX)
+    .execute();
+  return rows.flatMap((row) => {
+    const id = canonicalUuid(readProp(row, 'id'));
+    const term = cleanTrackerText(readProp(row, 'term'));
+    return id === '' || term === '' ? [] : [{ id, term }];
+  });
 }
 
 // The needles of the terms, and the terms that have one.
 function needles(terms: ReadonlyArray<TrackerTermInput>): Array<{ id: string; term: string; target: Needle }> {
   return terms.flatMap((t) => {
-    if (typeof t.term !== 'string') return [];
-    const target = needleOf(t.term);
-    return target === null ? [] : [{ id: t.id, term: t.term, target }];
+    const id = canonicalUuid(readProp(t, 'id'));
+    const term = cleanTrackerText(readProp(t, 'term'));
+    if (id === '' || term === '') return [];
+    const target = needleOf(term);
+    return target === null ? [] : [{ id, term, target }];
   });
 }
 
@@ -171,8 +232,10 @@ export function collectMeetingTrackerHits(
   const maxSeconds = Number.isFinite(secondsMax) ? Math.max(0, Math.floor(secondsMax)) : TRACKER_SECONDS_MAX;
   const lines: Array<{ second: number; words: { strict: string; loose: string } }> = [];
   for (const row of rows) {
-    if (typeof row.text !== 'string' || row.text.length === 0) continue;
-    lines.push({ second: clampSecond(row.second), words: lineWords(row.text) });
+    const text = readProp(row, 'text');
+    if (typeof text !== 'string' || text.length === 0) continue;
+    const rawSecond = readProp(row, 'second');
+    lines.push({ second: clampSecond(rawSecond as number), words: lineWords(text) });
   }
   if (lines.length === 0) return [];
   return tracked.flatMap((t) => {
@@ -204,21 +267,28 @@ export function rankWeeklyTrackerHits(
   const maxListed = Number.isFinite(listedMax) ? Math.max(0, Math.floor(listedMax)) : TRACKER_WEEK_LISTED_MAX;
   const byMeeting = new Map<string, string[]>();
   for (const seg of segments) {
-    if (typeof seg.text !== 'string' || seg.text.length === 0) continue;
-    const list = byMeeting.get(seg.meeting_id);
-    if (list) list.push(seg.text);
-    else byMeeting.set(seg.meeting_id, [seg.text]);
+    const meetingId = canonicalUuid(readProp(seg, 'meeting_id'));
+    const text = readProp(seg, 'text');
+    if (meetingId === '' || typeof text !== 'string' || text.length === 0) continue;
+    const list = byMeeting.get(meetingId);
+    if (list) list.push(text);
+    else byMeeting.set(meetingId, [text]);
   }
+  const seenMeetings = new Set<string>();
   const perTerm = new Map<string, Array<{ meetingId: string; title: string; count: number }>>();
   for (const m of meetings) {
-    const words = (byMeeting.get(m.id) ?? []).map(lineWords);
+    const meetingId = canonicalUuid(readProp(m, 'id'));
+    if (meetingId === '' || seenMeetings.has(meetingId)) continue;
+    seenMeetings.add(meetingId);
+    const words = (byMeeting.get(meetingId) ?? []).map(lineWords);
     if (words.length === 0) continue;
+    const title = cleanTrackerText(readProp(m, 'title'));
     for (const t of tracked) {
       const count = words.reduce((sum, w) => sum + countNeedle(w, t.target), 0);
       if (count > 0) {
         const list = perTerm.get(t.id);
-        if (list) list.push({ meetingId: m.id, title: m.title, count });
-        else perTerm.set(t.id, [{ meetingId: m.id, title: m.title, count }]);
+        if (list) list.push({ meetingId, title, count });
+        else perTerm.set(t.id, [{ meetingId, title, count }]);
       }
     }
   }
@@ -247,19 +317,26 @@ export const trackerAdd = defineCommand({
   sideEffect: 'internal',
   access: ['owner', 'admin'],
   handler: async (ctx, input) => {
-    const userId = userOf(ctx.actor);
-    await requireOwnerOrAdmin(ctx.trx, ctx.orgId, userId);
-    await acquireTrackerOrgLock(ctx.trx, ctx.orgId);
-    const have = await ctx.trx.selectFrom('ludy_meetings.tracker_term').select(sql<number>`pg_catalog.count(*)::int`.as('n')).where('org_id', '=', ctx.orgId).executeTakeFirstOrThrow();
+    const orgId = canonicalUuid(ctx.orgId);
+    const userId = canonicalUuid(userOf(ctx.actor));
+    await requireOwnerOrAdmin(ctx.trx, orgId, userId);
+    const term = cleanTrackerText(readProp(input, 'term'));
+    const problem = glossaryTermProblem(term);
+    if (problem !== null || needleOf(term) === null) {
+      throw new DomainError('INVALID', 422, problem ?? 'A term cannot be empty');
+    }
+    await acquireTrackerOrgLock(ctx.trx, orgId);
+    const have = await ctx.trx.selectFrom('ludy_meetings.tracker_term').select(sql<number>`pg_catalog.count(*)::int`.as('n')).where('org_id', '=', orgId).executeTakeFirstOrThrow();
     if (have.n >= TRACKER_TERMS_MAX) throw new DomainError('TRACKER_MAX', 422, `An organization tracks at most ${TRACKER_TERMS_MAX} words; remove one first`);
     const row = await ctx.trx
       .insertInto('ludy_meetings.tracker_term')
-      .values({ org_id: ctx.orgId, term: input.term, created_by: userId })
+      .values({ org_id: orgId, term, created_by: userId })
       .returning('id')
       .executeTakeFirstOrThrow()
       .catch(termTaken);
-    ctx.audit({ termId: row.id, termCount: have.n + 1 });
-    return zTrackerDone.parse({ termId: row.id });
+    const termId = canonicalUuid(row.id);
+    ctx.audit({ termId, termCount: have.n + 1 });
+    return zTrackerDone.parse({ termId });
   },
 });
 
@@ -270,14 +347,17 @@ export const trackerRemove = defineCommand({
   sideEffect: 'internal',
   access: ['owner', 'admin'],
   handler: async (ctx, input) => {
-    const userId = userOf(ctx.actor);
-    await requireOwnerOrAdmin(ctx.trx, ctx.orgId, userId);
-    await acquireTrackerOrgLock(ctx.trx, ctx.orgId);
-    const gone = await ctx.trx.deleteFrom('ludy_meetings.tracker_term').where('org_id', '=', ctx.orgId).where('id', '=', input.termId).returning('id').executeTakeFirst();
+    const orgId = canonicalUuid(ctx.orgId);
+    const userId = canonicalUuid(userOf(ctx.actor));
+    const termId = canonicalUuid(input.termId);
+    await requireOwnerOrAdmin(ctx.trx, orgId, userId);
+    await acquireTrackerOrgLock(ctx.trx, orgId);
+    const gone = await ctx.trx.deleteFrom('ludy_meetings.tracker_term').where('org_id', '=', orgId).where('id', '=', termId).returning('id').executeTakeFirst();
     if (!gone) throw notFound();
-    const left = await ctx.trx.selectFrom('ludy_meetings.tracker_term').select(sql<number>`pg_catalog.count(*)::int`.as('n')).where('org_id', '=', ctx.orgId).executeTakeFirstOrThrow();
-    ctx.audit({ termId: input.termId, termCount: left.n });
-    return zTrackerDone.parse({ termId: input.termId });
+    const removedId = canonicalUuid(gone.id) || termId;
+    const left = await ctx.trx.selectFrom('ludy_meetings.tracker_term').select(sql<number>`pg_catalog.count(*)::int`.as('n')).where('org_id', '=', orgId).executeTakeFirstOrThrow();
+    ctx.audit({ termId: removedId, termCount: left.n });
+    return zTrackerDone.parse({ termId: removedId });
   },
 });
 
@@ -287,7 +367,8 @@ export const trackerList = defineQuery({
   access: ROLES,
   handler: async (ctx): Promise<TrackerTerms> => {
     userOf(ctx.actor);
-    return zTrackerTerms.parse({ terms: await readTerms(ctx.trx, ctx.orgId) });
+    const orgId = canonicalUuid(ctx.orgId);
+    return zTrackerTerms.parse({ terms: await readTerms(ctx.trx, orgId) });
   },
 });
 
@@ -296,22 +377,26 @@ export const trackerHits = defineQuery({
   input: zTrackerMeetingInput,
   access: ROLES,
   sensitive: true,
-  target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
+  target: (input) => ({ type: 'meetings.meeting', id: canonicalUuid(input.meetingId) }),
   handler: async (ctx, input): Promise<TrackerHits> => {
-    const userId = userOf(ctx.actor);
+    const orgId = canonicalUuid(ctx.orgId);
+    const userId = canonicalUuid(userOf(ctx.actor));
+    const meetingId = canonicalUuid(input.meetingId);
+    const now = clockNow(ctx);
     // 404 when the caller cannot read the meeting or its text period has ended.
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    const terms = await readTerms(ctx.trx, ctx.orgId);
+    const meeting = await openMeeting(ctx.trx, orgId, meetingId, now);
+    const canonicalMeetingId = canonicalUuid(meeting.id) || meetingId;
+    const terms = await readTerms(ctx.trx, orgId);
     const tracked = needles(terms);
-    if (tracked.length === 0) return zTrackerHits.parse({ meetingId: input.meetingId, tracked: terms.length, hits: [] });
+    if (tracked.length === 0) return zTrackerHits.parse({ meetingId: canonicalMeetingId, tracked: terms.length, hits: [] });
     // Select the caller's active stage in SQL before the line cap, so a dual-stage meeting never truncates across both stages combined.
     // Only the recorder can read draft rows under RLS, so non-recorder readers filter directly to 'published' without scanning hidden draft rows.
-    const isRecorder = meeting.recorder_user_id === userId;
+    const isRecorder = canonicalUuid(meeting.recorder_user_id) === userId;
     let segQuery = ctx.trx
       .selectFrom('ludy_meetings.transcript_segment')
       .select(['text', sql<number>`pg_catalog.floor(start_seconds)::int`.as('second')])
-      .where('org_id', '=', ctx.orgId)
-      .where('meeting_id', '=', input.meetingId);
+      .where('org_id', '=', orgId)
+      .where('meeting_id', '=', canonicalMeetingId);
     segQuery = isRecorder
       ? segQuery.where(
           'stage',
@@ -319,15 +404,15 @@ export const trackerHits = defineQuery({
           sql<'draft' | 'published'>`CASE WHEN EXISTS (
             SELECT 1
             FROM ludy_meetings.transcript_segment d
-            WHERE d.org_id = ${ctx.orgId}::uuid
-              AND d.meeting_id = ${input.meetingId}::uuid
+            WHERE d.org_id = ${orgId}::uuid
+              AND d.meeting_id = ${canonicalMeetingId}::uuid
               AND d.stage = 'draft'
           ) THEN 'draft' ELSE 'published' END`,
         )
       : segQuery.where('stage', '=', 'published');
     const rows = await segQuery.orderBy('start_seconds').orderBy('id').limit(MEETING_LINES_MAX).execute();
     const hits = collectMeetingTrackerHits(terms, rows);
-    return zTrackerHits.parse({ meetingId: input.meetingId, tracked: terms.length, hits });
+    return zTrackerHits.parse({ meetingId: canonicalMeetingId, tracked: terms.length, hits });
   },
 });
 
@@ -337,10 +422,11 @@ export const trackerWeek = defineQuery({
   access: ROLES,
   sensitive: true,
   handler: async (ctx, input): Promise<TrackerWeek> => {
-    const userId = userOf(ctx.actor);
-    const now = new Date();
+    const orgId = canonicalUuid(ctx.orgId);
+    const userId = canonicalUuid(userOf(ctx.actor));
+    const now = clockNow(ctx);
     const week = weekBounds(now, input.weeksBack);
-    const terms = await readTerms(ctx.trx, ctx.orgId);
+    const terms = await readTerms(ctx.trx, orgId);
     const tracked = needles(terms);
     const empty = { weekStart: week.start, weekEnd: week.last, tracked: terms.length, meetings: 0, cut: false, terms: [] };
     if (tracked.length === 0) return zTrackerWeek.parse(empty);
@@ -352,7 +438,7 @@ export const trackerWeek = defineQuery({
     const meetings = await ctx.trx
       .selectFrom('ludy_meetings.meeting as m')
       .select(['m.id', 'm.title', 'm.recorder_user_id'])
-      .where('m.org_id', '=', ctx.orgId)
+      .where('m.org_id', '=', orgId)
       .where((eb) => eb.or([eb('m.text_retention_date', 'is', null), eb('m.text_retention_date', '>', today)]))
       .where(sql<boolean>`${heldAt} >= ${weekStart}`)
       .where(sql<boolean>`${heldAt} < ${weekEnd}`)
@@ -361,7 +447,11 @@ export const trackerWeek = defineQuery({
       .limit(TRACKER_WEEK_MEETINGS_MAX + 1)
       .execute();
     const cut = meetings.length > TRACKER_WEEK_MEETINGS_MAX;
-    const counted = meetings.slice(0, TRACKER_WEEK_MEETINGS_MAX);
+    const counted = meetings.slice(0, TRACKER_WEEK_MEETINGS_MAX).flatMap((m) => {
+      const id = canonicalUuid(readProp(m, 'id'));
+      if (id === '') return [];
+      return [{ id, title: cleanTrackerText(readProp(m, 'title')), recorder_user_id: canonicalUuid(readProp(m, 'recorder_user_id')) }];
+    });
     if (counted.length === 0) return zTrackerWeek.parse(empty);
     const meetingIds = counted.map((m) => m.id);
     const isRecorders = counted.map((m) => m.recorder_user_id === userId);
@@ -385,7 +475,7 @@ export const trackerWeek = defineQuery({
                 WHEN EXISTS (
                   SELECT 1
                   FROM ludy_meetings.transcript_segment d
-                  WHERE d.org_id = ${ctx.orgId}::uuid
+                  WHERE d.org_id = ${orgId}::uuid
                     AND d.meeting_id = p.meeting_id
                     AND d.stage = 'draft'
                 ) THEN 'draft'
@@ -398,7 +488,7 @@ export const trackerWeek = defineQuery({
       SELECT s.meeting_id, s.text
       FROM active a
       INNER JOIN ludy_meetings.transcript_segment s
-        ON s.org_id = ${ctx.orgId}::uuid
+        ON s.org_id = ${orgId}::uuid
        AND s.meeting_id = a.meeting_id
        AND s.stage = a.stage
       ORDER BY a.ord ASC, s.start_seconds ASC, s.id ASC
