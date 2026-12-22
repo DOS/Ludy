@@ -10,7 +10,11 @@ import { deflateRawSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { en as enMessages } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
-import { resolveStableBatchKeys } from '../src/components/notes/note-archive-import-dialog.tsx';
+import {
+  createEmptyResumeState,
+  resolveStableBatchKeys,
+  runChunkedArchiveImport,
+} from '../src/components/notes/note-archive-import-dialog.tsx';
 import {
   MAX_ARCHIVE_BYTES,
   MAX_ENTRIES,
@@ -475,6 +479,43 @@ describe('Wave 37D Slice 1 (#11750): DOCX, Notion ZIP, CSV, and Markdown convers
       expect(hrDoc.note.body).toContain('Second section.');
     }
 
+    // Unparseable Date + unrecognized key:value lines keep full text intact instead of dropping lines.
+    const meetingCard = normalizeImportedMarkdown(
+      '---\nDate: Monday\nAttendees: An, Binh\nDecision: ship\n---\nAction items below.',
+      'Meeting.md',
+    );
+    expect(meetingCard.ok).toBe(true);
+    if (meetingCard.ok) {
+      expect(meetingCard.note.body).toContain('Date: Monday');
+      expect(meetingCard.note.body).toContain('Attendees: An, Binh');
+      expect(meetingCard.note.body).toContain('Decision: ship');
+      expect(meetingCard.note.body).toContain('Action items below.');
+    }
+
+    // Obsidian frontmatter with recognized + unrecognized keys extracts title/tags AND preserves extra metadata.
+    const obsidianDoc = normalizeImportedMarkdown(
+      '---\ntitle: Release Runbook\ntags: [ops, release]\nstatus: active\nowner: An\naliases:\n  - Runbook V1\n---\nFollow steps 1-3.',
+      'Runbook.md',
+    );
+    expect(obsidianDoc.ok).toBe(true);
+    if (obsidianDoc.ok) {
+      expect(obsidianDoc.note.title).toBe('Release Runbook');
+      expect(obsidianDoc.note.tags).toEqual(['ops', 'release']);
+      expect(obsidianDoc.note.body).toContain('status: active');
+      expect(obsidianDoc.note.body).toContain('owner: An');
+      expect(obsidianDoc.note.body).toContain('Runbook V1');
+      expect(obsidianDoc.note.body).toContain('Follow steps 1-3.');
+    }
+
+    // Wide CSV tables truncate cleanly before exceeding NOTE_BODY_MAX (100,000 chars) instead of failing the archive.
+    const wideCsvRows = ['ColA,ColB'];
+    for (let i = 0; i < 180; i += 1) {
+      wideCsvRows.push(`"Row ${i} ${'x'.repeat(400)}","Val ${i} ${'y'.repeat(400)}"`);
+    }
+    const wideConverted = convertNotionCsvToTable(wideCsvRows.join('\n'));
+    expect(wideConverted.truncated).toBe(true);
+    expect(wideConverted.markdown.length).toBeLessThanOrEqual(100_000);
+
     // Links to titles containing brackets/pipes stay as Markdown links rather than producing broken [[wikilinks]].
     const bracketMulti = await unpackImportedFiles([
       {
@@ -551,6 +592,120 @@ describe('Wave 37D Slice 1 (#11750): DOCX, Notion ZIP, CSV, and Markdown convers
     expect(retryAfterBatch2Fail.keys).toEqual(['key-1', 'key-2']);
     const optionsChanged = resolveStableBatchKeys(retryAfterBatch2Fail, 'org:1:auto:false:true', 2, makeKey);
     expect(optionsChanged.keys).toEqual(['key-3', 'key-4']);
+  });
+
+  it('resumes from batch 2 without re-importing batch 1 when batch 2 fails and target notebook changes, and reports mid-import org switch', async () => {
+    const bigNotes = Array.from({ length: 10 }, (_, i) => ({
+      title: `Batch Note ${i}`,
+      body: 'Đoạn văn bản dài để chia thành 2 lượt tải lên. '.repeat(2000),
+      tags: [],
+      notebookName: `Folder ${i}`,
+      createdAt: null,
+      updatedAt: null,
+    }));
+    const unpacked = {
+      ok: true as const,
+      sourceKind: 'notion_zip' as const,
+      notes: bigNotes,
+      convertedWikilinks: 0,
+      strippedRemoteImages: 0,
+      warnings: [],
+    };
+    const chunks = chunkImportNotes(bigNotes);
+    expect(chunks.length).toBeGreaterThanOrEqual(2);
+
+    const resumeState = createEmptyResumeState();
+    const sentPayloads: Array<{ targetNotebookId: string | null | undefined; count: number; key: string | undefined }> = [];
+    let shouldFailSecond = true;
+
+    await expect(
+      runChunkedArchiveImport({
+        unpacked,
+        targetNotebookId: null,
+        ignoreFileNotebooks: false,
+        skipDuplicates: false,
+        batchKeys: ['k1', 'k2', 'k3'],
+        resumeState,
+        isContextActive: () => true,
+        sendBatch: async (payload) => {
+          sentPayloads.push({ targetNotebookId: payload.targetNotebookId, count: payload.notes.length, key: payload.idempotencyKey });
+          if (sentPayloads.length === 2 && shouldFailSecond) {
+            shouldFailSecond = false;
+            throw new Error('NOTEBOOK_LIMIT_REACHED');
+          }
+          return {
+            sourceKind: payload.sourceKind,
+            importedNotes: payload.notes.length,
+            createdNotebooks: 1,
+            reusedNotebooks: 0,
+            skippedDuplicates: 0,
+            noteIds: payload.notes.map((_, idx) => `id-${sentPayloads.length}-${idx}`),
+            notebookIds: ['nb-1'],
+          };
+        },
+      }),
+    ).rejects.toThrow('NOTEBOOK_LIMIT_REACHED');
+
+    expect(resumeState.nextChunkIndex).toBe(1);
+    expect(resumeState.importedNotes).toBe(chunks[0]!.length);
+
+    // User switches targetNotebookId to an existing notebook and retries: batch 1 is NOT re-sent!
+    const resumed = await runChunkedArchiveImport({
+      unpacked,
+      targetNotebookId: 'nb-existing',
+      ignoreFileNotebooks: false,
+      skipDuplicates: false,
+      batchKeys: ['k1-new', 'k2-new', 'k3-new'],
+      resumeState,
+      isContextActive: () => true,
+      sendBatch: async (payload) => {
+        sentPayloads.push({ targetNotebookId: payload.targetNotebookId, count: payload.notes.length, key: payload.idempotencyKey });
+        return {
+          sourceKind: payload.sourceKind,
+          importedNotes: payload.notes.length,
+          createdNotebooks: 0,
+          reusedNotebooks: 1,
+          skippedDuplicates: 0,
+          noteIds: payload.notes.map((_, idx) => `id-resumed-${sentPayloads.length}-${idx}`),
+          notebookIds: ['nb-existing'],
+        };
+      },
+    });
+
+    expect(resumed.abortedByOrgSwitch).toBe(false);
+    expect(resumed.result.importedNotes).toBe(bigNotes.length);
+    // Batch 1 ran once with targetNotebookId=null, batch 2 failed once, then resumed batches ran with nb-existing (never re-sending batch 1).
+    expect(sentPayloads.filter((p) => p.targetNotebookId === null)).toHaveLength(2);
+    expect(sentPayloads.filter((p) => p.targetNotebookId === 'nb-existing').map((p) => p.key)).toEqual(
+      ['k2-new', 'k3-new'].slice(0, chunks.length - 1),
+    );
+
+    // Mid-import org switch sets abortedByOrgSwitch=true and preserves committed count.
+    const switchState = createEmptyResumeState();
+    let active = true;
+    const aborted = await runChunkedArchiveImport({
+      unpacked,
+      targetNotebookId: null,
+      ignoreFileNotebooks: false,
+      skipDuplicates: false,
+      batchKeys: ['s1', 's2', 's3'],
+      resumeState: switchState,
+      isContextActive: () => active,
+      sendBatch: async (payload) => {
+        active = false;
+        return {
+          sourceKind: payload.sourceKind,
+          importedNotes: payload.notes.length,
+          createdNotebooks: 0,
+          reusedNotebooks: 0,
+          skippedDuplicates: 0,
+          noteIds: ['n1'],
+          notebookIds: [],
+        };
+      },
+    });
+    expect(aborted.abortedByOrgSwitch).toBe(true);
+    expect(aborted.result.importedNotes).toBe(chunks[0]!.length);
   });
 
   it('satisfies Gate T12 banned-parser checks and VI/EN i18n parity with zero em dashes', () => {

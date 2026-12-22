@@ -46,6 +46,7 @@ export interface NoteArchiveImportFailure {
   ok: false;
   code: NoteArchiveErrorCode;
   detail: string;
+  subject?: string | undefined;
 }
 
 export type NoteArchiveWarningKind =
@@ -97,8 +98,8 @@ export interface ArchiveDryRunPreview {
   batchCount: number;
 }
 
-function fail(code: NoteArchiveErrorCode, detail: string): NoteArchiveImportFailure {
-  return { ok: false, code, detail };
+function fail(code: NoteArchiveErrorCode, detail: string, subject?: string): NoteArchiveImportFailure {
+  return subject ? { ok: false, code, detail, subject } : { ok: false, code, detail };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -647,13 +648,16 @@ function wrapInlineRun(text: string, bold: boolean, italic: boolean): string {
   return `${lead}${marker}${trimmed}${marker}${trail}`;
 }
 
-function formatMarkdownTable(rows: readonly (readonly string[])[]): string {
-  if (rows.length === 0) return '';
+function formatMarkdownTable(
+  rows: readonly (readonly string[])[],
+  maxChars?: number,
+): { markdown: string; truncatedByLength: boolean } {
+  if (rows.length === 0) return { markdown: '', truncatedByLength: false };
   let colCount = 0;
   for (const row of rows) {
     if (row.length > colCount) colCount = row.length;
   }
-  if (colCount === 0) return '';
+  if (colCount === 0) return { markdown: '', truncatedByLength: false };
   const escapeCell = (cell: string) =>
     stripControlChars(cell.replace(/\r\n?/g, '\n'), true)
       .replace(/\n+/g, ' ')
@@ -669,17 +673,27 @@ function formatMarkdownTable(rows: readonly (readonly string[])[]): string {
     headerCells.push(escapeCell(header[c] ?? ''));
     sepCells.push('---');
   }
-  lines.push(`| ${headerCells.join(' | ')} |`);
-  lines.push(`| ${sepCells.join(' | ')} |`);
+  const headerLine = `| ${headerCells.join(' | ')} |`;
+  const sepLine = `| ${sepCells.join(' | ')} |`;
+  lines.push(headerLine, sepLine);
+  let totalChars = headerLine.length + 1 + sepLine.length;
+  let truncatedByLength = false;
+
   for (let r = 1; r < rows.length; r += 1) {
     const row = rows[r] ?? [];
     const cells: string[] = [];
     for (let c = 0; c < colCount; c += 1) {
       cells.push(escapeCell(row[c] ?? ''));
     }
-    lines.push(`| ${cells.join(' | ')} |`);
+    const line = `| ${cells.join(' | ')} |`;
+    if (maxChars !== undefined && totalChars + 1 + line.length > maxChars) {
+      truncatedByLength = true;
+      break;
+    }
+    lines.push(line);
+    totalChars += 1 + line.length;
   }
-  return lines.join('\n');
+  return { markdown: lines.join('\n'), truncatedByLength };
 }
 
 export function convertDocxDocumentToMarkdown(
@@ -945,7 +959,7 @@ export function convertDocxDocumentToMarkdown(
       } else if (tag === 'tbl' && tableDepth > 0) {
         tableDepth -= 1;
         if (tableDepth === 0) {
-          const rendered = formatMarkdownTable(tableRows);
+          const rendered = formatMarkdownTable(tableRows).markdown;
           if (rendered) blocks.push(rendered);
           tableRows = [];
         }
@@ -1004,7 +1018,12 @@ export async function extractDocxBody(
   }
 
   const converted = convertDocxDocumentToMarkdown(docText.text, numText);
-  if (!converted.ok) return converted;
+  if (!converted.ok) {
+    if (converted.code === 'NOTE_TOO_LONG' && !converted.subject) {
+      return fail('NOTE_TOO_LONG', converted.detail, filename);
+    }
+    return converted;
+  }
 
   const stemTitle = cleanSingleLine(stripNotionIdSuffix(fileStemOf(filename)), NOTE_TITLE_MAX);
   const title = stemTitle || converted.firstHeading || 'Untitled document';
@@ -1103,14 +1122,18 @@ export function convertNotionCsvToTable(rawCsv: string): {
     return { markdown: '', rowCount: 0, truncated: false };
   }
 
-  let table = formatMarkdownTable(nonEmptyRows);
-  if (truncated) {
-    table += `\n\n_Table truncated to ${MAX_CSV_TABLE_ROWS} rows and ${MAX_CSV_TABLE_COLS} columns._`;
+  const footer = `\n\n_Table truncated to fit ${MAX_CSV_TABLE_ROWS} rows, ${MAX_CSV_TABLE_COLS} columns, and 100,000 characters._`;
+  const formatted = formatMarkdownTable(nonEmptyRows, NOTE_BODY_MAX - footer.length);
+  const wasTruncated = truncated || formatted.truncatedByLength;
+  const renderedRowCount = Math.max(0, formatted.markdown.split('\n').length - 2);
+  let table = formatted.markdown;
+  if (wasTruncated) {
+    table += footer;
   }
   return {
     markdown: table,
-    rowCount: Math.max(0, nonEmptyRows.length - 1),
-    truncated,
+    rowCount: renderedRowCount,
+    truncated: wasTruncated,
   };
 }
 
@@ -1145,7 +1168,9 @@ function extractFrontmatter(rawText: string): MarkdownMeta {
   let createdAt: string | null = null;
   let updatedAt: string | null = null;
   let readingTagList = false;
+  let preservingCurrentList = false;
   let recognizedKeyCount = 0;
+  const preservedLines: string[] = [];
 
   const unquote = (val: string) => {
     const t = val.trim();
@@ -1166,9 +1191,10 @@ function extractFrontmatter(rawText: string): MarkdownMeta {
       readingTagList = false;
     }
     if (/^\s*-\s+/.test(line)) {
-      // List item under another YAML key (e.g. aliases); still valid YAML frontmatter syntax.
+      if (preservingCurrentList) preservedLines.push(line);
       continue;
     }
+    preservingCurrentList = false;
     const kvMatch = /^([A-Za-z_][\w-]*)\s*:(.*)$/.exec(line);
     if (!kvMatch) {
       // Ordinary prose between horizontal rules (`---`) is not YAML frontmatter; keep full text intact.
@@ -1177,8 +1203,13 @@ function extractFrontmatter(rawText: string): MarkdownMeta {
     const key = (kvMatch[1] as string).toLowerCase();
     const rawVal = (kvMatch[2] as string).trim();
     if (key === 'title' && rawVal) {
-      title = cleanSingleLine(unquote(rawVal), NOTE_TITLE_MAX) || null;
-      recognizedKeyCount += 1;
+      const parsedTitle = cleanSingleLine(unquote(rawVal), NOTE_TITLE_MAX) || null;
+      if (parsedTitle !== null) {
+        title = parsedTitle;
+        recognizedKeyCount += 1;
+      } else {
+        preservedLines.push(line);
+      }
     } else if (key === 'tags' || key === 'tag') {
       recognizedKeyCount += 1;
       if (!rawVal) {
@@ -1195,11 +1226,25 @@ function extractFrontmatter(rawText: string): MarkdownMeta {
         }
       }
     } else if ((key === 'created' || key === 'created_at' || key === 'createdat' || key === 'date') && rawVal) {
-      createdAt = sanitizeIsoTimestamp(unquote(rawVal));
-      recognizedKeyCount += 1;
+      const parsed = sanitizeIsoTimestamp(unquote(rawVal));
+      if (parsed !== null) {
+        createdAt = parsed;
+        recognizedKeyCount += 1;
+      } else {
+        preservedLines.push(line);
+      }
     } else if ((key === 'updated' || key === 'updated_at' || key === 'updatedat') && rawVal) {
-      updatedAt = sanitizeIsoTimestamp(unquote(rawVal));
-      recognizedKeyCount += 1;
+      const parsed = sanitizeIsoTimestamp(unquote(rawVal));
+      if (parsed !== null) {
+        updatedAt = parsed;
+        recognizedKeyCount += 1;
+      } else {
+        preservedLines.push(line);
+      }
+    } else {
+      // Preserve unrecognized metadata keys (e.g. Obsidian status/owner/aliases) so user content is never lost.
+      preservedLines.push(line);
+      if (!rawVal) preservingCurrentList = true;
     }
   }
 
@@ -1207,12 +1252,18 @@ function extractFrontmatter(rawText: string): MarkdownMeta {
     return { title: null, tags: [], createdAt: null, updatedAt: null, body: normalized };
   }
 
+  const remainingBody = afterClose.startsWith('\n') ? afterClose.slice(1) : afterClose;
+  const body =
+    preservedLines.length > 0
+      ? `\`\`\`yaml\n${preservedLines.join('\n')}\n\`\`\`${remainingBody.trim().length > 0 ? `\n\n${remainingBody}` : ''}`
+      : remainingBody;
+
   return {
     title,
     tags: normalizeTagList(tags),
     createdAt,
     updatedAt,
-    body: afterClose.startsWith('\n') ? afterClose.slice(1) : afterClose,
+    body,
   };
 }
 
@@ -1513,7 +1564,7 @@ export function normalizeImportedMarkdown(
     return fail('INVALID_UTF8', 'Markdown file contains disallowed NUL bytes');
   }
   if (rawText.length > NOTE_BODY_MAX * 4) {
-    return fail('NOTE_TOO_LONG', 'Markdown file exceeds maximum allowed length');
+    return fail('NOTE_TOO_LONG', `Markdown file "${filename}" exceeds maximum allowed length`, filename);
   }
   const meta = extractFrontmatter(rawText.replace(/^\uFEFF/, ''));
   const stemTitle = cleanSingleLine(stripNotionIdSuffix(fileStemOf(filename)), NOTE_TITLE_MAX);
@@ -1527,7 +1578,7 @@ export function normalizeImportedMarkdown(
   );
   const body = stripControlChars(rewritten.body, true).trim();
   if (body.length > NOTE_BODY_MAX) {
-    return fail('NOTE_TOO_LONG', `Note "${title}" exceeds 100,000 characters`);
+    return fail('NOTE_TOO_LONG', `Note "${title}" exceeds 100,000 characters`, title);
   }
 
   const fallbackUpdated = sanitizeIsoTimestamp(options.updatedAt);
@@ -1704,7 +1755,7 @@ export async function unpackNotionArchive(
       const converted = convertNotionCsvToTable(item.rawText);
       if (converted.truncated) truncatedCsvCount += 1;
       if (converted.markdown.length > NOTE_BODY_MAX) {
-        return fail('NOTE_TOO_LONG', `Converted CSV table "${item.title}" exceeds 100,000 characters`);
+        return fail('NOTE_TOO_LONG', `Converted CSV table "${item.title}" exceeds 100,000 characters`, item.title);
       }
       notes.push({
         title: item.title,

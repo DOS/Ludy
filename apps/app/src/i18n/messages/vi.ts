@@ -14783,6 +14783,8 @@ export const vi = {
       importingBatch: 'Đang nhập lượt {current}/{total}...',
       doneToast: 'Đã nhập {notes} ghi chú riêng tư.',
       doneSkippedToast: 'Đã nhập {notes} ghi chú, bỏ qua {skipped} ghi chú trùng.',
+      partialCommitNotice: 'Đã nhập {imported}/{total} ghi chú. Nhấn xác nhận để tiếp tục các ghi chú còn lại mà không tạo bản trùng.',
+      abortedOrgSwitchToast: 'Đã dừng giữa chừng do chuyển tổ chức ({org}); đã lưu {notes}/{total} ghi chú.',
       errorEmptyFile: 'Tệp vừa chọn đang rỗng.',
       errorArchiveTooLarge: 'Tổng dung lượng tệp vượt quá giới hạn 25 MB.',
       errorEntryTooLarge: 'Có tệp con vượt quá giới hạn 5 MB sau giải nén.',
@@ -14799,6 +14801,7 @@ export const vi = {
       errorInvalidUtf8: 'Tệp văn bản không phải mã hóa UTF-8 hợp lệ.',
       errorNoNotesFound: 'Không tìm thấy ghi chú Markdown, CSV hoặc Word hợp lệ nào để nhập.',
       errorNoteTooLong: 'Nội dung một ghi chú sau khi chuyển đổi vượt quá giới hạn 100.000 ký tự.',
+      errorNoteTooLongNamed: 'Ghi chú "{title}" sau khi chuyển đổi vượt quá giới hạn 100.000 ký tự.',
     },
   },
   meetings: {

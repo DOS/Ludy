@@ -8,6 +8,7 @@ import { useTranslations } from 'use-intl';
 import {
   MARKDOWN_IMPORT_MAX_NOTES,
   type EnexExistingNoteRef,
+  type MarkdownImportCallInput,
   type MarkdownImportResult,
   type NotebookSummary,
 } from '@ludy/kernel-contract';
@@ -49,6 +50,93 @@ export interface NoteArchiveImportDialogProps {
   existingNotes?: readonly EnexExistingNoteRef[];
   defaultNotebookId?: string | null;
   onImported: (result: MarkdownImportResult, meta?: { targetNotebookId: string | null }) => void;
+}
+
+export interface ArchiveBatchResumeState {
+  nextChunkIndex: number;
+  importedNotes: number;
+  createdNotebooks: number;
+  reusedNotebooks: number;
+  skippedDuplicates: number;
+  noteIds: string[];
+  notebookIds: string[];
+}
+
+export function createEmptyResumeState(): ArchiveBatchResumeState {
+  return {
+    nextChunkIndex: 0,
+    importedNotes: 0,
+    createdNotebooks: 0,
+    reusedNotebooks: 0,
+    skippedDuplicates: 0,
+    noteIds: [],
+    notebookIds: [],
+  };
+}
+
+export interface ChunkedArchiveRunOutcome {
+  result: MarkdownImportResult;
+  targetNotebookId: string | null;
+  abortedByOrgSwitch: boolean;
+}
+
+export async function runChunkedArchiveImport(params: {
+  unpacked: NoteArchiveUnpackSuccess;
+  targetNotebookId: string | null;
+  ignoreFileNotebooks: boolean;
+  skipDuplicates: boolean;
+  batchKeys: readonly string[];
+  resumeState: ArchiveBatchResumeState;
+  isContextActive: () => boolean;
+  onBatchProgress?: (progress: { current: number; total: number }) => void;
+  onPartialCommit?: (committedNotes: number) => void;
+  sendBatch: (payload: MarkdownImportCallInput) => Promise<MarkdownImportResult>;
+  keyFactory?: () => string;
+}): Promise<ChunkedArchiveRunOutcome> {
+  const chunks = chunkImportNotes(params.unpacked.notes, MARKDOWN_IMPORT_MAX_NOTES);
+  const state = params.resumeState;
+  const notebookIdSet = new Set<string>(state.notebookIds);
+  const makeKey = params.keyFactory ?? randomBatchKey;
+  let abortedByOrgSwitch = false;
+
+  for (let idx = state.nextChunkIndex; idx < chunks.length; idx += 1) {
+    if (!params.isContextActive()) {
+      abortedByOrgSwitch = true;
+      break;
+    }
+    params.onBatchProgress?.({ current: idx + 1, total: chunks.length });
+    const batchResult = await params.sendBatch({
+      sourceKind: params.unpacked.sourceKind,
+      notes: chunks[idx]!,
+      targetNotebookId: params.targetNotebookId,
+      ignoreFileNotebooks: params.ignoreFileNotebooks,
+      skipDuplicates: params.skipDuplicates,
+      idempotencyKey: params.batchKeys[idx] ?? makeKey(),
+    });
+    state.importedNotes += batchResult.importedNotes;
+    state.createdNotebooks += batchResult.createdNotebooks;
+    state.reusedNotebooks += batchResult.reusedNotebooks;
+    state.skippedDuplicates += batchResult.skippedDuplicates;
+    state.noteIds.push(...batchResult.noteIds);
+    for (const nbId of batchResult.notebookIds) notebookIdSet.add(nbId);
+    state.notebookIds = [...notebookIdSet];
+    state.nextChunkIndex = idx + 1;
+    params.onPartialCommit?.(state.importedNotes);
+  }
+
+  return {
+    targetNotebookId: params.targetNotebookId,
+    abortedByOrgSwitch,
+    result: {
+      sourceKind: params.unpacked.sourceKind,
+      importedNotes: state.importedNotes,
+      createdNotebooks: state.createdNotebooks,
+      reusedNotebooks: state.reusedNotebooks,
+      skippedDuplicates: state.skippedDuplicates,
+      noteIds: [...state.noteIds],
+      notebookIds: [...state.notebookIds],
+    },
+  };
 }
 
 interface ArchiveUploadVars {
@@ -145,6 +233,7 @@ export function NoteArchiveImportDialog(props: NoteArchiveImportDialogProps) {
   const prevOpen = useRef(false);
   const unpackedSeqRef = useRef(0);
   const batchKeysRef = useRef<{ signature: string; keys: string[] } | null>(null);
+  const resumeStateRef = useRef<ArchiveBatchResumeState>(createEmptyResumeState());
 
   const initialTarget = props.defaultNotebookId ?? 'auto';
   const [selectedLabel, setSelectedLabel] = useState<string | null>(null);
@@ -155,6 +244,7 @@ export function NoteArchiveImportDialog(props: NoteArchiveImportDialogProps) {
   const [targetValue, setTargetValue] = useState<string>(initialTarget);
   const [skipDuplicates, setSkipDuplicates] = useState(false);
   const [batchProgress, setBatchProgress] = useState<{ current: number; total: number } | null>(null);
+  const [committedNotesCount, setCommittedNotesCount] = useState(0);
 
   useEffect(() => {
     const opening = props.open && !prevOpen.current;
@@ -169,7 +259,9 @@ export function NoteArchiveImportDialog(props: NoteArchiveImportDialogProps) {
       setTargetValue(initialTarget);
       setSkipDuplicates(false);
       setBatchProgress(null);
+      setCommittedNotesCount(0);
       batchKeysRef.current = null;
+      resumeStateRef.current = createEmptyResumeState();
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
   }, [props.open, initialTarget]);
@@ -194,73 +286,54 @@ export function NoteArchiveImportDialog(props: NoteArchiveImportDialogProps) {
   }, [unpacked, targetValue, props.notebooks, props.existingNotes]);
 
   const upload = useMutation({
-    mutationFn: async (vars: ArchiveUploadVars): Promise<{ result: MarkdownImportResult; targetNotebookId: string | null }> => {
+    mutationFn: async (vars: ArchiveUploadVars): Promise<ChunkedArchiveRunOutcome> => {
       const api = clientForOrg(vars.originSlug);
-      const chunks = chunkImportNotes(vars.unpacked.notes, MARKDOWN_IMPORT_MAX_NOTES);
-      let importedNotes = 0;
-      let createdNotebooks = 0;
-      let reusedNotebooks = 0;
-      let skippedDuplicatesCount = 0;
-      const noteIds: string[] = [];
-      const notebookIdSet = new Set<string>();
-
-      for (let idx = 0; idx < chunks.length; idx += 1) {
-        if (!isSameOrgContext(vars.originSlug, activeSlugRef) || getCacheEpoch(queryClient) !== vars.originEpoch) {
-          break;
+      const isContextActive = () =>
+        isSameOrgContext(vars.originSlug, activeSlugRef) && getCacheEpoch(queryClient) === vars.originEpoch;
+      try {
+        return await runChunkedArchiveImport({
+          unpacked: vars.unpacked,
+          targetNotebookId: vars.targetNotebookId,
+          ignoreFileNotebooks: vars.ignoreFileNotebooks,
+          skipDuplicates: vars.skipDuplicates,
+          batchKeys: vars.batchKeys,
+          resumeState: resumeStateRef.current,
+          isContextActive,
+          onBatchProgress: setBatchProgress,
+          onPartialCommit: setCommittedNotesCount,
+          sendBatch: (payload) => api.notes.importMarkdown(payload),
+        });
+      } catch (err) {
+        if (resumeStateRef.current.importedNotes > 0 && isContextActive()) {
+          void refreshNotes();
         }
-        setBatchProgress({ current: idx + 1, total: chunks.length });
-        try {
-          const batchResult = await api.notes.importMarkdown({
-            sourceKind: vars.unpacked.sourceKind,
-            notes: chunks[idx]!,
-            targetNotebookId: vars.targetNotebookId,
-            ignoreFileNotebooks: vars.ignoreFileNotebooks,
-            skipDuplicates: vars.skipDuplicates,
-            idempotencyKey: vars.batchKeys[idx] ?? randomBatchKey(),
-          });
-          importedNotes += batchResult.importedNotes;
-          createdNotebooks += batchResult.createdNotebooks;
-          reusedNotebooks += batchResult.reusedNotebooks;
-          skippedDuplicatesCount += batchResult.skippedDuplicates;
-          noteIds.push(...batchResult.noteIds);
-          for (const nbId of batchResult.notebookIds) notebookIdSet.add(nbId);
-        } catch (err) {
-          if (
-            importedNotes > 0 &&
-            isSameOrgContext(vars.originSlug, activeSlugRef) &&
-            getCacheEpoch(queryClient) === vars.originEpoch
-          ) {
-            void refreshNotes();
-          }
-          throw err;
-        }
+        throw err;
       }
-
-      return {
-        targetNotebookId: vars.targetNotebookId,
-        result: {
-          sourceKind: vars.unpacked.sourceKind,
-          importedNotes,
-          createdNotebooks,
-          reusedNotebooks,
-          skippedDuplicates: skippedDuplicatesCount,
-          noteIds,
-          notebookIds: [...notebookIdSet],
-        },
-      };
     },
     onSuccess: (outcome, vars) => {
       setBatchProgress(null);
-      if (!isSameOrgContext(vars.originSlug, activeSlugRef) || getCacheEpoch(queryClient) !== vars.originEpoch) {
+      const r = outcome.result;
+      if (outcome.abortedByOrgSwitch || !isSameOrgContext(vars.originSlug, activeSlugRef) || getCacheEpoch(queryClient) !== vars.originEpoch) {
+        if (r.importedNotes > 0) {
+          toast(
+            t('abortedOrgSwitchToast', {
+              notes: r.importedNotes,
+              total: vars.unpacked.notes.length,
+              org: vars.originSlug,
+            }),
+            'error',
+          );
+        }
         return;
       }
-      const r = outcome.result;
       toast(
         r.skippedDuplicates > 0
           ? t('doneSkippedToast', { notes: r.importedNotes, skipped: r.skippedDuplicates })
           : t('doneToast', { notes: r.importedNotes }),
         'success',
       );
+      resumeStateRef.current = createEmptyResumeState();
+      setCommittedNotesCount(0);
       props.onOpenChange(false);
       props.onImported(r, { targetNotebookId: outcome.targetNotebookId });
     },
@@ -275,6 +348,9 @@ export function NoteArchiveImportDialog(props: NoteArchiveImportDialogProps) {
     setParseError(null);
     setUnpacked(null);
     setBatchProgress(null);
+    setCommittedNotesCount(0);
+    resumeStateRef.current = createEmptyResumeState();
+    batchKeysRef.current = null;
 
     const list = fileList ? Array.from(fileList) : [];
     if (list.length === 0) {
@@ -296,11 +372,17 @@ export function NoteArchiveImportDialog(props: NoteArchiveImportDialogProps) {
       const unpackedRes = await unpackImportedFiles(readRes.files);
       if (fileReadSeq.current !== seq) return;
       if (!unpackedRes.ok) {
-        setParseError(t(resolveArchiveErrorKey(unpackedRes.code)));
+        if (unpackedRes.code === 'NOTE_TOO_LONG' && unpackedRes.subject) {
+          setParseError(t('errorNoteTooLongNamed', { title: unpackedRes.subject }));
+        } else {
+          setParseError(t(resolveArchiveErrorKey(unpackedRes.code)));
+        }
         return;
       }
       unpackedSeqRef.current += 1;
       batchKeysRef.current = null;
+      resumeStateRef.current = createEmptyResumeState();
+      setCommittedNotesCount(0);
       setUnpacked(unpackedRes);
     } catch {
       if (fileReadSeq.current === seq) {
@@ -494,6 +576,19 @@ export function NoteArchiveImportDialog(props: NoteArchiveImportDialogProps) {
               </ul>
               <p className="text-xs text-subtle-foreground">{t('privacyNotice')}</p>
             </section>
+          )}
+
+          {committedNotesCount > 0 && preview && (
+            <div
+              className="rounded-lg border border-border bg-muted/30 p-3 text-sm text-foreground"
+              role="status"
+              data-testid="archive-import-partial-progress"
+            >
+              {t('partialCommitNotice', {
+                imported: committedNotesCount,
+                total: preview.notesCount,
+              })}
+            </div>
           )}
 
           {upload.error && <ErrorText>{errorMessage(upload.error)}</ErrorText>}

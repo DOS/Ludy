@@ -14762,6 +14762,8 @@ export const en = {
       importingBatch: 'Importing batch {current}/{total}...',
       doneToast: 'Imported {notes} private notes.',
       doneSkippedToast: 'Imported {notes} notes, skipped {skipped} duplicates.',
+      partialCommitNotice: 'Imported {imported} of {total} notes. Confirm to resume the remaining notes without duplicating saved ones.',
+      abortedOrgSwitchToast: 'Stopped import after switching organizations ({org}); saved {notes} of {total} notes.',
       errorEmptyFile: 'The selected file is empty.',
       errorArchiveTooLarge: 'Selected files exceed the 25 MB total limit.',
       errorEntryTooLarge: 'An entry inside the archive exceeds the 5 MB uncompressed limit.',
@@ -14778,6 +14780,7 @@ export const en = {
       errorInvalidUtf8: 'The selected text file is not valid UTF-8.',
       errorNoNotesFound: 'No valid Markdown, CSV, or Word notes were found to import.',
       errorNoteTooLong: 'A note exceeds the 100,000-character limit after conversion.',
+      errorNoteTooLongNamed: 'Note "{title}" exceeds the 100,000-character limit after conversion.',
     },
   },
   meetings: {
