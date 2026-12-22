@@ -277,6 +277,23 @@ function buildDeterministicRecommendedActions(
           ? `Actual project cost plus ${metrics.openAdvanceCount} open cash advances exceeds the configured project budget before receipts settle.`
           : `Tổng chi phí thực tế cộng ${metrics.openAdvanceCount} khoản tạm ứng chưa hoàn ứng đã vượt ngân sách dự án ngay cả trước khi chứng từ về đủ.`,
     });
+  } else if (metrics.projectedExposureOverBudgetAmount !== null) {
+    actions.push({
+      kind: 'review_advance_margin_exposure',
+      priority: 'high',
+      flagCode: null,
+      citedAdvanceIds: [],
+      citedMaterialIssueIds: [],
+      citedExpenseIds: [],
+      label:
+        locale === 'en'
+          ? 'Review project budget overrun before approving new advances or material draws'
+          : 'Rà soát mức vượt ngân sách dự án trước khi duyệt thêm tạm ứng hoặc xuất vật tư',
+      rationale:
+        locale === 'en'
+          ? 'Recorded labor and expense costs already exceed the configured project budget.'
+          : 'Chi phí nhân công và chi phí trực tiếp đã ghi nhận hiện vượt ngân sách dự án.',
+    });
   }
 
   const matOverrun = findFlag('MATERIAL_BUDGET_OVERRUN');
@@ -580,7 +597,7 @@ export const projectCostControlAuditSource = defineQuery({
           ) ASC,
           pmi.id ASC,
           pe.id ASC
-        LIMIT ${PROJECT_COST_CONTROL_DUPLICATE_PAIR_LIMIT}`.execute(ctx.trx),
+        LIMIT ${PROJECT_COST_CONTROL_DUPLICATE_PAIR_LIMIT + 1}`.execute(ctx.trx),
     ]);
 
     const asOfDate = aiMeta.todayVn;
@@ -596,9 +613,13 @@ export const projectCostControlAuditSource = defineQuery({
 
     const scannedAdvances = openAdvancesResult.rows;
     const scannedMaterials = activeMaterialsResult.rows;
+    const rawDuplicateRows = duplicatePairsResult.rows;
+    const duplicatesTruncated = rawDuplicateRows.length > PROJECT_COST_CONTROL_DUPLICATE_PAIR_LIMIT;
+    const boundedDuplicateRows = rawDuplicateRows.slice(0, PROJECT_COST_CONTROL_DUPLICATE_PAIR_LIMIT);
     const truncated =
       openAdvanceCount > scannedAdvances.length ||
-      activeMaterialIssueCount > scannedMaterials.length;
+      activeMaterialIssueCount > scannedMaterials.length ||
+      duplicatesTruncated;
 
     // Collect proposal root IDs from both advances and active material issues in one batched CTE.
     const proposalRootIds: string[] = [];
@@ -644,13 +665,21 @@ export const projectCostControlAuditSource = defineQuery({
 
       const isOverdue =
         daysPastDue > 0 || daysSinceAdvance > PROJECT_COST_CONTROL_ADVANCE_OVERDUE_AGE_DAYS;
-      const hasFinanceLink =
-        row.finance_advance_id !== null || row.finance_advance_proposal_id !== null;
-      const isUnlinkedFinance = financeEnabled && !hasFinanceLink;
 
       const latestProp = row.finance_advance_proposal_id
         ? proposalsByRoot.get(canonicalUuid(row.finance_advance_proposal_id))
         : undefined;
+      const proposalFailedOrRejected =
+        latestProp !== undefined &&
+        (latestProp.status === 'rejected' ||
+          latestProp.status === 'cancelled' ||
+          latestProp.status === 'failed' ||
+          latestProp.status === 'expired');
+      const hasFinanceLink =
+        !proposalFailedOrRejected &&
+        (row.finance_advance_id !== null || row.finance_advance_proposal_id !== null);
+      const isUnlinkedFinance = financeEnabled && !hasFinanceLink;
+
       let pendingProposalDays: number | null = null;
       let isPendingProposalStale = false;
       if (latestProp && latestProp.status === 'pending') {
@@ -795,7 +824,7 @@ export const projectCostControlAuditSource = defineQuery({
 
     // 6. Re-verify potential material-vs-expense duplicates strictly via decimal.js.
     const duplicatePairs: ProjectCostControlDuplicatePair[] = [];
-    for (const row of duplicatePairsResult.rows) {
+    for (const row of boundedDuplicateRows) {
       const matIssuedOn = toDateString(row.material_issued_on);
       const expIncurredOn = toDateString(row.expense_incurred_on);
       const dateDiffDays = absDaysBetweenIsoDates(matIssuedOn, expIncurredOn);
@@ -886,19 +915,34 @@ export const projectCostControlAuditSource = defineQuery({
       });
     }
 
-    const materialPushesBurnAlert =
+    const burnWithoutMaterialsPctDec =
+      budgetDec !== null
+        ? laborCostDec.plus(expenseTotalDec).div(budgetDec).mul(HUNDRED)
+        : null;
+
+    const materialCrossesOver100 =
       effectiveMaterialCostDec.greaterThan(ZERO) &&
       effectiveBudgetUsedPctDec !== null &&
-      effectiveBudgetUsedPctDec.greaterThanOrEqualTo(BUDGET_WARN_PCT);
+      burnWithoutMaterialsPctDec !== null &&
+      effectiveBudgetUsedPctDec.greaterThanOrEqualTo(BUDGET_OVER_PCT) &&
+      burnWithoutMaterialsPctDec.lessThan(BUDGET_OVER_PCT);
+    const materialCrossesWarn80 =
+      effectiveMaterialCostDec.greaterThan(ZERO) &&
+      effectiveBudgetUsedPctDec !== null &&
+      burnWithoutMaterialsPctDec !== null &&
+      effectiveBudgetUsedPctDec.greaterThanOrEqualTo(BUDGET_WARN_PCT) &&
+      burnWithoutMaterialsPctDec.lessThan(BUDGET_WARN_PCT);
     const materialShareOverLimit =
       effectiveMaterialCostDec.greaterThan(ZERO) &&
       materialShareOfBudgetPctDec !== null &&
       materialShareOfBudgetPctDec.greaterThan(MATERIAL_BUDGET_SHARE_THRESHOLD);
 
-    if (materialPushesBurnAlert || materialShareOverLimit) {
+    if (materialCrossesOver100 || materialCrossesWarn80 || materialShareOverLimit) {
       const isOver100 =
-        effectiveBudgetUsedPctDec !== null &&
-        effectiveBudgetUsedPctDec.greaterThanOrEqualTo(BUDGET_OVER_PCT);
+        materialCrossesOver100 ||
+        (materialShareOverLimit &&
+          effectiveBudgetUsedPctDec !== null &&
+          effectiveBudgetUsedPctDec.greaterThanOrEqualTo(BUDGET_OVER_PCT));
       flags.push({
         code: 'MATERIAL_BUDGET_OVERRUN',
         severity: isOver100 ? 'critical' : 'warn',
@@ -943,11 +987,12 @@ export const projectCostControlAuditSource = defineQuery({
       });
     }
 
-    const overallRisk: ProjectCostControlRiskLevel = flags.some((f) => f.severity === 'critical')
-      ? 'critical'
-      : flags.some((f) => f.severity === 'warn')
-        ? 'warn'
-        : 'healthy';
+    const overallRisk: ProjectCostControlRiskLevel =
+      flags.some((f) => f.severity === 'critical') || projectedExposureOverBudgetDec !== null
+        ? 'critical'
+        : flags.some((f) => f.severity === 'warn')
+          ? 'warn'
+          : 'healthy';
 
     const metrics: ProjectCostControlAuditMetrics = {
       currency,

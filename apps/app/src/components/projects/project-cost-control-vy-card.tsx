@@ -141,6 +141,17 @@ const ACTION_KIND_KEYS: Record<
   keep_monitoring: 'actionKinds.keep_monitoring',
 };
 
+function summarySignature(data: ProjectCostControlSummaryResult): string {
+  return [
+    data.overallRisk,
+    data.metrics.openAdvanceAmount,
+    data.metrics.materialCostAmount,
+    data.metrics.totalActualCostAmount,
+    data.metrics.projectedExposureOverBudgetAmount ?? '',
+    data.flags.map((f) => `${f.code}:${f.count}:${f.amount ?? ''}`).join(','),
+  ].join('|');
+}
+
 export function ProjectCostControlVyCard({
   projectId,
   initialSummary = null,
@@ -227,7 +238,13 @@ export function ProjectCostControlVyCard({
   const activeAudit = audit && audit.projectId === projectId ? audit : null;
   const queriedSummary =
     summaryQuery.data && summaryQuery.data.projectId === projectId ? summaryQuery.data : null;
-  const activeData: ProjectCostControlSummaryResult | null = activeAudit ?? queriedSummary;
+  // Live deterministic summary always drives pills, KPIs, and tables so refetches after
+  // settlements or edits never freeze behind an older @Vy narrative snapshot.
+  const activeData: ProjectCostControlSummaryResult | null = queriedSummary ?? activeAudit;
+  const isAuditStale =
+    activeAudit !== null &&
+    queriedSummary !== null &&
+    summarySignature(queriedSummary) !== summarySignature(activeAudit);
 
   const noticeKey = activeAudit ? aiStateNoticeKey(activeAudit.aiState) : null;
   const currency = activeData?.metrics.currency ?? 'VND';
@@ -304,12 +321,27 @@ export function ProjectCostControlVyCard({
               </Badge>
             </div>
             {activeData.flags.length === 0 ? (
-              <p
-                className="text-xs text-muted-foreground"
-                data-testid="project-cost-control-healthy"
-              >
-                {t('healthyNotice')}
-              </p>
+              activeData.metrics.projectedExposureOverBudgetAmount !== null ? (
+                <p
+                  className="text-xs text-destructive"
+                  data-testid="project-cost-control-over-budget-notice"
+                >
+                  {t('overBudgetNotice', {
+                    amount: formatMoneyAmount(
+                      activeData.metrics.projectedExposureOverBudgetAmount,
+                      currency,
+                      locale,
+                    ),
+                  })}
+                </p>
+              ) : (
+                <p
+                  className="text-xs text-muted-foreground"
+                  data-testid="project-cost-control-healthy"
+                >
+                  {t('healthyNotice')}
+                </p>
+              )
             ) : (
               <ul className="flex flex-wrap gap-2">
                 {activeData.flags.map((flag) => (
@@ -486,6 +518,16 @@ export function ProjectCostControlVyCard({
             badgeTestId="project-cost-control-vy-source-badge"
             source={t('humanApprovalNote')}
           />
+
+          {isAuditStale && (
+            <div
+              role="status"
+              className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning"
+              data-testid="project-cost-control-vy-stale"
+            >
+              {t('staleBriefNotice')}
+            </div>
+          )}
 
           {noticeKey && (
             <div

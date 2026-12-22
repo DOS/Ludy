@@ -350,6 +350,10 @@ describe('Wave 36C Slice 3: ProjectCostControlVyCard UI & i18n parity (#11387)',
             aiState: 'refused',
             fallbackReason: 'refused',
             overallRisk: 'healthy',
+            metrics: {
+              ...SAMPLE_AUDIT.metrics,
+              projectedExposureOverBudgetAmount: null,
+            },
             flags: [],
             flaggedAdvances: [],
             flaggedMaterials: [],
@@ -365,6 +369,31 @@ describe('Wave 36C Slice 3: ProjectCostControlVyCard UI & i18n parity (#11387)',
     expect(fallbackHtml).toContain('data-testid="project-cost-control-truncated"');
     expect(fallbackHtml).toContain('data-testid="project-cost-control-finance-off"');
     expect(fallbackHtml).toContain('data-testid="project-cost-control-healthy"');
+
+    const overBudgetOnlyHtml = renderToStaticMarkup(
+      wrap(
+        <ProjectCostControlVyCard
+          projectId={PROJECT_A}
+          initialSummary={{
+            ...SAMPLE_SUMMARY,
+            overallRisk: 'critical',
+            flags: [],
+            flaggedAdvances: [],
+            flaggedMaterials: [],
+            duplicatePairs: [],
+            metrics: {
+              ...SAMPLE_SUMMARY.metrics,
+              openAdvanceCount: 0,
+              openAdvanceAmount: '0.0000',
+              projectedExposureOverBudgetAmount: '1000000.0000',
+            },
+          }}
+        />,
+        'en',
+      ),
+    );
+    expect(overBudgetOnlyHtml).toContain('data-testid="project-cost-control-over-budget-notice"');
+    expect(overBudgetOnlyHtml).not.toContain('data-testid="project-cost-control-healthy"');
   });
 
   it('runs on-demand @Vy audit on click and discards stale responses after org switch, epoch bump, or project switch', async () => {
@@ -443,6 +472,34 @@ describe('Wave 36C Slice 3: ProjectCostControlVyCard UI & i18n parity (#11387)',
         await Promise.resolve();
       });
       expect(container.textContent).toContain('Tom tat kiem soat chi phi du an B hop le');
+
+      // Refetching live summary after a @Vy audit updates pills/KPIs immediately and marks older brief stale!
+      const updatedSummaryB: ProjectCostControlSummaryResult = {
+        ...SAMPLE_SUMMARY,
+        projectId: PROJECT_B,
+        overallRisk: 'healthy',
+        flags: [],
+        flaggedAdvances: [],
+        flaggedMaterials: [],
+        duplicatePairs: [],
+        metrics: {
+          ...SAMPLE_SUMMARY.metrics,
+          openAdvanceCount: 0,
+          openAdvanceAmount: '0.0000',
+          overdueAdvanceCount: 0,
+          overdueAdvanceAmount: '0.0000',
+          projectedExposureOverBudgetAmount: null,
+        },
+      };
+      await act(async () => {
+        state.client.setQueryData(
+          ['projects', 'costControl', 'summary', { projectId: PROJECT_B, locale: 'vi' }],
+          updatedSummaryB,
+        );
+        await Promise.resolve();
+      });
+      expect(container.querySelector('[data-testid="project-cost-control-healthy"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="project-cost-control-vy-stale"]')).not.toBeNull();
     } finally {
       await domHarness.teardownScopedDom();
     }

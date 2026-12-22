@@ -38292,6 +38292,8 @@ export const en = {
       humanApprovalNote: 'Read-only advisory with zero automatic writes; managers review and approve every settlement, unit cost, or Finance action.',
       asOfLabel: 'As of {date}',
       healthyNotice: 'No overdue advances, provisional material unit costs, budget exposure overruns, or duplicate material expenses were detected.',
+      overBudgetNotice: 'Actual project cost already exceeds budget by {amount} even with no open cash advance or material flags.',
+      staleBriefNotice: 'Live project figures updated after this brief was generated. The pills and KPIs above are current; re-run to refresh the brief.',
       stateOff: 'AI is off; showing the deterministic cost-control brief computed directly from live project records.',
       statePaused: 'Projects AI is paused; showing the deterministic brief without spending AI quota.',
       stateForbidden: 'AI access is not enabled for this role; showing the deterministic brief.',
@@ -38299,7 +38301,7 @@ export const en = {
       stateBusy: 'Another audit request is in progress or rate limited; showing the deterministic brief.',
       stateRefused: 'The AI output did not pass grounding checks, so the verified deterministic brief is shown instead.',
       stateUnavailable: 'The AI service is temporarily unavailable; showing the deterministic brief.',
-      truncatedNotice: 'Detailed checks scanned up to 200 oldest open advances or material issues; aggregate exposure totals remain exact.',
+      truncatedNotice: 'Detailed lists are capped at 200 oldest open advances or material issues and 50 duplicate pairs; aggregate exposure totals remain exact.',
       financeOffNotice: 'Finance is not enabled for this organization; unlinked TK 141 bridge alerts are skipped.',
       risk: {
         critical: 'Action required',

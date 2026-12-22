@@ -38316,6 +38316,8 @@ export const vi = {
       humanApprovalNote: 'Bản tư vấn chỉ đọc, không tự hoàn ứng hay ghi sổ; mọi thao tác tài chính đều cần quản lý phê duyệt.',
       asOfLabel: 'Tính đến {date}',
       healthyNotice: 'Chưa phát hiện tạm ứng quá hạn, đơn giá vật tư tạm tính, vượt ngưỡng ngân sách hay chi phí trùng lặp.',
+      overBudgetNotice: 'Chi phí thực tế đã vượt ngân sách {amount} dù chưa phát sinh cảnh báo tạm ứng hay vật tư.',
+      staleBriefNotice: 'Dữ liệu dự án vừa cập nhật mới hơn bản tóm tắt này. Các chỉ số phía trên đã cập nhật; bấm chạy lại để làm mới bản tóm tắt.',
       stateOff: 'AI đang tắt; hiển thị bản tóm tắt chuẩn tính trực tiếp từ dữ liệu tạm ứng và vật tư của dự án.',
       statePaused: 'AI cho Dự án đang tạm dừng; hiển thị bản tóm tắt chuẩn không tốn hạn mức AI.',
       stateForbidden: 'Tài khoản không có quyền dùng AI cho tính năng này; hiển thị bản tóm tắt chuẩn.',
@@ -38323,7 +38325,7 @@ export const vi = {
       stateBusy: 'Yêu cầu trước đó đang xử lý hoặc tạm giới hạn tốc độ; hiển thị bản tóm tắt chuẩn.',
       stateRefused: 'Nội dung AI không vượt qua kiểm tra đối soát số liệu nên đã chuyển về bản tóm tắt chuẩn.',
       stateUnavailable: 'Dịch vụ AI tạm thời gián đoạn; hiển thị bản tóm tắt chuẩn từ dữ liệu dự án.',
-      truncatedNotice: 'Chỉ quét chi tiết tối đa 200 khoản tạm ứng hoặc vật tư cũ nhất; tổng số dư vẫn được tính đủ.',
+      truncatedNotice: 'Danh sách chi tiết giới hạn tối đa 200 khoản tạm ứng/vật tư và 50 cặp nghi trùng; tổng số dư vẫn được tính đủ.',
       financeOffNotice: 'Ứng dụng Tài chính chưa bật cho tổ chức; cảnh báo chưa liên kết TK 141 được tạm bỏ qua.',
       risk: {
         critical: 'Cần xử lý gấp',

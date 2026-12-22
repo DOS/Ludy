@@ -46,7 +46,7 @@ export const PROJECT_COST_CONTROL_AUDIT_SUMMARY_MAX = 420;
 export const PROJECT_COST_CONTROL_AUDIT_HIGHLIGHTS_MIN = 2;
 export const PROJECT_COST_CONTROL_AUDIT_HIGHLIGHTS_MAX = 5;
 export const PROJECT_COST_CONTROL_AUDIT_HIGHLIGHT_CHARS_MAX = 260;
-export const PROJECT_COST_CONTROL_AUDIT_ACTIONS_MAX = 6;
+export const PROJECT_COST_CONTROL_AUDIT_ACTIONS_MAX = 7;
 export const PROJECT_COST_CONTROL_AUDIT_ACTION_LABEL_MAX = 160;
 export const PROJECT_COST_CONTROL_AUDIT_ACTION_RATIONALE_MAX = 280;
 const PROJECT_COST_CONTROL_AUDIT_NAME_MAX = 120;
@@ -474,23 +474,37 @@ export function buildDeterministicProjectCostControlAudit(
 
   if (metrics.overdueAdvanceCount > 0 || metrics.projectedExposureOverBudgetAmount !== null) {
     const overdueFmt = `${formatPrimaryDecimal(metrics.overdueAdvanceAmount, locale)} ${ccy}`;
-    const overPart =
-      metrics.projectedExposureOverBudgetAmount !== null
-        ? locale === 'en'
-          ? `; open advance exposure pushes total projected cost ${formatPrimaryDecimal(metrics.projectedExposureOverBudgetAmount, 'en')} ${ccy} over budget`
-          : `; số dư tạm ứng đẩy tổng chi phí dự kiến vượt ngân sách ${formatPrimaryDecimal(metrics.projectedExposureOverBudgetAmount, 'vi')} ${ccy}`
-        : '';
-    highlights.push(
-      locale === 'en'
-        ? plainLine(
-            `Cash advance risk: ${metrics.overdueAdvanceCount} overdue open advances (${overdueFmt})${overPart}.`,
-            PROJECT_COST_CONTROL_AUDIT_HIGHLIGHT_CHARS_MAX,
-          )
-        : plainLine(
-            `Rủi ro tạm ứng TK 141: ${metrics.overdueAdvanceCount} khoản quá hạn (${overdueFmt})${overPart}.`,
-            PROJECT_COST_CONTROL_AUDIT_HIGHLIGHT_CHARS_MAX,
-          ),
-    );
+    if (metrics.openAdvanceCount === 0 && metrics.projectedExposureOverBudgetAmount !== null) {
+      highlights.push(
+        locale === 'en'
+          ? plainLine(
+              `Budget overrun alert: recorded actual project cost already exceeds budget by ${formatPrimaryDecimal(metrics.projectedExposureOverBudgetAmount, 'en')} ${ccy} (0 open advances).`,
+              PROJECT_COST_CONTROL_AUDIT_HIGHLIGHT_CHARS_MAX,
+            )
+          : plainLine(
+              `Cảnh báo vượt ngân sách: chi phí thực tế đã ghi nhận vượt ngân sách ${formatPrimaryDecimal(metrics.projectedExposureOverBudgetAmount, 'vi')} ${ccy} (0 khoản tạm ứng đang mở).`,
+              PROJECT_COST_CONTROL_AUDIT_HIGHLIGHT_CHARS_MAX,
+            ),
+      );
+    } else {
+      const overPart =
+        metrics.projectedExposureOverBudgetAmount !== null
+          ? locale === 'en'
+            ? `; open advance exposure pushes total projected cost ${formatPrimaryDecimal(metrics.projectedExposureOverBudgetAmount, 'en')} ${ccy} over budget`
+            : `; số dư tạm ứng đẩy tổng chi phí dự kiến vượt ngân sách ${formatPrimaryDecimal(metrics.projectedExposureOverBudgetAmount, 'vi')} ${ccy}`
+          : '';
+      highlights.push(
+        locale === 'en'
+          ? plainLine(
+              `Cash advance risk: ${metrics.overdueAdvanceCount} overdue open advances (${overdueFmt})${overPart}.`,
+              PROJECT_COST_CONTROL_AUDIT_HIGHLIGHT_CHARS_MAX,
+            )
+          : plainLine(
+              `Rủi ro tạm ứng TK 141: ${metrics.overdueAdvanceCount} khoản quá hạn (${overdueFmt})${overPart}.`,
+              PROJECT_COST_CONTROL_AUDIT_HIGHLIGHT_CHARS_MAX,
+            ),
+      );
+    }
   } else {
     highlights.push(
       locale === 'en'
@@ -736,7 +750,10 @@ function buildAllowedSummaryInput(input: ProjectCostControlAuditAgentInput): {
     );
   }
   if (input.truncated) {
-    figures.push({ label: 'Scan row limit', value: 200 });
+    figures.push(
+      { label: 'Scan row limit', value: 200 },
+      { label: 'Duplicate pair limit', value: 50 },
+    );
   }
 
   const channels: string[] = [...datePartsForAllowed(asOfDate)];

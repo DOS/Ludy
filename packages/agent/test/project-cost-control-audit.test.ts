@@ -447,6 +447,39 @@ describe('project-cost-control-audit (Wave 36C Slice 3)', () => {
     ).toBeNull();
   });
 
+  it('avoids blaming open advances when over-budget project has 0 open advances and preserves all 7 actions', () => {
+    for (const locale of ['vi', 'en'] as const) {
+      const det = buildDeterministicProjectCostControlAudit(
+        makeInput({
+          locale,
+          flags: [],
+          metrics: {
+            ...makeInput().metrics,
+            openAdvanceCount: 0,
+            openAdvanceAmount: '0.0000',
+            overdueAdvanceCount: 0,
+            overdueAdvanceAmount: '0.0000',
+            projectedExposureOverBudgetAmount: '2000000.0000',
+          },
+          recommendedActions: Array.from({ length: 7 }, (_, idx) => ({
+            kind: 'keep_monitoring' as const,
+            priority: 'low' as const,
+            flagCode: null,
+            citedAdvanceIds: [],
+            citedMaterialIssueIds: [],
+            citedExpenseIds: [],
+            label: `Action ${idx + 1}`,
+            rationale: `Rationale ${idx + 1}`,
+          })),
+        }),
+      );
+      expect(det.recommendedActions).toHaveLength(7);
+      const joined = det.highlights.join(' ');
+      expect(joined).not.toMatch(/open advance exposure|số dư tạm ứng đẩy/i);
+      expect(joined).toMatch(/2[.,]000[.,]000/);
+    }
+  });
+
   it('refuses poisoned AI output inside runProjectCostControlAudit and returns deterministic fallback', async () => {
     const out = await runProjectCostControlAudit(makeInput(), {
       generate: async () => ({

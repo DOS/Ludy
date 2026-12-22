@@ -634,5 +634,98 @@ suite('Projects Wave 36C Slice 3: Deterministic Cost Control & Metered @Vy Audit
     // Verify strict zero DB mutations across all runs
     const countsAfter = await countSnapshot();
     expect(countsAfter).toEqual(countsBefore);
+
+    // Rejected Finance advance proposal must be treated as unlinked (UNLINKED_FINANCE_ADVANCE, hasFinanceLink=false)
+    const { projectId: edgeProjectId } = await execFull<{ projectId: string }>(
+      orgId,
+      owner.userId,
+      'projects.project.create',
+      {
+        name: 'Du an kiem thu bien',
+        ownerUserId: projLead.userId,
+        billingMode: 'fixed_fee',
+        budgetCurrency: 'VND',
+        budgetAmount: '5000000.00',
+      },
+    );
+    const rejectedAdv = await execFull<ProjectCashAdvanceMutateResult>(
+      orgId,
+      projLead.userId,
+      'projects.cash_advance.create',
+      {
+        projectId: edgeProjectId,
+        recipientName: 'Tran Van Hung',
+        recipientPartyId: staffParty.partyId,
+        advanceDate: today,
+        amount: '1000000.0000',
+        purpose: 'Tam ung bi tu choi de xuat',
+      },
+    );
+    const rejectedProp = await execFull<ProjectCashAdvanceProposeFinanceAdvanceResult>(
+      orgId,
+      projLead.userId,
+      'projects.cash_advance.propose_finance_advance',
+      {
+        projectId: edgeProjectId,
+        advanceId: rejectedAdv.advance.id,
+        partyId: staffParty.partyId,
+        payoutAccount: '1121',
+      },
+    );
+    await rtFull.execute(
+      'kernel.proposal.reject',
+      { id: rejectedProp.proposalId, revision: 1, note: 'Thieu chung tu' },
+      { actor: asMfa(owner.userId), orgId, idempotencyKey: randomUUID() },
+    );
+    const edgeSrc = await queryFull<ProjectCostControlAuditSource>(
+      orgId,
+      projLead.userId,
+      'projects.cost_control.audit_source',
+      { projectId: edgeProjectId, locale: 'vi' },
+    );
+    expect(edgeSrc.flags.map((f) => f.code)).toContain('UNLINKED_FINANCE_ADVANCE');
+    const flaggedRejectedAdv = edgeSrc.flaggedAdvances.find(
+      (a) => a.advanceId === rejectedAdv.advance.id,
+    );
+    expect(flaggedRejectedAdv?.hasFinanceLink).toBe(false);
+    expect(flaggedRejectedAdv?.flagCodes).toContain('UNLINKED_FINANCE_ADVANCE');
+
+    // Labor/expense-only over-budget project (0 advances, 0 materials) must report overallRisk='critical'
+    const { projectId: overrunProjId } = await execFull<{ projectId: string }>(
+      orgId,
+      owner.userId,
+      'projects.project.create',
+      {
+        name: 'Du an vuot ngan sach chi phi truc tiep',
+        ownerUserId: projLead.userId,
+        billingMode: 'fixed_fee',
+        budgetCurrency: 'VND',
+        budgetAmount: '5000000.00',
+      },
+    );
+    await execFull<ProjectExpenseMutateResult>(
+      orgId,
+      projLead.userId,
+      'projects.expense.create',
+      {
+        projectId: overrunProjId,
+        category: 'contractor',
+        title: 'Chi phi truc tiep vuot dinh muc',
+        vendorName: 'Studio Viet',
+        incurredOn: today,
+        amount: '6000000.0000',
+        billable: false,
+      },
+    );
+    const overrunOnlySrc = await queryFull<ProjectCostControlAuditSource>(
+      orgId,
+      projLead.userId,
+      'projects.cost_control.audit_source',
+      { projectId: overrunProjId, locale: 'en' },
+    );
+    expect(overrunOnlySrc.overallRisk).toBe('critical');
+    expect(overrunOnlySrc.metrics.projectedExposureOverBudgetAmount).toBe('1000000.0000');
+    expect(overrunOnlySrc.flags).toHaveLength(0);
+    expect(overrunOnlySrc.recommendedActions[0]?.kind).toBe('review_advance_margin_exposure');
   }, 120_000);
 });
