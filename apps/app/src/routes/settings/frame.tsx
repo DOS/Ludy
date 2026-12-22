@@ -65,7 +65,7 @@ export function SettingsFrame({ title, children }: { title?: string; children: (
     <PageCanvas>
       <PageHeader title={pageTitle} subtitle={org.data.name} />
       {/* Sibling cards keyed by the org carry a key of their own: with one key shared, React loses a card when a slot before it renders nothing, and the old one stays in the page next to its new copy. */}
-      <div className="grid max-w-4xl gap-6">{children({ org: org.data, me: me.data, canManage, isOwner: org.data.role === 'owner', modules: installedModules() })}</div>
+      <div className="grid w-full min-w-0 max-w-4xl grid-cols-1 gap-6 *:min-w-0">{children({ org: org.data, me: me.data, canManage, isOwner: org.data.role === 'owner', modules: installedModules() })}</div>
     </PageCanvas>
   );
 }
@@ -73,7 +73,7 @@ export function SettingsFrame({ title, children }: { title?: string; children: (
 // A card of a tab that other screens link to: the anchor, focusable so the jump lands the reader on it.
 export function Anchor({ id, children }: { id: string; children: ReactNode }) {
   return (
-    <div id={id} tabIndex={-1} className="scroll-mt-20 outline-none">
+    <div id={id} tabIndex={-1} className="min-w-0 scroll-mt-20 outline-none">
       {children}
     </div>
   );
@@ -108,7 +108,7 @@ export function SettingsSection({ id, title, cards, defaultOpen = false, childre
       className="scroll-mt-20"
       data-testid={`settings-section-${id}`}
     >
-      <div className="grid gap-6">{built ? children : null}</div>
+      <div className="grid w-full min-w-0 grid-cols-1 gap-6 *:min-w-0">{built ? children : null}</div>
     </DisclosureCard>
   );
 }

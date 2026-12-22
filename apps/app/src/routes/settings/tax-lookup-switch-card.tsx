@@ -29,7 +29,7 @@ export function TaxLookupSwitchCard({ canManage }: { canManage: boolean }) {
   // While a change is saving the switch shows the asked value; on a refusal the saved one comes back.
   const checked = set.isPending && set.variables ? set.variables.enabled : (current.data?.enabled ?? false);
   return (
-    <Card className="block p-4" data-testid="tax-lookup-switch-card">
+    <Card className="block min-w-0 p-4" data-testid="tax-lookup-switch-card">
       <h2 className="text-sm font-semibold text-foreground">{t('title')}</h2>
       <div className="mt-3 flex items-start justify-between gap-3 text-sm">
         <div className="min-w-0">
@@ -41,7 +41,7 @@ export function TaxLookupSwitchCard({ canManage }: { canManage: boolean }) {
               <p>{t('disclosure')}</p>
             </InfoPopover>
           </div>
-          <p className="mt-1 text-subtle-foreground" id={`${id}-disclosure`}>
+          <p className="mt-1 break-words text-subtle-foreground" id={`${id}-disclosure`}>
             {t('hint')}
           </p>
         </div>

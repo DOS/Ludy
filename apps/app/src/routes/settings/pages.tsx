@@ -62,14 +62,14 @@ export function SettingsOrgPage() {
     <SettingsFrame>
       {({ org, canManage, modules }) => (
         <>
-          <Card padding="md" className="block">
+          <Card padding="md" className="block min-w-0">
             <p className="text-sm font-semibold text-foreground">{t('org')}</p>
             <dl className="mt-3 space-y-3 text-sm">
-              <div>
+              <div className="min-w-0">
                 <dt className="text-subtle-foreground">{t('name')}</dt>
-                <dd className="text-foreground">{org.name}</dd>
+                <dd className="break-words text-foreground">{org.name}</dd>
               </div>
-              <div>
+              <div className="min-w-0">
                 <dt className="flex flex-wrap items-center gap-2 text-subtle-foreground">
                   <span>{t('slug')}</span>
                   {org.externallySynced && (
@@ -92,14 +92,14 @@ export function SettingsOrgPage() {
                         className="max-w-xs cursor-default bg-muted/50 font-mono text-foreground"
                       />
                     </dd>
-                    <dd id="org-slug-synced-hint" className="mt-1 text-xs text-subtle-foreground">
+                    <dd id="org-slug-synced-hint" className="mt-1 break-words text-xs text-subtle-foreground">
                       {t('slugSyncedHint')}
                     </dd>
                   </>
                 ) : org.role === 'owner' ? (
                   <OrgSlugField key={`slug:${org.slug}`} slug={org.slug} />
                 ) : (
-                  <dd className="font-mono text-foreground">{org.slug}</dd>
+                  <dd className="break-all font-mono text-foreground">{org.slug}</dd>
                 )}
               </div>
               {/* Global Mode v1 (#11155): region/pack, ISO-2 country, and base currency. */}
@@ -115,12 +115,12 @@ export function SettingsOrgPage() {
               {modules.includes('finance') && (
                 <ContactEmailField key={`contact-email:${org.slug}:${org.contactEmail ?? ''}`} email={org.contactEmail ?? null} canManage={canManage} />
               )}
-              <div>
+              <div className="min-w-0">
                 <dt className="text-subtle-foreground">{t('inboundAddress')}</dt>
                 <dd className="break-all font-mono text-foreground">{org.inboundAddress ?? t('inboundOff')}</dd>
                 {/* Mail to an address retired in the last 30 days is dropped without a bounce; only the count is kept (#139). */}
                 {(org.inboundDroppedCount ?? 0) > 0 && (
-                  <dd className="mt-1 text-xs text-warning" role="status">
+                  <dd className="mt-1 break-words text-xs text-warning" role="status">
                     {t('inboundDropped', { count: org.inboundDroppedCount ?? 0 })}
                   </dd>
                 )}
@@ -135,7 +135,7 @@ export function SettingsOrgPage() {
           {/* What the tax office knows of the org: its tax code, VAT filing period and tax calendar, one value then "Sửa" each (ST-6). */}
           {modules.includes('finance') && org.localizationPack !== 'global' && (
           <Anchor id={SETTINGS_CARD.taxProfile}>
-            <Card padding="md" className="block">
+            <Card padding="md" className="block min-w-0">
               <h2 className="text-sm font-semibold text-foreground">{t('taxProfile')}</h2>
               <dl className="mt-3 space-y-3 text-sm">
                 <TaxCodeField key={`tax-code:${org.slug}:${org.taxCode ?? ''}`} taxCode={org.taxCode ?? null} canManage={canManage} name={org.name} address={org.address ?? null} />

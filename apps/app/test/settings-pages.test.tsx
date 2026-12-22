@@ -287,7 +287,7 @@ describe('one column and one pattern for the fields (ST-6, ST-8)', () => {
     for (const page of ['SettingsOrgPage', 'SettingsMembersPage', 'SettingsAppsPage', 'SettingsSalesPage', 'SettingsAccountingPage', 'SettingsConnectionsPage', 'SettingsSecurityPage'] as const) {
       const html = render(page);
       expect(html, page).toContain('data-slot="page-canvas"');
-      expect(html, page).toContain('class="grid max-w-4xl gap-6"');
+      expect(html, page).toContain('class="grid w-full min-w-0 max-w-4xl grid-cols-1 gap-6 *:min-w-0"');
       expect(html, page).not.toContain('lg:grid-cols-2');
     }
   });
@@ -330,7 +330,7 @@ describe('one column and one pattern for the fields (ST-6, ST-8)', () => {
     expect(localHtml).not.toContain('org-slug-synced-hint');
 
     const localAdmin = render('SettingsOrgPage', 'admin', 'vi', false);
-    expect(localAdmin).toContain('<dd class="font-mono text-foreground">acme</dd>');
+    expect(localAdmin).toContain('<dd class="break-all font-mono text-foreground">acme</dd>');
     expect(localAdmin).not.toContain('data-testid="org-slug-edit"');
 
     const syncedVi = render('SettingsOrgPage', 'owner', 'vi', true);

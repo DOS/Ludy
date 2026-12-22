@@ -57,7 +57,7 @@ import { documentNumber } from '../lib/search.ts';
 import { canApproveProposals, proposalName } from '../lib/review.ts';
 import { useThemeSetting } from '../lib/theme-runtime.ts';
 import { signOut } from '../lib/session-actions.ts';
-import { hasSecondaryNav, isSidebarToggleShortcut, useSidebarCollapsed } from '../lib/sidebar-rail.ts';
+import { DESKTOP_SUB_SIDEBAR_WIDTH_CLASS, hasSecondaryNav, isSidebarToggleShortcut, useSidebarCollapsed } from '../lib/sidebar-rail.ts';
 import { signApi } from '../lib/sign-api.ts';
 import { computeDashboardStatusCounts } from '../lib/sign-dashboard-layout.ts';
 import { isFullBleedWorkspacePath } from '../lib/project-nav-prefs.ts';
@@ -945,10 +945,10 @@ export function OrgLayout() {
               'app-shell-sidebar sticky top-12 hidden h-[calc(100dvh-3rem)] shrink-0 flex-col overflow-hidden bg-sidebar motion-safe:transition-[width,opacity] motion-safe:duration-(--dur-med) motion-safe:ease-(--ease-out-expo) md:flex print:hidden',
               sidebarCollapsed
                 ? 'pointer-events-none w-0 border-r-0 opacity-0'
-                : 'w-48 border-r border-sidebar-border opacity-100',
+                : `${DESKTOP_SUB_SIDEBAR_WIDTH_CLASS} border-r border-sidebar-border opacity-100`,
             )}
           >
-            <div className="flex min-h-0 w-48 flex-1 flex-col">
+            <div className={cn('flex min-h-0 flex-1 flex-col', DESKTOP_SUB_SIDEBAR_WIDTH_CLASS)}>
               {shellNav({ mode: 'sidebar', sidebarContentCollapsed: !sidebarPresence.mounted })}
             </div>
           </aside>
@@ -977,7 +977,7 @@ export function OrgLayout() {
             tabIndex={-1}
             data-full-bleed={fullBleed ? 'true' : undefined}
             className={cn(
-              'mx-auto w-full flex-1 outline-none print:max-w-none print:p-0',
+              'mx-auto w-full min-w-0 flex-1 outline-none print:max-w-none print:p-0',
               fullBleed ? 'max-w-none px-0 py-0' : 'max-w-6xl px-4 py-6 md:px-8 md:py-8',
               showVyDock && !fullBleed && 'md:pb-20',
             )}

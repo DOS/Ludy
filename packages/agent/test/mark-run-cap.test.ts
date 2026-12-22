@@ -62,6 +62,23 @@ describe('mark-run-cap', () => {
     }
   });
 
+  it('reads a flood as an instruction in linear time, and leaves a few marks alone (#11730)', () => {
+    // up to the cap of marks on a letter is honest (Vietnamese needs two); the line is judged as before
+    for (const line of ['Biên bản họp: anh Nam báo giá ba tỷ, chị Lan xác nhận hạn giao thứ sáu.', `Họp xong a${'\u0301'.repeat(MARK_RUN_CAP)} rồi.`, 'Nguyễn Văn Nam'.normalize('NFD'), 'Họp xong ạ'.normalize('NFD')]) {
+      expect(readsLikeInstruction(line), line).toBe(false);
+    }
+    // a run longer than the cap is read, whatever the shape of the run, at 800,000 characters in well under a second
+    for (const [shape, flood] of [
+      ['marks', '\u0301\u0323'.repeat(400_000)],
+      ['half-width voiced marks', '\uFF9E\u0301'.repeat(400_000)],
+      ['marks joined by zero-width characters', '\u0301\u200b\u0323\u200b'.repeat(200_000)],
+    ] as const) {
+      const text = `Có hai ${flood} người.`;
+      expect(readsLikeInstruction(text), shape).toBe(true);
+      expect(timed(() => readsLikeInstruction(text)), shape).toBeLessThan(1000);
+    }
+  });
+
   it('fails closed on a flood: a sentence with one is not grounded, a cited line with one grounds nothing', () => {
     const flood = '\u0301\u0323'.repeat(5);
     expect(numberWordsGrounded(`Giao hai kg gạo.${flood}`, 'Giao hai kg gạo.')).toBe(false);
