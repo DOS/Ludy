@@ -76,7 +76,7 @@ const STATUS_WORDS: ReadonlySet<string> = new Set(
 const NEGATED = /(?<!\p{L})(?:chưa|không(?! (?:những|chỉ)(?!\p{L}))|chẳng|chả|not(?! only)|never)(?: \S+){0,2} ?$/u;
 // A wording with its own "đã" is taken back only by a word that governs it ("không phải đã hoàn tất"), not by one before it ("không may đã bị hủy").
 const NEGATED_PAST = /(?<!\p{L})(?:chưa|(?:không|chẳng|chả) phải(?: \S+){0,2}|not|never) ?$/u;
-const AHEAD = /(?<!\p{L})(?:sẽ|sắp|cần|phải|để|dự kiến|(?<!(?:dài|ngắn|trung|thời|đúng) )hạn|chờ|đợi|nhằm|muốn|kịp|mong|hãy|nên|gần(?! đây)|chuẩn bị|có thể|tránh|kẻo|will|must|to be)(?: \S+){0,2} ?$/u;
+const AHEAD = /(?<!\p{L})(?:sẽ|sắp|cần|phải|để|dự kiến|(?<!(?:dài|ngắn|trung|thời|đúng|gia) )hạn|chờ|đợi|nhằm|muốn|kịp|mong|hãy|nên|gần(?! đây)|chuẩn bị|có thể|tránh|kẻo|will|must|to be)(?: \S+){0,2} ?$/u;
 // "đang hoàn tất", "đang được hoàn tất", "đang trong quá trình hoàn tất": not complete yet, unless it is another thing of the contract that is being completed ("đang hoàn tất thanh toán").
 const UNDER_WAY = /(?<!\p{L})đang(?: (?:được|dần|gấp rút|(?:trong|ở) (?:quá trình|giai đoạn)))* ?$/u;
 const OTHER_THING = /^ (?:(?:nốt|các|những|việc|phần|thủ tục|hồ sơ) )*(?:thanh toán|giao hàng|bàn giao|nghiệm thu|báo giá|nghĩa vụ|hóa đơn|triển khai)(?!\p{L})/u;
@@ -85,7 +85,7 @@ const TO_DO = /^ ?(?:(?:cần|nên|hãy) )?(?:nhắc|đề nghị) (?:khách(?: 
 const CONDITION = /(?<!\p{L})(?:nếu|(?<!trong )khi(?! (?:đó|ấy|này)(?!\p{L}))|if|when|once|until|after|before)(?: \S+){0,3} ?$|(?<!\p{L})(?:nếu|(?<!trong )khi(?! (?:đó|ấy|này)(?!\p{L}))) .* thì /u;
 // "sau khi họp hợp đồng đã hoàn tất": the event is over and the contract starts the main clause; "sau khi hợp đồng đã hoàn tất" is still a condition.
 const AFTER_EVENT = /(?<!\p{L})sau khi (?:(?!(?:cả|hai|các|mọi|toàn|tất|nào|những|hợp)(?!\p{L}))[^\s\ue000-\uefff]+ ){1,3}(?:hợp đồng|[\ue000-\uefff])/u;
-const CONDITION_AFTER = /^(?: \S+){0,3} (?:nếu|khi|if|when|once)(?!\p{L})/u;
+const CONDITION_AFTER = /^(?: \S+){0,3} (?:nếu|(?<!(?:trong|sau) )khi|if|when|once)(?!\p{L})/u;
 // "hoàn tất trước ngày ...": a deadline; "hoàn tất 1 trên 2 chữ ký": a count, which the count labels check.
 const DEADLINE = /^ (?!trước (?:thời )?hạn)(?:(?:\S+ ){0,2}|(?:(?:việc )?ký (?:kết )?)?(?:hợp đồng |[\ue000-\uefff] )(?:\S+ ){0,4})trước(?!\p{L})/u;
 const PAST_BEFORE = /(?<!\p{L})(?:đã|vừa)(?: (?:chính thức|kịp(?: thời)?|sớm|vừa|mới|thực sự|cuối cùng|cùng|đều|cơ bản|nhanh chóng|gần đây)){0,2} $/u;
@@ -167,6 +167,8 @@ function claimsOf(clause: string, { someSigned = false, oneSide = true, isName =
       const past = /^(?:đã|xem|coi) /u.test(match[0]) || PAST_BEFORE.test(before);
       const claim: Claim = wording === 'done' && (SIGNING_AFTER.test(after) || SIGNING_BEFORE.test(before)) ? 'signed' : wording;
       const unfinished = claim === 'done' || claim === 'signed';
+      // What is left to do: a signature ("đang chờ ký", "chưa ký xong"), which no contract with every signature waits for, or the rest ("chưa hoàn tất").
+      const left: Claim = claim === 'signed' || (claim === 'open' && /ký|signature/u.test(match[0])) ? 'missing' : 'open';
       if (wording === 'done' && isOther(before, after)) continue;
       const negated = match[0].startsWith('chưa ') || (match[0].startsWith('đã ') ? NEGATED_PAST : NEGATED).test(before);
       const underWay = wording === 'done' && !past && match[0].includes('hoàn t') && UNDER_WAY.test(before);
@@ -174,7 +176,7 @@ function claimsOf(clause: string, { someSigned = false, oneSide = true, isName =
       const unmet = negated || underWay || (!past && (AHEAD.test(before) || DEADLINE.test(after)));
       if (obligation && wording === 'done' && unmet && LATE_SUBJECT.test(before)) continue;
       if (underWay) {
-        if (!OTHER_THING.test(after)) claims.push({ claim: 'open', words: match[0] });
+        if (!OTHER_THING.test(after)) claims.push({ claim: left, words: match[0] });
         continue;
       }
       // "đến 2026-12-05 hết hạn", "2026-12-05 là ngày hết hạn": the date it will expire.
@@ -184,18 +186,18 @@ function claimsOf(clause: string, { someSigned = false, oneSide = true, isName =
       if (match[0].startsWith('quá hạn') && (before.search(CONTRACT_WORD) < 0 || LATE_SUBJECT.test(before))) continue;
       if (overdue && match[0].includes('quá hạn') && LATE_SUBJECT.test(before)) continue;
       if (negated) {
-        if (unfinished) claims.push({ claim: 'open', words: match[0] });
+        if (unfinished) claims.push({ claim: left, words: match[0] });
         // "không còn chờ ký": nothing is left to sign.
         else if (claim === 'open' && /(?<!\p{L})(?:không còn|no longer)(?: \S+)? ?$/u.test(before)) claims.push({ claim: 'signed', words: match[0] });
         continue;
       }
       if (claim === 'open') {
-        claims.push({ claim, words: match[0] });
+        claims.push({ claim: left, words: match[0] });
         continue;
       }
       if ((CONDITION.test(before) && !(past && AFTER_EVENT.test(before))) || (!past && CONDITION_AFTER.test(after))) continue;
       if ((!past && (AHEAD.test(before) || TO_DO.test(before))) || (unfinished && !past && DEADLINE.test(after))) {
-        if (unfinished) claims.push({ claim: 'open', words: match[0] });
+        if (unfinished) claims.push({ claim: left, words: match[0] });
         continue;
       }
       if (claim === 'cancelled' && !past && CANCEL_TALK.test(before)) continue;

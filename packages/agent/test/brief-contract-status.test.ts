@@ -415,6 +415,14 @@ describe('the status of an eSign contract in a brief sentence (#11775)', () => {
     all(['Không phải hợp đồng đã hoàn tất.'], [contract('Bơ', NOBODY)], true);
   });
 
+  it('reads "after" and "while" as no condition, a renewal as no deadline, and a wait for signatures against the count', () => {
+    all(['Hợp đồng bị hủy sau khi khách đổi ý.', 'Hợp đồng bơ bị hủy trong khi khách chưa thanh toán.', 'Hợp đồng được ký kết sau khi hai bên thống nhất giá.'], [contract('Bơ', NOBODY)], false);
+    all(['Hợp đồng gia hạn bị hủy.', 'Hợp đồng gia hạn có hiệu lực.'], [contract('Gia hạn thuê kho', NOBODY)], false);
+    all(['Hợp đồng gia hạn có hiệu lực.'], [contract('Gia hạn thuê kho', DONE)], true);
+    all(['Hợp đồng đang chờ ký.', 'Hợp đồng còn thiếu chữ ký.', 'Hợp đồng chưa ký xong.'], [contract('Bơ', EVERYBODY)], false);
+    all(['Hợp đồng chưa hoàn tất.', 'Hợp đồng đã ký xong nhưng chưa hoàn tất.'], [contract('Bơ', EVERYBODY)], true);
+  });
+
   it('stays fast on a repeated wording and refuses a text no brief holds', () => {
     const facts = [contract('Hợp đồng bơ', DONE), contract('Hợp đồng sữa', NOBODY)];
     const start = performance.now();
