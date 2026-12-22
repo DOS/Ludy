@@ -29,7 +29,6 @@ import {
 } from '@ludy/kernel-contract';
 import { TooltipProvider } from '@ludy/ui/components/tooltip';
 import { act, type ReactNode } from 'react';
-import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -307,6 +306,19 @@ vi.mock('../src/lib/api.ts', async () => {
     getCurrentOrg: () => 'demo-org',
   };
 });
+
+const fakeValueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+function setFakeInputValue(node: FakeDomNode, nextValue: string): void {
+  fakeValueSetter.call(node, nextValue);
+  node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+}
+
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
 
 const {
   ProjectBudgetLinesCard,
@@ -695,13 +707,11 @@ describe('Wave 37A Slice 2: ProjectBudgetLinesCard & 5-state variance pills (#11
     const nameInput = container.querySelector('[data-testid="budget-line-name-input"]');
     expect(nameInput).not.toBeNull();
     await act(async () => {
-      nameInput!.value = 'Dây cáp điện nâng cấp';
-      nameInput!.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
-      nameInput!.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+      setFakeInputValue(nameInput!, 'Dây cáp điện nâng cấp');
       await flushAsync();
     });
 
-    const form = container.querySelector('[data-testid="budget-line-form-dialog"] form');
+    const form = nameInput!.closest('form');
     expect(form).not.toBeNull();
     await act(async () => {
       form!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
@@ -724,13 +734,11 @@ describe('Wave 37A Slice 2: ProjectBudgetLinesCard & 5-state variance pills (#11
     const plannedInput = container.querySelector('[data-testid="budget-line-planned-amount-input"]');
     expect(plannedInput).not.toBeNull();
     await act(async () => {
-      plannedInput!.value = '';
-      plannedInput!.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
-      plannedInput!.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+      setFakeInputValue(plannedInput!, '');
       await flushAsync();
     });
 
-    const form2 = container.querySelector('[data-testid="budget-line-form-dialog"] form');
+    const form2 = plannedInput!.closest('form');
     expect(form2).not.toBeNull();
     await act(async () => {
       form2!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
