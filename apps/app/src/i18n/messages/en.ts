@@ -35746,6 +35746,11 @@ export const en = {
       stockMoveRequiredError: 'Please select an outbound stock move to link.',
       exchangeRateInvalidError: 'Exchange rate must be a valid positive number.',
       returnExceedsError: 'Return quantity exceeds remaining quantity.',
+      catalogSearchLabel: 'Search stock items by code or name',
+      catalogSearchPlaceholder: 'Type SKU or item name...',
+      catalogLoadError: 'Could not load Finance warehouse catalog.',
+      lotTrackedDirectHint: 'This stock item tracks lots/expiry. Record the outbound stock move with its lot in Finance, then use "Link stock-out move" to attach it to this project.',
+      switchToLinkMoveBtn: 'Switch to Link stock-out move',
     },
     workOrders: {
       sectionTitle: 'Subcontractors / Freelancers',

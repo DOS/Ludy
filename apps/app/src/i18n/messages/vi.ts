@@ -35770,6 +35770,11 @@ export const vi = {
       stockMoveRequiredError: 'Vui lòng chọn phiếu xuất kho cần liên kết.',
       exchangeRateInvalidError: 'Tỷ giá quy đổi phải là số dương hợp lệ.',
       returnExceedsError: 'Số lượng hoàn nhập vượt quá số lượng còn lại.',
+      catalogSearchLabel: 'Tìm mặt hàng theo mã hoặc tên',
+      catalogSearchPlaceholder: 'Nhập mã hàng hoặc tên vật tư...',
+      catalogLoadError: 'Không thể tải danh mục kho Tài chính.',
+      lotTrackedDirectHint: 'Mặt hàng này quản lý theo lô/hạn dùng. Hãy lập phiếu xuất kho chọn lô bên Tài chính rồi dùng mục "Liên kết phiếu xuất kho" để gắn vào dự án.',
+      switchToLinkMoveBtn: 'Chuyển sang Liên kết phiếu xuất kho',
     },
     workOrders: {
       sectionTitle: 'Thầu phụ / CTV ngoài',

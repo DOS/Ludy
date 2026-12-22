@@ -764,7 +764,7 @@ export const projectMaterialFinanceCatalog = defineQuery({
         const movesRes = await ctx.query<StockMove[]>('finance.stock_move.list', {
           itemId: input.itemId,
           ...(input.warehouseId ? { warehouseId: input.warehouseId } : {}),
-          limit: 50,
+          limit: 500,
         });
         if (movesRes.status === 'ok' && movesRes.value.length > 0) {
           const candidates = movesRes.value.filter(
@@ -908,8 +908,8 @@ export const projectMaterialIssue = defineCommand({
       });
 
       let effectiveCard = await readFinanceStockCard(ctx, input.financeStockItemId, initialMonth);
-      const foundInInitialMonth = effectiveCard?.moves.some((m) => m.id === recorded.id) ?? false;
-      if (!foundInInitialMonth) {
+      const moveInInitialCard = effectiveCard?.moves.find((m) => m.id === recorded.id);
+      if (!moveInInitialCard) {
         // Finance may advance move_date past a closed period or confirmed stock count; align issued_on and costing month.
         const movesRes = await ctx.query<StockMove[]>('finance.stock_move.list', {
           itemId: input.financeStockItemId,
@@ -924,7 +924,8 @@ export const projectMaterialIssue = defineCommand({
           financeWarehouseId = input.financeWarehouseId ?? null;
         }
       } else {
-        financeWarehouseId = input.financeWarehouseId ?? null;
+        issuedOn = moveInInitialCard.date;
+        financeWarehouseId = moveInInitialCard.warehouseId ?? input.financeWarehouseId ?? null;
       }
 
       const card = effectiveCard ?? preCard;
@@ -1410,6 +1411,14 @@ export const projectMaterialReturn = defineCommand({
       );
     }
 
+    if (input.returnedOn < existing.issued_on) {
+      throw new DomainError(
+        'PROJECT_MATERIAL_RETURN_BEFORE_ISSUE',
+        422,
+        'Ngày hoàn nhập không thể trước ngày xuất vật tư',
+      );
+    }
+
     let returnQtyDec: InstanceType<typeof Decimal>;
     if (input.returnKind === 'void') {
       if (returnedBeforeDec.greaterThan(ZERO)) {
@@ -1474,8 +1483,33 @@ export const projectMaterialReturn = defineCommand({
       isOrgAdmin &&
       input.syncFinanceStock !== false;
 
+    // Look up the original Finance move before any stock write so we detect Finance-side reversals
+    // (avoiding double-return inbound moves or 409 STOCK_MOVE_REVERSED on void) and inherit lotId.
+    let origMove: StockMove | undefined;
+    if (
+      existing.source_kind === 'finance_stock' &&
+      financeOn &&
+      existing.finance_stock_item_id !== null &&
+      existing.finance_stock_move_id !== null
+    ) {
+      try {
+        const origMovesRes = await ctx.query<StockMove[]>('finance.stock_move.list', {
+          itemId: existing.finance_stock_item_id,
+          limit: 500,
+        });
+        if (origMovesRes.status === 'ok') {
+          origMove = origMovesRes.value.find((m) => m.id === existing.finance_stock_move_id);
+        }
+      } catch (err) {
+        if (!(err instanceof DomainError && (err.status === 403 || err.status === 404))) {
+          throw err;
+        }
+      }
+    }
+    const origMoveAlreadyReversed = origMove?.reversed === true;
+
     let financeReturnMoveId: string | null = null;
-    if (shouldSyncFinance) {
+    if (shouldSyncFinance && !origMoveAlreadyReversed) {
       if (input.returnKind === 'void' && existing.finance_stock_move_id !== null) {
         const reason = sliceUtf16Safe(
           sanitizeFinanceText(returnNote ?? `Hủy xuất vật tư dự án ${project.name}`),
@@ -1487,19 +1521,7 @@ export const projectMaterialReturn = defineCommand({
         });
         financeReturnMoveId = reversed.id;
       } else if (existing.finance_stock_item_id !== null) {
-        let lotId = input.financeLotId ?? null;
-        if (!lotId && existing.finance_stock_move_id !== null) {
-          const origMovesRes = await ctx.query<StockMove[]>('finance.stock_move.list', {
-            itemId: existing.finance_stock_item_id,
-            limit: 500,
-          });
-          if (origMovesRes.status === 'ok') {
-            const origMove = origMovesRes.value.find((m) => m.id === existing.finance_stock_move_id);
-            if (origMove?.lotId) {
-              lotId = origMove.lotId;
-            }
-          }
-        }
+        const lotId = input.financeLotId ?? origMove?.lotId ?? null;
         const inbound = await ctx.run<{ id: string }>('finance.stock_move.record', {
           itemId: existing.finance_stock_item_id,
           date: input.returnedOn,
@@ -1510,6 +1532,13 @@ export const projectMaterialReturn = defineCommand({
         financeReturnMoveId = inbound.id;
       }
     }
+
+    const financeMoveReversedByVoid = input.returnKind === 'void' && financeReturnMoveId !== null;
+    const shouldReleaseFinanceMoveLink =
+      input.returnKind === 'void' &&
+      existing.finance_stock_move_id !== null &&
+      !financeMoveReversedByVoid &&
+      !origMoveAlreadyReversed;
 
     const nextReturnedDec = returnedBeforeDec.plus(returnQtyDec);
     const nextReturnedFixed = nextReturnedDec.toDecimalPlaces(6, Decimal.ROUND_HALF_UP).toFixed(6);
@@ -1557,6 +1586,7 @@ export const projectMaterialReturn = defineCommand({
       .set({
         returned_quantity: nextReturnedFixed,
         status: nextStatus,
+        ...(shouldReleaseFinanceMoveLink ? { finance_stock_move_id: null } : {}),
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -1599,6 +1629,8 @@ export const projectMaterialReturn = defineCommand({
       quantity: materialReturn.quantity,
       status: issue.status,
       financeSynced: financeReturnMoveId !== null,
+      financeMoveAlreadyReversed: origMoveAlreadyReversed,
+      releasedFinanceStockMoveId: shouldReleaseFinanceMoveLink ? existing.finance_stock_move_id : null,
       financeReturnMoveId,
       returnNote: auditValue(PROJECT_MATERIAL_RETURN, 'return_note', materialReturn.returnNote),
     });

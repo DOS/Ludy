@@ -35,6 +35,7 @@ import {
   type ProjectMaterialReturnResult,
   type ProjectMaterialSyncFinanceCostsResult,
   type ProjectPortfolioProfitabilityResult,
+  type ProjectRetainerMonthEndConsoleResult,
   type StockItem,
   type TodayItem,
 } from '@ludy/kernel-contract';
@@ -826,7 +827,165 @@ suite('Wave 36C Slice 2: Project Materials & Warehouse Stock Consumption Bridge 
     expect(usdIssued.issue.unitCost).toBe('10.0000');
     expect(usdIssued.issue.netCostAmount).toBe('20.0000');
 
-    // 9. RBAC & RLS isolation: plainMember & viewer get 403; non-member on private projB & cross-org get 404.
+    // 9. returnedOn < issuedOn is rejected with 422 PROJECT_MATERIAL_RETURN_BEFORE_ISSUE.
+    await expectErrorCode(
+      execFull(org.orgId, owner.userId, 'projects.material.return', {
+        projectId: projUsd.id,
+        issueId: usdIssued.issue.id,
+        returnKind: 'partial_return',
+        returnedOn: '2026-10-04',
+        quantity: '1',
+      }),
+      'PROJECT_MATERIAL_RETURN_BEFORE_ISSUE',
+    );
+
+    // 10. Non-admin link -> void (no Finance sync) releases finance_stock_move_id so it can be relinked to another project.
+    const relinkableMove = await execFull<{ id: string }>(org.orgId, owner.userId, 'finance.stock_move.record', {
+      itemId: stockItem.id,
+      date: '2026-10-06',
+      quantity: '-1',
+    });
+    const wrongLink = await execFull<ProjectMaterialIssueMutateResult>(
+      org.orgId,
+      pmMember.userId,
+      'projects.material.link_finance_move',
+      {
+        projectId: projA.id,
+        financeStockItemId: stockItem.id,
+        financeStockMoveId: relinkableMove.id,
+      },
+    );
+    const pmVoid = await execFull<ProjectMaterialReturnResult>(
+      org.orgId,
+      pmMember.userId,
+      'projects.material.return',
+      {
+        projectId: projA.id,
+        issueId: wrongLink.issue.id,
+        returnKind: 'void',
+        returnedOn: '2026-10-06',
+        returnNote: 'Liên kết nhầm dự án',
+      },
+    );
+    expect(pmVoid.financeSynced).toBe(false);
+    expect(pmVoid.issue.status).toBe('voided');
+    expect(pmVoid.issue.financeStockMoveId).toBeNull();
+
+    // Relinking the same live Finance stock-out move to projB succeeds cleanly!
+    const relinked = await execFull<ProjectMaterialIssueMutateResult>(
+      org.orgId,
+      owner.userId,
+      'projects.material.link_finance_move',
+      {
+        projectId: projB.id,
+        financeStockItemId: stockItem.id,
+        financeStockMoveId: relinkableMove.id,
+      },
+    );
+    expect(relinked.issue.financeStockMoveId).toBe(relinkableMove.id);
+
+    // 11. Accountant reverses Finance moves directly -> admin void & full_return succeed with financeSynced=false and zero double-return!
+    const revIssueVoid = await execFull<ProjectMaterialIssueMutateResult>(
+      org.orgId,
+      owner.userId,
+      'projects.material.issue',
+      {
+        projectId: projB.id,
+        sourceKind: 'finance_stock',
+        financeStockItemId: stockItem.id,
+        issuedOn: '2026-10-07',
+        quantity: '2',
+      },
+    );
+    const revIssueFull = await execFull<ProjectMaterialIssueMutateResult>(
+      org.orgId,
+      owner.userId,
+      'projects.material.issue',
+      {
+        projectId: projB.id,
+        sourceKind: 'finance_stock',
+        financeStockItemId: stockItem.id,
+        issuedOn: '2026-10-07',
+        quantity: '1',
+      },
+    );
+    await execFull(org.orgId, adminUser.userId, 'finance.stock_move.reverse', {
+      moveId: revIssueVoid.issue.financeStockMoveId!,
+      reason: 'Kế toán đảo trực tiếp trên sổ kho',
+    });
+    await execFull(org.orgId, adminUser.userId, 'finance.stock_move.reverse', {
+      moveId: revIssueFull.issue.financeStockMoveId!,
+      reason: 'Kế toán đảo trực tiếp trước khi dự án hoàn nhập',
+    });
+    const onHandAfterFinanceRev = (
+      await queryFull<StockItem[]>(org.orgId, owner.userId, 'finance.stock_item.list', {})
+    ).find((i) => i.id === stockItem.id)?.onHand;
+
+    const voidAfterFinRev = await execFull<ProjectMaterialReturnResult>(
+      org.orgId,
+      owner.userId,
+      'projects.material.return',
+      {
+        projectId: projB.id,
+        issueId: revIssueVoid.issue.id,
+        returnKind: 'void',
+        returnedOn: '2026-10-08',
+      },
+    );
+    expect(voidAfterFinRev.financeSynced).toBe(false);
+    expect(voidAfterFinRev.issue.status).toBe('voided');
+
+    const fullAfterFinRev = await execFull<ProjectMaterialReturnResult>(
+      org.orgId,
+      owner.userId,
+      'projects.material.return',
+      {
+        projectId: projB.id,
+        issueId: revIssueFull.issue.id,
+        returnKind: 'full_return',
+        returnedOn: '2026-10-08',
+      },
+    );
+    expect(fullAfterFinRev.financeSynced).toBe(false);
+    expect(fullAfterFinRev.issue.status).toBe('fully_returned');
+
+    // Finance stock onHand must remain unchanged (zero double-return inbound moves).
+    const onHandAfterProjectReturns = (
+      await queryFull<StockItem[]>(org.orgId, owner.userId, 'finance.stock_item.list', {})
+    ).find((i) => i.id === stockItem.id)?.onHand;
+    expect(onHandAfterProjectReturns).toBe(onHandAfterFinanceRev);
+
+    // 12. Retainer month-end console includes net material cost in totalCostAmount & netMarginAmount.
+    const retainerProj = await execFull<{ id: string }>(org.orgId, owner.userId, 'projects.project.create', {
+      name: 'Bảo trì Retainer 2026-10',
+      billingMode: 'retainer',
+      budgetCurrency: 'VND',
+      retainerCadence: 'monthly',
+      retainerFeeAmount: '10000000',
+      retainerFeeCurrency: 'VND',
+      retainerHoursCap: '40',
+    });
+    await execFull<ProjectMaterialIssueMutateResult>(org.orgId, owner.userId, 'projects.material.issue', {
+      projectId: retainerProj.id,
+      sourceKind: 'manual',
+      itemName: 'Vật tư bảo trì định kỳ',
+      unit: 'bộ',
+      issuedOn: '2026-10-10',
+      quantity: '2',
+      unitCost: '750000',
+    });
+    const retainerConsole = await queryFull<ProjectRetainerMonthEndConsoleResult>(
+      org.orgId,
+      owner.userId,
+      'projects.retainer.month_end_console',
+      { billingMonth: '2026-10' },
+    );
+    const retainerRow = retainerConsole.rows.find((r) => r.projectId === retainerProj.id);
+    expect(retainerRow).toBeDefined();
+    expect(retainerRow?.totalCostAmount).toBe('1500000');
+    expect(retainerRow?.netMarginAmount).toBe('8500000');
+
+    // 13. RBAC & RLS isolation: plainMember & viewer get 403; non-member on private projB & cross-org get 404.
     await expectErrorCode(
       queryFull(org.orgId, plainMember.userId, 'projects.material.list', { projectId: projA.id }),
       'FORBIDDEN',

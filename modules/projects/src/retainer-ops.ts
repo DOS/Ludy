@@ -238,6 +238,13 @@ interface ConsoleDailyExpenseRow {
   expense_amount: string;
 }
 
+interface ConsoleDailyMaterialRow {
+  project_id: string;
+  work_date: string;
+  currency: ProjectBudgetCurrency;
+  material_amount: string;
+}
+
 interface ConsoleSopReadinessRow {
   kind: 'playbook' | 'template' | 'spawned_template';
   project_id: string;
@@ -424,8 +431,8 @@ export async function loadRetainerMonthEndConsole(
       new Set(projects.map((p) => p.owner_user_id).filter((id): id is string => id !== null)),
     );
 
-    // Queries 3, 4, 5, 6 in parallel (total <= 6 SQL queries across the entire handler).
-    const [{ rows: timeRows }, { rows: expenseRows }, { rows: sopReadinessRows }, ownerProfiles] =
+    // Queries 3, 4, 4b, 5, 6 in parallel.
+    const [{ rows: timeRows }, { rows: expenseRows }, { rows: materialRows }, { rows: sopReadinessRows }, ownerProfiles] =
       await Promise.all([
         // Query 3: Batched daily time + labor cost with mandatory LE task visibility check.
         sql<ConsoleDailyTimeRow>`
@@ -478,6 +485,29 @@ export async function loadRetainerMonthEndConsole(
             AND pe.incurred_on >= ${minCurrentStartOn}::date
             AND pe.incurred_on <= ${maxCurrentEndOn}::date
           GROUP BY pe.project_id, 2, pe.currency`.execute(ctx.trx),
+
+        // Query 4b: Batched net non-voided project material costs grouped by currency (matched strictly to canonicalCurrency in JS).
+        sql<ConsoleDailyMaterialRow>`
+          SELECT
+            pmi.project_id,
+            pmi.issued_on::text AS work_date,
+            pmi.currency,
+            COALESCE(
+              pg_catalog.sum(
+                pg_catalog.round(
+                  pg_catalog.greatest(pmi.quantity - pmi.returned_quantity, 0) * pmi.unit_cost,
+                  4
+                )
+              ),
+              0
+            )::text AS material_amount
+          FROM ludy_projects.project_material_issue pmi
+          WHERE pmi.org_id = ${ctx.orgId}::uuid
+            AND pmi.project_id = ANY(${projectIds}::uuid[])
+            AND pmi.status <> 'voided'
+            AND pmi.issued_on >= ${minCurrentStartOn}::date
+            AND pmi.issued_on <= ${maxCurrentEndOn}::date
+          GROUP BY pmi.project_id, 2, pmi.currency`.execute(ctx.trx),
 
         // Query 5: Combined next-month SOP playbook & retainer template readiness (single UNION ALL).
         // Matches both manual retainer-ops runs (`retainer-ops:<periodKey>`) and scheduled worker runs (`sched:<playbookId>:<periodKey>`).
@@ -555,6 +585,16 @@ export async function loadRetainerMonthEndConsole(
       if (!bucket) {
         bucket = [];
         expenseByProject.set(row.project_id, bucket);
+      }
+      bucket.push(row);
+    }
+
+    const materialByProject = new Map<string, ConsoleDailyMaterialRow[]>();
+    for (const row of materialRows) {
+      let bucket = materialByProject.get(row.project_id);
+      if (!bucket) {
+        bucket = [];
+        materialByProject.set(row.project_id, bucket);
       }
       bucket.push(row);
     }
@@ -664,6 +704,18 @@ export async function loadRetainerMonthEndConsole(
         }
       }
 
+      const projectMaterialRows = materialByProject.get(project.id) ?? [];
+      let materialCostDec: DecimalValue = ZERO;
+      for (const m of projectMaterialRows) {
+        if (
+          m.currency === canonicalCurrency &&
+          m.work_date >= cycleWindow.startOn &&
+          m.work_date <= cycleWindow.endOn
+        ) {
+          materialCostDec = materialCostDec.plus(money(m.material_amount));
+        }
+      }
+
       // Compute carryInHours: snapshot on materialized milestone, or deterministic preview from prior cycle.
       let carryInHours = '0.00';
       if (currentMilestone) {
@@ -723,7 +775,7 @@ export async function loadRetainerMonthEndConsole(
             : currentMilestone.billable_amount
           : project.retainer_fee_amount;
       const feeDec = rawFee !== null ? money(rawFee) : null;
-      const totalCostDec = laborCostDec.plus(directExpenseDec);
+      const totalCostDec = laborCostDec.plus(directExpenseDec).plus(materialCostDec);
       const netMarginDec = feeDec !== null ? feeDec.minus(totalCostDec) : null;
 
       let feeAmount: string | null = null;

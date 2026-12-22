@@ -263,6 +263,7 @@ export function ProjectMaterialsCard({
   const [syncRateInput, setSyncRateInput] = useState('');
   const [syncError, setSyncError] = useState<string | null>(null);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const [catalogSearch, setCatalogSearch] = useState('');
   const [expandedHistoryIds, setExpandedHistoryIds] = useState<ReadonlySet<string>>(() => new Set());
   const mountedRef = useRef(true);
 
@@ -289,6 +290,7 @@ export function ProjectMaterialsCard({
     setSyncRateInput('');
     setSyncError(null);
     setSyncNotice(null);
+    setCatalogSearch('');
     setExpandedHistoryIds(new Set());
   }, [projectId]);
 
@@ -324,10 +326,12 @@ export function ProjectMaterialsCard({
     (issueOpen || syncRateOpen || Boolean(summary?.hasProvisionalCost)) &&
     initialCatalogData === undefined;
 
+  const trimmedCatalogSearch = catalogSearch.trim();
   const catalogQueryOptions = orpc.projects.materials.financeCatalog.queryOptions({
     input: {
       projectId,
       month: catalogMonth,
+      ...(trimmedCatalogSearch !== '' ? { search: trimmedCatalogSearch } : {}),
       ...(issueDraft.warehouseId !== '' ? { warehouseId: issueDraft.warehouseId } : {}),
       ...(issueDraft.mode === 'link_move' && issueDraft.financeStockItemId !== ''
         ? { itemId: issueDraft.financeStockItemId }
@@ -512,6 +516,10 @@ export function ProjectMaterialsCard({
       if (issueDraft.financeStockItemId === '') {
         setIssueError(t('stockItemRequiredError'));
         focusFirstInvalid(issueFormRef.current);
+        return;
+      }
+      if (selectedCatalogItem?.trackLots) {
+        setIssueError(t('lotTrackedDirectHint'));
         return;
       }
       if (!POSITIVE_QTY_6_RE.test(quantity)) {
@@ -1169,10 +1177,41 @@ export function ProjectMaterialsCard({
             </div>
           ) : (
             <div className="space-y-3">
+              {catalogQuery.isError && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2">
+                  <ErrorText>
+                    {t('catalogLoadError')} {errorMessage(catalogQuery.error)}
+                  </ErrorText>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="min-h-11 text-xs md:min-h-8"
+                    onClick={() => void catalogQuery.refetch()}
+                  >
+                    {t('retryBtn')}
+                  </Button>
+                </div>
+              )}
               {catalogQuery.isPending && !catalogData ? (
                 <RowsSkeleton rows={2} />
               ) : (
                 <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="space-y-1 sm:col-span-2">
+                    <Label htmlFor={`${idPrefix}-catalog-search`} className="text-xs">
+                      {t('catalogSearchLabel')}
+                    </Label>
+                    <Input
+                      id={`${idPrefix}-catalog-search`}
+                      type="search"
+                      maxLength={120}
+                      value={catalogSearch}
+                      placeholder={t('catalogSearchPlaceholder')}
+                      onChange={(e) => setCatalogSearch(e.target.value)}
+                      className="min-h-11 text-xs"
+                      data-testid="material-catalog-search-input"
+                    />
+                  </div>
                   <div className="space-y-1">
                     <Label htmlFor={`${idPrefix}-warehouse`} className="text-xs">
                       {t('warehouseLabel')}
@@ -1256,6 +1295,27 @@ export function ProjectMaterialsCard({
                         </Badge>
                       )}
                     </div>
+                  )}
+
+                  {issueDraft.mode === 'finance_stock' && selectedCatalogItem?.trackLots && (
+                    <Alert className="border-warning/40 bg-warning/10 sm:col-span-2" data-testid="material-lot-tracked-hint">
+                      <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs text-foreground">
+                        <span>{t('lotTrackedDirectHint')}</span>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="min-h-11 text-xs md:min-h-8"
+                          onClick={() => {
+                            setIssueError(null);
+                            issueIdempotencyRef.current.rotate();
+                            setIssueDraft((prev) => ({ ...prev, mode: 'link_move', financeStockMoveId: '' }));
+                          }}
+                        >
+                          {t('switchToLinkMoveBtn')}
+                        </Button>
+                      </AlertDescription>
+                    </Alert>
                   )}
 
                   {issueDraft.mode === 'finance_stock' ? (
@@ -1387,6 +1447,7 @@ export function ProjectMaterialsCard({
             <Button
               type="submit"
               className="min-h-11 text-xs"
+              disabled={issueDraft.mode === 'finance_stock' && Boolean(selectedCatalogItem?.trackLots)}
               loading={issueMutation.isPending || linkMoveMutation.isPending}
               data-testid="material-issue-submit-btn"
             >
