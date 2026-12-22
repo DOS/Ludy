@@ -4,8 +4,17 @@
 
 import type { LudyClient } from '@ludy/client';
 import type { MessageKey } from '../../i18n.ts';
-import { formatMoney, isPositiveMoney, isZeroMoney, type Locale } from '../approvals/format.ts';
+import { isPositiveMoney, isZeroMoney, type Locale } from '../approvals/format.ts';
 import { readErrorCodeAndStatus } from '../approvals/model.ts';
+import {
+  formatHrMoney,
+  formatSignedHrMoneyDelta,
+  isGlobalHrPack,
+  resolveHrCurrency,
+  resolveHrLocalizationPack,
+  subtractNonNegativeDecimalStrings,
+  type HrLocalizationPack,
+} from './currency.ts';
 import {
   addDecimalStrings,
   classifyHrActionError,
@@ -111,18 +120,7 @@ export function formatSignedVndDelta(
   locale: Locale = 'vi',
   currency = 'VND',
 ): string {
-  const code = currency.trim().toUpperCase() || 'VND';
-  if (!raw || isZeroMoney(raw)) return formatMoney('0', code, locale);
-  const trimmed = raw.trim();
-  const match = DECIMAL_RE.exec(trimmed);
-  if (!match) return trimmed;
-  const neg = Boolean(match[1]);
-  const absRaw = neg ? trimmed.slice(1) : trimmed;
-  const formattedAbs = formatMoney(absRaw, code, locale);
-  if (formattedAbs === formatMoney('0', code, locale)) {
-    return formattedAbs;
-  }
-  return `${neg ? '-' : '+'}${formattedAbs}`;
+  return formatSignedHrMoneyDelta(raw, currency, locale);
 }
 
 export function formatSignedPercent(
@@ -199,6 +197,20 @@ interface PayslipInsuranceFundItem {
   employee: string;
 }
 
+export type PayslipAppliedDeductionKind =
+  | 'withholding_tax'
+  | 'benefit_deduction'
+  | 'other_deduction';
+
+export interface PayslipAppliedDeductionItem {
+  ruleId: string;
+  code: string;
+  label: string;
+  kind: PayslipAppliedDeductionKind;
+  calcMode: 'flat' | 'pct_of_gross';
+  amount: string;
+}
+
 interface PayslipBreakdownView {
   baseWage: string;
   allowances: PayslipAllowanceItem[];
@@ -222,6 +234,7 @@ interface PayslipBreakdownView {
   deductionDamage: string;
   deductionOther: string;
   deductionTotal: string;
+  appliedDeductionRules: PayslipAppliedDeductionItem[];
 }
 
 export function splitBonusAndRetroPayStrings(
@@ -355,6 +368,34 @@ export function extractPayslipBreakdownView(payslip: HrPayslipDetail): PayslipBr
       ? tax.dependentsCounted
       : null;
 
+  const appliedDeductionRules: PayslipAppliedDeductionItem[] = Array.isArray(b.appliedDeductionRules)
+    ? b.appliedDeductionRules
+        .map((item) => {
+          const rec = asRecord(item);
+          const label = typeof rec.label === 'string' ? rec.label.trim() : '';
+          const code = typeof rec.code === 'string' ? rec.code.trim() : '';
+          const ruleId = typeof rec.ruleId === 'string' ? rec.ruleId.trim() : code || label;
+          const kind: PayslipAppliedDeductionKind =
+            rec.kind === 'withholding_tax' ||
+            rec.kind === 'benefit_deduction' ||
+            rec.kind === 'other_deduction'
+              ? rec.kind
+              : 'other_deduction';
+          const calcMode: 'flat' | 'pct_of_gross' =
+            rec.calcMode === 'pct_of_gross' ? 'pct_of_gross' : 'flat';
+          if (!label) return null;
+          return {
+            ruleId,
+            code,
+            label,
+            kind,
+            calcMode,
+            amount: asMoneyString(rec.amount),
+          };
+        })
+        .filter((item): item is PayslipAppliedDeductionItem => item !== null)
+    : [];
+
   return {
     baseWage: asMoneyString(pay.baseWage),
     allowances,
@@ -378,7 +419,56 @@ export function extractPayslipBreakdownView(payslip: HrPayslipDetail): PayslipBr
     deductionDamage: asMoneyString(deductions.damage),
     deductionOther: asMoneyString(deductions.other),
     deductionTotal: asMoneyString(deductions.total),
+    appliedDeductionRules,
   };
+}
+
+export interface GlobalPayslipDeductionSummary {
+  appliedRules: PayslipAppliedDeductionItem[];
+  residualWithholding: string;
+  residualOtherDeduction: string;
+}
+
+/**
+ * Resolves voluntary deduction lines for Global Mode payslips without double-counting
+ * `appliedDeductionRules` against `figures.pit` (withholding_tax) or `breakdown.deductions.other`
+ * (benefit_deduction / other_deduction), using exact BigInt decimal subtraction.
+ */
+export function resolveGlobalPayslipDeductions(
+  payslip: HrPayslipDetail,
+  view: PayslipBreakdownView,
+): GlobalPayslipDeductionSummary {
+  const withholdingRuleAmounts = view.appliedDeductionRules
+    .filter((r) => r.kind === 'withholding_tax')
+    .map((r) => r.amount);
+  const nonWithholdingRuleAmounts = view.appliedDeductionRules
+    .filter((r) => r.kind !== 'withholding_tax')
+    .map((r) => r.amount);
+
+  return {
+    appliedRules: view.appliedDeductionRules,
+    residualWithholding: subtractNonNegativeDecimalStrings(
+      payslip.figures.pit,
+      withholdingRuleAmounts,
+    ),
+    residualOtherDeduction: subtractNonNegativeDecimalStrings(
+      view.deductionOther,
+      nonWithholdingRuleAmounts,
+    ),
+  };
+}
+
+export function getVisibleVarianceComponentRows(
+  pack: HrLocalizationPack,
+): ReadonlyArray<{
+  key: VarianceComponentKey;
+  invertGood?: boolean;
+  emphasize?: boolean;
+}> {
+  if (isGlobalHrPack(pack)) {
+    return VARIANCE_COMPONENT_ROWS.filter((row) => row.key !== 'employeeInsurance');
+  }
+  return VARIANCE_COMPONENT_ROWS;
 }
 
 type PayslipTranslate = (key: MessageKey, values?: Record<string, string>) => string;
@@ -387,7 +477,11 @@ export function buildDeterministicPayslipSummary(
   payslip: HrPayslipDetail,
   locale: Locale,
   translate: PayslipTranslate,
+  orgBaseCurrency?: string | null,
+  orgLocalizationPack?: HrLocalizationPack | null,
 ): string {
+  const currency = resolveHrCurrency(payslip.currency, orgBaseCurrency);
+  const pack = resolveHrLocalizationPack(payslip.localizationPack, orgLocalizationPack);
   const view = extractPayslipBreakdownView(payslip);
   const extrasTotal = addDecimalStrings([
     view.otherRegularPay,
@@ -408,30 +502,43 @@ export function buildDeterministicPayslipSummary(
 
   const extrasNote = !isZeroMoney(extrasTotal)
     ? translate('hr.payslips.explain.extras', {
-        amount: formatMoney(extrasTotal, 'VND', locale),
+        amount: formatHrMoney(extrasTotal, currency, locale),
       })
     : '';
   const deductionsNote = !isZeroMoney(deductionsTotal)
     ? translate('hr.payslips.explain.deductions', {
-        amount: formatMoney(deductionsTotal, 'VND', locale),
+        amount: formatHrMoney(deductionsTotal, currency, locale),
       })
     : '';
   const reimbursementNote = isPositiveMoney(view.expenseReimbursement)
     ? translate('hr.payslips.explain.reimbursement', {
-        amount: formatMoney(view.expenseReimbursement, 'VND', locale),
+        amount: formatHrMoney(view.expenseReimbursement, currency, locale),
       })
     : '';
 
+  if (isGlobalHrPack(pack)) {
+    return translate('hr.payslips.global.explain.summary', {
+      month: payslip.month,
+      gross: formatHrMoney(payslip.figures.gross, currency, locale),
+      baseWage: formatHrMoney(view.baseWage, currency, locale),
+      extrasNote,
+      withholding: formatHrMoney(payslip.figures.pit, currency, locale),
+      deductionsNote,
+      reimbursementNote,
+      net: formatHrMoney(payslip.figures.net, currency, locale),
+    });
+  }
+
   return translate('hr.payslips.explain.summary', {
     month: payslip.month,
-    gross: formatMoney(payslip.figures.gross, 'VND', locale),
-    baseWage: formatMoney(view.baseWage, 'VND', locale),
+    gross: formatHrMoney(payslip.figures.gross, currency, locale),
+    baseWage: formatHrMoney(view.baseWage, currency, locale),
     extrasNote,
-    insurance: formatMoney(payslip.figures.employeeInsurance, 'VND', locale),
-    pit: formatMoney(payslip.figures.pit, 'VND', locale),
+    insurance: formatHrMoney(payslip.figures.employeeInsurance, currency, locale),
+    pit: formatHrMoney(payslip.figures.pit, currency, locale),
     deductionsNote,
     reimbursementNote,
-    net: formatMoney(payslip.figures.net, 'VND', locale),
+    net: formatHrMoney(payslip.figures.net, currency, locale),
   });
 }
 
@@ -440,14 +547,16 @@ export function buildDeterministicVarianceFallback(
   taxYear: number,
   locale: Locale,
   translate: PayslipTranslate,
+  orgBaseCurrency?: string | null,
 ): string {
   if (!variance || !variance.current) {
     return translate('hr.payslips.variance.fallbackEmpty', { year: String(taxYear) });
   }
+  const currency = resolveHrCurrency(variance.current.currency, orgBaseCurrency);
   if (!variance.hasComparison || !variance.previous) {
     return translate('hr.payslips.variance.fallbackFirstMonth', {
       month: variance.current.month,
-      net: formatMoney(variance.current.net, 'VND', locale),
+      net: formatHrMoney(variance.current.net, currency, locale),
     });
   }
   const directionLabel =
