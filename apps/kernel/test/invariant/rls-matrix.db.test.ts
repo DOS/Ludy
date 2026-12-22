@@ -283,6 +283,9 @@ const PENDING_TABLES = new Set<string>([
   // #11385 Step 0 (#11384) -> Slice 1 (Wave 36C): ludy_projects.project_cash_advance, project_cash_advance_settlement, project_material_issue, and project_material_return graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #11746 (Projects Wave 37A Step 0): per-project budget line table. Lands before its migration.
   'ludy_projects.project_budget_line',
+  // #11799 (Projects Wave 37C Step 0): per-project defect snag and warranty tables. Land before their migration.
+  'ludy_projects.project_snag',
+  'ludy_projects.project_warranty',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -561,8 +564,10 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.project_meta_field_value', () => 'false'], // Projects Wave 24 Slice 1 (#9476 / #9475); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_milestone', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_saved_view', () => 'false'], // Projects Software Delivery Pro (#6483 / #6484 / #6486, ADR-0065); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_snag', () => 'false'], // Projects Wave 37C Step 0 (#11799); per-project defect snags, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_task_field_value', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6620, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_task_label', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_warranty', () => 'false'], // Projects Wave 37C Step 0 (#11799); per-project handover warranties, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_work_order', () => 'false'], // Projects Wave 36A Step 0 (#10977); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_work_order_attachment', () => 'false'], // Projects Wave 36A Step 0 (#10977); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_work_order_submission', () => 'false'], // Projects Wave 36A Step 0 (#10977); read in user and system contexts only, agent contexts read none.
@@ -1006,8 +1011,10 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_projects.project_meta_field_value',
   'ludy_projects.project_milestone',
   'ludy_projects.project_saved_view',
+  'ludy_projects.project_snag',
   'ludy_projects.project_task_field_value',
   'ludy_projects.project_task_label',
+  'ludy_projects.project_warranty',
   'ludy_projects.project_work_order',
   'ludy_projects.project_work_order_attachment',
   'ludy_projects.project_work_order_submission',
@@ -1033,6 +1040,7 @@ const PROJECT_OWNER_WRITE_TABLES = new Set<string>([
   'ludy_projects.project_material_return',
   'ludy_projects.project_meta_field_value',
   'ludy_projects.project_milestone',
+  'ludy_projects.project_warranty',
   'ludy_projects.project_work_order',
   'ludy_projects.project_work_order_attachment',
   'ludy_projects.project_work_order_submission',
@@ -1078,8 +1086,10 @@ const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_projects.project_meta_field_value', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_milestone', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_saved_view', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_snag', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_task_field_value', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_task_label', ['SELECT', 'INSERT', 'DELETE']],
+  ['ludy_projects.project_warranty', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_work_order', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_work_order_attachment', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_work_order_submission', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -10027,6 +10037,29 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // Projects Wave 37C Step 0 (#11799): per-project defect snag under #2604 project_visibility + user/system read + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_snag': {
+    update: { set: 'title = title', blindSet: "title = 'RLS matrix snag updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          project_id: project.id,
+          seq_no: 1,
+          code: 'SNAG-001',
+          title: 'RLS matrix snag',
+          severity: 'major',
+          status: 'open',
+          origin: 'internal',
+          tainted: 'false',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
   'ludy_projects.project_task': {
     make: (o) => {
       const project = projectsProjectRow(o);
@@ -10092,6 +10125,33 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           title: 'RLS matrix triage item',
           description: 'RLS matrix triage description',
           tainted: 'true',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
+  // Projects Wave 37C Step 0 (#11799): per-project handover warranty under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_warranty': {
+    update: { set: 'title = title', blindSet: "title = 'RLS matrix warranty updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          project_id: project.id,
+          seq_no: 1,
+          code: 'WAR-001',
+          title: 'RLS matrix warranty',
+          warranty_start_on: '2026-12-22',
+          warranty_end_on: '2027-12-22',
+          sla_response_hours: 24,
+          retention_amount: '0.0000',
+          retention_currency: 'VND',
+          retention_status: 'none',
+          maintenance_cadence: 'none',
+          status: 'active',
           created_by: o.owner,
         },
       };
@@ -13764,6 +13824,8 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               ...(table === 'ludy_projects.project_work_order_submission' && 'round_no' in baseRow ? { round_no: ++freshSeqNo } : {}),
               ...(table === 'ludy_projects.portal_csat_rating' && 'target_id' in baseRow ? { target_id: randomUUID() } : {}),
               ...(table === 'ludy_projects.project_budget_line' && 'code' in baseRow ? { code: `BOQ-${String(++freshSeqNo).padStart(2, '0')}` } : {}),
+              ...(table === 'ludy_projects.project_snag' && 'code' in baseRow ? { code: `SNAG-${String('seq_no' in baseRow ? freshSeqNo : ++freshSeqNo).padStart(3, '0')}` } : {}),
+              ...(table === 'ludy_projects.project_warranty' && 'code' in baseRow ? { code: `WAR-${String('seq_no' in baseRow ? freshSeqNo : ++freshSeqNo).padStart(3, '0')}` } : {}),
               ...(extra?.labelId ? { label_id: extra.labelId } : {}),
               ...(extra?.fieldId ? { field_id: extra.fieldId } : {}),
               ...(extra?.goalId ? { goal_id: extra.goalId } : {}),
