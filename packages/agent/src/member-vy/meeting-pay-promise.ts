@@ -12,7 +12,7 @@ import { hasAutonomousActionDirective, hasObfuscatedContactOrLink, hasPromptMark
 import { privateText, revealPrivateText } from '../private-text.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
-import { MARK_RUN_CUT_RE } from '../mark-run-cap.ts';
+import { MARK_RUN_CUT_RE, safeNormalize } from '../mark-run-cap.ts';
 
 export const PAY_PROMISE_LIMITS = {
   lines: 40,
