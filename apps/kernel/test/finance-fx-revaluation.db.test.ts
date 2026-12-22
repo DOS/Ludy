@@ -413,7 +413,7 @@ suite('the year-end revaluation worksheet of foreign-currency balances (#6896)',
     await rt.execute(
       'finance.books.configure_global',
       { legalEntityId: entity, regime: 'us_gaap', fiscalYearEndMonth: 12 },
-      { actor: { type: 'user', userId: owner, aal: 'aal2', mfaAt: new Date() }, orgId },
+      { actor: { type: 'user', userId: owner, aal: 'aal2', mfaAt: Math.floor(Date.now() / 1000) }, orgId },
     );
 
     const o: Org = { orgId, owner, entity };

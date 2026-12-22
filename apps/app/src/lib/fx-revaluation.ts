@@ -5,8 +5,8 @@ import { CURRENCY_MINOR_UNITS, type FxRevaluationInput } from '@ludy/kernel-cont
 import { defaultCloseYear } from './year-end.ts';
 
 // Foreign currencies excluding the org's book currency, in code order.
-export function fxCurrenciesFor(bookCurrency = 'VND'): readonly string[] {
-  const normalized = bookCurrency.trim().toUpperCase();
+export function fxCurrenciesFor(bookCurrency?: string | null): readonly string[] {
+  const normalized = typeof bookCurrency === 'string' && bookCurrency.trim() !== '' ? bookCurrency.trim().toUpperCase() : 'VND';
   return Object.keys(CURRENCY_MINOR_UNITS)
     .filter((c) => c !== normalized)
     .sort();
@@ -40,8 +40,9 @@ export const fxForeign = (text: string): string | null => {
 };
 
 /** A typed book value in the org's book currency: whole units strip grouping dots/commas (VND); decimal currencies require a dot decimal and reject commas (matching fxRate/fxForeign). Empty stays null (the ledger's balance is then used). */
-export const fxBook = (text: string, bookCurrency = 'VND'): string | null => {
-  const units = CURRENCY_MINOR_UNITS[bookCurrency.toUpperCase()] ?? 0;
+export const fxBook = (text: string, bookCurrency?: string | null): string | null => {
+  const key = typeof bookCurrency === 'string' && bookCurrency.trim() !== '' ? bookCurrency.trim().toUpperCase() : 'VND';
+  const units = CURRENCY_MINOR_UNITS[key] ?? 0;
   if (units === 0) {
     const value = text.replace(/[\s.,]/g, '');
     return value !== '' && WHOLE.test(value) ? value : null;
@@ -64,8 +65,8 @@ export interface FxRowDraft {
 }
 
 let nextRowId = 0;
-export const emptyFxRow = (bookCurrency = 'VND'): FxRowDraft => {
-  const normalized = bookCurrency.trim().toUpperCase();
+export const emptyFxRow = (bookCurrency?: string | null): FxRowDraft => {
+  const normalized = typeof bookCurrency === 'string' && bookCurrency.trim() !== '' ? bookCurrency.trim().toUpperCase() : 'VND';
   return { id: `fx-row-${(nextRowId += 1)}`, account: '', currency: normalized === 'USD' ? 'EUR' : 'USD', label: '', foreign: '', book: '' };
 };
 

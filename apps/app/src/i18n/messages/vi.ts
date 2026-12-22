@@ -2120,7 +2120,7 @@ export const vi = {
       invalidInput: 'Xem lại các ô được đánh dấu: tỷ giá lớn hơn 0 với tối đa 10 chữ số thập phân, tài khoản có 3 đến 8 chữ số, số dư là một số.',
       ruleTt133: 'Theo Thông tư 133 (Điều 52), mọi khoản mục tiền tệ có gốc ngoại tệ được đánh giá lại theo tỷ giá chuyển khoản trung bình tại ngày báo cáo.',
       ruleTt99: 'Theo Thông tư 99 (Phụ lục II, tài khoản 413), mọi khoản mục tiền tệ có gốc ngoại tệ được đánh giá lại theo tỷ giá chuyển khoản trung bình tại thời điểm kết thúc kỳ kế toán.',
-      ruleIntl: 'Theo chuẩn mực kế toán quốc tế (US GAAP / UK GAAP / IFRS for SMEs), mọi khoản mục tiền tệ có gốc ngoại tệ được đánh giá lại theo tỷ giá cuối kỳ tại ngày báo cáo.',
+      ruleIntl: 'Theo chuẩn mực quốc tế (US GAAP / UK GAAP / IFRS SME), các khoản mục tiền tệ ngoại tệ được đánh giá lại theo tỷ giá cuối kỳ.',
       destTt133: 'Chênh lệch đi qua tài khoản 413 (số thuần sau khi bù trừ Nợ và Có), rồi kết chuyển sang 515 (doanh thu hoạt động tài chính) nếu lãi hoặc 635 (chi phí tài chính) nếu lỗ.',
       destTt99: 'Chênh lệch ghi thẳng vào 515 (doanh thu hoạt động tài chính) nếu lãi hoặc 635 (chi phí tài chính) nếu lỗ, trình bày theo số thuần.',
       destIntl: 'Chênh lệch ghi thẳng vào 7050 (lãi chênh lệch tỷ giá) nếu lãi hoặc 7150 (lỗ chênh lệch tỷ giá) nếu lỗ trên báo cáo kết quả kinh doanh.',
@@ -2148,7 +2148,7 @@ export const vi = {
       typed: {
         title: 'Số dư mà sổ sách không biết',
         hint: 'Sổ cái chỉ giữ {bookCurrency} nên tiền mặt, tiền gửi ngân hàng ngoại tệ, khoản vay, tiền đặt cọc và ký quỹ do bạn nhập: tài khoản tài sản (loại 1, 2) hoặc nợ phải trả (loại 3); 131 và 331 lấy từ hóa đơn. Để trống giá trị sổ sách thì dùng số dư sổ cái của tài khoản tại ngày đó (chỉ đúng khi tài khoản chỉ có một loại tiền).',
-        hintIntl: 'Sổ cái chỉ giữ {bookCurrency} nên tiền mặt, tiền gửi ngân hàng ngoại tệ, khoản vay và tiền đặt cọc do bạn nhập: tài khoản tài sản (loại 1) hoặc nợ phải trả (loại 2); 1100 và 2000 lấy từ hóa đơn. Để trống giá trị sổ sách thì dùng số dư sổ cái của tài khoản tại ngày đó (chỉ đúng khi tài khoản chỉ có một loại tiền).',
+        hintIntl: 'Nhập số dư ngoại tệ (tài sản loại 1, nợ loại 2; trừ 1100 và 2000 từ hóa đơn). Bỏ trống giá trị sổ sách ({bookCurrency}) để lấy từ sổ cái.',
         account: 'Tài khoản',
         currency: 'Loại tiền',
         foreign: 'Số dư ngoại tệ',
