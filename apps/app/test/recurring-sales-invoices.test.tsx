@@ -23,6 +23,7 @@ import { isEntityPath } from '../src/lib/legal-entity-choice.ts';
 import {
   blankRecurringForm,
   buildCreateSchedulePayload,
+  buildUpdateSchedulePayload,
   computeLineDraftTotals,
   computeMonthlyEstimatedVnd,
   filterRecurringSchedules,
@@ -188,9 +189,54 @@ describe('recurring-sales-invoices helpers (Wave 5C-A2, #10101)', () => {
 
     const payload = buildCreateSchedulePayload(validForm, 'vi', ENTITY_ID);
     expect(payload.legalEntityId).toBe(ENTITY_ID);
+    expect(payload.currency).toBe('VND');
     expect(payload.lines[0]?.quantity).toBe('1');
     expect(payload.lines[0]?.unitPrice).toBe('5000000');
     expect(payload.buyer.taxCode).toBe('0312345678');
+  });
+
+  it('builds Global USD schedule payloads and decimal previews without hardcoding VND (#11618)', () => {
+    const usdBlank = blankRecurringForm('', 'USD');
+    expect(usdBlank.currency).toBe('USD');
+
+    const usdSchedule = makeSchedule({
+      currency: 'USD',
+      lines: [
+        {
+          lineNo: 1,
+          description: 'Monthly SaaS seat',
+          unit: 'Seat',
+          quantity: '2',
+          unitPrice: '12.34',
+          amount: '24.68',
+          vatRate: '10%',
+          vatAmount: '2.47',
+        },
+      ],
+      subtotal: '24.68',
+      vatAmount: '2.47',
+      total: '27.15',
+    });
+    const usdForm = recurringFormFromSchedule(usdSchedule, 'en');
+    expect(usdForm.currency).toBe('USD');
+
+    const createUsd = buildCreateSchedulePayload(usdForm, 'en', ENTITY_ID, 'USD');
+    expect(createUsd.currency).toBe('USD');
+    expect(createUsd.lines[0]?.unitPrice).toBe('12.34');
+
+    const updateUsd = buildUpdateSchedulePayload(usdSchedule.id, usdForm, 'en', ENTITY_ID, 'USD');
+    expect(updateUsd.currency).toBe('USD');
+
+    // Omitting currency defaults to VND when form has no currency set.
+    const legacyForm = { ...usdForm };
+    delete legacyForm.currency;
+    expect(buildCreateSchedulePayload(legacyForm, 'vi', ENTITY_ID).currency).toBe('VND');
+
+    // Live decimal preview preserves 2 minor units for USD instead of rounding to integer.
+    expect(
+      computeLineDraftTotals([{ quantity: '2', unitPrice: '12.34', vatRate: '10%' }], 'en', 'USD'),
+    ).toEqual({ subtotal: '24.68', vatAmount: '2.47', total: '27.15' });
+    expect(computeMonthlyEstimatedVnd([usdSchedule], 'USD')).toBe('27.15');
   });
 
   it('filters schedules by status and search term', () => {

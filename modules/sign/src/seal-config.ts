@@ -154,7 +154,9 @@ function assertSystem(ctx: Pick<QueryContext, 'actor'>): void {
   }
 }
 
-async function assertHumanOwnerOrAdmin(ctx: CommandContext): Promise<{ userId: string; actor: UserActor }> {
+async function assertHumanOwnerOrAdmin(
+  ctx: Pick<QueryContext, 'actor' | 'trx' | 'orgId'>,
+): Promise<{ userId: string; actor: UserActor }> {
   assertHumanUser(ctx);
   const member = await ctx.trx
     .selectFrom('ludy_kernel.tenant_member')
@@ -239,47 +241,63 @@ const signSealConfigGet = defineQuery({
   },
 });
 
+async function readSealedSealConfigRow(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+): Promise<SignSealConfigSystemRecord | null> {
+  const row = await ctx.trx
+    .selectFrom('ludy_sign.org_seal_config')
+    .select([
+      'id',
+      'mode',
+      'enabled',
+      'label',
+      'csc_base_url',
+      'csc_credential_id',
+      'credential_key_id',
+      'credential_ciphertext',
+      'cert_subject',
+      'cert_issuer',
+      'cert_serial',
+      'cert_valid_from',
+      'cert_valid_until',
+    ])
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  if (!row) return null;
+  return {
+    id: row.id,
+    mode: toSealMode(row.mode),
+    enabled: row.enabled,
+    label: row.label ?? null,
+    cscBaseUrl: row.csc_base_url ?? null,
+    cscCredentialId: row.csc_credential_id ?? null,
+    credentialKeyId: row.credential_key_id ?? null,
+    credentialEnvelopeBase64: row.credential_ciphertext ? Buffer.from(row.credential_ciphertext).toString('base64') : null,
+    certSubject: row.cert_subject ?? null,
+    certIssuer: row.cert_issuer ?? null,
+    certSerial: row.cert_serial ?? null,
+    certValidFrom: row.cert_valid_from ? new Date(row.cert_valid_from).toISOString() : null,
+    certValidUntil: row.cert_valid_until ? new Date(row.cert_valid_until).toISOString() : null,
+  };
+}
+
 const signSealConfigSystemGet = defineQuery({
   name: 'sign.seal_config.system_get',
   input: z.strictObject({}),
   access: 'system',
   handler: async (ctx): Promise<SignSealConfigSystemRecord | null> => {
     assertSystem(ctx);
-    const row = await ctx.trx
-      .selectFrom('ludy_sign.org_seal_config')
-      .select([
-        'id',
-        'mode',
-        'enabled',
-        'label',
-        'csc_base_url',
-        'csc_credential_id',
-        'credential_key_id',
-        'credential_ciphertext',
-        'cert_subject',
-        'cert_issuer',
-        'cert_serial',
-        'cert_valid_from',
-        'cert_valid_until',
-      ])
-      .where('org_id', '=', ctx.orgId)
-      .executeTakeFirst();
-    if (!row) return null;
-    return {
-      id: row.id,
-      mode: toSealMode(row.mode),
-      enabled: row.enabled,
-      label: row.label ?? null,
-      cscBaseUrl: row.csc_base_url ?? null,
-      cscCredentialId: row.csc_credential_id ?? null,
-      credentialKeyId: row.credential_key_id ?? null,
-      credentialEnvelopeBase64: row.credential_ciphertext ? Buffer.from(row.credential_ciphertext).toString('base64') : null,
-      certSubject: row.cert_subject ?? null,
-      certIssuer: row.cert_issuer ?? null,
-      certSerial: row.cert_serial ?? null,
-      certValidFrom: row.cert_valid_from ? new Date(row.cert_valid_from).toISOString() : null,
-      certValidUntil: row.cert_valid_until ? new Date(row.cert_valid_until).toISOString() : null,
-    };
+    return readSealedSealConfigRow(ctx);
+  },
+});
+
+const signSealConfigAdminSealedGet = defineQuery({
+  name: 'sign.seal_config.admin_sealed_get',
+  input: z.strictObject({}),
+  access: ['owner', 'admin'],
+  handler: async (ctx): Promise<SignSealConfigSystemRecord | null> => {
+    await assertHumanOwnerOrAdmin(ctx);
+    return readSealedSealConfigRow(ctx);
   },
 });
 
@@ -619,4 +637,5 @@ export const signSealConfigCommands: SignCommandList = [
 export const signSealConfigQueries: SignQueryList = [
   signSealConfigGet,
   signSealConfigSystemGet,
+  signSealConfigAdminSealedGet,
 ];

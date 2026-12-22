@@ -350,3 +350,183 @@ describe('foreign-currency voucher preview (#963)', () => {
     ]);
   });
 });
+
+describe('Global multi-currency book amounts & FX minor-unit rounding (#11618)', () => {
+  it('parses decimal USD/KWD/CLF voucher amounts while keeping VND 0-decimal integer parity', () => {
+    // USD (2 minor units)
+    expect(normalizeAmount('12.34', 'USD')).toBe('12.34');
+    expect(normalizeAmount('1,234.56', 'USD')).toBe('1234.56');
+    expect(normalizeAmount('1 234.50', 'USD')).toBe('1234.5');
+    expect(normalizeAmount('0.50', 'USD')).toBe('0.5');
+    expect(normalizeAmount('12.00', 'USD')).toBe('12');
+    expect(isVoucherAmount(normalizeAmount('12.34', 'USD'), 'USD')).toBe(true);
+    expect(isVoucherAmount(normalizeAmount('1,234.56', 'USD'), 'USD')).toBe(true);
+    // Excess decimals rejected for USD (never misparsed as 1234)
+    expect(normalizeAmount('12.345', 'USD')).toBe('12.345');
+    expect(isVoucherAmount(normalizeAmount('12.345', 'USD'), 'USD')).toBe(false);
+    expect(normalizeAmount('1.234', 'USD')).toBe('1.234');
+    expect(isVoucherAmount(normalizeAmount('1.234', 'USD'), 'USD')).toBe(false);
+
+    // KWD (3 minor units): "1.234" is 1.234 KWD, NEVER 1234
+    expect(normalizeAmount('1.234', 'KWD')).toBe('1.234');
+    expect(isVoucherAmount(normalizeAmount('1.234', 'KWD'), 'KWD')).toBe(true);
+    expect(isVoucherAmount(normalizeAmount('1.2345', 'KWD'), 'KWD')).toBe(false);
+    // Locale-aware Vietnamese decimal input for USD & KWD (never misread 1,234 KWD as 1234)
+    expect(normalizeAmount('12,34', 'USD', 'vi')).toBe('12.34');
+    expect(normalizeAmount('1.234,56', 'USD', 'vi')).toBe('1234.56');
+    expect(normalizeAmount('1,234', 'KWD', 'vi')).toBe('1.234');
+    expect(normalizeAmount('1,234', 'KWD', 'en')).toBe('1234');
+    // Without locale, ambiguous "1,234" is rejected for 3+-decimal currencies
+    expect(normalizeAmount('1,234', 'KWD')).toBe('1,234');
+    expect(isVoucherAmount(normalizeAmount('1,234', 'KWD'), 'KWD')).toBe(false);
+
+    // CLF (4 minor units)
+    expect(normalizeAmount('0.0001', 'CLF')).toBe('0.0001');
+    expect(isVoucherAmount(normalizeAmount('0.0001', 'CLF'), 'CLF')).toBe(true);
+
+    // VND (0 minor units): Vietnamese thousands grouping works; fractional input rejected
+    expect(normalizeAmount('500.000', 'VND')).toBe('500000');
+    expect(isVoucherAmount(normalizeAmount('500.000', 'VND'), 'VND')).toBe(true);
+    expect(normalizeAmount('12.34', 'VND')).toBe('12.34');
+    expect(isVoucherAmount(normalizeAmount('12.34', 'VND'), 'VND')).toBe(false);
+  });
+
+  it('sums decimal voucher lines and previews journals without JS float drift', () => {
+    expect(voucherTotal([{ amount: '0.1' }, { amount: '0.2' }], 'USD')).toBe('0.3');
+    expect(voucherTotal([{ amount: '12.34' }, { amount: '1,000.66' }], 'USD')).toBe('1013');
+    expect(voucherTotal([{ amount: '1.234' }, { amount: '2.345' }], 'KWD')).toBe('3.579');
+    expect(voucherTotal([{ amount: '12.34' }, { amount: '12.345' }], 'USD')).toBe('12.34');
+
+    const usdForm = form({ lines: [{ account: '331', amount: '12.34' }] });
+    expect(voucherFormError(usdForm, en, 'USD')).toBeNull();
+    expect(voucherFormError(usdForm, en, 'VND')).toBe('Line 1: the amount must be a whole number of VND above 0');
+
+    expect(
+      previewVoucherJournal(
+        {
+          type: 'bank_credit',
+          cashAccount: '1121',
+          lines: [
+            { account: '131', amount: '12.34' },
+            { account: '5111', amount: '5.66' },
+          ],
+        },
+        { currency: 'USD' },
+      ),
+    ).toEqual([
+      { accountCode: '1121', debit: '18', credit: '0' },
+      { accountCode: '131', debit: '0', credit: '12.34' },
+      { accountCode: '5111', debit: '0', credit: '5.66' },
+    ]);
+
+    expect(
+      findDuplicateVoucher(
+        [
+          {
+            code: 'PC00099',
+            type: 'cash_payment',
+            date: '2026-11-17',
+            amount: '12.3400',
+            party: { id: 'p1' },
+            personName: null,
+            reversal: null,
+          },
+        ],
+        { type: 'cash_payment', date: '2026-11-17', total: '12.34', partyId: 'p1', personName: '' },
+        'USD',
+      )?.code,
+    ).toBe('PC00099');
+  });
+
+  it('rounds FX settlement paidAmount to exact baseCurrency minor units (ROUND_HALF_UP parity with DB)', () => {
+    // Global USD org (2 decimals) settling EUR invoice: 10 EUR * 1.0855 = 10.855 -> 10.86 USD (NOT integer 11)
+    const eurInvoiceOnUsdOrg = {
+      documentId: '018f0000-0000-7000-8000-000000000101',
+      series: 'INV',
+      number: '0000101',
+      issueDate: '2026-10-01',
+      partyId: '018f0000-0000-7000-8000-000000000001',
+      partyName: 'Acme Europe',
+      currency: 'EUR',
+      bookRate: '1.08',
+      foreignTotal: '10',
+      bookTotal: '10.8',
+      settledForeign: '0',
+      settledBookVnd: '0',
+      remainingForeign: '10',
+      remainingBookVnd: '10.8',
+    };
+    const usdRes = computeFxSettlementPreview({
+      voucherType: 'bank_debit',
+      invoice: eurInvoiceOnUsdOrg,
+      foreignAmountText: '10',
+      settlementRateText: '1.0855',
+      baseCurrency: 'USD',
+    });
+    expect(usdRes).toEqual({
+      ok: true,
+      settlement: expect.objectContaining({
+        bookVnd: '10.8',
+        paidVnd: '10.86',
+        fxDiffAccount: '635',
+        fxDiffVnd: '0.06',
+      }),
+    });
+
+    // Global KWD org (3 decimals) settling USD invoice: 10 USD * 0.30655 = 3.0655 -> 3.066 KWD
+    const usdInvoiceOnKwdOrg = {
+      ...eurInvoiceOnUsdOrg,
+      documentId: '018f0000-0000-7000-8000-000000000102',
+      currency: 'USD',
+      bookRate: '0.306',
+      foreignTotal: '10',
+      bookTotal: '3.06',
+      remainingForeign: '10',
+      remainingBookVnd: '3.06',
+    };
+    const kwdRes = computeFxSettlementPreview({
+      voucherType: 'bank_credit',
+      invoice: usdInvoiceOnKwdOrg,
+      foreignAmountText: '10',
+      settlementRateText: '0.30655',
+      baseCurrency: 'KWD',
+    });
+    expect(kwdRes).toEqual({
+      ok: true,
+      settlement: expect.objectContaining({
+        bookVnd: '3.06',
+        paidVnd: '3.066',
+        fxDiffAccount: '515',
+        fxDiffVnd: '0.006',
+      }),
+    });
+
+    // Vietnam VND org (0 decimals) settling USD invoice: 10.5 USD * 25000.05 = 262500.525 -> 262501 VND
+    const usdInvoiceOnVndOrg = {
+      ...eurInvoiceOnUsdOrg,
+      documentId: '018f0000-0000-7000-8000-000000000103',
+      currency: 'USD',
+      bookRate: '25000',
+      foreignTotal: '10.5',
+      bookTotal: '262500',
+      remainingForeign: '10.5',
+      remainingBookVnd: '262500',
+    };
+    const vndRes = computeFxSettlementPreview({
+      voucherType: 'bank_debit',
+      invoice: usdInvoiceOnVndOrg,
+      foreignAmountText: '10.5',
+      settlementRateText: '25000.05',
+      baseCurrency: 'VND',
+    });
+    expect(vndRes).toEqual({
+      ok: true,
+      settlement: expect.objectContaining({
+        bookVnd: '262500',
+        paidVnd: '262501',
+        fxDiffAccount: '635',
+        fxDiffVnd: '1',
+      }),
+    });
+  });
+});

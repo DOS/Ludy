@@ -798,9 +798,8 @@ describe('MeetingInsightsView resilience (#10030)', () => {
     ).toBeDefined();
 
     tree = renderInsights(props);
-    expect(findBannerTexts(tree, 'danger')).toContain(
-      MESSAGES.vi['meetings.detail.error.forbidden'],
-    );
+    // Returning immediately after triggerScopeRevocation avoids re-setting danger feedback after clearing (#11577).
+    expect(findBannerTexts(tree, 'danger')).toEqual([]);
   });
 
   it('triggers auth scope revocation and clears tenant queries on removeMeetingTrackerTerm auth error', async () => {
@@ -844,9 +843,8 @@ describe('MeetingInsightsView resilience (#10030)', () => {
     ).toBeDefined();
 
     tree = renderInsights(props);
-    expect(findBannerTexts(tree, 'danger')).toContain(
-      MESSAGES.vi['meetings.detail.error.forbidden'],
-    );
+    // Returning immediately after triggerScopeRevocation avoids re-setting danger feedback after clearing (#11577).
+    expect(findBannerTexts(tree, 'danger')).toEqual([]);
   });
 
   it('recovers from rejected and synchronously thrown native share errors without unhandled rejections', async () => {
