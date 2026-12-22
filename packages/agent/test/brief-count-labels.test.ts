@@ -59,7 +59,7 @@ describe('sentenceCountsOf: the label a sentence gives a count', () => {
   });
 
   it('gives a wording that is not on the list no class, and leaves amounts, codes and dates alone', () => {
-    expect(sentenceCountsOf('Có 2 bên cung cấp bơ')).toEqual([{ value: '2', classes: ['unknown'], subjects: [] }]);
+    expect(sentenceCountsOf('Có 2 bên cung cấp bơ')).toEqual([{ value: '2', classes: ['unknown'], subjects: [], people: true }]);
     expect(sentenceCountsOf('Hóa đơn trị giá 12.500.000 VND, 120 triệu, 5%')).toEqual([]);
   });
 });
@@ -361,6 +361,35 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
 });
 
 // The allow-list of the sentences that the readings of #11388 may keep where the reader of dev drops them (the frozen reader is `brief-count-labels-base.ts`): exact tokens, the whole sentence, a name only when it is a cited fact's.
+describe('a count of people with a tail that is not on the list (#11547)', () => {
+  const TITLE_2 = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng 2 bên cung cấp bơ (in progress; signed: 1 of 2; expires: 2026-12-05)';
+  const MINUTES = 'Biên bản: 3 người tham gia họp.';
+  it('is not held by a number that a title writes, and is by a number only another cited text writes', () => {
+    expect(briefFiguresPaired('Có 2 người sẽ ký.', [TITLE_2])).toBe(false);
+    expect(briefFiguresPaired('Có 2 người không ký.', [TITLE_2])).toBe(false);
+    expect(briefFiguresPaired('Có 3 người tham gia họp.', [TITLE_2, MINUTES])).toBe(true);
+  });
+
+  // A figure right after one of the four title heads (hợp đồng, phụ lục, biên bản, thỏa thuận) that STARTS the sentence is read as the title quoted as written, so the false sentences of that family are still kept (as dev keeps them, #11547): "Hợp đồng 2 bên sẽ ký.",
+  // "Biên bản 2 đối tác sẽ ký." and "Phụ lục 2 vị chưa ký." (signed 1 of 2, title "Hợp đồng 2 bên ..."), with every counting word (người, bên, vị, thành viên, đối tác) and every tail ("sẽ ký", "chưa ký", "không ký", ...).
+  it.todo('drops a count of people after a title head that starts the sentence, for every counting word and tail, without dropping the title quoted as it is written #11547');
+
+  it('keeps the honest counts of signing', () => {
+    expect(briefFiguresPaired('Có 1 người đã ký.', [TITLE_2])).toBe(true);
+    expect(briefFiguresPaired('Hợp đồng có 1 người ký.', [TITLE_2])).toBe(true);
+    expect(briefFiguresPaired('Có 1 người đã ký vào hôm qua.', [TITLE_2])).toBe(true);
+  });
+
+  it('marks only the count that no wording of the list reads and the counting word of people follows', () => {
+    expect(sentenceCountsOf('Có 2 người sẽ ký')[0]?.people).toBe(true);
+    expect(sentenceCountsOf('Có 2 người đã ký')[0]?.people).toBeUndefined();
+    expect(sentenceCountsOf('Có 2 hóa đơn mới')[0]?.people).toBeUndefined();
+    for (const text of ['Với 2 người sẽ ký', 'Có tới 2 người sẽ ký', 'Có 2 vị sẽ ký', 'Có 2 thành viên sẽ ký', 'Có 2 đối tác sẽ ký']) expect(sentenceCountsOf(text)[0]?.people).toBe(true);
+    // a figure right after the head noun of a title is the title quoted as written
+    expect(sentenceCountsOf('Hợp đồng 2 bên cung cấp bơ')[0]?.people).toBeUndefined();
+  });
+});
+
 describe('the spelling "kí" of a count of people who signed (#11487)', () => {
   const IN_PROGRESS = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng bơ (in progress; signed: 1 of 2; expires: 2026-12-05)';
   const DONE = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng bơ (completed; signed: 2 of 2; completed: 2026-12-20)';
