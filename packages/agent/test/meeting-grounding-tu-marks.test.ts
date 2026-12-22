@@ -34,6 +34,15 @@ describe('a sentence that repeats the same compound is still grounded by it (#11
   });
 });
 
+describe('"mốt" is always a number after a scale or tens word, so it is never held with the next word (#11517)', () => {
+  it('keeps "Có một trăm mốt khách." for a cited "Có một trăm mốt người." (the same verdict as dev), with no mark or a zero-width one behind "mốt"', () => {
+    for (const mark of ['', '\u200b']) for (const form of ['NFC', 'NFD'] as const) {
+      expect(numberWordsGrounded('Có một trăm mốt khách.'.normalize(form), `Có một trăm mốt${mark} người.`.normalize(form)), JSON.stringify(mark)).toBe(true);
+      expect(numberWordsGrounded('Có hai mươi mốt khách.'.normalize(form), `Có hai mươi mốt${mark} người.`.normalize(form)), JSON.stringify(mark)).toBe(true);
+    }
+  });
+});
+
 describe('the cited end test is linear (#11517)', () => {
   it.each([
     ['a row of "tư" and variation selectors', 'hai mươi tư\ufe0f '.repeat(25_000)],
@@ -49,4 +58,9 @@ describe('the cited end test is linear (#11517)', () => {
 // Not asserted on purpose (a test must not pin a weakness): a variation selector or combining mark BETWEEN two number words of one number splits the cited run on dev ("hai mươi tư\ufe0f triệu" reads as "hai mươi bốn" and "triệu"), so it grounds "hai mươi bốn người" (a false keep: the cited text says 24 million) and drops "hai mươi bốn triệu" (a false drop). A hidden character that is a format character is a blank and joins the run. Left for a separate issue (the same text with the mark as a blank would be read exactly like the text without it).
 describe('what the cited reading leaves (#11517)', () => {
   it.todo('drops "Có hai mươi bốn người." for a cited "Có hai mươi tư\ufe0f triệu" and keeps "Có hai mươi bốn triệu." for it: a mark between two number words splits the run');
+});
+
+// Not asserted on purpose (a test must not pin a weakness): a mark on the SENTENCE side defeats the compound reading, so "Có hai mươi tư\ufe0f vấn viên." (the sentence says twenty consultants) is grounded by a cited "Có hai mươi bốn người." (24 people): the sentence's own run ends at the mark and reads as 24. Dev reads it the same way (#11907).
+describe('what the sentence side leaves (#11517)', () => {
+  it.todo('drops "Có hai mươi tư\ufe0f vấn viên." for a cited "Có hai mươi bốn người.": a mark on the sentence side ends the run and "tư" reads as "bốn"');
 });

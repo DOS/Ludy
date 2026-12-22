@@ -525,9 +525,10 @@ function readSpokenNumbers(text: string, cited: boolean, tagFollow = false): str
       return afterTen ?? ALWAYS_SPELLED[word] ?? word;
     });
     const unit = to < raw.length ? null : UNIT_AFTER_RE.exec(read.slice(end, end + UNIT_WINDOW));
-    // (#11517) A run whose last word is "tư" (or "mốt") left as it is, because no number ends there ("hai mươi tư vấn viên", "hai mươi tư khách"), is held with the word that follows it when the comparison asks for it (`tagFollow`): the compound is told from another, so
+    // (#11517) A run whose last word is "tư" left as it is, because no number ends there ("hai mươi tư vấn viên", "hai mươi tư khách"), is held with the word that follows it when the comparison asks for it (`tagFollow`): the compound is told from another, so
     // "Có hai mươi tư khách." is not grounded by a cited "hai mươi tư vấn viên" (marked or not), while the sentence that repeats the same words still is. The keys `spokenNumbersIn` returns are the same as before.
-    const leftAfterTen = to === raw.length && !endsHere && AFTER_TEN[raw[raw.length - 1] as string] !== undefined && !(raw[raw.length - 1] === 'mốt' && raw[raw.length - 2] === 'mươi');
+    // Only "tư" is ambiguous after a tens or scale word; "mốt" there is always a number ("một trăm mốt" is 110), so it is never tagged.
+    const leftAfterTen = to === raw.length && !endsHere && raw[raw.length - 1] === 'tư';
     if (tagFollow && leftAfterTen && words.length > 1) {
       out.push(`${words.join(' ')}\u0000${FOLLOWING_WORD_RE.exec(read.slice(end, end + UNIT_WINDOW))?.[1] ?? ''}`);
       continue;
