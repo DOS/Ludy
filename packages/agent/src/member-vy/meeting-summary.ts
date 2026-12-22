@@ -742,6 +742,9 @@ export function checkEnhanced(
   const used = new Set<number>();
   // The recorder's own lines count first, so Vy's additions never push them out of the text's budget.
   const ownTotal = notes.reduce((n, line) => n + line.length + 1, 0);
+  // The budget of the added lines is spent by the lines that are KEPT, in the order the model listed them (#11460, accepted by design): "drops only" holds per line, not per answer. A check that newly drops an early line frees
+  // its slot, and a later line that the budget cut can be kept instead. Nothing ungrounded is kept by that; only which grounded lines fill the cap changes. Spending the budget on every listed line was measured and refused: it would
+  // cost long answers up to a third of their kept lines, and a junk line listed first could push honest lines out.
   let addedTotal = 0;
   let addedCount = 0;
   if (Array.isArray(parsed.sections)) {
