@@ -266,6 +266,7 @@ export const zProjectWorkOrderItem = z.object({
   projectId: zId,
   taskId: zId.nullable(),
   milestoneId: zId.nullable(),
+  budgetLineId: zId.nullable(),
   vendorPartyId: zId.nullable(),
   vendorName: z.string(),
   vendorKind: zProjectWorkOrderVendorKind,
@@ -307,6 +308,7 @@ export type ProjectWorkOrderDetail = z.infer<typeof zProjectWorkOrderDetail>;
 
 export const zProjectWorkOrderListInput = z.object({
   projectId: zId,
+  budgetLineId: zId.optional(),
   status: zProjectWorkOrderStatus.optional(),
   limit: z.number().int().min(1).max(100).default(50),
   offset: z.number().int().min(0).max(5000).default(0),
@@ -347,6 +349,7 @@ export const zProjectWorkOrderCreateInput = z.object({
   projectId: zId,
   taskId: zId.nullable().optional(),
   milestoneId: zId.nullable().optional(),
+  budgetLineId: zId.nullable().optional(),
   vendorPartyId: zId.nullable().optional(),
   vendorName: zProjectWorkOrderVendorName,
   vendorKind: zProjectWorkOrderVendorKind.default('person'),
@@ -374,6 +377,7 @@ export const zProjectWorkOrderUpdateInput = z.object({
   workOrderId: zId,
   taskId: zId.nullable().optional(),
   milestoneId: zId.nullable().optional(),
+  budgetLineId: zId.nullable().optional(),
   vendorPartyId: zId.nullable().optional(),
   vendorName: zProjectWorkOrderVendorName.optional(),
   vendorKind: zProjectWorkOrderVendorKind.optional(),
@@ -449,6 +453,7 @@ export const zProjectWorkOrderAcceptInput = z.object({
   vatAccount: zAccountCode.optional(),
   payableAccount: zAccountCode.optional(),
   legalEntityId: zId.optional(),
+  budgetLineId: zId.nullable().optional(),
 });
 export type ProjectWorkOrderAcceptInput = z.infer<typeof zProjectWorkOrderAcceptInput>;
 

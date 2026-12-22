@@ -455,6 +455,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_hr_stage40_global_mode_payroll.sql',
       // #11699 (Accounting Partner Connect Slice 1, ADR-0070): org_purge restates the full table list adding ludy_kernel.partner_grant next to ludy_kernel.agent_grant, preserving the meetings translation policy intact.
       'ludy_kernel_partner_connect.sql',
+      // #11763 (Projects Wave 37A Slice 1): org_purge restates the full table list adding ludy_projects.project_budget_line after expenses/materials/work orders/cash advances and before change_order/milestone/project, preserving the meetings translation policy intact.
+      'ludy_projects_budget_lines.sql',
     ]);
   });
 });

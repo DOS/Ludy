@@ -60,6 +60,7 @@ import { projectsManifest } from './manifest.ts';
 import {
   READERS,
   WRITERS,
+  assertActiveBudgetLineBelongsToProject,
   assertCanManage,
   assertNotArchived,
   canManageProject,
@@ -274,6 +275,7 @@ interface RawAdvanceRow {
   project_id: string;
   task_id: string | null;
   milestone_id: string | null;
+  budget_line_id: string | null;
   recipient_user_id: string | null;
   recipient_party_id: string | null;
   recipient_name: string;
@@ -343,6 +345,7 @@ function hydrateAdvances(
       projectId: row.project_id,
       taskId: row.task_id,
       milestoneId: row.milestone_id,
+      budgetLineId: row.budget_line_id,
       recipientUserId: row.recipient_user_id,
       recipientPartyId: row.recipient_party_id,
       recipientName: row.recipient_name,
@@ -427,6 +430,7 @@ async function fetchAdvanceRowById(
       pca.project_id,
       pca.task_id,
       pca.milestone_id,
+      pca.budget_line_id,
       pca.recipient_user_id,
       pca.recipient_party_id,
       pca.recipient_name,
@@ -701,6 +705,9 @@ export const projectCashAdvanceList = defineQuery({
     const offset = input.offset ?? 0;
 
     let filterSql = sql`pca.org_id = ${ctx.orgId}::uuid AND pca.project_id = ${project.id}::uuid`;
+    if (input.budgetLineId !== undefined) {
+      filterSql = sql`${filterSql} AND pca.budget_line_id = ${input.budgetLineId}::uuid`;
+    }
     if (input.status !== undefined) {
       filterSql = sql`${filterSql} AND pca.status = ${input.status}`;
     }
@@ -724,6 +731,7 @@ export const projectCashAdvanceList = defineQuery({
           pca.project_id,
           pca.task_id,
           pca.milestone_id,
+          pca.budget_line_id,
           pca.recipient_user_id,
           pca.recipient_party_id,
           pca.recipient_name,
@@ -1051,6 +1059,7 @@ export const projectCashAdvanceCreate = defineCommand({
       'project_id',
       'task_id',
       'milestone_id',
+      'budget_line_id',
       'recipient_user_id',
       'recipient_party_id',
       'recipient_name',
@@ -1095,6 +1104,10 @@ export const projectCashAdvanceCreate = defineCommand({
     if (milestoneId !== null) {
       await assertMilestoneBelongsToProject(ctx.trx, ctx.orgId, project.id, milestoneId);
     }
+    const budgetLineId = input.budgetLineId ?? null;
+    if (budgetLineId !== null) {
+      await assertActiveBudgetLineBelongsToProject(ctx.trx, ctx.orgId, project.id, budgetLineId);
+    }
 
     const recipient = await resolveRecipientDetails(ctx.trx, ctx.orgId, {
       recipientUserId: input.recipientUserId ?? null,
@@ -1111,6 +1124,7 @@ export const projectCashAdvanceCreate = defineCommand({
         project_id: project.id,
         task_id: taskId,
         milestone_id: milestoneId,
+        budget_line_id: budgetLineId,
         recipient_user_id: recipient.recipientUserId,
         recipient_party_id: recipient.recipientPartyId,
         recipient_name: recipient.recipientName,
@@ -1177,6 +1191,7 @@ export const projectCashAdvanceUpdate = defineCommand({
     tableWrite(TABLES, 'ludy_projects', 'project_cash_advance', [
       'task_id',
       'milestone_id',
+      'budget_line_id',
       'recipient_user_id',
       'recipient_party_id',
       'recipient_name',
@@ -1259,6 +1274,11 @@ export const projectCashAdvanceUpdate = defineCommand({
     if (nextMilestoneId !== null && nextMilestoneId !== existing.milestone_id) {
       await assertMilestoneBelongsToProject(ctx.trx, ctx.orgId, project.id, nextMilestoneId);
     }
+    const nextBudgetLineId =
+      input.budgetLineId !== undefined ? input.budgetLineId : existing.budget_line_id;
+    if (nextBudgetLineId !== null && nextBudgetLineId !== existing.budget_line_id) {
+      await assertActiveBudgetLineBelongsToProject(ctx.trx, ctx.orgId, project.id, nextBudgetLineId);
+    }
 
     const nextRecipientUserId =
       input.recipientUserId !== undefined ? input.recipientUserId : existing.recipient_user_id;
@@ -1276,6 +1296,7 @@ export const projectCashAdvanceUpdate = defineCommand({
       .set({
         task_id: nextTaskId,
         milestone_id: nextMilestoneId,
+        budget_line_id: nextBudgetLineId,
         recipient_user_id: recipient.recipientUserId,
         recipient_party_id: recipient.recipientPartyId,
         recipient_name: recipient.recipientName,
@@ -1466,6 +1487,7 @@ export const projectCashAdvanceSettleExpense = defineCommand({
     tableWrite(TABLES, 'ludy_projects', 'project_expense', [
       'org_id',
       'project_id',
+      'budget_line_id',
       'category',
       'title',
       'vendor_name',
@@ -1557,12 +1579,24 @@ export const projectCashAdvanceSettleExpense = defineCommand({
     const note = normalizeOptionalText(input.note) ?? null;
     const title = input.title.trim();
 
-    // 1. Insert the linked project_expense row (actual cost increases by receiptDec; openAdvance drops by appliedDec).
+    // 1. Insert the linked project_expense row (actual cost increases by receiptDec; openAdvance drops by appliedDec),
+    // auto-inheriting budget_line_id from the advance unless explicitly overridden.
+    const expenseBudgetLineId =
+      input.budgetLineId !== undefined ? input.budgetLineId : existing.budget_line_id;
+    if (
+      input.budgetLineId !== undefined &&
+      input.budgetLineId !== null &&
+      input.budgetLineId !== existing.budget_line_id
+    ) {
+      await assertActiveBudgetLineBelongsToProject(ctx.trx, ctx.orgId, project.id, input.budgetLineId);
+    }
+
     const insertedExpense = await ctx.trx
       .insertInto('ludy_projects.project_expense')
       .values({
         org_id: ctx.orgId,
         project_id: project.id,
+        budget_line_id: expenseBudgetLineId,
         category: input.category,
         title,
         vendor_name: vendorName,

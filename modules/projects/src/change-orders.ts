@@ -6,6 +6,11 @@
 // hours, target date, and optional Wave 28A billable milestone.
 import { sql } from 'kysely';
 import {
+  PROJECT_BUDGET_LINES_ACTIVE_MAX,
+  PROJECT_BUDGET_LINE_ALERT_THRESHOLD_DEFAULT,
+  PROJECT_BUDGET_LINE_AMOUNT_MAX,
+  PROJECT_BUDGET_LINE_CODE_MAX,
+  PROJECT_BUDGET_LINE_NAME_MAX,
   PROJECT_CHANGE_ORDERS_MAX,
   PROJECT_CHANGE_ORDER_AMOUNT_DELTA_MAX_ABS,
   PROJECT_CHANGE_ORDER_DECIDED_BY_NAME_MAX,
@@ -26,6 +31,7 @@ import {
   zProjectChangeOrderSyncEsignInput,
   zProjectChangeOrderUpdateInput,
   type ProjectBudgetCurrency,
+  type ProjectBudgetLineCategoryContract,
   type ProjectChangeOrderApplyResult,
   type ProjectChangeOrderApprovedVia,
   type ProjectChangeOrderEsignStatusItem,
@@ -62,6 +68,7 @@ const TABLES = projectsManifest.tables;
 const CHANGE_ORDER_COLS = TABLES.ludy_projects.project_change_order;
 const MILESTONE_COLS = TABLES.ludy_projects.project_milestone;
 const AMOUNT_DELTA_MAX_ABS = new Decimal(PROJECT_CHANGE_ORDER_AMOUNT_DELTA_MAX_ABS);
+const BUDGET_LINE_AMOUNT_MAX_DEC = new Decimal(PROJECT_BUDGET_LINE_AMOUNT_MAX);
 const PROJECT_BUDGET_AMOUNT_MAX = new Decimal('9999999999999999.99');
 const PROJECT_BUDGET_HOURS_MAX = new Decimal('99999999.99');
 const SAFE_CERTIFICATE_CODE_RE = /^[A-Za-z0-9._-]{1,64}$/;
@@ -1061,6 +1068,30 @@ export const projectChangeOrderApply = defineCommand({
       'margin_negative_alerted',
       'updated_at',
     ]),
+    tableWrite(TABLES, 'ludy_projects', 'project_budget_line', [
+      'org_id',
+      'id',
+      'project_id',
+      'code',
+      'name',
+      'category',
+      'unit',
+      'planned_quantity',
+      'planned_unit_rate',
+      'planned_amount',
+      'revised_amount',
+      'currency',
+      'milestone_id',
+      'change_order_id',
+      'source_kind',
+      'alert_threshold_pct',
+      'status',
+      'sort_order',
+      'note',
+      'created_by',
+      'created_at',
+      'updated_at',
+    ]),
     tableWrite(TABLES, 'ludy_projects', 'project_milestone', [
       'org_id',
       'id',
@@ -1082,7 +1113,7 @@ export const projectChangeOrderApply = defineCommand({
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectChangeOrderApplyResult> => {
     const userId = userOf(ctx.actor);
-    // Strict lock order: project FIRST, then project_change_order, then project_milestone.
+    // Strict canonical lock order: project -> project_change_order -> project_budget_line -> project_milestone.
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
     assertCanManage(ctx, project, userId);
     assertNotArchived(project);
@@ -1165,6 +1196,171 @@ export const projectChangeOrderApply = defineCommand({
       );
     }
 
+    // Lock and validate optional project_budget_line BEFORE project_milestone to preserve canonical lock order:
+    // project -> project_change_order -> project_budget_line -> project_milestone.
+    let preparedBudgetLineUpdate: {
+      id: string;
+      nextRevisedAmount: string;
+    } | null = null;
+    let preparedBudgetLineCreate: {
+      code: string;
+      name: string;
+      category: ProjectBudgetLineCategoryContract;
+      unit: string | null;
+      amount: string;
+      alertThresholdPct: number;
+      sortOrder: number;
+      note: string | null;
+    } | null = null;
+
+    if (input.budgetLineAction !== undefined) {
+      if (input.budgetLineAction.mode === 'adjust_existing') {
+        const targetLine = await ctx.trx
+          .selectFrom('ludy_projects.project_budget_line')
+          .select(['id', 'revised_amount', 'status'])
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', project.id)
+          .where('id', '=', input.budgetLineAction.budgetLineId)
+          .forUpdate()
+          .executeTakeFirst();
+        if (!targetLine) {
+          throw new DomainError(
+            'PROJECT_BUDGET_LINE_NOT_FOUND',
+            404,
+            'Không tìm thấy hạng mục dự toán này trong dự án',
+          );
+        }
+        if (targetLine.status === 'archived') {
+          throw new DomainError(
+            'PROJECT_BUDGET_LINE_ARCHIVED',
+            409,
+            'Không thể điều chỉnh hạng mục dự toán đã lưu trữ',
+          );
+        }
+        if (targetLine.status === 'locked') {
+          throw new DomainError(
+            'PROJECT_BUDGET_LINE_LOCKED',
+            409,
+            'Hạng mục dự toán đã khóa; cần mở khóa trước khi điều chỉnh từ phụ lục',
+          );
+        }
+        const computedRevised = money(targetLine.revised_amount).plus(deltaAmount);
+        if (computedRevised.isNegative()) {
+          throw new DomainError(
+            'BUDGET_LINE_NEGATIVE_REVISED_AMOUNT',
+            422,
+            'Áp dụng phụ lục sẽ làm dự toán điều chỉnh của hạng mục nhỏ hơn 0',
+          );
+        }
+        if (computedRevised.greaterThan(BUDGET_LINE_AMOUNT_MAX_DEC)) {
+          throw new DomainError(
+            'CHANGE_ORDER_INVALID_AMOUNT',
+            422,
+            'Dự toán điều chỉnh của hạng mục vượt quá giới hạn cho phép',
+          );
+        }
+        preparedBudgetLineUpdate = {
+          id: targetLine.id,
+          nextRevisedAmount: computedRevised.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4),
+        };
+      } else {
+        if (deltaAmount.isNegative()) {
+          throw new DomainError(
+            'BUDGET_LINE_NEGATIVE_REVISED_AMOUNT',
+            422,
+            'Không thể tạo hạng mục dự toán mới từ phụ lục có giá trị âm',
+          );
+        }
+        if (deltaAmount.greaterThan(BUDGET_LINE_AMOUNT_MAX_DEC)) {
+          throw new DomainError(
+            'CHANGE_ORDER_INVALID_AMOUNT',
+            422,
+            'Giá trị hạng mục dự toán vượt quá giới hạn cho phép',
+          );
+        }
+        const existingBudgetLines = await ctx.trx
+          .selectFrom('ludy_projects.project_budget_line')
+          .select(['id', 'code', 'sort_order'])
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', project.id)
+          .where('status', '!=', 'archived')
+          .orderBy('id', 'asc')
+          .forUpdate()
+          .execute();
+        if (existingBudgetLines.length >= PROJECT_BUDGET_LINES_ACTIVE_MAX) {
+          throw new DomainError(
+            'PROJECT_BUDGET_LINES_MAX',
+            422,
+            `Mỗi dự án chỉ hỗ trợ tối đa ${PROJECT_BUDGET_LINES_ACTIVE_MAX} hạng mục dự toán đang hoạt động`,
+          );
+        }
+        const activeLowerCodes = new Set(existingBudgetLines.map((l) => l.code.trim().toLowerCase()));
+        let code: string;
+        if (input.budgetLineAction.code !== undefined) {
+          code = input.budgetLineAction.code.trim();
+          if (activeLowerCodes.has(code.toLowerCase())) {
+            throw new DomainError(
+              'PROJECT_BUDGET_LINE_CODE_DUPLICATE',
+              409,
+              'Mã hạng mục dự toán này đã tồn tại trong dự án',
+            );
+          }
+        } else {
+          const baseCode = existing.code.trim().slice(0, PROJECT_BUDGET_LINE_CODE_MAX);
+          code = baseCode;
+          if (activeLowerCodes.has(code.toLowerCase())) {
+            let resolved: string | null = null;
+            for (let n = 2; n <= PROJECT_BUDGET_LINES_ACTIVE_MAX + 2; n += 1) {
+              const suffix = `-${n}`;
+              const candidate = `${baseCode.slice(0, Math.max(1, PROJECT_BUDGET_LINE_CODE_MAX - suffix.length))}${suffix}`;
+              if (!activeLowerCodes.has(candidate.toLowerCase())) {
+                resolved = candidate;
+                break;
+              }
+            }
+            if (resolved === null) {
+              throw new DomainError(
+                'PROJECT_BUDGET_LINE_CODE_DUPLICATE',
+                409,
+                'Không thể tạo mã hạng mục dự toán duy nhất cho phụ lục này',
+              );
+            }
+            code = resolved;
+          }
+        }
+        const defaultName = `${existing.code}: ${existing.title}`
+          .trim()
+          .slice(0, PROJECT_BUDGET_LINE_NAME_MAX)
+          .trim();
+        const name = input.budgetLineAction.name?.trim() || defaultName || existing.code;
+        const unitRaw = input.budgetLineAction.unit;
+        const unit =
+          unitRaw !== undefined && unitRaw !== null && unitRaw.trim() !== ''
+            ? unitRaw.trim()
+            : null;
+        const noteRaw = input.budgetLineAction.note;
+        const note =
+          noteRaw !== undefined && noteRaw !== null && noteRaw.trim() !== ''
+            ? noteRaw.trim()
+            : null;
+        let maxSortOrder = -1;
+        for (const l of existingBudgetLines) {
+          if (l.sort_order > maxSortOrder) maxSortOrder = l.sort_order;
+        }
+        preparedBudgetLineCreate = {
+          code,
+          name,
+          category: input.budgetLineAction.category,
+          unit,
+          amount: deltaAmount.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4),
+          alertThresholdPct:
+            input.budgetLineAction.alertThresholdPct ?? PROJECT_BUDGET_LINE_ALERT_THRESHOLD_DEFAULT,
+          sortOrder: maxSortOrder + 1,
+          note,
+        };
+      }
+    }
+
     let appliedMilestoneId: string | null = null;
     if (input.createMilestone === true) {
       if (!deltaAmount.greaterThan(0)) {
@@ -1242,6 +1438,51 @@ export const projectChangeOrderApply = defineCommand({
       appliedMilestoneId = insertedMilestone.id;
     }
 
+    let appliedBudgetLineId: string | null = null;
+    if (preparedBudgetLineUpdate !== null) {
+      await ctx.trx
+        .updateTable('ludy_projects.project_budget_line')
+        .set({
+          revised_amount: preparedBudgetLineUpdate.nextRevisedAmount,
+          change_order_id: existing.id,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('id', '=', preparedBudgetLineUpdate.id)
+        .execute();
+      appliedBudgetLineId = preparedBudgetLineUpdate.id;
+    } else if (preparedBudgetLineCreate !== null) {
+      const insertedLine = await ctx.trx
+        .insertInto('ludy_projects.project_budget_line')
+        .values({
+          org_id: ctx.orgId,
+          project_id: project.id,
+          code: preparedBudgetLineCreate.code,
+          name: preparedBudgetLineCreate.name,
+          category: preparedBudgetLineCreate.category,
+          unit: preparedBudgetLineCreate.unit,
+          planned_quantity: null,
+          planned_unit_rate: null,
+          planned_amount: preparedBudgetLineCreate.amount,
+          revised_amount: preparedBudgetLineCreate.amount,
+          currency: project.budget_currency,
+          milestone_id: appliedMilestoneId,
+          change_order_id: existing.id,
+          source_kind: 'change_order',
+          alert_threshold_pct: preparedBudgetLineCreate.alertThresholdPct,
+          status: 'active',
+          sort_order: preparedBudgetLineCreate.sortOrder,
+          note: preparedBudgetLineCreate.note,
+          created_by: userId,
+          created_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      appliedBudgetLineId = insertedLine.id;
+    }
+
     const projectChanged =
       nextBudgetAmount !== project.budget_amount ||
       nextBudgetHours !== project.budget_hours ||
@@ -1295,6 +1536,7 @@ export const projectChangeOrderApply = defineCommand({
       previousTargetOn: project.target_on,
       nextTargetOn,
       appliedMilestoneId,
+      appliedBudgetLineId,
       ...(appliedMilestoneId !== null && input.milestoneName !== undefined
         ? { milestoneName: auditValue(MILESTONE_COLS, 'name', input.milestoneName) }
         : {}),
@@ -1306,6 +1548,7 @@ export const projectChangeOrderApply = defineCommand({
       projectBudgetHours: formatBudgetDecimalOutput(nextBudgetHours),
       projectTargetOn: nextTargetOn,
       appliedMilestoneId,
+      appliedBudgetLineId,
     };
   },
 });

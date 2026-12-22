@@ -1427,3 +1427,33 @@ export async function stopRunningProjectTimers(
   }
   return stoppedIds;
 }
+
+export async function assertActiveBudgetLineBelongsToProject(
+  trx: Trx,
+  orgId: string,
+  projectId: string,
+  budgetLineId: string,
+): Promise<void> {
+  const row = await trx
+    .selectFrom('ludy_projects.project_budget_line')
+    .select(['id', 'status'])
+    .where('org_id', '=', orgId)
+    .where('project_id', '=', projectId)
+    .where('id', '=', budgetLineId)
+    .forShare()
+    .executeTakeFirst();
+  if (!row) {
+    throw new DomainError(
+      'PROJECT_BUDGET_LINE_NOT_FOUND',
+      404,
+      'Không tìm thấy hạng mục dự toán này trong dự án',
+    );
+  }
+  if (row.status === 'archived') {
+    throw new DomainError(
+      'PROJECT_BUDGET_LINE_ARCHIVED',
+      409,
+      'Không thể gắn chi phí vào hạng mục dự toán đã lưu trữ',
+    );
+  }
+}

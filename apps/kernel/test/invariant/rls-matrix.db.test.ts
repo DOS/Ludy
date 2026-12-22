@@ -272,8 +272,7 @@ const PENDING_TABLES = new Set<string>([
   // #11031 Step 0 (#10977) -> Slice 1 (Wave 36A): ludy_projects.project_work_order, project_work_order_attachment, and project_work_order_submission graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #11180 Step 0 (#11199) -> Slice 1 (Wave 36B): ludy_projects.portal_messaging_settings, portal_notification, and portal_zns_consent graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + owner/admin write + briefing_sealed_closed.
   // #11385 Step 0 (#11384) -> Slice 1 (Wave 36C): ludy_projects.project_cash_advance, project_cash_advance_settlement, project_material_issue, and project_material_return graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
-  // #11746 (Projects Wave 37A Step 0): per-project budget line table. Lands before its migration.
-  'ludy_projects.project_budget_line',
+  // #11763 Step 0 (#11746) -> Slice 1 (Wave 37A): ludy_projects.project_budget_line graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',

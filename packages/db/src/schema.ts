@@ -3886,6 +3886,40 @@ export type ProjectsProjectMaterialReturnTable = Refine<
   }
 >;
 
+export const PROJECT_BUDGET_LINE_CATEGORIES = [
+  'materials',
+  'subcontractor',
+  'labor',
+  'equipment',
+  'travel',
+  'software',
+  'overhead',
+  'other',
+] as const;
+export type ProjectBudgetLineCategory = (typeof PROJECT_BUDGET_LINE_CATEGORIES)[number];
+
+export const PROJECT_BUDGET_LINE_SOURCE_KINDS = [
+  'manual',
+  'crm_quote',
+  'change_order',
+  'csv_import',
+  'template',
+] as const;
+export type ProjectBudgetLineSourceKind = (typeof PROJECT_BUDGET_LINE_SOURCE_KINDS)[number];
+
+export const PROJECT_BUDGET_LINE_STATUSES = ['active', 'locked', 'archived'] as const;
+export type ProjectBudgetLineStatus = (typeof PROJECT_BUDGET_LINE_STATUSES)[number];
+
+export type ProjectsProjectBudgetLineTable = Refine<
+  G.ProjectsProjectBudgetLineTable,
+  {
+    category: ProjectBudgetLineCategory;
+    currency: Generated<ProjectBudgetCurrency>;
+    source_kind: Generated<ProjectBudgetLineSourceKind>;
+    status: Generated<ProjectBudgetLineStatus>;
+  }
+>;
+
 export const PORTAL_UPDATE_STATUSES = ['draft', 'published'] as const;
 export type PortalUpdateStatus = (typeof PORTAL_UPDATE_STATUSES)[number];
 
@@ -4825,6 +4859,7 @@ type Refined = Tables<{
   'ludy_projects.project_automation_proposal': ProjectsProjectAutomationProposalTable;
   'ludy_projects.project_automation_rule': ProjectsProjectAutomationRuleTable;
   'ludy_projects.project_automation_run': ProjectsProjectAutomationRunTable;
+  'ludy_projects.project_budget_line': ProjectsProjectBudgetLineTable;
   'ludy_projects.project_calendar_feed': G.ProjectsProjectCalendarFeedTable;
   'ludy_projects.project_cash_advance': ProjectsProjectCashAdvanceTable;
   'ludy_projects.project_cash_advance_settlement': ProjectsProjectCashAdvanceSettlementTable;

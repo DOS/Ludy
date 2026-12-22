@@ -262,6 +262,8 @@ describe('personal-data registry: projects (#2591)', () => {
         'ludy_projects.project_material_issue.item_name',
         'ludy_projects.project_material_issue.note',
         'ludy_projects.project_material_return.return_note',
+        'ludy_projects.project_budget_line.name',
+        'ludy_projects.project_budget_line.note',
         'ludy_projects.portal_csat_rating.author_name',
         'ludy_projects.portal_csat_rating.note',
         'ludy_projects.portal_csat_rating.recovery_note',

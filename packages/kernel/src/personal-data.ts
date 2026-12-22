@@ -64,6 +64,8 @@ import {
   PROJECT_CASH_ADVANCE_PURPOSE_MAX,
   PROJECT_CASH_ADVANCE_RECIPIENT_NAME_MAX,
   PROJECT_CASH_ADVANCE_SETTLEMENT_NOTE_MAX,
+  PROJECT_BUDGET_LINE_NAME_MAX,
+  PROJECT_BUDGET_LINE_NOTE_MAX,
   PROJECT_MATERIAL_ITEM_NAME_MAX,
   PROJECT_MATERIAL_NOTE_MAX,
   PROJECT_MATERIAL_RETURN_NOTE_MAX,
@@ -1851,6 +1853,16 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: 'Optional note on a project material return (#11385) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_budget_line.name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'User-entered BOQ budget line name (#11763) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_budget_line.note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional note on a project BOQ budget line (#11763) which may mention a person; mentions are replaced with a redaction marker',
   },
   'ludy_projects.portal_feedback.author_name': {
     kind: 'free_text',
@@ -5295,6 +5307,8 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_material_issue.item_name',
   'ludy_projects.project_material_issue.note',
   'ludy_projects.project_material_return.return_note',
+  'ludy_projects.project_budget_line.name',
+  'ludy_projects.project_budget_line.note',
   'ludy_projects.portal_feedback.author_name',
   'ludy_projects.portal_feedback.body',
   'ludy_projects.portal_feedback.reply_body',
@@ -8115,6 +8129,36 @@ export const personalDataErase = defineCommand({
                    (o.note IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.note'))}, false)) AS note`.execute(ctx.trx);
       add('ludy_projects.project_material_issue.item_name', matIssueRows.filter((r) => r.item_name).length);
       add('ludy_projects.project_material_issue.note', matIssueRows.filter((r) => r.note).length);
+
+      // Project BOQ Budget Lines (#11763, Wave 37A Slice 1): redact free-text name and note columns.
+      const budgetLineNameMatch = freeTextMatch(probe, sql.ref('pbl.name'));
+      const budgetLineNoteMatch = freeTextMatch(probe, sql.ref('pbl.note'));
+      const { rows: budgetLineRows } = await sql<{ name: boolean; note: boolean }>`
+        UPDATE ludy_projects.project_budget_line pbl
+           SET name = CASE
+                        WHEN ${budgetLineNameMatch}
+                          THEN COALESCE(
+                            NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pbl.name'), REDACTED_MARK)}, ${PROJECT_BUDGET_LINE_NAME_MAX}::int)), ''),
+                            ${REDACTED_MARK}
+                          )
+                        ELSE pbl.name
+                      END,
+               note = CASE
+                        WHEN pbl.note IS NOT NULL AND ${budgetLineNoteMatch}
+                          THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pbl.note'), REDACTED_MARK)}, ${PROJECT_BUDGET_LINE_NOTE_MAX}::int)
+                        ELSE pbl.note
+                      END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_budget_line o
+         WHERE o.org_id = pbl.org_id AND o.id = pbl.id AND pbl.org_id = ${ctx.orgId}::uuid
+           AND (
+             ${budgetLineNameMatch}
+             OR (pbl.note IS NOT NULL AND coalesce(${budgetLineNoteMatch}, false))
+           )
+         RETURNING ${freeTextMatch(probe, sql.ref('o.name'))} AS name,
+                   (o.note IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.note'))}, false)) AS note`.execute(ctx.trx);
+      add('ludy_projects.project_budget_line.name', budgetLineRows.filter((r) => r.name).length);
+      add('ludy_projects.project_budget_line.note', budgetLineRows.filter((r) => r.note).length);
 
       const portalFbAuthorMatch = freeTextMatch(probe, sql.ref('pf.author_name'));
       const portalFbBodyMatch = freeTextMatch(probe, sql.ref('pf.body'));

@@ -481,6 +481,7 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_automation_proposal': ProjectsProjectAutomationProposalTable;
   'ludy_projects.project_automation_rule': ProjectsProjectAutomationRuleTable;
   'ludy_projects.project_automation_run': ProjectsProjectAutomationRunTable;
+  'ludy_projects.project_budget_line': ProjectsProjectBudgetLineTable;
   'ludy_projects.project_calendar_feed': ProjectsProjectCalendarFeedTable;
   'ludy_projects.project_cash_advance': ProjectsProjectCashAdvanceTable;
   'ludy_projects.project_cash_advance_settlement': ProjectsProjectCashAdvanceSettlementTable;
@@ -8692,6 +8693,33 @@ export interface ProjectsProjectAutomationRunTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_projects.project_budget_line */
+export interface ProjectsProjectBudgetLineTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  code: string;
+  name: string;
+  category: string;
+  unit: string | null;
+  planned_quantity: string | null;
+  planned_unit_rate: string | null;
+  planned_amount: string;
+  revised_amount: string;
+  currency: Generated<string>;
+  milestone_id: string | null;
+  change_order_id: string | null;
+  source_kind: Generated<string>;
+  source_quote_line_no: number | null;
+  alert_threshold_pct: Generated<number>;
+  status: Generated<string>;
+  sort_order: Generated<number>;
+  note: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_projects.project_calendar_feed */
 export interface ProjectsProjectCalendarFeedTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -8752,6 +8780,7 @@ export interface ProjectsProjectCashAdvanceTable {
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  budget_line_id: string | null;
 }
 
 /** ludy_projects.project_change_order */
@@ -8976,6 +9005,7 @@ export interface ProjectsProjectExpenseTable {
   voucher_handoff_status: Generated<string>;
   finance_voucher_proposal_id: string | null;
   finance_invoice_draft_id: string | null;
+  budget_line_id: string | null;
 }
 
 /** ludy_projects.project_goal_link */
@@ -9110,6 +9140,7 @@ export interface ProjectsProjectMaterialIssueTable {
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  budget_line_id: string | null;
 }
 
 /** ludy_projects.project_material_return */
@@ -9420,6 +9451,7 @@ export interface ProjectsProjectWorkOrderTable {
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  budget_line_id: string | null;
 }
 
 /** ludy_projects.roadmap_announcement */
