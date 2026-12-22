@@ -619,17 +619,20 @@ export function AddForm({
   const entityList = entities ?? entitiesQuery.data ?? [];
   const defaultEntityId = entityList.find((x) => x.isDefault)?.id ?? entityList[0]?.id ?? '';
   const selectableMembers = memberLinksLoaded
-    ? members.filter(
-        (m) => m.role !== 'viewer' && (!linkedUserIds?.has(m.userId) || m.userId === initialMember?.userId),
-      )
+    ? members.filter((m) => m.role !== 'viewer' && !linkedUserIds?.has(m.userId))
     : [];
   const memberOptions =
-    initialMember && !selectableMembers.some((m) => m.userId === initialMember.userId)
+    initialMember &&
+    initialMember.role !== 'viewer' &&
+    !(memberLinksLoaded && linkedUserIds?.has(initialMember.userId)) &&
+    !selectableMembers.some((m) => m.userId === initialMember.userId)
       ? [initialMember, ...selectableMembers]
       : selectableMembers;
   const initialAutoName = initialMember?.displayName?.trim() ?? '';
   const [linkedUserId, setLinkedUserId] = useState(initialMember?.userId ?? '');
   const [autoFilledMemberName, setAutoFilledMemberName] = useState(initialAutoName);
+  const effectiveLinkedUserId =
+    linkedUserId && memberOptions.some((m) => m.userId === linkedUserId) ? linkedUserId : '';
   const [legalEntityId, setLegalEntityId] = useState('');
   const targetEntityId = legalEntityId || defaultEntityId;
   const entityDepartments = filterDepartmentsForEntity(departments ?? deptQuery.data ?? [], targetEntityId || null);
@@ -671,7 +674,7 @@ export function AddForm({
     mutationFn: () =>
       client.hr.payroll.employees.add({
         displayName: name.trim(),
-        ...(linkedUserId ? { userId: linkedUserId } : {}),
+        ...(effectiveLinkedUserId ? { userId: effectiveLinkedUserId } : {}),
         ...(targetEntityId ? { legalEntityId: targetEntityId } : {}),
         ...(departmentId ? { departmentId } : {}),
         ...(jobTitle.trim() ? { jobTitle: jobTitle.trim() } : {}),
@@ -697,7 +700,13 @@ export function AddForm({
     },
     onError: (err) => {
       toast(errorMessage(err), 'error');
-      if (linkedUserId) {
+      if (effectiveLinkedUserId) {
+        const errObj = err as { code?: unknown; data?: { code?: unknown } } | null;
+        const code = typeof errObj?.code === 'string' ? errObj.code : typeof errObj?.data?.code === 'string' ? errObj.data.code : null;
+        if (code === 'HR_MEMBER_ALREADY_LINKED' || code === 'HR_MEMBER_NOT_FOUND' || code === 'HR_MEMBER_ROLE_VIEWER') {
+          setLinkedUserId('');
+          setAutoFilledMemberName('');
+        }
         void queryClient.invalidateQueries({ queryKey: orpc.hr.payroll.employees.linkSummary.key() });
       }
     },
@@ -762,7 +771,7 @@ export function AddForm({
             <NativeSelect
               id={`${id}-linked-member`}
               className={`w-full max-w-full ${PHONE_SELECT_TARGET}`}
-              value={linkedUserId}
+              value={effectiveLinkedUserId}
               onChange={(e) => handleLinkedMemberChange(e.target.value)}
               data-testid="hr-add-linked-member"
             >
@@ -1654,8 +1663,8 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
     }),
     ...ONCE,
   });
-  // Org-wide, all-status employee count + linked user IDs (uncapped, ignores directory filters) so the
-  // quick-add banner, AddForm member picker, and 0-employee onboarding never disagree with the DB unique index.
+  // Unfiltered, all-status employee count + linked user IDs within the caller's legal-entity scope
+  // (no directory filter or 200-row cap) so banner, AddForm picker, and 0-employee onboarding stay consistent.
   const linkSummaryQuery = useQuery({
     ...orpc.hr.payroll.employees.linkSummary.queryOptions(),
     ...ONCE,

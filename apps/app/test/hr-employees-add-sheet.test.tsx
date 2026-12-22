@@ -1000,4 +1000,72 @@ describe('HR /hr/employees Add Employee Sheet & directory-first layout (#9271)',
     expect(memberSelect.textContent).toContain('Võ Mới Vào');
     expect(memberSelect.textContent).not.toContain('Lê Phòng Khác');
   });
+
+  it('clears stale linkedUserId after 409 HR_MEMBER_ALREADY_LINKED + linkSummary refetch so retry submits unlinked cleanly (#11743)', async () => {
+    const racedMember = {
+      userId: '00000000-0000-7000-8000-000000000741',
+      displayName: 'Đặng Tranh Chấp',
+      email: 'race@example.com',
+      role: 'member',
+    };
+    const otherMember = {
+      userId: '00000000-0000-7000-8000-000000000742',
+      displayName: 'Bùi Còn Trống',
+      email: 'open@example.com',
+      role: 'member',
+    };
+    const { container } = await mountPage('directory', [SAMPLE_SUMMARY], [racedMember, otherMember], {
+      linkSummary: { totalCount: 1, linkedUserIds: [] },
+    });
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="hr-employee-new"]')!);
+    });
+    const sheetForm = container.querySelector('[data-slot="sheet-content"][data-testid="hr-employee-form"]')!;
+    const memberSelect = sheetForm.querySelector('[data-testid="hr-add-linked-member"]')!;
+    await act(async () => {
+      valueSetter.call(memberSelect, racedMember.userId);
+      memberSelect.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+    expect(sheetForm.querySelector('#hr-add-name')?.value).toBe('Đặng Tranh Chấp');
+    await typeInto(sheetForm.querySelector('#hr-add-wage'), '17000000');
+
+    // First submit fails with 409 HR_MEMBER_ALREADY_LINKED and server linkSummary now marks racedMember as linked.
+    apiSpies.addEmployee.mockRejectedValueOnce(
+      Object.assign(new Error('Thành viên này đã được liên kết với một hồ sơ nhân viên khác'), {
+        code: 'HR_MEMBER_ALREADY_LINKED',
+        status: 409,
+      }),
+    );
+    cache.current.setQueryData(['hr', 'payroll', 'employees', 'linkSummary'], {
+      totalCount: 2,
+      linkedUserIds: [racedMember.userId],
+    });
+    await act(async () => {
+      sheetForm.querySelector('#hr-add-employee-form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await waitUntil(
+      () =>
+        apiSpies.addEmployee.mock.calls.length === 1 &&
+        sheetForm.querySelector('[data-testid="hr-add-linked-member"]')?.value === '',
+      '409 clears stale linked member selection',
+    );
+    expect(sheetForm.querySelector('#hr-add-name')?.value).toBe('Đặng Tranh Chấp');
+    expect(sheetForm.querySelector('[data-testid="hr-add-linked-member"]')?.textContent).not.toContain('Đặng Tranh Chấp');
+
+    // Retrying submit succeeds without sending the stale userId.
+    apiSpies.addEmployee.mockResolvedValueOnce({ employeeId: EMP_ID });
+    await act(async () => {
+      sheetForm.querySelector('#hr-add-employee-form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await waitUntil(
+      () =>
+        apiSpies.addEmployee.mock.calls.length === 2 &&
+        container.querySelector('[data-testid="hr-employee-form"]') === null,
+      'retry submit succeeds without stale userId',
+    );
+    const retryPayload = apiSpies.addEmployee.mock.calls[1]?.[0] as Record<string, unknown>;
+    expect(retryPayload.displayName).toBe('Đặng Tranh Chấp');
+    expect('userId' in retryPayload).toBe(false);
+  });
 });
