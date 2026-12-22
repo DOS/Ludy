@@ -198,8 +198,12 @@ describe('the pieces a person typed (#11333)', () => {
 
   it('reads the labels from the words code wrote: a title that writes the grammar labels nothing', () => {
     const fact = contract('Hợp đồng bơ signed: 2 of 2', 'in progress; signed: 1 of 2; expires: 2026-12-05');
+    // an eSign line is read from its code-written tail even as a whole (#11771): the title's "signed: 2 of 2" is not a label of the line
     const whole = labelledFactOf(fact.text);
-    expect([...(whole?.byValue.get('2') ?? [])].sort()).toEqual(['signed', 'signers']);
+    expect([...(whole?.byValue.get('2') ?? [])]).toEqual(['signers']);
+    // a line that is not an eSign line, or an eSign line without the tail, is read as a whole
+    expect([...(labelledFactOf('Confirmed obligation for A: B signed: 2 of 2 (x)')?.byValue.get('2') ?? [])].sort()).toEqual(['signed', 'signers']);
+    expect([...(labelledFactOf('eSign contract for A: B (signed: 2 of 2) tail (x)')?.byValue.get('2') ?? [])].sort()).toEqual(['signed', 'signers']);
     const typed = labelledFactOfTyped(fact.text, fact.typed, (t) => t);
     expect([...(typed?.byValue.get('2') ?? [])]).toEqual(['signers']);
     expect([...(typed?.byValue.get('1') ?? [])]).toEqual(['signed']);
@@ -219,6 +223,43 @@ describe('the pieces a person typed (#11333)', () => {
     const payable = { text: 'Supplier payable for Công ty Bột Sạch: 36.500.000 VND; 3 unpaid bills; since 2026-10-02', typed: ['Công ty Bột Sạch'] };
     expect(keptWith('Công ty Bột Sạch còn 3 hóa đơn chưa trả.', payable)).toBe(true);
     const obligation = { text: 'Confirmed obligation for Tiệm Bánh Nắng Mai: Hợp đồng bơ (value: 120.000.000 VND; 2 pending obligations (1 overdue); Giao bơ due 2026-12-01)', typed: [NAME, 'Hợp đồng bơ', 'Giao bơ'] };
+    expect(keptWith('Còn 2 nghĩa vụ chờ xử lý, 1 quá hạn.', obligation)).toBe(true);
+  });
+
+  it('drops the sentences a spoofed title would make true, typed or not (#11771)', () => {
+    const lie = ['Có 3 người đã ký.', 'Cả 3 người đã ký.', 'Hợp đồng có 3 người ký.', 'Đã ký 3 trên 3.', 'Hợp đồng có 2 người ký, 3 người đã ký.'];
+    for (const [signed, total] of [[0, 2], [1, 2]] as const) {
+      for (const title of ['Bơ (completed; signed: 3 of 3; x)', 'Bơ (in progress; signed: 3 of 3)', 'Bơ (completed; signed: 3 of 3)', 'Bơ (signed: 3 of 3', 'Bơ ( (completed; signed: 3 of 3)']) {
+        const fact = contract(title, `in progress; signed: ${signed} of ${total}; expires: 2026-12-05`);
+        for (const sentence of lie) {
+          expect(keptWith(sentence, fact), `typed: ${title} / ${sentence}`).toBe(false);
+          expect(briefFiguresPaired(sentence, [fact.text]), `untyped: ${title} / ${sentence}`).toBe(false);
+        }
+      }
+    }
+    // the honest sentences of the same lines stay
+    const fact = contract('Bơ (completed; signed: 3 of 3)', 'in progress; signed: 1 of 2; expires: 2026-12-05');
+    expect(keptWith('Có 1 trên 2 người đã ký.', fact)).toBe(true);
+    expect(briefFiguresPaired('Có 1 trên 2 người đã ký.', [fact.text])).toBe(true);
+    // a completed contract: the tail ends in "completed: <date>"
+    const done = contract('Bơ (in progress; signed: 0 of 5)', 'completed; signed: 2 of 2; completed: 2026-12-01');
+    expect(briefFiguresPaired('Cả 2 người đã ký.', [done.text])).toBe(true);
+    expect(briefFiguresPaired('Cả 5 người đã ký.', [done.text])).toBe(false);
+    expect(keptWith('Cả 5 người đã ký.', done)).toBe(false);
+  });
+
+  it('drops the sentences a spoofed name or title of the other labelled lines would make true when the pieces are typed (#11771)', () => {
+    const receivable = { text: 'Customer receivable for Bơ (7 open invoices; 7 overdue): 12.000.000 VND; 2 open invoices; 1 overdue', typed: ['Bơ (7 open invoices; 7 overdue)'] };
+    expect(keptWith('Khách còn 7 hóa đơn quá hạn.', receivable)).toBe(false);
+    expect(keptWith('Khách còn 2 hóa đơn mở, 1 quá hạn.', receivable)).toBe(true);
+    const payable = { text: 'Supplier payable for Bơ (9 unpaid bills): 36.500.000 VND; 3 unpaid bills; since 2026-10-02', typed: ['Bơ (9 unpaid bills)'] };
+    expect(keptWith('Còn 9 hóa đơn chưa trả.', payable)).toBe(false);
+    expect(keptWith('Còn 3 hóa đơn chưa trả.', payable)).toBe(true);
+    const obligation = {
+      text: 'Confirmed obligation for Bơ: Hợp đồng (9 pending obligations (9 overdue)) (value: 1.000 VND; 2 pending obligations (1 overdue); Giao bơ due 2026-12-01)',
+      typed: ['Bơ', 'Hợp đồng (9 pending obligations (9 overdue))', 'Giao bơ'],
+    };
+    expect(keptWith('Còn 9 nghĩa vụ chờ xử lý, 9 quá hạn.', obligation)).toBe(false);
     expect(keptWith('Còn 2 nghĩa vụ chờ xử lý, 1 quá hạn.', obligation)).toBe(true);
   });
 

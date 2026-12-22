@@ -69,21 +69,36 @@ export function withoutTypedPieces(factText: string, typed: readonly string[]): 
   return { text: text + factText.slice(at), free };
 }
 
-/** The labelled counts of a fact (text without its dates), or null when the fact writes none of the labels: such a fact is left to the other rules. Linear. */
+// The tail that code writes at the end of an eSign contract line (`briefLines`): "(<status>; signed: A of B; expires: <date>)" or "...; completed: <date>)". The title before it is typed by a person, but the tail is the last
+// parenthesis of the line and holds no parenthesis or semicolon of its own, so no title can write it or move it: a title that spells the tail ("Bơ (completed; signed: 3 of 3)") sits before the real one (#11771).
+const ESIGN_TAIL = /\((?:[^();]+; )?signed: \d{1,4} of \d{1,4}(?:; (?:expires|completed):[^();]*)*\)\s*$/u;
+const ESIGN_LINE = /^eSign contract(?![\p{L}\p{N}])/u;
+
+/** Where the code-written tail of an eSign contract line starts, or 0 (the whole line is read) for any other line and for an eSign line that has no such tail. */
+const labelsFrom = (text: string): number => (ESIGN_LINE.test(text) ? (ESIGN_TAIL.exec(text)?.index ?? 0) : 0);
+
+/**
+ * The labelled counts of a fact (text without its dates), or null when the fact writes none of the labels: such a fact is left to the other rules. Linear. The labels of an eSign contract line are read from its code-written
+ * tail only (a figure the title spells like a label is neither a label nor a free count of the line: reading it only ever drops more); every other line is read as a whole.
+ */
 export function labelledFactOf(factText: string): LabelledFact | null {
   const text = safeNormalize(factText, 'NFKC').trimStart();
   if (!LABELLED_KINDS.test(text)) return null;
+  const from = labelsFrom(text);
   const byValue = new Map<string, Set<FactClass>>();
   const spans = new Set<number>();
   for (const [pattern, classes] of FACT_PATTERNS) {
     for (const match of text.matchAll(pattern)) {
       let cursor = match.index;
+      // Before the tail the words are the title's: the figures are marked as read (never free counts, as before) but give the line no label.
+      const labels = match.index >= from;
       classes.forEach((cls, group) => {
         const digits = match[group + 1] as string;
         // The figure sits after the words that open the match: find its start from the end of the match for the last group, otherwise from the start.
         const at = text.indexOf(digits, cursor);
         spans.add(at);
         cursor = at + digits.length;
+        if (!labels) return;
         const value = noZeros(digits);
         const set = byValue.get(value) ?? new Set<FactClass>();
         set.add(cls);
