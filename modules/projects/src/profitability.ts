@@ -103,6 +103,11 @@ interface RawProfitabilityExpenseAggRow {
   unbilled_expense_amount: string;
 }
 
+interface RawProfitabilityMaterialAggRow {
+  project_id: string;
+  material_cost_amount: string;
+}
+
 interface RawProfitabilityMilestoneAggRow {
   project_id: string;
   has_billable_milestones: boolean;
@@ -238,6 +243,9 @@ export async function loadPortfolioProfitabilityData(
   const expenseWindowFilter = hasWindow
     ? sql`pe.incurred_on >= ${fromOn}::date AND pe.incurred_on <= ${toOn}::date`
     : sql`TRUE`;
+  const materialWindowFilter = hasWindow
+    ? sql`pmi.issued_on >= ${fromOn}::date AND pmi.issued_on <= ${toOn}::date`
+    : sql`TRUE`;
   const milestoneBilledWindowFilter = hasWindow
     ? sql`COALESCE((pm.billed_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, pm.billing_due_on, pm.target_on, (pm.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) BETWEEN ${fromOn}::date AND ${toOn}::date`
     : sql`TRUE`;
@@ -245,8 +253,8 @@ export async function loadPortfolioProfitabilityData(
     ? sql`COALESCE(pm.billing_due_on, pm.target_on, (pm.accepted_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, (pm.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) BETWEEN ${fromOn}::date AND ${toOn}::date`
     : sql`TRUE`;
 
-  // Queries 2, 3, 4, 5 in parallel (strictly <= 5 total SQL queries for the whole request).
-  const [timeRes, expenseRes, milestoneRes, profiles] = await Promise.all([
+  // Batched parallel reads (zero N+1 regardless of project count).
+  const [timeRes, expenseRes, materialRes, milestoneRes, profiles] = await Promise.all([
     // Query 2: batched completed time entries with LE task visibility EXISTS check.
     sql<RawProfitabilityTimeAggRow>`
       SELECT
@@ -335,6 +343,26 @@ export async function loadPortfolioProfitabilityData(
         AND pe.project_id = ANY(${projectIds}::uuid[])
         AND ${expenseWindowFilter}
       GROUP BY pe.project_id`.execute(ctx.trx),
+    // Batched net material consumption matching canonical project currency (excluding voided issues).
+    sql<RawProfitabilityMaterialAggRow>`
+      SELECT
+        pmi.project_id,
+        COALESCE(
+          pg_catalog.sum(
+            pg_catalog.round(GREATEST(0::numeric, pmi.quantity - pmi.returned_quantity) * pmi.unit_cost, 4)
+          ),
+          0
+        )::text AS material_cost_amount
+      FROM ludy_projects.project_material_issue pmi
+      JOIN ludy_projects.project p
+        ON p.org_id = pmi.org_id
+       AND p.id = pmi.project_id
+       AND pmi.currency = ${CANONICAL_PROJECT_CURRENCY_SQL}
+      WHERE pmi.org_id = ${ctx.orgId}::uuid
+        AND pmi.project_id = ANY(${projectIds}::uuid[])
+        AND pmi.status <> 'voided'
+        AND ${materialWindowFilter}
+      GROUP BY pmi.project_id`.execute(ctx.trx),
     // Query 4: batched billable milestones matching canonical project currency.
     // Retain already-billed/collected milestones even after archival so historical revenue is never lost.
     sql<RawProfitabilityMilestoneAggRow>`
@@ -386,11 +414,13 @@ export async function loadPortfolioProfitabilityData(
 
   const timeByProject = new Map(timeRes.rows.map((r) => [r.project_id, r]));
   const expenseByProject = new Map(expenseRes.rows.map((r) => [r.project_id, r]));
+  const materialByProject = new Map(materialRes.rows.map((r) => [r.project_id, r]));
   const milestoneByProject = new Map(milestoneRes.rows.map((r) => [r.project_id, r]));
 
   const calcInputs: ProjectProfitabilityProjectInput[] = page.map((row) => {
     const tAgg = timeByProject.get(row.id);
     const eAgg = expenseByProject.get(row.id);
+    const matAgg = materialByProject.get(row.id);
     const mAgg = milestoneByProject.get(row.id);
     const currency = (
       row.billing_mode === 'retainer' && row.retainer_fee_amount !== null
@@ -425,6 +455,7 @@ export async function loadPortfolioProfitabilityData(
       unbilledExpenseAmount: eAgg?.unbilled_expense_amount ?? '0',
       laborCostAmount: tAgg?.labor_cost_amount ?? '0',
       directExpenseAmount: eAgg?.direct_expense_amount ?? '0',
+      materialCostAmount: matAgg?.material_cost_amount ?? '0',
       totalLoggedMinutes: Number(tAgg?.total_logged_minutes ?? 0),
       billableLoggedMinutes: Number(tAgg?.billable_logged_minutes ?? 0),
       nonBillableLoggedMinutes: Number(tAgg?.non_billable_logged_minutes ?? 0),
@@ -1042,6 +1073,7 @@ export const projectsPortfolioMarginAuditInputs = defineQuery({
         recognizedRevenueAmount: b.recognizedRevenueAmount,
         laborCostAmount: b.laborCostAmount,
         directExpenseAmount: b.directExpenseAmount,
+        materialCostAmount: b.materialCostAmount,
         totalCostAmount: b.totalCostAmount,
         netProfitAmount: b.netProfitAmount,
         netMarginPct: b.netMarginPct,

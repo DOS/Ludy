@@ -217,6 +217,9 @@ function ProjectMarginTelemetryBlock({
   const openAdvanceAmount = marginSummary.openAdvanceAmount ?? '0.0000';
   const hasOpenAdvance =
     (marginSummary.openAdvanceCount ?? 0) > 0 && money(openAdvanceAmount).greaterThan(ZERO);
+  const materialCostAmount = marginSummary.materialCostAmount ?? '0.0000';
+  const materialIssueCount = marginSummary.materialIssueCount ?? 0;
+  const hasProvisionalMaterials = marginSummary.hasProvisionalMaterialCost === true;
 
   return (
     <div
@@ -244,6 +247,11 @@ function ProjectMarginTelemetryBlock({
               })}
             </Badge>
           )}
+          {hasProvisionalMaterials && (
+            <Badge variant="warning" className="text-xs" data-testid="project-material-provisional-pill">
+              {t('materialProvisionalPill')}
+            </Badge>
+          )}
         </div>
         {marginSummary.defaultHourlyCostRate !== null && (
           <span className="text-xs text-muted-foreground tabular-nums" data-testid="project-default-cost-rate-label">
@@ -264,7 +272,11 @@ function ProjectMarginTelemetryBlock({
           <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
             {t('laborCostLabel', { hours: formatDecimalHours(marginSummary.laborHoursTotal, locale) })}:{' '}
             {formatDecimalMoney(marginSummary.laborCostAmount, locale)} ·{' '}
-            {t('expensesTotalLabel', { count: marginSummary.expenseCount })}:{' '}
+            <span data-testid="project-material-cost-breakdown">
+              {t('materialsTotalLabel', { count: materialIssueCount })}:{' '}
+              {formatDecimalMoney(materialCostAmount, locale)}
+            </span>{' '}
+            · {t('expensesTotalLabel', { count: marginSummary.expenseCount })}:{' '}
             {formatDecimalMoney(marginSummary.expenseTotalAmount, locale)}
           </p>
         </div>
