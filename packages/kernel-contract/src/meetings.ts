@@ -1444,12 +1444,22 @@ export const zLiveResult = z.strictObject({
 });
 export type LiveResult = z.infer<typeof zLiveResult>;
 
+// A string of at most `max` characters, counted in code points: `.max()` counts UTF-16 units, and a stored text of pictographs that holds its database bound (`char_length`) would be refused (#11876).
+const maxCodePoints = (max: number) => z.string().refine((text) => text.length <= max || Array.from(text).length <= max, { message: `at most ${max} characters` });
 // The running notes (the second part of the live notes): asked on its own, every five minutes or on the recorder's click, because a member's Vy has one live run per
 // feature and a window may be running. `previous` is the live draft as it stands (null the first time) and `lines` the preview lines written since it was.
 export const zLiveNotesInput = z.strictObject({
   meetingId: zId,
   language: zMeetingLanguage,
-  previous: z.strictObject({ summary: z.string(), decisions: z.array(z.string()), items: z.array(z.string()) }).nullable(),
+  // The bounds of the stored draft the previous notes are read from (the summary of a result, its decisions, the titles of its items): the system writes nothing longer, and the bound is what the length cap of the instruction
+  // check (`READS_LIKE_INSTRUCTION_MAX_CHARS`, which the joined previous notes have to stay under) assumes (#11876). Counted in code points, as the writers and the database count (a pictograph is one character and two UTF-16 units).
+  previous: z
+    .strictObject({
+      summary: maxCodePoints(RESULT_SUMMARY_MAX),
+      decisions: z.array(maxCodePoints(RESULT_DECISION_MAX)).max(RESULT_DECISIONS_MAX),
+      items: z.array(maxCodePoints(ITEM_TITLE_MAX)).max(ITEMS_PER_MEETING_MAX),
+    })
+    .nullable(),
   lines: z.array(z.strictObject({ startSeconds: z.number().int().min(0), endSeconds: z.number().int().min(0), text: z.string() })),
   // A hash of what the run is given (the previous notes and these lines) and the last line it reads (#5932): the route stores both with the result, and the copy keys the same lines again, so words an erase
   // changed in a line or in the notes meanwhile are not copied back. Present on every answer of the module; optional so an older reader still parses one.
