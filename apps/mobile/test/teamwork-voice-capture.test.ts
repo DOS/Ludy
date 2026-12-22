@@ -541,6 +541,63 @@ describe('offline VI/EN voice capture heuristic parser (Wave 37B Slice 1, #11748
     expect(khongQuanTrong.todoPriority).toBe(4);
     expect(khongQuanTrong.title).toBe('Mục này không quan trọng');
 
+    // Overnight rollover applies uniformly to explicit dates (ISO, DD/MM/YYYY, cued DD/MM)
+    const explicitDmyMidnight = parseVoiceCaptureTranscript('Khóa sổ 12h đêm ngày 25/12', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(explicitDmyMidnight.dueOn).toBe('2026-12-26');
+    expect(explicitDmyMidnight.dueTime).toBe('00:00');
+
+    const explicitFullMidnight = parseVoiceCaptureTranscript('Khóa sổ 12h đêm 25/12/2026', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(explicitFullMidnight.dueOn).toBe('2026-12-26');
+    expect(explicitFullMidnight.dueTime).toBe('00:00');
+
+    const explicitIsoMidnight = parseVoiceCaptureTranscript('Khóa sổ 12h đêm 2026-12-25', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(explicitIsoMidnight.dueOn).toBe('2026-12-26');
+    expect(explicitIsoMidnight.dueTime).toBe('00:00');
+
+    // "kém" time with separately spoken day period ("Chiều mai họp lúc 1h kém 15" -> 12:45)
+    const chieuKem15 = parseVoiceCaptureTranscript('Chiều mai họp lúc 1h kém 15', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(chieuKem15.dueOn).toBe('2026-12-23');
+    expect(chieuKem15.dueTime).toBe('12:45');
+    expect(chieuKem15.title).toBe('họp');
+
+    // "gấp đôi" and "gấp 3 lần" are multipliers, not urgent priority
+    const gapDoi = parseVoiceCaptureTranscript('Tăng gấp đôi doanh số', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(gapDoi.todoPriority).toBe(4);
+    expect(gapDoi.title).toBe('Tăng gấp đôi doanh số');
+
+    const gap3Lan = parseVoiceCaptureTranscript('Tăng gấp 3 lần lượng đơn', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(gap3Lan.todoPriority).toBe(4);
+    expect(gap3Lan.title).toBe('Tăng gấp 3 lần lượng đơn');
+
+    // Project phrase is preserved when target is forced to todo or offline (canCreateProjectTask: false)
+    const projectKeptOffline = parseVoiceCaptureTranscript('Nộp báo cáo cho dự án Kế toán Q4', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+      projects: SAMPLE_PROJECTS,
+      canCreateProjectTask: false,
+    });
+    expect(projectKeptOffline.suggestedTarget).toBe('todo');
+    expect(projectKeptOffline.matchedProjectId).toBeNull();
+    expect(projectKeptOffline.title).toBe('Nộp báo cáo cho dự án Kế toán Q4');
+
     // "<hour> <period> nay" (same-day Vietnamese phrases across sáng/trưa/chiều/tối)
     const sangNay = parseVoiceCaptureTranscript('Họp 9h sáng nay', {
       todayIso: TODAY_ISO,
@@ -1073,6 +1130,7 @@ describe('Hermes safety, SPDX, zero auto-spend, >=48px a11y, and VI/EN i18n pari
     expect(sheetSource).toContain("if (voiceAiResult.source !== 'ai' || voiceTarget === 'note') return;");
     expect(sheetSource).toContain("resolved.target === 'note' || isOfflineOrReadOnly || !onStructureVoice");
     expect(sheetSource).toContain("if (voiceAiResult?.source !== 'ai' && transcript.trim().length > 0)");
+    expect(sheetSource).toContain('onClearVoicePendingRetryRef.current?.()');
     expect(sheetSource).toContain('cleanDraft.dueTime !== null');
     expect(sheetSource).toContain("editable={!submitting && speechState !== 'listening'}");
     expect(sheetSource).toContain('ChoiceChip');

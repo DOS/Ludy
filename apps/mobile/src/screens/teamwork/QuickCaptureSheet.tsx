@@ -248,6 +248,8 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
   const mountedRef = useRef(true);
   const onResetVoiceAiRef = useRef(onResetVoiceAi);
   onResetVoiceAiRef.current = onResetVoiceAi;
+  const onClearVoicePendingRetryRef = useRef(onClearVoicePendingRetry);
+  onClearVoicePendingRetryRef.current = onClearVoicePendingRetry;
 
   const voiceLocale: 'vi' | 'en' = speechLang === 'en-US' ? 'en' : 'vi';
   const writableProjects = voiceContext?.projects ?? [];
@@ -314,6 +316,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
       speechSessionRef.current?.dispose();
       speechSessionRef.current = null;
       onResetVoiceAiRef.current?.();
+      onClearVoicePendingRetryRef.current?.();
     };
   }, []);
 
@@ -443,6 +446,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
       lists: personalLists,
       defaultTarget: defaultKind,
       forcedTarget,
+      canCreateProjectTask: canCreateProjectTask && !isOfflineOrReadOnly,
     });
 
     let resolvedTarget: VoiceCaptureTarget = forcedTarget ?? voiceTarget;

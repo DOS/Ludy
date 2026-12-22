@@ -637,6 +637,8 @@ function parseDueDateAndTime(
   let workingAfterTime = working;
   let timeHadExplicitPeriod = false;
   let overnightRollover = false;
+  let rawSpokenHour: number | null = null;
+  let pendingKemMinutes = 0;
   {
     const { folded, map } = foldWithIndexMap(working);
     const workingHasDiacritics = hasNonAsciiChar(working);
@@ -731,6 +733,7 @@ function parseDueDateAndTime(
           }
         }
 
+        const spokenBaseHour = hour;
         timeHadExplicitPeriod = period.length > 0;
         if (period === 'trua') {
           if (hour >= 1 && hour <= 2) hour += 12;
@@ -752,6 +755,9 @@ function parseDueDateAndTime(
           hour = Math.floor(normalizedTotal / 60);
           minute = normalizedTotal % 60;
         }
+
+        rawSpokenHour = spokenBaseHour;
+        pendingKemMinutes = kemMinutes;
 
         // Midnight and after-midnight small hours (00:00..05:59) attached to "đêm"/"tối"
         // belong to the night of the named day, rolling the calendar date forward by +1 day.
@@ -810,9 +816,12 @@ function parseDueDateAndTime(
     if (!ymd) return false;
     const valid = validateDueDateYmd(ymd);
     if (!valid.ok) return false;
-    dueOn = valid.ymd;
+    const finalYmd = overnightRollover ? addLocalDays(valid.ymd, 1) : valid.ymd;
+    const finalValid = validateDueDateYmd(finalYmd);
+    if (!finalValid.ok) return false;
+    dueOn = finalValid.ymd;
     const candidate = removeFoldedSpan(workingAfterTime, map, start, end);
-    if (cleanFragment(candidate, VOICE_TITLE_MAX).length > 0) {
+    if (cleanFragment(candidate, VOICE_DESCRIPTION_MAX).length > 0) {
       working = candidate;
     } else {
       working = workingAfterTime;
@@ -873,9 +882,9 @@ function parseDueDateAndTime(
   const applyDatePeriodToDueTime = (datePeriod: 'sang' | 'trua' | 'chieu' | 'toi' | null) => {
     if (!datePeriod || !dueTime || timeHadExplicitPeriod) return;
     const parts = dueTime.split(':');
-    let hh = Number(parts[0]);
-    const mm = parts[1] ?? '00';
-    if (Number.isNaN(hh)) return;
+    let hh = rawSpokenHour !== null ? rawSpokenHour : Number(parts[0]);
+    let mmNum = pendingKemMinutes > 0 ? 0 : Number(parts[1] ?? '0');
+    if (Number.isNaN(hh) || Number.isNaN(mmNum)) return;
     let rolledOver = false;
     if (datePeriod === 'trua' && hh >= 1 && hh <= 2) hh += 12;
     else if (datePeriod === 'chieu' && hh >= 1 && hh < 12) hh += 12;
@@ -887,7 +896,14 @@ function parseDueDateAndTime(
         hh += 12;
       }
     } else if (datePeriod === 'sang' && hh === 12) hh = 0;
-    dueTime = `${String(hh).padStart(2, '0')}:${mm}`;
+    if (pendingKemMinutes >= 1 && pendingKemMinutes <= 59) {
+      const baseTotal = (hh === 0 ? 24 : hh) * 60 - pendingKemMinutes;
+      const normalizedTotal = ((baseTotal % 1440) + 1440) % 1440;
+      hh = Math.floor(normalizedTotal / 60);
+      mmNum = normalizedTotal % 60;
+      if (hh >= 6) rolledOver = false;
+    }
+    dueTime = `${String(hh).padStart(2, '0')}:${String(mmNum).padStart(2, '0')}`;
     if (rolledOver && dueOn) {
       const next = validateDueDateYmd(addLocalDays(dueOn, 1));
       if (next.ok) dueOn = next.ymd;
@@ -997,9 +1013,7 @@ function parseDueDateAndTime(
         m = item.re.exec(folded);
         continue;
       }
-      const baseDate = item.resolve();
-      const effectiveDate = overnightRollover ? addLocalDays(baseDate, 1) : baseDate;
-      if (tryApplyDate(effectiveDate, spanStart, spanEnd)) {
+      if (tryApplyDate(item.resolve(), spanStart, spanEnd)) {
         applyDatePeriodToDueTime(item.datePeriod ?? null);
         return { dueOn, dueTime, cleanedText: working };
       }
@@ -1082,9 +1096,7 @@ function parseDueDateAndTime(
               : m[5] === 'tuan nay'
                 ? 'this'
                 : 'auto';
-          const baseDate = resolveNextWeekday(todayIso, targetDow, weekMode);
-          const effectiveDate = overnightRollover ? addLocalDays(baseDate, 1) : baseDate;
-          if (tryApplyDate(effectiveDate, spanStart, spanEnd)) {
+          if (tryApplyDate(resolveNextWeekday(todayIso, targetDow, weekMode), spanStart, spanEnd)) {
             return { dueOn, dueTime, cleanedText: working };
           }
         }
@@ -1236,6 +1248,15 @@ function parsePriority(
         continue;
       }
       const origSpan = sliceOriginalByFoldedSpan(text, map, spanStart, spanEnd).trim();
+      const foldedSpan = folded.slice(spanStart, spanEnd).trim();
+      // Guard multiplier phrases like "gấp đôi", "gấp ba", "gấp 3 lần"
+      if (foldedSpan === 'gap') {
+        const afterPriority = folded.slice(spanEnd);
+        if (/^\s+(?:doi|ba|boi|\d+(?:[.,]\d+)?\s*(?:lan)?)(?=$|[\s,.;!?])/.test(afterPriority)) {
+          m = rule.re.exec(folded);
+          continue;
+        }
+      }
       // Reject English "gap" when locale === 'en', and reject unaccented "khan"/"gap" inside
       // diacritic-bearing Vietnamese ("hàng khan hiếm", "Gặp khách hàng A").
       if (locale === 'en' && rule.enAllowRe && !rule.enAllowRe.test(origSpan)) {
@@ -1346,6 +1367,7 @@ export function parseVoiceCaptureTranscript(
     lists?: readonly VoiceCaptureCandidate[];
     defaultTarget?: VoiceCaptureTarget;
     forcedTarget?: VoiceCaptureTarget;
+    canCreateProjectTask?: boolean;
   },
 ): VoiceCaptureParsedDraft {
   const defaultFallbackTarget: VoiceCaptureTarget = options.forcedTarget ?? options.defaultTarget ?? 'todo';
@@ -1392,19 +1414,23 @@ export function parseVoiceCaptureTranscript(
 
   // 2. Match writable project or personal list candidate cues (skipped when forced to note)
   if (!effectiveIsNote) {
-    const projectMatch = matchCandidateByCue(working, options.projects ?? [], [
-      'cho du an',
-      'trong du an',
-      'du an',
-      'for project',
-      'in project',
-      'project',
-    ]);
+    const allowProjectTarget =
+      options.forcedTarget !== 'todo' && options.canCreateProjectTask !== false;
+    const projectMatch = allowProjectTarget
+      ? matchCandidateByCue(working, options.projects ?? [], [
+          'cho du an',
+          'trong du an',
+          'du an',
+          'for project',
+          'in project',
+          'project',
+        ])
+      : { matchedId: null, cleanedText: working };
     if (projectMatch.matchedId) {
       if (!options.forcedTarget) suggestedTarget = 'project_task';
       matchedProjectId = projectMatch.matchedId;
       working = projectMatch.cleanedText;
-    } else {
+    } else if (options.forcedTarget !== 'project_task') {
       const listMatch = matchCandidateByCue(working, options.lists ?? [], [
         'vao danh sach',
         'danh sach',
