@@ -4319,6 +4319,7 @@ export function NotesPage() {
                     revision: open.data.revision,
                     body: open.data.body,
                     editable: true,
+                    tainted: open.data.tainted,
                   }
                 : null
             }

@@ -49,7 +49,9 @@ const testState = vi.hoisted(() => ({
   toasts: [] as Array<{ message: string; tone?: string | undefined }>,
   proposeSpy: vi.fn<(input: Record<string, unknown>, orgSlug: string) => Promise<NoteTranscriptProposeResult>>(),
   noteCreateSpy: vi.fn<(input: Record<string, unknown>, orgSlug: string) => Promise<{ noteId: string; revision: number }>>(),
-  noteGetSpy: vi.fn<(input: Record<string, unknown>, orgSlug: string) => Promise<{ id: string; revision: number; body: string }>>(),
+  noteGetSpy: vi.fn<
+    (input: Record<string, unknown>, orgSlug: string) => Promise<{ id: string; revision: number; body: string; tainted?: boolean }>
+  >(),
   noteUpdateSpy: vi.fn<(input: Record<string, unknown>, orgSlug: string) => Promise<{ noteId: string; revision: number }>>(),
 }));
 
@@ -175,6 +177,7 @@ await bootstrapDom.teardownScopedDom();
 const {
   NoteVoiceCaptureDialog,
   buildVoiceNoteDeterministicDraft,
+  extractTranscriptDelta,
   formatVoiceNoteMarkdown,
 } = await import('../src/components/notes/note-voice-capture-dialog.tsx');
 
@@ -334,6 +337,11 @@ describe('Deterministic voice-to-note draft helpers (#11783)', () => {
       fromAi: true,
     });
     expect(bounded.length).toBeLessThanOrEqual(NOTE_BODY_MAX);
+
+    // extractTranscriptDelta returns tail ONLY on strict trailing append; null on mid-text edits or deletions.
+    expect(extractTranscriptDelta('Gửi báo giá.', 'Gửi báo giá. Gọi khách 5h.')).toBe('Gọi khách 5h.');
+    expect(extractTranscriptDelta('Gửi bao giá khách.', 'Gửi báo giá khách.')).toBeNull();
+    expect(extractTranscriptDelta('Gửi báo giá. Gọi khách.', 'Gửi báo giá.')).toBeNull();
   });
 });
 
@@ -1052,6 +1060,73 @@ describe('NoteVoiceCaptureDialog mounted UI, zero auto-spend, fallback, stalenes
       visibility: 'private',
       notebookId: null,
     });
+  });
+
+  it('hides sync-append on mid-text corrections or deletions, blocks Append on tainted active notes, and confirms before discarding unsaved drafts', async () => {
+    const onOpenChange = vi.fn();
+    const { container } = await mount(
+      <NoteVoiceCaptureDialog
+        open
+        onOpenChange={onOpenChange}
+        slug="org-a"
+        notebooks={[]}
+        activeNote={{
+          id: ACTIVE_NOTE_ID,
+          title: 'Ghi chú có nội dung AI',
+          revision: 3,
+          body: 'Nội dung AI',
+          editable: true,
+          tainted: true,
+        }}
+      />,
+      'vi',
+    );
+
+    // Tainted active note disables Append mode up front with a clear notice.
+    expect(container.querySelector('[data-testid="note-voice-mode-append"]')?.disabled).toBe(true);
+    expect(container.querySelector('[data-testid="note-voice-append-ai-notice"]')).not.toBeNull();
+
+    // Enter transcript, hand-edit body, then apply a mid-text correction -> sync-append button must NOT be offered.
+    await act(async () => {
+      setFieldValue(container.querySelector('[data-testid="note-voice-transcript"]')!, 'Gửi bao giá khách. Gọi khách.');
+    });
+    await act(async () => {
+      setFieldValue(container.querySelector('[data-testid="note-voice-body-input"]')!, 'Bản nháp đã sửa tay.');
+    });
+    await act(async () => {
+      setFieldValue(container.querySelector('[data-testid="note-voice-transcript"]')!, 'Gửi báo giá khách. Gọi khách.');
+    });
+    expect(container.querySelector('[data-testid="note-voice-sync-banner"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="note-voice-sync-append-btn"]')).toBeNull();
+    expect(container.querySelector('[data-testid="note-voice-sync-replace-btn"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="note-voice-sync-keep-btn"]')).not.toBeNull();
+
+    // Trailing deletion also hides sync-append.
+    await act(async () => {
+      setFieldValue(container.querySelector('[data-testid="note-voice-transcript"]')!, 'Gửi bao giá khách.');
+    });
+    expect(container.querySelector('[data-testid="note-voice-sync-append-btn"]')).toBeNull();
+
+    // Cancel with unsaved draft prompts confirmation instead of immediately closing.
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="note-voice-cancel-btn"]'));
+    });
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="note-voice-discard-confirm"]')).not.toBeNull();
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="note-voice-discard-cancel-btn"]'));
+    });
+    expect(container.querySelector('[data-testid="note-voice-discard-confirm"]')).toBeNull();
+    expect(onOpenChange).not.toHaveBeenCalled();
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="note-voice-cancel-btn"]'));
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="note-voice-discard-confirm-btn"]'));
+    });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
   it('maintains VI/EN parity, SSR rendering, Vy-only wording, semantic tokens, and Notes toolbar mounting', () => {

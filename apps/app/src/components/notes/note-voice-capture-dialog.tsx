@@ -81,6 +81,7 @@ export interface VoiceCaptureActiveNote {
   revision: number;
   body: string;
   editable: boolean;
+  tainted?: boolean | undefined;
 }
 
 export interface NoteVoiceCaptureSavedResult {
@@ -198,24 +199,15 @@ function deriveVoiceTitleHint(rawTranscript: string, language: TranscriptLanguag
   return lastSpace >= 16 ? sliced.slice(0, lastSpace).trimEnd() : sliced;
 }
 
-function extractTranscriptDelta(previousTranscript: string, currentTranscript: string): string {
+/** Returns newly appended trailing speech ONLY when the transcript strictly grew at the end; otherwise null. */
+export function extractTranscriptDelta(previousTranscript: string, currentTranscript: string): string | null {
   const prev = previousTranscript.trim();
   const curr = currentTranscript.trim();
-  if (!curr) return '';
+  if (!curr) return null;
   if (!prev) return curr;
-  if (curr.startsWith(prev)) {
-    return curr.slice(prev.length).trim();
-  }
-  let shared = 0;
-  const limit = Math.min(prev.length, curr.length);
-  while (shared < limit && prev[shared] === curr[shared]) {
-    shared += 1;
-  }
-  if (shared === 0) return curr;
-  const prefix = curr.slice(0, shared);
-  const boundary = Math.max(prefix.lastIndexOf(' '), prefix.lastIndexOf('\n'));
-  const cutAt = boundary >= 0 ? boundary + 1 : shared;
-  return curr.slice(cutAt).trim() || curr;
+  if (!curr.startsWith(prev)) return null;
+  const tail = curr.slice(prev.length).trim();
+  return tail.length > 0 ? tail : null;
 }
 
 /** Formats a deterministic or @Vy-structured voice capture into clean Markdown. */
@@ -391,11 +383,13 @@ export function NoteVoiceCaptureDialog({
   draftOutOfSyncRef.current = draftOutOfSync;
 
   const canAppendActive = Boolean(activeNote && activeNote.editable);
-  const canAppendCurrentDraft = canAppendActive && !hasAiContent;
+  const activeNoteIsTainted = Boolean(activeNote?.tainted);
+  const canAppendCurrentDraft = canAppendActive && !hasAiContent && !activeNoteIsTainted;
   const [saveMode, setSaveMode] = useState<VoiceSaveMode>('create');
   const [visibility, setVisibility] = useState<NoteVisibility>('private');
   const [notebookId, setNotebookId] = useState('');
   const [notebookWarning, setNotebookWarning] = useState<string | null>(null);
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
 
   const [structureError, setStructureError] = useState<string | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -586,6 +580,9 @@ export function NoteVoiceCaptureDialog({
         if (isStale()) {
           return { ...vars, aborted: true as const, noteId: vars.targetActiveNoteId };
         }
+        if (latest.tainted) {
+          throw new Error('APPEND_TAINTED_NOTE');
+        }
 
         const attemptSignature = JSON.stringify({
           sessionId: vars.sessionId,
@@ -691,6 +688,11 @@ export function NoteVoiceCaptureDialog({
         setSaveError(t('errors.appendBodyTooLong'));
         return;
       }
+      if (err instanceof Error && err.message === 'APPEND_TAINTED_NOTE') {
+        setSaveMode('create');
+        setSaveError(t('appendDisabledForTaintedNote'));
+        return;
+      }
       setSaveError(errorMessage(err));
     },
     onSettled: (_data, _err, vars) => {
@@ -737,6 +739,7 @@ export function NoteVoiceCaptureDialog({
         defaultNotebookId && compatible.some((nb) => nb.id === defaultNotebookId) ? defaultNotebookId : '';
       setNotebookId(initialNb);
       setNotebookWarning(null);
+      setConfirmDiscardOpen(false);
       setStructureError(null);
       setValidationError(null);
       setSaveError(null);
@@ -888,12 +891,11 @@ export function NoteVoiceCaptureDialog({
   const handleSyncAppendNewSpeech = () => {
     if (isListening || isBusy) return;
     const delta = extractTranscriptDelta(transcriptAtBodySyncRef.current, rawTranscript);
-    if (delta) {
-      const existing = body.trimEnd();
-      const merged = existing ? `${existing}\n\n${delta}` : delta;
-      setBody(merged);
-      bodyDirtyRef.current = true;
-    }
+    if (!delta) return;
+    const existing = body.trimEnd();
+    const merged = existing ? `${existing}\n\n${delta}` : delta;
+    setBody(merged);
+    bodyDirtyRef.current = true;
     transcriptAtBodySyncRef.current = rawTranscript;
     draftVersionRef.current += 1;
     noteCreateKeyRef.current = null;
@@ -1033,8 +1035,20 @@ export function NoteVoiceCaptureDialog({
     });
   };
 
+  const hasUnsavedDraft = isListening || rawTranscript.trim().length > 0 || body.trim().length > 0;
+  const pendingAppendDelta = draftOutOfSync
+    ? extractTranscriptDelta(transcriptAtBodySyncRef.current, rawTranscript)
+    : null;
+
   const handleDialogOpenChange = (nextOpen: boolean) => {
-    if (!nextOpen && isSaving) return;
+    if (!nextOpen) {
+      if (isSaving) return;
+      if (hasUnsavedDraft && !confirmDiscardOpen) {
+        setConfirmDiscardOpen(true);
+        return;
+      }
+      setConfirmDiscardOpen(false);
+    }
     onOpenChange(nextOpen);
   };
 
@@ -1241,17 +1255,19 @@ export function NoteVoiceCaptureDialog({
               >
                 <p className="font-medium">{t('syncBannerTitle')}</p>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    disabled={isListening || isBusy}
-                    onClick={handleSyncAppendNewSpeech}
-                    data-testid="note-voice-sync-append-btn"
-                    className="min-h-11 text-xs md:min-h-9"
-                  >
-                    {t('syncAppendBtn')}
-                  </Button>
+                  {pendingAppendDelta !== null && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      disabled={isListening || isBusy}
+                      onClick={handleSyncAppendNewSpeech}
+                      data-testid="note-voice-sync-append-btn"
+                      className="min-h-11 text-xs md:min-h-9"
+                    >
+                      {t('syncAppendBtn')}
+                    </Button>
+                  )}
                   <Button
                     type="button"
                     size="sm"
@@ -1391,9 +1407,9 @@ export function NoteVoiceCaptureDialog({
                     {t('saveModeAppend')}
                   </Button>
                 </div>
-                {hasAiContent && (
+                {(hasAiContent || activeNoteIsTainted) && (
                   <p role="status" className="text-xs text-muted-foreground" data-testid="note-voice-append-ai-notice">
-                    {t('appendDisabledForAi')}
+                    {hasAiContent ? t('appendDisabledForAi') : t('appendDisabledForTaintedNote')}
                   </p>
                 )}
                 {saveMode === 'append' && canAppendCurrentDraft && (
@@ -1468,6 +1484,41 @@ export function NoteVoiceCaptureDialog({
             >
               <AlertDescription>{saveError}</AlertDescription>
             </Alert>
+          )}
+
+          {confirmDiscardOpen && (
+            <div
+              role="alert"
+              data-testid="note-voice-discard-confirm"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs text-foreground"
+            >
+              <p className="font-medium">{t('discardConfirmPrompt')}</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setConfirmDiscardOpen(false)}
+                  data-testid="note-voice-discard-cancel-btn"
+                  className="min-h-11 text-xs md:min-h-9"
+                >
+                  {t('discardCancelBtn')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="destructive"
+                  onClick={() => {
+                    setConfirmDiscardOpen(false);
+                    onOpenChange(false);
+                  }}
+                  data-testid="note-voice-discard-confirm-btn"
+                  className="min-h-11 text-xs md:min-h-9"
+                >
+                  {t('discardConfirmBtn')}
+                </Button>
+              </div>
+            </div>
           )}
 
           <DialogFooter className="gap-2">
