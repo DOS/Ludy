@@ -239,8 +239,12 @@ export function OpeningForm({
   const [region, setRegion] = useState<HrRegion>(opening?.region ?? 'I');
   const [payFunction, setPayFunction] = useState<HrPayFunction>(opening?.payFunction ?? 'admin');
   const [payFunctionManual, setPayFunctionManual] = useState(false);
-  const [budgetMinWage, setBudgetMinWage] = useState(opening?.budgetMinWage ?? '');
-  const [budgetMaxWage, setBudgetMaxWage] = useState(opening?.budgetMaxWage ?? '');
+  const [budgetMinWage, setBudgetMinWage] = useState(() =>
+    formatHrCanonicalForLocale(opening?.budgetMinWage, uiLocale, orgCurrency),
+  );
+  const [budgetMaxWage, setBudgetMaxWage] = useState(() =>
+    formatHrCanonicalForLocale(opening?.budgetMaxWage, uiLocale, orgCurrency),
+  );
   const [skillsText, setSkillsText] = useState(opening ? opening.requiredSkills.join(', ') : '');
   const [publicEnabled, setPublicEnabled] = useState(opening?.publicEnabled ?? false);
   const [workLocation, setWorkLocation] = useState(opening?.workLocation ?? '');
@@ -602,7 +606,7 @@ export function OpeningForm({
           isOwnerOrAdmin={isOwnerOrAdmin}
           legalEntityId={targetEntityId || undefined}
           departmentId={departmentId || null}
-          proposedMonthlyGrossVnd={budgetMaxWage.trim() || budgetMinWage.trim() || null}
+          proposedMonthlyGrossVnd={parsedMaxWage || parsedMinWage || null}
           region={region}
         />
       )}
@@ -697,10 +701,10 @@ export function CandidateForm({
     candidate ? candidate.matchedSkills.join(', ') : cvDraft ? cvDraft.matchedSkills.join(', ') : '',
   );
   const [expectedWage, setExpectedWage] = useState(() =>
-    formatHrCanonicalForLocale(candidate?.expectedWage, candLocale),
+    formatHrCanonicalForLocale(candidate?.expectedWage, candLocale, orgCurrency),
   );
   const [agreedWage, setAgreedWage] = useState(() =>
-    formatHrCanonicalForLocale(candidate?.agreedWage, candLocale),
+    formatHrCanonicalForLocale(candidate?.agreedWage, candLocale, orgCurrency),
   );
   const [plannedStartOn, setPlannedStartOn] = useState(candidate?.plannedStartOn ?? '');
   const [notes, setNotes] = useState(candidate?.notes ?? cvDraft?.notes ?? '');
@@ -1492,7 +1496,11 @@ export function HireCandidatePanel({
     : matchedOfferDeptId;
   const effectiveDefaultFrom =
     preview?.acceptedOffer?.startOn ?? preview?.preboarding?.expectedStartDate ?? rawDefaults.effectiveFrom;
-  const effectiveDefaultWage = preview?.acceptedOffer?.offeredBaseWage ?? rawDefaults.baseWage;
+  const effectiveDefaultWage = formatHrCanonicalForLocale(
+    preview?.acceptedOffer?.offeredBaseWage ?? rawDefaults.baseWage,
+    hireLocale,
+    orgCurrency,
+  );
   const effectiveDefaultContractType = preview?.acceptedOffer?.contractType ?? rawDefaults.contractType;
   const effectiveDefaultJobTitle = preview?.acceptedOffer?.jobTitle ?? rawDefaults.jobTitle;
   const initialDraft: HireFormDraft = {
@@ -1512,7 +1520,9 @@ export function HireCandidatePanel({
   const dirtyProbationRef = useRef(new Set<'probationWage' | 'probationEndOn'>());
   const [draft, setDraft] = useState<HireFormDraft>(initialDraft);
   const [syncPreboarding, setSyncPreboarding] = useState(true);
-  const [probationWage, setProbationWage] = useState(preview?.acceptedOffer?.probationWage ?? '');
+  const [probationWage, setProbationWage] = useState(() =>
+    formatHrCanonicalForLocale(preview?.acceptedOffer?.probationWage, hireLocale, orgCurrency),
+  );
   const [probationEndOn, setProbationEndOn] = useState(preview?.acceptedOffer?.suggestedProbationEndOn ?? '');
 
   useEffect(() => {
@@ -1525,7 +1535,11 @@ export function HireCandidatePanel({
       departmentId: defaultDepartmentId,
       jobTitle: effectiveDefaultJobTitle,
     };
-    const nextProbationWage = preview?.acceptedOffer?.probationWage ?? '';
+    const nextProbationWage = formatHrCanonicalForLocale(
+      preview?.acceptedOffer?.probationWage,
+      hireLocale,
+      orgCurrency,
+    );
     const nextProbationEndOn = preview?.acceptedOffer?.suggestedProbationEndOn ?? '';
     if (candidateIdRef.current !== candidate.id) {
       candidateIdRef.current = candidate.id;
@@ -1556,6 +1570,8 @@ export function HireCandidatePanel({
     effectiveDefaultJobTitle,
     preview?.acceptedOffer?.probationWage,
     preview?.acceptedOffer?.suggestedProbationEndOn,
+    hireLocale,
+    orgCurrency,
   ]);
 
   const updateField = <K extends HireDraftField>(field: K, value: HireFormDraft[K]) => {

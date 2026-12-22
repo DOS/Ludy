@@ -707,7 +707,9 @@ export function JobOffersPanel({
     setJobTitle(opening?.title ?? candidate.openingTitle ?? '');
     setDepartmentName(opening?.departmentName ?? candidate.departmentName ?? '');
     setContractType(opening?.contractType ?? 'indefinite');
-    setOfferedBaseWage(candidate.agreedWage ?? candidate.expectedWage ?? '');
+    setOfferedBaseWage(
+      formatHrCanonicalForLocale(candidate.agreedWage ?? candidate.expectedWage, offerLocale, orgCurrency),
+    );
     setAllowancesWage('0');
     setProbationWage('');
     setProbationMonths('2');
@@ -722,9 +724,9 @@ export function JobOffersPanel({
     setJobTitle(offer.jobTitle);
     setDepartmentName(offer.departmentName ?? '');
     setContractType(offer.contractType);
-    setOfferedBaseWage(formatHrCanonicalForLocale(offer.offeredBaseWage, offerLocale));
-    setAllowancesWage(formatHrCanonicalForLocale(offer.allowancesWage, offerLocale));
-    setProbationWage(formatHrCanonicalForLocale(offer.probationWage, offerLocale));
+    setOfferedBaseWage(formatHrCanonicalForLocale(offer.offeredBaseWage, offerLocale, orgCurrency));
+    setAllowancesWage(formatHrCanonicalForLocale(offer.allowancesWage, offerLocale, orgCurrency));
+    setProbationWage(formatHrCanonicalForLocale(offer.probationWage, offerLocale, orgCurrency));
     setProbationMonths(offer.probationMonths !== null ? String(offer.probationMonths) : '');
     setStartOn(offer.startOn);
     setExpiresOn(offer.expiresOn ?? '');

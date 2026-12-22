@@ -528,9 +528,11 @@ function RecognitionDisciplineRowActions({
   const orgCurrency = useHrCurrency();
   const { locale } = useLocaleSetting();
   const [bonusAmt, setBonusAmt] = useState(() =>
-    formatHrCanonicalForLocale(item.spotBonusAmount, locale),
+    formatHrCanonicalForLocale(item.spotBonusAmount, locale, orgCurrency),
   );
   const parsedBonusAmt = normalizeHrCurrencyInput(bonusAmt, orgCurrency, locale, 2);
+  const bonusAmtValid = parsedBonusAmt !== '' && !/^0+(?:\.0+)?$/.test(parsedBonusAmt);
+  const bonusAmtInvalid = bonusAmt.trim() !== '' && !bonusAmtValid;
   const [bonusMonth, setBonusMonth] = useState(item.adjustmentMonth ?? currentMonthVn());
   const [revokeReason, setRevokeReason] = useState('');
 
@@ -625,6 +627,7 @@ function RecognitionDisciplineRowActions({
               id={`hr-rd-link-amt-${item.id}`}
               className={`w-36 ${PHONE_TARGET}`}
               value={bonusAmt}
+              aria-invalid={bonusAmtInvalid || undefined}
               onChange={(ev) => setBonusAmt(sanitizeHrMoneyInput(ev.target.value))}
               placeholder={orgCurrency === 'VND' ? '500000' : undefined}
             />
@@ -643,7 +646,7 @@ function RecognitionDisciplineRowActions({
             type="button"
             size="sm"
             className={PHONE_TARGET}
-            disabled={!bonusAmt.trim() || !/^\d{4}-(0[1-9]|1[0-2])$/.test(bonusMonth.trim()) || linkBonusMut.isPending}
+            disabled={!bonusAmtValid || !/^\d{4}-(0[1-9]|1[0-2])$/.test(bonusMonth.trim()) || linkBonusMut.isPending}
             onClick={() => linkBonusMut.mutate()}
             data-testid="hr-rd-link-bonus-confirm"
           >

@@ -2631,6 +2631,7 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
             legalEntityId={defaultAttendancePayRun?.legalEntityId}
             month={defaultAttendancePayRun?.month ?? month}
             draft={defaultAttendancePayRun?.status === 'draft'}
+            currency={defaultAttendancePayRun?.currency ?? orgCurrency}
             onSynced={refresh}
           />
         </TabsContent>

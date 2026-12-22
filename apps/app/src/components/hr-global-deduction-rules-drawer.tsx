@@ -538,7 +538,7 @@ export function HrGlobalDeductionRulesDrawer({
                     data-testid="hr-global-rule-flat-amount"
                   />
                   <p className="text-xs text-muted-foreground">
-                    {t('flatAmountHint', { currency: activeCurrency, decimals: String(minorUnits) })}
+                    {t('flatAmountHint', { currency: formCurrency, decimals: String(formMinorUnits) })}
                   </p>
                 </div>
               ) : (

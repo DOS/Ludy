@@ -27,6 +27,7 @@ import {
 import { en as enMessages } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import {
+  formatHrCanonicalForLocale,
   formatHrMoney,
   formatHrSignedMoney,
   hrCurrencyMinorUnits,
@@ -591,6 +592,73 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
         'USD',
       );
       expect(missingEmp).toEqual({ errorKey: 'validation.employeeId' });
+    });
+
+    it('renders flat-amount input and hint cleanly when editing an existing flat deduction rule without ReferenceError', async () => {
+      const domHarness = createScopedDomHarness();
+      const body = domHarness.installScopedDom();
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
+
+      const ruleList: HrGlobalDeductionRuleListResult = {
+        currency: 'USD',
+        rules: [
+          {
+            id: RULE_1,
+            legalEntityId: LE_ID,
+            code: 'HEALTH_PLAN',
+            label: 'Health Insurance Co-Pay',
+            kind: 'benefit_deduction',
+            calcMode: 'flat',
+            flatAmount: '150.00',
+            ratePct: null,
+            currency: 'USD',
+            appliesToAll: true,
+            employeeId: null,
+            employeeName: null,
+            active: true,
+            note: 'Monthly voluntary medical plan',
+            createdBy: null,
+            createdAt: '2026-12-01T00:00:00Z',
+            updatedAt: '2026-12-01T00:00:00Z',
+          },
+        ],
+        truncated: false,
+      };
+
+      try {
+        setActiveLocale('en');
+        await act(async () => {
+          root.render(
+            <QueryClientProvider client={cache.current}>
+              <I18nProvider>
+                <OrgCurrencyProvider currency="USD">
+                  <HrGlobalDeductionRulesDrawer
+                    open={true}
+                    onOpenChange={() => undefined}
+                    isOwnerOrAdmin={true}
+                    currency="USD"
+                    listOverride={ruleList}
+                  />
+                </OrgCurrencyProvider>
+              </I18nProvider>
+            </QueryClientProvider>,
+          );
+        });
+        const editBtn = container.querySelector('[data-testid="hr-global-rule-edit-HEALTH_PLAN"]');
+        expect(editBtn).toBeTruthy();
+        await act(async () => {
+          editBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        });
+        const flatInput = container.querySelector('[data-testid="hr-global-rule-flat-amount"]');
+        expect(flatInput?.value).toBe('150.00');
+        expect(container.textContent).toContain('USD');
+        expect(container.textContent).toContain('2');
+      } finally {
+        await domHarness.teardownScopedDom();
+      }
     });
   });
 
@@ -1244,6 +1312,17 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
       expect(globalCtvHtml).not.toContain('20%');
       expect(globalCtvHtml).not.toContain('$300');
       expect(globalCtvHtml).not.toContain('$1,200');
+
+      // Postgres numeric(20,2) VND prefills ('18500000.00') strip trailing .00 so VND forms stay submittable
+      expect(formatHrCanonicalForLocale('18500000.00', 'vi', 'VND')).toBe('18500000');
+      expect(formatHrCanonicalForLocale('18500000.00', 'en', 'VND')).toBe('18500000');
+      expect(normalizeHrCurrencyInput(formatHrCanonicalForLocale('18500000.00', 'vi', 'VND'), 'VND', 'vi', 2)).toBe(
+        '18500000',
+      );
+      expect(formatHrCanonicalForLocale('1500.50', 'vi', 'USD')).toBe('1500,50');
+      expect(normalizeHrCurrencyInput(formatHrCanonicalForLocale('1500.50', 'vi', 'USD'), 'USD', 'vi', 2)).toBe(
+        '1500.50',
+      );
     });
 
     it('enables HrKpiCommissionsPanel submit for valid grouped en and vi amounts and disables invalid vi dot-decimals', async () => {

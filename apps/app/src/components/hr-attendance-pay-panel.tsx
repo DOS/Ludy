@@ -396,7 +396,9 @@ export function HrAttendancePayPanel({
 
   const handleGenerateBrief = () => {
     if (!preview) return;
-    setLyBrief(buildDeterministicAttendancePayPanelBrief(preview, locale, f.money, orgCurrency));
+    setLyBrief(
+      buildDeterministicAttendancePayPanelBrief(preview, locale, f.money, runCurrency ?? orgCurrency),
+    );
   };
 
   const formatScope = (policy: HrAttendanceBonusPolicyView): string => {

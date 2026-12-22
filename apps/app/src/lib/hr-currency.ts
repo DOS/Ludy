@@ -105,10 +105,30 @@ export function formatHrSignedMoney(
 
 /**
  * Formats a canonical dot-decimal money string for display inside an editable input in the active locale.
+ * When `currency` is provided, strips all-zero trailing decimals beyond the currency's ISO minor units
+ * (e.g. Postgres `numeric(20,2)` `'18500000.00'` for VND -> `'18500000'`), without dropping non-zero digits.
  */
-export function formatHrCanonicalForLocale(value: string | null | undefined, locale: Locale = 'en'): string {
+export function formatHrCanonicalForLocale(
+  value: string | null | undefined,
+  locale: Locale = 'en',
+  currency?: string | null,
+): string {
   if (!value) return '';
-  return locale === 'vi' ? value.replace('.', ',') : value;
+  let canonical = value.trim();
+  if (currency && /^\d+(?:\.\d+)?$/.test(canonical)) {
+    const minorUnits = hrCurrencyMinorUnits(currency);
+    const dotIdx = canonical.indexOf('.');
+    if (dotIdx !== -1) {
+      const intPart = canonical.slice(0, dotIdx);
+      const fracPart = canonical.slice(dotIdx + 1);
+      if (minorUnits === 0 && /^0+$/.test(fracPart)) {
+        canonical = intPart;
+      } else if (fracPart.length > minorUnits && /^0+$/.test(fracPart.slice(minorUnits))) {
+        canonical = minorUnits === 0 ? intPart : `${intPart}.${fracPart.slice(0, minorUnits)}`;
+      }
+    }
+  }
+  return locale === 'vi' ? canonical.replace('.', ',') : canonical;
 }
 
 /**
