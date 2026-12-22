@@ -53,7 +53,6 @@ export function NoteSopSignoffStamp({
   return (
     <Badge
       variant="outline"
-      aria-label={t('sop.signoffStampTitle', { sha: note.verifiedContentSha256 ?? shortSha })}
       data-testid="note-sop-signoff-stamp"
       data-verified-revision={String(note.verifiedRevision)}
       className={cn(
@@ -63,6 +62,7 @@ export function NoteSopSignoffStamp({
     >
       <ProjectIcon name="check" className="size-3 shrink-0" />
       <span>{t('sop.signoffStamp', { rev: String(note.verifiedRevision), sha: shortSha })}</span>
+      <span className="sr-only"> ({t('sop.signoffStampTitle', { sha: note.verifiedContentSha256 ?? shortSha })})</span>
     </Badge>
   );
 }
@@ -235,6 +235,7 @@ export function NoteSopManagePanel({
           disabled={busy}
           onClick={() => {
             const trimmed = signoffNote.trim();
+            setSignoffNote('');
             onUpdateSop({
               docKind: 'sop',
               sopStatus: 'active',
@@ -317,7 +318,9 @@ export function NoteSopControlBar({
   const nextVerifyReviewDate =
     note.reviewDueOn && note.reviewDueOn >= todayIso ? note.reviewDueOn : addDaysIsoDate(todayIso, 180);
   const showQuickSignoffCta =
-    canManageSop && (reapprovalNeeded || note.sopStatus !== 'active' || Boolean(note.reviewOverdue) || !note.verifiedAt);
+    canManageSop &&
+    note.sopStatus !== 'archived' &&
+    (reapprovalNeeded || note.sopStatus !== 'active' || Boolean(note.reviewOverdue) || !note.verifiedAt);
 
   if (note.docKind !== 'sop') {
     return null;

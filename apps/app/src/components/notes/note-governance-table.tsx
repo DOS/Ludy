@@ -641,7 +641,10 @@ export function NoteGovernanceTable({
                               variant={row.isOverdue ? 'default' : 'outline'}
                               loading={isVerifying}
                               disabled={verifyingNoteId !== null || creatingSubpageForId !== null}
-                              aria-label={t('governance.actions.verifyAria', { title: note.title })}
+                              aria-label={t('governance.actions.signoffRevAria', {
+                                rev: String(note.revision),
+                                title: note.title,
+                              })}
                               onClick={() => onVerifySop(note)}
                               data-testid={`governance-verify-${note.id}`}
                             >
@@ -818,7 +821,10 @@ export function NoteGovernanceTable({
                         variant={row.isOverdue ? 'default' : 'outline'}
                         loading={isVerifying}
                         disabled={verifyingNoteId !== null || creatingSubpageForId !== null}
-                        aria-label={t('governance.actions.verifyAria', { title: note.title })}
+                        aria-label={t('governance.actions.signoffRevAria', {
+                          rev: String(note.revision),
+                          title: note.title,
+                        })}
                         onClick={() => onVerifySop(note)}
                         data-testid={`governance-mobile-verify-${note.id}`}
                         className="min-h-11 flex-1"

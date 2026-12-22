@@ -14192,6 +14192,7 @@ export const vi = {
       actions: {
         verify: 'Xác nhận hiệu lực',
         verifyAria: 'Xác nhận hiệu lực cho {title}',
+        signoffRevAria: 'Ký duyệt bản {rev} cho {title}',
         open: 'Mở',
         openAria: 'Mở {title} ở chế độ tài liệu',
         addSubpage: '+ Trang con',

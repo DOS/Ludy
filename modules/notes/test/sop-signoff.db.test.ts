@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Wave 37D Slice 2 (Refs #11751): PostgreSQL 17 integration, trigger security, CHECK constraint,
-// collaborator content-edit trust-downgrade (#8870), and PII audit redaction tests for tamper-evident
-// SOP revision sign-off stamps (`verified_revision`, `verified_content_sha256`, `verified_signoff_note`).
+// collaborator content-edit trust-downgrade (#8870), PDPL personal-data find/erase, and PII audit
+// redaction tests for tamper-evident SOP revision sign-off stamps
+// (`verified_revision`, `verified_content_sha256`, `verified_signoff_note`).
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -20,9 +21,7 @@ import { DomainError, Runtime, mintContextToken } from '@ludy/kernel-runtime';
 import { computeSopContentSha256, notesCommands, notesManifest, notesQueries } from '../src/index.ts';
 
 type Pool = ReturnType<typeof createPool>;
-interface QueryClient {
-  query: Pool['query'];
-}
+type QueryClient = Awaited<ReturnType<Pool['connect']>>;
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -108,6 +107,13 @@ suite('Wave 37D Slice 2 (#11751): tamper-evident SOP revision sign-off stamp on 
   let rt: Runtime;
 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
+  const asMfa = (userId: string) => ({
+    type: 'user' as const,
+    userId,
+    aal: 'aal2' as const,
+    sessionId: randomUUID(),
+    mfaAt: Math.floor(Date.now() / 1000),
+  });
 
   async function withAdmin<T>(fn: (c: QueryClient) => Promise<T>): Promise<T> {
     const client = await adminPool!.connect();
@@ -206,7 +212,7 @@ suite('Wave 37D Slice 2 (#11751): tamper-evident SOP revision sign-off stamp on 
     adminPool = createPool({ connectionString: adminUrl, max: 2 });
     appPool = createPool({ connectionString: appUrlObj.toString(), max: 4 });
     db = createDb(appPool);
-    rt = new Runtime(db, { manifests: [kernelManifest, notesManifest] }).register({
+    rt = new Runtime(db, { manifests: [kernelManifest.tables, notesManifest.tables] }).register({
       commands: [...kernelCommands, ...notesCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...notesQueries],
     });
@@ -222,7 +228,7 @@ suite('Wave 37D Slice 2 (#11751): tamper-evident SOP revision sign-off stamp on 
     }
   });
 
-  it('stamps revision, SHA-256, and PII-redacted sign-off note; clears all 5 columns on collaborator edit, version restore, and Vy accept', async () => {
+  it('stamps reviewed revision, SHA-256, and PII-redacted sign-off note; clears all 5 columns on collaborator edit, version restore, and Vy accept', async () => {
     const o = await seedOrg();
     const initialTitle = 'SOP Duyệt chi nội bộ';
     const initialBody = '# Bước 1\nKiểm tra hóa đơn VAT trước khi thanh toán.';
@@ -237,7 +243,7 @@ suite('Wave 37D Slice 2 (#11751): tamper-evident SOP revision sign-off stamp on 
       sopStatus: 'draft',
     });
 
-    // 1. Org admin signs off with optional sign-off note.
+    // 1. Org admin signs off reviewed revision (created.revision = 1) with optional sign-off note.
     const signed = await o.exec<NoteWritten>(o.adminUser, 'notes.note.set_sop_status', {
       noteId: created.noteId,
       expectedRevision: created.revision,
@@ -255,7 +261,7 @@ suite('Wave 37D Slice 2 (#11751): tamper-evident SOP revision sign-off stamp on 
       revision: signed.revision,
       verifiedBy: o.adminUser,
       verifiedByName: 'Chị Quản trị',
-      verifiedRevision: signed.revision,
+      verifiedRevision: created.revision,
       verifiedContentSha256: expectedSha,
       verifiedSignoffNote: piiSignoffNote,
     });
@@ -265,7 +271,7 @@ suite('Wave 37D Slice 2 (#11751): tamper-evident SOP revision sign-off stamp on 
       (item) => item.id === created.noteId,
     );
     expect(listHit).toMatchObject({
-      verifiedRevision: signed.revision,
+      verifiedRevision: created.revision,
       verifiedContentSha256: expectedSha,
       verifiedSignoffNote: piiSignoffNote,
     });
@@ -284,7 +290,7 @@ suite('Wave 37D Slice 2 (#11751): tamper-evident SOP revision sign-off stamp on 
     const signAuditDetail = signAuditRows[0]?.detail ?? {};
     expect(signAuditDetail).toMatchObject({
       verifiedBy: o.adminUser,
-      verifiedRevision: signed.revision,
+      verifiedRevision: created.revision,
       verifiedContentSha256: expectedSha,
       hasSignoffNote: true,
     });
@@ -304,7 +310,7 @@ suite('Wave 37D Slice 2 (#11751): tamper-evident SOP revision sign-off stamp on 
     const afterDue = await o.query<Note>(o.author, 'notes.note.get', { noteId: created.noteId });
     expect(afterDue).toMatchObject({
       reviewDueOn: '2027-12-01',
-      verifiedRevision: signed.revision,
+      verifiedRevision: created.revision,
       verifiedContentSha256: expectedSha,
       verifiedSignoffNote: piiSignoffNote,
     });
@@ -358,6 +364,10 @@ suite('Wave 37D Slice 2 (#11751): tamper-evident SOP revision sign-off stamp on 
       sopStatus: 'active',
       signoffNote: 'Đã duyệt bản có bước thủ quỹ',
     });
+    expect(
+      (await o.query<Note>(o.author, 'notes.note.get', { noteId: created.noteId })).verifiedRevision,
+    ).toBe(collabEdit.revision);
+
     const versions = await o.query<NoteVersion[]>(o.author, 'notes.note.versions', { noteId: created.noteId });
     const firstSnapshot = versions.find((v) => v.body === initialBody);
     expect(firstSnapshot).toBeDefined();
@@ -423,7 +433,7 @@ suite('Wave 37D Slice 2 (#11751): tamper-evident SOP revision sign-off stamp on 
     });
   });
 
-  it('blocks non-author/non-admin forgery at DB trigger level, enforces CHECK invariants, and isolates orgs', async () => {
+  it('blocks non-author/non-admin forgery at DB trigger level, preserves legacy 2-column clear cascade, enforces CHECK invariants, and isolates orgs', async () => {
     const o = await seedOrg();
     const sop = await o.exec<NoteWritten>(o.author, 'notes.note.create', {
       title: 'SOP Bảo mật dữ liệu',
@@ -434,13 +444,30 @@ suite('Wave 37D Slice 2 (#11751): tamper-evident SOP revision sign-off stamp on 
       sopStatus: 'active',
     });
 
-    // Direct create as active SOP stamps revision 1 + SHA-256 automatically.
+    // Direct create as active SOP stamps revision 1 + SHA-256 automatically and records audit proof.
     const initial = await o.query<Note>(o.author, 'notes.note.get', { noteId: sop.noteId });
+    const expectedSha = computeSopContentSha256('SOP Bảo mật dữ liệu', 'Không chia sẻ mật khẩu qua chat.');
     expect(initial).toMatchObject({
       verifiedBy: o.author,
       verifiedRevision: 1,
-      verifiedContentSha256: computeSopContentSha256('SOP Bảo mật dữ liệu', 'Không chia sẻ mật khẩu qua chat.'),
+      verifiedContentSha256: expectedSha,
       verifiedSignoffNote: null,
+    });
+    const createAudit = await withAdmin(async (c) =>
+      (
+        await c.query<{ detail: Record<string, unknown> }>(
+          `SELECT detail FROM ludy_kernel.audit_event
+            WHERE org_id = $1 AND command = 'notes.note.create' AND target_id = $2
+            ORDER BY occurred_at DESC LIMIT 1`,
+          [o.orgId, sop.noteId],
+        )
+      ).rows[0]?.detail,
+    );
+    expect(createAudit).toMatchObject({
+      verifiedBy: o.author,
+      verifiedRevision: 1,
+      verifiedContentSha256: expectedSha,
+      hasSignoffNote: false,
     });
 
     // Non-author, non-admin wiki collaborator cannot call set_sop_status.
@@ -469,14 +496,6 @@ suite('Wave 37D Slice 2 (#11751): tamper-evident SOP revision sign-off stamp on 
     ).toMatchObject({ code: 'NOTE_NOT_FOUND', status: 404 });
 
     // Raw SQL forgery attempts by wiki collaborator are blocked by b_note_sop_guard trigger (42501).
-    const forgeRev = await outcome(
-      inUserSql(o.orgId, o.collaborator, (c) =>
-        c.query(`UPDATE ludy_notes.note SET verified_revision = 1 WHERE id = $1`, [sop.noteId]),
-      ),
-    );
-    // Changing verified_revision from 1 to 1 is a no-op; bump revision first or alter sha256/note.
-    expect(forgeRev.ok).toBe(true);
-
     const forgeSha = await outcome(
       inUserSql(o.orgId, o.collaborator, (c) =>
         c.query(`UPDATE ludy_notes.note SET verified_content_sha256 = $2 WHERE id = $1`, [sop.noteId, 'a'.repeat(64)]),
@@ -493,8 +512,8 @@ suite('Wave 37D Slice 2 (#11751): tamper-evident SOP revision sign-off stamp on 
     expect(forgeNote).toMatchObject({ ok: false, code: '42501' });
     if (!forgeNote.ok) expect(forgeNote.message).toContain('NOTES_SOP_AUTHOR_OR_MANAGER_ONLY');
 
-    // Partial clear by collaborator (leaving verified_by/verified_at non-null) is also blocked!
-    await o.exec<NoteWritten>(o.adminUser, 'notes.note.set_sop_status', {
+    // Admin signs off with a note so collaborator tests run on a fully stamped row.
+    const adminSigned = await o.exec<NoteWritten>(o.adminUser, 'notes.note.set_sop_status', {
       noteId: sop.noteId,
       expectedRevision: sop.revision,
       docKind: 'sop',
@@ -502,6 +521,7 @@ suite('Wave 37D Slice 2 (#11751): tamper-evident SOP revision sign-off stamp on 
       signoffNote: 'Ghi chú thật của quản trị viên',
     });
 
+    // Partial clear by collaborator (leaving verified_by/verified_at non-null) is blocked!
     const partialClear = await outcome(
       inUserSql(o.orgId, o.collaborator, (c) =>
         c.query(`UPDATE ludy_notes.note SET verified_signoff_note = NULL WHERE id = $1`, [sop.noteId]),
@@ -512,11 +532,33 @@ suite('Wave 37D Slice 2 (#11751): tamper-evident SOP revision sign-off stamp on 
 
     const forgeRevBump = await outcome(
       inUserSql(o.orgId, o.collaborator, (c) =>
-        c.query(`UPDATE ludy_notes.note SET verified_revision = 1 WHERE id = $1`, [sop.noteId]),
+        c.query(`UPDATE ludy_notes.note SET verified_revision = $2 WHERE id = $1`, [sop.noteId, adminSigned.revision]),
       ),
     );
     expect(forgeRevBump).toMatchObject({ ok: false, code: '42501' });
     if (!forgeRevBump.ok) expect(forgeRevBump.message).toContain('NOTES_SOP_AUTHOR_OR_MANAGER_ONLY');
+
+    // Legacy 2-column clear (`verified_by = NULL, verified_at = NULL`) cascades all 3 new stamp columns to NULL.
+    const legacyTwoColClear = await outcome(
+      inUserSql(o.orgId, o.collaborator, async (c) => {
+        const res = await c.query<{
+          verified_revision: number | null;
+          verified_content_sha256: string | null;
+          verified_signoff_note: string | null;
+        }>(
+          `UPDATE ludy_notes.note
+              SET verified_by = NULL, verified_at = NULL
+            WHERE id = $1
+            RETURNING verified_revision, verified_content_sha256, verified_signoff_note`,
+          [sop.noteId],
+        );
+        return res.rows[0];
+      }),
+    );
+    expect(legacyTwoColClear).toMatchObject({
+      ok: true,
+      value: { verified_revision: null, verified_content_sha256: null, verified_signoff_note: null },
+    });
 
     // CHECK constraint `note_sop_signoff_ck` blocks invalid values even for authorized writers.
     const badRev = await outcome(
@@ -540,11 +582,113 @@ suite('Wave 37D Slice 2 (#11751): tamper-evident SOP revision sign-off stamp on 
     );
     expect(badNoteLen).toMatchObject({ ok: false, code: '23514', constraint: 'note_sop_signoff_ck' });
 
+    const halfStamp = await outcome(
+      inUserSql(o.orgId, o.author, (c) =>
+        c.query(`UPDATE ludy_notes.note SET verified_content_sha256 = NULL WHERE id = $1`, [sop.noteId]),
+      ),
+    );
+    expect(halfStamp).toMatchObject({ ok: false, code: '23514', constraint: 'note_sop_signoff_ck' });
+
     const stampWithoutVerifiedAt = await outcome(
       inUserSql(o.orgId, o.author, (c) =>
-        c.query(`UPDATE ludy_notes.note SET verified_at = NULL WHERE id = $1`, [sop.noteId]),
+        c.query(
+          `UPDATE ludy_notes.note
+              SET verified_at = NULL, verified_revision = 1, verified_content_sha256 = $2
+            WHERE id = $1`,
+          [sop.noteId, 'b'.repeat(64)],
+        ),
       ),
     );
     expect(stampWithoutVerifiedAt).toMatchObject({ ok: false, code: '23514', constraint: 'note_sop_signoff_ck' });
+  });
+
+  it('supports PDPL find and erase on verified_signoff_note and clears sign-off stamps when erasure redacts SOP body', async () => {
+    const o = await seedOrg();
+    const noteOnlyPhone = '0912345678';
+    const bodyPhone = '0987654321';
+
+    // 1. Shared SOP with PII ONLY in verified_signoff_note -> find locates it, erase redacts verified_signoff_note in place.
+    const sopNoteOnly = await o.exec<NoteWritten>(o.author, 'notes.note.create', {
+      title: 'SOP Liên hệ nhà cung cấp',
+      body: 'Kiểm tra danh sách nhà cung cấp được duyệt.',
+      visibility: 'org',
+      docKind: 'sop',
+      sopStatus: 'draft',
+    });
+    await o.exec<NoteWritten>(o.owner, 'notes.note.set_sop_status', {
+      noteId: sopNoteOnly.noteId,
+      expectedRevision: sopNoteOnly.revision,
+      docKind: 'sop',
+      sopStatus: 'active',
+      signoffNote: `Đã xác nhận qua số ${noteOnlyPhone}`,
+    });
+
+    // Private SOP with PII ONLY in verified_signoff_note -> counted in private_matches.
+    const privateSop = await o.exec<NoteWritten>(o.author, 'notes.note.create', {
+      title: 'SOP Riêng tư',
+      body: 'Ghi chú nội bộ riêng.',
+      visibility: 'private',
+      docKind: 'sop',
+      sopStatus: 'draft',
+    });
+    await o.exec<NoteWritten>(o.author, 'notes.note.set_sop_status', {
+      noteId: privateSop.noteId,
+      expectedRevision: privateSop.revision,
+      docKind: 'sop',
+      sopStatus: 'active',
+      signoffNote: `Chốt cùng hotline ${noteOnlyPhone}`,
+    });
+
+    const foundSignoff = await rt.execute<{
+      matches: Array<{ column: string }>;
+      privateItems: Array<{ authorUserId: string; notes: number; todos: number }> | null;
+    }>('kernel.personal_data.find', { value: noteOnlyPhone }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(foundSignoff.matches.some((m) => m.column === 'ludy_notes.note.verified_signoff_note')).toBe(true);
+    expect(foundSignoff.privateItems?.some((p) => p.authorUserId === o.author && p.notes >= 1)).toBe(true);
+
+    const erasedSignoff = await rt.execute<{ erased: Array<{ column: string; rows: number }> }>(
+      'kernel.personal_data.erase',
+      { value: noteOnlyPhone },
+      { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(
+      erasedSignoff.erased.some((e) => e.column === 'ludy_notes.note.verified_signoff_note' && e.rows >= 1),
+    ).toBe(true);
+
+    const afterSignoffErase = await o.query<Note>(o.owner, 'notes.note.get', { noteId: sopNoteOnly.noteId });
+    expect(afterSignoffErase.verifiedSignoffNote).not.toContain(noteOnlyPhone);
+    expect(afterSignoffErase.verifiedAt).not.toBeNull();
+    expect(afterSignoffErase.verifiedRevision).toBe(sopNoteOnly.revision);
+
+    // 2. Shared SOP with PII in body -> erase redacts body AND clears all 5 verification columns so no stale hash survives.
+    const sopWithBodyPii = await o.exec<NoteWritten>(o.author, 'notes.note.create', {
+      title: 'SOP Xử lý sự cố',
+      body: `Gọi ngay cho kỹ thuật viên ${bodyPhone} khi hệ thống lỗi.`,
+      visibility: 'org',
+      docKind: 'sop',
+      sopStatus: 'draft',
+    });
+    await o.exec<NoteWritten>(o.owner, 'notes.note.set_sop_status', {
+      noteId: sopWithBodyPii.noteId,
+      expectedRevision: sopWithBodyPii.revision,
+      docKind: 'sop',
+      sopStatus: 'active',
+      signoffNote: 'Đã duyệt bản chính thức',
+    });
+
+    await rt.execute(
+      'kernel.personal_data.erase',
+      { value: bodyPhone },
+      { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    const afterBodyErase = await o.query<Note>(o.owner, 'notes.note.get', { noteId: sopWithBodyPii.noteId });
+    expect(afterBodyErase.body).not.toContain(bodyPhone);
+    expect(afterBodyErase).toMatchObject({
+      verifiedBy: null,
+      verifiedAt: null,
+      verifiedRevision: null,
+      verifiedContentSha256: null,
+      verifiedSignoffNote: null,
+    });
   });
 });

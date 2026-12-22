@@ -248,6 +248,20 @@ describe('NoteSopControlBar & NoteSopSignoffStamp SSR (#11751)', () => {
     );
     expect(readOnlyHtml).toContain('Needs re-approval');
     expect(readOnlyHtml).not.toContain('data-testid="note-sop-quick-signoff-btn"');
+
+    // Archived SOPs must not show a 1-click quick sign-off button that silently reactivates them.
+    const archivedHtml = renderWithIntl(
+      'vi',
+      <NoteSopControlBar
+        note={makeNote({ sopStatus: 'archived', verifiedAt: null, verifiedRevision: null, verifiedContentSha256: null })}
+        canManageSop
+        pending={false}
+        disabled={false}
+        todayIso="2026-12-22"
+        onUpdateSop={vi.fn()}
+      />,
+    );
+    expect(archivedHtml).not.toContain('data-testid="note-sop-quick-signoff-btn"');
   });
 
   it('surfaces sign-off stamp, sign-off note, Needs re-approval badge, and rev button in NoteGovernanceTable', () => {
@@ -280,6 +294,7 @@ describe('NoteSopControlBar & NoteSopSignoffStamp SSR (#11751)', () => {
     expect(html).toContain('data-testid="governance-needs-reapproval-sop-2"');
     expect(html).toContain('data-testid="governance-mobile-needs-reapproval-sop-2"');
     expect(html).toContain('Ký duyệt bản 7');
+    expect(html).toContain('aria-label="Ký duyệt bản 7 cho SOP Xuất kho mới sửa"');
   });
 });
 
@@ -378,6 +393,9 @@ describe('NoteSopControlBar interactive sign-off flows (#11751)', () => {
 
     expect(flatten(viMessages.notes.sop as unknown as Record<string, unknown>)).toEqual(
       flatten(en.notes.sop as unknown as Record<string, unknown>),
+    );
+    expect(flatten(viMessages.notes.governance as unknown as Record<string, unknown>)).toEqual(
+      flatten(en.notes.governance as unknown as Record<string, unknown>),
     );
   });
 });

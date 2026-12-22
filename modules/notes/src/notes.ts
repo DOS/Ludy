@@ -612,7 +612,21 @@ export const noteCreate = defineCommand({
       title: auditValue(NOTE, 'title', input.title),
       tags: auditValue(NOTE, 'tags', input.tags.length > 0 ? input.tags : null),
       ...(editableByOrg ? { editableByOrg: true } : {}),
-      ...(docKind === 'sop' ? { docKind, sopStatus, reviewDueOn } : {}),
+      ...(docKind === 'sop'
+        ? {
+            docKind,
+            sopStatus,
+            reviewDueOn,
+            ...(sopStatus === 'active'
+              ? {
+                  verifiedBy: userId,
+                  verifiedRevision,
+                  verifiedContentSha256,
+                  hasSignoffNote: false,
+                }
+              : {}),
+          }
+        : {}),
       ...(linkedNoteIds.length > 0 ? { wikilinkCount: linkedNoteIds.length } : {}),
       ...(notebookId !== null ? notebookAuditFact(row.visibility, notebookId) : {}),
       ...(parentNoteId !== null ? parentAuditFact(row.visibility, parentNoteId) : {}),
@@ -878,7 +892,7 @@ export const noteSetSopStatus = defineCommand({
     const nextVerifiedAt: Date | string | null =
       nextDocKind === 'note' ? null : verifyingNow ? ctx.now : before.verified_at;
     const nextVerifiedRevision: number | null =
-      nextDocKind === 'note' ? null : verifyingNow ? nextRevision : before.verified_revision;
+      nextDocKind === 'note' ? null : verifyingNow ? before.revision : before.verified_revision;
     const nextVerifiedContentSha256: string | null =
       nextDocKind === 'note'
         ? null

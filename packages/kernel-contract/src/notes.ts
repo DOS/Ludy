@@ -317,6 +317,7 @@ export type NoteOutgoingLinksInput = z.input<typeof zNoteOutgoingLinksInput>;
 export const zSopReviewDate = z.iso.date();
 export const zSopSignoffNote = z
   .string()
+  .max(NOTE_SOP_SIGNOFF_NOTE_MAX * 2)
   .refine((raw) => !raw.includes('\u0000'), { message: 'signoffNote must not contain NUL bytes' })
   .transform((raw) => raw.trim())
   .refine((trimmed) => trimmed.length <= NOTE_SOP_SIGNOFF_NOTE_MAX, {

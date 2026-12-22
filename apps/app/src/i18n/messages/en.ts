@@ -14171,6 +14171,7 @@ export const en = {
       actions: {
         verify: 'Verify SOP',
         verifyAria: 'Verify SOP {title}',
+        signoffRevAria: 'Sign off rev {rev} for {title}',
         open: 'Open',
         openAria: 'Open {title} in document view',
         addSubpage: '+ Sub-page',
