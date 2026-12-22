@@ -491,6 +491,22 @@ describe('a count of people with a tail that is not on the list (#11547)', () =>
     expect(briefFiguresPaired('Hợp đồng 2 bên cung cấp bơ.', [TITLE_2], [undefined])).toBe(false);
   });
 
+  // A title with a date in the middle: the clause is read without its days, so the typed title is compared without its days too (#11547).
+  it('keeps a typed title with a date in the middle quoted as written and drops a claim or a misquote after it', () => {
+    const DATED = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng 2 bên ngày 01/12/2026 cung cấp bơ (in progress; signed: 1 of 2; expires: 2026-12-05)';
+    const TYPED_DATED = [['Tiệm Bánh Nắng Mai', 'Hợp đồng 2 bên ngày 01/12/2026 cung cấp bơ']] as const;
+    const kept = (text: string): boolean => briefFiguresPaired(text, [DATED], TYPED_DATED);
+    expect(kept('Hợp đồng 2 bên ngày 01/12/2026 cung cấp bơ.')).toBe(true);
+    expect(kept('Hợp đồng 2 bên ngày 01/12/2026 cung cấp.')).toBe(true);
+    expect(kept('Hợp đồng 2 bên ngày 01/12/2026 cung cấp bơ, 1 trên 2 người đã ký.')).toBe(true);
+    // a claim after the head, a misquote and a quote with another date are not the title
+    expect(kept('Hợp đồng 2 bên ngày 01/12/2026 sẽ ký.')).toBe(false);
+    expect(kept('Hợp đồng 2 bên ngày 01/12/2026 cung cấp sữa sẽ ký.')).toBe(false);
+    expect(kept('Hợp đồng 2 bên sẽ ký.')).toBe(false);
+    // no typed piece, no quote (fail closed)
+    expect(briefFiguresPaired('Hợp đồng 2 bên ngày 01/12/2026 cung cấp bơ.', [DATED])).toBe(false);
+  });
+
   it('keeps the honest counts of signing', () => {
     expect(briefFiguresPaired('Có 1 người đã ký.', [TITLE_2])).toBe(true);
     expect(briefFiguresPaired('Hợp đồng có 1 người ký.', [TITLE_2])).toBe(true);
