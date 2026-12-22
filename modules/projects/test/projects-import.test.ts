@@ -249,6 +249,8 @@ describe('Wave 36D Slice 1: Project Migration Importer pure parsers & bounds (#1
     expect(inferImportTaskStatus('Hoàn tất')).toBe('done');
     expect(inferImportTaskStatus('Đã đóng')).toBe('done');
     expect(inferImportTaskStatus('Đã duyệt')).toBe('done');
+    expect(inferImportTaskStatus('Đã nghiệm thu')).toBe('done');
+    expect(inferImportTaskStatus('Đã review xong')).toBe('done');
     expect(inferImportTaskStatus('Chưa hoàn thành')).toBe('todo');
     expect(inferImportTaskStatus('Chưa xong')).toBe('todo');
     expect(inferImportTaskStatus('Cần hoàn thành')).toBe('todo');
@@ -413,12 +415,25 @@ describe('Wave 36D Slice 1: Project Migration Importer pure parsers & bounds (#1
     expect(trelloRes.ok).toBe(true);
     if (!trelloRes.ok || trelloRes.kind !== 'structured') throw new Error('expected trello result');
     expect(trelloRes.warnings).toContain('COLUMNS_TRUNCATED:15');
+    expect(trelloRes.warnings).toContain('OVER_BATCH_LIMIT:205');
     expect(trelloRes.columns).toHaveLength(PROJECT_IMPORT_MAX_COLUMNS);
     expect(trelloRes.labels).toHaveLength(PROJECT_IMPORT_MAX_LABELS);
-    expect(trelloRes.tasks).toHaveLength(PROJECT_IMPORT_MAX_TASKS);
+    // Structured parser retains parsed drafts so Step 2 preview can deduplicate before applying the 200-task batch cap
+    expect(trelloRes.tasks).toHaveLength(205);
     expect(trelloRes.tasks[0]!.labels).toHaveLength(PROJECT_IMPORT_MAX_TASK_LABELS);
     expect(trelloRes.tasks[0]!.checklist).toHaveLength(PROJECT_IMPORT_MAX_CHECKLIST_STEPS);
-    expect(trelloRes.rejectedRows.filter((r) => r.reasonCode === 'BATCH_LIMIT_EXCEEDED')).toHaveLength(5);
+
+    // Tabular builder enforces the 200-task cap strictly after duplicate removal
+    const tabularOverCap = buildProjectTasksFromTable({
+      headers: ['Title'],
+      rows: Array.from({ length: 205 }, (_, i) => [`Unique task ${i + 1}`]),
+      columnMapping: { Title: 'title' },
+      statusMapping: {},
+      skipDuplicates: true,
+      todayIso: '2026-06-01',
+    });
+    expect(tabularOverCap.tasks).toHaveLength(PROJECT_IMPORT_MAX_TASKS);
+    expect(tabularOverCap.rejectedRows.filter((r) => r.reasonCode === 'BATCH_LIMIT_EXCEEDED')).toHaveLength(5);
 
     // Card in 14th list ("Done", beyond the 12-column cap) preserves status='done' and rawStatusLabel='Done'
     const truncatedListCard = parseProjectImportText(

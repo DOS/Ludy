@@ -233,6 +233,14 @@ export function inferImportTaskStatus(raw: string | null | undefined): ProjectIm
     return 'todo';
   }
 
+  // Completed review/acceptance phrases ("Đã nghiệm thu", "Đã review xong") are done, not in_review.
+  if (
+    /^da\s+(nghiem thu|review|kiem tra|duyet)\b/.test(folded) ||
+    /\b(nghiem thu|review|kiem tra)\s+(xong|hoan thanh|hoan tat)\b/.test(folded)
+  ) {
+    return 'done';
+  }
+
   if (
     folded === 'in review' ||
     folded === 'review' ||
@@ -1065,6 +1073,9 @@ export function parseTrelloBoardJson(
       return asNumber(a.card['pos'], a.origRowNo) - asNumber(b.card['pos'], b.origRowNo);
     });
 
+  // Parse up to 2,000 cards so Step 2 preview can deduplicate before applying the 200-task batch cap
+  // (matching tabular CSV/TSV/XLSX behavior). Excess cards past 2,000 are rejected immediately for memory safety.
+  const MAX_STRUCTURED_DRAFTS = 2000;
   const tasks: ProjectImportTaskDraft[] = [];
   for (const { card, origRowNo } of activeCards) {
     const title = cleanSingleLine(asString(card['name']), PROJECT_IMPORT_TITLE_MAX);
@@ -1072,7 +1083,7 @@ export function parseTrelloBoardJson(
       rejectedRows.push({ rowNo: origRowNo, title: '', reasonCode: 'MISSING_TITLE' });
       continue;
     }
-    if (tasks.length >= PROJECT_IMPORT_MAX_TASKS) {
+    if (tasks.length >= MAX_STRUCTURED_DRAFTS) {
       rejectedRows.push({ rowNo: origRowNo, title, reasonCode: 'BATCH_LIMIT_EXCEEDED' });
       continue;
     }
@@ -1133,6 +1144,9 @@ export function parseTrelloBoardJson(
   if (tasks.length === 0 && rejectedRows.length === 0) {
     return { ok: false, code: 'EMPTY_INPUT', detail: 'Trello board JSON has no cards' };
   }
+  if (tasks.length > PROJECT_IMPORT_MAX_TASKS) {
+    warnings.push(`OVER_BATCH_LIMIT:${tasks.length}`);
+  }
 
   return {
     ok: true,
@@ -1171,6 +1185,7 @@ export function parseAsanaProjectJson(
   const tasks: ProjectImportTaskDraft[] = [];
   let suggestedProjectName: string | null = null;
 
+  const MAX_STRUCTURED_DRAFTS = 2000;
   for (let idx = 0; idx < rawTasks.length; idx += 1) {
     const raw = rawTasks[idx]!;
     const rowNo = idx + 1;
@@ -1179,7 +1194,7 @@ export function parseAsanaProjectJson(
       rejectedRows.push({ rowNo, title: '', reasonCode: 'MISSING_TITLE' });
       continue;
     }
-    if (tasks.length >= PROJECT_IMPORT_MAX_TASKS) {
+    if (tasks.length >= MAX_STRUCTURED_DRAFTS) {
       rejectedRows.push({ rowNo, title, reasonCode: 'BATCH_LIMIT_EXCEEDED' });
       continue;
     }
@@ -1286,6 +1301,9 @@ export function parseAsanaProjectJson(
 
   if (allSectionKeys.size > PROJECT_IMPORT_MAX_COLUMNS) {
     warnings.push(`COLUMNS_TRUNCATED:${allSectionKeys.size}`);
+  }
+  if (tasks.length > PROJECT_IMPORT_MAX_TASKS) {
+    warnings.push(`OVER_BATCH_LIMIT:${tasks.length}`);
   }
 
   return {

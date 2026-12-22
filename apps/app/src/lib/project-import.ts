@@ -360,9 +360,14 @@ export function buildProjectImportPreview(params: {
           rejects.push({ rowNo: task.rowNo, title: task.title, reasonCode: 'DUPLICATE_TITLE' });
           continue;
         }
-      } else {
-        seenTitles.add(titleKey);
       }
+
+      if (kept.length >= PROJECT_IMPORT_MAX_TASKS) {
+        rejects.push({ rowNo: task.rowNo, title: task.title, reasonCode: 'BATCH_LIMIT_EXCEEDED' });
+        continue;
+      }
+
+      seenTitles.add(titleKey);
 
       const mappedStatus: ProjectImportStatus =
         task.rawStatusLabel && Object.hasOwn(params.statusMapping, task.rawStatusLabel)

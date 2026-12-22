@@ -1010,7 +1010,12 @@ export const createTaskFromImport = defineCommand({
       due: input.due,
       checklist: input.checklist,
       status: input.status,
-      sourceRef: null,
+      // Kernel-owned provenance marker: importedDone marks historically completed tasks so HR
+      // completion reports and delivery lead-time analytics never credit import-time timestamps.
+      sourceRef:
+        input.status === 'done'
+          ? { type: 'projects.import', importedDone: true }
+          : { type: 'projects.import' },
       tainted: true,
       // Suppress per-task kernel.task.created notifications during bulk migration import so importing
       // up to 200 tasks does not flood assignees or org owners; projects.project.imported summarizes the batch.

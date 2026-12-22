@@ -293,6 +293,25 @@ describe.skipIf(!ADMIN)('Wave 36D Slice 1 (#11625): Project Migration Importer (
     const t2 = taskRows.find((r) => r.title === 'Complete kickoff deck')!;
     expect(t2.status).toBe('done');
     expect(t2.assignee_position_id).toBe(lanSeatId);
+
+    // Historical tasks imported already-done must NOT inflate HR member_completed_tasks or delivery lead time.
+    const nowMs = Date.now();
+    const fromIso = new Date(nowMs - 86_400_000).toISOString().slice(0, 10);
+    const toIso = new Date(nowMs + 86_400_000).toISOString().slice(0, 10);
+    const completedForImporter = await rt.query<{ totalCount: number; tasks: unknown[] }>(
+      'projects.member_completed_tasks',
+      { userId: ownerA.userId, from: fromIso, to: toIso, limit: 20 },
+      { actor: asUser(ownerA.userId), orgId: orgA.orgId },
+    );
+    expect(completedForImporter.totalCount).toBe(0);
+    expect(completedForImporter.tasks).toEqual([]);
+
+    const analytics = await rt.query<{ leadTime: { completedCount: number } }>(
+      'projects.delivery_analytics',
+      { projectId: imported.projectId },
+      { actor: asUser(ownerA.userId), orgId: orgA.orgId },
+    );
+    expect(analytics.leadTime.completedCount).toBe(0);
     const t3 = taskRows.find((r) => r.title === 'External vendor handoff')!;
     expect(t3.assignee_position_id).toBeNull();
     const t4 = taskRows.find((r) => r.title === 'Viewer fallback task')!;

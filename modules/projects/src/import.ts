@@ -307,7 +307,14 @@ export const projectImport = defineCommand({
     const seatLookup = await loadEligibleImportSeats(ctx, previewPrivateProjectId);
 
     // 3. Load existing non-cancelled task titles when appending with skipDuplicates = true.
+    // Serialize concurrent imports targeting the same existing project with a per-project transaction
+    // advisory lock (independent lock namespace from row locks, preserving the position -> project lock DAG).
     const seenTitleKeys = new Set<string>();
+    if (isExisting) {
+      await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`projects.project.import:${ctx.orgId}:${input.targetProjectId!}`}, 0))`.execute(
+        ctx.trx,
+      );
+    }
     if (isExisting && input.skipDuplicates) {
       const existingRows = await ctx.trx
         .selectFrom('ludy_projects.project_task as pt')
