@@ -176,6 +176,29 @@ function committedBeforeInFlight(alias: string) {
   return sql<boolean>`pg_catalog.age(${xminCol}) > pg_catalog.age(((pg_catalog.pg_snapshot_xmin(pg_catalog.pg_current_snapshot())::text::bigint) % 4294967296)::text::xid)`;
 }
 
+const zDeltaCursor = z.strictObject({
+  x: z.string().regex(/^\d{1,20}$/),
+  id: z.uuid(),
+});
+
+function encodeDeltaCursor(xid: string, id: string): string {
+  return Buffer.from(JSON.stringify({ x: xid, id }), 'utf8').toString('base64url');
+}
+
+function decodeDeltaCursor(raw: string): { xid: string; id: string } {
+  try {
+    const parsed = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as unknown;
+    const result = zDeltaCursor.safeParse(parsed);
+    if (!result.success) {
+      throw new DomainError('INVALID_CURSOR', 400, 'Invalid pagination cursor');
+    }
+    return { xid: result.data.x, id: result.data.id };
+  } catch (err) {
+    if (err instanceof DomainError) throw err;
+    throw new DomainError('INVALID_CURSOR', 400, 'Invalid pagination cursor');
+  }
+}
+
 function mapProposalStatus(dbStatus: string): PartnerProposalStatus {
   switch (dbStatus) {
     case 'pending':
@@ -647,7 +670,7 @@ export const partnerBankLinesList = defineQuery({
       amount: formatMoney(r.amount),
       currency,
       description: r.description,
-      counterpartyName: r.counterparty_account,
+      counterpartyName: null,
       reconciliationStatus: r.reconciliation_status,
       matchedVoucherIds: r.matched_voucher_ids,
       updatedAt: toIso(r.created_at),
@@ -781,39 +804,41 @@ export const partnerSyncDeltaList = defineQuery({
   handler: async (ctx, input): Promise<PartnerSyncDeltaResponse> => {
     const grant = requirePartner(ctx);
     const clientFlag = partnerClientFlag(grant.clientId);
-    const cursor = input.cursor ? decodeTimestampCursor(input.cursor) : null;
+    const cursor = input.cursor ? decodeDeltaCursor(input.cursor) : null;
     const limit = input.limit;
 
+    // Order strictly by commit-safe (row_xid ASC, entity_id ASC) bounded below pg_snapshot_xmin so
+    // long-running transactions that start before a poll and commit afterwards are never skipped.
     const { rows } = await sql<{
       entity_type: PartnerDeltaEntityType;
       entity_id: string;
       change_type: 'created' | 'updated' | 'voided';
       occurred_at: Date;
-      cursor_ts: string;
+      row_xid: string;
     }>`
       WITH delta_events AS (
-        SELECT 'voucher'::text AS entity_type, pd.id AS entity_id, 'created'::text AS change_type, pd.created_at AS occurred_at
+        SELECT 'voucher'::text AS entity_type, pd.id AS entity_id, 'created'::text AS change_type, pd.created_at AS occurred_at, pd.xmin::text::bigint AS row_xid
         FROM ludy_finance.purchase_document pd
         WHERE pd.org_id = ${ctx.orgId}::uuid
           AND ${committedBeforeInFlight('pd')}
 
         UNION ALL
 
-        SELECT 'voucher'::text AS entity_type, pdv.document_id AS entity_id, 'voided'::text AS change_type, pdv.created_at AS occurred_at
+        SELECT 'voucher'::text AS entity_type, pdv.document_id AS entity_id, 'voided'::text AS change_type, pdv.created_at AS occurred_at, pdv.xmin::text::bigint AS row_xid
         FROM ludy_finance.purchase_document_void pdv
         WHERE pdv.org_id = ${ctx.orgId}::uuid
           AND ${committedBeforeInFlight('pdv')}
 
         UNION ALL
 
-        SELECT 'voucher'::text AS entity_type, cv.id AS entity_id, 'created'::text AS change_type, cv.created_at AS occurred_at
+        SELECT 'voucher'::text AS entity_type, cv.id AS entity_id, 'created'::text AS change_type, cv.created_at AS occurred_at, cv.xmin::text::bigint AS row_xid
         FROM ludy_finance.cash_voucher cv
         WHERE cv.org_id = ${ctx.orgId}::uuid
           AND ${committedBeforeInFlight('cv')}
 
         UNION ALL
 
-        SELECT 'voucher'::text AS entity_type, orig.source_id AS entity_id, 'voided'::text AS change_type, rev.created_at AS occurred_at
+        SELECT 'voucher'::text AS entity_type, orig.source_id AS entity_id, 'voided'::text AS change_type, rev.created_at AS occurred_at, rev.xmin::text::bigint AS row_xid
         FROM ludy_finance.journal_entry rev
         JOIN ludy_finance.journal_entry orig
           ON orig.org_id = rev.org_id AND orig.id = rev.reverses_entry_id
@@ -824,14 +849,14 @@ export const partnerSyncDeltaList = defineQuery({
 
         UNION ALL
 
-        SELECT 'voucher'::text AS entity_type, jv.id AS entity_id, 'created'::text AS change_type, jv.created_at AS occurred_at
+        SELECT 'voucher'::text AS entity_type, jv.id AS entity_id, 'created'::text AS change_type, jv.created_at AS occurred_at, jv.xmin::text::bigint AS row_xid
         FROM ludy_finance.journal_voucher jv
         WHERE jv.org_id = ${ctx.orgId}::uuid
           AND ${committedBeforeInFlight('jv')}
 
         UNION ALL
 
-        SELECT 'bank_line'::text AS entity_type, bl.id AS entity_id, 'created'::text AS change_type, bl.created_at AS occurred_at
+        SELECT 'bank_line'::text AS entity_type, bl.id AS entity_id, 'created'::text AS change_type, bl.created_at AS occurred_at, bl.xmin::text::bigint AS row_xid
         FROM ludy_finance.bank_line bl
         WHERE bl.org_id = ${ctx.orgId}::uuid
           AND ${committedBeforeInFlight('bl')}
@@ -839,10 +864,23 @@ export const partnerSyncDeltaList = defineQuery({
         UNION ALL
 
         SELECT
+          'bank_line'::text AS entity_type,
+          blvl.bank_line_id AS entity_id,
+          'updated'::text AS change_type,
+          COALESCE(blvl.unlinked_at, blvl.linked_at) AS occurred_at,
+          blvl.xmin::text::bigint AS row_xid
+        FROM ludy_finance.bank_line_voucher_link blvl
+        WHERE blvl.org_id = ${ctx.orgId}::uuid
+          AND ${committedBeforeInFlight('blvl')}
+
+        UNION ALL
+
+        SELECT
           'document_request'::text AS entity_type,
           dr.id AS entity_id,
           CASE WHEN dr.updated_at > dr.created_at THEN 'updated'::text ELSE 'created'::text END AS change_type,
-          dr.updated_at AS occurred_at
+          dr.updated_at AS occurred_at,
+          dr.xmin::text::bigint AS row_xid
         FROM ludy_finance.document_request dr
         WHERE dr.org_id = ${ctx.orgId}::uuid
           AND ${committedBeforeInFlight('dr')}
@@ -853,7 +891,8 @@ export const partnerSyncDeltaList = defineQuery({
           'proposal_decision'::text AS entity_type,
           p.id AS entity_id,
           'updated'::text AS change_type,
-          p.decided_at AS occurred_at
+          p.decided_at AS occurred_at,
+          p.xmin::text::bigint AS row_xid
         FROM ludy_kernel.proposal p
         WHERE p.org_id = ${ctx.orgId}::uuid
           AND p.policy_flags @> ARRAY[${PARTNER_PROPOSAL_FLAG}, ${clientFlag}]::text[]
@@ -865,17 +904,17 @@ export const partnerSyncDeltaList = defineQuery({
         entity_id,
         change_type,
         occurred_at,
-        pg_catalog.to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_ts
+        row_xid::text AS row_xid
       FROM delta_events
-      WHERE (${cursor?.ts ?? null}::timestamptz IS NULL OR (occurred_at, entity_id) > (${cursor?.ts ?? null}::timestamptz, ${cursor?.id ?? null}::uuid))
-      ORDER BY occurred_at ASC, entity_id ASC
+      WHERE (${cursor?.xid ?? null}::bigint IS NULL OR (row_xid, entity_id) > (${cursor?.xid ?? null}::bigint, ${cursor?.id ?? null}::uuid))
+      ORDER BY row_xid ASC, entity_id ASC
       LIMIT ${limit + 1}
     `.execute(ctx.trx);
 
     const hasMore = rows.length > limit;
     const page = hasMore ? rows.slice(0, limit) : rows;
     const events: PartnerSyncDeltaEvent[] = page.map((r) => ({
-      cursor: encodeCursor(r.cursor_ts, r.entity_id),
+      cursor: encodeDeltaCursor(r.row_xid, r.entity_id),
       entityType: r.entity_type,
       entityId: r.entity_id,
       changeType: r.change_type,
@@ -1386,17 +1425,43 @@ export const partnerReconciliationProposalCreate = defineCommand({
     if (lineState?.status === 'matched') {
       throw new DomainError('BANK_LINE_MATCHED', 409, 'Bank line is already matched');
     }
+    if (lineState?.status === 'proposed') {
+      throw new DomainError('BANK_LINE_PROPOSED', 409, 'Bank line already has a pending proposal');
+    }
+
+    const existingPendingRecon = await ctx.trx
+      .selectFrom('ludy_kernel.proposal')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('command', '=', 'finance.partner_reconciliation.apply')
+      .where('status', '=', 'pending')
+      .where(sql<boolean>`payload ->> 'bankLineId' = ${input.bankLineId}`)
+      .executeTakeFirst();
+    if (existingPendingRecon) {
+      throw new DomainError('BANK_LINE_PROPOSED', 409, 'Bank line already has a pending reconciliation proposal');
+    }
 
     const voucher = await ctx.trx
       .selectFrom('ludy_finance.cash_voucher as cv')
-      .select(['cv.id', 'cv.legal_entity_id', 'cv.voucher_type', 'cv.cash_account', 'cv.amount', 'cv.bank_line_id', 'cv.counter_bank_line_id'])
+      .select([
+        'cv.id',
+        'cv.legal_entity_id',
+        'cv.voucher_type',
+        'cv.number',
+        'cv.voucher_date',
+        'cv.cash_account',
+        'cv.amount',
+        'cv.bank_line_id',
+        'cv.counter_bank_line_id',
+      ])
       .where('cv.org_id', '=', ctx.orgId)
       .where('cv.legal_entity_id', '=', legalEntityId)
       .where('cv.id', '=', input.voucherId)
+      .where(sql<boolean>`NOT ${reversedSource('cv', VOUCHER_SOURCE)}`)
       .executeTakeFirst();
 
     if (!voucher) {
-      throw new DomainError('VOUCHER_NOT_FOUND', 404, 'Bank voucher not found in this legal entity');
+      throw new DomainError('VOUCHER_NOT_FOUND', 404, 'Active bank voucher not found in this legal entity');
     }
     const expectedType = bankVoucherType(bankLine.amount);
     if (voucher.voucher_type !== expectedType) {
@@ -1412,11 +1477,20 @@ export const partnerReconciliationProposalCreate = defineCommand({
     if (voucher.bank_line_id !== null || voucher.counter_bank_line_id !== null) {
       throw new DomainError('VOUCHER_ALREADY_LINKED', 409, 'Voucher is already linked to a bank line');
     }
+    const activeLink = await ctx.trx
+      .selectFrom('ludy_finance.bank_line_voucher_link')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('voucher_id', '=', voucher.id)
+      .where('unlinked_at', 'is', null)
+      .executeTakeFirst();
+    if (activeLink) {
+      throw new DomainError('VOUCHER_ALREADY_LINKED', 409, 'Voucher is already linked to a bank line');
+    }
 
-    const summary =
-      input.note && input.note.trim().length > 0
-        ? input.note.trim().slice(0, 200)
-        : `Reconcile bank line ${input.bankLineId.slice(0, 8)} with voucher ${input.voucherId.slice(0, 8)}`;
+    // Build proposal title strictly from server-side facts (never partner-controlled free text).
+    const code = voucherCode(voucher.voucher_type as VoucherType, voucher.number);
+    const summary = `Match bank line ${bankLine.bank_account} (${totalAmount} ${bookCurrency}) with ${code} (${String(voucher.voucher_date).slice(0, 10)})`;
 
     const payload = {
       legalEntityId,
