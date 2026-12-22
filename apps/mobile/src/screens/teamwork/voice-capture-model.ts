@@ -553,20 +553,43 @@ function resolveNextWeekday(todayIso: string, targetDow: number, forceNextWeek: 
   return addLocalDays(todayIso, delta);
 }
 
+function hasNonAsciiChar(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) > 127) return true;
+  }
+  return false;
+}
+
+function sliceOriginalByFoldedSpan(
+  original: string,
+  map: readonly number[],
+  foldedStart: number,
+  foldedEnd: number,
+): string {
+  if (foldedStart < 0 || foldedEnd <= foldedStart || foldedStart >= map.length) {
+    return '';
+  }
+  const origStart = map[foldedStart] ?? 0;
+  const origEnd = foldedEnd < map.length ? (map[foldedEnd] ?? original.length) : original.length;
+  return original.slice(origStart, origEnd);
+}
+
 function parseDueDateAndTime(
   text: string,
   todayIso: string,
+  locale: 'vi' | 'en' = 'vi',
 ): { dueOn: string | null; dueTime: string | null; cleanedText: string } {
   let working = text;
   let dueOn: string | null = null;
   let dueTime: string | null = null;
 
-  // 1. Optional time extraction: "luc 14h30", "14h30", "9h", "09:30", "2:30 pm"
+  // 1. Parse optional time first into candidate state, but only strip time from title if a date is also found.
+  let workingAfterTime = working;
   {
     const { folded, map } = foldWithIndexMap(working);
     const timePatterns: RegExp[] = [
-      /(?:^|[\s,])(?:luc\s+|at\s+)?([01]?\d|2[0-3])\s*:\s*([0-5]\d)\s*(am|pm)?(?=$|[\s,.;!?])/g,
-      /(?:^|[\s,])(?:luc\s+|at\s+)?([01]?\d|2[0-3])h([0-5]\d)?(?=$|[\s,.;!?])/g,
+      /(?:^|[\s,])(?:luc\s+|at\s+)?([01]?\d|2[0-3])\s*:\s*([0-5]\d)\s*(am|pm|sang|trua|chieu|toi|dem)?(?=$|[\s,.;!?])/g,
+      /(?:^|[\s,])(?:luc\s+|at\s+)?([01]?\d|2[0-3])h([0-5]\d)?(?:\s*(sang|trua|chieu|toi|dem))?(?=$|[\s,.;!?])/g,
       /(?:^|[\s,])(?:at\s+)([1-9]|1[0-2])\s*(am|pm)(?=$|[\s,.;!?])/g,
     ];
     for (const re of timePatterns) {
@@ -574,32 +597,56 @@ function parseDueDateAndTime(
       if (!m) continue;
       let hour = Number(m[1]);
       const minute = m[2] && /^\d+$/.test(m[2]) ? Number(m[2]) : 0;
-      const ampm = (m[3] ?? (m[2] === 'am' || m[2] === 'pm' ? m[2] : '')) || '';
-      if (ampm === 'pm' && hour < 12) hour += 12;
-      if (ampm === 'am' && hour === 12) hour = 0;
+      const period = (m[3] ?? (m[2] === 'am' || m[2] === 'pm' ? m[2] : '')) || '';
+      if ((period === 'pm' || period === 'chieu' || period === 'toi' || period === 'dem') && hour >= 1 && hour < 12) {
+        hour += 12;
+      } else if ((period === 'am' || period === 'sang') && hour === 12) {
+        hour = 0;
+      }
       if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) {
         dueTime = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
         const spanStart = m.index + (m[0].startsWith(' ') || m[0].startsWith(',') ? 1 : 0);
-        const candidate = removeFoldedSpan(working, map, spanStart, m.index + m[0].length);
+        let spanEnd = m.index + m[0].length;
+        // Handle "3h chiều mai" / "9h sáng mai" where the day-period word precedes bare "mai"
+        if (period === 'sang' || period === 'trua' || period === 'chieu' || period === 'toi' || period === 'dem') {
+          const afterTime = folded.slice(spanEnd);
+          const maiFollow = /^\s+mai(?=$|[\s,.;!?])/.exec(afterTime);
+          if (maiFollow) {
+            const maiOrig = sliceOriginalByFoldedSpan(working, map, spanEnd, spanEnd + maiFollow[0].length);
+            if (!hasNonAsciiChar(maiOrig)) {
+              spanEnd += maiFollow[0].length;
+              const nextDay = validateDueDateYmd(addLocalDays(todayIso, 1));
+              if (nextDay.ok) {
+                dueOn = nextDay.ymd;
+              }
+            }
+          }
+        }
+        const candidate = removeFoldedSpan(working, map, spanStart, spanEnd);
         if (cleanFragment(candidate, VOICE_TITLE_MAX).length > 0) {
-          working = candidate;
+          workingAfterTime = candidate;
+        }
+        if (dueOn !== null) {
+          return { dueOn, dueTime, cleanedText: workingAfterTime };
         }
         break;
       }
     }
   }
 
-  // 2. Date extraction
-  const { folded, map } = foldWithIndexMap(working);
+  // 2. Date extraction on workingAfterTime (falls back to original working if no date found)
+  const { folded, map } = foldWithIndexMap(workingAfterTime);
 
   const tryApplyDate = (ymd: string | null, start: number, end: number): boolean => {
     if (!ymd) return false;
     const valid = validateDueDateYmd(ymd);
     if (!valid.ok) return false;
     dueOn = valid.ymd;
-    const candidate = removeFoldedSpan(working, map, start, end);
+    const candidate = removeFoldedSpan(workingAfterTime, map, start, end);
     if (cleanFragment(candidate, VOICE_TITLE_MAX).length > 0) {
       working = candidate;
+    } else {
+      working = workingAfterTime;
     }
     return true;
   };
@@ -616,44 +663,56 @@ function parseDueDateAndTime(
     }
   }
 
-  // 2b. Explicit DD/MM/YYYY or DD/MM (VN convention)
+  // 2b. Explicit DD/MM/YYYY (always) or DD/MM with date cue (avoids matching "1-2" or "1/2 bao cao")
   {
-    const dmyRe =
-      /(?:^|[\s,])(?:ngay\s+|han\s+|truoc\s+|by\s+|on\s+)?([0-3]?\d)[/-]([01]?\d)(?:[/-](\d{4}))?(?=$|[\s,.;!?])/;
-    const m = dmyRe.exec(folded);
-    if (m?.[1] && m[2]) {
-      const dd = Number(m[1]);
-      const mm = Number(m[2]);
-      const todayYear = Number(todayIso.slice(0, 4)) || 2026;
-      const yyyy = m[3] ? Number(m[3]) : todayYear;
+    const dmyFullRe =
+      /(?:^|[\s,])(?:ngay\s+|han\s+|truoc\s+|vao\s+|by\s+|on\s+)?([0-3]?\d)[/-]([01]?\d)[/-](\d{4})(?=$|[\s,.;!?])/;
+    const fullMatch = dmyFullRe.exec(folded);
+    if (fullMatch?.[1] && fullMatch[2] && fullMatch[3]) {
+      const dd = Number(fullMatch[1]);
+      const mm = Number(fullMatch[2]);
+      const yyyy = Number(fullMatch[3]);
       const candidateYmd = `${String(yyyy).padStart(4, '0')}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
-      const offset = m[0].startsWith(' ') || m[0].startsWith(',') ? 1 : 0;
-      let resolved = candidateYmd;
-      if (!m[3] && validateDueDateYmd(candidateYmd).ok && candidateYmd < todayIso) {
+      const offset = fullMatch[0].startsWith(' ') || fullMatch[0].startsWith(',') ? 1 : 0;
+      if (tryApplyDate(candidateYmd, fullMatch.index + offset, fullMatch.index + fullMatch[0].length)) {
+        return { dueOn, dueTime, cleanedText: working };
+      }
+    }
+
+    const dmyCueRe =
+      /(?:^|[\s,])(ngay\s+|han\s+|truoc\s+|vao\s+|by\s+|on\s+)([0-3]?\d)\/([01]?\d)(?=$|[\s,.;!?])/;
+    const cueMatch = dmyCueRe.exec(folded);
+    if (cueMatch?.[2] && cueMatch[3]) {
+      const dd = Number(cueMatch[2]);
+      const mm = Number(cueMatch[3]);
+      const todayYear = Number(todayIso.slice(0, 4)) || 2026;
+      let resolved = `${String(todayYear).padStart(4, '0')}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+      if (validateDueDateYmd(resolved).ok && resolved < todayIso) {
         const nextYearYmd = `${String(todayYear + 1).padStart(4, '0')}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
         if (validateDueDateYmd(nextYearYmd).ok) {
           resolved = nextYearYmd;
         }
       }
-      if (tryApplyDate(resolved, m.index + offset, m.index + m[0].length)) {
+      const offset = cueMatch[0].startsWith(' ') || cueMatch[0].startsWith(',') ? 1 : 0;
+      if (tryApplyDate(resolved, cueMatch.index + offset, cueMatch.index + cueMatch[0].length)) {
         return { dueOn, dueTime, cleanedText: working };
       }
     }
   }
 
-  // 2c. Relative VI/EN keywords
-  const relativeMatchers: ReadonlyArray<{ re: RegExp; resolve: () => string }> = [
+  // 2c. Day-level relative VI/EN keywords ("day after tomorrow" MUST come before "tomorrow"!)
+  const dayRelativeMatchers: ReadonlyArray<{ re: RegExp; resolve: () => string }> = [
+    {
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:day after tomorrow|ngay kia|ngay mot)(?=$|[\s,.;!?])/,
+      resolve: () => addLocalDays(todayIso, 2),
+    },
     {
       re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:hom nay|today)(?=$|[\s,.;!?])/,
       resolve: () => todayIso,
     },
     {
-      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:ngay mai|tomorrow)(?=$|[\s,.;!?])/,
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:ngay mai|sang mai|chieu mai|toi mai|tomorrow)(?=$|[\s,.;!?])/,
       resolve: () => addLocalDays(todayIso, 1),
-    },
-    {
-      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:ngay kia|ngay mot|day after tomorrow)(?=$|[\s,.;!?])/,
-      resolve: () => addLocalDays(todayIso, 2),
     },
     {
       re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:cuoi tuan|this weekend|weekend)(?=$|[\s,.;!?])/,
@@ -664,21 +723,24 @@ function parseDueDateAndTime(
         return addLocalDays(todayIso, 6 - dow);
       },
     },
-    {
-      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:tuan sau|tuan toi|next week)(?=$|[\s,.;!?])/,
-      resolve: () => nextMondayFrom(todayIso),
-    },
   ];
-  for (const item of relativeMatchers) {
+  for (const item of dayRelativeMatchers) {
     const m = item.re.exec(folded);
     if (!m) continue;
     const offset = m[0].startsWith(' ') || m[0].startsWith(',') ? 1 : 0;
-    if (tryApplyDate(item.resolve(), m.index + offset, m.index + m[0].length)) {
+    const spanStart = m.index + offset;
+    const spanEnd = m.index + m[0].length;
+    const origSpan = sliceOriginalByFoldedSpan(workingAfterTime, map, spanStart, spanEnd);
+    // Reject diacritic mismatches like "khuyến mãi" matching "mai"
+    if (hasNonAsciiChar(origSpan) && /mãi|mái|mại/i.test(origSpan)) {
+      continue;
+    }
+    if (tryApplyDate(item.resolve(), spanStart, spanEnd)) {
       return { dueOn, dueTime, cleanedText: working };
     }
   }
 
-  // 2d. Vietnamese weekdays: thu 2..thu 7, thu hai..bay, t2..t7, chu nhat, cn
+  // 2d. Vietnamese weekdays BEFORE generic "tuan sau": thu 2..thu 7, thu hai..bay, t2..t7, chu nhat, cn
   {
     const vnWeekdayMap: Record<string, number> = {
       '2': 1,
@@ -696,7 +758,7 @@ function parseDueDateAndTime(
       bay: 6,
     };
     const vnRe =
-      /(?:^|[\s,])(?:han\s+|truoc\s+|vao\s+)?(?:thu\s+(2|3|4|5|6|7|hai|ba|tu|bon|nam|sau|bay)|t([2-7])|(chu nhat|cn))(?:\s+(tuan sau|tuan toi|toi))?(?=$|[\s,.;!?])/;
+      /(?:^|[\s,])(?:han\s+|truoc\s+|vao\s+)?(?:thu\s+(2|3|4|5|6|7|hai|ba|tu|bon|nam|sau|bay)|t([2-7])|(chu nhat|cn))(?:\s+(tuan sau|tuan toi|tuan nay|toi))?(?=$|[\s,.;!?])/;
     const m = vnRe.exec(folded);
     if (m) {
       let targetDow: number | null = null;
@@ -719,39 +781,47 @@ function parseDueDateAndTime(
     }
   }
 
-  // 2e. English weekdays: (next )?monday..sunday, mon..sun
+  // 2e. English weekdays: full names work in any locale (ASCII-only); 3-letter abbrevs ONLY when locale === 'en'
   {
-    const enWeekdayMap: Record<string, number> = {
+    const enFullWeekdayMap: Record<string, number> = {
       monday: 1,
-      mon: 1,
       tuesday: 2,
+      wednesday: 3,
+      thursday: 4,
+      friday: 5,
+      saturday: 6,
+      sunday: 0,
+    };
+    const enAbbrevWeekdayMap: Record<string, number> = {
+      mon: 1,
       tue: 2,
       tues: 2,
-      wednesday: 3,
       wed: 3,
-      thursday: 4,
       thu: 4,
       thur: 4,
       thurs: 4,
-      friday: 5,
       fri: 5,
-      saturday: 6,
       sat: 6,
-      sunday: 0,
       sun: 0,
     };
     const enRe =
-      /(?:^|[\s,])(?:by\s+|on\s+)?(?:(next)\s+)?(monday|mon|tuesday|tues|tue|wednesday|wed|thursday|thurs|thur|thu|friday|fri|saturday|sat|sunday|sun)(?=$|[\s,.;!?])/;
+      locale === 'en'
+        ? /(?:^|[\s,])(?:by\s+|on\s+)?(?:(next)\s+)?(monday|mon|tuesday|tues|tue|wednesday|wed|thursday|thurs|thur|thu|friday|fri|saturday|sat|sunday|sun)(?=$|[\s,.;!?])/
+        : /(?:^|[\s,])(?:by\s+|on\s+)?(?:(next)\s+)?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?=$|[\s,.;!?])/;
     const m = enRe.exec(folded);
     if (m?.[2]) {
-      const targetDow = enWeekdayMap[m[2]];
-      if (targetDow !== undefined) {
-        const offset = m[0].startsWith(' ') || m[0].startsWith(',') ? 1 : 0;
+      const offset = m[0].startsWith(' ') || m[0].startsWith(',') ? 1 : 0;
+      const spanStart = m.index + offset;
+      const spanEnd = m.index + m[0].length;
+      const origSpan = sliceOriginalByFoldedSpan(workingAfterTime, map, spanStart, spanEnd);
+      const targetDow = enFullWeekdayMap[m[2]] ?? enAbbrevWeekdayMap[m[2]];
+      // Reject Vietnamese diacritic words (e.g. "món", "sát", "thư", "thử")
+      if (targetDow !== undefined && !hasNonAsciiChar(origSpan)) {
         if (
           tryApplyDate(
             resolveNextWeekday(todayIso, targetDow, m[1] === 'next'),
-            m.index + offset,
-            m.index + m[0].length,
+            spanStart,
+            spanEnd,
           )
         ) {
           return { dueOn, dueTime, cleanedText: working };
@@ -760,19 +830,38 @@ function parseDueDateAndTime(
     }
   }
 
-  // 2f. Standalone "mai" (Vietnamese short tomorrow) when not part of a name/word
+  // 2f. Generic "tuan sau" / "next week" AFTER specific weekdays
   {
-    const shortMaiRe = /(?:^|[\s,])(?:han\s+|truoc\s+)?mai(?=$|[\s,.;!?])/;
-    const m = shortMaiRe.exec(folded);
+    const nextWeekRe =
+      /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:tuan sau|tuan toi|next week)(?=$|[\s,.;!?])/;
+    const m = nextWeekRe.exec(folded);
     if (m) {
       const offset = m[0].startsWith(' ') || m[0].startsWith(',') ? 1 : 0;
-      if (tryApplyDate(addLocalDays(todayIso, 1), m.index + offset, m.index + m[0].length)) {
+      if (tryApplyDate(nextMondayFrom(todayIso), m.index + offset, m.index + m[0].length)) {
         return { dueOn, dueTime, cleanedText: working };
       }
     }
   }
 
-  return { dueOn, dueTime: dueOn ? dueTime : null, cleanedText: working };
+  // 2g. Cued "mai" only (requires explicit date cue "han mai" / "truoc mai", never bare name "chi Mai")
+  {
+    const cuedMaiRe = /(?:^|[\s,])(?:han\s+|truoc\s+)mai(?=$|[\s,.;!?])/;
+    const m = cuedMaiRe.exec(folded);
+    if (m) {
+      const offset = m[0].startsWith(' ') || m[0].startsWith(',') ? 1 : 0;
+      const spanStart = m.index + offset;
+      const spanEnd = m.index + m[0].length;
+      const origSpan = sliceOriginalByFoldedSpan(workingAfterTime, map, spanStart, spanEnd);
+      if (!/mãi|mái|mại/i.test(origSpan)) {
+        if (tryApplyDate(addLocalDays(todayIso, 1), spanStart, spanEnd)) {
+          return { dueOn, dueTime, cleanedText: working };
+        }
+      }
+    }
+  }
+
+  // No date found: preserve original text (including any time phrase like "luc 14h30") and return dueTime: null.
+  return { dueOn: null, dueTime: null, cleanedText: working };
 }
 
 function parsePriority(text: string): {
@@ -784,26 +873,31 @@ function parsePriority(text: string): {
   const { folded, map } = foldWithIndexMap(text);
   const rules: ReadonlyArray<{
     re: RegExp;
+    accentedAllowRe?: RegExp;
     todoPriority: CachedTodoPriority;
     projectPriority: VoiceCaptureProjectPriority;
   }> = [
     {
       re: /(?:^|[\s,([!])(?:p1|uu tien cao nhat|khan cap|khan|gap|urgent|asap)(?=$|[\s,.)\]!?:;])/,
+      accentedAllowRe: /^(?:p1|ưu tiên cao nhất|khẩn cấp|khẩn|gấp|urgent|asap)$/i,
       todoPriority: 1,
       projectPriority: 'urgent',
     },
     {
       re: /(?:^|[\s,([!])(?:p2|uu tien cao|quan trong|high priority|priority high|important)(?=$|[\s,.)\]!?:;])/,
+      accentedAllowRe: /^(?:p2|ưu tiên cao|quan trọng|high priority|priority high|important)$/i,
       todoPriority: 2,
       projectPriority: 'high',
     },
     {
       re: /(?:^|[\s,([!])(?:p3|uu tien vua|trung binh|medium priority|priority medium)(?=$|[\s,.)\]!?:;])/,
+      accentedAllowRe: /^(?:p3|ưu tiên vừa|trung bình|medium priority|priority medium)$/i,
       todoPriority: 3,
       projectPriority: 'medium',
     },
     {
       re: /(?:^|[\s,([!])(?:p4|uu tien thap|low priority|priority low)(?=$|[\s,.)\]!?:;])/,
+      accentedAllowRe: /^(?:p4|ưu tiên thấp|low priority|priority low)$/i,
       todoPriority: 4,
       projectPriority: 'low',
     },
@@ -814,7 +908,15 @@ function parsePriority(text: string): {
     if (!m) continue;
     const first = m[0][0] ?? '';
     const offset = first === ' ' || first === ',' || first === '(' || first === '[' ? 1 : 0;
-    const candidate = removeFoldedSpan(text, map, m.index + offset, m.index + m[0].length);
+    const spanStart = m.index + offset;
+    const spanEnd = m.index + m[0].length;
+    const origSpan = sliceOriginalByFoldedSpan(text, map, spanStart, spanEnd).trim();
+    // When original token contains Vietnamese diacritics, verify exact accented word
+    // so "Gặp khách hàng" ("gặp") never matches "gấp" and "khăn" never matches "khẩn".
+    if (hasNonAsciiChar(origSpan) && rule.accentedAllowRe && !rule.accentedAllowRe.test(origSpan)) {
+      continue;
+    }
+    const candidate = removeFoldedSpan(text, map, spanStart, spanEnd);
     const cleanedText =
       cleanFragment(candidate, VOICE_TITLE_MAX).length > 0 ? candidate : text;
     return {
@@ -997,7 +1099,7 @@ export function parseVoiceCaptureTranscript(
   const dueResult =
     suggestedTarget === 'note'
       ? { dueOn: null, dueTime: null, cleanedText: working }
-      : parseDueDateAndTime(working, options.todayIso);
+      : parseDueDateAndTime(working, options.todayIso, options.locale ?? 'vi');
   working = dueResult.cleanedText;
 
   const maxTitleLen = suggestedTarget === 'note' ? VOICE_NOTE_TITLE_MAX : VOICE_TITLE_MAX;
@@ -1021,28 +1123,32 @@ export function parseVoiceCaptureTranscript(
   };
 }
 
-/** Appends checklist items as markdown checkboxes when storing into plain-body offline queue or notes. */
+/** Appends checklist items (and optional offline due time) without silent truncation. */
 export function formatBodyWithChecklist(
   description: string,
   checklist: readonly string[],
+  options?: { offlineDueTime?: string | null },
 ): string {
   const cleanDesc = description.replace(/\r\n?/g, '\n').trim();
   const cleanSteps = checklist
     .map((s) => s.trim())
     .filter((s) => s.length > 0)
     .slice(0, VOICE_CHECKLIST_MAX);
-  if (cleanSteps.length === 0) {
-    return cleanDesc.slice(0, MAX_OFFLINE_CAPTURE_BODY_LEN);
+  const parts: string[] = [];
+  if (cleanDesc) parts.push(cleanDesc);
+  if (options?.offlineDueTime && TIME_HM_RE.test(options.offlineDueTime.trim())) {
+    parts.push(`[${options.offlineDueTime.trim()}]`);
   }
-  const stepsBlock = cleanSteps.map((s) => `- [ ] ${s}`).join('\n');
-  const combined = cleanDesc ? `${cleanDesc}\n\n${stepsBlock}` : stepsBlock;
-  return combined.slice(0, MAX_OFFLINE_CAPTURE_BODY_LEN);
+  if (cleanSteps.length > 0) {
+    parts.push(cleanSteps.map((s) => `- [ ] ${s}`).join('\n'));
+  }
+  return parts.join('\n\n');
 }
 
 /** Validates an editable voice-capture draft before explicit human-confirmed creation. */
 export function validateVoiceCaptureDraft(
   draft: VoiceCaptureConfirmDraft,
-  options?: { requireProjectSelection?: boolean },
+  options?: { requireProjectSelection?: boolean; checkCombinedBody?: boolean; offlineDueTime?: string | null },
 ): VoiceCaptureValidationResult {
   const maxTitle = draft.target === 'note' ? VOICE_NOTE_TITLE_MAX : VOICE_TITLE_MAX;
   const maxDesc = draft.target === 'project_task' ? VOICE_DESCRIPTION_MAX : MAX_OFFLINE_CAPTURE_BODY_LEN;
@@ -1100,6 +1206,15 @@ export function validateVoiceCaptureDraft(
       return { ok: false, reason: 'checklist_too_long', max: VOICE_CHECKLIST_ITEM_MAX };
     }
     cleanChecklist.push(trimmedStep);
+  }
+
+  if (options?.checkCombinedBody || draft.target === 'note') {
+    const combined = formatBodyWithChecklist(description, cleanChecklist, {
+      offlineDueTime: options?.offlineDueTime,
+    });
+    if (combined.length > MAX_OFFLINE_CAPTURE_BODY_LEN) {
+      return { ok: false, reason: 'body_too_long', max: MAX_OFFLINE_CAPTURE_BODY_LEN };
+    }
   }
 
   return {

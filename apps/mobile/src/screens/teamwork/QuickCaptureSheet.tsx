@@ -239,13 +239,19 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
   const speechSessionRef = useRef<WebSpeechSession | null>(null);
   const lastAppliedAiRef = useRef<VoiceCaptureStructureApiResult | null>(null);
   const prevScopeKeyRef = useRef(scopeKey);
+  const scopeKeyRef = useRef(scopeKey);
+  scopeKeyRef.current = scopeKey;
+  const mountedRef = useRef(true);
+  const onResetVoiceAiRef = useRef(onResetVoiceAi);
+  onResetVoiceAiRef.current = onResetVoiceAi;
 
   const voiceLocale: 'vi' | 'en' = speechLang === 'en-US' ? 'en' : 'vi';
   const writableProjects = voiceContext?.projects ?? [];
   const personalLists = voiceContext?.lists ?? [];
   const canCreateTodo = voiceContext ? voiceContext.canCreateTodo : true;
   const canCreateNote = voiceContext ? voiceContext.notesEnabled : true;
-  const canCreateProjectTask = Boolean(voiceContext?.canCreateProjectTask);
+  const canCreateProjectTask =
+    Boolean(voiceContext?.canCreateProjectTask) && writableProjects.length > 0;
 
   const resolvedDueOn =
     duePreset === 'none'
@@ -297,7 +303,9 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
   }, [mode, webSpeechAvailable]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       speechSessionRef.current?.dispose();
       speechSessionRef.current = null;
     };
@@ -311,23 +319,45 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
 
     const draft = voiceAiResult.draft;
     const dirty = dirtyFieldsRef.current;
-    const validProjectIds = new Set(voiceAiResult.projects.map((p) => p.id));
-    const validListIds = new Set(voiceAiResult.lists.map((l) => l.id));
+    const contextProjectIds = voiceContext
+      ? new Set(voiceContext.projects.map((p) => p.id))
+      : null;
+    const contextListIds = voiceContext ? new Set(voiceContext.lists.map((l) => l.id)) : null;
+    const validProjectIds = new Set(
+      voiceAiResult.projects
+        .map((p) => p.id)
+        .filter((id) => !contextProjectIds || contextProjectIds.has(id)),
+    );
+    const validListIds = new Set(
+      voiceAiResult.lists
+        .map((l) => l.id)
+        .filter((id) => !contextListIds || contextListIds.has(id)),
+    );
 
     if (!dirty.has('target') && voiceTarget !== 'note') {
       const nextTarget: VoiceCaptureTarget =
-        draft.target === 'project_task' && voiceAiResult.canCreateProjectTask
+        draft.target === 'project_task' &&
+        voiceAiResult.canCreateProjectTask &&
+        validProjectIds.size > 0
           ? 'project_task'
           : draft.target === 'todo' && voiceAiResult.canCreateTodo
             ? 'todo'
             : voiceTarget;
       setVoiceTarget(nextTarget);
     }
-    if (!dirty.has('project') && draft.projectId && validProjectIds.has(draft.projectId)) {
-      setVoiceProjectId(draft.projectId);
+    if (!dirty.has('project')) {
+      if (draft.projectId && validProjectIds.has(draft.projectId)) {
+        setVoiceProjectId(draft.projectId);
+      } else if (draft.projectId === null) {
+        setVoiceProjectId('');
+      }
     }
-    if (!dirty.has('list') && draft.listId && validListIds.has(draft.listId)) {
-      setVoiceListId(draft.listId);
+    if (!dirty.has('list')) {
+      if (draft.listId && validListIds.has(draft.listId)) {
+        setVoiceListId(draft.listId);
+      } else if (draft.listId === null) {
+        setVoiceListId('');
+      }
     }
     if (!dirty.has('title') && draft.title.trim().length > 0) {
       setVoiceTitle(draft.title.trim());
@@ -346,19 +376,41 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
     if (!dirty.has('checklist')) {
       setVoiceChecklist(draft.checklist);
     }
-  }, [voiceAiResult, voiceTarget]);
+  }, [voiceAiResult, voiceTarget, voiceContext]);
 
-  // Keep selected projectId/listId valid if context updates.
+  // Reconcile disallowed targets and stale project/list IDs whenever voiceContext updates.
   useEffect(() => {
+    if (!voiceContext) return;
+    if (voiceProjectId && !voiceContext.projects.some((p) => p.id === voiceProjectId)) {
+      setVoiceProjectId('');
+    }
+    if (voiceListId && !voiceContext.lists.some((l) => l.id === voiceListId)) {
+      setVoiceListId('');
+    }
+    const projectAllowed =
+      voiceContext.canCreateProjectTask && voiceContext.projects.length > 0 && !isOfflineOrReadOnly;
+    if (voiceTarget === 'todo' && !voiceContext.canCreateTodo) {
+      if (projectAllowed) setVoiceTarget('project_task');
+      else if (voiceContext.notesEnabled) setVoiceTarget('note');
+    } else if (voiceTarget === 'note' && !voiceContext.notesEnabled) {
+      if (voiceContext.canCreateTodo) setVoiceTarget('todo');
+      else if (projectAllowed) setVoiceTarget('project_task');
+    } else if (
+      voiceTarget === 'project_task' &&
+      (!voiceContext.canCreateProjectTask || voiceContext.projects.length === 0)
+    ) {
+      if (voiceContext.canCreateTodo) setVoiceTarget('todo');
+      else if (voiceContext.notesEnabled) setVoiceTarget('note');
+    }
     if (
       voiceTarget === 'project_task' &&
       !voiceProjectId &&
-      writableProjects.length === 1 &&
-      writableProjects[0]
+      voiceContext.projects.length === 1 &&
+      voiceContext.projects[0]
     ) {
-      setVoiceProjectId(writableProjects[0].id);
+      setVoiceProjectId(voiceContext.projects[0].id);
     }
-  }, [voiceTarget, voiceProjectId, writableProjects]);
+  }, [voiceContext, voiceTarget, voiceProjectId, voiceListId, isOfflineOrReadOnly]);
 
   function markDirty(field: VoiceDirtyField) {
     dirtyFieldsRef.current.add(field);
@@ -367,7 +419,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
   function applyOfflineParse(
     nextRawTranscript: string,
     options?: { forceOverwrite?: boolean; localeOverride?: 'vi' | 'en' },
-  ) {
+  ): { target: VoiceCaptureTarget; projectId: string; listId: string } {
     const parsed = parseVoiceCaptureTranscript(nextRawTranscript, {
       todayIso,
       locale: options?.localeOverride ?? voiceLocale,
@@ -377,26 +429,45 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
     const dirty = dirtyFieldsRef.current;
     const force = options?.forceOverwrite === true;
 
+    let resolvedTarget: VoiceCaptureTarget = voiceTarget;
+    let resolvedProjectId = voiceProjectId;
+    let resolvedListId = voiceListId;
+
     if (force || !dirty.has('target')) {
       if (parsed.suggestedTarget === 'note' && canCreateNote) {
-        setVoiceTarget('note');
+        resolvedTarget = 'note';
       } else if (
         parsed.suggestedTarget === 'project_task' &&
         canCreateProjectTask &&
         !isOfflineOrReadOnly
       ) {
-        setVoiceTarget('project_task');
+        resolvedTarget = 'project_task';
       } else if (canCreateTodo) {
-        setVoiceTarget('todo');
+        resolvedTarget = 'todo';
       } else if (canCreateProjectTask && !isOfflineOrReadOnly) {
-        setVoiceTarget('project_task');
+        resolvedTarget = 'project_task';
+      } else if (canCreateNote) {
+        resolvedTarget = 'note';
+      }
+      setVoiceTarget(resolvedTarget);
+    }
+    if (force || !dirty.has('project')) {
+      if (parsed.matchedProjectId) {
+        resolvedProjectId = parsed.matchedProjectId;
+        setVoiceProjectId(parsed.matchedProjectId);
+      } else if (force) {
+        resolvedProjectId = '';
+        setVoiceProjectId('');
       }
     }
-    if ((force || !dirty.has('project')) && parsed.matchedProjectId) {
-      setVoiceProjectId(parsed.matchedProjectId);
-    }
-    if ((force || !dirty.has('list')) && parsed.matchedListId) {
-      setVoiceListId(parsed.matchedListId);
+    if (force || !dirty.has('list')) {
+      if (parsed.matchedListId) {
+        resolvedListId = parsed.matchedListId;
+        setVoiceListId(parsed.matchedListId);
+      } else if (force) {
+        resolvedListId = '';
+        setVoiceListId('');
+      }
     }
     if (force || !dirty.has('title')) {
       setVoiceTitle(parsed.title);
@@ -415,7 +486,16 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
     if (force || !dirty.has('checklist')) {
       setVoiceChecklist(parsed.checklist);
     }
+
+    return {
+      target: resolvedTarget,
+      projectId: resolvedProjectId,
+      listId: resolvedListId,
+    };
   }
+
+  const applyOfflineParseRef = useRef(applyOfflineParse);
+  applyOfflineParseRef.current = applyOfflineParse;
 
   function handleTranscriptChange(raw: string) {
     const clipped = raw.slice(0, VOICE_TRANSCRIPT_MAX);
@@ -433,6 +513,9 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
     dirtyFieldsRef.current.clear();
     lastAppliedAiRef.current = null;
     setTranscript('');
+    setVoiceTarget(defaultKind);
+    setVoiceProjectId('');
+    setVoiceListId('');
     setVoiceTitle('');
     setVoiceDescription('');
     setVoiceDueOn('');
@@ -448,12 +531,15 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
   }
 
   async function handlePasteTranscript() {
+    if (speechState === 'listening') return;
     setClipboardNotice(null);
     setVoiceValidationError(null);
+    const pasteScope = scopeKeyRef.current;
     const pasted = await readClipboardText({
       getClipboardString:
         typeof Clipboard?.getString === 'function' ? () => Clipboard.getString() : undefined,
     });
+    if (!mountedRef.current || scopeKeyRef.current !== pasteScope) return;
     if (!pasted) {
       setClipboardNotice(t('teamwork.voice.pasteEmpty'));
       return;
@@ -462,8 +548,8 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
     dirtyFieldsRef.current.clear();
     setTranscript(clipped);
     setOfflineParsedNotice(false);
-    onResetVoiceAi?.();
-    applyOfflineParse(clipped, { forceOverwrite: true });
+    onResetVoiceAiRef.current?.();
+    applyOfflineParseRef.current(clipped, { forceOverwrite: true });
   }
 
   function handleToggleWebSpeech() {
@@ -488,8 +574,8 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
         const clipped = combinedTranscript.slice(0, VOICE_TRANSCRIPT_MAX);
         setTranscript(clipped);
         setOfflineParsedNotice(false);
-        onResetVoiceAi?.();
-        applyOfflineParse(clipped);
+        onResetVoiceAiRef.current?.();
+        applyOfflineParseRef.current(clipped);
       },
     });
     speechSessionRef.current = speechSession;
@@ -504,9 +590,8 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
       setVoiceValidationError(t('teamwork.voice.validation.emptyTranscript'));
       return;
     }
-    // Always refresh deterministic parse first so offline and slow networks stay instant.
-    dirtyFieldsRef.current.clear();
-    applyOfflineParse(trimmed, { forceOverwrite: true });
+    // Preserve manual edits (dirty fields) and fill only untouched fields synchronously.
+    const resolved = applyOfflineParse(trimmed);
 
     if (isOfflineOrReadOnly || !onStructureVoice) {
       setOfflineParsedNotice(true);
@@ -516,9 +601,9 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
     onStructureVoice({
       transcript: trimmed,
       locale: voiceLocale,
-      preferredTarget: voiceTarget,
-      preferredProjectId: voiceTarget === 'project_task' ? voiceProjectId || null : null,
-      preferredListId: voiceTarget === 'todo' ? voiceListId || null : null,
+      preferredTarget: resolved.target,
+      preferredProjectId: resolved.target === 'project_task' ? resolved.projectId || null : null,
+      preferredListId: resolved.target === 'todo' ? resolved.listId || null : null,
     });
   }
 
@@ -600,7 +685,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
           listId: null,
           checklist: voiceChecklist,
         },
-        { requireProjectSelection: writableProjects.length > 0 },
+        { requireProjectSelection: true },
       );
       if (!validated.ok) {
         setVoiceValidationError(formatVoiceValidationError(validated));
@@ -617,18 +702,35 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
       return;
     }
 
-    const validated = validateVoiceCaptureDraft({
-      target: voiceTarget,
-      title: voiceTitle,
-      description: voiceDescription,
-      dueOn: voiceTarget === 'todo' ? voiceDueOn.trim() || null : null,
-      dueTime: voiceTarget === 'todo' ? voiceDueTime : null,
-      todoPriority: voiceTodoPriority,
-      projectPriority: voiceProjectPriority,
-      projectId: null,
-      listId: voiceTarget === 'todo' ? voiceListId || null : null,
-      checklist: voiceChecklist,
-    });
+    const willUseOnlineTodo =
+      voiceTarget === 'todo' &&
+      !isOfflineOrReadOnly &&
+      Boolean(onSubmitVoiceOnlineTodo) &&
+      (voiceListId.trim().length > 0 ||
+        voiceChecklist.some((s) => s.trim().length > 0) ||
+        (voiceDueOn.trim().length > 0 && voiceDueTime !== null));
+
+    const validated = validateVoiceCaptureDraft(
+      {
+        target: voiceTarget,
+        title: voiceTitle,
+        description: voiceDescription,
+        dueOn: voiceTarget === 'todo' ? voiceDueOn.trim() || null : null,
+        dueTime: voiceTarget === 'todo' ? voiceDueTime : null,
+        todoPriority: voiceTodoPriority,
+        projectPriority: voiceProjectPriority,
+        projectId: null,
+        listId: voiceTarget === 'todo' ? voiceListId || null : null,
+        checklist: voiceChecklist,
+      },
+      {
+        checkCombinedBody: !willUseOnlineTodo,
+        offlineDueTime:
+          voiceTarget === 'todo' && !willUseOnlineTodo && voiceDueOn.trim().length > 0
+            ? voiceDueTime
+            : null,
+      },
+    );
     if (!validated.ok) {
       setVoiceValidationError(formatVoiceValidationError(validated));
       return;
@@ -639,7 +741,9 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
       cleanDraft.target === 'todo' &&
       !isOfflineOrReadOnly &&
       onSubmitVoiceOnlineTodo &&
-      (cleanDraft.listId !== null || cleanDraft.checklist.length > 0)
+      (cleanDraft.listId !== null ||
+        cleanDraft.checklist.length > 0 ||
+        cleanDraft.dueTime !== null)
     ) {
       const savedOnline = await onSubmitVoiceOnlineTodo(cleanDraft);
       if (savedOnline) {
@@ -653,7 +757,9 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
       return;
     }
 
-    const bodyWithSteps = formatBodyWithChecklist(cleanDraft.description, cleanDraft.checklist);
+    const bodyWithSteps = formatBodyWithChecklist(cleanDraft.description, cleanDraft.checklist, {
+      offlineDueTime: cleanDraft.target === 'todo' ? cleanDraft.dueTime : null,
+    });
     const savedOfflineOrSynced = await onSubmit({
       kind: cleanDraft.target === 'note' ? 'note' : 'todo',
       title: cleanDraft.title,
@@ -673,8 +779,10 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
     voiceAiStructuring ||
     speechState === 'listening' ||
     (voiceTarget === 'project_task'
-      ? isOfflineOrReadOnly || !canCreateProjectTask
-      : !canSaveOffline && isOfflineOrReadOnly);
+      ? isOfflineOrReadOnly || !canCreateProjectTask || writableProjects.length === 0
+      : voiceTarget === 'note'
+        ? !canCreateNote || (!canSaveOffline && isOfflineOrReadOnly)
+        : !canCreateTodo || (!canSaveOffline && isOfflineOrReadOnly));
 
   return (
     <ScrollView
@@ -983,7 +1091,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
             onChangeText={handleTranscriptChange}
             placeholder={t('teamwork.voice.transcriptPlaceholder')}
             placeholderTextColor={palette.muted}
-            editable={!submitting}
+            editable={!submitting && speechState !== 'listening'}
             multiline
             maxLength={VOICE_TRANSCRIPT_MAX}
             textAlignVertical="top"
@@ -1013,7 +1121,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
             <SecondaryButton
               label={t('teamwork.voice.pasteButton')}
               accessibilityLabel={t('teamwork.voice.pasteA11y')}
-              disabled={submitting || voiceAiStructuring}
+              disabled={submitting || voiceAiStructuring || speechState === 'listening'}
               onPress={() => void handlePasteTranscript()}
             />
             <SecondaryButton
@@ -1390,6 +1498,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
                   styles.input,
                   {
                     flex: 1,
+                    minWidth: 160,
                     borderColor: palette.border,
                     color: palette.text,
                     backgroundColor: palette.background,
@@ -1421,6 +1530,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
                   styles.input,
                   {
                     flex: 1,
+                    minWidth: 160,
                     borderColor: palette.border,
                     color: palette.text,
                     backgroundColor: palette.background,

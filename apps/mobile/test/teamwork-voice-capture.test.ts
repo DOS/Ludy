@@ -177,12 +177,39 @@ describe('offline VI/EN voice capture heuristic parser (Wave 37B Slice 1, #11748
     expect(parsedThu5.dueOn).toBe('2026-12-24');
     expect(parsedThu5.title).toBe('Goi nha cung cap');
 
-    // Chu nhat from Tuesday 2026-12-22 -> Sunday 2026-12-27
+    // Chu nhat from Tuesday 2026-12-22 -> Sunday 2026-12-27 and strips "tuần này"
     const parsedCn = parseVoiceCaptureTranscript('Kiểm kho chủ nhật tuần này', {
       todayIso: TODAY_ISO,
       locale: 'vi',
     });
     expect(parsedCn.dueOn).toBe('2026-12-27');
+    expect(parsedCn.title).toBe('Kiểm kho');
+
+    // "thứ 5 tuần sau" from Tuesday 2026-12-22 -> next week's Thursday 2026-12-31 (NOT Monday!)
+    const parsedThu5NextWeek = parseVoiceCaptureTranscript('Họp kiểm toán thứ 5 tuần sau', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(parsedThu5NextWeek.dueOn).toBe('2026-12-31');
+    expect(parsedThu5NextWeek.title).toBe('Họp kiểm toán');
+
+    // Vietnamese afternoon/evening time + "mai": "3h chiều mai" -> 15:00 tomorrow
+    const parsedAfternoon = parseVoiceCaptureTranscript('Gọi khách 3h chiều mai', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(parsedAfternoon.dueOn).toBe('2026-12-23');
+    expect(parsedAfternoon.dueTime).toBe('15:00');
+    expect(parsedAfternoon.title).toBe('Gọi khách');
+
+    // Time without date preserves time text in title instead of dropping it
+    const parsedTimeOnly = parseVoiceCaptureTranscript('Họp khách hàng lúc 14h30', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(parsedTimeOnly.dueOn).toBeNull();
+    expect(parsedTimeOnly.dueTime).toBeNull();
+    expect(parsedTimeOnly.title).toBe('Họp khách hàng lúc 14h30');
 
     // Hom nay + khẩn
     const parsedToday = parseVoiceCaptureTranscript('Khẩn cấp ký hợp đồng hôm nay', {
@@ -192,7 +219,7 @@ describe('offline VI/EN voice capture heuristic parser (Wave 37B Slice 1, #11748
     expect(parsedToday.dueOn).toBe(TODAY_ISO);
     expect(parsedToday.todoPriority).toBe(1);
 
-    // Explicit DD/MM date and invalid calendar date handling
+    // Explicit DD/MM date with cue and invalid calendar date handling
     const parsedDmy = parseVoiceCaptureTranscript('Chốt công nợ ngày 28/12', {
       todayIso: TODAY_ISO,
       locale: 'vi',
@@ -204,6 +231,58 @@ describe('offline VI/EN voice capture heuristic parser (Wave 37B Slice 1, #11748
       locale: 'vi',
     });
     expect(invalidDate.dueOn).toBeNull();
+  });
+
+  it('does not misparse Vietnamese everyday words via accent folding or English weekday abbreviations', () => {
+    const gapKhach = parseVoiceCaptureTranscript('Gặp khách hàng A', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(gapKhach.todoPriority).toBe(4);
+    expect(gapKhach.hasExplicitPriority).toBe(false);
+    expect(gapKhach.title).toBe('Gặp khách hàng A');
+
+    const doanhThu = parseVoiceCaptureTranscript('Báo cáo doanh thu', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(doanhThu.dueOn).toBeNull();
+    expect(doanhThu.title).toBe('Báo cáo doanh thu');
+
+    const datMon = parseVoiceCaptureTranscript('Đặt món ăn trưa', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(datMon.dueOn).toBeNull();
+    expect(datMon.title).toBe('Đặt món ăn trưa');
+
+    const theoSat = parseVoiceCaptureTranscript('Theo sát đơn hàng', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(theoSat.dueOn).toBeNull();
+    expect(theoSat.title).toBe('Theo sát đơn hàng');
+
+    const chiMai = parseVoiceCaptureTranscript('Gọi chị Mai', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(chiMai.dueOn).toBeNull();
+    expect(chiMai.title).toBe('Gọi chị Mai');
+
+    const khuyenMai = parseVoiceCaptureTranscript('Chạy chương trình khuyến mãi', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(khuyenMai.dueOn).toBeNull();
+    expect(khuyenMai.title).toBe('Chạy chương trình khuyến mãi');
+
+    const phaseRange = parseVoiceCaptureTranscript('Giai đoạn 1-2 và hoàn thành 1/2 báo cáo', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(phaseRange.dueOn).toBeNull();
+    expect(phaseRange.title).toBe('Giai đoạn 1-2 và hoàn thành 1/2 báo cáo');
   });
 
   it('parses English transcripts with priority, relative dates, project cues, and multiline/numbered checklists', () => {
@@ -230,6 +309,13 @@ describe('offline VI/EN voice capture heuristic parser (Wave 37B Slice 1, #11748
     );
     expect(numbered.dueOn).toBe('2026-12-28');
     expect(numbered.checklist).toEqual(['Export invoices', 'Share portal link']);
+
+    const dayAfter = parseVoiceCaptureTranscript('Send invoice day after tomorrow', {
+      todayIso: TODAY_ISO,
+      locale: 'en',
+    });
+    expect(dayAfter.dueOn).toBe('2026-12-24');
+    expect(dayAfter.title).toBe('Send invoice');
   });
 
   it('detects private note intent and preserves multi-line body without forcing due dates', () => {
@@ -354,6 +440,26 @@ describe('validation, checklist body formatting, and timezone due conversion', (
     expect(formatBodyWithChecklist('Ghi chú thêm', ['Bước A', 'Bước B'])).toBe(
       'Ghi chú thêm\n\n- [ ] Bước A\n- [ ] Bước B',
     );
+    expect(
+      formatBodyWithChecklist('Gọi xác nhận', ['Bước A'], { offlineDueTime: '14:30' }),
+    ).toBe('Gọi xác nhận\n\n[14:30]\n\n- [ ] Bước A');
+    expect(
+      validateVoiceCaptureDraft(
+        {
+          target: 'note',
+          title: 'Combined overflow check',
+          description: 'a'.repeat(3900),
+          dueOn: null,
+          dueTime: null,
+          todoPriority: 4,
+          projectPriority: 'none',
+          projectId: null,
+          listId: null,
+          checklist: ['b'.repeat(150)],
+        },
+        { checkCombinedBody: true },
+      ),
+    ).toEqual({ ok: false, reason: 'body_too_long', max: 4000 });
     expect(dueYmdTimeToIsoDatetime('2026-12-23', '14:30', 'Asia/Ho_Chi_Minh')).toBe(
       '2026-12-23T07:30:00.000Z',
     );
@@ -614,6 +720,8 @@ describe('Hermes safety, SPDX, zero auto-spend, >=48px a11y, and VI/EN i18n pari
     const structureCalls = sheetSource.match(/onStructureVoice\(/g) ?? [];
     expect(structureCalls).toHaveLength(1);
     expect(sheetSource).toContain('handleStructureTap');
+    expect(sheetSource).toContain('cleanDraft.dueTime !== null');
+    expect(sheetSource).toContain("editable={!submitting && speechState !== 'listening'}");
     expect(sheetSource).toContain('ChoiceChip');
     expect(sheetSource).toContain('PrimaryButton');
     expect(sheetSource).toContain('SecondaryButton');

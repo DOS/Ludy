@@ -1222,6 +1222,7 @@ export const TEAMWORK_MESSAGES_VI = {
   'teamwork.voice.feedback.projectTaskOffline': 'Cần kết nối mạng để tạo công việc dự án. Bạn có thể chuyển sang Việc cần làm để lưu ngoại tuyến.',
   'teamwork.voice.feedback.projectTaskFailed': 'Chưa tạo được công việc dự án. Hãy thử lại.',
   'teamwork.voice.feedback.todoCreated': 'Đã tạo việc cần làm "{title}".',
+  'teamwork.voice.feedback.todoRetryOffline': 'Chưa nhận được phản hồi từ máy chủ. Bản nháp vẫn được giữ nguyên; hãy chạm Lưu lại để đồng bộ an toàn không tạo trùng.',
 } as const;
 
 type TeamworkMessageKey = keyof typeof TEAMWORK_MESSAGES_VI;
@@ -2446,4 +2447,5 @@ export const TEAMWORK_MESSAGES_EN: Record<TeamworkMessageKey, string> = {
   'teamwork.voice.feedback.projectTaskOffline': 'A network connection is required to create a project task. Switch to To-do to save offline.',
   'teamwork.voice.feedback.projectTaskFailed': 'Could not create the project task. Please try again.',
   'teamwork.voice.feedback.todoCreated': 'Created to-do "{title}".',
+  'teamwork.voice.feedback.todoRetryOffline': 'No response from the server yet. Your draft was kept open; tap Save again to retry safely without creating a duplicate.',
 };

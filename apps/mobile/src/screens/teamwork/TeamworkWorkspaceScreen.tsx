@@ -341,6 +341,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const [voiceAiStructuring, setVoiceAiStructuring] = useState(false);
   const [voiceAiResult, setVoiceAiResult] = useState<VoiceCaptureStructureApiResult | null>(null);
   const [voiceAiError, setVoiceAiError] = useState<string | null>(null);
+  const voiceStructuringRef = useRef(false);
   const voiceStructureSeqRef = useRef(0);
   const voiceConfirmKeyRef = useRef<{ signature: string; key: string } | null>(null);
   const [timeLogOpen, setTimeLogOpen] = useState(false);
@@ -482,6 +483,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       setAlertsFeedback(null);
       setCaptureFeedback(null);
       voiceStructureSeqRef.current += 1;
+      voiceStructuringRef.current = false;
       voiceConfirmKeyRef.current = null;
       setVoiceAiStructuring(false);
       setVoiceAiResult(null);
@@ -2270,41 +2272,49 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
 
   const handleResetVoiceAi = useCallback(() => {
     voiceStructureSeqRef.current += 1;
+    voiceStructuringRef.current = false;
     setVoiceAiStructuring(false);
     setVoiceAiResult(null);
     setVoiceAiError(null);
   }, []);
 
   async function handleStructureVoiceTranscript(input: VoiceStructureRequestInput) {
-    if (!allowed || isReadOnly || !orgId || !userId) return;
+    if (!allowed || isReadOnly || !orgId || !userId || voiceStructuringRef.current) return;
     const seq = ++voiceStructureSeqRef.current;
+    voiceStructuringRef.current = true;
     setVoiceAiStructuring(true);
     setVoiceAiError(null);
-    const outcome = await structureVoiceTranscriptOnServer({
-      client,
-      transcript: input.transcript,
-      locale: input.locale,
-      timeZone,
-      preferredTarget: input.preferredTarget,
-      preferredProjectId: input.preferredProjectId,
-      preferredListId: input.preferredListId,
-      onKernelError: (err) => void session.reportKernelError(err),
-    });
-    if (!isScopeStillActive() || voiceStructureSeqRef.current !== seq) return;
-    setVoiceAiStructuring(false);
-    if (!outcome.ok) {
-      if (outcome.kind === 'mfa') {
-        setVoiceAiError(t('teamwork.error.mfa'));
-      } else if (outcome.kind === 'auth') {
-        setVoiceAiError(t('teamwork.error.auth'));
-      } else if (outcome.kind === 'module-disabled') {
-        setVoiceAiError(t('teamwork.projects.moduleOff'));
-      } else {
-        setVoiceAiError(t('teamwork.voice.aiErrorFallback'));
+    try {
+      const outcome = await structureVoiceTranscriptOnServer({
+        client,
+        transcript: input.transcript,
+        locale: input.locale,
+        timeZone,
+        preferredTarget: input.preferredTarget,
+        preferredProjectId: input.preferredProjectId,
+        preferredListId: input.preferredListId,
+        onKernelError: (err) => void session.reportKernelError(err),
+      });
+      if (!isScopeStillActive() || voiceStructureSeqRef.current !== seq) return;
+      if (!outcome.ok) {
+        if (outcome.kind === 'mfa') {
+          setVoiceAiError(t('teamwork.error.mfa'));
+        } else if (outcome.kind === 'auth') {
+          setVoiceAiError(t('teamwork.error.auth'));
+        } else if (outcome.kind === 'module-disabled') {
+          setVoiceAiError(t('teamwork.projects.moduleOff'));
+        } else {
+          setVoiceAiError(t('teamwork.voice.aiErrorFallback'));
+        }
+        return;
       }
-      return;
+      setVoiceAiResult(outcome.value);
+    } finally {
+      if (voiceStructureSeqRef.current === seq) {
+        voiceStructuringRef.current = false;
+        setVoiceAiStructuring(false);
+      }
     }
-    setVoiceAiResult(outcome.value);
   }
 
   function resolveVoiceConfirmIdempotencyKey(draft: VoiceCaptureConfirmDraft): string {
@@ -2333,7 +2343,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   }
 
   async function handleSubmitVoiceProjectTask(draft: VoiceCaptureConfirmDraft): Promise<boolean> {
-    if (submittingRef.current) return false;
+    if (!allowed || submittingRef.current) return false;
     if (isReadOnly || !orgId || !userId) {
       setCaptureFeedback({ tone: 'warn', text: t('teamwork.voice.feedback.projectTaskOffline') });
       return false;
@@ -2397,12 +2407,14 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   }
 
   async function handleSubmitVoiceOnlineTodo(draft: VoiceCaptureConfirmDraft): Promise<boolean> {
-    if (submittingRef.current) return false;
+    if (!allowed || submittingRef.current) return false;
     if (isReadOnly || !orgId || !userId) {
       return handleQuickCaptureSubmit({
         kind: 'todo',
         title: draft.title,
-        body: formatBodyWithChecklist(draft.description, draft.checklist),
+        body: formatBodyWithChecklist(draft.description, draft.checklist, {
+          offlineDueTime: draft.dueTime,
+        }),
         dueOn: draft.dueOn,
         priority: draft.todoPriority,
       });
@@ -2411,7 +2423,6 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     setSubmittingCapture(true);
     setCaptureFeedback(null);
     const idempotencyKey = resolveVoiceConfirmIdempotencyKey(draft);
-    let fallbackToOffline = false;
     try {
       const outcome = await createConfirmedOnlineTodoOnServer({
         client,
@@ -2429,7 +2440,13 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       if (!isScopeStillActive()) return false;
       if (!outcome.ok) {
         if (outcome.kind === 'offline') {
-          fallbackToOffline = true;
+          // Keep draft open with the exact same idempotencyKey rather than enqueueing a new UUID,
+          // so retries cannot create a duplicate to-do if the timed-out request already committed.
+          setCaptureFeedback({
+            tone: 'warn',
+            text: t('teamwork.voice.feedback.todoRetryOffline'),
+          });
+          return false;
         } else if (outcome.kind === 'mfa') {
           setCaptureFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
           return false;
@@ -2443,30 +2460,18 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           setCaptureFeedback({ tone: 'danger', text: t('teamwork.feedback.actionFailed') });
           return false;
         }
-      } else {
-        voiceConfirmKeyRef.current = null;
-        setCaptureFeedback({
-          tone: 'info',
-          text: t('teamwork.voice.feedback.todoCreated', { title: draft.title }),
-        });
-        void qc.invalidateQueries({ queryKey: myWorkQueryKey });
-        return true;
       }
+      voiceConfirmKeyRef.current = null;
+      setCaptureFeedback({
+        tone: 'info',
+        text: t('teamwork.voice.feedback.todoCreated', { title: draft.title }),
+      });
+      void qc.invalidateQueries({ queryKey: myWorkQueryKey });
+      return true;
     } finally {
       submittingRef.current = false;
       setSubmittingCapture(false);
     }
-
-    if (fallbackToOffline) {
-      return handleQuickCaptureSubmit({
-        kind: 'todo',
-        title: draft.title,
-        body: formatBodyWithChecklist(draft.description, draft.checklist),
-        dueOn: draft.dueOn,
-        priority: draft.todoPriority,
-      });
-    }
-    return false;
   }
 
   async function handleRemoveQueuedItem(itemId: string) {
@@ -7313,7 +7318,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         <QuickCaptureSheet
           locale={locale}
           todayIso={todayIso}
-          scopeKey={`${serverUrl}|${effectiveOrgId ?? ''}|${userId ?? ''}`}
+          scopeKey={`${serverUrl}|${orgSlug.toLowerCase()}|${userId ?? ''}`}
           defaultKind={captureDefaultKind}
           items={queuedItems}
           canSaveOffline={Boolean(queueScope)}
