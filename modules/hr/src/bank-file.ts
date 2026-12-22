@@ -125,6 +125,8 @@ export const bankFileSummary = defineQuery({
           const current = bankCounts.get(cleanCode);
           if (current) current.count += 1;
           else bankCounts.set(cleanCode, { bankCode: cleanCode, bankShortName: cleanCode, count: 1 });
+        } else {
+          missingBankCount += 1;
         }
       } else {
         const bank = code !== null ? bankByCode(code) : undefined;
@@ -440,6 +442,7 @@ export const bankFileExportCsv = defineQuery({
       );
     });
 
+    const missingBankCount = rows.filter((r) => r.bankIdentifier === '').length;
     const safeMonth = run.month.replace(/[^0-9-]/g, '').slice(0, 7) || 'period';
     return {
       runId: run.id,
@@ -448,6 +451,7 @@ export const bankFileExportCsv = defineQuery({
       filename: `payroll-payout-${safeMonth}-${run.currency.toLowerCase()}.csv`,
       contentType: 'text/csv; charset=utf-8',
       rowCount: rows.length,
+      missingBankCount,
       totalAmount: formatPayrollAmount(totalDec, minorUnits),
       csv: `${csvLines.join('\r\n')}\r\n`,
     };

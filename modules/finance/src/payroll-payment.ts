@@ -58,6 +58,7 @@ export const preparePayrollPayment = defineCommand({
     paymentKind: z.enum(PAYROLL_PAYMENT_KINDS),
     month: z.string().regex(/^[0-9]{4}-(0[1-9]|1[0-2])$/),
     regime: z.enum(PAYROLL_REGIMES),
+    localizationPack: z.enum(['vn', 'global']).optional(),
     // How many people's net pay is at the cash limit or above (a number from the HR module, no name or figure): a cash payment of the net pay is flagged when there is one.
     cashLarge: z.number().int().min(0).max(100000),
     request: zCashVoucherRequest.extend({ type: z.enum(PAYMENT_TYPES) }),
@@ -81,7 +82,8 @@ export const preparePayrollPayment = defineCommand({
       assertBookAmount(line.amount, bookCurrency, { lineNo: i + 1, account: line.account });
     }
     // A payment of the net pay in cash while some net pay is 5 million or more: an anomaly flag (id `anomaly...`), so the proposal is approved one by one, never in bulk.
-    const flag = input.request.type === 'cash_payment' ? payrollCashCheck(input.cashLarge, localizationPack) : null;
+    const runPack = input.localizationPack ?? localizationPack;
+    const flag = input.request.type === 'cash_payment' ? payrollCashCheck(input.cashLarge, runPack) : null;
     const draft = await buildVoucherProposal(ctx, input.request, flag ? [flag] : []);
     const payload = zPayrollPaymentProposal.parse({ ...draft.payload, payroll: { runId: input.runId, kind: input.paymentKind, month: input.month, regime: input.regime } });
     return { kind: VOUCHER_KIND, command: PAYROLL_PAYMENT_COMMAND, title: voucherTitle(payload, bookCurrency), payload };
@@ -106,7 +108,7 @@ export const recordPayrollPayment = defineCommand({
     if (!payload.legalEntityId) throw new DomainError('HR_POSTING_MISMATCH', 422, 'Đề xuất chi lương không nêu pháp nhân', { what: 'legalEntityId' });
     // The obligation of the run rebuilt now, in the approver's context, from the run's totals by cost department and never from a person's line (#2751): whoever may approve the payment can check it
     // (an owner, an admin, or a member holding the approval permission). Anyone else is refused by the approval policy before this runs.
-    const expected = await ctx.run<{ runId: string; kind: string; month: string; regime: string; legalEntityId: string; approvedBy: string | null; cashLarge: number; lines: ReadonlyArray<{ account: string; amount: string }>; total: string }>(
+    const expected = await ctx.run<{ runId: string; kind: string; month: string; regime: string; localizationPack?: 'vn' | 'global'; legalEntityId: string; approvedBy: string | null; cashLarge: number; lines: ReadonlyArray<{ account: string; amount: string }>; total: string }>(
       'hr.payroll.payment.verify',
       { runId, kind },
     );
@@ -116,11 +118,11 @@ export const recordPayrollPayment = defineCommand({
     }
     // The voucher's description is the fixed reason the HR preparer builds for this kind and month (never free text or a person's name, which would enter Kế toán's books on a tampered proposal row, #2853).
     const { baseCurrency: bookCurrency, localizationPack } = await orgLocale(ctx);
-    const expectedReason = payrollPaymentReason(
-      kind,
-      expected.month,
-      localizationPack === 'global' ? 'global' : 'vn',
-    );
+    const runPack: 'vn' | 'global' =
+      expected.localizationPack === 'global' || (expected.localizationPack === undefined && localizationPack === 'global')
+        ? 'global'
+        : 'vn';
+    const expectedReason = payrollPaymentReason(kind, expected.month, runPack);
     if (payload.description !== expectedReason) {
       throw new DomainError('HR_POSTING_MISMATCH', 422, 'Diễn giải của chứng từ chi không khớp bảng lương; hãy lập lại đề xuất', { what: 'description' });
     }
@@ -144,7 +146,7 @@ export const recordPayrollPayment = defineCommand({
       const line = payload.lines[i]!;
       assertBookAmount(line.amount, bookCurrency, { lineNo: i + 1, account: line.account });
     }
-    const wantFlag = payload.type === 'cash_payment' ? payrollCashCheck(expected.cashLarge, localizationPack) : null;
+    const wantFlag = payload.type === 'cash_payment' ? payrollCashCheck(expected.cashLarge, runPack) : null;
     const haveFlags = (payload.checks ?? []).filter((c) => c.id === 'anomaly_cash' || c.code?.startsWith('anomaly_cash.'));
     const sameFlag = wantFlag
       ? haveFlags.length === 1 && haveFlags[0]?.id === wantFlag.id && haveFlags[0].status === wantFlag.status && haveFlags[0].code === wantFlag.code && haveFlags[0].params?.count === wantFlag.params?.count

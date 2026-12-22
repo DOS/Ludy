@@ -325,7 +325,22 @@ export async function buildRunPostingFromTotals(ctx: CommandContext, runId: stri
     approval: { totals: t.approvalTotals },
   };
   const { date, regime, chartVersion, result } = await finishPosting(ctx, run, lines, (c.adjustments ?? 0) > 0);
-  return { payrollRun: { id: run.id, legal_entity_id: run.legal_entity_id, month: run.month, approved_by: run.approved_by }, date, regime, chartVersion, result, cashLarge: c.cashLarge ?? 0, adjustments: c.adjustments ?? 0 };
+  return {
+    payrollRun: {
+      id: run.id,
+      legal_entity_id: run.legal_entity_id,
+      month: run.month,
+      approved_by: run.approved_by,
+      currency: run.currency,
+      localization_pack: run.localization_pack,
+    },
+    date,
+    regime,
+    chartVersion,
+    result,
+    cashLarge: c.cashLarge ?? 0,
+    adjustments: c.adjustments ?? 0,
+  };
 }
 
 export const prepareRunPosting = defineCommand({

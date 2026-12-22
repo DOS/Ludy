@@ -1017,5 +1017,156 @@ suite('HR Stage 40 S40-2 Global payroll engines, multi-currency GL, PDF, CSV, Ly
     expect(branchReport.totals.employerCostVnd).toBe('5000.75');
     expect(branchReport.totals.runEmployerCostVnd).toBe('5000.75');
     expect(branchReport.totals.reconciliationDriftVnd).toBe('0');
+
+    // 6. USD 13th-month preview matches apply_thirteenth_month to the cent (5000 * 7 / 12 = 2916.67).
+    const emp13 = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'USD Thirteenth Tester',
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        baseWage: '5000.00',
+        region: 'I',
+      },
+    });
+    const run13 = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', { month: '2026-11' });
+    const sheet13Before = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: run13.runId });
+    const line13 = sheet13Before.lines.find((l) => l.employeeId === emp13.employeeId)!;
+    const prev13 = await o.query<{
+      currency?: string;
+      rows: Array<{ lineId: string; amount: string }>;
+    }>(o.owner, 'hr.payroll.run.thirteenth_month_preview', {
+      runId: run13.runId,
+      year: 2026,
+      rows: [{ lineId: line13.id, workedMonths: '7' }],
+    });
+    expect(prev13.currency).toBe('USD');
+    const prev13Row = prev13.rows.find((r) => r.lineId === line13.id)!;
+    expect(prev13Row.amount).toBe('2916.67');
+
+    await o.exec(o.owner, 'hr.payroll.run.apply_thirteenth_month', {
+      runId: run13.runId,
+      year: 2026,
+      mode: 'replace',
+      rows: [{ lineId: line13.id, workedMonths: '7' }],
+    });
+    const sheet13After = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: run13.runId });
+    const appliedLine13 = sheet13After.lines.find((l) => l.id === line13.id)!;
+    expect(appliedLine13.inputs.bonus).toBe(prev13Row.amount);
+
+    // 7. Switching tenant localization_pack between run approval and payment approval preserves the run's stamped pack.
+    const vnSwitch = await setupOrg('vn-pack-switch');
+    await vnSwitch.exec<HrWritten>(vnSwitch.owner, 'hr.payroll.employee.add', {
+      legalEntityId: vnSwitch.legalEntityId,
+      displayName: 'VN Pack Switch Staff',
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        baseWage: '10000000',
+        region: 'I',
+      },
+    });
+    const vnSwitchRun = await vnSwitch.exec<HrRunWritten>(vnSwitch.owner, 'hr.payroll.run.open', { month: '2026-10' });
+    const vnSwitchSheet = await vnSwitch.query<HrRunSheet>(vnSwitch.owner, 'hr.payroll.run.sheet', {
+      runId: vnSwitchRun.runId,
+    });
+    await vnSwitch.exec(vnSwitch.owner, 'hr.payroll.run.approve', {
+      runId: vnSwitchRun.runId,
+      fingerprint: vnSwitchSheet.fingerprint,
+      acceptFlags: true,
+    });
+    // Switch VND tenant from vn -> global after approval, then request & approve payment proposal.
+    await adminPool.query(
+      `UPDATE ludy_kernel.tenant SET localization_pack = 'global' WHERE org_id = $1`,
+      [vnSwitch.orgId],
+    );
+    const payReq = await vnSwitch.exec<{ proposalId: string }>(
+      vnSwitch.admin,
+      'kernel.proposal.request',
+      {
+        command: 'finance.payroll_payment.record',
+        input: {
+          runId: vnSwitchRun.runId,
+          kind: 'net_pay',
+          type: 'cash_payment',
+          date: '2026-11-05',
+          cashAccount: '111',
+        },
+      },
+      asUser(vnSwitch.admin),
+    );
+    const payInbox = await vnSwitch.query<{ revision: number }>(vnSwitch.owner, 'kernel.inbox.get', {
+      id: payReq.proposalId,
+    });
+    await expect(
+      vnSwitch.exec(vnSwitch.owner, 'kernel.proposal.approve', {
+        id: payReq.proposalId,
+        revision: payInbox.revision,
+      }),
+    ).resolves.toBeDefined();
+
+    // 8. KWD (3 minor units) preserves 3 decimals across 13th-month apply, attendance bonus sync, and offboarding settlement sync.
+    const kwOrg = await setupOrg(
+      'kw-3dec',
+      { countryCode: 'KW', localizationPack: 'global', baseCurrency: 'KWD' },
+      'ifrs_sme',
+    );
+    const kwEmp = await kwOrg.exec<HrWritten>(kwOrg.owner, 'hr.payroll.employee.add', {
+      legalEntityId: kwOrg.legalEntityId,
+      displayName: 'Kuwait Precision Staff',
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        baseWage: '1000.00',
+        region: 'I',
+      },
+    });
+    const kwRun = await kwOrg.exec<HrRunWritten>(kwOrg.owner, 'hr.payroll.run.open', { month: '2026-10' });
+    const kwSheet = await kwOrg.query<HrRunSheet>(kwOrg.owner, 'hr.payroll.run.sheet', { runId: kwRun.runId });
+    const kwLine = kwSheet.lines[0]!;
+
+    // 8a. 13th-month apply with KWD 3 decimals (1000 * 7 / 12 = 583.333 KWD).
+    await kwOrg.exec(kwOrg.owner, 'hr.payroll.run.apply_thirteenth_month', {
+      runId: kwRun.runId,
+      year: 2026,
+      mode: 'replace',
+      rows: [{ lineId: kwLine.id, workedMonths: '7' }],
+    });
+    const kwAfter13 = await kwOrg.query<HrRunSheet>(kwOrg.owner, 'hr.payroll.run.sheet', { runId: kwRun.runId });
+    expect(kwAfter13.lines[0]?.inputs.bonus).toBe('583.333');
+
+    // 8b. Attendance bonus sync with KWD 3 decimals (50.25 -> '50.250' KWD).
+    await kwOrg.exec(kwOrg.owner, 'hr.payroll.attendance_bonus_policy.create', {
+      legalEntityId: kwOrg.legalEntityId,
+      name: 'KWD Punctuality',
+      bonusAmount: '50.25',
+      maxLateCount: 2,
+      maxEarlyLeaveCount: 2,
+      maxUnpaidLeaveDays: '0',
+      minWorkedDays: '1',
+      allowMissingCheckout: false,
+      effectiveFrom: '2026-01-01',
+    });
+    await adminPool.query(
+      `INSERT INTO ludy_hr.attendance_log
+         (org_id, legal_entity_id, employee_id, work_date, checked_in_at, checked_out_at, check_in_method, worked_minutes, status)
+       VALUES ($1, $2, $3, '2026-10-05', '2026-10-05T08:00:00Z', '2026-10-05T17:00:00Z', 'web', 480, 'present')`,
+      [kwOrg.orgId, kwOrg.legalEntityId, kwEmp.employeeId],
+    );
+    await kwOrg.exec(kwOrg.owner, 'hr.payroll.run.sync_attendance_pay', { runId: kwRun.runId });
+    const kwAfterBonus = await kwOrg.query<HrRunSheet>(kwOrg.owner, 'hr.payroll.run.sheet', { runId: kwRun.runId });
+    expect(kwAfterBonus.lines[0]?.inputs.attendanceBonus).toBe('50.250');
+
+    // 8c. Offboarding settlement sync with KWD 3 decimals (1000 / 26 * 10 = 384.615 KWD, 0 VN severance).
+    const kwSettlement = await kwOrg.exec<{
+      syncedUnusedLeaveAmount: string;
+      syncedSeveranceAmount: string;
+    }>(kwOrg.owner, 'hr.offboarding.sync_final_settlement', {
+      employeeId: kwEmp.employeeId,
+      payrollRunId: kwRun.runId,
+      endedOn: '2026-10-31',
+    });
+    expect(kwSettlement.syncedUnusedLeaveAmount).toBe('384.615');
+    expect(kwSettlement.syncedSeveranceAmount).toBe('0');
   });
 });

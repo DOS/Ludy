@@ -191,6 +191,7 @@ export const zHrBankFileCsvExportResult = z.strictObject({
   filename: z.string(),
   contentType: z.literal('text/csv; charset=utf-8'),
   rowCount: z.number().int().nonnegative(),
+  missingBankCount: z.number().int().nonnegative().optional(),
   totalAmount: z.string(),
   csv: z.string(),
 });

@@ -740,7 +740,7 @@ export interface Stage6bApprovedSummary {
   offsetIds: string[];
 }
 
-const formatStage6bAmount = (d: ReturnType<typeof money>): string => d.toDecimalPlaces(2).toFixed();
+const formatStage6bAmount = (d: ReturnType<typeof money>): string => d.toDecimalPlaces(4).toFixed();
 
 function shouldSyncLineFlag(fromRequests: boolean | null | undefined, currentValue: string): boolean {
   return fromRequests === true || (fromRequests == null && money(currentValue).isZero());
@@ -1138,7 +1138,7 @@ export interface Stage8cApprovedKpiSummary {
 }
 
 export const normalizeStage8cInputMoney = (raw: string): string => {
-  const d = money(raw).toDecimalPlaces(2);
+  const d = money(raw).toDecimalPlaces(4);
   return d.isInteger() ? d.toFixed(0) : d.toFixed();
 };
 
@@ -4160,16 +4160,17 @@ export const runThirteenthMonthPreview = defineQuery({
   handler: async (ctx, input): Promise<HrThirteenthMonthPreviewResult> => {
     const run = await ctx.trx
       .selectFrom('ludy_hr.payroll_run')
-      .select(['id', 'legal_entity_id', 'month', 'status'])
+      .select(['id', 'legal_entity_id', 'month', 'status', 'currency'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.runId)
       .executeTakeFirst();
     if (!run) throw runNotFound();
     if (run.status !== 'draft') throw notDraft();
+    const runMinorUnits = payrollCurrencyMinorUnits(run.currency);
     const defaultYear = run.month.endsWith('-01') ? Math.max(2020, Number(run.month.slice(0, 4)) - 1) : Number(run.month.slice(0, 4));
     const year = input.year ?? defaultYear;
     const minDaysForMonth = input.minDaysForMonth;
-    const rulesUsed = [...calculateThirteenthMonthSalary({ baseWage: '0', workedMonths: 0 }).rulesUsed];
+    const rulesUsed = [...calculateThirteenthMonthSalary({ baseWage: '0', workedMonths: 0, minorUnits: runMinorUnits }).rulesUsed];
     const lines = await ctx.trx
       .selectFrom('ludy_hr.payroll_line')
       .select(['id', 'employee_id', 'employment_id', 'inputs'])
@@ -4179,7 +4180,7 @@ export const runThirteenthMonthPreview = defineQuery({
       .orderBy('id')
       .execute();
     if (lines.length === 0) {
-      return { runId: run.id, year, minDaysForMonth, rows: [], totalAmount: '0', rulesUsed };
+      return { runId: run.id, currency: run.currency, year, minDaysForMonth, rows: [], totalAmount: '0', rulesUsed };
     }
     const people = new Map((await peopleOf(ctx, run.legal_entity_id, run.month)).map((p) => [p.employeeId, p]));
     const employeeIds = [...new Set(lines.map((l) => l.employee_id))];
@@ -4212,9 +4213,23 @@ export const runThirteenthMonthPreview = defineQuery({
       const override = overrides.get(line.id);
       const calc =
         override !== undefined
-          ? calculateThirteenthMonthSalary({ baseWage: person.terms.baseWage, workedMonths: override })
-          : calculateThirteenthMonthSalary({ baseWage: person.terms.baseWage, year, hireDate, endDate: endedOn, minDaysForMonth });
-      const existingBonus = toMoney(money(parseInputs(line.inputs).bonus));
+          ? calculateThirteenthMonthSalary({
+              baseWage: person.terms.baseWage,
+              workedMonths: override,
+              minorUnits: runMinorUnits,
+            })
+          : calculateThirteenthMonthSalary({
+              baseWage: person.terms.baseWage,
+              year,
+              hireDate,
+              endDate: endedOn,
+              minDaysForMonth,
+              minorUnits: runMinorUnits,
+            });
+      const existingBonus =
+        runMinorUnits > 0
+          ? formatPayrollAmount(money(parseInputs(line.inputs).bonus), runMinorUnits)
+          : toMoney(money(parseInputs(line.inputs).bonus));
       rows.push({
         lineId: line.id,
         employeeId: line.employee_id,
@@ -4227,8 +4242,9 @@ export const runThirteenthMonthPreview = defineQuery({
         existingBonus,
       });
     }
-    const totalAmount = toMoney(sum(rows.map((r) => r.amount)));
-    return { runId: run.id, year, minDaysForMonth, rows, totalAmount, rulesUsed };
+    const rawTotal = sum(rows.map((r) => r.amount));
+    const totalAmount = runMinorUnits > 0 ? formatPayrollAmount(rawTotal, runMinorUnits) : toMoney(rawTotal);
+    return { runId: run.id, currency: run.currency, year, minDaysForMonth, rows, totalAmount, rulesUsed };
   },
 });
 

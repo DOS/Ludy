@@ -59,6 +59,7 @@ export const preparePayrollPayment = defineCommand({
       paymentKind: input.kind,
       month: payrollRun.month,
       regime,
+      localizationPack: payrollRun.localization_pack,
       cashLarge,
       request: {
         type: input.type,
@@ -94,6 +95,7 @@ export const verifyPayrollPayment = defineCommand({
       kind,
       month: payrollRun.month,
       regime,
+      localizationPack: payrollRun.localization_pack,
       // The run's entity and the person who approved it: the voucher must name this entity, and its proposal must list this person as a co-author (finance's record checks both).
       legalEntityId: payrollRun.legal_entity_id,
       approvedBy: payrollRun.approved_by,

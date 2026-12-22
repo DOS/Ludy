@@ -639,7 +639,7 @@ export async function computeNearMissCountForEntity(
   const [draftRun, policyRows] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_hr.payroll_run')
-      .select(['id'])
+      .select(['id', 'currency'])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', legalEntityId)
       .where('month', '=', month)
@@ -717,6 +717,7 @@ export async function computeNearMissCountForEntity(
       { homeLocationId: e.home_location_id ?? null, departmentId: e.department_id ?? null },
     ]),
   );
+  const draftMinorUnits = payrollCurrencyMinorUnits(draftRun.currency);
   let count = 0;
   for (const snap of snapshots) {
     const empMeta = metaByEmp.get(snap.employeeId);
@@ -735,6 +736,7 @@ export async function computeNearMissCountForEntity(
         maxUnpaidLeaveDays: resolved.policy.max_unpaid_leave_days,
         minWorkedDays: resolved.policy.min_worked_days,
         allowMissingCheckout: resolved.policy.allow_missing_checkout,
+        minorUnits: draftMinorUnits,
       },
       {
         lateCount: snap.lateCount,
