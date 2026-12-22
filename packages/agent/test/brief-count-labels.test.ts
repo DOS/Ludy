@@ -364,6 +364,12 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
       }
     });
 
+    it('keeps a closing full stop or exclamation mark, a blank before it, and drops a question (it makes no claim)', () => {
+      const fact = receivable('Khách sạn Biển Xanh', 2);
+      for (const text of ['Tổng 2 hóa đơn mở', 'Tổng 2 hóa đơn mở.', 'Tổng 2 hóa đơn mở!', 'Tổng 2 hóa đơn mở .']) expect(briefFiguresPaired(text, [fact.text], [fact.typed]), text).toBe(true);
+      for (const text of ['Tổng 2 hóa đơn mở?', 'Tổng 2 hóa đơn mở?!', 'Tổng 2 hóa đơn mở ?', 'Khách có tổng 2 hóa đơn mở?', 'Tổng 2 hóa đơn mở..', 'Tổng 2 hóa đơn mở.!']) expect(briefFiguresPaired(text, [fact.text], [fact.typed]), text).toBe(false);
+    });
+
     it('drops the other counts, the wordings that are not the shapes, and every shape for a fact that is not one receivable', () => {
       const fact = receivable('Khách sạn Biển Xanh', 2, 1);
       for (const text of [...SHAPES(1), ...SHAPES(3), ...NEAR(2), ...BARE(2)]) expect(briefFiguresPaired(text, [fact.text], [fact.typed]), text).toBe(false);
@@ -429,6 +435,12 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
     const SHAPES = (n: number) => [`Tổng ${n} hóa đơn chưa trả.`, `Tổng ${n} hoá đơn chưa thanh toán.`, `Nhà cung cấp có tổng ${n} hóa đơn chưa trả.`, `Nhà cung cấp còn tổng ${n} hoá đơn chưa trả.`, `Nhà cung cấp còn ${n} hóa đơn chưa trả.`, `nhà cung cấp có ${n} hóa đơn chưa thanh toán`];
     // the state word is required and "khách" is a customer (a name before the sentence is a later shape: dev's own reader already judges it)
     const NEAR = (n: number) => [`Tổng ${n} hóa đơn.`, `Khách có tổng ${n} hóa đơn chưa trả.`, `Nhà cung cấp có tổng ${n} hóa đơn mở.`, `Tổng ${n} hóa đơn quá hạn.`, `Tổng ${n} nghĩa vụ chưa trả.`, `Tổng ${n} hóa đơn chưa trả, 1 quá hạn.`];
+
+    it('drops a question (it makes no claim)', () => {
+      const fact = payable('Công ty Bột Sạch', 3);
+      for (const text of ['Tổng 3 hóa đơn chưa trả.', 'Tổng 3 hóa đơn chưa trả!', 'Tổng 3 hóa đơn chưa trả .']) expect(briefFiguresPaired(text, [fact.text], [fact.typed]), text).toBe(true);
+      for (const text of ['Tổng 3 hóa đơn chưa trả?', 'Tổng 3 hóa đơn chưa trả?!', 'Nhà cung cấp có tổng 3 hóa đơn chưa trả?']) expect(briefFiguresPaired(text, [fact.text], [fact.typed]), text).toBe(false);
+    });
 
     it('keeps the shapes for one cited supplier payable that holds N unpaid bills, typed or not', () => {
       for (const fact of [payable('Công ty Bột Sạch', 3), payable('Công ty Bột Sạch', 3, 1), payable('', 3)]) {

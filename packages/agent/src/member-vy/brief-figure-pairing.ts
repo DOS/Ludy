@@ -179,7 +179,8 @@ const FACT_TOTALS: ReadonlyArray<{ readonly sentence: RegExp; readonly line: Reg
 ];
 export function honestFactTotal(sentenceText: string, citedTexts: readonly string[], typedPieces?: ReadonlyArray<readonly string[] | undefined>): boolean {
   // The sentence first (a short text), the cited facts only for a sentence of one of the shapes.
-  const text = safeNormalize(sentenceText, 'NFC').trim().toLowerCase().replace(/[.!?]+$/u, '').replace(/\s+/gu, ' ');
+  // Only one closing full stop or exclamation mark, after at most one blank, as #11736 does: a question ("?", "?!") makes no claim and is no sentence of a shape.
+  const text = safeNormalize(sentenceText, 'NFC').trim().toLowerCase().replace(/\s+/gu, ' ').replace(/ ?[.!]?$/u, '');
   const shape = FACT_TOTALS.find(({ sentence }) => sentence.test(text));
   if (shape === undefined) return false;
   const n = shape.sentence.exec(text)!.groups!.n!;
