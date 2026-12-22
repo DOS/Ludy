@@ -31819,6 +31819,7 @@ export const en = {
         unterminatedQuotes: 'CSV/TSV contains an unterminated quoted cell. Check the source file.',
         emptyInput: 'No valid tasks were found in the provided input.',
         invalidFile: 'The file contains invalid bytes and could not be read.',
+        payloadTooLarge: 'This batch payload is too large to send in one request (over 1 MB). Shorten long descriptions or split the file into smaller batches.',
       },
       map: {
         changeSource: 'Change source',
@@ -49840,6 +49841,7 @@ export const en = {
         comment: 'Comment on a task',
         create: 'Create a task',
         create_from_conversation: 'Create a team task from a conversation',
+        create_from_import: 'Create a team task from a project migration import',
         create_from_meeting: 'Create a team task from an action item of a meeting',
         create_from_note: 'Create a team task proposed from a note',
         create_from_roadmap: 'Create a team task from a public roadmap item',
@@ -50777,6 +50779,9 @@ export const en = {
         vy_client_summary_source: 'Read strictly client-safe handover snapshot data for {gm} narrative drafting',
         vy_retrospective_source: 'Read project delivery metrics for {gm} internal retrospective drafting',
       },
+      import: {
+        seats: 'List eligible organization seats for project migration import preview',
+      },
       intake_form: {
         create: 'Create a shareable public intake form link for a project',
         list: 'List shareable intake form links for a project',
@@ -50906,6 +50911,7 @@ export const en = {
         delivery_insights_source: 'Read bounded sprint delivery analytics and risk samples for Vy insights',
         extension_link_targets: 'Read active project names for meeting recording pre-tagging',
         get: 'Read a project',
+        import: 'Import project columns, labels, and tasks from Trello, Asana, or spreadsheet',
         list: 'List projects',
         set_owner: 'Change project owner',
         set_status: 'Change project status',

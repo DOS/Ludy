@@ -31843,6 +31843,7 @@ export const vi = {
         unterminatedQuotes: 'Tệp CSV/TSV có dấu ngoặc kép chưa đóng. Hãy kiểm tra lại tệp nguồn.',
         emptyInput: 'Không tìm thấy công việc hợp lệ nào trong nguồn dữ liệu.',
         invalidFile: 'Tệp chứa ký tự không hợp lệ và không thể đọc.',
+        payloadTooLarge: 'Gói dữ liệu gửi lên vượt quá giới hạn 1 MB mỗi lượt. Hãy rút gọn mô tả dài hoặc chia tệp thành nhiều lượt nhỏ hơn.',
       },
       map: {
         changeSource: 'Đổi nguồn khác',
@@ -49864,6 +49865,7 @@ export const vi = {
         comment: 'Bình luận về việc',
         create: 'Giao việc',
         create_from_conversation: 'Tạo việc nhóm từ một hội thoại',
+        create_from_import: 'Tạo việc nhóm từ lượt nhập dữ liệu dự án',
         create_from_meeting: 'Tạo việc nhóm từ một việc cần làm của cuộc họp',
         create_from_note: 'Tạo việc nhóm được đề xuất từ một ghi chú',
         create_from_roadmap: 'Tạo việc nhóm từ một ý tưởng trên lộ trình công khai',
@@ -50801,6 +50803,9 @@ export const vi = {
         vy_client_summary_source: 'Đọc dữ liệu bàn giao an toàn cho khách hàng để {gm} soạn bản nháp',
         vy_retrospective_source: 'Đọc chỉ số giao hàng dự án để {gm} gợi ý đúc kết nội bộ',
       },
+      import: {
+        seats: 'Xem danh sách vị trí thành viên hợp lệ để ghép khi nhập dự án',
+      },
       intake_form: {
         create: 'Tạo liên kết biểu mẫu tiếp nhận công khai cho dự án',
         list: 'Xem danh sách liên kết biểu mẫu tiếp nhận của dự án',
@@ -50930,6 +50935,7 @@ export const vi = {
         delivery_insights_source: 'Đọc số liệu tiến độ và danh sách việc rủi ro để Vy phân tích',
         extension_link_targets: 'Đọc tên dự án đang hoạt động để gắn nhanh khi ghi âm cuộc họp',
         get: 'Xem chi tiết dự án',
+        import: 'Nhập cột, nhãn và công việc dự án từ Trello, Asana hoặc bảng tính',
         list: 'Xem danh sách dự án',
         set_owner: 'Đổi người phụ trách dự án',
         set_status: 'Đổi trạng thái dự án',

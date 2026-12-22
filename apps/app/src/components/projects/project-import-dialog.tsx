@@ -68,6 +68,8 @@ import { ErrorText } from '../ui.tsx';
 type Step = 'upload' | 'map' | 'summary';
 
 const PREVIEW_ROW_CAP = 50;
+// Stay safely under /api/rpc/*'s 1 MiB JSON body limit.
+const MAX_RPC_PAYLOAD_BYTES = 950_000;
 
 export interface ProjectImportStep2AssistSlotArgs {
   format: 'trello_json' | 'asana_json' | 'asana_csv' | 'csv' | 'tsv' | 'xlsx' | 'paste';
@@ -141,6 +143,7 @@ function ProjectImportDialogBody({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const stepHeadingRef = useRef<HTMLHeadingElement>(null);
+  const idempotencyKeyRef = useRef<{ signature: string; key: string } | null>(null);
 
   const [step, setStep] = useState<Step>('upload');
   const [dragging, setDragging] = useState(false);
@@ -261,46 +264,57 @@ function ProjectImportDialogBody({
     mutationFn: async () => {
       if (!source || !preview) throw new Error('missing preview');
       const clientRejects = [...preview.rejectedRows];
+      const payloadBody = {
+        sourceFormat: preview.format,
+        ...(mode === 'existing'
+          ? { targetProjectId: targetProjectId! }
+          : {
+              projectName: projectName.trim(),
+              projectDescription:
+                source.kind === 'structured' ? source.suggestedDescription : null,
+              visibility,
+            }),
+        columns: preview.columns.map((c) => ({
+          name: c.name,
+          taskStatus: c.taskStatus,
+          color: c.color,
+        })),
+        labels: preview.labels.map((l) => ({
+          name: l.name,
+          colorToken: l.colorToken,
+        })),
+        tasks: preview.tasks.map((task) => ({
+          rowNo: task.rowNo,
+          title: task.title,
+          description: task.description,
+          status: task.status,
+          columnName: task.columnName,
+          dueOn: task.dueOn,
+          priority: task.priority,
+          labels: task.labels,
+          assigneeHint:
+            task.assigneeHint && memberMapping[task.assigneeHint] === ''
+              ? null
+              : task.assigneeHint,
+          assigneePositionId: task.resolvedPositionId,
+          checklist: task.checklist,
+        })),
+        skipDuplicates,
+        language: (locale === 'en' ? 'en' : 'vi') as 'vi' | 'en',
+      };
+      const serialized = JSON.stringify(payloadBody);
+      if (new TextEncoder().encode(serialized).byteLength > MAX_RPC_PAYLOAD_BYTES) {
+        throw new Error(t('import.errors.payloadTooLarge'));
+      }
+      if (!idempotencyKeyRef.current || idempotencyKeyRef.current.signature !== serialized) {
+        idempotencyKeyRef.current = { signature: serialized, key: crypto.randomUUID() };
+      }
+      const idempotencyKey = idempotencyKeyRef.current.key;
       onPendingChange(true);
       try {
         const result = await client.projects.importProject({
-          idempotencyKey: crypto.randomUUID(),
-          sourceFormat: preview.format,
-          ...(mode === 'existing'
-            ? { targetProjectId: targetProjectId! }
-            : {
-                projectName: projectName.trim(),
-                projectDescription:
-                  source.kind === 'structured' ? source.suggestedDescription : null,
-                visibility,
-              }),
-          columns: preview.columns.map((c) => ({
-            name: c.name,
-            taskStatus: c.taskStatus,
-            color: c.color,
-          })),
-          labels: preview.labels.map((l) => ({
-            name: l.name,
-            colorToken: l.colorToken,
-          })),
-          tasks: preview.tasks.map((task) => ({
-            rowNo: task.rowNo,
-            title: task.title,
-            description: task.description,
-            status: task.status,
-            columnName: task.columnName,
-            dueOn: task.dueOn,
-            priority: task.priority,
-            labels: task.labels,
-            assigneeHint:
-              task.assigneeHint && memberMapping[task.assigneeHint] === ''
-                ? null
-                : task.assigneeHint,
-            assigneePositionId: task.resolvedPositionId,
-            checklist: task.checklist,
-          })),
-          skipDuplicates,
-          language: locale === 'en' ? 'en' : 'vi',
+          idempotencyKey,
+          ...payloadBody,
         });
         return { result, clientRejects };
       } finally {

@@ -3,7 +3,7 @@
 // CSV/TSV/spreadsheet paste), VI/EN header & status/priority normalization, formula-injection neutralization,
 // rejects CSV builder, and strict Zod RPC contracts. Zero external parser dependencies.
 import { z } from 'zod';
-import { DEFAULT_TIME_ZONE, zTimeZone } from './calendar.ts';
+import { DEFAULT_TIME_ZONE, zTimeZone, zonedDate } from './calendar.ts';
 import {
   PROJECT_COLUMNS_MAX,
   PROJECT_COLUMN_NAME_MAX,
@@ -180,14 +180,25 @@ function stripControlChars(value: string, keepNewlines = false): string {
   return out;
 }
 
+// Slices up to maxLen UTF-16 code units without splitting a surrogate pair (PostgreSQL jsonb rejects lone surrogates).
+function safeSlice(value: string, maxLen: number): string {
+  if (value.length <= maxLen) return value;
+  const cut = value.slice(0, maxLen);
+  const lastCode = cut.charCodeAt(cut.length - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    return cut.slice(0, -1);
+  }
+  return cut;
+}
+
 function cleanSingleLine(value: string, maxLen: number): string {
-  return stripControlChars(value.replace(/\s+/g, ' ').trim(), false).slice(0, maxLen).trim();
+  return safeSlice(stripControlChars(value.replace(/\s+/g, ' ').trim(), false), maxLen).trim();
 }
 
 function cleanMultiline(value: string, maxLen: number): string | null {
   const normalized = stripControlChars(value.replace(/\r\n?/g, '\n'), true).trim();
   if (!normalized) return null;
-  return normalized.slice(0, maxLen).trim() || null;
+  return safeSlice(normalized, maxLen).trim() || null;
 }
 
 // Removes Vietnamese diacritics, folds d-stroke, lowercases, and collapses punctuation to single spaces.
@@ -364,15 +375,29 @@ const MONTH_MAP: Readonly<Record<string, string>> = {
   december: '12',
 };
 
-// Accepts YYYY-MM-DD, ISO timestamps, DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY, Excel serial numbers,
-// and short English month strings ("May 15, 2026" or "15 May 2026"). Returns '' for blank, YYYY-MM-DD, or null if invalid.
-export function normalizeImportDueDate(raw: string | null | undefined): string | null {
+// Accepts YYYY-MM-DD, ISO timestamps (converting UTC/offset instants into timeZone so midnight crossings
+// stay on the right local day), DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY, Excel serial numbers, and short English
+// month strings ("May 15, 2026" or "15 May 2026"). Returns '' for blank, YYYY-MM-DD, or null if invalid.
+export function normalizeImportDueDate(
+  raw: string | null | undefined,
+  timeZone: string = DEFAULT_TIME_ZONE,
+): string | null {
   if (raw === null || raw === undefined) return '';
   const trimmed = cleanSingleLine(raw, 64);
   if (!trimmed) return '';
 
-  // ISO date or ISO timestamp prefix: YYYY-MM-DD or YYYY-MM-DDTHH:mm...
-  const isoPrefix = /^(\d{4}-\d{2}-\d{2})(?:[T\s].*)?$/.exec(trimmed);
+  // ISO timestamp with explicit Z or timezone offset: convert instant to target timeZone before taking local date.
+  const isoWithTz = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/i.exec(trimmed);
+  if (isoWithTz) {
+    if (!isCalendarDate(isoWithTz[1]!)) return null;
+    const ms = Date.parse(trimmed);
+    if (!Number.isFinite(ms)) return null;
+    const localDate = zonedDate(timeZone, ms);
+    return isCalendarDate(localDate) ? localDate : null;
+  }
+
+  // Date-only ISO or naive local timestamp (YYYY-MM-DD or YYYY-MM-DD HH:mm...)
+  const isoPrefix = /^(\d{4}-\d{2}-\d{2})(?:[T\s]\d{2}:\d{2}.*)?$/.exec(trimmed);
   if (isoPrefix?.[1]) {
     return isCalendarDate(isoPrefix[1]) ? isoPrefix[1] : null;
   }
@@ -874,7 +899,11 @@ function asNumber(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 }
 
-export function parseTrelloBoardJson(parsed: Record<string, unknown>): ProjectImportStructuredSuccess | ProjectImportParseFailure {
+export function parseTrelloBoardJson(
+  parsed: Record<string, unknown>,
+  options?: { timeZone?: string | undefined },
+): ProjectImportStructuredSuccess | ProjectImportParseFailure {
+  const timeZone = options?.timeZone ?? DEFAULT_TIME_ZONE;
   const rawLists = asArray(parsed['lists']).filter(isRecord);
   const rawCards = asArray(parsed['cards']).filter(isRecord);
   const rawLabels = asArray(parsed['labels']).filter(isRecord);
@@ -1017,11 +1046,13 @@ export function parseTrelloBoardJson(parsed: Record<string, unknown>): ProjectIm
     const listInfo = listById.get(asString(card['idList']));
     const description = cleanMultiline(asString(card['desc']), PROJECT_IMPORT_DESCRIPTION_MAX);
     const dueRaw = asString(card['due']);
-    const normalizedDue = normalizeImportDueDate(dueRaw);
-    const dueOn = normalizedDue && normalizedDue !== '' ? normalizedDue : null;
+    const normalizedDue = normalizeImportDueDate(dueRaw, timeZone);
     if (dueRaw && normalizedDue === null) {
-      warnings.push(`INVALID_DUE_ROW:${origRowNo}`);
+      rejectedRows.push({ rowNo: origRowNo, title, reasonCode: 'INVALID_DUE_DATE', detail: dueRaw.slice(0, 64) });
+      continue;
     }
+    const dueOn = normalizedDue && normalizedDue !== '' ? normalizedDue : null;
+    const dueComplete = card['dueComplete'] === true;
 
     // Collect card labels from embedded `labels` array and `idLabels`.
     const cardLabels: string[] = [];
@@ -1055,8 +1086,8 @@ export function parseTrelloBoardJson(parsed: Record<string, unknown>): ProjectIm
       rowNo: origRowNo,
       title,
       description,
-      status: listInfo?.status ?? 'todo',
-      rawStatusLabel: listInfo?.name ?? null,
+      status: dueComplete ? 'done' : (listInfo?.status ?? 'todo'),
+      rawStatusLabel: dueComplete ? 'Done' : (listInfo?.name ?? null),
       columnName: listInfo?.name ?? null,
       dueOn,
       priority: 'none',
@@ -1084,7 +1115,11 @@ export function parseTrelloBoardJson(parsed: Record<string, unknown>): ProjectIm
   };
 }
 
-export function parseAsanaProjectJson(parsed: unknown): ProjectImportStructuredSuccess | ProjectImportParseFailure {
+export function parseAsanaProjectJson(
+  parsed: unknown,
+  options?: { timeZone?: string | undefined },
+): ProjectImportStructuredSuccess | ProjectImportParseFailure {
+  const timeZone = options?.timeZone ?? DEFAULT_TIME_ZONE;
   const rawTasks = Array.isArray(parsed)
     ? parsed.filter(isRecord)
     : isRecord(parsed) && Array.isArray(parsed['data'])
@@ -1149,11 +1184,12 @@ export function parseAsanaProjectJson(parsed: unknown): ProjectImportStructuredS
         : 'todo';
 
     const dueRaw = asString(raw['due_on']) || asString(raw['due_at']);
-    const normalizedDue = normalizeImportDueDate(dueRaw);
-    const dueOn = normalizedDue && normalizedDue !== '' ? normalizedDue : null;
+    const normalizedDue = normalizeImportDueDate(dueRaw, timeZone);
     if (dueRaw && normalizedDue === null) {
-      warnings.push(`INVALID_DUE_ROW:${rowNo}`);
+      rejectedRows.push({ rowNo, title, reasonCode: 'INVALID_DUE_DATE', detail: dueRaw.slice(0, 64) });
+      continue;
     }
+    const dueOn = normalizedDue && normalizedDue !== '' ? normalizedDue : null;
 
     let priority: ProjectTaskPriority = 'none';
     for (const cf of asArray(raw['custom_fields']).filter(isRecord)) {
@@ -1232,6 +1268,7 @@ export function parseProjectImportText(
   options?: {
     filename?: string | undefined;
     sourceHint?: 'json' | 'csv' | 'tsv' | 'paste' | undefined;
+    timeZone?: string | undefined;
   },
 ): ProjectImportParseResult {
   const maxBytes =
@@ -1267,13 +1304,13 @@ export function parseProjectImportText(
       return { ok: false, code: 'INVALID_JSON', detail: 'Invalid JSON syntax' };
     }
     if (isRecord(parsed) && Array.isArray(parsed['cards']) && Array.isArray(parsed['lists'])) {
-      return parseTrelloBoardJson(parsed);
+      return parseTrelloBoardJson(parsed, { timeZone: options?.timeZone });
     }
     if (
       (isRecord(parsed) && Array.isArray(parsed['data'])) ||
       (Array.isArray(parsed) && parsed.some((item) => isRecord(item) && typeof item['name'] === 'string'))
     ) {
-      return parseAsanaProjectJson(parsed);
+      return parseAsanaProjectJson(parsed, { timeZone: options?.timeZone });
     }
     return {
       ok: false,

@@ -246,7 +246,45 @@ describe('Wave 36D Slice 1: Project Migration Importer pure parsers & bounds (#1
     expect(normalizeImportPriority('P0')).toBe('urgent');
     expect(normalizeImportDueDate('15 May 2026')).toBe('2026-05-15');
     expect(normalizeImportDueDate('2026-02-31')).toBeNull();
+    // ISO timestamp crossing UTC midnight in Asia/Ho_Chi_Minh (+07:00): 18:00Z = 01:00 next day in VN
+    expect(normalizeImportDueDate('2026-05-14T18:00:00.000Z', 'Asia/Ho_Chi_Minh')).toBe('2026-05-15');
+    expect(normalizeImportDueDate('2026-05-14T18:00:00.000Z', 'UTC')).toBe('2026-05-14');
     expect(guessProjectColumnMapping(['Unknown 1', 'Unknown 2'])['Unknown 1']).toBe('title');
+
+    // Trello dueComplete: true marks card as done even in a Doing list, and emoji boundary slicing avoids lone surrogates
+    const longEmojiStep = `${'a'.repeat(299)}🚀`;
+    const trelloComplete = parseProjectImportText(
+      JSON.stringify({
+        name: 'Trello Complete Test',
+        lists: [{ id: 'l1', name: 'Doing', closed: false, pos: 1 }],
+        cards: [
+          {
+            id: 'c1',
+            idList: 'l1',
+            name: 'Completed early',
+            closed: false,
+            due: '2026-05-14T18:00:00.000Z',
+            dueComplete: true,
+          },
+        ],
+        checklists: [
+          {
+            id: 'cl1',
+            idCard: 'c1',
+            name: 'Steps',
+            checkItems: [{ name: longEmojiStep, state: 'complete', pos: 1 }],
+          },
+        ],
+      }),
+      { filename: 'trello.json' },
+    );
+    expect(trelloComplete.ok).toBe(true);
+    if (!trelloComplete.ok || trelloComplete.kind !== 'structured') throw new Error('expected trello result');
+    expect(trelloComplete.tasks[0]!.status).toBe('done');
+    expect(trelloComplete.tasks[0]!.dueOn).toBe('2026-05-15');
+    const slicedStep = trelloComplete.tasks[0]!.checklist[0]!.text;
+    expect(slicedStep.length).toBe(299);
+    expect(slicedStep.endsWith('a')).toBe(true);
   });
 
   it('neutralizes spreadsheet formula-injection triggers and writes UTF-8 BOM rejects CSV', () => {

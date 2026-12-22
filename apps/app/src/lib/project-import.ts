@@ -37,7 +37,7 @@ export const PROJECT_IMPORT_SAMPLE_FILENAME = 'ludy-project-import-template.csv'
 export const PROJECT_IMPORT_REJECTS_FILENAME = 'ludy-project-import-rejects.csv';
 
 const MAX_SHEET_COLUMNS = 60;
-const MAX_SHEET_ROWS = PROJECT_IMPORT_MAX_TASKS + 202;
+const MAX_SHEET_ROWS = 2002;
 
 export type ProjectImportClientErrorCode =
   | ProjectImportParseErrorCode
@@ -80,27 +80,32 @@ function sheetToProjectTable(sheet: SheetRows): {
   headers: string[];
   rows: string[][];
   tooWide: boolean;
+  tooManyRows: boolean;
 } {
   const rowNumbers = [...sheet.keys()].sort((a, b) => a - b);
   const kept: number[] = [];
   let width = 0;
   let tooWide = false;
+  let tooManyRows = false;
 
   for (const rowNo of rowNumbers) {
     const cells = [...(sheet.get(rowNo)?.entries() ?? [])].filter(
       ([, cell]) => cell.value.trim() !== '',
     );
     if (cells.length === 0) continue;
+    if (kept.length >= MAX_SHEET_ROWS) {
+      tooManyRows = true;
+      break;
+    }
     kept.push(rowNo);
     for (const [colIdx] of cells) {
       if (colIdx >= MAX_SHEET_COLUMNS) tooWide = true;
       else if (colIdx + 1 > width) width = colIdx + 1;
     }
-    if (kept.length >= MAX_SHEET_ROWS) break;
   }
 
   if (kept.length === 0 || width === 0) {
-    return { headers: [], rows: [], tooWide };
+    return { headers: [], rows: [], tooWide, tooManyRows };
   }
 
   const readLine = (rowNo: number): string[] => {
@@ -113,6 +118,7 @@ function sheetToProjectTable(sheet: SheetRows): {
     headers: deduplicateHeaders(rawHeader),
     rows: restRows,
     tooWide,
+    tooManyRows,
   };
 }
 
@@ -130,6 +136,7 @@ export async function readProjectImportFile(file: File): Promise<ProjectImportRe
       const sheet = await readFirstSheet(bytes, { refuseMacros: true, refuseFormulas: true });
       const table = sheetToProjectTable(sheet);
       if (table.tooWide) return { ok: false, code: 'XLSX_TOO_WIDE' };
+      if (table.tooManyRows) return { ok: false, code: 'FILE_TOO_LARGE' };
       if (table.headers.length === 0 || table.rows.length === 0) {
         return { ok: false, code: 'EMPTY_INPUT' };
       }
