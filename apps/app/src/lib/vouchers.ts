@@ -324,8 +324,12 @@ export interface VoucherJournalLine {
   memo?: string;
 }
 
+function isFxGainAccount(account: string | null | undefined): boolean {
+  return account === '515' || account === '7050';
+}
+
 function fxDiffMemo(fx: VoucherFxSettlement): string {
-  const kind = fx.fxDiffAccount === '515' ? 'Lãi chênh lệch tỷ giá' : 'Lỗ chênh lệch tỷ giá';
+  const kind = isFxGainAccount(fx.fxDiffAccount) ? 'Lãi chênh lệch tỷ giá' : 'Lỗ chênh lệch tỷ giá';
   return `${kind} HĐ ${fx.invoiceSeries}/${fx.invoiceNumber} (${fx.currency} ${fx.foreignAmount}, tỷ giá ${fx.settlementRate} vs ${fx.bookRate})`.slice(0, 300);
 }
 
@@ -386,7 +390,7 @@ export function previewVoucherJournal(
       ...(l.memo?.trim() ? { memo: l.memo.trim() } : {}),
     });
     if (fx.fxDiffAccount && !isZeroAmount(fx.fxDiffVnd)) {
-      const isGain = fx.fxDiffAccount === '515';
+      const isGain = isFxGainAccount(fx.fxDiffAccount);
       lines.push({
         accountCode: fx.fxDiffAccount,
         debit: isGain ? '0' : fx.fxDiffVnd,

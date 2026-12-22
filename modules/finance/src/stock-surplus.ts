@@ -23,8 +23,8 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { minorUnits, orgBookCurrency } from './book-currency.ts';
-import { SURPLUS_ACCOUNT } from './domain/stock-count.ts';
-import { isSurplusVoucher, surplusAmount, surplusDescription, surplusVoucherLines } from './domain/stock-surplus.ts';
+import { booksOn, regimeOf } from './books.ts';
+import { isSurplusVoucher, surplusAmount, surplusDebitAccount, surplusDescription, surplusVoucherLines } from './domain/stock-surplus.ts';
 import { databaseToday } from './period-lock.ts';
 
 type Ctx = Pick<QueryContext, 'trx' | 'orgId'>;
@@ -93,13 +93,14 @@ export async function surplusVoucherRequest(ctx: Ctx, request: SurplusResolution
   if (standing.proposalId) throw new DomainError('STOCK_SURPLUS_PENDING', 409, 'Đã có đề xuất xử lý hàng thừa của lần kiểm kê này đang chờ duyệt: hãy duyệt hoặc từ chối đề xuất đó', { proposalId: standing.proposalId });
   const today = await databaseToday(ctx.trx);
   const date = today < count.countDate ? count.countDate : today;
+  const regime = regimeOf(await booksOn(ctx, count.legalEntityId, date));
   return {
     surplusCountId: countId,
     request: {
       date,
       description: surplusDescription(count.countDate, account),
       legalEntityId: count.legalEntityId,
-      lines: surplusVoucherLines(count.amount, account, partyId ?? null).map((l) => ({ account: l.account, partyId: l.partyId, debit: l.debit, credit: l.credit })),
+      lines: surplusVoucherLines(count.amount, account, partyId ?? null, regime).map((l) => ({ account: l.account, partyId: l.partyId, debit: l.debit, credit: l.credit })),
     },
   };
 }
@@ -115,7 +116,8 @@ export async function checkSurplusVoucher(ctx: Ctx, payload: JournalVoucherPropo
     new DomainError('STOCK_SURPLUS_STALE', 409, 'Số liệu hàng thừa của lần kiểm kê đã thay đổi từ khi lập đề xuất; hãy từ chối đề xuất này và lập lại');
   if (!payload.legalEntityId || payload.legalEntityId !== count.legalEntityId) throw stale();
   if (payload.date < count.countDate) throw stale();
-  if (!isSurplusVoucher(payload, count.amount).ok) throw stale();
+  const regime = regimeOf(await booksOn(ctx, count.legalEntityId, payload.date));
+  if (!isSurplusVoucher(payload, count.amount, regime).ok) throw stale();
   const standing = await surplusStanding(ctx, countId, ownProposalId);
   if (standing.voucherId) throw new DomainError('STOCK_SURPLUS_RESOLVED', 409, 'Hàng thừa của lần kiểm kê này đã được xử lý', { voucherId: standing.voucherId });
 }
@@ -170,13 +172,15 @@ export const surplusSource = defineQuery({
       const hit = rows[0];
       if (hit) supplier = { partyId: hit.party_id, name: hit.name, lastReceived: hit.received };
     }
-    // A manual entry on 3381 in this entity since the count: a general voucher of a person's own (no count, no resolution tag), not a reversal.
+    const countRegime = regimeOf(await booksOn(ctx, count.legalEntityId, count.countDate));
+    const surplusAccount = surplusDebitAccount(countRegime);
+    // A manual entry on the surplus suspense account (3381 / 2390) in this entity since the count: a general voucher of a person's own (no count, no resolution tag), not a reversal.
     const { rows: manual } = await sql<{ one: number }>`
       SELECT 1 AS one
       FROM ludy_finance.journal_line jl
       JOIN ludy_finance.journal_entry e ON e.org_id = jl.org_id AND e.id = jl.entry_id
       JOIN ludy_finance.journal_voucher v ON v.org_id = e.org_id AND v.id::text = e.source_id::text
-      WHERE jl.org_id = ${ctx.orgId}::uuid AND jl.account_code = ${SURPLUS_ACCOUNT} AND jl.legal_entity_id = ${count.legalEntityId}::uuid
+      WHERE jl.org_id = ${ctx.orgId}::uuid AND jl.account_code = ${surplusAccount} AND jl.legal_entity_id = ${count.legalEntityId}::uuid
         AND e.source_type = 'finance.journal_voucher' AND e.reverses_entry_id IS NULL AND e.entry_date >= ${count.countDate}::date
         AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id)
         AND v.stock_count_id IS NULL AND v.surplus_count_id IS NULL AND v.closing_year IS NULL AND v.stock_closing_month IS NULL

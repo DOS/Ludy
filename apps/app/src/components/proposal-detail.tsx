@@ -503,7 +503,7 @@ export function VoucherCard({
                 <span className="tabular-nums text-muted-foreground">
                   {t('voucherFxAmounts', { bookVnd: f.money(fx.bookVnd), paidVnd: f.money(fx.paidVnd) })}
                   {fx.fxDiffAccount && !isZeroAmount(fx.fxDiffVnd)
-                    ? fx.fxDiffAccount === '515'
+                    ? fx.fxDiffAccount === '515' || fx.fxDiffAccount === '7050'
                       ? ` · ${t('voucherFxGain', { amount: f.money(fx.fxDiffVnd) })}`
                       : ` · ${t('voucherFxLoss', { amount: f.money(fx.fxDiffVnd) })}`
                     : ''}
