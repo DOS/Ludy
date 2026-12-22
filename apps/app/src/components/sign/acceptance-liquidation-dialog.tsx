@@ -299,7 +299,7 @@ export function AcceptanceLiquidationDialog({
                 className="font-sans font-semibold tabular-nums whitespace-nowrap text-foreground"
                 data-testid="acceptance-protocol-total"
               >
-                {f.money(settlement.totalValueVnd)}
+                {f.money(settlement.totalValueVnd, 'VND')}
               </dd>
             </div>
             <div className="flex items-baseline justify-between gap-2">
@@ -308,7 +308,7 @@ export function AcceptanceLiquidationDialog({
                 className="font-sans tabular-nums whitespace-nowrap text-foreground"
                 data-testid="acceptance-protocol-paid"
               >
-                {f.money(settlement.paidAmountVnd)}
+                {f.money(settlement.paidAmountVnd, 'VND')}
               </dd>
             </div>
             <div className="flex items-baseline justify-between gap-2">
@@ -317,7 +317,7 @@ export function AcceptanceLiquidationDialog({
                 className="font-sans font-semibold tabular-nums whitespace-nowrap text-foreground"
                 data-testid="acceptance-protocol-remaining"
               >
-                {f.money(settlement.remainingAmountVnd)}
+                {f.money(settlement.remainingAmountVnd, 'VND')}
               </dd>
             </div>
             {settlement.hasInstallments ? (

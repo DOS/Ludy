@@ -198,13 +198,13 @@ export function Tt58BooksViewPanel({
                     {t('totalRow', { count: String(selectedBook.totals.rowCount) })}
                   </TableCell>
                   <TableCell className={NUM}>
-                    <MoneyText>{f.money(selectedBook.totals.totalDebit)}</MoneyText>
+                    <MoneyText>{f.money(selectedBook.totals.totalDebit, 'VND')}</MoneyText>
                   </TableCell>
                   <TableCell className={NUM}>
-                    <MoneyText>{f.money(selectedBook.totals.totalCredit)}</MoneyText>
+                    <MoneyText>{f.money(selectedBook.totals.totalCredit, 'VND')}</MoneyText>
                   </TableCell>
                   <TableCell className={NUM}>
-                    <MoneyText>{f.money(selectedBook.totals.netTotal)}</MoneyText>
+                    <MoneyText>{f.money(selectedBook.totals.netTotal, 'VND')}</MoneyText>
                   </TableCell>
                 </TableRow>
               }
@@ -220,13 +220,13 @@ export function Tt58BooksViewPanel({
                   <TableCell className="text-foreground">{row.description}</TableCell>
                   <TableCell className="font-mono text-xs text-muted-foreground">{row.accountCode}</TableCell>
                   <TableCell className={NUM}>
-                    <MoneyText>{f.money(row.debit)}</MoneyText>
+                    <MoneyText>{f.money(row.debit, 'VND')}</MoneyText>
                   </TableCell>
                   <TableCell className={NUM}>
-                    <MoneyText>{f.money(row.credit)}</MoneyText>
+                    <MoneyText>{f.money(row.credit, 'VND')}</MoneyText>
                   </TableCell>
                   <TableCell className={NUM}>
-                    <MoneyText>{f.money(row.netAmount)}</MoneyText>
+                    <MoneyText>{f.money(row.netAmount, 'VND')}</MoneyText>
                   </TableCell>
                 </TableRow>
               ))}

@@ -259,7 +259,7 @@ export function SignDepositConfigCard({
 
   const formatDepositAmount = (record: SignEnvelopeDepositRecordContract): string => {
     if (record.amount !== null) {
-      return f.money(record.amount);
+      return f.money(record.amount, 'VND');
     }
     return t('formulaPendingValue', {
       percent: String(record.depositPercent ?? 0),
