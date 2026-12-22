@@ -554,9 +554,9 @@ const BRACKETED_VALUE_RE = new RegExp(
   `${BRACKETED_VALUE_OPEN}[ \\t]*(?:([0-9\\uff10-\\uff19][0-9\\uff10-\\uff19.,]{0,14}%?)[ \\t]*${BRACKETED_VALUE_CLOSE}|[a-zA-Z\\u0111\\u0110\\u2713\\u2714\\u2717\\u2718!][ \\t]*${BRACKETED_VALUE_CLOSE}(?=[ \\t]*(?:${BRACKETED_VALUE_PARTICLE}(?:[ \\t]+${BRACKETED_VALUE_PARTICLE})?[ \\t]*)?(?:$|\\n|[.!\\u3002]|\\p{Extended_Pictographic}|\\p{Regional_Indicator}|[,;:\\u2026][ \\t]*(?:$|\\n))))`,
   'giu',
 );
-// The words of order are matched on the composed form ("thôi" written as a base letter and a mark is composed first), and in any case; a text with no change is returned as it is, so the caller sees "no unwrapped reading" and skips it.
+// The words of order are matched on the composed form ("thôi" written as a base letter and a mark is composed first, through `safeNormalize`: a raw `normalize` on a flood of marks is superlinear, #11717), and in any case; a text with no change is returned as it is, so the caller sees "no unwrapped reading" and skips it.
 const unwrapBracketedValues = (source: string): string => {
-  const composed = source.normalize('NFC');
+  const composed = safeNormalize(source, 'NFC');
   const unwrapped = composed.replace(BRACKETED_VALUE_RE, (_whole, digits: string | undefined) => ` ${digits ?? '1'} `);
   return unwrapped === composed ? source : unwrapped;
 };
