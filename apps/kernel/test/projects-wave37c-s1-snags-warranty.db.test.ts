@@ -585,6 +585,53 @@ suite('Wave 37C Slice 1 (#11829): Snag Lists, Warranties, Retention Holdback, Po
       'PROJECT_WARRANTY_RETENTION_ALREADY_PROPOSED',
     );
 
+    // An expired proposal is still resubmittable via kernel.proposal.resubmit, so it MUST keep blocking
+    // duplicate requests, held/forfeited resets, voiding, and deletion.
+    await admin((c) =>
+      c.query(`UPDATE ludy_kernel.proposal SET status = 'expired' WHERE org_id = $1 AND id = $2`, [
+        orgId,
+        releaseProp.proposalId,
+      ]),
+    );
+    await expectErrorCode(
+      exec(owner, 'projects.warranty.request_retention_release', {
+        projectId,
+        warrantyId: war2.warranty.id,
+      }),
+      'PROJECT_WARRANTY_RETENTION_ALREADY_PROPOSED',
+    );
+    await expectErrorCode(
+      exec(owner, 'projects.warranty.mark_retention_status', {
+        projectId,
+        warrantyId: war2.warranty.id,
+        retentionStatus: 'held',
+      }),
+      'PROJECT_WARRANTY_RETENTION_ALREADY_PROPOSED',
+    );
+    await expectErrorCode(
+      exec(owner, 'projects.warranty.mark_retention_status', {
+        projectId,
+        warrantyId: war2.warranty.id,
+        retentionStatus: 'forfeited',
+      }),
+      'PROJECT_WARRANTY_RETENTION_ALREADY_PROPOSED',
+    );
+    await expectErrorCode(
+      exec(owner, 'projects.warranty.update', {
+        projectId,
+        warrantyId: war2.warranty.id,
+        status: 'voided',
+      }),
+      'PROJECT_WARRANTY_RETENTION_LOCKED',
+    );
+    await expectErrorCode(
+      exec(owner, 'projects.warranty.delete', {
+        projectId,
+        warrantyId: war2.warranty.id,
+      }),
+      'PROJECT_WARRANTY_RETENTION_LOCKED',
+    );
+
     // Mark retention released -> sets retentionReleasedAt and locks retention amount edits
     const released = zProjectWarrantyMutateResult.parse(
       await exec<ProjectWarrantyMutateResult>(owner, 'projects.warranty.mark_retention_status', {

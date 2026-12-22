@@ -78,7 +78,7 @@ const SNAG_COLS = TABLES.ludy_projects.project_snag;
 const WARRANTY_COLS = TABLES.ludy_projects.project_warranty;
 const VOUCHER_MAX_DIGITS = 15;
 const WARRANTY_EXPIRING_SOON_DAYS = 30;
-const RESETTABLE_PROPOSAL_STATUSES = new Set(['rejected', 'cancelled', 'expired', 'failed']);
+const RESETTABLE_PROPOSAL_STATUSES = new Set(['rejected', 'cancelled', 'failed']);
 
 const projectTarget = (input: { projectId: string }) => ({ type: 'projects.project', id: input.projectId });
 
@@ -451,13 +451,28 @@ async function assertActiveBudgetLineBelongs(
 }
 
 async function isLinkedRetentionProposalBlocking(
-  trx: Trx,
-  orgId: string,
+  ctx: Pick<QueryContext, 'trx' | 'orgId' | 'query' | 'installed' | 'appEnabled'>,
   proposalId: string | null,
 ): Promise<boolean> {
   if (proposalId === null) return false;
-  const latestStatus = await loadLatestProposalStatus(trx, orgId, proposalId);
-  return latestStatus === null || !RESETTABLE_PROPOSAL_STATUSES.has(latestStatus);
+  const latest = await loadLatestProposal(ctx.trx, ctx.orgId, proposalId);
+  if (latest === null) return true;
+  if (RESETTABLE_PROPOSAL_STATUSES.has(latest.status)) return false;
+  if (latest.status === 'executed' && (await isFinanceActive(ctx))) {
+    try {
+      const lookup = await ctx.query<string[]>('finance.documents.voided_proposals', {
+        proposalIds: [latest.id],
+      });
+      if (lookup.status === 'ok' && lookup.value.some((id) => id.toLowerCase() === latest.id.toLowerCase())) {
+        return false;
+      }
+    } catch (err) {
+      if (!(err instanceof DomainError) || (err.status !== 404 && err.status !== 403)) {
+        throw err;
+      }
+    }
+  }
+  return true;
 }
 
 async function fetchVisibleTaskIds(
@@ -684,12 +699,12 @@ async function loadOpenSnagCountByWarranty(
   return new Map(rows.map((r) => [r.warranty_id, Number(r.cnt)]));
 }
 
-async function loadLatestProposalStatus(
+async function loadLatestProposal(
   trx: Trx,
   orgId: string,
   rootProposalId: string,
-): Promise<string | null> {
-  const { rows } = await sql<{ status: string }>`
+): Promise<{ id: string; status: string } | null> {
+  const { rows } = await sql<{ id: string; status: string }>`
     WITH RECURSIVE chain(id, status, depth, created_at, path) AS (
       SELECT p.id, p.status, 0, p.created_at, ARRAY[p.id]
       FROM ludy_kernel.proposal p
@@ -704,8 +719,8 @@ async function loadLatestProposalStatus(
       WHERE c.depth < 20
         AND NOT (nxt.id = ANY(c.path))
     )
-    SELECT status FROM chain ORDER BY depth DESC, created_at DESC LIMIT 1`.execute(trx);
-  return rows[0]?.status ?? null;
+    SELECT id, status FROM chain ORDER BY depth DESC, created_at DESC LIMIT 1`.execute(trx);
+  return rows[0] ?? null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1794,6 +1809,9 @@ export const projectWarrantyUpdate = defineCommand({
       .forUpdate()
       .executeTakeFirst()) as RawWarrantyRow | undefined;
     if (!existing) throw warrantyNotFound();
+    if (existing.status === 'voided') {
+      throw new DomainError('PROJECT_WARRANTY_VOIDED', 409, 'Phiếu bảo hành đã bị hủy nên không thể chỉnh sửa');
+    }
 
     const nextStartOn = input.warrantyStartOn ?? toDateString(existing.warranty_start_on);
     const nextEndOn = input.warrantyEndOn ?? toDateString(existing.warranty_end_on);
@@ -1806,8 +1824,7 @@ export const projectWarrantyUpdate = defineCommand({
     }
 
     const proposalBlocking = await isLinkedRetentionProposalBlocking(
-      ctx.trx,
-      ctx.orgId,
+      ctx,
       existing.retention_finance_proposal_id,
     );
     const retentionLocked =
@@ -1973,8 +1990,7 @@ export const projectWarrantyDelete = defineCommand({
     if (!existing) throw warrantyNotFound();
 
     const proposalBlocking = await isLinkedRetentionProposalBlocking(
-      ctx.trx,
-      ctx.orgId,
+      ctx,
       existing.retention_finance_proposal_id,
     );
     if (
@@ -2068,7 +2084,7 @@ export const projectWarrantyRequestRetentionRelease = defineCommand({
       );
     }
 
-    if (await isLinkedRetentionProposalBlocking(ctx.trx, ctx.orgId, existing.retention_finance_proposal_id)) {
+    if (await isLinkedRetentionProposalBlocking(ctx, existing.retention_finance_proposal_id)) {
       throw new DomainError(
         'PROJECT_WARRANTY_RETENTION_ALREADY_PROPOSED',
         409,
@@ -2249,7 +2265,7 @@ export const projectWarrantyMarkRetentionStatus = defineCommand({
       (input.retentionStatus === 'held' || input.retentionStatus === 'forfeited') &&
       existing.retention_finance_proposal_id !== null
     ) {
-      if (await isLinkedRetentionProposalBlocking(ctx.trx, ctx.orgId, existing.retention_finance_proposal_id)) {
+      if (await isLinkedRetentionProposalBlocking(ctx, existing.retention_finance_proposal_id)) {
         throw new DomainError(
           'PROJECT_WARRANTY_RETENTION_ALREADY_PROPOSED',
           409,
