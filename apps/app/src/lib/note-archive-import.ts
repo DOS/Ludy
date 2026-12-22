@@ -20,6 +20,7 @@ export const MAX_ENTRY_BYTES = 5 * 1024 * 1024;
 export const MAX_TOTAL_INFLATED_BYTES = 40 * 1024 * 1024;
 export const MAX_ENTRIES = 500;
 export const MAX_IMPORT_NOTES = 500;
+export const MAX_IMPORT_BATCH_BYTES = 768 * 1024;
 export const MAX_CSV_TABLE_ROWS = 200;
 export const MAX_CSV_TABLE_COLS = 30;
 
@@ -234,14 +235,17 @@ function normalizeAndValidateEntryPath(rawBytes: Uint8Array, utf8Flag: boolean):
       return fail('UNSAFE_PATH', 'Archive entry contains path traversal segment');
     }
   }
-  const cleaned = normalized.replace(/^\.\//, '');
+  const cleaned = normalized.replace(/^(?:\.\/)+/, '');
   if (MACRO_PATH_PATTERN.test(cleaned)) {
     return fail('MACRO_BLOCKED', 'Archive contains disallowed macro project files');
   }
   return { ok: true, path: cleaned };
 }
 
-export function readArchiveEntries(bytes: Uint8Array): { ok: true; entries: ArchiveEntry[] } | NoteArchiveImportFailure {
+export function readArchiveEntries(
+  bytes: Uint8Array,
+  options: { allowSingleNestedZipCap?: boolean } = {},
+): { ok: true; entries: ArchiveEntry[] } | NoteArchiveImportFailure {
   if (bytes.byteLength === 0) return fail('EMPTY_FILE', 'Archive is empty');
   if (bytes.byteLength > MAX_ARCHIVE_BYTES) return fail('ARCHIVE_TOO_LARGE', 'Archive exceeds 25 MiB limit');
   if (bytes.byteLength < 22) return fail('INVALID_ARCHIVE', 'File is too small to be a ZIP archive');
@@ -334,8 +338,13 @@ export function readArchiveEntries(bytes: Uint8Array): { ok: true; entries: Arch
     const validatedPath = normalizeAndValidateEntryPath(rawNameBytes, (flags & 0x0800) !== 0);
     if (!validatedPath.ok) return validatedPath;
 
-    if (size > MAX_ENTRY_BYTES) {
-      return fail('ENTRY_TOO_LARGE', 'Archive entry exceeds 5 MiB uncompressed limit');
+    const isNestedZipCandidate =
+      options.allowSingleNestedZipCap === true &&
+      !validatedPath.path.endsWith('/') &&
+      fileExtensionOf(validatedPath.path) === '.zip';
+    const perEntryCap = isNestedZipCandidate ? MAX_ARCHIVE_BYTES : MAX_ENTRY_BYTES;
+    if (size > perEntryCap) {
+      return fail('ENTRY_TOO_LARGE', 'Archive entry exceeds uncompressed size limit');
     }
     declaredTotalInflated += size;
     if (declaredTotalInflated > MAX_TOTAL_INFLATED_BYTES) {
@@ -382,11 +391,12 @@ async function inflateArchiveEntry(
   bytes: Uint8Array,
   entry: ArchiveEntry,
   budget: InflateBudget,
+  maxEntryBytes = MAX_ENTRY_BYTES,
 ): Promise<{ ok: true; data: Uint8Array } | NoteArchiveImportFailure> {
   const compressed = bytes.subarray(entry.dataOffset, entry.dataOffset + entry.compressedSize);
   if (entry.method === 0) {
-    if (compressed.byteLength > MAX_ENTRY_BYTES) {
-      return fail('ENTRY_TOO_LARGE', 'Archive entry exceeds 5 MiB uncompressed limit');
+    if (compressed.byteLength > maxEntryBytes) {
+      return fail('ENTRY_TOO_LARGE', 'Archive entry exceeds uncompressed size limit');
     }
     if (budget.totalInflated + compressed.byteLength > MAX_TOTAL_INFLATED_BYTES) {
       return fail('INFLATED_TOO_LARGE', 'Archive exceeds 40 MiB total uncompressed limit');
@@ -416,9 +426,9 @@ async function inflateArchiveEntry(
       const { done, value } = await reader.read();
       if (done) break;
       entryTotal += value.byteLength;
-      if (entryTotal > MAX_ENTRY_BYTES) {
+      if (entryTotal > maxEntryBytes) {
         await reader.cancel();
-        return fail('ENTRY_TOO_LARGE', 'Archive entry exceeds 5 MiB uncompressed limit');
+        return fail('ENTRY_TOO_LARGE', 'Archive entry exceeds uncompressed size limit');
       }
       if (budget.totalInflated + entryTotal > MAX_TOTAL_INFLATED_BYTES) {
         await reader.cancel();
@@ -502,7 +512,10 @@ const ATTR_NAME_START = /[A-Za-z_]/;
 const ATTR_NAME_CHAR = /[\w.:-]/;
 const ATTR_SPACE = /\s/;
 
-function scanTagAttrs(rawTag: string): Map<string, string> {
+function scanTagAttrs(
+  rawTag: string,
+  options: { lowerCaseKeys?: boolean; allowUnquoted?: boolean } = {},
+): Map<string, string> {
   const out = new Map<string, string>();
   const len = rawTag.length;
   let at = 0;
@@ -521,21 +534,29 @@ function scanTagAttrs(rawTag: string): Map<string, string> {
     }
     i += 1;
     while (i < len && ATTR_SPACE.test(rawTag.charAt(i))) i += 1;
-    const quote = rawTag.charAt(i);
-    if (quote !== '"' && quote !== "'") {
-      at = i;
-      continue;
-    }
-    const close = rawTag.indexOf(quote, i + 1);
-    if (close < 0) {
-      at = i + 1;
-      continue;
-    }
     const rawKey = rawTag.slice(at, end);
     const colon = rawKey.indexOf(':');
     const localKey = colon >= 0 ? rawKey.slice(colon + 1) : rawKey;
-    out.set(localKey, decodeEntityChars(rawTag.slice(i + 1, close)));
-    at = close + 1;
+    const key = options.lowerCaseKeys ? localKey.toLowerCase() : localKey;
+    const quote = rawTag.charAt(i);
+    if (quote === '"' || quote === "'") {
+      const close = rawTag.indexOf(quote, i + 1);
+      if (close < 0) {
+        at = i + 1;
+        continue;
+      }
+      out.set(key, decodeEntityChars(rawTag.slice(i + 1, close)));
+      at = close + 1;
+    } else if (options.allowUnquoted && i < len) {
+      let valEnd = i;
+      while (valEnd < len && !ATTR_SPACE.test(rawTag.charAt(valEnd)) && rawTag.charAt(valEnd) !== '/' && rawTag.charAt(valEnd) !== '>') {
+        valEnd += 1;
+      }
+      out.set(key, decodeEntityChars(rawTag.slice(i, valEnd)));
+      at = valEnd;
+    } else {
+      at = i;
+    }
   }
   return out;
 }
@@ -928,7 +949,7 @@ export function convertDocxDocumentToMarkdown(
 export async function extractDocxBody(
   bytes: Uint8Array,
   filename: string,
-  options: { notebookName?: string | null; updatedAt?: string | null } = {},
+  options: { notebookName?: string | null; updatedAt?: string | null; budget?: InflateBudget } = {},
 ): Promise<{ ok: true; note: UnpackedArchiveNote } | NoteArchiveImportFailure> {
   const entriesRes = readArchiveEntries(bytes);
   if (!entriesRes.ok) return entriesRes;
@@ -940,7 +961,7 @@ export async function extractDocxBody(
     return fail('INVALID_ARCHIVE', 'DOCX archive does not contain word/document.xml');
   }
 
-  const budget: InflateBudget = { totalInflated: 0 };
+  const budget: InflateBudget = options.budget ?? { totalInflated: 0 };
   const docInflated = await inflateArchiveEntry(bytes, docEntry, budget);
   if (!docInflated.ok) return docInflated;
   const docText = safeDecodeUtf8(docInflated.data);
@@ -1039,9 +1060,11 @@ export function convertNotionCsvToTable(rawCsv: string): {
       if (text.charAt(i + 1) === '\n') i += 1;
       pushCell();
       pushRow();
+      if (rows.length >= MAX_CSV_TABLE_ROWS + 1 && truncated) break;
     } else if (ch === '\n') {
       pushCell();
       pushRow();
+      if (rows.length >= MAX_CSV_TABLE_ROWS + 1 && truncated) break;
     } else {
       cell += ch;
     }
@@ -1223,13 +1246,15 @@ function isClosingFence(line: string, fence: { char: '`' | '~'; len: number }): 
 }
 
 function isRemoteImageUrl(rawTarget: string): boolean {
-  const trimmed = rawTarget.trim().replace(/^<|>$/g, '');
+  const decoded = decodeEntityChars(rawTarget);
+  const trimmed = stripControlChars(decoded, false).trim().replace(/^<|>$/g, '');
   const token = trimmed.split(/\s+/)[0] ?? '';
   return /^(?:https?:\/\/|\/\/)/i.test(token);
 }
 
 function isUnsafeSchemeUrl(rawTarget: string): boolean {
-  const trimmed = rawTarget.trim().replace(/^<|>$/g, '');
+  const decoded = decodeEntityChars(rawTarget);
+  const trimmed = decoded.trim().replace(/^<|>$/g, '');
   const compact = stripControlChars(trimmed, false).replace(/\s+/g, '');
   return /^(?:javascript|vbscript|data):/i.test(compact);
 }
@@ -1239,12 +1264,13 @@ function sanitizeWikilinkTitle(title: string): string {
 }
 
 function stripRawHtmlRemoteImages(line: string): { line: string; stripped: number } {
-  if (!line.toLowerCase().includes('<img')) return { line, stripped: 0 };
+  const lower = line.toLowerCase();
+  if (!lower.includes('<img')) return { line, stripped: 0 };
   let out = '';
   let pos = 0;
   let stripped = 0;
   while (pos < line.length) {
-    const idx = line.toLowerCase().indexOf('<img', pos);
+    const idx = lower.indexOf('<img', pos);
     if (idx < 0) {
       out += line.slice(pos);
       break;
@@ -1261,7 +1287,7 @@ function stripRawHtmlRemoteImages(line: string): { line: string; stripped: numbe
       break;
     }
     const tagBody = line.slice(idx + 4, gt);
-    const attrs = scanTagAttrs(tagBody);
+    const attrs = scanTagAttrs(tagBody, { lowerCaseKeys: true, allowUnquoted: true });
     const src = attrs.get('src') ?? attrs.get('data-src') ?? '';
     if (isRemoteImageUrl(src) || isUnsafeSchemeUrl(src)) {
       out += line.slice(pos, idx);
@@ -1278,6 +1304,9 @@ function stripRawHtmlRemoteImages(line: string): { line: string; stripped: numbe
   }
   return { line: out, stripped };
 }
+
+const MAX_MD_LINK_LABEL_LEN = 512;
+const MAX_MD_LINK_TARGET_LEN = 2048;
 
 function rewriteMarkdownLinksAndImages(
   body: string,
@@ -1306,7 +1335,9 @@ function rewriteMarkdownLinksAndImages(
     let line = htmlCleaned.line;
     strippedRemoteImages += htmlCleaned.stripped;
 
-    if (!line.includes('](')) {
+    const lastCloseBracket = line.lastIndexOf('](');
+    const lastCloseParen = lastCloseBracket >= 0 ? line.lastIndexOf(')') : -1;
+    if (lastCloseBracket < 0 || lastCloseParen <= lastCloseBracket + 1) {
       lines[lineIdx] = line;
       continue;
     }
@@ -1314,6 +1345,10 @@ function rewriteMarkdownLinksAndImages(
     let out = '';
     let i = 0;
     while (i < line.length) {
+      if (i > lastCloseBracket) {
+        out += line.slice(i);
+        break;
+      }
       const ch = line.charAt(i);
       if (ch === '`') {
         let ticks = 1;
@@ -1334,14 +1369,22 @@ function rewriteMarkdownLinksAndImages(
       const isLink = ch === '[' && line.charAt(i + 1) !== '[';
       if (isImage || isLink) {
         const bracketStart = isImage ? i + 1 : i;
-        const closeBracket = line.indexOf(']', bracketStart + 1);
+        const labelLimit = Math.min(line.length, bracketStart + 1 + MAX_MD_LINK_LABEL_LEN);
+        let closeBracket = -1;
+        for (let k = bracketStart + 1; k < labelLimit; k += 1) {
+          if (line.charAt(k) === ']') {
+            closeBracket = k;
+            break;
+          }
+        }
         if (closeBracket > bracketStart && line.charAt(closeBracket + 1) === '(') {
-          // Find matching ')' allowing one level of balanced parentheses in filenames.
+          // Find matching ')' within bounded target length to stay O(n) on adversarial lines.
           let depth = 1;
           let p = closeBracket + 2;
-          while (p < line.length && depth > 0) {
+          const targetLimit = Math.min(lastCloseParen + 1, closeBracket + 2 + MAX_MD_LINK_TARGET_LEN);
+          while (p < targetLimit && depth > 0) {
             const pc = line.charAt(p);
-            if (pc === '\\' && p + 1 < line.length) {
+            if (pc === '\\' && p + 1 < targetLimit) {
               p += 2;
               continue;
             }
@@ -1426,6 +1469,9 @@ export function normalizeImportedMarkdown(
   if (rawText.includes('\u0000')) {
     return fail('INVALID_UTF8', 'Markdown file contains disallowed NUL bytes');
   }
+  if (rawText.length > NOTE_BODY_MAX * 4) {
+    return fail('NOTE_TOO_LONG', 'Markdown file exceeds maximum allowed length');
+  }
   const meta = extractFrontmatter(rawText.replace(/^\uFEFF/, ''));
   const stemTitle = cleanSingleLine(stripNotionIdSuffix(fileStemOf(filename)), NOTE_TITLE_MAX);
   const title = meta.title ?? (stemTitle || firstMarkdownHeading(meta.body) || 'Untitled note');
@@ -1495,7 +1541,7 @@ export async function unpackNotionArchive(
   depth = 0,
   budget: InflateBudget = { totalInflated: 0 },
 ): Promise<NoteArchiveUnpackResult> {
-  const entriesRes = readArchiveEntries(bytes);
+  const entriesRes = readArchiveEntries(bytes, { allowSingleNestedZipCap: depth === 0 });
   if (!entriesRes.ok) return entriesRes;
 
   const fileEntries = entriesRes.entries.filter((e) => !e.isDirectory && !isIgnoredArchivePath(e.name));
@@ -1509,12 +1555,19 @@ export async function unpackNotionArchive(
   });
   const nestedZipEntries = fileEntries.filter((e) => fileExtensionOf(e.name) === '.zip');
 
-  // Real Notion workspace exports wrap content inside one inner Export-<uuid>.zip.
-  // Allow exactly one bounded nesting level while enforcing the shared inflation budget and all guards.
+  // Real Notion workspace exports wrap content inside one inner Export-<uuid>.zip (up to 25 MiB).
+  // Allow exactly one bounded nesting level while enforcing the shared 40 MiB inflation budget and all guards.
   if (mdOrCsvEntries.length === 0 && nestedZipEntries.length === 1 && depth === 0) {
-    const innerInflated = await inflateArchiveEntry(bytes, nestedZipEntries[0]!, budget);
+    const innerInflated = await inflateArchiveEntry(bytes, nestedZipEntries[0]!, budget, MAX_ARCHIVE_BYTES);
     if (!innerInflated.ok) return innerInflated;
     return unpackNotionArchive(innerInflated.data, depth + 1, budget);
+  }
+
+  // Reject any non-wrapper oversized .zip entries that exceeded MAX_ENTRY_BYTES.
+  for (const zipEntry of nestedZipEntries) {
+    if (zipEntry.size > MAX_ENTRY_BYTES) {
+      return fail('ENTRY_TOO_LARGE', 'Archive entry exceeds 5 MiB uncompressed limit');
+    }
   }
 
   if (mdOrCsvEntries.length === 0) {
@@ -1576,8 +1629,10 @@ export async function unpackNotionArchive(
     const relPath = strippedPathOf(entry.name);
     const stem = fileStemOf(relPath);
     const stemTitle = cleanSingleLine(stripNotionIdSuffix(stem), NOTE_TITLE_MAX);
-    const frontmatterTitle = kind === 'markdown' ? extractFrontmatter(decoded.text).title : null;
-    const title = frontmatterTitle ?? (stemTitle || (kind === 'markdown' ? firstMarkdownHeading(decoded.text) : null) || 'Untitled note');
+    const frontmatter = kind === 'markdown' ? extractFrontmatter(decoded.text) : null;
+    const title =
+      frontmatter?.title ??
+      (stemTitle || (frontmatter !== null ? firstMarkdownHeading(frontmatter.body) : null) || 'Untitled note');
     const notebookName = notebookNameFromRelativePath(relPath);
 
     staged.push({
@@ -1707,18 +1762,27 @@ export async function unpackImportedFiles(files: readonly ImportFileInput[]): Pr
     updatedAt: string | null;
   }> = [];
 
+  const sharedBudget: InflateBudget = { totalInflated: 0 };
+
   for (const file of textFiles) {
     if (file.bytes.byteLength > MAX_ENTRY_BYTES) {
       return fail('ENTRY_TOO_LARGE', `File "${file.name}" exceeds the 5 MiB per-file limit`);
     }
+    sharedBudget.totalInflated += file.bytes.byteLength;
+    if (sharedBudget.totalInflated > MAX_TOTAL_INFLATED_BYTES) {
+      return fail('INFLATED_TOO_LARGE', 'Selected files exceed the 40 MiB total limit');
+    }
     const decoded = safeDecodeUtf8(file.bytes);
     if (!decoded.ok) return decoded;
-    const relPath = (file.relativePath || file.name).replace(/\\/g, '/').replace(/^\.\//, '');
+    const relPath = (file.relativePath || file.name).replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
     const stem = fileStemOf(relPath);
     const meta = extractFrontmatter(decoded.text);
     const title = meta.title ?? (cleanSingleLine(stripNotionIdSuffix(stem), NOTE_TITLE_MAX) || firstMarkdownHeading(meta.body) || 'Untitled note');
     const notebookName = notebookNameFromRelativePath(relPath);
-    const updatedAt = file.lastModified !== undefined ? sanitizeIsoTimestamp(new Date(file.lastModified).toISOString()) : null;
+    const updatedAt =
+      file.lastModified !== undefined && Number.isFinite(file.lastModified)
+        ? sanitizeIsoTimestamp(new Date(file.lastModified).toISOString())
+        : null;
 
     decodedTexts.push({ file, relPath, rawText: decoded.text, notebookName, updatedAt });
     pathToTitle.set(relPath.toLowerCase(), title);
@@ -1746,10 +1810,13 @@ export async function unpackImportedFiles(files: readonly ImportFileInput[]): Pr
   }
 
   for (const file of docxFiles) {
-    const relPath = (file.relativePath || file.name).replace(/\\/g, '/').replace(/^\.\//, '');
+    const relPath = (file.relativePath || file.name).replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
     const notebookName = notebookNameFromRelativePath(relPath);
-    const updatedAt = file.lastModified !== undefined ? sanitizeIsoTimestamp(new Date(file.lastModified).toISOString()) : null;
-    const extracted = await extractDocxBody(file.bytes, file.name, { notebookName, updatedAt });
+    const updatedAt =
+      file.lastModified !== undefined && Number.isFinite(file.lastModified)
+        ? sanitizeIsoTimestamp(new Date(file.lastModified).toISOString())
+        : null;
+    const extracted = await extractDocxBody(file.bytes, file.name, { notebookName, updatedAt, budget: sharedBudget });
     if (!extracted.ok) return extracted;
     notes.push(extracted.note);
   }
@@ -1777,6 +1844,9 @@ export async function readBrowserFilesForImport(
 ): Promise<{ ok: true; files: ImportFileInput[] } | NoteArchiveImportFailure> {
   const list = Array.from(fileList);
   if (list.length === 0) return fail('EMPTY_FILE', 'No files selected');
+  if (list.length > MAX_IMPORT_NOTES) {
+    return fail('TOO_MANY_ENTRIES', `Cannot import more than ${MAX_IMPORT_NOTES} files at once`);
+  }
 
   let totalBytes = 0;
   for (const file of list) {
@@ -1913,15 +1983,33 @@ export function buildArchiveDryRunPreview(
     duplicateTitles,
     strippedRemoteImages: unpacked.strippedRemoteImages,
     warnings: unpacked.warnings,
-    batchCount: Math.max(1, Math.ceil(unpacked.notes.length / MARKDOWN_IMPORT_MAX_NOTES)),
+    batchCount: Math.max(1, chunkImportNotes(unpacked.notes).length),
   };
 }
 
-export function chunkImportNotes<T>(notes: readonly T[], batchSize = MARKDOWN_IMPORT_MAX_NOTES): T[][] {
-  const size = Math.max(1, Math.min(batchSize, MARKDOWN_IMPORT_MAX_NOTES));
+const utf8Encoder = new TextEncoder();
+
+export function chunkImportNotes<T>(
+  notes: readonly T[],
+  batchSize = MARKDOWN_IMPORT_MAX_NOTES,
+  maxBatchBytes = MAX_IMPORT_BATCH_BYTES,
+): T[][] {
+  const maxCount = Math.max(1, Math.min(batchSize, MARKDOWN_IMPORT_MAX_NOTES));
+  const maxBytes = Math.max(1024, maxBatchBytes);
   const chunks: T[][] = [];
-  for (let i = 0; i < notes.length; i += size) {
-    chunks.push(notes.slice(i, i + size));
+  let current: T[] = [];
+  let currentBytes = 256; // Reserve envelope headroom for sourceKind, targetNotebookId, idempotencyKey.
+
+  for (const note of notes) {
+    const noteBytes = utf8Encoder.encode(JSON.stringify(note)).byteLength + 16;
+    if (current.length > 0 && (current.length >= maxCount || currentBytes + noteBytes > maxBytes)) {
+      chunks.push(current);
+      current = [];
+      currentBytes = 256;
+    }
+    current.push(note);
+    currentBytes += noteBytes;
   }
+  if (current.length > 0) chunks.push(current);
   return chunks;
 }

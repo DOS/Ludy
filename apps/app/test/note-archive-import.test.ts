@@ -10,10 +10,12 @@ import { deflateRawSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { en as enMessages } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
+import { resolveStableBatchKeys } from '../src/components/notes/note-archive-import-dialog.tsx';
 import {
   MAX_ARCHIVE_BYTES,
   MAX_ENTRIES,
   MAX_ENTRY_BYTES,
+  MAX_IMPORT_BATCH_BYTES,
   MAX_TOTAL_INFLATED_BYTES,
   buildArchiveDryRunPreview,
   chunkImportNotes,
@@ -222,6 +224,43 @@ describe('Wave 37D Slice 1 (#11750): fail-closed archive security guards', () =>
     const entityOnly = convertDocxDocumentToMarkdown('<w:document><!ENTITY a "boom"><w:body/></w:document>');
     expect(entityOnly.ok).toBe(false);
     if (!entityOnly.ok) expect(entityOnly.code).toBe('UNSAFE_DOCTYPE');
+  });
+
+  it('enforces shared 40 MiB inflation budget across multi-file DOCX drops', async () => {
+    // 11 DOCX files x 4 MiB each = 44 MiB total inflated > 40 MiB cap, while raw zip bytes stay tiny.
+    const bigText = 'A'.repeat(4 * 1024 * 1024);
+    const docx = buildZip([
+      {
+        name: 'word/document.xml',
+        data: enc.encode(`<w:document><w:body><w:p><w:r><w:t>${bigText}</w:t></w:r></w:p></w:body></w:document>`),
+        method: 8,
+        declaredSize: 100,
+      },
+    ]);
+    const files = Array.from({ length: 11 }, (_, i) => ({
+      name: `doc-${i}.docx`,
+      bytes: docx,
+    }));
+    const res = await unpackImportedFiles(files);
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.code).toBe('INFLATED_TOO_LARGE');
+  });
+
+  it('strips uppercase, unquoted, and entity-encoded remote images and unsafe schemes without quadratic stalls', () => {
+    const adversarial =
+      '<img SRC="https://tracker.example/upper.gif" alt="Upper" /> ' +
+      '<img src=https://tracker.example/unquoted.gif alt=Unquoted> ' +
+      '![ent](&#104;ttps://tracker.example/ent.png) ' +
+      '[bad](javascript&#58;alert(1)) ' +
+      '['.repeat(5000);
+    const res = normalizeImportedMarkdown(adversarial, 'Security.md');
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.strippedRemoteImages).toBe(3);
+    expect(res.note.body).not.toContain('tracker.example');
+    expect(res.note.body).not.toContain('javascript');
+    expect(res.note.body).toContain('[Image: Upper]');
+    expect(res.note.body).toContain('[Image: Unquoted]');
   });
 });
 
@@ -434,6 +473,32 @@ describe('Wave 37D Slice 1 (#11750): DOCX, Notion ZIP, CSV, and Markdown convers
 
     const chunks = chunkImportNotes(notes);
     expect(chunks.map((c) => c.length)).toEqual([200, 200, 50]);
+
+    // Byte-aware chunking keeps large multibyte Vietnamese notes well under the 1 MiB RPC body limit.
+    const largeVnNotes = Array.from({ length: 12 }, (_, i) => ({
+      title: `Quy trình vận hành doanh nghiệp số ${i}`,
+      body: 'Đoạn văn bản tiếng Việt có dấu đầy đủ để kiểm tra kích thước UTF-8. '.repeat(1400),
+      tags: ['quy-trình'],
+      notebookName: 'Sổ tay vận hành',
+      createdAt: null,
+      updatedAt: null,
+    }));
+    const vnChunks = chunkImportNotes(largeVnNotes);
+    expect(vnChunks.length).toBeGreaterThan(1);
+    for (const chunk of vnChunks) {
+      const serializedBytes = enc.encode(JSON.stringify({ sourceKind: 'markdown', notes: chunk })).byteLength;
+      expect(serializedBytes).toBeLessThanOrEqual(MAX_IMPORT_BATCH_BYTES + 2048);
+      expect(serializedBytes).toBeLessThan(1024 * 1024);
+    }
+
+    // Stable per-batch idempotency keys reuse keys across retries and regenerate when options/files change.
+    let seq = 0;
+    const makeKey = () => `key-${++seq}`;
+    const firstTry = resolveStableBatchKeys(null, 'org:1:auto:false:false', 2, makeKey);
+    const retryAfterBatch2Fail = resolveStableBatchKeys(firstTry, 'org:1:auto:false:false', 2, makeKey);
+    expect(retryAfterBatch2Fail.keys).toEqual(['key-1', 'key-2']);
+    const optionsChanged = resolveStableBatchKeys(retryAfterBatch2Fail, 'org:1:auto:false:true', 2, makeKey);
+    expect(optionsChanged.keys).toEqual(['key-3', 'key-4']);
   });
 
   it('satisfies Gate T12 banned-parser checks and VI/EN i18n parity with zero em dashes', () => {

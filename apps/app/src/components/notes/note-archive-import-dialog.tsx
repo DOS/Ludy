@@ -58,6 +58,22 @@ interface ArchiveUploadVars {
   targetNotebookId: string | null;
   ignoreFileNotebooks: boolean;
   skipDuplicates: boolean;
+  batchKeys: readonly string[];
+}
+
+export function resolveStableBatchKeys(
+  cache: { signature: string; keys: string[] } | null,
+  signature: string,
+  batchCount: number,
+  keyFactory: () => string = randomBatchKey,
+): { signature: string; keys: string[] } {
+  if (cache !== null && cache.signature === signature && cache.keys.length === batchCount) {
+    return cache;
+  }
+  return {
+    signature,
+    keys: Array.from({ length: batchCount }, () => keyFactory()),
+  };
 }
 
 function randomBatchKey(): string {
@@ -127,6 +143,8 @@ export function NoteArchiveImportDialog(props: NoteArchiveImportDialogProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const fileReadSeq = useRef(0);
   const prevOpen = useRef(false);
+  const unpackedSeqRef = useRef(0);
+  const batchKeysRef = useRef<{ signature: string; keys: string[] } | null>(null);
 
   const initialTarget = props.defaultNotebookId ?? 'auto';
   const [selectedLabel, setSelectedLabel] = useState<string | null>(null);
@@ -151,6 +169,7 @@ export function NoteArchiveImportDialog(props: NoteArchiveImportDialogProps) {
       setTargetValue(initialTarget);
       setSkipDuplicates(false);
       setBatchProgress(null);
+      batchKeysRef.current = null;
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
   }, [props.open, initialTarget]);
@@ -197,7 +216,7 @@ export function NoteArchiveImportDialog(props: NoteArchiveImportDialogProps) {
             targetNotebookId: vars.targetNotebookId,
             ignoreFileNotebooks: vars.ignoreFileNotebooks,
             skipDuplicates: vars.skipDuplicates,
-            idempotencyKey: randomBatchKey(),
+            idempotencyKey: vars.batchKeys[idx] ?? randomBatchKey(),
           });
           importedNotes += batchResult.importedNotes;
           createdNotebooks += batchResult.createdNotebooks;
@@ -206,7 +225,11 @@ export function NoteArchiveImportDialog(props: NoteArchiveImportDialogProps) {
           noteIds.push(...batchResult.noteIds);
           for (const nbId of batchResult.notebookIds) notebookIdSet.add(nbId);
         } catch (err) {
-          if (importedNotes > 0 && isSameOrgContext(vars.originSlug, activeSlugRef)) {
+          if (
+            importedNotes > 0 &&
+            isSameOrgContext(vars.originSlug, activeSlugRef) &&
+            getCacheEpoch(queryClient) === vars.originEpoch
+          ) {
             void refreshNotes();
           }
           throw err;
@@ -276,6 +299,8 @@ export function NoteArchiveImportDialog(props: NoteArchiveImportDialogProps) {
         setParseError(t(resolveArchiveErrorKey(unpackedRes.code)));
         return;
       }
+      unpackedSeqRef.current += 1;
+      batchKeysRef.current = null;
       setUnpacked(unpackedRes);
     } catch {
       if (fileReadSeq.current === seq) {
@@ -308,13 +333,19 @@ export function NoteArchiveImportDialog(props: NoteArchiveImportDialogProps) {
   const handleConfirm = () => {
     if (!unpacked) return;
     const targetNotebookId = targetValue !== 'auto' && targetValue !== 'unfiled' ? targetValue : null;
+    const ignoreFileNotebooks = targetValue === 'unfiled';
+    const batchCount = Math.max(1, chunkImportNotes(unpacked.notes, MARKDOWN_IMPORT_MAX_NOTES).length);
+    const signature = `${props.slug}:${unpackedSeqRef.current}:${targetNotebookId ?? 'auto'}:${ignoreFileNotebooks}:${skipDuplicates}`;
+    const stable = resolveStableBatchKeys(batchKeysRef.current, signature, batchCount);
+    batchKeysRef.current = stable;
     upload.mutate({
       originSlug: props.slug,
       originEpoch: getCacheEpoch(queryClient),
       unpacked,
       targetNotebookId,
-      ignoreFileNotebooks: targetValue === 'unfiled',
+      ignoreFileNotebooks,
       skipDuplicates,
+      batchKeys: stable.keys,
     });
   };
 
@@ -343,11 +374,15 @@ export function NoteArchiveImportDialog(props: NoteArchiveImportDialogProps) {
                 id={fileInputId}
                 type="file"
                 multiple
+                tabIndex={-1}
+                disabled={upload.isPending}
                 accept=".zip,.md,.markdown,.txt,.docx,application/zip,text/markdown,text/plain,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                 data-testid="archive-import-file-input"
                 className="sr-only"
                 onChange={(e) => {
-                  void handleSelectedFiles(e.target.files);
+                  const picked = e.target.files ? Array.from(e.target.files) : [];
+                  e.target.value = '';
+                  void handleSelectedFiles(picked);
                 }}
               />
               <ProjectIcon name="upload" className="size-5 text-subtle-foreground" />
