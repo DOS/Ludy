@@ -355,18 +355,18 @@ export function sanitizePastedJoinUrl(raw: string | undefined | null): string | 
 }
 
 export function resolveHelperExePath(
-  options: {
+  rawOptions: {
     isPackaged?: boolean;
     resourcesPath?: string;
     platform?: NodeJS.Platform;
     exists?: (path: string) => boolean;
   } = {},
 ): string | null {
-  if (!isRecordObject(options)) return null;
-  const platformRead = readOwnProperty(options, 'platform');
-  const existsRead = readOwnProperty(options, 'exists');
-  const isPackagedRead = readOwnProperty(options, 'isPackaged');
-  const resourcesPathRead = readOwnProperty(options, 'resourcesPath');
+  if (!isRecordObject(rawOptions)) return null;
+  const platformRead = readOwnProperty(rawOptions, 'platform');
+  const existsRead = readOwnProperty(rawOptions, 'exists');
+  const isPackagedRead = readOwnProperty(rawOptions, 'isPackaged');
+  const resourcesPathRead = readOwnProperty(rawOptions, 'resourcesPath');
   if (!platformRead.ok || !existsRead.ok || !isPackagedRead.ok || !resourcesPathRead.ok) {
     return null;
   }
@@ -388,10 +388,18 @@ export function resolveHelperExePath(
   if (isPackagedRead.present && isPackagedRead.value !== undefined && typeof isPackagedRead.value !== 'boolean') {
     return null;
   }
-  if (isPackagedRead.present && isPackagedRead.value === true) {
-    if (!resourcesPathRead.present || !isValidHelperPath(resourcesPathRead.value, 'win32')) return null;
-    const unpacked = join(resourcesPathRead.value, 'app.asar.unpacked', 'bin', 'ludy-wasapi-loopback.exe');
-    return safeExists(exists, unpacked) ? unpacked : null;
+  const options = {
+    isPackaged: isPackagedRead.present ? isPackagedRead.value : undefined,
+    resourcesPath: resourcesPathRead.present ? resourcesPathRead.value : undefined,
+  };
+  if (options.isPackaged === true) {
+    if (!isValidHelperPath(options.resourcesPath, 'win32')) return null;
+    const unpacked = join(options.resourcesPath, 'app.asar.unpacked', 'bin', 'ludy-wasapi-loopback.exe');
+    try {
+      return exists(unpacked) ? unpacked : null;
+    } catch {
+      return null;
+    }
   }
   const candidates = [
     fileURLToPath(new URL('../../bin/ludy-wasapi-loopback.exe', import.meta.url)),
