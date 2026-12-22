@@ -87,7 +87,7 @@ const MAX_NOTICE_TEXT_CP = 160;
 // Work bounds: a longer raw text is cut before any regex, NFC or segmenter pass, and only the first config problems are read.
 const MAX_RAW_TEXT_UTF16 = 4_096;
 const MAX_CONFIG_PROBLEM_SCAN = 32;
-// The longest real emoji sequences are about 10 code points; a longer cluster (stacked marks) may be cut inside.
+// No real emoji part or letter comes near this many code points; a longer one is stacked marks and may be cut inside.
 const MAX_CLUSTER_CP = 16;
 const CONTROL_WHITESPACE_RE = /[\t\n\r\v\f\u0085\u2028\u2029]+/g;
 // Strip C0/C1 controls, lone surrogates, Unicode format chars (\p{Cf}) except emoji ZWJ (\u200D),
@@ -135,8 +135,7 @@ function takePrefix(text: string, max: number, measure: Measure): string {
       used += size;
       continue;
     }
-    const codePoints = Array.from(cluster);
-    const parts = codePoints.length > MAX_CLUSTER_CP ? codePoints : cluster.split(/(?=\u200D)/u);
+    const parts = cluster.split(/(?=\u200D)/u).flatMap((part) => (codePointLength(part) > MAX_CLUSTER_CP ? Array.from(part) : [part]));
     for (const part of parts) {
       const partSize = measure(part);
       if (used + partSize > max) break;
@@ -163,7 +162,7 @@ function truncateClean(clean: string, limit: number, measure: Measure): string {
 // Drops the last grapheme, which the raw cut may have split, unless it is the only one.
 function dropLastGrapheme(text: string): string {
   const clusters = Array.from(graphemes(text));
-  return clusters.length > 1 ? clusters.slice(0, -1).join('').trimEnd() : text;
+  return clusters.length > 1 ? clusters.slice(0, -1).join('') : text;
 }
 
 export function sanitizeTrayText(raw: string | null | undefined, maxCodePoints?: number | undefined): string {
@@ -176,8 +175,8 @@ export function sanitizeTrayText(raw: string | null | undefined, maxCodePoints?:
     .replace(NON_EMOJI_ZWJ_RE, '')
     .normalize('NFC')
     .replace(/\s+/gu, ' ')
-    .trim();
-  const clean = cut ? dropLastGrapheme(text) : text;
+    .trimStart();
+  const clean = (cut ? dropLastGrapheme(text) : text).trimEnd();
   if (clean.length === 0 || maxCodePoints === undefined) return clean;
   if (typeof maxCodePoints !== 'number' || !Number.isFinite(maxCodePoints)) return '';
   const limit = Math.floor(maxCodePoints);

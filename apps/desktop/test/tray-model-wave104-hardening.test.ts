@@ -154,6 +154,13 @@ describe('grapheme-safe truncation (#11532)', () => {
     }
   });
 
+  it('cuts an over-long ZWJ chain between its parts too', () => {
+    const kiss = '👩🏽\u200D❤\uFE0F\u200D💋\u200D👨🏿';
+    const parts = `${kiss}\u200D${kiss}`.split('\u200D');
+    const prefixes = new Set(parts.map((_, i) => `${parts.slice(0, i + 1).join('\u200D')}...`));
+    for (let limit = 5; limit <= 20; limit += 1) expect(prefixes.has(sanitizeTrayText(`${parts.join('\u200D')}${'🎉'.repeat(9)}`, limit).replace(/🎉+/u, ''))).toBe(true);
+  });
+
   it('still shows text that opens with an abusive stack of marks, within the limit', () => {
     const cut = sanitizeTrayText(`q${'\u0301'.repeat(500)} Lỗi`, 40);
     expect(cut.startsWith('q')).toBe(true);
@@ -163,9 +170,9 @@ describe('grapheme-safe truncation (#11532)', () => {
   it('keeps flags in a recording title whole, with the clock in the tooltip', () => {
     const spec = describeTray({
       ...baseModel,
-      capture: { ...baseCapture, phase: 'recording', meetingTitle: `A${FLAG.repeat(40)}`, elapsedMs: 5_000 },
+      capture: { ...baseCapture, phase: 'recording', meetingTitle: FLAG.repeat(40), elapsedMs: 5_000 },
     });
-    expect(labels(spec.items)[0]).toBe(`Đang ghi âm A${FLAG.repeat(18)}... (00:05)`);
+    expect(labels(spec.items)[0]).toBe(`Đang ghi âm ${FLAG.repeat(18)}... (00:05)`);
     expect(spec.tooltip.isWellFormed()).toBe(true);
     expect(spec.tooltip.length).toBeLessThanOrEqual(127);
   });
@@ -177,6 +184,7 @@ describe('grapheme-safe truncation (#11532)', () => {
     });
 
     it('keeps the same clusters whole', async () => {
+      sanitizeTrayText(FLAG.repeat(20), 10); // the module imported above builds its segmenter before Intl is replaced
       vi.stubGlobal('Intl', { Segmenter: undefined });
       vi.resetModules();
       const fallback = await import('../src/tray-model.ts');
@@ -220,6 +228,7 @@ describe('bounded scans (#11532)', () => {
     expect(sanitizeTrayText('a'.repeat(5_000_000)).length).toBeLessThanOrEqual(4_096);
     expect(sanitizeTrayText(`Lỗi ${'x'.repeat(5_000_000)}`, 20)).toBe(`Lỗi ${'x'.repeat(13)}...`);
     expect(sanitizeTrayText(`${'\u200B'.repeat(4_096)}ẩn`)).toBe('');
+    expect(sanitizeTrayText(`Lỗi${' '.repeat(5_000)}`)).toBe('Lỗi');
     expect(sanitizeTrayText(`a${'🇻🇳'.repeat(3_000)}`)).toMatch(/^a(?:🇻🇳)+$/u);
   });
 
