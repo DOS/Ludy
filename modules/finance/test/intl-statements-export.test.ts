@@ -252,8 +252,9 @@ describe('International Financial Statements Export (#11830)', () => {
 
     const badRow1 = bsRows.find((r) => r[1] === "'@9999");
     expect(badRow1?.[0]).toBe("'=SUM(A1:A9), \tBad Party");
+    // XML parsers normalize bare CR (\r) to LF (\n) on read-back; the leading quote stays intact.
     const badRow2 = bsRows.find((r) => r[1] === '9998');
-    expect(badRow2?.[0]).toBe("'\rCarriage Account");
+    expect(badRow2?.[0]).toBe("'\nCarriage Account");
 
     // Verify no text cell in the workbook starts with a raw formula trigger.
     for (const sheet of wb.worksheets) {

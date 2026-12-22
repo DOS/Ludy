@@ -197,8 +197,8 @@ export function buildInternationalStatementsPrintHtml(input: InternationalStatem
   const cfTitle = cf ? (isEn ? cf.titleEn : cf.titleVi) : '';
 
   const bsBadgeCls = bs.balanced
-    ? 'badge badge-ok inline-block rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800'
-    : 'badge badge-warn inline-block rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800';
+    ? 'badge badge-ok inline-block rounded-full border border-success/40 bg-success/10 px-2 py-0.5 text-[11px] font-semibold text-success'
+    : 'badge badge-warn inline-block rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-[11px] font-semibold text-warning';
 
   const bsHtml = `
 <section class="statement mb-6">
@@ -253,8 +253,8 @@ export function buildInternationalStatementsPrintHtml(input: InternationalStatem
 </section>`;
 
   const cfBadgeCls = cf?.balanced
-    ? 'badge badge-ok inline-block rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800'
-    : 'badge badge-warn inline-block rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800';
+    ? 'badge badge-ok inline-block rounded-full border border-success/40 bg-success/10 px-2 py-0.5 text-[11px] font-semibold text-success'
+    : 'badge badge-warn inline-block rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-[11px] font-semibold text-warning';
 
   const cfHtml = cf
     ? `
@@ -299,39 +299,39 @@ ${links}
 <style>
 @page { size: A4; margin: 14mm; }
 * { box-sizing: border-box; }
-body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #111827; background: #ffffff; margin: 0; padding: 20px; font-size: 12px; line-height: 1.45; }
-.hint { border: 1px dashed #9ca3af; background: #f9fafb; padding: 8px 12px; margin-bottom: 14px; border-radius: 6px; font-size: 12px; }
-.draft { border: 1px solid #f59e0b; background: #fffbeb; color: #92400e; padding: 8px 12px; margin-bottom: 16px; border-radius: 6px; font-weight: 600; }
-header { border-bottom: 2px solid #111827; padding-bottom: 12px; margin-bottom: 20px; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: CanvasText; background: Canvas; margin: 0; padding: 20px; font-size: 12px; line-height: 1.45; }
+.hint { border: 1px dashed color-mix(in srgb, currentColor 35%, transparent); background: color-mix(in srgb, currentColor 4%, transparent); padding: 8px 12px; margin-bottom: 14px; border-radius: 6px; font-size: 12px; }
+.draft { border: 1px solid color-mix(in srgb, currentColor 40%, transparent); background: color-mix(in srgb, currentColor 6%, transparent); padding: 8px 12px; margin-bottom: 16px; border-radius: 6px; font-weight: 600; }
+header { border-bottom: 2px solid currentColor; padding-bottom: 12px; margin-bottom: 20px; }
 header h1 { margin: 0 0 8px; font-size: 18px; }
 dl.meta { display: grid; grid-template-columns: 150px 1fr; gap: 3px 12px; margin: 0; }
-dl.meta dt { color: #4b5563; }
+dl.meta dt { opacity: 0.72; }
 dl.meta dd { margin: 0; }
 section.statement { margin-bottom: 24px; }
 .statement-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 8px; }
 .statement-head h2 { margin: 0; font-size: 15px; }
-.sub { margin: 2px 0 0; color: #4b5563; font-size: 11px; }
-.badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
-.badge-ok { background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; }
-.badge-warn { background: #fffbeb; color: #92400e; border: 1px solid #fcd34d; }
-.warning-box { border: 1px solid #fcd34d; background: #fffbeb; color: #92400e; padding: 8px 10px; margin-bottom: 10px; border-radius: 6px; }
+.sub { margin: 2px 0 0; opacity: 0.72; font-size: 11px; }
+.badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid color-mix(in srgb, currentColor 30%, transparent); }
+.badge-ok { background: color-mix(in srgb, currentColor 6%, transparent); }
+.badge-warn { background: color-mix(in srgb, currentColor 10%, transparent); }
+.warning-box { border: 1px solid color-mix(in srgb, currentColor 35%, transparent); background: color-mix(in srgb, currentColor 6%, transparent); padding: 8px 10px; margin-bottom: 10px; border-radius: 6px; }
 .warning-box ul { margin: 4px 0 0; padding-left: 18px; }
 table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-th, td { border-bottom: 1px solid #e5e7eb; padding: 5px 8px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
-thead th { background: #f3f4f6; border-top: 1px solid #9ca3af; border-bottom: 1px solid #9ca3af; font-weight: 600; }
+th, td { border-bottom: 1px solid color-mix(in srgb, currentColor 18%, transparent); padding: 5px 8px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+thead th { background: color-mix(in srgb, currentColor 6%, transparent); border-top: 1px solid color-mix(in srgb, currentColor 35%, transparent); border-bottom: 1px solid color-mix(in srgb, currentColor 35%, transparent); font-weight: 600; }
 .w-acct { width: 18%; }
 .w-amt { width: 24%; }
 .indent { padding-left: 20px; }
-.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; color: #4b5563; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; opacity: 0.78; }
 .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-tr.section-head td { background: #f9fafb; font-weight: 600; padding-top: 8px; }
-tr.subtotal td { font-weight: 600; border-top: 1px solid #9ca3af; }
-tr.grand-total td { font-weight: 700; border-top: 1.5px solid #111827; border-bottom: 2px solid #111827; background: #f9fafb; }
+tr.section-head td { background: color-mix(in srgb, currentColor 4%, transparent); font-weight: 600; padding-top: 8px; }
+tr.subtotal td { font-weight: 600; border-top: 1px solid color-mix(in srgb, currentColor 35%, transparent); }
+tr.grand-total td { font-weight: 700; border-top: 1.5px solid currentColor; border-bottom: 2px solid currentColor; background: color-mix(in srgb, currentColor 4%, transparent); }
 footer.signatures { margin-top: 28px; page-break-inside: avoid; }
 footer.signatures .date { text-align: right; font-style: italic; margin-bottom: 12px; }
 footer.signatures .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; text-align: center; }
 footer.signatures .role { font-weight: 600; }
-footer.signatures .sig-hint { font-style: italic; color: #6b7280; font-size: 11px; margin-top: 2px; }
+footer.signatures .sig-hint { font-style: italic; opacity: 0.72; font-size: 11px; margin-top: 2px; }
 @media print {
   body { padding: 0; }
   .hint { display: none; }
