@@ -17253,9 +17253,9 @@ export function createRpcHandler(
               let effectivePassphrase = pkcs12Passphrase;
               if (!effectivePrivateKeyPem && certPem && !rest.clearCredential) {
                 const existingSys = await runtime.query<SignSealConfigSystemRecord | null>(
-                  'sign.seal_config.system_get',
+                  'sign.seal_config.admin_sealed_get',
                   {},
-                  { actor: { type: 'system', component: 'sign.seal_config.merge_pkcs12' }, orgId },
+                  { actor, orgId },
                 );
                 if (
                   existingSys &&
@@ -17303,9 +17303,9 @@ export function createRpcHandler(
               }
             } else if (rest.mode === 'csc') {
               const existingSys = await runtime.query<SignSealConfigSystemRecord | null>(
-                'sign.seal_config.system_get',
+                'sign.seal_config.admin_sealed_get',
                 {},
-                { actor: { type: 'system', component: 'sign.seal_config.merge_csc' }, orgId },
+                { actor, orgId },
               );
               const nextNormalizedCscUrl =
                 safeCscUrl !== undefined ? safeCscUrl : (existingSys?.cscBaseUrl ?? null);
