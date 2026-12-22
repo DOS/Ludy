@@ -172,6 +172,8 @@ async function conversationAbout(
     if (grounding.checkStatus === 'verified') {
       const itemsSuffix = grounding.verifiedItems.length > 0 ? `:${grounding.verifiedItems.join(', ')}` : '';
       push(out, 'itemFiguresCheck', `verified:${grounding.matchedCount}${itemsSuffix}`);
+    } else if (grounding.checkStatus === 'no_figures') {
+      push(out, 'itemFiguresCheck', `no_figures:${grounding.verifiedItems.join(', ')}`);
     } else if (grounding.checkStatus === 'mismatch') {
       push(out, 'itemFiguresCheck', `mismatch:${grounding.unmatched.slice(0, 6).join(', ')}`);
     } else if (grounding.checkStatus === 'missing_source') {

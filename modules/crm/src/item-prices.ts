@@ -71,14 +71,17 @@ export async function loadLastSoldPrices(
     item.nameUnique === true && uniqueNames.has(normalizeKey(item.name));
   const itemIds = [...new Set(items.map((i) => i.id))];
 
-  // 1. Confirmed sales order lines linked by stock_item_id (latest 1 row per stock_item_id).
+  // 1. Confirmed sales order lines linked by stock_item_id (latest 1 row per stock_item_id + normalized unit,
+  // accepting only matching unit or untyped unit so a carton/box line never supplies a single-unit price).
   const { rows: orderIdRows } = await sql<{
     stock_item_id: string;
+    norm_unit: string | null;
     unit_price: string;
     currency: string;
   }>`
-    SELECT DISTINCT ON (l.stock_item_id)
+    SELECT DISTINCT ON (l.stock_item_id, pg_catalog.lower(pg_catalog.btrim(COALESCE(l.unit, ''))))
            l.stock_item_id::text AS stock_item_id,
+           CASE WHEN l.unit IS NULL OR pg_catalog.btrim(l.unit) = '' THEN NULL ELSE pg_catalog.lower(pg_catalog.btrim(l.unit)) END AS norm_unit,
            l.unit_price::text AS unit_price,
            o.currency AS currency
     FROM ludy_crm.sales_order_line l
@@ -90,11 +93,22 @@ export async function loadLastSoldPrices(
       AND l.kind = 'item'
       AND l.unit_price IS NOT NULL
       AND l.stock_item_id = ANY(${itemIds}::uuid[])
-    ORDER BY l.stock_item_id, o.order_date DESC, o.confirmed_at DESC, o.id DESC, l.line_no DESC
+    ORDER BY l.stock_item_id,
+             pg_catalog.lower(pg_catalog.btrim(COALESCE(l.unit, ''))),
+             o.order_date DESC,
+             o.confirmed_at DESC,
+             o.id DESC,
+             l.line_no DESC
   `.execute(ctx.trx);
 
-  for (const r of orderIdRows) {
-    out.set(r.stock_item_id, { unitPrice: money(r.unit_price).toFixed(), currency: r.currency });
+  for (const item of items) {
+    const unitKey = item.unit ? normalizeKey(item.unit) : null;
+    const exactUnit = unitKey ? orderIdRows.find((r) => r.stock_item_id === item.id && r.norm_unit === unitKey) : undefined;
+    const untypedUnit = orderIdRows.find((r) => r.stock_item_id === item.id && r.norm_unit === null);
+    const matched = exactUnit ?? untypedUnit;
+    if (matched) {
+      out.set(item.id, { unitPrice: money(matched.unit_price).toFixed(), currency: matched.currency });
+    }
   }
 
   // 2. Confirmed sales order free-text lines (`stock_item_id IS NULL`) for still-unmatched items with catalog-unique names.
@@ -145,15 +159,17 @@ export async function loadLastSoldPrices(
   const missingAfterOrders = items.filter((i) => !out.has(i.id));
   if (missingAfterOrders.length === 0) return out;
 
-  // 3. Accepted/sent quote lines linked by stock_item_id (latest 1 row per stock_item_id).
+  // 3. Accepted/sent quote lines linked by stock_item_id (latest 1 row per stock_item_id + normalized unit).
   const missingIds = [...new Set(missingAfterOrders.map((i) => i.id))];
   const { rows: quoteIdRows } = await sql<{
     stock_item_id: string;
+    norm_unit: string | null;
     unit_price: string;
     currency: string;
   }>`
-    SELECT DISTINCT ON (l.stock_item_id)
+    SELECT DISTINCT ON (l.stock_item_id, pg_catalog.lower(pg_catalog.btrim(COALESCE(l.unit, ''))))
            l.stock_item_id::text AS stock_item_id,
+           CASE WHEN l.unit IS NULL OR pg_catalog.btrim(l.unit) = '' THEN NULL ELSE pg_catalog.lower(pg_catalog.btrim(l.unit)) END AS norm_unit,
            l.unit_price::text AS unit_price,
            q.currency AS currency
     FROM ludy_crm.quote_line l
@@ -167,14 +183,21 @@ export async function loadLastSoldPrices(
       AND l.unit_price IS NOT NULL
       AND l.stock_item_id = ANY(${missingIds}::uuid[])
     ORDER BY l.stock_item_id,
+             pg_catalog.lower(pg_catalog.btrim(COALESCE(l.unit, ''))),
              (CASE WHEN q.status = 'accepted' THEN 0 ELSE 1 END) ASC,
              COALESCE(q.decided_at, q.sent_at, q.created_at) DESC,
              q.id DESC,
              l.line_no DESC
   `.execute(ctx.trx);
 
-  for (const r of quoteIdRows) {
-    out.set(r.stock_item_id, { unitPrice: money(r.unit_price).toFixed(), currency: r.currency });
+  for (const item of missingAfterOrders) {
+    const unitKey = item.unit ? normalizeKey(item.unit) : null;
+    const exactUnit = unitKey ? quoteIdRows.find((r) => r.stock_item_id === item.id && r.norm_unit === unitKey) : undefined;
+    const untypedUnit = quoteIdRows.find((r) => r.stock_item_id === item.id && r.norm_unit === null);
+    const matched = exactUnit ?? untypedUnit;
+    if (matched) {
+      out.set(item.id, { unitPrice: money(matched.unit_price).toFixed(), currency: matched.currency });
+    }
   }
 
   // 4. Accepted/sent quote free-text lines (`stock_item_id IS NULL`) for still-unmatched items with catalog-unique names.

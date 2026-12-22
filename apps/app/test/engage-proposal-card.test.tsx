@@ -745,6 +745,23 @@ describe('a reply on a thread that has moved on, and the comment of a private re
       expect(html, locale).not.toContain('engageAbout');
     }
 
+    const noFigures: EngageProposalView = {
+      ...verified,
+      about: [
+        { label: 'contact', value: 'Anh Minh' },
+        { label: 'itemFiguresCheck', value: 'no_figures:CF-500 (Cà phê Arabica 500g)' },
+      ],
+    };
+    for (const [locale, expected] of [
+      ['vi', 'Không có số liệu giá hoặc tồn kho nào được đối chiếu cho hàng hóa trích dẫn (CF-500 (Cà phê Arabica 500g))'],
+      ['en', 'No price or stock figures were checked for the cited items (CF-500 (Cà phê Arabica 500g))'],
+    ] as const) {
+      const html = render(locale, 'pending', noFigures, 'kernel.conversation_reply');
+      expect(html, locale).toContain(expected);
+      expect(html, locale).not.toContain('engage-item-red-flag');
+      expect(html, locale).not.toContain('engageAbout');
+    }
+
     const flagged: EngageProposalView = {
       command: 'kernel.conversation.reply_approved',
       about: [

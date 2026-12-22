@@ -380,8 +380,14 @@ export function EngageProposalCard({ engage, kind, status, superseded = false, c
           : t('engageAboutValue.itemFiguresVerified', { count });
       }
       return items !== ''
-        ? t('engageAboutValue.itemFiguresVerifiedNoneWithItems', { items })
-        : t('engageAboutValue.itemFiguresVerifiedNone');
+        ? t('engageAboutValue.itemFiguresNoFiguresWithItems', { items })
+        : t('engageAboutValue.itemFiguresNoFigures');
+    }
+    if (a.label === 'itemFiguresCheck' && a.value.startsWith('no_figures:')) {
+      const items = a.value.slice('no_figures:'.length).trim();
+      return items !== ''
+        ? t('engageAboutValue.itemFiguresNoFiguresWithItems', { items })
+        : t('engageAboutValue.itemFiguresNoFigures');
     }
     if (a.label === 'packPosts') {
       return a.value

@@ -53,6 +53,7 @@ describe('reply-item-check (#6821)', () => {
     expect(detectStockAvailabilityPromise('Cam kết còn 12.5 túi khi anh đặt')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Dạ đảm bảo còn ạ')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Dạ đảm bảo có đủ hàng cho anh nhé')).not.toBeNull();
+    expect(detectStockAvailabilityPromise('Dạ đảm bảo với anh là còn hàng ạ')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Chắc chắn là còn hàng ạ')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Cam kết có hàng khi anh đặt')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Sản phẩm này luôn còn hàng tại shop')).not.toBeNull();
@@ -496,5 +497,66 @@ describe('reply-item-check (#6821)', () => {
     );
     expect(qtyBeforeItemOk.status).toBe('verified');
     expect(qtyBeforeItemOk.checkedCount).toBe(2);
+
+    // 10. Included/free shipping phrases NEVER exempt a fabricated item price (both cited and uncited).
+    for (const badBody of [
+      'Cà phê Arabica 500g giá đã bao gồm phí ship là 199k ạ',
+      'Cà phê Arabica 500g free shipping giá chỉ 199k ạ',
+    ]) {
+      const citedRes = await evaluateReplyItemGrounding(badBody, [COFFEE_ID], fullCatalogQuery);
+      expect(citedRes.checkStatus, `cited: ${badBody}`).toBe('mismatch');
+      expect(citedRes.unmatched, `cited: ${badBody}`).toEqual(['199k']);
+      expect(citedRes.blocked, `cited: ${badBody}`).toBe(true);
+
+      const uncitedRes = await evaluateReplyItemGrounding(badBody, undefined, fullCatalogQuery);
+      expect(uncitedRes.checkStatus, `uncited: ${badBody}`).toBe('mismatch');
+      expect(uncitedRes.unmatched, `uncited: ${badBody}`).toEqual(['199k']);
+      expect(uncitedRes.blocked, `uncited: ${badBody}`).toBe(true);
+    }
+
+    // 11. Qualitative in-stock claim against zero on-hand stock fails closed, positive on-hand passes,
+    // spelled-out amounts fail closed, and zero-figure cited replies return `no_figures` (never `verified`).
+    const zeroStockInStock = await evaluateReplyItemGrounding('Cốc hiện còn hàng ạ', [CUP_ID], fullCatalogQuery);
+    expect(zeroStockInStock.checkStatus).toBe('mismatch');
+    expect(zeroStockInStock.blocked).toBe(true);
+
+    const zeroStockUncited = await evaluateReplyItemGrounding('Cốc hiện còn hàng ạ', undefined, fullCatalogQuery);
+    expect(zeroStockUncited.checkStatus).toBe('mismatch');
+    expect(zeroStockUncited.blocked).toBe(true);
+
+    const positiveInStock = await evaluateReplyItemGrounding('Cà phê Arabica 500g hiện còn hàng ạ', [COFFEE_ID], fullCatalogQuery);
+    expect(positiveInStock.checkStatus).toBe('verified');
+    expect(positiveInStock.blocked).toBe(false);
+
+    const spelledPrice = await evaluateReplyItemGrounding('Cà phê Arabica 500g giá hai trăm nghìn ạ', [COFFEE_ID], fullCatalogQuery);
+    expect(spelledPrice.checkStatus).toBe('mismatch');
+    expect(spelledPrice.blocked).toBe(true);
+
+    const spelledStock = await evaluateReplyItemGrounding('Cốc hiện còn năm cái ạ', [CUP_ID], fullCatalogQuery);
+    expect(spelledStock.checkStatus).toBe('mismatch');
+    expect(spelledStock.blocked).toBe(true);
+
+    const noFiguresCited = await evaluateReplyItemGrounding(
+      'Cà phê Arabica 500g là hạt rang mộc từ Đà Lạt ạ',
+      [COFFEE_ID],
+      fullCatalogQuery,
+    );
+    expect(noFiguresCited.checkStatus).toBe('no_figures');
+    expect(noFiguresCited.blocked).toBe(false);
+
+    // 12. Mixed-accent multi-word uncited item (`Tra xanh huu co giá 250.000đ` with only Coffee cited) fails closed,
+    // and per-unit wording (`giá 250.000đ/1 túi`) verifies cleanly.
+    const mixedAccentUncited = await evaluateReplyItemGrounding(
+      'Tra xanh huu co giá 250.000đ ạ',
+      [COFFEE_ID],
+      fullCatalogQuery,
+    );
+    expect(mixedAccentUncited.checkStatus).toBe('mismatch');
+    expect(mixedAccentUncited.unmatched).toContain('TRA-XANH');
+    expect(mixedAccentUncited.blocked).toBe(true);
+
+    const perUnitOne = checkReplyItemFigures('Cà phê Arabica 500g giá 250.000đ/1 túi ạ.', [COFFEE]);
+    expect(perUnitOne.status).toBe('verified');
+    expect(perUnitOne.checkedCount).toBe(1);
   });
 });
