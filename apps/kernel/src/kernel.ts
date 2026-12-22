@@ -135,7 +135,7 @@ import { createBitbucketClient, createGithubClient, createGitlabClient } from '@
 import { createBitbucketTransport, createGitlabTransport, githubTransport } from './github-transport.ts';
 import { adsBusy, adsCommands, adsManifest, adsQueries } from '@ludy/mod-ads';
 import { analyticsCommands, analyticsManifest, analyticsQueries } from '@ludy/mod-analytics';
-import { messengerCommands, messengerManifest, messengerQueries } from '@ludy/mod-messenger';
+import { messengerCommands, messengerManifest, messengerQueries, setMessengerWebhookBrokerAvailable } from '@ludy/mod-messenger';
 import { configureEmail, emailCommands, emailManifest, emailQueries, setEmailWebhookBrokerAvailable } from '@ludy/mod-email';
 import { meetingsBusy, meetingsCommands, meetingsManifest, meetingsQueries, setBotEnabled, setBotRtmsEnabled, setMeetingVideoImport, setSummaryEnabled, setTranscribeBroker, setTranscribeEnabled, setTranslationTargets } from '@ludy/mod-meetings';
 import {
@@ -445,6 +445,7 @@ export function moduleDefinitions(
   setSignCaBrokerAvailable(hasCredentialKey);
   setSignWebhookBrokerAvailable(hasCredentialKey);
   setEmailWebhookBrokerAvailable(hasCredentialKey);
+  setMessengerWebhookBrokerAvailable(hasCredentialKey);
   setProjectsGithubBrokerAvailable(hasCredentialKey);
   setProjectsGithubAppInfo({
     configured: Boolean(

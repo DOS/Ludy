@@ -57,7 +57,7 @@ export type ProjectMessengerThreadActionsFallbackReasonAgent =
 export interface ProjectMessengerThreadActionsInputMessage {
   id: string;
   authorName: string;
-  senderKind: 'user' | 'vy' | 'system';
+  senderKind: 'user' | 'vy' | 'system' | 'app';
   createdAt: string;
   body: string;
   tainted: true;
