@@ -139,10 +139,27 @@ export function briefFiguresPaired(sentenceText: string, citedTexts: readonly st
   if (honestSigningCounts(sentenceText, citedTexts, kinds)) return true;
   if (!figuresPaired(sentenceText, citedTexts)) return false;
   // An exact shape bound to ONE cited receivable (#11571): it carries its own binding to the fact and reads the count from the words code wrote, so it does not need the reading of the count labels.
-  if (honestFactTotal(sentenceText, citedTexts, typedPieces)) return true;
+  if (honestFactTotal(sentenceText, citedTexts, typedPieces, kinds)) return true;
   if (!countLabelsAgree(sentenceText, citedTexts, typedPieces)) return false;
   // The readings of #11388 may keep, beyond what the count-label reader of dev keeps, only the exact shapes of `honestShape`; everywhere else the verdict is also the one of dev's reader (drops only, by construction).
-  return honestShape(sentenceText, citedTexts) || honestContractClause(sentenceText, citedTexts) || countLabelsAgreeBase(sentenceText, citedTexts, typedPieces);
+  return honestShape(sentenceText, citedTexts, kinds) || honestContractClause(sentenceText, citedTexts, kinds) || countLabelsAgreeBase(sentenceText, citedTexts, typedPieces);
+}
+
+// (#11852) The shapes below read a count from the words CODE wrote at the end of a fact (a signing tail, an open-invoice total, an obligation count). They are exact for a line `briefLines` built, and wrong for any other text that spells the same words: a
+// decision, an item or a human-written line of another feature ("eSign contract: X (sent; signed: 0 of 9)") is no line of the builder, so "Còn 9 người chưa ký." would be kept over a figure nobody computed. So a shape keeps a sentence only for a caller that
+// passes the kind of each cited fact (`kinds`: the brief and the digest, whose ports pass the kind the builder gave each line; the other features pass none), and only when the labelled line holds the kind the builder gives the line that opens with its words. An absent or
+// unknown kind string keeps nothing (fail closed). Without `kinds` the verdict of a sentence is that of the reader of dev alone, so the change can only drop.
+const BUILDER_KIND_OF_LABEL: ReadonlyArray<readonly [RegExp, string]> = [
+  [/^Customer receivable(?![\p{L}\p{N}])/u, 'customer_receivable'],
+  [/^Supplier payable(?![\p{L}\p{N}])/u, 'supplier_payable'],
+  [/^eSign contract(?![\p{L}\p{N}])/u, 'sign_contract'],
+  [/^Confirmed obligation(?![\p{L}\p{N}])/u, 'sign_obligation'],
+];
+export function builtByBriefLines(citedText: string, kind: string | undefined): boolean {
+  if (kind === undefined) return false;
+  const text = safeNormalize(citedText, 'NFKC').trimStart();
+  const owner = BUILDER_KIND_OF_LABEL.find(([label]) => label.test(text));
+  return owner !== undefined && owner[1] === kind;
 }
 
 // The shapes of sentence that the readings of #11388 exist for, written out in full: one clause, anchored on the whole normalized sentence, only the tokens named here (no free words, no negator, no other subject, no tail, no
@@ -157,9 +174,10 @@ const HONEST_SHAPES: readonly RegExp[] = [
   // The signing shape, in the one spelling that dev's reader does not read: "kí" (#11487). "ký" keeps dev's reading.
   /^(?:hợp đồng )?(?:có |còn )?\d{1,4} (?:người|bên) đã kí(?: xong| rồi)?$/u,
 ];
-export function honestShape(sentenceText: string, citedTexts: readonly string[]): boolean {
+export function honestShape(sentenceText: string, citedTexts: readonly string[], kinds?: ReadonlyArray<string | undefined>): boolean {
   // The labelled facts are counted by the reader's own predicate (the one that gives a text its labels), not by a pattern of the kind: a text the reader labels always counts.
-  if (citedTexts.filter((cited) => base.labelledFactOf(withoutDays(cited)) !== null).length !== 1) return false;
+  const labelled = citedTexts.flatMap((cited, at) => (base.labelledFactOf(withoutDays(cited)) !== null ? [at] : []));
+  if (labelled.length !== 1 || !builtByBriefLines(citedTexts[labelled[0]!]!, kinds?.[labelled[0]!])) return false;
   const text = safeNormalize(sentenceText, 'NFC').trim().toLowerCase().replace(/[.!?]+$/u, '').replace(/\s+/gu, ' ');
   return HONEST_SHAPES.some((shape) => shape.test(text));
 }
@@ -181,7 +199,8 @@ const FACT_TOTALS: ReadonlyArray<{ readonly sentence: RegExp; readonly line: Reg
     line: /^Supplier payable(?: for\s*[^:;()\d]{0,100})?: [^;]*(?:; \+\d{1,4} other currenc(?:y|ies))?; (?<n>\d{1,4}) unpaid bills?(?:; since [^;]*)?$/u,
   },
 ];
-export function honestFactTotal(sentenceText: string, citedTexts: readonly string[], typedPieces?: ReadonlyArray<readonly string[] | undefined>): boolean {
+export function honestFactTotal(sentenceText: string, citedTexts: readonly string[], typedPieces?: ReadonlyArray<readonly string[] | undefined>, kinds?: ReadonlyArray<string | undefined>): boolean {
+  if (kinds === undefined) return false;
   // The sentence first (a short text), the cited facts only for a sentence of one of the shapes.
   // Only one closing full stop or exclamation mark, after at most one blank, as #11736 does: a question ("?", "?!") makes no claim and is no sentence of a shape.
   const text = safeNormalize(sentenceText, 'NFC').trim().toLowerCase().replace(/\s+/gu, ' ').replace(/ ?[.!]?$/u, '');
@@ -196,6 +215,7 @@ export function honestFactTotal(sentenceText: string, citedTexts: readonly strin
   const labelled = citedTexts.map((cited, at) => ({ cited, at })).filter(({ cited }) => base.labelledFactOf(withoutDays(cited)) !== null);
   if (labelled.length !== 1) return false;
   const { cited, at } = labelled[0]!;
+  if (!builtByBriefLines(cited, kinds[at])) return false;
   const pieces = typedPieces?.[at];
   let line = cited;
   if (pieces !== undefined && pieces.length > 0) {
@@ -231,8 +251,8 @@ export function signingCountsOf(sentenceText: string, citedTexts: readonly strin
   const labelled = citedTexts.map((cited, at) => ({ cited, at })).filter(({ cited }) => base.labelledFactOf(withoutDays(cited)) !== null);
   if (labelled.length !== 1) return null;
   // A caller that knows the kind of each cited fact (the brief and the digest: the kind the builder gave the line) binds the shapes to a line of the builder's own eSign kind; a fact of another kind, or of none, that spells an eSign
-  // tail (a decision a person typed) keeps nothing. A caller that does not know the kinds reads the text alone, as the other shapes do.
-  if (kinds !== undefined && kinds[labelled[0]!.at] !== 'sign_contract') return null;
+  // tail (a decision a person typed) keeps nothing. A caller that does not know the kinds keeps nothing (#11852).
+  if (kinds === undefined || !builtByBriefLines(labelled[0]!.cited, kinds[labelled[0]!.at]) || kinds[labelled[0]!.at] !== 'sign_contract') return null;
   const tail = eSignTail(safeNormalize(withoutDays(labelled[0]!.cited), 'NFKC'));
   if (tail === null) return null;
   // The statuses the brief can write for a contract are "sent", "in progress" and "completed" (`zBriefSignContract`; the query of party-brief-summary reads no other). The shape binds to those only: a line with any other
@@ -250,9 +270,11 @@ export const honestSigningCounts = (sentenceText: string, citedTexts: readonly s
 // The sentence shape of #11555: "<name> còn|có N hóa đơn mở|quá hạn, hợp đồng đã ký xong." or "... quá hạn và hợp đồng đã ký xong." for EXACTLY two cited labelled facts, a customer receivable of that very name that holds N in that state and a completed eSign contract (signed M of M),
 // the two the sentence talks about. The clause about the contract has to be grounded on a cited contract line: with no such line the sentence does not pass (#11546), and a contract that is not fully signed does not make it true.
 const CONTRACT_CLAUSE = /^(?<name>[^\d:]{1,80}?) (?:còn|có) (?<n>\d{1,4}) hóa đơn (?<state>mở|quá hạn)(?:, | và )hợp đồng (?:đã ký xong|đã ký hết|ký xong)$/u;
-export function honestContractClause(sentenceText: string, citedTexts: readonly string[]): boolean {
-  const labelled = citedTexts.filter((cited) => base.labelledFactOf(withoutDays(cited)) !== null);
-  if (labelled.length !== 2) return false;
+export function honestContractClause(sentenceText: string, citedTexts: readonly string[], kinds?: ReadonlyArray<string | undefined>): boolean {
+  if (kinds === undefined) return false;
+  const labelledAt = citedTexts.flatMap((cited, at) => (base.labelledFactOf(withoutDays(cited)) !== null ? [at] : []));
+  if (labelledAt.length !== 2 || labelledAt.some((at) => !builtByBriefLines(citedTexts[at]!, kinds[at]))) return false;
+  const labelled = labelledAt.map((at) => citedTexts[at]!);
   const text = safeNormalize(sentenceText, 'NFC').trim().toLowerCase().replace(/\s*[.!]$/u, '');
   const match = CONTRACT_CLAUSE.exec(text);
   if (match === null) return false;
