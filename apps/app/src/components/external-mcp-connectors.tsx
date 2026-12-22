@@ -43,8 +43,11 @@ export function ExternalMcpConnectorsCard({ canManage }: { canManage: boolean })
   const [actionNotice, setActionNotice] = useState<string | null>(null);
 
   const serversQuery = useQuery(orpc.externalMcp.listServers.queryOptions({ input: undefined }));
-  const proposalsQuery = useQuery(
-    orpc.externalMcp.listProposals.queryOptions({ input: { status: 'all' } }),
+  const pendingProposalsQuery = useQuery(
+    orpc.externalMcp.listProposals.queryOptions({ input: { status: 'pending' } }),
+  );
+  const decidedProposalsQuery = useQuery(
+    orpc.externalMcp.listProposals.queryOptions({ input: { status: 'decided' } }),
   );
 
   const invalidateAll = () => {
@@ -158,9 +161,8 @@ export function ExternalMcpConnectorsCard({ canManage }: { canManage: boolean })
 
   const servers = serversQuery.data ?? [];
   const serverById = new Map(servers.map((s) => [s.id, s]));
-  const allProposals = proposalsQuery.data ?? [];
-  const pendingProposals = allProposals.filter((p) => p.status === 'pending');
-  const recentDecidedProposals = allProposals.filter((p) => p.status !== 'pending').slice(0, 5);
+  const pendingProposals = pendingProposalsQuery.data ?? [];
+  const recentDecidedProposals = (decidedProposalsQuery.data ?? []).slice(0, 5);
 
   return (
     <Card padding="md" className="space-y-4" data-testid="external-mcp-connectors-card">
@@ -478,14 +480,7 @@ export function ExternalMcpConnectorsCard({ canManage }: { canManage: boolean })
               <ul className="space-y-2">
                 {pendingProposals.map((proposal) => {
                   const targetServer = serverById.get(proposal.serverId);
-                  let targetHost = '';
-                  if (targetServer) {
-                    try {
-                      targetHost = new URL(targetServer.serverUrl).host;
-                    } catch {
-                      targetHost = targetServer.serverUrl;
-                    }
-                  }
+                  const targetUrl = targetServer?.serverUrl ?? '';
                   return (
                     <li
                       key={proposal.id}
@@ -495,8 +490,8 @@ export function ExternalMcpConnectorsCard({ canManage }: { canManage: boolean })
                         <div className="min-w-0 flex-1 space-y-1">
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="text-xs font-semibold text-foreground">{proposal.serverName}</span>
-                            {targetHost && (
-                              <span className="font-mono text-xs text-subtle-foreground">{targetHost}</span>
+                            {targetUrl && (
+                              <span className="break-all font-mono text-xs text-subtle-foreground">{targetUrl}</span>
                             )}
                             <code className="text-xs font-semibold text-foreground">{proposal.toolName}</code>
                             <Badge variant="outline">{t('taintedBadge')}</Badge>

@@ -297,7 +297,12 @@ suite('External MCP Connectors invariants on PostgreSQL (#11758)', () => {
               id: parsed.id,
               result: {
                 tools: [
-                  { name: 'read_page', description: 'Read a page', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } },
+                  {
+                    name: 'read_page',
+                    description: 'Read a page',
+                    inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+                    annotations: { readOnlyHint: true },
+                  },
                   { name: 'create_page', description: 'Create a page', inputSchema: { type: 'object' }, annotations: { readOnlyHint: false } },
                 ],
               },
@@ -342,6 +347,17 @@ suite('External MCP Connectors invariants on PostgreSQL (#11758)', () => {
       { serverId: server.id, toolId: writeTool.id, enabled: true, accessMode: 'approval_required' },
       { actor: asUser(a.owner), orgId: a.orgId },
     );
+
+    // Re-running discovery with unchanged multi-key schema preserves enabled & read_only settings.
+    const redisc = await testAndDiscoverExternalMcp(
+      { runtime: api, broker: vault, transport: mockTransport },
+      a.orgId,
+      asUser(a.owner),
+      server.id,
+    );
+    const readToolAfter = redisc.server.tools.find((t) => t.toolName === 'read_page')!;
+    expect(readToolAfter.enabled).toBe(true);
+    expect(readToolAfter.accessMode).toBe('read_only');
 
     // Direct read-only call succeeds (even with meter: null / AI off) and returns tainted output.
     const readOut = await invokeExternalMcpReadTool(

@@ -93,6 +93,15 @@ function asRecord(value: unknown): Record<string, unknown> {
   return {};
 }
 
+// Recursive key-sorted JSON serializer so PostgreSQL jsonb key reordering never triggers false schema drift.
+function stableJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map((item) => stableJson(item)).join(',')}]`;
+  const rec = value as Record<string, unknown>;
+  const keys = Object.keys(rec).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableJson(rec[k])}`).join(',')}}`;
+}
+
 function toIso(value: Date | string): string {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 }
@@ -301,7 +310,7 @@ export const externalMcpServerUpsert = defineCommand({
       if (!existing) {
         throw new DomainError('EXTERNAL_MCP_SERVER_NOT_FOUND', 404, 'Không tìm thấy máy chủ MCP ngoài');
       }
-      originChanged = new URL(input.serverUrl).origin !== new URL(existing.server_url).origin;
+      originChanged = new URL(input.serverUrl).href !== new URL(existing.server_url).href;
       const enabled = input.enabled ?? existing.enabled;
       const nextSuffix =
         input.authMode === 'none' || input.clearToken
@@ -449,7 +458,7 @@ export const externalMcpServerRecordDiscovery = defineCommand({
     if (input.tools) {
       const priorRows = await ctx.trx
         .selectFrom('ludy_kernel.external_mcp_tool')
-        .select(['tool_name', 'input_schema', 'annotations'])
+        .select(['tool_name', 'description', 'input_schema', 'annotations'])
         .where('org_id', '=', ctx.orgId)
         .where('server_id', '=', input.serverId)
         .execute();
@@ -460,8 +469,9 @@ export const externalMcpServerRecordDiscovery = defineCommand({
         const prior = priorByName.get(tool.toolName);
         const schemaOrAnnotationsChanged =
           prior !== undefined &&
-          (JSON.stringify(asRecord(prior.input_schema)) !== JSON.stringify(tool.inputSchema) ||
-            JSON.stringify(asRecord(prior.annotations)) !== JSON.stringify(tool.annotations));
+          (prior.description !== tool.description ||
+            stableJson(asRecord(prior.input_schema)) !== stableJson(tool.inputSchema) ||
+            stableJson(asRecord(prior.annotations)) !== stableJson(tool.annotations));
         await ctx.trx
           .insertInto('ludy_kernel.external_mcp_tool')
           .values({
