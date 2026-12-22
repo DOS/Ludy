@@ -50804,6 +50804,7 @@ export const en = {
       },
       ca: {
         connection: {
+          apply_otp_verification: 'Apply a verified 2FA OTP session to a CA provider connection',
           disable: 'Disable a CA connection and wipe its stored credentials',
           lookup_id: 'Look up an existing CA provider connection identifier',
           record_test: 'Record the result of a CA provider connection check',

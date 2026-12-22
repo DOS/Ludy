@@ -50828,6 +50828,7 @@ export const vi = {
       },
       ca: {
         connection: {
+          apply_otp_verification: 'Cập nhật phiên xác thực OTP 2FA cho kết nối nhà cung cấp chữ ký số CA',
           disable: 'Tắt kết nối chữ ký số CA và xóa thông tin xác thực đã lưu',
           lookup_id: 'Tra cứu mã kết nối nhà cung cấp chữ ký số hiện có',
           record_test: 'Ghi kết quả kiểm tra kết nối nhà cung cấp chữ ký số CA',
