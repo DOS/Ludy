@@ -1128,6 +1128,38 @@ describe('offline VI/EN voice capture heuristic parser (Wave 37B Slice 1, #11748
     expect(thu6Nay.dueOn).toBe('2026-12-25');
     expect(thu6Nay.title).toBe('Họp');
 
+    // Vietnamese time prepositions ("trước", "vào") before clock time + day period are consumed cleanly
+    const truoc5hChieuMai = parseVoiceCaptureTranscript('Nộp báo cáo trước 5h chiều mai', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(truoc5hChieuMai.dueOn).toBe('2026-12-23');
+    expect(truoc5hChieuMai.dueTime).toBe('17:00');
+    expect(truoc5hChieuMai.title).toBe('Nộp báo cáo');
+
+    const vao3hChieuMai = parseVoiceCaptureTranscript('Họp vào 3h chiều mai', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(vao3hChieuMai.dueOn).toBe('2026-12-23');
+    expect(vao3hChieuMai.dueTime).toBe('15:00');
+    expect(vao3hChieuMai.title).toBe('Họp');
+
+    // Proper-noun event names ("Black Friday", "Cyber Monday") must NOT parse as weekdays
+    const blackFridayVi = parseVoiceCaptureTranscript('Chạy quảng cáo Black Friday', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(blackFridayVi.dueOn).toBeNull();
+    expect(blackFridayVi.title).toBe('Chạy quảng cáo Black Friday');
+
+    const cyberMondayEn = parseVoiceCaptureTranscript('Prepare Cyber Monday promo', {
+      todayIso: TODAY_ISO,
+      locale: 'en',
+    });
+    expect(cyberMondayEn.dueOn).toBeNull();
+    expect(cyberMondayEn.title).toBe('Prepare Cyber Monday promo');
+
     const demMai1h = parseVoiceCaptureTranscript('Chạy batch đêm mai lúc 1h', {
       todayIso: TODAY_ISO,
       locale: 'vi',
@@ -1367,7 +1399,8 @@ describe('feature-detected Web Speech adapter and clipboard paste helper', () =>
     expect(voiceSpeechLocaleFor('vi')).toBe('vi-VN');
     expect(voiceSpeechLocaleFor('en')).toBe('en-US');
 
-    let latestInstance: WebSpeechRecognitionLike | null = null;
+    const latest: { current: WebSpeechRecognitionLike | null } = { current: null };
+    const getInstance = () => latest.current;
     class FakeSpeechRecognition implements WebSpeechRecognitionLike {
       lang = '';
       continuous = false;
@@ -1381,7 +1414,7 @@ describe('feature-detected Web Speech adapter and clipboard paste helper', () =>
       stopped = false;
       aborted = false;
       constructor() {
-        latestInstance = this;
+        latest.current = this;
       }
       start() {
         this.started = true;
@@ -1410,7 +1443,7 @@ describe('feature-detected Web Speech adapter and clipboard paste helper', () =>
 
     expect(session.start('Gấp')).toBe(true);
     expect(states).toEqual(['listening']);
-    latestInstance?.onresult?.({
+    getInstance()?.onresult?.({
       results: {
         length: 2,
         0: { isFinal: true, length: 1, 0: { transcript: 'nộp báo cáo' } },
@@ -1419,13 +1452,13 @@ describe('feature-detected Web Speech adapter and clipboard paste helper', () =>
     });
     expect(updates).toEqual(['Gấp nộp báo cáo ngày mai']);
 
-    latestInstance?.onerror?.({ error: 'not-allowed' });
+    getInstance()?.onerror?.({ error: 'not-allowed' });
     expect(states).toContain('permission_denied');
 
     session.dispose();
     // Post-dispose callbacks must be ignored
     const countBefore = updates.length;
-    latestInstance?.onresult?.({
+    getInstance()?.onresult?.({
       results: { length: 1, 0: { isFinal: true, length: 1, 0: { transcript: 'stale' } } },
     });
     expect(updates.length).toBe(countBefore);

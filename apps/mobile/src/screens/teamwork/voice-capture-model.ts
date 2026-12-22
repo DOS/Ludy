@@ -773,6 +773,12 @@ function parseDueDateAndTime(
     };
     const strictDurationPrefixRe = /(?:^|[\s,])(?:trong|mat|het|duoc|for)$/;
     const approxDurationPrefixRe = /(?:^|[\s,])(khoang|about|in|after)$/;
+    const vnTimeCuePrefixRe = /(?:^|[\s,])(han|truoc|vao)$/;
+    const vnTimeCueAccentRe: Record<string, RegExp> = {
+      han: /^hạn$/i,
+      truoc: /^trước$/i,
+      vao: /^vào$/i,
+    };
     const timePatterns: ReadonlyArray<{ kind: 'colon' | 'vn' | 'ampm'; re: RegExp }> = [
       {
         kind: 'colon',
@@ -886,6 +892,27 @@ function parseDueDateAndTime(
           if (approxMatch[1] !== 'in') {
             const approxLead = approxMatch[0].startsWith(' ') || approxMatch[0].startsWith(',') ? 1 : 0;
             spanStart = approxMatch.index + approxLead;
+          }
+        } else if (kind === 'colon' || kind === 'vn') {
+          // Consume leading Vietnamese time cue ("hạn", "trước", "vào") so phrases like
+          // "Nộp báo cáo trước 5h chiều mai" or "Họp vào 3h chiều mai" leave clean titles.
+          const cueBefore = vnTimeCuePrefixRe.exec(beforeTime);
+          if (cueBefore?.[1]) {
+            const cueLead = cueBefore[0].startsWith(' ') || cueBefore[0].startsWith(',') ? 1 : 0;
+            const cueFoldStart = cueBefore.index + cueLead;
+            const cueOrig = sliceOriginalByFoldedSpan(
+              working,
+              map,
+              cueFoldStart,
+              cueFoldStart + cueBefore[1].length,
+            ).trim();
+            const expectedCueRe = vnTimeCueAccentRe[cueBefore[1]];
+            if (
+              !workingHasDiacritics ||
+              (expectedCueRe !== undefined && expectedCueRe.test(cueOrig))
+            ) {
+              spanStart = cueFoldStart;
+            }
           }
         }
 
@@ -1586,13 +1613,19 @@ function parseDueDateAndTime(
         const origSpan = sliceOriginalByFoldedSpan(workingAfterTime, map, spanStart, spanEnd);
         const token = m[3];
         const targetDow = enFullWeekdayMap[token] ?? enAbbrevWeekdayMap[token];
-        // Guard English everyday words "sat" (verb) and "sun" (noun) unless accompanied by date/time context.
+        // Guard English everyday words "sat" (verb) and "sun" (noun) unless accompanied by date/time context,
+        // and skip proper-noun event names like "Black Friday" and "Cyber Monday".
+        const beforeSpan = folded.slice(0, spanStart).trimEnd();
+        const isProperEventName =
+          (token === 'friday' && /(?:^|[\s,(])black$/.test(beforeSpan)) ||
+          (token === 'monday' && /(?:^|[\s,(])cyber$/.test(beforeSpan));
         const isAmbiguousEnAbbrev = token === 'sat' || token === 'sun';
         const hasEnDateContext =
           Boolean(m[1]) || Boolean(m[2]) || Boolean(m[4]) || dueTime !== null;
         // Reject Vietnamese diacritic words (e.g. "món", "sát", "thư", "thử")
         if (
           targetDow !== undefined &&
+          !isProperEventName &&
           !hasNonAsciiChar(origSpan) &&
           (!isAmbiguousEnAbbrev || hasEnDateContext)
         ) {
