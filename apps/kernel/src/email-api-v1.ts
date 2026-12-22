@@ -9,12 +9,15 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import {
+  EMAIL_API_BATCH_MAX_ITEMS,
   lintEmailContent,
+  zEmailApiTags,
   zEmailBlocks,
   zEmailTemplateApiSlug,
   zEmailTemplateLocale,
   zId,
   zOrgApiKeyScope,
+  type EmailApiTag,
   type EmailBlock,
   type EmailTemplateLocale,
   type EmailTemplateSlot,
@@ -41,6 +44,13 @@ import type { SignBilling, SignTokenLimiterFn } from './sign-link.ts';
 export const EMAIL_API_V1_IP_PER_MINUTE = 120;
 export const EMAIL_API_V1_KEY_PER_MINUTE = 60;
 export const EMAIL_API_V1_MAX_BODY_BYTES = 64 * 1024;
+export const EMAIL_API_V1_BATCH_MAX_BODY_BYTES = 512 * 1024;
+export const EMAIL_API_V1_CANCEL_MAX_BODY_BYTES = 4 * 1024;
+
+const SUPPRESSION_SCOPES = ['all', 'marketing'] as const;
+const SUPPRESSION_REASONS = ['hard_bounce', 'complaint', 'unsubscribe_all', 'manual', 'provider', 'erasure'] as const;
+type EmailApiSuppressionScope = (typeof SUPPRESSION_SCOPES)[number];
+type EmailApiSuppressionReason = (typeof SUPPRESSION_REASONS)[number];
 
 const API_KEY_BEARER_RE = /^Bearer\s+(ludy_ak_[A-Za-z0-9_-]{32,64})$/i;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -180,9 +190,50 @@ export interface EmailApiV1SequenceEnrollResult {
 
 export interface EmailApiV1SendResult {
   messageId: string;
-  status: 'queued' | 'suppressed';
+  status: 'queued' | 'scheduled' | 'suppressed';
   suppressed: boolean;
   queuedAt: string;
+  scheduledAt?: string | undefined;
+  tags?: EmailApiTag[] | undefined;
+}
+
+export interface EmailApiV1BatchItemResult {
+  index: number;
+  id: string | null;
+  status: 'queued' | 'scheduled' | 'suppressed' | 'error';
+  error: { code: string; message: string } | null;
+}
+
+export interface EmailApiV1SendBatchResult {
+  results: EmailApiV1BatchItemResult[];
+  total: number;
+  accepted: number;
+  scheduled: number;
+  suppressed: number;
+  failed: number;
+  queuedAt: string;
+}
+
+export interface EmailApiV1MessageCancelResult {
+  id: string;
+  status: 'cancelled';
+  scheduledAt: string | null;
+  cancelledAt: string;
+}
+
+export interface EmailApiV1SuppressionItem {
+  id: string;
+  recipientHashPrefix: string;
+  scope: EmailApiSuppressionScope;
+  reason: EmailApiSuppressionReason;
+  createdAt: string;
+}
+
+export interface EmailApiV1SuppressionsListResult {
+  suppressions: EmailApiV1SuppressionItem[];
+  total: number;
+  limit: number;
+  offset: number;
 }
 
 export interface EmailApiV1MessageEvent {
@@ -196,8 +247,10 @@ export interface EmailApiV1MessageDetail {
   attempts: number;
   errorCode: string | null;
   createdAt: string;
+  scheduledAt: string | null;
   sentAt: string | null;
   updatedAt: string;
+  tags: EmailApiTag[];
   events: EmailApiV1MessageEvent[];
 }
 
@@ -255,6 +308,8 @@ const zCommonSendFields = {
     .optional(),
   fromName: z.string().trim().min(1).max(120).optional(),
   replyTo: z.email().max(320).optional(),
+  sendAt: z.iso.datetime({ offset: true }).optional(),
+  tags: zEmailApiTags.optional(),
 };
 
 const zTemplateSendPayload = z
@@ -302,6 +357,39 @@ function toErrorStatus(status: number | undefined): ErrorStatus {
     return status;
   }
   return 422;
+}
+
+// Pure, time-independent ISO-8601 format normalization so idempotency digests stay stable
+// even when a caller retries after sendAt has passed. The future / 30-day window is enforced
+// inside PostgreSQL only after the idempotency lookup confirms a fresh request.
+function parseSendAtFormat(raw: string | undefined): string | null {
+  if (raw === undefined) return null;
+  const ms = Date.parse(raw);
+  if (!Number.isFinite(ms)) {
+    throw new DomainError('INVALID_SEND_AT', 422, 'sendAt must be a valid ISO-8601 timestamp');
+  }
+  return new Date(ms).toISOString();
+}
+
+function hasInvalidPostgresJsonText(value: unknown): boolean {
+  if (typeof value === 'string') return value.includes('\u0000') || !value.isWellFormed();
+  if (Array.isArray(value)) return value.some((item) => hasInvalidPostgresJsonText(item));
+  if (value && typeof value === 'object') {
+    return Object.entries(value as Record<string, unknown>).some(
+      ([k, v]) => k.includes('\u0000') || !k.isWellFormed() || hasInvalidPostgresJsonText(v),
+    );
+  }
+  return false;
+}
+
+function sanitizePgJsonErrorMessage(message: string): string {
+  const cleaned = message.replaceAll('\u0000', '').toWellFormed().trim();
+  return cleaned.length > 0 ? cleaned.slice(0, 500) : 'Invalid email item';
+}
+
+function normalizeTags(tags: readonly EmailApiTag[] | undefined): EmailApiTag[] {
+  if (!tags || tags.length === 0) return [];
+  return tags.map((tag) => ({ name: tag.name, value: tag.value }));
 }
 
 function parseSendPayload(rawBody: unknown): ParsedSendPayload {
@@ -549,6 +637,8 @@ export async function runEmailApiV1Send(
   }
 
   const parsed = parseSendPayload(rawBody);
+  const scheduledAt = parseSendAtFormat(parsed.sendAt);
+  const tags = normalizeTags(parsed.tags);
   const toAddress = parsed.to.trim().toLowerCase();
   const replyTo = parsed.replyTo ? parsed.replyTo.trim().toLowerCase() : null;
   const fromLocalPart = parsed.fromLocalPart ?? 'noreply';
@@ -694,6 +784,8 @@ export async function runEmailApiV1Send(
           templateSlug: parsed.templateSlug ?? null,
           templateId: parsed.templateId ?? null,
           variables: normalizedVars,
+          ...(scheduledAt ? { sendAt: scheduledAt } : {}),
+          ...(tags.length > 0 ? { tags } : {}),
         }
       : {
           mode: 'inline',
@@ -707,6 +799,8 @@ export async function runEmailApiV1Send(
           locale,
           text: parsed.text ?? null,
           blocks: parsed.blocks ?? null,
+          ...(scheduledAt ? { sendAt: scheduledAt } : {}),
+          ...(tags.length > 0 ? { tags } : {}),
         };
   const requestSha256 = sha256Hex(JSON.stringify(canonicalRequest));
 
@@ -724,6 +818,23 @@ export async function runEmailApiV1Send(
   };
 
   const sendRow = await runtime.orgless(async (db) => {
+    if (scheduledAt !== null || tags.length > 0) {
+      const { rows } = await sql<{ res: RawSendResult | null }>`
+        SELECT ludy_email.api_v1_send(
+          ${auth.keySha256}::text,
+          ${idempotencyKey}::text,
+          ${requestSha256}::text,
+          ${toAddress}::text,
+          ${subject}::text,
+          ${messageIdDomain}::text,
+          ${JSON.stringify(mailPayload)}::jsonb,
+          ${EMAIL_API_V1_TEMPLATE}::text,
+          ${scheduledAt}::timestamptz,
+          ${JSON.stringify(tags)}::jsonb
+        ) AS res
+      `.execute(db);
+      return rows[0]?.res ?? null;
+    }
     const { rows } = await sql<{ res: RawSendResult | null }>`
       SELECT ludy_email.api_v1_send(
         ${auth.keySha256}::text,
@@ -1507,6 +1618,612 @@ export async function runEmailApiV1DomainsList(
       domains,
       verifiedCount: Number(row.verifiedCount ?? 0),
       requireVerifiedDomain,
+    },
+  };
+}
+
+interface RawBatchTemplateRow {
+  id: string;
+  apiSlug: string | null;
+  slot: EmailTemplateSlot | null;
+  locale: EmailTemplateLocale;
+  publishedVersion: number | null;
+  version: number | null;
+  subject: string | null;
+  preheader: string | null;
+  blocks: unknown;
+}
+
+interface RawBatchContextResult {
+  status: 'unauthorized' | 'not_found' | 'forbidden' | 'ok';
+  orgId?: string;
+  orgName?: string;
+  orgSlug?: string;
+  keyId?: string;
+  apiDailySendCap?: number;
+  defaultSenderDomain?: {
+    id: string;
+    domain: string;
+    dkimSelector: string;
+  } | null;
+  verifiedDomains?: Array<{
+    id: string;
+    domain: string;
+    dkimSelector: string;
+  }>;
+  templates?: RawBatchTemplateRow[];
+}
+
+interface RawBatchSendResult {
+  status:
+    | 'unauthorized'
+    | 'not_found'
+    | 'forbidden'
+    | 'idempotency_conflict'
+    | 'api_sending_paused_health_guard'
+    | 'daily_cap_exceeded'
+    | 'error'
+    | 'ok';
+  code?: string;
+  httpStatus?: number;
+  message?: string;
+  dailyCap?: number;
+  reason?: string | null;
+  pausedAt?: string | null;
+  replayed?: boolean;
+  response?: EmailApiV1SendBatchResult;
+}
+
+interface RawMessageCancelResult {
+  status: 'unauthorized' | 'not_found' | 'forbidden' | 'message_not_found' | 'conflict' | 'ok';
+  currentStatus?: string;
+  message?: EmailApiV1MessageCancelResult;
+}
+
+interface RawSuppressionsListResult {
+  status: 'unauthorized' | 'not_found' | 'forbidden' | 'error' | 'ok';
+  code?: string;
+  httpStatus?: number;
+  message?: string;
+  suppressions?: EmailApiV1SuppressionItem[];
+  total?: number;
+  limit?: number;
+  offset?: number;
+}
+
+type PreparedBatchItem =
+  | {
+      index: number;
+      valid: true;
+      toAddress: string;
+      subject: string;
+      messageIdDomain: string;
+      payload: Record<string, unknown>;
+      templateKey: string;
+      scheduledAt: string | null;
+      tags: EmailApiTag[];
+    }
+  | {
+      index: number;
+      valid: false;
+      errorCode: string;
+      errorMessage: string;
+    };
+
+export async function runEmailApiV1SendBatch(
+  runtime: Runtime,
+  billing: SignBilling,
+  authHeader: string | undefined,
+  idempotencyKeyHeader: string | undefined,
+  rawBody: unknown,
+  cfg: EmailApiV1RuntimeConfig,
+  limitKey?: SignTokenLimiterFn,
+  peekLimitKey?: SignTokenLimiterFn,
+): Promise<EmailApiV1Outcome<EmailApiV1SendBatchResult>> {
+  const auth = await authenticateEmailApiKey(runtime, billing, authHeader, 'email:send', limitKey, peekLimitKey);
+  if (auth.status !== 'ok') return auth;
+
+  const idempotencyKey = (idempotencyKeyHeader ?? '').trim();
+  if (idempotencyKey.length < 1 || idempotencyKey.length > 128 || CONTROL_CHAR_RE.test(idempotencyKey)) {
+    throw new DomainError(
+      'IDEMPOTENCY_KEY_REQUIRED',
+      400,
+      'Idempotency-Key header is required (1 to 128 printable characters)',
+    );
+  }
+
+  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+    throw new DomainError('VALIDATION', 422, 'Request body must be a JSON object with an "items" array');
+  }
+  const wrapper = rawBody as Record<string, unknown>;
+  const extraKeys = Object.keys(wrapper).filter((k) => k !== 'items');
+  if (extraKeys.length > 0 || !Array.isArray(wrapper.items)) {
+    throw new DomainError('VALIDATION', 422, 'Request body must contain only an "items" array');
+  }
+  const rawItems = wrapper.items as unknown[];
+  if (rawItems.length < 1 || rawItems.length > EMAIL_API_BATCH_MAX_ITEMS) {
+    throw new DomainError(
+      'BATCH_SIZE_INVALID',
+      422,
+      `Batch send accepts between 1 and ${EMAIL_API_BATCH_MAX_ITEMS} email items per request`,
+    );
+  }
+
+  const parsedEntries: Array<
+    | { ok: true; index: number; parsed: ParsedSendPayload; scheduledAt: string | null; tags: EmailApiTag[] }
+    | { ok: false; index: number; errorCode: string; errorMessage: string }
+  > = [];
+  const templateSlugs = new Set<string>();
+  const templateIds = new Set<string>();
+  const requestedDomains = new Set<string>();
+
+  for (let i = 0; i < rawItems.length; i += 1) {
+    try {
+      const parsed = parseSendPayload(rawItems[i]);
+      const scheduledAt = parseSendAtFormat(parsed.sendAt);
+      const tags = normalizeTags(parsed.tags);
+      if (hasInvalidPostgresJsonText(parsed)) {
+        throw new DomainError('VALIDATION', 422, 'Email item must not contain NUL bytes or lone UTF-16 surrogates');
+      }
+      if (parsed.fromDomain) requestedDomains.add(parsed.fromDomain);
+      if (parsed.mode === 'template') {
+        if (parsed.templateSlug) templateSlugs.add(parsed.templateSlug);
+        if (parsed.templateId) templateIds.add(parsed.templateId.toLowerCase());
+      }
+      parsedEntries.push({ ok: true, index: i, parsed, scheduledAt, tags });
+    } catch (error) {
+      const code = error instanceof DomainError ? error.code : 'VALIDATION';
+      const rawMessage = error instanceof DomainError ? error.message : 'Invalid email item';
+      parsedEntries.push({
+        ok: false,
+        index: i,
+        errorCode: code,
+        errorMessage: sanitizePgJsonErrorMessage(rawMessage),
+      });
+    }
+  }
+
+  const ctxRow = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ res: RawBatchContextResult | null }>`
+      SELECT ludy_email.api_v1_resolve_batch_context(
+        ${auth.keySha256}::text,
+        ${[...templateSlugs]}::text[],
+        ${[...templateIds]}::uuid[],
+        ${[...requestedDomains]}::text[]
+      ) AS res
+    `.execute(db);
+    return rows[0]?.res ?? null;
+  });
+
+  if (!ctxRow || ctxRow.status === 'unauthorized') return { status: 'unauthorized' };
+  if (ctxRow.status === 'not_found') return { status: 'not_found' };
+  if (ctxRow.status === 'forbidden') return { status: 'forbidden', requiredScope: 'email:send' };
+
+  const requireVerifiedDomain = !isLocalUrl(cfg.publicUrl) || cfg.mailProvider !== 'smtp';
+  const defaultDomain = ctxRow.defaultSenderDomain ?? null;
+  const verifiedByDomain = new Map(
+    (ctxRow.verifiedDomains ?? []).map((d) => [d.domain.toLowerCase(), d] as const),
+  );
+  if (defaultDomain) {
+    verifiedByDomain.set(defaultDomain.domain.toLowerCase(), defaultDomain);
+  }
+  const templatesById = new Map<string, RawBatchTemplateRow>();
+  const templatesBySlug = new Map<string, RawBatchTemplateRow>();
+  for (const tpl of ctxRow.templates ?? []) {
+    templatesById.set(tpl.id.toLowerCase(), tpl);
+    if (tpl.apiSlug) templatesBySlug.set(tpl.apiSlug.toLowerCase(), tpl);
+  }
+
+  const orgName = cleanHeaderText(ctxRow.orgName ?? 'Ludy', 120) || 'Ludy';
+  const fallbackFrom = extractEmailAddress(cfg.smtpFrom) ?? 'noreply@ludy.local';
+  const fallbackDomain = extractEmailDomain(cfg.smtpFrom) ?? 'ludy.local';
+
+  const preparedItems: PreparedBatchItem[] = [];
+  const canonicalForHash: unknown[] = [];
+
+  for (const entry of parsedEntries) {
+    if (!entry.ok) {
+      preparedItems.push({
+        index: entry.index,
+        valid: false,
+        errorCode: entry.errorCode,
+        errorMessage: entry.errorMessage,
+      });
+      canonicalForHash.push({ index: entry.index, invalid: true, raw: rawItems[entry.index] ?? null });
+      continue;
+    }
+
+    const { parsed, scheduledAt, tags } = entry;
+    const toAddress = parsed.to.trim().toLowerCase();
+    const replyTo = parsed.replyTo ? parsed.replyTo.trim().toLowerCase() : null;
+    const fromLocalPart = parsed.fromLocalPart ?? 'noreply';
+    const requestedFromDomain = parsed.fromDomain ?? null;
+    const normalizedVars = parsed.mode === 'template' ? normalizeVariables(parsed.variables) : {};
+
+    canonicalForHash.push(
+      parsed.mode === 'template'
+        ? {
+            mode: 'template',
+            to: toAddress,
+            ...(requestedFromDomain ? { fromDomain: requestedFromDomain } : {}),
+            fromLocalPart,
+            fromName: parsed.fromName ?? null,
+            replyTo,
+            templateSlug: parsed.templateSlug ?? null,
+            templateId: parsed.templateId ?? null,
+            variables: normalizedVars,
+            ...(scheduledAt ? { sendAt: scheduledAt } : {}),
+            ...(tags.length > 0 ? { tags } : {}),
+          }
+        : {
+            mode: 'inline',
+            to: toAddress,
+            ...(requestedFromDomain ? { fromDomain: requestedFromDomain } : {}),
+            fromLocalPart,
+            fromName: parsed.fromName ?? null,
+            replyTo,
+            subject: parsed.subject,
+            preheader: parsed.preheader ?? '',
+            locale: parsed.locale ?? 'vi',
+            text: parsed.text ?? null,
+            blocks: parsed.blocks ?? null,
+            ...(scheduledAt ? { sendAt: scheduledAt } : {}),
+            ...(tags.length > 0 ? { tags } : {}),
+          },
+    );
+
+    const verifiedDomain = requestedFromDomain
+      ? (verifiedByDomain.get(requestedFromDomain) ?? null)
+      : defaultDomain;
+
+    if (requestedFromDomain && !verifiedDomain) {
+      preparedItems.push({
+        index: entry.index,
+        valid: false,
+        errorCode: 'SENDER_DOMAIN_NOT_VERIFIED',
+        errorMessage: 'The requested fromDomain is not a verified sender domain for this organization',
+      });
+      continue;
+    }
+    if (requireVerifiedDomain && !verifiedDomain) {
+      preparedItems.push({
+        index: entry.index,
+        valid: false,
+        errorCode: 'SENDER_DOMAIN_REQUIRED',
+        errorMessage: 'A verified organization sender domain is required before sending transactional email via API',
+      });
+      continue;
+    }
+
+    const fromName = cleanHeaderText(parsed.fromName ?? orgName, 120) || orgName;
+    const fromAddress = verifiedDomain ? `${fromLocalPart}@${verifiedDomain.domain}` : fallbackFrom;
+    const messageIdDomain = verifiedDomain?.domain ?? fallbackDomain;
+
+    let subject: string;
+    let preheader: string;
+    let locale: EmailTemplateLocale;
+    let blocks: EmailBlock[];
+    let templateSlot: EmailTemplateSlot | null = null;
+
+    if (parsed.mode === 'template') {
+      const tpl = parsed.templateId
+        ? templatesById.get(parsed.templateId.toLowerCase())
+        : parsed.templateSlug
+          ? templatesBySlug.get(parsed.templateSlug.toLowerCase())
+          : undefined;
+      if (!tpl) {
+        preparedItems.push({
+          index: entry.index,
+          valid: false,
+          errorCode: 'EMAIL_TEMPLATE_NOT_FOUND',
+          errorMessage: 'Transactional email template not found',
+        });
+        continue;
+      }
+      if (tpl.publishedVersion === null || tpl.version === null || tpl.subject === null) {
+        preparedItems.push({
+          index: entry.index,
+          valid: false,
+          errorCode: 'EMAIL_TEMPLATE_NOT_PUBLISHED',
+          errorMessage: 'Transactional email template has no published version',
+        });
+        continue;
+      }
+      const tplBlocksParsed = zEmailBlocks.safeParse(tpl.blocks);
+      if (!tplBlocksParsed.success) {
+        preparedItems.push({
+          index: entry.index,
+          valid: false,
+          errorCode: 'EMAIL_TEMPLATE_INVALID',
+          errorMessage: 'Published template contains invalid blocks',
+        });
+        continue;
+      }
+      templateSlot = tpl.slot;
+      locale = tpl.locale;
+      subject = cleanHeaderText(substituteFields(tpl.subject, normalizedVars), 240);
+      preheader = cleanHeaderText(substituteFields(tpl.preheader ?? '', normalizedVars), 240);
+      blocks = substituteBlocks(tplBlocksParsed.data, normalizedVars);
+    } else {
+      locale = parsed.locale ?? 'vi';
+      subject = cleanHeaderText(parsed.subject, 240);
+      preheader = cleanHeaderText(parsed.preheader ?? '', 240);
+      blocks = parsed.blocks ? parsed.blocks : splitInlineTextToBlocks(parsed.text!);
+    }
+
+    if (!subject) {
+      preparedItems.push({
+        index: entry.index,
+        valid: false,
+        errorCode: 'VALIDATION',
+        errorMessage: 'Rendered email subject cannot be empty',
+      });
+      continue;
+    }
+
+    const validatedBlocks = zEmailBlocks.safeParse(blocks);
+    if (!validatedBlocks.success) {
+      preparedItems.push({
+        index: entry.index,
+        valid: false,
+        errorCode: 'VALIDATION',
+        errorMessage: sanitizePgJsonErrorMessage(
+          validatedBlocks.error.issues[0]?.message ?? 'Rendered email blocks failed validation',
+        ),
+      });
+      continue;
+    }
+    blocks = validatedBlocks.data;
+
+    const invalidUrlPath = findInvalidFinalBlockUrl(blocks);
+    if (invalidUrlPath) {
+      preparedItems.push({
+        index: entry.index,
+        valid: false,
+        errorCode: 'UNSAFE_URL',
+        errorMessage: `Block URL at ${invalidUrlPath} must be a concrete https:// or http:// URL (https:// only for images)`,
+      });
+      continue;
+    }
+
+    const lintIssues = lintEmailContent({
+      kind: 'transactional',
+      slot: templateSlot,
+      subject,
+      preheader,
+      blocks,
+    });
+    const blocking = lintIssues.filter(
+      (issue) =>
+        issue.code === 'UNSAFE_URL' ||
+        issue.code === 'PROMOTIONAL_IN_TRANSACTIONAL' ||
+        issue.code === 'MISSING_TEXT_PART',
+    );
+    if (blocking.length > 0) {
+      const first = blocking[0]!;
+      preparedItems.push({
+        index: entry.index,
+        valid: false,
+        errorCode: first.code,
+        errorMessage: sanitizePgJsonErrorMessage(first.detail),
+      });
+      continue;
+    }
+
+    const mailPayload: Record<string, unknown> = {
+      subject,
+      preheader,
+      locale,
+      blocks,
+      fromName,
+      fromAddress,
+      ...(replyTo ? { replyTo } : {}),
+      ...(verifiedDomain ? { senderDomainId: verifiedDomain.id, dkimSelector: verifiedDomain.dkimSelector } : {}),
+      orgName,
+    };
+
+    // Isolate NUL bytes and lone UTF-16 surrogates per item so one bad item never breaks PostgreSQL ::jsonb parsing for the entire batch.
+    if (hasInvalidPostgresJsonText(toAddress) || hasInvalidPostgresJsonText(subject) || hasInvalidPostgresJsonText(mailPayload)) {
+      preparedItems.push({
+        index: entry.index,
+        valid: false,
+        errorCode: 'VALIDATION',
+        errorMessage: 'Email content must not contain NUL bytes or lone UTF-16 surrogates',
+      });
+      continue;
+    }
+
+    preparedItems.push({
+      index: entry.index,
+      valid: true,
+      toAddress,
+      subject,
+      messageIdDomain,
+      payload: mailPayload,
+      templateKey: EMAIL_API_V1_TEMPLATE,
+      scheduledAt,
+      tags,
+    });
+  }
+
+  const requestSha256 = sha256Hex(JSON.stringify({ items: canonicalForHash }));
+
+  const sendRow = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ res: RawBatchSendResult | null }>`
+      SELECT ludy_email.api_v1_send_batch(
+        ${auth.keySha256}::text,
+        ${idempotencyKey}::text,
+        ${requestSha256}::text,
+        ${JSON.stringify(preparedItems)}::jsonb
+      ) AS res
+    `.execute(db);
+    return rows[0]?.res ?? null;
+  });
+
+  if (!sendRow || sendRow.status === 'unauthorized') return { status: 'unauthorized' };
+  if (sendRow.status === 'not_found') return { status: 'not_found' };
+  if (sendRow.status === 'forbidden') return { status: 'forbidden', requiredScope: 'email:send' };
+  if (sendRow.status === 'idempotency_conflict') {
+    throw new DomainError(
+      'IDEMPOTENCY_CONFLICT',
+      409,
+      'Idempotency-Key was already used with a different request payload',
+    );
+  }
+  if (sendRow.status === 'api_sending_paused_health_guard') {
+    throw new DomainError(
+      'API_SENDING_PAUSED_HEALTH_GUARD',
+      422,
+      'External API sending is paused by the 7-day deliverability health guard; an organization owner or admin must review and resume it in Ludy',
+      {
+        ...(sendRow.reason ? { reason: sendRow.reason } : {}),
+        ...(sendRow.pausedAt ? { pausedAt: sendRow.pausedAt } : {}),
+      },
+    );
+  }
+  if (sendRow.status === 'daily_cap_exceeded') {
+    return {
+      status: 'rate_limited',
+      retryAfterSeconds: 3600,
+      code: 'DAILY_CAP_EXCEEDED',
+      message: `Organization daily transactional API send cap (${sendRow.dailyCap ?? 1000}) reached`,
+    };
+  }
+  if (sendRow.status === 'error') {
+    throw new DomainError(
+      sendRow.code ?? 'VALIDATION',
+      toErrorStatus(sendRow.httpStatus),
+      sendRow.message ?? 'Batch send request rejected',
+    );
+  }
+  if (sendRow.status !== 'ok' || !sendRow.response) {
+    throw new DomainError('INTERNAL', 500, 'Unexpected email API batch send response');
+  }
+
+  return {
+    status: 'ok',
+    data: sendRow.response,
+    replayed: sendRow.replayed === true,
+  };
+}
+
+export async function runEmailApiV1MessageCancel(
+  runtime: Runtime,
+  billing: SignBilling,
+  authHeader: string | undefined,
+  messageId: string,
+  limitKey?: SignTokenLimiterFn,
+  peekLimitKey?: SignTokenLimiterFn,
+): Promise<EmailApiV1Outcome<{ message: EmailApiV1MessageCancelResult }>> {
+  const auth = await authenticateEmailApiKey(runtime, billing, authHeader, 'email:send', limitKey, peekLimitKey);
+  if (auth.status !== 'ok') return auth;
+
+  if (!UUID_RE.test(messageId)) return { status: 'not_found' };
+
+  const row = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ res: RawMessageCancelResult | null }>`
+      SELECT ludy_email.api_v1_message_cancel(
+        ${auth.keySha256}::text,
+        ${messageId}::uuid
+      ) AS res
+    `.execute(db);
+    return rows[0]?.res ?? null;
+  });
+
+  if (!row || row.status === 'unauthorized') return { status: 'unauthorized' };
+  if (row.status === 'not_found' || row.status === 'message_not_found') return { status: 'not_found' };
+  if (row.status === 'forbidden') return { status: 'forbidden', requiredScope: 'email:send' };
+  if (row.status === 'conflict') {
+    throw new DomainError(
+      'MESSAGE_NOT_CANCELLABLE',
+      409,
+      `Message cannot be cancelled from status "${row.currentStatus ?? 'unknown'}"; only scheduled messages can be cancelled`,
+      row.currentStatus ? { currentStatus: row.currentStatus } : undefined,
+    );
+  }
+  if (row.status !== 'ok' || !row.message) {
+    throw new DomainError('INTERNAL', 500, 'Unexpected email API cancel response');
+  }
+
+  return {
+    status: 'ok',
+    data: { message: row.message },
+  };
+}
+
+export async function runEmailApiV1SuppressionsList(
+  runtime: Runtime,
+  billing: SignBilling,
+  authHeader: string | undefined,
+  query: {
+    scope?: string | undefined;
+    reason?: string | undefined;
+    limit?: string | undefined;
+    offset?: string | undefined;
+  },
+  limitKey?: SignTokenLimiterFn,
+  peekLimitKey?: SignTokenLimiterFn,
+): Promise<EmailApiV1Outcome<EmailApiV1SuppressionsListResult>> {
+  const auth = await authenticateEmailApiKey(runtime, billing, authHeader, 'email:read', limitKey, peekLimitKey);
+  if (auth.status !== 'ok') return auth;
+
+  let scope: EmailApiSuppressionScope | null = null;
+  if (query.scope !== undefined && query.scope.trim() !== '') {
+    const normalized = query.scope.trim().toLowerCase();
+    if (!(SUPPRESSION_SCOPES as readonly string[]).includes(normalized)) {
+      throw new DomainError('VALIDATION', 422, 'scope must be "all" or "marketing"');
+    }
+    scope = normalized as EmailApiSuppressionScope;
+  }
+
+  let reason: EmailApiSuppressionReason | null = null;
+  if (query.reason !== undefined && query.reason.trim() !== '') {
+    const normalized = query.reason.trim().toLowerCase();
+    if (!(SUPPRESSION_REASONS as readonly string[]).includes(normalized)) {
+      throw new DomainError(
+        'VALIDATION',
+        422,
+        `reason must be one of: ${SUPPRESSION_REASONS.join(', ')}`,
+      );
+    }
+    reason = normalized as EmailApiSuppressionReason;
+  }
+
+  const limit = parseBoundedIntQuery(query.limit, 'limit', 1, 100, 25);
+  const offset = parseBoundedIntQuery(query.offset, 'offset', 0, 5000, 0);
+
+  const row = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ res: RawSuppressionsListResult | null }>`
+      SELECT ludy_email.api_v1_suppressions_list(
+        ${auth.keySha256}::text,
+        ${scope}::text,
+        ${reason}::text,
+        ${limit}::integer,
+        ${offset}::integer
+      ) AS res
+    `.execute(db);
+    return rows[0]?.res ?? null;
+  });
+
+  if (!row || row.status === 'unauthorized') return { status: 'unauthorized' };
+  if (row.status === 'not_found') return { status: 'not_found' };
+  if (row.status === 'forbidden') return { status: 'forbidden', requiredScope: 'email:read' };
+  if (row.status === 'error') {
+    throw new DomainError(
+      row.code ?? 'VALIDATION',
+      toErrorStatus(row.httpStatus),
+      row.message ?? 'Invalid suppression query',
+    );
+  }
+  if (row.status !== 'ok') return { status: 'not_found' };
+
+  return {
+    status: 'ok',
+    data: {
+      suppressions: row.suppressions ?? [],
+      total: Number(row.total ?? 0),
+      limit: Number(row.limit ?? limit),
+      offset: Number(row.offset ?? offset),
     },
   };
 }
