@@ -1028,7 +1028,7 @@ describe('MeetingContextHistoryCard fenced open-meeting, safe dates/counts, and 
                 title: 'constructor',
                 who: 'An',
                 whoUserId: USER_A,
-                when: null,
+                when: '',
                 whenDate: null,
                 due: null,
                 assigned: false,
