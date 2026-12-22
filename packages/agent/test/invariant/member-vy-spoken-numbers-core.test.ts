@@ -91,6 +91,10 @@ const CHANGED: ReadonlyArray<readonly [sentence: string, cited: string]> = [
   ["Mua hai kg gạo.", "Có hai kí ba g."],
   ["Mua hai kg gạo.", "Hai kí Ba ký"],
   // review of #11567: a masked "ký" must still end a number ("tư" before it is "bốn"), "kí" and "ký" are no subunit, a decomposed or full-width "ký" is read like "ký"
+  // review of #11567: "ký tặng" and "ký biếu" are the autograph compounds, no weight
+  ["Giao hai kg gạo.", "Anh Hai ký tặng sách."],
+  ["Giao ba kg gạo.", "Chị Ba ký tặng khách."],
+  ["Giao hai kg gạo.", "Anh Hai ký biếu sách."],
   ["Có hai mươi tư vấn viên.", "Có hai mươi tư ký tự."],
   ["Có hai mươi tư vấn viên.", "Có hai mươi tư ký hiệu."],
   ["Có hai mươi tư vấn viên.", "Có hai mươi tư ký và hai người."],
