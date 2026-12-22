@@ -18,6 +18,7 @@ import {
   InboxReader,
   metered,
   type AiMeter,
+  type ProjectImportAssistAiOutput,
 } from '@ludy/agent';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
@@ -229,25 +230,26 @@ suite('Projects Wave 36D Slice 3: Metered @Vy Import Cleanup & Mapping Assistant
           metered('projects.import_assist', async () => {
             modelCalls += 1;
             seenPrompts.push(prompt);
+            const output: ProjectImportAssistAiOutput = {
+              summary:
+                'Đã gợi ý ghép 4 cột và 2 trạng thái; có 1 việc trùng tiêu đề và 2 dòng quá hạn cần rà soát.',
+              columnMappings: [
+                { columnIndex: 0, field: 'title', confidence: 'high', reason: 'Cột tiêu đề công việc chính.' },
+                { columnIndex: 1, field: 'status', confidence: 'high', reason: 'Cột trạng thái tiến độ.' },
+                { columnIndex: 2, field: 'due_date', confidence: 'high', reason: 'Cột hạn hoàn thành.' },
+                { columnIndex: 3, field: 'assignee', confidence: 'high', reason: 'Cột người phụ trách đã ẩn liên hệ.' },
+              ],
+              statusMappings: [
+                { statusIndex: 0, targetStatus: 'in_review', confidence: 'high', reason: 'Đang chờ khách hàng duyệt.' },
+                { statusIndex: 1, targetStatus: 'in_progress', confidence: 'high', reason: 'Công việc đang triển khai.' },
+              ],
+              cleanupNotes: [
+                { kind: 'duplicate_titles', severity: 'warn', message: 'Phát hiện 1 đầu việc trùng tiêu đề cần kiểm tra.' },
+                { kind: 'overdue_tasks', severity: 'warn', message: 'Phát hiện 2 dòng quá hạn hoàn thành.' },
+              ],
+            };
             return {
-              output: {
-                summary:
-                  'Đã gợi ý ghép 4 cột và 2 trạng thái; có 1 việc trùng tiêu đề và 2 dòng quá hạn cần rà soát.',
-                columnMappings: [
-                  { columnIndex: 0, field: 'title', confidence: 'high', reason: 'Cột tiêu đề công việc chính.' },
-                  { columnIndex: 1, field: 'status', confidence: 'high', reason: 'Cột trạng thái tiến độ.' },
-                  { columnIndex: 2, field: 'due_date', confidence: 'high', reason: 'Cột hạn hoàn thành.' },
-                  { columnIndex: 3, field: 'assignee', confidence: 'high', reason: 'Cột người phụ trách đã ẩn liên hệ.' },
-                ],
-                statusMappings: [
-                  { statusIndex: 0, targetStatus: 'in_review', confidence: 'high', reason: 'Đang chờ khách hàng duyệt.' },
-                  { statusIndex: 1, targetStatus: 'in_progress', confidence: 'high', reason: 'Công việc đang triển khai.' },
-                ],
-                cleanupNotes: [
-                  { kind: 'duplicate_titles', severity: 'warn', message: 'Phát hiện 1 đầu việc trùng tiêu đề cần kiểm tra.' },
-                  { kind: 'overdue_tasks', severity: 'warn', message: 'Phát hiện 2 dòng quá hạn hoàn thành.' },
-                ],
-              },
+              output,
               usage: { inputTokens: 90, outputTokens: 60 },
             };
           }),
