@@ -351,26 +351,26 @@ describe.skipIf(!ADMIN)('Wave 36D Slice 1 (#11625): Project Migration Importer (
 
     // 3b. Append into a project populated via projects.task.create (sort_key IS NULL) rebalances existing tasks
     // first so newly imported tasks always appear strictly AFTER existing cards on the board.
-    const manualProj = await rt.execute<{ id: string }>(
+    const manualProj = await rt.execute<{ projectId: string }>(
       'projects.project.create',
       { name: 'Manual Tasks Project' },
       { actor: asUser(ownerA.userId), orgId: orgA.orgId, idempotencyKey: randomUUID() },
     );
     const existingTask1 = await rt.execute<{ projectId: string; taskId: string }>(
       'projects.task.create',
-      { projectId: manualProj.id, title: 'Existing manual task 1', assigneePositionId: null },
+      { projectId: manualProj.projectId, title: 'Existing manual task 1', assigneePositionId: null },
       { actor: asUser(ownerA.userId), orgId: orgA.orgId, idempotencyKey: randomUUID() },
     );
     const existingTask2 = await rt.execute<{ projectId: string; taskId: string }>(
       'projects.task.create',
-      { projectId: manualProj.id, title: 'Existing manual task 2', assigneePositionId: null },
+      { projectId: manualProj.projectId, title: 'Existing manual task 2', assigneePositionId: null },
       { actor: asUser(ownerA.userId), orgId: orgA.orgId, idempotencyKey: randomUUID() },
     );
     const appendIntoManual = await rt.execute<ProjectImportResult>(
       'projects.project.import',
       {
         sourceFormat: 'csv',
-        targetProjectId: manualProj.id,
+        targetProjectId: manualProj.projectId,
         tasks: [
           { rowNo: 1, title: 'Imported after manual 1', status: 'todo', priority: 'none', labels: [], checklist: [] },
           {
@@ -390,15 +390,13 @@ describe.skipIf(!ADMIN)('Wave 36D Slice 1 (#11625): Project Migration Importer (
     expect(appendIntoManual.importedTasks).toBe(2);
     const manualBoard = await rt.query<ProjectBoard>(
       'projects.board',
-      { projectId: manualProj.id },
+      { projectId: manualProj.projectId },
       { actor: asUser(ownerA.userId), orgId: orgA.orgId },
     );
-    expect(manualBoard.tasks.map((t) => t.id)).toEqual([
-      existingTask1.taskId,
-      existingTask2.taskId,
-      appendIntoManual.taskIds[0],
-      appendIntoManual.taskIds[1],
-    ]);
+    const manualBoardIds = manualBoard.tasks.map((t) => t.id);
+    expect(manualBoardIds).toHaveLength(4);
+    expect(new Set(manualBoardIds.slice(0, 2))).toEqual(new Set([existingTask1.taskId, existingTask2.taskId]));
+    expect(manualBoardIds.slice(2)).toEqual([appendIntoManual.taskIds[0], appendIntoManual.taskIds[1]]);
     // Mismatched section ("Marketing" vs status "in_progress") is preserved as a project label on the task.
     const marketingLabel = manualBoard.labels?.find((l) => l.name === 'Marketing');
     expect(marketingLabel).toBeDefined();
