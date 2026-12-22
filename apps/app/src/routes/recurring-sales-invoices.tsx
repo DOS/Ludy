@@ -48,7 +48,7 @@ import {
   fieldErrorId,
   focusFirstInvalid,
 } from '../components/ui.tsx';
-import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
+import { useFormat, useLocaleSetting, useOrgCurrency } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import {
   RECURRING_SALES_FILTERS,
@@ -91,6 +91,7 @@ export function RecurringSalesInvoicesPage() {
   const t = useTranslations('recurringSalesInvoices');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const { locale: localeSetting } = useLocaleSetting();
+  const bookCurrency = useOrgCurrency();
   const f = useFormat();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const entity = useChosenEntity();
@@ -104,7 +105,7 @@ export function RecurringSalesInvoicesPage() {
 
   // Create / Edit PeekSheet state
   const [formOpen, setFormOpen] = useState(false);
-  const [formState, setFormState] = useState<RecurringScheduleFormState>(() => blankRecurringForm());
+  const [formState, setFormState] = useState<RecurringScheduleFormState>(() => blankRecurringForm('', bookCurrency));
   const [formErrors, setFormErrors] = useState<RecurringScheduleFormErrors>({});
 
   // Run History PeekSheet state
@@ -206,13 +207,14 @@ export function RecurringSalesInvoicesPage() {
 
   const saveMutation = useMutation({
     mutationFn: async (state: RecurringScheduleFormState) => {
+      const scheduleCurrency = state.currency ?? bookCurrency;
       if (state.id) {
         return client.einvoice.recurringSales.update(
-          buildUpdateSchedulePayload(state.id, state, localeSetting, entity.legalEntityId),
+          buildUpdateSchedulePayload(state.id, state, localeSetting, entity.legalEntityId, scheduleCurrency),
         );
       }
       return client.einvoice.recurringSales.create(
-        buildCreateSchedulePayload(state, localeSetting, entity.legalEntityId),
+        buildCreateSchedulePayload(state, localeSetting, entity.legalEntityId, scheduleCurrency),
       );
     },
     onSuccess: async (_saved, vars) => {
@@ -350,14 +352,18 @@ export function RecurringSalesInvoicesPage() {
   const items = listQuery.data?.items ?? [];
   const summary = summaryQuery.data;
 
-  const monthlyEstimatedVnd = useMemo(() => computeMonthlyEstimatedVnd(items), [items]);
+  const monthlyEstimatedVnd = useMemo(
+    () => computeMonthlyEstimatedVnd(items, bookCurrency),
+    [items, bookCurrency],
+  );
   const visibleItems = useMemo(
     () => filterRecurringSchedules(items, statusFilter, searchQuery),
     [items, statusFilter, searchQuery],
   );
+  const formCurrency = formState.currency ?? bookCurrency;
   const draftTotals = useMemo(
-    () => computeLineDraftTotals(formState.lines, localeSetting),
-    [formState.lines, localeSetting],
+    () => computeLineDraftTotals(formState.lines, localeSetting, formCurrency),
+    [formState.lines, localeSetting, formCurrency],
   );
 
   const brief = briefQuery.data;
@@ -365,7 +371,7 @@ export function RecurringSalesInvoicesPage() {
   const briefBodyText = briefAiUsed ? (brief?.text ?? '') : (brief?.fallbackText ?? t('brief.quietText'));
 
   const openCreateSheet = () => {
-    setFormState(blankRecurringForm(defaultSeriesId));
+    setFormState(blankRecurringForm(defaultSeriesId, bookCurrency));
     setFormErrors({});
     setFeedbackError(null);
     saveMutation.reset();
@@ -1220,15 +1226,15 @@ export function RecurringSalesInvoicesPage() {
             >
               <div className="flex items-center justify-between text-muted-foreground">
                 <span>{t('form.subtotal')}</span>
-                <MoneyText>{f.money(draftTotals.subtotal)}</MoneyText>
+                <MoneyText>{f.money(draftTotals.subtotal, formCurrency)}</MoneyText>
               </div>
               <div className="mt-1 flex items-center justify-between text-muted-foreground">
                 <span>{t('form.vatAmount')}</span>
-                <MoneyText>{f.money(draftTotals.vatAmount)}</MoneyText>
+                <MoneyText>{f.money(draftTotals.vatAmount, formCurrency)}</MoneyText>
               </div>
               <div className="mt-1.5 flex items-center justify-between border-t border-border/70 pt-1.5 font-medium text-foreground">
                 <span>{t('form.total')}</span>
-                <MoneyText>{f.money(draftTotals.total)}</MoneyText>
+                <MoneyText>{f.money(draftTotals.total, formCurrency)}</MoneyText>
               </div>
             </div>
           </div>
