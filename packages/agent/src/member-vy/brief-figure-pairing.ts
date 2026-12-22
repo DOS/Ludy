@@ -11,7 +11,7 @@
 import { amountPairingGuard } from './amount-pairing.ts';
 import { figuresIn, sameFigure, type Figure } from './meeting-ask.ts';
 import * as base from './brief-count-labels-base.ts';
-import { countsAgreeWith, isContractClause, labelledFactOfTyped, orphanClassesOf, orphanSubjectsOf, sentenceCountsOf, spokenCountsAsDigits, type LabelledFact, type SentenceCount } from './brief-count-labels.ts';
+import { countsAgreeWith, eSignTail, isContractClause, labelledFactOfTyped, orphanClassesOf, orphanSubjectsOf, sentenceCountsOf, spokenCountsAsDigits, type LabelledFact, type SentenceCount } from './brief-count-labels.ts';
 import { safeNormalize } from '../mark-run-cap.ts';
 
 // A date as people write it: "2026-12-01", "01/12/2026" or "1/12" (day first, as Vietnamese write it; the year may be left out).
@@ -182,8 +182,9 @@ export function honestContractClause(sentenceText: string, citedTexts: readonly 
   if (signer === null || signer[1]!.toLowerCase().replace(/\s+/gu, ' ') !== name) return false;
   // The status and the signed counts are read from the parenthesis code writes at the END of the line (`eSign contract[ for <name>]: <title> (<status>; signed: A of B[; expires|completed: <date>])`, `briefLines` in
   // kernel-contract/meeting-brief.ts): a title a person typed sits before it and may hold a parenthesis of the same words, so the text is never searched for the words, only anchored at its end.
-  const done = /\(completed; signed: (\d+) of (\d+)(?:; completed: [^()]*)?\)\s*$/u.exec(contract);
-  return done !== null && done[1] === done[2] && Number(done[1]) >= 1;
+  const done = eSignTail(contract);
+  // A completed contract writes no date or its completion date, never an expiry (the shape of #11736).
+  return done !== null && done.status === 'completed' && done.signed === done.total && Number(done.signed) >= 1 && (done.dates === '' || /^; completed:[^;]*$/u.test(done.dates));
 }
 
 function figuresPaired(sentenceText: string, citedTexts: readonly string[]): boolean {

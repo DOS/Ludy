@@ -69,21 +69,45 @@ export function withoutTypedPieces(factText: string, typed: readonly string[]): 
   return { text: text + factText.slice(at), free };
 }
 
-/** The labelled counts of a fact (text without its dates), or null when the fact writes none of the labels: such a fact is left to the other rules. Linear. */
+// The tail that code writes at the end of an eSign contract line (`briefLines`): "(<status>; signed: A of B; expires: <date>)" or "...; completed: <date>)". The title before it is typed by a person, but the tail is the last
+// parenthesis of the line and holds no parenthesis or semicolon of its own, so no title can write it or move it: a title that spells the tail ("Bơ (completed; signed: 3 of 3)") sits before the real one (#11771).
+const ESIGN_TAIL = /\((?:(?<status>[^();]+); )?signed: (?<signed>\d{1,4}) of (?<total>\d{1,4})(?<dates>(?:; (?:expires|completed):[^();]*)*)\)\s*$/u;
+
+/** The code-written tail of an eSign contract line (text without its dates): its start, its status ('' when the line writes none), its signed and total counts as digits and the date parts that follow them ("; expires: <date>" or "; completed: <date>", as written). Null for any other line and for an eSign line with no such tail. The ONE reader of the tail: `labelledFactOf` and the sentence shapes that need the status of the contract use it. */
+export function eSignTail(text: string): { index: number; status: string; signed: string; total: string; dates: string } | null {
+  // The word boundary is checked here too: this is exported, and "eSign contractor" is no eSign line.
+  if (!text.startsWith('eSign contract') || /^[\p{L}\p{N}]/u.test(text.slice('eSign contract'.length))) return null;
+  const match = ESIGN_TAIL.exec(text);
+  if (match === null) return null;
+  const { status, signed, total, dates } = match.groups as { status?: string; signed: string; total: string; dates: string };
+  return { index: match.index, status: status ?? '', signed, total, dates };
+}
+
+/** Where the code-written tail of an eSign contract line starts, or 0 (the whole line is read) for any other line and for an eSign line that has no such tail. */
+const labelsFrom = (text: string): number => eSignTail(text)?.index ?? 0;
+
+/**
+ * The labelled counts of a fact (text without its dates), or null when the fact writes none of the labels: such a fact is left to the other rules. Linear. The labels of an eSign contract line are read from its code-written
+ * tail only (a figure the title spells like a label is neither a label nor a free count of the line: reading it only ever drops more); every other line is read as a whole.
+ */
 export function labelledFactOf(factText: string): LabelledFact | null {
   const text = safeNormalize(factText, 'NFKC').trimStart();
   if (!LABELLED_KINDS.test(text)) return null;
+  const from = labelsFrom(text);
   const byValue = new Map<string, Set<FactClass>>();
   const spans = new Set<number>();
   for (const [pattern, classes] of FACT_PATTERNS) {
     for (const match of text.matchAll(pattern)) {
       let cursor = match.index;
+      // Before the tail the words are the title's: the figures are marked as read (never free counts, as before) but give the line no label.
+      const labels = match.index >= from;
       classes.forEach((cls, group) => {
         const digits = match[group + 1] as string;
         // The figure sits after the words that open the match: find its start from the end of the match for the last group, otherwise from the start.
         const at = text.indexOf(digits, cursor);
         spans.add(at);
         cursor = at + digits.length;
+        if (!labels) return;
         const value = noZeros(digits);
         const set = byValue.get(value) ?? new Set<FactClass>();
         set.add(cls);
