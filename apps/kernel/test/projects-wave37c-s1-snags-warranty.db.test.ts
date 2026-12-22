@@ -1160,5 +1160,47 @@ suite('Wave 37C Slice 1 (#11829): Snag Lists, Warranties, Retention Holdback, Po
       expect(keys.has('projects.warrantyExpiringSoon')).toBe(false);
       expect(keys.has('projects.warrantyDefectSlaBreach')).toBe(false);
     }
+
+    // 4. Creator who is a plain member cannot strip OTP, extend expiry, or rotate a link after a manager enables warranty flags
+    const memberToken = randomBytes(32).toString('base64url');
+    const memberCreatedLink = await exec<ProjectPortalLinkMutateResult>(member, 'projects.portal.link.create', {
+      projectId,
+      label: 'Liên kết do thành viên tạo',
+      tokenHash: tokenSha256(memberToken),
+      expiresInDays: 14,
+      allowedEmails: [clientEmail],
+    });
+    await exec<ProjectPortalLinkMutateResult>(projOwner, 'projects.portal.link.update', {
+      portalLinkId: memberCreatedLink.link.id,
+      showWarrantyCard: true,
+      allowDefectIntake: true,
+    });
+    await expectErrorCode(
+      exec(member, 'projects.portal.link.update', {
+        portalLinkId: memberCreatedLink.link.id,
+        allowedEmails: null,
+      }),
+      'FORBIDDEN',
+    );
+    await expectErrorCode(
+      exec(member, 'projects.portal.link.update', {
+        portalLinkId: memberCreatedLink.link.id,
+        expiresInDays: 90,
+      }),
+      'FORBIDDEN',
+    );
+    await expectErrorCode(
+      exec(member, 'projects.portal.link.rotate', {
+        portalLinkId: memberCreatedLink.link.id,
+        tokenHash: tokenSha256(randomBytes(32).toString('base64url')),
+      }),
+      'FORBIDDEN',
+    );
+    const mgrExtended = await exec<ProjectPortalLinkMutateResult>(projOwner, 'projects.portal.link.update', {
+      portalLinkId: memberCreatedLink.link.id,
+      expiresInDays: 45,
+    });
+    expect(mgrExtended.link.showWarrantyCard).toBe(true);
+    expect(mgrExtended.link.allowDefectIntake).toBe(true);
   });
 });

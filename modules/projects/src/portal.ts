@@ -1190,11 +1190,20 @@ export const projectPortalLinkUpdate = defineCommand({
       nextAllowHandoverCsat !== existing.allow_handover_csat ||
       nextShowWarrantyCard !== existing.show_warranty_card ||
       nextAllowDefectIntake !== existing.allow_defect_intake;
-    if (changingRetainerCsatOrWarranty && !canManageProject(ctx.role, userId, project.owner_user_id)) {
+    const changingAccessOnWarrantyLink =
+      (existing.show_warranty_card ||
+        nextShowWarrantyCard ||
+        existing.allow_defect_intake ||
+        nextAllowDefectIntake) &&
+      (input.allowedEmails !== undefined || input.expiresInDays !== undefined);
+    if (
+      (changingRetainerCsatOrWarranty || changingAccessOnWarrantyLink) &&
+      !canManageProject(ctx.role, userId, project.owner_user_id)
+    ) {
       throw new DomainError(
         'FORBIDDEN',
         403,
-        'Chỉ người phụ trách dự án, quản trị viên hoặc chủ sở hữu mới được bật bảng giờ gói định kỳ, đánh giá bàn giao hoặc bảo hành trên cổng khách hàng',
+        'Chỉ người phụ trách dự án, quản trị viên hoặc chủ sở hữu mới được thay đổi bảng giờ gói định kỳ, đánh giá bàn giao, bảo hành hoặc phạm vi truy cập trên liên kết có bảo hành',
       );
     }
     if (input.allowDefectIntake === true && project.visibility === 'private') {
@@ -1279,6 +1288,16 @@ export const projectPortalLinkRotate = defineCommand({
         'FORBIDDEN',
         403,
         'Chỉ chủ sở hữu hoặc quản trị viên mới được xoay vòng mã của liên kết đang bật thông tin thanh toán',
+      );
+    }
+    if (
+      (existing.show_warranty_card || existing.allow_defect_intake) &&
+      !canManageProject(ctx.role, userId, project.owner_user_id)
+    ) {
+      throw new DomainError(
+        'FORBIDDEN',
+        403,
+        'Chỉ người phụ trách dự án, quản trị viên hoặc chủ sở hữu mới được xoay vòng mã của liên kết đang bật bảo hành hoặc tiếp nhận lỗi',
       );
     }
     if (existing.revoked_at !== null) {
