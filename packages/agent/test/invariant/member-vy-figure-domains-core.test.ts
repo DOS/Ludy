@@ -11,6 +11,9 @@ const SIGN_DONE = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cun
 const RECEIVABLE = 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 2 open invoices; 1 overdue; overdue: 8.000.000 VND';
 const OBLIGATION = 'Confirmed obligation for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (value: 120.000.000 VND; 2 pending obligations (1 overdue); Giao bơ trước tám giờ due 2026-12-01)';
 
+const OBLIGATION_TASK = 'Confirmed obligation for Tiệm Bánh Nắng Mai: Hợp đồng bơ (value: 120.000.000 VND; 2 pending obligations (1 overdue); Xuất hóa đơn due 2026-12-01)';
+const OBLIGATION_1_1 = 'Confirmed obligation for Tiệm Bánh Nắng Mai: Hợp đồng bơ (value: 1.000.000 VND; 1 pending obligation (1 overdue); Giao bơ due 2026-12-01)';
+const OBLIGATION_TASK_1 = 'Confirmed obligation for Tiệm Bánh Nắng Mai: Hợp đồng bơ (value: 1.000.000 VND; 1 pending obligation (1 overdue); Xuất hóa đơn due 2026-12-01)';
 const OBLIGATION_1 = 'Confirmed obligation for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (value: 120.000.000 VND; 1 pending obligation (1 overdue); Giao bơ trước tám giờ due 2026-12-01)';
 const RECEIVABLE_3_2 = 'Customer receivable for Tiệm Bánh Nắng Mai: 12.000.000 VND; 3 open invoices; 2 overdue; overdue: 8.000.000 VND';
 const PAYABLE_3 = 'Supplier payable for Tiệm Bánh Nắng Mai: 36.500.000 VND; 3 unpaid bills; since 2026-10-02';
@@ -208,6 +211,55 @@ const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = 
   // "tổng" is no excuse for a wrong count of invoices
   ['Khách sạn Biển Xanh có tổng 2 hóa đơn quá hạn.', [RECEIVABLE]],
   ['Khách sạn Biển Xanh có tổng 1 hóa đơn mở.', [RECEIVABLE]],
+  // the second count of a parenthesis after a total of people is read on its own, and a nghĩa vụ with a task noun keeps the count of the noun next to the figure (#11539)
+  ['Hợp đồng có tổng 2 người ký (2 đã ký).', [SIGN]],
+  ['Hợp đồng có tổng 2 người ký (2 chưa ký).', [SIGN]],
+  ['Hợp đồng có tổng 2 người ký (2 chờ ký).', [SIGN]],
+  ['Hợp đồng có tổng 2 người ký (2 sẽ ký).', [SIGN]],
+  ['Hợp đồng có tổng 2 người ký (1 sẽ ký).', [SIGN]],
+  ['Có 2 nghĩa vụ xuất hóa đơn quá hạn.', [OBLIGATION_TASK]],
+  ['Có 1 nghĩa vụ xuất hóa đơn chờ xử lý.', [OBLIGATION_TASK]],
+  // a noun of another kind in FRONT of the figure is a competing subject (the nearest-noun rule is for nouns after the figure), and a negated qualifier stays dropped in a window of two nouns
+  ['Hóa đơn quá hạn: 1 nghĩa vụ.', [OBLIGATION_1_1, RECEIVABLE_3_2]],
+  ['Hóa đơn có 1 nghĩa vụ quá hạn.', [OBLIGATION_1_1, RECEIVABLE_3_2]],
+  ['Hóa đơn có 1 nghĩa vụ không quá hạn.', [OBLIGATION_1_1]],
+  ['Hóa đơn: 1 nghĩa vụ.', [OBLIGATION_1_1, RECEIVABLE_3_2]],
+  ['Có 1 nghĩa vụ xuất hóa đơn không quá hạn.', [OBLIGATION_TASK_1]],
+  ['Có 1 nghĩa vụ xuất hóa đơn chưa quá hạn.', [OBLIGATION_TASK_1]],
+  // negated wordings after a mark or in any spelling stay dropped: the nearest noun counts only in a plain window to the end of the sentence (nouns, a link word, at most one state; #11539)
+  ['Có 1 nghĩa vụ xuất hóa đơn, không quá hạn.', [OBLIGATION_TASK_1]],
+  ['Có 1 nghĩa vụ xuất hóa đơn nhưng không quá hạn.', [OBLIGATION_TASK_1]],
+  ['Có 1 nghĩa vụ xuất hóa đơn chưa từng quá hạn.', [OBLIGATION_TASK_1]],
+  ['Có 1 nghĩa vụ xuất hóa đơn chả quá hạn.', [OBLIGATION_TASK_1]],
+  ['Có 1 nghĩa vụ xuất hóa đơn not overdue.', [OBLIGATION_TASK_1]],
+  ['Có 1 nghĩa vụ xuất hóa đơn đâu có quá hạn.', [OBLIGATION_TASK_1]],
+  ['Có 1 nghĩa vụ xuất hóa đơn, chưa hề quá hạn.', [OBLIGATION_TASK_1]],
+  ['Có 1 nghĩa vụ xuất hóa đơn và không quá hạn.', [OBLIGATION_TASK_1]],
+  // a symbol or a question mark after the state is no plain window either: the raw text from the figure holds only letters, blanks and one trailing "." or "!"
+  ['Có 1 nghĩa vụ xuất hóa đơn quá hạn ✗.', [OBLIGATION_TASK_1]],
+  ['Có 1 nghĩa vụ xuất hóa đơn quá hạn?', [OBLIGATION_TASK_1]],
+  ['Có 1 nghĩa vụ xuất hóa đơn quá hạn…', [OBLIGATION_TASK_1]],
+  ['Có 1 nghĩa vụ xuất hóa đơn ✗ quá hạn.', [OBLIGATION_TASK_1]],
+  ['Có 1 ✗ nghĩa vụ xuất hóa đơn quá hạn.', [OBLIGATION_TASK_1]],
+  ['Có 1 ❌ nghĩa vụ xuất hóa đơn quá hạn.', [OBLIGATION_TASK_1]],
+  // a negator or a name in front of the figure closes the window (the words before it are nothing, or only có, còn, mới, đang, hiện)
+  ['Chưa có 1 nghĩa vụ xuất hóa đơn quá hạn.', [OBLIGATION_TASK_1]],
+  ['Không có 1 nghĩa vụ xuất hóa đơn quá hạn.', [OBLIGATION_TASK_1]],
+  ['Chẳng có 1 nghĩa vụ xuất hóa đơn quá hạn.', [OBLIGATION_TASK_1]],
+  ['Ko có 1 nghĩa vụ xuất hóa đơn quá hạn.', [OBLIGATION_TASK_1]],
+  ['Đâu có 1 nghĩa vụ xuất hóa đơn quá hạn.', [OBLIGATION_TASK_1]],
+  ['Not 1 nghĩa vụ xuất hóa đơn quá hạn.', [OBLIGATION_TASK_1]],
+  ['Hiện chưa có 1 nghĩa vụ xuất hóa đơn quá hạn.', [OBLIGATION_TASK_1]],
+  ['Khách sạn Biển Xanh còn 1 nghĩa vụ xuất hóa đơn quá hạn.', [OBLIGATION_TASK_1]],
+  // the figure that ends the tail of a total is a real count, not a number with a suffix or a fraction
+  ['Hợp đồng cung cấp bơ có tổng 2 người ký (1% đã ký).', [SIGN]],
+  ['Hợp đồng cung cấp bơ có tổng 2 người ký (1,5 đã ký).', [SIGN]],
+  ['Hợp đồng cung cấp bơ có tổng 2 người ký (1/2 đã ký).', [SIGN]],
+  ['Hợp đồng cung cấp bơ có tổng 2 người ký (1.5 đã ký).', [SIGN]],
+  ['Hợp đồng cung cấp bơ có tổng 2 người ký (1‰ đã ký).', [SIGN]],
+  ['Hợp đồng cung cấp bơ có tổng 2 người ký (1x đã ký).', [SIGN]],
+  ['Hợp đồng cung cấp bơ có tổng 2 người ký (1✗đã ký).', [SIGN]],
+  ['Hợp đồng cung cấp bơ có tổng 2 người ký (1‰đã ký).', [SIGN]],
   // a count of people with a tail that is not on the list is not held by the number that a title writes ("Hợp đồng 2 bên ...", #11547)
   ['Có 2 người sẽ ký.', [SIGN_FREE]],
   ['Có 2 bên sẽ ký.', [SIGN_FREE]],
