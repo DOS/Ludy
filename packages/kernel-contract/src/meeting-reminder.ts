@@ -5,7 +5,7 @@
 // an attendee, so no caller can pass one.
 import { z } from 'zod';
 import { CONVERSATION_PROVIDER_RULES, hasNamePlaceholder } from './conversations.ts';
-import { zId } from './schemas.ts';
+import { isCalendarDate, zId } from './schemas.ts';
 
 // The most overdue items one meeting lists: more than a person works through in one sitting.
 export const REMINDER_ITEMS_MAX = 50;
@@ -17,7 +17,7 @@ export const zReminderOverdueItem = z.strictObject({
   dueOn: z
     .string()
     .regex(/^\d{4}-\d{2}-\d{2}$/u)
-    .refine((value) => dayText(value) !== null, { message: 'invalid calendar date' }),
+    .refine(isCalendarDate, { message: 'invalid calendar date' }),
 });
 export type ReminderOverdueItem = z.infer<typeof zReminderOverdueItem>;
 

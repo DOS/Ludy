@@ -231,11 +231,18 @@ describe('meeting-reminder hardening (#11481)', () => {
     expect(draft.length).toBe(draft.text.length);
   });
 
-  it('rejects impossible and pre-100 calendar dates in both buildMeetingReminderDraft and zReminderOverdueItem', () => {
-    for (const badDate of ['2026-02-31', '2026-02-29', '2100-02-29', '2026-04-31', '2026-13-99', '2026-00-10', '0050-01-01', '0099-12-31']) {
+  it('rejects impossible calendar dates in both buildMeetingReminderDraft and zReminderOverdueItem, and rejects pre-100 dates in drafts', () => {
+    for (const badDate of ['2026-02-31', '2026-02-29', '2100-02-29', '2026-04-31', '2026-13-99', '2026-00-10', '0000-01-01']) {
       expect(buildMeetingReminderDraft({ ...reminderBase, dueOn: badDate }), badDate).toEqual({ text: '', ok: false, length: 0, fits: true });
       expect(zReminderOverdueItem.safeParse({ itemId: VALID_ID, title: 'Gửi báo giá', dueOn: badDate }).success, badDate).toBe(false);
       expect(zReminderOverdueItems.safeParse({ meetingId: VALID_ID, items: [{ itemId: VALID_ID, title: 'Gửi báo giá', dueOn: badDate }] }).success, badDate).toBe(false);
+    }
+
+    // Pre-100 dates (0001..0099) are rejected by the customer-facing draft builder while zReminderOverdueItem accepts
+    // valid isCalendarDate strings so modules/meetings reminder reads never fail an entire meeting on a stored z.iso.date() typo.
+    for (const pre100Date of ['0001-01-01', '0050-01-01', '0099-12-31']) {
+      expect(buildMeetingReminderDraft({ ...reminderBase, dueOn: pre100Date }), pre100Date).toEqual({ text: '', ok: false, length: 0, fits: true });
+      expect(zReminderOverdueItem.safeParse({ itemId: VALID_ID, title: 'Gửi báo giá', dueOn: pre100Date }).success, pre100Date).toBe(true);
     }
 
     for (const goodDate of ['2024-02-29', '2000-02-29', '0100-01-01', '2026-12-31']) {
