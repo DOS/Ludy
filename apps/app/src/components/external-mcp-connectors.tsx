@@ -10,8 +10,10 @@ import type { ExternalMcpAuthMode, ExternalMcpServerView, ExternalMcpToolAccessM
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@ludy/ui/components/collapsible';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Switch } from '@ludy/ui/components/switch';
 import { errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { StepUpPrompt } from './two-factor.tsx';
 import { ErrorText, RowsSkeleton } from './ui.tsx';
@@ -446,7 +448,7 @@ export function ExternalMcpConnectorsCard({ canManage }: { canManage: boolean })
 
               <div className="space-y-2 border-t border-border pt-2">
                 <p className="text-xs font-medium text-subtle-foreground">
-                  {t('toolsHeading', { count: server.tools.length })}
+                  {t('toolsHeading', { count: String(server.tools.length) })}
                 </p>
                 {server.tools.length === 0 ? (
                   <p className="text-xs text-subtle-foreground">{t('noToolsYet')}</p>
@@ -488,21 +490,17 @@ export function ExternalMcpConnectorsCard({ canManage }: { canManage: boolean })
                               <NativeSelectOption value="read_only">{t('modeReadOnly')}</NativeSelectOption>
                             </NativeSelect>
                             <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 px-1 text-xs text-foreground">
-                              <input
-                                type="checkbox"
-                                role="switch"
-                                aria-checked={tool.enabled}
+                              <Switch
                                 checked={tool.enabled}
                                 disabled={updateToolMutation.isPending}
-                                onChange={(e) =>
+                                aria-label={tool.toolName}
+                                onCheckedChange={(checked) =>
                                   updateToolMutation.mutate({
                                     serverId: server.id,
                                     toolId: tool.id,
-                                    enabled: e.target.checked,
+                                    enabled: checked,
                                   })
                                 }
-                                {...({ switch: '' } as Record<string, string>)}
-                                className="h-5 w-5 accent-primary"
                               />
                               <span>{tool.enabled ? t('enabled') : t('disabled')}</span>
                             </label>
@@ -523,7 +521,7 @@ export function ExternalMcpConnectorsCard({ canManage }: { canManage: boolean })
           {pendingProposals.length > 0 && (
             <div className="space-y-2">
               <p className="text-xs font-semibold text-foreground">
-                {t('pendingProposalsHeading', { count: pendingProposals.length })}
+                {t('pendingProposalsHeading', { count: String(pendingProposals.length) })}
               </p>
               <ul className="space-y-2">
                 {pendingProposals.map((proposal) => {
@@ -547,14 +545,16 @@ export function ExternalMcpConnectorsCard({ canManage }: { canManage: boolean })
                           <p className="text-xs text-subtle-foreground">
                             {t('proposerSummaryLabel')}: <span className="text-foreground">{proposal.summary}</span>
                           </p>
-                          <details className="rounded border border-border/70 bg-background p-2" open>
-                            <summary className="cursor-pointer text-xs font-medium text-foreground">
+                          <Collapsible defaultOpen className="rounded border border-border/70 bg-background p-2">
+                            <CollapsibleTrigger className="cursor-pointer text-xs font-medium text-foreground">
                               {t('proposalArgumentsLabel')}
-                            </summary>
-                            <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all font-mono text-xs text-foreground">
-                              {JSON.stringify(proposal.arguments, null, 2)}
-                            </pre>
-                          </details>
+                            </CollapsibleTrigger>
+                            <CollapsibleContent>
+                              <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all font-mono text-xs text-foreground">
+                                {JSON.stringify(proposal.arguments, null, 2)}
+                              </pre>
+                            </CollapsibleContent>
+                          </Collapsible>
                         </div>
                         {canManage && (
                           <div className="flex flex-wrap items-center gap-2">

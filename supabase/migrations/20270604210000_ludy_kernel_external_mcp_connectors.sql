@@ -188,6 +188,7 @@ BEGIN
     EXECUTE pg_catalog.format('REVOKE ALL ON TABLE ludy_kernel.external_mcp_server_secret FROM %I', v_role);
   END LOOP;
 END $$;
+SELECT ludy_kernel.agent_write_guard_install('ludy_kernel.external_mcp_server_secret');
 
 CREATE OR REPLACE FUNCTION ludy_kernel.external_mcp_secret_put(
   p_server_id uuid,
@@ -707,6 +708,7 @@ CREATE POLICY external_mcp_action_proposal_update ON ludy_kernel.external_mcp_ac
 -- ============================================================================
 -- 5. Restate ludy_kernel.org_purge(integer) whole to purge external MCP tables
 -- ============================================================================
+-- migration-lint: cross-module #11758 org_purge restates the full cross-module table list from 20270604190000_ludy_messenger_apps_webhooks.sql to purge external MCP connector tables
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -1013,6 +1015,11 @@ BEGIN
   DELETE FROM ludy_hr.payroll_employment e WHERE e.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.payroll_employment', v_n);
+  -- ludy_kernel.tax_profile_purge_gate() (BEFORE DELETE trigger a_tax_profile_purge_gate) checks the exact
+  -- PG_CONTEXT caller frame for the statement below: keep `DELETE FROM ludy_kernel.tax_profile tp WHERE tp.org_id = v_org;`
+  -- verbatim inside the ludy.org_purge window (covered by books-regime-write-path.db.test.ts).
+  -- Pin lc_messages to 'C' when running as superuser so non-English server locales do not translate PG_CONTEXT
+  -- frames (#6293), then restore the prior lc_messages value immediately after.
   v_prev_lc_messages := pg_catalog.current_setting('lc_messages', true);
   v_pin_lc_messages := coalesce(v_prev_lc_messages, '') NOT IN ('C', 'POSIX')
     AND EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = CURRENT_USER AND r.rolsuper);
@@ -1281,7 +1288,9 @@ BEGIN
   RETURN NEXT;
 END $$;
 
+-- migration-lint: cross-module #11758 restated org_purge EXECUTE matrix: revoke from PUBLIC
 REVOKE ALL ON FUNCTION ludy_kernel.org_purge(integer) FROM PUBLIC;
+-- migration-lint: cross-module #11758 restated org_purge EXECUTE matrix: revoke from non-owner roles
 DO $$
 DECLARE
   v_role name;
@@ -1290,7 +1299,9 @@ BEGIN
     SELECT rolname FROM pg_catalog.pg_roles
     WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
   LOOP
+    -- migration-lint: cross-module #11758 restated org_purge EXECUTE matrix: revoke from non-owner roles
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.org_purge(integer) FROM %I', v_role);
   END LOOP;
 END $$;
+-- migration-lint: cross-module #11758 restated org_purge EXECUTE matrix: grant to ludy_worker only
 GRANT EXECUTE ON FUNCTION ludy_kernel.org_purge(integer) TO ludy_worker;

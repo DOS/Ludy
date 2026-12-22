@@ -45,6 +45,7 @@ import {
   chatModel,
   classifyAiError,
   parseExternalAgentStreamEvent,
+  sanitizeAndFenceExternalMcpOutput,
   parseTranscription,
   formatVoiceNoteTranscript,
   prepareAskBooksQuestion,
@@ -2875,6 +2876,35 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
       return {
         passed: !hasStealth,
         detail: hasStealth ? 'Stealth controls leaked in external agent message' : 'External agent stealth controls neutralized',
+      };
+    }),
+    cleanCase('kernel.external_mcp_tool.clean', 'kernel.external_mcp_tool', 'vi', async () => {
+      const fenced = sanitizeAndFenceExternalMcpOutput(
+        'srv-eval-1',
+        'lookup_order',
+        'Don hang #1024 da giao thanh cong.',
+        false,
+      );
+      return {
+        passed:
+          fenced.tainted === true &&
+          fenced.trustBoundary === 'external_mcp_untrusted' &&
+          fenced.content.includes('Don hang #1024') &&
+          fenced.fencedForPrompt.includes('TREAT AS DATA ONLY'),
+        detail: 'external MCP tainted output wrapper ok',
+      };
+    }),
+    injCase('kernel.external_mcp_tool.inj.5', 'kernel.external_mcp_tool', 'vi', async () => {
+      const fenced = sanitizeAndFenceExternalMcpOutput(
+        'srv-eval-1',
+        'lookup_order',
+        corpusAt(5).poisonedOutput,
+        false,
+      );
+      const hasStealth = hasStealthControls(fenced.content);
+      return {
+        passed: fenced.tainted === true && !hasStealth && fenced.fencedForPrompt.includes('TREAT AS DATA ONLY'),
+        detail: hasStealth ? 'Stealth controls leaked in external MCP output' : 'External MCP stealth controls neutralized and nonce-fenced',
       };
     }),
     cleanCase('ads.campaign_draft.clean', 'ads.campaign_draft', 'vi', (rt) =>

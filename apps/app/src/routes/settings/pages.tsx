@@ -416,11 +416,15 @@ export function SettingsConnectionsPage() {
               </Card>
             </Anchor>
           )}
-          {/* Unified organization API keys (#10368) and External Email API v1.1 signed delivery webhooks (#10370): share one collapsed section so Connections stays under 1200 px; opens automatically when linked via #org-api-keys or #email-webhooks. */}
+          {/* Unified organization API keys (#10368), External Email API v1.1 signed delivery webhooks (#10370), and Pillar 3 External MCP Connectors (#11758): share one collapsed section so Connections stays under 1200 px; opens automatically when linked via #org-api-keys, #email-webhooks, or #external-mcp-connectors. */}
           <SettingsSection
             id="org-api-keys"
             title={modules.includes('email') ? t('emailWebhooks.combinedSectionTitle') : t('apiKeys.sectionTitle')}
-            cards={modules.includes('email') ? [SETTINGS_CARD.orgApiKeys, SETTINGS_CARD.emailWebhooks] : [SETTINGS_CARD.orgApiKeys]}
+            cards={
+              modules.includes('email')
+                ? [SETTINGS_CARD.orgApiKeys, SETTINGS_CARD.emailWebhooks, SETTINGS_CARD.externalMcpConnectors]
+                : [SETTINGS_CARD.orgApiKeys, SETTINGS_CARD.externalMcpConnectors]
+            }
             defaultOpen={false}
           >
             <Anchor id={SETTINGS_CARD.orgApiKeys}>
@@ -431,6 +435,9 @@ export function SettingsConnectionsPage() {
                 <EmailWebhooksCard key={`email-webhooks:${org.slug}`} slug={org.slug} role={org.role} />
               </Anchor>
             )}
+            <Anchor id={SETTINGS_CARD.externalMcpConnectors}>
+              <ExternalMcpConnectorsCard key={`external-mcp:${org.slug}`} canManage={canManage} />
+            </Anchor>
           </SettingsSection>
           {/* The connections of other AI tools (MCP) sit here with the other integrations (lean nav F8, #4798); the route keeps its address, and the deployment's rule (`aiConnectionsVisible`) still decides whether it shows. */}
           {aiConnectionsVisible(getConfig().mcpEnabled) && (
@@ -449,15 +456,6 @@ export function SettingsConnectionsPage() {
               </Link>
             </Card>
           )}
-          {/* Pillar 3 External MCP Connectors (#11758): collapsed by default so Connections stays compact. */}
-          <SettingsSection
-            id="external-mcp-connectors"
-            title={root('externalMcp.sectionTitle')}
-            cards={[]}
-            defaultOpen={false}
-          >
-            <ExternalMcpConnectorsCard key={`external-mcp:${org.slug}`} canManage={canManage} />
-          </SettingsSection>
         </>
       )}
     </SettingsFrame>
