@@ -73,6 +73,15 @@ describe('a count of the brief\'s code that no labelled line proves is dropped, 
     }
   });
 
+  it('drops a payable sentence whose count the payable line does not hold even when a second labelled line is cited and holds it', () => {
+    const sentence = 'Nhà cung cấp còn 1 hóa đơn chưa trả.';
+    for (const form of forms(sentence)) {
+      expect(briefFiguresPaired(form, [PAYABLE(3), receivable(1, 0)], undefined, ['supplier_payable', 'customer_receivable']), form).toBe(false);
+      expect(briefFiguresPaired(form, [receivable(1, 0), PAYABLE(3)], undefined, ['customer_receivable', 'supplier_payable']), form).toBe(false);
+      expect(briefFiguresPaired(form, [PAYABLE(3), SIGN(1, 2)], undefined, ['supplier_payable', 'sign_contract']), form).toBe(false);
+    }
+  });
+
   it('drops a near quote: the words of a person with another count, or another wording with the same count', () => {
     const human = decision('Còn 2 hóa đơn chưa quá hạn, cần nhắc khách');
     for (const sentence of ['Còn 3 hóa đơn chưa quá hạn.', 'Còn 22 hóa đơn chưa quá hạn.', 'Còn 1 hóa đơn chưa quá hạn.', 'Tổng 2 hóa đơn mở.', '2 invoices not overdue.', 'Có 2 hóa đơn mở, chưa quá hạn.']) {

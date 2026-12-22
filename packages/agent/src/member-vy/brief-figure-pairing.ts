@@ -140,7 +140,7 @@ export function briefFiguresPaired(sentenceText: string, citedTexts: readonly st
   // The count of the open invoices that are not overdue (#11848) is no figure of the receivable line either (it is N - M): the same, judged before the figures are paired.
   if (honestNotOverdue(sentenceText, citedTexts, typedPieces, kinds)) return true;
   // (#11884) The other readings below must not keep a count of the brief's code that no shape proved over a line that does not write it: see `unprovenClaimDrops`. The fact totals are proved by their own shape, judged here too.
-  if (kinds !== undefined && !honestFactTotal(sentenceText, citedTexts, typedPieces, kinds) && unprovenClaimDrops(sentenceText, citedTexts, kinds)) return false;
+  if (kinds !== undefined && !honestFactTotal(sentenceText, citedTexts, typedPieces, kinds) && unprovenClaimDrops(sentenceText, citedTexts, typedPieces, kinds)) return false;
   if (!figuresPaired(sentenceText, citedTexts)) return false;
   // An exact shape bound to ONE cited receivable (#11571): it carries its own binding to the fact and reads the count from the words code wrote, so it does not need the reading of the count labels.
   if (honestFactTotal(sentenceText, citedTexts, typedPieces, kinds)) return true;
@@ -309,6 +309,8 @@ const CODE_COUNT_CLAIMS: ReadonlyArray<{ readonly sentence: RegExp; readonly kin
 ];
 const SIGNING_CLAIM_KINDS: readonly string[] = ['sign_contract'];
 const normalisedClaim = (text: string): string => safeNormalize(text, 'NFC').trim().toLowerCase().replace(/\s+/gu, ' ').replace(/ ?[.!]?$/u, '');
+// The quote is compared with both spellings of "hóa"/"hoá" read as one, as the shapes read them (the claim wordings take either).
+const foldTone = (text: string): string => text.replace(/o\u00e1/gu, '\u00f3a');
 function codeCountClaim(sentenceText: string): CodeCountClaim | null {
   const text = normalisedClaim(sentenceText);
   for (const { sentence, kinds } of CODE_COUNT_CLAIMS) if (sentence.test(text)) return { kinds };
@@ -317,11 +319,11 @@ function codeCountClaim(sentenceText: string): CodeCountClaim | null {
 }
 // Whether the whole normalised sentence is written in a cited line that no label reads (a decision, an item, a deal, an invoice, a bill: the words of a person or of a line with no count label), as a run of whole words.
 function quotesUnlabelledLine(sentenceText: string, citedTexts: readonly string[]): boolean {
-  const quote = normalisedClaim(sentenceText);
+  const quote = foldTone(normalisedClaim(sentenceText));
   if (quote === '') return false;
   return citedTexts.some((cited) => {
     if (base.labelledFactOf(withoutDays(cited)) !== null) return false;
-    const line = safeNormalize(cited, 'NFC').toLowerCase().replace(/\s+/gu, ' ');
+    const line = foldTone(safeNormalize(cited, 'NFC').toLowerCase().replace(/\s+/gu, ' '));
     for (let at = line.indexOf(quote); at !== -1; at = line.indexOf(quote, at + 1)) {
       const before = at === 0 ? '' : (line[at - 1] as string);
       const after = line[at + quote.length] ?? '';
@@ -331,10 +333,20 @@ function quotesUnlabelledLine(sentenceText: string, citedTexts: readonly string[
   });
 }
 // A claim that no shape proved: dropped unless it cites no labelled line of its own kind and quotes an unlabelled line.
-function unprovenClaimDrops(sentenceText: string, citedTexts: readonly string[], kinds: ReadonlyArray<string | undefined>): boolean {
+function unprovenClaimDrops(sentenceText: string, citedTexts: readonly string[], typedPieces: ReadonlyArray<readonly string[] | undefined> | undefined, kinds: ReadonlyArray<string | undefined>): boolean {
   const claim = codeCountClaim(sentenceText);
   if (claim === null) return false;
-  if (citedTexts.some((cited, at) => kinds[at] !== undefined && claim.kinds.includes(kinds[at]!) && builtByBriefLines(cited, kinds[at]))) return true;
+  const own = citedTexts.flatMap((cited, at) => (kinds[at] !== undefined && claim.kinds.includes(kinds[at]!) && builtByBriefLines(cited, kinds[at]) ? [at] : []));
+  // A line of the wording's own kind is cited: the sentence is not dropped here when that ONE line proves it by itself (the shapes want exactly one labelled line, so a second labelled line cited beside it hid the proof); the later readers still judge it, so this
+  // never keeps more than they do. When no own-kind line proves it, it is a claim the line does not hold: dropped, a quote or not.
+  if (own.length > 0) {
+    return !own.some((at) => {
+      const alone = [citedTexts[at] as string];
+      const pieces = [typedPieces?.[at]];
+      const kind = [kinds[at]];
+      return honestNotOverdue(sentenceText, alone, pieces, kind) || honestFactTotal(sentenceText, alone, pieces, kind) || honestSigningCounts(sentenceText, alone, kind);
+    });
+  }
   return !quotesUnlabelledLine(sentenceText, citedTexts);
 }
 

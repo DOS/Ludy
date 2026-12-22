@@ -41,4 +41,35 @@ describe('a proven count is kept, a quote of a person is read as before, the res
     expect(briefFiguresPaired('Còn 2 hóa đơn chưa quá hạn.', [decision('giữ hợp đồng 2 năm, 2 triệu')])).toBe(true);
     expect(briefFiguresPaired('Tổng 2 hóa đơn mở.', [decision('hạn 2 tuần')])).toBe(true);
   });
+
+  it('keeps a payable sentence that its own payable line proves when a second labelled line is cited beside it (the shapes want one labelled line; the readers still judge it)', () => {
+    const payable = 'Supplier payable for Công ty A: 5.000.000 VND; 3 unpaid bills; since 2026-10-02';
+    const others: ReadonlyArray<readonly [string, string]> = [
+      [receivable(1, 0), 'customer_receivable'],
+      ['eSign contract for Công ty A: Hợp đồng bơ (sent; signed: 1 of 2; expires: 2026-12-31)', 'sign_contract'],
+    ];
+    for (const sentence of ['Nhà cung cấp còn 3 hóa đơn chưa trả.', 'Nhà cung cấp có 3 hóa đơn chưa trả.']) {
+      for (const [other, kind] of others) {
+        for (const form of [sentence, sentence.normalize('NFD')]) {
+          expect(briefFiguresPaired(form, [payable, other], [['Công ty A'], undefined], ['supplier_payable', kind]), `${form} | ${kind}`).toBe(true);
+          expect(briefFiguresPaired(form, [other, payable], [undefined, ['Công ty A']], [kind, 'supplier_payable']), `${form} | ${kind}`).toBe(true);
+        }
+      }
+    }
+    const answer = (text: string, cites: number[]): string => JSON.stringify({ sentences: [{ text, cites }] });
+    const facts = [{ kind: 'supplier_payable', text: payable, typed: ['Công ty A'] }, { kind: 'customer_receivable', text: receivable(1, 0), typed: ['Công ty A'] }];
+    expect(checkBrief(answer('Nhà cung cấp còn 3 hóa đơn chưa trả.', [1, 2]), facts).sentences.length).toBe(1);
+    // the same sentence with a count the payable does not hold is dropped, whatever else is cited
+    expect(checkBrief(answer('Nhà cung cấp còn 1 hóa đơn chưa trả.', [1, 2]), facts).sentences.length).toBe(0);
+  });
+
+  it('reads the two spellings of "hóa" and "hoá" as one in an exact quote of a person\'s line, as the wordings do', () => {
+    for (const [sentence, line] of [
+      ['Nhà cung cấp còn 3 hóa đơn chưa trả.', 'Nhà cung cấp còn 3 hoá đơn chưa trả, cần nhắc'],
+      ['Nhà cung cấp còn 3 hoá đơn chưa trả.', 'Nhà cung cấp còn 3 hóa đơn chưa trả, cần nhắc'],
+      ['Tổng 3 hoá đơn mở.', 'Tổng 3 hóa đơn mở'],
+    ] as const) {
+      for (const form of [sentence, sentence.normalize('NFD')]) expect(briefFiguresPaired(form, [decision(line)], undefined, ['decision']), `${form} | ${line}`).toBe(true);
+    }
+  });
 });
