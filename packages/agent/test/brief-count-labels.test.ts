@@ -364,6 +364,12 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
       }
     });
 
+    it('keeps a closing full stop or exclamation mark, a blank before it, and drops a question (it makes no claim)', () => {
+      const fact = receivable('Khách sạn Biển Xanh', 2);
+      for (const text of ['Tổng 2 hóa đơn mở', 'Tổng 2 hóa đơn mở.', 'Tổng 2 hóa đơn mở!', 'Tổng 2 hóa đơn mở .']) expect(briefFiguresPaired(text, [fact.text], [fact.typed]), text).toBe(true);
+      for (const text of ['Tổng 2 hóa đơn mở?', 'Tổng 2 hóa đơn mở?!', 'Tổng 2 hóa đơn mở ?', 'Khách có tổng 2 hóa đơn mở?', 'Tổng 2 hóa đơn mở..', 'Tổng 2 hóa đơn mở.!']) expect(briefFiguresPaired(text, [fact.text], [fact.typed]), text).toBe(false);
+    });
+
     it('drops the other counts, the wordings that are not the shapes, and every shape for a fact that is not one receivable', () => {
       const fact = receivable('Khách sạn Biển Xanh', 2, 1);
       for (const text of [...SHAPES(1), ...SHAPES(3), ...NEAR(2), ...BARE(2)]) expect(briefFiguresPaired(text, [fact.text], [fact.typed]), text).toBe(false);

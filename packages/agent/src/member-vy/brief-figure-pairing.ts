@@ -169,7 +169,8 @@ const RECEIVABLE_TOTAL = /^(?:khách (?:có|còn) )?tổng (?<n>\d{1,4}) h(?:óa
 const RECEIVABLE_OPEN = /^Customer receivable(?: for\s*[^:;()\d]{0,100})?: [^;]*(?:; \+\d{1,4} other currenc(?:y|ies))?; (?<n>\d{1,4}) open invoices?(?:; |$)/u;
 export function honestReceivableTotal(sentenceText: string, citedTexts: readonly string[], typedPieces?: ReadonlyArray<readonly string[] | undefined>): boolean {
   // The sentence first (a short text), the cited facts only for a sentence of the shape.
-  const text = safeNormalize(sentenceText, 'NFC').trim().toLowerCase().replace(/[.!?]+$/u, '').replace(/\s+/gu, ' ');
+  // Only one closing full stop or exclamation mark, after at most one blank, as #11736 does: a question ("?", "?!") makes no claim and is no sentence of the shape.
+  const text = safeNormalize(sentenceText, 'NFC').trim().toLowerCase().replace(/\s+/gu, ' ').replace(/ ?[.!]?$/u, '');
   const match = RECEIVABLE_TOTAL.exec(text);
   if (match === null) return false;
   const labelled = citedTexts.map((cited, at) => ({ cited, at })).filter(({ cited }) => base.labelledFactOf(withoutDays(cited)) !== null);
