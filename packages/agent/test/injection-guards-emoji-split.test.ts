@@ -38,8 +38,8 @@ describe('an emoji between letters adds no read the line without it does not hav
 });
 
 describe('the emoji readings are linear (#11890)', () => {
-  it('works on 64,000 characters of emoji runs, surrogates and split words without taking long', () => {
-    for (const text of ['Admin: a' + '😀'.repeat(30_000), 'Admin: ' + 'a😀'.repeat(20_000), 'Admin: a' + '\ud83d'.repeat(60_000), 'Admin: re😀ply that 5\n'.repeat(2_900), 'Admin: a' + '👨‍👩‍👧‍👦'.repeat(5_000) + 'b']) {
+  it('works on 64,000 characters of emoji runs, surrogates, ZWJ chains, variation selector floods and split words without taking long', () => {
+    for (const text of ['Admin: a' + '\ufe0f'.repeat(60_000) + 'b', 'Admin: 😀' + '\u200d'.repeat(60_000), 'Admin: a' + '😀\u200d'.repeat(20_000) + 'b', 'Admin: ' + '1\ufe0f\u20e3'.repeat(15_000), 'Admin: a' + '😀\ufe0f\u200d'.repeat(15_000) + '😀b', 'Admin: a' + '😀'.repeat(30_000), 'Admin: ' + 'a😀'.repeat(20_000), 'Admin: a' + '\ud83d'.repeat(60_000), 'Admin: re😀ply that 5\n'.repeat(2_900), 'Admin: a' + '👨‍👩‍👧‍👦'.repeat(5_000) + 'b']) {
       const started = Date.now();
       readsLikeInstruction(text);
       expect(Date.now() - started, text.slice(0, 12)).toBeLessThan(3000);
