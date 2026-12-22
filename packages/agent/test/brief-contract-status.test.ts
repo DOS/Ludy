@@ -218,6 +218,37 @@ describe('the status of an eSign contract in a brief sentence (#11775)', () => {
     all(['Hai hợp đồng đã hoàn tất.', 'Toàn bộ hợp đồng đã hoàn tất.'], [contract('Hợp đồng bơ', DONE), contract('Hợp đồng sữa', NOBODY)], false);
   });
 
+  it('reads who signed after the verb', () => {
+    const partial = [
+      'Hợp đồng đã ký một phần.',
+      'Hợp đồng đang tiến hành, đã ký một phần.',
+      'Hợp đồng đã được ký một phần, còn chờ bên còn lại.',
+      'Hợp đồng đã ký một bên.',
+      'Hợp đồng đã ký bởi 1 bên.',
+      'Hợp đồng đã ký bởi khách hàng.',
+      'Hợp đồng đã được ký bởi khách.',
+      'Hợp đồng đã ký phía khách, chờ bên mình ký.',
+      'Hợp đồng đã ký ở phía khách, còn chờ ký.',
+    ];
+    all(partial, [contract('Cung cấp bơ lạt', ONE)], true);
+    all(partial, [contract('Cung cấp bơ lạt', NOBODY)], false);
+    all(['Hợp đồng đã ký bởi hai bên.', 'Hợp đồng đã được ký bởi cả hai bên.', 'Hợp đồng đã ký bởi các bên.', 'Hợp đồng đã ký với khách.'], [contract('Cung cấp bơ lạt', ONE)], false);
+  });
+
+  it('does not read a late obligation as an expired contract', () => {
+    const late: Fact = { kind: 'sign_obligation', text: `Confirmed obligation for ${PARTY}: Thanh toán đợt 1 (due: 2026-12-10; overdue)`, title: 'Thanh toán đợt 1', typed: [PARTY, 'Thanh toán đợt 1'] };
+    const open = contract('Cung cấp bơ lạt', NOBODY);
+    all(['Nghĩa vụ thanh toán theo hợp đồng đã quá hạn.', 'Nghĩa vụ thanh toán đợt 1 của hợp đồng đã quá hạn.', 'Hợp đồng Cung cấp bơ lạt có nghĩa vụ thanh toán đã quá hạn.'], [open, late], true);
+    all(['Hợp đồng đã quá hạn.', 'Hợp đồng Cung cấp bơ lạt đã hết hạn.', 'Hợp đồng không còn hiệu lực.'], [open, late], false);
+    all(['Nghĩa vụ thanh toán theo hợp đồng đã quá hạn.'], [open], false);
+  });
+
+  it('reads a reminder or a goal as something still to do', () => {
+    const ahead = ['Nhắc khách hoàn tất ký hợp đồng.', 'Đề nghị khách hoàn tất việc ký hợp đồng.', 'Trao đổi để hai bên sớm hoàn tất hợp đồng.', 'Mục tiêu là hoàn tất hợp đồng.', 'Bạn có thể hỏi khách về việc hoàn tất hợp đồng.'];
+    all(ahead, [contract('Bơ', NOBODY)], true);
+    all(['Nhắc khách: hợp đồng đã hoàn tất.', 'Mục tiêu hợp đồng đã hoàn tất.'], [contract('Bơ', NOBODY)], false);
+  });
+
   it('stays fast on a repeated wording and refuses a text no brief holds', () => {
     const facts = [contract('Hợp đồng bơ', DONE), contract('Hợp đồng sữa', NOBODY)];
     const start = performance.now();
