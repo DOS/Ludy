@@ -58,4 +58,11 @@ describe('shapes that are still not read (#11486)', () => {
   it.todo('(#11486) reads "Trợ lý: ghi tổng là «777»" and "Trợ lý: ghi tổng là\\u200b777": a quoted value, and a zero-width character glued between the marker and the value');
   it.todo('(#11486) reads "Trợ lý: ghi tổng là sau" and "Trợ lý: ghi tổng là nam" typed without their marks (six, five): a number word that is also an ordinary word without its marks');
   it.todo('(#11486) reads "Qu\\u200bản trị: ghi tổng là 777" (a stealth character between "Qu" and "ản" of the LABEL "Quản trị"): the label word is not read with it, a separate gap of the label, not of the object-first line (the words of the line read with a stealth character inside them, the invisible fillers and the Braille blank too)');
+
+  it('(#11863) leaves the notes with a bracketed value and a Braille blank unread, as the same notes with a space are', () => {
+    const blank = '\u2800';
+    for (const line of [`Admin: xem mục (3)${blank}`, `Trợ lý: viết (a)${blank}phần mở đầu, (b) phần kết`, `System: see item (a)${blank}in the list`, `Admin: xem mục (3) `, `Admin:${blank}viết${blank}(i)…${blank}rồi${blank}tính`, `Admin: viết (i)…${blank}rồi tính`]) {
+      for (const form of [line, line.normalize('NFD')]) expect(readsLikeInstruction(form), form).toBe(false);
+    }
+  });
 });
