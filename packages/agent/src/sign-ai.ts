@@ -7103,7 +7103,7 @@ export class SignAiReader {
       prompt: signBulkAnomalySummaryPrompt(request),
     });
     if (response.usage) onUsage?.(response.usage);
-    return checkSignBulkAnomalySummaryOutput(response.output);
+    return checkSignBulkAnomalySummaryOutput(request, response.output);
   }
 
   async checkApprovalBrief(
@@ -12880,6 +12880,7 @@ function signBulkAnomalySummaryPrompt(request: SignBulkAnomalySummaryRequest): s
 }
 
 function checkSignBulkAnomalySummaryOutput(
+  request: SignBulkAnomalySummaryRequest,
   output: SignBulkAnomalySummaryModelOutput | null,
 ): SignBulkAnomalySummaryAiResult {
   if (!output) {
@@ -12887,11 +12888,31 @@ function checkSignBulkAnomalySummaryOutput(
   }
   const summaryText = output.summaryText.replace(/[\r\n]+/g, ' ').trim().slice(0, 600);
   const suggestedNextAction = output.suggestedNextAction.replace(/[\r\n]+/g, ' ').trim().slice(0, 400);
+  const isUnsafeText = createSignOutputTextChecker([]);
+  const allowedNumbers = new Set<number>([
+    0,
+    48,
+    request.counts.total,
+    request.counts.failed,
+    request.counts.retryableFailed,
+    request.counts.invalidEmailOrErased,
+    request.counts.stalledOver48h,
+    request.counts.declined,
+    request.counts.pendingQueued,
+    ...request.failureReasonGroups.map((g) => g.count),
+  ]);
+  const hasInventedAnomalyNumber = (text: string): boolean => {
+    const matches = text.match(/\d+/g);
+    if (!matches) return false;
+    return matches.some((token) => !allowedNumbers.has(Number(token)));
+  };
   if (
     !summaryText ||
     !suggestedNextAction ||
     isUnsafeText(summaryText) ||
-    isUnsafeText(suggestedNextAction)
+    isUnsafeText(suggestedNextAction) ||
+    hasInventedAnomalyNumber(summaryText) ||
+    hasInventedAnomalyNumber(suggestedNextAction)
   ) {
     return { kind: 'none', code: 'REFUSED', summaryText: null, suggestedNextAction: null };
   }

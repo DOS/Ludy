@@ -307,6 +307,7 @@ export function SignBulkBatchDetailPage() {
   const [mintingRecipientId, setMintingRecipientId] = useState<string | null>(null);
   const [anomalySummary, setAnomalySummary] = useState<SignBulkAnomalySummaryResult | null>(null);
   const mintReqSeqRef = useRef(0);
+  const anomalyReqSeqRef = useRef(0);
   const prevSlugForResetRef = useRef(slug);
   const [latestMintedLink, setLatestMintedLink] = useState<{
     recipientId: string;
@@ -324,6 +325,7 @@ export function SignBulkBatchDetailPage() {
   useEffect(() => {
     prevSlugForResetRef.current = slug;
     mintReqSeqRef.current += 1;
+    anomalyReqSeqRef.current += 1;
     setMintingRecipientId(null);
     setLatestMintedLink(null);
     setCancelOpen(false);
@@ -331,6 +333,7 @@ export function SignBulkBatchDetailPage() {
     setAnomalySummary(null);
     return () => {
       mintReqSeqRef.current += 1;
+      anomalyReqSeqRef.current += 1;
     };
   }, [slug, batchId]);
 
@@ -438,6 +441,7 @@ export function SignBulkBatchDetailPage() {
     if (!batch) return;
     try {
       await retryMutation.mutateAsync({ bulkSendId: batch.id });
+      setAnomalySummary(null);
       toast(t('retryingToast'));
     } catch (error) {
       toast(errorMessage(error), 'error');
@@ -448,6 +452,7 @@ export function SignBulkBatchDetailPage() {
     if (!batch) return;
     try {
       await cancelMutation.mutateAsync({ bulkSendId: batch.id });
+      setAnomalySummary(null);
       setCancelOpen(false);
       toast(t('cancelledToast'));
     } catch (error) {
@@ -457,15 +462,20 @@ export function SignBulkBatchDetailPage() {
 
   const handleRunVyAnomalySummary = async () => {
     if (!batch) return;
+    const activeBatchId = batch.id;
+    const reqId = ++anomalyReqSeqRef.current;
     try {
       const result = await anomalyMutation.mutateAsync({
-        bulkSendId: batch.id,
+        bulkSendId: activeBatchId,
         useAi: true,
         language: locale,
       });
+      if (reqId !== anomalyReqSeqRef.current || activeBatchId !== batchId) return;
       setAnomalySummary(result);
     } catch (error) {
-      toast(errorMessage(error), 'error');
+      if (reqId === anomalyReqSeqRef.current && activeBatchId === batchId) {
+        toast(errorMessage(error), 'error');
+      }
     }
   };
 
@@ -720,26 +730,26 @@ export function SignBulkBatchDetailPage() {
                 <div className="rounded-md border border-border/70 bg-muted/20 px-3 py-2" data-testid="sign-bulk-anomaly-invalid">
                   <p className="text-xs text-muted-foreground">{t('anomalyInvalidLabel')}</p>
                   <p className="text-base font-semibold tabular-nums text-foreground">
-                    {anomalySummary ? anomalySummary.counts.invalidEmailOrErased : deterministicAnomalies.invalidOrErased}
+                    {deterministicAnomalies.invalidOrErased}
                   </p>
                 </div>
                 <div className="rounded-md border border-border/70 bg-muted/20 px-3 py-2" data-testid="sign-bulk-anomaly-stalled">
                   <p className="text-xs text-muted-foreground">{t('anomalyStalledLabel')}</p>
                   <p className="text-base font-semibold tabular-nums text-foreground">
-                    {anomalySummary ? anomalySummary.counts.stalledOver48h : deterministicAnomalies.stalledOver48h}
+                    {deterministicAnomalies.stalledOver48h}
                   </p>
                 </div>
                 <div className="rounded-md border border-border/70 bg-muted/20 px-3 py-2" data-testid="sign-bulk-anomaly-retryable">
                   <p className="text-xs text-muted-foreground">{t('anomalyRetryableLabel')}</p>
                   <p className="text-base font-semibold tabular-nums text-foreground">
-                    {anomalySummary ? anomalySummary.counts.retryableFailed : retryableCount}
+                    {retryableCount}
                   </p>
                 </div>
               </div>
 
-              {(anomalySummary?.failureReasonGroups ?? deterministicAnomalies.reasonGroups).length > 0 ? (
+              {deterministicAnomalies.reasonGroups.length > 0 ? (
                 <div className="flex flex-wrap gap-2">
-                  {(anomalySummary?.failureReasonGroups ?? deterministicAnomalies.reasonGroups).map((group) => (
+                  {deterministicAnomalies.reasonGroups.map((group) => (
                     <Badge key={group.errorCode} variant="destructive">
                       {group.errorCode}: {group.count}
                     </Badge>

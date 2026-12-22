@@ -1335,11 +1335,18 @@ const bulkSendCancelPending = defineCommand({
       );
     }
     if (batch.status === 'cancelled') {
+      const mergingRows = await ctx.trx
+        .selectFrom('ludy_sign.bulk_send_recipient')
+        .select(['id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('bulk_send_id', '=', batch.id)
+        .where('status', '=', 'merging')
+        .execute();
       return {
         bulkSendId: batch.id,
         status: 'cancelled' as const,
         cancelledCount: batch.cancelled_count,
-        remainingMergingCount: 0,
+        remainingMergingCount: mergingRows.length,
         version: batch.version,
       };
     }
@@ -2954,6 +2961,7 @@ interface EnrichedBulkRecipientRow {
   viewedAt: string | null;
   signedAt: string | null;
   envelopeStatus: string | null;
+  signerStatus: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -3084,6 +3092,7 @@ async function loadEnrichedBulkRecipients(
       viewedAt,
       signedAt,
       envelopeStatus: env?.status ?? null,
+      signerStatus: signer?.status ?? null,
       createdAt: new Date(r.created_at).toISOString(),
       updatedAt: new Date(r.updated_at).toISOString(),
     };
@@ -3124,7 +3133,7 @@ const bulkSendGet = defineQuery({
       templateTitle: row.template_title ?? row.title,
       canManage,
       statusBreakdown,
-      recipients,
+      recipients: recipients.map(({ signerStatus: _signerStatus, ...rest }) => rest),
     };
   },
 });
@@ -3259,7 +3268,7 @@ const bulkSendAnomalySource = defineQuery({
       ) {
         invalidRecipientIds.push(r.id);
       }
-      if (r.opsStatus === 'sent' || r.opsStatus === 'viewed') {
+      if ((r.opsStatus === 'sent' || r.opsStatus === 'viewed') && r.signerStatus !== 'waiting') {
         const anchorIso = r.viewedAt ?? r.sentAt ?? r.processedAt;
         if (anchorIso) {
           const anchorMs = new Date(anchorIso).getTime();

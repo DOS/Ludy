@@ -351,8 +351,8 @@ suite('eSign Wave 38C Bulk Send Operations Console on PostgreSQL 17 (#11872)', (
     const byId = new Map(afterDispatch.recipients.map((r) => [r.id, r]));
 
     // Advance envelope/signer states in DB for signed, viewed, declined, and >48h stalled sent
-    const signedAtIso = '2026-12-20T10:00:00.000Z';
-    const viewedAtIso = '2026-12-20T09:00:00.000Z';
+    const signedAtIso = new Date(Date.now() - 1 * 3_600_000).toISOString();
+    const viewedAtIso = new Date(Date.now() - 2 * 3_600_000).toISOString();
     const stalledSentIso = new Date(Date.now() - 72 * 3_600_000).toISOString();
 
     await adminPool!.query(
