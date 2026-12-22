@@ -120,6 +120,40 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     reason: '#11819 (External Email API v1.3 Step 0: paginated org-scoped suppression list read with masked hash prefixes gated by email:read scope, org_app_on(org_id, email), and edge entitledTo)',
     expires: '2027-07-31',
   },
+  // #11829 (Projects Wave 37C Slice 1, Step 0b #11836): orgless ludy_app definers enforcing ludy_kernel.org_app_on(..., 'projects') + publicPageAllowed in projects-portal.ts.
+  {
+    fn: 'ludy_projects.portal_defect_submit(text,text,text,text,text,uuid,text,text,text,text)',
+    app: 'projects',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'projects-portal.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#11836 (Wave 37C Step 0b for #11829: public client portal warranty defect intake definer gated by org_app_on(org_id, projects), allow_defect_intake, optional OTP, and publicPageAllowed)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_projects.portal_defect_photo_preflight(text,uuid,text)',
+    app: 'projects',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'projects-portal.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#11836 (Wave 37C Step 0b for #11829: public client portal warranty defect photo preflight definer gated by org_app_on(org_id, projects), allow_defect_intake, optional OTP, and publicPageAllowed)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_projects.portal_defect_photo_commit(text,uuid,text,text,text,text,bigint,text)',
+    app: 'projects',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'projects-portal.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#11836 (Wave 37C Step 0b for #11829: public client portal warranty defect photo commit definer gated by org_app_on(org_id, projects), allow_defect_intake, optional OTP, and publicPageAllowed)',
+    expires: '2027-07-31',
+  },
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
