@@ -192,8 +192,8 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/projects/work-order/view': { app: 'projects', gate: 'sql', why: '#11031 (Wave 36A Slice 1: ludy_projects.public_page_org + runtime.appEntitled + work_order_public_view gate org_app_on + entitlement -> opaque 404)' },
   '/api/projects/work-order/submit': { app: 'projects', gate: 'sql', why: '#11031 (Wave 36A Slice 1: ludy_projects.public_page_org + runtime.appEntitled + work_order_public_submit gate org_app_on + entitlement -> opaque 404)' },
   '/api/projects/work-order/attachment': { app: 'projects', gate: 'sql', why: '#11031 (Wave 36A Slice 1: ludy_projects.public_page_org + runtime.appEntitled + work_order_public_preflight_attachment / work_order_public_record_attachment gate org_app_on + entitlement -> opaque 404)' },
-  // #11199 (Step 0 -> #11080): pending PR moves public subcontractor work order pending attachment delete route from 'pending' to 'sql'.
-  '/api/projects/work-order/attachments/:id': { app: 'projects', gate: 'pending', why: '#11080 pending attachment delete route (publicPageAllowed + work_order_public_delete_attachment gate org_app_on + entitlement -> opaque 404)' },
+  // #11080 (graduated from Step 0 #11199): public subcontractor work order pending attachment delete route gated in SQL + publicPageAllowed -> opaque 404.
+  '/api/projects/work-order/attachments/:id': { app: 'projects', gate: 'sql', why: '#11080 (graduated from Step 0 #11199: ludy_projects.public_page_org + runtime.appEntitled + work_order_public_delete_attachment gate org_app_on + entitlement -> opaque 404)' },
   // #11285 (Wave 37C Slice 105, graduated from Step 0b #11292): public eSign page engagement telemetry route gated in SQL + resolvePublicToken -> opaque 204/404.
   '/api/public/sign/engagement': { app: 'sign', gate: 'sql', why: '#11285 Wave 37C Slice 105 public page engagement route (resolvePublicToken + ludy_sign.public_record_page_engagement gate org_app_on + entitlement + passcode/OTP -> opaque 204/404)' },
 };

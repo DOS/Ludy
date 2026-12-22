@@ -127,18 +127,36 @@ const runtimeHarness = vi.hoisted(() => {
   };
 });
 
-const queryHarness = vi.hoisted(() => ({
-  registeredStatus: null as RegisteredQuery | null,
-  invalidateQueries: vi.fn(async (_opts?: { queryKey?: readonly unknown[] }): Promise<void> => {}),
-  statusState: {
-    data: undefined as NextMeetingStatus | undefined,
-    isPending: false,
-    isFetching: false,
-    isError: false,
-    error: null,
-    refetch: vi.fn(async () => ({ data: undefined, error: null })),
-  } as MockQueryState<NextMeetingStatus>,
-}));
+const queryHarness = vi.hoisted(() => {
+  const invalidateQueries = vi.fn(
+    async (_opts?: { queryKey?: readonly unknown[] }): Promise<void> => {},
+  );
+  const cancelQueries = vi.fn(
+    async (_opts?: { queryKey?: readonly unknown[]; exact?: boolean }): Promise<void> => {},
+  );
+  const removeQueries = vi.fn(
+    (_opts?: { queryKey?: readonly unknown[]; exact?: boolean }): void => {},
+  );
+  return {
+    registeredStatus: null as RegisteredQuery | null,
+    invalidateQueries,
+    cancelQueries,
+    removeQueries,
+    queryClient: {
+      invalidateQueries,
+      cancelQueries,
+      removeQueries,
+    },
+    statusState: {
+      data: undefined as NextMeetingStatus | undefined,
+      isPending: false,
+      isFetching: false,
+      isError: false,
+      error: null,
+      refetch: vi.fn(async () => ({ data: undefined, error: null })),
+    } as MockQueryState<NextMeetingStatus>,
+  };
+});
 
 const actionsMock = vi.hoisted(() => ({
   loadNextMeetingStatus: vi.fn(),
@@ -224,9 +242,7 @@ vi.mock('@tanstack/react-query', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@tanstack/react-query')>();
   return {
     ...actual,
-    useQueryClient: () => ({
-      invalidateQueries: queryHarness.invalidateQueries,
-    }),
+    useQueryClient: () => queryHarness.queryClient,
     useQuery: (options: {
       queryKey: readonly unknown[];
       queryFn: (ctx: { signal: AbortSignal }) => Promise<unknown>;
@@ -663,6 +679,9 @@ beforeEach(() => {
   queryHarness.registeredStatus = null;
   queryHarness.invalidateQueries.mockReset();
   queryHarness.invalidateQueries.mockImplementation(async () => {});
+  queryHarness.cancelQueries.mockReset();
+  queryHarness.cancelQueries.mockImplementation(async () => {});
+  queryHarness.removeQueries.mockReset();
   queryHarness.statusState = {
     data: makeStatus(),
     isPending: false,
@@ -809,21 +828,29 @@ describe('NextMeetingCard tenant-epoch wipe and strict boundUserId (#10229)', ()
     expect(sharePort.shareText).not.toHaveBeenCalled();
   });
 
-  it('allows null userId only when boundUserId is also null, and rejects mismatched userId', async () => {
+  it('fails closed when userId is null even when boundUserId is also null, and rejects mismatched userId (#11378)', async () => {
     actionsMock.loadNextMeetingStatus.mockResolvedValue({ ok: true, value: makeStatus() });
 
     runtimeHarness.boundUserId = null;
     const driver = createCardDriver();
     activeDriver = driver;
-    driver.render(makeProps({ userId: null }));
+    const tree = driver.render(makeProps({ userId: null }));
 
+    expect(tree).toBeNull();
     const registered = queryHarness.registeredStatus;
+    expect(registered).not.toBeNull();
+    expect(registered?.enabled).toBe(false);
     const ac = new AbortController();
-    const res = await registered?.queryFn({ signal: ac.signal });
-    expect(res).toEqual(makeStatus());
-    expect(actionsMock.loadNextMeetingStatus).toHaveBeenCalledTimes(1);
+    let nullCaught: MockQueryError | null = null;
+    try {
+      await registered?.queryFn({ signal: ac.signal });
+    } catch (err) {
+      nullCaught = err as MockQueryError;
+    }
+    expect(nullCaught?.staleSession).toBe(true);
+    expect(actionsMock.loadNextMeetingStatus).not.toHaveBeenCalled();
 
-    // If boundUserId becomes USER_1 while props.userId is null, strict check must reject.
+    // If boundUserId becomes USER_1 while props.userId is null, strict check must also reject.
     runtimeHarness.boundUserId = USER_1;
     let caught: MockQueryError | null = null;
     try {
@@ -832,6 +859,7 @@ describe('NextMeetingCard tenant-epoch wipe and strict boundUserId (#10229)', ()
       caught = err as MockQueryError;
     }
     expect(caught?.staleSession).toBe(true);
+    expect(actionsMock.loadNextMeetingStatus).not.toHaveBeenCalled();
   });
 
   it('wipes all card state and hides card when accessRevoked transitions to true', async () => {
