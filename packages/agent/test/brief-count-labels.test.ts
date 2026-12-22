@@ -3,7 +3,7 @@
 // that must keep passing. The sentences that must be dropped are in test/invariant/member-vy-figure-labels-core.test.ts.
 import { describe, expect, it } from 'vitest';
 import { briefFiguresPaired, honestShape } from '../src/member-vy/brief-figure-pairing.ts';
-import { labelledFactOf, labelledFactOfTyped, orphanSubjectsOf, sentenceCountsOf, spokenCountsAsDigits, withoutTypedPieces } from '../src/member-vy/brief-count-labels.ts';
+import { eSignTail, labelledFactOf, labelledFactOfTyped, orphanSubjectsOf, sentenceCountsOf, spokenCountsAsDigits, withoutTypedPieces } from '../src/member-vy/brief-count-labels.ts';
 
 const SIGN = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (in progress; signed: 1 of 2; expires: 2026-12-05)';
 const SIGN_TITLE = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng 2 bên cung cấp bơ (in progress; signed: 1 of 3; expires: 2026-12-05)';
@@ -261,6 +261,16 @@ describe('the pieces a person typed (#11333)', () => {
     };
     expect(keptWith('Còn 9 nghĩa vụ chờ xử lý, 9 quá hạn.', obligation)).toBe(false);
     expect(keptWith('Còn 2 nghĩa vụ chờ xử lý, 1 quá hạn.', obligation)).toBe(true);
+  });
+
+  it('reads the tail of an eSign line from its end, and no other line (#11771)', () => {
+    expect(eSignTail('eSign contract for A: B (completed; signed: 2 of 2; completed: )')).toMatchObject({ status: 'completed', signed: '2', total: '2' });
+    expect(eSignTail('eSign contract for A: B (signed: 1 of 2)')).toMatchObject({ status: '', signed: '1', total: '2' });
+    expect(eSignTail('eSign contract for A: B (completed; signed: 3 of 3) (in progress; signed: 0 of 2; expires: )')).toMatchObject({ status: 'in progress', signed: '0', total: '2' });
+    expect(eSignTail('Customer receivable for A: B (signed: 1 of 2)')).toBeNull();
+    expect(eSignTail('eSign contractor: B (signed: 1 of 2)')).toBeNull();
+    expect(eSignTail('eSign contract for A: B (signed: 1 of 2) more')).toBeNull();
+    expect(eSignTail('eSign contract for A: B (signed: 1 of 2; (x))')).toBeNull();
   });
 
   it('reads a fact without pieces as before', () => {
