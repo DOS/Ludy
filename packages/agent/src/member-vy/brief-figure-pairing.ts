@@ -134,6 +134,9 @@ function hasAtMostOneDistinctiveToken(leader: FactInfo, others: readonly FactInf
  * pieces of a fact a person typed: the count labels of a fact are read from the words code wrote around them only (#11333).
  */
 export function briefFiguresPaired(sentenceText: string, citedTexts: readonly string[], typedPieces?: ReadonlyArray<readonly string[] | undefined>): boolean {
+  // An exact shape bound to ONE cited eSign line (#11571, #11539): a count of the people who have not signed is no figure of the line (it is total minus signed), so the shape is judged before the figure pairing; it holds no
+  // amount or date for that pairing to check, only counts in the exact words below.
+  if (honestSigningCounts(sentenceText, citedTexts)) return true;
   if (!figuresPaired(sentenceText, citedTexts)) return false;
   // An exact shape bound to ONE cited receivable (#11571): it carries its own binding to the fact and reads the count from the words code wrote, so it does not need the reading of the count labels.
   if (honestFactTotal(sentenceText, citedTexts, typedPieces)) return true;
@@ -202,6 +205,34 @@ export function honestFactTotal(sentenceText: string, citedTexts: readonly strin
   }
   const held = shape.line.exec(safeNormalize(withoutDays(line), 'NFKC'));
   return held !== null && String(Number(held.groups!.n)) === String(Number(n));
+}
+
+// The signing counts of #11571 / #11539: sentences that count the people who have not signed, which the line never writes (it holds "signed: A of B"): "Còn U người chưa ký.", "Hợp đồng có tổng B người ký (U chưa ký).",
+// "Có A người đã ký, U người chưa ký." (with "chờ ký" for "chưa ký", "và" for the comma). They are kept only for EXACTLY ONE cited labelled fact that is an eSign contract line, the counts read from the tail code writes at the END
+// of the line (`eSignTail`, the last parenthesis: no title can write it), and only when the sentence's counts are the line's: signed A, total B, not signed U = B - A. The state words are required. A question is no sentence of
+// the shape (only one closing "." or "!" after at most one blank is stripped).
+const SIGNING_SHAPES: ReadonlyArray<RegExp> = [
+  /^(?:còn |có )?(?<u>\d{1,4}) người (?:chưa ký|chờ ký)$/u,
+  /^(?:hợp đồng )?có tổng (?<t>\d{1,4}) người ký \((?<u>\d{1,4}) (?:chưa ký|chờ ký)\)$/u,
+  /^có (?<s>\d{1,4}) người đã ký(?:, | và )(?<u>\d{1,4}) người (?:chưa ký|chờ ký)$/u,
+];
+export function honestSigningCounts(sentenceText: string, citedTexts: readonly string[]): boolean {
+  const text = safeNormalize(sentenceText, 'NFC').trim().toLowerCase().replace(/\s+/gu, ' ').replace(/ ?[.!]?$/u, '');
+  let found: RegExpExecArray | null = null;
+  for (const shape of SIGNING_SHAPES) {
+    found = shape.exec(text);
+    if (found !== null) break;
+  }
+  if (found === null) return false;
+  const labelled = citedTexts.filter((cited) => base.labelledFactOf(withoutDays(cited)) !== null);
+  if (labelled.length !== 1) return false;
+  const tail = eSignTail(safeNormalize(withoutDays(labelled[0]!), 'NFKC'));
+  if (tail === null) return false;
+  const signed = Number(tail.signed);
+  const total = Number(tail.total);
+  if (signed > total) return false;
+  const { s, t, u } = found.groups as { s?: string; t?: string; u: string };
+  return Number(u) === total - signed && (s === undefined || Number(s) === signed) && (t === undefined || Number(t) === total);
 }
 
 // The sentence shape of #11555: "<name> còn|có N hóa đơn mở|quá hạn, hợp đồng đã ký xong." or "... quá hạn và hợp đồng đã ký xong." for EXACTLY two cited labelled facts, a customer receivable of that very name that holds N in that state and a completed eSign contract (signed M of M),

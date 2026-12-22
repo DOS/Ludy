@@ -520,10 +520,84 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
       expect(briefFiguresPaired(text, [ONE_OF_TWO])).toBe(false);
     }
   });
-  it.todo('keeps "Hợp đồng có tổng 2 người ký (1 chưa ký)." and "(1 chờ ký)" for a signing line of 1 of 2 (the stretch after the figure is not a signing allow-list: "(2 chưa ký)" must still drop; the second count needs a reading of its own) #11539');
+  describe('the signing counts: "Còn U người chưa ký", "Hợp đồng có tổng B người ký (U chưa ký)", "Có A người đã ký, U người chưa ký" (#11571, #11539)', () => {
+    // The line as `briefLines` writes it: "eSign contract[ for <name>]: <title> (<status>; signed: A of B; expires: <date>)"; the typed pieces are the name and the title.
+    const line = (name: string, title: string, signed: number, total: number, status = 'in progress', date = 'expires: 2026-12-05') => ({
+      text: `eSign contract${name === '' ? '' : ` for ${name}`}: ${title} (${status}; signed: ${signed} of ${total}; ${date})`,
+      typed: [...(name === '' ? [] : [name]), title],
+    });
+    const SENTENCES = (signed: number, unsigned: number, total: number) => [
+      { text: `Còn ${unsigned} người chưa ký.`, ok: unsigned === total - signed && signed >= 0 },
+      { text: `Có ${unsigned} người chờ ký`, ok: unsigned === total - signed },
+      { text: `Hợp đồng có tổng ${total} người ký (${unsigned} chưa ký).`, ok: unsigned === total - signed },
+      { text: `Có tổng ${total} người ký (${unsigned} chờ ký)`, ok: unsigned === total - signed },
+      { text: `Có ${signed} người đã ký, ${unsigned} người chưa ký.`, ok: unsigned === total - signed },
+      { text: `Có ${signed} người đã ký và ${unsigned} người chờ ký.`, ok: unsigned === total - signed },
+    ];
+
+    it('keeps the counts that are the line\'s arithmetic (signed A, total B, not signed B - A), typed or not', () => {
+      const fact = line('Tiệm Bánh Nắng Mai', 'Hợp đồng bơ', 1, 3);
+      for (const text of ['Còn 2 người chưa ký.', 'Có 2 người chờ ký', 'Hợp đồng có tổng 3 người ký (2 chưa ký).', 'Có tổng 3 người ký (2 chờ ký)', 'Có 1 người đã ký, 2 người chưa ký.', 'Có 1 người đã ký và 2 người chờ ký.']) {
+        expect(briefFiguresPaired(text, [fact.text], [fact.typed]), text).toBe(true);
+        expect(briefFiguresPaired(text, [fact.text]), text).toBe(true);
+      }
+    });
+
+    it('drops every other count, the wordings that are not the shapes, a question, and a fact that is not one eSign line', () => {
+      const fact = line('Tiệm Bánh Nắng Mai', 'Hợp đồng bơ', 1, 3);
+      for (const text of ['Còn 1 người chưa ký.', 'Còn 3 người chưa ký.', 'Hợp đồng có tổng 3 người ký (1 chưa ký).', 'Hợp đồng có tổng 2 người ký (2 chưa ký).', 'Có 2 người đã ký, 1 người chưa ký.', 'Có 1 người đã ký, 3 người chưa ký.',
+        'Còn 2 người sẽ ký.', 'Còn 2 chưa ký.', 'Còn 2 người chưa ký?', 'Còn 2 người chưa ký?!', 'Có 1 người đã ký, 2 người sẽ ký.', 'Có 1 người đã ký, 2 người đang xem xét.', 'Hợp đồng có tổng 3 người ký (2 đang xem xét).', 'Còn 2 người chưa kí.']) {
+        expect(briefFiguresPaired(text, [fact.text], [fact.typed]), text).toBe(false);
+        expect(briefFiguresPaired(text, [fact.text]), text).toBe(false);
+      }
+      const receivable = { text: 'Customer receivable for Công ty An: 1.000 VND; 2 open invoices; last paid: 2026-09-15', typed: ['Công ty An'] };
+      for (const text of ['Còn 2 người chưa ký.', 'Có 1 người đã ký, 2 người chưa ký.']) {
+        expect(briefFiguresPaired(text, [receivable.text], [receivable.typed]), text).toBe(false);
+        // two cited facts leave the verdict to the other readers (a sum over two facts)
+        expect(briefFiguresPaired(text, [fact.text, receivable.text], [fact.typed, receivable.typed]), text).toBe(false);
+        expect(briefFiguresPaired(text, [fact.text, fact.text], [fact.typed, fact.typed]), text).toBe(false);
+      }
+    });
+
+    it('reads the counts from the tail code wrote: a title that spells the tail or the counts labels nothing', () => {
+      for (const title of ['Bơ (completed; signed: 3 of 3)', 'Bơ (in progress; signed: 0 of 9) x', 'Bơ signed: 5 of 5', 'Bơ (2 chưa ký)', 'Bơ ( (signed: 1 of 1']) {
+        const fact = line('Công ty (signed: 7 of 7)', title, 1, 3);
+        for (const text of ['Còn 2 người chưa ký.', 'Có 1 người đã ký, 2 người chưa ký.']) {
+          expect(briefFiguresPaired(text, [fact.text], [fact.typed]), `${title} / ${text}`).toBe(true);
+          expect(briefFiguresPaired(text, [fact.text]), `${title} / ${text}`).toBe(true);
+        }
+        for (const text of ['Còn 0 người chưa ký.', 'Còn 9 người chưa ký.', 'Còn 4 người chưa ký.', 'Có 3 người đã ký, 0 người chưa ký.', 'Có 5 người đã ký, 0 người chưa ký.']) {
+          expect(briefFiguresPaired(text, [fact.text], [fact.typed]), `${title} / ${text}`).toBe(false);
+          expect(briefFiguresPaired(text, [fact.text]), `${title} / ${text}`).toBe(false);
+        }
+      }
+      // an eSign line without the tail is no line of this shape
+      const noTail = 'eSign contract for A: B (signed: 1 of 3) more';
+      expect(briefFiguresPaired('Còn 2 người chưa ký.', [noTail])).toBe(false);
+    });
+
+    it('matches the oracle on a grid: it keeps a sentence of the shapes exactly when its counts are the one cited eSign line\'s', () => {
+      let kept = 0;
+      for (const [status, date] of [['in progress', 'expires: 2026-12-05'], ['completed', 'completed: 2026-12-01']] as const) {
+        for (let total = 1; total <= 5; total++) {
+          for (let signed = 0; signed <= total; signed++) {
+            const fact = line('Công ty (signed: 7 of 7)', 'Bơ (completed; signed: 3 of 3)', signed, total, status, date);
+            for (let unsigned = 0; unsigned <= 6; unsigned++) {
+              for (const { text, ok } of SENTENCES(signed, unsigned, total)) {
+                const got = briefFiguresPaired(text, [fact.text], [fact.typed]);
+                if (got) kept += 1;
+                expect(got, `${text} | ${fact.text}`).toBe(ok);
+              }
+            }
+          }
+        }
+      }
+      expect(kept).toBeGreaterThan(0);
+    });
+  });
   it.todo('drops a negated qualifier after a single head noun, which dev reads as the qualifier: "Có 1 nghĩa vụ chả quá hạn.", "Có 1 nghĩa vụ, không quá hạn." for 1 pending (1 overdue) are kept on dev (dev residual, not touched by the nearest-noun rule) #11695');
   it.todo('keeps "Nghĩa vụ có tổng 2 người ký (1 đã ký)." for a signing line of 1 of 2 (dev drops it too: it needs an honestShape row bound to one signing fact, with an oracle sweep) #11539');
-  it.todo('keeps "Có 1 người đã ký, 1 người sẽ ký.", "Có 1 người đã ký và 1 người chưa ký." and "1 người đã ký, 1 người đang xem xét." for a signing line of 1 of 2 (two counts in one clause; dev drops them too, each needs its own exact honestShape row) #11539');
+  it.todo('keeps "Có 1 người đã ký, 1 người sẽ ký." and "1 người đã ký, 1 người đang xem xét." for a signing line of 1 of 2 (the words "sẽ ký" and "đang xem xét" are not the arithmetic of the line: not built, #11571)');
 
   it('does not let a head noun of a contract title narrow a count of people', () => {
     const TITLED = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng xuất hóa đơn (in progress; signed: 1 of 2; expires: 2026-12-05)';
