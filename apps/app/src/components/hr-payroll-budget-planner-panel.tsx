@@ -240,6 +240,8 @@ export function buildSeedBaselineInput(params: {
   legalEntityId?: string | undefined;
   fiscalYear: number;
   overwriteExisting?: boolean | undefined;
+  targetMonthlyRevenueVnd?: string | undefined;
+  targetPayrollPctOfRevenue?: string | undefined;
   fallbackMonthlyCapVnd?: string | undefined;
   existingPlan?:
     | Pick<
@@ -253,7 +255,10 @@ export function buildSeedBaselineInput(params: {
   const existingMonthlyRev = existing?.targetRevenueVnd
     ? money(existing.targetRevenueVnd).div(12).toDecimalPlaces(0).toFixed(0)
     : undefined;
-  const existingTargetPct = existing?.targetPayrollPctOfRevenue ?? undefined;
+  const formMonthlyRev = params.targetMonthlyRevenueVnd?.trim() || undefined;
+  const formTargetPct = params.targetPayrollPctOfRevenue?.trim() || undefined;
+  const resolvedMonthlyRev = formMonthlyRev ?? existingMonthlyRev;
+  const resolvedTargetPct = formTargetPct ?? existing?.targetPayrollPctOfRevenue ?? undefined;
   const fallbackCap = params.fallbackMonthlyCapVnd?.trim() || undefined;
   const employerBurdenIncluded = existing?.employerBurdenIncluded ?? true;
   const note = existing?.note ?? undefined;
@@ -262,8 +267,8 @@ export function buildSeedBaselineInput(params: {
     ...(params.legalEntityId ? { legalEntityId: params.legalEntityId } : {}),
     fiscalYear: params.fiscalYear,
     mode: 'annual_org',
-    ...(existingMonthlyRev !== undefined ? { targetRevenueVnd: existingMonthlyRev } : {}),
-    ...(existingTargetPct !== undefined ? { targetPayrollPctOfRevenue: existingTargetPct } : {}),
+    ...(resolvedMonthlyRev !== undefined ? { targetRevenueVnd: resolvedMonthlyRev } : {}),
+    ...(resolvedTargetPct !== undefined ? { targetPayrollPctOfRevenue: resolvedTargetPct } : {}),
     ...(fallbackCap !== undefined ? { fallbackMonthlyCapVnd: fallbackCap } : {}),
     employerBurdenIncluded,
     ...(note !== undefined ? { note } : {}),
@@ -628,12 +633,26 @@ export function HrPayrollBudgetPlannerPanel({
       const normalizedManualCap = manualCapInput.trim()
         ? normalizeBudgetMoneyInput(manualCapInput, locale)
         : '';
+      const normalizedRevenue = targetRevenueInput.trim()
+        ? normalizeBudgetMoneyInput(targetRevenueInput, locale)
+        : '';
+      const normalizedPct = targetPctInput.trim()
+        ? normalizeBudgetPctInput(targetPctInput)
+        : '';
       return client.hr.budget.plan.seedBaseline(
         buildSeedBaselineInput({
           legalEntityId: activeLegalEntityId || undefined,
           fiscalYear,
           overwriteExisting: opts?.overwriteExisting ?? false,
-          fallbackMonthlyCapVnd: normalizedManualCap || undefined,
+          targetMonthlyRevenueVnd:
+            normalizedRevenue && NON_NEGATIVE_MONEY_RE.test(normalizedRevenue)
+              ? normalizedRevenue
+              : undefined,
+          targetPayrollPctOfRevenue: normalizedPct || undefined,
+          fallbackMonthlyCapVnd:
+            normalizedManualCap && NON_NEGATIVE_MONEY_RE.test(normalizedManualCap)
+              ? normalizedManualCap
+              : undefined,
           existingPlan: existingAnnualOrgPlan,
         }),
       );
@@ -852,6 +871,16 @@ export function HrPayrollBudgetPlannerPanel({
     manualCapInputValid &&
     (hasManualCapInput || (hasRevenueInput && hasPctInput));
 
+  const derivedMonthlyCapPreview =
+    (targetRevEdited || targetPctEdited) &&
+    !manualCapEdited &&
+    revenueInputValid &&
+    pctInputValid &&
+    cleanRevenue !== '' &&
+    cleanPct !== ''
+      ? money(cleanRevenue).times(money(cleanPct)).div(100).toDecimalPlaces(0).toFixed(0)
+      : null;
+
   const parsedHcCount = Number.parseInt(hcApprovedCount.trim(), 10);
   const hcGrossValid =
     hcPlannedGross.trim() === '' ||
@@ -1050,12 +1079,15 @@ export function HrPayrollBudgetPlannerPanel({
               <span>
                 {seedNotice.createdCount + seedNotice.updatedCount > 0
                   ? t('seedDone', {
+                      year: String(seedNotice.fiscalYear),
                       cap: f.money(seedNotice.baselineMonthlyCapVnd, 'VND'),
                       source: t(`baselineSources.${seedNotice.sourceKind}`),
                     })
                   : t('seedKeptExisting', {
+                      year: String(seedNotice.fiscalYear),
                       keptCap: f.money(keptMonthlyCapFromSeedResult(seedNotice), 'VND'),
                       proposedCap: f.money(seedNotice.baselineMonthlyCapVnd, 'VND'),
+                      source: t(`baselineSources.${seedNotice.sourceKind}`),
                     })}
               </span>
               {seedNotice.createdCount + seedNotice.updatedCount === 0 && (
@@ -1087,7 +1119,12 @@ export function HrPayrollBudgetPlannerPanel({
           >
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="space-y-1">
-                <h3 className="text-sm font-semibold text-foreground">{t('onboarding.title')}</h3>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-semibold text-foreground">{t('onboarding.title')}</h3>
+                  <Badge variant="outline" data-testid="hr-budget-onboarding-year">
+                    {t('fiscalYearBadge', { year: String(fiscalYear) })}
+                  </Badge>
+                </div>
                 <p className="text-xs text-muted-foreground">{t('onboarding.subtitle')}</p>
               </div>
               <Button
@@ -1164,7 +1201,20 @@ export function HrPayrollBudgetPlannerPanel({
                 />
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2 sm:col-span-3">
-                <p className="text-xs text-muted-foreground">{t('onboarding.opcHint')}</p>
+                <div className="space-y-0.5">
+                  <p className="text-xs text-muted-foreground">{t('onboarding.opcHint')}</p>
+                  {derivedMonthlyCapPreview !== null && (
+                    <p
+                      className="text-xs font-medium text-foreground tabular-nums"
+                      data-testid="hr-budget-derived-cap-preview"
+                    >
+                      {t('onboarding.derivedCapPreview', {
+                        cap: f.money(derivedMonthlyCapPreview, 'VND'),
+                        year: String(fiscalYear),
+                      })}
+                    </p>
+                  )}
+                </div>
                 <Button
                   type="submit"
                   size="sm"
@@ -1708,6 +1758,7 @@ export function HrPayrollBudgetPlannerPanel({
           <DisclosureCard
             title={t('headcount.title', {
               count: String(headcountData?.totalApprovedHeadcount ?? 0),
+              year: String(fiscalYear),
             })}
             summary={t('headcount.summary')}
             data-testid="hr-budget-headcount-disclosure"

@@ -2458,6 +2458,7 @@ export function HrRecruitingContent() {
       <HrHeadcountQuotaStrip
         id="hr-recruiting-headcount-quota"
         enabled={canQueryHeadcountQuota}
+        isOwnerOrAdmin={isManager}
         scrollOnReady={deepLinkedHeadcountSlots}
       />
 

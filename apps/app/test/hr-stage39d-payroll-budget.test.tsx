@@ -545,8 +545,10 @@ describe('HR Stage 39D S39D-3: Payroll Budget Planner, +1 Hire Simulator, Headco
       'vi',
     );
 
-    // Zero-setup 1-click baseline seeding & manual target fallback badge
+    // Zero-setup 1-click baseline seeding & manual target fallback badge & explicit fiscal year badge
     expect(viHtml).toContain('data-testid="hr-budget-onboarding-card"');
+    expect(viHtml).toContain('data-testid="hr-budget-onboarding-year"');
+    expect(viHtml).toContain('Năm tài chính 2026');
     expect(viHtml).toContain('data-testid="hr-budget-seed-last-run"');
     expect(viHtml).toContain('Khởi tạo từ kỳ lương gần nhất');
     expect(viHtml).toContain('Mục tiêu doanh thu nhập tay');
@@ -791,6 +793,14 @@ describe('HR Stage 39D S39D-3: Payroll Budget Planner, +1 Hire Simulator, Headco
     expect(multiRoleHtml).toContain('Approved 6 · Active 4 · Open 0');
     expect(multiRoleHtml).toContain('Approved 3');
     expect(multiRoleHtml).not.toMatch(/VND|₫|gross|salary|payrollCap/i);
+
+    // Single-entity non-forbidden error renders LoadError with retry instead of hiding silently
+    const singleEntityErrHtml = renderWithLocale(
+      <HrHeadcountQuotaStrip enabled={true} errorOverride={new Error('upstream 500')} />,
+      'en',
+    );
+    expect(singleEntityErrHtml).toContain('data-testid="hr-headcount-quota-strip"');
+    expect(singleEntityErrHtml).toContain('upstream 500');
 
     // Multi-entity strip keeps entity selector mounted even if the selected entity's query fails.
     const multiEntityErrorHtml = renderWithLocale(
@@ -1172,6 +1182,23 @@ describe('HR Stage 39D S39D-3: Payroll Budget Planner, +1 Hire Simulator, Headco
       employerBurdenIncluded: false,
       note: 'Board cap',
       overwriteExisting: true,
+    });
+
+    // Seed baseline forwards form-typed target revenue and % when no prior locked payroll run exists
+    const formTargetsSeed = buildSeedBaselineInput({
+      legalEntityId: LE_ID,
+      fiscalYear: 2027,
+      targetMonthlyRevenueVnd: '250000000',
+      targetPayrollPctOfRevenue: '20',
+    });
+    expect(formTargetsSeed).toEqual({
+      legalEntityId: LE_ID,
+      fiscalYear: 2027,
+      mode: 'annual_org',
+      targetRevenueVnd: '250000000',
+      targetPayrollPctOfRevenue: '20',
+      employerBurdenIncluded: true,
+      overwriteExisting: false,
     });
 
     // When skipped seed returns existing annual 1.2B plan (100M/mo) alongside 75M/mo proposed baseline,

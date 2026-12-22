@@ -182,6 +182,8 @@ export function groupHeadcountSlotsByScope(
 export interface HrHeadcountQuotaStripProps {
   /** Controls whether the strip queries `hr.budget.headcount.slots`. */
   enabled: boolean;
+  /** True when the caller is owner/admin (uses `legalEntities.list`); false derives entities from manager-readable queries. */
+  isOwnerOrAdmin?: boolean | undefined;
   /** Optional legal entity scope. */
   legalEntityId?: string | undefined;
   /** Optional fiscal year (defaults to current VN year). */
@@ -204,6 +206,7 @@ export interface HrHeadcountQuotaStripProps {
  */
 export function HrHeadcountQuotaStrip({
   enabled,
+  isOwnerOrAdmin = false,
   legalEntityId,
   fiscalYear,
   id = 'hr-headcount-quota-strip',
@@ -219,15 +222,38 @@ export function HrHeadcountQuotaStrip({
 
   const resolvedYear = fiscalYear ?? Number.parseInt(vietnamToday().slice(0, 4), 10);
   const activeEntityId = legalEntityId ?? selectedEntityId;
+  const shouldDiscoverEntities =
+    enabled &&
+    legalEntityId === undefined &&
+    dataOverride === undefined &&
+    entitiesOverride === undefined &&
+    errorOverride === undefined;
 
-  const entitiesQ = useQuery({
+  // Owner/admin uses `legalEntities.list`; non-admin managers derive entity choices strictly from manager-readable queries.
+  const adminEntitiesQ = useQuery({
     ...orpc.legalEntities.list.queryOptions(),
-    enabled:
-      enabled &&
-      legalEntityId === undefined &&
-      dataOverride === undefined &&
-      entitiesOverride === undefined &&
-      errorOverride === undefined,
+    enabled: shouldDiscoverEntities && isOwnerOrAdmin,
+    retry: false,
+    ...ONCE,
+  });
+
+  const managerProfileQ = useQuery({
+    ...orpc.hr.self.profile.get.queryOptions({ input: {} }),
+    enabled: shouldDiscoverEntities && !isOwnerOrAdmin,
+    retry: false,
+    ...ONCE,
+  });
+
+  const managerLocationsQ = useQuery({
+    ...orpc.hr.workLocations.list.queryOptions({ input: { includeArchived: false } }),
+    enabled: shouldDiscoverEntities && !isOwnerOrAdmin,
+    retry: false,
+    ...ONCE,
+  });
+
+  const managerMeQ = useQuery({
+    ...orpc.me.get.queryOptions(),
+    enabled: shouldDiscoverEntities && !isOwnerOrAdmin,
     retry: false,
     ...ONCE,
   });
@@ -244,7 +270,42 @@ export function HrHeadcountQuotaStrip({
     ...REFRESH_ON_MOUNT,
   });
 
-  const entities = entitiesOverride ?? (Array.isArray(entitiesQ.data) ? entitiesQ.data : []);
+  const derivedManagerEntities: Array<{ id: string; name: string }> = (() => {
+    if (isOwnerOrAdmin) return [];
+    const byId = new Map<string, string[]>();
+    const profile = managerProfileQ.data;
+    const currentUserId = managerMeQ.data?.userId ?? null;
+    if (profile?.legalEntityId && profile.legalEntityName) {
+      byId.set(profile.legalEntityId, [profile.legalEntityName]);
+    }
+    for (const dept of profile?.managedDepartments ?? []) {
+      const names = byId.get(dept.legalEntityId) ?? [];
+      if (!names.includes(dept.name)) names.push(dept.name);
+      byId.set(dept.legalEntityId, names);
+    }
+    if (currentUserId) {
+      for (const loc of managerLocationsQ.data?.locations ?? []) {
+        if (loc.managerUserId !== currentUserId) continue;
+        const names = byId.get(loc.legalEntityId) ?? [];
+        if (!names.includes(loc.name)) names.push(loc.name);
+        byId.set(loc.legalEntityId, names);
+      }
+    }
+    return [...byId.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([entityId, labels]) => ({
+        id: entityId,
+        name: labels.slice(0, 2).join(' · ') || entityId.slice(0, 8),
+      }));
+  })();
+
+  const entities =
+    entitiesOverride ??
+    (isOwnerOrAdmin
+      ? Array.isArray(adminEntitiesQ.data)
+        ? adminEntitiesQ.data
+        : []
+      : derivedManagerEntities);
   const canSwitchEntities = legalEntityId === undefined && entities.length > 1;
   const data = dataOverride ?? slotsQ.data;
   const queryError = errorOverride ?? slotsQ.error;
@@ -260,10 +321,14 @@ export function HrHeadcountQuotaStrip({
 
   if (!enabled) return null;
   if (queryError && isForbiddenSlotError(queryError) && !canSwitchEntities) return null;
-  if (!canSwitchEntities && (!data || data.slots.length === 0)) return null;
 
   const isLoadingSlots = dataOverride === undefined && errorOverride === undefined && slotsQ.isLoading;
   const slots = data?.slots ?? [];
+
+  // Hide cleanly when loaded with zero configured slots in a single-entity org,
+  // while letting non-forbidden network/500 errors render LoadError with retry.
+  if (!canSwitchEntities && !isLoadingSlots && !queryError && slots.length === 0) return null;
+
   const summary = summarizeHeadcountSlots(slots);
   const scopeGroups = groupHeadcountSlotsByScope(slots);
 

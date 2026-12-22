@@ -788,6 +788,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
             key={`headcount-branch-${slug || 'default'}`}
             id="hr-my-headcount-quota"
             enabled={managesBranch}
+            isOwnerOrAdmin={isOrgManagerRole}
             scrollOnReady={deepLinkedHeadcountSlots}
           />
           <HrStaffExpensesQueue
@@ -886,6 +887,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
                   key={`headcount-overview-${slug || 'default'}`}
                   id="hr-my-headcount-quota"
                   enabled={effectiveManagesTeam || managesBranch || isOrgManagerRole}
+                  isOwnerOrAdmin={isOrgManagerRole}
                   scrollOnReady={deepLinkedHeadcountSlots}
                 />
               )}

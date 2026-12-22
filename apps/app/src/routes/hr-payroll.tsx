@@ -2125,7 +2125,7 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
           <TabsContent value="budget" className="min-w-0">
             <HrPayrollBudgetPlannerPanel
               isOwnerOrAdmin={isOwnerOrAdmin}
-              initialMonth={latestRun?.month ?? month}
+              initialMonth={vietnamToday().slice(0, 7)}
             />
           </TabsContent>
         )}
