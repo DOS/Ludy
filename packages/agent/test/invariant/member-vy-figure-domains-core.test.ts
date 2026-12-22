@@ -47,6 +47,10 @@ const SIGN_1_3 = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung
 
 const SIGN_1_1 = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ (completed; signed: 1 of 1; completed: 2026-12-20)';
 
+// A title that spells the tail code writes ("(completed; signed: 3 of 3)") labels no count of the line: the labels are read from the last parenthesis (#11771).
+const SIGN_SPOOF_DONE = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng bơ (completed; signed: 3 of 3) (in progress; signed: 0 of 2; expires: 2026-12-05)';
+const SIGN_SPOOF_PROGRESS = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng bơ (in progress; signed: 3 of 3; x) (in progress; signed: 1 of 2; expires: 2026-12-05)';
+
 const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = [
   // an obligation noun with its qualifier is that qualifier's count, not the pending total
   ['Còn 2 nghĩa vụ quá hạn.', [OBLIGATION]],
@@ -306,6 +310,10 @@ const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = 
   ['Trong hợp đồng 2 người sẽ ký.', [SIGN_FREE]],
   ['Có hợp đồng 2 người sẽ ký.', [SIGN_FREE]],
   ['Theo hợp đồng 2 người sẽ ký.', [SIGN_FREE]],
+  // a title that spells the tail code writes does not label the line (#11771)
+  ['Có 3 người đã ký.', [SIGN_SPOOF_DONE]],
+  ['Cả 3 người đã ký.', [SIGN_SPOOF_DONE]],
+  ['Đã ký 3 trên 3.', [SIGN_SPOOF_PROGRESS]],
 ];
 
 const reply = (text: string, cites: number[]) => JSON.stringify({ sentences: [{ text, cites }] });

@@ -5,14 +5,15 @@
 // the ask. Rates are never fixed or fetched. The rules and the pure arithmetic are in domain/fx-revaluation.ts; the regime decides only where the difference goes (shown, not posted). A worksheet: provisional until
 // the accountant confirms it (#61).
 import { sql } from 'kysely';
-import { CURRENCY_MINOR_UNITS, zFxRevaluationInput, type FxRevaluation, type FxRevaluationInput } from '@ludy/kernel-contract';
+import { CURRENCY_MINOR_UNITS, zFxRevaluationInput, type AccountingRegime, type FxRevaluation, type FxRevaluationInput } from '@ludy/kernel-contract';
 import { FX_REVALUATION_INVOICES_MAX } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
-import { booksOn } from './books.ts';
+import { booksOn, regimeOf } from './books.ts';
 import { orgBookCurrency } from './book-currency.ts';
+import { accountFor, isInternationalRegime } from './domain/account-map.ts';
 import { buildFxRevaluation, accountSide, type InvoiceItem, type TypedItem } from './domain/fx-revaluation.ts';
 import { checkRate } from './domain/foreign-currency.ts';
 import { MoneyError, canonical, checkAmount, minorUnits } from './domain/money.ts';
@@ -21,14 +22,12 @@ import { resolveLegalEntity } from './legal-entity.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
-// 131 and 331 come from the open invoices: a typed row on them would be counted twice.
-const FROM_INVOICES = ['131', '331'];
-
-// The ledger's balance of each account (and its sub-accounts) of the entity on the date, as a debit balance for an asset and a credit balance for a liability (class 3), in one read of the entity's lines.
+// The ledger's balance of each account (and its sub-accounts) of the entity on the date, as a debit balance for an asset and a credit balance for a liability (class 3 under VN, class 2 under international regimes), in one read of the entity's lines.
 // The codes come from ACCOUNT_CODE_PATTERN (digits and an optional dotted suffix), so the LIKE pattern holds no wildcard.
-async function ledgerBalances(ctx: QueryContext, entity: string, codes: readonly string[], asOf: string): Promise<Map<string, string>> {
+async function ledgerBalances(ctx: QueryContext, entity: string, codes: readonly string[], asOf: string, regime: AccountingRegime): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   if (codes.length === 0) return out;
+  const liabilityPrefix = isInternationalRegime(regime) ? '2' : '3';
   const parsedPrefixes = codes.map((c) => c.match(/^[0-9]+/)?.[0]).filter((p): p is string => Boolean(p));
   const digitPrefixes = parsedPrefixes.length === codes.length ? [...new Set(parsedPrefixes)] : [];
   const prefixFilter =
@@ -37,7 +36,7 @@ async function ledgerBalances(ctx: QueryContext, entity: string, codes: readonly
       : sql``;
   const { rows } = await sql<{ code: string; balance: string }>`
     SELECT c.code,
-           coalesce(pg_catalog.sum(CASE WHEN pg_catalog.left(c.code, 1) = '3' THEN x.credit - x.debit ELSE x.debit - x.credit END), 0)::text AS balance
+           coalesce(pg_catalog.sum(CASE WHEN pg_catalog.left(c.code, 1) = ${liabilityPrefix} THEN x.credit - x.debit ELSE x.debit - x.credit END), 0)::text AS balance
       FROM pg_catalog.unnest(${sql.val([...codes])}::text[]) AS c(code)
       LEFT JOIN (
         SELECT l.account_code, l.debit, l.credit
@@ -58,6 +57,10 @@ export async function financeFxRevaluation(ctx: QueryContext, input: FxRevaluati
     resolveLegalEntity(ctx, input.legalEntityId),
     orgBookCurrency(ctx),
   ]);
+  const regime = regimeOf(await booksOn(ctx, entity, input.asOf));
+  // Open AR/AP accounts (131/331 under VN, 1100/2000 under international regimes) come from the open invoices: a typed row on them would be counted twice.
+  const arAccount = accountFor(regime, 'accounts_receivable');
+  const apAccount = accountFor(regime, 'accounts_payable');
   const bookUnits = minorUnits(bookCurrency);
   const rates = new Map<string, string>();
   for (const r of input.rates) {
@@ -74,12 +77,18 @@ export async function financeFxRevaluation(ctx: QueryContext, input: FxRevaluati
   }
   const raw: Array<Omit<TypedItem, 'bookVnd' | 'bookSource'> & { bookVnd: string | undefined }> = [];
   for (const item of input.items) {
-    const side = accountSide(item.account);
-    if (side === null || FROM_INVOICES.includes(item.account.slice(0, 3))) {
+    const side = accountSide(item.account, regime);
+    const fromInvoices =
+      item.account.startsWith(arAccount) ||
+      arAccount.startsWith(item.account) ||
+      item.account.startsWith(apAccount) ||
+      apAccount.startsWith(item.account);
+    if (side === null || fromInvoices) {
+      const allowedClasses = isInternationalRegime(regime) ? 'loại 1 (tài sản) và loại 2 (nợ phải trả)' : 'loại 1, 2 (tài sản) và loại 3 (nợ phải trả)';
       throw new DomainError(
         'FX_REVALUATION_ACCOUNT',
         422,
-        `Tài khoản ${item.account} không nhập tay được: chỉ tài khoản loại 1, 2 (tài sản) và loại 3 (nợ phải trả), trừ 131 và 331 lấy từ hóa đơn`,
+        `Tài khoản ${item.account} không nhập tay được: chỉ tài khoản ${allowedClasses}, trừ ${arAccount} và ${apAccount} lấy từ hóa đơn`,
         { account: item.account },
       );
     }
@@ -106,7 +115,7 @@ export async function financeFxRevaluation(ctx: QueryContext, input: FxRevaluati
     const clash = fromLedger.find((b, j) => j !== i && (a.startsWith(b) || b.startsWith(a)));
     if (clash !== undefined) throw new DomainError('FX_REVALUATION_OVERLAP', 422, `Tài khoản ${a} và ${clash} cùng lấy số dư sổ cái nên bị tính hai lần; hãy nhập giá trị sổ sách cho một trong hai`, { account: a, other: clash });
   }
-  const ledger = await ledgerBalances(ctx, entity, [...new Set(fromLedger)], input.asOf);
+  const ledger = await ledgerBalances(ctx, entity, [...new Set(fromLedger)], input.asOf, regime);
   const typed: TypedItem[] = raw.map((r) => ({
     account: r.account,
     currency: r.currency,
@@ -115,18 +124,17 @@ export async function financeFxRevaluation(ctx: QueryContext, input: FxRevaluati
     bookVnd: r.bookVnd ?? ledger.get(r.account) ?? '0',
     bookSource: r.bookVnd !== undefined ? 'typed' : 'ledger',
   }));
-  const books = await booksOn(ctx, entity, input.asOf);
   const invoices: InvoiceItem[] = [];
   let truncated = false;
   for (const direction of ['sale', 'purchase'] as const) {
-    const found = await loadOpenForeignInvoicesAsAt(ctx, { legalEntityId: entity, direction, asOf: input.asOf, limit: FX_REVALUATION_INVOICES_MAX, bookCurrency });
+    const found = await loadOpenForeignInvoicesAsAt(ctx, { legalEntityId: entity, direction, asOf: input.asOf, limit: FX_REVALUATION_INVOICES_MAX, bookCurrency, regime });
     if (found.more) truncated = true;
     invoices.push(...found.invoices.map((i): InvoiceItem => ({ direction, ...i })));
   }
   return buildFxRevaluation({
     asOf: input.asOf,
     legalEntityId: entity,
-    regime: books.regime === 'tt99' ? 'tt99' : 'tt133',
+    regime,
     bankName: input.bankName && input.bankName !== '' ? input.bankName : null,
     rates,
     excluded: new Set(input.excludedDocumentIds.map((id) => id.toLowerCase())),

@@ -9118,13 +9118,15 @@ export function createRpcHandler(
       partnerDirectory: os.financePartnerConnect.partnerDirectory.handler(({ context }) =>
         inFinance(context, async () => readPartnerDirectory()),
       ),
+      // Kernel-level grant listing and revocation must stay accessible even when Finance is disabled
+      // so org owners/admins are never locked out of revoking persistent partner OAuth grants (#11800).
       partnerGrantList: os.financePartnerConnect.partnerGrantList.handler(({ context }) =>
-        inFinance(context, (orgId, actor) =>
+        inOrg(context, (orgId, actor) =>
           runtime.query<PartnerGrantListItem[]>('kernel.partner.grant.list', {}, { actor, orgId }),
         ),
       ),
       partnerGrantRevoke: os.financePartnerConnect.partnerGrantRevoke.handler(({ context, input }) =>
-        inFinance(context, (orgId, actor) =>
+        inOrg(context, (orgId, actor) =>
           runtime.execute<PartnerGrantRevokedOutput>('kernel.partner.grant.revoke', input, { actor, orgId }),
         ),
       ),

@@ -136,4 +136,55 @@ describe('the worksheet (#6896)', () => {
     expect(view.totals.gain).toBe('7500');
     expect(typeof view.totals.gain).toBe('string');
   });
+
+  it('maps international regimes (us_gaap, uk_gaap, ifrs_sme) to 1100/2000 AR/AP accounts, 1xxx/2xxx sides, and intl_direct destination (#11800)', () => {
+    for (const regime of ['us_gaap', 'uk_gaap', 'ifrs_sme'] as const) {
+      expect(accountSide('1010', regime)).toBe('asset');
+      expect(accountSide('2400', regime)).toBe('liability');
+      expect(accountSide('3000', regime)).toBeNull();
+      expect(accountSide('4000', regime)).toBeNull();
+      expect(destinationOf(regime)).toBe('intl_direct');
+
+      const view = buildFxRevaluation(
+        inputs({
+          regime,
+          bookCurrency: 'USD',
+          rates: new Map([['EUR', '1.10']]),
+          invoices: [
+            invoice({
+              direction: 'sale',
+              documentId: '0190a000-0000-7000-8000-0000000000d1',
+              currency: 'EUR',
+              remainingForeign: '1000',
+              remainingBookVnd: '1050',
+            }),
+            invoice({
+              direction: 'purchase',
+              documentId: '0190a000-0000-7000-8000-0000000000d2',
+              currency: 'EUR',
+              remainingForeign: '500',
+              remainingBookVnd: '520',
+            }),
+          ],
+          typed: [
+            typed({ account: '1010', currency: 'EUR', foreignBalance: '200', bookVnd: '210' }),
+            typed({ account: '2400', currency: 'EUR', foreignBalance: '100', bookVnd: '115' }),
+          ],
+        }),
+      );
+      expect(view.regime).toBe(regime);
+      expect(view.destination).toBe('intl_direct');
+      // Sale on 1100: 1100 - 1050 = +50 (gain)
+      // Purchase on 2000: 520 - 550 = -30 (loss)
+      // Typed 1010 (asset): 220 - 210 = +10 (gain)
+      // Typed 2400 (liability): 115 - 110 = +5 (gain)
+      expect(view.rows.map((r) => [r.source, r.side, r.account, r.outcome, r.difference])).toEqual([
+        ['invoice', 'asset', '1100', 'gain', '50'],
+        ['invoice', 'liability', '2000', 'loss', '-30'],
+        ['typed', 'asset', '1010', 'gain', '10'],
+        ['typed', 'liability', '2400', 'gain', '5'],
+      ]);
+      expect(view.totals).toEqual({ gain: '65', loss: '30', net: '35' });
+    }
+  });
 });
