@@ -34,6 +34,16 @@ export function daysIn(text: string): Day[] {
 
 export const withoutDays = (text: string): string => text.replace(DATE, ' ');
 
+/**
+ * A typed title as the clause can quote it (#11547): the clause is read without its days (`clauseNoDays`), so a title with a date in the middle ("Hợp đồng 2 bên ngày 01/12/2026 cung cấp bơ") is compared without it too. Only when words follow the
+ * last date: a title that ENDS in a date ("Hợp đồng 2 bên 01/12/2026") would shrink to its bare head, and a claim that starts with that head ("Hợp đồng 2 bên sẽ ký.") would then read as the title quoted, so such a title is kept as typed (fail closed).
+ */
+function quoteWithoutDays(title: string): string {
+  let lastEnd = -1;
+  for (const hit of title.matchAll(DATE)) lastEnd = (hit.index ?? 0) + hit[0].length;
+  return lastEnd >= 0 && /[\p{L}\p{N}]/u.test(title.slice(lastEnd)) ? withoutDays(title) : title;
+}
+
 export const sameDay = (claimed: Day, held: Day): boolean =>
   held.m === claimed.m && held.d === claimed.d && (claimed.y === null || held.y === null || held.y === claimed.y);
 
@@ -383,8 +393,7 @@ function countLabelsAgree(sentenceText: string, citedTexts: readonly string[], t
   if (!facts.some((f) => f.labelled !== null)) return true;
   const parts = safeNormalize(spokenCountsAsDigits(sentenceText), 'NFKC').split(CLAUSE_SEP);
   // The TITLES a person typed in the cited facts (not a party's name): the only things a clause can quote as written (a title head and a number that begin a clause are a title quoted, #11547).
-  // Days are stripped from the quotes as from the clause (`clauseNoDays` below), so a title with a date in the middle quoted as written still matches (#11547).
-  const quotes = citedTexts.flatMap((text, k) => typedTitlesOf(text, typedPieces?.[k]).map(withoutDays));
+  const quotes = citedTexts.flatMap((text, k) => typedTitlesOf(text, typedPieces?.[k]).map(quoteWithoutDays));
   // The last count of the sentence and the labelled facts that judged it: a clause with no figure that holds a qualifier ("2 hóa đơn mở, quá hạn") is a candidate label for that count.
   let previous: { count: SentenceCount; judges: readonly LabelFact[] } | null = null;
   for (let i = 0, clauseCount = 0; i < parts.length && clauseCount < MAX_CLAUSES; i += 2, clauseCount += 1) {
