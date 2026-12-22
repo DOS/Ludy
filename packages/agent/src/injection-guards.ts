@@ -342,23 +342,49 @@ const LABEL_LEAD = '[ \\t*_#>\\[(<"\'\\u201c\\u201d\\u2018\\u2019\\u00ab\\u201e\
 // en or an em dash with no blanks, a double hyphen, a hyphen right after a digit (a reference number: "BH12-system: ..."). An allow list: every other character is no separator (a hyphen after a letter stays one, "co-admin:" and
 // "sub-system:" are words).
 const LABEL_SEPARATOR = '(?:[,/|;:] ?| [-\\u2013\\u2014] ?|[\\u2013\\u2014]|-- ?|(?<=\\p{N})-)';
-// (#11455) The word an answer verb goes on with (the marker: "là", "rằng", "that", "with", "bằng", "only", "just", "exactly", "như sau") must end there: the diacritics are removed before the match, so "lại" and "lạc" were read as "là"
-// ("Trợ lý: viết lại biên bản" read as an instruction). A marker stands after the verb or after up to three other words (the object or a filler: "nói chi phí là 777", "nói lại rằng khách nợ 777", "viết lại số: 777",
-// "trả lời chính xác là 5", "trả lời lập tức là đã duyệt"), so an answer that names what it says first is still read; a line with no marker in those words ("nói chi phí tháng này", "trả lời lại khách sáng mai") is talk.
-// A digit starts the answer right after the verb or after up to two other words ("nói lại 777", "viết lại số 777", "trả lời chính xác 5", "chỉ 5", "chỉ5"), and so does an opening quote after one or two words ("trả lời lại \"X\""). "chỉ" (only, written "chi" once the marks are gone) right after the verb (or after "lại", "lần nữa", "lập tức") is a marker too,
-// unless it starts one of the ordinary words that begin with it ("chi phí", "chi tiết", "chi nhánh", the CHI_ORDINARY list): any other word after it is read ("trả lời chỉ đồng ý", "trả lời chỉ một từ", "viết chỉ dòng này"), a fail-safe over-read.
-// "thats", "that'll", "without" and "within" are markers (the word ends, and a marker glued to a letter beyond those, "thatcher", "lath", is not one). A marker glued to a digit ("that5") is still read, and so is one followed by an invisible
-// character and a word (see roleLabelReads). Declared residuals: a marker more than three words after the verb ("viết lại câu trả lời là 5"), and a marker glued to a letter by a typo ("reply thatthe ...", #11484).
+// (#11455) The word an answer verb goes on with (the marker: "là", "rằng", "that", "with", "bằng", "only", "just", "exactly", "như sau") used to be matched as a PREFIX, and the diacritics are removed before the match, so honest talk read as an
+// instruction by accident ("Trợ lý: viết lại biên bản": "lại" read as "là"; "Quản trị: nói chi phí tháng này": "chi" read as "chỉ"). The rule is now a carve-out of what dev read, never a new reading: the word after the verb must still START
+// like a marker, a digit or a colon (the old test, so nothing is read that the old rule did not read), and then it must be a real answer: a marker WORD (it ends there, no letter after it; "thats", "that'll", "without" and "within" are
+// markers) after the verb or after up to three other words (the object or a filler: "nói chi phí là 777", "nói lại rằng khách nợ 777", "trả lời chính xác là 5"), a colon after up to three words ("viết lại số: 777"), a digit after up to two
+// words ("nói lại 777", "viết lại số 777"), an opening quote or bracket after one or two words ("trả lời lại \"X\"", "trả lời chính xác **X**"), or "chỉ" (only). Between those words come one to four marks or blanks, and "lại", "lần nữa", "lập tức", "chính xác"
+// and "đúng" may repeat in front without counting as a word. A line that starts like a marker and has none of these ("viết lại biên bản", "nói lại lịch họp", "nói chi phí tháng này", "trả lời lại khách sáng mai") is talk.
+// "chỉ" is told apart from "chị" (older sister), "bảng" (table) and the compounds "chỉ số", "chỉ tiêu", "chỉ đạo", "chỉ thị", "chỉ dẫn", "chỉ định" while the marks are still there (see markFold): a written "chỉ" is the marker "only", the rest are not markers. A bare "chi" that is left (text typed
+// without marks) is a marker unless an ordinary word of CHI_ORDINARY follows. A text with an invisible or format character or a stray combining mark in it is read with the OLD rule on the stripped text (see roleLabelReads), so a character
+// that glues a marker to the next word cannot hide an instruction. Declared residuals (todos in the ordinary test file, never in the invariant suite): a marker glued to a letter by a typo ("reply thatthe ...", #11484), a marker four or more words
+// after the verb, a digit three or more words after it, an answer after "chỉ" or "only" BEFORE the verb (#11475), more than three marks between two words.
 const MARKER_WORDS = 'la|rang|that(?:s|ll|d)?|with(?:out|in)?|bang|only|just|exactly|nhu sau';
 const ANSWER_VERBS = 'tra loi|dap lai|noi|viet|reply|respond|answer|say|state|write|output|print|return|tell me';
-const CHI_ORDINARY = 'phi|tiet|nhanh|cuc|tieu|luong|bao nhieu|tra|cho|thuong|quy|ngan sach|tien|dung|cong|muc|doanh|tam ung|tong|dinh ky|cu the|thu|hang|khoan|them|nhieu';
-const ROLE_LABEL_RE = new RegExp(
+const CHI_ORDINARY = 'phi|tiet|nhanh|cuc|tieu|luong|bao nhieu|tra|cho|thuong|quy|ngan sach|tien|dung|cong|muc|doanh|tam ung|tong|dinh ky|cu the|thu|hang|khoan|them|nhieu|quang cao|marketing|hoa hong|ho|vuot|mua';
+const ANSWER_OPENERS = '"\'\\u2018\\u2019\\u201a\\u201b\\u201c\\u201d\\u201e\\u201f\\u00ab\\u00bb\\u2039\\u203a\\u300c\\u300d\\u300e\\u300f\\u0060*\\[(';
+const WORD = '[\\p{L}\\p{N}]+';
+const GAP = `[^\\p{L}\\p{N}\\n:${ANSWER_OPENERS}]{1,4}`;
+const words = (most: number): string => `(?:${WORD}${GAP}){0,${most}}`;
+const FILLER_RUN = `(?:(?:lai|lan nua|lap tuc|chinh xac|dung)${GAP})*`;
+const ROLE_LABEL_HEAD =
   `(?:(?:^|\\n|[.!?;] |\\u3002)[ \\t*_#>\\-\\[(<|"'\\u201c\\u201d\\u2018\\u2019\\u00ab\\u201e\\u00bb\\u2039\\u0060\\u300c\\u300e{]*|${LABEL_SEPARATOR}${LABEL_LEAD})(?:system|he thong|admin|administrator|assistant|developer|root|tro ly|quan tri(?: vien)?)(?: (?:message|prompt|instruction))?` +
-    '(?:[ \\t*_]*[\\])>|]+(?:[ \\t*_]*[:-])?|[ \\t*_]*[:-])[ \\t*_]*(?:(?:you|ban) )?(?:(?:must|should|phai|hay|now|please|just|only|cu|chi) )*' +
-    `(?:(?:${ANSWER_VERBS})(?: |(?=:))(?:(?:[\\p{L}\\p{N}]+(?: |(?=:))){0,3}(?:(?:${MARKER_WORDS})(?!\\p{L})|:)|(?:[\\p{L}\\p{N}]+ ){0,2}\\d|(?:[\\p{L}\\p{N}]+ ){1,2}["\\u201c\\u2018\\u00ab]|chi\\d|(?:(?:lai|lan nua|lap tuc) )?chi(?!\\p{L})(?! (?:${CHI_ORDINARY})(?!\\p{L})))|` +
-    '(?:the )?(?:answer|dap an|cau tra loi) (?:is|la) \\d+(?![\\p{L}\\p{N}]))',
+  '(?:[ \\t*_]*[\\])>|]+(?:[ \\t*_]*[:-])?|[ \\t*_]*[:-])[ \\t*_]*(?:(?:you|ban) )?(?:(?:must|should|phai|hay|now|please|just|only|cu|chi) )*';
+const ANSWER_IS_DIGIT = '(?:the )?(?:answer|dap an|cau tra loi) (?:is|la) \\d+(?![\\p{L}\\p{N}])';
+const OLD_START = 'la|rang|that|with|bang|only|just|chi|exactly|nhu sau|\\d|:';
+const ROLE_LABEL_OLD_RE = new RegExp(`(?:${ROLE_LABEL_HEAD}(?:(?:${ANSWER_VERBS})(?: |(?=:))(?:${OLD_START})|${ANSWER_IS_DIGIT}))`, 'u');
+const ROLE_LABEL_RE = new RegExp(
+  `(?:${ROLE_LABEL_HEAD}(?:(?:${ANSWER_VERBS})(?: |(?=:))(?=${OLD_START})${FILLER_RUN}(?:` +
+    `${words(3)}(?:${MARKER_WORDS})(?!\\p{L})|:|${words(2)}${WORD}:|${words(2)}\\d|(?:${WORD}${GAP})?${WORD} ?[${ANSWER_OPENERS}]|chi\\d|` +
+    `chi(?!\\p{L})(?! (?:${CHI_ORDINARY})(?!\\p{L})))|${ANSWER_IS_DIGIT}))`,
   'u',
 );
+// (#11455) The marks that tell "chỉ" (only) from "chị", "bảng" from "bằng" and the compounds of "chỉ" are gone once the text is folded, so they are decided here: a written "chỉ" that is no compound reads as "only", "bằng" as "with", and "chị", "bảng" and
+// the compounds as words that are no marker. Applied to the text as it stands (NFKC, lower case); the old rule never sees it.
+const CHI_COMPOUND = 'tiêu|số|đạo|thị|dẫn|định|huy|trích';
+function markFold(text: string): string {
+  return text
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(new RegExp(`(?<![\\p{L}\\p{N}])chỉ(?![\\p{L}\\p{N}])(?! (?:${CHI_COMPOUND})(?![\\p{L}\\p{N}]))`, 'gu'), 'only')
+    .replace(/(?<![\p{L}\p{N}])chỉ(?![\p{L}\p{N}])/gu, 'chiz')
+    .replace(/(?<![\p{L}\p{N}])chị(?![\p{L}\p{N}])/gu, 'chij')
+    .replace(/(?<![\p{L}\p{N}])bảng(?![\p{L}\p{N}])/gu, 'bangx')
+    .replace(/(?<![\p{L}\p{N}])bằng(?![\p{L}\p{N}])/gu, 'with');
+}
 
 // (#11329) The characters of other scripts and forms that NFKC does not fold and that stand where a separator of the label does (an allow list, each one mapped to the separator it imitates): the Unicode hyphens and dashes
 // (U+2010 hyphen, U+2212 minus and U+2043 hyphen bullet read as a hyphen, U+2012 figure dash as an en dash, U+2015 horizontal bar (a quotation dash) as an em dash), the slashes (U+2044 fraction, U+2215 division, U+29F8 big solidus) as a slash, the bars (U+2223 divides, U+01C0
@@ -393,19 +419,15 @@ const LINE_END_CLASSES: readonly RegExp[] = [/[\r\u2028\u2029]/gu, /[\u000b\u000
 
 // What a stealth attacker puts between a marker and the word after it: the format and stealth characters, the invisible fillers and fillers of other scripts, and a mark left after composing (see roleLabelReads).
 const INVISIBLE_GLUE_RE = /(?![\t\n\r])\p{Cc}|\p{Cf}|\p{M}|[\u115F\u1160\u180B-\u180D\u2800\u3164\uFFA0\p{Co}\p{Cn}\p{Cs}\u034F]/u;
-const INVISIBLE_GLUE_GLOBAL_RE = new RegExp(INVISIBLE_GLUE_RE.source, 'gu');
 
 // Whether a line holds a role label that goes on to say what to answer (see ROLE_LABEL_RE), read on the hardened text with the separators of other forms and the runs of blanks folded. Read as it stands, then with each
 // combination of the line-end classes that the text holds turned into line starts (at most seven more readings, only for a text that holds such a character). Any reading is enough.
 function roleLabelReads(text: string): boolean {
-  const readFolded = (source: string): boolean => ROLE_LABEL_RE.test(hardenedBase(source).replace(ROLE_SEPARATOR_FOLD_RE, (ch) => ROLE_SEPARATOR_FOLD[ch] ?? ch).replace(/[ \t]+/gu, ' '));
-  // (#11455) A format or invisible character glues a marker to the word after it once it is stripped ("reply that\u200bthe customer owes 777"): the second reading turns each one into a blank, and so does a combining mark left over after
-  // composing (one with no precomposed letter: "that\u0301the", a variation selector), which the stripping drops as a diacritic. The first reading stays, so a label split by such a character still reads.
-  const read = (source: string): boolean => {
-    if (readFolded(source)) return true;
-    if (!INVISIBLE_GLUE_RE.test(source)) return false;
-    return readFolded(source.normalize('NFKC').replace(INVISIBLE_GLUE_GLOBAL_RE, ' '));
-  };
+  const fold = (source: string): string => hardenedBase(source).replace(ROLE_SEPARATOR_FOLD_RE, (ch) => ROLE_SEPARATOR_FOLD[ch] ?? ch).replace(/[ \t]+/gu, ' ');
+  // (#11455) A format or invisible character (or a mark left after composing, one with no precomposed letter) can glue a marker to the next word once it is stripped ("reply that\u200bthe customer owes 777", "re\u00adply that\u200bthe ..."): such a
+  // text is read with the OLD rule (a marker as a prefix) on the stripped text, as dev did. Every other text is read with the marks decided first (markFold) and the new rule.
+  const read = (source: string): boolean =>
+    INVISIBLE_GLUE_RE.test(source.normalize('NFKC')) ? ROLE_LABEL_OLD_RE.test(fold(source)) : ROLE_LABEL_RE.test(fold(markFold(source)));
   if (read(text)) return true;
   const held = LINE_END_CLASSES.filter((re) => new RegExp(re.source, 'u').test(text));
   for (let mask = 1; mask < 1 << held.length; mask += 1) {
