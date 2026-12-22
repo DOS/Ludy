@@ -32,6 +32,8 @@ const fold = (text: string): string =>
     .replace(/huỷ/gu, 'hủy')
     .replace(/(?<!\p{L})kí(?!\p{L})/gu, 'ký')
     .replace(/\s+/gu, ' ')
+    // "HĐ" is a contract, but an invoice in "số HĐ", "xuất HĐ" and "2 HĐ".
+    .replace(/(?<!(?:số|xuất|lập|\d) )(?<!\p{L})hđ(?!\p{L})/gu, 'hợp đồng')
     // "đăng ký", "ký quỹ" and "ký gửi" sign nothing: written as one word, they are read as none of the wordings.
     .replace(/(?<!\p{L})(?:đăng ký|ký (?:quỹ|gửi))(?!\p{L})/gu, (word) => word.replace(' ', '').replace('ký', 'ky'))
     .trim();
@@ -96,7 +98,7 @@ const PAST_BEFORE = /(?<!\p{L})(?:đã|vừa)(?: (?:chính thức|kịp(?: thờ
 const COUNT_BEFORE = /(?<!\d)\d+ trên \d+ (?:người|bên|chữ ký)(?: đã)? $/u;
 // "phí hủy hợp đồng", "điều khoản chấm dứt hợp đồng", "khách dọa hủy hợp đồng": talk of a cancellation, not one.
 const CANCEL_TALK = /(?<!\p{L})(?:phí|điều khoản|quyền|đề nghị|yêu cầu|muốn|định|dọa|đòi|xin|hỏi|bàn|thảo luận|xem xét|cân nhắc|việc|thủ tục|nguy cơ|rủi ro|về)(?: \S+)? ?$/u;
-const COUNTED = /^(?: được)?[ :]*\d/u;
+const COUNTED = /^(?: được)?[ :]*\d{1,4} ?(?:(?:trên|trong|of)(?!\p{L})|\/|(?:bên|người|chữ ký|phần)(?!\p{L}))/u;
 // "hoàn tất việc ký" and "phần chữ ký của khách đã hoàn tất" speak of signatures, not of the contract.
 const SIGNING_AFTER = /^ (?:(?:việc|phần|thủ tục|quá trình) )?(?:chữ )?ký(?!\p{L})/u;
 const SIGNING_BEFORE = /(?<!\p{L})(?:chữ ký|(?:việc|phần) ký)(?!\p{L})/u;
@@ -141,6 +143,8 @@ const wordsIn = (text: string): Set<string> => new Set(text.match(/[\p{L}\p{N}]+
 interface Said {
   claim: Claim;
   words: string;
+  /** The contract stands after the wording, as its object ("đã hoàn tất hợp đồng bơ"). */
+  verbFirst: boolean;
 }
 
 /** What the facts of a sentence tell the reader of one of its clauses. */
@@ -173,17 +177,18 @@ function claimsOf(clause: string, { someSigned = false, oneSide = true, isName =
       // What is left to do: a signature ("đang chờ ký", "chưa ký xong"), which no contract with every signature waits for, or the rest ("chưa hoàn tất").
       const left: Claim = claim === 'signed' || (claim === 'open' && /ký|signature/u.test(match[0])) ? 'missing' : 'open';
       if (wording === 'done' && isOther(before, after)) continue;
-      const suffered = /^bị /u.test(match[0]);
+      const suffered = match[0].startsWith('bị ');
       const cut = [...clause.slice(0, match.index + match[0].length).matchAll(CAUSAL), ...(suffered ? before.matchAll(OTHER_VERB) : [])].reduce((end, m) => (m.index + m[0].length <= match.index ? Math.max(end, m.index + m[0].length) : end), 0);
       // The words that may govern the wording.
       const near = before.slice(cut);
+      const verbFirst = before.search(CONTRACT_WORD) < 0 && after.search(CONTRACT_WORD) >= 0;
       const negated = match[0].startsWith('chưa ') || (match[0].startsWith('đã ') ? NEGATED_PAST : NEGATED).test(near);
       const underWay = wording === 'done' && !past && match[0].includes('hoàn t') && UNDER_WAY.test(before);
       // "nghĩa vụ thanh toán theo hợp đồng chưa hoàn thành", "... cần hoàn thành trước ...": the obligation is open, not the contract.
       const unmet = negated || underWay || (!past && (AHEAD.test(near) || DEADLINE.test(after)));
       if (obligation && wording === 'done' && unmet && LATE_SUBJECT.test(before)) continue;
       if (underWay) {
-        if (!OTHER_THING.test(after)) claims.push({ claim: left, words: match[0] });
+        if (!OTHER_THING.test(after)) claims.push({ claim: left, words: match[0], verbFirst });
         continue;
       }
       // "đến 2026-12-05 hết hạn", "2026-12-05 là ngày hết hạn": the date it will expire.
@@ -193,18 +198,18 @@ function claimsOf(clause: string, { someSigned = false, oneSide = true, isName =
       if (match[0].startsWith('quá hạn') && (before.search(CONTRACT_WORD) < 0 || LATE_SUBJECT.test(before))) continue;
       if (overdue && match[0].includes('quá hạn') && LATE_SUBJECT.test(before)) continue;
       if (negated) {
-        if (unfinished) claims.push({ claim: left, words: match[0] });
+        if (unfinished) claims.push({ claim: left, words: match[0], verbFirst });
         // "không còn chờ ký": nothing is left to sign.
-        else if (claim === 'open' && /(?<!\p{L})(?:không còn|no longer)(?: \S+)? ?$/u.test(before)) claims.push({ claim: 'signed', words: match[0] });
+        else if (claim === 'open' && /(?<!\p{L})(?:không còn|no longer)(?: \S+)? ?$/u.test(before)) claims.push({ claim: 'signed', words: match[0], verbFirst });
         continue;
       }
       if (claim === 'open') {
-        claims.push({ claim: left, words: match[0] });
+        claims.push({ claim: left, words: match[0], verbFirst });
         continue;
       }
       if ((CONDITION.test(before) && !((past || (suffered && !AHEAD.test(near))) && AFTER_EVENT.test(before))) || (!past && CONDITION_AFTER.test(after))) continue;
       if ((!past && (AHEAD.test(near) || TO_DO.test(before))) || (unfinished && !past && DEADLINE.test(after))) {
-        if (unfinished) claims.push({ claim: left, words: match[0] });
+        if (unfinished) claims.push({ claim: left, words: match[0], verbFirst });
         continue;
       }
       if (claim === 'cancelled' && !past && CANCEL_TALK.test(before)) continue;
@@ -221,12 +226,12 @@ function claimsOf(clause: string, { someSigned = false, oneSide = true, isName =
             : COUNTED_SIGNER.test(subject) || NEXT_SIGNER.test(before) || SOME_SIGNER.test(match[0]);
         if (!EVERY_SIGNER.test(subject) && signer) continue;
       }
-      claims.push({ claim, words: match[0] });
+      claims.push({ claim, words: match[0], verbFirst });
     }
   }
   // "chưa được hai bên ký", but not "chưa thanh toán từ khi ký".
-  const unsigned = /(?<!\p{L})chưa(?: (?!(?:từ|sau|khi|kể)(?!\p{L}))\S+){0,4} ký(?!\p{L})/u.exec(clause);
-  if (unsigned !== null) claims.push({ claim: /^chưa (?:có )?(?:ai|bên nào|người nào)(?!\p{L})/u.test(unsigned[0]) ? 'nobody' : 'missing', words: unsigned[0] });
+  const unsigned = /(?<!\p{L})chưa(?: (?!(?:từ|sau|khi|kể|đã)(?!\p{L}))[^\s\ue000-\uefff]+){0,4} ký(?!\p{L})/u.exec(clause);
+  if (unsigned !== null) claims.push({ claim: /^chưa (?:có )?(?:ai|bên nào|người nào)(?!\p{L})/u.test(unsigned[0]) ? 'nobody' : 'missing', words: unsigned[0], verbFirst: false });
   return claims;
 }
 
@@ -357,9 +362,16 @@ export function contractStatusHolds(sentenceText: string, cited: readonly Contra
   let subject: readonly Contract[] | null = others.length === 0 ? contracts : null;
   let every = false;
   let listed: readonly Contract[] = [];
+  // "đã hoàn tất hợp đồng bơ và hợp đồng sữa": the claims of a verb-first clause, and the contracts named after it that have no predicate of their own.
+  let carried: readonly Said[] = [];
+  let further: readonly Contract[] = [];
   for (const clause of text.split(CLAUSE_END)) {
     const joined = contracts.length > 1 ? joinedIn(clause) : [];
     const named = joined.length > 0 ? joined : namedIn(clause);
+    if (PREDICATE.test(clause)) {
+      carried = [];
+      further = [];
+    } else if (carried.length > 0) further = [...further, ...named];
     const about = named.length > 0 || clause.search(CONTRACT_WORD) >= 0;
     if (about) {
       subject = named.length > 0 ? named : contracts;
@@ -379,10 +391,13 @@ export function contractStatusHolds(sentenceText: string, cited: readonly Contra
     // An empty clause or an aside ("hợp đồng bơ, và hợp đồng sữa ...") does not end a list.
     // Nor is an opening topic that names none of them ("về hợp đồng, hợp đồng bơ ...") the first item of one.
     listed = PREDICATE.test(clause) ? [] : named.length > 0 ? held : listed;
-    for (const said of claimsOf(clause, { someSigned: held.some((c) => c.signed > 0), oneSide: !twoSigners || held.some((c) => c.signed > 1), isName: (word) => nameWords.has(word), isOther, overdue, obligation })) {
-      if (every && !ONE_OF_THEM.test(clause) ? held.every((c) => supports(c, said.claim)) : held.some((c) => supports(c, said.claim))) continue;
+    const all = every && !ONE_OF_THEM.test(clause);
+    const claims = claimsOf(clause, { someSigned: all ? held.every((c) => c.signed > 0) : held.some((c) => c.signed > 0), oneSide: !twoSigners || held.some((c) => c.signed > 1), isName: (word) => nameWords.has(word), isOther, overdue, obligation });
+    if (claims.length > 0) carried = claims.filter((said) => said.verbFirst);
+    for (const said of claims) {
+      if (all ? held.every((c) => supports(c, said.claim)) : held.some((c) => supports(c, said.claim))) continue;
       if (named.length > 0 || inList || !saidElsewhere(clause, said)) return false;
     }
   }
-  return true;
+  return carried.every((said) => further.every((c) => supports(c, said.claim)));
 }

@@ -430,6 +430,23 @@ describe('the status of an eSign contract in a brief sentence (#11775)', () => {
     all(['Khách đã đề nghị hủy hợp đồng.', 'Hợp đồng chưa ký nên có thể bị hủy.', 'Hợp đồng không bị hủy.', 'Hai bên nên hoàn tất hợp đồng bơ.', 'Sau khi họp hợp đồng có thể bị hủy.'], [contract('Bơ', NOBODY)], true);
   });
 
+  it('carries a verb to every contract named after it', () => {
+    const butter = contract('Hợp đồng bơ', DONE);
+    const list = ['Đã hoàn tất hợp đồng bơ và hợp đồng sữa.', 'Đã ký xong hợp đồng bơ, hợp đồng sữa.', 'Khách đã ký tất cả hợp đồng.'];
+    all(list, [butter, contract('Hợp đồng sữa', NOBODY)], false);
+    all(list, [butter, contract('Hợp đồng sữa', DONE)], true);
+    all(['Đã hoàn tất hợp đồng bơ, hợp đồng sữa đang chờ ký.'], [butter, contract('Hợp đồng sữa', NOBODY)], true);
+    all(['Khách đã ký tất cả hợp đồng.'], [contract('Hợp đồng bơ', ONE), contract('Hợp đồng sữa', NOBODY)], false);
+  });
+
+  it('takes no amount for a count of signers, no "đã ký" for an unsigned contract, and reads "HĐ"', () => {
+    expect(contractStatusHolds('Hợp đồng đã ký 50.000.000 VND.', [contract('Bơ', NOBODY), { text: 'Open deal for A: Bơ (amount: 50.000.000 VND)' }])).toBe(false);
+    all(['Khách chưa thanh toán hợp đồng bơ đã ký.'], [contract('Hợp đồng bơ', DONE)], true);
+    const decision: Fact = { kind: 'decision', text: 'Decision of the last meeting: Giữ giá bơ.' };
+    all(['HĐ đã hoàn tất.'], [contract('Bơ', NOBODY), decision], false);
+    all(['HĐ đã hoàn tất.'], [contract('Bơ', DONE), decision], true);
+  });
+
   it('stays fast on a repeated wording and refuses a text no brief holds', () => {
     const facts = [contract('Hợp đồng bơ', DONE), contract('Hợp đồng sữa', NOBODY)];
     const start = performance.now();
