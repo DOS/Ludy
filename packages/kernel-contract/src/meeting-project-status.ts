@@ -149,24 +149,112 @@ export interface ProjectStatusLine {
   date: string;
 }
 
-// The Vietnam calendar day (YYYY-MM-DD) of an instant.
+const PROJECT_STATUS_MORE_MAX = 100_000;
+const PROJECT_STATUS_CITES_SCAN_MAX = 1_000;
+const VN_OFFSET_MS = 7 * 3_600_000;
+const MAX_DATE_MS = 8_640_000_000_000_000;
+const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as const;
+const ISO_INSTANT_RE =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:([Zz])|([+-])(\d{2})(?::?(\d{2}))?))?$/u;
+const VALID_KINDS: ReadonlySet<string> = new Set(PROJECT_STATUS_KINDS);
+
+function isValidGregorianDate(year: number, month: number, day: number): boolean {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false;
+  if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1) return false;
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  return day <= (month === 2 && leap ? 29 : (MONTH_DAYS[month - 1] as number));
+}
+
+const canonicalId = (value: unknown): string => (typeof value === 'string' ? value.trim().toLowerCase() : '');
+
+const clampNonNegInt = (value: unknown): number =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+
+// The Vietnam calendar day (YYYY-MM-DD) of an instant, failing closed to '' on impossible Gregorian dates or Date overflow.
 const vnDay = (iso: string): string => {
-  const at = new Date(iso);
-  if (Number.isNaN(at.getTime())) return '';
-  return new Date(at.getTime() + 7 * 3_600_000).toISOString().slice(0, 10);
+  if (typeof iso !== 'string') return '';
+  const m = ISO_INSTANT_RE.exec(iso);
+  if (m === null) return '';
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (!isValidGregorianDate(year, month, day)) return '';
+  if (m[4] === undefined) return `${m[1]}-${m[2]}-${m[3]}`;
+
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = m[6] === undefined ? 0 : Number(m[6]);
+  if (hour > 23 || minute > 59 || second > 59) return '';
+  const ms = m[7] === undefined ? 0 : Number(m[7].slice(0, 3).padEnd(3, '0'));
+
+  let offsetMs = 0;
+  if (m[9] !== undefined) {
+    const offHour = Number(m[10]);
+    const offMin = m[11] === undefined ? 0 : Number(m[11]);
+    if (offHour > 23 || offMin > 59) return '';
+    offsetMs = (m[9] === '+' ? 1 : -1) * (offHour * 60 + offMin) * 60_000;
+  } else if (m[8] === undefined) {
+    return '';
+  }
+
+  const base = new Date(0);
+  base.setUTCFullYear(year, month - 1, day);
+  base.setUTCHours(hour, minute, second, ms);
+  const utcMs = base.getTime() - offsetMs;
+  if (!Number.isFinite(utcMs)) return '';
+  const shiftedMs = utcMs + VN_OFFSET_MS;
+  if (!Number.isFinite(shiftedMs) || Math.abs(shiftedMs) > MAX_DATE_MS) return '';
+  const shifted = new Date(shiftedMs);
+  const shiftedYear = shifted.getUTCFullYear();
+  if (!Number.isFinite(shifted.getTime()) || shiftedYear < 1 || shiftedYear > 9999) return '';
+  return `${String(shiftedYear).padStart(4, '0')}-${String(shifted.getUTCMonth() + 1).padStart(2, '0')}-${String(shifted.getUTCDate()).padStart(2, '0')}`;
 };
 
 /** What else holds a fact back from the model, given by the caller (the kernel passes the bare-link check of the member-Vy checks: this package imports no agent code). */
 export type ProjectStatusHold = FactHold;
 
+const safeMeetingsOf = (facts: ProjectStatusFacts | null | undefined): ProjectStatusMeeting[] => {
+  if (typeof facts !== 'object' || facts === null || !Array.isArray(facts.meetings)) return [];
+  const limit = Math.min(facts.meetings.length, PROJECT_STATUS_MEETINGS_MAX);
+  const out: ProjectStatusMeeting[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    const meeting = facts.meetings[i];
+    if (typeof meeting !== 'object' || meeting === null) continue;
+    out.push(meeting);
+  }
+  return out;
+};
+
 // The facts of one meeting that may be given, in the order read (blank ones and ones with a contact detail, alone or across neighbours, left out).
 const eligibleFactsOf = (meeting: ProjectStatusMeeting, hold: ProjectStatusHold): Array<{ kind: ProjectStatusKind; text: string }> => {
-  const held = factsHeldBack(meeting.facts.map((fact) => fact.text), hold);
-  return meeting.facts.flatMap((fact, index) => (held[index] === true ? [] : [{ kind: fact.kind, text: projectStatusFlat(fact.text) }])).filter((fact) => fact.text !== '');
+  if (!Array.isArray(meeting.facts) || meeting.facts.length === 0) return [];
+  const limit = Math.min(meeting.facts.length, PROJECT_STATUS_FACTS_PER_MEETING_MAX);
+  const entries: Array<{ kind: ProjectStatusKind; text: string } | null> = [];
+  const rawTexts: string[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    const fact = meeting.facts[i];
+    if (typeof fact !== 'object' || fact === null || typeof fact.text !== 'string' || typeof fact.kind !== 'string' || !VALID_KINDS.has(fact.kind)) {
+      entries.push(null);
+      rawTexts.push(null as unknown as string);
+    } else {
+      entries.push({ kind: fact.kind as ProjectStatusKind, text: fact.text });
+      rawTexts.push(fact.text);
+    }
+  }
+  const held = factsHeldBack(rawTexts, hold);
+  const out: Array<{ kind: ProjectStatusKind; text: string }> = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
+    if (entry === null || held[i] === true) continue;
+    const text = projectStatusFlat(entry.text);
+    if (text !== '') out.push({ kind: entry.kind, text });
+  }
+  return out;
 };
 
 /** How many facts may be given in all, before the cap: more than PROJECT_STATUS_FACTS_MAX means the numbered lines left some out. */
-export const projectStatusEligibleCount = (facts: ProjectStatusFacts, hold: ProjectStatusHold = {}): number => facts.meetings.reduce((sum, meeting) => sum + eligibleFactsOf(meeting, hold).length, 0);
+export const projectStatusEligibleCount = (facts: ProjectStatusFacts, hold: ProjectStatusHold = {}): number =>
+  safeMeetingsOf(facts).reduce((sum, meeting) => sum + eligibleFactsOf(meeting, hold).length, 0);
 
 /**
  * The facts Vy is given, numbered from 1: those that may be given (no contact detail, alone or across neighbours), at most PROJECT_STATUS_FACTS_MAX, taken in rounds over the meetings (the first fact of each meeting,
@@ -174,9 +262,9 @@ export const projectStatusEligibleCount = (facts: ProjectStatusFacts, hold: Proj
  * so a citation can only name a fact (and a meeting) the caller reads. Pure.
  */
 export function projectStatusLines(facts: ProjectStatusFacts, hold: ProjectStatusHold = {}): ProjectStatusLine[] {
-  const perMeeting = facts.meetings.map((meeting, index) => ({
+  const perMeeting = safeMeetingsOf(facts).map((meeting, index) => ({
     where: { meeting: index + 1, date: vnDay(meeting.startedAt) },
-    meetingId: meeting.meetingId,
+    meetingId: typeof meeting.meetingId === 'string' ? meeting.meetingId : '',
     entries: eligibleFactsOf(meeting, hold),
   }));
   const lines: Omit<ProjectStatusLine, 'n'>[] = [];
@@ -194,29 +282,63 @@ export function projectStatusLines(facts: ProjectStatusFacts, hold: ProjectStatu
  * length of this list. Citations that name no line are left out. Pure.
  */
 export function projectStatusPointOf(text: string, cites: readonly number[], lines: readonly ProjectStatusLine[], facts: ProjectStatusFacts): ProjectStatusPoint | null {
-  const byId = new Map(facts.meetings.map((meeting) => [meeting.meetingId, meeting] as const));
+  if (typeof text !== 'string' || text.length > PROJECT_STATUS_POINT_CHARS_MAX) return null;
+  const cleanText = factFlat(text, PROJECT_STATUS_POINT_CHARS_MAX);
+  if (cleanText === '') return null;
+  if (!Array.isArray(cites) || !Array.isArray(lines)) return null;
+
+  const byId = new Map<string, ProjectStatusMeeting>();
+  for (const meeting of safeMeetingsOf(facts)) {
+    const key = canonicalId(meeting.meetingId);
+    if (key === '' || byId.has(key)) continue;
+    byId.set(key, meeting);
+  }
+  if (byId.size === 0) return null;
+
   const seen = new Set<string>();
   const meetings: ProjectStatusMeetingRef[] = [];
-  for (const n of cites) {
+  const citeScanLimit = Math.min(cites.length, PROJECT_STATUS_CITES_SCAN_MAX);
+  for (let i = 0; i < citeScanLimit && meetings.length < PROJECT_STATUS_CITES_MAX; i += 1) {
+    const n = cites[i];
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > lines.length) continue;
     const line = lines[n - 1];
-    const meeting = line === undefined ? undefined : byId.get(line.meetingId);
-    if (line === undefined || meeting === undefined || seen.has(line.meetingId)) continue;
-    seen.add(line.meetingId);
-    meetings.push({ meetingId: meeting.meetingId, title: meeting.title, heldAt: meeting.startedAt });
+    if (typeof line !== 'object' || line === null) continue;
+    const key = canonicalId(line.meetingId);
+    if (key === '' || seen.has(key)) continue;
+    const meeting = byId.get(key);
+    if (meeting === undefined) continue;
+    seen.add(key);
+    meetings.push({
+      meetingId: meeting.meetingId.trim(),
+      title: typeof meeting.title === 'string' ? meeting.title : '',
+      heldAt: typeof meeting.startedAt === 'string' ? meeting.startedAt : '',
+    });
   }
   if (meetings.length === 0) return null;
-  return { text, meetings: meetings.slice(0, PROJECT_STATUS_CITES_MAX), count: Math.min(meetings.length, PROJECT_STATUS_CITES_MAX) };
+  return { text: cleanText, meetings, count: meetings.length };
 }
 
-const rowOf = (meeting: ProjectStatusMeeting, texts: string[], total: number, max: number, keepWhenNoneShown = false): ProjectStatusRow | null =>
-  texts.length === 0 && !(keepWhenNoneShown && total > 0) ? null : { meetingId: meeting.meetingId, title: meeting.title, heldAt: meeting.startedAt, texts: texts.slice(0, max), more: Math.max(0, total - Math.min(texts.length, max)) };
+const rowOf = (meeting: ProjectStatusMeeting, texts: string[], total: number, max: number, keepWhenNoneShown = false): ProjectStatusRow | null => {
+  const safeMax = clampNonNegInt(max);
+  const safeTotal = clampNonNegInt(total);
+  if (texts.length === 0 && !(keepWhenNoneShown && safeTotal > 0)) return null;
+  const shown = texts.slice(0, safeMax);
+  const more = Math.min(PROJECT_STATUS_MORE_MAX, Math.max(0, safeTotal - shown.length));
+  return {
+    meetingId: typeof meeting.meetingId === 'string' ? meeting.meetingId : '',
+    title: typeof meeting.title === 'string' ? meeting.title : '',
+    heldAt: typeof meeting.startedAt === 'string' ? meeting.startedAt : '',
+    texts: shown,
+    more,
+  };
+};
 
 /**
  * The code-only timeline: per meeting (newest first, as read), its published decisions that may be shown (no contact detail), at most PROJECT_STATUS_TIMELINE_PER_MEETING_MAX each, with how many more there are.
  * Meetings with no decision are left out. Pure.
  */
 export function projectStatusTimeline(facts: ProjectStatusFacts, hold: ProjectStatusHold = {}): ProjectStatusRow[] {
-  return facts.meetings.flatMap((meeting) => {
+  return safeMeetingsOf(facts).flatMap((meeting) => {
     const texts = eligibleFactsOf(meeting, hold).filter((fact) => fact.kind === 'decision').map((fact) => fact.text);
     const row = rowOf(meeting, texts, texts.length, PROJECT_STATUS_TIMELINE_PER_MEETING_MAX);
     return row === null ? [] : [row];
@@ -228,12 +350,21 @@ export function projectStatusTimeline(facts: ProjectStatusFacts, hold: ProjectSt
  * meeting holds (items the read left out and items kept out for a contact detail are both counted in `more`). Meetings with none are left out. Code's always, with AI on or off. Pure.
  */
 export function projectStatusOpen(facts: ProjectStatusFacts, hold: ProjectStatusHold = {}): ProjectStatusRow[] {
-  return facts.meetings.flatMap((meeting) => {
+  return safeMeetingsOf(facts).flatMap((meeting) => {
+    const rawOpen = Array.isArray(meeting.open) ? meeting.open : [];
+    const boundedOpen = rawOpen.slice(0, PROJECT_STATUS_OPEN_PER_MEETING_MAX);
+    const overflowOpen = rawOpen.length - boundedOpen.length;
     // The same held-set as the facts: an item that holds a contact detail alone, or makes one with its neighbours, or a bare link, is not shown; it is counted in `more`.
-    const held = factsHeldBack(meeting.open, hold);
-    const shown = meeting.open.flatMap((text, index) => (held[index] === true ? [] : [projectStatusFlat(text)])).filter((text) => text !== '');
+    const held = factsHeldBack(boundedOpen, hold);
+    const shown: string[] = [];
+    for (let index = 0; index < boundedOpen.length; index += 1) {
+      if (held[index] === true) continue;
+      const flat = projectStatusFlat(boundedOpen[index] as string);
+      if (flat !== '') shown.push(flat);
+    }
+    const openMore = clampNonNegInt(meeting.openMore);
     // A meeting whose open items are all hidden still has a row: the card must not say nothing is open.
-    const row = rowOf(meeting, shown, meeting.open.length + meeting.openMore, PROJECT_STATUS_OPEN_PER_MEETING_MAX, true);
+    const row = rowOf(meeting, shown, boundedOpen.length + overflowOpen + openMore, PROJECT_STATUS_OPEN_PER_MEETING_MAX, true);
     return row === null ? [] : [row];
   });
 }
