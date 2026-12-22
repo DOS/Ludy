@@ -24,6 +24,7 @@ import {
   loadMeetingContextHistory,
   type MeetingActionFailureReason,
 } from './actions.ts';
+import { sanitizeHermesDisplayLine } from './hermes-unicode.ts';
 import {
   activeContextHistoryScopes,
   canAppendContextHistoryToNotes,
@@ -105,31 +106,115 @@ export function isFailClosedContextHistoryReason(
 }
 
 /**
- * Enforces strict user binding when `expectedUserId !== null` instead of fail-open null matching.
+ * Enforces strict non-null, non-blank user binding (fails closed when either side is null or blank).
  */
 export function isMatchingBoundUser(
   bound: string | null,
   expectedUserId: string | null,
 ): boolean {
-  return expectedUserId === null ? bound === null : bound === expectedUserId;
+  return (
+    typeof expectedUserId === 'string' &&
+    typeof bound === 'string' &&
+    expectedUserId.trim().length > 0 &&
+    bound.trim().length > 0 &&
+    bound === expectedUserId
+  );
 }
 
 /**
  * Builds deterministic content-derived decision keys within a meeting so refetches or
- * reordering keep `addedKeys` and `itemFeedback` aligned. Each normalized decision carries
- * a 1-based occurrence suffix (`#1`, `#2`, ...) so duplicate texts remain unique without colliding.
+ * reordering keep `addedKeys` and `itemFeedback` aligned. Uses Hermes-safe invisible/control/BiDi
+ * stripping and NFC normalization so NFD and invisible-character variants dedupe cleanly.
+ * Each normalized decision carries a 1-based occurrence suffix (`#1`, `#2`, ...) so duplicate
+ * texts remain unique without colliding.
  */
 export function buildContextHistoryDecisionKeys(
   meetingId: string,
   decisions: readonly string[],
 ): string[] {
   const seenCounts = new Map<string, number>();
+  const safeMeetingId = sanitizeHermesDisplayLine(meetingId);
   return decisions.map((decision) => {
-    const normalized = decision.trim().replace(/\s+/g, ' ');
+    const normalized = sanitizeHermesDisplayLine(decision);
     const count = (seenCounts.get(normalized) ?? 0) + 1;
     seenCounts.set(normalized, count);
-    return `dec:${meetingId}:${normalized}#${count}`;
+    return `dec:${safeMeetingId}:${normalized}#${count}`;
   });
+}
+
+const ISO_YMD_PREFIX_RE = /^(\d{4})-(\d{2})-(\d{2})(?:$|[T ])/;
+
+/**
+ * Formats a context-history meeting or due date safely, returning `''` for invalid,
+ * non-calendar (e.g. `2026-02-31` or `2026-02-31T08:00:00.000Z`), non-string, or
+ * unparseable inputs so `Invalid Date` or raw tainted strings never render.
+ */
+export function formatContextHistoryDate(value: unknown, locale: Locale): string {
+  const cleaned = sanitizeHermesDisplayLine(value);
+  if (cleaned.length === 0) return '';
+  const ymd = ISO_YMD_PREFIX_RE.exec(cleaned);
+  if (ymd?.[1] && ymd[2] && ymd[3]) {
+    const year = Number(ymd[1]);
+    const month = Number(ymd[2]);
+    const day = Number(ymd[3]);
+    if (month < 1 || month > 12 || day < 1 || day > 31) return '';
+    const check = new Date(Date.UTC(year, month - 1, day));
+    if (
+      !Number.isFinite(check.getTime()) ||
+      check.getUTCFullYear() !== year ||
+      check.getUTCMonth() + 1 !== month ||
+      check.getUTCDate() !== day
+    ) {
+      return '';
+    }
+    if (cleaned.length === 10) {
+      return sanitizeHermesDisplayLine(formatDateShort(cleaned, locale));
+    }
+  }
+  const parsed = new Date(cleaned);
+  if (!Number.isFinite(parsed.getTime())) return '';
+  const formatted = sanitizeHermesDisplayLine(formatDateShort(cleaned, locale));
+  if (formatted.length === 0 || formatted.toLowerCase() === 'invalid date') return '';
+  return formatted;
+}
+
+/**
+ * Coerces a summary/limit count to a finite non-negative integer.
+ */
+export function toSafeNonNegativeInt(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  return Math.floor(value);
+}
+
+function createNullRecord<T>(): Record<string, T> {
+  return Object.create(null) as Record<string, T>;
+}
+
+function getOwnValue<T>(record: Record<string, T>, key: string): T | undefined {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+function setOwnValue<T>(record: Record<string, T>, key: string, value: T): Record<string, T> {
+  const next = Object.assign(createNullRecord<T>(), record);
+  next[key] = value;
+  return next;
+}
+
+function deleteOwnValue<T>(record: Record<string, T>, key: string): Record<string, T> {
+  if (!Object.hasOwn(record, key)) return record;
+  const next = Object.assign(createNullRecord<T>(), record);
+  delete next[key];
+  return next;
+}
+
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return (
+    value !== null &&
+    (typeof value === 'object' || typeof value === 'function') &&
+    typeof (value as { then?: unknown }).then === 'function'
+  );
 }
 
 function formatContextHistoryError(outcome: {
@@ -183,12 +268,27 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
   const qc = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
 
+  const historyQueryKey = useMemo(
+    () => ['meetings', 'context-history', serverUrl, orgSlug, userId ?? '', meetingId] as const,
+    [serverUrl, orgSlug, userId, meetingId],
+  );
+
+  const notesQueryKey = useMemo(
+    () => ['meetings', 'notes', serverUrl, orgSlug, userId ?? '', meetingId] as const,
+    [serverUrl, orgSlug, userId, meetingId],
+  );
+
   const [selectedScope, setSelectedScope] = useState<string | null>(null);
   const [appendingKey, setAppendingKey] = useState<string | null>(null);
   const [retryingHistory, setRetryingHistory] = useState(false);
-  const [addedKeys, setAddedKeys] = useState<Record<string, boolean>>({});
-  const [itemFeedback, setItemFeedback] = useState<Record<string, ItemAppendFeedback>>({});
+  const [addedKeys, setAddedKeys] = useState<Record<string, boolean>>(() =>
+    createNullRecord<boolean>(),
+  );
+  const [itemFeedback, setItemFeedback] = useState<Record<string, ItemAppendFeedback>>(() =>
+    createNullRecord<ItemAppendFeedback>(),
+  );
 
+  const hasBoundUser = typeof userId === 'string' && userId.trim().length > 0;
   const canView = canViewContextHistory({ role });
   const canAppend = canAppendContextHistoryToNotes({ isRecorder, role, isReadOnly });
 
@@ -196,6 +296,8 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
   const actingRef = useRef(false);
   const actionSeqRef = useRef(0);
   const activeActionIdRef = useRef<number | null>(null);
+  const openTapEpochRef = useRef(0);
+  const openMeetingTapLockedRef = useRef(false);
   const revokedErrRef = useRef<Error | null>(null);
   const notFoundErrRef = useRef<Error | null>(null);
   const staleQueryErrorRef = useRef<QueryReasonError | null>(null);
@@ -207,13 +309,44 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
   const canViewRef = useRef(canView);
   const isReadOnlyRef = useRef(isReadOnly);
   const hasLiveDetailRef = useRef(hasLiveDetail);
+  const hasBoundUserRef = useRef(hasBoundUser);
+  const qcRef = useRef(qc);
+  const latestHistoryQueryKeyRef = useRef<readonly unknown[]>(historyQueryKey);
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
   const scopeRef = useRef(currentScope);
+  const prevScopeRef = useRef<{ scope: string; queryKey: readonly unknown[] }>({
+    scope: currentScope,
+    queryKey: historyQueryKey,
+  });
+
+  function purgeHistoryQuery(
+    targetKey: readonly unknown[] = historyQueryKey,
+    targetQc: ReturnType<typeof useQueryClient> = qcRef.current,
+  ) {
+    if (typeof targetQc.cancelQueries === 'function') {
+      try {
+        void Promise.resolve(targetQc.cancelQueries({ queryKey: targetKey, exact: true })).catch(
+          () => undefined,
+        );
+      } catch {
+        // Never block teardown or revocation on query cancel failures.
+      }
+    }
+    if (typeof targetQc.removeQueries === 'function') {
+      try {
+        targetQc.removeQueries({ queryKey: targetKey, exact: true });
+      } catch {
+        // Never block teardown or revocation on query cache purge failures.
+      }
+    }
+  }
 
   function resetTransientState() {
     actionSeqRef.current += 1;
     activeActionIdRef.current = null;
     actingRef.current = false;
+    openTapEpochRef.current += 1;
+    openMeetingTapLockedRef.current = false;
     revokedErrRef.current = null;
     notFoundErrRef.current = null;
     staleAutoRetriedErrRef.current = null;
@@ -221,8 +354,10 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
     setSelectedScope(null);
     setAppendingKey(null);
     setRetryingHistory(false);
-    setAddedKeys((prev) => (Object.keys(prev).length === 0 ? prev : {}));
-    setItemFeedback((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+    setAddedKeys((prev) => (Object.keys(prev).length === 0 ? prev : createNullRecord<boolean>()));
+    setItemFeedback((prev) =>
+      Object.keys(prev).length === 0 ? prev : createNullRecord<ItemAppendFeedback>(),
+    );
   }
 
   function isCurrentTenantSessionActive(): boolean {
@@ -285,11 +420,19 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
       actionSeqRef.current += 1;
       activeActionIdRef.current = null;
       actingRef.current = false;
+      openTapEpochRef.current += 1;
+      openMeetingTapLockedRef.current = false;
       revokedErrRef.current = null;
       notFoundErrRef.current = null;
       staleAutoRetriedErrRef.current = null;
+      purgeHistoryQuery(latestHistoryQueryKeyRef.current, qcRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    qcRef.current = qc;
+    latestHistoryQueryKeyRef.current = historyQueryKey;
+  }, [qc, historyQueryKey]);
 
   useEffect(() => {
     onScopeRevokedRef.current = onScopeRevoked;
@@ -303,18 +446,25 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
     canViewRef.current = canView;
     isReadOnlyRef.current = isReadOnly;
     hasLiveDetailRef.current = hasLiveDetail;
-  }, [canView, isReadOnly, hasLiveDetail]);
+    hasBoundUserRef.current = hasBoundUser;
+  }, [canView, isReadOnly, hasLiveDetail, hasBoundUser]);
 
   useEffect(() => {
+    const prev = prevScopeRef.current;
+    if (prev.scope !== currentScope) {
+      purgeHistoryQuery(prev.queryKey);
+      prevScopeRef.current = { scope: currentScope, queryKey: historyQueryKey };
+    }
     scopeRef.current = currentScope;
     resetTransientState();
-  }, [currentScope]);
+  }, [currentScope, historyQueryKey]);
 
   useEffect(() => {
-    if (isReadOnly || !canView || !hasLiveDetail) {
+    if (isReadOnly || !canView || !hasLiveDetail || !hasBoundUser) {
       resetTransientState();
+      purgeHistoryQuery(historyQueryKey);
     }
-  }, [isReadOnly, canView, hasLiveDetail]);
+  }, [isReadOnly, canView, hasLiveDetail, hasBoundUser, historyQueryKey]);
 
   useEffect(() => {
     let observedEpoch = meetingsCache.epoch();
@@ -333,6 +483,7 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
         isMatchingBoundUser(bound, userId);
       if (!stillValid) {
         resetTransientState();
+        purgeHistoryQuery(historyQueryKey);
       }
       const staleErr = staleQueryErrorRef.current;
       if (
@@ -343,23 +494,14 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
         canViewRef.current &&
         !isReadOnlyRef.current &&
         hasLiveDetailRef.current &&
+        hasBoundUserRef.current &&
         isCurrentTenantSessionActive()
       ) {
         staleAutoRetriedErrRef.current = staleErr;
         void refetchRef.current().catch(() => {});
       }
     });
-  }, [serverUrl, orgSlug, userId, meetingId]);
-
-  const historyQueryKey = useMemo(
-    () => ['meetings', 'context-history', serverUrl, orgSlug, userId ?? '', meetingId] as const,
-    [serverUrl, orgSlug, userId, meetingId],
-  );
-
-  const notesQueryKey = useMemo(
-    () => ['meetings', 'notes', serverUrl, orgSlug, userId ?? '', meetingId] as const,
-    [serverUrl, orgSlug, userId, meetingId],
-  );
+  }, [serverUrl, orgSlug, userId, meetingId, historyQueryKey]);
 
   // `meetings.series.contextHistory` is an audited sensitive read: disable focus refetch.
   const historyQuery = useQuery<MeetingContextHistory, QueryReasonError>({
@@ -421,7 +563,7 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
 
       return outcome.value;
     },
-    enabled: canView && !isReadOnly && hasLiveDetail,
+    enabled: canView && !isReadOnly && hasLiveDetail && hasBoundUser,
     staleTime: 5 * 60_000,
     retry: false,
     refetchOnWindowFocus: false,
@@ -445,6 +587,7 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
       canView &&
       !isReadOnly &&
       hasLiveDetail &&
+      hasBoundUser &&
       isCurrentTenantSessionActive()
     ) {
       staleAutoRetriedErrRef.current = staleErr;
@@ -458,6 +601,7 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
     canView,
     isReadOnly,
     hasLiveDetail,
+    hasBoundUser,
     currentScope,
     serverUrl,
     orgSlug,
@@ -482,6 +626,7 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
       !canView ||
       isReadOnly ||
       !hasLiveDetail ||
+      !hasBoundUser ||
       scopeRef.current !== currentScope
     ) {
       return;
@@ -496,6 +641,7 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
     if (err.reason === 'module-disabled' || err.reason === 'auth') {
       if (revokedErrRef.current !== err) {
         revokedErrRef.current = err;
+        purgeHistoryQuery(historyQueryKey);
         onScopeRevokedRef.current();
       }
       return;
@@ -503,6 +649,7 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
     if (err.reason === 'not-found') {
       if (notFoundErrRef.current !== err) {
         notFoundErrRef.current = err;
+        purgeHistoryQuery(historyQueryKey);
         onMeetingNotFoundRef.current();
       }
     }
@@ -512,13 +659,15 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
     canView,
     isReadOnly,
     hasLiveDetail,
+    hasBoundUser,
     currentScope,
+    historyQueryKey,
     serverUrl,
     orgSlug,
     userId,
   ]);
 
-  if (!canView || isReadOnly || !hasLiveDetail) {
+  if (!canView || isReadOnly || !hasLiveDetail || !hasBoundUser) {
     return null;
   }
 
@@ -532,7 +681,7 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
   }
 
   async function handleRetryHistory() {
-    if (anyBusy || !canView || isReadOnly || !hasLiveDetail) return;
+    if (anyBusy || !canView || isReadOnly || !hasLiveDetail || !hasBoundUser) return;
     const startEpoch = meetingsCache.epoch();
     const activeScope = currentScope;
     if (!isSameTenantEpoch(activeScope, startEpoch)) return;
@@ -555,17 +704,19 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
     !isFailClosedContextHistoryReason(historyErrorReason);
 
   if (showHistoryError) {
-    const historyErrorText = historyErrorReason
-      ? formatContextHistoryError({
-          reason: historyErrorReason,
-          retryAfterSeconds: historyError?.retryAfterSeconds,
-        })
-      : t(safeMeetingErrorKey('refused'));
+    const historyErrorText = sanitizeHermesDisplayLine(
+      historyErrorReason
+        ? formatContextHistoryError({
+            reason: historyErrorReason,
+            retryAfterSeconds: historyError?.retryAfterSeconds,
+          })
+        : t(safeMeetingErrorKey('refused')),
+    );
     return (
       <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
         <SectionHeading>{t('meetings.detail.contextHistory.heading')}</SectionHeading>
-        <View accessibilityLiveRegion="polite">
-          <Banner tone="danger">
+        <View accessibilityRole="alert" accessibilityLiveRegion="assertive">
+          <Banner tone="danger" accessibilityRole="alert" accessibilityLiveRegion="assertive">
             <Body tone="danger">{historyErrorText}</Body>
           </Banner>
         </View>
@@ -597,9 +748,73 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
       : null;
   const visibleMeetings = filterContextHistoryMeetings(data.meetings, effectiveScope);
   const counts = summarizeContextHistoryMeetings(visibleMeetings);
+  const safeMeetingsCount = toSafeNonNegativeInt(counts.meetings);
+  const safeDecisionsCount = toSafeNonNegativeInt(counts.decisions);
+  const safeOpenItemsCount = toSafeNonNegativeInt(counts.openItems);
+  const openMeetingDisabled = anyBusy || !isCurrentTenantSessionActive();
+
+  function formatSafeScopeChipLabel(scope: { kind: ContextHistoryScopeKind; label?: string | null }): string {
+    const safeLabel = sanitizeHermesDisplayLine(scope.label);
+    return sanitizeHermesDisplayLine(
+      formatContextScopeChipLabel(
+        { kind: scope.kind, label: safeLabel },
+        scopeKindLabel(scope.kind),
+      ),
+    );
+  }
+
+  function handleOpenMeeting(rawTargetMeetingId: string): void {
+    if (
+      !onOpenMeeting ||
+      !mountedRef.current ||
+      scopeRef.current !== currentScope ||
+      !canViewRef.current ||
+      isReadOnlyRef.current ||
+      !hasLiveDetailRef.current ||
+      !hasBoundUserRef.current ||
+      anyBusy ||
+      actingRef.current ||
+      openMeetingTapLockedRef.current ||
+      !isCurrentTenantSessionActive()
+    ) {
+      return;
+    }
+    const safeTargetId = sanitizeHermesDisplayLine(rawTargetMeetingId);
+    if (safeTargetId.length === 0) return;
+
+    const tapEpoch = openTapEpochRef.current;
+    openMeetingTapLockedRef.current = true;
+    let releasedByPromise = false;
+    try {
+      const result: unknown = onOpenMeeting(safeTargetId);
+      if (isPromiseLike(result)) {
+        releasedByPromise = true;
+        void Promise.resolve(result).then(
+          () => {
+            if (openTapEpochRef.current === tapEpoch) {
+              openMeetingTapLockedRef.current = false;
+            }
+          },
+          () => {
+            if (openTapEpochRef.current === tapEpoch) {
+              openMeetingTapLockedRef.current = false;
+            }
+          },
+        );
+      }
+    } finally {
+      if (!releasedByPromise) {
+        queueMicrotask(() => {
+          if (openTapEpochRef.current === tapEpoch) {
+            openMeetingTapLockedRef.current = false;
+          }
+        });
+      }
+    }
+  }
 
   async function handleAppendLine(itemKey: string, line: string) {
-    if (anyBusy || !canAppend || !line) return;
+    if (anyBusy || !canAppend || !hasBoundUser || !line) return;
     const startEpoch = meetingsCache.epoch();
     const activeScope = currentScope;
     if (!isSameTenantEpoch(activeScope, startEpoch)) return;
@@ -607,12 +822,7 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
     if (actionId === null) return;
 
     setAppendingKey(itemKey);
-    setItemFeedback((prev) => {
-      if (!prev[itemKey]) return prev;
-      const next = { ...prev };
-      delete next[itemKey];
-      return next;
-    });
+    setItemFeedback((prev) => deleteOwnValue(prev, itemKey));
 
     try {
       const outcome = await appendContextHistoryItemToNotes(
@@ -636,17 +846,21 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
       if (!outcome.ok) {
         if (!isActionCurrent(actionId, activeScope, startEpoch)) return;
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          purgeHistoryQuery(historyQueryKey);
           onScopeRevokedRef.current();
           return;
         }
         if (outcome.reason === 'not-found') {
+          purgeHistoryQuery(historyQueryKey);
           onMeetingNotFoundRef.current();
           return;
         }
-        setItemFeedback((prev) => ({
-          ...prev,
-          [itemKey]: { tone: 'danger', text: formatContextHistoryError(outcome) },
-        }));
+        setItemFeedback((prev) =>
+          setOwnValue(prev, itemKey, {
+            tone: 'danger',
+            text: sanitizeHermesDisplayLine(formatContextHistoryError(outcome)),
+          }),
+        );
         return;
       }
 
@@ -664,22 +878,23 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
         updatedAt: outcome.value.updatedAt,
       });
 
-      setAddedKeys((prev) => ({ ...prev, [itemKey]: true }));
-      setItemFeedback((prev) => ({
-        ...prev,
-        [itemKey]: {
+      setAddedKeys((prev) => setOwnValue(prev, itemKey, true));
+      setItemFeedback((prev) =>
+        setOwnValue(prev, itemKey, {
           tone: 'info',
           text: outcome.value.alreadyPresent
             ? t('meetings.detail.contextHistory.alreadyInNotes')
             : t('meetings.detail.contextHistory.addedToNotes'),
-        },
-      }));
+        }),
+      );
     } catch {
       if (isActionCurrent(actionId, activeScope, startEpoch)) {
-        setItemFeedback((prev) => ({
-          ...prev,
-          [itemKey]: { tone: 'danger', text: t(safeMeetingErrorKey('refused')) },
-        }));
+        setItemFeedback((prev) =>
+          setOwnValue(prev, itemKey, {
+            tone: 'danger',
+            text: sanitizeHermesDisplayLine(t(safeMeetingErrorKey('refused'))),
+          }),
+        );
       }
     } finally {
       releaseAction(actionId, () => setAppendingKey(null));
@@ -693,26 +908,32 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
       <Body tone="muted">
         {t('meetings.detail.contextHistory.summary', {
           meetings: t('meetings.detail.contextHistory.meetingsCount', {
-            count: String(counts.meetings),
+            count: String(safeMeetingsCount),
           }),
           decisions: t('meetings.detail.contextHistory.decisionsCount', {
-            count: String(counts.decisions),
+            count: String(safeDecisionsCount),
           }),
           openItems: t('meetings.detail.contextHistory.openItemsCount', {
-            count: String(counts.openItems),
+            count: String(safeOpenItemsCount),
           }),
         })}
       </Body>
 
       {filterableScopes.length > 1 ? (
         <View
-          accessibilityLabel={t('meetings.detail.contextHistory.filterLabel')}
+          accessibilityLabel={sanitizeHermesDisplayLine(
+            t('meetings.detail.contextHistory.filterLabel'),
+          )}
           style={styles.actionsRow}
         >
           <ChoiceChip
             label={t('meetings.detail.contextHistory.filterAll')}
             selected={effectiveScope === null}
-            onPress={() => setSelectedScope(null)}
+            disabled={anyBusy}
+            onPress={() => {
+              if (anyBusy || actingRef.current) return;
+              setSelectedScope(null);
+            }}
           />
           {filterableScopes.map((scope) => {
             const key = contextScopeFilterKey(scope);
@@ -720,9 +941,13 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
             return (
               <ChoiceChip
                 key={key}
-                label={formatContextScopeChipLabel(scope, scopeKindLabel(scope.kind))}
+                label={formatSafeScopeChipLabel(scope)}
                 selected={selected}
-                onPress={() => setSelectedScope(selected ? null : key)}
+                disabled={anyBusy}
+                onPress={() => {
+                  if (anyBusy || actingRef.current) return;
+                  setSelectedScope(selected ? null : key);
+                }}
               />
             );
           })}
@@ -731,8 +956,20 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
 
       <View style={{ gap: 12 }}>
         {visibleMeetings.map((entry) => {
-          const heldDate = formatDateShort(entry.startedAt, locale);
+          const safeEntryMeetingId = sanitizeHermesDisplayLine(entry.meetingId);
+          const safeTitle = sanitizeHermesDisplayLine(entry.title);
+          const heldDate = formatContextHistoryDate(entry.startedAt, locale);
           const decisionKeys = buildContextHistoryDecisionKeys(entry.meetingId, entry.decisions);
+          const visibleDecisions = entry.decisions
+            .map((decision, idx) => {
+              const safeDecision = sanitizeHermesDisplayLine(decision);
+              return {
+                safeDecision,
+                itemKey:
+                  decisionKeys[idx] ?? `dec:${safeEntryMeetingId}:${safeDecision}#${idx + 1}`,
+              };
+            })
+            .filter((item) => item.safeDecision.length > 0);
           return (
             <View
               key={entry.meetingId}
@@ -746,33 +983,32 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
               }}
             >
               <View style={{ gap: 6 }}>
-                {onOpenMeeting ? (
+                {onOpenMeeting && safeEntryMeetingId.length > 0 ? (
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel={t('meetings.detail.contextHistory.openMeetingA11y', {
-                      title: entry.title,
-                    })}
-                    accessibilityState={{ disabled: appendingKey !== null }}
-                    disabled={appendingKey !== null}
-                    onPress={() => {
-                      if (appendingKey !== null || actingRef.current) return;
-                      onOpenMeeting(entry.meetingId);
-                    }}
+                    accessibilityLabel={sanitizeHermesDisplayLine(
+                      t('meetings.detail.contextHistory.openMeetingA11y', {
+                        title: safeTitle,
+                      }),
+                    )}
+                    accessibilityState={{ disabled: openMeetingDisabled }}
+                    disabled={openMeetingDisabled}
+                    onPress={() => handleOpenMeeting(entry.meetingId)}
                     style={{
                       minHeight: 48,
                       minWidth: 48,
                       justifyContent: 'center',
                       alignSelf: 'flex-start',
                       paddingVertical: 4,
-                      opacity: appendingKey !== null ? 0.55 : 1,
+                      opacity: openMeetingDisabled ? 0.55 : 1,
                     }}
                   >
                     <Text style={[styles.cardTitle, { color: palette.primary }]}>
-                      {entry.title}
+                      {safeTitle}
                     </Text>
                   </Pressable>
                 ) : (
-                  <Text style={[styles.cardTitle, { color: palette.text }]}>{entry.title}</Text>
+                  <Text style={[styles.cardTitle, { color: palette.text }]}>{safeTitle}</Text>
                 )}
 
                 {heldDate ? (
@@ -783,31 +1019,28 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
                   {entry.matchedScopes.map((scope) => (
                     <Badge
                       key={`${entry.meetingId}-${contextScopeFilterKey(scope)}`}
-                      label={formatContextScopeChipLabel(scope, scopeKindLabel(scope.kind))}
+                      label={formatSafeScopeChipLabel(scope)}
                       tone="info"
                     />
                   ))}
                 </View>
               </View>
 
-              {entry.decisions.length > 0 ? (
+              {visibleDecisions.length > 0 ? (
                 <View style={{ gap: 8 }}>
                   <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
                     {t('meetings.detail.contextHistory.decisionsHeading')}
                   </Text>
-                  {entry.decisions.map((decision, idx) => {
-                    const itemKey =
-                      decisionKeys[idx] ??
-                      `dec:${entry.meetingId}:${decision.trim().replace(/\s+/g, ' ')}#${idx + 1}`;
-                    const line = formatContextHistoryNoteLine(decision);
-                    const isAdded = addedKeys[itemKey] === true;
+                  {visibleDecisions.map(({ safeDecision, itemKey }) => {
+                    const line = formatContextHistoryNoteLine(safeDecision);
+                    const isAdded = getOwnValue(addedKeys, itemKey) === true;
                     const isBusy = appendingKey === itemKey;
-                    const fb = itemFeedback[itemKey] ?? null;
+                    const fb = getOwnValue(itemFeedback, itemKey) ?? null;
 
                     return (
                       <View key={itemKey} style={{ gap: 6 }}>
                         <Text style={[styles.body, { color: palette.text }]}>
-                          {`- ${decision}`}
+                          {`- ${safeDecision}`}
                         </Text>
                         {canAppend && line && !isAdded ? (
                           <View style={{ alignSelf: 'flex-start' }}>
@@ -817,9 +1050,10 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
                                   ? t('meetings.detail.contextHistory.addingToNotes')
                                   : t('meetings.detail.contextHistory.addToNotes')
                               }
-                              accessibilityLabel={t(
-                                'meetings.detail.contextHistory.addDecisionA11y',
-                                { text: decision },
+                              accessibilityLabel={sanitizeHermesDisplayLine(
+                                t('meetings.detail.contextHistory.addDecisionA11y', {
+                                  text: safeDecision,
+                                }),
                               )}
                               busy={isBusy}
                               disabled={anyBusy}
@@ -828,13 +1062,23 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
                           </View>
                         ) : null}
                         {fb ? (
-                          <View accessibilityLiveRegion="polite">
-                            <Banner tone={fb.tone === 'danger' ? 'danger' : 'info'}>
-                              <Body tone={fb.tone === 'danger' ? 'danger' : 'normal'}>
-                                {fb.text}
-                              </Body>
-                            </Banner>
-                          </View>
+                          fb.tone === 'danger' ? (
+                            <View accessibilityRole="alert" accessibilityLiveRegion="assertive">
+                              <Banner
+                                tone="danger"
+                                accessibilityRole="alert"
+                                accessibilityLiveRegion="assertive"
+                              >
+                                <Body tone="danger">{fb.text}</Body>
+                              </Banner>
+                            </View>
+                          ) : (
+                            <View accessibilityLiveRegion="polite">
+                              <Banner tone="info" accessibilityLiveRegion="polite">
+                                <Body tone="normal">{fb.text}</Body>
+                              </Banner>
+                            </View>
+                          )
                         ) : null}
                       </View>
                     );
@@ -842,7 +1086,7 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
                   {entry.decisionsCut === true ? (
                     <Text style={[styles.meta, { color: palette.muted }]}>
                       {t('meetings.detail.contextHistory.decisionsCut', {
-                        count: String(CONTEXT_HISTORY_DECISIONS_MAX),
+                        count: String(toSafeNonNegativeInt(CONTEXT_HISTORY_DECISIONS_MAX)),
                       })}
                     </Text>
                   ) : null}
@@ -855,21 +1099,24 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
                     {t('meetings.detail.contextHistory.openItemsHeading')}
                   </Text>
                   {entry.openItems.map((item) => {
-                    const itemKey = `item:${entry.meetingId}:${item.id}`;
-                    const who = resolveContextHistoryAssignee(item, orgMembers);
-                    const line = formatContextHistoryNoteLine(item.title, who);
-                    const isAdded = addedKeys[itemKey] === true;
+                    const itemKey = `item:${safeEntryMeetingId}:${sanitizeHermesDisplayLine(item.id)}`;
+                    const safeItemTitle = sanitizeHermesDisplayLine(item.title);
+                    const who = sanitizeHermesDisplayLine(
+                      resolveContextHistoryAssignee(item, orgMembers),
+                    );
+                    const line = formatContextHistoryNoteLine(safeItemTitle, who);
+                    const isAdded = getOwnValue(addedKeys, itemKey) === true;
                     const isBusy = appendingKey === itemKey;
-                    const fb = itemFeedback[itemKey] ?? null;
+                    const fb = getOwnValue(itemFeedback, itemKey) ?? null;
                     const statusKey = item.taskStatus
                       ? contextHistoryTaskStatusLabelKey(item.taskStatus)
                       : null;
-                    const dueLabel = item.due ? formatDateShort(item.due, locale) : '';
+                    const dueLabel = item.due ? formatContextHistoryDate(item.due, locale) : '';
 
                     return (
                       <View key={itemKey} style={{ gap: 6 }}>
                         <Text style={[styles.body, { color: palette.text, fontWeight: '500' }]}>
-                          {item.title}
+                          {safeItemTitle}
                         </Text>
                         <View style={styles.actionsRow}>
                           {who ? (
@@ -904,9 +1151,10 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
                                   ? t('meetings.detail.contextHistory.addingToNotes')
                                   : t('meetings.detail.contextHistory.addToNotes')
                               }
-                              accessibilityLabel={t(
-                                'meetings.detail.contextHistory.addOpenItemA11y',
-                                { title: item.title },
+                              accessibilityLabel={sanitizeHermesDisplayLine(
+                                t('meetings.detail.contextHistory.addOpenItemA11y', {
+                                  title: safeItemTitle,
+                                }),
                               )}
                               busy={isBusy}
                               disabled={anyBusy}
@@ -915,13 +1163,23 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
                           </View>
                         ) : null}
                         {fb ? (
-                          <View accessibilityLiveRegion="polite">
-                            <Banner tone={fb.tone === 'danger' ? 'danger' : 'info'}>
-                              <Body tone={fb.tone === 'danger' ? 'danger' : 'normal'}>
-                                {fb.text}
-                              </Body>
-                            </Banner>
-                          </View>
+                          fb.tone === 'danger' ? (
+                            <View accessibilityRole="alert" accessibilityLiveRegion="assertive">
+                              <Banner
+                                tone="danger"
+                                accessibilityRole="alert"
+                                accessibilityLiveRegion="assertive"
+                              >
+                                <Body tone="danger">{fb.text}</Body>
+                              </Banner>
+                            </View>
+                          ) : (
+                            <View accessibilityLiveRegion="polite">
+                              <Banner tone="info" accessibilityLiveRegion="polite">
+                                <Body tone="normal">{fb.text}</Body>
+                              </Banner>
+                            </View>
+                          )
                         ) : null}
                       </View>
                     );
@@ -929,7 +1187,7 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
                   {entry.openItemsCut === true ? (
                     <Text style={[styles.meta, { color: palette.muted }]}>
                       {t('meetings.detail.contextHistory.openItemsCut', {
-                        count: String(SERIES_ITEMS_MAX),
+                        count: String(toSafeNonNegativeInt(SERIES_ITEMS_MAX)),
                       })}
                     </Text>
                   ) : null}
@@ -943,7 +1201,7 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
       {data.hasMore ? (
         <Text style={[styles.meta, { color: palette.muted }]}>
           {t('meetings.detail.contextHistory.moreAvailable', {
-            count: String(CONTEXT_HISTORY_MEETINGS_MAX),
+            count: String(toSafeNonNegativeInt(CONTEXT_HISTORY_MEETINGS_MAX)),
           })}
         </Text>
       ) : null}
