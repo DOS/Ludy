@@ -2,7 +2,7 @@
 // CRM quote VietQR payment code on public quote, deterministic bank-feed exact match proposal,
 // strictly human-only paid confirmation, and zero-PII Dy wake on paid/overdue (#6822) on PostgreSQL 17.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -21,11 +21,12 @@ import {
   type QuoteSent,
   type QuoteSyncPaymentMatchesResult,
 } from '@ludy/kernel-contract';
-import { Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { CredentialVault, parseVaultKey, Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { wakeBody } from '../src/mcp-wake-body.ts';
 import { engageWakeFeed } from '../src/mcp-wake-engage.ts';
+import { makeWakeSecret } from '../src/mcp-wake-setup.ts';
 import { quoteAcceptPublic, quoteView } from '../src/quote-link.ts';
 import { enterUser } from './context-token.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -427,6 +428,15 @@ suite('crm quote VietQR payment code, deterministic bank-feed proposal, human-on
     );
 
     const grantId = await o.companyGrant(['ludy.read', 'ludy.engage.write']);
+    const wakeVault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
+    const madeWake = makeWakeSecret(wakeVault, o.orgId, grantId);
+    await o.exec(o.owner, 'kernel.mcp.wake.set', {
+      grantId,
+      url: 'https://hooks.example.com/ludy',
+      credential: madeWake.credential,
+      schedule: 'off',
+      enabled: true,
+    });
     const grantActor: UserActor = {
       type: 'user',
       userId: o.owner,

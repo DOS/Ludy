@@ -267,7 +267,7 @@ BEGIN
     END IF;
   ELSIF OLD.status IN ('sent', 'accepted') AND NEW.status = OLD.status THEN
     -- Payment proposal staging, dismissal, or human paid confirmation on a sent/accepted quote (#6822).
-    IF ludy_kernel.ctx_mcp_engage_write() THEN
+    IF v_actor IS DISTINCT FROM 'user' OR ludy_kernel.ctx_user_id() IS NULL THEN
       RAISE EXCEPTION 'QUOTE_PAYMENT_HUMAN_ONLY' USING ERRCODE = '42501', DETAIL = 'AI coworkers cannot change quote payment state';
     END IF;
     IF OLD.payment_status = 'unpaid' AND NEW.payment_status = 'proposed' THEN
@@ -402,14 +402,15 @@ BEGIN
     ORDER BY (i.status = 'paid') DESC, i.created_at DESC
     LIMIT 1;
 
-    -- Do not fall back to a full-amount VietQR when a partial Tingee/sandbox collection already received money.
+    -- Do not fall back to a full-amount VietQR when any linked collection already received money
+    -- (partial payment or a paid collection whose amount no longer matches after optional-line changes).
     SELECT EXISTS (
       SELECT 1 FROM ludy_finance.payment_collection_intent i
       WHERE i.org_id = v_quote.org_id
         AND (v_quote.issuer_entity_id IS NULL OR i.legal_entity_id = v_quote.issuer_entity_id)
         AND i.reference_kind = 'quote'
         AND (i.reference_id = v_quote.id::text OR (v_quote.payment_code IS NOT NULL AND i.reference_id = v_quote.payment_code))
-        AND i.status = 'partial'
+        AND (i.status IN ('partial', 'paid') OR COALESCE(i.paid_amount, 0) > 0)
     ) INTO v_has_partial_collection;
 
     -- Local Finance VietQR for VND quotes with a unique transfer code (#6822):
