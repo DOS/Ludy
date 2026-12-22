@@ -405,6 +405,7 @@ interface PriorityExtraction {
   projectPriority: VoiceTaskProjectPriority;
   hasExplicitPriority: boolean;
   cleanedText: string;
+  atEnd: boolean;
 }
 
 interface PriorityRule {
@@ -420,7 +421,7 @@ const VOICE_PRIORITY_RULES_COMMON: readonly PriorityRule[] = [
     projectPriority: 'urgent',
   },
   {
-    re: /(?:^|(?<=[\s,.;:(]))gấp(?=$|[\s,.;:!?)])/iu,
+    re: /(?:^|(?<=[\s,.;:(]))gấp(?=$|[\s,.;:!?)])(?!\s+(?:đôi|ba|bốn|năm|rưỡi|bội|lần|mấy|nhiều|\d|quần|áo|giấy|chăn|mền|gọn|lại|khúc|nếp)(?![\p{L}\p{N}]))/iu,
     todoPriority: 1,
     projectPriority: 'urgent',
   },
@@ -474,6 +475,7 @@ function extractSpokenPriority(text: string, locale?: 'vi' | 'en'): PriorityExtr
       projectPriority: 'low',
       hasExplicitPriority: true,
       cleanedText: cleaned,
+      atEnd: /^[\s.,;!?)\]]*$/.test(after),
     };
   }
 
@@ -503,6 +505,7 @@ function extractSpokenPriority(text: string, locale?: 'vi' | 'en'): PriorityExtr
       projectPriority: rule.projectPriority,
       hasExplicitPriority: true,
       cleanedText: cleaned.replace(/\s+/g, ' ').trim(),
+      atEnd: /^[\s.,;!?)\]]*$/.test(after),
     };
   }
   return null;
@@ -602,40 +605,56 @@ export function parseVoiceTaskTranscript(
   let recurrence = quick.recurrence;
   const finalChecklist = [...checklist];
 
-  // If the header had no due date or priority, parse trailing date/time/priority spoken after the last checklist step.
+  // If the header had no due date or priority, accept ONLY a contiguous trailing date/time/priority suffix at the end of the last step.
   if (finalChecklist.length > 0 && (dueOn === null || !hasExplicitPriority)) {
     const lastIdx = finalChecklist.length - 1;
     let lastStep = finalChecklist[lastIdx]!;
 
-    if (dueOn === null) {
-      const tailQuick = parseTodoQuickAdd(lastStep, { now, timeZone: timezone });
-      if (tailQuick.dueOn !== null) {
-        const strippedStep = cleanTextFragment(tailQuick.title, VOICE_TASK_CHECKLIST_ITEM_MAX);
-        if (strippedStep.length > 0) {
-          dueOn = tailQuick.dueOn;
-          dueTime = tailQuick.dueTime;
-          dueAt = tailQuick.dueAt;
-          remindAt = tailQuick.remindAt;
-          if (recurrence === null) recurrence = tailQuick.recurrence;
-          lastStep = strippedStep;
-        }
-      }
-      if (!hasExplicitPriority && tailQuick.priority !== null) {
-        todoPriority = tailQuick.priority;
-        projectPriority = todoPriorityToProjectPriority(tailQuick.priority);
-        hasExplicitPriority = true;
-      }
-    }
-
+    // 1. Trailing spoken priority at the very end of the step (e.g. "... ngày mai 9h gấp")
     if (!hasExplicitPriority) {
       const tailPriority = extractSpokenPriority(lastStep, options.locale);
-      if (tailPriority) {
+      if (tailPriority && tailPriority.atEnd) {
         const strippedStep = cleanTextFragment(tailPriority.cleanedText, VOICE_TASK_CHECKLIST_ITEM_MAX);
         if (strippedStep.length > 0) {
           todoPriority = tailPriority.todoPriority;
           projectPriority = tailPriority.projectPriority;
           hasExplicitPriority = true;
           lastStep = strippedStep;
+        }
+      }
+    }
+
+    // 2. Contiguous trailing date/time suffix only (never strip mid-step dates, #tags, /List, or recurrence)
+    if (dueOn === null) {
+      const tailQuick = parseTodoQuickAdd(lastStep, { now, timeZone: timezone });
+      const dtTokens = tailQuick.tokens
+        .filter((t) => t.kind === 'date' || t.kind === 'time')
+        .sort((a, b) => a.start - b.start);
+      if (tailQuick.dueOn !== null && dtTokens.length > 0) {
+        let contiguousSuffix = true;
+        for (let i = 0; i < dtTokens.length - 1; i += 1) {
+          const gap = lastStep.slice(dtTokens[i]!.end, dtTokens[i + 1]!.start);
+          if (!/^[\s,.;:()-]*$/.test(gap)) {
+            contiguousSuffix = false;
+            break;
+          }
+        }
+        const trailingAfter = lastStep.slice(dtTokens[dtTokens.length - 1]!.end);
+        if (!/^[\s,.;:!?)[\]]*$/.test(trailingAfter)) {
+          contiguousSuffix = false;
+        }
+        if (contiguousSuffix) {
+          const strippedStep = cleanTextFragment(
+            buildTitleWithoutSpans(lastStep, dtTokens),
+            VOICE_TASK_CHECKLIST_ITEM_MAX,
+          );
+          if (strippedStep.length > 0) {
+            dueOn = tailQuick.dueOn;
+            dueTime = tailQuick.dueTime;
+            dueAt = tailQuick.dueAt;
+            remindAt = tailQuick.remindAt;
+            lastStep = strippedStep;
+          }
         }
       }
     }

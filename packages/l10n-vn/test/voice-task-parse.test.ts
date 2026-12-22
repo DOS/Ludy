@@ -98,15 +98,20 @@ describe('parseVoiceTaskTranscript (#11627)', () => {
       expect(neg.title.toLowerCase(), phrase).not.toMatch(/\b(?:không|chưa|not)\s*$/u);
     }
 
-    // Diacritic-free "gap khach hang" (= gặp khách hàng) must not be misparsed as urgent
-    const asciiMeet = parseVoiceTaskTranscript('Mai 9h gap khach hang', {
-      now: NOW_VN,
-      timezone: 'Asia/Ho_Chi_Minh',
-      locale: 'vi',
-    });
-    expect(asciiMeet.hasExplicitPriority).toBe(false);
-    expect(asciiMeet.projectPriority).toBe('none');
-    expect(asciiMeet.title.toLowerCase()).toContain('gap khach hang');
+    // Diacritic-free "gap khach hang" (= gặp khách hàng) and multiplier "gấp đôi" / "gấp 3 lần" must not be misparsed as urgent
+    for (const nonUrgent of [
+      'Mai 9h gap khach hang',
+      'Tăng doanh số gấp đôi',
+      'Tăng công suất gấp 3 lần',
+    ]) {
+      const parsed = parseVoiceTaskTranscript(nonUrgent, {
+        now: NOW_VN,
+        timezone: 'Asia/Ho_Chi_Minh',
+        locale: 'vi',
+      });
+      expect(parsed.hasExplicitPriority, nonUrgent).toBe(false);
+      expect(parsed.projectPriority, nonUrgent).toBe('none');
+    }
 
     // English "gap" must not be misparsed as Vietnamese "gấp"
     const enGap = parseVoiceTaskTranscript('Review cash gap report tomorrow', {
@@ -168,6 +173,21 @@ describe('parseVoiceTaskTranscript (#11627)', () => {
     expect(trailing.dueTime).toBe('09:00');
     expect(trailing.projectPriority).toBe('urgent');
     expect(trailing.checklist).toEqual(['Kiểm tra', 'Chốt giá']);
+
+    // Mid-step date or priority must NOT be stripped or turn into task due date/priority
+    const midStepDate = parseVoiceTaskTranscript(
+      'Đối soát công nợ gồm các bước 1. Gọi khách 2. Đối chiếu hóa đơn ngày 15/12 với kế toán',
+      { now: NOW_VN, timezone: 'Asia/Ho_Chi_Minh', locale: 'vi' },
+    );
+    expect(midStepDate.dueOn).toBeNull();
+    expect(midStepDate.checklist[1]).toContain('15/12');
+
+    const midStepPriority = parseVoiceTaskTranscript(
+      'Chuẩn bị hàng gồm các bước 1. Kiểm kho 2. Gặp khách quan trọng tại kho',
+      { now: NOW_VN, timezone: 'Asia/Ho_Chi_Minh', locale: 'vi' },
+    );
+    expect(midStepPriority.hasExplicitPriority).toBe(false);
+    expect(midStepPriority.checklist[1]).toContain('quan trọng');
 
     // Project names with "/" or "&" match cleanly
     const punctuatedProjects = [

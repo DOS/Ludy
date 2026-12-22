@@ -293,9 +293,31 @@ export function projectVoiceCaptureInstructions(locale: 'vi' | 'en'): string {
   ].join(' ');
 }
 
+function formatLocalWallClock(now: Date, timeZone: string): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      weekday: 'long',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(now);
+    const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+    const hour = get('hour') === '24' ? '00' : get('hour');
+    return `${get('year')}-${get('month')}-${get('day')} ${hour}:${get('minute')} (${get('weekday')})`;
+  } catch {
+    return now.toISOString();
+  }
+}
+
 export function projectVoiceCapturePrompt(input: ProjectVoiceCaptureAgentInput): string {
   const { projectsById, listsById, boundedProjects, boundedLists } = buildCandidateMaps(input);
   const timeZone = safeResolveTimeZone(input.timeZone);
+  const now = safeResolveNow(input.nowIso);
+  const localClock = formatLocalWallClock(now, timeZone);
   const boundedTranscript = input.transcript.slice(0, PROJECT_VOICE_CAPTURE_AGENT_TRANSCRIPT_MAX);
 
   const preferredProject =
@@ -322,7 +344,8 @@ export function projectVoiceCapturePrompt(input: ProjectVoiceCaptureAgentInput):
       : ['- none'];
 
   return [
-    `Current timestamp (ISO): ${input.nowIso}`,
+    `Current local date/time (${timeZone}): ${localClock}`,
+    `Current timestamp (UTC ISO): ${input.nowIso}`,
     `Timezone: ${timeZone}`,
     `Language: ${LANGUAGE[input.locale]}`,
     `Can create personal to-do (notes): ${input.canCreateTodo}`,

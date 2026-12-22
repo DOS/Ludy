@@ -635,7 +635,8 @@ export function VoiceTaskCaptureSheet({
   });
 
   function handleConfirmCreate() {
-    if (confirmMutation.isPending || speechState === 'listening') return;
+    if (confirmMutation.isPending || structureMutation.isPending || speechState === 'listening') return;
+    requestSeqRef.current += 1;
     const cleanTitle = title.trim().slice(0, PROJECT_VOICE_CAPTURE_TITLE_MAX);
     if (!cleanTitle) {
       setSubmitError(t('titleRequiredError'));
@@ -726,12 +727,19 @@ export function VoiceTaskCaptureSheet({
 
   const canConfirm =
     speechState !== 'listening' &&
+    !structureMutation.isPending &&
     title.trim().length > 0 &&
     !confirmMutation.isPending &&
     (target === 'todo' ? canCreateTodo : canCreateProjectTask && projectId.length > 0);
 
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
+    <Sheet
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen && confirmMutation.isPending) return;
+        onOpenChange(nextOpen);
+      }}
+    >
       <SheetContent
         closeLabel={tc('close')}
         className="sm:max-w-lg"
