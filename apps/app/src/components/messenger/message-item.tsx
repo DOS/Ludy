@@ -18,6 +18,7 @@ import {
   isOptimisticMessageId,
   objectRecordPath,
 } from '../../lib/messenger.ts';
+import { MessengerAppCard } from './app-card.tsx';
 import { MessengerApprovalCard } from './approval-card.tsx';
 import { MessengerRecordPreviewCard } from './record-preview-card.tsx';
 
@@ -40,6 +41,7 @@ export interface MessengerMessageItemProps {
   onEditMessage?: ((messageId: string, body: string) => void) | undefined;
   onDeleteMessage?: ((messageId: string) => void) | undefined;
   onApprovalDecided?: ((outcome: 'approved' | 'rejected', title: string) => void) | undefined;
+  onAppCardReplyPrompt?: ((promptText: string) => void) | undefined;
 }
 
 export function MessengerMessageItem({
@@ -61,6 +63,7 @@ export function MessengerMessageItem({
   onEditMessage,
   onDeleteMessage,
   onApprovalDecided,
+  onAppCardReplyPrompt,
 }: MessengerMessageItemProps) {
   const t = useTranslations('messenger.message');
   const tObj = useTranslations('messenger.objectTypes');
@@ -85,6 +88,7 @@ export function MessengerMessageItem({
     recordRefs.some((ref) => ref.kind === message.objectType && ref.id === message.objectId?.toLowerCase());
   const isVy = message.senderKind === 'vy';
   const isSystem = message.senderKind === 'system';
+  const isApp = message.senderKind === 'app';
   const isOwn =
     message.senderKind === 'user' &&
     currentUserId !== undefined &&
@@ -92,12 +96,14 @@ export function MessengerMessageItem({
 
   const senderLabel = isVy
     ? gmName
-    : isSystem
-      ? t('system')
-      : isOwn
-        ? t('you')
-        : (message.authorUserId ? memberNames.get(message.authorUserId) : null) ??
-          t('unknownMember');
+    : isApp
+      ? message.appName?.trim() || t('appBadge')
+      : isSystem
+        ? t('system')
+        : isOwn
+          ? t('you')
+          : (message.authorUserId ? memberNames.get(message.authorUserId) : null) ??
+            t('unknownMember');
 
   const handleSaveEdit = () => {
     const trimmed = editDraft.trim();
@@ -131,6 +137,10 @@ export function MessengerMessageItem({
           {isVy ? (
             <Badge variant="secondary" className="px-1.5 py-0 text-xs">
               {t('vyBadge')}
+            </Badge>
+          ) : isApp ? (
+            <Badge variant="outline" className="px-1.5 py-0 text-xs">
+              {t('appBadge')}
             </Badge>
           ) : null}
           <time
@@ -305,6 +315,17 @@ export function MessengerMessageItem({
           card={message.approvalCard}
           canApprove={canApprove}
           onDecided={onApprovalDecided}
+        />
+      ) : null}
+
+      {!isDeleted && message.appCard ? (
+        <MessengerAppCard
+          slug={slug}
+          messageId={message.id}
+          appName={message.appName ?? null}
+          card={message.appCard}
+          canInteract={canReact}
+          onReplyPrompt={onAppCardReplyPrompt}
         />
       ) : null}
 

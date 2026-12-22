@@ -278,6 +278,17 @@ import {
   isValidListeningHookKey,
   verifyListeningWebhookHeaders,
 } from './social-listening-webhook.ts';
+import {
+  MESSENGER_INCOMING_WEBHOOK_HOOK_LIMIT_PER_MINUTE,
+  MESSENGER_INCOMING_WEBHOOK_IP_LIMIT_PER_MINUTE,
+  MESSENGER_INCOMING_WEBHOOK_MAX_BYTES,
+  MESSENGER_INCOMING_WEBHOOK_PATH,
+  MESSENGER_WEBHOOK_TOKEN_HEADER,
+  extractMessengerWebhookToken,
+  handleMessengerIncomingWebhook,
+  isValidMessengerHookKey,
+  sha256HexUtf8,
+} from './messenger-incoming-webhook.ts';
 import { MAX_MISA_AMIS_CALLBACK_BYTES, acceptMisaAmisCallback, unsignedMisaAmisLimiterFor } from './misa-amis-callback.ts';
 import type { AmisCallbackKey } from '@ludy/misa-amis';
 import { FACEBOOK_MAX_NOTICE_BYTES, TELEGRAM_MAX_NOTICE_BYTES, WHATSAPP_MAX_NOTICE_BYTES, ZALO_MAX_NOTICE_BYTES } from '@ludy/channel';
@@ -2753,6 +2764,77 @@ export function createHttpApp(deps: HttpDeps) {
         return problem(c, error);
       }
     });
+  }
+
+  // Messenger Pillar 2 channel-scoped Incoming Webhook ingress (#11757):
+  // Enforces pre-body hookKey & token format check, per-IP and per-hookKey-hash rate limits, 32 KB body cap,
+  // constant-time SHA-256 token verification (with 24h rotation grace), and Zod App Card validation.
+  if (runtime.installed('messenger')) {
+    const messengerWebhookIpLimit = new RateLimiter({ perMinute: MESSENGER_INCOMING_WEBHOOK_IP_LIMIT_PER_MINUTE });
+    const messengerWebhookHookLimit = new RateLimiter({ perMinute: MESSENGER_INCOMING_WEBHOOK_HOOK_LIMIT_PER_MINUTE });
+    const messengerBilling = deps.billing ?? { entitlements: async () => ['full'] };
+
+    app.post(
+      MESSENGER_INCOMING_WEBHOOK_PATH,
+      async (c, next) => {
+        const hookKey = c.req.param('hookKey') ?? '';
+        const token = extractMessengerWebhookToken({
+          authorization: c.req.header('authorization'),
+          webhookToken: c.req.header(MESSENGER_WEBHOOK_TOKEN_HEADER),
+        });
+        if (!isValidMessengerHookKey(hookKey) || !token) {
+          c.header('connection', 'close');
+          return c.json({ code: 'UNAUTHORIZED' }, 401);
+        }
+        const ipDecision = messengerWebhookIpLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!ipDecision.allowed) {
+          warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+          c.header('retry-after', String(ipDecision.retryAfterSeconds));
+          c.header('connection', 'close');
+          return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: ipDecision.retryAfterSeconds }, 429);
+        }
+        const hookDecision = messengerWebhookHookLimit.take(sha256HexUtf8(hookKey));
+        if (!hookDecision.allowed) {
+          c.header('retry-after', String(hookDecision.retryAfterSeconds));
+          c.header('connection', 'close');
+          return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: hookDecision.retryAfterSeconds }, 429);
+        }
+        await next();
+      },
+      bodyLimit({ maxSize: MESSENGER_INCOMING_WEBHOOK_MAX_BYTES }),
+      async (c) => {
+        try {
+          const hookKey = c.req.param('hookKey') ?? '';
+          const token = extractMessengerWebhookToken({
+            authorization: c.req.header('authorization'),
+            webhookToken: c.req.header(MESSENGER_WEBHOOK_TOKEN_HEADER),
+          });
+          if (!token) {
+            return c.json({ code: 'UNAUTHORIZED' }, 401);
+          }
+          const rawBytes = new Uint8Array(await c.req.arrayBuffer());
+          let rawBody: string;
+          try {
+            rawBody = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(rawBytes);
+          } catch {
+            return c.json({ code: 'INVALID_PAYLOAD' }, 400);
+          }
+          const outcome = await handleMessengerIncomingWebhook(
+            { runtime, billing: messengerBilling },
+            {
+              hookKey,
+              token,
+              rawBody,
+              idempotencyKeyHeader: c.req.header('idempotency-key'),
+            },
+          );
+          c.header('cache-control', 'no-store');
+          return c.json(outcome.body, outcome.status);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
   }
 
   // Vendor-neutral optional signed webhook port for external OIDC organization lifecycle events (ADR-0068 Step 2, #8037).

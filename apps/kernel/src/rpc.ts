@@ -4,7 +4,9 @@ import {
   type AccountingPartnerDirectory,
   type DocumentRequestMatchCandidatesResult,
   type FinanceBooksHealthResult,
+  type MessengerIncomingWebhookRecord,
   type MessengerMessageSendResult,
+  type MessengerOutgoingWebhookRecord,
   type PartnerAuditListItem,
   type PartnerGrantListItem,
   type PartnerGrantRevokedOutput,
@@ -79,6 +81,11 @@ import { markableDetail, markableListed } from './conversation-sender-mark.ts';
 import { makeHookSecret } from './meeting-hook-setup.ts';
 import { makeSignWebhookSecret } from './sign-hook.ts';
 import { makeEmailWebhookSecret } from './email-hook.ts';
+import { makeMessengerOutgoingWebhookSecret } from './messenger-hook.ts';
+import {
+  makeMessengerIncomingWebhookCredentials,
+  makeMessengerIncomingWebhookToken,
+} from './messenger-incoming-webhook.ts';
 import { sealSignSmsWebhookSecret } from './sign-messaging.ts';
 import {
   assertSafeCscBaseUrl,
@@ -17846,6 +17853,116 @@ export function createRpcHandler(
       messageDelete: os.messenger.messageDelete.handler(messengerCommand('messenger.message.delete')),
       reactionToggle: os.messenger.reactionToggle.handler(messengerCommand('messenger.reaction.toggle')),
       readMark: os.messenger.readMark.handler(messengerCommand('messenger.read.mark')),
+      incomingWebhookList: os.messenger.incomingWebhookList.handler(messengerQuery('messenger.incoming_webhook.list')),
+      incomingWebhookCreate: os.messenger.incomingWebhookCreate.handler(({ context, input }) =>
+        inMessenger(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới tạo được Incoming Webhook');
+          const webhookId = randomUUID();
+          const minted = makeMessengerIncomingWebhookCredentials();
+          const webhook = await runtime.execute<MessengerIncomingWebhookRecord>(
+            'messenger.incoming_webhook.create',
+            {
+              id: webhookId,
+              channelId: input.channelId,
+              name: input.name,
+              description: input.description,
+              hookKeySha256: minted.hookKeySha256,
+              tokenSha256: minted.tokenSha256,
+              tokenHint: minted.tokenHint,
+            },
+            { actor, orgId },
+          );
+          return {
+            webhook,
+            hookKey: minted.hookKey,
+            hookPath: minted.hookPath,
+            token: minted.token,
+          };
+        }),
+      ),
+      incomingWebhookRotate: os.messenger.incomingWebhookRotate.handler(({ context, input }) =>
+        inMessenger(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xoay được token Incoming Webhook');
+          const minted = makeMessengerIncomingWebhookToken();
+          const webhook = await runtime.execute<MessengerIncomingWebhookRecord>(
+            'messenger.incoming_webhook.rotate',
+            {
+              webhookId: input.webhookId,
+              tokenSha256: minted.tokenSha256,
+              tokenHint: minted.tokenHint,
+            },
+            { actor, orgId },
+          );
+          return { webhook, token: minted.token };
+        }),
+      ),
+      incomingWebhookRevoke: os.messenger.incomingWebhookRevoke.handler(messengerCommand('messenger.incoming_webhook.revoke')),
+      incomingWebhookTest: os.messenger.incomingWebhookTest.handler(messengerCommand('messenger.incoming_webhook.test')),
+      outgoingWebhookList: os.messenger.outgoingWebhookList.handler(messengerQuery('messenger.outgoing_webhook.list')),
+      outgoingWebhookCreate: os.messenger.outgoingWebhookCreate.handler(({ context, input }) =>
+        inMessenger(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới tạo được Outgoing Webhook');
+          const broker = channels?.broker;
+          if (!broker || broker.id === 'none') {
+            throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+          }
+          await assertWakeHostPublic(input.url, channels?.wakeResolve);
+          const webhookId = randomUUID();
+          const made = makeMessengerOutgoingWebhookSecret(broker, orgId, webhookId);
+          const webhook = await runtime.execute<MessengerOutgoingWebhookRecord>(
+            'messenger.outgoing_webhook.create',
+            {
+              id: webhookId,
+              channelId: input.channelId ?? null,
+              name: input.name,
+              url: input.url,
+              events: input.events,
+              enabled: input.enabled,
+              keyId: made.credential.keyId,
+              secretEnvelope: made.credential.secretEnvelope,
+              secretHint: made.credential.secretHint,
+            },
+            { actor, orgId },
+          );
+          return { webhook, secret: made.secret };
+        }),
+      ),
+      outgoingWebhookUpdate: os.messenger.outgoingWebhookUpdate.handler(({ context, input }) =>
+        inMessenger(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới cập nhật được Outgoing Webhook');
+          await assertWakeHostPublic(input.url, channels?.wakeResolve);
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute<MessengerOutgoingWebhookRecord>(
+            'messenger.outgoing_webhook.update',
+            rest,
+            { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) },
+          );
+        }),
+      ),
+      outgoingWebhookRotate: os.messenger.outgoingWebhookRotate.handler(({ context, input }) =>
+        inMessenger(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xoay được khóa bí mật Outgoing Webhook');
+          const broker = channels?.broker;
+          if (!broker || broker.id === 'none') {
+            throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+          }
+          const made = makeMessengerOutgoingWebhookSecret(broker, orgId, input.webhookId);
+          const webhook = await runtime.execute<MessengerOutgoingWebhookRecord>(
+            'messenger.outgoing_webhook.rotate',
+            {
+              webhookId: input.webhookId,
+              keyId: made.credential.keyId,
+              secretEnvelope: made.credential.secretEnvelope,
+              secretHint: made.credential.secretHint,
+            },
+            { actor, orgId },
+          );
+          return { webhook, secret: made.secret };
+        }),
+      ),
+      outgoingWebhookDelete: os.messenger.outgoingWebhookDelete.handler(messengerCommand('messenger.outgoing_webhook.delete')),
+      outgoingWebhookPing: os.messenger.outgoingWebhookPing.handler(messengerCommand('messenger.outgoing_webhook.ping')),
+      outgoingWebhookDeliveries: os.messenger.outgoingWebhookDeliveries.handler(messengerQuery('messenger.outgoing_webhook.deliveries')),
     },
   });
 
