@@ -27,7 +27,6 @@ import {
   type ProjectWorkOrderItem,
   type ProjectWorkOrderListResult,
 } from '@ludy/kernel-contract';
-import { TooltipProvider } from '@ludy/ui/components/tooltip';
 import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
@@ -318,6 +317,7 @@ bootstrapDom.installScopedDom();
 (globalThis.document as unknown as Record<string, unknown>).oninput = null;
 (globalThis.document as unknown as Record<string, unknown>).onchange = null;
 const { createRoot } = await import('react-dom/client');
+const { TooltipProvider } = await import('@ludy/ui/components/tooltip');
 await bootstrapDom.teardownScopedDom();
 
 const {
@@ -658,6 +658,8 @@ describe('Wave 37A Slice 2: ProjectBudgetLinesCard & 5-state variance pills (#11
 
   it('triggers projects.budgetLines.reorder on move-down and sends only changed fields when editing a line', async () => {
     const body = domHarness.installScopedDom();
+    (globalThis.document as unknown as Record<string, unknown>).oninput = null;
+    (globalThis.document as unknown as Record<string, unknown>).onchange = null;
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
 
@@ -978,6 +980,8 @@ describe('Wave 37A Slice 2: ProjectBudgetLineImportDialog & Client-Side XLSX Gua
 
   it('keeps stable source row indices across two consecutive removals and submits remaining canonical seeded rows', async () => {
     const body = domHarness.installScopedDom();
+    (globalThis.document as unknown as Record<string, unknown>).oninput = null;
+    (globalThis.document as unknown as Record<string, unknown>).onchange = null;
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
 
@@ -1084,6 +1088,8 @@ describe('Wave 37A Slice 2: ProjectBudgetLineBatchAssignDialog (#11827)', () => 
     ];
 
     const body = domHarness.installScopedDom();
+    (globalThis.document as unknown as Record<string, unknown>).oninput = null;
+    (globalThis.document as unknown as Record<string, unknown>).onchange = null;
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);
@@ -1502,6 +1508,8 @@ describe('Wave 37A Slice 2: Cost Line Pickers, Badges & Material Sync Cursor Loo
       }),
     ];
     const body = domHarness.installScopedDom();
+    (globalThis.document as unknown as Record<string, unknown>).oninput = null;
+    (globalThis.document as unknown as Record<string, unknown>).onchange = null;
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);
