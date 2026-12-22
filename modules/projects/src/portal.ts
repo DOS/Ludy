@@ -1197,7 +1197,7 @@ export const projectPortalLinkUpdate = defineCommand({
         'Chỉ người phụ trách dự án, quản trị viên hoặc chủ sở hữu mới được bật bảng giờ gói định kỳ, đánh giá bàn giao hoặc bảo hành trên cổng khách hàng',
       );
     }
-    if (nextAllowDefectIntake && project.visibility === 'private') {
+    if (input.allowDefectIntake === true && project.visibility === 'private') {
       throw new DomainError(
         'PORTAL_DEFECT_PRIVATE_PROJECT_FORBIDDEN',
         422,

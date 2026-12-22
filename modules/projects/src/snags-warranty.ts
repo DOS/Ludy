@@ -405,6 +405,28 @@ async function assertSopPlaybookUsable(
   }
 }
 
+/**
+ * Per-warranty transaction advisory lock serializing snag create/update (`shared`) against warranty
+ * update/delete/retention/maintenance mutations (`exclusive`).
+ * Used instead of `SELECT ... FOR SHARE` on `ludy_projects.project_warranty` because PostgreSQL
+ * applies `CMD_UPDATE` restrictive RLS policies (`project_warranty_owner_update`) to `FOR SHARE`,
+ * which would hide the row from plain project members.
+ * Canonical lock order: position/playbook -> project -> warranty advisory -> warranty row -> snag row.
+ */
+async function lockProjectWarrantyAdvisory(
+  trx: Trx,
+  orgId: string,
+  warrantyId: string,
+  mode: 'shared' | 'exclusive',
+): Promise<void> {
+  const key = sql`pg_catalog.hashtextextended(${`projects.warranty:${orgId.toLowerCase()}:${warrantyId.toLowerCase()}`}, 0)`;
+  if (mode === 'exclusive') {
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(${key})`.execute(trx);
+  } else {
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock_shared(${key})`.execute(trx);
+  }
+}
+
 async function assertProjectWarrantyBelongs(
   trx: Trx,
   orgId: string,
@@ -412,14 +434,16 @@ async function assertProjectWarrantyBelongs(
   warrantyId: string,
   lockShare = false,
 ): Promise<{ id: string; sla_response_hours: number; status: ProjectWarrantyStatus }> {
-  let q = trx
+  if (lockShare) {
+    await lockProjectWarrantyAdvisory(trx, orgId, warrantyId, 'shared');
+  }
+  const found = await trx
     .selectFrom('ludy_projects.project_warranty')
     .select(['id', 'sla_response_hours', 'status'])
     .where('org_id', '=', orgId)
     .where('project_id', '=', projectId)
-    .where('id', '=', warrantyId);
-  if (lockShare) q = q.forShare();
-  const found = await q.executeTakeFirst();
+    .where('id', '=', warrantyId)
+    .executeTakeFirst();
   if (!found) throw warrantyNotFound();
   if (found.status === 'voided') {
     throw new DomainError('PROJECT_WARRANTY_VOIDED', 409, 'Phiếu bảo hành này đã bị hủy');
@@ -985,7 +1009,7 @@ export const projectSnagUpdate = defineCommand({
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
     assertNotArchived(project);
 
-    // Canonical lock order (project -> warranty -> snag): lock target warranty FOR SHARE before locking snag FOR UPDATE.
+    // Canonical lock order (project -> warranty advisory -> snag): acquire shared advisory lock on target warranty before locking snag FOR UPDATE.
     const targetWarranty =
       input.warrantyId !== undefined && input.warrantyId !== null
         ? await assertProjectWarrantyBelongs(ctx.trx, ctx.orgId, project.id, input.warrantyId, true)
@@ -1279,6 +1303,13 @@ export const projectSnagLinkTask = defineCommand({
       }
       resolvedTaskId = found.task_id;
     } else {
+      if (initialSnag.linked_task_id !== null) {
+        throw new DomainError(
+          'PROJECT_SNAG_TASK_ALREADY_LINKED',
+          409,
+          'Mục lỗi này đã được liên kết với một công việc trong dự án',
+        );
+      }
       const taskTitle = sliceUtf16Safe(`[${initialSnag.code}] ${initialSnag.title}`, 300);
       const descParts: string[] = [];
       if (initialSnag.location) descParts.push(`Vị trí: ${initialSnag.location}`);
@@ -1308,6 +1339,13 @@ export const projectSnagLinkTask = defineCommand({
       .forUpdate()
       .executeTakeFirst()) as RawSnagRow | undefined;
     if (!existing) throw snagNotFound();
+    if (createdTask && existing.linked_task_id !== null) {
+      throw new DomainError(
+        'PROJECT_SNAG_TASK_ALREADY_LINKED',
+        409,
+        'Mục lỗi này đã được liên kết với một công việc trong dự án',
+      );
+    }
 
     const updated = (await ctx.trx
       .updateTable('ludy_projects.project_snag')
@@ -1847,6 +1885,7 @@ export const projectWarrantyUpdate = defineCommand({
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
     assertNotArchived(project);
     assertCanManage(ctx, project, userId);
+    await lockProjectWarrantyAdvisory(ctx.trx, ctx.orgId, input.warrantyId, 'exclusive');
 
     const existing = (await ctx.trx
       .selectFrom('ludy_projects.project_warranty')
@@ -2019,6 +2058,7 @@ export const projectWarrantyDelete = defineCommand({
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
     assertNotArchived(project);
     assertCanManage(ctx, project, userId);
+    await lockProjectWarrantyAdvisory(ctx.trx, ctx.orgId, input.warrantyId, 'exclusive');
 
     const existing = (await ctx.trx
       .selectFrom('ludy_projects.project_warranty')
@@ -2101,6 +2141,7 @@ export const projectWarrantyRequestRetentionRelease = defineCommand({
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
     assertNotArchived(project);
     assertCanManage(ctx, project, userId);
+    await lockProjectWarrantyAdvisory(ctx.trx, ctx.orgId, input.warrantyId, 'exclusive');
 
     const existing = (await ctx.trx
       .selectFrom('ludy_projects.project_warranty')
@@ -2277,6 +2318,7 @@ export const projectWarrantyMarkRetentionStatus = defineCommand({
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
     assertNotArchived(project);
     assertCanManage(ctx, project, userId);
+    await lockProjectWarrantyAdvisory(ctx.trx, ctx.orgId, input.warrantyId, 'exclusive');
 
     const existing = (await ctx.trx
       .selectFrom('ludy_projects.project_warranty')
@@ -2432,11 +2474,11 @@ export const projectWarrantySpawnMaintenanceTask = defineCommand({
       );
     }
 
-    const baseDateOn =
-      input.dueOn ??
-      (initialWarranty.maintenance_next_due_on !== null
+    const initialNextDue =
+      initialWarranty.maintenance_next_due_on !== null
         ? toDateString(initialWarranty.maintenance_next_due_on)
-        : vietnamToday(ctx.now));
+        : null;
+    const baseDateOn = input.dueOn ?? initialNextDue ?? vietnamToday(ctx.now);
 
     let spawnedMode: 'playbook' | 'task' = 'task';
     let taskId: string | null = null;
@@ -2490,6 +2532,7 @@ export const projectWarrantySpawnMaintenanceTask = defineCommand({
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
     assertNotArchived(project);
     assertCanManage(ctx, project, userId);
+    await lockProjectWarrantyAdvisory(ctx.trx, ctx.orgId, input.warrantyId, 'exclusive');
 
     const existing = (await ctx.trx
       .selectFrom('ludy_projects.project_warranty')
@@ -2508,12 +2551,23 @@ export const projectWarrantySpawnMaintenanceTask = defineCommand({
       );
     }
 
-    const nextDue =
-      existing.maintenance_cadence !== 'none'
-        ? advanceMaintenanceDate(baseDateOn, existing.maintenance_cadence)
-        : existing.maintenance_next_due_on !== null
-          ? toDateString(existing.maintenance_next_due_on)
-          : null;
+    const currentNextDue =
+      existing.maintenance_next_due_on !== null ? toDateString(existing.maintenance_next_due_on) : null;
+    if (currentNextDue !== initialNextDue) {
+      throw new DomainError(
+        'PROJECT_WARRANTY_CONFLICT',
+        409,
+        'Lịch bảo trì định kỳ của phiếu bảo hành vừa được cập nhật đồng thời, vui lòng thử lại',
+      );
+    }
+
+    let nextDue: string | null;
+    if (existing.maintenance_cadence !== 'none') {
+      const advanced = advanceMaintenanceDate(baseDateOn, existing.maintenance_cadence);
+      nextDue = currentNextDue !== null && advanced < currentNextDue ? currentNextDue : advanced;
+    } else {
+      nextDue = currentNextDue;
+    }
 
     const updated = (await ctx.trx
       .updateTable('ludy_projects.project_warranty')

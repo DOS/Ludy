@@ -416,6 +416,15 @@ suite('Wave 37C Slice 1 (#11829): Snag Lists, Warranties, Retention Holdback, Po
     expect(linked.createdTask).toBe(true);
     expect(linked.snag.linkedTaskId).toBe(linked.taskId);
 
+    // Repeated auto-create link_task is rejected with 409 instead of creating an orphaned duplicate task
+    await expectErrorCode(
+      exec(member, 'projects.snag.link_task', {
+        projectId,
+        snagId: created2.snag.id,
+      }),
+      'PROJECT_SNAG_TASK_ALREADY_LINKED',
+    );
+
     // Dispatch subcontractor work order (manager only)
     await expectErrorCode(
       exec(member, 'projects.snag.dispatch_work_order', {
@@ -551,6 +560,38 @@ suite('Wave 37C Slice 1 (#11829): Snag Lists, Warranties, Retention Holdback, Po
     expect(mgrSummary.retentionHeldByCurrency?.VND).toBe('25000000.0000');
     expect(mgrSummary.nextRetentionDueOn).toBe(retentionDueOn);
 
+    // Plain project member can create AND update snags linked to a warranty without hitting owner-only warranty UPDATE RLS
+    const memberWarrantySnag = zProjectSnagMutateResult.parse(
+      await exec<ProjectSnagMutateResult>(member, 'projects.snag.create', {
+        projectId,
+        warrantyId: created.warranty.id,
+        title: 'Bóng đèn hành lang tầng 2 chập chờn',
+        severity: 'minor',
+      }),
+    );
+    expect(memberWarrantySnag.snag.warrantyId).toBe(created.warranty.id);
+    expect(memberWarrantySnag.snag.slaDueAt).not.toBeNull();
+
+    const unlinkedByMember = zProjectSnagMutateResult.parse(
+      await exec<ProjectSnagMutateResult>(member, 'projects.snag.update', {
+        projectId,
+        snagId: memberWarrantySnag.snag.id,
+        warrantyId: null,
+      }),
+    );
+    expect(unlinkedByMember.snag.warrantyId).toBeNull();
+    expect(unlinkedByMember.snag.slaDueAt).toBeNull();
+
+    const relinkedByMember = zProjectSnagMutateResult.parse(
+      await exec<ProjectSnagMutateResult>(member, 'projects.snag.update', {
+        projectId,
+        snagId: memberWarrantySnag.snag.id,
+        warrantyId: created.warranty.id,
+      }),
+    );
+    expect(relinkedByMember.snag.warrantyId).toBe(created.warranty.id);
+    expect(relinkedByMember.snag.slaDueAt).not.toBeNull();
+
     // Spawn preventive maintenance task -> creates task and advances maintenanceNextDueOn by 3 months
     const spawned = zProjectWarrantySpawnMaintenanceTaskResult.parse(
       await exec<ProjectWarrantySpawnMaintenanceTaskResult>(projOwner, 'projects.warranty.spawn_maintenance_task', {
@@ -562,6 +603,17 @@ suite('Wave 37C Slice 1 (#11829): Snag Lists, Warranties, Retention Holdback, Po
     expect(spawned.spawnedMode).toBe('task');
     expect(spawned.taskId).toBeTruthy();
     expect(spawned.nextMaintenanceDueOn).not.toBe(maintDueOn);
+
+    // Explicit older dueOn spawns the ad-hoc task without moving maintenanceNextDueOn backwards
+    const olderSpawn = zProjectWarrantySpawnMaintenanceTaskResult.parse(
+      await exec<ProjectWarrantySpawnMaintenanceTaskResult>(projOwner, 'projects.warranty.spawn_maintenance_task', {
+        projectId,
+        warrantyId: created.warranty.id,
+        dueOn: startOn,
+        runPlaybook: false,
+      }),
+    );
+    expect(olderSpawn.nextMaintenanceDueOn).toBe(spawned.nextMaintenanceDueOn);
 
     // Create a second warranty to test Finance retention release proposal + mark_retention_status
     const war2 = zProjectWarrantyMutateResult.parse(
