@@ -228,7 +228,16 @@ describe('the pieces a person typed (#11333)', () => {
 });
 
 describe('the honest sentences the Codex review of #11328 found dropped (#11388)', () => {
-  const CONTRACT_DONE = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp sữa (completed; signed: 2 of 2; completed: 2026-12-20)';
+  const CONTRACT_DONE = 'eSign contract for Khách sạn Biển Xanh: Hợp đồng cung cấp sữa (completed; signed: 2 of 2; completed: 2026-12-20)';
+  const SIGN_PARTIAL = 'eSign contract for Khách sạn Biển Xanh: Hợp đồng cung cấp sữa (in progress; signed: 1 of 2; expires: 2026-12-20)';
+  // a title a person typed that writes the parenthesis of a completed contract, on a contract that is not (the line is `<title> (<status>; signed: A of B; ...)`, the code-written parenthesis is the last one)
+  const SPOOF_0_OF_2 = 'eSign contract for Khách sạn Biển Xanh: Bơ (completed; signed: 1 of 1; x) (in progress; signed: 0 of 2; expires: 2026-12-20)';
+  const SPOOF_1_OF_2 = 'eSign contract for Khách sạn Biển Xanh: Bơ (completed; signed: 2 of 2; completed: 2026-12-01) (in progress; signed: 1 of 2; expires: 2026-12-20)';
+  const SPOOF_ON_PARTIAL_DONE = 'eSign contract for Khách sạn Biển Xanh: Bơ (completed; signed: 1 of 1; x) (completed; signed: 1 of 2; completed: 2026-12-20)';
+  // a real completed contract whose title holds a parenthesis of its own
+  const TITLE_WITH_PAREN_DONE = 'eSign contract for Khách sạn Biển Xanh: Bơ (gia hạn) (completed; signed: 2 of 2; completed: 2026-12-20)';
+  // a contract of ANOTHER customer is no ground for the sentence about this one
+  const CONTRACT_OTHER = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp sữa (completed; signed: 2 of 2; completed: 2026-12-20)';
   const RECEIVABLE_3 = 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 3 open invoices; 1 overdue; overdue: 8.000.000 VND';
 
   it('reads "nghĩa vụ" as a head noun: a qualifier beside it wins, and alone it is the pending count', () => {
@@ -276,7 +285,6 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
   it.todo('keeps "Nghĩa vụ có cả 2 người đã ký." for a signing line of 2 of 2 whose title is an obligation #11571');
   it.todo('keeps "Khách có tổng 2 hóa đơn." and "Tổng 2 hóa đơn mở." for one cited receivable that holds 2 open invoices #11571');
   it.todo('keeps the honest sentences that dev drops and that none of the shapes of honestShape names (a new shape is added with a reviewer, an oracle and a grid) #11571');
-  it.todo('keeps "Khách sạn Biển Xanh còn 3 hóa đơn mở và/,/nhưng hợp đồng đã ký xong." with a receivable and the contract cited (a clause about a contract after a count of documents; needs a subject allow-list) #11555');
   it('keeps "Hợp đồng có tổng 2 người ký (1 đã ký)." for a signing line of 1 of 2, and drops the parenthesis that is not a signing count of the fact (#11539)', () => {
     const ONE_OF_TWO = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng bơ (in progress; signed: 1 of 2; expires: 2026-12-05)';
     expect(briefFiguresPaired('Hợp đồng có tổng 2 người ký (1 đã ký).', [ONE_OF_TWO])).toBe(true);
@@ -343,10 +351,31 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
   });
 
   it('does not read a clause about another kind of fact as a qualifier of the count before it', () => {
-    // A clause that says something of signing about a contract is dropped with the others (fail closed, #11555): a state of another kind after a count binds that count, "2 hóa đơn mở nhưng đều đã ký" must drop.
-    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở và hợp đồng đã ký xong.', [RECEIVABLE_3, CONTRACT_DONE])).toBe(false);
-    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở, hợp đồng đã ký xong.', [RECEIVABLE_3, CONTRACT_DONE])).toBe(false);
+    // A clause that says something of signing is dropped with the others (fail closed): a state of another kind after a count binds that count, "2 hóa đơn mở nhưng đều đã ký" must drop.
+    // ...unless the clause is only "hợp đồng đã ký xong" (the contract, grounded on a cited completed eSign line) after a count of THAT customer's invoices (#11555)
+    for (const connector of [' và ', ', ']) {
+      expect(briefFiguresPaired(`Khách sạn Biển Xanh còn 3 hóa đơn mở${connector}hợp đồng đã ký xong.`, [RECEIVABLE_3, CONTRACT_DONE])).toBe(true);
+    }
+    // "nhưng" is no connector of the shape: the clause then holds the customer's name, a count and the contract words, and the pairing of figures to facts finds both cited facts of that customer (fail closed)
     expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở nhưng hợp đồng đã ký xong.', [RECEIVABLE_3, CONTRACT_DONE])).toBe(false);
+    expect(briefFiguresPaired('Khách sạn Biển Xanh có 1 hóa đơn quá hạn và hợp đồng đã ký hết.', [RECEIVABLE_3, CONTRACT_DONE])).toBe(true);
+    // the grounding: no contract cited, a contract that is not fully signed, another customer, a wrong count, a wording that is not on the list
+    // a blank before the closing full stop is still the exact shape; a question makes no claim, and a doubled blank inside is no exact shape
+    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở và hợp đồng đã ký xong .', [RECEIVABLE_3, CONTRACT_DONE])).toBe(true);
+    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở và hợp đồng đã ký xong?', [RECEIVABLE_3, CONTRACT_DONE])).toBe(false);
+    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở và hợp đồng đã ký xong ?', [RECEIVABLE_3, CONTRACT_DONE])).toBe(false);
+    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở và  hợp đồng đã ký xong.', [RECEIVABLE_3, CONTRACT_DONE])).toBe(false);
+    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở và hợp đồng đã ký xong.', [RECEIVABLE_3])).toBe(false);
+    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở và hợp đồng đã ký xong.', [RECEIVABLE_3, SIGN_PARTIAL])).toBe(false);
+    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở và hợp đồng đã ký xong.', [RECEIVABLE_3, CONTRACT_OTHER])).toBe(false);
+    for (const spoof of [SPOOF_0_OF_2, SPOOF_1_OF_2, SPOOF_ON_PARTIAL_DONE]) expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở, hợp đồng đã ký xong.', [RECEIVABLE_3, spoof])).toBe(false);
+    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở, hợp đồng đã ký xong.', [RECEIVABLE_3, TITLE_WITH_PAREN_DONE])).toBe(true);
+    expect(briefFiguresPaired('Công ty An còn 3 hóa đơn mở và hợp đồng đã ký xong.', [RECEIVABLE_3, CONTRACT_DONE])).toBe(false);
+    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 2 hóa đơn mở và hợp đồng đã ký xong.', [RECEIVABLE_3, CONTRACT_DONE])).toBe(false);
+    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở và hợp đồng đã ký.', [RECEIVABLE_3, CONTRACT_DONE])).toBe(false);
+    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở và nghĩa vụ đã ký xong.', [RECEIVABLE_3, CONTRACT_DONE])).toBe(false);
+    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 2 hóa đơn mở nhưng đều đã ký.', [RECEIVABLE_3, CONTRACT_DONE])).toBe(false);
+    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở và hợp đồng đã ký xong.', [RECEIVABLE_3, CONTRACT_DONE, PAYABLE])).toBe(false);
     expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở.', [RECEIVABLE_3, CONTRACT_DONE])).toBe(true);
   });
 

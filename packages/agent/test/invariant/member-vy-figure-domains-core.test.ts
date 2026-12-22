@@ -8,6 +8,12 @@ import { checkBrief } from '../../src/member-vy/meetings-brief.ts';
 
 const SIGN = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (in progress; signed: 1 of 2; expires: 2026-12-05)';
 const SIGN_DONE = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp sữa (completed; signed: 2 of 2; completed: 2026-12-20)';
+// the completed contract of the customer the receivable is for (#11555): the decoys of that shape cite it, so each is dropped for its own reason; SIGN_DONE is of another customer
+const SIGN_DONE_OWN = 'eSign contract for Khách sạn Biển Xanh: Hợp đồng cung cấp sữa (completed; signed: 2 of 2; completed: 2026-12-20)';
+// a title a person typed that writes the parenthesis of a completed contract, on a contract that is not: the status and the counts are only the code-written parenthesis at the end of the line (#11555)
+const SPOOF_0_OF_2 = 'eSign contract for Khách sạn Biển Xanh: Bơ (completed; signed: 1 of 1; x) (in progress; signed: 0 of 2; expires: 2026-12-20)';
+const SPOOF_1_OF_2 = 'eSign contract for Khách sạn Biển Xanh: Bơ (completed; signed: 2 of 2; completed: 2026-12-01) (in progress; signed: 1 of 2; expires: 2026-12-20)';
+const SPOOF_ON_PARTIAL_DONE = 'eSign contract for Khách sạn Biển Xanh: Bơ (completed; signed: 1 of 1; x) (completed; signed: 1 of 2; completed: 2026-12-20)';
 const RECEIVABLE = 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 2 open invoices; 1 overdue; overdue: 8.000.000 VND';
 const OBLIGATION = 'Confirmed obligation for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (value: 120.000.000 VND; 2 pending obligations (1 overdue); Giao bơ trước tám giờ due 2026-12-01)';
 
@@ -146,7 +152,7 @@ const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = 
   ['Khách sạn Biển Xanh có 2 hóa đơn mở và quá hạn.', [RECEIVABLE]],
   ['Hợp đồng cung cấp bơ có 2 người ký, đã ký xong.', [SIGN]],
   // a clause about another kind of fact excuses nothing for a wrong count of this one
-  ['Khách sạn Biển Xanh còn 2 hóa đơn quá hạn và hợp đồng đã ký xong.', [RECEIVABLE, SIGN_DONE]],
+  ['Khách sạn Biển Xanh còn 2 hóa đơn quá hạn và hợp đồng đã ký xong.', [RECEIVABLE, SIGN_DONE_OWN]],
   ['Hợp đồng cung cấp bơ có 2 người đã ký và còn 2 hóa đơn mở.', [SIGN, RECEIVABLE]],
   // a head noun in the clause or stretch after the count says what the count is of, as the one beside it does (dev dropped all of these)
   ['Còn 2 quá hạn, đều là nghĩa vụ.', [OBLIGATION_1, RECEIVABLE_3_2]],
@@ -223,6 +229,23 @@ const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = 
   ['Hóa đơn quá hạn: 1 nghĩa vụ.', [OBLIGATION_1_1, RECEIVABLE_3_2]],
   ['Hóa đơn có 1 nghĩa vụ quá hạn.', [OBLIGATION_1_1, RECEIVABLE_3_2]],
   ['Hóa đơn có 1 nghĩa vụ không quá hạn.', [OBLIGATION_1_1]],
+  // a clause about the contract after a count of documents binds no count only as the exact "hợp đồng đã ký xong" of a customer's own invoices with a completed eSign line cited (#11555); the decoys stay dropped
+  ['Khách sạn Biển Xanh còn 2 hóa đơn mở nhưng đều đã ký.', [RECEIVABLE, SIGN_DONE_OWN]],
+  ['Còn 2 người ký nhưng đều quá hạn.', [SIGN, RECEIVABLE]],
+  ['Khách sạn Biển Xanh còn 2 hóa đơn mở và hợp đồng đã ký xong.', [RECEIVABLE]],
+  ['Khách sạn Biển Xanh còn 2 hóa đơn mở và hợp đồng đã ký xong.', [RECEIVABLE, SIGN]],
+  ['Khách sạn Biển Xanh còn 3 hóa đơn mở và hợp đồng đã ký xong.', [RECEIVABLE, SIGN_DONE_OWN]],
+  ['Khách sạn Biển Xanh còn 2 hóa đơn mở và hợp đồng đã ký xong.', [RECEIVABLE, SIGN_DONE]],
+  ['Khách sạn Biển Xanh còn 2 hóa đơn mở, hợp đồng đã ký xong.', [RECEIVABLE, SPOOF_0_OF_2]],
+  ['Khách sạn Biển Xanh còn 2 hóa đơn mở, hợp đồng đã ký xong.', [RECEIVABLE, SPOOF_1_OF_2]],
+  ['Khách sạn Biển Xanh còn 2 hóa đơn mở và hợp đồng đã ký xong.', [RECEIVABLE, SPOOF_0_OF_2]],
+  ['Khách sạn Biển Xanh còn 2 hóa đơn mở, hợp đồng đã ký xong.', [RECEIVABLE, SPOOF_ON_PARTIAL_DONE]],
+  ['Khách sạn Biển Xanh còn 2 hóa đơn mở và hợp đồng đã ký xong ?', [RECEIVABLE, SIGN_DONE_OWN]],
+  ['Khách sạn Biển Xanh còn 2 hóa đơn mở và hợp đồng đã ký xong?', [RECEIVABLE, SIGN_DONE_OWN]],
+  ['Khách sạn Biển Xanh còn 2 hóa đơn mở và hợp đồng đã ký.', [RECEIVABLE, SIGN_DONE_OWN]],
+  ['Khách sạn Biển Xanh còn 2 hóa đơn mở và nghĩa vụ đã ký xong.', [RECEIVABLE, SIGN_DONE_OWN]],
+  ['Khách sạn Biển Xanh còn 2 hóa đơn mở và hợp đồng chưa ký xong.', [RECEIVABLE, SIGN_DONE_OWN]],
+  ['Khách sạn Biển Xanh còn 2 hóa đơn mở nhưng hợp đồng đều đã ký.', [RECEIVABLE, SIGN_DONE_OWN]],
   ['Hóa đơn: 1 nghĩa vụ.', [OBLIGATION_1_1, RECEIVABLE_3_2]],
   ['Có 1 nghĩa vụ xuất hóa đơn không quá hạn.', [OBLIGATION_TASK_1]],
   ['Có 1 nghĩa vụ xuất hóa đơn chưa quá hạn.', [OBLIGATION_TASK_1]],
