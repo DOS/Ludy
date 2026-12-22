@@ -100,7 +100,7 @@ Requires prerequisite #2 (`#11585` worker-backed live test + MISA card Test butt
 1. **[OWNER]** Click **Test connection** on the MISA WeSign card (`sign-ca-provider-misa_wesign`).
 2. **[CHECK]** Observe the returned `lastTestState`:
    - **`works`:** Login succeeded without 2FA challenge and at least one active Remote Signing certificate was returned via `AuthorizationRM`. Confirm the configured **Certificate ref** matches an active remote certificate's `keyAlias`/`CertAlias`, then proceed to [Section 4](#4-live-end-to-end-pdf-signing-smoke-test).
-   - **`signing_needs_person` (MISA error code `122`):** MISA requires 2FA OTP verification for this account/device. Continue with step 3 below.
+   - **`signing_needs_person`:** Returned either when MISA requires 2FA OTP verification (error code `122`) OR after a successful login when the account has no certificates or only inactive non-USB certificates (`packages/sign/src/misa-wesign.ts`). Continue with step 3 below.
    - **`wrong_credentials`:** Re-check `ClientID`, `ClientSecret`, `username`, `password`, and `taxCode`.
    - **`api_not_enabled` (`InActiveAppID`):** Enable eSign API on the MISA Developer portal.
    - **`ip_not_allowed` (`IpNotAllowed`):** Allowlist the worker's outbound IP on MISA Developer portal.
@@ -109,6 +109,7 @@ Requires prerequisite #2 (`#11585` worker-backed live test + MISA card Test butt
 3. **[OWNER]** When `lastTestState` is `signing_needs_person`:
    - Retrieve the 4-16 character OTP code sent by MISA (SMS / email / MISA eSign authenticator).
    - In the **MISA eSign 2FA OTP (122)** panel (`sign-ca-misa-otp-section`), enter `<OTP_CODE>` into `sign-ca-misa-otp-input` and click **Verify OTP** (`sign-ca-misa-otp-submit`).
+   - If no OTP arrives, or `lastTestState` remains `signing_needs_person` after submitting a valid OTP, check in the MISA eSign portal that an **active** Remote Signing (cloud) certificate exists for this user. If not, stop and follow [Rollback and Disable](#5-rollback-and-disable).
 4. **[CHECK]** Confirm the worker completes `POST /esign/v1/auth/two-factor-auth`, caches the `remoteSigningAccessToken`, lists active Remote Signing certificates with `AuthorizationRM`, and transitions `lastTestState` to **`works`**.
 
 ---
@@ -126,7 +127,7 @@ CA PAdES digital signing is triggered by a workspace `owner`/`admin` from the **
    - The CA signing request status (`sign-ca-request-status`) transitions from `pending` to **`signed`**.
    - Download the **CA PAdES-sealed PDF** specifically via **`sign-download-pades-btn`** (do not confuse it with the base sealed PDF downloaded before CA signing).
    - Opening the PAdES-sealed PDF from `sign-download-pades-btn` in Adobe Acrobat Reader shows a valid PAdES signature chained to the MISA CA certificate (valid signature panel, no byte-range tamper error).
-   - `<APP_URL>/-/sign/verify` validates the PAdES-sealed PDF SHA-256 hash and audit trail.
+   - Compute the local SHA-256 of the downloaded PAdES PDF (`shasum -a 256 <pades-file.pdf>`) and confirm it matches the **PAdES PDF SHA-256** (`pades_sha256`) shown on the envelope detail page. (Note: `<APP_URL>/-/sign/verify` currently matches only the base sealed PDF hash `sealed_sha256`; verify the base sealed PDF `-sealed.pdf` on `/-/sign/verify` separately, as `pades_sha256` lookup in the public verifier is a separate follow-up.)
    - Worker and API logs contain **zero** occurrences of `ClientSecret`, `password`, `otp`, or `AuthorizationRM` bearer values.
 
 ---
