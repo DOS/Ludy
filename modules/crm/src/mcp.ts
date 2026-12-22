@@ -215,6 +215,9 @@ export interface McpQuote {
   sentAt: string | null;
   sentVia: string | null;
   firstViewedAt: string | null;
+  paymentStatus: 'unpaid' | 'proposed' | 'paid';
+  paymentProposedAt: string | null;
+  paymentPaidAt: string | null;
   createdAt: string;
   updatedAt: string;
   tainted: true;
@@ -268,6 +271,9 @@ function quoteOf(s: ReturnType<typeof quoteSummaryView>): McpQuote {
     sentAt: s.sentAt,
     sentVia: s.sentVia,
     firstViewedAt: s.firstViewedAt,
+    paymentStatus: s.paymentStatus ?? 'unpaid',
+    paymentProposedAt: s.paymentProposedAt ?? null,
+    paymentPaidAt: s.paymentPaidAt ?? null,
     createdAt: s.createdAt,
     updatedAt: s.updatedAt,
     tainted: true,

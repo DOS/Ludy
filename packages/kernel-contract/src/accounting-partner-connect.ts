@@ -664,7 +664,7 @@ export const zPartnerTaxSnapshotItem = z.strictObject({
   taxType: zPartnerTaxType,
   period: zPartnerPeriod,
   currency: zPartnerCurrencyCode,
-  taxableBase: zMoney,
+  taxableBase: zMoney.nullable(),
   outputTax: zMoney,
   inputTax: zMoney,
   netPayable: zMoney,

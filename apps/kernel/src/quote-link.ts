@@ -7,14 +7,18 @@ import { z } from 'zod';
 import {
   QUOTE_LOGO_MAX_BYTES,
   QUOTE_LOGO_TYPES,
+  QUOTE_PAYMENT_CODE_PATTERN,
   QUOTE_TOKEN_PATTERN,
   sanitizePublicPaymentCollection,
+  zPublicQuoteVietQr,
   zQuotePublicAcceptInput,
+  type PublicQuoteVietQr,
   type QuoteDocument,
   type QuotePublicAcceptResult,
 } from '@ludy/kernel-contract';
+import { money, vietQrForBank } from '@ludy/l10n-vn';
 import { DomainError, readVerified, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
-import { publicPageAllowed } from './public-page-gate.ts';
+import { publicPageAllowed, publicPageAllowedOrg } from './public-page-gate.ts';
 import type { RateLimiter } from './rate-limit.ts';
 import { sniffType } from './sniff.ts';
 
@@ -31,21 +35,115 @@ const zAccept = zQuotePublicAcceptInput.refine(
 );
 const tokenBucket = (token: string): string => createHash('sha256').update(token, 'utf8').digest('hex').slice(0, 32);
 
+// Fail-closed sanitizer for local Finance VND VietQR returned by ludy_crm.quote_link_view (#6822).
+// Strictly VND only; generates EMVCo VietQR with ONLY the unique transfer code in memo (zero PII)
+// and verified NAPAS BIN via vietQrForBank. Returns null if bank BIN is unverified or inputs fail checks.
+export function sanitizePublicQuoteVietQr(
+  raw: unknown,
+  quote: { currency?: string | undefined; total: string; paymentStatus?: string | undefined },
+): PublicQuoteVietQr | null {
+  if ((quote.currency ?? 'VND') !== 'VND') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const status = obj.status === 'paid' ? 'paid' : obj.status === 'pending' ? 'pending' : null;
+  if (!status) return null;
+  const transferCode = typeof obj.transferCode === 'string' ? obj.transferCode.trim().toUpperCase() : '';
+  if (!QUOTE_PAYMENT_CODE_PATTERN.test(transferCode)) return null;
+  if (obj.currency !== 'VND') return null;
+  const rawAmount = typeof obj.amount === 'string' ? obj.amount.trim() : '';
+  if (!/^\d{1,16}(\.\d{1,4})?$/.test(rawAmount)) return null;
+  let normalizedAmount: string;
+  try {
+    const parsedAmount = money(rawAmount);
+    if (parsedAmount.lessThanOrEqualTo(0) || !parsedAmount.equals(money(quote.total))) return null;
+    normalizedAmount = parsedAmount.toFixed();
+  } catch {
+    return null;
+  }
+  const paidAt = typeof obj.paidAt === 'string' && obj.paidAt.length > 0 && obj.paidAt.length <= 64 ? obj.paidAt : null;
+  if (status === 'paid') {
+    const parsed = zPublicQuoteVietQr.safeParse({
+      status: 'paid',
+      transferCode,
+      amount: normalizedAmount,
+      currency: 'VND',
+      bankCode: null,
+      accountNumber: null,
+      qrData: null,
+      paidAt,
+    });
+    return parsed.success ? parsed.data : null;
+  }
+  if (quote.paymentStatus === 'paid') return null;
+  const rawCandidates: Array<{ bankCode: string; accountNumber: string }> = [];
+  if (Array.isArray(obj.candidates)) {
+    for (const entry of obj.candidates) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      const item = entry as Record<string, unknown>;
+      const bankCode = typeof item.bankCode === 'string' ? item.bankCode.trim().toUpperCase() : '';
+      const accountNumber = typeof item.accountNumber === 'string' ? item.accountNumber.replace(/\s+/g, '') : '';
+      if (bankCode && accountNumber) rawCandidates.push({ bankCode, accountNumber });
+    }
+  } else {
+    const bankCode = typeof obj.bankCode === 'string' ? obj.bankCode.trim().toUpperCase() : '';
+    const accountNumber = typeof obj.accountNumber === 'string' ? obj.accountNumber.replace(/\s+/g, '') : '';
+    if (bankCode && accountNumber) rawCandidates.push({ bankCode, accountNumber });
+  }
+  for (const candidate of rawCandidates) {
+    const qrData = vietQrForBank(candidate.bankCode, {
+      accountNumber: candidate.accountNumber,
+      amount: normalizedAmount,
+      memo: transferCode,
+    });
+    if (!qrData) continue;
+    const parsed = zPublicQuoteVietQr.safeParse({
+      status: 'pending',
+      transferCode,
+      amount: normalizedAmount,
+      currency: 'VND',
+      bankCode: candidate.bankCode,
+      accountNumber: candidate.accountNumber,
+      qrData,
+      paidAt: null,
+    });
+    if (parsed.success) return parsed.data;
+  }
+  return null;
+}
+
 // null: a malformed body, or a token that names no live link (the same answer either way).
 export async function quoteView(runtime: Runtime, body: unknown): Promise<QuoteDocument | null> {
   const input = zView.safeParse(body);
   if (!input.success) return null;
   if (!(await publicPageAllowed(runtime, { module: 'crm', kind: 'quote_link' }, input.data.token))) return null;
-  return runtime.orgless(async (db) => {
-    const { rows } = await sql<{ page: (QuoteDocument & { paymentCollection?: unknown }) | null }>`
+  const raw = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ page: (QuoteDocument & { paymentCollection?: unknown; vietQr?: unknown }) | null }>`
       SELECT ludy_crm.quote_link_view(${input.data.token}) AS page
     `.execute(db);
-    const raw = rows[0]?.page ?? null;
-    if (!raw) return null;
-    const { paymentCollection: rawPc, ...rest } = raw;
-    const paymentCollection = sanitizePublicPaymentCollection(rawPc);
-    return paymentCollection ? { ...rest, paymentCollection } : rest;
+    return rows[0]?.page ?? null;
   });
+  if (!raw) return null;
+  const { paymentCollection: rawPc, vietQr: rawVietQr, ...rest } = raw;
+  if (rawPc === undefined && rawVietQr === undefined) return rest;
+  const orgId = await publicPageAllowedOrg(runtime, { module: 'crm', kind: 'quote_link' }, input.data.token);
+  const financeEntitled =
+    orgId !== null && runtime.installed('finance') && (await runtime.appEntitled(orgId, 'finance').catch(() => false));
+  if (!financeEntitled) return rest;
+  const rawSanitizedPc = sanitizePublicPaymentCollection(rawPc);
+  const paymentCollection =
+    rest.paymentStatus !== undefined && rest.paymentStatus !== 'unpaid' && rawSanitizedPc?.status === 'pending'
+      ? null
+      : rawSanitizedPc;
+  const vietQr = sanitizePublicQuoteVietQr(rawVietQr, {
+    currency: rest.currency,
+    total: rest.total,
+    paymentStatus: rest.paymentStatus,
+  });
+  return {
+    ...rest,
+    ...(paymentCollection ? { paymentCollection } : {}),
+    ...(vietQr ? { vietQr } : {}),
+  };
 }
 
 // The bytes of a logo file as stored, read once and checked: a PNG or a JPEG of at most the allowed size, checked against its hash, and the content has to be the type the row says.
