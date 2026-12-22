@@ -42,7 +42,7 @@ import { createAccountEmailAccess } from './auth-access.ts';
 import type { Config } from './config.ts';
 import { logEvent, runWithLogContext } from './log.ts';
 import { handleMcp, RPC_INTERNAL, type McpHeaders, type ToolDescriptor } from './mcp-protocol.ts';
-import { ACCESS_TOKEN_SECONDS, MCP_COMPANY_SCOPES, MCP_DRAFT_SCOPE, MCP_MEMBER_READ_SCOPE, MCP_OFFERED_SCOPES, MCP_SCOPE, type AccessTokenClaims, type OauthServer } from './oauth-server.ts';
+import { ACCESS_TOKEN_SECONDS, MCP_COMPANY_SCOPES, MCP_DRAFT_SCOPE, MCP_MEMBER_READ_SCOPE, MCP_OFFERED_SCOPES, MCP_SCOPE, PARTNER_OFFERED_SCOPES, PARTNER_OPTIONAL_SCOPES, PARTNER_READ_SCOPE, type AccessTokenClaims, type OauthServer } from './oauth-server.ts';
 import type { RateLimitDecision } from './rate-limit.ts';
 
 const MAX_MCP_BODY_BYTES = 64 * 1024;
@@ -530,6 +530,16 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
   };
   app.get('/.well-known/oauth-protected-resource', protectedResourceMetadata);
   app.get('/.well-known/oauth-protected-resource/mcp', protectedResourceMetadata);
+  app.get('/.well-known/oauth-protected-resource/partner', (c: Context) => {
+    c.header('cache-control', 'public, max-age=3600');
+    return c.json({
+      resource: oauth.partnerResource,
+      authorization_servers: [oauth.issuer],
+      scopes_supported: [...PARTNER_OFFERED_SCOPES],
+      bearer_methods_supported: ['header'],
+      resource_name: 'Ludy Accounting Partner Connect',
+    });
+  });
 
   // --- the consent page's two calls: made by the SPA, with the signed-in user's own bearer and the interaction cookie the provider set ---
   const details = async (c: Context) => {
@@ -543,6 +553,23 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
       const client = await oauth.provider.Client.find(clientId);
       if (!client) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy ứng dụng cần kết nối');
       const redirect = new URL(String(interaction.params.redirect_uri ?? ''));
+      const partnerMode = isPartnerInteraction(interaction.params, oauth.partnerResource);
+      if (partnerMode) {
+        const orgs = (await runtime.forUser(actorOf(user), (db) => myOrgs(db, user.userId))).filter((o) => o.role === 'owner' || o.role === 'admin');
+        return c.json({
+          resourceKind: 'partner' as const,
+          client: {
+            id: client.clientId,
+            name: typeof client.clientName === 'string' && client.clientName.trim() !== '' ? client.clientName : client.clientId,
+            logoUri: typeof client.logoUri === 'string' && client.logoUri.startsWith('https://') ? client.logoUri : null,
+            redirectHost: redirect.host,
+            selfDeclared: true,
+          },
+          scopes: askedPartnerScopes(interaction.params.scope),
+          durations: ['30d', 'continuous'] as const,
+          orgs: orgs.map((o) => ({ orgId: o.orgId, slug: o.slug, name: o.name, role: o.role })),
+        });
+      }
       // An owner or admin of an org may consent for the company or for themself; a member or viewer only for themself and only where the org has turned member grants on.
       const memberGrants = await memberGrantsByOrg(user);
       const orgs = (await runtime.forUser(actorOf(user), (db) => myOrgs(db, user.userId))).filter((o) => o.role === 'owner' || o.role === 'admin' || memberGrants.get(o.orgId) === true);
@@ -581,7 +608,18 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
   }
 
   // coworker is chosen strictly by the consenting owner or admin in the POST body (never read from OAuth authorize query params, #8293).
-  const zConsent = z.strictObject({ decision: z.enum(['approve', 'deny']), orgId: z.uuid().optional(), kind: z.enum(['company', 'member']).default('company'), draft: z.boolean().default(false), writes: z.array(z.enum(MCP_WRITE_SCOPE_IDS)).max(MCP_WRITE_SCOPE_IDS.length).default([]), memberRead: z.boolean().default(false), coworker: zGrantCoworkerKey.nullable().optional().default(null) });
+  const zConsent = z.strictObject({
+    decision: z.enum(['approve', 'deny']),
+    orgId: z.uuid().optional(),
+    kind: z.enum(['company', 'member']).default('company'),
+    draft: z.boolean().default(false),
+    writes: z.array(z.enum(MCP_WRITE_SCOPE_IDS)).max(MCP_WRITE_SCOPE_IDS.length).default([]),
+    memberRead: z.boolean().default(false),
+    coworker: zGrantCoworkerKey.nullable().optional().default(null),
+    partnerScopes: z.array(z.enum(PARTNER_OFFERED_SCOPES)).max(PARTNER_OFFERED_SCOPES.length).optional(),
+    duration: z.enum(['30d', 'continuous']).optional(),
+    directoryPartnerId: z.string().trim().min(1).max(120).nullable().optional(),
+  });
   app.post('/oauth/interaction/:uid/consent', bodyLimit({ maxSize: MAX_CONSENT_BODY_BYTES }), async (c) => {
     noStore(c);
     try {
@@ -608,11 +646,54 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
       const clientId = String(interaction.params.client_id ?? '');
       const client = await oauth.provider.Client.find(clientId);
       if (!client) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy ứng dụng cần kết nối');
+      const asked = new Set(String(interaction.params.scope ?? '').split(/\s+/).filter((s) => s.length > 0));
+      if (isPartnerInteraction(interaction.params, oauth.partnerResource)) {
+        if (!privileged) {
+          throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới cấp được quyền kết nối đối tác kế toán');
+        }
+        if ((MCP_OFFERED_SCOPES as readonly string[]).some((s) => asked.has(s))) {
+          throw new DomainError('INVALID', 422, 'Không được trộn phạm vi MCP và phạm vi đối tác kế toán trong cùng một yêu cầu');
+        }
+        const approvedPartnerScopes = parsed.data.partnerScopes ?? [PARTNER_READ_SCOPE];
+        if (!approvedPartnerScopes.includes(PARTNER_READ_SCOPE) || approvedPartnerScopes.some((s) => !asked.has(s))) {
+          throw new DomainError('INVALID', 422, 'Phạm vi đối tác kế toán đã chọn không hợp lệ hoặc không nằm trong phạm vi ứng dụng yêu cầu');
+        }
+        const uniqueScopes = [...new Set(approvedPartnerScopes)];
+        const grant = new oauth.provider.Grant({ accountId: user.userId, clientId });
+        grant.addResourceScope(oauth.partnerResource, uniqueScopes.join(' '));
+        const oidcScopes = ['openid', ...uniqueScopes].filter((scope) => asked.has(scope));
+        if (oidcScopes.length > 0) grant.addOIDCScope(oidcScopes.join(' '));
+        for (const scope of PARTNER_OPTIONAL_SCOPES) {
+          if (asked.has(scope) && !uniqueScopes.includes(scope)) {
+            grant.rejectOIDCScope(scope);
+            grant.rejectResourceScope(oauth.partnerResource, scope);
+          }
+        }
+        const oauthGrantId = await grant.save();
+        try {
+          await runtime.execute(
+            'kernel.partner.grant.approve',
+            {
+              clientId,
+              clientName: typeof client.clientName === 'string' && client.clientName.trim() !== '' ? client.clientName.trim().slice(0, 120) : clientId.slice(0, 120),
+              ...(parsed.data.directoryPartnerId !== undefined ? { directoryPartnerId: parsed.data.directoryPartnerId } : {}),
+              scopes: uniqueScopes,
+              oauthGrantId,
+              duration: parsed.data.duration ?? '30d',
+            },
+            { actor: actorOf(user), orgId: parsed.data.orgId },
+          );
+        } catch (error) {
+          await grant.destroy().catch(() => undefined);
+          throw error;
+        }
+        const redirectTo = await oauth.provider.interactionResult(incoming, outgoing, { login: { accountId: user.userId, remember: false }, consent: { grantId: oauthGrantId } });
+        return c.json({ redirectTo });
+      }
       // The authorization grant first (the provider's own record), then ours: if ours fails the provider's is destroyed, so nothing is left half made.
       // A write scope (#3227 for Social drafts; per line in #3858: Engage and Ads) is a choice the person makes here, off by default: it is held only when the client asked for it and the person ticked it, and only
       // by a company grant (an owner's or admin's, for the company), so a member grant never carries a write. `draft` (the old one-box form) means the Social draft scope. The database refuses the rest again
       // (a CHECK and the grant definer), and nothing a scope names runs until its command and sealed context exist.
-      const asked = new Set(String(interaction.params.scope ?? '').split(' '));
       const ticked = new Set<McpWriteScopeId>([...parsed.data.writes, ...(parsed.data.draft ? [MCP_DRAFT_SCOPE] : [])]);
       if (ticked.size > 0 && (!asked.has(MCP_SCOPE) || parsed.data.kind !== 'company' || [...ticked].some((scope) => !asked.has(scope)))) {
         throw new DomainError('INVALID', 422, 'Ứng dụng này không xin quyền ghi đã chọn, hoặc quyền ghi chỉ cấp được cho tổ chức, không cấp được cho riêng bạn');
@@ -915,6 +996,19 @@ function askedScopes(raw: unknown): string[] {
     ...(asked.has(MCP_MEMBER_READ_SCOPE) ? [MCP_MEMBER_READ_SCOPE] : []),
     ...MCP_WRITE_SCOPE_IDS.filter((scope) => asked.has(scope)),
   ];
+}
+
+function isPartnerInteraction(params: Record<string, unknown>, partnerResource: string): boolean {
+  if (params.resource === partnerResource) return true;
+  if (Array.isArray(params.resource) && params.resource.includes(partnerResource)) return true;
+  const asked = String(params.scope ?? '').split(/\s+/).filter((s) => s.length > 0);
+  return asked.some((s) => (PARTNER_OFFERED_SCOPES as readonly string[]).includes(s));
+}
+
+function askedPartnerScopes(raw: unknown): string[] {
+  const asked = new Set(String(raw ?? '').split(/\s+/).filter((s) => s.length > 0));
+  if (!asked.has(PARTNER_READ_SCOPE)) return [PARTNER_READ_SCOPE];
+  return [PARTNER_READ_SCOPE, ...PARTNER_OPTIONAL_SCOPES.filter((scope) => asked.has(scope))];
 }
 // The rows of a list in an answer; anything that is not a list counts as none.
 const rowCount = (list: unknown): number => (Array.isArray(list) ? list.length : 0);
