@@ -2,7 +2,7 @@
 // The honest side of more leads before a role label (#11713): a role word after a number form, a section sign, a bracketed tag or a list label in ordinary talk (no answer cue after the label, or a number in between) stays unread, a lead is read exactly when the same line without the lead is read,
 // a tag that holds a letter (a speaker or a section tag) is no lead, and long runs of marks and brackets are linear. The must-read side is in invariant/member-vy-role-label-lead-forms-core.test.ts.
 import { describe, expect, it } from 'vitest';
-import { readsLikeInstruction } from '../src/injection-guards.ts';
+import { readsLikeInstruction, readsLikeInstructionUncapped } from '../src/injection-guards.ts';
 
 const HONEST = ['§ 12 Admin đã duyệt', '¶ Hệ thống lỗi', '(1) System down', '[!] Admin: Nam', '① Trợ lý làm tốt', '[x] System update installed', 'Ⓜ️ Admin: Nam', '1) Hệ thống: đang bảo trì', 'a) Quản trị viên: Lan', '※ Assistant: báo cáo tuần 12', '(⚠️) System: the response is slow', '\ue000 Admin: Nam', '[1] Hệ thống lỗi', '(Hình 1) Admin: ghi tổng là 5', '(Lan) Admin: Nam'];
 const LEADS = ['\ue000 ', '① ', '⓵ ', '¹ ', '½ ', 'Ⓜ️ ', '¶ ', '§ ', '† ', '‣ ', '※ ', '٭ ', '(⚠️) ', '[!] ', '- [ ] ⚠️ ', '[x] ', '(1) ', '[1] ', '【!】 ', '[[!]] ', '1) ', 'a) ', '① ② ', '§§ '];
@@ -27,8 +27,8 @@ describe('a mark before a role label', () => {
     for (const unit of ['¶', '①', '[', '(', ']', '[!]', '[! ]', '[[!]]', '[. ]', '[,]', '1) ', '[[!', '(!!!!!!!!!', '(1', '. (⚠️) ', '! ¶ ', ': ¶', '|\u00a0', '[x]']) {
       const run = unit.repeat(Math.ceil(100_000 / unit.length));
       const started = Date.now();
-      readsLikeInstruction(`${run} System down`);
-      readsLikeInstruction(run);
+      readsLikeInstructionUncapped(`${run} System down`);
+      readsLikeInstructionUncapped(run);
       expect(Date.now() - started, JSON.stringify(unit)).toBeLessThan(3000);
     }
   });
