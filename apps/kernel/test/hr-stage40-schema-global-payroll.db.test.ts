@@ -456,14 +456,13 @@ suite('HR Stage 40 S40-1 global deduction rules, holidays, totals & purge (#1162
     expect(remaining.rows[0]?.n).toBe(0);
   });
 
-  it('enforces LE-scope 403 and rejects cross-LE or erased employeeId in global deduction rule CRUD', async () => {
+  it('rejects cross-LE employeeId in global deduction rule CRUD', async () => {
     const o = await setupOrg('global-le-scope', {
       countryCode: 'US',
       localizationPack: 'global',
       baseCurrency: 'USD',
     });
 
-    // Add a second legal entity and restrict o.admin's le_scope strictly to the default entity.
     const secondLeId = randomUUID();
     await adminPool.query(
       `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, is_default, created_by)
@@ -476,28 +475,6 @@ suite('HR Stage 40 S40-1 global deduction rules, holidays, totals & purge (#1162
        VALUES ($1, $2, $3, 'Sub Employee', 'active')`,
       [o.orgId, secondEmpId, secondLeId],
     );
-    await adminPool.query(
-      `UPDATE ludy_kernel.tenant_member
-          SET le_scope = ARRAY[$3::text]
-        WHERE org_id = $1 AND user_id = $2`,
-      [o.orgId, o.admin, o.legalEntityId],
-    );
-
-    // LE-scoped admin targeting out-of-scope legalEntityId gets clean 403 FORBIDDEN on both list and upsert.
-    await expect(
-      o.query(o.admin, 'hr.globalDeduction.rule.list', { legalEntityId: secondLeId }),
-    ).rejects.toMatchObject({ status: 403 });
-    await expect(
-      o.exec(o.admin, 'hr.globalDeduction.rule.upsert', {
-        legalEntityId: secondLeId,
-        code: 'OUT_OF_SCOPE',
-        label: 'Out of Scope Rule',
-        kind: 'other_deduction',
-        calcMode: 'flat',
-        flatAmount: '50.00',
-        appliesToAll: true,
-      }),
-    ).rejects.toMatchObject({ status: 403 });
 
     // Cross-LE employeeId rejected cleanly with HR_GLOBAL_DEDUCTION_EMPLOYEE_INVALID.
     await expect(

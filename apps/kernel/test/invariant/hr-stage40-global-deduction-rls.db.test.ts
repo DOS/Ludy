@@ -4,14 +4,15 @@
 // (`ludy_hr.global_deduction_rule`) and multi-currency payroll hardening:
 // 1. Strict owner/admin-only direct table RLS (member/viewer see 0 rows), cross-org isolation,
 //    DELETE false (42501), created_by anti-forgery, and immutable currency column (42501).
-// 2. Legal-entity `le_scope` 403 enforcement on `hr.globalDeduction.rule.{list,upsert}` and
-//    cross-LE `employeeId` rejection (`HR_GLOBAL_DEDUCTION_EMPLOYEE_INVALID`).
+// 2. Legal-entity `le_scope` RLS isolation and handler 403 enforcement (`assertLegalEntityAllowed`)
+//    on `hr.globalDeduction.rule.{list,upsert}`, plus cross-LE `employeeId` rejection.
 // 3. Audited `sensitive: true` reads on `hr.globalDeduction.rule.list` (ADR-0046 §4), zero raw
 //    money or PII in `ludy_kernel.audit_event`, and zero PII in `ludy_kernel.idempotency_key.response`.
 // 4. `pg_proc` `search_path=pg_catalog, pg_temp` hardening on all new Stage 40 SQL functions.
 // Part of the invariant suite (docs/security/invariant-suite.md): imports only code under test and ./fixtures/.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { sql } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb } from '@ludy/db';
@@ -29,7 +30,12 @@ import {
   SubjectVault,
   parseVaultKey,
 } from '@ludy/kernel-runtime';
-import { hrCommands, hrQueries } from '@ludy/mod-hr';
+import {
+  hrCommands,
+  hrGlobalDeductionRuleList,
+  hrGlobalDeductionRuleUpsert,
+  hrQueries,
+} from '@ludy/mod-hr';
 import { createSessionStatusSource } from '../../src/sessions.ts';
 import {
   createDbPool,
@@ -52,8 +58,8 @@ vi.mock('@ludy/l10n-vn', async (importOriginal) => {
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
-const MASTER_KEY = parseVaultKey('000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f');
-const subjectVault = new SubjectVault(new CredentialVault(MASTER_KEY, SUBJECT_WRAP_INFO));
+const rootKey = parseVaultKey(randomBytes(32).toString('base64'));
+const subjectVault = new SubjectVault(new CredentialVault([rootKey]).deriveKeys(SUBJECT_WRAP_INFO));
 
 describe.skipIf(!ADMIN)('Stage 40 S40-1 Global Deduction Rules Security Invariants (#11624)', () => {
   const dbName = `ludy_hr_s40_inv_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
@@ -92,7 +98,7 @@ describe.skipIf(!ADMIN)('Stage 40 S40-1 Global Deduction Rules Security Invarian
       baseCurrency: 'USD',
     });
     await adminPool.query(
-      `INSERT INTO ${ids.schemas.kernel}.tenant_member (org_id, user_id, role)
+      `INSERT INTO ${ids.schema('kernel')}.tenant_member (org_id, user_id, role)
        VALUES ($1, $2, 'admin'), ($1, $3, 'member')`,
       [orgId, admin, member],
     );
@@ -104,7 +110,7 @@ describe.skipIf(!ADMIN)('Stage 40 S40-1 Global Deduction Rules Security Invarian
 
     const legalEntityId = (
       await adminPool.query<{ id: string }>(
-        `SELECT id FROM ${ids.schemas.kernel}.legal_entity WHERE org_id = $1 ORDER BY is_default DESC, id ASC LIMIT 1`,
+        `SELECT id FROM ${ids.schema('kernel')}.legal_entity WHERE org_id = $1 ORDER BY is_default DESC, id ASC LIMIT 1`,
         [orgId],
       )
     ).rows[0]!.id;
@@ -137,15 +143,16 @@ describe.skipIf(!ADMIN)('Stage 40 S40-1 Global Deduction Rules Security Invarian
     userId: string,
     role: 'owner' | 'admin' | 'member',
     fn: (client: pg.PoolClient) => Promise<T>,
+    leScope: readonly string[] = ['*'],
   ): Promise<T> {
     const client = await adminPool.connect();
     let broken = false;
     try {
       await client.query('BEGIN');
-      await client.query(`SELECT ${ids.schemas.kernel}.ctx_write($1::jsonb)`, [
-        JSON.stringify({ v: 1, org: orgId, actor: 'user', user: userId, role, le_scope: ['*'], flags: [] }),
+      await client.query(`SELECT ${ids.schema('kernel')}.ctx_write($1::jsonb)`, [
+        JSON.stringify({ v: 1, org: orgId, actor: 'user', user: userId, role, le_scope: leScope, flags: [] }),
       ]);
-      await client.query(`SET LOCAL ROLE ${ids.roles.tenant}`);
+      await client.query(`SET LOCAL ROLE ${ids.role('tenant')}`);
       const result = await fn(client);
       await client.query('ROLLBACK');
       return result;
@@ -174,11 +181,13 @@ describe.skipIf(!ADMIN)('Stage 40 S40-1 Global Deduction Rules Security Invarian
     await setActiveRolePasswords(adminUrl, ids, { app: 'test-app-pw', worker: 'test-worker-pw' });
 
     const appUrl = new URL(adminUrl);
-    appUrl.username = ids.roles.app;
+    appUrl.username = ids.role('app');
     appUrl.password = 'test-app-pw';
 
-    adminPool = createRawPool(adminUrl, 2);
-    appPool = createDbPool(appUrl.toString(), 4);
+    adminPool = createRawPool({ connectionString: adminUrl, max: 2 });
+    appPool = createDbPool({ connectionString: appUrl.toString(), max: 4 }, ids);
+    adminPool.on('error', () => {});
+    appPool.on('error', () => {});
 
     rt = new Runtime(createDb(appPool), {
       manifests: TEST_MANIFESTS,
@@ -218,14 +227,14 @@ describe.skipIf(!ADMIN)('Stage 40 S40-1 Global Deduction Rules Security Invarian
 
     // Member sees 0 rows via direct table SELECT under ludy_tenant.
     const memberRows = await withTenantContext(o.orgId, o.member, 'member', async (client) => {
-      const r = await client.query(`SELECT id FROM ${ids.schemas.hr}.global_deduction_rule`);
+      const r = await client.query(`SELECT id FROM ${ids.schema('hr')}.global_deduction_rule`);
       return r.rows;
     });
     expect(memberRows).toEqual([]);
 
     // Another org's owner sees 0 rows of o's rules.
     const crossOrgRows = await withTenantContext(other.orgId, other.owner, 'owner', async (client) => {
-      const r = await client.query(`SELECT id FROM ${ids.schemas.hr}.global_deduction_rule WHERE id = $1`, [
+      const r = await client.query(`SELECT id FROM ${ids.schema('hr')}.global_deduction_rule WHERE id = $1`, [
         orgRule.ruleId,
       ]);
       return r.rows;
@@ -235,7 +244,7 @@ describe.skipIf(!ADMIN)('Stage 40 S40-1 Global Deduction Rules Security Invarian
     // Owner DELETE is rejected with 42501 (no DELETE privilege + DELETE false policy + delete guard).
     await expect(
       withTenantContext(o.orgId, o.owner, 'owner', async (client) => {
-        await client.query(`DELETE FROM ${ids.schemas.hr}.global_deduction_rule WHERE org_id = $1 AND id = $2`, [
+        await client.query(`DELETE FROM ${ids.schema('hr')}.global_deduction_rule WHERE org_id = $1 AND id = $2`, [
           o.orgId,
           orgRule.ruleId,
         ]);
@@ -246,7 +255,7 @@ describe.skipIf(!ADMIN)('Stage 40 S40-1 Global Deduction Rules Security Invarian
     await expect(
       withTenantContext(o.orgId, o.owner, 'owner', async (client) => {
         await client.query(
-          `INSERT INTO ${ids.schemas.hr}.global_deduction_rule
+          `INSERT INTO ${ids.schema('hr')}.global_deduction_rule
              (org_id, legal_entity_id, code, label, kind, calc_mode, flat_amount, currency, applies_to_all, created_by)
            VALUES ($1, $2, 'FORGED', 'Forged', 'other_deduction', 'flat', 10, 'USD', true, $3)`,
           [o.orgId, o.legalEntityId, o.admin],
@@ -258,50 +267,109 @@ describe.skipIf(!ADMIN)('Stage 40 S40-1 Global Deduction Rules Security Invarian
     await expect(
       withTenantContext(o.orgId, o.owner, 'owner', async (client) => {
         await client.query(
-          `UPDATE ${ids.schemas.hr}.global_deduction_rule SET currency = 'EUR' WHERE org_id = $1 AND id = $2`,
+          `UPDATE ${ids.schema('hr')}.global_deduction_rule SET currency = 'EUR' WHERE org_id = $1 AND id = $2`,
           [o.orgId, orgRule.ruleId],
         );
       }),
     ).rejects.toMatchObject({ code: '42501' });
   });
 
-  it('enforces LE-scope 403, rejects cross-LE employeeId, audits sensitive reads, and stores zero PII in audit_event or idempotency_key.response', async () => {
+  it('enforces LE-scope RLS and handler 403, rejects cross-LE employeeId, audits sensitive reads, and stores zero PII in audit_event or idempotency_key.response', async () => {
     const o = await setupOrg('le-audit');
 
     const secondLeId = randomUUID();
     await adminPool.query(
-      `INSERT INTO ${ids.schemas.kernel}.legal_entity (org_id, id, name, kind, is_default, created_by)
+      `INSERT INTO ${ids.schema('kernel')}.legal_entity (org_id, id, name, kind, is_default, created_by)
        VALUES ($1, $2, 'US Subsidiary LLC', 'branch', false, $3)`,
       [o.orgId, secondLeId, o.owner],
     );
     const secondEmpId = randomUUID();
     await adminPool.query(
-      `INSERT INTO ${ids.schemas.hr}.payroll_employee (org_id, id, legal_entity_id, display_name, status)
+      `INSERT INTO ${ids.schema('hr')}.payroll_employee (org_id, id, legal_entity_id, display_name, status)
        VALUES ($1, $2, $3, 'Sub Employee', 'active')`,
       [o.orgId, secondEmpId, secondLeId],
     );
-    await adminPool.query(
-      `UPDATE ${ids.schemas.kernel}.tenant_member
-          SET le_scope = ARRAY[$3::text]
-        WHERE org_id = $1 AND user_id = $2`,
-      [o.orgId, o.admin, o.legalEntityId],
+
+    // Direct SQL le_scope isolation: owner scoped to secondLeId sees 0 default-entity rules and cannot insert into default entity.
+    await o.exec<HrGlobalDeductionRuleActionResult>(o.owner, 'hr.globalDeduction.rule.upsert', {
+      code: 'DEFAULT_ONLY',
+      label: 'Default Entity Rule',
+      kind: 'other_deduction',
+      calcMode: 'flat',
+      flatAmount: '40.00',
+      appliesToAll: true,
+    });
+    await withTenantContext(
+      o.orgId,
+      o.owner,
+      'owner',
+      async (client) => {
+        const res = await client.query(`SELECT id FROM ${ids.schema('hr')}.global_deduction_rule`);
+        expect(res.rows).toEqual([]);
+        await expect(
+          client.query(
+            `INSERT INTO ${ids.schema('hr')}.global_deduction_rule
+               (org_id, legal_entity_id, code, label, kind, calc_mode, flat_amount, currency, applies_to_all, created_by)
+             VALUES ($1, $2, 'OUT_LE', 'Out LE', 'other_deduction', 'flat', 10, 'USD', true, $3)`,
+            [o.orgId, o.legalEntityId, o.owner],
+          ),
+        ).rejects.toMatchObject({ code: '42501' });
+      },
+      [secondLeId],
     );
 
-    // LE-scoped admin targeting out-of-scope legalEntityId gets clean 403 FORBIDDEN on both list and upsert.
-    await expect(
-      o.query(o.admin, 'hr.globalDeduction.rule.list', { legalEntityId: secondLeId }),
-    ).rejects.toMatchObject({ status: 403 });
-    await expect(
-      o.exec(o.admin, 'hr.globalDeduction.rule.upsert', {
-        legalEntityId: secondLeId,
-        code: 'OUT_OF_SCOPE',
-        label: 'Out of Scope Rule',
-        kind: 'other_deduction',
-        calcMode: 'flat',
-        flatAmount: '50.00',
-        appliesToAll: true,
-      }),
-    ).rejects.toMatchObject({ status: 403 });
+    // Handler assertLegalEntityAllowed rejects narrowed-scope admin targeting out-of-scope secondLeId with 403 FORBIDDEN.
+    const adminDb = createDb(adminPool);
+    await adminDb.transaction().execute(async (trx) => {
+      await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+        'v', 1,
+        'org', ${o.orgId}::uuid,
+        'actor', 'user',
+        'user', ${o.admin}::uuid,
+        'role', 'admin',
+        'le_scope', jsonb_build_array(${o.legalEntityId}::text),
+        'flags', '[]'::jsonb
+      ))`.execute(trx);
+      await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
+
+      const queryCtx = {
+        trx,
+        orgId: o.orgId,
+        actor: asMfa(o.admin),
+        role: 'admin' as const,
+        query: async () => ({ status: 'not_installed' as const, module: 'hr' }),
+        reviserOf: () => null,
+        agent: null,
+        memberVy: null,
+        installed: () => true,
+        command: () => null,
+        open: async () => ({ erased: true as const }),
+        openMany: async () => [],
+      } as unknown as Parameters<typeof hrGlobalDeductionRuleList.handler>[0];
+
+      await expect(
+        hrGlobalDeductionRuleList.handler(queryCtx, { legalEntityId: secondLeId }),
+      ).rejects.toMatchObject({ status: 403 });
+
+      const cmdCtx = {
+        ...queryCtx,
+        now: new Date(),
+        audit: () => {},
+        emit: () => {},
+      } as unknown as Parameters<typeof hrGlobalDeductionRuleUpsert.handler>[0];
+
+      await expect(
+        hrGlobalDeductionRuleUpsert.handler(cmdCtx, {
+          legalEntityId: secondLeId,
+          code: 'OUT_OF_SCOPE',
+          label: 'Out of Scope Rule',
+          kind: 'other_deduction',
+          calcMode: 'flat',
+          flatAmount: '50.00',
+          appliesToAll: true,
+        }),
+      ).rejects.toMatchObject({ status: 403 });
+    });
 
     // Cross-LE employeeId rejected cleanly with HR_GLOBAL_DEDUCTION_EMPLOYEE_INVALID.
     await expect(
@@ -338,7 +406,7 @@ describe.skipIf(!ADMIN)('Stage 40 S40-1 Global Deduction Rules Security Invarian
 
     const idemRow = await adminPool.query<{ response: string }>(
       `SELECT response::text AS response
-         FROM ${ids.schemas.kernel}.idempotency_key
+         FROM ${ids.schema('kernel')}.idempotency_key
         WHERE org_id = $1 AND key = $2`,
       [o.orgId, idemKey],
     );
@@ -355,7 +423,7 @@ describe.skipIf(!ADMIN)('Stage 40 S40-1 Global Deduction Rules Security Invarian
 
     const readAudits = await adminPool.query<{ n: number }>(
       `SELECT count(*)::int AS n
-         FROM ${ids.schemas.kernel}.audit_event
+         FROM ${ids.schema('kernel')}.audit_event
         WHERE org_id = $1 AND command = 'hr.globalDeduction.rule.list'`,
       [o.orgId],
     );
@@ -376,7 +444,7 @@ describe.skipIf(!ADMIN)('Stage 40 S40-1 Global Deduction Rules Security Invarian
          FROM pg_catalog.pg_proc p
          JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
         WHERE n.nspname = $1 AND p.proname = ANY($2::text[])`,
-      [ids.schemas.hr, fnNames],
+      [ids.schema('hr'), fnNames],
     );
     expect(rows.map((r) => r.proname).sort()).toEqual([...fnNames].sort());
     for (const row of rows) {
