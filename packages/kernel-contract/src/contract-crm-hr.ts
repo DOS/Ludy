@@ -131,11 +131,18 @@ import {
   zHrHeadcountSlotListResult,
 } from './hr-stage39d.ts';
 import {
+  zHrBankFileCsvExportInput,
+  zHrBankFileCsvExportResult,
   zHrGlobalDeductionRuleActionResult,
   zHrGlobalDeductionRuleArchive,
   zHrGlobalDeductionRuleList,
   zHrGlobalDeductionRuleListResult,
   zHrGlobalDeductionRuleUpsert,
+  zHrGlobalPayrollAiStatusInput,
+  zHrGlobalPayrollAiStatusResult,
+  zHrGlobalPayrollBriefAsk,
+  zHrGlobalPayrollBriefResult,
+  zHrPayslipPdfResult,
 } from './hr-stage40.ts';
 import { z } from 'zod';
 import {
@@ -1684,6 +1691,7 @@ export const hrContract = {
     payslips: {
       list: oc.input(zHrSelfPayslipsList).output(z.array(zHrSelfPayslipSummary)),
       get: oc.input(zHrPayslipRef).output(zHrPayslip),
+      pdf: oc.input(zHrPayslipRef).output(zHrPayslipPdfResult),
       receipts: oc.input(zHrSelfPayslipReceiptList).output(z.array(zHrSelfPayslipReceiptView)),
       markViewed: oc.input(zHrSelfPayslipReceiptRef).output(zHrSelfPayslipReceiptView),
       confirm: oc.input(zHrSelfPayslipReceiptRef).output(zHrSelfPayslipReceiptView),
@@ -2309,6 +2317,10 @@ export const hrContract = {
     vietqrList: oc.input(zHrPayrollVietQrQuery).output(zHrPayrollVietQrList),
     // Stage 20 (S20-3, #8139): Zero-PII bank readiness summary for an approved run (counts by bank, missing account/bank counts).
     bankFileSummary: oc.input(zHrBankFileSummaryQuery).output(zHrBankFileSummary),
+    // Stage 40 (S40-2, #11626): Step-up-MFA formula-safe generic CSV bank payout export & Ly Global Mode payroll brief.
+    bankFileExportCsv: oc.input(zHrBankFileCsvExportInput).output(zHrBankFileCsvExportResult),
+    globalBrief: oc.input(zHrGlobalPayrollBriefAsk).output(zHrGlobalPayrollBriefResult),
+    globalAiStatus: oc.input(zHrGlobalPayrollAiStatusInput).output(zHrGlobalPayrollAiStatusResult),
     // Stage 24 (S24-2, #8528): 1-Click monthly filing pack readiness summary & audited .xlsx export (GL Tie-Out + D02-LT + 05/KK-TNCN).
     filingPack: {
       summary: oc.input(zHrFilingPackAsk).output(zHrFilingPackSummary),
@@ -2354,6 +2366,7 @@ export const hrContract = {
       setInputs: oc.input(zHrLineInputsSet).output(zHrRunWritten),
       adjust: oc.input(zHrLineAdjust).output(zHrRunWritten),
       payslip: oc.input(zHrPayslipRef).output(zHrPayslip),
+      payslipPdf: oc.input(zHrPayslipRef).output(zHrPayslipPdfResult),
     },
     // The finance coworker's part (#2534, #4445): prepare the month, flag anomalies, explain a payslip, narrate a What-Changed diff, on pseudonymized sheets. Read-only, owners and admins, AI off or spent: `ai` says so.
     coworker: {

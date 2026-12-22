@@ -220,6 +220,11 @@ import {
   hrBudgetAi,
   type HrBudgetBriefPorts,
 } from './hr-budget-ai.ts';
+import {
+  generateHrGlobalPayrollBrief,
+  hrGlobalPayrollAi,
+  type HrGlobalPayrollBriefPorts,
+} from './hr-global-payroll-ai.ts';
 import { askSelfHrPolicy, draftSelfHrRequest, hrSelfAi, type HrSelfAiPorts } from './hr-self-ai.ts';
 import { hrSalaryAdvanceAi, summarizeSelfSalaryAdvance, type HrSalaryAdvancePorts } from './hr-salary-advance-ai.ts';
 import { checkAddendumDraft, checkContractRenewalDraft, hrAddendumAi, type HrAddendumPorts, type HrContractRenewalPorts } from './hr-addendum-ai.ts';
@@ -419,6 +424,7 @@ import type {
   HrStaffExpenseBriefSourceData,
   HrCommissionBriefSourceData,
   HrBudgetBriefSourceData,
+  HrGlobalPayrollBriefSourceData,
 } from '@ludy/mod-hr';
 import { buildEngageInviteDraftResult } from '@ludy/mod-hr';
 import { einvoiceAi, suggestEInvoiceDraft } from './einvoice-ai.ts';
@@ -1737,6 +1743,12 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const globalPayrollAi = hrGlobalPayrollAi(
+    conversationReader?.hrGlobalPayrollBrief
+      ? { hrGlobalPayrollBrief: conversationReader.hrGlobalPayrollBrief.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
   const selfHrAi = hrSelfAi(
     conversationReader && (conversationReader.hrRequestDraft || conversationReader.hrPolicyQa)
       ? {
@@ -2819,6 +2831,14 @@ export function createRpcHandler(
         .aiStopped,
     record: (input) => runtime.execute('hr.budget.brief.audit', input, { actor, orgId }),
   });
+  const hrGlobalPayrollPorts = (orgId: string, actor: UserActor): HrGlobalPayrollBriefPorts => ({
+    read: (input) =>
+      runtime.query<HrGlobalPayrollBriefSourceData>('hr.globalPayroll.brief.read', input, { actor, orgId }),
+    isAiStopped: async () =>
+      (await runtime.query<{ aiStopped: boolean }>('hr.globalPayroll.ai_status', {}, { actor, orgId }))
+        .aiStopped,
+    record: (input) => runtime.execute('hr.globalPayroll.brief.audit', input, { actor, orgId }),
+  });
   const hrSelfAiPorts = (orgId: string, actor: UserActor): HrSelfAiPorts => ({
     readDraftContext: () => runtime.query<HrSelfAiStatusContext>('hr.self.request_draft.context', {}, { actor, orgId }),
     searchPolicyNotes: (input) => runtime.query<HrSelfPolicySearchContext>('hr.self.policy_qa.search', input, { actor, orgId }),
@@ -3704,6 +3724,7 @@ export function createRpcHandler(
         payslips: {
           list: os.hr.self.payslips.list.handler(hrQuery('hr.self.payslips.list')),
           get: os.hr.self.payslips.get.handler(hrQuery('hr.self.payslip.get')),
+          pdf: os.hr.self.payslips.pdf.handler(hrQuery('hr.self.payslip.pdf')),
           receipts: os.hr.self.payslips.receipts.handler(hrQuery('hr.self.payslip_receipt.list')),
           markViewed: os.hr.self.payslips.markViewed.handler(hrCommand('hr.self.payslip.view')),
           confirm: os.hr.self.payslips.confirm.handler(hrCommand('hr.self.payslip.confirm')),
@@ -4724,6 +4745,44 @@ export function createRpcHandler(
         vietqrList: os.hr.payroll.vietqrList.handler(hrQuery('hr.payroll.vietqr.list')),
         // Stage 20 (S20-3, #8139): Zero-PII bank readiness summary for an approved run.
         bankFileSummary: os.hr.payroll.bankFileSummary.handler(hrQuery('hr.payroll.bank_file.summary')),
+        // Stage 40 (S40-2, #11626): Step-up-MFA formula-safe generic CSV bank export (audit-before-decrypt) & Ly Global Mode payroll brief.
+        bankFileExportCsv: os.hr.payroll.bankFileExportCsv.handler(({ context, input }) =>
+          inHr(context, async (orgId, actor) => {
+            const exported = await runtime.query<{
+              runId: string;
+              month: string;
+              currency: string;
+              filename: string;
+              contentType: 'text/csv; charset=utf-8';
+              rowCount: number;
+              totalAmount: string;
+              csv: string;
+            }>('hr.payroll.bank_file.exportCsv', input, { actor, orgId });
+            await runtime
+              .execute(
+                'hr.payroll.bank_file.export',
+                { runId: exported.runId, rows: exported.rowCount, columns: 7 },
+                { actor, orgId },
+              )
+              .catch(() => {});
+            return exported;
+          }),
+        ),
+        globalBrief: os.hr.payroll.globalBrief.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            generateHrGlobalPayrollBrief(
+              globalPayrollAi,
+              hrGlobalPayrollPorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+              aiMeter ? aiMeter(actor) : 'runtime',
+              aiPrice ? { price: aiPrice } : undefined,
+            ),
+          ),
+        ),
+        globalAiStatus: os.hr.payroll.globalAiStatus.handler(hrQuery('hr.globalPayroll.ai_status')),
         // Stage 24 (S24-2, #8528): 1-Click monthly filing pack readiness summary & audited .xlsx export.
         filingPack: {
           summary: os.hr.payroll.filingPack.summary.handler(hrQuery('hr.payroll.filing_pack.summary')),
@@ -4804,6 +4863,7 @@ export function createRpcHandler(
           setInputs: os.hr.payroll.lines.setInputs.handler(hrCommand('hr.payroll.line.inputs.set')),
           adjust: os.hr.payroll.lines.adjust.handler(hrCommand('hr.payroll.line.adjust')),
           payslip: os.hr.payroll.lines.payslip.handler(hrQuery('hr.payroll.line.payslip')),
+          payslipPdf: os.hr.payroll.lines.payslipPdf.handler(hrQuery('hr.payroll.line.payslipPdf')),
         },
         // The coworker's part (#2534, #4445): the stored run is read through the audited sensitive queries in the member's own authority, then the model is asked outside any transaction.
         coworker: {

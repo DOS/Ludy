@@ -54,7 +54,14 @@ function netsByPerson(lines: readonly { employee_id: string; net: unknown }[]): 
 }
 
 export interface BuiltPosting {
-  payrollRun: { id: string; legal_entity_id: string; month: string; approved_by: string | null };
+  payrollRun: {
+    id: string;
+    legal_entity_id: string;
+    month: string;
+    approved_by: string | null;
+    currency: string;
+    localization_pack: 'vn' | 'global';
+  };
   date: string;
   regime: PayrollRegime;
   chartVersion: string;
@@ -62,24 +69,67 @@ export interface BuiltPosting {
   lines: number;
   // How many correction lines the run carries.
   adjustments: number;
-  // The net pay of each person (their pay line and their corrections together), in whole dong and in no order: what the payment of the net pay counts against the cash limit, without a name or a
+  // The net pay of each person (their pay line and their corrections together), in book currency and in no order: what the payment of the net pay counts against the cash limit, without a name or a
   // line id (the database counts the same people in `cashLarge`).
   nets: string[];
 }
+
+const isVietnamRegime = (regime: PayrollRegime): boolean => regime === 'tt133' || regime === 'tt99';
 
 // What both builds share once the lines are summed: the chart of the entity on the last day of the month (finance alone reads its books; TT133 when none is on record), the account-map gate,
 // the entry, and the check that it equals the run's totals as approved, so what the approver saw is what posts.
 async function finishPosting(
   ctx: CommandContext,
-  run: { legal_entity_id: string; month: string; approval: unknown },
+  run: {
+    legal_entity_id: string;
+    month: string;
+    approval: unknown;
+    currency: string;
+    localization_pack: 'vn' | 'global';
+  },
   lines: readonly PostingLine[],
   hasAdjustments: boolean,
 ): Promise<{ date: string; regime: PayrollRegime; chartVersion: string; result: ReturnType<typeof buildPosting> }> {
+  const tenantLocale = await ctx.trx
+    .selectFrom('ludy_kernel.tenant')
+    .select(['base_currency', 'localization_pack'])
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirstOrThrow();
+  if (run.currency !== tenantLocale.base_currency) {
+    throw new DomainError(
+      'HR_POSTING_CURRENCY_MISMATCH',
+      422,
+      `Tiền tệ của bảng lương (${run.currency}) không khớp đồng tiền cơ sở của tổ chức (${tenantLocale.base_currency})`,
+      { runCurrency: run.currency, baseCurrency: tenantLocale.base_currency },
+    );
+  }
   // The chart of the entity on the last day of the month: finance alone reads its books (TT133 when none is on record).
   const date = monthEnd(run.month);
   const books = await ctx.run<{ regime: PayrollRegime; chartVersion: string }>('finance.payroll_posting.regime', { legalEntityId: run.legal_entity_id, date });
   const { regime, chartVersion } = books;
   if (!(PAYROLL_REGIMES as readonly string[]).includes(regime) || typeof chartVersion !== 'string' || chartVersion === '') throw mismatch('chế độ kế toán');
+  if (run.localization_pack === 'vn' && tenantLocale.base_currency !== 'VND') {
+    throw new DomainError(
+      'HR_POSTING_REQUIRES_VND',
+      422,
+      'Hạch toán bảng lương sang Tài chính hiện chỉ hỗ trợ tổ chức dùng đồng tiền cơ sở VND',
+    );
+  }
+  if (isVietnamRegime(regime) && tenantLocale.base_currency !== 'VND') {
+    throw new DomainError(
+      'HR_POSTING_REQUIRES_VND',
+      422,
+      'Hạch toán bảng lương chế độ kế toán Việt Nam (TT133/TT99) yêu cầu đồng tiền cơ sở VND',
+    );
+  }
+  if (run.localization_pack === 'global' && isVietnamRegime(regime)) {
+    throw new DomainError(
+      'HR_POSTING_MISMATCH',
+      422,
+      'Bảng lương chế độ toàn cầu cần hệ thống tài khoản quốc tế (US GAAP, UK GAAP hoặc IFRS for SMEs) trước khi hạch toán',
+      { what: 'regime' },
+    );
+  }
   // The gate of the pay run's approval, for the account map: while the accountant has not confirmed the map of this chart (#2535), nothing is posted (finance's record command holds the same gate).
   if (PAYROLL_POSTING_MAPS[regime].status !== 'confirmed') {
     throw new DomainError('HR_POSTING_MAP_UNCONFIRMED', 409, 'Bảng tài khoản hạch toán lương của chế độ kế toán này chưa được kế toán xác nhận; chưa hạch toán được', { regime });
@@ -120,7 +170,7 @@ export async function buildRunPosting(ctx: CommandContext, runId: string, lock: 
   if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
   let query = ctx.trx
     .selectFrom('ludy_hr.payroll_run')
-    .select(['id', 'legal_entity_id', 'month', 'status', 'approval', 'approved_by'])
+    .select(['id', 'legal_entity_id', 'month', 'status', 'currency', 'localization_pack', 'approval', 'approved_by'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', runId);
   if (lock) query = query.forUpdate();
@@ -226,7 +276,18 @@ export async function buildRunPostingFromTotals(ctx: CommandContext, runId: stri
   if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
   const { rows } = await sql<{ totals: unknown }>`SELECT ludy_hr.payroll_run_totals(${runId}::uuid) AS totals`.execute(ctx.trx);
   const t = rows[0]?.totals as
-    | { runId: string; legalEntityId: string; month: string; status: string; approvedBy: string | null; approvalTotals: unknown; counts: Record<string, number>; groups: StoredGroup[] }
+    | {
+        runId: string;
+        legalEntityId: string;
+        month: string;
+        status: string;
+        currency?: string;
+        localizationPack?: 'vn' | 'global';
+        approvedBy: string | null;
+        approvalTotals: unknown;
+        counts: Record<string, number>;
+        groups: StoredGroup[];
+      }
     | null
     | undefined;
   if (!t) throw new DomainError('HR_RUN_NOT_FOUND', 404, 'Không tìm thấy bảng lương này');
@@ -254,7 +315,15 @@ export async function buildRunPostingFromTotals(ctx: CommandContext, runId: stri
       net: g.net,
     };
   });
-  const run = { id: t.runId, legal_entity_id: t.legalEntityId, month: t.month, approved_by: t.approvedBy, approval: { totals: t.approvalTotals } };
+  const run = {
+    id: t.runId,
+    legal_entity_id: t.legalEntityId,
+    month: t.month,
+    approved_by: t.approvedBy,
+    currency: t.currency ?? 'VND',
+    localization_pack: t.localizationPack ?? ('vn' as const),
+    approval: { totals: t.approvalTotals },
+  };
   const { date, regime, chartVersion, result } = await finishPosting(ctx, run, lines, (c.adjustments ?? 0) > 0);
   return { payrollRun: { id: run.id, legal_entity_id: run.legal_entity_id, month: run.month, approved_by: run.approved_by }, date, regime, chartVersion, result, cashLarge: c.cashLarge ?? 0, adjustments: c.adjustments ?? 0 };
 }
@@ -282,21 +351,11 @@ export const prepareRunPosting = defineCommand({
       .executeTakeFirst();
     if (open) throw new DomainError('HR_POSTING_OPEN', 409, 'Bảng lương này đã có một đề xuất hạch toán đang chờ duyệt');
 
-    const tenantLocale = await ctx.trx
-      .selectFrom('ludy_kernel.tenant')
-      .select('base_currency')
-      .where('org_id', '=', ctx.orgId)
-      .executeTakeFirstOrThrow();
-    if (tenantLocale.base_currency !== 'VND') {
-      throw new DomainError(
-        'HR_POSTING_REQUIRES_VND',
-        422,
-        'Hạch toán bảng lương sang Tài chính hiện chỉ hỗ trợ tổ chức dùng đồng tiền cơ sở VND',
-      );
-    }
-
     // The entry is checked as a general journal voucher by finance's own check (its accounts in the entity's chart of that regime, the month not closed), which also resolves the entity.
-    const description = `Hạch toán lương tháng ${monthLabel(payrollRun.month)}`;
+    const description =
+      payrollRun.localization_pack === 'global'
+        ? `Payroll accrual ${monthLabel(payrollRun.month)}`
+        : `Hạch toán lương tháng ${monthLabel(payrollRun.month)}`;
     const draft = await ctx.run<{ payload: Record<string, unknown> }>('finance.payroll_posting.check', {
       date,
       description,
@@ -309,7 +368,7 @@ export const prepareRunPosting = defineCommand({
     const payload = { ...draft.payload, payrollRunId: runId, month: payrollRun.month, regime, chartVersion, mapStatus: result.mapStatus } as PayrollPostingProposal;
     ctx.audit({ runId, month: payrollRun.month, regime, accounts: result.lines.length, lines: built.lines });
     // The person who approved and froze the run's figures is a co-author of its posting (four-eyes, #2736): they do not approve it while another eligible approver exists.
-    return { kind: JOURNAL_VOUCHER_KIND, command: PAYROLL_POSTING_COMMAND, title: `Hạch toán lương tháng ${monthLabel(payrollRun.month)}`, payload, ...(payrollRun.approved_by ? { coAuthors: [payrollRun.approved_by] } : {}) };
+    return { kind: JOURNAL_VOUCHER_KIND, command: PAYROLL_POSTING_COMMAND, title: description, payload, ...(payrollRun.approved_by ? { coAuthors: [payrollRun.approved_by] } : {}) };
   },
 });
 

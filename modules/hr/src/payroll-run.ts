@@ -12,7 +12,30 @@
 // could be confirmed by guessing after the person is erased. The fingerprint lives in the run's own approval record, which the org purge deletes.
 import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
-import { money, ruleInForce, sum, toMoney, calculateNetPayrollCommission, calculatePayroll, calculatePerWorkedDayAllowance, calculateThirteenthMonthSalary, countCompletedCalendarMonths, listRulesUsed, PAYROLL_RULES, PayrollRefusedError, type LeaveEntry, type PayrollBreakdown, type PayrollCalculation, type PayrollEmployment, type PayrollMonthInputs, type RuleRef } from '@ludy/l10n-vn';
+import {
+  money,
+  ruleInForce,
+  sum,
+  toMoney,
+  calculateGlobalPayroll,
+  calculateNetPayrollCommission,
+  calculatePayroll,
+  calculatePerWorkedDayAllowance,
+  calculateThirteenthMonthSalary,
+  countCompletedCalendarMonths,
+  formatPayrollAmount,
+  listRulesUsed,
+  payrollCurrencyMinorUnits,
+  PAYROLL_RULES,
+  PayrollRefusedError,
+  type GlobalDeductionRuleInput,
+  type LeaveEntry,
+  type PayrollBreakdown,
+  type PayrollCalculation,
+  type PayrollEmployment,
+  type PayrollMonthInputs,
+  type RuleRef,
+} from '@ludy/l10n-vn';
 import type { MemberRole } from '@ludy/db';
 import {
   HR_DEFAULT_WORKING_DAYS,
@@ -57,6 +80,7 @@ import {
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { computeAnnualLeaveBalance } from './leave.ts';
 import { vietnamDay, workPermitAlertsFor } from './employees.ts';
+import { loadActiveGlobalDeductionRules } from './global-deduction-rules.ts';
 import { BRANCH_ALLOCATION_WRITE_COLUMNS, hrManifest } from './manifest.ts';
 import { isoDate as iso, monthEnd, monthStart, previousMonth, termsInForceForMonth } from './payroll-dates.ts';
 import {
@@ -193,8 +217,178 @@ function calculationOf(person: Person, inputs: HrPayrollInputs, month: string, w
   return calculatePayroll(employment, month_, PAYROLL_RULES);
 }
 
+export interface FiguresOfOptions {
+  localizationPack?: 'vn' | 'global';
+  currency?: string;
+  globalRules?: readonly GlobalDeductionRuleInput[];
+}
+
+type ScopedGlobalRule = GlobalDeductionRuleInput & { appliesToAll: boolean; employeeId: string | null };
+
+async function loadGlobalRulesForRun(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  run: { legal_entity_id: string; localization_pack: 'vn' | 'global' },
+  employeeIds?: readonly string[],
+): Promise<ScopedGlobalRule[] | undefined> {
+  if (run.localization_pack !== 'global') return undefined;
+  return loadActiveGlobalDeductionRules(ctx.trx, ctx.orgId, run.legal_entity_id, employeeIds);
+}
+
+function rulesForEmployee(
+  allRules: readonly ScopedGlobalRule[] | undefined,
+  employeeId: string,
+): GlobalDeductionRuleInput[] | undefined {
+  if (allRules === undefined) return undefined;
+  return allRules.filter((r) => r.appliesToAll || r.employeeId === employeeId);
+}
+
+function globalFiguresOf(
+  person: Person,
+  inputs: HrPayrollInputs,
+  month: string,
+  workingDays: string,
+  currency: string,
+  globalRules: readonly GlobalDeductionRuleInput[],
+): LineFigures {
+  try {
+    if (person.terms.payBasis === 'hourly' && inputs.workedHours === null) {
+      throw new PayrollRefusedError('invalid_input', 'workedHours is required for hourly payBasis');
+    }
+    if (person.terms.payBasis === 'piece_rate' && inputs.pieceCount === null) {
+      throw new PayrollRefusedError('invalid_input', 'pieceCount is required for piece_rate payBasis');
+    }
+    const minorUnits = payrollCurrencyMinorUnits(currency);
+    const fmt = (v: Decimal) => formatPayrollAmount(v, minorUnits);
+    const deductions: { label: string; kind: 'advance' | 'damage' | 'other'; amount: string }[] = inputs.deductions.map((d) => ({
+      label: d.label,
+      kind: d.kind,
+      amount: d.amount,
+    }));
+    if (money(inputs.advance).greaterThan(0)) deductions.push({ label: 'advance', kind: 'advance', amount: inputs.advance });
+    if (money(inputs.offsetDeduction).greaterThan(0)) deductions.push({ label: 'offset_deduction', kind: 'other', amount: inputs.offsetDeduction });
+
+    const bonusTotal = money(inputs.bonus)
+      .plus(inputs.retroPay)
+      .plus(inputs.kpiCommission ?? '0')
+      .plus(inputs.attendanceBonus ?? '0');
+
+    const c = calculateGlobalPayroll(
+      {
+        payBasis: person.terms.payBasis,
+        baseWage: person.terms.baseWage,
+        ...(person.terms.hourlyRate !== null ? { hourlyRate: person.terms.hourlyRate } : {}),
+        ...(person.terms.pieceRate !== null ? { pieceRate: person.terms.pieceRate } : {}),
+        allowances: inputs.allowances.map((a) => ({
+          label: a.label,
+          amount: a.amount,
+          ...(a.prorateWithBase !== undefined
+            ? { prorateWithBase: a.prorateWithBase }
+            : a.calcBasis === 'per_worked_day'
+              ? { prorateWithBase: false }
+              : {}),
+        })),
+        otherRegularPay: inputs.otherRegularPay,
+      },
+      {
+        month,
+        currency,
+        standardWorkingDays: workingDays,
+        unpaidLeaveDays: inputs.unpaidLeaveDays,
+        daysNotEmployed: inputs.daysNotEmployed,
+        ...(inputs.workedHours !== null ? { workedHours: inputs.workedHours } : {}),
+        ...(inputs.pieceCount !== null ? { pieceCount: inputs.pieceCount } : {}),
+        overtime: inputs.overtime,
+        bonus: fmt(bonusTotal),
+        ...(inputs.offboardingLeavePayout !== undefined ? { offboardingLeavePayout: inputs.offboardingLeavePayout } : {}),
+        ...(inputs.offboardingSeverance !== undefined ? { offboardingSeverance: inputs.offboardingSeverance } : {}),
+        expenseReimbursement: inputs.expenseReimbursement,
+        deductions,
+      },
+      globalRules,
+    );
+
+    const regularBonus = fmt(money(inputs.bonus));
+    const kpiCommissionBreakdown = fmt(money(inputs.kpiCommission ?? '0'));
+    const attendanceBonusBreakdown = fmt(money(inputs.attendanceBonus ?? '0'));
+    const retroPayBreakdown = fmt(
+      money(c.breakdown.pay.bonus)
+        .minus(money(regularBonus))
+        .minus(money(kpiCommissionBreakdown))
+        .minus(money(attendanceBonusBreakdown)),
+    );
+    const hasRetroPay = money(retroPayBreakdown).greaterThan(0);
+    const hasKpiCommission = money(kpiCommissionBreakdown).greaterThan(0);
+    const hasAttendanceBonus = money(attendanceBonusBreakdown).greaterThan(0);
+    const baseBreakdown: Record<string, unknown> =
+      hasRetroPay || hasKpiCommission || hasAttendanceBonus
+        ? {
+            ...c.breakdown,
+            pay: {
+              ...c.breakdown.pay,
+              bonus: regularBonus,
+              ...(hasRetroPay ? { retroPay: retroPayBreakdown } : {}),
+              ...(hasKpiCommission ? { kpiCommission: kpiCommissionBreakdown } : {}),
+              ...(hasAttendanceBonus ? { attendanceBonus: attendanceBonusBreakdown } : {}),
+            },
+          }
+        : { ...c.breakdown };
+    if (c.appliedDeductionRules.length > 0) {
+      baseBreakdown.appliedDeductionRules = c.appliedDeductionRules;
+    }
+
+    return {
+      status: 'calculated',
+      gross: c.gross,
+      employee_insurance: '0',
+      employer_insurance: '0',
+      union_fee: '0',
+      taxable_income: c.taxableIncome,
+      pit: c.pit,
+      net: c.net,
+      employer_cost: c.employerCost,
+      breakdown: JSON.stringify(baseBreakdown),
+      checks: '[]',
+      rules_used: '[]',
+      refusal: null,
+    };
+  } catch (error) {
+    if (!(error instanceof PayrollRefusedError)) throw error;
+    return {
+      status: 'refused',
+      gross: null,
+      employee_insurance: null,
+      employer_insurance: null,
+      union_fee: null,
+      taxable_income: null,
+      pit: null,
+      net: null,
+      employer_cost: null,
+      breakdown: null,
+      checks: '[]',
+      rules_used: '[]',
+      refusal: error.message.slice(0, 500),
+    };
+  }
+}
+
 // The calculator's answer as the columns of a line, or its refusal in words. Only a refusal the calculator names is caught: any other error is a bug and surfaces.
-export function figuresOf(person: Person, inputs: HrPayrollInputs, month: string, workingDays: string): LineFigures {
+export function figuresOf(
+  person: Person,
+  inputs: HrPayrollInputs,
+  month: string,
+  workingDays: string,
+  options?: FiguresOfOptions,
+): LineFigures {
+  if (options?.localizationPack === 'global') {
+    return globalFiguresOf(
+      person,
+      inputs,
+      month,
+      workingDays,
+      options.currency ?? 'USD',
+      options.globalRules ?? [],
+    );
+  }
   try {
     const c = calculationOf(person, inputs, month, workingDays);
     const start = monthStart(month);
@@ -1322,10 +1516,9 @@ export async function loadRunMeta(ctx: Ctx, runId: string) {
 }
 
 export async function loadRun(ctx: Ctx, runId: string) {
-  await assertVnPayrollPack(ctx);
   const run = await ctx.trx
     .selectFrom('ludy_hr.payroll_run')
-    .select(['id', 'legal_entity_id', 'month', 'status', 'working_days', 'created_at'])
+    .select(['id', 'legal_entity_id', 'month', 'status', 'working_days', 'currency', 'localization_pack', 'created_at'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', runId)
     .forUpdate()
@@ -1338,19 +1531,12 @@ export async function loadRun(ctx: Ctx, runId: string) {
 // Commands
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
-async function assertVnPayrollPack(ctx: Ctx): Promise<{ base_currency: string; localization_pack: 'vn' | 'global' }> {
+async function readTenantPayrollPack(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<{ base_currency: string; localization_pack: 'vn' | 'global' }> {
   const tenant = await ctx.trx
     .selectFrom('ludy_kernel.tenant')
     .select(['base_currency', 'localization_pack'])
     .where('org_id', '=', ctx.orgId)
     .executeTakeFirst();
-  if (tenant?.localization_pack === 'global') {
-    throw new DomainError(
-      'HR_GLOBAL_PAYROLL_NOT_ENABLED',
-      422,
-      'Bảng lương chế độ toàn cầu chưa hỗ trợ mở, tính lại hoặc duyệt kỳ lương trong giai đoạn này; sẽ bật sau khi hoàn tất S40-2',
-    );
-  }
   return tenant ?? { base_currency: 'VND', localization_pack: 'vn' };
 }
 
@@ -1376,7 +1562,7 @@ export const runOpen = defineCommand({
   ],
   handler: async (ctx, input): Promise<HrRunWritten> => {
     const userId = userOf(ctx.actor);
-    const tenant = await assertVnPayrollPack(ctx);
+    const tenant = await readTenantPayrollPack(ctx);
     const entity = input.legalEntityId
       ? await ctx.trx.selectFrom('ludy_kernel.legal_entity').select('id').where('org_id', '=', ctx.orgId).where('id', '=', input.legalEntityId).executeTakeFirst()
       : await ctx.trx.selectFrom('ludy_kernel.legal_entity').select('id').where('org_id', '=', ctx.orgId).where('is_default', '=', true).executeTakeFirst();
@@ -1439,6 +1625,11 @@ export const runOpen = defineCommand({
       workedDaysByEmployee: openWorkedDaysByEmployee,
     });
     const approvedKpiByEmployee = await loadApprovedKpiByEmployee(ctx, personIds, entity.id, input.month);
+    const globalRules = await loadGlobalRulesForRun(
+      ctx,
+      { legal_entity_id: entity.id, localization_pack: tenant.localization_pack },
+      personIds,
+    );
     const linkedAdvIds: string[] = [];
     const linkedAdvInstIds: string[] = [];
     const linkedAdjIds: string[] = [];
@@ -1467,7 +1658,11 @@ export const runOpen = defineCommand({
       if (approvedKpi) {
         linkedKpiIds.push(...approvedKpi.entryIds);
       }
-      const f = figuresOf(person, inputs, input.month, workingDays);
+      const f = figuresOf(person, inputs, input.month, workingDays, {
+        localizationPack: tenant.localization_pack,
+        currency: tenant.base_currency,
+        globalRules: rulesForEmployee(globalRules, person.employeeId),
+      });
       await ctx.trx
         .insertInto('ludy_hr.payroll_line')
         .values({
@@ -1560,6 +1755,7 @@ export const runRecalculate = defineCommand({
     const approvedKpiByEmployee = await loadApprovedKpiByEmployee(ctx, personIds, run.legal_entity_id, run.month, {
       commissionRunId: run.id,
     });
+    const globalRules = await loadGlobalRulesForRun(ctx, run, personIds);
     const linkedAdvIds: string[] = [];
     const linkedAdvInstIds: string[] = [];
     const linkedAdjIds: string[] = [];
@@ -1601,7 +1797,11 @@ export const runRecalculate = defineCommand({
         linkedTripExpIds.push(...s6b.tripExpenseIds);
         linkedStaffExpIds.push(...s6b.staffExpenseIds);
         linkedKpiIds.push(...s8c.kpiEntryIds);
-        const f = figuresOf(person, nextInputs, run.month, workingDays);
+        const f = figuresOf(person, nextInputs, run.month, workingDays, {
+          localizationPack: run.localization_pack,
+          currency: run.currency,
+          globalRules: rulesForEmployee(globalRules, person.employeeId),
+        });
         await ctx.trx
           .updateTable('ludy_hr.payroll_line')
           .set({
@@ -1634,7 +1834,11 @@ export const runRecalculate = defineCommand({
         if (approvedKpi) {
           linkedKpiIds.push(...approvedKpi.entryIds);
         }
-        const f = figuresOf(person, freshInputs, run.month, workingDays);
+        const f = figuresOf(person, freshInputs, run.month, workingDays, {
+          localizationPack: run.localization_pack,
+          currency: run.currency,
+          globalRules: rulesForEmployee(globalRules, person.employeeId),
+        });
         await ctx.trx
           .insertInto('ludy_hr.payroll_line')
           .values({ org_id: ctx.orgId, legal_entity_id: run.legal_entity_id, run_id: run.id, employee_id: person.employeeId, employment_id: person.terms.id, kind: 'pay', inputs: JSON.stringify(freshInputs), ...f, created_by: userId, created_at: ctx.now, updated_at: ctx.now })
@@ -1907,7 +2111,12 @@ export const lineInputsSet = defineCommand({
         );
       }
     }
-    const f = figuresOf(person, nextInputs, run.month, run.working_days);
+    const globalRules = await loadGlobalRulesForRun(ctx, run, [line.employee_id]);
+    const f = figuresOf(person, nextInputs, run.month, run.working_days, {
+      localizationPack: run.localization_pack,
+      currency: run.currency,
+      globalRules: rulesForEmployee(globalRules, line.employee_id),
+    });
     await updatePayLine(ctx, line.id, person.terms.id, nextInputs, f);
     const adjustmentKindsToClear: ('retro_pay' | 'offset_deduction')[] = [];
     if (retroPayFromAdjustments === false) adjustmentKindsToClear.push('retro_pay');
@@ -2031,6 +2240,11 @@ export const runImportTimekeeping = defineCommand({
           )
         : new Map<string, HrPayrollInputs['allowances']>();
 
+    const globalRules = await loadGlobalRulesForRun(
+      ctx,
+      payRun,
+      resolvedRows.map(({ line }) => line.employee_id),
+    );
     const updates = resolvedRows.map(({ row, line, person, existing }) => {
       const nextAllowances = perDayRefreshWorkedDays.has(line.employee_id)
         ? (refreshedAllowances.get(line.employee_id) ?? [])
@@ -2045,7 +2259,16 @@ export const runImportTimekeeping = defineCommand({
         overtime: row.overtime,
         overtimeFromRequests: sameOvertimeEntries(row.overtime, existing.overtime) ? existing.overtimeFromRequests : false,
       };
-      return { lineId: line.id, employmentId: person.terms.id, inputs: merged, figures: figuresOf(person, merged, payRun.month, payRun.working_days) };
+      return {
+        lineId: line.id,
+        employmentId: person.terms.id,
+        inputs: merged,
+        figures: figuresOf(person, merged, payRun.month, payRun.working_days, {
+          localizationPack: payRun.localization_pack,
+          currency: payRun.currency,
+          globalRules: rulesForEmployee(globalRules, person.employeeId),
+        }),
+      };
     });
     await applyBatchLineUpdates(ctx, payRun.id, updates);
     ctx.audit({ updatedLines: input.rows.length });
@@ -2068,6 +2291,11 @@ export const runApplyThirteenthMonth = defineCommand({
   handler: async (ctx, input): Promise<HrRunWritten> => {
     userOf(ctx.actor);
     const { payRun, byLineId, people } = await lockDraftLines(ctx, input.runId, input.rows.map((r) => r.lineId));
+    const globalRules = await loadGlobalRulesForRun(
+      ctx,
+      payRun,
+      [...people.keys()],
+    );
     const updates = input.rows.map((row) => {
       const { line, person, existing } = resolveDraftLineTarget(byLineId, people, row.lineId);
       const thirteenth = calculateThirteenthMonthSalary({ baseWage: person.terms.baseWage, workedMonths: row.workedMonths });
@@ -2076,7 +2304,16 @@ export const runApplyThirteenthMonth = defineCommand({
           ? toMoney(money(existing.bonus).plus(money(thirteenth.amount)))
           : thirteenth.amount;
       const merged = zHrPayrollInputs.parse({ ...existing, bonus: nextBonus });
-      return { lineId: line.id, employmentId: person.terms.id, inputs: merged, figures: figuresOf(person, merged, payRun.month, payRun.working_days) };
+      return {
+        lineId: line.id,
+        employmentId: person.terms.id,
+        inputs: merged,
+        figures: figuresOf(person, merged, payRun.month, payRun.working_days, {
+          localizationPack: payRun.localization_pack,
+          currency: payRun.currency,
+          globalRules: rulesForEmployee(globalRules, person.employeeId),
+        }),
+      };
     });
     await applyBatchLineUpdates(ctx, payRun.id, updates);
     ctx.audit({ year: input.year, mode: input.mode, updatedLines: input.rows.length });
@@ -2343,6 +2580,11 @@ export const runSyncLeave = defineCommand({
           )
         : new Map<string, HrPayrollInputs['allowances']>();
 
+    const globalRules = await loadGlobalRulesForRun(
+      ctx,
+      payRun,
+      pendingChanges.map((c) => c.person.employeeId),
+    );
     const updates: { lineId: string; employmentId: string; inputs: HrPayrollInputs; figures: LineFigures }[] = [];
     for (const change of pendingChanges) {
       const syncedAllowances = change.needsPerDayRefresh
@@ -2362,7 +2604,11 @@ export const runSyncLeave = defineCommand({
         lineId: change.line.id,
         employmentId: change.person.terms.id,
         inputs: merged,
-        figures: figuresOf(change.person, merged, payRun.month, payRun.working_days),
+        figures: figuresOf(change.person, merged, payRun.month, payRun.working_days, {
+          localizationPack: payRun.localization_pack,
+          currency: payRun.currency,
+          globalRules: rulesForEmployee(globalRules, change.person.employeeId),
+        }),
       });
     }
     await applyBatchLineUpdates(ctx, payRun.id, updates);
@@ -2390,6 +2636,7 @@ export const runSyncOvertime = defineCommand({
     const { payRun, locked, byLineId, people } = await lockDraftLines(ctx, input.runId);
     const paidEmployeeIds = [...new Set(locked.filter((l) => people.has(l.employee_id)).map((l) => l.employee_id))];
     const overtimeByEmployee = await loadApprovedOvertimeByEmployee(ctx, paidEmployeeIds, payRun.month);
+    const globalRules = await loadGlobalRulesForRun(ctx, payRun, paidEmployeeIds);
     const updates: { lineId: string; employmentId: string; inputs: HrPayrollInputs; figures: LineFigures }[] = [];
     for (const row of locked) {
       if (!people.has(row.employee_id)) continue;
@@ -2409,7 +2656,11 @@ export const runSyncOvertime = defineCommand({
         lineId: line.id,
         employmentId: person.terms.id,
         inputs: merged,
-        figures: figuresOf(person, merged, payRun.month, payRun.working_days),
+        figures: figuresOf(person, merged, payRun.month, payRun.working_days, {
+          localizationPack: payRun.localization_pack,
+          currency: payRun.currency,
+          globalRules: rulesForEmployee(globalRules, person.employeeId),
+        }),
       });
     }
     await applyBatchLineUpdates(ctx, payRun.id, updates);
@@ -2460,7 +2711,7 @@ export async function syncEmployeeDraftPayrollOvertime(
 ): Promise<boolean> {
   const payRun = await ctx.trx
     .selectFrom('ludy_hr.payroll_run')
-    .select(['id', 'month', 'working_days'])
+    .select(['id', 'legal_entity_id', 'month', 'working_days', 'currency', 'localization_pack'])
     .where('org_id', '=', ctx.orgId)
     .where('legal_entity_id', '=', legalEntityId)
     .where('month', '=', month)
@@ -2503,7 +2754,12 @@ export async function syncEmployeeDraftPayrollOvertime(
     ...contractTermPatch,
     ...patch,
   });
-  const f = figuresOf(person, merged, payRun.month, payRun.working_days);
+  const globalRules = await loadGlobalRulesForRun(ctx, payRun, [employeeId]);
+  const f = figuresOf(person, merged, payRun.month, payRun.working_days, {
+    localizationPack: payRun.localization_pack,
+    currency: payRun.currency,
+    globalRules: rulesForEmployee(globalRules, employeeId),
+  });
   await applyBatchLineUpdates(ctx, payRun.id, [{ lineId: line.id, employmentId: person.terms.id, inputs: merged, figures: f }]);
   return true;
 }
@@ -2516,7 +2772,7 @@ export async function syncEmployeeDraftPayrollLeave(
 ): Promise<boolean> {
   const payRun = await ctx.trx
     .selectFrom('ludy_hr.payroll_run')
-    .select(['id', 'month', 'working_days'])
+    .select(['id', 'legal_entity_id', 'month', 'working_days', 'currency', 'localization_pack'])
     .where('org_id', '=', ctx.orgId)
     .where('legal_entity_id', '=', legalEntityId)
     .where('month', '=', month)
@@ -2622,7 +2878,12 @@ export async function syncEmployeeDraftPayrollLeave(
     maternityBhxhDays: nextMaternity.days,
     maternityBhxhFromLedger: nextMaternity.fromLedger,
   });
-  const f = figuresOf(person, merged, payRun.month, payRun.working_days);
+  const globalRules = await loadGlobalRulesForRun(ctx, payRun, [employeeId]);
+  const f = figuresOf(person, merged, payRun.month, payRun.working_days, {
+    localizationPack: payRun.localization_pack,
+    currency: payRun.currency,
+    globalRules: rulesForEmployee(globalRules, employeeId),
+  });
   await applyBatchLineUpdates(ctx, payRun.id, [{ lineId: line.id, employmentId: person.terms.id, inputs: merged, figures: f }]);
   return true;
 }
@@ -2658,6 +2919,7 @@ export const runSyncStage6b = defineCommand({
     }
     const paidEmployeeIds = [...new Set(locked.filter((l) => people.has(l.employee_id)).map((l) => l.employee_id))];
     const stage6bByEmployee = await loadApprovedStage6bByEmployee(ctx, paidEmployeeIds, payRun.legal_entity_id, payRun.month);
+    const globalRules = await loadGlobalRulesForRun(ctx, payRun, paidEmployeeIds);
     const updates: { lineId: string; employmentId: string; inputs: HrPayrollInputs; figures: LineFigures }[] = [];
     const linkedAdvIds: string[] = [];
     const linkedAdvInstIds: string[] = [];
@@ -2692,7 +2954,11 @@ export const runSyncStage6b = defineCommand({
         lineId: line.id,
         employmentId: person.terms.id,
         inputs: merged,
-        figures: figuresOf(person, merged, payRun.month, payRun.working_days),
+        figures: figuresOf(person, merged, payRun.month, payRun.working_days, {
+          localizationPack: payRun.localization_pack,
+          currency: payRun.currency,
+          globalRules: rulesForEmployee(globalRules, person.employeeId),
+        }),
       });
     }
     await applyBatchLineUpdates(ctx, payRun.id, updates);
@@ -2725,7 +2991,7 @@ export async function syncEmployeeDraftPayrollStage6b(
 ): Promise<SyncEmployeeStage6bResult> {
   const payRun = await ctx.trx
     .selectFrom('ludy_hr.payroll_run')
-    .select(['id', 'month', 'working_days'])
+    .select(['id', 'legal_entity_id', 'month', 'working_days', 'currency', 'localization_pack'])
     .where('org_id', '=', ctx.orgId)
     .where('legal_entity_id', '=', legalEntityId)
     .where('month', '=', month)
@@ -2774,7 +3040,12 @@ export async function syncEmployeeDraftPayrollStage6b(
     ...contractTermPatch,
     ...s6b.patch,
   });
-  const f = figuresOf(person, merged, payRun.month, payRun.working_days);
+  const globalRules = await loadGlobalRulesForRun(ctx, payRun, [employeeId]);
+  const f = figuresOf(person, merged, payRun.month, payRun.working_days, {
+    localizationPack: payRun.localization_pack,
+    currency: payRun.currency,
+    globalRules: rulesForEmployee(globalRules, employeeId),
+  });
   await applyBatchLineUpdates(ctx, payRun.id, [{ lineId: line.id, employmentId: person.terms.id, inputs: merged, figures: f }]);
   return {
     synced: true,
@@ -2821,6 +3092,7 @@ export const runSyncStage8c = defineCommand({
     const kpiByEmployee = await loadApprovedKpiByEmployee(ctx, paidEmployeeIds, payRun.legal_entity_id, payRun.month, {
       commissionRunId: payRun.id,
     });
+    const globalRules = await loadGlobalRulesForRun(ctx, payRun, paidEmployeeIds);
     const updates: { lineId: string; employmentId: string; inputs: HrPayrollInputs; figures: LineFigures }[] = [];
     const linkedKpiIds: string[] = [];
     let skippedManualOverrideLines = 0;
@@ -2851,7 +3123,11 @@ export const runSyncStage8c = defineCommand({
         lineId: line.id,
         employmentId: person.terms.id,
         inputs: merged,
-        figures: figuresOf(person, merged, payRun.month, payRun.working_days),
+        figures: figuresOf(person, merged, payRun.month, payRun.working_days, {
+          localizationPack: payRun.localization_pack,
+          currency: payRun.currency,
+          globalRules: rulesForEmployee(globalRules, person.employeeId),
+        }),
       });
     }
     await applyBatchLineUpdates(ctx, payRun.id, updates);
@@ -2885,7 +3161,7 @@ export async function syncEmployeeDraftPayrollStage8c(
 ): Promise<SyncEmployeeStage8cResult> {
   const payRun = await ctx.trx
     .selectFrom('ludy_hr.payroll_run')
-    .select(['id', 'month', 'working_days'])
+    .select(['id', 'legal_entity_id', 'month', 'working_days', 'currency', 'localization_pack'])
     .where('org_id', '=', ctx.orgId)
     .where('legal_entity_id', '=', legalEntityId)
     .where('month', '=', month)
@@ -2932,7 +3208,12 @@ export async function syncEmployeeDraftPayrollStage8c(
     ...s8c.nextInputs,
     ...contractTermPatch,
   });
-  const f = figuresOf(person, merged, payRun.month, payRun.working_days);
+  const globalRules = await loadGlobalRulesForRun(ctx, payRun, [employeeId]);
+  const f = figuresOf(person, merged, payRun.month, payRun.working_days, {
+    localizationPack: payRun.localization_pack,
+    currency: payRun.currency,
+    globalRules: rulesForEmployee(globalRules, employeeId),
+  });
   await applyBatchLineUpdates(ctx, payRun.id, [{ lineId: line.id, employmentId: person.terms.id, inputs: merged, figures: f }]);
   return {
     synced: true,
@@ -3076,6 +3357,7 @@ export async function syncDraftPayrollCommissionsForRun(
     { commissionRunId: payRun.id },
   );
 
+  const globalRules = await loadGlobalRulesForRun(ctx, payRun, affectedEmployeeIds);
   const updates: { lineId: string; employmentId: string; inputs: HrPayrollInputs; figures: LineFigures }[] = [];
   const linkedKpiIds: string[] = [];
 
@@ -3115,7 +3397,11 @@ export async function syncDraftPayrollCommissionsForRun(
         lineId: line.id,
         employmentId: person.terms.id,
         inputs: merged,
-        figures: figuresOf(person, merged, payRun.month, payRun.working_days),
+        figures: figuresOf(person, merged, payRun.month, payRun.working_days, {
+          localizationPack: payRun.localization_pack,
+          currency: payRun.currency,
+          globalRules: rulesForEmployee(globalRules, person.employeeId),
+        }),
       });
     }
   }
@@ -3190,7 +3476,7 @@ export const lineAdjust = defineCommand({
     if (run.status !== 'draft') throw notDraft();
     const target = await ctx.trx
       .selectFrom('ludy_hr.payroll_run')
-      .select(['id', 'legal_entity_id', 'month', 'status'])
+      .select(['id', 'legal_entity_id', 'month', 'status', 'currency', 'localization_pack'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.adjustsRunId)
       .executeTakeFirst();
@@ -3198,6 +3484,9 @@ export const lineAdjust = defineCommand({
     if (target.status === 'draft') throw new DomainError('HR_ADJUST_NOT_APPROVED', 409, 'Chỉ điều chỉnh được tháng đã duyệt; tháng chưa duyệt thì sửa thẳng');
     if (target.legal_entity_id !== run.legal_entity_id || target.month >= run.month) {
       throw new DomainError('HR_ADJUST_NOT_EARLIER', 422, 'Dòng điều chỉnh nằm ở bảng lương của một tháng sau tháng được sửa, cùng pháp nhân');
+    }
+    if (target.currency !== run.currency || target.localization_pack !== run.localization_pack) {
+      throw new DomainError('HR_POSTING_CURRENCY_MISMATCH', 422, 'Adjustment run currency and localization pack must match the target payroll run');
     }
     const employee = await ctx.trx
       .selectFrom('ludy_hr.payroll_employee')
@@ -3394,13 +3683,22 @@ export const runApprove = defineCommand({
     // The lines must still be what the calculator gives for the people, terms, dependents and rules as they are now (and rest on the terms in force): a raise, a new function, a dependent or a hire added since the month was opened,
     // or a rule that moved, would otherwise be frozen into the month unseen. The person recalculates and looks again.
     const people = await peopleOf(ctx, run.legal_entity_id, run.month);
+    const globalRules = await loadGlobalRulesForRun(
+      ctx,
+      run,
+      people.map((p) => p.employeeId),
+    );
     const payLines = new Map(lines.filter((l) => l.kind === 'pay').map((l) => [l.employee_id, l]));
     const stale = people.filter((person) => {
       const l = payLines.get(person.employeeId);
       if (!l) return true;
       // The line must rest on the terms in force for the month: a change that leaves the figures alone (a new function of the work, which picks the expense account of the posting) is still a change.
       if (l.employment_id !== person.terms.id) return true;
-      const f = figuresOf(person, parseInputs(l.inputs), run.month, run.working_days);
+      const f = figuresOf(person, parseInputs(l.inputs), run.month, run.working_days, {
+        localizationPack: run.localization_pack,
+        currency: run.currency,
+        globalRules: rulesForEmployee(globalRules, person.employeeId),
+      });
       const same = (a: string | null, b: string | null) => (a === null || b === null ? a === b : money(a).equals(money(b)));
       const freshChecks = JSON.parse(f.checks) as HrCheck[];
       const freshRules = JSON.parse(f.rules_used) as RuleRef[];
@@ -3424,9 +3722,12 @@ export const runApprove = defineCommand({
     const orphaned = [...payLines.keys()].filter((employeeId) => !paidNow.has(employeeId));
     const staleCount = stale.length + orphaned.length;
     if (staleCount > 0) throw new DomainError('HR_RUN_STALE', 409, `${staleCount} dòng không còn khớp với hợp đồng, người phụ thuộc, nhân sự hoặc quy tắc hiện tại; hãy bấm tính lại cả bảng rồi xem lại`, { stale: staleCount });
-    const { used, blocking } = rulesOfLines(lines);
+    const { used, blocking } =
+      run.localization_pack === 'global'
+        ? { used: [] as HrRuleView[], blocking: [] as HrRuleView[] }
+        : rulesOfLines(lines);
     // The gate: a rule still `commentary` (not yet read against its primary text by the accountant) blocks the month. The answer lists the rows with where each comes from.
-    if (blocking.length > 0) {
+    if (run.localization_pack !== 'global' && blocking.length > 0) {
       throw new DomainError('HR_RULES_COMMENTARY', 422, `Có ${blocking.length} quy tắc dùng trong bảng lương này chưa được kế toán xác nhận nên chưa duyệt được`, { rules: blocking });
     }
     const fingerprint = fingerprintOf(run, lines);
@@ -3509,7 +3810,7 @@ export const runList = defineQuery({
   handler: async (ctx, input): Promise<HrRunSummary[]> => {
     const runs = await ctx.trx
       .selectFrom('ludy_hr.payroll_run')
-      .select(['id', 'legal_entity_id', 'month', 'status', 'working_days', 'approved_at'])
+      .select(['id', 'legal_entity_id', 'month', 'status', 'working_days', 'currency', 'localization_pack', 'approved_at'])
       .where('org_id', '=', ctx.orgId)
       .$if(input.legalEntityId !== undefined, (q) => q.where('legal_entity_id', '=', input.legalEntityId as string))
       .orderBy('month', 'desc')
@@ -3535,6 +3836,8 @@ export const runList = defineQuery({
         month: r.month,
         status: r.status,
         workingDays: r.working_days,
+        currency: r.currency,
+        localizationPack: r.localization_pack,
         lines: own.filter((l) => l.kind === 'pay').length,
         refused: own.filter((l) => l.status === 'refused').length,
         totals: totalsOf(own),
@@ -3558,7 +3861,7 @@ export const runSheet = defineQuery({
   handler: async (ctx, input): Promise<HrRunSheet> => {
     const run = await ctx.trx
       .selectFrom('ludy_hr.payroll_run')
-      .select(['id', 'legal_entity_id', 'month', 'status', 'working_days', 'approved_at', 'approval'])
+      .select(['id', 'legal_entity_id', 'month', 'status', 'working_days', 'currency', 'localization_pack', 'approved_at', 'approval'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.runId)
       .executeTakeFirst();
@@ -3674,7 +3977,7 @@ export const runSheet = defineQuery({
         if (used?.contract_type === 'fixed_term' && l.status === 'refused' && parsedLineInputs.contractTermMonths === null) {
           flags.push('fixed_term_months_missing');
         }
-        if (first) {
+        if (first && run.localization_pack !== 'global') {
           try {
             const leaveBalance = computeAnnualLeaveBalance(
               {
@@ -3718,11 +4021,16 @@ export const runSheet = defineQuery({
       };
     });
     const stored = run.approval as { rules?: HrRuleView[] } | null;
-    const { used, blocking } = draft ? rulesOfLines(lines) : { used: stored?.rules ?? [], blocking: [] as HrRuleView[] };
+    const { used, blocking } =
+      run.localization_pack === 'global'
+        ? { used: [] as HrRuleView[], blocking: [] as HrRuleView[] }
+        : draft
+          ? rulesOfLines(lines)
+          : { used: stored?.rules ?? [], blocking: [] as HrRuleView[] };
     const obstacles: HrRunSheet['obstacles'] = [];
     if (lines.length === 0) obstacles.push('no_lines');
     if (lines.some((l) => l.status === 'refused')) obstacles.push('refused_lines');
-    if (blocking.length > 0) obstacles.push('rules_commentary');
+    if (run.localization_pack !== 'global' && blocking.length > 0) obstacles.push('rules_commentary');
     return {
       run: {
         id: run.id,
@@ -3731,6 +4039,8 @@ export const runSheet = defineQuery({
         month: run.month,
         status: run.status,
         workingDays: run.working_days,
+        currency: run.currency,
+        localizationPack: run.localization_pack,
         approvedAt: run.approved_at === null ? null : new Date(run.approved_at).toISOString(),
       },
       lines: views,
@@ -3760,7 +4070,7 @@ export const linePayslip = defineQuery({
       .executeTakeFirst();
     if (!line) throw lineNotFound();
     if (line.kind !== 'pay' || line.status !== 'calculated' || line.breakdown === null) throw new DomainError('HR_NO_PAYSLIP', 422, 'Dòng này chưa có phiếu lương (chưa tính được hoặc là dòng điều chỉnh)');
-    const run = await ctx.trx.selectFrom('ludy_hr.payroll_run').select(['id', 'legal_entity_id', 'month', 'status']).where('org_id', '=', ctx.orgId).where('id', '=', line.run_id).executeTakeFirstOrThrow();
+    const run = await ctx.trx.selectFrom('ludy_hr.payroll_run').select(['id', 'legal_entity_id', 'month', 'status', 'currency', 'localization_pack']).where('org_id', '=', ctx.orgId).where('id', '=', line.run_id).executeTakeFirstOrThrow();
     const employee = await ctx.trx.selectFrom('ludy_hr.payroll_employee').select('display_name').where('org_id', '=', ctx.orgId).where('id', '=', line.employee_id).executeTakeFirstOrThrow();
     const figures = figuresOfLine(line as StoredLine);
     if (!figures) throw new DomainError('HR_NO_PAYSLIP', 422, 'Dòng này chưa có phiếu lương');
@@ -3769,6 +4079,8 @@ export const linePayslip = defineQuery({
       runId: run.id,
       month: run.month,
       status: run.status,
+      currency: run.currency,
+      localizationPack: run.localization_pack,
       employerName: await employerName(ctx, run.legal_entity_id),
       employeeName: employee.display_name,
       figures,

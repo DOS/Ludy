@@ -341,6 +341,19 @@ export function requireKnownBank(code: string | null | undefined): void {
   if (code !== null && code !== undefined && !isBankCode(code)) throw new DomainError('HR_BANK_UNKNOWN', 422, 'Ngân hàng này chưa có trong danh sách');
 }
 
+// Global Mode organizations may record any valid bank/BIC/SWIFT/routing identifier matching zHrBankCode
+// without being restricted to Vietnam's VN_BANKS allowlist (#11626); Vietnam organizations keep strict VN_BANKS validation.
+export async function requireKnownBankForOrg(ctx: Ctx, code: string | null | undefined): Promise<void> {
+  if (code === null || code === undefined) return;
+  const tenant = await ctx.trx
+    .selectFrom('ludy_kernel.tenant')
+    .select('localization_pack')
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  if (tenant?.localization_pack === 'global') return;
+  requireKnownBank(code);
+}
+
 // An employee row, locked for the change that follows. An erased one cannot be changed any more.
 export async function loadEmployee(ctx: Ctx, employeeId: string, options: { allowErased?: boolean } = {}) {
   const row = await ctx.trx
@@ -432,7 +445,7 @@ export const employeeAdd = defineCommand({
   ],
   handler: async (ctx, input): Promise<HrWritten> => {
     const userId = userOf(ctx.actor);
-    requireKnownBank(input.bankCode);
+    await requireKnownBankForOrg(ctx, input.bankCode);
     const legalEntityId = await resolveEntity(ctx, input.legalEntityId);
     const dept = input.departmentId === undefined ? null : await resolveDepartment(ctx, input.departmentId, legalEntityId);
     const homeLocation =
@@ -550,7 +563,7 @@ export const employeeEdit = defineCommand({
     // A former employee's record is kept as it is for the retention: no change, and no clearing of the numbers, the name or the address; the owner's erasure is the way out. The one
     // exceptions are what a leaver still needs: for the declarations (#2533) the birth date, the tax code and the insurance number, and for paying what is still owed (a final month, a
     // refund) the account number and the bank (#2905); all audited like any edit. An erased person is refused by loadEmployee before this point.
-    requireKnownBank(input.bankCode);
+    await requireKnownBankForOrg(ctx, input.bankCode);
     const employee = await loadEmployee(ctx, input.employeeId);
     if (
       employee.status !== 'active' &&

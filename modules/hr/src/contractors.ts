@@ -29,7 +29,7 @@ import {
   OWNERS,
   assertLegalEntityAllowed,
   legalEntityScopeSql,
-  requireKnownBank,
+  requireKnownBankForOrg,
   resolveEntity,
   retentionEnds,
   userOf,
@@ -141,7 +141,7 @@ export const contractorCreate = defineCommand({
   handler: async (ctx, input): Promise<HrContractorWriteResult> => {
     const userId = userOf(ctx.actor);
     if (input.bankCode !== undefined) {
-      requireKnownBank(input.bankCode);
+      await requireKnownBankForOrg(ctx, input.bankCode);
     }
     const legalEntityId = await resolveEntity(ctx, input.legalEntityId);
     await assertLegalEntityAllowed(ctx, legalEntityId);
@@ -232,7 +232,7 @@ export const contractorUpdate = defineCommand({
   ],
   handler: async (ctx, input): Promise<HrContractorWriteResult> => {
     if (input.bankCode !== undefined) {
-      requireKnownBank(input.bankCode);
+      await requireKnownBankForOrg(ctx, input.bankCode);
     }
     const contractor = await loadContractorForWrite(ctx, input.contractorId);
     if (

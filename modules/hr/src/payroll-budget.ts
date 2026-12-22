@@ -58,8 +58,11 @@ import {
   calculateBudgetVariance,
   calculateEmployerStatutoryBurden,
   calculatePayrollRevenueRatio,
+  formatPayrollAmount,
   money,
+  payrollCurrencyMinorUnits,
   projectPayrollCashOutflow,
+  roundPayrollAmount,
   simulateHireImpact,
   vietnamPublicHolidays,
   type BudgetForecastActiveEmployee,
@@ -467,7 +470,14 @@ export const budgetPlanList = defineQuery({
       .execute();
 
     const plans = await hydrateBudgetPlans(ctx.trx, ctx.orgId, rows as RawBudgetPlanRow[]);
-    return { legalEntityId, fiscalYear, plans };
+    const tenantLocale = await readBudgetTenantLocale(ctx.trx, ctx.orgId);
+    return {
+      legalEntityId,
+      fiscalYear,
+      currency: tenantLocale.baseCurrency,
+      localizationPack: tenantLocale.localizationPack,
+      plans,
+    };
   },
 });
 
@@ -741,7 +751,10 @@ export const budgetPlanSeedBaseline = defineCommand({
     const callerUserId = userOf(ctx.actor);
     const legalEntityId = await resolveEntity(ctx, input.legalEntityId);
     await assertLegalEntityAllowed(ctx, legalEntityId);
-    const employerBurdenIncluded = input.employerBurdenIncluded ?? true;
+    const tenantLocale = await readBudgetTenantLocale(ctx.trx, ctx.orgId);
+    const isGlobal = tenantLocale.localizationPack === 'global';
+    const minorUnits = payrollCurrencyMinorUnits(tenantLocale.baseCurrency);
+    const employerBurdenIncluded = input.employerBurdenIncluded ?? !isGlobal;
     const overwriteExisting = input.overwriteExisting ?? false;
     const growthBufferPct = input.growthBufferPct ? money(input.growthBufferPct) : ZERO;
     const note = normalizeNote(input.note);
@@ -826,10 +839,10 @@ export const budgetPlanSeedBaseline = defineCommand({
       throw baselineSourceRequired();
     }
 
-    const bufferedMonthlyCap = baseMonthlyCap
-      .times(PERCENT_SCALE.plus(growthBufferPct))
-      .div(PERCENT_SCALE)
-      .toDecimalPlaces(0);
+    const bufferedMonthlyCap = roundPayrollAmount(
+      baseMonthlyCap.times(PERCENT_SCALE.plus(growthBufferPct)).div(PERCENT_SCALE),
+      minorUnits,
+    );
     assertFitsNumeric18_2(bufferedMonthlyCap);
     const baselineMonthlyCapVnd = bufferedMonthlyCap.toFixed(2);
     const targetRevNorm =
@@ -844,7 +857,7 @@ export const budgetPlanSeedBaseline = defineCommand({
     let annualCapVnd = baselineMonthlyCapVnd;
     let annualTargetRevVnd: string | null = targetRevNorm;
     if (input.mode === 'annual_org') {
-      const annualCap = bufferedMonthlyCap.times(MONTHS_PER_YEAR).toDecimalPlaces(0);
+      const annualCap = roundPayrollAmount(bufferedMonthlyCap.times(MONTHS_PER_YEAR), minorUnits);
       assertFitsNumeric18_2(annualCap);
       annualCapVnd = annualCap.toFixed(2);
       if (targetRevNorm !== null) {
@@ -964,6 +977,8 @@ export const budgetPlanSeedBaseline = defineCommand({
     return {
       legalEntityId,
       fiscalYear: input.fiscalYear,
+      currency: tenantLocale.baseCurrency,
+      localizationPack: tenantLocale.localizationPack,
       sourceKind,
       sourcePayrollRunMonth,
       baselineMonthlyCapVnd,
@@ -1614,6 +1629,30 @@ function dongStr(val: ReturnType<typeof money>): string {
   return val.toDecimalPlaces(0).toFixed(0);
 }
 
+function fmtBudgetAmount(val: ReturnType<typeof money>, minorUnits: number): string {
+  if (minorUnits === 0) return dongStr(val);
+  return formatPayrollAmount(val, minorUnits);
+}
+
+function roundBudgetAmount(val: ReturnType<typeof money>, minorUnits: number): ReturnType<typeof money> {
+  return minorUnits === 0 ? val.toDecimalPlaces(0) : roundPayrollAmount(val, minorUnits);
+}
+
+async function readBudgetTenantLocale(
+  trx: Trx,
+  orgId: string,
+): Promise<{ baseCurrency: string; localizationPack: 'vn' | 'global' }> {
+  const row = await trx
+    .selectFrom('ludy_kernel.tenant')
+    .select(['base_currency', 'localization_pack'])
+    .where('org_id', '=', orgId)
+    .executeTakeFirst();
+  return {
+    baseCurrency: row?.base_currency ?? 'VND',
+    localizationPack: row?.localization_pack === 'global' ? 'global' : 'vn',
+  };
+}
+
 function isSafeBudgetForbiddenTerm(raw: string): boolean {
   const trimmed = raw.trim();
   if (trimmed.length < 2 || trimmed === HR_ERASED_NAME) return false;
@@ -1730,7 +1769,7 @@ async function loadReadOnlyFinanceBridge(
 ): Promise<ResolvedFinanceData> {
   const tenant = await ctx.trx
     .selectFrom('ludy_kernel.tenant')
-    .select(['status', 'apps_off', 'base_currency'])
+    .select(['status', 'apps_off', 'base_currency', 'localization_pack'])
     .where('org_id', '=', ctx.orgId)
     .executeTakeFirst();
 
@@ -1738,7 +1777,7 @@ async function loadReadOnlyFinanceBridge(
     !tenant ||
     tenant.status !== 'active' ||
     tenant.apps_off.includes('finance') ||
-    tenant.base_currency !== 'VND'
+    (tenant.localization_pack !== 'global' && tenant.base_currency !== 'VND')
   ) {
     return {
       financeAppEnabled: false,
@@ -1747,6 +1786,9 @@ async function loadReadOnlyFinanceBridge(
       ytdLedgerRevenueVnd: null,
     };
   }
+
+  const minorUnits = payrollCurrencyMinorUnits(tenant.base_currency);
+  const fmt = (val: ReturnType<typeof money>) => fmtBudgetAmount(val, minorUnits);
 
   const startMonthNum = Number(startMonth.slice(5, 7));
   const needsFirstHalfOverview = startMonthNum > 6;
@@ -1785,7 +1827,7 @@ async function loadReadOnlyFinanceBridge(
     // Keep negative net revenue months (sales returns/deductions) so ytdLedgerRevenueVnd sums accurately;
     // ratio calculations separately require a strictly positive revenue denominator.
     if (!rev.isZero()) {
-      monthlyRevenueByMonth.set(m.month, dongStr(rev));
+      monthlyRevenueByMonth.set(m.month, fmt(rev));
     }
   }
 
@@ -1797,9 +1839,9 @@ async function loadReadOnlyFinanceBridge(
       ytdSum = ytdSum.plus(money(revStr));
     }
   }
-  const ytdLedgerRevenueVnd = ytdSum.greaterThan(ZERO) ? dongStr(ytdSum) : null;
+  const ytdLedgerRevenueVnd = ytdSum.greaterThan(ZERO) ? fmt(ytdSum) : null;
 
-  const cashBalanceVnd = overview.empty ? null : dongStr(money(overview.cash.amount));
+  const cashBalanceVnd = overview.empty ? null : fmt(money(overview.cash.amount));
 
   return {
     financeAppEnabled: true,
@@ -1822,6 +1864,7 @@ function resolveScopePlanForMonth(
   scopeType: HrBudgetScopeTypeValue,
   scopeId: string | null,
   month: string,
+  minorUnits = 0,
 ): ScopePlanResolution {
   const fy = Number(month.slice(0, 4));
   const matching = plans.filter((p) => {
@@ -1845,24 +1888,25 @@ function resolveScopePlanForMonth(
     };
   }
 
+  const fmt = (val: ReturnType<typeof money>) => fmtBudgetAmount(val, minorUnits);
   const monthlyCap =
     exactMonth !== undefined
-      ? money(exactMonth.payroll_cap_vnd).toDecimalPlaces(0)
-      : money(chosen.payroll_cap_vnd).div(MONTHS_PER_YEAR).toDecimalPlaces(0);
+      ? roundBudgetAmount(money(exactMonth.payroll_cap_vnd), minorUnits)
+      : roundBudgetAmount(money(chosen.payroll_cap_vnd).div(MONTHS_PER_YEAR), minorUnits);
 
   let monthlyTargetRev: string | null = null;
   let annualTargetRev: string | null = null;
   if (exactMonth?.target_revenue_vnd !== null && exactMonth?.target_revenue_vnd !== undefined) {
-    const mRev = money(exactMonth.target_revenue_vnd).toDecimalPlaces(0);
+    const mRev = roundBudgetAmount(money(exactMonth.target_revenue_vnd), minorUnits);
     if (mRev.greaterThan(ZERO)) {
-      monthlyTargetRev = dongStr(mRev);
-      annualTargetRev = dongStr(mRev.times(MONTHS_PER_YEAR));
+      monthlyTargetRev = fmt(mRev);
+      annualTargetRev = fmt(mRev.times(MONTHS_PER_YEAR));
     }
   } else if (annual?.target_revenue_vnd !== null && annual?.target_revenue_vnd !== undefined) {
-    const aRev = money(annual.target_revenue_vnd).toDecimalPlaces(0);
+    const aRev = roundBudgetAmount(money(annual.target_revenue_vnd), minorUnits);
     if (aRev.greaterThan(ZERO)) {
-      annualTargetRev = dongStr(aRev);
-      monthlyTargetRev = dongStr(aRev.div(MONTHS_PER_YEAR).toDecimalPlaces(0));
+      annualTargetRev = fmt(aRev);
+      monthlyTargetRev = fmt(roundBudgetAmount(aRev.div(MONTHS_PER_YEAR), minorUnits));
     }
   }
 
@@ -1870,7 +1914,7 @@ function resolveScopePlanForMonth(
     exactMonth?.target_payroll_pct_of_revenue ?? annual?.target_payroll_pct_of_revenue ?? null;
 
   return {
-    monthlyCapVnd: dongStr(monthlyCap),
+    monthlyCapVnd: fmt(monthlyCap),
     monthlyTargetRevenueVnd: monthlyTargetRev,
     annualTargetRevenueVnd: annualTargetRev,
     targetPayrollPctOfRevenue: targetPct !== null ? money(targetPct).toDecimalPlaces(2).toFixed(2) : null,
@@ -2033,12 +2077,18 @@ async function computeBudgetForecastSnapshotInner(
 ): Promise<ComputedBudgetForecastInternal> {
   const legalEntityId = await resolveEntity(ctx, options.legalEntityId);
   await assertLegalEntityAllowed(ctx, legalEntityId);
+  const tenantLocale = await readBudgetTenantLocale(ctx.trx, ctx.orgId);
+  const currency = tenantLocale.baseCurrency;
+  const localizationPack = tenantLocale.localizationPack;
+  const isGlobal = localizationPack === 'global';
+  const minorUnits = payrollCurrencyMinorUnits(currency);
+  const fmt = (val: ReturnType<typeof money>) => fmtBudgetAmount(val, minorUnits);
 
   const startMonth = options.startMonth ?? currentVietnamMonth();
   const horizonMonths = options.horizonMonths ?? 6;
-  const includeTetAccrual = options.includeTetAccrual ?? true;
+  const includeTetAccrual = isGlobal ? false : (options.includeTetAccrual ?? true);
   const tetBonusMonths = options.tetBonusMonths ?? '1';
-  const includeUnionFee = options.includeUnionFee ?? true;
+  const includeUnionFee = isGlobal ? false : (options.includeUnionFee ?? true);
   const includePendingOffers = options.includePendingOffers ?? true;
   const includePlannedHeadcount = options.includePlannedHeadcount ?? true;
 
@@ -2057,8 +2107,9 @@ async function computeBudgetForecastSnapshotInner(
   const allRelevantMonths = [...prior3Months, ...horizonMonthKeys];
   const touchedFiscalYears = [...new Set(horizonMonthKeys.map((ym) => Number(ym.slice(0, 4))))];
   const planFiscalYears = [...new Set(allRelevantMonths.map((ym) => Number(ym.slice(0, 4))))];
-  const tetPayoutMonths =
-    options.tetPayoutMonth !== undefined
+  const tetPayoutMonths = isGlobal
+    ? []
+    : options.tetPayoutMonth !== undefined
       ? options.tetPayoutMonth !== null
         ? [options.tetPayoutMonth]
         : []
@@ -2649,8 +2700,8 @@ async function computeBudgetForecastSnapshotInner(
       ) {
         scheduledRaises.push({
           effectiveOn: d,
-          newMonthlyGrossVnd: dongStr(nextGross),
-          newInsurableMonthlyGrossVnd: dongStr(nextIns),
+          newMonthlyGrossVnd: fmt(nextGross),
+          newInsurableMonthlyGrossVnd: fmt(nextIns),
           insured: nextInsured,
           region: nextRegion,
         });
@@ -2677,19 +2728,23 @@ async function computeBudgetForecastSnapshotInner(
       const grossDelta = params.nextGross.minus(params.prevGross);
       const beforeBurden = calculateEmployerStatutoryBurden({
         month: params.effectiveOn.slice(0, 7),
-        monthlyGrossVnd: dongStr(params.prevInsurable),
+        monthlyGrossVnd: fmt(params.prevInsurable),
         region: params.prevRegion,
         insured: params.prevInsured,
         isForeign: emp.is_foreign,
         includeUnionFee,
+        localizationPack,
+        currency,
       });
       const afterBurden = calculateEmployerStatutoryBurden({
         month: params.effectiveOn.slice(0, 7),
-        monthlyGrossVnd: dongStr(params.nextInsurable),
+        monthlyGrossVnd: fmt(params.nextInsurable),
         region: params.nextRegion,
         insured: params.nextInsured,
         isForeign: emp.is_foreign,
         includeUnionFee,
+        localizationPack,
+        currency,
       });
       const costDelta = params.nextGross
         .plus(money(afterBurden.employerBurdenTotalVnd))
@@ -2708,8 +2763,8 @@ async function computeBudgetForecastSnapshotInner(
         workLocationId: emp.home_location_id,
         workLocationName: emp.home_location_id ? (locNameMap.get(emp.home_location_id) ?? null) : null,
         effectiveOn: params.effectiveOn,
-        monthlyGrossDeltaVnd: dongStr(grossDelta),
-        monthlyEmployerCostDeltaVnd: dongStr(costDelta),
+        monthlyGrossDeltaVnd: fmt(grossDelta),
+        monthlyEmployerCostDeltaVnd: fmt(costDelta),
         status: params.status,
       });
     };
@@ -2792,19 +2847,23 @@ async function computeBudgetForecastSnapshotInner(
           raiseMonths.add(stepUpDate.slice(0, 7));
           const beforeBurden = calculateEmployerStatutoryBurden({
             month: stepUpDate.slice(0, 7),
-            monthlyGrossVnd: dongStr(beforeInsurable),
+            monthlyGrossVnd: fmt(beforeInsurable),
             region: regionOnDate(probEnd),
             insured: insuredOnDate(probEnd),
             isForeign: emp.is_foreign,
             includeUnionFee,
+            localizationPack,
+            currency,
           });
           const afterBurden = calculateEmployerStatutoryBurden({
             month: stepUpDate.slice(0, 7),
-            monthlyGrossVnd: dongStr(afterInsurable),
+            monthlyGrossVnd: fmt(afterInsurable),
             region: regionOnDate(stepUpDate),
             insured: insuredOnDate(stepUpDate),
             isForeign: emp.is_foreign,
             includeUnionFee,
+            localizationPack,
+            currency,
           });
           committedPipeline.push({
             itemKind: 'probation_step_up',
@@ -2822,8 +2881,8 @@ async function computeBudgetForecastSnapshotInner(
               ? (locNameMap.get(emp.home_location_id) ?? null)
               : null,
             effectiveOn: stepUpDate,
-            monthlyGrossDeltaVnd: dongStr(afterGross.minus(beforeGross)),
-            monthlyEmployerCostDeltaVnd: dongStr(
+            monthlyGrossDeltaVnd: fmt(afterGross.minus(beforeGross)),
+            monthlyEmployerCostDeltaVnd: fmt(
               afterGross
                 .plus(money(afterBurden.employerBurdenTotalVnd))
                 .minus(beforeGross.plus(money(beforeBurden.employerBurdenTotalVnd))),
@@ -2840,11 +2899,13 @@ async function computeBudgetForecastSnapshotInner(
       const exitInsurable = insurableGrossOnDate(endedOn);
       const exitBurden = calculateEmployerStatutoryBurden({
         month: endedOn.slice(0, 7),
-        monthlyGrossVnd: dongStr(exitInsurable),
+        monthlyGrossVnd: fmt(exitInsurable),
         region: regionOnDate(endedOn),
         insured: insuredOnDate(endedOn),
         isForeign: emp.is_foreign,
         includeUnionFee,
+        localizationPack,
+        currency,
       });
       committedPipeline.push({
         itemKind: 'scheduled_exit',
@@ -2860,8 +2921,8 @@ async function computeBudgetForecastSnapshotInner(
         workLocationId: emp.home_location_id,
         workLocationName: emp.home_location_id ? (locNameMap.get(emp.home_location_id) ?? null) : null,
         effectiveOn: endedOn,
-        monthlyGrossDeltaVnd: dongStr(exitGross.negated()),
-        monthlyEmployerCostDeltaVnd: dongStr(
+        monthlyGrossDeltaVnd: fmt(exitGross.negated()),
+        monthlyEmployerCostDeltaVnd: fmt(
           exitGross.plus(money(exitBurden.employerBurdenTotalVnd)).negated(),
         ),
         status: emp.status,
@@ -2871,8 +2932,8 @@ async function computeBudgetForecastSnapshotInner(
     scopedEmployees.push({
       forecast: {
         id: emp.id,
-        monthlyGrossVnd: dongStr(baseGross),
-        insurableMonthlyGrossVnd: dongStr(baseInsurableGross),
+        monthlyGrossVnd: fmt(baseGross),
+        insurableMonthlyGrossVnd: fmt(baseInsurableGross),
         region,
         insured,
         isForeign: emp.is_foreign,
@@ -2900,9 +2961,10 @@ async function computeBudgetForecastSnapshotInner(
   const scopedOffers: ScopedOffer[] = [];
   for (const offer of offersRaw) {
     const startOn = isoDate(offer.start_on);
-    const fullGross = money(offer.offered_base_wage)
-      .plus(money(offer.allowances_wage ?? '0'))
-      .toDecimalPlaces(0);
+    const fullGross = roundBudgetAmount(
+      money(offer.offered_base_wage).plus(money(offer.allowances_wage ?? '0')),
+      minorUnits,
+    );
     const probationMonths =
       offer.probation_months !== null && offer.probation_months > 0
         ? Math.min(12, offer.probation_months)
@@ -2911,10 +2973,11 @@ async function computeBudgetForecastSnapshotInner(
       probationMonths > 0 ? computeSuggestedProbationEndOn(startOn, probationMonths) : null;
     let probationMonthlyGrossVnd: string | null = null;
     if (probationMonths > 0 && offer.probation_wage !== null) {
-      const probGross = money(offer.probation_wage)
-        .plus(money(offer.allowances_wage ?? '0'))
-        .toDecimalPlaces(0);
-      probationMonthlyGrossVnd = dongStr(probGross);
+      const probGross = roundBudgetAmount(
+        money(offer.probation_wage).plus(money(offer.allowances_wage ?? '0')),
+        minorUnits,
+      );
+      probationMonthlyGrossVnd = fmt(probGross);
     }
     const region = normalizeRegion(offer.opening_region);
     const insured = offer.contract_type !== 'none';
@@ -2923,10 +2986,12 @@ async function computeBudgetForecastSnapshotInner(
 
     const offerBurden = calculateEmployerStatutoryBurden({
       month: startOn.slice(0, 7) < startMonth ? startMonth : startOn.slice(0, 7),
-      monthlyGrossVnd: dongStr(fullGross),
+      monthlyGrossVnd: fmt(fullGross),
       region,
       insured,
       includeUnionFee,
+      localizationPack,
+      currency,
     });
 
     committedPipeline.push({
@@ -2941,7 +3006,7 @@ async function computeBudgetForecastSnapshotInner(
       workLocationId: null,
       workLocationName: null,
       effectiveOn: startOn,
-      monthlyGrossDeltaVnd: dongStr(fullGross),
+      monthlyGrossDeltaVnd: fmt(fullGross),
       monthlyEmployerCostDeltaVnd: offerBurden.employerTotalCostVnd,
       status: offer.status,
     });
@@ -2950,7 +3015,7 @@ async function computeBudgetForecastSnapshotInner(
       forecast: {
         id: offer.id,
         startOn,
-        monthlyGrossVnd: dongStr(fullGross),
+        monthlyGrossVnd: fmt(fullGross),
         probationMonthlyGrossVnd,
         region,
         probationMonths,
@@ -3089,9 +3154,9 @@ async function computeBudgetForecastSnapshotInner(
               headcount: unfilled,
               plannedStartMonth: ym,
               plannedEndMonth: ym,
-              monthlyGrossVnd: dongStr(money(hc.planned_monthly_gross_vnd)),
+              monthlyGrossVnd: fmt(money(hc.planned_monthly_gross_vnd)),
               region: 'I',
-              insured: true,
+              insured: !isGlobal,
             },
             headcountLineId: hc.id,
             fiscalYear: ymFy,
@@ -3111,12 +3176,12 @@ async function computeBudgetForecastSnapshotInner(
   // Resolve org monthly budget cap map across horizon months.
   const orgCapByMonth: Record<string, string> = {};
   for (const ym of horizonMonthKeys) {
-    const resolved = resolveScopePlanForMonth(plansRaw, 'org', null, ym);
+    const resolved = resolveScopePlanForMonth(plansRaw, 'org', null, ym, minorUnits);
     if (resolved.monthlyCapVnd !== null) {
       orgCapByMonth[ym] = resolved.monthlyCapVnd;
     }
   }
-  const startMonthOrgPlan = resolveScopePlanForMonth(plansRaw, 'org', null, startMonth);
+  const startMonthOrgPlan = resolveScopePlanForMonth(plansRaw, 'org', null, startMonth, minorUnits);
 
   const orgProjection = projectPayrollCashOutflow({
     startMonth,
@@ -3129,6 +3194,8 @@ async function computeBudgetForecastSnapshotInner(
     tetBonusMonths,
     includeUnionFee,
     monthlyBudgetCapByMonth: orgCapByMonth,
+    localizationPack,
+    currency,
   });
 
   // Aggregate actual payroll_run totals by month (preferring locked runs over draft runs).
@@ -3186,7 +3253,7 @@ async function computeBudgetForecastSnapshotInner(
     }
     if (!matchedAny) return { totalVnd: null, status: 'none' };
     const clamped = total.isNegative() ? ZERO : total;
-    return { totalVnd: dongStr(clamped), status };
+    return { totalVnd: fmt(clamped), status };
   };
 
   // Build scope variance helper for org, department, and branch scopes.
@@ -3204,7 +3271,7 @@ async function computeBudgetForecastSnapshotInner(
       ? money(month0.activeGrossVnd).plus(money(month0.activeEmployerBurdenVnd))
       : money(month0.activeGrossVnd);
     const actualPayrollVnd =
-      runActual.totalVnd !== null ? runActual.totalVnd : dongStr(activeRunRate);
+      runActual.totalVnd !== null ? runActual.totalVnd : fmt(activeRunRate);
     const actualSource: HrBudgetScopeVariance['actualSource'] =
       runActual.status === 'locked'
         ? 'locked_run'
@@ -3222,8 +3289,9 @@ async function computeBudgetForecastSnapshotInner(
     const variance = calculateBudgetVariance({
       budgetCapVnd: plan.monthlyCapVnd ?? '0',
       actualPayrollVnd,
-      committedOffersVnd: dongStr(committedOffers),
-      plannedHiresVnd: dongStr(plannedHires),
+      committedOffersVnd: fmt(committedOffers),
+      plannedHiresVnd: fmt(plannedHires),
+      currency,
     });
 
     const hasBudget = plan.monthlyCapVnd !== null && money(plan.monthlyCapVnd).greaterThan(ZERO);
@@ -3274,7 +3342,7 @@ async function computeBudgetForecastSnapshotInner(
   const departmentSplits: HrBudgetScopeVariance[] = [];
   if (activeDepts.length > 0) {
     for (const dept of activeDepts) {
-      const deptPlan = resolveScopePlanForMonth(plansRaw, 'department', dept.id, startMonth);
+      const deptPlan = resolveScopePlanForMonth(plansRaw, 'department', dept.id, startMonth, minorUnits);
       scopeEmployerBurdenByKey.set(`department:${dept.id}`, deptPlan.employerBurdenIncluded);
       const deptEmployees = scopedEmployees.filter((e) => e.departmentId === dept.id);
       const deptOffers = scopedOffers.filter((o) => o.departmentId === dept.id);
@@ -3287,6 +3355,8 @@ async function computeBudgetForecastSnapshotInner(
         plannedHires: deptPlanned.map((h) => h.forecast),
         includeTetAccrual: false,
         includeUnionFee,
+        localizationPack,
+        currency,
       });
       const deptApproved = headcountLinesRaw
         .filter((hc) => hc.fiscal_year === fiscalYear && hc.department_id === dept.id)
@@ -3312,7 +3382,7 @@ async function computeBudgetForecastSnapshotInner(
   const branchSplits: HrBudgetScopeVariance[] = [];
   if (activeLocs.length > 0) {
     for (const loc of activeLocs) {
-      const locPlan = resolveScopePlanForMonth(plansRaw, 'work_location', loc.id, startMonth);
+      const locPlan = resolveScopePlanForMonth(plansRaw, 'work_location', loc.id, startMonth, minorUnits);
       scopeEmployerBurdenByKey.set(`work_location:${loc.id}`, locPlan.employerBurdenIncluded);
       const locEmployees = scopedEmployees.filter((e) => e.workLocationId === loc.id);
       const locPlanned = scopedPlannedHires.filter((h) => h.workLocationId === loc.id);
@@ -3324,6 +3394,8 @@ async function computeBudgetForecastSnapshotInner(
         plannedHires: locPlanned.map((h) => h.forecast),
         includeTetAccrual: false,
         includeUnionFee,
+        localizationPack,
+        currency,
       });
       const locApproved = headcountLinesRaw
         .filter((hc) => hc.fiscal_year === fiscalYear && hc.work_location_id === loc.id)
@@ -3366,12 +3438,12 @@ async function computeBudgetForecastSnapshotInner(
     let manualYtd = ZERO;
     for (let m = 1; m <= startMonthNum; m += 1) {
       const ym = `${String(fiscalYear).padStart(4, '0')}-${String(m).padStart(2, '0')}`;
-      const mTarget = resolveScopePlanForMonth(plansRaw, 'org', null, ym).monthlyTargetRevenueVnd;
+      const mTarget = resolveScopePlanForMonth(plansRaw, 'org', null, ym, minorUnits).monthlyTargetRevenueVnd;
       if (mTarget !== null && money(mTarget).greaterThan(ZERO)) {
         manualYtd = manualYtd.plus(money(mTarget));
       }
     }
-    ytdRevenueVnd = manualYtd.greaterThan(ZERO) ? dongStr(manualYtd) : startMonthOrgPlan.monthlyTargetRevenueVnd;
+    ytdRevenueVnd = manualYtd.greaterThan(ZERO) ? fmt(manualYtd) : startMonthOrgPlan.monthlyTargetRevenueVnd;
   }
 
   const ratioResult =
@@ -3380,6 +3452,7 @@ async function computeBudgetForecastSnapshotInner(
           payrollCostVnd: currentMonthVariance.actualPlusCommittedVnd,
           revenueVnd: monthlyRevenueVnd,
           targetPayrollPctOfRevenue: startMonthOrgPlan.targetPayrollPctOfRevenue,
+          currency,
         })
       : null;
 
@@ -3390,7 +3463,7 @@ async function computeBudgetForecastSnapshotInner(
   let priorRevMonthsCount = 0;
   let priorPairMonthsCount = 0;
   for (const pm of prior3Months) {
-    const pmPlan = resolveScopePlanForMonth(plansRaw, 'org', null, pm);
+    const pmPlan = resolveScopePlanForMonth(plansRaw, 'org', null, pm, minorUnits);
     const pmLedgerRev = financeData.financeAppEnabled
       ? (financeData.monthlyRevenueByMonth.get(pm) ?? null)
       : null;
@@ -3412,7 +3485,7 @@ async function computeBudgetForecastSnapshotInner(
   }
 
   const prior3MonthAvgRevenueVnd =
-    priorRevMonthsCount > 0 ? dongStr(priorRevSum.div(priorRevMonthsCount).toDecimalPlaces(0)) : null;
+    priorRevMonthsCount > 0 ? fmt(roundBudgetAmount(priorRevSum.div(priorRevMonthsCount), minorUnits)) : null;
   const prior3MonthAvgPayrollPct =
     priorPairMonthsCount > 0 && priorPairRevSum.greaterThan(ZERO)
       ? priorPayrollSum.times(PERCENT_SCALE).div(priorPairRevSum).toDecimalPlaces(2).toFixed(2)
@@ -3447,8 +3520,9 @@ async function computeBudgetForecastSnapshotInner(
     if (refRev.greaterThan(money(monthlyRevenueVnd))) {
       exceedsTargetRatio = calculatePayrollRevenueRatio({
         payrollCostVnd: currentMonthVariance.actualPlusCommittedVnd,
-        revenueVnd: dongStr(refRev),
+        revenueVnd: fmt(refRev),
         targetPayrollPctOfRevenue: startMonthOrgPlan.targetPayrollPctOfRevenue,
+        currency,
       }).exceedsTarget;
     }
   }
@@ -3480,7 +3554,7 @@ async function computeBudgetForecastSnapshotInner(
     : monthlyRevenueVnd;
 
   const enrichedMonths: HrBudgetForecastMonth[] = orgProjection.months.map((m, idx) => {
-    const monthPlan = resolveScopePlanForMonth(plansRaw, 'org', null, m.month);
+    const monthPlan = resolveScopePlanForMonth(plansRaw, 'org', null, m.month, minorUnits);
     const runActual = computeRunActualForMonth(m.month, monthPlan.employerBurdenIncluded);
     const mLedgerRev = financeData.financeAppEnabled
       ? (financeData.monthlyRevenueByMonth.get(m.month) ?? null)
@@ -3494,11 +3568,12 @@ async function computeBudgetForecastSnapshotInner(
         ? calculatePayrollRevenueRatio({
             payrollCostVnd: m.totalCashOutflowVnd,
             revenueVnd: monthRev,
+            currency,
           }).payrollPctOfRevenue
         : null;
     const adjustedBudgetVarianceVnd =
       m.budgetCapVnd !== null && !monthPlan.employerBurdenIncluded
-        ? dongStr(
+        ? fmt(
             money(m.budgetCapVnd).minus(money(m.totalGrossVnd).plus(money(m.tetPayoutCliffVnd))),
           )
         : m.budgetVarianceVnd;
@@ -3543,8 +3618,8 @@ async function computeBudgetForecastSnapshotInner(
         cashCliffs60d.push({
           month: m.month,
           projectedOutflowVnd: m.totalCashOutflowVnd,
-          baselineMonthlyOutflowVnd: dongStr(baselineMonthlyOutflow),
-          spikeVnd: dongStr(spike.greaterThan(ZERO) ? spike : outflow),
+          baselineMonthlyOutflowVnd: fmt(baselineMonthlyOutflow),
+          spikeVnd: fmt(spike.greaterThan(ZERO) ? spike : outflow),
           spikePct: pctSpike !== null ? pctSpike.toDecimalPlaces(2).toFixed(2) : null,
           reasons,
         });
@@ -3607,7 +3682,7 @@ async function computeBudgetForecastSnapshotInner(
     orgBurdenActual0.totalVnd !== null
       ? money(orgBurdenActual0.totalVnd)
       : money(month0.activeGrossVnd).plus(money(month0.activeEmployerBurdenVnd));
-  const orgMonthlyCashBurnVnd = dongStr(
+  const orgMonthlyCashBurnVnd = fmt(
     orgActiveCashBurn
       .plus(money(month0.committedOfferGrossVnd))
       .plus(money(month0.committedOfferEmployerBurdenVnd)),
@@ -3623,6 +3698,8 @@ async function computeBudgetForecastSnapshotInner(
       fiscalYear,
       startMonth,
       horizonMonths,
+      currency,
+      localizationPack,
       revenueBridge,
       currentMonthVariance,
       departmentSplits,
@@ -3866,13 +3943,19 @@ export const budgetSimulateHire = defineQuery({
       ? computed.result.currentMonthVariance
       : rawScopeVariance;
 
+    const currency = computed.result.currency ?? 'VND';
+    const localizationPack = computed.result.localizationPack ?? 'vn';
+    const isGlobal = localizationPack === 'global';
+    const minorUnits = payrollCurrencyMinorUnits(currency);
+    const fmt = (val: ReturnType<typeof money>) => fmtBudgetAmount(val, minorUnits);
+
     let cashReserveSource: HrBudgetCashReserveSourceValue = 'unavailable';
     let cashReserveVnd: string | null = null;
     let nonNegativeReserveForRunway: string | null = null;
 
     if (input.manualCashReserveVnd !== undefined && input.manualCashReserveVnd !== null) {
       cashReserveSource = 'manual_override';
-      cashReserveVnd = dongStr(money(input.manualCashReserveVnd));
+      cashReserveVnd = fmt(money(input.manualCashReserveVnd));
       nonNegativeReserveForRunway = cashReserveVnd;
     } else if (
       computed.result.revenueBridge.financeAppEnabled &&
@@ -3881,14 +3964,14 @@ export const budgetSimulateHire = defineQuery({
       cashReserveSource = 'finance_ledger';
       cashReserveVnd = computed.result.revenueBridge.cashBalanceVnd;
       const cashDec = money(cashReserveVnd);
-      nonNegativeReserveForRunway = cashDec.isNegative() ? '0' : dongStr(cashDec);
+      nonNegativeReserveForRunway = cashDec.isNegative() ? '0' : fmt(cashDec);
     }
 
     const scopeKey =
       effectiveScopeType === 'org'
         ? 'org:'
         : `${effectiveScopeType}:${departmentId ?? workLocationId ?? ''}`;
-    const scopeEmployerBurdenIncluded = computed.scopeEmployerBurdenByKey.get(scopeKey) ?? true;
+    const scopeEmployerBurdenIncluded = computed.scopeEmployerBurdenByKey.get(scopeKey) ?? !isGlobal;
 
     // Always compute entity cash runway on entity-wide burden-inclusive payroll burn (never department-only burn).
     let sim: ReturnType<typeof simulateHireImpact>;
@@ -3898,16 +3981,18 @@ export const budgetSimulateHire = defineQuery({
         monthlyGrossVnd: input.monthlyGrossVnd,
         count: input.count,
         region: input.region,
-        insured: input.insured,
+        insured: isGlobal ? false : input.insured,
         isForeign: input.isForeign,
-        includeUnionFee: input.includeUnionFee,
-        includeTetAccrual: input.includeTetAccrual,
+        includeUnionFee: isGlobal ? false : input.includeUnionFee,
+        includeTetAccrual: isGlobal ? false : input.includeTetAccrual,
         currentMonthlyPayrollCostVnd: computed.orgMonthlyCashBurnVnd,
         monthlyBudgetCapVnd: scopeVariance.budgetCapVnd,
         ...(input.currentMonthlyOtherBurnVnd !== undefined
           ? { currentMonthlyOtherBurnVnd: input.currentMonthlyOtherBurnVnd }
           : {}),
         cashReserveVnd: nonNegativeReserveForRunway,
+        localizationPack,
+        currency,
       });
     } catch (error) {
       if (error instanceof PayrollRefusedError && error.code === 'no_rule_in_force') {
@@ -3923,13 +4008,15 @@ export const budgetSimulateHire = defineQuery({
       : money(sim.perHireMonthlyGrossVnd).times(sim.count);
     const scopeProjected = scopeBaseline.plus(scopeIncremental);
     const scopeCap = scopeVariance.budgetCapVnd !== null ? money(scopeVariance.budgetCapVnd) : null;
-    const budgetVarianceBeforeVnd = scopeCap !== null ? dongStr(scopeCap.minus(scopeBaseline)) : null;
-    const budgetVarianceAfterVnd = scopeCap !== null ? dongStr(scopeCap.minus(scopeProjected)) : null;
+    const budgetVarianceBeforeVnd = scopeCap !== null ? fmt(scopeCap.minus(scopeBaseline)) : null;
+    const budgetVarianceAfterVnd = scopeCap !== null ? fmt(scopeCap.minus(scopeProjected)) : null;
     const exceedsBudget = scopeCap !== null && scopeCap.minus(scopeProjected).isNegative();
 
     return {
       legalEntityId,
       month,
+      currency,
+      localizationPack,
       scopeType: effectiveScopeType,
       cashReserveSource,
       cashReserveVnd,
@@ -3944,7 +4031,7 @@ export const budgetSimulateHire = defineQuery({
         incrementalMonthlyCashCostVnd: sim.incrementalMonthlyCashCostVnd,
         incrementalMonthlyAccruedCostVnd: sim.incrementalMonthlyAccruedCostVnd,
         incrementalAnnualCashCostVnd: sim.incrementalAnnualCashCostVnd,
-        projectedMonthlyPayrollCostVnd: dongStr(scopeProjected),
+        projectedMonthlyPayrollCostVnd: fmt(scopeProjected),
         monthlyBudgetCapVnd: scopeVariance.budgetCapVnd,
         budgetVarianceBeforeVnd,
         budgetVarianceAfterVnd,
@@ -4153,12 +4240,16 @@ export const budgetAdvisoryCheck = defineQuery({
         let unitCost = unitGross;
         if (effectivePlan.employerBurdenIncluded) {
           try {
+            const advCurrency = computed.result.currency ?? 'VND';
+            const advPack = computed.result.localizationPack ?? 'vn';
             const burden = calculateEmployerStatutoryBurden({
               month,
-              monthlyGrossVnd: dongStr(unitGross),
+              monthlyGrossVnd: fmtBudgetAmount(unitGross, payrollCurrencyMinorUnits(advCurrency)),
               region,
-              insured: true,
-              includeUnionFee: true,
+              insured: advPack !== 'global',
+              includeUnionFee: advPack !== 'global',
+              localizationPack: advPack,
+              currency: advCurrency,
             });
             unitCost = money(burden.employerTotalCostVnd);
           } catch (error) {

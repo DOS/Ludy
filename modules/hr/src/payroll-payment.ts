@@ -52,7 +52,7 @@ export const preparePayrollPayment = defineCommand({
       .where(sql<string>`request_input ->> 'kind'`, '=', input.kind)
       .executeTakeFirst();
     if (open) throw new DomainError('HR_PAYMENT_OPEN', 409, 'Khoản này của bảng lương đã có một đề xuất chi đang chờ duyệt');
-    const cashLarge = cashLargeOf(input.kind, nets);
+    const cashLarge = payrollRun.localization_pack === 'global' ? 0 : cashLargeOf(input.kind, nets);
     const reason = payrollPaymentReason(input.kind, payrollRun.month);
     const draft = await ctx.run<{ kind: string; command: string; title: string; payload: Record<string, unknown> }>('finance.payroll_payment.prepare', {
       runId: input.runId,

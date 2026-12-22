@@ -25,19 +25,22 @@ import {
   HR_BANK_FILE_HEADERS,
   HR_BANK_FILE_MAX_PEOPLE,
   getVnBankPresetLayout,
+  zHrBankFileCsvExportInput,
   zHrBankFileExport,
   zHrBankFileQuery,
   zHrBankFileSummaryQuery,
   zHrBankLayout,
   type HrBankFile,
   type HrBankFileColumn,
+  type HrBankFileCsvExportResult,
   type HrBankFileExport,
   type HrBankFileSummary,
   type HrBankLayout,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, hasFreshMfa } from '@ludy/kernel-runtime';
-import { Decimal, bankByCode, money } from '@ludy/l10n-vn';
-import { ACCOUNT_PLACE, subjectOf } from './employees.ts';
+import { Decimal, bankByCode, formatPayrollAmount, money, payrollCurrencyMinorUnits } from '@ludy/l10n-vn';
+import { ACCOUNT_PLACE, assertLegalEntityAllowed, subjectOf, userOf } from './employees.ts';
+import { neutralizeFormulaText } from './executive-dashboard.ts';
 import { cleanPayrollText, foldPayrollRunNetLines, verifyApprovedNetTotal } from './payroll-payout-lines.ts';
 
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
@@ -245,6 +248,191 @@ export const bankFileGet = defineQuery({
   },
 });
 
+function escapeCsvCell(raw: string): string {
+  const cleaned = clean(raw);
+  const safe = neutralizeFormulaText(cleaned);
+  if (/[",\r\n]/.test(safe)) {
+    return `"${safe.replaceAll('"', '""')}"`;
+  }
+  return safe;
+}
+
+const GLOBAL_CSV_HEADERS = [
+  'seq',
+  'employee_name',
+  'payout_reference',
+  'bank_identifier',
+  'currency',
+  'amount',
+  'payment_note',
+] as const;
+
+export const bankFileExportCsv = defineQuery({
+  name: 'hr.payroll.bank_file.exportCsv',
+  input: zHrBankFileCsvExportInput,
+  access: MANAGERS,
+  sensitive: true,
+  stepUp: true,
+  target: (input) => ({ type: 'hr.payroll_run', id: input.runId }),
+  auditDetail: () => ({ kind: 'bank_file_csv' }),
+  handler: async (ctx, input): Promise<HrBankFileCsvExportResult> => {
+    userOf(ctx.actor);
+    if (ctx.actor.type !== 'user' || !hasFreshMfa(ctx.actor)) {
+      throw new DomainError(
+        'STEP_UP_REQUIRED',
+        403,
+        'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để xuất file CSV chuyển lương',
+      );
+    }
+
+    const run = await ctx.trx
+      .selectFrom('ludy_hr.payroll_run')
+      .select(['id', 'legal_entity_id', 'month', 'status', 'approval', 'currency', 'localization_pack'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.runId)
+      .executeTakeFirst();
+    if (!run) throw new DomainError('HR_RUN_NOT_FOUND', 404, 'Không tìm thấy bảng lương này');
+    await assertLegalEntityAllowed(ctx, run.legal_entity_id);
+    if (run.localization_pack !== 'global') {
+      throw new DomainError(
+        'HR_BANK_CSV_GLOBAL_ONLY',
+        422,
+        'Xuất file CSV chuyển lương chuẩn quốc tế chỉ áp dụng cho kỳ lương chế độ toàn cầu',
+      );
+    }
+    if (!(APPROVED as readonly string[]).includes(run.status)) {
+      throw new DomainError(
+        'HR_RUN_NOT_APPROVED',
+        409,
+        'Chỉ bảng lương đã được duyệt mới xuất được file chuyển lương',
+      );
+    }
+
+    const lines = await ctx.trx
+      .selectFrom('ludy_hr.payroll_line')
+      .select(['employee_id', 'net', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('run_id', '=', run.id)
+      .execute();
+    const { paid, runTotal } = foldPayrollRunNetLines(lines);
+    const ids = paid.map((l) => l.employee_id);
+    if (ids.length > HR_BANK_FILE_MAX_PEOPLE) {
+      throw new DomainError(
+        'EXPORT_TOO_LARGE',
+        422,
+        `Có hơn ${HR_BANK_FILE_MAX_PEOPLE} người trong phạm vi xuất của bảng lương; không xuất được một lần`,
+      );
+    }
+
+    const employees = await ctx.trx
+      .selectFrom('ludy_hr.payroll_employee')
+      .select(['id', 'display_name', 'erased_at', 'bank_account_sealed', 'bank_code'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', ids)
+      .execute();
+    if (employees.length !== new Set(ids).size) {
+      throw new DomainError(
+        'HR_EMPLOYEE_NOT_FOUND',
+        409,
+        'Một dòng lương nêu một nhân viên không còn trong danh sách',
+      );
+    }
+    const byId = new Map(employees.map((e) => [e.id, e]));
+
+    // Refuse whole export with count only (never names) when any payable employee lacks payout reference.
+    const missing = ids.filter((id) => {
+      const e = byId.get(id);
+      return !e || e.erased_at !== null || e.bank_account_sealed === null;
+    }).length;
+    if (missing > 0) {
+      throw new DomainError(
+        'HR_BANK_ACCOUNT_MISSING',
+        422,
+        `${missing} người trong bảng lương chưa có số tài khoản nhận lương; hãy bổ sung rồi xuất lại`,
+        { missing },
+      );
+    }
+
+    verifyApprovedNetTotal(runTotal, run.approval);
+
+    // Decrypt sealed payout references in one batch strictly AFTER the sensitive-query audit row is committed.
+    const sealedItems = paid.map((l) => {
+      const emp = byId.get(l.employee_id);
+      if (!emp || emp.erased_at !== null || emp.bank_account_sealed === null) {
+        throw new DomainError(
+          'HR_BANK_ACCOUNT_MISSING',
+          422,
+          '1 người trong bảng lương chưa có số tài khoản nhận lương; hãy bổ sung rồi xuất lại',
+          { missing: 1 },
+        );
+      }
+      return { sealed: emp.bank_account_sealed, place: ACCOUNT_PLACE, ref: subjectOf(l.employee_id) };
+    });
+    const opened = await ctx.openMany(sealedItems);
+    const gone = opened.filter((v) => typeof v !== 'string' || clean(v.replace(/\s+/g, '')) === '').length;
+    if (gone > 0) {
+      throw new DomainError(
+        'HR_BANK_ACCOUNT_MISSING',
+        422,
+        `${gone} người trong bảng lương chưa có số tài khoản nhận lương; hãy bổ sung rồi xuất lại`,
+        { missing: gone },
+      );
+    }
+
+    const minorUnits = payrollCurrencyMinorUnits(run.currency);
+    const paymentNote =
+      input.paymentNote !== undefined && clean(input.paymentNote) !== ''
+        ? clean(input.paymentNote)
+        : `Payroll ${run.month}`;
+
+    const rows = paid
+      .map((l, idx) => {
+        const emp = byId.get(l.employee_id);
+        return {
+          employeeName: clean(emp?.display_name ?? ''),
+          payoutReference: clean(String(opened[idx] ?? '').replace(/\s+/g, '')),
+          bankIdentifier: clean(emp?.bank_code ?? ''),
+          amount: formatPayrollAmount(money(l.net), minorUnits),
+        };
+      })
+      .sort(
+        (a, b) =>
+          a.employeeName.localeCompare(b.employeeName, 'en') ||
+          a.payoutReference.localeCompare(b.payoutReference),
+      );
+
+    const totalDec = rows.reduce((acc, r) => acc.plus(money(r.amount)), new Decimal(0));
+    verifyApprovedNetTotal(totalDec, run.approval);
+
+    const csvLines: string[] = [GLOBAL_CSV_HEADERS.join(',')];
+    rows.forEach((r, idx) => {
+      csvLines.push(
+        [
+          String(idx + 1),
+          escapeCsvCell(r.employeeName),
+          escapeCsvCell(r.payoutReference),
+          escapeCsvCell(r.bankIdentifier),
+          escapeCsvCell(run.currency),
+          r.amount,
+          escapeCsvCell(paymentNote),
+        ].join(','),
+      );
+    });
+
+    const safeMonth = run.month.replace(/[^0-9-]/g, '').slice(0, 7) || 'period';
+    return {
+      runId: run.id,
+      month: run.month,
+      currency: run.currency,
+      filename: `payroll-payout-${safeMonth}-${run.currency.toLowerCase()}.csv`,
+      contentType: 'text/csv; charset=utf-8',
+      rowCount: rows.length,
+      totalAmount: formatPayrollAmount(totalDec, minorUnits),
+      csv: `${csvLines.join('\r\n')}\r\n`,
+    };
+  },
+});
+
 export const bankFileExport = defineCommand({
   name: 'hr.payroll.bank_file.export',
   input: zHrBankFileExport,
@@ -258,4 +446,4 @@ export const bankFileExport = defineCommand({
 });
 
 export const hrBankFileCommands = [bankFileExport];
-export const hrBankFileQueries = [bankFileGet, bankFileSummary];
+export const hrBankFileQueries = [bankFileGet, bankFileSummary, bankFileExportCsv];

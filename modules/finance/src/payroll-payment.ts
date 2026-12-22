@@ -16,7 +16,8 @@ import { PAYROLL_PAYMENT_COMMAND, PAYROLL_PAYMENT_KINDS, PAYROLL_REGIMES, VOUCHE
 import { money, payrollPaymentReason } from '@ludy/l10n-vn';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, type QueryContext } from '@ludy/kernel-runtime';
-import { orgLocale } from './book-currency.ts';
+import { assertBookAmount, orgLocale } from './book-currency.ts';
+import { isInternationalRegime } from './domain/account-map.ts';
 import { buildVoucherProposal, recordVoucherPayload } from './cash-voucher.ts';
 import { payrollCashCheck } from './domain/anomaly.ts';
 import { VOUCHER_SOURCE, voucherTitle } from './domain/cash-voucher.ts';
@@ -68,6 +69,17 @@ export const preparePayrollPayment = defineCommand({
   handler: async (ctx, input) => {
     await checkPayable(ctx, input.runId, input.paymentKind);
     const { baseCurrency: bookCurrency, localizationPack } = await orgLocale(ctx);
+    if (!isInternationalRegime(input.regime) && bookCurrency !== 'VND') {
+      throw new DomainError(
+        'HR_POSTING_REQUIRES_VND',
+        422,
+        'Chứng từ chi lương chế độ kế toán Việt Nam (TT133/TT99) yêu cầu đồng tiền cơ sở VND',
+      );
+    }
+    for (let i = 0; i < input.request.lines.length; i += 1) {
+      const line = input.request.lines[i]!;
+      assertBookAmount(line.amount, bookCurrency, { lineNo: i + 1, account: line.account });
+    }
     // A payment of the net pay in cash while some net pay is 5 million or more: an anomaly flag (id `anomaly...`), so the proposal is approved one by one, never in bulk.
     const flag = input.request.type === 'cash_payment' ? payrollCashCheck(input.cashLarge, localizationPack) : null;
     const draft = await buildVoucherProposal(ctx, input.request, flag ? [flag] : []);
@@ -115,7 +127,18 @@ export const recordPayrollPayment = defineCommand({
     }
     // The cash flag, rebuilt: a cash payment of the net pay while a net pay is 5 million or more carries exactly the flag the preparer raises, and no payment carries any other of its kind. A proposal row
     // written some other way without the flag, or with a changed one, is refused, so it cannot slip into a bulk approval (the flag keeps a proposal out of it).
-    const { localizationPack } = await orgLocale(ctx);
+    const { baseCurrency: bookCurrency, localizationPack } = await orgLocale(ctx);
+    if (!isInternationalRegime(payload.payroll.regime) && bookCurrency !== 'VND') {
+      throw new DomainError(
+        'HR_POSTING_REQUIRES_VND',
+        422,
+        'Chứng từ chi lương chế độ kế toán Việt Nam (TT133/TT99) yêu cầu đồng tiền cơ sở VND',
+      );
+    }
+    for (let i = 0; i < payload.lines.length; i += 1) {
+      const line = payload.lines[i]!;
+      assertBookAmount(line.amount, bookCurrency, { lineNo: i + 1, account: line.account });
+    }
     const wantFlag = payload.type === 'cash_payment' ? payrollCashCheck(expected.cashLarge, localizationPack) : null;
     const haveFlags = (payload.checks ?? []).filter((c) => c.id === 'anomaly_cash' || c.code?.startsWith('anomaly_cash.'));
     const sameFlag = wantFlag

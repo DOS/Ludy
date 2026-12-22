@@ -24,7 +24,14 @@ import {
   hasFreshMfa,
   type CommandContext,
 } from '@ludy/kernel-runtime';
-import { computeContractorPit, money, sum } from '@ludy/l10n-vn';
+import {
+  computeContractorPit,
+  computeGlobalContractorPayout,
+  formatPayrollAmount,
+  money,
+  payrollCurrencyMinorUnits,
+  sum,
+} from '@ludy/l10n-vn';
 import { loadContractorForWrite, lockContractorErasure } from './contractors.ts';
 import {
   MANAGERS,
@@ -99,6 +106,8 @@ async function loadLockedPayout(ctx: CommandContext, payoutId: string) {
       'split_payment_warning',
       'status',
       'payment_method',
+      'currency',
+      'localization_pack',
       'finance_proposal_id',
     ])
     .where('org_id', '=', ctx.orgId)
@@ -114,7 +123,7 @@ async function loadLockedPayout(ctx: CommandContext, payoutId: string) {
 // Commands
 // ---------------------------------------------------------------------------
 
-async function assertVnContractorPack(
+async function readTenantContractorPack(
   ctx: CommandContext,
 ): Promise<{ base_currency: string; localization_pack: 'vn' | 'global' }> {
   const tenant = await ctx.trx
@@ -122,14 +131,12 @@ async function assertVnContractorPack(
     .select(['base_currency', 'localization_pack'])
     .where('org_id', '=', ctx.orgId)
     .executeTakeFirst();
-  if (tenant?.localization_pack === 'global') {
-    throw new DomainError(
-      'HR_GLOBAL_PAYROLL_NOT_ENABLED',
-      422,
-      'Chi trả cộng tác viên chế độ toàn cầu chưa hỗ trợ trong giai đoạn này; sẽ bật sau khi hoàn tất S40-2',
-    );
-  }
   return tenant ?? { base_currency: 'VND', localization_pack: 'vn' };
+}
+
+function formatContractorAmount(raw: unknown, currency: string): string {
+  const minorUnits = payrollCurrencyMinorUnits(currency);
+  return formatPayrollAmount(money(String(raw)), minorUnits);
 }
 
 export const contractorPayoutCreate = defineCommand({
@@ -142,7 +149,7 @@ export const contractorPayoutCreate = defineCommand({
   writes: [tableWrite(hrManifest.tables, 'ludy_hr', 'contractor_payout', PAYOUT_CREATE_COLUMNS)],
   handler: async (ctx, input): Promise<HrContractorPayoutWriteResult> => {
     const userId = userOf(ctx.actor);
-    const tenant = await assertVnContractorPack(ctx);
+    const tenant = await readTenantContractorPack(ctx);
     await lockContractorErasure(ctx.trx, ctx.orgId, input.contractorId);
     const contractor = await loadContractorForWrite(ctx, input.contractorId);
     if (contractor.status !== 'active') {
@@ -151,42 +158,84 @@ export const contractorPayoutCreate = defineCommand({
 
     const payoutMonth = input.payoutDate.slice(0, 7);
     const taxYear = Number(input.payoutDate.slice(0, 4));
-
-    // Parent contractor row is already locked FOR UPDATE above via lockContractorErasure + loadContractorForWrite,
-    // which serializes concurrent payout.create calls for this contractor before summing existing monthly payouts
-    // scoped to the contractor's legal entity (TT111/2013 Art. 25).
-    const existingMonthlyRows = await ctx.trx
-      .selectFrom('ludy_hr.contractor_payout')
-      .select(['gross_amount'])
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', contractor.legal_entity_id)
-      .where('contractor_id', '=', input.contractorId)
-      .where('payout_month', '=', payoutMonth)
-      .where('status', '!=', 'void')
-      .execute();
-    const existingMonthlyNonVoidGross = sum(existingMonthlyRows.map((r) => String(r.gross_amount))).toFixed(0);
-
     const hasTaxCode = contractor.has_tax_code && contractor.tax_code_sealed !== null;
-    const activeCommitment =
-      contractor.residency_status === 'resident' && hasTaxCode
-        ? await ctx.trx
-            .selectFrom('ludy_hr.contractor_commitment')
-            .select('id')
-            .where('org_id', '=', ctx.orgId)
-            .where('contractor_id', '=', input.contractorId)
-            .where('tax_year', '=', taxYear)
-            .where('status', '=', 'active')
-            .where('estimated_annual_income_below_threshold', '=', true)
-            .executeTakeFirst()
-        : undefined;
 
-    const pit = computeContractorPit({
-      grossAmount: input.grossAmount,
-      residencyStatus: contractor.residency_status as 'resident' | 'non_resident',
-      hasTaxCode,
-      activeCommitmentId: activeCommitment?.id ?? null,
-      existingMonthlyNonVoidGross,
-    });
+    let pit: {
+      grossAmount: string;
+      pitRate: string;
+      pitAmount: string;
+      netAmount: string;
+      exemptionCommitmentId: string | null;
+      splitPaymentWarning: boolean;
+    };
+
+    if (tenant.localization_pack === 'global') {
+      try {
+        const globalCalc = computeGlobalContractorPayout({
+          grossAmount: input.grossAmount,
+          currency: tenant.base_currency,
+          withholdingMode: input.withholdingMode,
+          withholdingFlatAmount: input.withholdingFlatAmount ?? null,
+          withholdingRatePct: input.withholdingRatePct ?? null,
+        });
+        pit = {
+          grossAmount: globalCalc.grossAmount,
+          pitRate: globalCalc.pitRate,
+          pitAmount: globalCalc.pitAmount,
+          netAmount: globalCalc.netAmount,
+          exemptionCommitmentId: null,
+          splitPaymentWarning: false,
+        };
+      } catch (err) {
+        throw new DomainError(
+          'VALIDATION',
+          422,
+          err instanceof Error ? err.message : 'Invalid global contractor payout input',
+        );
+      }
+    } else {
+      if (!/^[1-9]\d{0,14}$/.test(input.grossAmount.trim())) {
+        throw new DomainError(
+          'VALIDATION',
+          422,
+          'Số tiền chi trả cộng tác viên bằng VND phải là số nguyên dương',
+        );
+      }
+      // Parent contractor row is already locked FOR UPDATE above via lockContractorErasure + loadContractorForWrite,
+      // which serializes concurrent payout.create calls for this contractor before summing existing monthly payouts
+      // scoped to the contractor's legal entity (TT111/2013 Art. 25).
+      const existingMonthlyRows = await ctx.trx
+        .selectFrom('ludy_hr.contractor_payout')
+        .select(['gross_amount'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', contractor.legal_entity_id)
+        .where('contractor_id', '=', input.contractorId)
+        .where('payout_month', '=', payoutMonth)
+        .where('status', '!=', 'void')
+        .execute();
+      const existingMonthlyNonVoidGross = sum(existingMonthlyRows.map((r) => String(r.gross_amount))).toFixed(0);
+
+      const activeCommitment =
+        contractor.residency_status === 'resident' && hasTaxCode
+          ? await ctx.trx
+              .selectFrom('ludy_hr.contractor_commitment')
+              .select('id')
+              .where('org_id', '=', ctx.orgId)
+              .where('contractor_id', '=', input.contractorId)
+              .where('tax_year', '=', taxYear)
+              .where('status', '=', 'active')
+              .where('estimated_annual_income_below_threshold', '=', true)
+              .executeTakeFirst()
+          : undefined;
+
+      pit = computeContractorPit({
+        grossAmount: input.grossAmount,
+        residencyStatus: contractor.residency_status as 'resident' | 'non_resident',
+        hasTaxCode,
+        activeCommitmentId: activeCommitment?.id ?? null,
+        existingMonthlyNonVoidGross,
+      });
+    }
 
     const row = await ctx.trx
       .insertInto('ludy_hr.contractor_payout')
@@ -238,6 +287,8 @@ export const contractorPayoutCreate = defineCommand({
       payoutId: row.id,
       contractorId: input.contractorId,
       status: 'draft',
+      currency: tenant.base_currency,
+      localizationPack: tenant.localization_pack,
       pitRate: pit.pitRate,
       pitAmount: pit.pitAmount,
       netAmount: pit.netAmount,
@@ -272,7 +323,6 @@ export const contractorPayoutApprove = defineCommand({
       );
     }
     const userId = userOf(ctx.actor);
-    await assertVnContractorPack(ctx);
     const payout = await loadLockedPayout(ctx, input.payoutId);
     if (payout.status !== 'draft') {
       throw invalidPayoutState('Chỉ duyệt được khoản chi trả cộng tác viên đang ở trạng thái nháp');
@@ -302,9 +352,11 @@ export const contractorPayoutApprove = defineCommand({
       payoutId: payout.id,
       contractorId: payout.contractor_id,
       status: 'approved',
+      currency: payout.currency,
+      localizationPack: payout.localization_pack,
       pitRate: money(String(payout.pit_rate)).toFixed(4),
-      pitAmount: money(String(payout.pit_amount)).toFixed(0),
-      netAmount: money(String(payout.net_amount)).toFixed(0),
+      pitAmount: formatContractorAmount(payout.pit_amount, payout.currency),
+      netAmount: formatContractorAmount(payout.net_amount, payout.currency),
       exemptionCommitmentId: payout.exemption_commitment_id,
       splitPaymentWarning: payout.split_payment_warning,
     };
@@ -329,7 +381,6 @@ export const contractorPayoutMarkPaid = defineCommand({
     ]),
   ],
   handler: async (ctx, input): Promise<HrContractorPayoutWriteResult> => {
-    await assertVnContractorPack(ctx);
     const payout = await loadLockedPayout(ctx, input.payoutId);
     if (payout.status !== 'approved') {
       throw invalidPayoutState('Chỉ đánh dấu đã chi cho khoản chi trả cộng tác viên đã được duyệt');
@@ -365,9 +416,11 @@ export const contractorPayoutMarkPaid = defineCommand({
       payoutId: payout.id,
       contractorId: payout.contractor_id,
       status: 'paid',
+      currency: payout.currency,
+      localizationPack: payout.localization_pack,
       pitRate: money(String(payout.pit_rate)).toFixed(4),
-      pitAmount: money(String(payout.pit_amount)).toFixed(0),
-      netAmount: money(String(payout.net_amount)).toFixed(0),
+      pitAmount: formatContractorAmount(payout.pit_amount, payout.currency),
+      netAmount: formatContractorAmount(payout.net_amount, payout.currency),
       exemptionCommitmentId: payout.exemption_commitment_id,
       splitPaymentWarning: payout.split_payment_warning,
     };
@@ -432,9 +485,11 @@ export const contractorPayoutVoid = defineCommand({
       payoutId: payout.id,
       contractorId: payout.contractor_id,
       status: 'void',
+      currency: payout.currency,
+      localizationPack: payout.localization_pack,
       pitRate: money(String(payout.pit_rate)).toFixed(4),
-      pitAmount: money(String(payout.pit_amount)).toFixed(0),
-      netAmount: money(String(payout.net_amount)).toFixed(0),
+      pitAmount: formatContractorAmount(payout.pit_amount, payout.currency),
+      netAmount: formatContractorAmount(payout.net_amount, payout.currency),
       exemptionCommitmentId: payout.exemption_commitment_id,
       splitPaymentWarning: payout.split_payment_warning,
     };
@@ -471,6 +526,8 @@ export const contractorPayoutList = defineQuery({
         'p.exemption_commitment_id',
         'p.split_payment_warning',
         'p.status',
+        'p.currency',
+        'p.localization_pack',
         'p.approved_by',
         'p.approved_at',
         'p.paid_on',
@@ -551,13 +608,15 @@ export const contractorPayoutList = defineQuery({
         payoutDate: iso(r.payout_date),
         description: r.description,
         costFunction: r.cost_function as HrPayFunction,
-        grossAmount: money(String(r.gross_amount)).toFixed(0),
+        grossAmount: formatContractorAmount(r.gross_amount, r.currency),
         pitRate: money(String(r.pit_rate)).toFixed(4),
-        pitAmount: money(String(r.pit_amount)).toFixed(0),
-        netAmount: money(String(r.net_amount)).toFixed(0),
+        pitAmount: formatContractorAmount(r.pit_amount, r.currency),
+        netAmount: formatContractorAmount(r.net_amount, r.currency),
         exemptionCommitmentId: r.exemption_commitment_id,
         splitPaymentWarning: r.split_payment_warning,
         status: r.status as HrContractorPayoutStatus,
+        currency: r.currency,
+        localizationPack: r.localization_pack,
         approvedBy: r.approved_by,
         approvedAt: r.approved_at ? new Date(r.approved_at).toISOString() : null,
         paidOn: r.paid_on === null ? null : iso(r.paid_on),
