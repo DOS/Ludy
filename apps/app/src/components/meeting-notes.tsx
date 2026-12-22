@@ -10,10 +10,12 @@ import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { NOTES_BODY_MAX, type MinutesTemplateCopy } from '@ludy/kernel-contract';
-import { ErrorText } from './ui.tsx';
+import { ErrorText, LoadError } from './ui.tsx';
 import { codeText, sectionHeadingText } from './meeting-results.tsx';
-import { clock } from './meeting-transcript.tsx';
+import { cleanTranscriptText, clock } from './meeting-transcript.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { getCacheEpoch } from '../lib/cache-epoch.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { isImeComposing } from '../lib/ime.ts';
 import {
   NOTES_PREVIEW_FILTERS,
@@ -29,11 +31,39 @@ import {
 // Reading the notes and the expansion are sensitive reads that leave an audit row: no refetch on focus or remount.
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
 const NOTES_MAX = NOTES_BODY_MAX;
+// The last second a time in the notes can point at: 24 hours.
+const SEEK_SECONDS_MAX = 86_400;
+const ERROR_CHAIN_MAX = 5;
 
 type CopyFeedbackState = 'idle' | 'copied' | 'failed';
-type CopySummaryVars = { meetingId: string; runId: string; seq: number };
-type NotesSaveVars = { meetingId: string; text: string; basedOn: string | null; seq: number };
-type EnhanceVars = { meetingId: string; seq: number; redactedEpoch: number };
+type CopySummaryVars = { meetingId: string; runId: string; seq: number; scope: string };
+type NotesSaveVars = { meetingId: string; text: string; basedOn: string | null; seq: number; scope: string };
+type EnhanceVars = { meetingId: string; seq: number; redactedEpoch: number; scope: string };
+
+// Which meeting of which org, under which life of the cache, a draft or a request belongs to. Read again when an answer lands: an answer from before an org switch must not touch the cache or the screen of the org shown now.
+const notesScope = (meetingId: string): string => JSON.stringify([(getCurrentOrg() ?? '').trim(), getCacheEpoch(queryClient), meetingId]);
+
+const isSeekSecond = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= SEEK_SECONDS_MAX;
+
+// A property of a value that may be anything: undefined when there is none or when reading it throws.
+function readField(value: unknown, field: string): unknown {
+  if (typeof value !== 'object' || value === null) return undefined;
+  try {
+    return (value as Record<string, unknown>)[field];
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether an error carries `code` itself, in its `data`, or in an error it wraps (`cause`). */
+export function hasErrorCode(error: unknown, code: string): boolean {
+  let current = error;
+  for (let depth = 0; depth < ERROR_CHAIN_MAX && current !== undefined && current !== null; depth += 1) {
+    if (readField(current, 'code') === code || readField(readField(current, 'data'), 'code') === code) return true;
+    current = readField(current, 'cause');
+  }
+  return false;
+}
 
 export type NoteTimestampPart =
   | { kind: 'text'; text: string }
@@ -42,21 +72,22 @@ export type NoteTimestampPart =
 // Linear-time matcher for [mm:ss] or [h:mm:ss] tokens with no nested quantifiers or backtracking.
 const NOTE_TIMESTAMP_RE = /\[(\d{1,3}):([0-5]\d)(?::([0-5]\d))?\]/g;
 
-/** Splits a note line into plain text and [mm:ss] / [hh:mm:ss] timestamp segments. */
+/** Splits a note line into plain text and [mm:ss] / [hh:mm:ss] timestamp segments. A time past 24 hours is no place in a recording and stays text. */
 export function parseNoteTimestamps(text: string): NoteTimestampPart[] {
-  if (text === '') return [];
+  if (typeof text !== 'string' || text === '') return [];
   const parts: NoteTimestampPart[] = [];
   let lastIndex = 0;
   NOTE_TIMESTAMP_RE.lastIndex = 0;
   for (const match of text.matchAll(NOTE_TIMESTAMP_RE)) {
     const index = match.index ?? 0;
-    if (index > lastIndex) {
-      parts.push({ kind: 'text', text: text.slice(lastIndex, index) });
-    }
     const first = Number(match[1]);
     const second = Number(match[2]);
     const third = match[3] !== undefined ? Number(match[3]) : null;
     const seconds = third !== null ? first * 3600 + second * 60 + third : first * 60 + second;
+    if (!isSeekSecond(seconds)) continue;
+    if (index > lastIndex) {
+      parts.push({ kind: 'text', text: text.slice(lastIndex, index) });
+    }
     parts.push({ kind: 'timestamp', label: match[0], seconds });
     lastIndex = index + match[0].length;
   }
@@ -79,7 +110,7 @@ function renderNoteLine(line: string, onSeek: ((second: number) => void) | undef
           <button
             key={idx}
             type="button"
-            className="inline-flex items-center rounded px-1 font-mono text-xs text-link underline underline-offset-2 hover:opacity-80 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none max-md:min-h-11"
+            className="inline-flex items-center rounded px-1 font-mono text-xs text-link underline underline-offset-2 hover:opacity-80 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none max-md:min-h-11 max-md:min-w-11 max-md:justify-center"
             aria-label={seekLabel(part.label)}
             onClick={() => onSeek(part.seconds)}
             data-testid="notes-timestamp-seek"
@@ -93,11 +124,11 @@ function renderNoteLine(line: string, onSeek: ((second: number) => void) | undef
 }
 
 /**
- * The input of a save: the text as the recorder wrote it and the `updatedAt` of the notes it was loaded from, so notes that changed since (a brief put into them, another tab) are refused with NOTES_STALE
+ * The input of a save: the text as the recorder wrote it, without characters nobody sees (as the server stores it), and the `updatedAt` of the notes it was loaded from, so notes that changed since (a brief put into them, another tab) are refused with NOTES_STALE
  * instead of being overwritten by the older text (#5786).
  */
 export function notesSaveInput(meetingId: string, text: string, loadedAt: string | null) {
-  return { meetingId, body: text.trim(), basedOn: loadedAt };
+  return { meetingId, body: cleanTranscriptText(text), basedOn: loadedAt };
 }
 
 /** A draft keeps the stamp of the notes it started from: a refetch that brings newer notes under an open draft must not move it, or the save would pass with the older text over the newer notes. */
@@ -106,8 +137,8 @@ export type NotesDraft = { text: string; basedOn: string | null };
 export function draftAfterSave(draft: NotesDraft | null, sent: string, savedAt: string | null): NotesDraft | null {
   return draft !== null && draft.text !== sent ? { text: draft.text, basedOn: savedAt } : null;
 }
-/** The box limit is in code points like the server's; `maxLength` (UTF-16 units) is only the outer bound, twice the limit, since an astral character is two units. */
-export const withinNotesLimit = (text: string): boolean => Array.from(text).length <= NOTES_MAX;
+/** The box limit is in code points like the server's; `maxLength` (UTF-16 units) is only the outer bound, twice the limit, since an astral character is two units. What counts is the text a save sends. */
+export const withinNotesLimit = (text: string): boolean => Array.from(cleanTranscriptText(text)).length <= NOTES_MAX;
 export function editNotes(draft: NotesDraft | null, text: string, loadedAt: string | null): NotesDraft {
   return { text, basedOn: draft ? draft.basedOn : loadedAt };
 }
@@ -128,7 +159,8 @@ export function NotesPreviewPanel({
 }) {
   const t = useTranslations('meetings');
   const tr = useTranslations('meetings.results');
-  const previewKey = `${meetingId}:${runId}`;
+  const scope = notesScope(meetingId);
+  const previewKey = `${scope}:${runId}`;
   const [filter, setFilter] = useState<NotesPreviewFilter>('all');
   const [copyFeedback, setCopyFeedback] = useState<CopyFeedbackState>('idle');
   const mountedRef = useRef(true);
@@ -138,6 +170,7 @@ export function NotesPreviewPanel({
   const onCopiedRef = useRef(onCopied);
   onCopiedRef.current = onCopied;
   const copySeqRef = useRef(0);
+  const copyBusyRef = useRef(false);
   const copyInFlightRef = useRef(false);
   const copyMutationSeqRef = useRef(0);
 
@@ -156,12 +189,13 @@ export function NotesPreviewPanel({
     mutationFn: (vars: CopySummaryVars) =>
       orpc.meetings.results.copySummary.call({ meetingId: vars.meetingId, runId: vars.runId }),
     onSuccess: (_data, vars) => {
+      if (notesScope(vars.meetingId) !== vars.scope) return;
       const input = { meetingId: vars.meetingId };
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.key({ input }) });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.redactCandidates.queryKey({ input }) });
       if (
         mountedRef.current &&
-        latestPreviewKeyRef.current === `${vars.meetingId}:${vars.runId}` &&
+        latestPreviewKeyRef.current === `${vars.scope}:${vars.runId}` &&
         copyMutationSeqRef.current === vars.seq
       ) {
         onCopiedRef.current();
@@ -180,6 +214,7 @@ export function NotesPreviewPanel({
     if (lastPreviewKeyRef.current !== previewKey) {
       lastPreviewKeyRef.current = previewKey;
       copySeqRef.current += 1;
+      copyBusyRef.current = false;
       copyMutationSeqRef.current += 1;
       copyInFlightRef.current = false;
       setFilter('all');
@@ -189,12 +224,21 @@ export function NotesPreviewPanel({
   }, [previewKey]);
 
   if (preview.isPending) return null;
-  if (preview.error) return <ErrorText>{errorMessage(preview.error)}</ErrorText>;
+  if (preview.error) return <LoadError error={preview.error} refetch={() => preview.refetch()} isFetching={preview.isFetching} />;
   const { enhanced, template, dropped } = preview.data;
-  const counts = countNotesPreviewLines(enhanced.sections);
-  const visibleSections = filterNotesPreviewSections(enhanced.sections, filter);
+  // The lines Vy wrote are not trusted text: what is shown, counted and copied is each line without invisible or direction characters, on one line, with a time only when it is a real one.
+  const sections = enhanced.sections.map((section) => ({
+    ...section,
+    lines: section.lines.map((line) => ({
+      ...line,
+      text: typeof line.text === 'string' ? cleanTranscriptText(line.text).replace(/\s+/gu, ' ') : '',
+      seconds: isSeekSecond(line.seconds) ? line.seconds : null,
+    })),
+  }));
+  const counts = countNotesPreviewLines(sections);
+  const visibleSections = filterNotesPreviewSections(sections, filter);
   const copyMatches =
-    copy.variables?.meetingId === meetingId &&
+    copy.variables?.scope === scope &&
     copy.variables?.runId === runId &&
     copy.variables?.seq === copyMutationSeqRef.current;
   const copyPending = copy.isPending && copyMatches;
@@ -202,14 +246,15 @@ export function NotesPreviewPanel({
   const copyError = copyMatches ? copy.error : null;
 
   const triggerCopySummary = () => {
-    if (copyInFlightRef.current || copyPending) return;
+    if (copyInFlightRef.current || copyPending || notesScope(meetingId) !== scope) return;
     copyInFlightRef.current = true;
     const seq = (copyMutationSeqRef.current += 1);
-    copy.mutate({ meetingId, runId, seq });
+    copy.mutate({ meetingId, runId, seq, scope });
   };
 
   const handleCopyPreview = () => {
-    const plain = formatNotesPreviewPlainText(enhanced.sections, {
+    if (copyBusyRef.current) return;
+    const plain = formatNotesPreviewPlainText(sections, {
       filter,
       sectionHeadingOf: (key) => sectionHeadingText(t as unknown as (key: never) => string, template, minutesTemplate, key),
       addedTag: t('notes.workbench.addedTag'),
@@ -217,16 +262,15 @@ export function NotesPreviewPanel({
     });
     if (plain === '') return;
     const seq = (copySeqRef.current += 1);
-    const activeKey = previewKey;
+    const settle = (state: CopyFeedbackState) => {
+      if (copySeqRef.current !== seq) return;
+      copyBusyRef.current = false;
+      if (mountedRef.current && notesScope(meetingId) === scope) setCopyFeedback(state);
+    };
+    copyBusyRef.current = true;
     void copyWorkbenchText(plain).then(
-      (ok) => {
-        if (!mountedRef.current || copySeqRef.current !== seq || latestPreviewKeyRef.current !== activeKey) return;
-        setCopyFeedback(ok ? 'copied' : 'failed');
-      },
-      () => {
-        if (!mountedRef.current || copySeqRef.current !== seq || latestPreviewKeyRef.current !== activeKey) return;
-        setCopyFeedback('failed');
-      },
+      (ok) => settle(ok ? 'copied' : 'failed'),
+      () => settle('failed'),
     );
   };
 
@@ -275,7 +319,7 @@ export function NotesPreviewPanel({
             )}
             <ul className="space-y-1 text-sm">
               {section.lines.map((line, i) => (
-                <li key={`${i}-${line.text}`} className={line.own ? 'text-foreground' : 'rounded border border-dashed px-2 py-1 italic text-muted-foreground'} data-own={line.own ? 'true' : 'false'}>
+                <li key={`line-${i}`} className={line.own ? 'text-foreground' : 'rounded border border-dashed px-2 py-1 italic text-muted-foreground'} data-own={line.own ? 'true' : 'false'}>
                   {line.own ? (
                     renderNoteLine(line.text, onSeek, (time) => t('notes.seekTo', { time }))
                   ) : (
@@ -286,10 +330,12 @@ export function NotesPreviewPanel({
                         (onSeek ? (
                           <button
                             type="button"
-                            className="inline-flex items-center rounded bg-muted px-1.5 font-mono text-xs not-italic underline underline-offset-2 hover:opacity-80 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none max-md:min-h-11"
+                            className="inline-flex items-center rounded bg-muted px-1.5 font-mono text-xs not-italic underline underline-offset-2 hover:opacity-80 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none max-md:min-h-11 max-md:min-w-11 max-md:justify-center"
                             aria-label={t('notes.seekTo', { time: clock(line.seconds) })}
                             title={t('notes.chipTitle')}
-                            onClick={() => onSeek(line.seconds!)}
+                            onClick={() => {
+                              if (line.seconds !== null) onSeek(line.seconds);
+                            }}
                             data-testid="notes-chip-seek"
                           >
                             {clock(line.seconds)}
@@ -307,12 +353,12 @@ export function NotesPreviewPanel({
           </div>
         ))
       )}
-      {dropped > 0 && <p className="text-xs text-muted-foreground">{t('notes.dropped', { count: String(dropped) })}</p>}
+      {Number.isFinite(dropped) && dropped > 0 && <p className="text-xs text-muted-foreground">{t('notes.dropped', { count: String(dropped) })}</p>}
       <p className="text-xs text-muted-foreground">{t('notes.copyReplaces')}</p>
       {copyError && <ErrorText>{errorMessage(copyError)}</ErrorText>}
       <div className="flex flex-wrap items-center gap-2">
         {copySuccess ? (
-          <p role="status">{tr('vy.copied')}</p>
+          <p role="status" aria-live="polite">{tr('vy.copied')}</p>
         ) : (
           <Button
             type="button"
@@ -364,16 +410,19 @@ export function MeetingNotes({
   const t = useTranslations('meetings');
   const tr = useTranslations('meetings.results');
   const charCountId = useId();
+  const saveErrorId = useId();
+  const scope = notesScope(meetingId);
   const notes = useQuery({ ...orpc.meetings.results.notesGet.queryOptions({ input: { meetingId } }), ...READ_ONCE });
   const status = useQuery(orpc.meetings.results.summaryStatus.queryOptions({ input: { meetingId } }));
-  const [draftState, setDraftState] = useState<{ meetingId: string; draft: NotesDraft } | null>(null);
+  const [draftState, setDraftState] = useState<{ scope: string; draft: NotesDraft } | null>(null);
   const [copyFeedback, setCopyFeedback] = useState<CopyFeedbackState>('idle');
   const areaRef = useRef<HTMLTextAreaElement | null>(null);
   const mountedRef = useRef(true);
-  const latestMeetingIdRef = useRef(meetingId);
-  latestMeetingIdRef.current = meetingId;
-  const lastMeetingIdRef = useRef(meetingId);
+  const latestScopeRef = useRef(scope);
+  latestScopeRef.current = scope;
+  const lastScopeRef = useRef(scope);
   const copySeqRef = useRef(0);
+  const copyBusyRef = useRef(false);
   const saveInFlightRef = useRef(false);
   const saveSeqRef = useRef(0);
   const enhanceInFlightRef = useRef(false);
@@ -391,11 +440,12 @@ export function MeetingNotes({
     };
   }, []);
 
-  const activeDraft = draftState?.meetingId === meetingId ? draftState.draft : null;
+  const activeDraft = draftState?.scope === scope ? draftState.draft : null;
   const saved = notes.data?.body ?? '';
   const text = activeDraft?.text ?? saved;
-  const dirty = activeDraft !== null && activeDraft.text.trim() !== saved.trim();
-  const budget = getNotesCharBudget(text, NOTES_MAX);
+  const cleanText = cleanTranscriptText(text);
+  const dirty = activeDraft !== null && cleanText !== cleanTranscriptText(saved);
+  const budget = getNotesCharBudget(cleanText, NOTES_MAX);
 
   const enhance = useMutation({
     mutationFn: (vars: EnhanceVars) => orpc.meetings.results.enhance.call({ meetingId: vars.meetingId }),
@@ -403,6 +453,7 @@ export function MeetingNotes({
       if (enhanceSeqRef.current === vars.seq) {
         enhanceInFlightRef.current = false;
       }
+      if (notesScope(vars.meetingId) !== vars.scope) return;
       void queryClient.invalidateQueries({
         queryKey: orpc.meetings.results.summaryStatus.queryKey({ input: { meetingId: vars.meetingId } }),
       });
@@ -415,22 +466,23 @@ export function MeetingNotes({
     mutationFn: (vars: NotesSaveVars) =>
       orpc.meetings.results.notesSave.call(notesSaveInput(vars.meetingId, vars.text, vars.basedOn)),
     onSuccess: (done, vars) => {
+      if (notesScope(vars.meetingId) !== vars.scope) return;
       // The saved text goes into the cache before the draft is let go, so a keystroke right after the save starts from what was saved, not from the text before it.
       const input = { meetingId: vars.meetingId };
       queryClient.setQueryData(orpc.meetings.results.notesGet.queryKey({ input }), {
         meetingId: vars.meetingId,
-        body: done.saved ? vars.text.trim() : '',
+        body: done.saved ? cleanTranscriptText(vars.text) : '',
         updatedAt: done.updatedAt,
       });
-      if (mountedRef.current && latestMeetingIdRef.current === vars.meetingId && saveSeqRef.current === vars.seq) {
+      if (mountedRef.current && latestScopeRef.current === vars.scope && saveSeqRef.current === vars.seq) {
         // Notes changed on the server: any earlier Vy expansion preview or in-flight enhance run belongs to older note text.
         enhanceSeqRef.current += 1;
         enhanceInFlightRef.current = false;
         enhanceResetRef.current();
         setDraftState((prev) => {
-          if (prev === null || prev.meetingId !== vars.meetingId) return prev;
+          if (prev === null || prev.scope !== vars.scope) return prev;
           const next = draftAfterSave(prev.draft, vars.text, done.updatedAt);
-          return next === null ? null : { meetingId: vars.meetingId, draft: next };
+          return next === null ? null : { scope: vars.scope, draft: next };
         });
       }
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.queryKey({ input }) });
@@ -447,9 +499,10 @@ export function MeetingNotes({
   saveResetRef.current = save.reset;
 
   useEffect(() => {
-    if (lastMeetingIdRef.current !== meetingId) {
-      lastMeetingIdRef.current = meetingId;
+    if (lastScopeRef.current !== scope) {
+      lastScopeRef.current = scope;
       copySeqRef.current += 1;
+      copyBusyRef.current = false;
       saveSeqRef.current += 1;
       saveInFlightRef.current = false;
       enhanceSeqRef.current += 1;
@@ -459,7 +512,7 @@ export function MeetingNotes({
       saveResetRef.current();
       enhanceResetRef.current();
     }
-  }, [meetingId]);
+  }, [scope]);
 
   const lastEpochRef = useRef(redactedEpoch);
   useEffect(() => {
@@ -471,28 +524,29 @@ export function MeetingNotes({
     }
   }, [redactedEpoch]);
 
-  if (notes.isPending || notes.error) return notes.error ? <ErrorText>{errorMessage(notes.error)}</ErrorText> : null;
+  if (notes.error) return <LoadError error={notes.error} refetch={() => notes.refetch()} isFetching={notes.isFetching} />;
+  if (notes.isPending) return null;
 
-  const saveMatches = save.variables?.meetingId === meetingId && save.variables?.seq === saveSeqRef.current;
+  const saveMatches = save.variables?.scope === scope && save.variables?.seq === saveSeqRef.current;
   const savePending = save.isPending && saveMatches;
   const saveError = saveMatches ? save.error : null;
   // Notes that changed since they were opened (a brief put into them): the save was refused, and the box offers the latest text instead of a silent overwrite (#5786).
-  const stale = (saveError as { code?: string } | null)?.code === 'NOTES_STALE';
+  const stale = hasErrorCode(saveError, 'NOTES_STALE');
 
   const enhanceMatches =
-    enhance.variables?.meetingId === meetingId &&
+    enhance.variables?.scope === scope &&
     enhance.variables?.redactedEpoch === redactedEpoch &&
     enhance.variables?.seq === enhanceSeqRef.current;
   const enhancePending = enhance.isPending && enhanceMatches;
   const enhanceError = enhanceMatches ? enhance.error : null;
   const answer = enhanceMatches ? enhance.data : undefined;
   const canEnhance = status.data?.enabled === true;
-  const timestampLines = onSeek ? text.split('\n').filter((line) => line.trim() !== '') : [];
+  const timestampLines = onSeek ? cleanText.split('\n').filter((line) => line.trim() !== '') : [];
   const hasTimestampTokens = onSeek !== undefined && timestampLines.some((line) => parseNoteTimestamps(line).some((part) => part.kind === 'timestamp'));
-  const copyableNotes = formatNotesPlainText(text);
+  const copyableNotes = formatNotesPlainText(cleanText);
 
   const triggerSave = () => {
-    if (!dirty || saveInFlightRef.current || savePending) return;
+    if (!dirty || saveInFlightRef.current || savePending || notesScope(meetingId) !== scope) return;
     saveInFlightRef.current = true;
     const seq = (saveSeqRef.current += 1);
     save.mutate({
@@ -500,29 +554,29 @@ export function MeetingNotes({
       text,
       basedOn: activeDraft ? activeDraft.basedOn : (notes.data?.updatedAt ?? null),
       seq,
+      scope,
     });
   };
 
   const triggerEnhance = () => {
-    if (!canEnhance || saved.trim() === '' || dirty || enhanceInFlightRef.current || enhancePending) return;
+    if (!canEnhance || saved.trim() === '' || dirty || enhanceInFlightRef.current || enhancePending || notesScope(meetingId) !== scope) return;
     enhanceInFlightRef.current = true;
     const seq = (enhanceSeqRef.current += 1);
-    enhance.mutate({ meetingId, seq, redactedEpoch });
+    enhance.mutate({ meetingId, seq, redactedEpoch, scope });
   };
 
   const handleCopyNotes = () => {
-    if (copyableNotes === '') return;
+    if (copyableNotes === '' || copyBusyRef.current) return;
     const seq = (copySeqRef.current += 1);
-    const targetMeetingId = meetingId;
+    const settle = (state: CopyFeedbackState) => {
+      if (copySeqRef.current !== seq) return;
+      copyBusyRef.current = false;
+      if (mountedRef.current && notesScope(meetingId) === scope) setCopyFeedback(state);
+    };
+    copyBusyRef.current = true;
     void copyWorkbenchText(copyableNotes).then(
-      (ok) => {
-        if (!mountedRef.current || copySeqRef.current !== seq || latestMeetingIdRef.current !== targetMeetingId) return;
-        setCopyFeedback(ok ? 'copied' : 'failed');
-      },
-      () => {
-        if (!mountedRef.current || copySeqRef.current !== seq || latestMeetingIdRef.current !== targetMeetingId) return;
-        setCopyFeedback('failed');
-      },
+      (ok) => settle(ok ? 'copied' : 'failed'),
+      () => settle('failed'),
     );
   };
 
@@ -543,7 +597,7 @@ export function MeetingNotes({
         <Textarea
           ref={areaRef}
           aria-label={t('notes.title')}
-          aria-describedby={charCountId}
+          aria-describedby={saveError ? `${charCountId} ${saveErrorId}` : charCountId}
           placeholder={t('notes.placeholder')}
           value={text}
           maxLength={NOTES_MAX * 2}
@@ -560,8 +614,8 @@ export function MeetingNotes({
             if (!withinNotesLimit(nextValue)) return;
             setCopyFeedback('idle');
             setDraftState((prev) => ({
-              meetingId,
-              draft: editNotes(prev?.meetingId === meetingId ? prev.draft : null, nextValue, notes.data?.updatedAt ?? null),
+              scope,
+              draft: editNotes(prev?.scope === scope ? prev.draft : null, nextValue, notes.data?.updatedAt ?? null),
             }));
           }}
         />
@@ -588,7 +642,11 @@ export function MeetingNotes({
             </ul>
           </div>
         )}
-        {saveError && <ErrorText>{errorMessage(saveError)}</ErrorText>}
+        {saveError && (
+          <ErrorText id={saveErrorId}>
+            {errorMessage(stale && readField(saveError, 'code') !== 'NOTES_STALE' ? { code: 'NOTES_STALE' } : saveError)}
+          </ErrorText>
+        )}
         {stale && (
           <Button
             type="button"
@@ -677,12 +735,12 @@ export function MeetingNotes({
           {copyFeedback === 'copied' ? t('notes.workbench.copied') : copyFeedback === 'failed' ? t('notes.workbench.copyFailed') : ''}
         </p>
         {canEnhance && <p className="text-xs text-muted-foreground">{dirty ? t('notes.saveFirst') : t('notes.enhanceHint')}</p>}
-        {enhancePending && <p role="status">{tr('vy.running')}</p>}
+        {enhancePending && <p role="status" aria-live="polite">{tr('vy.running')}</p>}
         {enhanceError && <ErrorText>{errorMessage(enhanceError)}</ErrorText>}
         {answer?.state === 'failed' && <ErrorText>{`${tr('vy.failed')} ${codeText(tr, answer.errorCode) ?? tr('vy.codes.default')}`}</ErrorText>}
         {answer?.state === 'ready' && (
           <NotesPreviewPanel
-            key={`${meetingId}:${answer.runId}`}
+            key={`${scope}:${answer.runId}`}
             meetingId={meetingId}
             runId={answer.runId}
             onCopied={() => {
