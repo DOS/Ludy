@@ -539,32 +539,32 @@ describe('checkQuoteLines', () => {
       },
       {
         lines: [
-          line({ description: 'Backtrack 2', unit: 'pkg', quantity: '1', unitPrice: '2', vatRate: '0%' }),
-          line({ description: 'Foreign 2300', unit: 'pkg', quantity: '1', unitPrice: '2300', vatRate: '0%' }),
-          line({ description: 'Foreign 1150', unit: 'pkg', quantity: '1', unitPrice: '1150', vatRate: '0%' }),
-          line({ description: 'Foreign 3000', unit: 'pkg', quantity: '1', unitPrice: '3000', vatRate: '0%' }),
-          line({ description: 'Foreign 2400', unit: 'pkg', quantity: '1', unitPrice: '2400', vatRate: '0%' }),
-          line({ description: 'Foreign 230', unit: 'pkg', quantity: '1', unitPrice: '230', vatRate: '0%' }),
-          line({ description: 'Foreign 230.5', unit: 'pkg', quantity: '1', unitPrice: '230.5', vatRate: '0%' }),
-          line({ description: 'Quantity 10 users', unit: 'user', quantity: '10', unitPrice: '10', vatRate: '0%' }),
-          line({ description: 'USD 2500 valid', unit: 'pkg', quantity: '1', unitPrice: '2500', vatRate: '0%' }),
-          line({ description: 'USD 50 valid', unit: 'seat', quantity: '2', unitPrice: '50', vatRate: '0%' }),
+          line({ description: 'Backtrack low', unit: 'pkg', quantity: '1', unitPrice: '2', vatRate: '0%' }),
+          line({ description: 'Foreign alpha', unit: 'pkg', quantity: '1', unitPrice: '2300', vatRate: '0%' }),
+          line({ description: 'Foreign beta', unit: 'pkg', quantity: '1', unitPrice: '1150', vatRate: '0%' }),
+          line({ description: 'Foreign gamma', unit: 'pkg', quantity: '1', unitPrice: '3000', vatRate: '0%' }),
+          line({ description: 'Foreign delta', unit: 'pkg', quantity: '1', unitPrice: '2400', vatRate: '0%' }),
+          line({ description: 'Foreign epsilon', unit: 'pkg', quantity: '1', unitPrice: '230', vatRate: '0%' }),
+          line({ description: 'Foreign zeta', unit: 'pkg', quantity: '1', unitPrice: '230.5', vatRate: '0%' }),
+          line({ description: 'Quantity users', unit: 'user', quantity: '10', unitPrice: '10', vatRate: '0%' }),
+          line({ description: 'Valid USD plan', unit: 'pkg', quantity: '1', unitPrice: '2500', vatRate: '0%' }),
+          line({ description: 'Valid USD seat', unit: 'seat', quantity: '2', unitPrice: '50', vatRate: '0%' }),
         ],
       },
     );
     expect(prefixRangeBacktrackUsd).toEqual({
       kind: 'proposal',
       lines: [
-        { description: 'Backtrack 2', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
-        { description: 'Foreign 2300', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
-        { description: 'Foreign 1150', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
-        { description: 'Foreign 3000', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
-        { description: 'Foreign 2400', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
-        { description: 'Foreign 230', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
-        { description: 'Foreign 230.5', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
-        { description: 'Quantity 10 users', unit: 'user', quantity: '10', unitPrice: null, priceFrom: null, vatRate: '0%' },
-        { description: 'USD 2500 valid', unit: 'pkg', quantity: '1', unitPrice: '2500', priceFrom: 'message', vatRate: '0%' },
-        { description: 'USD 50 valid', unit: 'seat', quantity: '2', unitPrice: '50', priceFrom: 'message', vatRate: '0%' },
+        { description: 'Backtrack low', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Foreign alpha', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Foreign beta', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Foreign gamma', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Foreign delta', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Foreign epsilon', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Foreign zeta', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Quantity users', unit: 'user', quantity: '10', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Valid USD plan', unit: 'pkg', quantity: '1', unitPrice: '2500', priceFrom: 'message', vatRate: '0%' },
+        { description: 'Valid USD seat', unit: 'seat', quantity: '2', unitPrice: '50', priceFrom: 'message', vatRate: '0%' },
       ],
     });
 
@@ -572,20 +572,20 @@ describe('checkQuoteLines', () => {
       { ...usdBase, currency: 'EUR', messages: ['$2,500 or 2,300 EUR, USD 1,250 / 1,150 EUR, $250 or 230.50 EUR'] },
       {
         lines: [
-          line({ description: 'USD 2500 rejected', unit: 'pkg', quantity: '1', unitPrice: '2500', vatRate: '0%' }),
-          line({ description: 'EUR 2300 kept', unit: 'pkg', quantity: '1', unitPrice: '2300', vatRate: '0%' }),
-          line({ description: 'EUR 1150 kept', unit: 'pkg', quantity: '1', unitPrice: '1150', vatRate: '0%' }),
-          line({ description: 'EUR 230.5 kept', unit: 'pkg', quantity: '1', unitPrice: '230.5', vatRate: '0%' }),
+          line({ description: 'USD rejected', unit: 'pkg', quantity: '1', unitPrice: '2500', vatRate: '0%' }),
+          line({ description: 'EUR alpha', unit: 'pkg', quantity: '1', unitPrice: '2300', vatRate: '0%' }),
+          line({ description: 'EUR beta', unit: 'pkg', quantity: '1', unitPrice: '1150', vatRate: '0%' }),
+          line({ description: 'EUR gamma', unit: 'pkg', quantity: '1', unitPrice: '230.5', vatRate: '0%' }),
         ],
       },
     );
     expect(prefixRangeBacktrackEur).toEqual({
       kind: 'proposal',
       lines: [
-        { description: 'USD 2500 rejected', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
-        { description: 'EUR 2300 kept', unit: 'pkg', quantity: '1', unitPrice: '2300', priceFrom: 'message', vatRate: '0%' },
-        { description: 'EUR 1150 kept', unit: 'pkg', quantity: '1', unitPrice: '1150', priceFrom: 'message', vatRate: '0%' },
-        { description: 'EUR 230.5 kept', unit: 'pkg', quantity: '1', unitPrice: '230.5', priceFrom: 'message', vatRate: '0%' },
+        { description: 'USD rejected', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'EUR alpha', unit: 'pkg', quantity: '1', unitPrice: '2300', priceFrom: 'message', vatRate: '0%' },
+        { description: 'EUR beta', unit: 'pkg', quantity: '1', unitPrice: '1150', priceFrom: 'message', vatRate: '0%' },
+        { description: 'EUR gamma', unit: 'pkg', quantity: '1', unitPrice: '230.5', priceFrom: 'message', vatRate: '0%' },
       ],
     });
 
