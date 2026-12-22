@@ -23,7 +23,7 @@ import {
   type TrackerAlertTerm,
 } from '../src/index.ts';
 
-const UUID_1 = '11111111-1111-4111-8111-111111111111';
+const UUID_1 = '11111111-aaaa-4111-8111-111111111111';
 const UUID_2 = '22222222-2222-4222-8222-222222222222';
 const UUID_3 = '33333333-3333-4333-8333-333333333333';
 const UUID_4 = '44444444-4444-4444-8444-444444444444';
@@ -170,10 +170,23 @@ describe('meeting-templates.ts prototype safety, line-break/NFD normalization, a
       { key: 'requests', text: '' },
     ]);
 
-    // Custom section whose title itself starts with ESCAPE also round-trips cleanly.
-    const customCopy: TemplateSection[] = [{ key: 's1', title: '· Mục đầu', hint: '' }];
-    const customEncoded = sectionsToText('custom', [{ key: 's1', text: '· Mục đầu\n· · Mục đầu' }], customCopy);
-    expect(textToSections('custom', customEncoded, customCopy)).toEqual([{ key: 's1', text: '· Mục đầu\n· · Mục đầu' }]);
+    // Custom sections whose titles all start with ESCAPE also round-trip indented and unindented heading lines cleanly.
+    const customCopy: TemplateSection[] = [
+      { key: 's1', title: '· Mục đầu', hint: '' },
+      { key: 's2', title: '· Mục hai', hint: '' },
+    ];
+    const customEncoded = sectionsToText(
+      'custom',
+      [
+        { key: 's1', text: '· Mục đầu\n· · Mục đầu\n\n  · Mục hai\nNội dung tiếp' },
+        { key: 's2', text: 'Mục hai thật' },
+      ],
+      customCopy,
+    );
+    expect(textToSections('custom', customEncoded, customCopy)).toEqual([
+      { key: 's1', text: '· Mục đầu\n· · Mục đầu\n\n  · Mục hai\nNội dung tiếp' },
+      { key: 's2', text: 'Mục hai thật' },
+    ]);
 
     // Leading whitespace or BOM before an ESCAPE-prefixed heading on line 0 trims before escaping so decode never peels it.
     const leadingWsEncoded = sectionsToText('briefing', [{ key: 'progress', text: '  · Kế hoạch kỳ tới\nDòng 2' }]);

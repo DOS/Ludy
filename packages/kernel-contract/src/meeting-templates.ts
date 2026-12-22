@@ -202,7 +202,7 @@ function countLeadingEscapes(line: string): number {
 
 function buildHeadingIndex(defs: readonly TemplateSection[]): { index: HeadingIndex; defNorms: readonly string[] } {
   const normalizedTitles = new Set<string>();
-  const escapeCounts = new Set<number>();
+  const escapeCounts = new Set<number>([0]);
   const defNorms: string[] = [];
   for (const def of defs) {
     const norm = normalizeHeading(def.title);
