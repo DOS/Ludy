@@ -450,14 +450,29 @@ suite('invariant (#11829): Wave 37C project_warranty & project_snag RLS, RBAC, t
       'PROJECT_NOT_FOUND',
     );
 
+    // 2b. Client-supplied resolvedPhotoStorageKey is strictly rejected (prevents arbitrary same-org blob deletion).
+    const foreignBlobKey = projectTaskAttachmentKey(orgId, randomUUID());
+    await store.put(foreignBlobKey, new Uint8Array([9, 9, 9]));
+    await expect(
+      rt.execute(
+        'projects.snag.update',
+        {
+          projectId: privateProjectId,
+          snagId: snag.snag.id,
+          resolvedPhotoStorageKey: foreignBlobKey,
+        },
+        { actor: asUser(member), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toThrow();
+    expect(store.blobs.has(foreignBlobKey)).toBe(true);
+
     // 3. member_vy & member_briefing see 0 rows on both tables
     for (const table of ['ludy_projects.project_warranty', 'ludy_projects.project_snag'] as const) {
-      const vyCount = await withRole(appUrl, async (c) => {
+      const vyCount = await withRole(workerUrl, async (c) => {
         await c.query('BEGIN');
         try {
-          await c.query('SELECT ludy_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid, $4::uuid)', [
+          await c.query('SELECT ludy_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)', [
             orgId,
-            owner.id,
             vyAgentId,
             vyRunId,
           ]);

@@ -261,14 +261,13 @@ suite('Wave 37C Slice 1 (#11829): Snag Lists, Warranties, Retention Holdback, Po
     await inviteAndJoin(owner, viewer, 'viewer');
 
     const party = await exec<{ partyId: string }>(owner, 'kernel.party.create', {
-      kind: 'company',
+      kind: 'organization',
       name: 'Cong ty TNHH Khach Hang ABC',
-      roles: ['customer'],
+      taxCode: '0319876543',
+      address: '123 Le Loi, Quan 1, TP.HCM',
+      email: 'khachhang@abc.vn',
     });
     clientPartyId = party.partyId;
-
-    // Seed Finance COA so retention release Finance proposal resolves valid accounts.
-    await exec(owner, 'finance.coa.seed', { template: 'tt133' });
 
     projectId = (
       await exec<{ projectId: string }>(owner, 'projects.project.create', {
@@ -318,7 +317,7 @@ suite('Wave 37C Slice 1 (#11829): Snag Lists, Warranties, Retention Holdback, Po
     expect(created1.snag.origin).toBe('internal');
     expect(created1.snag.tainted).toBe(false);
     expect(created1.snag.status).toBe('open');
-    expect(created1.summary.openCriticalCount).toBe(1);
+    expect(created1.summary.openCritical).toBe(1);
 
     const created2 = zProjectSnagMutateResult.parse(
       await exec<ProjectSnagMutateResult>(projOwner, 'projects.snag.create', {
@@ -328,7 +327,7 @@ suite('Wave 37C Slice 1 (#11829): Snag Lists, Warranties, Retention Holdback, Po
       }),
     );
     expect(created2.snag.code).toBe('SNAG-002');
-    expect(created2.summary.totalCount).toBe(2);
+    expect(created2.summary.total).toBe(2);
 
     // Update & transition snag 1: open -> in_progress -> fixed -> verified
     const updated = zProjectSnagMutateResult.parse(
@@ -382,7 +381,7 @@ suite('Wave 37C Slice 1 (#11829): Snag Lists, Warranties, Retention Holdback, Po
     expect(verified.snag.status).toBe('verified');
     expect(verified.snag.verifiedBy).toBe(projOwner.id);
     expect(verified.snag.verifiedAt).not.toBeNull();
-    expect(verified.summary.openCriticalCount).toBe(0);
+    expect(verified.summary.openCritical).toBe(0);
 
     // Link task (auto-creates a project task)
     const linked = zProjectSnagLinkTaskResult.parse(
@@ -455,7 +454,7 @@ suite('Wave 37C Slice 1 (#11829): Snag Lists, Warranties, Retention Holdback, Po
       }),
     );
     expect(deleted.deleted).toBe(true);
-    expect(deleted.summary.totalCount).toBe(1);
+    expect(deleted.summary.total).toBe(1);
   });
 
   it('supports warranty CRUD, manager-only retention redaction, Finance retention release proposal, status transitions, and maintenance spawner', async () => {
@@ -509,6 +508,7 @@ suite('Wave 37C Slice 1 (#11829): Snag Lists, Warranties, Retention Holdback, Po
       expect(listView.items[0]!.retentionStatus).toBeNull();
       expect(listView.items[0]!.retentionReleaseDueOn).toBeNull();
       expect(listView.items[0]!.retentionFinanceProposalId).toBeNull();
+      expect(listView.items[0]!.note).toBeNull();
 
       const summaryView = zProjectWarrantySummaryResult.parse(
         await query<ProjectWarrantySummaryResult>(nonManager, 'projects.warranty.summary', { projectId }),
@@ -525,7 +525,7 @@ suite('Wave 37C Slice 1 (#11829): Snag Lists, Warranties, Retention Holdback, Po
     expect(mgrSummary.canManage).toBe(true);
     expect(mgrSummary.activeCount).toBe(1);
     expect(mgrSummary.expiringSoonCount).toBe(1);
-    expect(mgrSummary.retentionHeldByCurrency?.VND).toBe('25000000.00');
+    expect(mgrSummary.retentionHeldByCurrency?.VND).toBe('25000000.0000');
     expect(mgrSummary.nextRetentionDueOn).toBe(retentionDueOn);
 
     // Spawn preventive maintenance task -> creates task and advances maintenanceNextDueOn by 3 months
@@ -568,11 +568,19 @@ suite('Wave 37C Slice 1 (#11829): Snag Lists, Warranties, Retention Holdback, Po
     expect(releaseProp.warranty.retentionStatus).toBe('release_proposed');
     expect(releaseProp.warranty.retentionFinanceProposalId).toBe(releaseProp.proposalId);
 
-    // Duplicate retention release proposal refused
+    // Duplicate retention release proposal refused AND marking back to 'held' while proposal is pending is refused
     await expectErrorCode(
       exec(owner, 'projects.warranty.request_retention_release', {
         projectId,
         warrantyId: war2.warranty.id,
+      }),
+      'PROJECT_WARRANTY_RETENTION_ALREADY_PROPOSED',
+    );
+    await expectErrorCode(
+      exec(owner, 'projects.warranty.mark_retention_status', {
+        projectId,
+        warrantyId: war2.warranty.id,
+        retentionStatus: 'held',
       }),
       'PROJECT_WARRANTY_RETENTION_ALREADY_PROPOSED',
     );
@@ -625,7 +633,7 @@ suite('Wave 37C Slice 1 (#11829): Snag Lists, Warranties, Retention Holdback, Po
     const draft = zProjectHandoverPackMutateResult.parse(
       await exec<ProjectHandoverPackMutateResult>(projOwner, 'projects.handover_pack.generate_draft', {
         projectId,
-        kind: 'final_handover',
+        kind: 'completion',
       }),
     );
     expect(draft.openCriticalSnagCount).toBe(1);
@@ -652,7 +660,13 @@ suite('Wave 37C Slice 1 (#11829): Snag Lists, Warranties, Retention Holdback, Po
       showDueDate: true,
     });
 
-    // Guard blocks publish when requireZeroCriticalSnags = true and open critical snag exists
+    // Guard blocks publish when requireZeroCriticalSnags = true even after member marks snag 'fixed' without manager verification
+    await exec(member, 'projects.snag.transition', {
+      projectId,
+      snagId: critSnag.snag.id,
+      status: 'fixed',
+      resolutionNote: 'Đề nghị kiểm tra lại ống thoát nước',
+    });
     await expectErrorCode(
       exec(projOwner, 'projects.handover_pack.publish_to_portal', {
         projectId,

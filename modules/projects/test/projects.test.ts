@@ -490,6 +490,12 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.saved_view.save',
       'projects.saved_view.set_shared',
       'projects.settings.goals_toggle',
+      'projects.snag.create',
+      'projects.snag.delete',
+      'projects.snag.dispatch_work_order',
+      'projects.snag.link_task',
+      'projects.snag.transition',
+      'projects.snag.update',
       'projects.sop_playbook.archive',
       'projects.sop_playbook.create',
       'projects.sop_playbook.run_now',
@@ -539,6 +545,12 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.triage.merge',
       'projects.triage.reopen',
       'projects.triage.snooze',
+      'projects.warranty.create',
+      'projects.warranty.delete',
+      'projects.warranty.mark_retention_status',
+      'projects.warranty.request_retention_release',
+      'projects.warranty.spawn_maintenance_task',
+      'projects.warranty.update',
       'projects.weekly_status.send_mail',
       'projects.weekly_status.share_note',
       'projects.work_order.accept',
@@ -691,6 +703,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.roadmap.signal.rollup',
       'projects.saved_view.list',
       'projects.settings.get',
+      'projects.snag.get',
+      'projects.snag.list',
       'projects.sop_playbook.advisor_inputs',
       'projects.sop_playbook.bottlenecks',
       'projects.sop_playbook.list',
@@ -723,6 +737,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.triage_assist_source',
       'projects.unassigned_tasks',
       'projects.voice_capture.context',
+      'projects.warranty.list',
+      'projects.warranty.summary',
       'projects.weekly_status_source',
       'projects.work_order.attachment.download_meta',
       'projects.work_order.audit_submission_source',
@@ -769,7 +785,10 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.roadmap.board.update' ||
         command.name === 'projects.change_order.apply' ||
         command.name === 'projects.material.issue' ||
-        command.name === 'projects.material.return'
+        command.name === 'projects.material.return' ||
+        command.name === 'projects.snag.link_task' ||
+        command.name === 'projects.warranty.request_retention_release' ||
+        command.name === 'projects.warranty.spawn_maintenance_task'
       ) {
         expect(command.risk).toBe('R2');
         expect(command.sideEffect).toBe('internal');
@@ -819,7 +838,10 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.cash_advance.propose_finance_settlement' ||
         command.name === 'projects.cash_advance.reset_finance_link' ||
         command.name === 'projects.material.issue' ||
-        command.name === 'projects.material.return'
+        command.name === 'projects.material.return' ||
+        command.name === 'projects.snag.link_task' ||
+        command.name === 'projects.warranty.request_retention_release' ||
+        command.name === 'projects.warranty.spawn_maintenance_task'
       ) {
         expect(command.writes).toBeUndefined();
       } else {

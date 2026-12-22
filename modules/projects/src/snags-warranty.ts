@@ -78,7 +78,7 @@ const SNAG_COLS = TABLES.ludy_projects.project_snag;
 const WARRANTY_COLS = TABLES.ludy_projects.project_warranty;
 const VOUCHER_MAX_DIGITS = 15;
 const WARRANTY_EXPIRING_SOON_DAYS = 30;
-const RESETTABLE_PROPOSAL_STATUSES = new Set(['rejected', 'cancelled', 'failed']);
+const RESETTABLE_PROPOSAL_STATUSES = new Set(['rejected', 'cancelled', 'expired', 'failed']);
 
 const projectTarget = (input: { projectId: string }) => ({ type: 'projects.project', id: input.projectId });
 
@@ -429,11 +429,35 @@ async function assertProjectWarrantyBelongs(
   };
 }
 
-function assertStorageKeyBelongsToOrg(orgId: string, storageKey: string): void {
-  const expectedPrefix = `projects/${orgId}/`;
-  if (!storageKey.startsWith(expectedPrefix)) {
-    throw new DomainError('VALIDATION', 422, 'Khóa lưu trữ ảnh không thuộc tổ chức này');
+async function assertActiveBudgetLineBelongs(
+  trx: Trx,
+  orgId: string,
+  projectId: string,
+  budgetLineId: string,
+): Promise<void> {
+  const found = await trx
+    .selectFrom('ludy_projects.project_budget_line')
+    .select(['id', 'status'])
+    .where('org_id', '=', orgId)
+    .where('project_id', '=', projectId)
+    .where('id', '=', budgetLineId)
+    .executeTakeFirst();
+  if (!found) {
+    throw new DomainError('PROJECT_BUDGET_LINE_NOT_FOUND', 404, 'Không tìm thấy hạng mục dự toán này trong dự án');
   }
+  if (found.status === 'archived') {
+    throw new DomainError('PROJECT_BUDGET_LINE_ARCHIVED', 409, 'Hạng mục dự toán đã lưu trữ nên không thể gán');
+  }
+}
+
+async function isLinkedRetentionProposalBlocking(
+  trx: Trx,
+  orgId: string,
+  proposalId: string | null,
+): Promise<boolean> {
+  if (proposalId === null) return false;
+  const latestStatus = await loadLatestProposalStatus(trx, orgId, proposalId);
+  return latestStatus === null || !RESETTABLE_PROPOSAL_STATUSES.has(latestStatus);
 }
 
 async function fetchVisibleTaskIds(
@@ -539,7 +563,7 @@ function hydrateWarranty(
       row.maintenance_next_due_on !== null ? toDateString(row.maintenance_next_due_on) : null,
     maintenancePlaybookId: row.maintenance_playbook_id,
     status: row.status,
-    note: row.note,
+    note: canManage ? row.note : null,
     openSnagCount,
     createdBy: row.created_by,
     createdAt: toIso(row.created_at),
@@ -612,7 +636,7 @@ export async function loadProjectHandoverSnagsSnapshot(
       SELECT
         pg_catalog.count(*)::int AS total,
         pg_catalog.count(*) FILTER (WHERE ps.status IN ('open', 'in_progress'))::int AS open_cnt,
-        pg_catalog.count(*) FILTER (WHERE ps.status IN ('open', 'in_progress') AND ps.severity = 'critical')::int AS open_critical_cnt,
+        pg_catalog.count(*) FILTER (WHERE ps.status IN ('open', 'in_progress', 'fixed') AND ps.severity = 'critical')::int AS open_critical_cnt,
         pg_catalog.count(*) FILTER (WHERE ps.status = 'fixed')::int AS fixed_cnt,
         pg_catalog.count(*) FILTER (WHERE ps.status = 'verified')::int AS verified_cnt,
         pg_catalog.count(*) FILTER (WHERE ps.status = 'wont_fix')::int AS wont_fix_cnt
@@ -935,7 +959,6 @@ export const projectSnagUpdate = defineCommand({
       'due_on',
       'sla_due_at',
       'resolution_note',
-      'resolved_photo_storage_key',
       'updated_at',
     ]),
   ],
@@ -967,9 +990,6 @@ export const projectSnagUpdate = defineCommand({
     if (input.assigneeUserId !== undefined && input.assigneeUserId !== null) {
       await assertOrgMemberExists(ctx.trx, ctx.orgId, input.assigneeUserId);
     }
-    if (input.resolvedPhotoStorageKey !== undefined && input.resolvedPhotoStorageKey !== null) {
-      assertStorageKeyBelongsToOrg(ctx.orgId, input.resolvedPhotoStorageKey);
-    }
 
     const updated = (await ctx.trx
       .updateTable('ludy_projects.project_snag')
@@ -984,9 +1004,6 @@ export const projectSnagUpdate = defineCommand({
         ...(input.dueOn !== undefined ? { due_on: input.dueOn } : {}),
         ...(input.resolutionNote !== undefined
           ? { resolution_note: normalizeOptionalText(input.resolutionNote) ?? null }
-          : {}),
-        ...(input.resolvedPhotoStorageKey !== undefined
-          ? { resolved_photo_storage_key: input.resolvedPhotoStorageKey }
           : {}),
         updated_at: ctx.now,
       })
@@ -1033,7 +1050,6 @@ export const projectSnagTransition = defineCommand({
     tableWrite(TABLES, 'ludy_projects', 'project_snag', [
       'status',
       'resolution_note',
-      'resolved_photo_storage_key',
       'fixed_at',
       'verified_by',
       'verified_at',
@@ -1056,16 +1072,14 @@ export const projectSnagTransition = defineCommand({
       .executeTakeFirst()) as RawSnagRow | undefined;
     if (!existing) throw snagNotFound();
 
-    if (input.status === 'verified' && !canManageProject(ctx.role, userId, project.owner_user_id)) {
+    const requiresManagerTransition =
+      input.status === 'verified' || (input.status === 'wont_fix' && existing.severity === 'critical');
+    if (requiresManagerTransition && !canManageProject(ctx.role, userId, project.owner_user_id)) {
       throw new DomainError(
         'FORBIDDEN',
         403,
-        'Chỉ người phụ trách dự án, quản trị viên hoặc chủ sở hữu mới xác nhận hoàn tất nghiệm thu lỗi',
+        'Chỉ người phụ trách dự án, quản trị viên hoặc chủ sở hữu mới xác nhận hoàn tất nghiệm thu hoặc đóng lỗi nghiêm trọng',
       );
-    }
-
-    if (input.resolvedPhotoStorageKey !== undefined && input.resolvedPhotoStorageKey !== null) {
-      assertStorageKeyBelongsToOrg(ctx.orgId, input.resolvedPhotoStorageKey);
     }
 
     const nextFixedAt =
@@ -1084,9 +1098,6 @@ export const projectSnagTransition = defineCommand({
         status: input.status,
         ...(input.resolutionNote !== undefined
           ? { resolution_note: normalizeOptionalText(input.resolutionNote) ?? null }
-          : {}),
-        ...(input.resolvedPhotoStorageKey !== undefined
-          ? { resolved_photo_storage_key: input.resolvedPhotoStorageKey }
           : {}),
         fixed_at: nextFixedAt,
         verified_by: nextVerifiedBy,
@@ -1138,7 +1149,11 @@ export const projectSnagDelete = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: WRITERS,
-  writes: [tableWrite(TABLES, 'ludy_projects', 'project_snag', ['org_id', 'project_id', 'id'])],
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_snag', ['org_id', 'project_id', 'id']),
+    // Deleting a snag with an uploaded photo fires project_snag_enqueue_blob_cleanup.
+    tableWrite(TABLES, 'ludy_projects', 'task_attachment_blob_cleanup', ['org_id', 'storage_key', 'queued_at', 'not_before']),
+  ],
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectSnagDeleteResult> => {
     const userId = userOf(ctx.actor);
@@ -1191,7 +1206,7 @@ export const projectSnagLinkTask = defineCommand({
   access: WRITERS,
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectSnagLinkTaskResult> => {
-    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
     assertNotArchived(project);
 
     const existing = (await ctx.trx
@@ -1274,13 +1289,44 @@ export const projectSnagLinkTask = defineCommand({
   },
 });
 
-// Calls projects.work_order.create via ctx.run so omits writes here.
+// Creates a draft subcontractor work order directly (status = 'draft', zero one-time secrets) so
+// projects.snag.dispatch_work_order stays idempotent; managers issue the external link via
+// projects.work_order.rotate_link after reviewing the draft.
 export const projectSnagDispatchWorkOrder = defineCommand({
   name: 'projects.snag.dispatch_work_order',
   input: zProjectSnagDispatchWorkOrderInput,
-  risk: 'R2',
-  sideEffect: 'external',
+  risk: 'R1',
+  sideEffect: 'internal',
   access: WRITERS,
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_work_order', [
+      'org_id',
+      'project_id',
+      'task_id',
+      'milestone_id',
+      'budget_line_id',
+      'vendor_party_id',
+      'vendor_name',
+      'vendor_kind',
+      'vendor_contact',
+      'vendor_tax_code',
+      'title',
+      'scope_md',
+      'agreed_amount',
+      'currency',
+      'vat_rate',
+      'due_on',
+      'status',
+      'payable_status',
+      'token_hash',
+      'link_expires_at',
+      'link_revoked_at',
+      'created_by',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(TABLES, 'ludy_projects', 'project_snag', ['linked_work_order_id', 'status', 'updated_at']),
+  ],
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectSnagDispatchWorkOrderResult> => {
     const userId = userOf(ctx.actor);
@@ -1306,6 +1352,24 @@ export const projectSnagDispatchWorkOrder = defineCommand({
       );
     }
 
+    const currency = (input.currency ?? project.budget_currency) as ProjectWarrantyCurrency;
+    if (currency !== project.budget_currency) {
+      throw new DomainError(
+        'PROJECT_WORK_ORDER_CURRENCY_MISMATCH',
+        422,
+        'Đơn vị tiền tệ của lệnh giao việc phải khớp với tiền tệ dự toán của dự án',
+      );
+    }
+    if (input.milestoneId) {
+      await assertProjectMilestoneBelongs(ctx.trx, ctx.orgId, project.id, input.milestoneId);
+    }
+    if (input.budgetLineId) {
+      await assertActiveBudgetLineBelongs(ctx.trx, ctx.orgId, project.id, input.budgetLineId);
+    }
+    if (input.vendorPartyId) {
+      await assertClientPartyExists(ctx.trx, ctx.orgId, input.vendorPartyId);
+    }
+
     const woTitle = sliceUtf16Safe(`[Khắc phục ${existing.code}] ${existing.title}`, 200);
     const defaultScope = [
       existing.location ? `Vị trí: ${existing.location}` : null,
@@ -1313,34 +1377,44 @@ export const projectSnagDispatchWorkOrder = defineCommand({
     ]
       .filter((s): s is string => s !== null && s.length > 0)
       .join('\n\n');
+    const agreedAmount = money(input.agreedAmount).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2);
+    const dueOn = input.dueOn ?? (existing.due_on !== null ? toDateString(existing.due_on) : null);
 
-    const created = await ctx.run<{ workOrder: { id: string }; magicUrl: string | null }>(
-      'projects.work_order.create',
-      {
-        projectId: project.id,
-        taskId: existing.linked_task_id,
-        milestoneId: input.milestoneId ?? null,
-        budgetLineId: input.budgetLineId ?? null,
-        vendorPartyId: input.vendorPartyId ?? null,
-        vendorName: input.vendorName,
-        vendorKind: input.vendorKind,
-        vendorContact: input.vendorContact ?? null,
-        vendorTaxCode: input.vendorTaxCode ?? null,
+    const insertedWo = await ctx.trx
+      .insertInto('ludy_projects.project_work_order')
+      .values({
+        org_id: ctx.orgId,
+        project_id: project.id,
+        task_id: existing.linked_task_id,
+        milestone_id: input.milestoneId ?? null,
+        budget_line_id: input.budgetLineId ?? null,
+        vendor_party_id: input.vendorPartyId ?? null,
+        vendor_name: input.vendorName.trim(),
+        vendor_kind: input.vendorKind,
+        vendor_contact: normalizeOptionalText(input.vendorContact) ?? null,
+        vendor_tax_code: normalizeOptionalText(input.vendorTaxCode) ?? null,
         title: woTitle,
-        scopeMd: input.scopeMd ?? (defaultScope.length > 0 ? sliceUtf16Safe(defaultScope, 8000) : null),
-        agreedAmount: input.agreedAmount,
-        currency: input.currency ?? (project.budget_currency as ProjectWarrantyCurrency),
-        vatRate: input.vatRate,
-        dueOn: input.dueOn ?? (existing.due_on !== null ? toDateString(existing.due_on) : null),
-        asDraft: false,
-        ...(input.expiresInDays !== undefined ? { linkTtlDays: input.expiresInDays } : {}),
-      },
-    );
+        scope_md: input.scopeMd ?? (defaultScope.length > 0 ? sliceUtf16Safe(defaultScope, 8000) : null),
+        agreed_amount: agreedAmount,
+        currency,
+        vat_rate: input.vatRate,
+        due_on: dueOn,
+        status: 'draft',
+        payable_status: 'none',
+        token_hash: null,
+        link_expires_at: null,
+        link_revoked_at: null,
+        created_by: userId,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
 
     const updated = (await ctx.trx
       .updateTable('ludy_projects.project_snag')
       .set({
-        linked_work_order_id: created.workOrder.id,
+        linked_work_order_id: insertedWo.id,
         status: existing.status === 'open' ? 'in_progress' : existing.status,
         updated_at: ctx.now,
       })
@@ -1364,13 +1438,20 @@ export const projectSnagDispatchWorkOrder = defineCommand({
       projectId: project.id,
       snagId: updated.id,
       code: updated.code,
-      workOrderId: created.workOrder.id,
+      workOrderId: insertedWo.id,
+    });
+    await ctx.emit('projects.work_order.created', {
+      projectId: project.id,
+      workOrderId: insertedWo.id,
+      status: 'draft',
+      agreedAmount,
+      currency,
     });
 
     return {
       snag: hydrateSnag(updated, profiles, visibleTasks, ctx.now.getTime()),
-      workOrderId: created.workOrder.id,
-      magicUrl: created.magicUrl,
+      workOrderId: insertedWo.id,
+      magicUrl: null,
     };
   },
 });
@@ -1724,10 +1805,29 @@ export const projectWarrantyUpdate = defineCommand({
       );
     }
 
+    const proposalBlocking = await isLinkedRetentionProposalBlocking(
+      ctx.trx,
+      ctx.orgId,
+      existing.retention_finance_proposal_id,
+    );
     const retentionLocked =
       existing.retention_status === 'release_proposed' ||
       existing.retention_status === 'released' ||
-      existing.retention_status === 'forfeited';
+      existing.retention_status === 'forfeited' ||
+      proposalBlocking;
+
+    if (
+      input.status === 'voided' &&
+      (existing.retention_status === 'release_proposed' ||
+        existing.retention_status === 'released' ||
+        proposalBlocking)
+    ) {
+      throw new DomainError(
+        'PROJECT_WARRANTY_RETENTION_LOCKED',
+        409,
+        'Không thể hủy phiếu bảo hành đang có đề xuất hoặc đã giải tỏa tiền giữ lại',
+      );
+    }
 
     let nextRetentionAmount = existing.retention_amount;
     let nextRetentionCurrency = existing.retention_currency;
@@ -1779,6 +1879,21 @@ export const projectWarrantyUpdate = defineCommand({
       await assertSopPlaybookUsable(ctx.trx, ctx.orgId, project.id, input.maintenancePlaybookId);
     }
 
+    const nextMaintenanceCadence = input.maintenanceCadence ?? existing.maintenance_cadence;
+    let nextMaintenanceDueOn =
+      input.maintenanceNextDueOn !== undefined
+        ? input.maintenanceNextDueOn
+        : existing.maintenance_next_due_on !== null
+          ? toDateString(existing.maintenance_next_due_on)
+          : null;
+    if (input.maintenanceCadence !== undefined && input.maintenanceNextDueOn === undefined) {
+      if (nextMaintenanceCadence === 'none') {
+        nextMaintenanceDueOn = null;
+      } else if (existing.maintenance_cadence === 'none' && nextMaintenanceDueOn === null) {
+        nextMaintenanceDueOn = advanceMaintenanceDate(nextStartOn, nextMaintenanceCadence);
+      }
+    }
+
     const updated = (await ctx.trx
       .updateTable('ludy_projects.project_warranty')
       .set({
@@ -1794,8 +1909,8 @@ export const projectWarrantyUpdate = defineCommand({
         retention_status: nextRetentionStatus,
         ...(input.retentionMilestoneId !== undefined ? { retention_milestone_id: input.retentionMilestoneId } : {}),
         ...(input.handoverPackId !== undefined ? { handover_pack_id: input.handoverPackId } : {}),
-        ...(input.maintenanceCadence !== undefined ? { maintenance_cadence: input.maintenanceCadence } : {}),
-        ...(input.maintenanceNextDueOn !== undefined ? { maintenance_next_due_on: input.maintenanceNextDueOn } : {}),
+        maintenance_cadence: nextMaintenanceCadence,
+        maintenance_next_due_on: nextMaintenanceDueOn,
         ...(input.maintenancePlaybookId !== undefined ? { maintenance_playbook_id: input.maintenancePlaybookId } : {}),
         ...(input.status !== undefined ? { status: input.status } : {}),
         ...(input.note !== undefined ? { note: normalizeOptionalText(input.note) ?? null } : {}),
@@ -1828,7 +1943,11 @@ export const projectWarrantyDelete = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: WRITERS,
-  writes: [tableWrite(TABLES, 'ludy_projects', 'project_warranty', ['org_id', 'project_id', 'id'])],
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_warranty', ['org_id', 'project_id', 'id']),
+    // Clearing warranty linkage on snags also clears warranty-derived sla_due_at before DELETE.
+    tableWrite(TABLES, 'ludy_projects', 'project_snag', ['warranty_id', 'sla_due_at', 'updated_at']),
+  ],
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectWarrantyDeleteResult> => {
     const userId = userOf(ctx.actor);
@@ -1838,23 +1957,49 @@ export const projectWarrantyDelete = defineCommand({
 
     const existing = (await ctx.trx
       .selectFrom('ludy_projects.project_warranty')
-      .select(['id', 'code', 'retention_status'])
+      .select(['id', 'code', 'retention_status', 'retention_finance_proposal_id'])
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id)
       .where('id', '=', input.warrantyId)
       .forUpdate()
       .executeTakeFirst()) as
-      | { id: string; code: string; retention_status: ProjectWarrantyRetentionStatus }
+      | {
+          id: string;
+          code: string;
+          retention_status: ProjectWarrantyRetentionStatus;
+          retention_finance_proposal_id: string | null;
+        }
       | undefined;
     if (!existing) throw warrantyNotFound();
 
-    if (existing.retention_status === 'release_proposed' || existing.retention_status === 'released') {
+    const proposalBlocking = await isLinkedRetentionProposalBlocking(
+      ctx.trx,
+      ctx.orgId,
+      existing.retention_finance_proposal_id,
+    );
+    if (
+      existing.retention_status === 'release_proposed' ||
+      existing.retention_status === 'released' ||
+      proposalBlocking
+    ) {
       throw new DomainError(
         'PROJECT_WARRANTY_RETENTION_LOCKED',
         409,
         'Không thể xóa phiếu bảo hành đã gửi đề xuất hoặc đã giải tỏa tiền giữ lại',
       );
     }
+
+    await ctx.trx
+      .updateTable('ludy_projects.project_snag')
+      .set({
+        warranty_id: null,
+        sla_due_at: null,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('warranty_id', '=', existing.id)
+      .execute();
 
     await ctx.trx
       .deleteFrom('ludy_projects.project_warranty')
@@ -1923,19 +2068,12 @@ export const projectWarrantyRequestRetentionRelease = defineCommand({
       );
     }
 
-    if (existing.retention_status === 'release_proposed' && existing.retention_finance_proposal_id !== null) {
-      const latestStatus = await loadLatestProposalStatus(
-        ctx.trx,
-        ctx.orgId,
-        existing.retention_finance_proposal_id,
+    if (await isLinkedRetentionProposalBlocking(ctx.trx, ctx.orgId, existing.retention_finance_proposal_id)) {
+      throw new DomainError(
+        'PROJECT_WARRANTY_RETENTION_ALREADY_PROPOSED',
+        409,
+        'Khoản giữ lại bảo hành này đã có đề xuất giải tỏa đang chờ duyệt hoặc đã thực thi',
       );
-      if (latestStatus === null || !RESETTABLE_PROPOSAL_STATUSES.has(latestStatus)) {
-        throw new DomainError(
-          'PROJECT_WARRANTY_RETENTION_ALREADY_PROPOSED',
-          409,
-          'Khoản giữ lại bảo hành này đã có đề xuất giải tỏa đang chờ duyệt hoặc đã thực thi',
-        );
-      }
     }
 
     const tenantLocale = await ctx.trx
@@ -2064,6 +2202,7 @@ export const projectWarrantyMarkRetentionStatus = defineCommand({
     tableWrite(TABLES, 'ludy_projects', 'project_warranty', [
       'retention_status',
       'retention_released_at',
+      'retention_finance_proposal_id',
       'note',
       'updated_at',
     ]),
@@ -2085,12 +2224,41 @@ export const projectWarrantyMarkRetentionStatus = defineCommand({
       .executeTakeFirst()) as RawWarrantyRow | undefined;
     if (!existing) throw warrantyNotFound();
 
+    if (existing.status === 'voided') {
+      throw new DomainError('PROJECT_WARRANTY_VOIDED', 409, 'Không thể cập nhật trạng thái giữ lại cho phiếu bảo hành đã hủy');
+    }
+
     if (money(existing.retention_amount).lessThanOrEqualTo(0) || existing.retention_status === 'none') {
       throw new DomainError(
         'PROJECT_WARRANTY_NO_RETENTION',
         422,
         'Phiếu bảo hành không có khoản tiền giữ lại',
       );
+    }
+
+    if (existing.retention_status === 'released' || existing.retention_status === 'forfeited') {
+      throw new DomainError(
+        'PROJECT_WARRANTY_RETENTION_LOCKED',
+        409,
+        'Khoản giữ lại bảo hành này đã được tất toán nên không thể thay đổi trạng thái',
+      );
+    }
+
+    let clearProposalLink = false;
+    if (
+      (input.retentionStatus === 'held' || input.retentionStatus === 'forfeited') &&
+      existing.retention_finance_proposal_id !== null
+    ) {
+      if (await isLinkedRetentionProposalBlocking(ctx.trx, ctx.orgId, existing.retention_finance_proposal_id)) {
+        throw new DomainError(
+          'PROJECT_WARRANTY_RETENTION_ALREADY_PROPOSED',
+          409,
+          'Khoản giữ lại đang có đề xuất Tài chính chờ duyệt hoặc đã thực thi; cần hủy hoặc từ chối đề xuất trước khi đổi trạng thái',
+        );
+      }
+      if (input.retentionStatus === 'held') {
+        clearProposalLink = true;
+      }
     }
 
     const nextReleasedAt =
@@ -2105,6 +2273,7 @@ export const projectWarrantyMarkRetentionStatus = defineCommand({
       .set({
         retention_status: input.retentionStatus,
         retention_released_at: nextReleasedAt,
+        ...(clearProposalLink ? { retention_finance_proposal_id: null } : {}),
         ...(input.note !== undefined ? { note: normalizeOptionalText(input.note) ?? null } : {}),
         updated_at: ctx.now,
       })
@@ -2138,7 +2307,7 @@ export const projectWarrantySpawnMaintenanceTask = defineCommand({
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectWarrantySpawnMaintenanceTaskResult> => {
     const userId = userOf(ctx.actor);
-    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
     assertNotArchived(project);
     assertCanManage(ctx, project, userId);
 
@@ -2170,9 +2339,9 @@ export const projectWarrantySpawnMaintenanceTask = defineCommand({
 
     if (input.runPlaybook && existing.maintenance_playbook_id !== null) {
       await assertSopPlaybookUsable(ctx.trx, ctx.orgId, project.id, existing.maintenance_playbook_id);
-      const runKey = `warranty:${existing.code}:${baseDateOn}`.slice(0, 80);
+      const runKey = `warranty:${existing.id}:${baseDateOn}`.slice(0, 80);
       const runRes = await ctx.run<{
-        run: { id: string };
+        run: { id: string; targetProjectId?: string | null };
         taskIds: string[];
       }>('projects.sop_playbook.run_now', {
         playbookId: existing.maintenance_playbook_id,
@@ -2180,6 +2349,13 @@ export const projectWarrantySpawnMaintenanceTask = defineCommand({
         baseDateOn,
         targetProjectId: project.id,
       });
+      if (runRes.run.targetProjectId !== undefined && runRes.run.targetProjectId !== project.id) {
+        throw new DomainError(
+          'PROJECT_SOP_PLAYBOOK_RUN_CONFLICT',
+          409,
+          'Lần chạy quy trình bảo trì đã thuộc về một dự án khác',
+        );
+      }
       spawnedMode = 'playbook';
       playbookRunId = runRes.run.id;
       taskId = runRes.taskIds[0] ?? null;

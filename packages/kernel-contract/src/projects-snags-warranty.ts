@@ -91,7 +91,6 @@ export const zProjectSnagPhotoAllowedMime = z.enum(PROJECT_SNAG_PHOTO_ALLOWED_MI
 const DECIMAL_NONNEG_RE = /^\d{1,14}(\.\d{1,4})?$/;
 const DECIMAL_POS_RE = /^(?:0*[1-9]\d{0,13}(\.\d{1,4})?|0+\.(?:0*[1-9]\d{0,3}))$/;
 const FX_RATE_RE = /^(?:0*[1-9]\d{0,9}(\.\d{1,6})?|0+\.(?:0*[1-9]\d{0,5}))$/;
-const STORAGE_KEY_RE = /^projects\/[0-9a-f-]+\/[0-9a-f-]+$/;
 
 export const zRetentionMoneyNonNeg = z
   .string()
@@ -285,7 +284,6 @@ export const zProjectSnagUpdateInput = z.strictObject({
   assigneeUserId: zId.nullable().optional(),
   dueOn: zLocalDate.nullable().optional(),
   resolutionNote: z.string().trim().max(PROJECT_SNAG_RESOLUTION_NOTE_MAX).refine(noNul, 'NUL is not allowed').nullable().optional(),
-  resolvedPhotoStorageKey: z.string().trim().regex(STORAGE_KEY_RE).nullable().optional(),
 });
 export type ProjectSnagUpdateInput = z.input<typeof zProjectSnagUpdateInput>;
 
@@ -294,7 +292,6 @@ export const zProjectSnagTransitionInput = z.strictObject({
   snagId: zId,
   status: zProjectSnagStatus,
   resolutionNote: z.string().trim().max(PROJECT_SNAG_RESOLUTION_NOTE_MAX).refine(noNul, 'NUL is not allowed').nullable().optional(),
-  resolvedPhotoStorageKey: z.string().trim().regex(STORAGE_KEY_RE).nullable().optional(),
 });
 export type ProjectSnagTransitionInput = z.input<typeof zProjectSnagTransitionInput>;
 
@@ -351,7 +348,6 @@ export const zProjectSnagDispatchWorkOrderInput = z.strictObject({
   scopeMd: z.string().trim().max(8000).refine(noNul, 'NUL is not allowed').nullable().optional(),
   budgetLineId: zId.nullable().optional(),
   milestoneId: zId.nullable().optional(),
-  expiresInDays: z.number().int().min(1).max(365).optional(),
 });
 export type ProjectSnagDispatchWorkOrderInput = z.input<typeof zProjectSnagDispatchWorkOrderInput>;
 

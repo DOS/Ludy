@@ -5826,7 +5826,10 @@ export function createHttpApp(deps: HttpDeps) {
     // rate limits and concurrency cap BEFORE bodyLimit, 4-MIME image/PDF magic-byte allowlist, 10 MiB cap.
     const portalDefectPhotoPreBodyTokenGuard: MiddlewareHandler = async (c, next) => {
       const headerToken = c.req.header(PORTAL_TOKEN_HEADER)?.trim() ?? '';
-      if (headerToken.length > 0 && PROJECT_PORTAL_TOKEN_PATTERN.test(headerToken)) {
+      if (headerToken.length > 0) {
+        if (!PROJECT_PORTAL_TOKEN_PATTERN.test(headerToken)) {
+          return portalOpaqueInvalid(c);
+        }
         const decision = portalDefectPhotoTokenUploadLimit.take(sha256Hex(headerToken));
         if (!decision.allowed) {
           c.header('retry-after', String(decision.retryAfterSeconds));

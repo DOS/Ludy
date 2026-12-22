@@ -390,7 +390,7 @@ CREATE TABLE IF NOT EXISTS ludy_projects.project_snag (
     reporter_email_hash IS NULL OR reporter_email_hash ~ '^[0-9a-f]{64}$'
   ),
   CONSTRAINT project_snag_photo_storage_key_ck CHECK (
-    photo_storage_key IS NULL OR photo_storage_key ~ '^projects/[0-9a-f-]+/[0-9a-f-]+$'
+    photo_storage_key IS NULL OR photo_storage_key ~ '^projects/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
   ),
   CONSTRAINT project_snag_photo_filename_ck CHECK (
     photo_filename IS NULL OR pg_catalog.char_length(pg_catalog.btrim(photo_filename)) BETWEEN 1 AND 255
@@ -420,7 +420,7 @@ CREATE TABLE IF NOT EXISTS ludy_projects.project_snag (
     )
   ),
   CONSTRAINT project_snag_resolved_photo_storage_key_ck CHECK (
-    resolved_photo_storage_key IS NULL OR resolved_photo_storage_key ~ '^projects/[0-9a-f-]+/[0-9a-f-]+$'
+    resolved_photo_storage_key IS NULL OR resolved_photo_storage_key ~ '^projects/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
   ),
   CONSTRAINT project_snag_resolution_note_ck CHECK (
     resolution_note IS NULL OR pg_catalog.char_length(resolution_note) <= 2000
@@ -694,6 +694,7 @@ DECLARE
   v_sla_hours integer := NULL;
   v_sla_due_at timestamptz := NULL;
   v_existing_count integer := 0;
+  v_project_snag_count integer := 0;
   v_next_seq integer := 1;
   v_code text;
   v_inserted ludy_projects.project_snag;
@@ -774,7 +775,7 @@ BEGIN
   END IF;
 
   v_title := pg_catalog.btrim(COALESCE(p_title, ''));
-  IF pg_catalog.char_length(v_title) NOT BETWEEN 1 AND 200 OR pg_catalog.strpos(v_title, pg_catalog.chr(0)) > 0 THEN
+  IF pg_catalog.char_length(v_title) NOT BETWEEN 1 AND 200 THEN
     RETURN pg_catalog.jsonb_build_object(
       'orgId', v_link.org_id,
       'status', 'error',
@@ -785,7 +786,7 @@ BEGIN
   END IF;
 
   v_description := NULLIF(pg_catalog.btrim(COALESCE(p_description, '')), '');
-  IF v_description IS NOT NULL AND (pg_catalog.char_length(v_description) > 4000 OR pg_catalog.strpos(v_description, pg_catalog.chr(0)) > 0) THEN
+  IF v_description IS NOT NULL AND pg_catalog.char_length(v_description) > 4000 THEN
     RETURN pg_catalog.jsonb_build_object(
       'orgId', v_link.org_id,
       'status', 'error',
@@ -796,7 +797,7 @@ BEGIN
   END IF;
 
   v_location := NULLIF(pg_catalog.btrim(COALESCE(p_location, '')), '');
-  IF v_location IS NOT NULL AND (pg_catalog.char_length(v_location) > 200 OR pg_catalog.strpos(v_location, pg_catalog.chr(0)) > 0) THEN
+  IF v_location IS NOT NULL AND pg_catalog.char_length(v_location) > 200 THEN
     RETURN pg_catalog.jsonb_build_object(
       'orgId', v_link.org_id,
       'status', 'error',
@@ -818,7 +819,7 @@ BEGIN
   END IF;
 
   v_reporter_name := pg_catalog.btrim(COALESCE(p_reporter_name, ''));
-  IF pg_catalog.char_length(v_reporter_name) NOT BETWEEN 1 AND 120 OR pg_catalog.strpos(v_reporter_name, pg_catalog.chr(0)) > 0 THEN
+  IF pg_catalog.char_length(v_reporter_name) NOT BETWEEN 1 AND 120 THEN
     RETURN pg_catalog.jsonb_build_object(
       'orgId', v_link.org_id,
       'status', 'error',
@@ -829,7 +830,7 @@ BEGIN
   END IF;
 
   v_reporter_contact := NULLIF(pg_catalog.btrim(COALESCE(p_reporter_contact, '')), '');
-  IF v_reporter_contact IS NOT NULL AND (pg_catalog.char_length(v_reporter_contact) > 200 OR pg_catalog.strpos(v_reporter_contact, pg_catalog.chr(0)) > 0) THEN
+  IF v_reporter_contact IS NOT NULL AND pg_catalog.char_length(v_reporter_contact) > 200 THEN
     RETURN pg_catalog.jsonb_build_object(
       'orgId', v_link.org_id,
       'status', 'error',
@@ -902,13 +903,31 @@ BEGIN
     );
   END IF;
 
+  SELECT pg_catalog.count(*)::integer
+  INTO v_project_snag_count
+  FROM ludy_projects.project_snag ps
+  WHERE ps.org_id = v_link.org_id
+    AND ps.project_id = v_link.project_id;
+  IF v_project_snag_count >= 500 THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'orgId', v_link.org_id,
+      'status', 'error',
+      'code', 'PORTAL_DEFECT_LIMIT_REACHED',
+      'httpStatus', 422,
+      'message', 'Dự án đã đạt giới hạn tối đa 500 mục lỗi tồn đọng và bảo hành'
+    );
+  END IF;
+
   SELECT COALESCE(pg_catalog.max(ps.seq_no), 0) + 1
   INTO v_next_seq
   FROM ludy_projects.project_snag ps
   WHERE ps.org_id = v_link.org_id
     AND ps.project_id = v_link.project_id;
 
-  v_code := 'SNAG-' || pg_catalog.lpad(v_next_seq::text, 3, '0');
+  v_code := 'SNAG-' || CASE
+    WHEN v_next_seq < 1000 THEN pg_catalog.lpad(v_next_seq::text, 3, '0')
+    ELSE v_next_seq::text
+  END;
 
   INSERT INTO ludy_projects.project_snag (
     org_id,
