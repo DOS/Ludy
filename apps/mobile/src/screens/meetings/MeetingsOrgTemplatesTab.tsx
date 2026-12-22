@@ -26,11 +26,34 @@ import {
 } from './slice3z-model.ts';
 import type { UseQueryResult } from '@tanstack/react-query';
 import type { MinutesTemplateView } from './model.ts';
+import { sanitizeHermesDisplayLine } from './hermes-unicode.ts';
 
+const SEARCH_QUERY_MAX = TEMPLATE_NAME_MAX * 2;
+
+// Truncates by code point, dropping unpaired surrogates, and stops reading once the limit is reached.
 export function sliceByCodePoints(value: string, maxCodePoints: number): string {
-  if (maxCodePoints <= 0) return '';
-  const chars = Array.from(value);
-  return chars.length <= maxCodePoints ? value : chars.slice(0, maxCodePoints).join('');
+  if (typeof value !== 'string' || !Number.isFinite(maxCodePoints) || maxCodePoints <= 0) return '';
+  const limit = Math.floor(maxCodePoints);
+  let out = '';
+  let count = 0;
+  for (const char of value) {
+    if (count >= limit) break;
+    const code = char.charCodeAt(0);
+    if (char.length === 1 && code >= 0xd800 && code <= 0xdfff) continue;
+    out += char;
+    count += 1;
+  }
+  return out;
+}
+
+function isSameTemplateId(a: unknown, b: unknown): boolean {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const left = a.trim().toLowerCase();
+  return left !== '' && left === b.trim().toLowerCase();
+}
+
+function templateSections(tpl: MinutesTemplateView): MinutesTemplateView['sections'] {
+  return Array.isArray(tpl.sections) ? tpl.sections : [];
 }
 
 export function normalizeSectionTitleKey(raw: string): string {
@@ -39,10 +62,11 @@ export function normalizeSectionTitleKey(raw: string): string {
 
 export function buildDuplicateTemplateName(rawName: string, copySuffix: string): string {
   const cleanBase = cleanTemplateText(rawName);
-  const suffixLen = Array.from(copySuffix).length;
+  const safeSuffix = sliceByCodePoints(copySuffix, TEMPLATE_NAME_MAX);
+  const suffixLen = Array.from(safeSuffix).length;
   const baseBudget = Math.max(0, TEMPLATE_NAME_MAX - suffixLen);
   const slicedBase = Array.from(cleanBase).slice(0, baseBudget).join('').trimEnd();
-  const combined = slicedBase.length > 0 ? `${slicedBase}${copySuffix}` : cleanTemplateText(copySuffix);
+  const combined = slicedBase.length > 0 ? `${slicedBase}${safeSuffix}` : cleanTemplateText(safeSuffix);
   return Array.from(combined).slice(0, TEMPLATE_NAME_MAX).join('');
 }
 
@@ -71,8 +95,13 @@ export function MeetingsOrgTemplatesTab({
   const [submitting, setSubmitting] = useState(false);
   const [confirmArchiveId, setConfirmArchiveId] = useState<string | null>(null);
   const [archivingId, setArchivingId] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
   const mountedRef = useRef(true);
   const actingRef = useRef(false);
+  const actionTokenRef = useRef(0);
+  const retryingRef = useRef(false);
+  const retryTokenRef = useRef(0);
+  const prevReadOnlyRef = useRef(isReadOnly);
   const alertOpenRef = useRef(false);
   const alertSeqRef = useRef(0);
   const editorSeqRef = useRef(0);
@@ -82,15 +111,36 @@ export function MeetingsOrgTemplatesTab({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      actionTokenRef.current += 1;
+      actingRef.current = false;
+      retryTokenRef.current += 1;
+      retryingRef.current = false;
       alertSeqRef.current += 1;
       alertOpenRef.current = false;
     };
   }, []);
 
   const hasQueryData = query.data !== undefined && query.data !== null;
+  const isFetching = query.isFetching === true;
   const templates = useMemo(() => query.data?.templates ?? [], [query.data?.templates]);
   const activeCount = useMemo(() => templates.filter((tpl) => !tpl.archived).length, [templates]);
   const isBusy = submitting || archivingId !== null;
+  const feedbackText = sanitizeHermesDisplayLine(feedback?.text);
+
+  // An org switch, logout or loss of write access abandons the action in flight: its late
+  // completion must not touch the state (or release the lock) of whatever runs next.
+  useEffect(() => {
+    const readOnlyActivated = isReadOnly && !prevReadOnlyRef.current;
+    prevReadOnlyRef.current = isReadOnly;
+    if (hasQueryData && !readOnlyActivated) return;
+    actionTokenRef.current += 1;
+    actingRef.current = false;
+    setSubmitting(false);
+    setArchivingId(null);
+    retryTokenRef.current += 1;
+    retryingRef.current = false;
+    setRetrying(false);
+  }, [hasQueryData, isReadOnly]);
 
   useEffect(() => {
     if (hasQueryData) return;
@@ -115,7 +165,7 @@ export function MeetingsOrgTemplatesTab({
       return;
     }
     if (!hasQueryData || editingId === 'new') return;
-    const target = templates.find((tpl) => tpl.id === editingId);
+    const target = templates.find((tpl) => isSameTemplateId(tpl.id, editingId));
     if (!target) {
       editorSeqRef.current += 1;
       setEditingId(null);
@@ -140,7 +190,7 @@ export function MeetingsOrgTemplatesTab({
       setConfirmArchiveId(null);
       return;
     }
-    const target = templates.find((tpl) => tpl.id === confirmArchiveId);
+    const target = templates.find((tpl) => isSameTemplateId(tpl.id, confirmArchiveId));
     if (!target || target.archived) {
       setConfirmArchiveId(null);
     }
@@ -212,7 +262,7 @@ export function MeetingsOrgTemplatesTab({
     setEditingId(tpl.id);
     setDraftName(sliceByCodePoints(cleanTemplateText(tpl.name), TEMPLATE_NAME_MAX));
     setDraftSections(
-      tpl.sections.map((s) => ({
+      templateSections(tpl).map((s) => ({
         ...s,
         title: sliceByCodePoints(cleanTemplateText(s.title), SECTION_TITLE_MAX),
         hint: sliceByCodePoints(cleanTemplateText(s.hint), SECTION_HINT_MAX),
@@ -228,7 +278,7 @@ export function MeetingsOrgTemplatesTab({
     setIsArchivedView(false);
     setEditingId('new');
     setDraftName(buildDuplicateTemplateName(tpl.name, t('meetings.admin.templates.copySuffix')));
-    const duplicatedSections = tpl.sections.slice(0, SECTIONS_MAX).map((s) => ({
+    const duplicatedSections = templateSections(tpl).slice(0, SECTIONS_MAX).map((s) => ({
       title: sliceByCodePoints(cleanTemplateText(s.title), SECTION_TITLE_MAX),
       hint: sliceByCodePoints(cleanTemplateText(s.hint), SECTION_HINT_MAX),
       clientId: `d-${++nextSectionClientIdRef.current}`,
@@ -321,7 +371,7 @@ export function MeetingsOrgTemplatesTab({
         return;
       }
     } else {
-      const existing = templates.find((tpl) => tpl.id === targetId);
+      const existing = templates.find((tpl) => isSameTemplateId(tpl.id, targetId));
       if (!existing || existing.archived) return;
     }
 
@@ -358,6 +408,7 @@ export function MeetingsOrgTemplatesTab({
     }
 
     const saveSeq = editorSeqRef.current;
+    const actionToken = ++actionTokenRef.current;
     actingRef.current = true;
     setSubmitting(true);
     let ok = false;
@@ -370,10 +421,18 @@ export function MeetingsOrgTemplatesTab({
     } catch {
       /* handled by modal */
     } finally {
-      actingRef.current = false;
-      if (mountedRef.current) setSubmitting(false);
+      if (actionTokenRef.current === actionToken) {
+        actingRef.current = false;
+        if (mountedRef.current) setSubmitting(false);
+      }
     }
-    if (!mountedRef.current || editorSeqRef.current !== saveSeq) return;
+    if (
+      !mountedRef.current ||
+      actionTokenRef.current !== actionToken ||
+      editorSeqRef.current !== saveSeq
+    ) {
+      return;
+    }
     if (ok) {
       setEditingId(null);
       setIsArchivedView(false);
@@ -384,11 +443,12 @@ export function MeetingsOrgTemplatesTab({
 
   async function handleConfirmArchive(id: string) {
     if (actingRef.current || isReadOnly || isBusy) return;
-    const existing = templates.find((tpl) => tpl.id === id);
+    const existing = templates.find((tpl) => isSameTemplateId(tpl.id, id));
     if (!existing || existing.archived) {
-      setConfirmArchiveId((prev) => (prev === id ? null : prev));
+      setConfirmArchiveId((prev) => (isSameTemplateId(prev, id) ? null : prev));
       return;
     }
+    const actionToken = ++actionTokenRef.current;
     actingRef.current = true;
     setArchivingId(id);
     let ok = false;
@@ -397,14 +457,46 @@ export function MeetingsOrgTemplatesTab({
     } catch {
       /* handled by modal */
     } finally {
-      actingRef.current = false;
-      if (mountedRef.current) setArchivingId(null);
+      if (actionTokenRef.current === actionToken) {
+        actingRef.current = false;
+        if (mountedRef.current) setArchivingId(null);
+      }
     }
-    if (!mountedRef.current) return;
+    if (!mountedRef.current || actionTokenRef.current !== actionToken) return;
     if (ok) {
-      setConfirmArchiveId((prev) => (prev === id ? null : prev));
+      setConfirmArchiveId((prev) => (isSameTemplateId(prev, id) ? null : prev));
     }
   }
+
+  async function handleRetry() {
+    if (retryingRef.current || actingRef.current || isReadOnly || isBusy || isFetching) return;
+    if (typeof query.refetch !== 'function') return;
+    const retryToken = ++retryTokenRef.current;
+    retryingRef.current = true;
+    setRetrying(true);
+    try {
+      await query.refetch();
+    } catch {
+      /* query.isError keeps the banner and Retry on screen */
+    } finally {
+      if (retryTokenRef.current === retryToken) {
+        retryingRef.current = false;
+        if (mountedRef.current) setRetrying(false);
+      }
+    }
+  }
+
+  const feedbackBanner =
+    feedback && feedbackText !== '' ? (
+      <View
+        accessibilityRole="alert"
+        accessibilityLiveRegion={feedback.tone === 'danger' ? 'assertive' : 'polite'}
+      >
+        <Banner tone={feedback.tone}>
+          <Body tone={feedback.tone === 'danger' ? 'danger' : 'normal'}>{feedbackText}</Body>
+        </Banner>
+      </View>
+    ) : null;
 
   if (editingId !== null) {
     return (
@@ -416,11 +508,7 @@ export function MeetingsOrgTemplatesTab({
               ? t('meetings.admin.templates.view')
               : t('meetings.admin.templates.edit')}
         </SectionHeading>
-        {feedback ? (
-          <Banner tone={feedback.tone}>
-            <Body tone={feedback.tone === 'danger' ? 'danger' : 'normal'}>{feedback.text}</Body>
-          </Banner>
-        ) : null}
+        {feedbackBanner}
 
         <View style={{ gap: 4 }}>
           <Text style={[styles.body, { color: palette.text, fontWeight: 'bold' }]}>{t('meetings.admin.templates.name')}</Text>
@@ -550,7 +638,7 @@ export function MeetingsOrgTemplatesTab({
       <TextInput
         style={[styles.input, { color: palette.text, borderColor: palette.border }]}
         value={searchQuery}
-        onChangeText={setSearchQuery}
+        onChangeText={(value) => setSearchQuery(sliceByCodePoints(value, SEARCH_QUERY_MAX))}
         placeholder={t('meetings.admin.templates.search')}
         accessibilityLabel={t('meetings.admin.templates.search')}
         placeholderTextColor={palette.muted}
@@ -561,13 +649,17 @@ export function MeetingsOrgTemplatesTab({
           <Text style={[styles.meta, { color: palette.text, fontWeight: '700' }]}>
             {t('meetings.admin.templates.capacity', { count: String(activeCount), max: String(TEMPLATES_ACTIVE_MAX) })}
           </Text>
-          <View style={{ height: 8, borderRadius: 4, backgroundColor: palette.border, overflow: 'hidden' }} accessibilityRole="progressbar" accessibilityLabel={t('meetings.admin.templates.capacity', { count: String(activeCount), max: String(TEMPLATES_ACTIVE_MAX) })} accessibilityValue={{ min: 0, max: TEMPLATES_ACTIVE_MAX, now: activeCount }}>
+          <View style={{ height: 8, borderRadius: 4, backgroundColor: palette.border, overflow: 'hidden' }} accessibilityRole="progressbar" accessibilityLabel={t('meetings.admin.templates.capacity', { count: String(activeCount), max: String(TEMPLATES_ACTIVE_MAX) })} accessibilityValue={{ min: 0, max: TEMPLATES_ACTIVE_MAX, now: Math.min(TEMPLATES_ACTIVE_MAX, Math.max(0, activeCount)) }}>
             <View style={{ height: 8, width: `${Math.min(1, Math.max(0, activeCount / TEMPLATES_ACTIVE_MAX)) * 100}%`, backgroundColor: activeCount >= TEMPLATES_ACTIVE_MAX ? palette.danger : palette.primary }} />
           </View>
         </View>
       ) : null}
 
-      <View style={styles.actionsRow}>
+      <View
+        style={styles.actionsRow}
+        accessibilityRole="radiogroup"
+        accessibilityLabel={t('meetings.admin.templates.title')}
+      >
         <ChoiceChip label={t('meetings.admin.links.filterAll', { count: String(templates.length) })} selected={filter === 'all'} onPress={() => setFilter('all')} />
         <ChoiceChip label={t('meetings.admin.templates.active')} selected={filter === 'active'} onPress={() => setFilter('active')} />
         <ChoiceChip label={t('meetings.admin.templates.archived')} selected={filter === 'archived'} onPress={() => setFilter('archived')} />
@@ -579,41 +671,56 @@ export function MeetingsOrgTemplatesTab({
         disabled={isReadOnly || isBusy || activeCount >= TEMPLATES_ACTIVE_MAX}
       />
 
-      {query.isLoading ? <ActivityIndicator color={palette.primary} /> : null}
-      {feedback ? (
-        <Banner tone={feedback.tone}>
-          <Body tone={feedback.tone === 'danger' ? 'danger' : 'normal'}>{feedback.text}</Body>
-        </Banner>
+      {query.isLoading ? (
+        <ActivityIndicator
+          color={palette.primary}
+          accessibilityLabel={t('meetings.detail.audio.loading')}
+        />
       ) : null}
+      {feedbackBanner}
       {query.isError ? (
-        <Banner tone="danger">
-          <Body tone="danger">{t('meetings.admin.templates.error')}</Body>
-        </Banner>
+        <View style={{ gap: 8 }}>
+          <View accessibilityRole="alert" accessibilityLiveRegion="assertive">
+            <Banner tone="danger">
+              <Body tone="danger">{t('meetings.admin.templates.error')}</Body>
+            </Banner>
+          </View>
+          <View style={{ alignSelf: 'flex-start' }}>
+            <SecondaryButton
+              label={t('meetings.prep.retry')}
+              onPress={() => void handleRetry()}
+              busy={retrying || isFetching}
+              disabled={isReadOnly || isBusy || retrying || isFetching}
+            />
+          </View>
+        </View>
       ) : null}
 
-      {query.data ? (
+      {query.data && !query.isError ? (
         <View style={{ gap: 10 }}>
           {filtered.length === 0 ? (
             <Body tone="muted">{t('meetings.admin.templates.empty')}</Body>
           ) : (
             filtered.map((tpl) => {
-              const isConfirmingArchive = !tpl.archived && confirmArchiveId === tpl.id;
-              const isArchivingThis = archivingId === tpl.id;
+              const isConfirmingArchive = !tpl.archived && isSameTemplateId(confirmArchiveId, tpl.id);
+              const isArchivingThis = isSameTemplateId(archivingId, tpl.id);
               return (
                 <View key={tpl.id} style={{ padding: 12, borderWidth: 1, borderColor: palette.border, borderRadius: 8, gap: 8, opacity: tpl.archived ? 0.6 : 1 }}>
                   <Text style={[styles.body, { color: palette.text, fontWeight: 'bold' }]}>{cleanTemplateText(tpl.name)}</Text>
                   <Text style={[styles.meta, { color: palette.muted }]}>
-                    {t('meetings.admin.templates.sectionCount', { count: String(tpl.sections.length) })}
+                    {t('meetings.admin.templates.sectionCount', { count: String(templateSections(tpl).length) })}
                     {tpl.archived ? ' · ' + t('meetings.admin.templates.archived') : ''}
                   </Text>
                   {isConfirmingArchive ? (
                     <View style={{ gap: 8 }}>
-                      <Banner tone="danger">
-                        <Text style={[styles.body, { color: palette.danger, fontWeight: '700' }]}>
-                          {t('meetings.admin.templates.archiveConfirmTitle')}
-                        </Text>
-                        <Body tone="danger">{t('meetings.admin.templates.archiveConfirmBody')}</Body>
-                      </Banner>
+                      <View accessibilityRole="alert" accessibilityLiveRegion="assertive">
+                        <Banner tone="danger">
+                          <Text style={[styles.body, { color: palette.danger, fontWeight: '700' }]}>
+                            {t('meetings.admin.templates.archiveConfirmTitle')}
+                          </Text>
+                          <Body tone="danger">{t('meetings.admin.templates.archiveConfirmBody')}</Body>
+                        </Banner>
+                      </View>
                       <View style={styles.actionsRow}>
                         <DangerButton
                           label={t('meetings.admin.templates.archive')}
