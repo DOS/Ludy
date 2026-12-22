@@ -580,15 +580,25 @@ suite('Wave 37C Slice 1 (#11829): Snag Lists, Warranties, Retention Holdback, Po
     expect(memberWarrantySnag.snag.warrantyId).toBe(created.warranty.id);
     expect(memberWarrantySnag.snag.slaDueAt).not.toBeNull();
 
-    const unlinkedByMember = zProjectSnagMutateResult.parse(
-      await exec<ProjectSnagMutateResult>(member, 'projects.snag.update', {
+    // Non-manager cannot clear an existing warranty link / SLA deadline, while manager can unlink and member can attach to an unlinked internal snag
+    await expectErrorCode(
+      exec(member, 'projects.snag.update', {
+        projectId,
+        snagId: memberWarrantySnag.snag.id,
+        warrantyId: null,
+      }),
+      'FORBIDDEN',
+    );
+
+    const unlinkedByManager = zProjectSnagMutateResult.parse(
+      await exec<ProjectSnagMutateResult>(projOwner, 'projects.snag.update', {
         projectId,
         snagId: memberWarrantySnag.snag.id,
         warrantyId: null,
       }),
     );
-    expect(unlinkedByMember.snag.warrantyId).toBeNull();
-    expect(unlinkedByMember.snag.slaDueAt).toBeNull();
+    expect(unlinkedByManager.snag.warrantyId).toBeNull();
+    expect(unlinkedByManager.snag.slaDueAt).toBeNull();
 
     const relinkedByMember = zProjectSnagMutateResult.parse(
       await exec<ProjectSnagMutateResult>(member, 'projects.snag.update', {
@@ -636,6 +646,16 @@ suite('Wave 37C Slice 1 (#11829): Snag Lists, Warranties, Retention Holdback, Po
       }),
     );
     expect(war2.warranty.code).toBe('WAR-002');
+
+    // Marking released directly without a Finance proposal is refused while Finance is active
+    await expectErrorCode(
+      exec(owner, 'projects.warranty.mark_retention_status', {
+        projectId,
+        warrantyId: war2.warranty.id,
+        retentionStatus: 'released',
+      }),
+      'PROJECT_WARRANTY_RETENTION_PROPOSAL_REQUIRED',
+    );
 
     // Request Finance retention release proposal (human approval gate; never auto-posts)
     const releaseProp = zProjectWarrantyRequestRetentionReleaseResult.parse(
@@ -822,7 +842,7 @@ suite('Wave 37C Slice 1 (#11829): Snag Lists, Warranties, Retention Holdback, Po
         warrantyId: warUsd.warranty.id,
         exchangeRate: '25000',
         voucherDate: isoDayOffset(0),
-        description: `Giải tỏa tiền giữ lại bảo hành thiết bị nhập khẩu ${'X'.repeat(260)}`,
+        description: `Giải tỏa tiền giữ lại bảo hành thiết bị nhập khẩu ${'X'.repeat(240)}`,
       }),
     );
     expect(usdRelease.vndAmount).toBe('25000000');

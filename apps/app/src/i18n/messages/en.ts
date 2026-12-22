@@ -45579,6 +45579,7 @@ export const en = {
       PROJECT_WARRANTY_RATE_REQUIRED: 'An exchange rate to VND is required for non-VND retention releases.',
       PROJECT_WARRANTY_RETENTION_ALREADY_PROPOSED: 'A Finance proposal has already been requested for this retention holdback.',
       PROJECT_WARRANTY_RETENTION_LOCKED: 'This retention holdback has already been released or forfeited.',
+      PROJECT_WARRANTY_RETENTION_PROPOSAL_REQUIRED: 'Submit and approve a Finance retention release proposal before marking retention as released.',
       PROJECT_WARRANTY_UNEXPECTED_RATE: 'Do not provide an exchange rate when retention is already in VND.',
       PROJECT_WARRANTY_VOIDED: 'Voided warranties cannot be modified.',
       HANDOVER_PACK_CRITICAL_SNAGS_OPEN: 'Resolve and verify all open critical snags before publishing the handover pack.',

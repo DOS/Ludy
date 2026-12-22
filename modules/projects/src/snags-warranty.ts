@@ -1040,6 +1040,19 @@ export const projectSnagUpdate = defineCommand({
       );
     }
 
+    if (
+      input.warrantyId !== undefined &&
+      input.warrantyId !== existing.warranty_id &&
+      (existing.warranty_id !== null || existing.origin === 'portal_defect') &&
+      !canManageProject(ctx.role, userId, project.owner_user_id)
+    ) {
+      throw new DomainError(
+        'FORBIDDEN',
+        403,
+        'Chỉ người phụ trách dự án, quản trị viên hoặc chủ sở hữu mới được gỡ hoặc thay đổi liên kết phiếu bảo hành của mục lỗi',
+      );
+    }
+
     let nextSlaDueAt = existing.sla_due_at;
     if (input.warrantyId !== undefined) {
       if (input.warrantyId === null) {
@@ -2385,7 +2398,15 @@ export const projectWarrantyMarkRetentionStatus = defineCommand({
     }
 
     let clearProposalLink = false;
-    if (existing.retention_finance_proposal_id !== null) {
+    if (existing.retention_finance_proposal_id === null) {
+      if (input.retentionStatus === 'released' && (await isFinanceActive(ctx))) {
+        throw new DomainError(
+          'PROJECT_WARRANTY_RETENTION_PROPOSAL_REQUIRED',
+          409,
+          'Cần gửi và duyệt đề xuất giải tỏa tiền giữ lại sang Tài chính trước khi đánh dấu đã giải tỏa',
+        );
+      }
+    } else {
       if (input.retentionStatus === 'released') {
         const latest = await loadLatestProposal(ctx.trx, ctx.orgId, existing.retention_finance_proposal_id);
         let voided = false;

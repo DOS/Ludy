@@ -45604,6 +45604,7 @@ export const vi = {
       PROJECT_WARRANTY_RATE_REQUIRED: 'Cần nhập tỷ giá quy đổi sang VND cho khoản tiền bảo hành ngoại tệ',
       PROJECT_WARRANTY_RETENTION_ALREADY_PROPOSED: 'Khoản tiền bảo hành này đã có đề nghị giải tỏa sang Tài chính',
       PROJECT_WARRANTY_RETENTION_LOCKED: 'Khoản tiền bảo hành này đã được giải tỏa hoặc khấu trừ nên không thể sửa',
+      PROJECT_WARRANTY_RETENTION_PROPOSAL_REQUIRED: 'Cần gửi và duyệt đề xuất giải tỏa tiền giữ lại sang Tài chính trước khi đánh dấu đã giải tỏa',
       PROJECT_WARRANTY_UNEXPECTED_RATE: 'Không cần nhập tỷ giá quy đổi khi khoản tiền bảo hành là VND',
       PROJECT_WARRANTY_VOIDED: 'Thẻ bảo hành đã hủy nên không thể chỉnh sửa',
       HANDOVER_PACK_CRITICAL_SNAGS_OPEN: 'Cần khắc phục và nghiệm thu hết lỗi tồn đọng mức nghiêm trọng trước khi xuất bản gói bàn giao',
