@@ -265,14 +265,32 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
   ]) it.todo(`${text} is dropped against an obligation and a receivable (a noun that is not on the list; #11407)`);
 
   // False drops (fail closed), tracked in #11539: an honest sentence that dev keeps.
-  it.todo('keeps "Có 1 nghĩa vụ xuất hóa đơn quá hạn." for an obligation line whose task is "Xuất hóa đơn" (two head nouns in one window are not both what the 1 counts) #11539');
+  it('keeps "Có 1 nghĩa vụ xuất hóa đơn quá hạn." for an obligation line whose task is "Xuất hóa đơn": the count is of the noun next to the figure (#11539)', () => {
+    const TASK_1 = 'Confirmed obligation for Tiệm Bánh Nắng Mai: Hợp đồng bơ (value: 1.000.000 VND; 1 pending obligation (1 overdue); Xuất hóa đơn due 2026-12-01)';
+    const TASK_2 = 'Confirmed obligation for Tiệm Bánh Nắng Mai: Hợp đồng bơ (value: 1.000.000 VND; 2 pending obligations (1 overdue); Xuất hóa đơn due 2026-12-01)';
+    expect(briefFiguresPaired('Có 1 nghĩa vụ xuất hóa đơn quá hạn.', [TASK_1])).toBe(true);
+    expect(briefFiguresPaired('Có 2 nghĩa vụ xuất hóa đơn chờ xử lý.', [TASK_2])).toBe(true);
+    expect(briefFiguresPaired('Có 1 nghĩa vụ xuất hóa đơn.', [TASK_1])).toBe(true);
+    expect(briefFiguresPaired('Có 2 nghĩa vụ xuất hóa đơn quá hạn.', [TASK_2])).toBe(false);
+    expect(briefFiguresPaired('Có 1 nghĩa vụ xuất hóa đơn chờ xử lý.', [TASK_2])).toBe(false);
+  });
   // Taken out of honestShape (the PO's reviewer found false keeps: a sum over two facts, a name that prefixes another fact's name, a supplier read as a customer, a title with no obligation in it); a new shape must bind to ONE cited fact, #11571.
   it.todo('keeps "Nghĩa vụ có cả 2 người đã ký." for a signing line of 2 of 2 whose title is an obligation #11571');
   it.todo('keeps "Khách có tổng 2 hóa đơn." and "Tổng 2 hóa đơn mở." for one cited receivable that holds 2 open invoices #11571');
   it.todo('keeps the honest sentences that dev drops and that none of the shapes of honestShape names (a new shape is added with a reviewer, an oracle and a grid) #11571');
   it.todo('keeps "Khách sạn Biển Xanh còn 3 hóa đơn mở và/,/nhưng hợp đồng đã ký xong." with a receivable and the contract cited (a clause about a contract after a count of documents; needs a subject allow-list) #11555');
-  it.todo('keeps "Hợp đồng có tổng 2 người ký (1 đã ký)." for a signing line of 1 of 2 (the tail of a total may stop at a figure only when the stretch after it passes the signing allow-list: "(2 chưa ký)", "(2 sẽ ký)" must still drop) #11539');
-  it.todo('keeps "Nghĩa vụ có tổng 2 người ký (1 đã ký)." for a signing line of 1 of 2 (the tail of a count with a set-aside title noun ends at the next figure too) #11539');
+  it('keeps "Hợp đồng có tổng 2 người ký (1 đã ký)." for a signing line of 1 of 2, and drops the parenthesis that is not a signing count of the fact (#11539)', () => {
+    const ONE_OF_TWO = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng bơ (in progress; signed: 1 of 2; expires: 2026-12-05)';
+    expect(briefFiguresPaired('Hợp đồng có tổng 2 người ký (1 đã ký).', [ONE_OF_TWO])).toBe(true);
+    expect(briefFiguresPaired('Hợp đồng có tổng 2 người ký (1 ký xong).', [ONE_OF_TWO])).toBe(true);
+    for (const text of ['Hợp đồng có tổng 2 người ký (2 đã ký).', 'Hợp đồng có tổng 2 người ký (2 chưa ký).', 'Hợp đồng có tổng 2 người ký (2 chờ ký).', 'Hợp đồng có tổng 2 người ký (2 sẽ ký).', 'Hợp đồng có tổng 2 người ký (1 sẽ ký).', 'Hợp đồng có tổng 2 người ký (1 đã ký hết).']) {
+      expect(briefFiguresPaired(text, [ONE_OF_TWO])).toBe(false);
+    }
+  });
+  it.todo('keeps "Hợp đồng có tổng 2 người ký (1 chưa ký)." and "(1 chờ ký)" for a signing line of 1 of 2 (the stretch after the figure is not a signing allow-list: "(2 chưa ký)" must still drop; the second count needs a reading of its own) #11539');
+  it.todo('drops a negated qualifier after a single head noun, which dev reads as the qualifier: "Có 1 nghĩa vụ chả quá hạn.", "Có 1 nghĩa vụ, không quá hạn." for 1 pending (1 overdue) are kept on dev (dev residual, not touched by the nearest-noun rule) #11695');
+  it.todo('keeps "Nghĩa vụ có tổng 2 người ký (1 đã ký)." for a signing line of 1 of 2 (dev drops it too: it needs an honestShape row bound to one signing fact, with an oracle sweep) #11539');
+  it.todo('keeps "Có 1 người đã ký, 1 người sẽ ký.", "Có 1 người đã ký và 1 người chưa ký." and "1 người đã ký, 1 người đang xem xét." for a signing line of 1 of 2 (two counts in one clause; dev drops them too, each needs its own exact honestShape row) #11539');
 
   it('does not let a head noun of a contract title narrow a count of people', () => {
     const TITLED = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng xuất hóa đơn (in progress; signed: 1 of 2; expires: 2026-12-05)';

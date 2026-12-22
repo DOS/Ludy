@@ -829,7 +829,7 @@ export const financeContractParts = {
   },
   // The org's chart: the TT133 accounts and its own sub-accounts (#319), inactive ones included (pickers hide them).
   accounts: {
-    list: oc.output(z.array(zAccount)),
+    list: oc.input(z.object({ legalEntityId: zId.optional(), date: zLocalDate.optional() }).optional()).output(z.array(zAccount)),
     // Owners and admins (R1): a sub-account under a TT133 account or a digit sub-account (11211, 1121.VCB).
     create: oc
       .input(z.object({ parentCode: zAccountCode, code: zAccountCode, name: z.string().trim().min(1).max(200) }))

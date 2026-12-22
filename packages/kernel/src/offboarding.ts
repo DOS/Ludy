@@ -918,6 +918,7 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.commission_statement_line': { from: 'ludy_hr.commission_statement_line', omit: [] },
   'hr.payroll_budget_plan': { from: 'ludy_hr.payroll_budget_plan', omit: [] },
   'hr.headcount_budget_line': { from: 'ludy_hr.headcount_budget_line', omit: [] },
+  'hr.global_deduction_rule': { from: 'ludy_hr.global_deduction_rule', omit: [] },
   'hr.contract_addendum': { from: 'ludy_hr.contract_addendum', omit: [] },
   'hr.employee_asset_handover': { from: 'ludy_hr.employee_asset_handover', omit: [] },
   'hr.employee_certificate': { from: 'ludy_hr.employee_certificate', omit: [] },

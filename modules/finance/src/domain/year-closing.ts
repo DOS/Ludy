@@ -88,36 +88,60 @@ export function closingResult(lines: readonly ClosingLine[], regime?: Accounting
 
 export const closingDescription = (year: number) => `Kết chuyển xác định kết quả kinh doanh năm ${year}`;
 
-// Carry-forward of last year's retained earnings from 4212 to 4211 at the start of the new fiscal year (#6765).
-// Circular 200/2014/TT-BTC Art. 74, Circular 133/2016/TT-BTC (account 421), and Circular 99/2025/TT-BTC Appendix II:
-// - Profit (credit balance > 0 on 4212): Dr 4212 / Cr 4211 for that exact decimal amount.
-// - Loss (debit balance > 0 on 4212): Dr 4211 / Cr 4212 for that exact decimal amount.
+// Carry-forward of last year's retained earnings at the start of the new fiscal year (#6765, #11702):
+// - Vietnam (TT133 / TT99): 4212 -> 4211 (Circular 200/2014/TT-BTC Art. 74, Circular 133/2016/TT-BTC, Circular 99/2025/TT-BTC).
+// - International (US GAAP / UK GAAP / IFRS for SMEs): 3200 (Current Year Earnings) -> 3100 (Retained Earnings).
+// - Profit (credit balance > 0 on current): Dr current / Cr prior for that exact decimal amount.
+// - Loss (debit balance > 0 on current): Dr prior / Cr current for that exact decimal amount.
 // - Zero balance: empty array (nothing to carry).
-const CARRY_RESULT_KEY = /\[carry-4212:(\d{4})\]/;
+export function carryResultAccounts(regime?: AccountingRegime): { current: string; prior: string } {
+  if (regime !== undefined && isInternationalRegime(regime)) {
+    return {
+      current: accountFor(regime, 'current_year_earnings'),
+      prior: accountFor(regime, 'retained_earnings'),
+    };
+  }
+  return {
+    current: RETAINED_EARNINGS_ACCOUNT,
+    prior: PRIOR_RETAINED_EARNINGS_ACCOUNT,
+  };
+}
 
-export const carryResultKey = (year: number): string => `[carry-4212:${year}]`;
+const CARRY_RESULT_KEY = /\[carry-(?:4212|3200):(\d{4})\]/;
+
+export const carryResultKey = (year: number, regime?: AccountingRegime): string => {
+  const { current } = carryResultAccounts(regime);
+  return `[carry-${current}:${year}]`;
+};
 
 export function parseCarryResultKey(description: string): number | null {
   const m = CARRY_RESULT_KEY.exec(description);
   return m ? Number(m[1]) : null;
 }
 
-export const carryResultDescription = (year: number): string => `Kết chuyển lợi nhuận chưa phân phối năm ${year} sang 4211 ${carryResultKey(year)}`;
+export const carryResultDescription = (year: number, regime?: AccountingRegime): string => {
+  const { prior } = carryResultAccounts(regime);
+  if (regime !== undefined && isInternationalRegime(regime)) {
+    return `Carry forward current year earnings for ${year} to ${prior} ${carryResultKey(year, regime)}`;
+  }
+  return `Kết chuyển lợi nhuận chưa phân phối năm ${year} sang ${prior} ${carryResultKey(year, regime)}`;
+};
 
-export function carryResultLines(balance: { debit: string; credit: string }): ClosingLine[] {
+export function carryResultLines(balance: { debit: string; credit: string }, regime?: AccountingRegime): ClosingLine[] {
+  const { current, prior } = carryResultAccounts(regime);
   const netCredit = money(balance.credit).minus(money(balance.debit));
   if (netCredit.isZero()) return [];
   if (netCredit.isPositive()) {
     const amount = toMoney(netCredit);
     return [
-      { account: RETAINED_EARNINGS_ACCOUNT, debit: amount, credit: '0' },
-      { account: PRIOR_RETAINED_EARNINGS_ACCOUNT, debit: '0', credit: amount },
+      { account: current, debit: amount, credit: '0' },
+      { account: prior, debit: '0', credit: amount },
     ];
   }
   const amount = toMoney(netCredit.negated());
   return [
-    { account: PRIOR_RETAINED_EARNINGS_ACCOUNT, debit: amount, credit: '0' },
-    { account: RETAINED_EARNINGS_ACCOUNT, debit: '0', credit: amount },
+    { account: prior, debit: amount, credit: '0' },
+    { account: current, debit: '0', credit: amount },
   ];
 }
 
@@ -126,13 +150,14 @@ export interface CarryResultExpected {
   date: string;
   lines: readonly ClosingLine[];
   total: Money;
+  regime?: AccountingRegime;
 }
 
 export function isCarryResultVoucher(
   voucher: { date: string; description: string; total: string; lines: ReadonlyArray<{ account: string; debit: string; credit: string; party: unknown }> },
   expected: CarryResultExpected,
 ): boolean {
-  if (voucher.date !== expected.date || voucher.description !== carryResultDescription(expected.year) || voucher.total !== expected.total) return false;
+  if (voucher.date !== expected.date || voucher.description !== carryResultDescription(expected.year, expected.regime) || voucher.total !== expected.total) return false;
   if (voucher.lines.length !== expected.lines.length) return false;
   return expected.lines.every((l, i) => {
     const v = voucher.lines[i];

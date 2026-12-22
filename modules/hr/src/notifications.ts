@@ -34,6 +34,7 @@ import {
   type OrgHolidayOverrideEntry,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
+import { orgIncludeVietnamHolidays } from './holidays.ts';
 import { isoDate } from './payroll-dates.ts';
 import { VN_OFFSET_MS } from './shifts.ts';
 
@@ -467,16 +468,17 @@ export const hrNotificationRemindersSweep = defineCommand({
       );
     });
 
-    let anyWorkday = isEffectiveWorkday(clock.dateVn, undefined, workweek);
+    const includeVietnamDefaults = await orgIncludeVietnamHolidays(ctx.trx, ctx.orgId);
+    let anyWorkday = isEffectiveWorkday(clock.dateVn, undefined, workweek, includeVietnamDefaults);
     if (eligibleEmployees.length > 0) {
       anyWorkday = eligibleEmployees.some((emp) => {
         const overrides = holidayByLe.get(emp.legal_entity_id);
-        if (isEffectiveHoliday(clock.dateVn, overrides)) return false;
-        return shiftByEmployee.has(emp.id) || isEffectiveWorkday(clock.dateVn, overrides, workweek);
+        if (isEffectiveHoliday(clock.dateVn, overrides, includeVietnamDefaults)) return false;
+        return shiftByEmployee.has(emp.id) || isEffectiveWorkday(clock.dateVn, overrides, workweek, includeVietnamDefaults);
       });
     } else if (snap.holidays.length > 0) {
       const firstLeOverrides = holidayByLe.values().next().value;
-      anyWorkday = isEffectiveWorkday(clock.dateVn, firstLeOverrides, workweek);
+      anyWorkday = isEffectiveWorkday(clock.dateVn, firstLeOverrides, workweek, includeVietnamDefaults);
     }
 
     const plannedGroups = new Map<string, { legalEntityId: string; phase: 'in' | 'out'; dedupeKey: string; users: Set<string> }>();
@@ -484,9 +486,9 @@ export const hrNotificationRemindersSweep = defineCommand({
 
     for (const emp of eligibleEmployees) {
       const overrides = holidayByLe.get(emp.legal_entity_id);
-      if (isEffectiveHoliday(clock.dateVn, overrides)) continue;
+      if (isEffectiveHoliday(clock.dateVn, overrides, includeVietnamDefaults)) continue;
       const shift = shiftByEmployee.get(emp.id);
-      if (!shift && !isEffectiveWorkday(clock.dateVn, overrides, workweek)) continue;
+      if (!shift && !isEffectiveWorkday(clock.dateVn, overrides, workweek, includeVietnamDefaults)) continue;
       if (onApprovedLeave.has(emp.id)) continue;
 
       const inThreshold = shift

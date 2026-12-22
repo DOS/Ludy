@@ -7,6 +7,11 @@
 import { money, type Money } from '../money.ts';
 import { PayrollRefusedError, type RuleRef } from './calculator.ts';
 import {
+  formatPayrollAmount,
+  payrollCurrencyMinorUnits,
+  roundPayrollAmount,
+} from './global-calculator.ts';
+import {
   REGIONS,
   ruleInForce,
   type InsuranceFund,
@@ -43,19 +48,25 @@ export type BudgetHorizonMonths = (typeof BUDGET_HORIZON_MONTHS)[number];
 
 export type BudgetVarianceStatus = 'within_budget' | 'near_cap' | 'over_budget' | 'no_budget';
 
+export type BudgetLocalizationPack = 'vn' | 'global';
+
 export interface EmployerStatutoryBurdenInput {
   /** Pay month YYYY-MM; rules in force on `${month}-01` apply. */
   month: string;
-  /** Monthly gross wage in VND (decimal string >= 0). */
+  /** Monthly gross wage in org book currency (VND for vn, base_currency for global; decimal string >= 0). */
   monthlyGrossVnd: Money;
-  /** Regional minimum wage zone ('I'..'IV', defaults to 'I'). */
+  /** Regional minimum wage zone ('I'..'IV', defaults to 'I'; ignored for global pack). */
   region?: Region;
   /** Compulsory insurance applies (defaults to true; false for uninsured probation/short contracts). */
   insured?: boolean;
   /** Foreign worker status: exempt from BHTN under foreign_insurance rule (defaults to false). */
   isForeign?: boolean;
-  /** Include 2% employer trade union fee KPCD (defaults to true). */
+  /** Include 2% employer trade union fee KPCD (defaults to true for vn; always false for global). */
   includeUnionFee?: boolean;
+  /** Organization localization pack ('vn' default; 'global' produces 0% Vietnam statutory burden). */
+  localizationPack?: BudgetLocalizationPack;
+  /** ISO 4217 currency code (defaults to 'VND' with 0 minor units). */
+  currency?: string;
 }
 
 export interface EmployerStatutoryBurden {
@@ -171,6 +182,10 @@ export interface ProjectPayrollCashOutflowInput {
   monthlyBudgetCapByMonth?: Readonly<Record<string, Money>>;
   /** Optional fallback monthly budget cap when a month is not in monthlyBudgetCapByMonth. */
   defaultMonthlyBudgetCapVnd?: Money | null;
+  /** Organization localization pack ('vn' default; 'global' uses 0% VN employer burden and 0 Tet cliff). */
+  localizationPack?: BudgetLocalizationPack;
+  /** ISO 4217 currency code (defaults to 'VND' with 0 minor units). */
+  currency?: string;
 }
 
 export interface PayrollCashOutflowMonth {
@@ -228,6 +243,10 @@ export interface SimulateHireImpactInput {
   monthlyBudgetCapVnd?: Money | null;
   currentMonthlyOtherBurnVnd?: Money;
   cashReserveVnd?: Money | null;
+  /** Organization localization pack ('vn' default; 'global' uses 0% VN employer burden and 0 Tet accrual). */
+  localizationPack?: BudgetLocalizationPack;
+  /** ISO 4217 currency code (defaults to 'VND' with 0 minor units). */
+  currency?: string;
 }
 
 export interface HireImpactSimulation {
@@ -256,6 +275,8 @@ export interface BudgetVarianceInput {
   actualPayrollVnd: Money;
   committedOffersVnd?: Money;
   plannedHiresVnd?: Money;
+  /** ISO 4217 currency code (defaults to 'VND' with 0 minor units). */
+  currency?: string;
 }
 
 export interface BudgetVarianceResult {
@@ -278,6 +299,8 @@ export interface PayrollRevenueRatioInput {
   payrollCostVnd: Money;
   revenueVnd: Money;
   targetPayrollPctOfRevenue?: string | null;
+  /** ISO 4217 currency code (defaults to 'VND' with 0 minor units). */
+  currency?: string;
 }
 
 export interface PayrollRevenueRatioResult {
@@ -310,6 +333,19 @@ function parseNonNegative(name: string, value: string | undefined, required = fa
 
 function dong(value: Decimal): Money {
   return value.toDecimalPlaces(0).toFixed(0);
+}
+
+function resolveCurrencyScale(currency?: string): {
+  minorUnits: number;
+  roundAmt: (value: Decimal) => Decimal;
+  fmtAmt: (value: Decimal) => Money;
+} {
+  const minorUnits = currency !== undefined ? payrollCurrencyMinorUnits(currency) : 0;
+  return {
+    minorUnits,
+    roundAmt: (value: Decimal) => (minorUnits === 0 ? value.toDecimalPlaces(0) : roundPayrollAmount(value, minorUnits)),
+    fmtAmt: (value: Decimal) => (minorUnits === 0 ? dong(value) : formatPayrollAmount(value, minorUnits)),
+  };
 }
 
 function pct2(value: Decimal): string {
@@ -408,21 +444,26 @@ export function calculateEmployerStatutoryBurden(
   rules: readonly PayrollRule[] = PAYROLL_RULES,
 ): EmployerStatutoryBurden {
   validateMonth('month', input.month);
+  const localizationPack: BudgetLocalizationPack = input.localizationPack ?? 'vn';
+  if (localizationPack !== 'vn' && localizationPack !== 'global') {
+    throw invalid(`unknown localizationPack ${String(localizationPack)}`);
+  }
+  const { roundAmt, fmtAmt } = resolveCurrencyScale(input.currency);
   const region: Region = input.region ?? 'I';
   if (!REGIONS.includes(region)) throw invalid(`unknown region ${String(region)}`);
-  const insured = input.insured ?? true;
+  const insured = localizationPack === 'global' ? false : (input.insured ?? true);
   const isForeign = input.isForeign ?? false;
-  const includeUnionFee = input.includeUnionFee ?? true;
-  const gross = parseNonNegative('monthlyGrossVnd', input.monthlyGrossVnd, true).toDecimalPlaces(0);
+  const includeUnionFee = localizationPack === 'global' ? false : (input.includeUnionFee ?? true);
+  const gross = roundAmt(parseNonNegative('monthlyGrossVnd', input.monthlyGrossVnd, true));
 
-  if (!insured || gross.isZero()) {
+  if (localizationPack === 'global' || !insured || gross.isZero()) {
     return {
       month: input.month,
       region,
       insured,
       isForeign,
       includeUnionFee,
-      monthlyGrossVnd: dong(gross),
+      monthlyGrossVnd: fmtAmt(gross),
       socialInsuranceBaseVnd: '0',
       unemploymentInsuranceBaseVnd: '0',
       bhxhEmployerVnd: '0',
@@ -431,7 +472,7 @@ export function calculateEmployerStatutoryBurden(
       employerInsuranceTotalVnd: '0',
       unionFeeEmployerVnd: '0',
       employerBurdenTotalVnd: '0',
-      employerTotalCostVnd: dong(gross),
+      employerTotalCostVnd: fmtAmt(gross),
       effectiveBurdenRatePct: '0.00',
       rulesUsed: [],
       hasCommentaryRules: false,
@@ -529,15 +570,21 @@ export function projectPayrollCashOutflow(
   if (!BUDGET_HORIZON_MONTHS.includes(input.horizonMonths)) {
     throw invalid('horizonMonths must be 3, 6, or 12');
   }
-  const includeTetAccrual = input.includeTetAccrual ?? true;
-  const includeUnionFee = input.includeUnionFee ?? true;
-  const tetPayoutMonth = input.tetPayoutMonth ?? null;
+  const localizationPack: BudgetLocalizationPack = input.localizationPack ?? 'vn';
+  if (localizationPack !== 'vn' && localizationPack !== 'global') {
+    throw invalid(`unknown localizationPack ${String(localizationPack)}`);
+  }
+  const isGlobal = localizationPack === 'global';
+  const { roundAmt, fmtAmt } = resolveCurrencyScale(input.currency);
+  const includeTetAccrual = isGlobal ? false : (input.includeTetAccrual ?? true);
+  const includeUnionFee = isGlobal ? false : (input.includeUnionFee ?? true);
+  const tetPayoutMonth = isGlobal ? null : (input.tetPayoutMonth ?? null);
   const tetPayoutMonthSet = new Set<string>();
   if (tetPayoutMonth !== null) {
     validateMonth('tetPayoutMonth', tetPayoutMonth);
     tetPayoutMonthSet.add(tetPayoutMonth);
   }
-  if (input.tetPayoutMonths !== undefined) {
+  if (!isGlobal && input.tetPayoutMonths !== undefined) {
     for (const ym of input.tetPayoutMonths) {
       validateMonth('tetPayoutMonths', ym);
       tetPayoutMonthSet.add(ym);
@@ -546,7 +593,7 @@ export function projectPayrollCashOutflow(
   const tetBonusMonths = parseNonNegative('tetBonusMonths', input.tetBonusMonths ?? '1');
   const defaultCap =
     input.defaultMonthlyBudgetCapVnd !== undefined && input.defaultMonthlyBudgetCapVnd !== null
-      ? parseNonNegative('defaultMonthlyBudgetCapVnd', input.defaultMonthlyBudgetCapVnd).toDecimalPlaces(0)
+      ? roundAmt(parseNonNegative('defaultMonthlyBudgetCapVnd', input.defaultMonthlyBudgetCapVnd))
       : null;
 
   // Validate per-month overrides upfront.
@@ -554,25 +601,25 @@ export function projectPayrollCashOutflow(
   if (input.monthlyBudgetCapByMonth) {
     for (const [ym, cap] of Object.entries(input.monthlyBudgetCapByMonth)) {
       validateMonth(`monthlyBudgetCapByMonth[${ym}]`, ym);
-      capByMonth.set(ym, parseNonNegative(`monthlyBudgetCapByMonth[${ym}]`, cap).toDecimalPlaces(0));
+      capByMonth.set(ym, roundAmt(parseNonNegative(`monthlyBudgetCapByMonth[${ym}]`, cap)));
     }
   }
 
   // Pre-parse employees, offers, and planned hires.
   const employees = input.activeEmployees.map((emp) => {
-    const baseGross = parseNonNegative(`activeEmployees[${emp.id}].monthlyGrossVnd`, emp.monthlyGrossVnd, true).toDecimalPlaces(0);
+    const baseGross = roundAmt(parseNonNegative(`activeEmployees[${emp.id}].monthlyGrossVnd`, emp.monthlyGrossVnd, true));
     const baseInsurable =
       emp.insurableMonthlyGrossVnd !== undefined && emp.insurableMonthlyGrossVnd !== null
-        ? parseNonNegative(`activeEmployees[${emp.id}].insurableMonthlyGrossVnd`, emp.insurableMonthlyGrossVnd).toDecimalPlaces(0)
+        ? roundAmt(parseNonNegative(`activeEmployees[${emp.id}].insurableMonthlyGrossVnd`, emp.insurableMonthlyGrossVnd))
         : baseGross;
     const probationGross =
       emp.probationMonthlyGrossVnd !== undefined && emp.probationMonthlyGrossVnd !== null
-        ? parseNonNegative(`activeEmployees[${emp.id}].probationMonthlyGrossVnd`, emp.probationMonthlyGrossVnd).toDecimalPlaces(0)
+        ? roundAmt(parseNonNegative(`activeEmployees[${emp.id}].probationMonthlyGrossVnd`, emp.probationMonthlyGrossVnd))
         : null;
     const probationInsurable =
       probationGross !== null
         ? emp.probationInsurableMonthlyGrossVnd !== undefined && emp.probationInsurableMonthlyGrossVnd !== null
-          ? parseNonNegative(`activeEmployees[${emp.id}].probationInsurableMonthlyGrossVnd`, emp.probationInsurableMonthlyGrossVnd).toDecimalPlaces(0)
+          ? roundAmt(parseNonNegative(`activeEmployees[${emp.id}].probationInsurableMonthlyGrossVnd`, emp.probationInsurableMonthlyGrossVnd))
           : probationGross
         : null;
     const start = emp.startOn ? validateIsoDate(`activeEmployees[${emp.id}].startOn`, emp.startOn) : null;
@@ -580,10 +627,10 @@ export function projectPayrollCashOutflow(
     const ended = emp.endedOn ? validateIsoDate(`activeEmployees[${emp.id}].endedOn`, emp.endedOn) : null;
     const raises = (emp.scheduledRaises ?? [])
       .map((r, idx) => {
-        const newGross = parseNonNegative(`activeEmployees[${emp.id}].scheduledRaises[${idx}].newMonthlyGrossVnd`, r.newMonthlyGrossVnd, true).toDecimalPlaces(0);
+        const newGross = roundAmt(parseNonNegative(`activeEmployees[${emp.id}].scheduledRaises[${idx}].newMonthlyGrossVnd`, r.newMonthlyGrossVnd, true));
         const newInsurable =
           r.newInsurableMonthlyGrossVnd !== undefined && r.newInsurableMonthlyGrossVnd !== null
-            ? parseNonNegative(`activeEmployees[${emp.id}].scheduledRaises[${idx}].newInsurableMonthlyGrossVnd`, r.newInsurableMonthlyGrossVnd).toDecimalPlaces(0)
+            ? roundAmt(parseNonNegative(`activeEmployees[${emp.id}].scheduledRaises[${idx}].newInsurableMonthlyGrossVnd`, r.newInsurableMonthlyGrossVnd))
             : newGross;
         if (r.region !== undefined && !REGIONS.includes(r.region)) {
           throw invalid(`activeEmployees[${emp.id}].scheduledRaises[${idx}].region unknown region ${String(r.region)}`);
@@ -616,7 +663,7 @@ export function projectPayrollCashOutflow(
 
   const offers = (input.committedOffers ?? []).map((offer) => {
     const start = validateIsoDate(`committedOffers[${offer.id}].startOn`, offer.startOn);
-    const fullGross = parseNonNegative(`committedOffers[${offer.id}].monthlyGrossVnd`, offer.monthlyGrossVnd, true).toDecimalPlaces(0);
+    const fullGross = roundAmt(parseNonNegative(`committedOffers[${offer.id}].monthlyGrossVnd`, offer.monthlyGrossVnd, true));
     const probationMonths = offer.probationMonths ?? 0;
     if (!Number.isInteger(probationMonths) || probationMonths < 0 || probationMonths > CALENDAR_MONTHS.length) {
       throw invalid(`committedOffers[${offer.id}].probationMonths must be an integer between 0 and 12`);
@@ -627,8 +674,8 @@ export function projectPayrollCashOutflow(
     }
     const probationGross =
       offer.probationMonthlyGrossVnd !== undefined && offer.probationMonthlyGrossVnd !== null
-        ? parseNonNegative(`committedOffers[${offer.id}].probationMonthlyGrossVnd`, offer.probationMonthlyGrossVnd).toDecimalPlaces(0)
-        : fullGross.times(probationWagePct).div(PERCENT_SCALE).toDecimalPlaces(0);
+        ? roundAmt(parseNonNegative(`committedOffers[${offer.id}].probationMonthlyGrossVnd`, offer.probationMonthlyGrossVnd))
+        : roundAmt(fullGross.times(probationWagePct).div(PERCENT_SCALE));
     const explicitProbationEnd =
       offer.probationEndOn !== undefined && offer.probationEndOn !== null
         ? validateIsoDate(`committedOffers[${offer.id}].probationEndOn`, offer.probationEndOn)
@@ -670,7 +717,7 @@ export function projectPayrollCashOutflow(
       headcount: hire.headcount,
       startMonth: hire.plannedStartMonth ?? input.startMonth,
       endMonth: hire.plannedEndMonth ?? null,
-      gross: parseNonNegative(`plannedHires[${hire.id}].monthlyGrossVnd`, hire.monthlyGrossVnd, true).toDecimalPlaces(0),
+      gross: roundAmt(parseNonNegative(`plannedHires[${hire.id}].monthlyGrossVnd`, hire.monthlyGrossVnd, true)),
       region: hire.region ?? ('I' as Region),
       insured: hire.insured ?? true,
       isForeign: hire.isForeign ?? false,
@@ -733,7 +780,7 @@ export function projectPayrollCashOutflow(
         const probWage = emp.probationGross!;
         insurableMonthlyGross = emp.probationInsurable ?? probWage;
         actualMonthlyGross =
-          activeDays < ymDays ? probWage.times(activeDays).div(ymDays).toDecimalPlaces(0) : probWage;
+          activeDays < ymDays ? roundAmt(probWage.times(activeDays).div(ymDays)) : probWage;
       } else {
         // Determine formal wage, insurance status, and region effective at formalStartDay (either
         // activeStartDay, or probationEnd.day + 1 when probation ends mid-month before activeEndDay),
@@ -767,7 +814,7 @@ export function projectPayrollCashOutflow(
           empInsured = formalStartInsured;
           empRegion = formalStartRegion;
           actualMonthlyGross =
-            activeDays < ymDays ? formalStartGross.times(activeDays).div(ymDays).toDecimalPlaces(0) : formalStartGross;
+            activeDays < ymDays ? roundAmt(formalStartGross.times(activeDays).div(ymDays)) : formalStartGross;
         } else {
           let weightedSum = probationDays > 0 ? emp.probationGross!.times(probationDays) : ZERO;
           const sortedDays = [...midMonthRaiseByDay.keys()].sort((a, b) => a - b);
@@ -792,7 +839,7 @@ export function projectPayrollCashOutflow(
           if (finalSegDays > 0) {
             weightedSum = weightedSum.plus(segGross.times(finalSegDays));
           }
-          actualMonthlyGross = weightedSum.div(ymDays).toDecimalPlaces(0);
+          actualMonthlyGross = roundAmt(weightedSum.div(ymDays));
           insurableMonthlyGross = segInsurable;
           empInsured = segInsured;
           empRegion = segRegion;
@@ -804,11 +851,13 @@ export function projectPayrollCashOutflow(
       const burden = calculateEmployerStatutoryBurden(
         {
           month: ym,
-          monthlyGrossVnd: dong(insurableMonthlyGross),
+          monthlyGrossVnd: fmtAmt(insurableMonthlyGross),
           region: empRegion,
           insured: empInsured,
           isForeign: emp.isForeign,
           includeUnionFee,
+          localizationPack,
+          ...(input.currency !== undefined ? { currency: input.currency } : {}),
         },
         rules,
       );
@@ -853,21 +902,24 @@ export function projectPayrollCashOutflow(
       } else if (formalDays === 0 && probationDays === ymDays) {
         actualMonthlyGross = offer.probationGross;
       } else {
-        actualMonthlyGross = offer.probationGross
-          .times(probationDays)
-          .plus(offer.fullGross.times(formalDays))
-          .div(ymDays)
-          .toDecimalPlaces(0);
+        actualMonthlyGross = roundAmt(
+          offer.probationGross
+            .times(probationDays)
+            .plus(offer.fullGross.times(formalDays))
+            .div(ymDays),
+        );
       }
 
       const burden = calculateEmployerStatutoryBurden(
         {
           month: ym,
-          monthlyGrossVnd: dong(insurableMonthlyGross),
+          monthlyGrossVnd: fmtAmt(insurableMonthlyGross),
           region: offer.region,
           insured: offerInsured,
           isForeign: offer.isForeign,
           includeUnionFee,
+          localizationPack,
+          ...(input.currency !== undefined ? { currency: input.currency } : {}),
         },
         rules,
       );
@@ -889,11 +941,13 @@ export function projectPayrollCashOutflow(
       const perHireBurden = calculateEmployerStatutoryBurden(
         {
           month: ym,
-          monthlyGrossVnd: dong(hire.gross),
+          monthlyGrossVnd: fmtAmt(hire.gross),
           region: hire.region,
           insured: hire.insured,
           isForeign: hire.isForeign,
           includeUnionFee,
+          localizationPack,
+          ...(input.currency !== undefined ? { currency: input.currency } : {}),
         },
         rules,
       );
@@ -909,11 +963,11 @@ export function projectPayrollCashOutflow(
     const totalGross = activeGross.plus(committedOfferGross).plus(plannedHireGross);
     const totalBurden = activeBurden.plus(committedOfferBurden).plus(plannedHireBurden);
     const tetAccrual = includeTetAccrual
-      ? tetEligibleGross.times(tetBonusMonths).div(MONTHS_PER_YEAR).toDecimalPlaces(0)
+      ? roundAmt(tetEligibleGross.times(tetBonusMonths).div(MONTHS_PER_YEAR))
       : ZERO;
-    const isTetPayoutMonth = tetPayoutMonthSet.has(ym);
+    const isTetPayoutMonth = !isGlobal && tetPayoutMonthSet.has(ym);
     const tetPayoutCliff = isTetPayoutMonth
-      ? tetEligibleGross.times(tetBonusMonths).toDecimalPlaces(0)
+      ? roundAmt(tetEligibleGross.times(tetBonusMonths))
       : ZERO;
 
     const totalCashOutflow = totalGross.plus(totalBurden).plus(tetPayoutCliff);
@@ -939,20 +993,20 @@ export function projectPayrollCashOutflow(
       committedOfferHeadcount,
       plannedHireHeadcount,
       totalHeadcount: activeHeadcount + committedOfferHeadcount + plannedHireHeadcount,
-      activeGrossVnd: dong(activeGross),
-      activeEmployerBurdenVnd: dong(activeBurden),
-      committedOfferGrossVnd: dong(committedOfferGross),
-      committedOfferEmployerBurdenVnd: dong(committedOfferBurden),
-      plannedHireGrossVnd: dong(plannedHireGross),
-      plannedHireEmployerBurdenVnd: dong(plannedHireBurden),
-      totalGrossVnd: dong(totalGross),
-      totalEmployerBurdenVnd: dong(totalBurden),
-      tetAccrualVnd: dong(tetAccrual),
-      tetPayoutCliffVnd: dong(tetPayoutCliff),
-      totalCashOutflowVnd: dong(totalCashOutflow),
-      totalAccruedCostVnd: dong(totalAccruedCost),
-      budgetCapVnd: cap !== null ? dong(cap) : null,
-      budgetVarianceVnd: budgetVariance !== null ? dong(budgetVariance) : null,
+      activeGrossVnd: fmtAmt(activeGross),
+      activeEmployerBurdenVnd: fmtAmt(activeBurden),
+      committedOfferGrossVnd: fmtAmt(committedOfferGross),
+      committedOfferEmployerBurdenVnd: fmtAmt(committedOfferBurden),
+      plannedHireGrossVnd: fmtAmt(plannedHireGross),
+      plannedHireEmployerBurdenVnd: fmtAmt(plannedHireBurden),
+      totalGrossVnd: fmtAmt(totalGross),
+      totalEmployerBurdenVnd: fmtAmt(totalBurden),
+      tetAccrualVnd: fmtAmt(tetAccrual),
+      tetPayoutCliffVnd: fmtAmt(tetPayoutCliff),
+      totalCashOutflowVnd: fmtAmt(totalCashOutflow),
+      totalAccruedCostVnd: fmtAmt(totalAccruedCost),
+      budgetCapVnd: cap !== null ? fmtAmt(cap) : null,
+      budgetVarianceVnd: budgetVariance !== null ? fmtAmt(budgetVariance) : null,
       isTetPayoutMonth,
     });
   }
@@ -962,14 +1016,14 @@ export function projectPayrollCashOutflow(
     horizonMonths: input.horizonMonths,
     months,
     totals: {
-      totalGrossVnd: dong(sumGross),
-      totalEmployerBurdenVnd: dong(sumBurden),
-      totalTetAccrualVnd: dong(sumTetAccrual),
-      totalTetPayoutCliffVnd: dong(sumTetCliff),
-      totalCashOutflowVnd: dong(sumCashOutflow),
-      totalAccruedCostVnd: dong(sumAccruedCost),
+      totalGrossVnd: fmtAmt(sumGross),
+      totalEmployerBurdenVnd: fmtAmt(sumBurden),
+      totalTetAccrualVnd: fmtAmt(sumTetAccrual),
+      totalTetPayoutCliffVnd: fmtAmt(sumTetCliff),
+      totalCashOutflowVnd: fmtAmt(sumCashOutflow),
+      totalAccruedCostVnd: fmtAmt(sumAccruedCost),
       peakMonth,
-      peakCashOutflowVnd: dong(peakCashOutflow.isNegative() ? ZERO : peakCashOutflow),
+      peakCashOutflowVnd: fmtAmt(peakCashOutflow.isNegative() ? ZERO : peakCashOutflow),
     },
     hasCommentaryRules,
   };
@@ -987,10 +1041,18 @@ export function simulateHireImpact(
   if (!Number.isInteger(count) || count < 1 || count > MAX_SIMULATE_COUNT) {
     throw invalid('count must be an integer between 1 and 1000');
   }
-  const includeTetAccrual = input.includeTetAccrual ?? true;
+  const localizationPack: BudgetLocalizationPack = input.localizationPack ?? 'vn';
+  if (localizationPack !== 'vn' && localizationPack !== 'global') {
+    throw invalid(`unknown localizationPack ${String(localizationPack)}`);
+  }
+  const isGlobal = localizationPack === 'global';
+  const { roundAmt, fmtAmt } = resolveCurrencyScale(input.currency);
+  const includeTetAccrual = isGlobal ? false : (input.includeTetAccrual ?? true);
   const burdenInput: EmployerStatutoryBurdenInput = {
     month: input.month,
     monthlyGrossVnd: input.monthlyGrossVnd,
+    localizationPack,
+    ...(input.currency !== undefined ? { currency: input.currency } : {}),
     ...(input.region !== undefined ? { region: input.region } : {}),
     ...(input.insured !== undefined ? { insured: input.insured } : {}),
     ...(input.isForeign !== undefined ? { isForeign: input.isForeign } : {}),
@@ -1001,7 +1063,7 @@ export function simulateHireImpact(
   const perHireGross = money(burden.monthlyGrossVnd);
   const perHireBurden = money(burden.employerBurdenTotalVnd);
   const perHireTetAccrual = includeTetAccrual
-    ? perHireGross.div(MONTHS_PER_YEAR).toDecimalPlaces(0)
+    ? roundAmt(perHireGross.div(MONTHS_PER_YEAR))
     : ZERO;
   const perHireCashCost = perHireGross.plus(perHireBurden);
   const perHireAccruedCost = perHireCashCost.plus(perHireTetAccrual);
@@ -1012,21 +1074,21 @@ export function simulateHireImpact(
     .times(MONTHS_PER_YEAR)
     .plus(includeTetAccrual ? perHireGross.times(count) : ZERO);
 
-  const currentPayroll = parseNonNegative('currentMonthlyPayrollCostVnd', input.currentMonthlyPayrollCostVnd).toDecimalPlaces(0);
+  const currentPayroll = roundAmt(parseNonNegative('currentMonthlyPayrollCostVnd', input.currentMonthlyPayrollCostVnd));
   const projectedPayroll = currentPayroll.plus(incrementalMonthlyCash);
 
   const budgetCap =
     input.monthlyBudgetCapVnd !== undefined && input.monthlyBudgetCapVnd !== null
-      ? parseNonNegative('monthlyBudgetCapVnd', input.monthlyBudgetCapVnd).toDecimalPlaces(0)
+      ? roundAmt(parseNonNegative('monthlyBudgetCapVnd', input.monthlyBudgetCapVnd))
       : null;
   const budgetVarianceBefore = budgetCap !== null ? budgetCap.minus(currentPayroll) : null;
   const budgetVarianceAfter = budgetCap !== null ? budgetCap.minus(projectedPayroll) : null;
   const exceedsBudget = budgetVarianceAfter !== null && budgetVarianceAfter.isNegative();
 
-  const otherBurn = parseNonNegative('currentMonthlyOtherBurnVnd', input.currentMonthlyOtherBurnVnd).toDecimalPlaces(0);
+  const otherBurn = roundAmt(parseNonNegative('currentMonthlyOtherBurnVnd', input.currentMonthlyOtherBurnVnd));
   const cashReserve =
     input.cashReserveVnd !== undefined && input.cashReserveVnd !== null
-      ? parseNonNegative('cashReserveVnd', input.cashReserveVnd).toDecimalPlaces(0)
+      ? roundAmt(parseNonNegative('cashReserveVnd', input.cashReserveVnd))
       : null;
 
   let runwayMonthsBefore: string | null = null;
@@ -1050,18 +1112,18 @@ export function simulateHireImpact(
 
   return {
     count,
-    perHireMonthlyGrossVnd: dong(perHireGross),
-    perHireEmployerBurdenVnd: dong(perHireBurden),
-    perHireTetAccrualVnd: dong(perHireTetAccrual),
-    perHireMonthlyCashCostVnd: dong(perHireCashCost),
-    perHireMonthlyAccruedCostVnd: dong(perHireAccruedCost),
-    incrementalMonthlyCashCostVnd: dong(incrementalMonthlyCash),
-    incrementalMonthlyAccruedCostVnd: dong(incrementalMonthlyAccrued),
-    incrementalAnnualCashCostVnd: dong(incrementalAnnualCash),
-    projectedMonthlyPayrollCostVnd: dong(projectedPayroll),
-    monthlyBudgetCapVnd: budgetCap !== null ? dong(budgetCap) : null,
-    budgetVarianceBeforeVnd: budgetVarianceBefore !== null ? dong(budgetVarianceBefore) : null,
-    budgetVarianceAfterVnd: budgetVarianceAfter !== null ? dong(budgetVarianceAfter) : null,
+    perHireMonthlyGrossVnd: fmtAmt(perHireGross),
+    perHireEmployerBurdenVnd: fmtAmt(perHireBurden),
+    perHireTetAccrualVnd: fmtAmt(perHireTetAccrual),
+    perHireMonthlyCashCostVnd: fmtAmt(perHireCashCost),
+    perHireMonthlyAccruedCostVnd: fmtAmt(perHireAccruedCost),
+    incrementalMonthlyCashCostVnd: fmtAmt(incrementalMonthlyCash),
+    incrementalMonthlyAccruedCostVnd: fmtAmt(incrementalMonthlyAccrued),
+    incrementalAnnualCashCostVnd: fmtAmt(incrementalAnnualCash),
+    projectedMonthlyPayrollCostVnd: fmtAmt(projectedPayroll),
+    monthlyBudgetCapVnd: budgetCap !== null ? fmtAmt(budgetCap) : null,
+    budgetVarianceBeforeVnd: budgetVarianceBefore !== null ? fmtAmt(budgetVarianceBefore) : null,
+    budgetVarianceAfterVnd: budgetVarianceAfter !== null ? fmtAmt(budgetVarianceAfter) : null,
     exceedsBudget,
     runwayMonthsBefore,
     runwayMonthsAfter,
@@ -1074,10 +1136,11 @@ export function simulateHireImpact(
  * Computes exact Budget vs Actual vs Committed Offers vs Planned Hires variance.
  */
 export function calculateBudgetVariance(input: BudgetVarianceInput): BudgetVarianceResult {
-  const budgetCap = parseNonNegative('budgetCapVnd', input.budgetCapVnd, true).toDecimalPlaces(0);
-  const actualPayroll = parseNonNegative('actualPayrollVnd', input.actualPayrollVnd, true).toDecimalPlaces(0);
-  const committedOffers = parseNonNegative('committedOffersVnd', input.committedOffersVnd).toDecimalPlaces(0);
-  const plannedHires = parseNonNegative('plannedHiresVnd', input.plannedHiresVnd).toDecimalPlaces(0);
+  const { roundAmt, fmtAmt } = resolveCurrencyScale(input.currency);
+  const budgetCap = roundAmt(parseNonNegative('budgetCapVnd', input.budgetCapVnd, true));
+  const actualPayroll = roundAmt(parseNonNegative('actualPayrollVnd', input.actualPayrollVnd, true));
+  const committedOffers = roundAmt(parseNonNegative('committedOffersVnd', input.committedOffersVnd));
+  const plannedHires = roundAmt(parseNonNegative('plannedHiresVnd', input.plannedHiresVnd));
 
   const actualPlusCommitted = actualPayroll.plus(committedOffers);
   const totalForecast = actualPlusCommitted.plus(plannedHires);
@@ -1088,14 +1151,14 @@ export function calculateBudgetVariance(input: BudgetVarianceInput): BudgetVaria
   if (budgetCap.isZero()) {
     return {
       budgetCapVnd: '0',
-      actualPayrollVnd: dong(actualPayroll),
-      committedOffersVnd: dong(committedOffers),
-      plannedHiresVnd: dong(plannedHires),
-      actualPlusCommittedVnd: dong(actualPlusCommitted),
-      totalForecastVnd: dong(totalForecast),
-      varianceVsActualVnd: dong(varianceVsActual),
-      varianceVsCommittedVnd: dong(varianceVsCommitted),
-      varianceVsForecastVnd: dong(varianceVsForecast),
+      actualPayrollVnd: fmtAmt(actualPayroll),
+      committedOffersVnd: fmtAmt(committedOffers),
+      plannedHiresVnd: fmtAmt(plannedHires),
+      actualPlusCommittedVnd: fmtAmt(actualPlusCommitted),
+      totalForecastVnd: fmtAmt(totalForecast),
+      varianceVsActualVnd: fmtAmt(varianceVsActual),
+      varianceVsCommittedVnd: fmtAmt(varianceVsCommitted),
+      varianceVsForecastVnd: fmtAmt(varianceVsForecast),
       utilizationActualPct: null,
       utilizationCommittedPct: null,
       utilizationForecastPct: null,
@@ -1115,15 +1178,15 @@ export function calculateBudgetVariance(input: BudgetVarianceInput): BudgetVaria
   }
 
   return {
-    budgetCapVnd: dong(budgetCap),
-    actualPayrollVnd: dong(actualPayroll),
-    committedOffersVnd: dong(committedOffers),
-    plannedHiresVnd: dong(plannedHires),
-    actualPlusCommittedVnd: dong(actualPlusCommitted),
-    totalForecastVnd: dong(totalForecast),
-    varianceVsActualVnd: dong(varianceVsActual),
-    varianceVsCommittedVnd: dong(varianceVsCommitted),
-    varianceVsForecastVnd: dong(varianceVsForecast),
+    budgetCapVnd: fmtAmt(budgetCap),
+    actualPayrollVnd: fmtAmt(actualPayroll),
+    committedOffersVnd: fmtAmt(committedOffers),
+    plannedHiresVnd: fmtAmt(plannedHires),
+    actualPlusCommittedVnd: fmtAmt(actualPlusCommitted),
+    totalForecastVnd: fmtAmt(totalForecast),
+    varianceVsActualVnd: fmtAmt(varianceVsActual),
+    varianceVsCommittedVnd: fmtAmt(varianceVsCommitted),
+    varianceVsForecastVnd: fmtAmt(varianceVsForecast),
     utilizationActualPct: pct2(utilActual),
     utilizationCommittedPct: pct2(utilCommitted),
     utilizationForecastPct: pct2(utilForecast),
@@ -1135,8 +1198,9 @@ export function calculateBudgetVariance(input: BudgetVarianceInput): BudgetVaria
  * Computes exact Payroll % of Revenue with optional target percentage comparison.
  */
 export function calculatePayrollRevenueRatio(input: PayrollRevenueRatioInput): PayrollRevenueRatioResult {
-  const payrollCost = parseNonNegative('payrollCostVnd', input.payrollCostVnd, true).toDecimalPlaces(0);
-  const revenue = parseNonNegative('revenueVnd', input.revenueVnd, true).toDecimalPlaces(0);
+  const { roundAmt, fmtAmt } = resolveCurrencyScale(input.currency);
+  const payrollCost = roundAmt(parseNonNegative('payrollCostVnd', input.payrollCostVnd, true));
+  const revenue = roundAmt(parseNonNegative('revenueVnd', input.revenueVnd, true));
   const target =
     input.targetPayrollPctOfRevenue !== undefined && input.targetPayrollPctOfRevenue !== null
       ? parseNonNegative('targetPayrollPctOfRevenue', input.targetPayrollPctOfRevenue)
@@ -1147,7 +1211,7 @@ export function calculatePayrollRevenueRatio(input: PayrollRevenueRatioInput): P
 
   if (revenue.isZero()) {
     return {
-      payrollCostVnd: dong(payrollCost),
+      payrollCostVnd: fmtAmt(payrollCost),
       revenueVnd: '0',
       payrollPctOfRevenue: null,
       targetPayrollPctOfRevenue: target !== null ? pct2(target) : null,
@@ -1162,8 +1226,8 @@ export function calculatePayrollRevenueRatio(input: PayrollRevenueRatioInput): P
   const variance = targetRounded !== null ? ratioRounded.minus(targetRounded) : null;
 
   return {
-    payrollCostVnd: dong(payrollCost),
-    revenueVnd: dong(revenue),
+    payrollCostVnd: fmtAmt(payrollCost),
+    revenueVnd: fmtAmt(revenue),
     payrollPctOfRevenue: ratioRounded.toFixed(TWO_DECIMALS),
     targetPayrollPctOfRevenue: targetRounded !== null ? targetRounded.toFixed(TWO_DECIMALS) : null,
     variancePctPoints: variance !== null ? variance.toDecimalPlaces(TWO_DECIMALS).toFixed(TWO_DECIMALS) : null,

@@ -650,6 +650,9 @@ BEGIN
   DELETE FROM ludy_hr.payroll_budget_plan pbp WHERE pbp.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.payroll_budget_plan', v_n);
+  DELETE FROM ludy_hr.global_deduction_rule gdr WHERE gdr.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.global_deduction_rule', v_n);
   DELETE FROM ludy_hr.staff_expense_claim sec WHERE sec.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.staff_expense_claim', v_n);

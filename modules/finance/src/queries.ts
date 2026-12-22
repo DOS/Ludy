@@ -8,6 +8,7 @@ import { chartAccounts, type OrgChartAccount } from './accounts.ts';
 import { OPEN_REVERSAL_STATUSES, REVERSAL_KIND } from './reversal.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
+import { databaseToday } from './period-lock.ts';
 import { latestRevision } from './source-entry.ts';
 import type { PurchaseVoucher, SalesVoucher } from './misa.ts';
 
@@ -716,10 +717,20 @@ export const voidedProposals = defineQuery({
 });
 
 // The org's chart (#319): the TT133 accounts and the org's sub-accounts, inactive ones included (pickers hide them,
-// and the journal still shows them), ordered by code so each sub-account follows its parent.
+// and the journal still shows them), ordered by code so each sub-account follows its parent. When legalEntityId or
+// date is given, loads the chart in force for that entity on that date (TT133, TT99, US GAAP, UK GAAP, or IFRS for SMEs).
 export const accountsList = defineQuery({
   name: 'finance.accounts.list',
-  input: z.object({}),
+  input: z.object({ legalEntityId: zId.optional(), date: zLocalDate.optional() }).optional(),
   access: ALL,
-  handler: async (ctx): Promise<OrgChartAccount[]> => [...(await chartAccounts(ctx)).values()].sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0)),
+  handler: async (ctx, input = {}): Promise<OrgChartAccount[]> => {
+    const books =
+      input.legalEntityId !== undefined || input.date !== undefined
+        ? {
+            legalEntityId: await resolveLegalEntity(ctx, input.legalEntityId),
+            date: input.date ?? (await databaseToday(ctx.trx)),
+          }
+        : undefined;
+    return [...(await chartAccounts(ctx, undefined, books)).values()].sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0));
+  },
 });

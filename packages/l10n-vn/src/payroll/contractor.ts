@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Stage 16 (S16-2, #7407): Deterministic contractor PIT withholding (TT111/2013 Art. 25)
 // and TT133 / TT99 accounting maps for CTV, freelancer, and seasonal contractor payouts.
-import { Decimal, money } from '../money.ts';
+import { Decimal, money, toMoney } from '../money.ts';
+import { CONTRACTOR_PIT_RATE_DECIMALS } from './rules/currencies.ts';
+import {
+  formatPayrollAmount,
+  normalizePayrollCurrency,
+  payrollCurrencyMinorUnits,
+  roundPayrollAmount,
+} from './global-calculator.ts';
 import type { PayFunction, PayrollRegime } from './posting.ts';
 
 export const CONTRACTOR_PIT_THRESHOLD_VND = '2000000' as const;
@@ -96,6 +103,105 @@ export function computeContractorPit(input: ContractorPitInput): ContractorPitRe
   };
 }
 
+export type GlobalContractorWithholdingMode = 'none' | 'flat' | 'pct_of_gross';
+
+export interface GlobalContractorPayoutInput {
+  grossAmount: string;
+  currency: string;
+  withholdingMode?: GlobalContractorWithholdingMode;
+  withholdingFlatAmount?: string | null;
+  withholdingRatePct?: string | null;
+}
+
+export interface GlobalContractorPayoutResult {
+  currency: string;
+  minorUnits: number;
+  grossAmount: string;
+  pitRate: string;
+  pitAmount: string;
+  netAmount: string;
+  exemptionCommitmentId: null;
+  splitPaymentWarning: false;
+}
+
+/**
+ * Computes deterministic multi-currency contractor payout for Global Mode (`localization_pack = 'global'`)
+ * using `decimal.js` with ISO 4217 minor-unit rounding (`ROUND_HALF_UP`).
+ * Supports optional flat or percentage voluntary withholding with zero Vietnam 2,000,000 VND threshold
+ * or 08/CK-TNCN exemption logic.
+ */
+export function computeGlobalContractorPayout(input: GlobalContractorPayoutInput): GlobalContractorPayoutResult {
+  const currency = normalizePayrollCurrency(input.currency);
+  const minorUnits = payrollCurrencyMinorUnits(currency);
+  const grossRaw = money(input.grossAmount);
+  if (grossRaw.lte(0)) {
+    throw new Error(`global contractor payout grossAmount must be positive: ${input.grossAmount}`);
+  }
+  const gross = roundPayrollAmount(grossRaw, minorUnits);
+  if (gross.lte(0)) {
+    throw new Error(`global contractor payout grossAmount rounds to zero in ${currency}: ${input.grossAmount}`);
+  }
+
+  const mode: GlobalContractorWithholdingMode = input.withholdingMode ?? 'none';
+  let pitAmount = money('0');
+  let pitRate: string = CONTRACTOR_PIT_RATE_ZERO;
+
+  if (mode === 'flat') {
+    if (
+      input.withholdingFlatAmount === undefined ||
+      input.withholdingFlatAmount === null ||
+      input.withholdingFlatAmount.trim() === ''
+    ) {
+      throw new Error('withholdingFlatAmount is required when withholdingMode is flat');
+    }
+    const flatRaw = money(input.withholdingFlatAmount);
+    if (flatRaw.lt(0)) {
+      throw new Error(`withholdingFlatAmount must not be negative: ${input.withholdingFlatAmount}`);
+    }
+    pitAmount = roundPayrollAmount(flatRaw, minorUnits);
+    if (pitAmount.gt(gross)) {
+      throw new Error('withholdingFlatAmount must not exceed grossAmount');
+    }
+    pitRate = pitAmount.isZero()
+      ? CONTRACTOR_PIT_RATE_ZERO
+      : pitAmount
+          .div(gross)
+          .toDecimalPlaces(CONTRACTOR_PIT_RATE_DECIMALS, Decimal.ROUND_HALF_UP)
+          .toFixed(CONTRACTOR_PIT_RATE_DECIMALS);
+  } else if (mode === 'pct_of_gross') {
+    if (
+      input.withholdingRatePct === undefined ||
+      input.withholdingRatePct === null ||
+      input.withholdingRatePct.trim() === ''
+    ) {
+      throw new Error('withholdingRatePct is required when withholdingMode is pct_of_gross');
+    }
+    const ratePct = money(input.withholdingRatePct);
+    if (ratePct.lt(0) || ratePct.gt(100)) {
+      throw new Error(`withholdingRatePct must be between 0 and 100: ${input.withholdingRatePct}`);
+    }
+    pitAmount = roundPayrollAmount(gross.times(ratePct).div(100), minorUnits);
+    pitRate = ratePct
+      .div(100)
+      .toDecimalPlaces(CONTRACTOR_PIT_RATE_DECIMALS, Decimal.ROUND_HALF_UP)
+      .toFixed(CONTRACTOR_PIT_RATE_DECIMALS);
+  } else if (mode !== 'none') {
+    throw new Error(`unknown global contractor withholdingMode: ${String(mode)}`);
+  }
+
+  const netAmount = gross.minus(pitAmount);
+  return {
+    currency,
+    minorUnits,
+    grossAmount: formatPayrollAmount(gross, minorUnits),
+    pitRate,
+    pitAmount: formatPayrollAmount(pitAmount, minorUnits),
+    netAmount: formatPayrollAmount(netAmount, minorUnits),
+    exemptionCommitmentId: null,
+    splitPaymentWarning: false,
+  };
+}
+
 export interface ContractorPostingMap {
   regime: PayrollRegime;
   expense: Record<PayFunction, string>;
@@ -139,6 +245,54 @@ export const CONTRACTOR_POSTING_MAPS: Record<PayrollRegime, ContractorPostingMap
       '1111': '111',
     },
   },
+  us_gaap: {
+    regime: 'us_gaap',
+    expense: {
+      admin: '6200',
+      sales: '6100',
+      production: '5000',
+      overhead: '6300',
+      construction: '5000',
+    },
+    pit: '2220',
+    payable: {
+      '3388': '2000',
+      '1121': '1010',
+      '1111': '1000',
+    },
+  },
+  uk_gaap: {
+    regime: 'uk_gaap',
+    expense: {
+      admin: '6200',
+      sales: '6100',
+      production: '5000',
+      overhead: '6300',
+      construction: '5000',
+    },
+    pit: '2220',
+    payable: {
+      '3388': '2000',
+      '1121': '1010',
+      '1111': '1000',
+    },
+  },
+  ifrs_sme: {
+    regime: 'ifrs_sme',
+    expense: {
+      admin: '6200',
+      sales: '6100',
+      production: '5000',
+      overhead: '6300',
+      construction: '5000',
+    },
+    pit: '2220',
+    payable: {
+      '3388': '2000',
+      '1121': '1010',
+      '1111': '1000',
+    },
+  },
 };
 
 export interface ContractorPostingSourceItem {
@@ -167,12 +321,16 @@ export function buildContractorPostingLines(params: {
   regime: PayrollRegime;
   payableChoice: ContractorPayableChoice;
   costFunctionOverride?: PayFunction | undefined;
+  currency?: string | undefined;
   items: readonly ContractorPostingSourceItem[];
 }): ContractorPostingBuildResult {
   if (params.items.length === 0) {
     throw new Error('contractor posting requires at least one payout');
   }
   const map = CONTRACTOR_POSTING_MAPS[params.regime];
+  const minorUnits = params.currency !== undefined ? payrollCurrencyMinorUnits(params.currency) : null;
+  const fmt = (amount: ReturnType<typeof money>): string =>
+    minorUnits !== null ? formatPayrollAmount(amount, minorUnits) : toMoney(amount);
   const debitByAccount = new Map<string, ReturnType<typeof money>>();
   let grossTotal = money(0);
   let pitTotal = money(0);
@@ -198,7 +356,7 @@ export function buildContractorPostingLines(params: {
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([account, amount]) => ({
       account,
-      debit: amount.toFixed(0),
+      debit: fmt(amount),
       credit: '0',
     }));
 
@@ -206,7 +364,7 @@ export function buildContractorPostingLines(params: {
     lines.push({
       account: map.pit,
       debit: '0',
-      credit: pitTotal.toFixed(0),
+      credit: fmt(pitTotal),
     });
   }
 
@@ -215,7 +373,7 @@ export function buildContractorPostingLines(params: {
     lines.push({
       account: payableAccount,
       debit: '0',
-      credit: netTotal.toFixed(0),
+      credit: fmt(netTotal),
     });
   }
 
@@ -228,9 +386,9 @@ export function buildContractorPostingLines(params: {
   return {
     regime: params.regime,
     payableAccount,
-    grossTotal: grossTotal.toFixed(0),
-    pitTotal: pitTotal.toFixed(0),
-    netTotal: netTotal.toFixed(0),
+    grossTotal: fmt(grossTotal),
+    pitTotal: fmt(pitTotal),
+    netTotal: fmt(netTotal),
     lines,
   };
 }
