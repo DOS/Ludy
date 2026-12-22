@@ -308,12 +308,12 @@ suite('invariant (#11385): Wave 36C cash advances & materials RLS, RBAC, agent g
         );
         await uc.query(
           `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, created_by)
-           VALUES ($1, $2, 'kernel.gm', 'Org Agent Wave36C', 'org_chart', $3)`,
+           VALUES ($1, $2, 'finance.chief_accountant', 'Org Agent Wave36C', 'org_chart', $3)`,
           [orgId, orgAgentId, owner.id],
         );
         await uc.query(
           `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, started_at, expires_at${feat.cols})
-           VALUES ($1, $2, $3, 'projects', 'running', now(), now() + interval '1 hour'${feat.vals})`,
+           VALUES ($1, $2, $3, 'finance', 'running', now(), now() + interval '1 hour'${feat.vals})`,
           [orgId, orgAgentRunId, orgAgentId],
         );
         await uc.query('COMMIT');
@@ -506,7 +506,7 @@ suite('invariant (#11385): Wave 36C cash advances & materials RLS, RBAC, agent g
     const templateId = (
       await rt.execute<{ templateId: string }>(
         'projects.template.create',
-        { name: 'Mau du an 36C', sourceProjectId: privateProjectId },
+        { name: 'Mau du an 36C', tasks: [{ title: 'Khoi dong' }] },
         { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
       )
     ).templateId;

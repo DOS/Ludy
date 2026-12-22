@@ -2311,24 +2311,41 @@ export const projectCashAdvanceProposeFinanceSettlement = defineCommand({
     const projectOpenRemainingDec = computeAdvanceOpenRemaining(existing);
     const allReceiptsInThisBatch = eligible.length === allUnbridgedReceipts.length;
     // Check prior Finance settlement claims for this advance before preparing a new claim:
-    // 1. Always block overlapping draft/pending_approval claims (even on keep_open batches) so
-    //    Finance never queues two concurrent claims that conflict at approval time.
+    // 1. Always block truly active/pending prior claims (draft or pending_approval whose proposal
+    //    is not rejected/cancelled/failed) so Finance never queues overlapping settlement batches.
     // 2. For overspend batches, also require every prior receipt's Finance claim to be approved
     //    so a rejected/cancelled earlier receipt is never stranded behind an overspend claim.
-    const priorClaimIds = [
-      ...new Set(
-        allSettlements
-          .filter((s) => s.settlement_kind === 'expense_receipt' && s.finance_claim_id !== null)
-          .map((s) => s.finance_claim_id)
-          .filter((id): id is string => id !== null),
-      ),
-    ];
-    for (const priorClaimId of priorClaimIds) {
+    const priorClaimProposalsByClaimId = new Map<string, Set<string>>();
+    for (const s of allSettlements) {
+      if (s.settlement_kind !== 'expense_receipt' || s.finance_claim_id === null) continue;
+      const key = canonicalUuid(s.finance_claim_id);
+      let set = priorClaimProposalsByClaimId.get(key);
+      if (!set) {
+        set = new Set<string>();
+        priorClaimProposalsByClaimId.set(key, set);
+      }
+      if (s.finance_claim_proposal_id !== null) {
+        set.add(canonicalUuid(s.finance_claim_proposal_id));
+      }
+    }
+    const priorProposalIds = [...priorClaimProposalsByClaimId.values()].flatMap((set) => [...set]);
+    const priorProposalMap = await loadLatestProposalsByRootId(ctx.trx, ctx.orgId, priorProposalIds);
+    for (const [priorClaimId, proposalRoots] of priorClaimProposalsByClaimId.entries()) {
       const priorClaimRes = await ctx.query<ExpenseClaimDetailView | null>('finance.expense_claim.get', {
         claimId: priorClaimId,
       });
       const priorClaim = priorClaimRes.status === 'ok' ? priorClaimRes.value : null;
-      if (priorClaim && (priorClaim.status === 'draft' || priorClaim.status === 'pending_approval')) {
+      const proposalStatuses = [...proposalRoots]
+        .map((rootId) => priorProposalMap.get(rootId)?.status ?? null)
+        .filter((status): status is ProjectCashAdvanceProposalStatus => status !== null);
+      const allProposalsTerminalFailed =
+        proposalStatuses.length > 0 &&
+        proposalStatuses.every((st) => st === 'rejected' || st === 'cancelled' || st === 'failed');
+      if (
+        priorClaim &&
+        (priorClaim.status === 'draft' || priorClaim.status === 'pending_approval') &&
+        !allProposalsTerminalFailed
+      ) {
         throw new DomainError(
           'PROJECT_CASH_ADVANCE_PROPOSAL_ACTIVE',
           409,

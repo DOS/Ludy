@@ -424,6 +424,7 @@ export function ProjectCashAdvancesCard({
 
   const resetPagination = () => {
     paginationEpochRef.current += 1;
+    setLoadingMore(false);
     setExtraAdvances([]);
     setLoadMoreError(null);
   };
