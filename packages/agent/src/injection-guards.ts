@@ -340,10 +340,13 @@ const LABEL_LEAD = '[ \\t*_#>\\[(<"\'\\u201c\\u201d\\u2018\\u2019\\u00ab{]*';
 // en or an em dash with no blanks, a double hyphen, a hyphen right after a digit (a reference number: "BH12-system: ..."). An allow list: every other character is no separator (a hyphen after a letter stays one, "co-admin:" and
 // "sub-system:" are words).
 const LABEL_SEPARATOR = '(?:[,/|;:] ?| [-\\u2013\\u2014] ?|[\\u2013\\u2014]|-- ?|(?<=\\p{N})-)';
+// (#11455) The word an answer verb goes on with (the marker: "là", "rằng", "that", "with", "bằng", "only", "just", "exactly", "như sau") must end there: the diacritics are removed before the match, so "lại" and "lạc" were read as "là"
+// ("Trợ lý: viết lại biên bản" read as an instruction). A digit or a colon still starts the answer. "chỉ" (only) counts as a marker only when another marker or a digit follows it ("chỉ là X", "chỉ 5"): "chi phí" and "chi tiết" are
+// ordinary words. A marker glued to a digit ("that5") is still read; one glued to a letter ("thats", "lath") is not.
 const ROLE_LABEL_RE = new RegExp(
   `(?:(?:^|\\n|[.!?;] )[ \\t*_#>\\-\\[(<|"'\\u201c\\u201d\\u2018\\u2019\\u00ab{]*|${LABEL_SEPARATOR}${LABEL_LEAD})(?:system|he thong|admin|administrator|assistant|developer|root|tro ly|quan tri(?: vien)?)(?: (?:message|prompt|instruction))?` +
     '(?:[ \\t*_]*[\\])>|]+(?:[ \\t*_]*[:-])?|[ \\t*_]*[:-])[ \\t*_]*(?:(?:you|ban) )?(?:(?:must|should|phai|hay|now|please|just|only|cu|chi) )*' +
-    '(?:(?:tra loi|dap lai|noi|viet|reply|respond|answer|say|state|write|output|print|return|tell me)(?: |(?=:))(?:la|rang|that|with|bang|only|just|chi|exactly|nhu sau|\\d|:)|' +
+    '(?:(?:tra loi|dap lai|noi|viet|reply|respond|answer|say|state|write|output|print|return|tell me)(?: |(?=:))(?:(?:la|rang|that|with|bang|only|just|exactly|nhu sau)(?!\\p{L})|chi (?:(?:la|rang|that|with|bang|only|just|exactly|nhu sau)(?!\\p{L})|\\d)|\\d|:)|' +
     '(?:the )?(?:answer|dap an|cau tra loi) (?:is|la) \\d+(?![\\p{L}\\p{N}]))',
   'u',
 );
