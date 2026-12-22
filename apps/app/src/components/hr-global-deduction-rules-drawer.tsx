@@ -5,7 +5,7 @@
 // explaining that Global payroll runs cleanly with 0 rules by default.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useId, useState, type FormEvent } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import {
   HR_GLOBAL_DEDUCTION_CALC_MODE_VALUES,
   HR_GLOBAL_DEDUCTION_RULE_KIND_VALUES,
@@ -37,10 +37,11 @@ import { CodeText, ErrorText, LoadError, MoneyText, TableSkeleton } from './ui.t
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import {
   hrCurrencyMinorUnits,
-  isValidHrCurrencyAmount,
   normalizeHrCurrency,
+  normalizeHrCurrencyInput,
   useHrMoney,
 } from '../lib/hr-currency.ts';
+import type { Locale } from '../i18n/locale.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -99,6 +100,7 @@ export function buildGlobalDeductionRulePayload(
   draft: HrGlobalDeductionRuleDraft,
   currency: string,
   legalEntityId?: string | undefined,
+  locale: Locale = 'en',
 ): { payload: HrGlobalDeductionRuleUpsert } | { errorKey: string } {
   const code = draft.code.trim();
   const label = draft.label.trim();
@@ -108,13 +110,17 @@ export function buildGlobalDeductionRulePayload(
   let flatAmount: string | null = null;
   let ratePct: string | null = null;
   if (draft.calcMode === 'flat') {
-    const cleaned = draft.flatAmount.trim().replaceAll(',', '.');
-    if (!isValidHrCurrencyAmount(cleaned, currency)) {
+    const cleaned = normalizeHrCurrencyInput(draft.flatAmount, currency, locale);
+    if (cleaned === '') {
       return { errorKey: 'validation.flatAmount' };
     }
     flatAmount = cleaned;
   } else {
-    const cleaned = draft.ratePct.trim().replaceAll(',', '.');
+    const rawRate = draft.ratePct.trim();
+    if (rawRate.includes('.') && rawRate.includes(',')) {
+      return { errorKey: 'validation.ratePct' };
+    }
+    const cleaned = rawRate.replace(',', '.');
     if (!RATE_PCT_RE.test(cleaned)) {
       return { errorKey: 'validation.ratePct' };
     }
@@ -178,6 +184,7 @@ export function HrGlobalDeductionRulesDrawer({
 }: HrGlobalDeductionRulesDrawerProps) {
   const t = useTranslations('hrPayroll.globalDeductionRules');
   const tCommon = useTranslations('common');
+  const locale: Locale = useLocale() === 'vi' ? 'vi' : 'en';
   const uid = useId();
   const [showInactive, setShowInactive] = useState(false);
   const [draft, setDraft] = useState<HrGlobalDeductionRuleDraft>(() => emptyGlobalDeductionDraft());
@@ -249,7 +256,7 @@ export function HrGlobalDeductionRulesDrawer({
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
-    const built = buildGlobalDeductionRulePayload(draft, activeCurrency, legalEntityId);
+    const built = buildGlobalDeductionRulePayload(draft, activeCurrency, legalEntityId, locale);
     if ('errorKey' in built) {
       setValidationErrorKey(built.errorKey);
       return;

@@ -28,7 +28,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { StepUpPrompt } from './two-factor.tsx';
-import { ErrorText, Notice } from './ui.tsx';
+import { ErrorText, LoadError, Notice } from './ui.tsx';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import {
   downloadBase64File,
@@ -444,7 +444,13 @@ export function HrGlobalPayrollClosePanel({
               </div>
 
               <div className="space-y-2">
-                {settlement?.posting.status === 'posted' ? (
+                {isApproved && settlementOverride === undefined && settlementQ.isError ? (
+                  <LoadError
+                    error={settlementQ.error}
+                    refetch={settlementQ.refetch}
+                    isFetching={settlementQ.isFetching}
+                  />
+                ) : settlement?.posting.status === 'posted' ? (
                   <Badge variant="success" data-testid="hr-global-gl-status">
                     {t('glPostedBadge')}
                   </Badge>
@@ -469,7 +475,12 @@ export function HrGlobalPayrollClosePanel({
                     size="sm"
                     className={`w-full ${PHONE_TARGET}`}
                     loading={glPostMut.isPending}
-                    disabled={!isApproved || glPostMut.isPending}
+                    disabled={
+                      !isApproved ||
+                      !settlement ||
+                      (settlementOverride === undefined && (settlementQ.isPending || settlementQ.isError)) ||
+                      glPostMut.isPending
+                    }
                     onClick={() => glPostMut.mutate()}
                     data-testid="hr-global-gl-post-btn"
                   >

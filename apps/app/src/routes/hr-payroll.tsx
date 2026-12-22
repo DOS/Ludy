@@ -598,7 +598,8 @@ export function Payslip({
   if (q.error) return <LoadError error={q.error} refetch={q.refetch} isFetching={q.isFetching} />;
   const p: HrPayslip = q.data;
   const currency = normalizeHrCurrency(p.currency ?? orgCurrency);
-  const isGlobalPayslip = isGlobal || p.localizationPack === 'global';
+  const isGlobalPayslip =
+    p.localizationPack !== undefined ? p.localizationPack === 'global' : isGlobal;
   const b = p.breakdown as unknown as PayrollBreakdown;
   const { bonus: bonusAmount, retroPay: retroPayAmount, kpiCommission: kpiCommissionAmount = '0' } = splitBonusAndRetroPay(b, p.inputs);
   const reimbursementAmount = expenseReimbursementOf(b, p.inputs);
@@ -1469,7 +1470,8 @@ export function Sheet({
   }
   const s = q.data;
   const draft = s.run.status === 'draft';
-  const isGlobalRun = s.run.localizationPack === 'global' || isGlobalOrg;
+  const isGlobalRun =
+    s.run.localizationPack !== undefined ? s.run.localizationPack === 'global' : isGlobalOrg;
   const runCurrency = normalizeHrCurrency(s.run.currency ?? contextCurrency);
   const hasPayLines = s.lines.some((l) => l.kind === 'pay');
   const flagged = s.lines.some((l) => l.flags.some((x) => x === 'check_minimum_wage' || x === 'check_deduction_cap' || x === 'check_overtime_cap'));
@@ -2220,19 +2222,22 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
   const matchingMonthRuns = rows.filter((r) => r.month === month);
   const selectedMonthRunId = matchingMonthRuns.length === 1 ? matchingMonthRuns[0]?.id : undefined;
   const latestRun = rows[0];
+  const latestGlobalRun = rows.find((r) => r.localizationPack === 'global');
   const defaultAttendancePayRun =
     (attendancePayRunId ? rows.find((r) => r.id === attendancePayRunId) : undefined) ??
     openRunSummary ??
     rows.find((r) => r.status === 'draft') ??
     latestRun;
 
+  const scrolledGlobalCloseRef = useRef(false);
   useEffect(() => {
-    if (typeof window === 'undefined' || !isGlobalOrg) return;
+    if (typeof window === 'undefined' || !isGlobalOrg || !isOwnerOrAdmin || scrolledGlobalCloseRef.current) return;
     const params = new URLSearchParams(window.location?.search ?? '');
     if (params.get('tab') === 'global_close') {
+      scrolledGlobalCloseRef.current = true;
       scrollIntoViewDeferred('hr-global-payroll-close');
     }
-  }, [isGlobalOrg, scrollIntoViewDeferred]);
+  }, [isGlobalOrg, isOwnerOrAdmin, scrollIntoViewDeferred]);
 
   return (
     <PageCanvas>
@@ -2396,12 +2401,12 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
             <div className="space-y-6">
               {isGlobalOrg && (
                 <HrGlobalPayrollClosePanel
-                  key={latestRun?.id ?? 'none'}
+                  key={latestGlobalRun?.id ?? 'none'}
                   id="hr-global-payroll-close"
-                  runId={latestRun?.id ?? null}
-                  month={latestRun?.month}
-                  runStatus={latestRun?.status}
-                  currency={latestRun?.currency ?? orgCurrency}
+                  runId={latestGlobalRun?.id ?? null}
+                  month={latestGlobalRun?.month}
+                  runStatus={latestGlobalRun?.status}
+                  currency={latestGlobalRun?.currency ?? orgCurrency}
                   orgSlug={orgSlugProp}
                   isOwnerOrAdmin={isOwnerOrAdmin}
                   onOpenDeductionRules={isOwnerOrAdmin ? () => setDeductionRulesOpen(true) : undefined}
@@ -2564,8 +2569,8 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
           open={deductionRulesOpen}
           onOpenChange={setDeductionRulesOpen}
           isOwnerOrAdmin={isOwnerOrAdmin}
-          legalEntityId={openRunSummary?.legalEntityId ?? entities[0]?.id}
-          currency={openRunSummary?.currency ?? orgCurrency}
+          legalEntityId={openRunSummary?.legalEntityId ?? latestGlobalRun?.legalEntityId ?? latestRun?.legalEntityId ?? entities[0]?.id}
+          currency={openRunSummary?.currency ?? latestGlobalRun?.currency ?? orgCurrency}
           employees={(employeesQ.data ?? []).map((emp) => ({ id: emp.id, name: emp.displayName }))}
           onChanged={refresh}
         />

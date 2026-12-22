@@ -121,7 +121,8 @@ export function buildDeterministicPayslipExplanation(
 ): string {
   const b = p.breakdown as unknown as PayrollBreakdown;
   const currency = normalizeHrCurrency(options?.currency ?? p.currency);
-  const isGlobal = options?.isGlobal === true || p.localizationPack === 'global';
+  const isGlobal =
+    p.localizationPack !== undefined ? p.localizationPack === 'global' : options?.isGlobal === true;
   const { bonus: bonusAmount, retroPay: retroPayAmount, kpiCommission: kpiCommissionAmount = '0' } = splitBonusAndRetroPay(b, p.inputs);
   const reimbursementAmount = expenseReimbursementOf(b, p.inputs);
   const extrasTotal = toMoney(
@@ -235,7 +236,8 @@ export function SelfPayslipDetail({
 
   const p = q.data;
   const currency = normalizeHrCurrency(p.currency ?? currencyProp ?? orgCurrency);
-  const isGlobalPayslip = isGlobalOrg || p.localizationPack === 'global';
+  const isGlobalPayslip =
+    p.localizationPack !== undefined ? p.localizationPack === 'global' : isGlobalOrg;
   const b = p.breakdown as unknown as PayrollBreakdown;
   const { bonus: bonusAmount, retroPay: retroPayAmount, kpiCommission: kpiCommissionAmount = '0' } = splitBonusAndRetroPay(b, p.inputs);
   const reimbursementAmount = expenseReimbursementOf(b, p.inputs);

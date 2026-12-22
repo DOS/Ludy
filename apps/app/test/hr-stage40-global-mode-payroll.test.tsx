@@ -31,6 +31,7 @@ import {
   hrCurrencyMinorUnits,
   hrGrossSalaryPresets,
   isValidHrCurrencyAmount,
+  normalizeHrCurrencyInput,
 } from '../src/lib/hr-currency.ts';
 import {
   HR_WATCH_ID_PREFIX,
@@ -364,13 +365,26 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
       expect(formatHrSignedMoney('-100', { currency: 'JPY', locale: 'en' })).toMatch(/^-/);
     });
 
-    it('validates amount decimal precision against CURRENCY_MINOR_UNITS and scales presets', () => {
+    it('validates amount decimal precision against CURRENCY_MINOR_UNITS, parses grouped amounts safely, and scales presets', () => {
       expect(isValidHrCurrencyAmount('150.25', 'USD')).toBe(true);
       expect(isValidHrCurrencyAmount('150.255', 'USD')).toBe(false);
       expect(isValidHrCurrencyAmount('5000', 'JPY')).toBe(true);
       expect(isValidHrCurrencyAmount('5000.5', 'JPY')).toBe(false);
+      expect(isValidHrCurrencyAmount('5.000', 'JPY')).toBe(false);
       expect(isValidHrCurrencyAmount('120.125', 'KWD')).toBe(true);
       expect(isValidHrCurrencyAmount('120.1255', 'KWD')).toBe(false);
+
+      // Grouped thousands must never be silently divided by 1,000
+      expect(normalizeHrCurrencyInput('5,000', 'JPY', 'en')).toBe('5000');
+      expect(normalizeHrCurrencyInput('1,500', 'USD', 'en')).toBe('1500');
+      expect(normalizeHrCurrencyInput('1,500.50', 'USD', 'en')).toBe('1500.50');
+      expect(normalizeHrCurrencyInput('1.500', 'USD', 'vi')).toBe('1500');
+      expect(normalizeHrCurrencyInput('1.500,50', 'USD', 'vi')).toBe('1500.50');
+      expect(normalizeHrCurrencyInput('1,250.375', 'KWD', 'en')).toBe('1250.375');
+      // Reject ambiguous / over-precision decimal inputs
+      expect(normalizeHrCurrencyInput('5.000', 'JPY', 'en')).toBe('');
+      expect(normalizeHrCurrencyInput('1.500', 'USD', 'en')).toBe('');
+      expect(normalizeHrCurrencyInput('12,50', 'USD', 'en')).toBe('');
 
       expect(hrGrossSalaryPresets('USD')).toEqual(['3000', '5000', '8000', '12000']);
       expect(hrGrossSalaryPresets('JPY')).toEqual(['300000', '450000', '600000', '900000']);
@@ -477,6 +491,31 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
           employeeId: null,
         });
       }
+
+      // Grouped thousands in drawer payload builder preserve full amount across locales
+      const groupedJpy = buildGlobalDeductionRulePayload(
+        { ...emptyGlobalDeductionDraft(), code: 'COMMUTE', label: 'Commute', calcMode: 'flat', flatAmount: '5,000' },
+        'JPY',
+        LE_ID,
+        'en',
+      );
+      expect('payload' in groupedJpy && groupedJpy.payload.flatAmount).toBe('5000');
+
+      const groupedUsd = buildGlobalDeductionRulePayload(
+        { ...emptyGlobalDeductionDraft(), code: 'BENEFIT', label: 'Benefit', calcMode: 'flat', flatAmount: '1,500' },
+        'USD',
+        LE_ID,
+        'en',
+      );
+      expect('payload' in groupedUsd && groupedUsd.payload.flatAmount).toBe('1500');
+
+      const groupedVi = buildGlobalDeductionRulePayload(
+        { ...emptyGlobalDeductionDraft(), code: 'BENEFIT_VI', label: 'Benefit VI', calcMode: 'flat', flatAmount: '1.500' },
+        'USD',
+        LE_ID,
+        'vi',
+      );
+      expect('payload' in groupedVi && groupedVi.payload.flatAmount).toBe('1500');
 
       // JPY rejects fractional flat amount
       const badJpy = buildGlobalDeductionRulePayload(
@@ -619,6 +658,25 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
       );
       expect(html).toContain('25.000.000');
       expect(html).toContain('21.525.000');
+      expect(html).toContain('data-testid="hr-bank-file"');
+      expect(html).toContain('data-testid="hr-payroll-gl-reconcile-card"');
+      expect(html).not.toContain('data-testid="hr-global-payroll-close-panel"');
+    });
+
+    it('keeps a historical vn run rendered as Vietnam even after the org switches to Global Mode', () => {
+      cache.current.setQueryData(['hr', 'payroll', 'runs', 'sheet', { runId: RUN_VN }], makeSheet('vn', 'VND'));
+      const html = renderUi(
+        <Sheet
+          runId={RUN_VN}
+          approvedRuns={[]}
+          onBack={() => undefined}
+          orgSlug="switched-org"
+          isOwnerOrAdmin={true}
+          isGlobalOrg={true}
+          orgCurrency="VND"
+        />,
+        { locale: 'en', currency: 'VND' },
+      );
       expect(html).toContain('data-testid="hr-bank-file"');
       expect(html).toContain('data-testid="hr-payroll-gl-reconcile-card"');
       expect(html).not.toContain('data-testid="hr-global-payroll-close-panel"');
