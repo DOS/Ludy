@@ -21,9 +21,29 @@ export const TEMPLATES_ACTIVE_MAX = 50;
 // fillers and operators, tag characters; a line break is one of them), and an unpaired surrogate (which PostgreSQL refuses in a jsonb value). Variation selectors stay: emoji need them.
 // Whitespace left is collapsed to single spaces. The database refuses the same set (ludy_meetings.minutes_sections_ok and the name CHECK of minutes_template).
 const STRIP = new RegExp(INVISIBLE_PATTERN, 'gu');
-const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+
+// Every unpaired surrogate becomes a space and a real pair stays. A loop over the code units, because the mobile app's engine (Hermes) cannot compile a lookbehind (#11611).
+function spaceLoneSurrogates(text: string): string {
+  let out = '';
+  let from = 0;
+  for (let i = 0; i < text.length; i++) {
+    const unit = text.charCodeAt(i);
+    if (unit < 0xd800 || unit > 0xdfff) continue;
+    const after = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
+    if (unit <= 0xdbff && after >= 0xdc00 && after <= 0xdfff) {
+      i++;
+      continue;
+    }
+    out += `${text.slice(from, i)} `;
+    from = i + 1;
+  }
+  return from === 0 ? text : out + text.slice(from);
+}
+
+/** The text as it is kept: one line, nothing invisible, in NFC (so the same Vietnamese title typed two ways is one title). Anything that is not a string is the empty text. */
 export function cleanTemplateText(raw: string): string {
-  return raw.replace(LONE_SURROGATE, ' ').replace(STRIP, ' ').replace(/\s+/gu, ' ').trim();
+  if (typeof raw !== 'string') return '';
+  return spaceLoneSurrogates(raw).replace(STRIP, ' ').replace(/\s+/gu, ' ').trim().normalize('NFC');
 }
 
 const zClean = (max: number, min: number) =>
@@ -81,21 +101,32 @@ export const zMinutesTemplateDone = z.strictObject({ templateId: zId, archived: 
 // Keys are code's. A section that exists keeps its key, a new one gets the next `s<n>` after the highest key the template holds now. Within one edit a removed section's key is not handed to a
 // new one; after a later edit the highest key may come back if its section was removed (the template keeps no counter), so a key identifies a section only inside one version of a template:
 // a meeting keeps its own copy, and a run is tied to the copy's hash, never to the live keys. A key the template does not have, or used twice, is refused (null).
+// A key's number is counted only up to KEY_NUMBER_MAX: above it `n + 1` stops growing, and the search for a free key would never end (#11611). Past the ceiling the search starts again from s1.
+const KEY_NUMBER_MAX = Number.MAX_SAFE_INTEGER - 1;
+const isSectionKey = (key: unknown): key is string => typeof key === 'string' && SECTION_KEY.test(key);
 export function assignSectionKeys(existing: readonly TemplateSection[], input: readonly TemplateSectionInput[]): TemplateSection[] | null {
-  const known = new Set(existing.map((s) => s.key));
+  if (!Array.isArray(existing) || !Array.isArray(input)) return null;
+  const known = new Set<string>();
   const used = new Set<string>();
   let next = 1;
-  for (const s of existing) {
-    const m = /^s(\d+)$/.exec(s.key);
-    if (m) next = Math.max(next, Number(m[1]) + 1);
+  for (const s of existing as readonly (TemplateSection | null | undefined)[]) {
+    const key = s?.key;
+    if (!isSectionKey(key)) return null;
+    known.add(key);
+    const m = /^s(\d+)$/.exec(key);
+    const n = m ? Number(m[1]) : 0;
+    if (n <= KEY_NUMBER_MAX) next = Math.max(next, n + 1);
   }
   const out: TemplateSection[] = [];
-  for (const s of input) {
+  for (const s of input as readonly (TemplateSectionInput | null | undefined)[]) {
+    if (typeof s?.title !== 'string' || typeof s.hint !== 'string') return null;
     let key = s.key;
     if (key !== undefined) {
-      if (!known.has(key) || used.has(key)) return null;
+      if (!isSectionKey(key) || !known.has(key) || used.has(key)) return null;
     } else {
+      // Ends: the keys taken are finite, and the numbers tried run through 1 to KEY_NUMBER_MAX.
       do {
+        if (next > KEY_NUMBER_MAX) next = 1;
         key = `s${next++}`;
       } while (used.has(key) || known.has(key));
     }
