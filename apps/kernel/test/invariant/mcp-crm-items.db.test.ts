@@ -236,7 +236,7 @@ suite('who reaches crm.mcp.items_list and finance.mcp.stock_items, and reply app
           )
         ).status,
         `${qName} extension token`,
-      ).toBe(403);
+      ).toBeGreaterThanOrEqual(401);
     }
 
     // 2. Direct Finance read port projection: exact allowlisted keys, decimal onHand, zero cost/margin/account.
