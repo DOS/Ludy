@@ -480,5 +480,23 @@ describe('the cost of a closed month', () => {
     );
     expect(mavgOversell.unpriced).toEqual([]);
     expect(mavgOversell.negative).toEqual([]);
+
+    // 6) Weighted-average full return + full purchase reversal (10 @ 100 returned and -10 / -1000 reversed) closes at 0.
+    const fullRevCancel = closeMonth(
+      [
+        item(
+          'A',
+          [
+            { id: 'm2-ret-10', date: '2026-11-05', quantity: '10', value: null, sourceType: 'sale_return', returnOfMoveId: 'm1-s10' },
+            { id: 'm2-rev-p10', date: '2026-11-06', quantity: '-10', value: '-1000', sourceType: 'reversal' },
+          ],
+          { opening: { quantity: '0', value: '0' }, priorMoveUnitCosts: new Map([['m1-s10', '100']]) },
+        ),
+      ],
+      '2026-11',
+      'monthly_weighted_average',
+    );
+    expect(fullRevCancel.unpriced).toEqual([]);
+    expect(fullRevCancel.items[0]).toMatchObject({ closingQuantity: '0', closingValue: '0', outValue: '-1000' });
   });
 });

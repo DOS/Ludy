@@ -268,56 +268,54 @@ function foldMonthWeightedAverage(
 
     const allowUnlinkedPositive = nonCountPoolQty.greaterThan(0) && nonCountPoolVal.greaterThanOrEqualTo(0);
     if (linkedReturnQty.greaterThan(0) && (!hasUnlinkedPositive || allowUnlinkedPositive)) {
-      if (nonCountPoolQty.greaterThanOrEqualTo(0) && nonCountPoolVal.greaterThanOrEqualTo(0)) {
-        const otherUnvaluedQty = unvaluedQuantity.minus(linkedReturnQty);
-        const otherOutQty = otherUnvaluedQty.negated();
-        const effectivePoolQty = pool.plus(linkedReturnQty);
-        const effectivePoolVal = opening.value.plus(valuedValue).plus(linkedReturnVal);
-        const minorUnit = new Decimal(1).dividedBy(new Decimal(10).pow(scale));
-        const writeOffTolerance = minorUnit.times(Math.max(1, linkedReturnCount + countMoveCount));
-        const hasPositiveEffectivePool =
-          effectivePoolQty.greaterThan(0) && effectivePoolVal.greaterThanOrEqualTo(0);
-        const isFullZeroWriteOff =
-          effectivePoolQty.isZero() &&
-          otherUnvaluedQty.isZero() &&
-          effectivePoolVal.abs().lessThanOrEqualTo(writeOffTolerance);
+      const otherUnvaluedQty = unvaluedQuantity.minus(linkedReturnQty);
+      const otherOutQty = otherUnvaluedQty.negated();
+      const effectivePoolQty = pool.plus(linkedReturnQty);
+      const effectivePoolVal = opening.value.plus(valuedValue).plus(linkedReturnVal);
+      const minorUnit = new Decimal(1).dividedBy(new Decimal(10).pow(scale));
+      const writeOffTolerance = minorUnit.times(Math.max(1, linkedReturnCount + countMoveCount));
+      const hasPositiveEffectivePool =
+        effectivePoolQty.greaterThan(0) && effectivePoolVal.greaterThanOrEqualTo(0);
+      const isFullZeroWriteOff =
+        effectivePoolQty.isZero() &&
+        otherUnvaluedQty.isZero() &&
+        effectivePoolVal.abs().lessThanOrEqualTo(writeOffTolerance);
 
-        if (isFullZeroWriteOff || hasPositiveEffectivePool) {
-          const effectiveAvg = isFullZeroWriteOff
-            ? linkedReturnVal.dividedBy(linkedReturnQty)
-            : effectivePoolVal.dividedBy(effectivePoolQty);
-          const outValue = isFullZeroWriteOff
-            ? opening.value.plus(valuedValue).toDecimalPlaces(scale)
-            : otherOutQty.times(effectiveAvg).minus(linkedReturnVal).toDecimalPlaces(scale);
-          const closing = {
-            quantity: opening.quantity.plus(total),
-            value: opening.value.plus(valuedValue).minus(outValue),
-          };
-          for (const move of moves) {
-            if (move.value !== null || !move.id) continue;
-            const qty = money(move.quantity);
-            const linkedId = qty.greaterThan(0) ? (move.returnOfMoveId ?? move.reversesMoveId ?? null) : null;
-            const linkedCost = linkedId ? (moveUnitCosts.get(linkedId) ?? null) : null;
-            moveUnitCosts.set(move.id, linkedCost ?? effectiveAvg);
-          }
-          return {
-            closing,
-            layers: [],
-            unpricedMove: false,
-            figures: {
-              month,
-              openingQuantity: plain(opening.quantity),
-              openingValue: plain(opening.value),
-              inQuantity: plain(valuedQuantity),
-              inValue: plain(valuedValue),
-              outQuantity: plain(outQuantity),
-              outValue: plain(outValue),
-              closingQuantity: plain(closing.quantity),
-              closingValue: plain(closing.value),
-              unitCost: plain(effectiveAvg.toDecimalPlaces(6)),
-            },
-          };
+      if (isFullZeroWriteOff || hasPositiveEffectivePool) {
+        const effectiveAvg = isFullZeroWriteOff
+          ? linkedReturnVal.dividedBy(linkedReturnQty)
+          : effectivePoolVal.dividedBy(effectivePoolQty);
+        const outValue = isFullZeroWriteOff
+          ? opening.value.plus(valuedValue).toDecimalPlaces(scale)
+          : otherOutQty.times(effectiveAvg).minus(linkedReturnVal).toDecimalPlaces(scale);
+        const closing = {
+          quantity: opening.quantity.plus(total),
+          value: opening.value.plus(valuedValue).minus(outValue),
+        };
+        for (const move of moves) {
+          if (move.value !== null || !move.id) continue;
+          const qty = money(move.quantity);
+          const linkedId = qty.greaterThan(0) ? (move.returnOfMoveId ?? move.reversesMoveId ?? null) : null;
+          const linkedCost = linkedId ? (moveUnitCosts.get(linkedId) ?? null) : null;
+          moveUnitCosts.set(move.id, linkedCost ?? effectiveAvg);
         }
+        return {
+          closing,
+          layers: [],
+          unpricedMove: false,
+          figures: {
+            month,
+            openingQuantity: plain(opening.quantity),
+            openingValue: plain(opening.value),
+            inQuantity: plain(valuedQuantity),
+            inValue: plain(valuedValue),
+            outQuantity: plain(outQuantity),
+            outValue: plain(outValue),
+            closingQuantity: plain(closing.quantity),
+            closingValue: plain(closing.value),
+            unitCost: plain(effectiveAvg.toDecimalPlaces(6)),
+          },
+        };
       }
 
       // Cross-period linked return present, but the effective pool is negative or unreconciled:

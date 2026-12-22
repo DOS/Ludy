@@ -431,6 +431,37 @@ suite('stock costing methods (#7039)', () => {
       averageCost: '10000',
     });
 
+    // Unvalued manual receipt (+10) + linked prior-period return (+5 @ 100) after exhausted closed month:
+    // fold is unpriced (unitCost === null), so stock_count.preview MUST keep averageCost === null (never override
+    // with 500/15 = 33.333333) and let the user's typed unitCost apply under both FIFO and moving_average.
+    for (const method of ['fifo', 'moving_average'] as const) {
+      const oUnp = await org();
+      await execute<StockCostingView>(oUnp, 'finance.stock_costing.set', { fiscalYear: 2026, method });
+      const uItem = await makeItem(oUnp, `UNP-${method.toUpperCase()}`);
+      await valuedMove(oUnp, uItem, '2026-01-02', '5', '500');
+      const uOut = await outMove(oUnp, uItem, '2026-01-10', '5');
+      const { proposalId: uProp1 } = await askClose(oUnp, '2026-01');
+      await approveClose(oUnp, uProp1);
+
+      await rows(
+        "INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type) VALUES ($1, $2, '2026-02-02', '10', 'manual')",
+        [oUnp.orgId, uItem],
+      );
+      await rows(
+        "INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type, reverses_move_id) VALUES ($1, $2, '2026-02-05', '5', 'reversal', $3)",
+        [oUnp.orgId, uItem, uOut],
+      );
+      const uPreview = await query<Array<{ itemId: string; bookQuantity: string; averageCost: string | null }>>(
+        oUnp,
+        'finance.stock_count.preview',
+        { legalEntityId: oUnp.entityId, countDate: '2026-02-10' },
+      );
+      expect(uPreview.find((r) => r.itemId === uItem)).toMatchObject({
+        bookQuantity: '15',
+        averageCost: null,
+      });
+    }
+
     // Return in Month 3 against a closed Month 2 weighted-average period that had both a count shortage
     // and a linked prior-period return honors Month 2's stored snap.unit_cost (70), not in_value/in_qty (130).
     const oCase1 = await org();

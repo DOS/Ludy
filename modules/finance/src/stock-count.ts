@@ -244,7 +244,7 @@ async function bookFigures(
     // or moving-average month alongside different-cost layers, value stock-count differences at on-hand
     // average cost (closingValue / closingQuantity) so a shortage never writes off more than on-hand value.
     let average: string | null = fig?.unitCost ?? null;
-    if (hasCrossPeriodReturn && method !== 'monthly_weighted_average' && fig) {
+    if (hasCrossPeriodReturn && method !== 'monthly_weighted_average' && fig && fig.unitCost !== null) {
       const closingQty = money(fig.closingQuantity);
       const closingVal = money(fig.closingValue);
       if (closingQty.greaterThan(0) && closingVal.greaterThanOrEqualTo(0)) {
