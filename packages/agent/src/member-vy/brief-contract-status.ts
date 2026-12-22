@@ -18,6 +18,7 @@ type Claim = 'done' | 'signed' | 'open' | 'cancelled' | 'expired';
 
 interface Contract {
   status: string;
+  signed: number;
   allSigned: boolean;
   /** The folded title, or '' when the caller did not give it. */
   title: string;
@@ -45,9 +46,9 @@ function contractOf(fact: ContractStatusFact): Contract | null {
   const parts = open >= 0 && text.endsWith(')') ? text.slice(open + 1, -1).split('; ') : [];
   const at = parts.findIndex((part) => COUNTS.test(part));
   // The status is the part before the counts; a line with no status starts with the counts.
-  if (at !== 0 && at !== 1) return { status: '', allSigned: false, title };
+  if (at !== 0 && at !== 1) return { status: '', signed: 0, allSigned: false, title };
   const counts = COUNTS.exec(parts[at] as string) as RegExpExecArray;
-  return { status: at === 1 ? (parts[0] as string) : '', allSigned: Number(counts[2]) > 0 && Number(counts[1]) >= Number(counts[2]), title };
+  return { status: at === 1 ? (parts[0] as string) : '', signed: Number(counts[1]), allSigned: Number(counts[2]) > 0 && Number(counts[1]) >= Number(counts[2]), title };
 }
 
 const L = '(?<!\\p{L})';
@@ -55,40 +56,56 @@ const R = '(?!\\p{L})';
 const re = (body: string): RegExp => new RegExp(`${L}(?:${body})${R}`, 'gu');
 
 const CLAIMS: readonly (readonly [Claim, RegExp])[] = [
-  ['done', re('(?:đã )?(?:được )?(?:hoàn tất|hoàn thành)|(?:đã|xem như|coi như) xong|đã có hiệu lực|(?:is|was|been|has|already|now|fully) (?:completed|complete|finalized|finalised)')],
-  ['signed', re('(?:đã )?(?:được )?ký (?:xong|hết|đủ|đầy đủ|trọn vẹn)|(?:đã|được) ký(?= ?$| rồi| với| ngày)|fully signed')],
-  ['open', re('(?:chờ|đợi)(?: \\S+){0,4} ký|đang (?:được )?ký|ký dở|dở dang|đang tiến hành|in progress|(?:awaiting|pending)(?: \\S+){0,2} signatures?')],
-  ['cancelled', re('(?:đã|bị|được)(?: \\S+){0,2} (?:hủy|chấm dứt|từ chối|thu hồi|vô hiệu)|hủy rồi|vô hiệu|(?:is|was|been|has) (?:cancelled|canceled|voided|declined|terminated)')],
+  ['done', re('(?:đã )?(?:được )?(?:hoàn tất|hoàn thành)|(?:đã|xem như|coi như|chưa) xong|(?:đã )?có hiệu lực|(?:is|was|been|has|already|now|fully) (?:completed|complete|finalized|finalised)')],
+  // "đã được hai bên ký" is a signature; "đã được gửi cho khách ký" is not.
+  ['signed', re('(?:đã )?(?:được )?ký (?:xong|hết|đủ|đầy đủ|trọn vẹn|thành công)|(?:đã|được) ký|đã được(?: (?!gửi|chuyển|đưa|trình|nhắc|mời)\\S+){1,4} ký|(?:is|was|been|has|already|now|fully) signed')],
+  ['open', re('(?:chờ|đợi)(?: \\S+){0,4} ký|đang (?:được )?ký|ký dở|dở dang|đang tiến hành(?= ?$| ký)|thiếu (?:\\S+ ){0,2}chữ ký|in progress|(?:awaiting|pending)(?: \\S+){0,2} signatures?')],
+  ['cancelled', re('(?:đã|bị|được)(?: \\S+){0,2} (?:hủy|chấm dứt|từ chối|thu hồi|vô hiệu)|hủy rồi|vô hiệu|(?:hủy|hủy bỏ|chấm dứt|từ chối)(?: ký)? hợp đồng|từ chối ký|(?:is|was|been|has) (?:cancelled|canceled|voided|declined|terminated)')],
   ['expired', re('(?:đã|bị) (?:hết|quá)(?: thời)? hạn|(?:hết|quá) hạn(?: ký)? rồi|hết hạn(?: ký)?(?= ?$)|hết hiệu lực|(?:is|was|been|has|already) expired')],
 ];
 
+// The words the wordings above are made of, and words no title is told apart by: a title or a name made of these only is never taken out of a sentence, and none of them names a contract.
+const STATUS_WORDS: ReadonlySet<string> = new Set(
+  ('hợp đồng đã đang chưa bị được hoàn tất thành xong ký kết hết quá hạn thời hiệu lực có hủy bỏ chấm dứt từ chối thu hồi vô chờ đợi dở dang tiến hành thiếu chữ đủ đầy rồi không còn sắp sẽ cần phải '
+    + 'và với cho của ngày từ vào trong theo về là các hai bên người khách lại mới này cũng contract esign completed signed expired cancelled in progress').split(' '),
+);
+
 // The words just before a wording that take it back ("chưa hoàn tất"), put it in the future ("cần hoàn tất", "sắp hết hạn") or in a condition ("sau khi ký xong").
 const NEGATED = /(?<!\p{L})(?:chưa|không|chẳng|chả|not|never)(?: \S+){0,2} ?$/u;
-const AHEAD = /(?<!\p{L})(?:sẽ|sắp|cần|phải|để|dự kiến|hạn|chờ|đợi|nhằm|muốn|kịp|mong|hãy|nên|gần|gần như|will|must|to be)(?: \S+){0,2} ?$/u;
-const CONDITION = /(?<!\p{L})(?:nếu|khi|if|when|once|until|after|before)(?: \S+){0,3} ?$/u;
+const AHEAD = /(?<!\p{L})(?:sẽ|sắp|cần|phải|để|dự kiến|hạn|chờ|đợi|nhằm|muốn|kịp|mong|hãy|nên|gần|có thể|tránh|kẻo|will|must|to be)(?: \S+){0,2} ?$/u;
+const CONDITION = /(?<!\p{L})(?:nếu|khi|if|when|once|until|after|before)(?: \S+){0,3} ?$|(?<!\p{L})(?:nếu|khi) .* thì /u;
+const CONDITION_AFTER = /^(?: \S+){0,3} (?:nếu|khi|if|when|once)(?!\p{L})/u;
 // "hoàn tất trước ngày ...": a deadline; "hoàn tất 1 trên 2 chữ ký": a count, which the count labels check.
 const DEADLINE = /^ (?:\S+ ){0,2}trước(?!\p{L})/u;
-const COUNTED = /^[ :]*\d{1,3}(?![\d./-])/u;
+const COUNTED = /^[ :]*\d/u;
+// "hoàn tất việc ký" and "phần chữ ký của khách đã hoàn tất" speak of signatures, not of the contract.
+const SIGNING_AFTER = /^ (?:(?:việc|phần|thủ tục|quá trình) )?(?:chữ )?ký(?!\p{L})/u;
+const SIGNING_BEFORE = /(?<!\p{L})(?:chữ ký|(?:việc|phần) ký)(?!\p{L})/u;
 
 // Where a name a person typed was taken out of the sentence: a title (one character per cited contract) and a party.
 const TITLE_MARK = 0xe000;
 const PARTY_MARK = '\uf000';
+// A date, so that its digits are not read as a count of signers.
+const DATE_MARK = '\uf001';
+const DATES = /\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{4})?(?!\d)/gu;
 
-// Someone who signs, as the subject of "ký": one of the signers having signed says nothing of the contract ("mới 1 bên ký xong"), all of them does ("cả hai bên đã ký xong").
+// Someone who signs, as the subject of "ký": one of the signers having signed says nothing of the contract ("mới 1 bên ký xong") when the line counts a signature, all of them does ("cả hai bên đã ký xong").
 const EVERY_SIGNER = /(?<!\p{L})(?:cả|đủ|tất cả|mọi|các|toàn bộ|đôi|(?<!(?:trên|trong) )hai) ?(?:\S+ ){0,2}(?:bên|người|chữ ký)(?!\p{L})/u;
-const SOME_SIGNER = /(?<!(?:với|của|cho|giữa) )(?:\d|\uf000|(?<!\p{L})(?:người|bên|anh|chị|ông|bà|khách|đối tác|công ty|giám đốc|mình|chúng ta|nhóm|một|hai|ba|bốn|năm)(?!\p{L}))/u;
+const SOME_SIGNER = /(?<!(?:với|của|cho|giữa) )(?:\d|\uf000|(?<!\p{L})(?:người|bên|anh|chị|ông|bà|khách|đối tác|công ty|giám đốc|sếp|phần|mình|chúng ta|nhóm|một|hai|ba|bốn|năm)(?!\p{L}))/u;
 const CONTRACT_WORD = /(?<!\p{L})(?:hợp đồng|contracts?|esign)(?!\p{L})|[\ue000-\uefff]/gu;
 
-/** What a clause says of the contract, each wording once. */
-function claimsOf(clause: string): Claim[] {
+/** What a clause says of the contract. `someSigned`: whether the line counts a signature, so that one signer may have signed. `isOther` tells a "hoàn tất" of something else ("đã hoàn thành việc gửi hợp đồng"). */
+function claimsOf(clause: string, someSigned: boolean, isOther: (before: string, after: string) => boolean = () => false): Claim[] {
   const claims: Claim[] = [];
-  for (const [claim, pattern] of CLAIMS) {
+  for (const [wording, pattern] of CLAIMS) {
     for (const match of clause.matchAll(pattern)) {
       const before = clause.slice(0, match.index);
       const after = clause.slice(match.index + match[0].length);
-      const past = /^(?:đã|bị|xem|coi) /u.test(match[0]);
+      const past = /^(?:đã|xem|coi) /u.test(match[0]);
+      const claim: Claim = wording === 'done' && (SIGNING_AFTER.test(after) || SIGNING_BEFORE.test(before)) ? 'signed' : wording;
       const unfinished = claim === 'done' || claim === 'signed';
-      if (NEGATED.test(before)) {
+      if (wording === 'done' && isOther(before, after)) continue;
+      if (match[0].startsWith('chưa ') || NEGATED.test(before)) {
         if (unfinished) claims.push('open');
         continue;
       }
@@ -96,34 +113,24 @@ function claimsOf(clause: string): Claim[] {
         claims.push(claim);
         continue;
       }
-      if (CONDITION.test(before)) continue;
+      if (CONDITION.test(before) || (!past && CONDITION_AFTER.test(after))) continue;
       if ((!past && AHEAD.test(before)) || (unfinished && !past && DEADLINE.test(after))) {
         if (unfinished) claims.push('open');
         continue;
       }
       if (unfinished && COUNTED.test(after)) continue;
-      if (claim === 'signed') {
-        // The subject is what stands between the last "hợp đồng" and the verb.
+      if (claim === 'signed' && someSigned) {
+        // The subject is what stands between the last "hợp đồng" and the verb, with a signer named inside the wording ("đã được khách ký").
         const from = [...before.matchAll(CONTRACT_WORD)].at(-1)?.index ?? 0;
-        const subject = before.slice(from);
+        const subject = before.slice(from) + match[0];
         if (!EVERY_SIGNER.test(subject) && SOME_SIGNER.test(subject)) continue;
       }
       claims.push(claim);
     }
   }
-  if (/(?<!\p{L})chưa(?: \S+){0,2} ký(?!\p{L})/u.test(clause)) claims.push('open');
+  if (/(?<!\p{L})chưa(?: \S+){0,4} ký(?!\p{L})/u.test(clause)) claims.push('open');
   return claims;
 }
-
-// What another cited fact (a decision, an item, an obligation) must write of a contract for a sentence that cites it too to say the same.
-const CONTRACT_TALK = /(?<!\p{L})(?:hợp đồng|contract|ký|confirmed obligation)(?!\p{L})/u;
-const SAID_ELSEWHERE: Readonly<Record<Claim, RegExp>> = {
-  done: /hoàn tất|hoàn thành|(?<!\p{L})xong(?!\p{L})|hiệu lực|completed/u,
-  signed: /đã ký|được ký|ký (?:xong|hết|đủ)|(?<!\p{L})signed/u,
-  open: /chờ|đợi|chưa|dở|đang/u,
-  cancelled: /hủy|chấm dứt|từ chối|thu hồi|vô hiệu|cancel|declin|terminat/u,
-  expired: /hết hạn|quá hạn|hết hiệu lực|expire|overdue/u,
-};
 
 const supports = (contract: Contract, claim: Claim): boolean => {
   if (claim === 'done') return contract.status === 'completed';
@@ -132,12 +139,14 @@ const supports = (contract: Contract, claim: Claim): boolean => {
   return false;
 };
 
+const wordsIn = (text: string): Set<string> => new Set(text.match(/[\p{L}\p{N}]+/gu) ?? []);
+
 /**
  * Whether a typed piece may be taken out of a sentence before its status is read, so that a title such as "Hợp đồng hoàn thành công trình" is not read as a status. A piece that states a status itself ("đã hoàn tất", "Hợp đồng
  * hoàn tất") stays in: a sentence with those words is read as saying them.
  */
 function isPlainName(piece: string): boolean {
-  if (piece.length < 2) return false;
+  if ([...wordsIn(piece)].every((word) => STATUS_WORDS.has(word))) return false;
   for (const [, pattern] of CLAIMS) {
     for (const match of piece.matchAll(pattern)) {
       if (/^(?:đã|bị|đang|được|is|was|been|has) /u.test(match[0])) return false;
@@ -149,27 +158,29 @@ function isPlainName(piece: string): boolean {
   return !/(?<!\p{L})(?:đã|chưa|bị)(?!\p{L})/u.test(piece);
 }
 
-const wordsIn = (text: string): Set<string> => new Set(text.match(/[\p{L}\p{N}]+/gu) ?? []);
 // A new clause; a point or a comma inside a number or a date is not one, nor a colon before a count ("Đã ký: 1 trên 2").
-const CLAUSE_END = /[;!?()\n]|:(?! ?\d)|[.,](?!\d)| (?:và|nhưng|còn|mà|song|and|but) /u;
+const CLAUSE_END = /[;!?()\n]|:(?! ?\d)|[.,](?!\d)| (?:và|nhưng|(?<!không )còn(?! lại)|mà|song|and|but) /u;
+// No sentence of a brief is this long (`BRIEF_LIMITS.sentenceChars` is 400): a longer text is refused, so the reading stays bounded.
+const TEXT_MAX = 2000;
+const escaped = (text: string): string => text.replace(/[\\^$.*+?()[\]{}|/]/gu, '\\$&');
 // A clause that goes on about the same subject starts with what happened to it.
 const GOES_ON = /^ ?(?:đã|đang|vẫn|hiện|bị|chưa|được|cũng|nay|mới|sắp|sẽ|chờ|hoàn|ký|hết)(?!\p{L})/u;
-const ALL_OF_THEM = /(?<!\p{L})(?:cả|đều|các|tất cả|mọi|những|both|all)(?!\p{L})/u;
+const ALL_OF_THEM = /(?<!\p{L})(?:cả|đều|các|tất cả|mọi|những|toàn bộ|both|all|(?:hai|ba|2|3) hợp đồng)(?!\p{L})/u;
 
 /**
  * Whether every status a sentence gives a contract is the status of a cited eSign contract line, read from the line's code-written tail. A sentence that cites no such line is not looked at. A clause that names one of several
- * cited contracts is held to that one, "cả hai hợp đồng" to all of them, any other clause to one of them. When the sentence cites other facts as well, only the clauses about a contract are read, and a status one of those
- * facts writes of a contract is supported too.
+ * cited contracts is held to that one, "cả hai hợp đồng" to all of them, any other clause to one of them. When the sentence cites other facts as well, only the clauses about a contract are read; a status such a
+ * fact itself states of a contract supports a clause that does not name a cited eSign contract, and a confirmed obligation (code writes one for a completed contract only) says its own contract is complete.
  */
 export function contractStatusHolds(sentenceText: string, cited: readonly ContractStatusFact[]): boolean {
   const contracts: Contract[] = [];
-  const others: string[] = [];
+  const others: { text: string; title: string }[] = [];
   const parties = new Set<string>();
   for (const fact of cited) {
     const contract = contractOf(fact);
     if (contract === null) {
       const other = fold(fact.text);
-      if (other !== '') others.push(other);
+      if (other !== '') others.push({ text: other, title: fold(fact.title ?? '') });
       continue;
     }
     contracts.push(contract);
@@ -177,24 +188,39 @@ export function contractStatusHolds(sentenceText: string, cited: readonly Contra
   }
   if (contracts.length === 0) return true;
 
-  let text = fold(sentenceText);
+  if (sentenceText.length > TEXT_MAX) return false;
+  let text = fold(sentenceText).replace(DATES, DATE_MARK);
   // The longest name first, so a title inside another one does not cut it.
   const names = [...contracts.map((c, i) => [c.title, String.fromCharCode(TITLE_MARK + i)] as const), ...[...parties].map((p) => [p, PARTY_MARK] as const)];
-  for (const [name, mark] of names.sort((a, b) => b[0].length - a[0].length)) if (isPlainName(name)) text = text.replaceAll(name, mark);
+  for (const [name, mark] of names.sort((a, b) => b[0].length - a[0].length)) if (isPlainName(name)) text = text.replace(new RegExp(`(?<![\\p{L}\\p{N}])${escaped(name.replace(DATES, DATE_MARK))}(?![\\p{L}\\p{N}])`, 'gu'), mark);
 
   const titleWords = contracts.map((c) => wordsIn(c.title));
-  const ownWords = titleWords.map((words, i) => [...words].filter((w) => !titleWords.some((other, j) => j !== i && contracts[j]?.title !== contracts[i]?.title && other.has(w))));
+  const ownWords = titleWords.map((words, i) => [...words].filter((w) => !STATUS_WORDS.has(w) && !titleWords.some((other, j) => j !== i && contracts[j]?.title !== contracts[i]?.title && other.has(w))));
   // The contracts a clause names: by a whole title, else by the words only one of the titles has; none when it does not tell them apart.
   const namedIn = (clause: string): Contract[] => {
     const whole = contracts.filter((_, i) => clause.includes(String.fromCharCode(TITLE_MARK + i)));
     if (whole.length > 0) return contracts.filter((c) => whole.some((w) => w.title === c.title));
-    if (contracts.length === 1) return [];
     const words = wordsIn(clause);
     const hits = contracts.filter((_, i) => (ownWords[i] ?? []).some((w) => words.has(w)));
-    return hits.length < contracts.length ? hits : [];
+    return hits.length < contracts.length || contracts.length === 1 ? hits : [];
   };
 
-  const talk = others.filter((other) => CONTRACT_TALK.test(other));
+  const otherWords = new Set(others.flatMap((other) => [...wordsIn(other.text)]));
+  // "hoàn thành việc gửi hợp đồng", "việc gửi hợp đồng đã hoàn thành", "hoàn thành báo giá" beside a fact about a quote: something else is complete.
+  const isOther = (before: string, after: string): boolean => {
+    if (others.length === 0) return false;
+    if (/^ (?:công )?việc (?!ký)/u.test(after) || /^ ?(?:công )?việc (?!ký)/u.test(before)) return true;
+    const next = /^ ([\p{L}\p{N}]+)/u.exec(after)?.[1];
+    return next !== undefined && !STATUS_WORDS.has(next) && otherWords.has(next);
+  };
+  const saidElsewhere = (clause: string, claim: Claim): boolean =>
+    others.some((other) => {
+      if (other.text.startsWith('confirmed obligation')) {
+        const words = wordsIn(clause);
+        return (claim === 'done' || claim === 'signed') && [...wordsIn(other.title)].some((word) => !STATUS_WORDS.has(word) && words.has(word));
+      }
+      return other.text.split(CLAUSE_END).some((part) => part.search(CONTRACT_WORD) >= 0 && claimsOf(part, false).includes(claim));
+    });
   let subject: readonly Contract[] | null = others.length === 0 ? contracts : null;
   let every = false;
   for (const clause of text.split(CLAUSE_END)) {
@@ -206,9 +232,9 @@ export function contractStatusHolds(sentenceText: string, cited: readonly Contra
     } else if (others.length > 0 && !GOES_ON.test(clause)) subject = null;
     if (subject === null) continue;
     const held = subject;
-    for (const claim of claimsOf(clause)) {
+    for (const claim of claimsOf(clause, held.some((c) => c.signed > 0), isOther)) {
       if (every ? held.every((c) => supports(c, claim)) : held.some((c) => supports(c, claim))) continue;
-      if (!talk.some((other) => SAID_ELSEWHERE[claim].test(other))) return false;
+      if (named.length > 0 || !saidElsewhere(clause, claim)) return false;
     }
   }
   return true;

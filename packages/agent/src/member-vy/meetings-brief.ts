@@ -87,7 +87,7 @@ function statusHolds(sentence: CheckedSentence, groundedIn: (n: number) => strin
     sentence.text,
     sentence.cites.map((n) => {
       const fact = facts[n - 1] as BriefCheckedFact;
-      return fact.text.startsWith('eSign contract') ? { text: fact.text, title: fact.title, typed: fact.typed } : { text: groundedIn(n) };
+      return fact.text.startsWith('eSign contract') ? { text: fact.text, title: fact.title, typed: fact.typed } : { text: groundedIn(n), title: fact.title };
     }),
   );
 }

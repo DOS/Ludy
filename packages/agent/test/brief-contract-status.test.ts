@@ -109,10 +109,65 @@ describe('the status of an eSign contract in a brief sentence (#11775)', () => {
     expect(contractStatusHolds('Hợp đồng đã hoàn tất.', [{ text: 'eSign contract: Bơ (completed; signed: 2 of 2)' }])).toBe(true);
   });
 
-  it('stays fast on a repeated wording', () => {
+  it('is not steered by a typed title or name that is, or sits in, a status word', () => {
+    for (const [title, sentence] of [['Tất', 'Hợp đồng đã hoàn tất.'], ['Ký', 'Hợp đồng đã ký xong.'], ['Xong', 'Hợp đồng đã ký xong.'], ['Hạn', 'Hợp đồng đã hết hạn.'], ['Hủy', 'Hợp đồng bị hủy.']] as const) all([sentence], [contract(title, NOBODY)], false);
+    all(['Hợp đồng đã hoàn tất.'], [contract('Bơ', NOBODY, 'Hoàn')], false);
+    all(['Hợp đồng đang tiến hành.'], [contract('Bơ', DONE, 'An')], false);
+    all(['Hợp đồng đã hoàn tất.'], [contract('Bơ', NOBODY, 'Đồng'), { kind: 'decision', text: 'Decision of the last meeting: Thống nhất giảm giá 5%.' }], false);
+    all(['Hợp đồng kho đã hoàn tất.', 'Hợp đồng thuê đã hoàn tất.'], [contract('Hoàn tất mặt bằng', DONE), contract('Thuê kho', NOBODY)], false);
+  });
+
+  it('drops "one side signed" when nobody signed, and keeps it when somebody did', () => {
+    const sides = ['Khách đã ký xong hợp đồng.', 'Bên mình đã ký xong.', 'Hợp đồng đã được khách ký xong.', 'Khách đã hoàn tất việc ký.', 'Khách hàng đã ký hợp đồng.'];
+    all(sides, [contract('Bơ', NOBODY)], false);
+    all([...sides, 'Phần chữ ký của khách đã hoàn tất.', 'Sếp đã ký xong phần của mình.'], [contract('Bơ', ONE)], true);
+    all(['Hợp đồng ngày 2026-12-05 đã ký xong.', 'Hợp đồng đã được hai bên ký.', 'Các bên đã hoàn tất việc ký.'], [contract('Bơ', ONE)], false);
+    all(['Các bên đã hoàn tất việc ký.', 'Hợp đồng đã hoàn thành việc ký.'], [contract('Bơ', EVERYBODY)], true);
+  });
+
+  it('reads the common rewordings', () => {
+    all(
+      ['Hợp đồng đã được ký kết.', 'Hợp đồng đã ký kết.', 'Hợp đồng đã ký thành công.', 'Đã ký hợp đồng với khách.', 'Hợp đồng đã được các bên ký.', 'Khách từ chối ký hợp đồng.', 'Khách hủy hợp đồng.', 'The contract is signed.', 'The contract has been signed.'],
+      [contract('Bơ', NOBODY)],
+      false,
+    );
+    all(['Hợp đồng vẫn chưa xong.', 'Hợp đồng còn thiếu chữ ký.', 'Hợp đồng chưa được hai bên ký.', 'Hợp đồng chưa có hiệu lực.'], [contract('Bơ', DONE)], false);
+    all(['Hợp đồng không còn chờ ký.', 'Hợp đồng không còn dở dang.', 'Hợp đồng đã ký, đang tiến hành triển khai.'], [contract('Bơ', DONE)], true);
+    all(
+      ['Nếu không ký trước 2026-12-05, hợp đồng sẽ bị hủy.', 'Hợp đồng có thể bị hủy nếu khách không ký.', 'Cần theo dõi để tránh hợp đồng bị hết hạn.', 'Khi khách ký xong thì hợp đồng hoàn tất.', 'Hợp đồng bơ đã được gửi cho khách ký.'],
+      [contract('Bơ', NOBODY)],
+      true,
+    );
+  });
+
+  it('takes a status from another fact only when that fact states it of a contract', () => {
+    const decision = (text: string): Fact => ({ kind: 'decision', text: `Decision of the last meeting: ${text}` });
+    const open = contract('Bơ', NOBODY);
+    for (const [text, sentence] of [
+      ['Cần hoàn tất hợp đồng trước cuối tháng.', 'Hợp đồng đã hoàn tất.'],
+      ['Gửi hợp đồng cho khách ký, xong báo giá thì làm tiếp.', 'Hợp đồng đã hoàn tất.'],
+      ['Hủy phương án cũ, soạn hợp đồng mới.', 'Hợp đồng bơ bị hủy.'],
+      ['Hủy hợp đồng cũ.', 'Hợp đồng bơ bị hủy.'],
+    ] as const) expect(kept(sentence, [open, decision(text)]), `${sentence} / ${text}`).toBe(false);
+
+    const sent: Fact = { kind: 'item', text: 'Open item: Gửi hợp đồng cho khách (accepted as a task; owner: Bách; status: done)', title: 'Gửi hợp đồng cho khách' };
+    all(['Đã hoàn thành việc gửi hợp đồng cho khách.', 'Việc gửi hợp đồng cho khách đã hoàn thành, hợp đồng đang chờ ký.'], [open, sent], true);
+    all(['Hợp đồng đã hoàn tất.', 'Hợp đồng bơ đã hoàn thành.'], [open, sent], false);
+
+    const milk: Fact = { kind: 'sign_obligation', text: `Confirmed obligation for ${PARTY}: Hợp đồng sữa (expires: 2027-01-01)`, title: 'Hợp đồng sữa', typed: [PARTY, 'Hợp đồng sữa'] };
+    all(['Hợp đồng sữa đã hoàn tất, còn hợp đồng bơ đang chờ ký.'], [open, milk], true);
+    all(['Hợp đồng đã hoàn tất.', 'Hợp đồng bơ đã hoàn tất.'], [open, milk], false);
+  });
+
+  it('holds "hai hợp đồng" and "toàn bộ hợp đồng" to every cited contract', () => {
+    all(['Hai hợp đồng đã hoàn tất.', 'Toàn bộ hợp đồng đã hoàn tất.'], [contract('Hợp đồng bơ', DONE), contract('Hợp đồng sữa', NOBODY)], false);
+  });
+
+  it('stays fast on a repeated wording and refuses a text no brief holds', () => {
     const facts = [contract('Hợp đồng bơ', DONE), contract('Hợp đồng sữa', NOBODY)];
     const start = performance.now();
-    for (const word of ['đã ', 'chờ a ', 'hai ', 'hợp đồng ', 'bị a ']) contractStatusHolds(word.repeat(2000), facts);
+    for (const word of ['đã ', 'chờ a ', 'hai ', 'hợp đồng ', 'bị a ', 'đã ký xong ', 'khi thì ']) contractStatusHolds(word.repeat(300), facts);
     expect(performance.now() - start).toBeLessThan(5000);
+    expect(contractStatusHolds('a '.repeat(2000), facts)).toBe(false);
   });
 });
