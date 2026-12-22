@@ -368,6 +368,7 @@ DECLARE
   v_user uuid := ludy_kernel.ctx_user_id();
   v_now timestamptz := pg_catalog.now();
   v_row ludy_kernel.api_key%ROWTYPE;
+  v_has_live_successor boolean := false;
 BEGIN
   IF v_org IS NULL OR p_key_id IS NULL OR v_actor IS DISTINCT FROM 'user' OR ludy_kernel.ctx_agent_id() IS NOT NULL OR v_user IS NULL THEN
     RAISE EXCEPTION 'API_KEY_FORBIDDEN' USING ERRCODE = '42501';
@@ -389,15 +390,42 @@ BEGIN
     RAISE EXCEPTION 'API_KEY_NOT_FOUND' USING ERRCODE = 'P0002';
   END IF;
 
-  -- Cancel all still-scheduled External Email API messages minted by this revoked key and refund target UTC day quota.
-  -- Routine key rotation (api_key_rotate) does not call api_key_revoke, so rotated keys keep legitimate scheduled mail.
-  WITH cancelled_days AS (
+  -- Check whether p_key_id still has a non-revoked successor anywhere forward in its rotation chain.
+  WITH RECURSIVE fwd(id, revoked_at) AS (
+    SELECT k.id, k.revoked_at
+    FROM ludy_kernel.api_key k
+    WHERE k.org_id = v_org
+      AND k.rotated_from_id = p_key_id
+    UNION
+    SELECT k.id, k.revoked_at
+    FROM ludy_kernel.api_key k
+    JOIN fwd f ON k.org_id = v_org AND k.rotated_from_id = f.id
+  )
+  SELECT EXISTS (SELECT 1 FROM fwd WHERE revoked_at IS NULL)
+    INTO v_has_live_successor;
+
+  -- Cancel all still-scheduled External Email API messages minted by this revoked key
+  -- (and its rotation predecessors when this revocation terminates the chain) and refund
+  -- target UTC day quota in deterministic ascending day order to prevent deadlocks.
+  -- Routine key rotation (api_key_rotate) does not call api_key_revoke, so active rotated chains keep scheduled mail.
+  WITH RECURSIVE pred(id, rotated_from_id) AS (
+    SELECT k.id, k.rotated_from_id
+    FROM ludy_kernel.api_key k
+    WHERE k.org_id = v_org
+      AND k.id = p_key_id
+    UNION
+    SELECT k.id, k.rotated_from_id
+    FROM ludy_kernel.api_key k
+    JOIN pred p ON k.org_id = v_org AND k.id = p.rotated_from_id
+    WHERE NOT v_has_live_successor
+  ),
+  cancelled_days AS (
     UPDATE ludy_kernel.mail_message m
     SET status = 'cancelled',
         updated_at = v_now
     WHERE m.org_id = v_org
       AND m.source = 'email.api_v1'
-      AND m.source_id = p_key_id
+      AND m.source_id IN (SELECT id FROM pred)
       AND m.status = 'scheduled'
     RETURNING (m.scheduled_at AT TIME ZONE 'UTC')::date AS day
   ),
@@ -406,13 +434,21 @@ BEGIN
     FROM cancelled_days cd
     WHERE cd.day IS NOT NULL
     GROUP BY cd.day
+  ),
+  locked_usage AS (
+    SELECT u.org_id, u.day, pd.cnt
+    FROM ludy_email.api_daily_usage u
+    JOIN per_day pd ON pd.day = u.day
+    WHERE u.org_id = v_org
+    ORDER BY u.day ASC
+    FOR UPDATE OF u
   )
   UPDATE ludy_email.api_daily_usage u
-  SET sent_count = GREATEST(0, u.sent_count - pd.cnt),
+  SET sent_count = GREATEST(0, u.sent_count - lu.cnt),
       updated_at = v_now
-  FROM per_day pd
-  WHERE u.org_id = v_org
-    AND u.day = pd.day;
+  FROM locked_usage lu
+  WHERE u.org_id = lu.org_id
+    AND u.day = lu.day;
 
   RETURN pg_catalog.jsonb_build_object(
     'id', v_row.id,
@@ -448,7 +484,7 @@ END $$;
 -- migration-lint: cross-module #11819 restated api_key_revoke EXECUTE matrix: grant to ludy_app
 GRANT EXECUTE ON FUNCTION ludy_kernel.api_key_revoke(uuid) TO ludy_app;
 
--- migration-lint: cross-module #11819 worker-only helper to detect keys revoked without rotation before dispatch
+-- migration-lint: cross-module #11819 worker-only helper to detect keys revoked without an active rotated successor before dispatch
 CREATE OR REPLACE FUNCTION ludy_kernel.api_key_revoked_without_rotation(p_org uuid, p_key_id uuid)
 RETURNS boolean
 LANGUAGE sql
@@ -456,19 +492,19 @@ STABLE
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
-  SELECT EXISTS (
-    SELECT 1
+  WITH RECURSIVE chain(id, revoked_at) AS (
+    SELECT ak.id, ak.revoked_at
     FROM ludy_kernel.api_key ak
     WHERE ak.org_id = p_org
       AND ak.id = p_key_id
       AND ak.revoked_at IS NOT NULL
-      AND NOT EXISTS (
-        SELECT 1
-        FROM ludy_kernel.api_key succ
-        WHERE succ.org_id = p_org
-          AND succ.rotated_from_id = ak.id
-      )
-  );
+    UNION
+    SELECT succ.id, succ.revoked_at
+    FROM ludy_kernel.api_key succ
+    JOIN chain c ON succ.org_id = p_org AND succ.rotated_from_id = c.id
+  )
+  SELECT EXISTS (SELECT 1 FROM chain)
+     AND NOT EXISTS (SELECT 1 FROM chain WHERE revoked_at IS NULL);
 $$;
 
 -- migration-lint: cross-module #11819 api_key_revoked_without_rotation EXECUTE matrix: revoke from PUBLIC

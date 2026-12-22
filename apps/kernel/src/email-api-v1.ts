@@ -383,8 +383,13 @@ function hasInvalidPostgresJsonText(value: unknown): boolean {
 }
 
 function sanitizePgJsonErrorMessage(message: string): string {
-  const cleaned = message.replaceAll('\u0000', '').toWellFormed().trim();
-  return cleaned.length > 0 ? cleaned.slice(0, 500) : 'Invalid email item';
+  let cleaned = message.replaceAll('\u0000', '').toWellFormed().trim();
+  if (cleaned.length > 500) {
+    const end = cleaned.charCodeAt(499) >= 0xd800 && cleaned.charCodeAt(499) <= 0xdbff ? 499 : 500;
+    cleaned = cleaned.slice(0, end);
+  }
+  cleaned = cleaned.toWellFormed().trim();
+  return cleaned.length > 0 ? cleaned : 'Invalid email item';
 }
 
 function normalizeTags(tags: readonly EmailApiTag[] | undefined): EmailApiTag[] {

@@ -117,17 +117,21 @@ SUITE('External Email API v1.3 (send-batch, sendAt/cancel, tags, GET suppression
     aal: 'aal1',
   });
 
+  async function adminClient<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
+    const c = new pg.Client({ connectionString: adminUrl });
+    await c.connect();
+    try {
+      return await fn(c);
+    } finally {
+      await c.end();
+    }
+  }
+
   async function admin<T extends pg.QueryResultRow = pg.QueryResultRow>(
     text: string,
     params: unknown[] = [],
   ): Promise<T[]> {
-    const c = new pg.Client({ connectionString: adminUrl });
-    await c.connect();
-    try {
-      return (await c.query<T>(text, params)).rows;
-    } finally {
-      await c.end();
-    }
+    return adminClient(async (c) => (await c.query<T>(text, params)).rows);
   }
 
   async function jwtFor(
@@ -524,7 +528,7 @@ SUITE('External Email API v1.3 (send-batch, sendAt/cancel, tags, GET suppression
     const earlyBegin = await workerRuntime.execute<{ action: string; reason?: string }>(
       'kernel.mail.queue.begin',
       { messageId: schedBody.messageId, provider: 'smtp', safety: 'never' },
-      { actor: { type: 'system' }, orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      { actor: { type: 'system', component: 'mail-worker' }, orgId: orgA.orgId, idempotencyKey: randomUUID() },
     );
     expect(earlyBegin).toMatchObject({ action: 'none', reason: 'NOT_DUE' });
 
@@ -581,7 +585,7 @@ SUITE('External Email API v1.3 (send-batch, sendAt/cancel, tags, GET suppression
     const beginCancelled = await workerRuntime.execute<{ action: string; reason?: string }>(
       'kernel.mail.queue.begin',
       { messageId: schedBody.messageId, provider: 'smtp', safety: 'never' },
-      { actor: { type: 'system' }, orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      { actor: { type: 'system', component: 'mail-worker' }, orgId: orgA.orgId, idempotencyKey: randomUUID() },
     );
     expect(beginCancelled).toMatchObject({ action: 'none', reason: 'CANCELLED' });
 
@@ -653,7 +657,7 @@ SUITE('External Email API v1.3 (send-batch, sendAt/cancel, tags, GET suppression
     const beginDue = await workerRuntime.execute<{ action: string }>(
       'kernel.mail.queue.begin',
       { messageId: shortId, provider: 'smtp', safety: 'never' },
-      { actor: { type: 'system' }, orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      { actor: { type: 'system', component: 'mail-worker' }, orgId: orgA.orgId, idempotencyKey: randomUUID() },
     );
     expect(beginDue.action).toBe('send');
 
@@ -720,13 +724,33 @@ SUITE('External Email API v1.3 (send-batch, sendAt/cancel, tags, GET suppression
     // Dispatch-time re-check: if a scheduled API email's senderDomain is no longer verified when due,
     // kernel.mail.queue.begin MUST fail it with SENDER_DOMAIN_NOT_VERIFIED rather than sending.
     const domainId = randomUUID();
-    await admin(
-      `INSERT INTO ludy_email.sender_domain (
-         org_id, id, domain, status, verify_token, dkim_selector, dkim_public_key, is_default, verified_at
-       )
-       VALUES ($1, $2, 'revoke-check.acme.example', 'verified', $3, 'ludy1', $4, true, pg_catalog.now())`,
-      [orgA.orgId, domainId, 'a'.repeat(32), 'A'.repeat(120)],
-    );
+    await adminClient(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_email.sender_domain (
+           org_id, id, domain, status, verify_token, dkim_selector, dkim_public_key, created_by
+         )
+         VALUES ($1, $2, 'revoke-check.acme.example', 'pending', $3, 'ludy1', $4, $5)`,
+        [orgA.orgId, domainId, 'a'.repeat(32), 'A'.repeat(120), ownerA.userId],
+      );
+      await c.query('ALTER TABLE ludy_email.sender_domain DISABLE TRIGGER b_sender_domain_guard');
+      try {
+        await c.query(
+          `UPDATE ludy_email.sender_domain
+              SET status = 'verified',
+                  is_default = true,
+                  txt_ok = true,
+                  spf_ok = true,
+                  dkim_ok = true,
+                  dmarc_present = true,
+                  verified_at = pg_catalog.now(),
+                  checked_at = pg_catalog.now()
+            WHERE org_id = $1 AND id = $2`,
+          [orgA.orgId, domainId],
+        );
+      } finally {
+        await c.query('ALTER TABLE ludy_email.sender_domain ENABLE ALWAYS TRIGGER b_sender_domain_guard');
+      }
+    });
     const domainSchedSendAt = new Date(Date.now() + 1200).toISOString();
     const domainSchedRes = await apiPost(
       '/api/v1/email/send',
@@ -743,16 +767,27 @@ SUITE('External Email API v1.3 (send-batch, sendAt/cancel, tags, GET suppression
     const domainSchedId = ((await domainSchedRes.json()) as { messageId: string }).messageId;
 
     // Flip sender domain to failing before dispatch and wait until due.
-    await admin(
-      `UPDATE ludy_email.sender_domain SET status = 'failing' WHERE org_id = $1 AND id = $2`,
-      [orgA.orgId, domainId],
-    );
+    await adminClient(async (c) => {
+      await c.query('ALTER TABLE ludy_email.sender_domain DISABLE TRIGGER b_sender_domain_guard');
+      try {
+        await c.query(
+          `UPDATE ludy_email.sender_domain
+              SET status = 'failing',
+                  is_default = false,
+                  failing_since = pg_catalog.now()
+            WHERE org_id = $1 AND id = $2`,
+          [orgA.orgId, domainId],
+        );
+      } finally {
+        await c.query('ALTER TABLE ludy_email.sender_domain ENABLE ALWAYS TRIGGER b_sender_domain_guard');
+      }
+    });
     await new Promise((resolve) => setTimeout(resolve, 1400));
 
     const beginRevokedDomain = await workerRuntime.execute<{ action: string; reason?: string }>(
       'kernel.mail.queue.begin',
       { messageId: domainSchedId, provider: 'smtp', safety: 'never' },
-      { actor: { type: 'system' }, orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      { actor: { type: 'system', component: 'mail-worker' }, orgId: orgA.orgId, idempotencyKey: randomUUID() },
     );
     expect(beginRevokedDomain).toMatchObject({ action: 'none', reason: 'SENDER_DOMAIN_NOT_VERIFIED' });
 
@@ -777,7 +812,13 @@ SUITE('External Email API v1.3 (send-batch, sendAt/cancel, tags, GET suppression
       );
       await admin(
         `INSERT INTO ludy_kernel.external_call (org_id, key, module, target, step, retry_safety, state, started_at)
-         VALUES ($1, $2, 'kernel', 'resend', 'mail_send', 'idempotent', 'ambiguous', pg_catalog.now() - interval '10 minutes')`,
+         VALUES ($1, $2, 'kernel', 'resend', 'mail_send', 'idempotent', 'started', pg_catalog.now() - interval '10 minutes')`,
+        [orgA.orgId, `mail:${id}:1`],
+      );
+      await admin(
+        `UPDATE ludy_kernel.external_call
+            SET state = 'ambiguous', updated_at = pg_catalog.now() - interval '10 minutes'
+          WHERE org_id = $1 AND key = $2`,
         [orgA.orgId, `mail:${id}:1`],
       );
       await admin(
@@ -791,25 +832,31 @@ SUITE('External Email API v1.3 (send-batch, sendAt/cancel, tags, GET suppression
     const beginAmbigDomain = await workerRuntime.execute<{ action: string; reason?: string }>(
       'kernel.mail.queue.begin',
       { messageId: ambigDomainId, provider: 'resend', safety: 'idempotent' },
-      { actor: { type: 'system' }, orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      { actor: { type: 'system', component: 'mail-worker' }, orgId: orgA.orgId, idempotencyKey: randomUUID() },
     );
     expect(beginAmbigDomain).toMatchObject({ action: 'none', reason: 'SENDER_DOMAIN_NOT_VERIFIED' });
 
     // Temporarily disable Email app for Org A -> ambiguous API row transitions to 'failed' with MODULE_OFF.
     await admin(
-      `UPDATE ludy_kernel.tenant SET apps_off = ARRAY['email']::text[] WHERE org_id = $1`,
+      `UPDATE ludy_kernel.tenant
+          SET apps_off = ARRAY['email']::text[],
+              apps_version = apps_version + 1
+        WHERE org_id = $1`,
       [orgA.orgId],
     );
     try {
       const beginAmbigAppOff = await workerRuntime.execute<{ action: string; reason?: string }>(
         'kernel.mail.queue.begin',
         { messageId: ambigAppOffId, provider: 'resend', safety: 'idempotent' },
-        { actor: { type: 'system' }, orgId: orgA.orgId, idempotencyKey: randomUUID() },
+        { actor: { type: 'system', component: 'mail-worker' }, orgId: orgA.orgId, idempotencyKey: randomUUID() },
       );
       expect(beginAmbigAppOff).toMatchObject({ action: 'none', reason: 'MODULE_OFF' });
     } finally {
       await admin(
-        `UPDATE ludy_kernel.tenant SET apps_off = '{}'::text[] WHERE org_id = $1`,
+        `UPDATE ludy_kernel.tenant
+            SET apps_off = '{}'::text[],
+                apps_version = apps_version + 1
+          WHERE org_id = $1`,
         [orgA.orgId],
       );
     }
@@ -891,7 +938,7 @@ SUITE('External Email API v1.3 (send-batch, sendAt/cancel, tags, GET suppression
     const beginRevokedKey = await workerRuntime.execute<{ action: string; reason?: string }>(
       'kernel.mail.queue.begin',
       { messageId: revQueuedId, provider: 'smtp', safety: 'never' },
-      { actor: { type: 'system' }, orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      { actor: { type: 'system', component: 'mail-worker' }, orgId: orgA.orgId, idempotencyKey: randomUUID() },
     );
     expect(beginRevokedKey).toMatchObject({ action: 'none', reason: 'API_KEY_REVOKED' });
 
@@ -914,7 +961,7 @@ SUITE('External Email API v1.3 (send-batch, sendAt/cancel, tags, GET suppression
     expect(rotSchedRes.status).toBe(202);
     const rotSchedId = ((await rotSchedRes.json()) as { messageId: string }).messageId;
 
-    const rotatedResp = await rpc('org/apiKeys/rotate', ownerA, {
+    const rotatedResp = await rpc<{ apiKey: { id: string } }>('org/apiKeys/rotate', ownerA, {
       apiKeyId: rotateKeyCreated.body.apiKey.id,
       graceWindow: 'immediate',
     });
@@ -924,9 +971,70 @@ SUITE('External Email API v1.3 (send-batch, sendAt/cancel, tags, GET suppression
     const beginRotatedKey = await workerRuntime.execute<{ action: string }>(
       'kernel.mail.queue.begin',
       { messageId: rotSchedId, provider: 'smtp', safety: 'never' },
-      { actor: { type: 'system' }, orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      { actor: { type: 'system', component: 'mail-worker' }, orgId: orgA.orgId, idempotencyKey: randomUUID() },
     );
     expect(beginRotatedKey.action).toBe('send');
+
+    // Terminal revocation across a rotation chain (A -> B, then revoke B) cancels A's still-scheduled mail,
+    // refunds its target UTC day quota, and blocks A's queued mail from dispatching.
+    const chainKeyA = await rpc<{ apiKey: { id: string }; secret: string }>('org/apiKeys/create', ownerA, {
+      name: 'v1.3 Chain Key A',
+      scopes: ['email:send', 'email:read'],
+    });
+    expect(chainKeyA.status).toBe(200);
+    const chainSendAt = futureIso(96);
+    const chainDay = chainSendAt.slice(0, 10);
+    const chainSchedRes = await apiPost(
+      '/api/v1/email/send',
+      {
+        to: 'chain-sched@example.com',
+        subject: 'Chain scheduled',
+        text: 'Must cancel when rotated successor B is revoked.',
+        sendAt: chainSendAt,
+      },
+      { bearer: `Bearer ${chainKeyA.body.secret}`, idempotencyKey: 'idem-chain-1' },
+    );
+    expect(chainSchedRes.status).toBe(202);
+    const chainSchedId = ((await chainSchedRes.json()) as { messageId: string }).messageId;
+    const chainQueuedRes = await apiPost(
+      '/api/v1/email/send',
+      {
+        to: 'chain-queued@example.com',
+        subject: 'Chain queued',
+        text: 'Must fail dispatch when rotated successor B is revoked.',
+      },
+      { bearer: `Bearer ${chainKeyA.body.secret}`, idempotencyKey: 'idem-chain-2' },
+    );
+    expect(chainQueuedRes.status).toBe(202);
+    const chainQueuedId = ((await chainQueuedRes.json()) as { messageId: string }).messageId;
+
+    const chainKeyB = await rpc<{ apiKey: { id: string }; secret: string }>('org/apiKeys/rotate', ownerA, {
+      apiKeyId: chainKeyA.body.apiKey.id,
+      graceWindow: 'immediate',
+    });
+    expect(chainKeyB.status).toBe(200);
+
+    // Revoking successor B terminates the chain -> A's scheduled mail cancels, quota refunds, and A's queued mail is blocked.
+    const revokeB = await rpc('org/apiKeys/revoke', ownerA, { apiKeyId: chainKeyB.body.apiKey.id });
+    expect(revokeB.status).toBe(200);
+
+    const chainSchedAfter = await admin<{ status: string }>(
+      `SELECT status FROM ludy_kernel.mail_message WHERE org_id = $1 AND id = $2`,
+      [orgA.orgId, chainSchedId],
+    );
+    expect(chainSchedAfter[0]?.status).toBe('cancelled');
+    const chainUsageAfter = await admin<{ sent_count: number }>(
+      `SELECT sent_count FROM ludy_email.api_daily_usage WHERE org_id = $1 AND day = $2::date`,
+      [orgA.orgId, chainDay],
+    );
+    expect(chainUsageAfter[0]?.sent_count).toBe(0);
+
+    const beginChainQueued = await workerRuntime.execute<{ action: string; reason?: string }>(
+      'kernel.mail.queue.begin',
+      { messageId: chainQueuedId, provider: 'smtp', safety: 'never' },
+      { actor: { type: 'system', component: 'mail-worker' }, orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(beginChainQueued).toMatchObject({ action: 'none', reason: 'API_KEY_REVOKED' });
   });
 
   it('supports POST /api/v1/email/send-batch with per-item results, idempotency, verified domain, suppression, and atomic daily quota', async () => {

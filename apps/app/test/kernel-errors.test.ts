@@ -234,13 +234,16 @@ const NOT_SHOWN: Record<string, string> = {
   HR_KIOSK_PIN_LOCKED: 'paired hr kiosk http edge',
   HR_KIOSK_QR_DISABLED: 'paired hr kiosk http edge',
   HR_KIOSK_QUERY_TOKEN_FORBIDDEN: 'paired hr kiosk http edge',
-  // External Email API v1 edge refusals (#10368, #10369): answered on /api/v1/email/* to API key callers, never shown in the authenticated SPA.
+  // External Email API v1 edge refusals (#10368, #10369, #11819): answered on /api/v1/email/* to API key callers, never shown in the authenticated SPA.
+  BATCH_SIZE_INVALID: 'external email api v1',
   CONSENT_ATTESTATION_REQUIRED: 'external email api v1',
   EMAIL_QUERY_TOKEN_FORBIDDEN: 'external email api v1',
   EMAIL_TEMPLATE_INVALID: 'external email api v1',
   EMAIL_TEMPLATE_NOT_PUBLISHED: 'external email api v1',
   IDEMPOTENCY_KEY_INVALID: 'external email api v1',
   IDEMPOTENCY_KEY_REQUIRED: 'external email api v1',
+  INVALID_SEND_AT: 'external email api v1',
+  MESSAGE_NOT_CANCELLABLE: 'external email api v1',
   RAW_HTML_FORBIDDEN: 'external email api v1',
   SENDER_DOMAIN_REQUIRED: 'external email api v1',
   UNSAFE_URL: 'external email api v1',
