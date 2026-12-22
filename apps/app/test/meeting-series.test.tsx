@@ -215,7 +215,10 @@ describe('the open items of a series on a meeting page', () => {
   it('gives the recorder a button to carry each item into their notes with type="button" and 44px phone tap target, and a reader none', () => {
     const html = render(open(), { isRecorder: true });
     expect(html.match(new RegExp(`>${en.meetings.series.carry}<`, 'g'))).toHaveLength(2);
-    expect(html).toContain('aria-describedby="series-item-i1"');
+    const firstTitleId = html.match(/<span id="([^"]+)" class="font-medium">Gửi báo giá<\/span>/)?.[1];
+    expect(firstTitleId).toBeTruthy();
+    expect(firstTitleId).not.toBe('series-item-i1');
+    expect(html).toContain(`aria-describedby="${firstTitleId}"`);
     expect(html).not.toMatch(/<button(?![^>]*type="button")[^>]*>/);
     expect(render(open(), { isRecorder: false })).not.toContain(en.meetings.series.carry);
   });
