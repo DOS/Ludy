@@ -377,7 +377,7 @@ describe('live-note-queue immutable getter-safe options snapshot (#11489)', () =
     const queue = createLiveNoteQueue({
       maxRetries: 1,
       baseBackoffMs: 0,
-      sleep: 'not-a-fn' as unknown as LiveNoteQueueOptions['sleep'],
+      sleep: 'not-a-fn' as unknown as NonNullable<LiveNoteQueueOptions['sleep']>,
       send: async () => {
         attempts += 1;
         if (attempts === 1) throw new DesktopApiError('UNAVAILABLE', 503, 'Temporary blip');
