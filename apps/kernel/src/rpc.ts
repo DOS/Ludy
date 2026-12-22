@@ -38,10 +38,9 @@ import {
   renderStarterContractPdf,
   renderVnSmeStarterPdf,
   validateSignaturePngBase64,
-  type SealedCaConnectionSecret,
   type SignSealConfigSystemRecord,
 } from '@ludy/mod-sign';
-import { SANDBOX_CA_SECRET, createSandboxCaAdapter, verifyMisaTwoFactorOtpSession } from '@ludy/sign';
+import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
 import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignSealConfigView, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
 import type {
   ContactProfileExtractSourceOutput,
@@ -16730,58 +16729,12 @@ export function createRpcHandler(
             if (conn.status !== 'active') {
               throw new DomainError('SIGN_CA_CONNECTION_DISABLED', 409, 'Kết nối MISA eSign đang tắt');
             }
-            const broker = channels?.broker;
-            if (!broker || broker.id === 'none') {
-              throw new DomainError(
-                'BROKER_NOT_CONFIGURED',
-                503,
-                'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)',
-              );
-            }
-            const sealedSecret = await runtime.query<SealedCaConnectionSecret>(
-              'sign.ca.connection.secret',
-              { connectionId: conn.id },
-              { actor: { type: 'system', component: 'sign.ca.verify_misa_otp' }, orgId },
-            );
-            const rawSecret = broker.open(
-              {
-                keyId: sealedSecret.keyId,
-                envelope: Buffer.from(sealedSecret.secretEnvelope, 'base64'),
-              },
-              {
-                orgId,
-                provider: 'sign_ca:misa_wesign',
-                externalAccountId: conn.id,
-              },
-            );
-            const verified = await verifyMisaTwoFactorOtpSession(
-              rawSecret,
-              input.otp,
-              input.challengeId ? { challengeId: input.challengeId } : {},
-            );
-            const resealed =
-              verified.state === 'works' && verified.updatedSecret
-                ? broker.seal(verified.updatedSecret, {
-                    orgId,
-                    provider: 'sign_ca:misa_wesign',
-                    externalAccountId: conn.id,
-                  })
-                : null;
-            return runtime.execute<SignCaConnectionRecord>(
-              'sign.ca.connection.apply_otp_verification',
-              {
-                connectionId: conn.id,
-                expectedKeyId: sealedSecret.keyId,
-                expectedSecretEnvelope: sealedSecret.secretEnvelope,
-                ...(resealed
-                  ? {
-                      newKeyId: resealed.keyId,
-                      newSecretEnvelope: resealed.envelope.toString('base64'),
-                    }
-                  : {}),
-                testState: verified.state,
-              },
-              { actor, orgId },
+            // Worker-only secret boundary (#11552, follow-up #11585): ludy_app must never call
+            // worker-only ca_connection_secret_get or perform live MISA OTP calls in the API process.
+            throw new DomainError(
+              'SIGN_CA_PROVIDER_NOT_READY',
+              503,
+              'Live MISA eSign 2FA OTP verification runs through the background worker once #62 is enabled',
             );
           }),
         ),
