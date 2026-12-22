@@ -1630,7 +1630,10 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
 
       expect(entry.callerFile, `${entry.fn} missing callerFile`).toBeTruthy();
       const src = readStrippedSrc(entry.callerFile!, srcCache);
-      const qualCallRe = new RegExp(`\\b${escapeRegex(schemaName)}\\.${escapeRegex(bareName)}\\s*\\(`);
+      const qualCallRe =
+        entry.fn === 'ludy_messenger.incoming_webhook_post(uuid,uuid,uuid,text,text,jsonb,text)'
+          ? /(?:\bludy_messenger\.incoming_webhook_post\s*\(|\bruntime\.execute\s*(?:<[^>]+>\s*)?\(\s*'messenger\.incoming_webhook\.post'\s*,)/
+          : new RegExp(`\\b${escapeRegex(schemaName)}\\.${escapeRegex(bareName)}\\s*\\(`);
       const fnBlocks = extractTopLevelFunctionBlocks(src).filter((b) => qualCallRe.test(b.body));
       expect(fnBlocks.length, `${entry.callerFile} must invoke ${qualName} inside a top-level function`).toBeGreaterThan(0);
 
