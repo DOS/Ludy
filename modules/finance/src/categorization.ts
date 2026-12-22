@@ -107,7 +107,7 @@ export async function rulesForSuggestion(
         or([
           isInternationalRegime(regime)
             ? exists(
-                selectFrom('ludy_finance.account_chart as ac')
+                selectFrom('ludy_finance.chart_account as ac')
                   .select('ac.code')
                   .where('ac.regime', '=', books.regime)
                   .where('ac.version', '=', books.version)
@@ -183,7 +183,7 @@ export async function learnFromApproval(
     .where('id', '=', input.documentId)
     .executeTakeFirst();
   const learnRegime = docRow
-    ? regimeOf(await booksOn(ctx, docRow.legal_entity_id, typeof docRow.invoice_date === 'string' ? docRow.invoice_date : docRow.invoice_date.toISOString().slice(0, 10)))
+    ? regimeOf(await booksOn(ctx, docRow.legal_entity_id, docRow.invoice_date))
     : undefined;
   const byText = new Map<string, (typeof input.lines)[number]>();
   for (const line of userChosenLines(input.lines)) {
@@ -325,7 +325,7 @@ export const createCategorizationRule = defineCommand({
         { account: input.accountCode },
       );
     }
-    await assertUsableAccounts(ctx, [input.accountCode], { legalEntityId, date: today });
+    await assertUsableAccounts(ctx, [input.accountCode], isInternationalRegime(ruleRegime) ? { legalEntityId, date: today } : undefined);
     const requestedPartyId = input.vendorPartyId ?? null;
     const vendorPartyId = requestedPartyId !== null ? await canonicalPartyId(ctx, requestedPartyId, { lock: true }) : null;
     if (requestedPartyId !== null && vendorPartyId === null) {

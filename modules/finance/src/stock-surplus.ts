@@ -24,6 +24,7 @@ import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtim
 import { money } from '@ludy/l10n-vn';
 import { minorUnits, orgBookCurrency } from './book-currency.ts';
 import { booksOn, regimeOf } from './books.ts';
+import { isInternationalRegime } from './domain/account-map.ts';
 import { isSurplusVoucher, surplusAmount, surplusDebitAccount, surplusDescription, surplusVoucherLines } from './domain/stock-surplus.ts';
 import { databaseToday } from './period-lock.ts';
 
@@ -94,6 +95,13 @@ export async function surplusVoucherRequest(ctx: Ctx, request: SurplusResolution
   const today = await databaseToday(ctx.trx);
   const date = today < count.countDate ? count.countDate : today;
   const regime = regimeOf(await booksOn(ctx, count.legalEntityId, date));
+  if (isInternationalRegime(regime) && account === '3388') {
+    throw new DomainError(
+      'STOCK_SURPLUS_ACCOUNT_INVALID',
+      422,
+      'Under international accounting standards, resolve stock surplus to other income (711 -> 7000) or supplier payable (331 -> 2000)',
+    );
+  }
   return {
     surplusCountId: countId,
     request: {
