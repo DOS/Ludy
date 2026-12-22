@@ -1089,5 +1089,33 @@ describe('reply-item-check (#6821)', () => {
 
     const accentedSkuItem: VerifiedReplyItemSource = { ...TEA, sku: 'ĐEN-01', name: 'Bút bi' };
     expect(checkReplyItemFigures('Mã ĐEN-01 giá 250.000đ ạ.', [COFFEE, accentedSkuItem]).status).toBe('mismatch');
+
+    // 35. Glued trailing digits after attached suffixes (`1tr250k`, `12kg500`, `$1k5`) fail closed instead of verifying
+    // on their prefix; saved-reply exemptions NEVER bypass order totals, multi-unit qty multiplication, or order unit checks.
+    const oneMillionItem: VerifiedReplyItemSource = { ...COFFEE, lastSoldPrice: '1000000' };
+    const twelveKgItem: VerifiedReplyItemSource = { ...COFFEE, unit: 'kg', onHand: '12' };
+    const thousandUsdItem: VerifiedReplyItemSource = { ...COFFEE, lastSoldPrice: '1000', currency: 'USD' };
+    expect(checkReplyItemFigures('Cà phê Arabica 500g giá 1tr250k ạ.', [oneMillionItem]).status).toBe('mismatch');
+    expect(checkReplyItemFigures('Cà phê Arabica 500g còn 12kg500 ạ.', [twelveKgItem]).status).toBe('mismatch');
+    expect(checkReplyItemFigures('Cà phê Arabica 500g giá $1k5 ạ.', [thousandUsdItem]).status).toBe('mismatch');
+
+    const savedCoffeeUnit = 'Cà phê Arabica 500g giá 250.000đ/túi ạ.';
+    for (const badSavedOrder of [
+      'Anh đặt 2 túi Cà phê Arabica 500g, tổng cộng 250.000đ ạ.',
+      'Anh đặt 2 túi Cà phê Arabica 500g chỉ 250.000đ ạ.',
+      'Anh đặt 2 thùng Cà phê Arabica 500g giá 250.000đ ạ.',
+    ]) {
+      const cRes = await evaluateReplyItemGrounding(badSavedOrder, [COFFEE_ID], fullCatalogQuery, {
+        savedReplyBody: savedCoffeeUnit,
+      });
+      expect(cRes.checkStatus, `cited: ${badSavedOrder}`).toBe('mismatch');
+      expect(cRes.blocked, `cited: ${badSavedOrder}`).toBe(true);
+
+      const uRes = await evaluateReplyItemGrounding(badSavedOrder, undefined, fullCatalogQuery, {
+        savedReplyBody: savedCoffeeUnit,
+      });
+      expect(uRes.checkStatus, `uncited: ${badSavedOrder}`).toBe('mismatch');
+      expect(uRes.blocked, `uncited: ${badSavedOrder}`).toBe(true);
+    }
   });
 });

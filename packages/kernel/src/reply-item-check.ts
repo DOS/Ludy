@@ -1002,9 +1002,11 @@ function extractFiguresFromClause(
   const clauseHasDiacritics = HAS_VI_DIACRITICS_RE.test(cleaned);
   const out: ExtractedFigure[] = [];
 
+  let skipUntil = 0;
   for (const match of cleaned.matchAll(FIGURE_SCAN_RE)) {
     const raw = match[0];
     const idx = match.index ?? 0;
+    if (idx < skipUntil) continue;
     const end = idx + raw.length;
     const before = cleaned.slice(Math.max(0, idx - 64), idx);
     const after = cleaned.slice(end, Math.min(cleaned.length, end + 32));
@@ -1053,13 +1055,19 @@ function extractFiguresFromClause(
     const attached = match.groups?.attached;
 
     // If a matched number ends directly before another digit or decimal/thousands group (e.g. malformed `250.0000đ`
-    // where `NUMBER_CORE` matched only `250.000` leaving `0đ`), fail closed as cue-driven `unrecognized`.
-    if (attached === undefined && spaced === undefined && /^(?:\d|[.,]\d)/.test(after)) {
+    // where `NUMBER_CORE` matched only `250.000` leaving `0đ`), OR an attached/spaced suffix is immediately glued
+    // to trailing digits (`1tr250k`, `12kg500`, `$1k5`), consume the full glued token and fail closed as cue-driven
+    // `unrecognized` so a leading prefix can never verify on its own.
+    const hasGluedTrailingDigits =
+      (attached === undefined && spaced === undefined && /^(?:\d|[.,]\d)/.test(after)) ||
+      ((attached !== undefined || spaced !== undefined) && /^\d/.test(after));
+    if (hasGluedTrailingDigits) {
       const fullMalformed = cleaned.slice(idx).match(/^[^\s,;!?]+/)?.[0] ?? raw;
+      skipUntil = idx + fullMalformed.length;
       out.push({
         raw: fullMalformed,
         start: idx,
-        end: idx + fullMalformed.length,
+        end: skipUntil,
         kind: 'unrecognized',
         candidates: [],
         explicitCurrency: null,
@@ -1630,22 +1638,54 @@ function isExemptBySavedReply(
   clauseWords: ReadonlySet<string>,
   savedPrices: readonly SavedReplyPriceEntry[] | undefined,
   boundTargets: readonly VerifiedReplyItemSource[],
+  orderQtyContext?: { qty: Decimal; unit: string | null; multiply: boolean } | null,
 ): boolean {
-  // Saved replies NEVER exempt stock counts, in-stock claims, or unrecognized tokens.
+  // Saved replies NEVER exempt stock counts, in-stock claims, unrecognized tokens, or order totals (`tổng cộng`).
   if (!savedPrices || savedPrices.length === 0) return false;
+  if (fig.nonItemMoneyKind === 'order_total') return false;
   if (fig.kind !== 'price' && !(fig.kind === 'bare' && (fig.thousandsGrouped || fig.largeBareNumber))) return false;
 
+  // When an order quantity is bound to a unitless price, enforce the order quantity's unit against the target item(s).
+  if (orderQtyContext && fig.explicitUnit === null && orderQtyContext.unit !== null) {
+    if (boundTargets.length === 0 || !boundTargets.every((t) => unitMatchesItem(t, orderQtyContext.unit))) {
+      return false;
+    }
+  }
+
   const figUnitFolded = fig.explicitUnit ? foldDiacritics(fig.explicitUnit).trim().toLowerCase() : null;
+  const orderUnitFolded =
+    orderQtyContext && fig.explicitUnit === null && orderQtyContext.unit !== null
+      ? foldDiacritics(orderQtyContext.unit).trim().toLowerCase()
+      : null;
+  const effectiveUnitFolded = figUnitFolded ?? orderUnitFolded;
+  const multiplyByOrderQty =
+    Boolean(orderQtyContext && orderQtyContext.multiply && !orderQtyContext.qty.eq(1) && fig.explicitUnit === null);
   const targetIds = new Set(boundTargets.map((t) => t.id));
   for (const saved of savedPrices) {
-    if (!fig.candidates.some((c) => saved.candidates.has(c))) continue;
+    let priceMatches = false;
+    if (multiplyByOrderQty && orderQtyContext) {
+      for (const savedCand of saved.candidates) {
+        try {
+          const expected = canonicalNumber(orderQtyContext.qty.times(new Decimal(savedCand)).toFixed());
+          if (expected !== null && fig.candidates.includes(expected)) {
+            priceMatches = true;
+            break;
+          }
+        } catch {
+          // ignore non-decimal candidate
+        }
+      }
+    } else {
+      priceMatches = fig.candidates.some((c) => saved.candidates.has(c));
+    }
+    if (!priceMatches) continue;
     if (saved.currency !== null && fig.explicitCurrency !== null && saved.currency !== fig.explicitCurrency) continue;
 
     // Enforce explicit unit equality so a saved reply quoting "/gói" can never exempt a draft quoting "/thùng".
-    if (saved.explicitUnitFolded !== null && figUnitFolded !== null) {
-      if (saved.explicitUnitFolded !== figUnitFolded) continue;
-    } else if (saved.explicitUnitFolded !== null || figUnitFolded !== null) {
-      const onlyUnit = saved.explicitUnitFolded ?? figUnitFolded!;
+    if (saved.explicitUnitFolded !== null && effectiveUnitFolded !== null) {
+      if (saved.explicitUnitFolded !== effectiveUnitFolded) continue;
+    } else if (saved.explicitUnitFolded !== null || effectiveUnitFolded !== null) {
+      const onlyUnit = saved.explicitUnitFolded ?? effectiveUnitFolded!;
       if (boundTargets.length === 0 || !boundTargets.every((t) => unitMatchesItem(t, onlyUnit))) continue;
     }
 
@@ -1832,18 +1872,18 @@ export function checkReplyItemFigures(
         sawFigureSinceLastMention = true;
         continue;
       }
-      if (isExemptBySavedReply(fig, clauseWords, exemptions?.savedReplyPrices, figTargets)) {
+      // Always enforce the bound order quantity's unit on unitless prices (even when qty === 1 or `isUnitPriceCue`),
+      // while multiplying by `qty` ONLY when the price is NOT an explicit unit-price cue. Fail closed when an explicit
+      // `order_total` appears without a verifiable bound order quantity.
+      const matchedOrderQty = orderQtyAppliesTo(clauseOrderQty, figTargets);
+      const effectiveOrderQty = matchedOrderQty ? { ...matchedOrderQty, multiply: !fig.isUnitPriceCue } : null;
+      if (isExemptBySavedReply(fig, clauseWords, exemptions?.savedReplyPrices, figTargets, effectiveOrderQty)) {
         sawFigureSinceLastMention = true;
         continue;
       }
 
       checkedCount += 1;
       sawFigureSinceLastMention = true;
-      // Always enforce the bound order quantity's unit on unitless prices (even when qty === 1 or `isUnitPriceCue`),
-      // while multiplying by `qty` ONLY when the price is NOT an explicit unit-price cue. Fail closed when an explicit
-      // `order_total` appears without a verifiable bound order quantity.
-      const matchedOrderQty = orderQtyAppliesTo(clauseOrderQty, figTargets);
-      const effectiveOrderQty = matchedOrderQty ? { ...matchedOrderQty, multiply: !fig.isUnitPriceCue } : null;
       const orderTotalMissingQty = fig.nonItemMoneyKind === 'order_total' && matchedOrderQty === null;
       if (!orderTotalMissingQty && figureMatchesTargets(fig, figTargets, effectiveOrderQty)) {
         matched.push(fig.raw);
