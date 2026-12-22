@@ -330,9 +330,8 @@ function around(tokens: readonly Token[], i: number, afterFrom: number, quantifi
   const documentsBeside = own.some((hit) => hit.weak !== true && !signingFamily(hit.cls) && !titleNoun(hit));
   const ownQualifiers = own.filter((hit) => !hit.noun && !(hit.weak === true && documentsBeside && !signingBeside));
   const ownNouns = own.filter((hit) => hit.noun).map((hit) => hit.cls);
-  const ownClasses = ownQualifiers.length > 0 ? ownQualifiers.map((hit) => hit.cls) : ownNouns;
   const orphans = found.filter((hit) => hit.orphan === true && !hit.noun).map((hit) => hit.cls);
-  // The head nouns of an orphan stretch say what the count is of too, unless the count is about the people who sign.
+  // The head nouns of an orphan stretch say what the count is of too, whatever the count is about (a count of signers is no count of obligations).
   const orphanSubjects = found.filter((hit) => hit.orphan === true && hit.subject !== undefined).map((hit) => hit.subject as Subject);
   // A qualifier of any kind, an orphan one included, beats the head noun; the noun alone labels a count only when there is none.
   const classes = new Set<SentenceClass>(ownQualifiers.length > 0 || orphans.length > 0 ? [...ownQualifiers.map((hit) => hit.cls), ...orphans] : ownNouns);
