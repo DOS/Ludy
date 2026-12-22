@@ -102,7 +102,7 @@ export function AppRail({
       <div
         className={cn(
           'flex flex-1 flex-col gap-1',
-          !isDrawer && 'app-shell-scroll min-h-0 overflow-y-auto',
+          !isDrawer && 'min-h-0 overflow-y-auto',
           isDrawer ? 'items-center' : isCollapsed ? 'items-center px-1 py-2' : 'p-2',
         )}
       >
