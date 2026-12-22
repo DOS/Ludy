@@ -418,22 +418,31 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
 
   function applyOfflineParse(
     nextRawTranscript: string,
-    options?: { forceOverwrite?: boolean; localeOverride?: 'vi' | 'en' },
+    options?: {
+      forceOverwrite?: boolean;
+      localeOverride?: 'vi' | 'en';
+      targetOverride?: VoiceCaptureTarget;
+    },
   ): { target: VoiceCaptureTarget; projectId: string; listId: string } {
+    const dirty = dirtyFieldsRef.current;
+    const force = options?.forceOverwrite === true;
+    const forcedTarget: VoiceCaptureTarget | undefined =
+      options?.targetOverride ?? (!force && dirty.has('target') ? voiceTarget : undefined);
+
     const parsed = parseVoiceCaptureTranscript(nextRawTranscript, {
       todayIso,
       locale: options?.localeOverride ?? voiceLocale,
       projects: writableProjects,
       lists: personalLists,
+      defaultTarget: defaultKind,
+      forcedTarget,
     });
-    const dirty = dirtyFieldsRef.current;
-    const force = options?.forceOverwrite === true;
 
-    let resolvedTarget: VoiceCaptureTarget = voiceTarget;
+    let resolvedTarget: VoiceCaptureTarget = forcedTarget ?? voiceTarget;
     let resolvedProjectId = voiceProjectId;
     let resolvedListId = voiceListId;
 
-    if (force || !dirty.has('target')) {
+    if (!forcedTarget && (force || !dirty.has('target'))) {
       if (parsed.suggestedTarget === 'note' && canCreateNote) {
         resolvedTarget = 'note';
       } else if (
@@ -452,22 +461,12 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
       setVoiceTarget(resolvedTarget);
     }
     if (force || !dirty.has('project')) {
-      if (parsed.matchedProjectId) {
-        resolvedProjectId = parsed.matchedProjectId;
-        setVoiceProjectId(parsed.matchedProjectId);
-      } else if (force) {
-        resolvedProjectId = '';
-        setVoiceProjectId('');
-      }
+      resolvedProjectId = parsed.matchedProjectId ?? '';
+      setVoiceProjectId(resolvedProjectId);
     }
     if (force || !dirty.has('list')) {
-      if (parsed.matchedListId) {
-        resolvedListId = parsed.matchedListId;
-        setVoiceListId(parsed.matchedListId);
-      } else if (force) {
-        resolvedListId = '';
-        setVoiceListId('');
-      }
+      resolvedListId = parsed.matchedListId ?? '';
+      setVoiceListId(resolvedListId);
     }
     if (force || !dirty.has('title')) {
       setVoiceTitle(parsed.title);
@@ -1196,6 +1195,9 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
                 markDirty('target');
                 setVoiceTarget('todo');
                 setVoiceValidationError(null);
+                if (transcript.trim().length > 0) {
+                  applyOfflineParse(transcript, { targetOverride: 'todo' });
+                }
               }}
             />
             <ChoiceChip
@@ -1206,6 +1208,9 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
                 markDirty('target');
                 setVoiceTarget('project_task');
                 setVoiceValidationError(null);
+                if (transcript.trim().length > 0) {
+                  applyOfflineParse(transcript, { targetOverride: 'project_task' });
+                }
               }}
             />
             <ChoiceChip
@@ -1216,6 +1221,9 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
                 markDirty('target');
                 setVoiceTarget('note');
                 setVoiceValidationError(null);
+                if (transcript.trim().length > 0) {
+                  applyOfflineParse(transcript, { targetOverride: 'note' });
+                }
               }}
             />
           </View>

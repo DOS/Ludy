@@ -348,6 +348,92 @@ describe('offline VI/EN voice capture heuristic parser (Wave 37B Slice 1, #11748
     expect(pronounToi.dueTime).toBe('08:00');
     expect(pronounToi.title).toBe('tôi gọi khách');
 
+    // Day period spoken BEFORE hour ("Họp chiều mai lúc 3h" -> 15:00, "tối mai 8h" -> 20:00)
+    const chieuBeforeHour = parseVoiceCaptureTranscript('Họp chiều mai lúc 3h', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(chieuBeforeHour.dueOn).toBe('2026-12-23');
+    expect(chieuBeforeHour.dueTime).toBe('15:00');
+    expect(chieuBeforeHour.title).toBe('Họp');
+
+    const toiBeforeHour = parseVoiceCaptureTranscript('Gọi khách tối mai 8h', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(toiBeforeHour.dueOn).toBe('2026-12-23');
+    expect(toiBeforeHour.dueTime).toBe('20:00');
+    expect(toiBeforeHour.title).toBe('Gọi khách');
+
+    // "9h đem hồ sơ lên thuế ngày mai": "đem" (bring) must NOT fold to "đêm" (21:00)
+    const demBringVerb = parseVoiceCaptureTranscript('9h đem hồ sơ lên thuế ngày mai', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(demBringVerb.dueOn).toBe('2026-12-23');
+    expect(demBringVerb.dueTime).toBe('09:00');
+    expect(demBringVerb.title).toBe('đem hồ sơ lên thuế');
+
+    // "Sắp xếp thứ tự ưu tiên công việc" and "Ký hợp đồng với bên thứ ba" must NOT parse as weekdays
+    const thuTu = parseVoiceCaptureTranscript('Sắp xếp thứ tự ưu tiên công việc', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(thuTu.dueOn).toBeNull();
+    expect(thuTu.title).toBe('Sắp xếp thứ tự ưu tiên công việc');
+
+    const benThuBa = parseVoiceCaptureTranscript('Ký hợp đồng với bên thứ ba', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(benThuBa.dueOn).toBeNull();
+    expect(benThuBa.title).toBe('Ký hợp đồng với bên thứ ba');
+
+    // Accented "Thứ 5 bộ phận kho kiểm hàng" MUST still parse Thursday (not rejected by "bo")
+    const thu5BoPhan = parseVoiceCaptureTranscript('Thứ 5 bộ phận kho kiểm hàng', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(thu5BoPhan.dueOn).toBe('2026-12-24');
+    expect(thu5BoPhan.title).toBe('bộ phận kho kiểm hàng');
+
+    // "cuối tuần sau" resolves to next weekend Saturday (2027-01-02 from Tue 2026-12-22) and strips "sau"
+    const nextWeekend = parseVoiceCaptureTranscript('Tổng kết cuối tuần sau', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(nextWeekend.dueOn).toBe('2027-01-02');
+    expect(nextWeekend.title).toBe('Tổng kết');
+
+    // forcedTarget: 'note' preserves dictated dates, times, and priority intact without stripping
+    const forcedNote = parseVoiceCaptureTranscript('Khách A hẹn giao hàng ngày mai lúc 14h', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+      forcedTarget: 'note',
+    });
+    expect(forcedNote.suggestedTarget).toBe('note');
+    expect(forcedNote.dueOn).toBeNull();
+    expect(forcedNote.dueTime).toBeNull();
+    expect(forcedNote.title).toBe('Khách A hẹn giao hàng ngày mai lúc 14h');
+
+    // defaultTarget: 'note' stays note when no explicit project/list cue is present
+    const defaultNote = parseVoiceCaptureTranscript('Ý tưởng mở rộng cửa hàng mới', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+      defaultTarget: 'note',
+    });
+    expect(defaultNote.suggestedTarget).toBe('note');
+
+    // Checklist overflow (>20 items) moves extra steps into description instead of dropping them
+    const manySteps = Array.from({ length: 23 }, (_, i) => `- Bước kiểm tra số ${i + 1}`).join('\n');
+    const overflowed = parseVoiceCaptureTranscript(`Kiểm kho tổng\n${manySteps}`, {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(overflowed.checklist).toHaveLength(VOICE_CHECKLIST_MAX);
+    expect(overflowed.description).toContain('Bước kiểm tra số 21');
+    expect(overflowed.description).toContain('Bước kiểm tra số 23');
+
     // Long single-line note (>200 chars) preserves full dictation text in description without silent loss
     const longNoteBody = Array.from({ length: 40 }, (_, i) => `Chi tiết mục ${i + 1} cho kế hoạch quý tới`).join(' ');
     const longNote = parseVoiceCaptureTranscript(`Ghi chú: ${longNoteBody}`, {

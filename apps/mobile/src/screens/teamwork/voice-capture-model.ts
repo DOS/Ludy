@@ -332,8 +332,12 @@ function isWordBoundaryAt(text: string, index: number): boolean {
   return !isAsciiAlphaNum(text[index - 1] ?? '') || !isAsciiAlphaNum(text[index] ?? '');
 }
 
-function dedupeChecklist(items: readonly string[], stripMarker: boolean): string[] {
+function dedupeChecklist(
+  items: readonly string[],
+  stripMarker: boolean,
+): { items: string[]; overflow: string[] } {
   const out: string[] = [];
+  const overflow: string[] = [];
   const seen = new Set<string>();
   for (const raw of items) {
     let text = raw.trim();
@@ -347,15 +351,30 @@ function dedupeChecklist(items: readonly string[], stripMarker: boolean): string
         text = text.slice(cutAt);
       }
     }
-    const cleaned = cleanFragment(text, VOICE_CHECKLIST_ITEM_MAX);
-    if (!cleaned) continue;
-    const key = cleaned.normalize('NFC').toLowerCase();
+    const fullClean = cleanFragment(text, VOICE_DESCRIPTION_MAX);
+    if (!fullClean) continue;
+    const key = fullClean.normalize('NFC').toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push(cleaned);
-    if (out.length >= VOICE_CHECKLIST_MAX) break;
+
+    if (out.length >= VOICE_CHECKLIST_MAX) {
+      overflow.push(fullClean);
+      continue;
+    }
+    if (fullClean.length > VOICE_CHECKLIST_ITEM_MAX) {
+      const slice = fullClean.slice(0, VOICE_CHECKLIST_ITEM_MAX);
+      const lastSpace = slice.lastIndexOf(' ');
+      const stepText =
+        lastSpace >= Math.floor(VOICE_CHECKLIST_ITEM_MAX * 0.6)
+          ? slice.slice(0, lastSpace).trim()
+          : slice.trim();
+      out.push(stepText);
+      overflow.push(fullClean);
+    } else {
+      out.push(fullClean);
+    }
   }
-  return out;
+  return { items: out, overflow };
 }
 
 /** Splits comma-separated checklist items without breaking numbers like 1,500. */
@@ -403,7 +422,7 @@ function splitChecklistCommaOrAnd(body: string): string[] {
   return expanded;
 }
 
-function splitSequentialSteps(body: string): string[] {
+function splitSequentialSteps(body: string): { items: string[]; overflow: string[] } {
   const { folded, map } = foldWithIndexMap(body);
   const re = /(?:^|[\s,;.\n])(?:(?:buoc|step)\s*(\d+)\s*[:.)-]?|(\d+)\s*[.)])\s+/g;
   const starts: Array<{ matchStartOrig: number; contentStartOrig: number }> = [];
@@ -419,7 +438,7 @@ function splitSequentialSteps(body: string): string[] {
     }
     m = re.exec(folded);
   }
-  if (starts.length < 2) return [];
+  if (starts.length < 2) return { items: [], overflow: [] };
   const items: string[] = [];
   for (let i = 0; i < starts.length; i += 1) {
     const cur = starts[i]!;
@@ -428,6 +447,14 @@ function splitSequentialSteps(body: string): string[] {
     if (seg) items.push(seg);
   }
   return dedupeChecklist(items, false);
+}
+
+function appendChecklistOverflow(baseDescription: string, overflow: readonly string[]): string {
+  const base = baseDescription.trim();
+  if (overflow.length === 0) return base.slice(0, VOICE_DESCRIPTION_MAX);
+  const block = overflow.map((line) => `- ${line}`).join('\n');
+  const combined = base ? `${base}\n\n${block}` : block;
+  return combined.slice(0, VOICE_DESCRIPTION_MAX);
 }
 
 function extractChecklistAndBody(transcript: string): {
@@ -447,7 +474,7 @@ function extractChecklistAndBody(transcript: string): {
     const body = transcript.slice(bodyStartOrig).trim();
     if (body) {
       let extracted = splitSequentialSteps(body);
-      if (extracted.length === 0) {
+      if (extracted.items.length === 0) {
         const lines = body
           .split('\n')
           .map((l) => l.trim())
@@ -463,9 +490,13 @@ function extractChecklistAndBody(transcript: string): {
           }
         }
       }
-      if (extracted.length > 0 && (sep === ':' || extracted.length >= 2)) {
+      if (extracted.items.length > 0 && (sep === ':' || extracted.items.length >= 2)) {
         const header = transcript.slice(0, cueStartOrig).trim();
-        return { header, description: '', checklist: extracted };
+        return {
+          header,
+          description: appendChecklistOverflow('', extracted.overflow),
+          checklist: extracted.items,
+        };
       }
     }
     cueMatch = cueRe.exec(folded);
@@ -484,10 +515,11 @@ function extractChecklistAndBody(transcript: string): {
       return /^(?:buoc|step)\s*\d+/.test(f);
     }).length;
     if (bulletCount > 0 && bulletCount === rest.length) {
+      const deduped = dedupeChecklist(rest, true);
       return {
         header: lines[0] ?? '',
-        description: '',
-        checklist: dedupeChecklist(rest, true),
+        description: appendChecklistOverflow('', deduped.overflow),
+        checklist: deduped.items,
       };
     }
     // Split mixed lines: bullet lines -> checklist, plain lines -> description
@@ -505,10 +537,11 @@ function extractChecklistAndBody(transcript: string): {
       }
     }
     if (bulletLines.length > 0) {
+      const deduped = dedupeChecklist(bulletLines, true);
       return {
         header: lines[0] ?? '',
-        description: plainLines.join('\n').slice(0, VOICE_DESCRIPTION_MAX),
-        checklist: dedupeChecklist(bulletLines, true),
+        description: appendChecklistOverflow(plainLines.join('\n'), deduped.overflow),
+        checklist: deduped.items,
       };
     }
     return {
@@ -520,13 +553,17 @@ function extractChecklistAndBody(transcript: string): {
 
   // 3. Inline sequential numbered steps ("Title: 1. a 2. b")
   const inlineSeq = splitSequentialSteps(transcript);
-  if (inlineSeq.length >= 2) {
+  if (inlineSeq.items.length >= 2) {
     const firstStepRe = /(?:^|[\s,;.\n])(?:(?:buoc|step)\s*1\b|1\s*[.)])\s+/;
     const m = firstStepRe.exec(folded);
     if (m && m.index > 0) {
       const header = transcript.slice(0, map[m.index] ?? 0).trim();
       if (header.length >= 3) {
-        return { header, description: '', checklist: inlineSeq };
+        return {
+          header,
+          description: appendChecklistOverflow('', inlineSeq.overflow),
+          checklist: inlineSeq.items,
+        };
       }
     }
   }
@@ -585,8 +622,17 @@ function parseDueDateAndTime(
 
   // 1. Parse optional time first into candidate state, but only strip time from title if a date is also found.
   let workingAfterTime = working;
+  let timeHadExplicitPeriod = false;
   {
     const { folded, map } = foldWithIndexMap(working);
+    const workingHasDiacritics = hasNonAsciiChar(working);
+    const vnPeriodAccentRe: Record<string, RegExp> = {
+      sang: /^sáng$/i,
+      trua: /^trưa$/i,
+      chieu: /^chiều$/i,
+      toi: /^tối$/i,
+      dem: /^đêm$/i,
+    };
     const timePatterns: RegExp[] = [
       /(?:^|[\s,])(?:luc\s+|at\s+)?([01]?\d|2[0-3])\s*:\s*([0-5]\d)(?:\s*(am|pm|sang|trua|chieu|toi|dem))?(?=$|[\s,.;!?])/g,
       /(?:^|[\s,])(?:luc\s+|at\s+)?([01]?\d|2[0-3])h([0-5]\d)?(?:\s*(sang|trua|chieu|toi|dem))?(?=$|[\s,.;!?])/g,
@@ -601,11 +647,15 @@ function parseDueDateAndTime(
       const spanStart = m.index + (m[0].startsWith(' ') || m[0].startsWith(',') ? 1 : 0);
       let spanEnd = m.index + m[0].length;
 
-      // Reject Vietnamese pronoun "tôi" (has "ô", not "tối") misread as evening period "toi".
-      if (period === 'toi') {
-        const periodFoldStart = spanEnd - 3;
+      // Guard ALL Vietnamese day periods ("đem" != "đêm", "tôi" != "tối", "sang" != "sáng", etc.)
+      const expectedPeriodRe = vnPeriodAccentRe[period];
+      if (period && expectedPeriodRe) {
+        const periodFoldStart = spanEnd - period.length;
         const origPeriod = sliceOriginalByFoldedSpan(working, map, periodFoldStart, spanEnd).trim();
-        if (hasNonAsciiChar(origPeriod) && !/^tối$/i.test(origPeriod)) {
+        if (
+          (hasNonAsciiChar(origPeriod) || workingHasDiacritics) &&
+          !expectedPeriodRe.test(origPeriod)
+        ) {
           period = '';
           let trimmedEnd = periodFoldStart;
           while (trimmedEnd > spanStart && folded[trimmedEnd - 1] === ' ') {
@@ -615,6 +665,7 @@ function parseDueDateAndTime(
         }
       }
 
+      timeHadExplicitPeriod = period.length > 0;
       if (period === 'trua') {
         if (hour >= 1 && hour <= 2) hour += 12;
       } else if (period === 'pm' || period === 'chieu' || period === 'toi') {
@@ -721,19 +772,83 @@ function parseDueDateAndTime(
     }
   }
 
-  // 2c. Day-level relative VI/EN keywords ("day after tomorrow" MUST come before "tomorrow"!)
-  const dayRelativeMatchers: ReadonlyArray<{ re: RegExp; resolve: () => string }> = [
+  // 2c. Day-level relative VI/EN keywords ("day after tomorrow" before "tomorrow", "cuoi tuan sau" before "cuoi tuan")
+  const applyDatePeriodToDueTime = (datePeriod: 'sang' | 'trua' | 'chieu' | 'toi' | null) => {
+    if (!datePeriod || !dueTime || timeHadExplicitPeriod) return;
+    const parts = dueTime.split(':');
+    let hh = Number(parts[0]);
+    const mm = parts[1] ?? '00';
+    if (Number.isNaN(hh)) return;
+    if (datePeriod === 'trua' && hh >= 1 && hh <= 2) hh += 12;
+    else if ((datePeriod === 'chieu' || datePeriod === 'toi') && hh >= 1 && hh < 12) hh += 12;
+    else if (datePeriod === 'sang' && hh === 12) hh = 0;
+    dueTime = `${String(hh).padStart(2, '0')}:${mm}`;
+  };
+
+  const dayRelativeMatchers: ReadonlyArray<{
+    re: RegExp;
+    resolve: () => string;
+    datePeriod?: 'sang' | 'trua' | 'chieu' | 'toi';
+  }> = [
     {
       re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:day after tomorrow|ngay kia|ngay mot)(?=$|[\s,.;!?])/,
       resolve: () => addLocalDays(todayIso, 2),
+    },
+    {
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:chieu hom nay|chieu nay)(?=$|[\s,.;!?])/,
+      resolve: () => todayIso,
+      datePeriod: 'chieu',
+    },
+    {
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:toi hom nay|toi nay)(?=$|[\s,.;!?])/,
+      resolve: () => todayIso,
+      datePeriod: 'toi',
+    },
+    {
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:trua hom nay|trua nay)(?=$|[\s,.;!?])/,
+      resolve: () => todayIso,
+      datePeriod: 'trua',
+    },
+    {
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:sang hom nay|sang nay)(?=$|[\s,.;!?])/,
+      resolve: () => todayIso,
+      datePeriod: 'sang',
     },
     {
       re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:hom nay|today)(?=$|[\s,.;!?])/,
       resolve: () => todayIso,
     },
     {
-      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:ngay mai|sang mai|chieu mai|toi mai|tomorrow)(?=$|[\s,.;!?])/,
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:chieu mai|chieu ngay mai)(?=$|[\s,.;!?])/,
       resolve: () => addLocalDays(todayIso, 1),
+      datePeriod: 'chieu',
+    },
+    {
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:toi mai|toi ngay mai)(?=$|[\s,.;!?])/,
+      resolve: () => addLocalDays(todayIso, 1),
+      datePeriod: 'toi',
+    },
+    {
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:trua mai|trua ngay mai)(?=$|[\s,.;!?])/,
+      resolve: () => addLocalDays(todayIso, 1),
+      datePeriod: 'trua',
+    },
+    {
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:sang mai|sang ngay mai)(?=$|[\s,.;!?])/,
+      resolve: () => addLocalDays(todayIso, 1),
+      datePeriod: 'sang',
+    },
+    {
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:ngay mai|tomorrow)(?=$|[\s,.;!?])/,
+      resolve: () => addLocalDays(todayIso, 1),
+    },
+    {
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:cuoi tuan sau|cuoi tuan toi|next weekend)(?=$|[\s,.;!?])/,
+      resolve: () => {
+        const dow = dayOfWeekUtc(todayIso);
+        const daysToNextSat = dow === 6 ? 7 : dow === 0 ? 6 : 6 - dow + 7;
+        return addLocalDays(todayIso, daysToNextSat);
+      },
     },
     {
       re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:cuoi tuan|this weekend|weekend)(?=$|[\s,.;!?])/,
@@ -752,11 +867,12 @@ function parseDueDateAndTime(
     const spanStart = m.index + offset;
     const spanEnd = m.index + m[0].length;
     const origSpan = sliceOriginalByFoldedSpan(workingAfterTime, map, spanStart, spanEnd);
-    // Reject diacritic mismatches like "khuyến mãi" matching "mai"
-    if (hasNonAsciiChar(origSpan) && /mãi|mái|mại/i.test(origSpan)) {
+    // Reject diacritic mismatches like "khuyến mãi" matching "mai" or "tôi" matching "tối"
+    if (hasNonAsciiChar(origSpan) && (/mãi|mái|mại/i.test(origSpan) || /\btôi\b/i.test(origSpan))) {
       continue;
     }
     if (tryApplyDate(item.resolve(), spanStart, spanEnd)) {
+      applyDatePeriodToDueTime(item.datePeriod ?? null);
       return { dueOn, dueTime, cleanedText: working };
     }
   }
@@ -797,19 +913,34 @@ function parseDueDateAndTime(
 
         let rejected = false;
         if (m[1]) {
-          // Guard "Thu 5 triệu tiền hàng" / "Thu 2 trieu cua khach A":
-          // 1) In accented Vietnamese text, weekday must be written "thứ" (not "thu" = collect).
-          // 2) Even in unaccented text, reject "thu <n>" when followed by a currency/quantity unit.
+          // Guard "Thu 5 triệu tiền hàng", "Sắp xếp thứ tự", and "bên thứ ba":
+          // 1) In accented Vietnamese text, require exact "thứ" AND valid weekday second token
+          //    (digit 2-7 or hai|ba|tư|bốn|năm|sáu|bảy; rejects "tự" in "thứ tự").
+          // 2) Reject "bên thứ ba/3" (third party).
+          // 3) Only apply money/unit guard when the original word is NOT accented "thứ"
+          //    (so "Thứ 5 bộ phận kho kiểm hàng" still parses Thursday cleanly).
           const origSpan = sliceOriginalByFoldedSpan(workingAfterTime, map, spanStart, spanEnd);
-          const thuTokenMatch = /(?:^|[\s,])(?:hạn\s+|trước\s+|vào\s+|han\s+|truoc\s+|vao\s+)?([^\s,]+)/i.exec(
-            origSpan,
-          );
-          const origThuWord = thuTokenMatch?.[1]?.trim() ?? '';
-          if (textHasDiacritics && !/^thứ$/i.test(origThuWord)) {
-            rejected = true;
+          const thuPairMatch =
+            /(?:^|[\s,])(?:hạn\s+|trước\s+|vào\s+|han\s+|truoc\s+|vao\s+)?([^\s,]+)\s+([^\s,.;!?]+)/i.exec(
+              origSpan,
+            );
+          const origThuWord = thuPairMatch?.[1]?.trim() ?? '';
+          const origDayWord = thuPairMatch?.[2]?.trim() ?? '';
+          const isAccentedThu = /^thứ$/i.test(origThuWord);
+          if (textHasDiacritics) {
+            if (!isAccentedThu || !/^(?:[2-7]|hai|ba|tư|bốn|năm|sáu|bảy)$/i.test(origDayWord)) {
+              rejected = true;
+            }
+          }
+          // Reject "bên thứ ba" / "ben thu ba" / "bên thứ 3"
+          if (!rejected && (m[2] === 'ba' || m[2] === '3')) {
+            const beforeSpan = folded.slice(0, spanStart).trimEnd();
+            if (/(?:^|[\s,])ben$/.test(beforeSpan)) {
+              rejected = true;
+            }
           }
           const afterSpan = folded.slice(spanEnd);
-          if (!rejected && amountUnitAfterRe.test(afterSpan)) {
+          if (!rejected && !isAccentedThu && amountUnitAfterRe.test(afterSpan)) {
             rejected = true;
           }
         }
@@ -1066,8 +1197,11 @@ export function parseVoiceCaptureTranscript(
     locale?: 'vi' | 'en';
     projects?: readonly VoiceCaptureCandidate[];
     lists?: readonly VoiceCaptureCandidate[];
+    defaultTarget?: VoiceCaptureTarget;
+    forcedTarget?: VoiceCaptureTarget;
   },
 ): VoiceCaptureParsedDraft {
+  const defaultFallbackTarget: VoiceCaptureTarget = options.forcedTarget ?? options.defaultTarget ?? 'todo';
   const transcript = normalizeTranscript(rawTranscript);
   if (!transcript) {
     return {
@@ -1080,7 +1214,7 @@ export function parseVoiceCaptureTranscript(
       projectPriority: 'none',
       hasExplicitPriority: false,
       checklist: [],
-      suggestedTarget: 'todo',
+      suggestedTarget: defaultFallbackTarget,
       matchedProjectId: null,
       matchedListId: null,
     };
@@ -1088,12 +1222,12 @@ export function parseVoiceCaptureTranscript(
 
   const { header, description, checklist } = extractChecklistAndBody(transcript);
   let working = header || transcript.split('\n')[0] || transcript;
-  let suggestedTarget: VoiceCaptureTarget = 'todo';
+  let suggestedTarget: VoiceCaptureTarget = defaultFallbackTarget;
   let matchedProjectId: string | null = null;
   let matchedListId: string | null = null;
 
-  // 1. Detect explicit private note intent at the beginning
-  {
+  // 1. Detect explicit private note intent at the beginning (always strip "Ghi chú:" prefix if note)
+  if (options.forcedTarget === undefined || options.forcedTarget === 'note') {
     const { folded, map } = foldWithIndexMap(working);
     const noteLeadRe = /^(?:ghi chu|luu y|y tuong|note|memo)\s*[:,-]\s*/;
     const m = noteLeadRe.exec(folded);
@@ -1107,8 +1241,10 @@ export function parseVoiceCaptureTranscript(
     }
   }
 
-  // 2. Match writable project or personal list candidate cues
-  if (suggestedTarget !== 'note') {
+  const effectiveIsNote = options.forcedTarget === 'note' || suggestedTarget === 'note';
+
+  // 2. Match writable project or personal list candidate cues (skipped when forced to note)
+  if (!effectiveIsNote) {
     const projectMatch = matchCandidateByCue(working, options.projects ?? [], [
       'cho du an',
       'trong du an',
@@ -1118,7 +1254,7 @@ export function parseVoiceCaptureTranscript(
       'project',
     ]);
     if (projectMatch.matchedId) {
-      suggestedTarget = 'project_task';
+      if (!options.forcedTarget) suggestedTarget = 'project_task';
       matchedProjectId = projectMatch.matchedId;
       working = projectMatch.cleanedText;
     } else {
@@ -1129,30 +1265,28 @@ export function parseVoiceCaptureTranscript(
         'list',
       ]);
       if (listMatch.matchedId) {
-        suggestedTarget = 'todo';
+        if (!options.forcedTarget) suggestedTarget = 'todo';
         matchedListId = listMatch.matchedId;
         working = listMatch.cleanedText;
       }
     }
   }
 
-  // 3. Extract priority (for tasks & to-dos)
-  const priorityResult =
-    suggestedTarget === 'note'
-      ? {
-          todoPriority: 4 as CachedTodoPriority,
-          projectPriority: 'none' as VoiceCaptureProjectPriority,
-          hasExplicitPriority: false,
-          cleanedText: working,
-        }
-      : parsePriority(working);
+  // 3. Extract priority (skipped for notes so dictated text is never lost)
+  const priorityResult = effectiveIsNote
+    ? {
+        todoPriority: 4 as CachedTodoPriority,
+        projectPriority: 'none' as VoiceCaptureProjectPriority,
+        hasExplicitPriority: false,
+        cleanedText: working,
+      }
+    : parsePriority(working);
   working = priorityResult.cleanedText;
 
-  // 4. Extract due date and optional time (for tasks & to-dos)
-  const dueResult =
-    suggestedTarget === 'note'
-      ? { dueOn: null, dueTime: null, cleanedText: working }
-      : parseDueDateAndTime(working, options.todayIso, options.locale ?? 'vi');
+  // 4. Extract due date and optional time (skipped for notes so dictated dates/times are never stripped)
+  const dueResult = effectiveIsNote
+    ? { dueOn: null, dueTime: null, cleanedText: working }
+    : parseDueDateAndTime(working, options.todayIso, options.locale ?? 'vi');
   working = dueResult.cleanedText;
 
   const maxTitleLen = suggestedTarget === 'note' ? VOICE_NOTE_TITLE_MAX : VOICE_TITLE_MAX;
