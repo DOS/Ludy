@@ -127,7 +127,7 @@ const BARE_CON_PROMISE_FOLDED_RE = new RegExp(
 const NEGATION_BEFORE_PROMISE_RE =
   /(?:^|[\s,;.\n!?])(?:khong|chua|chang|ko|het|not|cannot|can't|won't|never|do\s+not|don't|unable\s+to|out\s+of)(?:\s+(?:the|dam|phai|the\s+nao|con))?\s*$/i;
 const CONDITIONAL_OR_QUESTION_BEFORE_STOCK_RE =
-  /(?:^|[\s,;.\n!?])(?:neu|khi|if|when|whether|lieu)\s+(?:[^,;.\n!?]{0,18}\s)?$/i;
+  /(?:^|[\s,;.\n!?])(?:neu|if|whether|lieu)\s+(?:[^,;.\n!?]{0,18}\s)?$/i;
 
 // Qualitative availability claims checked against `onHand > 0` ("còn hàng", "còn nhiều hàng", "còn rất nhiều hàng",
 // "có hàng", "có đủ hàng", "có sẵn", "sẵn hàng", "in stock", "on hand", "available", plus diacritic-strict bare
@@ -762,10 +762,25 @@ function matchesPriceOnItem(
   return true;
 }
 
-function matchesStockOnItem(item: VerifiedReplyItemSource, candidates: readonly string[], explicitUnit: string | null): boolean {
+function matchesStockOnItem(
+  item: VerifiedReplyItemSource,
+  candidates: readonly string[],
+  explicitUnit: string | null,
+  rawToken?: string,
+): boolean {
   if (!unitMatchesItem(item, explicitUnit)) return false;
   const expected = canonicalNumber(item.onHand);
-  return expected !== null && candidates.includes(expected);
+  if (expected === null) return false;
+  if (candidates.includes(expected)) return true;
+  // Allow an exact 3-decimal fractional stock reading (`12.125` / `12,125`) ONLY when the item's own canonical `onHand`
+  // actually carries 3+ fractional digits (so `12.500` still never matches `12.5`, and `5,000` never matches `5`).
+  if (rawToken && /^-?\d+\.\d{3,}$/.test(expected)) {
+    const numOnly = rawToken.trim().match(/^-?\d{1,3}[.,]\d{3}$/)?.[0];
+    if (numOnly && canonicalNumber(numOnly.replace(',', '.')) === expected) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function isPositiveStock(item: VerifiedReplyItemSource): boolean {
@@ -1381,9 +1396,9 @@ function figureMatchesTargets(
     if (fig.kind === 'price') {
       return matchesPriceOnItem(item, fig.candidates, fig.explicitCurrency, fig.explicitUnit, orderQtyMultiplier);
     }
-    if (fig.kind === 'stock') return matchesStockOnItem(item, fig.candidates, fig.explicitUnit);
+    if (fig.kind === 'stock') return matchesStockOnItem(item, fig.candidates, fig.explicitUnit, fig.raw);
     return (
-      matchesStockOnItem(item, fig.candidates, fig.explicitUnit) ||
+      matchesStockOnItem(item, fig.candidates, fig.explicitUnit, fig.raw) ||
       matchesPriceOnItem(item, fig.candidates, fig.explicitCurrency, fig.explicitUnit, orderQtyMultiplier)
     );
   };

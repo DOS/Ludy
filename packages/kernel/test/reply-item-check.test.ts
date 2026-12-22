@@ -945,5 +945,27 @@ describe('reply-item-check (#6821)', () => {
     expect(
       checkReplyItemFigures('Anh đặt 2 túi Cà phê Arabica 500g ạ. Giá 250.000đ ạ.', [COFFEE]).status,
     ).toBe('verified');
+
+    // 29. Temporal "khi/when" inside a stock promise ("Dạ đảm bảo khi anh đến vẫn còn hàng ạ") NEVER bypasses the
+    // promise detector or zero-stock check (cited or uncited); exact 3-decimal fractional `onHand` ("12.125 kg") passes.
+    expect(detectStockAvailabilityPromise('Dạ đảm bảo khi anh đến vẫn còn hàng ạ')).not.toBeNull();
+    const khiPromiseCited = await evaluateReplyItemGrounding(
+      'Dạ đảm bảo khi anh đến vẫn còn hàng ạ',
+      [CUP_ID],
+      fullCatalogQuery,
+    );
+    expect(khiPromiseCited.stockPromise).not.toBeNull();
+    expect(khiPromiseCited.blocked).toBe(true);
+    const khiPromiseUncited = await evaluateReplyItemGrounding(
+      'Dạ đảm bảo khi anh đến vẫn còn hàng ạ',
+      undefined,
+      fullCatalogQuery,
+    );
+    expect(khiPromiseUncited.stockPromise).not.toBeNull();
+    expect(khiPromiseUncited.blocked).toBe(true);
+
+    const threeDecimalItem: VerifiedReplyItemSource = { ...COFFEE, unit: 'kg', onHand: '12.125' };
+    expect(checkReplyItemFigures('Cà phê Arabica 500g hiện còn 12.125 kg ạ.', [threeDecimalItem]).status).toBe('verified');
+    expect(checkReplyItemFigures('Cà phê Arabica 500g hiện còn 12,125 kg ạ.', [threeDecimalItem]).status).toBe('verified');
   });
 });
