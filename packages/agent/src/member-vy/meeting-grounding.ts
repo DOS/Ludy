@@ -379,7 +379,7 @@ const NUMBER_RUN_WORD = `(?:${NUMBER_RUN_STRONG}|${NUMBER_RUN_DIGITS}|${NUMBER_R
 // What a lone digit word may count: a percent, a weight, a trip, people and things sold or used, and the units of time and money numberWordsIn already reads. Not the nouns a sentence enumerates by itself
 // ("hai cuộc họp", "ba việc", "hai khoản", "một bản"): a digest or a brief counts those without a fact saying the count, and a check on them would drop honest sentences. Not "bên", "số", "mẹ", "nay" (no unit).
 const COUNT_UNIT =
-  '(?:phần trăm|người|chuyến|ký|kg|cái|chiếc|bộ|lần|thùng|bao|hộp|lô|xe|máy|bàn|ghế|cây|ngày|tuần|tháng|quý|năm|đồng|đô|giờ|phút|nghìn|ngàn|triệu|tỷ|tỉ)';
+  '(?:phần trăm|người|chuyến|ký|kí|kilô|kilogam|kg|cái|chiếc|bộ|lần|thùng|bao|hộp|lô|xe|máy|bàn|ghế|cây|ngày|tuần|tháng|quý|năm|đồng|đô|giờ|phút|nghìn|ngàn|triệu|tỷ|tỉ)';
 const NUMBER_RUN_RE = new RegExp(`(?<![\\p{L}\\p{N}])${NUMBER_RUN_WORD}(?:\\s+${NUMBER_RUN_WORD})*(?![\\p{L}\\p{N}])`, 'giu');
 const UNIT_AFTER_RE = new RegExp(`^\\s+${COUNT_UNIT}(?![\\p{L}\\p{N}])`, 'iu');
 const STRONG_RE = new RegExp(`^(?:${NUMBER_RUN_STRONG})$`, 'iu');
@@ -390,7 +390,7 @@ const AFTER_TEN: Readonly<Record<string, string>> = { mốt: 'một', tư: 'bố
 const ALWAYS_SPELLED: Readonly<Record<string, string>> = { lẻ: 'linh', ngàn: 'nghìn' };
 const LONE_NOT_COUNTED: ReadonlySet<string> = new Set(['một', 'mốt', 'tư']);
 // The unit of a lone digit word is part of what is compared ("hai ngày" is not "hai tuần"), and the spellings of one unit are one key: "ký", "kí", "kilô" and "kilogam" are "kg". A closed list; a unit that is not on it
-// ("tấn") stays its own key. Of these only "kg" and "ký" are count units of the scan today (`COUNT_UNIT`); the others are listed so that adding one there cannot split a key.
+// ("tấn") stays its own key. All four are count units of the scan (`COUNT_UNIT`, #11448), and they are one key.
 const UNIT_SPELLING: Readonly<Record<string, string>> = { ký: 'kg', kí: 'kg', kilô: 'kg', kilogam: 'kg' };
 // "năm" after one of these and in front of one of these time words is the year ("ba tỷ năm nay", "hai triệu năm ngoái"): a whitelist of both, nothing else changes. The time words are kept to those where the year reading clearly wins:
 // "nay" and "ngoái" only. In speech "ba triệu năm" can be "three and a half million" ("năm" for the half), and "một trăm năm qua", "năm trước", "năm tới", "năm sau" are durations as often as years, so a word after which another

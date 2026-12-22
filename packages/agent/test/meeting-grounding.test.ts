@@ -146,6 +146,20 @@ describe('meeting grounding checks', () => {
     expect(spokenNumbersIn('Giao hai ký gạo.')).toEqual(['hai kg']);
   });
 
+  // (#11448) "kí", "kilô" and "kilogam" are count units of a lone digit word like "ký" and "kg": the number is compared, and the four spellings are one key.
+  it('compares a lone digit word before kí, kilô and kilogam like one before kg and ký (#11448)', () => {
+    for (const unit of ['kí', 'kilô', 'kilogam', 'KILÔ']) {
+      expect(spokenNumbersIn(`Giao hai ${unit} gạo.`)).toEqual(['hai kg']);
+      expect(numberWordsGrounded(`Giao hai ${unit} gạo.`, 'Giao ba kg gạo.')).toBe(false);
+      expect(numberWordsGrounded(`Giao hai ${unit} gạo.`, 'Giao hai tấn gạo.')).toBe(false);
+      expect(numberWordsGrounded(`Giao hai ${unit} gạo.`, `Giao ba ${unit} gạo.`)).toBe(false);
+      for (const cited of ['Giao hai kg gạo.', 'Giao hai ký gạo.', 'Giao hai kí gạo.', 'Giao hai kilô gạo.', 'Giao hai kilogam gạo.']) {
+        expect(numberWordsGrounded(`Giao hai ${unit} gạo.`, cited)).toBe(true);
+        expect(numberWordsGrounded('Giao hai kg gạo.', cited)).toBe(true);
+      }
+    }
+  });
+
   it('reads each cited line on its own: a number never runs from one line into the next (#9390, Codex review)', () => {
     expect(numberWordsGrounded('Ngân sách ba triệu.', 'Ngân sách ba triệu\nHai người phụ trách')).toBe(true);
     expect(numberWordsGrounded('Ngân sách ba triệu.', 'Ngân sách ba triệu\r\nHai người phụ trách')).toBe(true);
