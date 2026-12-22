@@ -411,5 +411,6 @@ export * from './projects-esign-handoff.ts';
 export * from './capitalization-guard.ts';
 export * from './projects-portal-cash-csat.ts';
 export * from './accounting-standards.ts';
+export * from './accounting-partner-connect.ts';
 export * from './country-presets.ts';
 export * from './finance-books.ts';
