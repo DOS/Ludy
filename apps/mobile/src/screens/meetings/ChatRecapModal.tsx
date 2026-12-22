@@ -28,6 +28,7 @@ import {
   writeMeetingChatRecap,
   type MeetingActionFailureReason,
 } from './actions.ts';
+import { isUnicodeControlOrFormat } from './hermes-unicode.ts';
 import {
   buildDeterministicChatRecap,
   canRequestVyChatRecap,
@@ -72,6 +73,198 @@ type QueryReasonError = Error & {
 
 type RecapSource = 'deterministic' | 'vy';
 
+function safeNormalizeNfc(raw: string): string {
+  if (typeof raw.normalize !== 'function') return raw;
+  try {
+    return raw.normalize('NFC');
+  } catch {
+    return raw;
+  }
+}
+
+function isLineBreakCode(code: number): boolean {
+  return code === 0x0a || code === 0x0d || code === 0x85 || code === 0x2028 || code === 0x2029;
+}
+
+function isHorizontalWhitespaceControl(code: number): boolean {
+  return code === 0x09 || code === 0x0b || code === 0x0c;
+}
+
+function scrubHermesText(raw: string, preserveNewlines: boolean): string {
+  let out = '';
+  let chunkStart = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < raw.length) {
+        const next = raw.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          const cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+          if (isUnicodeControlOrFormat(cp)) {
+            if (i > chunkStart) out += raw.slice(chunkStart, i);
+            chunkStart = i + 2;
+          }
+          i += 1;
+          continue;
+        }
+      }
+      if (i > chunkStart) out += raw.slice(chunkStart, i);
+      chunkStart = i + 1;
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      if (i > chunkStart) out += raw.slice(chunkStart, i);
+      chunkStart = i + 1;
+      continue;
+    }
+    if (isLineBreakCode(code)) {
+      if (preserveNewlines) {
+        if (code === 0x0a) {
+          continue;
+        }
+        if (i > chunkStart) out += raw.slice(chunkStart, i);
+        out += '\n';
+        if (code === 0x0d && i + 1 < raw.length && raw.charCodeAt(i + 1) === 0x0a) {
+          i += 1;
+        }
+        chunkStart = i + 1;
+        continue;
+      }
+      if (i > chunkStart) out += raw.slice(chunkStart, i);
+      out += ' ';
+      chunkStart = i + 1;
+      continue;
+    }
+    if (isHorizontalWhitespaceControl(code)) {
+      if (i > chunkStart) out += raw.slice(chunkStart, i);
+      out += ' ';
+      chunkStart = i + 1;
+      continue;
+    }
+    if (isUnicodeControlOrFormat(code)) {
+      if (i > chunkStart) out += raw.slice(chunkStart, i);
+      chunkStart = i + 1;
+    }
+  }
+  const cleaned =
+    chunkStart === 0 ? raw : chunkStart < raw.length ? out + raw.slice(chunkStart) : out;
+  return safeNormalizeNfc(cleaned);
+}
+
+/**
+ * Strict fail-closed tenant and userId binding check (#11426): trims and lowercases both
+ * `userId` and `session.boundUserId()` and fails closed whenever either is null, empty,
+ * whitespace-only, or mismatched.
+ */
+export function isStrictChatRecapTenantMatch(
+  cur: ReturnType<typeof session.state>,
+  bound: string | null | undefined,
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null | undefined,
+): boolean {
+  const normalizedServerUrl = typeof serverUrl === 'string' ? serverUrl.trim() : '';
+  const normalizedOrgSlug = typeof orgSlug === 'string' ? orgSlug.trim() : '';
+  const normalizedUserId = typeof userId === 'string' ? userId.trim().toLowerCase() : '';
+  const normalizedBound = typeof bound === 'string' ? bound.trim().toLowerCase() : '';
+  if (
+    normalizedServerUrl.length === 0 ||
+    normalizedOrgSlug.length === 0 ||
+    normalizedUserId.length === 0 ||
+    normalizedBound.length === 0
+  ) {
+    return false;
+  }
+  return (
+    cur.status === 'active' &&
+    cur.serverUrl === serverUrl &&
+    cur.orgSlug === orgSlug &&
+    normalizedBound === normalizedUserId
+  );
+}
+
+/**
+ * Hermes-safe single-line title sanitizer for OS share sheet titles: strips controls, BiDi
+ * overrides, lone surrogates, and invisible fillers, collapses whitespace, and NFC-normalizes.
+ */
+export function sanitizeChatRecapTitle(raw: unknown): string | undefined {
+  if (typeof raw !== 'string' || raw.length === 0) return undefined;
+  const cleaned = scrubHermesText(raw, false).replace(/\s+/g, ' ').trim();
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+/**
+ * Hermes-safe multi-line draft sanitizer for Copy/Share actions: strips controls, BiDi
+ * overrides, lone surrogates, and invisible fillers while preserving intentional line breaks.
+ * Returns empty string for invisible-only or whitespace-only drafts.
+ */
+export function sanitizeChatRecapDraftForAction(raw: unknown): string {
+  if (typeof raw !== 'string' || raw.length === 0) return '';
+  return scrubHermesText(raw, true).trim();
+}
+
+/**
+ * Hermes-safe cleaner for Vy chat-recap lines: scrubs each line and drops lines that become
+ * empty so invisible-only Vy outputs cannot overwrite or taint the recap draft.
+ */
+export function sanitizeVyRecapLines(lines: readonly unknown[] | null | undefined): string[] {
+  if (!Array.isArray(lines) || lines.length === 0) return [];
+  const out: string[] = [];
+  for (const rawLine of lines) {
+    if (typeof rawLine !== 'string' || rawLine.length === 0) continue;
+    const cleaned = scrubHermesText(rawLine, false).replace(/\s+/g, ' ').trim();
+    if (cleaned.length > 0) {
+      out.push(cleaned);
+    }
+  }
+  return out;
+}
+
+/**
+ * Validates `estimate.inputTokens` and `estimate.outputTokens` as finite non-negative numbers
+ * and returns their finite sum, or `null` when either input is missing, negative, or non-finite.
+ */
+export function safeEstimateTotalTokens(
+  estimate: { inputTokens: unknown; outputTokens: unknown } | null | undefined,
+): number | null {
+  if (!estimate || typeof estimate !== 'object') return null;
+  const { inputTokens, outputTokens } = estimate;
+  if (
+    typeof inputTokens !== 'number' ||
+    !Number.isFinite(inputTokens) ||
+    inputTokens < 0 ||
+    typeof outputTokens !== 'number' ||
+    !Number.isFinite(outputTokens) ||
+    outputTokens < 0
+  ) {
+    return null;
+  }
+  const total = inputTokens + outputTokens;
+  if (!Number.isFinite(total) || total < 0) {
+    return null;
+  }
+  return Object.is(total, -0) ? 0 : total;
+}
+
+/**
+ * Validates `retryAfterSeconds` as a finite positive number and returns `String(Math.ceil(n))`,
+ * or `null` when invalid or non-positive so callers fall back to a generic rate-limited error.
+ */
+export function formatChatRecapRetrySeconds(retryAfterSeconds: unknown): string | null {
+  if (
+    typeof retryAfterSeconds !== 'number' ||
+    !Number.isFinite(retryAfterSeconds) ||
+    retryAfterSeconds <= 0
+  ) {
+    return null;
+  }
+  const rounded = Math.ceil(retryAfterSeconds);
+  if (!Number.isFinite(rounded) || rounded <= 0) {
+    return null;
+  }
+  return String(rounded);
+}
+
 function matchesReadableTenant(
   cur: ReturnType<typeof session.state>,
   bound: string | null,
@@ -79,35 +272,31 @@ function matchesReadableTenant(
   orgSlug: string,
   userId: string | null,
 ): boolean {
-  const userMatches = userId !== null ? bound !== null && bound === userId : bound === null;
-  return (
-    cur.status === 'active' &&
-    cur.serverUrl === serverUrl &&
-    cur.orgSlug === orgSlug &&
-    userMatches
-  );
+  return isStrictChatRecapTenantMatch(cur, bound, serverUrl, orgSlug, userId);
 }
 
 function formatChatRecapActionError(outcome: {
   reason: MeetingActionFailureReason;
   retryAfterSeconds?: number | null;
 }): string {
-  if (
-    (outcome.reason === 'rate-limited' || outcome.reason === 'chat-recap-busy') &&
-    outcome.retryAfterSeconds
-  ) {
-    return t('meetings.detail.error.rateLimitedWait', {
-      seconds: String(outcome.retryAfterSeconds),
-    });
+  if (outcome.reason === 'rate-limited' || outcome.reason === 'chat-recap-busy') {
+    const seconds = formatChatRecapRetrySeconds(outcome.retryAfterSeconds);
+    if (seconds !== null) {
+      return t('meetings.detail.error.rateLimitedWait', { seconds });
+    }
   }
   return t(safeMeetingErrorKey(outcome.reason));
 }
 
-function formatNumberForLocale(value: number, locale: Locale): string {
+export function formatNumberForLocale(value: number, locale: Locale): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return '0';
+  }
+  const safeValue = Object.is(value, -0) ? 0 : value;
   try {
-    return new Intl.NumberFormat(locale === 'vi' ? 'vi-VN' : 'en-US').format(value);
+    return new Intl.NumberFormat(locale === 'vi' ? 'vi-VN' : 'en-US').format(safeValue);
   } catch {
-    return String(value);
+    return String(safeValue);
   }
 }
 
@@ -337,9 +526,16 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
     setShareFeedback(null);
     setCopyShareMode(null);
     setRetryingStatus(false);
-    if (accessRevoked) {
-      qc.removeQueries({ queryKey: statusQueryKey, exact: true });
+    if (typeof qc.cancelQueries === 'function') {
+      try {
+        void Promise.resolve(qc.cancelQueries({ queryKey: statusQueryKey, exact: true })).catch(
+          () => undefined,
+        );
+      } catch {
+        // Never block revocation/restriction teardown on query cancel failures.
+      }
     }
+    qc.removeQueries({ queryKey: statusQueryKey, exact: true });
   }, [accessRevoked, resultsRestricted, statusQueryKey, qc]);
 
   // Cancel in-flight Vy and status retry when AI turns off or device enters offline read-only mode.
@@ -378,7 +574,17 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
         retrySeqRef.current += 1;
         revokedErrRef.current = null;
         notFoundErrRef.current = null;
+        if (typeof qc.cancelQueries === 'function') {
+          try {
+            void Promise.resolve(
+              qc.cancelQueries({ queryKey: ['meetings', 'chat-recap-status'] }),
+            ).catch(() => undefined);
+          } catch {
+            // Never block teardown on query cancel failures.
+          }
+        }
         qc.removeQueries({ queryKey: statusQueryKey, exact: true });
+        qc.removeQueries({ queryKey: ['meetings', 'chat-recap-status'] });
         if (mountedRef.current) {
           setSessionInvalidated(true);
           setShorter(false);
@@ -564,12 +770,15 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
 
   const effectiveBlockedReason =
     writeBlockedReason ?? serverBlockedReason ?? (!deterministic.ready ? deterministic.notReadyReason : null);
+  const canReadRecap = sessionReadable && !accessRevoked && !resultsRestricted;
+  const sanitizedDraftForAction = useMemo(
+    () => sanitizeChatRecapDraftForAction(draftText),
+    [draftText],
+  );
   const canShareRecap =
-    sessionReadable &&
-    !accessRevoked &&
-    !resultsRestricted &&
+    canReadRecap &&
     effectiveBlockedReason === null &&
-    draftText.trim().length > 0;
+    sanitizedDraftForAction.length > 0;
 
   function blockedBannerText(): string | null {
     switch (effectiveBlockedReason) {
@@ -603,7 +812,19 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
   }
 
   function handleSelectLength(nextShorter: boolean) {
-    if (vyLoading || actingRef.current || nextShorter === shorter) return;
+    if (
+      !canReadRecap ||
+      accessRevokedRef.current ||
+      resultsRestrictedRef.current ||
+      !matchesReadableTenant(session.state(), session.boundUserId(), serverUrl, orgSlug, userId) ||
+      vyLoading ||
+      actingRef.current ||
+      copyShareBusyRef.current ||
+      copyShareMode !== null ||
+      nextShorter === shorter
+    ) {
+      return;
+    }
     copyShareSeqRef.current += 1;
     setShorter(nextShorter);
     setCopied(false);
@@ -623,7 +844,18 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
   }
 
   function handleResetDeterministic() {
-    if (vyLoading || actingRef.current) return;
+    if (
+      !canReadRecap ||
+      accessRevokedRef.current ||
+      resultsRestrictedRef.current ||
+      !matchesReadableTenant(session.state(), session.boundUserId(), serverUrl, orgSlug, userId) ||
+      vyLoading ||
+      actingRef.current ||
+      copyShareBusyRef.current ||
+      copyShareMode !== null
+    ) {
+      return;
+    }
     copyShareSeqRef.current += 1;
     const rebuilt = buildDeterministicChatRecap({
       title: meetingTitle,
@@ -641,7 +873,7 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
   }
 
   async function handleCopyRecap() {
-    const trimmed = draftText.trim();
+    const cleaned = sanitizeChatRecapDraftForAction(draftText);
     if (
       !visible ||
       !visibleRef.current ||
@@ -649,7 +881,7 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
       actingRef.current ||
       copyShareBusyRef.current ||
       !canShareRecap ||
-      trimmed.length === 0
+      cleaned.length === 0
     ) {
       return;
     }
@@ -674,7 +906,7 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
       isSameReadableTenantEpoch(startEpoch);
 
     try {
-      const ok = await sharePort.copyText(trimmed);
+      const ok = await sharePort.copyText(cleaned);
       if (!isStillValid()) {
         return;
       }
@@ -700,7 +932,7 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
   }
 
   async function handleShareRecap() {
-    const trimmed = draftText.trim();
+    const cleaned = sanitizeChatRecapDraftForAction(draftText);
     if (
       !visible ||
       !visibleRef.current ||
@@ -708,7 +940,7 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
       actingRef.current ||
       copyShareBusyRef.current ||
       !canShareRecap ||
-      trimmed.length === 0
+      cleaned.length === 0
     ) {
       return;
     }
@@ -734,8 +966,8 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
 
     try {
       const result = await sharePort.shareText({
-        title: meetingTitle.trim() || undefined,
-        message: trimmed,
+        title: sanitizeChatRecapTitle(meetingTitle),
+        message: cleaned,
       });
       if (!isStillValid()) {
         return;
@@ -800,6 +1032,8 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
       !canCallVy ||
       vyLoading ||
       actingRef.current ||
+      copyShareBusyRef.current ||
+      copyShareMode !== null ||
       !serverStatus?.ready ||
       !serverStatus.available
     ) {
@@ -813,7 +1047,7 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
     const seq = ++requestSeqRef.current;
     copyShareSeqRef.current += 1;
     const requestedShorter = shorter;
-    const hadUserEdits = hasUserEdited && draftText.trim().length > 0;
+    const hadUserEdits = hasUserEdited && sanitizeChatRecapDraftForAction(draftText).length > 0;
     actingRef.current = true;
     setVyLoading(true);
     setVyError(null);
@@ -895,15 +1129,22 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
       }
 
       const answer = outcome.value;
-      setVyAnswer(answer);
+      const cleanVyLines = answer.state === 'written' ? sanitizeVyRecapLines(answer.lines) : [];
+      const sanitizedAnswer: MeetingChatRecapAnswer =
+        answer.state === 'written' && cleanVyLines.length === 0
+          ? { ...answer, state: 'fallback', lines: [] }
+          : answer.state === 'written'
+            ? { ...answer, lines: cleanVyLines }
+            : answer;
+      setVyAnswer(sanitizedAnswer);
       if (answer.errorCode === 'AI_BUDGET_EXHAUSTED' || answer.errorCode === 'AI_STOPPED') {
         void qc.invalidateQueries({ queryKey: statusQueryKey, exact: true });
       }
-      if (answer.state === 'written' && answer.lines.length > 0) {
+      if (sanitizedAnswer.state === 'written' && cleanVyLines.length > 0) {
         setRecapSource('vy');
         setVyShorter(requestedShorter);
         setHasUserEdited(false);
-        setDraftText(answer.lines.join('\n'));
+        setDraftText(cleanVyLines.join('\n'));
       } else if (!hadUserEdits) {
         setRecapSource('deterministic');
         setVyShorter(null);
@@ -943,12 +1184,15 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
   }
 
   const estimate = serverStatus?.estimate ?? null;
-  const estimateTotalTokens = estimate ? estimate.inputTokens + estimate.outputTokens : null;
+  const estimateTotalTokens = safeEstimateTotalTokens(estimate);
   const formattedCost = estimate ? formatAskEstimateCost(estimate.cost, locale) : null;
   const blockedVyKey = serverStatus ? chatRecapBlockedReasonKey(serverStatus.reason) : null;
   const blockedMessage = blockedBannerText();
   const isVyOutOfSync = recapSource === 'vy' && vyShorter !== null && vyShorter !== shorter;
   const retryBusy = statusQuery.isFetching || retryingStatus;
+  const copyShareBusy = copyShareMode !== null;
+  const draftControlsBusy = vyLoading || copyShareBusy;
+  const draftControlsDisabled = draftControlsBusy || !canReadRecap;
 
   return (
     <Modal
@@ -972,7 +1216,7 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
           <Body tone="muted">{t('meetings.detail.chatRecap.modalSubtitle')}</Body>
 
           {blockedMessage ? (
-            <Banner tone="warn">
+            <Banner tone="warn" accessibilityRole="alert" accessibilityLiveRegion="assertive">
               <Body tone="warning">{blockedMessage}</Body>
             </Banner>
           ) : (
@@ -985,15 +1229,15 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={t('meetings.detail.chatRecap.lengthFull')}
-                    accessibilityState={{ selected: !shorter, disabled: vyLoading }}
-                    disabled={vyLoading}
+                    accessibilityState={{ selected: !shorter, disabled: draftControlsDisabled }}
+                    disabled={draftControlsDisabled}
                     onPress={() => handleSelectLength(false)}
                     style={[
                       styles.secondaryButton,
                       {
                         backgroundColor: !shorter ? palette.badgeBg : palette.surface,
                         borderColor: !shorter ? palette.primary : palette.border,
-                        opacity: vyLoading ? 0.55 : 1,
+                        opacity: draftControlsDisabled ? 0.55 : 1,
                       },
                     ]}
                   >
@@ -1009,15 +1253,15 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={t('meetings.detail.chatRecap.lengthShorter')}
-                    accessibilityState={{ selected: shorter, disabled: vyLoading }}
-                    disabled={vyLoading}
+                    accessibilityState={{ selected: shorter, disabled: draftControlsDisabled }}
+                    disabled={draftControlsDisabled}
                     onPress={() => handleSelectLength(true)}
                     style={[
                       styles.secondaryButton,
                       {
                         backgroundColor: shorter ? palette.badgeBg : palette.surface,
                         borderColor: shorter ? palette.primary : palette.border,
-                        opacity: vyLoading ? 0.55 : 1,
+                        opacity: draftControlsDisabled ? 0.55 : 1,
                       },
                     ]}
                   >
@@ -1034,7 +1278,7 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
               </View>
 
               {recapSource === 'vy' ? (
-                <Banner tone="warn">
+                <Banner tone="warn" accessibilityLiveRegion="polite">
                   <Badge label={t('meetings.detail.chatRecap.vyBadge')} tone="warn" />
                   <Body tone="warning">{t('meetings.detail.chatRecap.vyTaintedNotice')}</Body>
                   {isVyOutOfSync ? (
@@ -1069,10 +1313,25 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
                 </Text>
                 <TextInput
                   multiline
-                  editable={!vyLoading}
+                  editable={!vyLoading && canReadRecap}
                   value={draftText}
                   onChangeText={(next) => {
-                    if (vyLoading || actingRef.current) return;
+                    if (
+                      !canReadRecap ||
+                      accessRevokedRef.current ||
+                      resultsRestrictedRef.current ||
+                      !matchesReadableTenant(
+                        session.state(),
+                        session.boundUserId(),
+                        serverUrl,
+                        orgSlug,
+                        userId,
+                      ) ||
+                      vyLoading ||
+                      actingRef.current
+                    ) {
+                      return;
+                    }
                     copyShareSeqRef.current += 1;
                     setDraftText(next);
                     setHasUserEdited(true);
@@ -1098,7 +1357,7 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
                     <LinkButton
                       label={t('meetings.detail.chatRecap.resetDeterministic')}
                       onPress={handleResetDeterministic}
-                      disabled={vyLoading}
+                      disabled={draftControlsDisabled}
                     />
                   </View>
                 ) : null}
@@ -1125,7 +1384,11 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
               </View>
 
               {shareFeedback ? (
-                <Banner tone={shareFeedback.tone === 'danger' ? 'danger' : 'info'}>
+                <Banner
+                  tone={shareFeedback.tone === 'danger' ? 'danger' : 'info'}
+                  accessibilityRole={shareFeedback.tone === 'danger' ? 'alert' : 'summary'}
+                  accessibilityLiveRegion={shareFeedback.tone === 'danger' ? 'assertive' : 'polite'}
+                >
                   <Body tone={shareFeedback.tone === 'danger' ? 'danger' : 'normal'}>
                     {shareFeedback.text}
                   </Body>
@@ -1155,12 +1418,14 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
                   </View>
                 ) : statusQuery.error && statusQuery.error.message !== 'stale-session' ? (
                   <View style={{ gap: 8 }}>
-                    <Body tone="danger">
-                      {formatChatRecapActionError({
-                        reason: statusQuery.error.reason ?? 'refused',
-                        retryAfterSeconds: statusQuery.error.retryAfterSeconds ?? null,
-                      })}
-                    </Body>
+                    <Banner tone="danger" accessibilityRole="alert" accessibilityLiveRegion="assertive">
+                      <Body tone="danger">
+                        {formatChatRecapActionError({
+                          reason: statusQuery.error.reason ?? 'refused',
+                          retryAfterSeconds: statusQuery.error.retryAfterSeconds ?? null,
+                        })}
+                      </Body>
+                    </Banner>
                     <View style={{ alignSelf: 'flex-start' }}>
                       <SecondaryButton
                         label={t('meetings.prep.retry')}
@@ -1193,7 +1458,7 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
                               : t('meetings.detail.chatRecap.vyButton')
                         }
                         busy={vyLoading}
-                        disabled={vyLoading}
+                        disabled={draftControlsBusy}
                         onPress={() => void handleAskVyRewrite()}
                       />
                     </View>
@@ -1217,20 +1482,20 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
                 )}
 
                 {vyAnswer?.state === 'fallback' ? (
-                  <Banner tone="info">
+                  <Banner tone="info" accessibilityLiveRegion="polite">
                     <Body tone="muted">{t('meetings.detail.chatRecap.fallbackNote')}</Body>
                     {vyAnswer.errorCode ? (
                       <Body tone="muted">{t(chatRecapRunErrorCodeKey(vyAnswer.errorCode))}</Body>
                     ) : null}
                   </Banner>
                 ) : vyAnswer?.state === 'none' ? (
-                  <Banner tone="info">
+                  <Banner tone="info" accessibilityLiveRegion="polite">
                     <Body tone="muted">{t('meetings.detail.chatRecap.vyEmptyNote')}</Body>
                   </Banner>
                 ) : null}
 
                 {vyError ? (
-                  <Banner tone="danger">
+                  <Banner tone="danger" accessibilityRole="alert" accessibilityLiveRegion="assertive">
                     <Body tone="danger">{vyError}</Body>
                   </Banner>
                 ) : null}
