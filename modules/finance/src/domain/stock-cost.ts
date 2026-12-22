@@ -61,6 +61,8 @@ export interface MonthFiguresResult {
 export interface MonthFiguresWithMoveCostsResult extends MonthFiguresResult {
   // Computed unit cost (to 6 decimals) keyed by move id for unvalued moves priced during the fold.
   moveUnitCosts: Map<string, string>;
+  // Exact restored quantity and value per return move id recorded during the fold.
+  returnMoveRecords?: Map<string, { linkedId: string; quantity: string; value: string }>;
 }
 
 const plain = (value: { toFixed(): string }): string => {
@@ -307,6 +309,16 @@ function undoLinkedReturn(tracking: ReturnTracking, reversedMoveId: string, reve
     rec.qty = rec.qty.minus(reversedQty);
     rec.val = Decimal.max(money(0), rec.val.minus(reversedVal));
   }
+}
+
+function serializeReturnMoveRecords(
+  map: ReadonlyMap<string, ReturnRecord>,
+): Map<string, { linkedId: string; quantity: string; value: string }> {
+  const out = new Map<string, { linkedId: string; quantity: string; value: string }>();
+  for (const [id, rec] of map) {
+    out.set(id, { linkedId: rec.linkedId, quantity: plain(rec.qty), value: plain(rec.val) });
+  }
+  return out;
 }
 
 function serializeMoveUnitCosts(map: ReadonlyMap<string, Dec>): Map<string, string> {
@@ -667,6 +679,10 @@ function foldMonthWeightedAverage(
     const outValue = outQuantity.times(average).toDecimalPlaces(scale);
     const closing = { quantity: opening.quantity.plus(total), value: opening.value.plus(valuedValue).minus(outValue) };
     if (!legacyPerReturnRounding) {
+      const reversedInMonth = new Set<string>();
+      for (const move of moves) {
+        if (move.value === null && move.reversesMoveId) reversedInMonth.add(move.reversesMoveId);
+      }
       const sameMonthOutQty = new Map<string, Dec>();
       const sameMonthRetQty = new Map<string, Dec>();
       for (const move of moves) {
@@ -674,7 +690,12 @@ function foldMonthWeightedAverage(
         const qty = money(move.quantity);
         if (move.id && qty.lessThan(0)) {
           sameMonthOutQty.set(move.id, qty.negated());
-        } else if (qty.greaterThan(0) && move.returnOfMoveId && sameMonthOutboundIds.has(move.returnOfMoveId)) {
+        } else if (
+          qty.greaterThan(0) &&
+          move.returnOfMoveId &&
+          sameMonthOutboundIds.has(move.returnOfMoveId) &&
+          (!move.id || !reversedInMonth.has(move.id))
+        ) {
           sameMonthRetQty.set(move.returnOfMoveId, (sameMonthRetQty.get(move.returnOfMoveId) ?? money(0)).plus(qty));
         }
       }
@@ -1209,17 +1230,32 @@ function foldMonthFifo(
           if (unitCost === null) {
             unpricedMove = true;
           } else {
-            const returnVal = returnConsumedQty.equals(consumedSoFar)
-              ? entry.costAcc.toDecimalPlaces(scale)
-              : returnConsumedQty.times(unitCost).toDecimalPlaces(scale);
-            if (move.id) moveUnitCosts.set(move.id, unitCost);
+            let returnVal: Dec;
+            if (!legacyPerReturnRounding && linkedId) {
+              if (returnConsumedQty.equals(consumedSoFar) && !returnTracking.byTarget.has(linkedId)) {
+                returnVal = entry.costAcc.toDecimalPlaces(scale);
+                returnTracking.byTarget.set(linkedId, { qty: returnConsumedQty, val: returnVal });
+                if (move.id) {
+                  returnTracking.byReturnMove.set(move.id, { linkedId, qty: returnConsumedQty, val: returnVal });
+                }
+              } else {
+                returnVal = priceLinkedReturn(returnTracking, linkedId, move.id, returnConsumedQty, unitCost, scale);
+              }
+            } else {
+              returnVal = returnConsumedQty.equals(consumedSoFar)
+                ? entry.costAcc.toDecimalPlaces(scale)
+                : returnConsumedQty.times(unitCost).toDecimalPlaces(scale);
+            }
+            const effectiveUnitCost =
+              !legacyPerReturnRounding && returnConsumedQty.greaterThan(0) ? returnVal.dividedBy(returnConsumedQty) : unitCost;
+            if (move.id) moveUnitCosts.set(move.id, effectiveUnitCost);
             lastKnownUnitCost = unitCost;
             outVal = outVal.minus(returnVal);
             queue.push({
               sourceDate: move.date,
               sourceMoveId: move.id ?? null,
               qty: returnConsumedQty,
-              unitCost,
+              unitCost: effectiveUnitCost,
               val: returnVal,
             });
             coverShortfall();
@@ -1498,6 +1534,7 @@ export function monthFiguresWithMoveCosts(
       layers: method === 'fifo' ? serializeLayers(last.layers) : [],
       unpricedMove: last.unpricedMove,
       moveUnitCosts: serializeMoveUnitCosts(moveUnitCosts),
+      returnMoveRecords: serializeReturnMoveRecords(returnTracking.byReturnMove),
     };
   }
   const finalStep = foldOne(month, []);
@@ -1506,6 +1543,7 @@ export function monthFiguresWithMoveCosts(
     layers: method === 'fifo' ? serializeLayers(finalStep.layers) : [],
     unpricedMove: finalStep.unpricedMove,
     moveUnitCosts: serializeMoveUnitCosts(moveUnitCosts),
+    returnMoveRecords: serializeReturnMoveRecords(returnTracking.byReturnMove),
   };
 }
 

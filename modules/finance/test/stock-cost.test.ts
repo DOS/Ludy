@@ -833,5 +833,27 @@ describe('FIFO costing and layer carry-over (#7039)', () => {
       },
     );
     expect(legacyMaSameDay?.figures).toMatchObject({ outValue: '333', closingValue: '67' });
+
+    // 11) FIFO shortfall return branch records restored (qty, val) in returnTracking so subsequent partial returns stay exact (201 VND).
+    const fifoShortfallReturns = monthFiguresWithMoveCosts(
+      [
+        { id: 'sf-out', date: '2026-11-02', quantity: '-3', value: null },
+        { id: 'sf-ret-1', date: '2026-11-05', quantity: '2', value: null, sourceType: 'manual_return', returnOfMoveId: 'sf-out' },
+        { id: 'sf-ret-2', date: '2026-11-06', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'sf-out' },
+      ],
+      '2026-11',
+      {
+        method: 'fifo',
+        scale: 0,
+        opening: { quantity: '2', value: '201' },
+        openingLayers: [
+          { sourceDate: '2026-10-01', sourceMoveId: 'p1', remainingQuantity: '1', unitCost: '100', remainingValue: '100' },
+          { sourceDate: '2026-10-02', sourceMoveId: 'p2', remainingQuantity: '1', unitCost: '101', remainingValue: '101' },
+        ],
+      },
+    );
+    expect(fifoShortfallReturns?.figures).toMatchObject({ outQuantity: '0', outValue: '0', closingQuantity: '2', closingValue: '201' });
+    expect(fifoShortfallReturns?.returnMoveRecords?.get('sf-ret-1')).toEqual({ linkedId: 'sf-out', quantity: '1', value: '101' });
+    expect(fifoShortfallReturns?.returnMoveRecords?.get('sf-ret-2')).toEqual({ linkedId: 'sf-out', quantity: '1', value: '100' });
   });
 });

@@ -216,6 +216,8 @@ function fromSnapshot(s: SnapshotRow): MonthFigures {
 interface PriorCostMemo {
   // Memoized closed-month per-move costs keyed by `${legalEntityId}::${month}::${itemId}`.
   closedMoveCosts: Map<string, Map<string, string>>;
+  // Memoized closed-month return move restored (quantity, value) keyed by `${legalEntityId}::${month}::${itemId}`.
+  closedReturnRecords: Map<string, Map<string, { linkedId: string; quantity: string; value: string }>>;
   // Memoized closedMonths lookups keyed by `${legalEntityId}::${month}::${sortedItemIds}`.
   closedSnapshots: Map<string, ClosedMonths>;
   bookCurrency?: string | undefined;
@@ -224,6 +226,7 @@ interface PriorCostMemo {
 function createPriorCostMemo(bookCurrency?: string | undefined): PriorCostMemo {
   return {
     closedMoveCosts: new Map(),
+    closedReturnRecords: new Map(),
     closedSnapshots: new Map(),
     ...(bookCurrency !== undefined ? { bookCurrency } : {}),
   };
@@ -366,11 +369,11 @@ async function computeClosedMonthMoveUnitCosts(
       }
     }
 
-    const costs =
-      chosen && (!closedSnap || snapshotMatchesFigures(closedSnap, chosen.figures))
-        ? chosen.moveUnitCosts
-        : new Map<string, string>();
+    const matched = chosen && (!closedSnap || snapshotMatchesFigures(closedSnap, chosen.figures));
+    const costs = matched ? chosen.moveUnitCosts : new Map<string, string>();
+    const retRecs = matched && chosen.returnMoveRecords ? chosen.returnMoveRecords : new Map();
     memo.closedMoveCosts.set(cacheKey, costs);
+    memo.closedReturnRecords.set(cacheKey, retRecs);
     out.set(itemId, costs);
   }
   return out;
@@ -640,6 +643,7 @@ async function resolvePriorMoveContextInternal(
       // Replay each closed month containing surviving prior returns (oldest first, memoized & snapshot-verified)
       // so each return carries its exact originally posted value even when earlier returns were voided or closed pre-#11832.
       const postedReturnUnitCost = new Map<string, string>();
+      const postedReturnRecord = new Map<string, { quantity: string; value: string }>();
       const methodByEntityMonth = new Map<string, StockCostingMethod>();
       const orderedRetMonths = [...retEntityMonths.values()].sort((a, b) =>
         a.month < b.month ? -1 : a.month > b.month ? 1 : a.legalEntityId < b.legalEntityId ? -1 : a.legalEntityId > b.legalEntityId ? 1 : 0,
@@ -659,9 +663,15 @@ async function resolvePriorMoveContextInternal(
           closedAtRm,
           memo,
         );
-        for (const itemCosts of perItemCosts.values()) {
+        for (const [itemId, itemCosts] of perItemCosts) {
           for (const [moveId, uc] of itemCosts) {
             postedReturnUnitCost.set(moveId, uc);
+          }
+          const recMap = memo.closedReturnRecords.get(`${rm.legalEntityId}::${rm.month}::${itemId}`);
+          if (recMap) {
+            for (const [moveId, rec] of recMap) {
+              postedReturnRecord.set(moveId, { quantity: rec.quantity, value: rec.value });
+            }
           }
         }
       }
@@ -744,6 +754,15 @@ async function resolvePriorMoveContextInternal(
           }
         }
         for (const row of laterRows) {
+          const postedRec = postedReturnRecord.get(row.id);
+          if (postedRec) {
+            const q = money(postedRec.quantity);
+            const val = money(postedRec.value);
+            cumQty = cumQty.plus(q);
+            cumVal = cumVal.plus(val);
+            priorMoves.push({ moveId: row.id, quantity: plain(q.toFixed()), value: plain(val.toFixed()) });
+            continue;
+          }
           const q = money(row.quantity);
           const postedUc = postedReturnUnitCost.get(row.id);
           const val =
