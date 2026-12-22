@@ -387,6 +387,15 @@ describe('the status of an eSign contract in a brief sentence (#11775)', () => {
     all(['Hợp đồng bơ đã hoàn tất trong khi hợp đồng sữa đang chờ ký.'], mixed, true);
   });
 
+  it('reads a completion with a word between "đã" and the verb, a count before it, and no signer in a title', () => {
+    const done = ['Hợp đồng đã chính thức hoàn tất trước hạn.', 'Hợp đồng đã kịp hoàn tất.', 'Hợp đồng vừa hoàn tất trước hạn.'];
+    all(done, [contract('Bơ', NOBODY)], false);
+    all(done, [contract('Bơ', DONE)], true);
+    all(['Hợp đồng cần hoàn tất trước hạn.', 'Hợp đồng đã được soạn để khách ký.'], [contract('Bơ', NOBODY)], true);
+    expect(contractStatusHolds('Hợp đồng đang chờ ký, 0 trên 2 người đã ký.', [contract('Bơ', NOBODY)])).toBe(true);
+    expect(contractStatusHolds('Bơ lạt đã ký xong.', [{ text: `eSign contract: Cung cấp bơ lạt (${ONE})`, title: 'Cung cấp bơ lạt', typed: ['Cung cấp bơ lạt'] }])).toBe(false);
+  });
+
   it('stays fast on a repeated wording and refuses a text no brief holds', () => {
     const facts = [contract('Hợp đồng bơ', DONE), contract('Hợp đồng sữa', NOBODY)];
     const start = performance.now();

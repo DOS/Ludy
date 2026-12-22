@@ -85,7 +85,10 @@ const CONDITION = /(?<!\p{L})(?:nếu|(?<!trong )khi(?! (?:đó|ấy|này)(?!\p{
 const AFTER_EVENT = /(?<!\p{L})sau khi (?:(?!(?:cả|hai|các|mọi|toàn|tất|nào|những|hợp)(?!\p{L}))[^\s\ue000-\uefff]+ ){1,3}(?:hợp đồng|[\ue000-\uefff])/u;
 const CONDITION_AFTER = /^(?: \S+){0,3} (?:nếu|khi|if|when|once)(?!\p{L})/u;
 // "hoàn tất trước ngày ...": a deadline; "hoàn tất 1 trên 2 chữ ký": a count, which the count labels check.
-const DEADLINE = /^ (?:\S+ ){0,2}trước(?!\p{L})/u;
+const DEADLINE = /^ (?!trước (?:thời )?hạn)(?:\S+ ){0,2}trước(?!\p{L})/u;
+const PAST_BEFORE = /(?<!\p{L})(?:đã|vừa)(?: (?:chính thức|kịp(?: thời)?|sớm|vừa|mới|thực sự|cuối cùng|cùng|đều|cơ bản|nhanh chóng|gần đây)){0,2} $/u;
+// "0 trên 2 người đã ký": a count before the verb, which the count labels check too.
+const COUNT_BEFORE = /(?<!\d)\d+ trên \d+ (?:người|bên|chữ ký)(?: đã)? $/u;
 // "phí hủy hợp đồng", "điều khoản chấm dứt hợp đồng", "khách dọa hủy hợp đồng": talk of a cancellation, not one.
 const CANCEL_TALK = /(?<!\p{L})(?:phí|điều khoản|quyền|dọa|đòi|định|việc|thủ tục|nguy cơ|rủi ro|về)(?: \S+)? ?$/u;
 const COUNTED = /^[ :]*\d/u;
@@ -158,8 +161,8 @@ function claimsOf(clause: string, { someSigned = false, oneSide = true, isName =
     for (const match of clause.matchAll(pattern)) {
       const before = clause.slice(0, match.index);
       const after = clause.slice(match.index + match[0].length);
-      // "đã được ký trước ...": the wording starts at "được", its "đã" stands before it.
-      const past = /^(?:đã|xem|coi) /u.test(match[0]) || /(?<!\p{L})đã $/u.test(before);
+      // "đã được ký trước ...", "đã chính thức hoàn tất": the "đã" stands before the wording.
+      const past = /^(?:đã|xem|coi) /u.test(match[0]) || PAST_BEFORE.test(before);
       const claim: Claim = wording === 'done' && (SIGNING_AFTER.test(after) || SIGNING_BEFORE.test(before)) ? 'signed' : wording;
       const unfinished = claim === 'done' || claim === 'signed';
       if (wording === 'done' && isOther(before, after)) continue;
@@ -191,7 +194,7 @@ function claimsOf(clause: string, { someSigned = false, oneSide = true, isName =
         continue;
       }
       if (claim === 'cancelled' && !past && CANCEL_TALK.test(before)) continue;
-      if (unfinished && (COUNTED.test(after) || /\d+ trên \d/u.test(match[0]) || /^ bởi \d+ trên \d/u.test(after))) continue;
+      if (unfinished && (COUNTED.test(after) || COUNT_BEFORE.test(before) || /\d+ trên \d/u.test(match[0]) || /^ bởi \d+ trên \d/u.test(after))) continue;
       if (claim === 'signed' && someSigned && oneSide && !/(?<!\p{L})đều(?!\p{L})/u.test(before)) {
         if (PARTIAL_AFTER.test(after) && !EVERY_AFTER.test(match[0] + after)) continue;
         // The subject is what stands between the last "hợp đồng" and the verb, with a signer named inside the wording ("đã được khách ký").
@@ -276,7 +279,8 @@ export function contractStatusHolds(sentenceText: string, cited: readonly Contra
       continue;
     }
     contracts.push(contract);
-    for (const word of wordsIn(fold(fact.typed?.[0] ?? fact.text.slice(LINE_START.length, fact.text.indexOf(':'))))) nameWords.add(word);
+    // A line without a customer ("eSign contract: <title>") gives no name.
+    if (fact.text.trim().startsWith(`${LINE_START} for `)) for (const word of wordsIn(fold(fact.typed?.[0] ?? fact.text.slice(LINE_START.length, fact.text.indexOf(':'))))) nameWords.add(word);
     for (const piece of fact.typed ?? []) if (fold(piece) !== contract.title) parties.add(fold(piece));
   }
   if (contracts.length === 0) return true;
@@ -303,7 +307,8 @@ export function contractStatusHolds(sentenceText: string, cited: readonly Contra
   };
 
   // "hợp đồng bơ cùng hợp đồng sữa đã hoàn tất": two names with no predicate between them share the one of the clause; "hợp đồng bơ đã hoàn tất trong khi hợp đồng sữa đang chờ" is two.
-  const joined = (clause: string): boolean => clause.split(PREDICATE).some((part) => new Set([...namedIn(part), ...namedByWords(part)].map((c) => c.title)).size > 1);
+  const joinedIn = (clause: string): Contract[] =>
+    clause.split(PREDICATE).map((part) => [...new Set([...namedIn(part), ...namedByWords(part)])]).find((names) => new Set(names.map((c) => c.title)).size > 1) ?? [];
 
   const otherWords = new Set(others.flatMap((other) => [...wordsIn(other.text)]));
   // "hoàn thành việc gửi hợp đồng", "việc gửi hợp đồng đã hoàn thành", "hoàn thành báo giá" beside a fact about a quote: something else is complete.
@@ -335,12 +340,13 @@ export function contractStatusHolds(sentenceText: string, cited: readonly Contra
   let every = false;
   let listed: readonly Contract[] = [];
   for (const clause of text.split(CLAUSE_END)) {
-    const named = namedIn(clause);
+    const joined = contracts.length > 1 ? joinedIn(clause) : [];
+    const named = joined.length > 0 ? joined : namedIn(clause);
     const about = named.length > 0 || clause.search(CONTRACT_WORD) >= 0;
     if (about) {
       subject = named.length > 0 ? named : contracts;
       const list = [...new Set([...listed, ...subject])];
-      every = listed.length > 0 || (list.length > 1 && (ALL_OF_THEM.test(clause) || joined(clause)));
+      every = listed.length > 0 || (list.length > 1 && (ALL_OF_THEM.test(clause) || joined.length > 0));
       subject = list;
       // An aside with no predicate ("hợp đồng bơ (Tiệm Bánh Nắng Mai) đã hoàn tất") keeps the subject.
     } else if (others.length > 0 && !GOES_ON.test(clause) && (PREDICATE.test(clause) || speaksOfSigning(clause))) subject = speaksOfSigning(clause) ? (subject ?? contracts) : null;
