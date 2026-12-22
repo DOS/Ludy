@@ -397,7 +397,7 @@ describe('MeetingMiniPlayer media resets, shortcutsOpen cleanup, Escape focus, a
     const renderHarness = async (hasAudio: boolean, hasVideo: boolean) => {
       await act(async () => {
         root.render(
-          <IntlProvider locale="en" messages={catalog('en')}>
+          <IntlProvider locale="en" timeZone="UTC" messages={catalog('en')}>
             <Harness hasAudio={hasAudio} hasVideo={hasVideo} chapters={dupAndDirtyChapters} />
           </IntlProvider>,
         );
@@ -542,7 +542,7 @@ describe('MeetingMiniPlayer media resets, shortcutsOpen cleanup, Escape focus, a
 
     await act(async () => {
       root.render(
-        <IntlProvider locale="en" messages={catalog('en')}>
+        <IntlProvider locale="en" timeZone="UTC" messages={catalog('en')}>
           <DualHarness />
         </IntlProvider>,
       );
@@ -712,7 +712,7 @@ describe('MeetingLineMarks in-flight locks, input guards, scoped invalidation, e
     await act(async () => {
       root.render(
         <QueryClientProvider client={state.client}>
-          <IntlProvider locale="en" messages={catalog('en')}>
+          <IntlProvider locale="en" timeZone="UTC" messages={catalog('en')}>
             <LineMarksHarness meetingId={MEETING_A} onState={(m) => (latest = m)} />
           </IntlProvider>
         </QueryClientProvider>,
@@ -790,7 +790,7 @@ describe('MeetingLineMarks in-flight locks, input guards, scoped invalidation, e
       await act(async () => {
         root.render(
           <QueryClientProvider client={state.client}>
-            <IntlProvider locale="en" messages={catalog('en')}>
+            <IntlProvider locale="en" timeZone="UTC" messages={catalog('en')}>
               <LineMarksHarness meetingId={meetingId} onState={(m) => (latest = m)} />
             </IntlProvider>
           </QueryClientProvider>,
@@ -937,7 +937,7 @@ describe('MeetingLineMarks in-flight locks, input guards, scoped invalidation, e
 
     await act(async () => {
       root.render(
-        <IntlProvider locale="en" messages={catalog('en')}>
+        <IntlProvider locale="en" timeZone="UTC" messages={catalog('en')}>
           <MarkError error={throwingError} />
         </IntlProvider>,
       );
