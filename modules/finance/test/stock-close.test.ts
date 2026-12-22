@@ -258,6 +258,62 @@ describe('the cost of a closed month', () => {
         closingValue: '0',
         unitCost: '100000',
       });
+
+      // Repeating-decimal full write-off (both round-down 1,000,000/3 -> 333,333 and round-up 1,000,001/3 -> 333,334).
+      for (const [unitCostStr, roundedCountVal] of [
+        ['333333.33333333333333', '-333333'],
+        ['333333.66666666666667', '-333334'],
+      ] as const) {
+        const repWriteOff = closeMonth(
+          [
+            item(
+              'A',
+              [
+                { id: 'm2-ret-rep', date: '2026-11-05', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-rep' },
+                { id: 'm2-cnt-rep', date: '2026-11-05', quantity: '-1', value: roundedCountVal, sourceType: 'count' },
+              ],
+              { opening: { quantity: '0', value: '0' }, priorMoveUnitCosts: new Map([['m1-rep', unitCostStr]]) },
+            ),
+          ],
+          '2026-11',
+          method,
+        );
+        expect(repWriteOff.unpriced).toEqual([]);
+        expect(repWriteOff.items[0]).toMatchObject({
+          closingQuantity: '0',
+          closingValue: '0',
+          outValue: roundedCountVal,
+        });
+      }
     }
+
+    // Non-zero opening (5 @ 100k) + linked return (4 @ 100k) + count shortage (-8 / -800k) pushing pool < 0
+    // still closes cleanly under weighted average at 100k (1 unit @ 100k closing).
+    const nonZeroCountShortage = closeMonth(
+      [
+        item(
+          'A',
+          [
+            retMove,
+            { id: 'm2-cnt-8', date: '2026-11-10', quantity: '-8', value: '-800000', sourceType: 'count' },
+          ],
+          { opening: { quantity: '5', value: '500000' }, priorMoveUnitCosts },
+        ),
+      ],
+      '2026-11',
+      'monthly_weighted_average',
+    );
+    expect(nonZeroCountShortage.unpriced).toEqual([]);
+    expect(nonZeroCountShortage.items[0]).toMatchObject({
+      openingQuantity: '5',
+      openingValue: '500000',
+      inQuantity: '-8',
+      inValue: '-800000',
+      outQuantity: '-4',
+      outValue: '-400000',
+      closingQuantity: '1',
+      closingValue: '100000',
+      unitCost: '100000',
+    });
   });
 });
