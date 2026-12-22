@@ -57669,7 +57669,7 @@ export const en = {
       tabWebhook: 'Node.js (Webhook)',
       tabCurl: 'cURL (REST API)',
       embedHint: 'Mounts /-/sign?embed=1 with strict origin checks and token in the URL fragment only.',
-      webhookHint: 'Verifies Ludy-Signature (HMAC-SHA256) and Ludy-Timestamp (+/-300s replay window) in constant time.',
+      webhookHint: 'Verifies ludy-signature (HMAC-SHA256) and ludy-timestamp (+/-300s replay window) in constant time.',
       curlHint: 'List templates, stage draft envelopes, or call opt-in sign:send with a scoped Bearer key.',
       copyButton: 'Copy snippet',
       copiedButton: 'Copied',

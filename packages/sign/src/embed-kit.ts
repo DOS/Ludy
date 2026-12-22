@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Server-side HMAC Webhook Verification Kit for @ludy/sign (#11870, eSign Wave 38A, Slice 107).
 // Provides constant-time (timingSafeEqual) HMAC-SHA256 verification for outbound eSign webhooks (#4440)
-// matching postSigned headers (Ludy-Signature, Ludy-Timestamp, Ludy-Event-Id) with dual-secret rotation,
+// matching postSigned headers (ludy-signature, Ludy-Timestamp, Ludy-Event-Id) with dual-secret rotation,
 // Web Fetch Headers + Node IncomingHttpHeaders support, and configurable timestamp replay window.
 // Browser-only embed & postMessage helpers live in ./embed.ts (zero node:* imports) and are re-exported here.
 import { createHmac, timingSafeEqual } from 'node:crypto';
@@ -56,7 +56,7 @@ export interface VerifyLudySignWebhookOptions {
   rawBody: string | Uint8Array;
   /** Webhook signing secret (`whsec_...`) or list of secrets during rotation. */
   secret: string | readonly string[];
-  /** Value of the `Ludy-Signature` header (`v1=<hex>` or comma-separated `v1=<hex>,v1=<hex>`). */
+  /** Value of the `ludy-signature` header (`v1=<hex>` or comma-separated `v1=<hex>,v1=<hex>`). */
   signatureHeader?: string | undefined;
   /** Value of the `Ludy-Timestamp` header (Unix epoch seconds). */
   timestampHeader?: string | number | undefined;
@@ -121,7 +121,7 @@ function isHeadersGetter(headers: LudySignWebhookHeaders): headers is LudySignWe
 }
 
 /**
- * Extracts `Ludy-Signature`, `Ludy-Timestamp`, and `Ludy-Event-Id` headers case-insensitively
+ * Extracts `ludy-signature`, `Ludy-Timestamp`, and `Ludy-Event-Id` headers case-insensitively
  * from Node `IncomingHttpHeaders` or Web Fetch `Headers` instances
  * (falling back to `X-Ludy-*` aliases when canonical headers are absent).
  */
@@ -177,7 +177,7 @@ export function computeLudySignWebhookSignature(
 }
 
 /**
- * Parses a comma-separated `Ludy-Signature` header into normalized lowercase `v1=<64-hex>` entries.
+ * Parses a comma-separated `ludy-signature` header into normalized lowercase `v1=<64-hex>` entries.
  * Supports dual-secret rotation headers (`v1=<new_hex>,v1=<previous_hex>`).
  */
 export function parseLudySignWebhookSignatures(headerValue: string): string[] {

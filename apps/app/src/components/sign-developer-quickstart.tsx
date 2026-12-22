@@ -164,7 +164,7 @@ export function SignDeveloperQuickstartCard({
   const handleCopy = async (tab: SignQuickstartSnippetTab) => {
     try {
       if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
-        toast.error(t('copyErrorToast'));
+        toast(t('copyErrorToast'), 'error');
         return;
       }
       await navigator.clipboard.writeText(snippets[tab]);
@@ -176,7 +176,7 @@ export function SignDeveloperQuickstartCard({
         timerRef.current = null;
       }, 2000);
     } catch {
-      toast.error(t('copyErrorToast'));
+      toast(t('copyErrorToast'), 'error');
     }
   };
 

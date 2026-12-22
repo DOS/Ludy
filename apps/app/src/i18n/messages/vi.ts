@@ -57693,7 +57693,7 @@ export const vi = {
       tabWebhook: 'Node.js (Webhook HMAC)',
       tabCurl: 'cURL (REST API)',
       embedHint: 'Nhúng /-/sign?embed=1 với kiểm tra nghiêm ngặt nguồn gốc (origin) và chỉ đặt token trong phần #fragment của URL.',
-      webhookHint: 'Xác thực Ludy-Signature (HMAC-SHA256) và Ludy-Timestamp (khung chống phát lại +/-300 giây) theo thời gian hằng số.',
+      webhookHint: 'Xác thực ludy-signature (HMAC-SHA256) và ludy-timestamp (khung chống phát lại +/-300 giây) theo thời gian hằng số.',
       curlHint: 'Liệt kê mẫu hợp đồng, tạo hồ sơ nháp hoặc gọi sign:send (khi bật tùy chọn) bằng khóa Bearer có phạm vi tối thiểu.',
       copyButton: 'Sao chép mã',
       copiedButton: 'Đã sao chép',
