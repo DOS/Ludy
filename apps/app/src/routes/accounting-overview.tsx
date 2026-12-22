@@ -310,10 +310,12 @@ export function AccountingOverviewPage() {
       {isGlobalOrg && <GlobalFinanceInfoNote className="mb-4" />}
       {isGlobalOrg && (
         <GlobalFinanceSetupCard
+          key={`global-finance-setup:${slug}:${entity.legalEntityId ?? 'default'}`}
           isGlobalOrg={isGlobalOrg}
           role={org.data?.role}
           countryCode={org.data?.countryCode}
           legalEntityId={entity.legalEntityId}
+          entityKind={chosenKind}
           ready={entity.ready}
         />
       )}

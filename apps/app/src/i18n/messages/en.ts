@@ -27387,6 +27387,8 @@ export const en = {
       notConfiguredTitle: 'International financial statements are not configured yet',
       notConfiguredHint: 'Select US GAAP, UK GAAP, or IFRS for SMEs in Accounting Settings to generate international financial statements for this entity.',
       notConfiguredAction: 'Open Accounting Settings',
+      lockedLegacyTitle: 'International financial statements are unavailable for this entity',
+      lockedLegacyHint: 'This entity already has entries or pending proposals recorded under the previous chart of accounts, so its accounting standard is locked.',
       unmappedTitle: 'Accounts not yet mapped to a statement line',
       columns: {
         lineItem: 'Line item',

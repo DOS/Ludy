@@ -440,6 +440,68 @@ describe('International Accounting Standards Slice 5 UI (#11660)', () => {
     await view.unmount();
   });
 
+  it('preserves explicit non-December org FY end for a second entity and December for a household entity', async () => {
+    // Second entity in GB org where org tax_profile already set June (6): must keep 6, not overwrite with March (3).
+    testState.effective = makeEffective({
+      legalEntityId: '00000000-0000-7000-8000-000000000022',
+      regime: 'tt133',
+      isInternational: false,
+      fiscalYearEndMonth: 6,
+      countryPreset: getCountryFinancePreset('GB'),
+    });
+    const view = mount(
+      <GlobalFinanceSetupCard
+        isGlobalOrg
+        role="owner"
+        countryCode="GB"
+        legalEntityId="00000000-0000-7000-8000-000000000022"
+        entityKind="company"
+      />,
+    );
+    await view.render();
+    await waitUntil(
+      () => view.container.querySelector('[data-testid="global-finance-setup-form"]') !== null,
+      'second entity form mounted',
+    );
+    await act(async () => {
+      submitForm(view.container.querySelector('[data-testid="global-finance-setup-form"]') as FakeDomNode);
+    });
+    await waitUntil(() => testState.configureCalls.length === 1, 'second entity submitted');
+    expect(testState.configureCalls[0]).toMatchObject({ regime: 'uk_gaap', fiscalYearEndMonth: 6 });
+    await view.unmount();
+
+    // Household entity in GB org: must keep December (12), not March (3).
+    testState.configureCalls = [];
+    testState.queryClient.clear();
+    testState.effective = makeEffective({
+      legalEntityId: '00000000-0000-7000-8000-000000000033',
+      regime: 'tt133',
+      isInternational: false,
+      fiscalYearEndMonth: 12,
+      countryPreset: getCountryFinancePreset('GB'),
+    });
+    const hhView = mount(
+      <GlobalFinanceSetupCard
+        isGlobalOrg
+        role="owner"
+        countryCode="GB"
+        legalEntityId="00000000-0000-7000-8000-000000000033"
+        entityKind="household"
+      />,
+    );
+    await hhView.render();
+    await waitUntil(
+      () => hhView.container.querySelector('[data-testid="global-finance-setup-form"]') !== null,
+      'household form mounted',
+    );
+    await act(async () => {
+      submitForm(hhView.container.querySelector('[data-testid="global-finance-setup-form"]') as FakeDomNode);
+    });
+    await waitUntil(() => testState.configureCalls.length === 1, 'household submitted');
+    expect(testState.configureCalls[0]).toMatchObject({ regime: 'uk_gaap', fiscalYearEndMonth: 12 });
+    await hhView.unmount();
+  });
+
   it('renders read-only RBAC notice with zero submit button for viewer role on <GlobalFinanceSetupCard />', async () => {
     testState.effective = makeEffective({ regime: 'ifrs_sme', fiscalYearEndMonth: 6, countryPreset: getCountryFinancePreset('AU') });
     const view = mount(<GlobalFinanceSetupCard isGlobalOrg role="viewer" countryCode="AU" />);

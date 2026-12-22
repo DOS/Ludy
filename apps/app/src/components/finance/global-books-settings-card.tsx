@@ -34,6 +34,7 @@ export interface GlobalBooksSettingsCardProps {
   countryCode?: string | null | undefined;
   isGlobalOrg?: boolean | undefined;
   legalEntityId?: string | undefined;
+  entityKind?: string | undefined;
   entityName?: string | undefined;
   ready?: boolean | undefined;
 }
@@ -42,11 +43,13 @@ function GlobalBooksSettingsEditor({
   effective,
   countryCode,
   legalEntityId,
+  entityKind,
   onSaved,
 }: {
   effective: BooksEffective;
   countryCode?: string | null | undefined;
   legalEntityId?: string | undefined;
+  entityKind?: string | undefined;
   onSaved: (message: string | null) => void;
 }) {
   const t = useTranslations('globalBooks');
@@ -60,9 +63,12 @@ function GlobalBooksSettingsEditor({
   const initialRegime: InternationalAccountingRegime = isInternationalRegime(effective.regime)
     ? effective.regime
     : fallbackRegime;
-  const initialFyEndMonth = effective.isInternational
-    ? effective.fiscalYearEndMonth
-    : preset.fiscalYearEndMonth;
+  const initialFyEndMonth =
+    entityKind === 'household'
+      ? 12
+      : effective.isInternational || effective.fiscalYearEndMonth !== 12
+        ? effective.fiscalYearEndMonth
+        : preset.fiscalYearEndMonth;
 
   const [regime, setRegime] = useState<InternationalAccountingRegime>(initialRegime);
   const [fiscalYearEndMonth, setFiscalYearEndMonth] = useState<number>(initialFyEndMonth);
@@ -178,6 +184,7 @@ export function GlobalBooksSettingsCard({
   countryCode,
   isGlobalOrg = true,
   legalEntityId,
+  entityKind,
   entityName,
   ready = true,
 }: GlobalBooksSettingsCardProps) {
@@ -264,10 +271,11 @@ export function GlobalBooksSettingsCard({
             </p>
           ) : canConfigure ? (
             <GlobalBooksSettingsEditor
-              key={`${effective.legalEntityId}:${effective.regime}:${effective.fiscalYearEndMonth}`}
+              key={`${effective.legalEntityId}:${effective.regime}:${effective.fiscalYearEndMonth}:${entityKind ?? 'company'}`}
               effective={effective}
               countryCode={countryCode}
               legalEntityId={legalEntityId ?? effective.legalEntityId}
+              entityKind={entityKind}
               onSaved={setSavedNotice}
             />
           ) : (

@@ -27407,6 +27407,8 @@ export const vi = {
       notConfiguredTitle: 'Chưa thiết lập báo cáo tài chính quốc tế',
       notConfiguredHint: 'Hãy chọn chuẩn mực US GAAP, UK GAAP hoặc IFRS for SMEs trong Cài đặt Kế toán để tạo báo cáo tài chính quốc tế cho pháp nhân này.',
       notConfiguredAction: 'Mở Cài đặt Kế toán',
+      lockedLegacyTitle: 'Báo cáo tài chính quốc tế không khả dụng cho pháp nhân này',
+      lockedLegacyHint: 'Pháp nhân này đã có bút toán hoặc đề xuất ghi sổ theo hệ thống tài khoản trước đó nên chuẩn mực kế toán đã bị khóa.',
       unmappedTitle: 'Các tài khoản chưa ánh xạ vào chỉ tiêu báo cáo',
       columns: {
         lineItem: 'Chỉ tiêu',

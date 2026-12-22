@@ -753,6 +753,12 @@ function Statements({ period, isGlobalOrg }: { period: string; isGlobalOrg: bool
     ...orpc.ledger.statements.queryOptions({ input: { period, legalEntityId: entity.legalEntityId } }),
     enabled: entity.ready && (!checkTt58 || (!tt58Query.isPending && !tt58Active)),
   });
+  const globalEffectiveQuery = useQuery({
+    ...orpc.booksRegime.effective.queryOptions({
+      input: entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {},
+    }),
+    enabled: isGlobalOrg && entity.ready && Boolean(query.data) && !query.data?.international,
+  });
   const exportXlsx = useMutation({
     mutationFn: async () => {
       const response = await apiFetch(`/api/export/statements.xlsx?${exportQuery({ period }, entity.legalEntityId)}`);
@@ -793,6 +799,15 @@ function Statements({ period, isGlobalOrg }: { period: string; isGlobalOrg: bool
     return <InternationalStatementsPanel international={data.international} period={data.period} />;
   }
   if (isGlobalOrg) {
+    if (globalEffectiveQuery.isPending) return <TableSkeleton columns={4} />;
+    if (globalEffectiveQuery.data?.locked) {
+      return (
+        <Empty
+          title={tg('statements.lockedLegacyTitle')}
+          hint={tg('statements.lockedLegacyHint')}
+        />
+      );
+    }
     return (
       <Empty
         title={tg('statements.notConfiguredTitle')}

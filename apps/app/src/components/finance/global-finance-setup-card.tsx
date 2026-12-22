@@ -34,6 +34,7 @@ export interface GlobalFinanceSetupCardProps {
   role: string | null | undefined;
   countryCode?: string | null | undefined;
   legalEntityId?: string | undefined;
+  entityKind?: string | undefined;
   ready?: boolean | undefined;
 }
 
@@ -42,12 +43,14 @@ function GlobalFinanceSetupForm({
   canConfigure,
   countryCode,
   legalEntityId,
+  entityKind,
   onConfirmed,
 }: {
   effective: BooksEffective;
   canConfigure: boolean;
   countryCode?: string | null | undefined;
   legalEntityId?: string | undefined;
+  entityKind?: string | undefined;
   onConfirmed: (message: string | null) => void;
 }) {
   const t = useTranslations('globalBooks');
@@ -61,10 +64,14 @@ function GlobalFinanceSetupForm({
   const initialRegime: InternationalAccountingRegime = isInternationalRegime(effective.regime)
     ? effective.regime
     : recommendedRegime;
-  // Use the country preset's fiscal year end when the entity has not yet been configured to an international standard.
-  const initialFyEndMonth = effective.isInternational
-    ? effective.fiscalYearEndMonth
-    : preset.fiscalYearEndMonth;
+  // Respect an already-configured entity, a household entity (always December), or a non-default org FY end month
+  // before falling back to the country preset for first-time setup.
+  const initialFyEndMonth =
+    entityKind === 'household'
+      ? 12
+      : effective.isInternational || effective.fiscalYearEndMonth !== 12
+        ? effective.fiscalYearEndMonth
+        : preset.fiscalYearEndMonth;
 
   const [regime, setRegime] = useState<InternationalAccountingRegime>(initialRegime);
   const [fiscalYearEndMonth, setFiscalYearEndMonth] = useState<number>(initialFyEndMonth);
@@ -195,6 +202,7 @@ export function GlobalFinanceSetupCard({
   role,
   countryCode,
   legalEntityId,
+  entityKind,
   ready = true,
 }: GlobalFinanceSetupCardProps) {
   const t = useTranslations('globalBooks');
@@ -242,11 +250,12 @@ export function GlobalFinanceSetupCard({
       </div>
 
       <GlobalFinanceSetupForm
-        key={`${effective.legalEntityId}:${effective.regime}:${effective.fiscalYearEndMonth}`}
+        key={`${effective.legalEntityId}:${effective.regime}:${effective.fiscalYearEndMonth}:${entityKind ?? 'company'}`}
         effective={effective}
         canConfigure={canConfigure}
         countryCode={countryCode}
         legalEntityId={legalEntityId ?? effective.legalEntityId}
+        entityKind={entityKind}
         onConfirmed={setConfirmed}
       />
 

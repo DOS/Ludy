@@ -7,7 +7,7 @@ import { buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { GlobalFinanceInfoNote } from '../../components/vn-only-guard.tsx';
-import { useChosenEntity } from '../../components/entity-switcher.tsx';
+import { useLegalEntity } from '../../components/entity-switcher.tsx';
 import { GlobalBooksSettingsCard } from '../../components/finance/global-books-settings-card.tsx';
 import { AwayAutoReplyCard } from '../../components/away-auto-reply-card.tsx';
 import { ZaloShareInfoCard } from '../../components/zalo-share-info-card.tsx';
@@ -261,13 +261,36 @@ export function SettingsSalesPage() {
   );
 }
 
+function GlobalBooksSettingsSlot({
+  slug,
+  role,
+  countryCode,
+}: {
+  slug: string;
+  role: string | null | undefined;
+  countryCode?: string | null | undefined;
+}) {
+  const { entities, entityId, settled } = useLegalEntity(slug);
+  const chosenEntity =
+    entities.find((e) => e.id === entityId) ??
+    entities.find((e) => e.isDefault) ??
+    entities[0];
+  return (
+    <GlobalBooksSettingsCard
+      key={`global-books-settings:${slug}:${entityId ?? 'default'}`}
+      role={role}
+      countryCode={countryCode}
+      isGlobalOrg
+      legalEntityId={entityId ?? undefined}
+      entityKind={chosenEntity?.kind}
+      entityName={entities.length > 1 ? chosenEntity?.name : undefined}
+      ready={settled}
+    />
+  );
+}
+
 // Kế toán và thuế, with the finance module: the master data the books and the exports read.
 export function SettingsAccountingPage() {
-  const entity = useChosenEntity();
-  const chosenEntity =
-    entity.entities.find((e) => e.id === entity.legalEntityId) ??
-    entity.entities.find((e) => e.isDefault) ??
-    entity.entities[0];
   return (
     <SettingsFrame>
       {({ org, canManage }) => {
@@ -278,15 +301,7 @@ export function SettingsAccountingPage() {
             {/* International accounting standard settings card (#11660, Refs #11253) for Global orgs. */}
             {isGlobal && (
               <Anchor id={SETTINGS_CARD.booksRegime}>
-                <GlobalBooksSettingsCard
-                  key={`global-books-settings:${org.slug}:${entity.legalEntityId ?? 'default'}`}
-                  role={org.role}
-                  countryCode={org.countryCode}
-                  isGlobalOrg
-                  legalEntityId={entity.legalEntityId}
-                  entityName={entity.entities.length > 1 ? chosenEntity?.name : undefined}
-                  ready={entity.ready}
-                />
+                <GlobalBooksSettingsSlot slug={org.slug} role={org.role} countryCode={org.countryCode} />
               </Anchor>
             )}
             {/* The regime the books follow, Circular 133 or 99, and the switch (#1403). Every member reads it; an owner chooses, an owner or an admin takes a choice back. */}
