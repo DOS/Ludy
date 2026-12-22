@@ -674,6 +674,15 @@ export function checkEnhanced(
   const noteNumbers = notes.flatMap((n) => numbersIn(n));
   const noteText = notes.join('\n');
   const noteAmounts = notes.flatMap((n) => amountsIn(n));
+  // The amounts of a cited line, read once however many seconds cite it (the scope of each second holds the same lines).
+  const lineAmounts = new Map<SummarySegment, string[]>();
+  const amountsOfLine = (line: SummarySegment): string[] => {
+    const held = lineAmounts.get(line);
+    if (held !== undefined) return held;
+    const read = amountsIn(line.text);
+    lineAmounts.set(line, read);
+    return read;
+  };
   const glossaryText = glossary.join('\n');
   const squashedNotes = notes.map(squashSpaces);
   const notesHaveMoneyScaleWords = notes.some((n) => hasUngroundedMoneyOrScaleWords(n));
@@ -711,7 +720,7 @@ export function checkEnhanced(
       },
       // Each text is scanned on its own: a scale word at the end of one line and a money word at the start of the next are not one phrase (the scan reads across white space, a newline included).
       hasMoneyScaleWords: notesHaveMoneyScaleWords || citedTexts.some((t) => hasUngroundedMoneyOrScaleWords(t)),
-      amountsHeld: new Set([...citedTexts.flatMap((t) => amountsIn(t)), ...noteAmounts]),
+      amountsHeld: new Set([...scopeLines.flatMap((line) => amountsOfLine(line)), ...noteAmounts]),
       lines: scopeLines,
     };
     scopes.set(second, scope);

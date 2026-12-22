@@ -8,15 +8,16 @@ import { checkEnhanced, type SummarySegment } from '../../src/member-vy/meeting-
 const seg = (startSeconds: number, endSeconds: number, speakerLabel: string, text: string): SummarySegment => ({ startSeconds, endSeconds, speakerLabel, text });
 const json = (value: unknown) => JSON.stringify(value);
 
-const kept = (segments: SummarySegment[], text: string, seconds = 5): string[] => {
+const keptLines = (segments: SummarySegment[], lines: Array<{ text: string; seconds: number }>, notes: string[] = ['báo giá khách A']): string[] => {
   try {
-    const out = checkEnhanced(json({ sections: [{ key: 'all', lines: [{ note: 1 }, { text, seconds }] }] }), segments, ['báo giá khách A']);
+    const out = checkEnhanced(json({ sections: [{ key: 'all', lines: [{ note: 1 }, ...lines] }] }), segments, notes);
     return (out.enhanced.sections[0] as { lines: Array<{ own: boolean; text: string }> }).lines.filter((l) => !l.own).map((l) => l.text);
   } catch (error) {
     if ((error as { code?: string }).code === 'SUMMARY_EMPTY') return [];
     throw error;
   }
 };
+const kept = (segments: SummarySegment[], text: string, seconds = 5): string[] => keptLines(segments, [{ text, seconds }]);
 
 describe('a written amount of an added line must be one the cited lines or the notes say', () => {
   it('drops an amount in words whose figure is not the cited one, the scale word being cited', () => {
@@ -30,13 +31,33 @@ describe('a written amount of an added line must be one the cited lines or the n
     expect(kept(talk, 'Tổng là 12 triệu đồng.')).toEqual([]);
   });
 
-  it('drops an amount that a neighbour of the cited line writes with another figure', () => {
-    const talk = [seg(0, 10, 'Lan', 'Tổng là 120 triệu đồng.'), seg(10, 20, 'Nam', 'Có 12 người dự, mỗi người 3 triệu đồng.')];
+  it('drops an amount that the same speaker\'s neighbour of the cited line writes with another figure', () => {
+    // Lan\'s turn is split by the transcriber: the neighbour is in the scope of the cited line, and its "12" counts people.
+    const talk = [seg(0, 10, 'Lan', 'Tổng là 120 triệu đồng.'), seg(10, 20, 'Lan', 'Có 12 người dự, mỗi người 3 triệu đồng.')];
     expect(kept(talk, 'Tổng là 12 triệu đồng.')).toEqual([]);
   });
 
-  it('stays linear on a long cited text and many amounts in the added line', () => {
-    const talk = [seg(0, 20, 'Lan', `${'Tổng là 120 triệu đồng, có 12 người dự. '.repeat(2_000)}`)];
+  it('drops an amount written with the figure and the scale word joined, or in another form of the same characters', () => {
+    const talk = [seg(0, 20, 'Lan', 'Tổng là 120 triệu đồng. Có 12 người dự.')];
+    for (const text of ['Tổng là 12triệu đồng.', 'Tổng là 12-triệu đồng.', 'Tổng là 12, triệu đồng.', 'Tổng là １２ triệu đồng.', 'Tổng là 12 trie\u0302\u0323u đồng.']) expect(kept(talk, text)).toEqual([]);
+  });
+
+  it('stays linear on a long run of number words or of digits and dots that no scale word follows, in a cited line and in the notes, cited at many seconds', () => {
+    // About 1 to 2.5 s each here, the same as the previous `checkEnhanced`: the cost of a long cited text is the per-second scope of #9381, and the amounts add none of their own (the scan is one pass).
+    const runs = ['hai '.repeat(14_000), '1.'.repeat(28_000), '1 '.repeat(28_000)];
+    for (const run of runs) {
+      const talk = [seg(0, 1_000, 'Lan', run), seg(1_000, 1_100, 'Lan', 'Có 12 người dự.')];
+      const lines = Array.from({ length: 20 }, (_, i) => ({ text: 'Có 12 người dự.', seconds: i * 50 }));
+      const inCited = Date.now();
+      keptLines(talk, lines);
+      expect(Date.now() - inCited).toBeLessThan(8000);
+      const inNotes = Date.now();
+      keptLines([seg(0, 1_000, 'Lan', 'Có 12 người dự.')], lines, [run, run, run]);
+      expect(Date.now() - inNotes).toBeLessThan(8000);
+    }
+  }, 60_000);
+
+  it('stays linear on a long cited text and many amounts in the added line', () => {    const talk = [seg(0, 20, 'Lan', `${'Tổng là 120 triệu đồng, có 12 người dự. '.repeat(2_000)}`)];
     const line = `Tổng là ${Array.from({ length: 200 }, (_, i) => `${i + 1} triệu`).join(', ')}.`;
     const started = Date.now();
     kept(talk, line);

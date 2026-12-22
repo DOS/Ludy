@@ -24,6 +24,8 @@ describe('amountsIn', () => {
     expect(amountsIn('một triệu hai trăm nghìn đồng')).toEqual(['một triệu', 'hai trăm nghìn']);
     expect(amountsIn('1,5 Tỉ và 3 ngàn')).toEqual(['1.5 tỷ', '3 nghìn']);
     expect(amountsIn('Có 12 người, tỷ lệ cao, triệu phú, hai bên')).toEqual([]);
+    expect(amountsIn('12triệu, 12-triệu, 12, triệu, １２ triệu')).toEqual(['12 triệu', '12 triệu', '12 triệu', '12 triệu']);
+    expect(amountsIn('hai '.repeat(20_000))).toEqual([]);
   });
 });
 
