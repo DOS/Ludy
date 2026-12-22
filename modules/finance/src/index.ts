@@ -489,6 +489,19 @@ export { buildVatWorkbook, VAT_RATE_LABELS, VAT_WARNING_LABELS, vatReportDocumen
 export { buildVat01Xml, invoicesWithOtherRateVat, xmlCarryForward, type Vat01XmlOptions, type XmlCarryForwardSource } from './vat-xml.ts';
 export { buildLedgerWorkbook } from './ledger-export.ts';
 export { buildStatementsWorkbook } from './statements-export.ts';
+export {
+  buildInternationalStatementsWorkbook,
+  currencyMinorUnits,
+  currencyMoneyCell,
+  formatCurrencyDecimal,
+  INTL_MIXED_CHARTS_NOTICE,
+  INTL_SIGNATURE_DATE_LINE,
+  INTL_SIGNATURE_HINTS,
+  INTL_SIGNATURE_ROLES,
+  INTL_SIGNATURE_ROW_COUNT,
+  intlDraftNotice,
+  sanitizeSpreadsheetText,
+} from './intl-statements-export.ts';
 export { buildStatementsHtkkXml, type StatementsFiling } from './statements-htkk.ts';
 export * from './domain/statements-htkk-xml.ts';
 export { buildFixedAssetsWorkbook } from './fixed-assets-export.ts';

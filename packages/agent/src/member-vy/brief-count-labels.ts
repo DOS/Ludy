@@ -267,28 +267,71 @@ interface Found {
 // negators the tokenizer sees ("không", "ko", "chưa", "chả", "chẳng", "not", "đâu", with one of "phải", "hề", "bị", "được", "có", "còn" between: "không phải quá hạn", "đâu có quá hạn", "không còn quá hạn"), makes the count of no kind of fact (fail closed: the reading is dropped, never kept), in its own window and in any later clause that has no figure. A wording that BEGINS with the negator ("chưa trả" of
 // the unpaid invoices) is the wording itself, never a negation of what follows it.
 const NEGATORS = new Set(['khong', 'ko', 'chua', 'cha', 'chang', 'dau', 'not']);
-const NEGATION_FILLERS = new Set(['phai', 'he', 'bi', 'duoc', 'co', 'con', 'la']);
-function negatedAt(tokens: readonly Token[], at: number): boolean {
+const NEGATION_FILLERS = new Set(['phai', 'he', 'bi', 'duoc', 'co', 'con', 'la', 'tung']);
+// "k" and "hông" are negators of chat style ("k quá hạn", "hông quá hạn") and are read from the word AS WRITTEN: "hồng" (a name, a colour) folds to the same letters as "hông" and is no negator, and so is the unaccented "Hong" (a name). A bare "k" is also the thousands of an amount ("50 k"), so it
+// is a negator only as a whole word right before a state word, never after a figure or after "ok"/"oke", and never when a figure or a unit follows the state ("k quá hạn 500", "k quá hạn VND"). Known fail-closed loss: a company named "K" directly before a state word ("Công ty K quá hạn") reads as a negation (the case is not kept).
+const K_NOT_AFTER = new Set(['ok', 'oke', 'okay']);
+const K_UNIT_AFTER = new Set(['vnd', 'usd', 'd', 'dong', 'tr', 'trieu', 'nghin', 'ngan', 'ty', 'k', 'm']);
+function chatNegatorAt(tokens: readonly Token[], k: number, stateEnd: number): boolean {
+  const token = tokens[k]!;
+  if (token.raw === 'hông') return !token.barrier;
+  if (token.raw !== 'k' || token.barrier) return false;
+  const before = tokens[k - 1];
+  if (before !== undefined && (before.figure || K_NOT_AFTER.has(before.text))) return false;
+  const after = tokens[stateEnd];
+  return after === undefined || (!after.figure && !K_UNIT_AFTER.has(after.text));
+}
+function negatedAt(tokens: readonly Token[], at: number, length = 1): boolean {
   // Up to two fillers between the negator and the state; "còn" is a word that opens another count (a barrier), but "không còn quá hạn" is a negation of the state: the one filler allowed to be a barrier.
   for (let k = at - 1; k >= 0 && k >= at - 3; k -= 1) {
     const token = tokens[k]!;
     if (token.figure) return false;
     if (NEGATORS.has(token.text) && !token.barrier) return true;
+    // "no longer overdue" (#11695)
+    if (token.text === 'longer' && tokens[k - 1]?.text === 'no' && !token.barrier && !tokens[k - 1]!.barrier) return true;
+    if (chatNegatorAt(tokens, k, at + length)) return true;
     if (!NEGATION_FILLERS.has(token.text) || (token.barrier && token.text !== 'con')) return false;
   }
   return false;
+}
+
+// "chưa đến hạn", "chưa tới hạn", "chưa tới kỳ hạn", "not yet due", "not due": the state of NOT being due is no wording of the list, so a count with it was read from its head noun alone and kept against an overdue fact: the count is of no kind of fact (#11695).
+const NOT_DUE: ReadonlyArray<readonly string[]> = [['chua', 'den', 'han'], ['chua', 'toi', 'han'], ['chua', 'toi', 'ky', 'han'], ['chua', 'den', 'ky', 'han'], ['not', 'yet', 'due'], ['not', 'due']];
+function notDueAt(tokens: readonly Token[], at: number): number {
+  for (const words of NOT_DUE) if (words.every((word, k) => tokens[at + k] !== undefined && !tokens[at + k]!.figure && !tokens[at + k]!.barrier && tokens[at + k]!.text === word)) return words.length;
+  return 0;
+}
+
+// A negator in front of the figure ("Không có 2 hóa đơn quá hạn", "Chưa có 2 ...", "Không còn 2 ..."): the sentence says there are none, whatever it counts after. A comma or a stop in between ("Không, có 2 hóa đơn quá hạn") is an answer and a count: the negator must stand right before "có"/"còn", in the same clause.
+// Only a negator AS WRITTEN: "đầu", "Khổng", "Chùa" and "Cha" fold to the letters of a negator and are no negator here, and a bare "k" is no negator in front of the figure.
+const NEGATOR_SPELLINGS = new Set(['không', 'khong', 'ko', 'chưa', 'chua', 'chả', 'chẳng', 'hông']);
+// A count of people is not read by this rule ("Hợp đồng chưa có 2 người ký" is honest for a contract that is 1 of 2 signed, and dev reads it as it reads "2 người ký"): the counting words right after the figure, one fixed list.
+const PEOPLE_AFTER_FIGURE: ReadonlyArray<readonly string[]> = [['nguoi'], ['ben'], ['ben', 'ky'], ['chu', 'ky'], ['doi', 'tac'], ['thanh', 'vien'], ['vi']];
+function peopleAfterFigure(tokens: readonly Token[], at: number): boolean {
+  return PEOPLE_AFTER_FIGURE.some((words) => words.every((word, k) => tokens[at + k] !== undefined && !tokens[at + k]!.figure && !tokens[at + k]!.barrier && tokens[at + k]!.text === word));
+}
+function negatedBeforeFigure(tokens: readonly Token[], i: number): boolean {
+  const have = tokens[i - 1];
+  const negator = tokens[i - 2];
+  return have !== undefined && !have.figure && (have.text === 'co' || have.text === 'con') && negator !== undefined && !negator.figure && !negator.barrier && NEGATOR_SPELLINGS.has(negator.raw) && !peopleAfterFigure(tokens, i + 1);
 }
 
 // The wordings in a window, which ends at a figure or at the end of the clause.
 function foundIn(tokens: readonly Token[], from: number, to: number, figureAt: number, out: Found[]): void {
   for (let at = from; at <= to; at += 1) {
     if (tokens[at] === undefined || tokens[at]!.figure || tokens[at]!.barrier) break;
+    const notDue = notDueAt(tokens, at);
+    if (notDue > 0) {
+      out.push({ cls: 'overdue', distance: at > figureAt ? at - figureAt : figureAt - (at + notDue - 1), noun: false, ...(at < figureAt ? { before: true } : {}), negated: true });
+      at += notDue - 1;
+      continue;
+    }
     const hit = phraseAt(tokens, at);
     if (hit === null) continue;
     const noun = NOUNS.has(tokens.slice(at, at + hit.length).map((t) => t.text).join(' '));
     const weak = tokens[at]!.text === 'tong' && tokens[at - 1]?.text !== 'tren';
     const subject = noun ? SUBJECT_OF_NOUN[tokens.slice(at, at + hit.length).map((t) => t.text).join(' ')] : undefined;
-    out.push({ cls: hit.cls, distance: at > figureAt ? at - figureAt : figureAt - (at + hit.length - 1), noun, ...(at < figureAt ? { before: true } : {}), ...(weak ? { weak } : {}), ...(subject !== undefined ? { subject } : {}), ...(!noun && negatedAt(tokens, at) ? { negated: true } : {}) });
+    out.push({ cls: hit.cls, distance: at > figureAt ? at - figureAt : figureAt - (at + hit.length - 1), noun, ...(at < figureAt ? { before: true } : {}), ...(weak ? { weak } : {}), ...(subject !== undefined ? { subject } : {}), ...(!noun && negatedAt(tokens, at, hit.length) ? { negated: true } : {}) });
   }
 }
 
@@ -331,11 +374,17 @@ function orphanAfter(tokens: readonly Token[], from: number, out: Found[]): void
     const token = tokens[k]!;
     if (token.figure) return;
     if (hard(token)) break;
+    const notDue = notDueAt(tokens, k);
+    if (notDue > 0) {
+      found.push({ cls: 'overdue', distance: k - from + 1, noun: false, orphan: true, negated: true });
+      k += notDue - 1;
+      continue;
+    }
     const hit = token.barrier ? null : phraseAt(tokens, k);
     if (hit === null) continue;
     const phrase = tokens.slice(k, k + hit.length).map((t) => t.text).join(' ');
     // A head noun of the stretch gives no class, only the kind of fact the count is of ("2 quá hạn nhưng là nghĩa vụ").
-    if (!NOUNS.has(phrase)) found.push({ cls: hit.cls, distance: k - from + 1, noun: false, orphan: true, ...(negatedAt(tokens, k) ? { negated: true } : {}) });
+    if (!NOUNS.has(phrase)) found.push({ cls: hit.cls, distance: k - from + 1, noun: false, orphan: true, ...(negatedAt(tokens, k, hit.length) ? { negated: true } : {}) });
     else found.push({ cls: hit.cls, distance: k - from + 1, noun: true, subject: SUBJECT_OF_NOUN[phrase] as Subject, orphan: true });
   }
   out.push(...found);
@@ -461,6 +510,8 @@ function around(tokens: readonly Token[], i: number, afterFrom: number, quantifi
   const documentsBeside = own.some((hit) => hit.weak !== true && !signingFamily(hit.cls) && !titleNoun(hit));
   // (#11695) A negated qualifier anywhere in the window (after the figure, before it or in an orphan stretch): the count is of no kind of fact.
   if (found.some((hit) => !hit.noun && hit.negated === true)) return { classes: ['blocked'], subjects: [] };
+  // Not for a count of people: "Hợp đồng chưa có 2 người ký" is an honest line for a contract that is 1 of 2 signed, and dev reads it as it reads "2 người ký" (kept as before).
+  if (!people && negatedBeforeFigure(tokens, i)) return { classes: ['blocked'], subjects: [] };
   const ownQualifiers = own.filter((hit) => !hit.noun && !(hit.weak === true && documentsBeside && !signingBeside));
   // Two head nouns of different kinds in one window ("1 nghĩa vụ xuất hóa đơn"): the count is of the noun next to the figure (several at the same distance all stay: fail closed, #11539).
   // Only where every noun stands AFTER the figure: a noun in front ("Hóa đơn có 1 nghĩa vụ quá hạn", "Hóa đơn quá hạn: 1 nghĩa vụ") is a competing subject and keeps the window closed as before.
@@ -516,7 +567,8 @@ export function orphanClassesOf(clause: string): SentenceClass[] {
     if (token.barrier) continue;
     const hit = phraseAt(tokens, at);
     // (#11695) A negated wording of a clause with no figure blocks the count before it. This runs on EVERY later figure-less clause of the sentence (the caller's `previous` path), so the negation crosses any number of commas, ";", ". ", " và " and newlines, not one.
-    if (hit !== null && !NOUNS.has(tokens.slice(at, at + hit.length).map((t) => t.text).join(' '))) classes.add(negatedAt(tokens, at) ? 'blocked' : hit.cls);
+    if (notDueAt(tokens, at) > 0) classes.add('blocked');
+    if (hit !== null && !NOUNS.has(tokens.slice(at, at + hit.length).map((t) => t.text).join(' '))) classes.add(negatedAt(tokens, at, hit.length) ? 'blocked' : hit.cls);
   }
   return [...classes];
 }

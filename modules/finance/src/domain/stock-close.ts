@@ -7,7 +7,14 @@
 import type { StockCostingMethod } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
 import { minorUnits } from './money.ts';
-import { monthFiguresWithLayers, type CostMove, type FifoLayer, type MonthFigures, type OpeningBalance } from './stock-cost.ts';
+import {
+  monthFiguresWithLayers,
+  type CostMove,
+  type FifoLayer,
+  type MonthFigures,
+  type OpeningBalance,
+  type PriorMoveReturnState,
+} from './stock-cost.ts';
 
 // The advisory lock every writer of a move of an entity takes shared and a close takes alone, so a close reads every move that committed before it and none is written meanwhile.
 export const stockMoveLockKey = (orgId: string, legalEntityId: string): string => `ludy_finance.stock_move:${orgId}:${legalEntityId}`;
@@ -30,6 +37,8 @@ export interface CloseItem {
   openingLayers?: readonly FifoLayer[] | undefined;
   // Closed-period unit costs of earlier moves referenced by returns/reversals in `moves`.
   priorMoveUnitCosts?: ReadonlyMap<string, string> | undefined;
+  // Cumulative closed-period returns already booked against earlier moves referenced by returns in `moves`.
+  priorMoveReturns?: ReadonlyMap<string, PriorMoveReturnState> | undefined;
 }
 
 export interface CloseItemFigures extends MonthFigures {
@@ -86,6 +95,9 @@ export function closeMonth(
       ...(item.openingLayers ? { openingLayers: item.openingLayers } : {}),
       ...(item.priorMoveUnitCosts && item.priorMoveUnitCosts.size > 0
         ? { priorMoveUnitCosts: item.priorMoveUnitCosts }
+        : {}),
+      ...(item.priorMoveReturns && item.priorMoveReturns.size > 0
+        ? { priorMoveReturns: item.priorMoveReturns }
         : {}),
     });
     if (res === null) continue;

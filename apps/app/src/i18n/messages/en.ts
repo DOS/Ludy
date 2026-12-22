@@ -27995,6 +27995,12 @@ export const en = {
       contextTotalAssets: 'Total assets: {amount}',
       contextNetIncome: 'Net income for period: {amount}',
       contextCashChange: 'Net change in cash: {amount}',
+      exportExcel: 'Export Excel (.xlsx)',
+      exportPdf: 'Export PDF',
+      exportFile: 'financial-statements-{period}-{org}.xlsx',
+      exportActionsLabel: 'Export financial statements',
+      pdfPrintHint: 'Use your browser Print dialog (Ctrl+P / Cmd+P) and choose "Save as PDF" to save an audit-ready PDF copy.',
+      pdfFallbackNotice: 'Pop-up was blocked, so a printable HTML file was downloaded instead. Open it in your browser and print to PDF.',
     },
   },
   tt58Profile: {

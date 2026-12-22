@@ -36,7 +36,7 @@ import { postJournalVoucher } from './journal-voucher.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday, dateLabel, periodLockedThrough } from './period-lock.ts';
 import { readStockCostingMethod } from './stock-costing.ts';
-import { closedMonths, costOf, movesUpTo, resolvePriorMoveUnitCosts } from './stock-report.ts';
+import { closedMonths, costOf, movesUpTo, resolvePriorMoveContext } from './stock-report.ts';
 
 const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const CLOSERS: readonly MemberRole[] = ['owner', 'admin'];
@@ -101,7 +101,7 @@ async function build(ctx: QueryContext, month: string, legalEntityId: string): P
     orgBookCurrency(ctx),
     booksOn(ctx, legalEntityId, monthEnd(month)),
   ]);
-  const priorCostsByItem = await resolvePriorMoveUnitCosts(
+  const priorCtx = await resolvePriorMoveContext(
     ctx,
     moves.filter((m) => m.move_date >= gapFrom),
     bookCurrency,
@@ -111,7 +111,8 @@ async function build(ctx: QueryContext, month: string, legalEntityId: string): P
   const closeItems: CloseItem[] = items.map((item) => {
     const snapshot = closed.snapshots.get(item.id);
     const openingLayers = method === 'fifo' ? closed.layers.get(item.id) : undefined;
-    const priorForItem = priorCostsByItem.get(item.id);
+    const priorForItem = priorCtx.unitCostsByItem.get(item.id);
+    const priorReturnsForItem = priorCtx.returnsByItem.get(item.id);
     return {
       itemId: item.id,
       code: item.code,
@@ -122,6 +123,7 @@ async function build(ctx: QueryContext, month: string, legalEntityId: string): P
       ...(snapshot ? { opening: { quantity: snapshot.closing_quantity, value: snapshot.closing_value } } : {}),
       ...(openingLayers ? { openingLayers } : {}),
       ...(priorForItem && priorForItem.size > 0 ? { priorMoveUnitCosts: priorForItem } : {}),
+      ...(priorReturnsForItem && priorReturnsForItem.size > 0 ? { priorMoveReturns: priorReturnsForItem } : {}),
     };
   });
   const result = closeMonth(closeItems, month, method, bookCurrency, cogsAccount);
