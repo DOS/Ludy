@@ -39,7 +39,7 @@ describe('a written amount of an added line must be one the cited lines or the n
 
   it('drops an amount written with the figure and the scale word joined, or in another form of the same characters', () => {
     const talk = [seg(0, 20, 'Lan', 'Tổng là 120 triệu đồng. Có 12 người dự.')];
-    for (const text of ['Tổng là 12triệu đồng.', 'Tổng là 12-triệu đồng.', 'Tổng là １２ triệu đồng.', 'Tổng là 12 trie\u0302\u0323u đồng.']) expect(kept(talk, text)).toEqual([]);
+    for (const text of ['Tổng là 12triệu đồng.', 'Tổng là 12-triệu đồng.', 'Tổng là 12–triệu đồng.', 'Tổng là １２ triệu đồng.', 'Tổng là 12 trie\u0302\u0323u đồng.']) expect(kept(talk, text)).toEqual([]);
   });
 
   it('drops an amount whose scale word or figure carries an invisible character or a combining mark', () => {

@@ -29,6 +29,15 @@ describe('amountsIn', () => {
     expect(amountsIn('Tháng 12, triệu người dùng. Năm 2025, triệu khách hàng. Thứ hai, triệu phú. Trong năm, triệu người. 12 - triệu')).toEqual([]);
     // A word that only shares the letters of a scale word is no scale word.
     expect(amountsIn('12 tí, 12 tỉnh, 12 ti vi, 12 tri')).toEqual([]);
+    expect(amountsIn('12 ngần, 12 ngằn')).toEqual([]);
+    expect(amountsIn('12 ngàn, 12 nghìn\u0331, 12 triệu\u0307')).toEqual(['12 nghìn', '12 nghìn', '12 triệu']);
+    // Every dash that touches both the figure and the scale word joins them.
+    expect(amountsIn('12-triệu, 12\u2010triệu, 12\u2011triệu, 12\u2012triệu, 12–triệu, 12—triệu, 12\u2212triệu')).toEqual(Array.from({ length: 7 }, () => '12 triệu'));
+    // A filler that draws as a blank is a space.
+    for (const f of ['\u115F', '\u1160', '\u3164', '\uFFA0']) {
+      expect(amountsIn(`12 triệu${f}đồng`)).toEqual(['12 triệu']);
+      expect(amountsIn(`1${f}2 triệu`)).toEqual(['2 triệu']);
+    }
     expect(amountsIn('constructor 12 constructor, hasOwnProperty 3 toString')).toEqual([]);
     expect(amountsIn('hai '.repeat(20_000))).toEqual([]);
   });
