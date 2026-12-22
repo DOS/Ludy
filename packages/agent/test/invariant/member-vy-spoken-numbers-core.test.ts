@@ -157,6 +157,12 @@ const CHANGED: ReadonlyArray<readonly [sentence: string, cited: string]> = [
   ['Doanh thu năm tỷ.', 'Thứ năm tỉ\u0301 giá tăng mạnh.'],
   ['Doanh thu năm tỷ.', 'Thứ năm tỉ\u0300 giá tăng mạnh.'],
   ['Doanh thu năm tỷ.', 'Thứ năm tỉ \ufe0f giá tăng mạnh.'],
+  // a selector or a combining mark GLUED to the word that goes on is part of that word, no end of the number
+  ['Có năm tỷ.', 'Có năm tỉ\ufe0fhai trăm'],
+  ['Có năm tỷ.', 'Có năm tỉ\u0301ba'],
+  ['Có năm tỷ.', 'Có năm tỉ\u0301năm'],
+  ['Có 5 tỷ.', 'Có năm tỉ\ufe0fhai trăm'],
+  ['Có 5 tỷ.', 'Có năm tỉ\u0301ba'],
   ['Doanh thu hai tỷ.', 'Thứ hai tỉ \u2800lệ tăng.'],
   ['Doanh thu năm tỷ.', 'Thứ năm tỉ\u3164 giá tăng mạnh.'],
   ['Doanh thu hai tỷ.', 'Thứ hai tỉ \u3164lệ tăng.'],
