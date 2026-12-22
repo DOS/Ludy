@@ -239,9 +239,9 @@ suite('Accounting Partner Connect security invariants (#11699, ADR-0070)', () =>
     adminUrl = dbBase.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, dbIds, { app: 'test-app-pw', worker: 'test-worker-pw' });
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const appUrl = new URL(adminUrl);
-    appUrl.username = dbIds.roles.app;
+    appUrl.username = dbIds.roleName('ludy_app');
     appUrl.password = 'test-app-pw';
     pool = createDbPool({ connectionString: appUrl.toString(), max: 8 }, dbIds);
     const db = createDb(pool);
