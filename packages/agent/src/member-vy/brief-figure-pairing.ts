@@ -148,9 +148,9 @@ const HONEST_SHAPES: readonly RegExp[] = [
   /^(?:có |còn )?\d{1,4} (?:nghĩa vụ|hóa đơn)(?: (?:quá hạn|chờ xử lý|chờ|mở|chưa trả))?$/u,
   /^(?:có |còn )\d{1,4} (?:quá hạn|chờ xử lý|chờ|mở|chưa trả)(?:, | nhưng )(?:đều )?là (?:nghĩa vụ|hóa đơn)$/u,
 ];
-const FACT_LABEL = /^(?:Customer receivable|Supplier payable|eSign contract|Confirmed obligation) for [^:\n]{1,120}:/u;
 export function honestShape(sentenceText: string, citedTexts: readonly string[]): boolean {
-  if (citedTexts.filter((cited) => FACT_LABEL.test(cited)).length !== 1) return false;
+  // The labelled facts are counted by the reader's own predicate (the one that gives a text its labels), not by a pattern of the kind: a text the reader labels always counts.
+  if (citedTexts.filter((cited) => base.labelledFactOf(withoutDays(cited)) !== null).length !== 1) return false;
   const text = sentenceText.normalize('NFC').trim().toLowerCase().replace(/[.!?]+$/u, '').replace(/\s+/gu, ' ');
   return HONEST_SHAPES.some((shape) => shape.test(text));
 }
