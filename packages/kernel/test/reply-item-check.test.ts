@@ -681,5 +681,36 @@ describe('reply-item-check (#6821)', () => {
       expect(res.checkStatus, phrase).toBe('mismatch');
       expect(res.blocked, phrase).toBe(true);
     }
+
+    // 20. Bare thousands-grouped price ("Dạ 199.000 ạ") fails closed cited & uncited; spaced `đ` ("Cốc chỉ 250,000 đ")
+    // never verifies against stock; unpunctuated trailing question never suppresses zero-stock claim; durations after
+    // "còn" ("Chương trình còn 3 ngày ạ") and non-cue percentages ("100% nguyên chất") do NOT falsely block.
+    const bareGroupedUncited = await evaluateReplyItemGrounding('Dạ 199.000 ạ', undefined, fullCatalogQuery);
+    expect(bareGroupedUncited.checkStatus).toBe('missing_source');
+    expect(bareGroupedUncited.blocked).toBe(true);
+
+    const bareGroupedCited = await evaluateReplyItemGrounding('Dạ 199.000 ạ', [COFFEE_ID], fullCatalogQuery);
+    expect(bareGroupedCited.checkStatus).toBe('mismatch');
+    expect(bareGroupedCited.blocked).toBe(true);
+
+    const highStockCup: VerifiedReplyItemSource = { id: CUP_ID, sku: 'COC-01', name: 'Cốc', unit: 'cái', onHand: '250', lastSoldPrice: '50000', currency: 'VND' };
+    const spacedDongPrice = checkReplyItemFigures('Cốc chỉ 250,000 đ ạ.', [highStockCup]);
+    expect(spacedDongPrice.status).toBe('mismatch');
+
+    const unpunctuatedQuestionZero = await evaluateReplyItemGrounding(
+      'Cốc vẫn còn hàng ạ anh lấy mấy cái?',
+      [CUP_ID],
+      fullCatalogQuery,
+    );
+    expect(unpunctuatedQuestionZero.checkStatus).toBe('mismatch');
+    expect(unpunctuatedQuestionZero.blocked).toBe(true);
+
+    const promoDuration = await evaluateReplyItemGrounding('Chương trình còn 3 ngày ạ.', undefined, fullCatalogQuery);
+    expect(promoDuration.checkStatus).toBe('not_applicable');
+    expect(promoDuration.blocked).toBe(false);
+
+    const citedPercentOk = checkReplyItemFigures('Cà phê Arabica 500g 100% nguyên chất, giá 250.000đ ạ.', [COFFEE]);
+    expect(citedPercentOk.status).toBe('verified');
+    expect(citedPercentOk.checkedCount).toBe(1);
   });
 });

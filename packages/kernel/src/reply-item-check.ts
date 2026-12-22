@@ -826,8 +826,7 @@ function extractFiguresFromClause(
       if (
         !isItemUnit &&
         (DURATION_UNITS.has(suffixLower) || DURATION_UNITS.has(suffixFolded)) &&
-        !PRICE_CONTEXT_BEFORE_RE.test(before) &&
-        !STOCK_CONTEXT_BEFORE_RE.test(before)
+        !PRICE_CONTEXT_BEFORE_RE.test(before)
       ) {
         continue;
       }
@@ -875,8 +874,7 @@ function extractFiguresFromClause(
       !itemUnits.has(nextWordLower) &&
       !itemUnitsFolded.has(nextWordFolded) &&
       (DURATION_UNITS.has(nextWordLower) || DURATION_UNITS.has(nextWordFolded)) &&
-      !PRICE_CONTEXT_BEFORE_RE.test(before) &&
-      !STOCK_CONTEXT_BEFORE_RE.test(before)
+      !PRICE_CONTEXT_BEFORE_RE.test(before)
     ) {
       continue;
     }
@@ -912,10 +910,11 @@ function extractFiguresFromClause(
       continue;
     }
 
-    const candidates = tokenCandidates(numPart, isPriceBefore);
+    const isPrice = (isPriceBefore && !isUnitAfter) || trailingCurrency !== null;
+    const candidates = tokenCandidates(numPart, isPriceBefore || trailingCurrency === 'VND');
     if (candidates.length === 0) continue;
 
-    if (isPriceBefore && !isUnitAfter) {
+    if (isPrice) {
       out.push({
         raw,
         start: idx,
@@ -1014,19 +1013,26 @@ function extractFiguresFromClause(
     }
   }
 
-  // Catch non-negated qualitative availability claims (`còn hàng`, `có sẵn`, `in stock`, and diacritic-strict bare
-  // `vẫn còn ạ` / `còn nhiều ạ`), scoping question exemptions ONLY to the comma-delimited segment ending in `?`.
-  const isQuestionSegmentAt = (start: number, end: number): boolean => {
+  // Catch non-negated qualitative availability claims (`còn hàng`, `có hàng`, `có sẵn`, `in stock`, and diacritic-strict
+  // bare `vẫn còn ạ` / `còn nhiều ạ`), exempting ONLY when the availability phrase itself is being asked as a question
+  // (e.g. "còn hàng không?", "is it in stock?"), never when an unrelated follow-up question ends the clause
+  // ("Cốc vẫn còn hàng ạ anh lấy mấy cái?").
+  const isAvailabilityAskedAsQuestion = (start: number, end: number): boolean => {
+    const afterClaim = clause.slice(end, Math.min(clause.length, end + 24));
+    if (/^\s*(?:không|khong|ko|k|chưa|chua|vậy|vay|nhỉ|nhi|ạ)?\s*\?/iu.test(afterClaim)) return true;
     const segStart = clause.lastIndexOf(',', start) + 1;
     const nextComma = clause.indexOf(',', end);
     const segEnd = nextComma === -1 ? clause.length : nextComma;
-    return /\?\s*$/.test(clause.slice(segStart, segEnd).trim());
+    const seg = clause.slice(segStart, segEnd).trim();
+    if (!/\?\s*$/.test(seg)) return false;
+    const beforeClaimFolded = foldDiacritics(clause.slice(segStart, start)).toLowerCase();
+    return /\b(?:cho\s+hoi|co\s+phai|is\s+it|are\s+there|do\s+you\s+have|check\s+if)\b/.test(beforeClaimFolded);
   };
 
   for (const claim of cleaned.matchAll(IN_STOCK_CLAIM_RE)) {
     const start = claim.index ?? 0;
     const end = start + claim[0].length;
-    if (isQuestionSegmentAt(start, end)) continue;
+    if (isAvailabilityAskedAsQuestion(start, end)) continue;
     const beforeFolded = foldDiacritics(cleaned.slice(Math.max(0, start - 48), start));
     const localBefore = beforeFolded.split(/[,;.\n!?]/).at(-1) ?? '';
     if (NEGATION_BEFORE_PROMISE_RE.test(localBefore)) continue;
@@ -1057,7 +1063,7 @@ function extractFiguresFromClause(
       const start = bareClaim.index ?? 0;
       const end = start + bareClaim[0].length;
       if (out.some((f) => start < f.end && end > f.start)) continue;
-      if (isQuestionSegmentAt(start, end)) continue;
+      if (isAvailabilityAskedAsQuestion(start, end)) continue;
       const beforeFolded = foldDiacritics(cleaned.slice(Math.max(0, start - 48), start));
       const localBefore = beforeFolded.split(/[,;.\n!?]/).at(-1) ?? '';
       if (NEGATION_BEFORE_PROMISE_RE.test(localBefore)) continue;
@@ -1292,6 +1298,9 @@ export function checkReplyItemFigures(
         }
       }
 
+      if (fig.kind === 'unrecognized' && !fig.cueDriven) {
+        continue;
+      }
       if (
         exemptions?.allowNonItemMoney &&
         fig.nonItemMoneyContext &&
@@ -1587,17 +1596,18 @@ export async function evaluateReplyItemGrounding(
             };
           }
         } else {
-          // No item named: fail closed on any unexempt price figure, stock count, qualitative in-stock claim,
-          // cue-driven unrecognized/spelled-out token, or cued/per-unit bare price ("Dạ 199.000 một túi ạ"),
-          // while letting ordinary non-item replies (business hours, distances like "cách 5km", hotlines, bank accounts) pass.
+          // No item named: fail closed on any unexempt price figure, thousands-grouped bare price ("Dạ 199.000 ạ"),
+          // stock count, qualitative in-stock claim, cue-driven unrecognized/spelled-out token, or cued/per-unit
+          // ungrouped large bare price ("Dạ 199000 một túi ạ"), while letting ordinary non-item replies pass.
           const hasUnexemptPriceOrStock = preClauses.some(({ clauseWords, figures }) =>
             figures.some((fig) => {
               if (isExemptBySavedReply(fig, clauseWords, savedReplyPrices, [])) return false;
               if (fig.kind === 'stock' || fig.kind === 'in_stock_claim') return true;
               if (fig.kind === 'unrecognized') return fig.cueDriven;
               if (fig.kind === 'price') return !fig.nonItemMoneyContext;
-              if (fig.kind === 'bare' && (fig.thousandsGrouped || fig.largeBareNumber)) {
-                return !fig.nonItemMoneyContext && (fig.cueDriven || fig.explicitUnit !== null);
+              if (fig.kind === 'bare') {
+                if (fig.thousandsGrouped) return !fig.nonItemMoneyContext;
+                if (fig.largeBareNumber) return !fig.nonItemMoneyContext && (fig.cueDriven || fig.explicitUnit !== null);
               }
               return false;
             }),
