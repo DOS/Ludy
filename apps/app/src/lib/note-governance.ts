@@ -67,6 +67,23 @@ export function isTeamWikiNote(note: Pick<NoteSummary, 'visibility' | 'editableB
   return note.deletedAt === null && note.visibility === 'org' && note.editableByOrg === true;
 }
 
+const SHORT_SHA256_RE = /^[0-9a-f]{8,64}$/i;
+
+/** Formats the leading 8 hex characters of a valid SHA-256 digest for tamper-evident sign-off badges (#11751). */
+export function formatShortSha256(sha256: string | null | undefined): string | null {
+  if (typeof sha256 !== 'string') return null;
+  const trimmed = sha256.trim().toLowerCase();
+  if (!SHORT_SHA256_RE.test(trimmed)) return null;
+  return trimmed.slice(0, 8);
+}
+
+/** True when an active non-trashed SOP has no current verification stamp (e.g. edited after approval). */
+export function needsSopReapproval(
+  note: Pick<NoteSummary, 'docKind' | 'sopStatus' | 'verifiedAt' | 'deletedAt'>,
+): boolean {
+  return note.deletedAt === null && note.docKind === 'sop' && note.sopStatus === 'active' && !note.verifiedAt;
+}
+
 export function isGovernanceNoteOverdue(
   note: Pick<NoteSummary, 'docKind' | 'sopStatus' | 'reviewDueOn' | 'reviewOverdue' | 'deletedAt'>,
   todayIso?: string,
@@ -282,6 +299,8 @@ export function filterAndSortGovernanceNotes(
           parentPath,
           note.tags.join(' '),
           note.verifiedByName ?? '',
+          note.verifiedSignoffNote ?? '',
+          formatShortSha256(note.verifiedContentSha256) ?? '',
           note.lastEditedByName ?? '',
         ].join(' '),
       );
@@ -382,6 +401,12 @@ export function buildGovernanceCsv(rows: readonly GovernanceRow[], locale: strin
   const lang = csvLocaleKey(locale);
   const includeAck = rows.some((row) => row.ackSummary !== undefined);
   const includeComments = rows.some((row) => row.openCommentCount !== undefined);
+  const includeSignoff = rows.some(
+    (row) =>
+      row.note.verifiedRevision != null ||
+      row.note.verifiedContentSha256 != null ||
+      row.note.verifiedSignoffNote != null,
+  );
 
   const headers =
     lang === 'en'
@@ -399,6 +424,7 @@ export function buildGovernanceCsv(rows: readonly GovernanceRow[], locale: strin
           'Tags',
           ...(includeAck ? ['Read receipts'] : []),
           ...(includeComments ? ['Open comments'] : []),
+          ...(includeSignoff ? ['Signed revision', 'Content SHA-256', 'Sign-off note'] : []),
         ]
       : [
           'Tiêu đề',
@@ -414,6 +440,7 @@ export function buildGovernanceCsv(rows: readonly GovernanceRow[], locale: strin
           'Thẻ',
           ...(includeAck ? ['Xác nhận đã đọc'] : []),
           ...(includeComments ? ['Bình luận mở'] : []),
+          ...(includeSignoff ? ['Bản đã duyệt', 'Mã băm SHA-256', 'Ghi chú ký duyệt'] : []),
         ];
 
   const lines: string[] = [headers.map(escapeCsvCell).join(',')];
@@ -447,6 +474,13 @@ export function buildGovernanceCsv(rows: readonly GovernanceRow[], locale: strin
     }
     if (includeComments) {
       cells.push(row.openCommentCount !== undefined ? String(row.openCommentCount) : '');
+    }
+    if (includeSignoff) {
+      cells.push(
+        row.note.verifiedRevision != null ? String(row.note.verifiedRevision) : '',
+        row.note.verifiedContentSha256 ?? '',
+        row.note.verifiedSignoffNote ?? '',
+      );
     }
 
     lines.push(cells.map(escapeCsvCell).join(','));
