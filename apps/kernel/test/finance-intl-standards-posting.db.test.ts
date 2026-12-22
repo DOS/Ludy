@@ -78,8 +78,8 @@ suite('International Accounting Standards Slice 3: regime-aware posting engine &
   }
   const withAdmin = <T>(fn: (c: pg.Client) => Promise<T>) => withClient(adminUrl, fn);
 
-  const invoiceXml = (opts: { num: string; currency: string; rate: string; date: string }) => {
-    const xml = FIXTURE.toString('utf8')
+  const invoiceXml = (opts: { num: string; currency: string; rate: string; date: string; sale?: boolean }) => {
+    let xml = FIXTURE.toString('utf8')
       .replace('<SHDon>1234</SHDon>', `<SHDon>${opts.num}</SHDon>`)
       .replace('<NLap>2026-09-15</NLap>', `<NLap>${opts.date}</NLap>`)
       .replace('<DVTTe>VND</DVTTe>', `<DVTTe>${opts.currency}</DVTTe>`)
@@ -92,6 +92,12 @@ suite('International Accounting Standards Slice 3: regime-aware posting engine &
       .replace('<TgTCThue>1800000</TgTCThue>', '<TgTCThue>180</TgTCThue>')
       .replace('<TgTThue>180000</TgTThue>', '<TgTThue>18</TgTThue>')
       .replace('<TgTTTBSo>1980000</TgTTTBSo>', '<TgTTTBSo>198</TgTTTBSo>');
+    if (opts.sale) {
+      xml = xml
+        .replace('<MST>0101234564</MST>', '<MST>__OWN__</MST>')
+        .replace('<MST>0309876546</MST>', '<MST>0101234564</MST>')
+        .replace('<MST>__OWN__</MST>', '<MST>0309876546</MST>');
+    }
     return new TextEncoder().encode(xml);
   };
 
@@ -180,6 +186,14 @@ suite('International Accounting Standards Slice 3: regime-aware posting engine &
       countryCode: 'US',
       localizationPack: 'global',
       baseCurrency: 'USD',
+    });
+    // Set own tax code so sales invoices (seller = 0309876546) are recognized as direction = 'sale'
+    await withAdmin(async (c) => {
+      await c.query('UPDATE ludy_kernel.legal_entity SET tax_code = $1 WHERE org_id = $2 AND id = $3', [
+        '0309876546',
+        orgId,
+        entityId,
+      ]);
     });
 
     // Member is refused from configuring global books (owner/admin only)
@@ -351,6 +365,69 @@ suite('International Accounting Standards Slice 3: regime-aware posting engine &
       ).rows,
     );
     expect(fxLines.map((l) => l.account_code)).toEqual(['2000', '7150', '1010']);
+
+    // 3b. Domestic USD sales invoice -> Dr 1100 (198) / Cr 4000 (180) + Cr 2200 (18)
+    const usdSale = await recordInvoice(
+      'us-sale.xml',
+      invoiceXml({ num: 'USS1', currency: 'USD', rate: '1', date: '2025-03-22', sale: true }),
+    );
+    const usdSaleLines = await withAdmin(async (c) =>
+      (
+        await c.query<{ account_code: string; debit: string; credit: string }>(
+          'SELECT account_code, debit::text, credit::text FROM ludy_finance.journal_line WHERE org_id = $1 AND entry_id = $2 ORDER BY line_no',
+          [orgId, usdSale.journalEntryId],
+        )
+      ).rows,
+    );
+    expect(usdSaleLines.map((l) => l.account_code)).toEqual(['1100', '4000', '2200']);
+    expect(usdSaleLines[0]!.debit).toMatch(/^198(\.0+)?$/);
+    expect(usdSaleLines[1]!.credit).toMatch(/^180(\.0+)?$/);
+    expect(usdSaleLines[2]!.credit).toMatch(/^18(\.0+)?$/);
+
+    // 3c. Foreign EUR sales invoice at rate 1.10 -> settled via bank_credit on 1010 at rate 1.15 -> FX gain on 7050
+    const eurSale = await recordInvoice(
+      'us-eur-sale.xml',
+      invoiceXml({ num: 'EUS1', currency: 'EUR', rate: '1', date: '2025-03-24', sale: true }),
+      '1.10',
+    );
+    const customerPartyId = await withAdmin(async (c) =>
+      (await c.query<{ party_id: string }>('SELECT party_id FROM ludy_finance.purchase_document WHERE org_id = $1 AND id = $2', [orgId, eurSale.documentId])).rows[0]!.party_id,
+    );
+    const { proposalId: fxGainPropId } = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      {
+        command: 'finance.voucher.record',
+        input: {
+          type: 'bank_credit',
+          date: '2025-03-26',
+          cashAccount: '1010',
+          partyId: customerPartyId,
+          description: 'Receive EUR customer invoice with FX gain',
+          lines: [
+            {
+              account: '1100',
+              amount: '227.7',
+              fxSettlement: { documentId: eurSale.documentId, foreignAmount: '198', exchangeRate: '1.15' },
+            },
+          ],
+        },
+      },
+      { actor: asMfa(memberId), orgId, idempotencyKey: randomUUID() },
+    );
+    const fxGainRes = await rt.execute<{ journalEntryId: string }>(
+      'kernel.proposal.approve',
+      { id: fxGainPropId, revision: 1 },
+      { actor: asMfa(ownerId), orgId, idempotencyKey: randomUUID() },
+    );
+    const fxGainLines = await withAdmin(async (c) =>
+      (
+        await c.query<{ account_code: string; debit: string; credit: string }>(
+          'SELECT account_code, debit::text, credit::text FROM ludy_finance.journal_line WHERE org_id = $1 AND entry_id = $2 ORDER BY line_no',
+          [orgId, fxGainRes.journalEntryId],
+        )
+      ).rows,
+    );
+    expect(fxGainLines.map((l) => l.account_code)).toEqual(['1010', '1100', '7050']);
 
     // 4. Cash payment voucher on 1000 -> Dr 6100 / Cr 1000
     const { proposalId: cashPropId } = await rt.execute<{ proposalId: string }>(
