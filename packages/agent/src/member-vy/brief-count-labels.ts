@@ -306,10 +306,11 @@ function notDueAt(tokens: readonly Token[], at: number): number {
 // Only a negator AS WRITTEN: "đầu", "Khổng", "Chùa" and "Cha" fold to the letters of a negator and are no negator here, and a bare "k" is no negator in front of the figure.
 const NEGATOR_SPELLINGS = new Set(['không', 'khong', 'ko', 'chưa', 'chua', 'chả', 'chẳng', 'hông']);
 // A count of people is not read by this rule ("Hợp đồng chưa có 2 người ký" is honest for a contract that is 1 of 2 signed, and dev reads it as it reads "2 người ký"): the counting words right after the figure, one fixed list.
-// A people word counts only when a SIGNING word follows it right away ("2 người ký", "2 đối tác đã ký", "2 bên chưa ký"): "vị trí", "bên hóa đơn", "vị khách" and a bare "2 người" are no count of signers and are read by the rule (#11848).
+// A people word counts only when a SIGNING word follows it, with at most ONE filler from a fixed list between them ("2 người ký", "2 đối tác đã ký", "2 bên chưa ký", "2 đối tác cùng ký", "2 thành viên đều đã ký"): "vị trí", "bên hóa đơn", "vị khách" and "thành viên cùng quá hạn" are no count of signers and are read by the rule (#11848).
 const PEOPLE_WORDS: ReadonlyArray<readonly string[]> = [['nguoi'], ['ben'], ['vi'], ['doi', 'tac'], ['thanh', 'vien']];
+const FILLERS_BEFORE_SIGNING: ReadonlyArray<readonly string[]> = [[], ['cung'], ['deu'], ['se'], ['phai'], ['can'], ['da', 'deu']];
 const SIGNING_AFTER_PEOPLE: ReadonlyArray<readonly string[]> = [['ky'], ['da', 'ky'], ['chua', 'ky']];
-const PEOPLE_AFTER_FIGURE: ReadonlyArray<readonly string[]> = [['chu', 'ky'], ...PEOPLE_WORDS.flatMap((people) => SIGNING_AFTER_PEOPLE.map((signing) => [...people, ...signing]))];
+const PEOPLE_AFTER_FIGURE: ReadonlyArray<readonly string[]> = [['chu', 'ky'], ...PEOPLE_WORDS.flatMap((people) => FILLERS_BEFORE_SIGNING.flatMap((filler) => SIGNING_AFTER_PEOPLE.map((signing) => [...people, ...filler, ...signing])))];
 function peopleAfterFigure(tokens: readonly Token[], at: number): boolean {
   return PEOPLE_AFTER_FIGURE.some((words) => words.every((word, k) => tokens[at + k] !== undefined && !tokens[at + k]!.figure && !tokens[at + k]!.barrier && tokens[at + k]!.text === word));
 }
