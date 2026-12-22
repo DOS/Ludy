@@ -573,4 +573,317 @@ describe('FIFO costing and layer carry-over (#7039)', () => {
       });
     }
   });
+
+  it('tracks cumulative returned cost on partial closed-period returns so rounding never exceeds original issued cost (#11832)', () => {
+    // Month 1 closed FIFO issue of 2 units costing 100 + 101 = 201 VND (avg 100.5).
+    const m1 = monthFiguresWithMoveCosts(
+      [
+        { id: 'm1-p1', date: '2026-10-01', quantity: '1', value: '100' },
+        { id: 'm1-p2', date: '2026-10-02', quantity: '1', value: '101' },
+        { id: 'm1-out', date: '2026-10-05', quantity: '-2', value: null },
+      ],
+      '2026-10',
+      { method: 'fifo', scale: 0 },
+    );
+    expect(m1?.figures).toMatchObject({ outValue: '201', closingQuantity: '0', closingValue: '0' });
+    expect(m1?.moveUnitCosts.get('m1-out')).toBe('100.5');
+
+    // 1) Same-month partial returns (1 + 1) against closed-period 201 VND issue -> 101 + 100 = 201 VND exact (never 202).
+    for (const method of ['fifo', 'moving_average', 'monthly_weighted_average'] as const) {
+      const sameMonth = monthFiguresWithMoveCosts(
+        [
+          { id: 'm2-ret-1', date: '2026-11-05', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-out' },
+          { id: 'm2-ret-2', date: '2026-11-10', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-out' },
+        ],
+        '2026-11',
+        {
+          method,
+          scale: 0,
+          opening: { quantity: '0', value: '0' },
+          priorMoveUnitCosts: m1!.moveUnitCosts,
+        },
+      );
+      expect(sameMonth?.unpricedMove).toBe(false);
+      expect(sameMonth?.figures).toMatchObject({
+        outQuantity: '-2',
+        outValue: '-201',
+        closingQuantity: '2',
+        closingValue: '201',
+      });
+      if (method === 'fifo') {
+        expect(sameMonth?.layers).toEqual([
+          { sourceDate: '2026-11-05', sourceMoveId: 'm2-ret-1', remainingQuantity: '1', unitCost: '101', remainingValue: '101' },
+          { sourceDate: '2026-11-10', sourceMoveId: 'm2-ret-2', remainingQuantity: '1', unitCost: '100', remainingValue: '100' },
+        ]);
+      }
+    }
+
+    // 2) Cross-month partial returns across two open months folded together (Month 2: 101, Month 3: 100 -> 201 exact).
+    for (const method of ['fifo', 'moving_average', 'monthly_weighted_average'] as const) {
+      const multiOpen = foldOpenMonthsWithLayers(
+        [
+          { id: 'm2-ret-1', date: '2026-11-05', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-out' },
+          { id: 'm3-ret-2', date: '2026-12-05', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-out' },
+        ],
+        '2026-12',
+        {
+          method,
+          scale: 0,
+          opening: { quantity: '0', value: '0' },
+          priorMoveUnitCosts: m1!.moveUnitCosts,
+        },
+      );
+      expect(multiOpen.get('2026-11')?.figures).toMatchObject({ outValue: '-101', closingValue: '101' });
+      expect(multiOpen.get('2026-12')?.figures).toMatchObject({ outValue: '-100', closingValue: '201' });
+    }
+
+    // 3) Cross-month partial returns when Month 2 is already closed (seeded via priorMoveReturns): Month 3 posts 100 -> 101 + 100 = 201 exact.
+    for (const method of ['fifo', 'moving_average', 'monthly_weighted_average'] as const) {
+      const m3AfterClosedM2 = monthFiguresWithMoveCosts(
+        [{ id: 'm3-ret-2', date: '2026-12-05', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-out' }],
+        '2026-12',
+        {
+          method,
+          scale: 0,
+          opening: { quantity: '1', value: '101' },
+          ...(method === 'fifo'
+            ? { openingLayers: [{ sourceDate: '2026-11-05', sourceMoveId: 'm2-ret-1', remainingQuantity: '1', unitCost: '101', remainingValue: '101' }] }
+            : {}),
+          priorMoveUnitCosts: m1!.moveUnitCosts,
+          priorMoveReturns: new Map([['m1-out', { returnedQuantity: '1', returnedValue: '101' }]]),
+        },
+      );
+      expect(m3AfterClosedM2?.unpricedMove).toBe(false);
+      expect(m3AfterClosedM2?.figures).toMatchObject({
+        openingQuantity: '1',
+        openingValue: '101',
+        outQuantity: '-1',
+        outValue: '-100',
+        closingQuantity: '2',
+        closingValue: '201',
+      });
+    }
+
+    // 4) 3-way partial returns with repeating fractions (100 / 3 = 33.3333...) across 0, 2, and 3-decimal currencies (VND, USD, KWD).
+    const repeatingUnitCost = money('100').dividedBy(3).toFixed();
+    for (const { scale, step1, step2, step3 } of [
+      { scale: 0, step1: '33', step2: '34', step3: '33' },
+      { scale: 2, step1: '33.33', step2: '33.34', step3: '33.33' },
+      { scale: 3, step1: '33.333', step2: '33.334', step3: '33.333' },
+    ]) {
+      const sameMonth3Way = monthFiguresWithMoveCosts(
+        [
+          { id: 'r1', date: '2026-11-01', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-3' },
+          { id: 'r2', date: '2026-11-02', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-3' },
+          { id: 'r3', date: '2026-11-03', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-3' },
+        ],
+        '2026-11',
+        {
+          method: 'fifo',
+          scale,
+          opening: { quantity: '0', value: '0' },
+          priorMoveUnitCosts: new Map([['m1-3', repeatingUnitCost]]),
+        },
+      );
+      expect(sameMonth3Way?.figures).toMatchObject({ outValue: '-100', closingValue: '100' });
+      expect(sameMonth3Way?.layers.map((l) => l.remainingValue)).toEqual([step1, step2, step3]);
+    }
+
+    // 5) Voiding a partial return resets cumulative tracking so subsequent returns still sum to exact 201 VND.
+    const voidAndReturnAgain = monthFiguresWithMoveCosts(
+      [
+        { id: 'm2-ret-1', date: '2026-11-05', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-out' },
+        { id: 'm2-void-1', date: '2026-11-06', quantity: '-1', value: null, sourceType: 'reversal', reversesMoveId: 'm2-ret-1' },
+        { id: 'm2-ret-2', date: '2026-11-07', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-out' },
+        { id: 'm2-ret-3', date: '2026-11-08', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-out' },
+      ],
+      '2026-11',
+      {
+        method: 'fifo',
+        scale: 0,
+        opening: { quantity: '0', value: '0' },
+        priorMoveUnitCosts: m1!.moveUnitCosts,
+      },
+    );
+    expect(voidAndReturnAgain?.figures).toMatchObject({ outQuantity: '-2', outValue: '-201', closingQuantity: '2', closingValue: '201' });
+    expect(voidAndReturnAgain?.layers.map((l) => l.remainingValue)).toEqual(['101', '100']);
+
+    // 6) Same-day void of a prior-period return followed by a replacement return runs the void first so cumulative rounding stays exact (100 VND).
+    const sameDayVoidAndReplace = monthFiguresWithMoveCosts(
+      [
+        { id: 'm3-ret-new', date: '2026-12-05', quantity: '2', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-3' },
+        { id: 'm3-void-r2', date: '2026-12-05', quantity: '-1', value: null, sourceType: 'reversal', reversesMoveId: 'm2-r2' },
+      ],
+      '2026-12',
+      {
+        method: 'fifo',
+        scale: 0,
+        opening: { quantity: '2', value: '67' },
+        openingLayers: [
+          { sourceDate: '2026-11-01', sourceMoveId: 'm2-r1', remainingQuantity: '1', unitCost: '33', remainingValue: '33' },
+          { sourceDate: '2026-11-02', sourceMoveId: 'm2-r2', remainingQuantity: '1', unitCost: '34', remainingValue: '34' },
+        ],
+        priorMoveUnitCosts: new Map([
+          ['m1-3', repeatingUnitCost],
+          ['m2-r2', '34'],
+        ]),
+        priorMoveReturns: new Map([
+          [
+            'm1-3',
+            {
+              returnedQuantity: '2',
+              returnedValue: '67',
+              priorMoves: [
+                { moveId: 'm2-r1', quantity: '1', value: '33' },
+                { moveId: 'm2-r2', quantity: '1', value: '34' },
+              ],
+            },
+          ],
+        ]),
+      },
+    );
+    expect(sameDayVoidAndReplace?.figures).toMatchObject({ closingQuantity: '3', closingValue: '100', outValue: '-33' });
+
+    // 7) Monthly weighted average: same-month return + void after a prior return nets strictly to 0;
+    //    multi-issue partial returns across open months sum to exact 402 VND (201 + 201).
+    const mwaSameMonthVoid = monthFiguresWithMoveCosts(
+      [
+        { id: 'm3-ret', date: '2026-12-05', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-out' },
+        { id: 'm3-void', date: '2026-12-06', quantity: '-1', value: null, sourceType: 'reversal', reversesMoveId: 'm3-ret' },
+      ],
+      '2026-12',
+      {
+        method: 'monthly_weighted_average',
+        scale: 0,
+        opening: { quantity: '1', value: '101' },
+        priorMoveUnitCosts: m1!.moveUnitCosts,
+        priorMoveReturns: new Map([['m1-out', { returnedQuantity: '1', returnedValue: '101' }]]),
+      },
+    );
+    expect(mwaSameMonthVoid?.figures).toMatchObject({ outQuantity: '0', outValue: '0', closingQuantity: '1', closingValue: '101' });
+
+    const mwaMultiIssue = foldOpenMonthsWithLayers(
+      [
+        { id: 'm2-ret-a', date: '2026-11-05', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-out-a' },
+        { id: 'm2-ret-b', date: '2026-11-06', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-out-b' },
+        { id: 'm3-ret-a', date: '2026-12-05', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-out-a' },
+        { id: 'm3-ret-b', date: '2026-12-06', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-out-b' },
+      ],
+      '2026-12',
+      {
+        method: 'monthly_weighted_average',
+        scale: 0,
+        opening: { quantity: '0', value: '0' },
+        priorMoveUnitCosts: new Map([
+          ['m1-out-a', '100.5'],
+          ['m1-out-b', '100.5'],
+        ]),
+      },
+    );
+    expect(mwaMultiIssue.get('2026-11')?.figures).toMatchObject({ outValue: '-201', closingValue: '201' });
+    expect(mwaMultiIssue.get('2026-12')?.figures).toMatchObject({ outValue: '-201', closingValue: '402' });
+
+    // 8) Legacy replay compatibility reproduces snapshots closed before #11832 (101 + 101 = 202).
+    const legacyReplay = monthFiguresWithMoveCosts(
+      [
+        { id: 'm2-ret-1', date: '2026-11-05', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-out' },
+        { id: 'm2-ret-2', date: '2026-11-10', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-out' },
+      ],
+      '2026-11',
+      {
+        method: 'fifo',
+        scale: 0,
+        opening: { quantity: '0', value: '0' },
+        priorMoveUnitCosts: m1!.moveUnitCosts,
+        legacyPerReturnRounding: true,
+      },
+    );
+    expect(legacyReplay?.figures).toMatchObject({ outValue: '-202', closingValue: '202' });
+
+    // 9) MWA same-month return followed by a later-month return restores exact 201 VND (no 1 VND stranded in COGS).
+    const mwaSameThenLater = foldOpenMonthsWithLayers(
+      [
+        { id: 'm1-out-w', date: '2026-10-05', quantity: '-2', value: null },
+        { id: 'm1-ret-w', date: '2026-10-10', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-out-w' },
+        { id: 'm2-ret-w', date: '2026-11-05', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-out-w' },
+      ],
+      '2026-11',
+      {
+        method: 'monthly_weighted_average',
+        scale: 0,
+        opening: { quantity: '2', value: '201' },
+      },
+    );
+    expect(mwaSameThenLater.get('2026-10')?.figures).toMatchObject({ outValue: '101', closingValue: '100' });
+    expect(mwaSameThenLater.get('2026-11')?.figures).toMatchObject({ outValue: '-101', closingValue: '201' });
+
+    // 10) Legacy replay restores pre-#11832 same-day priority for moving-average closed months (issue before void by id -> 333).
+    const legacyMaSameDay = monthFiguresWithMoveCosts(
+      [
+        { id: 'a-issue', date: '2026-11-05', quantity: '-1', value: null },
+        { id: 'b-void', date: '2026-11-05', quantity: '-1', value: null, sourceType: 'reversal', reversesMoveId: 'm1-ret' },
+      ],
+      '2026-11',
+      {
+        method: 'moving_average',
+        scale: 0,
+        opening: { quantity: '3', value: '400' },
+        priorMoveUnitCosts: new Map([['m1-ret', '200']]),
+        legacyPerReturnRounding: true,
+      },
+    );
+    expect(legacyMaSameDay?.figures).toMatchObject({ outValue: '333', closingValue: '67' });
+
+    // 11) FIFO shortfall return branch records restored (qty, val) in returnTracking so subsequent partial returns stay exact (201 VND).
+    const fifoShortfallReturns = monthFiguresWithMoveCosts(
+      [
+        { id: 'sf-out', date: '2026-11-02', quantity: '-3', value: null },
+        { id: 'sf-ret-1', date: '2026-11-05', quantity: '2', value: null, sourceType: 'manual_return', returnOfMoveId: 'sf-out' },
+        { id: 'sf-ret-2', date: '2026-11-06', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'sf-out' },
+      ],
+      '2026-11',
+      {
+        method: 'fifo',
+        scale: 0,
+        opening: { quantity: '2', value: '201' },
+        openingLayers: [
+          { sourceDate: '2026-10-01', sourceMoveId: 'p1', remainingQuantity: '1', unitCost: '100', remainingValue: '100' },
+          { sourceDate: '2026-10-02', sourceMoveId: 'p2', remainingQuantity: '1', unitCost: '101', remainingValue: '101' },
+        ],
+      },
+    );
+    expect(fifoShortfallReturns?.figures).toMatchObject({ outQuantity: '0', outValue: '0', closingQuantity: '2', closingValue: '201' });
+    expect(fifoShortfallReturns?.returnMoveRecords?.get('sf-ret-1')).toEqual({ linkedId: 'sf-out', quantity: '1', value: '101' });
+    expect(fifoShortfallReturns?.returnMoveRecords?.get('sf-ret-2')).toEqual({ linkedId: 'sf-out', quantity: '1', value: '100' });
+
+    // 12) Voiding a prior FIFO return when stock on hand only partially covers the void (shortfall)
+    //     deducts the full voided return from returnTracking so a subsequent replacement return is priced at 101, never 201.
+    const voidWithShortfall = monthFiguresWithMoveCosts(
+      [
+        { id: 'm3-void', date: '2026-12-02', quantity: '-2', value: null, sourceType: 'reversal', reversesMoveId: 'm2-ret-all' },
+        { id: 'm3-buy', date: '2026-12-05', quantity: '1', value: '900' },
+        { id: 'm3-ret-rep', date: '2026-12-10', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-out' },
+      ],
+      '2026-12',
+      {
+        method: 'fifo',
+        scale: 0,
+        opening: { quantity: '1', value: '900' },
+        openingLayers: [{ sourceDate: '2026-11-20', sourceMoveId: 'm2-p', remainingQuantity: '1', unitCost: '900', remainingValue: '900' }],
+        priorMoveUnitCosts: new Map([['m1-out', '100.5']]),
+        priorMoveReturns: new Map([
+          [
+            'm1-out',
+            {
+              returnedQuantity: '2',
+              returnedValue: '201',
+              priorMoves: [{ moveId: 'm2-ret-all', quantity: '2', value: '201' }],
+            },
+          ],
+        ]),
+      },
+    );
+    expect(voidWithShortfall?.returnMoveRecords?.get('m3-ret-rep')).toEqual({ linkedId: 'm1-out', quantity: '1', value: '101' });
+    expect(voidWithShortfall?.figures).toMatchObject({ closingQuantity: '1', closingValue: '101' });
+  });
 });
