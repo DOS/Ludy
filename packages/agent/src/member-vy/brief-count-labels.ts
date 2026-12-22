@@ -281,7 +281,19 @@ function signingTailOnly(tokens: readonly Token[], from: number): boolean {
   // The RAW spellings: a folded "da", "ky" or "cung" is also "dạ", "kỳ", "cũng". A tail that is not empty must hold the word "ký" itself.
   for (let k = from; k < end; k += 1) {
     const word = tokens[k]!;
-    if (word.figure || !SIGNING_TAIL.has(word.raw)) return false;
+    // A figure after the signing words ("tổng 2 người ký (1 đã ký)") ends this tail only where the stretch after the figure passes the signing allow-list itself; the count of the parenthesis is read on its own (#11539).
+    if (word.figure) return signs && signedStretch(tokens, k + 1, end);
+    if (!SIGNING_TAIL.has(word.raw)) return false;
+    if (word.raw === 'ký') signs = true;
+  }
+  return signs;
+}
+const SIGNED_STRETCH = new Set(['đã', 'đều', 'ký', 'xong', 'rồi']);
+function signedStretch(tokens: readonly Token[], from: number, end: number): boolean {
+  let signs = false;
+  for (let k = from; k < end; k += 1) {
+    const word = tokens[k]!;
+    if (word.figure || !SIGNED_STRETCH.has(word.raw)) return false;
     if (word.raw === 'ký') signs = true;
   }
   return signs;
@@ -330,7 +342,10 @@ function around(tokens: readonly Token[], i: number, afterFrom: number, quantifi
   const titleNoun = (hit: Found): boolean => hit.noun && hit.before === true && people;
   const documentsBeside = own.some((hit) => hit.weak !== true && !signingFamily(hit.cls) && !titleNoun(hit));
   const ownQualifiers = own.filter((hit) => !hit.noun && !(hit.weak === true && documentsBeside && !signingBeside));
-  const ownNouns = own.filter((hit) => hit.noun).map((hit) => hit.cls);
+  // Two head nouns of different kinds in one window ("1 nghĩa vụ xuất hóa đơn"): the count is of the noun next to the figure (several at the same distance all stay: fail closed, #11539).
+  const nounHits = own.filter((hit) => hit.noun);
+  const nearestNoun = Math.min(...nounHits.map((hit) => hit.distance));
+  const ownNouns = (new Set(nounHits.map((hit) => hit.cls)).size > 1 ? nounHits.filter((hit) => hit.distance === nearestNoun) : nounHits).map((hit) => hit.cls);
   const orphans = found.filter((hit) => hit.orphan === true && !hit.noun).map((hit) => hit.cls);
   // The head nouns of an orphan stretch say what the count is of too, whatever the count is about (a count of signers is no count of obligations).
   const orphanSubjects = found.filter((hit) => hit.orphan === true && hit.subject !== undefined).map((hit) => hit.subject as Subject);
@@ -345,7 +360,11 @@ function around(tokens: readonly Token[], i: number, afterFrom: number, quantifi
   if (people && !signingOnly) return { classes: ['blocked'], subjects: [] };
   // A total of people ("tổng 2 người") read as the total of the signers, or a count of people whose title noun is set aside, needs a tail of nothing or of signing words alone with "ký" in it: any other tail is of no kind of fact (fail closed).
   if (people && !near && signingOnly && (own.some((hit) => hit.weak === true) || own.some(titleNoun)) && !signingTailOnly(tokens, afterFrom + peopleWordLength(tokens, afterFrom))) return { classes: ['blocked'], subjects: [] };
-  let subjects = [...new Set([...own.filter((hit) => hit.subject !== undefined && !(titleNoun(hit) && signingOnly)).map((hit) => hit.subject as Subject), ...orphanSubjects])];
+  // Two different head nouns in one window ("1 nghĩa vụ xuất hóa đơn quá hạn"): the count is of the one next to the figure, the other is the object of a verb. Several at the same distance stay (fail closed, #11539).
+  const ownSubjectHits = own.filter((hit) => hit.subject !== undefined && !(titleNoun(hit) && signingOnly));
+  const nearestSubject = Math.min(...ownSubjectHits.map((hit) => hit.distance));
+  const ownSubjects = new Set(ownSubjectHits.map((hit) => hit.subject as Subject));
+  let subjects = [...new Set([...(ownSubjects.size > 1 ? ownSubjectHits.filter((hit) => hit.distance === nearestSubject) : ownSubjectHits).map((hit) => hit.subject as Subject), ...orphanSubjects])];
   const signing = (cls: SentenceClass): boolean => cls === 'signed' || cls === 'signing' || cls === 'all_signed';
   if (quantifier && [...classes].some(signing) && ALL_BEFORE.some((words) => words.every((word, k) => tokens[i - words.length + k]?.text === word && !tokens[i - words.length + k]!.figure))) {
     classes.delete('signed');

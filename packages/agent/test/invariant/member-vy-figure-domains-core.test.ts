@@ -11,6 +11,7 @@ const SIGN_DONE = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cun
 const RECEIVABLE = 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 2 open invoices; 1 overdue; overdue: 8.000.000 VND';
 const OBLIGATION = 'Confirmed obligation for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (value: 120.000.000 VND; 2 pending obligations (1 overdue); Giao bơ trước tám giờ due 2026-12-01)';
 
+const OBLIGATION_TASK = 'Confirmed obligation for Tiệm Bánh Nắng Mai: Hợp đồng bơ (value: 120.000.000 VND; 2 pending obligations (1 overdue); Xuất hóa đơn due 2026-12-01)';
 const OBLIGATION_1 = 'Confirmed obligation for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (value: 120.000.000 VND; 1 pending obligation (1 overdue); Giao bơ trước tám giờ due 2026-12-01)';
 const RECEIVABLE_3_2 = 'Customer receivable for Tiệm Bánh Nắng Mai: 12.000.000 VND; 3 open invoices; 2 overdue; overdue: 8.000.000 VND';
 const PAYABLE_3 = 'Supplier payable for Tiệm Bánh Nắng Mai: 36.500.000 VND; 3 unpaid bills; since 2026-10-02';
@@ -208,6 +209,14 @@ const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = 
   // "tổng" is no excuse for a wrong count of invoices
   ['Khách sạn Biển Xanh có tổng 2 hóa đơn quá hạn.', [RECEIVABLE]],
   ['Khách sạn Biển Xanh có tổng 1 hóa đơn mở.', [RECEIVABLE]],
+  // the second count of a parenthesis after a total of people is read on its own, and a nghĩa vụ with a task noun keeps the count of the noun next to the figure (#11539)
+  ['Hợp đồng có tổng 2 người ký (2 đã ký).', [SIGN]],
+  ['Hợp đồng có tổng 2 người ký (2 chưa ký).', [SIGN]],
+  ['Hợp đồng có tổng 2 người ký (2 chờ ký).', [SIGN]],
+  ['Hợp đồng có tổng 2 người ký (2 sẽ ký).', [SIGN]],
+  ['Hợp đồng có tổng 2 người ký (1 sẽ ký).', [SIGN]],
+  ['Có 2 nghĩa vụ xuất hóa đơn quá hạn.', [OBLIGATION_TASK]],
+  ['Có 1 nghĩa vụ xuất hóa đơn chờ xử lý.', [OBLIGATION_TASK]],
 ];
 
 const reply = (text: string, cites: number[]) => JSON.stringify({ sentences: [{ text, cites }] });
