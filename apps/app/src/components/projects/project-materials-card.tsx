@@ -28,6 +28,7 @@ import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -1728,15 +1729,13 @@ export function ProjectMaterialsCard({
                 htmlFor={`${idPrefix}-return-sync-finance`}
                 className="flex min-h-11 cursor-pointer items-center gap-2 text-xs text-foreground"
               >
-                <input
+                <Checkbox
                   id={`${idPrefix}-return-sync-finance`}
-                  type="checkbox"
                   checked={returnDraft.syncFinanceStock}
-                  onChange={(e) => {
+                  onCheckedChange={(checked) => {
                     returnIdempotencyRef.current.rotate();
-                    setReturnDraft((prev) => ({ ...prev, syncFinanceStock: e.target.checked }));
+                    setReturnDraft((prev) => ({ ...prev, syncFinanceStock: checked === true }));
                   }}
-                  className="size-4 accent-primary"
                   data-testid="material-return-sync-finance-checkbox"
                 />
                 <span>

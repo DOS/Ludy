@@ -751,7 +751,9 @@ describe('@ludy/mod-projects (#2591)', () => {
       } else if (
         command.name === 'projects.roadmap.board.create' ||
         command.name === 'projects.roadmap.board.update' ||
-        command.name === 'projects.change_order.apply'
+        command.name === 'projects.change_order.apply' ||
+        command.name === 'projects.material.issue' ||
+        command.name === 'projects.material.return'
       ) {
         expect(command.risk).toBe('R2');
         expect(command.sideEffect).toBe('internal');

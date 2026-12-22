@@ -304,12 +304,16 @@ suite('Wave 36C Slice 2: Project Materials & Warehouse Stock Consumption Bridge 
     const org = await createOrg(rtNoFinance, asUser(owner.userId), 'Materials Off Org');
     const today = vnToday();
 
-    const proj = await execNoFinance<{ id: string }>(org.orgId, owner.userId, 'projects.project.create', {
-      name: 'Interior Fitout A',
-      billingMode: 'fixed_fee',
-      budgetAmount: '10000000',
-      budgetCurrency: 'VND',
-    });
+    const proj = {
+      id: (
+        await execNoFinance<{ projectId: string }>(org.orgId, owner.userId, 'projects.project.create', {
+          name: 'Interior Fitout A',
+          billingMode: 'fixed_fee',
+          budgetAmount: '10000000',
+          budgetCurrency: 'VND',
+        })
+      ).projectId,
+    };
 
     // Finance catalog reports financeEnabled=false cleanly when Finance is OFF.
     const catalogOff = await queryNoFinance<ProjectMaterialFinanceCatalogResult>(
@@ -527,23 +531,35 @@ suite('Wave 36C Slice 2: Project Materials & Warehouse Stock Consumption Bridge 
     await seedClosedStockPeriod(org.orgId, stockItem.id, '2026-08', '20', '5000000', '250000');
 
     // Create two projects: projA owned by pmMember (VND), projB owned by owner (private, VND), projUsd (USD).
-    const projA = await execFull<{ id: string }>(org.orgId, owner.userId, 'projects.project.create', {
-      name: 'Công trình A',
-      ownerUserId: pmMember.userId,
-      budgetAmount: '10000000',
-      budgetCurrency: 'VND',
-    });
-    const projB = await execFull<{ id: string }>(org.orgId, owner.userId, 'projects.project.create', {
-      name: 'Dự án riêng tư B',
-      visibility: 'private',
-      budgetAmount: '10000000',
-      budgetCurrency: 'VND',
-    });
-    const projUsd = await execFull<{ id: string }>(org.orgId, owner.userId, 'projects.project.create', {
-      name: 'Export Site USD',
-      budgetAmount: '1000',
-      budgetCurrency: 'USD',
-    });
+    const projA = {
+      id: (
+        await execFull<{ projectId: string }>(org.orgId, owner.userId, 'projects.project.create', {
+          name: 'Công trình A',
+          ownerUserId: pmMember.userId,
+          budgetAmount: '10000000',
+          budgetCurrency: 'VND',
+        })
+      ).projectId,
+    };
+    const projB = {
+      id: (
+        await execFull<{ projectId: string }>(org.orgId, owner.userId, 'projects.project.create', {
+          name: 'Dự án riêng tư B',
+          visibility: 'private',
+          budgetAmount: '10000000',
+          budgetCurrency: 'VND',
+        })
+      ).projectId,
+    };
+    const projUsd = {
+      id: (
+        await execFull<{ projectId: string }>(org.orgId, owner.userId, 'projects.project.create', {
+          name: 'Export Site USD',
+          budgetAmount: '1000',
+          budgetCurrency: 'USD',
+        })
+      ).projectId,
+    };
 
     // 1. finance_catalog reads live items, warehouses, onHand=20, unitCost=250000, provisional=true for 2026-09.
     const catalog = await queryFull<ProjectMaterialFinanceCatalogResult>(
@@ -992,15 +1008,19 @@ suite('Wave 36C Slice 2: Project Materials & Warehouse Stock Consumption Bridge 
     expect(onHandAfterProjectReturns).toBe(onHandAfterFinanceRev);
 
     // 12. Retainer month-end console includes net material cost in totalCostAmount & netMarginAmount.
-    const retainerProj = await execFull<{ id: string }>(org.orgId, owner.userId, 'projects.project.create', {
-      name: 'Bảo trì Retainer 2026-10',
-      billingMode: 'retainer',
-      budgetCurrency: 'VND',
-      retainerCadence: 'monthly',
-      retainerFeeAmount: '10000000',
-      retainerFeeCurrency: 'VND',
-      retainerHoursCap: '40',
-    });
+    const retainerProj = {
+      id: (
+        await execFull<{ projectId: string }>(org.orgId, owner.userId, 'projects.project.create', {
+          name: 'Bảo trì Retainer 2026-10',
+          billingMode: 'retainer',
+          budgetCurrency: 'VND',
+          retainerCadence: 'monthly',
+          retainerFeeAmount: '10000000',
+          retainerFeeCurrency: 'VND',
+          retainerHoursCap: '40',
+        })
+      ).projectId,
+    };
     await execFull<ProjectMaterialIssueMutateResult>(org.orgId, owner.userId, 'projects.material.issue', {
       projectId: retainerProj.id,
       sourceKind: 'manual',
