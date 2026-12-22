@@ -2265,7 +2265,16 @@ BEGIN
     pg_catalog.jsonb_agg(
       pg_catalog.jsonb_build_object(
         'id', q.id,
-        'recipientHashPrefix', pg_catalog.left(q.to_hash, 12) || '...',
+        'recipientHashPrefix',
+          pg_catalog.left(
+            pg_catalog.encode(
+              pg_catalog.sha256(
+                pg_catalog.convert_to('ludy.email.suppression.v1|' || v_ak.org_id::text || '|' || q.to_hash, 'UTF8')
+              ),
+              'hex'
+            ),
+            12
+          ) || '...',
         'scope', q.scope,
         'reason', q.reason,
         'createdAt', pg_catalog.to_char(q.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')

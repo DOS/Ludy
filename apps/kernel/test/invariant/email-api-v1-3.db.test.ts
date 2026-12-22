@@ -439,18 +439,16 @@ suite('External Email API v1.3 security invariants (#11819)', () => {
     ).toBe(404);
   });
 
-  it('prevents PII, full-hash, lifted-row, and cross-tenant leakage on GET /api/v1/email/suppressions', async () => {
-    const emailA = 'inv-supp-a@example.com';
+  it('prevents PII, full-hash, lifted-row, and cross-tenant fingerprint correlation on GET /api/v1/email/suppressions', async () => {
+    const sharedEmail = 'inv-supp-shared@example.com';
     const emailALifted = 'inv-supp-lifted@example.com';
-    const emailB = 'inv-supp-b@example.com';
 
     const hashes = await admin(async (c) => {
-      const r = await c.query<{ ha: string; hl: string; hb: string }>(
+      const r = await c.query<{ hs: string; hl: string }>(
         `SELECT
-           ludy_kernel.mail_address_hash($1) AS ha,
-           ludy_kernel.mail_address_hash($2) AS hl,
-           ludy_kernel.mail_address_hash($3) AS hb`,
-        [emailA, emailALifted, emailB],
+           ludy_kernel.mail_address_hash($1) AS hs,
+           ludy_kernel.mail_address_hash($2) AS hl`,
+        [sharedEmail, emailALifted],
       );
       return r.rows[0]!;
     });
@@ -461,9 +459,9 @@ suite('External Email API v1.3 security invariants (#11819)', () => {
          VALUES
            ($1, $2, 'all', 'complaint'),
            ($1, $3, 'all', 'manual'),
-           ($4, $5, 'all', 'hard_bounce')
+           ($4, $2, 'all', 'hard_bounce')
          ON CONFLICT DO NOTHING`,
-        [orgA.orgId, hashes.ha, hashes.hl, orgB.orgId, hashes.hb],
+        [orgA.orgId, hashes.hs, hashes.hl, orgB.orgId],
       );
       await c.query(
         `UPDATE ludy_kernel.mail_suppression
@@ -474,6 +472,10 @@ suite('External Email API v1.3 security invariants (#11819)', () => {
         [orgA.orgId, hashes.hl, ownerA.userId],
       );
     });
+
+    const expectedPrefixA = `${sha256Hex(`ludy.email.suppression.v1|${orgA.orgId}|${hashes.hs}`).slice(0, 12)}...`;
+    const expectedPrefixB = `${sha256Hex(`ludy.email.suppression.v1|${orgB.orgId}|${hashes.hs}`).slice(0, 12)}...`;
+    expect(expectedPrefixA).not.toBe(expectedPrefixB);
 
     const resA = await apiGet('/api/v1/email/suppressions', `Bearer ${readOnlySecret}`);
     expect(resA.status).toBe(200);
@@ -497,10 +499,10 @@ suite('External Email API v1.3 security invariants (#11819)', () => {
       'recipientHashPrefix',
       'scope',
     ]);
-    expect(bodyA.suppressions[0]!.recipientHashPrefix).toBe(`${hashes.ha.slice(0, 12)}...`);
+    expect(bodyA.suppressions[0]!.recipientHashPrefix).toBe(expectedPrefixA);
 
     const rawA = JSON.stringify(bodyA);
-    for (const secret of [emailA, emailALifted, emailB, hashes.ha, hashes.hl, hashes.hb]) {
+    for (const secret of [sharedEmail, emailALifted, hashes.hs, hashes.hl, `${hashes.hs.slice(0, 12)}...`, expectedPrefixB]) {
       expect(rawA).not.toContain(secret);
     }
 
@@ -512,8 +514,11 @@ suite('External Email API v1.3 security invariants (#11819)', () => {
       total: number;
     };
     expect(bodyB.total).toBe(1);
-    expect(bodyB.suppressions[0]!.recipientHashPrefix).toBe(`${hashes.hb.slice(0, 12)}...`);
-    expect(JSON.stringify(bodyB)).not.toContain(hashes.ha.slice(0, 12));
+    expect(bodyB.suppressions[0]!.recipientHashPrefix).toBe(expectedPrefixB);
+    // Same suppressed recipient in Org A and Org B MUST produce distinct org-domain-separated prefixes.
+    expect(bodyB.suppressions[0]!.recipientHashPrefix).not.toBe(bodyA.suppressions[0]!.recipientHashPrefix);
+    expect(JSON.stringify(bodyB)).not.toContain(expectedPrefixA);
+    expect(JSON.stringify(bodyB)).not.toContain(`${hashes.hs.slice(0, 12)}...`);
   });
 
   it('enforces terminal API key revocation across rotation chains (cancels scheduled mail, refunds quota, stops dispatch)', async () => {

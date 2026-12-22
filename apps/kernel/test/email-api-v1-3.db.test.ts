@@ -1374,14 +1374,32 @@ SUITE('External Email API v1.3 (send-batch, sendAt/cancel, tags, GET suppression
       expect(item.recipientHashPrefix).toMatch(/^[0-9a-f]{12}\.\.\.$/);
     }
 
+    const orgScopedPrefix = (orgId: string, toHash: string) =>
+      `${sha256Hex(`ludy.email.suppression.v1|${orgId}|${toHash}`).slice(0, 12)}...`;
+    const prefixA1 = orgScopedPrefix(orgA.orgId, hashA1);
+    const prefixA2 = orgScopedPrefix(orgA.orgId, hashA2);
+    const prefixALifted = orgScopedPrefix(orgA.orgId, hashALifted);
+    const prefixB = orgScopedPrefix(orgB.orgId, hashB);
+
     const prefixes = listBody.suppressions.map((s) => s.recipientHashPrefix);
-    expect(prefixes).toContain(`${hashA1.slice(0, 12)}...`);
-    expect(prefixes).toContain(`${hashA2.slice(0, 12)}...`);
-    expect(prefixes).not.toContain(`${hashALifted.slice(0, 12)}...`);
-    expect(prefixes).not.toContain(`${hashB.slice(0, 12)}...`);
+    expect(prefixes).toContain(prefixA1);
+    expect(prefixes).toContain(prefixA2);
+    expect(prefixes).not.toContain(prefixALifted);
+    expect(prefixes).not.toContain(prefixB);
 
     const rawText = JSON.stringify(listBody);
-    for (const forbidden of [emailA1, emailA2, emailALifted, emailB, hashA1, hashA2, hashALifted, hashB]) {
+    for (const forbidden of [
+      emailA1,
+      emailA2,
+      emailALifted,
+      emailB,
+      hashA1,
+      hashA2,
+      hashALifted,
+      hashB,
+      `${hashA1.slice(0, 12)}...`,
+      `${hashA2.slice(0, 12)}...`,
+    ]) {
       expect(rawText).not.toContain(forbidden);
     }
 
@@ -1397,7 +1415,7 @@ SUITE('External Email API v1.3 (send-batch, sendAt/cancel, tags, GET suppression
     };
     expect(filteredBody.total).toBe(1);
     expect(filteredBody.suppressions[0]).toMatchObject({
-      recipientHashPrefix: `${hashA2.slice(0, 12)}...`,
+      recipientHashPrefix: prefixA2,
       scope: 'marketing',
       reason: 'unsubscribe_all',
     });
@@ -1422,6 +1440,6 @@ SUITE('External Email API v1.3 (send-batch, sendAt/cancel, tags, GET suppression
       total: number;
     };
     expect(orgBBody.total).toBe(1);
-    expect(orgBBody.suppressions[0]!.recipientHashPrefix).toBe(`${hashB.slice(0, 12)}...`);
+    expect(orgBBody.suppressions[0]!.recipientHashPrefix).toBe(prefixB);
   });
 });
