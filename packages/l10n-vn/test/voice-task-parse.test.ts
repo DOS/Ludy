@@ -268,6 +268,39 @@ describe('parseVoiceTaskTranscript (#11627)', () => {
     });
     expect(noHijackBan.projectHint).toBeNull();
     expect(noHijackBan.suggestedTarget).toBe('todo');
+
+    // Pure-ASCII Vietnamese words ("cho") inside an accented transcript must NOT match accented candidates ("Chợ")
+    const choCandidate = [{ id: '99999999-9999-4999-8999-999999999999', name: 'Chợ' }];
+    const noHijackChoList = parseVoiceTaskTranscript('Gửi báo giá cho khách', {
+      now: NOW_VN,
+      timezone: 'Asia/Ho_Chi_Minh',
+      lists: choCandidate,
+    });
+    expect(noHijackChoList.listHint).toBeNull();
+    const noHijackChoProject = parseVoiceTaskTranscript('Gửi báo giá cho khách', {
+      now: NOW_VN,
+      timezone: 'Asia/Ho_Chi_Minh',
+      projects: choCandidate,
+    });
+    expect(noHijackChoProject.projectHint).toBeNull();
+    expect(noHijackChoProject.suggestedTarget).toBe('todo');
+
+    // Unmatched /List token stays intact in both title and projectTitle
+    const unmatchedSlash = parseVoiceTaskTranscript('Mua vật tư /xưởng', {
+      now: NOW_VN,
+      timezone: 'Asia/Ho_Chi_Minh',
+      lists: LISTS,
+    });
+    expect(unmatchedSlash.listHint).toBeNull();
+    expect(unmatchedSlash.title).toContain('/xưởng');
+    expect(unmatchedSlash.projectTitle).toContain('/xưởng');
+
+    // Lead-in text between explicit checklist cue and "1." is preserved in checklist
+    const cueLeadIn = parseVoiceTaskTranscript(
+      'Mở cửa hàng gồm các bước: chuẩn bị mặt bằng 1. Kiểm kho 2. Gọi thợ',
+      { now: NOW_VN, timezone: 'Asia/Ho_Chi_Minh', locale: 'vi' },
+    );
+    expect(cueLeadIn.checklist).toEqual(['chuẩn bị mặt bằng', 'Kiểm kho', 'Gọi thợ']);
   });
 
   it('supports diacritic-free Vietnamese cues, bullet lists, and Vietnam timezone day rollover', () => {

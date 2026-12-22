@@ -235,6 +235,10 @@ function splitChecklistBody(body: string, explicitCue: boolean): string[] {
   const numberedMatches = collectSequentialNumberedMatches(trimmed, explicitCue);
   if (numberedMatches.length >= 2) {
     const parts: string[] = [];
+    if (explicitCue) {
+      const leading = trimmed.slice(0, numberedMatches[0]!.index ?? 0).trim();
+      if (leading) parts.push(leading);
+    }
     for (let i = 0; i < numberedMatches.length; i += 1) {
       const m = numberedMatches[i]!;
       const start = (m.index ?? 0) + m[0].length;
@@ -397,8 +401,9 @@ function matchCandidateHint(
   }
 
   // Pass 2: best-effort exact candidate name match in text (keeps title intact when no explicit cue).
-  // When the matched transcript slice contains Vietnamese diacritics, require accent-sensitive equality so
-  // unrelated words ("bạn"/"bàn" vs "Bán", "khó" vs "Kho") never hijack target routing.
+  // When the transcript contains any Vietnamese diacritics, require accent-sensitive equality so
+  // ordinary words ("cho" vs "Chợ", "mua" vs "Mùa", "khó" vs "Kho", "bạn" vs "Bán") never hijack routing.
+  const textHasAccents = hasNonAsciiDiacritics(text);
   for (const cand of normalizedCandidates) {
     if (cand.norm.length < 3) continue;
     const wordsPattern = cand.norm.split(' ').map(escapeRegExp).join('[^\\p{L}\\p{N}]+');
@@ -410,7 +415,7 @@ function matchCandidateHint(
     const endIdx = toOrigEnd[endFoldedPos] ?? text.length;
     const matchedText = text.slice(startIdx, endIdx).trim();
     if (
-      hasNonAsciiDiacritics(matchedText) &&
+      (textHasAccents || hasNonAsciiDiacritics(matchedText)) &&
       normalizeAccentSensitive(matchedText) !== normalizeAccentSensitive(cand.name)
     ) {
       continue;
@@ -596,22 +601,23 @@ export function parseVoiceTaskTranscript(
 
   // Match /ListName token from parseTodoQuickAdd against caller's lists when no explicit list hint matched yet
   let finalListHint = listMatch.match;
+  let matchedSlashList = false;
   if (!finalListHint && quick.listName && options.lists && options.lists.length > 0) {
     const targetNorm = normalizeLookup(quick.listName);
     const matched = options.lists.find((l) => normalizeLookup(l.name) === targetNorm);
     if (matched) {
       finalListHint = { id: matched.id, name: matched.name, matchedText: `/${quick.listName}` };
+      matchedSlashList = true;
     }
   }
 
-  let titleCandidate = quick.title;
+  // Keep unmatched /List tokens intact in title (matching quick-add.ts), and always keep /List, #tags, and recurrence in projectTitle
+  const todoStrippedTokens = quick.tokens.filter((t) => t.kind !== 'list' || matchedSlashList);
+  let titleCandidate = buildTitleWithoutSpans(working, todoStrippedTokens);
   const projectStrippedTokens = quick.tokens.filter(
-    (t) => t.kind !== 'recurrence' && t.kind !== 'tag',
+    (t) => t.kind !== 'recurrence' && t.kind !== 'tag' && t.kind !== 'list',
   );
-  let projectTitleCandidate =
-    quick.recurrence !== null || quick.tags.length > 0
-      ? buildTitleWithoutSpans(working, projectStrippedTokens)
-      : quick.title;
+  let projectTitleCandidate = buildTitleWithoutSpans(working, projectStrippedTokens);
   let todoPriority: VoiceTaskTodoPriority = quick.priority ?? 4;
   let projectPriority: VoiceTaskProjectPriority =
     quick.priority !== null ? todoPriorityToProjectPriority(quick.priority) : 'none';
