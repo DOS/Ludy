@@ -349,7 +349,10 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
       text: `Customer receivable${name === '' ? '' : ` for ${name}`}: 12.000.000 VND${other > 0 ? `; +${other} other ${other === 1 ? 'currency' : 'currencies'}` : ''}; ${open} open ${open === 1 ? 'invoice' : 'invoices'}${overdue > 0 ? `; ${overdue} overdue; overdue: 8.000.000 VND; oldest overdue due: 2026-10-30` : ''}; last paid: 2026-09-15`,
       typed: name === '' ? [] : [name],
     });
-    const SHAPES = (n: number) => [`Tổng ${n} hóa đơn mở.`, `Tổng ${n} hóa đơn.`, `Khách có tổng ${n} hóa đơn.`, `Khách còn tổng ${n} hóa đơn mở.`, `khách có tổng ${n} hóa đơn mở`];
+    // both tone-mark spellings of "hóa" ("hoá" puts the mark on the a); the state word "mở" is required
+    const SHAPES = (n: number) => [`Tổng ${n} hóa đơn mở.`, `Tổng ${n} hoá đơn mở.`, `Khách có tổng ${n} hóa đơn mở.`, `Khách còn tổng ${n} hoá đơn mở.`, `khách có tổng ${n} hóa đơn mở`];
+    // a bare total may be read as all invoices, paid ones included, which the brief does not know: dropped
+    const BARE = (n: number) => [`Tổng ${n} hóa đơn.`, `Tổng ${n} hoá đơn.`, `Khách có tổng ${n} hóa đơn.`, `Khách còn tổng ${n} hoá đơn.`];
     const NEAR = (n: number) => [`Tổng ${n} hóa đơn quá hạn.`, `Có tổng ${n} hóa đơn mở.`, `Tổng ${n} hóa đơn chưa trả.`, `Khách có tổng ${n} hóa đơn nợ.`, `Tổng ${n} nghĩa vụ.`, `Tổng ${n} người ký.`, `Khách sạn Biển Xanh có tổng ${n} hóa đơn mở.`, `Tổng ${n} hóa đơn mở, 1 quá hạn.`];
 
     it('keeps the shapes for one cited receivable that holds N open invoices, typed or not', () => {
@@ -363,7 +366,7 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
 
     it('drops the other counts, the wordings that are not the shapes, and every shape for a fact that is not one receivable', () => {
       const fact = receivable('Khách sạn Biển Xanh', 2, 1);
-      for (const text of [...SHAPES(1), ...SHAPES(3), ...NEAR(2)]) expect(briefFiguresPaired(text, [fact.text], [fact.typed]), text).toBe(false);
+      for (const text of [...SHAPES(1), ...SHAPES(3), ...NEAR(2), ...BARE(2)]) expect(briefFiguresPaired(text, [fact.text], [fact.typed]), text).toBe(false);
       // the count of overdue invoices is no total of open invoices
       for (const text of SHAPES(1)) expect(briefFiguresPaired(text, [fact.text], [fact.typed]), text).toBe(false);
       const payable = { text: 'Supplier payable for Công ty Bột Sạch: 36.500.000 VND; 2 unpaid bills; since 2026-10-02', typed: ['Công ty Bột Sạch'] };
