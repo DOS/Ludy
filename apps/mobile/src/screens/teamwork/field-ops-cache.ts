@@ -320,6 +320,8 @@ interface FieldOpsCacheStage {
   v: number;
   gen: number;
   chunks: number;
+  prevGen?: number;
+  prevChunks?: number;
 }
 
 interface VerifiedOrgRecord {
@@ -354,6 +356,15 @@ function isCacheMeta(raw: unknown): raw is FieldOpsCacheMeta {
 function isCacheStage(raw: unknown): raw is FieldOpsCacheStage {
   if (!raw || typeof raw !== 'object') return false;
   const s = raw as Record<string, unknown>;
+  const prevValid =
+    s.prevGen === undefined ||
+    (typeof s.prevGen === 'number' &&
+      Number.isInteger(s.prevGen) &&
+      s.prevGen >= 1 &&
+      typeof s.prevChunks === 'number' &&
+      Number.isInteger(s.prevChunks) &&
+      s.prevChunks >= 1 &&
+      s.prevChunks <= MAX_CHUNKS);
   return (
     s.v === CACHE_VERSION &&
     typeof s.gen === 'number' &&
@@ -362,7 +373,8 @@ function isCacheStage(raw: unknown): raw is FieldOpsCacheStage {
     typeof s.chunks === 'number' &&
     Number.isInteger(s.chunks) &&
     s.chunks >= 1 &&
-    s.chunks <= MAX_CHUNKS
+    s.chunks <= MAX_CHUNKS &&
+    prevValid
   );
 }
 
@@ -842,7 +854,12 @@ export function createTeamworkFieldOpsCache(store: KeyValue): TeamworkFieldOpsCa
     }
     const gens = new Map<number, number>();
     if (meta) gens.set(meta.gen, Math.max(gens.get(meta.gen) ?? 0, meta.chunks));
-    if (stage) gens.set(stage.gen, Math.max(gens.get(stage.gen) ?? 0, stage.chunks));
+    if (stage) {
+      gens.set(stage.gen, Math.max(gens.get(stage.gen) ?? 0, stage.chunks));
+      if (stage.prevGen !== undefined && stage.prevChunks !== undefined) {
+        gens.set(stage.prevGen, Math.max(gens.get(stage.prevGen) ?? 0, stage.prevChunks));
+      }
+    }
     if (gens.size === 0 && highestGen > 0) {
       gens.set(highestGen, MAX_CHUNKS);
     }
@@ -900,7 +917,10 @@ export function createTeamworkFieldOpsCache(store: KeyValue): TeamworkFieldOpsCa
 
     const previous = await readMeta();
     const staged = await readStage();
-    const nextGen = (Math.max(highestGen, previous?.gen ?? 0, staged?.gen ?? 0) % 1_000_000) + 1;
+    const nextGen =
+      (Math.max(highestGen, previous?.gen ?? 0, staged?.gen ?? 0, staged?.prevGen ?? 0) %
+        1_000_000) +
+      1;
     highestGen = nextGen;
 
     const sanitized = sanitizeSnapshot(snapshot);
@@ -908,14 +928,28 @@ export function createTeamworkFieldOpsCache(store: KeyValue): TeamworkFieldOpsCa
     if (!budgetResult) return null;
     const { fitted, chunks } = budgetResult;
 
-    if (staged && staged.gen !== previous?.gen) {
-      await removeChunks(staged.gen, staged.chunks);
+    if (staged) {
+      if (staged.gen !== previous?.gen) {
+        await removeChunks(staged.gen, staged.chunks);
+      }
+      if (
+        staged.prevGen !== undefined &&
+        staged.prevChunks !== undefined &&
+        staged.prevGen !== previous?.gen
+      ) {
+        await removeChunks(staged.prevGen, staged.prevChunks);
+      }
     }
 
+    // Persist BOTH nextGen and retiring previous.gen in STAGE_KEY BEFORE committing META_KEY
+    // so a crash at any point leaves both generations discoverable for cleanup on clear() or next save.
     const nextStage: FieldOpsCacheStage = {
       v: CACHE_VERSION,
       gen: nextGen,
       chunks: chunks.length,
+      ...(previous && previous.gen !== nextGen
+        ? { prevGen: previous.gen, prevChunks: previous.chunks }
+        : {}),
     };
     await store.set(STAGE_KEY, JSON.stringify(nextStage));
 
@@ -925,7 +959,14 @@ export function createTeamworkFieldOpsCache(store: KeyValue): TeamworkFieldOpsCa
 
     if (expectedEpoch !== undefined && expectedEpoch !== clearEpoch) {
       await removeChunks(nextGen, chunks.length);
-      await store.remove(STAGE_KEY);
+      if (previous && previous.gen !== nextGen) {
+        await store.set(
+          STAGE_KEY,
+          JSON.stringify({ v: CACHE_VERSION, gen: previous.gen, chunks: previous.chunks }),
+        );
+      } else {
+        await store.remove(STAGE_KEY);
+      }
       return null;
     }
 
@@ -950,14 +991,6 @@ export function createTeamworkFieldOpsCache(store: KeyValue): TeamworkFieldOpsCa
     await store.set(VERIFIED_ORG_KEY, JSON.stringify(verified));
 
     if (previous && previous.gen !== nextGen) {
-      // Point STAGE_KEY to the retiring generation before deleting its chunks so a crash or failed
-      // removal leaves a pointer that clearUnlocked() and the next save still sweep completely.
-      const retiringStage: FieldOpsCacheStage = {
-        v: CACHE_VERSION,
-        gen: previous.gen,
-        chunks: previous.chunks,
-      };
-      await store.set(STAGE_KEY, JSON.stringify(retiringStage));
       const allRemoved = await removeChunks(previous.gen, previous.chunks);
       if (allRemoved) {
         await store.remove(STAGE_KEY);

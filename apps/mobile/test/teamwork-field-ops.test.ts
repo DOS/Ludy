@@ -22,6 +22,7 @@ import {
 import {
   acceptWorkOrderOnServer,
   auditWorkOrderSubmissionOnServer,
+  checkWorkOrderAmountMismatch,
   compareDecimalStrings,
   computeWorkOrderVatAndGross,
   createCashAdvanceOnServer,
@@ -594,6 +595,29 @@ describe('Pure BigInt decimal-string money & quantity arithmetic (#11749)', () =
     expect(formatQuantityCompact('12.500000')).toBe('12.5');
     expect(formatQuantityCompact('5.000000')).toBe('5');
     expect(parseDecimalToScaledBigInt('not-a-number', 4)).toBeNull();
+
+    // Regression: vendor claim above agreed amount flags mismatch requiring explicit confirmation
+    expect(
+      checkWorkOrderAmountMismatch({
+        agreedAmount: '15000000.0000',
+        claimedAmount: '18000000.0000',
+        acceptedAmount: '15000000',
+      }).hasMismatch,
+    ).toBe(true);
+    expect(
+      checkWorkOrderAmountMismatch({
+        agreedAmount: '15000000.0000',
+        claimedAmount: '15000000.0000',
+        acceptedAmount: '15000000',
+      }).hasMismatch,
+    ).toBe(false);
+    expect(
+      checkWorkOrderAmountMismatch({
+        agreedAmount: '15000000.0000',
+        claimedAmount: '15000000.0000',
+        acceptedAmount: '16000000',
+      }).hasMismatch,
+    ).toBe(true);
   });
 
   it('validates Vietnamese VND thousands separators, currency-aware amounts, quantities, exchange rates, dates, and accounting codes strictly', () => {

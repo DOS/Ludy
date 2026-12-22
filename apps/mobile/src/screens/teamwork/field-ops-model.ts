@@ -279,6 +279,37 @@ export function defaultMaterialSyncStockForReturnKind(
   return returnKind !== 'void';
 }
 
+export interface WorkOrderAmountMismatchCheck {
+  hasMismatch: boolean;
+  agreedAmount: string;
+  claimedAmount: string | null;
+  acceptedAmount: string;
+}
+
+/**
+ * Pure BigInt comparison between agreed, vendor-claimed, and manager-accepted amounts.
+ * Flags any discrepancy so an inflated subcontractor claim can never be silently accepted
+ * without explicit manager confirmation.
+ */
+export function checkWorkOrderAmountMismatch(input: {
+  agreedAmount: string;
+  claimedAmount: string | null | undefined;
+  acceptedAmount: string;
+}): WorkOrderAmountMismatchCheck {
+  const claimed = input.claimedAmount?.trim() || null;
+  const acceptedDiffersAgreed = compareDecimalStrings(input.acceptedAmount, input.agreedAmount, 4) !== 0;
+  const claimedDiffersAgreed =
+    claimed !== null && compareDecimalStrings(claimed, input.agreedAmount, 4) !== 0;
+  const acceptedDiffersClaimed =
+    claimed !== null && compareDecimalStrings(input.acceptedAmount, claimed, 4) !== 0;
+  return {
+    hasMismatch: acceptedDiffersAgreed || claimedDiffersAgreed || acceptedDiffersClaimed,
+    agreedAmount: input.agreedAmount,
+    claimedAmount: claimed,
+    acceptedAmount: input.acceptedAmount,
+  };
+}
+
 /**
  * Best-effort Keychain cache purge when server denies access to a project or tenant scope.
  * Swallows storage errors so a failing Keychain never blocks UI error rendering.

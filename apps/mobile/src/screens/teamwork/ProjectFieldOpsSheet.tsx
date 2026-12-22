@@ -67,6 +67,7 @@ import {
   cashAdvanceProposalStatusLabelKey,
   cashAdvanceStatusLabelKey,
   cashAdvanceStatusTone,
+  checkWorkOrderAmountMismatch,
   computeWorkOrderVatAndGross,
   createCashAdvanceOnServer,
   createFieldOpsActionLock,
@@ -240,6 +241,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
   const [woAcceptCreatePayable, setWoAcceptCreatePayable] = useState(true);
   const [woCreateVendorIfMissing, setWoCreateVendorIfMissing] = useState(true);
   const [woAcceptBillable, setWoAcceptBillable] = useState(false);
+  const [woConfirmAmountDiff, setWoConfirmAmountDiff] = useState(false);
   const [woDecisionNote, setWoDecisionNote] = useState('');
 
   // Cash Advance forms
@@ -502,6 +504,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
     setWoAcceptCreatePayable(true);
     setWoCreateVendorIfMissing(true);
     setWoAcceptBillable(false);
+    setWoConfirmAmountDiff(false);
     setWoDecisionNote('');
     setNewCaOpen(false);
     setCaRecipient('');
@@ -633,13 +636,13 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       return;
     }
     setExpandedWoId(wo.id);
-    setWoAcceptAmount(
-      formatMoneyInputPrefill(wo.latestClaimedAmount ?? wo.agreedAmount, wo.currency, locale),
-    );
+    // Always prefill the agreed contract amount (never the untrusted vendor claimed amount).
+    setWoAcceptAmount(formatMoneyInputPrefill(wo.agreedAmount, wo.currency, locale));
     setWoAcceptVat(wo.vatRate);
     setWoAcceptCreatePayable(financeEnabled && wo.currency === 'VND');
     setWoCreateVendorIfMissing(!wo.hasVendorParty);
     setWoAcceptBillable(false);
+    setWoConfirmAmountDiff(false);
     setWoDecisionNote('');
 
     if (effectiveReadOnly) return;
@@ -699,9 +702,11 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       setFeedback({ tone: 'warn', text: t('teamwork.fieldOps.offlineWriteBlocked') });
       return;
     }
-    const rawNet =
-      woAcceptAmount.trim() ||
-      formatMoneyInputPrefill(wo.latestClaimedAmount ?? wo.agreedAmount, wo.currency, locale);
+    const rawNet = woAcceptAmount.trim();
+    if (!rawNet) {
+      setFeedback({ tone: 'warn', text: t('teamwork.fieldOps.validation.invalidAmount') });
+      return;
+    }
     const amountCheck = validatePositiveMoneyInput(rawNet, wo.currency, {
       maxIntDigits: 12,
       locale,
@@ -711,15 +716,35 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       return;
     }
     const canonicalNet = amountCheck.value;
+    const mismatch = checkWorkOrderAmountMismatch({
+      agreedAmount: wo.agreedAmount,
+      claimedAmount: wo.latestClaimedAmount,
+      acceptedAmount: canonicalNet,
+    });
+    if (mismatch.hasMismatch && !woConfirmAmountDiff) {
+      setFeedback({
+        tone: 'warn',
+        text: t('teamwork.fieldOps.wo.amountMismatchConfirmRequired'),
+      });
+      return;
+    }
     const preview = computeWorkOrderVatAndGross(rawNet, woAcceptVat, wo.currency, locale);
     const displayAmount = formatMoney(preview?.gross ?? canonicalNet, wo.currency, locale);
     const requestPayable = financeEnabled && woAcceptCreatePayable;
     const createVendor = requestPayable && !wo.hasVendorParty && woCreateVendorIfMissing;
+    const confirmBody = mismatch.hasMismatch
+      ? t('teamwork.fieldOps.wo.acceptConfirmBodyMismatch', {
+          title: wo.title,
+          agreed: formatMoney(wo.agreedAmount, wo.currency, locale),
+          claimed: wo.latestClaimedAmount
+            ? formatMoney(wo.latestClaimedAmount, wo.currency, locale)
+            : '-',
+          accepted: formatMoney(canonicalNet, wo.currency, locale),
+          gross: displayAmount,
+        })
+      : t('teamwork.fieldOps.wo.acceptConfirmBody', { title: wo.title, amount: displayAmount });
 
-    Alert.alert(
-      t('teamwork.fieldOps.wo.acceptConfirmTitle'),
-      t('teamwork.fieldOps.wo.acceptConfirmBody', { title: wo.title, amount: displayAmount }),
-      [
+    Alert.alert(t('teamwork.fieldOps.wo.acceptConfirmTitle'), confirmBody, [
         { text: t('teamwork.action.rescheduleClose'), style: 'cancel' },
         {
           text: t('teamwork.fieldOps.wo.acceptConfirmAction'),
@@ -974,6 +999,9 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
         setSettleAmount('');
         setSettleNote('');
         setSettleBillable(false);
+        setReturnAmount(
+          formatMoneyInputPrefill(res.value.advance.openRemainingAmount, advance.currency, locale),
+        );
       }
       await loadData({ isRefresh: true, preserveFeedback: true });
     });
@@ -1206,6 +1234,10 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
         setFeedback({ tone: 'warn', text: t('teamwork.fieldOps.validation.selectStockItem') });
         return;
       }
+      if (selectedStock.trackLots) {
+        setFeedback({ tone: 'warn', text: t('teamwork.fieldOps.mat.lotTrackedWebOnly') });
+        return;
+      }
     }
     const itemLabel = selectedStock?.name ?? (matName.trim() || 'material');
     const unitLabel = selectedStock?.unit ?? (matUnit.trim() || 'unit');
@@ -1409,19 +1441,30 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
             const auditBusy = busyKeys.has(`wo:audit:${wo.id}`);
             const acceptBusy = busyKeys.has(`wo:accept:${wo.id}`);
             const reviseBusy = busyKeys.has(`wo:revise:${wo.id}`);
-            const vatPreview = isExpanded
-              ? computeWorkOrderVatAndGross(
-                  woAcceptAmount.trim() ||
-                    formatMoneyInputPrefill(
-                      wo.latestClaimedAmount ?? wo.agreedAmount,
-                      wo.currency,
-                      locale,
-                    ),
-                  woAcceptVat,
-                  wo.currency,
-                  locale,
-                )
-              : null;
+            const acceptAmountCheck =
+              isExpanded && woAcceptAmount.trim().length > 0
+                ? validatePositiveMoneyInput(woAcceptAmount.trim(), wo.currency, {
+                    maxIntDigits: 12,
+                    locale,
+                  })
+                : null;
+            const amountMismatch =
+              isExpanded && acceptAmountCheck?.ok
+                ? checkWorkOrderAmountMismatch({
+                    agreedAmount: wo.agreedAmount,
+                    claimedAmount: wo.latestClaimedAmount,
+                    acceptedAmount: acceptAmountCheck.value,
+                  })
+                : null;
+            const vatPreview =
+              isExpanded && woAcceptAmount.trim().length > 0
+                ? computeWorkOrderVatAndGross(
+                    woAcceptAmount.trim(),
+                    woAcceptVat,
+                    wo.currency,
+                    locale,
+                  )
+                : null;
 
             return (
               <View
@@ -1650,13 +1693,42 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                             },
                           ]}
                           value={woAcceptAmount}
-                          onChangeText={setWoAcceptAmount}
+                          onChangeText={(text) => {
+                            setWoAcceptAmount(text);
+                            setWoConfirmAmountDiff(false);
+                          }}
                           keyboardType="decimal-pad"
                           editable={!effectiveReadOnly && !acceptBusy}
                           accessibilityLabel={t('teamwork.fieldOps.wo.acceptedAmountLabel', {
                             currency: wo.currency,
                           })}
                         />
+
+                        {amountMismatch?.hasMismatch ? (
+                          <View style={{ gap: 6 }}>
+                            <Banner tone="warn">
+                              <Body tone="warning">
+                                {t('teamwork.fieldOps.wo.amountMismatchBanner', {
+                                  agreed: formatMoney(wo.agreedAmount, wo.currency, locale),
+                                  claimed: wo.latestClaimedAmount
+                                    ? formatMoney(wo.latestClaimedAmount, wo.currency, locale)
+                                    : '-',
+                                  accepted: formatMoney(
+                                    amountMismatch.acceptedAmount,
+                                    wo.currency,
+                                    locale,
+                                  ),
+                                })}
+                              </Body>
+                            </Banner>
+                            <CheckboxRow
+                              label={t('teamwork.fieldOps.wo.confirmAmountMismatchLabel')}
+                              checked={woConfirmAmountDiff}
+                              disabled={effectiveReadOnly || acceptBusy}
+                              onToggle={() => setWoConfirmAmountDiff((prev) => !prev)}
+                            />
+                          </View>
+                        ) : null}
 
                         <Text style={[styles.meta, { color: palette.muted }]}>
                           {t('teamwork.fieldOps.wo.vatRateLabel')}
@@ -2654,19 +2726,24 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
 
                         {catalog.items.slice(0, 12).map((item) => {
                           const selected = selectedStockItemId === item.id;
+                          const lotBlocked = item.trackLots === true;
                           return (
                             <Pressable
                               key={item.id}
                               accessibilityRole="button"
-                              accessibilityState={{ selected }}
+                              accessibilityState={{ selected, disabled: lotBlocked }}
                               accessibilityLabel={`${item.code} ${item.name}`}
-                              onPress={() => setSelectedStockItemId(item.id)}
+                              disabled={lotBlocked}
+                              onPress={() => {
+                                if (!lotBlocked) setSelectedStockItemId(item.id);
+                              }}
                               style={{
                                 minHeight: 48,
                                 borderWidth: 1,
                                 borderRadius: 8,
                                 padding: 10,
                                 gap: 2,
+                                opacity: lotBlocked ? 0.55 : 1,
                                 borderColor: selected ? palette.primary : palette.border,
                                 backgroundColor: selected ? palette.badgeBg : palette.background,
                               }}
@@ -2683,6 +2760,11 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                                     : '-',
                                 })}
                               </Text>
+                              {lotBlocked ? (
+                                <Text style={[styles.meta, { color: palette.warning }]}>
+                                  {t('teamwork.fieldOps.mat.lotTrackedWebOnly')}
+                                </Text>
+                              ) : null}
                             </Pressable>
                           );
                         })}
