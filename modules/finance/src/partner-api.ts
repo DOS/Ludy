@@ -10,6 +10,7 @@ import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import { eligibleApprovers } from '@ludy/kernel';
 import {
+  BANK_VOUCHER_LINK_WINDOW_DAYS,
   JOURNAL_VOUCHER_COMMAND,
   JOURNAL_VOUCHER_KIND,
   vietnamToday,
@@ -63,7 +64,8 @@ import {
 import { DomainError, defineCommand, defineQuery, type PartnerGrant, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, money, type DecimalValue } from '@ludy/l10n-vn';
 import { chartAccounts } from './accounts.ts';
-import { bankLineStates, bankVoucherType } from './bank-match.ts';
+import { bankLineStates, bankVoucherType, lockBankLine } from './bank-match.ts';
+import { daysBetweenIsoDates } from './domain/bank-match.ts';
 import { assertBookAmount, orgBookCurrency, orgLocale } from './book-currency.ts';
 import { stampBooks } from './books-stamp.ts';
 import { booksOn, regimeOf } from './books.ts';
@@ -876,6 +878,45 @@ export const partnerSyncDeltaList = defineQuery({
         UNION ALL
 
         SELECT
+          'bank_line'::text AS entity_type,
+          cv.bank_line_id AS entity_id,
+          'updated'::text AS change_type,
+          cv.created_at AS occurred_at,
+          cv.xmin::text::bigint AS row_xid
+        FROM ludy_finance.cash_voucher cv
+        WHERE cv.org_id = ${ctx.orgId}::uuid
+          AND cv.bank_line_id IS NOT NULL
+          AND ${committedBeforeInFlight('cv')}
+
+        UNION ALL
+
+        SELECT
+          'bank_line'::text AS entity_type,
+          cv.counter_bank_line_id AS entity_id,
+          'updated'::text AS change_type,
+          cv.created_at AS occurred_at,
+          cv.xmin::text::bigint AS row_xid
+        FROM ludy_finance.cash_voucher cv
+        WHERE cv.org_id = ${ctx.orgId}::uuid
+          AND cv.counter_bank_line_id IS NOT NULL
+          AND ${committedBeforeInFlight('cv')}
+
+        UNION ALL
+
+        SELECT
+          'bank_line'::text AS entity_type,
+          jv.payout_bank_line_id AS entity_id,
+          'updated'::text AS change_type,
+          jv.created_at AS occurred_at,
+          jv.xmin::text::bigint AS row_xid
+        FROM ludy_finance.journal_voucher jv
+        WHERE jv.org_id = ${ctx.orgId}::uuid
+          AND jv.payout_bank_line_id IS NOT NULL
+          AND ${committedBeforeInFlight('jv')}
+
+        UNION ALL
+
+        SELECT
           'document_request'::text AS entity_type,
           dr.id AS entity_id,
           CASE WHEN dr.updated_at > dr.created_at THEN 'updated'::text ELSE 'created'::text END AS change_type,
@@ -1402,9 +1443,10 @@ export const partnerReconciliationProposalCreate = defineCommand({
     }
     const totalAmount = canonical(matchedDecimal);
 
+    await lockBankLine(ctx, input.bankLineId);
     const bankLine = await ctx.trx
       .selectFrom('ludy_finance.bank_line')
-      .select(['id', 'legal_entity_id', 'bank_account', 'amount', 'description'])
+      .select(['id', 'legal_entity_id', 'bank_account', 'value_date', 'amount', 'description'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.bankLineId)
       .executeTakeFirst();
@@ -1435,7 +1477,7 @@ export const partnerReconciliationProposalCreate = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('command', '=', 'finance.partner_reconciliation.apply')
       .where('status', '=', 'pending')
-      .where(sql<boolean>`payload ->> 'bankLineId' = ${input.bankLineId}`)
+      .where(sql<boolean>`pg_catalog.lower(payload ->> 'bankLineId') = pg_catalog.lower(${bankLine.id})`)
       .executeTakeFirst();
     if (existingPendingRecon) {
       throw new DomainError('BANK_LINE_PROPOSED', 409, 'Bank line already has a pending reconciliation proposal');
@@ -1470,6 +1512,15 @@ export const partnerReconciliationProposalCreate = defineCommand({
     if (voucher.cash_account !== bankLine.bank_account) {
       throw new DomainError('BANK_ACCOUNT_MISMATCH', 422, 'Voucher bank account does not match bank line account');
     }
+    const bankLineDate = String(bankLine.value_date).slice(0, 10);
+    const voucherDate = String(voucher.voucher_date).slice(0, 10);
+    if (daysBetweenIsoDates(bankLineDate, voucherDate) > BANK_VOUCHER_LINK_WINDOW_DAYS) {
+      throw new DomainError(
+        'VOUCHER_DATE_OUT_OF_WINDOW',
+        422,
+        `Voucher date ${voucherDate} must be within ${BANK_VOUCHER_LINK_WINDOW_DAYS} days of bank line date ${bankLineDate}`,
+      );
+    }
     const lineAbs = money(bankLine.amount).abs();
     if (!matchedDecimal.equals(lineAbs) || !matchedDecimal.equals(money(voucher.amount))) {
       throw new DomainError('AMOUNT_MISMATCH', 422, 'matchedAmount must equal both bank line amount and voucher amount');
@@ -1490,12 +1541,12 @@ export const partnerReconciliationProposalCreate = defineCommand({
 
     // Build proposal title strictly from server-side facts (never partner-controlled free text).
     const code = voucherCode(voucher.voucher_type as VoucherType, voucher.number);
-    const summary = `Match bank line ${bankLine.bank_account} (${totalAmount} ${bookCurrency}) with ${code} (${String(voucher.voucher_date).slice(0, 10)})`;
+    const summary = `Match bank line ${bankLine.bank_account} (${totalAmount} ${bookCurrency}) with ${code} (${voucherDate})`;
 
     const payload = {
       legalEntityId,
-      bankLineId: input.bankLineId,
-      voucherId: input.voucherId,
+      bankLineId: bankLine.id,
+      voucherId: voucher.id,
       matchedAmount: totalAmount,
       currency: bookCurrency,
       note: input.note ?? null,
