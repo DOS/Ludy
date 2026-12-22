@@ -12,15 +12,26 @@ import {
 import type { StepUpGate } from '../../auth/step-up.ts';
 import type { MessageKey } from '../../i18n.ts';
 import { approveInboxProposal, rejectInboxProposal } from '../approvals/actions.ts';
-import { createIdempotencyKey, type RandomBytesPort } from '../approvals/format.ts';
+import {
+  createIdempotencyKey,
+  formatMoney,
+  type Locale,
+  type RandomBytesPort,
+} from '../approvals/format.ts';
 import { isLikelyNetworkError, readErrorCodeAndStatus } from '../approvals/model.ts';
 import type {
   CachedAutomationProposal,
+  CachedCashAdvanceFinanceStage,
+  CachedChangeOrderApprovedVia,
+  CachedChangeOrderPendingStatus,
   CachedExpenseEffectiveStatus,
   CachedExpensePendingInboxProposal,
+  CachedManagerApprovalCashAdvance,
+  CachedManagerApprovalChangeOrder,
   CachedManagerApprovalExpense,
   CachedManagerApprovalProject,
   CachedManagerApprovalsSnapshot,
+  CachedManagerApprovalWorkOrder,
   CachedSubmittedTimeEntry,
 } from './manager-approvals-cache.ts';
 import { canUseTeamwork, isOrgManagerRole, type TeamworkErrorKind } from './model.ts';
@@ -32,10 +43,15 @@ export const MAX_TIMESHEET_PAGES_PER_PROJECT = 4;
 export const APPROVAL_EXPENSES_LIST_LIMIT = 50;
 export const MAX_EXPENSE_PAGES_PER_PROJECT = 4;
 export const APPROVAL_AUTOMATIONS_LIST_LIMIT = 30;
+export const APPROVAL_WORK_ORDERS_LIST_LIMIT = 50;
+export const APPROVAL_CASH_ADVANCES_LIST_LIMIT = 50;
+export const MAX_CASH_ADVANCE_LIVE_STATUS_BATCH = 50;
 export const MAX_PENDING_VOUCHER_DETAIL_PRECHECKS = 20;
 export const MAX_TIMESHEET_BATCH_SIZE = 200;
 export const MAX_TIMESHEET_REJECTION_NOTE_LEN = 500;
 export const MAX_AUTOMATION_DECISION_NOTE_LEN = 500;
+export const MAX_CHANGE_ORDER_DECISION_NOTE_LEN = 500;
+export const MAX_WORK_ORDER_DECISION_NOTE_LEN = 500;
 
 const MONEY_SCALE_DIGITS = 4;
 const MONEY_SCALE_FACTOR = 10_000n;
@@ -67,7 +83,14 @@ function stripControlChars(value: string): string {
   return out;
 }
 
-export type ManagerApprovalsFilter = 'all' | 'timesheets' | 'expenses' | 'automations';
+export type ManagerApprovalsFilter =
+  | 'all'
+  | 'timesheets'
+  | 'expenses'
+  | 'automations'
+  | 'change_orders'
+  | 'work_orders'
+  | 'cash_advances';
 
 export type ProjectsListResult = Awaited<ReturnType<LudyClient['projects']['list']>>;
 export type ProjectTimeSummaryApiResult = Awaited<ReturnType<LudyClient['projects']['timeSummary']>>;
@@ -93,6 +116,36 @@ export type ProjectAutomationProposalApproveApiResult = Awaited<
 export type ProjectAutomationProposalRejectApiResult = Awaited<
   ReturnType<LudyClient['projects']['automations']['proposalReject']>
 >;
+export type ProjectChangeOrdersListApiResult = Awaited<
+  ReturnType<LudyClient['projects']['changeOrders']['list']>
+>;
+export type ProjectChangeOrderRecordDecisionApiResult = Awaited<
+  ReturnType<LudyClient['projects']['changeOrders']['recordInternalDecision']>
+>;
+export type ProjectChangeOrderApplyApiResult = Awaited<
+  ReturnType<LudyClient['projects']['changeOrders']['apply']>
+>;
+export type ProjectWorkOrdersListApiResult = Awaited<
+  ReturnType<LudyClient['projects']['workOrders']['list']>
+>;
+export type ProjectWorkOrderAcceptApiResult = Awaited<
+  ReturnType<LudyClient['projects']['workOrders']['accept']>
+>;
+export type ProjectWorkOrderRequestRevisionApiResult = Awaited<
+  ReturnType<LudyClient['projects']['workOrders']['requestRevision']>
+>;
+export type ProjectCashAdvancesListApiResult = Awaited<
+  ReturnType<LudyClient['projects']['cashAdvances']['list']>
+>;
+export type ProjectCashAdvancesLiveFinanceStatusApiResult = Awaited<
+  ReturnType<LudyClient['projects']['cashAdvances']['liveFinanceStatus']>
+>;
+export type ProjectCashAdvanceProposeAdvanceApiResult = Awaited<
+  ReturnType<LudyClient['projects']['cashAdvances']['proposeFinanceAdvance']>
+>;
+export type ProjectCashAdvanceProposeSettlementApiResult = Awaited<
+  ReturnType<LudyClient['projects']['cashAdvances']['proposeFinanceSettlement']>
+>;
 export type PendingInboxListApiResult = Awaited<ReturnType<LudyClient['inbox']['list']>>;
 
 export interface ManagerApprovalsClient {
@@ -113,6 +166,22 @@ export interface ManagerApprovalsClient {
       proposalApprove: LudyClient['projects']['automations']['proposalApprove'];
       proposalReject: LudyClient['projects']['automations']['proposalReject'];
     };
+    changeOrders?: {
+      list: LudyClient['projects']['changeOrders']['list'];
+      recordInternalDecision: LudyClient['projects']['changeOrders']['recordInternalDecision'];
+      apply: LudyClient['projects']['changeOrders']['apply'];
+    };
+    workOrders?: {
+      list: LudyClient['projects']['workOrders']['list'];
+      accept: LudyClient['projects']['workOrders']['accept'];
+      requestRevision: LudyClient['projects']['workOrders']['requestRevision'];
+    };
+    cashAdvances?: {
+      list: LudyClient['projects']['cashAdvances']['list'];
+      liveFinanceStatus: LudyClient['projects']['cashAdvances']['liveFinanceStatus'];
+      proposeFinanceAdvance: LudyClient['projects']['cashAdvances']['proposeFinanceAdvance'];
+      proposeFinanceSettlement: LudyClient['projects']['cashAdvances']['proposeFinanceSettlement'];
+    };
   };
   inbox: {
     list: LudyClient['inbox']['list'];
@@ -123,6 +192,27 @@ export interface ManagerApprovalsClient {
 export type ManagerApprovalActionOutcome<T> =
   | { ok: true; value: T }
   | { ok: false; kind: TeamworkErrorKind; code: string | null; message: string | null };
+
+export type StepUpManagerApprovalActionOutcome<T> =
+  | { ok: true; value: T }
+  | {
+      ok: false;
+      reason:
+        | 'biometric'
+        | 'kernel-step-up'
+        | 'server-mfa-cancelled'
+        | 'server-mfa-account-mismatch'
+        | 'server-mfa-failed';
+      code: string | null;
+      message: string | null;
+    }
+  | {
+      ok: false;
+      reason: 'error';
+      kind: TeamworkErrorKind;
+      code: string | null;
+      message: string | null;
+    };
 
 export type ManagerApprovalsLoadOutcome =
   | { ok: true; value: CachedManagerApprovalsSnapshot; partial: boolean }
@@ -259,6 +349,75 @@ export function sumMoneyByCurrency(
   return result;
 }
 
+export function formatSignedDecimalMoney(
+  raw: string | null | undefined,
+  currency: string,
+  locale: Locale,
+): string {
+  if (!raw || !raw.trim()) return formatMoney('0', currency, locale);
+  const parsed = parseDecimalToScaledBigInt(raw);
+  if (parsed === null || parsed === 0n) {
+    return formatMoney('0', currency, locale);
+  }
+  const normalized = formatScaledBigIntToDecimal(parsed);
+  const formatted = formatMoney(normalized, currency, locale);
+  return parsed > 0n ? `+${formatted}` : formatted;
+}
+
+export function formatSignedHoursDelta(minutes: number): string {
+  const safe = Number.isFinite(minutes) ? Math.trunc(minutes) : 0;
+  if (safe === 0) return '0m';
+  const sign = safe > 0 ? '+' : '-';
+  const abs = Math.abs(safe);
+  const hours = Math.floor(abs / 60);
+  const rem = abs % 60;
+  if (hours === 0) return `${sign}${rem}m`;
+  if (rem === 0) return `${sign}${hours}h`;
+  return `${sign}${hours}h ${rem}m`;
+}
+
+export function formatSignedDaysDelta(days: number): string {
+  const safe = Number.isFinite(days) ? Math.trunc(days) : 0;
+  if (safe === 0) return '0';
+  return safe > 0 ? `+${safe}` : String(safe);
+}
+
+export function summarizeChangeOrdersByCurrency(
+  items: readonly CachedManagerApprovalChangeOrder[],
+): CurrencyMoneyTotal[] {
+  return sumMoneyByCurrency(
+    items
+      .filter((item) => item.amountDelta !== null)
+      .map((item) => ({ amount: item.amountDelta, currency: item.currency })),
+  );
+}
+
+export function summarizeWorkOrdersByCurrency(
+  items: readonly CachedManagerApprovalWorkOrder[],
+): CurrencyMoneyTotal[] {
+  return sumMoneyByCurrency(
+    items.map((item) => ({
+      amount: item.latestClaimedAmount ?? item.agreedAmount,
+      currency: item.currency,
+    })),
+  );
+}
+
+export function summarizeCashAdvancesByCurrency(
+  items: readonly CachedManagerApprovalCashAdvance[],
+): CurrencyMoneyTotal[] {
+  return sumMoneyByCurrency(
+    items.map((item) => ({
+      amount: item.amount,
+      currency: item.currency,
+    })),
+  );
+}
+
+export function isManagerApprovalStepUpError(error: unknown): boolean {
+  return isMfaRequired(error) || isStepUpRequired(error);
+}
+
 export function formatMinutesAsHoursText(minutes: number): string {
   const safe = Number.isFinite(minutes) && minutes > 0 ? Math.trunc(minutes) : 0;
   const hours = Math.floor(safe / 60);
@@ -368,7 +527,19 @@ export function normalizeManagerApprovalsError(
     code === 'PROJECT_AUTOMATION_PROPOSAL_ALREADY_DECIDED' ||
     code === 'PROJECT_AUTOMATION_PROPOSAL_EXPIRED' ||
     code === 'TIME_ENTRY_HANDOFF_LOCKED' ||
-    code === 'TIME_ENTRY_INVALID_APPROVAL_STATE'
+    code === 'TIME_ENTRY_INVALID_APPROVAL_STATE' ||
+    code === 'CHANGE_ORDER_ALREADY_APPLIED' ||
+    code === 'CHANGE_ORDER_ALREADY_CANCELLED' ||
+    code === 'CHANGE_ORDER_ALREADY_DECIDED' ||
+    code === 'CHANGE_ORDER_NOT_APPROVED' ||
+    code === 'CHANGE_ORDER_ESIGN_LOCKED' ||
+    code === 'PROJECT_WORK_ORDER_NOT_SUBMITTED' ||
+    code === 'PROJECT_WORK_ORDER_ALREADY_ACCEPTED' ||
+    code === 'PROJECT_WORK_ORDER_LOCKED' ||
+    code === 'PROJECT_CASH_ADVANCE_ALREADY_BRIDGED' ||
+    code === 'PROJECT_CASH_ADVANCE_LOCKED' ||
+    code === 'PROJECT_CASH_ADVANCE_PROPOSAL_ACTIVE' ||
+    code === 'PROJECT_CASH_ADVANCE_NO_UNBRIDGED_SETTLEMENTS'
   ) {
     return { ok: false, kind: 'conflict', code, message };
   }
@@ -416,6 +587,54 @@ export function validateExchangeRateInput(
   const trimmed = raw.trim().replace(/,/g, '');
   if (!EXCHANGE_RATE_RE.test(trimmed) || !/[1-9]/.test(trimmed)) {
     return { ok: false, reason: 'invalid' };
+  }
+  return { ok: true, value: trimmed };
+}
+
+export function validateChangeOrderDecisionNote(
+  raw: string,
+): { ok: true; value: string | undefined } | { ok: false; reason: 'too_long' | 'control_chars'; max?: number } {
+  if (hasControlChars(raw)) {
+    return { ok: false, reason: 'control_chars' };
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return { ok: true, value: undefined };
+  }
+  if (trimmed.length > MAX_CHANGE_ORDER_DECISION_NOTE_LEN) {
+    return { ok: false, reason: 'too_long', max: MAX_CHANGE_ORDER_DECISION_NOTE_LEN };
+  }
+  return { ok: true, value: trimmed };
+}
+
+export function validateWorkOrderRevisionNote(
+  raw: string,
+): { ok: true; value: string } | { ok: false; reason: 'empty' | 'too_long' | 'control_chars'; max?: number } {
+  if (hasControlChars(raw)) {
+    return { ok: false, reason: 'control_chars' };
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return { ok: false, reason: 'empty' };
+  }
+  if (trimmed.length > MAX_WORK_ORDER_DECISION_NOTE_LEN) {
+    return { ok: false, reason: 'too_long', max: MAX_WORK_ORDER_DECISION_NOTE_LEN };
+  }
+  return { ok: true, value: trimmed };
+}
+
+export function validateWorkOrderAcceptNote(
+  raw: string,
+): { ok: true; value: string | undefined } | { ok: false; reason: 'too_long' | 'control_chars'; max?: number } {
+  if (hasControlChars(raw)) {
+    return { ok: false, reason: 'control_chars' };
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return { ok: true, value: undefined };
+  }
+  if (trimmed.length > MAX_WORK_ORDER_DECISION_NOTE_LEN) {
+    return { ok: false, reason: 'too_long', max: MAX_WORK_ORDER_DECISION_NOTE_LEN };
   }
   return { ok: true, value: trimmed };
 }
@@ -503,6 +722,45 @@ export function expenseLiveStatusLabelKey(status: CachedExpenseEffectiveStatus):
       return 'teamwork.managerApprovals.expenseStatus.failed';
     default:
       return 'teamwork.managerApprovals.expenseStatus.unknown';
+  }
+}
+
+export function changeOrderStatusLabelKey(status: CachedChangeOrderPendingStatus): MessageKey {
+  switch (status) {
+    case 'approved':
+      return 'teamwork.managerApprovals.changeOrder.status.approved';
+    case 'sent':
+      return 'teamwork.managerApprovals.changeOrder.status.sent';
+    default:
+      return 'teamwork.managerApprovals.changeOrder.status.draft';
+  }
+}
+
+export function changeOrderApprovedViaLabelKey(
+  approvedVia: CachedChangeOrderApprovedVia,
+): MessageKey {
+  switch (approvedVia) {
+    case 'portal':
+      return 'teamwork.managerApprovals.changeOrder.approvedVia.portal';
+    case 'esign':
+      return 'teamwork.managerApprovals.changeOrder.approvedVia.esign';
+    default:
+      return 'teamwork.managerApprovals.changeOrder.approvedVia.internal';
+  }
+}
+
+export function cashAdvanceStageLabelKey(stage: CachedCashAdvanceFinanceStage): MessageKey {
+  switch (stage) {
+    case 'advance_pending':
+      return 'teamwork.managerApprovals.cashAdvance.stage.advancePending';
+    case 'advance_rejected':
+      return 'teamwork.managerApprovals.cashAdvance.stage.advanceRejected';
+    case 'settlement_ready':
+      return 'teamwork.managerApprovals.cashAdvance.stage.settlementReady';
+    case 'settlement_pending':
+      return 'teamwork.managerApprovals.cashAdvance.stage.settlementPending';
+    default:
+      return 'teamwork.managerApprovals.cashAdvance.stage.unbridged';
   }
 }
 
@@ -790,18 +1048,35 @@ export function countManagerApprovalItems(
   timesheets: number;
   expenses: number;
   automations: number;
+  changeOrders: number;
+  workOrders: number;
+  cashAdvances: number;
 } {
   if (!snapshot) {
-    return { total: 0, timesheets: 0, expenses: 0, automations: 0 };
+    return {
+      total: 0,
+      timesheets: 0,
+      expenses: 0,
+      automations: 0,
+      changeOrders: 0,
+      workOrders: 0,
+      cashAdvances: 0,
+    };
   }
   const timesheets = snapshot.timesheets.length;
   const expenses = snapshot.expenses.length;
   const automations = snapshot.automations.length;
+  const changeOrders = snapshot.changeOrders?.length ?? 0;
+  const workOrders = snapshot.workOrders?.length ?? 0;
+  const cashAdvances = snapshot.cashAdvances?.length ?? 0;
   return {
-    total: timesheets + expenses + automations,
+    total: timesheets + expenses + automations + changeOrders + workOrders + cashAdvances,
     timesheets,
     expenses,
     automations,
+    changeOrders,
+    workOrders,
+    cashAdvances,
   };
 }
 
@@ -1026,15 +1301,22 @@ export async function loadManagerApprovalsFromServer(input: {
         timesheets: [],
         expenses: [],
         automations: [],
+        changeOrders: [],
+        workOrders: [],
+        cashAdvances: [],
       },
     };
   }
+
+  const changeOrdersApi = input.client.projects.changeOrders;
+  const workOrdersApi = input.client.projects.workOrders;
+  const cashAdvancesApi = input.client.projects.cashAdvances;
 
   // Fan out bounded multi-project reads + pending inbox lookup concurrently in one parallel wave.
   const [perProjectSettled, inboxSettled] = await Promise.all([
     Promise.all(
       selected.map(async (project) => {
-        const [timeRes, expRes, autoRes] = await Promise.allSettled([
+        const [timeRes, expRes, autoRes, coRes, woRes, caRes] = await Promise.allSettled([
           fetchProjectTimeSummaryPages(input.client, project.id, input.onKernelError),
           fetchProjectExpensePages(input.client, project.id, input.onKernelError),
           input.client.projects.automations.proposalsList({
@@ -1042,8 +1324,24 @@ export async function loadManagerApprovalsFromServer(input: {
             status: 'pending',
             limit: APPROVAL_AUTOMATIONS_LIST_LIMIT,
           }),
+          changeOrdersApi
+            ? changeOrdersApi.list({ projectId: project.id })
+            : Promise.resolve(null),
+          workOrdersApi
+            ? workOrdersApi.list({
+                projectId: project.id,
+                status: 'submitted',
+                limit: APPROVAL_WORK_ORDERS_LIST_LIMIT,
+              })
+            : Promise.resolve(null),
+          cashAdvancesApi
+            ? cashAdvancesApi.list({
+                projectId: project.id,
+                limit: APPROVAL_CASH_ADVANCES_LIST_LIMIT,
+              })
+            : Promise.resolve(null),
         ]);
-        return { project, timeRes, expRes, autoRes };
+        return { project, timeRes, expRes, autoRes, coRes, woRes, caRes };
       }),
     ),
     Promise.allSettled([input.client.inbox.list({ status: 'pending' })]),
@@ -1063,7 +1361,12 @@ export async function loadManagerApprovalsFromServer(input: {
     if (row.expRes.status === 'fulfilled') {
       partialFailureCount += row.expRes.value.pagePartialFailures;
     }
-    for (const outcome of [row.timeRes, row.expRes, row.autoRes]) {
+    const outcomes: Array<PromiseSettledResult<unknown>> = [row.timeRes, row.expRes, row.autoRes];
+    if (changeOrdersApi) outcomes.push(row.coRes);
+    if (workOrdersApi) outcomes.push(row.woRes);
+    if (cashAdvancesApi) outcomes.push(row.caRes);
+
+    for (const outcome of outcomes) {
       totalPerProjectCalls += 1;
       if (outcome.status === 'fulfilled') {
         successCount += 1;
@@ -1200,29 +1503,133 @@ export async function loadManagerApprovalsFromServer(input: {
     }
   }
 
+  // Fetch live Finance status in contract-bounded chunks (<= 50 ids per call)
+  // for cash advances awaiting Finance payout or settlement handoff.
+  const liveCashAdvanceBatches: Array<{
+    projectId: string;
+    advanceIds: string[];
+  }> = [];
+  if (cashAdvancesApi) {
+    for (const row of perProjectSettled) {
+      if (row.caRes.status !== 'fulfilled' || !row.caRes.value) continue;
+      const candidateIds = row.caRes.value.items
+        .filter((adv) => adv.canManage && adv.status !== 'cancelled')
+        .map((adv) => adv.id);
+      for (let i = 0; i < candidateIds.length; i += MAX_CASH_ADVANCE_LIVE_STATUS_BATCH) {
+        liveCashAdvanceBatches.push({
+          projectId: row.project.id,
+          advanceIds: candidateIds.slice(i, i + MAX_CASH_ADVANCE_LIVE_STATUS_BATCH),
+        });
+      }
+    }
+  }
+
+  const liveCashAdvanceByProject = new Map<
+    string,
+    {
+      financeEnabled: boolean;
+      byAdvanceId: Map<string, ProjectCashAdvancesLiveFinanceStatusApiResult['items'][number]>;
+    }
+  >();
+
+  if (cashAdvancesApi && liveCashAdvanceBatches.length > 0) {
+    const liveCaSettled = await Promise.all(
+      liveCashAdvanceBatches.map(async (target) => {
+        try {
+          const res = await cashAdvancesApi.liveFinanceStatus({
+            projectId: target.projectId,
+            advanceIds: target.advanceIds,
+          });
+          return { ok: true as const, projectId: target.projectId, value: res };
+        } catch (error) {
+          return { ok: false as const, projectId: target.projectId, error };
+        }
+      }),
+    );
+
+    for (const item of liveCaSettled) {
+      if (item.ok) {
+        if (!item.value.financeEnabled) {
+          anyFinanceDisabled = true;
+        }
+        const existing = liveCashAdvanceByProject.get(item.projectId);
+        if (existing) {
+          existing.financeEnabled = existing.financeEnabled && item.value.financeEnabled;
+          for (const it of item.value.items) {
+            existing.byAdvanceId.set(it.advanceId, it);
+          }
+        } else {
+          liveCashAdvanceByProject.set(item.projectId, {
+            financeEnabled: item.value.financeEnabled,
+            byAdvanceId: new Map(item.value.items.map((it) => [it.advanceId, it])),
+          });
+        }
+      } else {
+        const mapped = normalizeManagerApprovalsError(item.error, input.onKernelError);
+        if (mapped.kind === 'auth' || mapped.kind === 'mfa') {
+          return mapped;
+        }
+        if (mapped.kind === 'module-disabled') {
+          anyFinanceDisabled = true;
+        } else {
+          partialFailureCount += 1;
+        }
+      }
+    }
+  }
+
   // Pre-check server four-eyes / eligibility status (`canApprove`, `approveReason`, `canReject`)
-  // for matched pending Finance vouchers (bounded to avoid N+1 fan-out; vouchers beyond the
-  // MAX_PENDING_VOUCHER_DETAIL_PRECHECKS cap intentionally retain `canApprove: null` and rely on
+  // for matched pending Finance vouchers (expenses and cash advances, bounded to avoid N+1 fan-out;
+  // vouchers beyond MAX_PENDING_VOUCHER_DETAIL_PRECHECKS retain `canApprove: null` and rely on
   // server enforcement + client recovery on FOUR_EYES_REQUIRED / NOT_ELIGIBLE).
   if (input.client.inbox.get && pendingInboxById.size > 0) {
     const matchedPendingProposalIds = new Set<string>();
     for (const row of perProjectSettled) {
-      if (row.expRes.status !== 'fulfilled') continue;
-      const liveForProject = liveStatusByProject.get(row.project.id);
-      for (const exp of row.expRes.value.expenses) {
-        if (!exp.canManage) continue;
-        if (exp.voucherHandoffStatus !== 'none' && exp.voucherHandoffStatus !== 'proposed') {
-          continue;
+      if (row.expRes.status === 'fulfilled') {
+        const liveForProject = liveStatusByProject.get(row.project.id);
+        for (const exp of row.expRes.value.expenses) {
+          if (!exp.canManage) continue;
+          if (exp.voucherHandoffStatus !== 'none' && exp.voucherHandoffStatus !== 'proposed') {
+            continue;
+          }
+          const live = liveForProject?.byExpenseId.get(exp.id) ?? null;
+          const effectiveVoucherStatus: CachedExpenseEffectiveStatus =
+            live?.effectiveVoucherStatus ?? (exp.voucherHandoffStatus === 'none' ? 'none' : 'pending');
+          if (effectiveVoucherStatus === 'posted' || effectiveVoucherStatus === 'approved') {
+            continue;
+          }
+          const proposalId = live?.financeVoucherProposalId ?? exp.financeVoucherProposalId;
+          if (proposalId && pendingInboxById.has(proposalId)) {
+            matchedPendingProposalIds.add(proposalId);
+            if (matchedPendingProposalIds.size >= MAX_PENDING_VOUCHER_DETAIL_PRECHECKS) {
+              break;
+            }
+          }
         }
-        const live = liveForProject?.byExpenseId.get(exp.id) ?? null;
-        const effectiveVoucherStatus: CachedExpenseEffectiveStatus =
-          live?.effectiveVoucherStatus ?? (exp.voucherHandoffStatus === 'none' ? 'none' : 'pending');
-        if (effectiveVoucherStatus === 'posted' || effectiveVoucherStatus === 'approved') {
-          continue;
-        }
-        const proposalId = live?.financeVoucherProposalId ?? exp.financeVoucherProposalId;
-        if (proposalId && pendingInboxById.has(proposalId)) {
-          matchedPendingProposalIds.add(proposalId);
+      }
+      if (matchedPendingProposalIds.size >= MAX_PENDING_VOUCHER_DETAIL_PRECHECKS) {
+        break;
+      }
+      if (row.caRes.status === 'fulfilled' && row.caRes.value) {
+        const liveCaForProject = liveCashAdvanceByProject.get(row.project.id);
+        for (const adv of row.caRes.value.items) {
+          if (!adv.canManage || adv.status === 'cancelled') continue;
+          const live = liveCaForProject?.byAdvanceId.get(adv.id) ?? null;
+          const advProposalId = live?.financeAdvanceProposalId ?? adv.financeAdvanceProposalId;
+          if (advProposalId && pendingInboxById.has(advProposalId)) {
+            matchedPendingProposalIds.add(advProposalId);
+            if (matchedPendingProposalIds.size >= MAX_PENDING_VOUCHER_DETAIL_PRECHECKS) {
+              break;
+            }
+          }
+          for (const claim of live?.settlementClaims ?? []) {
+            if (claim.financeClaimProposalId && pendingInboxById.has(claim.financeClaimProposalId)) {
+              matchedPendingProposalIds.add(claim.financeClaimProposalId);
+              if (matchedPendingProposalIds.size >= MAX_PENDING_VOUCHER_DETAIL_PRECHECKS) {
+                break;
+              }
+            }
+          }
           if (matchedPendingProposalIds.size >= MAX_PENDING_VOUCHER_DETAIL_PRECHECKS) {
             break;
           }
@@ -1278,6 +1685,9 @@ export async function loadManagerApprovalsFromServer(input: {
   const timesheets: CachedSubmittedTimeEntry[] = [];
   const expenses: CachedManagerApprovalExpense[] = [];
   const automations: CachedAutomationProposal[] = [];
+  const changeOrders: CachedManagerApprovalChangeOrder[] = [];
+  const workOrders: CachedManagerApprovalWorkOrder[] = [];
+  const cashAdvances: CachedManagerApprovalCashAdvance[] = [];
   let timesheetsTruncated = false;
   let expensesTruncated = false;
 
@@ -1401,11 +1811,167 @@ export async function loadManagerApprovalsFromServer(input: {
         });
       }
     }
+
+    if (row.coRes.status === 'fulfilled' && row.coRes.value) {
+      const coList = row.coRes.value;
+      for (const co of coList.items) {
+        if (co.status !== 'draft' && co.status !== 'sent' && co.status !== 'approved') {
+          continue;
+        }
+        changeOrders.push({
+          id: co.id,
+          projectId: row.project.id,
+          projectName: row.project.name,
+          code: co.code,
+          seqNo: co.seqNo,
+          title: co.title,
+          description: co.description,
+          amountDelta: coList.moneyVisible ? co.amountDelta : null,
+          currency: (co.currency ?? coList.currency ?? projectCurrency).toUpperCase(),
+          hoursDeltaMinutes: co.hoursDeltaMinutes,
+          scheduleDeltaDays: co.scheduleDeltaDays,
+          status: co.status,
+          approvedVia: co.approvedVia,
+          esignEnvelopeId: co.esignEnvelopeId,
+          decisionNote: co.decisionNote,
+          decidedByName: co.decidedByName,
+          decidedAt: co.decidedAt,
+          tainted: co.tainted,
+          createdAt: co.createdAt,
+          updatedAt: co.updatedAt,
+        });
+      }
+    }
+
+    if (row.woRes.status === 'fulfilled' && row.woRes.value) {
+      const woList = row.woRes.value;
+      for (const wo of woList.items) {
+        if (wo.status !== 'submitted') continue;
+        workOrders.push({
+          id: wo.id,
+          projectId: row.project.id,
+          projectName: row.project.name,
+          vendorName: wo.vendorName,
+          vendorKind: wo.vendorKind,
+          vendorPartyId: wo.vendorPartyId,
+          title: wo.title,
+          agreedAmount: wo.agreedAmount,
+          latestClaimedAmount: wo.latestClaimedAmount,
+          currency: (wo.currency ?? projectCurrency).toUpperCase(),
+          vatRate: wo.vatRate,
+          dueOn: wo.dueOn,
+          status: 'submitted',
+          latestRoundNo: wo.latestRoundNo,
+          pitReminderRequired: wo.pitReminderRequired,
+          financeEnabled: woList.financeEnabled,
+          createdAt: wo.createdAt,
+          updatedAt: wo.updatedAt,
+        });
+      }
+    }
+
+    if (row.caRes.status === 'fulfilled' && row.caRes.value) {
+      const caList = row.caRes.value;
+      const liveCaForProject = liveCashAdvanceByProject.get(row.project.id);
+      const financeEnabledForProject = liveCaForProject
+        ? liveCaForProject.financeEnabled
+        : !anyFinanceDisabled;
+      for (const adv of caList.items) {
+        if (!adv.canManage || adv.status === 'cancelled') continue;
+        const live = liveCaForProject?.byAdvanceId.get(adv.id) ?? null;
+        const advProposalId = live?.financeAdvanceProposalId ?? adv.financeAdvanceProposalId;
+        const advProposalStatus = live?.financeAdvanceProposalStatus ?? null;
+        const isAdvancePending =
+          advProposalId !== null &&
+          (advProposalStatus === 'pending' ||
+            (advProposalStatus === null && pendingInboxById.has(advProposalId)));
+        const isAdvanceRejected =
+          advProposalId !== null &&
+          (advProposalStatus === 'rejected' ||
+            advProposalStatus === 'expired' ||
+            advProposalStatus === 'failed' ||
+            advProposalStatus === 'cancelled');
+
+        const pendingSettlementClaim =
+          (live?.settlementClaims ?? []).find(
+            (claim) =>
+              claim.financeClaimProposalId !== null &&
+              (claim.financeClaimProposalStatus === 'pending' ||
+                (claim.financeClaimProposalStatus === null &&
+                  pendingInboxById.has(claim.financeClaimProposalId))),
+          ) ?? null;
+        const pendingSettlementProposalId =
+          pendingSettlementClaim?.financeClaimProposalId ?? null;
+
+        let financeStage: CachedCashAdvanceFinanceStage | null = null;
+        let pendingInboxProposal: CachedExpensePendingInboxProposal | null = null;
+        if (isAdvancePending && advProposalId) {
+          financeStage = 'advance_pending';
+          pendingInboxProposal = pendingInboxById.get(advProposalId) ?? null;
+        } else if (pendingSettlementProposalId) {
+          financeStage = 'settlement_pending';
+          pendingInboxProposal = pendingInboxById.get(pendingSettlementProposalId) ?? null;
+        } else if (adv.financeAdvanceId === null && adv.status !== 'settled') {
+          financeStage = isAdvanceRejected ? 'advance_rejected' : 'unbridged';
+        } else if (adv.financeAdvanceId !== null && adv.unbridgedReceiptCount > 0) {
+          financeStage = 'settlement_ready';
+        }
+
+        if (!financeStage) continue;
+
+        cashAdvances.push({
+          id: adv.id,
+          projectId: row.project.id,
+          projectName: row.project.name,
+          recipientName: adv.recipientName,
+          purpose: adv.purpose,
+          advanceDate: adv.advanceDate,
+          dueDate: adv.dueDate,
+          amount: adv.amount,
+          settledExpenseAmount: adv.settledExpenseAmount,
+          returnedCashAmount: adv.returnedCashAmount,
+          openRemainingAmount: adv.openRemainingAmount,
+          currency: (adv.currency ?? caList.projectCurrency ?? projectCurrency).toUpperCase(),
+          status: adv.status,
+          isOverdue: adv.isOverdue,
+          financeStage,
+          financeEnabled: financeEnabledForProject,
+          financeAdvanceId: live?.financeAdvanceId ?? adv.financeAdvanceId,
+          financeAdvanceStatus: live?.financeAdvanceStatus ?? null,
+          financeAdvanceProposalId: advProposalId,
+          financeAdvanceProposalStatus: advProposalStatus,
+          financeAdvanceDecisionNote: live?.financeAdvanceDecisionNote ?? null,
+          unbridgedReceiptCount: adv.unbridgedReceiptCount,
+          unbridgedCashReturnCount: adv.unbridgedCashReturnCount,
+          pendingSettlementProposalId,
+          pendingInboxProposal,
+          note: adv.note,
+          updatedAt: adv.updatedAt,
+        });
+      }
+    }
   }
 
+  const coStatusRank: Record<CachedChangeOrderPendingStatus, number> = {
+    approved: 0,
+    sent: 1,
+    draft: 2,
+  };
   timesheets.sort((a, b) => (b.submittedAt ?? b.startedAt).localeCompare(a.submittedAt ?? a.startedAt));
   expenses.sort((a, b) => b.incurredOn.localeCompare(a.incurredOn));
   automations.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  changeOrders.sort((a, b) => {
+    const rankCmp = coStatusRank[a.status] - coStatusRank[b.status];
+    if (rankCmp !== 0) return rankCmp;
+    return b.updatedAt.localeCompare(a.updatedAt);
+  });
+  workOrders.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  cashAdvances.sort((a, b) => {
+    if (a.isOverdue !== b.isOverdue) return a.isOverdue ? -1 : 1;
+    const dateCmp = b.advanceDate.localeCompare(a.advanceDate);
+    if (dateCmp !== 0) return dateCmp;
+    return b.updatedAt.localeCompare(a.updatedAt);
+  });
 
   return {
     ok: true,
@@ -1428,6 +1994,9 @@ export async function loadManagerApprovalsFromServer(input: {
       timesheets,
       expenses,
       automations,
+      changeOrders,
+      workOrders,
+      cashAdvances,
     },
   };
 }
@@ -1675,6 +2244,352 @@ export function patchExpenseInSnapshot(
     ...snapshot,
     expenses: snapshot.expenses.map((item) =>
       item.id === expenseId ? { ...item, ...patch } : item,
+    ),
+  };
+}
+
+export async function recordChangeOrderDecisionOnServer(input: {
+  client: Pick<ManagerApprovalsClient, 'projects'>;
+  crypto: RandomBytesPort;
+  projectId: string;
+  changeOrderId: string;
+  decision: 'approved' | 'declined';
+  decisionNote?: string;
+  isOffline?: boolean;
+  idempotencyKey?: string;
+  onKernelError?: (error: unknown) => void;
+}): Promise<ManagerApprovalActionOutcome<ProjectChangeOrderRecordDecisionApiResult>> {
+  if (input.isOffline) {
+    return { ok: false, kind: 'offline', code: null, message: null };
+  }
+  const changeOrdersApi = input.client.projects.changeOrders;
+  if (!changeOrdersApi) {
+    return { ok: false, kind: 'module-disabled', code: 'MODULE_OFF', message: null };
+  }
+  const noteCheck = validateChangeOrderDecisionNote(input.decisionNote ?? '');
+  if (!noteCheck.ok) {
+    return { ok: false, kind: 'generic', code: 'INVALID_DECISION_NOTE', message: null };
+  }
+  const idempotencyKey = input.idempotencyKey ?? createIdempotencyKey(input.crypto);
+  try {
+    const value = await changeOrdersApi.recordInternalDecision({
+      projectId: input.projectId,
+      changeOrderId: input.changeOrderId,
+      decision: input.decision,
+      approvedVia: 'internal',
+      ...(noteCheck.value !== undefined ? { decisionNote: noteCheck.value } : {}),
+      idempotencyKey,
+    });
+    return { ok: true, value };
+  } catch (error) {
+    return normalizeManagerApprovalsError(error, input.onKernelError);
+  }
+}
+
+export async function applyChangeOrderOnServer(input: {
+  client: Pick<ManagerApprovalsClient, 'projects'>;
+  stepUp: StepUpGate;
+  crypto: RandomBytesPort;
+  projectId: string;
+  changeOrderId: string;
+  prompt: string;
+  applyScheduleDelta?: boolean;
+  isOffline?: boolean;
+  idempotencyKey?: string;
+  onKernelError?: (error: unknown) => void;
+}): Promise<StepUpManagerApprovalActionOutcome<ProjectChangeOrderApplyApiResult>> {
+  if (input.isOffline) {
+    return { ok: false, reason: 'error', kind: 'offline', code: null, message: null };
+  }
+  const changeOrdersApi = input.client.projects.changeOrders;
+  if (!changeOrdersApi) {
+    return {
+      ok: false,
+      reason: 'error',
+      kind: 'module-disabled',
+      code: 'MODULE_OFF',
+      message: null,
+    };
+  }
+  const idempotencyKey = input.idempotencyKey ?? createIdempotencyKey(input.crypto);
+  try {
+    const stepped = await input.stepUp.run(input.prompt, () =>
+      changeOrdersApi.apply({
+        projectId: input.projectId,
+        changeOrderId: input.changeOrderId,
+        ...(input.applyScheduleDelta !== undefined
+          ? { applyScheduleDelta: input.applyScheduleDelta }
+          : {}),
+        idempotencyKey,
+      }),
+    );
+    if (!stepped.ok) {
+      return { ok: false, reason: stepped.reason, code: null, message: null };
+    }
+    return { ok: true, value: stepped.value };
+  } catch (error) {
+    const mapped = normalizeManagerApprovalsError(error, input.onKernelError);
+    if (mapped.kind === 'mfa') {
+      return {
+        ok: false,
+        reason: 'kernel-step-up',
+        code: mapped.code,
+        message: mapped.message,
+      };
+    }
+    return {
+      ok: false,
+      reason: 'error',
+      kind: mapped.kind,
+      code: mapped.code,
+      message: mapped.message,
+    };
+  }
+}
+
+export async function acceptWorkOrderOnServer(input: {
+  client: Pick<ManagerApprovalsClient, 'projects'>;
+  crypto: RandomBytesPort;
+  projectId: string;
+  workOrderId: string;
+  decisionNote?: string;
+  createFinancePayableProposal?: boolean;
+  isOffline?: boolean;
+  idempotencyKey?: string;
+  onKernelError?: (error: unknown) => void;
+}): Promise<ManagerApprovalActionOutcome<ProjectWorkOrderAcceptApiResult>> {
+  if (input.isOffline) {
+    return { ok: false, kind: 'offline', code: null, message: null };
+  }
+  const workOrdersApi = input.client.projects.workOrders;
+  if (!workOrdersApi) {
+    return { ok: false, kind: 'module-disabled', code: 'MODULE_OFF', message: null };
+  }
+  const noteCheck = validateWorkOrderAcceptNote(input.decisionNote ?? '');
+  if (!noteCheck.ok) {
+    return { ok: false, kind: 'generic', code: 'INVALID_DECISION_NOTE', message: null };
+  }
+  const idempotencyKey = input.idempotencyKey ?? createIdempotencyKey(input.crypto);
+  try {
+    const value = await workOrdersApi.accept({
+      projectId: input.projectId,
+      workOrderId: input.workOrderId,
+      createFinancePayableProposal: input.createFinancePayableProposal ?? true,
+      ...(noteCheck.value !== undefined ? { decisionNote: noteCheck.value } : {}),
+      idempotencyKey,
+    });
+    return { ok: true, value };
+  } catch (error) {
+    return normalizeManagerApprovalsError(error, input.onKernelError);
+  }
+}
+
+export async function requestWorkOrderRevisionOnServer(input: {
+  client: Pick<ManagerApprovalsClient, 'projects'>;
+  crypto: RandomBytesPort;
+  projectId: string;
+  workOrderId: string;
+  decisionNote: string;
+  isOffline?: boolean;
+  idempotencyKey?: string;
+  onKernelError?: (error: unknown) => void;
+}): Promise<ManagerApprovalActionOutcome<ProjectWorkOrderRequestRevisionApiResult>> {
+  if (input.isOffline) {
+    return { ok: false, kind: 'offline', code: null, message: null };
+  }
+  const workOrdersApi = input.client.projects.workOrders;
+  if (!workOrdersApi) {
+    return { ok: false, kind: 'module-disabled', code: 'MODULE_OFF', message: null };
+  }
+  const noteCheck = validateWorkOrderRevisionNote(input.decisionNote);
+  if (!noteCheck.ok) {
+    return { ok: false, kind: 'generic', code: 'WORK_ORDER_REVISION_NOTE_REQUIRED', message: null };
+  }
+  const idempotencyKey = input.idempotencyKey ?? createIdempotencyKey(input.crypto);
+  try {
+    const value = await workOrdersApi.requestRevision({
+      projectId: input.projectId,
+      workOrderId: input.workOrderId,
+      decisionNote: noteCheck.value,
+      idempotencyKey,
+    });
+    return { ok: true, value };
+  } catch (error) {
+    return normalizeManagerApprovalsError(error, input.onKernelError);
+  }
+}
+
+export async function proposeCashAdvanceFinanceOnServer(input: {
+  client: Pick<ManagerApprovalsClient, 'projects'>;
+  crypto: RandomBytesPort;
+  projectId: string;
+  advanceId: string;
+  exchangeRate?: string | null;
+  isOffline?: boolean;
+  idempotencyKey?: string;
+  onKernelError?: (error: unknown) => void;
+}): Promise<ManagerApprovalActionOutcome<ProjectCashAdvanceProposeAdvanceApiResult>> {
+  if (input.isOffline) {
+    return { ok: false, kind: 'offline', code: null, message: null };
+  }
+  const cashAdvancesApi = input.client.projects.cashAdvances;
+  if (!cashAdvancesApi) {
+    return { ok: false, kind: 'module-disabled', code: 'MODULE_OFF', message: null };
+  }
+  const trimmedRate = input.exchangeRate?.trim();
+  const idempotencyKey = input.idempotencyKey ?? createIdempotencyKey(input.crypto);
+  try {
+    const value = await cashAdvancesApi.proposeFinanceAdvance({
+      projectId: input.projectId,
+      advanceId: input.advanceId,
+      ...(trimmedRate ? { exchangeRate: trimmedRate } : {}),
+      idempotencyKey,
+    });
+    return { ok: true, value };
+  } catch (error) {
+    return normalizeManagerApprovalsError(error, input.onKernelError);
+  }
+}
+
+export async function proposeCashAdvanceSettlementOnServer(input: {
+  client: Pick<ManagerApprovalsClient, 'projects'>;
+  crypto: RandomBytesPort;
+  projectId: string;
+  advanceId: string;
+  exchangeRate?: string | null;
+  isOffline?: boolean;
+  idempotencyKey?: string;
+  onKernelError?: (error: unknown) => void;
+}): Promise<ManagerApprovalActionOutcome<ProjectCashAdvanceProposeSettlementApiResult>> {
+  if (input.isOffline) {
+    return { ok: false, kind: 'offline', code: null, message: null };
+  }
+  const cashAdvancesApi = input.client.projects.cashAdvances;
+  if (!cashAdvancesApi) {
+    return { ok: false, kind: 'module-disabled', code: 'MODULE_OFF', message: null };
+  }
+  const trimmedRate = input.exchangeRate?.trim();
+  const idempotencyKey = input.idempotencyKey ?? createIdempotencyKey(input.crypto);
+  try {
+    const value = await cashAdvancesApi.proposeFinanceSettlement({
+      projectId: input.projectId,
+      advanceId: input.advanceId,
+      ...(trimmedRate ? { exchangeRate: trimmedRate } : {}),
+      idempotencyKey,
+    });
+    return { ok: true, value };
+  } catch (error) {
+    return normalizeManagerApprovalsError(error, input.onKernelError);
+  }
+}
+
+export async function approveCashAdvanceFinanceVoucherOnServer(input: {
+  client: LudyClient;
+  stepUp: StepUpGate;
+  crypto: RandomBytesPort;
+  proposalId: string;
+  revision: number;
+  prompt: string;
+  note?: string;
+  isOffline?: boolean;
+  idempotencyKey?: string;
+  onKernelError?: (error: unknown) => void;
+}) {
+  return approveInboxProposal(
+    {
+      client: input.client,
+      stepUp: input.stepUp,
+      crypto: input.crypto,
+      isOffline: input.isOffline,
+      onKernelError: input.onKernelError,
+    },
+    {
+      id: input.proposalId,
+      revision: input.revision,
+      prompt: input.prompt,
+      note: input.note,
+      idempotencyKey: input.idempotencyKey,
+    },
+  );
+}
+
+export async function rejectCashAdvanceFinanceVoucherOnServer(input: {
+  client: LudyClient;
+  proposalId: string;
+  reason?: string;
+  isOffline?: boolean;
+  onKernelError?: (error: unknown) => void;
+}) {
+  return rejectInboxProposal(
+    {
+      client: input.client,
+      isOffline: input.isOffline,
+      onKernelError: input.onKernelError,
+    },
+    {
+      id: input.proposalId,
+      reason: input.reason,
+    },
+  );
+}
+
+export function removeChangeOrderFromSnapshot(
+  snapshot: CachedManagerApprovalsSnapshot | null,
+  changeOrderId: string,
+): CachedManagerApprovalsSnapshot | null {
+  if (!snapshot) return null;
+  return {
+    ...snapshot,
+    changeOrders: (snapshot.changeOrders ?? []).filter((item) => item.id !== changeOrderId),
+  };
+}
+
+export function patchChangeOrderInSnapshot(
+  snapshot: CachedManagerApprovalsSnapshot | null,
+  changeOrderId: string,
+  patch: Partial<CachedManagerApprovalChangeOrder>,
+): CachedManagerApprovalsSnapshot | null {
+  if (!snapshot) return null;
+  return {
+    ...snapshot,
+    changeOrders: (snapshot.changeOrders ?? []).map((item) =>
+      item.id === changeOrderId ? { ...item, ...patch } : item,
+    ),
+  };
+}
+
+export function removeWorkOrderFromSnapshot(
+  snapshot: CachedManagerApprovalsSnapshot | null,
+  workOrderId: string,
+): CachedManagerApprovalsSnapshot | null {
+  if (!snapshot) return null;
+  return {
+    ...snapshot,
+    workOrders: (snapshot.workOrders ?? []).filter((item) => item.id !== workOrderId),
+  };
+}
+
+export function removeCashAdvanceFromSnapshot(
+  snapshot: CachedManagerApprovalsSnapshot | null,
+  advanceId: string,
+): CachedManagerApprovalsSnapshot | null {
+  if (!snapshot) return null;
+  return {
+    ...snapshot,
+    cashAdvances: (snapshot.cashAdvances ?? []).filter((item) => item.id !== advanceId),
+  };
+}
+
+export function patchCashAdvanceInSnapshot(
+  snapshot: CachedManagerApprovalsSnapshot | null,
+  advanceId: string,
+  patch: Partial<CachedManagerApprovalCashAdvance>,
+): CachedManagerApprovalsSnapshot | null {
+  if (!snapshot) return null;
+  return {
+    ...snapshot,
+    cashAdvances: (snapshot.cashAdvances ?? []).map((item) =>
+      item.id === advanceId ? { ...item, ...patch } : item,
     ),
   };
 }

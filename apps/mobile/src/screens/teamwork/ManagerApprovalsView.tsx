@@ -27,8 +27,13 @@ import {
 } from '../approvals/format.ts';
 import type {
   CachedAutomationProposal,
+  CachedCashAdvanceFinanceStage,
+  CachedChangeOrderPendingStatus,
+  CachedManagerApprovalCashAdvance,
+  CachedManagerApprovalChangeOrder,
   CachedManagerApprovalExpense,
   CachedManagerApprovalsSnapshot,
+  CachedManagerApprovalWorkOrder,
   CachedSubmittedTimeEntry,
 } from './manager-approvals-cache.ts';
 import {
@@ -36,22 +41,35 @@ import {
   APPROVAL_TIME_SUMMARY_LIMIT,
   MAX_APPROVAL_PROJECTS,
   MAX_AUTOMATION_DECISION_NOTE_LEN,
+  MAX_CHANGE_ORDER_DECISION_NOTE_LEN,
   MAX_EXPENSE_PAGES_PER_PROJECT,
   MAX_TIMESHEET_PAGES_PER_PROJECT,
   MAX_TIMESHEET_REJECTION_NOTE_LEN,
+  MAX_WORK_ORDER_DECISION_NOTE_LEN,
   automationActionLabelKey,
   automationProposalRequiresConfirmation,
   automationProposalRequiresFullReview,
+  cashAdvanceStageLabelKey,
+  changeOrderApprovedViaLabelKey,
+  changeOrderStatusLabelKey,
   countManagerApprovalItems,
   expenseCategoryLabelKey,
   expenseLiveStatusLabelKey,
   formatMinutesAsHoursText,
+  formatSignedDaysDelta,
+  formatSignedDecimalMoney,
+  formatSignedHoursDelta,
   groupSubmittedTimesheets,
   sumDecimalMoneyStrings,
   sumMoneyByCurrency,
+  summarizeCashAdvancesByCurrency,
+  summarizeChangeOrdersByCurrency,
+  summarizeWorkOrdersByCurrency,
   validateAutomationDecisionNote,
+  validateChangeOrderDecisionNote,
   validateExchangeRateInput,
   validateTimesheetRejectionNote,
+  validateWorkOrderRevisionNote,
   type ManagerApprovalsFilter,
   type TimesheetApprovalGroup,
 } from './manager-approvals-model.ts';
@@ -81,6 +99,30 @@ export interface ManagerApprovalsViewProps {
   onRejectExpenseVoucher: (expense: CachedManagerApprovalExpense, reason?: string) => Promise<boolean>;
   onApproveAutomation: (proposal: CachedAutomationProposal, decisionNote?: string) => void;
   onRejectAutomation: (proposal: CachedAutomationProposal, decisionNote?: string) => Promise<boolean>;
+  onDecideChangeOrder: (
+    changeOrder: CachedManagerApprovalChangeOrder,
+    decision: 'approved' | 'declined',
+    decisionNote?: string,
+  ) => Promise<boolean>;
+  onApplyChangeOrder: (changeOrder: CachedManagerApprovalChangeOrder) => void;
+  onAcceptWorkOrder: (workOrder: CachedManagerApprovalWorkOrder, decisionNote?: string) => void;
+  onRequestWorkOrderRevision: (
+    workOrder: CachedManagerApprovalWorkOrder,
+    decisionNote: string,
+  ) => Promise<boolean>;
+  onProposeCashAdvanceFinance: (
+    advance: CachedManagerApprovalCashAdvance,
+    options?: { exchangeRate?: string },
+  ) => void;
+  onProposeCashAdvanceSettlement: (
+    advance: CachedManagerApprovalCashAdvance,
+    options?: { exchangeRate?: string },
+  ) => void;
+  onApproveCashAdvanceVoucher: (advance: CachedManagerApprovalCashAdvance) => void;
+  onRejectCashAdvanceVoucher: (
+    advance: CachedManagerApprovalCashAdvance,
+    reason?: string,
+  ) => Promise<boolean>;
 }
 
 function statusBadgeTone(
@@ -89,6 +131,23 @@ function statusBadgeTone(
   if (status === 'rejected' || status === 'failed') return 'danger';
   if (status === 'pending' || status === 'expired') return 'warn';
   if (status === 'approved' || status === 'posted') return 'success';
+  return 'info';
+}
+
+function changeOrderBadgeTone(
+  status: CachedChangeOrderPendingStatus,
+): 'info' | 'warn' | 'success' {
+  if (status === 'approved') return 'success';
+  if (status === 'sent') return 'warn';
+  return 'info';
+}
+
+function cashAdvanceStageTone(
+  stage: CachedCashAdvanceFinanceStage,
+): 'info' | 'warn' | 'danger' | 'success' {
+  if (stage === 'advance_rejected') return 'danger';
+  if (stage === 'advance_pending' || stage === 'settlement_pending') return 'warn';
+  if (stage === 'settlement_ready') return 'success';
   return 'info';
 }
 
@@ -107,6 +166,17 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
   const [autoNoteById, setAutoNoteById] = useState<Record<string, string>>({});
   const [autoNoteErrorById, setAutoNoteErrorById] = useState<Record<string, string | null>>({});
   const [expandedPayloadIds, setExpandedPayloadIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [coDeclineOpenId, setCoDeclineOpenId] = useState<string | null>(null);
+  const [coNoteById, setCoNoteById] = useState<Record<string, string>>({});
+  const [coNoteErrorById, setCoNoteErrorById] = useState<Record<string, string | null>>({});
+  const [woRevisionOpenId, setWoRevisionOpenId] = useState<string | null>(null);
+  const [woRevisionDraftById, setWoRevisionDraftById] = useState<Record<string, string>>({});
+  const [woRevisionErrorById, setWoRevisionErrorById] = useState<Record<string, string | null>>({});
+  const [caFxRateById, setCaFxRateById] = useState<Record<string, string>>({});
+  const [caFxErrorById, setCaFxErrorById] = useState<Record<string, string | null>>({});
+  const [caVoucherRejectOpenId, setCaVoucherRejectOpenId] = useState<string | null>(null);
+  const [caVoucherRejectDraftById, setCaVoucherRejectDraftById] = useState<Record<string, string>>({});
+  const [caVoucherRejectErrorById, setCaVoucherRejectErrorById] = useState<Record<string, string | null>>({});
 
   const counts = useMemo(() => countManagerApprovalItems(props.snapshot), [props.snapshot]);
   const timesheetGroups = useMemo(
@@ -136,10 +206,25 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
       ),
     [props.snapshot?.expenses],
   );
+  const changeOrderTotalsByCurrency = useMemo(
+    () => summarizeChangeOrdersByCurrency(props.snapshot?.changeOrders ?? []),
+    [props.snapshot?.changeOrders],
+  );
+  const workOrderTotalsByCurrency = useMemo(
+    () => summarizeWorkOrdersByCurrency(props.snapshot?.workOrders ?? []),
+    [props.snapshot?.workOrders],
+  );
+  const cashAdvanceTotalsByCurrency = useMemo(
+    () => summarizeCashAdvancesByCurrency(props.snapshot?.cashAdvances ?? []),
+    [props.snapshot?.cashAdvances],
+  );
 
   const showTimesheets = filter === 'all' || filter === 'timesheets';
   const showExpenses = filter === 'all' || filter === 'expenses';
   const showAutomations = filter === 'all' || filter === 'automations';
+  const showChangeOrders = filter === 'all' || filter === 'change_orders';
+  const showWorkOrders = filter === 'all' || filter === 'work_orders';
+  const showCashAdvances = filter === 'all' || filter === 'cash_advances';
 
   function toggleRejectComposer(key: string) {
     setOpenRejectKey((prev) => (prev === key ? null : key));
@@ -345,6 +430,194 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
     if (ok) {
       setAutoNoteOpenId((prev) => (prev === proposal.id ? null : prev));
       setAutoNoteById((prev) => ({ ...prev, [proposal.id]: '' }));
+    }
+  }
+
+  async function submitChangeOrderDecision(
+    co: CachedManagerApprovalChangeOrder,
+    decision: 'approved' | 'declined',
+  ) {
+    if (props.isOfflineOrReadOnly) return;
+    const raw = coNoteById[co.id] ?? '';
+    const check = validateChangeOrderDecisionNote(raw);
+    if (!check.ok) {
+      setCoNoteErrorById((prev) => ({
+        ...prev,
+        [co.id]:
+          check.reason === 'too_long'
+            ? t('teamwork.managerApprovals.changeOrder.noteTooLong', {
+                max: String(MAX_CHANGE_ORDER_DECISION_NOTE_LEN),
+              })
+            : t('teamwork.managerApprovals.validation.controlChars'),
+      }));
+      return;
+    }
+    setCoNoteErrorById((prev) => ({ ...prev, [co.id]: null }));
+    const ok = await props.onDecideChangeOrder(co, decision, check.value);
+    if (ok) {
+      setCoDeclineOpenId((prev) => (prev === co.id ? null : prev));
+      setCoNoteById((prev) => ({ ...prev, [co.id]: '' }));
+    }
+  }
+
+  function confirmApplyChangeOrder(co: CachedManagerApprovalChangeOrder) {
+    if (props.isOfflineOrReadOnly) return;
+    const deltaText =
+      co.amountDelta !== null
+        ? formatSignedDecimalMoney(co.amountDelta, co.currency, props.locale)
+        : t('teamwork.managerApprovals.changeOrder.amountHidden');
+    Alert.alert(
+      t('teamwork.managerApprovals.changeOrder.applyConfirmTitle'),
+      t('teamwork.managerApprovals.changeOrder.applyConfirmBody', {
+        code: co.code,
+        title: co.title,
+        delta: deltaText,
+      }),
+      [
+        { text: t('teamwork.managerApprovals.cancel'), style: 'cancel' },
+        {
+          text: t('teamwork.managerApprovals.changeOrder.applyConfirmAction'),
+          onPress: () => props.onApplyChangeOrder(co),
+        },
+      ],
+    );
+  }
+
+  function confirmAcceptWorkOrder(wo: CachedManagerApprovalWorkOrder) {
+    if (props.isOfflineOrReadOnly) return;
+    const effectiveAmount = wo.latestClaimedAmount ?? wo.agreedAmount;
+    const amountLabel = formatMoney(effectiveAmount, wo.currency, props.locale);
+    Alert.alert(
+      t('teamwork.managerApprovals.workOrder.acceptConfirmTitle'),
+      t('teamwork.managerApprovals.workOrder.acceptConfirmBody', {
+        title: wo.title,
+        vendor: wo.vendorName,
+        amount: amountLabel,
+      }),
+      [
+        { text: t('teamwork.managerApprovals.cancel'), style: 'cancel' },
+        {
+          text: t('teamwork.managerApprovals.workOrder.acceptConfirmAction'),
+          onPress: () => props.onAcceptWorkOrder(wo),
+        },
+      ],
+    );
+  }
+
+  async function submitWorkOrderRevision(wo: CachedManagerApprovalWorkOrder) {
+    if (props.isOfflineOrReadOnly) return;
+    const raw = woRevisionDraftById[wo.id] ?? '';
+    const check = validateWorkOrderRevisionNote(raw);
+    if (!check.ok) {
+      const errText =
+        check.reason === 'empty'
+          ? t('teamwork.managerApprovals.workOrder.revisionReasonRequired')
+          : check.reason === 'too_long'
+            ? t('teamwork.managerApprovals.workOrder.revisionReasonTooLong', {
+                max: String(MAX_WORK_ORDER_DECISION_NOTE_LEN),
+              })
+            : t('teamwork.managerApprovals.validation.controlChars');
+      setWoRevisionErrorById((prev) => ({ ...prev, [wo.id]: errText }));
+      return;
+    }
+    setWoRevisionErrorById((prev) => ({ ...prev, [wo.id]: null }));
+    const ok = await props.onRequestWorkOrderRevision(wo, check.value);
+    if (ok) {
+      setWoRevisionOpenId((prev) => (prev === wo.id ? null : prev));
+      setWoRevisionDraftById((prev) => ({ ...prev, [wo.id]: '' }));
+    }
+  }
+
+  function confirmProposeCashAdvance(
+    advance: CachedManagerApprovalCashAdvance,
+    mode: 'advance' | 'settlement',
+  ) {
+    if (props.isOfflineOrReadOnly) return;
+    let exchangeRate: string | undefined;
+    if (advance.currency !== 'VND') {
+      const rawRate = caFxRateById[advance.id] ?? '';
+      const rateCheck = validateExchangeRateInput(rawRate);
+      if (!rateCheck.ok) {
+        setCaFxErrorById((prev) => ({
+          ...prev,
+          [advance.id]: t('teamwork.managerApprovals.expense.fxRateInvalid'),
+        }));
+        return;
+      }
+      setCaFxErrorById((prev) => ({ ...prev, [advance.id]: null }));
+      exchangeRate = rateCheck.value;
+    }
+
+    if (mode === 'advance') {
+      const formattedAmount = formatMoney(advance.amount, advance.currency, props.locale);
+      const body = exchangeRate
+        ? t('teamwork.managerApprovals.cashAdvance.proposeAdvanceConfirmBodyFx', {
+            amount: formattedAmount,
+            rate: exchangeRate,
+            recipient: advance.recipientName,
+          })
+        : t('teamwork.managerApprovals.cashAdvance.proposeAdvanceConfirmBody', {
+            amount: formattedAmount,
+            recipient: advance.recipientName,
+          });
+      Alert.alert(t('teamwork.managerApprovals.cashAdvance.proposeAdvanceConfirmTitle'), body, [
+        { text: t('teamwork.managerApprovals.cancel'), style: 'cancel' },
+        {
+          text: t('teamwork.managerApprovals.cashAdvance.proposeConfirmAction'),
+          onPress: () =>
+            props.onProposeCashAdvanceFinance(
+              advance,
+              exchangeRate ? { exchangeRate } : undefined,
+            ),
+        },
+      ]);
+      return;
+    }
+
+    const body = exchangeRate
+      ? t('teamwork.managerApprovals.cashAdvance.proposeSettlementConfirmBodyFx', {
+          count: String(advance.unbridgedReceiptCount),
+          recipient: advance.recipientName,
+          rate: exchangeRate,
+        })
+      : t('teamwork.managerApprovals.cashAdvance.proposeSettlementConfirmBody', {
+          count: String(advance.unbridgedReceiptCount),
+          recipient: advance.recipientName,
+        });
+    Alert.alert(t('teamwork.managerApprovals.cashAdvance.proposeSettlementConfirmTitle'), body, [
+      { text: t('teamwork.managerApprovals.cancel'), style: 'cancel' },
+      {
+        text: t('teamwork.managerApprovals.cashAdvance.proposeConfirmAction'),
+        onPress: () =>
+          props.onProposeCashAdvanceSettlement(
+            advance,
+            exchangeRate ? { exchangeRate } : undefined,
+          ),
+      },
+    ]);
+  }
+
+  async function submitCashAdvanceVoucherReject(advance: CachedManagerApprovalCashAdvance) {
+    if (props.isOfflineOrReadOnly) return;
+    const raw = caVoucherRejectDraftById[advance.id] ?? '';
+    const check = validateAutomationDecisionNote(raw);
+    if (!check.ok) {
+      setCaVoucherRejectErrorById((prev) => ({
+        ...prev,
+        [advance.id]:
+          check.reason === 'too_long'
+            ? t('teamwork.managerApprovals.automation.noteTooLong', {
+                max: String(MAX_AUTOMATION_DECISION_NOTE_LEN),
+              })
+            : t('teamwork.managerApprovals.validation.controlChars'),
+      }));
+      return;
+    }
+    setCaVoucherRejectErrorById((prev) => ({ ...prev, [advance.id]: null }));
+    const ok = await props.onRejectCashAdvanceVoucher(advance, check.value);
+    if (ok) {
+      setCaVoucherRejectOpenId((prev) => (prev === advance.id ? null : prev));
+      setCaVoucherRejectDraftById((prev) => ({ ...prev, [advance.id]: '' }));
     }
   }
 
@@ -1045,6 +1318,614 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
     );
   }
 
+  function renderChangeOrderCard(co: CachedManagerApprovalChangeOrder) {
+    const busy = props.busyKeys.has(`co:${co.id}`);
+    const declineOpen = coDeclineOpenId === co.id;
+    const noteError = coNoteErrorById[co.id] ?? null;
+    const deltaDisplay =
+      co.amountDelta !== null
+        ? formatSignedDecimalMoney(co.amountDelta, co.currency, props.locale)
+        : t('teamwork.managerApprovals.changeOrder.amountHidden');
+
+    return (
+      <View
+        key={co.id}
+        style={[
+          styles.card,
+          { backgroundColor: palette.surface, borderColor: palette.border },
+        ]}
+      >
+        <View style={styles.row}>
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text style={[styles.cardTitle, { color: palette.text }]}>
+              {co.code} | {co.title}
+            </Text>
+            <Text style={[styles.meta, { color: palette.muted }]}>{co.projectName}</Text>
+          </View>
+          <Text style={[styles.cardTitle, { color: palette.text }]}>{deltaDisplay}</Text>
+        </View>
+
+        <View style={styles.actionsRow}>
+          <Badge
+            label={t(changeOrderStatusLabelKey(co.status))}
+            tone={changeOrderBadgeTone(co.status)}
+          />
+          {co.approvedVia ? (
+            <Badge label={t(changeOrderApprovedViaLabelKey(co.approvedVia))} tone="info" />
+          ) : null}
+          {co.hoursDeltaMinutes !== 0 ? (
+            <Badge
+              label={t('teamwork.managerApprovals.changeOrder.hoursDelta', {
+                delta: formatSignedHoursDelta(co.hoursDeltaMinutes),
+              })}
+              tone="info"
+            />
+          ) : null}
+          {co.scheduleDeltaDays !== 0 ? (
+            <Badge
+              label={t('teamwork.managerApprovals.changeOrder.scheduleDelta', {
+                delta: formatSignedDaysDelta(co.scheduleDeltaDays),
+              })}
+              tone="info"
+            />
+          ) : null}
+        </View>
+
+        {co.tainted ? (
+          <Banner tone="warn">
+            <Body tone="warning">{t('teamwork.managerApprovals.changeOrder.taintedHint')}</Body>
+          </Banner>
+        ) : null}
+
+        {co.esignEnvelopeId && co.status !== 'approved' ? (
+          <Body tone="warning">{t('teamwork.managerApprovals.changeOrder.esignLinkedHint')}</Body>
+        ) : null}
+
+        {co.description ? (
+          <Text style={[styles.meta, { color: palette.text }]}>{co.description}</Text>
+        ) : null}
+
+        {co.decisionNote ? (
+          <Text style={[styles.meta, { color: palette.muted }]}>
+            {t('teamwork.managerApprovals.changeOrder.decisionNote', { note: co.decisionNote })}
+          </Text>
+        ) : null}
+
+        {co.status === 'approved' ? (
+          <View style={styles.actionsRow}>
+            <PrimaryButton
+              label={
+                busy
+                  ? t('teamwork.managerApprovals.working')
+                  : t('teamwork.managerApprovals.changeOrder.apply')
+              }
+              accessibilityLabel={t('teamwork.managerApprovals.changeOrder.applyA11y', {
+                code: co.code,
+              })}
+              busy={busy}
+              disabled={props.isOfflineOrReadOnly || busy}
+              onPress={() => confirmApplyChangeOrder(co)}
+            />
+          </View>
+        ) : (
+          <View style={{ gap: 8 }}>
+            <View style={styles.actionsRow}>
+              <PrimaryButton
+                label={
+                  busy
+                    ? t('teamwork.managerApprovals.working')
+                    : t('teamwork.managerApprovals.changeOrder.approveInternal')
+                }
+                accessibilityLabel={t('teamwork.managerApprovals.changeOrder.approveInternalA11y', {
+                  code: co.code,
+                })}
+                busy={busy}
+                disabled={props.isOfflineOrReadOnly || busy}
+                onPress={() => void submitChangeOrderDecision(co, 'approved')}
+              />
+              <SecondaryButton
+                label={
+                  declineOpen
+                    ? t('teamwork.managerApprovals.cancel')
+                    : t('teamwork.managerApprovals.changeOrder.decline')
+                }
+                accessibilityLabel={t('teamwork.managerApprovals.changeOrder.declineA11y', {
+                  code: co.code,
+                })}
+                expanded={declineOpen}
+                disabled={props.isOfflineOrReadOnly || busy}
+                onPress={() => {
+                  setCoDeclineOpenId((prev) => (prev === co.id ? null : co.id));
+                  setCoNoteErrorById((prev) => ({ ...prev, [co.id]: null }));
+                }}
+              />
+            </View>
+            {declineOpen ? (
+              <View style={{ gap: 8 }}>
+                <TextInput
+                  value={coNoteById[co.id] ?? ''}
+                  onChangeText={(val) => {
+                    setCoNoteById((prev) => ({ ...prev, [co.id]: val }));
+                    if (noteError) {
+                      setCoNoteErrorById((prev) => ({ ...prev, [co.id]: null }));
+                    }
+                  }}
+                  placeholder={t('teamwork.managerApprovals.changeOrder.notePlaceholder')}
+                  placeholderTextColor={palette.muted}
+                  accessibilityLabel={t('teamwork.managerApprovals.changeOrder.noteA11y')}
+                  maxLength={MAX_CHANGE_ORDER_DECISION_NOTE_LEN}
+                  multiline
+                  editable={!props.isOfflineOrReadOnly && !busy}
+                  style={{
+                    minHeight: 52,
+                    borderWidth: 1,
+                    borderColor: noteError ? palette.danger : palette.border,
+                    borderRadius: 10,
+                    paddingHorizontal: 12,
+                    paddingVertical: 10,
+                    color: palette.text,
+                    backgroundColor: palette.background,
+                    fontSize: 14,
+                  }}
+                />
+                {noteError ? <Body tone="danger">{noteError}</Body> : null}
+                <View style={styles.actionsRow}>
+                  <DangerButton
+                    label={t('teamwork.managerApprovals.changeOrder.confirmDecline')}
+                    busy={busy}
+                    disabled={props.isOfflineOrReadOnly || busy}
+                    onPress={() => void submitChangeOrderDecision(co, 'declined')}
+                  />
+                </View>
+              </View>
+            ) : null}
+          </View>
+        )}
+      </View>
+    );
+  }
+
+  function renderWorkOrderCard(wo: CachedManagerApprovalWorkOrder) {
+    const busy = props.busyKeys.has(`wo:${wo.id}`);
+    const revisionOpen = woRevisionOpenId === wo.id;
+    const revisionError = woRevisionErrorById[wo.id] ?? null;
+    const effectiveAmount = wo.latestClaimedAmount ?? wo.agreedAmount;
+    const headlineAmount = formatMoney(effectiveAmount, wo.currency, props.locale);
+    const agreedFormatted = formatMoney(wo.agreedAmount, wo.currency, props.locale);
+
+    return (
+      <View
+        key={wo.id}
+        style={[
+          styles.card,
+          { backgroundColor: palette.surface, borderColor: palette.border },
+        ]}
+      >
+        <View style={styles.row}>
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text style={[styles.cardTitle, { color: palette.text }]}>{wo.title}</Text>
+            <Text style={[styles.meta, { color: palette.muted }]}>
+              {wo.projectName} | {wo.vendorName}
+            </Text>
+          </View>
+          <Text style={[styles.cardTitle, { color: palette.text }]}>{headlineAmount}</Text>
+        </View>
+
+        <View style={styles.actionsRow}>
+          <Badge
+            label={
+              wo.vendorKind === 'company'
+                ? t('teamwork.managerApprovals.workOrder.vendorCompany')
+                : t('teamwork.managerApprovals.workOrder.vendorPerson')
+            }
+            tone="info"
+          />
+          {wo.latestRoundNo > 0 ? (
+            <Badge
+              label={t('teamwork.managerApprovals.workOrder.roundBadge', {
+                round: String(wo.latestRoundNo),
+              })}
+              tone="warn"
+            />
+          ) : null}
+          <Badge
+            label={t('teamwork.managerApprovals.workOrder.vatBadge', { rate: wo.vatRate })}
+            tone="info"
+          />
+        </View>
+
+        <Text style={[styles.meta, { color: palette.muted }]}>
+          {t('teamwork.managerApprovals.workOrder.agreedMeta', { amount: agreedFormatted })}
+          {wo.dueOn
+            ? ` | ${t('teamwork.managerApprovals.workOrder.dueOn', {
+                date: formatDateShort(wo.dueOn, props.locale),
+              })}`
+            : ''}
+        </Text>
+
+        {wo.pitReminderRequired ? (
+          <Banner tone="warn">
+            <Body tone="warning">{t('teamwork.managerApprovals.workOrder.pitReminder')}</Body>
+          </Banner>
+        ) : null}
+
+        <View style={styles.actionsRow}>
+          <PrimaryButton
+            label={
+              busy
+                ? t('teamwork.managerApprovals.working')
+                : t('teamwork.managerApprovals.workOrder.accept')
+            }
+            accessibilityLabel={t('teamwork.managerApprovals.workOrder.acceptA11y', {
+              title: wo.title,
+              vendor: wo.vendorName,
+            })}
+            busy={busy}
+            disabled={props.isOfflineOrReadOnly || busy}
+            onPress={() => confirmAcceptWorkOrder(wo)}
+          />
+          <SecondaryButton
+            label={
+              revisionOpen
+                ? t('teamwork.managerApprovals.cancel')
+                : t('teamwork.managerApprovals.workOrder.requestRevision')
+            }
+            accessibilityLabel={t('teamwork.managerApprovals.workOrder.requestRevisionA11y', {
+              vendor: wo.vendorName,
+              title: wo.title,
+            })}
+            expanded={revisionOpen}
+            disabled={props.isOfflineOrReadOnly || busy}
+            onPress={() => {
+              setWoRevisionOpenId((prev) => (prev === wo.id ? null : wo.id));
+              setWoRevisionErrorById((prev) => ({ ...prev, [wo.id]: null }));
+            }}
+          />
+        </View>
+
+        {revisionOpen ? (
+          <View style={{ gap: 8 }}>
+            <TextInput
+              value={woRevisionDraftById[wo.id] ?? ''}
+              onChangeText={(val) => {
+                setWoRevisionDraftById((prev) => ({ ...prev, [wo.id]: val }));
+                if (revisionError) {
+                  setWoRevisionErrorById((prev) => ({ ...prev, [wo.id]: null }));
+                }
+              }}
+              placeholder={t('teamwork.managerApprovals.workOrder.revisionReasonPlaceholder')}
+              placeholderTextColor={palette.muted}
+              accessibilityLabel={t('teamwork.managerApprovals.workOrder.revisionReasonA11y')}
+              maxLength={MAX_WORK_ORDER_DECISION_NOTE_LEN}
+              multiline
+              editable={!props.isOfflineOrReadOnly && !busy}
+              style={{
+                minHeight: 56,
+                borderWidth: 1,
+                borderColor: revisionError ? palette.danger : palette.border,
+                borderRadius: 10,
+                paddingHorizontal: 12,
+                paddingVertical: 10,
+                color: palette.text,
+                backgroundColor: palette.background,
+                fontSize: 14,
+              }}
+            />
+            {revisionError ? <Body tone="danger">{revisionError}</Body> : null}
+            <View style={styles.actionsRow}>
+              <DangerButton
+                label={t('teamwork.managerApprovals.workOrder.confirmRevision')}
+                busy={busy}
+                disabled={props.isOfflineOrReadOnly || busy}
+                onPress={() => void submitWorkOrderRevision(wo)}
+              />
+            </View>
+          </View>
+        ) : null}
+      </View>
+    );
+  }
+
+  function renderCashAdvanceCard(advance: CachedManagerApprovalCashAdvance) {
+    const busy = props.busyKeys.has(`ca:${advance.id}`);
+    const amountFormatted = formatMoney(advance.amount, advance.currency, props.locale);
+    const remainingFormatted = formatMoney(
+      advance.openRemainingAmount,
+      advance.currency,
+      props.locale,
+    );
+    const settledFormatted = formatMoney(
+      advance.settledExpenseAmount,
+      advance.currency,
+      props.locale,
+    );
+    const returnedFormatted = formatMoney(
+      advance.returnedCashAmount,
+      advance.currency,
+      props.locale,
+    );
+    const fxError = caFxErrorById[advance.id] ?? null;
+    const voucherRejectOpen = caVoucherRejectOpenId === advance.id;
+    const voucherRejectError = caVoucherRejectErrorById[advance.id] ?? null;
+    const pendingVoucher = advance.pendingInboxProposal;
+    const voucherVndFormatted =
+      pendingVoucher && pendingVoucher.total
+        ? formatMoney(pendingVoucher.total, 'VND', props.locale)
+        : null;
+    const fxVoucherMissingVndTotal =
+      Boolean(pendingVoucher) && advance.currency !== 'VND' && !voucherVndFormatted;
+    const voucherApprovalBlocked = pendingVoucher?.canApprove === false;
+    const voucherRejectBlocked = pendingVoucher?.canReject === false;
+    const canProposeStage =
+      advance.financeStage === 'unbridged' || advance.financeStage === 'settlement_ready';
+
+    return (
+      <View
+        key={advance.id}
+        style={[
+          styles.card,
+          { backgroundColor: palette.surface, borderColor: palette.border },
+        ]}
+      >
+        <View style={styles.row}>
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text style={[styles.cardTitle, { color: palette.text }]}>{advance.purpose}</Text>
+            <Text style={[styles.meta, { color: palette.muted }]}>
+              {advance.projectName} | {advance.recipientName}
+            </Text>
+          </View>
+          <Text style={[styles.cardTitle, { color: palette.text }]}>{amountFormatted}</Text>
+        </View>
+
+        <View style={styles.actionsRow}>
+          <Badge
+            label={t(cashAdvanceStageLabelKey(advance.financeStage))}
+            tone={cashAdvanceStageTone(advance.financeStage)}
+          />
+          {advance.isOverdue ? (
+            <Badge
+              label={t('teamwork.managerApprovals.cashAdvance.overdueBadge')}
+              tone="danger"
+            />
+          ) : null}
+          {advance.unbridgedReceiptCount > 0 ? (
+            <Badge
+              label={t('teamwork.managerApprovals.cashAdvance.unbridgedReceiptsBadge', {
+                count: String(advance.unbridgedReceiptCount),
+              })}
+              tone="info"
+            />
+          ) : null}
+        </View>
+
+        <Text style={[styles.meta, { color: palette.text }]}>
+          {t('teamwork.managerApprovals.cashAdvance.balanceSummary', {
+            remaining: remainingFormatted,
+            settled: settledFormatted,
+            returned: returnedFormatted,
+          })}
+        </Text>
+
+        <Text style={[styles.meta, { color: palette.muted }]}>
+          {t('teamwork.managerApprovals.cashAdvance.dateMeta', {
+            date: formatDateShort(advance.advanceDate, props.locale),
+          })}
+          {advance.dueDate
+            ? ` | ${t('teamwork.managerApprovals.cashAdvance.dueMeta', {
+                date: formatDateShort(advance.dueDate, props.locale),
+              })}`
+            : ''}
+        </Text>
+
+        {advance.financeAdvanceDecisionNote ? (
+          <Body tone="warning">
+            {t('teamwork.managerApprovals.expense.decisionNote', {
+              note: advance.financeAdvanceDecisionNote,
+            })}
+          </Body>
+        ) : null}
+
+        {canProposeStage ? (
+          advance.financeEnabled ? (
+            <View style={{ gap: 8 }}>
+              {advance.currency !== 'VND' ? (
+                <View style={{ gap: 4 }}>
+                  <Text style={[styles.meta, { color: palette.muted }]}>
+                    {t('teamwork.managerApprovals.expense.fxRateLabel', {
+                      currency: advance.currency,
+                    })}
+                  </Text>
+                  <TextInput
+                    value={caFxRateById[advance.id] ?? ''}
+                    onChangeText={(val) => {
+                      setCaFxRateById((prev) => ({ ...prev, [advance.id]: val }));
+                      if (fxError) {
+                        setCaFxErrorById((prev) => ({ ...prev, [advance.id]: null }));
+                      }
+                    }}
+                    placeholder={t('teamwork.managerApprovals.expense.fxRatePlaceholder')}
+                    placeholderTextColor={palette.muted}
+                    accessibilityLabel={t('teamwork.managerApprovals.expense.fxRateA11y', {
+                      currency: advance.currency,
+                    })}
+                    keyboardType="decimal-pad"
+                    editable={!props.isOfflineOrReadOnly && !busy}
+                    style={{
+                      minHeight: 48,
+                      borderWidth: 1,
+                      borderColor: fxError ? palette.danger : palette.border,
+                      borderRadius: 10,
+                      paddingHorizontal: 12,
+                      color: palette.text,
+                      backgroundColor: palette.background,
+                      fontSize: 15,
+                    }}
+                  />
+                  {fxError ? <Body tone="danger">{fxError}</Body> : null}
+                </View>
+              ) : null}
+              <View style={styles.actionsRow}>
+                {advance.financeStage === 'unbridged' ? (
+                  <PrimaryButton
+                    label={
+                      busy
+                        ? t('teamwork.managerApprovals.working')
+                        : t('teamwork.managerApprovals.cashAdvance.proposeAdvance')
+                    }
+                    accessibilityLabel={t(
+                      'teamwork.managerApprovals.cashAdvance.proposeAdvanceA11y',
+                      { recipient: advance.recipientName },
+                    )}
+                    busy={busy}
+                    disabled={props.isOfflineOrReadOnly || busy}
+                    onPress={() => confirmProposeCashAdvance(advance, 'advance')}
+                  />
+                ) : (
+                  <PrimaryButton
+                    label={
+                      busy
+                        ? t('teamwork.managerApprovals.working')
+                        : t('teamwork.managerApprovals.cashAdvance.proposeSettlement')
+                    }
+                    accessibilityLabel={t(
+                      'teamwork.managerApprovals.cashAdvance.proposeSettlementA11y',
+                      { recipient: advance.recipientName },
+                    )}
+                    busy={busy}
+                    disabled={props.isOfflineOrReadOnly || busy}
+                    onPress={() => confirmProposeCashAdvance(advance, 'settlement')}
+                  />
+                )}
+              </View>
+            </View>
+          ) : (
+            <Body tone="muted">{t('teamwork.managerApprovals.expense.financeOffHint')}</Body>
+          )
+        ) : (
+          <View style={{ gap: 8 }}>
+            {pendingVoucher ? (
+              voucherVndFormatted ? (
+                <Body tone="normal">
+                  {t('teamwork.managerApprovals.expense.voucherSummaryVnd', {
+                    revision: String(pendingVoucher.revision),
+                    vndAmount: voucherVndFormatted,
+                  })}
+                </Body>
+              ) : fxVoucherMissingVndTotal ? (
+                <Body tone="warning">
+                  {t('teamwork.managerApprovals.expense.voucherSummaryMissingTotal', {
+                    revision: String(pendingVoucher.revision),
+                  })}
+                </Body>
+              ) : null
+            ) : null}
+
+            {pendingVoucher && voucherApprovalBlocked ? (
+              <Body tone="warning">
+                {pendingVoucher.approveReason === 'four_eyes'
+                  ? t('teamwork.managerApprovals.expense.voucherFourEyesHint')
+                  : pendingVoucher.approveReason === 'not_eligible'
+                    ? t('teamwork.managerApprovals.expense.voucherNotEligibleHint')
+                    : t('teamwork.managerApprovals.expense.voucherCannotApproveHint')}
+              </Body>
+            ) : null}
+
+            <View style={styles.actionsRow}>
+              {pendingVoucher ? (
+                <>
+                  <PrimaryButton
+                    label={
+                      busy
+                        ? t('teamwork.managerApprovals.working')
+                        : t('teamwork.managerApprovals.expense.approveVoucher')
+                    }
+                    accessibilityLabel={t('teamwork.managerApprovals.expense.approveVoucherA11y', {
+                      title: advance.purpose,
+                    })}
+                    busy={busy}
+                    disabled={
+                      props.isOfflineOrReadOnly ||
+                      busy ||
+                      fxVoucherMissingVndTotal ||
+                      voucherApprovalBlocked
+                    }
+                    onPress={() => props.onApproveCashAdvanceVoucher(advance)}
+                  />
+                  <SecondaryButton
+                    label={
+                      voucherRejectOpen
+                        ? t('teamwork.managerApprovals.cancel')
+                        : t('teamwork.managerApprovals.expense.rejectVoucher')
+                    }
+                    accessibilityLabel={t('teamwork.managerApprovals.expense.rejectVoucherA11y', {
+                      title: advance.purpose,
+                    })}
+                    expanded={voucherRejectOpen}
+                    disabled={props.isOfflineOrReadOnly || busy || voucherRejectBlocked}
+                    onPress={() => {
+                      setCaVoucherRejectOpenId((prev) =>
+                        prev === advance.id ? null : advance.id,
+                      );
+                      setCaVoucherRejectErrorById((prev) => ({ ...prev, [advance.id]: null }));
+                    }}
+                  />
+                </>
+              ) : null}
+
+              {props.onOpenApprovals ? (
+                <LinkButton
+                  label={t('teamwork.managerApprovals.openFullApprovals')}
+                  accessibilityLabel={t('teamwork.managerApprovals.openFullApprovalsA11y')}
+                  onPress={props.onOpenApprovals}
+                />
+              ) : null}
+            </View>
+
+            {voucherRejectOpen && pendingVoucher && !voucherRejectBlocked ? (
+              <View style={{ gap: 8 }}>
+                <TextInput
+                  value={caVoucherRejectDraftById[advance.id] ?? ''}
+                  onChangeText={(val) => {
+                    setCaVoucherRejectDraftById((prev) => ({ ...prev, [advance.id]: val }));
+                    if (voucherRejectError) {
+                      setCaVoucherRejectErrorById((prev) => ({ ...prev, [advance.id]: null }));
+                    }
+                  }}
+                  placeholder={t('teamwork.managerApprovals.expense.rejectVoucherPlaceholder')}
+                  placeholderTextColor={palette.muted}
+                  accessibilityLabel={t('teamwork.managerApprovals.expense.rejectVoucherReasonA11y')}
+                  maxLength={MAX_AUTOMATION_DECISION_NOTE_LEN}
+                  multiline
+                  editable={!props.isOfflineOrReadOnly && !busy}
+                  style={{
+                    minHeight: 52,
+                    borderWidth: 1,
+                    borderColor: voucherRejectError ? palette.danger : palette.border,
+                    borderRadius: 10,
+                    paddingHorizontal: 12,
+                    paddingVertical: 10,
+                    color: palette.text,
+                    backgroundColor: palette.background,
+                    fontSize: 14,
+                  }}
+                />
+                {voucherRejectError ? <Body tone="danger">{voucherRejectError}</Body> : null}
+                <View style={styles.actionsRow}>
+                  <DangerButton
+                    label={t('teamwork.managerApprovals.expense.confirmRejectVoucher')}
+                    busy={busy}
+                    disabled={props.isOfflineOrReadOnly || busy}
+                    onPress={() => void submitCashAdvanceVoucherReject(advance)}
+                  />
+                </View>
+              </View>
+            ) : null}
+          </View>
+        )}
+      </View>
+    );
+  }
+
   return (
     <ScrollView
       contentContainerStyle={styles.scrollContent}
@@ -1152,6 +2033,27 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
           selected={filter === 'automations'}
           onPress={() => setFilter('automations')}
         />
+        <ChoiceChip
+          label={t('teamwork.managerApprovals.filter.changeOrders', {
+            count: String(counts.changeOrders),
+          })}
+          selected={filter === 'change_orders'}
+          onPress={() => setFilter('change_orders')}
+        />
+        <ChoiceChip
+          label={t('teamwork.managerApprovals.filter.workOrders', {
+            count: String(counts.workOrders),
+          })}
+          selected={filter === 'work_orders'}
+          onPress={() => setFilter('work_orders')}
+        />
+        <ChoiceChip
+          label={t('teamwork.managerApprovals.filter.cashAdvances', {
+            count: String(counts.cashAdvances),
+          })}
+          selected={filter === 'cash_advances'}
+          onPress={() => setFilter('cash_advances')}
+        />
       </View>
 
       {props.onOpenApprovals ? (
@@ -1258,6 +2160,80 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
             <Body tone="muted">{t('teamwork.managerApprovals.automation.empty')}</Body>
           ) : (
             (props.snapshot?.automations ?? []).map((proposal) => renderAutomationCard(proposal))
+          )}
+        </View>
+      ) : null}
+
+      {showChangeOrders ? (
+        <View style={{ gap: 10 }}>
+          <SectionHeading>
+            {t('teamwork.managerApprovals.section.changeOrders', {
+              count: String(counts.changeOrders),
+            })}
+          </SectionHeading>
+          {changeOrderTotalsByCurrency.length > 0 ? (
+            <Text style={[styles.meta, { color: palette.muted }]}>
+              {t('teamwork.managerApprovals.changeOrder.summaryLine', {
+                totals: changeOrderTotalsByCurrency
+                  .map((bucket) =>
+                    formatSignedDecimalMoney(bucket.total, bucket.currency, props.locale),
+                  )
+                  .join(' | '),
+              })}
+            </Text>
+          ) : null}
+          {(props.snapshot?.changeOrders ?? []).length === 0 ? (
+            <Body tone="muted">{t('teamwork.managerApprovals.changeOrder.empty')}</Body>
+          ) : (
+            (props.snapshot?.changeOrders ?? []).map((co) => renderChangeOrderCard(co))
+          )}
+        </View>
+      ) : null}
+
+      {showWorkOrders ? (
+        <View style={{ gap: 10 }}>
+          <SectionHeading>
+            {t('teamwork.managerApprovals.section.workOrders', {
+              count: String(counts.workOrders),
+            })}
+          </SectionHeading>
+          {workOrderTotalsByCurrency.length > 0 ? (
+            <Text style={[styles.meta, { color: palette.muted }]}>
+              {t('teamwork.managerApprovals.workOrder.summaryLine', {
+                totals: workOrderTotalsByCurrency
+                  .map((bucket) => formatMoney(bucket.total, bucket.currency, props.locale))
+                  .join(' | '),
+              })}
+            </Text>
+          ) : null}
+          {(props.snapshot?.workOrders ?? []).length === 0 ? (
+            <Body tone="muted">{t('teamwork.managerApprovals.workOrder.empty')}</Body>
+          ) : (
+            (props.snapshot?.workOrders ?? []).map((wo) => renderWorkOrderCard(wo))
+          )}
+        </View>
+      ) : null}
+
+      {showCashAdvances ? (
+        <View style={{ gap: 10 }}>
+          <SectionHeading>
+            {t('teamwork.managerApprovals.section.cashAdvances', {
+              count: String(counts.cashAdvances),
+            })}
+          </SectionHeading>
+          {cashAdvanceTotalsByCurrency.length > 0 ? (
+            <Text style={[styles.meta, { color: palette.muted }]}>
+              {t('teamwork.managerApprovals.cashAdvance.summaryLine', {
+                totals: cashAdvanceTotalsByCurrency
+                  .map((bucket) => formatMoney(bucket.total, bucket.currency, props.locale))
+                  .join(' | '),
+              })}
+            </Text>
+          ) : null}
+          {(props.snapshot?.cashAdvances ?? []).length === 0 ? (
+            <Body tone="muted">{t('teamwork.managerApprovals.cashAdvance.empty')}</Body>
+          ) : (
+            (props.snapshot?.cashAdvances ?? []).map((advance) => renderCashAdvanceCard(advance))
           )}
         </View>
       ) : null}
