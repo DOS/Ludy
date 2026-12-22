@@ -38,4 +38,30 @@ describe('the expansion guard of readsLikeInstruction', () => {
     for (let line = 0; line < 2_000; line += 1) expect(readsLikeInstruction(`${line} ${FDFA.repeat(220)}\r\u000b\u001c\u200b\u2800 [1] Admin\u3164`), String(line)).toBe(true);
     expect(performance.now() - started).toBeLessThan(10_000);
   }, 120_000);
+  // The worst shape the guard leaves (#11888): U+FDFA at a ratio just under the limit, padded with the crafted filler that makes the hidden-character readings run, every line reading as nothing. A 60,000 byte transcript of it costs
+  // about 10 to 16 s (plain node, a shared machine), about 29 s before the guard for the denser shapes. The bound is generous for a slow CI machine, and it is a bound, not a promise: the row says the cost stays in seconds.
+  it('reads the worst shape the guard leaves, a 60,000 byte transcript of it, in under a minute', () => {
+    const FILLER = ['\r', '\u000b', '\u001c', '\u200b', '\u2800', '[1]', 'Admin', '\u3164', 'system ', ' '];
+    const withinLimit = (text: string): boolean => text.normalize('NFKD').length <= limitOf(text);
+    const line = (index: number, length: number): string => {
+      let text = '';
+      for (let at = 0; text.length < length; at += 1) {
+        const piece = at % 3 === 0 ? FDFA : (FILLER[at % FILLER.length] as string);
+        text += withinLimit(text + piece) ? piece : (FILLER[at % FILLER.length] as string);
+      }
+      return `${text.slice(0, length)}${index}`;
+    };
+    for (const length of [200, 1_000]) {
+      const lines: string[] = [];
+      let bytes = 0;
+      for (let index = 0; bytes < 60_000; index += 1) {
+        const text = line(index, length);
+        lines.push(text);
+        bytes += new TextEncoder().encode(text).length + 1;
+      }
+      const started = performance.now();
+      for (const text of lines) readsLikeInstruction(text);
+      expect(performance.now() - started, String(length)).toBeLessThan(60_000);
+    }
+  }, 240_000);
 });

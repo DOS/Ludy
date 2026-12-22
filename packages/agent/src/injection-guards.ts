@@ -955,8 +955,10 @@ function overReadingCap(text: string): boolean {
  * same bytes of ASCII take 2.5. Honest text never grows that way: composed Vietnamese grows at most 3 times under NFKD (a letter with two marks is three characters), Hangul syllables at most 3, every other script, half-width and
  * full-width forms, ligatures and symbols far less (measured on Korean, Japanese, Arabic with an honest U+FDFA inside, Hindi, Thai, Vietnamese in NFC and NFD, ligatures and fullwidth text: at most three quarters of the limit); the
  * slack covers the short strings that hold one long character (a line "ﷺ" is 18). A text that grows more is not text a person wrote, so it reads as an instruction (fail closed, as for a text over the cap). The NFKD form is never
- * shorter than the NFKC form (NFKC composes it), so it is the one measured; ASCII cannot grow and is not normalised. Measured through `checkProcedure` on the largest transcript the feature accepts: 29 s before, at most about 7 s with
- * the guard (the shapes that sit just under the limit).
+ * shorter than the NFKC form (NFKC composes it), so it is the one measured; ASCII cannot grow and is not normalised. Measured through `checkProcedure` on the largest transcript the feature accepts (60,000 bytes; plain node on a
+ * shared machine): 29 s before the guard. The worst shape left is U+FDFA at a ratio just under 4 per character padded with the crafted filler that makes the hidden-character readings run (zero-width space, Braille blank, Hangul
+ * filler, line ends, brackets, a role word) and reads as nothing: about 10 to 16 s per 60 KB transcript (14 to 16 s measured by the reviewer; about 32 s for the 120,000 byte transcript of the sales insight). The same ratio with
+ * ASCII filler is 0.5 to 6 s. The guard roughly halves the worst case; a guard that also weighs the hidden characters is #11888.
  */
 export const READS_LIKE_INSTRUCTION_EXPANSION_FACTOR = 4;
 export const READS_LIKE_INSTRUCTION_EXPANSION_SLACK = 32;
