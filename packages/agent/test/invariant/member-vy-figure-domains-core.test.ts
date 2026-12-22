@@ -96,6 +96,8 @@ const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = 
   ['Hóa đơn có tổng 2 người đã.', [SIGN]],
   ['Nghĩa vụ có tổng 2 người dạ.', [SIGN]],
   ['Nghĩa vụ có tổng 2 người cũng.', [SIGN]],
+  ['Nghĩa vụ có tổng 2 người đã kí.', [SIGN]],
+  ['Hóa đơn có tổng 2 người đã kí.', [SIGN]],
   // a title noun set aside for a count of people, with or without "tổng" or "cả", needs the same signing-only tail
   ['Nghĩa vụ có 2 người không ký được.', [SIGN_DONE]],
   ['Nghĩa vụ có 2 người ký không được.', [SIGN_DONE]],

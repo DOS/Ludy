@@ -234,7 +234,8 @@ function peopleCounted(tokens: readonly Token[], at: number): boolean {
 
 // What may follow the counting word of a total of people ("tổng 2 người ...") for the total to be the signers' total: nothing, or only a word of signing ("ký", "đã ký", "đều đã ký", "cùng ký"). Any other tail ("không ký", "sẽ ký",
 // "đợi", "còn chờ", "ở bên kia vẫn chưa ký") says something else of the people, and the whole clause is read, past a "còn" or a "nhưng". An allow-list, not a list of the words that must not.
-const SIGNING_TAIL = new Set(['ký', 'kí', 'đã', 'đều', 'cùng']);
+// "kí" is left out: the wordings of the list read folded text, where "kí" is "ki", not "ky", so "đã kí" never gets the class of signing; fail closed (a follow-up of its own).
+const SIGNING_TAIL = new Set(['ký', 'đã', 'đều', 'cùng']);
 function signingTailOnly(tokens: readonly Token[], from: number): boolean {
   let end = tokens.length;
   while (end > from && /^[,;.!?]$/u.test(tokens[end - 1]!.raw)) end -= 1;
@@ -244,7 +245,7 @@ function signingTailOnly(tokens: readonly Token[], from: number): boolean {
   for (let k = from; k < end; k += 1) {
     const word = tokens[k]!;
     if (word.figure || !SIGNING_TAIL.has(word.raw)) return false;
-    if (word.raw === 'ký' || word.raw === 'kí') signs = true;
+    if (word.raw === 'ký') signs = true;
   }
   return signs;
 }
