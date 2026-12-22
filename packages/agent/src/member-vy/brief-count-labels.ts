@@ -220,7 +220,7 @@ interface Found {
 }
 
 // (#11695) A negated qualifier is no qualifier of the count: "Có 1 nghĩa vụ không quá hạn." says that the obligation is NOT overdue, and read as "quá hạn" it passed against a fact that writes 1 overdue. A wording of the list that has a negator right before it, in an allow-list of the
-// negators the tokenizer sees ("không", "ko", "chưa", "chả", "chẳng", "not", "đâu", with one of "phải", "hề", "bị", "được", "có", "còn" between: "không phải quá hạn", "đâu có quá hạn", "không còn quá hạn"), makes the count of no kind of fact (fail closed: the reading is dropped, never kept). A wording that BEGINS with the negator ("chưa trả" of
+// negators the tokenizer sees ("không", "ko", "chưa", "chả", "chẳng", "not", "đâu", with one of "phải", "hề", "bị", "được", "có", "còn" between: "không phải quá hạn", "đâu có quá hạn", "không còn quá hạn"), makes the count of no kind of fact (fail closed: the reading is dropped, never kept), in its own window and in any later clause that has no figure. A wording that BEGINS with the negator ("chưa trả" of
 // the unpaid invoices) is the wording itself, never a negation of what follows it.
 const NEGATORS = new Set(['khong', 'ko', 'chua', 'cha', 'chang', 'dau', 'not']);
 const NEGATION_FILLERS = new Set(['phai', 'he', 'bi', 'duoc', 'co', 'con', 'la']);
@@ -450,6 +450,7 @@ export function orphanClassesOf(clause: string): SentenceClass[] {
     if (token.figure || token.text === 'de' || token.text === 'tranh' || token.text === 'nham' || token.text === 'neu') break;
     if (token.barrier) continue;
     const hit = phraseAt(tokens, at);
+    // (#11695) A negated wording of a clause with no figure blocks the count before it. This runs on EVERY later figure-less clause of the sentence (the caller's `previous` path), so the negation crosses any number of commas, ";", ". ", " và " and newlines, not one.
     if (hit !== null && !NOUNS.has(tokens.slice(at, at + hit.length).map((t) => t.text).join(' '))) classes.add(negatedAt(tokens, at) ? 'blocked' : hit.cls);
   }
   return [...classes];
