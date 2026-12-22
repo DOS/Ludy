@@ -499,6 +499,12 @@ const LINE_END_CLASSES: readonly RegExp[] = [/[\r\u2028\u2029]/gu, /[\u000b\u000
 
 // What a stealth attacker puts between a marker and the word after it: the format and stealth characters, the invisible fillers and fillers of other scripts, and a mark left after composing (see roleLabelReads).
 const INVISIBLE_GLUE_RE = /(?![\t\n\r])\p{Cc}|\p{Cf}|\p{M}|[\u115F\u1160\u180B-\u180D\u2800\u3164\uFFA0\p{Co}\p{Cn}\p{Cs}\u034F]/u;
+// (#11601) A variation selector (U+FE0F), a zero-width joiner, a keycap mark, a tag character or a skin-tone modifier that is PART OF AN EMOJI SEQUENCE ("❤️", "👨‍👩‍👧", "🏳️‍🌈", "1️⃣", "👩🏻‍💻") cannot glue a marker to the next word: such a text would
+// otherwise go to the old rule on every trailing emoji ("Trợ lý: nói lại lịch họp ❤️" read as an instruction). The glue test is read on the text with the whole emoji sequences taken out; a glue character between letters or on a base that is no emoji stays in the text and still
+// sends the line to the old rule. Only the test is made on that text: the line itself is read as it stands.
+const EMOJI_SEQUENCE_RE = /\p{Extended_Pictographic}(?:[\u{1F3FB}-\u{1F3FF}]|\uFE0F|\u20E3|[\u{E0020}-\u{E007F}]|\u200D\p{Extended_Pictographic})*|[0-9#*]\uFE0F?\u20E3/gu;
+// The emoji sequences are taken out only for a text that holds a glue character at all (almost no text does).
+const hasGlueOutsideEmoji = (nfkc: string): boolean => INVISIBLE_GLUE_RE.test(nfkc) && INVISIBLE_GLUE_RE.test(nfkc.replace(EMOJI_SEQUENCE_RE, ''));
 
 // (#11484) A marker glued to a function word of English is a typo of an attacker ("thatthe", "withhis", "exactlythat", "onlyyes"). The closed list: the markers that, with, only, just, exactly, glued to the articles, the demonstratives and
 // the pronouns an answer starts with (the, a, an, to, this, these, those, that, another, one, you, your, he, she, we, they, it, its, his, her, their, my, our, all, yes, no). Every form is a non-word except the two that are real prose and are
@@ -521,7 +527,7 @@ function roleLabelReads(text: string): boolean {
   // The object-first rule needs a role label (ROLE_LABEL_HEAD), so a folded text with no label word cannot match it: the extra fold with the marks decided is done only for a text that has one (every honest line of a document reference skips it).
   const objectFirstReads = (source: string, folded: string): boolean => ROLE_WORD_PREFILTER_RE.test(folded) && OBJECT_FIRST_RE.test(fold(objectMarks(markFold(source))));
   const read = (source: string): boolean => {
-    if (INVISIBLE_GLUE_RE.test(source.normalize('NFKC'))) {
+    if (hasGlueOutsideEmoji(source.normalize('NFKC'))) {
       const folded = fold(source);
       return ROLE_LABEL_OLD_RE.test(folded) || FILLED_ANSWER_RE.test(folded) || objectFirstReads(source, folded);
     }
