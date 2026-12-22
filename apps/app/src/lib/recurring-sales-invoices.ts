@@ -2,6 +2,7 @@
 // Pure helpers for Recurring Sales Invoices UI (Wave 5C-A2; Refs #10101, #10099).
 // Uses Decimal from @ludy/l10n-vn for all money arithmetic (zero JS float math).
 import {
+  CURRENCY_MINOR_UNITS,
   vietnamToday,
   type BuyerKind,
   type RecurringSalesInvoice,
@@ -31,6 +32,7 @@ export interface RecurringScheduleLineForm {
 
 export interface RecurringScheduleFormState {
   id: string | null;
+  currency?: string;
   name: string;
   cadence: RecurringSalesInvoiceCadence;
   dayOfMonth: string;
@@ -74,9 +76,19 @@ export function blankRecurringLine(): RecurringScheduleLineForm {
   };
 }
 
-export function blankRecurringForm(defaultSeriesId = ''): RecurringScheduleFormState {
+function normalizeScheduleCurrency(currency: string | undefined): string {
+  const code = currency?.trim().toUpperCase();
+  return code && code.length > 0 ? code : 'VND';
+}
+
+function scheduleMinorUnits(currency: string | undefined): number {
+  return CURRENCY_MINOR_UNITS[normalizeScheduleCurrency(currency)] ?? 0;
+}
+
+export function blankRecurringForm(defaultSeriesId = '', currency = 'VND'): RecurringScheduleFormState {
   return {
     id: null,
+    currency: normalizeScheduleCurrency(currency),
     name: '',
     cadence: 'monthly',
     dayOfMonth: '1',
@@ -100,6 +112,7 @@ export function recurringFormFromSchedule(
 ): RecurringScheduleFormState {
   return {
     id: schedule.id,
+    currency: normalizeScheduleCurrency(schedule.currency),
     name: schedule.name,
     cadence: schedule.cadence,
     dayOfMonth: String(schedule.dayOfMonth),
@@ -128,10 +141,14 @@ export function recurringFormFromSchedule(
 }
 
 /**
- * Computes estimated monthly recurring revenue in VND across active schedules only,
+ * Computes estimated monthly recurring revenue across active schedules only,
  * normalizing quarterly (/3) and yearly (/12) schedules using Decimal arithmetic.
  */
-export function computeMonthlyEstimatedVnd(items: readonly RecurringSalesInvoice[]): string {
+export function computeMonthlyEstimatedVnd(
+  items: readonly RecurringSalesInvoice[],
+  currency = 'VND',
+): string {
+  const minor = scheduleMinorUnits(currency);
   let sum = new Decimal(0);
   for (const item of items) {
     if (item.status !== 'active') continue;
@@ -148,7 +165,7 @@ export function computeMonthlyEstimatedVnd(items: readonly RecurringSalesInvoice
       continue;
     }
   }
-  return sum.toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toFixed(0);
+  return sum.toDecimalPlaces(minor, Decimal.ROUND_HALF_UP).toFixed(minor);
 }
 
 function parseVatRateDecimal(vatRate: string) {
@@ -167,7 +184,9 @@ function parseVatRateDecimal(vatRate: string) {
 export function computeLineDraftTotals(
   lines: readonly Pick<RecurringScheduleLineForm, 'quantity' | 'unitPrice' | 'vatRate'>[],
   locale: Locale,
+  currency = 'VND',
 ): { subtotal: string; vatAmount: string; total: string } {
+  const minor = scheduleMinorUnits(currency);
   let subtotal = new Decimal(0);
   let vatAmount = new Decimal(0);
   for (const line of lines) {
@@ -178,8 +197,10 @@ export function computeLineDraftTotals(
       const qty = new Decimal(qtyRead.value);
       const price = new Decimal(priceRead.value);
       if (qty.isNegative() || price.isNegative()) continue;
-      const lineAmount = qty.times(price).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
-      const lineVat = lineAmount.times(parseVatRateDecimal(line.vatRate)).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+      const lineAmount = qty.times(price).toDecimalPlaces(minor, Decimal.ROUND_HALF_UP);
+      const lineVat = lineAmount
+        .times(parseVatRateDecimal(line.vatRate))
+        .toDecimalPlaces(minor, Decimal.ROUND_HALF_UP);
       subtotal = subtotal.plus(lineAmount);
       vatAmount = vatAmount.plus(lineVat);
     } catch {
@@ -188,9 +209,9 @@ export function computeLineDraftTotals(
   }
   const total = subtotal.plus(vatAmount);
   return {
-    subtotal: subtotal.toFixed(0),
-    vatAmount: vatAmount.toFixed(0),
-    total: total.toFixed(0),
+    subtotal: subtotal.toFixed(minor),
+    vatAmount: vatAmount.toFixed(minor),
+    total: total.toFixed(minor),
   };
 }
 
@@ -287,6 +308,7 @@ export function buildCreateSchedulePayload(
   form: RecurringScheduleFormState,
   locale: Locale,
   legalEntityId: string | undefined,
+  currency?: string,
 ): RecurringSalesInvoiceCreateInput {
   return {
     ...(legalEntityId ? { legalEntityId } : {}),
@@ -296,7 +318,7 @@ export function buildCreateSchedulePayload(
     startDate: form.startDate,
     endDate: form.endDate === '' ? null : form.endDate,
     seriesId: form.seriesId === '' ? null : form.seriesId,
-    currency: 'VND',
+    currency: normalizeScheduleCurrency(currency ?? form.currency),
     buyer:
       form.buyerKind === 'consumer'
         ? { kind: 'consumer', partyId: null, taxCode: null, name: null, address: null, email: null }
@@ -324,9 +346,10 @@ export function buildUpdateSchedulePayload(
   form: RecurringScheduleFormState,
   locale: Locale,
   legalEntityId: string | undefined,
+  currency?: string,
 ): RecurringSalesInvoiceUpdateInput {
   return {
     id,
-    ...buildCreateSchedulePayload(form, locale, legalEntityId),
+    ...buildCreateSchedulePayload(form, locale, legalEntityId, currency),
   };
 }

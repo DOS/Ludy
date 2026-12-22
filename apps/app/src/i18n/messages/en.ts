@@ -51287,6 +51287,7 @@ export const en = {
       seal_config: {
         get: 'Read organization PDF sealing certificate settings',
         system_get: 'Read organization PDF sealing certificate config for worker sealing (system)',
+        admin_sealed_get: 'Read sealed PDF sealing certificate config for owner or admin update',
         upsert: 'Update organization PDF sealing certificate settings',
         disable: 'Disable BYO PDF sealing and revert to self-signed default',
       },

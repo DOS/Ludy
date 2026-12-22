@@ -36,6 +36,21 @@ describe('voucherCopyOf', () => {
   it('refuses a voucher whose amount is not whole dong', () => {
     expect(voucherCopyOf({ type: 'cash_receipt', cashAccount: '1111', amount: '10.5' }, { lines: [line(1, '1111', '10.5', '0'), line(2, '5111', '0', '10.5')] })).toEqual({ ok: false, reason: 'complex' });
   });
+
+  it('copies decimal-currency vouchers for Global USD orgs (#11618)', () => {
+    const copy = voucherCopyOf(
+      { type: 'cash_receipt', cashAccount: '1111', amount: '12.3400' },
+      { lines: [line(1, '1111', '12.3400', '0'), line(2, '5111', '0', '10.0000'), line(3, '3331', '0', '2.3400')] },
+      'USD',
+    );
+    expect(copy).toEqual({
+      ok: true,
+      lines: [
+        { account: '5111', amount: '10' },
+        { account: '3331', amount: '2.34' },
+      ],
+    });
+  });
 });
 
 describe('journal vouchers', () => {
