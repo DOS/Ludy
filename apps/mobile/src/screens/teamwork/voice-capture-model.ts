@@ -100,6 +100,7 @@ export type VoiceCaptureValidationResult =
         | 'control_chars'
         | 'project_required'
         | 'invalid_due_date'
+        | 'invalid_due_time'
         | 'checklist_too_long'
         | 'checklist_max_steps';
       max?: number;
@@ -276,9 +277,9 @@ function normalizeLookupText(text: string): string {
 }
 
 function cleanFragment(raw: string, maxLen: number): string {
-  return stripControlChars(raw)
+  const withCollapsedWhitespace = raw.replace(/\s+/g, ' ');
+  return stripControlChars(withCollapsedWhitespace)
     .replace(EM_OR_EN_DASH_RE, '-')
-    .replace(/\s+/g, ' ')
     .replace(/^[\s,.;:!*•-]+/, '')
     .replace(/[\s,.;:-]+$/, '')
     .trim()
@@ -627,7 +628,9 @@ function extractChecklistAndBody(
 function dayOfWeekUtc(ymd: string): number {
   const m = YMD_RE.exec(ymd);
   if (!m) return 1;
-  return new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))).getUTCDay();
+  const d = new Date(0);
+  d.setUTCFullYear(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return d.getUTCDay();
 }
 
 export interface VoicePendingRetryTracker {
@@ -1129,7 +1132,7 @@ function parseDueDateAndTime(
 
   // 2a. Explicit ISO YYYY-MM-DD
   {
-    const isoRe = /(?:^|[\s,])(?:ngay\s+|han\s+|on\s+|by\s+)?(\d{4}-\d{2}-\d{2})(?=$|[\s,.;!?])/;
+    const isoRe = /(?:^|[\s,])(?:ngay\s+|han\s+|on\s+|by\s+)?(\d{4}-\d{2}-\d{2})(?=$|[\s,.;:!?])/;
     const m = isoRe.exec(folded);
     if (m?.[1]) {
       const offset = m[0].startsWith(' ') || m[0].startsWith(',') ? 1 : 0;
@@ -1169,7 +1172,7 @@ function parseDueDateAndTime(
     };
 
     const dmyFullRe =
-      /(?:^|[\s,])(?:ngay\s+|han\s+|truoc\s+|vao\s+|by\s+|on\s+)?([0-3]?\d)[/-]([01]?\d)[/-](\d{4})(?=$|[\s,.;!?])/;
+      /(?:^|[\s,])(?:ngay\s+|han\s+|truoc\s+|vao\s+|by\s+|on\s+)?([0-3]?\d)[/-]([01]?\d)[/-](\d{4})(?=$|[\s,.;:!?])/;
     const fullMatch = dmyFullRe.exec(folded);
     if (fullMatch?.[1] && fullMatch[2] && fullMatch[3]) {
       const dd = Number(fullMatch[1]);
@@ -1184,7 +1187,7 @@ function parseDueDateAndTime(
     }
 
     const vnSpokenDateRe =
-      /(?:^|[\s,])(?:(han|truoc|vao)\s+)?(?:(ngay)\s+)?([0-3]?\d)\s+thang\s+([01]?\d)(?:\s+nam\s+(\d{4}))?(?=$|[\s,.;!?])/g;
+      /(?:^|[\s,])(?:(han|truoc|vao)\s+)?(?:(ngay)\s+)?([0-3]?\d)\s+thang\s+([01]?\d)(?:\s+nam\s+(\d{4}))?(?=$|[\s,.;:!?])/g;
     const vnSpokenAccentRe =
       /^(?:(?:hạn|trước|vào)\s+)?(?:ngày\s+)?[0-3]?\d\s+tháng\s+[01]?\d(?:\s+năm\s+\d{4})?$/i;
     const spokenUnitAfterRe =
@@ -1234,7 +1237,7 @@ function parseDueDateAndTime(
     }
 
     const dmyCueRe =
-      /(?:^|[\s,])(ngay\s+|han\s+|truoc\s+|vao\s+|by\s+|on\s+)([0-3]?\d)\/([01]?\d)(?=$|[\s,.;!?])/;
+      /(?:^|[\s,])(ngay\s+|han\s+|truoc\s+|vao\s+|by\s+|on\s+)([0-3]?\d)\/([01]?\d)(?=$|[\s,.;:!?])/;
     const cueMatch = dmyCueRe.exec(folded);
     if (cueMatch?.[2] && cueMatch[3]) {
       const dd = Number(cueMatch[2]);
@@ -1263,82 +1266,82 @@ function parseDueDateAndTime(
     datePeriod?: 'sang' | 'trua' | 'chieu' | 'toi' | 'dem';
   }> = [
     {
-      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:day after tomorrow|ngay kia|ngay mot)(?=$|[\s,.;!?])/g,
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:day after tomorrow|ngay kia|ngay mot)(?=$|[\s,.;:!?])/g,
       accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:day after tomorrow|ngày kia|ngày mốt)$/i,
       resolve: () => addLocalDays(todayIso, 2),
     },
     {
-      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:chieu hom nay|chieu nay)(?=$|[\s,.;!?])/g,
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:chieu hom nay|chieu nay)(?=$|[\s,.;:!?])/g,
       accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:chiều hôm nay|chiều nay)$/i,
       resolve: () => todayIso,
       datePeriod: 'chieu',
     },
     {
-      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:toi hom nay|toi nay|tonight)(?=$|[\s,.;!?])/g,
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:toi hom nay|toi nay|tonight)(?=$|[\s,.;:!?])/g,
       accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:tối hôm nay|tối nay|tonight)$/i,
       resolve: () => todayIso,
       datePeriod: 'toi',
     },
     {
-      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:dem hom nay|dem nay)(?=$|[\s,.;!?])/g,
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:dem hom nay|dem nay)(?=$|[\s,.;:!?])/g,
       accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:đêm hôm nay|đêm nay)$/i,
       resolve: () => todayIso,
       datePeriod: 'dem',
     },
     {
-      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:trua hom nay|trua nay)(?=$|[\s,.;!?])/g,
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:trua hom nay|trua nay)(?=$|[\s,.;:!?])/g,
       accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:trưa hôm nay|trưa nay)$/i,
       resolve: () => todayIso,
       datePeriod: 'trua',
     },
     {
-      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:sang hom nay|sang nay)(?=$|[\s,.;!?])/g,
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:sang hom nay|sang nay)(?=$|[\s,.;:!?])/g,
       accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:sáng hôm nay|sáng nay)$/i,
       resolve: () => todayIso,
       datePeriod: 'sang',
     },
     {
-      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:hom nay|today)(?=$|[\s,.;!?])/g,
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:hom nay|today)(?=$|[\s,.;:!?])/g,
       accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:hôm nay|today)$/i,
       resolve: () => todayIso,
     },
     {
-      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:chieu mai|chieu ngay mai)(?=$|[\s,.;!?])/g,
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:chieu mai|chieu ngay mai)(?=$|[\s,.;:!?])/g,
       accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:chiều mai|chiều ngày mai)$/i,
       resolve: () => addLocalDays(todayIso, 1),
       datePeriod: 'chieu',
     },
     {
-      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:toi mai|toi ngay mai)(?=$|[\s,.;!?])/g,
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:toi mai|toi ngay mai)(?=$|[\s,.;:!?])/g,
       accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:tối mai|tối ngày mai)$/i,
       resolve: () => addLocalDays(todayIso, 1),
       datePeriod: 'toi',
     },
     {
-      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:dem mai|dem ngay mai)(?=$|[\s,.;!?])/g,
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:dem mai|dem ngay mai)(?=$|[\s,.;:!?])/g,
       accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:đêm mai|đêm ngày mai)$/i,
       resolve: () => addLocalDays(todayIso, 1),
       datePeriod: 'dem',
     },
     {
-      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:trua mai|trua ngay mai)(?=$|[\s,.;!?])/g,
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:trua mai|trua ngay mai)(?=$|[\s,.;:!?])/g,
       accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:trưa mai|trưa ngày mai)$/i,
       resolve: () => addLocalDays(todayIso, 1),
       datePeriod: 'trua',
     },
     {
-      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:sang mai|sang ngay mai)(?=$|[\s,.;!?])/g,
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:sang mai|sang ngay mai)(?=$|[\s,.;:!?])/g,
       accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:sáng mai|sáng ngày mai)$/i,
       resolve: () => addLocalDays(todayIso, 1),
       datePeriod: 'sang',
     },
     {
-      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:ngay mai|tomorrow)(?=$|[\s,.;!?])/g,
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:ngay mai|tomorrow)(?=$|[\s,.;:!?])/g,
       accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:ngày mai|tomorrow)$/i,
       resolve: () => addLocalDays(todayIso, 1),
     },
     {
-      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:cuoi tuan sau|cuoi tuan toi|next weekend)(?=$|[\s,.;!?])/g,
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:cuoi tuan sau|cuoi tuan toi|next weekend)(?=$|[\s,.;:!?])/g,
       accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:cuối tuần sau|cuối tuần tới|next weekend)$/i,
       resolve: () => {
         const dow = dayOfWeekUtc(todayIso);
@@ -1347,7 +1350,7 @@ function parseDueDateAndTime(
       },
     },
     {
-      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:cuoi tuan|this weekend|weekend)(?=$|[\s,.;!?])/g,
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:cuoi tuan|this weekend|weekend)(?=$|[\s,.;:!?])/g,
       accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:cuối tuần|this weekend|weekend)$/i,
       resolve: () => {
         const dow = dayOfWeekUtc(todayIso);
@@ -1404,7 +1407,7 @@ function parseDueDateAndTime(
       bay: 6,
     };
     const vnRe =
-      /(?:^|[\s,])(?:han\s+|truoc\s+|vao\s+)?(?:(thu)\s+(2|3|4|5|6|7|hai|ba|tu|bon|nam|sau|bay)|t([2-7])|(chu nhat|cn))(?:\s+(tuan sau|tuan toi|tuan nay|toi|nay))?(?=$|[\s,.;!?])/g;
+      /(?:^|[\s,])(?:han\s+|truoc\s+|vao\s+)?(?:(thu)\s+(2|3|4|5|6|7|hai|ba|tu|bon|nam|sau|bay)|t([2-7])|(chu nhat|cn))(?:\s+(tuan sau|tuan toi|tuan nay|toi|nay))?(?=$|[\s,.;:!?])/g;
     const textHasDiacritics = hasNonAsciiChar(workingAfterTime);
     const amountUnitAfterRe =
       /^\s*(?:trieu|tr|nghin|ngan|ty|ti|k|dong|vnd|usd|ngay|thang|nam|cai|chiec|bo|phan|trang|buoc|gio|phut)(?=$|[\s,.;!?])/;
@@ -1602,8 +1605,8 @@ function parseDueDateAndTime(
     };
     const enRe =
       locale === 'en'
-        ? /(?:^|[\s,])(?:(by|on)\s+)?(?:(next|this)\s+)?(monday|mon|tuesday|tues|tue|wednesday|wed|thursday|thurs|thur|thu|friday|fri|saturday|sat|sunday|sun)(?:\s+(next week|this week))?(?=$|[\s,.;!?])/g
-        : /(?:^|[\s,])(?:(by|on)\s+)?(?:(next|this)\s+)?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s+(next week|this week))?(?=$|[\s,.;!?])/g;
+        ? /(?:^|[\s,])(?:(by|on)\s+)?(?:(next|this)\s+)?(monday|mon|tuesday|tues|tue|wednesday|wed|thursday|thurs|thur|thu|friday|fri|saturday|sat|sunday|sun)(?:\s+(next week|this week))?(?=$|[\s,.;:!?])/g
+        : /(?:^|[\s,])(?:(by|on)\s+)?(?:(next|this)\s+)?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s+(next week|this week))?(?=$|[\s,.;:!?])/g;
     let m = enRe.exec(folded);
     while (m) {
       if (m[3]) {
@@ -1653,7 +1656,7 @@ function parseDueDateAndTime(
   // 2f. Generic "tuan sau" / "next week" AFTER specific weekdays (strict accent guard rejects person name "Tuấn")
   {
     const nextWeekRe =
-      /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:tuan sau|tuan toi|next week)(?=$|[\s,.;!?])/g;
+      /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:tuan sau|tuan toi|next week)(?=$|[\s,.;:!?])/g;
     const textHasDiacritics = hasNonAsciiChar(workingAfterTime);
     const nextWeekAccentRe = /^(?:hạn\s+|trước\s+|by\s+)?(?:tuần sau|tuần tới|next week)$/i;
     let m = nextWeekRe.exec(folded);
@@ -1675,7 +1678,7 @@ function parseDueDateAndTime(
 
   // 2g. Cued "mai" only (requires explicit date cue "han mai" / "truoc mai", never bare name "chi Mai")
   {
-    const cuedMaiRe = /(?:^|[\s,])(?:han\s+|truoc\s+)mai(?=$|[\s,.;!?])/;
+    const cuedMaiRe = /(?:^|[\s,])(?:han\s+|truoc\s+)mai(?=$|[\s,.;:!?])/;
     const m = cuedMaiRe.exec(folded);
     if (m) {
       const offset = m[0].startsWith(' ') || m[0].startsWith(',') ? 1 : 0;
@@ -1795,7 +1798,7 @@ function parsePriority(
         const standaloneEnd =
           (afterOrig === '' || /^[)\]!.,;?-]+$/.test(afterOrig)) &&
           beforeOrig.length > 0 &&
-          /[,:;(\[-]$/.test(beforeOrig);
+          /[,:;([-]$/.test(beforeOrig);
         shouldStrip = standaloneStart || standaloneEnd;
       }
       const candidate = shouldStrip ? removeFoldedSpan(text, map, spanStart, spanEnd) : text;
@@ -2098,10 +2101,14 @@ export function validateVoiceCaptureDraft(
     validatedDueOn = dueCheck.ymd;
   }
 
-  const validatedDueTime =
-    validatedDueOn && draft.dueTime && TIME_HM_RE.test(draft.dueTime.trim())
-      ? draft.dueTime.trim()
-      : null;
+  let validatedDueTime: string | null = null;
+  if (validatedDueOn && draft.dueTime && draft.dueTime.trim().length > 0) {
+    const trimmedTime = draft.dueTime.trim();
+    if (!TIME_HM_RE.test(trimmedTime)) {
+      return { ok: false, reason: 'invalid_due_time' };
+    }
+    validatedDueTime = trimmedTime;
+  }
 
   if (draft.checklist.length > VOICE_CHECKLIST_MAX) {
     return { ok: false, reason: 'checklist_max_steps', max: VOICE_CHECKLIST_MAX };
@@ -2159,15 +2166,10 @@ function tzOffsetMsAt(instantMs: number, timeZone: string): number {
   }).formatToParts(new Date(instantMs));
   const num = (type: Intl.DateTimeFormatPartTypes) =>
     Number(parts.find((p) => p.type === type)?.value ?? '0');
-  const asUtc = Date.UTC(
-    num('year'),
-    num('month') - 1,
-    num('day'),
-    num('hour'),
-    num('minute'),
-    num('second'),
-  );
-  return asUtc - instantMs;
+  const d = new Date(0);
+  d.setUTCFullYear(num('year'), num('month') - 1, num('day'));
+  d.setUTCHours(num('hour'), num('minute'), num('second'), 0);
+  return d.getTime() - instantMs;
 }
 
 /**
@@ -2190,7 +2192,10 @@ export function dueYmdTimeToIsoDatetime(
   const hour = Number(hStr);
   const minute = Number(minStr);
   const safeTz = timeZone.trim() || DEFAULT_TEAMWORK_TIME_ZONE;
-  const guessUtc = Date.UTC(year, month - 1, day, hour, minute, 0, 0);
+  const d = new Date(0);
+  d.setUTCFullYear(year, month - 1, day);
+  d.setUTCHours(hour, minute, 0, 0);
+  const guessUtc = d.getTime();
   try {
     const offset1 = tzOffsetMsAt(guessUtc, safeTz);
     const refined = guessUtc - offset1;
@@ -2202,7 +2207,7 @@ export function dueYmdTimeToIsoDatetime(
 }
 
 // ---------------------------------------------------------------------------
-// Feature-detected Web Speech API adapter (Expo Web / WebView)
+// Feature-detected Web Speech API adapter (Expo Web / browser runtimes)
 // ---------------------------------------------------------------------------
 
 export function voiceSpeechLocaleFor(locale: string | null | undefined): VoiceCaptureSpeechLocale {

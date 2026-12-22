@@ -1330,6 +1330,21 @@ describe('validation, checklist body formatting, and timezone due conversion', (
     expect(
       validateVoiceCaptureDraft({
         target: 'todo',
+        title: 'Check tax filing',
+        description: '',
+        dueOn: '2026-12-23',
+        dueTime: '25:99',
+        todoPriority: 1,
+        projectPriority: 'urgent',
+        projectId: null,
+        listId: null,
+        checklist: [],
+      }),
+    ).toEqual({ ok: false, reason: 'invalid_due_time' });
+
+    expect(
+      validateVoiceCaptureDraft({
+        target: 'todo',
         title: 'Too many steps',
         description: '',
         dueOn: null,
@@ -1635,6 +1650,7 @@ describe('Hermes safety, SPDX, zero auto-spend, >=48px a11y, and VI/EN i18n pari
       expect(src).not.toMatch(/\\p\{/);
       expect(src).not.toMatch(/\(\?<[=!]/);
       expect(src).not.toMatch(/Hỏi\s+(Ly|Uy|Dy|My|Ty)/i);
+      expect(src).not.toMatch(/WebView|Linking\.openURL|InAppBrowser/);
     }
 
     // Zero auto-spend & note protection: onStructureVoice is only invoked inside explicit handleStructureTap

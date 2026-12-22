@@ -109,7 +109,8 @@ type VoiceDirtyField =
   | 'list'
   | 'title'
   | 'description'
-  | 'due'
+  | 'dueOn'
+  | 'dueTime'
   | 'priority'
   | 'checklist';
 
@@ -144,6 +145,8 @@ function formatVoiceValidationError(
       return t('teamwork.voice.validation.projectRequired');
     case 'invalid_due_date':
       return t('teamwork.voice.validation.invalidDueDate');
+    case 'invalid_due_time':
+      return t('teamwork.voice.validation.invalidDueTime');
     case 'checklist_too_long':
       return t('teamwork.voice.validation.checklistTooLong', {
         max: String(error.max ?? VOICE_CHECKLIST_ITEM_MAX),
@@ -230,7 +233,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
   const [voiceTitle, setVoiceTitle] = useState('');
   const [voiceDescription, setVoiceDescription] = useState('');
   const [voiceDueOn, setVoiceDueOn] = useState('');
-  const [voiceDueTime, setVoiceDueTime] = useState<string | null>(null);
+  const [voiceDueTime, setVoiceDueTime] = useState('');
   const [voiceTodoPriority, setVoiceTodoPriority] = useState<CachedTodoPriority>(4);
   const [voiceProjectPriority, setVoiceProjectPriority] =
     useState<VoiceCaptureProjectPriority>('none');
@@ -295,7 +298,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
     setVoiceTitle('');
     setVoiceDescription('');
     setVoiceDueOn('');
-    setVoiceDueTime(null);
+    setVoiceDueTime('');
     setVoiceTodoPriority(4);
     setVoiceProjectPriority('none');
     setVoiceChecklist([]);
@@ -356,7 +359,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
     );
 
     let effectiveTarget: VoiceCaptureTarget = voiceTarget;
-    if (!dirty.has('target') && voiceTarget !== 'note') {
+    if (!dirty.has('target')) {
       const nextTarget: VoiceCaptureTarget =
         draft.target === 'project_task' &&
         voiceAiResult.canCreateProjectTask &&
@@ -392,9 +395,12 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
     if (!dirty.has('description') && draft.description.trim().length > 0) {
       setVoiceDescription(draft.description.trim());
     }
-    if (!dirty.has('due')) {
-      setVoiceDueOn(draft.dueOn ?? '');
-      setVoiceDueTime(draft.dueOn ? (draft.dueTime ?? null) : null);
+    const nextDueOn = !dirty.has('dueOn') ? (draft.dueOn ?? '') : voiceDueOn;
+    if (!dirty.has('dueOn')) {
+      setVoiceDueOn(nextDueOn);
+    }
+    if (!dirty.has('dueTime')) {
+      setVoiceDueTime(nextDueOn.trim() ? (draft.dueTime ?? '') : '');
     }
     if (!dirty.has('priority')) {
       setVoiceTodoPriority(draft.todoPriority);
@@ -403,7 +409,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
     if (!dirty.has('checklist')) {
       setVoiceChecklist(draft.checklist);
     }
-  }, [voiceAiResult, voiceTarget, voiceContext]);
+  }, [voiceAiResult, voiceTarget, voiceContext, voiceDueOn]);
 
   // Re-run local parse once when voiceContext first arrives so project/list cues typed
   // while context was still loading are resolved without overwriting dirty fields.
@@ -517,9 +523,12 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
     if (force || !dirty.has('description')) {
       setVoiceDescription(parsed.description);
     }
-    if (force || !dirty.has('due')) {
-      setVoiceDueOn(parsed.dueOn ?? '');
-      setVoiceDueTime(parsed.dueOn ? parsed.dueTime : null);
+    const nextDueOn = force || !dirty.has('dueOn') ? (parsed.dueOn ?? '') : voiceDueOn;
+    if (force || !dirty.has('dueOn')) {
+      setVoiceDueOn(nextDueOn);
+    }
+    if (force || !dirty.has('dueTime')) {
+      setVoiceDueTime(nextDueOn.trim() ? (parsed.dueTime ?? '') : '');
     }
     if (force || !dirty.has('priority')) {
       setVoiceTodoPriority(parsed.todoPriority);
@@ -561,7 +570,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
     setVoiceTitle('');
     setVoiceDescription('');
     setVoiceDueOn('');
-    setVoiceDueTime(null);
+    setVoiceDueTime('');
     setVoiceTodoPriority(4);
     setVoiceProjectPriority('none');
     setVoiceChecklist([]);
@@ -746,7 +755,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
           title: voiceTitle,
           description: voiceDescription,
           dueOn: voiceDueOn.trim() || null,
-          dueTime: voiceDueTime,
+          dueTime: voiceDueTime.trim() || null,
           todoPriority: voiceTodoPriority,
           projectPriority: voiceProjectPriority,
           projectId: voiceProjectId || null,
@@ -776,7 +785,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
       Boolean(onSubmitVoiceOnlineTodo) &&
       (voiceListId.trim().length > 0 ||
         effectiveChecklist.some((s) => s.trim().length > 0) ||
-        (voiceDueOn.trim().length > 0 && voiceDueTime !== null));
+        (voiceDueOn.trim().length > 0 && voiceDueTime.trim().length > 0));
 
     const validated = validateVoiceCaptureDraft(
       {
@@ -784,7 +793,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
         title: voiceTitle,
         description: voiceDescription,
         dueOn: voiceTarget === 'todo' ? voiceDueOn.trim() || null : null,
-        dueTime: voiceTarget === 'todo' ? voiceDueTime : null,
+        dueTime: voiceTarget === 'todo' ? voiceDueTime.trim() || null : null,
         todoPriority: voiceTodoPriority,
         projectPriority: voiceProjectPriority,
         projectId: null,
@@ -795,7 +804,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
         checkCombinedBody: !willUseOnlineTodo,
         offlineDueTime:
           voiceTarget === 'todo' && !willUseOnlineTodo && voiceDueOn.trim().length > 0
-            ? voiceDueTime
+            ? voiceDueTime.trim() || null
             : null,
       },
     );
@@ -1466,9 +1475,10 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
                   selected={voiceDueOn.trim() === ''}
                   disabled={submitting}
                   onPress={() => {
-                    markDirty('due');
+                    markDirty('dueOn');
+                    markDirty('dueTime');
                     setVoiceDueOn('');
-                    setVoiceDueTime(null);
+                    setVoiceDueTime('');
                   }}
                 />
                 <ChoiceChip
@@ -1476,7 +1486,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
                   selected={voiceDueOn.trim() === quickDates.today}
                   disabled={submitting}
                   onPress={() => {
-                    markDirty('due');
+                    markDirty('dueOn');
                     setVoiceDueOn(quickDates.today);
                   }}
                 />
@@ -1485,7 +1495,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
                   selected={voiceDueOn.trim() === quickDates.tomorrow}
                   disabled={submitting}
                   onPress={() => {
-                    markDirty('due');
+                    markDirty('dueOn');
                     setVoiceDueOn(quickDates.tomorrow);
                   }}
                 />
@@ -1494,7 +1504,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
                   selected={voiceDueOn.trim() === quickDates.nextMonday}
                   disabled={submitting}
                   onPress={() => {
-                    markDirty('due');
+                    markDirty('dueOn');
                     setVoiceDueOn(quickDates.nextMonday);
                   }}
                 />
@@ -1507,9 +1517,9 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
                 accessibilityLabel={t('teamwork.voice.dueCustomLabel')}
                 value={voiceDueOn}
                 onChangeText={(value) => {
-                  markDirty('due');
+                  markDirty('dueOn');
                   setVoiceDueOn(value);
-                  if (!value.trim()) setVoiceDueTime(null);
+                  if (!value.trim()) setVoiceDueTime('');
                   if (voiceValidationError) setVoiceValidationError(null);
                 }}
                 placeholder={t('teamwork.voice.dueCustomPlaceholder')}
@@ -1527,10 +1537,51 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
                 ]}
               />
 
-              {voiceDueOn.trim().length > 0 && voiceDueTime ? (
-                <Text style={[styles.meta, { color: palette.muted }]}>
-                  {t('teamwork.voice.dueTimeLabel', { time: voiceDueTime })}
-                </Text>
+              {voiceDueOn.trim().length > 0 ? (
+                <>
+                  <Text style={[styles.meta, { color: palette.muted }]}>
+                    {t('teamwork.voice.dueTimeInputLabel')}
+                  </Text>
+                  <View style={styles.row}>
+                    <TextInput
+                      accessibilityLabel={t('teamwork.voice.dueTimeInputLabel')}
+                      value={voiceDueTime}
+                      onChangeText={(value) => {
+                        markDirty('dueTime');
+                        setVoiceDueTime(value);
+                        if (voiceValidationError) setVoiceValidationError(null);
+                      }}
+                      placeholder={t('teamwork.voice.dueTimePlaceholder')}
+                      placeholderTextColor={palette.muted}
+                      editable={!submitting}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      maxLength={5}
+                      style={[
+                        styles.input,
+                        {
+                          flex: 1,
+                          minWidth: 140,
+                          borderColor: palette.border,
+                          color: palette.text,
+                          backgroundColor: palette.background,
+                        },
+                      ]}
+                    />
+                    {voiceDueTime.trim().length > 0 ? (
+                      <SecondaryButton
+                        label={t('teamwork.voice.dueTimeClearButton')}
+                        accessibilityLabel={t('teamwork.voice.dueTimeClearA11y')}
+                        disabled={submitting}
+                        onPress={() => {
+                          markDirty('dueTime');
+                          setVoiceDueTime('');
+                          if (voiceValidationError) setVoiceValidationError(null);
+                        }}
+                      />
+                    ) : null}
+                  </View>
+                </>
               ) : null}
 
               <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
