@@ -11,6 +11,7 @@ import {
   NAMED_COWORKER_KEYS,
   SUPPLIER_PAYMENT_KIND,
   VOUCHER_KIND,
+  zAdvanceRefundProposalPayload,
   zAdvanceRequestProposalPayload,
   zCashVoucherProposal,
   zDepreciationProposal,
@@ -230,6 +231,12 @@ function parseAdvanceRequest(kind: string, raw: unknown): AdvanceRequestProposal
   return result.success ? result.data : null;
 }
 
+function parseAdvanceRefund(kind: string, raw: unknown) {
+  if (kind !== ADVANCE_REFUND_KIND) return null;
+  const result = zAdvanceRefundProposalPayload.safeParse(raw);
+  return result.success ? result.data : null;
+}
+
 function parseExpenseClaim(kind: string, raw: unknown): ExpenseClaimProposalPayload | null {
   if (kind !== EXPENSE_CLAIM_KIND) return null;
   const result = zExpenseClaimProposalPayload.safeParse(raw);
@@ -332,6 +339,7 @@ function toInboxItem(row: {
   const cashVoucher = parseVoucher(row.kind, row.payload);
   const supplierPayment = parseSupplierPayment(row.kind, row.payload);
   const advanceRequest = parseAdvanceRequest(row.kind, row.payload);
+  const advanceRefund = parseAdvanceRefund(row.kind, row.payload);
   const expenseClaim = parseExpenseClaim(row.kind, row.payload);
   const voucher = cashVoucher ?? (parsedJournalVoucher !== undefined ? parsedJournalVoucher : parseJournalVoucher(row.kind, row.command ?? null, row.payload));
   // An invoice's checks, or the warnings a payment voucher carries (#2419).
@@ -347,8 +355,8 @@ function toInboxItem(row: {
     buyerName: direction === 'sale' ? (payload?.buyer.name ?? null) : null,
     // The legal entity the revision names (#1543), else the proposal's own (#1764), as the list gives it (#1625).
     legalEntityId: revisionLegalEntity(row.kind, payloadKey(row.payload, 'legalEntityId'), row.legal_entity_id),
-    total: payload?.invoice.total ?? voucher?.total ?? supplierPayment?.amount ?? advanceRequest?.total ?? expenseClaim?.total ?? null,
-    issueDate: payload?.invoice.issueDate ?? voucher?.date ?? advanceRequest?.date ?? expenseClaim?.date ?? null,
+    total: payload?.invoice.total ?? voucher?.total ?? supplierPayment?.amount ?? advanceRequest?.total ?? advanceRefund?.total ?? expenseClaim?.total ?? null,
+    issueDate: payload?.invoice.issueDate ?? voucher?.date ?? advanceRequest?.date ?? advanceRefund?.date ?? expenseClaim?.date ?? null,
     failedChecks: countChecks(checks, 'fail'),
     warnChecks: countChecks(checks, 'warn'),
     anomalyChecks: checks.filter((c) => c.id.startsWith(ANOMALY_CHECK_PREFIX)).length,
@@ -850,6 +858,7 @@ export const inboxGet = defineQuery({
           }
         : null,
       advanceRequest: parseAdvanceRequest(row.kind, row.payload),
+      advanceRefund: parseAdvanceRefund(row.kind, row.payload),
       expenseClaim: parseExpenseClaim(row.kind, row.payload),
       // The text an AI coworker proposes may be a reply in a thread this reader may not read (a private message, an email): only the people who approve it, owners and admins, who read every thread, see it.
       engage: engage,

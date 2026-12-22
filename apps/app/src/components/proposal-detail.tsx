@@ -16,7 +16,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { AdsProposalCard } from './ads-proposal-card.tsx';
-import { AdvanceRequestProposalCard, ExpenseClaimProposalCard } from './employee-advance-proposal-cards.tsx';
+import { AdvanceRefundProposalCard, AdvanceRequestProposalCard, ExpenseClaimProposalCard } from './employee-advance-proposal-cards.tsx';
 import { MarketplaceProposalNote } from './marketplace-proposal-note.tsx';
 import { ENGAGE_MOVED_NOTE_ID, EngageProposalCard, EngageProposalHiddenCard, engageApproveKey } from './engage-proposal-card.tsx';
 import { LiveShipmentFeeQuote } from './order-shipping-card.tsx';
@@ -864,14 +864,15 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
   // A general journal voucher (NVK, #888) is approved as shown too.
   const journalVoucher = item?.journalVoucher ?? null;
   const journalVoucherCode = (journalVoucher && item?.status === 'executed' && item.result?.voucherCode) || null;
-  // Standalone TK 141 employee advance request & expense claim (#10103, Wave 5C-B2): approved as shown on their own R3 cards.
+  // Standalone TK 141 employee advance request, cash refund (#11438), & expense claim (#10103, Wave 5C-B2): approved as shown on their own R3 cards.
   const advanceRequest = item?.advanceRequest ?? null;
+  const advanceRefund = item?.advanceRefund ?? null;
   const expenseClaim = item?.expenseClaim ?? null;
   // What an AI coworker asks to do in an Engage line (E4 #3863): approved as shown, on its own card, like an ads change.
   const engage = item?.engage ?? null;
   // A member or a viewer who opens one gets no `engage` view from the kernel (only owners and admins read the proposed text); they see a plain card, not the invoice layout.
   const engageHidden = item !== undefined && engage === null && isEngageCardKind(item.kind);
-  const plain = reversal !== null || voucher !== null || journalVoucher !== null || advanceRequest !== null || expenseClaim !== null || ads || issue || engage !== null || engageHidden;
+  const plain = reversal !== null || voucher !== null || journalVoucher !== null || advanceRequest !== null || advanceRefund !== null || expenseClaim !== null || ads || issue || engage !== null || engageHidden;
   const failed = payload?.checks.filter((c) => c.status === 'fail').length ?? 0;
   const blocked = payload?.checks.some((c) => c.status === 'fail' && BLOCKING_CHECK_IDS.includes(c.id)) ?? false;
   // As the kernel decides (kernel.proposal.approve): an XML invoice whose signature is not verified, including one read
@@ -1103,6 +1104,11 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
             {t('approveAdvanceRequest')}
           </Button>
         )}
+        {item.canApprove && advanceRefund && (
+          <Button ref={approveRef} loading={approve.isPending} size="lg" disabled={!approveReady} onClick={submitApproval}>
+            {t('approveAdvanceRefund')}
+          </Button>
+        )}
         {item.canApprove && expenseClaim && (
           <Button ref={approveRef} loading={approve.isPending} size="lg" disabled={!approveReady} onClick={submitApproval}>
             {t('approveExpenseClaim')}
@@ -1202,6 +1208,8 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
             : t('journalVoucherSubtitle', { date: f.date(journalVoucher.date) })
           : advanceRequest
             ? t('advanceRequestSubtitle', { name: advanceRequest.partyName, date: f.date(advanceRequest.date) })
+          : advanceRefund
+            ? t('advanceRefundSubtitle', { name: advanceRefund.partyName, date: f.date(advanceRefund.date) })
             : expenseClaim
               ? t('expenseClaimSubtitle', { name: expenseClaim.partyName, date: f.date(expenseClaim.date) })
               : ads
@@ -1269,7 +1277,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
       )}
       <StepUpDialog
         open={stepUp}
-        action={reversal ? t('stepUpApproveReversal') : voucher ? t('stepUpApproveVoucher') : journalVoucher ? t('stepUpApproveJournalVoucher') : advanceRequest ? t('stepUpApproveAdvanceRequest') : expenseClaim ? t('stepUpApproveExpenseClaim') : ads ? t('stepUpApproveAds') : issue ? t('stepUpApproveIssue') : engage ? t('stepUpApproveEngage') : t('stepUpApprove')}
+        action={reversal ? t('stepUpApproveReversal') : voucher ? t('stepUpApproveVoucher') : journalVoucher ? t('stepUpApproveJournalVoucher') : advanceRequest ? t('stepUpApproveAdvanceRequest') : advanceRefund ? t('stepUpApproveAdvanceRefund') : expenseClaim ? t('stepUpApproveExpenseClaim') : ads ? t('stepUpApproveAds') : issue ? t('stepUpApproveIssue') : engage ? t('stepUpApproveEngage') : t('stepUpApprove')}
         onVerified={retryApproval}
         onCancel={() => approve.reset()}
         returnFocus={() => approveRef.current}
@@ -1389,6 +1397,15 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
             <p className="mb-4 text-sm text-subtle-foreground">{t('voucherNotEligible')}</p>
           )}
           <AdvanceRequestProposalCard advance={advanceRequest} slug={slug} accountName={accountName} pending={pending} />
+        </div>
+      )}
+      {advanceRefund && (
+        <div className="mb-6">
+          {pending && !item.canApprove && item.approveReason === 'four_eyes' && <p className="mb-4 text-sm text-muted-foreground">{t('voucherFourEyes')}</p>}
+          {pending && !item.canApprove && item.approveReason === 'not_eligible' && (
+            <p className="mb-4 text-sm text-subtle-foreground">{t('voucherNotEligible')}</p>
+          )}
+          <AdvanceRefundProposalCard refund={advanceRefund} slug={slug} accountName={accountName} pending={pending} />
         </div>
       )}
       {expenseClaim && (
