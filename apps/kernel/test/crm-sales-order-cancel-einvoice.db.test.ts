@@ -2,7 +2,7 @@
 // Regression tests for #8198 (ADR-0050 open point A7) on PostgreSQL 17:
 // - crm.sales_order.cancel refuses with ORDER_INVOICED (409) when Kế toán holds an issued e-invoice line (even mixed
 //   with a draft or after an issued correction invoice), and with ORDER_HAS_INVOICE_DRAFT (409) when Kế toán holds a
-//   draft, submitting, pending, or rejected e-invoice line; deleting the draft unblocks cancelling that same order.
+//   draft, submitting, pending, rejected, or failed e-invoice line; deleting the draft unblocks cancelling that same order.
 // - Approval twin crm.sales_order.cancel_approved hits the same ORDER_INVOICED refusal when approved with MFA.
 // - Cancel succeeds when no e-invoice exists, when Finance app is disabled for the org, or when Finance is not installed.
 // - Fail-closed whole-org legal-entity scope ('*'): partial-scope members cannot bypass Finance le_scope RLS to cancel
@@ -273,8 +273,8 @@ suite('crm.sales_order.cancel e-invoice guard and ADR-0050 A7 (#8198)', () => {
       try {
         await c.query('SET LOCAL session_replication_role = replica');
         await c.query(
-          `INSERT INTO ludy_finance.einvoice_draft (org_id, id, legal_entity_id, created_by, series_id, invoice_date, currency, buyer_kind, buyer_name, subtotal, vat_amount, total, state, provider_ref, issued_number, issued_at, submitted_at, original_draft_id, correction_kind)
-           SELECT org_id, $3::uuid, legal_entity_id, created_by, series_id, invoice_date, currency, buyer_kind, buyer_name, subtotal, vat_amount, total, 'issued', 'sbx-replace-101', '0000102', pg_catalog.now(), pg_catalog.now(), id, 'replacement'
+          `INSERT INTO ludy_finance.einvoice_draft (org_id, id, legal_entity_id, created_by, series_id, invoice_date, currency, buyer_kind, buyer_name, subtotal, vat_amount, total, state, provider_ref, issued_number, issued_at, submitted_at, original_draft_id, correction_kind, reason_code)
+           SELECT org_id, $3::uuid, legal_entity_id, created_by, series_id, invoice_date, currency, buyer_kind, buyer_name, subtotal, vat_amount, total, 'issued', 'sbx-replace-101', '0000102', pg_catalog.now(), pg_catalog.now(), id, 'replacement', 'test-replace'
            FROM ludy_finance.einvoice_draft WHERE org_id = $1 AND id = $2`,
           [o.orgId, draft1.id, randomUUID()],
         );
@@ -317,7 +317,7 @@ suite('crm.sales_order.cancel e-invoice guard and ADR-0050 A7 (#8198)', () => {
     expect(stillConfirmed.status).toBe('confirmed');
   });
 
-  it('refuses cancel with ORDER_HAS_INVOICE_DRAFT for draft/submitting/pending/rejected states and succeeds on the same order once its draft is deleted', async () => {
+  it('refuses cancel with ORDER_HAS_INVOICE_DRAFT for draft/submitting/pending/rejected/failed states and succeeds on the same order once its draft is deleted', async () => {
     const o = await setupOrg();
 
     // 1. Draft blocks cancel, and deleting that draft immediately unblocks cancelling the SAME order.
@@ -360,7 +360,7 @@ suite('crm.sales_order.cancel e-invoice guard and ADR-0050 A7 (#8198)', () => {
       o.exec(o.member, 'crm.sales_order.cancel', { orderId: ordPending.order.id, version: ordPending.order.version, reason: REASON }),
     ).rejects.toMatchObject({ code: 'ORDER_HAS_INVOICE_DRAFT', status: 409 });
 
-    // 4. Rejected state blocks cancel with ORDER_HAS_INVOICE_DRAFT until deleted.
+    // 4. Rejected state blocks cancel with ORDER_HAS_INVOICE_DRAFT until returned to draft and deleted.
     const ordRejected = await o.makeOrder([itemLine('Sản phẩm bị từ chối')]);
     const draftRejected = await o.exec<EInvoiceDraft>(o.owner, 'finance.einvoice.draft_from_order', { handoff: ordRejected.handoff });
     await moveDraftToSubmitting(o.orgId, draftRejected.id);
@@ -374,7 +374,21 @@ suite('crm.sales_order.cancel e-invoice guard and ADR-0050 A7 (#8198)', () => {
       o.exec(o.member, 'crm.sales_order.cancel', { orderId: ordRejected.order.id, version: ordRejected.order.version, reason: REASON }),
     ).rejects.toMatchObject({ code: 'ORDER_HAS_INVOICE_DRAFT', status: 409 });
 
-    // 5. An un-invoiced order cancels cleanly.
+    // 5. Failed state (e.g. STATUS_UNKNOWN while provider outcome is unresolved) blocks cancel with ORDER_HAS_INVOICE_DRAFT.
+    const ordFailed = await o.makeOrder([itemLine('Sản phẩm lỗi gửi hóa đơn')]);
+    const draftFailed = await o.exec<EInvoiceDraft>(o.owner, 'finance.einvoice.draft_from_order', { handoff: ordFailed.handoff });
+    await moveDraftToSubmitting(o.orgId, draftFailed.id);
+    await asSystemJob(o.orgId, [
+      [
+        "UPDATE ludy_finance.einvoice_draft SET state = 'failed', error_code = 'STATUS_UNKNOWN' WHERE org_id = $1 AND id = $2",
+        [o.orgId, draftFailed.id],
+      ],
+    ]);
+    await expect(
+      o.exec(o.member, 'crm.sales_order.cancel', { orderId: ordFailed.order.id, version: ordFailed.order.version, reason: REASON }),
+    ).rejects.toMatchObject({ code: 'ORDER_HAS_INVOICE_DRAFT', status: 409 });
+
+    // 6. An un-invoiced order cancels cleanly.
     const clean = await o.makeOrder([itemLine('Dịch vụ không hóa đơn')]);
     const cancelledClean = await o.exec<SalesOrderSummary>(o.member, 'crm.sales_order.cancel', {
       orderId: clean.order.id,
