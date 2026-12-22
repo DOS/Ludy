@@ -79,7 +79,7 @@ function EntityForm({
         </p>
       )}
       <div className="flex flex-wrap gap-2">
-        <NativeSelect className="min-w-48 flex-1" value={draft.kind} onChange={(e) => set('kind', e.target.value as LegalEntityKind)} aria-label={t('kind')}>
+        <NativeSelect className="w-full min-w-0 flex-1 sm:min-w-48" value={draft.kind} onChange={(e) => set('kind', e.target.value as LegalEntityKind)} aria-label={t('kind')}>
           {LEGAL_ENTITY_KINDS.map((k) => (
             <NativeSelectOption key={k} value={k}>
               {t(`kinds.${k}`)}
@@ -88,7 +88,7 @@ function EntityForm({
         </NativeSelect>
         <Input
           {...fieldControl(taxCodeId, { hint: lockedTaxCode, error: Boolean(fields.of('taxCode')) })}
-          className="w-48 font-mono"
+          className="w-48 max-w-full font-mono"
           maxLength={20}
           placeholder={t('taxCodePlaceholder')}
           aria-label={t('taxCode')}
@@ -175,7 +175,7 @@ function EntityRow({ entity, entities }: { entity: LegalEntity; entities: readon
               <span className="truncate">{entity.name}</span>
               {entity.isDefault && <Badge variant="brand">{t('default')}</Badge>}
             </p>
-            <p className="text-xs text-subtle-foreground">
+            <p className="break-words text-xs text-subtle-foreground">
               {t(`kinds.${entity.kind}`)} · {entity.taxCode ? <span className="font-mono">{entity.taxCode}</span> : t('noTaxCode')}
               {parent ? ` · ${t('under', { parent })}` : null}
             </p>
@@ -272,7 +272,7 @@ export function LegalEntitiesCard() {
   const entities = useQuery(orpc.legalEntities.list.queryOptions());
   const [adding, setAdding] = useState(false);
   return (
-    <Card className="block p-4" role="region" aria-label={t('title')}>
+    <Card className="block min-w-0 p-4" role="region" aria-label={t('title')}>
       <p className="text-sm font-medium text-muted-foreground">{t('title')}</p>
       <p className="mt-2 text-sm text-muted-foreground">{t('intro')}</p>
       {entities.isLoading ? (
