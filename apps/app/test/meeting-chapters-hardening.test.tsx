@@ -359,6 +359,20 @@ describe('a read that failed', () => {
     expect(byId(container, 'load-error')).not.toBeNull();
     expect(titleInput(container)?.value).toBe('Not saved yet');
 
+    // With data already here a second refetch would cancel and restart the first, so two clicks must be one read.
+    const gate = deferred();
+    state.handlers[GET] = () => gate.promise;
+    const reads = callsOf(GET).length;
+    const retry = byId(container, 'load-error-retry');
+    await run(() => {
+      click(retry);
+      click(retry);
+    });
+    expect(callsOf(GET)).toHaveLength(reads + 1);
+    await run(() => gate.reject({ code: 'RATE_LIMITED', status: 429 }));
+    expect(byId(container, 'load-error')).not.toBeNull();
+    expect(titleInput(container)?.value).toBe('Not saved yet');
+
     state.handlers[GET] = () => Promise.reject({ code: 'MEETING_NOT_FOUND', status: 404 });
     await refresh();
     expect(byId(container, 'load-error')).not.toBeNull();

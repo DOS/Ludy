@@ -65,6 +65,9 @@ function isDraftStaleError(error: unknown): boolean {
   return errorCodes(error).includes('DRAFT_STALE') || readField(error, 'message') === 'DRAFT_STALE';
 }
 
+// The server said no to the read itself. A timeout or a rate limit (408, 429) is a failure on the way: what was read before stays.
+const isReadRefused = (error: unknown): boolean => isServerRefusal(error) && ![408, 429].includes(Number(readField(error, 'status')));
+
 const isSecond = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 
 // Text on one line as it is shown: no invisible, control or direction characters and no broken surrogates.
@@ -261,7 +264,7 @@ function ChapterEditor({ meetingId, orgScope, base, draftVersion }: { meetingId:
   const transcript = useQuery({ ...orpc.meetings.transcript.get.queryOptions({ input: { meetingId } }), ...READ_ONCE });
   const retryTranscript = useSingleRetry(transcript, isCurrent);
   // A read that failed on its way keeps the lines already here; one the server refused does not.
-  const segments = transcript.error && isServerRefusal(transcript.error) ? undefined : transcript.data?.segments;
+  const segments = transcript.error && isReadRefused(transcript.error) ? undefined : transcript.data?.segments;
   // The lines a chapter may start at: the first line of each whole second.
   const { lines, seconds } = useMemo(() => {
     const seen = new Set<number>();
@@ -539,7 +542,7 @@ function ChaptersCard({ meetingId, orgScope, isRecorder, onJump, redactedEpoch =
   if (chapters.isPending) return null;
   const loadError = chapters.error ? <LoadError error={chapters.error} refetch={retryChapters} isFetching={chapters.isFetching} /> : null;
   // A refresh that failed on its way keeps the card, and the recorder's unsaved rows with it; one the server refused shows nothing it read before.
-  if (!chapters.data || (chapters.error && isServerRefusal(chapters.error))) return loadError;
+  if (!chapters.data || (chapters.error && isReadRefused(chapters.error))) return loadError;
   const { draft, published } = chapters.data;
   // The draft rows on screen that Vy wrote and the recorder has not read: the confirmation names exactly these.
   const unreadIds = draft.filter((c) => c.tainted).map((c) => c.id);
