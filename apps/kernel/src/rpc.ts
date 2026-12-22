@@ -5210,6 +5210,7 @@ export function createRpcHandler(
       panel: os.notes.panel.handler(notesQuery('notes.record.panel')),
       create: os.notes.create.handler(notesOptionalKeyCommand('notes.note.create')),
       clip: os.notes.clip.handler(notesCommand('notes.note.clip')),
+      importMarkdown: os.notes.importMarkdown.handler(notesOptionalKeyCommand('notes.note.import_markdown')),
       fromMessengerThread: os.notes.fromMessengerThread.handler(
         notesOptionalKeyCommand('notes.note.from_messenger_thread'),
       ),
