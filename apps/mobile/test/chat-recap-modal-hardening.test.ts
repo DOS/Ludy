@@ -343,6 +343,7 @@ const ORG_A = 'org-alpha';
 const ORG_B = 'org-beta';
 const USER_1 = '00000000-0000-4000-8000-000000000101';
 const USER_2 = '00000000-0000-4000-8000-000000000102';
+const USER_MIXED_HEX = 'abcdef00-0000-4000-8000-000000000101';
 const MEETING_1 = '00000000-0000-4000-8000-000000000201';
 const MEETING_2 = '00000000-0000-4000-8000-000000000202';
 const RESULT_1 = '00000000-0000-4000-8000-000000000301';
@@ -738,14 +739,14 @@ describe('ChatRecapModal hardening - Pure exported helpers', () => {
       ),
     ).toBe(false);
 
-    // Mixed-case + trimmed matching userId binds cleanly.
+    // Mixed-case (hex letters a-f) + trimmed matching userId binds cleanly.
     expect(
       isStrictChatRecapTenantMatch(
         active,
-        `  ${USER_1.toUpperCase()}  `,
+        `  ${USER_MIXED_HEX.toUpperCase()}  `,
         SERVER,
         ORG_A,
-        ` ${USER_1.toLowerCase()} `,
+        ` ${USER_MIXED_HEX.toLowerCase()} `,
       ),
     ).toBe(true);
   });
@@ -758,8 +759,12 @@ describe('ChatRecapModal hardening - Pure exported helpers', () => {
     expect(sanitizeChatRecapTitle('\u200B\u202E\uFEFF\u3164\uDFFF\uD800   ')).toBeUndefined();
     expect(sanitizeChatRecapTitle('')).toBeUndefined();
     expect(sanitizeChatRecapTitle(null)).toBeUndefined();
-    // Preserves valid surrogate pair emoji.
-    expect(sanitizeChatRecapTitle('Họp Q1 \uD83D\uDE80')).toBe('Họp Q1 \uD83D\uDE80');
+    // Preserves valid surrogate pair, ZWJ, and VS16 emoji in titles and Vy lines.
+    expect(
+      sanitizeChatRecapTitle(
+        'Họp Q1 \uD83D\uDE80 \uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67 \u2139\uFE0F',
+      ),
+    ).toBe('Họp Q1 \uD83D\uDE80 \uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67 \u2139\uFE0F');
 
     // Draft: preserves intentional line breaks and valid ZWJ/VS16/keycap emoji while stripping invisibles/BiDi/controls/surrogates.
     const dirtyDraft = `  Ho\u0323p\u200B tuần 51\r\n• Chốt\u202E báo giá\u0000\u2028• Minh An gửi khách\uD800  `;
@@ -767,23 +772,27 @@ describe('ChatRecapModal hardening - Pure exported helpers', () => {
       'Họp tuần 51\n• Chốt báo giá\n• Minh An gửi khách',
     );
     expect(
-      sanitizeChatRecapDraftForAction('Nhóm \uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67 \u2764\uFE0F 1\uFE0F\u20E3\nHọp\u200Dtuần\uFE0F'),
-    ).toBe('Nhóm \uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67 \u2764\uFE0F 1\uFE0F\u20E3\nHọptuần');
+      sanitizeChatRecapDraftForAction(
+        'Nhóm \uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67 \u2764\uFE0F \u00A9\uFE0F 1\uFE0F\u20E3\nHọp\u200Dtuần\uFE0F',
+      ),
+    ).toBe(
+      'Nhóm \uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67 \u2764\uFE0F \u00A9\uFE0F 1\uFE0F\u20E3\nHọptuần',
+    );
     expect(
       sanitizeChatRecapDraftForAction('\u200B\u202E\uFEFF\u200D\uFE0F   \n \u3164\u2066\u2800\uDFFF\uD800 '),
     ).toBe('');
     expect(sanitizeChatRecapDraftForAction(undefined)).toBe('');
 
-    // Vy lines: filters lines that become empty after stripping invisibles.
+    // Vy lines: filters lines that become empty after stripping invisibles while keeping valid VS16/ZWJ emoji.
     expect(
       sanitizeVyRecapLines([
         '\u200B\u202E\uFEFF',
         '   \u3164\u2800 ',
-        'Ho\u0323p \u202Etuần\u0007\n51',
+        'Ho\u0323p \u202Etuần\u0007\n51 \u2764\uFE0F',
         null,
         '- Chốt\u200B báo giá\uDFFF',
       ]),
-    ).toEqual(['Họp tuần 51', '- Chốt báo giá']);
+    ).toEqual(['Họp tuần 51 \u2764\uFE0F', '- Chốt báo giá']);
     expect(sanitizeVyRecapLines(['\u200B', '\u202E\u2066', '\uFEFF\u3164'])).toEqual([]);
     expect(sanitizeVyRecapLines(null)).toEqual([]);
 
@@ -874,9 +883,9 @@ describe('ChatRecapModal hardening - Requirement 1 & 2: strict userId binding an
     expect(getDraftValue(tree)).toBe('');
     expect(queryHarness.registeredStatus?.enabled).toBe(false);
 
-    // 3. Mixed-case matching userId -> binds cleanly and seeds deterministic draft.
-    runtimeHarness.boundUserId = ` ${USER_1.toUpperCase()} `;
-    tree = driver.render(makeProps({ userId: USER_1.toLowerCase() }));
+    // 3. Mixed-case (hex letters a-f) matching userId -> binds cleanly and seeds deterministic draft.
+    runtimeHarness.boundUserId = ` ${USER_MIXED_HEX.toUpperCase()} `;
+    tree = driver.render(makeProps({ userId: USER_MIXED_HEX.toLowerCase() }));
     expect(getDraftValue(tree)).toContain('Họp giao ban tuần 51');
     expect(queryHarness.registeredStatus?.enabled).toBe(true);
     expect(

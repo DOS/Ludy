@@ -93,6 +93,12 @@ function isHorizontalWhitespaceControl(code: number): boolean {
 function isEmojiOrSymbolCodePoint(cp: number): boolean {
   if (isUnicodeControlOrFormat(cp)) return false;
   return (
+    cp === 0x00a9 ||
+    cp === 0x00ae ||
+    cp === 0x203c ||
+    cp === 0x2049 ||
+    cp === 0x2122 ||
+    cp === 0x2139 ||
     (cp >= 0x2194 && cp <= 0x2bff) ||
     cp === 0x3030 ||
     cp === 0x303d ||
@@ -269,7 +275,7 @@ export function isStrictChatRecapTenantMatch(
  */
 export function sanitizeChatRecapTitle(raw: unknown): string | undefined {
   if (typeof raw !== 'string' || raw.length === 0) return undefined;
-  const cleaned = scrubHermesText(raw, false).replace(/\s+/g, ' ').trim();
+  const cleaned = scrubHermesText(raw, false, true).replace(/\s+/g, ' ').trim();
   return cleaned.length > 0 ? cleaned : undefined;
 }
 
@@ -292,7 +298,7 @@ export function sanitizeVyRecapLines(lines: readonly unknown[] | null | undefine
   const out: string[] = [];
   for (const rawLine of lines) {
     if (typeof rawLine !== 'string' || rawLine.length === 0) continue;
-    const cleaned = scrubHermesText(rawLine, false).replace(/\s+/g, ' ').trim();
+    const cleaned = scrubHermesText(rawLine, false, true).replace(/\s+/g, ' ').trim();
     if (cleaned.length > 0) {
       out.push(cleaned);
     }
