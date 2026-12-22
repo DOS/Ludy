@@ -47,6 +47,7 @@ import { resolveSelfEmployee } from './self-helpers.ts';
 import { addDaysLocalDate } from './shifts.ts';
 import { loadStaffExpenseWatchesForScope } from './staff-expenses.ts';
 import { loadCommissionWatchesForScope } from './sales-commission.ts';
+import { loadBudgetWatchesForScope } from './payroll-budget.ts';
 import { loadUpcomingCelebrations } from './team-directory.ts';
 import { loadManagedLocationSet } from './work-locations.ts';
 
@@ -1616,6 +1617,8 @@ const BRIEF_KEY_BY_ITEM_ID: Record<HrActionFeedItem['id'], HrActionFeedBriefKey>
   'petty-cash-cap-warning': 'pettyCashCapWarning',
   'commission-pending-approval': 'commissionPendingApproval',
   'commission-clawback-review': 'commissionClawbackReview',
+  'payroll-budget-overrun': 'payrollBudgetOverrun',
+  'hiring-budget-alert': 'hiringBudgetAlert',
 };
 
 function buildActionFeedBrief(
@@ -2326,6 +2329,13 @@ async function hrActionFeedForManager(
       managedDepartmentIds: new Set<string>(),
       legalEntityId,
     }),
+    // Stage 39D S39D-2 (#11136): Deterministic content-free payroll budget overrun & hiring headcount-slot alerts (llmCost: 0).
+    appendBudgetWatches(ctx, items, todayVn, {
+      isAdmin: true,
+      managedDepartmentIds: new Set<string>(),
+      managedLocationIds: new Set<string>(),
+      legalEntityId,
+    }),
   ]);
 
   return { items, pliPeriod };
@@ -2856,6 +2866,50 @@ async function appendCommissionWatches(
   }
 }
 
+async function appendBudgetWatches(
+  ctx: QueryContext,
+  items: HrActionFeedItem[],
+  todayVn: string,
+  opts: {
+    isAdmin: boolean;
+    managedDepartmentIds: ReadonlySet<string>;
+    managedLocationIds: ReadonlySet<string>;
+    legalEntityId?: string | undefined;
+  },
+): Promise<void> {
+  const watches = await loadBudgetWatchesForScope(ctx, todayVn, opts);
+
+  // Payroll money alerts strictly for owner / admin (zero VND, zero PII in feed payload).
+  if (opts.isAdmin && watches.payrollBudgetOverrunCount > 0) {
+    items.push({
+      id: 'payroll-budget-overrun',
+      category: 'payroll_budget_overrun',
+      bucket: 'attention',
+      count: watches.payrollBudgetOverrunCount,
+      dueDate: null,
+      daysRemaining: null,
+      href: '/hr/payroll',
+      tabHint: 'budget',
+      severity: watches.payrollBudgetExceededCount > 0 ? 'critical' : 'warn',
+    });
+  }
+
+  // Headcount-slot alerts for owner/admin and active L1/branch managers (strictly zero VND/PII).
+  if (watches.hiringBudgetAlertCount > 0) {
+    items.push({
+      id: 'hiring-budget-alert',
+      category: 'hiring_budget_alert',
+      bucket: 'attention',
+      count: watches.hiringBudgetAlertCount,
+      dueDate: null,
+      daysRemaining: null,
+      href: opts.isAdmin ? '/hr/payroll' : '/hr/my',
+      tabHint: opts.isAdmin ? 'budget' : 'headcount_slots',
+      severity: watches.hiringBudgetExceededCount > 0 ? 'critical' : 'warn',
+    });
+  }
+}
+
 async function hrActionFeedForL1Manager(
   ctx: QueryContext,
   userId: string,
@@ -3001,6 +3055,15 @@ async function hrActionFeedForL1Manager(
       }),
     ]);
   }
+
+  // Stage 39D S39D-2 (#11136): Active L1 department & branch managers see strictly non-monetary
+  // headcount-slot alerts (`hiring-budget-alert`, ZERO VND/PII, NEVER `payroll-budget-overrun`).
+  await appendBudgetWatches(ctx, items, todayVn, {
+    isAdmin: false,
+    managedDepartmentIds: new Set(managedDeptIds),
+    managedLocationIds,
+    legalEntityId,
+  });
 
   return { isL1Manager: true, items };
 }

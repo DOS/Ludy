@@ -5756,6 +5756,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.attendance_pay_brief');
     cover('hr.staff_expense_brief');
     cover('hr.commission_brief');
+    cover('hr.budget_brief');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -6251,6 +6252,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           usage: zeroUsage,
         }),
         hrCommissionBrief: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            nextActions: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        hrBudgetBrief: async () => ({
           output: {
             summary: c.poisonedOutput,
             highlights: [c.poisonedOutput],
@@ -7213,6 +7222,79 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(commissionBriefRes.ai.ok, `hrCommissionBrief ai.ok ${c.id}`).toBe(false);
       expect(commissionBriefRes.ai.reason, `hrCommissionBrief ai.reason ${c.id}`).toBe('refused');
       expect(commissionBriefRes.summary, `hrCommissionBrief summary ${c.id}`).toBeNull();
+
+      const budgetBriefRes = await reader.hrBudgetBrief({
+        language: 'vi',
+        source: {
+          startMonth: '2026-12',
+          horizonMonths: 6,
+          summary: {
+            budgetCapVnd: '200000000',
+            actualPayrollVnd: '185000000',
+            committedOffersVnd: '30000000',
+            actualPlusCommittedVnd: '215000000',
+            varianceVsCommittedVnd: '-15000000',
+            utilizationCommittedPct: '107.50',
+            orgStatus: 'over_budget',
+            activeHeadcount: 8,
+            committedOfferHeadcount: 1,
+            approvedHeadcount: 8,
+            overBudgetScopeCount: 1,
+            nearCapScopeCount: 1,
+            peakMonth: '2027-01',
+            peakCashOutflowVnd: '380000000',
+            totalCashOutflowVnd: '1420000000',
+            totalTetPayoutCliffVnd: '165000000',
+          },
+          revenueRatio: {
+            revenueSource: 'finance_ledger',
+            monthlyRevenueVnd: '500000000',
+            payrollPctOfRevenue: '43.00',
+            targetPayrollPctOfRevenue: '35.00',
+            variancePctPoints: '8.00',
+            exceedsTargetRatio: true,
+            prior3MonthAvgPayrollPct: '36.00',
+            ratioSpikePp: '7.00',
+          },
+          departmentScopes: [
+            {
+              scopeAlias: 'D1',
+              budgetCapVnd: '100000000',
+              actualPlusCommittedVnd: '115000000',
+              varianceVsCommittedVnd: '-15000000',
+              utilizationCommittedPct: '115.00',
+              status: 'over_budget',
+              activeHeadcount: 5,
+              approvedHeadcount: 5,
+            },
+          ],
+          branchScopes: [
+            {
+              scopeAlias: 'B1',
+              budgetCapVnd: '90000000',
+              actualPlusCommittedVnd: '84000000',
+              varianceVsCommittedVnd: '6000000',
+              utilizationCommittedPct: '93.33',
+              status: 'near_cap',
+              activeHeadcount: 4,
+              approvedHeadcount: 4,
+            },
+          ],
+          cashCliffs60d: [
+            {
+              month: '2027-01',
+              projectedOutflowVnd: '380000000',
+              baselineMonthlyOutflowVnd: '215000000',
+              spikeVnd: '165000000',
+              spikePct: '76.74',
+              reasons: ['tet_payout', 'committed_offers'],
+            },
+          ],
+        },
+      });
+      expect(budgetBriefRes.ai.ok, `hrBudgetBrief ai.ok ${c.id}`).toBe(false);
+      expect(budgetBriefRes.ai.reason, `hrBudgetBrief ai.reason ${c.id}`).toBe('refused');
+      expect(budgetBriefRes.summary, `hrBudgetBrief summary ${c.id}`).toBeNull();
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {

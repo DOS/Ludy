@@ -5,13 +5,20 @@
 // an attendee, so no caller can pass one.
 import { z } from 'zod';
 import { CONVERSATION_PROVIDER_RULES, hasNamePlaceholder } from './conversations.ts';
-import { zId } from './schemas.ts';
+import { isCalendarDate, zId } from './schemas.ts';
 
 // The most overdue items one meeting lists: more than a person works through in one sitting.
 export const REMINDER_ITEMS_MAX = 50;
 
 // An item of a published result that is still open and past its due day: the title as the minutes show it, and the day it was due (the task's due day in Vietnam when it has one, else the day the item was parsed to).
-export const zReminderOverdueItem = z.strictObject({ itemId: zId, title: z.string().min(1), dueOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/u) });
+export const zReminderOverdueItem = z.strictObject({
+  itemId: zId,
+  title: z.string().min(1),
+  dueOn: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/u)
+    .refine(isCalendarDate, { message: 'invalid calendar date' }),
+});
 export type ReminderOverdueItem = z.infer<typeof zReminderOverdueItem>;
 
 export const zReminderOverdueItems = z.strictObject({ meetingId: zId, items: z.array(zReminderOverdueItem).max(REMINDER_ITEMS_MAX) });
@@ -49,38 +56,119 @@ export interface MeetingReminderDraft {
   fits: boolean;
 }
 
-// One line of someone else's words: control and invisible characters and braces gone (a brace could write the contact-name placeholder that the send command refuses), one line, single spaces. NFC first.
-function oneLine(text: string): string {
-  return text
-    .normalize('NFC')
-    .replace(/[\p{Cc}\p{Cf}{}]/gu, ' ')
-    .replace(/\s+/gu, ' ')
-    .trim();
+function isObject(value: unknown): value is object {
+  return typeof value === 'object' && value !== null;
 }
 
-// "2026-12-31" as "31/12/2026", or null for anything that is not a day.
-function dayText(date: string): string | null {
+function isControlCodePoint(code: number): boolean {
+  return code < 0x20 || (code >= 0x7f && code <= 0x9f);
+}
+
+// Hermes-safe code-point classifier (no \p{...} regexes): strips lone UTF-16 surrogates, Unicode Tags (U+E0000..U+E007F),
+// U+FFFD, invisible fillers (CGJ, Hangul fillers, Mongolian vowel separator, Braille blank, interlinear annotations),
+// and all Unicode Format (Cf) code points (BiDi controls, zero-width chars, soft hyphen, BOM, script format controls).
+function isStrippedCodePoint(code: number): boolean {
+  if (code >= 0xd800 && code <= 0xdfff) return true;
+  if (code >= 0xe0000 && code <= 0xe007f) return true;
+  if (code === 0xfffd) return true;
+  if (
+    code === 0x034f ||
+    code === 0x115f ||
+    code === 0x1160 ||
+    code === 0x180e ||
+    code === 0x2800 ||
+    code === 0x3164 ||
+    code === 0xffa0 ||
+    (code >= 0xfff9 && code <= 0xfffb)
+  ) {
+    return true;
+  }
+  return (
+    code === 0x00ad ||
+    (code >= 0x0600 && code <= 0x0605) ||
+    code === 0x061c ||
+    code === 0x06dd ||
+    code === 0x070f ||
+    code === 0x0890 ||
+    code === 0x0891 ||
+    code === 0x08e2 ||
+    (code >= 0x200b && code <= 0x200f) ||
+    (code >= 0x202a && code <= 0x202e) ||
+    (code >= 0x2060 && code <= 0x206f) ||
+    code === 0xfeff ||
+    code === 0x110bd ||
+    code === 0x110cd ||
+    (code >= 0x13430 && code <= 0x1343f) ||
+    (code >= 0x1bca0 && code <= 0x1bca3) ||
+    (code >= 0x1d173 && code <= 0x1d17a)
+  );
+}
+
+// One line of someone else's words: strip invisible/format/surrogate/tag chars first so decomposed Vietnamese diacritics
+// compose cleanly into NFC, replace C0/C1 controls and braces {/} with a space, then NFC, collapse whitespace and trim.
+function oneLine(text: unknown): string {
+  if (typeof text !== 'string' || text.length === 0) return '';
+  let out = '';
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (isStrippedCodePoint(code)) continue;
+    if (isControlCodePoint(code) || code === 0x7b || code === 0x7d) {
+      out += ' ';
+      continue;
+    }
+    out += ch;
+  }
+  return out.normalize('NFC').replace(/\s+/gu, ' ').trim();
+}
+
+// "2026-12-31" as "31/12/2026", or null for anything that is not a real Gregorian calendar day (year >= 100).
+function dayText(date: unknown): string | null {
+  if (typeof date !== 'string') return null;
   const m = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(date);
   if (!m) return null;
   const [, y, mo, d] = m;
-  const probe = new Date(Date.UTC(Number(y), Number(mo) - 1, Number(d)));
-  return probe.getUTCFullYear() === Number(y) && probe.getUTCMonth() === Number(mo) - 1 && probe.getUTCDate() === Number(d) ? `${d}/${mo}/${y}` : null;
+  if (!y || !mo || !d) return null;
+  const year = Number(y);
+  const month = Number(mo);
+  const day = Number(d);
+  if (year < 100 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const probe = new Date(Date.UTC(year, month - 1, day));
+  return probe.getUTCFullYear() === year && probe.getUTCMonth() === month - 1 && probe.getUTCDate() === day ? `${d}/${mo}/${y}` : null;
 }
 
-const NONE: MeetingReminderDraft = { text: '', ok: false, length: 0, fits: true };
+function resolveMax(raw: unknown, fallback: number): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallback;
+  const floored = Math.floor(raw);
+  return floored > 0 ? floored : fallback;
+}
+
+function emptyDraft(): MeetingReminderDraft {
+  return { text: '', ok: false, length: 0, fits: true };
+}
+
+function invokeLabel(call: () => unknown): string | null {
+  try {
+    const out = call();
+    return typeof out === 'string' ? oneLine(out) : null;
+  } catch {
+    return null;
+  }
+}
 
 export function buildMeetingReminderDraft(input: MeetingReminderInput): MeetingReminderDraft {
-  const max = input.max ?? MEETING_REMINDER_DRAFT_MAX;
+  if (!isObject(input) || !isObject(input.labels)) return emptyDraft();
+  const { labels } = input;
+  const max = resolveMax(input.max, MEETING_REMINDER_DRAFT_MAX);
   const title = oneLine(input.title);
   const day = dayText(input.dueOn);
-  if (title === '' || day === null) return NONE;
-  const greeting = oneLine(input.labels.greeting);
-  const line = oneLine(input.labels.line(title, day));
-  const closing = oneLine(input.labels.closing);
-  if (line === '') return NONE;
+  if (title === '' || day === null) return emptyDraft();
+  const greeting = oneLine(labels.greeting);
+  const line = invokeLabel(() => (typeof labels.line === 'function' ? labels.line(title, day) : null));
+  const closing = oneLine(labels.closing);
+  if (line === null || line === '') return emptyDraft();
   const text = [greeting, line, closing].filter((block) => block !== '').join('\n\n');
   // The send command refuses a reply that still holds the name placeholder; the braces are gone, so this holds, and the check keeps it that way if a label ever changes.
-  if (hasNamePlaceholder(text)) return NONE;
+  if (hasNamePlaceholder(text)) return emptyDraft();
   return { text, ok: true, length: text.length, fits: text.length <= max };
 }
 
@@ -94,13 +182,19 @@ export const zReminderLate = z.enum(['days', 'week', 'weeks']);
 export type ReminderLate = z.infer<typeof zReminderLate>;
 
 export function reminderLateOf(daysOverdue: number): ReminderLate {
-  return daysOverdue <= 3 ? 'days' : daysOverdue <= 10 ? 'week' : 'weeks';
+  if (typeof daysOverdue !== 'number' || !Number.isFinite(daysOverdue) || daysOverdue <= 3) return 'days';
+  return daysOverdue <= 10 ? 'week' : 'weeks';
 }
 
 export const REMINDER_GREETING_MAX = 100;
 export const REMINDER_CLOSING_MAX = 200;
 
-const boundedLine = (max: number) => z.string().min(1).refine((value) => Array.from(value).length <= max, { message: `at most ${max} characters` });
+const boundedLine = (max: number) =>
+  z
+    .string()
+    .min(1)
+    .refine((value) => value.length <= max * 2 && Array.from(value).length <= max, { message: `at most ${max} characters`, abort: true })
+    .refine((value) => oneLine(value) !== '', { message: 'must contain visible text' });
 
 export const zReminderWordsAsk = z.strictObject({ late: zReminderLate, language: z.enum(['vi', 'en']) });
 export type ReminderWordsAsk = z.infer<typeof zReminderWordsAsk>;

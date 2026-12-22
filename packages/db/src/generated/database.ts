@@ -479,6 +479,8 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_automation_rule': ProjectsProjectAutomationRuleTable;
   'ludy_projects.project_automation_run': ProjectsProjectAutomationRunTable;
   'ludy_projects.project_calendar_feed': ProjectsProjectCalendarFeedTable;
+  'ludy_projects.project_cash_advance': ProjectsProjectCashAdvanceTable;
+  'ludy_projects.project_cash_advance_settlement': ProjectsProjectCashAdvanceSettlementTable;
   'ludy_projects.project_change_order': ProjectsProjectChangeOrderTable;
   'ludy_projects.project_column': ProjectsProjectColumnTable;
   'ludy_projects.project_comms_attachment': ProjectsProjectCommsAttachmentTable;
@@ -498,6 +500,8 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_intake_form': ProjectsProjectIntakeFormTable;
   'ludy_projects.project_issue_template': ProjectsProjectIssueTemplateTable;
   'ludy_projects.project_label': ProjectsProjectLabelTable;
+  'ludy_projects.project_material_issue': ProjectsProjectMaterialIssueTable;
+  'ludy_projects.project_material_return': ProjectsProjectMaterialReturnTable;
   'ludy_projects.project_member': ProjectsProjectMemberTable;
   'ludy_projects.project_meta_field': ProjectsProjectMetaFieldTable;
   'ludy_projects.project_meta_field_value': ProjectsProjectMetaFieldValueTable;
@@ -8643,6 +8647,53 @@ export interface ProjectsProjectCalendarFeedTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_projects.project_cash_advance_settlement */
+export interface ProjectsProjectCashAdvanceSettlementTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  advance_id: string;
+  settlement_kind: string;
+  expense_id: string | null;
+  settled_on: string;
+  amount: string;
+  applied_to_advance_amount: string;
+  overspend_amount: Generated<string>;
+  finance_claim_id: string | null;
+  finance_claim_proposal_id: string | null;
+  note: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_cash_advance */
+export interface ProjectsProjectCashAdvanceTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  task_id: string | null;
+  milestone_id: string | null;
+  recipient_user_id: string | null;
+  recipient_party_id: string | null;
+  recipient_name: string;
+  advance_date: string;
+  due_date: string | null;
+  amount: string;
+  settled_expense_amount: Generated<string>;
+  returned_cash_amount: Generated<string>;
+  overspend_reimbursed_amount: Generated<string>;
+  currency: Generated<string>;
+  purpose: string;
+  note: string | null;
+  status: Generated<string>;
+  finance_advance_id: string | null;
+  finance_advance_proposal_id: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_projects.project_change_order */
 export interface ProjectsProjectChangeOrderTable {
   org_id: string;
@@ -8971,6 +9022,51 @@ export interface ProjectsProjectLabelTable {
   color_token: Generated<string>;
   description: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_material_issue */
+export interface ProjectsProjectMaterialIssueTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  task_id: string | null;
+  milestone_id: string | null;
+  source_kind: Generated<string>;
+  finance_stock_item_id: string | null;
+  finance_warehouse_id: string | null;
+  finance_stock_move_id: string | null;
+  finance_proposal_id: string | null;
+  item_code: string | null;
+  item_name: string;
+  unit: string;
+  issued_on: string;
+  quantity: string;
+  returned_quantity: Generated<string>;
+  unit_cost: string;
+  unit_cost_provisional: Generated<boolean>;
+  currency: Generated<string>;
+  status: Generated<string>;
+  note: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_material_return */
+export interface ProjectsProjectMaterialReturnTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  issue_id: string;
+  returned_on: string;
+  quantity: string;
+  return_kind: Generated<string>;
+  return_note: string | null;
+  finance_return_move_id: string | null;
+  finance_return_proposal_id: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_projects.project_member */

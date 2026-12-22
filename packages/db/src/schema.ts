@@ -3789,6 +3789,66 @@ export type ProjectsProjectWorkOrderAttachmentTable = Refine<
   }
 >;
 
+export const PROJECT_CASH_ADVANCE_STATUSES = [
+  'open',
+  'partially_settled',
+  'settled',
+  'cancelled',
+] as const;
+export type ProjectCashAdvanceStatus = (typeof PROJECT_CASH_ADVANCE_STATUSES)[number];
+
+export type ProjectsProjectCashAdvanceTable = Refine<
+  G.ProjectsProjectCashAdvanceTable,
+  {
+    currency: Generated<ProjectBudgetCurrency>;
+    status: Generated<ProjectCashAdvanceStatus>;
+  }
+>;
+
+export const PROJECT_CASH_ADVANCE_SETTLEMENT_KINDS = [
+  'expense_receipt',
+  'cash_return',
+] as const;
+export type ProjectCashAdvanceSettlementKind =
+  (typeof PROJECT_CASH_ADVANCE_SETTLEMENT_KINDS)[number];
+
+export type ProjectsProjectCashAdvanceSettlementTable = Refine<
+  G.ProjectsProjectCashAdvanceSettlementTable,
+  {
+    settlement_kind: ProjectCashAdvanceSettlementKind;
+  }
+>;
+
+export const PROJECT_MATERIAL_ISSUE_SOURCE_KINDS = ['manual', 'finance_stock'] as const;
+export type ProjectMaterialIssueSourceKind = (typeof PROJECT_MATERIAL_ISSUE_SOURCE_KINDS)[number];
+
+export const PROJECT_MATERIAL_ISSUE_STATUSES = [
+  'issued',
+  'partially_returned',
+  'fully_returned',
+  'voided',
+] as const;
+export type ProjectMaterialIssueStatus = (typeof PROJECT_MATERIAL_ISSUE_STATUSES)[number];
+
+export type ProjectsProjectMaterialIssueTable = Refine<
+  G.ProjectsProjectMaterialIssueTable,
+  {
+    source_kind: Generated<ProjectMaterialIssueSourceKind>;
+    currency: Generated<ProjectBudgetCurrency>;
+    status: Generated<ProjectMaterialIssueStatus>;
+  }
+>;
+
+export const PROJECT_MATERIAL_RETURN_KINDS = ['partial_return', 'full_return', 'void'] as const;
+export type ProjectMaterialReturnKind = (typeof PROJECT_MATERIAL_RETURN_KINDS)[number];
+
+export type ProjectsProjectMaterialReturnTable = Refine<
+  G.ProjectsProjectMaterialReturnTable,
+  {
+    return_kind: Generated<ProjectMaterialReturnKind>;
+  }
+>;
+
 export const PORTAL_UPDATE_STATUSES = ['draft', 'published'] as const;
 export type PortalUpdateStatus = (typeof PORTAL_UPDATE_STATUSES)[number];
 
@@ -4728,6 +4788,8 @@ type Refined = Tables<{
   'ludy_projects.project_automation_rule': ProjectsProjectAutomationRuleTable;
   'ludy_projects.project_automation_run': ProjectsProjectAutomationRunTable;
   'ludy_projects.project_calendar_feed': G.ProjectsProjectCalendarFeedTable;
+  'ludy_projects.project_cash_advance': ProjectsProjectCashAdvanceTable;
+  'ludy_projects.project_cash_advance_settlement': ProjectsProjectCashAdvanceSettlementTable;
   'ludy_projects.project_change_order': ProjectsProjectChangeOrderTable;
   'ludy_projects.project_column': ProjectsProjectColumnTable;
   'ludy_projects.project_comms_attachment': G.ProjectsProjectCommsAttachmentTable;
@@ -4745,6 +4807,8 @@ type Refined = Tables<{
   'ludy_projects.project_handover_pack': ProjectsProjectHandoverPackTable;
   'ludy_projects.project_issue_template': ProjectsProjectIssueTemplateTable;
   'ludy_projects.project_label': ProjectsProjectLabelTable;
+  'ludy_projects.project_material_issue': ProjectsProjectMaterialIssueTable;
+  'ludy_projects.project_material_return': ProjectsProjectMaterialReturnTable;
   'ludy_projects.project_meta_field': ProjectsProjectMetaFieldTable;
   'ludy_projects.project_meta_field_value': G.ProjectsProjectMetaFieldValueTable;
   'ludy_projects.project_milestone': ProjectsProjectMilestoneTable;

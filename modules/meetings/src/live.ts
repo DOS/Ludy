@@ -71,7 +71,7 @@ export async function recordLivePiece(
   const startedAt = meeting.started_at === null ? null : new Date(meeting.started_at).getTime();
   // One lock per meeting, shared with meetings.media.record: a piece and the final recording of the same meeting never run side by side, so a piece cannot
   // commit after the recording discarded the pieces and stay beside it.
-  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`meetings.live:${ctx.orgId}:${input.meetingId}`}, 0))`.execute(ctx.trx);
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`meetings.live:${ctx.orgId}:${input.meetingId.toLowerCase()}`}, 0))`.execute(ctx.trx);
   await gate.before?.();
   const ended = await sql<{ done: boolean }>`
     SELECT (EXISTS (SELECT 1 FROM ludy_meetings.audio_segment WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${input.meetingId}::uuid)

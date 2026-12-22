@@ -127,6 +127,7 @@ export * from './sign-approval.ts';
 export * from './sign.ts';
 export * from './projects-change-orders.ts';
 export * from './projects-work-orders.ts';
+export * from './projects-cash-advances.ts';
 export * from './projects-comms.ts';
 export * from './projects-goals.ts';
 export * from './projects-portal.ts';

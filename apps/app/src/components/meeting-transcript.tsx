@@ -59,12 +59,28 @@ const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as cons
 
 // 3725.4 seconds as 1:02:05; under an hour as 2:05.
 export function clock(seconds: number): string {
-  const whole = Math.max(0, Math.floor(seconds));
+  if (!Number.isFinite(seconds) || seconds <= 0) return '0:00';
+  const whole = Math.floor(seconds);
   const h = Math.floor(whole / 3600);
   const m = Math.floor((whole % 3600) / 60);
   const s = whole % 60;
   const two = (n: number) => String(n).padStart(2, '0');
   return h > 0 ? `${h}:${two(m)}:${two(s)}` : `${m}:${two(s)}`;
+}
+
+// Characters nobody sees: format and direction marks, controls, fillers that render blank and lone surrogates. A zero-width joiner in front of an emoji stays, since it joins two into one.
+const LINE_BREAKS = /\r\n?|[\u0085\u2028\u2029]/gu;
+const INVISIBLE_CHARS = /(?!\u200D)\p{Cf}|\u200D(?!\p{Extended_Pictographic})|(?![\t\n])\p{Cc}|\p{Cs}|[\u034F\u17B4\u17B5\u180B-\u180D\u180F]|[\u115F\u1160\u2800\u3164\uFFA0]/gu;
+const VARIATION_SELECTORS = /[\uFE00-\uFE0F]/gu;
+
+/** Typed transcript line text as it is sent: no invisible/control/BiDi/lone-surrogate characters, NFC normalized, trimmed; line breaks stay. Text with nothing to see is ''. */
+export function cleanTranscriptText(value: string): string {
+  const text = value.replace(LINE_BREAKS, '\n').replace(INVISIBLE_CHARS, '').normalize('NFC').trim();
+  return text.replace(VARIATION_SELECTORS, '').trim() === '' ? '' : text;
+}
+
+function cleanTranscriptSpeaker(value: string): string {
+  return cleanSpeakerName(value.normalize('NFC'));
 }
 
 // Precomputed idle row button class strings (#7712): avoids calling cva/twMerge thousands of times per 5,000-line render
@@ -73,8 +89,8 @@ const ROW_ACTION_BUTTON_CLASS = buttonVariants({ size: 'sm', variant: 'ghost', c
 const ROW_SHOW_IN_CONTEXT_BUTTON_CLASS = buttonVariants({ size: 'xs', variant: 'ghost', className: 'ml-auto max-md:min-h-11' });
 const ROW_COPY_BUTTON_AUTO_CLASS = buttonVariants({ size: 'xs', variant: 'ghost', className: 'ml-auto max-md:min-h-11' });
 const ROW_COPY_BUTTON_CLASS = buttonVariants({ size: 'xs', variant: 'ghost', className: 'max-md:min-h-11' });
-const ROW_MARK_BUTTON_AUTO_CLASS = buttonVariants({ size: 'xs', variant: 'ghost', className: 'ml-auto' });
-const ROW_MARK_BUTTON_CLASS = buttonVariants({ size: 'xs', variant: 'ghost' });
+const ROW_MARK_BUTTON_AUTO_CLASS = buttonVariants({ size: 'xs', variant: 'ghost', className: 'ml-auto max-md:min-h-11' });
+const ROW_MARK_BUTTON_CLASS = buttonVariants({ size: 'xs', variant: 'ghost', className: 'max-md:min-h-11' });
 
 // Placeholder substituted with the formatted clock time so IntlMessageFormat runs once per transcript instead of per row (#7712).
 const TIME_PLACEHOLDER = '__LUDY_TIME__';
@@ -133,7 +149,7 @@ export interface LineProps {
   previousSegmentId?: string | undefined;
   previousSpeakerLabel?: string | undefined;
   mergingUp?: boolean | undefined;
-  onMergeUp?: ((firstSegmentId: string, secondSegmentId: string, confirmDifferentSpeaker: boolean) => Promise<void>) | undefined;
+  onMergeUp?: ((firstSegmentId: string, secondSegmentId: string, confirmDifferentSpeaker: boolean) => Promise<boolean | void>) | undefined;
   translationPart?: TranslationPart | undefined;
   translationTo?: string | undefined;
   labels?: TranscriptRowLabels | undefined;
@@ -161,6 +177,8 @@ function TranscriptLineEditor({ segment, time, onSeek, onShow, onSave, onClose, 
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<unknown>(null);
   const mountedRef = useRef(true);
+  const savingRef = useRef(false);
+  const saveReqRef = useRef(0);
   const segmentIdRef = useRef(segment.id);
   segmentIdRef.current = segment.id;
   const prevServerRef = useRef({ id: segment.id, text: segment.text, speakerLabel: segment.speakerLabel });
@@ -175,6 +193,7 @@ function TranscriptLineEditor({ segment, time, onSeek, onShow, onSave, onClose, 
   useEffect(() => {
     if (prevServerRef.current.id !== segment.id) {
       prevServerRef.current = { id: segment.id, text: segment.text, speakerLabel: segment.speakerLabel };
+      savingRef.current = false;
       setText(segment.text);
       setSpeaker(segment.speakerLabel);
       setTextDirty(false);
@@ -193,10 +212,17 @@ function TranscriptLineEditor({ segment, time, onSeek, onShow, onSave, onClose, 
     }
   }, [segment.id, segment.text, segment.speakerLabel, textDirty, speakerDirty]);
 
-  const unchanged = text.trim() === segment.text && speaker.trim() === segment.speakerLabel;
+  const cleanedText = cleanTranscriptText(text);
+  const cleanedSpeaker = cleanTranscriptSpeaker(speaker);
+  const textChanged = cleanedText !== cleanTranscriptText(segment.text);
+  const speakerChanged = cleanedSpeaker !== cleanTranscriptSpeaker(segment.speakerLabel);
+  const unchanged = !textChanged && !speakerChanged;
+  const canSave = !unchanged && cleanedText !== '' && cleanedSpeaker !== '';
 
   const handleSave = async () => {
-    if (saving) return;
+    if (savingRef.current || saving || !canSave) return;
+    savingRef.current = true;
+    const reqId = ++saveReqRef.current;
     const targetSegmentId = segment.id;
     setSaving(true);
     setSaveError(null);
@@ -204,8 +230,8 @@ function TranscriptLineEditor({ segment, time, onSeek, onShow, onSave, onClose, 
       await onSave({
         segmentId: targetSegmentId,
         beforeText: segment.text,
-        ...(text.trim() !== segment.text ? { text: text.trim() } : {}),
-        ...(speaker.trim() !== segment.speakerLabel ? { speakerLabel: speaker.trim() } : {}),
+        ...(textChanged ? { text: cleanedText } : {}),
+        ...(speakerChanged ? { speakerLabel: cleanedSpeaker } : {}),
       });
       if (!mountedRef.current || segmentIdRef.current !== targetSegmentId) return;
       onClose();
@@ -213,6 +239,9 @@ function TranscriptLineEditor({ segment, time, onSeek, onShow, onSave, onClose, 
       if (!mountedRef.current || segmentIdRef.current !== targetSegmentId) return;
       setSaveError(err);
     } finally {
+      if (saveReqRef.current === reqId) {
+        savingRef.current = false;
+      }
       if (mountedRef.current && segmentIdRef.current === targetSegmentId) {
         setSaving(false);
       }
@@ -244,7 +273,7 @@ function TranscriptLineEditor({ segment, time, onSeek, onShow, onSave, onClose, 
             setSpeaker(next);
             setSpeakerDirty(next !== segment.speakerLabel);
           }}
-          className="h-7 w-44 text-xs"
+          className="h-7 w-44 text-xs max-md:min-h-11"
         />
         {segment.corrected && <Badge variant="outline">{labels ? labels.corrected : t('corrected')}</Badge>}
         {onShow && (
@@ -273,15 +302,24 @@ function TranscriptLineEditor({ segment, time, onSeek, onShow, onSave, onClose, 
         />
         {saveError !== null && <ErrorText>{errorMessage(saveError)}</ErrorText>}
         <div className="flex gap-2">
-          <Button size="sm" loading={saving} disabled={unchanged || text.trim() === '' || speaker.trim() === ''} onClick={() => void handleSave()}>
+          <Button
+            type="button"
+            size="sm"
+            className="max-md:min-h-11"
+            loading={saving}
+            disabled={!canSave || saving}
+            onClick={() => void handleSave()}
+          >
             {t('save')}
           </Button>
           <Button
+            type="button"
             size="sm"
             variant="ghost"
+            className="max-md:min-h-11"
             disabled={saving}
             onClick={() => {
-              if (!saving) onClose();
+              if (!savingRef.current && !saving) onClose();
             }}
           >
             {t('cancel')}
@@ -325,6 +363,16 @@ export const TranscriptLine = memo(function Line({
   const [editing, setEditing] = useState(false);
   const [mergeState, setMergeState] = useState<{ key: string; confirm: boolean; error: unknown } | null>(null);
   const mergeKey = `${segment.id}:${previousSegmentId ?? ''}`;
+  const mountedRef = useRef(true);
+  const mergeKeyRef = useRef(mergeKey);
+  mergeKeyRef.current = mergeKey;
+  const mergeFlightRef = useRef<string | null>(null);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const activeMerge = mergeState !== null && mergeState.key === mergeKey ? mergeState : null;
   const confirmMergeUp = activeMerge?.confirm ?? false;
   const mergeError = activeMerge?.error ?? null;
@@ -501,12 +549,22 @@ export const TranscriptLine = memo(function Line({
                         aria-label={labels ? labels.mergeUpLineTemplate.replace(TIME_PLACEHOLDER, time) : t('mergeUpLine', { time })}
                         data-testid="transcript-merge-up"
                         onClick={() => {
+                          if (mergingUp || mergeFlightRef.current === mergeKey) return;
                           if (previousSpeakerLabel !== undefined && previousSpeakerLabel !== segment.speakerLabel) {
                             setMergeState({ key: mergeKey, confirm: true, error: null });
                             return;
                           }
+                          const activeKey = mergeKey;
+                          mergeFlightRef.current = activeKey;
                           setMergeState(null);
-                          void onMergeUp(previousSegmentId, segment.id, false).catch((err) => setMergeState({ key: mergeKey, confirm: false, error: err }));
+                          void onMergeUp(previousSegmentId, segment.id, false)
+                            .catch((err) => {
+                              if (!mountedRef.current || mergeKeyRef.current !== activeKey) return;
+                              setMergeState({ key: activeKey, confirm: false, error: err });
+                            })
+                            .finally(() => {
+                              if (mergeFlightRef.current === activeKey) mergeFlightRef.current = null;
+                            });
                         }}
                       >
                         {labels ? labels.mergeUp : t('mergeUp')}
@@ -529,24 +587,43 @@ export const TranscriptLine = memo(function Line({
               <div className="flex flex-wrap items-center gap-2 rounded border border-border bg-muted/40 p-2 text-xs" role="group" aria-label={t('mergeUpConfirm')} data-testid="transcript-merge-up-confirm">
                 <span>{t('mergeUpDifferentSpeaker', { prevSpeaker: previousSpeakerLabel ?? segment.speakerLabel })}</span>
                 <Button
+                  type="button"
                   size="sm"
                   className="max-md:min-h-11"
                   loading={Boolean(mergingUp)}
                   disabled={Boolean(mergingUp)}
                   onClick={() => {
-                    setMergeState({ key: mergeKey, confirm: true, error: null });
+                    if (mergingUp || mergeFlightRef.current === mergeKey) return;
+                    const activeKey = mergeKey;
+                    mergeFlightRef.current = activeKey;
+                    setMergeState({ key: activeKey, confirm: true, error: null });
                     void onMergeUp(previousSegmentId, segment.id, true)
-                      .then(() => setMergeState(null))
-                      .catch((err) => setMergeState({ key: mergeKey, confirm: true, error: err }));
+                      .then((ran) => {
+                        if (ran === false) return;
+                        if (!mountedRef.current || mergeKeyRef.current !== activeKey) return;
+                        setMergeState((curr) => (curr && curr.key === activeKey ? null : curr));
+                      })
+                      .catch((err) => {
+                        if (!mountedRef.current || mergeKeyRef.current !== activeKey) return;
+                        setMergeState({ key: activeKey, confirm: true, error: err });
+                      })
+                      .finally(() => {
+                        if (mergeFlightRef.current === activeKey) mergeFlightRef.current = null;
+                      });
                   }}
                 >
                   {t('mergeUpConfirm')}
                 </Button>
                 <Button
+                  type="button"
                   size="sm"
                   variant="ghost"
                   className="max-md:min-h-11"
-                  onClick={() => setMergeState((curr) => (curr && curr.key === mergeKey ? { ...curr, confirm: false } : null))}
+                  disabled={Boolean(mergingUp)}
+                  onClick={() => {
+                    if (mergingUp || mergeFlightRef.current === mergeKey) return;
+                    setMergeState((curr) => (curr && curr.key === mergeKey ? { ...curr, confirm: false } : null));
+                  }}
                 >
                   {t('cancel')}
                 </Button>
@@ -637,6 +714,25 @@ function speakerGuessErrorKey(
   return 'default';
 }
 
+function safeEstimateTotalTokens(estimate: SpeakerGuessStatus['estimate']): number | null {
+  if (!estimate) return null;
+  const { inputTokens, outputTokens } = estimate;
+  if (
+    typeof inputTokens !== 'number' ||
+    typeof outputTokens !== 'number' ||
+    !Number.isSafeInteger(inputTokens) ||
+    !Number.isSafeInteger(outputTokens) ||
+    inputTokens < 0 ||
+    outputTokens < 0
+  ) {
+    return null;
+  }
+  const sum = inputTokens + outputTokens;
+  return Number.isSafeInteger(sum) && sum >= 0 ? sum : null;
+}
+
+const VALID_ESTIMATE_COST_RE = /^\d+(?:\.\d+)?$/;
+
 function SpeakerGuessSection({
   status,
   busy,
@@ -684,7 +780,11 @@ function SpeakerGuessSection({
     );
   }
 
-  const totalTokens = status.estimate ? status.estimate.inputTokens + status.estimate.outputTokens : null;
+  const totalTokens = safeEstimateTotalTokens(status.estimate);
+  const validCost =
+    status.estimate !== null && typeof status.estimate.cost === 'string' && VALID_ESTIMATE_COST_RE.test(status.estimate.cost)
+      ? status.estimate.cost
+      : null;
 
   return (
     <div className="space-y-2 rounded-md border border-border bg-background p-2.5" data-testid="speaker-guess-section">
@@ -701,10 +801,10 @@ function SpeakerGuessSection({
         >
           {busy ? t('speakers.vy.asking') : t('speakers.vy.ask')}
         </Button>
-        {status.estimate && totalTokens !== null && (
+        {totalTokens !== null && (
           <span className="text-xs text-muted-foreground" data-testid="speaker-guess-estimate">
-            {status.estimate.cost !== null
-              ? t('speakers.vy.estimateCost', { tokens: f.number(totalTokens), cost: f.aiAmount(status.estimate.cost) })
+            {validCost !== null
+              ? t('speakers.vy.estimateCost', { tokens: f.number(totalTokens), cost: f.aiAmount(validCost) })
               : t('speakers.vy.estimateTokens', { tokens: f.number(totalTokens) })}
           </span>
         )}
@@ -777,12 +877,19 @@ function SpeakerGuessSection({
 // Compact bar on draft transcripts (#6565 Slice 1 & 2): batch-rename any draft speaker label to an attendee, linked CRM contact, or typed guest name, with optional Vy speaker guess and explicit confirmation before merging onto an existing speaker label.
 export function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; segments: readonly TranscriptSegment[] }) {
   const t = useTranslations('meetings.transcript');
+  const tc = useTranslations('common');
   const guestInputId = useId();
   const meetingIdRef = useRef(meetingId);
   meetingIdRef.current = meetingId;
   const mountedRef = useRef(true);
   const scopeEpochRef = useRef(0);
+  const [scopeEpoch, setScopeEpoch] = useState(0);
   const prevMeetingIdRef = useRef(meetingId);
+  const renameLockRef = useRef(false);
+  const renameReqRef = useRef(0);
+  const guessLockRef = useRef(false);
+  const guessReqRef = useRef(0);
+  const guestComposingRef = useRef(false);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -827,7 +934,7 @@ export function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; se
     const out: Array<{ name: string; kind: 'attendee' | 'contact' }> = [];
     const seen = new Set<string>();
     const add = (raw: string | null | undefined, kind: 'attendee' | 'contact') => {
-      const cleaned = cleanSpeakerName(raw);
+      const cleaned = cleanTranscriptSpeaker(raw ?? '');
       if (!cleaned || seen.has(cleaned)) return;
       seen.add(cleaned);
       out.push({ name: cleaned, kind });
@@ -846,7 +953,7 @@ export function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; se
   }, [linksQuery.data, meetingQuery.data, orgQuery.data?.members]);
 
   const renameMutation = useMutation({
-    mutationFn: (input: { targetMeetingId: string; epoch: number; label: string; name: string; confirmMerge?: boolean }) =>
+    mutationFn: (input: { targetMeetingId: string; epoch: number; reqId: number; label: string; name: string; confirmMerge?: boolean }) =>
       orpc.meetings.results.nameSpeaker.call({
         meetingId: input.targetMeetingId,
         label: input.label,
@@ -855,9 +962,10 @@ export function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; se
       }),
     onSuccess: (res, vars) => {
       // Narrow to transcript.get for the mutated meeting: redactCandidates is a sensitive audit-logged scan and refetches when the redaction dialog opens (#7525).
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key({ input: { meetingId: vars.targetMeetingId } }) });
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.key() });
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.hits.key() });
+      const input = { meetingId: vars.targetMeetingId };
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key({ input }) });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.get.key({ input }) });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.hits.key({ input }) });
       if (!mountedRef.current || vars.targetMeetingId !== meetingIdRef.current || vars.epoch !== scopeEpochRef.current) return;
       setPendingMerge(null);
       setGuestName('');
@@ -876,14 +984,24 @@ export function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; se
         setPendingMerge({ label: vars.label, name: vars.name });
       }
     },
+    onSettled: (_data, _err, vars) => {
+      if (renameReqRef.current === vars.reqId) {
+        renameLockRef.current = false;
+      }
+    },
   });
 
   const guessMutation = useMutation({
-    mutationFn: (input: { targetMeetingId: string; epoch: number }) =>
+    mutationFn: (input: { targetMeetingId: string; epoch: number; reqId: number }) =>
       orpc.meetings.results.speakerGuess.call({ meetingId: input.targetMeetingId }),
     onSuccess: (_res, vars) => {
       if (!mountedRef.current || vars.targetMeetingId !== meetingIdRef.current || vars.epoch !== scopeEpochRef.current) return;
       setDismissedGuessLabels(new Set());
+    },
+    onSettled: (_data, _err, vars) => {
+      if (guessReqRef.current === vars.reqId) {
+        guessLockRef.current = false;
+      }
     },
   });
 
@@ -895,6 +1013,10 @@ export function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; se
     if (prevMeetingIdRef.current === meetingId) return;
     prevMeetingIdRef.current = meetingId;
     scopeEpochRef.current += 1;
+    setScopeEpoch(scopeEpochRef.current);
+    renameLockRef.current = false;
+    guessLockRef.current = false;
+    guestComposingRef.current = false;
     const currentSpeakers = speakersRef.current;
     setSelectedLabel(currentSpeakers.find((s) => DEFAULT_SPEAKER_LABEL_RE.test(s.label))?.label ?? currentSpeakers[0]?.label ?? '');
     setGuestName('');
@@ -907,23 +1029,32 @@ export function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; se
 
   if (speakers.length === 0) return null;
 
-  const renameMatchesMeeting = renameMutation.variables?.targetMeetingId === meetingId;
-  const guessMatchesMeeting = guessMutation.variables?.targetMeetingId === meetingId;
+  const renameMatchesMeeting = renameMutation.variables?.targetMeetingId === meetingId && renameMutation.variables.epoch === scopeEpoch;
+  const guessMatchesMeeting = guessMutation.variables?.targetMeetingId === meetingId && guessMutation.variables.epoch === scopeEpoch;
   const renamePending = renameMatchesMeeting && renameMutation.isPending;
   const guessPending = guessMatchesMeeting && guessMutation.isPending;
 
   const submitLabelRename = (targetLabel: string, rawName: string, confirmMerge = false) => {
-    const cleaned = cleanSpeakerName(rawName);
-    if (!targetLabel || !cleaned || cleaned === targetLabel || renamePending) return;
+    const cleaned = cleanTranscriptSpeaker(rawName);
+    if (!targetLabel || !cleaned || cleaned === targetLabel || renameLockRef.current || renamePending) return;
     setStatusText(null);
     if (!confirmMerge && speakers.some((s) => s.label !== targetLabel && plainSpeakerName(s.label) === plainSpeakerName(cleaned))) {
       setPendingMerge({ label: targetLabel, name: cleaned });
       return;
     }
-    renameMutation.mutate({ targetMeetingId: meetingId, epoch: scopeEpochRef.current, label: targetLabel, name: cleaned, confirmMerge });
+    renameLockRef.current = true;
+    const reqId = ++renameReqRef.current;
+    renameMutation.mutate({ targetMeetingId: meetingId, epoch: scopeEpochRef.current, reqId, label: targetLabel, name: cleaned, confirmMerge });
   };
 
   const submitRename = (rawName: string, confirmMerge = false) => submitLabelRename(selectedLabel, rawName, confirmMerge);
+
+  const handleAskGuess = () => {
+    if (guessLockRef.current || guessPending || renameLockRef.current || renamePending) return;
+    guessLockRef.current = true;
+    const reqId = ++guessReqRef.current;
+    guessMutation.mutate({ targetMeetingId: meetingId, epoch: scopeEpochRef.current, reqId });
+  };
 
   const guessAnswer = guessMatchesMeeting ? (guessMutation.data ?? null) : null;
   const speakerSet = new Set(speakers.map((s) => s.label));
@@ -932,15 +1063,18 @@ export function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; se
     ? errorMessage(guessMutation.error)
     : guessAnswer?.state === 'failed'
       ? t(`speakers.vy.codes.${speakerGuessErrorKey(guessAnswer.errorCode)}`)
-      : null;
+      : guessStatusQuery.error
+        ? errorMessage(guessStatusQuery.error)
+        : null;
 
   const handleFormSubmit = (e: FormEvent) => {
     e.preventDefault();
+    if (guestComposingRef.current) return;
     submitRename(guestName);
   };
 
   const availablePicks = quickPicks.filter((p) => p.name !== selectedLabel);
-  const cleanedGuest = cleanSpeakerName(guestName);
+  const cleanedGuest = cleanTranscriptSpeaker(guestName);
 
   return (
     <section aria-label={t('speakers.title')} className="mb-3 space-y-2 rounded-lg border border-border bg-muted/30 p-3 text-xs" data-testid="speaker-merge-bar">
@@ -965,7 +1099,9 @@ export function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; se
               onClick={() => {
                 setSelectedLabel(s.label);
                 setPendingMerge(null);
-                renameMutation.reset();
+                if (!renameLockRef.current && !renamePending) {
+                  renameMutation.reset();
+                }
               }}
             >
               {t('speakers.lineCount', { label: s.label, count: String(s.count) })}
@@ -1002,6 +1138,20 @@ export function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; se
             maxLength={TRANSCRIPT_SPEAKER_MAX}
             placeholder={t('speakers.guestPlaceholder')}
             className="h-9 bg-background text-xs max-md:min-h-11"
+            onCompositionStart={() => {
+              guestComposingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              guestComposingRef.current = false;
+            }}
+            onBlur={() => {
+              guestComposingRef.current = false;
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && (guestComposingRef.current || isImeComposing(e))) {
+                e.preventDefault();
+              }
+            }}
             onChange={(e) => {
               setGuestName(e.target.value);
               setPendingMerge(null);
@@ -1019,6 +1169,25 @@ export function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; se
           {t('speakers.apply')}
         </Button>
       </form>
+      {hasGenericSpeakers && guessStatusQuery.error && !guessStatusQuery.data && (
+        <div className="space-y-1.5 rounded-md border border-border bg-background p-2.5" data-testid="speaker-guess-section">
+          <ErrorText>{errorMessage(guessStatusQuery.error)}</ErrorText>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="max-md:min-h-11"
+            loading={guessStatusQuery.isFetching}
+            disabled={guessStatusQuery.isFetching}
+            data-testid="speaker-guess-retry"
+            onClick={() => {
+              void guessStatusQuery.refetch({ cancelRefetch: false });
+            }}
+          >
+            {tc('retry')}
+          </Button>
+        </div>
+      )}
       {hasGenericSpeakers && guessStatusQuery.data && (
         <SpeakerGuessSection
           status={guessStatusQuery.data}
@@ -1027,7 +1196,7 @@ export function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; se
           answer={guessAnswer}
           visibleGuesses={visibleGuesses}
           renaming={renamePending}
-          onAsk={() => guessMutation.mutate({ targetMeetingId: meetingId, epoch: scopeEpochRef.current })}
+          onAsk={handleAskGuess}
           onApply={(guess) => submitLabelRename(guess.label, guess.suggestedName)}
           onDismiss={(label) =>
             setDismissedGuessLabels((prev) => {
@@ -1051,7 +1220,17 @@ export function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; se
           >
             {t('speakers.confirmMergeYes')}
           </Button>
-          <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11" onClick={() => setPendingMerge(null)}>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="max-md:min-h-11"
+            disabled={renamePending}
+            onClick={() => {
+              if (renameLockRef.current || renamePending) return;
+              setPendingMerge(null);
+            }}
+          >
             {t('cancel')}
           </Button>
         </div>
@@ -1066,39 +1245,154 @@ export function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; se
 
 // The recorder's own Vy transcribing this meeting: start it, see how it goes, copy the result into the draft. Shown to the recorder only, and only when this
 // system transcribes at all (the status says so); nothing is shared with anyone from here.
-function VyTranscribe({ meetingId, hasDraft }: { meetingId: string; hasDraft: boolean }) {
+export function VyTranscribe({ meetingId, hasDraft }: { meetingId: string; hasDraft: boolean }) {
   const t = useTranslations('meetings.transcript');
+  const tc = useTranslations('common');
+  const mountedRef = useRef(true);
+  const meetingIdRef = useRef(meetingId);
+  meetingIdRef.current = meetingId;
+  const scopeEpochRef = useRef(0);
+  const [scopeEpoch, setScopeEpoch] = useState(0);
+  const prevMeetingIdRef = useRef(meetingId);
+  const startLockRef = useRef(false);
+  const startReqRef = useRef(0);
+  const stopLockRef = useRef(false);
+  const stopReqRef = useRef(0);
+  const copyLockRef = useRef(false);
+  const copyReqRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const status = useQuery({
     ...orpc.meetings.transcript.status.queryOptions({ input: { meetingId } }),
     refetchInterval: (q) => (q.state.data?.state === 'running' ? 5000 : false),
   });
-  const refreshStatus = () => {
+  const refreshStatus = (targetMeetingId: string) => {
     // Only status changes on start/cancel; do not trigger the sensitive redactCandidates scan (#7525).
-    void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.status.key() });
+    void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.status.key({ input: { meetingId: targetMeetingId } }) });
   };
-  const refreshAfterCopy = () => {
-    void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key() });
-    void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.status.key() });
-    void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.redactCandidates.key() });
-    void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.key() });
+  const refreshAfterCopy = (targetMeetingId: string) => {
+    const input = { meetingId: targetMeetingId };
+    void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key({ input }) });
+    void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.status.key({ input }) });
+    void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.redactCandidates.key({ input }) });
+    void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.get.key({ input }) });
+    void queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.hits.key({ input }) });
   };
   // Transcribing a meeting again after a finished run names itself (#6032): the recorder confirms on the screen, and only then is `confirmRedo` sent.
-  const [askRedo, setAskRedo] = useState(false);
+  const [askRedoMeetingId, setAskRedoMeetingId] = useState<string | null>(null);
+  const askRedo = askRedoMeetingId === meetingId;
   const start = useMutation({
-    mutationFn: (confirmRedo: boolean) => orpc.meetings.transcript.start.call({ meetingId, ...(confirmRedo ? { confirmRedo: true as const } : {}) }),
-    onSuccess: () => {
-      setAskRedo(false);
-      refreshStatus();
+    mutationFn: (input: { targetMeetingId: string; epoch: number; reqId: number; confirmRedo: boolean }) =>
+      orpc.meetings.transcript.start.call({
+        meetingId: input.targetMeetingId,
+        ...(input.confirmRedo ? { confirmRedo: true as const } : {}),
+      }),
+    onSuccess: (_res, vars) => {
+      refreshStatus(vars.targetMeetingId);
+      if (!mountedRef.current || vars.targetMeetingId !== meetingIdRef.current || vars.epoch !== scopeEpochRef.current) return;
+      setAskRedoMeetingId(null);
+    },
+    onSettled: (_data, _err, vars) => {
+      if (startReqRef.current === vars.reqId) {
+        startLockRef.current = false;
+      }
     },
   });
   // Stops the recorder's own run (#3033), so a lost job does not hold their slot until it expires.
-  const stop = useMutation({ mutationFn: () => orpc.meetings.transcript.cancel.call({ meetingId }), onSuccess: refreshStatus });
-  const copy = useMutation({
-    mutationFn: (runId: string) => orpc.meetings.transcript.copyResult.call({ meetingId, runId }),
-    onSuccess: refreshAfterCopy,
+  const stop = useMutation({
+    mutationFn: (input: { targetMeetingId: string; epoch: number; reqId: number }) =>
+      orpc.meetings.transcript.cancel.call({ meetingId: input.targetMeetingId }),
+    onSuccess: (_res, vars) => {
+      refreshStatus(vars.targetMeetingId);
+    },
+    onSettled: (_data, _err, vars) => {
+      if (stopReqRef.current === vars.reqId) {
+        stopLockRef.current = false;
+      }
+    },
   });
+  const copy = useMutation({
+    mutationFn: (input: { targetMeetingId: string; epoch: number; reqId: number; runId: string }) =>
+      orpc.meetings.transcript.copyResult.call({ meetingId: input.targetMeetingId, runId: input.runId }),
+    onSuccess: (_res, vars) => {
+      refreshAfterCopy(vars.targetMeetingId);
+    },
+    onSettled: (_data, _err, vars) => {
+      if (copyReqRef.current === vars.reqId) {
+        copyLockRef.current = false;
+      }
+    },
+  });
+
+  const startResetRef = useRef(start.reset);
+  startResetRef.current = start.reset;
+  const stopResetRef = useRef(stop.reset);
+  stopResetRef.current = stop.reset;
+  const copyResetRef = useRef(copy.reset);
+  copyResetRef.current = copy.reset;
+  useEffect(() => {
+    if (prevMeetingIdRef.current === meetingId) return;
+    prevMeetingIdRef.current = meetingId;
+    scopeEpochRef.current += 1;
+    setScopeEpoch(scopeEpochRef.current);
+    startLockRef.current = false;
+    stopLockRef.current = false;
+    copyLockRef.current = false;
+    setAskRedoMeetingId(null);
+    startResetRef.current();
+    stopResetRef.current();
+    copyResetRef.current();
+  }, [meetingId]);
+
   const data = status.data;
+  if (status.error && !data) {
+    return (
+      <Card data-testid="vy-transcribe">
+        <CardHeader>
+          <CardTitle role="heading" aria-level={2} className="text-base font-medium">{t('vy.title')}</CardTitle>
+          <CardDescription className="text-xs text-muted-foreground">{t('vy.desc')}</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3 text-sm">
+          <ErrorText>{refusalText(t, status.error)}</ErrorText>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="max-md:min-h-11"
+            loading={status.isFetching}
+            disabled={status.isFetching}
+            data-testid="vy-transcribe-retry"
+            onClick={() => {
+              void status.refetch({ cancelRefetch: false });
+            }}
+          >
+            {tc('retry')}
+          </Button>
+        </CardContent>
+      </Card>
+    );
+  }
   if (!data || !data.enabled) return null;
+
+  const startMatchesMeeting = start.variables?.targetMeetingId === meetingId && start.variables.epoch === scopeEpoch;
+  const stopMatchesMeeting = stop.variables?.targetMeetingId === meetingId && stop.variables.epoch === scopeEpoch;
+  const copyMatchesMeeting = copy.variables?.targetMeetingId === meetingId && copy.variables.epoch === scopeEpoch;
+  const startPending = startMatchesMeeting && start.isPending;
+  const stopPending = stopMatchesMeeting && stop.isPending;
+  const copyPending = copyMatchesMeeting && copy.isPending;
+  const vyBusy = startPending || stopPending || copyPending;
+  const anyVyLocked = () => startLockRef.current || stopLockRef.current || copyLockRef.current;
+  const copySuccess = copyMatchesMeeting && copy.isSuccess;
+  const mutationError =
+    (startMatchesMeeting ? start.error : null) ??
+    (copyMatchesMeeting ? copy.error : null) ??
+    (stopMatchesMeeting ? stop.error : null);
+
   const running = data.state === 'running';
   return (
     <Card data-testid="vy-transcribe">
@@ -1107,57 +1401,133 @@ function VyTranscribe({ meetingId, hasDraft }: { meetingId: string; hasDraft: bo
         <CardDescription className="text-xs text-muted-foreground">{t('vy.desc')}</CardDescription>
       </CardHeader>
       <CardContent className="space-y-3 text-sm">
+        {status.error && (
+          <div className="space-y-2">
+            <ErrorText>{refusalText(t, status.error)}</ErrorText>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="max-md:min-h-11"
+              loading={status.isFetching}
+              disabled={status.isFetching}
+              data-testid="vy-transcribe-retry"
+              onClick={() => {
+                void status.refetch({ cancelRefetch: false });
+              }}
+            >
+              {tc('retry')}
+            </Button>
+          </div>
+        )}
         {running && (
           <div className="space-y-2">
             <p role="status">{t('vy.running')}</p>
             <p className="text-xs text-muted-foreground">{t('vy.stopHint')}</p>
-            <Button size="sm" variant="outline" loading={stop.isPending} onClick={() => {
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="max-md:min-h-11"
+              loading={stopPending}
+              disabled={vyBusy}
+              onClick={() => {
+                if (anyVyLocked() || vyBusy) return;
+                stopLockRef.current = true;
+                const reqId = ++stopReqRef.current;
                 start.reset();
                 copy.reset();
-                stop.mutate();
-              }}>
+                stop.mutate({ targetMeetingId: meetingId, epoch: scopeEpochRef.current, reqId });
+              }}
+            >
               {t('vy.stop')}
             </Button>
           </div>
         )}
-        {copy.isSuccess && <p role="status">{t('vy.copied')}</p>}
-        {data.state === 'ready' && data.runId && !copy.isSuccess && (
+        {copySuccess && <p role="status">{t('vy.copied')}</p>}
+        {data.state === 'ready' && data.runId && !copySuccess && (
           <div className="space-y-2">
             <p>{t('vy.ready')}</p>
             {hasDraft && <p className="text-xs text-muted-foreground">{t('vy.copyReplaces')}</p>}
-            <Button size="sm" loading={copy.isPending} onClick={() => {
+            <Button
+              type="button"
+              size="sm"
+              className="max-md:min-h-11"
+              loading={copyPending}
+              disabled={vyBusy}
+              onClick={() => {
+                if (!data.runId || anyVyLocked() || vyBusy) return;
+                copyLockRef.current = true;
+                const reqId = ++copyReqRef.current;
                 start.reset();
                 stop.reset();
-                copy.mutate(data.runId as string);
-              }}>
+                copy.mutate({ targetMeetingId: meetingId, epoch: scopeEpochRef.current, reqId, runId: data.runId });
+              }}
+            >
               {t('vy.copy')}
             </Button>
           </div>
         )}
         {data.state === 'failed' && <ErrorText>{`${t('vy.failed')} ${codeText(t, data.errorCode) ?? t('vy.codes.default')}`}</ErrorText>}
-        {(start.error || copy.error || stop.error) && <ErrorText>{refusalText(t, start.error ?? copy.error ?? stop.error)}</ErrorText>}
+        {mutationError !== null && <ErrorText>{refusalText(t, mutationError)}</ErrorText>}
         {!running && askRedo && data.state === 'ready' && (
           <div className="space-y-2" role="group" aria-label={t('vy.restart')} data-testid="vy-redo-confirm">
             <p role="status">{t('vy.redoAsk')}</p>
             <div className="flex flex-wrap gap-2">
-              <Button size="sm" loading={start.isPending} onClick={() => start.mutate(true)}>
+              <Button
+                type="button"
+                size="sm"
+                className="max-md:min-h-11"
+                loading={startPending}
+                disabled={vyBusy}
+                onClick={() => {
+                  if (anyVyLocked() || vyBusy) return;
+                  startLockRef.current = true;
+                  const reqId = ++startReqRef.current;
+                  start.mutate({ targetMeetingId: meetingId, epoch: scopeEpochRef.current, reqId, confirmRedo: true });
+                }}
+              >
                 {t('vy.redoYes')}
               </Button>
-              <Button size="sm" variant="outline" onClick={() => setAskRedo(false)}>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="max-md:min-h-11"
+                disabled={vyBusy}
+                onClick={() => {
+                  if (anyVyLocked() || vyBusy) return;
+                  setAskRedoMeetingId(null);
+                }}
+              >
                 {t('vy.redoNo')}
               </Button>
             </div>
           </div>
         )}
         {!running && !(askRedo && data.state === 'ready') && (
-          <Button size="sm" variant={data.state === 'none' ? 'default' : 'outline'} loading={start.isPending} onClick={() => {
+          <Button
+            type="button"
+            size="sm"
+            variant={data.state === 'none' ? 'default' : 'outline'}
+            className="max-md:min-h-11"
+            loading={startPending}
+            disabled={vyBusy}
+            onClick={() => {
+              if (anyVyLocked() || vyBusy) return;
               copy.reset();
               stop.reset();
               start.reset();
               // After a finished run the click only asks; a first transcription and a retry after a failed or stopped run start at once.
-              if (data.state === 'ready') setAskRedo(true);
-              else start.mutate(false);
-            }}>
+              if (data.state === 'ready') {
+                setAskRedoMeetingId(meetingId);
+                return;
+              }
+              startLockRef.current = true;
+              const reqId = ++startReqRef.current;
+              start.mutate({ targetMeetingId: meetingId, epoch: scopeEpochRef.current, reqId, confirmRedo: false });
+            }}
+          >
             {data.state === 'none' ? t('vy.start') : t('vy.restart')}
           </Button>
         )}
@@ -1292,6 +1662,8 @@ export function MeetingTranscript({
   const fix = fixState?.meetingId === meetingId ? fixState : null;
   const [mergingSegment, setMergingSegment] = useState<{ meetingId: string; segmentId: string } | null>(null);
   const [mergeStatusState, setMergeStatusState] = useState<{ meetingId: string; text: string } | null>(null);
+  const mergingRef = useRef(false);
+  const mergeReqRef = useRef(0);
   const mergingSegmentId = mergingSegment?.meetingId === meetingId ? mergingSegment.segmentId : null;
   const mergeStatus = mergeStatusState?.meetingId === meetingId ? mergeStatusState.text : null;
   useEffect(() => {
@@ -1304,6 +1676,7 @@ export function MeetingTranscript({
   useEffect(() => {
     copyRequestSeqRef.current += 1;
     meetingEpochRef.current += 1;
+    mergingRef.current = false;
     setLocalRedactOpen(false);
     setLocalLastRedacted(null);
     setTargetState(undefined);
@@ -1360,10 +1733,11 @@ export function MeetingTranscript({
       }),
     onSuccess: (_res, vars) => {
       // Narrow to transcript.get for the edited meeting: redactCandidates is a sensitive audit-logged scan and refetches when the redaction dialog opens (#7525).
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key({ input: { meetingId: vars.meetingId } }) });
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.key() });
+      const input = { meetingId: vars.meetingId };
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key({ input }) });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.get.key({ input }) });
       // The tracked words are counted from the lines (#4818).
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.hits.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.hits.key({ input }) });
     },
   });
   const saveMutateRef = useRef(saveLineMutation.mutateAsync);
@@ -1452,9 +1826,10 @@ export function MeetingTranscript({
       }),
     onSuccess: (_res, vars) => {
       // Narrow to transcript.get for the merged meeting: redactCandidates is a sensitive audit-logged scan and refetches when the redaction dialog opens (#7525).
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key({ input: { meetingId: vars.meetingId } }) });
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.key() });
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.hits.key() });
+      const input = { meetingId: vars.meetingId };
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key({ input }) });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.get.key({ input }) });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.hits.key({ input }) });
       if (!mountedRef.current || vars.meetingId !== activeMeetingIdRef.current || vars.epoch !== meetingEpochRef.current) {
         return;
       }
@@ -1463,14 +1838,21 @@ export function MeetingTranscript({
   });
   const mergeMutateRef = useRef(mergeLinesMutation.mutateAsync);
   mergeMutateRef.current = mergeLinesMutation.mutateAsync;
-  const handleMergeUp = useCallback(async (firstSegmentId: string, secondSegmentId: string, confirmDifferentSpeaker: boolean) => {
+  const handleMergeUp = useCallback(async (firstSegmentId: string, secondSegmentId: string, confirmDifferentSpeaker: boolean): Promise<boolean> => {
+    if (mergingRef.current) return false;
+    mergingRef.current = true;
+    const reqId = ++mergeReqRef.current;
     const targetMeetingId = activeMeetingIdRef.current;
     const targetEpoch = meetingEpochRef.current;
     setMergingSegment({ meetingId: targetMeetingId, segmentId: secondSegmentId });
     setMergeStatusState(null);
     try {
       await mergeMutateRef.current({ meetingId: targetMeetingId, epoch: targetEpoch, firstSegmentId, secondSegmentId, confirmDifferentSpeaker });
+      return true;
     } finally {
+      if (mergeReqRef.current === reqId) {
+        mergingRef.current = false;
+      }
       if (mountedRef.current && activeMeetingIdRef.current === targetMeetingId && meetingEpochRef.current === targetEpoch) {
         setMergingSegment((curr) =>
           curr && curr.meetingId === targetMeetingId && curr.segmentId === secondSegmentId ? null : curr,

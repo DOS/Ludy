@@ -75,6 +75,10 @@ import { HrRecruitingFollowUpPanel } from '../components/hr-recruiting-followup-
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { HrRecordMinutesPanel } from '../components/hr-record-minutes-panel.tsx';
 import { HrHireHandoverPanel } from '../components/hr-hire-handover-panel.tsx';
+import {
+  HrHeadcountQuotaStrip,
+  HrOpeningBudgetAdvisoryBanner,
+} from '../components/hr-headcount-quota-strip.tsx';
 
 export {
   CandidateCvAndConsentSummary,
@@ -201,12 +205,14 @@ export function OpeningForm({
   departments,
   entities,
   orgSlug,
+  isOwnerOrAdmin = false,
   onClose,
 }: {
   opening?: HrOpeningView;
   departments: readonly HrDepartmentView[];
   entities: readonly LegalEntity[];
   orgSlug?: string | null;
+  isOwnerOrAdmin?: boolean;
   onClose: () => void;
 }) {
   const t = useTranslations('hrRecruiting');
@@ -580,6 +586,15 @@ export function OpeningForm({
           {draftJd.error && <ErrorText>{errorMessage(draftJd.error)}</ErrorText>}
         </div>
       </div>
+      {!opening && (
+        <HrOpeningBudgetAdvisoryBanner
+          isOwnerOrAdmin={isOwnerOrAdmin}
+          legalEntityId={targetEntityId || undefined}
+          departmentId={departmentId || null}
+          proposedMonthlyGrossVnd={budgetMaxWage.trim() || budgetMinWage.trim() || null}
+          region={region}
+        />
+      )}
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
       <div className="mt-4 flex gap-2">
         <Button className="max-md:min-w-11" loading={save.isPending} disabled={!canSave} onClick={() => save.mutate()} data-testid="hr-opening-save">
@@ -2183,6 +2198,14 @@ export function HrRecruitingContent() {
   const org = useQuery(orpc.org.get.queryOptions());
   const owner = org.data?.role === 'owner';
   const isManager = org.data?.role === 'owner' || org.data?.role === 'admin';
+  const canQueryHeadcountQuota = isManager || org.data?.role === 'member';
+  const deepLinkedHeadcountSlots =
+    typeof window !== 'undefined' && window.location
+      ? (() => {
+          const qs = new URLSearchParams(window.location.search);
+          return qs.get('tab') === 'headcount_slots' || qs.get('section') === 'headcount_slots';
+        })()
+      : false;
   const [showClosed, setShowClosed] = useState(false);
   const [selectedOpeningId, setSelectedOpeningId] = useState('');
   const [selectedStage, setSelectedStage] = useState<HrCandidateStage | ''>('');
@@ -2334,6 +2357,7 @@ export function HrRecruitingContent() {
         <OpeningForm
           departments={departments}
           entities={entities}
+          isOwnerOrAdmin={isManager}
           {...(org.data?.slug ? { orgSlug: org.data.slug } : {})}
           onClose={() => setAddingOpening(false)}
         />
@@ -2344,6 +2368,7 @@ export function HrRecruitingContent() {
           opening={editingOpening}
           departments={departments}
           entities={entities}
+          isOwnerOrAdmin={isManager}
           {...(org.data?.slug ? { orgSlug: org.data.slug } : {})}
           onClose={() => setEditingOpening(null)}
         />
@@ -2429,6 +2454,13 @@ export function HrRecruitingContent() {
           onClick={() => startTransition(() => setSelectedStage((cur) => (cur === 'offer' ? '' : 'offer')))}
         />
       </StatStrip>
+
+      <HrHeadcountQuotaStrip
+        id="hr-recruiting-headcount-quota"
+        enabled={canQueryHeadcountQuota}
+        isOwnerOrAdmin={isManager}
+        scrollOnReady={deepLinkedHeadcountSlots}
+      />
 
       {isManager && (
         <div className="min-w-0 [contain:layout_style_paint] print:[contain:none]">

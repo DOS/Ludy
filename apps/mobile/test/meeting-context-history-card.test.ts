@@ -154,6 +154,12 @@ const queryHarness = vi.hoisted(() => ({
   invalidateQueries: vi.fn(
     async (_opts?: { queryKey?: readonly unknown[]; exact?: boolean }): Promise<void> => {},
   ),
+  cancelQueries: vi.fn(
+    async (_opts?: { queryKey?: readonly unknown[]; exact?: boolean }): Promise<void> => {},
+  ),
+  removeQueries: vi.fn(
+    (_opts?: { queryKey?: readonly unknown[]; exact?: boolean }): void => {},
+  ),
   setQueryData: vi.fn((_queryKey: readonly unknown[], _updater: unknown): void => {}),
   history: {
     data: undefined as MeetingContextHistory | undefined,
@@ -247,6 +253,8 @@ vi.mock('@tanstack/react-query', async (importOriginal) => {
     ...actual,
     useQueryClient: () => ({
       invalidateQueries: queryHarness.invalidateQueries,
+      cancelQueries: queryHarness.cancelQueries,
+      removeQueries: queryHarness.removeQueries,
       setQueryData: queryHarness.setQueryData,
     }),
     useQuery: (options: {
@@ -626,6 +634,19 @@ function findPoliteBannerWrappers(
   );
 }
 
+function findAlertBannerWrappers(
+  tree: ReactNode,
+): Array<ReactElement<Record<string, unknown>>> {
+  return findElements(
+    tree,
+    (el) =>
+      el.type === stubComponents.View &&
+      el.props.accessibilityRole === 'alert' &&
+      el.props.accessibilityLiveRegion === 'assertive' &&
+      findElements(el, (child) => child.type === stubComponents.Banner).length > 0,
+  );
+}
+
 beforeEach(() => {
   resetHookDriver();
   runtimeHarness.epoch = 1;
@@ -642,6 +663,9 @@ beforeEach(() => {
   queryHarness.registered = null;
   queryHarness.invalidateQueries.mockReset();
   queryHarness.invalidateQueries.mockResolvedValue(undefined);
+  queryHarness.cancelQueries.mockReset();
+  queryHarness.cancelQueries.mockResolvedValue(undefined);
+  queryHarness.removeQueries.mockReset();
   queryHarness.setQueryData.mockReset();
   queryHarness.history = {
     data: makeHistory(),
@@ -688,7 +712,7 @@ describe('MeetingContextHistoryCard pure helpers (#10373)', () => {
     expect(isMatchingBoundUser(USER_A, USER_A)).toBe(true);
     expect(isMatchingBoundUser(null, USER_A)).toBe(false);
     expect(isMatchingBoundUser(USER_B, USER_A)).toBe(false);
-    expect(isMatchingBoundUser(null, null)).toBe(true);
+    expect(isMatchingBoundUser(null, null)).toBe(false);
     expect(isMatchingBoundUser(USER_A, null)).toBe(false);
   });
 
@@ -1071,7 +1095,7 @@ describe('MeetingContextHistoryCard monotonic action lock across append and retr
     (findButtonByA11y(tree, dec2Label).props.onPress as () => void)();
     await flushMicrotasks();
     tree = renderCard(props);
-    expect(findPoliteBannerWrappers(tree).length).toBe(2);
+    expect(findAlertBannerWrappers(tree).length).toBe(2);
   });
 });
 
@@ -1103,7 +1127,7 @@ describe('MeetingContextHistoryCard query error recovery, stale-session, and fen
     expect(collectText(banners[0])).toContain(
       t('meetings.detail.error.rateLimitedWait', { seconds: '3' }),
     );
-    expect(findPoliteBannerWrappers(tree)).toHaveLength(1);
+    expect(findAlertBannerWrappers(tree)).toHaveLength(1);
     expect(findButtonByLabel(tree, t('meetings.detail.series.retry'))).toBeDefined();
   });
 

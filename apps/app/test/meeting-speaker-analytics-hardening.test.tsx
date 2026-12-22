@@ -152,23 +152,25 @@ describe('MeetingSpeakingStyle hardening (#11303)', () => {
 });
 
 describe('MeetingTalkTime and TalkTimeLine hardening (#11303)', () => {
-  it('keeps each row its own percentage when two labels clean to the same name', () => {
-    setTranscript(transcript([segment('Lan', 0, 30), segment('Lan​', 30, 45)]));
+  it('merges invisible-corrupted duplicate speaker labels cleanly alongside other speakers', () => {
+    setTranscript(transcript([segment('Lan', 0, 30), segment('Lan\u200B', 30, 45), segment('Hùng', 45, 60)]));
     const html = ssr(<MeetingTalkTime meetingId="m1" />);
     expect(html.match(/data-testid="talk-time-row"/g)).toHaveLength(2);
-    expect(html).not.toContain('​');
-    expect(html).toContain('>67%<');
-    expect(html).toContain('>33%<');
-    expect(html).toContain('width:67%');
-    expect(html).toContain('width:33%');
+    expect(html).not.toContain('\u200B');
+    expect(html).toContain('>75%<');
+    expect(html).toContain('>25%<');
+    expect(html).toContain('width:75%');
+    expect(html).toContain('width:25%');
   });
 
-  it('writes the summary line with clean names and the fallback for a blank one', () => {
-    setTranscript(transcript([segment('Lan‮', 0, 30), segment('‮', 30, 45)]));
+  it('writes the summary line with clean names and excludes invisible-only speaker labels', () => {
+    setTranscript(transcript([segment('Lan\u202E', 0, 30), segment('\u202E', 30, 45), segment('Hùng\u200B', 45, 60)]));
     const html = ssr(<TalkTimeLine meetingId="m1" />);
-    expect(html).not.toContain('‮');
+    expect(html).not.toContain('\u202E');
+    expect(html).not.toContain('\u200B');
     expect(html).toContain('Lan 67%');
-    expect(html).toContain('Speaker 33%');
+    expect(html).toContain('Hùng 33%');
+    expect(html).not.toContain('Speaker');
   });
 
   it('falls back to vi-VN for the question rate when the locale tag is malformed', () => {

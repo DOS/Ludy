@@ -228,7 +228,16 @@ export function VyWorkspacePage() {
 
   // One click on a Today item or HR watch navigates to its validated in-app screen; user tasks open their detail dialog.
   const openRailItem = (item: VyRailItem) => {
-    if (item.source === 'today' || item.source === 'hrWatch') {
+    if (item.source === 'hrWatch') {
+      const prefix = `/${encodeURIComponent(slug)}`;
+      const relative = item.href?.startsWith(`${prefix}/`) ? item.href.slice(prefix.length) : item.href;
+      const safe = relative ? safeHrHref(relative) : null;
+      if (safe !== null) {
+        void navigate({ href: todayPath(slug, safe) });
+      }
+      return;
+    }
+    if (item.source === 'today') {
       if (item.href && safeTodayHref(item.href) !== null) {
         void navigate({ href: item.href });
       }

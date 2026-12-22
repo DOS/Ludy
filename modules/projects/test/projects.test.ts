@@ -43,6 +43,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'project_automation_rule',
       'project_automation_run',
       'project_calendar_feed',
+      'project_cash_advance',
+      'project_cash_advance_settlement',
       'project_change_order',
       'project_column',
       'project_comms_attachment',
@@ -62,6 +64,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'project_intake_form',
       'project_issue_template',
       'project_label',
+      'project_material_issue',
+      'project_material_return',
       'project_member',
       'project_meta_field',
       'project_meta_field_value',
@@ -297,6 +301,15 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.calendar_feed.rotate',
       'projects.calendar_feed.upsert',
       'projects.capacity.upsert',
+      'projects.cash_advance.cancel',
+      'projects.cash_advance.create',
+      'projects.cash_advance.link_finance_advance',
+      'projects.cash_advance.propose_finance_advance',
+      'projects.cash_advance.propose_finance_settlement',
+      'projects.cash_advance.record_cash_return',
+      'projects.cash_advance.reset_finance_link',
+      'projects.cash_advance.settle_expense',
+      'projects.cash_advance.update',
       'projects.change_order.apply',
       'projects.change_order.cancel',
       'projects.change_order.create',
@@ -538,6 +551,9 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.budget.health_inputs',
       'projects.budget.retainer_rollover',
       'projects.calendar_feed.get',
+      'projects.cash_advance.get',
+      'projects.cash_advance.list',
+      'projects.cash_advance.live_finance_status',
       'projects.cash_forecast.upcoming_inflows',
       'projects.cash_gap.brief_inputs',
       'projects.change_order.draft_source',
@@ -771,7 +787,10 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.expense.propose_finance_voucher' ||
         command.name === 'projects.expense.create_passthrough_invoice_draft' ||
         command.name === 'projects.time.create_finance_invoice_draft' ||
-        command.name === 'projects.work_order.accept'
+        command.name === 'projects.work_order.accept' ||
+        command.name === 'projects.cash_advance.propose_finance_advance' ||
+        command.name === 'projects.cash_advance.propose_finance_settlement' ||
+        command.name === 'projects.cash_advance.reset_finance_link'
       ) {
         expect(command.writes).toBeUndefined();
       } else {

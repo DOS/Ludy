@@ -30,7 +30,11 @@ export function hrWatchStatus(
   item: Pick<HrActionFeedItem, 'category' | 'bucket'> & { severity?: HrActionFeedItem['severity'] | undefined },
 ): TaskStatus {
   if (READY_FOR_REVIEW.has(item.category)) return 'readyForReview';
-  if (item.category === 'petty_cash_cap_warning') {
+  if (
+    item.category === 'petty_cash_cap_warning' ||
+    item.category === 'payroll_budget_overrun' ||
+    item.category === 'hiring_budget_alert'
+  ) {
     return item.severity === 'critical' ? 'needsInput' : 'tracking';
   }
   if (
@@ -96,6 +100,15 @@ export function hrWatchHref(item: Pick<HrActionFeedItem, 'href' | 'tabHint'>): s
   }
   if (base === '/hr/my' && item.tabHint === 'commissions') {
     return safeHrHref('/hr/my?tab=commissions');
+  }
+  if (base === '/hr/payroll' && item.tabHint === 'budget') {
+    return safeHrHref('/hr/payroll?tab=budget');
+  }
+  if (base === '/hr/recruiting' && (item.tabHint === 'headcount_slots' || item.tabHint === 'budget')) {
+    return safeHrHref('/hr/recruiting?tab=headcount_slots');
+  }
+  if (base === '/hr/my' && item.tabHint === 'headcount_slots') {
+    return safeHrHref('/hr/my?tab=headcount_slots');
   }
   return base;
 }

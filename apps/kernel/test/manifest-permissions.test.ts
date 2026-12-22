@@ -63,6 +63,7 @@ describe('module manifests declare their permissions (#1630)', () => {
       'command hr.attendance.import.commit: hr.payroll.run',
       'command hr.attendance.qr.rotate: hr.payroll.run',
       'command hr.attendance.rollup_to_payroll: hr.payroll.run',
+      'command hr.budget.export_xlsx: hr.payroll.run',
       'command hr.budget.headcount.archive: hr.payroll.run',
       'command hr.budget.headcount.upsert: hr.payroll.run',
       'command hr.budget.plan.archive: hr.payroll.run',

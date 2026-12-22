@@ -68,13 +68,13 @@ export interface ParsedTranscriptFile {
   estimatedTimes: boolean;
 }
 
+const DEFAULT_SPEAKER = 'Người nói';
 const INVISIBLE_RE = new RegExp(INVISIBLE_PATTERN, 'gu');
 // The controls that separate words (a tab, line and vertical breaks, the next line mark, the line and paragraph separators) become a space before the invisible class goes, so two words are never glued.
 // The variation selectors (U+FE00 to U+FE0F, and the supplement U+E0100 to U+E01EF) are not in INVISIBLE_PATTERN because an emoji needs one, but they are a channel for text nobody sees (a run of them after a letter
 // spells a hidden message), so a transcript line loses them: an emoji of a transcript may show in its plain form. The supplement is a range of code points above the BMP, a range outside the BMP needs the u flag.
 const VARIATION_RE = /[\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu;
 const SEPARATOR_RE = new RegExp('[\\t\\n\\v\\f\\r\\u0085\\u2028\\u2029]', 'g');
-const BAD_TEXT_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]|\u{fffd}/u;
 // h:mm:ss, mm:ss, with a . or , and up to three digits of a second. Digits are bounded so a number cannot be huge.
 const TIME_RE = /^(?:(\d{1,3}):)?(\d{1,2}):(\d{2})(?:[.,](\d{1,3}))?$/;
 const ARROW_RE = /^\s*(\S+)\s+-->\s+(\S+)(?:\s.*)?$/;
@@ -82,12 +82,70 @@ const ARROW_RE = /^\s*(\S+)\s+-->\s+(\S+)(?:\s.*)?$/;
 const VOICE_RE = /<v(?:\.[^\s>.]{0,40}){0,8}[ \t]+([^>]{1,200})>/;
 const CUE_TAG_RE = /<\/?(?:v|c|i|b|u|lang|ruby|rt|font)(?:\.[^\s>.]{0,40}){0,8}(?:[ \t][^>]{0,200})?>|<\d{1,3}:\d{2}[:.]\d{2,3}(?:\.\d{1,3})?>|\{\\[^}]{0,200}\}/g;
 const MARKUP_LEFT_RE = /<[A-Za-z!/?]/;
+const MARKUP_TAG_STRIP_RE = /<[A-Za-z!/?][^>]*>?/g;
+const ENTITY_RE = /&(?:#0*(?:60|62|39)|#x0*(?:3c|3e|27)|lrm|rlm|nbsp|lt|gt|quot|amp);/gi;
 // A line of a .txt: an optional time stamp in brackets, parentheses or bare, then the rest.
 const TXT_TIME_RE = /^[[(]?((?:\d{1,3}:)?\d{1,2}:\d{2}(?:[.,]\d{1,3})?)[\])]?(?:[ \t]+[-\u2013\u2014])?[ \t]+(\S.*)$/;
 const LABEL_RE = /^([^:\s][^:]{0,60}?):\s+(\S[\s\S]*)$/;
 // A header line of the speaker-and-time layout (#7554): a name, then a time alone ("Lan Nguyễn  00:01:02", "Lan (00:01:02)", "Lan [1:02:03]", "Lan - 00:01:02"). The name has no colon, so the time is the last
 // thing on the line; both parts are bounded.
 const HEADER_RE = /^([^\s:][^:]{0,60}?)[ \t]+(?:[-\u2013\u2014][ \t]+)?[[(]?((?:\d{1,3}:)?\d{1,2}:\d{2}(?:[.,]\d{1,3})?)[\])]?$/;
+
+function isTranscriptFileFormat(value: unknown): value is TranscriptFileFormat {
+  return value === 'vtt' || value === 'srt' || value === 'txt';
+}
+
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+// Hermes-safe explicit combining-mark ranges (no Unicode property-escape regexes).
+function isCombiningMarkCode(code: number): boolean {
+  return (
+    (code >= 0x0300 && code <= 0x036f) ||
+    (code >= 0x1ab0 && code <= 0x1aff) ||
+    (code >= 0x1dc0 && code <= 0x1dff) ||
+    (code >= 0x20d0 && code <= 0x20ff) ||
+    (code >= 0xfe20 && code <= 0xfe2f)
+  );
+}
+
+// Hermes-safe text well-formedness check: refuses NUL, U+FFFD, and lone UTF-16 surrogates without lookbehind regexes.
+function hasBadText(raw: string): boolean {
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code === 0x0000 || code === 0xfffd) return true;
+    if (isHighSurrogate(code)) {
+      if (i + 1 >= raw.length || !isLowSurrogate(raw.charCodeAt(i + 1))) return true;
+      i += 1;
+    } else if (isLowSurrogate(code)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function stripLoneSurrogates(value: string): string {
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code === 0x0000 || code === 0xfffd) continue;
+    if (isHighSurrogate(code)) {
+      if (i + 1 < value.length && isLowSurrogate(value.charCodeAt(i + 1))) {
+        out += value.slice(i, i + 2);
+        i += 1;
+      }
+      continue;
+    }
+    if (isLowSurrogate(code)) continue;
+    out += value[i] as string;
+  }
+  return out;
+}
 
 function seconds(value: string): number | null {
   const m = TIME_RE.exec(value);
@@ -107,11 +165,14 @@ function timeOf(value: string, line: number): number {
   return s;
 }
 
-// The file's text as lines, after the size, character and line limits. A leading byte order mark goes.
-function linesOf(raw: string): string[] {
+// The file's text as lines, after the size, character and line limits. Leading byte order marks go.
+function linesOf(raw: unknown): string[] {
+  if (typeof raw !== 'string') throw new TranscriptFileError('NOT_TEXT');
   if (raw.length > TRANSCRIPT_FILE_TEXT_MAX) throw new TranscriptFileError('TOO_LARGE');
-  if (raw.includes('\0') || BAD_TEXT_RE.test(raw)) throw new TranscriptFileError('NOT_TEXT');
-  const text = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+  if (hasBadText(raw)) throw new TranscriptFileError('NOT_TEXT');
+  let start = 0;
+  while (start < raw.length && raw.charCodeAt(start) === 0xfeff) start += 1;
+  const text = start === 0 ? raw : raw.slice(start);
   if (text.trim() === '') throw new TranscriptFileError('EMPTY');
   const lines = text.split(/\r\n|\r|\n/);
   if (lines.length > TRANSCRIPT_FILE_LINES_MAX) throw new TranscriptFileError('TOO_MANY_LINES');
@@ -119,31 +180,74 @@ function linesOf(raw: string): string[] {
   return lines;
 }
 
+// Structural line hygiene: turns separators into spaces, strips BOMs, invisible characters, and variation selectors before matching headers or timestamps.
+function cleanStructuralLine(value: string): string {
+  return value.replace(SEPARATOR_RE, ' ').replace(INVISIBLE_RE, '').replace(VARIATION_RE, '').trim();
+}
+
 // One line or label as clean text: tabs to spaces, the invisible class gone, NFC, one space between words.
 function clean(value: string): string {
   return value.replace(SEPARATOR_RE, ' ').replace(INVISIBLE_RE, '').replace(VARIATION_RE, '').normalize('NFC').replace(/\s+/g, ' ').trim();
 }
 
+// Single-pass HTML entity decode: handles case-insensitive named entities and numeric <, >, ' without double-decoding `&amp;lt;`.
 function decodeEntities(value: string): string {
-  return value
-    .replace(/&(?:lrm|rlm);/g, '')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&amp;/g, '&');
+  return value.replace(ENTITY_RE, (entity) => {
+    const lower = entity.toLowerCase();
+    if (lower === '&lrm;' || lower === '&rlm;') return '';
+    if (lower === '&nbsp;') return ' ';
+    if (lower === '&quot;') return '"';
+    if (lower === '&amp;') return '&';
+    if (lower === '&lt;') return '<';
+    if (lower === '&gt;') return '>';
+    if (lower.startsWith('&#x')) {
+      const code = Number.parseInt(lower.slice(3, -1), 16);
+      if (code === 0x3c) return '<';
+      if (code === 0x3e) return '>';
+      if (code === 0x27) return "'";
+      return entity;
+    }
+    const code = Number.parseInt(lower.slice(2, -1), 10);
+    if (code === 60) return '<';
+    if (code === 62) return '>';
+    if (code === 39) return "'";
+    return entity;
+  });
 }
 
-// Cuts text of any length into pieces of at most TRANSCRIPT_TEXT_MAX characters, at a space when there is one in the last fifth, never inside a surrogate pair.
+// Adjusts a cut index <= limit so cuts never split UTF-16 surrogate pairs, combining-mark clusters, or ZWJ sequences,
+// while guaranteeing strict forward progress when no clean boundary exists before limit.
+function safeCutIndex(text: string, limit: number): number {
+  let cut = Math.min(limit, text.length);
+  while (cut > 0) {
+    const prev = text.charCodeAt(cut - 1);
+    if (isHighSurrogate(prev) || prev === 0x200d) {
+      cut -= 1;
+      continue;
+    }
+    if (cut < text.length) {
+      const next = text.charCodeAt(cut);
+      if (isCombiningMarkCode(next) || next === 0x200d) {
+        cut -= 1;
+        continue;
+      }
+    }
+    break;
+  }
+  if (cut > 0) return cut;
+  let fallback = Math.min(limit, text.length);
+  if (fallback > 1 && isHighSurrogate(text.charCodeAt(fallback - 1))) fallback -= 1;
+  return Math.max(1, fallback);
+}
+
+// Cuts text of any length into pieces of at most TRANSCRIPT_TEXT_MAX characters, at a space when there is one in the last fifth, never inside a surrogate pair, combining-mark cluster, or ZWJ sequence.
 function pieces(text: string): string[] {
   const out: string[] = [];
-  let rest = text;
+  let rest = text.trim();
   while (rest.length > TRANSCRIPT_TEXT_MAX) {
     let cut = rest.lastIndexOf(' ', TRANSCRIPT_TEXT_MAX);
     if (cut < TRANSCRIPT_TEXT_MAX * 0.8) cut = TRANSCRIPT_TEXT_MAX;
-    const code = rest.charCodeAt(cut - 1);
-    if (code >= 0xd800 && code <= 0xdbff) cut -= 1;
+    cut = safeCutIndex(rest, cut);
     out.push(rest.slice(0, cut).trim());
     rest = rest.slice(cut).trim();
   }
@@ -151,12 +255,41 @@ function pieces(text: string): string[] {
   return out.filter((p) => p !== '');
 }
 
-// A speaker label cut to the length a line stores, never inside a surrogate pair and never ending in a space.
+// A speaker label cut to the length a line stores, never inside a surrogate pair, combining-mark cluster, or ZWJ sequence, and never ending in a space.
 function cutLabel(label: string): string {
-  let cut = label.slice(0, TRANSCRIPT_SPEAKER_MAX);
-  const last = cut.charCodeAt(cut.length - 1);
-  if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1);
-  return cut.trim();
+  if (label.length === 0) return '';
+  if (label.length <= TRANSCRIPT_SPEAKER_MAX) {
+    let end = label.length;
+    while (end > 0 && (isHighSurrogate(label.charCodeAt(end - 1)) || label.charCodeAt(end - 1) === 0x200d)) end -= 1;
+    return label.slice(0, end).trim();
+  }
+  return label.slice(0, safeCutIndex(label, TRANSCRIPT_SPEAKER_MAX)).trim();
+}
+
+function stripMarkupTags(value: string): string {
+  let current = value;
+  for (let pass = 0; pass < 4; pass += 1) {
+    const next = current.replace(MARKUP_TAG_STRIP_RE, '');
+    if (next === current) break;
+    current = next;
+  }
+  return current;
+}
+
+function sanitizeDefaultSpeaker(raw: string | undefined): string {
+  if (raw === undefined) return DEFAULT_SPEAKER;
+  const boundedRaw = raw.length > TRANSCRIPT_FILE_LINE_MAX ? raw.slice(0, TRANSCRIPT_FILE_LINE_MAX) : raw;
+  const cleaned = clean(stripLoneSurrogates(boundedRaw));
+  if (cleaned === '') return DEFAULT_SPEAKER;
+  let stripped = clean(stripMarkupTags(cleaned));
+  if ((stripped !== cleaned && stripped.includes('<')) || MARKUP_LEFT_RE.test(stripped)) return DEFAULT_SPEAKER;
+  const decoded = clean(decodeEntities(stripped));
+  if (MARKUP_LEFT_RE.test(decoded)) {
+    stripped = clean(stripMarkupTags(decoded));
+    if (stripped.includes('<') || MARKUP_LEFT_RE.test(stripped)) return DEFAULT_SPEAKER;
+  }
+  const bounded = cutLabel(stripped);
+  return bounded === '' ? DEFAULT_SPEAKER : bounded;
 }
 
 interface Draft {
@@ -169,12 +302,61 @@ interface Draft {
   line: number;
 }
 
+function isDigit(ch: string): boolean {
+  const code = ch.codePointAt(0) ?? 0;
+  return (
+    (code >= 0x30 && code <= 0x39) ||
+    (code >= 0x0660 && code <= 0x0669) ||
+    (code >= 0x06f0 && code <= 0x06f9) ||
+    (code >= 0xff10 && code <= 0xff19)
+  );
+}
+
+function isUpperLetter(ch: string): boolean {
+  return ch !== ch.toLowerCase() && ch === ch.toUpperCase();
+}
+
+function isLetter(ch: string): boolean {
+  if (isDigit(ch)) return false;
+  if (ch.toLowerCase() !== ch.toUpperCase()) return true;
+  const code = ch.codePointAt(0) ?? 0;
+  return (
+    (code >= 0x0590 && code <= 0x06ff) ||
+    (code >= 0x0900 && code <= 0x109f) ||
+    (code >= 0x3040 && code <= 0x9fff) ||
+    (code >= 0xac00 && code <= 0xd7af)
+  );
+}
+
+// Hermes-safe equivalent of removing short capitalised abbreviations like "TS." or "Ms." without property-escape or lookbehind regexes.
+function stripTitleAbbreviations(label: string): string {
+  const chars = Array.from(label);
+  let out = '';
+  let i = 0;
+  while (i < chars.length) {
+    const ch = chars[i] as string;
+    const prev = i > 0 ? (chars[i - 1] as string) : '';
+    const prevIsWord = prev !== '' && (isLetter(prev) || isDigit(prev));
+    if (!prevIsWord && isUpperLetter(ch)) {
+      let j = i + 1;
+      while (j < chars.length && j - i <= 3 && isLetter(chars[j] as string)) j += 1;
+      if (j < chars.length && chars[j] === '.') {
+        i = j + 1;
+        continue;
+      }
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
 // Whether a cleaned label can be a person's name: short, not an address, no sentence in it.
 function nameOk(label: string): boolean {
   if (label === '' || label.length > LABEL_CHARS_MAX || label.split(' ').length > LABEL_WORDS_MAX) return false;
   if (/\/\/|www\./i.test(label)) return false;
   // A name may carry an abbreviation with a dot ("TS. Nguyễn Văn A", "Ms. Lan"), a sentence may not: after the short capitalised abbreviations go, no sentence mark is left.
-  return !/[.!?;]/.test(label.replace(/(?<![\p{L}\p{N}])\p{Lu}\p{L}{0,3}\./gu, ''));
+  return !/[.!?;]/.test(stripTitleAbbreviations(label));
 }
 
 function labelParts(text: string): { label: string; text: string } | null {
@@ -215,13 +397,13 @@ function cueText(rawLines: string[], line: number): { text: string; label: strin
   const voice = VOICE_RE.exec(joined);
   // The markup check runs on the cleaned text, with the invisible characters gone and the entities not yet decoded: a tag cannot hide behind a zero-width character or a control, and an escaped tag stays text.
   const rawLabel = voice === null ? '' : clean(voice[1] as string);
-  if (MARKUP_LEFT_RE.test(rawLabel)) throw new TranscriptFileError('MARKUP');
+  if (MARKUP_LEFT_RE.test(rawLabel)) throw new TranscriptFileError('MARKUP', line);
   const stripped = clean(joined.replace(CUE_TAG_RE, ''));
-  if (MARKUP_LEFT_RE.test(stripped)) throw new TranscriptFileError('MARKUP');
+  if (MARKUP_LEFT_RE.test(stripped)) throw new TranscriptFileError('MARKUP', line);
   // Decoded, a text that still looks like a tag (an escaped `&lt;img&gt;`, or `&amp;lt;`) is refused too: no tag is stored, whether it came as one or as an entity.
   const text = clean(decodeEntities(stripped));
   const label = clean(decodeEntities(rawLabel));
-  if (MARKUP_LEFT_RE.test(text) || MARKUP_LEFT_RE.test(label)) throw new TranscriptFileError('MARKUP');
+  if (MARKUP_LEFT_RE.test(text) || MARKUP_LEFT_RE.test(label)) throw new TranscriptFileError('MARKUP', line);
   return { text, label: label === '' ? null : cutLabel(label) };
 }
 
@@ -229,7 +411,7 @@ function cueText(rawLines: string[], line: number): { text: string; label: strin
 function cueDrafts(lines: string[], vtt: boolean): Draft[] {
   let first = 0;
   if (vtt) {
-    const head = lines[0] as string;
+    const head = cleanStructuralLine(lines[0] as string);
     if (!/^WEBVTT(?:[ \t].*)?$/.test(head)) throw new TranscriptFileError('NO_HEADER', 1);
     first = 1;
   }
@@ -237,12 +419,12 @@ function cueDrafts(lines: string[], vtt: boolean): Draft[] {
   let block: Array<{ text: string; line: number }> = [];
   const flush = (): void => {
     if (block.length === 0) return;
-    const at = block.findIndex((b) => b.text.includes('-->'));
+    const at = block.findIndex((b) => cleanStructuralLine(b.text).includes('-->'));
     const current = block;
     block = [];
     if (at < 0) return;
     const timing = current[at] as { text: string; line: number };
-    const m = ARROW_RE.exec(timing.text);
+    const m = ARROW_RE.exec(cleanStructuralLine(timing.text));
     if (m === null) throw new TranscriptFileError('TIMING', timing.line);
     const start = timeOf(m[1] as string, timing.line);
     const end = timeOf(m[2] as string, timing.line);
@@ -273,8 +455,9 @@ function headerDrafts(lines: string[]): Draft[] | null {
   const heads: Array<{ line: number; label: string; start: number; body: Array<{ text: string; line: number }> }> = [];
   for (let i = 0; i < lines.length; i += 1) {
     const raw = (lines[i] as string).replace(SEPARATOR_RE, ' ').trim();
-    if (clean(raw) === '') continue;
-    const m = HEADER_RE.exec(raw);
+    const structural = cleanStructuralLine(lines[i] as string);
+    if (structural === '') continue;
+    const m = HEADER_RE.exec(structural);
     const label = m === null ? '' : clean((m[1] as string).replace(/\s*[-\u2013\u2014]$/, ''));
     const at = m === null ? null : seconds(m[2] as string);
     // A time over a day is refused below, once the file is known to be this layout (a sentence that ends in one is not a header).
@@ -318,8 +501,8 @@ function txtDrafts(lines: string[]): { drafts: Draft[]; estimated: boolean } {
   let estimated = false;
   let cursor = 0;
   for (let i = 0; i < lines.length; i += 1) {
-    // The separators become spaces first, so a time stamp is found whatever control sits after it (a dot matches no line separator).
-    const raw = (lines[i] as string).replace(SEPARATOR_RE, ' ').trim();
+    // Strip structural invisibles and turn separators into spaces first, so a leading BOM/ZWSP or control never hides a timestamp.
+    const raw = cleanStructuralLine(lines[i] as string);
     if (raw === '') continue;
     const m = TXT_TIME_RE.exec(raw);
     let start: number | null = null;
@@ -345,8 +528,25 @@ function txtDrafts(lines: string[]): { drafts: Draft[]; estimated: boolean } {
 }
 
 // The finished lines: the end of a line with no end of its own is the start of the next later line, else its start plus its estimated length, and never past a day.
-export function parseTranscriptFile(format: TranscriptFileFormat, raw: string, options: { defaultSpeaker?: string } = {}): ParsedTranscriptFile {
-  const defaultSpeaker = clean(options.defaultSpeaker ?? 'Người nói') || 'Người nói';
+export function parseTranscriptFile(format: TranscriptFileFormat, raw: string, options: { defaultSpeaker?: string | undefined } = {}): ParsedTranscriptFile {
+  if (!isTranscriptFileFormat(format)) throw new TranscriptFileError('NOT_TEXT');
+  let rawDefaultSpeaker: string | undefined;
+  if (options !== undefined) {
+    if (options === null || typeof options !== 'object') throw new TranscriptFileError('NOT_TEXT');
+    let candidate: unknown;
+    try {
+      if (Array.isArray(options)) throw new TranscriptFileError('NOT_TEXT');
+      candidate = (options as { defaultSpeaker?: unknown }).defaultSpeaker;
+    } catch (error) {
+      if (error instanceof TranscriptFileError) throw error;
+      throw new TranscriptFileError('NOT_TEXT');
+    }
+    if (candidate !== undefined) {
+      if (typeof candidate !== 'string') throw new TranscriptFileError('NOT_TEXT');
+      rawDefaultSpeaker = candidate;
+    }
+  }
+  const defaultSpeaker = sanitizeDefaultSpeaker(rawDefaultSpeaker);
   const lines = linesOf(raw);
   let drafts: Draft[];
   let estimatedTimes = false;
