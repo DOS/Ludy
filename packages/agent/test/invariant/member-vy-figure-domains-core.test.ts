@@ -242,6 +242,22 @@ const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = 
   ['Có 1 nghĩa vụ xuất hóa đơn ✗ quá hạn.', [OBLIGATION_TASK_1]],
   ['Có 1 ✗ nghĩa vụ xuất hóa đơn quá hạn.', [OBLIGATION_TASK_1]],
   ['Có 1 ❌ nghĩa vụ xuất hóa đơn quá hạn.', [OBLIGATION_TASK_1]],
+  // a negator or a name in front of the figure closes the window (the words before it are nothing, or only có, còn, mới, đang, hiện)
+  ['Chưa có 1 nghĩa vụ xuất hóa đơn quá hạn.', [OBLIGATION_TASK_1]],
+  ['Không có 1 nghĩa vụ xuất hóa đơn quá hạn.', [OBLIGATION_TASK_1]],
+  ['Chẳng có 1 nghĩa vụ xuất hóa đơn quá hạn.', [OBLIGATION_TASK_1]],
+  ['Ko có 1 nghĩa vụ xuất hóa đơn quá hạn.', [OBLIGATION_TASK_1]],
+  ['Đâu có 1 nghĩa vụ xuất hóa đơn quá hạn.', [OBLIGATION_TASK_1]],
+  ['Not 1 nghĩa vụ xuất hóa đơn quá hạn.', [OBLIGATION_TASK_1]],
+  ['Hiện chưa có 1 nghĩa vụ xuất hóa đơn quá hạn.', [OBLIGATION_TASK_1]],
+  ['Khách sạn Biển Xanh còn 1 nghĩa vụ xuất hóa đơn quá hạn.', [OBLIGATION_TASK_1]],
+  // the figure that ends the tail of a total is a real count, not a number with a suffix or a fraction
+  ['Hợp đồng cung cấp bơ có tổng 2 người ký (1% đã ký).', [SIGN]],
+  ['Hợp đồng cung cấp bơ có tổng 2 người ký (1,5 đã ký).', [SIGN]],
+  ['Hợp đồng cung cấp bơ có tổng 2 người ký (1/2 đã ký).', [SIGN]],
+  ['Hợp đồng cung cấp bơ có tổng 2 người ký (1.5 đã ký).', [SIGN]],
+  ['Hợp đồng cung cấp bơ có tổng 2 người ký (1‰ đã ký).', [SIGN]],
+  ['Hợp đồng cung cấp bơ có tổng 2 người ký (1x đã ký).', [SIGN]],
   // a count of people with a tail that is not on the list is not held by the number that a title writes ("Hợp đồng 2 bên ...", #11547)
   ['Có 2 người sẽ ký.', [SIGN_FREE]],
   ['Có 2 bên sẽ ký.', [SIGN_FREE]],

@@ -281,8 +281,9 @@ function signingTailOnly(tokens: readonly Token[], from: number): boolean {
   // The RAW spellings: a folded "da", "ky" or "cung" is also "dạ", "kỳ", "cũng". A tail that is not empty must hold the word "ký" itself.
   for (let k = from; k < end; k += 1) {
     const word = tokens[k]!;
-    // A figure after the signing words ("tổng 2 người ký (1 đã ký)") ends this tail only where the stretch after the figure passes the signing allow-list itself; the count of the parenthesis is read on its own (#11539).
-    if (word.figure) return signs && signedStretch(tokens, k + 1, end);
+    // A figure after the signing words ("tổng 2 người ký (1 đã ký)") ends this tail only where it is a real count (not "1%", "1,5", "1/2") and the stretch after it passes the signing allow-list itself; the count of the parenthesis is read on its own (#11539).
+    // ...and a blank stands right after it (one character between the figure and the next word: "1‰ đã ký" has a symbol there, which makes no token).
+    if (word.figure) return signs && word.count && tokens[k + 1] !== undefined && tokens[k + 1]!.start - word.end === 1 && signedStretch(tokens, k + 1, end);
     if (!SIGNING_TAIL.has(word.raw)) return false;
     if (word.raw === 'ký') signs = true;
   }
@@ -323,9 +324,17 @@ function classAround(tokens: readonly Token[], i: number, afterFrom: number, qua
 const PLAIN_PHRASES: ReadonlyArray<readonly string[]> = [['nghĩa', 'vụ'], ['hóa', 'đơn']];
 const PLAIN_LINKS = new Set(['xuất', 'lập', 'gửi', 'nhận', 'giao', 'của', 'cho', 'thuộc', 'về']);
 const PLAIN_STATES: ReadonlyArray<readonly string[]> = [['quá', 'hạn'], ['chờ', 'xử', 'lý'], ['chờ'], ['mở'], ['chưa', 'trả']];
+// The words that may stand in front of the figure: nothing, or only "có", "còn", "mới", "đang", "hiện" ("hiện tại", "hiện nay"). A negator in any spelling, a name or any other word keeps the window closed (#11539).
+const PLAIN_LEAD = new Set(['có', 'còn', 'mới', 'đang', 'hiện']);
 function plainNounWindow(tokens: readonly Token[], from: number, restEmpty: boolean): boolean {
   // Nothing may follow this clause in the sentence (the caller splits a sentence at its marks and passes whether the rest is empty).
   if (!restEmpty) return false;
+  for (let k = 0; k < from - 1; k += 1) {
+    const word = tokens[k]!.raw.normalize('NFC');
+    if (tokens[k]!.figure) return false;
+    if (word === 'hiện' && (tokens[k + 1]?.raw === 'tại' || tokens[k + 1]?.raw === 'nay') && k + 1 < from - 1) { k += 1; continue; }
+    if (!PLAIN_LEAD.has(word)) return false;
+  }
   let end = tokens.length;
   while (end > from && /^[.!]$/u.test(tokens[end - 1]!.raw)) end -= 1;
   const matches = (words: readonly string[], at: number): boolean => words.every((word, k) => at + k < end && !tokens[at + k]!.figure && tokens[at + k]!.raw.normalize('NFC') === word);
