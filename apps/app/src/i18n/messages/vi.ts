@@ -48119,6 +48119,8 @@ export const vi = {
         create: 'Tạo đề nghị tạm ứng TK 141',
         prepare: 'Chuẩn bị đề xuất duyệt tạm ứng',
         approve: 'Duyệt và giải ngân tạm ứng TK 141',
+        refund_prepare: 'Chuẩn bị đề xuất thu hoàn ứng TK 141',
+        refund_approve: 'Duyệt và ghi sổ thu hoàn ứng TK 141',
         cancel: 'Hủy đề nghị tạm ứng',
         list: 'Danh sách tạm ứng nhân viên',
         get: 'Xem chi tiết tạm ứng nhân viên',

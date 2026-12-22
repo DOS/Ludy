@@ -2,7 +2,7 @@
 import { oc } from '@orpc/contract';
 import { z } from 'zod';
 import { zPartyBalanceConfirmation, zPartyBalanceConfirmationInput } from './party-balance-confirmation.ts';
-import { zAdvanceRequestPrepareInput, zExpenseClaimPrepareInput } from './finance-employee-advances.ts';
+import { zAdvanceRefundPrepareInput, zAdvanceRequestPrepareInput, zExpenseClaimPrepareInput } from './finance-employee-advances.ts';
 import {
   zPartyTaxLookupInput,
   zPartyTaxLookupResult,
@@ -328,6 +328,8 @@ export const inboxContractParts = {
           z.object({ command: z.literal('finance.marketplace_fee_clearing.record'), input: zMarketplaceFeeClearingRequest, idempotencyKey: zId }),
           // Standalone TK 141 employee advance disbursement (#10102, Wave 5C-B1): posts Nợ 141 / Có 111* or 112* cash/bank voucher under lockBooks.
           z.object({ command: z.literal('finance.advance_request.approve'), input: zAdvanceRequestPrepareInput, idempotencyKey: zId }),
+          // Return-only TK 141 employee advance cash refund (#11438): posts Nợ 111*|112* / Có 141 cash/bank receipt voucher under lockBooks.
+          z.object({ command: z.literal('finance.advance_request.refund_approve'), input: zAdvanceRefundPrepareInput, idempotencyKey: zId }),
           // Standalone expense claim / advance settlement or direct reimbursement (#10102, Wave 5C-B1): posts expense/VAT/141/331 ledger + optional delta cash/bank voucher with 5M VND non-cash VAT gate.
           z.object({ command: z.literal('finance.expense_claim.approve'), input: zExpenseClaimPrepareInput, idempotencyKey: zId }),
         ]),

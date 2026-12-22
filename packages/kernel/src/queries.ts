@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { sql } from 'kysely';
 import {
+  ADVANCE_REFUND_KIND,
   ADVANCE_REQUEST_KIND,
   ANOMALY_CHECK_PREFIX,
   DEPRECIATION_COMMAND,
@@ -285,6 +286,7 @@ const ENTITY_NAMING_KINDS: ReadonlySet<string> = new Set([
   VOUCHER_KIND,
   JOURNAL_VOUCHER_KIND,
   ADVANCE_REQUEST_KIND,
+  ADVANCE_REFUND_KIND,
   EXPENSE_CLAIM_KIND,
 ]);
 
@@ -534,8 +536,8 @@ export const inboxList = defineQuery({
         sql<string | null>`left(payload ->> 'legalEntityId', 64)`.as('named_entity'),
         'legal_entity_id',
         // A voucher (#327), general journal voucher (#888), employee advance request, and expense claim (#10103) keep their total and date at the top of their payload; a supplier payment keeps its amount at the top too (#5121).
-        sql<string | null>`left(CASE WHEN kind IN (${VOUCHER_KIND}, ${JOURNAL_VOUCHER_KIND}, ${ADVANCE_REQUEST_KIND}, ${EXPENSE_CLAIM_KIND}) THEN payload ->> 'total' WHEN kind = ${SUPPLIER_PAYMENT_KIND} THEN payload ->> 'amount' ELSE payload #>> '{invoice,total}' END, 30)`.as('total'),
-        sql<string | null>`left(CASE WHEN kind IN (${VOUCHER_KIND}, ${JOURNAL_VOUCHER_KIND}, ${ADVANCE_REQUEST_KIND}, ${EXPENSE_CLAIM_KIND}) THEN payload ->> 'date' ELSE payload #>> '{invoice,issueDate}' END, 10)`.as('issue_date'),
+        sql<string | null>`left(CASE WHEN kind IN (${VOUCHER_KIND}, ${JOURNAL_VOUCHER_KIND}, ${ADVANCE_REQUEST_KIND}, ${ADVANCE_REFUND_KIND}, ${EXPENSE_CLAIM_KIND}) THEN payload ->> 'total' WHEN kind = ${SUPPLIER_PAYMENT_KIND} THEN payload ->> 'amount' ELSE payload #>> '{invoice,total}' END, 30)`.as('total'),
+        sql<string | null>`left(CASE WHEN kind IN (${VOUCHER_KIND}, ${JOURNAL_VOUCHER_KIND}, ${ADVANCE_REQUEST_KIND}, ${ADVANCE_REFUND_KIND}, ${EXPENSE_CLAIM_KIND}) THEN payload ->> 'date' ELSE payload #>> '{invoice,issueDate}' END, 10)`.as('issue_date'),
         // The requesting agent's name, read in the same org under the agent table's own row security (no cross-org read).
         sql<string | null>`(SELECT a.display_name FROM ludy_kernel.agent a WHERE a.org_id = ludy_kernel.proposal.org_id AND a.id = ludy_kernel.proposal.requested_by_agent)`.as('agent_name'),
         countChecksSql('fail').as('failed_checks'),

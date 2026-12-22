@@ -48094,6 +48094,8 @@ export const en = {
         create: 'Create employee advance request',
         prepare: 'Prepare employee advance approval',
         approve: 'Approve and disburse employee advance',
+        refund_prepare: 'Prepare employee advance cash refund',
+        refund_approve: 'Approve and post employee advance cash refund',
         cancel: 'Cancel employee advance request',
         list: 'List employee advances',
         get: 'View employee advance',

@@ -153,8 +153,9 @@ const PROPOSAL_COMMANDS = new Set([
   'finance.supplier_payment.record',
   // The settlement of an approved supplier payment (#3700 S3c): records a bank voucher that names the payment and moves it to paid.
   'finance.supplier_payment.settle.record',
-  // Standalone TK 141 employee advance disbursement and expense claim / settlement (#10102, Wave 5C-B1): posts to the ledger under lockBooks.
+  // Standalone TK 141 employee advance disbursement, cash refund (#11438), and expense claim / settlement (#10102, Wave 5C-B1): posts to the ledger under lockBooks.
   'finance.advance_request.approve',
+  'finance.advance_request.refund_approve',
   'finance.expense_claim.approve',
   // Accounting Partner Connect Slice 2 reconciliation proposal apply (#11760, ADR-0070): links bank line to posted bank voucher after human approval.
   'finance.partner_reconciliation.apply',
