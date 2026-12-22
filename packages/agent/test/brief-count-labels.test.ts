@@ -298,7 +298,7 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
     expect(briefFiguresPaired('Hợp đồng có 1 trên 2 người đã ký.', [IN_PROGRESS])).toBe(true);
     expect(briefFiguresPaired('Hợp đồng có 1 trên 2 nghĩa vụ đã ký.', [IN_PROGRESS])).toBe(false);
     expect(sentenceCountsOf('Hợp đồng có 1 trên 2 nghĩa vụ đã ký').map((count) => count.subjects)).toEqual([['obligations'], ['obligations']]);
-    // "kí" folds to "ki", which the wordings do not read as signing: fail closed
+    // a total of people is read on the raw spellings of its tail, which has no "kí": fail closed (the plain count "N người đã kí" is kept, #11487)
     expect(briefFiguresPaired('Nghĩa vụ có tổng 2 người đã kí.', [SIGNED_2_OF_2])).toBe(false);
     expect(briefFiguresPaired('Nghĩa vụ có 2 người ký không.', [SIGNED_2_OF_2])).toBe(false);
     expect(briefFiguresPaired('Nghĩa vụ có tổng 2 người ký rồi.', [SIGNED_2_OF_2])).toBe(false);
@@ -344,6 +344,30 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
 });
 
 // The allow-list of the sentences that the readings of #11388 may keep where the reader of dev drops them (the frozen reader is `brief-count-labels-base.ts`): exact tokens, the whole sentence, a name only when it is a cited fact's.
+describe('the spelling "kí" of a count of people who signed (#11487)', () => {
+  const IN_PROGRESS = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng bơ (in progress; signed: 1 of 2; expires: 2026-12-05)';
+  const DONE = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng bơ (completed; signed: 2 of 2; completed: 2026-12-20)';
+  it('keeps the honest sentences, as it does for the spelling "ký"', () => {
+    expect(briefFiguresPaired('Hợp đồng có 1 người đã kí.', [IN_PROGRESS])).toBe(true);
+    expect(briefFiguresPaired('Có 1 bên đã kí.', [IN_PROGRESS])).toBe(true);
+    expect(briefFiguresPaired('Hợp đồng có 2 người đã kí xong.', [DONE])).toBe(true);
+    expect(briefFiguresPaired('Còn 2 người đã kí rồi.', [DONE])).toBe(true);
+    expect(briefFiguresPaired('Hợp đồng có 1 người đã ký.', [IN_PROGRESS])).toBe(true);
+  });
+
+  it('drops the wrong count, whatever the spelling', () => {
+    for (const spelling of ['kí', 'ký']) {
+      expect(briefFiguresPaired(`Hợp đồng có 2 người đã ${spelling}.`, [IN_PROGRESS])).toBe(false);
+      expect(briefFiguresPaired(`Hợp đồng có 1 người đã ${spelling}.`, [DONE])).toBe(false);
+    }
+  });
+
+  it('reads only the acute spelling as "ký"', () => {
+    expect(sentenceCountsOf('Có 1 người đã kí')[0]?.classes).toEqual(['signed']);
+    for (const other of ['kỉ', 'kị', 'kĩ', 'ki']) expect(sentenceCountsOf(`Có 1 người đã ${other}`)[0]?.classes).toEqual(['unknown']);
+  });
+});
+
 describe('honestShape: the only keeps beyond dev', () => {
   it('names the shapes of the honest rows', () => {
     for (const text of ['Còn 1 nghĩa vụ quá hạn.', 'Có 2 nghĩa vụ chờ xử lý.', 'Còn 2 nghĩa vụ.', 'Còn 1 quá hạn, là nghĩa vụ.', 'Có 1 quá hạn nhưng đều là hóa đơn.']) {
@@ -360,5 +384,14 @@ describe('honestShape: the only keeps beyond dev', () => {
     // exactly one labelled fact: with two cited facts a number can belong to the other one
     expect(honestShape('Còn 1 nghĩa vụ quá hạn.', [OBLIGATION, OBLIGATION])).toBe(false);
     expect(honestShape('Còn 1 nghĩa vụ quá hạn.', [OBLIGATION, 'Decision: giữ hợp đồng'])).toBe(true);
+  });
+
+  it('names the signing shape in the spelling "kí" only, bound to one cited fact', () => {
+    for (const text of ['Hợp đồng có 1 người đã kí.', 'Có 2 bên đã kí xong.', 'Còn 1 người đã kí rồi.', '2 người đã kí.']) expect(honestShape(text, [SIGN])).toBe(true);
+    for (const text of ['Hợp đồng có 1 người đã ký.', 'Hợp đồng có tổng 2 người đã kí.', 'Hợp đồng có cả 2 người đã kí.', 'Hợp đồng có 1 người sẽ kí.', 'Hợp đồng có 1 người đã kí không.', 'Hợp đồng có 1 người đã kỉ.', 'Hợp đồng có 1 người đã ki.', 'Công ty An có 1 người đã kí.', 'Hợp đồng có 1 người đã kí (1 đã kí).']) {
+      expect(honestShape(text, [SIGN])).toBe(false);
+    }
+    expect(honestShape('Hợp đồng có 1 người đã kí.', [SIGN, SIGN])).toBe(false);
+    expect(honestShape('Hợp đồng có 1 người đã kí.', [SIGN, RECEIVABLE])).toBe(false);
   });
 });
