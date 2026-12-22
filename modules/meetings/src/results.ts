@@ -45,11 +45,16 @@ import {
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { lockDyBundleMeeting } from './followup-erase.ts';
 import { enqueueMinutesHook, lockMeetingHookOrgIfEnabled } from './hook.ts';
-import { vnDayStart } from './retention.ts';
+import { dayText, vnDay, vnDayStart } from './retention.ts';
 import { suggestAssignee, type Person, type Suggested } from './assignee-match.ts';
 import { attendeeNames, cleanName } from './speaker.ts';
 import { emitTrackerAlert } from './tracker-alerts.ts';
-import { ROLES, draftLineState, lockPublishedLines, missingAnchors, openMeeting, userOf } from './transcript.ts';
+import { ROLES, clockNow, draftLineState, lockPublishedLines, missingAnchors, openMeeting, userOf } from './transcript.ts';
+
+export const SEATS_LOOKUP_LIMIT = 1000;
+export const ACTION_ITEMS_READ_LIMIT = 200;
+export const MEETING_RESULTS_READ_LIMIT = 2;
+export const CHAPTERS_READ_LIMIT = 100;
 
 /**
  * The flags an item has after its title was looked at again: what code finds in the title now, plus the mark that it was asked for out loud (#4807), which a title or a date edited by the recorder, or a title
@@ -70,27 +75,43 @@ export function itemIsClean(item: { flags: readonly string[]; whoUserId: string 
   return item.flags.length === 0 && item.whoUserId !== null && item.whenDate !== null && seats === 1;
 }
 
+const meetingNotFound = () => new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
 const recorderOnly = (what: string) => new DomainError('FORBIDDEN', 403, `Only the meeting recorder can ${what}`);
 const itemNotFound = () => new DomainError('ACTION_ITEM_NOT_FOUND', 404, 'Action item not found');
 // A form sends back the `updatedAt` it was shown (#5926); a row that has changed since (a redaction, an erase, a new draft, another tab) is refused, so what is saved is never the text of a screen that is out of date.
 const draftStale = () => new DomainError('DRAFT_STALE', 409, 'This draft changed since you opened it; read it again before saving');
 // A row's stamp as the forms hold it: the text of its updated_at, to the millisecond (the way notes.get reads it, #5786).
-export const stampOf = (text: string): string => new Date(text).toISOString();
+// Guard against invalid timestamps instead of throwing an unhandled RangeError.
+export function stampOf(text: string): string {
+  const d = new Date(text);
+  return Number.isNaN(d.getTime()) ? '' : d.toISOString();
+}
+
+function sameUuid(a: string, b: string): boolean {
+  return a.toLowerCase() === b.toLowerCase();
+}
 
 type Trx = QueryContext['trx'];
 
 // The meeting, and that the caller is its recorder (404 when they cannot read it at all).
 export async function recorderMeeting(ctx: CommandContext, meetingId: string, what: string) {
   const userId = userOf(ctx.actor);
-  const meeting = await openMeeting(ctx.trx, ctx.orgId, meetingId);
-  if (meeting.recorder_user_id !== userId) throw recorderOnly(what);
+  const meeting = await openMeeting(ctx.trx, ctx.orgId, meetingId, clockNow(ctx));
+  if (!sameUuid(meeting.recorder_user_id, userId)) throw recorderOnly(what);
   return { userId, meeting };
 }
 
 // An attendee the item may name: the recorder or a reader of the meeting.
 async function checkAttendee(trx: Trx, orgId: string, meetingId: string, recorder: string, userId: string | null): Promise<void> {
-  if (userId === null || userId === recorder) return;
-  const row = await trx.selectFrom('ludy_meetings.meeting_reader').select('id').where('org_id', '=', orgId).where('meeting_id', '=', meetingId).where('user_id', '=', userId).executeTakeFirst();
+  if (userId === null || sameUuid(userId, recorder)) return;
+  const row = await trx
+    .selectFrom('ludy_meetings.meeting_reader')
+    .select('id')
+    .where('org_id', '=', orgId)
+    .where('meeting_id', '=', meetingId)
+    .where('user_id', '=', userId)
+    .limit(1)
+    .executeTakeFirst();
   if (!row) throw new DomainError('INVALID_READER', 422, 'An action item can name only the recorder or an attendee of the meeting');
 }
 
@@ -102,10 +123,24 @@ export const meetingSummarySave = defineCommand({
   access: ROLES,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
-    await recorderMeeting(ctx, input.meetingId, 'write its summary');
+    const now = clockNow(ctx);
+    const { userId } = await recorderMeeting(ctx, input.meetingId, 'write its summary');
     // On a template the recorder types its sections and code makes the one summary text from them (the headings are code's); on the general template the recorder types
     // the summary itself. The two are never mixed, so a result is one text however it was typed.
-    const row = await ctx.trx.selectFrom('ludy_meetings.meeting').select(['summary_template', 'minutes_template_sections']).where('org_id', '=', ctx.orgId).where('id', '=', input.meetingId).forUpdate().executeTakeFirstOrThrow();
+    const row = await ctx.trx
+      .selectFrom('ludy_meetings.meeting')
+      .select(['summary_template', 'minutes_template_sections', 'recorder_user_id', sql<string | null>`text_retention_date::text`.as('text_day')])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.meetingId)
+      .forNoKeyUpdate()
+      .executeTakeFirst();
+    if (!row) {
+      const readable = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
+      if (!sameUuid(readable.recorder_user_id, userId)) throw recorderOnly('write its summary');
+      throw meetingNotFound();
+    }
+    if (row.text_day !== null && dayText(row.text_day) <= vnDay(now)) throw meetingNotFound();
+    if (!sameUuid(row.recorder_user_id, userId)) throw recorderOnly('write its summary');
     // The meeting row is held, so an erase or a redaction of the draft is before this save or after it, never between the check and the write (#5926).
     if (input.basedOn !== undefined) {
       const current = await ctx.trx
@@ -114,8 +149,10 @@ export const meetingSummarySave = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('meeting_id', '=', input.meetingId)
         .where('stage', '=', 'draft')
+        .limit(1)
         .executeTakeFirst();
-      if ((current ? stampOf(current.updated_at) : null) !== input.basedOn) throw draftStale();
+      const currentStamp = current ? stampOf(current.updated_at) : null;
+      if (currentStamp === '' || currentStamp !== input.basedOn) throw draftStale();
     }
     // On a custom template (#3578) the sections are the meeting's own copy, so the recorder types under the headings the meeting was given, whatever the org's template says now.
     const copy = row.minutes_template_sections === null ? null : parseStoredSections(row.minutes_template_sections);
@@ -151,6 +188,7 @@ export const meetingTemplateSet = defineCommand({
   access: ROLES,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
+    const now = clockNow(ctx);
     await recorderMeeting(ctx, input.meetingId, 'pick its minutes template');
     // A template the org wrote (#3578) is read by (org, id) in the caller's own org, so another org's template is not there to copy (row security) and answers as not found. The meeting keeps
     // its OWN copy of the name and the sections, with their hash, and never refers back to the template: a later edit or archive changes nothing it was summarized with.
@@ -165,18 +203,20 @@ export const meetingTemplateSet = defineCommand({
         .select(['name', 'sections', 'archived_at'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.templateId as string)
+        .limit(1)
         .executeTakeFirst();
       if (!template) throw new DomainError('MINUTES_TEMPLATE_NOT_FOUND', 404, 'Template not found');
       if (template.archived_at !== null) throw new DomainError('MINUTES_TEMPLATE_ARCHIVED', 409, 'An archived template cannot be picked');
       const json = JSON.stringify(parseStoredSections(template.sections));
       copy = { minutes_template_name: template.name, minutes_template_sections: json, minutes_template_hash: sql<string>`pg_catalog.md5((${json}::jsonb)::text)` };
     }
-    await ctx.trx
+    const updated = await ctx.trx
       .updateTable('ludy_meetings.meeting')
-      .set({ summary_template: input.summaryTemplate, ...copy, updated_at: ctx.now })
+      .set({ summary_template: input.summaryTemplate, ...copy, updated_at: now })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.meetingId)
-      .execute();
+      .executeTakeFirst();
+    if (Number(updated?.numUpdatedRows ?? 0) === 0) throw meetingNotFound();
     ctx.audit({ meetingId: input.meetingId, summaryTemplate: input.summaryTemplate, ...(input.templateId ? { templateId: input.templateId } : {}) });
     return zMeetingTemplateSetDone.parse({ meetingId: input.meetingId, summaryTemplate: input.summaryTemplate });
   },
@@ -190,10 +230,31 @@ export const actionItemCreate = defineCommand({
   access: ROLES,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
+    const now = clockNow(ctx);
     const { userId } = await recorderMeeting(ctx, input.meetingId, 'add action items');
+    // Lock the meeting row FOR NO KEY UPDATE before counting so concurrent creates serialize and cannot bypass ITEMS_PER_MEETING_MAX.
+    const locked = await ctx.trx
+      .selectFrom('ludy_meetings.meeting')
+      .select(['id', 'recorder_user_id', sql<string | null>`text_retention_date::text`.as('text_day')])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.meetingId)
+      .forNoKeyUpdate()
+      .executeTakeFirst();
+    if (!locked) {
+      const readable = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
+      if (!sameUuid(readable.recorder_user_id, userId)) throw recorderOnly('add action items');
+      throw meetingNotFound();
+    }
+    if (locked.text_day !== null && dayText(locked.text_day) <= vnDay(now)) throw meetingNotFound();
+    if (!sameUuid(locked.recorder_user_id, userId)) throw recorderOnly('add action items');
     await checkAttendee(ctx.trx, ctx.orgId, input.meetingId, userId, input.whoUserId);
-    const count = await ctx.trx.selectFrom('ludy_meetings.action_item').select(sql<string>`count(*)::text`.as('n')).where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).executeTakeFirstOrThrow();
-    if (Number(count.n) >= ITEMS_PER_MEETING_MAX) throw new DomainError('TOO_MANY_ITEMS', 422, 'A meeting holds at most 100 action items');
+    const count = await ctx.trx
+      .selectFrom('ludy_meetings.action_item')
+      .select(sql<string>`count(*)::text`.as('n'))
+      .where('org_id', '=', ctx.orgId)
+      .where('meeting_id', '=', input.meetingId)
+      .executeTakeFirst();
+    if (Number(count?.n ?? 0) >= ITEMS_PER_MEETING_MAX) throw new DomainError('TOO_MANY_ITEMS', 422, 'A meeting holds at most 100 action items');
     const row = await ctx.trx
       .insertInto('ludy_meetings.action_item')
       .values({
@@ -211,7 +272,8 @@ export const actionItemCreate = defineCommand({
         tainted: false,
       })
       .returning('id')
-      .executeTakeFirstOrThrow();
+      .executeTakeFirst();
+    if (!row) throw itemNotFound();
     ctx.audit({ meetingId: input.meetingId, itemId: row.id });
     return { itemId: row.id };
   },
@@ -224,24 +286,29 @@ export const actionItemEdit = defineCommand({
   sideEffect: 'internal',
   access: ROLES,
   handler: async (ctx, input) => {
+    const now = clockNow(ctx);
     const userId = userOf(ctx.actor);
     // RLS shows a draft to its recorder only, so any other caller meets the same answer as for an unknown id.
-    const itemQuery = ctx.trx
+    // Always hold the draft row FOR NO KEY UPDATE so a concurrent publish, delete, redaction, or erase serializes with this edit (#5926).
+    const item = await ctx.trx
       .selectFrom('ludy_meetings.action_item')
       .select(['meeting_id', 'title', 'flags', sql<string>`updated_at::text`.as('updated_at')])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.itemId)
-      .where('stage', '=', 'draft');
-    // The row is held when it is checked, so a redaction or an erase is before this edit or after it, never between the check and the write (#5926).
-    const item = await (input.basedOn === undefined ? itemQuery : itemQuery.forNoKeyUpdate()).executeTakeFirst();
+      .where('stage', '=', 'draft')
+      .forNoKeyUpdate()
+      .executeTakeFirst();
     if (!item) throw itemNotFound();
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, item.meeting_id);
-    if (meeting.recorder_user_id !== userId) throw itemNotFound();
-    if (input.basedOn !== undefined && stampOf(item.updated_at) !== input.basedOn) throw draftStale();
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, item.meeting_id, now);
+    if (!sameUuid(meeting.recorder_user_id, userId)) throw itemNotFound();
+    if (input.basedOn !== undefined) {
+      const currentStamp = stampOf(item.updated_at);
+      if (currentStamp === '' || currentStamp !== input.basedOn) throw draftStale();
+    }
     if (input.whoUserId !== undefined) await checkAttendee(ctx.trx, ctx.orgId, item.meeting_id, userId, input.whoUserId);
     const title = input.title ?? item.title;
-    // Code looks at the title again on every edit. The update says how many rows it changed: a line another transaction deleted since the read above (a confirmed replace of
-    // the draft, a delete) is gone, and the edit then answers "not found" instead of reporting a success it did not do (#5884).
+    // Code looks at the title again on every edit. The update stays stage-scoped to draft and says how many rows it changed: a line another transaction deleted or published since the read above
+    // is gone, and the edit then answers "not found" instead of reporting a success it did not do (#5884).
     const updated = await ctx.trx
       .updateTable('ludy_meetings.action_item')
       .set({
@@ -252,12 +319,13 @@ export const actionItemEdit = defineCommand({
         ...(input.whenDate === undefined ? {} : { when_parsed: input.whenDate }),
         ...(input.transcriptSeconds === undefined ? {} : { transcript_seconds: input.transcriptSeconds }),
         flags: sql`${JSON.stringify(flagsAfterEdit(item.flags, title))}::jsonb`,
-        updated_at: sql<Date>`pg_catalog.now()`,
+        updated_at: sql<Date>`GREATEST(${now}::timestamptz, created_at + interval '1 microsecond')`,
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.itemId)
+      .where('stage', '=', 'draft')
       .executeTakeFirst();
-    if (Number(updated.numUpdatedRows) === 0) throw itemNotFound();
+    if (Number(updated?.numUpdatedRows ?? 0) === 0) throw itemNotFound();
     // Only a changed title is the recorder's own text; fixing a date or an attendee leaves the model's title tainted. The mark is cleared by the recorder's
     // review (a definer: the tenant context cannot change it), here for this one item.
     if (input.title !== undefined && input.title !== item.title) {
@@ -275,22 +343,30 @@ export const actionItemDelete = defineCommand({
   sideEffect: 'internal',
   access: ROLES,
   handler: async (ctx, input) => {
+    const now = clockNow(ctx);
     const userId = userOf(ctx.actor);
-    const item = await ctx.trx.selectFrom('ludy_meetings.action_item').select('meeting_id').where('org_id', '=', ctx.orgId).where('id', '=', input.itemId).where('stage', '=', 'draft').executeTakeFirst();
+    const item = await ctx.trx
+      .selectFrom('ludy_meetings.action_item')
+      .select('meeting_id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.itemId)
+      .where('stage', '=', 'draft')
+      .forNoKeyUpdate()
+      .executeTakeFirst();
     if (!item) throw itemNotFound();
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, item.meeting_id);
-    if (meeting.recorder_user_id !== userId) throw itemNotFound();
-    await ctx.trx.deleteFrom('ludy_meetings.action_item').where('org_id', '=', ctx.orgId).where('id', '=', input.itemId).execute();
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, item.meeting_id, now);
+    if (!sameUuid(meeting.recorder_user_id, userId)) throw itemNotFound();
+    const deleted = await ctx.trx
+      .deleteFrom('ludy_meetings.action_item')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.itemId)
+      .where('stage', '=', 'draft')
+      .executeTakeFirst();
+    if (Number(deleted?.numDeletedRows ?? 0) === 0) throw itemNotFound();
     ctx.audit({ itemId: input.itemId, meetingId: item.meeting_id });
     return { itemId: input.itemId, deleted: true as const };
   },
 });
-
-// Whether the recorder shared the meeting with the whole company (visibility 'org'): the only meetings whose published minutes wake an agent (#3803). The caller is the recorder, who reads the row.
-async function meetingIsOrgVisible(trx: Trx, orgId: string, meetingId: string): Promise<boolean> {
-  const row = await trx.selectFrom('ludy_meetings.meeting').select('visibility').where('org_id', '=', orgId).where('id', '=', meetingId).executeTakeFirst();
-  return row?.visibility === 'org';
-}
 
 export const resultPublish = defineCommand({
   name: 'meetings.result.publish',
@@ -300,6 +376,7 @@ export const resultPublish = defineCommand({
   access: ROLES,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
+    const now = clockNow(ctx);
     const { userId } = await recorderMeeting(ctx, input.meetingId, 'share its summary');
     const wantsHandoff = Boolean(input.createNote || input.createPersonalTodos);
     // Lock DAG: acquire notes.erase:<org> SHARED before locking ludy_meetings.meeting FOR NO KEY UPDATE,
@@ -313,11 +390,18 @@ export const resultPublish = defineCommand({
     // them; meetings.chapters.save holds it too, so a save and this publish are one after the other.
     const meetingRow = await ctx.trx
       .selectFrom('ludy_meetings.meeting')
-      .select(['id', 'title', 'started_at', 'created_at'])
+      .select(['id', 'title', 'started_at', 'created_at', 'recorder_user_id', sql<string | null>`text_retention_date::text`.as('text_day'), 'visibility'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.meetingId)
       .forNoKeyUpdate()
-      .executeTakeFirstOrThrow();
+      .executeTakeFirst();
+    if (!meetingRow) {
+      const readable = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
+      if (!sameUuid(readable.recorder_user_id, userId)) throw recorderOnly('share its summary');
+      throw meetingNotFound();
+    }
+    if (meetingRow.text_day !== null && dayText(meetingRow.text_day) <= vnDay(now)) throw meetingNotFound();
+    if (!sameUuid(meetingRow.recorder_user_id, userId)) throw recorderOnly('share its summary');
     // Then the published lines, exclusively: a highlight added at this moment (by a reader, who cannot hold the row) is checked against the lines before this publish or the ones it leaves, never half of each (#4971).
     await lockPublishedLines(ctx.trx, ctx.orgId, input.meetingId, 'replace');
     // Text the model wrote is shared only after the recorder has read it (meetings.draft.review) or rewritten it; the database refuses it too.
@@ -331,7 +415,15 @@ export const resultPublish = defineCommand({
       .unionAll(ctx.trx.selectFrom('ludy_meetings.action_item').select('id').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('stage', '=', 'draft').where('tainted', '=', true))
       .executeTakeFirst();
     // The same for the draft chapters (#3844); the database refuses a tainted draft chapter too.
-    const unreadChapter = await ctx.trx.selectFrom('ludy_meetings.meeting_chapter').select('id').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('stage', '=', 'draft').where('tainted', '=', true).executeTakeFirst();
+    const unreadChapter = await ctx.trx
+      .selectFrom('ludy_meetings.meeting_chapter')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('meeting_id', '=', input.meetingId)
+      .where('stage', '=', 'draft')
+      .where('tainted', '=', true)
+      .limit(1)
+      .executeTakeFirst();
     // And for the draft transcript lines (#4899): a transcript a machine wrote is shared only after the recorder has read it (the review with `transcript`); the database refuses a tainted draft line too.
     const unreadLine = await ctx.trx.selectFrom('ludy_meetings.transcript_segment').select('id').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('stage', '=', 'draft').where('tainted', '=', true).limit(1).executeTakeFirst();
     if (unread || unreadChapter || unreadLine) throw new DomainError('DRAFT_NOT_REVIEWED', 409, 'Read the draft Vy wrote before sharing it');
@@ -349,7 +441,7 @@ export const resultPublish = defineCommand({
       published =
         (await ctx.trx
           .updateTable('ludy_meetings.meeting_result')
-          .set({ stage: 'published', updated_at: sql<Date>`pg_catalog.now()` })
+          .set({ stage: 'published', updated_at: now })
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', draft.id)
           .returning(['summary', 'decisions', 'updated_at'])
@@ -380,10 +472,11 @@ export const resultPublish = defineCommand({
             .where('stage', '=', 'published')
             .orderBy('created_at')
             .orderBy('id')
+            .limit(ACTION_ITEMS_READ_LIMIT)
             .execute();
     const suggestedRows = await ctx.trx
       .updateTable('ludy_meetings.action_item')
-      .set({ stage: 'published', updated_at: sql<Date>`pg_catalog.now()` })
+      .set({ stage: 'published', updated_at: now })
       .where('org_id', '=', ctx.orgId)
       .where('meeting_id', '=', input.meetingId)
       .where('stage', '=', 'draft')
@@ -402,7 +495,17 @@ export const resultPublish = defineCommand({
       throw error;
     }
     // The draft chapters (#3844) replace the chapters published before them, as the summary does.
-    const draftChapters = await ctx.trx.selectFrom('ludy_meetings.meeting_chapter').select(['id', 'start_seconds']).where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('stage', '=', 'draft').forUpdate().execute();
+    const draftChapters = await ctx.trx
+      .selectFrom('ludy_meetings.meeting_chapter')
+      .select(['id', 'start_seconds'])
+      .where('org_id', '=', ctx.orgId)
+      .where('meeting_id', '=', input.meetingId)
+      .where('stage', '=', 'draft')
+      .orderBy('position')
+      .orderBy('id')
+      .limit(CHAPTERS_READ_LIMIT)
+      .forUpdate()
+      .execute();
     let chapters = 0;
     if (draftChapters.length > 0) {
       // Each chapter must still start at a line of the transcript: a re-transcription since the save may have replaced the lines (#3881). Refused as a whole, and nothing of this publish is kept (the same
@@ -413,7 +516,7 @@ export const resultPublish = defineCommand({
       await ctx.trx.deleteFrom('ludy_meetings.meeting_chapter').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('stage', '=', 'published').execute();
       const flipped = await ctx.trx
         .updateTable('ludy_meetings.meeting_chapter')
-        .set({ stage: 'published', updated_at: sql<Date>`pg_catalog.now()` })
+        .set({ stage: 'published', updated_at: now })
         .where('org_id', '=', ctx.orgId)
         .where('meeting_id', '=', input.meetingId)
         .where('stage', '=', 'draft')
@@ -424,7 +527,16 @@ export const resultPublish = defineCommand({
     // A publish that replaces the lines and brings no new chapters leaves the chapters published before it where they are, so each must still start at a line of the transcript as it now stands (#4915): refused as a
     // whole, as for a draft chapter above, and the recorder saves the chapters against the new lines and publishes once. A table of contents that points at a line that is no longer there is worse than a short refusal.
     if (lines > 0 && draftChapters.length === 0) {
-      const kept = await ctx.trx.selectFrom('ludy_meetings.meeting_chapter').select('start_seconds').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('stage', '=', 'published').execute();
+      const kept = await ctx.trx
+        .selectFrom('ludy_meetings.meeting_chapter')
+        .select('start_seconds')
+        .where('org_id', '=', ctx.orgId)
+        .where('meeting_id', '=', input.meetingId)
+        .where('stage', '=', 'published')
+        .orderBy('position')
+        .orderBy('id')
+        .limit(CHAPTERS_READ_LIMIT)
+        .execute();
       if ((await missingAnchors(ctx, input.meetingId, kept.map((c) => c.start_seconds))).length > 0) {
         throw new DomainError('CHAPTER_ANCHOR_LOST', 409, 'A published chapter no longer starts at a line of the transcript (the lines changed): save the chapters again against the new lines, then share');
       }
@@ -461,6 +573,7 @@ export const resultPublish = defineCommand({
           .where('stage', '=', 'published')
           .orderBy('created_at', 'desc')
           .orderBy('id', 'desc')
+          .limit(ACTION_ITEMS_READ_LIMIT)
           .execute()
       : items;
     const eventSent = eventItems
@@ -481,8 +594,12 @@ export const resultPublish = defineCommand({
     });
     // The wake-up for an agent (#3803): when this call published a result of a meeting the recorder shared with the whole company, one event with the meeting's id and the instant, and no word of the minutes.
     // A publish of items alone, an attendees-only meeting and a refused publish emit nothing. The same transaction stores it, so a rollback sends nothing.
-    if (published !== null && (await meetingIsOrgVisible(ctx.trx, ctx.orgId, input.meetingId))) {
-      await ctx.emit('meetings.minutes.published', zMinutesPublishedEvent.parse({ meetingId: input.meetingId, publishedAt: published.updated_at.toISOString() }));
+    if (published !== null && meetingRow.visibility === 'org') {
+      const publishedAt =
+        published.updated_at instanceof Date && !Number.isNaN(published.updated_at.getTime())
+          ? published.updated_at.toISOString()
+          : stampOf(String(published.updated_at)) || now.toISOString();
+      await ctx.emit('meetings.minutes.published', zMinutesPublishedEvent.parse({ meetingId: input.meetingId, publishedAt }));
     }
     // The alert for a tracked word in the minutes (#4873): one event with the meeting's id when this call published a summary (the minutes only: a publish of items or of the transcript lines alone emits nothing, #7434). Who is told, and
     // what they may read, is decided by the worker's dispatch when it runs.
@@ -501,6 +618,7 @@ export const resultPublish = defineCommand({
           .where('stage', '=', 'published')
           .orderBy('created_at')
           .orderBy('id')
+          .limit(ACTION_ITEMS_READ_LIMIT)
           .execute();
         if (input.createNote) {
           const summarySource =
@@ -511,6 +629,7 @@ export const resultPublish = defineCommand({
               .where('org_id', '=', ctx.orgId)
               .where('meeting_id', '=', input.meetingId)
               .where('stage', '=', 'published')
+              .limit(1)
               .executeTakeFirst()) ??
             null;
           const formatted = summarySource
@@ -545,7 +664,7 @@ export const resultPublish = defineCommand({
         if (input.createPersonalTodos) {
           const eligible = publishedItems.filter(
             // An accepted item already has its team task (#7522) and a dismissed item was closed (#9022); only open suggestions become personal to-dos.
-            (item) => item.status === 'suggested' && (item.who_parsed === null || item.who_parsed === userId) && item.title.trim() !== '',
+            (item) => item.status === 'suggested' && (item.who_parsed === null || sameUuid(item.who_parsed, userId)) && item.title.trim() !== '',
           );
           if (eligible.length > 0) {
             const todoRes = await ctx.tryRun<TodoFromMeetingActionItemsResult>(
@@ -601,14 +720,15 @@ async function acceptItem(ctx: CommandContext, itemId: string, choice: { title: 
     .where('id', '=', itemId)
     .executeTakeFirst();
   if (!item) throw itemNotFound();
-  await openMeeting(ctx.trx, ctx.orgId, item.meeting_id); // the text-retention gate, as for every other read and write of a meeting's text
+  await openMeeting(ctx.trx, ctx.orgId, item.meeting_id, clockNow(ctx)); // the text-retention gate, as for every other read and write of a meeting's text
   if (item.status === 'dismissed') throw new DomainError('ACTION_ITEM_DISMISSED', 409, 'This action item has already been dismissed');
   if (item.status !== 'suggested') throw new DomainError('ACTION_ITEM_ACCEPTED', 409, 'A task was already made from this action item');
   // The title the person confirmed is the title of the item they were shown: one a redaction has changed since is not put on a task (#5926). With the stamp of the item they saw, a title that differs from the item's is
   // their own edit and they are the author of it. Without a stamp (a caller that does not send one: the mobile app until it does, an agent) nothing shows that the title was ever seen, so it must be the item's own title as read
   // here: a stale or redacted text the caller still holds is never put on a task by a side door (#6000).
   if (choice.basedOn !== undefined) {
-    if (stampOf(item.updated_at) !== choice.basedOn) throw draftStale();
+    const currentStamp = stampOf(item.updated_at);
+    if (currentStamp === '' || currentStamp !== choice.basedOn) throw draftStale();
   } else if (choice.title !== item.title.trim()) {
     throw draftStale();
   }
@@ -667,8 +787,8 @@ export const actionItemDismiss = defineCommand({
       .where('id', '=', input.itemId)
       .executeTakeFirst();
     if (!item) throw itemNotFound();
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, item.meeting_id);
-    if (meeting.recorder_user_id !== userId) throw recorderOnly('dismiss its action items');
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, item.meeting_id, clockNow(ctx));
+    if (!sameUuid(meeting.recorder_user_id, userId)) throw recorderOnly('dismiss its action items');
     if (item.stage !== 'published') {
       throw new DomainError('ACTION_ITEM_NOT_PUBLISHED', 409, 'Only published action items can be dismissed');
     }
@@ -706,12 +826,34 @@ export async function memberNames(ctx: QueryContext | CommandContext): Promise<P
   });
 }
 
-// The seats an attendee holds now: active positions whose holder they are.
+// The seats an attendee holds now: active positions whose holder they are, keyed by lowercase userId.
 export async function seatsOf(trx: Trx, orgId: string, userIds: readonly string[]): Promise<Map<string, Array<{ id: string; title: string }>>> {
   const seats = new Map<string, Array<{ id: string; title: string }>>();
-  if (userIds.length === 0) return seats;
-  const rows = await trx.selectFrom('ludy_kernel.position').select(['id', 'title', 'holder_user_id']).where('org_id', '=', orgId).where('status', '=', 'active').where('holder_user_id', 'in', [...userIds]).execute();
-  for (const row of rows) if (row.holder_user_id) seats.set(row.holder_user_id, [...(seats.get(row.holder_user_id) ?? []), { id: row.id, title: row.title }]);
+  const uniqueIds: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of userIds) {
+    const normalized = raw.trim().toLowerCase();
+    if (normalized === '' || seen.has(normalized)) continue;
+    seen.add(normalized);
+    uniqueIds.push(normalized);
+  }
+  if (uniqueIds.length === 0) return seats;
+  const rows = await trx
+    .selectFrom('ludy_kernel.position')
+    .select(['id', 'title', 'holder_user_id'])
+    .where('org_id', '=', orgId)
+    .where('status', '=', 'active')
+    .where('holder_user_id', 'in', uniqueIds)
+    .orderBy('id')
+    .limit(SEATS_LOOKUP_LIMIT)
+    .execute();
+  for (const row of rows) {
+    if (!row.holder_user_id) continue;
+    const key = row.holder_user_id.toLowerCase();
+    const list = seats.get(key);
+    if (list) list.push({ id: row.id, title: row.title });
+    else seats.set(key, [{ id: row.id, title: row.title }]);
+  }
   return seats;
 }
 
@@ -724,7 +866,7 @@ export const actionItemAcceptClean = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
     userOf(ctx.actor);
-    await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    await openMeeting(ctx.trx, ctx.orgId, input.meetingId, clockNow(ctx));
     // The items the caller reads and may still accept (RLS: the recorder reads drafts and published, a reader published only).
     const rows = await ctx.trx
       .selectFrom('ludy_meetings.action_item')
@@ -734,18 +876,22 @@ export const actionItemAcceptClean = defineCommand({
       .where('status', '=', 'suggested')
       .orderBy('created_at')
       .orderBy('id')
+      .limit(ACTION_ITEMS_READ_LIMIT)
       .execute();
     const seats = await seatsOf(ctx.trx, ctx.orgId, rows.flatMap((r) => (r.who_parsed ? [r.who_parsed] : [])));
     const taskIds: string[] = [];
     for (const row of rows) {
-      const held = row.who_parsed ? (seats.get(row.who_parsed) ?? []) : [];
+      const held = row.who_parsed ? (seats.get(row.who_parsed.toLowerCase()) ?? []) : [];
       const flags = Array.isArray(row.flags) ? (row.flags as string[]) : [];
       if (!itemIsClean({ flags, whoUserId: row.who_parsed, whenDate: row.when_parsed }, held.length)) continue;
+      if (itemFlags(row.title).includes('contact_in_title')) continue;
+      const trimmedTitle = row.title.trim();
+      if (trimmedTitle === '') continue;
       // Each item is its own nested command run with a savepoint: an item another person accepted since the list was read is left to them (its task, if one
       // was begun, is undone with the savepoint), and any other refusal ends the click.
       const attempt = await ctx.tryRun<{ itemId: string; taskId: string }>(
         'meetings.action_item.accept',
-        { itemId: row.id, confirmed: true, title: row.title, due: row.when_parsed, positionId: (held[0] as { id: string }).id },
+        { itemId: row.id, confirmed: true, title: trimmedTitle, due: row.when_parsed, positionId: (held[0] as { id: string }).id },
         // An item another person accepted or dismissed, or one a redaction changed since the list above was read, is left to them (the redacted one stays open for the person to look at again).
         { recover: (refusal) => refusal.code === 'ACTION_ITEM_ACCEPTED' || refusal.code === 'ACTION_ITEM_DISMISSED' || refusal.code === 'DRAFT_STALE' },
       );
@@ -767,8 +913,14 @@ export const meetingResultGet = defineQuery({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<MeetingResults> => {
     const userId = userOf(ctx.actor);
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    const results = await ctx.trx.selectFrom('ludy_meetings.meeting_result').select(['id', 'feature', 'stage', 'summary', 'decisions', 'tainted', sql<string>`updated_at::text`.as('updated_at')]).where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).execute();
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, clockNow(ctx));
+    const results = await ctx.trx
+      .selectFrom('ludy_meetings.meeting_result')
+      .select(['id', 'feature', 'stage', 'summary', 'decisions', 'tainted', sql<string>`updated_at::text`.as('updated_at')])
+      .where('org_id', '=', ctx.orgId)
+      .where('meeting_id', '=', input.meetingId)
+      .limit(MEETING_RESULTS_READ_LIMIT)
+      .execute();
     const items = await ctx.trx
       .selectFrom('ludy_meetings.action_item')
       .select(['id', 'stage', 'status', 'title', 'who_drafted', 'who_parsed', 'when_drafted', sql<string | null>`when_parsed::text`.as('when_parsed'), 'transcript_seconds', 'flags', 'tainted', 'source_run_id', 'task_id', sql<string>`updated_at::text`.as('updated_at')])
@@ -777,6 +929,7 @@ export const meetingResultGet = defineQuery({
       .orderBy('transcript_seconds')
       .orderBy('created_at')
       .orderBy('id')
+      .limit(ACTION_ITEMS_READ_LIMIT)
       .execute();
     // A suggestion for an open item that names nobody yet (#3921): by code, from the said name; read here and never stored.
     const unnamed = items.filter((i) => i.status === 'suggested' && i.who_parsed === null && i.who_drafted.trim() !== '');
@@ -791,21 +944,22 @@ export const meetingResultGet = defineQuery({
     }
     const seats = await seatsOf(ctx.trx, ctx.orgId, [...items.flatMap((i) => (i.who_parsed ? [i.who_parsed] : [])), ...[...suggestions.values()].map((s) => s.userId)]);
     // The draft transcript lines (#4899): how many, how many a machine wrote that the recorder has not read, and a key over those unread ones that the review names. Counts and a key, never a line. Only the recorder has a draft, so nothing is asked for anyone else (row security would test every line of the meeting for it).
-    const lines = meeting.recorder_user_id === userId ? await draftLineState(ctx.trx, ctx.orgId, input.meetingId) : { draft: 0, unread: 0, key: '' };
+    const isRecorder = sameUuid(meeting.recorder_user_id, userId);
+    const lines = isRecorder ? await draftLineState(ctx.trx, ctx.orgId, input.meetingId) : { draft: 0, unread: 0, key: '' };
     const view = (stage: 'draft' | 'published') => {
       const r = results.find((x) => x.stage === stage);
       return r ? { id: r.id, updatedAt: stampOf(r.updated_at), feature: r.feature as 'manual' | 'meetings.summary', stage, summary: r.summary, decisions: Array.isArray(r.decisions) ? (r.decisions as string[]) : [], tainted: r.tainted } : null;
     };
     return {
       meetingId: input.meetingId,
-      isRecorder: meeting.recorder_user_id === userId,
+      isRecorder,
       draft: view('draft'),
       published: view('published'),
       transcriptDraft: lines.draft,
       transcriptUnread: lines.unread,
       transcriptUnreadKey: lines.key,
       items: items.map((i): ActionItemView => {
-        const held = i.who_parsed ? (seats.get(i.who_parsed) ?? []) : [];
+        const held = i.who_parsed ? (seats.get(i.who_parsed.toLowerCase()) ?? []) : [];
         const flags = (Array.isArray(i.flags) ? i.flags : []) as ItemFlag[];
         return {
           id: i.id,
@@ -823,10 +977,10 @@ export const meetingResultGet = defineQuery({
           fromAi: i.source_run_id !== null,
           taskId: i.task_id,
           positions: held,
-          clean: i.status === 'suggested' && itemIsClean({ flags, whoUserId: i.who_parsed, whenDate: i.when_parsed }, held.length),
+          clean: i.status === 'suggested' && itemIsClean({ flags, whoUserId: i.who_parsed, whenDate: i.when_parsed }, held.length) && !itemFlags(i.title).includes('contact_in_title') && i.title.trim() !== '',
           suggestion: ((): ActionItemView['suggestion'] => {
             const s = suggestions.get(i.id);
-            return s ? { userId: s.userId, name: s.name, source: s.source, positions: seats.get(s.userId) ?? [] } : null;
+            return s ? { userId: s.userId, name: s.name, source: s.source, positions: seats.get(s.userId.toLowerCase()) ?? [] } : null;
           })(),
         };
       }),
@@ -841,9 +995,9 @@ export const actionItemSource = defineQuery({
   input: zActionItemRef,
   access: ['owner', 'admin', 'member', 'viewer'],
   handler: async (ctx, input): Promise<{ meetingId: string }> => {
-    const item = await ctx.trx.selectFrom('ludy_meetings.action_item').select('meeting_id').where('org_id', '=', ctx.orgId).where('id', '=', input.itemId).executeTakeFirst();
+    const item = await ctx.trx.selectFrom('ludy_meetings.action_item').select('meeting_id').where('org_id', '=', ctx.orgId).where('id', '=', input.itemId).limit(1).executeTakeFirst();
     if (!item) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
-    await openMeeting(ctx.trx, ctx.orgId, item.meeting_id);
+    await openMeeting(ctx.trx, ctx.orgId, item.meeting_id, clockNow(ctx));
     return zActionItemSource.parse({ meetingId: item.meeting_id });
   },
 });
