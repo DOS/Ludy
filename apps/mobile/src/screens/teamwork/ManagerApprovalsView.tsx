@@ -57,6 +57,7 @@ import {
   cashAdvanceStageLabelKey,
   changeOrderApprovedViaLabelKey,
   changeOrderStatusLabelKey,
+  computeConvertedBookAmount,
   computeWorkOrderGrossPreview,
   countManagerApprovalItems,
   decimalMoneyAmountsDiffer,
@@ -596,19 +597,29 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
       }
     }
 
+    const formattedRate = exchangeRate ? formatMoney(exchangeRate, null, props.locale) : undefined;
+    const convertedBook = exchangeRate
+      ? computeConvertedBookAmount(advance.amount, exchangeRate, bookCurrency)
+      : null;
+    const formattedConverted = convertedBook
+      ? formatMoney(convertedBook, bookCurrency, props.locale)
+      : formatMoney(advance.amount, advance.currency, props.locale);
+
     if (mode === 'advance') {
       const formattedAmount = formatMoney(advance.amount, advance.currency, props.locale);
-      const body = exchangeRate
-        ? t('teamwork.managerApprovals.cashAdvance.proposeAdvanceConfirmBodyFx', {
-            amount: formattedAmount,
-            rate: exchangeRate,
-            bookCurrency,
-            recipient: advance.recipientName,
-          })
-        : t('teamwork.managerApprovals.cashAdvance.proposeAdvanceConfirmBody', {
-            amount: formattedAmount,
-            recipient: advance.recipientName,
-          });
+      const body =
+        exchangeRate && formattedRate
+          ? t('teamwork.managerApprovals.cashAdvance.proposeAdvanceConfirmBodyFx', {
+              amount: formattedAmount,
+              rate: formattedRate,
+              bookCurrency,
+              converted: formattedConverted,
+              recipient: advance.recipientName,
+            })
+          : t('teamwork.managerApprovals.cashAdvance.proposeAdvanceConfirmBody', {
+              amount: formattedAmount,
+              recipient: advance.recipientName,
+            });
       Alert.alert(t('teamwork.managerApprovals.cashAdvance.proposeAdvanceConfirmTitle'), body, [
         { text: t('teamwork.managerApprovals.cancel'), style: 'cancel' },
         {
@@ -623,17 +634,19 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
       return;
     }
 
-    const body = exchangeRate
-      ? t('teamwork.managerApprovals.cashAdvance.proposeSettlementConfirmBodyFx', {
-          count: String(advance.unbridgedReceiptCount),
-          recipient: advance.recipientName,
-          rate: exchangeRate,
-          bookCurrency,
-        })
-      : t('teamwork.managerApprovals.cashAdvance.proposeSettlementConfirmBody', {
-          count: String(advance.unbridgedReceiptCount),
-          recipient: advance.recipientName,
-        });
+    const body =
+      exchangeRate && formattedRate
+        ? t('teamwork.managerApprovals.cashAdvance.proposeSettlementConfirmBodyFx', {
+            count: String(advance.unbridgedReceiptCount),
+            recipient: advance.recipientName,
+            rate: formattedRate,
+            bookCurrency,
+            converted: formattedConverted,
+          })
+        : t('teamwork.managerApprovals.cashAdvance.proposeSettlementConfirmBody', {
+            count: String(advance.unbridgedReceiptCount),
+            recipient: advance.recipientName,
+          });
     Alert.alert(t('teamwork.managerApprovals.cashAdvance.proposeSettlementConfirmTitle'), body, [
       { text: t('teamwork.managerApprovals.cancel'), style: 'cancel' },
       {

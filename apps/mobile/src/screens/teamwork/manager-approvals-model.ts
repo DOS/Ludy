@@ -58,6 +58,8 @@ export const MAX_WORK_ORDER_DECISION_NOTE_LEN = 500;
 
 const MONEY_SCALE_DIGITS = 4;
 const MONEY_SCALE_FACTOR = 10_000n;
+const RATE_SCALE_DIGITS = 6;
+const RATE_SCALE_FACTOR = 1_000_000n;
 const DECIMAL_INPUT_RE = /^([+-])?(\d+)(?:\.(\d+))?$/;
 const EXCHANGE_RATE_RE = /^\d{1,13}(\.\d{1,10})?$/;
 const CASH_ADVANCE_EXCHANGE_RATE_RE =
@@ -489,6 +491,51 @@ export function resolveCashAdvanceBookCurrency(
   return null;
 }
 
+function parseRateToScaledBigInt(raw: string): bigint | null {
+  const match = DECIMAL_INPUT_RE.exec(raw.trim());
+  if (!match || match[1] === '-') return null;
+  const intPart = match[2] ?? '0';
+  const fracPart = match[3] ?? '';
+  let scaledFrac = 0n;
+  if (fracPart.length === 0) {
+    scaledFrac = 0n;
+  } else if (fracPart.length <= RATE_SCALE_DIGITS) {
+    scaledFrac = BigInt(fracPart.padEnd(RATE_SCALE_DIGITS, '0'));
+  } else {
+    const head = fracPart.slice(0, RATE_SCALE_DIGITS);
+    const nextDigit = fracPart.charCodeAt(RATE_SCALE_DIGITS) - 48;
+    scaledFrac = BigInt(head) + (nextDigit >= 5 ? 1n : 0n);
+  }
+  return BigInt(intPart) * RATE_SCALE_FACTOR + scaledFrac;
+}
+
+export function computeConvertedBookAmount(
+  amount: string,
+  exchangeRate: string,
+  bookCurrency: string,
+): string | null {
+  const amountScaled = parseDecimalToScaledBigInt(amount);
+  const rateScaled = parseRateToScaledBigInt(exchangeRate);
+  if (amountScaled === null || amountScaled <= 0n || rateScaled === null || rateScaled <= 0n) {
+    return null;
+  }
+  const prod = amountScaled * rateScaled;
+  const normalizedCurrency = bookCurrency.trim().toUpperCase();
+  if (normalizedCurrency === 'VND') {
+    const step = MONEY_SCALE_FACTOR * RATE_SCALE_FACTOR;
+    const whole = (prod + step / 2n) / step;
+    return whole.toString();
+  }
+  // Round half-up to 2 decimal places for non-VND book currencies.
+  const step = (MONEY_SCALE_FACTOR * RATE_SCALE_FACTOR) / 100n;
+  const cents = (prod + step / 2n) / step;
+  const intPart = cents / 100n;
+  const fracPart = cents % 100n;
+  if (fracPart === 0n) return intPart.toString();
+  const fracText = fracPart.toString().padStart(2, '0').replace(/0+$/, '');
+  return `${intPart.toString()}.${fracText}`;
+}
+
 export function cashAdvanceHasOverspend(
   advance: Pick<
     CachedManagerApprovalCashAdvance,
@@ -668,24 +715,49 @@ export function validateAutomationDecisionNote(
   return { ok: true, value: trimmed };
 }
 
+// Mirrors web `apps/app/src/lib/exchange-rate.ts` (`parseExchangeRate`):
+// Vietnamese writes 25.450 or 25,450 for 25450 (groups of exactly 3 digits after one separator type are thousands);
+// otherwise a single dot or comma starts the decimals (25450,5 or 25450.5). Anything ambiguous is refused.
+function parseLocalizedExchangeRate(raw: string): string | null {
+  const value = raw.replace(/\s/g, '');
+  if (!value || /^0\d/.test(value)) return null;
+  let plain: string;
+  if (/^[1-9]\d{0,2}([.,]\d{3})+$/.test(value) && new Set(value.replace(/\d/g, '')).size === 1) {
+    plain = value.replace(/[.,]/g, '');
+  } else if (/^[1-9]\d{0,2}(\.\d{3})+,\d{1,10}$/.test(value)) {
+    plain = value.replace(/\./g, '').replace(',', '.');
+  } else if (/^[1-9]\d{0,2}(,\d{3})+\.\d{1,10}$/.test(value)) {
+    plain = value.replace(/,/g, '');
+  } else if (/^\d+([.,]\d{1,10})?$/.test(value)) {
+    plain = value.replace(',', '.');
+  } else {
+    return null;
+  }
+  const [whole = '', fraction = ''] = plain.split('.');
+  const trimmedWhole = whole.replace(/^0+(?=\d)/, '');
+  const trimmedFraction = fraction.replace(/0+$/, '');
+  if (trimmedWhole.length > 13 || !/[1-9]/.test(trimmedWhole + trimmedFraction)) return null;
+  return trimmedFraction ? `${trimmedWhole}.${trimmedFraction}` : trimmedWhole;
+}
+
 export function validateExchangeRateInput(
   raw: string,
 ): { ok: true; value: string } | { ok: false; reason: 'invalid' } {
-  const trimmed = raw.trim().replace(/,/g, '');
-  if (!EXCHANGE_RATE_RE.test(trimmed) || !/[1-9]/.test(trimmed)) {
+  const parsed = parseLocalizedExchangeRate(raw);
+  if (!parsed || !EXCHANGE_RATE_RE.test(parsed)) {
     return { ok: false, reason: 'invalid' };
   }
-  return { ok: true, value: trimmed };
+  return { ok: true, value: parsed };
 }
 
 export function validateCashAdvanceExchangeRateInput(
   raw: string,
 ): { ok: true; value: string } | { ok: false; reason: 'invalid' } {
-  const trimmed = raw.trim().replace(/,/g, '');
-  if (!CASH_ADVANCE_EXCHANGE_RATE_RE.test(trimmed)) {
+  const parsed = parseLocalizedExchangeRate(raw);
+  if (!parsed || !CASH_ADVANCE_EXCHANGE_RATE_RE.test(parsed)) {
     return { ok: false, reason: 'invalid' };
   }
-  return { ok: true, value: trimmed };
+  return { ok: true, value: parsed };
 }
 
 export function validateChangeOrderDecisionNote(

@@ -28,6 +28,7 @@ import {
   applyChangeOrderOnServer,
   approveCashAdvanceFinanceVoucherOnServer,
   cashAdvanceHasOverspend,
+  computeConvertedBookAmount,
   computeWorkOrderGrossPreview,
   countManagerApprovalItems,
   createManagerApprovalActionLock,
@@ -54,6 +55,7 @@ import {
   summarizeWorkOrdersByCurrency,
   validateCashAdvanceExchangeRateInput,
   validateChangeOrderDecisionNote,
+  validateExchangeRateInput,
   validateWorkOrderRevisionNote,
   type ManagerApprovalsClient,
   type PendingInboxListApiResult,
@@ -1337,11 +1339,37 @@ describe('Pure BigInt decimal-string money summaries and delta formatting (zero 
       ok: true,
       value: '25400.123456',
     });
+    expect(validateCashAdvanceExchangeRateInput('25.450')).toEqual({
+      ok: true,
+      value: '25450',
+    });
+    expect(validateCashAdvanceExchangeRateInput('25,450')).toEqual({
+      ok: true,
+      value: '25450',
+    });
+    expect(validateCashAdvanceExchangeRateInput('25450,5')).toEqual({
+      ok: true,
+      value: '25450.5',
+    });
+    expect(validateCashAdvanceExchangeRateInput('25.450,5')).toEqual({
+      ok: true,
+      value: '25450.5',
+    });
+    expect(validateExchangeRateInput('25.450')).toEqual({
+      ok: true,
+      value: '25450',
+    });
+    expect(validateExchangeRateInput('25450,5')).toEqual({
+      ok: true,
+      value: '25450.5',
+    });
     expect(validateCashAdvanceExchangeRateInput('025400')).toEqual({ ok: false, reason: 'invalid' });
     expect(validateCashAdvanceExchangeRateInput('25400.1234567')).toEqual({
       ok: false,
       reason: 'invalid',
     });
+    expect(computeConvertedBookAmount('100', '25450.5', 'VND')).toBe('2545050');
+    expect(computeConvertedBookAmount('5000000', '0.000039', 'USD')).toBe('195');
   });
 
   it('summarizes change orders, work orders, and cash advances by currency using BigInt math', () => {

@@ -5045,13 +5045,12 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
                 financeAdvanceDecisionNote: reason ?? null,
                 pendingInboxProposal: null,
               })
-            : advance.unbridgedReceiptCount > 0
-              ? patchCashAdvanceInSnapshot(managerApprovalsSnapshotRef.current, advance.id, {
-                  financeStage: 'settlement_ready',
-                  pendingSettlementProposalId: null,
-                  pendingInboxProposal: null,
-                })
-              : removeCashAdvanceFromSnapshot(managerApprovalsSnapshotRef.current, advance.id);
+            : patchCashAdvanceInSnapshot(managerApprovalsSnapshotRef.current, advance.id, {
+                financeStage: 'settlement_rejected',
+                financeAdvanceDecisionNote: reason ?? null,
+                pendingSettlementProposalId: null,
+                pendingInboxProposal: null,
+              });
         setManagerApprovalsSnapshot(nextSnap);
         void persistManagerApprovalsSnapshot(nextSnap, startEpoch);
         setManagerApprovalsFeedback({
