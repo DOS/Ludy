@@ -547,8 +547,8 @@ export function buildDeterministicProjectBoqAdvisor(
     } else {
       highlights.push(
         locale === 'en'
-          ? 'No changes are saved automatically; applying the starter pre-fills the BOQ import form for manual review.'
-          : 'Hệ thống không tự lưu dự toán; bấm áp dụng chỉ điền sẵn danh sách vào biểu mẫu BOQ để bạn duyệt.',
+          ? 'No changes are saved automatically; review or edit proposed lines and confirm explicitly before saving.'
+          : 'Hệ thống không tự lưu dự toán; hãy rà soát hoặc chỉnh sửa hạng mục đề xuất và xác nhận trước khi lưu.',
       );
     }
 
@@ -871,6 +871,14 @@ function buildAllowedSummaryInput(
 
   const safeProject = safeDeterministicText(input.projectName, '', 120);
   if (safeProject) trustedTexts.push(safeProject);
+  for (const ms of input.milestoneNames.slice(0, PROJECT_BOQ_ADVISOR_PROMPT_MILESTONES_MAX)) {
+    const safeMs = safeDeterministicText(ms, '', 120);
+    if (safeMs) trustedTexts.push(safeMs);
+  }
+  for (const task of input.taskTitles.slice(0, PROJECT_BOQ_ADVISOR_PROMPT_TASKS_MAX)) {
+    const safeTask = safeDeterministicText(task, '', 120);
+    if (safeTask) trustedTexts.push(safeTask);
+  }
 
   for (const raw of [
     metrics.projectBudgetAmount,
@@ -1080,7 +1088,14 @@ export function verifyProjectBoqAdvisorOutput(
             PROJECT_BOQ_ADVISOR_ROW_UNIT_MAX,
             allowedCurrency,
           );
-          if (validUnit === null) return null;
+          if (
+            validUnit === null ||
+            draftLinksOutside(validUnit, []).length > 0 ||
+            hasAddress(validUnit) ||
+            hasObfuscatedContactOrLink(validUnit)
+          ) {
+            return null;
+          }
           unit = validUnit;
         }
       }
@@ -1209,10 +1224,12 @@ export function verifyProjectBoqAdvisorOutput(
     });
   }
 
+  // Validated units (e.g. m2, m3) already passed validateProseSegment + link/PII checks;
+  // omit them from summaryNumbersOutside so dimensional units never fail numeric grounding.
   const proseSegments = [
     verifiedSummary,
     ...verifiedHighlights,
-    ...verifiedStarterRows.flatMap((r) => [r.name, ...(r.unit ? [r.unit] : []), r.rationale]),
+    ...verifiedStarterRows.flatMap((r) => [r.name, r.rationale]),
     ...verifiedRetagSuggestions.map((s) => s.reason),
     ...verifiedActions.flatMap((a) => [a.label, a.rationale]),
   ];

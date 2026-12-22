@@ -27,6 +27,8 @@ import { useLocale, useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
+import { Input } from '@ludy/ui/components/input';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import {
   Table,
@@ -73,6 +75,38 @@ class PartialBatchAssignError extends Error {
     this.totalRequested = args.totalRequested;
     this.causeError = args.causeError;
   }
+}
+
+const NON_NEGATIVE_MONEY_4_RE = /^(?:0|[1-9]\d{0,13})(?:\.\d{1,4})?$/;
+
+function isAllZeroStarterRows(rows: readonly ProjectBoqAdvisorStarterRow[]): boolean {
+  if (rows.length === 0) return false;
+  return rows.every((row) => {
+    try {
+      return money(row.plannedAmount.trim() || '0').isZero();
+    } catch {
+      return false;
+    }
+  });
+}
+
+function hasValidStarterRows(rows: readonly ProjectBoqAdvisorStarterRow[]): boolean {
+  if (rows.length === 0) return false;
+  return rows.every(
+    (row) => row.name.trim().length > 0 && NON_NEGATIVE_MONEY_4_RE.test(row.plannedAmount.trim()),
+  );
+}
+
+function defaultSelectedRetagKeys(
+  suggestions: readonly ProjectBoqAdvisorRetagSuggestion[],
+): Set<string> {
+  const next = new Set<string>();
+  for (const s of suggestions) {
+    if (s.confidence !== 'low') {
+      next.add(`${s.itemKind}:${s.itemId}`);
+    }
+  }
+  return next;
 }
 
 function formatMoneyAmount(raw: string, currency: string, locale: 'vi' | 'en'): string {
@@ -206,6 +240,12 @@ export function ProjectBoqVyAdvisorCard({
   const requestSeqRef = useRef(0);
 
   const [result, setResult] = useState<ProjectBoqAdvisorResult | null>(initialResult);
+  const [editableStarterRows, setEditableStarterRows] = useState<ProjectBoqAdvisorStarterRow[]>(
+    () => (initialResult ? initialResult.starterRows.map((r) => ({ ...r })) : []),
+  );
+  const [selectedRetagKeys, setSelectedRetagKeys] = useState<ReadonlySet<string>>(() =>
+    initialResult ? defaultSelectedRetagKeys(initialResult.retagSuggestions) : new Set(),
+  );
   const [actionError, setActionError] = useState<string | null>(null);
   const [appliedNotice, setAppliedNotice] = useState<string | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<'starter' | 'retag' | null>(null);
@@ -238,6 +278,8 @@ export function ProjectBoqVyAdvisorCard({
           return;
         }
         setResult(res);
+        setEditableStarterRows(res.starterRows.map((r) => ({ ...r })));
+        setSelectedRetagKeys(defaultSelectedRetagKeys(res.retagSuggestions));
         setActionError(null);
         setAppliedNotice(null);
         setPendingConfirm(null);
@@ -275,10 +317,10 @@ export function ProjectBoqVyAdvisorCard({
         idempotencyKey: crypto.randomUUID(),
         items: freshRows.map((row) => ({
           code: row.code,
-          name: row.name,
+          name: row.name.trim(),
           category: row.category,
-          unit: row.unit,
-          plannedAmount: row.plannedAmount,
+          unit: row.unit && row.unit.trim().length > 0 ? row.unit.trim() : null,
+          plannedAmount: row.plannedAmount.trim(),
           sourceKind: 'template' as const,
           alertThresholdPct: row.alertThresholdPct,
           note: row.rationale,
@@ -286,11 +328,15 @@ export function ProjectBoqVyAdvisorCard({
       });
       return { savedCount: res.createdCount + res.updatedCount, skippedAll: false };
     },
-    onMutate: () => ({
-      originOrg: captureCurrentOrg(),
-      originProjectId: activeProjectIdRef.current,
-      originEpoch: getCacheEpoch(queryClient),
-    }),
+    onMutate: () => {
+      // Invalidate any stale in-flight advisor run so it cannot overwrite post-save state.
+      requestSeqRef.current += 1;
+      return {
+        originOrg: captureCurrentOrg(),
+        originProjectId: activeProjectIdRef.current,
+        originEpoch: getCacheEpoch(queryClient),
+      };
+    },
     onSuccess: (res, _vars, context) => {
       if (
         !isSameOrgContext(context?.originOrg) ||
@@ -321,7 +367,6 @@ export function ProjectBoqVyAdvisorCard({
     onSettled: (_data, _err, _vars, context) => {
       if (
         !isSameOrgContext(context?.originOrg) ||
-        activeProjectIdRef.current !== context?.originProjectId ||
         getCacheEpoch(queryClient) !== context?.originEpoch
       ) {
         return;
@@ -370,11 +415,15 @@ export function ProjectBoqVyAdvisorCard({
       }
       return { totalUpdated, completedKeys: newlyCompletedKeys };
     },
-    onMutate: () => ({
-      originOrg: captureCurrentOrg(),
-      originProjectId: activeProjectIdRef.current,
-      originEpoch: getCacheEpoch(queryClient),
-    }),
+    onMutate: () => {
+      // Invalidate any stale in-flight advisor run so it cannot overwrite post-save state.
+      requestSeqRef.current += 1;
+      return {
+        originOrg: captureCurrentOrg(),
+        originProjectId: activeProjectIdRef.current,
+        originEpoch: getCacheEpoch(queryClient),
+      };
+    },
     onSuccess: (res, _vars, context) => {
       if (
         !isSameOrgContext(context?.originOrg) ||
@@ -420,7 +469,6 @@ export function ProjectBoqVyAdvisorCard({
     onSettled: (_data, _err, _vars, context) => {
       if (
         !isSameOrgContext(context?.originOrg) ||
-        activeProjectIdRef.current !== context?.originProjectId ||
         getCacheEpoch(queryClient) !== context?.originEpoch
       ) {
         return;
@@ -434,6 +482,8 @@ export function ProjectBoqVyAdvisorCard({
       prevProjectIdRef.current = projectId;
       requestSeqRef.current += 1;
       setResult(null);
+      setEditableStarterRows([]);
+      setSelectedRetagKeys(new Set());
       setActionError(null);
       setAppliedNotice(null);
       setPendingConfirm(null);
@@ -443,9 +493,10 @@ export function ProjectBoqVyAdvisorCard({
   }, [projectId]);
 
   const isSaving = saveStarterMutation.isPending || batchAssignMutation.isPending;
+  const isBusy = runAdvisor.isPending || isSaving;
 
   const handleRun = (mode: ProjectBoqAdvisorMode) => {
-    if (disabled || runAdvisor.isPending || isSaving) return;
+    if (disabled || isBusy) return;
     setActionError(null);
     setAppliedNotice(null);
     setPendingConfirm(null);
@@ -460,42 +511,87 @@ export function ProjectBoqVyAdvisorCard({
     hasBudgetLines ||
     (activeResult !== null &&
       activeResult.metrics.activeLineCount + activeResult.metrics.lockedLineCount > 0);
-  const remainingRetagSuggestions = activeResult
-    ? activeResult.retagSuggestions.filter(
-        (s) => !completedRetagKeys.has(`${s.itemKind}:${s.itemId}`),
-      )
+  const canEditStarterInline = canWrite && !disabled && !isBusy && !starterSaved;
+  const selectedRemainingRetagSuggestions = activeResult
+    ? activeResult.retagSuggestions.filter((s) => {
+        const key = `${s.itemKind}:${s.itemId}`;
+        return selectedRetagKeys.has(key) && !completedRetagKeys.has(key);
+      })
     : [];
 
+  const handleStarterRowChange = (
+    code: string,
+    field: 'name' | 'unit' | 'plannedAmount',
+    value: string,
+  ) => {
+    setEditableStarterRows((prev) =>
+      prev.map((row) =>
+        row.code === code
+          ? {
+              ...row,
+              [field]: field === 'unit' ? (value.trim() === '' ? null : value) : value,
+            }
+          : row,
+      ),
+    );
+  };
+
+  const handleRemoveStarterRow = (code: string) => {
+    setEditableStarterRows((prev) => prev.filter((row) => row.code !== code));
+  };
+
+  const handleToggleRetagSelection = (key: string, checked: boolean) => {
+    setSelectedRetagKeys((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  };
+
   const handleApplyStarter = () => {
-    if (!canWrite || starterSaved || !activeResult || activeResult.starterRows.length === 0 || isSaving) {
+    if (!canWrite || starterSaved || !activeResult || editableStarterRows.length === 0 || isBusy) {
+      return;
+    }
+    if (!hasValidStarterRows(editableStarterRows)) {
+      setActionError(t('invalidAmountError'));
       return;
     }
     setActionError(null);
     if (onApplyStarterRows) {
-      onApplyStarterRows(activeResult.starterRows);
-      setAppliedNotice(
-        t('appliedStarterNotice', { count: String(activeResult.starterRows.length) }),
-      );
+      onApplyStarterRows(editableStarterRows);
+      setAppliedNotice(t('appliedStarterNotice', { count: String(editableStarterRows.length) }));
       return;
     }
     setPendingConfirm('starter');
   };
 
   const handleConfirmSaveStarter = () => {
-    if (!canWrite || starterSaved || !activeResult || activeResult.starterRows.length === 0 || isSaving) {
+    if (!canWrite || starterSaved || !activeResult || editableStarterRows.length === 0 || isBusy) {
+      return;
+    }
+    if (!hasValidStarterRows(editableStarterRows)) {
+      setActionError(t('invalidAmountError'));
       return;
     }
     setActionError(null);
-    saveStarterMutation.mutate(activeResult.starterRows);
+    saveStarterMutation.mutate(editableStarterRows);
   };
 
   const handleApplyRetag = () => {
-    if (!canWrite || !activeResult || remainingRetagSuggestions.length === 0 || isSaving) return;
+    if (
+      !canWrite ||
+      !activeResult ||
+      selectedRemainingRetagSuggestions.length === 0 ||
+      isBusy
+    ) {
+      return;
+    }
     setActionError(null);
     if (onApplyRetagSuggestions) {
-      onApplyRetagSuggestions(remainingRetagSuggestions);
+      onApplyRetagSuggestions(selectedRemainingRetagSuggestions);
       setAppliedNotice(
-        t('appliedRetagNotice', { count: String(remainingRetagSuggestions.length) }),
+        t('appliedRetagNotice', { count: String(selectedRemainingRetagSuggestions.length) }),
       );
       return;
     }
@@ -503,9 +599,16 @@ export function ProjectBoqVyAdvisorCard({
   };
 
   const handleConfirmBatchAssign = () => {
-    if (!canWrite || !activeResult || remainingRetagSuggestions.length === 0 || isSaving) return;
+    if (
+      !canWrite ||
+      !activeResult ||
+      selectedRemainingRetagSuggestions.length === 0 ||
+      isBusy
+    ) {
+      return;
+    }
     setActionError(null);
-    batchAssignMutation.mutate(remainingRetagSuggestions);
+    batchAssignMutation.mutate(selectedRemainingRetagSuggestions);
   };
 
   return (
@@ -668,71 +771,81 @@ export function ProjectBoqVyAdvisorCard({
             )}
           </div>
 
-          {activeResult.mode === 'starter' && activeResult.starterRows.length > 0 && (
+          {activeResult.mode === 'starter' && editableStarterRows.length > 0 && (
             <div className="space-y-2" data-testid="project-boq-vy-starter-section">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h4 className="text-xs font-semibold text-muted-foreground">
-                  {t('starterTableHeading', { count: String(activeResult.starterRows.length) })}
+                  {t('starterTableHeading', { count: String(editableStarterRows.length) })}
                 </h4>
                 <Button
                   type="button"
                   size="sm"
                   variant="default"
                   className="min-h-11 shrink-0 px-3"
-                  disabled={!canWrite || disabled || isSaving || starterSaved}
+                  disabled={!canWrite || disabled || isBusy || starterSaved}
                   onClick={handleApplyStarter}
                   data-testid="project-boq-vy-apply-starter"
                 >
-                  {t('applyStarterBtn', { count: String(activeResult.starterRows.length) })}
+                  {t('applyStarterBtn', { count: String(editableStarterRows.length) })}
                 </Button>
               </div>
               {pendingConfirm === 'starter' && (
                 <div
                   role="region"
                   aria-label={t('confirmStarterTitle', {
-                    count: String(activeResult.starterRows.length),
+                    count: String(editableStarterRows.length),
                   })}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs"
+                  className="space-y-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs"
                   data-testid="project-boq-vy-confirm-starter"
                 >
-                  <span className="font-medium text-foreground">
-                    {t('confirmStarterTitle', {
-                      count: String(activeResult.starterRows.length),
-                    })}
-                  </span>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="default"
-                      className="min-h-11 px-3"
-                      disabled={isSaving}
-                      onClick={handleConfirmSaveStarter}
-                      data-testid="project-boq-vy-confirm-starter-btn"
+                  {isAllZeroStarterRows(editableStarterRows) && (
+                    <p
+                      className="text-warning font-medium"
+                      data-testid="project-boq-vy-zero-amount-warning"
                     >
-                      {isSaving
-                        ? t('savingBtn')
-                        : t('confirmStarterBtn', {
-                            count: String(activeResult.starterRows.length),
-                          })}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      className="min-h-11 px-3"
-                      disabled={isSaving}
-                      onClick={() => setPendingConfirm(null)}
-                      data-testid="project-boq-vy-cancel-confirm"
-                    >
-                      {t('cancelConfirmBtn')}
-                    </Button>
+                      {t('zeroAmountWarning')}
+                    </p>
+                  )}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium text-foreground">
+                      {t('confirmStarterTitle', {
+                        count: String(editableStarterRows.length),
+                      })}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="default"
+                        className="min-h-11 px-3"
+                        disabled={!canWrite || isBusy}
+                        onClick={handleConfirmSaveStarter}
+                        data-testid="project-boq-vy-confirm-starter-btn"
+                      >
+                        {isSaving
+                          ? t('savingBtn')
+                          : t('confirmStarterBtn', {
+                              count: String(editableStarterRows.length),
+                            })}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="min-h-11 px-3"
+                        disabled={isBusy}
+                        onClick={() => setPendingConfirm(null)}
+                        data-testid="project-boq-vy-cancel-confirm"
+                      >
+                        {t('cancelConfirmBtn')}
+                      </Button>
+                    </div>
                   </div>
                 </div>
               )}
               <div className="rounded-lg border border-border bg-background/80">
                 <Table
-                  className="min-w-[640px] text-xs"
+                  className="min-w-[680px] text-xs"
                   container={{
                     tabIndex: 0,
                     role: 'region',
@@ -756,16 +869,33 @@ export function ProjectBoqVyAdvisorCard({
                       <TableHead className="px-3 py-2 text-xs font-medium">
                         {t('colRationale')}
                       </TableHead>
+                      {canEditStarterInline && (
+                        <TableHead className="px-3 py-2 text-xs font-medium">
+                          {t('colAction')}
+                        </TableHead>
+                      )}
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {activeResult.starterRows.map((row) => (
+                    {editableStarterRows.map((row) => (
                       <TableRow key={row.code} className="align-top">
                         <TableCell className="px-3 py-2 font-mono font-medium whitespace-nowrap">
                           {row.code}
                         </TableCell>
                         <TableCell className="px-3 py-2 whitespace-normal font-medium text-foreground">
-                          {row.name}
+                          {canEditStarterInline ? (
+                            <Input
+                              value={row.name}
+                              aria-label={t('editNameLabel', { code: row.code })}
+                              className="h-9 min-w-[160px] text-xs"
+                              data-testid={`project-boq-vy-starter-name-${row.code}`}
+                              onChange={(e) =>
+                                handleStarterRowChange(row.code, 'name', e.target.value)
+                              }
+                            />
+                          ) : (
+                            row.name
+                          )}
                         </TableCell>
                         <TableCell className="px-3 py-2 whitespace-nowrap">
                           <Badge variant="outline" className="text-xs">
@@ -773,10 +903,34 @@ export function ProjectBoqVyAdvisorCard({
                           </Badge>
                         </TableCell>
                         <TableCell className="px-3 py-2 whitespace-nowrap text-muted-foreground">
-                          {row.unit ?? '-'}
+                          {canEditStarterInline ? (
+                            <Input
+                              value={row.unit ?? ''}
+                              aria-label={t('editUnitLabel', { code: row.code })}
+                              className="h-9 w-20 text-xs"
+                              data-testid={`project-boq-vy-starter-unit-${row.code}`}
+                              onChange={(e) =>
+                                handleStarterRowChange(row.code, 'unit', e.target.value)
+                              }
+                            />
+                          ) : (
+                            (row.unit ?? '-')
+                          )}
                         </TableCell>
                         <TableCell className="px-3 py-2 text-right whitespace-nowrap tabular-nums font-medium">
-                          {formatMoneyAmount(row.plannedAmount, currency, locale)}
+                          {canEditStarterInline ? (
+                            <Input
+                              value={row.plannedAmount}
+                              aria-label={t('editPlannedLabel', { code: row.code })}
+                              className="h-9 w-32 text-right font-mono text-xs tabular-nums"
+                              data-testid={`project-boq-vy-starter-amount-${row.code}`}
+                              onChange={(e) =>
+                                handleStarterRowChange(row.code, 'plannedAmount', e.target.value)
+                              }
+                            />
+                          ) : (
+                            formatMoneyAmount(row.plannedAmount, currency, locale)
+                          )}
                         </TableCell>
                         <TableCell className="px-3 py-2 text-right whitespace-nowrap tabular-nums text-muted-foreground">
                           {row.alertThresholdPct}%
@@ -784,6 +938,20 @@ export function ProjectBoqVyAdvisorCard({
                         <TableCell className="px-3 py-2 whitespace-normal text-muted-foreground">
                           {row.rationale}
                         </TableCell>
+                        {canEditStarterInline && (
+                          <TableCell className="px-3 py-2 whitespace-nowrap">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="min-h-11 px-2 text-xs text-muted-foreground"
+                              onClick={() => handleRemoveStarterRow(row.code)}
+                              data-testid={`project-boq-vy-remove-${row.code}`}
+                            >
+                              {t('removeRowBtn')}
+                            </Button>
+                          </TableCell>
+                        )}
                       </TableRow>
                     ))}
                   </TableBody>
@@ -807,24 +975,29 @@ export function ProjectBoqVyAdvisorCard({
                     variant="default"
                     className="min-h-11 shrink-0 px-3"
                     disabled={
-                      !canWrite || disabled || isSaving || remainingRetagSuggestions.length === 0
+                      !canWrite ||
+                      disabled ||
+                      isBusy ||
+                      selectedRemainingRetagSuggestions.length === 0
                     }
                     onClick={handleApplyRetag}
                     data-testid="project-boq-vy-apply-retag"
                   >
                     {t('applyRetagBtn', {
-                      count: String(remainingRetagSuggestions.length),
+                      count: String(selectedRemainingRetagSuggestions.length),
                     })}
                   </Button>
                 )}
               </div>
-              {pendingConfirm === 'retag' && remainingRetagSuggestions.length > 0 && (
+              {pendingConfirm === 'retag' && selectedRemainingRetagSuggestions.length > 0 && (
                 <div
                   role="region"
                   aria-label={t('confirmRetagTitle', {
-                    count: String(remainingRetagSuggestions.length),
+                    count: String(selectedRemainingRetagSuggestions.length),
                     lines: String(
-                      new Set(remainingRetagSuggestions.map((s) => s.suggestedBudgetLineId)).size,
+                      new Set(
+                        selectedRemainingRetagSuggestions.map((s) => s.suggestedBudgetLineId),
+                      ).size,
                     ),
                   })}
                   className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs"
@@ -832,9 +1005,11 @@ export function ProjectBoqVyAdvisorCard({
                 >
                   <span className="font-medium text-foreground">
                     {t('confirmRetagTitle', {
-                      count: String(remainingRetagSuggestions.length),
+                      count: String(selectedRemainingRetagSuggestions.length),
                       lines: String(
-                        new Set(remainingRetagSuggestions.map((s) => s.suggestedBudgetLineId)).size,
+                        new Set(
+                          selectedRemainingRetagSuggestions.map((s) => s.suggestedBudgetLineId),
+                        ).size,
                       ),
                     })}
                   </span>
@@ -844,14 +1019,14 @@ export function ProjectBoqVyAdvisorCard({
                       size="sm"
                       variant="default"
                       className="min-h-11 px-3"
-                      disabled={!canWrite || isSaving}
+                      disabled={!canWrite || isBusy}
                       onClick={handleConfirmBatchAssign}
                       data-testid="project-boq-vy-confirm-retag-btn"
                     >
                       {isSaving
                         ? t('savingBtn')
                         : t('confirmRetagBtn', {
-                            count: String(remainingRetagSuggestions.length),
+                            count: String(selectedRemainingRetagSuggestions.length),
                           })}
                     </Button>
                     <Button
@@ -859,7 +1034,7 @@ export function ProjectBoqVyAdvisorCard({
                       size="sm"
                       variant="outline"
                       className="min-h-11 px-3"
-                      disabled={isSaving}
+                      disabled={isBusy}
                       onClick={() => setPendingConfirm(null)}
                       data-testid="project-boq-vy-cancel-confirm"
                     >
@@ -876,7 +1051,7 @@ export function ProjectBoqVyAdvisorCard({
               ) : (
                 <div className="rounded-lg border border-border bg-background/80">
                   <Table
-                    className="min-w-[640px] text-xs"
+                    className="min-w-[680px] text-xs"
                     container={{
                       tabIndex: 0,
                       role: 'region',
@@ -885,6 +1060,9 @@ export function ProjectBoqVyAdvisorCard({
                   >
                     <TableHeader>
                       <TableRow className="bg-muted/40 text-muted-foreground">
+                        <TableHead className="px-3 py-2 text-xs font-medium">
+                          {t('colSelect')}
+                        </TableHead>
                         <TableHead className="px-3 py-2 text-xs font-medium">
                           {t('colItemKind')}
                         </TableHead>
@@ -906,33 +1084,53 @@ export function ProjectBoqVyAdvisorCard({
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {activeResult.retagSuggestions.map((s) => (
-                        <TableRow key={`${s.itemKind}:${s.itemId}`} className="align-top">
-                          <TableCell className="px-3 py-2 whitespace-nowrap">
-                            <Badge variant="outline" className="text-xs">
-                              {t(ITEM_KIND_KEYS[s.itemKind])}
-                            </Badge>
-                          </TableCell>
-                          <TableCell className="px-3 py-2 whitespace-normal font-medium text-foreground">
-                            {s.itemLabel}
-                          </TableCell>
-                          <TableCell className="px-3 py-2 text-right whitespace-nowrap tabular-nums">
-                            {formatMoneyAmount(s.itemAmount, currency, locale)}
-                          </TableCell>
-                          <TableCell className="px-3 py-2 whitespace-normal">
-                            <span className="font-mono font-medium">{s.suggestedBudgetLineCode}</span>{' '}
-                            <span className="text-muted-foreground">{s.suggestedBudgetLineName}</span>
-                          </TableCell>
-                          <TableCell className="px-3 py-2 whitespace-nowrap">
-                            <Badge variant={confidenceVariant(s.confidence)} className="text-xs">
-                              {t(`confidence.${s.confidence}`)}
-                            </Badge>
-                          </TableCell>
-                          <TableCell className="px-3 py-2 whitespace-normal text-muted-foreground">
-                            {s.reason}
-                          </TableCell>
-                        </TableRow>
-                      ))}
+                      {activeResult.retagSuggestions.map((s) => {
+                        const rowKey = `${s.itemKind}:${s.itemId}`;
+                        const isDone = completedRetagKeys.has(rowKey);
+                        const isChecked = selectedRetagKeys.has(rowKey) && !isDone;
+                        return (
+                          <TableRow key={rowKey} className="align-top">
+                            <TableCell className="px-3 py-2 whitespace-nowrap">
+                              <Checkbox
+                                checked={isChecked}
+                                disabled={!canWrite || disabled || isBusy || isDone}
+                                aria-label={t('selectSuggestionLabel', { item: s.itemLabel })}
+                                data-testid={`project-boq-vy-retag-check-${s.itemId}`}
+                                onCheckedChange={(nextChecked) =>
+                                  handleToggleRetagSelection(rowKey, nextChecked === true)
+                                }
+                              />
+                            </TableCell>
+                            <TableCell className="px-3 py-2 whitespace-nowrap">
+                              <Badge variant="outline" className="text-xs">
+                                {t(ITEM_KIND_KEYS[s.itemKind])}
+                              </Badge>
+                            </TableCell>
+                            <TableCell className="px-3 py-2 whitespace-normal font-medium text-foreground">
+                              {s.itemLabel}
+                            </TableCell>
+                            <TableCell className="px-3 py-2 text-right whitespace-nowrap tabular-nums">
+                              {formatMoneyAmount(s.itemAmount, currency, locale)}
+                            </TableCell>
+                            <TableCell className="px-3 py-2 whitespace-normal">
+                              <span className="font-mono font-medium">
+                                {s.suggestedBudgetLineCode}
+                              </span>{' '}
+                              <span className="text-muted-foreground">
+                                {s.suggestedBudgetLineName}
+                              </span>
+                            </TableCell>
+                            <TableCell className="px-3 py-2 whitespace-nowrap">
+                              <Badge variant={confidenceVariant(s.confidence)} className="text-xs">
+                                {t(`confidence.${s.confidence}`)}
+                              </Badge>
+                            </TableCell>
+                            <TableCell className="px-3 py-2 whitespace-normal text-muted-foreground">
+                              {s.reason}
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
                     </TableBody>
                   </Table>
                 </div>

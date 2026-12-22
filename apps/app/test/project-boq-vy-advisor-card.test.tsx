@@ -454,10 +454,12 @@ describe('ProjectBoqVyAdvisorCard (#11828, Wave 37A Slice 3)', () => {
       );
     });
 
-    // Run Starter -> Apply opens explicit confirmation (no write yet) -> Confirm writes via bulkUpsert.
+    // Run Starter -> inline edit & remove controls exist before saving -> Apply opens explicit confirmation -> Confirm writes via bulkUpsert.
     await act(async () => {
       clickNode(findByTestId(container, 'project-boq-vy-run-starter')!);
     });
+    expect(findByTestId(container, 'project-boq-vy-starter-amount-BOQ-01')).not.toBeNull();
+    expect(findByTestId(container, 'project-boq-vy-remove-BOQ-02')).not.toBeNull();
     await act(async () => {
       clickNode(findByTestId(container, 'project-boq-vy-apply-starter')!);
     });

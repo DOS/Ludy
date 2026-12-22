@@ -478,6 +478,27 @@ describe('project-boq-advisor (#11828, Wave 37A Slice 3)', () => {
       ],
     };
     expect(verifyProjectBoqAdvisorOutput(withinRemaining, partiallyAllocatedInput)).not.toBeNull();
+
+    // Dimensional units (m2, m3) and milestone phrases ("Giai doan 2") pass numeric grounding cleanly.
+    const dimensionalInput = makeStarterInput({
+      milestoneNames: ['Giai doan 2 - Lap dat'],
+      taskTitles: ['Thi cong san 3 tang'],
+    });
+    const dimensionalOut: ProjectBoqAdvisorAiOutput = {
+      ...valid,
+      starterRows: [
+        {
+          ...valid.starterRows[0]!,
+          name: 'Giai doan 2 - Lap dat vat tu',
+          unit: 'm2',
+        },
+        {
+          ...valid.starterRows[1]!,
+          unit: 'm3',
+        },
+      ],
+    };
+    expect(verifyProjectBoqAdvisorOutput(dimensionalOut, dimensionalInput)).not.toBeNull();
   });
 
   it('enforces server-side allowlist ID intersection and fail-closed security guards in variance_retag mode', () => {
