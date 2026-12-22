@@ -106,6 +106,11 @@ function formatMoney(value: string | DecimalValue | null | undefined): string {
   return canonical(value instanceof Decimal ? value : money(value));
 }
 
+function formatOptionalMoney(value: string | DecimalValue | null | undefined): string | null {
+  if (value === null || value === undefined || value === '') return null;
+  return canonical(value instanceof Decimal ? value : money(value));
+}
+
 const zDateIdCursor = z.strictObject({
   d: z.string().min(1).max(64),
   id: z.uuid(),
@@ -717,7 +722,7 @@ export const partnerTaxSnapshotsList = defineQuery({
       id: string;
       tax_type: PartnerTaxType;
       period: string;
-      taxable_base: string;
+      taxable_base: string | null;
       output_tax: string;
       input_tax: string;
       net_payable: string;
@@ -760,7 +765,7 @@ export const partnerTaxSnapshotsList = defineQuery({
           lb.id,
           'vat'::text AS tax_type,
           lb.period,
-          '0'::text AS taxable_base,
+          NULLIF(lb.brief_snapshot #>> '{vat,taxableBase}', '') AS taxable_base,
           COALESCE(NULLIF(lb.brief_snapshot #>> '{vat,outputVat}', ''), '0') AS output_tax,
           COALESCE(NULLIF(lb.brief_snapshot #>> '{vat,inputVat}', ''), '0') AS input_tax,
           COALESCE(NULLIF(lb.brief_snapshot #>> '{vat,payable}', ''), '0') AS net_payable,
@@ -773,7 +778,7 @@ export const partnerTaxSnapshotsList = defineQuery({
           lb.id,
           'cit'::text AS tax_type,
           lb.period,
-          '0'::text AS taxable_base,
+          NULLIF(lb.brief_snapshot #>> '{cit,taxableBase}', '') AS taxable_base,
           COALESCE(NULLIF(lb.brief_snapshot #>> '{cit,estimatedQuarter}', ''), '0') AS output_tax,
           '0'::text AS input_tax,
           COALESCE(NULLIF(lb.brief_snapshot #>> '{cit,payable}', ''), '0') AS net_payable,
@@ -811,7 +816,7 @@ export const partnerTaxSnapshotsList = defineQuery({
         taxType: r.tax_type,
         period: r.period,
         currency,
-        taxableBase: formatMoney(r.taxable_base),
+        taxableBase: formatOptionalMoney(r.taxable_base),
         outputTax: formatMoney(r.output_tax),
         inputTax: formatMoney(r.input_tax),
         netPayable: formatMoney(r.net_payable),
