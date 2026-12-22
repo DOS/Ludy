@@ -55,6 +55,7 @@ describe('reply-item-check (#6821)', () => {
     expect(detectStockAvailabilityPromise('Dạ đảm bảo có đủ hàng cho anh nhé')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Dạ đảm bảo với anh là còn hàng ạ')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Dạ đảm bảo bên em còn hàng ạ')).not.toBeNull();
+    expect(detectStockAvailabilityPromise('Đảm bảo bên em có hàng cho anh ạ')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Chắc chắn Cà phê Arabica 500g còn hàng ạ')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Còn hàng chắc chắn ạ')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Chắc chắn là còn hàng ạ')).not.toBeNull();
@@ -633,17 +634,52 @@ describe('reply-item-check (#6821)', () => {
     expect(forwardSwappedPrice.status).toBe('mismatch');
     expect(forwardSwappedPrice.unmatched).toEqual(['250.000đ']);
 
-    // 18. Ordinary non-item replies (business hours, `14h30`, `5km`, `1900 1234` hotline, bank account) are NOT blocked in orgs with active stock items.
+    // 18. Ordinary non-item replies (business hours, `14h30`, `5km`, `1900 1234` hotline, bank account, order confirmations)
+    // are NOT blocked in orgs with active stock items.
     for (const ordinaryMsg of [
       'Dạ shop mở cửa từ 8h đến 21h ạ.',
       'Hẹn anh 14h30 nhé.',
       'Shop cách trung tâm 5km ạ.',
       'Anh gọi hotline 1900 1234 giúp shop ạ.',
       'Anh chuyển khoản vào STK 0123456789 giúp em ạ.',
+      'Shop đã nhận đơn 2 hộp của anh ạ.',
     ]) {
       const res = await evaluateReplyItemGrounding(ordinaryMsg, undefined, fullCatalogQuery);
       expect(res.checkStatus, ordinaryMsg).toBe('not_applicable');
       expect(res.blocked, ordinaryMsg).toBe(false);
+    }
+
+    const orderConfirmCited = checkReplyItemFigures('Anh đặt 2 túi Cà phê Arabica 500g, giá 250.000đ/túi ạ.', [COFFEE]);
+    expect(orderConfirmCited.status).toBe('verified');
+    expect(orderConfirmCited.checkedCount).toBe(1);
+
+    // 19. Trailing number modifiers (`1 triệu rưỡi`, `1 triệu hai trăm nghìn`, `1 triệu 5`, `2 chục túi`),
+    // uncued spelled-out money/stock ("Giá <item> là hai trăm nghìn", "chỉ hai trăm nghìn một túi", "Cốc hiện còn hai mươi ạ"),
+    // "có hàng" at zero stock, "giá Zalo 199.000 đồng", and total + per-unit forms all fail closed.
+    const millionItem: VerifiedReplyItemSource = { ...COFFEE, onHand: '2', lastSoldPrice: '1000000' };
+    for (const modPhrase of [
+      'Cà phê Arabica 500g giá 1 triệu rưỡi ạ.',
+      'Cà phê Arabica 500g giá 1 triệu hai trăm nghìn ạ.',
+      'Cà phê Arabica 500g giá 1 triệu 5 ạ.',
+      'Cà phê Arabica 500g còn 2 chục túi ạ.',
+    ]) {
+      const res = checkReplyItemFigures(modPhrase, [millionItem]);
+      expect(res.status, modPhrase).toBe('mismatch');
+    }
+
+    for (const [phrase, cid] of [
+      ['Giá Cà phê Arabica 500g là hai trăm nghìn ạ', COFFEE_ID],
+      ['Cà phê Arabica 500g chỉ hai trăm nghìn một túi ạ', COFFEE_ID],
+      ['Cốc hiện còn hai mươi ạ', CUP_ID],
+      ['Cốc hiện đang có hàng ạ', CUP_ID],
+      ['Cà phê Arabica 500g giá Zalo 199.000 đồng ạ', COFFEE_ID],
+      ['Cà phê Arabica 500g tổng cộng 199k/1 túi ạ', COFFEE_ID],
+      ['Cà phê Arabica 500g tổng cộng 199.000đ một túi ạ', COFFEE_ID],
+      ['Cà phê Arabica 500g tổng cộng 199.000 đ/túi ạ', COFFEE_ID],
+    ] as const) {
+      const res = await evaluateReplyItemGrounding(phrase, [cid], fullCatalogQuery);
+      expect(res.checkStatus, phrase).toBe('mismatch');
+      expect(res.blocked, phrase).toBe(true);
     }
   });
 });

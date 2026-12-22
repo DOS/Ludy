@@ -65,21 +65,27 @@ const CLOCK_TIME_RE = /(?<![\p{L}\p{N}_-])(?:[01]?\d|2[0-3]):[0-5]\d(?:\s*(?:am|
 const VN_CLOCK_TIME_RE =
   /(?<![\p{L}\p{N}_-])(?:[01]?\d|2[0-3])\s*(?:h|giờ|gio)(?:[0-5]\d(?:p|phút|phut)?)?(?:\s*[-–]\s*(?:[01]?\d|2[0-3])\s*(?:h|giờ|gio)(?:[0-5]\d(?:p|phút|phut)?)?)?(?![\p{L}\p{N}_])/giu;
 const VN_PHONE_RE = /(?<![\p{L}\p{N}_])(?:\+84|84|0)(?:[35789])(?:[.\s-]?\d){8}(?![\p{L}\p{N}_])/gu;
-const VN_HOTLINE_SHORT_RE = /(?<![\p{L}\p{N}_])1[89]00[\s.-]?\d{4,6}(?![\p{L}\p{N}_])/gu;
+const VN_HOTLINE_SHORT_RE =
+  /(?<![\p{L}\p{N}_])1[89]00[\s.-]?\d{4,6}(?![\p{L}\p{N}_]|\s*(?:k|tr|triệu|trieu|nghìn|nghin|ngàn|ngan|tỷ|ty|đồng|dong|vnđ|vnd|usd|eur|đ|₫|\$|\/))/giu;
+// Require >= 9 digits without thousands-grouping dots and forbid any trailing currency/money/per-unit cue
+// so phrases like "giá Zalo 199.000 đồng" are never masked as a phone or account number.
 const CUED_HOTLINE_OR_ACCOUNT_RE =
-  /(?<![\p{L}\p{N}_])(?:hotline|tổng\s+đài|tong\s+dai|sđt|sdt|điện\s+thoại|dien\s+thoai|tel|phone|zalo|stk|số\s+tài\s+khoản|so\s+tai\s+khoan|tài\s+khoản|tai\s+khoan|account(?:\s+no\.?|\s+number)?|mst|mã\s+số\s+thuế|ma\s+so\s+thue)\s*[:#-]?\s*(?:\+?\d[\d.\s-]{4,24}\d)(?![\p{L}\p{N}_])/giu;
+  /(?<![\p{L}\p{N}_])(?:hotline|tổng\s+đài|tong\s+dai|sđt|sdt|điện\s+thoại|dien\s+thoai|tel|phone|zalo|stk|số\s+tài\s+khoản|so\s+tai\s+khoan|tài\s+khoản|tai\s+khoan|account(?:\s+no\.?|\s+number)?|mst|mã\s+số\s+thuế|ma\s+so\s+thue)\s*[:#-]?\s*(?:\+?\d(?:[\s-]?\d){8,23})(?![\p{L}\p{N}_.,]|\s*(?:k|tr|triệu|trieu|nghìn|nghin|ngàn|ngan|tỷ|ty|đồng|dong|vnđ|vnd|usd|eur|đ|₫|\$|\/))/giu;
 const REF_CODE_RE = /(?<![\p{L}\p{N}_])(?:#\d{2,10}|(?:BG|DH|SO|HD|INV|QT|SKU|PO)[-/]\d[\dA-Za-z-]{1,24})(?![\p{L}\p{N}_])/giu;
 const HAS_VI_DIACRITICS_RE = /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]/i;
 
 const RECIPIENT_GAP_FOLDED = '(?:(?:voi|cho)\\s+(?:anh|chi|ban|khach|quy\\s+khach|em)\\s+)?';
 const RECIPIENT_GAP_DIACRITIC = '(?:(?:với|voi|cho)\\s+(?:anh|chị|chi|bạn|ban|khách|khach|quý\\s+khách|quy\\s+khach|em)\\s+)?';
-const NON_DURATION_QTY_FOLDED = '\\d+(?:[.,]\\d+)?(?!\\s*(?:ngay|gio|phut|tuan|thang|nam|days?|hours?|mins?|minutes?|weeks?|months?|years?)\\b)';
+// Negative lookahead includes `\d` and `[.,]\d` so `\d+` cannot backtrack from `12` to `1` before `thang`.
+const NON_DURATION_QTY_FOLDED =
+  '\\d+(?:[.,]\\d+)?(?!\\d|[.,]\\d|\\s*(?:ngay|gio|phut|tuan|thang|nam|days?|hours?|mins?|minutes?|weeks?|months?|years?)\\b)';
+// Exclude "sản phẩm" (`san pham`), "sản xuất" (`san xuat`), and non-stock nouns when matching folded `san`.
+const SAN_STOCK_WORD_FOLDED = 'san\\b(?!\\s+(?:pham|xuat|nha|bay|van\\s+dong|choi|khau|nhan\\s+vien|tu\\s+van|lich|mau|file|ban\\s+ve|video|hinh|anh)\\b)';
 
 // Unambiguous stock-availability or quantity-guarantee phrases (always checked on diacritic-folded text).
-// Trailing word boundaries prevent matching "có sản phẩm" (`san` prefix) and duration lookahead excludes "có 12 tháng bảo hành".
 const UNAMBIGUOUS_STOCK_PROMISE_PATTERNS: readonly RegExp[] = [
   new RegExp(
-    `\\b(?:dam\\s+bao|cam\\s+ket|chac\\s+chan|bao\\s+dam|khang\\s+dinh)\\s+${RECIPIENT_GAP_FOLDED}(?:(?:la|rang)\\s+)?(?:van\\s+|se\\s+|luon\\s+)?(?:con\\s+(?:(?:hang|san|so\\s+luong)\\b|${NON_DURATION_QTY_FOLDED})|(?:co\\s+du|co|du)\\s+(?:(?:hang|san|so\\s+luong)\\b|${NON_DURATION_QTY_FOLDED}))`,
+    `\\b(?:dam\\s+bao|cam\\s+ket|chac\\s+chan|bao\\s+dam|khang\\s+dinh)\\s+${RECIPIENT_GAP_FOLDED}(?:(?:la|rang)\\s+)?(?:van\\s+|se\\s+|luon\\s+)?(?:con\\s+(?:(?:hang|so\\s+luong)\\b|${SAN_STOCK_WORD_FOLDED}|${NON_DURATION_QTY_FOLDED})|(?:co\\s+du|co|du)\\s+(?:(?:hang|so\\s+luong)\\b|${SAN_STOCK_WORD_FOLDED}|${NON_DURATION_QTY_FOLDED}))`,
     'gi',
   ),
   /\bluon\s+(?:con|co\s+san|co\s+du)\s+(?:hang|so\s+luong)\b/gi,
@@ -92,10 +98,11 @@ const UNAMBIGUOUS_STOCK_PROMISE_PATTERNS: readonly RegExp[] = [
 ];
 
 // Clause-level bidirectional promise detection (catches subjects between verb and availability such as
-// "Dạ đảm bảo bên em còn hàng ạ", "Chắc chắn Cà phê Arabica 500g còn hàng ạ", and reversed "Còn hàng chắc chắn ạ").
+// "Dạ đảm bảo bên em còn hàng ạ", "Đảm bảo bên em có hàng", "Chắc chắn Cà phê Arabica 500g còn hàng ạ",
+// and reversed "Còn hàng chắc chắn ạ").
 const PROMISE_VERB_IN_CLAUSE_RE = /\b(?:dam\s+bao|cam\s+ket|chac\s+chan|bao\s+dam|khang\s+dinh|guaranteed|definitely|certainly|100%)\b/gi;
 const AVAILABILITY_IN_CLAUSE_RE = new RegExp(
-  `\\b(?:con\\s+hang|co\\s+san(?:\\s+hang)?|co\\s+du\\s+hang|san\\s+hang|in\\s+stock|on\\s+hand|con\\s+${NON_DURATION_QTY_FOLDED})\\b`,
+  `\\b(?:con\\s+hang\\b|co\\s+hang\\b|co\\s+${SAN_STOCK_WORD_FOLDED}(?:\\s+hang\\b)?|co\\s+du\\s+hang\\b|san\\s+hang\\b|in\\s+stock\\b|on\\s+hand\\b|con\\s+${NON_DURATION_QTY_FOLDED})`,
   'gi',
 );
 
@@ -117,28 +124,40 @@ const NEGATION_BEFORE_PROMISE_RE =
 const CONDITIONAL_OR_QUESTION_BEFORE_STOCK_RE =
   /(?:^|[\s,;.\n!?])(?:neu|khi|if|when|whether|lieu)\s+(?:[^,;.\n!?]{0,18}\s)?$/i;
 
-// Qualitative availability claims checked against `onHand > 0` ("còn hàng", "có sẵn", "sẵn hàng", "in stock", "on hand",
-// plus diacritic-strict bare "vẫn còn ạ" / "còn nhiều ạ").
+// Qualitative availability claims checked against `onHand > 0` ("còn hàng", "có hàng", "có sẵn", "sẵn hàng",
+// "in stock", "on hand", plus diacritic-strict bare "vẫn còn ạ" / "còn nhiều ạ").
 const IN_STOCK_CLAIM_RE =
-  /(?<![\p{L}\p{N}_])(?:còn\s+hàng|con\s+hang|có\s+sẵn(?:\s+hàng)?|co\s+san(?:\s+hang)?|sẵn\s+hàng|san\s+hang|đang\s+sẵn(?:\s+hàng)?|dang\s+san(?:\s+hang)?|in\s+stock|on\s+hand)(?![\p{L}\p{N}_])/giu;
+  /(?<![\p{L}\p{N}_])(?:còn\s+hàng|con\s+hang|có\s+hàng|co\s+hang|có\s+sẵn(?:\s+hàng)?|co\s+san(?:\s+hang)?|sẵn\s+hàng|san\s+hang|đang\s+sẵn(?:\s+hàng)?|dang\s+san(?:\s+hang)?|in\s+stock|on\s+hand)(?![\p{L}\p{N}_])/giu;
 const BARE_IN_STOCK_DIACRITIC_RE =
   /(?<![\p{L}\p{N}_])(?:(?:hiện|đang|vẫn)\s+)?còn(?:\s+(?:nhiều|rất\s+nhiều|ít|một\s+ít))?(?=\s*(?:ạ|nhé|nha)(?![\p{L}\p{N}_])|\s*(?:[,;.\n!?]|$))/giu;
 
-// Spelled-out Vietnamese or English number words after a price or stock cue ("giá hai mươi nghìn", "giá hai trăm nghìn",
-// "giá mười lăm nghìn", "còn hai mươi túi", "còn mười hai cái", "price two hundred") that must fail closed rather than
-// silently passing with zero checked figures. Uses a single flat non-overlapping word list (linear-time, ReDoS-safe).
+// Spelled-out Vietnamese or English number words ("giá hai mươi nghìn", "hai trăm nghìn", "còn hai mươi túi",
+// "còn hai mươi ạ", "price two hundred") that must fail closed rather than silently passing with zero checked figures.
+// Uses flat non-overlapping word lists (linear-time, ReDoS-safe).
 const SPELLED_PRICE_CUE = '(?:giá(?:\\s+bán|\\s+hiện\\s+tại|\\s+gần\\s+nhất)?|gia(?:\\s+ban|\\s+hien\\s+tai)?|đơn\\s+giá|don\\s+gia|price|unit\\s+price)';
 const SPELLED_STOCK_CUE = '(?:hiện\\s+còn|hien\\s+con|đang\\s+còn|dang\\s+con|còn\\s+lại|con\\s+lai|còn|con|tồn\\s+kho|ton\\s+kho|tồn|ton|in\\s+stock|on\\s+hand)';
 const SPELLED_NUM_WORD =
   '(?:một|mot|mốt|hai|ba|bốn|bon|tư|tu|năm|nam|lăm|lam|sáu|sau|bảy|bay|tám|tam|chín|chin|mười|muoi|mươi|chục|chuc|trăm|tram|nghìn|nghin|ngàn|ngan|triệu|trieu|tỷ|ty|lẻ|le|linh|rưỡi|ruoi|củ|cu|xị|xi|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million)';
+const SPELLED_MONEY_MAGNITUDE = '(?:nghìn|nghin|ngàn|ngan|triệu|trieu|tỷ|ty|củ|cu|xị|xi|thousand|million)';
 const SPELLED_QTY_UNIT =
   '(?:cái|cai|chiếc|chiec|hộp|hop|thùng|thung|bộ|bo|túi|tui|chai|lon|gói|goi|cuộn|cuon|kg|g|gam|lít|lit|mét|met|sp|cặp|cap|đôi|doi|set|pcs|units?|items?|bags?|boxes?)';
 const SPELLED_PRICE_AMOUNT_RE = new RegExp(
   `(?<![\\p{L}\\p{N}_])${SPELLED_PRICE_CUE}\\s+(?:(?:là|la|khoảng|khoang|tầm|tam|chỉ|chi|is|about)\\s+)?${SPELLED_NUM_WORD}(?:\\s+${SPELLED_NUM_WORD}){1,7}(?:\\s+(?:đồng|dong|vnđ|vnd|usd|eur))?(?![\\p{L}\\p{N}_])`,
   'giu',
 );
+// Catches uncued spelled-out money runs containing a money magnitude ("hai trăm nghìn", "một triệu rưỡi") even when
+// an item name or connector separates the price cue from the spelled amount.
+const SPELLED_MONEY_ANYWHERE_RE = new RegExp(
+  `(?<![\\p{L}\\p{N}_])${SPELLED_NUM_WORD}(?:\\s+${SPELLED_NUM_WORD}){0,4}\\s+${SPELLED_MONEY_MAGNITUDE}(?:\\s+${SPELLED_NUM_WORD}){0,3}(?:\\s+(?:đồng|dong|vnđ|vnd|usd|eur))?(?![\\p{L}\\p{N}_])`,
+  'giu',
+);
 const SPELLED_STOCK_AMOUNT_RE = new RegExp(
   `(?<![\\p{L}\\p{N}_])${SPELLED_STOCK_CUE}\\s+(?:(?:khoảng|khoang|tầm|tam|chỉ|chi|gần|gan|hơn|hon|about)\\s+)?${SPELLED_NUM_WORD}(?:\\s+${SPELLED_NUM_WORD}){0,5}\\s+${SPELLED_QTY_UNIT}(?![\\p{L}\\p{N}_])`,
+  'giu',
+);
+// Catches unitless multi-word spelled stock counts ("Cốc hiện còn hai mươi ạ").
+const SPELLED_STOCK_UNITLESS_RE = new RegExp(
+  `(?<![\\p{L}\\p{N}_])${SPELLED_STOCK_CUE}\\s+(?:(?:khoảng|khoang|tầm|tam|chỉ|chi|gần|gan|hơn|hon|about)\\s+)?${SPELLED_NUM_WORD}(?:\\s+${SPELLED_NUM_WORD}){1,5}(?![\\p{L}\\p{N}_])`,
   'giu',
 );
 
@@ -208,6 +227,16 @@ const QUANTITY_UNITS = new Set([
 
 const PRICE_CONTEXT_BEFORE_RE = /(?:giá(?:\s+bán|\s+hiện\s+tại|\s+gần\s+nhất|\s+niêm\s+yết)?|gia(?:\s+ban|\s+hien\s+tai|\s+gan\s+nhat)?|đơn\s+giá|don\s+gia|price|unit\s+price)\s*(?:là|la|khoảng|khoang|tầm|tam|từ|tu|:)?\s*$/iu;
 const STOCK_CONTEXT_BEFORE_RE = /(?:hiện\s+còn|hien\s+con|đang\s+còn|dang\s+con|còn\s+lại|con\s+lai|còn|con|tồn\s+kho|ton\s+kho|tồn|ton|sẵn|san|in\s+stock|on\s+hand|kho\s+còn|kho\s+con)\s*(?:khoảng|khoang|tầm|tam|từ|tu|:)?\s*$/iu;
+// Customer order/purchase quantity cues ("Anh đặt 2 túi...", "Shop đã nhận đơn 2 hộp...") that represent
+// order quantities rather than on-hand stock counts unless a stock cue sits directly before the number.
+const ORDER_QTY_BEFORE_RE =
+  /(?<![\p{L}\p{N}_])(?:đặt|dat|lấy|lay|mua|order|đơn|don|giao|ship|gửi|gui|nhận\s+đơn|nhan\s+don|chốt|chot)(?:\s+(?:thêm|them|cho|hàng|hang|anh|chị|chi|bạn|ban|em)){0,2}\s*$/iu;
+// Trailing number-word or compound-digit modifiers right after a price or stock figure ("1 triệu rưỡi",
+// "1 triệu hai trăm nghìn", "1 triệu 5", "2 chục túi") that change the numeric value and must not verify on the prefix alone.
+const TRAILING_PRICE_MODIFIER_RE =
+  /^\s+(?:(?:rưỡi|ruoi|chục|chuc|trăm|tram|nghìn|nghin|ngàn|ngan|lẻ|le|linh|hai|ba|bốn|bon|tư|tu|năm|nam|lăm|lam|sáu|sau|bảy|bay|tám|tam|chín|chin|mười|muoi|mươi|hundred|thousand|half)(?![\p{L}\p{N}_])|(?:một|mot)\s+(?:trăm|tram|nghìn|nghin|ngàn|ngan|chục|chuc)(?![\p{L}\p{N}_])|\d{1,3}(?![\p{L}\p{N}_.,]))/iu;
+const TRAILING_STOCK_MODIFIER_RE =
+  /^\s+(?:rưỡi|ruoi|chục|chuc|trăm|tram|nghìn|nghin|ngàn|ngan|tá|ta|dozen|hundred|thousand)(?![\p{L}\p{N}_])/iu;
 
 const CURRENCY_PREFIX = '(?:vnđ|vnd|usd|eur|\\$|₫)';
 const NUMBER_CORE = '(?:-?\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?|-?\\d{1,3}(?:\\.\\d{3})+(?:,\\d+)?|-?\\d+(?:[.,]\\d+)?)';
@@ -697,11 +726,12 @@ function extractFiguresFromClause(
     const end = idx + raw.length;
     const before = cleaned.slice(Math.max(0, idx - 64), idx);
     const after = cleaned.slice(end, Math.min(cleaned.length, end + 32));
-    const nonItemMoneyContext = hasNonItemMoneyContext(before, after);
     const trailingCurrencyMatch = TRAILING_CURRENCY_RE.exec(after);
     const trailingCurrency = trailingCurrencyMatch ? currencyOfTag(trailingCurrencyMatch[1]) : null;
     const afterWithoutTrailingCur = trailingCurrencyMatch ? after.slice(trailingCurrencyMatch[0].length) : after;
     const perUnitAfter = extractPerUnitAfter(afterWithoutTrailingCur, itemUnits, itemUnitsFolded);
+    // Any explicit per-unit form (`/túi`, `/1 túi`, `một túi`, `đ/túi`) immediately disqualifies non-item fee/total exemption.
+    const nonItemMoneyContext = perUnitAfter === null && hasNonItemMoneyContext(before, afterWithoutTrailingCur);
 
     // Compound Vietnamese shorthand (e.g. `1tr5` = 1,500,000, `2k5` = 2,500).
     if (match.groups?.compLead && match.groups?.compMul && match.groups?.compFrac) {
@@ -749,6 +779,23 @@ function extractFiguresFromClause(
       suffixLower !== undefined &&
       (VND_CURRENCY_SUFFIXES.has(suffixLower) || suffixLower === 'usd' || suffixLower === 'eur' || suffixLower === '$');
     if (prefix !== undefined || mulScale !== undefined || isCurrencySuffix) {
+      // Fail closed if followed by a trailing number modifier ("1 triệu rưỡi", "1 triệu hai trăm nghìn", "1 triệu 5").
+      if (perUnitAfter === null && TRAILING_PRICE_MODIFIER_RE.test(afterWithoutTrailingCur)) {
+        out.push({
+          raw: `${raw}${TRAILING_PRICE_MODIFIER_RE.exec(afterWithoutTrailingCur)?.[0] ?? ''}`.trim(),
+          start: idx,
+          end,
+          kind: 'unrecognized',
+          candidates: [],
+          explicitCurrency: null,
+          explicitUnit: null,
+          nonItemMoneyContext: false,
+          thousandsGrouped,
+          largeBareNumber: false,
+          cueDriven: true,
+        });
+        continue;
+      }
       const explicitCurrency = currencyOfTag(prefix) ?? currencyOfTag(suffix) ?? trailingCurrency;
       const dropCommaDecimal = explicitCurrency === 'VND' || isCurrencySuffix;
       const base = tokenCandidates(numPart, dropCommaDecimal);
@@ -786,6 +833,9 @@ function extractFiguresFromClause(
       }
       const candidates = tokenCandidates(numPart, false);
       if (isItemUnit || QUANTITY_UNITS.has(suffixLower) || QUANTITY_UNITS.has(suffixFolded)) {
+        if (!STOCK_CONTEXT_BEFORE_RE.test(before) && ORDER_QTY_BEFORE_RE.test(before)) {
+          continue;
+        }
         out.push({
           raw,
           start: idx,
@@ -843,6 +893,25 @@ function extractFiguresFromClause(
 
     const isPriceBefore = PRICE_CONTEXT_BEFORE_RE.test(before);
     const isStockBefore = STOCK_CONTEXT_BEFORE_RE.test(before);
+
+    // Fail closed if followed by a Vietnamese quantity multiplier ("còn 2 chục túi", "còn 2 tá hộp", "2 trăm cái").
+    if (TRAILING_STOCK_MODIFIER_RE.test(after)) {
+      out.push({
+        raw: `${raw}${TRAILING_STOCK_MODIFIER_RE.exec(after)?.[0] ?? ''}`.trim(),
+        start: idx,
+        end,
+        kind: 'unrecognized',
+        candidates: [],
+        explicitCurrency: null,
+        explicitUnit: null,
+        nonItemMoneyContext: false,
+        thousandsGrouped,
+        largeBareNumber: false,
+        cueDriven: true,
+      });
+      continue;
+    }
+
     const candidates = tokenCandidates(numPart, isPriceBefore);
     if (candidates.length === 0) continue;
 
@@ -861,6 +930,10 @@ function extractFiguresFromClause(
         cueDriven: true,
       });
     } else if (isStockBefore || isUnitAfter) {
+      // Skip customer order quantities ("Anh đặt 2 túi...", "Shop đã nhận đơn 2 hộp...") unless a stock cue precedes the number.
+      if (!isStockBefore && isUnitAfter && ORDER_QTY_BEFORE_RE.test(before)) {
+        continue;
+      }
       out.push({
         raw,
         start: idx,
@@ -918,8 +991,9 @@ function extractFiguresFromClause(
     });
   }
 
-  // Catch spelled-out price/stock amounts (`giá hai mươi nghìn`, `còn hai mươi túi`) so they fail closed.
-  for (const spelledRe of [SPELLED_PRICE_AMOUNT_RE, SPELLED_STOCK_AMOUNT_RE]) {
+  // Catch spelled-out price/stock amounts (cued or uncued money magnitudes like "hai trăm nghìn", plus unitless
+  // multi-word stock counts like "hiện còn hai mươi") so they fail closed.
+  for (const spelledRe of [SPELLED_PRICE_AMOUNT_RE, SPELLED_MONEY_ANYWHERE_RE, SPELLED_STOCK_AMOUNT_RE, SPELLED_STOCK_UNITLESS_RE]) {
     for (const sp of cleaned.matchAll(spelledRe)) {
       const start = sp.index ?? 0;
       const end = start + sp[0].length;
