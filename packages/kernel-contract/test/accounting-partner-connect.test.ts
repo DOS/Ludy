@@ -57,7 +57,7 @@ describe('Partner scopes and duration contracts', () => {
       'finance:partner:doc-request',
       'finance:partner:propose',
     ]);
-    expect(PARTNER_OFFERED_SCOPES).toBe(PARTNER_SCOPE_IDS);
+    expect(PARTNER_OFFERED_SCOPES).toEqual(PARTNER_SCOPE_IDS);
     for (const scope of PARTNER_SCOPE_IDS) {
       expect(zPartnerScope.safeParse(scope).success).toBe(true);
     }
@@ -107,6 +107,7 @@ describe('Strict HTTPS and SSRF URL validation', () => {
     ['https://service.internal/connect', '.internal'],
     ['https://router.lan/connect', '.lan'],
     ['https://host.home.arpa/connect', '.home.arpa'],
+    ['https://home.arpa/connect', 'bare home.arpa'],
     ['https://metadata/computeMetadata/v1/', 'single-label host'],
     // IPv4 loopback, unspecified, CGNAT, link-local, RFC1918, multicast, broadcast
     ['https://127.0.0.1/connect', '127.0.0.1 loopback'],

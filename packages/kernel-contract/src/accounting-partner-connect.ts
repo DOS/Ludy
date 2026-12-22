@@ -19,7 +19,7 @@ export const PARTNER_SCOPE_IDS = [
   'finance:partner:propose',
 ] as const;
 
-export const PARTNER_OFFERED_SCOPES = PARTNER_SCOPE_IDS;
+export const PARTNER_OFFERED_SCOPES = [...PARTNER_SCOPE_IDS] as const;
 export const PARTNER_BASELINE_SCOPE = 'finance:partner:read' as const;
 export const PARTNER_WRITE_SCOPE_IDS = ['finance:partner:doc-request', 'finance:partner:propose'] as const;
 
@@ -42,7 +42,7 @@ export const PARTNER_URL_MAX_LENGTH = 2048;
 const IPV4_DOTTED_QUAD_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 const HOSTNAME_LABEL_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 const OPAQUE_CLIENT_ID_RE = /^[A-Za-z0-9._-]{1,256}$/;
-const PRIVATE_DOMAIN_SUFFIX_RE = /\.(localhost|local|internal|lan|home\.arpa)$/;
+const PRIVATE_DOMAIN_SUFFIX_RE = /(^|\.)(localhost|local|internal|lan|home\.arpa)$/;
 
 function parseIpv4Octets(host: string): [number, number, number, number] | null {
   const match = IPV4_DOTTED_QUAD_RE.exec(host);
