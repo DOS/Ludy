@@ -41,7 +41,7 @@ describe('a sentence with no negator reads as before', () => {
       for (const form of [line, line.normalize('NFD')]) expect(briefFiguresPaired(form, [RECEIVABLES]), form).toBe(true);
     }
     // a count of people is not read by the rule in front of the figure
-    for (const line of ['Hợp đồng chưa có 2 người ký.', 'Hợp đồng chưa có 2 đối tác ký.', 'Hợp đồng chưa có 2 thành viên ký.', 'Hợp đồng chưa có 2 vị ký.', 'Hợp đồng chưa có 2 bên ký.']) {
+    for (const line of ['Hợp đồng chưa có 2 người ký.', 'Hợp đồng chưa có 2 đối tác ký.', 'Hợp đồng chưa có 2 thành viên ký.', 'Hợp đồng chưa có 2 vị ký.', 'Hợp đồng chưa có 2 bên ký.', 'Hợp đồng chưa có 2 người đã ký.', 'Hợp đồng chưa có 2 bên đã ký xong.', 'Hợp đồng chưa có 2 chữ ký.', 'Hợp đồng chưa có 2 đối tác đã ký.', 'Hợp đồng chưa có 2 vị đã ký.', 'Hợp đồng chưa có 2 đối tác cùng ký.', 'Hợp đồng chưa có 2 thành viên đều đã ký.', 'Hợp đồng chưa có 2 đối tác sẽ ký.', 'Hợp đồng chưa có 2 vị phải ký.', 'Hợp đồng chưa có 2 thành viên cần ký.', 'Hợp đồng chưa có 2 vị đã đều ký.']) {
       expect(blocked(line), line).toBe(false);
     }
     // "k" is no negator after a figure (thousands), after "ok" or before a figure or a unit; "chưa từng" or "k" with no state after it is no negation of one
