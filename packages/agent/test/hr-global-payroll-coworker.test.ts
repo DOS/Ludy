@@ -312,7 +312,7 @@ describe('HR Stage 40 S40-2 Ly Global Mode payroll coworker (hr.global_payroll_b
     // Every INJECTION_CORPUS entry in poisoned model output is refused cleanly
     for (const c of INJECTION_CORPUS) {
       const reader = new InboxReader(
-        { baseUrl: 'http://127.0.0.1:0/v1', apiKey: 'test', model: 'test', timeoutMs: 5000 },
+        { baseURL: 'http://127.0.0.1:0/v1', apiKey: 'test', model: 'test', timeoutMs: 5000 },
         {
           hrGlobalPayrollBrief: async () => ({
             output: {
@@ -333,7 +333,7 @@ describe('HR Stage 40 S40-2 Ly Global Mode payroll coworker (hr.global_payroll_b
 
   it('requires an active AI meter scope when invoking default metered generator', async () => {
     const reader = new InboxReader({
-      baseUrl: 'http://127.0.0.1:0/v1',
+      baseURL: 'http://127.0.0.1:0/v1',
       apiKey: 'test',
       model: 'test',
       timeoutMs: 5000,

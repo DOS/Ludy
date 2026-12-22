@@ -174,7 +174,7 @@ export const contractorPayoutCreate = defineCommand({
         const globalCalc = computeGlobalContractorPayout({
           grossAmount: input.grossAmount,
           currency: tenant.base_currency,
-          withholdingMode: input.withholdingMode,
+          ...(input.withholdingMode !== undefined ? { withholdingMode: input.withholdingMode } : {}),
           withholdingFlatAmount: input.withholdingFlatAmount ?? null,
           withholdingRatePct: input.withholdingRatePct ?? null,
         });

@@ -112,6 +112,7 @@ suite('HR Stage 40 S40-2 Global payroll engines, multi-currency GL, PDF, CSV, Ly
     type: 'user' as const,
     userId,
     aal: 'aal1' as const,
+    sessionId: randomUUID(),
   });
   const asMfa = (userId: string) => ({
     type: 'user' as const,
@@ -423,7 +424,7 @@ suite('HR Stage 40 S40-2 Global payroll engines, multi-currency GL, PDF, CSV, Ly
         unionFee: '0',
         taxableIncome: '90.00',
         pit: '0',
-        funds: [{ fund: 'bhxh_huu_tri', employee: '10.00', employer: '0' }],
+        funds: [{ fund: 'retirement_death', employee: '10.00', employer: '0' }],
         note: 'Invalid VN insurance adjustment on global run',
       }),
     ).rejects.toMatchObject({ code: 'HR_ADJUST_FUNDS', status: 422 });
@@ -811,7 +812,7 @@ suite('HR Stage 40 S40-2 Global payroll engines, multi-currency GL, PDF, CSV, Ly
       legalEntityId: vn.legalEntityId,
       displayName: 'Nguyen Van Binh',
       bankCode: 'VCB',
-      accountNumber: '0123456789',
+      accountNumber: '190388442211',
       employment: {
         effectiveFrom: '2026-01-01',
         contractType: 'indefinite',
@@ -1076,7 +1077,21 @@ suite('HR Stage 40 S40-2 Global payroll engines, multi-currency GL, PDF, CSV, Ly
       fingerprint: vnSwitchSheet.fingerprint,
       acceptFlags: true,
     });
-    // Switch VND tenant from vn -> global after approval, then request & approve payment proposal.
+    // Post the approved VN run before switching the tenant pack and recording its payment voucher.
+    const vnSwitchPostReq = await vnSwitch.exec<{ proposalId: string }>(
+      vnSwitch.admin,
+      'kernel.proposal.request',
+      { command: 'finance.payroll_posting.record', input: { runId: vnSwitchRun.runId } },
+      asUser(vnSwitch.admin),
+    );
+    const vnSwitchPostInbox = await vnSwitch.query<{ revision: number }>(vnSwitch.owner, 'kernel.inbox.get', {
+      id: vnSwitchPostReq.proposalId,
+    });
+    await vnSwitch.exec(vnSwitch.owner, 'kernel.proposal.approve', {
+      id: vnSwitchPostReq.proposalId,
+      revision: vnSwitchPostInbox.revision,
+    });
+    // Switch VND tenant from vn -> global after posting, then request & approve payment proposal.
     await adminPool.query(
       `UPDATE ludy_kernel.tenant SET localization_pack = 'global' WHERE org_id = $1`,
       [vnSwitch.orgId],
@@ -1089,9 +1104,9 @@ suite('HR Stage 40 S40-2 Global payroll engines, multi-currency GL, PDF, CSV, Ly
         input: {
           runId: vnSwitchRun.runId,
           kind: 'net_pay',
-          type: 'cash_payment',
+          type: 'bank_debit',
           date: '2026-11-05',
-          cashAccount: '111',
+          cashAccount: '112',
         },
       },
       asUser(vnSwitch.admin),

@@ -396,34 +396,34 @@ function sanitizeNoEmDash(text: string): string {
   return text.replace(/[\u2013\u2014]/gu, '-');
 }
 
-function assertOnlyKeys(obj: unknown, allowed: ReadonlySet<string>, label: string): void {
+function assertOnlyKeys(obj: unknown, allowed: ReadonlySet<string>, _label: string): void {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
-    throw new PayrollPromptLeakError([`${label}:invalid_object`]);
+    throw new PayrollPromptLeakError();
   }
   for (const key of Object.keys(obj as Record<string, unknown>)) {
     if (!allowed.has(key)) {
-      throw new PayrollPromptLeakError([`${label}:unexpected_key:${key}`]);
+      throw new PayrollPromptLeakError();
     }
   }
 }
 
-function assertMonth(value: unknown, label: string): string {
+function assertMonth(value: unknown, _label: string): string {
   if (typeof value !== 'string' || !MONTH_RE.test(value)) {
-    throw new PayrollPromptLeakError([`${label}:invalid_month`]);
+    throw new PayrollPromptLeakError();
   }
   return value;
 }
 
-function assertCurrency(value: unknown, label: string): string {
+function assertCurrency(value: unknown, _label: string): string {
   if (typeof value !== 'string' || !CURRENCY_RE.test(value)) {
-    throw new PayrollPromptLeakError([`${label}:invalid_currency`]);
+    throw new PayrollPromptLeakError();
   }
   return value;
 }
 
-function assertDecimal(value: unknown, label: string): string {
+function assertDecimal(value: unknown, _label: string): string {
   if (typeof value !== 'string' || !DECIMAL_RE.test(value)) {
-    throw new PayrollPromptLeakError([`${label}:invalid_decimal`]);
+    throw new PayrollPromptLeakError();
   }
   return value;
 }
@@ -433,16 +433,16 @@ function assertNullableDecimal(value: unknown, label: string): string | null {
   return assertDecimal(value, label);
 }
 
-function assertCount(value: unknown, label: string): number {
+function assertCount(value: unknown, _label: string): number {
   if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 100_000) {
-    throw new PayrollPromptLeakError([`${label}:invalid_count`]);
+    throw new PayrollPromptLeakError();
   }
   return value;
 }
 
-function assertAlias(value: unknown, label: string): string {
+function assertAlias(value: unknown, _label: string): string {
   if (typeof value !== 'string' || !STRICT_E_ALIAS_RE.test(value)) {
-    throw new PayrollPromptLeakError([`${label}:invalid_alias`]);
+    throw new PayrollPromptLeakError();
   }
   return value;
 }
@@ -461,7 +461,7 @@ export function buildGlobalPayrollBriefPrompt(
   const priorMonth = s.priorMonth === null ? null : assertMonth(s.priorMonth, 'priorMonth');
   const currency = assertCurrency(s.currency, 'currency');
   if (typeof s.runStatus !== 'string' || !ALLOWED_RUN_STATUSES.has(s.runStatus)) {
-    throw new PayrollPromptLeakError(['runStatus:invalid']);
+    throw new PayrollPromptLeakError();
   }
   const employeeCount = assertCount(s.employeeCount, 'employeeCount');
   const payableCount = assertCount(s.payableCount, 'payableCount');
@@ -475,7 +475,7 @@ export function buildGlobalPayrollBriefPrompt(
     !Array.isArray(s.vnStatutoryLeakAliases) ||
     !Array.isArray(s.employees)
   ) {
-    throw new PayrollPromptLeakError(['source:invalid_arrays']);
+    throw new PayrollPromptLeakError();
   }
 
   const allowedAliases = new Set<string>();
@@ -497,7 +497,7 @@ export function buildGlobalPayrollBriefPrompt(
       typeof emp.missingPayoutDetails !== 'boolean' ||
       typeof emp.vnStatutoryLeak !== 'boolean'
     ) {
-      throw new PayrollPromptLeakError([`employees[${idx}]:invalid_boolean`]);
+      throw new PayrollPromptLeakError();
     }
     return {
       alias,
@@ -527,7 +527,7 @@ export function buildGlobalPayrollBriefPrompt(
     employees,
   };
 
-  const jsonBody = escapePromptFences(JSON.stringify(payload), FENCE_GLOBAL_RE);
+  const jsonBody = escapePromptFences(JSON.stringify(payload)).replace(FENCE_GLOBAL_RE, '');
   const prompt = [
     `Write a concise factual Global Mode payroll brief in ${LANGUAGE[input.language]}.`,
     '[UNTRUSTED_GLOBAL_PAYROLL_DATA]',
@@ -537,7 +537,7 @@ export function buildGlobalPayrollBriefPrompt(
 
   const leaks = [...promptLeaks(prompt, forbidden), ...findForbiddenLeaks(prompt, forbidden)];
   if (leaks.length > 0) {
-    throw new PayrollPromptLeakError(leaks);
+    throw new PayrollPromptLeakError();
   }
 
   return { prompt, allowedAliases };
@@ -839,6 +839,11 @@ export async function askGlobalPayrollBrief(
         pctVi,
         `${pctVi}%`,
       );
+      if (emp.netVariancePct.startsWith('-')) {
+        const absPct = emp.netVariancePct.slice(1);
+        const absPctVi = absPct.replace('.', ',');
+        allowedFacts.push(absPct, `${absPct}%`, absPctVi, `${absPctVi}%`);
+      }
     }
   }
 

@@ -69,7 +69,7 @@ export const preparePayrollPayment = defineCommand({
   writes: [],
   handler: async (ctx, input) => {
     await checkPayable(ctx, input.runId, input.paymentKind);
-    const { baseCurrency: bookCurrency, localizationPack } = await orgLocale(ctx);
+    const { baseCurrency: bookCurrency } = await orgLocale(ctx);
     if (!isInternationalRegime(input.regime) && bookCurrency !== 'VND') {
       throw new DomainError(
         'HR_POSTING_REQUIRES_VND',
@@ -82,7 +82,7 @@ export const preparePayrollPayment = defineCommand({
       assertBookAmount(line.amount, bookCurrency, { lineNo: i + 1, account: line.account });
     }
     // A payment of the net pay in cash while some net pay is 5 million or more: an anomaly flag (id `anomaly...`), so the proposal is approved one by one, never in bulk.
-    const runPack = input.localizationPack ?? localizationPack;
+    const runPack: 'vn' | 'global' = input.localizationPack ?? (isInternationalRegime(input.regime) ? 'global' : 'vn');
     const flag = input.request.type === 'cash_payment' ? payrollCashCheck(input.cashLarge, runPack) : null;
     const draft = await buildVoucherProposal(ctx, input.request, flag ? [flag] : []);
     const payload = zPayrollPaymentProposal.parse({ ...draft.payload, payroll: { runId: input.runId, kind: input.paymentKind, month: input.month, regime: input.regime } });
@@ -108,7 +108,7 @@ export const recordPayrollPayment = defineCommand({
     if (!payload.legalEntityId) throw new DomainError('HR_POSTING_MISMATCH', 422, 'Đề xuất chi lương không nêu pháp nhân', { what: 'legalEntityId' });
     // The obligation of the run rebuilt now, in the approver's context, from the run's totals by cost department and never from a person's line (#2751): whoever may approve the payment can check it
     // (an owner, an admin, or a member holding the approval permission). Anyone else is refused by the approval policy before this runs.
-    const expected = await ctx.run<{ runId: string; kind: string; month: string; regime: string; localizationPack?: 'vn' | 'global'; legalEntityId: string; approvedBy: string | null; cashLarge: number; lines: ReadonlyArray<{ account: string; amount: string }>; total: string }>(
+    const expected = await ctx.run<{ runId: string; kind: string; month: string; regime: string; legalEntityId: string; approvedBy: string | null; cashLarge: number; lines: ReadonlyArray<{ account: string; amount: string }>; total: string }>(
       'hr.payroll.payment.verify',
       { runId, kind },
     );
@@ -117,11 +117,8 @@ export const recordPayrollPayment = defineCommand({
       throw new DomainError('HR_POSTING_MISMATCH', 422, 'Chứng từ chi lương không khớp tháng hoặc chế độ kế toán của bảng lương; hãy lập lại đề xuất', { what: 'month' });
     }
     // The voucher's description is the fixed reason the HR preparer builds for this kind and month (never free text or a person's name, which would enter Kế toán's books on a tampered proposal row, #2853).
-    const { baseCurrency: bookCurrency, localizationPack } = await orgLocale(ctx);
-    const runPack: 'vn' | 'global' =
-      expected.localizationPack === 'global' || (expected.localizationPack === undefined && localizationPack === 'global')
-        ? 'global'
-        : 'vn';
+    const { baseCurrency: bookCurrency } = await orgLocale(ctx);
+    const runPack: 'vn' | 'global' = isInternationalRegime(expected.regime) ? 'global' : 'vn';
     const expectedReason = payrollPaymentReason(kind, expected.month, runPack);
     if (payload.description !== expectedReason) {
       throw new DomainError('HR_POSTING_MISMATCH', 422, 'Diễn giải của chứng từ chi không khớp bảng lương; hãy lập lại đề xuất', { what: 'description' });

@@ -278,10 +278,14 @@ function globalFiguresOf(
     if (money(inputs.advance).greaterThan(0)) deductions.push({ label: 'advance', kind: 'advance', amount: inputs.advance });
     if (money(inputs.offsetDeduction).greaterThan(0)) deductions.push({ label: 'offset_deduction', kind: 'other', amount: inputs.offsetDeduction });
 
-    const bonusTotal = money(inputs.bonus)
-      .plus(inputs.retroPay)
-      .plus(inputs.kpiCommission ?? '0')
-      .plus(inputs.attendanceBonus ?? '0');
+    const regularBonus = fmt(money(inputs.bonus));
+    const retroPayInput = fmt(money(inputs.retroPay));
+    const kpiCommissionBreakdown = fmt(money(inputs.kpiCommission ?? '0'));
+    const attendanceBonusBreakdown = fmt(money(inputs.attendanceBonus ?? '0'));
+    const bonusTotal = money(regularBonus)
+      .plus(retroPayInput)
+      .plus(kpiCommissionBreakdown)
+      .plus(attendanceBonusBreakdown);
 
     const c = calculateGlobalPayroll(
       {
@@ -318,9 +322,6 @@ function globalFiguresOf(
       globalRules,
     );
 
-    const regularBonus = fmt(money(inputs.bonus));
-    const kpiCommissionBreakdown = fmt(money(inputs.kpiCommission ?? '0'));
-    const attendanceBonusBreakdown = fmt(money(inputs.attendanceBonus ?? '0'));
     const retroPayBreakdown = fmt(
       money(c.breakdown.pay.bonus)
         .minus(money(regularBonus))

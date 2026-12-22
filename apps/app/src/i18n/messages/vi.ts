@@ -31157,6 +31157,7 @@ export const vi = {
       hr_staff_expense_brief: 'Tóm tắt kiểm tra trùng hóa đơn, hạn mức chi phí tháng và chứng từ VAT cho khoản hoàn ứng nhân sự (chỉ mã ẩn danh E1..En, B1..Bn)',
       hr_commission_brief: 'Tóm tắt kiểm tra rủi ro đơn chưa thu tiền 131, khoản thu hồi (clawback) và biến động quỹ hoa hồng (chỉ mã ẩn danh E1..En, O1..On)',
       hr_budget_brief: 'Tóm tắt ngân sách quỹ lương, tỷ lệ quỹ lương trên doanh thu và đỉnh chi tiền mặt 60 ngày (chỉ mã ẩn danh D1..Dn, B1..Bn)',
+      hr_global_payroll_brief: 'Tóm tắt kiểm tra bảng lương đa tiền tệ chế độ Toàn cầu, mức sẵn sàng chi trả và biến động lương thực nhận (chỉ mã ẩn danh E1..En)',
       today_brief: 'Bản tin hằng ngày của Vy trên Tổng quan',
       today_weekly: 'Mục "Tuần này" của Vy trên Tổng quan',
       kernel_coworker_chat: 'Trò chuyện với cộng sự AI qua cổng agent bên ngoài',
@@ -48379,6 +48380,13 @@ export const vi = {
           upsert: 'Tạo hoặc cập nhật quy tắc khấu trừ lương toàn cầu',
         },
       },
+      globalPayroll: {
+        ai_status: 'Kiểm tra trạng thái bật/tắt AI cho bản tóm tắt bảng lương chế độ Toàn cầu',
+        brief: {
+          audit: 'Ghi nhận nhật ký tóm tắt bảng lương chế độ Toàn cầu của Ly (chỉ lưu siêu dữ liệu, không có PII hay số tiền)',
+          read: 'Đọc dữ liệu kiểm tra bảng lương chế độ Toàn cầu đã ẩn danh E1..En cho Ly tóm tắt',
+        },
+      },
       addendum: {
         ai_status: 'Kiểm tra trạng thái AI trước khi rà soát phụ lục hợp đồng',
         check: {
@@ -48949,6 +48957,7 @@ export const vi = {
           confirm: 'Xác nhận đã kiểm tra và đồng ý với phiếu lương tháng',
           dispute: 'Gửi thắc mắc về số liệu phiếu lương cho nhân sự/kế toán xử lý',
           get: 'Xem chi tiết phiếu lương đã duyệt của chính bạn',
+          pdf: 'Tải bản PDF phiếu lương tháng đã duyệt của chính bạn',
           view: 'Đánh dấu đã xem phiếu lương tháng đã phát hành của chính bạn',
         },
         payslip_receipt: {
@@ -49179,6 +49188,7 @@ export const vi = {
         },
         bank_file: {
           export: 'Ghi nhận một lần tải file chuyển lương cho ngân hàng (chỉ số lượng, không có tên, số tài khoản hay số tiền)',
+          exportCsv: 'Xuất tệp CSV chuẩn RFC 4180 chuyển khoản ngân hàng cho bảng lương chế độ Toàn cầu đã duyệt (yêu cầu MFA)',
           get: 'Xem file chuyển lương cho ngân hàng của một bảng lương đã duyệt, kể cả số tài khoản ngân hàng của từng người',
           summary: 'Xem số lượng nhân viên nhận lương theo ngân hàng và tình trạng thiếu tài khoản (không có dữ liệu cá nhân)',
         },
@@ -49273,6 +49283,7 @@ export const vi = {
             set: 'Nhập số liệu tháng của một nhân viên và tính lại dòng lương',
           },
           payslip: 'Xem phiếu lương của một nhân viên trong tháng',
+          payslipPdf: 'Tạo và tải bản PDF phiếu lương tháng của một nhân viên',
         },
         payment: {
           amounts: 'Xem số tiền từng khoản chi lương của các tháng đã duyệt để đối chiếu dòng sao kê',

@@ -31134,6 +31134,7 @@ export const en = {
       hr_staff_expense_brief: 'Summarize staff expense duplicate receipts, monthly soft caps, and VAT invoice flags (aliases E1..En, B1..Bn only)',
       hr_commission_brief: 'Summarize sales commission unpaid AR 131 risks, clawbacks, and pool margin spikes (aliases E1..En, O1..On only)',
       hr_budget_brief: 'Summarize payroll budget vs actuals, Payroll % of Revenue, and 60-day cash outflow cliffs (aliases D1..Dn, B1..Bn only)',
+      hr_global_payroll_brief: 'Summarize Global Mode multi-currency payroll checks, payout readiness, and net variance outliers (aliases E1..En only)',
       today_brief: "Vy's daily brief on Home",
       today_weekly: "Vy's \"This week\" on Home",
       kernel_coworker_chat: 'Interactive coworker chat via external agent gateway',
@@ -48355,6 +48356,13 @@ export const en = {
           upsert: 'Create or update a global payroll deduction rule',
         },
       },
+      globalPayroll: {
+        ai_status: 'Check AI availability for Global Mode payroll summaries',
+        brief: {
+          audit: 'Record an audited Ly Global Mode payroll summary run (metadata only, zero PII or amounts)',
+          read: 'Read pseudonymized E1..En Global Mode payroll checks and totals for Ly summary',
+        },
+      },
       addendum: {
         ai_status: 'Check AI availability before reviewing a contract addendum',
         check: {
@@ -48925,6 +48933,7 @@ export const en = {
           confirm: 'Confirm you have reviewed and accepted your monthly payslip',
           dispute: 'Raise a question or dispute on your monthly payslip for HR/accounting review',
           get: 'Open details of your own approved payslip',
+          pdf: 'Download your own approved monthly payslip as a PDF',
           view: 'Mark your published monthly payslip as viewed',
         },
         payslip_receipt: {
@@ -49155,6 +49164,7 @@ export const en = {
         },
         bank_file: {
           export: 'Record a download of the bank salary file (counts only, no name, account number or amount)',
+          exportCsv: 'Export a generic RFC 4180 CSV bank payout file for an approved Global Mode pay run (requires fresh MFA)',
           get: 'Open the bank salary file of an approved pay run, with each person\'s bank account number',
           summary: 'View payable employee counts by bank and missing bank or account counts (zero personal data)',
         },
@@ -49249,6 +49259,7 @@ export const en = {
             set: 'Enter one employee\'s inputs for the month and recalculate the line',
           },
           payslip: 'View an employee\'s payslip for the month',
+          payslipPdf: 'Render and download an employee\'s monthly payslip PDF',
         },
         payment: {
           amounts: 'Read the amount of each payment of the approved pay months to match a statement line',

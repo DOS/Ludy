@@ -472,19 +472,19 @@ export async function loadSelfHub(
   const approvedRunById = new Map(approvedRuns.map((r) => [r.id, r]));
   const approvedLines = (rawPayLines as RawSelfPayrollLine[])
     .map((line) => {
-      const run = approvedRunById.get(line.run_id);
-      return run ? { line, month: run.month, run } : null;
+      const payrollRun = approvedRunById.get(line.run_id);
+      return payrollRun ? { line, month: payrollRun.month, payrollRun } : null;
     })
-    .filter((item): item is { line: RawSelfPayrollLine; month: string; run: RawSelfPayrollRun } => item !== null)
+    .filter((item): item is { line: RawSelfPayrollLine; month: string; payrollRun: RawSelfPayrollRun } => item !== null)
     .sort((a, b) => b.month.localeCompare(a.month) || b.line.id.localeCompare(a.line.id));
 
   const currentComp =
     approvedLines[0] !== undefined
-      ? extractPayslipComponents(approvedLines[0].line, approvedLines[0].run)
+      ? extractPayslipComponents(approvedLines[0].line, approvedLines[0].payrollRun)
       : null;
   const previousComp =
     approvedLines[1] !== undefined
-      ? extractPayslipComponents(approvedLines[1].line, approvedLines[1].run)
+      ? extractPayslipComponents(approvedLines[1].line, approvedLines[1].payrollRun)
       : null;
 
   let unconfirmedCount = 0;

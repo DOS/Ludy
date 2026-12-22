@@ -95,14 +95,13 @@ export const verifyPayrollPayment = defineCommand({
       kind,
       month: payrollRun.month,
       regime,
-      localizationPack: payrollRun.localization_pack,
       // The run's entity and the person who approved it: the voucher must name this entity, and its proposal must list this person as a co-author (finance's record checks both).
       legalEntityId: payrollRun.legal_entity_id,
       approvedBy: payrollRun.approved_by,
       lines: obligation.debits.map((d) => ({ account: d.account, amount: d.amount })),
       total: obligation.amount,
       // How many people's net pay is at the cash limit or above: finance rebuilds the cash flag from it, so a proposal written without the flag is refused.
-      cashLarge: kind === 'net_pay' ? cashLarge : 0,
+      cashLarge: kind === 'net_pay' && payrollRun.localization_pack !== 'global' ? cashLarge : 0,
     };
   },
 });
