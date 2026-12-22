@@ -28015,6 +28015,12 @@ export const vi = {
       contextTotalAssets: 'Tổng tài sản: {amount}',
       contextNetIncome: 'Lợi nhuận thuần trong kỳ: {amount}',
       contextCashChange: 'Lưu chuyển tiền thuần trong kỳ: {amount}',
+      exportExcel: 'Xuất Excel (.xlsx)',
+      exportPdf: 'Xuất PDF',
+      exportFile: 'bao-cao-tai-chinh-{period}-{org}.xlsx',
+      exportActionsLabel: 'Xuất báo cáo tài chính',
+      pdfPrintHint: 'Dùng hộp thoại In của trình duyệt (Ctrl+P / Cmd+P) và chọn "Lưu dưới dạng PDF" để lưu bản PDF hoàn chỉnh.',
+      pdfFallbackNotice: 'Trình duyệt chặn cửa sổ bật lên nên đã tải tệp HTML có thể in. Hãy mở tệp trong trình duyệt và chọn In ra PDF.',
     },
   },
   tt58Profile: {
