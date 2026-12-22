@@ -35751,6 +35751,9 @@ export const en = {
       catalogLoadError: 'Could not load Finance warehouse catalog.',
       lotTrackedDirectHint: 'This stock item tracks lots/expiry. Record the outbound stock move with its lot in Finance, then use "Link stock-out move" to attach it to this project.',
       switchToLinkMoveBtn: 'Switch to Link stock-out move',
+      syncFinanceStockReturnLabel: 'Also record inbound stock return in Finance',
+      syncFinanceStockVoidLabel: 'Also reverse the original stock-out move in Finance',
+      syncFinanceStockVoidWarning: 'Warning: Reversing the original stock-out restores on-hand stock and changes Finance COGS; a reversed move cannot be linked to another project. Leave unchecked to unlink from this project only.',
     },
     workOrders: {
       sectionTitle: 'Subcontractors / Freelancers',

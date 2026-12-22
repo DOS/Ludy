@@ -884,6 +884,42 @@ suite('Wave 36C Slice 2: Project Materials & Warehouse Stock Consumption Bridge 
     );
     expect(relinked.issue.financeStockMoveId).toBe(relinkableMove.id);
 
+    // 10b. Admin void with syncFinanceStock=false leaves Finance onHand unchanged, releases link, and allows relinking!
+    const onHandBeforeAdminUnlink = (
+      await queryFull<StockItem[]>(org.orgId, owner.userId, 'finance.stock_item.list', {})
+    ).find((i) => i.id === stockItem.id)?.onHand;
+    const adminUnlinkVoid = await execFull<ProjectMaterialReturnResult>(
+      org.orgId,
+      owner.userId,
+      'projects.material.return',
+      {
+        projectId: projB.id,
+        issueId: relinked.issue.id,
+        returnKind: 'void',
+        returnedOn: '2026-10-06',
+        syncFinanceStock: false,
+        returnNote: 'Gỡ liên kết để gắn sang dự án đúng',
+      },
+    );
+    expect(adminUnlinkVoid.financeSynced).toBe(false);
+    expect(adminUnlinkVoid.issue.status).toBe('voided');
+    expect(adminUnlinkVoid.issue.financeStockMoveId).toBeNull();
+    const onHandAfterAdminUnlink = (
+      await queryFull<StockItem[]>(org.orgId, owner.userId, 'finance.stock_item.list', {})
+    ).find((i) => i.id === stockItem.id)?.onHand;
+    expect(onHandAfterAdminUnlink).toBe(onHandBeforeAdminUnlink);
+    const relinkedAgain = await execFull<ProjectMaterialIssueMutateResult>(
+      org.orgId,
+      owner.userId,
+      'projects.material.link_finance_move',
+      {
+        projectId: projA.id,
+        financeStockItemId: stockItem.id,
+        financeStockMoveId: relinkableMove.id,
+      },
+    );
+    expect(relinkedAgain.issue.financeStockMoveId).toBe(relinkableMove.id);
+
     // 11. Accountant reverses Finance moves directly -> admin void & full_return succeed with financeSynced=false and zero double-return!
     const revIssueVoid = await execFull<ProjectMaterialIssueMutateResult>(
       org.orgId,

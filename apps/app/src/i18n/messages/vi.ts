@@ -35775,6 +35775,9 @@ export const vi = {
       catalogLoadError: 'Không thể tải danh mục kho Tài chính.',
       lotTrackedDirectHint: 'Mặt hàng này quản lý theo lô/hạn dùng. Hãy lập phiếu xuất kho chọn lô bên Tài chính rồi dùng mục "Liên kết phiếu xuất kho" để gắn vào dự án.',
       switchToLinkMoveBtn: 'Chuyển sang Liên kết phiếu xuất kho',
+      syncFinanceStockReturnLabel: 'Đồng thời ghi nhận nhập lại kho bên Tài chính',
+      syncFinanceStockVoidLabel: 'Đồng thời đảo phiếu xuất kho gốc bên Tài chính',
+      syncFinanceStockVoidWarning: 'Lưu ý: Đảo phiếu xuất kho gốc sẽ hoàn tồn kho và điều chỉnh giá vốn bên Tài chính; phiếu xuất đã đảo không thể liên kết lại cho dự án khác. Bỏ chọn nếu bạn chỉ muốn gỡ liên kết khỏi dự án này.',
     },
     workOrders: {
       sectionTitle: 'Thầu phụ / CTV ngoài',

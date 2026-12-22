@@ -121,6 +121,7 @@ interface ReturnDraft {
   quantity: string;
   returnedOn: string;
   returnNote: string;
+  syncFinanceStock: boolean;
 }
 
 function MaterialReturnHistory({
@@ -254,6 +255,7 @@ export function ProjectMaterialsCard({
     quantity: '',
     returnedOn: todayLocalIsoDate(),
     returnNote: '',
+    syncFinanceStock: true,
   }));
   const [returnError, setReturnError] = useState<string | null>(null);
   const returnFormRef = useRef<HTMLFormElement>(null);
@@ -748,6 +750,9 @@ export function ProjectMaterialsCard({
         returnedOn,
         ...(qtyToSend !== undefined ? { quantity: qtyToSend } : {}),
         ...(returnDraft.returnNote.trim() !== '' ? { returnNote: returnDraft.returnNote.trim() } : {}),
+        ...(returnTarget.sourceKind === 'finance_stock' && canDirectStockWrite
+          ? { syncFinanceStock: returnDraft.syncFinanceStock }
+          : {}),
         idempotencyKey: returnIdempotencyRef.current.current(),
       },
       {
@@ -1658,11 +1663,13 @@ export function ProjectMaterialsCard({
                 id={`${idPrefix}-return-kind`}
                 value={returnDraft.returnKind}
                 onChange={(e) => {
+                  const nextKind = e.target.value as ProjectMaterialReturnKindContract;
                   setReturnError(null);
                   returnIdempotencyRef.current.rotate();
                   setReturnDraft((prev) => ({
                     ...prev,
-                    returnKind: e.target.value as ProjectMaterialReturnKindContract,
+                    returnKind: nextKind,
+                    syncFinanceStock: nextKind === 'void' ? false : true,
                   }));
                 }}
                 className="w-full text-xs [&>select]:min-h-11"
@@ -1714,6 +1721,39 @@ export function ProjectMaterialsCard({
               />
             </div>
           </div>
+
+          {returnTarget.sourceKind === 'finance_stock' && catalogFinanceEnabled && canDirectStockWrite && (
+            <div className="space-y-2 rounded-md border border-border/60 bg-background/60 p-2.5">
+              <label
+                htmlFor={`${idPrefix}-return-sync-finance`}
+                className="flex min-h-11 cursor-pointer items-center gap-2 text-xs text-foreground"
+              >
+                <input
+                  id={`${idPrefix}-return-sync-finance`}
+                  type="checkbox"
+                  checked={returnDraft.syncFinanceStock}
+                  onChange={(e) => {
+                    returnIdempotencyRef.current.rotate();
+                    setReturnDraft((prev) => ({ ...prev, syncFinanceStock: e.target.checked }));
+                  }}
+                  className="size-4 accent-primary"
+                  data-testid="material-return-sync-finance-checkbox"
+                />
+                <span>
+                  {returnDraft.returnKind === 'void'
+                    ? t('syncFinanceStockVoidLabel')
+                    : t('syncFinanceStockReturnLabel')}
+                </span>
+              </label>
+              {returnDraft.returnKind === 'void' && returnDraft.syncFinanceStock && (
+                <Alert className="border-warning/40 bg-warning/10" data-testid="material-return-void-warning">
+                  <AlertDescription className="text-xs text-foreground">
+                    {t('syncFinanceStockVoidWarning')}
+                  </AlertDescription>
+                </Alert>
+              )}
+            </div>
+          )}
 
           <div className="space-y-1">
             <Label htmlFor={`${idPrefix}-return-note`} className="text-xs">
@@ -1867,6 +1907,7 @@ export function ProjectMaterialsCard({
                               quantity: '',
                               returnedOn: todayLocalIsoDate(),
                               returnNote: '',
+                              syncFinanceStock: true,
                             });
                           }}
                           data-testid={`material-return-btn-${item.id}`}
