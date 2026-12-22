@@ -17,7 +17,7 @@ import {
   type QueryResult,
   type Transaction,
 } from 'kysely';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Database } from '@ludy/db';
 import {
   CUSTOMER_VOICE_FACTS_PER_MEETING_MAX,
@@ -58,6 +58,7 @@ const QUOTE_ID_UPPER = QUOTE_ID_LOWER.toUpperCase();
 const DEAL_ID = '00000000-0000-4000-8000-0000000003de';
 const PARTY_ID = '00000000-0000-4000-8000-0000000004ef';
 const MEETING_ID_1 = '10000000-0000-4000-8000-000000000001';
+const MEETING_ID_2 = '10000000-0000-4000-8000-000000000002';
 const ITEM_ID_1 = '20000000-0000-4000-8000-000000000001';
 const ITEM_ID_2 = '20000000-0000-4000-8000-000000000002';
 const LINK_ID_1 = '30000000-0000-4000-8000-000000000001';
@@ -306,7 +307,7 @@ function createHarness(
       if (name === 'crm.quote.get') {
         return { status: 'ok', value: state.quote ?? makeDraftQuote() };
       }
-      return { status: 'absent', module: 'unknown' };
+      return { status: 'not_installed', module: name.split('.')[0] ?? 'unknown' };
     },
     run: async (name: string, input: unknown) => {
       events.push(`run:${name}`);
@@ -339,8 +340,12 @@ function assertNoRowLockingSql(queries: readonly CompiledQuery[]): void {
   }
 }
 
-afterEach(() => {
+beforeEach(() => {
   setSummaryEnabled(true);
+});
+
+afterEach(() => {
+  setSummaryEnabled(false);
 });
 
 describe('customer-voice.ts hardening (#11589)', () => {
@@ -358,10 +363,13 @@ describe('customer-voice.ts hardening (#11589)', () => {
     expect(dec21Params).toContain('2026-12-21');
     expect(dec21Params.some((p) => p instanceof Date && p.toISOString() === '2026-11-21T17:00:00.000Z')).toBe(true);
 
-    // Invalid Date(NaN) falls back cleanly to real wall-clock Date instead of throwing DomainError/RangeError.
+    // Invalid Date(NaN) and omitted ctx.now both fall back cleanly to real wall-clock Date instead of throwing.
     const hNaN = createHarness({ cvMeetings: [] }, { now: new Date(Number.NaN) });
     const resNaN = await customerVoiceFacts.handler(hNaN.queryCtx, {});
     expect(resNaN.empty).toBe(true);
+    const hOmit = createHarness({ cvMeetings: [] }, { omitNow: true });
+    const resOmit = await customerVoiceFacts.handler(hOmit.queryCtx, {});
+    expect(resOmit.empty).toBe(true);
     expect(hNaN.getMaxInFlight()).toBe(1);
     assertNoRowLockingSql(hNaN.queries);
   });
@@ -622,15 +630,31 @@ describe('quote-check.ts hardening (#11589)', () => {
     ]);
     expect(facts2.cut).toBe(5);
 
-    // Case 3: huge array (150,000 entries) clamps cut cleanly at QUOTE_CHECK_CUT_MAX without scanning past 500.
-    const huge = Array.from({ length: 150_000 }, () => 'Quyet dinh lap');
+    // Case 3: skipped meeting with readable decisions only past index 200 paired with a normal meeting still preserves cut.
     const h3 = createHarness({
+      hasDealLink: true,
+      qcCandidates: [
+        { id: MEETING_ID_1, language: 'vi', held_on: '2026-12-20', held_at_raw: '2026-12-20 04:00:00+00' },
+        { id: MEETING_ID_2, language: 'vi', held_on: '2026-12-19', held_at_raw: '2026-12-19 04:00:00+00' },
+      ],
+      qcResults: [
+        { meeting_id: MEETING_ID_1, decisions: lateDecisions },
+        { meeting_id: MEETING_ID_2, decisions: ['Chot bao gia hop le.'] },
+      ],
+    });
+    const facts3 = await quoteCheckFacts.handler(h3.queryCtx, { quoteId: QUOTE_ID_LOWER });
+    expect(facts3.meetings.map((m) => m.meetingId)).toEqual([MEETING_ID_2]);
+    expect(facts3.cut).toBe(5);
+
+    // Case 4: huge array (150,000 entries) clamps cut cleanly at QUOTE_CHECK_CUT_MAX without scanning past 500.
+    const huge = Array.from({ length: 150_000 }, () => 'Quyet dinh lap');
+    const h4 = createHarness({
       hasDealLink: true,
       qcCandidates: [{ id: MEETING_ID_1, language: 'vi', held_on: '2026-12-19', held_at_raw: '2026-12-19 04:00:00+00' }],
       qcResults: [{ meeting_id: MEETING_ID_1, decisions: huge }],
     });
-    const facts3 = await quoteCheckFacts.handler(h3.queryCtx, { quoteId: QUOTE_ID_LOWER });
-    expect(facts3.cut).toBe(QUOTE_CHECK_CUT_MAX);
+    const facts4 = await quoteCheckFacts.handler(h4.queryCtx, { quoteId: QUOTE_ID_LOWER });
+    expect(facts4.cut).toBe(QUOTE_CHECK_CUT_MAX);
   });
 
   it('normalizes quoteId to lowercase across target, lock key, lookup, audit, and response in status/facts/start', async () => {

@@ -406,9 +406,9 @@ async function loadDealPublishedMeetings(
         }
       }
 
+      cut = Math.min(QUOTE_CHECK_CUT_MAX, cut + meetingCut);
       if (decisions.length === 0 && meetingItems.length === 0) continue;
 
-      cut = Math.min(QUOTE_CHECK_CUT_MAX, cut + meetingCut);
       if (meetings.length === 0) {
         language = row.language === 'en' ? 'en' : 'vi';
       }
