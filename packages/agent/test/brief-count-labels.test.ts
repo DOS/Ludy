@@ -622,6 +622,7 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
   });
   it.todo('drops a negated qualifier after a single head noun, which dev reads as the qualifier: "Có 1 nghĩa vụ chả quá hạn.", "Có 1 nghĩa vụ, không quá hạn." for 1 pending (1 overdue) are kept on dev (dev residual, not touched by the nearest-noun rule) #11695');
   it.todo('keeps "Nghĩa vụ có tổng 2 người ký (1 đã ký)." for a signing line of 1 of 2 (dev drops it too: it needs an honestShape row bound to one signing fact, with an oracle sweep) #11539');
+  it.todo('keeps "Hợp đồng có tổng 3 người ký (2 chờ ký).", "Có 2 người chờ ký" and "Có 1 người đã ký và 2 người chờ ký." for a signing line of 1 of 3 ("chờ ký" is the same arithmetic as "chưa ký"; the figure-domains invariant suite pins "(2 chờ ký)" as dropped, so it needs a Step 0 PR that accepts both behaviours for that row first) #11571');
   it.todo('keeps "Có 1 người đã ký, 1 người sẽ ký." and "1 người đã ký, 1 người đang xem xét." for a signing line of 1 of 2 (the words "sẽ ký" and "đang xem xét" are not the arithmetic of the line: not built, #11571)');
 
   it('does not let a head noun of a contract title narrow a count of people', () => {
