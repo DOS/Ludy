@@ -394,5 +394,59 @@ describe('the cost of a closed month', () => {
       closingValue: '0',
       unitCost: '55',
     });
+
+    // Unified weighted-average basis with count shortage on mixed-cost linked return:
+    // 1) Opening 10 @ 100 + linked return 5 @ 10 (unified avg = 1050/15 = 70), count -11 @ 70 (-770) -> closing 4 @ 280.
+    const unifiedLowRet = closeMonth(
+      [
+        item(
+          'A',
+          [
+            { id: 'm2-ret-5', date: '2026-11-05', quantity: '5', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-10' },
+            { id: 'm2-cnt-11', date: '2026-11-10', quantity: '-11', value: '-770', sourceType: 'count' },
+          ],
+          { opening: { quantity: '10', value: '1000' }, priorMoveUnitCosts: new Map([['m1-10', '10']]) },
+        ),
+      ],
+      '2026-11',
+      'monthly_weighted_average',
+    );
+    expect(unifiedLowRet.unpriced).toEqual([]);
+    expect(unifiedLowRet.items[0]).toMatchObject({ closingQuantity: '4', closingValue: '280', unitCost: '70' });
+
+    // 2) Opening 10 @ 100 + linked return 5 @ 1000 (unified avg = 6000/15 = 400), count -15 @ 400 (-6000) -> closing 0 @ 0.
+    const unifiedHighRet = closeMonth(
+      [
+        item(
+          'A',
+          [
+            { id: 'm2-ret-5h', date: '2026-11-05', quantity: '5', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-1000' },
+            { id: 'm2-cnt-15', date: '2026-11-10', quantity: '-15', value: '-6000', sourceType: 'count' },
+          ],
+          { opening: { quantity: '10', value: '1000' }, priorMoveUnitCosts: new Map([['m1-1000', '1000']]) },
+        ),
+      ],
+      '2026-11',
+      'monthly_weighted_average',
+    );
+    expect(unifiedHighRet.unpriced).toEqual([]);
+    expect(unifiedHighRet.items[0]).toMatchObject({ closingQuantity: '0', closingValue: '0', unitCost: '400' });
+
+    // 3) Corrupted/mismatched count shortage (-1100 vs 1050 pool) driving closing value negative is REFUSED as unpriced.
+    const mismatchedCountNeg = closeMonth(
+      [
+        item(
+          'A',
+          [
+            { id: 'm2-ret-5', date: '2026-11-05', quantity: '5', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-10' },
+            { id: 'm2-cnt-bad', date: '2026-11-10', quantity: '-11', value: '-1100', sourceType: 'count' },
+          ],
+          { opening: { quantity: '10', value: '1000' }, priorMoveUnitCosts: new Map([['m1-10', '10']]) },
+        ),
+      ],
+      '2026-11',
+      'monthly_weighted_average',
+    );
+    expect(mismatchedCountNeg.unpriced).toHaveLength(1);
   });
 });

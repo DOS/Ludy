@@ -339,6 +339,25 @@ describe('FIFO costing and layer carry-over (#7039)', () => {
       closingValue: '400',
     });
 
+    // Same-day FIFO issue and linked void/reversal net strictly to zero (never fall back to queueAverage).
+    const sameDayVoid = monthFiguresWithMoveCosts(
+      [
+        { id: 'p1', date: '2026-10-01', quantity: '10', value: '1000000' },
+        { id: 'p2', date: '2026-10-02', quantity: '10', value: '1500000' },
+        { id: 'out1', date: '2026-10-05', quantity: '-10', value: null },
+        { id: 'rev1', date: '2026-10-05', quantity: '10', value: null, sourceType: 'reversal', reversesMoveId: 'out1' },
+      ],
+      '2026-10',
+      { method: 'fifo', scale: 0 },
+    );
+    expect(sameDayVoid?.unpricedMove).toBe(false);
+    expect(sameDayVoid?.figures).toMatchObject({
+      outQuantity: '0',
+      outValue: '0',
+      closingQuantity: '20',
+      closingValue: '2500000',
+    });
+
     // Full precision preserved in moveUnitCosts so reversing a large repeating-decimal issue loses 0 dong.
     const highQtyM1 = monthFiguresWithMoveCosts(
       [

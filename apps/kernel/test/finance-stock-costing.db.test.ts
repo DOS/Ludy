@@ -432,12 +432,9 @@ suite('stock costing methods (#7039)', () => {
     });
 
     // Return in Month 3 against a closed Month 2 weighted-average period that had both a count shortage
-    // and a linked prior-period return honors Month 2's stored snap.unit_cost (55), not opening+in/pool (100).
+    // and a linked prior-period return honors Month 2's stored snap.unit_cost (70), not in_value/in_qty (130).
     const oCase1 = await org();
     const c1Item = await makeItem(oCase1, 'WAVG-CASE1');
-    // Month 1 (2026-01): 5 @ 10 -> issue 5 (m1Out @ 10), plus 10 @ 100 remaining at end of Month 1.
-    // Wait: use 2026-01 for cheap issue (5 @ 10, issue 5) + 2026-02 with purchase (10 @ 100), count (-5 / -500),
-    // linked return (5 @ 10 from Jan), and issue all 10 (m2Out @ 55).
     await valuedMove(oCase1, c1Item, '2026-01-02', '5', '50');
     const c1JanOut = await outMove(oCase1, c1Item, '2026-01-10', '5');
     const { proposalId: c1Prop1 } = await askClose(oCase1, '2026-01');
@@ -448,6 +445,8 @@ suite('stock costing methods (#7039)', () => {
       "INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type, reverses_move_id) VALUES ($1, $2, '2026-02-05', '5', 'reversal', $3)",
       [oCase1.orgId, c1Item, c1JanOut],
     );
+    // Unified weighted-average basis prices the -5 shortage at (1000 + 50) / 15 = 70 (-350),
+    // so after issuing 10, Month 2 closes with snap.unit_cost = 70 (while in_value/in_qty = 650/5 = 130).
     const c1Count = await execute<{ id: string }>(oCase1, 'finance.stock_count.create', {
       legalEntityId: oCase1.entityId,
       countDate: '2026-02-10',
@@ -464,7 +463,7 @@ suite('stock costing methods (#7039)', () => {
     const { proposalId: c1Prop2 } = await askClose(oCase1, '2026-02');
     await approveClose(oCase1, c1Prop2);
 
-    // Month 3 (2026-03): reverse c1FebOut (10 units) -> must restore exact 550 (10 * 55), not 1000 (10 * 100).
+    // Month 3 (2026-03): reverse c1FebOut (10 units) -> must restore exact 700 (10 * 70), not 1300 (10 * 130).
     await rows(
       "INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type, reverses_move_id) VALUES ($1, $2, '2026-03-05', '10', 'reversal', $3)",
       [oCase1.orgId, c1Item, c1FebOut],
@@ -476,8 +475,56 @@ suite('stock costing methods (#7039)', () => {
       [oCase1.orgId, c1Closed3.journalEntryId],
     );
     expect(c1Gl3).toEqual([
-      { account_code: '156', debit: '550', credit: '0' },
-      { account_code: '632', debit: '0', credit: '550' },
+      { account_code: '156', debit: '700', credit: '0' },
+      { account_code: '632', debit: '0', credit: '700' },
+    ]);
+
+    // Deep >12-month FIFO return chain (14 consecutive closed months: 2024-11 .. 2025-12 -> 2026-01):
+    // verifies termination by strictly-earlier month preserves exact 100,000 FIFO cost with zero cap fallback.
+    const oChain = await org();
+    for (const fy of [2024, 2025, 2026]) {
+      await execute<StockCostingView>(oChain, 'finance.stock_costing.set', { fiscalYear: fy, method: 'fifo' });
+    }
+    const chItem = await makeItem(oChain, 'FIFO-CHAIN14');
+    const chainMonths = [
+      '2024-11', '2024-12',
+      '2025-01', '2025-02', '2025-03', '2025-04', '2025-05', '2025-06',
+      '2025-07', '2025-08', '2025-09', '2025-10', '2025-11', '2025-12',
+    ];
+    await valuedMove(oChain, chItem, '2024-11-01', '1', '100000');
+    await valuedMove(oChain, chItem, '2024-11-02', '1', '500000');
+    let prevOut = await outMove(oChain, chItem, '2024-11-10', '1');
+    await outMove(oChain, chItem, '2024-11-15', '1');
+    const { proposalId: chProp0 } = await askClose(oChain, '2024-11');
+    await approveClose(oChain, chProp0);
+
+    for (let idx = 1; idx < chainMonths.length; idx += 1) {
+      const m = chainMonths[idx]!;
+      await rows(
+        'INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type, reverses_move_id) VALUES ($1, $2, $3, \'1\', \'reversal\', $4)',
+        [oChain.orgId, chItem, `${m}-05`, prevOut],
+      );
+      await valuedMove(oChain, chItem, `${m}-10`, '1', '500000');
+      prevOut = await outMove(oChain, chItem, `${m}-15`, '1');
+      await outMove(oChain, chItem, `${m}-20`, '1');
+      const { proposalId: p } = await askClose(oChain, m);
+      await approveClose(oChain, p);
+    }
+
+    // Month 15 (2026-01): reverse 2025-12's first outbound move -> must restore exact 100,000 (not 300,000 blended avg).
+    await rows(
+      "INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type, reverses_move_id) VALUES ($1, $2, '2026-01-05', '1', 'reversal', $3)",
+      [oChain.orgId, chItem, prevOut],
+    );
+    const { proposalId: chPropFinal } = await askClose(oChain, '2026-01');
+    const chClosedFinal = await approveClose(oChain, chPropFinal);
+    const chGlFinal = await rows<{ account_code: string; debit: string; credit: string }>(
+      'SELECT account_code, debit::bigint::text AS debit, credit::bigint::text AS credit FROM ludy_finance.journal_line WHERE org_id = $1 AND entry_id = $2 ORDER BY account_code',
+      [oChain.orgId, chClosedFinal.journalEntryId],
+    );
+    expect(chGlFinal).toEqual([
+      { account_code: '156', debit: '100000', credit: '0' },
+      { account_code: '632', debit: '0', credit: '100000' },
     ]);
   });
 
