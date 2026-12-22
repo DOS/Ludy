@@ -827,8 +827,104 @@ describe('offline VI/EN voice capture heuristic parser (Wave 37B Slice 1, #11748
       { todayIso: TODAY_ISO, locale: 'vi' },
     );
     expect(cuePrefixNote.suggestedTarget).toBe('note');
-    expect(cuePrefixNote.title).toBe('Chuẩn bị cho hội nghị khách hàng');
+    expect(cuePrefixNote.title).toBe('Chuẩn bị các bước cho hội nghị khách hàng');
     expect(cuePrefixNote.checklist).toEqual(['đặt phòng', 'gửi thư']);
+
+    // Note cue detected BEFORE inline checklist splitting: prose with colon after "checklist" stays intact
+    const noteInlineChecklistProse = parseVoiceCaptureTranscript(
+      'Ghi chú: Gửi checklist: Lan, Hùng ngày mai',
+      { todayIso: TODAY_ISO, locale: 'vi' },
+    );
+    expect(noteInlineChecklistProse.suggestedTarget).toBe('note');
+    expect(noteInlineChecklistProse.title).toBe('Gửi checklist: Lan, Hùng ngày mai');
+    expect(noteInlineChecklistProse.checklist).toEqual([]);
+    expect(noteInlineChecklistProse.dueOn).toBeNull();
+
+    // Multiline text before inline checklist cue preserves line 1 as title and middle lines in description
+    const multilineBeforeCue = parseVoiceCaptureTranscript(
+      'Kiểm kho\nMang theo sổ quỹ\nChecklist:\n- đếm hàng\n- chốt sổ',
+      { todayIso: TODAY_ISO, locale: 'vi' },
+    );
+    expect(multilineBeforeCue.title).toBe('Kiểm kho');
+    expect(multilineBeforeCue.description).toBe('Mang theo sổ quỹ');
+    expect(multilineBeforeCue.checklist).toEqual(['đếm hàng', 'chốt sổ']);
+
+    // Short T2..T7 and CN require date/time context; ordinal phrases before "thứ <day>" are rejected
+    const doanhThuT5 = parseVoiceCaptureTranscript('Báo cáo doanh thu T5', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(doanhThuT5.dueOn).toBeNull();
+    expect(doanhThuT5.title).toBe('Báo cáo doanh thu T5');
+
+    const cnHaNoi = parseVoiceCaptureTranscript('Họp với CN Hà Nội', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(cnHaNoi.dueOn).toBeNull();
+    expect(cnHaNoi.title).toBe('Họp với CN Hà Nội');
+
+    const lanThuHai = parseVoiceCaptureTranscript('Họp đối tác lần thứ hai', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(lanThuHai.dueOn).toBeNull();
+    expect(lanThuHai.title).toBe('Họp đối tác lần thứ hai');
+
+    const t5WithContext = parseVoiceCaptureTranscript('Họp T5 tuần sau', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(t5WithContext.dueOn).toBe('2026-12-31');
+    expect(t5WithContext.title).toBe('Họp');
+
+    const cnWithTime = parseVoiceCaptureTranscript('Họp CN lúc 9h', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(cnWithTime.dueOn).toBe('2026-12-27');
+    expect(cnWithTime.dueTime).toBe('09:00');
+    expect(cnWithTime.title).toBe('Họp');
+
+    // "đêm nay", "đêm mai", and "tonight" with evening/overnight time rollover
+    const demNay11h = parseVoiceCaptureTranscript('Chạy batch đêm nay lúc 11h', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(demNay11h.dueOn).toBe(TODAY_ISO);
+    expect(demNay11h.dueTime).toBe('23:00');
+    expect(demNay11h.title).toBe('Chạy batch');
+
+    const tonight11pm = parseVoiceCaptureTranscript('Run batch tonight at 11pm', {
+      todayIso: TODAY_ISO,
+      locale: 'en',
+    });
+    expect(tonight11pm.dueOn).toBe(TODAY_ISO);
+    expect(tonight11pm.dueTime).toBe('23:00');
+    expect(tonight11pm.title).toBe('Run batch');
+
+    const demMai1h = parseVoiceCaptureTranscript('Chạy batch đêm mai lúc 1h', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(demMai1h.dueOn).toBe('2026-12-24');
+    expect(demMai1h.dueTime).toBe('01:00');
+    expect(demMai1h.title).toBe('Chạy batch');
+
+    // English weekday "this" prefix and "next week" / "this week" suffix
+    const fridayNextWeek = parseVoiceCaptureTranscript('Send report Friday next week', {
+      todayIso: TODAY_ISO,
+      locale: 'en',
+    });
+    expect(fridayNextWeek.dueOn).toBe('2027-01-01');
+    expect(fridayNextWeek.title).toBe('Send report');
+
+    const thisFriday = parseVoiceCaptureTranscript('Send report this Friday', {
+      todayIso: TODAY_ISO,
+      locale: 'en',
+    });
+    expect(thisFriday.dueOn).toBe('2026-12-25');
+    expect(thisFriday.title).toBe('Send report');
 
     // Long single-line note (>200 chars) preserves full dictation text in description without silent loss
     const longNoteBody = Array.from({ length: 40 }, (_, i) => `Chi tiết mục ${i + 1} cho kế hoạch quý tới`).join(' ');
@@ -1292,7 +1388,14 @@ describe('Hermes safety, SPDX, zero auto-spend, >=48px a11y, and VI/EN i18n pari
     expect(sheetSource).toContain("if (voiceAiResult?.source !== 'ai' && transcript.trim().length > 0)");
     expect(sheetSource).toContain('onClearVoicePendingRetryRef.current?.()');
     expect(sheetSource).toContain('cleanDraft.dueTime !== null');
-    expect(sheetSource).toContain("editable={!submitting && speechState !== 'listening'}");
+    expect(sheetSource).toContain("const speechBusy = speechState === 'starting' || speechState === 'listening';");
+    expect(sheetSource).toContain('editable={!submitting && !speechBusy}');
+    expect(sheetSource).toContain(
+      "effectiveTarget === 'project_task' &&\n      draft.target === 'project_task'",
+    );
+    expect(sheetSource).toContain(
+      "effectiveTarget === 'todo' && draft.target === 'todo'",
+    );
     expect(sheetSource).toContain('ChoiceChip');
     expect(sheetSource).toContain('PrimaryButton');
     expect(sheetSource).toContain('SecondaryButton');

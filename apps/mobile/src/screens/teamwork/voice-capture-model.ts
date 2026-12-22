@@ -30,6 +30,7 @@ export type VoiceCaptureProjectPriority = 'urgent' | 'high' | 'medium' | 'low' |
 export type VoiceCaptureSpeechLocale = 'vi-VN' | 'en-US';
 export type VoiceCaptureSpeechState =
   | 'idle'
+  | 'starting'
   | 'listening'
   | 'unsupported'
   | 'permission_denied'
@@ -509,11 +510,17 @@ function extractChecklistAndBody(
         }
         if (extracted.items.length > 0 && (sep === ':' || extracted.items.length >= 2)) {
           const beforeCue = transcript.slice(0, cueStartOrig).trim();
+          const beforeLines = beforeCue
+            .split('\n')
+            .map((l) => l.trim())
+            .filter((l) => l.length > 0);
+          const firstBeforeLine = beforeLines[0] ?? '';
+          const extraBeforeDesc = beforeLines.slice(1).join('\n');
           const cleanedPrefix = extracted.leadingPrefix.replace(/[\s,.;:-]+$/, '').trim();
-          const header = [beforeCue, cleanedPrefix].filter((p) => p.length > 0).join(' ');
+          const header = [firstBeforeLine, cleanedPrefix].filter((p) => p.length > 0).join(' ');
           return {
             header,
-            description: appendChecklistOverflow('', extracted.overflow),
+            description: appendChecklistOverflow(extraBeforeDesc, extracted.overflow),
             checklist: extracted.items,
           };
         }
@@ -1068,7 +1075,7 @@ function parseDueDateAndTime(
     re: RegExp;
     accentedAllowRe: RegExp;
     resolve: () => string;
-    datePeriod?: 'sang' | 'trua' | 'chieu' | 'toi';
+    datePeriod?: 'sang' | 'trua' | 'chieu' | 'toi' | 'dem';
   }> = [
     {
       re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:day after tomorrow|ngay kia|ngay mot)(?=$|[\s,.;!?])/g,
@@ -1086,6 +1093,12 @@ function parseDueDateAndTime(
       accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:tối hôm nay|tối nay)$/i,
       resolve: () => todayIso,
       datePeriod: 'toi',
+    },
+    {
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:dem hom nay|dem nay|tonight)(?=$|[\s,.;!?])/g,
+      accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:đêm hôm nay|đêm nay|tonight)$/i,
+      resolve: () => todayIso,
+      datePeriod: 'dem',
     },
     {
       re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:trua hom nay|trua nay)(?=$|[\s,.;!?])/g,
@@ -1115,6 +1128,12 @@ function parseDueDateAndTime(
       accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:tối mai|tối ngày mai)$/i,
       resolve: () => addLocalDays(todayIso, 1),
       datePeriod: 'toi',
+    },
+    {
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:dem mai|dem ngay mai)(?=$|[\s,.;!?])/g,
+      accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:đêm mai|đêm ngày mai)$/i,
+      resolve: () => addLocalDays(todayIso, 1),
+      datePeriod: 'dem',
     },
     {
       re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:trua mai|trua ngay mai)(?=$|[\s,.;!?])/g,
@@ -1217,11 +1236,19 @@ function parseDueDateAndTime(
         const spanEnd = m.index + m[0].length;
 
         let rejected = false;
+        if (m[3] || m[4] === 'cn') {
+          // Guard short abbreviations ("T5" = month 5, "CN" = branch) unless accompanied by date/time context.
+          const hasDateCue = /(?:^|[\s,])(?:han|truoc|vao)\s+/.test(m[0]);
+          const hasLeadingPeriod = consumeLeadingDatePeriod(spanStart).datePeriod !== null;
+          if (!hasDateCue && !hasLeadingPeriod && !m[5] && dueTime === null) {
+            rejected = true;
+          }
+        }
         if (m[1]) {
-          // Guard "Thu 5 triệu tiền hàng", "Sắp xếp thứ tự", and "bên thứ ba":
+          // Guard "Thu 5 triệu tiền hàng", "Sắp xếp thứ tự", and ordinal phrases ("lần thứ hai", "bên thứ ba"):
           // 1) In accented Vietnamese text, require exact "thứ" AND valid weekday second token
           //    (digit 2-7 or hai|ba|tư|bốn|năm|sáu|bảy; rejects "tự" in "thứ tự").
-          // 2) Reject "bên thứ ba/3" (third party).
+          // 2) Reject ordinal nouns before "thứ <day>" (e.g. "lần thứ hai", "bên thứ ba", "bước thứ 2").
           // 3) Only apply money/unit guard when the original word is NOT accented "thứ"
           //    (so "Thứ 5 bộ phận kho kiểm hàng" still parses Thursday cleanly).
           const origSpan = sliceOriginalByFoldedSpan(workingAfterTime, map, spanStart, spanEnd);
@@ -1237,10 +1264,13 @@ function parseDueDateAndTime(
               rejected = true;
             }
           }
-          // Reject "bên thứ ba" / "ben thu ba" / "bên thứ 3"
-          if (!rejected && (m[2] === 'ba' || m[2] === '3')) {
+          if (!rejected) {
             const beforeSpan = folded.slice(0, spanStart).trimEnd();
-            if (/(?:^|[\s,])ben$/.test(beforeSpan)) {
+            if (
+              /(?:^|[\s,.;:(])(?:lan|buoc|vong|quy|nam|thang|nguoi|ben|hang|muc|trang|phan|cau|dot|ky|tuan|ngay)$/.test(
+                beforeSpan,
+              )
+            ) {
               rejected = true;
             }
           }
@@ -1321,8 +1351,8 @@ function parseDueDateAndTime(
     };
     const enRe =
       locale === 'en'
-        ? /(?:^|[\s,])(?:by\s+|on\s+)?(?:(next)\s+)?(monday|mon|tuesday|tues|tue|wednesday|wed|thursday|thurs|thur|thu|friday|fri|saturday|sat|sunday|sun)(?=$|[\s,.;!?])/
-        : /(?:^|[\s,])(?:by\s+|on\s+)?(?:(next)\s+)?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?=$|[\s,.;!?])/;
+        ? /(?:^|[\s,])(?:by\s+|on\s+)?(?:(next|this)\s+)?(monday|mon|tuesday|tues|tue|wednesday|wed|thursday|thurs|thur|thu|friday|fri|saturday|sat|sunday|sun)(?:\s+(next week|this week))?(?=$|[\s,.;!?])/
+        : /(?:^|[\s,])(?:by\s+|on\s+)?(?:(next|this)\s+)?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s+(next week|this week))?(?=$|[\s,.;!?])/;
     const m = enRe.exec(folded);
     if (m?.[2]) {
       const offset = m[0].startsWith(' ') || m[0].startsWith(',') ? 1 : 0;
@@ -1332,9 +1362,15 @@ function parseDueDateAndTime(
       const targetDow = enFullWeekdayMap[m[2]] ?? enAbbrevWeekdayMap[m[2]];
       // Reject Vietnamese diacritic words (e.g. "món", "sát", "thư", "thử")
       if (targetDow !== undefined && !hasNonAsciiChar(origSpan)) {
+        const weekMode: 'auto' | 'next' | 'this' =
+          m[1] === 'next' || m[3] === 'next week'
+            ? 'next'
+            : m[1] === 'this' || m[3] === 'this week'
+              ? 'this'
+              : 'auto';
         if (
           tryApplyDate(
-            resolveNextWeekday(todayIso, targetDow, m[1] === 'next' ? 'next' : 'auto'),
+            resolveNextWeekday(todayIso, targetDow, weekMode),
             spanStart,
             spanEnd,
           )
@@ -1589,8 +1625,17 @@ export function parseVoiceCaptureTranscript(
     };
   }
 
+  const firstRawLine = transcript.split('\n')[0]?.trim() ?? '';
+  const hasLeadingNoteCue =
+    (options.forcedTarget === undefined || options.forcedTarget === 'note') &&
+    /^(?:ghi chu|luu y|y tuong|note|memo)\s*[:,-]\s*/.test(foldViAscii(firstRawLine));
+  const isNoteIntent =
+    options.forcedTarget === 'note' ||
+    (options.forcedTarget === undefined && options.defaultTarget === 'note') ||
+    hasLeadingNoteCue;
+
   const { header, description, checklist } = extractChecklistAndBody(transcript, {
-    skipInlineCues: options.forcedTarget === 'note',
+    skipInlineCues: isNoteIntent,
   });
   let working = header || transcript.split('\n')[0] || transcript;
   let suggestedTarget: VoiceCaptureTarget = defaultFallbackTarget;

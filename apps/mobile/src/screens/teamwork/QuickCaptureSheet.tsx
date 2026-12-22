@@ -345,6 +345,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
         .filter((id) => !contextListIds || contextListIds.has(id)),
     );
 
+    let effectiveTarget: VoiceCaptureTarget = voiceTarget;
     if (!dirty.has('target') && voiceTarget !== 'note') {
       const nextTarget: VoiceCaptureTarget =
         draft.target === 'project_task' &&
@@ -354,16 +355,21 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
           : draft.target === 'todo' && voiceAiResult.canCreateTodo
             ? 'todo'
             : voiceTarget;
+      effectiveTarget = nextTarget;
       setVoiceTarget(nextTarget);
     }
-    if (!dirty.has('project')) {
+    if (
+      !dirty.has('project') &&
+      effectiveTarget === 'project_task' &&
+      draft.target === 'project_task'
+    ) {
       if (draft.projectId && validProjectIds.has(draft.projectId)) {
         setVoiceProjectId(draft.projectId);
       } else if (draft.projectId === null) {
         setVoiceProjectId('');
       }
     }
-    if (!dirty.has('list')) {
+    if (!dirty.has('list') && effectiveTarget === 'todo' && draft.target === 'todo') {
       if (draft.listId && validListIds.has(draft.listId)) {
         setVoiceListId(draft.listId);
       } else if (draft.listId === null) {
@@ -543,7 +549,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
   }
 
   async function handlePasteTranscript() {
-    if (speechState === 'listening') return;
+    if (speechState === 'starting' || speechState === 'listening') return;
     setClipboardNotice(null);
     setVoiceValidationError(null);
     const pasteScope = scopeKeyRef.current;
@@ -567,6 +573,11 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
   function handleToggleWebSpeech() {
     setVoiceValidationError(null);
     setClipboardNotice(null);
+    if (speechState === 'starting') {
+      speechSessionRef.current?.abort();
+      setSpeechState('idle');
+      return;
+    }
     if (speechState === 'listening') {
       speechSessionRef.current?.stop();
       return;
@@ -591,7 +602,10 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
       },
     });
     speechSessionRef.current = speechSession;
-    speechSession.start(transcript);
+    setSpeechState('starting');
+    if (!speechSession.start(transcript)) {
+      setSpeechState((prev) => (prev === 'starting' ? 'idle' : prev));
+    }
   }
 
   function handleStructureTap() {
@@ -681,7 +695,10 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
 
   async function handleConfirmVoiceSave() {
     setVoiceValidationError(null);
-    if (speechState === 'listening') {
+    if (speechState === 'starting') {
+      speechSessionRef.current?.abort();
+      setSpeechState('idle');
+    } else if (speechState === 'listening') {
       speechSessionRef.current?.stop();
     }
 
@@ -800,10 +817,11 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
 
   const aiHintKey = voiceAiResult ? voiceAiStateHintKey(voiceAiResult.aiState) : null;
   const speechStatusText = resolveSpeechStatusText(speechState);
+  const speechBusy = speechState === 'starting' || speechState === 'listening';
   const voiceConfirmDisabled =
     submitting ||
     voiceAiStructuring ||
-    speechState === 'listening' ||
+    speechBusy ||
     (voiceTarget === 'project_task'
       ? isOfflineOrReadOnly || !canCreateProjectTask || writableProjects.length === 0
       : voiceTarget === 'note'
@@ -1054,7 +1072,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
 
           {webSpeechAvailable ? (
             <View style={styles.actionsRow}>
-              {speechState === 'listening' ? (
+              {speechBusy ? (
                 <DangerButton
                   label={t('teamwork.voice.stopDictation')}
                   disabled={submitting}
@@ -1070,7 +1088,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
               <ChoiceChip
                 label={t('teamwork.voice.langVi')}
                 selected={speechLang === 'vi-VN'}
-                disabled={speechState === 'listening' || submitting}
+                disabled={speechBusy || submitting}
                 onPress={() => {
                   if (speechLang === 'vi-VN') return;
                   setSpeechLang('vi-VN');
@@ -1083,7 +1101,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
               <ChoiceChip
                 label={t('teamwork.voice.langEn')}
                 selected={speechLang === 'en-US'}
-                disabled={speechState === 'listening' || submitting}
+                disabled={speechBusy || submitting}
                 onPress={() => {
                   if (speechLang === 'en-US') return;
                   setSpeechLang('en-US');
@@ -1121,7 +1139,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
             onChangeText={handleTranscriptChange}
             placeholder={t('teamwork.voice.transcriptPlaceholder')}
             placeholderTextColor={palette.muted}
-            editable={!submitting && speechState !== 'listening'}
+            editable={!submitting && !speechBusy}
             multiline
             maxLength={VOICE_TRANSCRIPT_MAX}
             textAlignVertical="top"
@@ -1145,13 +1163,13 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
               }
               accessibilityLabel={t('teamwork.voice.structureA11y')}
               busy={voiceAiStructuring}
-              disabled={submitting || voiceAiStructuring || speechState === 'listening'}
+              disabled={submitting || voiceAiStructuring || speechBusy}
               onPress={handleStructureTap}
             />
             <SecondaryButton
               label={t('teamwork.voice.pasteButton')}
               accessibilityLabel={t('teamwork.voice.pasteA11y')}
-              disabled={submitting || voiceAiStructuring || speechState === 'listening'}
+              disabled={submitting || voiceAiStructuring || speechBusy}
               onPress={() => void handlePasteTranscript()}
             />
             <SecondaryButton
