@@ -234,6 +234,13 @@ describe('no raw .normalize( in the injection guards and the meeting checks', ()
       expect(rawNormalizeCalls(text), `${file}: ${reason}`).toBe(count);
       // the cut is chained right before the call (not only imported): `.replace(MARK_RUN_CUT_RE, '$1')` then `.normalize(`; removing or reordering the step fails here
       if (file !== 'mark-run-cap.ts') expect(text, file).toMatch(/\.replace\(MARK_RUN_CUT_RE, '\$1'\)\s*\.normalize\(/u);
+      else {
+        // `safeNormalize` itself: the runs are cut FIRST (`capMarkRuns(text)`), then normalised; `capMarkRuns(text.normalize(form))` has the same hit count and would bring the quadratic cost back. That call is also the only
+        // one in the code of the file (the other hits are comments).
+        expect(text, file).toMatch(/return capMarkRuns\(text\)\s*\.normalize\(form\);/u);
+        const code = text.split('\n').filter((line) => !/^\s*(?:\/\/|\/\*|\*)/u.test(line)).join('\n');
+        expect(rawNormalizeCalls(code), `${file}: the code of safeNormalize holds one call`).toBe(1);
+      }
     }
     expect(ALLOWED.size).toBe(4);
   });
