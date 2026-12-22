@@ -335,11 +335,12 @@ export const meetingMinutesLinkOrgList = defineQuery({
     }
     const items: OrgMinutesLinkItem[] = rows.map((r) => {
       const readable = r.readable_meeting_id !== null && r.meeting_title !== null && !textEnded(r.meeting_text_day, today);
-      const title = readable ? stripUnsafeUnicode(r.meeting_title ?? '') : '';
+      // A title with nothing visible shows as dots: null would tell an owner who may open the meeting that it is private.
+      const title = readable ? stripUnsafeUnicode(r.meeting_title ?? '') || '...' : null;
       return {
         id: r.id,
         meetingId: r.meeting_id,
-        meetingTitle: title === '' ? null : title,
+        meetingTitle: title,
         canOpenMeeting: readable,
         createdByName: names.get(r.created_by.toLowerCase()) ?? null,
         createdAt: isoOrNull(r.created_at) ?? '',

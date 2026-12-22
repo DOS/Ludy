@@ -215,7 +215,7 @@ describe('minutes links', () => {
     expect(items[0]).toMatchObject({ meetingTitle: 'Họp tuần', canOpenMeeting: true, createdByName: 'Lan', expiresAt: '', views: 0, firstViewedAt: null });
     expect(items[1]).toMatchObject({ meetingTitle: null, canOpenMeeting: false, views: null });
     expect(items[2]).toMatchObject({ meetingTitle: null, canOpenMeeting: false, views: null });
-    expect(items[3]?.meetingTitle).toBeNull();
+    expect(items[3]).toMatchObject({ meetingTitle: '...', canOpenMeeting: true });
   });
 });
 
