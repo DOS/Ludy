@@ -18,26 +18,26 @@ export interface LiveNoteQuickTagSpec {
   readonly prefixes: Readonly<Record<LiveNoteQuickTagLang, string>>;
 }
 
-export const LIVE_NOTE_QUICK_TAGS: readonly LiveNoteQuickTagSpec[] = [
-  {
+export const LIVE_NOTE_QUICK_TAGS: readonly LiveNoteQuickTagSpec[] = Object.freeze([
+  Object.freeze<LiveNoteQuickTagSpec>({
     id: 'decision',
     elementId: 'rec-tag-decision',
-    labels: { vi: 'Quyết định', en: 'Decision' },
-    prefixes: { vi: '[Quyết định] ', en: '[Decision] ' },
-  },
-  {
+    labels: Object.freeze({ vi: 'Quyết định', en: 'Decision' }),
+    prefixes: Object.freeze({ vi: '[Quyết định] ', en: '[Decision] ' }),
+  }),
+  Object.freeze<LiveNoteQuickTagSpec>({
     id: 'action',
     elementId: 'rec-tag-action',
-    labels: { vi: 'Việc cần làm', en: 'Action' },
-    prefixes: { vi: '[Việc cần làm] ', en: '[Action] ' },
-  },
-  {
+    labels: Object.freeze({ vi: 'Việc cần làm', en: 'Action' }),
+    prefixes: Object.freeze({ vi: '[Việc cần làm] ', en: '[Action] ' }),
+  }),
+  Object.freeze<LiveNoteQuickTagSpec>({
     id: 'question',
     elementId: 'rec-tag-question',
-    labels: { vi: 'Câu hỏi', en: 'Question' },
-    prefixes: { vi: '[Câu hỏi] ', en: '[Question] ' },
-  },
-] as const;
+    labels: Object.freeze({ vi: 'Câu hỏi', en: 'Question' }),
+    prefixes: Object.freeze({ vi: '[Câu hỏi] ', en: '[Question] ' }),
+  }),
+]);
 
 const LEADING_QUICK_TAG_RE =
   /^\[(Quyết định|Việc cần làm|Câu hỏi|Decision|Action|Question)\](?:\s+|$)/;
@@ -64,9 +64,14 @@ export interface SessionStorageLike {
 const WHITESPACE_CHAR_RE = /^[\s\u0085]$/u;
 const FORMAT_CHAR_RE = /^\p{Cf}$/u;
 const COMBINING_MARK_RE = /^\p{M}$/u;
-const VALID_STAMP_RE = /^\[\d{1,3}:\d{2}(?::\d{2})?\]$/;
+const VALID_STAMP_RE = /^\[(?:[0-5]\d|\d{1,3}:[0-5]\d):[0-5]\d\]$/;
 const ISO_TIMESTAMP_RE =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-](\d{2}):(\d{2}))$/;
+
+const LIVE_NOTE_MEETING_ID_MAX = 256;
+const MEETING_ID_DISALLOWED_RE =
+  /(?:[\p{Cc}\p{Cf}\p{Cs}\u034F\u115F\u1160\u180E\u2028\u2029\u2800\u3164\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}]|\p{Variation_Selector})/u;
+const MEETING_ID_WHITESPACE_RE = /\s/u;
 
 const LIVE_NOTE_STAMP_MAX = 20;
 const LIVE_NOTE_SAVED_AT_MAX = 64;
@@ -75,17 +80,58 @@ const QUICK_TAG_BRACKET_SCAN_MAX = 64;
 const RAW_SCAN_MIN = 4096;
 
 function normalizeMeetingId(meetingId: unknown): string {
-  return typeof meetingId === 'string' ? meetingId.trim().toLowerCase() : '';
+  if (typeof meetingId !== 'string' || meetingId.length === 0 || meetingId.length > LIVE_NOTE_MEETING_ID_MAX) {
+    return '';
+  }
+  const trimmed = meetingId.replace(/^[ \t]+|[ \t]+$/g, '');
+  if (
+    trimmed.length === 0 ||
+    MEETING_ID_WHITESPACE_RE.test(trimmed) ||
+    MEETING_ID_DISALLOWED_RE.test(trimmed)
+  ) {
+    return '';
+  }
+  return trimmed.toLowerCase();
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null) return false;
-  const proto: unknown = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
+  try {
+    const proto: unknown = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
 }
 
 function getOwnProp(record: Record<string, unknown>, key: string): unknown {
-  return Object.hasOwn(record, key) ? record[key] : undefined;
+  try {
+    return Object.hasOwn(record, key) ? record[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function safeArrayLength(value: unknown): number | null {
+  try {
+    if (!Array.isArray(value)) return null;
+    const length = value.length;
+    return typeof length === 'number' && Number.isFinite(length) && length >= 0 ? Math.floor(length) : null;
+  } catch {
+    return null;
+  }
+}
+
+function readOwnArrayItem(
+  arr: readonly unknown[],
+  index: number,
+): { present: true; value: unknown } | { present: false } {
+  try {
+    if (!Object.hasOwn(arr, index)) return { present: false };
+    return { present: true, value: arr[index] };
+  } catch {
+    return { present: false };
+  }
 }
 
 function isInvisibleFillerCode(code: number): boolean {
@@ -93,9 +139,12 @@ function isInvisibleFillerCode(code: number): boolean {
     code === 0x034f ||
     code === 0x115f ||
     code === 0x1160 ||
+    (code >= 0x180b && code <= 0x180d) ||
     code === 0x2800 ||
     code === 0x3164 ||
-    code === 0xffa0
+    (code >= 0xfe00 && code <= 0xfe0f) ||
+    code === 0xffa0 ||
+    (code >= 0xe0100 && code <= 0xe01ef)
   );
 }
 
@@ -215,6 +264,11 @@ function stripUnsafeCharsBounded(value: string, from: number, maxCodePoints: num
       if (i + 1 < rawScanLimit) {
         const next = value.charCodeAt(i + 1);
         if (next >= 0xdc00 && next <= 0xdfff) {
+          const codePoint = ((code - 0xd800) << 10) + (next - 0xdc00) + 0x10000;
+          if (isInvisibleFillerCode(codePoint)) {
+            i += 2;
+            continue;
+          }
           cp = value.slice(i, i + 2);
           i += 2;
         } else {
@@ -290,6 +344,11 @@ function cleanSingleLineText(value: string, max: number): string {
       if (i + 1 < rawScanLimit) {
         const next = value.charCodeAt(i + 1);
         if (next >= 0xdc00 && next <= 0xdfff) {
+          const codePoint = ((code - 0xd800) << 10) + (next - 0xdc00) + 0x10000;
+          if (isInvisibleFillerCode(codePoint)) {
+            i += 2;
+            continue;
+          }
           cp = value.slice(i, i + 2);
           i += 2;
         } else {
@@ -359,6 +418,11 @@ function scanLeadingWsAndFormat(value: string, from: number): { index: number; s
       if (i + 1 < limit) {
         const next = value.charCodeAt(i + 1);
         if (next >= 0xdc00 && next <= 0xdfff) {
+          const codePoint = ((code - 0xd800) << 10) + (next - 0xdc00) + 0x10000;
+          if (isInvisibleFillerCode(codePoint)) {
+            i += 2;
+            continue;
+          }
           const cp = value.slice(i, i + 2);
           if (FORMAT_CHAR_RE.test(cp)) {
             i += 2;
@@ -423,7 +487,7 @@ function normalizeElapsedSeconds(value: unknown): number {
   return Math.min(LIVE_NOTE_ELAPSED_MAX, Math.max(0, Math.floor(value)));
 }
 
-/** Validates a stamp against `^[\d{1,3}:\d{2}(?::\d{2})?]$`, falling back to `formatElapsedStamp(elapsedSeconds)`. */
+/** Validates a `[mm:ss]` or `[h:mm:ss]` stamp with `mm`/`ss` in `00..59`, falling back to `formatElapsedStamp(elapsedSeconds)`. */
 function normalizeStamp(rawStamp: unknown, elapsedSeconds: number): string {
   if (typeof rawStamp === 'string') {
     const cleaned = cleanSingleLineText(rawStamp, LIVE_NOTE_STAMP_MAX);
@@ -501,7 +565,7 @@ export function applyLiveNoteQuickTagPrefix(
   lang: LiveNoteQuickTagLang = 'vi',
 ): string {
   const tag = LIVE_NOTE_QUICK_TAGS.find((item) => item.id === tagId);
-  if (!tag) return typeof text === 'string' ? text : '';
+  if (!tag) return cleanQuickNoteText(text);
   const normalizedLang: LiveNoteQuickTagLang = lang === 'en' ? 'en' : 'vi';
   const raw = typeof text === 'string' ? text : '';
   const matched = matchLeadingQuickTag(raw);
@@ -518,35 +582,31 @@ export function formatSessionLiveNotesForCopy(
   entries: readonly LiveNoteSessionEntry[],
   bookmarkLabel?: string,
 ): string {
-  if (!Array.isArray(entries) || entries.length === 0) return '';
+  const length = safeArrayLength(entries);
+  if (length === null || length === 0) return '';
   const cleanBookmarkLabel = typeof bookmarkLabel === 'string' ? cleanQuickNoteText(bookmarkLabel) : '';
-  const stopAt = Math.max(0, entries.length - LIVE_NOTES_SCAN_MAX);
-  const validEntries: Record<string, unknown>[] = [];
-  for (let i = entries.length - 1; i >= stopAt && validEntries.length < LIVE_NOTES_SESSION_MAX; i -= 1) {
-    if (!Object.hasOwn(entries, i)) continue;
-    const candidate: unknown = entries[i];
-    if (isPlainRecord(candidate)) {
-      validEntries.push(candidate);
-    }
+  const stopAt = Math.max(0, length - LIVE_NOTES_SCAN_MAX);
+  const snapped: Array<{ elapsedSeconds: number; stamp: string; isBookmark: boolean; body: string }> = [];
+  for (let i = length - 1; i >= stopAt && snapped.length < LIVE_NOTES_SESSION_MAX; i -= 1) {
+    const item = readOwnArrayItem(entries, i);
+    if (!item.present || !isPlainRecord(item.value)) continue;
+    const elapsedSeconds = normalizeElapsedSeconds(getOwnProp(item.value, 'elapsedSeconds'));
+    const stamp = normalizeStamp(getOwnProp(item.value, 'stamp'), elapsedSeconds);
+    const isBookmark = getOwnProp(item.value, 'isBookmark') === true;
+    const rawText = isBookmark ? undefined : getOwnProp(item.value, 'text');
+    const body = typeof rawText === 'string' ? cleanQuickNoteText(rawText) : '';
+    snapped.push({ elapsedSeconds, stamp, isBookmark, body });
   }
-  if (validEntries.length === 0) return '';
-  validEntries.reverse();
-  const ordered = validEntries.sort(
-    (a, b) =>
-      normalizeElapsedSeconds(getOwnProp(a, 'elapsedSeconds')) -
-      normalizeElapsedSeconds(getOwnProp(b, 'elapsedSeconds')),
-  );
+  if (snapped.length === 0) return '';
+  snapped.reverse();
+  snapped.sort((a, b) => a.elapsedSeconds - b.elapsedSeconds);
   const lines: string[] = [];
-  for (const entry of ordered) {
-    const elapsedSeconds = normalizeElapsedSeconds(getOwnProp(entry, 'elapsedSeconds'));
-    const stamp = normalizeStamp(getOwnProp(entry, 'stamp'), elapsedSeconds);
-    if (getOwnProp(entry, 'isBookmark') === true) {
-      lines.push(cleanBookmarkLabel ? `${stamp} ★ ${cleanBookmarkLabel}` : `${stamp} ★`);
+  for (const entry of snapped) {
+    if (entry.isBookmark) {
+      lines.push(cleanBookmarkLabel ? `${entry.stamp} ★ ${cleanBookmarkLabel}` : `${entry.stamp} ★`);
       continue;
     }
-    const rawText = getOwnProp(entry, 'text');
-    const body = typeof rawText === 'string' ? cleanQuickNoteText(rawText) : '';
-    lines.push(body ? `${stamp} ${body}` : stamp);
+    lines.push(entry.body ? `${entry.stamp} ${entry.body}` : entry.stamp);
   }
   return lines.join('\n');
 }
@@ -584,12 +644,16 @@ export function readSessionLiveNotes(raw: unknown, meetingId: string): LiveNoteS
   if (!normalizedId || !isPlainRecord(raw)) return [];
   const rawMeetingId = getOwnProp(raw, 'meetingId');
   const rawEntries = getOwnProp(raw, 'entries');
-  if (normalizeMeetingId(rawMeetingId) !== normalizedId || !Array.isArray(rawEntries)) return [];
-  const stopAt = Math.max(0, rawEntries.length - LIVE_NOTES_SCAN_MAX);
+  if (normalizeMeetingId(rawMeetingId) !== normalizedId) return [];
+  const length = safeArrayLength(rawEntries);
+  if (length === null || length === 0) return [];
+  const entries = rawEntries as readonly unknown[];
+  const stopAt = Math.max(0, length - LIVE_NOTES_SCAN_MAX);
   const parsed: LiveNoteSessionEntry[] = [];
-  for (let i = rawEntries.length - 1; i >= stopAt && parsed.length < LIVE_NOTES_SESSION_MAX; i -= 1) {
-    if (!Object.hasOwn(rawEntries, i)) continue;
-    const entry = parseEntry(rawEntries[i]);
+  for (let i = length - 1; i >= stopAt && parsed.length < LIVE_NOTES_SESSION_MAX; i -= 1) {
+    const item = readOwnArrayItem(entries, i);
+    if (!item.present) continue;
+    const entry = parseEntry(item.value);
     if (entry) parsed.push(entry);
   }
   parsed.reverse();
@@ -598,8 +662,15 @@ export function readSessionLiveNotes(raw: unknown, meetingId: string): LiveNoteS
 
 const sessionOpQueues = new WeakMap<SessionStorageLike, Promise<void>>();
 
+function isSessionAreaObject(value: unknown): value is SessionStorageLike {
+  return (typeof value === 'object' && value !== null) || typeof value === 'function';
+}
+
 /** Runs `op` after every earlier read or mutation on the same storage object finishes, in FIFO order. */
 function enqueueSessionOp<T>(sessionArea: SessionStorageLike, op: () => Promise<T>): Promise<T> {
+  if (!isSessionAreaObject(sessionArea)) {
+    return Promise.resolve().then(op);
+  }
   const tail = sessionOpQueues.get(sessionArea) ?? Promise.resolve();
   const run = tail.then(op, op);
   sessionOpQueues.set(
@@ -617,7 +688,7 @@ export async function loadSessionLiveNotes(
   meetingId: string,
 ): Promise<LiveNoteSessionEntry[]> {
   const normalizedId = normalizeMeetingId(meetingId);
-  if (!sessionArea || !normalizedId) return [];
+  if (!isSessionAreaObject(sessionArea) || !normalizedId) return [];
   return enqueueSessionOp(sessionArea, async () => {
     try {
       const raw: unknown = await sessionArea.get(LIVE_NOTES_SESSION_KEY);
@@ -648,11 +719,11 @@ export async function appendSessionLiveNote(
 ): Promise<LiveNoteSessionEntry[]> {
   const normalizedId = normalizeMeetingId(meetingId);
   if (!isPlainRecord(entry)) {
-    if (!sessionArea || !normalizedId) return [];
+    if (!isSessionAreaObject(sessionArea) || !normalizedId) return [];
     return loadSessionLiveNotes(sessionArea, normalizedId);
   }
   const clean = sanitizeEntry(entry);
-  if (!sessionArea || !normalizedId) return [clean].slice(-LIVE_NOTES_SESSION_MAX);
+  if (!isSessionAreaObject(sessionArea) || !normalizedId) return [clean].slice(-LIVE_NOTES_SESSION_MAX);
   return enqueueSessionOp(sessionArea, async () => {
     let raw: unknown;
     try {
@@ -679,7 +750,7 @@ export async function appendSessionLiveNote(
 export async function clearSessionLiveNotes(
   sessionArea: SessionStorageLike | null | undefined,
 ): Promise<void> {
-  if (!sessionArea) return;
+  if (!isSessionAreaObject(sessionArea)) return;
   await enqueueSessionOp(sessionArea, async () => {
     try {
       await sessionArea.remove(LIVE_NOTES_SESSION_KEY);
