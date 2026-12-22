@@ -113,15 +113,15 @@ export function HrHireHandoverPanel({
           <p className="text-xs text-foreground tabular-nums">
             {t('offerSummary', {
               jobTitle: offer.jobTitle,
-              baseWage: f.money(offer.offeredBaseWage, 'VND'),
+              baseWage: f.money(offer.offeredBaseWage),
             })}
           </p>
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground tabular-nums">
             {offer.allowancesWage !== '0' && offer.allowancesWage !== '0.00' && (
-              <span>{t('allowances', { amount: f.money(offer.allowancesWage, 'VND') })}</span>
+              <span>{t('allowances', { amount: f.money(offer.allowancesWage) })}</span>
             )}
             {offer.probationWage && (
-              <span>{t('probationWage', { amount: f.money(offer.probationWage, 'VND') })}</span>
+              <span>{t('probationWage', { amount: f.money(offer.probationWage) })}</span>
             )}
           </div>
           {offer.suggestedProbationEndOn && offer.probationMonths !== null && (

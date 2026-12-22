@@ -453,4 +453,168 @@ suite('External MCP Connectors invariants on PostgreSQL (#11758)', () => {
       api.execute('kernel.external_mcp.action.resolve_stale', { proposalId: proposal3.id }, { actor: asUser(a.owner), orgId: a.orgId }),
     ).rejects.toMatchObject({ code: 'EXTERNAL_MCP_PROPOSAL_IN_FLIGHT' });
   });
+
+  it('invalidates pending action proposals when server credentials or auth config change with the same URL (#11831)', async () => {
+    const a = await orgWith(['member']);
+    const serverUrl = 'https://mcp.swap.example/v1';
+    const tokenA = `extmcp_a_${randomBytes(12).toString('hex')}`;
+    const tokenB = `extmcp_b_${randomBytes(12).toString('hex')}`;
+    const seenAuthHeaders: string[] = [];
+
+    const mockTransport = async (_url: string, req: { headers: Record<string, string>; body: string }) => {
+      if (req.headers.Authorization) seenAuthHeaders.push(req.headers.Authorization);
+      const parsed = JSON.parse(req.body) as { method: string; id: number; params?: { name?: string } };
+      if (parsed.method === 'initialize') {
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: parsed.id, result: { protocolVersion: '2025-03-26' } })),
+        };
+      }
+      if (parsed.method === 'notifications/initialized') {
+        return { status: 202, headers: {}, body: Buffer.alloc(0) };
+      }
+      if (parsed.method === 'tools/list') {
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: Buffer.from(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: parsed.id,
+              result: {
+                tools: [
+                  { name: 'create_page', description: 'Create a page', inputSchema: { type: 'object' }, annotations: { readOnlyHint: false } },
+                ],
+              },
+            }),
+          ),
+        };
+      }
+      return {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+        body: Buffer.from(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: parsed.id,
+            result: { content: [{ type: 'text', text: `OK:${parsed.params?.name ?? ''}` }] },
+          }),
+        ),
+      };
+    };
+
+    const server = await upsertExternalMcpServer(
+      { runtime: api, broker: vault },
+      a.orgId,
+      asUser(a.owner),
+      { name: 'Swap MCP', serverUrl, authMode: 'bearer', token: tokenA },
+    );
+    const disc = await testAndDiscoverExternalMcp(
+      { runtime: api, broker: vault, transport: mockTransport },
+      a.orgId,
+      asUser(a.owner),
+      server.id,
+    );
+    const writeTool = disc.server.tools.find((t) => t.toolName === 'create_page')!;
+    await api.execute(
+      'kernel.external_mcp.tool.update',
+      { serverId: server.id, toolId: writeTool.id, enabled: true, accessMode: 'approval_required' },
+      { actor: asUser(a.owner), orgId: a.orgId },
+    );
+
+    // 1. Replacing the token while keeping the same URL rejects all pending proposals for that server.
+    const pSwap = await api.execute<{ id: string; status: string }>(
+      'kernel.external_mcp.action.propose',
+      { serverId: server.id, toolName: 'create_page', arguments: { title: 'Under token A' }, summary: 'Write under token A' },
+      { actor: asUser(a.users[0]!), orgId: a.orgId },
+    );
+    expect(pSwap.status).toBe('pending');
+
+    await upsertExternalMcpServer(
+      { runtime: api, broker: vault },
+      a.orgId,
+      asUser(a.owner),
+      { serverId: server.id, name: 'Swap MCP', serverUrl, authMode: 'bearer', token: tokenB },
+    );
+
+    const afterSwap = await api.query<Array<{ id: string; status: string; decisionNote: string | null }>>(
+      'kernel.external_mcp.proposal.list',
+      { status: 'all' },
+      { actor: asUser(a.owner), orgId: a.orgId },
+    );
+    const pSwapRow = afterSwap.find((p) => p.id === pSwap.id);
+    expect(pSwapRow?.status).toBe('rejected');
+    expect(pSwapRow?.decisionNote).toBe('Server credentials changed');
+
+    const headersBeforeApprove = seenAuthHeaders.length;
+    await expect(
+      decideAndExecuteExternalMcpProposal(
+        { runtime: api, broker: vault, transport: mockTransport },
+        a.orgId,
+        asUser(a.owner),
+        { proposalId: pSwap.id, decision: 'approve' },
+      ),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(seenAuthHeaders.length).toBe(headersBeforeApprove);
+
+    // 2. Clearing the token while keeping the same URL also rejects pending proposals.
+    const pClear = await api.execute<{ id: string }>(
+      'kernel.external_mcp.action.propose',
+      { serverId: server.id, toolName: 'create_page', arguments: { title: 'Before clear' }, summary: 'Write before clear' },
+      { actor: asUser(a.users[0]!), orgId: a.orgId },
+    );
+    await upsertExternalMcpServer(
+      { runtime: api, broker: vault },
+      a.orgId,
+      asUser(a.owner),
+      { serverId: server.id, name: 'Swap MCP', serverUrl, authMode: 'bearer', clearToken: true },
+    );
+    const afterClear = await api.query<Array<{ id: string; status: string; decisionNote: string | null }>>(
+      'kernel.external_mcp.proposal.list',
+      { status: 'all' },
+      { actor: asUser(a.owner), orgId: a.orgId },
+    );
+    expect(afterClear.find((p) => p.id === pClear.id)?.status).toBe('rejected');
+    expect(afterClear.find((p) => p.id === pClear.id)?.decisionNote).toBe('Server credentials changed');
+
+    // 3. Changing authMode/authHeaderName with the same URL also rejects pending proposals.
+    const pAuth = await api.execute<{ id: string }>(
+      'kernel.external_mcp.action.propose',
+      { serverId: server.id, toolName: 'create_page', arguments: { title: 'Before auth change' }, summary: 'Write before auth change' },
+      { actor: asUser(a.users[0]!), orgId: a.orgId },
+    );
+    await upsertExternalMcpServer(
+      { runtime: api, broker: vault },
+      a.orgId,
+      asUser(a.owner),
+      { serverId: server.id, name: 'Swap MCP', serverUrl, authMode: 'none' },
+    );
+    const afterAuth = await api.query<Array<{ id: string; status: string; decisionNote: string | null }>>(
+      'kernel.external_mcp.proposal.list',
+      { status: 'all' },
+      { actor: asUser(a.owner), orgId: a.orgId },
+    );
+    expect(afterAuth.find((p) => p.id === pAuth.id)?.status).toBe('rejected');
+    expect(afterAuth.find((p) => p.id === pAuth.id)?.decisionNote).toBe('Server credentials changed');
+
+    // 4. Metadata-only rename (same URL, same auth config, no token change) preserves pending proposals.
+    const pKeep = await api.execute<{ id: string }>(
+      'kernel.external_mcp.action.propose',
+      { serverId: server.id, toolName: 'create_page', arguments: { title: 'Keep me' }, summary: 'Write preserved on rename' },
+      { actor: asUser(a.users[0]!), orgId: a.orgId },
+    );
+    await upsertExternalMcpServer(
+      { runtime: api, broker: vault },
+      a.orgId,
+      asUser(a.owner),
+      { serverId: server.id, name: 'Swap MCP Renamed', serverUrl, authMode: 'none' },
+    );
+    const afterRename = await api.query<Array<{ id: string; status: string }>>(
+      'kernel.external_mcp.proposal.list',
+      { status: 'all' },
+      { actor: asUser(a.owner), orgId: a.orgId },
+    );
+    expect(afterRename.find((p) => p.id === pKeep.id)?.status).toBe('pending');
+  });
 });

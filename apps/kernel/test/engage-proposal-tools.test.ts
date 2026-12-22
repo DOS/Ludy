@@ -323,8 +323,26 @@ describe('the Email sequence draft-proposal and safety-pause tools (#10763)', ()
     await expect(tool?.read({ ...validDraftArgs, steps: oversizedSteps })).rejects.toMatchObject({ code: 'SEQUENCE_STEPS_TOO_LARGE', status: 422 });
     expect(calls).toHaveLength(0);
 
+    // Invalid triggerConfig for CRM trigger kinds fails 422 before hitting runtime.execute (#11817).
+    await expect(tool?.read({ ...validDraftArgs, triggerKind: 'tag_added' })).rejects.toMatchObject({
+      code: 'SEQUENCE_TRIGGER_CONFIG_INVALID',
+      status: 422,
+    });
+    await expect(tool?.read({ ...validDraftArgs, triggerKind: 'topic_subscribed', triggerConfig: { tag: 'VIP' } })).rejects.toMatchObject({
+      code: 'SEQUENCE_TRIGGER_CONFIG_INVALID',
+      status: 422,
+    });
+    expect(calls).toHaveLength(0);
+
     expect(await tool?.read(validDraftArgs)).toEqual({ proposalId: '00000000-0000-4000-8000-0000000000aa', status: 'pending' });
     expect(calls).toEqual([{ name: 'email.sequence.create_approved', input: { payload: validDraftArgs } }]);
+
+    // CRM-triggered sequence draft proposal with valid triggerConfig succeeds (#11817).
+    calls.length = 0;
+    const tagDraftArgs = { ...validDraftArgs, triggerKind: 'tag_added' as const, triggerConfig: { tag: 'VIP' } };
+    expect(tool?.argsSchema.safeParse(tagDraftArgs).success).toBe(true);
+    expect(await tool?.read(tagDraftArgs)).toEqual({ proposalId: '00000000-0000-4000-8000-0000000000aa', status: 'pending' });
+    expect(calls).toEqual([{ name: 'email.sequence.create_approved', input: { payload: tagDraftArgs } }]);
   });
 
   it('ludy_email_sequence_pause and ludy_email_campaign_pause take only id and are offered solely to company ludy.engage.write grants', async () => {

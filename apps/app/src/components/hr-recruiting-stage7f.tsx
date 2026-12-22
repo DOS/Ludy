@@ -36,6 +36,13 @@ import { Skeleton } from '@ludy/ui/components/skeleton';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText, Notice } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
+import type { Locale } from '../i18n/locale.ts';
+import {
+  formatHrCanonicalForLocale,
+  normalizeHrCurrencyInput,
+  sanitizeHrMoneyInput,
+  useHrCurrency,
+} from '../lib/hr-currency.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { toast } from '../lib/toast.ts';
@@ -672,6 +679,8 @@ export function JobOffersPanel({
   const tCommon = useTranslations('hrRecruiting');
   const tIntlCommon = useTranslations('common');
   const f = useFormat();
+  const orgCurrency = useHrCurrency();
+  const offerLocale: Locale = useLocale() === 'vi' ? 'vi' : 'en';
   const uid = useId();
 
   const offersQuery = useQuery(
@@ -698,7 +707,9 @@ export function JobOffersPanel({
     setJobTitle(opening?.title ?? candidate.openingTitle ?? '');
     setDepartmentName(opening?.departmentName ?? candidate.departmentName ?? '');
     setContractType(opening?.contractType ?? 'indefinite');
-    setOfferedBaseWage(candidate.agreedWage ?? candidate.expectedWage ?? '');
+    setOfferedBaseWage(
+      formatHrCanonicalForLocale(candidate.agreedWage ?? candidate.expectedWage, offerLocale, orgCurrency),
+    );
     setAllowancesWage('0');
     setProbationWage('');
     setProbationMonths('2');
@@ -713,9 +724,9 @@ export function JobOffersPanel({
     setJobTitle(offer.jobTitle);
     setDepartmentName(offer.departmentName ?? '');
     setContractType(offer.contractType);
-    setOfferedBaseWage(offer.offeredBaseWage);
-    setAllowancesWage(offer.allowancesWage);
-    setProbationWage(offer.probationWage ?? '');
+    setOfferedBaseWage(formatHrCanonicalForLocale(offer.offeredBaseWage, offerLocale, orgCurrency));
+    setAllowancesWage(formatHrCanonicalForLocale(offer.allowancesWage, offerLocale, orgCurrency));
+    setProbationWage(formatHrCanonicalForLocale(offer.probationWage, offerLocale, orgCurrency));
     setProbationMonths(offer.probationMonths !== null ? String(offer.probationMonths) : '');
     setStartOn(offer.startOn);
     setExpiresOn(offer.expiresOn ?? '');
@@ -723,9 +734,18 @@ export function JobOffersPanel({
     setFormOpen(true);
   };
 
-  const baseOk = WAGE_RE.test(offeredBaseWage.trim());
-  const allowOk = allowancesWage.trim() === '' || WAGE_RE.test(allowancesWage.trim());
-  const probWageOk = probationWage.trim() === '' || WAGE_RE.test(probationWage.trim());
+  const parsedOfferedBase = normalizeHrCurrencyInput(offeredBaseWage, orgCurrency, offerLocale, 2);
+  const parsedAllowances =
+    allowancesWage.trim() === ''
+      ? '0'
+      : normalizeHrCurrencyInput(allowancesWage, orgCurrency, offerLocale, 2);
+  const parsedProbWage =
+    probationWage.trim() === ''
+      ? ''
+      : normalizeHrCurrencyInput(probationWage, orgCurrency, offerLocale, 2);
+  const baseOk = parsedOfferedBase !== '' && WAGE_RE.test(parsedOfferedBase);
+  const allowOk = allowancesWage.trim() === '' || (parsedAllowances !== '' && WAGE_RE.test(parsedAllowances));
+  const probWageOk = probationWage.trim() === '' || (parsedProbWage !== '' && WAGE_RE.test(parsedProbWage));
   const probMonthsNum = probationMonths.trim() === '' ? null : Number(probationMonths.trim());
   const probMonthsOk =
     probMonthsNum === null || (Number.isInteger(probMonthsNum) && probMonthsNum >= 0 && probMonthsNum <= 12);
@@ -737,13 +757,13 @@ export function JobOffersPanel({
     probWageOk &&
     probMonthsOk;
 
-  const totalCompPreview = computeOfferTotalPreview(offeredBaseWage, allowancesWage);
+  const totalCompPreview = computeOfferTotalPreview(parsedOfferedBase, parsedAllowances);
 
   const saveOffer = useMutation({
     mutationFn: () => {
       const cleanDept = departmentName.trim() || null;
-      const cleanAllow = allowancesWage.trim() || '0';
-      const cleanProbWage = probationWage.trim() || null;
+      const cleanAllow = parsedAllowances || '0';
+      const cleanProbWage = parsedProbWage || null;
       const cleanExpires = expiresOn.trim() || null;
       const cleanNotes = notes.trim() || null;
       if (editingOffer) {
@@ -752,7 +772,7 @@ export function JobOffersPanel({
           jobTitle: jobTitle.trim(),
           departmentName: cleanDept,
           contractType,
-          offeredBaseWage: offeredBaseWage.trim(),
+          offeredBaseWage: parsedOfferedBase,
           allowancesWage: cleanAllow,
           probationWage: cleanProbWage,
           probationMonths: probMonthsNum,
@@ -766,7 +786,7 @@ export function JobOffersPanel({
         jobTitle: jobTitle.trim(),
         departmentName: cleanDept,
         contractType,
-        offeredBaseWage: offeredBaseWage.trim(),
+        offeredBaseWage: parsedOfferedBase,
         allowancesWage: cleanAllow,
         probationWage: cleanProbWage,
         probationMonths: probMonthsNum,
@@ -908,34 +928,34 @@ export function JobOffersPanel({
               </NativeSelect>
             </div>
             <div className="space-y-1">
-              <Label htmlFor={`${uid}-base`}>{t('offeredBaseWageLabel')}</Label>
+              <Label htmlFor={`${uid}-base`}>{t('offeredBaseWageLabel', { currency: orgCurrency })}</Label>
               <Input
                 id={`${uid}-base`}
-                inputMode="numeric"
+                inputMode="decimal"
                 className="min-h-11"
                 value={offeredBaseWage}
-                onChange={(ev) => setOfferedBaseWage(ev.target.value)}
+                onChange={(ev) => setOfferedBaseWage(sanitizeHrMoneyInput(ev.target.value))}
                 data-testid="hr-offer-base-wage"
               />
             </div>
             <div className="space-y-1">
-              <Label htmlFor={`${uid}-allow`}>{t('allowancesWageLabel')}</Label>
+              <Label htmlFor={`${uid}-allow`}>{t('allowancesWageLabel', { currency: orgCurrency })}</Label>
               <Input
                 id={`${uid}-allow`}
-                inputMode="numeric"
+                inputMode="decimal"
                 className="min-h-11"
                 value={allowancesWage}
-                onChange={(ev) => setAllowancesWage(ev.target.value)}
+                onChange={(ev) => setAllowancesWage(sanitizeHrMoneyInput(ev.target.value))}
               />
             </div>
             <div className="space-y-1">
-              <Label htmlFor={`${uid}-prob-wage`}>{t('probationWageLabel')}</Label>
+              <Label htmlFor={`${uid}-prob-wage`}>{t('probationWageLabel', { currency: orgCurrency })}</Label>
               <Input
                 id={`${uid}-prob-wage`}
-                inputMode="numeric"
+                inputMode="decimal"
                 className="min-h-11"
                 value={probationWage}
-                onChange={(ev) => setProbationWage(ev.target.value)}
+                onChange={(ev) => setProbationWage(sanitizeHrMoneyInput(ev.target.value))}
               />
             </div>
             <div className="space-y-1">
@@ -983,7 +1003,7 @@ export function JobOffersPanel({
 
           {totalCompPreview && (
             <p className="text-xs font-medium tabular-nums text-foreground">
-              {t('totalCompLabel', { amount: f.money(totalCompPreview, 'VND') })}
+              {t('totalCompLabel', { amount: f.money(totalCompPreview) })}
             </p>
           )}
 
@@ -1064,7 +1084,7 @@ export function JobOffersPanel({
                   </Badge>
                 </div>
                 <span className="font-medium tabular-nums text-foreground">
-                  {t('totalCompLabel', { amount: f.money(offer.totalMonthlyCompensation, 'VND') })}
+                  {t('totalCompLabel', { amount: f.money(offer.totalMonthlyCompensation) })}
                 </span>
               </div>
               <p className="text-muted-foreground">

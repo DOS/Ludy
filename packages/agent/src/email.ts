@@ -380,6 +380,8 @@ export interface EmailCampaignSummaryRequest {
   unsubscribedCount: number;
   clickTrackingEnabled: boolean;
   totalClicks: number;
+  clickedLinksCount?: number | undefined;
+  topLinkClicks?: readonly number[] | undefined;
   openTrackingEnabled: boolean;
   openCount: number;
   abEnabled?: boolean | undefined;
@@ -1696,6 +1698,23 @@ export class EmailWriter {
       figures.push({ label: 'Tracked link clicks', value: totalClicks });
       const ctr = roundPercent1(totalClicks, delivered);
       if (ctr !== null) figures.push({ label: 'Click rate (CTR)', value: ctr, percent: true });
+      const clickedLinksCount =
+        request.clickedLinksCount !== undefined ? NON_NEGATIVE_COUNT(request.clickedLinksCount) : 0;
+      if (clickedLinksCount > 0) {
+        figures.push({ label: 'Distinct tracked links clicked', value: clickedLinksCount });
+      }
+      const topCounts = (request.topLinkClicks ?? [])
+        .map((n) => NON_NEGATIVE_COUNT(n))
+        .filter((n) => n > 0)
+        .sort((a, b) => b - a)
+        .slice(0, 3);
+      const rankLabels = ['Top clicked link', 'Second clicked link', 'Third clicked link'] as const;
+      topCounts.forEach((clicks, idx) => {
+        const label = rankLabels[idx]!;
+        figures.push({ label: `${label} clicks`, value: clicks });
+        const share = roundPercent1(clicks, totalClicks);
+        if (share !== null) figures.push({ label: `${label} share`, value: share, percent: true });
+      });
     }
     if (request.openTrackingEnabled) {
       figures.push({ label: 'Tracked opens (includes privacy proxy pre-fetches)', value: openCount });

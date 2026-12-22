@@ -96,6 +96,20 @@ vi.mock('@tanstack/react-query', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@tanstack/react-query')>();
   return {
     ...actual,
+    useQuery: ((options: Parameters<typeof actual.useQuery>[0]) => {
+      if (!hookDriver.inTargetComponent) {
+        return actual.useQuery(options);
+      }
+      return {
+        data: undefined,
+        error: null,
+        isPending: false,
+        isLoading: false,
+        isError: false,
+        isFetching: false,
+        refetch: vi.fn(),
+      };
+    }) as typeof actual.useQuery,
     useMutation: ((options: {
       mutationFn?: (variables: unknown) => Promise<unknown>;
       onSuccess?: (data: unknown, variables: unknown) => Promise<unknown> | unknown;
