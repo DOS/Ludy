@@ -36916,7 +36916,7 @@ export const vi = {
           invalidQuantity: 'Khối lượng không hợp lệ',
           invalidUnitRate: 'Đơn giá không hợp lệ',
           invalidAmount: 'Giá trị dự toán không hợp lệ',
-          ambiguousNumber: 'Số tiền mơ hồ (VD: 500.000): hãy nhập số liền (500000) hoặc đủ phần thập phân (500.00)',
+          ambiguousNumber: 'Số mơ hồ (VD: 500.000 hoặc 1.500): hãy nhập số liền (500000) hoặc 2 chữ số thập phân (1.50)',
           amountRequired: 'Cần nhập giá trị hoặc Khối lượng x Đơn giá',
           invalidThreshold: 'Ngưỡng cảnh báo phải từ 1 đến 200',
           noteTooLong: 'Ghi chú vượt quá 2000 ký tự',

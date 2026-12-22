@@ -36892,7 +36892,7 @@ export const en = {
           invalidQuantity: 'Invalid quantity',
           invalidUnitRate: 'Invalid unit rate',
           invalidAmount: 'Invalid planned amount',
-          ambiguousNumber: 'Ambiguous number (e.g. 500.000): enter plain digits (500000) or two decimals (500.00)',
+          ambiguousNumber: 'Ambiguous number (e.g. 500.000 or 1.500): enter plain digits (500000) or two decimals (1.50)',
           amountRequired: 'Amount or Qty x Rate required',
           invalidThreshold: 'Alert % must be 1..200',
           noteTooLong: 'Note exceeds 2000 characters',

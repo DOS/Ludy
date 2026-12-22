@@ -307,9 +307,11 @@ function displayStatusBarTone(status: ProjectBudgetLineDisplayStatus): string {
   return 'bg-muted-foreground/30';
 }
 
-function invalidateBudgetLineQueries() {
-  void queryClient.invalidateQueries({ queryKey: orpc.projects.key() });
-  void queryClient.invalidateQueries({ queryKey: PROJECT_WEEKLY_STATUS_QUERY_PREFIX });
+function invalidateBudgetLineQueries(): Promise<void> {
+  return Promise.all([
+    queryClient.invalidateQueries({ queryKey: orpc.projects.key() }),
+    queryClient.invalidateQueries({ queryKey: PROJECT_WEEKLY_STATUS_QUERY_PREFIX }),
+  ]).then(() => undefined);
 }
 
 interface BudgetLineFormDraft {
@@ -946,8 +948,19 @@ export function ProjectBudgetLinesCard({
     ),
   });
 
+  const reorderOriginRef = useRef<{ epoch: number; liveOrg: string | null } | null>(null);
   const updateLineMutation = useMutation(orpc.projects.budgetLines.update.mutationOptions());
-  const reorderMutation = useMutation(orpc.projects.budgetLines.reorder.mutationOptions());
+  const reorderMutation = useMutation(
+    orpc.projects.budgetLines.reorder.mutationOptions({
+      onSuccess: async () => {
+        const origin = reorderOriginRef.current;
+        if (origin && (getCacheEpoch(queryClient) !== origin.epoch || !isSameOrgContext(origin.liveOrg))) {
+          return;
+        }
+        await invalidateBudgetLineQueries();
+      },
+    }),
+  );
 
   const summary = varianceQuery.data ?? initialVarianceSummary;
   const effectiveCurrency = summary?.projectCurrency ?? projectCurrency;
@@ -1053,21 +1066,15 @@ export function ProjectBudgetLinesCard({
     nextIds[idx] = nextIds[targetIdx]!;
     nextIds[targetIdx] = currentId;
 
-    const originEpoch = getCacheEpoch(queryClient);
-    const originLiveOrg = captureCurrentOrg();
-    reorderMutation.mutate(
-      {
-        projectId,
-        orderedIds: nextIds,
-        idempotencyKey: crypto.randomUUID(),
-      },
-      {
-        onSuccess: () => {
-          if (getCacheEpoch(queryClient) !== originEpoch || !isSameOrgContext(originLiveOrg)) return;
-          invalidateBudgetLineQueries();
-        },
-      },
-    );
+    reorderOriginRef.current = {
+      epoch: getCacheEpoch(queryClient),
+      liveOrg: captureCurrentOrg(),
+    };
+    reorderMutation.mutate({
+      projectId,
+      orderedIds: nextIds,
+      idempotencyKey: crypto.randomUUID(),
+    });
   };
 
   const handleToggleLock = (line: ProjectBudgetLineVarianceItem) => {
@@ -1687,7 +1694,7 @@ export function ProjectBudgetLinesCard({
             }}
             projectId={projectId}
             projectCurrency={effectiveCurrency}
-            existingLines={allLines}
+            existingLines={reorderableLines}
             initialRows={importSeedRows}
           />
 

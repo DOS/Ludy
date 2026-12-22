@@ -302,7 +302,7 @@ const {
 const {
   ProjectBudgetLineImportDialog,
   buildBudgetLineTemplateXlsx,
-  isAmbiguousMoneyText,
+  isAmbiguousNumericText,
   normalizeImportNumericString,
   parseBudgetLineImportMatrix,
   parseDelimitedText,
@@ -802,23 +802,31 @@ describe('Wave 37A Slice 2: ProjectBudgetLineImportDialog & Client-Side XLSX Gua
     expect(normalizeImportNumericString('12,500,000', false)).toBe('12500000');
     expect(normalizeImportNumericString('500.000,25', false)).toBe('500000.25');
 
-    // Ambiguous pasted/CSV single-group money strings (500.000 / 500,000) are rejected rather than silently mis-scaled 1000x
-    expect(isAmbiguousMoneyText('500.000', false)).toBe(true);
-    expect(isAmbiguousMoneyText('500,000', false)).toBe(true);
-    expect(isAmbiguousMoneyText('500.000', true)).toBe(false);
-    expect(isAmbiguousMoneyText('0.500', false)).toBe(false);
-    expect(isAmbiguousMoneyText('1.500.000', false)).toBe(false);
+    // Ambiguous pasted/CSV single-group numbers (500.000 / 1.500 / 500,000) are rejected across quantity, rate, and amount
+    expect(isAmbiguousNumericText('500.000', false)).toBe(true);
+    expect(isAmbiguousNumericText('1.500', false)).toBe(true);
+    expect(isAmbiguousNumericText('500,000', false)).toBe(true);
+    expect(isAmbiguousNumericText('500.000', true)).toBe(false);
+    expect(isAmbiguousNumericText('1.500', true)).toBe(false);
+    expect(isAmbiguousNumericText('0.500', false)).toBe(false);
+    expect(isAmbiguousNumericText('1.500.000', false)).toBe(false);
 
     const ambiguousTsv = [
       'Code\tLine name\tQuantity\tUnit rate\tPlanned amount',
       'BOQ-AMB1\tSingle dot money\t\t\t500.000',
-      'BOQ-AMB2\tSingle comma rate\t1.125\t500,000\t',
+      'BOQ-AMB2\tSingle comma rate\t2\t500,000\t',
+      'BOQ-AMB3\tSingle dot quantity\t1.500\t500000\t',
     ].join('\n');
     const ambiguousRows = parseBudgetLineImportMatrix(parseDelimitedText(ambiguousTsv));
-    expect(ambiguousRows).toHaveLength(2);
+    expect(ambiguousRows).toHaveLength(3);
     expect(ambiguousRows[0]?.errors).toContain('ambiguousNumber');
+    expect(ambiguousRows[0]?.item).toBeNull();
     expect(ambiguousRows[1]?.errors).toContain('ambiguousNumber');
-    expect(ambiguousRows[1]?.errors).not.toContain('invalidQuantity');
+    expect(ambiguousRows[1]?.resolvedPlannedAmount).toBeNull();
+    expect(ambiguousRows[1]?.item).toBeNull();
+    expect(ambiguousRows[2]?.errors).toContain('ambiguousNumber');
+    expect(ambiguousRows[2]?.resolvedPlannedAmount).toBeNull();
+    expect(ambiguousRows[2]?.item).toBeNull();
 
     // Vietnamese headers including "Dự toán gốc" & "Cảnh báo %" + "Công tác / Di chuyển"
     const tsv = [
@@ -872,14 +880,14 @@ describe('Wave 37A Slice 2: ProjectBudgetLineImportDialog & Client-Side XLSX Gua
           msg.columns.threshold,
           msg.columns.note,
         ],
-        sampleRow: ['BOQ-T1', 'Gói mẫu', 'materials', 'tấn', '1.125', '1000000', '', '75', ''],
+        sampleRow: ['BOQ-T1', 'Gói mẫu', 'materials', 'tấn', '1.25', '1000000', '', '75', ''],
       });
       const sheet = await readFirstSheet(tplBytes, { refuseMacros: true, refuseFormulas: true });
       const parsedTpl = parseBudgetLineImportMatrix(sheetRowsToCellMatrix(sheet));
       expect(parsedTpl).toHaveLength(1);
       expect(parsedTpl[0]?.errors).toEqual([]);
-      expect(parsedTpl[0]?.plannedQuantity).toBe('1.125');
-      expect(parsedTpl[0]?.resolvedPlannedAmount).toBe('1125000.0000');
+      expect(parsedTpl[0]?.plannedQuantity).toBe('1.25');
+      expect(parsedTpl[0]?.resolvedPlannedAmount).toBe('1250000.0000');
       expect(parsedTpl[0]?.alertThresholdPct).toBe(75);
     }
 

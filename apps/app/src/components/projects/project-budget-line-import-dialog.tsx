@@ -264,7 +264,7 @@ export function resolveImportCategory(
 
 const AMBIGUOUS_SINGLE_GROUP_RE = /^[1-9]\d{0,2}[.,]\d{3}$/;
 
-export function isAmbiguousMoneyText(raw: string, isCanonicalNumber = false): boolean {
+export function isAmbiguousNumericText(raw: string, isCanonicalNumber = false): boolean {
   if (isCanonicalNumber) return false;
   const compact = raw.trim().replace(/\s+/g, '');
   return AMBIGUOUS_SINGLE_GROUP_RE.test(compact);
@@ -488,12 +488,16 @@ export function parseBudgetLineImportMatrix(
     const unitRead = readCell(row, 'unit');
     const unit = unitRead.cell.value.trim();
     const qtyRead = readCell(row, 'plannedQuantity');
+    const qtyAmbiguous = isAmbiguousNumericText(
+      qtyRead.cell.value,
+      qtyRead.cell.isCanonicalNumber === true,
+    );
     const plannedQuantity = normalizeImportNumericString(
       qtyRead.cell.value,
       qtyRead.cell.isCanonicalNumber === true,
     );
     const rateRead = readCell(row, 'plannedUnitRate');
-    const rateAmbiguous = isAmbiguousMoneyText(
+    const rateAmbiguous = isAmbiguousNumericText(
       rateRead.cell.value,
       rateRead.cell.isCanonicalNumber === true,
     );
@@ -502,7 +506,7 @@ export function parseBudgetLineImportMatrix(
       rateRead.cell.isCanonicalNumber === true,
     );
     const amountRead = readCell(row, 'plannedAmount');
-    const amountAmbiguous = isAmbiguousMoneyText(
+    const amountAmbiguous = isAmbiguousNumericText(
       amountRead.cell.value,
       amountRead.cell.isCanonicalNumber === true,
     );
@@ -546,12 +550,14 @@ export function parseBudgetLineImportMatrix(
       errors.push('unitTooLong');
     }
 
-    if (plannedQuantity !== '' && !POSITIVE_QTY_6_RE.test(plannedQuantity)) {
+    if (qtyAmbiguous) {
+      errors.push('ambiguousNumber');
+    } else if (plannedQuantity !== '' && !POSITIVE_QTY_6_RE.test(plannedQuantity)) {
       errors.push('invalidQuantity');
     }
 
     if (rateAmbiguous) {
-      errors.push('ambiguousNumber');
+      if (!errors.includes('ambiguousNumber')) errors.push('ambiguousNumber');
     } else if (plannedUnitRate !== '' && !NON_NEGATIVE_MONEY_4_RE.test(plannedUnitRate)) {
       errors.push('invalidUnitRate');
     }
@@ -572,6 +578,7 @@ export function parseBudgetLineImportMatrix(
       }
     } else if (plannedQuantity !== '' && plannedUnitRate !== '') {
       if (
+        !qtyAmbiguous &&
         !rateAmbiguous &&
         POSITIVE_QTY_6_RE.test(plannedQuantity) &&
         NON_NEGATIVE_MONEY_4_RE.test(plannedUnitRate)
@@ -1050,6 +1057,7 @@ function ProjectBudgetLineImportDialogContent({
                 setUploadedFilename(null);
                 setUploadedMatrix(null);
                 setRemovedRowIndices(new Set());
+                idempotencyRef.current.rotate();
                 if (fileInputRef.current) fileInputRef.current.value = '';
               }}
             >

@@ -95,11 +95,12 @@ async function fetchPaginatedUntaggedCosts(
   // 1. Expenses
   for (let page = 0; page < MAX_PAGES_PER_KIND; page += 1) {
     const offset = page * PAGE_LIMIT;
-    const res = await queryClient.fetchQuery(
-      orpc.projects.expenses.list.queryOptions({
+    const res = await queryClient.fetchQuery({
+      ...orpc.projects.expenses.list.queryOptions({
         input: { projectId, limit: PAGE_LIMIT, offset },
       }),
-    );
+      staleTime: 0,
+    });
     const rows = Array.isArray(res?.expenses) ? res.expenses : [];
     for (const exp of rows) {
       if (isUnallocatedLine(exp.budgetLineId)) {
@@ -122,11 +123,12 @@ async function fetchPaginatedUntaggedCosts(
   // 2. Materials
   for (let page = 0; page < MAX_PAGES_PER_KIND; page += 1) {
     const offset = page * PAGE_LIMIT;
-    const res = await queryClient.fetchQuery(
-      orpc.projects.materials.list.queryOptions({
+    const res = await queryClient.fetchQuery({
+      ...orpc.projects.materials.list.queryOptions({
         input: { projectId, limit: PAGE_LIMIT, offset },
       }),
-    );
+      staleTime: 0,
+    });
     const rows = Array.isArray(res?.items) ? res.items : [];
     for (const mat of rows) {
       if (isUnallocatedLine(mat.budgetLineId) && mat.status !== 'voided') {
@@ -149,11 +151,12 @@ async function fetchPaginatedUntaggedCosts(
   // 3. Open Work Orders (active commitments only; accepted WOs already produce an Expense row)
   for (let page = 0; page < MAX_PAGES_PER_KIND; page += 1) {
     const offset = page * PAGE_LIMIT;
-    const res = await queryClient.fetchQuery(
-      orpc.projects.workOrders.list.queryOptions({
+    const res = await queryClient.fetchQuery({
+      ...orpc.projects.workOrders.list.queryOptions({
         input: { projectId, limit: PAGE_LIMIT, offset },
       }),
-    );
+      staleTime: 0,
+    });
     const rows = Array.isArray(res?.items) ? res.items : [];
     for (const wo of rows) {
       if (isUnallocatedLine(wo.budgetLineId) && OPEN_WORK_ORDER_STATUSES.has(wo.status)) {
@@ -176,11 +179,12 @@ async function fetchPaginatedUntaggedCosts(
   // 4. Open Cash Advances (active open exposure only; settled advances have 0 remaining exposure)
   for (let page = 0; page < MAX_PAGES_PER_KIND; page += 1) {
     const offset = page * PAGE_LIMIT;
-    const res = await queryClient.fetchQuery(
-      orpc.projects.cashAdvances.list.queryOptions({
+    const res = await queryClient.fetchQuery({
+      ...orpc.projects.cashAdvances.list.queryOptions({
         input: { projectId, limit: PAGE_LIMIT, offset },
       }),
-    );
+      staleTime: 0,
+    });
     const rows = Array.isArray(res?.items) ? res.items : [];
     for (const adv of rows) {
       if (isUnallocatedLine(adv.budgetLineId) && OPEN_CASH_ADVANCE_STATUSES.has(adv.status)) {
