@@ -170,6 +170,8 @@ const UNSEEN_CHARS = new RegExp(
 // A mark drawn over or around a digit (a keycap, a strike) leaves the digit readable.
 const DIGIT_MARKS = new RegExp('(\\d)[\\u0300-\\u036f\\u20d0-\\u20f0]+', 'gu');
 
+const DASHES = /[\u2010-\u2015\u2212]/gu;
+
 // Digits joined by dots, slashes or hyphens, read as one token: 09.12.20.12.34 is a phone number, not the date 09.12.20 with something after it.
 const DIGIT_RUN = /\d+(?:[./-]\d+)+/gu;
 
@@ -190,6 +192,10 @@ function isDateToken(token: string): boolean {
   return isPlausibleDay(year, second, first) || isPlausibleDay(year, first, second);
 }
 
+function isFullDateToken(token: string): boolean {
+  return /\d{4}/u.test(token) && isDateToken(token);
+}
+
 // A clock time such as 9.30 or 14.00.
 function isTimeToken(token: string): boolean {
   return /^(?:[01]?\d|2[0-3])\.[0-5]\d$/u.test(token);
@@ -198,8 +204,9 @@ function isTimeToken(token: string): boolean {
 // A day and a month with no year is read in a leap year, so 29.02 counts.
 const ANY_YEAR = '2024';
 
-// Two days or two times joined as one range: 15.10-20.10.2026, 20.10-25.10, 15-20.10.2026, 8.00-12.00 or 2026-10-20/2026-10-25.
+// Two days or two times joined as one range: 15.10-20.10.2026, 20.10-25.10, 15-20.10.2026, 8.00-12.00, 2026-10-20/2026-10-25 or the years 2025-2026.
 function isRangeToken(token: string): boolean {
+  if (/^20\d{2}-20\d{2}$/u.test(token)) return true;
   const iso = token.split('/');
   if (iso.length === 2 && iso.every((day) => /^\d{4}-/u.test(day) && isDateToken(day))) return true;
   const ends = token.split('-');
@@ -222,9 +229,12 @@ function holdsContactOrAmount(text: string): boolean {
   const seen = text.replace(UNSEEN_CHARS, '');
   // Both forms are read: the compatibility form finds fullwidth digits and letters, but it can also glue letters to a unit (USD followed by a trade mark sign), which the canonical form still shows.
   return (['NFC', 'NFKC'] as const).some((form) => {
-    // A real date is neither an amount nor a phone number. A range is only excused from being a phone number: 1.5-2.5 can be two days or a price, and the unit after it tells.
-    const undated = withoutTokens(seen.normalize(form).replace(DIGIT_MARKS, '$1'), isDateToken);
-    return CONTACT_OR_AMOUNT.test(undated) || BARE_DIGITS.test(withoutTokens(undated, isRangeToken));
+    const plain = seen.normalize(form).replace(DIGIT_MARKS, '$1');
+    // Only a date with its whole year is never an amount: 5/10/20 or 1.5-2.5 can be days or prices, and the unit after them tells.
+    if (CONTACT_OR_AMOUNT.test(withoutTokens(plain, isFullDateToken))) return true;
+    // A phone number is also written with other dashes and with its prefix in brackets. A date or a range is not one.
+    const joined = plain.replace(DASHES, '-').replace(/[()]/gu, '');
+    return BARE_DIGITS.test(withoutTokens(joined, (token) => isDateToken(token) || isRangeToken(token)));
   });
 }
 

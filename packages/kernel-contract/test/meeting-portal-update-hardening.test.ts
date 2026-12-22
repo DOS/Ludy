@@ -22,7 +22,7 @@ const isLeftOut = (line: string): boolean => {
 const asInput = (value: unknown): DeterministicPortalUpdateDraftInput => value as DeterministicPortalUpdateDraftInput;
 
 describe('the contact and amount filter of the client portal draft (#11591)', () => {
-  it('uses no property class and no lookbehind, which Hermes refuses', () => {
+  it('uses no property class and no lookbehind in its own patterns, which Hermes refuses', () => {
     const source = readFileSync(new URL('../src/meeting-portal-update.ts', import.meta.url), 'utf8');
     for (const token of ['\\p{', '\\P{', '(?<=', '(?<!']) expect(source).not.toContain(token);
   });
@@ -48,7 +48,7 @@ describe('the contact and amount filter of the client portal draft (#11591)', ()
     expect(isLeftOut(line)).toBe(true);
   });
 
-  it.each(['Gọi 09.87.6543', 'Gọi 99-99-9999', 'Gọi 31.02.2026', 'Gọi 09.12.3456', 'Gọi 09.12.20.12.34', 'Gọi 09-12-2012-3456', 'Gọi 2026-13-01', 'Gọi 09.87-65.43', 'Gọi 0912-34.56.78', 'Gọi 31-32.10.2026'])('does not read %s as a date', (line) => {
+  it.each(['Gọi 09.87.6543', 'Gọi 99-99-9999', 'Gọi 31.02.2026', 'Gọi 09.12.3456', 'Gọi 09.12.20.12.34', 'Gọi 09-12-2012-3456', 'Gọi 2026-13-01', 'Gọi 09.87-65.43', 'Gọi 0912-34.56.78', 'Gọi 31-32.10.2026', 'Gọi (0912) 345 678', 'Gọi 0912\u2013345\u2013678', 'Gọi 0912\u2011345\u2011678', 'Gọi 1900-2026'])('does not read %s as a date', (line) => {
     expect(isLeftOut(line)).toBe(true);
   });
 
@@ -62,6 +62,11 @@ describe('the contact and amount filter of the client portal draft (#11591)', ()
     'Nghỉ 15.10.2026-20.10.2026',
     'Họp 1.2.2026 3.4.2026',
     'Chốt 2026-10-15 đồng bộ dữ liệu',
+    'Họp ngày 20.10.26, 3 màn hình',
+    'Kế hoạch 2025-2026',
+    'Kế hoạch 2025\u20132026',
+    'Nghỉ 15.10\u201320.10.2026',
+    'Họp lần 2 (20.10.2026) 3 phòng',
     'Triển khai 20.10-25.10',
     'Nghỉ 30.04-01.05',
     'Làm từ 15-20.10.2026',
@@ -72,7 +77,7 @@ describe('the contact and amount filter of the client portal draft (#11591)', ()
     expect(isLeftOut(line)).toBe(false);
   });
 
-  it.each(['Giá 1.5-2.5 triệu', 'Giảm 5-10.5%', 'Giá 10-12.5 triệu', 'Giá $1.5-2.5', 'USD 1.5-2.5', 'Giá 10.50-12.50 USD'])('does not read the price range in %s as days or times', (line) => {
+  it.each(['Giá 1.5-2.5 triệu', 'Giảm 5-10.5%', 'Giá 10-12.5 triệu', 'Giá $1.5-2.5', 'USD 1.5-2.5', 'Giá 10.50-12.50 USD', 'Gói 5/10/20 triệu', 'Giảm 5/10/15%', 'Giá 10-12-15 triệu'])('does not read the price range in %s as days or times', (line) => {
     expect(isLeftOut(line)).toBe(true);
     expect(buildDeterministicPortalUpdateDraft({ ...base, meetingTitle: line }).leftOut).toEqual({ summary: false, title: true, lines: 0 });
   });
