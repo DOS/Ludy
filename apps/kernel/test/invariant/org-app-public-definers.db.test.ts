@@ -1611,6 +1611,9 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
         } else if (entry.callerFile === 'social-listening-webhook.ts') {
           expect(src).toMatch(appOnRe);
           blockGateRe = appOnRe;
+        } else if (entry.callerFile === 'messenger-incoming-webhook.ts') {
+          expect(src).toMatch(appOnRe);
+          blockGateRe = appOnRe;
         } else if (entry.callerFile === 'sign-link.ts') {
           blockGateRe = /\b(?:isEntitled|resolvePublicToken)\s*\(/;
         } else if (entry.callerFile === 'sign-direct-link.ts') {
@@ -1625,7 +1628,11 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
 
         for (const block of fnBlocks) {
           expect(block.body, `${entry.callerFile}:${block.name} must invoke entitlement gate for ${qualName}`).toMatch(blockGateRe);
-          if (entry.callerFile === 'projects-github-webhook.ts' || entry.callerFile === 'social-listening-webhook.ts') {
+          if (
+            entry.callerFile === 'projects-github-webhook.ts' ||
+            entry.callerFile === 'social-listening-webhook.ts' ||
+            entry.callerFile === 'messenger-incoming-webhook.ts'
+          ) {
             expect(block.body, `${entry.callerFile}:${block.name} must enforce entitledTo for ${qualName}`).toMatch(entitledRe);
           }
         }

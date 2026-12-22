@@ -10,6 +10,7 @@ import { adsCommands } from '@ludy/mod-ads';
 import { crmCommands } from '@ludy/mod-crm';
 import { emailCommands } from '@ludy/mod-email';
 import { meetingsCommands } from '@ludy/mod-meetings';
+import { messengerCommands } from '@ludy/mod-messenger';
 import { projectsCommands } from '@ludy/mod-projects';
 import { signCommands, SIGN_NOTIFYING_EVENTS } from '@ludy/mod-sign';
 import { FINANCE_NOTIFYING_EVENTS, financeCommands } from '@ludy/mod-finance';
@@ -74,6 +75,7 @@ const all = (): Array<CommandDef<unknown, unknown>> => {
     adsCommands,
     emailCommands,
     meetingsCommands,
+    messengerCommands,
     projectsCommands,
     signCommands,
   ]) {

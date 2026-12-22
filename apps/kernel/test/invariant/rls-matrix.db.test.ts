@@ -8665,6 +8665,27 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #11757 (Messenger Pillar 2, step 0): definer-only incoming webhook storing SHA-256 hook key and token hashes.
+  'ludy_messenger.incoming_webhook': {
+    make: (o) => {
+      const channelId = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_messenger.channel', values: { org_id: o.id, id: channelId, kind: 'public', slug: `rls-${tag()}`, name: `RLS channel ${tag()}`, created_by: o.owner } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          channel_id: channelId,
+          name: `RLS App ${tag()}`,
+          hook_key_sha256: hex64(),
+          token_sha256: hex64(),
+          token_hint: 'lmwh_00000000',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
   // #9580 (Phase 2A Ludy Messenger core, step 0 of 2; Refs #9274): channel or thread message with optional object link and inline approval card ref.
   'ludy_messenger.message': {
     make: (o) => {
@@ -8690,42 +8711,6 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           { table: 'ludy_messenger.message', values: { org_id: o.id, id: messageId, channel_id: channelId, sender_kind: 'user', author_user_id: o.owner, body: `RLS msg ${tag()}` } },
         ],
         row: { org_id: o.id, id: randomUUID(), channel_id: channelId, message_id: messageId, user_id: o.owner, emoji: 'thumbs_up' },
-      };
-    },
-  },
-  // #9580 (Phase 2A Ludy Messenger core, step 0 of 2; Refs #9274): per-user per-channel read cursor.
-  'ludy_messenger.read_cursor': {
-    make: (o) => {
-      const channelId = randomUUID();
-      const messageId = randomUUID();
-      return {
-        setup: [
-          { table: 'ludy_messenger.channel', values: { org_id: o.id, id: channelId, kind: 'public', slug: `rls-${tag()}`, name: `RLS channel ${tag()}`, created_by: o.owner } },
-          { table: 'ludy_messenger.channel_member', values: { org_id: o.id, id: randomUUID(), channel_id: channelId, user_id: o.owner, role: 'owner', added_by: o.owner } },
-          { table: 'ludy_messenger.message', values: { org_id: o.id, id: messageId, channel_id: channelId, sender_kind: 'user', author_user_id: o.owner, body: `RLS msg ${tag()}` } },
-        ],
-        row: { org_id: o.id, id: randomUUID(), channel_id: channelId, user_id: o.owner, last_read_message_id: messageId },
-      };
-    },
-  },
-  // #11757 (Messenger Pillar 2, step 0): definer-only incoming webhook storing SHA-256 hook key and token hashes.
-  'ludy_messenger.incoming_webhook': {
-    make: (o) => {
-      const channelId = randomUUID();
-      return {
-        setup: [
-          { table: 'ludy_messenger.channel', values: { org_id: o.id, id: channelId, kind: 'public', slug: `rls-${tag()}`, name: `RLS channel ${tag()}`, created_by: o.owner } },
-        ],
-        row: {
-          org_id: o.id,
-          id: randomUUID(),
-          channel_id: channelId,
-          name: `RLS App ${tag()}`,
-          hook_key_sha256: hex64(),
-          token_sha256: hex64(),
-          token_hint: 'lmwh_00000000',
-          created_by: o.owner,
-        },
       };
     },
   },
@@ -8783,6 +8768,21 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
             status: 'ok',
           }),
         },
+      };
+    },
+  },
+  // #9580 (Phase 2A Ludy Messenger core, step 0 of 2; Refs #9274): per-user per-channel read cursor.
+  'ludy_messenger.read_cursor': {
+    make: (o) => {
+      const channelId = randomUUID();
+      const messageId = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_messenger.channel', values: { org_id: o.id, id: channelId, kind: 'public', slug: `rls-${tag()}`, name: `RLS channel ${tag()}`, created_by: o.owner } },
+          { table: 'ludy_messenger.channel_member', values: { org_id: o.id, id: randomUUID(), channel_id: channelId, user_id: o.owner, role: 'owner', added_by: o.owner } },
+          { table: 'ludy_messenger.message', values: { org_id: o.id, id: messageId, channel_id: channelId, sender_kind: 'user', author_user_id: o.owner, body: `RLS msg ${tag()}` } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), channel_id: channelId, user_id: o.owner, last_read_message_id: messageId },
       };
     },
   },
