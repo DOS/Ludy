@@ -34,7 +34,14 @@ curl -sS -X POST "https://app.ludy.vn/api/v1/sign/envelopes/from-template" \
   -H "Content-Type: application/json" \
   -d '{
     "templateId": "<template-uuid>",
-    "title": "Service Agreement - Acme Co."
+    "title": "Service Agreement - Acme Co.",
+    "recipients": [
+      {
+        "roleKey": "<role-key>",
+        "name": "<signer-name>",
+        "email": "<signer-email>"
+      }
+    ]
   }'
 ```
 
@@ -64,6 +71,8 @@ curl -sS -L "https://app.ludy.vn/api/v1/sign/envelopes/<envelope-uuid>/certifica
 ## 2. Embedded Signing Iframe (`@ludy/sign`)
 
 Enable iframe embedding under **eSign -> Settings -> API Keys -> Embedded signing (iframe)** and add your exact `https://` parent origin (for example `https://portal.example.com`, up to 10 origins, no wildcards). Ludy relaxes CSP `frame-ancestors` only for `/-/sign?embed=1&org=<orgSlug>`; the default hosted `/-/sign` page always enforces `frame-ancestors 'none'`.
+
+> Note on browser bundling: `@ludy/sign` is a workspace package in this AGPL monorepo. The browser embed helpers (`createLudySignEmbed`, `buildLudySignEmbedUrl`, `listenLudySignEmbedEvents`, `verifyLudySignPostMessage`) live in `packages/sign/src/embed.ts` with zero `node:*` imports and zero external dependencies, so external portals outside this monorepo can bundle `embed.ts` directly without Node polyfills.
 
 ### Option A: Mount and listen with `createLudySignEmbed`
 
@@ -135,7 +144,7 @@ Every webhook delivery is a `POST` with `Content-Type: application/json` and thr
 
 ### Verify webhooks in Node.js (Express / Hono / Next.js)
 
-Always pass the **exact raw request body bytes** before JSON parsing:
+Always pass the **exact raw request body bytes** before JSON parsing. `verifyLudySignWebhookSignature` accepts both Node `IncomingHttpHeaders` (`req.headers` in Express/Fastify) and Web Fetch `Headers` instances (`request.headers` in Next.js App Router or `c.req.raw.headers` in Hono):
 
 ```ts
 import express from 'express';

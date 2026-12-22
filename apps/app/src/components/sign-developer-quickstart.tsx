@@ -21,13 +21,25 @@ export interface SignDeveloperQuickstartCardProps {
 
 const SAFE_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 
-function resolveSafeBaseUrl(): string {
+function resolveSafeEmbedBaseUrl(): string {
   if (typeof window !== 'undefined' && typeof window.location?.origin === 'string') {
     if (window.location.origin.startsWith('https://')) {
       return window.location.origin;
     }
   }
-  return 'https://app.ludy.vn';
+  return 'https://<your-ludy-host>';
+}
+
+function resolveSafeApiBaseUrl(): string {
+  if (typeof window !== 'undefined' && typeof window.location?.origin === 'string') {
+    if (
+      window.location.origin.startsWith('https://') ||
+      window.location.origin.startsWith('http://')
+    ) {
+      return window.location.origin;
+    }
+  }
+  return 'https://<your-ludy-host>';
 }
 
 function resolveSafeSlug(orgSlug: string | null | undefined): string {
@@ -36,17 +48,18 @@ function resolveSafeSlug(orgSlug: string | null | undefined): string {
 }
 
 export function buildSignDeveloperQuickstartSnippets(options: {
-  baseUrl: string;
+  embedBaseUrl: string;
+  apiBaseUrl: string;
   orgSlug: string;
 }): Record<SignQuickstartSnippetTab, string> {
-  const { baseUrl, orgSlug } = options;
+  const { embedBaseUrl, apiBaseUrl, orgSlug } = options;
 
   const embed = [
     "import { createLudySignEmbed } from '@ludy/sign';",
     '',
     'const embed = createLudySignEmbed({',
     "  container: document.getElementById('sign-container')!,",
-    `  baseUrl: '${baseUrl}',`,
+    `  baseUrl: '${embedBaseUrl}',`,
     `  orgSlug: '${orgSlug}',`,
     "  token: '<one-time-signing-token>',",
     "  onReady: () => console.log('Ceremony ready'),",
@@ -66,7 +79,7 @@ export function buildSignDeveloperQuickstartSnippets(options: {
     'const result = verifyLudySignWebhookSignature({',
     '  rawBody, // string | Uint8Array',
     '  secret: process.env.LUDY_SIGN_WEBHOOK_SECRET!,',
-    '  headers: req.headers, // Ludy-Signature, Ludy-Timestamp, Ludy-Event-Id',
+    '  headers: req.headers, // Node IncomingHttpHeaders or Fetch Headers',
     '  toleranceSeconds: 300,',
     '});',
     '',
@@ -79,17 +92,17 @@ export function buildSignDeveloperQuickstartSnippets(options: {
 
   const curl = [
     '# 1. List active eSign templates (requires sign:read)',
-    `curl -sS "${baseUrl}/api/v1/sign/templates" \\`,
+    `curl -sS "${apiBaseUrl}/api/v1/sign/templates" \\`,
     '  -H "Authorization: Bearer $LUDY_SIGN_API_KEY"',
     '',
     '# 2. Stage a draft envelope from a template (requires sign:draft)',
-    `curl -sS -X POST "${baseUrl}/api/v1/sign/envelopes/from-template" \\`,
+    `curl -sS -X POST "${apiBaseUrl}/api/v1/sign/envelopes/from-template" \\`,
     '  -H "Authorization: Bearer $LUDY_SIGN_API_KEY" \\',
     '  -H "Content-Type: application/json" \\',
-    '  -d \'{"templateId":"<template-uuid>","title":"Service Agreement"}\'',
+    '  -d \'{"templateId":"<template-uuid>","title":"Service Agreement","recipients":[{"roleKey":"<role-key>","name":"<signer-name>","email":"<signer-email>"}]}\'',
     '',
     '# 3. Optional: Send an inspected draft (opt-in sign:send)',
-    `curl -sS -X POST "${baseUrl}/api/v1/sign/envelopes/<envelope-uuid>/send" \\`,
+    `curl -sS -X POST "${apiBaseUrl}/api/v1/sign/envelopes/<envelope-uuid>/send" \\`,
     '  -H "Authorization: Bearer $LUDY_SIGN_API_KEY"',
   ].join('\n');
 
@@ -116,7 +129,8 @@ export function SignDeveloperQuickstartCard({
   const snippets = useMemo(
     () =>
       buildSignDeveloperQuickstartSnippets({
-        baseUrl: resolveSafeBaseUrl(),
+        embedBaseUrl: resolveSafeEmbedBaseUrl(),
+        apiBaseUrl: resolveSafeApiBaseUrl(),
         orgSlug: resolveSafeSlug(orgSlug),
       }),
     [orgSlug],

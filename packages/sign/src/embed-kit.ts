@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Zero-dependency Developer Embed & Webhook Verification Kit for @ludy/sign (#11870, eSign Wave 38A, Slice 107).
-// Provides:
-//   1. Strict origin-checked postMessage listeners for embedded /-/sign?embed=1&org=<slug> iframes (#9930).
-//   2. Constant-time (timingSafeEqual) HMAC-SHA256 verification for outbound eSign webhooks (#4440)
-//      matching postSigned headers (Ludy-Signature, Ludy-Timestamp, Ludy-Event-Id) with dual-secret rotation
-//      and configurable timestamp replay window.
+// Server-side HMAC Webhook Verification Kit for @ludy/sign (#11870, eSign Wave 38A, Slice 107).
+// Provides constant-time (timingSafeEqual) HMAC-SHA256 verification for outbound eSign webhooks (#4440)
+// matching postSigned headers (Ludy-Signature, Ludy-Timestamp, Ludy-Event-Id) with dual-secret rotation,
+// Web Fetch Headers + Node IncomingHttpHeaders support, and configurable timestamp replay window.
+// Browser-only embed & postMessage helpers live in ./embed.ts (zero node:* imports) and are re-exported here.
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import {
-  parseLudySignEmbedEvent,
-  type LudySignEmbedEvent,
-  type LudySignEmbedMessageEventLike,
-  type LudySignEmbedWindowLike,
+
+export {
+  listenLudySignEmbedEvents,
+  normalizeLudySignOrigin,
+  verifyLudySignPostMessage,
+  type ListenLudySignEmbedEventsOptions,
+  type VerifyLudySignPostMessageOptions,
 } from './embed.ts';
 
 export const LUDY_SIGN_WEBHOOK_SIGNATURE_HEADER = 'ludy-signature';
@@ -32,9 +33,13 @@ export const LUDY_SIGN_WEBHOOK_EVENT_TYPES = [
 
 export type LudySignWebhookEventType = (typeof LUDY_SIGN_WEBHOOK_EVENT_TYPES)[number];
 
-export type LudySignWebhookHeaders = Readonly<
-  Record<string, string | readonly string[] | undefined>
->;
+export interface LudySignWebhookHeadersGetter {
+  get(name: string): string | null;
+}
+
+export type LudySignWebhookHeaders =
+  | Readonly<Record<string, string | readonly string[] | undefined>>
+  | LudySignWebhookHeadersGetter;
 
 export type LudySignWebhookFailureReason =
   | 'missing_secret'
@@ -56,7 +61,7 @@ export interface VerifyLudySignWebhookOptions {
   timestampHeader?: string | number | undefined;
   /** Optional `Ludy-Event-Id` header value. */
   eventIdHeader?: string | undefined;
-  /** Optional request headers map (case-insensitive lookup for Ludy-* and X-Ludy-* headers). */
+  /** Optional request headers map or Web Fetch `Headers` instance (case-insensitive lookup). */
   headers?: LudySignWebhookHeaders | undefined;
   /** Allowed clock skew / replay window in seconds (default: 300). */
   toleranceSeconds?: number | undefined;
@@ -82,27 +87,6 @@ export interface ExtractedLudySignWebhookHeaders {
   eventId: string | undefined;
 }
 
-export interface VerifyLudySignPostMessageOptions {
-  /** Expected https:// origin of the Ludy eSign iframe (e.g. `https://app.ludy.vn`). */
-  expectedOrigin: string;
-  /** Optional iframe `contentWindow` reference for strict source window verification. */
-  expectedSource?: unknown;
-}
-
-export interface ListenLudySignEmbedEventsOptions {
-  /** Expected https:// origin of the Ludy eSign iframe (e.g. `https://app.ludy.vn`). */
-  expectedOrigin: string;
-  /** Optional iframe element whose `contentWindow` must match `event.source`. */
-  iframe?: { readonly contentWindow: unknown } | null | undefined;
-  onReady?: ((event: LudySignEmbedEvent) => void) | undefined;
-  onSigned?: ((event: LudySignEmbedEvent) => void) | undefined;
-  onDeclined?: ((event: LudySignEmbedEvent) => void) | undefined;
-  onError?: ((event: LudySignEmbedEvent) => void) | undefined;
-  onEvent?: ((event: LudySignEmbedEvent) => void) | undefined;
-  /** Optional window override for testing in non-browser runtimes. */
-  windowRef?: LudySignEmbedWindowLike | undefined;
-}
-
 const TIMESTAMP_DIGITS_RE = /^\d{1,12}$/;
 const V1_SIGNATURE_RE = /^v1=([0-9a-fA-F]{64})$/;
 const MAX_SIGNATURE_PARTS = 16;
@@ -115,7 +99,7 @@ function toRawBodyBuffer(rawBody: string | Uint8Array): Buffer {
   return Buffer.from(rawBody.buffer, rawBody.byteOffset, rawBody.byteLength);
 }
 
-function firstHeaderString(value: string | readonly string[] | undefined): string | undefined {
+function firstHeaderString(value: string | readonly string[] | null | undefined): string | undefined {
   if (typeof value === 'string') {
     const trimmed = value.trim();
     return trimmed.length > 0 ? trimmed : undefined;
@@ -131,110 +115,32 @@ function firstHeaderString(value: string | readonly string[] | undefined): strin
   return undefined;
 }
 
-/**
- * Normalizes a strict `https://` origin string (e.g. `https://app.ludy.vn`).
- * Rejects non-HTTPS protocols, embedded credentials, query strings, fragments, and non-root paths.
- */
-export function normalizeLudySignOrigin(originOrUrl: string): string | null {
-  const trimmed = originOrUrl.trim();
-  if (!trimmed) return null;
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    return null;
-  }
-  if (parsed.protocol !== 'https:' || parsed.username !== '' || parsed.password !== '') {
-    return null;
-  }
-  if (parsed.search !== '' || parsed.hash !== '') {
-    return null;
-  }
-  if (parsed.pathname !== '' && parsed.pathname !== '/') {
-    return null;
-  }
-  return parsed.origin.toLowerCase();
-}
-
-/**
- * Verifies a browser `MessageEvent` against a strict HTTPS Ludy origin and optional iframe source window,
- * returning the narrowed non-PII `LudySignEmbedEvent` or `null` when invalid.
- */
-export function verifyLudySignPostMessage(
-  event: LudySignEmbedMessageEventLike,
-  options: VerifyLudySignPostMessageOptions,
-): LudySignEmbedEvent | null {
-  const expectedOrigin = normalizeLudySignOrigin(options.expectedOrigin);
-  if (!expectedOrigin) return null;
-  if (typeof event.origin !== 'string' || event.origin.trim().toLowerCase() !== expectedOrigin) {
-    return null;
-  }
-  if (options.expectedSource !== undefined) {
-    if (!options.expectedSource || event.source !== options.expectedSource) {
-      return null;
-    }
-  }
-  return parseLudySignEmbedEvent(event.data);
-}
-
-declare const window: LudySignEmbedWindowLike | undefined;
-
-/**
- * Subscribes to origin-verified Ludy eSign `postMessage` lifecycle events for custom-rendered iframes.
- * Returns an idempotent unsubscribe function that removes the window listener.
- */
-export function listenLudySignEmbedEvents(options: ListenLudySignEmbedEventsOptions): () => void {
-  const expectedOrigin = normalizeLudySignOrigin(options.expectedOrigin);
-  if (!expectedOrigin) {
-    throw new Error('listenLudySignEmbedEvents requires a valid https:// expectedOrigin');
-  }
-  const win = options.windowRef ?? (typeof window !== 'undefined' ? window : undefined);
-  if (!win) {
-    throw new Error('listenLudySignEmbedEvents requires a browser window (or windowRef)');
-  }
-
-  const onMessage = (messageEvent: LudySignEmbedMessageEventLike) => {
-    const parsed = verifyLudySignPostMessage(messageEvent, {
-      expectedOrigin,
-      ...(options.iframe !== undefined
-        ? { expectedSource: options.iframe?.contentWindow ?? null }
-        : {}),
-    });
-    if (!parsed) return;
-    options.onEvent?.(parsed);
-    switch (parsed.type) {
-      case 'ludy:sign:ready':
-        options.onReady?.(parsed);
-        break;
-      case 'ludy:sign:signed':
-        options.onSigned?.(parsed);
-        break;
-      case 'ludy:sign:declined':
-        options.onDeclined?.(parsed);
-        break;
-      case 'ludy:sign:error':
-        options.onError?.(parsed);
-        break;
-    }
-  };
-
-  win.addEventListener('message', onMessage);
-
-  let disposed = false;
-  return () => {
-    if (disposed) return;
-    disposed = true;
-    win.removeEventListener('message', onMessage);
-  };
+function isHeadersGetter(headers: LudySignWebhookHeaders): headers is LudySignWebhookHeadersGetter {
+  return typeof (headers as LudySignWebhookHeadersGetter).get === 'function';
 }
 
 /**
  * Extracts `Ludy-Signature`, `Ludy-Timestamp`, and `Ludy-Event-Id` headers case-insensitively
+ * from Node `IncomingHttpHeaders` or Web Fetch `Headers` instances
  * (falling back to `X-Ludy-*` aliases when canonical headers are absent).
  */
 export function extractLudySignWebhookHeaders(
   headers: LudySignWebhookHeaders,
 ): ExtractedLudySignWebhookHeaders {
+  if (isHeadersGetter(headers)) {
+    return {
+      signature:
+        firstHeaderString(headers.get(LUDY_SIGN_WEBHOOK_SIGNATURE_HEADER)) ??
+        firstHeaderString(headers.get(LUDY_SIGN_WEBHOOK_LEGACY_SIGNATURE_HEADER)),
+      timestamp:
+        firstHeaderString(headers.get(LUDY_SIGN_WEBHOOK_TIMESTAMP_HEADER)) ??
+        firstHeaderString(headers.get(LUDY_SIGN_WEBHOOK_LEGACY_TIMESTAMP_HEADER)),
+      eventId:
+        firstHeaderString(headers.get(LUDY_SIGN_WEBHOOK_EVENT_ID_HEADER)) ??
+        firstHeaderString(headers.get(LUDY_SIGN_WEBHOOK_LEGACY_EVENT_ID_HEADER)),
+    };
+  }
+
   const lowered = new Map<string, string | readonly string[] | undefined>();
   for (const [key, value] of Object.entries(headers)) {
     lowered.set(key.toLowerCase(), value);
@@ -274,7 +180,7 @@ export function computeLudySignWebhookSignature(
  * Supports dual-secret rotation headers (`v1=<new_hex>,v1=<previous_hex>`).
  */
 export function parseLudySignWebhookSignatures(headerValue: string): string[] {
-  const parts = headerValue.split(',').slice(0, MAX_SIGNATURE_PARTS);
+  const parts = headerValue.split(',', MAX_SIGNATURE_PARTS);
   const out: string[] = [];
   for (const part of parts) {
     const match = V1_SIGNATURE_RE.exec(part.trim());
@@ -336,7 +242,10 @@ export function verifyLudySignWebhookSignature(
     return { ok: false, reason: 'timestamp_out_of_range' };
   }
 
-  const rawSignature = options.signatureHeader?.trim() || extracted?.signature;
+  const rawSignature =
+    options.signatureHeader !== undefined
+      ? options.signatureHeader.trim()
+      : extracted?.signature;
   if (!rawSignature) {
     return { ok: false, reason: 'missing_signature' };
   }

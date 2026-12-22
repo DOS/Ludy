@@ -222,7 +222,36 @@ describe('verifyLudySignWebhookSignature', () => {
     });
   });
 
-  it('extracts canonical Ludy-* headers and falls back to X-Ludy-* aliases', () => {
+  it('extracts canonical Ludy-* headers, Web Fetch Headers instances, and falls back to X-Ludy-* aliases', () => {
+    const fetchHeaders = new Headers({
+      'Ludy-Signature': `v1=${'a'.repeat(64)}`,
+      'Ludy-Timestamp': '1766397600',
+      'Ludy-Event-Id': 'evt_fetch',
+    });
+    expect(extractLudySignWebhookHeaders(fetchHeaders)).toEqual({
+      signature: `v1=${'a'.repeat(64)}`,
+      timestamp: '1766397600',
+      eventId: 'evt_fetch',
+    });
+
+    const sig = computeLudySignWebhookSignature(SAMPLE_SECRET, nowSeconds, SAMPLE_BODY);
+    const verifiedFetch = verifyLudySignWebhookSignature({
+      rawBody: SAMPLE_BODY,
+      secret: SAMPLE_SECRET,
+      headers: new Headers({
+        'Ludy-Signature': sig,
+        'Ludy-Timestamp': String(nowSeconds),
+        'Ludy-Event-Id': 'evt_fetch_ok',
+      }),
+      nowSeconds,
+    });
+    expect(verifiedFetch).toEqual({
+      ok: true,
+      timestamp: nowSeconds,
+      eventId: 'evt_fetch_ok',
+      matchedSignature: sig,
+    });
+
     expect(
       extractLudySignWebhookHeaders({
         'X-Ludy-Signature': 'v1=' + 'a'.repeat(64),
