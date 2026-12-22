@@ -11,7 +11,6 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
-  CURRENCY_MINOR_UNITS,
   vietnamToday,
   type HrBudgetAdvisoryCheckResult,
   type HrBudgetAiStatusResult,
@@ -50,6 +49,11 @@ import { DataTable, Empty, ErrorText, LoadError, MoneyText, Notice, TableSkeleto
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
+import {
+  formatHrCanonicalForLocale,
+  hrCurrencyMinorUnits,
+  useHrCurrency,
+} from '../lib/hr-currency.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
@@ -116,34 +120,35 @@ export function revenueSourceBadgeVariant(
   return 'outline';
 }
 
-export function budgetCurrencyMinorUnits(currency?: string | null): number {
-  if (!currency) return 0;
-  const code = currency.trim().toUpperCase();
-  return CURRENCY_MINOR_UNITS[code] ?? 0;
-}
-
-function normalizeMinorUnits(minorUnits?: number, currency?: string | null): number {
-  if (minorUnits !== undefined) {
-    return Number.isInteger(minorUnits) && minorUnits >= 0 ? minorUnits : 0;
-  }
-  return budgetCurrencyMinorUnits(currency);
-}
-
 /**
  * Builds an annual org-level `hr.budget.plan.upsert` payload (`periodMonth: null`) from monthly user inputs.
  * The server divides annual rows (`period_month IS NULL`) by 12 (`resolveScopePlanForMonth`), so both monthly cap
  * and monthly target revenue are multiplied by 12 via `decimal.js` before saving.
- * - Preserves org currency minor units (`minorUnits` or `CURRENCY_MINOR_UNITS[currency]`, default `0` for VND)
- *   using `Decimal.ROUND_HALF_UP` before multiplying by 12.
+ * - Preserves org currency minor units (`minorUnits` when explicitly given, else `Math.min(hrCurrencyMinorUnits(currency), 2)`
+ *   to match `zHrBudgetNonNegativeMoney` / `NUMERIC(18, 2)`, default `0` for VND) using `Decimal.ROUND_HALF_UP`
+ *   before multiplying by 12.
  * - Tracks which fields were edited: if the user edits target revenue or % without editing the prefilled cap,
  *   the new cap is derived from `targetRevenue * targetPct / 100`.
  * - Explicitly clearing a previously saved target sends `null` instead of silently restoring the old value.
  * - Preserves untouched saved targets, `employerBurdenIncluded`, and `note` from `existingPlan`.
  */
+const budgetScaleFor = (currency?: string | null): number =>
+  Math.min(hrCurrencyMinorUnits(currency), 2);
+
+const resolveBudgetScale = (minorUnits?: number, currency?: string | null): number => {
+  if (minorUnits !== undefined) {
+    return Number.isInteger(minorUnits) && minorUnits >= 0 ? minorUnits : 0;
+  }
+  return budgetScaleFor(currency);
+};
+
+const roundBudgetMoney = (dec: ReturnType<typeof money>, scale: number): string =>
+  dec.toDecimalPlaces(scale, Decimal.ROUND_HALF_UP).toFixed(scale);
+
 export function buildAnnualOrgBudgetUpsertInput(params: {
   legalEntityId?: string | undefined;
   fiscalYear: number;
-  currency?: string | undefined;
+  currency?: string | null | undefined;
   minorUnits?: number | undefined;
   manualMonthlyCapVnd?: string | undefined;
   targetMonthlyRevenueVnd?: string | undefined;
@@ -167,10 +172,7 @@ export function buildAnnualOrgBudgetUpsertInput(params: {
   monthlyCapVnd: string;
   sourceKind: 'manual_cap' | 'target_revenue_pct';
 } {
-  const dp = normalizeMinorUnits(params.minorUnits, params.currency);
-  const roundDp = (val: ReturnType<typeof money>) => val.toDecimalPlaces(dp, Decimal.ROUND_HALF_UP);
-  const fmtDp = (val: ReturnType<typeof money>) => roundDp(val).toFixed(dp);
-
+  const scale = resolveBudgetScale(params.minorUnits, params.currency);
   const manualCap = params.manualMonthlyCapVnd?.trim() || '';
   const targetRev = params.targetMonthlyRevenueVnd?.trim() || '';
   const targetPct = params.targetPayrollPctOfRevenue?.trim() || '';
@@ -180,7 +182,7 @@ export function buildAnnualOrgBudgetUpsertInput(params: {
   const targetPctEdited = params.targetPctEdited ?? Boolean(targetPct);
 
   const existingMonthlyRev = existing?.targetRevenueVnd
-    ? fmtDp(money(existing.targetRevenueVnd).div(12))
+    ? roundBudgetMoney(money(existing.targetRevenueVnd).div(12), scale)
     : '';
   const effectiveMonthlyRev = targetRevEdited ? targetRev : targetRev || existingMonthlyRev;
   const effectiveTargetPct = targetPctEdited
@@ -199,38 +201,45 @@ export function buildAnnualOrgBudgetUpsertInput(params: {
 
   if (manualCapEdited && manualCap !== '') {
     sourceKind = 'manual_cap';
-    monthlyCapDecimal = roundDp(money(manualCap));
-    annualCapVnd = monthlyCapDecimal.times(12).toFixed(dp);
+    monthlyCapDecimal = money(manualCap).toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
+    annualCapVnd = roundBudgetMoney(monthlyCapDecimal.times(12), scale);
   } else if (deriveFromRatio) {
     sourceKind = 'target_revenue_pct';
-    monthlyCapDecimal = roundDp(
-      money(effectiveMonthlyRev).times(money(effectiveTargetPct)).div(100),
-    );
-    annualCapVnd = monthlyCapDecimal.times(12).toFixed(dp);
+    monthlyCapDecimal = money(effectiveMonthlyRev)
+      .times(money(effectiveTargetPct))
+      .div(100)
+      .toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
+    annualCapVnd = roundBudgetMoney(monthlyCapDecimal.times(12), scale);
   } else if (existing?.payrollCapVnd) {
     // Preserve the exact stored annual cap when neither manual cap nor a complete ratio was edited.
     sourceKind = 'manual_cap';
     annualCapVnd = existing.payrollCapVnd;
-    monthlyCapDecimal = roundDp(money(existing.payrollCapVnd).div(12));
+    monthlyCapDecimal = money(existing.payrollCapVnd).div(12).toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
   } else if (manualCap !== '') {
     sourceKind = 'manual_cap';
-    monthlyCapDecimal = roundDp(money(manualCap));
-    annualCapVnd = monthlyCapDecimal.times(12).toFixed(dp);
+    monthlyCapDecimal = money(manualCap).toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
+    annualCapVnd = roundBudgetMoney(monthlyCapDecimal.times(12), scale);
   } else if (hasFullRatio) {
     sourceKind = 'target_revenue_pct';
-    monthlyCapDecimal = roundDp(
-      money(effectiveMonthlyRev).times(money(effectiveTargetPct)).div(100),
-    );
-    annualCapVnd = monthlyCapDecimal.times(12).toFixed(dp);
+    monthlyCapDecimal = money(effectiveMonthlyRev)
+      .times(money(effectiveTargetPct))
+      .div(100)
+      .toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
+    annualCapVnd = roundBudgetMoney(monthlyCapDecimal.times(12), scale);
   } else {
     sourceKind = 'manual_cap';
     monthlyCapDecimal = money(0);
-    annualCapVnd = fmtDp(monthlyCapDecimal);
+    annualCapVnd = roundBudgetMoney(monthlyCapDecimal, scale);
   }
 
   let resolvedTargetRev: string | null | undefined;
   if (targetRevEdited) {
-    resolvedTargetRev = targetRev ? roundDp(money(targetRev)).times(12).toFixed(dp) : null;
+    resolvedTargetRev = targetRev
+      ? roundBudgetMoney(
+          money(targetRev).toDecimalPlaces(scale, Decimal.ROUND_HALF_UP).times(12),
+          scale,
+        )
+      : null;
   } else if (existing?.targetRevenueVnd !== undefined && existing.targetRevenueVnd !== null) {
     resolvedTargetRev = existing.targetRevenueVnd;
   }
@@ -260,7 +269,7 @@ export function buildAnnualOrgBudgetUpsertInput(params: {
       employerBurdenIncluded,
       ...(note !== undefined ? { note } : {}),
     },
-    monthlyCapVnd: monthlyCapDecimal.toFixed(dp),
+    monthlyCapVnd: roundBudgetMoney(monthlyCapDecimal, scale),
     sourceKind,
   };
 }
@@ -272,17 +281,20 @@ export function buildAnnualOrgBudgetUpsertInput(params: {
  */
 export function keptMonthlyCapFromSeedResult(
   res: Pick<HrBudgetPlanSeedBaselineResult, 'plans' | 'baselineMonthlyCapVnd'> & {
-    currency?: string | undefined;
+    currency?: string | null | undefined;
   },
-  minorUnits?: number,
+  currencyOrMinorUnits?: string | number | null,
 ): string {
-  const dp = normalizeMinorUnits(minorUnits, res.currency);
+  const scale =
+    typeof currencyOrMinorUnits === 'number'
+      ? resolveBudgetScale(currencyOrMinorUnits, res.currency)
+      : budgetScaleFor(currencyOrMinorUnits ?? res.currency);
   const existing = res.plans[0];
   if (!existing) return res.baselineMonthlyCapVnd;
   if (existing.periodMonth === null) {
-    return money(existing.payrollCapVnd).div(12).toDecimalPlaces(dp, Decimal.ROUND_HALF_UP).toFixed(dp);
+    return roundBudgetMoney(money(existing.payrollCapVnd).div(12), scale);
   }
-  return money(existing.payrollCapVnd).toDecimalPlaces(dp, Decimal.ROUND_HALF_UP).toFixed(dp);
+  return roundBudgetMoney(money(existing.payrollCapVnd), scale);
 }
 
 /**
@@ -294,7 +306,7 @@ export function keptMonthlyCapFromSeedResult(
 export function buildSeedBaselineInput(params: {
   legalEntityId?: string | undefined;
   fiscalYear: number;
-  currency?: string | undefined;
+  currency?: string | null | undefined;
   minorUnits?: number | undefined;
   overwriteExisting?: boolean | undefined;
   targetMonthlyRevenueVnd?: string | undefined;
@@ -308,10 +320,10 @@ export function buildSeedBaselineInput(params: {
     | null
     | undefined;
 }): HrBudgetPlanSeedBaseline {
-  const dp = normalizeMinorUnits(params.minorUnits, params.currency);
+  const scale = resolveBudgetScale(params.minorUnits, params.currency);
   const existing = params.existingPlan ?? null;
   const existingMonthlyRev = existing?.targetRevenueVnd
-    ? money(existing.targetRevenueVnd).div(12).toDecimalPlaces(dp, Decimal.ROUND_HALF_UP).toFixed(dp)
+    ? roundBudgetMoney(money(existing.targetRevenueVnd).div(12), scale)
     : undefined;
   const formMonthlyRev = params.targetMonthlyRevenueVnd?.trim() || undefined;
   const formTargetPct = params.targetPayrollPctOfRevenue?.trim() || undefined;
@@ -427,12 +439,12 @@ export function HrPayrollRunBudgetAdvisoryBanner({
         <p className="tabular-nums">
           {data.budgetCapVnd !== null
             ? t('summaryWithCap', {
-                projected: f.money(data.projectedTotalPayrollVnd, 'VND'),
-                cap: f.money(data.budgetCapVnd, 'VND'),
+                projected: f.money(data.projectedTotalPayrollVnd),
+                cap: f.money(data.budgetCapVnd),
                 utilization: data.utilizationPct ?? '0',
               })
             : t('summaryWithoutCap', {
-                projected: f.money(data.projectedTotalPayrollVnd, 'VND'),
+                projected: f.money(data.projectedTotalPayrollVnd),
               })}
         </p>
         {data.varianceVnd !== null && (
@@ -491,6 +503,7 @@ export function HrPayrollBudgetPlannerPanel({
 }: HrPayrollBudgetPlannerPanelProps) {
   const t = useTranslations('hrPayroll.budgetPlanner');
   const f = useFormat();
+  const orgCurrency = useHrCurrency();
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const uid = useId();
 
@@ -644,30 +657,10 @@ export function HrPayrollBudgetPlannerPanel({
     ...ONCE,
   });
 
-  const orgQ = useQuery({
-    ...orpc.org.get.queryOptions(),
-    enabled:
-      isOwnerOrAdmin &&
-      forecastOverride === undefined &&
-      plansOverride === undefined &&
-      errorOverride === undefined,
-    retry: false,
-    ...ONCE,
-  });
-
   const data = forecastOverride ?? forecastQ.data;
   const plansData = plansOverride ?? plansQ.data;
-  const budgetCurrency = (
-    data?.currency ??
-    plansData?.currency ??
-    orgQ.data?.baseCurrency ??
-    'VND'
-  )
-    .trim()
-    .toUpperCase();
-  const currencyMinorUnits = budgetCurrencyMinorUnits(budgetCurrency);
-  // Budget plan API (`zHrBudgetNonNegativeMoney` / `NUMERIC(18, 2)`) accepts up to 2 decimal places.
-  const formMinorUnits = Math.min(currencyMinorUnits, 2);
+  const activeBudgetCurrency = data?.currency ?? plansData?.currency ?? orgCurrency;
+  const budgetScale = budgetScaleFor(activeBudgetCurrency);
   const plansReady =
     plansOverride !== undefined ||
     forecastOverride !== undefined ||
@@ -685,17 +678,17 @@ export function HrPayrollBudgetPlannerPanel({
     if (capFormDirty) return;
     if (existingAnnualOrgPlan) {
       setManualCapInput(
-        money(existingAnnualOrgPlan.payrollCapVnd)
-          .div(12)
-          .toDecimalPlaces(formMinorUnits, Decimal.ROUND_HALF_UP)
-          .toFixed(formMinorUnits),
+        formatHrCanonicalForLocale(
+          roundBudgetMoney(money(existingAnnualOrgPlan.payrollCapVnd).div(12), budgetScale),
+          locale,
+        ),
       );
       setTargetRevenueInput(
         existingAnnualOrgPlan.targetRevenueVnd
-          ? money(existingAnnualOrgPlan.targetRevenueVnd)
-              .div(12)
-              .toDecimalPlaces(formMinorUnits, Decimal.ROUND_HALF_UP)
-              .toFixed(formMinorUnits)
+          ? formatHrCanonicalForLocale(
+              roundBudgetMoney(money(existingAnnualOrgPlan.targetRevenueVnd).div(12), budgetScale),
+              locale,
+            )
           : '',
       );
       setTargetPctInput(existingAnnualOrgPlan.targetPayrollPctOfRevenue ?? '');
@@ -704,7 +697,7 @@ export function HrPayrollBudgetPlannerPanel({
       setTargetRevenueInput('');
       setTargetPctInput('');
     }
-  }, [existingAnnualOrgPlan, capFormDirty, formMinorUnits]);
+  }, [existingAnnualOrgPlan, capFormDirty, budgetScale, locale]);
 
   const refreshBudgetQueries = async () => {
     briefSeqRef.current += 1;
@@ -726,10 +719,10 @@ export function HrPayrollBudgetPlannerPanel({
     },
     mutationFn: (opts?: { overwriteExisting?: boolean }) => {
       const normalizedManualCap = manualCapInput.trim()
-        ? normalizeBudgetMoneyInput(manualCapInput, locale)
+        ? normalizeBudgetMoneyInput(manualCapInput, locale, budgetScale)
         : '';
       const normalizedRevenue = targetRevenueInput.trim()
-        ? normalizeBudgetMoneyInput(targetRevenueInput, locale)
+        ? normalizeBudgetMoneyInput(targetRevenueInput, locale, budgetScale)
         : '';
       const normalizedPct = targetPctInput.trim()
         ? normalizeBudgetPctInput(targetPctInput)
@@ -738,7 +731,7 @@ export function HrPayrollBudgetPlannerPanel({
         buildSeedBaselineInput({
           legalEntityId: activeLegalEntityId || undefined,
           fiscalYear,
-          minorUnits: formMinorUnits,
+          currency: activeBudgetCurrency,
           overwriteExisting: opts?.overwriteExisting ?? false,
           targetMonthlyRevenueVnd:
             normalizedRevenue && NON_NEGATIVE_MONEY_RE.test(normalizedRevenue)
@@ -782,17 +775,17 @@ export function HrPayrollBudgetPlannerPanel({
     },
     mutationFn: async () => {
       const cleanRevenue = targetRevenueInput.trim()
-        ? normalizeBudgetMoneyInput(targetRevenueInput, locale)
+        ? normalizeBudgetMoneyInput(targetRevenueInput, locale, budgetScale)
         : '';
       const cleanPct = targetPctInput.trim() ? normalizeBudgetPctInput(targetPctInput) : '';
       const cleanManualCap = manualCapInput.trim()
-        ? normalizeBudgetMoneyInput(manualCapInput, locale)
+        ? normalizeBudgetMoneyInput(manualCapInput, locale, budgetScale)
         : '';
 
       const { payload, monthlyCapVnd, sourceKind } = buildAnnualOrgBudgetUpsertInput({
         legalEntityId: activeLegalEntityId || undefined,
         fiscalYear,
-        minorUnits: formMinorUnits,
+        currency: activeBudgetCurrency,
         manualMonthlyCapVnd: cleanManualCap || undefined,
         targetMonthlyRevenueVnd: cleanRevenue || undefined,
         targetPayrollPctOfRevenue: cleanPct || undefined,
@@ -834,7 +827,9 @@ export function HrPayrollBudgetPlannerPanel({
   const saveHeadcountMut = useMutation({
     onMutate: () => ({ startedOrg: getCurrentOrg() }),
     mutationFn: () => {
-      const cleanGross = hcPlannedGross.trim() ? normalizeBudgetMoneyInput(hcPlannedGross, locale) : '';
+      const cleanGross = hcPlannedGross.trim()
+        ? normalizeBudgetMoneyInput(hcPlannedGross, locale, budgetScale)
+        : '';
       const scopeType = hcDeptId ? 'department' : hcBranchId ? 'work_location' : 'org';
       return client.hr.budget.headcount.upsert({
         ...(activeLegalEntityId ? { legalEntityId: activeLegalEntityId } : {}),
@@ -954,9 +949,9 @@ export function HrPayrollBudgetPlannerPanel({
   const hasRevenueInput = targetRevenueInput.trim() !== '';
   const hasPctInput = targetPctInput.trim() !== '';
   const hasManualCapInput = manualCapInput.trim() !== '';
-  const cleanRevenue = hasRevenueInput ? normalizeBudgetMoneyInput(targetRevenueInput, locale) : '';
+  const cleanRevenue = hasRevenueInput ? normalizeBudgetMoneyInput(targetRevenueInput, locale, budgetScale) : '';
   const cleanPct = hasPctInput ? normalizeBudgetPctInput(targetPctInput) : '';
-  const cleanManualCap = hasManualCapInput ? normalizeBudgetMoneyInput(manualCapInput, locale) : '';
+  const cleanManualCap = hasManualCapInput ? normalizeBudgetMoneyInput(manualCapInput, locale, budgetScale) : '';
 
   const revenueInputValid = !hasRevenueInput || (cleanRevenue !== '' && NON_NEGATIVE_MONEY_RE.test(cleanRevenue));
   const pctInputValid = !hasPctInput || cleanPct !== '';
@@ -979,18 +974,14 @@ export function HrPayrollBudgetPlannerPanel({
     pctInputValid &&
     cleanRevenue !== '' &&
     cleanPct !== ''
-      ? money(cleanRevenue)
-          .times(money(cleanPct))
-          .div(100)
-          .toDecimalPlaces(formMinorUnits, Decimal.ROUND_HALF_UP)
-          .toFixed(formMinorUnits)
+      ? roundBudgetMoney(money(cleanRevenue).times(money(cleanPct)).div(100), budgetScale)
       : null;
 
   const trimmedHcCount = hcApprovedCount.trim();
   const parsedHcCount = /^\d+$/.test(trimmedHcCount) ? Number(trimmedHcCount) : Number.NaN;
   const hcGrossValid =
     hcPlannedGross.trim() === '' ||
-    NON_NEGATIVE_MONEY_RE.test(normalizeBudgetMoneyInput(hcPlannedGross, locale));
+    NON_NEGATIVE_MONEY_RE.test(normalizeBudgetMoneyInput(hcPlannedGross, locale, budgetScale));
   const canSaveHeadcount =
     hcRoleTitle.trim().length > 0 &&
     Number.isSafeInteger(parsedHcCount) &&
@@ -1187,19 +1178,16 @@ export function HrPayrollBudgetPlannerPanel({
                 {seedNotice.createdCount + seedNotice.updatedCount > 0
                   ? t('seedDone', {
                       year: String(seedNotice.fiscalYear),
-                      cap: f.money(seedNotice.baselineMonthlyCapVnd, 'VND'),
+                      cap: f.money(seedNotice.baselineMonthlyCapVnd),
                       source: t(`baselineSources.${seedNotice.sourceKind}`),
                     })
                   : t('seedKeptExisting', {
                       year: String(seedNotice.fiscalYear),
                       keptCap: f.money(
-                        keptMonthlyCapFromSeedResult(
-                          seedNotice,
-                          seedNotice.currency ? budgetCurrencyMinorUnits(seedNotice.currency) : currencyMinorUnits,
-                        ),
-                        'VND',
+                        keptMonthlyCapFromSeedResult(seedNotice, seedNotice.currency ?? activeBudgetCurrency),
+                        seedNotice.currency,
                       ),
-                      proposedCap: f.money(seedNotice.baselineMonthlyCapVnd, 'VND'),
+                      proposedCap: f.money(seedNotice.baselineMonthlyCapVnd),
                       source: t(`baselineSources.${seedNotice.sourceKind}`),
                     })}
               </span>
@@ -1261,7 +1249,7 @@ export function HrPayrollBudgetPlannerPanel({
             <form onSubmit={handleSaveCapSubmit} className="grid gap-3 border-t border-border pt-3 sm:grid-cols-3">
               <div className="space-y-1">
                 <Label htmlFor={`${uid}-target-rev`} className="text-xs">
-                  {t('onboarding.targetRevenueLabel')}
+                  {t('onboarding.targetRevenueLabel', { currency: activeBudgetCurrency })}
                 </Label>
                 <Input
                   id={`${uid}-target-rev`}
@@ -1297,7 +1285,7 @@ export function HrPayrollBudgetPlannerPanel({
               </div>
               <div className="space-y-1">
                 <Label htmlFor={`${uid}-manual-cap`} className="text-xs">
-                  {t('onboarding.manualCapLabel')}
+                  {t('onboarding.manualCapLabel', { currency: activeBudgetCurrency })}
                 </Label>
                 <Input
                   id={`${uid}-manual-cap`}
@@ -1322,7 +1310,7 @@ export function HrPayrollBudgetPlannerPanel({
                       data-testid="hr-budget-derived-cap-preview"
                     >
                       {t('onboarding.derivedCapPreview', {
-                        cap: f.money(derivedMonthlyCapPreview, 'VND'),
+                        cap: f.money(derivedMonthlyCapPreview),
                         year: String(fiscalYear),
                       })}
                     </p>
@@ -1369,7 +1357,7 @@ export function HrPayrollBudgetPlannerPanel({
               label={t('kpis.monthlyCap')}
               value={
                 data.currentMonthVariance.budgetCapVnd !== null ? (
-                  <MoneyText>{f.money(data.currentMonthVariance.budgetCapVnd, 'VND')}</MoneyText>
+                  <MoneyText>{f.money(data.currentMonthVariance.budgetCapVnd)}</MoneyText>
                 ) : (
                   t('kpis.notSet')
                 )
@@ -1379,7 +1367,7 @@ export function HrPayrollBudgetPlannerPanel({
             <StatCard
               density="compact"
               label={t('kpis.actualPlusCommitted')}
-              value={<MoneyText>{f.money(data.currentMonthVariance.actualPlusCommittedVnd, 'VND')}</MoneyText>}
+              value={<MoneyText>{f.money(data.currentMonthVariance.actualPlusCommittedVnd)}</MoneyText>}
               hint={
                 data.currentMonthVariance.utilizationCommittedPct !== null
                   ? t('kpis.utilizationHint', { pct: data.currentMonthVariance.utilizationCommittedPct })
@@ -1399,7 +1387,7 @@ export function HrPayrollBudgetPlannerPanel({
             <StatCard
               density="compact"
               label={t('kpis.peakOutflow')}
-              value={<MoneyText>{f.money(data.totals.peakCashOutflowVnd, 'VND')}</MoneyText>}
+              value={<MoneyText>{f.money(data.totals.peakCashOutflowVnd)}</MoneyText>}
               hint={t('kpis.peakMonthHint', { month: data.totals.peakMonth })}
             />
           </StatStrip>
@@ -1579,7 +1567,7 @@ export function HrPayrollBudgetPlannerPanel({
                 {data.revenueBridge.monthlyRevenueVnd !== null && (
                   <span className="tabular-nums text-foreground">
                     {t('revenueBridge.monthlyRevenue', {
-                      amount: f.money(data.revenueBridge.monthlyRevenueVnd, 'VND'),
+                      amount: f.money(data.revenueBridge.monthlyRevenueVnd),
                     })}
                   </span>
                 )}
@@ -1628,16 +1616,16 @@ export function HrPayrollBudgetPlannerPanel({
                 <TableRow key={`${row.scopeType}:${row.scopeId ?? 'org'}`} data-testid="hr-budget-variance-row">
                   <TableCell className="font-medium text-foreground">{row.scopeName}</TableCell>
                   <TableCell data-label={t('variance.colCap')} className={NUM}>
-                    {row.budgetCapVnd !== null ? <MoneyText>{f.money(row.budgetCapVnd, 'VND')}</MoneyText> : '-'}
+                    {row.budgetCapVnd !== null ? <MoneyText>{f.money(row.budgetCapVnd)}</MoneyText> : '-'}
                   </TableCell>
                   <TableCell data-label={t('variance.colActual')} className={NUM}>
-                    <MoneyText>{f.money(row.actualPayrollVnd, 'VND')}</MoneyText>
+                    <MoneyText>{f.money(row.actualPayrollVnd)}</MoneyText>
                   </TableCell>
                   <TableCell data-label={t('variance.colCommitted')} className={NUM}>
-                    <MoneyText>{f.money(row.committedOffersVnd, 'VND')}</MoneyText>
+                    <MoneyText>{f.money(row.committedOffersVnd)}</MoneyText>
                   </TableCell>
                   <TableCell data-label={t('variance.colForecast')} className={NUM}>
-                    <MoneyText>{f.money(row.totalForecastVnd, 'VND')}</MoneyText>
+                    <MoneyText>{f.money(row.totalForecastVnd)}</MoneyText>
                   </TableCell>
                   <TableCell data-label={t('variance.colVariance')} className={NUM}>
                     {row.varianceVsCommittedVnd !== null ? (
@@ -1701,18 +1689,18 @@ export function HrPayrollBudgetPlannerPanel({
               ]}
               numeric={[1, 2, 3, 4, 5, 6, 7, 8, 9]}
               foot={(() => {
-                const totalActiveGross = data.months
-                  .reduce((acc, m) => acc.plus(money(m.activeGrossVnd)), money(0))
-                  .toDecimalPlaces(currencyMinorUnits, Decimal.ROUND_HALF_UP)
-                  .toFixed(currencyMinorUnits);
-                const totalOffersAndPlannedGross = data.months
-                  .reduce(
+                const totalActiveGross = roundBudgetMoney(
+                  data.months.reduce((acc, m) => acc.plus(money(m.activeGrossVnd)), money(0)),
+                  budgetScale,
+                );
+                const totalOffersAndPlannedGross = roundBudgetMoney(
+                  data.months.reduce(
                     (acc, m) =>
                       acc.plus(money(m.committedOfferGrossVnd)).plus(money(m.plannedHireGrossVnd)),
                     money(0),
-                  )
-                  .toDecimalPlaces(currencyMinorUnits, Decimal.ROUND_HALF_UP)
-                  .toFixed(currencyMinorUnits);
+                  ),
+                  budgetScale,
+                );
                 return (
                   <TableRow data-testid="hr-budget-timeline-totals">
                     <TableCell className="font-semibold">{t('timeline.totalsRow')}</TableCell>
@@ -1722,38 +1710,38 @@ export function HrPayrollBudgetPlannerPanel({
                       className={`${NUM} font-semibold`}
                       data-testid="hr-budget-timeline-total-active-gross"
                     >
-                      <MoneyText>{f.money(totalActiveGross, 'VND')}</MoneyText>
+                      <MoneyText>{f.money(totalActiveGross)}</MoneyText>
                     </TableCell>
                     <TableCell
                       data-label={t('timeline.colEmployerBurden')}
                       className={`${NUM} font-semibold`}
                       data-testid="hr-budget-timeline-total-burden"
                     >
-                      <MoneyText>{f.money(data.totals.totalEmployerBurdenVnd, 'VND')}</MoneyText>
+                      <MoneyText>{f.money(data.totals.totalEmployerBurdenVnd)}</MoneyText>
                     </TableCell>
                     <TableCell
                       data-label={t('timeline.colOffersAndPlanned')}
                       className={`${NUM} font-semibold`}
                       data-testid="hr-budget-timeline-total-offers-planned"
                     >
-                      <MoneyText>{f.money(totalOffersAndPlannedGross, 'VND')}</MoneyText>
+                      <MoneyText>{f.money(totalOffersAndPlannedGross)}</MoneyText>
                     </TableCell>
                     <TableCell
                       data-label={t('timeline.colTetAccrual')}
                       className={`${NUM} font-semibold`}
                       data-testid="hr-budget-timeline-total-tet-accrual"
                     >
-                      <MoneyText>{f.money(data.totals.totalTetAccrualVnd, 'VND')}</MoneyText>
+                      <MoneyText>{f.money(data.totals.totalTetAccrualVnd)}</MoneyText>
                     </TableCell>
                     <TableCell
                       data-label={t('timeline.colTet')}
                       className={`${NUM} font-semibold`}
                       data-testid="hr-budget-timeline-total-tet-payout"
                     >
-                      <MoneyText>{f.money(data.totals.totalTetPayoutCliffVnd, 'VND')}</MoneyText>
+                      <MoneyText>{f.money(data.totals.totalTetPayoutCliffVnd)}</MoneyText>
                     </TableCell>
                     <TableCell data-label={t('timeline.colTotalCash')} className={`${NUM} font-semibold`}>
-                      <MoneyText>{f.money(data.totals.totalCashOutflowVnd, 'VND')}</MoneyText>
+                      <MoneyText>{f.money(data.totals.totalCashOutflowVnd)}</MoneyText>
                     </TableCell>
                     <TableCell />
                     <TableCell />
@@ -1762,10 +1750,10 @@ export function HrPayrollBudgetPlannerPanel({
               })()}
             >
               {data.months.map((m) => {
-                const offersAndPlannedGross = money(m.committedOfferGrossVnd)
-                  .plus(money(m.plannedHireGrossVnd))
-                  .toDecimalPlaces(currencyMinorUnits, Decimal.ROUND_HALF_UP)
-                  .toFixed(currencyMinorUnits);
+                const offersAndPlannedGross = roundBudgetMoney(
+                  money(m.committedOfferGrossVnd).plus(money(m.plannedHireGrossVnd)),
+                  budgetScale,
+                );
                 const hasTetCliff = m.isTetPayoutMonth || money(m.tetPayoutCliffVnd).greaterThan(0);
                 return (
                   <TableRow
@@ -1802,28 +1790,28 @@ export function HrPayrollBudgetPlannerPanel({
                       )}
                     </TableCell>
                     <TableCell data-label={t('timeline.colActiveRunRate')} className={NUM}>
-                      <MoneyText>{f.money(m.activeGrossVnd, 'VND')}</MoneyText>
+                      <MoneyText>{f.money(m.activeGrossVnd)}</MoneyText>
                     </TableCell>
                     <TableCell data-label={t('timeline.colEmployerBurden')} className={NUM}>
-                      <MoneyText>{f.money(m.totalEmployerBurdenVnd, 'VND')}</MoneyText>
+                      <MoneyText>{f.money(m.totalEmployerBurdenVnd)}</MoneyText>
                     </TableCell>
                     <TableCell data-label={t('timeline.colOffersAndPlanned')} className={NUM}>
-                      <MoneyText>{f.money(offersAndPlannedGross, 'VND')}</MoneyText>
+                      <MoneyText>{f.money(offersAndPlannedGross)}</MoneyText>
                     </TableCell>
                     <TableCell data-label={t('timeline.colTetAccrual')} className={NUM}>
-                      <MoneyText>{f.money(m.tetAccrualVnd, 'VND')}</MoneyText>
+                      <MoneyText>{f.money(m.tetAccrualVnd)}</MoneyText>
                     </TableCell>
                     <TableCell data-label={t('timeline.colTet')} className={NUM}>
                       {hasTetCliff ? (
                         <MoneyText className="font-semibold text-warning">
-                          {f.money(m.tetPayoutCliffVnd, 'VND')}
+                          {f.money(m.tetPayoutCliffVnd)}
                         </MoneyText>
                       ) : (
-                        <MoneyText>{f.money(m.tetPayoutCliffVnd, 'VND')}</MoneyText>
+                        <MoneyText>{f.money(m.tetPayoutCliffVnd)}</MoneyText>
                       )}
                     </TableCell>
                     <TableCell data-label={t('timeline.colTotalCash')} className={`${NUM} font-medium`}>
-                      <MoneyText>{f.money(m.totalCashOutflowVnd, 'VND')}</MoneyText>
+                      <MoneyText>{f.money(m.totalCashOutflowVnd)}</MoneyText>
                     </TableCell>
                     <TableCell data-label={t('timeline.colBudgetVariance')} className={NUM}>
                       {m.budgetVarianceVnd !== null ? (
@@ -2060,7 +2048,7 @@ export function HrPayrollBudgetPlannerPanel({
                       </TableCell>
                       <TableCell data-label={t('headcount.colPlannedGross')} className={NUM}>
                         {line.plannedMonthlyGrossVnd !== null ? (
-                          <MoneyText>{f.money(line.plannedMonthlyGrossVnd, 'VND')}</MoneyText>
+                          <MoneyText>{f.money(line.plannedMonthlyGrossVnd)}</MoneyText>
                         ) : (
                           '-'
                         )}

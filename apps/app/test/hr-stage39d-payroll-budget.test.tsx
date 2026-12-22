@@ -1405,11 +1405,12 @@ describe('HR Stage 39D S39D-3: Payroll Budget Planner, +1 Hire Simulator, Headco
     expect(jpyRatio.payload.payrollCapVnd).toBe('1200012');
     expect(jpyRatio.payload.targetRevenueVnd).toBe('4800024');
 
-    // KWD (3 minor units): preserves 3 decimals with ROUND_HALF_UP in both branches.
+    // KWD (3 minor units): explicit minorUnits: 3 preserves 3dp with ROUND_HALF_UP in both branches,
+    // while currency: 'KWD' caps to 2dp matching zHrBudgetNonNegativeMoney / NUMERIC(18, 2) API limits.
     const kwdManual = buildAnnualOrgBudgetUpsertInput({
       legalEntityId: LE_ID,
       fiscalYear: 2026,
-      currency: 'KWD',
+      minorUnits: 3,
       manualMonthlyCapVnd: '100.505',
     });
     expect(kwdManual.monthlyCapVnd).toBe('100.505');
@@ -1429,11 +1430,20 @@ describe('HR Stage 39D S39D-3: Payroll Budget Planner, +1 Hire Simulator, Headco
     const kwdHalfUp = buildAnnualOrgBudgetUpsertInput({
       legalEntityId: LE_ID,
       fiscalYear: 2026,
-      currency: 'KWD',
+      minorUnits: 3,
       manualMonthlyCapVnd: '100.5055',
     });
     expect(kwdHalfUp.monthlyCapVnd).toBe('100.506');
     expect(kwdHalfUp.payload.payrollCapVnd).toBe('1206.072');
+
+    const kwdApiCapped = buildAnnualOrgBudgetUpsertInput({
+      legalEntityId: LE_ID,
+      fiscalYear: 2026,
+      currency: 'KWD',
+      manualMonthlyCapVnd: '100.505',
+    });
+    expect(kwdApiCapped.monthlyCapVnd).toBe('100.51');
+    expect(kwdApiCapped.payload.payrollCapVnd).toBe('1206.12');
 
     // VND (0 minor units) explicit and default parity: 1000000 VND/month -> 12000000 VND/year.
     const vndExplicit = buildAnnualOrgBudgetUpsertInput({

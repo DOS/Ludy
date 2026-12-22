@@ -453,7 +453,7 @@ describe('HR Stage 28B S28B-2 Self-Service Hub UI (#8930)', () => {
   });
 
   it('formats signed VND deltas, percentages, and tax year options with decimal precision', () => {
-    const fmt = (v: string, c: string) => formatMoney(v, 'vi', c);
+    const fmt = (v: string, c = 'VND') => formatMoney(v, 'vi', c);
     expect(formatSignedDelta('3500000.00', fmt)).toMatch(/^\+3\.500\.000/);
     expect(formatSignedDelta('-1200000.00', fmt)).toMatch(/^-1\.200\.000/);
     expect(formatSignedDelta('0.00', fmt)).toMatch(/^0/);
