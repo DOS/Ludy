@@ -205,7 +205,7 @@ const flush = async () => {
 describe('home-ui.ts Unicode/grapheme hygiene and raw scan cap (#11690)', () => {
   it('stays self-contained with zero runtime imports, zero em dashes, and AGPL SPDX header', () => {
     const src = readFileSync(fileURLToPath(new URL('../src/capture/ui/home-ui.ts', import.meta.url)), 'utf8');
-    expect(src.split('\n')[0]).toBe('// SPDX-License-Identifier: AGPL-3.0-only');
+    expect(src.split(/\r?\n/)[0]).toBe('// SPDX-License-Identifier: AGPL-3.0-only');
     expect(stripTypeScriptTypes(src, { mode: 'strip' })).not.toMatch(/^\s*import\b/m);
     expect(src).not.toContain('\u2014');
   });
