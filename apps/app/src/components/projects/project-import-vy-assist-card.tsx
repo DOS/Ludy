@@ -278,10 +278,14 @@ export function ProjectImportVyAssistCard({
   const [actionError, setActionError] = useState<string | null>(null);
   const [applied, setApplied] = useState(false);
 
+  const resetMutationRef = useRef(runAssist.reset);
+  resetMutationRef.current = runAssist.reset;
+
   useEffect(() => {
     if (prevSessionRef.current !== sessionSignature) {
       prevSessionRef.current = sessionSignature;
       requestSeqRef.current += 1;
+      resetMutationRef.current();
       setResult(null);
       setActionError(null);
       setApplied(false);
@@ -363,11 +367,19 @@ export function ProjectImportVyAssistCard({
     const allowedHeaderSet = new Set(sanitized.headers);
     const allowedStatusKeySet = new Set(sanitized.distinctStatuses);
 
+    const suggestionProposesTitle = result.columnMappings.some(
+      (item) => allowedHeaderSet.has(item.header) && item.field === 'title',
+    );
     const nextColumnMapping: Record<string, ProjectImportAssistField> = {};
     for (const item of result.columnMappings) {
-      if (allowedHeaderSet.has(item.header) && ALLOWED_FIELD_SET.has(item.field)) {
-        nextColumnMapping[item.header] = item.field;
+      if (!allowedHeaderSet.has(item.header) || !ALLOWED_FIELD_SET.has(item.field)) continue;
+      // Omit low-confidence unmatched 'ignore' entries so manual/fallback mappings survive,
+      // and never clear the only existing title mapping unless the proposal maps another title.
+      if (item.field === 'ignore') {
+        if (item.confidence === 'low') continue;
+        if (!suggestionProposesTitle && columnMapping[item.header] === 'title') continue;
       }
+      nextColumnMapping[item.header] = item.field;
     }
 
     const nextStatusMapping: Record<string, ProjectImportAssistStatus> = {};

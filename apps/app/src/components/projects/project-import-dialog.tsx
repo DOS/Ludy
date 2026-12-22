@@ -265,7 +265,18 @@ function ProjectImportDialogBody({
           else if (field === 'ignore') normalizedPatch[header] = '';
           else normalizedPatch[header] = field;
         }
-        setColumnMapping((prev) => applyColumnMappingPatch(source.headers, prev, normalizedPatch));
+        setColumnMapping((prev) => {
+          const applied = applyColumnMappingPatch(source.headers, prev, normalizedPatch);
+          const hadTitle = Object.values(prev).includes('title');
+          const hasTitle = Object.values(applied).includes('title');
+          if (hadTitle && !hasTitle) {
+            const prevTitleHeader = Object.entries(prev).find(([, f]) => f === 'title')?.[0];
+            if (prevTitleHeader && prevTitleHeader in applied) {
+              applied[prevTitleHeader] = 'title';
+            }
+          }
+          return applied;
+        });
       }
       if (patch.statusMapping) {
         setStatusMapping((prev) => {

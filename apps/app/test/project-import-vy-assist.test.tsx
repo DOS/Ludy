@@ -434,6 +434,64 @@ describe('ProjectImportVyAssistCard UI & i18n (#11628)', () => {
     });
   });
 
+  it('omits low-confidence ignore suggestions and preserves existing manual title mapping on Apply', async () => {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const patches: Array<unknown> = [];
+    const fallbackWithUnmatched: ProjectImportAssistResult = {
+      ...SAMPLE_AI_RESULT,
+      columnMappings: [
+        { header: 'Col 1', field: 'ignore', confidence: 'low', reason: 'Unmatched column.' },
+        { header: 'Col 2', field: 'ignore', confidence: 'medium', reason: 'Internal code.' },
+        { header: 'Col 3', field: 'priority', confidence: 'high', reason: 'Priority column.' },
+      ],
+      statusMappings: [],
+      source: 'deterministic',
+      aiState: 'off',
+      fallbackReason: 'off',
+    };
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.client}>
+          <IntlProvider locale="vi" messages={catalog('vi')}>
+            <ProjectImportVyAssistCard
+              format="csv"
+              headers={['Col 1', 'Col 2', 'Col 3']}
+              sampleRows={[]}
+              distinctStatuses={[]}
+              duplicateCount={0}
+              overdueCount={0}
+              columnMapping={{ 'Col 1': 'description', 'Col 2': 'title', 'Col 3': '' }}
+              statusMapping={{}}
+              onApplyMapping={(patch) => patches.push(patch)}
+              initialResult={fallbackWithUnmatched}
+            />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    await act(async () => {
+      findByTestId(container, 'project-import-vy-assist-apply')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+
+    expect(patches).toEqual([{ columnMapping: { 'Col 3': 'priority' } }]);
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
   it('discards stale in-flight responses across org switch, cache-epoch bump, and importSessionKey change', async () => {
     const body = domHarness.installScopedDom();
     const container = new FakeDomNode(1, 'div');

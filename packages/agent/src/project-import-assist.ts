@@ -205,6 +205,8 @@ const SINGLETON_FIELDS: ReadonlySet<ProjectImportFieldAgent> = new Set([
   'priority',
   'due_date',
   'assignee',
+  'labels',
+  'checklist',
   'section',
 ]);
 
@@ -384,6 +386,26 @@ export function sanitizeProjectImportAssistInput(
   };
 }
 
+function containsWholePhrase(foldedText: string, phrase: string): boolean {
+  if (!foldedText || !phrase) return false;
+  return ` ${foldedText} `.includes(` ${phrase} `);
+}
+
+const NON_DEADLINE_DATE_HEADER_RE =
+  /\b(?:created|completed|modified|updated|start|started|begin|opened|closed|ngay tao|ngay cap nhat|ngay bat dau|ngay khoi tao|ngay sua)\b/;
+
+const ASSIGNEE_EMAIL_EXACT_SET: ReadonlySet<string> = new Set([
+  'assignee email',
+  'email phu trach',
+  'owner email',
+]);
+
+const STATUS_NEGATED_RE =
+  /^(?:chua|khong|not|non)\b|^(?:undone|incomplete|incompleted|unfinished|unstarted|unresolved|unclosed)$|\b(?:chua|khong|not)\s+(?:hoan thanh|xong|done|completed|complete|finished|started)\b/;
+
+const STATUS_COMPLETED_REVIEW_RE =
+  /^da\s+(?:nghiem thu|review|kiem tra|duyet)\b|\b(?:nghiem thu|review|kiem tra)\s+(?:xong|hoan thanh|hoan tat)\b/;
+
 interface AliasRule<T extends string> {
   value: T;
   exact: readonly string[];
@@ -442,24 +464,20 @@ const COLUMN_ALIAS_RULES: readonly AliasRule<Exclude<ProjectImportFieldAgent, 'i
     exact: [
       'status',
       'state',
-      'stage',
       'progress',
-      'list',
-      'list name',
-      'column',
       'workflow',
+      'completed',
       'trang thai',
       'tien do',
       'tinh trang',
-      'cot',
-      'giai doan',
     ],
-    contains: ['trang thai', 'tien do', 'tinh trang', 'status', 'list name'],
+    contains: ['trang thai', 'tien do', 'tinh trang', 'status'],
   },
   {
     value: 'priority',
     exact: [
       'priority',
+      'prio',
       'urgency',
       'severity',
       'importance',
@@ -467,6 +485,7 @@ const COLUMN_ALIAS_RULES: readonly AliasRule<Exclude<ProjectImportFieldAgent, 'i
       'muc do',
       'muc uu tien',
       'do uu tien',
+      'muc do uu tien',
       'do khan',
     ],
     contains: ['priority', 'uu tien', 'muc do'],
@@ -486,15 +505,19 @@ const COLUMN_ALIAS_RULES: readonly AliasRule<Exclude<ProjectImportFieldAgent, 'i
       'han hoan thanh',
       'han giao',
       'ngay het han',
+      'ngay den han',
       'ngay giao',
       'ngay hoan thanh',
       'ngay deadline',
     ],
-    contains: ['due date', 'deadline', 'han chot', 'han hoan thanh', 'ngay het han', 'ngay giao'],
+    contains: ['due date', 'deadline', 'han chot', 'han hoan thanh', 'ngay het han', 'ngay den han', 'ngay giao'],
   },
   {
     value: 'assignee',
     exact: [
+      'assignee email',
+      'email phu trach',
+      'owner email',
       'assignee',
       'assigned',
       'assigned to',
@@ -503,13 +526,12 @@ const COLUMN_ALIAS_RULES: readonly AliasRule<Exclude<ProjectImportFieldAgent, 'i
       'members',
       'responsible',
       'pic',
-      'assignee email',
-      'owner email',
       'email',
       'nguoi phu trach',
       'phu trach',
       'nguoi thuc hien',
       'nguoi lam',
+      'nguoi nhan viec',
       'nhan su',
       'giao cho',
       'dau moi',
@@ -530,7 +552,7 @@ const COLUMN_ALIAS_RULES: readonly AliasRule<Exclude<ProjectImportFieldAgent, 'i
       'the',
       'phan loai',
     ],
-    contains: ['label', 'tag', 'nhan', 'phan loai'],
+    contains: ['label', 'labels', 'tag', 'tags', 'phan loai'],
   },
   {
     value: 'checklist',
@@ -541,32 +563,42 @@ const COLUMN_ALIAS_RULES: readonly AliasRule<Exclude<ProjectImportFieldAgent, 'i
       'subtasks',
       'steps',
       'todo items',
+      'items',
+      'dau muc',
       'danh sach kiem tra',
       'viec con',
       'buoc thuc hien',
       'dau muc con',
     ],
-    contains: ['checklist', 'subtask', 'viec con', 'buoc thuc hien'],
+    contains: ['checklist', 'subtask', 'subtasks', 'viec con', 'buoc thuc hien', 'danh sach kiem tra'],
   },
   {
     value: 'section',
     exact: [
       'section',
       'section column',
+      'column',
+      'board column',
+      'list',
+      'list name',
+      'stage',
       'group',
       'bucket',
       'milestone',
       'epic',
       'sprint',
       'phase',
+      'cot',
       'nhom',
       'nhom viec',
+      'phan muc',
+      'giai doan',
       'muc',
       'phan',
       'bang',
       'cot moc',
     ],
-    contains: ['section', 'nhom viec', 'milestone', 'cot moc'],
+    contains: ['section', 'board column', 'list name', 'nhom viec', 'milestone', 'cot moc', 'giai doan'],
   },
 ];
 
@@ -773,58 +805,85 @@ export function buildDeterministicProjectImportAssist(
     'promptHeaders' in rawInput ? rawInput : sanitizeProjectImportAssistInput(rawInput);
   const { locale, headers, sampleRows, distinctStatuses, duplicateCount, overdueCount } = sanitized;
 
+  const foldedHeaders = headers.map((h) => normalizeFold(h));
   const usedSingletons = new Set<ProjectImportFieldAgent>();
-  const columnMappings: ProjectImportColumnSuggestionAgent[] = headers.map((header, idx) => {
-    const folded = normalizeFold(header);
-    let matchedField: ProjectImportFieldAgent = 'ignore';
-    let confidence: ProjectImportConfidenceAgent = 'low';
-    let via: 'exact' | 'contains' | 'samples' | 'duplicate' | 'unmatched' = 'unmatched';
+  const resolved: Array<{
+    field: ProjectImportFieldAgent;
+    confidence: ProjectImportConfidenceAgent;
+    via: 'exact' | 'contains' | 'samples' | 'duplicate' | 'unmatched';
+  } | null> = headers.map(() => null);
 
+  const tryAssign = (
+    idx: number,
+    field: ProjectImportFieldAgent,
+    confidence: ProjectImportConfidenceAgent,
+    via: 'exact' | 'contains' | 'samples',
+  ) => {
+    if (resolved[idx] !== null) return;
+    if (SINGLETON_FIELDS.has(field)) {
+      if (usedSingletons.has(field)) {
+        resolved[idx] = { field: 'ignore', confidence: 'low', via: 'duplicate' };
+        return;
+      }
+      usedSingletons.add(field);
+    }
+    resolved[idx] = { field, confidence, via };
+  };
+
+  // Pass 0: Prefer explicit assignee email columns over bare Assignee (e.g. Asana CSV).
+  for (let i = 0; i < headers.length; i += 1) {
+    if (ASSIGNEE_EMAIL_EXACT_SET.has(foldedHeaders[i]!)) {
+      tryAssign(i, 'assignee', 'high', 'exact');
+    }
+  }
+
+  // Pass 1: Exact header matches across all columns before any fuzzy or sample match.
+  for (let i = 0; i < headers.length; i += 1) {
+    if (resolved[i] !== null) continue;
+    const folded = foldedHeaders[i]!;
     for (const rule of COLUMN_ALIAS_RULES) {
       if (rule.exact.includes(folded)) {
-        matchedField = rule.value;
-        confidence = 'high';
-        via = 'exact';
+        tryAssign(i, rule.value, 'high', 'exact');
         break;
       }
     }
+  }
 
-    if (matchedField === 'ignore') {
-      for (const rule of COLUMN_ALIAS_RULES) {
-        if (rule.contains.some((kw) => folded.includes(kw))) {
-          matchedField = rule.value;
-          confidence = 'medium';
-          via = 'contains';
-          break;
-        }
+  // Pass 2: Whole-word / whole-phrase contains matches across remaining columns.
+  for (let i = 0; i < headers.length; i += 1) {
+    if (resolved[i] !== null) continue;
+    const folded = foldedHeaders[i]!;
+    for (const rule of COLUMN_ALIAS_RULES) {
+      if (rule.contains.some((kw) => containsWholePhrase(folded, kw))) {
+        tryAssign(i, rule.value, 'medium', 'contains');
+        break;
       }
     }
+  }
 
-    if (matchedField === 'ignore') {
-      const colSamples = sampleRows.map((row) => row[idx] ?? '');
-      const inferred = inferColumnFieldFromSamples(colSamples);
-      if (inferred) {
-        matchedField = inferred.field;
-        confidence = inferred.confidence;
-        via = 'samples';
-      }
+  // Pass 3: Sample-value inference across remaining columns (excluding non-deadline timestamps).
+  for (let i = 0; i < headers.length; i += 1) {
+    if (resolved[i] !== null) continue;
+    const colSamples = sampleRows.map((row) => row[i] ?? '');
+    const inferred = inferColumnFieldFromSamples(colSamples);
+    if (!inferred) continue;
+    if (inferred.field === 'due_date' && NON_DEADLINE_DATE_HEADER_RE.test(foldedHeaders[i]!)) {
+      continue;
     }
+    tryAssign(i, inferred.field, inferred.confidence, 'samples');
+  }
 
-    if (matchedField !== 'ignore' && SINGLETON_FIELDS.has(matchedField)) {
-      if (usedSingletons.has(matchedField)) {
-        matchedField = 'ignore';
-        confidence = 'low';
-        via = 'duplicate';
-      } else {
-        usedSingletons.add(matchedField);
-      }
-    }
-
+  const columnMappings: ProjectImportColumnSuggestionAgent[] = headers.map((header, idx) => {
+    const entry = resolved[idx] ?? {
+      field: 'ignore' as const,
+      confidence: 'low' as const,
+      via: 'unmatched' as const,
+    };
     return {
       header,
-      field: matchedField,
-      confidence,
-      reason: deterministicColumnReason(matchedField, via, locale),
+      field: entry.field,
+      confidence: entry.confidence,
+      reason: deterministicColumnReason(entry.field, entry.via, locale),
     };
   });
 
@@ -834,22 +893,34 @@ export function buildDeterministicProjectImportAssist(
     let confidence: ProjectImportConfidenceAgent = 'low';
     let via: 'exact' | 'contains' | 'default' = 'default';
 
-    for (const rule of STATUS_ALIAS_RULES) {
-      if (rule.exact.includes(folded)) {
-        targetStatus = rule.value;
-        confidence = 'high';
-        via = 'exact';
-        break;
-      }
-    }
-
-    if (via === 'default') {
+    // Guard negated forms (e.g. "Chưa hoàn thành", "Not done", "Incomplete") -> 'todo'.
+    if (STATUS_NEGATED_RE.test(folded)) {
+      targetStatus = 'todo';
+      confidence = 'high';
+      via = 'exact';
+    } else if (STATUS_COMPLETED_REVIEW_RE.test(folded)) {
+      // Completed review/acceptance phrases ("Đã nghiệm thu", "Đã review xong") -> 'done'.
+      targetStatus = 'done';
+      confidence = 'high';
+      via = 'exact';
+    } else {
       for (const rule of STATUS_ALIAS_RULES) {
-        if (rule.contains.some((kw) => folded.includes(kw))) {
+        if (rule.exact.includes(folded)) {
           targetStatus = rule.value;
-          confidence = 'medium';
-          via = 'contains';
+          confidence = 'high';
+          via = 'exact';
           break;
+        }
+      }
+
+      if (via === 'default') {
+        for (const rule of STATUS_ALIAS_RULES) {
+          if (rule.contains.some((kw) => containsWholePhrase(folded, kw))) {
+            targetStatus = rule.value;
+            confidence = 'medium';
+            via = 'contains';
+            break;
+          }
         }
       }
     }
@@ -971,7 +1042,7 @@ export function projectImportAssistInstructions(locale: 'vi' | 'en'): string {
     'You are Vy, the AI coworker and general manager across Ludy for a small or medium business in Vietnam.',
     `Analyze the sanitized spreadsheet headers, up to ${PROJECT_IMPORT_ASSIST_MAX_SAMPLE_ROWS} redacted sample rows, and distinct status labels to propose column and status mappings in ${LANGUAGE[locale]}.`,
     `Return JSON with: summary (1 to 2 plain sentences, max ${PROJECT_IMPORT_ASSIST_MAX_SUMMARY_CHARS} chars), columnMappings (one entry per columnIndex 0..N-1 with field strictly in ${PROJECT_IMPORT_FIELD_ENUM.join(', ')}, confidence high/medium/low, and short plain reason), statusMappings (one entry per statusIndex 0..M-1 with targetStatus strictly in ${PROJECT_IMPORT_STATUS_ENUM.join(', ')}, confidence high/medium/low, and short plain reason), and cleanupNotes (1 to ${PROJECT_IMPORT_ASSIST_MAX_CLEANUP_NOTES} notes with kind strictly in ${PROJECT_IMPORT_NOTE_KIND_ENUM.join(', ')}, severity warn/info, and short plain message).`,
-    'Assign each singleton field (title, description, status, priority, due_date, assignee, section) to at most one columnIndex; use ignore for extra or unrelated columns.',
+    'Assign each singleton field (title, description, status, priority, due_date, assignee, labels, checklist, section) to at most one columnIndex; use ignore for extra or unrelated columns.',
     'Never use em dashes or en dashes, markdown headings, lists, code blocks, URLs, links, emails, phone numbers, raw UUIDs, or the words "assistant" or "trợ lý".',
     'Use ONLY counts given in the structured input; never invent numbers, currencies, or percentages.',
     'This is strictly read-only proposal analysis: never claim any project, task, column, or mapping was already imported, created, saved, updated, or applied.',

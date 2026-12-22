@@ -236,6 +236,60 @@ describe('Project Import Cleanup & Smart Mapping Assistant (@Vy, #11628)', () =>
     expect(colMap['Col B']).toBe('due_date');
   });
 
+  it('matches Asana CSV headers via global precedence (Due Date over Created At, Assignee Email over Assignee) and keeps sample template Cột/Trạng thái mappings intact', () => {
+    const asana = buildDeterministicProjectImportAssist(
+      makeInput({
+        locale: 'en',
+        format: 'asana_csv',
+        headers: ['Created At', 'Completed At', 'Name', 'Assignee', 'Assignee Email', 'Due Date', 'Section/Column', 'Epic Link', 'Percentage', 'Nhân viên'],
+        sampleRows: [
+          ['2026-11-01', '2026-11-10', 'Launch beta', 'Lan', 'lan@acme.test', '2026-12-20', 'Sprint 1', 'EPIC-1', '80%', 'Minh'],
+          ['2026-11-02', '2026-11-12', 'Ship docs', 'Minh', 'minh@acme.test', '2026-12-25', 'Sprint 2', 'EPIC-2', '90%', 'Lan'],
+        ],
+        distinctStatuses: ['Not done', 'Chưa hoàn thành', 'Incomplete', 'Đã nghiệm thu'],
+        duplicateCount: 0,
+        overdueCount: 0,
+      }),
+    );
+    const asanaMap = Object.fromEntries(asana.columnMappings.map((c) => [c.header, c.field]));
+    expect(asanaMap['Created At']).toBe('ignore');
+    expect(asanaMap['Completed At']).toBe('ignore');
+    expect(asanaMap['Due Date']).toBe('due_date');
+    expect(asanaMap['Assignee Email']).toBe('assignee');
+    expect(asanaMap['Assignee']).toBe('ignore');
+    expect(asanaMap['Section/Column']).toBe('section');
+    expect(asanaMap['Epic Link']).toBe('ignore');
+    expect(asanaMap['Percentage']).toBe('ignore');
+    expect(asanaMap['Nhân viên']).toBe('ignore');
+
+    const statusMap = Object.fromEntries(asana.statusMappings.map((s) => [s.rawStatus, s.targetStatus]));
+    expect(statusMap['Not done']).toBe('todo');
+    expect(statusMap['Chưa hoàn thành']).toBe('todo');
+    expect(statusMap['Incomplete']).toBe('todo');
+    expect(statusMap['Đã nghiệm thu']).toBe('done');
+
+    const viSample = buildDeterministicProjectImportAssist(
+      makeInput({
+        locale: 'vi',
+        headers: ['Tên việc', 'Mô tả', 'Cột', 'Trạng thái', 'Hạn hoàn thành', 'Ưu tiên', 'Nhãn', 'Người phụ trách', 'Danh sách kiểm tra'],
+        sampleRows: [],
+        distinctStatuses: [],
+        duplicateCount: 0,
+        overdueCount: 0,
+      }),
+    );
+    const viMap = Object.fromEntries(viSample.columnMappings.map((c) => [c.header, c.field]));
+    expect(viMap['Tên việc']).toBe('title');
+    expect(viMap['Mô tả']).toBe('description');
+    expect(viMap['Cột']).toBe('section');
+    expect(viMap['Trạng thái']).toBe('status');
+    expect(viMap['Hạn hoàn thành']).toBe('due_date');
+    expect(viMap['Ưu tiên']).toBe('priority');
+    expect(viMap['Nhãn']).toBe('labels');
+    expect(viMap['Người phụ trách']).toBe('assignee');
+    expect(viMap['Danh sách kiểm tra']).toBe('checklist');
+  });
+
   it('escapes prompt fences and names strictly closed enums in instructions', () => {
     const prompt = projectImportAssistPrompt(
       makeInput({
@@ -285,13 +339,35 @@ describe('Project Import Cleanup & Smart Mapping Assistant (@Vy, #11628)', () =>
       ),
     ).toBeNull();
 
-    // Duplicate singleton field assignment (two columns mapped to 'title')
+    // Duplicate singleton field assignment (two columns mapped to 'title', 'labels', or 'checklist')
     expect(
       verifyProjectImportAssistOutput(
         {
           ...clean,
           columnMappings: clean.columnMappings.map((c, idx) =>
             idx === 5 ? { ...c, field: 'title' } : c,
+          ),
+        },
+        input,
+      ),
+    ).toBeNull();
+    expect(
+      verifyProjectImportAssistOutput(
+        {
+          ...clean,
+          columnMappings: clean.columnMappings.map((c, idx) =>
+            idx === 3 || idx === 5 ? { ...c, field: 'labels' } : c,
+          ),
+        },
+        input,
+      ),
+    ).toBeNull();
+    expect(
+      verifyProjectImportAssistOutput(
+        {
+          ...clean,
+          columnMappings: clean.columnMappings.map((c, idx) =>
+            idx === 3 || idx === 5 ? { ...c, field: 'checklist' } : c,
           ),
         },
         input,
