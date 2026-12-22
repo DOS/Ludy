@@ -15,6 +15,7 @@ import { inventsLink } from './link-guard.ts';
 import { hasContact, numbersIn } from './meeting-summary.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
+import { safeNormalize } from '../mark-run-cap.ts';
 
 export const DECISION_CONFLICT_LIMITS = {
   // Equal to DECISION_CONFLICT_MAX, DECISION_CONFLICT_EARLIER_MAX, DECISION_CONFLICT_DRAFT_MAX and DECISION_CONFLICT_WHY_MAX of the contract (this package cannot import it).
@@ -74,7 +75,7 @@ export interface MeetingDecisionConflictResult {
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
-const squash = (text: string): string => text.normalize('NFKC').toLowerCase().split(/\s+/u).filter((w) => w !== '').join(' ');
+const squash = (text: string): string => safeNormalize(text, 'NFKC').toLowerCase().split(/\s+/u).filter((w) => w !== '').join(' ');
 
 function jsonObject(raw: string): unknown {
   const first = raw.indexOf('{');
@@ -199,7 +200,7 @@ const LINE_SUBJECT_WORDS = [
 ].map((word) => foldWord(word));
 const LINE_SUBJECTS = new Set(LINE_SUBJECT_WORDS);
 function foldWord(word: string): string {
-  return word.toLowerCase().normalize('NFKD').replace(/[\p{M}\p{Cf}]/gu, '').replace(/[đð]/g, 'd');
+  return safeNormalize(word.toLowerCase(), 'NFKD').replace(/[\p{M}\p{Cf}]/gu, '').replace(/[đð]/g, 'd');
 }
 const onlyLineSubject = (gap: string): boolean => gap.split(/\s+/u).filter((w) => w !== '').every((w) => /^\p{Nd}[\p{Nd}.,%]*$/u.test(w) || LINE_SUBJECTS.has(foldWord(w)));
 // The first person (an explanation that compares two lines has no speaker). English "I" only as a subject followed by a word, in a text with no Vietnamese diacritics (so "Giai đoạn I" is a stage, not a speaker).
@@ -213,7 +214,7 @@ const LOOKALIKE_BLOCKS = /[ɐ-ʯᴀ-ᶿⱠ-Ɀ꜠-ꟿꬰ-꭯\u0180-\u019F\u01A2-
 const SENTENCE_END = /[.!?;…。]+(?!\p{Nd})|\n+/u;
 const HAS_DIACRITICS = /[\p{M}đ]/u;
 // The skeleton: lower case, decomposed, no combining marks or invisible characters, dotless i as i.
-const skeleton = (text: string): string => text.toLowerCase().normalize('NFKD').replace(/[\p{M}\p{Cf}]/gu, '').replace(/ı/g, 'i').replace(/[đð]/g, 'd');
+const skeleton = (text: string): string => safeNormalize(text.toLowerCase(), 'NFKD').replace(/[\p{M}\p{Cf}]/gu, '').replace(/ı/g, 'i').replace(/[đð]/g, 'd');
 const INVISIBLE = new RegExp(`\\p{Cf}|${SELECTOR_RE.source}`, 'gu');
 const STATES_DONE_MAX_CHARS = 1000;
 
@@ -259,9 +260,9 @@ export function statesDoneAction(why: string): boolean {
   // The checker caps an explanation at 200 characters; the same cap, with room to spare, keeps this export bounded on its own.
   if (why.length > STATES_DONE_MAX_CHARS) return true;
   // Invisible characters and variation selectors inside a word are dropped; eth and a d with a stroke written as a combining mark are Vietnamese đ.
-  const accented = why.normalize('NFKC').replace(INVISIBLE, '');
+  const accented = safeNormalize(why, 'NFKC').replace(INVISIBLE, '');
   const written = newStyleSpelling(accented.toLowerCase().replace(/ð/g, 'đ').replace(/d[\u0335\u0336]/g, 'đ'));
-  const plain = !HAS_DIACRITICS.test(written.normalize('NFD'));
+  const plain = !HAS_DIACRITICS.test(safeNormalize(written, 'NFD'));
   if (FIRST_PERSON.test(written) || I_DONE.test(accented) || (plain && ENGLISH_I.test(accented)) || LOOKALIKE_BLOCKS.test(written) || mixesScripts(written)) return true;
   const folded = skeleton(why);
   const latin = plain ? PLAIN_READERS : ENGLISH_READERS;
@@ -312,7 +313,7 @@ export function checkDecisionConflicts(raw: string, input: MeetingDecisionConfli
       statesDoneAction(why) ||
       (!hasUngroundedMoneyOrScaleWords(lines) && hasUngroundedMoneyOrScaleWords(why)) ||
       why.includes('@') ||
-      /\p{Nd}{8}/u.test(why.normalize('NFKC')) ||
+      /\p{Nd}{8}/u.test(safeNormalize(why, 'NFKC')) ||
       numbersIn(why).some((n) => !figures.has(n)) ||
       !numberWordsGrounded(why, lines) ||
       seen.has(key) ||

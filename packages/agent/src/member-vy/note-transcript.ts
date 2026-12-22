@@ -21,6 +21,7 @@ import { extractJsonObject, hasPromptTagLeak, sanitizeNoteAiText } from './note-
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 import { isValidCalendarDate, noteSupportsDate, stripTaskProposalControlChars } from './tasks-from-note.ts';
+import { MARK_RUN_CUT_RE, safeNormalize } from '../mark-run-cap.ts';
 
 export const NOTE_TRANSCRIPT_LIMITS = {
   maxBytes: 120_000,
@@ -207,6 +208,7 @@ function clipText(raw: string, maxChars: number): string {
 
 function foldAscii(text: string): string {
   return text
+    .replace(MARK_RUN_CUT_RE, '$1')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/đ/g, 'd')
@@ -240,7 +242,7 @@ function normalizeInputText(raw: string): string {
     if (code >= 0xdc00 && code <= 0xdfff) continue;
     out += code < 0x20 || code === 0x7f ? ' ' : cleaned[i]!;
   }
-  return out.normalize('NFC');
+  return safeNormalize(out, 'NFC');
 }
 
 function decodeCaptionEntities(value: string): string {

@@ -9,6 +9,7 @@ import { INVISIBLE_FILLER_RE, hasObfuscatedContactOrLink, numberWordsIn, readsLi
 import { quotesGrounded, withoutQuotedPhrases } from './quoted-phrases.ts';
 import { inventsLink } from './link-guard.ts';
 import { contactsIn } from './meeting-translation.ts';
+import { hasMarkFlood, safeNormalize, withoutFloodLines } from '../mark-run-cap.ts';
 
 // Unambiguous grouped currency numbers (e.g., 15.000.000 đ, 15.000.000.000 đ, 150.000.000 ₫) are excluded from phone checks,
 // while dot-grouped phone numbers (090.123.456.789, 84.901.234.567) and spaced phone-prefixed numbers (+84 901.234.567 đ, 090 123.456.789 đ, (84) 901.234.567 đ) remain flagged.
@@ -28,7 +29,10 @@ function maskGroupedAmounts(text: string): string {
  * Whether a sentence carries a link, an address or a phone number (a grouped amount written with its currency is a figure, not a phone number). A bare-domain link ("goo.gl/abc", "abc.app"), a word with a slash
  * and a markdown link are a link too (#8910), unless the cited text, when one is given, holds the very same word.
  */
-export function hasShownContact(text: string, citedText = ''): boolean {
+export function hasShownContact(text: string, rawCitedText = ''): boolean {
+  // A sentence with a flood of marks (#11717) is refused (read as showing a contact); a cited line with one holds nothing.
+  if (hasMarkFlood(text)) return true;
+  const citedText = withoutFloodLines(rawCitedText);
   const lower = text.toLowerCase();
   if (lower.includes('http://') || lower.includes('https://') || lower.includes('www.')) return true;
   const masked = maskGroupedAmounts(text);
@@ -42,7 +46,7 @@ const EXTENDED_ARABIC_DIGIT_OFFSET = 0x06f0 - 0x0030;
 
 /** A text in NFKC with the Arabic-Indic and the Persian digits written as ASCII digits and the dashes and the minus sign as a hyphen (NFKC already turns the full-width ones into ASCII). */
 export function asciiDigitsAndMinus(text: string): string {
-  const nfkc = text.normalize('NFKC').replace(/[\u2212\u2010-\u2015]/g, '-');
+  const nfkc = safeNormalize(text, 'NFKC').replace(/[\u2212\u2010-\u2015]/g, '-');
   let out = '';
   for (const ch of nfkc) {
     const cp = ch.codePointAt(0) ?? 0;
@@ -100,7 +104,7 @@ function isServiceNumber(match: string, text: string, flatServices: readonly Fla
   const rest = match.replace(/[^0-9]/g, '').slice(4);
   if (!/^0+$/.test(rest) && !rest.endsWith('000')) return { service: true, next };
   if (currency) return { service: false, next };
-  return { service: SERVICE_CONTEXT_RE.test(text.normalize('NFKC')), next };
+  return { service: SERVICE_CONTEXT_RE.test(safeNormalize(text, 'NFKC')), next };
 }
 
 // What the answer checks read before #9155, kept as readings of their own: a text in ASCII digits with a grouped amount and its currency left out (and, for a source, a date). The new reading below is added to these,
@@ -347,7 +351,7 @@ function joinedHeld(texts: readonly string[], holds: (text: string) => boolean, 
       if (members.some((index) => alone[index] === true)) return false;
       const parts = members.map((index) => forms[index] as string);
       // Read with a space; read with nothing only where every junction can cut a contact detail (a line that ends in a digit or an at sign): a sentence that ends in a full stop, glued to the next, reads as a domain.
-      const glued = parts.slice(0, -1).every((part) => /[\d@]$/u.test(part.normalize('NFKC').trimEnd()));
+      const glued = parts.slice(0, -1).every((part) => /[\d@]$/u.test(safeNormalize(part, 'NFKC').trimEnd()));
       return holds(parts.join(' ')) || (glued && holds(parts.join('')));
     };
     const found = new Set<number>();
@@ -488,11 +492,7 @@ export function spokenNumbersIn(text: string): string[] {
 function readSpokenNumbers(text: string, cited: boolean): string[] {
   // An invisible filler or a zero-width or format character between two words ("hai mươi" + U+3164 or U+200B + "triệu") is a blank, so that it cannot hide a number from the comparison; blanks are then one space, so that a
   // long row of them cannot push a unit out of its window. "tỉ mỉ" (meticulous) is one word, no number.
-  const read = text
-    .replace(HIDDEN_RE, ' ')
-    .replace(INVISIBLE_FILLER_RE, ' ')
-    .replace(BLANK_RE, ' ')
-    .normalize('NFKC')
+  const read = safeNormalize(text.replace(HIDDEN_RE, ' ').replace(INVISIBLE_FILLER_RE, ' ').replace(BLANK_RE, ' '), 'NFKC')
     .toLowerCase()
     .replace(/\s+/gu, ' ')
     .replace(TI_MI_RE, 'tỉmỉ')
@@ -536,7 +536,7 @@ function readSpokenNumbers(text: string, cited: boolean): string[] {
 const withoutWeights = (keys: string[]): string[] => keys.filter((key) => !key.endsWith(' kg'));
 const onlyWeights = (keys: string[]): string[] => keys.filter((key) => key.endsWith(' kg'));
 const citedLineNumbers = (raw: string): string[] => {
-  const line = raw.normalize('NFKC').replace(KI_LO_RE, 'kilô');
+  const line = safeNormalize(raw, 'NFKC').replace(KI_LO_RE, 'kilô');
   const out: string[] = [];
   for (const variant of [line, line.replace(TI_BEFORE_FUNCTION_RE, '$1tỷ')]) {
     out.push(...withoutWeights(readSpokenNumbers(variant, true)), ...onlyWeights(readSpokenNumbers(variant.replace(INVISIBLE_FILLER_RE, ' ').replace(KG_UNGUARDED_RE, '$1x'), true)));
@@ -547,13 +547,16 @@ const citedLineNumbers = (raw: string): string[] => {
 const LINE_BREAK_RE = /[\r\n\u2028\u2029]+/u;
 
 /** Whether every number a sentence says in words ("hai ngày", "ba mươi triệu", "sáu phần trăm", "twenty") is written the same way in the cited text. Digits are compared elsewhere. */
-export function numberWordsGrounded(text: string, citedText: string): boolean {
+export function numberWordsGrounded(text: string, rawCitedText: string): boolean {
+  // A sentence with a flood of marks (#11717) is not grounded; a cited line with one holds nothing (capping it could bring a number and its unit closer than the text as written).
+  if (hasMarkFlood(text)) return false;
+  const citedText = withoutFloodLines(rawCitedText);
   // What a sentence puts in quotation marks is checked to be, word for word, in the cited text (`quotesGrounded`), a cut of a number included ("Một trăm chín" out of "một trăm chín mươi"): it is not read again here.
   const said = [...numberWordsIn(oneSpellingText(text)), ...spokenNumbersIn(withoutQuotedPhrases(text))];
   if (said.length === 0) return true;
   // The cited text is a list of lines (the facts a sentence cites are joined by a line break): a number never runs from one line into the next ("Ngân sách ba triệu" and "Hai người phụ trách" are not "ba triệu hai"). The
   // sentence side is read as one text, so that a line break written into a sentence cannot split a number it says.
-  const held = new Set([...numberWordsIn(citedSpellingText(citedText)), ...markWeightBeforeBreak(citedText.normalize('NFKC')).split(LINE_BREAK_RE).flatMap(citedLineNumbers)]);
+  const held = new Set([...numberWordsIn(citedSpellingText(citedText)), ...markWeightBeforeBreak(safeNormalize(citedText, 'NFKC')).split(LINE_BREAK_RE).flatMap(citedLineNumbers)]);
   // A number of the sentence that ends in "tỉ" left as it is (the word after it is not one that ends a number: "Chi hai tỉ cho thiết bị") is the number the cited text writes with "tỷ" as well as the one it writes with "tỉ". Only
   // the sentence's side reads it so: a cited "thứ năm tỉ giá" is no "năm tỷ", and a sentence that says "năm tỷ" is not grounded by it.
   return said.every((w) => held.has(w) || (w.endsWith(' tỉ') && held.has(`${w.slice(0, -2)}tỷ`)));
@@ -562,7 +565,9 @@ export function numberWordsGrounded(text: string, citedText: string): boolean {
 export { dayWordsGrounded, dayWordsIn } from '../day-words.ts';
 
 /** The three claims a digit comparison misses, against the one text a sentence cites: a quotation, a number in words and a weekday or relative date. */
-export function claimsGrounded(text: string, citedText: string): boolean {
+export function claimsGrounded(text: string, rawCitedText: string): boolean {
+  if (hasMarkFlood(text)) return false;
+  const citedText = withoutFloodLines(rawCitedText);
   return quotesGrounded(text, [citedText]) && numberWordsGrounded(text, citedText) && dayWordsGrounded(text, citedText);
 }
 

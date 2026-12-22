@@ -24,6 +24,7 @@ import { datesOrWeekdaysDiffer } from '../meeting-translation-dates.ts';
 import { negationFlippedAgainst } from '../translation-negation.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
+import { safeNormalize } from '../mark-run-cap.ts';
 
 export const NOTES_MINUTES_LIMITS = {
   summaryMax: 1200,
@@ -108,7 +109,7 @@ function hasRawControls(raw: string): boolean {
 }
 
 function toAsciiDigitsAndMinus(text: string): string {
-  const nfkc = text.normalize('NFKC').replace(/[\u2212\u2010-\u2015]/g, '-');
+  const nfkc = safeNormalize(text, 'NFKC').replace(/[\u2212\u2010-\u2015]/g, '-');
   let out = '';
   for (const ch of nfkc) {
     const cp = ch.codePointAt(0) ?? 0;
@@ -151,7 +152,7 @@ function hasNegativeSignMismatch(textNorm: string, citedNorm: string): boolean {
 }
 
 function numbersGrounded(text: string, citedText: string): boolean {
-  if (hasForeignDecimalDigits(text.normalize('NFKC'), citedText.normalize('NFKC'))) return false;
+  if (hasForeignDecimalDigits(safeNormalize(text, 'NFKC'), safeNormalize(citedText, 'NFKC'))) return false;
   const textNorm = toAsciiDigitsAndMinus(text);
   const citedNorm = toAsciiDigitsAndMinus(citedText);
   if (hasNegativeSignMismatch(textNorm, citedNorm)) return false;

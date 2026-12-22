@@ -2,6 +2,7 @@
 // The weekdays and relative dates a text says ("thứ năm", "tuần sau", "tomorrow"), and whether a sentence says no day word that its cited text lacks. Pure string code with no member-Vy name: the member-Vy grounding checks
 // (member-vy/meeting-grounding.ts) and the portal update draft check (meeting-portal-draft-checks.ts) both read day words the same way.
 import { stripStealthControls } from './injection-guards.ts';
+import { hasMarkFlood, safeNormalize, withoutFloodLines } from './mark-run-cap.ts';
 
 // A weekday or a relative date as a person says it. The Vietnamese ones are read with their accents where the bare letters mean two things ("thứ tư" is Wednesday, "thứ tự" is an order),
 // and a day word is compared by its letters without accents, so "thứ Sáu" and "thu sau" are one day.
@@ -29,7 +30,7 @@ const DAY_WORD_RE = new RegExp(
   'giu',
 );
 
-const foldAccents = (text: string): string => text.normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/giu, 'd').toLowerCase();
+const foldAccents = (text: string): string => safeNormalize(text, 'NFD').replace(/\p{M}/gu, '').replace(/đ/giu, 'd').toLowerCase();
 
 /**
  * The weekdays and relative dates a text says, each as its letters without accents. The text is read as numberWordsIn reads it (stealth controls out, NFKC), so a day word written in fullwidth or
@@ -37,11 +38,14 @@ const foldAccents = (text: string): string => text.normalize('NFD').replace(/\p{
  */
 export function dayWordsIn(text: string): string[] {
   // Form feed, vertical tab and NEL are white space to a reader and to \s, but control characters to stripStealthControls: they become a space first, so they do not glue two words together.
-  return [...stripStealthControls(text.replace(/[\f\v\u0085]/gu, ' ')).normalize('NFKC').matchAll(DAY_WORD_RE)].map((m) => foldAccents(m[0]).replace(/\s+/gu, ' '));
+  return [...safeNormalize(stripStealthControls(text.replace(/[\f\v\u0085]/gu, ' ')), 'NFKC').matchAll(DAY_WORD_RE)].map((m) => foldAccents(m[0]).replace(/\s+/gu, ' '));
 }
 
 /** Whether every weekday and relative date a sentence says ("thứ năm", "tuần sau", "tomorrow") is also in the cited text. */
-export function dayWordsGrounded(text: string, citedText: string): boolean {
+export function dayWordsGrounded(text: string, rawCitedText: string): boolean {
+  // A sentence with a flood of marks (#11717) is not grounded; a cited line with one holds nothing.
+  if (hasMarkFlood(text)) return false;
+  const citedText = withoutFloodLines(rawCitedText);
   const said = dayWordsIn(text);
   if (said.length === 0) return true;
   const held = new Set(dayWordsIn(citedText));

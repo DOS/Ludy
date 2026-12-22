@@ -10,6 +10,7 @@
 //   - A source that already holds a flagged phrase of its own is left as it was (the old rule: no check).
 // Linear: a few anchored patterns over the two short texts.
 import { hasUngroundedMoneyOrScaleWords, ungroundedMoneyOrScaleMatches } from '../injection-guards.ts';
+import { safeNormalize } from '../mark-run-cap.ts';
 
 const PERCENT = /(?<![\p{L}])(?:phần\s+trăm|phan\s+tram|percent(?:age)?|per\s+cent)(?![\p{L}])|%/iu;
 const PERCENT_EVERY = new RegExp(PERCENT.source, 'giu');
@@ -32,7 +33,7 @@ function placesOf(text: string, phrase: string): number[] {
 /** The scale and money concepts a text writes: percent, hundred, thousand, million, billion, currency (a currency word only after a digit or a scale word). */
 export function scaleConceptsIn(rawText: string): Set<string> {
   const out = new Set<string>();
-  let text = rawText.normalize('NFKC').toLowerCase();
+  let text = safeNormalize(rawText, 'NFKC').toLowerCase();
   if (PERCENT.test(text)) {
     out.add('percent');
     // "phần trăm" must not also read as a hundred.
@@ -55,7 +56,7 @@ export function moneyWordsUngrounded(source: string, answer: string): boolean {
   if (matches.length === 0) return false;
   if (hasUngroundedMoneyOrScaleWords(source)) return false;
   const held = scaleConceptsIn(source);
-  const written = answer.normalize('NFC').toLowerCase();
+  const written = safeNormalize(answer, 'NFC').toLowerCase();
   return matches.some((phrase) => {
     // Every place the phrase stands in the answer: one after a number in words is enough ("5 triệu đồng và một triệu đồng"). A phrase that cannot be found, because of invisible characters, is not grounded.
     const places = placesOf(written, phrase);

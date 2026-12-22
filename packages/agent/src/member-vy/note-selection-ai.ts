@@ -19,6 +19,7 @@ import { contactsIn } from './meeting-translation.ts';
 import { extractJsonObject, hasPromptTagLeak, NoteAiError, sanitizeNoteAiText, type NoteAiLanguage } from './note-ai.ts';
 import { type BoundPorts } from './ports.ts';
 import { runFeature, type FeatureOutput } from './run-feature.ts';
+import { MARK_RUN_CUT_RE } from '../mark-run-cap.ts';
 
 export const NOTE_SELECTION_AI_LIMITS = {
   maxSelectionChars: 4_000,
@@ -250,6 +251,7 @@ const ACTION_PREFIX_RE =
 
 function foldActionPrefix(text: string): string {
   return text
+    .replace(MARK_RUN_CUT_RE, '$1')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[đĐ]/g, 'd')

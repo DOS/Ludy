@@ -25,6 +25,7 @@ import { moneyWordsUngrounded } from './translation-scale-words.ts';
 import { negationFlipped } from '../translation-negation.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
+import { safeNormalize } from '../mark-run-cap.ts';
 
 export const TRANSLATION_LIMITS = {
   // The text sent to the model, in UTF-8 bytes: a summary, its decisions and item titles are about 20 KB at their longest, so this is the whole of them; a longer text is
@@ -130,7 +131,7 @@ const trimEdge = (token: string): string => trimEdges(token, (c) => c === '@', (
 // digits. Linear scans; no backtracking pattern runs on text a model wrote.
 export function contactsIn(rawText: string): Set<string> {
   // NFKC, so a full-width at sign or digit is read as the plain one.
-  const text = rawText.normalize('NFKC');
+  const text = safeNormalize(rawText, 'NFKC');
   const found = new Set<string>();
   for (const raw of text.split(/\s+/)) {
     const token = trimEdge(raw).toLowerCase();
@@ -176,7 +177,7 @@ function scriptCounts(text: string, to: CjkTarget): { letters: number; hits: num
   const inScript = SCRIPT_OF[to];
   let letters = 0;
   let hits = 0;
-  for (const ch of text.normalize('NFC')) {
+  for (const ch of safeNormalize(text, 'NFC')) {
     if (!/\p{L}/u.test(ch)) continue;
     letters += 1;
     if (inScript.test(ch)) hits += 1;
@@ -195,7 +196,7 @@ export function inTargetScript(text: string, to: CjkTarget): boolean {
   return hits >= MIN_SCRIPT_HITS || (letters > 0 && hits / letters >= MIN_SCRIPT_SHARE);
 }
 
-const squash = (text: string): string => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const squash = (text: string): string => safeNormalize(text, 'NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
 // How many characters a translation may have per character of its original (plus a fixed allowance for a short text). The pair vi and en keeps its factor of 3. Chinese, Japanese and
 // Korean write the same thing in far fewer characters (a vi or en sentence comes out at about a third to a half of its length), so a CJK text longer than the original is a runaway
@@ -218,7 +219,7 @@ const COMMON_ACRONYMS = new Set<string>(['ok', 'am', 'pm', 'ceo', 'cfo', 'cto', 
 const TRANSLATED_WORDS = new Set<string>(['dr', 'prof', 'sir', 'madam', 'miss', 'hanoi', 'saigon', 'danang', 'hue', 'haiphong', 'cantho', 'nhatrang', 'dalat']);
 // A syllable of Vietnamese written without diacritics: an optional initial, vowels, an optional final (c, ch, m, n, ng, nh, p, t). "Acme" and "Corp" (clusters Vietnamese has not) are not.
 const VIETNAMESE_SYLLABLE = /^(?:ngh?|[cgkpt]h|gi|qu|nh|tr|ph|[bcdghklmnpqrstvx])?[aeiouy]+(?:ch|ng|nh|[cmnpt])?$/i;
-const kept = (word: string): string => word.normalize('NFKC').toLowerCase();
+const kept = (word: string): string => safeNormalize(word, 'NFKC').toLowerCase();
 function namesToKeep(source: string): string[] {
   const out = new Set<string>();
   const plain = source.replace(/['\u2019]s\b/gu, '');
@@ -317,7 +318,7 @@ export function checkSegment(source: TranslationSegmentInput, answered: string |
   } else {
     // The capitalised-name check reads Latin script split by spaces, which a CJK text has neither of. The other way is checked instead: every Latin name and acronym the source has
     // must stand in the translation as written (the prompt says so); one that was transliterated or dropped shows the same mark, "a name may differ from the original".
-    const written = text.normalize('NFKC').toLowerCase();
+    const written = safeNormalize(text, 'NFKC').toLowerCase();
     if (namesToKeep(source.text).some((name) => !carries(written, name))) codes.push('NAME_ADDED');
   }
   // A glossary term the source mentions (case and marks folded) has to stand in the translation as the glossary writes it; one that does not shows the same mark as a lost name.

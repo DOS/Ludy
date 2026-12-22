@@ -20,6 +20,7 @@ import { inventsLink } from './link-guard.ts';
 import { numbersIn } from './meeting-summary.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
+import { MARK_RUN_CUT_RE, safeNormalize } from '../mark-run-cap.ts';
 
 export const FOLLOWUP_NOTE_LIMITS = {
   bodyMinChars: 5,
@@ -80,6 +81,7 @@ const INVISIBLE =
 export function cleanFollowupNoteBody(raw: string): string {
   const flat = raw
     .replace(LONE_SURROGATE, '')
+    .replace(MARK_RUN_CUT_RE, '$1')
     .normalize('NFKC')
     .replace(/\p{Cf}+/gu, '')
     .replace(INVISIBLE, '')
@@ -198,7 +200,7 @@ const SPACED_DOT = /(?<=[A-Za-z0-9-])[ \t]+\.[ \t]+(?=[a-z0-9-])/gu;
 function hasBareDomainLink(text: string): boolean {
   if (hasBareLink(text)) return true;
   // Punctuation glued to a domain (a,123.com, a|x.com), an ideographic full stop (123。com) and spaces around a dot (abc . com) do not hide it (#4479, #4553).
-  const base = text.normalize('NFKC').replace(/[。｡]/gu, '.');
+  const base = safeNormalize(text, 'NFKC').replace(/[。｡]/gu, '.');
   // The text as it is and with the spaced dots closed: closing them can join two words into one that is no domain, so a link seen before is still seen.
   for (const form of [base, base.replace(SPACED_DOT, '.')]) {
     for (const raw of form.split(WORD_BREAK)) {
@@ -214,7 +216,7 @@ function hasBareDomainLink(text: string): boolean {
 }
 
 function hasPhoneOrLongDigits(text: string): boolean {
-  const normalized = text.normalize('NFKC');
+  const normalized = safeNormalize(text, 'NFKC');
   const dashed = normalized.replace(OTHER_DASHES, '-');
   // The run scan reads the text as typed and with the other dashes as hyphens, so a text it refused before is refused still; the loose shapes read the second.
   return hasLongDigitRun(normalized) || (dashed !== normalized && hasLongDigitRun(dashed)) || hasLoosePhone(dashed);
@@ -365,7 +367,7 @@ const sentencesOfText = (text: string): string[] =>
     .map((part) => part.trim())
     .filter((part) => part !== '');
 const CLAUSE_SPLIT = /(?<=[.!?。])\s+|\n+|;\s*|,\s+|\s(?:và|and)\s/giu;
-const wordsLower = (text: string): string[] => text.normalize('NFC').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => [...w].length >= 2);
+const wordsLower = (text: string): string[] => safeNormalize(text, 'NFC').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => [...w].length >= 2);
 const sameDay = (claimed: Day, held: Day): boolean => held.m === claimed.m && held.d === claimed.d && (claimed.y === null || held.y === claimed.y);
 
 // How a person is addressed, not who they are ("Anh Nam", "Chị Lan", "Mr Smith"): the owner of an item is told apart by the given name, so "chị gửi báo giá" in a clause that carries Nam's figure does not read as

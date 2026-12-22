@@ -29,6 +29,7 @@ import { swappedAmountGuard } from './translation-amounts.ts';
 import { negationGuard } from '../translation-negation.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
+import { MARK_RUN_CUT_RE, safeNormalize, withoutFloodLines } from '../mark-run-cap.ts';
 
 export const SUMMARY_LIMITS = {
   summaryChars: 8000,
@@ -119,7 +120,7 @@ export class SummaryError extends Error {
 const NUMBER = /\p{Nd}+(?:[.,]\p{Nd}+)*/gu;
 /** The numbers a text writes, as written (NFKC, so full-width digits read as digits). */
 export function numbersIn(text: string): string[] {
-  return text.normalize('NFKC').match(NUMBER) ?? [];
+  return safeNormalize(text, 'NFKC').match(NUMBER) ?? [];
 }
 
 // A link, an email address or a phone-like run of digits, found by linear scans (no backtracking pattern runs on text a model wrote).
@@ -193,6 +194,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 // "Nguyễn Văn Nam" and "nguyen van nam" are one name: no marks, lower case, single spaces (the same fold the module matches an attendee with).
 export function plainName(text: string): string {
   return text
+    .replace(MARK_RUN_CUT_RE, '$1')
     .normalize('NFD')
     .replace(/\p{M}+/gu, '')
     .replace(/đ/g, 'd')
@@ -215,7 +217,7 @@ export function speakerNames(raw: readonly unknown[] | null | undefined): string
     const name = oneLine(item.replace(/[\p{Cc}\p{Cf}]/gu, ' '), SUMMARY_LIMITS.attendeeChars + 1);
     if (name === '' || Array.from(name).length > SUMMARY_LIMITS.attendeeChars || hasContact(name) || !/\p{L}/u.test(name)) continue;
     // Each person once whatever the case, but two names that differ only by their marks (Thanh and Thành) are two people: both are offered, and a suggestion that cannot tell them apart is dropped below.
-    const key = name.normalize('NFC').toLocaleLowerCase('vi');
+    const key = safeNormalize(name, 'NFC').toLocaleLowerCase('vi');
     if (seen.has(key)) continue;
     if (out.length >= SUMMARY_LIMITS.attendees) break;
     seen.add(key);
@@ -232,7 +234,7 @@ function checkSpeakers(raw: unknown, segments: readonly SummarySegment[], attend
   if (attendees.length === 0 || raw === undefined || raw === null) return { speakers, dropped: 0 };
   if (!Array.isArray(raw)) return { speakers, dropped: 1 };
   let dropped = 0;
-  const exact = (text: string): string => text.normalize('NFC').toLocaleLowerCase('vi');
+  const exact = (text: string): string => safeNormalize(text, 'NFC').toLocaleLowerCase('vi');
   const byExact = new Map<string, string[]>();
   const byPlain = new Map<string, string[]>();
   for (const name of attendees) {
@@ -713,7 +715,7 @@ export function checkEnhanced(
     return read;
   };
   const glossaryText = glossary.join('\n');
-  const squashedNotes = notes.map(squashSpaces);
+  const squashedNotes = notes.map((note) => squashSpaces(withoutFloodLines(note)));
   const notesHaveMoneyScaleWords = notes.some((n) => hasUngroundedMoneyOrScaleWords(n));
   const linkLikeAnywhere = linkGuardFor('');
   const speakerLabels = [...new Set(segments.map((s) => s.speakerLabel))];
@@ -741,7 +743,7 @@ export function checkEnhanced(
       names: nameGuard(citedTexts, { prose: true, foldMarks: true }, sharedNames),
       quotesHeld: (text: string): boolean => {
         // The cited lines are squashed once per scope, on its first use; the notes are squashed once for all scopes.
-        squashedCited ??= citedTexts.map(squashSpaces);
+        squashedCited ??= citedTexts.map((cited) => squashSpaces(withoutFloodLines(cited)));
         return quotesGroundedIn(text, [...squashedCited, ...squashedNotes]);
       },
       linkInvented: (text: string): boolean => {

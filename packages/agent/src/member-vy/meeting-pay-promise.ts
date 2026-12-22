@@ -12,6 +12,7 @@ import { hasAutonomousActionDirective, hasObfuscatedContactOrLink, hasPromptMark
 import { privateText, revealPrivateText } from '../private-text.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
+import { MARK_RUN_CUT_RE } from '../mark-run-cap.ts';
 
 export const PAY_PROMISE_LIMITS = {
   lines: 40,
@@ -258,6 +259,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 
 function stripInvisibleAndSelectors(text: string): string {
   return text
+    .replace(MARK_RUN_CUT_RE, '$1')
     .normalize('NFC')
     .replace(/[\p{Cc}\p{Cf}]/gu, ' ')
     .replace(/[\uFE00-\uFE0F]/gu, '')
@@ -272,6 +274,7 @@ function foldForMatch(text: string): string {
   return stripInvisibleAndSelectors(text)
     .replaceAll('đ', 'd')
     .replaceAll('Đ', 'd')
+    .replace(MARK_RUN_CUT_RE, '$1')
     .normalize('NFD')
     .replace(/\p{M}/gu, '')
     .toLowerCase();

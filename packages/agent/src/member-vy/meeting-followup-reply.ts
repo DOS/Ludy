@@ -24,6 +24,7 @@ import { confirmationOffItem } from './meeting-followup-reply-checks.ts';
 import { contactsIn } from './meeting-translation.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
+import { safeNormalize } from '../mark-run-cap.ts';
 
 export { MAIL_LABEL_WORDS } from './meeting-followup-reply-checks.ts';
 
@@ -113,7 +114,7 @@ function jsonObject(raw: string): Record<string, unknown> {
 }
 
 function collapseSpaces(text: string): string {
-  return text.normalize('NFC').split(/\s+/u).filter((part) => part !== '').join(' ');
+  return safeNormalize(text, 'NFC').split(/\s+/u).filter((part) => part !== '').join(' ');
 }
 
 function quoteAllowed(rawQuote: string, replyText: string): string | null {
