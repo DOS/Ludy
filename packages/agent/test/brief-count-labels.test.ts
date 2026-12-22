@@ -2,7 +2,7 @@
 // The count labels of the brief sentences (#9403): what the label of a count is on the fact side (the fixed grammar of `briefLines`) and on the sentence side (an allow-list of wordings), and the honest wordings
 // that must keep passing. The sentences that must be dropped are in test/invariant/member-vy-figure-labels-core.test.ts.
 import { describe, expect, it } from 'vitest';
-import { briefFiguresPaired } from '../src/member-vy/brief-figure-pairing.ts';
+import { briefFiguresPaired, honestShape } from '../src/member-vy/brief-figure-pairing.ts';
 import { labelledFactOf, labelledFactOfTyped, orphanSubjectsOf, sentenceCountsOf, spokenCountsAsDigits, withoutTypedPieces } from '../src/member-vy/brief-count-labels.ts';
 
 const SIGN = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (in progress; signed: 1 of 2; expires: 2026-12-05)';
@@ -266,6 +266,7 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
 
   // False drops (fail closed), tracked in #11539: an honest sentence that dev keeps.
   it.todo('keeps "Có 1 nghĩa vụ xuất hóa đơn quá hạn." for an obligation line whose task is "Xuất hóa đơn" (two head nouns in one window are not both what the 1 counts) #11539');
+  it.todo('keeps the honest sentences that dev drops and that none of the four shapes of honestShape names (a new shape is added with a reviewer, an oracle and a grid) #11571');
   it.todo('keeps "Khách sạn Biển Xanh còn 3 hóa đơn mở và/,/nhưng hợp đồng đã ký xong." with a receivable and the contract cited (a clause about a contract after a count of documents; needs a subject allow-list) #11555');
   it.todo('keeps "Hợp đồng có tổng 2 người ký (1 đã ký)." for a signing line of 1 of 2 (the tail of a total may stop at a figure only when the stretch after it passes the signing allow-list: "(2 chưa ký)", "(2 sẽ ký)" must still drop) #11539');
   it.todo('keeps "Nghĩa vụ có tổng 2 người ký (1 đã ký)." for a signing line of 1 of 2 (the tail of a count with a set-aside title noun ends at the next figure too) #11539');
@@ -338,5 +339,22 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
     expect(briefFiguresPaired('Hợp đồng có tổng 2 bên.', [SIGN])).toBe(true);
     expect(briefFiguresPaired('Hợp đồng bơ mới có 1 trên tổng 2 người đã ký.', [SIGN])).toBe(true);
     expect(sentenceCountsOf('trên tổng 2 người')).toEqual([{ value: '2', classes: ['signers'], subjects: [] }]);
+  });
+});
+
+// The allow-list of the sentences that the readings of #11388 may keep where the reader of dev drops them (the frozen reader is `brief-count-labels-base.ts`): exact tokens, the whole sentence, a name only when it is a cited fact's.
+describe('honestShape: the only keeps beyond dev', () => {
+  it('names the shapes of the honest rows', () => {
+    for (const text of ['Còn 1 nghĩa vụ quá hạn.', 'Có 2 nghĩa vụ chờ xử lý.', 'Còn 2 nghĩa vụ.', 'Còn 1 quá hạn, là nghĩa vụ.', 'Có 1 quá hạn nhưng đều là hóa đơn.', 'Nghĩa vụ có cả 2 người đã ký.', 'Tổng 2 hóa đơn mở.', 'Khách có tổng 2 hóa đơn.']) {
+      expect(honestShape(text, [RECEIVABLE])).toBe(true);
+    }
+    expect(honestShape('Khách sạn Biển Xanh còn 3 hóa đơn mở.', [RECEIVABLE])).toBe(true);
+  });
+
+  it('names nothing else: a negator, another subject, a tail, a name that is not a cited fact name, a colon', () => {
+    for (const text of ['Có 2 nghĩa vụ không quá hạn.', 'Có 2 nghĩa vụ chưa quá hạn.', 'Nghĩa vụ: cả 2 đều đã ký.', 'Còn 1 nghĩa vụ quá hạn nữa.', 'Còn 1 nghĩa vụ quá hạn, hợp đồng đã ký xong.', 'Công ty Lạ còn 3 hóa đơn mở.', 'Có 1 đã ký nhưng là nghĩa vụ.', 'Có 2 khoản, đều là nghĩa vụ.', 'Hợp đồng có cả 2 người đã ký.']) {
+      expect(honestShape(text, [RECEIVABLE])).toBe(false);
+    }
+    expect(honestShape('Khách sạn Biển Xanh còn 3 hóa đơn mở.', [])).toBe(false);
   });
 });
