@@ -4545,6 +4545,9 @@ export function createRpcHandler(
       payroll: {
         employees: {
           list: os.hr.payroll.employees.list.handler(hrQuery('hr.payroll.employee.list')),
+          linkSummary: os.hr.payroll.employees.linkSummary.handler(({ context }) =>
+            inHr(context, (orgId, actor) => runtime.query('hr.payroll.employee.link_summary', {}, { actor, orgId })),
+          ),
           get: os.hr.payroll.employees.get.handler(hrQuery('hr.payroll.employee.get')),
           add: os.hr.payroll.employees.add.handler(hrCommand('hr.payroll.employee.add')),
           edit: os.hr.payroll.employees.edit.handler(hrCommand('hr.payroll.employee.edit')),
@@ -5207,6 +5210,7 @@ export function createRpcHandler(
       panel: os.notes.panel.handler(notesQuery('notes.record.panel')),
       create: os.notes.create.handler(notesOptionalKeyCommand('notes.note.create')),
       clip: os.notes.clip.handler(notesCommand('notes.note.clip')),
+      importMarkdown: os.notes.importMarkdown.handler(notesOptionalKeyCommand('notes.note.import_markdown')),
       fromMessengerThread: os.notes.fromMessengerThread.handler(
         notesOptionalKeyCommand('notes.note.from_messenger_thread'),
       ),

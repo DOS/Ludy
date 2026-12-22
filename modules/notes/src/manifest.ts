@@ -17,8 +17,8 @@ export const notesManifest = defineModule({
       attachment_blob_doomed: columns(['storage_key', 'queued_at', 'not_before', 'claimed_until', 'attempts']),
       link: columns(['org_id', 'id', 'note_id', 'todo_id', 'target_type', 'target_id', 'party_id', 'file_id', 'task_id', 'created_by', 'created_at']),
       note: columns(
-        ['org_id', 'id', 'author_user_id', 'notebook_id', 'source_meeting_id', 'source_kind', 'visibility', 'editable_by_org', 'parent_note_id', 'last_edited_by', 'doc_kind', 'sop_status', 'review_due_on', 'verified_by', 'verified_at', 'linked_note_ids', 'pinned', 'tainted', 'summary_run_ids', 'revision', 'created_at', 'updated_at', 'archived_at', 'deleted_at', 'actor_origin', 'ai_grant_id', 'ai_coworker', 'mcp_dedupe_key'],
-        { title: 'pii', body: 'pii', tags: 'pii', search: 'pii' },
+        ['org_id', 'id', 'author_user_id', 'notebook_id', 'source_meeting_id', 'source_kind', 'visibility', 'editable_by_org', 'parent_note_id', 'last_edited_by', 'doc_kind', 'sop_status', 'review_due_on', 'verified_by', 'verified_at', 'verified_revision', 'verified_content_sha256', 'linked_note_ids', 'pinned', 'tainted', 'summary_run_ids', 'revision', 'created_at', 'updated_at', 'archived_at', 'deleted_at', 'actor_origin', 'ai_grant_id', 'ai_coworker', 'mcp_dedupe_key'],
+        { title: 'pii', body: 'pii', tags: 'pii', search: 'pii', verified_signoff_note: 'pii' },
       ),
       // Review comments with @mentions on shared org notes (#8778, Wave 19B Slice 2): section_heading and body are free text, so pii.
       note_comment: columns(

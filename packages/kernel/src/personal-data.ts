@@ -34,6 +34,7 @@ import {
   NOTE_BODY_MAX,
   NOTE_COMMENT_BODY_MAX,
   NOTE_COMMENT_SECTION_HEADING_MAX,
+  NOTE_SOP_SIGNOFF_NOTE_MAX,
   NOTE_TEMPLATE_NAME_MAX,
   NOTE_TITLE_MAX,
   NOTEBOOK_NAME_MAX,
@@ -949,6 +950,12 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_notes.note.title': { kind: 'free_text', handling: 'erase', reason: 'A shared note: the erasure edits the value out of its title, body and tags, and the note stays', privateRows: 'unless_shared' },
   'ludy_notes.note.body': { kind: 'free_text', handling: 'erase', reason: 'A shared note: the erasure edits the value out of its title, body and tags, and the note stays', privateRows: 'unless_shared' },
   'ludy_notes.note.tags': { kind: 'free_text', handling: 'erase', reason: 'A shared note: the erasure edits the value out of its title, body and tags, and the note stays', privateRows: 'unless_shared', list: true },
+  'ludy_notes.note.verified_signoff_note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional SOP sign-off note (#11751): on a shared note, the erasure redacts the value out of it in place (or clears all sign-off fields when title or body changed); on a private note, counted per author and deleted once the author was told',
+    privateRows: 'unless_shared',
+  },
   // Review comments on shared org notes (#8778, Wave 19B Slice 2): free text redacted in place on erasure.
   'ludy_notes.note_comment.section_heading': { kind: 'free_text', handling: 'erase', reason: 'Optional section heading anchor on a shared note review comment (#8778): the erasure redacts the value out of it and clears it if empty' },
   'ludy_notes.note_comment.body': { kind: 'free_text', handling: 'erase', reason: 'Review comment text on a shared note (#8778): the erasure redacts the value out of it in place while keeping the thread structure' },
@@ -6878,6 +6885,7 @@ export const personalDataErase = defineCommand({
       SELECT n.id FROM ludy_notes.note n
        WHERE n.org_id = ${ctx.orgId}::uuid AND n.visibility = 'org'
          AND (${mentions('n.title')} OR ${mentions('n.body')} OR ${freeTextMatch(probe, tagsOf('n'))}
+              OR (n.verified_signoff_note IS NOT NULL AND ${mentions('n.verified_signoff_note')})
               OR EXISTS (
                 SELECT 1 FROM ludy_notes.note_version v
                  WHERE v.org_id = n.org_id AND v.note_id = n.id
@@ -6894,19 +6902,30 @@ export const personalDataErase = defineCommand({
        -- personalDataErase only redacts non-key text columns on shared notes; FOR NO KEY UPDATE blocks concurrent edits without conflicting with FK FOR KEY SHARE inserts (e.g. todoCreate/todoAcceptSuggestions).
        FOR NO KEY UPDATE OF n`.execute(ctx.trx);
     const lockedSharedNoteIds = lockedSharedNotes.map((n) => n.id);
-    const { rows: notes } = await sql<{ title: boolean; body: boolean; tags: boolean }>`
+    const { rows: notes } = await sql<{ title: boolean; body: boolean; tags: boolean; verified_signoff_note: boolean }>`
       UPDATE ludy_notes.note t
          SET title = pg_catalog.left(${freeTextRedact(probe, sql.ref('t.title'), ERASED_TEXT_MARK)}, ${NOTE_TITLE_MAX}::int),
              body = pg_catalog.left(${freeTextRedact(probe, sql.ref('t.body'), ERASED_TEXT_MARK)}, ${NOTE_BODY_MAX}::int),
              tags = CASE WHEN ${stillAcross} THEN '{}'::text[] ELSE ${keptTags} END,
+             verified_by = CASE WHEN t.doc_kind = 'sop' AND (${mentions('t.title')} OR ${mentions('t.body')}) THEN NULL ELSE t.verified_by END,
+             verified_at = CASE WHEN t.doc_kind = 'sop' AND (${mentions('t.title')} OR ${mentions('t.body')}) THEN NULL ELSE t.verified_at END,
+             verified_revision = CASE WHEN t.doc_kind = 'sop' AND (${mentions('t.title')} OR ${mentions('t.body')}) THEN NULL ELSE t.verified_revision END,
+             verified_content_sha256 = CASE WHEN t.doc_kind = 'sop' AND (${mentions('t.title')} OR ${mentions('t.body')}) THEN NULL ELSE t.verified_content_sha256 END,
+             verified_signoff_note = CASE
+               WHEN t.doc_kind = 'sop' AND (${mentions('t.title')} OR ${mentions('t.body')}) THEN NULL
+               WHEN t.verified_signoff_note IS NOT NULL AND ${mentions('t.verified_signoff_note')}
+                 THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('t.verified_signoff_note'), ERASED_TEXT_MARK)}, ${NOTE_SOP_SIGNOFF_NOTE_MAX}::int)
+               ELSE t.verified_signoff_note
+             END,
              revision = t.revision + 1, updated_at = GREATEST(t.updated_at, pg_catalog.clock_timestamp(), ${ctx.now})
         FROM ludy_notes.note o
        WHERE o.org_id = t.org_id AND o.id = t.id AND t.org_id = ${ctx.orgId}::uuid AND t.visibility = 'org'
-         AND (${mentions('t.title')} OR ${mentions('t.body')} OR ${freeTextMatch(probe, tagsOf('t'))})
-       RETURNING ${mentions('o.title')} AS title, ${mentions('o.body')} AS body, ${freeTextMatch(probe, tagsOf('o'))} AS tags`.execute(ctx.trx);
+         AND (${mentions('t.title')} OR ${mentions('t.body')} OR ${freeTextMatch(probe, tagsOf('t'))} OR (t.verified_signoff_note IS NOT NULL AND ${mentions('t.verified_signoff_note')}))
+       RETURNING ${mentions('o.title')} AS title, ${mentions('o.body')} AS body, ${freeTextMatch(probe, tagsOf('o'))} AS tags, (o.verified_signoff_note IS NOT NULL AND ${mentions('o.verified_signoff_note')}) AS verified_signoff_note`.execute(ctx.trx);
     add('ludy_notes.note.title', notes.filter((n) => n.title).length);
     add('ludy_notes.note.body', notes.filter((n) => n.body).length);
     add('ludy_notes.note.tags', notes.filter((n) => n.tags).length);
+    add('ludy_notes.note.verified_signoff_note', notes.filter((n) => n.verified_signoff_note).length);
     // Shared note templates (#3562): redact mentions in place so the org's template stays usable, matching shared notes.
     const { rows: noteTemplates } = await sql<{ name: boolean; title: boolean; body: boolean; tags: boolean }>`
       UPDATE ludy_notes.note_template t

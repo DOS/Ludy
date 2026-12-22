@@ -7,6 +7,7 @@
 // Audit rows are anchored in the WORM stream and outlive an erasure, so a command's audit facts carry ids, the
 // visibility and changed field names, and a marker for the text (auditValue), never the title, body or tags. Command
 // results carry ids and the revision only, since idempotency rows keep them.
+import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import {
@@ -80,7 +81,7 @@ const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 const NOTE = notesManifest.tables.ludy_notes.note;
 const NOTE_TEMPLATE = notesManifest.tables.ludy_notes.note_template;
 
-const SUMMARY = ['id', 'author_user_id', 'notebook_id', 'source_meeting_id', 'source_kind', 'visibility', 'editable_by_org', 'parent_note_id', 'last_edited_by', 'doc_kind', 'sop_status', 'review_due_on', 'verified_by', 'verified_at', 'title', 'tags', 'pinned', 'tainted', 'revision', 'created_at', 'updated_at', 'archived_at', 'deleted_at'] as const;
+const SUMMARY = ['id', 'author_user_id', 'notebook_id', 'source_meeting_id', 'source_kind', 'visibility', 'editable_by_org', 'parent_note_id', 'last_edited_by', 'doc_kind', 'sop_status', 'review_due_on', 'verified_by', 'verified_at', 'verified_revision', 'verified_content_sha256', 'verified_signoff_note', 'title', 'tags', 'pinned', 'tainted', 'revision', 'created_at', 'updated_at', 'archived_at', 'deleted_at'] as const;
 export const NOTE_SUMMARY_COLUMNS = SUMMARY;
 
 interface SummaryRow {
@@ -98,6 +99,9 @@ interface SummaryRow {
   review_due_on: string | null;
   verified_by: string | null;
   verified_at: Date | string | null;
+  verified_revision: number | null;
+  verified_content_sha256: string | null;
+  verified_signoff_note: string | null;
   title: string;
   tags: string[];
   pinned: boolean;
@@ -160,6 +164,9 @@ function summary(
   const reviewDueOn = docKind === 'sop' ? r.review_due_on : null;
   const verifiedBy = docKind === 'sop' ? r.verified_by : null;
   const verifiedAt = docKind === 'sop' ? iso(r.verified_at) : null;
+  const verifiedRevision = docKind === 'sop' ? r.verified_revision : null;
+  const verifiedContentSha256 = docKind === 'sop' ? r.verified_content_sha256 : null;
+  const verifiedSignoffNote = docKind === 'sop' ? r.verified_signoff_note : null;
   return {
     id: r.id,
     authorUserId: r.author_user_id,
@@ -181,6 +188,9 @@ function summary(
     verifiedBy,
     verifiedByName: verifiedBy !== null ? (editorNames?.get(verifiedBy) ?? null) : null,
     verifiedAt,
+    verifiedRevision,
+    verifiedContentSha256,
+    verifiedSignoffNote,
     reviewOverdue: isSopReviewOverdue(docKind, sopStatus, reviewDueOn, todayIso),
     title: r.title,
     tags: r.tags,
@@ -421,13 +431,49 @@ function assertMayManage(ctx: CommandContext, row: Pick<SummaryRow, 'author_user
   throw new DomainError('NOTE_AUTHOR_ONLY', 403, 'Chỉ người viết ghi chú, hoặc chủ sở hữu và quản trị viên với ghi chú dùng chung, mới làm được việc này');
 }
 
-// A changed title or body of an SOP that carries a verification loses it (#8870, #8878): the verifier never saw the new text. The SOP keeps its status (the read-receipt
+/** Computes a deterministic domain-separated SHA-256 hex digest over canonicalized SOP title and body (#11751). */
+export function computeSopContentSha256(title: string, body: string): string {
+  const normTitle = title.replace(/\r\n?/g, '\n');
+  const normBody = body.replace(/\r\n?/g, '\n');
+  return createHash('sha256')
+    .update(`ludy:sop:v1\n${normTitle.length}\n${normTitle}\n${normBody}`, 'utf8')
+    .digest('hex');
+}
+
+export const CLEAR_SOP_VERIFICATION = {
+  verified_by: null,
+  verified_at: null,
+  verified_revision: null,
+  verified_content_sha256: null,
+  verified_signoff_note: null,
+} as const;
+
+export const CLEAR_SOP_VERIFICATION_CHANGED = [
+  'verifiedBy',
+  'verifiedAt',
+  'verifiedRevision',
+  'verifiedContentSha256',
+  'verifiedSignoffNote',
+] as const;
+
+// A changed title or body of an SOP that carries a verification loses it (#8870, #8878, #11751): the verifier never saw the new text. The SOP keeps its status (the read-receipt
 // re-acknowledge flow of #8781 needs an active SOP), so 'active but unverified' is what needs re-verifying. Every path that rewrites the text of a note uses this one rule.
 export function clearsSopVerification(
-  before: Pick<SummaryRow, 'doc_kind' | 'verified_by' | 'verified_at'>,
+  before: Pick<
+    SummaryRow,
+    'doc_kind' | 'verified_by' | 'verified_at' | 'verified_revision' | 'verified_content_sha256' | 'verified_signoff_note'
+  >,
   textChanged: boolean,
 ): boolean {
-  return textChanged && parseDocKind(before.doc_kind) === 'sop' && (before.verified_by !== null || before.verified_at !== null);
+  return (
+    textChanged &&
+    parseDocKind(before.doc_kind) === 'sop' &&
+    (before.verified_by !== null ||
+      before.verified_at !== null ||
+      before.verified_revision !== null ||
+      before.verified_content_sha256 !== null ||
+      before.verified_signoff_note !== null)
+  );
 }
 
 export function assertNotInTrash(row: SummaryRow): void {
@@ -523,8 +569,11 @@ export const noteCreate = defineCommand({
     const reviewDueOn = docKind === 'sop' ? (input.reviewDueOn ?? null) : null;
     const verifiedBy = docKind === 'sop' && sopStatus === 'active' ? userId : null;
     const verifiedAt = docKind === 'sop' && sopStatus === 'active' ? ctx.now : null;
+    const verifiedRevision = docKind === 'sop' && sopStatus === 'active' ? 1 : null;
+    const verifiedContentSha256 =
+      docKind === 'sop' && sopStatus === 'active' ? computeSopContentSha256(input.title, input.body) : null;
     const linkedNoteIds = await resolveWikilinkNoteIds(ctx.trx, ctx.orgId, null, input.visibility, input.body);
-    let row: { id: string; visibility: NoteVisibility; revision: number };
+    let row: { id: string; visibility: NoteVisibility; revision: number; verified_content_sha256: string | null };
     try {
       row = await ctx.trx
         .insertInto('ludy_notes.note')
@@ -540,6 +589,9 @@ export const noteCreate = defineCommand({
           review_due_on: reviewDueOn,
           verified_by: verifiedBy,
           verified_at: verifiedAt,
+          verified_revision: verifiedRevision,
+          verified_content_sha256: verifiedContentSha256,
+          verified_signoff_note: null,
           linked_note_ids: linkedNoteIds,
           title: input.title,
           body: input.body,
@@ -548,7 +600,7 @@ export const noteCreate = defineCommand({
           created_at: ctx.now,
           updated_at: ctx.now,
         })
-        .returning(['id', 'visibility', 'revision'])
+        .returning(['id', 'visibility', 'revision', 'verified_content_sha256'])
         .executeTakeFirstOrThrow();
     } catch (err) {
       rethrowNotebookConstraintError(err);
@@ -560,7 +612,21 @@ export const noteCreate = defineCommand({
       title: auditValue(NOTE, 'title', input.title),
       tags: auditValue(NOTE, 'tags', input.tags.length > 0 ? input.tags : null),
       ...(editableByOrg ? { editableByOrg: true } : {}),
-      ...(docKind === 'sop' ? { docKind, sopStatus, reviewDueOn } : {}),
+      ...(docKind === 'sop'
+        ? {
+            docKind,
+            sopStatus,
+            reviewDueOn,
+            ...(sopStatus === 'active'
+              ? {
+                  verifiedBy: userId,
+                  verifiedRevision,
+                  verifiedContentSha256: row.verified_content_sha256,
+                  hasSignoffNote: false,
+                }
+              : {}),
+          }
+        : {}),
       ...(linkedNoteIds.length > 0 ? { wikilinkCount: linkedNoteIds.length } : {}),
       ...(notebookId !== null ? notebookAuditFact(row.visibility, notebookId) : {}),
       ...(parentNoteId !== null ? parentAuditFact(row.visibility, parentNoteId) : {}),
@@ -721,12 +787,11 @@ export const noteUpdate = defineCommand({
     // A changed title or body of a verified SOP loses its verification (#8870): the verifier never saw the new text. The SOP stays active (its read-receipt re-acknowledge flow, #8781,
     // depends on that), so 'active but unverified' is what needs re-verifying. The editor is last_edited_by. Anyone who may edit the text may do this, because the SOP guard trigger lets a
     // change that only clears the verification through.
-    const clearsVerification =
-      contentEdited && parseDocKind(before.doc_kind) === 'sop' && (before.verified_by !== null || before.verified_at !== null);
+    const clearsVerification = clearsSopVerification(before, contentEdited);
     const changed = [
       ...(before.title !== nextTitle ? ['title'] : []),
       ...(before.body !== nextBody ? ['body'] : []),
-      ...(clearsVerification ? ['verifiedBy', 'verifiedAt'] : []),
+      ...(clearsVerification ? CLEAR_SOP_VERIFICATION_CHANGED : []),
       ...(tagsChanged ? ['tags'] : []),
       ...(before.notebook_id !== nextNotebookId ? ['notebookId'] : []),
       ...(before.editable_by_org !== nextEditableByOrg ? ['editableByOrg'] : []),
@@ -753,7 +818,7 @@ export const noteUpdate = defineCommand({
           ...(input.editableByOrg !== undefined ? { editable_by_org: nextEditableByOrg } : {}),
           ...(input.parentNoteId !== undefined ? { parent_note_id: nextParentNoteId } : {}),
           ...(clearTaint ? { tainted: false } : {}),
-          ...(clearsVerification ? { verified_by: null, verified_at: null } : {}),
+          ...(clearsVerification ? CLEAR_SOP_VERIFICATION : {}),
           last_edited_by: userId,
           revision: before.revision + 1,
           updated_at: sql<Date>`GREATEST(updated_at, ${ctx.now})`,
@@ -821,19 +886,42 @@ export const noteSetSopStatus = defineCommand({
     const nextReviewDueOn: string | null =
       nextDocKind === 'note' ? null : input.reviewDueOn !== undefined ? input.reviewDueOn : before.review_due_on;
     const verifyingNow = nextDocKind === 'sop' && input.sopStatus === 'active';
+    const nextRevision = before.revision + 1;
     const nextVerifiedBy: string | null =
       nextDocKind === 'note' ? null : verifyingNow ? userId : before.verified_by;
     const nextVerifiedAt: Date | string | null =
       nextDocKind === 'note' ? null : verifyingNow ? ctx.now : before.verified_at;
+    const nextVerifiedRevision: number | null =
+      nextDocKind === 'note' ? null : verifyingNow ? before.revision : before.verified_revision;
+    const nextVerifiedContentSha256: string | null =
+      nextDocKind === 'note'
+        ? null
+        : verifyingNow
+          ? computeSopContentSha256(before.title, before.body)
+          : before.verified_content_sha256;
+    const nextVerifiedSignoffNote: string | null =
+      nextDocKind === 'note'
+        ? null
+        : verifyingNow
+          ? (input.signoffNote ?? null)
+          : before.verified_signoff_note;
+
+    const verificationChanged =
+      verifyingNow ||
+      before.verified_by !== nextVerifiedBy ||
+      before.verified_at !== nextVerifiedAt ||
+      before.verified_revision !== nextVerifiedRevision ||
+      before.verified_content_sha256 !== nextVerifiedContentSha256 ||
+      before.verified_signoff_note !== nextVerifiedSignoffNote;
 
     const changed = [
       ...(beforeDocKind !== nextDocKind ? ['docKind'] : []),
       ...(beforeSopStatus !== nextSopStatus ? ['sopStatus'] : []),
       ...(before.review_due_on !== nextReviewDueOn ? ['reviewDueOn'] : []),
-      ...(verifyingNow ? ['verifiedBy', 'verifiedAt'] : before.verified_by !== nextVerifiedBy ? ['verifiedBy', 'verifiedAt'] : []),
+      ...(verificationChanged ? CLEAR_SOP_VERIFICATION_CHANGED : []),
     ];
 
-    let row: { id: string; revision: number };
+    let row: { id: string; revision: number; verified_content_sha256: string | null };
     try {
       row = await ctx.trx
         .updateTable('ludy_notes.note')
@@ -843,18 +931,22 @@ export const noteSetSopStatus = defineCommand({
           review_due_on: nextReviewDueOn,
           verified_by: nextVerifiedBy,
           verified_at: nextVerifiedAt,
+          verified_revision: nextVerifiedRevision,
+          verified_content_sha256: nextVerifiedContentSha256,
+          verified_signoff_note: nextVerifiedSignoffNote,
           last_edited_by: userId,
-          revision: before.revision + 1,
+          revision: nextRevision,
           updated_at: sql<Date>`GREATEST(updated_at, ${ctx.now})`,
         })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.noteId)
-        .returning(['id', 'revision'])
+        .returning(['id', 'revision', 'verified_content_sha256'])
         .executeTakeFirstOrThrow();
     } catch (err) {
       rethrowNotebookConstraintError(err);
     }
 
+    // Never log verifiedSignoffNote (PII) in audit payloads (#11751).
     ctx.audit({
       noteId: row.id,
       revision: row.revision,
@@ -862,7 +954,14 @@ export const noteSetSopStatus = defineCommand({
       docKind: nextDocKind,
       sopStatus: nextSopStatus,
       reviewDueOn: nextReviewDueOn,
-      ...(verifyingNow ? { verifiedBy: userId } : {}),
+      ...(verifyingNow
+        ? {
+            verifiedBy: userId,
+            verifiedRevision: nextVerifiedRevision,
+            verifiedContentSha256: row.verified_content_sha256,
+            hasSignoffNote: nextVerifiedSignoffNote !== null,
+          }
+        : {}),
       changed,
     });
     return written(row);
@@ -1084,13 +1183,13 @@ export const noteRefreshFromMeetingSummary = defineCommand({
     const beforeSopStatus = parseSopStatus(parseDocKind(before.doc_kind), before.sop_status);
     const isSop = parseDocKind(before.doc_kind) === 'sop';
     const dropsToDraft = isSop && beforeSopStatus === 'active';
-    const clearsVerification = isSop && (before.verified_by !== null || before.verified_at !== null);
+    const clearsVerification = clearsSopVerification(before, true);
     const changed = [
       ...(before.title !== nextTitle ? ['title'] : []),
       ...(before.body !== nextBody ? ['body'] : []),
       ...(!before.tainted ? ['tainted'] : []),
       ...(dropsToDraft ? ['sopStatus'] : []),
-      ...(clearsVerification ? ['verifiedBy', 'verifiedAt'] : []),
+      ...(clearsVerification ? CLEAR_SOP_VERIFICATION_CHANGED : []),
     ];
     const row = await ctx.trx
       .updateTable('ludy_notes.note')
@@ -1099,7 +1198,7 @@ export const noteRefreshFromMeetingSummary = defineCommand({
         body: nextBody,
         ...(linkedNoteIds !== undefined ? { linked_note_ids: linkedNoteIds } : {}),
         ...(dropsToDraft ? { sop_status: 'draft' } : {}),
-        ...(clearsVerification ? { verified_by: null, verified_at: null } : {}),
+        ...(clearsVerification ? CLEAR_SOP_VERIFICATION : {}),
         tainted: true,
         last_edited_by: userId,
         revision: before.revision + 1,
@@ -1769,7 +1868,7 @@ export const noteRestoreVersion = defineCommand({
     const changed = [
       ...(before.title !== version.title ? ['title'] : []),
       ...(before.body !== version.body ? ['body'] : []),
-      ...(clearsVerification ? ['verifiedBy', 'verifiedAt'] : []),
+      ...(clearsVerification ? CLEAR_SOP_VERIFICATION_CHANGED : []),
       ...(before.tags.join('\u0000') !== version.tags.join('\u0000') ? ['tags'] : []),
       ...(nextTainted !== before.tainted ? ['tainted'] : []),
     ];
@@ -1785,7 +1884,7 @@ export const noteRestoreVersion = defineCommand({
         ...(linkedNoteIds !== undefined ? { linked_note_ids: linkedNoteIds } : {}),
         tags: version.tags,
         ...(nextTainted !== before.tainted ? { tainted: nextTainted } : {}),
-        ...(clearsVerification ? { verified_by: null, verified_at: null } : {}),
+        ...(clearsVerification ? CLEAR_SOP_VERIFICATION : {}),
         last_edited_by: userId,
         revision: before.revision + 1,
         updated_at: sql<Date>`GREATEST(updated_at, ${ctx.now})`,
