@@ -924,7 +924,6 @@ function QuoteRow({
   canEdit: boolean;
   isOpen?: boolean | undefined;
   fallbackCurrency?: string | undefined;
-  orgBaseCurrency?: string | undefined;
   isGlobal?: boolean | undefined;
   signEnabled: boolean;
   signEnvelope: SignEnvelopeBySourceItem | null;

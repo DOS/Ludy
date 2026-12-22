@@ -177,6 +177,8 @@ const SYMBOL_CURRENCIES: Readonly<Record<string, readonly string[]>> = {
   'HK$': ['HKD'],
   'NZ$': ['NZD'],
   'NT$': ['TWD'],
+  'MX$': ['MXN'],
+  'R$': ['BRL'],
   'JP¥': ['JPY'],
   'CN¥': ['CNY'],
   RM: ['MYR'],
@@ -219,35 +221,57 @@ const THREE_OR_MORE_DECIMAL_CURRENCIES = new Set(['KWD', 'BHD', 'CLF']);
 const ISO_ALT = ISO_CURRENCY_CODES.join('|');
 const DOLLAR_ISO_ALT = 'USD|SGD|AUD|CAD|HKD|NZD|TWD|MXN';
 const YEN_ISO_ALT = 'JPY|CNY|RMB';
-const PREFIXED_SYMBOL_ALT = String.raw`US\$|SG\$|S\$|AU\$|A\$|CA\$|C\$|HK\$|NZ\$|NT\$|JP¥|CN¥`;
-const SUFFIX_SYMBOL_ALT = String.raw`US\$|SG\$|S\$|AU\$|A\$|CA\$|C\$|HK\$|NZ\$|NT\$|JP¥|CN¥|[$€£¥₫₩฿₱₹]`;
+const PREFIXED_SYMBOL_ALT = String.raw`US\$|SG\$|S\$|AU\$|A\$|CA\$|C\$|HK\$|NZ\$|NT\$|MX\$|R\$|JP¥|CN¥`;
+const SUFFIX_SYMBOL_ALT = String.raw`US\$|SG\$|S\$|AU\$|A\$|CA\$|C\$|HK\$|NZ\$|NT\$|MX\$|R\$|JP¥|CN¥|[$€£¥₫₩฿₱₹]`;
 const CURRENCY_WORD_ALT = String.raw`(?:us|american|canadian|australian|singapore|hong\s+kong|new\s+zealand)\s+dollars?|british\s+pounds?(?:\s+sterling)?|pounds?(?:\s+sterling)?|japanese\s+yen|chinese\s+yuan|korean\s+won|thai\s+baht|swiss\s+francs?|dollars?|bucks?|đô(?:\s+la)?|do\s+la|euros?|yen|yuan|renminbi|won|baht|ringgit|rupiah|pesos?|rupees?|francs?|đồng|dong|đ`;
 const HSPACE = String.raw`[^\S\n]`;
 // Matches standard numbers ("49.99", "1,250.50", "1.250,50", "120k") AND space-grouped thousands ("1 250 000")
 // matching einvoice-draft's figuresOfText grouping rule.
 const CURRENCY_SPAN_NUM = String.raw`(?:\d{1,3}(?:[ \u00A0\u202F\u2009]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)*)(?:${HSPACE}*(?:tr(?:iệu|ieu)?|tỷ|ty|k|nghìn|nghin|ngàn|ngan)(?![\p{L}])\d*)?`;
+const ANY_SUFFIX_MARKER = String.raw`(?:${ISO_ALT})(?![\p{L}])|(?:${SUFFIX_SYMBOL_ALT})(?!\d)|(?:${CURRENCY_WORD_ALT})(?![\p{L}])`;
+// Suffix-tagged ranges ("2500-3000 EUR", "2500 or 3000 EUR").
 const RANGE_NUM_LIST = String.raw`${CURRENCY_SPAN_NUM}(?:${HSPACE}*(?:-|–|to|or|\/)${HSPACE}*${CURRENCY_SPAN_NUM})*`;
+// Prefix-tagged ranges ("€2500-3000", "EUR 2500 or 3000") stop before any trailing number that carries its own currency suffix
+// so "$2500 or 2300 EUR" or "USD 250 / 230 EUR" never pulls the foreign amount into the prefix currency.
+const PREFIX_RANGE_NUM_LIST = String.raw`${CURRENCY_SPAN_NUM}(?:${HSPACE}*(?:-|–|to|or|\/)${HSPACE}*${CURRENCY_SPAN_NUM}(?!${HSPACE}*(?:${ANY_SUFFIX_MARKER})))*`;
 const EXTRACT_SPAN_NUM_RE = new RegExp(CURRENCY_SPAN_NUM, 'giu');
 
 // Case-sensitive Malaysian Ringgit / Indonesian Rupiah prefixes ("RM 250", "Rp 50,000") handled only when not
 // followed by another explicit ISO currency code, so lowercase words like "rm 2500 EUR" never interfere.
 const CASE_SENSITIVE_PREFIX_CURRENCY = new RegExp(
-  String.raw`(?<![\p{L}])(?<csSym>RM|Rp|RP)${HSPACE}*(?<![\d.,])(?<csNum>${RANGE_NUM_LIST})(?!\d)(?!${HSPACE}*(?:${ISO_ALT})(?![\p{L}]))`,
+  String.raw`(?<![\p{L}])(?<csSym>RM|Rp|RP)${HSPACE}*(?<![\d.,])(?<csNum>${PREFIX_RANGE_NUM_LIST})(?!\d)(?!${HSPACE}*(?:${ISO_ALT})(?![\p{L}]))`,
   'gu',
 );
 
 // Single left-to-right scanner for currency-tagged amounts:
 // - Uses horizontal whitespace only (never crosses newlines like "Qty 1\n€2500").
-// - Suffix symbol rejects a following digit so "2 $50 gift cards" and "1 €2500 setup" always bind the symbol to the price, not the preceding quantity.
+// - Resolves symbol adjacency explicitly: touching suffix ("2500€ 2 kits") binds to the left number;
+//   touching prefix ("2 €2500 setup", "2 $50 gift cards") binds to the right number;
+//   ambiguous "<num> <sym> <num>" or "<num> <ISO> <num>" strips both when foreign and fails closed on target.
 // - Prefix ISO accepts optional trailing $/¥ (e.g. "CAD $49,99") and runs before bare $/¥ so explicit ISO always wins.
+// - Rejects unknown letter-prefixed "$" markers (e.g. "Z$ 2500") instead of matching bare "$".
 // - Handles ranges/lists ("2500-3000 EUR", "2500 or 3000 EUR", "€2500-3000") and currency words ("250 euros", "2500 dollars").
 const CURRENCY_TAGGED_AMOUNT = new RegExp(
   [
-    String.raw`(?<![\p{L}])(?<iIso>${ISO_ALT})${HSPACE}*(?:[$¥]${HSPACE}*)?(?<![\d.,])(?<iNum>${RANGE_NUM_LIST})(?!\d)`,
-    String.raw`(?<![\p{L}])(?<pSym>${PREFIXED_SYMBOL_ALT})${HSPACE}*(?<![\d.,])(?<pNum>${RANGE_NUM_LIST})(?!\d)`,
-    String.raw`(?<dSym>\$)${HSPACE}*(?<![\d.,])(?<dNum>${RANGE_NUM_LIST})(?!\d)(?:${HSPACE}*(?<dIso>${DOLLAR_ISO_ALT})(?![\p{L}]))?`,
-    String.raw`(?<ySym>¥)${HSPACE}*(?<![\d.,])(?<yNum>${RANGE_NUM_LIST})(?!\d)(?:${HSPACE}*(?<yIso>${YEN_ISO_ALT})(?![\p{L}]))?`,
-    String.raw`(?<uSym>[€£₫₩฿₱₹])${HSPACE}*(?<![\d.,])(?<uNum>${RANGE_NUM_LIST})(?!\d)`,
+    // 1. Touching suffix symbol ("2500€ 2 kits", "2500$ 2 cái", "49.99€"): no space before symbol and no digit touching after it.
+    String.raw`(?<![\d.,])(?<tsNum>${RANGE_NUM_LIST})(?!\d)(?<tsSym>${SUFFIX_SYMBOL_ALT})(?!\d)`,
+    // 2. Ambiguous "<num> <sym> <num>" (spaces on both sides or no space on either side): strip both on foreign, fail closed on target.
+    String.raw`(?<![\d.,])(?<asNum1>${CURRENCY_SPAN_NUM})(?!\d)(?:${HSPACE}+(?<asSym1>${SUFFIX_SYMBOL_ALT})${HSPACE}+|(?<asSym2>${SUFFIX_SYMBOL_ALT}))(?<asNum2>${CURRENCY_SPAN_NUM})(?!\d)`,
+    // 3. Ambiguous "<num> <ISO> <num>" (spaces on both sides, e.g. "10 EUR 2500 vouchers", "250 EUR 3 kits"): strip both on foreign, fail closed on target.
+    String.raw`(?<![\d.,])(?<aiNum1>${CURRENCY_SPAN_NUM})(?!\d)${HSPACE}+(?<aiIso>${ISO_ALT})${HSPACE}+(?<aiNum2>${CURRENCY_SPAN_NUM})(?!\d)`,
+    // 4. Prefix ISO code + optional $/¥ + number/range ("CAD $49,99", "EUR 250", "USD 250 / 230 EUR").
+    String.raw`(?<![\p{L}])(?<iIso>${ISO_ALT})${HSPACE}*(?:[$¥]${HSPACE}*)?(?<![\d.,])(?<iNum>${PREFIX_RANGE_NUM_LIST})(?!\d)`,
+    // 5. Known prefixed symbol + number/range ("US$49.99", "S$250", "R$ 2500", "MX$ 500").
+    String.raw`(?<![\p{L}])(?<pSym>${PREFIXED_SYMBOL_ALT})${HSPACE}*(?<![\d.,])(?<pNum>${PREFIX_RANGE_NUM_LIST})(?!\d)`,
+    // 6. Unknown letter-prefixed "$" marker (e.g. "Z$ 2500", "B$ 100"): always treated as foreign.
+    String.raw`(?<![\p{L}])(?<unkSym>[A-Za-z]{1,3}\$)${HSPACE}*(?<![\d.,])(?<unkNum>${PREFIX_RANGE_NUM_LIST})(?!\d)`,
+    // 7. Bare "$" + number/range + optional compatible dollar ISO suffix ("$250", "$250 CAD", "$2500 or 2300 EUR").
+    String.raw`(?<![\p{L}])(?<dSym>\$)${HSPACE}*(?<![\d.,])(?<dNum>${PREFIX_RANGE_NUM_LIST})(?!\d)(?:${HSPACE}*(?<dIso>${DOLLAR_ISO_ALT})(?![\p{L}]))?`,
+    // 8. Bare "¥" + number/range + optional compatible JPY/CNY suffix ("¥5000", "¥5000 CNY").
+    String.raw`(?<![\p{L}])(?<ySym>¥)${HSPACE}*(?<![\d.,])(?<yNum>${PREFIX_RANGE_NUM_LIST})(?!\d)(?:${HSPACE}*(?<yIso>${YEN_ISO_ALT})(?![\p{L}]))?`,
+    // 9. Unambiguous single currency symbol + number/range ("€49.99", "£250", "₫500.000").
+    String.raw`(?<uSym>[€£₫₩฿₱₹])${HSPACE}*(?<![\d.,])(?<uNum>${PREFIX_RANGE_NUM_LIST})(?!\d)`,
+    // 10. Number/range + suffix currency marker: ISO code, spaced symbol (not followed by digit), or currency word ("250 EUR", "49,99 €", "250 euros").
     String.raw`(?<![\d.,])(?<sNum>${RANGE_NUM_LIST})(?!\d)${HSPACE}*(?:(?<sIso>${ISO_ALT})(?![\p{L}])|(?<sSym>${SUFFIX_SYMBOL_ALT})(?!${HSPACE}*\d)|(?<sWord>${CURRENCY_WORD_ALT})(?![\p{L}]))`,
   ].join('|'),
   'giu',
@@ -322,10 +346,15 @@ function scanCurrencyAmounts(
   const normalizedInput = written.normalize('NFKC').replace(/\p{Cf}/gu, '');
   const targetPrices = new Set<string>();
 
+  type SpanDecision =
+    | { kind: 'match'; rawNum: string }
+    | { kind: 'strip' }
+    | null;
+
   const applyScanner = (
     input: string,
     regex: RegExp,
-    inspect: (groups: Record<string, string | undefined>) => { rawNum: string; matches: boolean } | null,
+    inspect: (groups: Record<string, string | undefined>) => SpanDecision,
     replaceMatched: boolean,
   ): string => {
     regex.lastIndex = 0;
@@ -333,54 +362,71 @@ function scanCurrencyAmounts(
       const full = String(args[0] ?? '');
       const groups = args[args.length - 1] as Record<string, string | undefined> | undefined;
       if (!groups) return full;
-      const evaluated = inspect(groups);
-      if (evaluated === null) return full;
-      // Use a clause-breaking separator (" ; ") so stripped foreign spans never bridge a preceding
+      const decision = inspect(groups);
+      if (decision === null) return full;
+      // Use a clause-breaking separator (" ; ") so stripped spans never bridge a preceding
       // price cue ("at", "rate:") onto an unrelated trailing number (e.g. "at €250 5% discount").
-      if (!evaluated.matches) return ' ; ';
-      addNumbersFromRange(evaluated.rawNum, targetCurrency, targetPrices);
+      if (decision.kind === 'strip') return ' ; ';
+      addNumbersFromRange(decision.rawNum, targetCurrency, targetPrices);
       return replaceMatched ? ' ; ' : full;
     });
   };
 
-  const inspectMain = (groups: Record<string, string | undefined>): { rawNum: string; matches: boolean } | null => {
+  const decide = (rawNum: string, matches: boolean): SpanDecision =>
+    matches ? { kind: 'match', rawNum } : { kind: 'strip' };
+
+  const inspectMain = (groups: Record<string, string | undefined>): SpanDecision => {
+    if (groups.tsNum !== undefined && groups.tsSym !== undefined) {
+      return decide(groups.tsNum, markerMatchesCurrency(groups.tsSym, 'sym', targetCurrency));
+    }
+    if (groups.asNum1 !== undefined && groups.asNum2 !== undefined) {
+      // Ambiguous "<num> <sym> <num>" (spaces on both sides or neither): strip both on foreign and fail closed on target.
+      return { kind: 'strip' };
+    }
+    if (groups.aiNum1 !== undefined && groups.aiIso !== undefined && groups.aiNum2 !== undefined) {
+      // Ambiguous "<num> <ISO> <num>" (spaces on both sides): strip both on foreign and fail closed on target so quantities never ground as prices.
+      return { kind: 'strip' };
+    }
     if (groups.iIso !== undefined && groups.iNum !== undefined) {
-      return { rawNum: groups.iNum, matches: markerMatchesCurrency(groups.iIso, 'iso', targetCurrency) };
+      return decide(groups.iNum, markerMatchesCurrency(groups.iIso, 'iso', targetCurrency));
     }
     if (groups.pSym !== undefined && groups.pNum !== undefined) {
-      return { rawNum: groups.pNum, matches: markerMatchesCurrency(groups.pSym, 'sym', targetCurrency) };
+      return decide(groups.pNum, markerMatchesCurrency(groups.pSym, 'sym', targetCurrency));
+    }
+    if (groups.unkSym !== undefined && groups.unkNum !== undefined) {
+      return { kind: 'strip' };
     }
     if (groups.dSym !== undefined && groups.dNum !== undefined) {
       const matches = groups.dIso !== undefined
         ? markerMatchesCurrency(groups.dIso, 'iso', targetCurrency)
         : markerMatchesCurrency(groups.dSym, 'sym', targetCurrency);
-      return { rawNum: groups.dNum, matches };
+      return decide(groups.dNum, matches);
     }
     if (groups.ySym !== undefined && groups.yNum !== undefined) {
       const matches = groups.yIso !== undefined
         ? markerMatchesCurrency(groups.yIso, 'iso', targetCurrency)
         : markerMatchesCurrency(groups.ySym, 'sym', targetCurrency);
-      return { rawNum: groups.yNum, matches };
+      return decide(groups.yNum, matches);
     }
     if (groups.uSym !== undefined && groups.uNum !== undefined) {
-      return { rawNum: groups.uNum, matches: markerMatchesCurrency(groups.uSym, 'sym', targetCurrency) };
+      return decide(groups.uNum, markerMatchesCurrency(groups.uSym, 'sym', targetCurrency));
     }
     if (groups.sNum !== undefined) {
-      if (groups.sIso !== undefined) return { rawNum: groups.sNum, matches: markerMatchesCurrency(groups.sIso, 'iso', targetCurrency) };
-      if (groups.sSym !== undefined) return { rawNum: groups.sNum, matches: markerMatchesCurrency(groups.sSym, 'sym', targetCurrency) };
-      if (groups.sWord !== undefined) return { rawNum: groups.sNum, matches: markerMatchesCurrency(groups.sWord, 'word', targetCurrency) };
+      if (groups.sIso !== undefined) return decide(groups.sNum, markerMatchesCurrency(groups.sIso, 'iso', targetCurrency));
+      if (groups.sSym !== undefined) return decide(groups.sNum, markerMatchesCurrency(groups.sSym, 'sym', targetCurrency));
+      if (groups.sWord !== undefined) return decide(groups.sNum, markerMatchesCurrency(groups.sWord, 'word', targetCurrency));
     }
     return null;
   };
 
-  const inspectCaseSensitive = (groups: Record<string, string | undefined>): { rawNum: string; matches: boolean } | null => {
+  const inspectCaseSensitive = (groups: Record<string, string | undefined>): SpanDecision => {
     if (groups.csSym !== undefined && groups.csNum !== undefined) {
-      return { rawNum: groups.csNum, matches: markerMatchesCurrency(groups.csSym, 'sym', targetCurrency) };
+      return decide(groups.csNum, markerMatchesCurrency(groups.csSym, 'sym', targetCurrency));
     }
     return null;
   };
 
-  // `cleaned` strips only foreign-currency spans so figuresOfText still extracts target-currency >= 1000 figures (including "120k VND").
+  // `cleaned` strips foreign and ambiguous spans so figuresOfText still extracts target-currency >= 1000 figures (including "120k VND").
   const cleanedPass1 = applyScanner(normalizedInput, CURRENCY_TAGGED_AMOUNT, inspectMain, false);
   const cleaned = applyScanner(cleanedPass1, CASE_SENSITIVE_PREFIX_CURRENCY, inspectCaseSensitive, false);
 
