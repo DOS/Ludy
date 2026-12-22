@@ -50,6 +50,10 @@ export function normalizeMacMicAccessStatus(raw: string): MacMicAccessStatus {
 
 const MAX_INT32 = 2_147_483_647;
 export const MAX_MAC_PID = MAX_INT32;
+export const MAX_DARWIN_RELEASE_LENGTH = 128;
+export const MAX_MAC_PATH_LENGTH = 4_096;
+export const MAX_MAC_PS_LINES = 8_192;
+export const MAX_MAC_PS_LINE_LENGTH = 4_096;
 
 const DARWIN_RELEASE_RE = /^(\d+)\.(\d+)(?:\.\d+)*(?:-[0-9A-Za-z_]+(?:[.-][0-9A-Za-z_]+)*)?$/;
 
@@ -61,21 +65,60 @@ const EXCLUDED_MAC_BUNDLE_SEGMENTS = [
   '/contents/library/loginitems/',
 ] as const;
 
-function hasAsciiControlChar(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return true;
+// Reject C0/C1 controls (0x00..0x1f, 0x7f..0x9f), BiDi/format invisibles (\p{Cf}),
+// lone UTF-16 surrogates (\p{Cs}), and Unicode line/paragraph separators (\u2028, \u2029).
+const UNSAFE_MAC_UNICODE_RE = /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u;
+
+type PropertyReadResult = { readonly ok: true; readonly value: unknown } | { readonly ok: false };
+
+function isOptionsRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object') return false;
+  try {
+    return !Array.isArray(value);
+  } catch {
+    return false;
   }
-  return false;
+}
+
+function readOwnPropertySafe(obj: Record<string, unknown>, key: string): PropertyReadResult {
+  try {
+    if (!Object.prototype.hasOwnProperty.call(obj, key)) {
+      return { ok: true, value: undefined };
+    }
+    return { ok: true, value: obj[key] };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function hasUnsafeMacUnicode(value: string): boolean {
+  return UNSAFE_MAC_UNICODE_RE.test(value);
+}
+
+function hasParentTraversalSegment(value: string): boolean {
+  const segments = sep === '/' ? value.split('/') : value.split(/[\\/]/);
+  return segments.includes('..');
 }
 
 function sanitizePackagedResourcesPath(value: unknown): string | null {
-  if (typeof value !== 'string' || hasAsciiControlChar(value)) return null;
+  if (typeof value !== 'string' || value.length === 0 || value.length > MAX_MAC_PATH_LENGTH) return null;
+  if (hasUnsafeMacUnicode(value)) return null;
   const trimmed = value.trim();
-  if (!trimmed || !isAbsolute(trimmed) || !trimmed.startsWith('/')) return null;
-  const segments = sep === '/' ? trimmed.split('/') : trimmed.split(/[\\/]/);
-  if (segments.includes('..')) return null;
-  return trimmed;
+  if (!trimmed || !isAbsolute(trimmed) || !trimmed.startsWith('/') || hasParentTraversalSegment(trimmed)) {
+    return null;
+  }
+  const normalized = trimmed.normalize('NFC');
+  if (
+    !normalized ||
+    normalized.length > MAX_MAC_PATH_LENGTH ||
+    hasUnsafeMacUnicode(normalized) ||
+    !isAbsolute(normalized) ||
+    !normalized.startsWith('/') ||
+    hasParentTraversalSegment(normalized)
+  ) {
+    return null;
+  }
+  return normalized;
 }
 
 function safeExists(checkExists: (path: string) => boolean, candidatePath: string): boolean {
@@ -95,19 +138,37 @@ export function resolveMacHelperPath(
     exists?: (path: string) => boolean;
   } = {},
 ): string | null {
-  const opts = options !== null && typeof options === 'object' ? options : {};
-  const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
+  if (!isOptionsRecord(options)) return null;
+
+  const platformRead = readOwnPropertySafe(options, 'platform');
+  if (!platformRead.ok) return null;
+  if (platformRead.value !== undefined && typeof platformRead.value !== 'string') return null;
+  const platform = platformRead.value ?? process.platform;
   if (platform !== 'darwin') return null;
-  if (opts.exists !== undefined && typeof opts.exists !== 'function') return null;
-  const checkExists = opts.exists ?? existsSync;
+
+  const existsRead = readOwnPropertySafe(options, 'exists');
+  if (!existsRead.ok) return null;
+  if (existsRead.value !== undefined && typeof existsRead.value !== 'function') return null;
+  const checkExists: (path: string) => boolean =
+    typeof existsRead.value === 'function' ? (existsRead.value as (path: string) => boolean) : existsSync;
+
+  const isPackagedRead = readOwnPropertySafe(options, 'isPackaged');
+  if (!isPackagedRead.ok) return null;
+  if (isPackagedRead.value !== undefined && typeof isPackagedRead.value !== 'boolean') return null;
+
   // Packaged builds fail closed: only trust the signed unpacked binary inside Resources/app.asar.unpacked/bin/.
-  if (opts.isPackaged) {
-    const resourcesPath = sanitizePackagedResourcesPath(opts.resourcesPath);
+  if (isPackagedRead.value === true) {
+    const resourcesPathRead = readOwnPropertySafe(options, 'resourcesPath');
+    if (!resourcesPathRead.ok) return null;
+    const resourcesPath = sanitizePackagedResourcesPath(resourcesPathRead.value);
     if (!resourcesPath) return null;
     const packagedPath = join(resourcesPath, 'app.asar.unpacked', 'bin', 'ludy-coreaudio-tap');
     return safeExists(checkExists, packagedPath) ? packagedPath : null;
   }
-  const arch = typeof opts.arch === 'string' ? opts.arch : process.arch;
+
+  const archRead = readOwnPropertySafe(options, 'arch');
+  if (!archRead.ok) return null;
+  const arch = typeof archRead.value === 'string' ? archRead.value : process.arch;
   const validArch = arch === 'arm64' || arch === 'x64' ? arch : null;
   const candidates = [
     fileURLToPath(new URL('../../bin/ludy-coreaudio-tap', import.meta.url)),
@@ -126,8 +187,17 @@ export interface DarwinVersion {
 }
 
 export function parseDarwinMajorMinor(release: string): DarwinVersion | null {
-  if (typeof release !== 'string') return null;
-  const match = DARWIN_RELEASE_RE.exec(release.trim());
+  if (
+    typeof release !== 'string' ||
+    release.length === 0 ||
+    release.length > MAX_DARWIN_RELEASE_LENGTH ||
+    hasUnsafeMacUnicode(release)
+  ) {
+    return null;
+  }
+  const trimmed = release.trim();
+  if (!trimmed) return null;
+  const match = DARWIN_RELEASE_RE.exec(trimmed);
   if (!match) return null;
   const major = Number(match[1]);
   const minor = Number(match[2]);
@@ -161,8 +231,20 @@ const MAC_MEETING_APPS = new Map<string, { client: MeetingClientKind; appName: s
 ]);
 
 function isMacAppBundleExecutable(comm: string): boolean {
-  const lower = comm.trim().toLowerCase();
-  if (!lower.startsWith('/')) return false;
+  if (typeof comm !== 'string' || comm.length === 0 || comm.length > MAX_MAC_PS_LINE_LENGTH || hasUnsafeMacUnicode(comm)) {
+    return false;
+  }
+  const trimmed = comm.trim();
+  if (!trimmed || !trimmed.startsWith('/')) return false;
+  if (trimmed.split('/').includes('..')) return false;
+  const normalized = trimmed.normalize('NFC');
+  if (!normalized || normalized.length > MAX_MAC_PS_LINE_LENGTH || hasUnsafeMacUnicode(normalized) || !normalized.startsWith('/')) {
+    return false;
+  }
+  const lower = normalized.toLowerCase();
+  if (EXCLUDED_MAC_BUNDLE_SEGMENTS.some((segment) => lower.includes(segment))) {
+    return false;
+  }
   const marker = '.app/contents/macos/';
   const markerIdx = lower.lastIndexOf(marker);
   if (markerIdx <= 0) return false;
@@ -177,10 +259,14 @@ function isMacAppBundleExecutable(comm: string): boolean {
 
 export function classifyMacMeetingProcess(pid: number, comm: string): OfferedWindow | null {
   if (!Number.isInteger(pid) || pid <= 0 || pid > MAX_MAC_PID) return null;
-  if (typeof comm !== 'string' || hasAsciiControlChar(comm)) return null;
+  if (typeof comm !== 'string' || comm.length === 0 || comm.length > MAX_MAC_PS_LINE_LENGTH || hasUnsafeMacUnicode(comm)) {
+    return null;
+  }
   const trimmed = comm.trim();
   if (!trimmed) return null;
-  const normalizedLower = trimmed.toLowerCase();
+  const normalized = trimmed.normalize('NFC');
+  if (!normalized || normalized.length > MAX_MAC_PS_LINE_LENGTH || hasUnsafeMacUnicode(normalized)) return null;
+  const normalizedLower = normalized.toLowerCase();
   if (EXCLUDED_MAC_BUNDLE_SEGMENTS.some((segment) => normalizedLower.includes(segment))) {
     return null;
   }
@@ -218,17 +304,33 @@ export function createExecPs(
     maxBufferBytes?: number;
   } = {},
 ): ExecPs {
-  const opts = options !== null && typeof options === 'object' ? options : {};
+  const opts = isOptionsRecord(options) ? options : null;
+  const readOption = (key: string): PropertyReadResult =>
+    opts ? readOwnPropertySafe(opts, key) : { ok: true, value: undefined };
+
+  const execFileImplRead = readOption('execFileImpl');
+  const rawExecFileImpl = execFileImplRead.ok ? execFileImplRead.value : undefined;
   const execFileImpl: ExecFilePsImpl =
-    typeof opts.execFileImpl === 'function' ? opts.execFileImpl : (file, args, execOpts) => execFileAsync(file, args, execOpts);
-  const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
+    typeof rawExecFileImpl === 'function'
+      ? (rawExecFileImpl as ExecFilePsImpl)
+      : (file, args, execOpts) => execFileAsync(file, args, execOpts);
+
+  const platformRead = readOption('platform');
+  const platform =
+    platformRead.ok && typeof platformRead.value === 'string' ? platformRead.value : process.platform;
+
+  const timeoutRead = readOption('timeoutMs');
+  const rawTimeout = timeoutRead.ok ? timeoutRead.value : undefined;
   const timeout =
-    typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && Math.floor(opts.timeoutMs) > 0
-      ? Math.min(Math.floor(opts.timeoutMs), MAX_MAC_PS_TIMEOUT_MS)
+    typeof rawTimeout === 'number' && Number.isFinite(rawTimeout) && Math.floor(rawTimeout) > 0
+      ? Math.min(Math.floor(rawTimeout), MAX_MAC_PS_TIMEOUT_MS)
       : DEFAULT_MAC_PS_TIMEOUT_MS;
+
+  const maxBufferRead = readOption('maxBufferBytes');
+  const rawMaxBuffer = maxBufferRead.ok ? maxBufferRead.value : undefined;
   const maxBuffer =
-    typeof opts.maxBufferBytes === 'number' && Number.isFinite(opts.maxBufferBytes) && Math.floor(opts.maxBufferBytes) > 0
-      ? Math.min(Math.floor(opts.maxBufferBytes), MAX_MAC_PS_MAX_BUFFER_BYTES)
+    typeof rawMaxBuffer === 'number' && Number.isFinite(rawMaxBuffer) && Math.floor(rawMaxBuffer) > 0
+      ? Math.min(Math.floor(rawMaxBuffer), MAX_MAC_PS_MAX_BUFFER_BYTES)
       : DEFAULT_MAC_PS_MAX_BUFFER_BYTES;
 
   return (file, args) => {
@@ -240,14 +342,32 @@ export function createExecPs(
 const defaultExecPs: ExecPs = createExecPs();
 
 export function selectMacMeetingApps(psOutput: string): OfferedWindow[] {
-  if (typeof psOutput !== 'string') return [];
+  if (typeof psOutput !== 'string' || psOutput.length === 0) return [];
   const seenPids = new Set<number>();
   const byClient = new Map<MeetingClientKind, { index: number; isBundle: boolean }>();
   const out: OfferedWindow[] = [];
-  for (const rawLine of psOutput.split(/\r?\n/)) {
+
+  let cursor = 0;
+  let scannedLines = 0;
+  const totalLength = psOutput.length;
+
+  while (cursor < totalLength && scannedLines < MAX_MAC_PS_LINES) {
+    const lineStart = cursor;
+    const nextNewline = psOutput.indexOf('\n', lineStart);
+    const lineEnd = nextNewline === -1 ? totalLength : nextNewline;
+    cursor = nextNewline === -1 ? totalLength : nextNewline + 1;
+    scannedLines += 1;
+
+    const hasTrailingCr = nextNewline !== -1 && lineEnd > lineStart && psOutput.charCodeAt(lineEnd - 1) === 0x0d;
+    const effectiveEnd = hasTrailingCr ? lineEnd - 1 : lineEnd;
+    const rawLen = effectiveEnd - lineStart;
+    if (rawLen === 0 || rawLen > MAX_MAC_PS_LINE_LENGTH) continue;
+
+    const rawLine = psOutput.slice(lineStart, effectiveEnd);
+    if (hasUnsafeMacUnicode(rawLine)) continue;
     const line = rawLine.trim();
     if (!line) continue;
-    const match = /^(\d+)\s+(.+)$/.exec(line);
+    const match = /^(\d+) +(.+)$/.exec(line);
     if (!match) continue;
     const pid = Number(match[1]);
     const comm = match[2] ?? '';
@@ -273,18 +393,29 @@ export function selectMacMeetingApps(psOutput: string): OfferedWindow[] {
 export async function listMacMeetingApps(
   options: { execPs?: ExecPs; platform?: NodeJS.Platform } = {},
 ): Promise<OfferedWindow[]> {
-  const opts = options !== null && typeof options === 'object' ? options : {};
-  if (opts.execPs !== undefined && typeof opts.execPs !== 'function') return [];
-  const hasInjectedExecPs = typeof opts.execPs === 'function';
+  if (!isOptionsRecord(options)) return [];
+
+  const execPsRead = readOwnPropertySafe(options, 'execPs');
+  if (!execPsRead.ok) return [];
+  const rawExecPs = execPsRead.value;
+  if (rawExecPs !== undefined && typeof rawExecPs !== 'function') return [];
+
+  const hasInjectedExecPs = typeof rawExecPs === 'function';
   if (!hasInjectedExecPs) {
-    const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
+    const platformRead = readOwnPropertySafe(options, 'platform');
+    if (!platformRead.ok) return [];
+    if (platformRead.value !== undefined && typeof platformRead.value !== 'string') return [];
+    const platform = platformRead.value ?? process.platform;
     if (platform !== 'darwin') return [];
   }
-  const execPs = hasInjectedExecPs ? opts.execPs! : defaultExecPs;
+
+  const execPs: ExecPs = hasInjectedExecPs ? (rawExecPs as ExecPs) : defaultExecPs;
   try {
-    const result = await execPs('ps', ['-axo', 'pid=,comm=']);
-    if (!result || typeof result.stdout !== 'string') return [];
-    return selectMacMeetingApps(result.stdout);
+    const result: unknown = await execPs('ps', ['-axo', 'pid=,comm=']);
+    if (!isOptionsRecord(result)) return [];
+    const stdoutRead = readOwnPropertySafe(result, 'stdout');
+    if (!stdoutRead.ok || typeof stdoutRead.value !== 'string') return [];
+    return selectMacMeetingApps(stdoutRead.value);
   } catch {
     return [];
   }
