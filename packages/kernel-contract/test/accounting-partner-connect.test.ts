@@ -85,8 +85,12 @@ describe('Strict HTTPS and SSRF URL validation', () => {
   });
 
   it.each([
-    // Non-HTTPS schemes
+    // Non-HTTPS schemes and WHATWG URL scheme/backslash differentials
     ['http://partner.example.com', 'non-HTTPS http:'],
+    ['https:partner.example.com', 'missing double slash'],
+    ['https:/partner.example.com', 'single slash'],
+    ['https:\\\\@partner.example.com', 'backslash authority bypass'],
+    ['https://partner.example.com\\@evil.example.com', 'backslash in authority'],
     ['javascript:alert(1)', 'javascript:'],
     ['data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=', 'data:'],
     ['file:///etc/passwd', 'file:'],
@@ -134,7 +138,10 @@ describe('Strict HTTPS and SSRF URL validation', () => {
     ['https://[::ffff:192.168.1.10]/connect', 'IPv4-mapped 192.168/16'],
     ['https://[::ffff:172.16.0.5]/connect', 'IPv4-mapped 172.16/12'],
     ['https://[64:ff9b::127.0.0.1]/connect', 'NAT64 loopback'],
+    ['https://[64:ff9b:1::7f00:1]/connect', 'NAT64 local-use RFC 8215'],
+    ['https://[2001:0000:4136:e378:8000:63bf:3fff:fdd2]/connect', 'Teredo 2001::/32'],
     ['https://[2002:7f00:0001::1]/connect', '6to4 loopback'],
+    ['https://127.0.0.1.1/connect', 'all-numeric TLD'],
     // Malformed / whitespace
     ['not-a-url', 'malformed'],
     ['https://partner.example.com/path with space', 'whitespace'],
@@ -179,9 +186,10 @@ describe('parseAccountingPartnerDirectory', () => {
 
   it('enforces the 32 KB UTF-8 byte cap and falls back safely', () => {
     const onWarn = vi.fn();
-    // Multibyte UTF-8 characters (3 bytes each) push byte length past 32 KB even if char length is smaller.
-    const filler = 'đ'.repeat(Math.ceil(ACCOUNTING_PARTNER_DIRECTORY_MAX_BYTES / 3) + 100);
+    // Multibyte UTF-8 character 'ế' (U+1EBF, 3 bytes) pushes UTF-8 byte length past 32 KB while char length stays under 32,768.
+    const filler = 'ế'.repeat(Math.ceil(ACCOUNTING_PARTNER_DIRECTORY_MAX_BYTES / 3) + 100);
     const oversized = JSON.stringify({ version: 1, partners: [{ ...samplePartner(1), description: filler }] });
+    expect(oversized.length).toBeLessThan(ACCOUNTING_PARTNER_DIRECTORY_MAX_BYTES);
     expect(new TextEncoder().encode(oversized).byteLength).toBeGreaterThan(ACCOUNTING_PARTNER_DIRECTORY_MAX_BYTES);
 
     const parsed = parseAccountingPartnerDirectory(oversized, onWarn);
@@ -209,6 +217,12 @@ describe('parseAccountingPartnerDirectory', () => {
     const dupRaw = JSON.stringify({ version: 1, partners: [samplePartner(1), samplePartner(1)] });
     expect(parseAccountingPartnerDirectory(dupRaw, onWarn)).toEqual({ version: 1, partners: [] });
     expect(onWarn).toHaveBeenCalledTimes(1);
+
+    const dupClientId = {
+      version: 1,
+      partners: [samplePartner(1), { ...samplePartner(2), oauthClientId: samplePartner(1).oauthClientId }],
+    };
+    expect(zAccountingPartnerDirectory.safeParse(dupClientId).success).toBe(false);
 
     const noReadScope = {
       version: 1,
@@ -458,12 +472,12 @@ describe('Grant, Audit, and /partner/v1/* DTO schemas', () => {
       }).success,
     ).toBe(true);
 
-    // Duplicate bankLineIds rejected
+    // Duplicate bankLineIds rejected (case-insensitive UUID comparison)
     expect(
       zPartnerDocumentRequestCreateInput.safeParse({
         idempotencyKey: 'req-2026-12-001',
         legalEntityId: uuid1,
-        bankLineIds: [uuid2, uuid2],
+        bankLineIds: [uuid2, uuid2.toUpperCase()],
         recipientName: 'Org Finance Owner',
       }).success,
     ).toBe(false);
@@ -492,6 +506,20 @@ describe('Grant, Audit, and /partner/v1/* DTO schemas', () => {
         lines: [
           { lineNo: 1, accountCode: '6422', debit: '5000000', credit: '5000000', memo: 'Both sides' },
           { lineNo: 2, accountCode: '335', debit: '0', credit: '5000000', memo: 'Credit' },
+        ],
+      }).success,
+    ).toBe(false);
+
+    // Duplicate lineNo values are rejected
+    expect(
+      zPartnerJournalProposalCreateInput.safeParse({
+        idempotencyKey: 'prop-2026-12-003',
+        entryDate: '2026-12-20',
+        currency: 'VND',
+        description: 'Duplicate lineNo',
+        lines: [
+          { lineNo: 1, accountCode: '6422', debit: '5000000', credit: '0', memo: 'Debit' },
+          { lineNo: 1, accountCode: '335', debit: '0', credit: '5000000', memo: 'Credit' },
         ],
       }).success,
     ).toBe(false);

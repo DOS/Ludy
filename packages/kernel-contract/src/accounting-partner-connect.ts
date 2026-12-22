@@ -136,10 +136,14 @@ function isDisallowedIpv6(groups: readonly number[]): boolean {
     return isDisallowedIpv4([(g6 >> 8) & 0xff, g6 & 0xff, (g7 >> 8) & 0xff, g7 & 0xff]);
   }
 
-  // NAT64 well-known prefix (64:ff9b::/96)
+  // NAT64 well-known prefix (64:ff9b::/96) and local-use NAT64 prefix (64:ff9b:1::/48, RFC 8215)
+  if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0x0001) return true;
   if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
     return isDisallowedIpv4([(g6 >> 8) & 0xff, g6 & 0xff, (g7 >> 8) & 0xff, g7 & 0xff]);
   }
+
+  // Teredo tunneling (2001::/32)
+  if (g0 === 0x2001 && g1 === 0x0000) return true;
 
   // 6to4 (2002::/16) embedding an IPv4 address in g1..g2
   if (g0 === 0x2002) {
@@ -155,13 +159,13 @@ function isDisallowedIpv6(groups: readonly number[]): boolean {
   return false;
 }
 
-function hasAuthorityAtSign(raw: string): boolean {
+function hasUnsafeAuthorityChars(raw: string): boolean {
   const schemeEnd = raw.indexOf('://');
-  if (schemeEnd === -1) return false;
+  if (schemeEnd === -1) return true;
   const afterScheme = raw.slice(schemeEnd + 3);
   const authorityEnd = afterScheme.search(/[/?#]/);
   const authority = authorityEnd === -1 ? afterScheme : afterScheme.slice(0, authorityEnd);
-  return authority.includes('@');
+  return authority.includes('@') || authority.includes('\\');
 }
 
 function hasControlOrWhitespace(raw: string): boolean {
@@ -176,6 +180,8 @@ function hasControlOrWhitespace(raw: string): boolean {
 export function partnerHttpsUrlProblem(raw: string): string | null {
   if (raw.length === 0 || raw.length > PARTNER_URL_MAX_LENGTH) return 'length';
   if (hasControlOrWhitespace(raw)) return 'whitespace or control characters';
+  if (!/^https:\/\//i.test(raw)) return 'only https';
+  if (hasUnsafeAuthorityChars(raw)) return 'credentials or backslash in authority';
 
   let url: URL;
   try {
@@ -185,7 +191,7 @@ export function partnerHttpsUrlProblem(raw: string): string | null {
   }
 
   if (url.protocol !== 'https:') return 'only https';
-  if (url.username !== '' || url.password !== '' || hasAuthorityAtSign(raw)) return 'credentials in URL';
+  if (url.username !== '' || url.password !== '') return 'credentials in URL';
 
   const host = url.hostname.toLowerCase();
   if (!host) return 'missing host';
@@ -216,6 +222,8 @@ export function partnerHttpsUrlProblem(raw: string): string | null {
   for (const label of labels) {
     if (!HOSTNAME_LABEL_RE.test(label)) return 'invalid host label';
   }
+  const tld = labels[labels.length - 1] ?? '';
+  if (/^\d+$/.test(tld)) return 'numeric TLD';
 
   return null;
 }
@@ -230,6 +238,28 @@ export const zPartnerHttpsUrl = z
   .min(1)
   .max(PARTNER_URL_MAX_LENGTH)
   .refine(isSafePartnerHttpsUrl, 'Must be a public https:// URL without credentials or private/loopback hosts');
+
+// Server-generated download/manifest URLs (may point to localhost or LAN on self-hosted instances,
+// but still forbid non-HTTP(S) schemes, credentials, backslashes, and control/whitespace characters).
+export function isSafeServerUrl(raw: string): boolean {
+  if (raw.length === 0 || raw.length > PARTNER_URL_MAX_LENGTH) return false;
+  if (hasControlOrWhitespace(raw)) return false;
+  if (!/^https?:\/\//i.test(raw)) return false;
+  if (hasUnsafeAuthorityChars(raw)) return false;
+  try {
+    const url = new URL(raw);
+    return (url.protocol === 'https:' || url.protocol === 'http:') && url.username === '' && url.password === '';
+  } catch {
+    return false;
+  }
+}
+
+export const zPartnerServerUrl = z
+  .string()
+  .trim()
+  .min(1)
+  .max(PARTNER_URL_MAX_LENGTH)
+  .refine(isSafeServerUrl, 'Must be a valid http:// or https:// URL without credentials');
 
 // OAuth client_id in the directory: either a safe HTTPS CIMD URL or an opaque DCR identifier.
 export const zPartnerOAuthClientId = z
@@ -289,6 +319,7 @@ export const zAccountingPartnerDirectory = z
   })
   .superRefine((directory, ctx) => {
     const seenIds = new Set<string>();
+    const seenClientIds = new Set<string>();
     for (let i = 0; i < directory.partners.length; i++) {
       const entry = directory.partners[i];
       if (!entry) continue;
@@ -300,6 +331,14 @@ export const zAccountingPartnerDirectory = z
         });
       }
       seenIds.add(entry.id);
+      if (seenClientIds.has(entry.oauthClientId)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Duplicate oauthClientId: ${entry.oauthClientId}`,
+          path: ['partners', i, 'oauthClientId'],
+        });
+      }
+      seenClientIds.add(entry.oauthClientId);
     }
   });
 export type AccountingPartnerDirectory = z.infer<typeof zAccountingPartnerDirectory>;
@@ -319,6 +358,13 @@ export function parseAccountingPartnerDirectory(
   onWarn?: (reason: string) => void,
 ): AccountingPartnerDirectory {
   if (raw === undefined || raw === null || raw.trim() === '') {
+    return emptyPartnerDirectory();
+  }
+
+  if (raw.length > ACCOUNTING_PARTNER_DIRECTORY_MAX_BYTES) {
+    onWarn?.(
+      `ACCOUNTING_PARTNER_DIRECTORY_JSON exceeds ${ACCOUNTING_PARTNER_DIRECTORY_MAX_BYTES} UTF-8 bytes (length ${raw.length}); falling back to empty directory`,
+    );
     return emptyPartnerDirectory();
   }
 
@@ -387,7 +433,7 @@ export const zPartnerGrantRevokeResult = z.strictObject({
 });
 export type PartnerGrantRevokeResult = z.infer<typeof zPartnerGrantRevokeResult>;
 
-export const PARTNER_HTTP_METHODS = ['GET', 'POST'] as const;
+export const PARTNER_HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] as const;
 export type PartnerHttpMethod = (typeof PARTNER_HTTP_METHODS)[number];
 export const zPartnerHttpMethod = z.enum(PARTNER_HTTP_METHODS);
 
@@ -634,7 +680,7 @@ export const zPartnerDossierSummary = z.strictObject({
   toDate: zLocalDate,
   readinessStatus: z.enum(['draft', 'ready', 'exported']),
   documentCount: z.number().int().nonnegative(),
-  manifestUrl: zPartnerHttpsUrl.nullable(),
+  manifestUrl: zPartnerServerUrl.nullable(),
   manifestExpiresAt: z.iso.datetime({ offset: true }).nullable(),
   generatedAt: z.iso.datetime({ offset: true }),
 });
@@ -655,13 +701,22 @@ export const zPartnerDocumentRequestCreateInput = z.strictObject({
     .array(zId)
     .min(1)
     .max(50)
-    .refine((ids) => new Set(ids).size === ids.length, 'bankLineIds must be distinct'),
+    .refine((ids) => new Set(ids.map((id) => id.toLowerCase())).size === ids.length, 'bankLineIds must be distinct'),
   recipientName: z.string().trim().min(1).max(200),
-  recipientEmail: z.email().max(320).optional(),
+  recipientEmail: z.string().trim().email().max(320).optional(),
   dueDate: zLocalDate.optional(),
   note: z.string().trim().max(2000).optional(),
 });
 export type PartnerDocumentRequestCreateInput = z.infer<typeof zPartnerDocumentRequestCreateInput>;
+
+export const zPartnerDocumentRequestEvidenceLink = z.strictObject({
+  fileId: zId,
+  filename: z.string().min(1).max(255),
+  contentType: z.string().min(1).max(120),
+  downloadUrl: zPartnerServerUrl,
+  expiresAt: z.iso.datetime({ offset: true }),
+});
+export type PartnerDocumentRequestEvidenceLink = z.infer<typeof zPartnerDocumentRequestEvidenceLink>;
 
 export const zPartnerDocumentRequestSummary = z.strictObject({
   id: zId,
@@ -672,6 +727,7 @@ export const zPartnerDocumentRequestSummary = z.strictObject({
   note: z.string().nullable(),
   openItemCount: z.number().int().nonnegative(),
   receivedCount: z.number().int().nonnegative(),
+  evidenceLinks: z.array(zPartnerDocumentRequestEvidenceLink).default([]),
   createdAt: z.iso.datetime({ offset: true }),
   updatedAt: z.iso.datetime({ offset: true }),
 });
@@ -728,7 +784,11 @@ export const zPartnerJournalProposalCreateInput = z.strictObject({
   currency: zPartnerCurrencyCode,
   description: z.string().trim().min(1).max(500),
   referenceCode: z.string().trim().max(100).optional(),
-  lines: z.array(zPartnerJournalProposalLine).min(2).max(200),
+  lines: z
+    .array(zPartnerJournalProposalLine)
+    .min(2)
+    .max(200)
+    .refine((lines) => new Set(lines.map((line) => line.lineNo)).size === lines.length, 'lineNo values must be distinct'),
 });
 export type PartnerJournalProposalCreateInput = z.infer<typeof zPartnerJournalProposalCreateInput>;
 
