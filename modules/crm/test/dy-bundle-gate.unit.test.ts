@@ -7,6 +7,7 @@ import {
   hasAutoReplyHeaders,
   zConversationEvent,
   zDyBundleApproveInput,
+  zDyBundleFacts,
   zDyBundleItems,
   zMcpProposeBundleInput,
 } from '@ludy/kernel-contract';
@@ -150,6 +151,47 @@ describe('crm dy-bundle deterministic gate (#9313)', () => {
       zConversationEvent.safeParse({
         ...baseEvent,
         autoReplyHeaders: [{ key: 'X-Random-Header', value: 'foo' }],
+      }).success,
+    ).toBe(false);
+  });
+
+  it('validates optional ISO-4217 currency on zDyBundleFacts deal and quote (#11656)', () => {
+    const baseFacts = {
+      sourceKind: 'meeting_published' as const,
+      deal: {
+        title: 'US Retainer',
+        stage: 'Proposal',
+        amount: '1250.50',
+        expectedClose: '2026-12-31',
+        contactName: 'Acme Buyer',
+      },
+      conversationId: null,
+      meeting: null,
+      inbound: null,
+      quote: {
+        label: 'BG-2026-0001',
+        total: '500.00',
+        validUntil: '2026-12-31',
+      },
+    };
+    expect(zDyBundleFacts.safeParse(baseFacts).success).toBe(true);
+    expect(
+      zDyBundleFacts.safeParse({
+        ...baseFacts,
+        deal: { ...baseFacts.deal, currency: 'USD' },
+        quote: { ...baseFacts.quote, currency: 'EUR' },
+      }).success,
+    ).toBe(true);
+    expect(
+      zDyBundleFacts.safeParse({
+        ...baseFacts,
+        deal: { ...baseFacts.deal, currency: 'usd' },
+      }).success,
+    ).toBe(false);
+    expect(
+      zDyBundleFacts.safeParse({
+        ...baseFacts,
+        quote: { ...baseFacts.quote, currency: 'USDT' },
       }).success,
     ).toBe(false);
   });
