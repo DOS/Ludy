@@ -480,16 +480,31 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
 
   function confirmApplyChangeOrder(co: CachedManagerApprovalChangeOrder) {
     if (props.isOfflineOrReadOnly) return;
-    const deltaText =
+    const impactParts: string[] = [
       co.amountDelta !== null
         ? formatSignedDecimalMoney(co.amountDelta, co.currency, props.locale)
-        : t('teamwork.managerApprovals.changeOrder.amountHidden');
+        : t('teamwork.managerApprovals.changeOrder.amountHidden'),
+    ];
+    if (co.hoursDeltaMinutes !== 0) {
+      impactParts.push(
+        t('teamwork.managerApprovals.changeOrder.hoursDelta', {
+          delta: formatSignedHoursDelta(co.hoursDeltaMinutes),
+        }),
+      );
+    }
+    if (co.scheduleDeltaDays !== 0) {
+      impactParts.push(
+        t('teamwork.managerApprovals.changeOrder.scheduleDelta', {
+          delta: formatSignedDaysDelta(co.scheduleDeltaDays),
+        }),
+      );
+    }
     Alert.alert(
       t('teamwork.managerApprovals.changeOrder.applyConfirmTitle'),
       t('teamwork.managerApprovals.changeOrder.applyConfirmBody', {
         code: co.code,
         title: co.title,
-        delta: deltaText,
+        delta: impactParts.join(', '),
       }),
       [
         { text: t('teamwork.managerApprovals.cancel'), style: 'cancel' },
@@ -582,7 +597,7 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
       const rawRate = (caFxRateById[advance.id] ?? '').trim();
       const rateRequired = mode === 'advance' || hasOverspend;
       if (rawRate.length > 0 || rateRequired) {
-        const rateCheck = validateCashAdvanceExchangeRateInput(rawRate);
+        const rateCheck = validateCashAdvanceExchangeRateInput(rawRate, bookCurrency);
         if (!rateCheck.ok) {
           setCaFxErrorById((prev) => ({
             ...prev,
@@ -598,15 +613,15 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
     }
 
     const formattedRate = exchangeRate ? formatMoney(exchangeRate, null, props.locale) : undefined;
-    const convertedBook = exchangeRate
-      ? computeConvertedBookAmount(advance.amount, exchangeRate, bookCurrency)
-      : null;
-    const formattedConverted = convertedBook
-      ? formatMoney(convertedBook, bookCurrency, props.locale)
-      : formatMoney(advance.amount, advance.currency, props.locale);
 
     if (mode === 'advance') {
       const formattedAmount = formatMoney(advance.amount, advance.currency, props.locale);
+      const convertedBook = exchangeRate
+        ? computeConvertedBookAmount(advance.amount, exchangeRate, bookCurrency)
+        : null;
+      const formattedConverted = convertedBook
+        ? formatMoney(convertedBook, bookCurrency, props.locale)
+        : formattedAmount;
       const body =
         exchangeRate && formattedRate
           ? t('teamwork.managerApprovals.cashAdvance.proposeAdvanceConfirmBodyFx', {
@@ -641,7 +656,6 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
             recipient: advance.recipientName,
             rate: formattedRate,
             bookCurrency,
-            converted: formattedConverted,
           })
         : t('teamwork.managerApprovals.cashAdvance.proposeSettlementConfirmBody', {
             count: String(advance.unbridgedReceiptCount),

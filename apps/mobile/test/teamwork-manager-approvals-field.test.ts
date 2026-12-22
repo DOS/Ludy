@@ -1340,21 +1340,30 @@ describe('Pure BigInt decimal-string money summaries and delta formatting (zero 
       ok: true,
       value: '25400.123456',
     });
-    expect(validateCashAdvanceExchangeRateInput('25.450')).toEqual({
+    expect(validateCashAdvanceExchangeRateInput('25.450', 'VND')).toEqual({
       ok: true,
       value: '25450',
     });
-    expect(validateCashAdvanceExchangeRateInput('25,450')).toEqual({
+    expect(validateCashAdvanceExchangeRateInput('25,450', 'VND')).toEqual({
       ok: true,
       value: '25450',
     });
-    expect(validateCashAdvanceExchangeRateInput('25450,5')).toEqual({
+    expect(validateCashAdvanceExchangeRateInput('25450,5', 'VND')).toEqual({
       ok: true,
       value: '25450.5',
     });
-    expect(validateCashAdvanceExchangeRateInput('25.450,5')).toEqual({
+    expect(validateCashAdvanceExchangeRateInput('25.450,5', 'VND')).toEqual({
       ok: true,
       value: '25450.5',
+    });
+    // Non-VND book currency (e.g., EUR -> USD): lone separator is a decimal point, never 1000x
+    expect(validateCashAdvanceExchangeRateInput('1.085', 'USD')).toEqual({
+      ok: true,
+      value: '1.085',
+    });
+    expect(validateCashAdvanceExchangeRateInput('1,085', 'USD')).toEqual({
+      ok: true,
+      value: '1.085',
     });
     expect(validateExchangeRateInput('25.450')).toEqual({
       ok: true,
@@ -1371,6 +1380,8 @@ describe('Pure BigInt decimal-string money summaries and delta formatting (zero 
     });
     expect(computeConvertedBookAmount('100', '25450.5', 'VND')).toBe('2545050');
     expect(computeConvertedBookAmount('5000000', '0.000039', 'USD')).toBe('195');
+    expect(computeConvertedBookAmount('100', '152.345', 'JPY')).toBe('15235');
+    expect(computeConvertedBookAmount('100', '0.30754', 'KWD')).toBe('30.754');
   });
 
   it('summarizes change orders, work orders, and cash advances by currency using BigInt math', () => {

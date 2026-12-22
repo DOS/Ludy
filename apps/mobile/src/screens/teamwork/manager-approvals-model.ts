@@ -520,6 +520,33 @@ function parseRateToScaledBigInt(raw: string): bigint | null {
   return BigInt(intPart) * RATE_SCALE_FACTOR + scaledFrac;
 }
 
+const BOOK_CURRENCY_MINOR_UNITS: Readonly<Record<string, 0 | 2 | 3 | 4>> = {
+  VND: 0,
+  JPY: 0,
+  KRW: 0,
+  CLP: 0,
+  PYG: 0,
+  UGX: 0,
+  VUV: 0,
+  XAF: 0,
+  XOF: 0,
+  XPF: 0,
+  BIF: 0,
+  DJF: 0,
+  GNF: 0,
+  ISK: 0,
+  KMF: 0,
+  RWF: 0,
+  KWD: 3,
+  BHD: 3,
+  JOD: 3,
+  OMR: 3,
+  TND: 3,
+  IQD: 3,
+  LYD: 3,
+  CLF: 4,
+};
+
 export function computeConvertedBookAmount(
   amount: string,
   exchangeRate: string,
@@ -532,18 +559,17 @@ export function computeConvertedBookAmount(
   }
   const prod = amountScaled * rateScaled;
   const normalizedCurrency = bookCurrency.trim().toUpperCase();
-  if (normalizedCurrency === 'VND') {
-    const step = MONEY_SCALE_FACTOR * RATE_SCALE_FACTOR;
-    const whole = (prod + step / 2n) / step;
-    return whole.toString();
+  const minorUnits = BOOK_CURRENCY_MINOR_UNITS[normalizedCurrency] ?? 2;
+  const scaleFactor = 10n ** BigInt(minorUnits);
+  const step = (MONEY_SCALE_FACTOR * RATE_SCALE_FACTOR) / scaleFactor;
+  const roundedUnits = (prod + step / 2n) / step;
+  if (minorUnits === 0) {
+    return roundedUnits.toString();
   }
-  // Round half-up to 2 decimal places for non-VND book currencies.
-  const step = (MONEY_SCALE_FACTOR * RATE_SCALE_FACTOR) / 100n;
-  const cents = (prod + step / 2n) / step;
-  const intPart = cents / 100n;
-  const fracPart = cents % 100n;
+  const intPart = roundedUnits / scaleFactor;
+  const fracPart = roundedUnits % scaleFactor;
   if (fracPart === 0n) return intPart.toString();
-  const fracText = fracPart.toString().padStart(2, '0').replace(/0+$/, '');
+  const fracText = fracPart.toString().padStart(minorUnits, '0').replace(/0+$/, '');
   return `${intPart.toString()}.${fracText}`;
 }
 
@@ -726,14 +752,26 @@ export function validateAutomationDecisionNote(
   return { ok: true, value: trimmed };
 }
 
-// Mirrors web `apps/app/src/lib/exchange-rate.ts` (`parseExchangeRate`):
-// Vietnamese writes 25.450 or 25,450 for 25450 (groups of exactly 3 digits after one separator type are thousands);
-// otherwise a single dot or comma starts the decimals (25450,5 or 25450.5). Anything ambiguous is refused.
-function parseLocalizedExchangeRate(raw: string): string | null {
+// Mirrors web `apps/app/src/lib/exchange-rate.ts` (`parseExchangeRate`) for VND books:
+// Vietnamese writes 25.450 or 25,450 for 25450 (groups of exactly 3 digits after one separator type are thousands).
+// For non-VND books (e.g. EUR -> USD 1.085 or 1,085), a lone separator is treated as a decimal point so rates
+// around 1.xxx are never inflated 1000x; multi-group separators (1,234,567) or mixed separators (1.234,5) still group thousands.
+function parseLocalizedExchangeRate(raw: string, bookCurrency = 'VND'): string | null {
   const value = raw.replace(/\s/g, '');
   if (!value || /^0\d/.test(value)) return null;
+  const isVndBook = bookCurrency.trim().toUpperCase() === 'VND';
   let plain: string;
-  if (/^[1-9]\d{0,2}([.,]\d{3})+$/.test(value) && new Set(value.replace(/\d/g, '')).size === 1) {
+  if (
+    isVndBook &&
+    /^[1-9]\d{0,2}([.,]\d{3})+$/.test(value) &&
+    new Set(value.replace(/\d/g, '')).size === 1
+  ) {
+    plain = value.replace(/[.,]/g, '');
+  } else if (
+    !isVndBook &&
+    /^[1-9]\d{0,2}([.,]\d{3}){2,}$/.test(value) &&
+    new Set(value.replace(/\d/g, '')).size === 1
+  ) {
     plain = value.replace(/[.,]/g, '');
   } else if (/^[1-9]\d{0,2}(\.\d{3})+,\d{1,10}$/.test(value)) {
     plain = value.replace(/\./g, '').replace(',', '.');
@@ -753,8 +791,9 @@ function parseLocalizedExchangeRate(raw: string): string | null {
 
 export function validateExchangeRateInput(
   raw: string,
+  bookCurrency = 'VND',
 ): { ok: true; value: string } | { ok: false; reason: 'invalid' } {
-  const parsed = parseLocalizedExchangeRate(raw);
+  const parsed = parseLocalizedExchangeRate(raw, bookCurrency);
   if (!parsed || !EXCHANGE_RATE_RE.test(parsed)) {
     return { ok: false, reason: 'invalid' };
   }
@@ -763,8 +802,9 @@ export function validateExchangeRateInput(
 
 export function validateCashAdvanceExchangeRateInput(
   raw: string,
+  bookCurrency = 'VND',
 ): { ok: true; value: string } | { ok: false; reason: 'invalid' } {
-  const parsed = parseLocalizedExchangeRate(raw);
+  const parsed = parseLocalizedExchangeRate(raw, bookCurrency);
   if (!parsed || !CASH_ADVANCE_EXCHANGE_RATE_RE.test(parsed)) {
     return { ok: false, reason: 'invalid' };
   }

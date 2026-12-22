@@ -79,7 +79,9 @@ import {
   countManagerApprovalItems,
   createManagerApprovalActionLock,
   decideTimesheetsOnServer,
+  formatSignedDaysDelta,
   formatSignedDecimalMoney,
+  formatSignedHoursDelta,
   isManagerApprovalsReadOnly,
   loadManagerApprovalsFromServer,
   patchCashAdvanceInSnapshot,
@@ -4264,14 +4266,29 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       setManagerApprovalsFeedback(null);
       const startEpoch = teamworkManagerApprovalsCache.epoch();
       try {
-        const deltaText =
+        const impactParts: string[] = [
           changeOrder.amountDelta !== null
             ? formatSignedDecimalMoney(changeOrder.amountDelta, changeOrder.currency, locale)
-            : t('teamwork.managerApprovals.changeOrder.amountHidden');
+            : t('teamwork.managerApprovals.changeOrder.amountHidden'),
+        ];
+        if (changeOrder.hoursDeltaMinutes !== 0) {
+          impactParts.push(
+            t('teamwork.managerApprovals.changeOrder.hoursDelta', {
+              delta: formatSignedHoursDelta(changeOrder.hoursDeltaMinutes),
+            }),
+          );
+        }
+        if (changeOrder.scheduleDeltaDays !== 0) {
+          impactParts.push(
+            t('teamwork.managerApprovals.changeOrder.scheduleDelta', {
+              delta: formatSignedDaysDelta(changeOrder.scheduleDeltaDays),
+            }),
+          );
+        }
         const prompt = t('teamwork.managerApprovals.changeOrder.applyPrompt', {
           code: changeOrder.code,
           title: changeOrder.title,
-          delta: deltaText,
+          delta: impactParts.join(', '),
         });
         const outcome = await applyChangeOrderOnServer({
           client,
@@ -4734,6 +4751,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           tone: 'info',
           text: t('teamwork.managerApprovals.cashAdvance.proposedSettlementFeedback', {
             recipient: advance.recipientName,
+            amount: formatMoney(outcome.value.bookAmount, outcome.value.bookCurrency, locale),
           }),
         });
         void managerApprovalsQuery.refetch();
@@ -4750,6 +4768,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       orgId,
       userId,
       setManagerBusyKey,
+      locale,
       client,
       isScopeStillActive,
       persistManagerApprovalsSnapshot,
