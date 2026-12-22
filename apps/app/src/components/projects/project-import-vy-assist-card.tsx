@@ -123,19 +123,22 @@ export function sanitizeImportSamplesForVy(args: {
   distinctStatuses: string[];
 } {
   const headers: string[] = [];
+  const keptIndices: number[] = [];
   const seenHeaders = new Set<string>();
-  for (const h of args.headers.slice(0, PROJECT_IMPORT_ASSIST_HEADERS_MAX)) {
-    const clean = h.trim().slice(0, PROJECT_IMPORT_ASSIST_HEADER_CHARS_MAX);
+  const boundedHeaders = args.headers.slice(0, PROJECT_IMPORT_ASSIST_HEADERS_MAX);
+  for (let i = 0; i < boundedHeaders.length; i += 1) {
+    const clean = (boundedHeaders[i] ?? '').trim().slice(0, PROJECT_IMPORT_ASSIST_HEADER_CHARS_MAX);
     if (!clean || seenHeaders.has(clean)) continue;
     seenHeaders.add(clean);
     headers.push(clean);
+    keptIndices.push(i);
   }
 
   const sampleRows = args.sampleRows
     .slice(0, PROJECT_IMPORT_ASSIST_SAMPLE_ROWS_MAX)
     .map((row) =>
-      headers.map((_h, idx) =>
-        redactImportSampleCell(String(row[idx] ?? ''), PROJECT_IMPORT_ASSIST_CELL_CHARS_MAX),
+      keptIndices.map((origIdx) =>
+        redactImportSampleCell(String(row[origIdx] ?? ''), PROJECT_IMPORT_ASSIST_CELL_CHARS_MAX),
       ),
     );
 
@@ -337,7 +340,7 @@ export function ProjectImportVyAssistCard({
   );
 
   const handleRun = () => {
-    if (sanitized.headers.length === 0) return;
+    if (runAssist.isPending || sanitized.headers.length === 0) return;
     setActionError(null);
     setApplied(false);
     runAssist.mutate({
@@ -346,10 +349,10 @@ export function ProjectImportVyAssistCard({
       headers: sanitized.headers,
       sampleRows: sanitized.sampleRows,
       distinctStatuses: sanitized.distinctStatuses,
-      duplicateCount: Math.max(0, Math.trunc(duplicateCount || 0)),
-      overdueCount: Math.max(0, Math.trunc(overdueCount || 0)),
+      duplicateCount: Math.max(0, Math.min(100_000, Math.trunc(duplicateCount || 0))),
+      overdueCount: Math.max(0, Math.min(100_000, Math.trunc(overdueCount || 0))),
       ...(typeof totalRowCount === 'number' && Number.isFinite(totalRowCount)
-        ? { totalRowCount: Math.max(0, Math.trunc(totalRowCount)) }
+        ? { totalRowCount: Math.max(0, Math.min(100_000, Math.trunc(totalRowCount))) }
         : {}),
     });
   };
@@ -437,7 +440,9 @@ export function ProjectImportVyAssistCard({
       )}
 
       {actionError && (
-        <ErrorText data-testid="project-import-vy-assist-error">{actionError}</ErrorText>
+        <div data-testid="project-import-vy-assist-error">
+          <ErrorText>{actionError}</ErrorText>
+        </div>
       )}
 
       {runAssist.isPending && !activeResult && (
@@ -458,7 +463,7 @@ export function ProjectImportVyAssistCard({
           <CoworkerAttribution
             coworker="gm"
             title={t('surfaceTitle')}
-            titleAs="h4"
+            titleAs="p"
             badgeLabel={activeResult.source === 'ai' ? t('badgeAi') : t('badgeDeterministic')}
             badgeVariant={activeResult.source === 'ai' ? 'proposal' : 'secondary'}
             badgeTestId="project-import-vy-assist-source-badge"
@@ -484,7 +489,7 @@ export function ProjectImportVyAssistCard({
 
           {activeResult.cleanupNotes.length > 0 && (
             <div className="space-y-2" data-testid="project-import-vy-assist-notes">
-              <h5 className="text-xs font-semibold text-muted-foreground">{t('notesHeading')}</h5>
+              <h4 className="text-xs font-semibold text-muted-foreground">{t('notesHeading')}</h4>
               <ul className="space-y-1.5">
                 {activeResult.cleanupNotes.map((note, idx) => (
                   <li
@@ -506,9 +511,9 @@ export function ProjectImportVyAssistCard({
 
           {activeResult.columnMappings.length > 0 && (
             <div className="space-y-2">
-              <h5 className="text-xs font-semibold text-muted-foreground">
+              <h4 className="text-xs font-semibold text-muted-foreground">
                 {t('columnsHeading', { count: String(activeResult.columnMappings.length) })}
-              </h5>
+              </h4>
               <div
                 className="rounded-lg border border-border bg-background/80"
                 data-testid="project-import-vy-assist-columns-table"
@@ -572,9 +577,9 @@ export function ProjectImportVyAssistCard({
 
           {activeResult.statusMappings.length > 0 && (
             <div className="space-y-2">
-              <h5 className="text-xs font-semibold text-muted-foreground">
+              <h4 className="text-xs font-semibold text-muted-foreground">
                 {t('statusesHeading', { count: String(activeResult.statusMappings.length) })}
-              </h5>
+              </h4>
               <div
                 className="rounded-lg border border-border bg-background/80"
                 data-testid="project-import-vy-assist-statuses-table"

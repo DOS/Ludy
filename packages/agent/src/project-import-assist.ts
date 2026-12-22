@@ -288,13 +288,15 @@ function scrubCellForPrompt(raw: string, maxLen: number): { text: string; redact
   const shield = createPiiShield();
   const masked = shield.maskText(text);
   const shieldStats = shield.stats();
-  if (shieldStats.emails > 0 || shieldStats.phones > 0) {
-    redacted += shieldStats.emails + shieldStats.phones;
+  if (shieldStats.emails > 0 || shieldStats.phones > 0 || shieldStats.taxCodes > 0 || shieldStats.bankAccounts > 0) {
+    redacted += shieldStats.emails + shieldStats.phones + shieldStats.taxCodes + shieldStats.bankAccounts;
   }
 
   const normalizedMasked = masked
     .replace(/\[EMAIL_\d+\]/g, '[REDACTED_EMAIL]')
-    .replace(/\[PHONE_\d+\]/g, '[REDACTED_PHONE]');
+    .replace(/\[PHONE_\d+\]/g, '[REDACTED_PHONE]')
+    .replace(/\[TAX_\d+\]/g, '[REDACTED_TAX]')
+    .replace(/\[BANK_\d+\]/g, '[REDACTED_BANK]');
 
   return {
     text: plainLine(escapePromptFences(normalizedMasked), maxLen),
@@ -313,28 +315,30 @@ export function sanitizeProjectImportAssistInput(
 
   const headers: string[] = [];
   const promptHeaders: string[] = [];
+  const keptIndices: number[] = [];
   const seenHeaders = new Set<string>();
   let piiRedactedCount = 0;
 
-  for (const rawHeader of input.headers.slice(0, PROJECT_IMPORT_ASSIST_MAX_HEADERS)) {
-    const cleanedKey = stripInvisibleFormat(stripStealthControls(String(rawHeader ?? ''))).trim().slice(
+  const boundedHeaders = input.headers.slice(0, PROJECT_IMPORT_ASSIST_MAX_HEADERS);
+  for (let i = 0; i < boundedHeaders.length; i += 1) {
+    const cleanedKey = stripInvisibleFormat(stripStealthControls(String(boundedHeaders[i] ?? ''))).trim().slice(
       0,
       PROJECT_IMPORT_ASSIST_MAX_HEADER_CHARS,
     );
     if (!cleanedKey || seenHeaders.has(cleanedKey)) continue;
     seenHeaders.add(cleanedKey);
     headers.push(cleanedKey);
+    keptIndices.push(i);
     const scrubbed = scrubCellForPrompt(cleanedKey, PROJECT_IMPORT_ASSIST_MAX_HEADER_CHARS);
     piiRedactedCount += scrubbed.redacted;
     promptHeaders.push(scrubbed.text || `col_${headers.length}`);
   }
 
-  const colCount = headers.length;
   const sampleRows: string[][] = [];
   for (const rawRow of input.sampleRows.slice(0, PROJECT_IMPORT_ASSIST_MAX_SAMPLE_ROWS)) {
     const row: string[] = [];
-    for (let c = 0; c < colCount; c += 1) {
-      const cell = rawRow[c] ?? '';
+    for (const origIdx of keptIndices) {
+      const cell = rawRow[origIdx] ?? '';
       const scrubbed = scrubCellForPrompt(String(cell), PROJECT_IMPORT_ASSIST_MAX_CELL_CHARS);
       piiRedactedCount += scrubbed.redacted;
       row.push(scrubbed.text);

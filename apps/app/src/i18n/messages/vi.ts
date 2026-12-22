@@ -38723,7 +38723,7 @@ export const vi = {
       runBtn: 'Nhờ {gm} ghép cột & rà soát',
       refreshBtn: 'Gợi ý lại cùng {gm}',
       loadingBtn: '{gm} đang rà soát cột & trạng thái...',
-      idleHint: 'Tệp của bạn đã được phân tích chuẩn hóa ngay trên trình duyệt không tốn AI. Bấm nút bên phải khi muốn {gm} gợi ý ghép cột và trạng thái tùy chỉnh.',
+      idleHint: 'Tệp đã được phân tích chuẩn hóa trên trình duyệt không tốn AI. Bấm nút bên phải khi cần {gm} gợi ý ghép cột và trạng thái tùy chỉnh.',
       surfaceTitle: 'Gợi ý ghép cột & rà soát từ {gm}',
       badgeAi: '{gm} AI',
       badgeDeterministic: 'Ghép chuẩn hóa (không dùng AI)',

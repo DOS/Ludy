@@ -161,8 +161,8 @@ suite('Projects Wave 36D Slice 3: Metered @Vy Import Cleanup & Mapping Assistant
       locale: 'vi' as const,
       headers: ['Đầu việc', 'Tiến độ', 'Deadline', 'Người phụ trách'],
       sampleRows: [
-        ['Thiết kế landing page', 'Đợi khách duyệt', '2026-12-15', 'lan@acme.vn / 0912345678'],
-        ['Triển khai thanh toán', 'Đang làm dở', '2026-12-20', 'minh@acme.vn / +84 987 654 321'],
+        ['Thiết kế landing page', 'Đợi khách duyệt', '2026-12-15', 'lan@acme.test / 0912345678'],
+        ['Triển khai thanh toán', 'Đang làm dở', '2026-12-20', 'minh@acme.test / +84 987 654 321'],
       ],
       distinctStatuses: ['Đợi khách duyệt', 'Đang làm dở'],
       duplicateCount: 1,
@@ -216,9 +216,8 @@ suite('Projects Wave 36D Slice 3: Metered @Vy Import Cleanup & Mapping Assistant
     let modelCalls = 0;
 
     const testMeter: AiMeter = {
-      check: async ({ feature }) => {
+      admit: async ({ feature }) => {
         meteredFeatures.push(feature);
-        return { allowed: true };
       },
       record: async () => undefined,
     };
@@ -255,7 +254,7 @@ suite('Projects Wave 36D Slice 3: Metered @Vy Import Cleanup & Mapping Assistant
       },
     );
 
-    const budget = new DraftBudget(10, 60_000, 1);
+    const budget = new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 30 });
     const ai = projectImportAssistAi({ projectImportAssist: reader.projectImportAssist.bind(reader) }, budget);
 
     // 3a. Viewer short-circuits to deterministic fallback with ZERO AI calls & ZERO meter checks.
@@ -283,8 +282,8 @@ suite('Projects Wave 36D Slice 3: Metered @Vy Import Cleanup & Mapping Assistant
     expect(memberRes.piiRedactedCount).toBeGreaterThanOrEqual(4);
     expect(modelCalls).toBe(1);
     expect(meteredFeatures).toEqual(['projects.import_assist']);
-    expect(seenPrompts[0]).not.toContain('lan@acme.vn');
-    expect(seenPrompts[0]).not.toContain('minh@acme.vn');
+    expect(seenPrompts[0]).not.toContain('lan@acme.test');
+    expect(seenPrompts[0]).not.toContain('minh@acme.test');
     expect(seenPrompts[0]).not.toContain('0912345678');
     expect(seenPrompts[0]).not.toContain('987 654 321');
     expect(seenPrompts[0]).toContain('[REDACTED_EMAIL]');
@@ -326,8 +325,8 @@ suite('Projects Wave 36D Slice 3: Metered @Vy Import Cleanup & Mapping Assistant
     expect(modelCalls).toBe(1);
 
     const exhaustedMeter: AiMeter = {
-      check: async () => {
-        throw new AiBudgetExhaustedError('projects.import_assist');
+      admit: async () => {
+        throw new AiBudgetExhaustedError('module', null);
       },
       record: async () => undefined,
     };
@@ -341,17 +340,23 @@ suite('Projects Wave 36D Slice 3: Metered @Vy Import Cleanup & Mapping Assistant
     expect(meterBudgetRes.source).toBe('deterministic');
     expect(meterBudgetRes.aiState).toBe('budget');
 
-    // 7. Busy short-circuit when rate limit is saturated
-    const busyBudget = new DraftBudget(0, 60_000, 1);
-    const busyRes = await prepareProjectImportAssist(
-      projectImportAssistAi({ projectImportAssist: reader.projectImportAssist.bind(reader) }, busyBudget),
-      orgId,
-      member.userId,
-      memberSource,
-      { meter: testMeter },
-    );
-    expect(busyRes.source).toBe('deterministic');
-    expect(busyRes.aiState).toBe('busy');
+    // 7. Busy short-circuit when an in-flight ticket is already held for the user
+    const busyBudget = new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 30 });
+    const heldTicket = busyBudget.take(orgId, member.userId);
+    expect(heldTicket.allowed).toBe(true);
+    try {
+      const busyRes = await prepareProjectImportAssist(
+        projectImportAssistAi({ projectImportAssist: reader.projectImportAssist.bind(reader) }, busyBudget),
+        orgId,
+        member.userId,
+        memberSource,
+        { meter: testMeter },
+      );
+      expect(busyRes.source).toBe('deterministic');
+      expect(busyRes.aiState).toBe('busy');
+    } finally {
+      if (heldTicket.allowed) heldTicket.release();
+    }
 
     // 8. Poisoned model output fails closed to 'refused' deterministic fallback
     const poisonedReader = new InboxReader(
@@ -374,7 +379,7 @@ suite('Projects Wave 36D Slice 3: Metered @Vy Import Cleanup & Mapping Assistant
     const refusedRes = await prepareProjectImportAssist(
       projectImportAssistAi(
         { projectImportAssist: poisonedReader.projectImportAssist.bind(poisonedReader) },
-        new DraftBudget(10, 60_000, 1),
+        new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 30 }),
       ),
       orgId,
       member.userId,

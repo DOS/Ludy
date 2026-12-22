@@ -41,10 +41,8 @@ export const projectImportAssistSource = defineQuery({
     // Reject non-human/non-user actors (bot/agent/MCP/extension) so only signed-in human org members invoke.
     userOf(ctx.actor);
 
-    const [vyAccess, aiMeta] = await Promise.all([
-      checkProjectsVyAccess(ctx, { requireNotes: false }),
-      loadProjectsAiMeta(ctx.trx, ctx.orgId),
-    ]);
+    const vyAccess = await checkProjectsVyAccess(ctx, { requireNotes: false });
+    const aiMeta = await loadProjectsAiMeta(ctx.trx, ctx.orgId);
 
     // Viewers (and members without vy.use) get aiAllowed=false so the kernel orchestrator
     // returns 100% deterministic VI/EN alias mapping with ZERO AI token spend.
@@ -55,17 +53,24 @@ export const projectImportAssistSource = defineQuery({
     const locale: 'vi' | 'en' = input.locale ?? 'vi';
     const format: ProjectImportAssistFormat = input.format ?? 'unknown';
 
-    const headers = input.headers
-      .slice(0, PROJECT_IMPORT_ASSIST_HEADERS_MAX)
-      .map((h) => h.trim().slice(0, PROJECT_IMPORT_ASSIST_HEADER_CHARS_MAX))
-      .filter((h) => h.length > 0);
+    const headers: string[] = [];
+    const keptIndices: number[] = [];
+    const seenHeaders = new Set<string>();
+    const boundedHeaders = input.headers.slice(0, PROJECT_IMPORT_ASSIST_HEADERS_MAX);
+    for (let i = 0; i < boundedHeaders.length; i += 1) {
+      const clean = (boundedHeaders[i] ?? '').trim().slice(0, PROJECT_IMPORT_ASSIST_HEADER_CHARS_MAX);
+      if (!clean || seenHeaders.has(clean)) continue;
+      seenHeaders.add(clean);
+      headers.push(clean);
+      keptIndices.push(i);
+    }
 
     const sampleRows = (input.sampleRows ?? [])
       .slice(0, PROJECT_IMPORT_ASSIST_SAMPLE_ROWS_MAX)
       .map((row) =>
-        row
-          .slice(0, headers.length)
-          .map((cell) => cell.slice(0, PROJECT_IMPORT_ASSIST_CELL_CHARS_MAX)),
+        keptIndices.map((origIdx) =>
+          (row[origIdx] ?? '').slice(0, PROJECT_IMPORT_ASSIST_CELL_CHARS_MAX),
+        ),
       );
 
     const distinctStatuses = (input.distinctStatuses ?? [])

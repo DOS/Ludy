@@ -38,7 +38,7 @@ function makeInput(
         'Đợi khách duyệt',
         '2026-12-15',
         'Cao',
-        'lan.nguyen@acme.vn / 0912345678',
+        'lan.nguyen@acme.test / 0912345678',
         'REF-01',
       ],
       [
@@ -46,7 +46,7 @@ function makeInput(
         'Đang làm dở',
         '2026-12-20',
         'Khẩn',
-        'minh.tran@acme.vn / +84 987 654 321',
+        'minh.tran@acme.test / +84 987 654 321',
         'REF-02',
       ],
     ],
@@ -151,12 +151,12 @@ describe('Project Import Cleanup & Smart Mapping Assistant (@Vy, #11628)', () =>
 
   it('caps headers/samples/statuses and strips all emails, phones, URLs, and UUIDs before prompting', () => {
     const oversizedHeaders = Array.from({ length: 40 }, (_, i) =>
-      i === 0 ? 'owner@secret.vn' : `Header ${i}`,
+      i === 0 ? 'owner@secret.example' : `Header ${i}`,
     );
     const oversizedRows = Array.from({ length: 9 }, (_, r) =>
       Array.from({ length: 40 }, (_, c) =>
         c === 0
-          ? `user${r}@company.vn 0912345678 +1-555-234-5678 https://evil.test/x 11111111-1111-4111-8111-111111111111`
+          ? `user${r}@company.example 0912345678 +1-555-234-5678 https://evil.test/x 11111111-1111-4111-8111-111111111111`
           : `val-${r}-${c}`,
       ),
     );
@@ -178,8 +178,8 @@ describe('Project Import Cleanup & Smart Mapping Assistant (@Vy, #11628)', () =>
     const prompt = projectImportAssistPrompt(sanitized);
     expect(prompt).toContain('<<<');
     expect(prompt).toContain('>>>');
-    expect(prompt).not.toContain('owner@secret.vn');
-    expect(prompt).not.toContain('@company.vn');
+    expect(prompt).not.toContain('owner@secret.example');
+    expect(prompt).not.toContain('@company.example');
     expect(prompt).not.toContain('0912345678');
     expect(prompt).not.toContain('555-234-5678');
     expect(prompt).not.toContain('https://evil.test');
@@ -215,14 +215,14 @@ describe('Project Import Cleanup & Smart Mapping Assistant (@Vy, #11628)', () =>
     }
   });
 
-  it('infers assignee column from redacted emails and due_date from ISO dates even with generic headers', () => {
+  it('infers assignee column from redacted emails and due_date from ISO dates even with generic or blank leading headers', () => {
     const det = buildDeterministicProjectImportAssist(
       makeInput({
         locale: 'en',
-        headers: ['Task Name', 'Col A', 'Col B'],
+        headers: ['', 'Task Name', 'Task Name', 'Col A', 'Col B'],
         sampleRows: [
-          ['Build login page', 'dev@company.vn', '2026-12-30'],
-          ['Write unit tests', 'qa@company.vn', '2026-12-31'],
+          ['ignored-0', 'Build login page', 'dup-col', 'dev@company.example', '2026-12-30'],
+          ['ignored-1', 'Write unit tests', 'dup-col', 'qa@company.example', '2026-12-31'],
         ],
         distinctStatuses: [],
         duplicateCount: 0,
@@ -230,6 +230,7 @@ describe('Project Import Cleanup & Smart Mapping Assistant (@Vy, #11628)', () =>
       }),
     );
     const colMap = Object.fromEntries(det.columnMappings.map((c) => [c.header, c.field]));
+    expect(Object.keys(colMap)).toEqual(['Task Name', 'Col A', 'Col B']);
     expect(colMap['Task Name']).toBe('title');
     expect(colMap['Col A']).toBe('assignee');
     expect(colMap['Col B']).toBe('due_date');
@@ -308,7 +309,7 @@ describe('Project Import Cleanup & Smart Mapping Assistant (@Vy, #11628)', () =>
     // Email leak in summary or reason
     expect(
       verifyProjectImportAssistOutput(
-        { ...clean, summary: 'Gửi xác nhận cho lan.nguyen@acme.vn trước khi nhập.' },
+        { ...clean, summary: 'Gửi xác nhận cho lan.nguyen@acme.test trước khi nhập.' },
         input,
       ),
     ).toBeNull();
@@ -431,7 +432,7 @@ describe('Project Import Cleanup & Smart Mapping Assistant (@Vy, #11628)', () =>
 
     const budgetOut = await runProjectImportAssist(input, {
       generate: async () => {
-        throw new AiBudgetExhaustedError('projects.import_assist');
+        throw new AiBudgetExhaustedError('module', null);
       },
     });
     expect(budgetOut.source).toBe('deterministic');
@@ -449,7 +450,7 @@ describe('Project Import Cleanup & Smart Mapping Assistant (@Vy, #11628)', () =>
       generate: async () => ({
         output: {
           ...makeCleanAiOutput(),
-          summary: 'Đã tự động nhập dữ liệu cho lan@acme.vn tại https://evil.invalid.',
+          summary: 'Đã tự động nhập dữ liệu cho lan@acme.test tại https://evil.invalid.',
         },
       }),
     });

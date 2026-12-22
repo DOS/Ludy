@@ -66,6 +66,14 @@ vi.mock('../src/lib/api.ts', async () => {
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
         if (prop === 'call') return (input: unknown) => invoke(path.join('.'), input);
+        if (prop === 'queryOptions') {
+          return (opts?: { input?: unknown }) => ({
+            queryKey: [...path, opts?.input ?? null],
+            queryFn: () =>
+              Promise.resolve(state.client.getQueryData([...path, opts?.input ?? null]) ?? null),
+            enabled: false,
+          });
+        }
         if (prop === 'mutationOptions') {
           return (opts: Record<string, unknown> = {}) => ({
             ...opts,
@@ -241,8 +249,8 @@ describe('ProjectImportVyAssistCard UI & i18n (#11628)', () => {
     expect(agentsRouteSrc).toContain("'projects_import_assist'");
   });
 
-  it('redacts emails, phones, URLs, and UUIDs client-side while preserving dates and capping bounds', () => {
-    expect(redactImportSampleCell('lan.nguyen@acme.vn / 0912345678')).toBe(
+  it('redacts emails, phones, URLs, and UUIDs client-side while preserving dates, column alignment, and capping bounds', () => {
+    expect(redactImportSampleCell('lan.nguyen@acme.test / 0912345678')).toBe(
       '[REDACTED_EMAIL] / [REDACTED_PHONE]',
     );
     expect(redactImportSampleCell('2026-12-31')).toBe('2026-12-31');
@@ -251,14 +259,16 @@ describe('ProjectImportVyAssistCard UI & i18n (#11628)', () => {
     expect(normalizeImportAssistFormat('excel')).toBe('xlsx');
 
     const sanitized = sanitizeImportSamplesForVy({
-      headers: Array.from({ length: 40 }, (_, i) => `Col ${i}`),
-      sampleRows: Array.from({ length: 10 }, () => ['alice@test.vn', '+84 912 345 678']),
+      headers: ['', ...Array.from({ length: 40 }, (_, i) => `Col ${i}`)],
+      sampleRows: Array.from({ length: 10 }, () => ['skip-me', 'alice@example.com', '+84 912 345 678']),
       distinctStatuses: Array.from({ length: 40 }, (_, i) => `St ${i}`),
     });
-    expect(sanitized.headers).toHaveLength(30);
+    expect(sanitized.headers).toHaveLength(29);
     expect(sanitized.sampleRows).toHaveLength(5);
+    expect(sanitized.sampleRows[0]?.[0]).toBe('[REDACTED_EMAIL]');
+    expect(sanitized.sampleRows[0]?.[1]).toBe('[REDACTED_PHONE]');
     expect(sanitized.distinctStatuses).toHaveLength(30);
-    expect(JSON.stringify(sanitized.sampleRows)).not.toContain('alice@test.vn');
+    expect(JSON.stringify(sanitized.sampleRows)).not.toContain('alice@example.com');
     expect(JSON.stringify(sanitized.sampleRows)).not.toContain('912 345 678');
   });
 
@@ -310,9 +320,11 @@ describe('ProjectImportVyAssistCard UI & i18n (#11628)', () => {
   });
 
   it('does NOT auto-spend on mount, redacts emails before RPC, and applies mappings ONLY on explicit Apply click', async () => {
-    domHarness.installScopedDom();
-    const container = new FakeDomNode('div');
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
     const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
 
     const appliedPatches: Array<unknown> = [];
     state.mutationHandlers.set('projects.importAssist.vySuggest', async () => SAMPLE_AI_RESULT);
@@ -325,7 +337,7 @@ describe('ProjectImportVyAssistCard UI & i18n (#11628)', () => {
               format="csv"
               headers={['Đầu việc', 'Tiến độ', 'Người phụ trách']}
               sampleRows={[
-                ['Việc 1', 'Đợi khách duyệt', 'secret.person@acme.vn / 0912345678'],
+                ['Việc 1', 'Đợi khách duyệt', 'secret.person@acme.test / 0912345678'],
               ]}
               distinctStatuses={['Đợi khách duyệt', 'Đang làm dở']}
               duplicateCount={1}
@@ -347,14 +359,14 @@ describe('ProjectImportVyAssistCard UI & i18n (#11628)', () => {
     expect(runBtn).not.toBeNull();
 
     await act(async () => {
-      runBtn!.dispatchEvent({ type: 'click', bubbles: true });
+      runBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
       await Promise.resolve();
     });
 
     expect(state.mutationCalls).toHaveLength(1);
     expect(state.mutationCalls[0]?.route).toBe('projects.importAssist.vySuggest');
     const sentJson = JSON.stringify(state.mutationCalls[0]?.input);
-    expect(sentJson).not.toContain('secret.person@acme.vn');
+    expect(sentJson).not.toContain('secret.person@acme.test');
     expect(sentJson).not.toContain('0912345678');
     expect(sentJson).toContain('[REDACTED_EMAIL]');
 
@@ -364,7 +376,7 @@ describe('ProjectImportVyAssistCard UI & i18n (#11628)', () => {
     const applyBtn = findByTestId(container, 'project-import-vy-assist-apply');
     expect(applyBtn).not.toBeNull();
     await act(async () => {
-      applyBtn!.dispatchEvent({ type: 'click', bubbles: true });
+      applyBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
 
     expect(appliedPatches).toHaveLength(1);
@@ -387,9 +399,11 @@ describe('ProjectImportVyAssistCard UI & i18n (#11628)', () => {
   });
 
   it('discards stale in-flight responses across org switch, cache-epoch bump, and importSessionKey change', async () => {
-    domHarness.installScopedDom();
-    const container = new FakeDomNode('div');
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
     const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
 
     const deferredOrg = createDeferred<ProjectImportAssistResult>();
     state.mutationHandlers.set('projects.importAssist.vySuggest', () => deferredOrg.promise);
@@ -420,7 +434,7 @@ describe('ProjectImportVyAssistCard UI & i18n (#11628)', () => {
     // 1. Org switch while in flight
     const runBtn1 = findByTestId(container, 'project-import-vy-assist-run')!;
     await act(async () => {
-      runBtn1.dispatchEvent({ type: 'click', bubbles: true });
+      runBtn1.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
     state.currentOrg = 'org-b';
     await act(async () => {
@@ -436,7 +450,9 @@ describe('ProjectImportVyAssistCard UI & i18n (#11628)', () => {
     await act(async () => {
       findByTestId(container, 'project-import-vy-assist-run')!.dispatchEvent({
         type: 'click',
+        button: 0,
         bubbles: true,
+        cancelable: true,
       });
     });
     bumpCacheEpoch(state.client);
@@ -452,7 +468,9 @@ describe('ProjectImportVyAssistCard UI & i18n (#11628)', () => {
     await act(async () => {
       findByTestId(container, 'project-import-vy-assist-run')!.dispatchEvent({
         type: 'click',
+        button: 0,
         bubbles: true,
+        cancelable: true,
       });
     });
     await act(async () => {
