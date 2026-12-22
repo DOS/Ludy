@@ -9,7 +9,6 @@ import {
   PROJECT_BUDGET_LINE_AMOUNT_MAX,
   PROJECT_BUDGET_LINE_CATEGORIES_CONTRACT,
   auditValue,
-  computeProjectMarginSummaryFromTotals,
   tableWrite,
   zProjectBudgetLineBatchAssignInput,
   zProjectBudgetLineBulkUpsertInput,
@@ -37,7 +36,7 @@ import {
   type ProjectBudgetUnallocatedBucket,
   type ProjectBudgetVarianceTotals,
 } from '@ludy/kernel-contract';
-import { Decimal, money } from '@ludy/l10n-vn';
+import { Decimal, computeProjectMarginSummaryFromTotals, money } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { loadExpenseProject, toIso } from './expenses.ts';
 import { projectsManifest } from './manifest.ts';
@@ -1563,7 +1562,7 @@ export const projectBudgetLineBulkUpsert = defineCommand({
             : item.plannedAmount;
         const plannedAmountChanged = !money(item.plannedAmount).equals(money(match.planned_amount));
         const clearStaleQtyRate =
-          plannedAmountChanged && !item.hasPlannedQuantity && !item.hasPlannedUnitRate;
+          plannedAmountChanged && (!item.hasPlannedQuantity || !item.hasPlannedUnitRate);
         await ctx.trx
           .updateTable('ludy_projects.project_budget_line')
           .set({

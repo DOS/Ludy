@@ -235,7 +235,7 @@ describe('personal-data registry: projects (#2591)', () => {
   });
 
   it('registers every personal-data column of ludy_projects for erasure', () => {
-    expect(personal.length).toBe(127);
+    expect(personal.length).toBe(129);
     expect(personal).toEqual(
       expect.arrayContaining([
         'ludy_projects.portal_notification.recipient_masked',
