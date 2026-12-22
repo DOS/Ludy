@@ -44262,7 +44262,7 @@ export const en = {
       ORDER_CANCELLED: 'This order is cancelled, so no invoice is made from it.',
       ORDER_ALREADY_CANCELLED: 'This order is already cancelled.',
       ORDER_DELIVERED: 'This order has been delivered, so it cannot be cancelled.',
-      ORDER_INVOICED: 'This order already has an issued e-invoice; create an adjustment or replacement invoice in Accounting before cancelling.',
+      ORDER_INVOICED: 'This order already has an issued e-invoice and cannot be cancelled; create an adjustment or replacement invoice in Accounting instead.',
       ORDER_HAS_INVOICE_DRAFT: 'This order has an e-invoice draft in Accounting; delete or resolve the draft before cancelling.',
       ORDER_LINE_NOT_FOUND: 'This order has no such line.',
       ORDER_LINE_NOT_DELIVERABLE: 'A note line has no goods to deliver.',

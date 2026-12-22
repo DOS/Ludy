@@ -44287,7 +44287,7 @@ export const vi = {
       ORDER_CANCELLED: 'Đơn hàng đã hủy nên không lập hóa đơn được',
       ORDER_ALREADY_CANCELLED: 'Đơn hàng này đã hủy',
       ORDER_DELIVERED: 'Đơn hàng đã giao hàng nên không hủy được',
-      ORDER_INVOICED: 'Đơn hàng đã có hóa đơn điện tử phát hành, cần lập hóa đơn điều chỉnh hoặc thay thế bên Kế toán trước khi hủy',
+      ORDER_INVOICED: 'Đơn hàng đã có hóa đơn điện tử phát hành nên không thể hủy; hãy lập hóa đơn điều chỉnh hoặc thay thế bên Kế toán',
       ORDER_HAS_INVOICE_DRAFT: 'Đơn hàng đang có nháp hóa đơn bên Kế toán, cần xóa hoặc xử lý nháp hóa đơn trước khi hủy',
       ORDER_LINE_NOT_FOUND: 'Đơn hàng không có dòng này',
       ORDER_LINE_NOT_DELIVERABLE: 'Dòng ghi chú không có hàng để giao',

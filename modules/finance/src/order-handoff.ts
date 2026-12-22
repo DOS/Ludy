@@ -102,19 +102,10 @@ export const einvoiceDraftFromOrder = defineCommand({
     }
     const entity = await resolveLegalEntity(ctx, handoff.legalEntityId);
     // Serialize with crm.sales_order.cancel (#8198, ADR-0050 A7) before writing draft rows so a concurrent cancel and
-    // fresh draft cannot both succeed, and verify the real CRM order is still confirmed under the same legal entity.
+    // fresh draft cannot both succeed, and verify the real CRM order exists and is still confirmed under the same legal entity.
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`crm.sales_order.einvoice:${ctx.orgId.toLowerCase()}:${handoff.orderId.toLowerCase()}`}, 0))`.execute(ctx.trx);
     if (ctx.installed('crm') && (!ctx.appEnabled || (await ctx.appEnabled('crm')))) {
-      let orderLookup: { status: 'ok'; value: SalesOrder } | { status: 'not_installed'; module: string };
-      try {
-        orderLookup = await ctx.query<SalesOrder>('crm.sales_order.get', { orderId: handoff.orderId });
-      } catch (error) {
-        if (error instanceof DomainError && error.code === 'ORDER_NOT_FOUND') {
-          orderLookup = { status: 'not_installed', module: 'crm' };
-        } else {
-          throw error;
-        }
-      }
+      const orderLookup = await ctx.query<SalesOrder>('crm.sales_order.get', { orderId: handoff.orderId });
       if (orderLookup.status === 'ok') {
         if (orderLookup.value.status !== 'confirmed') {
           throw new DomainError('ORDER_CANCELLED', 409, 'Đơn hàng đã hủy nên không lập hóa đơn được');
