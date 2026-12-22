@@ -597,8 +597,9 @@ describe('MeetingsOrgTemplatesTab hardening (#11722)', () => {
       expect(refetch).not.toHaveBeenCalled();
 
       resetHooks();
-      const tree = renderTab(makeProps({ query: makeQuery(undefined, { isError: true }) }));
-      expect(() => press(tree, stubComponents.SecondaryButton, RETRY)).not.toThrow();
+      const props = makeProps({ query: makeQuery(undefined, { isError: true }) });
+      press(renderTab(props), stubComponents.SecondaryButton, RETRY);
+      expect(findButton(renderTab(props), stubComponents.SecondaryButton, RETRY).props.busy).toBe(false);
     });
 
     it('hides stale cards on error and keeps Retry outside the danger banner', () => {
