@@ -12801,6 +12801,12 @@ export function createRpcHandler(
           return runtime.execute('email.sequence.resume', rest, { actor, orgId, idempotencyKey });
         }),
       ),
+      enrollSequence: os.email.enrollSequence.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.sequence.enroll', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
       stopSequenceEnrollment: os.email.stopSequenceEnrollment.handler(({ context, input }) =>
         inEmail(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;

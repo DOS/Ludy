@@ -356,11 +356,12 @@
       },
       "inputProperties": [
         "limit",
-        "status"
+        "status",
+        "triggerKind"
       ],
       "required": [],
-      "inputSchemaSha256": "f3248bb21200a61817a9e9117ef16e0a7e96f1ad74e6ec566b5bb73f939637a3",
-      "outputSchemaSha256": "09114338abc0fdfa2d3b042cec3d050cd2c66d4ed8070edc0cc459a50004a61b"
+      "inputSchemaSha256": "8c1a59c236ea3324396862e87d426798ef10890b730225e405cc53fabab293a1",
+      "outputSchemaSha256": "01669039e3a4f920847ae6413644502f727f649533d6d6555e61566e9648d493"
     },
     {
       "name": "ludy_email_templates",
@@ -2373,6 +2374,7 @@
         "stopOnReply",
         "stopOnUnsubscribe",
         "topicId",
+        "triggerConfig",
         "triggerKind",
         "utmCampaign",
         "utmContent",
@@ -2385,7 +2387,7 @@
         "steps",
         "topicId"
       ],
-      "inputSchemaSha256": "08d485d6510f27cbc6112c97791562c2a33e029eaced61b7d82c68cf5218be64",
+      "inputSchemaSha256": "2942cdb4b17b3ced5969fd35a75470c8e76264f8fef5023d031bfe333e70a303",
       "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
     },
     {
@@ -2419,11 +2421,12 @@
       },
       "inputProperties": [
         "limit",
-        "status"
+        "status",
+        "triggerKind"
       ],
       "required": [],
-      "inputSchemaSha256": "f3248bb21200a61817a9e9117ef16e0a7e96f1ad74e6ec566b5bb73f939637a3",
-      "outputSchemaSha256": "09114338abc0fdfa2d3b042cec3d050cd2c66d4ed8070edc0cc459a50004a61b"
+      "inputSchemaSha256": "8c1a59c236ea3324396862e87d426798ef10890b730225e405cc53fabab293a1",
+      "outputSchemaSha256": "01669039e3a4f920847ae6413644502f727f649533d6d6555e61566e9648d493"
     },
     {
       "name": "ludy_email_template_draft_save",

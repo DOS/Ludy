@@ -16,6 +16,7 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
 import { assertDealOwnersNotLockedByOrder, assertOwner, lockPipeline } from './deals.ts';
+import { triggerEmailSequencesForCrm } from './email-sequence-trigger.ts';
 import { closeNextSteps } from './next-steps.ts';
 
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -238,6 +239,17 @@ export const dealBulkUpdate = defineCommand({
           await ctx.activity('kernel.party', d.party_id, activityKind, activitySummary);
           if (stageKind === 'won' && d.referred_by_party_id !== null && d.referral_won_at === null) {
             await ctx.activity('kernel.party', d.referred_by_party_id, REFERRAL_WON_ACTIVITY_KIND, 'Cơ hội được giới thiệu đã thắng');
+          }
+        }
+
+        if (stageKind === 'won' || stageKind === 'lost') {
+          const triggeredPartyIds = [...new Set(stageChangedDeals.map((d) => d.party_id))];
+          if (triggeredPartyIds.length > 0) {
+            await triggerEmailSequencesForCrm(ctx, {
+              triggerKind: stageKind === 'won' ? 'deal_won' : 'deal_lost',
+              partyIds: triggeredPartyIds,
+              stageId: stage.id,
+            });
           }
         }
       }

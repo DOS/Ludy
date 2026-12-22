@@ -64,7 +64,7 @@ const KIND_KEYS = [
   'ads_schedule_shorten',
   'ads_manage_cancel',
 ] as const;
-const FIELD_KEYS = ['body', 'conversationId', 'lastSeenSeq', 'draftId', 'savedReplyId', 'messageId', 'hidden', 'quoteId', 'version', 'via', 'acceptedOn', 'acceptedVia', 'to', 'eventTypeId', 'partyId', 'topicId', 'bookingId', 'startsAt', 'note', 'timeZone', 'postId', 'variantIds', 'at', 'queue', 'slotAt', 'times', 'launchId', 'slot', 'dailyBudget', 'endOn', 'changeId', 'title', 'assigneePositionId', 'due', 'sendAt', 'orderId', 'lineNo', 'deliveredOn', 'reason', 'shipmentId', 'noticeType', 'idempotencyKey', 'quotedFeeVnd', 'codAmountVnd', 'weightGrams', 'serviceTypeId', 'recipientName', 'recipientPhone', 'recipientAddress', 'toDistrictId', 'toWardCode', 'email', 'phone', 'broadcastId', 'revision', 'occasion', 'on', 'postIds', 'notes', 'ideas', 'slug', 'durationMin', 'minNoticeMin', 'horizonDays', 'locationKind', 'locationValue', 'description', 'campaignId', 'sequenceId', 'detector', 'name', 'triggerKind', 'stopOnReply', 'stopOnUnsubscribe', 'utmEnabled', 'utmSource', 'utmMedium', 'utmCampaign', 'utmContent', 'steps'] as const;
+const FIELD_KEYS = ['body', 'conversationId', 'lastSeenSeq', 'draftId', 'savedReplyId', 'messageId', 'hidden', 'quoteId', 'version', 'via', 'acceptedOn', 'acceptedVia', 'to', 'eventTypeId', 'partyId', 'topicId', 'bookingId', 'startsAt', 'note', 'timeZone', 'postId', 'variantIds', 'at', 'queue', 'slotAt', 'times', 'launchId', 'slot', 'dailyBudget', 'endOn', 'changeId', 'title', 'assigneePositionId', 'due', 'sendAt', 'orderId', 'lineNo', 'deliveredOn', 'reason', 'shipmentId', 'noticeType', 'idempotencyKey', 'quotedFeeVnd', 'codAmountVnd', 'weightGrams', 'serviceTypeId', 'recipientName', 'recipientPhone', 'recipientAddress', 'toDistrictId', 'toWardCode', 'email', 'phone', 'broadcastId', 'revision', 'occasion', 'on', 'postIds', 'notes', 'ideas', 'slug', 'durationMin', 'minNoticeMin', 'horizonDays', 'locationKind', 'locationValue', 'description', 'campaignId', 'sequenceId', 'detector', 'name', 'triggerKind', 'triggerConfig', 'stopOnReply', 'stopOnUnsubscribe', 'utmEnabled', 'utmSource', 'utmMedium', 'utmCampaign', 'utmContent', 'steps'] as const;
 // A time the AI wrote as an ISO instant is shown in the reader's own clock beside what was written, so 09:00Z is not read as 09:00 in Vietnam.
 const TIME_KEYS = ['startsAt', 'at', 'slotAt', 'due', 'sendAt'] as const;
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
@@ -262,7 +262,16 @@ export function EngageProposalCard({ engage, kind, status, superseded = false, c
   };
   const fieldValue = (f: { key: string; value: string }): string => {
     if (f.key === 'detector' && (f.value === 'keyword' || f.value === 'ai')) return t(`engageAboutValue.suppression_detector_${f.value}`);
-    if (f.key === 'triggerKind' && f.value === 'topic_subscribed') return t('engageAboutValue.sequence_trigger_topic_subscribed');
+    if (
+      f.key === 'triggerKind' &&
+      (f.value === 'topic_subscribed' ||
+        f.value === 'tag_added' ||
+        f.value === 'deal_won' ||
+        f.value === 'deal_lost' ||
+        f.value === 'manual_api')
+    ) {
+      return t(`engageAboutValue.sequence_trigger_${f.value}`);
+    }
     if ((TIME_KEYS as readonly string[]).includes(f.key) && ISO_INSTANT.test(f.value)) return `${fmt.dateTime(f.value)} (${f.value})`;
     // The channels of a post: a count beside the names the about block lists, so a list the names do not match is seen, never a row of UUIDs.
     if (f.key === 'variantIds' && aboutLabels.has('channels') && isIdList(f.value)) return t('engageField.variantCount', { count: (JSON.parse(f.value) as unknown[]).length });

@@ -29,6 +29,7 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { money, type DecimalValue } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { triggerEmailSequencesForCrm } from './email-sequence-trigger.ts';
 import { DEFAULT_CRM_CURRENCY, loadOrgBaseCurrency } from './org-currency.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -385,12 +386,20 @@ export const partyProfileSet = defineCommand({
     const targetOwnerUserId: string | null = hasOwner ? (input.targetOwnerUserId ?? null) : null;
     const targetNotes = hasNotes ? normalizeTargetNotes(input.targetNotes) : null;
     let normalizedTags: string[] = [];
+    let existingTagKeys = new Set<string>();
     if (hasTags) {
       const parsed = normalizePartyTags(input.tags ?? []);
       if (parsed === null) {
         throw new DomainError('PARTY_TAG_INVALID', 422, 'Thẻ không hợp lệ (tối đa 50 ký tự, không chứa ký tự điều khiển)');
       }
       normalizedTags = parsed;
+      const existingProfile = await sql<{ tags: string[] | null }>`
+        SELECT pp.tags
+        FROM ludy_crm.party_profile pp
+        WHERE pp.org_id = ${ctx.orgId}::uuid AND pp.party_id = ${partyId}::uuid
+        LIMIT 1
+      `.execute(ctx.trx);
+      existingTagKeys = new Set((existingProfile.rows[0]?.tags ?? []).map((t) => t.toLowerCase()));
     }
     if (targetOwnerUserId !== null) await assertOrgMember(ctx, targetOwnerUserId);
 
@@ -422,6 +431,16 @@ export const partyProfileSet = defineCommand({
     `.execute(ctx.trx);
 
     const saved = res.rows[0]!;
+    if (hasTags) {
+      const addedTags = normalizedTags.filter((t) => !existingTagKeys.has(t.toLowerCase()));
+      if (addedTags.length > 0) {
+        await triggerEmailSequencesForCrm(ctx, {
+          triggerKind: 'tag_added',
+          partyIds: [partyId],
+          tags: addedTags,
+        });
+      }
+    }
     ctx.audit({ profileId: saved.id, partyId, lifecycleStage: saved.lifecycle_stage, targetTier: saved.target_tier });
     return partyProfileView(saved);
   },
