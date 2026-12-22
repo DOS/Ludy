@@ -235,6 +235,11 @@ const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = 
   ['Có 1 nghĩa vụ xuất hóa đơn đâu có quá hạn.', [OBLIGATION_TASK_1]],
   ['Có 1 nghĩa vụ xuất hóa đơn, chưa hề quá hạn.', [OBLIGATION_TASK_1]],
   ['Có 1 nghĩa vụ xuất hóa đơn và không quá hạn.', [OBLIGATION_TASK_1]],
+  // a symbol or a question mark after the state is no plain window either: the raw text from the figure holds only letters, blanks and one trailing "." or "!"
+  ['Có 1 nghĩa vụ xuất hóa đơn quá hạn ✗.', [OBLIGATION_TASK_1]],
+  ['Có 1 nghĩa vụ xuất hóa đơn quá hạn?', [OBLIGATION_TASK_1]],
+  ['Có 1 nghĩa vụ xuất hóa đơn quá hạn…', [OBLIGATION_TASK_1]],
+  ['Có 1 nghĩa vụ xuất hóa đơn ✗ quá hạn.', [OBLIGATION_TASK_1]],
   // a count of people with a tail that is not on the list is not held by the number that a title writes ("Hợp đồng 2 bên ...", #11547)
   ['Có 2 người sẽ ký.', [SIGN_FREE]],
   ['Có 2 bên sẽ ký.', [SIGN_FREE]],

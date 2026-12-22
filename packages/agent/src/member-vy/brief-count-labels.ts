@@ -327,7 +327,7 @@ function plainNounWindow(tokens: readonly Token[], from: number, restEmpty: bool
   // Nothing may follow this clause in the sentence (the caller splits a sentence at its marks and passes whether the rest is empty).
   if (!restEmpty) return false;
   let end = tokens.length;
-  while (end > from && /^[.!?]$/u.test(tokens[end - 1]!.raw)) end -= 1;
+  while (end > from && /^[.!]$/u.test(tokens[end - 1]!.raw)) end -= 1;
   const matches = (words: readonly string[], at: number): boolean => words.every((word, k) => at + k < end && !tokens[at + k]!.figure && tokens[at + k]!.raw.normalize('NFC') === word);
   let states = 0;
   let at = from;
@@ -469,6 +469,7 @@ function afterTitleHead(tokens: readonly Token[], at: number): boolean {
 
 /** The counts of one clause of a sentence (dates already taken out), each with every class its wordings give it, ['unknown'] when no wording is on the list. `restEmpty`: no other clause follows it in the sentence (see `plainNounWindow`). Linear in the clause. */
 export function sentenceCountsOf(clause: string, restEmpty = false): SentenceCount[] {
+  const text = clause.normalize('NFKC');
   const tokens = tokensOf(clause);
   const out: SentenceCount[] = [];
   const taken = new Set<number>();
@@ -492,7 +493,9 @@ export function sentenceCountsOf(clause: string, restEmpty = false): SentenceCou
         return;
       }
     }
-    const found = around(tokens, i, i + 1, true, false, restEmpty);
+    // The raw text from the figure to the end of the clause holds only letters, blanks and one trailing "." or "!" (a symbol makes no token: "quá hạn ✗" is no plain window; a question is no claim).
+    const plainText = restEmpty && /^[\p{L}\p{M}\s]*[.!]?\s*$/u.test(text.slice(tokens[i + 1]?.start ?? text.length));
+    const found = around(tokens, i, i + 1, true, false, plainText);
     const unlisted = found.classes.length === 0;
     out.push({ value: noZeros(token.text), classes: unlisted ? ['unknown'] : found.classes, subjects: found.subjects, ...(unlisted && peopleWordAfterFigure(tokens, i + 1) && !afterTitleHead(tokens, i) ? { people: true as const } : {}) });
   });
