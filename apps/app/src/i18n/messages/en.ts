@@ -44262,6 +44262,8 @@ export const en = {
       ORDER_CANCELLED: 'This order is cancelled, so no invoice is made from it.',
       ORDER_ALREADY_CANCELLED: 'This order is already cancelled.',
       ORDER_DELIVERED: 'This order has been delivered, so it cannot be cancelled.',
+      ORDER_INVOICED: 'This order already has an issued e-invoice and cannot be cancelled; create an adjustment or replacement invoice in Accounting instead.',
+      ORDER_HAS_INVOICE_DRAFT: 'This order has an e-invoice draft in Accounting; delete or resolve the draft before cancelling.',
       ORDER_LINE_NOT_FOUND: 'This order has no such line.',
       ORDER_LINE_NOT_DELIVERABLE: 'A note line has no goods to deliver.',
       ORDER_DELIVERY_DATE_FUTURE: 'The delivery date cannot be after today.',
@@ -45291,6 +45293,15 @@ export const en = {
       PROJECT_MATERIAL_UNIT_COST_REQUIRED: 'Please enter a material unit cost.',
       PROJECT_MATERIAL_UNIT_REQUIRED: 'Please enter a unit of measure.',
       PROJECT_MATERIAL_VOIDED: 'This material issue has been voided and cannot be edited.',
+      BUDGET_LINE_NEGATIVE_REVISED_AMOUNT: 'Revised budget line amount cannot be negative.',
+      PROJECT_BUDGET_LINES_MAX: 'This project has reached the maximum of 200 active budget lines.',
+      PROJECT_BUDGET_LINE_ARCHIVED: 'Archived budget lines cannot be assigned or adjusted.',
+      PROJECT_BUDGET_LINE_CODE_DUPLICATE: 'A budget line with this code already exists in the project.',
+      PROJECT_BUDGET_LINE_DUPLICATE_CODE_IN_BATCH: 'Duplicate budget line codes were found in the same batch.',
+      PROJECT_BUDGET_LINE_INVALID_AMOUNT: 'Budget line amount is invalid or exceeds the allowed range.',
+      PROJECT_BUDGET_LINE_INVALID_QUANTITY: 'Budget line quantity must be greater than zero and within the allowed range.',
+      PROJECT_BUDGET_LINE_LOCKED: 'This budget line is locked; unlock it before editing or deleting.',
+      PROJECT_BUDGET_LINE_NOT_FOUND: 'This budget line was not found in the project.',
       PROJECT_WORK_ORDER_NOT_FOUND: 'This work order was not found in the project.',
       PROJECT_WORK_ORDER_LOCKED: 'This work order is already accepted or cancelled and cannot be modified.',
       PROJECT_WORK_ORDER_ALREADY_ACCEPTED: 'This work order has already been accepted.',
@@ -48015,6 +48026,47 @@ export const en = {
         audit: {
           list: 'View accounting partner access audit log',
         },
+        org: {
+          get: 'Read organization profile via accounting partner API',
+        },
+        trial_balance: {
+          get: 'Read trial balance via accounting partner API',
+        },
+        vouchers: {
+          list: 'List vouchers via accounting partner API',
+        },
+        bank_lines: {
+          list: 'List bank statement lines via accounting partner API',
+        },
+        tax_snapshots: {
+          list: 'List tax snapshots via accounting partner API',
+        },
+        sync_delta: {
+          list: 'Read incremental sync deltas via accounting partner API',
+        },
+        dossiers: {
+          list: 'List accounting dossiers via accounting partner API',
+        },
+        document_requests: {
+          list: 'List document requests via accounting partner API',
+        },
+        document_request: {
+          create: 'Create a document request via accounting partner API',
+        },
+        proposal: {
+          journal: {
+            create: 'Submit a journal proposal from an accounting partner',
+          },
+          reconciliation: {
+            create: 'Submit a bank reconciliation proposal from an accounting partner',
+          },
+        },
+        proposals: {
+          list: 'List accounting partner proposals',
+        },
+      },
+      partner_reconciliation: {
+        apply: 'Apply an approved accounting partner bank reconciliation',
       },
       document_request: {
         create: 'Create document request',
@@ -51527,6 +51579,16 @@ export const en = {
         reset_rejected_proposal: 'Reset a rejected or failed Finance proposal link on a project expense',
         unmark_billed: 'Unmark billed pass-through expenses on a project',
         update: 'Update a non-labor project expense',
+      },
+      budget_line: {
+        batch_assign: 'Batch assign expenses, materials, work orders, or cash advances to a project budget line',
+        bulk_upsert: 'Bulk create or update project budget lines',
+        create: 'Create a project budget line',
+        delete: 'Delete a project budget line',
+        list: 'List project budget lines',
+        reorder: 'Reorder project budget lines',
+        update: 'Update a project budget line',
+        variance_summary: 'Read project budget line variance summary',
       },
       cash_advance: {
         cancel: 'Cancel an unsettled project cash advance',

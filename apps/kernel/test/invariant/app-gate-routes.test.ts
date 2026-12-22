@@ -198,20 +198,24 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/public/sign/engagement': { app: 'sign', gate: 'sql', why: '#11285 Wave 37C Slice 105 public page engagement route (resolvePublicToken + ludy_sign.public_record_page_engagement gate org_app_on + entitlement + passcode/OTP -> opaque 204/404)' },
   // #11699 (graduated from Step 0 #11706, Refs #11267, ADR-0070): Accounting Partner Connect RFC 9728 protected resource metadata (static OAuth metadata, kernel core).
   '/.well-known/oauth-protected-resource/partner': { app: 'kernel', gate: 'kernel', why: '#11699 (graduated from Step 0 #11706: static RFC 9728 OAuth protected resource metadata for Accounting Partner Connect; no tenant data)' },
-  // #11760 (Step 0, Refs #11267, ADR-0070): Accounting Partner Connect Slice 2 /partner/v1/* routes; Slice 2 implementation PR graduates these from 'pending' to gate: 'sql'.
-  '/partner/v1/org': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
-  '/partner/v1/ledger/trial-balance': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
-  '/partner/v1/vouchers': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
-  '/partner/v1/bank-lines': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
-  '/partner/v1/tax/snapshots': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
-  '/partner/v1/sync/delta': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
-  '/partner/v1/dossiers': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
-  '/partner/v1/document-requests': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
-  '/partner/v1/proposals/journal': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
-  '/partner/v1/proposals/reconciliation': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
-  '/partner/v1/proposals': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
+  // #11760 (graduated from Step 0 #11765, Refs #11267, ADR-0070): Accounting Partner Connect Slice 2 /partner/v1/* routes gated via ludy_kernel.partner_grant_verify + ludy_kernel.org_app_on(org_id, 'finance') + runtime.appEntitled -> 403.
+  '/partner/v1/org': { app: 'finance', gate: 'sql', why: '#11760 (graduated from Step 0 #11765: ludy_kernel.partner_grant_verify + org_app_on(finance) + runtime.appEntitled -> 403)' },
+  '/partner/v1/ledger/trial-balance': { app: 'finance', gate: 'sql', why: '#11760 (graduated from Step 0 #11765: ludy_kernel.partner_grant_verify + org_app_on(finance) + runtime.appEntitled -> 403)' },
+  '/partner/v1/vouchers': { app: 'finance', gate: 'sql', why: '#11760 (graduated from Step 0 #11765: ludy_kernel.partner_grant_verify + org_app_on(finance) + runtime.appEntitled -> 403)' },
+  '/partner/v1/bank-lines': { app: 'finance', gate: 'sql', why: '#11760 (graduated from Step 0 #11765: ludy_kernel.partner_grant_verify + org_app_on(finance) + runtime.appEntitled -> 403)' },
+  '/partner/v1/tax/snapshots': { app: 'finance', gate: 'sql', why: '#11760 (graduated from Step 0 #11765: ludy_kernel.partner_grant_verify + org_app_on(finance) + runtime.appEntitled -> 403)' },
+  '/partner/v1/sync/delta': { app: 'finance', gate: 'sql', why: '#11760 (graduated from Step 0 #11765: ludy_kernel.partner_grant_verify + org_app_on(finance) + runtime.appEntitled -> 403)' },
+  '/partner/v1/dossiers': { app: 'finance', gate: 'sql', why: '#11760 (graduated from Step 0 #11765: ludy_kernel.partner_grant_verify + org_app_on(finance) + runtime.appEntitled -> 403)' },
+  '/partner/v1/document-requests': { app: 'finance', gate: 'sql', why: '#11760 (graduated from Step 0 #11765: ludy_kernel.partner_grant_verify + org_app_on(finance) + runtime.appEntitled -> 403)' },
+  '/partner/v1/proposals/journal': { app: 'finance', gate: 'sql', why: '#11760 (graduated from Step 0 #11765: ludy_kernel.partner_grant_verify + org_app_on(finance) + runtime.appEntitled -> 403)' },
+  '/partner/v1/proposals/reconciliation': { app: 'finance', gate: 'sql', why: '#11760 (graduated from Step 0 #11765: ludy_kernel.partner_grant_verify + org_app_on(finance) + runtime.appEntitled -> 403)' },
+  '/partner/v1/proposals': { app: 'finance', gate: 'sql', why: '#11760 (graduated from Step 0 #11765: ludy_kernel.partner_grant_verify + org_app_on(finance) + runtime.appEntitled -> 403)' },
   // #11757 (graduated from Step 0 #11777): Messenger Pillar 2 incoming webhook ingress gated in SQL + edge entitlement.
   '/api/messenger/webhooks/:hookKey': { app: 'messenger', gate: 'sql', why: '#11757 (ludy_messenger.incoming_webhook_resolve + incoming_webhook_post + handleMessengerIncomingWebhook gate org_app_on + entitlement -> 401)' },
+  // #11819 (External Email API v1.3, Step 0): pending Step 1 PR moves these 3 routes from 'pending' to 'sql'.
+  '/api/v1/email/send-batch': { app: 'email', gate: 'pending', why: '#11819 (External Email API v1.3 Step 0: ludy_kernel.api_key_authenticate + ludy_email.api_v1_resolve_batch_context + ludy_email.api_v1_send_batch + entitledTo -> opaque 404)' },
+  '/api/v1/email/messages/:id/cancel': { app: 'email', gate: 'pending', why: '#11819 (External Email API v1.3 Step 0: ludy_kernel.api_key_authenticate + ludy_email.api_v1_message_cancel + entitledTo -> opaque 404)' },
+  '/api/v1/email/suppressions': { app: 'email', gate: 'pending', why: '#11819 (External Email API v1.3 Step 0: ludy_kernel.api_key_authenticate + ludy_email.api_v1_suppressions_list + entitledTo -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that

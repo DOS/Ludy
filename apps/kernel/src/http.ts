@@ -308,6 +308,7 @@ import type { MailProvider } from './mail.ts';
 import { RateLimiter, type RateLimitDecision } from './rate-limit.ts';
 import { DraftBudget } from './ai-draft-limit.ts';
 import { mountMcp, mountOauthProvider } from './mcp-endpoint.ts';
+import { mountPartnerApiV1 } from './partner-api-v1.ts';
 import type { OauthServer } from './oauth-server.ts';
 import { reviewAnswer, reviewFile, reviewMedia, reviewView, REVIEW_ANSWERS_PER_MINUTE, REVIEW_ANSWERS_PER_TOKEN_PER_MINUTE, REVIEW_FILES_PER_MINUTE, REVIEW_VIEWS_PER_MINUTE } from './review-link.ts';
 import { minutesView, MINUTES_VIEWS_PER_MINUTE } from './minutes-link.ts';
@@ -1899,6 +1900,12 @@ export function createHttpApp(deps: HttpDeps) {
       clientKey: (c) => clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)),
       serverVersion: config.LUDY_BUILD ?? 'dev',
       draftBudget: drafts,
+    });
+    mountPartnerApiV1(app, {
+      config,
+      runtime,
+      oauth: deps.oauth,
+      clientKey: (c) => clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)),
     });
   }
 

@@ -491,7 +491,8 @@ function countLabelsAgree(sentenceText: string, citedTexts: readonly string[], t
     // The noun next to a figure may stand for the count (#11539) only in a plain window, with nothing after the clause but one "." or "!" ("?" is a question, no claim; a newline, a bracket, another mark or another clause closes the window).
     const after = parts.slice(i + 1);
     const restEmpty = after.length === 0 || (after.length <= 2 && ['.', '!'].includes((after[0] ?? '').trim()) && (after[1] ?? '').trim() === '');
-    const counts = sentenceCountsOf(clauseNoDays, restEmpty, quotes);
+    // The title is compared with the clause AS WRITTEN, dates in place (`clause`), against the title as typed: a date taken out of either side would shrink the title to a shorter head and a paraphrase could read as the quote (#11547).
+    const counts = sentenceCountsOf(clauseNoDays, restEmpty, quotes, clause);
     if (counts.length === 0) continue;
     const leaders = sureLeaders(clauseNoDays, clauseFigures, clauseDays, holders, facts);
     const named = leaders === null ? [] : labelledHolders.filter((h) => leaders.includes(h));
