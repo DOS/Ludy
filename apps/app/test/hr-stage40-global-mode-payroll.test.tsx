@@ -33,6 +33,7 @@ import {
   hrGrossSalaryPresets,
   isValidHrCurrencyAmount,
   normalizeHrCurrencyInput,
+  normalizeHrRateInput,
   normalizeHrSignedCurrencyInput,
   sanitizeHrSignedMoneyInput,
   useHrCurrencyDefault,
@@ -161,6 +162,10 @@ const { HrHolidayCalendarPanel } = await import(
 const { HrKpiCommissionsPanel, HrRecurringAllowancesPanel, computePerWorkedDayAllowancePreview } =
   await import('../src/components/hr-stage8c-panels.tsx');
 const { HrStage6bApprovalQueues } = await import('../src/components/hr-stage6b-cards.tsx');
+const { HrAttendancePayPanel } = await import('../src/components/hr-attendance-pay-panel.tsx');
+const { HrSalesCommissionWorkbench } = await import(
+  '../src/components/hr-sales-commission-workbench.tsx'
+);
 const {
   buildAnnualOrgBudgetUpsertInput,
   buildSeedBaselineInput,
@@ -1075,6 +1080,130 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
       expect(buildRenewCommandInput(EMP_1, kwdRenewal, previewStub.current.id, 'KWD', 'en').baseWage).toBe(
         '1500.125',
       );
+
+      // Fractional hourly & piece rates in VND remain valid up to 4 decimals in both en and vi locales
+      expect(normalizeHrRateInput('28,846.15', 'en')).toBe('28846.15');
+      expect(normalizeHrRateInput('28.846,15', 'vi')).toBe('28846.15');
+      expect(normalizeHrRateInput('125.5', 'en')).toBe('125.5');
+      expect(normalizeHrRateInput('125,5', 'vi')).toBe('125.5');
+
+      const vndHourlyTerms = { ...blankTerms(), payBasis: 'hourly' as const, hourlyRate: '28.846,15' };
+      expect(termsValid(vndHourlyTerms, 'VND', 'vi')).toBe(true);
+      expect(buildEmploymentPayload(vndHourlyTerms, 'VND', 'vi').hourlyRate).toBe('28846.15');
+
+      const vndPieceTerms = { ...blankTerms(), payBasis: 'piece_rate' as const, pieceRate: '125.5' };
+      expect(termsValid(vndPieceTerms, 'VND', 'en')).toBe(true);
+      expect(buildEmploymentPayload(vndPieceTerms, 'VND', 'en').pieceRate).toBe('125.5');
+
+      const vndHourlyRenewal = {
+        ...viRenewalForm,
+        payBasis: 'hourly' as const,
+        baseWage: '0',
+        hourlyRate: '28.846,15',
+      };
+      expect(evaluateLocalRenewalState(vndHourlyRenewal, previewStub, 'VND', 'vi').wageInvalid).toBe(false);
+      expect(buildRenewCommandInput(EMP_1, vndHourlyRenewal, previewStub.current.id, 'VND', 'vi').hourlyRate).toBe(
+        '28846.15',
+      );
+    });
+
+    it('gates sales commissions as VND-only in USD orgs and enforces 2-decimal cap on KWD attendance bonus policies', async () => {
+      const usdCommHtml = renderUi(
+        <HrSalesCommissionWorkbench
+          mode="admin"
+          initialMonth="2026-12"
+          listOverride={{
+            periodMonth: '2026-12',
+            summary: {
+              periodMonth: '2026-12',
+              grossCommissionVnd: '2500000',
+              totalClawbackVnd: '0',
+              payableCommissionVnd: '2500000',
+              carryoverClawbackVnd: '0',
+              art102FloorApplied: false,
+              draftCount: 0,
+              approvedCount: 1,
+              unsyncedApprovedCount: 1,
+              syncedCount: 0,
+            } as never,
+            items: [
+              {
+                id: '00000000-0000-7000-8000-000000007001',
+                employeeId: EMP_1,
+                employeeName: 'Alice Morgan',
+                departmentName: 'Sales',
+                periodMonth: '2026-12',
+                lineKind: 'commission',
+                status: 'approved',
+                settlementState: 'paid',
+                eligibleRevenueVnd: '50000000',
+                commissionRatePct: '5',
+                commissionAmountVnd: '2500000',
+                sourceOrderNumber: 'SO-001',
+                payrollSynced: false,
+                clawbackReason: null,
+                note: null,
+                createdAt: '2026-12-01T00:00:00Z',
+              } as never,
+            ],
+          } as never}
+          plansOverride={{ plans: [] } as never}
+        />,
+        { locale: 'en', currency: 'USD' },
+      );
+      expect(usdCommHtml).toContain('data-testid="hr-commission-vnd-only-notice"');
+      expect(usdCommHtml).not.toContain('$2,500,000.00');
+      expect(usdCommHtml).toContain('2,500,000');
+      expect(usdCommHtml).not.toContain('data-testid="hr-commission-plans-toggle"');
+      expect(usdCommHtml).not.toContain('data-testid="hr-commission-manual-toggle"');
+
+      // KWD attendance bonus policy rejects 3-decimal 10.125 with inline error while accepting 10.12
+      const domHarness = createScopedDomHarness();
+      const body = domHarness.installScopedDom();
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
+
+      const typeBonus = async (next: string) => {
+        const input = container.querySelector('[data-testid="hr-attendance-policy-amount"]');
+        if (!input) throw new Error('Expected attendance policy amount input');
+        await act(async () => {
+          input.value = next;
+          input.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+          input.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+        });
+      };
+
+      try {
+        setActiveLocale('en');
+        await act(async () => {
+          root.render(
+            <QueryClientProvider client={cache.current}>
+              <I18nProvider>
+                <OrgCurrencyProvider currency="KWD">
+                  <HrAttendancePayPanel
+                    legalEntityId={LE_ID}
+                    runId={RUN_USD}
+                    month="2026-12"
+                    draft={true}
+                    policiesOverride={[]}
+                    previewOverride={null}
+                    workLocationsOverride={[]}
+                    departmentsOverride={[]}
+                  />
+                </OrgCurrencyProvider>
+              </I18nProvider>
+            </QueryClientProvider>,
+          );
+        });
+        await typeBonus('10.125');
+        expect(container.querySelector('[data-testid="hr-attendance-policy-amount-error"]')).toBeTruthy();
+        await typeBonus('10.12');
+        expect(container.querySelector('[data-testid="hr-attendance-policy-amount-error"]')).toBeNull();
+      } finally {
+        await domHarness.teardownScopedDom();
+      }
     });
 
     it('enables HrKpiCommissionsPanel submit for valid grouped en and vi amounts and disables invalid vi dot-decimals', async () => {

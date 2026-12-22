@@ -29,6 +29,7 @@ import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import {
   formatHrCanonicalForLocale,
+  hrCurrencyMinorUnits,
   normalizeHrCurrencyInput,
   sanitizeHrMoneyInput,
   useHrCurrency,
@@ -183,6 +184,7 @@ export function HrAttendancePayPanel({
   lyBriefOverride,
 }: HrAttendancePayPanelProps) {
   const t = useTranslations('hrPayroll.attendancePay');
+  const tPayroll = useTranslations('hrPayroll');
   const f = useFormat();
   const orgCurrency = useHrCurrency();
   const locale = useLocale() === 'en' ? 'en' : 'vi';
@@ -294,7 +296,14 @@ export function HrAttendancePayPanel({
     setDepartmentId(policy.departmentId ?? '');
   };
 
-  const normalizedBonusAmount = normalizeHrCurrencyInput(bonusAmount, orgCurrency, locale);
+  const maxBonusDecimals = Math.min(hrCurrencyMinorUnits(orgCurrency), 2);
+  const normalizedBonusAmount = normalizeHrCurrencyInput(
+    bonusAmount,
+    orgCurrency,
+    locale,
+    maxBonusDecimals,
+  );
+  const bonusAmountInvalid = bonusAmount.trim() !== '' && normalizedBonusAmount === '';
 
   const savePolicyMut = useMutation({
     mutationFn: () => {
@@ -461,9 +470,24 @@ export function HrAttendancePayPanel({
                 className={PHONE_TARGET}
                 inputMode="decimal"
                 value={bonusAmount}
+                aria-invalid={bonusAmountInvalid || undefined}
+                aria-describedby={bonusAmountInvalid ? 'hr-att-pol-amount-err' : undefined}
                 onChange={(e) => setBonusAmount(sanitizeHrMoneyInput(e.target.value))}
                 data-testid="hr-attendance-policy-amount"
               />
+              {bonusAmountInvalid && (
+                <p
+                  id="hr-att-pol-amount-err"
+                  role="alert"
+                  className="text-xs text-destructive"
+                  data-testid="hr-attendance-policy-amount-error"
+                >
+                  {tPayroll('globalDeductionRules.validation.flatAmount', {
+                    currency: orgCurrency,
+                    decimals: String(maxBonusDecimals),
+                  })}
+                </p>
+              )}
             </div>
 
             <div className="space-y-1">

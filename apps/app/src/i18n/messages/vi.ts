@@ -7955,6 +7955,7 @@ export const vi = {
       manualOrderNumberLabel: 'Mã đơn hàng / chứng từ',
       manualOrderDateLabel: 'Ngày đơn hàng',
       manualGrossRevenueLabel: 'Doanh thu gốc ({currency})',
+      vndOnlyNotice: 'Phân hệ hoa hồng bán hàng hiện chỉ vận hành theo VND và không đồng bộ vào bảng lương {currency}. Các thao tác tạo gói, sinh bảng kê và đồng bộ lương đang tạm khóa khi tiền tệ gốc của tổ chức là {currency}; các dòng lịch sử VND (nếu có) vẫn hiển thị chỉ đọc bên dưới.',
       manualSplitPctLabel: 'Tỷ lệ chia đơn (%)',
       manualPriorRevenueLabel: 'Doanh thu lũy kế trước đó trong kỳ (VND)',
       manualQuotaTargetLabel: 'Chỉ tiêu tháng (VND)',

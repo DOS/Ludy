@@ -613,6 +613,7 @@ export function HrSalesCommissionWorkbench({
   const t = useTranslations('hrEmployees.stage39cCommissions');
   const f = useFormat();
   const commOrgCurrency = useHrCurrency();
+  const isVndOrg = commOrgCurrency === 'VND';
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const isAdmin = mode === 'admin';
 
@@ -1564,7 +1565,7 @@ export function HrSalesCommissionWorkbench({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {isAdmin && (
+          {isAdmin && isVndOrg && (
             <>
               <Button
                 type="button"
@@ -1614,20 +1615,32 @@ export function HrSalesCommissionWorkbench({
               </Button>
             </>
           )}
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className={PHONE_TARGET}
-            loading={lyBriefMut.isPending}
-            disabled={lyBriefMut.isPending}
-            onClick={() => lyBriefMut.mutate()}
-            data-testid="hr-commission-ly-brief-btn"
-          >
-            {t('lyBriefBtn')}
-          </Button>
+          {isVndOrg && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={PHONE_TARGET}
+              loading={lyBriefMut.isPending}
+              disabled={lyBriefMut.isPending}
+              onClick={() => lyBriefMut.mutate()}
+              data-testid="hr-commission-ly-brief-btn"
+            >
+              {t('lyBriefBtn')}
+            </Button>
+          )}
         </div>
       </div>
+
+      {!isVndOrg && (
+        <div
+          role="status"
+          className="rounded-md border border-warning/40 bg-warning/10 p-3 text-xs text-foreground"
+          data-testid="hr-commission-vnd-only-notice"
+        >
+          {t('vndOnlyNotice', { currency: commOrgCurrency })}
+        </div>
+      )}
 
       {/* Filters Row */}
       <div className="flex flex-wrap items-end gap-3 rounded-lg border border-border bg-muted/20 p-3">
@@ -1751,8 +1764,8 @@ export function HrSalesCommissionWorkbench({
         )}
       </div>
 
-      {/* CRM + Finance 131 Attribution Bar (Owner/Admin only) */}
-      {isAdmin && (
+      {/* CRM + Finance 131 Attribution Bar (Owner/Admin only, VND-only engine) */}
+      {isAdmin && isVndOrg && (
         <div
           className="flex flex-wrap items-end justify-between gap-3 rounded-lg border border-border bg-muted/10 p-3"
           data-testid="hr-commission-attribution-bar"
@@ -1895,7 +1908,7 @@ export function HrSalesCommissionWorkbench({
               duplicates: String(generateResult.skippedDuplicateCount),
               unmapped: String(generateResult.skippedUnmappedCount),
               ineligible: String(generateResult.skippedIneligibleCount),
-              total: f.money(generateResult.totalCreatedCommissionVnd),
+              total: f.money(generateResult.totalCreatedCommissionVnd, 'VND'),
             })}
           </p>
           {generateResult.truncated && (
@@ -1919,7 +1932,7 @@ export function HrSalesCommissionWorkbench({
                   attributed: String(previewResult.alreadyAttributedCount),
                   unmapped: String(previewResult.skippedUnmappedCount),
                   ineligible: String(previewResult.skippedIneligibleCount),
-                  total: f.money(previewResult.totalProjectedCommissionVnd),
+                  total: f.money(previewResult.totalProjectedCommissionVnd, 'VND'),
                 })}
               </p>
             </div>
@@ -1965,7 +1978,7 @@ export function HrSalesCommissionWorkbench({
                     </Badge>
                   </TableCell>
                   <TableCell data-label={t('colEligibleRevenue')} className={NUM}>
-                    <MoneyText>{f.money(line.eligibleRevenueVnd)}</MoneyText>
+                    <MoneyText>{f.money(line.eligibleRevenueVnd, 'VND')}</MoneyText>
                   </TableCell>
                   <TableCell data-label={t('colRateAttainment')} className={NUM}>
                     <div>{line.effectiveRatePct}%</div>
@@ -1974,7 +1987,7 @@ export function HrSalesCommissionWorkbench({
                     )}
                   </TableCell>
                   <TableCell data-label={t('colCommission')} className={NUM}>
-                    <MoneyText>{f.money(line.commissionAmountVnd)}</MoneyText>
+                    <MoneyText>{f.money(line.commissionAmountVnd, 'VND')}</MoneyText>
                   </TableCell>
                   <TableCell data-label={t('colPreviewOutcome')}>
                     {line.eligible ? (
@@ -2170,7 +2183,7 @@ export function HrSalesCommissionWorkbench({
                           ? []
                           : cur.presetKind === nextKind && cur.tiers.length > 0
                             ? cur.tiers
-                            : defaultTiersForPresetKind(nextKind, commOrgCurrency),
+                            : defaultTiersForPresetKind(nextKind, 'VND'),
                     }));
                   }}
                   data-testid="hr-commission-plan-kind-select"
@@ -2634,7 +2647,7 @@ export function HrSalesCommissionWorkbench({
               <>
                 <div className="space-y-1">
                   <Label htmlFor="hr-comm-manual-gross" className="text-xs">
-                    {t('manualGrossRevenueLabel', { currency: commOrgCurrency })}
+                    {t('manualGrossRevenueLabel', { currency: 'VND' })}
                   </Label>
                   <Input
                     id="hr-comm-manual-gross"
@@ -2703,7 +2716,7 @@ export function HrSalesCommissionWorkbench({
                       <NativeSelectOption key={orig.id} value={orig.id}>
                         {(orig.sourceOrderNumber ?? orig.periodMonth) +
                           ' - ' +
-                          f.money(orig.commissionAmountVnd)}
+                          f.money(orig.commissionAmountVnd, 'VND')}
                       </NativeSelectOption>
                     ))}
                   </NativeSelect>
@@ -2726,7 +2739,7 @@ export function HrSalesCommissionWorkbench({
             {manualLineKind === 'adjustment' && (
               <div className="space-y-1">
                 <Label htmlFor="hr-comm-manual-amount" className="text-xs">
-                  {t('manualAdjustmentAmountLabel', { currency: commOrgCurrency })}
+                  {t('manualAdjustmentAmountLabel', { currency: 'VND' })}
                 </Label>
                 <Input
                   id="hr-comm-manual-amount"
@@ -2820,7 +2833,7 @@ export function HrSalesCommissionWorkbench({
               {t('clawbackCreatedNotice', {
                 created: String(clawbackCreateResult.createdCount),
                 skipped: String(clawbackCreateResult.skippedDuplicateCount),
-                total: f.money(clawbackCreateResult.totalClawbackVnd),
+                total: f.money(clawbackCreateResult.totalClawbackVnd, 'VND'),
               })}
             </p>
           )}
@@ -2877,8 +2890,8 @@ export function HrSalesCommissionWorkbench({
                           <p className="text-muted-foreground tabular-nums">
                             {t('clawbackCandidateDetail', {
                               period: cand.originalPeriodMonth,
-                              original: f.money(cand.originalCommissionAmountVnd),
-                              suggested: f.money(cand.suggestedClawbackAmountVnd),
+                              original: f.money(cand.originalCommissionAmountVnd, 'VND'),
+                              suggested: f.money(cand.suggestedClawbackAmountVnd, 'VND'),
                             })}
                           </p>
                         </div>
@@ -3069,25 +3082,25 @@ export function HrSalesCommissionWorkbench({
             <div>
               <dt className="text-xs text-muted-foreground">{t('summaryGross')}</dt>
               <dd className="mt-0.5 font-semibold text-foreground tabular-nums">
-                <MoneyText>{f.money(summary.grossCommissionVnd)}</MoneyText>
+                <MoneyText>{f.money(summary.grossCommissionVnd, 'VND')}</MoneyText>
               </dd>
             </div>
             <div>
               <dt className="text-xs text-muted-foreground">{t('summaryClawback')}</dt>
               <dd className="mt-0.5 font-semibold text-warning tabular-nums">
-                <MoneyText>{f.money(summary.totalClawbackVnd)}</MoneyText>
+                <MoneyText>{f.money(summary.totalClawbackVnd, 'VND')}</MoneyText>
               </dd>
             </div>
             <div>
               <dt className="text-xs text-muted-foreground">{t('summaryPayable')}</dt>
               <dd className="mt-0.5 font-semibold text-foreground tabular-nums">
-                <MoneyText>{f.money(summary.payableCommissionVnd)}</MoneyText>
+                <MoneyText>{f.money(summary.payableCommissionVnd, 'VND')}</MoneyText>
               </dd>
             </div>
             <div>
               <dt className="text-xs text-muted-foreground">{t('summaryCarryover')}</dt>
               <dd className="mt-0.5 font-semibold text-foreground tabular-nums">
-                <MoneyText>{f.money(summary.carryoverClawbackVnd)}</MoneyText>
+                <MoneyText>{f.money(summary.carryoverClawbackVnd, 'VND')}</MoneyText>
               </dd>
             </div>
           </dl>
@@ -3101,7 +3114,7 @@ export function HrSalesCommissionWorkbench({
               <p className="font-medium text-warning">{t('art102Title')}</p>
               <p className="mt-0.5 tabular-nums">
                 {t('art102CarryoverDetail', {
-                  carryover: f.money(summary.carryoverClawbackVnd),
+                  carryover: f.money(summary.carryoverClawbackVnd, 'VND'),
                 })}
               </p>
             </div>
@@ -3159,6 +3172,7 @@ export function HrSalesCommissionWorkbench({
                     size="sm"
                     className={PHONE_TARGET}
                     disabled={
+                      !isVndOrg ||
                       !validMonth ||
                       activePeriodLocked ||
                       isStaleListData ||
@@ -3179,7 +3193,7 @@ export function HrSalesCommissionWorkbench({
                     <span className="text-xs font-medium text-foreground tabular-nums">
                       {t('syncConfirmPrompt', {
                         count: String(summary.unsyncedApprovedCount),
-                        payable: f.money(summary.payableCommissionVnd),
+                        payable: f.money(summary.payableCommissionVnd, 'VND'),
                       })}
                     </span>
                     <Button
@@ -3188,6 +3202,7 @@ export function HrSalesCommissionWorkbench({
                       className={PHONE_TARGET}
                       loading={syncPayrollMut.isPending}
                       disabled={
+                        !isVndOrg ||
                         !validMonth ||
                         activePeriodLocked ||
                         hasSubEntityFilters ||
@@ -3226,8 +3241,8 @@ export function HrSalesCommissionWorkbench({
                     {t('syncSuccessSummary', {
                       lines: String(syncResult.syncedLineCount),
                       employees: String(syncResult.updatedEmployeeCount),
-                      payable: f.money(syncResult.totalPayableCommissionVnd),
-                      carryover: f.money(syncResult.totalCarryoverClawbackVnd),
+                      payable: f.money(syncResult.totalPayableCommissionVnd, 'VND'),
+                      carryover: f.money(syncResult.totalCarryoverClawbackVnd, 'VND'),
                     })}
                   </p>
                 </div>
@@ -3249,7 +3264,7 @@ export function HrSalesCommissionWorkbench({
             filename: exportNotice.filename,
             lines: String(exportNotice.lineCount),
             employees: String(exportNotice.employeeCount),
-            payable: f.money(exportNotice.payableCommissionVnd),
+            payable: f.money(exportNotice.payableCommissionVnd, 'VND'),
           })}
         </p>
       )}
@@ -3403,7 +3418,7 @@ export function HrSalesCommissionWorkbench({
                 </TableCell>
 
                 <TableCell data-label={t('colEligibleRevenue')} className={NUM}>
-                  <MoneyText>{f.money(line.eligibleRevenueVnd)}</MoneyText>
+                  <MoneyText>{f.money(line.eligibleRevenueVnd, 'VND')}</MoneyText>
                 </TableCell>
 
                 <TableCell data-label={t('colRateAttainment')} className={NUM}>
@@ -3419,7 +3434,7 @@ export function HrSalesCommissionWorkbench({
                   data-label={t('colCommission')}
                   className={`${NUM} font-medium ${isNegative ? 'text-warning' : 'text-foreground'}`}
                 >
-                  <MoneyText>{f.money(line.commissionAmountVnd)}</MoneyText>
+                  <MoneyText>{f.money(line.commissionAmountVnd, 'VND')}</MoneyText>
                 </TableCell>
 
                 <TableCell data-label={t('colStatus')}>

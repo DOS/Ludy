@@ -7934,6 +7934,7 @@ export const en = {
       manualOrderNumberLabel: 'Order / reference number',
       manualOrderDateLabel: 'Order date',
       manualGrossRevenueLabel: 'Gross revenue ({currency})',
+      vndOnlyNotice: 'Sales commissions currently run in VND only and cannot sync into {currency} payroll runs. Creating plans, generating statements, and payroll sync are disabled while the organization base currency is {currency}; any historical VND statements remain read-only below.',
       manualSplitPctLabel: 'Rep split (%)',
       manualPriorRevenueLabel: 'Prior cumulative revenue in period (VND)',
       manualQuotaTargetLabel: 'Monthly quota target (VND)',

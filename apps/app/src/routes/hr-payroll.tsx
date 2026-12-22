@@ -1352,9 +1352,11 @@ export function PayrollDiffNarration({
 function PayrollDiffExplainArea({
   diff,
   askInput,
+  currency,
 }: {
   diff: HrPayrollPreviewDiff;
   askInput: { runId?: string; month?: string; legalEntityId?: string };
+  currency?: string | undefined;
 }) {
   const t = useTranslations('hrPayroll');
   const f = useFormat();
@@ -1367,7 +1369,7 @@ function PayrollDiffExplainArea({
       }),
   });
   const answer = explain.data;
-  const fallback = localDiffSummary(diff, f, locale);
+  const fallback = localDiffSummary(diff, f, locale, currency);
   return (
     <div className="mb-4">
       <div className="flex flex-wrap items-center gap-2">
@@ -1395,11 +1397,13 @@ export function PayrollDiffPanel({
   runId,
   month,
   legalEntityId,
+  currency,
   headingLevel = 'h2',
 }: {
   runId?: string;
   month?: string;
   legalEntityId?: string;
+  currency?: string | undefined;
   headingLevel?: 'h2' | 'h3';
 }) {
   const t = useTranslations('hrPayroll');
@@ -1455,36 +1459,36 @@ export function PayrollDiffPanel({
     {
       key: 'gross',
       label: t('diff.kpi.gross'),
-      value: f.money(diff.totals.gross),
-      delta: formatSignedMoney(f, diff.deltas.grossDelta),
+      value: f.money(diff.totals.gross, currency),
+      delta: formatSignedMoney(f, diff.deltas.grossDelta, currency),
     },
     {
       key: 'deductions',
       label: t('diff.kpi.deductions'),
-      value: f.money(diff.totals.employeeDeductions),
-      delta: formatSignedMoney(f, diff.deltas.employeeDeductionDelta),
+      value: f.money(diff.totals.employeeDeductions, currency),
+      delta: formatSignedMoney(f, diff.deltas.employeeDeductionDelta, currency),
     },
     ...(hasReimbursement
       ? [
           {
             key: 'expenseReimbursement',
             label: t('diff.kpi.expenseReimbursement'),
-            value: f.money(diff.totals.expenseReimbursement),
-            delta: formatSignedMoney(f, diff.deltas.expenseReimbursementDelta),
+            value: f.money(diff.totals.expenseReimbursement, currency),
+            delta: formatSignedMoney(f, diff.deltas.expenseReimbursementDelta, currency),
           },
         ]
       : []),
     {
       key: 'net',
       label: t('diff.kpi.net'),
-      value: f.money(diff.totals.net),
-      delta: formatSignedMoney(f, diff.deltas.netDelta),
+      value: f.money(diff.totals.net, currency),
+      delta: formatSignedMoney(f, diff.deltas.netDelta, currency),
     },
     {
       key: 'employerCost',
       label: t('diff.kpi.employerCost'),
-      value: f.money(diff.totals.employerCost),
-      delta: formatSignedMoney(f, diff.deltas.employerCostDelta),
+      value: f.money(diff.totals.employerCost, currency),
+      delta: formatSignedMoney(f, diff.deltas.employerCostDelta, currency),
     },
   ];
 
@@ -1518,7 +1522,7 @@ export function PayrollDiffPanel({
         )}
       </div>
 
-      <PayrollDiffExplainArea key={explainKey} diff={diff} askInput={explainInput} />
+      <PayrollDiffExplainArea key={explainKey} diff={diff} askInput={explainInput} currency={currency} />
 
       <div
         className={`mb-4 grid gap-3 sm:grid-cols-2 ${hasReimbursement ? 'lg:grid-cols-6' : 'lg:grid-cols-5'}`}
@@ -1573,24 +1577,24 @@ export function PayrollDiffPanel({
                     ))}
                   </div>
                 </TableCell>
-                <TableCell className={`${NUM} whitespace-nowrap`}>{row.prior ? f.money(row.prior.net) : '-'}</TableCell>
-                <TableCell className={`${NUM} whitespace-nowrap`}>{row.current ? f.money(row.current.net) : '-'}</TableCell>
-                <TableCell className={`${NUM} whitespace-nowrap font-medium`}>{formatSignedMoney(f, row.netDelta)}</TableCell>
-                <TableCell className={`${NUM} whitespace-nowrap`}>{formatSignedMoney(f, row.grossDelta)}</TableCell>
-                <TableCell className={`${NUM} whitespace-nowrap`}>{formatSignedMoney(f, row.employeeDeductionDelta)}</TableCell>
-                <TableCell className={`${NUM} whitespace-nowrap`}>{formatSignedMoney(f, row.employerCostDelta)}</TableCell>
+                <TableCell className={`${NUM} whitespace-nowrap`}>{row.prior ? f.money(row.prior.net, currency) : '-'}</TableCell>
+                <TableCell className={`${NUM} whitespace-nowrap`}>{row.current ? f.money(row.current.net, currency) : '-'}</TableCell>
+                <TableCell className={`${NUM} whitespace-nowrap font-medium`}>{formatSignedMoney(f, row.netDelta, currency)}</TableCell>
+                <TableCell className={`${NUM} whitespace-nowrap`}>{formatSignedMoney(f, row.grossDelta, currency)}</TableCell>
+                <TableCell className={`${NUM} whitespace-nowrap`}>{formatSignedMoney(f, row.employeeDeductionDelta, currency)}</TableCell>
+                <TableCell className={`${NUM} whitespace-nowrap`}>{formatSignedMoney(f, row.employerCostDelta, currency)}</TableCell>
               </TableRow>
             ))}
           </TableBody>
           <TableFooter className={`${TOTAL_RULE} [&_tr]:hover:bg-transparent`}>
             <TableRow>
               <TableCell colSpan={2}>{t('diff.totalRow', { count: diff.totals.headcount })}</TableCell>
-              <TableCell className={`${NUM} whitespace-nowrap`}>{diff.priorTotals ? f.money(diff.priorTotals.net) : f.money('0')}</TableCell>
-              <TableCell className={`${NUM} whitespace-nowrap`}>{f.money(diff.totals.net)}</TableCell>
-              <TableCell className={`${NUM} whitespace-nowrap font-semibold`}>{formatSignedMoney(f, diff.deltas.netDelta)}</TableCell>
-              <TableCell className={`${NUM} whitespace-nowrap`}>{formatSignedMoney(f, diff.deltas.grossDelta)}</TableCell>
-              <TableCell className={`${NUM} whitespace-nowrap`}>{formatSignedMoney(f, diff.deltas.employeeDeductionDelta)}</TableCell>
-              <TableCell className={`${NUM} whitespace-nowrap`}>{formatSignedMoney(f, diff.deltas.employerCostDelta)}</TableCell>
+              <TableCell className={`${NUM} whitespace-nowrap`}>{diff.priorTotals ? f.money(diff.priorTotals.net, currency) : f.money('0', currency)}</TableCell>
+              <TableCell className={`${NUM} whitespace-nowrap`}>{f.money(diff.totals.net, currency)}</TableCell>
+              <TableCell className={`${NUM} whitespace-nowrap font-semibold`}>{formatSignedMoney(f, diff.deltas.netDelta, currency)}</TableCell>
+              <TableCell className={`${NUM} whitespace-nowrap`}>{formatSignedMoney(f, diff.deltas.grossDelta, currency)}</TableCell>
+              <TableCell className={`${NUM} whitespace-nowrap`}>{formatSignedMoney(f, diff.deltas.employeeDeductionDelta, currency)}</TableCell>
+              <TableCell className={`${NUM} whitespace-nowrap`}>{formatSignedMoney(f, diff.deltas.employerCostDelta, currency)}</TableCell>
             </TableRow>
           </TableFooter>
         </Table>
@@ -1888,7 +1892,7 @@ export function Sheet({
         />
       )}
       {draft && !isGlobalRun && s.lines.length > 0 && <MonthCoworker runId={runId} />}
-      <PayrollDiffPanel runId={runId} headingLevel="h3" />
+      <PayrollDiffPanel runId={runId} currency={runCurrency} headingLevel="h3" />
       <HrPayrollVariancePanel runId={runId} />
       <HrPayrollAdjustmentsPanel
         legalEntityId={s.run.legalEntityId}

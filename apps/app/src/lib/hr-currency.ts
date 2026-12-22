@@ -186,6 +186,59 @@ export function normalizeHrCurrencyInput(
 }
 
 /**
+ * Normalizes a locale-formatted non-negative unit rate (hourly or piece rate) allowing up to `maxDecimals`
+ * fractional digits (default 4, matching backend `zHrWage`), independent of the currency's ISO minor units
+ * (e.g. VND hourly rate 28,846.15 or piece rate 125.5).
+ */
+export function normalizeHrRateInput(
+  raw: string,
+  locale: Locale = 'en',
+  maxDecimals = 4,
+): string {
+  const compact = raw.trim().replace(/\s+/g, '');
+  if (!compact || !/^[\d.,]+$/.test(compact)) return '';
+
+  const groupSep = locale === 'vi' ? '.' : ',';
+  const decSep = locale === 'vi' ? ',' : '.';
+  const hasGroup = compact.includes(groupSep);
+  const hasDec = compact.includes(decSep);
+
+  let integerRaw = compact;
+  let fracRaw: string | undefined;
+
+  if (hasDec) {
+    const decParts = compact.split(decSep);
+    if (decParts.length !== 2) return '';
+    integerRaw = decParts[0] ?? '';
+    fracRaw = decParts[1] ?? '';
+    if (!integerRaw || !/^\d+$/.test(fracRaw)) return '';
+    if (fracRaw.length > maxDecimals) return '';
+    if (fracRaw.includes(groupSep)) return '';
+  }
+
+  if (hasGroup) {
+    const groups = integerRaw.split(groupSep);
+    const first = groups[0] ?? '';
+    if (groups.length < 2 || first.length === 0 || first.length > 3 || !/^\d+$/.test(first)) {
+      return '';
+    }
+    for (let i = 1; i < groups.length; i += 1) {
+      const grp = groups[i] ?? '';
+      if (grp.length !== 3 || !/^\d{3}$/.test(grp)) return '';
+    }
+    integerRaw = groups.join('');
+  } else if (!/^\d+$/.test(integerRaw)) {
+    return '';
+  }
+
+  if (integerRaw.length === 0 || integerRaw.length > 14) return '';
+  if (fracRaw !== undefined) {
+    return `${integerRaw}.${fracRaw}`;
+  }
+  return integerRaw;
+}
+
+/**
  * Normalizes a locale-formatted signed money input string (e.g. "-1,500.50" in en, "-1.500,50" in vi)
  * into a canonical signed dot-decimal string respecting CURRENCY_MINOR_UNITS.
  * Returns '' for invalid, ambiguous, or over-precision inputs.

@@ -64,6 +64,7 @@ import type { Locale } from '../i18n/locale.ts';
 import {
   formatHrCanonicalForLocale,
   normalizeHrCurrencyInput,
+  normalizeHrRateInput,
   sanitizeHrMoneyInput,
   useHrCurrency,
 } from '../lib/hr-currency.ts';
@@ -84,6 +85,25 @@ function parseRenewalMoney(
   if (!trimmed) return '';
   if (currency && locale) {
     const parsed = normalizeHrCurrencyInput(trimmed, currency, locale);
+    if (parsed !== '') return parsed;
+    if (unchangedRaw !== undefined && trimmed === unchangedRaw.trim()) {
+      const canonical = locale === 'vi' ? trimmed.replace(',', '.') : trimmed;
+      if (WAGE_RE.test(canonical)) return canonical;
+    }
+    return '';
+  }
+  return trimmed;
+}
+
+function parseRenewalRate(
+  raw: string,
+  locale?: Locale,
+  unchangedRaw?: string,
+): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (locale) {
+    const parsed = normalizeHrRateInput(trimmed, locale, 4);
     if (parsed !== '') return parsed;
     if (unchangedRaw !== undefined && trimmed === unchangedRaw.trim()) {
       const canonical = locale === 'vi' ? trimmed.replace(',', '.') : trimmed;
@@ -168,8 +188,8 @@ export function evaluateLocalRenewalState(
     !isValidScheduledHoursPerDay(form.scheduledHoursPerDay);
 
   const parsedBaseWage = parseRenewalMoney(form.baseWage, currency, locale, initial?.baseWage);
-  const parsedHourlyRate = parseRenewalMoney(form.hourlyRate, currency, locale, initial?.hourlyRate);
-  const parsedPieceRate = parseRenewalMoney(form.pieceRate, currency, locale, initial?.pieceRate);
+  const parsedHourlyRate = parseRenewalRate(form.hourlyRate, locale, initial?.hourlyRate);
+  const parsedPieceRate = parseRenewalRate(form.pieceRate, locale, initial?.pieceRate);
 
   const wageInvalid =
     (form.payBasis === 'hourly'
@@ -290,8 +310,8 @@ export function buildRenewCommandInput(
         : null;
   const scheduledRaw = form.scheduledHoursPerDay.trim();
   const parsedBaseWage = parseRenewalMoney(form.baseWage, currency, locale, initial?.baseWage);
-  const parsedHourlyRate = parseRenewalMoney(form.hourlyRate, currency, locale, initial?.hourlyRate);
-  const parsedPieceRate = parseRenewalMoney(form.pieceRate, currency, locale, initial?.pieceRate);
+  const parsedHourlyRate = parseRenewalRate(form.hourlyRate, locale, initial?.hourlyRate);
+  const parsedPieceRate = parseRenewalRate(form.pieceRate, locale, initial?.pieceRate);
 
   return {
     employeeId,
@@ -572,11 +592,11 @@ export function HrContractRenewalDrawer({
         baseWage: parseRenewalMoney(form.baseWage, orgCurrency, locale, initialSuggestedForm?.baseWage) || '0',
         hourlyRate:
           form.payBasis === 'hourly'
-            ? parseRenewalMoney(form.hourlyRate, orgCurrency, locale, initialSuggestedForm?.hourlyRate)
+            ? parseRenewalRate(form.hourlyRate, locale, initialSuggestedForm?.hourlyRate)
             : null,
         pieceRate:
           form.payBasis === 'piece_rate'
-            ? parseRenewalMoney(form.pieceRate, orgCurrency, locale, initialSuggestedForm?.pieceRate)
+            ? parseRenewalRate(form.pieceRate, locale, initialSuggestedForm?.pieceRate)
             : null,
         scheduledHoursPerDay:
           form.payBasis === 'hourly' && form.scheduledHoursPerDay.trim() !== ''

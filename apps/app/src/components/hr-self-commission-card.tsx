@@ -26,6 +26,7 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { DataTable, Empty, LoadError, MoneyText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
+import { useHrCurrency } from '../lib/hr-currency.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const REFRESH_ON_MOUNT = {
@@ -158,7 +159,7 @@ function renderPlanSummary(
         <div className="flex flex-wrap gap-1.5" data-testid="hr-self-commission-tier-breakdown">
           {plan.tiers.map((tier, idx) => (
             <Badge key={idx} variant="outline" className="tabular-nums">
-              {formatCommissionTierLabel(tier, f.money, t('tierAbovePrefix'))}
+              {formatCommissionTierLabel(tier, f.money, t('tierAbovePrefix'), 'VND')}
             </Badge>
           ))}
         </div>
@@ -175,6 +176,7 @@ export function HrSelfCommissionStatementCard({
 }: HrSelfCommissionStatementCardProps = {}) {
   const t = useTranslations('hrMy.stage39c');
   const f = useFormat();
+  const orgCurrency = useHrCurrency();
   const defaultMonth = initialMonth ?? vietnamToday().slice(0, 7);
   const [monthFilter, setMonthFilter] = useState<string>(defaultMonth);
   const [monthTouched, setMonthTouched] = useState<boolean>(false);
@@ -256,7 +258,7 @@ export function HrSelfCommissionStatementCard({
     );
   }
 
-  if (hidden) {
+  if (hidden || (orgCurrency !== 'VND' && (data?.items.length ?? 0) === 0)) {
     return null;
   }
 
@@ -334,13 +336,13 @@ export function HrSelfCommissionStatementCard({
         <div>
           <dt className="text-xs text-muted-foreground">{t('summaryEligibleRevenue')}</dt>
           <dd className="mt-0.5 font-semibold text-foreground tabular-nums" data-testid="hr-self-commission-eligible-revenue">
-            <MoneyText>{f.money(ownEligibleRevenueVnd)}</MoneyText>
+            <MoneyText>{f.money(ownEligibleRevenueVnd, 'VND')}</MoneyText>
           </dd>
         </div>
         <div>
           <dt className="text-xs text-muted-foreground">{t('summaryGrossCommission')}</dt>
           <dd className="mt-0.5 font-semibold text-foreground tabular-nums" data-testid="hr-self-commission-gross">
-            <MoneyText>{f.money(summary.grossCommissionVnd)}</MoneyText>
+            <MoneyText>{f.money(summary.grossCommissionVnd, 'VND')}</MoneyText>
           </dd>
         </div>
         <div>
@@ -349,13 +351,13 @@ export function HrSelfCommissionStatementCard({
             className={`mt-0.5 font-semibold tabular-nums ${hasClawbacks ? 'text-warning' : 'text-foreground'}`}
             data-testid="hr-self-commission-clawback"
           >
-            <MoneyText>{f.money(summary.totalClawbackVnd)}</MoneyText>
+            <MoneyText>{f.money(summary.totalClawbackVnd, 'VND')}</MoneyText>
           </dd>
         </div>
         <div>
           <dt className="text-xs text-muted-foreground">{t('summaryPayable')}</dt>
           <dd className="mt-0.5 font-semibold text-foreground tabular-nums" data-testid="hr-self-commission-payable">
-            <MoneyText>{f.money(summary.payableCommissionVnd)}</MoneyText>
+            <MoneyText>{f.money(summary.payableCommissionVnd, 'VND')}</MoneyText>
           </dd>
         </div>
       </dl>
@@ -370,7 +372,7 @@ export function HrSelfCommissionStatementCard({
           <p className="font-medium text-warning">{t('art102FloorTitle')}</p>
           <p className="mt-0.5 tabular-nums">
             {t('art102CarryoverDetail', {
-              carryover: f.money(summary.carryoverClawbackVnd),
+              carryover: f.money(summary.carryoverClawbackVnd, 'VND'),
             })}
           </p>
         </div>
@@ -431,7 +433,7 @@ export function HrSelfCommissionStatementCard({
                   </div>
                 </TableCell>
                 <TableCell data-label={t('colEligibleRevenue')} className={NUM}>
-                  <MoneyText>{f.money(line.eligibleRevenueVnd)}</MoneyText>
+                  <MoneyText>{f.money(line.eligibleRevenueVnd, 'VND')}</MoneyText>
                 </TableCell>
                 <TableCell data-label={t('colRateAttainment')} className={NUM}>
                   <div>{line.effectiveRatePct}%</div>
@@ -445,7 +447,7 @@ export function HrSelfCommissionStatementCard({
                   data-label={t('colCommission')}
                   className={`${NUM} font-medium ${isNegative ? 'text-warning' : 'text-foreground'}`}
                 >
-                  <MoneyText>{f.money(line.commissionAmountVnd)}</MoneyText>
+                  <MoneyText>{f.money(line.commissionAmountVnd, 'VND')}</MoneyText>
                 </TableCell>
                 <TableCell data-label={t('colStatus')}>
                   <div className="flex flex-wrap items-center gap-1">

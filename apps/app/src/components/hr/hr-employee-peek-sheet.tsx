@@ -68,6 +68,7 @@ import type { Locale } from '../../i18n/locale.ts';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../../lib/api.ts';
 import {
   normalizeHrCurrencyInput,
+  normalizeHrRateInput,
   sanitizeHrMoneyInput,
   useHrCurrency,
 } from '../../lib/hr-currency.ts';
@@ -135,6 +136,12 @@ const parseTermsMoney = (raw: string, currency?: string, locale?: Locale): strin
   if (currency && locale) return normalizeHrCurrencyInput(trimmed, currency, locale);
   return trimmed;
 };
+const parseTermsRate = (raw: string, locale?: Locale): string => {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (locale) return normalizeHrRateInput(trimmed, locale, 4);
+  return trimmed;
+};
 export const scheduledHoursOk = (v: string) => v.trim() === '' || isValidScheduledHoursPerDay(v);
 export function termsValid(terms: TermsState, currency?: string, locale?: Locale): boolean {
   const probationRaw = terms.probationWage.trim();
@@ -142,10 +149,10 @@ export function termsValid(terms: TermsState, currency?: string, locale?: Locale
     return false;
   }
   if (terms.payBasis === 'hourly') {
-    return positiveWageOk(parseTermsMoney(terms.hourlyRate, currency, locale)) && scheduledHoursOk(terms.scheduledHoursPerDay);
+    return positiveWageOk(parseTermsRate(terms.hourlyRate, locale)) && scheduledHoursOk(terms.scheduledHoursPerDay);
   }
   if (terms.payBasis === 'piece_rate') {
-    return positiveWageOk(parseTermsMoney(terms.pieceRate, currency, locale));
+    return positiveWageOk(parseTermsRate(terms.pieceRate, locale));
   }
   return wageOk(parseTermsMoney(terms.baseWage, currency, locale));
 }
@@ -170,8 +177,8 @@ export function buildEmploymentPayload(
   const termMonthsRaw = terms.termMonths.trim();
   const probationWageParsed = parseTermsMoney(terms.probationWage, currency, locale);
   const baseWageParsed = parseTermsMoney(terms.baseWage, currency, locale);
-  const hourlyRateParsed = parseTermsMoney(terms.hourlyRate, currency, locale);
-  const pieceRateParsed = parseTermsMoney(terms.pieceRate, currency, locale);
+  const hourlyRateParsed = parseTermsRate(terms.hourlyRate, locale);
+  const pieceRateParsed = parseTermsRate(terms.pieceRate, locale);
   const scheduledHoursRaw = terms.scheduledHoursPerDay.trim();
   return {
     effectiveFrom: terms.effectiveFrom,
@@ -217,13 +224,12 @@ export function previewContractCheck(
   const derivedEndOn = terms.contractEndOn !== '' ? terms.contractEndOn : autoEndDateFor(terms);
   const hasProbation =
     terms.probationRoleTier !== '' || terms.probationEndOn !== '' || terms.probationWage.trim() !== '';
-  const contractualWageRaw =
+  const contractualWage =
     terms.payBasis === 'hourly'
-      ? terms.hourlyRate
+      ? parseTermsRate(terms.hourlyRate, locale)
       : terms.payBasis === 'piece_rate'
-        ? terms.pieceRate
-        : terms.baseWage;
-  const contractualWage = parseTermsMoney(contractualWageRaw, currency, locale);
+        ? parseTermsRate(terms.pieceRate, locale)
+        : parseTermsMoney(terms.baseWage, currency, locale);
   const probationWage = parseTermsMoney(terms.probationWage, currency, locale);
   const result = checkLaborContractTerms({
     contractKind: terms.contractType === 'none' ? 'under_one_month' : terms.contractType,
