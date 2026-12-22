@@ -62,6 +62,7 @@ export interface ExternalMcpDiscoveryResult {
   protocolVersion: string | null;
   serverInfo: Record<string, unknown>;
   tools: ExternalMcpDiscoveredTool[];
+  complete: boolean;
 }
 
 export interface ExternalMcpTaintedToolOutput {
@@ -102,18 +103,21 @@ const HEADER_VALUE_UNSAFE_RE = /[\r\n\u0000]/;
 
 function isPrivateLiteralHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (
-    host === 'localhost' ||
-    host.endsWith('.localhost') ||
-    host === '::1' ||
-    host === '::' ||
-    host === '0.0.0.0' ||
-    host.startsWith('fe80:') ||
-    host.startsWith('fc') ||
-    host.startsWith('fd') ||
-    host.startsWith('::ffff:')
-  ) {
+  if (host === 'localhost' || host.endsWith('.localhost') || host === '0.0.0.0') {
     return true;
+  }
+  if (host.includes(':')) {
+    if (
+      host === '::1' ||
+      host === '::' ||
+      host.startsWith('fe80:') ||
+      host.startsWith('fc') ||
+      host.startsWith('fd') ||
+      host.startsWith('::ffff:')
+    ) {
+      return true;
+    }
+    return false;
   }
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
   if (!m) return false;
@@ -241,6 +245,7 @@ async function sendJsonRpc(
   params: Record<string, unknown>,
   requestId: number,
   sessionId: string | null,
+  protocolVersion: string | null,
 ): Promise<{ result: Record<string, unknown>; sessionId: string | null }> {
   const url = assertSafeExternalMcpUrl(target.serverUrl).toString();
   const headers: Record<string, string> = {
@@ -250,6 +255,9 @@ async function sendJsonRpc(
   };
   if (sessionId) {
     headers['mcp-session-id'] = sessionId;
+  }
+  if (protocolVersion) {
+    headers['mcp-protocol-version'] = protocolVersion;
   }
 
   const response = await transport(
@@ -286,16 +294,59 @@ async function sendJsonRpc(
     const errMsg = sanitizeText(envelope.error.message, 300) || 'JSON-RPC error';
     throw new ExternalMcpClientError('PROTOCOL_ERROR', `MCP ${method} failed: ${errMsg}`);
   }
+  if (envelope.jsonrpc !== '2.0' || envelope.id !== requestId || !envelope.result || typeof envelope.result !== 'object' || Array.isArray(envelope.result)) {
+    throw new ExternalMcpClientError('PROTOCOL_ERROR', `MCP ${method} returned malformed JSON-RPC 2.0 response`);
+  }
   return {
-    result: asPlainRecord(envelope.result),
+    result: envelope.result as Record<string, unknown>,
     sessionId: nextSessionId,
   };
 }
 
-export async function testAndDiscoverExternalMcpServer(
+async function sendInitializedNotification(
   target: ExternalMcpServerTarget,
   transport: ExternalMcpHttpTransport,
-): Promise<ExternalMcpDiscoveryResult> {
+  sessionId: string | null,
+  protocolVersion: string | null,
+): Promise<void> {
+  const url = assertSafeExternalMcpUrl(target.serverUrl).toString();
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+    accept: 'application/json, text/event-stream',
+    ...buildExternalMcpAuthHeaders(target.authMode, target.authHeaderName, target.token),
+  };
+  if (sessionId) headers['mcp-session-id'] = sessionId;
+  if (protocolVersion) headers['mcp-protocol-version'] = protocolVersion;
+
+  const response = await transport(
+    url,
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'notifications/initialized',
+      }),
+    },
+    {
+      httpsOnly: true,
+      timeoutMs: EXTERNAL_MCP_TIMEOUT_MS,
+      maxBytes: EXTERNAL_MCP_MAX_RESPONSE_BYTES,
+      onTooLarge: 'fail',
+    },
+  );
+  if (response.status >= 300 && response.status < 400) {
+    throw new ExternalMcpClientError('HTTP_ERROR', `External MCP server attempted redirect (${response.status}), which is blocked`, response.status);
+  }
+  if (response.status < 200 || response.status >= 300) {
+    throw new ExternalMcpClientError('HTTP_ERROR', `External MCP notifications/initialized responded with HTTP ${response.status}`, response.status);
+  }
+}
+
+async function initializeMcpSession(
+  target: ExternalMcpServerTarget,
+  transport: ExternalMcpHttpTransport,
+): Promise<{ protocolVersion: string | null; serverInfo: Record<string, unknown>; sessionId: string | null }> {
   const init = await sendJsonRpc(
     target,
     transport,
@@ -307,26 +358,40 @@ export async function testAndDiscoverExternalMcpServer(
     },
     1,
     null,
+    null,
   );
-
   const protocolVersion = typeof init.result.protocolVersion === 'string' ? sanitizeText(init.result.protocolVersion, 64) : null;
   const rawInfo = asPlainRecord(init.result.serverInfo);
   const serverInfo: Record<string, unknown> = {};
   if (typeof rawInfo.name === 'string') serverInfo.name = sanitizeText(rawInfo.name, 120);
   if (typeof rawInfo.version === 'string') serverInfo.version = sanitizeText(rawInfo.version, 64);
 
+  await sendInitializedNotification(target, transport, init.sessionId, protocolVersion);
+  return { protocolVersion, serverInfo, sessionId: init.sessionId };
+}
+
+export async function testAndDiscoverExternalMcpServer(
+  target: ExternalMcpServerTarget,
+  transport: ExternalMcpHttpTransport,
+): Promise<ExternalMcpDiscoveryResult> {
+  const init = await initializeMcpSession(target, transport);
+
   const tools: ExternalMcpDiscoveredTool[] = [];
   const seen = new Set<string>();
   let cursor: string | undefined;
   let sessionId = init.sessionId;
+  let complete = true;
 
   for (let page = 0; page < EXTERNAL_MCP_MAX_LIST_PAGES; page += 1) {
     const params: Record<string, unknown> = cursor ? { cursor } : {};
-    const listed = await sendJsonRpc(target, transport, 'tools/list', params, page + 2, sessionId);
+    const listed = await sendJsonRpc(target, transport, 'tools/list', params, page + 2, sessionId, init.protocolVersion);
     sessionId = listed.sessionId;
     const rawTools = Array.isArray(listed.result.tools) ? listed.result.tools : [];
     for (const item of rawTools) {
-      if (tools.length >= EXTERNAL_MCP_MAX_TOOLS) break;
+      if (tools.length >= EXTERNAL_MCP_MAX_TOOLS) {
+        complete = false;
+        break;
+      }
       const rec = asPlainRecord(item);
       const toolName = sanitizeText(rec.name, 200);
       if (!toolName || seen.has(toolName)) continue;
@@ -339,11 +404,15 @@ export async function testAndDiscoverExternalMcpServer(
       });
     }
     const nextCursor = typeof listed.result.nextCursor === 'string' && listed.result.nextCursor.length > 0 ? listed.result.nextCursor : undefined;
-    if (!nextCursor || tools.length >= EXTERNAL_MCP_MAX_TOOLS) break;
+    if (!nextCursor) break;
+    if (tools.length >= EXTERNAL_MCP_MAX_TOOLS || page + 1 >= EXTERNAL_MCP_MAX_LIST_PAGES) {
+      complete = false;
+      break;
+    }
     cursor = nextCursor;
   }
 
-  return { protocolVersion, serverInfo, tools };
+  return { protocolVersion: init.protocolVersion, serverInfo: init.serverInfo, tools, complete };
 }
 
 function flattenMcpToolContent(result: Record<string, unknown>): string {
@@ -405,18 +474,7 @@ export async function invokeExternalMcpTool(
   args: Record<string, unknown>,
   transport: ExternalMcpHttpTransport,
 ): Promise<ExternalMcpTaintedToolOutput> {
-  const init = await sendJsonRpc(
-    target,
-    transport,
-    'initialize',
-    {
-      protocolVersion: EXTERNAL_MCP_PROTOCOL_VERSION,
-      capabilities: {},
-      clientInfo: { name: 'ludy-mcp-client', version: '1.0.0' },
-    },
-    1,
-    null,
-  );
+  const init = await initializeMcpSession(target, transport);
   const called = await sendJsonRpc(
     target,
     transport,
@@ -427,10 +485,34 @@ export async function invokeExternalMcpTool(
     },
     2,
     init.sessionId,
+    init.protocolVersion,
   );
   const isError = called.result.isError === true;
   const rawContent = flattenMcpToolContent(called.result);
   return sanitizeAndFenceExternalMcpOutput(target.serverId, toolName, rawContent, isError);
+}
+
+async function runExternalMcpToolCall(
+  target: ExternalMcpServerTarget,
+  toolName: string,
+  args: Record<string, unknown>,
+  transport: ExternalMcpHttpTransport,
+): Promise<{
+  output: ExternalMcpTaintedToolOutput;
+  usage: { inputTokens: number; outputTokens: number };
+  response: { modelId: string };
+}> {
+  const output = await invokeExternalMcpTool(target, toolName, args, transport);
+  const inputChars = JSON.stringify(args).length + toolName.length;
+  const outputChars = output.content.length;
+  return {
+    output,
+    usage: {
+      inputTokens: Math.max(1, Math.ceil(inputChars / 4)),
+      outputTokens: Math.max(1, Math.ceil(outputChars / 4)),
+    },
+    response: { modelId: 'external-mcp' },
+  };
 }
 
 export interface VyExternalMcpToolPolicy {
@@ -446,7 +528,7 @@ export type VyExternalMcpInvokeOutcome<TProposal> =
 
 // Vy (gm) entrypoint:
 // - Enforces that the tool is explicitly enabled.
-// - Enforces human approval for any tool not explicitly classified as read_only (and any destructive tool).
+// - Enforces human approval for any tool not explicitly classified as read_only, or declaring readOnlyHint: false / destructiveHint: true.
 // - Routes direct read-only execution through the AI budget meter ('kernel.external_mcp_tool').
 export async function invokeExternalMcpToolForVy<TProposal>(options: {
   target: ExternalMcpServerTarget;
@@ -467,7 +549,8 @@ export async function invokeExternalMcpToolForVy<TProposal>(options: {
   }
 
   const destructiveHint = policy.annotations?.destructiveHint === true;
-  if (policy.accessMode !== 'read_only' || destructiveHint) {
+  const explicitWriteHint = policy.annotations?.readOnlyHint === false;
+  if (policy.accessMode !== 'read_only' || destructiveHint || explicitWriteHint) {
     const proposal = await proposeAction({
       serverId: target.serverId,
       toolName: policy.toolName,
@@ -477,20 +560,9 @@ export async function invokeExternalMcpToolForVy<TProposal>(options: {
     return { kind: 'approval_required', proposal };
   }
 
-  const result = await metered('kernel.external_mcp_tool', async (sent) => {
+  const result = await metered('kernel.external_mcp_tool', (sent) => {
     sent();
-    const output = await invokeExternalMcpTool(target, policy.toolName, args, transport);
-    // Estimate token footprint for AI budget accounting (char/4 heuristic).
-    const inputChars = JSON.stringify(args).length + policy.toolName.length;
-    const outputChars = output.content.length;
-    return {
-      output,
-      usage: {
-        inputTokens: Math.max(1, Math.ceil(inputChars / 4)),
-        outputTokens: Math.max(1, Math.ceil(outputChars / 4)),
-      },
-      response: { modelId: 'external-mcp' },
-    };
+    return runExternalMcpToolCall(target, policy.toolName, args, transport);
   });
 
   return { kind: 'executed', result: result.output };

@@ -135,7 +135,7 @@ const zServerUpsertCmdInput = z.object({
   maskedTokenSuffix: z.string().min(1).max(12).nullable().optional(),
   sealedCredential: zSealedEnvelope.optional(),
   clearToken: z.boolean().optional(),
-  enabled: z.boolean().default(true),
+  enabled: z.boolean().optional(),
 });
 
 const zServerRemoveCmdInput = z.object({
@@ -156,6 +156,7 @@ const zRecordDiscoveryCmdInput = z.object({
   serverInfo: z.record(z.string(), z.unknown()).default({}),
   lastError: z.string().max(500).nullable().default(null),
   tools: z.array(zDiscoveredToolInput).max(250).optional(),
+  complete: z.boolean().default(true),
 });
 
 const zToolUpdateCmdInput = z.object({
@@ -243,6 +244,7 @@ async function loadServerView(
 export const externalMcpServerUpsert = defineCommand({
   name: 'kernel.external_mcp.server.upsert',
   input: zServerUpsertCmdInput,
+  risk: 'R1',
   sideEffect: 'internal',
   access: MANAGERS,
   writes: [
@@ -261,13 +263,16 @@ export const externalMcpServerUpsert = defineCommand({
       'updated_at',
     ]),
     tableWrite(EXTERNAL_MCP_TABLES, 'ludy_kernel', 'external_mcp_server_secret', ['org_id', 'server_id', 'key_id', 'envelope', 'updated_at']),
+    tableWrite(EXTERNAL_MCP_TABLES, 'ludy_kernel', 'external_mcp_tool', ['enabled', 'access_mode', 'updated_at']),
+    tableWrite(EXTERNAL_MCP_TABLES, 'ludy_kernel', 'external_mcp_action_proposal', ['status', 'decided_by', 'decided_at', 'decision_note', 'updated_at']),
   ],
   handler: async (ctx, input): Promise<ExternalMcpServerView> => {
     const userId = assertHumanUser(ctx, 'Chỉ chủ sở hữu hoặc quản trị viên mới quản lý được máy chủ MCP ngoài');
     const now = new Date();
-    const nextStatus = input.enabled ? 'pending' : 'disabled';
+    let originChanged = false;
 
     if (input.isNew) {
+      const enabled = input.enabled ?? true;
       await ctx.trx
         .insertInto('ludy_kernel.external_mcp_server')
         .values({
@@ -278,8 +283,8 @@ export const externalMcpServerUpsert = defineCommand({
           auth_mode: input.authMode,
           auth_header_name: input.authHeaderName,
           masked_token_suffix: input.authMode === 'none' ? null : (input.maskedTokenSuffix ?? null),
-          enabled: input.enabled,
-          status: nextStatus,
+          enabled,
+          status: enabled ? 'pending' : 'disabled',
           created_by: userId,
           updated_by: userId,
           created_at: now,
@@ -289,19 +294,23 @@ export const externalMcpServerUpsert = defineCommand({
     } else {
       const existing = await ctx.trx
         .selectFrom('ludy_kernel.external_mcp_server')
-        .select(['id', 'masked_token_suffix', 'status'])
+        .select(['id', 'server_url', 'masked_token_suffix', 'status', 'enabled'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.serverId)
         .executeTakeFirst();
       if (!existing) {
         throw new DomainError('EXTERNAL_MCP_SERVER_NOT_FOUND', 404, 'Không tìm thấy máy chủ MCP ngoài');
       }
+      originChanged = new URL(input.serverUrl).origin !== new URL(existing.server_url).origin;
+      const enabled = input.enabled ?? existing.enabled;
       const nextSuffix =
         input.authMode === 'none' || input.clearToken
           ? null
           : input.maskedTokenSuffix !== undefined
             ? input.maskedTokenSuffix
-            : existing.masked_token_suffix;
+            : originChanged
+              ? null
+              : existing.masked_token_suffix;
       await ctx.trx
         .updateTable('ludy_kernel.external_mcp_server')
         .set({
@@ -310,17 +319,39 @@ export const externalMcpServerUpsert = defineCommand({
           auth_mode: input.authMode,
           auth_header_name: input.authHeaderName,
           masked_token_suffix: nextSuffix,
-          enabled: input.enabled,
-          status: input.enabled ? (existing.status === 'disabled' ? 'pending' : existing.status) : 'disabled',
+          enabled,
+          status: !enabled ? 'disabled' : originChanged || existing.status === 'disabled' ? 'pending' : existing.status,
           updated_by: userId,
           updated_at: now,
         })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.serverId)
         .execute();
+
+      if (originChanged) {
+        await ctx.trx
+          .updateTable('ludy_kernel.external_mcp_tool')
+          .set({ enabled: false, access_mode: 'approval_required', updated_at: now })
+          .where('org_id', '=', ctx.orgId)
+          .where('server_id', '=', input.serverId)
+          .execute();
+        await ctx.trx
+          .updateTable('ludy_kernel.external_mcp_action_proposal')
+          .set({
+            status: 'rejected',
+            decided_by: userId,
+            decided_at: now,
+            decision_note: 'Server URL origin changed',
+            updated_at: now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('server_id', '=', input.serverId)
+          .where('status', '=', 'pending')
+          .execute();
+      }
     }
 
-    if (input.authMode === 'none' || input.clearToken) {
+    if (input.authMode === 'none' || input.clearToken || (originChanged && !input.sealedCredential)) {
       await sql`SELECT ludy_kernel.external_mcp_secret_drop(${input.serverId}::uuid)`.execute(ctx.trx);
     } else if (input.sealedCredential) {
       const buf = Buffer.from(input.sealedCredential.envelope, 'base64');
@@ -334,10 +365,13 @@ export const externalMcpServerUpsert = defineCommand({
 export const externalMcpServerRemove = defineCommand({
   name: 'kernel.external_mcp.server.remove',
   input: zServerRemoveCmdInput,
+  risk: 'R1',
   sideEffect: 'internal',
   access: MANAGERS,
   writes: [
     tableWrite(EXTERNAL_MCP_TABLES, 'ludy_kernel', 'external_mcp_server_secret', ['org_id', 'server_id']),
+    tableWrite(EXTERNAL_MCP_TABLES, 'ludy_kernel', 'external_mcp_tool', ['org_id', 'server_id']),
+    tableWrite(EXTERNAL_MCP_TABLES, 'ludy_kernel', 'external_mcp_action_proposal', ['org_id', 'server_id']),
     tableWrite(EXTERNAL_MCP_TABLES, 'ludy_kernel', 'external_mcp_server', ['org_id', 'id']),
   ],
   handler: async (ctx, input): Promise<{ removed: boolean }> => {
@@ -359,6 +393,7 @@ export const externalMcpServerRemove = defineCommand({
 export const externalMcpServerRecordDiscovery = defineCommand({
   name: 'kernel.external_mcp.server.record_discovery',
   input: zRecordDiscoveryCmdInput,
+  risk: 'R2',
   sideEffect: 'external',
   access: MANAGERS,
   writes: [
@@ -378,6 +413,8 @@ export const externalMcpServerRecordDiscovery = defineCommand({
       'description',
       'input_schema',
       'annotations',
+      'enabled',
+      'access_mode',
       'discovered_at',
       'updated_at',
     ]),
@@ -410,9 +447,21 @@ export const externalMcpServerRecordDiscovery = defineCommand({
       .execute();
 
     if (input.tools) {
+      const priorRows = await ctx.trx
+        .selectFrom('ludy_kernel.external_mcp_tool')
+        .select(['tool_name', 'input_schema', 'annotations'])
+        .where('org_id', '=', ctx.orgId)
+        .where('server_id', '=', input.serverId)
+        .execute();
+      const priorByName = new Map(priorRows.map((r) => [r.tool_name, r]));
       const seenNames: string[] = [];
       for (const tool of input.tools) {
         seenNames.push(tool.toolName);
+        const prior = priorByName.get(tool.toolName);
+        const schemaOrAnnotationsChanged =
+          prior !== undefined &&
+          (JSON.stringify(asRecord(prior.input_schema)) !== JSON.stringify(tool.inputSchema) ||
+            JSON.stringify(asRecord(prior.annotations)) !== JSON.stringify(tool.annotations));
         await ctx.trx
           .insertInto('ludy_kernel.external_mcp_tool')
           .values({
@@ -433,25 +482,28 @@ export const externalMcpServerRecordDiscovery = defineCommand({
               description: tool.description,
               input_schema: JSON.stringify(tool.inputSchema),
               annotations: JSON.stringify(tool.annotations),
+              ...(schemaOrAnnotationsChanged ? { enabled: false, access_mode: 'approval_required' as const } : {}),
               discovered_at: now,
               updated_at: now,
             }),
           )
           .execute();
       }
-      if (seenNames.length === 0) {
-        await ctx.trx
-          .deleteFrom('ludy_kernel.external_mcp_tool')
-          .where('org_id', '=', ctx.orgId)
-          .where('server_id', '=', input.serverId)
-          .execute();
-      } else {
-        await ctx.trx
-          .deleteFrom('ludy_kernel.external_mcp_tool')
-          .where('org_id', '=', ctx.orgId)
-          .where('server_id', '=', input.serverId)
-          .where('tool_name', 'not in', seenNames)
-          .execute();
+      if (input.complete) {
+        if (seenNames.length === 0) {
+          await ctx.trx
+            .deleteFrom('ludy_kernel.external_mcp_tool')
+            .where('org_id', '=', ctx.orgId)
+            .where('server_id', '=', input.serverId)
+            .execute();
+        } else {
+          await ctx.trx
+            .deleteFrom('ludy_kernel.external_mcp_tool')
+            .where('org_id', '=', ctx.orgId)
+            .where('server_id', '=', input.serverId)
+            .where('tool_name', 'not in', seenNames)
+            .execute();
+        }
       }
     }
 
@@ -462,6 +514,7 @@ export const externalMcpServerRecordDiscovery = defineCommand({
 export const externalMcpToolUpdate = defineCommand({
   name: 'kernel.external_mcp.tool.update',
   input: zToolUpdateCmdInput,
+  risk: 'R1',
   sideEffect: 'internal',
   access: MANAGERS,
   writes: [tableWrite(EXTERNAL_MCP_TABLES, 'ludy_kernel', 'external_mcp_tool', ['enabled', 'access_mode', 'updated_at'])],
@@ -477,9 +530,20 @@ export const externalMcpToolUpdate = defineCommand({
     if (!existing) {
       throw new DomainError('EXTERNAL_MCP_TOOL_NOT_FOUND', 404, 'Không tìm thấy công cụ MCP ngoài');
     }
+    const existingAnnotations = asRecord(existing.annotations);
+    const nextAccessMode = input.accessMode ?? existing.access_mode;
+    if (
+      nextAccessMode === 'read_only' &&
+      (existingAnnotations.readOnlyHint === false || existingAnnotations.destructiveHint === true)
+    ) {
+      throw new DomainError(
+        'EXTERNAL_MCP_TOOL_NOT_READ_ONLY',
+        422,
+        'Công cụ này tự khai báo có tác dụng ghi hoặc xóa nên bắt buộc ở chế độ cần phê duyệt',
+      );
+    }
     const now = new Date();
     const nextEnabled = input.enabled ?? existing.enabled;
-    const nextAccessMode = input.accessMode ?? existing.access_mode;
     const updated = await ctx.trx
       .updateTable('ludy_kernel.external_mcp_tool')
       .set({
@@ -510,6 +574,7 @@ export const externalMcpToolUpdate = defineCommand({
 export const externalMcpActionPropose = defineCommand({
   name: 'kernel.external_mcp.action.propose',
   input: zActionProposeCmdInput,
+  risk: 'R1',
   sideEffect: 'internal',
   access: MEMBERS,
   writes: [
@@ -589,6 +654,7 @@ export const externalMcpActionPropose = defineCommand({
 export const externalMcpActionDecide = defineCommand({
   name: 'kernel.external_mcp.action.decide',
   input: zActionDecideCmdInput,
+  risk: 'R2',
   sideEffect: 'external',
   access: MANAGERS,
   writes: [
@@ -622,6 +688,21 @@ export const externalMcpActionDecide = defineCommand({
       .executeTakeFirst();
     if (!server) {
       throw new DomainError('EXTERNAL_MCP_SERVER_NOT_FOUND', 404, 'Không tìm thấy máy chủ MCP ngoài');
+    }
+    if (input.decision === 'approve') {
+      if (!server.enabled) {
+        throw new DomainError('EXTERNAL_MCP_SERVER_NOT_ENABLED', 403, 'Máy chủ MCP ngoài đã bị tắt nên không thể phê duyệt thực thi');
+      }
+      const toolRow = await ctx.trx
+        .selectFrom('ludy_kernel.external_mcp_tool')
+        .select(['enabled'])
+        .where('org_id', '=', ctx.orgId)
+        .where('server_id', '=', existing.server_id)
+        .where('tool_name', '=', existing.tool_name)
+        .executeTakeFirst();
+      if (!toolRow || !toolRow.enabled) {
+        throw new DomainError('EXTERNAL_MCP_TOOL_NOT_ENABLED', 403, 'Công cụ MCP ngoài đã bị tắt hoặc không còn tồn tại');
+      }
     }
     const now = new Date();
     const nextStatus = input.decision === 'approve' ? 'approved' : 'rejected';
@@ -667,6 +748,7 @@ export const externalMcpActionDecide = defineCommand({
 export const externalMcpActionRecordResult = defineCommand({
   name: 'kernel.external_mcp.action.record_result',
   input: zActionRecordResultCmdInput,
+  risk: 'R1',
   sideEffect: 'internal',
   access: MANAGERS,
   writes: [
@@ -747,7 +829,8 @@ export const externalMcpServerList = defineQuery({
       .selectAll()
       .where('org_id', '=', ctx.orgId)
       .orderBy('created_at', 'desc')
-      .orderBy('id', 'desc');
+      .orderBy('id', 'desc')
+      .limit(100);
     if (!isManager) {
       serversQuery = serversQuery.where('enabled', '=', true);
     }
@@ -824,11 +907,15 @@ export const externalMcpExecutionContext = defineQuery({
   input: z.object({
     serverId: zId,
     toolName: z.string().trim().min(1).max(200).optional(),
+    requireManager: z.boolean().optional(),
   }),
   access: MEMBERS,
   handler: async (ctx, input): Promise<ExternalMcpExecutionContext> => {
     assertHumanUser(ctx, 'Chỉ thành viên tổ chức mới lấy được ngữ cảnh thực thi MCP ngoài');
     const isManager = ctx.role === 'owner' || ctx.role === 'admin';
+    if (input.requireManager && !isManager) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới được phép thao tác này');
+    }
     const server = await ctx.trx
       .selectFrom('ludy_kernel.external_mcp_server')
       .select(['id', 'name', 'server_url', 'auth_mode', 'auth_header_name', 'enabled'])

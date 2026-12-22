@@ -48,6 +48,9 @@ describe('External MCP client SSRF & header guards (#11758)', () => {
       expect(() => assertSafeExternalMcpUrl(url), url).toThrow(ExternalMcpClientError);
     }
     expect(assertSafeExternalMcpUrl('https://mcp.example.com/v1').href).toBe('https://mcp.example.com/v1');
+    // Public hostnames starting with fc/fd must NOT be falsely treated as IPv6 ULA.
+    expect(assertSafeExternalMcpUrl('https://fcloud.example.com/mcp').href).toBe('https://fcloud.example.com/mcp');
+    expect(assertSafeExternalMcpUrl('https://fdisk.example.com/mcp').href).toBe('https://fdisk.example.com/mcp');
   });
 
   it('builds safe bearer and custom header auth and rejects CRLF injection', () => {
@@ -97,6 +100,9 @@ describe('External MCP discovery & tainted output fencing (#11758)', () => {
             }),
           ),
         };
+      }
+      if (body.method === 'notifications/initialized') {
+        return { status: 202, headers: {}, body: Buffer.alloc(0) };
       }
       expect(req.headers['mcp-session-id']).toBe('sess-42');
       return {
@@ -159,6 +165,9 @@ describe('Vy (gm) AI budget meter & human approval enforcement (#11758)', () => 
         headers: { 'content-type': 'application/json' },
         body: Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-03-26' } })),
       };
+    }
+    if (body.method === 'notifications/initialized') {
+      return { status: 202, headers: {}, body: Buffer.alloc(0) };
     }
     return {
       status: 200,

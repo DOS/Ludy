@@ -40,10 +40,11 @@ export function ExternalMcpConnectorsCard({ canManage }: { canManage: boolean })
   const [token, setToken] = useState('');
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
 
   const serversQuery = useQuery(orpc.externalMcp.listServers.queryOptions({ input: undefined }));
   const proposalsQuery = useQuery(
-    orpc.externalMcp.listProposals.queryOptions({ input: { status: 'pending' } }),
+    orpc.externalMcp.listProposals.queryOptions({ input: { status: 'all' } }),
   );
 
   const invalidateAll = () => {
@@ -100,11 +101,23 @@ export function ExternalMcpConnectorsCard({ canManage }: { canManage: boolean })
 
   const decideProposalMutation = useMutation(
     orpc.externalMcp.decideProposal.mutationOptions({
-      onSuccess: () => {
-        setActionError(null);
+      onSuccess: (result) => {
+        if (result.status === 'failed') {
+          setActionNotice(null);
+          setActionError(result.errorMessage ?? t('proposalFailedFallback'));
+        } else if (result.status === 'executed') {
+          setActionError(null);
+          setActionNotice(t('proposalExecutedNotice', { tool: result.toolName }));
+        } else {
+          setActionError(null);
+          setActionNotice(null);
+        }
         invalidateAll();
       },
-      onError: (err) => setActionError(errorMessage(err)),
+      onError: (err) => {
+        setActionNotice(null);
+        setActionError(errorMessage(err));
+      },
     }),
   );
 
@@ -144,7 +157,10 @@ export function ExternalMcpConnectorsCard({ canManage }: { canManage: boolean })
   };
 
   const servers = serversQuery.data ?? [];
-  const pendingProposals = proposalsQuery.data ?? [];
+  const serverById = new Map(servers.map((s) => [s.id, s]));
+  const allProposals = proposalsQuery.data ?? [];
+  const pendingProposals = allProposals.filter((p) => p.status === 'pending');
+  const recentDecidedProposals = allProposals.filter((p) => p.status !== 'pending').slice(0, 5);
 
   return (
     <Card padding="md" className="space-y-4" data-testid="external-mcp-connectors-card">
@@ -167,7 +183,12 @@ export function ExternalMcpConnectorsCard({ canManage }: { canManage: boolean })
         )}
       </div>
 
-      {actionError && <ErrorText message={actionError} />}
+      {actionError && <ErrorText>{actionError}</ErrorText>}
+      {actionNotice && (
+        <p className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-foreground" role="status">
+          {actionNotice}
+        </p>
+      )}
 
       {canManage && showForm && (
         <form
@@ -287,7 +308,7 @@ export function ExternalMcpConnectorsCard({ canManage }: { canManage: boolean })
       {serversQuery.isLoading ? (
         <RowsSkeleton rows={2} />
       ) : serversQuery.isError ? (
-        <ErrorText message={errorMessage(serversQuery.error)} />
+        <ErrorText>{errorMessage(serversQuery.error)}</ErrorText>
       ) : servers.length === 0 ? (
         <p className="text-sm text-subtle-foreground" data-testid="external-mcp-empty">
           {t('empty')}
@@ -447,55 +468,117 @@ export function ExternalMcpConnectorsCard({ canManage }: { canManage: boolean })
         </div>
       )}
 
-      {pendingProposals.length > 0 && (
-        <div className="space-y-2 border-t border-border pt-3" data-testid="external-mcp-proposals">
-          <p className="text-xs font-semibold text-foreground">
-            {t('pendingProposalsHeading', { count: pendingProposals.length })}
-          </p>
-          <ul className="space-y-2">
-            {pendingProposals.map((proposal) => (
-              <li
-                key={proposal.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/20 p-3"
-              >
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs font-semibold text-foreground">{proposal.serverName}</span>
-                    <code className="text-xs text-subtle-foreground">{proposal.toolName}</code>
-                    <Badge variant="outline">{t('taintedBadge')}</Badge>
-                  </div>
-                  <p className="text-xs text-foreground">{proposal.summary}</p>
-                </div>
-                {canManage && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      type="button"
-                      size="sm"
-                      className="min-h-11"
-                      disabled={decideProposalMutation.isPending}
-                      onClick={() =>
-                        decideProposalMutation.mutate({ proposalId: proposal.id, decision: 'approve' })
-                      }
+      {(pendingProposals.length > 0 || recentDecidedProposals.length > 0) && (
+        <div className="space-y-3 border-t border-border pt-3" data-testid="external-mcp-proposals">
+          {pendingProposals.length > 0 && (
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-foreground">
+                {t('pendingProposalsHeading', { count: pendingProposals.length })}
+              </p>
+              <ul className="space-y-2">
+                {pendingProposals.map((proposal) => {
+                  const targetServer = serverById.get(proposal.serverId);
+                  let targetHost = '';
+                  if (targetServer) {
+                    try {
+                      targetHost = new URL(targetServer.serverUrl).host;
+                    } catch {
+                      targetHost = targetServer.serverUrl;
+                    }
+                  }
+                  return (
+                    <li
+                      key={proposal.id}
+                      className="space-y-2 rounded-md border border-border bg-muted/20 p-3"
                     >
-                      {t('approve')}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="min-h-11"
-                      disabled={decideProposalMutation.isPending}
-                      onClick={() =>
-                        decideProposalMutation.mutate({ proposalId: proposal.id, decision: 'reject' })
-                      }
-                    >
-                      {t('reject')}
-                    </Button>
-                  </div>
-                )}
-              </li>
-            ))}
-          </ul>
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-semibold text-foreground">{proposal.serverName}</span>
+                            {targetHost && (
+                              <span className="font-mono text-xs text-subtle-foreground">{targetHost}</span>
+                            )}
+                            <code className="text-xs font-semibold text-foreground">{proposal.toolName}</code>
+                            <Badge variant="outline">{t('taintedBadge')}</Badge>
+                          </div>
+                          <p className="text-xs text-subtle-foreground">
+                            {t('proposerSummaryLabel')}: <span className="text-foreground">{proposal.summary}</span>
+                          </p>
+                          <details className="rounded border border-border/70 bg-background p-2" open>
+                            <summary className="cursor-pointer text-xs font-medium text-foreground">
+                              {t('proposalArgumentsLabel')}
+                            </summary>
+                            <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all font-mono text-xs text-foreground">
+                              {JSON.stringify(proposal.arguments, null, 2)}
+                            </pre>
+                          </details>
+                        </div>
+                        {canManage && (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Button
+                              type="button"
+                              size="sm"
+                              className="min-h-11"
+                              disabled={decideProposalMutation.isPending}
+                              onClick={() =>
+                                decideProposalMutation.mutate({ proposalId: proposal.id, decision: 'approve' })
+                              }
+                            >
+                              {t('approve')}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="min-h-11"
+                              disabled={decideProposalMutation.isPending}
+                              onClick={() =>
+                                decideProposalMutation.mutate({ proposalId: proposal.id, decision: 'reject' })
+                              }
+                            >
+                              {t('reject')}
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
+
+          {recentDecidedProposals.length > 0 && (
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-subtle-foreground">
+                {t('recentProposalsHeading')}
+              </p>
+              <ul className="space-y-1.5">
+                {recentDecidedProposals.map((proposal) => (
+                  <li
+                    key={proposal.id}
+                    className="space-y-1 rounded-md border border-border/60 bg-background px-3 py-2 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium text-foreground">{proposal.serverName}</span>
+                      <code className="text-subtle-foreground">{proposal.toolName}</code>
+                      <Badge variant={proposal.status === 'failed' ? 'destructive' : 'secondary'}>
+                        {t(`proposalStatus.${proposal.status}`)}
+                      </Badge>
+                    </div>
+                    {proposal.errorMessage && (
+                      <p className="text-destructive" role="alert">
+                        {proposal.errorMessage}
+                      </p>
+                    )}
+                    {proposal.resultPreview && !proposal.errorMessage && (
+                      <p className="line-clamp-2 font-mono text-subtle-foreground">{proposal.resultPreview}</p>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
       )}
     </Card>

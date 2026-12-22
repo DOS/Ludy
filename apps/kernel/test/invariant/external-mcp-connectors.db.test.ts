@@ -91,18 +91,19 @@ suite('External MCP Connectors invariants on PostgreSQL (#11758)', () => {
     const target = new URL(ADMIN!);
     target.pathname = `/${dbName}`;
     adminUrl = target.toString();
-    await migrate(adminUrl, MIGRATIONS);
+    await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
 
     const appUrl = new URL(adminUrl);
     appUrl.username = dbIds.roleName('ludy_app');
     appUrl.password = 'test-app-pw';
     appPool = createDbPool({ connectionString: appUrl.toString() }, dbIds);
     appDb = createDb(appPool);
-    api = new Runtime(appDb, { manifests: TEST_MANIFESTS });
-    api.register(kernelCommands);
-    api.register(kernelQueries({ inboundDomain: null }));
+    api = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register({
+      commands: kernelCommands,
+      queries: kernelQueries({ inboundDomain: null }),
+    });
   }, 120_000);
 
   afterAll(async () => {
@@ -146,7 +147,7 @@ suite('External MCP Connectors invariants on PostgreSQL (#11758)', () => {
 
       // All 3 secret definers are SECURITY DEFINER with pinned search_path and EXECUTE for ludy_app alone.
       const definers = await c.query<{ sig: string; secdef: boolean; proconfig: string[] | null }>(`
-        SELECT (n.nspname || '.' || p.proname || '(' || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')') AS sig,
+        SELECT (n.nspname || '.' || p.proname || '(' || pg_catalog.oidvectortypes(p.proargtypes) || ')') AS sig,
                p.prosecdef AS secdef,
                p.proconfig
         FROM pg_catalog.pg_proc p
@@ -282,6 +283,9 @@ suite('External MCP Connectors invariants on PostgreSQL (#11758)', () => {
           headers: { 'content-type': 'application/json' },
           body: Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: parsed.id, result: { protocolVersion: '2025-03-26' } })),
         };
+      }
+      if (parsed.method === 'notifications/initialized') {
+        return { status: 202, headers: {}, body: Buffer.alloc(0) };
       }
       if (parsed.method === 'tools/list') {
         return {
