@@ -22,6 +22,7 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
     'email.hook.record',
     'finance.einvoice.notice_mail_settle',
     'meetings.hook.record',
+    'messenger.hook.record',
     'sign.anchor.record',
     'sign.hook.record',
     'social.auto_reply.record',
@@ -97,12 +98,10 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'social.report_link.revoke',
       'social.review_link.revoke',
     ].sort();
-    // Step 1 of 2 (Refs #5914, ADR-0063 section 7): hr.minutes_copy.delete and meetings.minutes.detach_hr remove an attached HR copy of meeting minutes while HR or Teamwork is off. notes.share_link.revoke (#8344), notes.notebook_share_link.revoke (#10619), projects.intake_form.revoke (#8342), projects.calendar_feed.revoke (#9409), sign.anchor.record (#9180 -> #9230), and email.hook.record (#10370) graduated.
-    // Step 0 of 2 (Refs #11757, Messenger Pillar 2): messenger.hook.record settles an already-made outbound messenger webhook delivery while Messenger is off (mirroring sign.hook.record and email.hook.record).
+    // Step 1 of 2 (Refs #5914, ADR-0063 section 7): hr.minutes_copy.delete and meetings.minutes.detach_hr remove an attached HR copy of meeting minutes while HR or Teamwork is off. notes.share_link.revoke (#8344), notes.notebook_share_link.revoke (#10619), projects.intake_form.revoke (#8342), projects.calendar_feed.revoke (#9409), sign.anchor.record (#9180 -> #9230), email.hook.record (#10370), and messenger.hook.record (#11757) graduated.
     const pending = new Set([
       'hr.minutes_copy.delete',
       'meetings.minutes.detach_hr',
-      'messenger.hook.record',
     ]);
     expect(named(commands).filter((name) => !pending.has(name))).toEqual([...current, ...RECORDS, ...SIGN_KEEPING, ...TAKEDOWN, ...TAKEDOWN_NOTICE].sort());
   });

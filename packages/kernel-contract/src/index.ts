@@ -417,3 +417,4 @@ export * from './accounting-standards.ts';
 export * from './accounting-partner-connect.ts';
 export * from './country-presets.ts';
 export * from './finance-books.ts';
+export * from './messenger-webhooks.ts';
