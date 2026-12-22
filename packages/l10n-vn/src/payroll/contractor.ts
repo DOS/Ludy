@@ -256,7 +256,7 @@ export const CONTRACTOR_POSTING_MAPS: Record<PayrollRegime, ContractorPostingMap
     },
     pit: '2220',
     payable: {
-      '3388': '2000',
+      '3388': '2390',
       '1121': '1010',
       '1111': '1000',
     },
@@ -272,7 +272,7 @@ export const CONTRACTOR_POSTING_MAPS: Record<PayrollRegime, ContractorPostingMap
     },
     pit: '2220',
     payable: {
-      '3388': '2000',
+      '3388': '2390',
       '1121': '1010',
       '1111': '1000',
     },
@@ -288,7 +288,7 @@ export const CONTRACTOR_POSTING_MAPS: Record<PayrollRegime, ContractorPostingMap
     },
     pit: '2220',
     payable: {
-      '3388': '2000',
+      '3388': '2390',
       '1121': '1010',
       '1111': '1000',
     },

@@ -9,7 +9,7 @@ import {
 } from './hr.ts';
 import { HR_RUN_STATUSES, zHrMonth, zHrRuleRef } from './hr-payroll.ts';
 import { zHrAbsenceOverlap } from './hr-team.ts';
-import { zId, zLocalDate } from './schemas.ts';
+import { zId, zLocalDate, zLocalizationPack } from './schemas.ts';
 
 export const HR_LEAVE_ENTRY_KINDS = ['opening_balance', 'annual_leave', 'personal_paid', 'unpaid_leave', 'sickness_bhxh', 'maternity_bhxh', 'comp_off'] as const;
 export type HrLeaveEntryKind = (typeof HR_LEAVE_ENTRY_KINDS)[number];
@@ -315,6 +315,8 @@ export const zHrSelfPayslipSummary = z.object({
   runId: zId,
   month: z.string(),
   status: z.enum(HR_RUN_STATUSES),
+  currency: z.string().optional(),
+  localizationPack: zLocalizationPack.optional(),
   gross: z.string(),
   net: z.string(),
   approvedAt: z.string().nullable(),

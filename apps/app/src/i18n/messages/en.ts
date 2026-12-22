@@ -8663,6 +8663,8 @@ export const en = {
         'commission-clawback-review': 'Sales commission clawbacks awaiting review',
         'payroll-budget-overrun': 'Payroll budget approaching or exceeding cap',
         'hiring-budget-alert': 'Hiring headcount plan slots full or exceeded',
+        'global-payroll-draft-open': 'Open draft Global payroll runs',
+        'global-payroll-missing-payout-details': 'Employees missing bank payout details',
       },
       brief: {
         probationOverdue: '{count, plural, one {# employee is} other {# employees are}} past probation end date (since {date}).',
@@ -8695,6 +8697,8 @@ export const en = {
         commissionClawbackReview: '{count, plural, one {# sales commission clawback line is} other {# sales commission clawback lines are}} waiting for review before payroll sync.',
         payrollBudgetOverrun: '{count, plural, one {# payroll budget scope has} other {# payroll budget scopes have}} reached at least 90% or exceeded the monthly cap.',
         hiringBudgetAlert: '{count, plural, one {# hiring headcount scope has} other {# hiring headcount scopes have}} reached or exceeded approved headcount slots.',
+        globalPayrollDraftOpen: '{count, plural, one {# draft Global payroll run is} other {# draft Global payroll runs are}} open for review.',
+        globalPayrollMissingPayoutDetails: '{count, plural, one {# active employee is} other {# active employees are}} missing bank payout details.',
       },
     },
   },
@@ -31548,6 +31552,7 @@ export const en = {
       hr_staff_expense_brief: 'Summarize staff expense duplicate receipts, monthly soft caps, and VAT invoice flags (aliases E1..En, B1..Bn only)',
       hr_commission_brief: 'Summarize sales commission unpaid AR 131 risks, clawbacks, and pool margin spikes (aliases E1..En, O1..On only)',
       hr_budget_brief: 'Summarize payroll budget vs actuals, Payroll % of Revenue, and 60-day cash outflow cliffs (aliases D1..Dn, B1..Bn only)',
+      hr_global_payroll_brief: 'Summarize Global Mode multi-currency payroll checks, payout readiness, and net variance outliers (aliases E1..En only)',
       today_brief: "Vy's daily brief on Home",
       today_weekly: "Vy's \"This week\" on Home",
       kernel_coworker_chat: 'Interactive coworker chat via external agent gateway',
@@ -44714,6 +44719,11 @@ export const en = {
       HR_GLOBAL_DEDUCTION_AMOUNT_PRECISION: 'The fixed deduction amount has more decimal places than the organization currency supports',
       HR_GLOBAL_DEDUCTION_RULE_LIMIT_EXCEEDED: 'Active global deduction rules exceed the maximum supported per payroll run',
       HR_GLOBAL_PAYROLL_NOT_ENABLED: 'Global Mode payroll runs and contractor payouts are not yet enabled in this release',
+      HR_POSTING_CURRENCY_MISMATCH: 'The payroll or contractor currency does not match the organization base currency',
+      HR_BANK_CSV_GLOBAL_ONLY: 'Generic CSV bank payout export is only available for Global Mode payroll runs',
+      HR_BANK_FILE_VN_ONLY: 'Vietnam bank file templates are only available for Vietnam VND payroll runs; use CSV bank export for Global Mode runs',
+      HR_VIETQR_VN_ONLY: 'VietQR payout codes are only available for Vietnam VND payroll runs and contractor payouts',
+      HR_GLOBAL_PAYROLL_ONLY: 'This Global Mode payroll brief is only available for Global Mode organizations',
       HOUSEHOLD_NOT_HOUSEHOLD: 'Only a legal entity that is a household business can have a household profile',
       HOUSEHOLD_PROFILE_METHOD: 'The tax group and the personal income tax method do not fit: group 1 has no method, group 2 is a percentage of revenue or income, group 3 is income',
       HOUSEHOLD_PROFILE_DATE: 'The effective date is not valid',
@@ -48799,6 +48809,13 @@ export const en = {
           upsert: 'Create or update a global payroll deduction rule',
         },
       },
+      globalPayroll: {
+        ai_status: 'Check AI availability for Global Mode payroll summaries',
+        brief: {
+          audit: 'Record an audited AI coworker Global Mode payroll summary run (metadata only, zero PII or amounts)',
+          read: 'Read pseudonymized E1..En Global Mode payroll checks and totals for AI coworker summary',
+        },
+      },
       addendum: {
         ai_status: 'Check AI availability before reviewing a contract addendum',
         check: {
@@ -49369,6 +49386,7 @@ export const en = {
           confirm: 'Confirm you have reviewed and accepted your monthly payslip',
           dispute: 'Raise a question or dispute on your monthly payslip for HR/accounting review',
           get: 'Open details of your own approved payslip',
+          pdf: 'Download your own approved monthly payslip as a PDF',
           view: 'Mark your published monthly payslip as viewed',
         },
         payslip_receipt: {
@@ -49599,6 +49617,7 @@ export const en = {
         },
         bank_file: {
           export: 'Record a download of the bank salary file (counts only, no name, account number or amount)',
+          exportCsv: 'Export a generic RFC 4180 CSV bank payout file for an approved Global Mode pay run (requires fresh MFA)',
           get: 'Open the bank salary file of an approved pay run, with each person\'s bank account number',
           summary: 'View payable employee counts by bank and missing bank or account counts (zero personal data)',
         },
@@ -49694,6 +49713,7 @@ export const en = {
             set: 'Enter one employee\'s inputs for the month and recalculate the line',
           },
           payslip: 'View an employee\'s payslip for the month',
+          payslipPdf: 'Render and download an employee\'s monthly payslip PDF',
         },
         payment: {
           amounts: 'Read the amount of each payment of the approved pay months to match a statement line',

@@ -88,8 +88,10 @@ import {
   LINE_UPDATE_COLUMNS,
   applyBatchLineUpdates,
   figuresOf,
+  loadGlobalRulesForRun,
   lockDraftLines,
   resolveDraftLineTarget,
+  rulesForEmployee,
   sameOvertimeEntries,
 } from './payroll-run.ts';
 import {
@@ -3095,6 +3097,7 @@ export const attendanceRollupToPayroll = defineCommand({
           .map((lineRow) => lineRow.employee_id),
       ),
     ];
+    const globalRules = await loadGlobalRulesForRun(ctx, payRun, payableEmpIds);
 
     const empIds = [...people.keys()];
     const nameByEmpId = new Map<string, string>();
@@ -3209,14 +3212,18 @@ export const attendanceRollupToPayroll = defineCommand({
         overtimeFromRequests: sameOvertimeEntries(computed.overtime, existing.overtime)
           ? existing.overtimeFromRequests
           : false,
-        nightHours: computed.nightHours,
+        nightHours: payRun.localization_pack === 'global' ? '0' : computed.nightHours,
         ...(person.terms.payBasis === 'hourly' && computed.workedHours !== null ? { workedHours: computed.workedHours } : {}),
       });
       updates.push({
         lineId: line.id,
         employmentId: person.terms.id,
         inputs: merged,
-        figures: figuresOf(person, merged, payRun.month, payRun.working_days),
+        figures: figuresOf(person, merged, payRun.month, payRun.working_days, {
+          localizationPack: payRun.localization_pack,
+          currency: payRun.currency,
+          globalRules: rulesForEmployee(globalRules, line.employee_id),
+        }),
       });
       rollupRows.push({
         lineId: line.id,

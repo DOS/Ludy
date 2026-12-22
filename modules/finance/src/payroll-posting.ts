@@ -16,6 +16,7 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, type QueryContext } from '@ludy/kernel-runtime';
 import { assertUsableAccounts } from './accounts.ts';
 import { assertBookAmount, orgBookCurrency } from './book-currency.ts';
+import { isInternationalRegime } from './domain/account-map.ts';
 import { booksOn, lockBooks } from './books.ts';
 import { JOURNAL_VOUCHER_SOURCE, journalVoucherProblems, journalVoucherTotal } from './domain/journal-voucher.ts';
 import { canonical } from './domain/money.ts';
@@ -50,6 +51,13 @@ async function checkPostingLines(ctx: QueryContext, input: PostingLines, lock: b
     resolveLegalEntity(ctx, input.legalEntityId),
     orgBookCurrency(ctx),
   ]);
+  if (!isInternationalRegime(input.regime) && bookCurrency !== 'VND') {
+    throw new DomainError(
+      'HR_POSTING_REQUIRES_VND',
+      422,
+      'Hạch toán bảng lương chế độ kế toán Việt Nam (TT133/TT99) yêu cầu đồng tiền cơ sở VND',
+    );
+  }
   for (let i = 0; i < input.lines.length; i += 1) {
     const line = input.lines[i]!;
     assertBookAmount(line.debit, bookCurrency, { lineNo: i + 1, account: line.account });

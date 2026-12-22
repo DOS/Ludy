@@ -8684,6 +8684,8 @@ export const vi = {
         'commission-clawback-review': 'Khoản thu hồi hoa hồng (clawback) chờ rà soát',
         'payroll-budget-overrun': 'Quỹ lương tiệm cận hoặc vượt hạn mức ngân sách',
         'hiring-budget-alert': 'Định biên tuyển dụng đã đầy hoặc vượt chỉ tiêu',
+        'global-payroll-draft-open': 'Bảng lương nháp chế độ toàn cầu chưa chốt duyệt',
+        'global-payroll-missing-payout-details': 'Nhân sự chưa cập nhật thông tin tài khoản nhận lương',
       },
       brief: {
         probationOverdue: '{count, plural, other {# nhân sự đã quá hạn kết thúc thử việc (từ {date}).}}',
@@ -8716,6 +8718,8 @@ export const vi = {
         commissionClawbackReview: '{count, plural, other {Có # khoản thu hồi hoa hồng (clawback) đang chờ rà soát trước khi đồng bộ bảng lương.}}',
         payrollBudgetOverrun: '{count, plural, other {Có # phạm vi quỹ lương đạt từ 90% hoặc vượt hạn mức ngân sách tháng.}}',
         hiringBudgetAlert: '{count, plural, other {Có # phạm vi định biên tuyển dụng đã đầy hoặc vượt số suất được duyệt.}}',
+        globalPayrollDraftOpen: '{count, plural, other {Có # bảng lương nháp chế độ toàn cầu đang mở cần rà soát.}}',
+        globalPayrollMissingPayoutDetails: '{count, plural, other {Có # nhân sự đang làm việc chưa có thông tin tài khoản nhận lương.}}',
       },
     },
   },
@@ -31571,6 +31575,7 @@ export const vi = {
       hr_staff_expense_brief: 'Tóm tắt kiểm tra trùng hóa đơn, hạn mức chi phí tháng và chứng từ VAT cho khoản hoàn ứng nhân sự (chỉ mã ẩn danh E1..En, B1..Bn)',
       hr_commission_brief: 'Tóm tắt kiểm tra rủi ro đơn chưa thu tiền 131, khoản thu hồi (clawback) và biến động quỹ hoa hồng (chỉ mã ẩn danh E1..En, O1..On)',
       hr_budget_brief: 'Tóm tắt ngân sách quỹ lương, tỷ lệ quỹ lương trên doanh thu và đỉnh chi tiền mặt 60 ngày (chỉ mã ẩn danh D1..Dn, B1..Bn)',
+      hr_global_payroll_brief: 'Tóm tắt kiểm tra bảng lương đa tiền tệ chế độ Toàn cầu, mức sẵn sàng chi trả và biến động lương thực nhận (chỉ mã ẩn danh E1..En)',
       today_brief: 'Bản tin hằng ngày của Vy trên Tổng quan',
       today_weekly: 'Mục "Tuần này" của Vy trên Tổng quan',
       kernel_coworker_chat: 'Trò chuyện với cộng sự AI qua cổng agent bên ngoài',
@@ -44739,6 +44744,11 @@ export const vi = {
       HR_GLOBAL_DEDUCTION_AMOUNT_PRECISION: 'Số tiền cố định vượt quá số chữ số thập phân mà tiền tệ của tổ chức hỗ trợ',
       HR_GLOBAL_DEDUCTION_RULE_LIMIT_EXCEEDED: 'Số quy tắc khấu trừ đang hoạt động vượt giới hạn tối đa cho một kỳ lương',
       HR_GLOBAL_PAYROLL_NOT_ENABLED: 'Bảng lương và chi trả cộng tác viên chế độ toàn cầu chưa được bật trong phiên bản này',
+      HR_POSTING_CURRENCY_MISMATCH: 'Tiền tệ của bảng lương hoặc khoản chi cộng tác viên không khớp với tiền tệ cơ sở của tổ chức',
+      HR_BANK_CSV_GLOBAL_ONLY: 'Xuất tệp CSV thanh toán ngân hàng chỉ áp dụng cho bảng lương chế độ toàn cầu',
+      HR_BANK_FILE_VN_ONLY: 'Mẫu tệp chuyển khoản ngân hàng Việt Nam chỉ áp dụng cho bảng lương VND Việt Nam; hãy dùng xuất CSV cho bảng lương chế độ toàn cầu',
+      HR_VIETQR_VN_ONLY: 'Mã VietQR chỉ áp dụng cho bảng lương và khoản chi cộng tác viên VND Việt Nam',
+      HR_GLOBAL_PAYROLL_ONLY: 'Tóm tắt bảng lương chế độ toàn cầu chỉ áp dụng cho tổ chức ở chế độ toàn cầu',
       HOUSEHOLD_NOT_HOUSEHOLD: 'Chỉ pháp nhân là hộ kinh doanh mới có hồ sơ hộ kinh doanh',
       HOUSEHOLD_PROFILE_METHOD: 'Nhóm thuế và phương pháp tính thuế thu nhập cá nhân không khớp nhau: nhóm 1 không có phương pháp, nhóm 2 theo tỷ lệ trên doanh thu hoặc theo thu nhập, nhóm 3 theo thu nhập',
       HOUSEHOLD_PROFILE_DATE: 'Ngày hiệu lực không hợp lệ',
@@ -48823,6 +48833,13 @@ export const vi = {
           upsert: 'Tạo hoặc cập nhật quy tắc khấu trừ lương toàn cầu',
         },
       },
+      globalPayroll: {
+        ai_status: 'Kiểm tra trạng thái bật/tắt AI cho bản tóm tắt bảng lương chế độ Toàn cầu',
+        brief: {
+          audit: 'Ghi nhận nhật ký tóm tắt bảng lương chế độ Toàn cầu của cộng sự AI (chỉ lưu siêu dữ liệu, không có PII hay số tiền)',
+          read: 'Đọc dữ liệu kiểm tra bảng lương chế độ Toàn cầu đã ẩn danh E1..En cho cộng sự AI tóm tắt',
+        },
+      },
       addendum: {
         ai_status: 'Kiểm tra trạng thái AI trước khi rà soát phụ lục hợp đồng',
         check: {
@@ -49393,6 +49410,7 @@ export const vi = {
           confirm: 'Xác nhận đã kiểm tra và đồng ý với phiếu lương tháng',
           dispute: 'Gửi thắc mắc về số liệu phiếu lương cho nhân sự/kế toán xử lý',
           get: 'Xem chi tiết phiếu lương đã duyệt của chính bạn',
+          pdf: 'Tải bản PDF phiếu lương tháng đã duyệt của chính bạn',
           view: 'Đánh dấu đã xem phiếu lương tháng đã phát hành của chính bạn',
         },
         payslip_receipt: {
@@ -49623,6 +49641,7 @@ export const vi = {
         },
         bank_file: {
           export: 'Ghi nhận một lần tải file chuyển lương cho ngân hàng (chỉ số lượng, không có tên, số tài khoản hay số tiền)',
+          exportCsv: 'Xuất tệp CSV chuẩn RFC 4180 chuyển khoản ngân hàng cho bảng lương chế độ Toàn cầu đã duyệt (yêu cầu MFA)',
           get: 'Xem file chuyển lương cho ngân hàng của một bảng lương đã duyệt, kể cả số tài khoản ngân hàng của từng người',
           summary: 'Xem số lượng nhân viên nhận lương theo ngân hàng và tình trạng thiếu tài khoản (không có dữ liệu cá nhân)',
         },
@@ -49718,6 +49737,7 @@ export const vi = {
             set: 'Nhập số liệu tháng của một nhân viên và tính lại dòng lương',
           },
           payslip: 'Xem phiếu lương của một nhân viên trong tháng',
+          payslipPdf: 'Tạo và tải bản PDF phiếu lương tháng của một nhân viên',
         },
         payment: {
           amounts: 'Xem số tiền từng khoản chi lương của các tháng đã duyệt để đối chiếu dòng sao kê',

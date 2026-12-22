@@ -9,7 +9,6 @@ import {
   leaveBaselineMeetsCategoryFloor,
   zHrAnnualLeaveBaseline,
   zHrLaborRuleRef,
-  zHrWage,
 } from './hr.ts';
 import { HR_VN_BANK_PRESET_CODES, type HrVnBankPresetCode } from './hr-bank-template.ts';
 
@@ -52,8 +51,10 @@ export const zHrBhxhDays = z.string().regex(/^\d{1,2}(\.\d{1,2})?$/, 'bhxh days'
 export const zHrHours = z.string().regex(/^\d{1,3}(\.\d{1,2})?$/, 'hours');
 export const zHrWorkUnits = z.string().regex(/^\d{1,7}(\.\d{1,2})?$/, 'units');
 const zHrOvertimeEntry = z.strictObject({ dayKind: z.enum(HR_OVERTIME_DAY_KINDS), night: z.boolean(), hours: zHrHours });
-// A signed amount of an adjustment line.
-export const zHrSignedAmount = z.string().regex(/^-?\d{1,16}(\.\d{1,2})?$/, 'signed decimal string');
+// A signed amount of an adjustment line (up to 4 decimals for KWD/BHD/CLF; per-currency scale checked at command layer).
+export const zHrSignedAmount = z.string().regex(/^-?\d{1,16}(\.\d{1,4})?$/, 'signed decimal string');
+// A non-negative payroll input amount (up to 4 decimals for multi-currency support such as KWD/BHD/CLF).
+export const zHrPayrollAmount = z.string().regex(/^\d{1,16}(\.\d{1,4})?$/, 'decimal string');
 const zLabel = z.string().trim().min(1).max(100);
 const zAllowanceItemLabel = z
   .string()
@@ -70,11 +71,11 @@ const zHrPayrollInputsObject = z.strictObject({
     .array(
       z.strictObject({
         label: zAllowanceItemLabel,
-        amount: zHrWage,
+        amount: zHrPayrollAmount,
         type: z.enum(HR_ALLOWANCE_TYPES),
         namedInContract: z.boolean(),
         code: z.enum(HR_PAYROLL_ALLOWANCE_CODES).optional(),
-        exemptAmount: zHrWage.optional(),
+        exemptAmount: zHrPayrollAmount.optional(),
         calcBasis: z.enum(HR_PAYROLL_ALLOWANCE_CALC_BASES).optional(),
         prorateWithBase: z.boolean().optional(),
       }),
@@ -82,8 +83,8 @@ const zHrPayrollInputsObject = z.strictObject({
     .max(20)
     .default([]),
   allowancesFromCatalog: z.boolean().nullable().optional(),
-  otherRegularPay: zHrWage.default('0'),
-  voluntaryPension: zHrWage.default('0'),
+  otherRegularPay: zHrPayrollAmount.default('0'),
+  voluntaryPension: zHrPayrollAmount.default('0'),
   commitment: z.boolean().default(false),
   insured: z.boolean().nullable().default(null),
   contractTermMonths: z.number().int().min(1).max(36).nullable().default(null),
@@ -105,22 +106,22 @@ const zHrPayrollInputsObject = z.strictObject({
   overtime: z.array(zHrOvertimeEntry).max(30).default([]),
   overtimeFromRequests: z.boolean().nullable().default(null),
   nightHours: zHrHours.default('0'),
-  bonus: zHrWage.default('0'),
-  attendanceBonus: zHrWage.optional(),
+  bonus: zHrPayrollAmount.default('0'),
+  attendanceBonus: zHrPayrollAmount.optional(),
   attendanceBonusFromPolicy: z.boolean().nullable().optional(),
-  kpiCommission: zHrWage.optional(),
+  kpiCommission: zHrPayrollAmount.optional(),
   kpiCommissionFromEntries: z.boolean().nullable().optional(),
-  offboardingLeavePayout: zHrWage.optional(),
-  offboardingSeverance: zHrWage.optional(),
-  retroPay: zHrWage.default('0'),
+  offboardingLeavePayout: zHrPayrollAmount.optional(),
+  offboardingSeverance: zHrPayrollAmount.optional(),
+  retroPay: zHrPayrollAmount.default('0'),
   retroPayFromAdjustments: z.boolean().nullable().default(null),
-  expenseReimbursement: zHrWage.default('0'),
+  expenseReimbursement: zHrPayrollAmount.default('0'),
   expenseReimbursementFromExpenses: z.boolean().nullable().default(null),
-  advance: zHrWage.default('0'),
+  advance: zHrPayrollAmount.default('0'),
   advanceFromRequests: z.boolean().nullable().default(null),
-  offsetDeduction: zHrWage.default('0'),
+  offsetDeduction: zHrPayrollAmount.default('0'),
   offsetFromAdjustments: z.boolean().nullable().default(null),
-  deductions: z.array(z.strictObject({ label: zLabel, kind: z.enum(HR_DEDUCTION_KINDS), amount: zHrWage })).max(20).default([]),
+  deductions: z.array(z.strictObject({ label: zLabel, kind: z.enum(HR_DEDUCTION_KINDS), amount: zHrPayrollAmount })).max(20).default([]),
 });
 
 export const zHrPayrollInputs = zHrPayrollInputsObject.refine(
@@ -144,13 +145,13 @@ const zHrLineInputsEdit = zHrPayrollInputsObject
     maternityBhxhFromLedger: z.boolean().nullable().optional(),
     overtime: z.array(zHrOvertimeEntry).max(30).optional(),
     overtimeFromRequests: z.boolean().nullable().optional(),
-    retroPay: zHrWage.optional(),
+    retroPay: zHrPayrollAmount.optional(),
     retroPayFromAdjustments: z.boolean().nullable().optional(),
-    expenseReimbursement: zHrWage.optional(),
+    expenseReimbursement: zHrPayrollAmount.optional(),
     expenseReimbursementFromExpenses: z.boolean().nullable().optional(),
-    advance: zHrWage.optional(),
+    advance: zHrPayrollAmount.optional(),
     advanceFromRequests: z.boolean().nullable().optional(),
-    offsetDeduction: zHrWage.optional(),
+    offsetDeduction: zHrPayrollAmount.optional(),
     offsetFromAdjustments: z.boolean().nullable().optional(),
   })
   .refine(
@@ -228,6 +229,7 @@ export type HrThirteenthMonthPreviewRow = z.infer<typeof zHrThirteenthMonthPrevi
 
 export const zHrThirteenthMonthPreviewResult = z.object({
   runId: zId,
+  currency: z.string().optional(),
   year: z.number().int(),
   minDaysForMonth: z.number().int(),
   rows: z.array(zHrThirteenthMonthPreviewRow),

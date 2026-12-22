@@ -192,10 +192,26 @@ export interface PostingTotals {
 export type PaymentKind = 'net_pay' | 'insurance' | 'union' | 'tax';
 
 /** Words of the reason on a pay run's payment voucher (lý do chi): the month and what is paid, never a person's name. */
-export function payrollPaymentReason(kind: PaymentKind, month: string): string {
+export function payrollPaymentReason(
+  kind: PaymentKind,
+  month: string,
+  localizationPack: 'vn' | 'global' = 'vn',
+): string {
   if (!MONTH.test(month)) throw new Error(`not a month (YYYY-MM): ${month}`);
   const [year, m] = month.split('-') as [string, string];
   const label = `${m}/${year}`;
+  if (localizationPack === 'global') {
+    switch (kind) {
+      case 'net_pay':
+        return `Payroll net pay disbursement for ${label}`;
+      case 'insurance':
+        return `Payroll benefit and insurance remittance for ${label}`;
+      case 'union':
+        return `Payroll union remittance for ${label}`;
+      case 'tax':
+        return `Payroll withholding tax remittance for ${label}`;
+    }
+  }
   switch (kind) {
     case 'net_pay':
       return `Chi lương tháng ${label}`;
