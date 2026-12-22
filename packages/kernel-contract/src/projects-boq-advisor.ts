@@ -165,14 +165,18 @@ export const zProjectBoqAdvisorResult = z.object({
   locale: z.enum(['vi', 'en']),
   truncated: z.boolean(),
   metrics: zProjectBoqAdvisorMetrics,
-  flags: z.array(zProjectBoqAdvisorVarianceFlag),
-  starterRows: z.array(zProjectBoqAdvisorStarterRow),
-  retagSuggestions: z.array(zProjectBoqAdvisorRetagSuggestion),
-  recommendedActions: z.array(zProjectBoqAdvisorRecommendedAction),
+  flags: z.array(zProjectBoqAdvisorVarianceFlag).max(PROJECT_BOQ_ADVISOR_VARIANCE_FLAGS_MAX),
+  starterRows: z.array(zProjectBoqAdvisorStarterRow).max(PROJECT_BOQ_ADVISOR_STARTER_ROWS_MAX),
+  retagSuggestions: z
+    .array(zProjectBoqAdvisorRetagSuggestion)
+    .max(PROJECT_BOQ_ADVISOR_RETAG_SUGGESTIONS_MAX),
+  recommendedActions: z
+    .array(zProjectBoqAdvisorRecommendedAction)
+    .max(PROJECT_BOQ_ADVISOR_ACTIONS_MAX),
   agent: z.literal('gm'),
   operation: z.literal('projects.boq_advisor'),
   summary: z.string(),
-  highlights: z.array(z.string()),
+  highlights: z.array(z.string()).max(PROJECT_BOQ_ADVISOR_HIGHLIGHTS_MAX),
   source: z.enum(['ai', 'deterministic']),
   aiState: zProjectBoqAdvisorAiState,
   fallbackReason: zProjectBoqAdvisorFallbackReason.optional(),

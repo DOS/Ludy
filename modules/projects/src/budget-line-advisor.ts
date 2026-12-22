@@ -96,6 +96,7 @@ interface RawUntaggedRow {
   settled_expense_amount: string | null;
   returned_cash_amount: string | null;
   overspend_reimbursed_amount: string | null;
+  item_status: string | null;
   item_date: Date | string;
 }
 
@@ -340,6 +341,7 @@ const CATEGORY_KEYWORDS: Record<ProjectBudgetLineCategoryContract, readonly stri
 function inferCategoryFromText(text: string): ProjectBudgetLineCategoryContract | null {
   const folded = normalizeFold(text);
   if (!folded) return null;
+  const padded = ` ${folded} `;
   let bestCat: ProjectBudgetLineCategoryContract | null = null;
   let bestHits = 0;
   for (const [cat, keywords] of Object.entries(CATEGORY_KEYWORDS) as Array<
@@ -348,7 +350,7 @@ function inferCategoryFromText(text: string): ProjectBudgetLineCategoryContract 
     if (cat === 'other') continue;
     let hits = 0;
     for (const kw of keywords) {
-      if (folded.includes(kw)) hits += 1;
+      if (padded.includes(` ${kw} `)) hits += 1;
     }
     if (hits > bestHits) {
       bestHits = hits;
@@ -368,7 +370,8 @@ function mapExpenseCategoryHint(raw: string | null): ProjectBudgetLineCategoryCo
   if (lower === 'travel' || lower === 'logistics' || lower === 'transport') return 'travel';
   if (lower === 'software' || lower === 'cloud' || lower === 'saas') return 'software';
   if (lower === 'overhead' || lower === 'admin' || lower === 'general') return 'overhead';
-  if (lower === 'other') return 'other';
+  // Return null for 'other' so keyword inference from expense title runs first.
+  if (lower === 'other') return null;
   return inferCategoryFromText(lower);
 }
 
@@ -385,18 +388,53 @@ interface StarterTemplateLine {
 
 function detectDomainTemplate(scopeText: string): readonly StarterTemplateLine[] {
   const folded = normalizeFold(scopeText);
-  const isConstruction =
-    /(thi cong|noi that|xay dung|gian hang|cai tao|nha xuong|dien nuoc|mep|fit out|interior|construction|renovation|booth)/.test(
-      folded,
-    );
-  const isSoftware =
-    /(phan mem|website|web|app|mobile|erp|crm|api|he thong|tich hop|software|platform|saas|portal|digital)/.test(
-      folded,
-    );
-  const isEvent =
-    /(su kien|event|hoi nghi|trien lam|booth|activation|quay phim|san xuat video|marketing|campaign|production)/.test(
-      folded,
-    );
+  const padded = ` ${folded} `;
+  const hasAnyPhrase = (phrases: readonly string[]) =>
+    phrases.some((p) => padded.includes(` ${p} `));
+  const isConstruction = hasAnyPhrase([
+    'thi cong',
+    'noi that',
+    'xay dung',
+    'gian hang',
+    'cai tao',
+    'nha xuong',
+    'dien nuoc',
+    'mep',
+    'fit out',
+    'interior',
+    'construction',
+    'renovation',
+    'booth',
+  ]);
+  const isSoftware = hasAnyPhrase([
+    'phan mem',
+    'website',
+    'web',
+    'app',
+    'mobile',
+    'erp',
+    'crm',
+    'api',
+    'he thong',
+    'tich hop',
+    'software',
+    'platform',
+    'saas',
+    'portal',
+    'digital',
+  ]);
+  const isEvent = hasAnyPhrase([
+    'su kien',
+    'event',
+    'hoi nghi',
+    'trien lam',
+    'activation',
+    'quay phim',
+    'san xuat video',
+    'marketing',
+    'campaign',
+    'production',
+  ]);
 
   if (isConstruction) {
     return [
@@ -662,13 +700,14 @@ function buildDeterministicStarterRows(args: {
   taskTitles: readonly string[];
   existingLineCodes: readonly string[];
   projectBudgetAmount: string | null;
+  revisedTotal: string;
   currency: 'VND' | 'USD' | 'EUR';
 }): ProjectBoqAdvisorStarterRow[] {
-  const { locale, existingLineCodes, projectBudgetAmount, currency } = args;
+  const { locale, existingLineCodes, projectBudgetAmount, revisedTotal, currency } = args;
   const usedCodes = new Set(existingLineCodes.map((c) => c.trim().toLowerCase()));
-  const budgetDec =
+  const remainingBudgetDec =
     projectBudgetAmount !== null && money(projectBudgetAmount).greaterThan(ZERO)
-      ? money(projectBudgetAmount)
+      ? Decimal.max(ZERO, money(projectBudgetAmount).minus(money(revisedTotal)))
       : null;
 
   const scopeText = [
@@ -679,7 +718,7 @@ function buildDeterministicStarterRows(args: {
   ].join(' ');
   const template = detectDomainTemplate(scopeText).slice(0, PROJECT_BOQ_ADVISOR_STARTER_ROWS_MAX);
   const amounts = splitBudgetByWeights(
-    budgetDec,
+    remainingBudgetDec,
     template.map((t) => t.weightPct),
     currency,
   );
@@ -724,7 +763,9 @@ function buildDeterministicRetagSuggestions(args: {
       preferredCat = 'subcontractor';
     } else if (item.itemKind === 'expense') {
       preferredCat =
-        mapExpenseCategoryHint(item.categoryHint) ?? inferCategoryFromText(item.itemLabel);
+        mapExpenseCategoryHint(item.categoryHint) ??
+        inferCategoryFromText(item.itemLabel) ??
+        (item.categoryHint?.trim().toLowerCase() === 'other' ? 'other' : null);
     } else {
       preferredCat = inferCategoryFromText(item.itemLabel);
     }
@@ -1054,15 +1095,11 @@ export const projectBudgetLineAdvisorInputs = defineQuery({
     assertCanManage(ctx, project, userId);
 
     const locale: 'vi' | 'en' = input.locale ?? 'vi';
-    const [varianceSummary, vyAccess, aiMeta, dateRes, milestonesRows, tasksRows, untaggedRes] =
+    const [varianceSummary, vyAccess, aiMeta, milestonesRows, tasksRows, untaggedRes] =
       await Promise.all([
         loadProjectBudgetLineVarianceSummary(ctx.trx, ctx.orgId, project, false),
         checkProjectsVyAccess(ctx, { requireNotes: false }),
         loadProjectsAiMeta(ctx.trx, ctx.orgId),
-        sql<{ today_vn: string }>`
-          SELECT pg_catalog.to_char((pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, 'YYYY-MM-DD') AS today_vn`.execute(
-          ctx.trx,
-        ),
         ctx.trx
           .selectFrom('ludy_projects.project_milestone')
           .select(['name'])
@@ -1096,12 +1133,22 @@ export const projectBudgetLineAdvisorInputs = defineQuery({
               NULL::text AS settled_expense_amount,
               NULL::text AS returned_cash_amount,
               NULL::text AS overspend_reimbursed_amount,
+              NULL::text AS item_status,
               pe.incurred_on AS item_date
             FROM ludy_projects.project_expense pe
             WHERE pe.org_id = ${ctx.orgId}::uuid
               AND pe.project_id = ${project.id}::uuid
-              AND pe.budget_line_id IS NULL
               AND pe.currency = ${project.budget_currency}
+              AND (
+                pe.budget_line_id IS NULL
+                OR NOT EXISTS (
+                  SELECT 1 FROM ludy_projects.project_budget_line bl
+                  WHERE bl.org_id = pe.org_id
+                    AND bl.project_id = pe.project_id
+                    AND bl.id = pe.budget_line_id
+                    AND bl.status <> 'archived'
+                )
+              )
             UNION ALL
             SELECT
               'material_issue'::text AS item_kind,
@@ -1112,13 +1159,23 @@ export const projectBudgetLineAdvisorInputs = defineQuery({
               NULL::text AS settled_expense_amount,
               NULL::text AS returned_cash_amount,
               NULL::text AS overspend_reimbursed_amount,
+              pmi.status::text AS item_status,
               pmi.issued_on AS item_date
             FROM ludy_projects.project_material_issue pmi
             WHERE pmi.org_id = ${ctx.orgId}::uuid
               AND pmi.project_id = ${project.id}::uuid
-              AND pmi.budget_line_id IS NULL
               AND pmi.currency = ${project.budget_currency}
               AND pmi.status <> 'voided'
+              AND (
+                pmi.budget_line_id IS NULL
+                OR NOT EXISTS (
+                  SELECT 1 FROM ludy_projects.project_budget_line bl
+                  WHERE bl.org_id = pmi.org_id
+                    AND bl.project_id = pmi.project_id
+                    AND bl.id = pmi.budget_line_id
+                    AND bl.status <> 'archived'
+                )
+              )
             UNION ALL
             SELECT
               'work_order'::text AS item_kind,
@@ -1129,13 +1186,23 @@ export const projectBudgetLineAdvisorInputs = defineQuery({
               NULL::text AS settled_expense_amount,
               NULL::text AS returned_cash_amount,
               NULL::text AS overspend_reimbursed_amount,
+              pwo.status::text AS item_status,
               COALESCE(pwo.due_on, (pwo.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) AS item_date
             FROM ludy_projects.project_work_order pwo
             WHERE pwo.org_id = ${ctx.orgId}::uuid
               AND pwo.project_id = ${project.id}::uuid
-              AND pwo.budget_line_id IS NULL
               AND pwo.currency = ${project.budget_currency}
               AND pwo.status IN ('draft', 'sent', 'submitted', 'revision_requested')
+              AND (
+                pwo.budget_line_id IS NULL
+                OR NOT EXISTS (
+                  SELECT 1 FROM ludy_projects.project_budget_line bl
+                  WHERE bl.org_id = pwo.org_id
+                    AND bl.project_id = pwo.project_id
+                    AND bl.id = pwo.budget_line_id
+                    AND bl.status <> 'archived'
+                )
+              )
             UNION ALL
             SELECT
               'cash_advance'::text AS item_kind,
@@ -1146,19 +1213,29 @@ export const projectBudgetLineAdvisorInputs = defineQuery({
               pca.settled_expense_amount::text AS settled_expense_amount,
               pca.returned_cash_amount::text AS returned_cash_amount,
               pca.overspend_reimbursed_amount::text AS overspend_reimbursed_amount,
+              pca.status::text AS item_status,
               pca.advance_date AS item_date
             FROM ludy_projects.project_cash_advance pca
             WHERE pca.org_id = ${ctx.orgId}::uuid
               AND pca.project_id = ${project.id}::uuid
-              AND pca.budget_line_id IS NULL
               AND pca.currency = ${project.budget_currency}
               AND pca.status IN ('open', 'partially_settled')
+              AND (
+                pca.budget_line_id IS NULL
+                OR NOT EXISTS (
+                  SELECT 1 FROM ludy_projects.project_budget_line bl
+                  WHERE bl.org_id = pca.org_id
+                    AND bl.project_id = pca.project_id
+                    AND bl.id = pca.budget_line_id
+                    AND bl.status <> 'archived'
+                )
+              )
           ) u
           ORDER BY u.item_date DESC, u.item_id DESC
           LIMIT ${PROJECT_BOQ_ADVISOR_UNTAGGED_SCAN_MAX + 1}`.execute(ctx.trx),
       ]);
 
-    const asOfDate = dateRes.rows[0]?.today_vn ?? toDateString(ctx.now);
+    const asOfDate = aiMeta.todayVn || toDateString(ctx.now);
     const truncated = untaggedRes.rows.length > PROJECT_BOQ_ADVISOR_UNTAGGED_SCAN_MAX;
     const boundedUntaggedRows = untaggedRes.rows.slice(0, PROJECT_BOQ_ADVISOR_UNTAGGED_SCAN_MAX);
 
@@ -1203,9 +1280,10 @@ export const projectBudgetLineAdvisorInputs = defineQuery({
       if (kind === 'cash_advance') {
         amountDec = computeAdvanceOpenRemaining({
           amount: row.amount_raw,
-          settledExpenseAmount: row.settled_expense_amount ?? '0',
-          returnedCashAmount: row.returned_cash_amount ?? '0',
-          overspendReimbursedAmount: row.overspend_reimbursed_amount ?? '0',
+          settled_expense_amount: row.settled_expense_amount ?? '0',
+          returned_cash_amount: row.returned_cash_amount ?? '0',
+          overspend_reimbursed_amount: row.overspend_reimbursed_amount ?? '0',
+          status: row.item_status ?? 'open',
         });
       } else {
         amountDec = Decimal.max(ZERO, money(row.amount_raw));
@@ -1280,6 +1358,7 @@ export const projectBudgetLineAdvisorInputs = defineQuery({
       taskTitles,
       existingLineCodes,
       projectBudgetAmount: metrics.projectBudgetAmount,
+      revisedTotal: metrics.revisedTotal,
       currency: metrics.currency,
     });
 

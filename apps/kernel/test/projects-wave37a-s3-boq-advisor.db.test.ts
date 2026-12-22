@@ -30,6 +30,7 @@ import {
   zProjectBoqAdvisorResult,
   type ProjectBudgetLineMutateResult,
 } from '@ludy/kernel-contract';
+import { Decimal, money } from '@ludy/l10n-vn';
 import { Runtime } from '@ludy/kernel-runtime';
 import {
   projectsCommands,
@@ -179,51 +180,61 @@ suite('Projects Wave 37A Slice 3: Metered @Vy BOQ Starter & Variance/Re-Tagging 
     const today = vnToday();
 
     // 1. Starter project with NO BOQ lines and embedded PII in project scope & milestones.
-    const starterProject = await exec<{ id: string }>(orgId, owner.userId, 'projects.project.create', {
-      name: 'Thi cong gian hang - LH Nguyen Van An 0912345678 an@secret.vn',
-      description: 'MST 0101234567 STK 19001234567890 thi cong gian hang noi that.',
-      budgetAmount: '100000000',
-      budgetCurrency: 'VND',
-    });
+    const starterProject = await exec<{ projectId: string }>(
+      orgId,
+      owner.userId,
+      'projects.project.create',
+      {
+        name: 'Thi cong gian hang - LH Nguyen Van An 0912345678 an@example.com',
+        description: 'MST 0101234567 STK 19001234567890 thi cong gian hang noi that.',
+        budgetAmount: '100000000',
+        budgetCurrency: 'VND',
+      },
+    );
 
     await exec(orgId, owner.userId, 'projects.milestone.create', {
-      projectId: starterProject.id,
+      projectId: starterProject.projectId,
       name: 'Ban giao cho Tran Thi Binh 0987654321',
     });
 
     // Private project to verify non-member isolation.
-    const privateProject = await exec<{ id: string }>(orgId, owner.userId, 'projects.project.create', {
-      name: 'Private BOQ Project',
-      visibility: 'private',
-      budgetAmount: '50000000',
-      budgetCurrency: 'VND',
-    });
+    const privateProject = await exec<{ projectId: string }>(
+      orgId,
+      owner.userId,
+      'projects.project.create',
+      {
+        name: 'Private BOQ Project',
+        visibility: 'private',
+        budgetAmount: '50000000',
+        budgetCurrency: 'VND',
+      },
+    );
 
     // RBAC & RLS checks: member/viewer 403, cross-org 404, private non-member 404.
     await expect(
       query(orgId, member.userId, 'projects.budget_line.advisor_inputs', {
-        projectId: starterProject.id,
+        projectId: starterProject.projectId,
         mode: 'starter',
       }),
     ).rejects.toMatchObject({ status: 403 });
 
     await expect(
       query(orgId, viewer.userId, 'projects.budget_line.advisor_inputs', {
-        projectId: starterProject.id,
+        projectId: starterProject.projectId,
         mode: 'starter',
       }),
     ).rejects.toMatchObject({ status: 403 });
 
     await expect(
       query(otherOrgId, outsider.userId, 'projects.budget_line.advisor_inputs', {
-        projectId: starterProject.id,
+        projectId: starterProject.projectId,
         mode: 'starter',
       }),
     ).rejects.toMatchObject({ status: 404 });
 
     await expect(
       query(orgId, member.userId, 'projects.budget_line.advisor_inputs', {
-        projectId: privateProject.id,
+        projectId: privateProject.projectId,
         mode: 'starter',
       }),
     ).rejects.toMatchObject({ status: 404 });
@@ -233,14 +244,14 @@ suite('Projects Wave 37A Slice 3: Metered @Vy BOQ Starter & Variance/Re-Tagging 
       orgId,
       admin.userId,
       'projects.budget_line.advisor_inputs',
-      { projectId: starterProject.id, mode: 'starter', locale: 'vi' },
+      { projectId: starterProject.projectId, mode: 'starter', locale: 'vi' },
     );
     const serializedStarter = JSON.stringify(starterSource);
     expect(serializedStarter).not.toContain('Nguyen Van An');
     expect(serializedStarter).not.toContain('Tran Thi Binh');
     expect(serializedStarter).not.toContain('0912345678');
     expect(serializedStarter).not.toContain('0987654321');
-    expect(serializedStarter).not.toContain('an@secret.vn');
+    expect(serializedStarter).not.toContain('an@example.com');
     expect(serializedStarter).not.toContain('0101234567');
     expect(serializedStarter).not.toContain('19001234567890');
     expect(starterSource.flags.map((f) => f.code)).toContain('NO_BUDGET_LINES');
@@ -253,7 +264,7 @@ suite('Projects Wave 37A Slice 3: Metered @Vy BOQ Starter & Variance/Re-Tagging 
       owner.userId,
       'projects.budget_line.create',
       {
-        projectId: starterProject.id,
+        projectId: starterProject.projectId,
         code: 'BOQ-01',
         name: 'Vat tu khung nhom gian hang',
         category: 'materials',
@@ -265,7 +276,7 @@ suite('Projects Wave 37A Slice 3: Metered @Vy BOQ Starter & Variance/Re-Tagging 
       owner.userId,
       'projects.budget_line.create',
       {
-        projectId: starterProject.id,
+        projectId: starterProject.projectId,
         code: 'BOQ-02',
         name: 'Thau phu thi cong lap dat',
         category: 'subcontractor',
@@ -273,12 +284,30 @@ suite('Projects Wave 37A Slice 3: Metered @Vy BOQ Starter & Variance/Re-Tagging 
       },
     );
 
+    // Starter mode when existing BOQ lines already consume 80M of 100M: proposed sum <= 20M remaining.
+    const starterWithExisting = await query<ProjectBoqAdvisorInputsSource>(
+      orgId,
+      owner.userId,
+      'projects.budget_line.advisor_inputs',
+      { projectId: starterProject.projectId, mode: 'starter', locale: 'vi' },
+    );
+    const starterExistingSum = starterWithExisting.deterministicStarterRows.reduce(
+      (acc, r) => acc.plus(money(r.plannedAmount)),
+      new Decimal(0),
+    );
+    expect(starterExistingSum.toFixed(4)).toBe('20000000.0000');
+    expect(
+      starterWithExisting.deterministicStarterRows.every(
+        (r) => r.code !== 'BOQ-01' && r.code !== 'BOQ-02',
+      ),
+    ).toBe(true);
+
     // Tagged expense pushing BOQ-01 over budget (60M > 50M).
     await exec(orgId, owner.userId, 'projects.expense.create', {
-      projectId: starterProject.id,
+      projectId: starterProject.projectId,
       budgetLineId: matLine.line.id,
-      category: 'materials',
-      title: 'Mua nhom dot 1',
+      category: 'other',
+      title: 'Mua vat tu nhom dot 1',
       vendorName: 'Cong ty Nhom Secret - Le Van Cuong',
       incurredOn: today,
       amount: '60000000',
@@ -290,10 +319,10 @@ suite('Projects Wave 37A Slice 3: Metered @Vy BOQ Starter & Variance/Re-Tagging 
       owner.userId,
       'projects.expense.create',
       {
-        projectId: starterProject.id,
-        category: 'materials',
-        title: 'Mua khung nhom bo sung - goi 0909111222',
-        vendorName: 'Pham Van Dung 0909333444',
+        projectId: starterProject.projectId,
+        category: 'other',
+        title: 'Mua vat tu khung nhom bo sung - goi 0912345678',
+        vendorName: 'Pham Van Dung 0987654321',
         incurredOn: today,
         amount: '5000000',
       },
@@ -303,7 +332,7 @@ suite('Projects Wave 37A Slice 3: Metered @Vy BOQ Starter & Variance/Re-Tagging 
       owner.userId,
       'projects.material.issue',
       {
-        projectId: starterProject.id,
+        projectId: starterProject.projectId,
         sourceKind: 'manual',
         itemName: 'Khung nhom dinh hinh STK 999888777666',
         unit: 'bo',
@@ -317,9 +346,9 @@ suite('Projects Wave 37A Slice 3: Metered @Vy BOQ Starter & Variance/Re-Tagging 
       owner.userId,
       'projects.work_order.create',
       {
-        projectId: starterProject.id,
+        projectId: starterProject.projectId,
         vendorName: 'Doi thi cong Hoang Van Em',
-        vendorContact: 'em@contractor.vn',
+        vendorContact: 'em@example.com',
         vendorTaxCode: '0309876543',
         title: 'Thi cong lap dat khung den',
         agreedAmount: '8000000',
@@ -330,31 +359,44 @@ suite('Projects Wave 37A Slice 3: Metered @Vy BOQ Starter & Variance/Re-Tagging 
       owner.userId,
       'projects.cash_advance.create',
       {
-        projectId: starterProject.id,
+        projectId: starterProject.projectId,
         recipientName: 'Vo Thi Phuong',
         advanceDate: today,
         amount: '3000000',
         purpose: 'Tam ung mua vat tu khung nhom cho Nguyen Van Gia',
       },
     );
+    // Partially settle cash advance with a 1,000,000 cash return -> open remaining MUST be 2,000,000.0000.
+    await exec(orgId, owner.userId, 'projects.cash_advance.record_cash_return', {
+      projectId: starterProject.projectId,
+      advanceId: untaggedAdv.advance.id,
+      returnedOn: today,
+      amount: '1000000',
+    });
 
     const varianceSource = await query<ProjectBoqAdvisorInputsSource>(
       orgId,
       owner.userId,
       'projects.budget_line.advisor_inputs',
-      { projectId: starterProject.id, mode: 'variance_retag', locale: 'vi' },
+      { projectId: starterProject.projectId, mode: 'variance_retag', locale: 'vi' },
     );
+
+    // Assert exact partially-settled advance open remainder (3M - 1M return = 2M).
+    const advUntaggedItem = varianceSource.untaggedItems.find(
+      (i) => i.itemKind === 'cash_advance' && i.itemId === untaggedAdv.advance.id,
+    );
+    expect(advUntaggedItem?.amount).toBe('2000000.0000');
 
     // Zero PII leaked from vendor_name, vendor_contact, vendor_tax_code, recipient_name, or titles!
     const serializedVariance = JSON.stringify(varianceSource);
     expect(serializedVariance).not.toContain('Le Van Cuong');
     expect(serializedVariance).not.toContain('Pham Van Dung');
     expect(serializedVariance).not.toContain('Hoang Van Em');
-    expect(serializedVariance).not.toContain('em@contractor.vn');
+    expect(serializedVariance).not.toContain('em@example.com');
     expect(serializedVariance).not.toContain('0309876543');
     expect(serializedVariance).not.toContain('Vo Thi Phuong');
     expect(serializedVariance).not.toContain('Nguyen Van Gia');
-    expect(serializedVariance).not.toContain('0909111222');
+    expect(serializedVariance).not.toContain('0912345678');
     expect(serializedVariance).not.toContain('999888777666');
 
     expect(varianceSource.flags.map((f) => f.code)).toEqual(
@@ -409,7 +451,7 @@ suite('Projects Wave 37A Slice 3: Metered @Vy BOQ Starter & Variance/Re-Tagging 
           metered('projects.boq_advisor', async () => ({
             output: {
               summary:
-                'Co 1 hang muc BOQ vuot du toan 10.000.000 VND va 4 khoan chi 20.000.000 VND chua gan ma.',
+                'Co 1 hang muc BOQ vuot du toan 10.000.000 VND va 4 khoan chi 19.000.000 VND chua gan ma.',
               highlights: [
                 'BOQ-01 da chiu chi 60.000.000 VND tren du toan dieu chinh 50.000.000 VND.',
                 'Co 4 khoan chi chua phan bo phu hop de gan vao BOQ-01 va BOQ-02.',
@@ -585,5 +627,26 @@ suite('Projects Wave 37A Slice 3: Metered @Vy BOQ Starter & Variance/Re-Tagging 
       return r.rows[0]!;
     });
     expect(countsAfter).toEqual(countsBefore);
+
+    // 4. Verify bounded 50-item untagged scan + truncated=true flag when > 50 untagged items exist.
+    await withAdmin(async (c) => {
+      for (let i = 0; i < 48; i += 1) {
+        await c.query(
+          `INSERT INTO ludy_projects.project_expense
+            (org_id, project_id, category, title, incurred_on, amount, currency, billable)
+           VALUES ($1::uuid, $2::uuid, 'other', $3, $4::date, 100000, 'VND', false)`,
+          [orgId, starterProject.projectId, `Chi phi vat tu bo sung ${i + 1}`, today],
+        );
+      }
+    });
+    const truncatedSource = await query<ProjectBoqAdvisorInputsSource>(
+      orgId,
+      owner.userId,
+      'projects.budget_line.advisor_inputs',
+      { projectId: starterProject.projectId, mode: 'variance_retag', locale: 'vi' },
+    );
+    expect(truncatedSource.truncated).toBe(true);
+    expect(truncatedSource.untaggedItems.length).toBe(50);
+    expect(truncatedSource.metrics.untaggedItemCount).toBe(52);
   });
 });

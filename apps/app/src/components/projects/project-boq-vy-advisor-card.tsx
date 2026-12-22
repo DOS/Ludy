@@ -315,7 +315,9 @@ export function ProjectBoqVyAdvisorCard({
       </div>
 
       {actionError && (
-        <ErrorText data-testid="project-boq-vy-error">{actionError}</ErrorText>
+        <div data-testid="project-boq-vy-error">
+          <ErrorText>{actionError}</ErrorText>
+        </div>
       )}
 
       {!activeResult && !runAdvisor.isPending && (

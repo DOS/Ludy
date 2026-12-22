@@ -348,6 +348,53 @@ describe('project-boq-advisor (#11828, Wave 37A Slice 3)', () => {
       starterRows: [{ ...valid.starterRows[0]!, category: 'crypto_slush' }],
     };
     expect(verifyProjectBoqAdvisorOutput(badCategory, input)).toBeNull();
+
+    // Dotted / numeric / phishing / long-digit starter codes fail closed (blocks grounding & PII bypass).
+    for (const badCode of ['999.000.000', 'evil.invalid', 'A0912345678', '0123456']) {
+      expect(
+        verifyProjectBoqAdvisorOutput(
+          {
+            ...valid,
+            starterRows: [{ ...valid.starterRows[0]!, code: badCode, plannedAmount: '0.0000' }],
+          },
+          input,
+        ),
+        badCode,
+      ).toBeNull();
+    }
+
+    // Remaining unallocated budget cap when existing lines already consume part of projectBudgetAmount.
+    const partiallyAllocatedInput = makeStarterInput({
+      existingLineCodes: ['EXIST-01'],
+      metrics: {
+        ...input.metrics,
+        revisedTotal: '80000000.0000',
+        activeLineCount: 1,
+        budgetAllocationDelta: '20000000.0000',
+      },
+    });
+    // 60M + 40M = 100M > 20M remaining -> fails closed.
+    expect(verifyProjectBoqAdvisorOutput(valid, partiallyAllocatedInput)).toBeNull();
+    // 12M + 8M = 20M <= 20M remaining -> accepted.
+    const withinRemaining: ProjectBoqAdvisorAiOutput = {
+      ...valid,
+      summary: 'De xuat 2 hang muc BOQ bo sung voi tong 20.000.000 VND con lai.',
+      highlights: [
+        'BOQ-01 phan bo 12.000.000 VND cho vat tu chinh.',
+        'BOQ-02 phan bo 8.000.000 VND cho thau phu lap dat.',
+      ],
+      starterRows: [
+        { ...valid.starterRows[0]!, plannedAmount: '12000000.0000' },
+        { ...valid.starterRows[1]!, plannedAmount: '8000000.0000' },
+      ],
+      recommendedActions: [
+        {
+          ...valid.recommendedActions[0]!,
+          rationale: 'Xac nhan gia tri 20.000.000 VND truoc khi luu.',
+        },
+      ],
+    };
+    expect(verifyProjectBoqAdvisorOutput(withinRemaining, partiallyAllocatedInput)).not.toBeNull();
   });
 
   it('enforces server-side allowlist ID intersection and fail-closed security guards in variance_retag mode', () => {
