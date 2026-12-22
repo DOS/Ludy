@@ -1009,6 +1009,7 @@ export function ProjectBoqVyAdvisorCard({
                         <TableCell className="px-3 py-2 whitespace-normal font-medium text-foreground">
                           {canEditStarterInline ? (
                             <Input
+                              type="text"
                               value={row.name}
                               aria-label={t('editNameLabel', { code: row.code })}
                               className="min-h-11 min-w-[160px] text-xs"
@@ -1029,6 +1030,7 @@ export function ProjectBoqVyAdvisorCard({
                         <TableCell className="px-3 py-2 whitespace-nowrap text-muted-foreground">
                           {canEditStarterInline ? (
                             <Input
+                              type="text"
                               value={row.unit ?? ''}
                               aria-label={t('editUnitLabel', { code: row.code })}
                               className="min-h-11 w-20 text-xs"
@@ -1044,6 +1046,8 @@ export function ProjectBoqVyAdvisorCard({
                         <TableCell className="px-3 py-2 text-right whitespace-nowrap tabular-nums font-medium">
                           {canEditStarterInline ? (
                             <Input
+                              type="text"
+                              inputMode="decimal"
                               value={row.plannedAmount}
                               aria-label={t('editPlannedLabel', { code: row.code })}
                               className="min-h-11 w-32 text-right font-mono text-xs tabular-nums"

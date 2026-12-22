@@ -74,6 +74,13 @@ vi.mock('../src/lib/api.ts', async () => {
       apply: (_t, _thisArg, argList: unknown[]) => invoke(path.join('.'), argList[0]),
       get: (_t, prop: string) => {
         if (prop === 'call') return (input: unknown) => invoke(path.join('.'), input);
+        if (prop === 'queryOptions') {
+          return (opts: Record<string, unknown> = {}) => ({
+            ...opts,
+            queryKey: path,
+            queryFn: () => Promise.resolve({}),
+          });
+        }
         if (prop === 'mutationOptions') {
           return (opts: Record<string, unknown> = {}) => ({
             ...opts,

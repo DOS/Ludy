@@ -1291,7 +1291,7 @@ export const projectBudgetLineAdvisorInputs = defineQuery({
           LIMIT ${PROJECT_BOQ_ADVISOR_UNTAGGED_SCAN_MAX + 1}`.execute(ctx.trx),
       ]);
 
-    const asOfDate = aiMeta.todayVn || toDateString(ctx.now);
+    const asOfDate = aiMeta.todayVn || toDateString(new Date());
     const truncated = untaggedRes.rows.length > PROJECT_BOQ_ADVISOR_UNTAGGED_SCAN_MAX;
     const boundedUntaggedRows = untaggedRes.rows.slice(0, PROJECT_BOQ_ADVISOR_UNTAGGED_SCAN_MAX);
 

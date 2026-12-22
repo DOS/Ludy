@@ -339,9 +339,7 @@ suite('Projects Wave 37A Slice 3: Metered @Vy BOQ Starter & Variance/Re-Tagging 
         unitCost: '400000',
       },
     );
-    const untaggedWo = await exec<{ workOrder: { id: string } }>(
-      orgId,
-      owner.userId,
+    const untaggedWo = await rt.execute<{ workOrder: { id: string } }>(
       'projects.work_order.create',
       {
         projectId: starterProject.projectId,
@@ -351,6 +349,7 @@ suite('Projects Wave 37A Slice 3: Metered @Vy BOQ Starter & Variance/Re-Tagging 
         title: 'Thi cong lap dat khung den',
         agreedAmount: '8000000',
       },
+      { actor: asUser(owner.userId), orgId },
     );
     const untaggedAdv = await exec<{ advance: { id: string } }>(
       orgId,
