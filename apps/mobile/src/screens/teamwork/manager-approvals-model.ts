@@ -33,6 +33,7 @@ import type {
   CachedManagerApprovalsSnapshot,
   CachedManagerApprovalWorkOrder,
   CachedSubmittedTimeEntry,
+  CachedWorkOrderVatRate,
 } from './manager-approvals-cache.ts';
 import { canUseTeamwork, isOrgManagerRole, type TeamworkErrorKind } from './model.ts';
 
@@ -44,7 +45,9 @@ export const APPROVAL_EXPENSES_LIST_LIMIT = 50;
 export const MAX_EXPENSE_PAGES_PER_PROJECT = 4;
 export const APPROVAL_AUTOMATIONS_LIST_LIMIT = 30;
 export const APPROVAL_WORK_ORDERS_LIST_LIMIT = 50;
+export const MAX_WORK_ORDER_PAGES_PER_PROJECT = 4;
 export const APPROVAL_CASH_ADVANCES_LIST_LIMIT = 50;
+export const MAX_CASH_ADVANCE_PAGES_PER_PROJECT = 4;
 export const MAX_CASH_ADVANCE_LIVE_STATUS_BATCH = 50;
 export const MAX_PENDING_VOUCHER_DETAIL_PRECHECKS = 20;
 export const MAX_TIMESHEET_BATCH_SIZE = 200;
@@ -57,6 +60,8 @@ const MONEY_SCALE_DIGITS = 4;
 const MONEY_SCALE_FACTOR = 10_000n;
 const DECIMAL_INPUT_RE = /^([+-])?(\d+)(?:\.(\d+))?$/;
 const EXCHANGE_RATE_RE = /^\d{1,13}(\.\d{1,10})?$/;
+const CASH_ADVANCE_EXCHANGE_RATE_RE =
+  /^(?:0\.(?:[1-9]\d{0,5}|0[1-9]\d{0,4}|00[1-9]\d{0,3}|000[1-9]\d{0,2}|0000[1-9]\d?|00000[1-9])|[1-9]\d{0,9}(?:\.\d{1,6})?)$/;
 
 function isDisallowedControlCode(code: number): boolean {
   return (
@@ -418,6 +423,48 @@ export function isManagerApprovalStepUpError(error: unknown): boolean {
   return isMfaRequired(error) || isStepUpRequired(error);
 }
 
+export function decimalMoneyAmountsDiffer(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): boolean {
+  if (!a || !b) return false;
+  const parsedA = parseDecimalToScaledBigInt(a);
+  const parsedB = parseDecimalToScaledBigInt(b);
+  if (parsedA === null || parsedB === null) {
+    return a.trim() !== b.trim();
+  }
+  return parsedA !== parsedB;
+}
+
+export function computeWorkOrderGrossPreview(
+  netAmount: string,
+  vatRate: CachedWorkOrderVatRate,
+): { net: string; vat: string; gross: string } {
+  const netScaled = parseDecimalToScaledBigInt(netAmount) ?? 0n;
+  const rateNum =
+    vatRate === '5%' ? 5n : vatRate === '8%' ? 8n : vatRate === '10%' ? 10n : 0n;
+  const vatScaled = rateNum === 0n ? 0n : (netScaled * rateNum + 50n) / 100n;
+  const grossScaled = netScaled + vatScaled;
+  return {
+    net: formatScaledBigIntToDecimal(netScaled),
+    vat: formatScaledBigIntToDecimal(vatScaled),
+    gross: formatScaledBigIntToDecimal(grossScaled),
+  };
+}
+
+export function cashAdvanceHasOverspend(
+  advance: Pick<
+    CachedManagerApprovalCashAdvance,
+    'amount' | 'settledExpenseAmount' | 'overspendReimbursedAmount'
+  >,
+): boolean {
+  const overspend = parseDecimalToScaledBigInt(advance.overspendReimbursedAmount) ?? 0n;
+  if (overspend > 0n) return true;
+  const amount = parseDecimalToScaledBigInt(advance.amount) ?? 0n;
+  const settled = parseDecimalToScaledBigInt(advance.settledExpenseAmount) ?? 0n;
+  return settled > amount;
+}
+
 export function formatMinutesAsHoursText(minutes: number): string {
   const safe = Number.isFinite(minutes) && minutes > 0 ? Math.trunc(minutes) : 0;
   const hours = Math.floor(safe / 60);
@@ -538,8 +585,10 @@ export function normalizeManagerApprovalsError(
     code === 'PROJECT_WORK_ORDER_LOCKED' ||
     code === 'PROJECT_CASH_ADVANCE_ALREADY_BRIDGED' ||
     code === 'PROJECT_CASH_ADVANCE_LOCKED' ||
+    code === 'PROJECT_CASH_ADVANCE_NOT_OPEN' ||
     code === 'PROJECT_CASH_ADVANCE_PROPOSAL_ACTIVE' ||
-    code === 'PROJECT_CASH_ADVANCE_NO_UNBRIDGED_SETTLEMENTS'
+    code === 'PROJECT_CASH_ADVANCE_NO_UNBRIDGED_SETTLEMENTS' ||
+    code === 'ADVANCE_NOT_OPEN'
   ) {
     return { ok: false, kind: 'conflict', code, message };
   }
@@ -586,6 +635,16 @@ export function validateExchangeRateInput(
 ): { ok: true; value: string } | { ok: false; reason: 'invalid' } {
   const trimmed = raw.trim().replace(/,/g, '');
   if (!EXCHANGE_RATE_RE.test(trimmed) || !/[1-9]/.test(trimmed)) {
+    return { ok: false, reason: 'invalid' };
+  }
+  return { ok: true, value: trimmed };
+}
+
+export function validateCashAdvanceExchangeRateInput(
+  raw: string,
+): { ok: true; value: string } | { ok: false; reason: 'invalid' } {
+  const trimmed = raw.trim().replace(/,/g, '');
+  if (!CASH_ADVANCE_EXCHANGE_RATE_RE.test(trimmed)) {
     return { ok: false, reason: 'invalid' };
   }
   return { ok: true, value: trimmed };
@@ -1222,6 +1281,137 @@ async function fetchProjectExpensePages(
   };
 }
 
+interface PaginatedWorkOrdersResult {
+  financeEnabled: boolean;
+  items: ProjectWorkOrdersListApiResult['items'];
+  truncated: boolean;
+  pagePartialFailures: number;
+}
+
+async function fetchProjectWorkOrderPages(
+  workOrdersApi: NonNullable<ManagerApprovalsClient['projects']['workOrders']>,
+  projectId: string,
+  onKernelError?: (error: unknown) => void,
+): Promise<PaginatedWorkOrdersResult> {
+  const items: ProjectWorkOrdersListApiResult['items'] = [];
+  const seenIds = new Set<string>();
+  let financeEnabled = true;
+  let truncated = false;
+  let pagePartialFailures = 0;
+
+  for (let page = 0; page < MAX_WORK_ORDER_PAGES_PER_PROJECT; page += 1) {
+    const offset = page * APPROVAL_WORK_ORDERS_LIST_LIMIT;
+    let res: ProjectWorkOrdersListApiResult;
+    try {
+      res = await workOrdersApi.list({
+        projectId,
+        status: 'submitted',
+        limit: APPROVAL_WORK_ORDERS_LIST_LIMIT,
+        ...(page > 0 ? { offset } : {}),
+      });
+    } catch (error) {
+      if (page === 0) {
+        throw error;
+      }
+      const mapped = normalizeManagerApprovalsError(error, onKernelError);
+      if (mapped.kind === 'auth' || mapped.kind === 'mfa') {
+        throw error;
+      }
+      truncated = true;
+      pagePartialFailures += 1;
+      break;
+    }
+
+    if (page === 0) {
+      financeEnabled = res.financeEnabled;
+    }
+    for (const item of res.items) {
+      if (seenIds.has(item.id)) continue;
+      seenIds.add(item.id);
+      items.push(item);
+    }
+
+    const hasMore =
+      typeof res.total === 'number'
+        ? offset + res.items.length < res.total
+        : res.items.length >= APPROVAL_WORK_ORDERS_LIST_LIMIT;
+    if (!hasMore || res.items.length === 0) {
+      break;
+    }
+    if (page === MAX_WORK_ORDER_PAGES_PER_PROJECT - 1) {
+      truncated = true;
+    }
+  }
+
+  return { financeEnabled, items, truncated, pagePartialFailures };
+}
+
+interface PaginatedCashAdvancesResult {
+  projectCurrency: string | undefined;
+  items: ProjectCashAdvancesListApiResult['items'];
+  truncated: boolean;
+  pagePartialFailures: number;
+}
+
+async function fetchProjectCashAdvancePages(
+  cashAdvancesApi: NonNullable<ManagerApprovalsClient['projects']['cashAdvances']>,
+  projectId: string,
+  onKernelError?: (error: unknown) => void,
+): Promise<PaginatedCashAdvancesResult> {
+  const items: ProjectCashAdvancesListApiResult['items'] = [];
+  const seenIds = new Set<string>();
+  let projectCurrency: string | undefined;
+  let truncated = false;
+  let pagePartialFailures = 0;
+
+  for (let page = 0; page < MAX_CASH_ADVANCE_PAGES_PER_PROJECT; page += 1) {
+    const offset = page * APPROVAL_CASH_ADVANCES_LIST_LIMIT;
+    let res: ProjectCashAdvancesListApiResult;
+    try {
+      res = await cashAdvancesApi.list({
+        projectId,
+        limit: APPROVAL_CASH_ADVANCES_LIST_LIMIT,
+        ...(page > 0 ? { offset } : {}),
+      });
+    } catch (error) {
+      if (page === 0) {
+        throw error;
+      }
+      const mapped = normalizeManagerApprovalsError(error, onKernelError);
+      if (mapped.kind === 'auth' || mapped.kind === 'mfa') {
+        throw error;
+      }
+      truncated = true;
+      pagePartialFailures += 1;
+      break;
+    }
+
+    if (projectCurrency === undefined && res.projectCurrency) {
+      projectCurrency = res.projectCurrency;
+    }
+    for (const item of res.items) {
+      if (seenIds.has(item.id)) continue;
+      seenIds.add(item.id);
+      items.push(item);
+    }
+
+    const hasMore =
+      res.hasMore !== undefined
+        ? res.hasMore === true
+        : typeof res.totalCount === 'number'
+          ? offset + res.items.length < res.totalCount
+          : res.items.length >= APPROVAL_CASH_ADVANCES_LIST_LIMIT;
+    if (!hasMore || res.items.length === 0) {
+      break;
+    }
+    if (page === MAX_CASH_ADVANCE_PAGES_PER_PROJECT - 1) {
+      truncated = true;
+    }
+  }
+
+  return { projectCurrency, items, truncated, pagePartialFailures };
+}
+
 export async function loadManagerApprovalsFromServer(input: {
   client: ManagerApprovalsClient;
   role: string | null | undefined;
@@ -1296,6 +1486,9 @@ export async function loadManagerApprovalsFromServer(input: {
         truncated: false,
         timesheetsTruncated: false,
         expensesTruncated: false,
+        changeOrdersTruncated: false,
+        workOrdersTruncated: false,
+        cashAdvancesTruncated: false,
         totalManageableProjects: 0,
         partialFailureCount: 0,
         timesheets: [],
@@ -1328,17 +1521,10 @@ export async function loadManagerApprovalsFromServer(input: {
             ? changeOrdersApi.list({ projectId: project.id })
             : Promise.resolve(null),
           workOrdersApi
-            ? workOrdersApi.list({
-                projectId: project.id,
-                status: 'submitted',
-                limit: APPROVAL_WORK_ORDERS_LIST_LIMIT,
-              })
+            ? fetchProjectWorkOrderPages(workOrdersApi, project.id, input.onKernelError)
             : Promise.resolve(null),
           cashAdvancesApi
-            ? cashAdvancesApi.list({
-                projectId: project.id,
-                limit: APPROVAL_CASH_ADVANCES_LIST_LIMIT,
-              })
+            ? fetchProjectCashAdvancePages(cashAdvancesApi, project.id, input.onKernelError)
             : Promise.resolve(null),
         ]);
         return { project, timeRes, expRes, autoRes, coRes, woRes, caRes };
@@ -1360,6 +1546,12 @@ export async function loadManagerApprovalsFromServer(input: {
     }
     if (row.expRes.status === 'fulfilled') {
       partialFailureCount += row.expRes.value.pagePartialFailures;
+    }
+    if (row.woRes.status === 'fulfilled' && row.woRes.value) {
+      partialFailureCount += row.woRes.value.pagePartialFailures;
+    }
+    if (row.caRes.status === 'fulfilled' && row.caRes.value) {
+      partialFailureCount += row.caRes.value.pagePartialFailures;
     }
     const outcomes: Array<PromiseSettledResult<unknown>> = [row.timeRes, row.expRes, row.autoRes];
     if (changeOrdersApi) outcomes.push(row.coRes);
@@ -1690,6 +1882,8 @@ export async function loadManagerApprovalsFromServer(input: {
   const cashAdvances: CachedManagerApprovalCashAdvance[] = [];
   let timesheetsTruncated = false;
   let expensesTruncated = false;
+  let workOrdersTruncated = false;
+  let cashAdvancesTruncated = false;
 
   for (const row of perProjectSettled) {
     const currencyFromTime =
@@ -1845,6 +2039,9 @@ export async function loadManagerApprovalsFromServer(input: {
 
     if (row.woRes.status === 'fulfilled' && row.woRes.value) {
       const woList = row.woRes.value;
+      if (woList.truncated) {
+        workOrdersTruncated = true;
+      }
       for (const wo of woList.items) {
         if (wo.status !== 'submitted') continue;
         workOrders.push({
@@ -1872,6 +2069,9 @@ export async function loadManagerApprovalsFromServer(input: {
 
     if (row.caRes.status === 'fulfilled' && row.caRes.value) {
       const caList = row.caRes.value;
+      if (caList.truncated) {
+        cashAdvancesTruncated = true;
+      }
       const liveCaForProject = liveCashAdvanceByProject.get(row.project.id);
       const financeEnabledForProject = liveCaForProject
         ? liveCaForProject.financeEnabled
@@ -1911,9 +2111,17 @@ export async function loadManagerApprovalsFromServer(input: {
         } else if (pendingSettlementProposalId) {
           financeStage = 'settlement_pending';
           pendingInboxProposal = pendingInboxById.get(pendingSettlementProposalId) ?? null;
+        } else if (isAdvanceRejected) {
+          financeStage = 'advance_rejected';
         } else if (adv.financeAdvanceId === null && adv.status !== 'settled') {
-          financeStage = isAdvanceRejected ? 'advance_rejected' : 'unbridged';
-        } else if (adv.financeAdvanceId !== null && adv.unbridgedReceiptCount > 0) {
+          financeStage = 'unbridged';
+        } else if (
+          adv.financeAdvanceId !== null &&
+          adv.unbridgedReceiptCount > 0 &&
+          (live === null ||
+            live.financeAdvanceStatus === 'disbursed' ||
+            live.financeAdvanceStatus === 'partially_settled')
+        ) {
           financeStage = 'settlement_ready';
         }
 
@@ -1923,6 +2131,7 @@ export async function loadManagerApprovalsFromServer(input: {
           id: adv.id,
           projectId: row.project.id,
           projectName: row.project.name,
+          recipientPartyId: adv.recipientPartyId,
           recipientName: adv.recipientName,
           purpose: adv.purpose,
           advanceDate: adv.advanceDate,
@@ -1930,6 +2139,7 @@ export async function loadManagerApprovalsFromServer(input: {
           amount: adv.amount,
           settledExpenseAmount: adv.settledExpenseAmount,
           returnedCashAmount: adv.returnedCashAmount,
+          overspendReimbursedAmount: adv.overspendReimbursedAmount,
           openRemainingAmount: adv.openRemainingAmount,
           currency: (adv.currency ?? caList.projectCurrency ?? projectCurrency).toUpperCase(),
           status: adv.status,
@@ -1938,6 +2148,7 @@ export async function loadManagerApprovalsFromServer(input: {
           financeEnabled: financeEnabledForProject,
           financeAdvanceId: live?.financeAdvanceId ?? adv.financeAdvanceId,
           financeAdvanceStatus: live?.financeAdvanceStatus ?? null,
+          financeAdvanceCurrency: live?.financeAdvanceCurrency ?? null,
           financeAdvanceProposalId: advProposalId,
           financeAdvanceProposalStatus: advProposalStatus,
           financeAdvanceDecisionNote: live?.financeAdvanceDecisionNote ?? null,
@@ -1989,6 +2200,9 @@ export async function loadManagerApprovalsFromServer(input: {
       truncated,
       timesheetsTruncated,
       expensesTruncated,
+      changeOrdersTruncated: false,
+      workOrdersTruncated,
+      cashAdvancesTruncated,
       totalManageableProjects: totalManageable,
       partialFailureCount,
       timesheets,
@@ -2352,8 +2566,10 @@ export async function acceptWorkOrderOnServer(input: {
   crypto: RandomBytesPort;
   projectId: string;
   workOrderId: string;
+  acceptedAmount?: string;
   decisionNote?: string;
   createFinancePayableProposal?: boolean;
+  createVendorPartyIfMissing?: boolean;
   isOffline?: boolean;
   idempotencyKey?: string;
   onKernelError?: (error: unknown) => void;
@@ -2369,12 +2585,17 @@ export async function acceptWorkOrderOnServer(input: {
   if (!noteCheck.ok) {
     return { ok: false, kind: 'generic', code: 'INVALID_DECISION_NOTE', message: null };
   }
+  const trimmedAcceptedAmount = input.acceptedAmount?.trim();
   const idempotencyKey = input.idempotencyKey ?? createIdempotencyKey(input.crypto);
   try {
     const value = await workOrdersApi.accept({
       projectId: input.projectId,
       workOrderId: input.workOrderId,
+      ...(trimmedAcceptedAmount ? { acceptedAmount: trimmedAcceptedAmount } : {}),
       createFinancePayableProposal: input.createFinancePayableProposal ?? true,
+      ...(input.createVendorPartyIfMissing !== undefined
+        ? { createVendorPartyIfMissing: input.createVendorPartyIfMissing }
+        : {}),
       ...(noteCheck.value !== undefined ? { decisionNote: noteCheck.value } : {}),
       idempotencyKey,
     });

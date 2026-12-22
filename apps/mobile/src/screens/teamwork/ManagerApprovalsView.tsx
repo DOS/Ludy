@@ -37,22 +37,29 @@ import type {
   CachedSubmittedTimeEntry,
 } from './manager-approvals-cache.ts';
 import {
+  APPROVAL_CASH_ADVANCES_LIST_LIMIT,
   APPROVAL_EXPENSES_LIST_LIMIT,
   APPROVAL_TIME_SUMMARY_LIMIT,
+  APPROVAL_WORK_ORDERS_LIST_LIMIT,
   MAX_APPROVAL_PROJECTS,
   MAX_AUTOMATION_DECISION_NOTE_LEN,
+  MAX_CASH_ADVANCE_PAGES_PER_PROJECT,
   MAX_CHANGE_ORDER_DECISION_NOTE_LEN,
   MAX_EXPENSE_PAGES_PER_PROJECT,
   MAX_TIMESHEET_PAGES_PER_PROJECT,
   MAX_TIMESHEET_REJECTION_NOTE_LEN,
   MAX_WORK_ORDER_DECISION_NOTE_LEN,
+  MAX_WORK_ORDER_PAGES_PER_PROJECT,
   automationActionLabelKey,
   automationProposalRequiresConfirmation,
   automationProposalRequiresFullReview,
+  cashAdvanceHasOverspend,
   cashAdvanceStageLabelKey,
   changeOrderApprovedViaLabelKey,
   changeOrderStatusLabelKey,
+  computeWorkOrderGrossPreview,
   countManagerApprovalItems,
+  decimalMoneyAmountsDiffer,
   expenseCategoryLabelKey,
   expenseLiveStatusLabelKey,
   formatMinutesAsHoursText,
@@ -66,6 +73,7 @@ import {
   summarizeChangeOrdersByCurrency,
   summarizeWorkOrdersByCurrency,
   validateAutomationDecisionNote,
+  validateCashAdvanceExchangeRateInput,
   validateChangeOrderDecisionNote,
   validateExchangeRateInput,
   validateTimesheetRejectionNote,
@@ -105,7 +113,11 @@ export interface ManagerApprovalsViewProps {
     decisionNote?: string,
   ) => Promise<boolean>;
   onApplyChangeOrder: (changeOrder: CachedManagerApprovalChangeOrder) => void;
-  onAcceptWorkOrder: (workOrder: CachedManagerApprovalWorkOrder, decisionNote?: string) => void;
+  onAcceptWorkOrder: (
+    workOrder: CachedManagerApprovalWorkOrder,
+    acceptedAmount: string,
+    decisionNote?: string,
+  ) => void;
   onRequestWorkOrderRevision: (
     workOrder: CachedManagerApprovalWorkOrder,
     decisionNote: string,
@@ -438,22 +450,26 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
     decision: 'approved' | 'declined',
   ) {
     if (props.isOfflineOrReadOnly) return;
-    const raw = coNoteById[co.id] ?? '';
-    const check = validateChangeOrderDecisionNote(raw);
-    if (!check.ok) {
-      setCoNoteErrorById((prev) => ({
-        ...prev,
-        [co.id]:
-          check.reason === 'too_long'
-            ? t('teamwork.managerApprovals.changeOrder.noteTooLong', {
-                max: String(MAX_CHANGE_ORDER_DECISION_NOTE_LEN),
-              })
-            : t('teamwork.managerApprovals.validation.controlChars'),
-      }));
-      return;
+    let noteToSend: string | undefined;
+    if (decision === 'declined') {
+      const raw = coNoteById[co.id] ?? '';
+      const check = validateChangeOrderDecisionNote(raw);
+      if (!check.ok) {
+        setCoNoteErrorById((prev) => ({
+          ...prev,
+          [co.id]:
+            check.reason === 'too_long'
+              ? t('teamwork.managerApprovals.changeOrder.noteTooLong', {
+                  max: String(MAX_CHANGE_ORDER_DECISION_NOTE_LEN),
+                })
+              : t('teamwork.managerApprovals.validation.controlChars'),
+        }));
+        return;
+      }
+      setCoNoteErrorById((prev) => ({ ...prev, [co.id]: null }));
+      noteToSend = check.value;
     }
-    setCoNoteErrorById((prev) => ({ ...prev, [co.id]: null }));
-    const ok = await props.onDecideChangeOrder(co, decision, check.value);
+    const ok = await props.onDecideChangeOrder(co, decision, noteToSend);
     if (ok) {
       setCoDeclineOpenId((prev) => (prev === co.id ? null : prev));
       setCoNoteById((prev) => ({ ...prev, [co.id]: '' }));
@@ -486,19 +502,38 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
   function confirmAcceptWorkOrder(wo: CachedManagerApprovalWorkOrder) {
     if (props.isOfflineOrReadOnly) return;
     const effectiveAmount = wo.latestClaimedAmount ?? wo.agreedAmount;
-    const amountLabel = formatMoney(effectiveAmount, wo.currency, props.locale);
+    const isMismatch = decimalMoneyAmountsDiffer(wo.latestClaimedAmount, wo.agreedAmount);
+    const preview = computeWorkOrderGrossPreview(effectiveAmount, wo.vatRate);
+    const netLabel = formatMoney(preview.net, wo.currency, props.locale);
+    const vatLabel = formatMoney(preview.vat, wo.currency, props.locale);
+    const grossLabel = formatMoney(preview.gross, wo.currency, props.locale);
+    const extraParts: string[] = [];
+    if (isMismatch) {
+      extraParts.push(
+        t('teamwork.managerApprovals.workOrder.acceptConfirmMismatchExtra', {
+          agreed: formatMoney(wo.agreedAmount, wo.currency, props.locale),
+        }),
+      );
+    }
+    if (wo.financeEnabled && wo.vendorPartyId === null) {
+      extraParts.push(t('teamwork.managerApprovals.workOrder.acceptConfirmCreateVendorExtra'));
+    }
     Alert.alert(
       t('teamwork.managerApprovals.workOrder.acceptConfirmTitle'),
-      t('teamwork.managerApprovals.workOrder.acceptConfirmBody', {
+      t('teamwork.managerApprovals.workOrder.acceptConfirmBodyGross', {
         title: wo.title,
         vendor: wo.vendorName,
-        amount: amountLabel,
+        net: netLabel,
+        vatRate: wo.vatRate,
+        vat: vatLabel,
+        gross: grossLabel,
+        extra: extraParts.join(''),
       }),
       [
         { text: t('teamwork.managerApprovals.cancel'), style: 'cancel' },
         {
           text: t('teamwork.managerApprovals.workOrder.acceptConfirmAction'),
-          onPress: () => props.onAcceptWorkOrder(wo),
+          onPress: () => props.onAcceptWorkOrder(wo, effectiveAmount),
         },
       ],
     );
@@ -533,19 +568,27 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
     mode: 'advance' | 'settlement',
   ) {
     if (props.isOfflineOrReadOnly) return;
+    const bookCurrency = advance.financeAdvanceCurrency ?? 'VND';
+    const isForeign = advance.currency !== bookCurrency;
+    const hasOverspend = cashAdvanceHasOverspend(advance);
     let exchangeRate: string | undefined;
-    if (advance.currency !== 'VND') {
-      const rawRate = caFxRateById[advance.id] ?? '';
-      const rateCheck = validateExchangeRateInput(rawRate);
-      if (!rateCheck.ok) {
-        setCaFxErrorById((prev) => ({
-          ...prev,
-          [advance.id]: t('teamwork.managerApprovals.expense.fxRateInvalid'),
-        }));
-        return;
+    if (isForeign) {
+      const rawRate = (caFxRateById[advance.id] ?? '').trim();
+      const rateRequired = mode === 'advance' || hasOverspend;
+      if (rawRate.length > 0 || rateRequired) {
+        const rateCheck = validateCashAdvanceExchangeRateInput(rawRate);
+        if (!rateCheck.ok) {
+          setCaFxErrorById((prev) => ({
+            ...prev,
+            [advance.id]: t('teamwork.managerApprovals.expense.fxRateInvalid'),
+          }));
+          return;
+        }
+        setCaFxErrorById((prev) => ({ ...prev, [advance.id]: null }));
+        exchangeRate = rateCheck.value;
+      } else {
+        setCaFxErrorById((prev) => ({ ...prev, [advance.id]: null }));
       }
-      setCaFxErrorById((prev) => ({ ...prev, [advance.id]: null }));
-      exchangeRate = rateCheck.value;
     }
 
     if (mode === 'advance') {
@@ -1435,8 +1478,12 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
                 expanded={declineOpen}
                 disabled={props.isOfflineOrReadOnly || busy}
                 onPress={() => {
-                  setCoDeclineOpenId((prev) => (prev === co.id ? null : co.id));
+                  const closing = coDeclineOpenId === co.id;
+                  setCoDeclineOpenId(closing ? null : co.id);
                   setCoNoteErrorById((prev) => ({ ...prev, [co.id]: null }));
+                  if (closing) {
+                    setCoNoteById((prev) => ({ ...prev, [co.id]: '' }));
+                  }
                 }}
               />
             </View>
@@ -1490,6 +1537,7 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
     const revisionOpen = woRevisionOpenId === wo.id;
     const revisionError = woRevisionErrorById[wo.id] ?? null;
     const effectiveAmount = wo.latestClaimedAmount ?? wo.agreedAmount;
+    const isClaimedMismatch = decimalMoneyAmountsDiffer(wo.latestClaimedAmount, wo.agreedAmount);
     const headlineAmount = formatMoney(effectiveAmount, wo.currency, props.locale);
     const agreedFormatted = formatMoney(wo.agreedAmount, wo.currency, props.locale);
 
@@ -1542,6 +1590,17 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
               })}`
             : ''}
         </Text>
+
+        {isClaimedMismatch ? (
+          <Banner tone="warn">
+            <Body tone="warning">
+              {t('teamwork.managerApprovals.workOrder.claimedMismatchWarn', {
+                claimed: headlineAmount,
+                agreed: agreedFormatted,
+              })}
+            </Body>
+          </Banner>
+        ) : null}
 
         {wo.pitReminderRequired ? (
           <Banner tone="warn">
@@ -1648,12 +1707,17 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
     const voucherRejectOpen = caVoucherRejectOpenId === advance.id;
     const voucherRejectError = caVoucherRejectErrorById[advance.id] ?? null;
     const pendingVoucher = advance.pendingInboxProposal;
-    const voucherVndFormatted =
+    const bookCurrency = advance.financeAdvanceCurrency ?? 'VND';
+    const isForeignCurrency = advance.currency !== bookCurrency;
+    const hasOverspend = cashAdvanceHasOverspend(advance);
+    const missingRecipientParty =
+      advance.financeStage === 'unbridged' && advance.recipientPartyId === null;
+    const voucherBookFormatted =
       pendingVoucher && pendingVoucher.total
-        ? formatMoney(pendingVoucher.total, 'VND', props.locale)
+        ? formatMoney(pendingVoucher.total, bookCurrency, props.locale)
         : null;
-    const fxVoucherMissingVndTotal =
-      Boolean(pendingVoucher) && advance.currency !== 'VND' && !voucherVndFormatted;
+    const fxVoucherMissingBookTotal =
+      Boolean(pendingVoucher) && isForeignCurrency && !voucherBookFormatted;
     const voucherApprovalBlocked = pendingVoucher?.canApprove === false;
     const voucherRejectBlocked = pendingVoucher?.canReject === false;
     const canProposeStage =
@@ -1728,12 +1792,24 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
         {canProposeStage ? (
           advance.financeEnabled ? (
             <View style={{ gap: 8 }}>
-              {advance.currency !== 'VND' ? (
+              {missingRecipientParty ? (
+                <Banner tone="warn">
+                  <Body tone="warning">
+                    {t('teamwork.managerApprovals.cashAdvance.partyRequiredHint')}
+                  </Body>
+                </Banner>
+              ) : null}
+              {isForeignCurrency && !missingRecipientParty ? (
                 <View style={{ gap: 4 }}>
                   <Text style={[styles.meta, { color: palette.muted }]}>
-                    {t('teamwork.managerApprovals.expense.fxRateLabel', {
-                      currency: advance.currency,
-                    })}
+                    {advance.financeStage === 'settlement_ready' && !hasOverspend
+                      ? t('teamwork.managerApprovals.cashAdvance.fxRateOptionalLabel', {
+                          bookCurrency,
+                          currency: advance.currency,
+                        })
+                      : t('teamwork.managerApprovals.expense.fxRateLabel', {
+                          currency: advance.currency,
+                        })}
                   </Text>
                   <TextInput
                     value={caFxRateById[advance.id] ?? ''}
@@ -1777,7 +1853,7 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
                       { recipient: advance.recipientName },
                     )}
                     busy={busy}
-                    disabled={props.isOfflineOrReadOnly || busy}
+                    disabled={props.isOfflineOrReadOnly || busy || missingRecipientParty}
                     onPress={() => confirmProposeCashAdvance(advance, 'advance')}
                   />
                 ) : (
@@ -1804,17 +1880,18 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
         ) : (
           <View style={{ gap: 8 }}>
             {pendingVoucher ? (
-              voucherVndFormatted ? (
+              voucherBookFormatted ? (
                 <Body tone="normal">
-                  {t('teamwork.managerApprovals.expense.voucherSummaryVnd', {
+                  {t('teamwork.managerApprovals.cashAdvance.voucherSummaryBook', {
                     revision: String(pendingVoucher.revision),
-                    vndAmount: voucherVndFormatted,
+                    bookAmount: voucherBookFormatted,
                   })}
                 </Body>
-              ) : fxVoucherMissingVndTotal ? (
+              ) : fxVoucherMissingBookTotal ? (
                 <Body tone="warning">
-                  {t('teamwork.managerApprovals.expense.voucherSummaryMissingTotal', {
+                  {t('teamwork.managerApprovals.cashAdvance.voucherSummaryMissingBookTotal', {
                     revision: String(pendingVoucher.revision),
+                    bookCurrency,
                   })}
                 </Body>
               ) : null
@@ -1846,7 +1923,7 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
                     disabled={
                       props.isOfflineOrReadOnly ||
                       busy ||
-                      fxVoucherMissingVndTotal ||
+                      fxVoucherMissingBookTotal ||
                       voucherApprovalBlocked
                     }
                     onPress={() => props.onApproveCashAdvanceVoucher(advance)}
@@ -1969,6 +2046,34 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
           <Body>
             {t('teamwork.managerApprovals.expensesTruncatedBanner', {
               limit: String(APPROVAL_EXPENSES_LIST_LIMIT * MAX_EXPENSE_PAGES_PER_PROJECT),
+            })}
+          </Body>
+        </Banner>
+      ) : null}
+
+      {props.snapshot?.changeOrdersTruncated ? (
+        <Banner tone="info">
+          <Body>{t('teamwork.managerApprovals.changeOrdersTruncatedBanner')}</Body>
+        </Banner>
+      ) : null}
+
+      {props.snapshot?.workOrdersTruncated ? (
+        <Banner tone="info">
+          <Body>
+            {t('teamwork.managerApprovals.workOrdersTruncatedBanner', {
+              limit: String(APPROVAL_WORK_ORDERS_LIST_LIMIT * MAX_WORK_ORDER_PAGES_PER_PROJECT),
+            })}
+          </Body>
+        </Banner>
+      ) : null}
+
+      {props.snapshot?.cashAdvancesTruncated ? (
+        <Banner tone="info">
+          <Body>
+            {t('teamwork.managerApprovals.cashAdvancesTruncatedBanner', {
+              limit: String(
+                APPROVAL_CASH_ADVANCES_LIST_LIMIT * MAX_CASH_ADVANCE_PAGES_PER_PROJECT,
+              ),
             })}
           </Body>
         </Banner>

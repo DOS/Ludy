@@ -566,8 +566,14 @@ function makeCachedSnapshot(
     truncated: false,
     timesheetsTruncated: false,
     expensesTruncated: false,
+    changeOrdersTruncated: false,
+    workOrdersTruncated: false,
+    cashAdvancesTruncated: false,
     totalManageableProjects: 1,
     partialFailureCount: 0,
+    changeOrders: [],
+    workOrders: [],
+    cashAdvances: [],
     timesheets: [
       {
         id: ENTRY_1_ID,

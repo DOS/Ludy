@@ -4208,7 +4208,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             ? patchChangeOrderInSnapshot(managerApprovalsSnapshotRef.current, changeOrder.id, {
                 status: 'approved',
                 approvedVia: 'internal',
-                decisionNote: decisionNote ?? null,
+                decisionNote: outcome.value.changeOrder.decisionNote,
+                tainted: outcome.value.changeOrder.tainted,
                 updatedAt: outcome.value.changeOrder.updatedAt,
               })
             : removeChangeOrderFromSnapshot(managerApprovalsSnapshotRef.current, changeOrder.id);
@@ -4353,7 +4354,11 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   );
 
   const handleAcceptWorkOrder = useCallback(
-    async (workOrder: CachedManagerApprovalWorkOrder, decisionNote?: string) => {
+    async (
+      workOrder: CachedManagerApprovalWorkOrder,
+      acceptedAmount: string,
+      decisionNote?: string,
+    ) => {
       if (isReadOnly || managerApprovalsOfflineOrReadOnly || !orgId || !userId) {
         setManagerApprovalsFeedback({
           tone: 'warn',
@@ -4373,8 +4378,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           crypto: deviceCrypto,
           projectId: workOrder.projectId,
           workOrderId: workOrder.id,
+          acceptedAmount,
           decisionNote,
           createFinancePayableProposal: workOrder.financeEnabled,
+          createVendorPartyIfMissing: workOrder.financeEnabled && workOrder.vendorPartyId === null,
           isOffline: managerApprovalsOfflineOrReadOnly,
           onKernelError: (err) => void session.reportKernelError(err),
         });
@@ -4408,16 +4415,25 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         );
         setManagerApprovalsSnapshot(nextSnap);
         void persistManagerApprovalsSnapshot(nextSnap, startEpoch);
-        setManagerApprovalsFeedback({
-          tone: 'info',
-          text: outcome.value.financeProposalId
-            ? t('teamwork.managerApprovals.workOrder.acceptedWithPayableFeedback', {
-                title: workOrder.title,
-              })
-            : t('teamwork.managerApprovals.workOrder.acceptedFeedback', {
-                title: workOrder.title,
-              }),
-        });
+        if (outcome.value.financeFallbackReason !== null) {
+          setManagerApprovalsFeedback({
+            tone: 'warn',
+            text: t('teamwork.managerApprovals.workOrder.acceptedWithFallbackFeedback', {
+              title: workOrder.title,
+            }),
+          });
+        } else {
+          setManagerApprovalsFeedback({
+            tone: 'info',
+            text: outcome.value.financeProposalId
+              ? t('teamwork.managerApprovals.workOrder.acceptedWithPayableFeedback', {
+                  title: workOrder.title,
+                })
+              : t('teamwork.managerApprovals.workOrder.acceptedFeedback', {
+                  title: workOrder.title,
+                }),
+          });
+        }
         void managerApprovalsQuery.refetch();
       } finally {
         lock.release(actionKey);
@@ -4558,6 +4574,21 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               text: t('teamwork.managerApprovals.cashAdvance.conflictFeedback'),
             });
             void managerApprovalsQuery.refetch();
+          } else if (outcome.code === 'PROJECT_CASH_ADVANCE_PARTY_REQUIRED') {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.cashAdvance.partyRequiredError'),
+            });
+          } else if (outcome.code === 'PROJECT_CASH_ADVANCE_RATE_REQUIRED') {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.cashAdvance.fxRateRequiredError'),
+            });
+          } else if (outcome.code === 'PROJECT_CASH_ADVANCE_UNEXPECTED_RATE') {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.cashAdvance.fxRateUnexpectedError'),
+            });
           } else {
             setManagerApprovalsFeedback({
               tone: outcome.kind === 'offline' ? 'warn' : 'danger',
@@ -4577,6 +4608,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           {
             financeStage: 'advance_pending',
             financeAdvanceId: outcome.value.financeAdvanceId,
+            financeAdvanceCurrency: outcome.value.bookCurrency,
             financeAdvanceProposalId: outcome.value.proposalId,
             financeAdvanceProposalStatus: 'pending',
           },
@@ -4646,6 +4678,21 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               text: t('teamwork.managerApprovals.cashAdvance.conflictFeedback'),
             });
             void managerApprovalsQuery.refetch();
+          } else if (outcome.code === 'PROJECT_CASH_ADVANCE_FX_RATE_MISMATCH') {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.cashAdvance.fxRateMismatchError'),
+            });
+          } else if (outcome.code === 'PROJECT_CASH_ADVANCE_RATE_REQUIRED') {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.cashAdvance.fxRateRequiredError'),
+            });
+          } else if (outcome.code === 'PROJECT_CASH_ADVANCE_UNEXPECTED_RATE') {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.cashAdvance.fxRateUnexpectedError'),
+            });
           } else {
             setManagerApprovalsFeedback({
               tone: outcome.kind === 'offline' ? 'warn' : 'danger',
@@ -4664,6 +4711,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           advance.id,
           {
             financeStage: 'settlement_pending',
+            financeAdvanceCurrency: outcome.value.bookCurrency,
             pendingSettlementProposalId: outcome.value.proposalId,
           },
         );
@@ -4719,11 +4767,13 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         });
         return;
       }
-      if (advance.currency !== 'VND' && !pending.total) {
+      const bookCurrency = advance.financeAdvanceCurrency ?? 'VND';
+      if (advance.currency !== bookCurrency && !pending.total) {
         setManagerApprovalsFeedback({
           tone: 'warn',
-          text: t('teamwork.managerApprovals.expense.voucherSummaryMissingTotal', {
+          text: t('teamwork.managerApprovals.cashAdvance.voucherSummaryMissingBookTotal', {
             revision: String(pending.revision),
+            bookCurrency,
           }),
         });
         return;
@@ -4736,21 +4786,23 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       const startEpoch = teamworkManagerApprovalsCache.epoch();
       try {
         const originalAmountFormatted = formatMoney(advance.amount, advance.currency, locale);
-        const vndAmountFormatted = pending.total
-          ? formatMoney(pending.total, 'VND', locale)
+        const bookAmountFormatted = pending.total
+          ? formatMoney(pending.total, bookCurrency, locale)
           : null;
         const prompt =
-          advance.currency !== 'VND' && vndAmountFormatted
+          advance.financeStage === 'advance_pending' &&
+          advance.currency !== bookCurrency &&
+          bookAmountFormatted
             ? t('teamwork.managerApprovals.cashAdvance.approveVoucherPromptFx', {
                 revision: String(pending.revision),
                 recipient: advance.recipientName,
-                vndAmount: vndAmountFormatted,
+                vndAmount: bookAmountFormatted,
                 originalAmount: originalAmountFormatted,
               })
             : t('teamwork.managerApprovals.cashAdvance.approveVoucherPrompt', {
                 revision: String(pending.revision),
                 recipient: advance.recipientName,
-                amount: vndAmountFormatted ?? originalAmountFormatted,
+                amount: bookAmountFormatted ?? originalAmountFormatted,
               });
         const outcome = await approveCashAdvanceFinanceVoucherOnServer({
           client,
@@ -4810,6 +4862,22 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               outcome.code === 'FORBIDDEN' ||
               outcome.code === 'ROLE_FORBIDDEN')
           ) {
+            if (outcome.code === 'NOT_ELIGIBLE') {
+              managerApprovalMutationSeqRef.current += 1;
+              const nextSnap = patchCashAdvanceInSnapshot(
+                managerApprovalsSnapshotRef.current,
+                advance.id,
+                {
+                  pendingInboxProposal: {
+                    ...pending,
+                    canApprove: false,
+                    approveReason: 'not_eligible',
+                  },
+                },
+              );
+              setManagerApprovalsSnapshot(nextSnap);
+              void persistManagerApprovalsSnapshot(nextSnap, startEpoch);
+            }
             setManagerApprovalsFeedback({
               tone: 'warn',
               text: t('teamwork.managerApprovals.expense.voucherNotEligibleHint'),
@@ -6600,7 +6668,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               handleDecideChangeOrder(co, decision, note)
             }
             onApplyChangeOrder={(co) => void handleApplyChangeOrder(co)}
-            onAcceptWorkOrder={(wo, note) => void handleAcceptWorkOrder(wo, note)}
+            onAcceptWorkOrder={(wo, acceptedAmount, note) =>
+              void handleAcceptWorkOrder(wo, acceptedAmount, note)
+            }
             onRequestWorkOrderRevision={(wo, note) => handleRequestWorkOrderRevision(wo, note)}
             onProposeCashAdvanceFinance={(adv, options) =>
               void handleProposeCashAdvanceFinance(adv, options)

@@ -184,6 +184,7 @@ export interface CachedManagerApprovalCashAdvance {
   id: string;
   projectId: string;
   projectName: string;
+  recipientPartyId: string | null;
   recipientName: string;
   purpose: string;
   advanceDate: string;
@@ -191,6 +192,7 @@ export interface CachedManagerApprovalCashAdvance {
   amount: string;
   settledExpenseAmount: string;
   returnedCashAmount: string;
+  overspendReimbursedAmount: string;
   openRemainingAmount: string;
   currency: string;
   status: CachedCashAdvanceStatus;
@@ -199,6 +201,7 @@ export interface CachedManagerApprovalCashAdvance {
   financeEnabled: boolean;
   financeAdvanceId: string | null;
   financeAdvanceStatus: string | null;
+  financeAdvanceCurrency: string | null;
   financeAdvanceProposalId: string | null;
   financeAdvanceProposalStatus: string | null;
   financeAdvanceDecisionNote: string | null;
@@ -223,6 +226,9 @@ export interface CachedManagerApprovalsSnapshot {
   truncated: boolean;
   timesheetsTruncated: boolean;
   expensesTruncated: boolean;
+  changeOrdersTruncated: boolean;
+  workOrdersTruncated: boolean;
+  cashAdvancesTruncated: boolean;
   totalManageableProjects: number;
   partialFailureCount: number;
   timesheets: CachedSubmittedTimeEntry[];
@@ -235,9 +241,25 @@ export interface CachedManagerApprovalsSnapshot {
 
 export type SaveManagerApprovalsSnapshotInput = Omit<
   CachedManagerApprovalsSnapshot,
-  'v' | 'changeOrders' | 'workOrders' | 'cashAdvances'
+  | 'v'
+  | 'changeOrdersTruncated'
+  | 'workOrdersTruncated'
+  | 'cashAdvancesTruncated'
+  | 'changeOrders'
+  | 'workOrders'
+  | 'cashAdvances'
 > &
-  Partial<Pick<CachedManagerApprovalsSnapshot, 'changeOrders' | 'workOrders' | 'cashAdvances'>>;
+  Partial<
+    Pick<
+      CachedManagerApprovalsSnapshot,
+      | 'changeOrdersTruncated'
+      | 'workOrdersTruncated'
+      | 'cashAdvancesTruncated'
+      | 'changeOrders'
+      | 'workOrders'
+      | 'cashAdvances'
+    >
+  >;
 
 export interface ManagerApprovalsCacheScope {
   serverUrl: string;
@@ -686,6 +708,9 @@ function sanitizeCashAdvance(raw: unknown): CachedManagerApprovalCashAdvance | n
     id: item.id.trim(),
     projectId: item.projectId.trim(),
     projectName: truncateText(item.projectName, MAX_TITLE_LEN),
+    recipientPartyId: isNonEmptyString(item.recipientPartyId)
+      ? item.recipientPartyId.trim()
+      : null,
     recipientName: truncateText(item.recipientName, MAX_TITLE_LEN),
     purpose: truncateText(item.purpose, MAX_TITLE_LEN),
     advanceDate: item.advanceDate.trim(),
@@ -697,6 +722,9 @@ function sanitizeCashAdvance(raw: unknown): CachedManagerApprovalCashAdvance | n
     returnedCashAmount: isDecimalString(item.returnedCashAmount)
       ? item.returnedCashAmount.trim()
       : '0',
+    overspendReimbursedAmount: isDecimalString(item.overspendReimbursedAmount)
+      ? item.overspendReimbursedAmount.trim()
+      : '0',
     openRemainingAmount: isDecimalString(item.openRemainingAmount)
       ? item.openRemainingAmount.trim()
       : item.amount.trim(),
@@ -707,6 +735,9 @@ function sanitizeCashAdvance(raw: unknown): CachedManagerApprovalCashAdvance | n
     financeEnabled: item.financeEnabled !== false,
     financeAdvanceId: isNonEmptyString(item.financeAdvanceId) ? item.financeAdvanceId.trim() : null,
     financeAdvanceStatus: sanitizeNullableText(item.financeAdvanceStatus, 60),
+    financeAdvanceCurrency: isNonEmptyString(item.financeAdvanceCurrency)
+      ? item.financeAdvanceCurrency.trim().toUpperCase()
+      : null,
     financeAdvanceProposalId: isNonEmptyString(item.financeAdvanceProposalId)
       ? item.financeAdvanceProposalId.trim()
       : null,
@@ -797,6 +828,9 @@ export function sanitizeManagerApprovalsSnapshot(
     truncated: obj.truncated === true,
     timesheetsTruncated: obj.timesheetsTruncated === true,
     expensesTruncated: obj.expensesTruncated === true,
+    changeOrdersTruncated: obj.changeOrdersTruncated === true,
+    workOrdersTruncated: obj.workOrdersTruncated === true,
+    cashAdvancesTruncated: obj.cashAdvancesTruncated === true,
     totalManageableProjects:
       typeof obj.totalManageableProjects === 'number' &&
       Number.isFinite(obj.totalManageableProjects) &&
@@ -925,6 +959,9 @@ function fitToChunkBudget(
   let maxCashAdvances = candidate.cashAdvances.length;
   const originalTimesheetCount = candidate.timesheets.length;
   const originalExpenseCount = candidate.expenses.length;
+  const originalChangeOrderCount = candidate.changeOrders.length;
+  const originalWorkOrderCount = candidate.workOrders.length;
+  const originalCashAdvanceCount = candidate.cashAdvances.length;
   while (
     chunks.length > MAX_CHUNKS &&
     (maxTimesheets > 5 ||
@@ -944,6 +981,11 @@ function fitToChunkBudget(
       ...candidate,
       timesheetsTruncated: candidate.timesheetsTruncated || maxTimesheets < originalTimesheetCount,
       expensesTruncated: candidate.expensesTruncated || maxExpenses < originalExpenseCount,
+      changeOrdersTruncated:
+        candidate.changeOrdersTruncated || maxChangeOrders < originalChangeOrderCount,
+      workOrdersTruncated: candidate.workOrdersTruncated || maxWorkOrders < originalWorkOrderCount,
+      cashAdvancesTruncated:
+        candidate.cashAdvancesTruncated || maxCashAdvances < originalCashAdvanceCount,
       timesheets: candidate.timesheets.slice(0, maxTimesheets),
       expenses: candidate.expenses.slice(0, maxExpenses),
       automations: candidate.automations.slice(0, maxAutomations).map((a) =>
@@ -963,6 +1005,9 @@ function fitToChunkBudget(
       ...candidate,
       timesheetsTruncated: candidate.timesheetsTruncated || originalTimesheetCount > 5,
       expensesTruncated: candidate.expensesTruncated || originalExpenseCount > 5,
+      changeOrdersTruncated: candidate.changeOrdersTruncated || originalChangeOrderCount > 5,
+      workOrdersTruncated: candidate.workOrdersTruncated || originalWorkOrderCount > 5,
+      cashAdvancesTruncated: candidate.cashAdvancesTruncated || originalCashAdvanceCount > 5,
       timesheets: candidate.timesheets.slice(0, 5).map((t) => ({ ...t, note: null })),
       expenses: candidate.expenses.slice(0, 5).map((e) => ({ ...e, note: null, proposalDecisionNote: null })),
       automations: candidate.automations.slice(0, 5).map((a) => ({
@@ -986,6 +1031,11 @@ function fitToChunkBudget(
   if (chunks.length > MAX_CHUNKS) {
     candidate = {
       ...candidate,
+      timesheetsTruncated: candidate.timesheetsTruncated || originalTimesheetCount > 3,
+      expensesTruncated: candidate.expensesTruncated || originalExpenseCount > 3,
+      changeOrdersTruncated: candidate.changeOrdersTruncated || originalChangeOrderCount > 3,
+      workOrdersTruncated: candidate.workOrdersTruncated || originalWorkOrderCount > 3,
+      cashAdvancesTruncated: candidate.cashAdvancesTruncated || originalCashAdvanceCount > 3,
       timesheets: candidate.timesheets.slice(0, 3),
       expenses: candidate.expenses.slice(0, 3),
       automations: candidate.automations.slice(0, 3),

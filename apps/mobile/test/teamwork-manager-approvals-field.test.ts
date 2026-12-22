@@ -26,8 +26,11 @@ import {
   acceptWorkOrderOnServer,
   applyChangeOrderOnServer,
   approveCashAdvanceFinanceVoucherOnServer,
+  cashAdvanceHasOverspend,
+  computeWorkOrderGrossPreview,
   countManagerApprovalItems,
   createManagerApprovalActionLock,
+  decimalMoneyAmountsDiffer,
   formatSignedDaysDelta,
   formatSignedDecimalMoney,
   formatSignedHoursDelta,
@@ -47,6 +50,7 @@ import {
   summarizeCashAdvancesByCurrency,
   summarizeChangeOrdersByCurrency,
   summarizeWorkOrdersByCurrency,
+  validateCashAdvanceExchangeRateInput,
   validateChangeOrderDecisionNote,
   validateWorkOrderRevisionNote,
   type ManagerApprovalsClient,
@@ -79,9 +83,13 @@ const CA_ADV_PENDING_ID = '01950000-0000-7000-8000-000000001302';
 const CA_SETTLE_READY_ID = '01950000-0000-7000-8000-000000001303';
 const CA_SETTLE_PENDING_ID = '01950000-0000-7000-8000-000000001304';
 const CA_DONE_ID = '01950000-0000-7000-8000-000000001305';
+const CA_REJECTED_WITH_ID = '01950000-0000-7000-8000-000000001306';
+const CA_DRAFT_NOT_OPEN_ID = '01950000-0000-7000-8000-000000001307';
+const PARTY_1_ID = '01950000-0000-7000-8000-000000001399';
 const FIN_ADV_ID = '01950000-0000-7000-8000-000000001401';
 const PROP_ADV_ID = '01950000-0000-7000-8000-000000001501';
 const PROP_SETTLE_ID = '01950000-0000-7000-8000-000000001502';
+const PROP_REJECTED_ID = '01950000-0000-7000-8000-000000001503';
 const CLAIM_ID = '01950000-0000-7000-8000-000000001601';
 const SETTLEMENT_ID = '01950000-0000-7000-8000-000000001602';
 
@@ -404,7 +412,7 @@ function makeCashAdvancesList(projectId: string): ProjectCashAdvancesListApiResu
         taskId: null,
         milestoneId: null,
         recipientUserId: USER_2_ID,
-        recipientPartyId: null,
+        recipientPartyId: PARTY_1_ID,
         recipientName: 'Lan Pham',
         advanceDate: '2026-12-19',
         dueDate: '2026-12-26',
@@ -528,7 +536,7 @@ function makeCashAdvancesList(projectId: string): ProjectCashAdvancesListApiResu
         taskId: null,
         milestoneId: null,
         recipientUserId: USER_2_ID,
-        recipientPartyId: null,
+        recipientPartyId: PARTY_1_ID,
         recipientName: 'An Tran',
         advanceDate: '2026-12-05',
         dueDate: '2026-12-12',
@@ -552,6 +560,68 @@ function makeCashAdvancesList(projectId: string): ProjectCashAdvancesListApiResu
         canManage: true,
         createdAt: '2026-12-05T02:00:00.000Z',
         updatedAt: '2026-12-12T04:00:00.000Z',
+      },
+      {
+        id: CA_REJECTED_WITH_ID,
+        projectId,
+        taskId: null,
+        milestoneId: null,
+        recipientUserId: USER_2_ID,
+        recipientPartyId: PARTY_1_ID,
+        recipientName: 'Binh Hoang',
+        advanceDate: '2026-12-14',
+        dueDate: '2026-12-28',
+        amount: '4000000.0000',
+        settledExpenseAmount: '1000000.0000',
+        returnedCashAmount: '0.0000',
+        overspendReimbursedAmount: '0.0000',
+        openRemainingAmount: '3000000.0000',
+        currency: 'VND',
+        purpose: 'Tạm ứng bị kế toán từ chối',
+        note: null,
+        status: 'partially_settled',
+        isOverdue: false,
+        financeAdvanceId: FIN_ADV_ID,
+        financeAdvanceProposalId: PROP_REJECTED_ID,
+        settlementCount: 1,
+        unbridgedReceiptCount: 1,
+        unbridgedCashReturnCount: 0,
+        createdBy: USER_1_ID,
+        createdByDisplayName: 'Minh Tran',
+        canManage: true,
+        createdAt: '2026-12-14T02:00:00.000Z',
+        updatedAt: '2026-12-19T04:00:00.000Z',
+      },
+      {
+        id: CA_DRAFT_NOT_OPEN_ID,
+        projectId,
+        taskId: null,
+        milestoneId: null,
+        recipientUserId: USER_2_ID,
+        recipientPartyId: PARTY_1_ID,
+        recipientName: 'Chi Dang',
+        advanceDate: '2026-12-13',
+        dueDate: '2026-12-29',
+        amount: '2000000.0000',
+        settledExpenseAmount: '500000.0000',
+        returnedCashAmount: '0.0000',
+        overspendReimbursedAmount: '0.0000',
+        openRemainingAmount: '1500000.0000',
+        currency: 'VND',
+        purpose: 'Tạm ứng chưa giải ngân (draft)',
+        note: null,
+        status: 'partially_settled',
+        isOverdue: false,
+        financeAdvanceId: FIN_ADV_ID,
+        financeAdvanceProposalId: null,
+        settlementCount: 1,
+        unbridgedReceiptCount: 1,
+        unbridgedCashReturnCount: 0,
+        createdBy: USER_1_ID,
+        createdByDisplayName: 'Minh Tran',
+        canManage: true,
+        createdAt: '2026-12-13T02:00:00.000Z',
+        updatedAt: '2026-12-18T04:00:00.000Z',
       },
     ],
   };
@@ -595,7 +665,7 @@ function makeCashAdvancesLiveStatus(projectId: string): ProjectCashAdvancesLiveF
       {
         advanceId: CA_SETTLE_READY_ID,
         financeAdvanceId: FIN_ADV_ID,
-        financeAdvanceStatus: 'open',
+        financeAdvanceStatus: 'disbursed',
         financeAdvanceAmount: '6000000',
         financeAdvanceSettledAmount: '0',
         financeAdvanceRemainingAmount: '6000000',
@@ -610,7 +680,7 @@ function makeCashAdvancesLiveStatus(projectId: string): ProjectCashAdvancesLiveF
       {
         advanceId: CA_SETTLE_PENDING_ID,
         financeAdvanceId: FIN_ADV_ID,
-        financeAdvanceStatus: 'open',
+        financeAdvanceStatus: 'partially_settled',
         financeAdvanceAmount: '3000000',
         financeAdvanceSettledAmount: '0',
         financeAdvanceRemainingAmount: '3000000',
@@ -643,6 +713,36 @@ function makeCashAdvancesLiveStatus(projectId: string): ProjectCashAdvancesLiveF
         financeAdvanceCurrency: 'VND',
         financeAdvanceProposalId: null,
         financeAdvanceProposalStatus: 'executed',
+        financeAdvanceDecisionNote: null,
+        financePayoutVoucherId: null,
+        financePayoutJournalEntryId: null,
+        settlementClaims: [],
+      },
+      {
+        advanceId: CA_REJECTED_WITH_ID,
+        financeAdvanceId: FIN_ADV_ID,
+        financeAdvanceStatus: 'cancelled',
+        financeAdvanceAmount: '4000000',
+        financeAdvanceSettledAmount: '0',
+        financeAdvanceRemainingAmount: '4000000',
+        financeAdvanceCurrency: 'VND',
+        financeAdvanceProposalId: PROP_REJECTED_ID,
+        financeAdvanceProposalStatus: 'rejected',
+        financeAdvanceDecisionNote: 'Thiếu duyệt dự toán trước khi chi',
+        financePayoutVoucherId: null,
+        financePayoutJournalEntryId: null,
+        settlementClaims: [],
+      },
+      {
+        advanceId: CA_DRAFT_NOT_OPEN_ID,
+        financeAdvanceId: FIN_ADV_ID,
+        financeAdvanceStatus: 'draft',
+        financeAdvanceAmount: '2000000',
+        financeAdvanceSettledAmount: '0',
+        financeAdvanceRemainingAmount: '2000000',
+        financeAdvanceCurrency: 'VND',
+        financeAdvanceProposalId: null,
+        financeAdvanceProposalStatus: null,
         financeAdvanceDecisionNote: null,
         financePayoutVoucherId: null,
         financePayoutJournalEntryId: null,
@@ -928,13 +1028,19 @@ describe('Wave 37B Slice 3: multi-project aggregation for change orders, work or
     expect(outcome.value.workOrders[0]?.latestClaimedAmount).toBe('5200000');
     expect(outcome.value.workOrders[0]?.pitReminderRequired).toBe(true);
 
-    // Cash Advances: excludes settled & bridged CA_DONE_ID, sorts overdue first, attaches pending inbox proposals with four-eyes pre-check
+    // Cash Advances: excludes settled CA_DONE_ID and draft-not-open CA_DRAFT_NOT_OPEN_ID,
+    // classifies rejected advance with non-null financeAdvanceId + receipts as advance_rejected (NOT settlement_ready),
+    // sorts overdue first, and attaches pending inbox proposals with four-eyes pre-check.
     expect(outcome.value.cashAdvances.map((ca) => ca.id)).toEqual([
       CA_ADV_PENDING_ID,
       CA_UNBRIDGED_ID,
       CA_SETTLE_READY_ID,
       CA_SETTLE_PENDING_ID,
+      CA_REJECTED_WITH_ID,
     ]);
+    const rejectedAdv = outcome.value.cashAdvances.find((ca) => ca.id === CA_REJECTED_WITH_ID);
+    expect(rejectedAdv?.financeStage).toBe('advance_rejected');
+    expect(rejectedAdv?.financeAdvanceId).toBe(FIN_ADV_ID);
     const advPending = outcome.value.cashAdvances.find((ca) => ca.id === CA_ADV_PENDING_ID);
     expect(advPending?.financeStage).toBe('advance_pending');
     expect(advPending?.pendingInboxProposal).toEqual({
@@ -953,13 +1059,13 @@ describe('Wave 37B Slice 3: multi-project aggregation for change orders, work or
 
     const counts = countManagerApprovalItems(outcome.value);
     expect(counts).toEqual({
-      total: 8,
+      total: 9,
       timesheets: 0,
       expenses: 0,
       automations: 0,
       changeOrders: 3,
       workOrders: 1,
-      cashAdvances: 4,
+      cashAdvances: 5,
     });
   });
 
@@ -1057,6 +1163,41 @@ describe('Pure BigInt decimal-string money summaries and delta formatting (zero 
     expect(formatSignedDaysDelta(5)).toBe('+5');
     expect(formatSignedDaysDelta(-2)).toBe('-2');
     expect(formatSignedDaysDelta(0)).toBe('0');
+    expect(decimalMoneyAmountsDiffer('5000000', '5200000')).toBe(true);
+    expect(decimalMoneyAmountsDiffer('5000000.00', '5000000')).toBe(false);
+    expect(computeWorkOrderGrossPreview('5000000', '10%')).toEqual({
+      net: '5000000',
+      vat: '500000',
+      gross: '5500000',
+    });
+    expect(computeWorkOrderGrossPreview('5000000', 'KCT')).toEqual({
+      net: '5000000',
+      vat: '0',
+      gross: '5000000',
+    });
+    expect(
+      cashAdvanceHasOverspend({
+        amount: '5000000.0000',
+        settledExpenseAmount: '5500000.0000',
+        overspendReimbursedAmount: '0.0000',
+      }),
+    ).toBe(true);
+    expect(
+      cashAdvanceHasOverspend({
+        amount: '5000000.0000',
+        settledExpenseAmount: '4000000.0000',
+        overspendReimbursedAmount: '0.0000',
+      }),
+    ).toBe(false);
+    expect(validateCashAdvanceExchangeRateInput('25400.123456')).toEqual({
+      ok: true,
+      value: '25400.123456',
+    });
+    expect(validateCashAdvanceExchangeRateInput('025400')).toEqual({ ok: false, reason: 'invalid' });
+    expect(validateCashAdvanceExchangeRateInput('25400.1234567')).toEqual({
+      ok: false,
+      reason: 'invalid',
+    });
   });
 
   it('summarizes change orders, work orders, and cash advances by currency using BigInt math', () => {
@@ -1162,6 +1303,7 @@ describe('Pure BigInt decimal-string money summaries and delta formatting (zero 
         id: CA_UNBRIDGED_ID,
         projectId: PROJECT_1_ID,
         projectName: 'P1',
+        recipientPartyId: PARTY_1_ID,
         recipientName: 'Lan',
         purpose: 'Mua vật tư',
         advanceDate: '2026-12-20',
@@ -1169,6 +1311,7 @@ describe('Pure BigInt decimal-string money summaries and delta formatting (zero 
         amount: '100.1000',
         settledExpenseAmount: '0.0000',
         returnedCashAmount: '0.0000',
+        overspendReimbursedAmount: '0.0000',
         openRemainingAmount: '100.1000',
         currency: 'USD',
         status: 'open',
@@ -1177,6 +1320,7 @@ describe('Pure BigInt decimal-string money summaries and delta formatting (zero 
         financeEnabled: true,
         financeAdvanceId: null,
         financeAdvanceStatus: null,
+        financeAdvanceCurrency: 'VND',
         financeAdvanceProposalId: null,
         financeAdvanceProposalStatus: null,
         financeAdvanceDecisionNote: null,
@@ -1191,6 +1335,7 @@ describe('Pure BigInt decimal-string money summaries and delta formatting (zero 
         id: CA_ADV_PENDING_ID,
         projectId: PROJECT_1_ID,
         projectName: 'P1',
+        recipientPartyId: PARTY_1_ID,
         recipientName: 'Hung',
         purpose: 'Công tác',
         advanceDate: '2026-12-20',
@@ -1198,6 +1343,7 @@ describe('Pure BigInt decimal-string money summaries and delta formatting (zero 
         amount: '200.2000',
         settledExpenseAmount: '0.0000',
         returnedCashAmount: '0.0000',
+        overspendReimbursedAmount: '0.0000',
         openRemainingAmount: '200.2000',
         currency: 'USD',
         status: 'open',
@@ -1206,6 +1352,7 @@ describe('Pure BigInt decimal-string money summaries and delta formatting (zero 
         financeEnabled: true,
         financeAdvanceId: FIN_ADV_ID,
         financeAdvanceStatus: 'pending_approval',
+        financeAdvanceCurrency: 'VND',
         financeAdvanceProposalId: PROP_ADV_ID,
         financeAdvanceProposalStatus: 'pending',
         financeAdvanceDecisionNote: null,
@@ -1469,13 +1616,17 @@ describe('StepUpGate + MFA recovery, idempotency, validation, and offline write 
       crypto,
       projectId: PROJECT_1_ID,
       workOrderId: WO_SUBMITTED_ID,
+      acceptedAmount: '5200000',
+      createVendorPartyIfMissing: true,
     });
     expect(accepted.ok).toBe(true);
     expect(client.projects.workOrders?.accept).toHaveBeenCalledWith(
       expect.objectContaining({
         projectId: PROJECT_1_ID,
         workOrderId: WO_SUBMITTED_ID,
+        acceptedAmount: '5200000',
         createFinancePayableProposal: true,
+        createVendorPartyIfMissing: true,
         idempotencyKey: expect.any(String),
       }),
     );
@@ -1587,7 +1738,7 @@ describe('Encrypted cache version safety, chunking, snapshot mutations, and i18n
     const hydrated = await cache.load({ serverUrl: SERVER, orgId: ORG_A_ID, userId: USER_1_ID });
     expect(hydrated?.changeOrders).toHaveLength(3);
     expect(hydrated?.workOrders).toHaveLength(1);
-    expect(hydrated?.cashAdvances).toHaveLength(4);
+    expect(hydrated?.cashAdvances).toHaveLength(5);
     expect(await cache.load({ serverUrl: SERVER, orgId: ORG_B_ID, userId: USER_1_ID })).toBeNull();
 
     // Immutable snapshot mutations
@@ -1604,7 +1755,7 @@ describe('Encrypted cache version safety, chunking, snapshot mutations, and i18n
       'advance_pending',
     );
     const removedCa = removeCashAdvanceFromSnapshot(patchedCa, CA_ADV_PENDING_ID);
-    expect(removedCa?.cashAdvances).toHaveLength(3);
+    expect(removedCa?.cashAdvances).toHaveLength(4);
 
     // Sign-out / org-switch clear wipes storage completely
     await cache.clear();
