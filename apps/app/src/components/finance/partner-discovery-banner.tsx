@@ -14,7 +14,7 @@ import { Card } from '@ludy/ui/components/card';
 import { cn } from '@ludy/ui/lib/utils';
 import { orpc } from '../../lib/api.ts';
 import { getConfig } from '../../lib/auth.ts';
-import { SETTINGS_ANCHOR } from '../../routes/settings/tabs.ts';
+import { SETTINGS_CARD } from '../../routes/settings/tabs.ts';
 import { isPartnerGrantActive } from './accounting-partner-settings-card.tsx';
 
 export type PartnerDiscoveryTouchpoint = 'setup' | 'month-end' | 'dossier';
@@ -72,18 +72,19 @@ export function PartnerDiscoveryBanner({
 }: PartnerDiscoveryBannerProps) {
   const t = useTranslations('accountingPartnerDiscovery');
   const headingId = useId();
+  const oauthEnabled = isPartnerOAuthEnabled();
+  const knownNonManager = role !== undefined && role !== 'owner' && role !== 'admin';
   const needsOrg = slug === undefined || role === undefined;
 
   const orgQuery = useQuery({
     ...orpc.org.get.queryOptions(),
-    enabled: needsOrg,
+    enabled: oauthEnabled && !knownNonManager && needsOrg,
     staleTime: 60_000,
   });
 
   const effectiveSlug = slug ?? orgQuery.data?.slug ?? '';
   const effectiveRole = role !== undefined ? role : orgQuery.data?.role;
   const canManage = effectiveRole === 'owner' || effectiveRole === 'admin';
-  const oauthEnabled = isPartnerOAuthEnabled();
   const storageKey = effectiveSlug ? partnerDiscoveryDismissKey(effectiveSlug, touchpoint) : '';
 
   const [dismissedKeys, setDismissedKeys] = useState<ReadonlySet<string>>(() => new Set());
@@ -160,7 +161,7 @@ export function PartnerDiscoveryBanner({
           <Link
             to="/$slug/settings/accounting"
             params={{ slug: effectiveSlug }}
-            hash={SETTINGS_ANCHOR.accountingPartner}
+            hash={SETTINGS_CARD.accountingPartner}
             className={buttonVariants({
               variant: 'outline',
               size: 'sm',

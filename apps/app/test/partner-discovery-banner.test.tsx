@@ -187,13 +187,9 @@ function renderBanner(opts: {
   );
 }
 
-function findByTestId(root: FakeDomNode, testId: string): FakeDomNode | null {
-  if (root.getAttribute('data-testid') === testId) return root;
-  for (const child of root.children) {
-    const found = findByTestId(child, testId);
-    if (found) return found;
-  }
-  return null;
+function clickNode(node: FakeDomNode | null): void {
+  expect(node).not.toBeNull();
+  node!.dispatchEvent({ type: 'click', bubbles: true, cancelable: true, button: 0 });
 }
 
 describe('PartnerDiscoveryBanner (#11789)', () => {
@@ -355,9 +351,10 @@ describe('PartnerDiscoveryBanner (#11789)', () => {
         directory: { version: 1, partners: [makePartner()] },
         grants: [],
       });
-      const container = dom.document.createElement('div');
-      dom.document.body.appendChild(container);
-      const root = createRoot(container as unknown as Element);
+      const container = globalThis.document.createElement('div') as unknown as FakeDomNode;
+      globalThis.document.body.appendChild(container as unknown as Node);
+      const root = createRoot(container as unknown as HTMLElement);
+      dom.setMountedRoot(root);
 
       await act(async () => {
         root.render(
@@ -369,15 +366,14 @@ describe('PartnerDiscoveryBanner (#11789)', () => {
         );
       });
 
-      expect(findByTestId(container, 'partner-discovery-banner')).not.toBeNull();
-      const dismissBtn = findByTestId(container, 'partner-discovery-dismiss');
-      expect(dismissBtn).not.toBeNull();
+      expect(container.querySelector('[data-testid="partner-discovery-banner"]')).not.toBeNull();
+      const dismissBtn = container.querySelector('[data-testid="partner-discovery-dismiss"]');
 
       await act(async () => {
-        dismissBtn!.click();
+        clickNode(dismissBtn);
       });
 
-      expect(findByTestId(container, 'partner-discovery-banner')).toBeNull();
+      expect(container.querySelector('[data-testid="partner-discovery-banner"]')).toBeNull();
       expect(store.get(partnerDiscoveryDismissKey('acme', 'setup'))).toBe('1');
 
       // Other touchpoint on the same org stays visible.
@@ -390,7 +386,7 @@ describe('PartnerDiscoveryBanner (#11789)', () => {
           </QueryClientProvider>,
         );
       });
-      expect(findByTestId(container, 'partner-discovery-banner')).not.toBeNull();
+      expect(container.querySelector('[data-testid="partner-discovery-banner"]')).not.toBeNull();
 
       // Safe fallback when localStorage throws SecurityError.
       Object.defineProperty(globalThis.window, 'localStorage', {
@@ -413,16 +409,12 @@ describe('PartnerDiscoveryBanner (#11789)', () => {
           </QueryClientProvider>,
         );
       });
-      expect(findByTestId(container, 'partner-discovery-banner')).not.toBeNull();
-      const fallbackDismiss = findByTestId(container, 'partner-discovery-dismiss');
+      expect(container.querySelector('[data-testid="partner-discovery-banner"]')).not.toBeNull();
+      const fallbackDismiss = container.querySelector('[data-testid="partner-discovery-dismiss"]');
       await act(async () => {
-        fallbackDismiss!.click();
+        clickNode(fallbackDismiss);
       });
-      expect(findByTestId(container, 'partner-discovery-banner')).toBeNull();
-
-      await act(async () => {
-        root.unmount();
-      });
+      expect(container.querySelector('[data-testid="partner-discovery-banner"]')).toBeNull();
     } finally {
       await dom.teardownScopedDom();
     }
