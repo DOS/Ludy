@@ -404,6 +404,9 @@ export const en = {
     },
     expandAppRail: 'Expand app rail',
     collapseAppRail: 'Collapse app rail',
+    // The words on the rail's own button; each opens the full name above, so the spoken name holds the seen one.
+    expandAppRailShort: 'Expand',
+    collapseAppRailShort: 'Collapse',
     unreadBadge: 'Unread',
     appsLabel: 'Apps',
     appSwitcherLabel: 'Switch app',
