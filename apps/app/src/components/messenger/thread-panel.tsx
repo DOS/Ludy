@@ -270,7 +270,7 @@ export function MessengerThreadPanel({
                 onDeleteMessage={onDeleteMessage}
                 onApprovalDecided={onApprovalDecided}
                 onAppCardReplyPrompt={(promptText) =>
-                  setReplyPrefill((prev) => ({ text: promptText, nonce: (prev?.nonce ?? 0) + 1 }))
+                  setReplyPrefill((prev) => ({ text: promptText, seq: (prev?.seq ?? 0) + 1 }))
                 }
               />
             ))
