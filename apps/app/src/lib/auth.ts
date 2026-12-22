@@ -44,6 +44,8 @@ export interface PublicConfig {
   meetingsDesktopCapture?: boolean;
   // The deployment runs the MCP endpoint (#2975): Settings lists the AI apps connected to the org.
   mcpEnabled?: boolean;
+  // External Agent Gateway (DOS Claw) is configured (AGENT_GATEWAY_URL, #5682, #11756); false/absent in standalone self-host mode.
+  externalAgentEnabled?: boolean;
   // Cloudflare Turnstile's site key for the booking form (TURNSTILE_SITE_KEY, #1353); null when the deployment sets none.
   turnstileSiteKey?: string | null;
   // Google Picker for the audio of a Google Meet recording (#3174, ADR-0025 amendment): public browser values of the Google project; null when the deployment sets none.

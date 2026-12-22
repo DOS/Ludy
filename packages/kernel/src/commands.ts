@@ -105,6 +105,7 @@ import { orgApiKeyCommands } from './api-keys.ts';
 import { taxCalendarCommands } from './tax-calendar.ts';
 import { lockChartChanges, positionsHeldBy, rerouteStrandedTasks } from './task-reroute.ts';
 import { coworkerChatCommands } from './coworker-chat.ts';
+import { externalConnectorCommands } from './external-connectors.ts';
 import { emitProposalDecided } from './proposal-decided.ts';
 
 const MEMBERS = ['owner', 'admin', 'member'] as const;
@@ -1457,6 +1458,7 @@ const otherKernelCommands = [
   ...orgApiKeyCommands,
   ...partnerConnectCommands,
   ...coworkerChatCommands,
+  ...externalConnectorCommands,
   syncExternalOrgCommand,
   syncExternalOrgSystemCommand,
 ];

@@ -63,25 +63,46 @@ import { MyWorkMobileView, type TeamworkFeedbackBanner } from './MyWorkMobileVie
 import { ManagerApprovalsView } from './ManagerApprovalsView.tsx';
 import type {
   CachedAutomationProposal,
+  CachedManagerApprovalCashAdvance,
+  CachedManagerApprovalChangeOrder,
   CachedManagerApprovalExpense,
   CachedManagerApprovalsSnapshot,
+  CachedManagerApprovalWorkOrder,
 } from './manager-approvals-cache.ts';
 import {
+  acceptWorkOrderOnServer,
+  applyChangeOrderOnServer,
   approveAutomationProposalOnServer,
+  approveCashAdvanceFinanceVoucherOnServer,
   approveExpenseFinanceVoucherOnServer,
   canAccessManagerApprovals,
   countManagerApprovalItems,
   createManagerApprovalActionLock,
   decideTimesheetsOnServer,
+  formatSignedDaysDelta,
+  formatSignedDecimalMoney,
+  formatSignedHoursDelta,
+  isManagerApprovalsReadOnly,
   loadManagerApprovalsFromServer,
+  patchCashAdvanceInSnapshot,
+  patchChangeOrderInSnapshot,
   patchExpenseInSnapshot,
+  proposeCashAdvanceFinanceOnServer,
+  proposeCashAdvanceSettlementOnServer,
   proposeExpenseFinanceVoucherOnServer,
+  recordChangeOrderDecisionOnServer,
   rejectAutomationProposalOnServer,
+  rejectCashAdvanceFinanceVoucherOnServer,
   rejectExpenseFinanceVoucherOnServer,
   removeAutomationFromSnapshot,
+  removeCashAdvanceFromSnapshot,
+  removeChangeOrderFromSnapshot,
   removeExpenseFromSnapshot,
   removeTimesheetsFromSnapshot,
+  removeWorkOrderFromSnapshot,
+  requestWorkOrderRevisionOnServer,
   resetExpenseRejectedProposalOnServer,
+  resolveCashAdvanceBookCurrency,
 } from './manager-approvals-model.ts';
 import { ProjectsAlertsView } from './ProjectsAlertsView.tsx';
 import {
@@ -3320,12 +3341,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const projectsOfflineOrReadOnly = isReadOnly || projectsServerOffline;
   const isOrgManager = isOrgManagerRole(role);
   const managerApprovalsOutcome = managerApprovalsQuery.data;
-  const managerApprovalsOfflineOrReadOnly = Boolean(
-    isReadOnly ||
-      (managerApprovalsOutcome &&
-        !managerApprovalsOutcome.ok &&
-        managerApprovalsOutcome.kind === 'offline'),
-  );
+  const managerApprovalsOfflineOrReadOnly = isManagerApprovalsReadOnly({
+    isReadOnly,
+    liveOutcome: managerApprovalsOutcome,
+  });
   const managerApprovalCounts = useMemo(
     () => countManagerApprovalItems(managerApprovalsSnapshot),
     [managerApprovalsSnapshot],
@@ -4109,6 +4128,958 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         setManagerApprovalsFeedback({
           tone: 'info',
           text: t('teamwork.managerApprovals.automation.rejectedFeedback'),
+        });
+        void managerApprovalsQuery.refetch();
+        return true;
+      } finally {
+        lock.release(actionKey);
+        if (isScopeStillActive()) {
+          setManagerBusyKey(actionKey, false);
+        }
+      }
+    },
+    [
+      isReadOnly,
+      managerApprovalsOfflineOrReadOnly,
+      orgId,
+      userId,
+      setManagerBusyKey,
+      client,
+      isScopeStillActive,
+      persistManagerApprovalsSnapshot,
+      managerApprovalsQuery,
+    ],
+  );
+
+  const handleDecideChangeOrder = useCallback(
+    async (
+      changeOrder: CachedManagerApprovalChangeOrder,
+      decision: 'approved' | 'declined',
+      decisionNote?: string,
+    ): Promise<boolean> => {
+      if (isReadOnly || managerApprovalsOfflineOrReadOnly || !orgId || !userId) {
+        setManagerApprovalsFeedback({
+          tone: 'warn',
+          text: t('teamwork.managerApprovals.offlineWriteHint'),
+        });
+        return false;
+      }
+      const actionKey = `co:${changeOrder.id}`;
+      const lock = managerApprovalLockRef.current;
+      if (!lock.tryAcquire(actionKey)) return false;
+      setManagerBusyKey(actionKey, true);
+      setManagerApprovalsFeedback(null);
+      const startEpoch = teamworkManagerApprovalsCache.epoch();
+      try {
+        const outcome = await recordChangeOrderDecisionOnServer({
+          client,
+          crypto: deviceCrypto,
+          projectId: changeOrder.projectId,
+          changeOrderId: changeOrder.id,
+          decision,
+          decisionNote,
+          isOffline: managerApprovalsOfflineOrReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        });
+        if (!isScopeStillActive()) return false;
+        if (!outcome.ok) {
+          if (outcome.kind === 'mfa') {
+            setManagerApprovalsNeedsMfa(true);
+            setManagerApprovalsFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+          } else if (outcome.kind === 'conflict') {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.changeOrder.conflictFeedback'),
+            });
+            void managerApprovalsQuery.refetch();
+          } else {
+            setManagerApprovalsFeedback({
+              tone: outcome.kind === 'offline' ? 'warn' : 'danger',
+              text:
+                outcome.kind === 'offline'
+                  ? t('teamwork.managerApprovals.offlineWriteHint')
+                  : t('teamwork.managerApprovals.changeOrder.actionFailed'),
+            });
+          }
+          return false;
+        }
+        managerApprovalMutationSeqRef.current += 1;
+        setManagerApprovalsNeedsMfa(false);
+        const nextSnap =
+          decision === 'approved'
+            ? patchChangeOrderInSnapshot(managerApprovalsSnapshotRef.current, changeOrder.id, {
+                status: 'approved',
+                approvedVia: 'internal',
+                decisionNote: outcome.value.changeOrder.decisionNote,
+                tainted: outcome.value.changeOrder.tainted,
+                updatedAt: outcome.value.changeOrder.updatedAt,
+              })
+            : removeChangeOrderFromSnapshot(managerApprovalsSnapshotRef.current, changeOrder.id);
+        setManagerApprovalsSnapshot(nextSnap);
+        void persistManagerApprovalsSnapshot(nextSnap, startEpoch);
+        setManagerApprovalsFeedback({
+          tone: 'info',
+          text:
+            decision === 'approved'
+              ? t('teamwork.managerApprovals.changeOrder.approvedFeedback', {
+                  code: changeOrder.code,
+                })
+              : t('teamwork.managerApprovals.changeOrder.declinedFeedback', {
+                  code: changeOrder.code,
+                }),
+        });
+        void managerApprovalsQuery.refetch();
+        return true;
+      } finally {
+        lock.release(actionKey);
+        if (isScopeStillActive()) {
+          setManagerBusyKey(actionKey, false);
+        }
+      }
+    },
+    [
+      isReadOnly,
+      managerApprovalsOfflineOrReadOnly,
+      orgId,
+      userId,
+      setManagerBusyKey,
+      client,
+      isScopeStillActive,
+      persistManagerApprovalsSnapshot,
+      managerApprovalsQuery,
+    ],
+  );
+
+  const handleApplyChangeOrder = useCallback(
+    async (changeOrder: CachedManagerApprovalChangeOrder) => {
+      if (isReadOnly || managerApprovalsOfflineOrReadOnly || !orgId || !userId) {
+        setManagerApprovalsFeedback({
+          tone: 'warn',
+          text: t('teamwork.managerApprovals.offlineWriteHint'),
+        });
+        return;
+      }
+      const actionKey = `co:${changeOrder.id}`;
+      const lock = managerApprovalLockRef.current;
+      if (!lock.tryAcquire(actionKey)) return;
+      setManagerBusyKey(actionKey, true);
+      setManagerApprovalsFeedback(null);
+      const startEpoch = teamworkManagerApprovalsCache.epoch();
+      try {
+        const impactParts: string[] = [
+          changeOrder.amountDelta !== null
+            ? formatSignedDecimalMoney(changeOrder.amountDelta, changeOrder.currency, locale)
+            : t('teamwork.managerApprovals.changeOrder.amountHidden'),
+        ];
+        if (changeOrder.hoursDeltaMinutes !== 0) {
+          impactParts.push(
+            t('teamwork.managerApprovals.changeOrder.hoursDelta', {
+              delta: formatSignedHoursDelta(changeOrder.hoursDeltaMinutes),
+            }),
+          );
+        }
+        if (changeOrder.scheduleDeltaDays !== 0) {
+          impactParts.push(
+            t('teamwork.managerApprovals.changeOrder.scheduleDelta', {
+              delta: formatSignedDaysDelta(changeOrder.scheduleDeltaDays),
+            }),
+          );
+        }
+        const prompt = t('teamwork.managerApprovals.changeOrder.applyPrompt', {
+          code: changeOrder.code,
+          title: changeOrder.title,
+          delta: impactParts.join(', '),
+        });
+        const outcome = await applyChangeOrderOnServer({
+          client,
+          stepUp,
+          crypto: deviceCrypto,
+          projectId: changeOrder.projectId,
+          changeOrderId: changeOrder.id,
+          prompt,
+          isOffline: managerApprovalsOfflineOrReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        });
+        if (!isScopeStillActive()) return;
+        if (!outcome.ok) {
+          if (outcome.reason === 'kernel-step-up') {
+            setManagerApprovalsNeedsMfa(true);
+            setManagerApprovalsFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+          } else if (
+            outcome.reason === 'biometric' ||
+            outcome.reason === 'server-mfa-cancelled'
+          ) {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.expense.stepUpCancelled'),
+            });
+          } else if (outcome.reason === 'server-mfa-account-mismatch') {
+            setManagerApprovalsFeedback({ tone: 'danger', text: t('stepUp.accountMismatch') });
+          } else if (outcome.reason === 'server-mfa-failed') {
+            setManagerApprovalsFeedback({ tone: 'danger', text: t('stepUp.mfaFailed') });
+          } else if (outcome.reason === 'error' && outcome.kind === 'conflict') {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.changeOrder.conflictFeedback'),
+            });
+            void managerApprovalsQuery.refetch();
+          } else if (outcome.reason === 'error') {
+            setManagerApprovalsFeedback({
+              tone: outcome.kind === 'offline' ? 'warn' : 'danger',
+              text:
+                outcome.kind === 'offline'
+                  ? t('teamwork.managerApprovals.offlineWriteHint')
+                  : t('teamwork.managerApprovals.changeOrder.actionFailed'),
+            });
+          }
+          return;
+        }
+        managerApprovalMutationSeqRef.current += 1;
+        setManagerApprovalsNeedsMfa(false);
+        const nextSnap = removeChangeOrderFromSnapshot(
+          managerApprovalsSnapshotRef.current,
+          changeOrder.id,
+        );
+        setManagerApprovalsSnapshot(nextSnap);
+        void persistManagerApprovalsSnapshot(nextSnap, startEpoch);
+        setManagerApprovalsFeedback({
+          tone: 'info',
+          text: t('teamwork.managerApprovals.changeOrder.appliedFeedback', {
+            code: changeOrder.code,
+          }),
+        });
+        void managerApprovalsQuery.refetch();
+      } finally {
+        lock.release(actionKey);
+        if (isScopeStillActive()) {
+          setManagerBusyKey(actionKey, false);
+        }
+      }
+    },
+    [
+      isReadOnly,
+      managerApprovalsOfflineOrReadOnly,
+      orgId,
+      userId,
+      setManagerBusyKey,
+      locale,
+      client,
+      isScopeStillActive,
+      persistManagerApprovalsSnapshot,
+      managerApprovalsQuery,
+    ],
+  );
+
+  const handleAcceptWorkOrder = useCallback(
+    async (
+      workOrder: CachedManagerApprovalWorkOrder,
+      acceptedAmount: string,
+      decisionNote?: string,
+    ) => {
+      if (isReadOnly || managerApprovalsOfflineOrReadOnly || !orgId || !userId) {
+        setManagerApprovalsFeedback({
+          tone: 'warn',
+          text: t('teamwork.managerApprovals.offlineWriteHint'),
+        });
+        return;
+      }
+      const actionKey = `wo:${workOrder.id}`;
+      const lock = managerApprovalLockRef.current;
+      if (!lock.tryAcquire(actionKey)) return;
+      setManagerBusyKey(actionKey, true);
+      setManagerApprovalsFeedback(null);
+      const startEpoch = teamworkManagerApprovalsCache.epoch();
+      try {
+        const outcome = await acceptWorkOrderOnServer({
+          client,
+          crypto: deviceCrypto,
+          projectId: workOrder.projectId,
+          workOrderId: workOrder.id,
+          acceptedAmount,
+          decisionNote,
+          createFinancePayableProposal: workOrder.financeEnabled,
+          createVendorPartyIfMissing:
+            workOrder.financeEnabled &&
+            workOrder.vendorPartyId === null &&
+            workOrder.currency === 'VND',
+          isOffline: managerApprovalsOfflineOrReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        });
+        if (!isScopeStillActive()) return;
+        if (!outcome.ok) {
+          if (outcome.kind === 'mfa') {
+            setManagerApprovalsNeedsMfa(true);
+            setManagerApprovalsFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+          } else if (outcome.kind === 'conflict') {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.workOrder.conflictFeedback'),
+            });
+            void managerApprovalsQuery.refetch();
+          } else {
+            setManagerApprovalsFeedback({
+              tone: outcome.kind === 'offline' ? 'warn' : 'danger',
+              text:
+                outcome.kind === 'offline'
+                  ? t('teamwork.managerApprovals.offlineWriteHint')
+                  : t('teamwork.managerApprovals.workOrder.actionFailed'),
+            });
+          }
+          return;
+        }
+        managerApprovalMutationSeqRef.current += 1;
+        setManagerApprovalsNeedsMfa(false);
+        const nextSnap = removeWorkOrderFromSnapshot(
+          managerApprovalsSnapshotRef.current,
+          workOrder.id,
+        );
+        setManagerApprovalsSnapshot(nextSnap);
+        void persistManagerApprovalsSnapshot(nextSnap, startEpoch);
+        const unexpectedFinanceFallback =
+          outcome.value.financeFallbackReason !== null &&
+          outcome.value.financeFallbackReason !== 'opted_out' &&
+          outcome.value.financeFallbackReason !== 'finance_inactive';
+        if (unexpectedFinanceFallback) {
+          setManagerApprovalsFeedback({
+            tone: 'warn',
+            text: t('teamwork.managerApprovals.workOrder.acceptedWithFallbackFeedback', {
+              title: workOrder.title,
+            }),
+          });
+        } else {
+          setManagerApprovalsFeedback({
+            tone: 'info',
+            text: outcome.value.financeProposalId
+              ? t('teamwork.managerApprovals.workOrder.acceptedWithPayableFeedback', {
+                  title: workOrder.title,
+                })
+              : t('teamwork.managerApprovals.workOrder.acceptedFeedback', {
+                  title: workOrder.title,
+                }),
+          });
+        }
+        void managerApprovalsQuery.refetch();
+      } finally {
+        lock.release(actionKey);
+        if (isScopeStillActive()) {
+          setManagerBusyKey(actionKey, false);
+        }
+      }
+    },
+    [
+      isReadOnly,
+      managerApprovalsOfflineOrReadOnly,
+      orgId,
+      userId,
+      setManagerBusyKey,
+      client,
+      isScopeStillActive,
+      persistManagerApprovalsSnapshot,
+      managerApprovalsQuery,
+    ],
+  );
+
+  const handleRequestWorkOrderRevision = useCallback(
+    async (workOrder: CachedManagerApprovalWorkOrder, decisionNote: string): Promise<boolean> => {
+      if (isReadOnly || managerApprovalsOfflineOrReadOnly || !orgId || !userId) {
+        setManagerApprovalsFeedback({
+          tone: 'warn',
+          text: t('teamwork.managerApprovals.offlineWriteHint'),
+        });
+        return false;
+      }
+      const actionKey = `wo:${workOrder.id}`;
+      const lock = managerApprovalLockRef.current;
+      if (!lock.tryAcquire(actionKey)) return false;
+      setManagerBusyKey(actionKey, true);
+      setManagerApprovalsFeedback(null);
+      const startEpoch = teamworkManagerApprovalsCache.epoch();
+      try {
+        const outcome = await requestWorkOrderRevisionOnServer({
+          client,
+          crypto: deviceCrypto,
+          projectId: workOrder.projectId,
+          workOrderId: workOrder.id,
+          decisionNote,
+          isOffline: managerApprovalsOfflineOrReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        });
+        if (!isScopeStillActive()) return false;
+        if (!outcome.ok) {
+          if (outcome.kind === 'mfa') {
+            setManagerApprovalsNeedsMfa(true);
+            setManagerApprovalsFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+          } else if (outcome.kind === 'conflict') {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.workOrder.conflictFeedback'),
+            });
+            void managerApprovalsQuery.refetch();
+          } else {
+            setManagerApprovalsFeedback({
+              tone: outcome.kind === 'offline' ? 'warn' : 'danger',
+              text:
+                outcome.kind === 'offline'
+                  ? t('teamwork.managerApprovals.offlineWriteHint')
+                  : t('teamwork.managerApprovals.workOrder.actionFailed'),
+            });
+          }
+          return false;
+        }
+        managerApprovalMutationSeqRef.current += 1;
+        setManagerApprovalsNeedsMfa(false);
+        const nextSnap = removeWorkOrderFromSnapshot(
+          managerApprovalsSnapshotRef.current,
+          workOrder.id,
+        );
+        setManagerApprovalsSnapshot(nextSnap);
+        void persistManagerApprovalsSnapshot(nextSnap, startEpoch);
+        setManagerApprovalsFeedback({
+          tone: 'info',
+          text: t('teamwork.managerApprovals.workOrder.revisionRequestedFeedback', {
+            title: workOrder.title,
+          }),
+        });
+        void managerApprovalsQuery.refetch();
+        return true;
+      } finally {
+        lock.release(actionKey);
+        if (isScopeStillActive()) {
+          setManagerBusyKey(actionKey, false);
+        }
+      }
+    },
+    [
+      isReadOnly,
+      managerApprovalsOfflineOrReadOnly,
+      orgId,
+      userId,
+      setManagerBusyKey,
+      client,
+      isScopeStillActive,
+      persistManagerApprovalsSnapshot,
+      managerApprovalsQuery,
+    ],
+  );
+
+  const handleProposeCashAdvanceFinance = useCallback(
+    async (advance: CachedManagerApprovalCashAdvance, options?: { exchangeRate?: string }) => {
+      if (isReadOnly || managerApprovalsOfflineOrReadOnly || !orgId || !userId) {
+        setManagerApprovalsFeedback({
+          tone: 'warn',
+          text: t('teamwork.managerApprovals.offlineWriteHint'),
+        });
+        return;
+      }
+      const actionKey = `ca:${advance.id}`;
+      const lock = managerApprovalLockRef.current;
+      if (!lock.tryAcquire(actionKey)) return;
+      setManagerBusyKey(actionKey, true);
+      setManagerApprovalsFeedback(null);
+      const startEpoch = teamworkManagerApprovalsCache.epoch();
+      try {
+        const outcome = await proposeCashAdvanceFinanceOnServer({
+          client,
+          crypto: deviceCrypto,
+          projectId: advance.projectId,
+          advanceId: advance.id,
+          ...(options?.exchangeRate ? { exchangeRate: options.exchangeRate } : {}),
+          isOffline: managerApprovalsOfflineOrReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        });
+        if (!isScopeStillActive()) return;
+        if (!outcome.ok) {
+          if (outcome.kind === 'mfa') {
+            setManagerApprovalsNeedsMfa(true);
+            setManagerApprovalsFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+          } else if (outcome.kind === 'conflict') {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.cashAdvance.conflictFeedback'),
+            });
+            void managerApprovalsQuery.refetch();
+          } else if (outcome.code === 'PROJECT_CASH_ADVANCE_PARTY_REQUIRED') {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.cashAdvance.partyRequiredError'),
+            });
+          } else if (outcome.code === 'PROJECT_CASH_ADVANCE_RATE_REQUIRED') {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.cashAdvance.fxRateRequiredError'),
+            });
+          } else if (outcome.code === 'PROJECT_CASH_ADVANCE_UNEXPECTED_RATE') {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.cashAdvance.fxRateUnexpectedError'),
+            });
+          } else {
+            setManagerApprovalsFeedback({
+              tone: outcome.kind === 'offline' ? 'warn' : 'danger',
+              text:
+                outcome.kind === 'offline'
+                  ? t('teamwork.managerApprovals.offlineWriteHint')
+                  : t('teamwork.managerApprovals.cashAdvance.actionFailed'),
+            });
+          }
+          return;
+        }
+        managerApprovalMutationSeqRef.current += 1;
+        setManagerApprovalsNeedsMfa(false);
+        const nextSnap = patchCashAdvanceInSnapshot(
+          managerApprovalsSnapshotRef.current,
+          advance.id,
+          {
+            financeStage: 'advance_pending',
+            financeAdvanceId: outcome.value.financeAdvanceId,
+            financeAdvanceCurrency: outcome.value.bookCurrency,
+            financeAdvanceProposalId: outcome.value.proposalId,
+            financeAdvanceProposalStatus: 'pending',
+          },
+        );
+        setManagerApprovalsSnapshot(nextSnap);
+        void persistManagerApprovalsSnapshot(nextSnap, startEpoch);
+        setManagerApprovalsFeedback({
+          tone: 'info',
+          text: t('teamwork.managerApprovals.cashAdvance.proposedAdvanceFeedback', {
+            recipient: advance.recipientName,
+          }),
+        });
+        void managerApprovalsQuery.refetch();
+      } finally {
+        lock.release(actionKey);
+        if (isScopeStillActive()) {
+          setManagerBusyKey(actionKey, false);
+        }
+      }
+    },
+    [
+      isReadOnly,
+      managerApprovalsOfflineOrReadOnly,
+      orgId,
+      userId,
+      setManagerBusyKey,
+      client,
+      isScopeStillActive,
+      persistManagerApprovalsSnapshot,
+      managerApprovalsQuery,
+    ],
+  );
+
+  const handleProposeCashAdvanceSettlement = useCallback(
+    async (advance: CachedManagerApprovalCashAdvance, options?: { exchangeRate?: string }) => {
+      if (isReadOnly || managerApprovalsOfflineOrReadOnly || !orgId || !userId) {
+        setManagerApprovalsFeedback({
+          tone: 'warn',
+          text: t('teamwork.managerApprovals.offlineWriteHint'),
+        });
+        return;
+      }
+      const actionKey = `ca:${advance.id}`;
+      const lock = managerApprovalLockRef.current;
+      if (!lock.tryAcquire(actionKey)) return;
+      setManagerBusyKey(actionKey, true);
+      setManagerApprovalsFeedback(null);
+      const startEpoch = teamworkManagerApprovalsCache.epoch();
+      try {
+        const outcome = await proposeCashAdvanceSettlementOnServer({
+          client,
+          crypto: deviceCrypto,
+          projectId: advance.projectId,
+          advanceId: advance.id,
+          ...(options?.exchangeRate ? { exchangeRate: options.exchangeRate } : {}),
+          isOffline: managerApprovalsOfflineOrReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        });
+        if (!isScopeStillActive()) return;
+        if (!outcome.ok) {
+          if (outcome.kind === 'mfa') {
+            setManagerApprovalsNeedsMfa(true);
+            setManagerApprovalsFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+          } else if (outcome.code === 'PROJECT_CASH_ADVANCE_OVERSPEND_REQUIRES_ALL_RECEIPTS') {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.cashAdvance.settlementResetWebHint'),
+            });
+            void managerApprovalsQuery.refetch();
+          } else if (outcome.kind === 'conflict') {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.cashAdvance.conflictFeedback'),
+            });
+            void managerApprovalsQuery.refetch();
+          } else if (outcome.code === 'PROJECT_CASH_ADVANCE_FX_RATE_MISMATCH') {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.cashAdvance.fxRateMismatchError'),
+            });
+          } else if (outcome.code === 'PROJECT_CASH_ADVANCE_RATE_REQUIRED') {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.cashAdvance.fxRateRequiredError'),
+            });
+          } else if (outcome.code === 'PROJECT_CASH_ADVANCE_UNEXPECTED_RATE') {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.cashAdvance.fxRateUnexpectedError'),
+            });
+          } else {
+            setManagerApprovalsFeedback({
+              tone: outcome.kind === 'offline' ? 'warn' : 'danger',
+              text:
+                outcome.kind === 'offline'
+                  ? t('teamwork.managerApprovals.offlineWriteHint')
+                  : t('teamwork.managerApprovals.cashAdvance.actionFailed'),
+            });
+          }
+          return;
+        }
+        managerApprovalMutationSeqRef.current += 1;
+        setManagerApprovalsNeedsMfa(false);
+        const nextSnap = patchCashAdvanceInSnapshot(
+          managerApprovalsSnapshotRef.current,
+          advance.id,
+          {
+            financeStage: 'settlement_pending',
+            financeAdvanceCurrency: outcome.value.bookCurrency,
+            pendingSettlementProposalId: outcome.value.proposalId,
+          },
+        );
+        setManagerApprovalsSnapshot(nextSnap);
+        void persistManagerApprovalsSnapshot(nextSnap, startEpoch);
+        setManagerApprovalsFeedback({
+          tone: 'info',
+          text: t('teamwork.managerApprovals.cashAdvance.proposedSettlementFeedback', {
+            recipient: advance.recipientName,
+            amount: formatMoney(outcome.value.bookAmount, outcome.value.bookCurrency, locale),
+          }),
+        });
+        void managerApprovalsQuery.refetch();
+      } finally {
+        lock.release(actionKey);
+        if (isScopeStillActive()) {
+          setManagerBusyKey(actionKey, false);
+        }
+      }
+    },
+    [
+      isReadOnly,
+      managerApprovalsOfflineOrReadOnly,
+      orgId,
+      userId,
+      setManagerBusyKey,
+      locale,
+      client,
+      isScopeStillActive,
+      persistManagerApprovalsSnapshot,
+      managerApprovalsQuery,
+    ],
+  );
+
+  const handleApproveCashAdvanceVoucher = useCallback(
+    async (advance: CachedManagerApprovalCashAdvance) => {
+      if (isReadOnly || managerApprovalsOfflineOrReadOnly || !orgId || !userId) {
+        setManagerApprovalsFeedback({
+          tone: 'warn',
+          text: t('teamwork.managerApprovals.offlineWriteHint'),
+        });
+        return;
+      }
+      const pending = advance.pendingInboxProposal;
+      if (!pending) return;
+      if (pending.canApprove === false) {
+        setManagerApprovalsFeedback({
+          tone: 'warn',
+          text:
+            pending.approveReason === 'four_eyes'
+              ? t('teamwork.managerApprovals.expense.voucherFourEyesHint')
+              : pending.approveReason === 'not_eligible'
+                ? t('teamwork.managerApprovals.expense.voucherNotEligibleHint')
+                : t('teamwork.managerApprovals.expense.voucherCannotApproveHint'),
+        });
+        return;
+      }
+      const bookCurrency = resolveCashAdvanceBookCurrency(
+        advance,
+        managerApprovalsSnapshotRef.current?.orgBaseCurrency ?? null,
+      );
+      if (!bookCurrency) {
+        setManagerApprovalsFeedback({
+          tone: 'warn',
+          text: t('teamwork.managerApprovals.cashAdvance.bookCurrencyUnknownHint'),
+        });
+        return;
+      }
+      if (advance.currency !== bookCurrency && !pending.total) {
+        setManagerApprovalsFeedback({
+          tone: 'warn',
+          text: t('teamwork.managerApprovals.cashAdvance.voucherSummaryMissingBookTotal', {
+            revision: String(pending.revision),
+            bookCurrency,
+          }),
+        });
+        return;
+      }
+      const actionKey = `ca:${advance.id}`;
+      const lock = managerApprovalLockRef.current;
+      if (!lock.tryAcquire(actionKey)) return;
+      setManagerBusyKey(actionKey, true);
+      setManagerApprovalsFeedback(null);
+      const startEpoch = teamworkManagerApprovalsCache.epoch();
+      try {
+        const originalAmountFormatted = formatMoney(advance.amount, advance.currency, locale);
+        const bookAmountFormatted = pending.total
+          ? formatMoney(pending.total, bookCurrency, locale)
+          : null;
+        const prompt =
+          advance.financeStage === 'advance_pending' &&
+          advance.currency !== bookCurrency &&
+          bookAmountFormatted
+            ? t('teamwork.managerApprovals.cashAdvance.approveVoucherPromptFx', {
+                revision: String(pending.revision),
+                recipient: advance.recipientName,
+                vndAmount: bookAmountFormatted,
+                originalAmount: originalAmountFormatted,
+              })
+            : t('teamwork.managerApprovals.cashAdvance.approveVoucherPrompt', {
+                revision: String(pending.revision),
+                recipient: advance.recipientName,
+                amount: bookAmountFormatted ?? originalAmountFormatted,
+              });
+        const outcome = await approveCashAdvanceFinanceVoucherOnServer({
+          client,
+          stepUp,
+          crypto: deviceCrypto,
+          proposalId: pending.id,
+          revision: pending.revision,
+          prompt,
+          isOffline: managerApprovalsOfflineOrReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        });
+        if (!isScopeStillActive()) return;
+        if (!outcome.ok) {
+          if (outcome.reason === 'kernel-step-up') {
+            setManagerApprovalsNeedsMfa(true);
+            setManagerApprovalsFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+          } else if (
+            outcome.reason === 'biometric' ||
+            outcome.reason === 'server-mfa-cancelled'
+          ) {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.expense.stepUpCancelled'),
+            });
+          } else if (outcome.reason === 'server-mfa-account-mismatch') {
+            setManagerApprovalsFeedback({ tone: 'danger', text: t('stepUp.accountMismatch') });
+          } else if (outcome.reason === 'server-mfa-failed') {
+            setManagerApprovalsFeedback({ tone: 'danger', text: t('stepUp.mfaFailed') });
+          } else if (outcome.reason === 'offline') {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.offlineWriteHint'),
+            });
+          } else if (outcome.reason === 'refused' && outcome.code === 'FOUR_EYES_REQUIRED') {
+            managerApprovalMutationSeqRef.current += 1;
+            const nextSnap = patchCashAdvanceInSnapshot(
+              managerApprovalsSnapshotRef.current,
+              advance.id,
+              {
+                pendingInboxProposal: {
+                  ...pending,
+                  canApprove: false,
+                  approveReason: 'four_eyes',
+                },
+              },
+            );
+            setManagerApprovalsSnapshot(nextSnap);
+            void persistManagerApprovalsSnapshot(nextSnap, startEpoch);
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.expense.voucherFourEyesHint'),
+            });
+            void managerApprovalsQuery.refetch();
+          } else if (
+            outcome.reason === 'refused' &&
+            (outcome.code === 'NOT_ELIGIBLE' ||
+              outcome.code === 'FORBIDDEN' ||
+              outcome.code === 'ROLE_FORBIDDEN')
+          ) {
+            if (outcome.code === 'NOT_ELIGIBLE') {
+              managerApprovalMutationSeqRef.current += 1;
+              const nextSnap = patchCashAdvanceInSnapshot(
+                managerApprovalsSnapshotRef.current,
+                advance.id,
+                {
+                  pendingInboxProposal: {
+                    ...pending,
+                    canApprove: false,
+                    approveReason: 'not_eligible',
+                  },
+                },
+              );
+              setManagerApprovalsSnapshot(nextSnap);
+              void persistManagerApprovalsSnapshot(nextSnap, startEpoch);
+            }
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.expense.voucherNotEligibleHint'),
+            });
+            void managerApprovalsQuery.refetch();
+          } else if (
+            outcome.reason === 'refused' &&
+            (outcome.code === 'STALE_REVISION' ||
+              outcome.code === 'REVISION_MISMATCH' ||
+              outcome.code === 'CONFLICT' ||
+              outcome.code === 'PROPOSAL_DECIDED' ||
+              outcome.code === 'PROPOSAL_ALREADY_DECIDED' ||
+              outcome.code === 'PROPOSAL_EXPIRED')
+          ) {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.cashAdvance.conflictFeedback'),
+            });
+            void managerApprovalsQuery.refetch();
+          } else {
+            setManagerApprovalsFeedback({
+              tone: 'danger',
+              text: t('teamwork.managerApprovals.cashAdvance.actionFailed'),
+            });
+          }
+          return;
+        }
+        managerApprovalMutationSeqRef.current += 1;
+        setManagerApprovalsNeedsMfa(false);
+        const nextSnap = removeCashAdvanceFromSnapshot(
+          managerApprovalsSnapshotRef.current,
+          advance.id,
+        );
+        setManagerApprovalsSnapshot(nextSnap);
+        void persistManagerApprovalsSnapshot(nextSnap, startEpoch);
+        setManagerApprovalsFeedback({
+          tone: 'info',
+          text: t('teamwork.managerApprovals.cashAdvance.voucherApprovedFeedback', {
+            recipient: advance.recipientName,
+          }),
+        });
+        void managerApprovalsQuery.refetch();
+      } finally {
+        lock.release(actionKey);
+        if (isScopeStillActive()) {
+          setManagerBusyKey(actionKey, false);
+        }
+      }
+    },
+    [
+      isReadOnly,
+      managerApprovalsOfflineOrReadOnly,
+      orgId,
+      userId,
+      setManagerBusyKey,
+      locale,
+      client,
+      isScopeStillActive,
+      persistManagerApprovalsSnapshot,
+      managerApprovalsQuery,
+    ],
+  );
+
+  const handleRejectCashAdvanceVoucher = useCallback(
+    async (advance: CachedManagerApprovalCashAdvance, reason?: string): Promise<boolean> => {
+      if (isReadOnly || managerApprovalsOfflineOrReadOnly || !orgId || !userId) {
+        setManagerApprovalsFeedback({
+          tone: 'warn',
+          text: t('teamwork.managerApprovals.offlineWriteHint'),
+        });
+        return false;
+      }
+      const pending = advance.pendingInboxProposal;
+      if (!pending) return false;
+      if (pending.canReject === false) {
+        setManagerApprovalsFeedback({
+          tone: 'warn',
+          text: t('teamwork.managerApprovals.expense.voucherNotEligibleHint'),
+        });
+        return false;
+      }
+      const actionKey = `ca:${advance.id}`;
+      const lock = managerApprovalLockRef.current;
+      if (!lock.tryAcquire(actionKey)) return false;
+      setManagerBusyKey(actionKey, true);
+      setManagerApprovalsFeedback(null);
+      const startEpoch = teamworkManagerApprovalsCache.epoch();
+      try {
+        const outcome = await rejectCashAdvanceFinanceVoucherOnServer({
+          client,
+          proposalId: pending.id,
+          reason,
+          isOffline: managerApprovalsOfflineOrReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        });
+        if (!isScopeStillActive()) return false;
+        if (!outcome.ok) {
+          if (outcome.reason === 'kernel-step-up') {
+            setManagerApprovalsNeedsMfa(true);
+            setManagerApprovalsFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+          } else if (outcome.reason === 'offline') {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.offlineWriteHint'),
+            });
+          } else if (
+            outcome.reason === 'refused' &&
+            (outcome.code === 'NOT_ELIGIBLE' ||
+              outcome.code === 'FORBIDDEN' ||
+              outcome.code === 'ROLE_FORBIDDEN')
+          ) {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.expense.voucherNotEligibleHint'),
+            });
+            void managerApprovalsQuery.refetch();
+          } else if (
+            outcome.reason === 'refused' &&
+            (outcome.code === 'STALE_REVISION' ||
+              outcome.code === 'REVISION_MISMATCH' ||
+              outcome.code === 'CONFLICT' ||
+              outcome.code === 'PROPOSAL_DECIDED' ||
+              outcome.code === 'PROPOSAL_ALREADY_DECIDED' ||
+              outcome.code === 'PROPOSAL_EXPIRED')
+          ) {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.cashAdvance.conflictFeedback'),
+            });
+            void managerApprovalsQuery.refetch();
+          } else {
+            setManagerApprovalsFeedback({
+              tone: 'danger',
+              text: t('teamwork.managerApprovals.cashAdvance.actionFailed'),
+            });
+          }
+          return false;
+        }
+        managerApprovalMutationSeqRef.current += 1;
+        setManagerApprovalsNeedsMfa(false);
+        const nextSnap =
+          advance.financeStage === 'advance_pending'
+            ? patchCashAdvanceInSnapshot(managerApprovalsSnapshotRef.current, advance.id, {
+                financeStage: 'advance_rejected',
+                financeAdvanceDecisionNote: reason ?? null,
+                pendingInboxProposal: null,
+              })
+            : patchCashAdvanceInSnapshot(managerApprovalsSnapshotRef.current, advance.id, {
+                financeStage: 'settlement_rejected',
+                financeAdvanceDecisionNote: reason ?? null,
+                pendingSettlementProposalId: null,
+                pendingInboxProposal: null,
+              });
+        setManagerApprovalsSnapshot(nextSnap);
+        void persistManagerApprovalsSnapshot(nextSnap, startEpoch);
+        setManagerApprovalsFeedback({
+          tone: 'info',
+          text: t('teamwork.managerApprovals.cashAdvance.voucherRejectedFeedback', {
+            recipient: advance.recipientName,
+          }),
         });
         void managerApprovalsQuery.refetch();
         return true;
@@ -5734,6 +6705,24 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             }
             onApproveAutomation={(proposal, note) => void handleApproveAutomation(proposal, note)}
             onRejectAutomation={(proposal, note) => handleRejectAutomation(proposal, note)}
+            onDecideChangeOrder={(co, decision, note) =>
+              handleDecideChangeOrder(co, decision, note)
+            }
+            onApplyChangeOrder={(co) => void handleApplyChangeOrder(co)}
+            onAcceptWorkOrder={(wo, acceptedAmount, note) =>
+              void handleAcceptWorkOrder(wo, acceptedAmount, note)
+            }
+            onRequestWorkOrderRevision={(wo, note) => handleRequestWorkOrderRevision(wo, note)}
+            onProposeCashAdvanceFinance={(adv, options) =>
+              void handleProposeCashAdvanceFinance(adv, options)
+            }
+            onProposeCashAdvanceSettlement={(adv, options) =>
+              void handleProposeCashAdvanceSettlement(adv, options)
+            }
+            onApproveCashAdvanceVoucher={(adv) => void handleApproveCashAdvanceVoucher(adv)}
+            onRejectCashAdvanceVoucher={(adv, reason) =>
+              handleRejectCashAdvanceVoucher(adv, reason)
+            }
           />
         )
       ) : subTab === 'sop' ? (
