@@ -1209,6 +1209,7 @@ describe('Wave 36B Slice 2 PortalNotificationComposeDialog (tabs, ZNS preview, M
     // Start with empty recipients (async query still loading), then populate with [contact1, contact2].
     const emailMount = mountNode(<PortalNotificationComposeDialog {...baseEmailProps} recipients={[]} />);
     expect(findByTestId(emailMount.container, 'portal-notify-submit-btn')?.hasAttribute('disabled')).toBe(true);
+    expect(findByTestId(emailMount.container, 'portal-notify-email-recipient-missing-alert')).toBeNull();
 
     emailMount.rerender(
       <PortalNotificationComposeDialog {...baseEmailProps} recipients={[contact1, contact2]} />,

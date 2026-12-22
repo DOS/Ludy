@@ -202,8 +202,8 @@ export function PortalNotificationComposeDialog({
 
   const defaultEmailHash = useMemo(() => {
     if (mode === 'approve' && pendingNotification?.channel === 'email') {
-      const matched = emailRecipients.find((r) => r.recipientMasked === pendingNotification.recipientMasked);
-      return matched?.recipientHash ?? '';
+      const matches = emailRecipients.filter((r) => r.recipientMasked === pendingNotification.recipientMasked);
+      return matches.length === 1 ? (matches[0]?.recipientHash ?? '') : '';
     }
     return emailRecipients[0]?.recipientHash ?? '';
   }, [mode, pendingNotification, emailRecipients]);
@@ -295,7 +295,8 @@ export function PortalNotificationComposeDialog({
     mode === 'approve' &&
     pendingNotification?.channel === 'email' &&
     !emailRecipientChanged &&
-    !selectedEmailRecipient;
+    !selectedEmailRecipient &&
+    emailRecipients.length > 0;
   const isSelectedEmailRecipientMissing =
     !trimmedCustomEmail &&
     ((Boolean(selectedEmailHash) && !selectedEmailRecipient) || isStagedEmailRecipientMissing);
