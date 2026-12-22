@@ -259,8 +259,8 @@ suite('Accounting Partner Connect Slice 2 /partner/v1/* product flow (#11760, AD
           [orgId],
         );
         const pd = await c.query<{ id: string }>(
-          `INSERT INTO ludy_finance.purchase_document (org_id, legal_entity_id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, exchange_rate, foreign_subtotal, foreign_vat_amount, foreign_total, direction, created_by)
-           VALUES ($1, $2, $3, 'INV', 'USD-001', '2026-05-11', 'USD', '25000000', '0', '25000000', '25000', '1000', '0', '1000', 'purchase', $4) RETURNING id`,
+          `INSERT INTO ludy_finance.purchase_document (org_id, legal_entity_id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total, direction, created_by)
+           VALUES ($1, $2, $3, 'INV', 'USD-001', '2026-05-11', 'USD', '25000000', '0', '25000000', '25000', 'manual', '1000', '0', '1000', 'purchase', $4) RETURNING id`,
           [orgId, legalEntityId, party.rows[0]!.id, ownerUserId],
         );
         foreignDocId = pd.rows[0]!.id;

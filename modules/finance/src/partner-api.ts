@@ -1557,7 +1557,7 @@ export const partnerJournalProposalCreate = defineCommand({
       partner_grant_id: grant.grantId,
     });
     await ctx.activity('kernel.proposal', inserted.id, 'proposal.created', 'Partner submitted journal proposal');
-    await ctx.emit('kernel.proposal.created', { proposalId: inserted.id, kind: JOURNAL_VOUCHER_KIND });
+    await ctx.emit('finance.partner.proposal.created', { proposalId: inserted.id, kind: JOURNAL_VOUCHER_KIND });
 
     return {
       proposal: {
@@ -1749,7 +1749,7 @@ export const partnerReconciliationProposalCreate = defineCommand({
       partner_grant_id: grant.grantId,
     });
     await ctx.activity('kernel.proposal', inserted.id, 'proposal.created', 'Partner submitted reconciliation proposal');
-    await ctx.emit('kernel.proposal.created', { proposalId: inserted.id, kind: 'finance.partner_reconciliation' });
+    await ctx.emit('finance.partner.proposal.created', { proposalId: inserted.id, kind: 'finance.partner_reconciliation' });
 
     return {
       proposal: {
