@@ -158,6 +158,7 @@ function evaluatePerDayAllowancesForEmployee(
   workedDays: string,
   month: string,
   minorUnits = 0,
+  skipStatutoryCap = false,
 ): {
   items: HrAttendancePayPerDayAllowanceItem[];
   totalAmount: string;
@@ -182,17 +183,22 @@ function evaluatePerDayAllowancesForEmployee(
     const calc = calculatePerWorkedDayAllowance({
       code: row.code,
       dailyRate: row.amount,
-      dailyTaxExemptRate: row.tax_exempt_amount,
+      dailyTaxExemptRate: skipStatutoryCap ? '0' : row.tax_exempt_amount,
       workedDays,
       prorateCapDays: row.prorate_cap_days,
       month,
       minorUnits,
     });
 
+    const itemTaxExempt = skipStatutoryCap ? '0' : calc.taxExemptAmount;
+    const itemTaxable = skipStatutoryCap ? calc.amount : calc.taxableAmount;
+    const itemCapLimit = skipStatutoryCap ? null : money(calc.capLimit).gt(0) ? calc.capLimit : null;
+    const itemCapExceeded = skipStatutoryCap ? false : calc.capExceeded;
+
     totalAmount = totalAmount.plus(calc.amount);
-    totalTaxExempt = totalTaxExempt.plus(calc.taxExemptAmount);
-    totalTaxable = totalTaxable.plus(calc.taxableAmount);
-    if (row.code === 'lunch' && calc.capExceeded) {
+    totalTaxExempt = totalTaxExempt.plus(itemTaxExempt);
+    totalTaxable = totalTaxable.plus(itemTaxable);
+    if (!skipStatutoryCap && row.code === 'lunch' && calc.capExceeded) {
       mealCapExceeded = true;
     }
 
@@ -205,10 +211,10 @@ function evaluatePerDayAllowancesForEmployee(
       effectiveDays: calc.effectiveDays,
       capped: calc.capped,
       amount: calc.amount,
-      taxExemptAmount: calc.taxExemptAmount,
-      taxableAmount: calc.taxableAmount,
-      capLimit: money(calc.capLimit).gt(0) ? calc.capLimit : null,
-      capExceeded: calc.capExceeded,
+      taxExemptAmount: itemTaxExempt,
+      taxableAmount: itemTaxable,
+      capLimit: itemCapLimit,
+      capExceeded: itemCapExceeded,
     });
   }
 
@@ -504,6 +510,7 @@ async function computeRunAttendancePayPreviewData(
       workedDays,
       run.month,
       runMinorUnits,
+      runRow.localization_pack === 'global',
     );
     const currentPerDay = currentPerDayAllowanceSum(existing, runMinorUnits);
     const perDayDiff = fmtRunAmt(money(perDayEval.totalAmount).minus(money(currentPerDay)));
@@ -1193,6 +1200,16 @@ export const hrSelfAttendancePayGet = defineQuery({
     const paidLeaveStr = paidLeaveDec.toDecimalPlaces(2).toFixed(2);
     const unpaidLeaveStr = unpaidLeaveDec.toDecimalPlaces(2).toFixed(2);
 
+    const tenantLocale = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select(['base_currency', 'localization_pack'])
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst();
+    const isGlobal = tenantLocale?.localization_pack === 'global';
+    const selfMinorUnits = payrollCurrencyMinorUnits(tenantLocale?.base_currency ?? 'VND');
+    const fmtSelfAmt = (v: ReturnType<typeof money>) =>
+      selfMinorUnits > 0 ? formatPayrollAmount(v, selfMinorUnits) : toMoney(v);
+
     const homeLocationId = empLocRow?.home_location_id ?? null;
     const resolved = resolveEffectiveAttendanceBonusPolicy(
       policyRows as AttendanceBonusPolicyRow[],
@@ -1211,6 +1228,7 @@ export const hrSelfAttendancePayGet = defineQuery({
           maxUnpaidLeaveDays: resolved.policy.max_unpaid_leave_days,
           minWorkedDays: resolved.policy.min_worked_days,
           allowMissingCheckout: resolved.policy.allow_missing_checkout,
+          minorUnits: selfMinorUnits,
         },
         {
           lateCount,
@@ -1230,7 +1248,7 @@ export const hrSelfAttendancePayGet = defineQuery({
         policyId: resolved.policy.id,
         policyName: resolved.policy.name,
         policyScope: resolved.scope,
-        bonusAmount: toMoney(money(resolved.policy.bonus_amount).toDecimalPlaces(0)),
+        bonusAmount: fmtSelfAmt(money(resolved.policy.bonus_amount).toDecimalPlaces(selfMinorUnits)),
         thresholds: {
           maxLateCount: resolved.policy.max_late_count,
           maxEarlyLeaveCount: resolved.policy.max_early_leave_count,
@@ -1268,10 +1286,13 @@ export const hrSelfAttendancePayGet = defineQuery({
       })),
       workedDaysStr,
       month,
+      selfMinorUnits,
+      isGlobal,
     );
 
-    const { cap: mealCapStr } = resolveRecurringAllowanceCap('lunch', month, PAYROLL_RULES);
-    const mealCap = money(mealCapStr);
+    const mealCap = isGlobal
+      ? money('0')
+      : money(resolveRecurringAllowanceCap('lunch', month, PAYROLL_RULES).cap);
     let mealAccrued = money('0');
     let mealTaxExemptUsed = money('0');
     for (const item of perDayEval.items) {
@@ -1280,9 +1301,10 @@ export const hrSelfAttendancePayGet = defineQuery({
         mealTaxExemptUsed = mealTaxExemptUsed.plus(item.taxExemptAmount);
       }
     }
-    const mealCapRemaining = mealCap.gt(mealTaxExemptUsed)
-      ? mealCap.minus(mealTaxExemptUsed)
-      : money('0');
+    const mealCapRemaining =
+      !isGlobal && mealCap.gt(mealTaxExemptUsed)
+        ? mealCap.minus(mealTaxExemptUsed)
+        : money('0');
 
     return zHrSelfAttendancePayResult.parse({
       month,
@@ -1319,10 +1341,10 @@ export const hrSelfAttendancePayGet = defineQuery({
         accruedTotal: perDayEval.totalAmount,
         taxExemptTotal: perDayEval.totalTaxExempt,
         taxableTotal: perDayEval.totalTaxable,
-        mealCapMonthlyLimit: toMoney(mealCap),
-        mealAccruedAmount: toMoney(mealAccrued),
-        mealTaxExemptUsed: toMoney(mealTaxExemptUsed),
-        mealCapRemaining: toMoney(mealCapRemaining),
+        mealCapMonthlyLimit: fmtSelfAmt(mealCap),
+        mealAccruedAmount: fmtSelfAmt(mealAccrued),
+        mealTaxExemptUsed: fmtSelfAmt(mealTaxExemptUsed),
+        mealCapRemaining: fmtSelfAmt(mealCapRemaining),
         mealCapExceeded: perDayEval.mealCapExceeded,
       },
     });

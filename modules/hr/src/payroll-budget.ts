@@ -4161,13 +4161,13 @@ export const budgetAdvisoryCheck = defineQuery({
     // Prefer department/branch plan when configured for that scope, else fall back to org plan.
     const deptPlan =
       departmentId !== null
-        ? resolveScopePlanForMonth(plansRaw, 'department', departmentId, month)
+        ? resolveScopePlanForMonth(plansRaw, 'department', departmentId, month, minorUnits)
         : null;
     const locPlan =
       workLocationId !== null
-        ? resolveScopePlanForMonth(plansRaw, 'work_location', workLocationId, month)
+        ? resolveScopePlanForMonth(plansRaw, 'work_location', workLocationId, month, minorUnits)
         : null;
-    const orgPlan = resolveScopePlanForMonth(plansRaw, 'org', null, month);
+    const orgPlan = resolveScopePlanForMonth(plansRaw, 'org', null, month, minorUnits);
 
     const matchedDeptSplit =
       departmentId !== null

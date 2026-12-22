@@ -966,19 +966,27 @@ suite('HR Stage 40 S40-2 Global payroll engines, multi-currency GL, PDF, CSV, Ly
     );
     expect(bucketSum.toFixed(2)).toBe('100.01');
 
-    // 5. Approved sickness_bhxh leave entry on a Global employee does not block Global run calculation or approval.
+    // 5. Approved sickness_bhxh leave entry on a Global employee does not block Global run calculation or approval,
+    // and approving a USD run with cents freezes branch cost allocations preserving exact cents & 0 drift on read.
     const o = await setupOrg(
       'us-sick-leave',
       { countryCode: 'US', localizationPack: 'global', baseCurrency: 'USD' },
       'us_gaap',
     );
+    const locId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.work_location (org_id, id, legal_entity_id, code, name, created_by)
+       VALUES ($1, $2, $3, 'NYC', 'New York HQ', $4)`,
+      [o.orgId, locId, o.legalEntityId, o.owner],
+    );
     const emp = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
       legalEntityId: o.legalEntityId,
+      homeLocationId: locId,
       displayName: 'Global Sick Leave Tester',
       employment: {
         effectiveFrom: '2026-01-01',
         contractType: 'indefinite',
-        baseWage: '5000.00',
+        baseWage: '5000.75',
         region: 'I',
       },
     });
@@ -997,5 +1005,17 @@ suite('HR Stage 40 S40-2 Global payroll engines, multi-currency GL, PDF, CSV, Ly
         acceptFlags: true,
       }),
     ).resolves.toBeDefined();
+
+    const branchReport = await o.query<{
+      frozen: boolean;
+      branches: Array<{ grossVnd: string; employerCostVnd: string }>;
+      totals: { grossVnd: string; employerCostVnd: string; runEmployerCostVnd: string; reconciliationDriftVnd: string };
+    }>(o.owner, 'hr.payroll.branch_cost.get', { runId: run.runId, lang: 'en' });
+    expect(branchReport.frozen).toBe(true);
+    expect(branchReport.branches[0]?.grossVnd).toBe('5000.75');
+    expect(branchReport.branches[0]?.employerCostVnd).toBe('5000.75');
+    expect(branchReport.totals.employerCostVnd).toBe('5000.75');
+    expect(branchReport.totals.runEmployerCostVnd).toBe('5000.75');
+    expect(branchReport.totals.reconciliationDriftVnd).toBe('0');
   });
 });
