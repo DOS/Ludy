@@ -1,0 +1,404 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// International Accounting Standards Slice 5 (#11660, Refs #11253):
+// Renders standard-specific bilingual International Financial Statements (US GAAP, UK GAAP, IFRS for SMEs):
+// Balance Sheet / Statement of Financial Position, Income Statement / Profit and Loss Account / Statement
+// of Profit or Loss, and Direct Cash Flow Statement in org baseCurrency with balanced/diff status badges
+// and a deterministic Ly active-standard context card (100% AI-off, zero "Hoi Ly" buttons, zero HTKK XML).
+import { Fragment } from 'react';
+import { useLocale, useTranslations } from 'use-intl';
+import {
+  ACCOUNTING_STANDARD_META,
+  type InternationalBalanceSheetOut,
+  type InternationalCashFlowDirectOut,
+  type InternationalIncomeStatementOut,
+  type InternationalStatementsPayload,
+  type IntlReportSectionOut,
+  type IntlUnmappedRowOut,
+} from '@ludy/kernel-contract';
+import { Alert } from '@ludy/ui/components/alert';
+import { Badge } from '@ludy/ui/components/badge';
+import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { useFormat } from '../../i18n/provider.tsx';
+import { formatMoney } from '../../lib/format.ts';
+import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
+import { DataTable, MoneyText, TOTAL_RULE } from '../ui.tsx';
+
+const NUM = 'text-right tabular-nums';
+
+export interface InternationalStatementsPanelProps {
+  international: InternationalStatementsPayload;
+  period: { from: string; to: string };
+}
+
+function BalanceStatusBadge({
+  balanced,
+  diff,
+  currency,
+  locale,
+  testId,
+}: {
+  balanced: boolean;
+  diff: string;
+  currency: string;
+  locale: 'vi' | 'en';
+  testId: string;
+}) {
+  const t = useTranslations('globalBooks');
+  if (balanced) {
+    return (
+      <Badge variant="success" data-testid={testId}>
+        {t('statements.balanced')}
+      </Badge>
+    );
+  }
+  return (
+    <Badge variant="warning" data-testid={testId}>
+      {t('statements.outOfBalance', { diff: formatMoney(diff, locale, currency) })}
+    </Badge>
+  );
+}
+
+function UnmappedAlert({
+  unmapped,
+  currency,
+  locale,
+}: {
+  unmapped: readonly IntlUnmappedRowOut[];
+  currency: string;
+  locale: 'vi' | 'en';
+}) {
+  const t = useTranslations('globalBooks');
+  if (unmapped.length === 0) return null;
+  return (
+    <Alert className="border-warning/30 bg-warning/10 text-warning" role="note" data-testid="intl-statements-unmapped">
+      <p className="font-medium">{t('statements.unmappedTitle')}</p>
+      <ul className="mt-1 space-y-0.5 text-sm">
+        {unmapped.map((u, idx) => (
+          <li key={`${idx}-${u.accountCode}`}>
+            <span className="font-mono">{u.accountCode}</span>{' '}
+            {[u.accountName, u.partyName].filter(Boolean).join(', ')}:{' '}
+            <MoneyText>{formatMoney(u.amount, locale, currency)}</MoneyText>
+          </li>
+        ))}
+      </ul>
+    </Alert>
+  );
+}
+
+function SectionRows({
+  section,
+  currency,
+  locale,
+  isEn,
+}: {
+  section: IntlReportSectionOut;
+  currency: string;
+  locale: 'vi' | 'en';
+  isEn: boolean;
+}) {
+  const sectionLabel = isEn ? section.labelEn : section.labelVi;
+  return (
+    <Fragment>
+      <TableRow className="bg-muted/40 font-semibold">
+        <TableCell className="text-foreground">{sectionLabel}</TableCell>
+        <TableCell />
+        <TableCell />
+      </TableRow>
+      {section.lines.map((line) => (
+        <TableRow key={`${section.key}:${line.key}`} className={line.total ? `font-medium ${TOTAL_RULE}` : ''}>
+          <TableCell className="pl-5 text-foreground">{isEn ? line.labelEn : line.labelVi}</TableCell>
+          <TableCell className="font-mono text-xs text-muted-foreground">
+            {line.accountCodes && line.accountCodes.length > 0 ? line.accountCodes.join(', ') : ''}
+          </TableCell>
+          <TableCell className={NUM}>
+            <MoneyText>{formatMoney(line.amount, locale, currency)}</MoneyText>
+          </TableCell>
+        </TableRow>
+      ))}
+      <TableRow className={`font-medium ${TOTAL_RULE}`}>
+        <TableCell className="text-foreground">{sectionLabel}</TableCell>
+        <TableCell />
+        <TableCell className={NUM}>
+          <MoneyText>{formatMoney(section.total, locale, currency)}</MoneyText>
+        </TableCell>
+      </TableRow>
+    </Fragment>
+  );
+}
+
+function InternationalBalanceSheetSection({
+  bs,
+  asOf,
+  locale,
+  isEn,
+}: {
+  bs: InternationalBalanceSheetOut;
+  asOf: string;
+  locale: 'vi' | 'en';
+  isEn: boolean;
+}) {
+  const t = useTranslations('globalBooks');
+  const f = useFormat();
+  const title = isEn ? bs.titleEn : bs.titleVi;
+  const pickLabel = (pair: { en: string; vi: string }) => (isEn ? pair.en : pair.vi);
+
+  return (
+    <section className="space-y-3" aria-label={title} data-testid="intl-balance-sheet">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-base font-semibold text-foreground">{title}</h2>
+          <p className="text-xs text-subtle-foreground">{t('statements.asOf', { date: f.date(asOf) })}</p>
+        </div>
+        <BalanceStatusBadge
+          balanced={bs.balanced}
+          diff={bs.diff}
+          currency={bs.currency}
+          locale={locale}
+          testId="intl-bs-balance-badge"
+        />
+      </div>
+
+      <UnmappedAlert unmapped={bs.unmapped} currency={bs.currency} locale={locale} />
+
+      <DataTable
+        scrollFade
+        stickyFirstCol
+        numeric={[2]}
+        head={[t('statements.columns.lineItem'), t('statements.columns.accounts'), t('statements.columns.amount', { currency: bs.currency })]}
+      >
+        <SectionRows section={bs.currentAssets} currency={bs.currency} locale={locale} isEn={isEn} />
+        <SectionRows section={bs.nonCurrentAssets} currency={bs.currency} locale={locale} isEn={isEn} />
+        <TableRow className={`font-semibold ${TOTAL_RULE}`}>
+          <TableCell className="text-foreground">{pickLabel(bs.totalLabels.totalAssets)}</TableCell>
+          <TableCell />
+          <TableCell className={NUM}>
+            <MoneyText>{formatMoney(bs.totalAssets, locale, bs.currency)}</MoneyText>
+          </TableCell>
+        </TableRow>
+
+        <SectionRows section={bs.currentLiabilities} currency={bs.currency} locale={locale} isEn={isEn} />
+        <SectionRows section={bs.nonCurrentLiabilities} currency={bs.currency} locale={locale} isEn={isEn} />
+        <TableRow className={`font-semibold ${TOTAL_RULE}`}>
+          <TableCell className="text-foreground">{pickLabel(bs.totalLabels.totalLiabilities)}</TableCell>
+          <TableCell />
+          <TableCell className={NUM}>
+            <MoneyText>{formatMoney(bs.totalLiabilities, locale, bs.currency)}</MoneyText>
+          </TableCell>
+        </TableRow>
+
+        <SectionRows section={bs.equity} currency={bs.currency} locale={locale} isEn={isEn} />
+        <TableRow className={`font-semibold ${TOTAL_RULE}`}>
+          <TableCell className="text-foreground">{pickLabel(bs.totalLabels.totalEquity)}</TableCell>
+          <TableCell />
+          <TableCell className={NUM}>
+            <MoneyText>{formatMoney(bs.totalEquity, locale, bs.currency)}</MoneyText>
+          </TableCell>
+        </TableRow>
+        <TableRow className={`font-semibold ${TOTAL_RULE}`}>
+          <TableCell className="text-foreground">{pickLabel(bs.totalLabels.totalLiabilitiesAndEquity)}</TableCell>
+          <TableCell />
+          <TableCell className={NUM}>
+            <MoneyText>{formatMoney(bs.totalLiabilitiesAndEquity, locale, bs.currency)}</MoneyText>
+          </TableCell>
+        </TableRow>
+      </DataTable>
+    </section>
+  );
+}
+
+function InternationalIncomeStatementSection({
+  incomeStatement,
+  from,
+  to,
+  locale,
+  isEn,
+}: {
+  incomeStatement: InternationalIncomeStatementOut;
+  from: string;
+  to: string;
+  locale: 'vi' | 'en';
+  isEn: boolean;
+}) {
+  const t = useTranslations('globalBooks');
+  const f = useFormat();
+  const title = isEn ? incomeStatement.titleEn : incomeStatement.titleVi;
+
+  return (
+    <section className="space-y-3" aria-label={title} data-testid="intl-income-statement">
+      <div>
+        <h2 className="text-base font-semibold text-foreground">{title}</h2>
+        <p className="text-xs text-subtle-foreground">
+          {t('statements.periodRange', { from: f.date(from), to: f.date(to) })}
+        </p>
+      </div>
+
+      <UnmappedAlert unmapped={incomeStatement.unmapped} currency={incomeStatement.currency} locale={locale} />
+
+      <DataTable
+        scrollFade
+        stickyFirstCol
+        numeric={[2]}
+        head={[
+          t('statements.columns.lineItem'),
+          t('statements.columns.accounts'),
+          t('statements.columns.amount', { currency: incomeStatement.currency }),
+        ]}
+      >
+        {incomeStatement.lines.map((line) => (
+          <TableRow key={line.key} className={line.total ? `font-semibold ${TOTAL_RULE}` : ''}>
+            <TableCell className="text-foreground">{isEn ? line.labelEn : line.labelVi}</TableCell>
+            <TableCell className="font-mono text-xs text-muted-foreground">
+              {line.accountCodes && line.accountCodes.length > 0 ? line.accountCodes.join(', ') : ''}
+            </TableCell>
+            <TableCell className={NUM}>
+              <MoneyText>{formatMoney(line.amount, locale, incomeStatement.currency)}</MoneyText>
+            </TableCell>
+          </TableRow>
+        ))}
+      </DataTable>
+    </section>
+  );
+}
+
+function InternationalCashFlowSection({
+  cashFlow,
+  from,
+  to,
+  locale,
+  isEn,
+}: {
+  cashFlow: InternationalCashFlowDirectOut;
+  from: string;
+  to: string;
+  locale: 'vi' | 'en';
+  isEn: boolean;
+}) {
+  const t = useTranslations('globalBooks');
+  const f = useFormat();
+  const title = isEn ? cashFlow.titleEn : cashFlow.titleVi;
+
+  return (
+    <section className="space-y-3" aria-label={title} data-testid="intl-cash-flow">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-base font-semibold text-foreground">{title}</h2>
+          <p className="text-xs text-subtle-foreground">
+            {t('statements.periodRange', { from: f.date(from), to: f.date(to) })}
+          </p>
+        </div>
+        <BalanceStatusBadge
+          balanced={cashFlow.balanced}
+          diff={cashFlow.diff}
+          currency={cashFlow.currency}
+          locale={locale}
+          testId="intl-cf-balance-badge"
+        />
+      </div>
+
+      <DataTable
+        scrollFade
+        stickyFirstCol
+        numeric={[2]}
+        head={[
+          t('statements.columns.lineItem'),
+          t('statements.columns.accounts'),
+          t('statements.columns.amount', { currency: cashFlow.currency }),
+        ]}
+      >
+        <SectionRows section={cashFlow.operating} currency={cashFlow.currency} locale={locale} isEn={isEn} />
+        <SectionRows section={cashFlow.investing} currency={cashFlow.currency} locale={locale} isEn={isEn} />
+        <SectionRows section={cashFlow.financing} currency={cashFlow.currency} locale={locale} isEn={isEn} />
+        {cashFlow.summaryLines.map((line) => (
+          <TableRow key={line.key} className={line.total ? `font-semibold ${TOTAL_RULE}` : ''}>
+            <TableCell className="text-foreground">{isEn ? line.labelEn : line.labelVi}</TableCell>
+            <TableCell className="font-mono text-xs text-muted-foreground">
+              {line.accountCodes && line.accountCodes.length > 0 ? line.accountCodes.join(', ') : ''}
+            </TableCell>
+            <TableCell className={NUM}>
+              <MoneyText>{formatMoney(line.amount, locale, cashFlow.currency)}</MoneyText>
+            </TableCell>
+          </TableRow>
+        ))}
+      </DataTable>
+    </section>
+  );
+}
+
+export function InternationalStatementsPanel({ international, period }: InternationalStatementsPanelProps) {
+  const t = useTranslations('globalBooks');
+  const locale: 'vi' | 'en' = useLocale() === 'en' ? 'en' : 'vi';
+  const isEn = locale === 'en';
+  const standardMeta = ACCOUNTING_STANDARD_META[international.regime];
+  const { balanceSheet, incomeStatement, cashFlow } = international;
+
+  return (
+    <div className="space-y-6" data-testid="international-statements-panel" data-regime={international.regime}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <Alert className="max-w-3xl flex-1 border-warning/30 bg-warning/10 text-warning" role="note">
+          {t('statements.draftNotice', { standard: standardMeta.displayLabel, currency: international.currency })}
+        </Alert>
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge variant="brand" data-testid="intl-statements-regime-badge">
+            {standardMeta.displayLabel}
+          </Badge>
+          <Badge variant="outline" className="font-mono" data-testid="intl-statements-currency-badge">
+            {international.currency}
+          </Badge>
+        </div>
+      </div>
+
+      {/* Deterministic Ly active-standard summary (100% AI-off, zero conversational buttons per DESIGN.md 1.1 / #1210). */}
+      <ProposalSurface as="section" proposed={false} data-testid="intl-statements-context-summary">
+        <CoworkerAttribution
+          coworker="finance"
+          title={t('statements.contextTitle')}
+          titleAs="h2"
+          badgeLabel={standardMeta.shortLabel}
+          badgeVariant="secondary"
+          source={t('statements.contextSource', {
+            standard: standardMeta.displayLabel,
+            currency: international.currency,
+          })}
+          tag="rule"
+        />
+        <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-muted-foreground">
+          <li>
+            {t('statements.contextTotalAssets', {
+              amount: formatMoney(balanceSheet.totalAssets, locale, balanceSheet.currency),
+            })}
+          </li>
+          <li>
+            {t('statements.contextNetIncome', {
+              amount: formatMoney(incomeStatement.netIncome, locale, incomeStatement.currency),
+            })}
+          </li>
+          {cashFlow && (
+            <li>
+              {t('statements.contextCashChange', {
+                amount: formatMoney(cashFlow.netChangeInCash, locale, cashFlow.currency),
+              })}
+            </li>
+          )}
+        </ul>
+      </ProposalSurface>
+
+      <InternationalBalanceSheetSection bs={balanceSheet} asOf={period.to} locale={locale} isEn={isEn} />
+      <InternationalIncomeStatementSection
+        incomeStatement={incomeStatement}
+        from={period.from}
+        to={period.to}
+        locale={locale}
+        isEn={isEn}
+      />
+      {cashFlow && (
+        <InternationalCashFlowSection
+          cashFlow={cashFlow}
+          from={period.from}
+          to={period.to}
+          locale={locale}
+          isEn={isEn}
+        />
+      )}
+    </div>
+  );
+}

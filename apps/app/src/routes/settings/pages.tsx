@@ -7,6 +7,7 @@ import { buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { GlobalFinanceInfoNote } from '../../components/vn-only-guard.tsx';
+import { GlobalBooksSettingsCard } from '../../components/finance/global-books-settings-card.tsx';
 import { AwayAutoReplyCard } from '../../components/away-auto-reply-card.tsx';
 import { ZaloShareInfoCard } from '../../components/zalo-share-info-card.tsx';
 import { ZaloBroadcastPanel } from '../../components/zalo-broadcast-panel.tsx';
@@ -268,6 +269,17 @@ export function SettingsAccountingPage() {
         return (
           <>
             {isGlobal && <GlobalFinanceInfoNote />}
+            {/* International accounting standard settings card (#11660, Refs #11253) for Global orgs. */}
+            {isGlobal && (
+              <Anchor id={SETTINGS_CARD.booksRegime}>
+                <GlobalBooksSettingsCard
+                  key={`global-books-settings:${org.slug}`}
+                  role={org.role}
+                  countryCode={org.countryCode}
+                  isGlobalOrg
+                />
+              </Anchor>
+            )}
             {/* The regime the books follow, Circular 133 or 99, and the switch (#1403). Every member reads it; an owner chooses, an owner or an admin takes a choice back. */}
             {!isGlobal && (
               <Anchor id={SETTINGS_CARD.booksRegime}>

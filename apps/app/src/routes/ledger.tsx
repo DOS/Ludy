@@ -15,6 +15,7 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
+import { InternationalStatementsPanel } from '../components/finance/international-statements-panel.tsx';
 import {
   StatementDrilldownSheet,
   StatementVarianceCommentaryCard,
@@ -732,7 +733,7 @@ function B09NotesSection({ notes, from, to }: { notes: B09Data; from: string; to
   );
 }
 
-function Statements({ period }: { period: string }) {
+function Statements({ period, isGlobalOrg }: { period: string; isGlobalOrg: boolean }) {
   const t = useTranslations('ledger');
   const f = useFormat();
   const { slug } = useParams({ strict: false }) as { slug: string };
@@ -741,7 +742,7 @@ function Statements({ period }: { period: string }) {
   const drilldownTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [activeDrilldown, setActiveDrilldown] = useState<StatementDrilldownTarget | null>(null);
   const statementYear = Number(period.slice(0, 4));
-  const checkTt58 = entity.ready && Number.isInteger(statementYear) && statementYear >= 2026;
+  const checkTt58 = !isGlobalOrg && entity.ready && Number.isInteger(statementYear) && statementYear >= 2026;
   const tt58Query = useQuery({
     ...orpc.tt58.statements.queryOptions({ input: { year: statementYear, legalEntityId: entity.legalEntityId } }),
     enabled: checkTt58,
@@ -787,6 +788,9 @@ function Statements({ period }: { period: string }) {
   if (query.error) return <LoadError error={query.error} refetch={query.refetch} isFetching={query.isFetching} />;
   const data = query.data;
   if (!data) return null;
+  if (data.international) {
+    return <InternationalStatementsPanel international={data.international} period={data.period} />;
+  }
   const { startOfYear } = data.comparison;
   // The forms are B01-DNN and B02-DNN under Circular 133 and B 01-DN and B 02-DN under Circular 99.
   const tt99 = data.regime === 'tt99';
@@ -1011,9 +1015,8 @@ export function LedgerPage() {
     setSearch({ period: key === defaultKey ? undefined : key });
   };
   const years = choice.kind === 'year' ? ledgerYearOptions(undefined, fyEndMonth) : yearOptions();
-  const visibleLedgerTabs = isGlobalOrg ? LEDGER_TABS.filter((id) => id !== 'statements') : LEDGER_TABS;
-  const requestedTab: LedgerTab = search.report ?? 'trialBalance';
-  const tab: LedgerTab = isGlobalOrg && requestedTab === 'statements' ? 'trialBalance' : requestedTab;
+  const visibleLedgerTabs = LEDGER_TABS;
+  const tab: LedgerTab = search.report ?? 'trialBalance';
   const setTab = (next: LedgerTab) => setSearch({ report: next === 'trialBalance' ? undefined : next });
   const picked = search.account ?? null;
   const setPicked = (account: string) => setSearch({ account });
@@ -1238,7 +1241,7 @@ export function LedgerPage() {
           )}
         </TabsContent>
         <TabsContent value="statements" className="accounting-below-fold mt-4">
-          <Statements period={period} />
+          <Statements period={period} isGlobalOrg={isGlobalOrg} />
         </TabsContent>
         {/* Locking a month and archiving a year are the end of a period, not a report (#3602): their own tab, so a lock is not a card under the trial balance. */}
         <TabsContent value="closing" className="accounting-below-fold mt-4">
