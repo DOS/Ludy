@@ -225,8 +225,8 @@ const DOLLAR_SUFFIX_ALT = String.raw`(?:${DOLLAR_ISO_ALT})(?![\p{L}])|(?:${DOLLA
 const YEN_ISO_ALT = 'JPY|CNY|RMB';
 const PREFIXED_SYMBOL_ALT = String.raw`US\$|SG\$|S\$|AU\$|A\$|CA\$|C\$|HK\$|NZ\$|NT\$|MX\$|R\$|JP¥|CN¥`;
 const SUFFIX_SYMBOL_ALT = String.raw`US\$|SG\$|S\$|AU\$|A\$|CA\$|C\$|HK\$|NZ\$|NT\$|MX\$|R\$|JP¥|CN¥|[$€£¥₫₩฿₱₹]`;
-const CURRENCY_WORD_ALT = String.raw`${DOLLAR_QUALIFIED_WORD_ALT}|british\s+pounds?(?:\s+sterling)?|pounds?\s+sterling|pounds?(?!${HSPACE}+of\b)|japanese\s+yen|chinese\s+yuan|korean\s+won|thai\s+baht|swiss\s+francs?|dollars?|bucks?|đô(?:\s+la)?|do\s+la|euros?|yen|yuan|renminbi|won|baht|ringgit|rupiah|pesos?|rupees?|francs?|đồng|dong|đ`;
 const HSPACE = String.raw`[^\S\n]`;
+const CURRENCY_WORD_ALT = String.raw`${DOLLAR_QUALIFIED_WORD_ALT}|british\s+pounds?(?:\s+sterling)?|pounds?\s+sterling|pounds?(?!${HSPACE}+of\b)|japanese\s+yen|chinese\s+yuan|korean\s+won|thai\s+baht|swiss\s+francs?|dollars?|bucks?|đô(?:\s+la)?|do\s+la|euros?|yen|yuan|renminbi|won|baht|ringgit|rupiah|pesos?|rupees?|francs?|đồng|dong|đ`;
 // Matches standard numbers ("49.99", "1,250.50", "1.250,50", "120k") AND space-grouped thousands ("1 250 000")
 // matching einvoice-draft's figuresOfText grouping rule.
 const CURRENCY_SPAN_NUM = String.raw`(?:\d{1,3}(?:[ \u00A0\u202F\u2009]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)*)(?:${HSPACE}*(?:tr(?:iệu|ieu)?|tỷ|ty|k|nghìn|nghin|ngàn|ngan)(?![\p{L}])\d*)?`;
