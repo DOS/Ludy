@@ -464,6 +464,12 @@ function appendChecklistOverflow(baseDescription: string, overflow: readonly str
   return combined.slice(0, VOICE_DESCRIPTION_MAX);
 }
 
+function isChecklistLine(line: string): boolean {
+  if (/^(?:\[\s?[xX]?\s?\]\s*|[-*•]\s+|\d+[.)]\s+)/.test(line)) return true;
+  const f = foldViAscii(line);
+  return /^(?:buoc|step)\s*\d+/.test(f);
+}
+
 function extractChecklistAndBody(
   transcript: string,
   options?: { preserveNoteBody?: boolean },
@@ -503,7 +509,13 @@ function extractChecklistAndBody(
       const isExplicitMultiWordCue =
         cueWord === 'bao gom cac buoc' || cueWord === 'gom cac buoc';
       const cueStartOrig = map[cueMatch.index] ?? 0;
+      const cueWordFoldOffset = cueMatch[0].indexOf(cueWord);
+      const cueWordEndFold =
+        cueMatch.index +
+        (cueWordFoldOffset >= 0 ? cueWordFoldOffset + cueWord.length : cueMatch[0].length);
+      const cueWordEndOrig = map[cueWordEndFold] ?? transcript.length;
       const bodyStartOrig = map[cueMatch.index + cueMatch[0].length] ?? transcript.length;
+      const hasNewlineAfterCue = transcript.slice(cueWordEndOrig, bodyStartOrig).includes('\n');
       const body = transcript.slice(bodyStartOrig).trim();
       if (body) {
         let extracted: { items: string[]; overflow: string[]; leadingPrefix: string } =
@@ -513,9 +525,13 @@ function extractChecklistAndBody(
             .split('\n')
             .map((l) => l.trim())
             .filter((l) => l.length > 0);
-          if (lines.length >= 2) {
+          const allLinesBullet = lines.length >= 2 && lines.every((l) => isChecklistLine(l));
+          if (
+            lines.length >= 2 &&
+            (sep === ':' || isExplicitMultiWordCue || hasNewlineAfterCue || allLinesBullet)
+          ) {
             extracted = { ...dedupeChecklist(lines, true), leadingPrefix: '' };
-          } else if (sep === ':' || isExplicitMultiWordCue) {
+          } else if (lines.length === 1 && (sep === ':' || isExplicitMultiWordCue)) {
             if (body.includes(';')) {
               extracted = { ...dedupeChecklist(body.split(';'), true), leadingPrefix: '' };
             } else {
@@ -554,11 +570,7 @@ function extractChecklistAndBody(
     .filter((l) => l.length > 0);
   if (lines.length >= 2) {
     const rest = lines.slice(1);
-    const bulletCount = rest.filter((line) => {
-      if (/^(?:\[\s?[xX]?\s?\]\s*|[-*•]\s+|\d+[.)]\s+)/.test(line)) return true;
-      const f = foldViAscii(line);
-      return /^(?:buoc|step)\s*\d+/.test(f);
-    }).length;
+    const bulletCount = rest.filter((line) => isChecklistLine(line)).length;
     if (bulletCount > 0 && bulletCount === rest.length) {
       const deduped = dedupeChecklist(rest, true);
       return {
@@ -571,11 +583,7 @@ function extractChecklistAndBody(
     const plainLines: string[] = [];
     const bulletLines: string[] = [];
     for (const line of rest) {
-      const f = foldViAscii(line);
-      if (
-        /^(?:\[\s?[xX]?\s?\]\s*|[-*•]\s+|\d+[.)]\s+)/.test(line) ||
-        /^(?:buoc|step)\s*\d+/.test(f)
-      ) {
+      if (isChecklistLine(line)) {
         bulletLines.push(line);
       } else {
         plainLines.push(line);
@@ -826,6 +834,25 @@ function parseDueDateAndTime(
             minute = Number(m[4]);
           }
           period = m[5] ?? '';
+        }
+
+        // Guard ASCII am/pm meridiems against diacritic-folded Vietnamese words (e.g. "2 ấm trà")
+        if (period === 'am' || period === 'pm') {
+          const rawPeriodToken = kind === 'colon' ? (m[3] ?? '') : (m[2] ?? '');
+          const periodFoldStart = spanEnd - rawPeriodToken.length;
+          const origPeriod = sliceOriginalByFoldedSpan(working, map, periodFoldStart, spanEnd).trim();
+          if (hasNonAsciiChar(origPeriod)) {
+            if (kind === 'ampm') {
+              m = re.exec(folded);
+              continue;
+            }
+            period = '';
+            let trimmedEnd = periodFoldStart;
+            while (trimmedEnd > spanStart && folded[trimmedEnd - 1] === ' ') {
+              trimmedEnd -= 1;
+            }
+            spanEnd = trimmedEnd;
+          }
         }
 
         // Guard ALL Vietnamese day periods ("đem" != "đêm", "tôi" != "tối", "sang" != "sáng", etc.)

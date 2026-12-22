@@ -963,6 +963,32 @@ describe('offline VI/EN voice capture heuristic parser (Wave 37B Slice 1, #11748
     expect(bySat.dueOn).toBe('2026-12-26');
     expect(bySat.title).toBe('Deliver order');
 
+    // Vietnamese words folding to "am" (e.g. "ấm") must NOT match English am/pm time
+    const mua2AmTra = parseVoiceCaptureTranscript('Mua 2 ấm trà ngày mai', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(mua2AmTra.dueOn).toBe('2026-12-23');
+    expect(mua2AmTra.dueTime).toBeNull();
+    expect(mua2AmTra.title).toBe('Mua 2 ấm trà');
+
+    // Multiline prose containing generic checklist cues without ":", newline after cue, or bullets must NOT split
+    const multilineViCueProse = parseVoiceCaptureTranscript(
+      'Xem lại các bước triển khai\nGọi chị Lan',
+      { todayIso: TODAY_ISO, locale: 'vi' },
+    );
+    expect(multilineViCueProse.title).toBe('Xem lại các bước triển khai');
+    expect(multilineViCueProse.description).toBe('Gọi chị Lan');
+    expect(multilineViCueProse.checklist).toEqual([]);
+
+    const multilineEnCueProse = parseVoiceCaptureTranscript(
+      'Email next steps to Anna\nCall Bob',
+      { todayIso: TODAY_ISO, locale: 'en' },
+    );
+    expect(multilineEnCueProse.title).toBe('Email next steps to Anna');
+    expect(multilineEnCueProse.description).toBe('Call Bob');
+    expect(multilineEnCueProse.checklist).toEqual([]);
+
     const demMai1h = parseVoiceCaptureTranscript('Chạy batch đêm mai lúc 1h', {
       todayIso: TODAY_ISO,
       locale: 'vi',
