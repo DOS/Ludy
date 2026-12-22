@@ -8921,8 +8921,8 @@ export function createRpcHandler(
       ),
     },
     accounts: {
-      list: os.accounts.list.handler(({ context }) =>
-        inFinance(context, (orgId, actor) => runtime.query('finance.accounts.list', {}, { actor, orgId })),
+      list: os.accounts.list.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.accounts.list', input ?? {}, { actor, orgId })),
       ),
       create: os.accounts.create.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.account.create', input, { actor, orgId })),

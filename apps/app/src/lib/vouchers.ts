@@ -4,12 +4,15 @@
 import {
   CURRENCY_MINOR_UNITS,
   cashRootOf,
+  defaultCounterAccount,
   isCalendarDate,
   isInflow,
+  isInternationalRegime,
   levelOneAccount,
   needsParty,
   VOUCHER_MAX_LINES,
   VOUCHER_TYPES,
+  type AccountingRegime,
   type CashVoucherPage,
   type OpenForeignInvoice,
   type VoucherCursor,
@@ -25,7 +28,7 @@ import { parseExchangeRate } from './exchange-rate.ts';
 import { readSearch, type Defined } from './search.ts';
 import type { Locale } from '../i18n/locale.ts';
 import type { Translate } from '../i18n/runtime.ts';
-import { readDecimal } from './decimal-input.ts';
+import { readDecimal, showDecimal } from './decimal-input.ts';
 
 export { VOUCHER_KIND } from '@ludy/kernel-contract';
 
@@ -115,10 +118,50 @@ export function isVoucherAmount(value: string, currency = 'VND'): boolean {
   }
 }
 
-// The cash or bank accounts a voucher of this type may move: 111 or 112 and their sub-accounts that are in use.
-export function cashAccountChoices(accounts: readonly ChartAccount[], type: VoucherType): ChartAccount[] {
-  const root = cashRootOf(type);
-  return accounts.filter((a) => a.active && a.code.startsWith(root));
+// Reformats a typed voucher line amount when the active UI locale changes (e.g. vi -> en), parsing with the locale
+// active when the text was entered so switching locale mid-edit never re-interprets decimals as thousands (#11702).
+export function reformatVoucherLineAmount(
+  text: string,
+  fromLocale: Locale,
+  toLocale: Locale,
+  currency = 'VND',
+): { amount: string; amountLocale: Locale } {
+  if (fromLocale === toLocale || text.trim() === '') {
+    return { amount: text, amountLocale: toLocale };
+  }
+  const canonical = normalizeAmount(text, currency, fromLocale);
+  const minor = minorUnitsOf(currency);
+  if (minor === 0) {
+    if (!/^\d+$/.test(canonical)) return { amount: text, amountLocale: fromLocale };
+    return { amount: canonical, amountLocale: toLocale };
+  }
+  if (!/^\d+(?:\.\d+)?$/.test(canonical)) return { amount: text, amountLocale: fromLocale };
+  const [, fraction] = canonical.split('.');
+  if (fraction !== undefined && fraction.length > minor) return { amount: text, amountLocale: fromLocale };
+  return { amount: showDecimal(canonical, toLocale), amountLocale: toLocale };
+}
+
+// Matches server voucherProblems cash-root check: 111/112 level-1 for Vietnam, exact 1000/1010 or 1000.*/1010.* for international.
+export function matchesCashRoot(code: string, type: VoucherType, regime?: AccountingRegime): boolean {
+  const root = cashRootOf(type, regime);
+  if (regime !== undefined && isInternationalRegime(regime)) {
+    return code === root || code.startsWith(`${root}.`);
+  }
+  return levelOneAccount(code) === root;
+}
+
+// Matches server voucherProblems FX settlement control-account check: 131/331 level-1 for Vietnam, exact 1100/2000 for international.
+export function matchesFxSettlementAccount(code: string, type: VoucherType, regime?: AccountingRegime): boolean {
+  const expected = defaultCounterAccount(type, regime);
+  if (regime !== undefined && isInternationalRegime(regime)) {
+    return code === expected;
+  }
+  return levelOneAccount(code) === expected;
+}
+
+// The cash or bank accounts a voucher of this type may move: 111/112 (Vietnam) or 1000/1010 (international) in use.
+export function cashAccountChoices(accounts: readonly ChartAccount[], type: VoucherType, regime?: AccountingRegime): ChartAccount[] {
+  return accounts.filter((a) => a.active && matchesCashRoot(a.code, type, regime));
 }
 
 // What a new voucher starts from when it is copied from a posted one (#6882), or started from a staff advance to settle (#6916).
@@ -201,7 +244,13 @@ export interface VoucherForm {
   cashAccount: string;
   partyId: string;
   description: string;
-  lines: Array<{ account: string; amount: string; fxSettlement?: VoucherFxSettlement | undefined; fxError?: string | null | undefined }>;
+  lines: Array<{
+    account: string;
+    amount: string;
+    amountLocale?: Locale | undefined;
+    fxSettlement?: VoucherFxSettlement | undefined;
+    fxError?: string | null | undefined;
+  }>;
 }
 
 const MAX_BOOK_AMOUNT = new Decimal('999999999999999');
@@ -275,7 +324,8 @@ export function computeFxSettlementPreview(params: {
   settlementRateText: string;
   extraSettledForeign?: string;
   extraSettledBookVnd?: string;
-  baseCurrency?: string;
+  baseCurrency?: string | undefined;
+  regime?: AccountingRegime | undefined;
 }): FxPreviewResult {
   const minor = minorUnitsOf(params.baseCurrency ?? 'VND');
   const step = new Decimal(1).div(new Decimal(10).pow(minor));
@@ -314,15 +364,17 @@ export function computeFxSettlementPreview(params: {
   const diff = paidVnd.minus(bookVnd);
   const fxDiffVnd = canonicalDecimal(diff.abs());
   const inflow = isInflow(params.voucherType);
+  const fxGainAccount = params.regime !== undefined && isInternationalRegime(params.regime) ? '7050' : '515';
+  const fxLossAccount = params.regime !== undefined && isInternationalRegime(params.regime) ? '7150' : '635';
   const fxDiffAccount = diff.isZero()
     ? null
     : inflow
       ? diff.gt(0)
-        ? '515'
-        : '635'
+        ? fxGainAccount
+        : fxLossAccount
       : diff.gt(0)
-        ? '635'
-        : '515';
+        ? fxLossAccount
+        : fxGainAccount;
 
   return {
     ok: true,
@@ -343,10 +395,16 @@ export function computeFxSettlementPreview(params: {
 }
 
 // The first problem with the form, or null when it can be sent.
-export function voucherFormError(form: VoucherForm, t: Translate, currency = 'VND', locale?: Locale): string | null {
+export function voucherFormError(
+  form: VoucherForm,
+  t: Translate,
+  currency = 'VND',
+  locale?: Locale,
+  regime?: AccountingRegime,
+): string | null {
   const fields: VoucherField[] = ['date', 'cashAccount', 'description', 'lines', ...form.lines.map((_, i) => i), 'party'];
   for (const field of fields) {
-    const error = voucherFieldError(form, field, t, currency, locale);
+    const error = voucherFieldError(form, field, t, currency, locale, regime);
     if (error) return error;
   }
   return null;
@@ -356,39 +414,48 @@ export function voucherFormError(form: VoucherForm, t: Translate, currency = 'VN
 export type VoucherField = 'date' | 'cashAccount' | 'description' | 'lines' | 'party' | number;
 
 // The problem with one field of the form, or null.
-export function voucherFieldError(form: VoucherForm, field: VoucherField, t: Translate, currency = 'VND', locale?: Locale): string | null {
+export function voucherFieldError(
+  form: VoucherForm,
+  field: VoucherField,
+  t: Translate,
+  currency = 'VND',
+  locale?: Locale,
+  regime?: AccountingRegime,
+): string | null {
   switch (field) {
     case 'date':
       return isCalendarDate(form.date) ? null : t('vouchers.errors.date');
     case 'cashAccount':
-      return form.cashAccount.startsWith(cashRootOf(form.type)) ? null : t('vouchers.errors.cashAccount', { root: cashRootOf(form.type) });
+      return matchesCashRoot(form.cashAccount, form.type, regime)
+        ? null
+        : t('vouchers.errors.cashAccount', { root: cashRootOf(form.type, regime) });
     case 'description':
       return form.description.trim() ? null : t('vouchers.errors.description');
     case 'lines':
       return form.lines.length === 0 || form.lines.length > VOUCHER_MAX_LINES ? t('vouchers.errors.lines', { max: VOUCHER_MAX_LINES }) : null;
     case 'party':
-      return !form.partyId && form.lines.some((l) => needsParty(l.account)) ? t('vouchers.errors.party') : null;
+      return !form.partyId && form.lines.some((l) => needsParty(l.account, regime)) ? t('vouchers.errors.party') : null;
     default: {
       const line = form.lines[field];
       if (!line) return null;
       if (!line.account) return t('vouchers.errors.lineAccount', { line: field + 1 });
       if (line.account === form.cashAccount) return t('vouchers.errors.lineIsCash', { line: field + 1 });
-      const expectedFxRoot = isInflow(form.type) ? '131' : '331';
-      if (line.fxSettlement && levelOneAccount(line.account) !== expectedFxRoot) {
+      const expectedFxRoot = defaultCounterAccount(form.type, regime);
+      if (line.fxSettlement && !matchesFxSettlementAccount(line.account, form.type, regime)) {
         return t('vouchers.errors.fxAccount', { line: field + 1, account: expectedFxRoot });
       }
       if (line.fxError) return line.fxError;
-      if (!isVoucherAmount(normalizeAmount(line.amount, currency, locale), currency)) return t('vouchers.errors.amount', { line: field + 1 });
+      if (!isVoucherAmount(normalizeAmount(line.amount, currency, line.amountLocale ?? locale), currency)) return t('vouchers.errors.amount', { line: field + 1 });
       return null;
     }
   }
 }
 
 // The sum of book-currency voucher line amounts as a canonical decimal string (Decimal: never a JS number).
-export function voucherTotal(lines: ReadonlyArray<{ amount: string }>, currency = 'VND', locale?: Locale): string {
+export function voucherTotal(lines: ReadonlyArray<{ amount: string; amountLocale?: Locale | undefined }>, currency = 'VND', locale?: Locale): string {
   let sum = new Decimal(0);
   for (const l of lines) {
-    const normalized = normalizeAmount(l.amount, currency, locale);
+    const normalized = normalizeAmount(l.amount, currency, l.amountLocale ?? locale);
     if (isVoucherAmount(normalized, currency)) {
       sum = sum.plus(normalized);
     }
@@ -404,7 +471,7 @@ export interface VoucherJournalLine {
   memo?: string;
 }
 
-function isFxGainAccount(account: string | null | undefined): boolean {
+export function isFxGainAccount(account: string | null | undefined): boolean {
   return account === '515' || account === '7050';
 }
 
@@ -421,7 +488,7 @@ export function previewVoucherJournal(
     type: VoucherType;
     cashAccount: string;
     description?: string | undefined;
-    lines: ReadonlyArray<{ account: string; amount: string; memo?: string | undefined; fxSettlement?: VoucherFxSettlement | undefined }>;
+    lines: ReadonlyArray<{ account: string; amount: string; amountLocale?: Locale | undefined; memo?: string | undefined; fxSettlement?: VoucherFxSettlement | undefined }>;
     feeSettlement?: VoucherBankFeeSettlement | undefined;
   },
   options?: { feeMemo?: string | undefined; currency?: string | undefined; locale?: Locale | undefined },
@@ -456,7 +523,7 @@ export function previewVoucherJournal(
   for (const l of voucher.lines) {
     const fx = l.fxSettlement;
     if (!fx) {
-      const amount = normalizeAmount(l.amount, currency, locale);
+      const amount = normalizeAmount(l.amount, currency, l.amountLocale ?? locale);
       lines.push({
         accountCode: l.account,
         debit: inflow ? '0' : amount,
