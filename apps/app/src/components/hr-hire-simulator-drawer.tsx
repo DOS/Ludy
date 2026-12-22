@@ -32,6 +32,7 @@ import { ErrorText, MoneyText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage } from '../lib/api.ts';
 import {
+  hrCurrencyMinorUnits,
   hrGrossSalaryPresets,
   useHrCurrency,
   useHrCurrencyDefault,
@@ -218,8 +219,8 @@ export function HrHireSimulatorDrawer({
     manualCashInput,
   ]);
 
-  // Match zHrBudgetNonNegativeMoney (up to 2 decimal places on the server contract).
-  const maxMoneyDecimals = 2;
+  // Cap at both the active currency minor units and zHrBudgetNonNegativeMoney (max 2 decimal places).
+  const maxMoneyDecimals = Math.min(hrCurrencyMinorUnits(simCurrency), 2);
   const normalizedGross = normalizeBudgetMoneyInput(grossInput, locale, maxMoneyDecimals);
   const grossValid = normalizedGross !== '' && NON_NEGATIVE_MONEY_RE.test(normalizedGross);
   const trimmedCount = countInput.trim();

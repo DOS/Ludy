@@ -373,8 +373,12 @@ export function HrContractorPayoutsPanel({
     <section className="mt-8 border-t border-border pt-6" data-testid="hr-contractor-payouts-panel">
       <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h3 className="text-base font-semibold text-foreground">{t('payouts.title')}</h3>
-          <p className="mt-1 text-sm text-muted-foreground">{t('payouts.subtitle')}</p>
+          <h3 className="text-base font-semibold text-foreground">
+            {isGlobalOrg ? t('payouts.globalTitle') : t('payouts.title')}
+          </h3>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {isGlobalOrg ? t('payouts.globalSubtitle') : t('payouts.subtitle')}
+          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Label htmlFor="hr-ctv-payout-month-filter" className="sr-only">
@@ -546,7 +550,9 @@ export function HrContractorPayoutsPanel({
                 className="rounded-lg border border-border bg-muted/30 p-3 text-xs sm:col-span-2"
                 data-testid="hr-ctv-payout-live-preview"
               >
-                <div className="font-semibold text-foreground">{t('payouts.previewTitle')}</div>
+                <div className="font-semibold text-foreground">
+                  {isGlobalOrg ? t('payouts.globalPreviewTitle') : t('payouts.previewTitle')}
+                </div>
                 <div className="mt-2 grid gap-2 sm:grid-cols-3">
                   <div>
                     <span className="text-muted-foreground">{t('payouts.pitRateLabel')}: </span>

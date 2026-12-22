@@ -147,7 +147,7 @@ export function HrPayrollVariancePanel({
   const selectedBaselineId = baselineRunId !== '' ? baselineRunId : (data?.baselineRun?.id ?? '');
   const departmentOptions = data ? data.departments.filter((d) => d.departmentId !== null) : [];
 
-  const formatMoney = (value: string) => f.money(value, currency);
+  const formatMoney = (value: string | null | undefined, cur?: string) => f.money(value, cur ?? currency);
   const formatMetricDelta = (deltaAmount: string, deltaPercent: string | null): string => {
     if (!data || data.baselineRun === null) return t('noBaselineShort');
     const signedAmt = formatSignedMoney(formatMoney, deltaAmount);

@@ -2739,7 +2739,10 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
                 {create.error && <ErrorText>{errorMessage(create.error)}</ErrorText>}
               </Card>
               {list.isSuccess && /^\d{4}-(0[1-9]|1[0-2])$/.test(month) && (
-                <PayrollDiffPanel {...(selectedMonthRunId !== undefined ? { runId: selectedMonthRunId } : { month })} />
+                <PayrollDiffPanel
+                  {...(selectedMonthRunId !== undefined ? { runId: selectedMonthRunId } : { month })}
+                  currency={matchingMonthRuns.length === 1 ? (matchingMonthRuns[0]?.currency ?? orgCurrency) : orgCurrency}
+                />
               )}
               {list.isPending ? (
                 <HrPayrollRunsSkeleton />

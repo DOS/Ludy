@@ -1030,7 +1030,7 @@ export function HrRaiseSimulatorPanel({
   const defaultValueInvalid = defaultValue.trim() !== '' && !validDefault;
   const overridesList: HrRaiseOverrideItem[] = useMemo(
     () =>
-      Object.entries(overridesByEmp).flatMap(([empId, ov]) => {
+      Object.entries(overridesByEmp).flatMap<HrRaiseOverrideItem>(([empId, ov]) => {
         if (ov.mode === 'percent') {
           return percentOk(ov.value) ? [{ employeeId: empId, mode: ov.mode, value: ov.value }] : [];
         }

@@ -195,8 +195,16 @@ const {
 } = await import('../src/routes/hr-payroll.tsx');
 const bootstrapDom = createScopedDomHarness();
 bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
 const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
+const fakeInputValueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+function typeFakeInput(node: FakeDomNode, value: string): void {
+  // React only routes `input` events of text-like inputs to onChange; FakeDomNode leaves an untyped input's type empty.
+  if (node.tagName === 'INPUT' && node.type === '') node.type = 'text';
+  fakeInputValueSetter.call(node, value);
+  node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+}
 const { SelfPayslipDetail, buildDeterministicPayslipExplanation } = await import(
   '../src/routes/hr-my.tsx'
 );
@@ -1029,7 +1037,7 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
             employerBurdenIncluded: true,
             note: null,
           },
-        }).targetMonthlyRevenueVnd,
+        }).targetRevenueVnd,
       ).toBe('20001.50');
 
       // JPY rounds to 0 decimal places
@@ -1247,6 +1255,7 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
       // KWD attendance bonus policy rejects 3-decimal 10.125 with inline error while accepting 10.12
       const domHarness = createScopedDomHarness();
       const body = domHarness.installScopedDom();
+      (globalThis.document as unknown as Record<string, unknown>).onchange = null;
       const container = new FakeDomNode(1, 'div');
       body.appendChild(container);
       const root = createRoot(container as unknown as Element);
@@ -1256,9 +1265,7 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
         const input = container.querySelector('[data-testid="hr-attendance-policy-amount"]');
         if (!input) throw new Error('Expected attendance policy amount input');
         await act(async () => {
-          input.value = next;
-          input.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
-          input.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+          typeFakeInput(input, next);
         });
       };
 
@@ -1396,6 +1403,7 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
     it('enables HrKpiCommissionsPanel submit for valid grouped en and vi amounts and disables invalid vi dot-decimals', async () => {
       const domHarness = createScopedDomHarness();
       const body = domHarness.installScopedDom();
+      (globalThis.document as unknown as Record<string, unknown>).onchange = null;
       const container = new FakeDomNode(1, 'div');
       body.appendChild(container);
       const root = createRoot(container as unknown as Element);
@@ -1421,9 +1429,7 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
         const input = container.querySelector('[data-testid="hr-kpi-amount"]');
         if (!input) throw new Error('Expected KPI amount input');
         await act(async () => {
-          input.value = next;
-          input.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
-          input.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+          typeFakeInput(input, next);
         });
       };
 
@@ -1502,8 +1508,8 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
       // Vietnam VND adjustment with grouped & signed fund splits in vi locale
       const vnSplit = {
         ...zeroSplit,
-        bhxh_retirement: { employee: '-400.000', employer: '-700.000' },
-        bhyt: { employee: '75.000', employer: '150.000' },
+        retirement_death: { employee: '-400.000', employer: '-700.000' },
+        health: { employee: '75.000', employer: '150.000' },
       };
       const vnRes = buildAdjustLinePayload({
         gross: '500.000',
@@ -1520,8 +1526,8 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
         employeeInsurance: '-325000',
         employerInsurance: '-550000',
         funds: [
-          { fund: 'bhxh_retirement', employee: '-400000', employer: '-700000' },
-          { fund: 'bhyt', employee: '75000', employer: '150000' },
+          { fund: 'retirement_death', employee: '-400000', employer: '-700000' },
+          { fund: 'health', employee: '75000', employer: '150000' },
         ],
       });
 
@@ -1529,7 +1535,7 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
       const badVn = buildAdjustLinePayload({
         gross: '500.000',
         pit: '0',
-        split: { ...zeroSplit, bhyt: { employee: '10,5', employer: '0' } },
+        split: { ...zeroSplit, health: { employee: '10,5', employer: '0' } },
         isGlobal: false,
         currency: 'VND',
         locale: 'vi',

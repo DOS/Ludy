@@ -701,10 +701,10 @@ export function HrPayrollBudgetPlannerPanel({
     },
     mutationFn: (opts?: { overwriteExisting?: boolean }) => {
       const normalizedManualCap = manualCapInput.trim()
-        ? normalizeBudgetMoneyInput(manualCapInput, locale)
+        ? normalizeBudgetMoneyInput(manualCapInput, locale, budgetScale)
         : '';
       const normalizedRevenue = targetRevenueInput.trim()
-        ? normalizeBudgetMoneyInput(targetRevenueInput, locale)
+        ? normalizeBudgetMoneyInput(targetRevenueInput, locale, budgetScale)
         : '';
       const normalizedPct = targetPctInput.trim()
         ? normalizeBudgetPctInput(targetPctInput)
@@ -757,11 +757,11 @@ export function HrPayrollBudgetPlannerPanel({
     },
     mutationFn: async () => {
       const cleanRevenue = targetRevenueInput.trim()
-        ? normalizeBudgetMoneyInput(targetRevenueInput, locale)
+        ? normalizeBudgetMoneyInput(targetRevenueInput, locale, budgetScale)
         : '';
       const cleanPct = targetPctInput.trim() ? normalizeBudgetPctInput(targetPctInput) : '';
       const cleanManualCap = manualCapInput.trim()
-        ? normalizeBudgetMoneyInput(manualCapInput, locale)
+        ? normalizeBudgetMoneyInput(manualCapInput, locale, budgetScale)
         : '';
 
       const { payload, monthlyCapVnd, sourceKind } = buildAnnualOrgBudgetUpsertInput({
@@ -809,7 +809,9 @@ export function HrPayrollBudgetPlannerPanel({
   const saveHeadcountMut = useMutation({
     onMutate: () => ({ startedOrg: getCurrentOrg() }),
     mutationFn: () => {
-      const cleanGross = hcPlannedGross.trim() ? normalizeBudgetMoneyInput(hcPlannedGross, locale) : '';
+      const cleanGross = hcPlannedGross.trim()
+        ? normalizeBudgetMoneyInput(hcPlannedGross, locale, budgetScale)
+        : '';
       const scopeType = hcDeptId ? 'department' : hcBranchId ? 'work_location' : 'org';
       return client.hr.budget.headcount.upsert({
         ...(activeLegalEntityId ? { legalEntityId: activeLegalEntityId } : {}),
@@ -929,9 +931,9 @@ export function HrPayrollBudgetPlannerPanel({
   const hasRevenueInput = targetRevenueInput.trim() !== '';
   const hasPctInput = targetPctInput.trim() !== '';
   const hasManualCapInput = manualCapInput.trim() !== '';
-  const cleanRevenue = hasRevenueInput ? normalizeBudgetMoneyInput(targetRevenueInput, locale) : '';
+  const cleanRevenue = hasRevenueInput ? normalizeBudgetMoneyInput(targetRevenueInput, locale, budgetScale) : '';
   const cleanPct = hasPctInput ? normalizeBudgetPctInput(targetPctInput) : '';
-  const cleanManualCap = hasManualCapInput ? normalizeBudgetMoneyInput(manualCapInput, locale) : '';
+  const cleanManualCap = hasManualCapInput ? normalizeBudgetMoneyInput(manualCapInput, locale, budgetScale) : '';
 
   const revenueInputValid = !hasRevenueInput || (cleanRevenue !== '' && NON_NEGATIVE_MONEY_RE.test(cleanRevenue));
   const pctInputValid = !hasPctInput || cleanPct !== '';
@@ -961,7 +963,7 @@ export function HrPayrollBudgetPlannerPanel({
   const parsedHcCount = /^\d+$/.test(trimmedHcCount) ? Number(trimmedHcCount) : Number.NaN;
   const hcGrossValid =
     hcPlannedGross.trim() === '' ||
-    NON_NEGATIVE_MONEY_RE.test(normalizeBudgetMoneyInput(hcPlannedGross, locale));
+    NON_NEGATIVE_MONEY_RE.test(normalizeBudgetMoneyInput(hcPlannedGross, locale, budgetScale));
   const canSaveHeadcount =
     hcRoleTitle.trim().length > 0 &&
     Number.isSafeInteger(parsedHcCount) &&
