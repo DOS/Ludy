@@ -425,7 +425,7 @@ describe('ProjectImportDialog & browser .xlsx reader (#11625)', () => {
     expect(call.tasks[0]!.status).toBe('in_progress');
     expect(call.tasks[0]!.assigneePositionId).toBe(SEAT_ID);
     expect(call.tasks[0]!.dueOn).toBe('2026-12-28');
-    expect(call.columns.some((c) => c.name === 'Sprint 1')).toBe(true);
+    expect(call.columns?.some((c) => c.name === 'Sprint 1')).toBe(true);
     expect(call.tasks[0]!.labels).toContain('Sprint 1');
 
     // Step 3: summary tiles and rejects CSV download button visible
