@@ -23,25 +23,30 @@ import {
   type MeetingContextHistory,
   type MeetingContextHistoryMeeting,
   type MeetingContextHistoryScope,
+  type SeriesOpenItem,
 } from '@ludy/kernel-contract';
-import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { resolveDealTitlesBatch, resolvePartyNamesBatch, resolveProjectTitlesBatch } from './open-action-items.ts';
+import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { resolveDealTitlesBatch, resolvePartyNamesBatch, resolveProjectTitlesBatch, safeIsoTimestamp } from './open-action-items.ts';
 import { vnDay } from './retention.ts';
 import { seriesCardItemsOfBatch } from './series.ts';
-import { ROLES, openMeeting, userOf } from './transcript.ts';
+import { ROLES, clockNow, openMeeting, stripUnsafeUnicode, userOf } from './transcript.ts';
 
 // Look back across the newest linked earlier meetings to find up to CONTEXT_HISTORY_MEETINGS_MAX that carry published decisions or open items.
-const CANDIDATE_MEETINGS_MAX = 25;
+export const CANDIDATE_MEETINGS_MAX = 25;
+export const CONTEXT_HISTORY_CURRENT_LINKS_MAX = 200;
+export const CONTEXT_HISTORY_MATCHED_LINKS_MAX = CANDIDATE_MEETINGS_MAX * CONTEXT_HISTORY_CURRENT_LINKS_MAX;
 
-const scopeKey = (kind: ContextHistoryScopeKind, targetId: string): string => `${kind}:${targetId}`;
+const scopeKey = (kind: ContextHistoryScopeKind, targetId: string): string => `${kind}:${targetId.toLowerCase()}`;
 
-function uniqueIds(values: readonly (string | null)[]): string[] {
+function uniqueIds(values: readonly (string | null | undefined)[]): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const v of values) {
-    if (v !== null && !seen.has(v)) {
-      seen.add(v);
-      out.push(v);
+    if (v === null || v === undefined) continue;
+    const normalized = v.trim().toLowerCase();
+    if (normalized !== '' && !seen.has(normalized)) {
+      seen.add(normalized);
+      out.push(normalized);
     }
   }
   return out;
@@ -102,38 +107,44 @@ export const meetingContextHistory = defineQuery({
   input: zMeetingContextHistoryInput,
   access: ROLES,
   sensitive: true,
-  target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
+  target: (input) => ({ type: 'meetings.meeting', id: input.meetingId.trim().toLowerCase() }),
   handler: async (ctx: QueryContext, input): Promise<MeetingContextHistory> => {
     userOf(ctx.actor);
-    await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    const meetingId = input.meetingId.trim().toLowerCase();
+    const now = clockNow(ctx);
+    await openMeeting(ctx.trx, ctx.orgId, meetingId, now);
 
     const current = await ctx.trx
       .selectFrom('ludy_meetings.meeting')
       .select([sql<Date>`coalesce(started_at, created_at)`.as('at')])
       .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.meetingId)
-      .executeTakeFirstOrThrow();
+      .where('id', '=', meetingId)
+      .executeTakeFirst();
+    if (!current) {
+      throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+    }
 
     const currentLinks = await ctx.trx
       .selectFrom('ludy_meetings.meeting_link')
       .select(['project_id', 'party_id', 'deal_id'])
       .where('org_id', '=', ctx.orgId)
-      .where('meeting_id', '=', input.meetingId)
+      .where('meeting_id', '=', meetingId)
       .where((eb) => eb.or([eb('project_id', 'is not', null), eb('party_id', 'is not', null), eb('deal_id', 'is not', null)]))
       .orderBy('created_at')
       .orderBy('id')
+      .limit(CONTEXT_HISTORY_CURRENT_LINKS_MAX)
       .execute();
 
     const projectIds = uniqueIds(currentLinks.map((l) => l.project_id));
     const dealIds = uniqueIds(currentLinks.map((l) => l.deal_id));
     const partyIds = uniqueIds(currentLinks.map((l) => l.party_id));
     if (projectIds.length === 0 && dealIds.length === 0 && partyIds.length === 0) {
-      return emptyHistory(input.meetingId);
+      return emptyHistory(meetingId);
     }
 
     const scopes = await resolveAuthorizedScopes(ctx, projectIds, dealIds, partyIds);
     if (scopes.length === 0) {
-      return emptyHistory(input.meetingId);
+      return emptyHistory(meetingId);
     }
 
     const scopeOrder = new Map(scopes.map((s, idx) => [scopeKey(s.kind, s.targetId), idx] as const));
@@ -141,7 +152,7 @@ export const meetingContextHistory = defineQuery({
     const authProjectIds = scopes.filter((s) => s.kind === 'project').map((s) => s.targetId);
     const authDealIds = scopes.filter((s) => s.kind === 'deal').map((s) => s.targetId);
     const authPartyIds = scopes.filter((s) => s.kind === 'party').map((s) => s.targetId);
-    const today = vnDay(new Date());
+    const today = vnDay(now);
 
     const candidates = await ctx.trx
       .selectFrom('ludy_meetings.meeting_link as l')
@@ -155,7 +166,7 @@ export const meetingContextHistory = defineQuery({
         if (authPartyIds.length > 0) conds.push(lb('l.party_id', 'in', authPartyIds));
         return lb.or(conds);
       })
-      .where('m.id', '<>', input.meetingId)
+      .where('m.id', '<>', meetingId)
       .where(sql<boolean>`coalesce(m.started_at, m.created_at) < ${current.at}`)
       .where(sql<boolean>`(m.text_retention_date IS NULL OR m.text_retention_date > ${today}::date)`)
       .where(
@@ -188,12 +199,17 @@ export const meetingContextHistory = defineQuery({
       .execute();
 
     if (candidates.length === 0) {
-      return emptyHistory(input.meetingId, scopes);
+      return emptyHistory(meetingId, scopes);
     }
 
-    const candidateIds = candidates.map((c) => c.id);
+    const candidateIds = uniqueIds(candidates.map((c) => c.id));
 
     // Batch 1: matched authorized scopes per candidate meeting.
+    // Each link row holds one unique target per meeting, so candidateIds.length * scopes.length is an exact upper bound.
+    const matchedLinksLimit = Math.min(
+      CONTEXT_HISTORY_MATCHED_LINKS_MAX,
+      Math.max(1, candidateIds.length * scopes.length),
+    );
     const matchedLinkRows = await ctx.trx
       .selectFrom('ludy_meetings.meeting_link')
       .select(['meeting_id', 'project_id', 'party_id', 'deal_id'])
@@ -206,14 +222,18 @@ export const meetingContextHistory = defineQuery({
         if (authPartyIds.length > 0) conds.push(lb('party_id', 'in', authPartyIds));
         return lb.or(conds);
       })
+      .orderBy('created_at')
+      .orderBy('id')
+      .limit(matchedLinksLimit)
       .execute();
 
     const matchedByMeeting = new Map<string, Map<string, MeetingContextHistoryScope>>();
     for (const row of matchedLinkRows) {
-      let bucket = matchedByMeeting.get(row.meeting_id);
+      const rowMeetingId = row.meeting_id.toLowerCase();
+      let bucket = matchedByMeeting.get(rowMeetingId);
       if (!bucket) {
         bucket = new Map();
-        matchedByMeeting.set(row.meeting_id, bucket);
+        matchedByMeeting.set(rowMeetingId, bucket);
       }
       const keys: string[] = [];
       if (row.project_id !== null) keys.push(scopeKey('project', row.project_id));
@@ -232,16 +252,17 @@ export const meetingContextHistory = defineQuery({
       .where('org_id', '=', ctx.orgId)
       .where('stage', '=', 'published')
       .where('meeting_id', 'in', candidateIds)
+      .limit(CANDIDATE_MEETINGS_MAX)
       .execute();
 
     const decisionsByMeeting = new Map<string, { list: string[]; cut: boolean }>();
     for (const row of resultRows) {
       const cleaned = (Array.isArray(row.decisions) ? (row.decisions as unknown[]) : [])
         .filter((d): d is string => typeof d === 'string')
-        .map((d) => d.trim())
+        .map((d) => stripUnsafeUnicode(d).trim())
         .filter((d) => d !== '');
       if (cleaned.length > 0) {
-        decisionsByMeeting.set(row.meeting_id, {
+        decisionsByMeeting.set(row.meeting_id.toLowerCase(), {
           list: cleaned.slice(0, CONTEXT_HISTORY_DECISIONS_MAX),
           cut: cleaned.length > CONTEXT_HISTORY_DECISIONS_MAX,
         });
@@ -250,14 +271,23 @@ export const meetingContextHistory = defineQuery({
 
     // Batch 3: published still-open action items with live task status and `taskHidden` protection.
     const openRead = await seriesCardItemsOfBatch(ctx.trx, ctx.orgId, candidateIds);
+    const openItemsByMeeting = new Map<string, SeriesOpenItem[]>();
+    for (const [mid, items] of openRead.items) {
+      openItemsByMeeting.set(mid.toLowerCase(), items);
+    }
+    const openCutMeetings = new Set<string>();
+    for (const mid of openRead.cut) {
+      openCutMeetings.add(mid.toLowerCase());
+    }
 
     const qualifying: MeetingContextHistoryMeeting[] = [];
     for (const cand of candidates) {
-      const scopeMap = matchedByMeeting.get(cand.id);
+      const candId = cand.id.toLowerCase();
+      const scopeMap = matchedByMeeting.get(candId);
       if (!scopeMap || scopeMap.size === 0) continue;
-      const decisionEntry = decisionsByMeeting.get(cand.id);
+      const decisionEntry = decisionsByMeeting.get(candId);
       const decisions = decisionEntry?.list ?? [];
-      const openItems = openRead.items.get(cand.id) ?? [];
+      const openItems = openItemsByMeeting.get(candId) ?? [];
       if (decisions.length === 0 && openItems.length === 0) continue;
 
       const matchedScopes = [...scopeMap.entries()]
@@ -265,14 +295,14 @@ export const meetingContextHistory = defineQuery({
         .map(([, scope]) => scope);
 
       qualifying.push({
-        meetingId: cand.id,
+        meetingId: candId,
         title: cand.title,
-        startedAt: new Date(cand.at).toISOString(),
+        startedAt: safeIsoTimestamp(cand.at),
         matchedScopes,
         decisions,
         ...(decisionEntry?.cut ? { decisionsCut: true } : {}),
         openItems,
-        ...(openRead.cut.has(cand.id) ? { openItemsCut: true } : {}),
+        ...(openCutMeetings.has(candId) ? { openItemsCut: true } : {}),
       });
     }
 
@@ -283,7 +313,7 @@ export const meetingContextHistory = defineQuery({
     const totalOpenItems = shown.reduce((sum, m) => sum + m.openItems.filter((item) => item.taskHidden !== true).length, 0);
 
     return zMeetingContextHistory.parse({
-      meetingId: input.meetingId,
+      meetingId,
       scopes,
       meetings: shown,
       hasMore,
