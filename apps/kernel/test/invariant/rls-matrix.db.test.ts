@@ -118,6 +118,11 @@ const MACHINERY = new Set([
   'ludy_meetings.member_hook',
   // #3168 (meetings integrations B4): the sealed address of an org's minutes channel (a Slack or Teams webhook), read out only by the worker, for a queued post, through a definer. No login role grant.
   'ludy_meetings.chat_channel_target',
+  // #11757 (Messenger Pillar 2, Step 0): definer-only incoming webhooks (SHA-256 hook key & token hashes), outgoing webhook endpoints (broker-sealed HMAC secret envelopes), and metadata-only delivery logs:
+  // reached only by definers, RLS enabled, zero login role grants. Land before their tables (PENDING_TABLES).
+  'ludy_messenger.incoming_webhook',
+  'ludy_messenger.outgoing_webhook',
+  'ludy_messenger.outgoing_webhook_delivery',
   // #3168: the message of a queued post to a minutes channel, kept only while the post is queued and deleted when it settles: reached only by definers, no login role grant.
   'ludy_meetings.chat_post_body',
   // #8344 (Wave 17A Slice 2, step 0b): short-lived hashed 6-digit email OTP challenges (otp_sha256, email_hash, attempts) for OTP-gated shared org note links (mirroring ADR-0062 portal_otp):
@@ -253,6 +258,10 @@ const PENDING_TABLES = new Set<string>([
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
   // #9580 (Phase 2A Ludy Messenger core, step 0 #9581 -> step 1; Refs #9274): ludy_messenger.channel, channel_member, message, message_reaction, and read_cursor graduated to active RLS checks.
+  // #11757 (Messenger Pillar 2, step 0): MACHINERY incoming/outgoing webhooks and outbound delivery logs. Land before their tables.
+  'ludy_messenger.incoming_webhook',
+  'ludy_messenger.outgoing_webhook',
+  'ludy_messenger.outgoing_webhook_delivery',
   // #7656 (the metadata of a member's own notes): ludy_notes.note_meta graduated to active RLS checks.
   // #8344 (Wave 17A Slice 2, step 0 -> Slice 2): ludy_notes.note_share_link and ludy_notes.note_share_otp graduated to active RLS checks.
   // #6748 / #6749 Step 0 -> #6752 (Wave 14A Slice 3, ADR-0067): ludy_notes.todo_feed graduated to active RLS checks.
@@ -8659,6 +8668,27 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #11757 (Messenger Pillar 2, step 0): definer-only incoming webhook storing SHA-256 hook key and token hashes.
+  'ludy_messenger.incoming_webhook': {
+    make: (o) => {
+      const channelId = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_messenger.channel', values: { org_id: o.id, id: channelId, kind: 'public', slug: `rls-${tag()}`, name: `RLS channel ${tag()}`, created_by: o.owner } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          channel_id: channelId,
+          name: `RLS App ${tag()}`,
+          hook_key_sha256: hex64(),
+          token_sha256: hex64(),
+          token_hint: 'lmwh_00000000',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
   // #9580 (Phase 2A Ludy Messenger core, step 0 of 2; Refs #9274): channel or thread message with optional object link and inline approval card ref.
   'ludy_messenger.message': {
     make: (o) => {
@@ -8684,6 +8714,63 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           { table: 'ludy_messenger.message', values: { org_id: o.id, id: messageId, channel_id: channelId, sender_kind: 'user', author_user_id: o.owner, body: `RLS msg ${tag()}` } },
         ],
         row: { org_id: o.id, id: randomUUID(), channel_id: channelId, message_id: messageId, user_id: o.owner, emoji: 'thumbs_up' },
+      };
+    },
+  },
+  // #11757 (Messenger Pillar 2, step 0): definer-only outgoing webhook with broker-sealed HMAC secret envelope.
+  'ludy_messenger.outgoing_webhook': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        name: `RLS Hook ${tag()}`,
+        url: 'https://hooks.example.com/ludy-messenger',
+        events: '{message.created}',
+        enabled: 'true',
+        key_id: 'rls-matrix',
+        secret_envelope: 'A'.repeat(16),
+        secret_hint: 'whk_00000000',
+        created_by: o.owner,
+      },
+    }),
+  },
+  // #11757 (Messenger Pillar 2, step 0): definer-only outgoing webhook delivery log carrying safe metadata only.
+  'ludy_messenger.outgoing_webhook_delivery': {
+    make: (o) => {
+      const webhookId = randomUUID();
+      const id = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_messenger.outgoing_webhook',
+            values: {
+              org_id: o.id,
+              id: webhookId,
+              name: `RLS Hook ${tag()}`,
+              url: 'https://hooks.example.com/ludy-messenger',
+              events: '{message.created}',
+              enabled: 'true',
+              key_id: 'rls-matrix',
+              secret_envelope: 'A'.repeat(16),
+              secret_hint: 'whk_00000000',
+              created_by: o.owner,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id,
+          webhook_id: webhookId,
+          event_type: 'ping',
+          status: 'queued',
+          payload_json: JSON.stringify({
+            eventId: id,
+            eventType: 'ping',
+            occurredAt: '2026-12-22T00:00:00.000Z',
+            orgId: o.id,
+            status: 'ok',
+          }),
+        },
       };
     },
   },
