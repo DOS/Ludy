@@ -48018,6 +48018,13 @@ export const vi = {
       },
     },
     hr: {
+      globalDeduction: {
+        rule: {
+          archive: 'Lưu trữ quy tắc khấu trừ lương toàn cầu',
+          list: 'Xem danh sách quy tắc khấu trừ lương toàn cầu',
+          upsert: 'Tạo hoặc cập nhật quy tắc khấu trừ lương toàn cầu',
+        },
+      },
       addendum: {
         ai_status: 'Kiểm tra trạng thái AI trước khi rà soát phụ lục hợp đồng',
         check: {

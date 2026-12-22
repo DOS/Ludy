@@ -1027,7 +1027,7 @@ export const employeeErase = defineCommand({
       'updated_at',
     ]),
     tableWrite(hrManifest.tables, 'ludy_hr', 'commission_plan', ['active', 'note', 'updated_at']),
-    tableWrite(hrManifest.tables, 'ludy_hr', 'global_deduction_rule', ['active', 'note', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'global_deduction_rule', ['label', 'active', 'note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'commission_statement_line', [
       'status',
       'source_order_number',
@@ -1950,10 +1950,9 @@ export const employeeErase = defineCommand({
       .execute();
     await ctx.trx
       .updateTable('ludy_hr.global_deduction_rule')
-      .set({ active: false, note: null, updated_at: ctx.now })
+      .set({ label: 'Erased deduction rule', active: false, note: null, updated_at: ctx.now })
       .where('org_id', '=', ctx.orgId)
       .where('employee_id', '=', input.employeeId)
-      .where((eb) => eb.or([eb('active', '=', true), eb('note', 'is not', null)]))
       .execute();
     const { rows } = await sql<{ n: number }>`SELECT ludy_kernel.subject_key_shred(ARRAY[${subjectOf(input.employeeId)}]::text[]) AS n`.execute(ctx.trx);
     const shreddedKeys = Number(rows[0]?.n ?? 0);

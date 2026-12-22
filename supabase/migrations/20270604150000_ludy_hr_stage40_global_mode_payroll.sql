@@ -358,26 +358,27 @@ ALTER TABLE ludy_hr.contractor_payout
 ALTER TABLE ludy_hr.contractor_payout DROP CONSTRAINT IF EXISTS contractor_payout_gross_amount_scale_ck;
 ALTER TABLE ludy_hr.contractor_payout
   ADD CONSTRAINT contractor_payout_gross_amount_scale_ck CHECK (
-    gross_amount BETWEEN 0 AND 99999999999999.9999 AND pg_catalog.scale(gross_amount) <= 4
+    gross_amount BETWEEN 0 AND 999999999999999.9999 AND pg_catalog.scale(gross_amount) <= 4
   ) NOT VALID;
 ALTER TABLE ludy_hr.contractor_payout VALIDATE CONSTRAINT contractor_payout_gross_amount_scale_ck;
 
 ALTER TABLE ludy_hr.contractor_payout DROP CONSTRAINT IF EXISTS contractor_payout_pit_amount_scale_ck;
 ALTER TABLE ludy_hr.contractor_payout
   ADD CONSTRAINT contractor_payout_pit_amount_scale_ck CHECK (
-    pit_amount BETWEEN 0 AND 99999999999999.9999 AND pg_catalog.scale(pit_amount) <= 4
+    pit_amount BETWEEN 0 AND 999999999999999.9999 AND pg_catalog.scale(pit_amount) <= 4
   ) NOT VALID;
 ALTER TABLE ludy_hr.contractor_payout VALIDATE CONSTRAINT contractor_payout_pit_amount_scale_ck;
 
 ALTER TABLE ludy_hr.contractor_payout DROP CONSTRAINT IF EXISTS contractor_payout_net_amount_scale_ck;
 ALTER TABLE ludy_hr.contractor_payout
   ADD CONSTRAINT contractor_payout_net_amount_scale_ck CHECK (
-    net_amount BETWEEN 0 AND 99999999999999.9999 AND pg_catalog.scale(net_amount) <= 4
+    net_amount BETWEEN 0 AND 999999999999999.9999 AND pg_catalog.scale(net_amount) <= 4
   ) NOT VALID;
 ALTER TABLE ludy_hr.contractor_payout VALIDATE CONSTRAINT contractor_payout_net_amount_scale_ck;
 
 -- Replace the VN-only pit_rate check (0, 0.1, 0.2) with a localization_pack-aware check
 -- keeping (0, 0.1, 0.2) strictly enforced for 'vn' while allowing [0, 1] for 'global' payouts.
+ALTER TABLE ludy_hr.contractor_payout DROP CONSTRAINT IF EXISTS contractor_payout_pit_rate_check;
 DO $$
 DECLARE
   v_con name;
@@ -388,7 +389,7 @@ BEGIN
     WHERE c.conrelid = 'ludy_hr.contractor_payout'::pg_catalog.regclass
       AND c.contype = 'c'
       AND c.conname <> 'contractor_payout_pit_rate_ck'
-      AND pg_catalog.pg_get_constraintdef(c.oid) ~* '\bpit_rate\b'
+      AND pg_catalog.pg_get_constraintdef(c.oid) ~* '\ypit_rate\y'
   LOOP
     EXECUTE pg_catalog.format('ALTER TABLE ludy_hr.contractor_payout DROP CONSTRAINT IF EXISTS %I', v_con);
   END LOOP;
@@ -648,7 +649,12 @@ BEGIN
     RETURN NULL;
   END IF;
   -- A run that is not approved is not posted: its status and no figure.
+  -- Preserve the exact legacy JSON keys for vn/VND runs (invariant suite parity), and include
+  -- currency + localizationPack for global or non-VND runs.
   IF v_run.status IS DISTINCT FROM 'approved' THEN
+    IF v_run.localization_pack = 'vn' AND v_run.currency = 'VND' THEN
+      RETURN pg_catalog.jsonb_build_object('runId', v_run.id, 'status', v_run.status);
+    END IF;
     RETURN pg_catalog.jsonb_build_object(
       'runId', v_run.id,
       'status', v_run.status,
@@ -722,6 +728,17 @@ BEGIN
      ) g)
   INTO v_counts, v_groups
   FROM ln;
+  IF v_run.localization_pack = 'vn' AND v_run.currency = 'VND' THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'runId', v_run.id,
+      'legalEntityId', v_run.legal_entity_id,
+      'month', v_run.month,
+      'status', v_run.status,
+      'approvedBy', v_run.approved_by,
+      'approvalTotals', v_run.approval_totals,
+      'counts', v_counts,
+      'groups', v_groups);
+  END IF;
   RETURN pg_catalog.jsonb_build_object(
     'runId', v_run.id,
     'legalEntityId', v_run.legal_entity_id,

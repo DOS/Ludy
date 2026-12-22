@@ -1343,15 +1343,15 @@ async function assertVnPayrollPack(ctx: Ctx): Promise<{ base_currency: string; l
     .selectFrom('ludy_kernel.tenant')
     .select(['base_currency', 'localization_pack'])
     .where('org_id', '=', ctx.orgId)
-    .executeTakeFirstOrThrow();
-  if (tenant.localization_pack === 'global') {
+    .executeTakeFirst();
+  if (tenant?.localization_pack === 'global') {
     throw new DomainError(
       'HR_GLOBAL_PAYROLL_NOT_ENABLED',
       422,
       'Bảng lương chế độ toàn cầu chưa hỗ trợ mở, tính lại hoặc duyệt kỳ lương trong giai đoạn này; sẽ bật sau khi hoàn tất S40-2',
     );
   }
-  return tenant;
+  return tenant ?? { base_currency: 'VND', localization_pack: 'vn' };
 }
 
 export const runOpen = defineCommand({

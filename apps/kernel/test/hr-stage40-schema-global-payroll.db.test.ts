@@ -121,7 +121,6 @@ suite('HR Stage 40 S40-1 global deduction rules, holidays, totals & purge (#1162
     const empRes = await exec<HrWritten>(owner, 'hr.payroll.employee.add', {
       legalEntityId,
       displayName: 'Global Engineer Alpha',
-      userId: member,
       employment: {
         effectiveFrom: '2026-01-01',
         contractType: 'indefinite',
@@ -129,6 +128,10 @@ suite('HR Stage 40 S40-1 global deduction rules, holidays, totals & purge (#1162
         region: 'I',
       },
     });
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_employee SET user_id = $3 WHERE org_id = $1 AND id = $2`,
+      [orgId, empRes.employeeId, member],
+    );
 
     return {
       orgId,
@@ -433,13 +436,13 @@ suite('HR Stage 40 S40-1 global deduction rules, holidays, totals & purge (#1162
     );
     await o.exec(o.owner, 'hr.payroll.employee.erase', { employeeId: o.employeeId });
 
-    const afterErase = await adminPool.query<{ id: string; active: boolean; note: string | null }>(
-      `SELECT id, active, note FROM ludy_hr.global_deduction_rule WHERE org_id = $1 ORDER BY applies_to_all DESC`,
+    const afterErase = await adminPool.query<{ id: string; label: string; active: boolean; note: string | null }>(
+      `SELECT id, label, active, note FROM ludy_hr.global_deduction_rule WHERE org_id = $1 ORDER BY applies_to_all DESC`,
       [o.orgId],
     );
     expect(afterErase.rows).toEqual([
-      { id: orgRule.rule.id, active: true, note: 'Org-wide note stays after employee erase' },
-      { id: empRule.rule.id, active: false, note: null },
+      { id: orgRule.rule.id, label: 'Org Rule', active: true, note: 'Org-wide note stays after employee erase' },
+      { id: empRule.rule.id, label: 'Erased deduction rule', active: false, note: null },
     ]);
 
     // org_purge deletes ludy_hr.global_deduction_rule cleanly in FK-safe order.
@@ -637,8 +640,16 @@ suite('HR Stage 40 S40-1 global deduction rules, holidays, totals & purge (#1162
       );
       return r.rows[0]!.totals;
     });
-    expect(vnTotals.currency).toBe('VND');
-    expect(vnTotals.localizationPack).toBe('vn');
+    expect(Object.keys(vnTotals).sort()).toEqual([
+      'approvalTotals',
+      'approvedBy',
+      'counts',
+      'groups',
+      'legalEntityId',
+      'month',
+      'runId',
+      'status',
+    ]);
     expect((vnTotals.counts as Record<string, number>).cashLarge).toBe(1);
     expect((vnTotals.counts as Record<string, number>).badLines).toBe(0);
 

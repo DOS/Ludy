@@ -17,37 +17,19 @@ import {
   type PayrollDeduction,
 } from './calculator.ts';
 
+import {
+  ISO_CURRENCY_CODE_LENGTH,
+  PAYROLL_CURRENCY_MINOR_UNITS,
+} from './rules/currencies.ts';
+
+export { PAYROLL_CURRENCY_MINOR_UNITS };
+
 type DecimalValue = ReturnType<typeof money>;
 
-const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
 const PERCENT_SCALE = money('100');
 const ZERO = money('0');
 const DEFAULT_HOURS_PER_DAY = money('8');
-
-/**
- * ISO 4217 minor units matching `CURRENCY_MINOR_UNITS` in `@ludy/kernel-contract`
- * and `ludy_kernel.currency` (#963, #11155, #11393).
- */
-export const PAYROLL_CURRENCY_MINOR_UNITS: Readonly<Record<string, number>> = {
-  VND: 0,
-  JPY: 0,
-  KRW: 0,
-  USD: 2,
-  EUR: 2,
-  GBP: 2,
-  CNY: 2,
-  SGD: 2,
-  THB: 2,
-  AUD: 2,
-  CAD: 2,
-  HKD: 2,
-  AED: 2,
-  NZD: 2,
-  INR: 2,
-  KWD: 3,
-  BHD: 3,
-  CLF: 4,
-};
 
 export const GLOBAL_DEDUCTION_RULE_KINDS = [
   'withholding_tax',
@@ -131,7 +113,11 @@ function invalid(what: string): PayrollRefusedError {
 
 export function normalizePayrollCurrency(currency: string): string {
   const code = currency.trim().toUpperCase();
-  if (!/^[A-Z]{3}$/.test(code) || PAYROLL_CURRENCY_MINOR_UNITS[code] === undefined) {
+  if (
+    code.length !== ISO_CURRENCY_CODE_LENGTH ||
+    !/^[A-Z]+$/.test(code) ||
+    PAYROLL_CURRENCY_MINOR_UNITS[code] === undefined
+  ) {
     throw invalid(`unsupported ISO 4217 currency ${currency}`);
   }
   return code;
@@ -190,7 +176,7 @@ export function calculateGlobalPayroll(
   inputs: GlobalPayrollMonthInputs,
   deductionRules: readonly GlobalDeductionRuleInput[] = [],
 ): GlobalPayrollCalculation {
-  if (!MONTH_RE.test(inputs.month)) throw invalid(`month must be YYYY-MM: ${inputs.month}`);
+  if (!MONTH.test(inputs.month)) throw invalid(`month must be YYYY-MM: ${inputs.month}`);
   const currency = normalizePayrollCurrency(inputs.currency);
   const minorUnits = PAYROLL_CURRENCY_MINOR_UNITS[currency]!;
   const round = (v: DecimalValue): DecimalValue => roundPayrollAmount(v, minorUnits);

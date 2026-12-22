@@ -2,6 +2,7 @@
 // Stage 16 (S16-2, #7407): Deterministic contractor PIT withholding (TT111/2013 Art. 25)
 // and TT133 / TT99 accounting maps for CTV, freelancer, and seasonal contractor payouts.
 import { Decimal, money, toMoney } from '../money.ts';
+import { CONTRACTOR_PIT_RATE_DECIMALS } from './rules/currencies.ts';
 import {
   formatPayrollAmount,
   normalizePayrollCurrency,
@@ -163,7 +164,10 @@ export function computeGlobalContractorPayout(input: GlobalContractorPayoutInput
     }
     pitRate = pitAmount.isZero()
       ? CONTRACTOR_PIT_RATE_ZERO
-      : pitAmount.div(gross).toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4);
+      : pitAmount
+          .div(gross)
+          .toDecimalPlaces(CONTRACTOR_PIT_RATE_DECIMALS, Decimal.ROUND_HALF_UP)
+          .toFixed(CONTRACTOR_PIT_RATE_DECIMALS);
   } else if (mode === 'pct_of_gross') {
     if (
       input.withholdingRatePct === undefined ||
@@ -177,7 +181,10 @@ export function computeGlobalContractorPayout(input: GlobalContractorPayoutInput
       throw new Error(`withholdingRatePct must be between 0 and 100: ${input.withholdingRatePct}`);
     }
     pitAmount = roundPayrollAmount(gross.times(ratePct).div(100), minorUnits);
-    pitRate = ratePct.div(100).toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4);
+    pitRate = ratePct
+      .div(100)
+      .toDecimalPlaces(CONTRACTOR_PIT_RATE_DECIMALS, Decimal.ROUND_HALF_UP)
+      .toFixed(CONTRACTOR_PIT_RATE_DECIMALS);
   } else if (mode !== 'none') {
     throw new Error(`unknown global contractor withholdingMode: ${String(mode)}`);
   }

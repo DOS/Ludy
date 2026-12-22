@@ -114,6 +114,24 @@ async function loadLockedPayout(ctx: CommandContext, payoutId: string) {
 // Commands
 // ---------------------------------------------------------------------------
 
+async function assertVnContractorPack(
+  ctx: CommandContext,
+): Promise<{ base_currency: string; localization_pack: 'vn' | 'global' }> {
+  const tenant = await ctx.trx
+    .selectFrom('ludy_kernel.tenant')
+    .select(['base_currency', 'localization_pack'])
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  if (tenant?.localization_pack === 'global') {
+    throw new DomainError(
+      'HR_GLOBAL_PAYROLL_NOT_ENABLED',
+      422,
+      'Chi trả cộng tác viên chế độ toàn cầu chưa hỗ trợ trong giai đoạn này; sẽ bật sau khi hoàn tất S40-2',
+    );
+  }
+  return tenant ?? { base_currency: 'VND', localization_pack: 'vn' };
+}
+
 export const contractorPayoutCreate = defineCommand({
   name: 'hr.contractor.payout.create',
   input: zHrContractorPayoutCreate,
@@ -124,18 +142,7 @@ export const contractorPayoutCreate = defineCommand({
   writes: [tableWrite(hrManifest.tables, 'ludy_hr', 'contractor_payout', PAYOUT_CREATE_COLUMNS)],
   handler: async (ctx, input): Promise<HrContractorPayoutWriteResult> => {
     const userId = userOf(ctx.actor);
-    const tenant = await ctx.trx
-      .selectFrom('ludy_kernel.tenant')
-      .select(['base_currency', 'localization_pack'])
-      .where('org_id', '=', ctx.orgId)
-      .executeTakeFirstOrThrow();
-    if (tenant.localization_pack === 'global') {
-      throw new DomainError(
-        'HR_GLOBAL_PAYROLL_NOT_ENABLED',
-        422,
-        'Chi trả cộng tác viên chế độ toàn cầu chưa hỗ trợ trong giai đoạn này; sẽ bật sau khi hoàn tất S40-2',
-      );
-    }
+    const tenant = await assertVnContractorPack(ctx);
     await lockContractorErasure(ctx.trx, ctx.orgId, input.contractorId);
     const contractor = await loadContractorForWrite(ctx, input.contractorId);
     if (contractor.status !== 'active') {
@@ -265,6 +272,7 @@ export const contractorPayoutApprove = defineCommand({
       );
     }
     const userId = userOf(ctx.actor);
+    await assertVnContractorPack(ctx);
     const payout = await loadLockedPayout(ctx, input.payoutId);
     if (payout.status !== 'draft') {
       throw invalidPayoutState('Chỉ duyệt được khoản chi trả cộng tác viên đang ở trạng thái nháp');
@@ -321,6 +329,7 @@ export const contractorPayoutMarkPaid = defineCommand({
     ]),
   ],
   handler: async (ctx, input): Promise<HrContractorPayoutWriteResult> => {
+    await assertVnContractorPack(ctx);
     const payout = await loadLockedPayout(ctx, input.payoutId);
     if (payout.status !== 'approved') {
       throw invalidPayoutState('Chỉ đánh dấu đã chi cho khoản chi trả cộng tác viên đã được duyệt');

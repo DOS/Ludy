@@ -47994,6 +47994,13 @@ export const en = {
       },
     },
     hr: {
+      globalDeduction: {
+        rule: {
+          archive: 'Archive a global payroll deduction rule',
+          list: 'List global payroll deduction rules',
+          upsert: 'Create or update a global payroll deduction rule',
+        },
+      },
       addendum: {
         ai_status: 'Check AI availability before reviewing a contract addendum',
         check: {
