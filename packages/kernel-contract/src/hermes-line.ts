@@ -11,32 +11,34 @@ const CONTROL_AND_FORMAT: Ranges = [
   [0x200b, 0x200f], [0x202a, 0x202e], [0x2060, 0x206f], [0xfeff, 0xfeff], [0xfff9, 0xfffb], [0x110bd, 0x110bd], [0x110cd, 0x110cd], [0x13430, 0x1343f],
   [0x1bca0, 0x1bca3], [0x1d173, 0x1d17a], [0xe0000, 0xe007f],
 ];
-// Fillers, lone surrogates and the variation selectors that are no emoji presentation.
+// Fillers, lone surrogates and variation selectors.
 const FILLERS: Ranges = [
-  [0x34f, 0x34f], [0x115f, 0x1160], [0x180b, 0x180f], [0x2800, 0x2800], [0x3164, 0x3164], [0xd800, 0xdfff], [0xfe00, 0xfe0d], [0xffa0, 0xffa0], [0xe0100, 0xe01ef],
+  [0x34f, 0x34f], [0x115f, 0x1160], [0x180b, 0x180f], [0x2800, 0x2800], [0x3164, 0x3164], [0xd800, 0xdfff], [0xfe00, 0xfe0f], [0xffa0, 0xffa0], [0xe0100, 0xe01ef],
 ];
 const within = (code: number, ranges: Ranges): boolean => ranges.some(([from, to]) => code >= from && code <= to);
 
 /**
- * `value` as one plain line; '' when it is not a string or nothing visible is left. `invisible` says what a control or format character becomes: 'drop' joins what it split, so a hidden phone
- * number reads as one; 'space' keeps the digest's text, and so its `factsKey`, the same as the mobile card writes it, emoji presentation selectors (U+FE0E, U+FE0F) included.
+ * `value` as one plain line; '' when it is not a string or nothing visible is left. 'drop' removes control, format and filler characters, so a hidden phone number reads as one, and writes NFC.
+ * 'space' is the digest's rule and changes nothing else: control and format characters become a space, fillers stay and there is no NFC, because the mobile card builds the same lines itself
+ * (`flattenDigestText`) and its `factsKey` must match byte for byte.
  */
 export function hermesLine(value: unknown, invisible: 'drop' | 'space' = 'drop'): string {
   if (typeof value !== 'string') return '';
+  const drop = invisible === 'drop';
   let out = '';
   let gap = false;
   // for..of walks code points: a surrogate pair arrives whole, so a code in D800 to DFFF is a lone surrogate.
   for (const char of value) {
     const code = char.codePointAt(0) as number;
     const hidden = within(code, CONTROL_AND_FORMAT);
-    if (SPACES.has(code) || (code >= 0x2000 && code <= 0x200a) || (hidden && invisible === 'space')) {
+    if (SPACES.has(code) || (code >= 0x2000 && code <= 0x200a) || (hidden && !drop)) {
       gap = out !== '';
       continue;
     }
-    if (hidden || within(code, FILLERS) || (invisible === 'drop' && (code === 0xfe0e || code === 0xfe0f))) continue;
+    if (drop && (hidden || within(code, FILLERS))) continue;
     if (gap) out += ' ';
     gap = false;
     out += char;
   }
-  return out.normalize('NFC');
+  return drop ? out.normalize('NFC') : out;
 }

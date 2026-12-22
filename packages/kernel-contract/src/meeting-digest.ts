@@ -89,7 +89,7 @@ const TEXT_CHARS = 300;
 // Cut by code points, so a surrogate pair is never split.
 const flat = (value: unknown, max: number): string => {
   if (!Number.isFinite(max) || max < 1) return '';
-  return Array.from(hermesLine(value, 'space')).slice(0, max).join('').trimEnd();
+  return Array.from(hermesLine(value, 'space')).slice(0, max).join('');
 };
 const STATUS_TEXT: Record<string, string> = { todo: 'to do', in_progress: 'in progress', waiting: 'waiting', in_review: 'in review' };
 const listOf = <T>(value: readonly T[]): readonly T[] => (Array.isArray(value) ? value : []);

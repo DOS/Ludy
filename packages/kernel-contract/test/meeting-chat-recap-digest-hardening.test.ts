@@ -23,7 +23,8 @@ describe('hermesLine', () => {
     expect(hermesLine(' a\u200bb\u00ad\u034f\u3164\ufe0f\u{e0041}\ud800c\r\n\u2028 d\u0000 ')).toBe('abc d');
     expect(hermesLine('e\u0301')).toBe('\u00e9');
     expect(hermesLine(7)).toBe('');
-    expect(hermesLine('a\u200bb \u2764\ufe0f', 'space')).toBe('a b \u2764\ufe0f');
+    // The digest rule matches the mobile card: no NFC, fillers and selectors kept.
+    expect(hermesLine('a\u200bb e\u0301\u3164 \u2764\ufe0f', 'space')).toBe('a b e\u0301\u3164 \u2764\ufe0f');
   });
 });
 
@@ -51,7 +52,7 @@ describe('chatRecapLines', () => {
 
 describe('digestLines', () => {
   it('cleans each fact, keeps the number of a blank one so the cards agree, and skips a row that is no record', () => {
-    const lines = digestLines(facts(['\u200b', 'Chốt\u3164 giá', 4], [null, item('Gửi báo giá')]));
+    const lines = digestLines(facts(['\u200b', 'Chốt\u200b giá', 4], [null, item('Gửi báo giá')]));
     expect(lines.map((l) => [l.n, l.text])).toEqual([
       [1, ''],
       [2, 'Chốt giá'],
@@ -63,6 +64,10 @@ describe('digestLines', () => {
   it('writes an unknown or prototype status as plain text and no day for a bad date', () => {
     const [line] = digestLines(facts([], [item('Việc', { taskStatus: 'constructor', due: 'not a date' })]));
     expect(line?.text).toBe('Việc (not given to anyone yet; status: constructor)');
+  });
+
+  it('keeps the space at the cut, as the mobile card does', () => {
+    expect(digestLines(facts([`${'a'.repeat(299)} b`], []))[0]?.text).toBe(`${'a'.repeat(299)} `);
   });
 
   it('survives malformed facts and stops at the cap', () => {
