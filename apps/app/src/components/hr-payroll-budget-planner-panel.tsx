@@ -167,7 +167,10 @@ export function buildAnnualOrgBudgetUpsertInput(params: {
     : targetPct || existing?.targetPayrollPctOfRevenue || '';
 
   const hasFullRatio = effectiveMonthlyRev !== '' && effectiveTargetPct !== '';
-  const deriveFromRatio = (targetRevEdited || targetPctEdited) && !manualCapEdited && hasFullRatio;
+  const deriveFromRatio =
+    (targetRevEdited || targetPctEdited || (manualCapEdited && manualCap === '')) &&
+    (!manualCapEdited || manualCap === '') &&
+    hasFullRatio;
 
   let sourceKind: 'manual_cap' | 'target_revenue_pct';
   let monthlyCapDecimal: ReturnType<typeof money>;
@@ -904,16 +907,20 @@ export function HrPayrollBudgetPlannerPanel({
   const revenueInputValid = !hasRevenueInput || (cleanRevenue !== '' && NON_NEGATIVE_MONEY_RE.test(cleanRevenue));
   const pctInputValid = !hasPctInput || cleanPct !== '';
   const manualCapInputValid = !hasManualCapInput || (cleanManualCap !== '' && NON_NEGATIVE_MONEY_RE.test(cleanManualCap));
+  const hasValidCapSource =
+    hasManualCapInput ||
+    (hasRevenueInput && hasPctInput) ||
+    (Boolean(existingAnnualOrgPlan) && !manualCapEdited);
   const canSaveCap =
     plansReady &&
     revenueInputValid &&
     pctInputValid &&
     manualCapInputValid &&
-    (hasManualCapInput || (hasRevenueInput && hasPctInput) || Boolean(existingAnnualOrgPlan));
+    hasValidCapSource;
 
   const derivedMonthlyCapPreview =
-    (targetRevEdited || targetPctEdited) &&
-    !manualCapEdited &&
+    (targetRevEdited || targetPctEdited || (manualCapEdited && !hasManualCapInput)) &&
+    (!manualCapEdited || !hasManualCapInput) &&
     revenueInputValid &&
     pctInputValid &&
     cleanRevenue !== '' &&

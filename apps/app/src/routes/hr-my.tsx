@@ -784,13 +784,15 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
 
       {profile && !linked && !effectiveManagesTeam && managesBranch && (
         <div className="space-y-6">
-          <HrHeadcountQuotaStrip
-            key={`headcount-branch-${slug || 'default'}`}
-            id="hr-my-headcount-quota"
-            enabled={managesBranch}
-            isOwnerOrAdmin={isOrgManagerRole}
-            scrollOnReady={deepLinkedHeadcountSlots}
-          />
+          {!isOrgManagerRole && (
+            <HrHeadcountQuotaStrip
+              key={`headcount-branch-${slug || 'default'}`}
+              id="hr-my-headcount-quota"
+              enabled={managesBranch}
+              isOwnerOrAdmin={false}
+              scrollOnReady={deepLinkedHeadcountSlots}
+            />
+          )}
           <HrStaffExpensesQueue
             key={slug || 'default'}
             mode="branch_self"

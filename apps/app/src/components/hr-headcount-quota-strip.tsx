@@ -309,6 +309,15 @@ export function HrHeadcountQuotaStrip({
   const canSwitchEntities = legalEntityId === undefined && entities.length > 1;
   const data = dataOverride ?? slotsQ.data;
   const queryError = errorOverride ?? slotsQ.error;
+  const selectOptions =
+    canSwitchEntities && data?.legalEntityId && !entities.some((e) => e.id === data.legalEntityId)
+      ? [{ id: data.legalEntityId, name: data.legalEntityId.slice(0, 8) }, ...entities]
+      : entities;
+  const selectedEntityOptionId =
+    (activeEntityId && selectOptions.some((e) => e.id === activeEntityId) ? activeEntityId : '') ||
+    (data?.legalEntityId && selectOptions.some((e) => e.id === data.legalEntityId) ? data.legalEntityId : '') ||
+    selectOptions[0]?.id ||
+    '';
 
   useEffect(() => {
     if (!scrollOnReady || scrolledRef.current || !data || data.slots.length === 0) return;
@@ -372,11 +381,11 @@ export function HrHeadcountQuotaStrip({
               <NativeSelect
                 id={`${id}-entity`}
                 className={PHONE_SELECT}
-                value={activeEntityId || data?.legalEntityId || entities[0]?.id || ''}
+                value={selectedEntityOptionId}
                 onChange={(e) => setSelectedEntityId(e.target.value)}
                 data-testid="hr-headcount-quota-entity-select"
               >
-                {entities.map((entity) => (
+                {selectOptions.map((entity) => (
                   <NativeSelectOption key={entity.id} value={entity.id}>
                     {entity.name}
                   </NativeSelectOption>

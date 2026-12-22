@@ -138,6 +138,8 @@ export function HrHireSimulatorDrawer({
   const [manualCashInput, setManualCashInput] = useState('');
   const [result, setResult] = useState<HrBudgetSimulateHireResult | null>(resultOverride ?? null);
   const simSeqRef = useRef(0);
+  const prevScopeRef = useRef({ legalEntityId, month });
+  const prevInputsRef = useRef<string | null>(null);
 
   useEffect(() => {
     setIncludeUnionFee(defaultIncludeUnionFee);
@@ -155,20 +157,38 @@ export function HrHireSimulatorDrawer({
 
   // Reset entity/month-scoped selectors and stale simulation when scope changes.
   useEffect(() => {
+    const prev = prevScopeRef.current;
+    if (prev.legalEntityId === legalEntityId && prev.month === month) return;
+    prevScopeRef.current = { legalEntityId, month };
     simSeqRef.current += 1;
     setDepartmentId('');
     setWorkLocationId('');
-    if (resultOverride === undefined) {
-      setResult(null);
-    }
-  }, [legalEntityId, month, resultOverride]);
+    setResult(null);
+  }, [legalEntityId, month]);
 
   // Clear previous simulation output whenever any input changes so stale figures never sit under edited inputs.
   useEffect(() => {
-    if (resultOverride === undefined) {
-      simSeqRef.current += 1;
-      setResult(null);
+    const sig = JSON.stringify([
+      grossInput,
+      countInput,
+      region,
+      insured,
+      isForeign,
+      includeUnionFee,
+      includeTetAccrual,
+      departmentId,
+      workLocationId,
+      otherBurnInput,
+      manualCashInput,
+    ]);
+    if (prevInputsRef.current === null) {
+      prevInputsRef.current = sig;
+      return;
     }
+    if (prevInputsRef.current === sig) return;
+    prevInputsRef.current = sig;
+    simSeqRef.current += 1;
+    setResult(null);
   }, [
     grossInput,
     countInput,
@@ -181,7 +201,6 @@ export function HrHireSimulatorDrawer({
     workLocationId,
     otherBurnInput,
     manualCashInput,
-    resultOverride,
   ]);
 
   const normalizedGross = normalizeBudgetMoneyInput(grossInput, locale);
@@ -235,8 +254,7 @@ export function HrHireSimulatorDrawer({
     simulateMut.mutate();
   };
 
-  const activeResult = resultOverride ?? result;
-  const sim = activeResult?.simulation ?? null;
+  const sim = result?.simulation ?? null;
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
