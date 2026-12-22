@@ -94,6 +94,7 @@ export type BudgetLineImportRowErrorKey =
   | 'invalidQuantity'
   | 'invalidUnitRate'
   | 'invalidAmount'
+  | 'ambiguousNumber'
   | 'amountRequired'
   | 'invalidThreshold'
   | 'noteTooLong';
@@ -259,6 +260,14 @@ export function resolveImportCategory(
   const mapped = CATEGORY_ALIASES[normalized];
   if (mapped) return { category: mapped, valid: true };
   return { category: fallbackCategory, valid: false };
+}
+
+const AMBIGUOUS_SINGLE_GROUP_RE = /^[1-9]\d{0,2}[.,]\d{3}$/;
+
+export function isAmbiguousMoneyText(raw: string, isCanonicalNumber = false): boolean {
+  if (isCanonicalNumber) return false;
+  const compact = raw.trim().replace(/\s+/g, '');
+  return AMBIGUOUS_SINGLE_GROUP_RE.test(compact);
 }
 
 /**
@@ -484,11 +493,19 @@ export function parseBudgetLineImportMatrix(
       qtyRead.cell.isCanonicalNumber === true,
     );
     const rateRead = readCell(row, 'plannedUnitRate');
+    const rateAmbiguous = isAmbiguousMoneyText(
+      rateRead.cell.value,
+      rateRead.cell.isCanonicalNumber === true,
+    );
     const plannedUnitRate = normalizeImportNumericString(
       rateRead.cell.value,
       rateRead.cell.isCanonicalNumber === true,
     );
     const amountRead = readCell(row, 'plannedAmount');
+    const amountAmbiguous = isAmbiguousMoneyText(
+      amountRead.cell.value,
+      amountRead.cell.isCanonicalNumber === true,
+    );
     const plannedAmount = normalizeImportNumericString(
       amountRead.cell.value,
       amountRead.cell.isCanonicalNumber === true,
@@ -533,12 +550,16 @@ export function parseBudgetLineImportMatrix(
       errors.push('invalidQuantity');
     }
 
-    if (plannedUnitRate !== '' && !NON_NEGATIVE_MONEY_4_RE.test(plannedUnitRate)) {
+    if (rateAmbiguous) {
+      errors.push('ambiguousNumber');
+    } else if (plannedUnitRate !== '' && !NON_NEGATIVE_MONEY_4_RE.test(plannedUnitRate)) {
       errors.push('invalidUnitRate');
     }
 
     let resolvedPlannedAmount: string | null = null;
-    if (plannedAmount !== '') {
+    if (amountAmbiguous) {
+      if (!errors.includes('ambiguousNumber')) errors.push('ambiguousNumber');
+    } else if (plannedAmount !== '') {
       if (!NON_NEGATIVE_MONEY_4_RE.test(plannedAmount)) {
         errors.push('invalidAmount');
       } else {
@@ -550,7 +571,11 @@ export function parseBudgetLineImportMatrix(
         }
       }
     } else if (plannedQuantity !== '' && plannedUnitRate !== '') {
-      if (POSITIVE_QTY_6_RE.test(plannedQuantity) && NON_NEGATIVE_MONEY_4_RE.test(plannedUnitRate)) {
+      if (
+        !rateAmbiguous &&
+        POSITIVE_QTY_6_RE.test(plannedQuantity) &&
+        NON_NEGATIVE_MONEY_4_RE.test(plannedUnitRate)
+      ) {
         const computed = money(plannedQuantity)
           .mul(money(plannedUnitRate))
           .toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
@@ -822,6 +847,8 @@ function ProjectBudgetLineImportDialogContent({
 
   const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
+    // Reset input immediately so re-selecting the same path after fixing an error still fires onChange.
+    event.target.value = '';
     setReadError(null);
     if (!file) return;
     const mySeq = ++selectionSeqRef.current;

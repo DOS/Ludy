@@ -113,10 +113,27 @@ export function budgetLineBarWidthPct(pct: string | null): string {
   }
 }
 
+const NUMERIC_EXPORT_COL_INDICES = new Set([4, 5, 6, 7, 8, 9]);
+const SAFE_SIGNED_DECIMAL_RE = /^-?\d+(?:\.\d+)?$/;
+
 export function neutralizeSpreadsheetCell(raw: string): string {
   const needsNeutralize =
     FORMULA_INJECTION_PREFIX.test(raw) || FORMULA_INJECTION_PREFIX.test(raw.trimStart());
   return needsNeutralize ? `'${raw}` : raw;
+}
+
+function sanitizeExportCellForXlsx(raw: string, colIndex: number, isHeaderRow: boolean): string {
+  if (!isHeaderRow && NUMERIC_EXPORT_COL_INDICES.has(colIndex) && SAFE_SIGNED_DECIMAL_RE.test(raw)) {
+    return raw;
+  }
+  return neutralizeSpreadsheetCell(raw);
+}
+
+function sanitizeExportCellForCsv(raw: string, colIndex: number, isHeaderRow: boolean): string {
+  if (!isHeaderRow && NUMERIC_EXPORT_COL_INDICES.has(colIndex) && SAFE_SIGNED_DECIMAL_RE.test(raw)) {
+    return raw;
+  }
+  return sanitizeCsvCell(raw);
 }
 
 export interface BudgetLinesExportLabels {
@@ -217,7 +234,9 @@ export function buildBudgetLinesCsv(
   labels: BudgetLinesExportLabels,
 ): string {
   const rows = buildExportRows(summary, labels);
-  const lines = rows.map((row) => row.map(sanitizeCsvCell).join(','));
+  const lines = rows.map((row, rowIdx) =>
+    row.map((cell, colIdx) => sanitizeExportCellForCsv(cell, colIdx, rowIdx === 0)).join(','),
+  );
   return `${CSV_UTF8_BOM}${lines.join('\r\n')}`;
 }
 
@@ -225,7 +244,9 @@ export function buildBudgetLinesXlsx(
   summary: ProjectBudgetLineVarianceSummaryResult,
   labels: BudgetLinesExportLabels,
 ): Uint8Array {
-  const rows = buildExportRows(summary, labels).map((row) => row.map(neutralizeSpreadsheetCell));
+  const rows = buildExportRows(summary, labels).map((row, rowIdx) =>
+    row.map((cell, colIdx) => sanitizeExportCellForXlsx(cell, colIdx, rowIdx === 0)),
+  );
   return writeWorkbook([
     {
       name: labels.sheetName.slice(0, 31) || 'BOQ',
@@ -495,8 +516,11 @@ function ProjectBudgetLineFormDialog({
       const rateChanged = rate !== initial.plannedUnitRate.trim();
       const plannedChanged = planned !== initial.plannedAmount.trim();
       const revisedChanged = revised !== initial.revisedAmount.trim();
+      const clearedPlannedToRecompute = planned === '' && qty !== '' && rate !== '';
       const canRecomputeFromQtyRate =
-        (qtyChanged || rateChanged) && !plannedChanged && qty !== '' && rate !== '';
+        (clearedPlannedToRecompute || ((qtyChanged || rateChanged) && !plannedChanged)) &&
+        qty !== '' &&
+        rate !== '';
 
       const patch: {
         code?: string;
@@ -515,10 +539,15 @@ function ProjectBudgetLineFormDialog({
       if (name !== initial.name.trim()) patch.name = name;
       if (draft.category !== initial.category) patch.category = draft.category;
       if (unit !== initial.unit.trim()) patch.unit = unit === '' ? null : unit;
-      if (qtyChanged) patch.plannedQuantity = qty === '' ? null : qty;
-      if (rateChanged) patch.plannedUnitRate = rate === '' ? null : rate;
-      if (plannedChanged && planned !== '' && !canRecomputeFromQtyRate) {
-        patch.plannedAmount = planned;
+      if (canRecomputeFromQtyRate) {
+        patch.plannedQuantity = qty;
+        patch.plannedUnitRate = rate;
+      } else {
+        if (qtyChanged) patch.plannedQuantity = qty === '' ? null : qty;
+        if (rateChanged) patch.plannedUnitRate = rate === '' ? null : rate;
+        if (plannedChanged && planned !== '') {
+          patch.plannedAmount = planned;
+        }
       }
       if (revisedChanged && revised !== '') {
         patch.revisedAmount = revised;

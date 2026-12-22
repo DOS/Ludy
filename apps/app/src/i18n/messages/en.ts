@@ -36892,6 +36892,7 @@ export const en = {
           invalidQuantity: 'Invalid quantity',
           invalidUnitRate: 'Invalid unit rate',
           invalidAmount: 'Invalid planned amount',
+          ambiguousNumber: 'Ambiguous number (e.g. 500.000): enter plain digits (500000) or two decimals (500.00)',
           amountRequired: 'Amount or Qty x Rate required',
           invalidThreshold: 'Alert % must be 1..200',
           noteTooLong: 'Note exceeds 2000 characters',
@@ -36909,7 +36910,7 @@ export const en = {
         selectedCount: 'Selected {count}/{max}',
         submittingBtn: 'Assigning...',
         confirmBtn: 'Assign {count} item(s)',
-        cappedNotice: 'Showing untagged items from the newest {max} records per cost type. Assign these first to load older items.',
+        cappedNotice: 'Showing untagged items from the newest {max} records per cost type. Older records beyond this window can be tagged directly in their respective section.',
       },
     },
     workOrders: {

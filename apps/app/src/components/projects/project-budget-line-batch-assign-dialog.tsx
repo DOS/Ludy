@@ -83,9 +83,14 @@ function itemSelectionKey(kind: ProjectBudgetLineAssignKind, id: string): string
   return `${kind}:${id}`;
 }
 
-async function fetchPaginatedUntaggedCosts(projectId: string): Promise<UntaggedLoadResult> {
+async function fetchPaginatedUntaggedCosts(
+  projectId: string,
+  activeLineIds: ReadonlySet<string>,
+): Promise<UntaggedLoadResult> {
   const items: UntaggedCostItem[] = [];
   let capped = false;
+  const isUnallocatedLine = (budgetLineId: string | null) =>
+    budgetLineId === null || !activeLineIds.has(budgetLineId);
 
   // 1. Expenses
   for (let page = 0; page < MAX_PAGES_PER_KIND; page += 1) {
@@ -97,7 +102,7 @@ async function fetchPaginatedUntaggedCosts(projectId: string): Promise<UntaggedL
     );
     const rows = Array.isArray(res?.expenses) ? res.expenses : [];
     for (const exp of rows) {
-      if (exp.budgetLineId === null) {
+      if (isUnallocatedLine(exp.budgetLineId)) {
         items.push({
           key: itemSelectionKey('expense', exp.id),
           kind: 'expense',
@@ -124,7 +129,7 @@ async function fetchPaginatedUntaggedCosts(projectId: string): Promise<UntaggedL
     );
     const rows = Array.isArray(res?.items) ? res.items : [];
     for (const mat of rows) {
-      if (mat.budgetLineId === null && mat.status !== 'voided') {
+      if (isUnallocatedLine(mat.budgetLineId) && mat.status !== 'voided') {
         items.push({
           key: itemSelectionKey('material_issue', mat.id),
           kind: 'material_issue',
@@ -151,7 +156,7 @@ async function fetchPaginatedUntaggedCosts(projectId: string): Promise<UntaggedL
     );
     const rows = Array.isArray(res?.items) ? res.items : [];
     for (const wo of rows) {
-      if (wo.budgetLineId === null && OPEN_WORK_ORDER_STATUSES.has(wo.status)) {
+      if (isUnallocatedLine(wo.budgetLineId) && OPEN_WORK_ORDER_STATUSES.has(wo.status)) {
         items.push({
           key: itemSelectionKey('work_order', wo.id),
           kind: 'work_order',
@@ -178,7 +183,7 @@ async function fetchPaginatedUntaggedCosts(projectId: string): Promise<UntaggedL
     );
     const rows = Array.isArray(res?.items) ? res.items : [];
     for (const adv of rows) {
-      if (adv.budgetLineId === null && OPEN_CASH_ADVANCE_STATUSES.has(adv.status)) {
+      if (isUnallocatedLine(adv.budgetLineId) && OPEN_CASH_ADVANCE_STATUSES.has(adv.status)) {
         items.push({
           key: itemSelectionKey('cash_advance', adv.id),
           kind: 'cash_advance',
@@ -274,10 +279,21 @@ function ProjectBudgetLineBatchAssignDialogContent({
     }
   }, [projectId, initialTargetLineId, initialSuggestions]);
 
+  const assignableLineIds = useMemo(
+    () => new Set(assignableLines.map((line) => line.id)),
+    [assignableLines],
+  );
+  const assignableLineKey = useMemo(
+    () => assignableLines.map((line) => line.id).sort().join(','),
+    [assignableLines],
+  );
+
   const untaggedQuery = useQuery<UntaggedLoadResult>({
-    queryKey: ['projects', 'budgetLines', 'batchAssignUntagged', projectId],
-    queryFn: () => fetchPaginatedUntaggedCosts(projectId),
+    queryKey: [...orpc.projects.key(), 'budgetLines', 'batchAssignUntagged', projectId, assignableLineKey],
+    queryFn: () => fetchPaginatedUntaggedCosts(projectId, assignableLineIds),
     enabled: projectId !== '',
+    staleTime: 0,
+    refetchOnMount: 'always',
     retry: false,
   });
 

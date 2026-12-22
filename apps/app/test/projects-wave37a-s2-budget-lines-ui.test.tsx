@@ -302,6 +302,7 @@ const {
 const {
   ProjectBudgetLineImportDialog,
   buildBudgetLineTemplateXlsx,
+  isAmbiguousMoneyText,
   normalizeImportNumericString,
   parseBudgetLineImportMatrix,
   parseDelimitedText,
@@ -695,11 +696,40 @@ describe('Wave 37A Slice 2: ProjectBudgetLinesCard & 5-state variance pills (#11
     expect(rpcState.updateLineCalls[0]?.name).toBe('Dây cáp điện nâng cấp');
     expect('plannedAmount' in (rpcState.updateLineCalls[0] ?? {})).toBe(false);
     expect('revisedAmount' in (rpcState.updateLineCalls[0] ?? {})).toBe(false);
+
+    // Re-open Edit dialog and clear plannedAmount while qty & rate exist: both plannedQuantity and plannedUnitRate must be sent so server recomputes plannedAmount
+    const editBtn2 = container.querySelector(`[data-testid="budget-line-edit-${LINE_1_ID}"]`);
+    expect(editBtn2).not.toBeNull();
+    await act(async () => {
+      editBtn2!.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+      await flushAsync();
+    });
+
+    const plannedInput = container.querySelector('[data-testid="budget-line-planned-amount-input"]');
+    expect(plannedInput).not.toBeNull();
+    await act(async () => {
+      plannedInput!.value = '';
+      plannedInput!.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+      plannedInput!.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+      await flushAsync();
+    });
+
+    const form2 = container.querySelector('[data-testid="budget-line-form-dialog"] form');
+    expect(form2).not.toBeNull();
+    await act(async () => {
+      form2!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await flushAsync();
+    });
+
+    expect(rpcState.updateLineCalls).toHaveLength(2);
+    expect(rpcState.updateLineCalls[1]?.plannedQuantity).toBe('10');
+    expect(rpcState.updateLineCalls[1]?.plannedUnitRate).toBe('1000000.0000');
+    expect('plannedAmount' in (rpcState.updateLineCalls[1] ?? {})).toBe(false);
   });
 });
 
 describe('Wave 37A Slice 2: Formula-safe CSV & XLSX Export (#11827)', () => {
-  it('neutralizes = + - @ \\t \\r formula prefixes in both CSV (with UTF-8 BOM) and XLSX round-trip', async () => {
+  it('neutralizes = + - @ \\t \\r formula prefixes in text cells while keeping signed numeric amounts parseable in CSV and XLSX', async () => {
     expect(neutralizeSpreadsheetCell('=SUM(A1:A5)')).toBe("'=SUM(A1:A5)");
     expect(neutralizeSpreadsheetCell('+1+2')).toBe("'+1+2");
     expect(neutralizeSpreadsheetCell('-500000.0000')).toBe("'-500000.0000");
@@ -713,6 +743,7 @@ describe('Wave 37A Slice 2: Formula-safe CSV & XLSX Export (#11827)', () => {
       id: LINE_1_ID,
       code: '=HYPERLINK("http://evil")',
       name: '+CMD("calc")',
+      unit: '-1+1',
       note: '@IMPORTXML("http://evil")',
       remainingAmount: '-250000.0000',
     });
@@ -743,7 +774,10 @@ describe('Wave 37A Slice 2: Formula-safe CSV & XLSX Export (#11827)', () => {
     expect(csv.startsWith('\uFEFF')).toBe(true);
     expect(csv).toContain('"\'=HYPERLINK(""http://evil"")"');
     expect(csv).toContain("'+CMD");
-    expect(csv).toContain("'-250000.0000");
+    expect(csv).toContain("'-1+1");
+    // System-generated signed decimal in numeric col 8 remains a clean number
+    expect(csv).toContain(',-250000.0000,');
+    expect(csv).not.toContain("'-250000.0000");
 
     const xlsxBytes = buildBudgetLinesXlsx(summary, labels);
     const parsedBack = await readFirstSheet(xlsxBytes, { refuseMacros: true, refuseFormulas: true });
@@ -751,7 +785,8 @@ describe('Wave 37A Slice 2: Formula-safe CSV & XLSX Export (#11827)', () => {
     expect(matrix[0]?.[0]).toBe('Code');
     expect(matrix[1]?.[0]).toBe("'=HYPERLINK(\"http://evil\")");
     expect(matrix[1]?.[1]).toBe("'+CMD(\"calc\")");
-    expect(matrix[1]?.[8]).toBe("'-250000.0000");
+    expect(matrix[1]?.[3]).toBe("'-1+1");
+    expect(matrix[1]?.[8]).toBe('-250000.0000');
     expect(matrix[1]?.[11]).toBe("'@IMPORTXML(\"http://evil\")");
   });
 });
@@ -766,6 +801,24 @@ describe('Wave 37A Slice 2: ProjectBudgetLineImportDialog & Client-Side XLSX Gua
     expect(normalizeImportNumericString('1.500.000', false)).toBe('1500000');
     expect(normalizeImportNumericString('12,500,000', false)).toBe('12500000');
     expect(normalizeImportNumericString('500.000,25', false)).toBe('500000.25');
+
+    // Ambiguous pasted/CSV single-group money strings (500.000 / 500,000) are rejected rather than silently mis-scaled 1000x
+    expect(isAmbiguousMoneyText('500.000', false)).toBe(true);
+    expect(isAmbiguousMoneyText('500,000', false)).toBe(true);
+    expect(isAmbiguousMoneyText('500.000', true)).toBe(false);
+    expect(isAmbiguousMoneyText('0.500', false)).toBe(false);
+    expect(isAmbiguousMoneyText('1.500.000', false)).toBe(false);
+
+    const ambiguousTsv = [
+      'Code\tLine name\tQuantity\tUnit rate\tPlanned amount',
+      'BOQ-AMB1\tSingle dot money\t\t\t500.000',
+      'BOQ-AMB2\tSingle comma rate\t1.125\t500,000\t',
+    ].join('\n');
+    const ambiguousRows = parseBudgetLineImportMatrix(parseDelimitedText(ambiguousTsv));
+    expect(ambiguousRows).toHaveLength(2);
+    expect(ambiguousRows[0]?.errors).toContain('ambiguousNumber');
+    expect(ambiguousRows[1]?.errors).toContain('ambiguousNumber');
+    expect(ambiguousRows[1]?.errors).not.toContain('invalidQuantity');
 
     // Vietnamese headers including "Dự toán gốc" & "Cảnh báo %" + "Công tác / Di chuyển"
     const tsv = [

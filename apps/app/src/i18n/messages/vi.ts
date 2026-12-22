@@ -36916,6 +36916,7 @@ export const vi = {
           invalidQuantity: 'Khối lượng không hợp lệ',
           invalidUnitRate: 'Đơn giá không hợp lệ',
           invalidAmount: 'Giá trị dự toán không hợp lệ',
+          ambiguousNumber: 'Số tiền mơ hồ (VD: 500.000): hãy nhập số liền (500000) hoặc đủ phần thập phân (500.00)',
           amountRequired: 'Cần nhập giá trị hoặc Khối lượng x Đơn giá',
           invalidThreshold: 'Ngưỡng cảnh báo phải từ 1 đến 200',
           noteTooLong: 'Ghi chú vượt quá 2000 ký tự',
@@ -36933,7 +36934,7 @@ export const vi = {
         selectedCount: 'Đã chọn {count}/{max}',
         submittingBtn: 'Đang gán...',
         confirmBtn: 'Gán {count} mục',
-        cappedNotice: 'Đang hiển thị các mục chưa phân loại trong {max} bản ghi mới nhất của mỗi loại chi phí. Hãy gán đợt này trước để tải tiếp các mục cũ hơn.',
+        cappedNotice: 'Đang hiển thị các mục chưa phân loại trong {max} bản ghi mới nhất của mỗi loại chi phí. Các bản ghi cũ hơn có thể được gắn trực tiếp tại từng mục tương ứng.',
       },
     },
     workOrders: {
