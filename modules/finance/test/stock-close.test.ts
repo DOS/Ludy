@@ -674,4 +674,85 @@ describe('the cost of a closed month', () => {
     expect(emptyFifoShortfallVoid.unpriced).toEqual([]);
     expect(emptyFifoShortfallVoid.lines).toEqual([]);
   });
+
+  it('posts exact cumulative cost via closeMonth for multi-step partial closed-period FIFO returns across VND, USD, and KWD (#11832)', () => {
+    // 2-unit closed-period FIFO issue costing 100 + 101 = 201 VND (avg 100.5), returned 1 + 1 in Month 2.
+    const sameMonthClose = closeMonth(
+      [
+        item(
+          'A',
+          [
+            { id: 'm2-ret-1', date: '2026-11-05', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-out' },
+            { id: 'm2-ret-2', date: '2026-11-10', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-out' },
+          ],
+          {
+            opening: { quantity: '0', value: '0' },
+            priorMoveUnitCosts: new Map([['m1-out', '100.5']]),
+          },
+        ),
+      ],
+      '2026-11',
+      'fifo',
+      'VND',
+    );
+    expect(sameMonthClose.unpriced).toEqual([]);
+    expect(sameMonthClose.total).toBe('201');
+    expect(sameMonthClose.lines).toEqual([
+      { account: '156', debit: '201', credit: '0' },
+      { account: '632', debit: '0', credit: '201' },
+    ]);
+
+    // Cross-month closed-period partial returns: Month 2 closed 1 unit @ 101 VND; Month 3 returns 1 unit -> posts exact 100 VND.
+    const m3Close = closeMonth(
+      [
+        item(
+          'A',
+          [{ id: 'm3-ret-2', date: '2026-12-05', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-out' }],
+          {
+            opening: { quantity: '1', value: '101' },
+            openingLayers: [{ sourceDate: '2026-11-05', sourceMoveId: 'm2-ret-1', remainingQuantity: '1', unitCost: '101', remainingValue: '101' }],
+            priorMoveUnitCosts: new Map([['m1-out', '100.5']]),
+            priorMoveReturns: new Map([['m1-out', { returnedQuantity: '1', returnedValue: '101' }]]),
+          },
+        ),
+      ],
+      '2026-12',
+      'fifo',
+      'VND',
+    );
+    expect(m3Close.unpriced).toEqual([]);
+    expect(m3Close.total).toBe('100');
+    expect(m3Close.lines).toEqual([
+      { account: '156', debit: '100', credit: '0' },
+      { account: '632', debit: '0', credit: '100' },
+    ]);
+    expect(m3Close.items[0]).toMatchObject({ closingQuantity: '2', closingValue: '201' });
+
+    // 3-way partial returns with repeating fraction (100 / 3) across VND (0), USD (2), and KWD (3).
+    const third = '33.333333333333333333';
+    for (const currency of ['VND', 'USD', 'KWD'] as const) {
+      const closed3Way = closeMonth(
+        [
+          item(
+            'A',
+            [
+              { id: 'r1', date: '2026-11-01', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-3' },
+              { id: 'r2', date: '2026-11-02', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-3' },
+              { id: 'r3', date: '2026-11-03', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-3' },
+            ],
+            {
+              opening: { quantity: '0', value: '0' },
+              priorMoveUnitCosts: new Map([['m1-3', third]]),
+            },
+          ),
+        ],
+        '2026-11',
+        'fifo',
+        currency,
+      );
+      expect(closed3Way.unpriced).toEqual([]);
+      expect(closed3Way.total).toBe('100');
+      expect(closed3Way.items[0]).toMatchObject({ outValue: '-100', closingValue: '100' });
+    }
+  });
 });

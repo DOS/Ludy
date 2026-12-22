@@ -19,7 +19,7 @@ import {
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { money } from '@ludy/l10n-vn';
+import { Decimal, money } from '@ludy/l10n-vn';
 import { minorUnits, orgBookCurrency } from './book-currency.ts';
 import {
   monthFiguresWithMoveCosts,
@@ -29,6 +29,7 @@ import {
   type FifoLayer,
   type MonthFigures,
   type OpeningBalance,
+  type PriorMoveReturnState,
 } from './domain/stock-cost.ts';
 import { plainQuantity } from './domain/stock.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -215,6 +216,8 @@ function fromSnapshot(s: SnapshotRow): MonthFigures {
 interface PriorCostMemo {
   // Memoized closed-month per-move costs keyed by `${legalEntityId}::${month}::${itemId}`.
   closedMoveCosts: Map<string, Map<string, string>>;
+  // Memoized closed-month return move restored (quantity, value) keyed by `${legalEntityId}::${month}::${itemId}`.
+  closedReturnRecords: Map<string, Map<string, { linkedId: string; quantity: string; value: string }>>;
   // Memoized closedMonths lookups keyed by `${legalEntityId}::${month}::${sortedItemIds}`.
   closedSnapshots: Map<string, ClosedMonths>;
   bookCurrency?: string | undefined;
@@ -223,6 +226,7 @@ interface PriorCostMemo {
 function createPriorCostMemo(bookCurrency?: string | undefined): PriorCostMemo {
   return {
     closedMoveCosts: new Map(),
+    closedReturnRecords: new Map(),
     closedSnapshots: new Map(),
     ...(bookCurrency !== undefined ? { bookCurrency } : {}),
   };
@@ -292,7 +296,7 @@ async function computeClosedMonthMoveUnitCosts(
   });
   // Strictly follow references to earlier months (< closedMonth), guaranteeing finite termination
   // for arbitrarily long multi-year return chains with no fixed depth cap.
-  const nestedPrior = await resolvePriorMoveUnitCostsInternal(ctx, monthMoves, memo, closedMonth);
+  const nestedPrior = await resolvePriorMoveContextInternal(ctx, monthMoves, memo, closedMonth);
 
   const byItem = new Map<string, StockCostMoveRow[]>();
   for (const m of monthMoves) {
@@ -319,7 +323,8 @@ async function computeClosedMonthMoveUnitCosts(
           : { quantity: '0', value: '0' }
         : undefined;
     const openingLayers = method === 'fifo' && prevLast !== undefined ? prevClosed.layers.get(itemId) : undefined;
-    const priorForItem = nestedPrior.get(itemId);
+    const priorForItem = nestedPrior.unitCostsByItem.get(itemId);
+    const priorReturnsForItem = nestedPrior.returnsByItem.get(itemId);
     const costMoves = own.map(costOf);
     const closedSnap = closedAtMonth.snapshots.get(itemId);
 
@@ -329,79 +334,109 @@ async function computeClosedMonthMoveUnitCosts(
       ...(opening ? { opening } : {}),
       ...(openingLayers ? { openingLayers } : {}),
       ...(priorForItem && priorForItem.size > 0 ? { priorMoveUnitCosts: priorForItem } : {}),
+      ...(priorReturnsForItem && priorReturnsForItem.size > 0 ? { priorMoveReturns: priorReturnsForItem } : {}),
     });
 
-    // Preserve posted closed-period figures: if an older month was closed before cross-period
-    // priorMoveUnitCosts existed and replaying with priorForItem diverges from the stored snapshot,
-    // fall back to replaying without priorMoveUnitCosts if that matches the posted snapshot.
+    // Preserve posted closed-period figures: if an older month was closed before #11832 cumulative
+    // return rounding or before #11700 cross-period priorMoveUnitCosts existed, fall back through
+    // legacy replay modes so per-move costs are never discarded when a historical snapshot matches.
     let chosen = withPrior;
-    if (
-      priorForItem &&
-      priorForItem.size > 0 &&
-      closedSnap &&
-      (!withPrior || !snapshotMatchesFigures(closedSnap, withPrior.figures))
-    ) {
-      const legacy = monthFiguresWithMoveCosts(costMoves, closedMonth, {
-        scale: closeScale,
-        method,
-        ...(opening ? { opening } : {}),
-        ...(openingLayers ? { openingLayers } : {}),
-      });
-      if (legacy && snapshotMatchesFigures(closedSnap, legacy.figures)) {
-        chosen = legacy;
+    if (closedSnap && (!chosen || !snapshotMatchesFigures(closedSnap, chosen.figures))) {
+      if (priorForItem && priorForItem.size > 0) {
+        const legacyWithPrior = monthFiguresWithMoveCosts(costMoves, closedMonth, {
+          scale: closeScale,
+          method,
+          ...(opening ? { opening } : {}),
+          ...(openingLayers ? { openingLayers } : {}),
+          priorMoveUnitCosts: priorForItem,
+          legacyPerReturnRounding: true,
+        });
+        if (legacyWithPrior && snapshotMatchesFigures(closedSnap, legacyWithPrior.figures)) {
+          chosen = legacyWithPrior;
+        }
+      }
+      if (!chosen || !snapshotMatchesFigures(closedSnap, chosen.figures)) {
+        const legacy = monthFiguresWithMoveCosts(costMoves, closedMonth, {
+          scale: closeScale,
+          method,
+          ...(opening ? { opening } : {}),
+          ...(openingLayers ? { openingLayers } : {}),
+          legacyPerReturnRounding: true,
+        });
+        if (legacy && snapshotMatchesFigures(closedSnap, legacy.figures)) {
+          chosen = legacy;
+        }
       }
     }
 
-    const costs =
-      chosen && (!closedSnap || snapshotMatchesFigures(closedSnap, chosen.figures))
-        ? chosen.moveUnitCosts
-        : new Map<string, string>();
+    const matched = chosen && (!closedSnap || snapshotMatchesFigures(closedSnap, chosen.figures)) ? chosen : null;
+    const costs = matched ? matched.moveUnitCosts : new Map<string, string>();
+    const retRecs = matched?.returnMoveRecords ?? new Map();
     memo.closedMoveCosts.set(cacheKey, costs);
+    memo.closedReturnRecords.set(cacheKey, retRecs);
     out.set(itemId, costs);
   }
   return out;
 }
 
-async function resolvePriorMoveUnitCostsInternal(
+export interface PriorMoveContext {
+  unitCostsByItem: Map<string, Map<string, string>>;
+  returnsByItem: Map<string, Map<string, PriorMoveReturnState>>;
+}
+
+async function resolvePriorMoveContextInternal(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   moves: readonly StockCostMoveRow[],
   memo: PriorCostMemo,
   strictlyBeforeMonth?: string | undefined,
-): Promise<Map<string, Map<string, string>>> {
+): Promise<PriorMoveContext> {
   const result = new Map<string, Map<string, string>>();
-  if (moves.length === 0) return result;
+  const returnsByItem = new Map<string, Map<string, PriorMoveReturnState>>();
+  if (moves.length === 0) return { unitCostsByItem: result, returnsByItem };
 
   const presentIds = new Set<string>();
-  for (const m of moves) presentIds.add(m.id);
+  const minMoveMonthByItem = new Map<string, string>();
+  for (const m of moves) {
+    presentIds.add(m.id);
+    const ym = m.move_date.slice(0, 7);
+    const cur = minMoveMonthByItem.get(m.item_id);
+    if (cur === undefined || ym < cur) minMoveMonthByItem.set(m.item_id, ym);
+  }
 
   const missingRefIds = new Set<string>();
+  const returnTargetIds = new Set<string>();
   for (const m of moves) {
     if (m.value !== null || m.is_transfer_move) continue;
-    const refId = money(m.quantity).greaterThan(0)
-      ? (m.return_of_move_id ?? m.reverses_move_id)
-      : m.reverses_move_id;
+    const isPos = money(m.quantity).greaterThan(0);
+    const refId = isPos ? (m.return_of_move_id ?? m.reverses_move_id) : m.reverses_move_id;
     if (refId && !presentIds.has(refId)) {
       missingRefIds.add(refId);
+      if (isPos && m.return_of_move_id && !presentIds.has(m.return_of_move_id)) {
+        returnTargetIds.add(m.return_of_move_id);
+      }
     }
   }
-  if (missingRefIds.size === 0) return result;
+  if (missingRefIds.size === 0) return { unitCostsByItem: result, returnsByItem };
 
   const { rows: origRows } = await sql<{
     id: string;
     item_id: string;
     legal_entity_id: string;
+    quantity: string;
     month: string;
     return_of_move_id: string | null;
     reverses_move_id: string | null;
   }>`
     SELECT m.id::text AS id, m.item_id::text AS item_id, m.legal_entity_id::text AS legal_entity_id,
+           m.quantity::text AS quantity,
            pg_catalog.to_char(m.move_date, 'YYYY-MM') AS month,
            m.return_of_move_id::text AS return_of_move_id,
            m.reverses_move_id::text AS reverses_move_id
     FROM ludy_finance.stock_move m
     WHERE m.org_id = ${ctx.orgId}::uuid
       AND m.id = ANY (${[...missingRefIds]}::uuid[])`.execute(ctx.trx);
-  if (origRows.length === 0) return result;
+  if (origRows.length === 0) return { unitCostsByItem: result, returnsByItem };
+  const origMetaById = new Map(origRows.map((r) => [r.id, { month: r.month, quantity: r.quantity }]));
 
   const byEntityMonth = new Map<
     string,
@@ -516,18 +551,269 @@ async function resolvePriorMoveUnitCostsInternal(
     }
   }
 
-  return result;
+  if (returnTargetIds.size > 0) {
+    const { rows: priorRetRows } = await sql<{
+      id: string;
+      item_id: string;
+      legal_entity_id: string;
+      return_of_move_id: string;
+      quantity: string;
+      move_date: string;
+      month: string;
+      reversed_date: string | null;
+      reversed_month: string | null;
+      reversed_by_id: string | null;
+    }>`
+      SELECT r.id::text AS id, r.item_id::text AS item_id, r.legal_entity_id::text AS legal_entity_id,
+             r.return_of_move_id::text AS return_of_move_id,
+             r.quantity::text AS quantity,
+             r.move_date::text AS move_date,
+             pg_catalog.to_char(r.move_date, 'YYYY-MM') AS month,
+             v.move_date::text AS reversed_date,
+             pg_catalog.to_char(v.move_date, 'YYYY-MM') AS reversed_month,
+             v.id::text AS reversed_by_id
+      FROM ludy_finance.stock_move r
+      LEFT JOIN ludy_finance.stock_move v
+        ON v.org_id = r.org_id AND v.reverses_move_id = r.id
+      WHERE r.org_id = ${ctx.orgId}::uuid
+        AND r.return_of_move_id = ANY (${[...returnTargetIds]}::uuid[])
+        AND r.quantity > 0
+      ORDER BY r.move_date ASC, r.id ASC`.execute(ctx.trx);
+
+    if (priorRetRows.length > 0) {
+      if (memo.bookCurrency === undefined) {
+        memo.bookCurrency = await orgBookCurrency(ctx);
+      }
+      const closeScale = minorUnits(memo.bookCurrency.trim().toUpperCase());
+
+      // Collect all surviving prior returns (and those reversed only inside the current open fold)
+      // along with all prior returns/voids for fallback chronological replay.
+      const survivingByTarget = new Map<
+        string,
+        {
+          itemId: string;
+          liveRows: Array<{ id: string; legalEntityId: string; month: string; quantity: string }>;
+          allHistory: Array<{
+            id: string;
+            quantity: string;
+            moveDate: string;
+            reversedBeforeCutoff: boolean;
+            reversedDate: string | null;
+          }>;
+        }
+      >();
+      const retEntityMonths = new Map<string, { legalEntityId: string; month: string; itemIds: Set<string> }>();
+
+      for (const r of priorRetRows) {
+        if (presentIds.has(r.id)) continue;
+        const cutoff = strictlyBeforeMonth ?? minMoveMonthByItem.get(r.item_id);
+        if (!cutoff || r.month >= cutoff) continue;
+        const reversedBeforeCutoff = Boolean(
+          r.reversed_by_id && !presentIds.has(r.reversed_by_id) && r.reversed_month && r.reversed_month < cutoff,
+        );
+        let entry = survivingByTarget.get(r.return_of_move_id);
+        if (!entry) {
+          entry = { itemId: r.item_id, liveRows: [], allHistory: [] };
+          survivingByTarget.set(r.return_of_move_id, entry);
+        }
+        entry.allHistory.push({
+          id: r.id,
+          quantity: r.quantity,
+          moveDate: r.move_date,
+          reversedBeforeCutoff,
+          reversedDate: r.reversed_date,
+        });
+        if (!reversedBeforeCutoff) {
+          entry.liveRows.push({
+            id: r.id,
+            legalEntityId: r.legal_entity_id,
+            month: r.month,
+            quantity: r.quantity,
+          });
+          const key = `${r.legal_entity_id}::${r.month}`;
+          let em = retEntityMonths.get(key);
+          if (!em) {
+            em = { legalEntityId: r.legal_entity_id, month: r.month, itemIds: new Set() };
+            retEntityMonths.set(key, em);
+          }
+          em.itemIds.add(r.item_id);
+        }
+      }
+
+      // Replay each closed month containing surviving prior returns (oldest first, memoized & snapshot-verified)
+      // so each return carries its exact originally posted value even when earlier returns were voided or closed pre-#11832.
+      const postedReturnUnitCost = new Map<string, string>();
+      const postedReturnRecord = new Map<string, { quantity: string; value: string }>();
+      const methodByEntityMonth = new Map<string, StockCostingMethod>();
+      const orderedRetMonths = [...retEntityMonths.values()].sort((a, b) =>
+        a.month < b.month ? -1 : a.month > b.month ? 1 : a.legalEntityId < b.legalEntityId ? -1 : a.legalEntityId > b.legalEntityId ? 1 : 0,
+      );
+      for (const rm of orderedRetMonths) {
+        const ids = [...rm.itemIds];
+        const closedAtRm = await loadClosedMemo(ctx, rm.month, rm.legalEntityId, ids, memo);
+        if (closedAtRm.lastByEntity.get(rm.legalEntityId) !== rm.month) continue;
+        const rmMethod = closedAtRm.methodByEntity.get(rm.legalEntityId) ?? 'monthly_weighted_average';
+        methodByEntityMonth.set(`${rm.legalEntityId}::${rm.month}`, rmMethod);
+        const perItemCosts = await computeClosedMonthMoveUnitCosts(
+          ctx,
+          rm.month,
+          rm.legalEntityId,
+          ids,
+          rmMethod,
+          closedAtRm,
+          memo,
+        );
+        for (const [itemId, itemCosts] of perItemCosts) {
+          for (const [moveId, uc] of itemCosts) {
+            postedReturnUnitCost.set(moveId, uc);
+          }
+          const recMap = memo.closedReturnRecords.get(`${rm.legalEntityId}::${rm.month}::${itemId}`);
+          if (recMap) {
+            for (const [moveId, rec] of recMap) {
+              postedReturnRecord.set(moveId, { quantity: rec.quantity, value: rec.value });
+            }
+          }
+        }
+      }
+
+      for (const [origMoveId, { itemId, liveRows, allHistory }] of survivingByTarget) {
+        if (liveRows.length === 0) continue;
+        const unitCostStr = result.get(itemId)?.get(origMoveId);
+        if (!unitCostStr) continue;
+        const unitCost = money(unitCostStr);
+        const origMeta = origMetaById.get(origMoveId);
+
+        // Under monthly_weighted_average, returns occurring in the SAME closed month as the original issue
+        // were netted before rounding: the month posted `round((N - k) * c)`, implying restored value
+        // `round(N * c) - round((N - k) * c)` rather than `round(k * c)`.
+        const sameMonthMwaRows = origMeta
+          ? liveRows.filter(
+              (row) =>
+                row.month === origMeta.month &&
+                methodByEntityMonth.get(`${row.legalEntityId}::${row.month}`) === 'monthly_weighted_average',
+            )
+          : [];
+        const sameMonthMwaIds = new Set(sameMonthMwaRows.map((row) => row.id));
+        const laterRows = liveRows.filter((row) => !sameMonthMwaIds.has(row.id));
+
+        // Fallback chronological replay (including prior voids) when any surviving return lacks a snapshot-verified posted cost.
+        const allPostedKnown = laterRows.every((row) => postedReturnUnitCost.has(row.id));
+        const fallbackValByMoveId = new Map<string, ReturnType<typeof money>>();
+        if (!allPostedKnown) {
+          type HistEvent = { date: string; prio: number; id: string; kind: 'ret' | 'void'; qty: ReturnType<typeof money> };
+          const events: HistEvent[] = [];
+          for (const h of allHistory) {
+            const q = money(h.quantity);
+            events.push({ date: h.moveDate, prio: 1, id: h.id, kind: 'ret', qty: q });
+            if (h.reversedBeforeCutoff && h.reversedDate) {
+              events.push({ date: h.reversedDate, prio: 0, id: h.id, kind: 'void', qty: q });
+            }
+          }
+          events.sort((a, b) => (a.date !== b.date ? (a.date < b.date ? -1 : 1) : a.prio !== b.prio ? a.prio - b.prio : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+          let histCumQty = money(0);
+          let histCumVal = money(0);
+          for (const ev of events) {
+            if (ev.kind === 'ret') {
+              histCumQty = histCumQty.plus(ev.qty);
+              const target = histCumQty.times(unitCost).toDecimalPlaces(closeScale);
+              const val = Decimal.max(money(0), target.minus(histCumVal));
+              histCumVal = histCumVal.plus(val);
+              fallbackValByMoveId.set(ev.id, val);
+            } else {
+              const prevVal = fallbackValByMoveId.get(ev.id) ?? money(0);
+              histCumQty = Decimal.max(money(0), histCumQty.minus(ev.qty));
+              histCumVal = Decimal.max(money(0), histCumVal.minus(prevVal));
+              fallbackValByMoveId.delete(ev.id);
+            }
+          }
+        }
+
+        let cumQty = money(0);
+        let cumVal = money(0);
+        const priorMoves: Array<{ moveId: string; quantity: string; value: string }> = [];
+        if (sameMonthMwaRows.length > 0 && origMeta) {
+          const origQty = money(origMeta.quantity).negated();
+          const laterVoidedSameMonth = allHistory.filter(
+            (h) =>
+              h.reversedBeforeCutoff &&
+              h.moveDate.slice(0, 7) === origMeta.month &&
+              h.reversedDate !== null &&
+              h.reversedDate.slice(0, 7) > origMeta.month,
+          );
+          const kSurviving = sameMonthMwaRows.reduce((sum, row) => sum.plus(money(row.quantity)), money(0));
+          const kLaterVoided = laterVoidedSameMonth.reduce((sum, h) => sum.plus(money(h.quantity)), money(0));
+          const kMonth = kSurviving.plus(kLaterVoided);
+          const impliedMonthTotal = Decimal.max(
+            money(0),
+            origQty.times(unitCost).toDecimalPlaces(closeScale).minus(origQty.minus(kMonth).times(unitCost).toDecimalPlaces(closeScale)),
+          );
+          const laterVoidedVal = laterVoidedSameMonth.reduce(
+            (sum, h) => sum.plus(money(h.quantity).times(unitCost).toDecimalPlaces(closeScale)),
+            money(0),
+          );
+          const impliedTotal = Decimal.max(money(0), impliedMonthTotal.minus(laterVoidedVal));
+          let runQty = money(0);
+          let runVal = money(0);
+          for (const row of sameMonthMwaRows) {
+            const q = money(row.quantity);
+            runQty = runQty.plus(q);
+            const target = runQty.equals(kSurviving)
+              ? impliedTotal
+              : runQty.times(impliedTotal).dividedBy(kSurviving).toDecimalPlaces(closeScale);
+            const val = Decimal.max(money(0), target.minus(runVal));
+            runVal = runVal.plus(val);
+            cumQty = cumQty.plus(q);
+            cumVal = cumVal.plus(val);
+            priorMoves.push({ moveId: row.id, quantity: plain(q.toFixed()), value: plain(val.toFixed()) });
+          }
+        }
+        for (const row of laterRows) {
+          const postedRec = postedReturnRecord.get(row.id);
+          if (postedRec) {
+            const q = money(postedRec.quantity);
+            const val = money(postedRec.value);
+            cumQty = cumQty.plus(q);
+            cumVal = cumVal.plus(val);
+            priorMoves.push({ moveId: row.id, quantity: plain(q.toFixed()), value: plain(val.toFixed()) });
+            continue;
+          }
+          const q = money(row.quantity);
+          const postedUc = postedReturnUnitCost.get(row.id);
+          const val =
+            postedUc !== undefined
+              ? q.times(money(postedUc)).toDecimalPlaces(closeScale)
+              : (fallbackValByMoveId.get(row.id) ?? q.times(unitCost).toDecimalPlaces(closeScale));
+          cumQty = cumQty.plus(q);
+          cumVal = cumVal.plus(val);
+          priorMoves.push({ moveId: row.id, quantity: plain(q.toFixed()), value: plain(val.toFixed()) });
+        }
+        if (cumQty.greaterThan(0)) {
+          let itemBucket = returnsByItem.get(itemId);
+          if (!itemBucket) {
+            itemBucket = new Map();
+            returnsByItem.set(itemId, itemBucket);
+          }
+          itemBucket.set(origMoveId, {
+            returnedQuantity: plain(cumQty.toFixed()),
+            returnedValue: plain(cumVal.toFixed()),
+            priorMoves,
+          });
+        }
+      }
+    }
+  }
+
+  return { unitCostsByItem: result, returnsByItem };
 }
 
-// Resolves closed-period unit costs for prior-period moves referenced by `return_of_move_id` or `reverses_move_id`
-// on unvalued moves in `moves` that are not themselves present in `moves` (#11700).
-// Returns a map keyed by `item_id` -> (`move_id` -> full-precision decimal unit cost string). Zero DB queries when no such reference exists.
-export async function resolvePriorMoveUnitCosts(
+// Resolves closed-period unit costs and cumulative prior returns for prior-period moves referenced by
+// `return_of_move_id` or `reverses_move_id` on unvalued moves in `moves` (#11700, #11832).
+export async function resolvePriorMoveContext(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   moves: readonly StockCostMoveRow[],
   bookCurrency?: string | undefined,
-): Promise<Map<string, Map<string, string>>> {
-  return resolvePriorMoveUnitCostsInternal(ctx, moves, createPriorCostMemo(bookCurrency));
+): Promise<PriorMoveContext> {
+  return resolvePriorMoveContextInternal(ctx, moves, createPriorCostMemo(bookCurrency));
 }
 
 // An item's figures and per-move unit costs for `month`: what the close stored when its entity closed that month, else the months folded from the balance
@@ -540,9 +826,13 @@ function figuresWithMoveCostsOf(
   closed: ClosedMonths,
   method: StockCostingMethod = 'monthly_weighted_average',
   priorMoveUnitCosts?: ReadonlyMap<string, string> | undefined,
+  priorMoveReturns?: ReadonlyMap<string, PriorMoveReturnState> | undefined,
 ): { figures: MonthFigures | null; closed: boolean; moveUnitCosts: Map<string, string> } {
   const last = closed.lastByEntity.get(entityId);
-  const priorOpt = priorMoveUnitCosts && priorMoveUnitCosts.size > 0 ? { priorMoveUnitCosts } : {};
+  const priorOpt = {
+    ...(priorMoveUnitCosts && priorMoveUnitCosts.size > 0 ? { priorMoveUnitCosts } : {}),
+    ...(priorMoveReturns && priorMoveReturns.size > 0 ? { priorMoveReturns } : {}),
+  };
   if (last === undefined) {
     const res = monthFiguresWithMoveCosts(moves.map(costOf), month, { method, ...priorOpt });
     return { figures: res?.figures ?? null, closed: false, moveUnitCosts: res?.moveUnitCosts ?? new Map() };
@@ -573,8 +863,18 @@ export function figuresOf(
   closed: ClosedMonths,
   method: StockCostingMethod = 'monthly_weighted_average',
   priorMoveUnitCosts?: ReadonlyMap<string, string> | undefined,
+  priorMoveReturns?: ReadonlyMap<string, PriorMoveReturnState> | undefined,
 ): { figures: MonthFigures | null; closed: boolean } {
-  const { figures, closed: isClosed } = figuresWithMoveCostsOf(moves, month, itemId, entityId, closed, method, priorMoveUnitCosts);
+  const { figures, closed: isClosed } = figuresWithMoveCostsOf(
+    moves,
+    month,
+    itemId,
+    entityId,
+    closed,
+    method,
+    priorMoveUnitCosts,
+    priorMoveReturns,
+  );
   return { figures, closed: isClosed };
 }
 
@@ -626,7 +926,7 @@ export async function stockReportRows(
       openMovesForPrior.push(move);
     }
   }
-  const priorCostsByItem = await resolvePriorMoveUnitCosts(ctx, openMovesForPrior);
+  const priorCtx = await resolvePriorMoveContext(ctx, openMovesForPrior);
   const start = `${month}-01`;
   const rows: StockReportRow[] = [];
   for (const item of items) {
@@ -639,7 +939,8 @@ export async function stockReportRows(
       item.legal_entity_id,
       closed,
       policyMethod,
-      priorCostsByItem.get(item.id),
+      priorCtx.unitCostsByItem.get(item.id),
+      priorCtx.returnsByItem.get(item.id),
     );
     const costingMethod: StockCostingMethod = isClosed ? (closed.methodByEntity.get(item.legal_entity_id) ?? policyMethod) : policyMethod;
     if (wh) {
@@ -737,7 +1038,7 @@ export const stockCard = defineQuery({
       last !== undefined && last !== input.month
         ? moves.filter((m) => m.move_date >= `${nextMonth(last)}-01`)
         : [];
-    const priorCostsByItem = await resolvePriorMoveUnitCosts(ctx, openSlice);
+    const priorCtx = await resolvePriorMoveContext(ctx, openSlice);
     const { figures, closed: isClosed, moveUnitCosts: openMoveUnitCosts } = figuresWithMoveCostsOf(
       moves,
       input.month,
@@ -745,7 +1046,8 @@ export const stockCard = defineQuery({
       item.legal_entity_id,
       closed,
       policyMethod,
-      priorCostsByItem.get(item.id),
+      priorCtx.unitCostsByItem.get(item.id),
+      priorCtx.returnsByItem.get(item.id),
     );
     const costingMethod: StockCostingMethod = isClosed ? (closed.methodByEntity.get(item.legal_entity_id) ?? policyMethod) : policyMethod;
     const start = `${input.month}-01`;

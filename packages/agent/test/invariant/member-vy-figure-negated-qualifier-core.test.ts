@@ -36,4 +36,39 @@ describe('a negated qualifier is no qualifier of the count', () => {
   it('drops a negated state of another kind of the list (a state that is not yet open, an invoice that is not late)', () => {
     for (const line of ['Có 1 hóa đơn không mở.', 'Có 1 hóa đơn chưa mở.', 'Có 1 hóa đơn không trễ hạn.', 'Có 1 nghĩa vụ không trễ hạn.']) for (const form of forms(line)) expect(briefFiguresPaired(form, [line.includes('nghĩa vụ') ? OBLIGATION : RECEIVABLE]), form).toBe(false);
   });
+
+  // The negators of chat and of English, "từng" between a negator and the state, "chưa đến hạn" and a negator in front of the figure (#11695): still kept on dev.
+  it('drops "chưa từng", "hông", "k" and "no longer" in front of the state of one head noun, in every lead', () => {
+    for (const lead of ['Có', 'Còn', 'Hiện có', '']) for (const negator of ['chưa từng', 'không từng', 'hông', 'k', 'no longer', 'không còn', 'chưa hề từng']) for (const end of ['.', '']) {
+      for (const [noun, fact] of [['nghĩa vụ', OBLIGATION], ['hóa đơn', RECEIVABLE], ['obligation', OBLIGATION]] as const) {
+        const line = `${lead} 1 ${noun} ${negator} ${noun === 'obligation' ? 'overdue' : 'quá hạn'}${end}`.trim();
+        for (const form of forms(line)) expect(briefFiguresPaired(form, [fact]), form).toBe(false);
+      }
+    }
+    expect(briefFiguresPaired('1 obligation no longer overdue.', [OBLIGATION])).toBe(false);
+  });
+
+  it('drops a count that is not yet due ("chưa đến hạn", "chưa tới hạn", "not yet due"), which is no wording of the list', () => {
+    for (const line of ['Có 1 nghĩa vụ chưa đến hạn.', 'Có 1 nghĩa vụ chưa tới hạn.', 'Có 1 nghĩa vụ chưa tới kỳ hạn.', 'Có 1 nghĩa vụ, chưa đến hạn.', 'Có 1 obligation not yet due.', 'Có 1 hóa đơn chưa đến hạn.', 'Có 1 nghĩa vụ nhưng chưa đến hạn.', 'Có 1 nghĩa vụ còn chưa đến hạn.', 'Có 1 nghĩa vụ, trong đó chưa đến hạn.', 'Có 1 nghĩa vụ nhưng k quá hạn.', 'Có 1 nghĩa vụ nhưng hông quá hạn.']) {
+      for (const form of forms(line)) expect(briefFiguresPaired(form, [line.includes('hóa đơn') ? RECEIVABLE : OBLIGATION]), form).toBe(false);
+    }
+  });
+
+  it('drops a negator in front of the figure ("Không có 2 hóa đơn quá hạn.", "Chưa có 2 ...", "Không còn 2 ..."), in both facts and with the chat negators', () => {
+    for (const lead of ['Không có', 'Chưa có', 'Không còn', 'Ko có', 'Chả có', 'Chẳng có', 'Hiện không có', 'Hông có']) for (const tail of ['2 hóa đơn quá hạn.', '2 hóa đơn nào quá hạn.', '2 hóa đơn mở.', '1 hóa đơn quá hạn.']) {
+      for (const fact of [RECEIVABLES, RECEIVABLE]) for (const form of forms(`${lead} ${tail}`)) expect(briefFiguresPaired(form, [fact]), form).toBe(false);
+    }
+    for (const line of ['Không có 1 nghĩa vụ quá hạn.', 'Chưa có 1 nghĩa vụ quá hạn.']) for (const form of forms(line)) expect(briefFiguresPaired(form, [OBLIGATION]), form).toBe(false);
+  });
+
+  // A people word exempts a count from the rule in front of the figure only when a signing word follows it (#11848): "vị trí", "bên hóa đơn", "vị khách", "thành viên quá hạn" are no signers.
+  it('drops a negator in front of a count that a people word names but no signing word follows ("vị trí", "bên hóa đơn", "vị khách", "thành viên", "đối tác")', () => {
+    const ALL_OVERDUE = 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 2 open invoices; 2 overdue; overdue: 8.000.000 VND; oldest overdue due: 2026-10-30';
+    for (const line of ['Không có 2 thành viên quá hạn.', 'Không có 2 đối tác quá hạn.', 'Không có 2 vị khách quá hạn.', 'Chưa có 2 bên hóa đơn quá hạn.', 'Chưa có 2 vị trí hóa đơn quá hạn.', 'Chưa có 2 vị trí quá hạn.', 'Không có 2 thành viên cùng quá hạn.', 'Không có 2 đối tác đều mở.', 'Chưa có 2 vị sẽ hóa đơn quá hạn.', 'Không có 2 vị phải quá hạn.', 'Chưa có 2 thành viên cần quá hạn.']) {
+      for (const form of forms(line)) expect(briefFiguresPaired(form, [ALL_OVERDUE]), form).toBe(false);
+    }
+    for (const line of ['Không có 1 thành viên quá hạn.', 'Không có 1 vị khách quá hạn.', 'Chưa có 1 vị trí quá hạn.']) {
+      for (const form of forms(line)) for (const fact of [RECEIVABLE, OBLIGATION]) expect(briefFiguresPaired(form, [fact]), form).toBe(false);
+    }
+  });
 });

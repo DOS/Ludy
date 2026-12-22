@@ -28,7 +28,7 @@ import {
   type HrBudgetVarianceStatusValue,
   type HrHeadcountLineListResult,
 } from '@ludy/kernel-contract';
-import { money } from '@ludy/l10n-vn';
+import { Decimal, money } from '@ludy/l10n-vn';
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -124,6 +124,9 @@ export function revenueSourceBadgeVariant(
  * Builds an annual org-level `hr.budget.plan.upsert` payload (`periodMonth: null`) from monthly user inputs.
  * The server divides annual rows (`period_month IS NULL`) by 12 (`resolveScopePlanForMonth`), so both monthly cap
  * and monthly target revenue are multiplied by 12 via `decimal.js` before saving.
+ * - Preserves org currency minor units (`minorUnits` when explicitly given, else `Math.min(hrCurrencyMinorUnits(currency), 2)`
+ *   to match `zHrBudgetNonNegativeMoney` / `NUMERIC(18, 2)`, default `0` for VND) using `Decimal.ROUND_HALF_UP`
+ *   before multiplying by 12.
  * - Tracks which fields were edited: if the user edits target revenue or % without editing the prefilled cap,
  *   the new cap is derived from `targetRevenue * targetPct / 100`.
  * - Explicitly clearing a previously saved target sends `null` instead of silently restoring the old value.
@@ -132,13 +135,21 @@ export function revenueSourceBadgeVariant(
 const budgetScaleFor = (currency?: string | null): number =>
   Math.min(hrCurrencyMinorUnits(currency), 2);
 
+const resolveBudgetScale = (minorUnits?: number, currency?: string | null): number => {
+  if (minorUnits !== undefined) {
+    return Number.isInteger(minorUnits) && minorUnits >= 0 ? minorUnits : 0;
+  }
+  return budgetScaleFor(currency);
+};
+
 const roundBudgetMoney = (dec: ReturnType<typeof money>, scale: number): string =>
-  scale === 0 ? dec.toDecimalPlaces(0).toFixed(0) : dec.toDecimalPlaces(scale).toFixed(scale);
+  dec.toDecimalPlaces(scale, Decimal.ROUND_HALF_UP).toFixed(scale);
 
 export function buildAnnualOrgBudgetUpsertInput(params: {
   legalEntityId?: string | undefined;
   fiscalYear: number;
   currency?: string | null | undefined;
+  minorUnits?: number | undefined;
   manualMonthlyCapVnd?: string | undefined;
   targetMonthlyRevenueVnd?: string | undefined;
   targetPayrollPctOfRevenue?: string | undefined;
@@ -161,7 +172,7 @@ export function buildAnnualOrgBudgetUpsertInput(params: {
   monthlyCapVnd: string;
   sourceKind: 'manual_cap' | 'target_revenue_pct';
 } {
-  const scale = budgetScaleFor(params.currency);
+  const scale = resolveBudgetScale(params.minorUnits, params.currency);
   const manualCap = params.manualMonthlyCapVnd?.trim() || '';
   const targetRev = params.targetMonthlyRevenueVnd?.trim() || '';
   const targetPct = params.targetPayrollPctOfRevenue?.trim() || '';
@@ -190,41 +201,44 @@ export function buildAnnualOrgBudgetUpsertInput(params: {
 
   if (manualCapEdited && manualCap !== '') {
     sourceKind = 'manual_cap';
-    monthlyCapDecimal = money(manualCap).toDecimalPlaces(scale);
+    monthlyCapDecimal = money(manualCap).toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
     annualCapVnd = roundBudgetMoney(monthlyCapDecimal.times(12), scale);
   } else if (deriveFromRatio) {
     sourceKind = 'target_revenue_pct';
     monthlyCapDecimal = money(effectiveMonthlyRev)
       .times(money(effectiveTargetPct))
       .div(100)
-      .toDecimalPlaces(scale);
+      .toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
     annualCapVnd = roundBudgetMoney(monthlyCapDecimal.times(12), scale);
   } else if (existing?.payrollCapVnd) {
     // Preserve the exact stored annual cap when neither manual cap nor a complete ratio was edited.
     sourceKind = 'manual_cap';
     annualCapVnd = existing.payrollCapVnd;
-    monthlyCapDecimal = money(existing.payrollCapVnd).div(12).toDecimalPlaces(scale);
+    monthlyCapDecimal = money(existing.payrollCapVnd).div(12).toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
   } else if (manualCap !== '') {
     sourceKind = 'manual_cap';
-    monthlyCapDecimal = money(manualCap).toDecimalPlaces(scale);
+    monthlyCapDecimal = money(manualCap).toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
     annualCapVnd = roundBudgetMoney(monthlyCapDecimal.times(12), scale);
   } else if (hasFullRatio) {
     sourceKind = 'target_revenue_pct';
     monthlyCapDecimal = money(effectiveMonthlyRev)
       .times(money(effectiveTargetPct))
       .div(100)
-      .toDecimalPlaces(scale);
+      .toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
     annualCapVnd = roundBudgetMoney(monthlyCapDecimal.times(12), scale);
   } else {
     sourceKind = 'manual_cap';
     monthlyCapDecimal = money(0);
-    annualCapVnd = '0';
+    annualCapVnd = roundBudgetMoney(monthlyCapDecimal, scale);
   }
 
   let resolvedTargetRev: string | null | undefined;
   if (targetRevEdited) {
     resolvedTargetRev = targetRev
-      ? roundBudgetMoney(money(targetRev).toDecimalPlaces(scale).times(12), scale)
+      ? roundBudgetMoney(
+          money(targetRev).toDecimalPlaces(scale, Decimal.ROUND_HALF_UP).times(12),
+          scale,
+        )
       : null;
   } else if (existing?.targetRevenueVnd !== undefined && existing.targetRevenueVnd !== null) {
     resolvedTargetRev = existing.targetRevenueVnd;
@@ -269,9 +283,12 @@ export function keptMonthlyCapFromSeedResult(
   res: Pick<HrBudgetPlanSeedBaselineResult, 'plans' | 'baselineMonthlyCapVnd'> & {
     currency?: string | null | undefined;
   },
-  currencyOverride?: string | null,
+  currencyOrMinorUnits?: string | number | null,
 ): string {
-  const scale = budgetScaleFor(currencyOverride ?? res.currency);
+  const scale =
+    typeof currencyOrMinorUnits === 'number'
+      ? resolveBudgetScale(currencyOrMinorUnits, res.currency)
+      : budgetScaleFor(currencyOrMinorUnits ?? res.currency);
   const existing = res.plans[0];
   if (!existing) return res.baselineMonthlyCapVnd;
   if (existing.periodMonth === null) {
@@ -290,6 +307,7 @@ export function buildSeedBaselineInput(params: {
   legalEntityId?: string | undefined;
   fiscalYear: number;
   currency?: string | null | undefined;
+  minorUnits?: number | undefined;
   overwriteExisting?: boolean | undefined;
   targetMonthlyRevenueVnd?: string | undefined;
   targetPayrollPctOfRevenue?: string | undefined;
@@ -302,7 +320,7 @@ export function buildSeedBaselineInput(params: {
     | null
     | undefined;
 }): HrBudgetPlanSeedBaseline {
-  const scale = budgetScaleFor(params.currency);
+  const scale = resolveBudgetScale(params.minorUnits, params.currency);
   const existing = params.existingPlan ?? null;
   const existingMonthlyRev = existing?.targetRevenueVnd
     ? roundBudgetMoney(money(existing.targetRevenueVnd).div(12), scale)
@@ -640,9 +658,9 @@ export function HrPayrollBudgetPlannerPanel({
   });
 
   const data = forecastOverride ?? forecastQ.data;
-  const activeBudgetCurrency = data?.currency ?? orgCurrency;
-  const budgetScale = budgetScaleFor(activeBudgetCurrency);
   const plansData = plansOverride ?? plansQ.data;
+  const activeBudgetCurrency = data?.currency ?? plansData?.currency ?? orgCurrency;
+  const budgetScale = budgetScaleFor(activeBudgetCurrency);
   const plansReady =
     plansOverride !== undefined ||
     forecastOverride !== undefined ||
