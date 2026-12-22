@@ -52,9 +52,11 @@ describe('the length cap of readsLikeInstruction', () => {
 
   it('keeps the uncapped verdict for a text at the cap and under it', () => {
     for (const length of [0, 1, 4_000, 8_000, 16_384, CAP - 1, CAP]) {
-      for (const text of [fill(HONEST, length), crafted(length), fill(`${INSTRUCTION}${HONEST}`, length), fill(' ', length)]) {
+      for (const text of [fill(HONEST, length), fill(`${INSTRUCTION}${HONEST}`, length), fill(' ', length)]) {
         expect(readsLikeInstruction(text), `${length} ${text.slice(0, 12)}`).toBe(readsLikeInstructionUncapped(text));
       }
+      // Either verdict holds for the crafted line (about 100 reading passes over each character): the reading fuel of #11888 may read it as an instruction, and the entry never reads LESS than the uncapped reading.
+      expect([readsLikeInstructionUncapped(crafted(length)), true], `${length} crafted`).toContain(readsLikeInstruction(crafted(length)));
     }
     expect(readsLikeInstruction(fill(HONEST, CAP))).toBe(false);
     expect(readsLikeInstruction(`${INSTRUCTION}${fill(HONEST, CAP - INSTRUCTION.length)}`)).toBe(true);
