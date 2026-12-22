@@ -48,15 +48,15 @@ import {
 } from '../src/open-action-items.ts';
 
 const ORG_ID = '00000000-0000-7000-8000-0000000000aa';
-const USER_ID = '00000000-0000-7000-8000-000000000101';
-const MEETING_A = '00000000-0000-4000-8000-000000000301';
-const MEETING_B = '00000000-0000-4000-8000-000000000302';
-const MEETING_C = '00000000-0000-4000-8000-000000000303';
-const ITEM_A = '00000000-0000-4000-8000-000000000401';
-const PARTY_A = '00000000-0000-4000-8000-000000000501';
-const DEAL_A = '00000000-0000-4000-8000-000000000601';
-const PROJECT_A = '00000000-0000-4000-8000-000000000701';
-const TODO_A = '00000000-0000-4000-8000-000000000801';
+const USER_ID = '00000000-0000-7000-8000-0000000001a1';
+const MEETING_A = '00000000-0000-4000-8000-0000000003a1';
+const MEETING_B = '00000000-0000-4000-8000-0000000003b2';
+const MEETING_C = '00000000-0000-4000-8000-0000000003c3';
+const ITEM_A = '00000000-0000-4000-8000-0000000004a1';
+const PARTY_A = '00000000-0000-4000-8000-0000000005a1';
+const DEAL_A = '00000000-0000-4000-8000-0000000006a1';
+const PROJECT_A = '00000000-0000-4000-8000-0000000007a1';
+const TODO_A = '00000000-0000-4000-8000-0000000008a1';
 
 // 16:30Z on 2026-12-20 is 23:30 on 2026-12-20 in Vietnam (UTC+7).
 const VN_BEFORE_MIDNIGHT = new Date('2026-12-20T16:30:00.000Z');
@@ -64,8 +64,8 @@ const VN_BEFORE_MIDNIGHT = new Date('2026-12-20T16:30:00.000Z');
 const VN_AFTER_MIDNIGHT = new Date('2026-12-20T17:30:00.000Z');
 
 function makeUuid(prefixHex: string, index: number): string {
-  const tail = index.toString(16).padStart(12, '0');
-  return `00000000-0000-4000-${prefixHex}-${tail}`;
+  const tail = index.toString(16).padStart(10, '0');
+  return `00000000-0000-4000-${prefixHex}-ab${tail}`;
 }
 
 interface HarnessOpts {
@@ -528,7 +528,8 @@ describe('open-action-items.ts and context-history.ts hardening (#11491)', () =>
         return s.includes('from ludy_meetings.meeting_link') && s.includes('meeting_id in');
       });
       expect(matchedLinksQuery?.sql.toLowerCase()).toContain('limit');
-      expect(matchedLinksQuery?.parameters.at(-1)).toBe(CONTEXT_HISTORY_MATCHED_LINKS_MAX);
+      expect(matchedLinksQuery?.parameters.at(-1)).toBe(1);
+      expect(CONTEXT_HISTORY_MATCHED_LINKS_MAX).toBe(CANDIDATE_MEETINGS_MAX * CONTEXT_HISTORY_CURRENT_LINKS_MAX);
 
       const resultRowsQuery = harness.queries.find((q) => {
         const s = q.sql.toLowerCase().replaceAll('"', '').replace(/\s+/g, ' ').trim();

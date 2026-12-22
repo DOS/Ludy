@@ -34,7 +34,7 @@ import { ROLES, clockNow, openMeeting, stripUnsafeUnicode, userOf } from './tran
 // Look back across the newest linked earlier meetings to find up to CONTEXT_HISTORY_MEETINGS_MAX that carry published decisions or open items.
 export const CANDIDATE_MEETINGS_MAX = 25;
 export const CONTEXT_HISTORY_CURRENT_LINKS_MAX = 200;
-export const CONTEXT_HISTORY_MATCHED_LINKS_MAX = CANDIDATE_MEETINGS_MAX * 20;
+export const CONTEXT_HISTORY_MATCHED_LINKS_MAX = CANDIDATE_MEETINGS_MAX * CONTEXT_HISTORY_CURRENT_LINKS_MAX;
 
 const scopeKey = (kind: ContextHistoryScopeKind, targetId: string): string => `${kind}:${targetId.toLowerCase()}`;
 
@@ -205,6 +205,11 @@ export const meetingContextHistory = defineQuery({
     const candidateIds = uniqueIds(candidates.map((c) => c.id));
 
     // Batch 1: matched authorized scopes per candidate meeting.
+    // Each link row holds one unique target per meeting, so candidateIds.length * scopes.length is an exact upper bound.
+    const matchedLinksLimit = Math.min(
+      CONTEXT_HISTORY_MATCHED_LINKS_MAX,
+      Math.max(1, candidateIds.length * scopes.length),
+    );
     const matchedLinkRows = await ctx.trx
       .selectFrom('ludy_meetings.meeting_link')
       .select(['meeting_id', 'project_id', 'party_id', 'deal_id'])
@@ -219,7 +224,7 @@ export const meetingContextHistory = defineQuery({
       })
       .orderBy('created_at')
       .orderBy('id')
-      .limit(CONTEXT_HISTORY_MATCHED_LINKS_MAX)
+      .limit(matchedLinksLimit)
       .execute();
 
     const matchedByMeeting = new Map<string, Map<string, MeetingContextHistoryScope>>();
