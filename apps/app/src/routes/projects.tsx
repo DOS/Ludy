@@ -1032,6 +1032,7 @@ export function ProjectsPage() {
           {canWrite && voiceCaptureOpen && (
             <Suspense fallback={null}>
               <LazyVoiceTaskCaptureSheet
+                key={slug}
                 open={voiceCaptureOpen}
                 onOpenChange={setVoiceCaptureOpen}
                 orgSlug={slug}

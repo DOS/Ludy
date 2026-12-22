@@ -152,14 +152,71 @@ function dedupeChecklist(items: readonly string[], stripLeadingMarker = true): s
   return out;
 }
 
+const NON_STEP_NUMBER_PRECEDING = new Set([
+  'tang',
+  'lau',
+  'phong',
+  'quy',
+  'phan',
+  'trang',
+  'ngay',
+  'thang',
+  'nam',
+  'so',
+  'lan',
+  'cau',
+  'truoc',
+  'sau',
+  'tu',
+  'den',
+  'ban',
+  'hang',
+  'floor',
+  'quarter',
+  'page',
+  'day',
+  'month',
+  'year',
+  'before',
+  'after',
+  'room',
+]);
+
+function previousWordFolded(text: string, index: number): string {
+  const prefix = text.slice(0, index).trimEnd();
+  const m = /([\p{L}\p{N}]+)$/u.exec(prefix);
+  return m ? foldVn(m[1]!) : '';
+}
+
+function collectSequentialNumberedMatches(
+  text: string,
+  explicitCue: boolean,
+): RegExpExecArray[] {
+  const markerRe =
+    /(?:^|[\s,;.\n])(?:(?:bước|buoc|step)\s*(\d+)\s*[:.)-]?|(\d+)\s*[.)])(?=\s+\S)/giu;
+  const seq: RegExpExecArray[] = [];
+  let expected = 1;
+  for (const m of text.matchAll(markerRe)) {
+    const numStr = m[1] ?? m[2];
+    const num = Number(numStr);
+    if (num !== expected) continue;
+    // Without an explicit checklist cue, guard bare "1." after nouns like "tầng 1." or "quý 1."
+    if (!explicitCue && m[1] === undefined) {
+      const prev = previousWordFolded(text, m.index ?? 0);
+      if (prev && NON_STEP_NUMBER_PRECEDING.has(prev)) continue;
+    }
+    seq.push(m as RegExpExecArray);
+    expected += 1;
+  }
+  return seq;
+}
+
 function splitChecklistBody(body: string, explicitCue: boolean): string[] {
   const trimmed = body.trim();
   if (!trimmed) return [];
 
-  // 1. Explicit numbered items ("1. ... 2. ...", "1) ... 2) ...") or spoken "bước 1 ... bước 2 ..."
-  const numberedMarkerRe =
-    /(?:^|[\s,;.\n])(?:(?:bước|buoc|step)\s*\d+\s*[:.)-]?|\d+\s*[.)])(?=\s+\S)/giu;
-  const numberedMatches = [...trimmed.matchAll(numberedMarkerRe)];
+  // 1. Sequential numbered items ("1. ... 2. ... 3. ...") or spoken "bước 1 ... bước 2 ..."
+  const numberedMatches = collectSequentialNumberedMatches(trimmed, explicitCue);
   if (numberedMatches.length >= 2) {
     const parts: string[] = [];
     for (let i = 0; i < numberedMatches.length; i += 1) {
@@ -226,12 +283,10 @@ function extractChecklist(transcript: string): { header: string; checklist: stri
     }
   }
 
-  // Implicit inline numbered list ("... 1. Foo 2. Bar")
-  const inlineFirstNum = /(?:^|[\s,.;:\n])(?:(?:bước|buoc|step)\s*1\s*[:.)-]?|1\s*[.)])(?=\s+\S)/iu.exec(
-    transcript,
-  );
-  if (inlineFirstNum) {
-    const start = inlineFirstNum.index;
+  // Implicit inline sequential numbered list ("... 1. Foo 2. Bar")
+  const inlineSeq = collectSequentialNumberedMatches(transcript, false);
+  if (inlineSeq.length >= 2) {
+    const start = inlineSeq[0]!.index ?? 0;
     const body = transcript.slice(start);
     const items = splitChecklistBody(body, false);
     if (items.length >= 2) {
@@ -307,7 +362,7 @@ function matchCandidateHint(
 
   // Pass 1: explicit spoken routing cue + candidate name (strips routing phrase cleanly from title)
   for (const cand of normalizedCandidates) {
-    const wordsPattern = cand.norm.split(' ').map(escapeRegExp).join('[\\s\\-_]+');
+    const wordsPattern = cand.norm.split(' ').map(escapeRegExp).join('[^\\p{L}\\p{N}]+');
     const explicitRe = new RegExp(
       `(?:^|(?<=[\\s,.;:(]))(?:(?:cho|thuoc|trong|vao|o|for|in|to|under)\\s+)?(?:${prefixAlternation})\\s+(?:["'“”]?)(${wordsPattern})(?:["'“”]?)(?=$|[\\s,.;:!?)]|$)`,
       'iu',
@@ -328,7 +383,7 @@ function matchCandidateHint(
   // Pass 2: best-effort exact candidate name match in text (keeps title intact when no explicit cue)
   for (const cand of normalizedCandidates) {
     if (cand.norm.length < 3) continue;
-    const wordsPattern = cand.norm.split(' ').map(escapeRegExp).join('[\\s\\-_]+');
+    const wordsPattern = cand.norm.split(' ').map(escapeRegExp).join('[^\\p{L}\\p{N}]+');
     const bareRe = new RegExp(`(?:^|(?<=[\\s,.;:("']))(${wordsPattern})(?=$|[\\s,.;:!?)"'])`, 'iu');
     const m = bareRe.exec(folded);
     if (!m) continue;
@@ -540,9 +595,57 @@ export function parseVoiceTaskTranscript(
     }
   }
 
+  let dueOn = quick.dueOn;
+  let dueTime = quick.dueTime;
+  let dueAt = quick.dueAt;
+  let remindAt = quick.remindAt;
+  let recurrence = quick.recurrence;
+  const finalChecklist = [...checklist];
+
+  // If the header had no due date or priority, parse trailing date/time/priority spoken after the last checklist step.
+  if (finalChecklist.length > 0 && (dueOn === null || !hasExplicitPriority)) {
+    const lastIdx = finalChecklist.length - 1;
+    let lastStep = finalChecklist[lastIdx]!;
+
+    if (dueOn === null) {
+      const tailQuick = parseTodoQuickAdd(lastStep, { now, timeZone: timezone });
+      if (tailQuick.dueOn !== null) {
+        const strippedStep = cleanTextFragment(tailQuick.title, VOICE_TASK_CHECKLIST_ITEM_MAX);
+        if (strippedStep.length > 0) {
+          dueOn = tailQuick.dueOn;
+          dueTime = tailQuick.dueTime;
+          dueAt = tailQuick.dueAt;
+          remindAt = tailQuick.remindAt;
+          if (recurrence === null) recurrence = tailQuick.recurrence;
+          lastStep = strippedStep;
+        }
+      }
+      if (!hasExplicitPriority && tailQuick.priority !== null) {
+        todoPriority = tailQuick.priority;
+        projectPriority = todoPriorityToProjectPriority(tailQuick.priority);
+        hasExplicitPriority = true;
+      }
+    }
+
+    if (!hasExplicitPriority) {
+      const tailPriority = extractSpokenPriority(lastStep, options.locale);
+      if (tailPriority) {
+        const strippedStep = cleanTextFragment(tailPriority.cleanedText, VOICE_TASK_CHECKLIST_ITEM_MAX);
+        if (strippedStep.length > 0) {
+          todoPriority = tailPriority.todoPriority;
+          projectPriority = tailPriority.projectPriority;
+          hasExplicitPriority = true;
+          lastStep = strippedStep;
+        }
+      }
+    }
+
+    finalChecklist[lastIdx] = lastStep;
+  }
+
   let title = cleanTextFragment(titleCandidate, VOICE_TASK_TITLE_MAX);
   if (!title) {
-    title = cleanTextFragment(header || checklist[0] || transcript, VOICE_TASK_TITLE_MAX);
+    title = cleanTextFragment(header || finalChecklist[0] || transcript, VOICE_TASK_TITLE_MAX);
   }
   let projectTitle = cleanTextFragment(projectTitleCandidate, VOICE_TASK_TITLE_MAX);
   if (!projectTitle) {
@@ -556,16 +659,16 @@ export function parseVoiceTaskTranscript(
     title,
     projectTitle,
     description: '',
-    dueOn: quick.dueOn,
-    dueTime: quick.dueTime,
-    dueAt: quick.dueAt,
-    remindAt: quick.remindAt,
+    dueOn,
+    dueTime,
+    dueAt,
+    remindAt,
     timezone,
-    recurrence: quick.recurrence,
+    recurrence,
     todoPriority,
     projectPriority,
     hasExplicitPriority,
-    checklist,
+    checklist: finalChecklist,
     tags: quick.tags,
     projectHint: projectMatch.match,
     listHint: finalListHint,

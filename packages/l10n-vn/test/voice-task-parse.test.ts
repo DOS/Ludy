@@ -140,6 +140,54 @@ describe('parseVoiceTaskTranscript (#11627)', () => {
     ]);
   });
 
+  it('requires sequential 1, 2, 3 numbering, parses trailing date/priority after checklist, and matches punctuated project names', () => {
+    // Non-sequential numbers ("tầng 1." ... "quý 4.") must stay in title, never split into steps
+    const nonSeq = parseVoiceTaskTranscript('Họp tầng 1. Chuẩn bị báo cáo quý 4. Gửi sếp', {
+      now: NOW_VN,
+      timezone: 'Asia/Ho_Chi_Minh',
+      locale: 'vi',
+    });
+    expect(nonSeq.checklist).toEqual([]);
+    expect(nonSeq.title).toContain('tầng 1');
+    expect(nonSeq.title).toContain('quý 4');
+
+    // Out-of-sequence inline number ("15.") inside step 1 stays intact
+    const inlineNum = parseVoiceTaskTranscript('1. Gửi báo giá trước 15. 2. Gọi khách', {
+      now: NOW_VN,
+      timezone: 'Asia/Ho_Chi_Minh',
+      locale: 'vi',
+    });
+    expect(inlineNum.checklist).toEqual(['Gửi báo giá trước 15', 'Gọi khách']);
+
+    // Trailing due date/time and priority spoken after the checklist are extracted cleanly
+    const trailing = parseVoiceTaskTranscript(
+      'Gửi báo giá gồm các bước 1. Kiểm tra 2. Chốt giá ngày mai 9h gấp',
+      { now: NOW_VN, timezone: 'Asia/Ho_Chi_Minh', locale: 'vi' },
+    );
+    expect(trailing.dueOn).toBe('2026-12-23');
+    expect(trailing.dueTime).toBe('09:00');
+    expect(trailing.projectPriority).toBe('urgent');
+    expect(trailing.checklist).toEqual(['Kiểm tra', 'Chốt giá']);
+
+    // Project names with "/" or "&" match cleanly
+    const punctuatedProjects = [
+      { id: '55555555-5555-4555-8555-555555555555', name: 'Q4/2026' },
+      { id: '66666666-6666-4666-8666-666666666666', name: 'Spa & Cafe' },
+    ];
+    const slashMatch = parseVoiceTaskTranscript('Kiểm tra tiến độ dự án Q4/2026', {
+      now: NOW_VN,
+      timezone: 'Asia/Ho_Chi_Minh',
+      projects: punctuatedProjects,
+    });
+    expect(slashMatch.projectHint?.id).toBe(punctuatedProjects[0]!.id);
+    const ampMatch = parseVoiceTaskTranscript('Chốt menu cho dự án Spa & Cafe', {
+      now: NOW_VN,
+      timezone: 'Asia/Ho_Chi_Minh',
+      projects: punctuatedProjects,
+    });
+    expect(ampMatch.projectHint?.id).toBe(punctuatedProjects[1]!.id);
+  });
+
   it('supports diacritic-free Vietnamese cues, bullet lists, and Vietnam timezone day rollover', () => {
     // 2026-12-22T18:30:00Z is already 2026-12-23 01:30 in Asia/Ho_Chi_Minh
     const lateUtc = new Date('2026-12-22T18:30:00.000Z');

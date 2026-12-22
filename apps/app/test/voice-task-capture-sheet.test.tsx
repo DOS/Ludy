@@ -816,6 +816,144 @@ describe('VoiceTaskCaptureSheet SSR, DOM, staleness guards, and VI/EN parity (#1
     }
   });
 
+  it('supports pick-project-then-dictate/paste, preserves Vy title on target toggle, and clears all fields on orgSlug switch', async () => {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    function InstantRecognition(this: unknown) {
+      const instance: SpeechRecognitionLike = {
+        lang: '',
+        continuous: false,
+        interimResults: false,
+        maxAlternatives: 1,
+        onstart: null,
+        onresult: null,
+        onerror: null,
+        onend: null,
+        start() {
+          instance.onstart?.();
+          instance.onresult?.({
+            results: {
+              length: 1,
+              0: { isFinal: true, length: 1, 0: { transcript: 'Chốt vật tư ngày mai gấp' } },
+            },
+          });
+          instance.onend?.();
+        },
+        stop() {
+          instance.onend?.();
+        },
+        abort() {
+          instance.onend?.();
+        },
+      };
+      return instance;
+    }
+
+    const origSpeech = (globalThis as Record<string, unknown>).SpeechRecognition;
+    (globalThis as Record<string, unknown>).SpeechRecognition = InstantRecognition;
+
+    state.handlers.set('projects.voiceCapture.structure', async () => ({
+      agent: 'gm',
+      operation: 'projects.voice_capture',
+      locale: 'vi',
+      timeZone: 'Asia/Ho_Chi_Minh',
+      draft: {
+        target: 'project_task',
+        projectId: PROJ_1,
+        projectName: 'Gian hàng Q4',
+        listId: null,
+        listName: null,
+        title: 'Vy Structured Title',
+        description: 'Vy summary note',
+        dueOn: '2026-12-23',
+        dueTime: null,
+        todoPriority: 1,
+        projectPriority: 'urgent',
+        checklist: ['Bước 1'],
+      },
+      notesEnabled: true,
+      canCreateTodo: true,
+      canCreateProjectTask: true,
+      projects: [{ id: PROJ_1, name: 'Gian hàng Q4' }],
+      lists: [{ id: LIST_1, name: 'Kế toán' }],
+      source: 'ai',
+      aiState: 'used',
+      tainted: true,
+      humanApprovalRequired: true,
+    }));
+
+    try {
+      const renderForOrg = (orgSlug: string) =>
+        wrap(
+          <VoiceTaskCaptureSheet
+            open={true}
+            onOpenChange={() => {}}
+            orgSlug={orgSlug}
+            defaultTarget="project_task"
+            initialProjects={[{ id: PROJ_1, name: 'Gian hàng Q4' }]}
+            initialLists={[{ id: LIST_1, name: 'Kế toán' }]}
+            timeZoneOverride="Asia/Ho_Chi_Minh"
+          />,
+        );
+
+      await act(async () => {
+        root.render(renderForOrg('org-a'));
+      });
+
+      const projectSelect = container.querySelector('[data-testid="voice-capture-project-select"]')!;
+      const recordBtn = container.querySelector('[data-testid="voice-capture-record-btn"]')!;
+      const transcriptEl = container.querySelector('[data-testid="voice-capture-transcript"]')!;
+      const titleInput = container.querySelector('[data-testid="voice-capture-title"]')!;
+
+      // 1. Pick project first, then dictate -> project stays selected AND title fills from dictation
+      await act(async () => {
+        setFieldValue(projectSelect, PROJ_1);
+      });
+      await act(async () => {
+        recordBtn.click();
+      });
+      expect(projectSelect.value).toBe(PROJ_1);
+      expect(titleInput.value).toContain('Chốt vật tư');
+
+      // 2. Paste a new transcript -> chosen project stays selected while title updates
+      await act(async () => {
+        setFieldValue(transcriptEl, 'Gửi hợp đồng khách hàng ngày mai');
+      });
+      expect(projectSelect.value).toBe(PROJ_1);
+      expect(titleInput.value).toContain('Gửi hợp đồng khách hàng');
+
+      // 3. Run @Vy, then toggle target -> Vy's title is preserved (not replaced by deterministic title)
+      const vyBtn = container.querySelector('[data-testid="voice-capture-vy-btn"]')!;
+      await act(async () => {
+        vyBtn.click();
+        await Promise.resolve();
+      });
+      expect(titleInput.value).toBe('Vy Structured Title');
+      const targetTodoBtn = container.querySelector('[data-testid="voice-capture-target-todo"]')!;
+      await act(async () => {
+        targetTodoBtn.click();
+      });
+      expect(titleInput.value).toBe('Vy Structured Title');
+
+      // 4. Switch orgSlug while sheet is open -> all org A draft fields wipe cleanly
+      await act(async () => {
+        root.render(renderForOrg('org-b'));
+      });
+      expect(transcriptEl.value).toBe('');
+      expect(titleInput.value).toBe('');
+    } finally {
+      if (origSpeech === undefined) {
+        delete (globalThis as Record<string, unknown>).SpeechRecognition;
+      } else {
+        (globalThis as Record<string, unknown>).SpeechRecognition = origSpeech;
+      }
+    }
+  });
+
   it('enforces VI/EN i18n parity, Vy-only {gm} placeholders, zero forbidden words, and route/bar/meter wiring', () => {
     expect(collectLeafKeys(viMessages.projects.voiceCapture)).toEqual(
       collectLeafKeys(en.projects.voiceCapture),

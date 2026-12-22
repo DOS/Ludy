@@ -317,6 +317,7 @@ export function TeamworkMobileQuickBar({
       {voiceOpen && (
         <Suspense fallback={null}>
           <LazyVoiceTaskCaptureSheet
+            key={orgSlug}
             open={voiceOpen}
             onOpenChange={setVoiceOpen}
             orgSlug={orgSlug}

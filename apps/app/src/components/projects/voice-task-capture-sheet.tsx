@@ -107,6 +107,16 @@ function aiStateToNoticeKey(state: ProjectVoiceCaptureAiState): VoiceAiNoticeKey
   }
 }
 
+type VoiceDirtyField =
+  | 'target'
+  | 'project'
+  | 'list'
+  | 'title'
+  | 'description'
+  | 'due'
+  | 'priority'
+  | 'checklist';
+
 export function VoiceTaskCaptureSheet({
   open,
   onOpenChange,
@@ -192,16 +202,15 @@ export function VoiceTaskCaptureSheet({
 
   const sessionRef = useRef<VoiceSpeechSession | null>(null);
   const requestSeqRef = useRef(0);
-  const userEditedRef = useRef(false);
-  const userTypedDescriptionRef = useRef(false);
+  const dirtyFieldsRef = useRef<Set<VoiceDirtyField>>(new Set());
   const contextAppliedRef = useRef(false);
   const confirmKeyRef = useRef<{ signature: string; key: string } | null>(null);
   const scopeKeyRef = useRef('');
   const scopeKey = `${orgSlug}:${defaultTarget}:${defaultProjectId ?? ''}:${defaultListId ?? ''}`;
   scopeKeyRef.current = scopeKey;
 
-  function markManualFieldEdit() {
-    userEditedRef.current = true;
+  function markFieldDirty(field: VoiceDirtyField) {
+    dirtyFieldsRef.current.add(field);
     requestSeqRef.current += 1;
   }
 
@@ -238,28 +247,33 @@ export function VoiceTaskCaptureSheet({
     [transcript, timeZone, locale, projects, lists],
   );
 
-  // Reset state cleanly when org/scope changes or sheet opens/closes
+  // Reset ALL draft state cleanly when org/scope changes so org A data never bleeds into org B
   const prevScopeRef = useRef(scopeKey);
   useEffect(() => {
     if (prevScopeRef.current !== scopeKey) {
       prevScopeRef.current = scopeKey;
       requestSeqRef.current += 1;
-      userEditedRef.current = false;
-      userTypedDescriptionRef.current = false;
+      dirtyFieldsRef.current.clear();
       contextAppliedRef.current = false;
       confirmKeyRef.current = null;
       sessionRef.current?.dispose();
       sessionRef.current = null;
       setSpeechState(isVoiceSpeechSupported() ? 'idle' : 'unsupported');
+      setTranscript('');
       setInterimText('');
       setTarget(defaultTarget);
       setProjectId(defaultProjectId ?? '');
       setListId(defaultListId ?? '');
+      setTitle('');
       setDescription('');
       setDueOn(defaultDueOn ?? '');
       setDueTime('');
+      setProjectPriority('none');
+      setTodoPriority(4);
+      setChecklist([]);
       setRecurrence(null);
       setTags([]);
+      setNewStepText('');
       setVyResult(null);
       setVyError(null);
       setSubmitError(null);
@@ -293,66 +307,86 @@ export function VoiceTaskCaptureSheet({
     }
   }, [target, canCreateTodo, canCreateProjectTask]);
 
-  // Re-apply project/list hints once when contextQuery first resolves for seeded drafts
+  // Re-apply project/list hints once when contextQuery first resolves for seeded drafts (only untouched fields)
   useEffect(() => {
     if (!open || !contextQuery.data || contextAppliedRef.current) return;
     contextAppliedRef.current = true;
-    if (userEditedRef.current || transcript.trim().length === 0) return;
+    const dirty = dirtyFieldsRef.current;
+    if (transcript.trim().length === 0) return;
     const parsed = parseVoiceTaskTranscript(transcript, {
       timezone: timeZone,
       locale,
       projects: contextQuery.data.projects,
       lists: contextQuery.data.lists,
     });
-    if (parsed.projectHint && contextQuery.data.canCreateProjectTask) {
+    if (parsed.projectHint && contextQuery.data.canCreateProjectTask && !dirty.has('target') && !dirty.has('project')) {
       setProjectId(parsed.projectHint.id);
       setTarget('project_task');
-      setTitle(parsed.projectTitle);
-    } else if (parsed.listHint && contextQuery.data.canCreateTodo) {
+      if (!dirty.has('title')) setTitle(parsed.projectTitle);
+    } else if (parsed.listHint && contextQuery.data.canCreateTodo && !dirty.has('target') && !dirty.has('list')) {
       setListId(parsed.listHint.id);
-      setTitle(parsed.title);
+      if (!dirty.has('title')) setTitle(parsed.title);
     }
   }, [open, contextQuery.data, transcript, timeZone, locale]);
 
-  function applyDeterministicToFields(nextTranscript: string, forceOverwrite = false) {
-    if (!forceOverwrite && userEditedRef.current) return;
+  function applyDeterministicToFields(nextTranscript: string) {
+    const dirty = dirtyFieldsRef.current;
     const parsed = parseVoiceTaskTranscript(nextTranscript, {
       timezone: timeZone,
       locale,
       projects,
       lists,
     });
-    let nextTarget: ProjectVoiceCaptureTarget = defaultTarget;
-    if (parsed.projectHint && canCreateProjectTask) {
-      setProjectId(parsed.projectHint.id);
-      setListId(defaultListId ?? '');
-      setTarget('project_task');
-      nextTarget = 'project_task';
-    } else if (parsed.listHint && canCreateTodo) {
-      setProjectId(defaultProjectId ?? '');
-      setListId(parsed.listHint.id);
-      setTarget('todo');
-      nextTarget = 'todo';
+
+    let effectiveTarget: ProjectVoiceCaptureTarget = target;
+    if (!dirty.has('target')) {
+      if (parsed.projectHint && canCreateProjectTask) {
+        effectiveTarget = 'project_task';
+        setTarget('project_task');
+        if (!dirty.has('project')) setProjectId(parsed.projectHint.id);
+        if (!dirty.has('list')) setListId(defaultListId ?? '');
+      } else if (parsed.listHint && canCreateTodo) {
+        effectiveTarget = 'todo';
+        setTarget('todo');
+        if (!dirty.has('project')) setProjectId(defaultProjectId ?? '');
+        if (!dirty.has('list')) setListId(parsed.listHint.id);
+      } else {
+        const restoredTarget: ProjectVoiceCaptureTarget =
+          defaultTarget === 'todo' && !canCreateTodo && canCreateProjectTask
+            ? 'project_task'
+            : defaultTarget;
+        effectiveTarget = restoredTarget;
+        setTarget(restoredTarget);
+        if (!dirty.has('project')) setProjectId(defaultProjectId ?? '');
+        if (!dirty.has('list')) setListId(defaultListId ?? '');
+      }
     } else {
-      const restoredTarget: ProjectVoiceCaptureTarget =
-        defaultTarget === 'todo' && !canCreateTodo && canCreateProjectTask
-          ? 'project_task'
-          : defaultTarget;
-      setTarget(restoredTarget);
-      setProjectId(defaultProjectId ?? '');
-      setListId(defaultListId ?? '');
-      nextTarget = restoredTarget;
+      if (effectiveTarget === 'project_task' && parsed.projectHint && !dirty.has('project')) {
+        setProjectId(parsed.projectHint.id);
+      }
+      if (effectiveTarget === 'todo' && parsed.listHint && !dirty.has('list')) {
+        setListId(parsed.listHint.id);
+      }
     }
-    setTitle(nextTarget === 'project_task' ? parsed.projectTitle : parsed.title);
-    if (!userTypedDescriptionRef.current) {
+
+    if (!dirty.has('title')) {
+      setTitle(effectiveTarget === 'project_task' ? parsed.projectTitle : parsed.title);
+    }
+    if (!dirty.has('description')) {
       setDescription('');
     }
-    setDueOn(parsed.dueOn ?? defaultDueOn ?? '');
-    setDueTime(parsed.dueOn ? (parsed.dueTime ?? '') : '');
-    setProjectPriority(parsed.projectPriority);
-    setTodoPriority(parsed.todoPriority);
-    setChecklist(parsed.checklist);
-    setRecurrence(parsed.dueOn || defaultDueOn ? parsed.recurrence : null);
+    if (!dirty.has('due')) {
+      setDueOn(parsed.dueOn ?? defaultDueOn ?? '');
+      setDueTime(parsed.dueOn ? (parsed.dueTime ?? '') : '');
+      setRecurrence(parsed.dueOn || defaultDueOn ? parsed.recurrence : null);
+    }
+    if (!dirty.has('priority')) {
+      setProjectPriority(parsed.projectPriority);
+      setTodoPriority(parsed.todoPriority);
+    }
+    if (!dirty.has('checklist')) {
+      setChecklist(parsed.checklist);
+    }
     setTags(parsed.tags);
   }
 
@@ -362,12 +396,11 @@ export function VoiceTaskCaptureSheet({
   function handleTranscriptChange(nextRaw: string) {
     const clipped = nextRaw.slice(0, PROJECT_VOICE_CAPTURE_TRANSCRIPT_MAX);
     requestSeqRef.current += 1;
-    userEditedRef.current = false;
     setTranscript(clipped);
     setVyResult(null);
     setVyError(null);
     setSubmitError(null);
-    applyDeterministicRef.current(clipped, true);
+    applyDeterministicRef.current(clipped);
   }
 
   function handleToggleDictation() {
@@ -399,7 +432,7 @@ export function VoiceTaskCaptureSheet({
         setTranscript(clipped);
         setVyResult(null);
         setVyError(null);
-        applyDeterministicRef.current(clipped, false);
+        applyDeterministicRef.current(clipped);
       },
     });
     sessionRef.current = session;
@@ -447,8 +480,8 @@ export function VoiceTaskCaptureSheet({
       setTitle(d.title);
       if (d.description.trim().length > 0) {
         setDescription(d.description);
-        userTypedDescriptionRef.current = false;
-      } else if (!userTypedDescriptionRef.current) {
+        dirtyFieldsRef.current.delete('description');
+      } else if (!dirtyFieldsRef.current.has('description')) {
         setDescription('');
       }
       setDueOn(d.dueOn ?? '');
@@ -578,8 +611,7 @@ export function VoiceTaskCaptureSheet({
       setRecurrence(null);
       setTags([]);
       setNewStepText('');
-      userEditedRef.current = false;
-      userTypedDescriptionRef.current = false;
+      dirtyFieldsRef.current.clear();
       confirmKeyRef.current = null;
       setVyResult(null);
       setVyError(null);
@@ -660,19 +692,19 @@ export function VoiceTaskCaptureSheet({
   function handleAddStep() {
     const clean = newStepText.trim().slice(0, PROJECT_VOICE_CAPTURE_CHECKLIST_ITEM_MAX);
     if (!clean || checklist.length >= PROJECT_VOICE_CAPTURE_CHECKLIST_MAX) return;
-    markManualFieldEdit();
+    markFieldDirty('checklist');
     setChecklist((prev) => [...prev, clean]);
     setNewStepText('');
   }
 
   function handleUpdateStep(index: number, value: string) {
     const clipped = value.slice(0, PROJECT_VOICE_CAPTURE_CHECKLIST_ITEM_MAX);
-    markManualFieldEdit();
+    markFieldDirty('checklist');
     setChecklist((prev) => prev.map((item, i) => (i === index ? clipped : item)));
   }
 
   function handleRemoveStep(index: number) {
-    markManualFieldEdit();
+    markFieldDirty('checklist');
     setChecklist((prev) => prev.filter((_, i) => i !== index));
   }
 
@@ -834,7 +866,7 @@ export function VoiceTaskCaptureSheet({
                     aria-label={t('clearRecurrenceAria')}
                     data-testid="voice-capture-clear-recurrence"
                     onClick={() => {
-                      markManualFieldEdit();
+                      markFieldDirty('due');
                       setRecurrence(null);
                     }}
                     className="ml-0.5 inline-flex items-center rounded-sm hover:text-destructive focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
@@ -918,10 +950,15 @@ export function VoiceTaskCaptureSheet({
                 aria-pressed={target === 'todo'}
                 disabled={!canCreateTodo || confirmMutation.isPending}
                 onClick={() => {
-                  if (!userEditedRef.current && transcript.trim().length > 0) {
+                  if (target === 'todo') return;
+                  if (
+                    !dirtyFieldsRef.current.has('title') &&
+                    vyResult?.source !== 'ai' &&
+                    transcript.trim().length > 0
+                  ) {
                     setTitle(deterministicPreview.title);
                   }
-                  markManualFieldEdit();
+                  markFieldDirty('target');
                   setTarget('todo');
                   setSubmitError(null);
                 }}
@@ -936,10 +973,15 @@ export function VoiceTaskCaptureSheet({
                 aria-pressed={target === 'project_task'}
                 disabled={!canCreateProjectTask || confirmMutation.isPending}
                 onClick={() => {
-                  if (!userEditedRef.current && transcript.trim().length > 0) {
+                  if (target === 'project_task') return;
+                  if (
+                    !dirtyFieldsRef.current.has('title') &&
+                    vyResult?.source !== 'ai' &&
+                    transcript.trim().length > 0
+                  ) {
                     setTitle(deterministicPreview.projectTitle);
                   }
-                  markManualFieldEdit();
+                  markFieldDirty('target');
                   setTarget('project_task');
                   setSubmitError(null);
                 }}
@@ -960,7 +1002,8 @@ export function VoiceTaskCaptureSheet({
                 value={projectId}
                 disabled={confirmMutation.isPending}
                 onChange={(e) => {
-                  markManualFieldEdit();
+                  markFieldDirty('project');
+                  markFieldDirty('target');
                   setProjectId(e.target.value);
                   setSubmitError(null);
                 }}
@@ -983,7 +1026,8 @@ export function VoiceTaskCaptureSheet({
                 value={listId}
                 disabled={confirmMutation.isPending}
                 onChange={(e) => {
-                  markManualFieldEdit();
+                  markFieldDirty('list');
+                  markFieldDirty('target');
                   setListId(e.target.value);
                 }}
                 data-testid="voice-capture-list-select"
@@ -1008,7 +1052,7 @@ export function VoiceTaskCaptureSheet({
               maxLength={PROJECT_VOICE_CAPTURE_TITLE_MAX}
               disabled={confirmMutation.isPending}
               onChange={(e) => {
-                markManualFieldEdit();
+                markFieldDirty('title');
                 setTitle(e.target.value);
                 setSubmitError(null);
               }}
@@ -1028,7 +1072,7 @@ export function VoiceTaskCaptureSheet({
                 value={dueOn}
                 disabled={confirmMutation.isPending}
                 onChange={(e) => {
-                  markManualFieldEdit();
+                  markFieldDirty('due');
                   const next = e.target.value;
                   setDueOn(next);
                   if (!next) {
@@ -1049,7 +1093,7 @@ export function VoiceTaskCaptureSheet({
                 value={dueTime}
                 disabled={confirmMutation.isPending || dueOn.length === 0}
                 onChange={(e) => {
-                  markManualFieldEdit();
+                  markFieldDirty('due');
                   setDueTime(e.target.value);
                 }}
                 data-testid="voice-capture-due-time"
@@ -1065,7 +1109,7 @@ export function VoiceTaskCaptureSheet({
                   value={projectPriority}
                   disabled={confirmMutation.isPending}
                   onChange={(e) => {
-                    markManualFieldEdit();
+                    markFieldDirty('priority');
                     const next = e.target.value as ProjectTaskPriority;
                     setProjectPriority(next);
                     setTodoPriority(projectPriorityToTodoPriority(next));
@@ -1085,7 +1129,7 @@ export function VoiceTaskCaptureSheet({
                   value={String(todoPriority)}
                   disabled={confirmMutation.isPending}
                   onChange={(e) => {
-                    markManualFieldEdit();
+                    markFieldDirty('priority');
                     const next = Number(e.target.value) as TodoPriority;
                     setTodoPriority(next);
                     setProjectPriority(todoPriorityToProjectPriority(next));
@@ -1112,9 +1156,13 @@ export function VoiceTaskCaptureSheet({
               maxLength={PROJECT_VOICE_CAPTURE_DESCRIPTION_MAX}
               disabled={confirmMutation.isPending}
               onChange={(e) => {
-                markManualFieldEdit();
                 const next = e.target.value;
-                userTypedDescriptionRef.current = next.trim().length > 0;
+                if (next.trim().length > 0) {
+                  markFieldDirty('description');
+                } else {
+                  dirtyFieldsRef.current.delete('description');
+                  requestSeqRef.current += 1;
+                }
                 setDescription(next);
               }}
               placeholder={t('descriptionPlaceholder')}
