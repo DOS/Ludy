@@ -54,12 +54,14 @@ function ExternalConnectorCard({
   orgId,
   orgSlug,
   canManage,
+  vyActive,
   onMutated,
 }: {
   connector: ExternalConnectorItem;
   orgId: string;
   orgSlug: string;
   canManage: boolean;
+  vyActive: boolean;
   onMutated: () => void;
 }) {
   const t = useTranslations('integrationsHub');
@@ -89,6 +91,7 @@ function ExternalConnectorCard({
   });
 
   const connected = connector.status === 'connected';
+  const hasGrantToRevoke = connected || connector.status === 'expired' || connector.status === 'error';
   const badgeVariant = connected ? 'success' : connector.status === 'error' || connector.status === 'expired' ? 'destructive' : 'secondary';
   const statusLabel =
     connector.status === 'connected'
@@ -116,7 +119,19 @@ function ExternalConnectorCard({
         {actionError && <ErrorText>{actionError}</ErrorText>}
         {canManage && (
           <div className="flex flex-wrap items-center gap-2">
-            {connected ? (
+            {!connected && (
+              <Button
+                type="button"
+                variant="default"
+                size="sm"
+                className="min-h-11"
+                disabled={connectMutation.isPending || !vyActive}
+                onClick={() => connectMutation.mutate()}
+              >
+                {connector.status === 'expired' || connector.status === 'error' ? t('bridge.reconnect') : t('bridge.connect')}
+              </Button>
+            )}
+            {hasGrantToRevoke && (
               <ConfirmDialog
                 render={<Button type="button" variant="outline" size="sm" className="min-h-11" />}
                 disabled={disconnectMutation.isPending}
@@ -128,17 +143,6 @@ function ExternalConnectorCard({
               >
                 {t('bridge.disconnect')}
               </ConfirmDialog>
-            ) : (
-              <Button
-                type="button"
-                variant="default"
-                size="sm"
-                className="min-h-11"
-                disabled={connectMutation.isPending}
-                onClick={() => connectMutation.mutate()}
-              >
-                {connector.status === 'expired' || connector.status === 'error' ? t('bridge.reconnect') : t('bridge.connect')}
-              </Button>
             )}
           </div>
         )}
@@ -202,17 +206,25 @@ function DosClawConnectorsBridgeSection({
           <p className="text-sm text-muted-foreground">{t('bridge.empty')}</p>
         </Card>
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {connectorsQuery.data.connectors.map((connector) => (
-            <ExternalConnectorCard
-              key={connector.id}
-              connector={connector}
-              orgId={orgId}
-              orgSlug={orgSlug}
-              canManage={canManage}
-              onMutated={refresh}
-            />
-          ))}
+        <div className="space-y-3">
+          {!connectorsQuery.data.vyActive && (
+            <Card padding="sm" className="block">
+              <p className="text-xs text-muted-foreground">{t('bridge.vyInactiveNote')}</p>
+            </Card>
+          )}
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {connectorsQuery.data.connectors.map((connector) => (
+              <ExternalConnectorCard
+                key={connector.id}
+                connector={connector}
+                orgId={orgId}
+                orgSlug={orgSlug}
+                canManage={canManage}
+                vyActive={connectorsQuery.data.vyActive}
+                onMutated={refresh}
+              />
+            ))}
+          </div>
         </div>
       )}
     </section>

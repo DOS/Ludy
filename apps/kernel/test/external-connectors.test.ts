@@ -217,8 +217,8 @@ describe('mountExternalConnectorRoutes (#11756)', () => {
     );
   });
 
-  it('audits disconnect requested and failed when gateway rejects disconnect', async () => {
-    const query = vi.fn(async () => ({ vyActive: true, externalAgentId: 'ag-1' }));
+  it('audits disconnect requested and unknown on 503 gateway outage, and refuses connect when Vy is inactive', async () => {
+    const query = vi.fn(async () => ({ vyActive: false, externalAgentId: null }));
     const execute = vi.fn(async (_cmd: string, input: { connectorId: string }) => ({
       connectorId: input.connectorId,
       recorded: true,
@@ -232,6 +232,18 @@ describe('mountExternalConnectorRoutes (#11756)', () => {
     };
 
     const app = buildTestApp({ runtime: { query, execute }, externalAgentConnectors: port });
+    const connectRes = await app.request(
+      `https://api.example.test/api/orgs/${ORG_ID}/external-connectors/slack/connect`,
+      {
+        method: 'POST',
+        headers: { origin: 'https://app.example.test', 'content-type': 'application/json' },
+        body: JSON.stringify({ redirectUri: 'https://app.example.test/acme/settings/integrations' }),
+      },
+    );
+    expect(connectRes.status).toBe(403);
+    expect(await connectRes.json()).toMatchObject({ code: 'COWORKER_NOT_ACTIVE' });
+    expect(port.startConnect).not.toHaveBeenCalled();
+
     const delRes = await app.request(
       `https://api.example.test/api/orgs/${ORG_ID}/external-connectors/slack`,
       {
@@ -247,7 +259,7 @@ describe('mountExternalConnectorRoutes (#11756)', () => {
     );
     expect(execute).toHaveBeenCalledWith(
       'kernel.external_connector.disconnect',
-      { connectorId: 'slack', phase: 'failed' },
+      { connectorId: 'slack', phase: 'unknown' },
       expect.objectContaining({ orgId: ORG_ID }),
     );
   });

@@ -48,8 +48,8 @@ export const externalConnectorPreflight = defineQuery({
 export const externalConnectorConnectStart = defineCommand({
   name: 'kernel.external_connector.connect_start',
   input: z.strictObject({ connectorId: zExternalConnectorId }),
-  risk: 'R1',
-  sideEffect: 'internal',
+  risk: 'R2',
+  sideEffect: 'external',
   access: ADMIN_ROLES,
   writes: [],
   handler: async (ctx, input): Promise<{ connectorId: string; recorded: true }> => {
@@ -63,10 +63,10 @@ export const externalConnectorDisconnect = defineCommand({
   name: 'kernel.external_connector.disconnect',
   input: z.strictObject({
     connectorId: zExternalConnectorId,
-    phase: z.enum(['requested', 'completed', 'failed']).optional(),
+    phase: z.enum(['requested', 'completed', 'failed', 'unknown']).optional(),
   }),
-  risk: 'R1',
-  sideEffect: 'internal',
+  risk: 'R2',
+  sideEffect: 'external',
   access: ADMIN_ROLES,
   writes: [],
   handler: async (ctx, input): Promise<{ connectorId: string; recorded: true }> => {

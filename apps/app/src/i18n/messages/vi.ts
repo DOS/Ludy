@@ -23309,6 +23309,7 @@ export const vi = {
       lead: 'Kết nối một chạm các dịch vụ bên ngoài (Google Workspace, Slack, Lark, Meta, WordPress, HubSpot, MISA...) qua cổng Agent Gateway để Vy sử dụng.',
       cloudBadge: 'Ludy Cloud',
       aiGovernanceNote: 'Mọi thao tác của Vy qua DOS Claw Connectors đều đi qua bộ đếm ngân sách AI và hàng đợi duyệt của con người. Phần lõi của {brand} vẫn hoạt động bình thường khi tắt AI.',
+      vyInactiveNote: 'Vy hiện chưa được kích hoạt hoặc đang tạm ngưng cho tổ chức này. Bạn vẫn có thể ngắt các kết nối cũ, nhưng cần kích hoạt Vy trước khi kết nối mới.',
       adminOnly: 'Chỉ Chủ sở hữu hoặc Quản trị viên tổ chức mới có thể kết nối hoặc ngắt kết nối DOS Claw Connectors.',
       loading: 'Đang tải danh sách DOS Claw Connectors...',
       retry: 'Thử lại',

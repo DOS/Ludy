@@ -23288,6 +23288,7 @@ export const en = {
       lead: '1-click OAuth connectors (Google Workspace, Slack, Lark, Meta, WordPress, HubSpot, MISA...) via Agent Gateway so Vy can work across your tools.',
       cloudBadge: 'Ludy Cloud',
       aiGovernanceNote: 'Every Vy call through DOS Claw Connectors runs under the AI budget meter and Ludy human-approval gates. Core {brand} continues working with AI off.',
+      vyInactiveNote: 'Vy is not currently active for this organization. You can still disconnect existing grants, but Vy must be active before connecting new ones.',
       adminOnly: 'Only organization Owners or Admins can connect or disconnect DOS Claw Connectors.',
       loading: 'Loading DOS Claw Connectors...',
       retry: 'Retry',

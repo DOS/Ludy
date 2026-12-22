@@ -251,8 +251,23 @@ async function readHttpError(response: Response): Promise<ExternalAgentHttpError
   return new ExternalAgentHttpError(response.status, message, { errorCode });
 }
 
-async function readJsonObject(response: Response, label: string): Promise<Record<string, unknown>> {
-  const text = await readBoundedText(response, MAX_CONNECTORS_RESPONSE_BYTES + 1);
+async function readJsonObject(
+  response: Response,
+  label: string,
+  callerSignal?: AbortSignal,
+): Promise<Record<string, unknown>> {
+  let text: string;
+  try {
+    text = await readBoundedText(response, MAX_CONNECTORS_RESPONSE_BYTES + 1);
+  } catch (error) {
+    if (callerSignal?.aborted) throw error;
+    const isTimeout = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+    throw new ExternalAgentHttpError(
+      isTimeout ? 504 : 503,
+      isTimeout ? `${label} body read timed out` : `${label} connection reset while reading body`,
+      { retryable: true },
+    );
+  }
   if (Buffer.byteLength(text, 'utf8') > MAX_CONNECTORS_RESPONSE_BYTES) {
     throw new ExternalAgentHttpError(502, `${label} response exceeded ${MAX_CONNECTORS_RESPONSE_BYTES} byte limit`, {
       retryable: false,
@@ -407,7 +422,7 @@ export function createExternalAgentConnectorsHttpClient(
       await response.body?.cancel().catch(() => undefined);
       return null;
     }
-    return readJsonObject(response, 'Connectors endpoint');
+    return readJsonObject(response, 'Connectors endpoint', signal);
   }
 
   return {

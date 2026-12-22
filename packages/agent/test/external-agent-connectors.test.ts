@@ -152,7 +152,7 @@ describe('createExternalAgentConnectorsHttpClient', () => {
     client.close();
   });
 
-  it('maps fetch network failures to retryable 503 ExternalAgentHttpError', async () => {
+  it('maps fetch network failures and stalled response body reads to retryable 503/504 ExternalAgentHttpError', async () => {
     const fetchMock = vi.fn<typeof fetch>(async () => {
       throw new TypeError('fetch failed');
     });
@@ -163,5 +163,25 @@ describe('createExternalAgentConnectorsHttpClient', () => {
       retryable: true,
     });
     client.close();
+
+    const bodyFailFetch = vi.fn<typeof fetch>(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/oauth/token')) {
+        return jsonResponse({ access_token: 'tok-1', expires_in: 300 });
+      }
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.error(new TypeError('connection reset'));
+        },
+      });
+      return new Response(stream, { status: 200, headers: { 'content-type': 'application/json' } });
+    });
+    const client2 = createExternalAgentConnectorsHttpClient(BASE_CONFIG, { fetch: bodyFailFetch });
+    await expect(client2.listConnectors({ orgId: 'org-1' })).rejects.toMatchObject({
+      name: 'ExternalAgentHttpError',
+      status: 503,
+      retryable: true,
+    });
+    client2.close();
   });
 });

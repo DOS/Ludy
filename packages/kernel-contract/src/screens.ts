@@ -39,7 +39,7 @@ const KERNEL_SCREENS = {
     { path: 'settings/sales', find: 'settingsSales' },
     { path: 'settings/quotes', find: 'settingsQuotes', modules: ['crm'] },
     { path: 'settings/accounting', find: 'settingsAccounting', modules: ['finance'] },
-    { path: 'settings/connections', find: 'settingsConnections', modules: ['finance', 'sign'] },
+    { path: 'settings/connections', find: 'settingsConnections' },
     { path: 'settings/integrations', find: 'settingsIntegrations' },
     { path: 'settings/notifications', find: 'settingsNotifications' },
     { path: 'settings/security', find: 'settingsSecurity' },

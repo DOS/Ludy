@@ -175,13 +175,20 @@ export function mountExternalConnectorRoutes(
         throw new DomainError('INVALID', 422, 'Tham số kết nối không hợp lệ');
       }
       const actor = actorOf(user);
-      await runtime.query<ExternalConnectorPreflightResult>(
+      const preflight = await runtime.query<ExternalConnectorPreflightResult>(
         'kernel.external_connector.preflight',
         {},
         { actor, orgId },
       );
       if (!enabled) {
         throw new ExternalAgentNotConfiguredError();
+      }
+      if (!preflight.vyActive) {
+        throw new DomainError(
+          'COWORKER_NOT_ACTIVE',
+          403,
+          'Vy chưa được kích hoạt cho tổ chức này nên chưa thể kết nối connector mới',
+        );
       }
       const redirectUri = resolveValidatedRedirectUri(parsed.data.redirectUri, config, c.req.url);
       await runtime.execute(
@@ -210,13 +217,20 @@ export function mountExternalConnectorRoutes(
       const orgId = requireParamOrgId(c);
       const connectorId = requireParamConnectorId(c);
       const actor = actorOf(user);
-      await runtime.query<ExternalConnectorPreflightResult>(
+      const preflight = await runtime.query<ExternalConnectorPreflightResult>(
         'kernel.external_connector.preflight',
         {},
         { actor, orgId },
       );
       if (!enabled) {
         throw new ExternalAgentNotConfiguredError();
+      }
+      if (!preflight.vyActive) {
+        throw new DomainError(
+          'COWORKER_NOT_ACTIVE',
+          403,
+          'Vy chưa được kích hoạt cho tổ chức này nên chưa thể kết nối connector mới',
+        );
       }
       // Record intent BEFORE calling the external gateway so an org-wide credential revocation
       // always leaves an audit trail even if the client disconnects mid-flight or the gateway times out.
@@ -231,16 +245,26 @@ export function mountExternalConnectorRoutes(
       try {
         result = await externalAgentConnectors.disconnect({ orgId, connectorId });
       } catch (error) {
+        // 503/504 gateway outages or timeouts leave revocation outcome uncertain (may have committed upstream).
+        const uncertain = error instanceof ExternalAgentHttpError && error.status >= 500;
         await runtime
-          .execute('kernel.external_connector.disconnect', { connectorId, phase: 'failed' }, { actor, orgId })
+          .execute(
+            'kernel.external_connector.disconnect',
+            { connectorId, phase: uncertain ? 'unknown' : 'failed' },
+            { actor, orgId },
+          )
           .catch(() => undefined);
         throw error;
       }
-      await runtime.execute(
-        'kernel.external_connector.disconnect',
-        { connectorId, phase: 'completed' },
-        { actor, orgId },
-      );
+      try {
+        await runtime.execute(
+          'kernel.external_connector.disconnect',
+          { connectorId, phase: 'completed' },
+          { actor, orgId },
+        );
+      } catch {
+        // Revocation succeeded upstream and `requested` was already audited; do not turn a succeeded disconnect into 500.
+      }
       return c.json(result);
     } catch (error) {
       return problem(c, mapConnectorError(error));
