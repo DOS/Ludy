@@ -158,7 +158,8 @@ function claimsOf(clause: string, { someSigned = false, oneSide = true, isName =
     for (const match of clause.matchAll(pattern)) {
       const before = clause.slice(0, match.index);
       const after = clause.slice(match.index + match[0].length);
-      const past = /^(?:đã|xem|coi) /u.test(match[0]);
+      // "đã được ký trước ...": the wording starts at "được", its "đã" stands before it.
+      const past = /^(?:đã|xem|coi) /u.test(match[0]) || /(?<!\p{L})đã $/u.test(before);
       const claim: Claim = wording === 'done' && (SIGNING_AFTER.test(after) || SIGNING_BEFORE.test(before)) ? 'signed' : wording;
       const unfinished = claim === 'done' || claim === 'signed';
       if (wording === 'done' && isOther(before, after)) continue;
@@ -250,6 +251,8 @@ const GOES_ON = /^ ?(?:đã|đang|vẫn|hiện|bị|chưa|được|cũng|nay|m�
 // A clause that says something of its subject; one that does not is the first part of a list ("hợp đồng bơ và hợp đồng sữa đã hoàn tất").
 const PREDICATE = /[\d\uf001]|(?<!\p{L})(?:đã|đang|chưa|còn|có|hết|sẽ|sắp|cần|phải|bị|được|chờ|đợi|là|ký|trị giá|is|has|was)(?!\p{L})/u;
 const ALL_OF_THEM = /(?<!\p{L})(?:cả|đều|các|tất cả|mọi|những|toàn bộ|both|all|(?:hai|ba|2|3) hợp đồng)(?!\p{L})/u;
+const COLLECTIVE = /(?<!\p{L})(?:tất cả|cả (?:hai|ba|bốn|năm|\d+)|toàn bộ|đều|both|all)(?!\p{L})/u;
+const SIGNERS = /[\uf000]|(?<!\p{L})(?:bên|người|chữ ký|khách|đối tác|mình|phía|parties|signers)(?!\p{L})/u;
 // "một trong hai hợp đồng đã hoàn tất", "có hai hợp đồng: một đã hoàn tất, một đang chờ ký": one of them, whatever the clause before said of all of them; "một bên" is a signer.
 const ONE_OF_THEM = /(?<!\p{L})(?:một|1|one) (?:trong|of) (?:\S+ ){0,2}(?:hợp đồng|contracts)(?!\p{L})|(?:^|(?<!\p{L})gồm) ?(?:một|1|one)(?: (?:hợp đồng|cái|bản))? (?=(?:đã|đang|chưa|còn|vẫn|bị|được|chờ|is|has)(?!\p{L}))/u;
 
@@ -288,14 +291,19 @@ export function contractStatusHolds(sentenceText: string, cited: readonly Contra
   // A word that a confirmed obligation of another contract has too ("cung cấp") does not name the cited one.
   const obligationWords = new Set(others.filter((o) => o.text.startsWith('confirmed obligation') && !contracts.some((c) => c.title === o.title)).flatMap((o) => [...wordsIn(o.title)]));
   const ownWords = titleWords.map((words, i) => [...words].filter((w) => !STATUS_WORDS.has(w) && !obligationWords.has(w) && !titleWords.some((other, j) => j !== i && contracts[j]?.title !== contracts[i]?.title && other.has(w))));
-  // The contracts a clause names: by a whole title, else by the words only one of the titles has; none when it does not tell them apart.
+  const namedByWords = (clause: string): Contract[] => {
+    const words = wordsIn(clause);
+    return contracts.filter((_, i) => (ownWords[i] ?? []).some((w) => words.has(w)));
+  };
+  // The contracts a clause names: by a whole title, else by the words only one of the titles has; none when it holds no such word.
   const namedIn = (clause: string): Contract[] => {
     const whole = contracts.filter((_, i) => clause.includes(String.fromCharCode(TITLE_MARK + i)));
     if (whole.length > 0) return contracts.filter((c) => whole.some((w) => w.title === c.title));
-    const words = wordsIn(clause);
-    const hits = contracts.filter((_, i) => (ownWords[i] ?? []).some((w) => words.has(w)));
-    return hits.length < contracts.length || contracts.length === 1 ? hits : [];
+    return namedByWords(clause);
   };
+
+  // "hợp đồng bơ cùng hợp đồng sữa đã hoàn tất": two names with no predicate between them share the one of the clause; "hợp đồng bơ đã hoàn tất trong khi hợp đồng sữa đang chờ" is two.
+  const joined = (clause: string): boolean => clause.split(PREDICATE).some((part) => new Set([...namedIn(part), ...namedByWords(part)].map((c) => c.title)).size > 1);
 
   const otherWords = new Set(others.flatMap((other) => [...wordsIn(other.text)]));
   // "hoàn thành việc gửi hợp đồng", "việc gửi hợp đồng đã hoàn thành", "hoàn thành báo giá" beside a fact about a quote: something else is complete.
@@ -332,10 +340,12 @@ export function contractStatusHolds(sentenceText: string, cited: readonly Contra
     if (about) {
       subject = named.length > 0 ? named : contracts;
       const list = [...new Set([...listed, ...subject])];
-      every = listed.length > 0 || (list.length > 1 && ALL_OF_THEM.test(clause));
+      every = listed.length > 0 || (list.length > 1 && (ALL_OF_THEM.test(clause) || joined(clause)));
       subject = list;
       // An aside with no predicate ("hợp đồng bơ (Tiệm Bánh Nắng Mai) đã hoàn tất") keeps the subject.
     } else if (others.length > 0 && !GOES_ON.test(clause) && (PREDICATE.test(clause) || speaksOfSigning(clause))) subject = speaksOfSigning(clause) ? (subject ?? contracts) : null;
+    // "tất cả đều đã hoàn tất": all of the contracts the sentence is about, unless it counts the signers.
+    if (!about && subject !== null && subject.length > 1 && COLLECTIVE.test(clause) && !SIGNERS.test(clause)) every = true;
     if (subject === null) {
       listed = [];
       continue;

@@ -371,6 +371,22 @@ describe('the status of an eSign contract in a brief sentence (#11775)', () => {
     all(['Hợp đồng bơ đang trong quá trình ký.', 'Hợp đồng bơ chưa đủ chữ ký.'], [contract('Bơ', NOBODY)], true);
   });
 
+  it('reads "đã được ký" with a day or a time as past', () => {
+    const signed = ['Hợp đồng đã được ký trước 2026-12-05.', 'Hợp đồng đã được ký kết trước 2026-12-05.', 'Hợp đồng đã được ký khi hai bên họp.'];
+    all(signed, [contract('Bơ', NOBODY)], false);
+    all(['Hợp đồng đã được ký trước ngày 2026-12-01.', 'Hợp đồng đã được ký khi hai bên họp.'], [contract('Bơ', DONE)], true);
+    all(['Hợp đồng cần được ký trước 2026-12-05.'], [contract('Bơ', NOBODY)], true);
+  });
+
+  it('holds contracts joined without "và", and "all of them", to every one', () => {
+    const mixed = [contract('Hợp đồng bơ', DONE), contract('Hợp đồng sữa', NOBODY)];
+    const both = [contract('Hợp đồng bơ', DONE), contract('Hợp đồng sữa', DONE)];
+    const every = ['Hợp đồng bơ cùng hợp đồng sữa đã hoàn tất.', 'Hợp đồng bơ lẫn hợp đồng sữa đã hoàn tất.', 'Hợp đồng bơ cũng như sữa đã hoàn tất.', 'Đã hoàn tất hợp đồng bơ cùng hợp đồng sữa.', 'Tất cả đều đã hoàn tất.', 'Tất cả đã ký xong.', 'Cả hai đã hoàn tất.'];
+    all(every, mixed, false);
+    all(every, both, true);
+    all(['Hợp đồng bơ đã hoàn tất trong khi hợp đồng sữa đang chờ ký.'], mixed, true);
+  });
+
   it('stays fast on a repeated wording and refuses a text no brief holds', () => {
     const facts = [contract('Hợp đồng bơ', DONE), contract('Hợp đồng sữa', NOBODY)];
     const start = performance.now();
