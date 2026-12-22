@@ -765,7 +765,9 @@ function Statements({ period, isGlobalOrg }: { period: string; isGlobalOrg: bool
       const url = URL.createObjectURL(await response.blob());
       const a = document.createElement('a');
       a.href = url;
-      a.download = t('statementsFile', { period, org: getCurrentOrg() ?? 'org' });
+      a.download = query.data?.international
+        ? tg('statements.exportFile', { period, org: getCurrentOrg() ?? 'org' })
+        : t('statementsFile', { period, org: getCurrentOrg() ?? 'org' });
       a.click();
       URL.revokeObjectURL(url);
     },
@@ -796,7 +798,16 @@ function Statements({ period, isGlobalOrg }: { period: string; isGlobalOrg: bool
   const data = query.data;
   if (!data) return null;
   if (data.international) {
-    return <InternationalStatementsPanel international={data.international} period={data.period} />;
+    return (
+      <InternationalStatementsPanel
+        international={data.international}
+        period={data.period}
+        orgName={data.unit?.name ?? getCurrentOrg() ?? undefined}
+        onExportExcel={() => exportXlsx.mutate()}
+        isExportingExcel={exportXlsx.isPending}
+        exportExcelError={exportXlsx.error ? errorMessage(exportXlsx.error) : null}
+      />
+    );
   }
   if (isGlobalOrg) {
     if (globalEffectiveQuery.isPending) return <TableSkeleton columns={4} />;
