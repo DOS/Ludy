@@ -371,6 +371,14 @@ describe('Global multi-currency book amounts & FX minor-unit rounding (#11618)',
     expect(normalizeAmount('1.234', 'KWD')).toBe('1.234');
     expect(isVoucherAmount(normalizeAmount('1.234', 'KWD'), 'KWD')).toBe(true);
     expect(isVoucherAmount(normalizeAmount('1.2345', 'KWD'), 'KWD')).toBe(false);
+    // Locale-aware Vietnamese decimal input for USD & KWD (never misread 1,234 KWD as 1234)
+    expect(normalizeAmount('12,34', 'USD', 'vi')).toBe('12.34');
+    expect(normalizeAmount('1.234,56', 'USD', 'vi')).toBe('1234.56');
+    expect(normalizeAmount('1,234', 'KWD', 'vi')).toBe('1.234');
+    expect(normalizeAmount('1,234', 'KWD', 'en')).toBe('1234');
+    // Without locale, ambiguous "1,234" is rejected for 3+-decimal currencies
+    expect(normalizeAmount('1,234', 'KWD')).toBe('1,234');
+    expect(isVoucherAmount(normalizeAmount('1,234', 'KWD'), 'KWD')).toBe(false);
 
     // CLF (4 minor units)
     expect(normalizeAmount('0.0001', 'CLF')).toBe('0.0001');

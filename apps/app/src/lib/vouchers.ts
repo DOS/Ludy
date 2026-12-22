@@ -23,7 +23,9 @@ import type { ChartAccount } from './accounts.ts';
 import { isZeroAmount, toUnits } from './decimal.ts';
 import { parseExchangeRate } from './exchange-rate.ts';
 import { readSearch, type Defined } from './search.ts';
+import type { Locale } from '../i18n/locale.ts';
 import type { Translate } from '../i18n/runtime.ts';
+import { readDecimal } from './decimal-input.ts';
 
 export { VOUCHER_KIND } from '@ludy/kernel-contract';
 
@@ -48,15 +50,19 @@ function canonicalDecimal(value: DecimalValue): string {
 // - For 0-decimal currencies (VND, JPY, KRW): "1.500.000", "1 500 000" and "1,500,000" are "1500000". Only plain
 //   digits or digits grouped by three with one kind of separator are read; anything else (letters, a sign, a decimal
 //   part such as "12.34" or "1,5", or a misplaced separator) is returned as typed, so the form refuses it (#1391).
-// - For decimal currencies (USD 2, KWD 3, CLF 4): standard decimal input ("12.34" -> "12.34", "1.234" KWD -> "1.234",
-//   "1,234.56" -> "1234.56") is accepted up to the currency's minor units; excess decimals or misplaced separators are
-//   returned as typed so the form refuses them (#11618).
+// - For decimal currencies (USD 2, KWD 3, CLF 4):
+//   - When `locale` is provided, typed input is parsed by locale (e.g. "1.234,56" / "12,34" / "1,234" KWD in vi;
+//     "1,234.56" / "12.34" / "1.234" KWD in en), reusing readDecimal().
+//   - When `locale` is omitted (canonical API values or locale-neutral callers), standard dot decimals ("12.34",
+//     "1.234" KWD) and unambiguous grouped forms ("1,234.56", "1 234.56") are accepted, while ambiguous single
+//     comma+3-digits ("1,234") is rejected for 3+-decimal currencies so it is never silently read as 1234 (#11618).
 const GROUPED = /^(?:\d{1,3}(?:\.\d{3})+|\d{1,3}(?:,\d{3})+|\d{1,3}(?: \d{3})+)$/;
 const DECIMAL_PLAIN = /^\d+(?:\.\d+)?$/;
 const DECIMAL_COMMA_GROUPED = /^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/;
 const DECIMAL_SPACE_GROUPED = /^\d{1,3}(?: \d{3})+(?:\.\d+)?$/;
+const AMBIGUOUS_COMMA_THREE = /^\d{1,3},\d{3}$/;
 
-export function normalizeAmount(text: string, currency = 'VND'): string {
+export function normalizeAmount(text: string, currency = 'VND', locale?: Locale): string {
   const minor = minorUnitsOf(currency);
   const value = text.trim().replace(/\s+/g, ' ');
   if (minor === 0) {
@@ -64,9 +70,21 @@ export function normalizeAmount(text: string, currency = 'VND'): string {
     return value.replace(/[ .,]/g, '').replace(/^0+(?=\d)/, '');
   }
   let plain: string;
-  if (DECIMAL_PLAIN.test(value)) {
+  if (locale !== undefined) {
+    const read = readDecimal(value, locale);
+    if (read.kind === 'ok') {
+      plain = read.value;
+    } else if (locale === 'vi' && /^\d{1,3}(?: \d{3})+(?:,\d+)?$/.test(value)) {
+      plain = value.replace(/ /g, '').replace(',', '.');
+    } else if (locale === 'en' && DECIMAL_SPACE_GROUPED.test(value)) {
+      plain = value.replace(/ /g, '');
+    } else {
+      return text.trim();
+    }
+  } else if (DECIMAL_PLAIN.test(value)) {
     plain = value;
   } else if (DECIMAL_COMMA_GROUPED.test(value)) {
+    if (minor >= 3 && AMBIGUOUS_COMMA_THREE.test(value)) return text.trim();
     plain = value.replace(/,/g, '');
   } else if (DECIMAL_SPACE_GROUPED.test(value)) {
     plain = value.replace(/ /g, '');
@@ -325,10 +343,10 @@ export function computeFxSettlementPreview(params: {
 }
 
 // The first problem with the form, or null when it can be sent.
-export function voucherFormError(form: VoucherForm, t: Translate, currency = 'VND'): string | null {
+export function voucherFormError(form: VoucherForm, t: Translate, currency = 'VND', locale?: Locale): string | null {
   const fields: VoucherField[] = ['date', 'cashAccount', 'description', 'lines', ...form.lines.map((_, i) => i), 'party'];
   for (const field of fields) {
-    const error = voucherFieldError(form, field, t, currency);
+    const error = voucherFieldError(form, field, t, currency, locale);
     if (error) return error;
   }
   return null;
@@ -338,7 +356,7 @@ export function voucherFormError(form: VoucherForm, t: Translate, currency = 'VN
 export type VoucherField = 'date' | 'cashAccount' | 'description' | 'lines' | 'party' | number;
 
 // The problem with one field of the form, or null.
-export function voucherFieldError(form: VoucherForm, field: VoucherField, t: Translate, currency = 'VND'): string | null {
+export function voucherFieldError(form: VoucherForm, field: VoucherField, t: Translate, currency = 'VND', locale?: Locale): string | null {
   switch (field) {
     case 'date':
       return isCalendarDate(form.date) ? null : t('vouchers.errors.date');
@@ -360,17 +378,17 @@ export function voucherFieldError(form: VoucherForm, field: VoucherField, t: Tra
         return t('vouchers.errors.fxAccount', { line: field + 1, account: expectedFxRoot });
       }
       if (line.fxError) return line.fxError;
-      if (!isVoucherAmount(normalizeAmount(line.amount, currency), currency)) return t('vouchers.errors.amount', { line: field + 1 });
+      if (!isVoucherAmount(normalizeAmount(line.amount, currency, locale), currency)) return t('vouchers.errors.amount', { line: field + 1 });
       return null;
     }
   }
 }
 
 // The sum of book-currency voucher line amounts as a canonical decimal string (Decimal: never a JS number).
-export function voucherTotal(lines: ReadonlyArray<{ amount: string }>, currency = 'VND'): string {
+export function voucherTotal(lines: ReadonlyArray<{ amount: string }>, currency = 'VND', locale?: Locale): string {
   let sum = new Decimal(0);
   for (const l of lines) {
-    const normalized = normalizeAmount(l.amount, currency);
+    const normalized = normalizeAmount(l.amount, currency, locale);
     if (isVoucherAmount(normalized, currency)) {
       sum = sum.plus(normalized);
     }
@@ -402,10 +420,11 @@ export function previewVoucherJournal(
     lines: ReadonlyArray<{ account: string; amount: string; memo?: string | undefined; fxSettlement?: VoucherFxSettlement | undefined }>;
     feeSettlement?: VoucherBankFeeSettlement | undefined;
   },
-  options?: { feeMemo?: string | undefined; currency?: string | undefined },
+  options?: { feeMemo?: string | undefined; currency?: string | undefined; locale?: Locale | undefined },
 ): VoucherJournalLine[] {
   const currency = options?.currency ?? 'VND';
-  const total = voucherTotal(voucher.lines, currency);
+  const locale = options?.locale;
+  const total = voucherTotal(voucher.lines, currency, locale);
   const inflow = isInflow(voucher.type);
   const cash: VoucherJournalLine = { accountCode: voucher.cashAccount, debit: inflow ? total : '0', credit: inflow ? '0' : total };
   if (voucher.feeSettlement && voucher.lines.length === 1) {
@@ -433,7 +452,7 @@ export function previewVoucherJournal(
   for (const l of voucher.lines) {
     const fx = l.fxSettlement;
     if (!fx) {
-      const amount = normalizeAmount(l.amount, currency);
+      const amount = normalizeAmount(l.amount, currency, locale);
       lines.push({
         accountCode: l.account,
         debit: inflow ? '0' : amount,
