@@ -12434,7 +12434,7 @@ export const en = {
     balance: 'Balance',
     cardValue: 'Value in',
     directions: { purchase: 'Purchase', sale: 'Sale' },
-    sources: { document_line: 'From an invoice', manual: 'Entered by hand', reversal: 'Reversal', order_line: 'From a marketplace order', count: 'Stock count', crm_order_line: 'Delivery of a sales order', sale_return: 'Goods returned by a customer', transfer: 'Internal transfer' },
+    sources: { document_line: 'From an invoice', manual: 'Entered by hand', manual_return: 'Manual stock return', reversal: 'Reversal', order_line: 'From a marketplace order', count: 'Stock count', crm_order_line: 'Delivery of a sales order', sale_return: 'Goods returned by a customer', transfer: 'Internal transfer' },
     trades: { goods: 'Goods', services: 'Services', catering: 'Production, transport, construction with materials', digital_content: 'Digital content', asset_rental_agents: 'Asset rental, insurance, lottery and multi-level sales agents', property_rental: 'Property rental (except lodging)', other: 'Other' },
     // The finance coworker on stock (#2514): the item it suggests for an unassigned line.
     suggest: {
@@ -44681,6 +44681,7 @@ export const en = {
       PROJECT_MATERIAL_CURRENCY_MISMATCH: 'Material currency must match the project budget currency.',
       PROJECT_MATERIAL_FINANCE_LINKED_IMMUTABLE: 'Finance-linked material issues cannot be edited manually; record a return or void instead.',
       PROJECT_MATERIAL_FINANCE_MOVE_ALREADY_LINKED: 'This Finance stock-out move is already linked to another project.',
+      PROJECT_MATERIAL_FINANCE_MOVE_HAS_RETURN: 'This Finance stock-out move already has partial returns and cannot be linked whole.',
       PROJECT_MATERIAL_FINANCE_MOVE_INVALID_SOURCE: 'Only manual outbound stock moves can be linked to a project (opening balances, sales invoices, transfers, and reversals are excluded).',
       PROJECT_MATERIAL_FINANCE_MOVE_NOT_FOUND: 'The selected Finance stock move was not found for this stock item.',
       PROJECT_MATERIAL_FINANCE_MOVE_NOT_OUTBOUND: 'Only outbound stock moves (negative quantity) can be linked to a project.',
@@ -45693,6 +45694,11 @@ export const en = {
       STOCK_RETURN_NOT_SALE: 'Goods can only be returned against the stock-out of a sale.',
       STOCK_RETURN_REVERSED: 'This sale stock-out has been reversed, so nothing more can be returned against it.',
       STOCK_RETURN_EXCEEDS: 'The quantity is more than what is still returnable on this sale.',
+      STOCK_RETURN_POSITIVE_REQUIRED: 'Return stock quantity must be greater than zero.',
+      STOCK_RETURN_INVALID_ORIGINAL: 'Returns can only target a manual stock-out of the same item and legal entity.',
+      STOCK_RETURN_WAREHOUSE_MISMATCH: 'The return warehouse does not match the original stock-out warehouse.',
+      STOCK_RETURN_LOT_MISMATCH: 'The return lot does not match the original stock-out lot.',
+      STOCK_RETURN_BEFORE_ORIGINAL: 'The return date cannot be earlier than the original stock-out date.',
       STOCK_SURPLUS_NOT_CONFIRMED: 'Only the surplus of a confirmed count can be resolved.',
       STOCK_SURPLUS_NONE: 'This count has no surplus to resolve.',
       STOCK_SURPLUS_PARTY_REQUIRED: 'Booking to 331 needs the supplier who owns the surplus goods.',

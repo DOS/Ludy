@@ -12455,7 +12455,7 @@ export const vi = {
     balance: 'Tồn',
     cardValue: 'Giá trị nhập',
     directions: { purchase: 'Mua vào', sale: 'Bán ra' },
-    sources: { document_line: 'Từ hóa đơn', manual: 'Nhập tay', reversal: 'Đảo', order_line: 'Từ đơn hàng sàn', count: 'Kiểm kê', crm_order_line: 'Giao hàng của đơn bán', sale_return: 'Hàng khách trả lại', transfer: 'Chuyển kho nội bộ' },
+    sources: { document_line: 'Từ hóa đơn', manual: 'Nhập tay', manual_return: 'Hoàn nhập kho', reversal: 'Đảo', order_line: 'Từ đơn hàng sàn', count: 'Kiểm kê', crm_order_line: 'Giao hàng của đơn bán', sale_return: 'Hàng khách trả lại', transfer: 'Chuyển kho nội bộ' },
     trades: { goods: 'Hàng hóa', services: 'Dịch vụ', catering: 'Sản xuất, vận tải, xây dựng có bao thầu', digital_content: 'Nội dung số', asset_rental_agents: 'Cho thuê tài sản, đại lý bảo hiểm, xổ số, bán hàng đa cấp', property_rental: 'Cho thuê bất động sản (trừ lưu trú)', other: 'Khác' },
     // The finance coworker on stock (#2514): the item it suggests for an unassigned line.
     suggest: {
@@ -44706,6 +44706,7 @@ export const vi = {
       PROJECT_MATERIAL_CURRENCY_MISMATCH: 'Loại tiền của vật tư phải khớp với đồng tiền ngân sách dự án',
       PROJECT_MATERIAL_FINANCE_LINKED_IMMUTABLE: 'Phiếu xuất vật tư gắn kho Tài chính không thể chỉnh sửa thủ công; hãy hoàn nhập hoặc hủy phiếu',
       PROJECT_MATERIAL_FINANCE_MOVE_ALREADY_LINKED: 'Phiếu xuất kho Tài chính này đã được liên kết với một dự án khác',
+      PROJECT_MATERIAL_FINANCE_MOVE_HAS_RETURN: 'Phát sinh xuất kho này đã có hoàn nhập một phần bên Tài chính nên không thể liên kết nguyên phiếu',
       PROJECT_MATERIAL_FINANCE_MOVE_INVALID_SOURCE: 'Chỉ có thể liên kết phiếu xuất kho thủ công (không liên kết tồn đầu kỳ, hóa đơn bán hàng, chuyển kho hay bút toán đảo)',
       PROJECT_MATERIAL_FINANCE_MOVE_NOT_FOUND: 'Không tìm thấy phát sinh kho này cho mặt hàng đã chọn',
       PROJECT_MATERIAL_FINANCE_MOVE_NOT_OUTBOUND: 'Chỉ có thể liên kết phát sinh xuất kho (số lượng âm) vào dự án',
@@ -45732,6 +45733,11 @@ export const vi = {
       STOCK_RETURN_NOT_SALE: 'Chỉ ghi nhận hàng trả lại cho một lần xuất bán hàng.',
       STOCK_RETURN_REVERSED: 'Lần xuất bán này đã được đảo nên không ghi nhận thêm hàng trả lại.',
       STOCK_RETURN_EXCEEDS: 'Số lượng vượt quá số còn trả lại được của lần bán này.',
+      STOCK_RETURN_POSITIVE_REQUIRED: 'Số lượng hoàn nhập kho phải lớn hơn 0.',
+      STOCK_RETURN_INVALID_ORIGINAL: 'Chỉ ghi nhận hoàn nhập cho phát sinh xuất kho thủ công cùng mặt hàng và pháp nhân.',
+      STOCK_RETURN_WAREHOUSE_MISMATCH: 'Kho hoàn nhập không khớp với kho của phát sinh xuất gốc.',
+      STOCK_RETURN_LOT_MISMATCH: 'Lô hàng hoàn nhập không khớp với lô của phát sinh xuất gốc.',
+      STOCK_RETURN_BEFORE_ORIGINAL: 'Ngày hoàn nhập kho không được trước ngày phát sinh xuất gốc.',
       STOCK_SURPLUS_NOT_CONFIRMED: 'Chỉ xử lý được hàng thừa của một lần kiểm kê đã xác nhận.',
       STOCK_SURPLUS_NONE: 'Lần kiểm kê này không có hàng thừa để xử lý.',
       STOCK_SURPLUS_PARTY_REQUIRED: 'Ghi nhận vào 331 cần chọn nhà cung cấp là chủ của số hàng thừa.',

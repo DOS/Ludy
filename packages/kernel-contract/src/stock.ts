@@ -7,7 +7,7 @@ import { zId, zJournalVoucherProposal, zLocalDate } from './schemas.ts';
 export const STOCK_ITEM_KINDS = ['goods'] as const;
 export const STOCK_TRADES = ['goods', 'services', 'catering', 'digital_content', 'asset_rental_agents', 'property_rental', 'other'] as const;
 export type StockTradeKey = (typeof STOCK_TRADES)[number];
-export const STOCK_MOVE_SOURCES = ['document_line', 'manual', 'reversal', 'order_line', 'count', 'crm_order_line', 'sale_return', 'transfer'] as const;
+export const STOCK_MOVE_SOURCES = ['document_line', 'manual', 'manual_return', 'reversal', 'order_line', 'count', 'crm_order_line', 'sale_return', 'transfer'] as const;
 export type StockMoveSourceKey = (typeof STOCK_MOVE_SOURCES)[number];
 
 // A signed decimal quantity with at most six decimals, not zero.
@@ -131,6 +131,8 @@ export const zStockMoveRecord = z.strictObject({
   quantity: zStockQuantity,
   warehouseId: zId.nullable().optional(),
   lotId: zId.nullable().optional(),
+  // Optional original manual stock-out move being partially or fully returned (#11659).
+  returnOfMoveId: zId.nullable().optional(),
 });
 export type StockMoveRecord = z.infer<typeof zStockMoveRecord>;
 

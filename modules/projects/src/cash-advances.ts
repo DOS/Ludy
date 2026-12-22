@@ -2330,11 +2330,15 @@ export const projectCashAdvanceProposeFinanceSettlement = defineCommand({
     }
     const priorProposalIds = [...priorClaimProposalsByClaimId.values()].flatMap((set) => [...set]);
     const priorProposalMap = await loadLatestProposalsByRootId(ctx.trx, ctx.orgId, priorProposalIds);
+    const approvedPriorClaimIds = new Set<string>();
     for (const [priorClaimId, proposalRoots] of priorClaimProposalsByClaimId.entries()) {
       const priorClaimRes = await ctx.query<ExpenseClaimDetailView | null>('finance.expense_claim.get', {
         claimId: priorClaimId,
       });
       const priorClaim = priorClaimRes.status === 'ok' ? priorClaimRes.value : null;
+      if (priorClaim && priorClaim.status === 'approved') {
+        approvedPriorClaimIds.add(priorClaimId);
+      }
       const proposalStatuses = [...proposalRoots]
         .map((rootId) => priorProposalMap.get(rootId)?.status ?? null)
         .filter((status): status is ProjectCashAdvanceProposalStatus => status !== null);
@@ -2367,7 +2371,17 @@ export const projectCashAdvanceProposeFinanceSettlement = defineCommand({
         'Cần quyết toán hết các chứng từ trước đó trước hoặc cùng lô với chứng từ chi vượt tạm ứng',
       );
     }
-    const projectAdvanceClosed = allReceiptsInThisBatch && projectOpenRemainingDec.equals(ZERO);
+    // Every prior bridged settlement must be approved before this batch can be treated as final
+    // advance closure; otherwise a rejected/cancelled prior receipt would be silently absorbed as dust.
+    const hasUnapprovedPriorSettlement = allSettlements.some(
+      (s) =>
+        s.finance_claim_id !== null &&
+        !approvedPriorClaimIds.has(canonicalUuid(s.finance_claim_id)),
+    );
+    const projectAdvanceClosed =
+      allReceiptsInThisBatch &&
+      !hasUnapprovedPriorSettlement &&
+      projectOpenRemainingDec.equals(ZERO);
     const projectClosedWithoutReturns = projectAdvanceClosed && unbridgedCashReturns.length === 0;
     const projectClosedWithCashReturn =
       projectAdvanceClosed && unbridgedCashReturns.length > 0 && unbridgedReturnDec.greaterThan(ZERO);
@@ -2419,8 +2433,14 @@ export const projectCashAdvanceProposeFinanceSettlement = defineCommand({
       appliedRate = input.exchangeRate;
     }
 
-    const lineAppliedBooks = eligible.map((s) => {
-      const appliedPart = money(s.applied_to_advance_amount);
+    // Reconcile prior approved settlement batches against Finance's actual remaining TK 141 balance
+    // (#11659): compute the exact book-currency amount Projects posted for every prior approved
+    // applied receipt so we only absorb true cumulative FX/decimal conversion rounding dust (bounded
+    // by floor(N / 2) minor units) and NEVER mask a real external Finance settlement discrepancy
+    // (even 1 minor unit when lines convert cleanly).
+    const convertAppliedToBook = (
+      appliedPart: InstanceType<typeof Decimal>,
+    ): InstanceType<typeof Decimal> => {
       if (appliedPart.equals(ZERO)) return ZERO;
       if (sourceCurrency === bookCurrency) {
         return appliedPart.toDecimalPlaces(bookDecimals, Decimal.ROUND_HALF_UP);
@@ -2429,23 +2449,114 @@ export const projectCashAdvanceProposeFinanceSettlement = defineCommand({
         .mul(finAdvanceAmountDec)
         .div(projectAdvanceAmountDec)
         .toDecimalPlaces(bookDecimals, Decimal.ROUND_HALF_UP);
+    };
+    const priorApprovedAppliedReceipts = allSettlements.filter(
+      (s) =>
+        s.settlement_kind === 'expense_receipt' &&
+        s.finance_claim_id !== null &&
+        approvedPriorClaimIds.has(canonicalUuid(s.finance_claim_id)) &&
+        money(s.applied_to_advance_amount).greaterThan(ZERO),
+    );
+    const priorExpectedBookSum = priorApprovedAppliedReceipts.reduce(
+      (acc, s) => acc.plus(convertAppliedToBook(money(s.applied_to_advance_amount))),
+      ZERO,
+    );
+    const priorApprovedAppliedProjectSum = priorApprovedAppliedReceipts.reduce(
+      (acc, s) => acc.plus(money(s.applied_to_advance_amount)),
+      ZERO,
+    );
+    const projectConservesAdvance = priorApprovedAppliedProjectSum
+      .plus(batchAppliedDec)
+      .plus(unbridgedReturnDec)
+      .equals(projectAdvanceAmountDec);
+    const expectedFinRemainingBeforeBatch = finAdvanceAmountDec.minus(priorExpectedBookSum);
+    const finMatchesExpectedPrior = finRemainingDec.equals(expectedFinRemainingBeforeBatch);
+
+    const currentAppliedReceiptCount = eligible.filter((s) =>
+      money(s.applied_to_advance_amount).greaterThan(ZERO),
+    ).length;
+    const totalAppliedReceiptLines = priorApprovedAppliedReceipts.length + currentAppliedReceiptCount;
+    const minorUnit = new Decimal(1).div(new Decimal(10).pow(bookDecimals));
+
+    const lineAppliedBooks = eligible.map((s) =>
+      convertAppliedToBook(money(s.applied_to_advance_amount)),
+    );
+    const expectedReturnBookDec =
+      unbridgedReturnDec.equals(ZERO)
+        ? ZERO
+        : sourceCurrency === bookCurrency
+          ? unbridgedReturnDec.toDecimalPlaces(bookDecimals, Decimal.ROUND_HALF_UP)
+          : unbridgedReturnDec
+              .mul(finAdvanceAmountDec)
+              .div(projectAdvanceAmountDec)
+              .toDecimalPlaces(bookDecimals, Decimal.ROUND_HALF_UP);
+    const expectedOverspendBooks = eligible.map((s) => {
+      const overspendPart = money(s.overspend_amount);
+      if (overspendPart.equals(ZERO)) return ZERO;
+      if (sourceCurrency === bookCurrency) {
+        return overspendPart.toDecimalPlaces(bookDecimals, Decimal.ROUND_HALF_UP);
+      }
+      const convOver = convertAdvanceAmountToBookCurrency(
+        s.overspend_amount,
+        sourceCurrency,
+        bookCurrency,
+        input.exchangeRate,
+      );
+      return money(convOver.bookAmount);
     });
+    const batchOverspendBookSum = expectedOverspendBooks.reduce((a, b) => a.plus(b), ZERO);
+
+    const absorbDustOnLastAppliedLine = (dust: InstanceType<typeof Decimal>): void => {
+      for (let idx = lineAppliedBooks.length - 1; idx >= 0; idx -= 1) {
+        // Skip pure-overspend lines (applied_to_advance_amount === 0), while still allowing a
+        // positive applied line that rounded down to 0 to absorb positive rounding dust.
+        if (!money(eligible[idx]!.applied_to_advance_amount).greaterThan(ZERO)) continue;
+        const candidate = lineAppliedBooks[idx]!.plus(dust);
+        if (candidate.greaterThan(ZERO)) {
+          lineAppliedBooks[idx] = candidate;
+          break;
+        }
+      }
+    };
 
     // When this batch clears the final open balance of the project advance (no cash returns left),
-    // absorb any 1-unit rounding dust on the last applied line so TK 141 closes cleanly to 0
-    // without triggering a false payout_now or leaving 1 dong open.
-    if (projectClosedWithoutReturns && lineAppliedBooks.length > 0) {
+    // every prior settlement is approved (projectConservesAdvance), and Finance's remaining TK 141
+    // matches Projects' prior approved batches exactly, absorb the exact cumulative rounding dust
+    // on the last applied line so TK 141 closes cleanly to 0 without masking any real mismatch.
+    if (
+      projectClosedWithoutReturns &&
+      projectConservesAdvance &&
+      finMatchesExpectedPrior &&
+      lineAppliedBooks.length > 0
+    ) {
       const sumBeforeAdj = lineAppliedBooks.reduce((a, b) => a.plus(b), ZERO);
       const diff = finRemainingDec.minus(sumBeforeAdj);
-      const maxRoundingDust = new Decimal(eligible.length).div(new Decimal(10).pow(bookDecimals));
+      const maxRoundingDust = new Decimal(Math.max(1, Math.floor(totalAppliedReceiptLines / 2))).mul(
+        minorUnit,
+      );
       if (!diff.equals(ZERO) && diff.abs().lessThanOrEqualTo(maxRoundingDust)) {
-        for (let idx = lineAppliedBooks.length - 1; idx >= 0; idx -= 1) {
-          const candidate = lineAppliedBooks[idx]!.plus(diff);
-          if (candidate.greaterThan(ZERO)) {
-            lineAppliedBooks[idx] = candidate;
-            break;
-          }
-        }
+        absorbDustOnLastAppliedLine(diff);
+      }
+    } else if (
+      projectClosedWithCashReturn &&
+      projectConservesAdvance &&
+      finMatchesExpectedPrior &&
+      lineAppliedBooks.length > 0
+    ) {
+      // When closing with a cash return whose netted delta is 0 (return == overspend) or where a
+      // tiny cash return leaves unadjusted applied lines above finRemainingDec, absorb the exact
+      // cumulative rounding dust on the last applied line so TK 141 closes cleanly without 409.
+      const sumBeforeAdj = lineAppliedBooks.reduce((a, b) => a.plus(b), ZERO);
+      const closingReturnDust = finRemainingDec.minus(sumBeforeAdj).minus(expectedReturnBookDec);
+      const maxReturnRoundingDust = new Decimal(
+        Math.max(1, Math.floor((totalAppliedReceiptLines + 1) / 2)),
+      ).mul(minorUnit);
+      if (
+        !closingReturnDust.equals(ZERO) &&
+        closingReturnDust.abs().lessThanOrEqualTo(maxReturnRoundingDust) &&
+        (expectedReturnBookDec.equals(batchOverspendBookSum) || sumBeforeAdj.greaterThan(finRemainingDec))
+      ) {
+        absorbDustOnLastAppliedLine(closingReturnDust);
       }
     }
 
@@ -2454,21 +2565,7 @@ export const projectCashAdvanceProposeFinanceSettlement = defineCommand({
       if (settledOn > claimDate) claimDate = settledOn;
 
       const appliedBook = lineAppliedBooks[idx]!;
-      let overspendBook = ZERO;
-      const overspendPart = money(s.overspend_amount);
-      if (overspendPart.greaterThan(ZERO)) {
-        if (sourceCurrency === bookCurrency) {
-          overspendBook = overspendPart.toDecimalPlaces(bookDecimals, Decimal.ROUND_HALF_UP);
-        } else {
-          const convOver = convertAdvanceAmountToBookCurrency(
-            s.overspend_amount,
-            sourceCurrency,
-            bookCurrency,
-            input.exchangeRate,
-          );
-          overspendBook = money(convOver.bookAmount);
-        }
-      }
+      const overspendBook = expectedOverspendBooks[idx]!;
 
       const lineBookDec = appliedBook.plus(overspendBook);
       if (lineBookDec.lessThanOrEqualTo(ZERO)) {
@@ -2502,9 +2599,26 @@ export const projectCashAdvanceProposeFinanceSettlement = defineCommand({
       };
     });
 
-    const maxDust = new Decimal(Math.max(1, eligible.length + unbridgedCashReturns.length)).div(
-      new Decimal(10).pow(bookDecimals),
-    );
+    const totalClaimBookDec = totalAppliedBookDec.plus(totalOverspendBookDec);
+
+    // Exact closing rounding dust when Finance's remaining TK 141 matches Projects' prior approved
+    // batches and all prior settlements are approved (projectConservesAdvance): 0 for exact-converting
+    // lines or non-closing batches, and bounded by floor((N + 1) / 2) minor units when closing with
+    // cash returns. Never masks an external Finance settlement mismatch or a rejected prior receipt.
+    const expectedClosingReturnDust = expectedFinRemainingBeforeBatch
+      .minus(totalAppliedBookDec)
+      .minus(expectedReturnBookDec);
+    const maxReturnRoundingDust = new Decimal(
+      Math.max(1, Math.floor((totalAppliedReceiptLines + 1) / 2)),
+    ).mul(minorUnit);
+    const maxDust =
+      finMatchesExpectedPrior &&
+      projectConservesAdvance &&
+      projectClosedWithCashReturn &&
+      expectedClosingReturnDust.abs().lessThanOrEqualTo(maxReturnRoundingDust)
+        ? expectedClosingReturnDust.abs()
+        : ZERO;
+
     // Always enforce that the applied-to-advance portion never exceeds Finance's actual remaining TK 141 balance,
     // even when overspend is present (prevents overpayment against partially settled linked Finance advances).
     if (totalAppliedBookDec.minus(finRemainingDec).greaterThan(maxDust)) {
@@ -2514,17 +2628,6 @@ export const projectCashAdvanceProposeFinanceSettlement = defineCommand({
         'Tổng chứng từ đối trừ vượt quá số dư còn lại trên phiếu tạm ứng TK 141 bên Tài chính',
       );
     }
-
-    const totalClaimBookDec = totalAppliedBookDec.plus(totalOverspendBookDec);
-    const expectedReturnBookDec =
-      unbridgedReturnDec.equals(ZERO)
-        ? ZERO
-        : sourceCurrency === bookCurrency
-          ? unbridgedReturnDec.toDecimalPlaces(bookDecimals, Decimal.ROUND_HALF_UP)
-          : unbridgedReturnDec
-              .mul(finAdvanceAmountDec)
-              .div(projectAdvanceAmountDec)
-              .toDecimalPlaces(bookDecimals, Decimal.ROUND_HALF_UP);
 
     // Net closing reconciliation:
     //   finDelta = totalClaimBookDec - finRemainingDec
