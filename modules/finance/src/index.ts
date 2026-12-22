@@ -68,6 +68,14 @@ import { booksRegimeCancel, booksRegimeSet, booksRegimeState } from './books-reg
 import { bookEntitiesList } from './legal-entity.ts';
 import { statementLineDrilldownQuery, statementsExport, statementsPeriodQuery } from './statements.ts';
 export { balances } from './statements.ts';
+export {
+  ACCOUNT_ROLES,
+  accountFor,
+  accountPrefix,
+  internationalChartSeed,
+  type AccountRole,
+  type InternationalChartAccountSeed,
+} from './domain/account-map.ts';
 import { statementsHtkkQueries } from './statements-htkk.ts';
 import { printPayload } from './voucher-print.ts';
 import { missingInvoicesReminderSet, missingInvoicesRemind, missingInvoicesRequest, missingInvoicesStatus } from './missing-invoices.ts';

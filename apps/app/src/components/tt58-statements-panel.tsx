@@ -38,7 +38,7 @@ function UnmappedList({
           <li key={`${index}-${u.accountCode}`}>
             <span className="font-mono">{u.accountCode}</span>{' '}
             {[u.accountName, u.partyName].filter(Boolean).join(', ')}:{' '}
-            <MoneyText>{f.money(u.amount)}</MoneyText>
+            <MoneyText>{f.money(u.amount, 'VND')}</MoneyText>
           </li>
         ))}
       </ul>
@@ -88,11 +88,11 @@ function DnsnTable({
             <TableCell className="text-foreground">{line.label}</TableCell>
             <TableCell className="font-mono text-xs text-muted-foreground">{line.code}</TableCell>
             <TableCell className={NUM}>
-              <MoneyText>{f.money(line.amount)}</MoneyText>
+              <MoneyText>{f.money(line.amount, 'VND')}</MoneyText>
             </TableCell>
             {hasPrior && (
               <TableCell className={NUM}>
-                <MoneyText>{f.money(line.priorAmount ?? '0')}</MoneyText>
+                <MoneyText>{f.money(line.priorAmount ?? '0', 'VND')}</MoneyText>
               </TableCell>
             )}
           </TableRow>
@@ -182,8 +182,8 @@ export function Tt58StatementsPanel({
                 data-testid="tt58-b01-balanced"
               >
                 {t('b01Balanced', {
-                  assets: f.money(data.b01.totalAssets),
-                  sources: f.money(data.b01.totalSources),
+                  assets: f.money(data.b01.totalAssets, 'VND'),
+                  sources: f.money(data.b01.totalSources, 'VND'),
                 })}
               </Alert>
             ) : (
@@ -193,8 +193,8 @@ export function Tt58StatementsPanel({
                 data-testid="tt58-b01-unbalanced"
               >
                 {t('b01Unbalanced', {
-                  assets: f.money(data.b01.totalAssets),
-                  sources: f.money(data.b01.totalSources),
+                  assets: f.money(data.b01.totalAssets, 'VND'),
+                  sources: f.money(data.b01.totalSources, 'VND'),
                 })}
               </Alert>
             )}

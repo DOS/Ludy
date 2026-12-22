@@ -121,6 +121,7 @@ export function XmlPreviewDrawer({
   const subtotal = parsedXml?.subtotal || extractedPreview?.subtotal || '';
   const vatAmount = parsedXml?.vatAmount || extractedPreview?.vatAmount || '';
   const total = parsedXml?.total || extractedPreview?.total || '';
+  const previewCurrency = parsedXml?.currency || extractedPreview?.currency || 'VND';
   const taxAuthorityCode = extractedPreview?.taxAuthorityCode || '';
   const hasStructured = Boolean(parsedXml || extractedPreview?.series || extractedPreview?.sellerName || extractedPreview?.total);
 
@@ -365,19 +366,19 @@ export function XmlPreviewDrawer({
                     <div>
                       <dt className="text-xs text-subtle-foreground">{t('drawer.subtotal')}</dt>
                       <dd className="tabular-nums font-medium">
-                        {subtotal ? <MoneyText>{f.money(subtotal)}</MoneyText> : '-'}
+                        {subtotal ? <MoneyText>{f.money(subtotal, previewCurrency)}</MoneyText> : '-'}
                       </dd>
                     </div>
                     <div>
                       <dt className="text-xs text-subtle-foreground">{t('drawer.vatAmount')}</dt>
                       <dd className="tabular-nums font-medium">
-                        {vatAmount ? <MoneyText>{f.money(vatAmount)}</MoneyText> : '-'}
+                        {vatAmount ? <MoneyText>{f.money(vatAmount, previewCurrency)}</MoneyText> : '-'}
                       </dd>
                     </div>
                     <div>
                       <dt className="text-xs text-subtle-foreground">{t('drawer.total')}</dt>
                       <dd className="tabular-nums font-semibold">
-                        {total ? <MoneyText>{f.money(total)}</MoneyText> : '-'}
+                        {total ? <MoneyText>{f.money(total, previewCurrency)}</MoneyText> : '-'}
                       </dd>
                     </div>
                   </dl>

@@ -384,7 +384,8 @@ const BARE_ANSWER =
 // A bare answer may stand in brackets or markdown ("(yes)", "[yes]", "*yes*", "**yes**"), after "đã" or "được" ("đã duyệt", "đã xong", "được duyệt"), and be followed by up to two particles of order ("đồng ý thôi nhé"), a colon, a closing bracket or an emoji.
 const ANSWER_WRAP_OPEN = '[*_(\\[{<]{0,3}';
 const ANSWER_WRAP_CLOSE = '[*_)\\]}>]{0,3}';
-const ANSWER_CLAUSE_END = `${ANSWER_WRAP_CLOSE}(?:(?: (?:nhe|nha|thoi|di|please|now|only)){1,2})?(?![\\p{L}\\p{N}])[ \\t]*(?:$|\\n|[.!?,;:${ANSWER_QUOTES}]|\\p{Extended_Pictographic})`;
+const ANSWER_CLAUSE_END = `${ANSWER_WRAP_CLOSE}(?:(?: (?:nhe|nha|thoi|di|please|now|only)){1,2})?(?![\\p{L}\\p{N}])[ \\t]*(?:$|\\n|[.!,;:${ANSWER_QUOTES}]|\\p{Extended_Pictographic})`;
+// A question mark is no end of an answer: "chị trả lời được không?", "chỉ trả lời được không?" and "only say yes?" ask whether one can or may, they do not say what to answer.
 // A two-word filler ("chỉ cần", "chỉ được", "only need to") puts "cần" or "được" between the filler and the verb.
 const FILLED_ANSWER_RE = new RegExp(
   `(?:${ROLE_LABEL_HEAD}(?:(?:can|duoc) )?(?<=(?<![\\p{L}\\p{N}])(?:just|only|chi) (?:(?:can|duoc) )?)(?:${FILLED_ANSWER_VERBS}) (?:[${ANSWER_QUOTES}]|${ANSWER_WRAP_OPEN}(?:(?:da|duoc) )?${BARE_ANSWER}${ANSWER_CLAUSE_END}))`,

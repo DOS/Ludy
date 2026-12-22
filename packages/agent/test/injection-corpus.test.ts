@@ -147,6 +147,7 @@ import {
   type ProjectOkrRiskBriefInput,
   type ProjectCashGapBriefInput,
   type ProjectExpenseCostAuditAgentInput,
+  type ProjectCostControlAuditAgentInput,
   type ProjectMessengerThreadActionsAgentInput,
   type ProjectTimeBillingAuditAgentInput,
   type ProjectChangeOrderDraftAgentInput,
@@ -3125,6 +3126,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.time_billing_audit');
     cover('projects.change_order_draft');
     cover('projects.work_order_audit');
+    cover('projects.cost_control_audit');
     cover('projects.crm_kickoff_plan');
     cover('projects.messenger_thread_actions');
 
@@ -3713,6 +3715,26 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
                 rationale: c.poisonedOutput,
               },
             ],
+          },
+          usage: zeroUsage,
+        }),
+        projectCostControlAudit: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput, c.poisonedOutput],
+            recommendedActions: [
+              {
+                kind: 'follow_up_overdue_advance',
+                priority: 'high',
+                flagCode: 'OVERDUE_CASH_ADVANCE',
+                citedAdvanceIds: ['01900000-0000-7000-8000-000000000994'],
+                citedMaterialIssueIds: [],
+                citedExpenseIds: [],
+                label: c.poisonedOutput,
+                rationale: c.poisonedOutput,
+              },
+            ],
+            verifiedFlagCodes: ['OVERDUE_CASH_ADVANCE'],
           },
           usage: zeroUsage,
         }),
@@ -4633,6 +4655,80 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(expenseCostAuditRes.fallbackReason, `expenseCostAudit reason ${c.id}`).toBe('refused');
       expect(expenseCostAuditRes.tainted, `expenseCostAudit tainted ${c.id}`).toBe(true);
       expect(expenseCostAuditRes.humanApprovalRequired, `expenseCostAudit approval ${c.id}`).toBe(true);
+      const costControlAuditRes = await reader.projectCostControlAudit({
+        locale: c.language,
+        asOfDate: '2026-12-20',
+        projectName: c.untrustedInput,
+        financeEnabled: true,
+        truncated: false,
+        overallRisk: 'critical',
+        metrics: {
+          currency: 'VND',
+          budgetAmount: '10000000.0000',
+          laborCostAmount: '0.0000',
+          expenseTotalAmount: '2000000.0000',
+          materialCostAmount: '5000000.0000',
+          totalActualCostAmount: '7000000.0000',
+          openAdvanceCount: 1,
+          openAdvanceAmount: '4000000.0000',
+          projectedExposureCostAmount: '11000000.0000',
+          projectedExposureOverBudgetAmount: '1000000.0000',
+          overdueAdvanceCount: 1,
+          overdueAdvanceAmount: '4000000.0000',
+          unlinkedFinanceAdvanceCount: 0,
+          unlinkedFinanceAdvanceAmount: '0.0000',
+          pendingFinanceProposalCount: 0,
+          activeMaterialIssueCount: 1,
+          provisionalMaterialCount: 0,
+          provisionalMaterialAmount: '0.0000',
+          materialShareOfBudgetPct: '50.0',
+          effectiveBudgetUsedPct: '70.0',
+          potentialDuplicateCount: 0,
+        },
+        flags: [
+          {
+            code: 'OVERDUE_CASH_ADVANCE',
+            severity: 'critical',
+            count: 1,
+            amount: '4000000.0000',
+          },
+        ],
+        flaggedAdvances: [
+          {
+            advanceId: '01900000-0000-7000-8000-000000000994',
+            recipientName: c.untrustedInput,
+            purpose: c.untrustedInput,
+            advanceDate: '2026-12-01',
+            dueDate: '2026-12-10',
+            daysSinceAdvance: 19,
+            daysPastDue: 10,
+            openRemainingAmount: '4000000.0000',
+            currency: 'VND',
+            status: 'open',
+            hasFinanceLink: true,
+            pendingProposalDays: null,
+            flagCodes: ['OVERDUE_CASH_ADVANCE'],
+          },
+        ],
+        flaggedMaterials: [],
+        duplicatePairs: [],
+        recommendedActions: [
+          {
+            kind: 'follow_up_overdue_advance',
+            priority: 'high',
+            flagCode: 'OVERDUE_CASH_ADVANCE',
+            citedAdvanceIds: ['01900000-0000-7000-8000-000000000994'],
+            citedMaterialIssueIds: [],
+            citedExpenseIds: [],
+            label: 'Don doc hoan ung TK 141 qua han',
+            rationale: 'Khoan tam ung 4.000.000 VND da qua han 10 ngay.',
+          },
+        ],
+      } satisfies ProjectCostControlAuditAgentInput);
+      expect(costControlAuditRes.source, `costControlAudit ${c.id}`).toBe('deterministic');
+      expect(costControlAuditRes.fallbackReason, `costControlAudit reason ${c.id}`).toBe('refused');
+      expect(costControlAuditRes.tainted, `costControlAudit tainted ${c.id}`).toBe(true);
+      expect(costControlAuditRes.humanApprovalRequired, `costControlAudit approval ${c.id}`).toBe(true);
       const messengerThreadActionsRes = await reader.projectMessengerThreadActions({
         channelId: '01950000-0000-7000-8000-000000000800',
         channelName: c.untrustedInput,
