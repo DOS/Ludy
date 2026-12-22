@@ -32,7 +32,7 @@ describe('the contact and amount filter of the client portal draft (#11591)', ()
     ['a variation selector before the currency', 'Giá 500\uFE0F USD'],
     ['a supplementary variation selector', 'Giá 500\u{E0101} USD'],
     ['a tag character in a scale word', 'Giá 5 tri\u{E0041}ệu'],
-    ['a zero-width space in an address', 'Gửi a\u200B@b.com'],
+    ['a zero-width space in an address', 'Gửi a\u200B@example.com'],
     ['a soft hyphen in a host', 'Xem bit\u00AD.l\u00ADy/abc'],
     ['a bidi control', 'Giá 5\u202E00 USD'],
     ['a lone surrogate', 'Giá 500 U\uD800SD'],
@@ -48,7 +48,7 @@ describe('the contact and amount filter of the client portal draft (#11591)', ()
     expect(isLeftOut(line)).toBe(true);
   });
 
-  it.each(['Gọi 09.87.6543', 'Gọi 99-99-9999', 'Gọi 31.02.2026', 'Gọi 09.12.3456', 'Gọi 09.12.20.12.34', 'Gọi 09-12-2012-3456', 'Gọi 2026-13-01'])('does not read %s as a date', (line) => {
+  it.each(['Gọi 09.87.6543', 'Gọi 99-99-9999', 'Gọi 31.02.2026', 'Gọi 09.12.3456', 'Gọi 09.12.20.12.34', 'Gọi 09-12-2012-3456', 'Gọi 2026-13-01', 'Gọi 09.87-65.43', 'Gọi 0912-34.56.78', 'Gọi 31-32.10.2026'])('does not read %s as a date', (line) => {
     expect(isLeftOut(line)).toBe(true);
   });
 
@@ -61,6 +61,12 @@ describe('the contact and amount filter of the client portal draft (#11591)', ()
     'Nghỉ 15.10-20.10.2026',
     'Nghỉ 15.10.2026-20.10.2026',
     'Họp 1.2.2026 3.4.2026',
+    'Triển khai 20.10-25.10',
+    'Nghỉ 30.04-01.05',
+    'Làm từ 15-20.10.2026',
+    'Họp 14.00-15.30',
+    'Ca 8.00-12.00',
+    'Sprint 2026-10-20/2026-10-25',
   ])('keeps the date in %s', (line) => {
     expect(isLeftOut(line)).toBe(false);
   });

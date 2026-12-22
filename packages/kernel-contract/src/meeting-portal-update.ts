@@ -191,17 +191,33 @@ function isDateToken(token: string): boolean {
   return isPlausibleDay(year, second, first) || isPlausibleDay(year, first, second);
 }
 
-// Two dates joined by a hyphen, the first one with or without its year: 15.10-20.10.2026.
-function isDateRangeToken(token: string): boolean {
-  const range = /^(\d{1,2}[./]\d{1,2})([./](?:\d{4}|\d{2}))?-(\d{1,2}[./]\d{1,2}([./](?:\d{4}|\d{2})))$/u.exec(token);
-  if (!range) return false;
-  const [start, startYear, end, endYear] = [range[1] ?? '', range[2], range[3] ?? '', range[4] ?? ''];
-  return isDateToken(`${start}${startYear ?? endYear}`) && isDateToken(end);
+// A clock time such as 9.30 or 14.00.
+function isTimeToken(token: string): boolean {
+  return /^(?:[01]?\d|2[0-3])\.[0-5]\d$/u.test(token);
 }
 
-// A real date is a date, not a phone number.
+// A day and a month with no year is read in a leap year, so 29.02 counts.
+const ANY_YEAR = '2024';
+
+// Two days or two times joined as one range: 15.10-20.10.2026, 20.10-25.10, 15-20.10.2026, 8.00-12.00 or 2026-10-20/2026-10-25.
+function isRangeToken(token: string): boolean {
+  const iso = token.split('/');
+  if (iso.length === 2 && iso.every((day) => /^\d{4}-/u.test(day) && isDateToken(day))) return true;
+  const ends = token.split('-');
+  const [start, end] = [ends[0] ?? '', ends[1] ?? ''];
+  if (ends.length !== 2) return false;
+  if (isTimeToken(start) && isTimeToken(end)) return true;
+  const last = /^\d{1,2}([./])(\d{1,2})(?:[./](\d{4}|\d{2}))?$/u.exec(end);
+  if (!last) return false;
+  const [separator, month, year] = [last[1] ?? '', last[2] ?? '', last[3] ?? ANY_YEAR];
+  if (!isDateToken(last[3] ? end : `${end}${separator}${year}`)) return false;
+  if (/^\d{1,2}$/u.test(start)) return isDateToken(`${start}.${month}.${year}`);
+  return isDateToken(start) || (/^\d{1,2}[./]\d{1,2}$/u.test(start) && isDateToken(`${start}.${year}`));
+}
+
+// A real date or range is not a phone number.
 function withoutDates(text: string): string {
-  return text.replace(DIGIT_RUN, (token) => (isDateToken(token) || isDateRangeToken(token) ? ' ' : token));
+  return text.replace(DIGIT_RUN, (token) => (isDateToken(token) || isRangeToken(token) ? ' ' : token));
 }
 
 function holdsContactOrAmount(text: string): boolean {
@@ -215,11 +231,11 @@ const RAW_LINE_MAX = 4000;
 
 // One line a customer may read, or null when it is not for them. The filter reads the text as it was written, before any cut could hide half of an amount (#7249), and the plain line made from it, where a control
 // character became a space.
-function shareableLine(raw: string, max: number): string | null {
+function shareableLine(raw: string, maxPoints: number, maxUnits = RAW_LINE_MAX): string | null {
   if (raw.length > RAW_LINE_MAX) return null;
   const line = plainLine(raw, RAW_LINE_MAX);
   if (line === '') return '';
-  return holdsContactOrAmount(raw) || holdsContactOrAmount(line) ? null : cutText(line, max);
+  return holdsContactOrAmount(raw) || holdsContactOrAmount(line) ? null : cutText(line, maxUnits, maxPoints);
 }
 
 function isRegionalIndicator(code: number): boolean {
@@ -243,18 +259,21 @@ function extendsCluster(code: number): boolean {
   );
 }
 
-// Cuts at `max` UTF-16 units, what the schemas count, and never inside a character a reader sees as one: a letter keeps its marks and an emoji its parts.
-function cutText(text: string, max: number): string {
-  if (text.length <= max) return text;
+// Cuts at `max` UTF-16 units, what the schemas count, or at `maxPoints` characters (code points), and never inside a character a reader sees as one: a letter keeps its marks and an emoji its parts.
+function cutText(text: string, max: number, maxPoints = max): string {
+  if (text.length <= max && text.length <= maxPoints) return text;
   const kept: string[] = [];
   let units = 0;
-  let next = 0;
+  let next: number | null = null;
   for (const point of text) {
-    next = point.codePointAt(0) ?? 0;
-    if (units + point.length > max) break;
+    if (units + point.length > max || kept.length >= maxPoints) {
+      next = point.codePointAt(0) ?? 0;
+      break;
+    }
     kept.push(point);
     units += point.length;
   }
+  if (next === null) return text;
   const codeAt = (index: number): number => kept[index]?.codePointAt(0) ?? 0;
   let end = kept.length;
   while (end > 0) {
@@ -309,7 +328,8 @@ export function buildDeterministicPortalUpdateDraft(
   const dateDisplay = formatDayDisplay(readText(input, 'meetingDate'), lang);
 
   // The meeting title is text a customer reads in the heading, so it passes the same filter as the lines (#7249): one that holds a contact or an amount gives the neutral heading and is reported.
-  const sharedTitle = shareableLine(readText(input, 'meetingTitle'), 140);
+  // 40 units are kept for the words and the date around it, so a title of emoji does not push the date out.
+  const sharedTitle = shareableLine(readText(input, 'meetingTitle'), 140, MEETING_PORTAL_UPDATE_TITLE_MAX - 40);
   const titleLeftOut = sharedTitle === null;
   const headingTitle = sharedTitle ?? '';
 
