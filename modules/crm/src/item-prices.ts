@@ -50,7 +50,7 @@ function uniqueNameKeys(items: readonly ItemPriceRef[]): Set<string> {
 
 /**
  * Resolves the latest customer-facing unit price and currency per stock item from CRM records using bounded
- * `DISTINCT ON` SQL queries (at most 1 row per item per stage; zero N+1, zero full-history scans).
+ * `DISTINCT ON` SQL queries (at most 1 row returned per item+unit per stage; zero N+1).
  * Precedence per item:
  *   1. Latest confirmed sales order line matched by `stock_item_id`
  *   2. Latest confirmed sales order line with `stock_item_id IS NULL` matched by unique trimmed case-insensitive `description` (and unit when present)

@@ -558,5 +558,58 @@ describe('reply-item-check (#6821)', () => {
     const perUnitOne = checkReplyItemFigures('Cà phê Arabica 500g giá 250.000đ/1 túi ạ.', [COFFEE]);
     expect(perUnitOne.status).toBe('verified');
     expect(perUnitOne.checkedCount).toBe(1);
+
+    // 13. Unit mismatch on stock and price ("còn 12.5 thùng, giá 250.000đ/thùng" for an item sold by `túi`) MUST fail.
+    const wrongUnitBoth = checkReplyItemFigures('Cà phê Arabica 500g còn 12.5 thùng, giá 250.000đ/thùng ạ.', [COFFEE]);
+    expect(wrongUnitBoth.status).toBe('mismatch');
+    expect(wrongUnitBoth.unmatched).toEqual(['12.5', '250.000đ']);
+
+    const wrongUnitPerOne = checkReplyItemFigures('Cà phê Arabica 500g giá 250.000đ/1 thùng ạ.', [COFFEE]);
+    expect(wrongUnitPerOne.status).toBe('mismatch');
+    expect(wrongUnitPerOne.unmatched).toEqual(['250.000đ']);
+
+    // 14. Multi-word Vietnamese spelled-out numbers (`mươi`, `mười lăm`, `mười hai`) fail closed cited & uncited.
+    for (const phrase of [
+      'Cà phê Arabica 500g giá hai mươi nghìn ạ',
+      'Cà phê Arabica 500g giá năm mươi nghìn ạ',
+      'Cà phê Arabica 500g giá mười lăm nghìn ạ',
+      'Cà phê Arabica 500g còn hai mươi túi ạ',
+      'Cốc hiện còn mười hai cái ạ',
+    ]) {
+      const cId = phrase.includes('Cốc') ? CUP_ID : COFFEE_ID;
+      const cRes = await evaluateReplyItemGrounding(phrase, [cId], fullCatalogQuery);
+      expect(cRes.checkStatus, `cited: ${phrase}`).toBe('mismatch');
+      expect(cRes.blocked, `cited: ${phrase}`).toBe(true);
+
+      const uRes = await evaluateReplyItemGrounding(phrase, undefined, fullCatalogQuery);
+      expect(uRes.checkStatus, `uncited: ${phrase}`).toBe('mismatch');
+      expect(uRes.blocked, `uncited: ${phrase}`).toBe(true);
+    }
+
+    // 15. Closing question after a comma NEVER suppresses an earlier in-stock claim, and bare "vẫn còn ạ" / "còn nhiều ạ"
+    // at zero stock fails closed.
+    const commaQuestionZeroStock = await evaluateReplyItemGrounding(
+      'Cốc hiện còn hàng ạ, anh lấy mấy cái?',
+      [CUP_ID],
+      fullCatalogQuery,
+    );
+    expect(commaQuestionZeroStock.checkStatus).toBe('mismatch');
+    expect(commaQuestionZeroStock.blocked).toBe(true);
+
+    for (const bareZero of ['Cốc vẫn còn ạ', 'Cốc còn nhiều ạ']) {
+      const res = await evaluateReplyItemGrounding(bareZero, [CUP_ID], fullCatalogQuery);
+      expect(res.checkStatus, bareZero).toBe('mismatch');
+      expect(res.blocked, bareZero).toBe(true);
+    }
+
+    // 16. Trailing currency after multiplier (`giá 250k USD`) fails against VND, and numeric barcode SKUs (`mã 8934567`) pass.
+    const trailingUsd = checkReplyItemFigures('Cà phê Arabica 500g giá 250k USD ạ.', [COFFEE]);
+    expect(trailingUsd.status).toBe('mismatch');
+    expect(trailingUsd.unmatched).toEqual(['250k']);
+
+    const barcodeItem: VerifiedReplyItemSource = { ...COFFEE, sku: '8934567' };
+    const barcodeOk = checkReplyItemFigures('Mã 8934567 hiện còn 12.5 túi, giá 250.000đ ạ.', [barcodeItem]);
+    expect(barcodeOk.status).toBe('verified');
+    expect(barcodeOk.checkedCount).toBe(2);
   });
 });
