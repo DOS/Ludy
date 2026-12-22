@@ -105,6 +105,12 @@ import {
   zProjectImportAssistResult,
 } from './projects-import-assist.ts';
 import {
+  zProjectVoiceCaptureContextInput,
+  zProjectVoiceCaptureContextResult,
+  zProjectVoiceCaptureInput,
+  zProjectVoiceCaptureResult,
+} from './projects-voice-capture.ts';
+import {
   zProjectEsignHandoffVyDraftInput,
   zProjectEsignHandoffVyDraftResult,
 } from './projects-esign-handoff.ts';
@@ -2305,6 +2311,14 @@ export const projectsContract = {
     vySuggest: oc
       .input(zProjectImportAssistInput)
       .output(zProjectImportAssistResult),
+  },
+  voiceCapture: {
+    context: oc
+      .input(zProjectVoiceCaptureContextInput)
+      .output(zProjectVoiceCaptureContextResult),
+    structure: oc
+      .input(zProjectVoiceCaptureInput)
+      .output(zProjectVoiceCaptureResult),
   },
 };
 

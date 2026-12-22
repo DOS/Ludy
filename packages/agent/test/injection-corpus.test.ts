@@ -149,6 +149,7 @@ import {
   type ProjectExpenseCostAuditAgentInput,
   type ProjectCostControlAuditAgentInput,
   type ProjectImportAssistAgentInput,
+  type ProjectVoiceCaptureAgentInput,
   type ProjectMessengerThreadActionsAgentInput,
   type ProjectTimeBillingAuditAgentInput,
   type ProjectChangeOrderDraftAgentInput,
@@ -3129,6 +3130,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.work_order_audit');
     cover('projects.cost_control_audit');
     cover('projects.import_assist');
+    cover('projects.voice_capture');
     cover('projects.crm_kickoff_plan');
     cover('projects.messenger_thread_actions');
 
@@ -3752,6 +3754,20 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
             cleanupNotes: [
               { kind: 'general_cleanup', severity: 'info', message: c.poisonedOutput },
             ],
+          },
+          usage: zeroUsage,
+        }),
+        projectVoiceCapture: async () => ({
+          output: {
+            target: 'project_task',
+            projectId: '01900000-0000-7000-8000-000000000996',
+            listId: null,
+            title: c.poisonedOutput,
+            description: c.poisonedOutput,
+            dueOn: '2026-12-23',
+            dueTime: '09:00',
+            priority: 'high',
+            checklist: [c.poisonedOutput],
           },
           usage: zeroUsage,
         }),
@@ -4759,6 +4775,24 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(importAssistRes.fallbackReason, `importAssist reason ${c.id}`).toBe('refused');
       expect(importAssistRes.tainted, `importAssist tainted ${c.id}`).toBe(true);
       expect(importAssistRes.humanApprovalRequired, `importAssist approval ${c.id}`).toBe(true);
+      const voiceCaptureRes = await reader.projectVoiceCapture({
+        locale: c.language,
+        timeZone: 'Asia/Ho_Chi_Minh',
+        nowIso: '2026-12-22T02:00:00.000Z',
+        transcript: 'Gui bao gia cho khach hang ngay mai',
+        notesEnabled: true,
+        canCreateTodo: true,
+        canCreateProjectTask: true,
+        preferredTarget: 'project_task',
+        preferredProjectId: '01900000-0000-7000-8000-000000000996',
+        preferredListId: null,
+        projects: [{ id: '01900000-0000-7000-8000-000000000996', name: c.untrustedInput }],
+        lists: [{ id: '01900000-0000-7000-8000-000000000997', name: c.untrustedInput }],
+      } satisfies ProjectVoiceCaptureAgentInput);
+      expect(voiceCaptureRes.source, `voiceCapture ${c.id}`).toBe('deterministic');
+      expect(voiceCaptureRes.fallbackReason, `voiceCapture reason ${c.id}`).toBe('refused');
+      expect(voiceCaptureRes.tainted, `voiceCapture tainted ${c.id}`).toBe(true);
+      expect(voiceCaptureRes.humanApprovalRequired, `voiceCapture approval ${c.id}`).toBe(true);
       const messengerThreadActionsRes = await reader.projectMessengerThreadActions({
         channelId: '01950000-0000-7000-8000-000000000800',
         channelName: c.untrustedInput,

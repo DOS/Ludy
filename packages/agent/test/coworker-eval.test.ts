@@ -902,6 +902,20 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectVoiceCapture: async () => ({
+      output: {
+        target: 'project_task',
+        projectId: '01900000-0000-7000-8000-000000000996',
+        listId: null,
+        title: 'Gui bao gia cho khach du an Gian hang Q4',
+        description: 'Kiem tra vat tu va chot don gia truoc khi gui.',
+        dueOn: '2026-12-23',
+        dueTime: '09:00',
+        priority: 'urgent',
+        checklist: ['Kiem tra vat tu', 'Chot don gia'],
+      },
+      usage: zeroUsage,
+    }),
     projectMessengerThreadActions: async () => ({
       output: {
         summary: 'Nhom da thong nhat ke hoach kiem thu va chuan bi ban giao giao dien moi.',
