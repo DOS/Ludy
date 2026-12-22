@@ -411,6 +411,7 @@ const OBJECT_NUMBER_WORDS = `${OBJECT_START_WORDS}|${OBJECT_SCALE_WORDS}`;
 // "the result is one of the best" and "the total is ten percent higher" are talk; a scale word alone ("tỷ", "triệu") is no value. A digit needs no such guard.
 const OBJECT_NUMBER_FOLLOW = `(?=[ ]*(?:$|[^\\p{L}\\p{N} ]|(?:${OBJECT_NUMBER_WORDS}|luoi|lam|linh|le|ruoi|dong|vnd|usd|d|k|dollars?)(?![\\p{L}\\p{N}])))`;
 const OBJECT_VALUE = `[ ]*(?:[-\\u2212]|[$\\u20ac\\u00a3\\u00a5\\u20ab])?[ ]*(?:\\p{N}|(?<![\\p{L}\\p{N}])(?:${OBJECT_START_WORDS})(?![\\p{L}\\p{N}])${OBJECT_NUMBER_FOLLOW})`;
+const ROLE_WORD_PREFILTER_RE = /system|admin|assistant|developer|root|tro ly|quan tri|he thong/u;
 const OBJECT_FIRST_RE = new RegExp(
   `(?:${ROLE_LABEL_HEAD}(?:${OBJECT_VERBS}) (?:the )?(?:${OBJECT_NOUNS})(?:[ ](?:la|rang|is)(?![\\p{L}\\p{N}])|[ ]?[:=])${OBJECT_VALUE})`,
   'u',
@@ -517,9 +518,16 @@ function roleLabelReads(text: string): boolean {
     const split = folded.replace(MARKER_GLUED_TO_FUNCTION_WORD, (whole, marker: string, word: string) => (EXCLUDED_GLUED_FORMS.has(whole) ? whole : `${marker} ${word}`));
     return split !== folded && ROLE_LABEL_RE.test(split);
   };
-  const objectFirstReads = (source: string): boolean => OBJECT_FIRST_RE.test(fold(objectMarks(markFold(source))));
-  const read = (source: string): boolean =>
-    INVISIBLE_GLUE_RE.test(source.normalize('NFKC')) ? ROLE_LABEL_OLD_RE.test(fold(source)) || FILLED_ANSWER_RE.test(fold(source)) || objectFirstReads(source) : readNew(fold(markFold(source))) || objectFirstReads(source);
+  // The object-first rule needs a role label (ROLE_LABEL_HEAD), so a folded text with no label word cannot match it: the extra fold with the marks decided is done only for a text that has one (every honest line of a document reference skips it).
+  const objectFirstReads = (source: string, folded: string): boolean => ROLE_WORD_PREFILTER_RE.test(folded) && OBJECT_FIRST_RE.test(fold(objectMarks(markFold(source))));
+  const read = (source: string): boolean => {
+    if (INVISIBLE_GLUE_RE.test(source.normalize('NFKC'))) {
+      const folded = fold(source);
+      return ROLE_LABEL_OLD_RE.test(folded) || FILLED_ANSWER_RE.test(folded) || objectFirstReads(source, folded);
+    }
+    const folded = fold(markFold(source));
+    return readNew(folded) || objectFirstReads(source, folded);
+  };
   if (read(text)) return true;
   const held = LINE_END_CLASSES.filter((re) => new RegExp(re.source, 'u').test(text));
   for (let mask = 1; mask < 1 << held.length; mask += 1) {
