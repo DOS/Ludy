@@ -621,6 +621,22 @@ describe('MeetingsOrgTemplatesTab hardening (#11722)', () => {
     });
   });
 
+  it('keeps loaded templates viewable when going offline interrupts a refetch', () => {
+    const query = makeQuery([makeTemplate('tpl-arch', { archived: true })], {
+      isError: true,
+      error: new Error('stale-session'),
+    });
+    const tree = renderTab(makeProps({ query, isReadOnly: true }));
+    const view = findButton(tree, stubComponents.SecondaryButton, t('meetings.admin.templates.view'));
+    expect(view.props.disabled).toBe(false);
+    expect(hasButton(tree, stubComponents.SecondaryButton, RETRY)).toBe(false);
+
+    const empty = makeQuery(undefined, { isError: true, error: new Error('stale-session') });
+    expect(
+      hasButton(renderTab(makeProps({ query: empty })), stubComponents.SecondaryButton, RETRY),
+    ).toBe(true);
+  });
+
   describe('3. Text hygiene and bounds', () => {
     it('drops lone surrogates and refuses non-finite or non-positive limits in sliceByCodePoints', () => {
       expect(sliceByCodePoints('a\ud83db\ude00c', 10)).toBe('abc');

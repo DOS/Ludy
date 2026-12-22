@@ -52,6 +52,11 @@ function isSameTemplateId(a: unknown, b: unknown): boolean {
   return left !== '' && left === b.trim().toLowerCase();
 }
 
+// A refetch dropped because the session changed or went offline, not a refusal by the server.
+function isStaleQueryError(error: unknown): boolean {
+  return error instanceof Error && (error.message === 'stale-session' || error.name === 'AbortError');
+}
+
 function templateSections(tpl: MinutesTemplateView): MinutesTemplateView['sections'] {
   return Array.isArray(tpl.sections) ? tpl.sections : [];
 }
@@ -122,6 +127,7 @@ export function MeetingsOrgTemplatesTab({
 
   const hasQueryData = query.data !== undefined && query.data !== null;
   const isFetching = query.isFetching === true;
+  const showLoadError = query.isError && !(hasQueryData && isStaleQueryError(query.error));
   const templates = useMemo(() => query.data?.templates ?? [], [query.data?.templates]);
   const activeCount = useMemo(() => templates.filter((tpl) => !tpl.archived).length, [templates]);
   const isBusy = submitting || archivingId !== null;
@@ -678,7 +684,7 @@ export function MeetingsOrgTemplatesTab({
         />
       ) : null}
       {feedbackBanner}
-      {query.isError ? (
+      {showLoadError ? (
         <View style={{ gap: 8 }}>
           <View accessibilityRole="alert" accessibilityLiveRegion="assertive">
             <Banner tone="danger">
@@ -696,7 +702,7 @@ export function MeetingsOrgTemplatesTab({
         </View>
       ) : null}
 
-      {query.data && !query.isError ? (
+      {query.data && !showLoadError ? (
         <View style={{ gap: 10 }}>
           {filtered.length === 0 ? (
             <Body tone="muted">{t('meetings.admin.templates.empty')}</Body>
