@@ -209,7 +209,6 @@ suite('Wave 37A Slice 1 (#11763): Project BOQ Budget Lines, Variance Engine, CRM
     rt = new Runtime(db, {
       manifests: TEST_MANIFESTS,
       stepUp: 'required',
-      appEnabled: async () => true,
     }).register({
       commands: [...buildKernelCommands({ shippedModules: shipped }), ...financeCommands, ...projectsCommands],
       queries: [
@@ -383,7 +382,7 @@ suite('Wave 37A Slice 1 (#11763): Project BOQ Budget Lines, Variance Engine, CRM
     );
     expect(qtyRateUpdated.line.plannedAmount).toBe('12000000.0000');
     expect(qtyRateUpdated.line.revisedAmount).toBe('12000000.0000');
-    // Restore line1 back to 10 x 1,000,000 = 10,000,000 for deterministic reconciliation math below.
+    // Restore line1 back to 16 x 1,000,000 = 16,000,000 (matching bulk_upsert above) for reconciliation math below.
     const restoredLine1 = await exec<ProjectBudgetLineMutateResult>(
       org.orgId,
       owner.userId,
@@ -391,12 +390,12 @@ suite('Wave 37A Slice 1 (#11763): Project BOQ Budget Lines, Variance Engine, CRM
       {
         projectId,
         budgetLineId: line1.id,
-        plannedQuantity: '10',
+        plannedQuantity: '16',
         plannedUnitRate: '1000000',
       },
     );
-    expect(restoredLine1.line.plannedAmount).toBe('10000000.0000');
-    expect(restoredLine1.line.revisedAmount).toBe('10000000.0000');
+    expect(restoredLine1.line.plannedAmount).toBe('16000000.0000');
+    expect(restoredLine1.line.revisedAmount).toBe('16000000.0000');
 
     // 5. Seed real cost items across ALL 4 cost tables + labor time_entry for Zero-Double-Counting verification!
     // 5a. Labor: 2 hours (120 mins) @ 200,000/hr = 400,000 VND (unallocated bucket).
@@ -691,7 +690,7 @@ suite('Wave 37A Slice 1 (#11763): Project BOQ Budget Lines, Variance Engine, CRM
       ],
       createdAt: '2026-09-01T00:00:00.000Z',
       updatedAt: '2026-09-02T00:00:00.000Z',
-    } as Quote);
+    } as unknown as Quote);
 
     // 1. CRM kickoff with opt-in createBudgetLinesFromQuote + createMilestonesFromLines.
     const kickoff = await exec<ProjectCreateFromCrmQuoteResult>(

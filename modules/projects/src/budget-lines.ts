@@ -383,18 +383,62 @@ interface RawSnapshotCostRow {
   now_ts: Date | string;
 }
 
+interface RawVarianceSnapshotRow {
+  lines_json: RawBudgetLineRow[];
+  costs_json: RawSnapshotCostRow[];
+}
+
 export async function loadProjectBudgetLineVarianceSummary(
   trx: Trx,
   orgId: string,
   project: Pick<ProjectRow, 'id' | 'budget_amount' | 'budget_currency' | 'default_hourly_cost_rate'>,
   includeArchived: boolean,
 ): Promise<ProjectBudgetLineVarianceSummaryResult> {
-  // Single-statement UNION ALL guarantees expenses, materials, open work orders, open cash advances,
-  // labor, AND marginSummary inputs are read from the exact same PostgreSQL MVCC snapshot (zero
-  // double-counting, drop, or marginSummary drift under concurrent writes).
-  const [rawLines, snapshotCostRes] = await Promise.all([
-    fetchBudgetLineRowsForProject(trx, orgId, project.id, includeArchived),
-    sql<RawSnapshotCostRow>`
+  // Single-statement CTE guarantees budget lines, expenses, materials, open work orders, open cash
+  // advances, labor, AND marginSummary inputs are ALL read from the exact same PostgreSQL MVCC
+  // snapshot (zero double-counting, orphan drift, or marginSummary skew under concurrent writes).
+  const archivedBranch = includeArchived
+    ? sql`
+      UNION ALL
+      (
+        SELECT
+          id, project_id, code, name, category, unit,
+          planned_quantity::text AS planned_quantity,
+          planned_unit_rate::text AS planned_unit_rate,
+          planned_amount::text AS planned_amount,
+          revised_amount::text AS revised_amount,
+          currency, milestone_id, change_order_id, source_kind,
+          source_quote_line_no, alert_threshold_pct, status, sort_order,
+          note, created_by, created_at, updated_at
+        FROM ludy_projects.project_budget_line
+        WHERE org_id = ${orgId}::uuid
+          AND project_id = ${project.id}::uuid
+          AND status = 'archived'
+        ORDER BY updated_at DESC, id DESC
+        LIMIT ${BUDGET_LINE_ARCHIVED_HISTORY_MAX}
+      )`
+    : sql``;
+
+  const { rows: snapshotRows } = await sql<RawVarianceSnapshotRow>`
+    WITH bounded_lines AS (
+      (
+        SELECT
+          id, project_id, code, name, category, unit,
+          planned_quantity::text AS planned_quantity,
+          planned_unit_rate::text AS planned_unit_rate,
+          planned_amount::text AS planned_amount,
+          revised_amount::text AS revised_amount,
+          currency, milestone_id, change_order_id, source_kind,
+          source_quote_line_no, alert_threshold_pct, status, sort_order,
+          note, created_by, created_at, updated_at
+        FROM ludy_projects.project_budget_line
+        WHERE org_id = ${orgId}::uuid
+          AND project_id = ${project.id}::uuid
+          AND status <> 'archived'
+      )
+      ${archivedBranch}
+    ),
+    cost_rows AS (
       SELECT
         'expense'::text AS source_kind,
         pe.budget_line_id,
@@ -580,8 +624,23 @@ export async function loadProjectBudgetLineVarianceSummary(
             WHERE t.org_id = te.org_id
               AND t.id = te.task_id
           )
-        )`.execute(trx),
-  ]);
+        )
+    )
+    SELECT
+      COALESCE(
+        (SELECT pg_catalog.jsonb_agg(bl ORDER BY bl.sort_order ASC, bl.id ASC) FROM bounded_lines bl),
+        '[]'::jsonb
+      ) AS lines_json,
+      COALESCE(
+        (SELECT pg_catalog.jsonb_agg(cr) FROM cost_rows cr),
+        '[]'::jsonb
+      ) AS costs_json`.execute(trx);
+
+  const snapshot = snapshotRows[0];
+  const rawLines: RawBudgetLineRow[] = Array.isArray(snapshot?.lines_json) ? snapshot.lines_json : [];
+  const snapshotCostRes = {
+    rows: (Array.isArray(snapshot?.costs_json) ? snapshot.costs_json : []) as RawSnapshotCostRow[],
+  };
 
   const creatorIds = [
     ...new Set(rawLines.map((r) => r.created_by).filter((id): id is string => id !== null)),
