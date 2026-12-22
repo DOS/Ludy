@@ -624,8 +624,8 @@ function quotesTitle(clauseText: string, quotes: readonly string[]): boolean {
   });
 }
 
-/** The counts of one clause of a sentence (dates already taken out), each with every class its wordings give it, ['unknown'] when no wording is on the list. `restEmpty`: no other clause follows it in the sentence (see `plainNounWindow`). Linear in the clause. */
-export function sentenceCountsOf(clause: string, restEmpty = false, quotes: readonly string[] = []): SentenceCount[] {
+/** The counts of one clause of a sentence (dates already taken out), each with every class its wordings give it, ['unknown'] when no wording is on the list. `clauseWithDays`: the same clause with its dates in place, the only text a title quote is compared with (the title as typed keeps its dates, so a date is never taken out of one side only). `restEmpty`: no other clause follows it in the sentence (see `plainNounWindow`). Linear in the clause. */
+export function sentenceCountsOf(clause: string, restEmpty = false, quotes: readonly string[] = [], clauseWithDays: string = clause): SentenceCount[] {
   const text = safeNormalize(clause, 'NFKC');
   const tokens = tokensOf(clause);
   const out: SentenceCount[] = [];
@@ -654,7 +654,7 @@ export function sentenceCountsOf(clause: string, restEmpty = false, quotes: read
     const plainText = restEmpty && /^[\p{L}\p{M}\s]*[.!]?\s*$/u.test(text.slice(tokens[i]!.end));
     const found = around(tokens, i, i + 1, true, false, plainText);
     const unlisted = found.classes.length === 0;
-    out.push({ value: noZeros(token.text), classes: unlisted ? ['unknown'] : found.classes, subjects: found.subjects, ...(unlisted && peopleWordAfterFigure(tokens, i + 1) && !(afterTitleHead(tokens, i) && quotesTitle(text, quotes)) ? { people: true as const } : {}) });
+    out.push({ value: noZeros(token.text), classes: unlisted ? ['unknown'] : found.classes, subjects: found.subjects, ...(unlisted && peopleWordAfterFigure(tokens, i + 1) && !(afterTitleHead(tokens, i) && quotesTitle(clauseWithDays, quotes)) ? { people: true as const } : {}) });
   });
   return out;
 }
