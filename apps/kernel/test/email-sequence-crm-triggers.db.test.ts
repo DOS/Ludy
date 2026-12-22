@@ -240,7 +240,7 @@ suite('Email CRM-triggered drip sequences (#11817)', () => {
     await admin((c) =>
       c.query(
         `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason)
-         VALUES ($1, ludy_kernel.mail_address_hash($2), 'marketing', 'bounce_hard')`,
+         VALUES ($1, ludy_kernel.mail_address_hash($2), 'marketing', 'hard_bounce')`,
         [org.orgId, 'vip-suppressed@example.com'],
       ),
     );
@@ -304,11 +304,25 @@ suite('Email CRM-triggered drip sequences (#11817)', () => {
       triggerKind: 'deal_won',
       triggerConfig: { stageId: org.wonStage.id },
     });
-    const wonOtherStageSeq = await org.createAndActivate({
-      name: 'Deal Won Other Stage',
-      triggerKind: 'deal_won',
-      triggerConfig: { stageId: randomUUID() },
-    });
+    // Unknown or wrong-kind stageId is refused fail-closed (422 SEQUENCE_TRIGGER_STAGE_INVALID) while CRM is on.
+    await expect(
+      org.exec('email.sequence.create', {
+        name: 'Bad Stage UUID',
+        topicId: org.topic.id,
+        triggerKind: 'deal_won',
+        triggerConfig: { stageId: randomUUID() },
+        steps: [{ stepOrder: 1, delayHours: 0, locale: 'vi', subject: 'Hi', blocks: [{ type: 'text', text: 'Body' }] }],
+      }),
+    ).rejects.toMatchObject({ code: 'SEQUENCE_TRIGGER_STAGE_INVALID', status: 422 });
+    await expect(
+      org.exec('email.sequence.create', {
+        name: 'Wrong Stage Kind',
+        topicId: org.topic.id,
+        triggerKind: 'deal_won',
+        triggerConfig: { stageId: org.lostStage.id },
+        steps: [{ stepOrder: 1, delayHours: 0, locale: 'vi', subject: 'Hi', blocks: [{ type: 'text', text: 'Body' }] }],
+      }),
+    ).rejects.toMatchObject({ code: 'SEQUENCE_TRIGGER_STAGE_INVALID', status: 422 });
     const lostSeq = await org.createAndActivate({
       name: 'Deal Lost Nurture',
       triggerKind: 'deal_lost',
@@ -345,7 +359,7 @@ suite('Email CRM-triggered drip sequences (#11817)', () => {
       expectedClose: '2027-01-31',
     });
 
-    // Move deal1 -> wonStage: enrolls in wonAllSeq & wonSpecificSeq, NOT wonOtherStageSeq or lostSeq.
+    // Move deal1 -> wonStage: enrolls in wonAllSeq & wonSpecificSeq, NOT lostSeq.
     await org.exec('crm.deal.move', {
       dealId: deal1.id,
       stageId: org.wonStage.id,
@@ -353,8 +367,122 @@ suite('Email CRM-triggered drip sequences (#11817)', () => {
     });
     expect((await org.query<EmailSequenceDetail>('email.sequence.get', { id: wonAllSeq.id })).counts.active).toBe(1);
     expect((await org.query<EmailSequenceDetail>('email.sequence.get', { id: wonSpecificSeq.id })).counts.active).toBe(1);
-    expect((await org.query<EmailSequenceDetail>('email.sequence.get', { id: wonOtherStageSeq.id })).counts.total).toBe(0);
     expect((await org.query<EmailSequenceDetail>('email.sequence.get', { id: lostSeq.id })).counts.total).toBe(0);
+
+    // Merged duplicate party: a deal referencing a duplicate party enrolls the canonical kept party (single & bulk).
+    const keptSingle = await org.exec<{ id: string; partyId: string }>('email.contact.create', {
+      email: 'kept-single@example.com',
+      name: 'Kept Single',
+      topicIds: [org.topic.id],
+      consentBasis: 'in_person',
+      consentSource: 'front_desk',
+    });
+    const dupSingle = await org.exec<{ id: string }>('kernel.party.create', { kind: 'person', name: 'Dup Single' });
+    const dealMergedSingle = await org.exec<{ id: string; version: number }>('crm.deal.create', {
+      partyId: dupSingle.id,
+      title: 'Merged Single Deal',
+      amount: '15000000.00',
+      stageId: org.openStage.id,
+      expectedClose: '2027-01-31',
+    });
+    await org.exec('kernel.party.mark_duplicate', { partyId: dupSingle.id, keepId: keptSingle.partyId });
+    await org.exec('crm.deal.move', {
+      dealId: dealMergedSingle.id,
+      stageId: org.wonStage.id,
+      version: dealMergedSingle.version,
+    });
+    expect(
+      (await org.query<EmailSequenceDetail>('email.sequence.get', { id: wonAllSeq.id })).enrollments.some(
+        (e) => e.contactPointId === keptSingle.id,
+      ),
+    ).toBe(true);
+
+    const keptBulk = await org.exec<{ id: string; partyId: string }>('email.contact.create', {
+      email: 'kept-bulk@example.com',
+      name: 'Kept Bulk',
+      topicIds: [org.topic.id],
+      consentBasis: 'in_person',
+      consentSource: 'front_desk',
+    });
+    const dupBulk = await org.exec<{ id: string }>('kernel.party.create', { kind: 'person', name: 'Dup Bulk' });
+    const dealMergedBulk = await org.exec<{ id: string; version: number }>('crm.deal.create', {
+      partyId: dupBulk.id,
+      title: 'Merged Bulk Deal',
+      amount: '20000000.00',
+      stageId: org.openStage.id,
+      expectedClose: '2027-01-31',
+    });
+    await org.exec('kernel.party.mark_duplicate', { partyId: dupBulk.id, keepId: keptBulk.partyId });
+    await org.exec('crm.deal.bulk_update', {
+      action: 'move_stage',
+      dealIds: [dealMergedBulk.id],
+      stageId: org.wonStage.id,
+    });
+    expect(
+      (await org.query<EmailSequenceDetail>('email.sequence.get', { id: wonAllSeq.id })).enrollments.some(
+        (e) => e.contactPointId === keptBulk.id,
+      ),
+    ).toBe(true);
+
+    // MCP deal_move into won/lost succeeds with Email installed (no 403 abort) and does not auto-enroll via MCP.
+    const mcpBuyer = await org.exec<{ id: string; partyId: string }>('email.contact.create', {
+      email: 'mcp-deal-buyer@example.com',
+      name: 'MCP Deal Buyer',
+      topicIds: [org.topic.id],
+      consentBasis: 'in_person',
+      consentSource: 'front_desk',
+    });
+    const mcpDeal = await org.exec<{ id: string; version: number }>('crm.deal.create', {
+      partyId: mcpBuyer.partyId,
+      title: 'MCP Moved Deal',
+      amount: '12000000.00',
+      stageId: org.openStage.id,
+      expectedClose: '2027-01-31',
+    });
+    const mcpGrantId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind)
+         VALUES ($1, $2, $3, $4, 'Dy CRM MCP', 'dy.test', ARRAY['ludy.read', 'ludy.engage.write'], $5, clock_timestamp(), now() + interval '7 days', $3, 'company')`,
+        [org.orgId, mcpGrantId, org.owner, `client-${mcpGrantId}`, `oauth-${mcpGrantId}`],
+      ),
+    );
+    const mcpActor: UserActor = {
+      type: 'user',
+      userId: org.owner,
+      aal: 'aal1',
+      mcp: { grantId: mcpGrantId, clientId: `client-${mcpGrantId}`, clientName: 'Dy CRM MCP', scopes: ['ludy.read', 'ludy.engage.write'], kind: 'company' },
+    };
+    await rt.execute(
+      'crm.mcp.deal_move',
+      { dealId: mcpDeal.id, stageId: org.wonStage.id, version: mcpDeal.version },
+      { actor: mcpActor, orgId: org.orgId },
+    );
+    expect(
+      (await org.query<EmailSequenceDetail>('email.sequence.get', { id: wonAllSeq.id })).enrollments.some(
+        (e) => e.contactPointId === mcpBuyer.id,
+      ),
+    ).toBe(false);
+
+    // When Email app is disabled for the org, CRM tag add succeeds with zero spurious MODULE_OFF audit rows.
+    await rt.execute('kernel.org.set_app', { module: 'email', enabled: false }, { actor: asMfa(org.owner), orgId: org.orgId });
+    try {
+      await org.exec('crm.party_profile.set', {
+        partyId: buyer.partyId,
+        lifecycleStage: 'customer',
+        tags: ['EmailOffTag'],
+      });
+      const moduleOffAudits = await admin((c) =>
+        c.query<{ n: string }>(
+          `SELECT count(*)::text AS n FROM ludy_kernel.audit_event
+            WHERE org_id = $1 AND command = 'email.sequence.enroll_for_crm_trigger' AND outcome = 'failed'`,
+          [org.orgId],
+        ),
+      );
+      expect(Number(moduleOffAudits.rows[0]?.n ?? '0')).toBe(0);
+    } finally {
+      await rt.execute('kernel.org.set_app', { module: 'email', enabled: true }, { actor: asMfa(org.owner), orgId: org.orgId });
+    }
 
     // Bulk move deal2 -> lostStage: enrolls lostLead in lostSeq.
     await org.exec('crm.deal.bulk_update', {

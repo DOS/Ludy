@@ -25081,7 +25081,13 @@ export const vi = {
       triggerTagPlaceholder: 'Ví dụ: VIP, Khách mới...',
       triggerTagRequired: 'Vui lòng nhập tên thẻ CRM kích hoạt (1 đến 50 ký tự).',
       triggerBadgeTag: 'Gắn thẻ: {tag}',
+      triggerBadgeStageFiltered: '{trigger} (lọc giai đoạn)',
       triggerConsentHint: 'Chỉ tự động gửi cho liên hệ đã đồng ý nhận chủ đề đã chọn và không bị chặn.',
+      manualEnrollContactLabel: 'Chọn liên hệ để đăng ký vào chuỗi',
+      manualEnrollPlaceholder: 'Chọn liên hệ đã đồng ý...',
+      manualEnrollButton: '+ Đăng ký vào chuỗi',
+      enrolledToast: 'Đã đăng ký liên hệ vào chuỗi email',
+      alreadyEnrolledToast: 'Liên hệ này đang chạy trong chuỗi email',
       triggerKind: {
         topic_subscribed: 'Khi đăng ký chủ đề',
         tag_added: 'Khi gắn thẻ CRM',

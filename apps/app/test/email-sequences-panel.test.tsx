@@ -166,7 +166,7 @@ describe('EmailSequencesPanel UI (#8770)', () => {
     const crmSeqList: EmailSequenceList = {
       sequences: [
         { ...base, id: '00000000-0000-7000-8000-000000000021', name: 'Chuỗi VIP', triggerKind: 'tag_added', triggerConfig: { tag: 'VIP' } },
-        { ...base, id: '00000000-0000-7000-8000-000000000022', name: 'Chào mừng sau chốt đơn', triggerKind: 'deal_won', triggerConfig: null },
+        { ...base, id: '00000000-0000-7000-8000-000000000022', name: 'Chào mừng sau chốt đơn', triggerKind: 'deal_won', triggerConfig: { stageId: '00000000-0000-7000-8000-000000000088' } },
         { ...base, id: '00000000-0000-7000-8000-000000000023', name: 'Chăm sóc lại cơ hội thua', triggerKind: 'deal_lost', triggerConfig: null },
         { ...base, id: '00000000-0000-7000-8000-000000000024', name: 'Chuỗi API thủ công', triggerKind: 'manual_api', triggerConfig: null },
       ],
@@ -175,7 +175,7 @@ describe('EmailSequencesPanel UI (#8770)', () => {
 
     const htmlVi = renderWithIntl('vi', <EmailSequencesPanel topics={sampleTopics} role="owner" />);
     expect(htmlVi).toContain('Gắn thẻ: VIP');
-    expect(htmlVi).toContain('Khi thắng cơ hội');
+    expect(htmlVi).toContain('Khi thắng cơ hội (lọc giai đoạn)');
     expect(htmlVi).toContain('Khi thua cơ hội');
     expect(htmlVi).toContain('Thủ công / API');
     expect(htmlVi).not.toMatch(/[\u2014\u2013]/);
@@ -183,7 +183,7 @@ describe('EmailSequencesPanel UI (#8770)', () => {
 
     const htmlEn = renderWithIntl('en', <EmailSequencesPanel topics={sampleTopics} role="owner" />);
     expect(htmlEn).toContain('Tag added: VIP');
-    expect(htmlEn).toContain('When deal won');
+    expect(htmlEn).toContain('When deal won (filtered stage)');
     expect(htmlEn).toContain('When deal lost');
     expect(htmlEn).toContain('Manual / API');
     expect(htmlEn).not.toMatch(/[\u2014\u2013]/);

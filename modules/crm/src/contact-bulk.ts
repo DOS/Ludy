@@ -15,6 +15,7 @@ import {
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
+import { triggerEmailSequencesForCrm } from './email-sequence-trigger.ts';
 
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 
@@ -149,7 +150,7 @@ export const contactBulkUpdate = defineCommand({
 
     if (input.action === 'add_tags') {
       const updates: Array<{ party_id: string; tags: string[] }> = [];
-      const newlyAddedByTag = new Map<string, string[]>();
+      const partiesByAddedTagSet = new Map<string, { tags: string[]; partyIds: string[] }>();
       for (const partyId of uniqueIds) {
         const existing = profileByParty.get(partyId)?.tags ?? [];
         const existingLower = new Set(existing.map((t) => t.toLowerCase()));
@@ -159,11 +160,14 @@ export const contactBulkUpdate = defineCommand({
         }
         if (!sameTagList(existing, next)) {
           updates.push({ party_id: partyId, tags: next });
-          for (const tag of normalizedTags) {
-            if (!existingLower.has(tag.toLowerCase())) {
-              const bucket = newlyAddedByTag.get(tag) ?? [];
-              bucket.push(partyId);
-              newlyAddedByTag.set(tag, bucket);
+          const addedForParty = normalizedTags.filter((tag) => !existingLower.has(tag.toLowerCase()));
+          if (addedForParty.length > 0) {
+            const setKey = addedForParty.map((t) => t.toLowerCase()).join('\0');
+            const group = partiesByAddedTagSet.get(setKey);
+            if (group) {
+              group.partyIds.push(partyId);
+            } else {
+              partiesByAddedTagSet.set(setKey, { tags: addedForParty, partyIds: [partyId] });
             }
           }
         }
@@ -187,18 +191,12 @@ export const contactBulkUpdate = defineCommand({
             updated_at = EXCLUDED.updated_at
         `.execute(ctx.trx);
 
-        if (ctx.installed('email')) {
-          for (const [tag, tagPartyIds] of newlyAddedByTag) {
-            if (tagPartyIds.length === 0) continue;
-            await ctx.tryRun(
-              'email.sequence.enroll_for_crm_trigger',
-              { triggerKind: 'tag_added', partyIds: tagPartyIds, tags: [tag] },
-              {
-                recover: (refusal) =>
-                  refusal.code === 'COMMAND_NOT_FOUND' || refusal.code === 'MODULE_OFF',
-              },
-            );
-          }
+        for (const group of partiesByAddedTagSet.values()) {
+          await triggerEmailSequencesForCrm(ctx, {
+            triggerKind: 'tag_added',
+            partyIds: group.partyIds,
+            tags: group.tags,
+          });
         }
       }
 

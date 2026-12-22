@@ -302,6 +302,9 @@ export function formatSequenceTriggerBadge(
   if (triggerKind === 'tag_added' && triggerConfig?.tag) {
     return t('triggerBadgeTag', { tag: triggerConfig.tag });
   }
+  if ((triggerKind === 'deal_won' || triggerKind === 'deal_lost') && triggerConfig?.stageId) {
+    return t('triggerBadgeStageFiltered', { trigger: t(`triggerKind.${triggerKind}`) });
+  }
   return t(`triggerKind.${triggerKind}`);
 }
 
@@ -360,6 +363,7 @@ export function EmailSequencesPanel({
   const [aiGoal, setAiGoal] = useState('');
   const [aiLang, setAiLang] = useState<EmailTemplateLocale>(effectivePack === 'global' ? 'en' : 'vi');
   const [rejectReason, setRejectReason] = useState('');
+  const [enrollContactId, setEnrollContactId] = useState('');
 
   const listQuery = useQuery(orpc.email.sequences.queryOptions({ input: {} }));
   const marketingStatusQuery = useQuery({
@@ -369,6 +373,17 @@ export function EmailSequencesPanel({
   const detailQuery = useQuery({
     ...orpc.email.sequence.queryOptions({ input: { id: selectedId ?? '' } }),
     enabled: Boolean(selectedId),
+  });
+  const detailForContacts = detailQuery.data;
+  const eligibleContactsQuery = useQuery({
+    ...orpc.email.contacts.queryOptions({
+      input: {
+        topicId: detailForContacts?.topicId,
+        status: 'subscribed',
+        limit: 100,
+      },
+    }),
+    enabled: active && detailForContacts?.status === 'active' && Boolean(detailForContacts.topicId),
   });
 
   const createMutation = useMutation({
@@ -421,6 +436,15 @@ export function EmailSequencesPanel({
     onSuccess: () => {
       refreshSequences();
       toast(t('resumedToast'), 'success');
+    },
+  });
+
+  const enrollMutation = useMutation({
+    ...orpc.email.enrollSequence.mutationOptions(),
+    onSuccess: (res) => {
+      refreshSequences();
+      setEnrollContactId('');
+      toast(res.alreadyEnrolled ? t('alreadyEnrolledToast') : t('enrolledToast'), 'success');
     },
   });
 
@@ -885,7 +909,48 @@ export function EmailSequencesPanel({
                 </div>
 
                 <div className="space-y-2">
-                  <h4 className="text-sm font-medium text-foreground">{t('enrollmentsHeading')}</h4>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="text-sm font-medium text-foreground">{t('enrollmentsHeading')}</h4>
+                    {detail.status === 'active' && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <NativeSelect
+                          aria-label={t('manualEnrollContactLabel')}
+                          className="min-h-[44px] min-w-[200px]"
+                          value={enrollContactId}
+                          onChange={(e) => setEnrollContactId(e.target.value)}
+                          data-testid="email-sequence-enroll-select"
+                        >
+                          <NativeSelectOption value="">{t('manualEnrollPlaceholder')}</NativeSelectOption>
+                          {(eligibleContactsQuery.data?.contacts ?? [])
+                            .filter((c) => !c.suppressed && c.erasedAt === null && c.valueNorm)
+                            .map((c) => (
+                              <NativeSelectOption key={c.id} value={c.id}>
+                                {c.partyName ? `${c.partyName} (${c.valueNorm})` : c.valueNorm}
+                              </NativeSelectOption>
+                            ))}
+                        </NativeSelect>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className={TOUCH_BUTTON}
+                          disabled={enrollMutation.isPending || !enrollContactId}
+                          onClick={() => {
+                            if (!enrollContactId) return;
+                            enrollMutation.mutate({
+                              sequenceId: detail.id,
+                              contactPointId: enrollContactId,
+                              idempotencyKey: crypto.randomUUID(),
+                            });
+                          }}
+                          data-testid="email-sequence-enroll-button"
+                        >
+                          {t('manualEnrollButton')}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                  {enrollMutation.error && <ErrorText>{errorMessage(enrollMutation.error)}</ErrorText>}
                   {detail.enrollments.length === 0 ? (
                     <p className="text-sm text-muted-foreground">{t('enrollmentsEmpty')}</p>
                   ) : (
@@ -1008,10 +1073,12 @@ export function EmailSequencesPanel({
                       value={triggerKind}
                       onChange={(e) => {
                         const next = e.target.value as EmailSequenceTriggerKind;
+                        if (next !== triggerKind) {
+                          setTriggerStageId(null);
+                        }
                         setTriggerKind(next);
                         setTriggerError(null);
                         if (next !== 'tag_added') setTriggerTag('');
-                        if (next !== 'deal_won' && next !== 'deal_lost') setTriggerStageId(null);
                       }}
                       data-testid="email-sequence-trigger-select"
                     >

@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { batchCreateMailMessages, kernelManifest, mailAddressHash } from '@ludy/kernel';
+import { batchCreateMailMessages, kernelManifest, mailAddressHash, mailAddressHashes } from '@ludy/kernel';
 import {
   EMAIL_MAX_24H_MARKETING_PER_ADDRESS,
   lintEmailCampaignContent,
@@ -89,10 +89,18 @@ const STOPPED_ENROLLMENT_STATUSES: readonly EmailSequenceEnrollmentStatus[] = [
 const DEFER_DOMAIN_MS = 15 * 60_000;
 const DEFER_CAP_MS = 60 * 60_000;
 
-function isHumanUser<T extends Pick<QueryContext, 'actor' | 'agent' | 'memberVy'>>(
+function isHumanUser<T extends Pick<QueryContext, 'actor' | 'agent' | 'memberVy' | 'memberBriefing'>>(
   ctx: T,
 ): ctx is T & { actor: { type: 'user'; userId: string } } {
-  return ctx.actor.type === 'user' && !ctx.actor.mcp && !ctx.actor.extension && !ctx.agent && !ctx.memberVy;
+  return (
+    ctx.actor.type === 'user' &&
+    !ctx.actor.mcp &&
+    !ctx.actor.extension &&
+    !ctx.actor.bot &&
+    !ctx.agent &&
+    !ctx.memberVy &&
+    !ctx.memberBriefing
+  );
 }
 
 function parseBlocks(raw: unknown): EmailBlock[] {
@@ -123,6 +131,29 @@ function sameTriggerConfig(a: EmailSequenceTriggerConfig | null, b: EmailSequenc
   if (a === null && b === null) return true;
   if (a === null || b === null) return false;
   return (a.tag ?? null) === (b.tag ?? null) && (a.stageId ?? null) === (b.stageId ?? null);
+}
+
+async function assertTriggerStageValid(
+  ctx: Pick<CommandContext, 'installed' | 'appEnabled' | 'query'>,
+  triggerKind: EmailSequenceTriggerKind,
+  triggerConfig: EmailSequenceTriggerConfig | null,
+): Promise<void> {
+  if ((triggerKind !== 'deal_won' && triggerKind !== 'deal_lost') || !triggerConfig?.stageId) return;
+  if (!ctx.installed('crm')) return;
+  if (ctx.appEnabled && !(await ctx.appEnabled('crm'))) return;
+  const stageRes = await ctx.query<Array<{ id: string; kind: string }>>('crm.stage.list', {});
+  if (stageRes.status !== 'ok') return;
+  const expectedKind = triggerKind === 'deal_won' ? 'won' : 'lost';
+  const found = stageRes.value.find((s) => s.id.toLowerCase() === triggerConfig.stageId!.toLowerCase());
+  if (!found || found.kind !== expectedKind) {
+    throw new DomainError(
+      'SEQUENCE_TRIGGER_STAGE_INVALID',
+      422,
+      expectedKind === 'won'
+        ? 'Giai đoạn cơ hội được chọn không tồn tại hoặc không phải giai đoạn thắng'
+        : 'Giai đoạn cơ hội được chọn không tồn tại hoặc không phải giai đoạn thua',
+    );
+  }
 }
 
 export function computeSequenceStepContentHash(step: {
@@ -751,6 +782,7 @@ export const emailSequenceCreate = defineCommand({
     }
     await ensureActiveTopic(ctx, input.topicId);
     const triggerConfig = requireValidTriggerConfig(input.triggerKind, input.triggerConfig);
+    await assertTriggerStageValid(ctx, input.triggerKind, triggerConfig);
     const steps = normalizeAndValidateSteps(input.steps);
     const utm = requireValidSequenceUtmConfig(input);
     const actorUserId = ctx.actor.userId;
@@ -895,6 +927,7 @@ export const emailSequenceUpdate = defineCommand({
           ? null
           : existingTriggerConfig;
     const nextTriggerConfig = requireValidTriggerConfig(nextTriggerKind, rawNextTriggerConfig);
+    await assertTriggerStageValid(ctx, nextTriggerKind, nextTriggerConfig);
     const triggerChanged =
       nextTriggerKind !== existing.trigger_kind || !sameTriggerConfig(nextTriggerConfig, existingTriggerConfig);
 
@@ -2225,6 +2258,7 @@ export const emailSequenceEnroll = defineCommand({
       .where('cp.value_norm', 'is not', null)
       .where('p.duplicate_of', 'is', null)
       .where('p.erased_at', 'is', null)
+      .forShare('cp')
       .executeTakeFirst();
 
     if (!cp || !cp.value_norm) {
@@ -2232,14 +2266,22 @@ export const emailSequenceEnroll = defineCommand({
     }
 
     const hash = await mailAddressHash(ctx, cp.value_norm);
-    const sup = await ctx.trx
-      .selectFrom('ludy_kernel.mail_suppression')
-      .select(['reason'])
-      .where('org_id', '=', ctx.orgId)
-      .where('to_hash', '=', hash)
-      .where('lifted_at', 'is', null)
-      .limit(1)
-      .executeTakeFirst();
+    const { rows: supRows } = await sql<{ reason: string }>`
+      SELECT ms.reason
+        FROM ludy_kernel.mail_suppression ms
+       WHERE ms.org_id = ${ctx.orgId}::uuid
+         AND ms.to_hash = ${hash}
+         AND ms.lifted_at IS NULL
+       ORDER BY
+         CASE
+           WHEN ms.reason = 'erasure' THEN 1
+           WHEN ms.reason = 'complaint' THEN 2
+           WHEN ms.scope = 'all' THEN 3
+           ELSE 4
+         END ASC
+       LIMIT 1
+    `.execute(ctx.trx);
+    const sup = supRows[0];
 
     if (sup) {
       if (sup.reason === 'erasure') {
@@ -2257,6 +2299,7 @@ export const emailSequenceEnroll = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('contact_point_id', '=', cp.id)
       .where('topic_id', '=', seq.topic_id)
+      .forShare()
       .executeTakeFirst();
 
     if (sub?.status !== 'subscribed') {
@@ -2264,7 +2307,7 @@ export const emailSequenceEnroll = defineCommand({
     }
 
     const nextSendAt = new Date(ctx.now.getTime() + firstStep.delayHours * 3_600_000);
-    const { rows: insertedRows } = await sql<{
+    type EnrollmentRow = {
       id: string;
       sequence_id: string;
       contact_point_id: string;
@@ -2274,38 +2317,56 @@ export const emailSequenceEnroll = defineCommand({
       enrolled_at: Date;
       completed_at: Date | null;
       stopped_at: Date | null;
-    }>`
-      INSERT INTO ludy_email.sequence_enrollment (
-        org_id, sequence_id, contact_point_id, status, current_step, next_send_at, enrolled_at, completed_at, stopped_at, updated_at
-      )
-      VALUES (
-        ${ctx.orgId}::uuid,
-        ${seq.id}::uuid,
-        ${cp.id}::uuid,
-        'active',
-        0,
-        ${nextSendAt}::timestamptz,
-        ${ctx.now}::timestamptz,
-        NULL,
-        NULL,
-        ${ctx.now}::timestamptz
-      )
-      ON CONFLICT (org_id, sequence_id, contact_point_id) WHERE status = 'active' DO NOTHING
-      RETURNING id, sequence_id, contact_point_id, status, current_step, next_send_at, enrolled_at, completed_at, stopped_at
-    `.execute(ctx.trx);
-
+    };
     let alreadyEnrolled = false;
-    let enr = insertedRows[0];
-    if (!enr) {
-      alreadyEnrolled = true;
-      enr = await ctx.trx
+    let enr: EnrollmentRow | undefined;
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const { rows: insertedRows } = await sql<EnrollmentRow>`
+        INSERT INTO ludy_email.sequence_enrollment (
+          org_id, sequence_id, contact_point_id, status, current_step, next_send_at, enrolled_at, completed_at, stopped_at, updated_at
+        )
+        VALUES (
+          ${ctx.orgId}::uuid,
+          ${seq.id}::uuid,
+          ${cp.id}::uuid,
+          'active',
+          0,
+          ${nextSendAt}::timestamptz,
+          ${ctx.now}::timestamptz,
+          NULL,
+          NULL,
+          ${ctx.now}::timestamptz
+        )
+        ON CONFLICT (org_id, sequence_id, contact_point_id) WHERE status = 'active' DO NOTHING
+        RETURNING id, sequence_id, contact_point_id, status, current_step, next_send_at, enrolled_at, completed_at, stopped_at
+      `.execute(ctx.trx);
+
+      if (insertedRows[0]) {
+        alreadyEnrolled = false;
+        enr = insertedRows[0];
+        break;
+      }
+
+      const existing = await ctx.trx
         .selectFrom('ludy_email.sequence_enrollment')
         .select(['id', 'sequence_id', 'contact_point_id', 'status', 'current_step', 'next_send_at', 'enrolled_at', 'completed_at', 'stopped_at'])
         .where('org_id', '=', ctx.orgId)
         .where('sequence_id', '=', seq.id)
         .where('contact_point_id', '=', cp.id)
         .where('status', '=', 'active')
-        .executeTakeFirstOrThrow();
+        .forShare()
+        .executeTakeFirst();
+
+      if (existing) {
+        alreadyEnrolled = true;
+        enr = existing;
+        break;
+      }
+    }
+
+    if (!enr) {
+      throw new DomainError('SEQUENCE_ENROLLMENT_CONFLICT', 409, 'Trạng thái đăng ký chuỗi email đang được cập nhật đồng thời, vui lòng thử lại');
     }
 
     ctx.audit({ sequenceId: seq.id, enrollmentId: enr.id, alreadyEnrolled });
@@ -2351,7 +2412,10 @@ export const emailSequenceEnrollForCrmTrigger = defineCommand({
     if (ctx.actor.type !== 'user' && ctx.actor.type !== 'system') {
       throw new DomainError('FORBIDDEN', 403, 'Không có quyền kích hoạt chuỗi email từ sự kiện CRM');
     }
-    if (ctx.actor.type === 'user' && (ctx.actor.mcp || ctx.actor.extension || ctx.agent || ctx.memberVy)) {
+    if (
+      ctx.actor.type === 'user' &&
+      (ctx.actor.mcp || ctx.actor.extension || ctx.actor.bot || ctx.agent || ctx.memberVy || ctx.memberBriefing)
+    ) {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ tác nhân hợp lệ mới kích hoạt được chuỗi email từ sự kiện CRM');
     }
 
@@ -2450,18 +2514,33 @@ export const emailSequenceEnrollForCrmTrigger = defineCommand({
       return { matchedSequences: 0, enrolledCount: 0, skippedCount: 0 };
     }
 
-    const uniquePartyIds = [...new Set(input.partyIds.map((id) => id.toLowerCase()))];
+    // Resolve duplicate parties (kernel.party.mark_duplicate sets duplicate_of without rewriting deal.party_id)
+    // to their canonical kept parties within the org before loading email contact points.
+    const uniqueInputPartyIds = [...new Set(input.partyIds.map((id) => id.toLowerCase()))];
+    const { rows: canonicalRows } = await sql<{ canonical_id: string }>`
+      SELECT DISTINCT COALESCE(p.duplicate_of, p.id) AS canonical_id
+        FROM ludy_kernel.party p
+       WHERE p.org_id = ${ctx.orgId}::uuid
+         AND p.id = ANY(${uniqueInputPartyIds}::uuid[])
+    `.execute(ctx.trx);
+    const canonicalPartyIds = canonicalRows.map((r) => r.canonical_id);
+    if (canonicalPartyIds.length === 0) {
+      return { matchedSequences: verifiedSequences.length, enrolledCount: 0, skippedCount: 0 };
+    }
+
     const contactRows = await ctx.trx
       .selectFrom('ludy_kernel.contact_point as cp')
       .innerJoin('ludy_kernel.party as p', (j) => j.onRef('p.org_id', '=', 'cp.org_id').onRef('p.id', '=', 'cp.party_id'))
       .select(['cp.id', 'cp.value_norm'])
       .where('cp.org_id', '=', ctx.orgId)
-      .where(sql<boolean>`cp.party_id = ANY(${uniquePartyIds}::uuid[])`)
+      .where(sql<boolean>`cp.party_id = ANY(${canonicalPartyIds}::uuid[])`)
       .where('cp.kind', '=', 'email')
       .where('cp.erased_at', 'is', null)
       .where('cp.value_norm', 'is not', null)
       .where('p.duplicate_of', 'is', null)
       .where('p.erased_at', 'is', null)
+      .orderBy('cp.id', 'asc')
+      .forShare('cp')
       .execute();
 
     if (contactRows.length === 0) {
@@ -2477,16 +2556,21 @@ export const emailSequenceEnrollForCrmTrigger = defineCommand({
       .where('contact_point_id', 'in', cpIds)
       .where('topic_id', 'in', topicIds)
       .where('status', '=', 'subscribed')
+      .orderBy('id', 'asc')
+      .forShare()
       .execute();
 
     const subscribedSet = new Set(subscribedRows.map((r) => `${r.contact_point_id}:${r.topic_id}`));
 
-    // Compute address hashes once per contact point and batch-check active org suppressions.
+    // Batch-compute address hashes in one round trip and batch-check active org suppressions.
+    const validEmails = contactRows.map((cp) => cp.value_norm).filter((v): v is string => v !== null);
+    const hashesByEmail = await mailAddressHashes(ctx, validEmails);
     const hashByCp = new Map<string, string>();
     const uniqueHashes = new Set<string>();
     for (const cp of contactRows) {
       if (!cp.value_norm) continue;
-      const hash = await mailAddressHash(ctx, cp.value_norm);
+      const hash = hashesByEmail.get(cp.value_norm);
+      if (!hash) continue;
       hashByCp.set(cp.id, hash);
       uniqueHashes.add(hash);
     }

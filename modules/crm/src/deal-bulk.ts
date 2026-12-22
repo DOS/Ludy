@@ -16,6 +16,7 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
 import { assertDealOwnersNotLockedByOrder, assertOwner, lockPipeline } from './deals.ts';
+import { triggerEmailSequencesForCrm } from './email-sequence-trigger.ts';
 import { closeNextSteps } from './next-steps.ts';
 
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -241,21 +242,14 @@ export const dealBulkUpdate = defineCommand({
           }
         }
 
-        if ((stageKind === 'won' || stageKind === 'lost') && ctx.installed('email')) {
+        if (stageKind === 'won' || stageKind === 'lost') {
           const triggeredPartyIds = [...new Set(stageChangedDeals.map((d) => d.party_id))];
           if (triggeredPartyIds.length > 0) {
-            await ctx.tryRun(
-              'email.sequence.enroll_for_crm_trigger',
-              {
-                triggerKind: stageKind === 'won' ? 'deal_won' : 'deal_lost',
-                partyIds: triggeredPartyIds,
-                stageId: stage.id,
-              },
-              {
-                recover: (refusal) =>
-                  refusal.code === 'COMMAND_NOT_FOUND' || refusal.code === 'MODULE_OFF',
-              },
-            );
+            await triggerEmailSequencesForCrm(ctx, {
+              triggerKind: stageKind === 'won' ? 'deal_won' : 'deal_lost',
+              partyIds: triggeredPartyIds,
+              stageId: stage.id,
+            });
           }
         }
       }

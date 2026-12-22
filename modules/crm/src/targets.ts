@@ -29,6 +29,7 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { money, type DecimalValue } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { triggerEmailSequencesForCrm } from './email-sequence-trigger.ts';
 import { DEFAULT_CRM_CURRENCY, loadOrgBaseCurrency } from './org-currency.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -430,17 +431,14 @@ export const partyProfileSet = defineCommand({
     `.execute(ctx.trx);
 
     const saved = res.rows[0]!;
-    if (hasTags && ctx.installed('email')) {
+    if (hasTags) {
       const addedTags = normalizedTags.filter((t) => !existingTagKeys.has(t.toLowerCase()));
       if (addedTags.length > 0) {
-        await ctx.tryRun(
-          'email.sequence.enroll_for_crm_trigger',
-          { triggerKind: 'tag_added', partyIds: [partyId], tags: addedTags },
-          {
-            recover: (refusal) =>
-              refusal.code === 'COMMAND_NOT_FOUND' || refusal.code === 'MODULE_OFF',
-          },
-        );
+        await triggerEmailSequencesForCrm(ctx, {
+          triggerKind: 'tag_added',
+          partyIds: [partyId],
+          tags: addedTags,
+        });
       }
     }
     ctx.audit({ profileId: saved.id, partyId, lifecycleStage: saved.lifecycle_stage, targetTier: saved.target_tier });

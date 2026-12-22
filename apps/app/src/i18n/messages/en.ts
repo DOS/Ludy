@@ -25060,7 +25060,13 @@ export const en = {
       triggerTagPlaceholder: 'e.g. VIP, Trial...',
       triggerTagRequired: 'Enter a CRM tag (1 to 50 characters).',
       triggerBadgeTag: 'Tag added: {tag}',
+      triggerBadgeStageFiltered: '{trigger} (filtered stage)',
       triggerConsentHint: 'Only opted-in, non-suppressed contacts for the selected topic are enrolled.',
+      manualEnrollContactLabel: 'Select contact to enroll in sequence',
+      manualEnrollPlaceholder: 'Select opted-in contact...',
+      manualEnrollButton: '+ Enroll contact',
+      enrolledToast: 'Enrolled contact in sequence',
+      alreadyEnrolledToast: 'Contact is already active in this sequence',
       triggerKind: {
         topic_subscribed: 'When subscribed to topic',
         tag_added: 'When CRM tag added',
