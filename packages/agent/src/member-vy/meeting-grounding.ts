@@ -407,9 +407,16 @@ const NUMBER_END = `(?:${COUNT_UNIT}|vnd|vnđ|usd|eur|${NUMBER_RUN_WORD})(?![\\p
 const NUMBER_ENDS_RE = new RegExp(`\\s*(?:$|[^\\p{L}\\p{N}\\s]+(?=\\s|$)|\\p{N}|${NUMBER_END})`, 'iuy');
 // Scanned forward from the number word (a lookbehind over a long row of blanks would be quadratic). "tỉ mỉ" (also "tỉ, mỉ") is meticulous, no number.
 const TI_AFTER_NUMBER_RE = new RegExp(`(?<![\\p{L}\\p{N}])(${NUMBER_WORD_BEFORE}\\s+)tỉ(?![\\p{L}\\p{N}])(?![\\s,]+mỉ)(?=\\s*(?:$|[^\\p{L}\\p{N}\\s]+(?=\\s|$)|\\p{N}|${NUMBER_END}))`, 'giu');
+// (#11396) The CITED text's "tỉ" before a function word (a preposition, a conjunction, a particle: "Chi hai tỉ cho thiết bị") is "tỷ" too, so an honest sentence "hai tỷ" for it is kept. A whitelist of function words that start no ratio compound ("tỉ lệ", "tỉ giá",
+// "tỉ trọng", "tỉ suất", "tỉ số", "tỉ khối", "tỉ mỉ"): any other word after "tỉ" stays "tỉ", so a cited "thứ năm tỉ giá" does not ground "năm tỷ". Applied to the cited side only (the sentence's side reads a leftover "tỉ" as "tỷ" already).
+const TI_FUNCTION_WORDS = 'cho|để|vào|từ|của|trên|dưới|với|và|hoặc|nữa|thôi|rồi|nhé|ạ';
+const TI_BEFORE_FUNCTION_RE = new RegExp(`(?<![\\p{L}\\p{N}])(${NUMBER_WORD_BEFORE}\\s+)tỉ(?![\\p{L}\\p{N}])(?=\\s+(?:${TI_FUNCTION_WORDS})(?![\\p{L}\\p{N}]))`, 'giu');
 const TI_MI_RE = /(?<![\p{L}\p{N}])tỉ[\s,]+mỉ(?![\p{L}\p{N}])/giu;
 // The scan of `numberWordsIn` reads "tỷ" and "ngàn" but not "tỉ", so the text is given one spelling of those two before it is scanned ("tỉ" only right after a number and where it ends the number).
 const oneSpellingText = (text: string): string => text.replace(TI_AFTER_NUMBER_RE, '$1tỷ').replace(/(?<![\p{L}])ngàn(?![\p{L}])/giu, 'nghìn');
+// The cited text's spelling: the same, and a "tỉ" before a function word is "tỷ" (#11396). The lines read by `spokenNumbersIn` get ONLY the function-word rewrite, never `oneSpellingText` (that one works on the raw text, where a hidden
+// character before a blank would look like the end of a number: a cited "năm tỉ\u200b giá" must not become "năm tỷ").
+const citedSpellingText = (text: string): string => oneSpellingText(text).replace(TI_BEFORE_FUNCTION_RE, '$1tỷ');
 // What a unit may be followed by is looked at in a window, never in the rest of the text (a long text with many numbers would be quadratic).
 const UNIT_WINDOW = 40;
 const HIDDEN_RE = /(?![\t\n\r])\p{Cc}|\p{Cf}|[\u{E0000}-\u{E007F}]/gu;
@@ -470,7 +477,7 @@ export function numberWordsGrounded(text: string, citedText: string): boolean {
   if (said.length === 0) return true;
   // The cited text is a list of lines (the facts a sentence cites are joined by a line break): a number never runs from one line into the next ("Ngân sách ba triệu" and "Hai người phụ trách" are not "ba triệu hai"). The
   // sentence side is read as one text, so that a line break written into a sentence cannot split a number it says.
-  const held = new Set([...numberWordsIn(oneSpellingText(citedText)), ...citedText.split(LINE_BREAK_RE).flatMap((line) => spokenNumbersIn(line))]);
+  const held = new Set([...numberWordsIn(citedSpellingText(citedText)), ...citedText.split(LINE_BREAK_RE).flatMap((line) => [...spokenNumbersIn(line), ...spokenNumbersIn(line.replace(TI_BEFORE_FUNCTION_RE, '$1tỷ'))])]);
   // A number of the sentence that ends in "tỉ" left as it is (the word after it is not one that ends a number: "Chi hai tỉ cho thiết bị") is the number the cited text writes with "tỷ" as well as the one it writes with "tỉ". Only
   // the sentence's side reads it so: a cited "thứ năm tỉ giá" is no "năm tỷ", and a sentence that says "năm tỷ" is not grounded by it.
   return said.every((w) => held.has(w) || (w.endsWith(' tỉ') && held.has(`${w.slice(0, -2)}tỷ`)));
