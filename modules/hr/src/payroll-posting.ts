@@ -240,7 +240,14 @@ export async function buildRunPosting(ctx: CommandContext, runId: string, lock: 
 // whoever may approve it (an owner, an admin, or a member holding finance.proposal.approve) can check it, and nothing per person is read or returned (#2751). The function checks the caller
 // itself; a run it does not show is a run not found. It refuses what cannot be summed (an adjustment line, a line not calculated, one without its cost department or its per-fund split).
 export interface BuiltTotals {
-  payrollRun: { id: string; legal_entity_id: string; month: string; approved_by: string | null };
+  payrollRun: {
+    id: string;
+    legal_entity_id: string;
+    month: string;
+    approved_by: string | null;
+    currency: string;
+    localization_pack: 'vn' | 'global';
+  };
   date: string;
   regime: PayrollRegime;
   chartVersion: string;
