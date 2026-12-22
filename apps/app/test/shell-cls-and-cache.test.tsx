@@ -3,6 +3,12 @@
 // zero-CLS fixed VersionBanner overlay, matched route skeletons, and parallel router/auth boot.
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('../src/lib/api-base.ts', () => ({
+  apiUrl: (path: string) => `https://app.ludy.vn${path}`,
+  serverOrigin: () => 'https://app.ludy.vn',
+}));
+
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
 import { bootApp } from '../src/lib/app-boot.ts';
@@ -59,7 +65,7 @@ describe('non-PII shell chrome cache (#11741)', () => {
       {
         vyBriefCollapsed: true,
         lastRouteKind: 'messenger',
-        ...({ email: 'ceo@acme.vn', token: 'secret-jwt', balance: '999000000' } as Record<string, unknown>),
+        ...({ email: 'user@example.com', token: 'secret-jwt', balance: '999000000' } as Record<string, unknown>),
       },
       store,
     );
@@ -71,7 +77,7 @@ describe('non-PII shell chrome cache (#11741)', () => {
 
     const raw = store.getItem(SHELL_CHROME_STORAGE_KEY);
     expect(raw).not.toBeNull();
-    expect(raw).not.toContain('ceo@acme.vn');
+    expect(raw).not.toContain('user@example.com');
     expect(raw).not.toContain('secret-jwt');
     expect(raw).not.toContain('999000000');
 

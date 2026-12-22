@@ -4,10 +4,6 @@
 @import './styles/accounting-motion.css';
 @import './styles/motion.css';
 
-html {
-  scrollbar-gutter: stable;
-}
-
 html,
 body,
 #root {

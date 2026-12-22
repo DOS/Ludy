@@ -41,7 +41,7 @@ export function VersionBanner() {
       role="status"
       aria-live="polite"
       data-testid="version-banner"
-      className="fixed right-4 bottom-4 z-50 flex max-w-[calc(100vw-2rem)] flex-wrap items-center justify-center gap-2 rounded-xl border border-primary/20 bg-primary px-4 py-2 text-sm text-primary-foreground shadow-lg print:hidden"
+      className="fixed right-4 bottom-4 z-50 flex max-w-[calc(100vw-2rem)] flex-wrap items-center justify-center gap-2 rounded-xl bg-primary px-4 py-2 text-sm text-primary-foreground shadow-lg print:hidden"
     >
       <span>{t('newVersion')}</span>
       <Button
