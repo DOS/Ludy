@@ -1304,6 +1304,70 @@ describe('Wave 36B Slice 2 PortalNotificationComposeDialog (tabs, ZNS preview, M
     expect(rpcControls.createAndSendCalls).toHaveLength(0);
     await znsMount.unmount();
   });
+
+  it('preserves exact staged recipient in approve mode when multiple allowlist contacts share a masked email (#11551)', async () => {
+    const colliding1 = makeEmailRecipient({
+      partyId: null,
+      partyName: null,
+      recipientHash: HASH_EMAIL,
+      recipientMasked: 'k***@minhanh.vn',
+    });
+    const colliding2 = makeEmailRecipient({
+      partyId: null,
+      partyName: null,
+      recipientHash: HASH_EMAIL_2,
+      recipientMasked: 'k***@minhanh.vn',
+    });
+    const mounted = mountNode(
+      <PortalNotificationComposeDialog
+        open
+        onOpenChange={() => undefined}
+        mode="approve"
+        projectId={PROJECT_1}
+        projectName="Website Minh Anh"
+        portalLinkId={LINK_1}
+        portalLabel="Cổng chính"
+        isOrgAdmin={false}
+        pendingNotification={makeNotification({
+          channel: 'email',
+          recipientMasked: 'k***@minhanh.vn',
+        })}
+        recipients={[colliding1, colliding2]}
+        znsEnabled={false}
+        settings={makeSettings({ znsEnabled: false, canManage: false, canManageZns: false })}
+      />,
+    );
+
+    const select = findByTestId(mounted.container, 'portal-notify-email-recipient-select');
+    expect(select).not.toBeNull();
+    expect(select?.value).toBe('');
+    expect(findByTestId(mounted.container, 'portal-notify-email-recipient-missing-alert')).toBeNull();
+    expect(findByTestId(mounted.container, 'portal-notify-resolved-email-recipient')?.textContent).toContain(
+      'k***@minhanh.vn',
+    );
+    expect(findByTestId(mounted.container, 'portal-notify-submit-btn')?.hasAttribute('disabled')).toBe(false);
+
+    // Untouched submit preserves the server-side staged recipient_hash by omitting recipientHash.
+    const form = mounted.container.querySelector('form');
+    expect(form).not.toBeNull();
+    await act(async () => {
+      submitForm(form!);
+    });
+    expect(rpcControls.approveSendCalls).toHaveLength(1);
+    expect(rpcControls.approveSendCalls[0]?.recipientHash).toBeUndefined();
+
+    // Explicitly selecting a colliding contact sends its explicit recipientHash.
+    await act(async () => {
+      setInputValue(select!, HASH_EMAIL_2);
+    });
+    await act(async () => {
+      submitForm(form!);
+    });
+    expect(rpcControls.approveSendCalls).toHaveLength(2);
+    expect(rpcControls.approveSendCalls[1]?.recipientHash).toBe(HASH_EMAIL_2);
+
+    await mounted.unmount();
+  });
 });
 
 describe('Wave 36B Slice 2 PortalZnsSettingsDialog (MFA step-up & PDPL consent)', () => {

@@ -200,13 +200,17 @@ export function PortalNotificationComposeDialog({
     });
   }, [pendingNotification, activeTarget, projectName, portalLabel, locale]);
 
+  const stagedEmailMaskMatches = useMemo(() => {
+    if (mode !== 'approve' || pendingNotification?.channel !== 'email') return [];
+    return emailRecipients.filter((r) => r.recipientMasked === pendingNotification.recipientMasked);
+  }, [mode, pendingNotification, emailRecipients]);
+
   const defaultEmailHash = useMemo(() => {
     if (mode === 'approve' && pendingNotification?.channel === 'email') {
-      const matches = emailRecipients.filter((r) => r.recipientMasked === pendingNotification.recipientMasked);
-      return matches.length === 1 ? (matches[0]?.recipientHash ?? '') : '';
+      return stagedEmailMaskMatches.length === 1 ? (stagedEmailMaskMatches[0]?.recipientHash ?? '') : '';
     }
     return emailRecipients[0]?.recipientHash ?? '';
-  }, [mode, pendingNotification, emailRecipients]);
+  }, [mode, pendingNotification, stagedEmailMaskMatches, emailRecipients]);
 
   const defaultPartyId = useMemo(
     () => pendingNotification?.partyId ?? primaryPartyRecipient?.partyId ?? '',
@@ -291,16 +295,26 @@ export function PortalNotificationComposeDialog({
     [partyRecipients, selectedPartyId],
   );
   const trimmedCustomEmail = isOrgAdmin ? customRecipientEmail.trim() : '';
+  const canKeepStagedEmailRecipient =
+    mode === 'approve' &&
+    pendingNotification?.channel === 'email' &&
+    !emailRecipientChanged &&
+    !trimmedCustomEmail &&
+    !selectedEmailRecipient &&
+    stagedEmailMaskMatches.length > 1;
   const isStagedEmailRecipientMissing =
     mode === 'approve' &&
     pendingNotification?.channel === 'email' &&
     !emailRecipientChanged &&
     !selectedEmailRecipient &&
+    !canKeepStagedEmailRecipient &&
     emailRecipients.length > 0;
   const isSelectedEmailRecipientMissing =
     !trimmedCustomEmail &&
     ((Boolean(selectedEmailHash) && !selectedEmailRecipient) || isStagedEmailRecipientMissing);
-  const hasResolvedEmailRecipient = Boolean(selectedEmailRecipient || trimmedCustomEmail);
+  const hasResolvedEmailRecipient = Boolean(
+    selectedEmailRecipient || trimmedCustomEmail || canKeepStagedEmailRecipient,
+  );
 
   const effectiveTargetKind: PortalNotificationTargetKindContract =
     activeTarget?.targetKind ?? 'portal_update';
@@ -505,7 +519,7 @@ export function PortalNotificationComposeDialog({
         setValidationError(t('compose.emailRecipientMissingWarning'));
         return;
       }
-      if (!selectedEmailRecipient && !trimmedEmail) {
+      if (!selectedEmailRecipient && !trimmedEmail && !canKeepStagedEmailRecipient) {
         setValidationError(t('compose.emailRecipientRequiredError'));
         return;
       }
@@ -528,7 +542,7 @@ export function PortalNotificationComposeDialog({
       pendingNotification?.channel === 'email' &&
       !emailRecipientChanged &&
       !trimmedEmail &&
-      Boolean(selectedEmailRecipient);
+      Boolean(selectedEmailRecipient || canKeepStagedEmailRecipient);
     const recipientPayload =
       channel === 'email'
         ? trimmedEmail
@@ -726,8 +740,12 @@ export function PortalNotificationComposeDialog({
                       className="w-full [&>select]:min-h-11"
                     >
                       {!selectedEmailRecipient && (
-                        <NativeSelectOption value="" disabled>
-                          {t('compose.emailRecipientPlaceholder')}
+                        <NativeSelectOption value="" disabled={!canKeepStagedEmailRecipient}>
+                          {canKeepStagedEmailRecipient && pendingNotification?.recipientMasked
+                            ? t('compose.keepStagedEmailOption', {
+                                recipient: pendingNotification.recipientMasked,
+                              })
+                            : t('compose.emailRecipientPlaceholder')}
                         </NativeSelectOption>
                       )}
                       {emailRecipients.map((r) => (
@@ -843,7 +861,7 @@ export function PortalNotificationComposeDialog({
                   />
                 </div>
 
-                {(trimmedCustomEmail || selectedEmailRecipient) && (
+                {(trimmedCustomEmail || selectedEmailRecipient || canKeepStagedEmailRecipient) && (
                   <p className="text-xs text-muted-foreground" data-testid="portal-notify-resolved-email-recipient">
                     {t('compose.resolvedEmailRecipient', {
                       recipient:

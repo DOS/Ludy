@@ -34194,6 +34194,7 @@ export const vi = {
           channelTabsAria: 'Chọn kênh gửi thông báo',
           emailRecipientLabel: 'Người nhận email',
           emailRecipientPlaceholder: 'Chọn người nhận email...',
+          keepStagedEmailOption: 'Giữ nguyên người nhận ban đầu ({recipient})',
           emailRecipientMissingWarning: 'Người nhận email bạn chọn trước đó không còn trong danh sách. Vui lòng chọn lại người nhận trước khi gửi.',
           noEmailRecipientsHint: 'Chưa có email khách hàng hoặc danh sách email được phép trên liên kết cổng này.',
           cooldownStatus: 'Giới hạn 24 giờ: đã gửi {used, number}/{limit, number} thông báo',
