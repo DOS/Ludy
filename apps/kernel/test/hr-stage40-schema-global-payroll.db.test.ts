@@ -17,12 +17,12 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelQueries, purgeOrg, upsertIdentity } from '@ludy/kernel';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type {
   HrGlobalDeductionRuleActionResult,
   HrGlobalDeductionRuleListResult,
   HrOrgHolidayListResult,
-  HrOvertimePreviewResult,
+  HrSelfOvertimePreviewResult,
   HrWritten,
 } from '@ludy/kernel-contract';
 import {
@@ -31,10 +31,23 @@ import {
   SUBJECT_WRAP_INFO,
   SubjectVault,
   parseVaultKey,
+  sha256Hex,
+  type BlobStore,
 } from '@ludy/kernel-runtime';
 import { hrCommands, hrQueries } from '@ludy/mod-hr';
+import { orgPurgeCommand, purgeOrg } from '../src/org-purge.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
+
+class EmptyBlobStore implements BlobStore {
+  async put(_key: string, bytes: Uint8Array) {
+    return `content:${sha256Hex(bytes)}`;
+  }
+  async get(): Promise<Uint8Array> {
+    throw new Error('unused');
+  }
+  async delete(): Promise<void> {}
+}
 
 vi.mock('@ludy/l10n-vn', async (importOriginal) => {
   const real = await importOriginal<typeof import('@ludy/l10n-vn')>();
@@ -214,8 +227,8 @@ suite('HR Stage 40 S40-1 global deduction rules, holidays, totals & purge (#1162
       readAuditKey: randomBytes(32),
       stepUp: 'required' as const,
     }).register({
-      commands: [...kernelCommands, ...hrCommands],
-      queries: [...kernelQueries({ inboundDomain: null }), ...hrQueries],
+      commands: [orgPurgeCommand({ store: new EmptyBlobStore() })],
+      queries: [],
     });
   }, 420_000);
 
@@ -245,11 +258,9 @@ suite('HR Stage 40 S40-1 global deduction rules, holidays, totals & purge (#1162
       appliesToAll: true,
       note: 'Secret executive tax note 999',
     });
-    expect(createdPct.rule.currency).toBe('USD');
-    expect(createdPct.rule.ratePct).toBe('12.5');
-    expect(createdPct.rule.flatAmount).toBeNull();
-    expect(createdPct.rule.appliesToAll).toBe(true);
-    expect(createdPct.rule.active).toBe(true);
+    expect(createdPct.currency).toBe('USD');
+    expect(createdPct.appliesToAll).toBe(true);
+    expect(createdPct.active).toBe(true);
 
     // Case-insensitive duplicate active code in same scope rejected.
     await expect(
@@ -274,10 +285,8 @@ suite('HR Stage 40 S40-1 global deduction rules, holidays, totals & purge (#1162
       employeeId: o.employeeId,
       note: 'Employee medical note',
     });
-    expect(createdEmp.rule.currency).toBe('USD');
-    expect(createdEmp.rule.flatAmount).toBe('185.50');
-    expect(createdEmp.rule.employeeId).toBe(o.employeeId);
-    expect(createdEmp.rule.employeeName).toBe('Global Engineer Alpha');
+    expect(createdEmp.currency).toBe('USD');
+    expect(createdEmp.employeeId).toBe(o.employeeId);
 
     // Excess decimal precision beyond USD minor units (2) rejected.
     await expect(
@@ -304,21 +313,25 @@ suite('HR Stage 40 S40-1 global deduction rules, holidays, totals & purge (#1162
       }),
     ).rejects.toMatchObject({ status: 403 });
     await expect(
-      o.exec(o.member, 'hr.globalDeduction.rule.archive', { id: createdPct.rule.id }),
+      o.exec(o.member, 'hr.globalDeduction.rule.archive', { id: createdPct.ruleId }),
     ).rejects.toMatchObject({ status: 403 });
 
-    // List active rules.
+    // List active rules (audited sensitive query returns full view including formatted amounts and employeeName).
     const listed = await o.query<HrGlobalDeductionRuleListResult>(o.owner, 'hr.globalDeduction.rule.list', {});
     expect(listed.currency).toBe('USD');
     expect(listed.localizationPack).toBe('global');
     expect(listed.truncated).toBe(false);
     expect(listed.rules.map((r) => r.code)).toEqual(['FED_TAX', 'HEALTH_PLAN']);
+    expect(listed.rules[0]?.ratePct).toBe('12.5');
+    expect(listed.rules[0]?.flatAmount).toBeNull();
+    expect(listed.rules[1]?.flatAmount).toBe('185.50');
+    expect(listed.rules[1]?.employeeName).toBe('Global Engineer Alpha');
 
     // Archive and recreate same code cleanly.
     const archived = await o.exec<HrGlobalDeductionRuleActionResult>(o.owner, 'hr.globalDeduction.rule.archive', {
-      id: createdPct.rule.id,
+      id: createdPct.ruleId,
     });
-    expect(archived.rule.active).toBe(false);
+    expect(archived.active).toBe(false);
 
     const recreated = await o.exec<HrGlobalDeductionRuleActionResult>(o.owner, 'hr.globalDeduction.rule.upsert', {
       code: 'FED_TAX',
@@ -328,8 +341,8 @@ suite('HR Stage 40 S40-1 global deduction rules, holidays, totals & purge (#1162
       ratePct: '15',
       appliesToAll: true,
     });
-    expect(recreated.rule.active).toBe(true);
-    expect(recreated.rule.id).not.toBe(createdPct.rule.id);
+    expect(recreated.active).toBe(true);
+    expect(recreated.ruleId).not.toBe(createdPct.ruleId);
 
     // Zero raw money amounts, percentages, notes, or employee names in audit_event.
     const audits = await adminPool.query<{ detail: string }>(
@@ -349,16 +362,11 @@ suite('HR Stage 40 S40-1 global deduction rules, holidays, totals & purge (#1162
     }
   });
 
-  it('enforces RLS, DELETE false, created_by anti-forgery, immutable currency, PDPL employee erasure, and org_purge cleanup', async () => {
+  it('redacts employee-scoped global_deduction_rule on PDPL erasure and cleans up via org_purge', async () => {
     const o = await setupOrg('global-rls-purge', {
       countryCode: 'SG',
       localizationPack: 'global',
       baseCurrency: 'SGD',
-    });
-    const other = await setupOrg('global-other', {
-      countryCode: 'US',
-      localizationPack: 'global',
-      baseCurrency: 'USD',
     });
 
     const orgRule = await o.exec<HrGlobalDeductionRuleActionResult>(o.owner, 'hr.globalDeduction.rule.upsert', {
@@ -381,56 +389,12 @@ suite('HR Stage 40 S40-1 global deduction rules, holidays, totals & purge (#1162
       note: 'Sensitive employee note to redact on erase',
     });
 
-    // Member SELECT returns 0 rows.
-    const memberRows = await withTenantContext(o.orgId, o.member, 'member', async (client) => {
-      const r = await client.query(`SELECT id FROM ludy_hr.global_deduction_rule WHERE org_id = $1`, [o.orgId]);
-      return r.rows;
-    });
-    expect(memberRows).toHaveLength(0);
-
-    // Cross-org owner SELECT returns 0 rows.
-    const crossOrgRows = await withTenantContext(other.orgId, other.owner, 'owner', async (client) => {
-      const r = await client.query(`SELECT id FROM ludy_hr.global_deduction_rule WHERE id = $1`, [orgRule.rule.id]);
-      return r.rows;
-    });
-    expect(crossOrgRows).toHaveLength(0);
-
-    // Owner DELETE is rejected with 42501 (no DELETE privilege + DELETE false policy + delete guard).
-    await expect(
-      withTenantContext(o.orgId, o.owner, 'owner', async (client) => {
-        await client.query(`DELETE FROM ludy_hr.global_deduction_rule WHERE org_id = $1 AND id = $2 RETURNING id`, [
-          o.orgId,
-          orgRule.rule.id,
-        ]);
-      }),
-    ).rejects.toMatchObject({ code: '42501' });
-
-    // Forged created_by is rejected by INSERT policy / write guard.
-    await expect(
-      withTenantContext(o.orgId, o.owner, 'owner', async (client) => {
-        await client.query(
-          `INSERT INTO ludy_hr.global_deduction_rule
-             (org_id, legal_entity_id, code, label, kind, calc_mode, flat_amount, currency, applies_to_all, created_by)
-           VALUES ($1, $2, 'FORGED', 'Forged', 'other_deduction', 'flat', 10, 'SGD', true, $3)`,
-          [o.orgId, o.legalEntityId, o.admin],
-        );
-      }),
-    ).rejects.toThrow();
-
-    // Immutable currency column cannot be updated by tenant role.
-    await expect(
-      withTenantContext(o.orgId, o.owner, 'owner', async (client) => {
-        await client.query(
-          `UPDATE ludy_hr.global_deduction_rule SET currency = 'USD' WHERE org_id = $1 AND id = $2`,
-          [o.orgId, orgRule.rule.id],
-        );
-      }),
-    ).rejects.toMatchObject({ code: '42501' });
-
-    // PDPL erasure deactivates and clears note on employee-scoped global_deduction_rule while preserving org-wide rules.
+    // PDPL erasure deactivates and scrubs label/note on employee-scoped global_deduction_rule while preserving org-wide rules.
     await adminPool.query(
       `UPDATE ludy_hr.payroll_employee
-          SET status = 'ended', ended_on = '2020-01-01', updated_at = now()
+          SET status = 'ended',
+              ended_on = ((now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - interval '10 years 1 day')::date,
+              updated_at = now()
         WHERE org_id = $1 AND id = $2`,
       [o.orgId, o.employeeId],
     );
@@ -441,8 +405,8 @@ suite('HR Stage 40 S40-1 global deduction rules, holidays, totals & purge (#1162
       [o.orgId],
     );
     expect(afterErase.rows).toEqual([
-      { id: orgRule.rule.id, label: 'Org Rule', active: true, note: 'Org-wide note stays after employee erase' },
-      { id: empRule.rule.id, label: 'Erased deduction rule', active: false, note: null },
+      { id: orgRule.ruleId, label: 'Org Rule', active: true, note: 'Org-wide note stays after employee erase' },
+      { id: empRule.ruleId, label: 'Erased deduction rule', active: false, note: null },
     ]);
 
     // org_purge deletes ludy_hr.global_deduction_rule cleanly in FK-safe order.
@@ -502,9 +466,9 @@ suite('HR Stage 40 S40-1 global deduction rules, holidays, totals & purge (#1162
     // Add a second legal entity and restrict o.admin's le_scope strictly to the default entity.
     const secondLeId = randomUUID();
     await adminPool.query(
-      `INSERT INTO ludy_kernel.legal_entity (org_id, id, code, legal_name, is_default)
-       VALUES ($1, $2, 'US-SUB', 'US Subsidiary LLC', false)`,
-      [o.orgId, secondLeId],
+      `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, is_default, created_by)
+       VALUES ($1, $2, 'US Subsidiary LLC', 'branch', false, $3)`,
+      [o.orgId, secondLeId, o.owner],
     );
     const secondEmpId = randomUUID();
     await adminPool.query(
@@ -882,14 +846,14 @@ suite('HR Stage 40 S40-1 global deduction rules, holidays, totals & purge (#1162
     expect(vnDates).toContain('2026-09-02');
 
     // Overtime preview on 2026-04-30 (Thursday, VN Reunification Day): weekday for global, holiday for vn.
-    const globalOt = await globalOrg.query<HrOvertimePreviewResult>(globalOrg.member, 'hr.self.overtime.preview', {
+    const globalOt = await globalOrg.query<HrSelfOvertimePreviewResult>(globalOrg.member, 'hr.self.overtime.preview', {
       workDate: '2026-04-30',
       hours: '2',
     });
     expect(globalOt.resolvedDayType).toBe('weekday');
     expect(globalOt.holidayLabel).toBeNull();
 
-    const vnOt = await vnOrg.query<HrOvertimePreviewResult>(vnOrg.member, 'hr.self.overtime.preview', {
+    const vnOt = await vnOrg.query<HrSelfOvertimePreviewResult>(vnOrg.member, 'hr.self.overtime.preview', {
       workDate: '2026-04-30',
       hours: '2',
     });

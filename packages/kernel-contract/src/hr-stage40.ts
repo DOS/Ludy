@@ -138,7 +138,19 @@ export const zHrGlobalDeductionRuleArchive = z.strictObject({
 });
 export type HrGlobalDeductionRuleArchive = z.infer<typeof zHrGlobalDeductionRuleArchive>;
 
+// PII-free, money-free action result stored safely in `ludy_kernel.idempotency_key.response`
+// (no `label`, `note`, `employeeName`, or raw monetary figures; read full rule details via the
+// audited `sensitive: true` query `hr.globalDeduction.rule.list`).
 export const zHrGlobalDeductionRuleActionResult = z.object({
-  rule: zHrGlobalDeductionRuleView,
+  ruleId: zId,
+  legalEntityId: zId,
+  code: z.string(),
+  kind: z.enum(HR_GLOBAL_DEDUCTION_RULE_KIND_VALUES),
+  calcMode: z.enum(HR_GLOBAL_DEDUCTION_CALC_MODE_VALUES),
+  currency: z.string(),
+  appliesToAll: z.boolean(),
+  employeeId: zId.nullable(),
+  active: z.boolean(),
+  updatedAt: z.string(),
 });
 export type HrGlobalDeductionRuleActionResult = z.infer<typeof zHrGlobalDeductionRuleActionResult>;

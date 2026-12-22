@@ -89,6 +89,21 @@ interface RawGlobalDeductionRuleRow {
   updated_at: Date | string;
 }
 
+function toActionResult(row: RawGlobalDeductionRuleRow): HrGlobalDeductionRuleActionResult {
+  return {
+    ruleId: row.id,
+    legalEntityId: row.legal_entity_id,
+    code: row.code,
+    kind: row.kind as HrGlobalDeductionRuleKindValue,
+    calcMode: row.calc_mode as HrGlobalDeductionCalcModeValue,
+    currency: row.currency,
+    appliesToAll: row.applies_to_all,
+    employeeId: row.employee_id,
+    active: row.active,
+    updatedAt: toIso(row.updated_at),
+  };
+}
+
 function toRuleView(
   row: RawGlobalDeductionRuleRow,
   employeeNameById: ReadonlyMap<string, string>,
@@ -225,6 +240,7 @@ export const hrGlobalDeductionRuleList = defineQuery({
   name: 'hr.globalDeduction.rule.list',
   input: zHrGlobalDeductionRuleList,
   access: MANAGERS,
+  sensitive: true,
   handler: async (ctx, input: HrGlobalDeductionRuleList): Promise<HrGlobalDeductionRuleListResult> => {
     const parsed = zHrGlobalDeductionRuleList.parse(input);
     userOf(ctx.actor);
@@ -474,8 +490,7 @@ export const hrGlobalDeductionRuleUpsert = defineCommand({
       action: existing ? 'updated' : 'created',
     });
 
-    const empNames = await loadEmployeeNames(ctx.trx, ctx.orgId, [saved.employee_id]);
-    return { rule: toRuleView(saved, empNames) };
+    return toActionResult(saved);
   },
 });
 
@@ -522,8 +537,7 @@ export const hrGlobalDeductionRuleArchive = defineCommand({
       action: 'archived',
     });
 
-    const empNames = await loadEmployeeNames(ctx.trx, ctx.orgId, [saved.employee_id]);
-    return { rule: toRuleView(saved, empNames) };
+    return toActionResult(saved);
   },
 });
 

@@ -442,7 +442,6 @@ export const hrManifest = defineModule({
           'id',
           'legal_entity_id',
           'code',
-          'label',
           'kind',
           'calc_mode',
           'flat_amount',
@@ -455,7 +454,7 @@ export const hrManifest = defineModule({
           'created_at',
           'updated_at',
         ],
-        { note: 'pii' },
+        { label: 'pii', note: 'pii' },
       ),
       // Approved headcount budget lines per legal entity / department / work location (#11135 Stage 39D S39D-1): strict owner/admin-only direct table access; raw VND columns stay internal and omitted from ctx.audit.
       headcount_budget_line: columns(
