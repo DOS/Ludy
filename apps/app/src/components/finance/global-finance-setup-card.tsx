@@ -307,7 +307,14 @@ export function GlobalFinanceSetupCard({
         {confirmed ?? ''}
       </p>
 
-      <PartnerDiscoveryBanner touchpoint="setup" slug={slug} role={role} className="mt-4" />
+      <PartnerDiscoveryBanner
+        touchpoint="setup"
+        slug={slug}
+        role={role}
+        localizationPack={isGlobalOrg ? 'global' : 'vn'}
+        countryCode={countryCode ?? effective.countryPreset.countryCode}
+        className="mt-4"
+      />
     </Card>
   );
 }

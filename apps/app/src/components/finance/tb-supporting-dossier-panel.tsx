@@ -1466,7 +1466,13 @@ export function TbSupportingDossierPanel({
         ) : null}
       </Card>
 
-      <PartnerDiscoveryBanner touchpoint="dossier" slug={slug} role={orgQuery.data?.role} />
+      <PartnerDiscoveryBanner
+        touchpoint="dossier"
+        slug={slug}
+        role={orgQuery.data?.role}
+        localizationPack={orgQuery.data?.localizationPack}
+        countryCode={orgQuery.data?.countryCode}
+      />
     </div>
   );
 }

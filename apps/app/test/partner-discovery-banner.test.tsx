@@ -151,7 +151,7 @@ function makeGrant(over: Partial<PartnerGrantListItem> = {}): PartnerGrantListIt
 function seedCache(opts: {
   directory?: AccountingPartnerDirectory | undefined;
   grants?: PartnerGrantListItem[] | undefined;
-  org?: { slug: string; role: string } | undefined;
+  org?: { slug: string; role: string; localizationPack?: string; countryCode?: string } | undefined;
 }) {
   const qc = testState.queryClient;
   qc.clear();
@@ -171,17 +171,27 @@ function renderBanner(opts: {
   touchpoint: 'setup' | 'month-end' | 'dossier';
   slug?: string | undefined;
   role?: string | null | undefined;
+  localizationPack?: string | null | undefined;
+  countryCode?: string | null | undefined;
   directory?: AccountingPartnerDirectory | undefined;
   grants?: PartnerGrantListItem[] | undefined;
-  org?: { slug: string; role: string } | undefined;
+  org?: { slug: string; role: string; localizationPack?: string; countryCode?: string } | undefined;
   locale?: 'vi' | 'en';
 }): string {
   seedCache(opts);
   const locale = opts.locale ?? 'vi';
+  const pack = opts.org ? opts.localizationPack : (opts.localizationPack ?? 'vn');
+  const country = opts.org ? opts.countryCode : (opts.countryCode ?? 'VN');
   return renderToStaticMarkup(
     <QueryClientProvider client={testState.queryClient}>
       <IntlProvider locale={locale} messages={catalog(locale)}>
-        <PartnerDiscoveryBanner touchpoint={opts.touchpoint} slug={opts.slug} role={opts.role} />
+        <PartnerDiscoveryBanner
+          touchpoint={opts.touchpoint}
+          slug={opts.slug}
+          role={opts.role}
+          localizationPack={pack}
+          countryCode={country}
+        />
       </IntlProvider>
     </QueryClientProvider>,
   );
@@ -314,7 +324,7 @@ describe('PartnerDiscoveryBanner (#11789)', () => {
     // Neutral count copy when no partner is marked recommended, and org fallback when slug/role omitted.
     const neutralHtml = renderBanner({
       touchpoint: 'setup',
-      org: { slug: 'beta-co', role: 'owner' },
+      org: { slug: 'beta-co', role: 'owner', localizationPack: 'vn', countryCode: 'VN' },
       directory: {
         version: 1,
         partners: [
@@ -327,6 +337,50 @@ describe('PartnerDiscoveryBanner (#11789)', () => {
     });
     expect(neutralHtml).toContain('2 partners available');
     expect(neutralHtml).toContain('href="/beta-co/settings/accounting#accounting-partner"');
+  });
+
+  it('filters directory partners by org localizationPack and countryCode before rendering', () => {
+    const vnPartner = makePartner({
+      id: 'vn-only',
+      name: 'Vietnam Only CPA',
+      localizationPacks: ['vn'],
+      countryCodes: ['VN'],
+      recommended: true,
+    });
+    const usPartner = makePartner({
+      id: 'us-only',
+      name: 'US Global CPA',
+      localizationPacks: ['global'],
+      countryCodes: ['US'],
+      recommended: false,
+    });
+
+    // Global US org with only VN partner configured renders nothing.
+    const hiddenHtml = renderBanner({
+      touchpoint: 'setup',
+      slug: 'us-co',
+      role: 'owner',
+      localizationPack: 'global',
+      countryCode: 'US',
+      directory: { version: 1, partners: [vnPartner] },
+      grants: [],
+      locale: 'en',
+    });
+    expect(hiddenHtml).toBe('');
+
+    // Global US org with both VN (recommended) and US partners only counts/shows the matching US partner.
+    const matchedHtml = renderBanner({
+      touchpoint: 'setup',
+      slug: 'us-co',
+      role: 'owner',
+      localizationPack: 'global',
+      countryCode: 'US',
+      directory: { version: 1, partners: [vnPartner, usPartner] },
+      grants: [],
+      locale: 'en',
+    });
+    expect(matchedHtml).toContain('1 partner available');
+    expect(matchedHtml).not.toContain('Vietnam Only CPA');
   });
 
   it('persists dismissal per org and touchpoint in localStorage and tolerates storage errors', async () => {
@@ -360,7 +414,13 @@ describe('PartnerDiscoveryBanner (#11789)', () => {
         root.render(
           <QueryClientProvider client={testState.queryClient}>
             <IntlProvider locale="en" messages={catalog('en')}>
-              <PartnerDiscoveryBanner touchpoint="setup" slug="acme" role="owner" />
+              <PartnerDiscoveryBanner
+                touchpoint="setup"
+                slug="acme"
+                role="owner"
+                localizationPack="vn"
+                countryCode="VN"
+              />
             </IntlProvider>
           </QueryClientProvider>,
         );
@@ -381,7 +441,13 @@ describe('PartnerDiscoveryBanner (#11789)', () => {
         root.render(
           <QueryClientProvider client={testState.queryClient}>
             <IntlProvider locale="en" messages={catalog('en')}>
-              <PartnerDiscoveryBanner touchpoint="dossier" slug="acme" role="owner" />
+              <PartnerDiscoveryBanner
+                touchpoint="dossier"
+                slug="acme"
+                role="owner"
+                localizationPack="vn"
+                countryCode="VN"
+              />
             </IntlProvider>
           </QueryClientProvider>,
         );
@@ -404,7 +470,13 @@ describe('PartnerDiscoveryBanner (#11789)', () => {
         root.render(
           <QueryClientProvider client={testState.queryClient}>
             <IntlProvider locale="en" messages={catalog('en')}>
-              <PartnerDiscoveryBanner touchpoint="month-end" slug="acme" role="owner" />
+              <PartnerDiscoveryBanner
+                touchpoint="month-end"
+                slug="acme"
+                role="owner"
+                localizationPack="vn"
+                countryCode="VN"
+              />
             </IntlProvider>
           </QueryClientProvider>,
         );

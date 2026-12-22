@@ -2556,6 +2556,8 @@ export function MonthEndHubView({
           touchpoint="month-end"
           slug={slug}
           role={orgQuery.data?.role}
+          localizationPack={orgQuery.data?.localizationPack}
+          countryCode={orgQuery.data?.countryCode}
           className="mt-4"
         />
       )}

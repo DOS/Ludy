@@ -8,6 +8,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useId, useState } from 'react';
 import { useTranslations } from 'use-intl';
+import type { AccountingPartnerDirectoryEntry } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -23,7 +24,24 @@ export interface PartnerDiscoveryBannerProps {
   touchpoint: PartnerDiscoveryTouchpoint;
   slug?: string | undefined;
   role?: string | null | undefined;
+  localizationPack?: string | null | undefined;
+  countryCode?: string | null | undefined;
   className?: string | undefined;
+}
+
+export function partnerMatchesOrg(
+  partner: Pick<AccountingPartnerDirectoryEntry, 'localizationPacks' | 'countryCodes'>,
+  org: { localizationPack?: string | null | undefined; countryCode?: string | null | undefined },
+): boolean {
+  const pack = org.localizationPack?.trim().toLowerCase();
+  if (pack && !partner.localizationPacks.some((p) => p.toLowerCase() === pack)) {
+    return false;
+  }
+  const country = org.countryCode?.trim().toUpperCase();
+  if (country && !partner.countryCodes.some((c) => c.toUpperCase() === country)) {
+    return false;
+  }
+  return true;
 }
 
 const DISMISS_STORAGE_PREFIX = 'ludy:partner-discovery-dismissed';
@@ -68,22 +86,31 @@ export function PartnerDiscoveryBanner({
   touchpoint,
   slug,
   role,
+  localizationPack,
+  countryCode,
   className,
 }: PartnerDiscoveryBannerProps) {
   const t = useTranslations('accountingPartnerDiscovery');
   const headingId = useId();
   const oauthEnabled = isPartnerOAuthEnabled();
   const knownNonManager = role !== undefined && role !== 'owner' && role !== 'admin';
-  const needsOrg = slug === undefined || role === undefined;
+  const needsOrg =
+    slug === undefined ||
+    role === undefined ||
+    (localizationPack === undefined && countryCode === undefined);
 
   const orgQuery = useQuery({
-    ...orpc.org.get.queryOptions(),
+    ...orpc.org.get.queryOptions({ input: {} }),
     enabled: oauthEnabled && !knownNonManager && needsOrg,
     staleTime: 60_000,
   });
 
   const effectiveSlug = slug ?? orgQuery.data?.slug ?? '';
   const effectiveRole = role !== undefined ? role : orgQuery.data?.role;
+  const effectivePack =
+    localizationPack !== undefined ? localizationPack : orgQuery.data?.localizationPack;
+  const effectiveCountry =
+    countryCode !== undefined ? countryCode : orgQuery.data?.countryCode;
   const canManage = effectiveRole === 'owner' || effectiveRole === 'admin';
   const storageKey = effectiveSlug ? partnerDiscoveryDismissKey(effectiveSlug, touchpoint) : '';
 
@@ -105,9 +132,15 @@ export function PartnerDiscoveryBanner({
   });
 
   if (!shouldQuery) return null;
+  if (needsOrg && !orgQuery.data) return null;
   if (!directory.data || !grants.data) return null;
 
-  const partners = directory.data.partners;
+  const partners = directory.data.partners.filter((partner) =>
+    partnerMatchesOrg(partner, {
+      localizationPack: effectivePack,
+      countryCode: effectiveCountry,
+    }),
+  );
   if (partners.length === 0) return null;
 
   const activeGrants = grants.data.filter((grant) => isPartnerGrantActive(grant));
