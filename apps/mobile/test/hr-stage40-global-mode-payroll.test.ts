@@ -66,12 +66,15 @@ import {
   globalPayrollCheckUnavailableMessageKey,
   HR_GLOBAL_PAYROLL_CHECK_CODES,
   HR_GLOBAL_PAYROLL_QUERY_PREFIX,
+  hrAttendancePayPreviewQueryKey,
   hrGlobalPayrollAiStatusQueryKey,
   hrGlobalPayrollBriefQueryKey,
   hrGlobalPayrollScopeKey,
+  hrPayrollVietQrQueryKey,
   purgeGlobalPayrollQueries,
   purgeGlobalPayrollQueriesForTrigger,
   purgePayrollCloseQueries,
+  resetPayrollCloseRunScopedState,
   resolveAttendancePayReadiness,
   resolveDeterministicGlobalPayrollChecks,
   resolveGlobalPayrollCheckDisplayItems,
@@ -1161,6 +1164,74 @@ describe('Stage 40 S40-4: 5-Trigger Cache Purge for Global Payroll Queries', () 
     expect(workspaceSrc).toContain('isOrgDetailPending');
     expect(workspaceSrc).toContain('orgDetailErrorReason');
     expect(workspaceSrc).toContain('orgDetailQuery.refetch()');
+    // Behavioral test for run-change reset (Run A -> Run B -> ''): clears brief, VietQR state & stale caches without throwing
+    const qcRunSwitch = new QueryClient();
+    const runA = RUN_ID_GLOBAL;
+    const runB = '00000000-0000-4000-8000-000000040099';
+    const vietQrKeyA = hrPayrollVietQrQueryKey('https://demo.ludy.vn', 'acme-global', USER_OWNER_ID, runA);
+    const attPayKeyA = hrAttendancePayPreviewQueryKey('https://demo.ludy.vn', 'acme-global', USER_OWNER_ID, runA);
+    const attPayKeyB = hrAttendancePayPreviewQueryKey('https://demo.ludy.vn', 'acme-global', USER_OWNER_ID, runB);
+    qcRunSwitch.setQueryData(vietQrKeyA, { items: [] });
+    qcRunSwitch.setQueryData(attPayKeyA, { runId: runA });
+    qcRunSwitch.setQueryData(attPayKeyB, { runId: runB });
+
+    let epoch = 0;
+    let auditCleared = 0;
+    let briefCleared = 0;
+    let vietQrCleared = 0;
+
+    // Switch Run A -> Run B
+    resetPayrollCloseRunScopedState({
+      qc: qcRunSwitch,
+      nextRunId: runB,
+      bumpRequestEpoch: () => {
+        epoch += 1;
+      },
+      clearAuditState: () => {
+        auditCleared += 1;
+      },
+      clearGlobalBriefState: () => {
+        briefCleared += 1;
+      },
+      clearVietQrState: () => {
+        vietQrCleared += 1;
+      },
+    });
+    expect(epoch).toBe(1);
+    expect(auditCleared).toBe(1);
+    expect(briefCleared).toBe(1);
+    expect(vietQrCleared).toBe(1);
+    expect(qcRunSwitch.getQueryData(vietQrKeyA)).toBeUndefined();
+    expect(qcRunSwitch.getQueryData(attPayKeyA)).toBeUndefined();
+    expect(qcRunSwitch.getQueryData(attPayKeyB)).toEqual({ runId: runB });
+
+    // Clear active run (Run B -> '')
+    const vietQrKeyB = hrPayrollVietQrQueryKey('https://demo.ludy.vn', 'acme-global', USER_OWNER_ID, runB);
+    qcRunSwitch.setQueryData(vietQrKeyB, { items: [] });
+    resetPayrollCloseRunScopedState({
+      qc: qcRunSwitch,
+      nextRunId: '',
+      bumpRequestEpoch: () => {
+        epoch += 1;
+      },
+      clearAuditState: () => {
+        auditCleared += 1;
+      },
+      clearGlobalBriefState: () => {
+        briefCleared += 1;
+      },
+      clearVietQrState: () => {
+        vietQrCleared += 1;
+      },
+    });
+    expect(epoch).toBe(2);
+    expect(briefCleared).toBe(2);
+    expect(vietQrCleared).toBe(2);
+    expect(qcRunSwitch.getQueryData(vietQrKeyB)).toBeUndefined();
+    expect(qcRunSwitch.getQueryData(attPayKeyB)).toBeUndefined();
+
+    expect(payrollCloseSrc).toContain('resetPayrollCloseRunScopedState');
+    expect(payrollCloseSrc).not.toContain('setGlobalBriefResult');
     expect(payrollCloseSrc).toContain('hr.payrollClose.global.ly.privacyBadge');
     expect(payrollCloseSrc).toContain('hr.payrollClose.ly.privacyBadge');
     // MFA step-up banner must render outside the VietQR-only branch so Global Mode can recover from kernel-step-up

@@ -628,6 +628,29 @@ export function selectServerGlobalPayrollBrief(
   return state.data;
 }
 
+/**
+ * Resets all run-scoped UI state and stale per-run React Query caches when switching
+ * between pay runs (Run A -> Run B) or clearing the active run (Run B -> '').
+ */
+export function resetPayrollCloseRunScopedState(params: {
+  qc: QueryClient;
+  nextRunId: string;
+  bumpRequestEpoch: () => void;
+  clearAuditState: () => void;
+  clearGlobalBriefState: () => void;
+  clearVietQrState: () => void;
+}): void {
+  params.bumpRequestEpoch();
+  params.clearAuditState();
+  params.clearGlobalBriefState();
+  params.clearVietQrState();
+  void Promise.resolve(
+    params.qc.cancelQueries({ queryKey: HR_PAYROLL_VIETQR_QUERY_PREFIX }),
+  ).catch(() => undefined);
+  params.qc.removeQueries({ queryKey: HR_PAYROLL_VIETQR_QUERY_PREFIX });
+  evictStaleRunAttendancePayQueries(params.qc, params.nextRunId);
+}
+
 export function globalPayrollCheckTone(
   check: Pick<HrGlobalPayrollDeterministicCheck, 'severity' | 'count'>,
 ): 'warn' | 'info' {

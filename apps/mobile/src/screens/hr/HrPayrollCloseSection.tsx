@@ -74,7 +74,6 @@ import {
   canAccessPayrollClose,
   createPayrollCloseGate,
   deterministicCheckTone,
-  evictStaleRunAttendancePayQueries,
   filterCloseHubStepsForPack,
   filterVietQrItems,
   formatDeterministicCheckSummary,
@@ -98,6 +97,7 @@ import {
   payrollCloseFailureMessageKey,
   purgeGlobalPayrollQueries,
   purgePayrollCloseQueries,
+  resetPayrollCloseRunScopedState,
   resolveAttendancePayReadiness,
   resolveGlobalPayrollCheckDisplayItems,
   resolvePayrollCloseAuditDisplay,
@@ -678,19 +678,24 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
       const hadPrev = prevEffectiveRunIdRef.current.length > 0;
       prevEffectiveRunIdRef.current = effectiveRunId;
       if (hadPrev) {
-        requestEpochRef.current += 1;
-        setAuditBusy(false);
-        setAuditResult(null);
-        setAuditError(null);
-        setGlobalBriefBusy(false);
-        setGlobalBriefResult(null);
-        setGlobalBriefError(null);
-        clearVietQrUiState();
-        void Promise.resolve(qc.cancelQueries({ queryKey: HR_PAYROLL_VIETQR_QUERY_PREFIX })).catch(
-          () => undefined,
-        );
-        qc.removeQueries({ queryKey: HR_PAYROLL_VIETQR_QUERY_PREFIX });
-        evictStaleRunAttendancePayQueries(qc, effectiveRunId);
+        resetPayrollCloseRunScopedState({
+          qc,
+          nextRunId: effectiveRunId,
+          bumpRequestEpoch: () => {
+            requestEpochRef.current += 1;
+          },
+          clearAuditState: () => {
+            setAuditBusy(false);
+            setAuditResult(null);
+            setAuditError(null);
+          },
+          clearGlobalBriefState: () => {
+            setGlobalBriefBusy(false);
+            setGlobalBriefState(null);
+            setGlobalBriefError(null);
+          },
+          clearVietQrState: clearVietQrUiState,
+        });
       }
     }
   }, [effectiveRunId, clearVietQrUiState, qc]);
@@ -971,20 +976,25 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
 
   function handleSelectRun(runId: string) {
     if (runId === effectiveRunId) return;
-    requestEpochRef.current += 1;
     setSelectedRunId(runId);
-    setAuditBusy(false);
-    setAuditResult(null);
-    setAuditError(null);
-    setGlobalBriefBusy(false);
-    setGlobalBriefState(null);
-    setGlobalBriefError(null);
-    clearVietQrUiState();
-    void Promise.resolve(qc.cancelQueries({ queryKey: HR_PAYROLL_VIETQR_QUERY_PREFIX })).catch(
-      () => undefined,
-    );
-    qc.removeQueries({ queryKey: HR_PAYROLL_VIETQR_QUERY_PREFIX });
-    evictStaleRunAttendancePayQueries(qc, runId);
+    resetPayrollCloseRunScopedState({
+      qc,
+      nextRunId: runId,
+      bumpRequestEpoch: () => {
+        requestEpochRef.current += 1;
+      },
+      clearAuditState: () => {
+        setAuditBusy(false);
+        setAuditResult(null);
+        setAuditError(null);
+      },
+      clearGlobalBriefState: () => {
+        setGlobalBriefBusy(false);
+        setGlobalBriefState(null);
+        setGlobalBriefError(null);
+      },
+      clearVietQrState: clearVietQrUiState,
+    });
   }
 
   async function handleRunGlobalLyBrief() {
