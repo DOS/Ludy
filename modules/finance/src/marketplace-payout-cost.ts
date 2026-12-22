@@ -7,6 +7,7 @@ import { sql } from 'kysely';
 import type { QueryContext } from '@ludy/kernel-runtime';
 import { suggestOrderLostCost } from './domain/marketplace-payout-cost.ts';
 import { nextMonth } from './domain/stock-cost.ts';
+import { readStockCostingMethod } from './stock-costing.ts';
 import { closedMonths, figuresOf, movesUpTo, resolvePriorMoveUnitCosts, type StockCostMoveRow } from './stock-report.ts';
 
 interface ShipMoveRow {
@@ -71,7 +72,10 @@ export async function suggestCompensationCosts(
   const unitCostByItemMonth = new Map<string, string | null>();
   for (const bucket of buckets.values()) {
     const itemIds = [...bucket.itemIds];
-    const closed = await closedMonths(ctx, bucket.month, bucket.legalEntityId, itemIds);
+    const [closed, policyMethod] = await Promise.all([
+      closedMonths(ctx, bucket.month, bucket.legalEntityId, itemIds),
+      readStockCostingMethod(ctx, bucket.legalEntityId, Number(bucket.month.slice(0, 4))),
+    ]);
     const last = closed.lastByEntity.get(bucket.legalEntityId);
     const byItem = new Map<string, StockCostMoveRow[]>();
     let priorCostsByItem = new Map<string, Map<string, string>>();
@@ -88,7 +92,7 @@ export async function suggestCompensationCosts(
       }
     }
     for (const itemId of itemIds) {
-      const { figures } = figuresOf(byItem.get(itemId) ?? [], bucket.month, itemId, bucket.legalEntityId, closed, undefined, priorCostsByItem.get(itemId));
+      const { figures } = figuresOf(byItem.get(itemId) ?? [], bucket.month, itemId, bucket.legalEntityId, closed, policyMethod, priorCostsByItem.get(itemId));
       unitCostByItemMonth.set(`${itemId}:${bucket.month}`, figures?.unitCost ?? null);
     }
   }

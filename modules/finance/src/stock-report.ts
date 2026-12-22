@@ -724,11 +724,12 @@ export const stockCard = defineQuery({
         moveUnitCosts = closedCosts.get(item.id) ?? new Map();
       } else if (
         figures &&
-        money(figures.openingQuantity).isZero() &&
-        inMonth
-          .filter((m) => m.value !== null && m.source_type !== 'count')
-          .reduce((sum, m) => sum.plus(money(m.quantity)), money('0'))
-          .isZero() &&
+        ((money(figures.openingQuantity).isZero() &&
+          moves
+            .filter((m) => m.move_date >= start && m.value !== null && m.source_type !== 'count')
+            .reduce((sum, m) => sum.plus(money(m.quantity)), money('0'))
+            .isZero()) ||
+          moves.some((m) => m.move_date >= start && m.source_type === 'count')) &&
         inMonth.some(
           (m) =>
             m.value === null &&

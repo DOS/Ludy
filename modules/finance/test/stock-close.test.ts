@@ -315,5 +315,35 @@ describe('the cost of a closed month', () => {
       closingValue: '100000',
       unitCost: '100000',
     });
+
+    // Weighted-average: return 4 @ 100 + count shortage -4 / -400 + later purchase at 200 (both below
+    // and above count shortage qty: 3 @ 200 = 600 and 5 @ 200 = 1000) values closing at exact purchase cost.
+    for (const [buyQty, buyVal] of [
+      ['3', '600'],
+      ['5', '1000'],
+    ] as const) {
+      const withLaterPurchase = closeMonth(
+        [
+          item(
+            'A',
+            [
+              { id: 'm2-ret-4', date: '2026-11-05', quantity: '4', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-100' },
+              { id: 'm2-cnt-4', date: '2026-11-10', quantity: '-4', value: '-400', sourceType: 'count' },
+              { id: 'm2-buy', date: '2026-11-20', quantity: buyQty, value: buyVal },
+            ],
+            { opening: { quantity: '0', value: '0' }, priorMoveUnitCosts: new Map([['m1-100', '100']]) },
+          ),
+        ],
+        '2026-11',
+        'monthly_weighted_average',
+      );
+      expect(withLaterPurchase.unpriced).toEqual([]);
+      expect(withLaterPurchase.items[0]).toMatchObject({
+        outQuantity: '-4',
+        outValue: '-400',
+        closingQuantity: buyQty,
+        closingValue: buyVal,
+      });
+    }
   });
 });

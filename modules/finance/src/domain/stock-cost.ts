@@ -165,7 +165,8 @@ function serializeMoveUnitCosts(map: ReadonlyMap<string, Dec>): Map<string, stri
   return out;
 }
 
-// Monthly weighted average: exact existing behavior, plus zero-pool fallback for cross-period linked returns.
+// Monthly weighted average: exact existing behavior, plus cross-period linked return pricing when
+// the pool is empty or when both stock-count adjustments and linked prior-period returns coexist.
 function foldMonthWeightedAverage(
   opening: Balance,
   month: string,
@@ -178,72 +179,151 @@ function foldMonthWeightedAverage(
   let unvaluedQuantity = money(0);
   let total = money(0);
   let hasUnvalued = false;
+  let nonCountPoolQty = opening.quantity;
+  let nonCountPoolVal = opening.value;
+  let countMoveCount = 0;
+  const sameMonthOutboundIds = new Set<string>();
   for (const move of moves) {
     const quantity = money(move.quantity);
     total = total.plus(quantity);
     if (move.value === null) {
       hasUnvalued = true;
       unvaluedQuantity = unvaluedQuantity.plus(quantity);
+      if (move.id && quantity.lessThan(0)) {
+        sameMonthOutboundIds.add(move.id);
+      }
     } else {
       valuedQuantity = valuedQuantity.plus(quantity);
       valuedValue = valuedValue.plus(money(move.value));
+      if (move.sourceType === 'count') {
+        countMoveCount += 1;
+      } else {
+        nonCountPoolQty = nonCountPoolQty.plus(quantity);
+        nonCountPoolVal = nonCountPoolVal.plus(money(move.value));
+      }
     }
   }
   const pool = opening.quantity.plus(valuedQuantity);
   const average = pool.greaterThan(0) ? opening.value.plus(valuedValue).dividedBy(pool) : null;
   const outQuantity = unvaluedQuantity.negated();
-  if (average !== null) {
-    const outValue = outQuantity.times(average).toDecimalPlaces(scale);
-    const closing = { quantity: opening.quantity.plus(total), value: opening.value.plus(valuedValue).minus(outValue) };
-    for (const move of moves) {
-      if (move.value === null && move.id) {
-        moveUnitCosts.set(move.id, average);
-      }
-    }
-    return {
-      closing,
-      layers: [],
-      unpricedMove: false,
-      figures: {
-        month,
-        openingQuantity: plain(opening.quantity),
-        openingValue: plain(opening.value),
-        inQuantity: plain(valuedQuantity),
-        inValue: plain(valuedValue),
-        outQuantity: plain(outQuantity),
-        outValue: plain(outValue),
-        closingQuantity: plain(closing.quantity),
-        closingValue: plain(closing.value),
-        unitCost: plain(average.toDecimalPlaces(6)),
-      },
-    };
-  }
 
-  // Zero/negative-pool fallback when `pool <= 0` (`average === null`) (#11700):
-  // 1) If the non-count pool (opening + non-count valued receipts) is strictly positive with non-negative
-  //    value and only `count` shortages drove `pool <= 0`, price unvalued moves at the non-count pool average.
-  // 2) If the non-count pool is strictly empty (quantity === 0 and value === 0, e.g. prior closed month
-  //    exhausted stock and no valued purchase arrived yet), price cross-period linked positive returns
-  //    from `moveUnitCosts` (handling both positive remaining pool and full count write-offs within
-  //    minor-unit rounding tolerance), while keeping unreconciled purchase reversals and unlinked
-  //    positive unvalued moves unpriced.
-  if (hasUnvalued) {
-    let nonCountPoolQty = opening.quantity;
-    let nonCountPoolVal = opening.value;
-    let countMoveCount = 0;
-    const sameMonthOutboundIds = new Set<string>();
+  // Collect cross-period linked positive returns when needed (either `count` moves coexist with
+  // linked returns, or `pool <= 0` with an empty non-count pool).
+  if (hasUnvalued && (countMoveCount > 0 || average === null)) {
+    let linkedReturnQty = money(0);
+    let linkedReturnVal = money(0);
+    let linkedReturnCount = 0;
+    let hasUnlinkedPositive = false;
     for (const move of moves) {
-      if (move.value === null) {
-        if (move.id && money(move.quantity).lessThan(0)) {
-          sameMonthOutboundIds.add(move.id);
+      if (move.value !== null) continue;
+      const qty = money(move.quantity);
+      if (qty.greaterThan(0)) {
+        const linkedId = move.returnOfMoveId ?? move.reversesMoveId ?? null;
+        const linkedCost = linkedId ? (moveUnitCosts.get(linkedId) ?? null) : null;
+        if (linkedCost !== null) {
+          linkedReturnQty = linkedReturnQty.plus(qty);
+          linkedReturnVal = linkedReturnVal.plus(qty.times(linkedCost));
+          linkedReturnCount += 1;
+        } else if (!linkedId || !sameMonthOutboundIds.has(linkedId)) {
+          hasUnlinkedPositive = true;
         }
-      } else if (move.sourceType !== 'count') {
-        nonCountPoolQty = nonCountPoolQty.plus(money(move.quantity));
-        nonCountPoolVal = nonCountPoolVal.plus(money(move.value));
-      } else {
-        countMoveCount += 1;
       }
     }
+
+    const otherUnvaluedQty = unvaluedQuantity.minus(linkedReturnQty);
+    const otherOutQty = otherUnvaluedQty.negated();
+
+    // Case 1: Both stock-count adjustments and linked prior-period returns exist in the same month.
+    // Value linked returns at their original cost and derive the monthly average from
+    // (opening + non-count receipts + linked returns), keeping count moves out of the denominator
+    // so a count shortage paired with a later purchase never distorts the return's valuation.
+    if (
+      countMoveCount > 0 &&
+      linkedReturnQty.greaterThan(0) &&
+      !hasUnlinkedPositive &&
+      nonCountPoolQty.greaterThanOrEqualTo(0) &&
+      nonCountPoolVal.greaterThanOrEqualTo(0)
+    ) {
+      const avgDenom = nonCountPoolQty.plus(linkedReturnQty);
+      const avgNumer = nonCountPoolVal.plus(linkedReturnVal);
+      const effectivePoolQty = pool.plus(linkedReturnQty);
+      const effectivePoolVal = opening.value.plus(valuedValue).plus(linkedReturnVal);
+      const minorUnit = new Decimal(1).dividedBy(new Decimal(10).pow(scale));
+      const writeOffTolerance = minorUnit.times(Math.max(1, linkedReturnCount + countMoveCount));
+      const isFullZeroWriteOff =
+        nonCountPoolQty.isZero() &&
+        nonCountPoolVal.isZero() &&
+        effectivePoolQty.isZero() &&
+        otherUnvaluedQty.isZero() &&
+        effectivePoolVal.abs().lessThanOrEqualTo(writeOffTolerance);
+
+      if (isFullZeroWriteOff || (avgDenom.greaterThan(0) && avgNumer.greaterThanOrEqualTo(0))) {
+        const effectiveAvg = isFullZeroWriteOff
+          ? linkedReturnVal.dividedBy(linkedReturnQty)
+          : avgNumer.dividedBy(avgDenom);
+        const outValue = isFullZeroWriteOff
+          ? opening.value.plus(valuedValue).toDecimalPlaces(scale)
+          : otherOutQty.times(effectiveAvg).minus(linkedReturnVal).toDecimalPlaces(scale);
+        const closing = {
+          quantity: opening.quantity.plus(total),
+          value: opening.value.plus(valuedValue).minus(outValue),
+        };
+        for (const move of moves) {
+          if (move.value !== null || !move.id) continue;
+          const qty = money(move.quantity);
+          const linkedId = qty.greaterThan(0) ? (move.returnOfMoveId ?? move.reversesMoveId ?? null) : null;
+          const linkedCost = linkedId ? (moveUnitCosts.get(linkedId) ?? null) : null;
+          moveUnitCosts.set(move.id, linkedCost ?? effectiveAvg);
+        }
+        return {
+          closing,
+          layers: [],
+          unpricedMove: false,
+          figures: {
+            month,
+            openingQuantity: plain(opening.quantity),
+            openingValue: plain(opening.value),
+            inQuantity: plain(valuedQuantity),
+            inValue: plain(valuedValue),
+            outQuantity: plain(outQuantity),
+            outValue: plain(outValue),
+            closingQuantity: plain(closing.quantity),
+            closingValue: plain(closing.value),
+            unitCost: plain(effectiveAvg.toDecimalPlaces(6)),
+          },
+        };
+      }
+    }
+
+    // Case 2: Normal positive cost pool (unchanged existing weighted-average behavior).
+    if (average !== null) {
+      const outValue = outQuantity.times(average).toDecimalPlaces(scale);
+      const closing = { quantity: opening.quantity.plus(total), value: opening.value.plus(valuedValue).minus(outValue) };
+      for (const move of moves) {
+        if (move.value === null && move.id) {
+          moveUnitCosts.set(move.id, average);
+        }
+      }
+      return {
+        closing,
+        layers: [],
+        unpricedMove: false,
+        figures: {
+          month,
+          openingQuantity: plain(opening.quantity),
+          openingValue: plain(opening.value),
+          inQuantity: plain(valuedQuantity),
+          inValue: plain(valuedValue),
+          outQuantity: plain(outQuantity),
+          outValue: plain(outValue),
+          closingQuantity: plain(closing.quantity),
+          closingValue: plain(closing.value),
+          unitCost: plain(average.toDecimalPlaces(6)),
+        },
+      };
+    }
+
+    // Case 3: `pool <= 0` caused solely by count shortages on a positive non-count pool.
     if (nonCountPoolQty.greaterThan(0) && nonCountPoolVal.greaterThanOrEqualTo(0)) {
       const nonCountAvg = nonCountPoolVal.dividedBy(nonCountPoolQty);
       const outValue = outQuantity.times(nonCountAvg).toDecimalPlaces(scale);
@@ -274,79 +354,70 @@ function foldMonthWeightedAverage(
         },
       };
     }
-    if (nonCountPoolQty.isZero() && nonCountPoolVal.isZero()) {
-      let linkedReturnQty = money(0);
-      let linkedReturnVal = money(0);
-      let linkedReturnCount = 0;
-      let hasUnlinkedPositive = false;
+
+    // Case 4: Zero non-count pool with cross-period linked positive returns (no count moves).
+    if (
+      nonCountPoolQty.isZero() &&
+      nonCountPoolVal.isZero() &&
+      linkedReturnQty.greaterThan(0) &&
+      !hasUnlinkedPositive
+    ) {
+      const fallbackAvg = linkedReturnVal.dividedBy(linkedReturnQty);
+      const outValue = otherOutQty.times(fallbackAvg).minus(linkedReturnVal).toDecimalPlaces(scale);
+      const closing = {
+        quantity: opening.quantity.plus(total),
+        value: opening.value.plus(valuedValue).minus(outValue),
+      };
       for (const move of moves) {
-        if (move.value !== null) continue;
+        if (move.value !== null || !move.id) continue;
         const qty = money(move.quantity);
-        if (qty.greaterThan(0)) {
-          const linkedId = move.returnOfMoveId ?? move.reversesMoveId ?? null;
-          const linkedCost = linkedId ? (moveUnitCosts.get(linkedId) ?? null) : null;
-          if (linkedCost !== null) {
-            linkedReturnQty = linkedReturnQty.plus(qty);
-            linkedReturnVal = linkedReturnVal.plus(qty.times(linkedCost));
-            linkedReturnCount += 1;
-          } else if (!linkedId || !sameMonthOutboundIds.has(linkedId)) {
-            hasUnlinkedPositive = true;
-          }
-        }
+        const linkedId = qty.greaterThan(0) ? (move.returnOfMoveId ?? move.reversesMoveId ?? null) : null;
+        const linkedCost = linkedId ? (moveUnitCosts.get(linkedId) ?? null) : null;
+        moveUnitCosts.set(move.id, linkedCost ?? fallbackAvg);
       }
-      const effectivePoolQty = pool.plus(linkedReturnQty);
-      const effectivePoolVal = opening.value.plus(valuedValue).plus(linkedReturnVal);
-      const otherUnvaluedQty = unvaluedQuantity.minus(linkedReturnQty);
-      const minorUnit = new Decimal(1).dividedBy(new Decimal(10).pow(scale));
-      const writeOffTolerance = minorUnit.times(Math.max(1, linkedReturnCount + countMoveCount));
-      const hasPositiveEffectivePool =
-        effectivePoolQty.greaterThan(0) && effectivePoolVal.greaterThanOrEqualTo(0);
-      const isFullZeroWriteOff =
-        effectivePoolQty.isZero() &&
-        otherUnvaluedQty.isZero() &&
-        effectivePoolVal.abs().lessThanOrEqualTo(writeOffTolerance);
-      if (
-        linkedReturnQty.greaterThan(0) &&
-        !hasUnlinkedPositive &&
-        (hasPositiveEffectivePool || isFullZeroWriteOff)
-      ) {
-        const fallbackAvg = hasPositiveEffectivePool
-          ? effectivePoolVal.dividedBy(effectivePoolQty)
-          : linkedReturnVal.dividedBy(linkedReturnQty);
-        const otherOutQty = otherUnvaluedQty.negated();
-        const outValue = isFullZeroWriteOff
-          ? opening.value.plus(valuedValue).toDecimalPlaces(scale)
-          : otherOutQty.times(fallbackAvg).minus(linkedReturnVal).toDecimalPlaces(scale);
-        const closing = {
-          quantity: opening.quantity.plus(total),
-          value: opening.value.plus(valuedValue).minus(outValue),
-        };
-        for (const move of moves) {
-          if (move.value !== null || !move.id) continue;
-          const qty = money(move.quantity);
-          const linkedId = qty.greaterThan(0) ? (move.returnOfMoveId ?? move.reversesMoveId ?? null) : null;
-          const linkedCost = linkedId ? (moveUnitCosts.get(linkedId) ?? null) : null;
-          moveUnitCosts.set(move.id, linkedCost ?? fallbackAvg);
-        }
-        return {
-          closing,
-          layers: [],
-          unpricedMove: false,
-          figures: {
-            month,
-            openingQuantity: plain(opening.quantity),
-            openingValue: plain(opening.value),
-            inQuantity: plain(valuedQuantity),
-            inValue: plain(valuedValue),
-            outQuantity: plain(outQuantity),
-            outValue: plain(outValue),
-            closingQuantity: plain(closing.quantity),
-            closingValue: plain(closing.value),
-            unitCost: plain(fallbackAvg.toDecimalPlaces(6)),
-          },
-        };
+      return {
+        closing,
+        layers: [],
+        unpricedMove: false,
+        figures: {
+          month,
+          openingQuantity: plain(opening.quantity),
+          openingValue: plain(opening.value),
+          inQuantity: plain(valuedQuantity),
+          inValue: plain(valuedValue),
+          outQuantity: plain(outQuantity),
+          outValue: plain(outValue),
+          closingQuantity: plain(closing.quantity),
+          closingValue: plain(closing.value),
+          unitCost: plain(fallbackAvg.toDecimalPlaces(6)),
+        },
+      };
+    }
+  } else if (average !== null) {
+    const outValue = outQuantity.times(average).toDecimalPlaces(scale);
+    const closing = { quantity: opening.quantity.plus(total), value: opening.value.plus(valuedValue).minus(outValue) };
+    for (const move of moves) {
+      if (move.value === null && move.id) {
+        moveUnitCosts.set(move.id, average);
       }
     }
+    return {
+      closing,
+      layers: [],
+      unpricedMove: false,
+      figures: {
+        month,
+        openingQuantity: plain(opening.quantity),
+        openingValue: plain(opening.value),
+        inQuantity: plain(valuedQuantity),
+        inValue: plain(valuedValue),
+        outQuantity: plain(outQuantity),
+        outValue: plain(outValue),
+        closingQuantity: plain(closing.quantity),
+        closingValue: plain(closing.value),
+        unitCost: plain(average.toDecimalPlaces(6)),
+      },
+    };
   }
 
   const outValue = money(0);
