@@ -154,7 +154,8 @@ describe('malformed input', () => {
   };
 
   it('fails closed on values that are not strings', () => {
-    for (const value of [null, undefined, 1, {}, [], revoked({})]) {
+    const values: unknown[] = [null, undefined, 1, {}, [], revoked({})];
+    for (const value of values) {
       expect(hasPositiveDecimalAmount(value as string)).toBe(false);
       expect(isPayPromiseLine(value as string)).toBe(false);
       expect(extractDatesFromPayLine(value as string, '2026-12-03')).toEqual({ dates: [], invalid: true });
