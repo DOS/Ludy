@@ -2340,13 +2340,22 @@ describe('Consent hardening: submit races, IME Escape, refresh isolation, and st
       expect(errorBox.classList.contains('hidden')).toBe(false);
       expect(errorBox.textContent).toContain('Không thể làm mới toàn bộ danh sách');
 
-      // 2. Overlapping slow refresh (#2) followed by newer fast refresh (#3): fast #3 wins and clears partial error, slow #2 is ignored.
+      // 2. Re-entrant click while slow refresh (#2) is in-flight is deduplicated; after state push unlocks refresh, fast #3 wins and slow #2 is ignored.
       refreshBtn.dispatch('click'); // attempt 2 (slow)
       expect(refreshBtn.disabled).toBe(true);
       expect(refreshBtn.getAttribute('aria-busy')).toBe('true');
 
+      refreshBtn.dispatch('click'); // blocked by synchronous refreshing lock
+      expect(refreshAttempt).toBe(2);
+      expect(refreshBtn.disabled).toBe(true);
+      expect(refreshBtn.getAttribute('aria-busy')).toBe('true');
+
+      // State push unlocks refreshBtn and invalidates slow attempt #2 so a fresh refresh (#3) can run.
+      harness.pushState(harness.defaultState);
+      expect(refreshBtn.disabled).toBe(false);
       refreshBtn.dispatch('click'); // attempt 3 (fast)
       await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(refreshAttempt).toBe(3);
       expect(refreshBtn.disabled).toBe(false);
       expect(refreshBtn.getAttribute('aria-busy')).toBeNull();
       expect(windowSelect.options.map((o) => o.textContent)).toEqual(['Slack: Huddle mới nhất', 'Ghi âm trực tiếp (Micro)']);
@@ -2581,10 +2590,15 @@ describe('Consent hardening: submit races, IME Escape, refresh isolation, and st
       expect(copyStatus.textContent).toBe('');
       expect(copyStatus.classList.contains('is-error')).toBe(false);
 
-      // 5. Overlapping copy calls: faster second call wins; stale first rejection cannot overwrite it.
+      // 5. Re-entrant copy click while pending is deduplicated; after langToggle invalidates it, a fast retry wins and stale rejection cannot overwrite it.
       copyBtn.dispatch('click'); // pendingCopies[2] (slow)
+      const callsBeforeDuplicate = copyCalls;
       copyMode = 'resolve';
+      copyBtn.dispatch('click'); // blocked by synchronous copying lock
+      expect(copyCalls).toBe(callsBeforeDuplicate);
+      langToggle.dispatch('click'); // unlocks copyBtn and bumps copySeq
       copyBtn.dispatch('click'); // fast resolve
+      expect(copyCalls).toBe(callsBeforeDuplicate + 1);
       await new Promise((resolve) => setTimeout(resolve, 10));
       expect(copyStatus.classList.contains('is-error')).toBe(false);
       expect(copyStatus.textContent).toContain('Đã sao chép thông báo');
