@@ -165,6 +165,52 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement',
     { reason: '#11552 (Step 0: pre-register atomic CAS definer for CA 2FA OTP session updates)', expires: '2027-02-28' },
   ],
+  // #11699 (Accounting Partner Connect Slice 1, ADR-0070): pre-registered partner_grant_* and partner_access_audit_record definers mirroring mcp_grant_*.
+  [
+    'ludy_kernel.partner_grant_account_email(uuid)',
+    'ludy_kernel core OAuth partner grant definer reading the consenting user email for AUTH_ALLOWED_EMAILS checks without mutating last_used_at (kernel is always effective per ADR-0053, #11699)',
+    { reason: '#11699 (Accounting Partner Connect Slice 1 partner_grant_account_email definer, Step 1 PR pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_kernel.partner_grant_approve(text,text,text,text[],text,timestamp with time zone)',
+    'sealed-context ludy_kernel OAuth partner grant definer (requires ctx_org_id, ctx_user_id active owner/admin role, valid partner scopes) recording a legal-entity-scoped partner_grant and revoking any prior grant for the same org and client (#11699)',
+    { reason: '#11699 (Accounting Partner Connect Slice 1 partner_grant_approve definer, Step 1 PR pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_kernel.partner_grant_check(uuid,uuid,uuid)',
+    'ludy_kernel core OAuth partner grant transaction re-check definer verifying partner_grant_standing(grant_id, org_id, user_id) inside each request transaction and raising PARTNER_GRANT_INVALID on revocation, expiry, or role demotion (#11699)',
+    { reason: '#11699 (Accounting Partner Connect Slice 1 partner_grant_check definer, Step 1 PR pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_kernel.partner_grant_for_oauth(text)',
+    'ludy_kernel core OAuth authorization server definer resolving live partner_grant standing by oauth_grant_id for token minting and refresh refusal on revoke, expiry, or actor demotion (#11699)',
+    { reason: '#11699 (Accounting Partner Connect Slice 1 partner_grant_for_oauth definer, Step 1 PR pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_kernel.partner_grant_list()',
+    'sealed-context ludy_kernel OAuth partner grant definer (requires ctx_org_id, ctx_user_id owner/admin role) listing active and recently revoked or expired partner grants of the org in context without exposing tokens (#11699)',
+    { reason: '#11699 (Accounting Partner Connect Slice 1 partner_grant_list definer, Step 1 PR pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_kernel.partner_grant_revoke(uuid)',
+    'sealed-context ludy_kernel OAuth partner grant definer (requires ctx_org_id, ctx_user_id owner/admin or consenting user) marking revoked_at and revoked_by and atomically destroying associated oauth_record refresh tokens and codes (#11699)',
+    { reason: '#11699 (Accounting Partner Connect Slice 1 partner_grant_revoke definer, Step 1 PR pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_kernel.partner_grant_standing(uuid,uuid,uuid)',
+    'ludy_kernel core OAuth partner grant standing predicate checking active tenant, non-revoked unexpired partner_grant, and live owner/admin membership of consented_by (#11699)',
+    { reason: '#11699 (Accounting Partner Connect Slice 1 partner_grant_standing definer, Step 1 PR pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_kernel.partner_grant_verify(uuid,text)',
+    'ludy_kernel core OAuth partner grant edge verification definer checking partner_grant_standing for (grant_id, client_id) and throttling last_used_at updates (#11699)',
+    { reason: '#11699 (Accounting Partner Connect Slice 1 partner_grant_verify definer, Step 1 PR pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_finance.partner_access_audit_record(uuid,uuid,text,text,text,text,integer,text)',
+    'sealed partner access audit definer appending one immutable row into ludy_finance.partner_access_audit after verifying (org_id, grant_id) ownership in ludy_kernel.partner_grant; stores structured endpoint, scope, status, and opaque request_ref only (#11699)',
+    { reason: '#11699 (Accounting Partner Connect Slice 1 partner_access_audit_record definer, Step 1 PR pending)', expires: '2027-06-30' },
+  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
