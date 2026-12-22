@@ -211,6 +211,8 @@ export interface SignKycSource {
   contractTaxCode: string | null;
   contractNationalId: string | null;
   contractCompanyName: string | null;
+  effectiveExpectedEntityName: string | null;
+  effectiveExpectedTaxCode: string | null;
   storedTextPreview: string | null;
   storedPageCount: number | null;
   aiStopped: boolean;
@@ -1220,6 +1222,20 @@ export const signKycSource = defineQuery({
             sha256Verified: loaded.sha256Verified,
           })
         : null;
+    const prelimDocKind = detectKycDocumentKind(loaded.field.label, loaded.field.filename);
+    const applyCorporateContractDefaults = parsedExisting === null && prelimDocKind !== 'cccd';
+    const effectiveExpectedEntityName =
+      parsedExisting !== null
+        ? parsedExisting.expectedEntityName
+        : applyCorporateContractDefaults
+          ? (loaded.obligationCounterpartyName ?? loaded.contractExpectations.companyName ?? null)
+          : null;
+    const effectiveExpectedTaxCode =
+      parsedExisting !== null
+        ? parsedExisting.expectedTaxCode
+        : applyCorporateContractDefaults
+          ? loaded.contractExpectations.taxCode
+          : null;
 
     return {
       envelopeId: loaded.env.id,
@@ -1243,6 +1259,8 @@ export const signKycSource = defineQuery({
       contractTaxCode: loaded.contractExpectations.taxCode,
       contractNationalId: loaded.contractExpectations.nationalId,
       contractCompanyName: loaded.contractExpectations.companyName,
+      effectiveExpectedEntityName,
+      effectiveExpectedTaxCode,
       storedTextPreview: parsedExisting?.extractedTextPreview ?? null,
       storedPageCount: parsedExisting?.pageCount ?? null,
       aiStopped: await isSignAiStoppedOnTrx(ctx.trx, ctx.orgId),

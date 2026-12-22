@@ -1883,11 +1883,11 @@ export async function proposeEnvelopeKycCheck(
     const expectedEntityName =
       params.expectedEntityName !== undefined
         ? params.expectedEntityName
-        : (source.obligationCounterpartyName ?? source.contractCompanyName);
+        : source.effectiveExpectedEntityName;
     const expectedTaxCode =
       params.expectedTaxCode !== undefined
         ? params.expectedTaxCode
-        : source.contractTaxCode;
+        : source.effectiveExpectedTaxCode;
     const expectedSignerName = params.expectedSignerName?.trim() ? params.expectedSignerName.trim() : source.signerName;
 
     const kycResult = await runScoped(() =>

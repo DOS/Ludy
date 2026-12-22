@@ -78,7 +78,7 @@ function KycSlotRow({
   const findings = check?.findings ?? null;
 
   const [expectedEntity, setExpectedEntity] = useState(
-    findings?.expectedEntityName ?? slot.obligationCounterpartyName ?? '',
+    findings ? (findings.expectedEntityName ?? '') : (slot.obligationCounterpartyName ?? ''),
   );
   const [expectedTaxCode, setExpectedTaxCode] = useState(findings?.expectedTaxCode ?? '');
   const [idQrOrText, setIdQrOrText] = useState('');
@@ -95,7 +95,9 @@ function KycSlotRow({
 
   useEffect(() => {
     if (!entityDirty) {
-      setExpectedEntity(findings?.expectedEntityName ?? slot.obligationCounterpartyName ?? '');
+      setExpectedEntity(
+        findings ? (findings.expectedEntityName ?? '') : (slot.obligationCounterpartyName ?? ''),
+      );
     }
     if (!taxCodeDirty) {
       setExpectedTaxCode(findings?.expectedTaxCode ?? '');
@@ -107,9 +109,7 @@ function KycSlotRow({
     entityDirty,
     taxCodeDirty,
     noteDirty,
-    findings?.expectedEntityName,
-    findings?.expectedTaxCode,
-    findings?.manualNote,
+    findings,
     slot.obligationCounterpartyName,
   ]);
 
@@ -158,13 +158,11 @@ function KycSlotRow({
       setSlotError(null);
       setAiNoticeKey(null);
       const pages = await loadAttachmentPdfPages();
-      const trimmedEntity = expectedEntity.trim();
-      const trimmedTaxCode = expectedTaxCode.trim();
       return signApi.runKycDeterministic({
         envelopeId,
         fieldId: slot.fieldId,
-        ...(entityDirty || trimmedEntity ? { expectedEntityName: trimmedEntity || null } : {}),
-        ...(taxCodeDirty || trimmedTaxCode ? { expectedTaxCode: trimmedTaxCode || null } : {}),
+        ...(entityDirty ? { expectedEntityName: expectedEntity.trim() || null } : {}),
+        ...(taxCodeDirty ? { expectedTaxCode: expectedTaxCode.trim() || null } : {}),
         ...(idQrOrText.trim() ? { idQrOrText: idQrOrText.trim() } : {}),
         ...(pages !== undefined ? { attachmentPages: pages } : {}),
       });
@@ -185,13 +183,11 @@ function KycSlotRow({
       setSlotError(null);
       setAiNoticeKey(null);
       const pages = await loadAttachmentPdfPages();
-      const trimmedEntity = expectedEntity.trim();
-      const trimmedTaxCode = expectedTaxCode.trim();
       return signApi.analyzeKycWithVy({
         envelopeId,
         fieldId: slot.fieldId,
-        ...(entityDirty || trimmedEntity ? { expectedEntityName: trimmedEntity || null } : {}),
-        ...(taxCodeDirty || trimmedTaxCode ? { expectedTaxCode: trimmedTaxCode || null } : {}),
+        ...(entityDirty ? { expectedEntityName: expectedEntity.trim() || null } : {}),
+        ...(taxCodeDirty ? { expectedTaxCode: expectedTaxCode.trim() || null } : {}),
         ...(pages && pages.length > 0 ? { attachmentPages: pages } : {}),
       });
     },
@@ -221,15 +217,13 @@ function KycSlotRow({
   const confirmMutation = useMutation({
     mutationFn: async (nextStatus: 'matched' | 'mismatch') => {
       setSlotError(null);
-      const trimmedEntity = expectedEntity.trim();
-      const trimmedTaxCode = expectedTaxCode.trim();
       return signApi.confirmKycCheck({
         envelopeId,
         fieldId: slot.fieldId,
         status: nextStatus,
         manualNote: manualNote.trim() || null,
-        ...(entityDirty || trimmedEntity ? { expectedEntityName: trimmedEntity || null } : {}),
-        ...(taxCodeDirty || trimmedTaxCode ? { expectedTaxCode: trimmedTaxCode || null } : {}),
+        ...(entityDirty ? { expectedEntityName: expectedEntity.trim() || null } : {}),
+        ...(taxCodeDirty ? { expectedTaxCode: expectedTaxCode.trim() || null } : {}),
       });
     },
     onSuccess: async (saved) => {
