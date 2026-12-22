@@ -208,6 +208,29 @@ const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = 
   // "tổng" is no excuse for a wrong count of invoices
   ['Khách sạn Biển Xanh có tổng 2 hóa đơn quá hạn.', [RECEIVABLE]],
   ['Khách sạn Biển Xanh có tổng 1 hóa đơn mở.', [RECEIVABLE]],
+  // a count of people with a tail that is not on the list is not held by the number that a title writes ("Hợp đồng 2 bên ...", #11547)
+  ['Có 2 người sẽ ký.', [SIGN_FREE]],
+  ['Có 2 bên sẽ ký.', [SIGN_FREE]],
+  ['Có 2 người không ký.', [SIGN_FREE]],
+  ['Có 2 người đang xem xét.', [SIGN_FREE]],
+  ['Còn 2 người sẽ ký vào thứ sáu.', [SIGN_FREE]],
+  ['Hợp đồng có 2 người sẽ ký.', [SIGN_FREE]],
+  ['Hợp đồng có tổng 2 người sắp ký.', [SIGN_FREE]],
+  // any claiming word, and the other counting words of people, are read the same way (the PO's reviewer)
+  ['Với 2 người sẽ ký.', [SIGN_FREE]],
+  ['Có tới 2 người sẽ ký.', [SIGN_FREE]],
+  ['Có khoảng 2 người sẽ ký.', [SIGN_FREE]],
+  ['Có đến 2 người sẽ ký.', [SIGN_FREE]],
+  ['Theo đó 2 người sẽ ký.', [SIGN_FREE]],
+  ['Có 2 vị sẽ ký.', [SIGN_FREE]],
+  ['Có 2 thành viên sẽ ký.', [SIGN_FREE]],
+  ['Có 2 đối tác sẽ ký.', [SIGN_FREE]],
+  // a head of a title that does not START the sentence is no title quoted as written
+  ['Theo hợp đồng 2 vị chưa ký.', [SIGN_FREE]],
+  ['Ký hợp đồng 2 bên sẽ ký.', [SIGN_FREE]],
+  ['Trong hợp đồng 2 người sẽ ký.', [SIGN_FREE]],
+  ['Có hợp đồng 2 người sẽ ký.', [SIGN_FREE]],
+  ['Theo hợp đồng 2 người sẽ ký.', [SIGN_FREE]],
 ];
 
 const reply = (text: string, cites: number[]) => JSON.stringify({ sentences: [{ text, cites }] });
