@@ -135,13 +135,13 @@ function ExternalConnectorCard({
             )}
             {hasGrantToRevoke && (
               <ConfirmDialog
-                render={<Button type="button" variant="outline" size="sm" className="min-h-11" />}
-                disabled={disconnectMutation.isPending}
                 title={t('bridge.disconnectTitle', { name: connector.name })}
                 description={t('bridge.disconnectDescription')}
                 confirm={t('bridge.disconnect')}
                 destructive
+                disabled={disconnectMutation.isPending}
                 onConfirm={() => disconnectMutation.mutate()}
+                render={<Button type="button" variant="outline" size="sm" className="min-h-11" />}
               >
                 {t('bridge.disconnect')}
               </ConfirmDialog>
@@ -246,7 +246,7 @@ function NativeIntegrationCard({
   const badgeVariant = item.status === 'connected' ? 'success' : 'secondary';
   const statusText =
     item.status === 'connected'
-      ? t('status.connectedCount', { count: item.connectedCount })
+      ? t('status.connectedCount', { count: String(item.connectedCount) })
       : item.status === 'module_off'
         ? t('status.moduleOff')
         : item.status === 'configure'
@@ -475,7 +475,7 @@ export function SettingsIntegrationsHubPage() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
             <Badge variant="secondary" data-testid="integrations-hub-connected-count">
-              {t('summary.connected', { count: connectedNativeCount, total: countableItems.length })}
+              {t('summary.connected', { count: String(connectedNativeCount), total: String(countableItems.length) })}
             </Badge>
           </div>
           <div className="w-full sm:w-72">

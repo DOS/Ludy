@@ -367,26 +367,20 @@ export function SettingsConnectionsPage() {
   const t = useTranslations('settings');
   const root = useTranslations();
   return (
-    <SettingsFrame>
+    <SettingsFrame
+      actions={({ org }) => (
+        <Link
+          to="/$slug/settings/integrations"
+          params={{ slug: org.slug }}
+          className={buttonVariants({ variant: 'outline', size: 'lg' })}
+          data-testid="settings-integrations-hub-link"
+        >
+          {root('integrationsHub.openHub')}
+        </Link>
+      )}
+    >
       {({ org, canManage, modules }) => (
         <>
-          {/* Unified Integrations Hub (#11756); compact padding keeps Connections under the 1200 px budget and avoids naming Cloud-only connectors in self-host mode. */}
-          <Card padding="sm" className="flex-row flex-wrap items-center justify-between gap-3" data-testid="settings-integrations-hub-card">
-            <div className="min-w-0 flex-1 space-y-0.5">
-              <h2 className="text-sm font-semibold text-foreground">{root('integrationsHub.title')}</h2>
-              <p className="text-sm text-subtle-foreground">
-                {getConfig().externalAgentEnabled ? root('integrationsHub.settingsCardHintCloud') : root('integrationsHub.settingsCardHint')}
-              </p>
-            </div>
-            <Link
-              to="/$slug/settings/integrations"
-              params={{ slug: org.slug }}
-              className={buttonVariants({ variant: 'outline', size: 'lg' })}
-              data-testid="settings-integrations-hub-link"
-            >
-              {root('integrationsHub.openHub')}
-            </Link>
-          </Card>
           {/* The bank feed (ADR-0039, #2099) and the e-invoice provider (ADR-0044, #2501), each only where the deployment offers one or the org has one connected. */}
           {modules.includes('finance') && (
             <IntegrationsSection

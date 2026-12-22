@@ -49743,6 +49743,11 @@ export const vi = {
       },
     },
     kernel: {
+      external_connector: {
+        preflight: 'Kiểm tra quyền quản lý kết nối đồng nghiệp AI',
+        connect_start: 'Bắt đầu kết nối connector đồng nghiệp AI',
+        disconnect: 'Ngắt kết nối connector đồng nghiệp AI',
+      },
       api_key: {
         create: 'Tạo khóa API thống nhất của tổ chức',
         list: 'Xem danh sách khóa API của tổ chức',

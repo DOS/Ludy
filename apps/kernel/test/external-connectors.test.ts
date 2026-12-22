@@ -139,7 +139,7 @@ describe('mountExternalConnectorRoutes (#11756)', () => {
     };
 
     const extApp = buildTestApp({
-      user: { extension: { tokenId: 't1', orgId: ORG_ID, scope: 'meetings' } } as Partial<AuthUser>,
+      user: { extension: { tokenId: 't1', orgId: ORG_ID, scope: 'meetings' } } as unknown as Partial<AuthUser>,
       runtime: { query, execute },
       externalAgentConnectors: port,
     });
@@ -162,13 +162,13 @@ describe('mountExternalConnectorRoutes (#11756)', () => {
 
   it('audits connect_start and disconnect through Runtime.execute() for owners/admins', async () => {
     const query = vi.fn(async () => ({ vyActive: true, externalAgentId: 'ag-1' }));
-    const execute = vi.fn(async (_cmd: string, input: { connectorId: string }) => ({
-      connectorId: input.connectorId,
+    const execute = vi.fn(async (_cmd: string, input: unknown) => ({
+      connectorId: (input as { connectorId: string }).connectorId,
       recorded: true,
     }));
     const port: ExternalAgentConnectorsPort = {
       listConnectors: vi.fn(async () => [
-        { id: 'google-workspace', slug: 'google-workspace', name: 'Google Workspace', category: 'productivity', status: 'connected' },
+        { id: 'google-workspace', slug: 'google-workspace', name: 'Google Workspace', category: 'productivity', status: 'connected' as const },
       ]),
       startConnect: vi.fn(async () => ({ authorizationUrl: 'https://oauth.example.test/start' })),
       disconnect: vi.fn(async ({ connectorId }) => ({ connectorId, disconnected: true })),
@@ -219,8 +219,8 @@ describe('mountExternalConnectorRoutes (#11756)', () => {
 
   it('audits disconnect requested and unknown on 503 gateway outage, and refuses connect when Vy is inactive', async () => {
     const query = vi.fn(async () => ({ vyActive: false, externalAgentId: null }));
-    const execute = vi.fn(async (_cmd: string, input: { connectorId: string }) => ({
-      connectorId: input.connectorId,
+    const execute = vi.fn(async (_cmd: string, input: unknown) => ({
+      connectorId: (input as { connectorId: string }).connectorId,
       recorded: true,
     }));
     const port: ExternalAgentConnectorsPort = {
@@ -266,8 +266,8 @@ describe('mountExternalConnectorRoutes (#11756)', () => {
 
   it('allows disconnect when Vy is inactive and audits requested then completed', async () => {
     const query = vi.fn(async () => ({ vyActive: false, externalAgentId: null }));
-    const execute = vi.fn(async (_cmd: string, input: { connectorId: string }) => ({
-      connectorId: input.connectorId,
+    const execute = vi.fn(async (_cmd: string, input: unknown) => ({
+      connectorId: (input as { connectorId: string }).connectorId,
       recorded: true,
     }));
     const port: ExternalAgentConnectorsPort = {

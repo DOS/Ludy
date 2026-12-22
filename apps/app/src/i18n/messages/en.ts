@@ -49719,6 +49719,11 @@ export const en = {
       },
     },
     kernel: {
+      external_connector: {
+        preflight: 'Check external AI connector management access',
+        connect_start: 'Start external AI connector OAuth',
+        disconnect: 'Disconnect external AI connector',
+      },
       api_key: {
         create: 'Create a unified organization API key',
         list: 'List organization API keys',
