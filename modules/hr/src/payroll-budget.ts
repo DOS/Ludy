@@ -5,6 +5,7 @@
 // approved headcount budget lines, and strictly salary-isolated manager headcount slot queries.
 import { sql } from 'kysely';
 import {
+  HR_DEFAULT_WORKING_DAYS,
   HR_ERASED_NAME,
   tableWrite,
   vietnamToday,
@@ -2421,11 +2422,13 @@ async function computeBudgetForecastSnapshotInner(
       const effTo = a.effective_to ? isoDate(a.effective_to) : null;
       if (effFrom !== null && effFrom > onDate) continue;
       if (effTo !== null && effTo < onDate) continue;
+      const defaultWorkedDays = money(String(HR_DEFAULT_WORKING_DAYS));
+      const capDays = a.prorate_cap_days !== null ? money(a.prorate_cap_days) : null;
+      const effectiveDays =
+        capDays !== null && capDays.lessThan(defaultWorkedDays) ? capDays : defaultWorkedDays;
       const monthlyAmt =
         a.calc_basis === 'per_worked_day'
-          ? money(a.amount)
-              .times(a.prorate_cap_days ? money(a.prorate_cap_days) : DEFAULT_PER_DAY_WORKDAYS)
-              .toDecimalPlaces(0)
+          ? money(a.amount).times(effectiveDays).toDecimalPlaces(0)
           : money(a.amount).toDecimalPlaces(0);
       total = total.plus(monthlyAmt);
     }

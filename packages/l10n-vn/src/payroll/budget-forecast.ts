@@ -635,7 +635,8 @@ export function projectPayrollCashOutflow(
         : null;
     const probationEnd =
       explicitProbationEnd !== null
-        ? explicitProbationEnd.key >= start.key
+        ? explicitProbationEnd.monthKey > start.monthKey ||
+          (explicitProbationEnd.monthKey === start.monthKey && explicitProbationEnd.day >= start.day)
           ? explicitProbationEnd
           : null
         : probationMonths > 0
