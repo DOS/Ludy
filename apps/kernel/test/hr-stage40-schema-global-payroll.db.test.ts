@@ -577,7 +577,7 @@ suite('HR Stage 40 S40-1 global deduction rules, holidays, totals & purge (#1162
 
     const globalContractorId = randomUUID();
     await adminPool.query(
-      `INSERT INTO ludy_hr.contractor (org_id, id, legal_entity_id, full_name, residency_status, status)
+      `INSERT INTO ludy_hr.contractor (org_id, id, legal_entity_id, display_name, residency_status, status)
        VALUES ($1, $2, $3, 'Global Freelancer', 'resident', 'active')`,
       [globalOrg.orgId, globalContractorId, globalOrg.legalEntityId],
     );
@@ -745,7 +745,7 @@ suite('HR Stage 40 S40-1 global deduction rules, holidays, totals & purge (#1162
     // contractor_payout defaults (VND/vn), VN pit_rate check, multi-currency USD/KWD precision, and locale immutability.
     const vnContractorId = randomUUID();
     await adminPool.query(
-      `INSERT INTO ludy_hr.contractor (org_id, id, legal_entity_id, full_name, residency_status, status)
+      `INSERT INTO ludy_hr.contractor (org_id, id, legal_entity_id, display_name, residency_status, status)
        VALUES ($1, $2, $3, 'VN Freelancer', 'resident', 'active')`,
       [vnOrg.orgId, vnContractorId, vnOrg.legalEntityId],
     );
@@ -804,7 +804,7 @@ suite('HR Stage 40 S40-1 global deduction rules, holidays, totals & purge (#1162
     // Global KWD 3-decimal contractor payout.
     const kwdContractorId = randomUUID();
     await adminPool.query(
-      `INSERT INTO ludy_hr.contractor (org_id, id, legal_entity_id, full_name, residency_status, status)
+      `INSERT INTO ludy_hr.contractor (org_id, id, legal_entity_id, display_name, residency_status, status)
        VALUES ($1, $2, $3, 'KWD Freelancer', 'resident', 'active')`,
       [kwdOrg.orgId, kwdContractorId, kwdOrg.legalEntityId],
     );

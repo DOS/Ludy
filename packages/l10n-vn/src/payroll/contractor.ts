@@ -143,7 +143,7 @@ export function computeGlobalContractorPayout(input: GlobalContractorPayoutInput
 
   const mode: GlobalContractorWithholdingMode = input.withholdingMode ?? 'none';
   let pitAmount = money('0');
-  let pitRate = CONTRACTOR_PIT_RATE_ZERO;
+  let pitRate: string = CONTRACTOR_PIT_RATE_ZERO;
 
   if (mode === 'flat') {
     if (

@@ -200,6 +200,19 @@ describe('Stage 40 global payroll calculator (#11624)', () => {
     expect(hourly.net).toBe('6212.50');
     expect(hourly.rulesUsed).toEqual([]);
 
+    // Monthly overtime uses unrounded hourly rate (5000 / 176 * 10 * 1.5 = 426.1363... -> 426.14, not 426.15).
+    const monthlyOt = calculateGlobalPayroll(
+      { payBasis: 'monthly', baseWage: '5000.00' },
+      {
+        month: '2026-10',
+        currency: 'USD',
+        standardWorkingDays: '22',
+        overtime: [{ dayKind: 'normal_day', hours: '10' }],
+      },
+    );
+    expect(monthlyOt.breakdown.pay.overtime[0]?.pay).toBe('426.14');
+    expect(monthlyOt.gross).toBe('5426.14');
+
     const prorated = calculateGlobalPayroll(
       { baseWage: '4400.00', allowances: [{ label: 'Commute', amount: '220.00' }] },
       { month: '2026-10', currency: 'EUR', standardWorkingDays: '22', unpaidLeaveDays: '2' },

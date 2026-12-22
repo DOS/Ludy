@@ -1322,6 +1322,7 @@ export async function loadRunMeta(ctx: Ctx, runId: string) {
 }
 
 export async function loadRun(ctx: Ctx, runId: string) {
+  await assertVnPayrollPack(ctx);
   const run = await ctx.trx
     .selectFrom('ludy_hr.payroll_run')
     .select(['id', 'legal_entity_id', 'month', 'status', 'working_days', 'created_at'])
@@ -1514,7 +1515,6 @@ export const runRecalculate = defineCommand({
   ],
   handler: async (ctx, input): Promise<HrRunWritten> => {
     const userId = userOf(ctx.actor);
-    await assertVnPayrollPack(ctx);
     const meta = await loadRunMeta(ctx, input.runId);
     await lockOvertimeRun(ctx.trx, ctx.orgId, meta.legal_entity_id, meta.month);
     const run = await loadRun(ctx, input.runId);
@@ -3184,7 +3184,6 @@ export const lineAdjust = defineCommand({
   ],
   handler: async (ctx, input): Promise<HrRunWritten> => {
     const userId = userOf(ctx.actor);
-    await assertVnPayrollPack(ctx);
     const meta = await loadRunMeta(ctx, input.runId);
     await lockOvertimeRun(ctx.trx, ctx.orgId, meta.legal_entity_id, meta.month);
     const run = await loadRun(ctx, input.runId);
@@ -3384,7 +3383,6 @@ export const runApprove = defineCommand({
   ],
   handler: async (ctx, input): Promise<HrRunWritten> => {
     const userId = userOf(ctx.actor);
-    await assertVnPayrollPack(ctx);
     const meta = await loadRunMeta(ctx, input.runId);
     await lockOvertimeRun(ctx.trx, ctx.orgId, meta.legal_entity_id, meta.month);
     const run = await loadRun(ctx, input.runId);

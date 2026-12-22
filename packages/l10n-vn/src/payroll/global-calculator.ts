@@ -221,7 +221,7 @@ export function calculateGlobalPayroll(
   if (payBasis === 'hourly') {
     const rate = parseNonNegative('hourlyRate', employment.hourlyRate ?? employment.baseWage, true);
     const workedHours = parseNonNegative('workedHours', inputs.workedHours);
-    hourlyRate = round(rate);
+    hourlyRate = rate;
     basePaid = round(rate.times(workedHours));
   } else if (payBasis === 'piece_rate') {
     const rate = parseNonNegative('pieceRate', employment.pieceRate ?? employment.baseWage, true);
@@ -229,7 +229,7 @@ export function calculateGlobalPayroll(
     basePaid = round(rate.times(pieceCount));
     const workedHours = parseNonNegative('workedHours', inputs.workedHours);
     if (workedHours.greaterThan(0)) {
-      hourlyRate = round(basePaid.div(workedHours));
+      hourlyRate = basePaid.div(workedHours);
     }
   } else {
     const fullBase = round(baseWageInput);
@@ -239,7 +239,7 @@ export function calculateGlobalPayroll(
       basePaid = round(fullBase.times(paidDays).div(standardDays));
       unpaidReduction = fullBase.minus(basePaid);
     }
-    hourlyRate = round(fullBase.div(standardDays.times(DEFAULT_HOURS_PER_DAY)));
+    hourlyRate = fullBase.div(standardDays.times(DEFAULT_HOURS_PER_DAY));
   }
 
   const allowancesPaid: { label: string; paid: DecimalValue }[] = [];
@@ -372,7 +372,7 @@ export function calculateGlobalPayroll(
       unpaidReduction: fmt(unpaidReduction),
       sicknessBhxhReduction: '0',
       maternityBhxhReduction: '0',
-      hourlyRate: hourlyRate === null ? null : fmt(hourlyRate),
+      hourlyRate: hourlyRate === null ? null : fmt(round(hourlyRate)),
       overtime: overtimeLines,
       nightWork: null,
       bonus: fmt(bonus),
