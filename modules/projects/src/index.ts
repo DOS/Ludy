@@ -238,6 +238,16 @@ export {
   projectCashAdvanceUpdate,
 };
 import {
+  projectCostControlAuditQueries,
+  projectCostControlAuditSource,
+  type ProjectCostControlAuditSource,
+} from './cost-control-audit.ts';
+export {
+  projectCostControlAuditQueries,
+  projectCostControlAuditSource,
+  type ProjectCostControlAuditSource,
+};
+import {
   projectWorkOrderAuditQueries,
   projectWorkOrderAuditSubmissionSource,
   projectWorkOrderDraftBriefSource,
@@ -1341,4 +1351,5 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectWorkOrderQueries,
   ...projectWorkOrderAuditQueries,
   ...projectCashAdvanceQueries,
+  ...projectCostControlAuditQueries,
 ] as unknown as QueryDef<unknown, unknown>[];

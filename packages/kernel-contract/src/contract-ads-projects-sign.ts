@@ -80,6 +80,11 @@ import {
   zProjectCashAdvanceUpdateInput,
 } from './projects-cash-advances.ts';
 import {
+  zProjectCostControlAuditInput,
+  zProjectCostControlAuditResult,
+  zProjectCostControlSummaryResult,
+} from './projects-cost-control.ts';
+import {
   zProjectEsignHandoffVyDraftInput,
   zProjectEsignHandoffVyDraftResult,
 } from './projects-esign-handoff.ts';
@@ -2229,6 +2234,14 @@ export const projectsContract = {
     resetFinanceLink: oc
       .input(zProjectCashAdvanceResetFinanceLinkInput.extend({ idempotencyKey: zId }))
       .output(zProjectCashAdvanceResetFinanceLinkResult),
+  },
+  costControl: {
+    summary: oc
+      .input(zProjectCostControlAuditInput)
+      .output(zProjectCostControlSummaryResult),
+    vyAudit: oc
+      .input(zProjectCostControlAuditInput)
+      .output(zProjectCostControlAuditResult),
   },
 };
 
