@@ -1078,8 +1078,35 @@ function parseDueDateAndTime(
     }
   }
 
-  // 2b. Explicit DD/MM/YYYY (always) or DD/MM with date cue (avoids matching "1-2" or "1/2 bao cao")
+  // 2b. Explicit DD/MM/YYYY, Vietnamese spoken "ngày D tháng M [năm YYYY]", or cued DD/MM
+  // (all run BEFORE weekday matching so "thứ 2 ngày 4 tháng 1" resolves to Jan 4, not this Monday)
   {
+    const consumeLeadingVnWeekday = (start: number): number => {
+      const before = folded.slice(0, start);
+      const wm =
+        /(?:^|[\s,])(?:(?:han|truoc|vao)\s+)?(?:(thu)\s+(2|3|4|5|6|7|hai|ba|tu|bon|nam|sau|bay)|t([2-7])|(chu nhat|cn))[\s,]+$/.exec(
+          before,
+        );
+      if (!wm) return start;
+      const wOffset = wm[0].startsWith(' ') || wm[0].startsWith(',') ? 1 : 0;
+      const wStart = wm.index + wOffset;
+      const wOrig = sliceOriginalByFoldedSpan(workingAfterTime, map, wStart, start).trim();
+      if (dateHasDiacritics) {
+        if (
+          wm[1] &&
+          !/(?:^|[\s,])(?:(?:hạn|trước|vào)\s+)?thứ\s+(?:[2-7]|hai|ba|tư|bốn|năm|sáu|bảy)/i.test(
+            wOrig,
+          )
+        ) {
+          return start;
+        }
+        if (wm[4] === 'chu nhat' && !/chủ nhật/i.test(wOrig)) {
+          return start;
+        }
+      }
+      return wStart;
+    };
+
     const dmyFullRe =
       /(?:^|[\s,])(?:ngay\s+|han\s+|truoc\s+|vao\s+|by\s+|on\s+)?([0-3]?\d)[/-]([01]?\d)[/-](\d{4})(?=$|[\s,.;!?])/;
     const fullMatch = dmyFullRe.exec(folded);
@@ -1089,9 +1116,50 @@ function parseDueDateAndTime(
       const yyyy = Number(fullMatch[3]);
       const candidateYmd = `${String(yyyy).padStart(4, '0')}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
       const offset = fullMatch[0].startsWith(' ') || fullMatch[0].startsWith(',') ? 1 : 0;
-      if (tryApplyDate(candidateYmd, fullMatch.index + offset, fullMatch.index + fullMatch[0].length)) {
+      const spanStart = consumeLeadingVnWeekday(fullMatch.index + offset);
+      if (tryApplyDate(candidateYmd, spanStart, fullMatch.index + fullMatch[0].length)) {
         return { dueOn, dueTime, cleanedText: working };
       }
+    }
+
+    const vnSpokenDateRe =
+      /(?:^|[\s,])(?:(?:han|truoc|vao)\s+)?(?:ngay\s+)?([0-3]?\d)\s+thang\s+([01]?\d)(?:\s+nam\s+(\d{4}))?(?=$|[\s,.;!?])/g;
+    const vnSpokenAccentRe =
+      /^(?:(?:hạn|trước|vào)\s+)?(?:ngày\s+)?[0-3]?\d\s+tháng\s+[01]?\d(?:\s+năm\s+\d{4})?$/i;
+    let spokenMatch = vnSpokenDateRe.exec(folded);
+    while (spokenMatch) {
+      if (spokenMatch[1] && spokenMatch[2]) {
+        const offset = spokenMatch[0].startsWith(' ') || spokenMatch[0].startsWith(',') ? 1 : 0;
+        const rawSpanStart = spokenMatch.index + offset;
+        const spanEnd = spokenMatch.index + spokenMatch[0].length;
+        const origSpan = sliceOriginalByFoldedSpan(
+          workingAfterTime,
+          map,
+          rawSpanStart,
+          spanEnd,
+        ).trim();
+        if (
+          !(hasNonAsciiChar(origSpan) || dateHasDiacritics) ||
+          vnSpokenAccentRe.test(origSpan)
+        ) {
+          const dd = Number(spokenMatch[1]);
+          const mm = Number(spokenMatch[2]);
+          const explicitYear = spokenMatch[3] ? Number(spokenMatch[3]) : null;
+          const todayYear = Number(todayIso.slice(0, 4)) || 2026;
+          let resolved = `${String(explicitYear ?? todayYear).padStart(4, '0')}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+          if (explicitYear === null && validateDueDateYmd(resolved).ok && resolved < todayIso) {
+            const nextYearYmd = `${String(todayYear + 1).padStart(4, '0')}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+            if (validateDueDateYmd(nextYearYmd).ok) {
+              resolved = nextYearYmd;
+            }
+          }
+          const spanStart = consumeLeadingVnWeekday(rawSpanStart);
+          if (tryApplyDate(resolved, spanStart, spanEnd)) {
+            return { dueOn, dueTime, cleanedText: working };
+          }
+        }
+      }
+      spokenMatch = vnSpokenDateRe.exec(folded);
     }
 
     const dmyCueRe =
@@ -1109,7 +1177,8 @@ function parseDueDateAndTime(
         }
       }
       const offset = cueMatch[0].startsWith(' ') || cueMatch[0].startsWith(',') ? 1 : 0;
-      if (tryApplyDate(resolved, cueMatch.index + offset, cueMatch.index + cueMatch[0].length)) {
+      const spanStart = consumeLeadingVnWeekday(cueMatch.index + offset);
+      if (tryApplyDate(resolved, spanStart, cueMatch.index + cueMatch[0].length)) {
         return { dueOn, dueTime, cleanedText: working };
       }
     }
@@ -1280,23 +1349,95 @@ function parseDueDateAndTime(
         const spanStart = m.index + offset;
         const spanEnd = m.index + m[0].length;
 
+        let effectiveSpanEnd = spanEnd;
+        let effectiveSuffix: string | undefined = m[5];
+        let trailingPeriod: 'toi' | null = null;
+        // Validate accented weekday suffixes BEFORE using suffix as a date-context signal
+        // (prevents "Thứ 6 Tuấn tới giao hàng" or "Họp T5 Tuấn tới" from consuming person name "Tuấn").
+        if (effectiveSuffix === 'toi') {
+          const suffixOrig = sliceOriginalByFoldedSpan(
+            workingAfterTime,
+            map,
+            spanEnd - 3,
+            spanEnd,
+          ).trim();
+          if (/^tối$/i.test(suffixOrig)) {
+            trailingPeriod = 'toi';
+          } else if (/^tới$/i.test(suffixOrig) || !textHasDiacritics) {
+            // Keep "tới" (or unaccented "toi") as weekday modifier.
+          } else {
+            // Pronoun "tôi" or other accented word: do not consume it as a weekday suffix.
+            let trimmedEnd = spanEnd - 3;
+            while (trimmedEnd > spanStart && folded[trimmedEnd - 1] === ' ') {
+              trimmedEnd -= 1;
+            }
+            effectiveSpanEnd = trimmedEnd;
+            effectiveSuffix = undefined;
+          }
+        } else if (
+          effectiveSuffix === 'tuan sau' ||
+          effectiveSuffix === 'tuan toi' ||
+          effectiveSuffix === 'tuan nay'
+        ) {
+          const suffixOrig = sliceOriginalByFoldedSpan(
+            workingAfterTime,
+            map,
+            spanEnd - effectiveSuffix.length,
+            spanEnd,
+          ).trim();
+          const expectedSuffixRe =
+            effectiveSuffix === 'tuan sau'
+              ? /^tuần sau$/i
+              : effectiveSuffix === 'tuan toi'
+                ? /^tuần tới$/i
+                : /^tuần này$/i;
+          if (
+            (hasNonAsciiChar(suffixOrig) || textHasDiacritics) &&
+            !expectedSuffixRe.test(suffixOrig)
+          ) {
+            let trimmedEnd = spanEnd - effectiveSuffix.length;
+            while (trimmedEnd > spanStart && folded[trimmedEnd - 1] === ' ') {
+              trimmedEnd -= 1;
+            }
+            effectiveSpanEnd = trimmedEnd;
+            effectiveSuffix = undefined;
+          }
+        }
+
         let rejected = false;
-        if (m[3] || m[4] === 'cn') {
-          // Guard short abbreviations ("T5" = month 5, "CN" = branch) unless accompanied by date/time context.
-          const hasDateCue = /(?:^|[\s,])(?:han|truoc|vao)\s+/.test(m[0]);
-          const hasLeadingPeriod = consumeLeadingDatePeriod(spanStart).datePeriod !== null;
-          if (!hasDateCue && !hasLeadingPeriod && !m[5] && dueTime === null) {
+        if (m[4] === 'chu nhat' && textHasDiacritics) {
+          // Guard "hình chữ nhật" (rectangle) from folding into "chủ nhật" (Sunday).
+          const origBase = sliceOriginalByFoldedSpan(
+            workingAfterTime,
+            map,
+            spanStart,
+            effectiveSpanEnd,
+          );
+          if (!/chủ nhật/i.test(origBase)) {
             rejected = true;
           }
         }
-        if (m[1]) {
+        if (!rejected && (m[3] || m[4] === 'cn')) {
+          // Guard short abbreviations ("T5" = month 5, "CN" = branch) unless accompanied by date/time context.
+          const hasDateCue = /(?:^|[\s,])(?:han|truoc|vao)\s+/.test(m[0]);
+          const hasLeadingPeriod = consumeLeadingDatePeriod(spanStart).datePeriod !== null;
+          if (!hasDateCue && !hasLeadingPeriod && !effectiveSuffix && dueTime === null) {
+            rejected = true;
+          }
+        }
+        if (!rejected && m[1]) {
           // Guard "Thu 5 triệu tiền hàng", "Sắp xếp thứ tự", and ordinal phrases ("lần thứ hai", "bên thứ ba"):
           // 1) In accented Vietnamese text, require exact "thứ" AND valid weekday second token
           //    (digit 2-7 or hai|ba|tư|bốn|năm|sáu|bảy; rejects "tự" in "thứ tự").
           // 2) Reject ordinal nouns before "thứ <day>" (e.g. "lần thứ hai", "bên thứ ba", "bước thứ 2").
           // 3) Only apply money/unit guard when the original word is NOT accented "thứ"
           //    (so "Thứ 5 bộ phận kho kiểm hàng" still parses Thursday cleanly).
-          const origSpan = sliceOriginalByFoldedSpan(workingAfterTime, map, spanStart, spanEnd);
+          const origSpan = sliceOriginalByFoldedSpan(
+            workingAfterTime,
+            map,
+            spanStart,
+            effectiveSpanEnd,
+          );
           const thuPairMatch =
             /(?:^|[\s,])(?:hạn\s+|trước\s+|vào\s+|han\s+|truoc\s+|vao\s+)?([^\s,]+)\s+([^\s,.;!?]+)/i.exec(
               origSpan,
@@ -1319,40 +1460,17 @@ function parseDueDateAndTime(
               rejected = true;
             }
           }
-          const afterSpan = folded.slice(spanEnd);
+          const afterSpan = folded.slice(effectiveSpanEnd);
           if (!rejected && !isAccentedThu && amountUnitAfterRe.test(afterSpan)) {
             rejected = true;
           }
         }
 
         if (!rejected) {
-          let effectiveSpanEnd = spanEnd;
-          let trailingPeriod: 'toi' | null = null;
-          // Distinguish weekday suffix "tới" (next), "tối" (evening), and "tôi" (pronoun I).
-          if (m[5] === 'toi') {
-            const suffixOrig = sliceOriginalByFoldedSpan(
-              workingAfterTime,
-              map,
-              spanEnd - 3,
-              spanEnd,
-            ).trim();
-            if (/^tối$/i.test(suffixOrig)) {
-              trailingPeriod = 'toi';
-            } else if (/^tới$/i.test(suffixOrig) || !textHasDiacritics) {
-              // Keep "tới" (or unaccented "toi") as weekday modifier.
-            } else {
-              // Pronoun "tôi" or other accented word: do not consume it as a weekday suffix.
-              let trimmedEnd = spanEnd - 3;
-              while (trimmedEnd > spanStart && folded[trimmedEnd - 1] === ' ') {
-                trimmedEnd -= 1;
-              }
-              effectiveSpanEnd = trimmedEnd;
-            }
-          }
           const weekMode: 'auto' | 'next' | 'this' =
-            m[5] === 'tuan sau' || m[5] === 'tuan toi'
+            effectiveSuffix === 'tuan sau' || effectiveSuffix === 'tuan toi'
               ? 'next'
-              : m[5] === 'tuan nay'
+              : effectiveSuffix === 'tuan nay'
                 ? 'this'
                 : 'auto';
           if (
@@ -1438,16 +1556,26 @@ function parseDueDateAndTime(
     }
   }
 
-  // 2f. Generic "tuan sau" / "next week" AFTER specific weekdays
+  // 2f. Generic "tuan sau" / "next week" AFTER specific weekdays (strict accent guard rejects person name "Tuấn")
   {
     const nextWeekRe =
-      /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:tuan sau|tuan toi|next week)(?=$|[\s,.;!?])/;
-    const m = nextWeekRe.exec(folded);
-    if (m) {
+      /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:tuan sau|tuan toi|next week)(?=$|[\s,.;!?])/g;
+    const textHasDiacritics = hasNonAsciiChar(workingAfterTime);
+    const nextWeekAccentRe = /^(?:hạn\s+|trước\s+|by\s+)?(?:tuần sau|tuần tới|next week)$/i;
+    let m = nextWeekRe.exec(folded);
+    while (m) {
       const offset = m[0].startsWith(' ') || m[0].startsWith(',') ? 1 : 0;
-      if (tryApplyDate(nextMondayFrom(todayIso), m.index + offset, m.index + m[0].length)) {
+      const spanStart = m.index + offset;
+      const spanEnd = m.index + m[0].length;
+      const origSpan = sliceOriginalByFoldedSpan(workingAfterTime, map, spanStart, spanEnd).trim();
+      if ((hasNonAsciiChar(origSpan) || textHasDiacritics) && !nextWeekAccentRe.test(origSpan)) {
+        m = nextWeekRe.exec(folded);
+        continue;
+      }
+      if (tryApplyDate(nextMondayFrom(todayIso), spanStart, spanEnd)) {
         return { dueOn, dueTime, cleanedText: working };
       }
+      m = nextWeekRe.exec(folded);
     }
   }
 
@@ -1560,7 +1688,23 @@ function parsePriority(
         m = rule.re.exec(folded);
         continue;
       }
-      const candidate = removeFoldedSpan(text, map, spanStart, spanEnd);
+      // Keep "quan trọng" and "important" inside the title when used as adjectives
+      // (e.g. "Gặp khách hàng quan trọng", "Review important contract"), stripping them
+      // only when set off as a standalone cue at the start or end.
+      let shouldStrip = true;
+      if (foldedSpan === 'quan trong' || foldedSpan === 'important') {
+        const beforeOrig = text.slice(0, map[spanStart] ?? 0).trim();
+        const afterOrig = text.slice(map[spanEnd] ?? text.length).trim();
+        const standaloneStart =
+          (beforeOrig === '' && /^[,:;!)\]-]/.test(afterOrig)) ||
+          (beforeOrig !== '' && /^[(![-]+$/.test(beforeOrig));
+        const standaloneEnd =
+          (afterOrig === '' || /^[)\]!.,;?-]+$/.test(afterOrig)) &&
+          beforeOrig.length > 0 &&
+          /[,:;(\[-]$/.test(beforeOrig);
+        shouldStrip = standaloneStart || standaloneEnd;
+      }
+      const candidate = shouldStrip ? removeFoldedSpan(text, map, spanStart, spanEnd) : text;
       const cleanedText =
         cleanFragment(candidate, VOICE_DESCRIPTION_MAX).length > 0 ? candidate : text;
       return {

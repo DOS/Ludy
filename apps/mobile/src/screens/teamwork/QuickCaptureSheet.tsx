@@ -243,6 +243,11 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
   const dirtyFieldsRef = useRef<Set<VoiceDirtyField>>(new Set());
   const speechSessionRef = useRef<WebSpeechSession | null>(null);
   const lastAppliedAiRef = useRef<VoiceCaptureStructureApiResult | null>(null);
+  const contextHydratedRef = useRef(false);
+  const transcriptRef = useRef(transcript);
+  transcriptRef.current = transcript;
+  const voiceAiResultRef = useRef(voiceAiResult);
+  voiceAiResultRef.current = voiceAiResult;
   const prevScopeKeyRef = useRef(scopeKey);
   const scopeKeyRef = useRef(scopeKey);
   scopeKeyRef.current = scopeKey;
@@ -281,6 +286,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
     speechSessionRef.current = null;
     dirtyFieldsRef.current.clear();
     lastAppliedAiRef.current = null;
+    contextHydratedRef.current = false;
     setSpeechState(webSpeechAvailable ? 'idle' : 'unsupported');
     setTranscript('');
     setVoiceTarget(defaultKind);
@@ -324,7 +330,11 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
   // Apply structured @Vy result (ONLY when source === 'ai' and target is not 'note';
   // server voiceCapture.structure has no note target and strips dates/contacts).
   useEffect(() => {
-    if (!voiceAiResult || voiceAiResult === lastAppliedAiRef.current) return;
+    if (!voiceAiResult) {
+      lastAppliedAiRef.current = null;
+      return;
+    }
+    if (voiceAiResult === lastAppliedAiRef.current) return;
     lastAppliedAiRef.current = voiceAiResult;
     if (voiceAiResult.source !== 'ai' || voiceTarget === 'note') return;
 
@@ -394,6 +404,21 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
       setVoiceChecklist(draft.checklist);
     }
   }, [voiceAiResult, voiceTarget, voiceContext]);
+
+  // Re-run local parse once when voiceContext first arrives so project/list cues typed
+  // while context was still loading are resolved without overwriting dirty fields.
+  useEffect(() => {
+    if (!voiceContext) {
+      contextHydratedRef.current = false;
+      return;
+    }
+    if (!contextHydratedRef.current) {
+      contextHydratedRef.current = true;
+      if (transcriptRef.current.trim().length > 0 && !voiceAiResultRef.current) {
+        applyOfflineParseRef.current(transcriptRef.current);
+      }
+    }
+  }, [voiceContext]);
 
   // Reconcile disallowed targets and stale project/list IDs whenever voiceContext updates.
   useEffect(() => {
@@ -616,16 +641,20 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
       setVoiceValidationError(t('teamwork.voice.validation.emptyTranscript'));
       return;
     }
-    // Preserve manual edits (dirty fields) and fill only untouched fields synchronously.
-    const resolved = applyOfflineParse(trimmed);
-
     // Server @Vy voiceCapture.structure only targets tasks/to-dos and strips dates/contacts;
     // keep private notes strictly on the local parser so dictated text is never lost.
     if (isOfflineOrReadOnly || !onStructureVoice) {
+      lastAppliedAiRef.current = null;
+      onResetVoiceAi?.();
+      applyOfflineParse(trimmed);
       setLocalParsedNotice('offline');
       return;
     }
+    // Preserve manual edits (dirty fields) and fill only untouched fields synchronously.
+    const resolved = applyOfflineParse(trimmed);
     if (resolved.target === 'note') {
+      lastAppliedAiRef.current = null;
+      onResetVoiceAi?.();
       setLocalParsedNotice('note_local');
       return;
     }

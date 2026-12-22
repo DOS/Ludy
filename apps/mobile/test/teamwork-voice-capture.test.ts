@@ -989,6 +989,81 @@ describe('offline VI/EN voice capture heuristic parser (Wave 37B Slice 1, #11748
     expect(multilineEnCueProse.description).toBe('Call Bob');
     expect(multilineEnCueProse.checklist).toEqual([]);
 
+    // Strict accent guards on "tuần sau"/"tuần tới" and "chủ nhật" reject person name "Tuấn" and "hình chữ nhật"
+    const goiChoTuan = parseVoiceCaptureTranscript('Gọi cho Tuấn sau cuộc họp', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(goiChoTuan.dueOn).toBeNull();
+    expect(goiChoTuan.title).toBe('Gọi cho Tuấn sau cuộc họp');
+
+    const tuanToiLayHang = parseVoiceCaptureTranscript('Tuấn tới lấy hàng', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(tuanToiLayHang.dueOn).toBeNull();
+    expect(tuanToiLayHang.title).toBe('Tuấn tới lấy hàng');
+
+    const thu6TuanToi = parseVoiceCaptureTranscript('Thứ 6 Tuấn tới giao hàng', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(thu6TuanToi.dueOn).toBe('2026-12-25');
+    expect(thu6TuanToi.title).toBe('Tuấn tới giao hàng');
+
+    const hinhChuNhat = parseVoiceCaptureTranscript('In bảng hiệu hình chữ nhật', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(hinhChuNhat.dueOn).toBeNull();
+    expect(hinhChuNhat.title).toBe('In bảng hiệu hình chữ nhật');
+
+    // Spoken Vietnamese date "ngày D tháng M [năm YYYY]" (with optional leading weekday)
+    const spokenDateWithWeekday = parseVoiceCaptureTranscript('Họp thứ 2 ngày 4 tháng 1', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(spokenDateWithWeekday.dueOn).toBe('2027-01-04');
+    expect(spokenDateWithWeekday.title).toBe('Họp');
+
+    const spokenDateNoYear = parseVoiceCaptureTranscript('Nộp thuế ngày 25 tháng 12', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(spokenDateNoYear.dueOn).toBe('2026-12-25');
+    expect(spokenDateNoYear.title).toBe('Nộp thuế');
+
+    const spokenDateAccentGuard = parseVoiceCaptureTranscript('Đội 1 thắng 3 trận', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(spokenDateAccentGuard.dueOn).toBeNull();
+    expect(spokenDateAccentGuard.title).toBe('Đội 1 thắng 3 trận');
+
+    // "quan trọng" and "important" set P2 priority without stripping ordinary adjectives from titles
+    const khachQuanTrong = parseVoiceCaptureTranscript('Gặp khách hàng quan trọng', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(khachQuanTrong.todoPriority).toBe(2);
+    expect(khachQuanTrong.projectPriority).toBe('high');
+    expect(khachQuanTrong.title).toBe('Gặp khách hàng quan trọng');
+
+    const importantContract = parseVoiceCaptureTranscript('Review important contract', {
+      todayIso: TODAY_ISO,
+      locale: 'en',
+    });
+    expect(importantContract.todoPriority).toBe(2);
+    expect(importantContract.projectPriority).toBe('high');
+    expect(importantContract.title).toBe('Review important contract');
+
+    const standaloneQuanTrong = parseVoiceCaptureTranscript('Quan trọng: gửi hợp đồng', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(standaloneQuanTrong.todoPriority).toBe(2);
+    expect(standaloneQuanTrong.title).toBe('gửi hợp đồng');
+
     const demMai1h = parseVoiceCaptureTranscript('Chạy batch đêm mai lúc 1h', {
       todayIso: TODAY_ISO,
       locale: 'vi',
