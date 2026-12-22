@@ -121,7 +121,7 @@ export function XmlPreviewDrawer({
   const subtotal = parsedXml?.subtotal || extractedPreview?.subtotal || '';
   const vatAmount = parsedXml?.vatAmount || extractedPreview?.vatAmount || '';
   const total = parsedXml?.total || extractedPreview?.total || '';
-  const previewCurrency = parsedXml?.currency || undefined;
+  const previewCurrency = parsedXml?.currency || extractedPreview?.currency || 'VND';
   const taxAuthorityCode = extractedPreview?.taxAuthorityCode || '';
   const hasStructured = Boolean(parsedXml || extractedPreview?.series || extractedPreview?.sellerName || extractedPreview?.total);
 

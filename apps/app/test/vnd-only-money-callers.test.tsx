@@ -178,7 +178,7 @@ describe('Strictly-VND useFormat().money callers in USD Global orgs (#11550)', (
   it('renders SignDepositConfigCard frozen deposit amount in VND (never $) inside a USD Global org', () => {
     const html = renderInOrg(
       <SignDepositConfigCard
-        slug="global-usd"
+        slug="global-org"
         envelopeId="01900000-0000-7000-8000-000000000012"
         envelopeStatus="completed"
         sourceKind="standalone"
@@ -192,7 +192,7 @@ describe('Strictly-VND useFormat().money callers in USD Global orgs (#11550)', (
           formulaFieldKey: null,
           depositPercent: null,
           currency: 'VND',
-          memoToken: 'CK-USD999',
+          memoToken: 'CK-ABC999',
           dueDays: 3,
           depositProfileId: '01900000-0000-7000-8000-000000000050',
           note: 'Deposit in VND',
