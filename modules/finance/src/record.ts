@@ -666,7 +666,7 @@ export const recordPurchase = defineCommand({
     // The books in force on the day the entry is posted; the vendor default and the learned rules follow them, not the proposal's.
     const postingBooks = regime !== undefined || !sale ? await documentBooks(ctx, direction, accountsEntity, postingDay) : await booksOn(ctx, accountsEntity, postingDay);
     const postingRegime = postingBooks?.regime;
-    const effectiveRegime = regime ?? postingRegime;
+    const effectiveRegime = regime ?? (postingRegime && isInternationalRegime(postingRegime) ? postingRegime : undefined);
     assertDirectionAccounts(direction, lines, effectiveRegime);
     if (regime !== undefined || !sale) {
       if (approvalRegimeRefused({ carried: regime, carriedVersion: payload.chartVersion, current: postingBooks, accounts: lines.map((l) => l.account) })) {
