@@ -479,8 +479,25 @@ function afterTitleHead(tokens: readonly Token[], at: number): boolean {
   return TITLE_HEADS.some((words) => at === words.length && words.every((word, k) => tokens[k]?.text === word && tokens[k]!.figure === false));
 }
 
+// A clause that is the title QUOTED as written: from the head to its end, the clause is a verbatim prefix of a piece a person typed (`quotes`: the typed pieces of the cited facts, #11333), at a word boundary, NFKC-folded, blanks
+// collapsed, case ignored, a mark or a quote around it left out. "Hợp đồng 2 bên cung cấp bơ" is the title (so is "Hợp đồng 2 bên cung cấp"), "Hợp đồng 2 bên sẽ ký" is a claim. At least QUOTE_MIN characters, so that a short name or a
+// title head alone cannot match; with no typed piece nothing is a quote (fail closed, #11547). The clause may also START with the whole title as typed.
+const QUOTE_MIN = 12;
+const foldQuote = (value: string): string => safeNormalize(value, 'NFKC').toLowerCase().replace(/\s+/gu, ' ').replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+function quotesTitle(clauseText: string, quotes: readonly string[]): boolean {
+  const clause = foldQuote(clauseText);
+  if (clause.length < QUOTE_MIN) return false;
+  return quotes.some((quote) => {
+    const folded = foldQuote(quote);
+    // the clause is the title, or a prefix of it (a shorter quote) ...
+    if (folded.startsWith(clause) && !/[\p{L}\p{N}]/u.test(folded.charAt(clause.length))) return true;
+    // ... or it starts with the whole title as typed ("Hợp đồng 2 bên cung cấp bơ còn 1 người chưa ký"): the number is the title's, and what follows is read by the other rules.
+    return folded.length >= QUOTE_MIN && clause.startsWith(folded) && !/[\p{L}\p{N}]/u.test(clause.charAt(folded.length));
+  });
+}
+
 /** The counts of one clause of a sentence (dates already taken out), each with every class its wordings give it, ['unknown'] when no wording is on the list. `restEmpty`: no other clause follows it in the sentence (see `plainNounWindow`). Linear in the clause. */
-export function sentenceCountsOf(clause: string, restEmpty = false): SentenceCount[] {
+export function sentenceCountsOf(clause: string, restEmpty = false, quotes: readonly string[] = []): SentenceCount[] {
   const text = safeNormalize(clause, 'NFKC');
   const tokens = tokensOf(clause);
   const out: SentenceCount[] = [];
@@ -509,7 +526,7 @@ export function sentenceCountsOf(clause: string, restEmpty = false): SentenceCou
     const plainText = restEmpty && /^[\p{L}\p{M}\s]*[.!]?\s*$/u.test(text.slice(tokens[i]!.end));
     const found = around(tokens, i, i + 1, true, false, plainText);
     const unlisted = found.classes.length === 0;
-    out.push({ value: noZeros(token.text), classes: unlisted ? ['unknown'] : found.classes, subjects: found.subjects, ...(unlisted && peopleWordAfterFigure(tokens, i + 1) && !afterTitleHead(tokens, i) ? { people: true as const } : {}) });
+    out.push({ value: noZeros(token.text), classes: unlisted ? ['unknown'] : found.classes, subjects: found.subjects, ...(unlisted && peopleWordAfterFigure(tokens, i + 1) && !(afterTitleHead(tokens, i) && quotesTitle(text, quotes)) ? { people: true as const } : {}) });
   });
   return out;
 }
