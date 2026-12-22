@@ -50,9 +50,11 @@ describe('a plain quote of a person\'s line is kept, whatever else the line says
 });
 
 describe('what is not a claim or a quote of this change is read as before', () => {
-  it('keeps the generic wordings over a person\'s line, as before (a person legitimately grounds them)', () => {
+  it('keeps a generic wording that quotes a person\'s line and drops one that only shares its figure with it (#11892)', () => {
     expect(briefFiguresPaired('Còn 1 nghĩa vụ quá hạn.', [decision('Còn 1 nghĩa vụ quá hạn cần nhắc')], undefined, ['decision'])).toBe(true);
-    expect(briefFiguresPaired('Có 2 hóa đơn mở.', [decision('Chốt 2 hóa đơn mở với khách')], undefined, ['decision'])).toBe(true);
+    expect(briefFiguresPaired('Có 2 hóa đơn mở.', [decision('Có 2 hóa đơn mở với khách')], undefined, ['decision'])).toBe(true);
+    // "2 hóa đơn mở" inside "Chốt 2 hóa đơn mở với khách" is not the sentence: the figure is a person's, the count of the open invoices is nobody's
+    expect(briefFiguresPaired('Có 2 hóa đơn mở.', [decision('Chốt 2 hóa đơn mở với khách')], undefined, ['decision'])).toBe(false);
   });
 
   it('keeps a proven plain count when a decision that says the same words under a negation is cited beside the line (the shape proves it; the quote is not needed)', () => {
