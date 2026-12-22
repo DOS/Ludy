@@ -1389,7 +1389,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
 
             <View style={{ gap: 4 }}>
               <Text style={[styles.meta, { color: palette.text }]}>
-                {t('hr.tripsAdvance.trips.allowanceLabel')}
+                {t('hr.tripsAdvance.trips.allowanceLabel', { currency })}
               </Text>
               <TextInput
                 value={tripAllowance}
@@ -1398,7 +1398,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                 keyboardType="decimal-pad"
                 placeholder={t('hr.tripsAdvance.trips.allowancePlaceholder')}
                 placeholderTextColor={palette.muted}
-                accessibilityLabel={t('hr.tripsAdvance.trips.allowanceLabel')}
+                accessibilityLabel={t('hr.tripsAdvance.trips.allowanceLabel', { currency })}
                 style={[styles.input, { borderColor: palette.border, color: palette.text, backgroundColor: palette.background }]}
               />
             </View>
@@ -1700,7 +1700,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
 
             <View style={{ gap: 4 }}>
               <Text style={[styles.meta, { color: palette.text }]}>
-                {t('hr.tripsAdvance.expenses.amountLabel')}
+                {t('hr.tripsAdvance.expenses.amountLabel', { currency })}
               </Text>
               <TextInput
                 value={expenseAmount}
@@ -1709,7 +1709,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                 keyboardType="decimal-pad"
                 placeholder={t('hr.tripsAdvance.expenses.amountPlaceholder')}
                 placeholderTextColor={palette.muted}
-                accessibilityLabel={t('hr.tripsAdvance.expenses.amountLabel')}
+                accessibilityLabel={t('hr.tripsAdvance.expenses.amountLabel', { currency })}
                 style={[styles.input, { borderColor: palette.border, color: palette.text, backgroundColor: palette.background }]}
               />
             </View>
@@ -2037,7 +2037,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
 
               <View style={{ gap: 4 }}>
                 <Text style={[styles.meta, { color: palette.text }]}>
-                  {t('hr.tripsAdvance.advance.amountLabel')}
+                  {t('hr.tripsAdvance.advance.amountLabel', { currency })}
                 </Text>
                 <TextInput
                   value={advanceAmount}
@@ -2046,7 +2046,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                   keyboardType="decimal-pad"
                   placeholder={t('hr.tripsAdvance.advance.amountPlaceholder')}
                   placeholderTextColor={palette.muted}
-                  accessibilityLabel={t('hr.tripsAdvance.advance.amountLabel')}
+                  accessibilityLabel={t('hr.tripsAdvance.advance.amountLabel', { currency })}
                   style={[styles.input, { borderColor: palette.border, color: palette.text, backgroundColor: palette.background }]}
                 />
               </View>

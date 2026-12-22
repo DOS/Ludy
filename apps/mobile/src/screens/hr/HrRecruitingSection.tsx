@@ -1202,7 +1202,7 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
                         </Banner>
                       ) : null}
                       <Text style={[styles.meta, { color: palette.text }]}>
-                        {t('hr.recruiting.moveStage.agreedWageLabel')}
+                        {t('hr.recruiting.moveStage.agreedWageLabel', { currency })}
                       </Text>
                       <TextInput
                         value={offerAgreedWage}
@@ -1211,7 +1211,9 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
                         placeholderTextColor={palette.muted}
                         keyboardType="decimal-pad"
                         editable={!submittingStage && !isReadOnly}
-                        accessibilityLabel={t('hr.recruiting.moveStage.agreedWageLabel')}
+                        accessibilityLabel={t('hr.recruiting.moveStage.agreedWageLabel', {
+                          currency,
+                        })}
                         style={[
                           styles.input,
                           {

@@ -63,6 +63,7 @@ import {
   globalPayrollBriefAiReasonTone,
   globalPayrollCheckCodeMessageKey,
   globalPayrollCheckTone,
+  globalPayrollCheckUnavailableMessageKey,
   HR_GLOBAL_PAYROLL_CHECK_CODES,
   HR_GLOBAL_PAYROLL_QUERY_PREFIX,
   hrGlobalPayrollAiStatusQueryKey,
@@ -71,9 +72,13 @@ import {
   purgeGlobalPayrollQueries,
   purgeGlobalPayrollQueriesForTrigger,
   purgePayrollCloseQueries,
+  resolveAttendancePayReadiness,
   resolveDeterministicGlobalPayrollChecks,
+  resolveGlobalPayrollCheckDisplayItems,
+  resolveVisibleCloseHubOverallStatus,
   resolveVisibleCloseHubReadiness,
   shouldShowVietQrSection,
+  type HrAttendancePayPreviewResult,
   type HrPayrollCloseStep,
   type HrPayrollRunSummary,
 } from '../src/screens/hr/payroll-close-model.ts';
@@ -444,6 +449,88 @@ describe('Stage 40 S40-4: Global Payroll Close, Ly 3 Deterministic Checks & Zod 
       pct: 50,
     });
 
+    // Global overallStatus derives from visible 5 steps (ignoring hidden bhxh_c12)
+    const allFiveDone: HrPayrollCloseStep[] = [
+      { id: 'preclose_inputs', status: 'done', blockingCount: 0, warningCount: 0 },
+      { id: 'run_approval', status: 'done', blockingCount: 0, warningCount: 0 },
+      { id: 'gl_reconcile', status: 'done', blockingCount: 0, warningCount: 0 },
+      { id: 'bhxh_c12', status: 'warning', blockingCount: 0, warningCount: 1 },
+      { id: 'disbursement_bank', status: 'done', blockingCount: 0, warningCount: 0 },
+      { id: 'payslip_delivery', status: 'done', blockingCount: 0, warningCount: 0 },
+    ];
+    const fiveVisible = filterCloseHubStepsForPack(allFiveDone, 'global');
+    expect(
+      resolveVisibleCloseHubOverallStatus({
+        steps: fiveVisible,
+        runState: 'approved',
+        fallbackOverallStatus: 'attention',
+        pack: 'global',
+      }),
+    ).toBe('ready');
+    expect(
+      resolveVisibleCloseHubOverallStatus({
+        steps: fiveVisible,
+        runState: 'closed',
+        fallbackOverallStatus: 'attention',
+        pack: 'global',
+      }),
+    ).toBe('closed');
+    expect(
+      resolveVisibleCloseHubOverallStatus({
+        steps: allFiveDone,
+        runState: 'approved',
+        fallbackOverallStatus: 'attention',
+        pack: 'vn',
+      }),
+    ).toBe('attention');
+
+    // Global Mode ignores Vietnam-only meal_pit_cap_exceeded in attendance-pay readiness
+    const mealCapPreview: HrAttendancePayPreviewResult = {
+      runId: RUN_ID_GLOBAL,
+      legalEntityId: LEGAL_ENTITY_ID,
+      month: '2026-12',
+      runStatus: 'approved',
+      standardWorkingDays: '22',
+      llmCost: 0,
+      rows: [],
+      totals: {
+        employeeCount: 5,
+        qualifiedCount: 5,
+        forfeitedCount: 0,
+        nearMissCount: 0,
+        changedLineCount: 0,
+        manualOverrideCount: 0,
+        mealPitCapExceededCount: 2,
+        computedAttendanceBonusTotal: '500',
+        currentAttendanceBonusTotal: '500',
+        attendanceBonusDiffTotal: '0',
+        computedPerDayAllowanceTotal: '1000',
+        computedPerDayTaxExemptTotal: '800',
+        computedPerDayTaxableTotal: '200',
+        currentPerDayAllowanceTotal: '1000',
+        perDayAllowanceDiffTotal: '0',
+      },
+      deterministicChecks: [
+        {
+          code: 'meal_pit_cap_exceeded',
+          severity: 'warn',
+          count: 2,
+          aliases: ['Employee #1', 'Employee #2'],
+          llmCost: 0,
+          summaryVi: 'Vuot muc an ca mien thue TNCN.',
+          summaryEn: 'Meal PIT cap exceeded.',
+        },
+      ],
+    };
+    const globalAttPay = resolveAttendancePayReadiness(mealCapPreview, 'global');
+    expect(globalAttPay.status).toBe('synced');
+    expect(globalAttPay.mealPitCapExceededCount).toBe(0);
+    expect(globalAttPay.checks).toHaveLength(0);
+    const vnAttPay = resolveAttendancePayReadiness(mealCapPreview, 'vn');
+    expect(vnAttPay.status).toBe('attention');
+    expect(vnAttPay.mealPitCapExceededCount).toBe(2);
+    expect(vnAttPay.checks).toHaveLength(1);
+
     // VietQR strictly VN + VND only
     expect(shouldShowVietQrSection('vn', 'VND')).toBe(true);
     expect(shouldShowVietQrSection('vn', 'USD')).toBe(false);
@@ -481,7 +568,41 @@ describe('Stage 40 S40-4: Global Payroll Close, Ly 3 Deterministic Checks & Zod 
 
     for (const code of HR_GLOBAL_PAYROLL_CHECK_CODES) {
       expect(globalPayrollCheckCodeMessageKey(code)).toMatch(/^hr\.payrollClose\.global\.ly\.check\./);
+      expect(globalPayrollCheckUnavailableMessageKey(code)).toMatch(
+        /^hr\.payrollClose\.global\.ly\.checkUnavailable\./,
+      );
     }
+
+    // Missing upstream bank-summary / close-hub data stays unavailable (never false all-clear)
+    const pendingItems = resolveGlobalPayrollCheckDisplayItems({
+      run: makeGlobalRun(),
+      missingPayoutCount: null,
+      varianceAnomalyCount: null,
+    });
+    expect(pendingItems[0]?.unavailable).toBe(true);
+    expect(pendingItems[1]?.unavailable).toBe(true);
+    expect(pendingItems[2]?.unavailable).toBe(false);
+    const partialFallback = buildDeterministicGlobalPayrollBrief({
+      run: makeGlobalRun(),
+      locale: 'en',
+      orgBaseCurrency: 'USD',
+      missingPayoutCount: null,
+      varianceAnomalyCount: null,
+      reason: 'unavailable',
+    });
+    expect(partialFallback.highlights.join(' ')).not.toContain('All 3 deterministic checks are clear');
+    expect(partialFallback.highlights.join(' ')).toContain('unavailable');
+
+    // Close-hub fallback wording matches the hub's >20% / refused-lines threshold (never falsely claims +/-25%)
+    const hubVarianceItem = resolveGlobalPayrollCheckDisplayItems({
+      run: makeGlobalRun(),
+      missingPayoutCount: 0,
+      varianceAnomalyCount: 2,
+    })[1];
+    expect(hubVarianceItem?.unavailable).toBe(false);
+    expect(hubVarianceItem?.check.summaryEn).toContain('20%');
+    expect(hubVarianceItem?.check.summaryEn).not.toContain('25%');
+
     expect(globalPayrollCheckTone({ severity: 'warn', count: 1 })).toBe('warn');
     expect(globalPayrollCheckTone({ severity: 'info', count: 0 })).toBe('info');
     expect(globalPayrollBriefAiReasonTone('ok')).toBe('info');
@@ -983,11 +1104,17 @@ describe('Stage 40 S40-4: 5-Trigger Cache Purge for Global Payroll Queries', () 
       'utf8',
     );
     expect(payrollCloseSrc).toContain('globalPayrollCheckCodeMessageKey');
-    expect(payrollCloseSrc).toContain('resolveDeterministicGlobalPayrollChecks');
+    expect(payrollCloseSrc).toContain('globalPayrollCheckUnavailableMessageKey');
+    expect(payrollCloseSrc).toContain('resolveGlobalPayrollCheckDisplayItems');
+    expect(payrollCloseSrc).toContain('resolveVisibleCloseHubOverallStatus');
     expect(payrollCloseSrc).toContain('runHrGlobalPayrollBrief');
     expect(payrollCloseSrc).toContain('loadHrGlobalPayrollAiStatus');
     expect(payrollCloseSrc).toContain('hrGlobalPayrollAiStatusQueryKey');
     expect(payrollCloseSrc).toContain('purgePayrollCloseQueries(qc)');
+    // Workspace must gate money views on orgDetailQuery readiness and refetch on retry
+    expect(workspaceSrc).toContain('isOrgDetailPending');
+    expect(workspaceSrc).toContain('orgDetailErrorReason');
+    expect(workspaceSrc).toContain('orgDetailQuery.refetch()');
     // MFA step-up banner must render outside the VietQR-only branch so Global Mode can recover from kernel-step-up
     expect(payrollCloseSrc.indexOf('{showMfaBanner ?')).toBeLessThan(
       payrollCloseSrc.indexOf('{showVietQr ?'),

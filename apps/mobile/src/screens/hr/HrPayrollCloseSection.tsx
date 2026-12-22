@@ -83,6 +83,7 @@ import {
   globalPayrollBriefAiReasonTone,
   globalPayrollCheckCodeMessageKey,
   globalPayrollCheckTone,
+  globalPayrollCheckUnavailableMessageKey,
   HR_PAYROLL_VIETQR_QUERY_PREFIX,
   hrAttendancePayPreviewQueryKey,
   hrBranchPayrollCostQueryKey,
@@ -98,9 +99,10 @@ import {
   purgeGlobalPayrollQueries,
   purgePayrollCloseQueries,
   resolveAttendancePayReadiness,
-  resolveDeterministicGlobalPayrollChecks,
+  resolveGlobalPayrollCheckDisplayItems,
   resolvePayrollCloseAuditDisplay,
   resolveSelectedPayrollRun,
+  resolveVisibleCloseHubOverallStatus,
   resolveVisibleCloseHubReadiness,
   shouldShowVietQrSection,
   stepStatusBadgeTone,
@@ -1018,9 +1020,9 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
             missingPayoutCount:
               bankSummaryQuery.data?.missingAccountCount ??
               closeHubQuery.data?.gates.disbursementBank.missingBankCount ??
-              0,
+              null,
             varianceAnomalyCount:
-              closeHubQuery.data?.gates.runApproval.varianceAnomalyCount ?? 0,
+              closeHubQuery.data?.gates.runApproval.varianceAnomalyCount ?? null,
             reason: fallbackReason,
           }),
         );
@@ -1274,26 +1276,34 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
     ? filterCloseHubStepsForPack(closeHub.steps, effectivePack)
     : [];
   const visibleCloseReadiness = resolveVisibleCloseHubReadiness(visibleCloseSteps);
+  const visibleOverallStatus = closeHub
+    ? resolveVisibleCloseHubOverallStatus({
+        steps: visibleCloseSteps,
+        runState: closeHub.gates.runApproval.runState,
+        fallbackOverallStatus: closeHub.overallStatus,
+        pack: effectivePack,
+      })
+    : null;
   const visibleBlockingCount = isGlobalMode
     ? visibleCloseSteps.reduce((sum, step) => sum + step.blockingCount, 0)
     : (closeHub?.blockingCount ?? 0);
   const visibleWarningCount = isGlobalMode
     ? visibleCloseSteps.reduce((sum, step) => sum + step.warningCount, 0)
     : (closeHub?.warningCount ?? 0);
-  const globalDeterministicChecks = isGlobalMode
-    ? resolveDeterministicGlobalPayrollChecks({
+  const globalCheckItems = isGlobalMode
+    ? resolveGlobalPayrollCheckDisplayItems({
         brief: globalBriefResult,
         missingPayoutCount:
           bankSummaryQuery.data?.missingAccountCount ??
           closeHub?.gates.disbursementBank.missingBankCount ??
-          0,
-        varianceAnomalyCount: closeHub?.gates.runApproval.varianceAnomalyCount ?? 0,
+          null,
+        varianceAnomalyCount: closeHub?.gates.runApproval.varianceAnomalyCount ?? null,
         run: selectedRun,
       })
     : [];
   const attendancePayPreview = attendancePayPreviewQuery.data ?? null;
   const attendancePayReadiness = attendancePayPreview
-    ? resolveAttendancePayReadiness(attendancePayPreview)
+    ? resolveAttendancePayReadiness(attendancePayPreview, effectivePack)
     : null;
 
   const listHeader = (
@@ -1473,8 +1483,8 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
                   {t('hr.payrollClose.hub.heading', { month: closeHub.month })}
                 </Text>
                 <Badge
-                  tone={overallStatusBadgeTone(closeHub.overallStatus)}
-                  label={t(overallStatusKey(closeHub.overallStatus))}
+                  tone={overallStatusBadgeTone(visibleOverallStatus ?? closeHub.overallStatus)}
+                  label={t(overallStatusKey(visibleOverallStatus ?? closeHub.overallStatus))}
                 />
               </View>
               <Text style={[styles.meta, { color: palette.muted }]}>
@@ -1829,23 +1839,32 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
               </View>
               <Body tone="muted">{t('hr.payrollClose.global.ly.parityNote')}</Body>
               <View style={styles.actionsRow}>
-                {globalDeterministicChecks.map((check) => (
+                {globalCheckItems.map(({ check, unavailable }) => (
                   <Badge
                     key={check.code}
-                    tone={globalPayrollCheckTone(check)}
-                    label={t(globalPayrollCheckCodeMessageKey(check.code), {
-                      count: String(check.count),
-                    })}
+                    tone={unavailable ? 'info' : globalPayrollCheckTone(check)}
+                    label={
+                      unavailable
+                        ? t(globalPayrollCheckUnavailableMessageKey(check.code))
+                        : t(globalPayrollCheckCodeMessageKey(check.code), {
+                            count: String(check.count),
+                          })
+                    }
                   />
                 ))}
               </View>
               <View style={{ gap: 4 }}>
-                {globalDeterministicChecks.map((check) => (
+                {globalCheckItems.map(({ check, unavailable }) => (
                   <Text
                     key={`global-check:${check.code}`}
                     style={[
                       styles.meta,
-                      { color: check.severity === 'warn' ? palette.warning : palette.muted },
+                      {
+                        color:
+                          !unavailable && check.severity === 'warn'
+                            ? palette.warning
+                            : palette.muted,
+                      },
                     ]}
                   >
                     {`- ${locale === 'en' ? check.summaryEn : check.summaryVi}`}

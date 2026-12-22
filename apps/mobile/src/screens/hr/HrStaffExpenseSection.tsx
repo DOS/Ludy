@@ -1047,7 +1047,7 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
 
         <View style={{ gap: 4 }}>
           <Text style={[styles.meta, { color: palette.text }]}>
-            {t('hr.staffExpenses.form.amountLabel')}
+            {t('hr.staffExpenses.form.amountLabel', { currency })}
           </Text>
           <TextInput
             value={amount}
@@ -1056,7 +1056,7 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
             keyboardType="decimal-pad"
             placeholder={t('hr.staffExpenses.form.amountPlaceholder')}
             placeholderTextColor={palette.muted}
-            accessibilityLabel={t('hr.staffExpenses.form.amountLabel')}
+            accessibilityLabel={t('hr.staffExpenses.form.amountLabel', { currency })}
             style={[
               styles.input,
               { borderColor: palette.border, color: palette.text, backgroundColor: palette.background },

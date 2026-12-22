@@ -103,6 +103,7 @@ import {
 import { purgeSalaryAdvanceQueries } from './trips-advance-model.ts';
 import {
   canAccessHrSelfService,
+  classifyHrActionError,
   hrFailureMessageKey,
   hrOrgDetailQueryKey,
   hrOrgDetailScopeKey,
@@ -421,14 +422,55 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     [serverUrl, orgSlug, userId],
   );
 
-  const orgDetailQuery = useQuery({
+  const orgDetailQuery = useQuery<
+    Awaited<ReturnType<ReturnType<typeof clientFor>['org']['get']>>,
+    Error & { reason?: HrActionFailureReason }
+  >({
     queryKey: orgDetailQueryKey,
-    queryFn: () => client.org.get(),
+    queryFn: async ({ signal }) => {
+      try {
+        const value = await client.org.get();
+        const cur = session.state();
+        const bound = session.boundUserId();
+        const stillActive =
+          !signal.aborted &&
+          cur.status === 'active' &&
+          !cur.readOnly &&
+          cur.serverUrl === serverUrl &&
+          cur.orgSlug === orgSlug &&
+          (!userId || bound === null || bound === userId);
+        if (!stillActive) {
+          throw new Error('stale-session');
+        }
+        return value;
+      } catch (err) {
+        if (err instanceof Error && err.message === 'stale-session') {
+          throw err;
+        }
+        const classified = classifyHrActionError(err);
+        if (classified.reason === 'auth') {
+          void session.reportKernelError(err);
+        }
+        throw Object.assign(new Error(classified.message ?? classified.reason), {
+          reason: classified.reason,
+        });
+      }
+    },
     enabled: !isReadOnly && isActiveTab && !isViewer && Boolean(orgSlug),
     retry: false,
     staleTime: 60_000,
   });
 
+  const isOrgDetailPending = !isViewer && !isReadOnly && Boolean(orgSlug) && orgDetailQuery.isPending;
+  const isStaleOrgDetailError =
+    orgDetailQuery.isError && orgDetailQuery.error.message === 'stale-session';
+  const orgDetailErrorReason =
+    orgDetailQuery.isError && !isStaleOrgDetailError
+      ? (orgDetailQuery.error.reason ?? 'refused')
+      : null;
+
+  // Only resolve currency/pack after org.get succeeds (defaulting to VND/vn only when a
+  // successful response omits them); money views stay in loading/error state until then.
   const baseCurrency = resolveHrCurrency(orgDetailQuery.data?.baseCurrency);
   const localizationPack = resolveHrLocalizationPack(orgDetailQuery.data?.localizationPack);
 
@@ -722,7 +764,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       }
       setChildRevokedReason(null);
       await qc.invalidateQueries({ queryKey: ['hr'] });
-      await profileQuery.refetch();
+      await Promise.all([profileQuery.refetch(), orgDetailQuery.refetch()]);
       if (!profile?.linked && profile?.managesDepartmentCount === 0) {
         void teamProbeQuery.refetch();
       }
@@ -736,12 +778,14 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     setChildRevokedReason(null);
     setMfaFeedback(null);
     void profileQuery.refetch();
+    void orgDetailQuery.refetch();
     if (profile && !profile.linked && profile.managesDepartmentCount === 0) {
       void teamProbeQuery.refetch();
     }
   }
 
-  const effectiveBlockedReason = childRevokedReason ?? profileErrorReason ?? teamProbeErrorReason;
+  const effectiveBlockedReason =
+    childRevokedReason ?? profileErrorReason ?? teamProbeErrorReason ?? orgDetailErrorReason;
   const fatalBlockedReason =
     effectiveBlockedReason !== null && effectiveBlockedReason !== 'not-linked'
       ? effectiveBlockedReason
@@ -770,6 +814,8 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     !isReadOnly &&
     fatalBlockedReason === null &&
     profile !== null &&
+    !isOrgDetailPending &&
+    (!orgSlug || orgDetailQuery.isSuccess) &&
     !isTeamProbePending &&
     ((canOpenAttendance || canOpenTeam || canOpenPeopleDocs || canOpenHrOps) || canOpenSelfGrowth)
   ) {
@@ -1101,6 +1147,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
           <Body tone="warning">{t('hr.error.offline')}</Body>
         </Banner>
       ) : profileQuery.isPending ||
+        isOrgDetailPending ||
         (profile !== null &&
           !profile.linked &&
           profile.managesDepartmentCount === 0 &&
