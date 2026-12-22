@@ -449,6 +449,18 @@ function renderCardWithoutFlushingEffects(props: MeetingTrackerHitsCardProps): R
   return MeetingTrackerHitsCard(props);
 }
 
+function resetRegisteredQuery(): void {
+  queryHarness.registered = null;
+}
+
+function requireRegisteredQuery(): RegisteredQuery {
+  const registered = queryHarness.registered;
+  if (!registered) {
+    throw new Error('Expected MeetingTrackerHitsCard to register useQuery');
+  }
+  return registered;
+}
+
 function renderCardNullable(props: MeetingTrackerHitsCardProps): ReactElement | null {
   let tree: ReactElement | null = null;
   for (let pass = 0; pass < 12; pass += 1) {
@@ -718,7 +730,7 @@ describe('MeetingTrackerHitsCard hardening - strict scope binding & synchronous 
 
     for (const variant of invalidVariants) {
       resetHookDriver();
-      queryHarness.registered = null;
+      resetRegisteredQuery();
       queryHarness.cancelQueries.mockClear();
       queryHarness.removeQueries.mockClear();
       runtimeHarness.clientFor.mockClear();
@@ -737,7 +749,8 @@ describe('MeetingTrackerHitsCard hardening - strict scope binding & synchronous 
 
       const tree = renderCardNullable(props);
       expect(tree, variant.name).toBeNull();
-      expect(queryHarness.registered?.enabled, variant.name).toBe(false);
+      const registered = requireRegisteredQuery();
+      expect(registered.enabled, variant.name).toBe(false);
       expect(queryHarness.cancelQueries, variant.name).toHaveBeenCalledWith({
         queryKey: expectedKey,
         exact: true,
@@ -752,7 +765,7 @@ describe('MeetingTrackerHitsCard hardening - strict scope binding & synchronous 
       }
 
       await expect(
-        queryHarness.registered!.queryFn({ signal: new AbortController().signal }),
+        registered.queryFn({ signal: new AbortController().signal }),
       ).rejects.toMatchObject({
         message: 'stale-session',
         isStaleSession: true,
