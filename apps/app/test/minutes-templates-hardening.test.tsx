@@ -514,7 +514,7 @@ describe('MinutesTemplatesCard interactive hardening (#11642)', () => {
       makeTemplate(TPL_4, 'Alpha Four'),
     ];
     const invalidateSpy = vi.spyOn(state.queryClient, 'invalidateQueries');
-    const { container } = await mountNode(<MinutesTemplatesCard />);
+    const { container, rerender } = await mountNode(<MinutesTemplatesCard />);
     await waitUntil(() => container.querySelectorAll('[data-testid="minutes-template"]').length === 4, '4 templates rendered');
 
     // Set filter, search query, open edit form on row 1, and start an in-flight create in NewTemplate.
@@ -558,6 +558,7 @@ describe('MinutesTemplatesCard interactive hardening (#11642)', () => {
       state.queryClient.setQueryData(['org', 'get'], { orgId: 'org-beta-id', slug: 'org-beta', role: 'owner' });
       state.queryClient.setQueryData(['meetings', 'template', 'list', {}], { templates: orgBetaTemplates });
     });
+    await rerender(<MinutesTemplatesCard />);
 
     await waitUntil(() => container.textContent.includes('Beta Standing'), 'org beta template rendered');
     // Filter, search, create form, and edit form all reset on org change.

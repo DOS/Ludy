@@ -93,19 +93,37 @@ const refresh = (origin: OrgSnapshot) => {
   void queryClient.invalidateQueries({ queryKey: orpc.meetings.template.key() });
 };
 
+const SECTION_KEY_RE = /^[a-z][a-z0-9_]{0,31}$/;
+
 function safeTemplateSections(raw: unknown): MinutesTemplateView['sections'] {
   if (!Array.isArray(raw)) return [];
   const out: MinutesTemplateView['sections'] = [];
-  for (let i = 0; i < raw.length; i += 1) {
-    const entry = raw[i];
+  for (const entry of raw) {
     if (!entry || typeof entry !== 'object') continue;
     const rec = entry as { key?: unknown; title?: unknown; hint?: unknown };
-    const key = typeof rec.key === 'string' && rec.key.trim() !== '' ? rec.key : `section-${i + 1}`;
+    const key = typeof rec.key === 'string' && SECTION_KEY_RE.test(rec.key) ? rec.key : '';
     const title = typeof rec.title === 'string' ? rec.title : '';
     const hint = typeof rec.hint === 'string' ? rec.hint : '';
     out.push({ key, title, hint });
   }
   return out;
+}
+
+function toDraftSections(raw: unknown): DraftSection[] {
+  if (!Array.isArray(raw)) return [{ title: '', hint: '' }];
+  const out: DraftSection[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const rec = entry as { key?: unknown; title?: unknown; hint?: unknown };
+    const title = typeof rec.title === 'string' ? rec.title : '';
+    const hint = typeof rec.hint === 'string' ? rec.hint : '';
+    if (typeof rec.key === 'string' && SECTION_KEY_RE.test(rec.key)) {
+      out.push({ key: rec.key, title, hint });
+    } else {
+      out.push({ title, hint });
+    }
+  }
+  return out.length > 0 ? out : [{ title: '', hint: '' }];
 }
 
 function normalizeTemplatesList(raw: unknown): MinutesTemplateView[] {
@@ -200,13 +218,8 @@ function TemplateForm({
 }) {
   const t = useTranslations('minutesTemplates');
   const idBase = template?.id ?? 'new';
-  const initialSections = safeTemplateSections(template?.sections);
   const [name, setName] = useState(typeof template?.name === 'string' ? template.name : '');
-  const [sections, setSections] = useState<DraftSection[]>(
-    initialSections.length > 0
-      ? initialSections.map((s) => ({ key: s.key, title: s.title, hint: s.hint }))
-      : [{ title: '', hint: '' }],
-  );
+  const [sections, setSections] = useState<DraftSection[]>(() => toDraftSections(template?.sections));
   const { focusLater } = useFocusLater();
   const composingRef = useRef(false);
   const submittingRef = useRef(false);
@@ -227,7 +240,7 @@ function TemplateForm({
     if (j < 0 || j >= sections.length) return;
     const last = sections.length - 1;
     setSections((all) => {
-      if (j < 0 || j >= all.length) return all;
+      if (i < 0 || i >= all.length || j < 0 || j >= all.length) return all;
       const next = [...all];
       [next[i], next[j]] = [next[j] as DraftSection, next[i] as DraftSection];
       return next;
@@ -719,8 +732,8 @@ function TemplateRow({
       </div>
       {!editing && sections.length > 0 && (
         <ol className="mt-2 list-decimal space-y-0.5 pl-5 text-xs text-muted-foreground">
-          {sections.map((s) => (
-            <li key={s.key}>{s.title}</li>
+          {sections.map((s, i) => (
+            <li key={s.key || `section-${i + 1}`}>{s.title}</li>
           ))}
         </ol>
       )}
@@ -872,6 +885,7 @@ export function MinutesTemplatesCard() {
   const filterAllId = `${cardId}-mt-filter-all`;
   const searchId = `${cardId}-mt-search`;
   const newOpenId = `${cardId}-mt-new-open`;
+  const retryButtonId = `${cardId}-mt-retry`;
 
   // Passively subscribe to cached org identity so org switches re-render and reset local workbench state without triggering extra fetches.
   useQuery({ ...orpc.org.get.queryOptions(), enabled: false });
@@ -943,28 +957,51 @@ export function MinutesTemplatesCard() {
     try {
       pending = Promise.resolve(list.refetch({ cancelRefetch: false }));
     } catch {
-      pending = Promise.resolve();
+      pending = Promise.resolve({ isError: true });
     }
-    void pending.finally(() => {
-      if (retryListReqRef.current === reqId) {
-        retryingListRef.current = false;
-      }
-      if (mountedRef.current && isSameOrgSnapshot(origin) && retryListReqRef.current === reqId) {
-        setRetryingList(false);
-      }
-    });
+    void pending
+      .then((res) => {
+        const failed = Boolean(res && typeof res === 'object' && ('isError' in res ? (res as { isError?: unknown }).isError : false));
+        if (mountedRef.current && isSameOrgSnapshot(origin) && retryListReqRef.current === reqId) {
+          if (failed) {
+            focusLater(retryButtonId);
+          } else {
+            focusLater(searchId, filterAllId, newOpenId);
+          }
+        }
+      })
+      .catch(() => {
+        if (mountedRef.current && isSameOrgSnapshot(origin) && retryListReqRef.current === reqId) {
+          focusLater(retryButtonId);
+        }
+      })
+      .finally(() => {
+        if (retryListReqRef.current === reqId) {
+          retryingListRef.current = false;
+        }
+        if (mountedRef.current && isSameOrgSnapshot(origin) && retryListReqRef.current === reqId) {
+          setRetryingList(false);
+        }
+      });
   };
 
-  const activeListError = list.error ?? (retryingList ? lastListError : null);
+  const orgChangedInRender = didOrgIdentityChange(prevOrgRef.current, currentOrg);
+  const effectiveStatusFilter: TemplateStatusFilter = orgChangedInRender ? 'all' : statusFilter;
+  const effectiveQuery = orgChangedInRender ? '' : query;
+  const effectiveRetryingList = orgChangedInRender ? false : retryingList;
+  const effectiveLastListError = orgChangedInRender ? null : lastListError;
+  const effectiveOrgGeneration = orgChangedInRender ? orgGeneration + 1 : orgGeneration;
+
+  const activeListError = list.error ?? (effectiveRetryingList ? effectiveLastListError : null);
   const showListError = Boolean(activeListError);
   const templates = normalizeTemplatesList(list.data?.templates);
   const counts = templateCounts(templates);
   const activeNames = templates.filter((tpl) => !tpl.archived).map((tpl) => tpl.name);
   const capacity = capacitySummary(counts.active, TEMPLATES_ACTIVE_MAX);
-  const hasQuery = query.trim() !== '';
+  const hasQuery = effectiveQuery.trim() !== '';
   const showStatusFilters = counts.archived > 0 || templates.length >= 2;
   const showSearch = templates.length >= TEMPLATES_SEARCH_THRESHOLD || hasQuery;
-  const filtered = filterMinutesTemplates(templates, { status: statusFilter, query });
+  const filtered = filterMinutesTemplates(templates, { status: effectiveStatusFilter, query: effectiveQuery });
   const barTone = capacity.tone === 'full' ? 'bg-destructive' : capacity.tone === 'warning' ? 'bg-warning' : 'bg-primary';
   return (
     <Card role="region" aria-labelledby={titleId} className="block p-4" data-testid="minutes-templates-card">
@@ -1001,12 +1038,13 @@ export function MinutesTemplatesCard() {
             <ErrorText>{errorMessage(activeListError)}</ErrorText>
           </div>
           <Button
+            id={retryButtonId}
             type="button"
             size="sm"
             variant="outline"
             className="max-md:min-h-11 max-md:min-w-11"
-            loading={retryingList || list.isFetching}
-            disabled={retryingList || list.isFetching}
+            loading={effectiveRetryingList || list.isFetching}
+            disabled={effectiveRetryingList || list.isFetching}
             data-testid="minutes-templates-retry"
             onClick={handleRetryList}
           >
@@ -1023,8 +1061,8 @@ export function MinutesTemplatesCard() {
                     id={filterAllId}
                     type="button"
                     size="sm"
-                    variant={statusFilter === 'all' ? 'secondary' : 'outline'}
-                    aria-pressed={statusFilter === 'all'}
+                    variant={effectiveStatusFilter === 'all' ? 'secondary' : 'outline'}
+                    aria-pressed={effectiveStatusFilter === 'all'}
                     className="max-md:min-h-11 max-md:min-w-11"
                     data-testid="minutes-templates-filter-all"
                     onClick={() => setStatusFilter('all')}
@@ -1034,8 +1072,8 @@ export function MinutesTemplatesCard() {
                   <Button
                     type="button"
                     size="sm"
-                    variant={statusFilter === 'active' ? 'secondary' : 'outline'}
-                    aria-pressed={statusFilter === 'active'}
+                    variant={effectiveStatusFilter === 'active' ? 'secondary' : 'outline'}
+                    aria-pressed={effectiveStatusFilter === 'active'}
                     className="max-md:min-h-11 max-md:min-w-11"
                     data-testid="minutes-templates-filter-active"
                     onClick={() => setStatusFilter('active')}
@@ -1045,8 +1083,8 @@ export function MinutesTemplatesCard() {
                   <Button
                     type="button"
                     size="sm"
-                    variant={statusFilter === 'archived' ? 'secondary' : 'outline'}
-                    aria-pressed={statusFilter === 'archived'}
+                    variant={effectiveStatusFilter === 'archived' ? 'secondary' : 'outline'}
+                    aria-pressed={effectiveStatusFilter === 'archived'}
                     className="max-md:min-h-11 max-md:min-w-11"
                     data-testid="minutes-templates-filter-archived"
                     onClick={() => setStatusFilter('archived')}
@@ -1065,7 +1103,7 @@ export function MinutesTemplatesCard() {
                     type="search"
                     className="w-56 max-w-full max-md:min-h-11"
                     placeholder={t('searchPlaceholder')}
-                    value={query}
+                    value={effectiveQuery}
                     onChange={(e) => setQuery(e.target.value)}
                     data-testid="minutes-templates-search"
                   />
@@ -1115,7 +1153,7 @@ export function MinutesTemplatesCard() {
             <ul className="mt-3 divide-y">
               {filtered.map((tpl) => (
                 <TemplateRow
-                  key={`${orgGeneration}:${tpl.id}`}
+                  key={`${effectiveOrgGeneration}:${tpl.id}`}
                   template={tpl}
                   cardId={cardId}
                   canDuplicate={counts.active < TEMPLATES_ACTIVE_MAX}
@@ -1124,7 +1162,7 @@ export function MinutesTemplatesCard() {
               ))}
             </ul>
           )}
-          <NewTemplate key={orgGeneration} activeCount={counts.active} cardId={cardId} openButtonId={newOpenId} />
+          <NewTemplate key={effectiveOrgGeneration} activeCount={counts.active} cardId={cardId} openButtonId={newOpenId} />
         </>
       )}
     </Card>
