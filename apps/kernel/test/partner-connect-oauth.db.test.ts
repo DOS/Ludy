@@ -505,6 +505,39 @@ suite('Accounting Partner Connect Slice 1 OAuth 2.1, isolation, revoke and audit
     expect(contVerify.rows).toHaveLength(1);
     expect(contVerify.rows[0]?.expires_at).toBeNull();
 
+    // Move the continuous grant's oauth_record Grant row close to expiry and verify refresh extends both payload.exp and expires_at by ~90 days.
+    const soonEpoch = Math.floor(Date.now() / 1000) + 300;
+    const oauthGrantId = (
+      await admin((c) =>
+        c.query<{ oauth_grant_id: string }>(`SELECT oauth_grant_id FROM ludy_kernel.partner_grant WHERE org_id = $1 AND id = $2`, [
+          orgA.orgId,
+          contClaims!.grantId,
+        ]),
+      )
+    ).rows[0]!.oauth_grant_id;
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_kernel.oauth_record
+         SET payload = jsonb_set(payload, '{exp}', to_jsonb($1::bigint)),
+             expires_at = to_timestamp($1::bigint)
+         WHERE model = 'Grant' AND payload ->> 'jti' = $2`,
+        [soonEpoch, oauthGrantId],
+      ),
+    );
+    const contRefresh = await refreshToken(continuous.clientId, continuous.refresh, partnerResource);
+    expect(contRefresh.status, JSON.stringify(contRefresh.body)).toBe(200);
+    const renewedGrant = (
+      await admin((c) =>
+        c.query<{ exp: string; expires_at: Date }>(
+          `SELECT payload ->> 'exp' AS exp, expires_at FROM ludy_kernel.oauth_record WHERE model = 'Grant' AND payload ->> 'jti' = $1`,
+          [oauthGrantId],
+        ),
+      )
+    ).rows[0];
+    expect(renewedGrant).toBeDefined();
+    expect(Number(renewedGrant!.exp)).toBeGreaterThan(soonEpoch + 80 * 24 * 3600);
+    expect(renewedGrant!.expires_at.getTime()).toBeGreaterThan(Date.now() + 80 * 24 * 3600 * 1000);
+
     const timed = await connectPartner('ownerA', orgA.orgId, {
       requestedScope: 'finance:partner:read',
       approvedScopes: ['finance:partner:read'],

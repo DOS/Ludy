@@ -296,9 +296,12 @@ export async function createOauthServer(config: Config, run: RunDb): Promise<Oau
           }
         }
         if (row.expires_at === null) {
-          // Continuous partner grants remain active until explicitly revoked: renew the provider Grant TTL on refresh.
+          // Continuous partner grants remain active until explicitly revoked: advance exp before save() so remainingTTL extends by GRANT_SECONDS.
           const liveGrant = await provider.Grant.find(grantId);
-          if (liveGrant) await liveGrant.save();
+          if (liveGrant) {
+            liveGrant.exp = Math.floor(Date.now() / 1000) + GRANT_SECONDS;
+            await liveGrant.save();
+          }
         }
         return { [GRANT_CLAIM]: row.grant_id, [ORG_CLAIM]: row.org_id };
       }
