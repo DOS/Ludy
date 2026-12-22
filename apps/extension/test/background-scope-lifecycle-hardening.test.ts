@@ -625,7 +625,7 @@ describe('background worker scope and lifecycle hardening (#11109)', () => {
         },
       });
 
-      const startPromise = bg.sendAsync(makeStartRequest(`stream-post-start-${scenario.name}`));
+      const startPromise = bg.sendAsync(makeStartRequest(`stream-post-start-${scenario.name.replace(/\s+/g, '-')}`));
       await startEntered.promise;
 
       const nextState = scenario.mutate(bg.storageData);

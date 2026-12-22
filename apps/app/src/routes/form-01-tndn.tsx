@@ -317,7 +317,7 @@ export function Form01TndnPage() {
             />
             <StatCard
               label={t('kpi.totalAmount')}
-              value={<MoneyText>{f.money(data.totalAmount)}</MoneyText>}
+              value={<MoneyText>{f.money(data.totalAmount, 'VND')}</MoneyText>}
               hint={t('kpi.totalAmountHint')}
               data-testid="form-01-tndn-kpi-total"
             />
@@ -359,10 +359,10 @@ export function Form01TndnPage() {
                   </TableCell>
                   <TableCell className="text-right font-mono">{row.quantity}</TableCell>
                   <TableCell className="text-right">
-                    <MoneyText>{f.money(row.unitPrice)}</MoneyText>
+                    <MoneyText>{f.money(row.unitPrice, 'VND')}</MoneyText>
                   </TableCell>
                   <TableCell className="text-right font-medium">
-                    <MoneyText>{f.money(row.totalAmount)}</MoneyText>
+                    <MoneyText>{f.money(row.totalAmount, 'VND')}</MoneyText>
                   </TableCell>
                   <TableCell>
                     {row.missingSellerInfo ? (

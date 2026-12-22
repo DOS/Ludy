@@ -264,7 +264,7 @@ export function SignCeremonyDepositCard({ token, deposit: initialDeposit }: Sign
             <dt className="text-xs text-muted-foreground">{t('amountLabel')}</dt>
             <dd className="flex items-center gap-1.5">
               <MoneyText className="font-semibold text-foreground" data-testid="sign-ceremony-deposit-amount">
-                {f.money(deposit.amount)}
+                {f.money(deposit.amount, 'VND')}
               </MoneyText>
               <Button
                 type="button"

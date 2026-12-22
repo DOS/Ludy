@@ -45,8 +45,8 @@ export function HouseholdCalendar({ entityId }: { entityId: string }) {
       {data && data.hasProfile && (
         <>
           <p className="mb-3 text-sm text-foreground" data-testid="household-calendar-mode">
-            {t(`calendar.mode.${data.mode}`, { revenue: f.money(data.revenueToDate) })}
-            {data.thresholds.noTax !== null && ` ${t('calendar.threshold', { amount: f.money(data.thresholds.noTax) })}`}
+            {t(`calendar.mode.${data.mode}`, { revenue: f.money(data.revenueToDate, 'VND') })}
+            {data.thresholds.noTax !== null && ` ${t('calendar.threshold', { amount: f.money(data.thresholds.noTax, 'VND') })}`}
           </p>
           {data.alerts.length > 0 && (
             <div className="mb-3 space-y-2" data-testid="household-calendar-alerts">
