@@ -70,7 +70,7 @@ export const bankFileSummary = defineQuery({
   handler: async (ctx, input): Promise<HrBankFileSummary> => {
     const run = await ctx.trx
       .selectFrom('ludy_hr.payroll_run')
-      .select(['id', 'legal_entity_id', 'month', 'status'])
+      .select(['id', 'legal_entity_id', 'month', 'status', 'currency', 'localization_pack'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.runId)
       .executeTakeFirst();
@@ -119,13 +119,22 @@ export const bankFileSummary = defineQuery({
         missingAccountCount += 1;
       }
       const code = emp && emp.erased_at === null ? emp.bank_code : null;
-      const bank = code !== null ? bankByCode(code) : undefined;
-      if (!bank) {
-        missingBankCount += 1;
+      if (run.localization_pack === 'global') {
+        if (code !== null && code.trim() !== '') {
+          const cleanCode = code.trim();
+          const current = bankCounts.get(cleanCode);
+          if (current) current.count += 1;
+          else bankCounts.set(cleanCode, { bankCode: cleanCode, bankShortName: cleanCode, count: 1 });
+        }
       } else {
-        const current = bankCounts.get(bank.code);
-        if (current) current.count += 1;
-        else bankCounts.set(bank.code, { bankCode: bank.code, bankShortName: bank.shortName, count: 1 });
+        const bank = code !== null ? bankByCode(code) : undefined;
+        if (!bank) {
+          missingBankCount += 1;
+        } else {
+          const current = bankCounts.get(bank.code);
+          if (current) current.count += 1;
+          else bankCounts.set(bank.code, { bankCode: bank.code, bankShortName: bank.shortName, count: 1 });
+        }
       }
     }
     const byBank = [...bankCounts.values()].sort((a, b) => b.count - a.count || a.bankCode.localeCompare(b.bankCode));

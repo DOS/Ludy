@@ -115,7 +115,13 @@ export const recordPayrollPayment = defineCommand({
       throw new DomainError('HR_POSTING_MISMATCH', 422, 'Chứng từ chi lương không khớp tháng hoặc chế độ kế toán của bảng lương; hãy lập lại đề xuất', { what: 'month' });
     }
     // The voucher's description is the fixed reason the HR preparer builds for this kind and month (never free text or a person's name, which would enter Kế toán's books on a tampered proposal row, #2853).
-    if (payload.description !== payrollPaymentReason(kind, expected.month)) {
+    const { baseCurrency: bookCurrency, localizationPack } = await orgLocale(ctx);
+    const expectedReason = payrollPaymentReason(
+      kind,
+      expected.month,
+      localizationPack === 'global' ? 'global' : 'vn',
+    );
+    if (payload.description !== expectedReason) {
       throw new DomainError('HR_POSTING_MISMATCH', 422, 'Diễn giải của chứng từ chi không khớp bảng lương; hãy lập lại đề xuất', { what: 'description' });
     }
     // The lines are the run's, account by account and amount by amount (money-equal), whatever their order; so is the total.
@@ -127,7 +133,6 @@ export const recordPayrollPayment = defineCommand({
     }
     // The cash flag, rebuilt: a cash payment of the net pay while a net pay is 5 million or more carries exactly the flag the preparer raises, and no payment carries any other of its kind. A proposal row
     // written some other way without the flag, or with a changed one, is refused, so it cannot slip into a bulk approval (the flag keeps a proposal out of it).
-    const { baseCurrency: bookCurrency, localizationPack } = await orgLocale(ctx);
     if (!isInternationalRegime(payload.payroll.regime) && bookCurrency !== 'VND') {
       throw new DomainError(
         'HR_POSTING_REQUIRES_VND',

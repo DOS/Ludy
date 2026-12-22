@@ -1197,6 +1197,7 @@ export async function loadActiveRecurringAllowancesByEmployee(
   options: {
     defaultWorkingDays?: string;
     workedDaysByEmployee?: ReadonlyMap<string, string>;
+    currency?: string;
   } = {},
 ): Promise<Map<string, HrPayrollInputs['allowances']>> {
   const result = new Map<string, HrPayrollInputs['allowances']>();
@@ -1204,6 +1205,7 @@ export async function loadActiveRecurringAllowancesByEmployee(
   const start = monthStart(month);
   const end = monthEnd(month);
   const defaultWorkingDays = options.defaultWorkingDays ?? HR_DEFAULT_WORKING_DAYS;
+  const minorUnits = options.currency ? payrollCurrencyMinorUnits(options.currency) : 0;
   const rows = await ctx.trx
     .selectFrom('ludy_hr.recurring_allowance')
     .select([
@@ -1240,6 +1242,7 @@ export async function loadActiveRecurringAllowancesByEmployee(
         workedDays,
         prorateCapDays: row.prorate_cap_days,
         month,
+        minorUnits,
       });
       list.push({
         label: row.label,
@@ -1616,7 +1619,10 @@ export const runOpen = defineCommand({
       .execute();
     const lastInputs = new Map(before.map((b) => [b.employee_id, { employment_id: b.employment_id, inputs: b.inputs }]));
     const personIds = people.map((p) => p.employeeId);
-    const bhxhByEmployee = await loadBhxhLeaveByEmployee(ctx, personIds, input.month);
+    const bhxhByEmployee =
+      tenant.localization_pack === 'global'
+        ? new Map<string, { sicknessBhxhDays?: string; maternityBhxhDays?: string }>()
+        : await loadBhxhLeaveByEmployee(ctx, personIds, input.month);
     const overtimeByEmployee = await loadApprovedOvertimeByEmployee(ctx, personIds, input.month);
     const stage6bByEmployee = await loadApprovedStage6bByEmployee(ctx, personIds, entity.id, input.month);
     const openWorkedDaysByEmployee = new Map<string, string>(
@@ -1634,6 +1640,7 @@ export const runOpen = defineCommand({
     const catalogAllowancesByEmployee = await loadActiveRecurringAllowancesByEmployee(ctx, personIds, entity.id, input.month, {
       defaultWorkingDays: workingDays,
       workedDaysByEmployee: openWorkedDaysByEmployee,
+      currency: tenant.base_currency,
     });
     const approvedKpiByEmployee = await loadApprovedKpiByEmployee(ctx, personIds, entity.id, input.month);
     const globalRules = await loadGlobalRulesForRun(
@@ -1740,7 +1747,10 @@ export const runRecalculate = defineCommand({
     const byEmployee = new Map(lines.map((l) => [l.employee_id, l]));
     const newlyPaidIds = people.filter((p) => !byEmployee.has(p.employeeId)).map((p) => p.employeeId);
     const personIds = people.map((p) => p.employeeId);
-    const bhxhByEmployee = await loadBhxhLeaveByEmployee(ctx, newlyPaidIds, run.month);
+    const bhxhByEmployee =
+      run.localization_pack === 'global'
+        ? new Map<string, { sicknessBhxhDays?: string; maternityBhxhDays?: string }>()
+        : await loadBhxhLeaveByEmployee(ctx, newlyPaidIds, run.month);
     const overtimeByEmployee = await loadApprovedOvertimeByEmployee(ctx, personIds, run.month);
     const stage6bByEmployee = await loadApprovedStage6bByEmployee(ctx, personIds, run.legal_entity_id, run.month);
     const recalcWorkedDaysByEmployee = new Map<string, string>(
@@ -1762,6 +1772,7 @@ export const runRecalculate = defineCommand({
     const catalogAllowancesByEmployee = await loadActiveRecurringAllowancesByEmployee(ctx, personIds, run.legal_entity_id, run.month, {
       defaultWorkingDays: workingDays,
       workedDaysByEmployee: recalcWorkedDaysByEmployee,
+      currency: run.currency,
     });
     const approvedKpiByEmployee = await loadApprovedKpiByEmployee(ctx, personIds, run.legal_entity_id, run.month, {
       commissionRunId: run.id,
@@ -2064,6 +2075,7 @@ export const lineInputsSet = defineCommand({
         {
           defaultWorkingDays: run.working_days,
           workedDaysByEmployee: new Map([[line.employee_id, workedDays]]),
+          currency: run.currency,
         },
       );
       nextAllowances = refreshed.get(line.employee_id) ?? [];
@@ -2247,6 +2259,7 @@ export const runImportTimekeeping = defineCommand({
             {
               defaultWorkingDays: payRun.working_days,
               workedDaysByEmployee: perDayRefreshWorkedDays,
+              currency: payRun.currency,
             },
           )
         : new Map<string, HrPayrollInputs['allowances']>();
@@ -2307,12 +2320,19 @@ export const runApplyThirteenthMonth = defineCommand({
       payRun,
       [...people.keys()],
     );
+    const thirteenthMinorUnits = payrollCurrencyMinorUnits(payRun.currency);
     const updates = input.rows.map((row) => {
       const { line, person, existing } = resolveDraftLineTarget(byLineId, people, row.lineId);
-      const thirteenth = calculateThirteenthMonthSalary({ baseWage: person.terms.baseWage, workedMonths: row.workedMonths });
+      const thirteenth = calculateThirteenthMonthSalary({
+        baseWage: person.terms.baseWage,
+        workedMonths: row.workedMonths,
+        minorUnits: thirteenthMinorUnits,
+      });
       const nextBonus =
         input.mode === 'add'
-          ? toMoney(money(existing.bonus).plus(money(thirteenth.amount)))
+          ? thirteenthMinorUnits > 0
+            ? formatPayrollAmount(money(existing.bonus).plus(money(thirteenth.amount)), thirteenthMinorUnits)
+            : toMoney(money(existing.bonus).plus(money(thirteenth.amount)))
           : thirteenth.amount;
       const merged = zHrPayrollInputs.parse({ ...existing, bonus: nextBonus });
       return {
@@ -2460,9 +2480,9 @@ export const runSyncLeave = defineCommand({
     for (const e of entries) {
       if (e.kind === 'unpaid_leave') {
         unpaidByEmployee.set(e.employee_id, formatSyncUnpaidDays(e.days));
-      } else if (e.approved && e.kind === 'sickness_bhxh') {
+      } else if (payRun.localization_pack !== 'global' && e.approved && e.kind === 'sickness_bhxh') {
         sicknessByEmployee.set(e.employee_id, formatSyncBhxhDays(e.days));
-      } else if (e.approved && e.kind === 'maternity_bhxh') {
+      } else if (payRun.localization_pack !== 'global' && e.approved && e.kind === 'maternity_bhxh') {
         maternityByEmployee.set(e.employee_id, formatSyncBhxhDays(e.days));
       }
     }
@@ -2587,6 +2607,7 @@ export const runSyncLeave = defineCommand({
             {
               defaultWorkingDays: payRun.working_days,
               workedDaysByEmployee: perDayRefreshWorkedDays,
+              currency: payRun.currency,
             },
           )
         : new Map<string, HrPayrollInputs['allowances']>();
@@ -2820,8 +2841,8 @@ export async function syncEmployeeDraftPayrollLeave(
   let ledgerMaternity: string | undefined;
   for (const e of entries) {
     if (e.kind === 'unpaid_leave') ledgerUnpaid = formatSyncUnpaidDays(e.days);
-    else if (e.approved && e.kind === 'sickness_bhxh') ledgerSickness = formatSyncBhxhDays(e.days);
-    else if (e.approved && e.kind === 'maternity_bhxh') ledgerMaternity = formatSyncBhxhDays(e.days);
+    else if (payRun.localization_pack !== 'global' && e.approved && e.kind === 'sickness_bhxh') ledgerSickness = formatSyncBhxhDays(e.days);
+    else if (payRun.localization_pack !== 'global' && e.approved && e.kind === 'maternity_bhxh') ledgerMaternity = formatSyncBhxhDays(e.days);
   }
 
   const resolveSyncedField = (
@@ -2874,6 +2895,7 @@ export async function syncEmployeeDraftPayrollLeave(
       {
         defaultWorkingDays: payRun.working_days,
         workedDaysByEmployee: new Map([[employeeId, workedDays]]),
+        currency: payRun.currency,
       },
     );
     syncedAllowances = refreshed.get(employeeId) ?? [];
@@ -3099,6 +3121,7 @@ export const runSyncStage8c = defineCommand({
     const catalogByEmployee = await loadActiveRecurringAllowancesByEmployee(ctx, paidEmployeeIds, payRun.legal_entity_id, payRun.month, {
       defaultWorkingDays: payRun.working_days,
       workedDaysByEmployee: syncWorkedDaysByEmployee,
+      currency: payRun.currency,
     });
     const kpiByEmployee = await loadApprovedKpiByEmployee(ctx, paidEmployeeIds, payRun.legal_entity_id, payRun.month, {
       commissionRunId: payRun.id,
@@ -3197,6 +3220,7 @@ export async function syncEmployeeDraftPayrollStage8c(
   const catalogByEmployee = await loadActiveRecurringAllowancesByEmployee(ctx, [employeeId], legalEntityId, month, {
     defaultWorkingDays: payRun.working_days,
     workedDaysByEmployee: new Map([[employeeId, effectiveWorkedDaysForAllowances(payRun.working_days, parsed)]]),
+    currency: payRun.currency,
   });
   const kpiByEmployee = await loadApprovedKpiByEmployee(ctx, [employeeId], legalEntityId, month, {
     commissionRunId: payRun.id,

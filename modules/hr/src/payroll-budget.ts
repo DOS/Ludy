@@ -1489,18 +1489,19 @@ function monthlyWageFromTerms(
   overrideRate?: string | null,
   latestLockedPieceBasePay?: string | null,
   lockedPieceRate?: string | null,
+  minorUnits = 0,
 ): ReturnType<typeof money> {
   if (terms.pay_basis === 'hourly') {
     const hourly = money(overrideRate ?? terms.hourly_rate ?? '0');
     const hoursPerDay = terms.scheduled_hours_per_day
       ? money(terms.scheduled_hours_per_day)
       : DEFAULT_SCHEDULED_HOURS_PER_DAY;
-    return hourly.times(hoursPerDay).times(DEFAULT_PER_DAY_WORKDAYS).toDecimalPlaces(0);
+    return roundBudgetAmount(hourly.times(hoursPerDay).times(DEFAULT_PER_DAY_WORKDAYS), minorUnits);
   }
   if (terms.pay_basis === 'piece_rate') {
     const lockedBase =
       latestLockedPieceBasePay !== undefined && latestLockedPieceBasePay !== null
-        ? money(latestLockedPieceBasePay).toDecimalPlaces(0)
+        ? roundBudgetAmount(money(latestLockedPieceBasePay), minorUnits)
         : ZERO;
     if (lockedBase.greaterThan(ZERO)) {
       const targetRate = overrideRate ?? terms.piece_rate;
@@ -1510,13 +1511,13 @@ function monthlyWageFromTerms(
         denomRate !== null &&
         money(denomRate).greaterThan(ZERO)
       ) {
-        return lockedBase.times(money(targetRate)).div(money(denomRate)).toDecimalPlaces(0);
+        return roundBudgetAmount(lockedBase.times(money(targetRate)).div(money(denomRate)), minorUnits);
       }
       return lockedBase;
     }
-    return money(terms.base_wage).toDecimalPlaces(0);
+    return roundBudgetAmount(money(terms.base_wage), minorUnits);
   }
-  return money(overrideRate ?? terms.base_wage).toDecimalPlaces(0);
+  return roundBudgetAmount(money(overrideRate ?? terms.base_wage), minorUnits);
 }
 
 function monthlyProbationWageFromTerms(
@@ -1524,19 +1525,21 @@ function monthlyProbationWageFromTerms(
   probationWage: string,
   latestLockedPieceBasePay?: string | null,
   lockedPieceRate?: string | null,
+  minorUnits = 0,
 ): ReturnType<typeof money> {
   if (terms.pay_basis === 'hourly') {
-    return monthlyWageFromTerms(terms, probationWage);
+    return monthlyWageFromTerms(terms, probationWage, undefined, undefined, minorUnits);
   }
   if (terms.pay_basis === 'piece_rate') {
-    return monthlyWageFromTerms(terms, probationWage, latestLockedPieceBasePay, lockedPieceRate);
+    return monthlyWageFromTerms(terms, probationWage, latestLockedPieceBasePay, lockedPieceRate, minorUnits);
   }
-  return money(probationWage).toDecimalPlaces(0);
+  return roundBudgetAmount(money(probationWage), minorUnits);
 }
 
 function extractLockedPieceBasePay(
   row: { gross: string | null; breakdown: unknown; inputs: unknown },
   pieceRate: string | null,
+  minorUnits = 0,
 ): string | null {
   if (row.breakdown && typeof row.breakdown === 'object') {
     const pay = (row.breakdown as { pay?: unknown }).pay;
@@ -1550,7 +1553,7 @@ function extractLockedPieceBasePay(
   if (row.inputs && typeof row.inputs === 'object' && pieceRate !== null) {
     const pieceCount = (row.inputs as { pieceCount?: unknown }).pieceCount;
     if (typeof pieceCount === 'string' && /^\d+(\.\d+)?$/.test(pieceCount.trim())) {
-      return dongStr(money(pieceCount.trim()).times(money(pieceRate)).toDecimalPlaces(0));
+      return fmtBudgetAmount(money(pieceCount.trim()).times(money(pieceRate)), minorUnits);
     }
   }
   return row.gross;
@@ -2479,8 +2482,8 @@ async function computeBudgetForecastSnapshotInner(
         capDays !== null && capDays.lessThan(defaultWorkedDays) ? capDays : defaultWorkedDays;
       const monthlyAmt =
         a.calc_basis === 'per_worked_day'
-          ? money(a.amount).times(effectiveDays).toDecimalPlaces(0)
-          : money(a.amount).toDecimalPlaces(0);
+          ? roundBudgetAmount(money(a.amount).times(effectiveDays), minorUnits)
+          : roundBudgetAmount(money(a.amount), minorUnits);
       total = total.plus(monthlyAmt);
     }
     return total;
@@ -2554,7 +2557,7 @@ async function computeBudgetForecastSnapshotInner(
       : null;
     const lockedPieceRate = lockedEmploymentRow?.piece_rate ?? current.piece_rate;
     const latestPieceBasePay = lockedLine
-      ? extractLockedPieceBasePay(lockedLine, lockedPieceRate)
+      ? extractLockedPieceBasePay(lockedLine, lockedPieceRate, minorUnits)
       : null;
     const empAddenda = addendaByEmp.get(emp.id) ?? [];
     const empAllowances = allowanceRowsByEmp.get(emp.id) ?? [];
@@ -2628,23 +2631,24 @@ async function computeBudgetForecastSnapshotInner(
             activeRow.probation_wage!,
             latestPieceBasePay,
             lockedPieceRate,
+            minorUnits,
           )
-        : monthlyWageFromTerms(activeRow, null, latestPieceBasePay, lockedPieceRate);
+        : monthlyWageFromTerms(activeRow, null, latestPieceBasePay, lockedPieceRate, minorUnits);
       for (const add of empAddenda) {
         if (add.new_pay_rate === null) continue;
         const addEff = isoDate(add.effective_on);
         if (addEff <= activeEff || addEff > onDate) continue;
         if (endedOn !== null && addEff > endedOn) continue;
-        wage = monthlyWageFromTerms(activeRow, add.new_pay_rate, latestPieceBasePay, lockedPieceRate);
+        wage = monthlyWageFromTerms(activeRow, add.new_pay_rate, latestPieceBasePay, lockedPieceRate, minorUnits);
       }
       return wage;
     };
 
     const totalGrossOnDate = (onDate: string): ReturnType<typeof money> =>
-      baseWageOnDate(onDate).plus(allowanceTotalOnDate(emp.id, onDate, false)).toDecimalPlaces(0);
+      roundBudgetAmount(baseWageOnDate(onDate).plus(allowanceTotalOnDate(emp.id, onDate, false)), minorUnits);
 
     const insurableGrossOnDate = (onDate: string): ReturnType<typeof money> =>
-      baseWageOnDate(onDate).plus(allowanceTotalOnDate(emp.id, onDate, true)).toDecimalPlaces(0);
+      roundBudgetAmount(baseWageOnDate(onDate).plus(allowanceTotalOnDate(emp.id, onDate, true)), minorUnits);
 
     const baseGross = totalGrossOnDate(baseRefDate);
     const baseInsurableGross = insurableGrossOnDate(baseRefDate);

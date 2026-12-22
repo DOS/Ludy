@@ -166,9 +166,9 @@ export interface SumLineFigureItem extends HrRunFigures {
 function lineExpenseReimbursement(line: PreviewSourceLine): string {
   if (line.kind !== 'pay' || line.figures === null) return ZERO;
   if (typeof line.breakdown?.expenseReimbursement === 'string') {
-    return toMoney(money(line.breakdown.expenseReimbursement).toDecimalPlaces(0));
+    return toMoney(money(line.breakdown.expenseReimbursement));
   }
-  return toMoney(money(line.inputs.expenseReimbursement ?? ZERO).toDecimalPlaces(0));
+  return toMoney(money(line.inputs.expenseReimbursement ?? ZERO));
 }
 
 export function sumLineFigures(items: readonly SumLineFigureItem[]): HrPayrollPreviewLineFigures {
@@ -179,7 +179,7 @@ export function sumLineFigures(items: readonly SumLineFigureItem[]): HrPayrollPr
   const expenseReimbursement = sum(
     items.map((f) =>
       f.expenseReimbursement !== undefined
-        ? money(f.expenseReimbursement).toDecimalPlaces(0).toFixed()
+        ? money(f.expenseReimbursement).toFixed()
         : ZERO,
     ),
   );
@@ -402,8 +402,8 @@ function detectReasons(args: {
       reasons.add('offset_deduction');
     }
 
-    const pReimb = money(pIn.expenseReimbursement ?? ZERO).toDecimalPlaces(0);
-    const cReimb = money(cIn.expenseReimbursement ?? ZERO).toDecimalPlaces(0);
+    const pReimb = money(pIn.expenseReimbursement ?? ZERO);
+    const cReimb = money(cIn.expenseReimbursement ?? ZERO);
     if (!pReimb.equals(cReimb) || nonZeroMoney(expenseReimbursementDelta)) {
       reasons.add('expense_reimbursement');
     }
@@ -424,7 +424,7 @@ function detectReasons(args: {
       (pTaxMode !== null && cTaxMode !== null && pTaxMode !== cTaxMode) ||
       !priorAdj.insuranceAndPit.equals(currAdj.insuranceAndPit);
 
-    const offsetDeductionDelta = money(cIn.offsetDeduction).toDecimalPlaces(0).minus(money(pIn.offsetDeduction).toDecimalPlaces(0));
+    const offsetDeductionDelta = money(cIn.offsetDeduction).minus(money(pIn.offsetDeduction));
     const residualDeductionChange =
       money(grossDelta).isZero() &&
       nonZeroMoney(employeeDeductionDelta) &&
@@ -712,7 +712,10 @@ async function buildProjectedSnapshot(
           .execute();
   const lastInputs = new Map(prevMonthLines.map((b) => [b.employee_id, { employment_id: b.employment_id, inputs: b.inputs }]));
 
-  const bhxhByEmployee = await loadBhxhLeaveByEmployee(ctx, employeeIds, month);
+  const bhxhByEmployee =
+    localizationPack === 'global'
+      ? new Map<string, { sicknessBhxhDays?: string; maternityBhxhDays?: string }>()
+      : await loadBhxhLeaveByEmployee(ctx, employeeIds, month);
   const stage6bByEmployee = await loadApprovedStage6bByEmployee(ctx, employeeIds, legalEntityId, month);
   const unpaidEntries =
     employeeIds.length === 0

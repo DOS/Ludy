@@ -13,7 +13,13 @@ import { createHash } from 'node:crypto';
 import { PassThrough } from 'node:stream';
 import ExcelJS from 'exceljs';
 import { sql } from 'kysely';
-import { money, toMoney, type DecimalValue } from '@ludy/l10n-vn';
+import {
+  formatPayrollAmount,
+  money,
+  payrollCurrencyMinorUnits,
+  toMoney,
+  type DecimalValue,
+} from '@ludy/l10n-vn';
 import {
   vietnamToday,
   zHrBranchPayrollCostAsk,
@@ -56,26 +62,32 @@ export interface WeightedBucketInput {
   weight: DecimalValue;
 }
 
+function formatBranchMoney(value: DecimalValue, minorUnits: number): string {
+  return minorUnits > 0 ? formatPayrollAmount(value, minorUnits) : toMoney(value);
+}
+
 /**
- * Largest-remainder integer VND allocation using `decimal.js`.
- * Guarantees `SUM(result.values()) === money(totalVnd).toDecimalPlaces(0)` with exact 0 VND drift
+ * Largest-remainder allocation in currency minor units (`10^minorUnits`) using `decimal.js`.
+ * Guarantees `SUM(result.values()) === money(totalVnd).toDecimalPlaces(minorUnits)` with exact 0 drift
  * and deterministic tie-breaking by ascending bucket key.
  */
 export function allocateVndByWeights(
   totalVnd: string,
   weights: readonly WeightedBucketInput[],
+  minorUnits = 0,
 ): Map<string, string> {
   const out = new Map<string, string>();
   const positive = weights.filter((w) => w.weight.gt(0));
   for (const w of weights) {
     out.set(w.key, '0');
   }
-  const total = money(totalVnd || '0').toDecimalPlaces(0);
+  const scale = money('10').pow(minorUnits);
+  const total = money(totalVnd || '0').toDecimalPlaces(minorUnits);
   if (total.isZero() || positive.length === 0) {
     return out;
   }
   if (positive.length === 1) {
-    out.set(positive[0]!.key, toMoney(total));
+    out.set(positive[0]!.key, formatBranchMoney(total, minorUnits));
     return out;
   }
 
@@ -88,10 +100,10 @@ export function allocateVndByWeights(
   }
 
   const negative = total.isNegative();
-  const absTotal = total.abs();
+  const absScaledTotal = total.abs().times(scale).toDecimalPlaces(0);
   let floorSum = money('0');
   const shares = positive.map((w) => {
-    const exact = absTotal.times(w.weight).div(weightSum);
+    const exact = absScaledTotal.times(w.weight).div(weightSum);
     const floored = exact.floor();
     floorSum = floorSum.plus(floored);
     return {
@@ -101,7 +113,7 @@ export function allocateVndByWeights(
     };
   });
 
-  const leftover = absTotal.minus(floorSum).toNumber();
+  const leftover = absScaledTotal.minus(floorSum).toNumber();
   const sorted = [...shares].sort((a, b) => {
     if (!a.remainder.equals(b.remainder)) {
       return b.remainder.comparedTo(a.remainder);
@@ -115,8 +127,9 @@ export function allocateVndByWeights(
   }
 
   for (const share of shares) {
-    const value = bonusKeys.has(share.key) ? share.floored.plus(1) : share.floored;
-    out.set(share.key, toMoney(negative ? value.neg() : value));
+    const scaledVal = bonusKeys.has(share.key) ? share.floored.plus(1) : share.floored;
+    const unscaled = scaledVal.div(scale);
+    out.set(share.key, formatBranchMoney(negative ? unscaled.neg() : unscaled, minorUnits));
   }
   return out;
 }
@@ -157,8 +170,8 @@ function safeMoney(raw: unknown): DecimalValue {
   return money('0');
 }
 
-function nonNegVnd(value: DecimalValue): DecimalValue {
-  const rounded = value.toDecimalPlaces(0);
+function nonNegVnd(value: DecimalValue, minorUnits = 0): DecimalValue {
+  const rounded = value.toDecimalPlaces(minorUnits);
   return rounded.isNegative() ? money('0') : rounded;
 }
 
@@ -282,6 +295,7 @@ function getOrCreateBucket(map: Map<string, BucketAcc>, key: string): BucketAcc 
  */
 export function computeBranchAllocationPure(
   lines: readonly BranchCostLineInput[],
+  minorUnits = 0,
 ): PureBranchAllocationResult {
   const buckets = new Map<string, BucketAcc>();
   const transfers = new Map<
@@ -298,18 +312,23 @@ export function computeBranchAllocationPure(
   let runGross = money('0');
   let runNet = money('0');
   let runEmployerCost = money('0');
+  let rawRunEmployerCost = money('0');
 
   for (const line of lines) {
-    const lineGross = nonNegVnd(money(line.grossVnd));
-    const lineBhxh = nonNegVnd(money(line.employerBhxhVnd));
-    const lineBhyt = nonNegVnd(money(line.employerBhytVnd));
-    const lineBhtn = nonNegVnd(money(line.employerBhtnVnd));
-    const lineUnion = nonNegVnd(money(line.employerUnionVnd));
-    const lineOvertime = nonNegVnd(money(line.overtimeVnd));
-    const lineAttendanceBonus = nonNegVnd(money(line.attendanceBonusVnd));
-    const linePerDayAllowance = nonNegVnd(money(line.perDayAllowanceVnd));
-    const lineNet = nonNegVnd(money(line.netVnd));
-    const lineEmployerCost = nonNegVnd(money(line.employerCostVnd));
+    const rawEmployerCost = money(line.employerCostVnd);
+    if (!rawEmployerCost.isNegative()) {
+      rawRunEmployerCost = rawRunEmployerCost.plus(rawEmployerCost);
+    }
+    const lineGross = nonNegVnd(money(line.grossVnd), minorUnits);
+    const lineBhxh = nonNegVnd(money(line.employerBhxhVnd), minorUnits);
+    const lineBhyt = nonNegVnd(money(line.employerBhytVnd), minorUnits);
+    const lineBhtn = nonNegVnd(money(line.employerBhtnVnd), minorUnits);
+    const lineUnion = nonNegVnd(money(line.employerUnionVnd), minorUnits);
+    const lineOvertime = nonNegVnd(money(line.overtimeVnd), minorUnits);
+    const lineAttendanceBonus = nonNegVnd(money(line.attendanceBonusVnd), minorUnits);
+    const linePerDayAllowance = nonNegVnd(money(line.perDayAllowanceVnd), minorUnits);
+    const lineNet = nonNegVnd(money(line.netVnd), minorUnits);
+    const lineEmployerCost = nonNegVnd(money(line.employerCostVnd), minorUnits);
 
     runGross = runGross.plus(lineGross);
     runNet = runNet.plus(lineNet);
@@ -329,18 +348,18 @@ export function computeBranchAllocationPure(
       ? positiveHours
       : [{ key: homeKey, weight: money('1') }];
 
-    const allocGross = allocateVndByWeights(toMoney(lineGross), weights);
-    const allocBhxh = allocateVndByWeights(toMoney(lineBhxh), weights);
-    const allocBhyt = allocateVndByWeights(toMoney(lineBhyt), weights);
-    const allocBhtn = allocateVndByWeights(toMoney(lineBhtn), weights);
-    const allocUnion = allocateVndByWeights(toMoney(lineUnion), weights);
-    const allocOvertime = allocateVndByWeights(toMoney(lineOvertime), weights);
-    const allocAttendanceBonus = allocateVndByWeights(toMoney(lineAttendanceBonus), weights);
-    const allocPerDayAllowance = allocateVndByWeights(toMoney(linePerDayAllowance), weights);
-    const allocNet = allocateVndByWeights(toMoney(lineNet), weights);
+    const allocGross = allocateVndByWeights(formatBranchMoney(lineGross, minorUnits), weights, minorUnits);
+    const allocBhxh = allocateVndByWeights(formatBranchMoney(lineBhxh, minorUnits), weights, minorUnits);
+    const allocBhyt = allocateVndByWeights(formatBranchMoney(lineBhyt, minorUnits), weights, minorUnits);
+    const allocBhtn = allocateVndByWeights(formatBranchMoney(lineBhtn, minorUnits), weights, minorUnits);
+    const allocUnion = allocateVndByWeights(formatBranchMoney(lineUnion, minorUnits), weights, minorUnits);
+    const allocOvertime = allocateVndByWeights(formatBranchMoney(lineOvertime, minorUnits), weights, minorUnits);
+    const allocAttendanceBonus = allocateVndByWeights(formatBranchMoney(lineAttendanceBonus, minorUnits), weights, minorUnits);
+    const allocPerDayAllowance = allocateVndByWeights(formatBranchMoney(linePerDayAllowance, minorUnits), weights, minorUnits);
+    const allocNet = allocateVndByWeights(formatBranchMoney(lineNet, minorUnits), weights, minorUnits);
     // Allocate employerCost directly via largest-remainder so SUM(bucket.employerCost) === runEmployerCost
-    // unconditionally with exact 0 VND drift (even when employer_cost differs from gross + ins + union).
-    const allocEmployerCost = allocateVndByWeights(toMoney(lineEmployerCost), weights);
+    // unconditionally with exact 0 minor-unit drift (even when employer_cost differs from gross + ins + union).
+    const allocEmployerCost = allocateVndByWeights(formatBranchMoney(lineEmployerCost, minorUnits), weights, minorUnits);
 
     for (const w of weights) {
       const b = getOrCreateBucket(buckets, w.key);
@@ -407,20 +426,20 @@ export function computeBranchAllocationPure(
       return {
         workLocationId: b.workLocationId,
         employeeCount: b.employees.size,
-        grossVnd: toMoney(b.gross),
-        employerBhxhVnd: toMoney(b.bhxh),
-        employerBhytVnd: toMoney(b.bhyt),
-        employerBhtnVnd: toMoney(b.bhtn),
-        employerUnionVnd: toMoney(b.union),
-        overtimeVnd: toMoney(b.overtime),
-        attendanceBonusVnd: toMoney(b.attendanceBonus),
-        perDayAllowanceVnd: toMoney(b.perDayAllowance),
-        netVnd: toMoney(b.net),
-        employerCostVnd: toMoney(b.employerCost),
+        grossVnd: formatBranchMoney(b.gross, minorUnits),
+        employerBhxhVnd: formatBranchMoney(b.bhxh, minorUnits),
+        employerBhytVnd: formatBranchMoney(b.bhyt, minorUnits),
+        employerBhtnVnd: formatBranchMoney(b.bhtn, minorUnits),
+        employerUnionVnd: formatBranchMoney(b.union, minorUnits),
+        overtimeVnd: formatBranchMoney(b.overtime, minorUnits),
+        attendanceBonusVnd: formatBranchMoney(b.attendanceBonus, minorUnits),
+        perDayAllowanceVnd: formatBranchMoney(b.perDayAllowance, minorUnits),
+        netVnd: formatBranchMoney(b.net, minorUnits),
+        employerCostVnd: formatBranchMoney(b.employerCost, minorUnits),
         floaterHoursLent: fixedHours(b.floaterHoursLent),
         floaterHoursBorrowed: fixedHours(b.floaterHoursBorrowed),
-        floaterCostLentVnd: toMoney(b.floaterCostLent),
-        floaterCostBorrowedVnd: toMoney(b.floaterCostBorrowed),
+        floaterCostLentVnd: formatBranchMoney(b.floaterCostLent, minorUnits),
+        floaterCostBorrowedVnd: formatBranchMoney(b.floaterCostBorrowed, minorUnits),
         allocationMethod: b.usedHoursWeighted ? 'hours_weighted' : 'home_location',
       };
     });
@@ -435,37 +454,40 @@ export function computeBranchAllocationPure(
       toWorkLocationId: t.toKey === UNASSIGNED_KEY ? null : t.toKey,
       floaterEmployeeCount: t.employees.size,
       hours: fixedHours(t.hours),
-      costVnd: toMoney(t.cost),
+      costVnd: formatBranchMoney(t.cost, minorUnits),
     }));
 
-  const drift = allocatedEmployerCost.minus(runEmployerCost).toDecimalPlaces(0);
+  const drift = allocatedEmployerCost.minus(rawRunEmployerCost).toDecimalPlaces(minorUnits);
   return {
     buckets: outBuckets,
     floaterTransfers: outTransfers,
-    runGrossVnd: toMoney(runGross),
-    runNetVnd: toMoney(runNet),
-    runEmployerCostVnd: toMoney(runEmployerCost),
-    reconciliationDriftVnd: toMoney(drift),
+    runGrossVnd: formatBranchMoney(runGross, minorUnits),
+    runNetVnd: formatBranchMoney(runNet, minorUnits),
+    runEmployerCostVnd: formatBranchMoney(runEmployerCost, minorUnits),
+    reconciliationDriftVnd: formatBranchMoney(drift, minorUnits),
   };
 }
 
-function extractLineComponents(line: {
-  employee_id: string;
-  gross: string | null;
-  employer_insurance: string | null;
-  union_fee: string | null;
-  net: string | null;
-  employer_cost: string | null;
-  breakdown: unknown;
-  inputs: unknown;
-}): Omit<BranchCostLineInput, 'homeLocationId' | 'hoursByLocation'> {
-  const gross = nonNegVnd(safeMoney(line.gross));
-  const employerInsTotal = nonNegVnd(safeMoney(line.employer_insurance));
-  const unionFee = nonNegVnd(safeMoney(line.union_fee));
-  const net = nonNegVnd(safeMoney(line.net));
+function extractLineComponents(
+  line: {
+    employee_id: string;
+    gross: string | null;
+    employer_insurance: string | null;
+    union_fee: string | null;
+    net: string | null;
+    employer_cost: string | null;
+    breakdown: unknown;
+    inputs: unknown;
+  },
+  minorUnits = 0,
+): Omit<BranchCostLineInput, 'homeLocationId' | 'hoursByLocation'> {
+  const gross = nonNegVnd(safeMoney(line.gross), minorUnits);
+  const employerInsTotal = nonNegVnd(safeMoney(line.employer_insurance), minorUnits);
+  const unionFee = nonNegVnd(safeMoney(line.union_fee), minorUnits);
+  const net = nonNegVnd(safeMoney(line.net), minorUnits);
   const employerCost =
     line.employer_cost !== null
-      ? nonNegVnd(safeMoney(line.employer_cost))
+      ? nonNegVnd(safeMoney(line.employer_cost), minorUnits)
       : gross.plus(employerInsTotal).plus(unionFee);
 
   const breakdown = parseJsonObject(line.breakdown);
@@ -480,7 +502,7 @@ function extractLineComponents(line: {
     for (const rawFund of insurance.funds) {
       const f = parseJsonObject(rawFund);
       const fund = typeof f?.fund === 'string' ? f.fund : '';
-      const employerAmt = nonNegVnd(safeMoney(f?.employer));
+      const employerAmt = nonNegVnd(safeMoney(f?.employer), minorUnits);
       if (fund === 'retirement_death' || fund === 'sickness_maternity' || fund === 'work_accident') {
         bhxh = bhxh.plus(employerAmt);
       } else if (fund === 'health') {
@@ -492,7 +514,7 @@ function extractLineComponents(line: {
     // Reconcile any rounding difference in breakdown funds back to employer_insurance column.
     const fundDiff = employerInsTotal.minus(bhxh).minus(bhyt).minus(bhtn);
     if (!fundDiff.isZero()) {
-      bhxh = nonNegVnd(bhxh.plus(fundDiff));
+      bhxh = nonNegVnd(bhxh.plus(fundDiff), minorUnits);
     }
   } else {
     bhxh = employerInsTotal;
@@ -502,18 +524,18 @@ function extractLineComponents(line: {
   if (Array.isArray(pay?.overtime)) {
     for (const rawOt of pay.overtime) {
       const otObj = parseJsonObject(rawOt);
-      overtime = overtime.plus(nonNegVnd(safeMoney(otObj?.pay)));
+      overtime = overtime.plus(nonNegVnd(safeMoney(otObj?.pay), minorUnits));
     }
   }
   const nightWork = parseJsonObject(pay?.nightWork);
   if (nightWork) {
-    overtime = overtime.plus(nonNegVnd(safeMoney(nightWork.pay)));
+    overtime = overtime.plus(nonNegVnd(safeMoney(nightWork.pay), minorUnits));
   }
 
   const attendanceBonus =
     pay?.attendanceBonus !== undefined && pay?.attendanceBonus !== null
-      ? nonNegVnd(safeMoney(pay.attendanceBonus))
-      : nonNegVnd(safeMoney(inputs?.attendanceBonus));
+      ? nonNegVnd(safeMoney(pay.attendanceBonus), minorUnits)
+      : nonNegVnd(safeMoney(inputs?.attendanceBonus), minorUnits);
 
   let perDayAllowance = money('0');
   if (Array.isArray(inputs?.allowances)) {
@@ -523,7 +545,7 @@ function extractLineComponents(line: {
         const obj = parseJsonObject(rawA);
         const label = typeof obj?.label === 'string' ? obj.label : '';
         const list = paidByLabel.get(label) ?? [];
-        list.push(nonNegVnd(safeMoney(obj?.paid)));
+        list.push(nonNegVnd(safeMoney(obj?.paid), minorUnits));
         paidByLabel.set(label, list);
       }
     }
@@ -532,7 +554,7 @@ function extractLineComponents(line: {
       if (obj?.calcBasis === 'per_worked_day') {
         const label = typeof obj.label === 'string' ? obj.label : '';
         const queue = paidByLabel.get(label);
-        const paid = queue && queue.length > 0 ? queue.shift()! : nonNegVnd(safeMoney(obj.amount));
+        const paid = queue && queue.length > 0 ? queue.shift()! : nonNegVnd(safeMoney(obj.amount), minorUnits);
         perDayAllowance = perDayAllowance.plus(paid);
       }
     }
@@ -540,22 +562,22 @@ function extractLineComponents(line: {
 
   return {
     employeeId: line.employee_id,
-    grossVnd: toMoney(gross),
-    employerBhxhVnd: toMoney(bhxh),
-    employerBhytVnd: toMoney(bhyt),
-    employerBhtnVnd: toMoney(bhtn),
-    employerUnionVnd: toMoney(unionFee),
-    overtimeVnd: toMoney(overtime),
-    attendanceBonusVnd: toMoney(attendanceBonus),
-    perDayAllowanceVnd: toMoney(perDayAllowance),
-    netVnd: toMoney(net),
-    employerCostVnd: toMoney(employerCost),
+    grossVnd: formatBranchMoney(gross, minorUnits),
+    employerBhxhVnd: formatBranchMoney(bhxh, minorUnits),
+    employerBhytVnd: formatBranchMoney(bhyt, minorUnits),
+    employerBhtnVnd: formatBranchMoney(bhtn, minorUnits),
+    employerUnionVnd: formatBranchMoney(unionFee, minorUnits),
+    overtimeVnd: formatBranchMoney(overtime, minorUnits),
+    attendanceBonusVnd: formatBranchMoney(attendanceBonus, minorUnits),
+    perDayAllowanceVnd: formatBranchMoney(perDayAllowance, minorUnits),
+    netVnd: formatBranchMoney(net, minorUnits),
+    employerCostVnd: formatBranchMoney(employerCost, minorUnits),
   };
 }
 
 async function computeLiveRunBranchAllocation(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
-  run: { id: string; legal_entity_id: string; month: string },
+  run: { id: string; legal_entity_id: string; month: string; currency?: string },
 ): Promise<{
   hasBranches: boolean;
   locationsById: Map<string, { id: string; code: string; name: string }>;
@@ -564,7 +586,7 @@ async function computeLiveRunBranchAllocation(
   const start = monthStart(run.month);
   const end = monthEnd(run.month);
 
-  const [locationRows, payLines] = await Promise.all([
+  const [locationRows, payLines, runCurrencyRow] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_hr.work_location')
       .select(['id', 'code', 'name', 'archived_at'])
@@ -592,7 +614,16 @@ async function computeLiveRunBranchAllocation(
       .where('status', '=', 'calculated')
       .orderBy('employee_id', 'asc')
       .execute(),
+    run.currency !== undefined
+      ? Promise.resolve({ currency: run.currency })
+      : ctx.trx
+          .selectFrom('ludy_hr.payroll_run')
+          .select('currency')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', run.id)
+          .executeTakeFirst(),
   ]);
+  const runMinorUnits = payrollCurrencyMinorUnits(runCurrencyRow?.currency ?? 'VND');
 
   const activeLocations = locationRows.filter((l) => l.archived_at === null);
   const locationsById = new Map(
@@ -713,7 +744,7 @@ async function computeLiveRunBranchAllocation(
   }
 
   const lineInputs: BranchCostLineInput[] = payLines.map((line) => {
-    const components = extractLineComponents(line);
+    const components = extractLineComponents(line, runMinorUnits);
     const actual = actualHoursByEmp.get(line.employee_id);
     const scheduled = shiftHoursByEmp.get(line.employee_id);
     const hoursByLocation =
@@ -732,7 +763,7 @@ async function computeLiveRunBranchAllocation(
   return {
     hasBranches: true,
     locationsById,
-    allocation: computeBranchAllocationPure(lineInputs),
+    allocation: computeBranchAllocationPure(lineInputs, runMinorUnits),
   };
 }
 

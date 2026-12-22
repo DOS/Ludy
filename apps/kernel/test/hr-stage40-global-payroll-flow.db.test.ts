@@ -51,8 +51,20 @@ import {
   SubjectVault,
   parseVaultKey,
 } from '@ludy/kernel-runtime';
+import {
+  calculatePerWorkedDayAllowance,
+  calculateThirteenthMonthSalary,
+  evaluateAttendanceBonusPolicy,
+  money,
+} from '@ludy/l10n-vn';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
-import { hrCommands, hrQueries, type HrGlobalPayrollBriefSourceData } from '@ludy/mod-hr';
+import {
+  computeBranchAllocationPure,
+  computeOffboardingSettlementFromData,
+  hrCommands,
+  hrQueries,
+  type HrGlobalPayrollBriefSourceData,
+} from '@ludy/mod-hr';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { generateHrGlobalPayrollBrief, hrGlobalPayrollAi } from '../src/hr-global-payroll-ai.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
@@ -513,6 +525,18 @@ suite('HR Stage 40 S40-2 Global payroll engines, multi-currency GL, PDF, CSV, Ly
       o.query(o.member, 'hr.self.payslip.pdf', { lineId: emp2OctLine.id }),
     ).rejects.toMatchObject({ status: 404 });
 
+    // bankFileSummary recognizes international SWIFT bank codes cleanly on Global runs.
+    const bankSummary = await o.query<{
+      totalPayablePeople: number;
+      missingAccountCount: number;
+      missingBankCount: number;
+      byBank: Array<{ bankCode: string; count: number }>;
+    }>(o.owner, 'hr.payroll.bank_file.summary', { runId: octRun.runId });
+    expect(bankSummary.totalPayablePeople).toBe(2);
+    expect(bankSummary.missingAccountCount).toBe(0);
+    expect(bankSummary.missingBankCount).toBe(0);
+    expect(bankSummary.byBank.map((b) => b.bankCode).sort()).toEqual(['CHASUS33', 'NWBKGB2L']);
+
     // Generic CSV bank payout export: requires fresh MFA (403 without), neutralizes formula injection, audits before decrypt with zero PII.
     await expect(
       o.query(o.owner, 'hr.payroll.bank_file.exportCsv', { runId: octRun.runId }, asUser(o.owner)),
@@ -852,5 +876,126 @@ suite('HR Stage 40 S40-2 Global payroll engines, multi-currency GL, PDF, CSV, Ly
     expect(vnForecast.currency).toBe('VND');
     expect(vnForecast.localizationPack).toBe('vn');
     expect(Number(vnForecast.totals.totalEmployerBurdenVnd)).toBeGreaterThan(0);
+  });
+
+  it('preserves USD minor-unit cents across 13th-month, per-worked-day allowances, attendance bonus, offboarding settlement, branch allocation, and skips BHXH leave on Global run approval', async () => {
+    // 1. USD 13th-month salary preserves cents (5000 * 7 / 12 = 2916.67, not 2917).
+    const thirteenthUsd = calculateThirteenthMonthSalary({
+      baseWage: '5000.00',
+      workedMonths: 7,
+      minorUnits: 2,
+    });
+    expect(thirteenthUsd.amount).toBe('2916.67');
+
+    // 2. USD per-worked-day allowance (7 * 21.5 = 150.50) & attendance bonus (50.50) preserve cents.
+    const perDayUsd = calculatePerWorkedDayAllowance({
+      code: 'other',
+      dailyRate: '7.00',
+      workedDays: '21.5',
+      month: '2026-10',
+      minorUnits: 2,
+    });
+    expect(perDayUsd.amount).toBe('150.50');
+
+    const bonusUsd = evaluateAttendanceBonusPolicy(
+      {
+        bonusAmount: '50.50',
+        maxLateCount: 1,
+        maxEarlyLeaveCount: 1,
+        maxUnpaidLeaveDays: '0',
+        minWorkedDays: '20',
+        allowMissingCheckout: false,
+        minorUnits: 2,
+      },
+      {
+        lateCount: 0,
+        earlyLeaveCount: 0,
+        unpaidLeaveDays: '0',
+        workedDays: '22',
+        missingCheckoutCount: 0,
+      },
+    );
+    expect(bonusUsd.qualified).toBe(true);
+    expect(bonusUsd.awardedAmount).toBe('50.50');
+
+    // 3. Global offboarding settlement preserves USD cents (5000/26 * 5 = 961.54) and skips VN severance formula.
+    const globalSettlement = computeOffboardingSettlementFromData({
+      termsAsc: [{ effective_from: '2024-01-01', base_wage: '5000.00' }],
+      leaveRows: [{ month: '2026-01', kind: 'annual_leave', days: '7', approved: true }],
+      payLines: [],
+      endedOn: '2026-12-31',
+      today: '2026-12-31',
+      localizationPack: 'global',
+      minorUnits: 2,
+    });
+    expect(globalSettlement.unusedLeaveDays).toBe('5');
+    expect(globalSettlement.estimatedLeavePayoutAmount).toBe('961.54');
+    expect(globalSettlement.severanceEligible).toBe(false);
+    expect(globalSettlement.severanceReason).toBe('not_applicable');
+    expect(globalSettlement.severanceAmount).toBe('0');
+
+    // 4. USD branch cost allocation splits cents with exact 0 drift.
+    const branchAlloc = computeBranchAllocationPure(
+      [
+        {
+          employeeId: 'emp-usd-1',
+          homeLocationId: 'loc-a',
+          grossVnd: '100.01',
+          employerBhxhVnd: '0',
+          employerBhytVnd: '0',
+          employerBhtnVnd: '0',
+          employerUnionVnd: '0',
+          overtimeVnd: '0',
+          attendanceBonusVnd: '0',
+          perDayAllowanceVnd: '0',
+          netVnd: '100.01',
+          employerCostVnd: '100.01',
+          hoursByLocation: new Map([
+            ['loc-a', money('1')],
+            ['loc-b', money('2')],
+          ]),
+        },
+      ],
+      2,
+    );
+    expect(branchAlloc.runEmployerCostVnd).toBe('100.01');
+    expect(branchAlloc.reconciliationDriftVnd).toBe('0');
+    const bucketSum = branchAlloc.buckets.reduce(
+      (acc, b) => acc.plus(money(b.employerCostVnd)),
+      money('0'),
+    );
+    expect(bucketSum.toFixed(2)).toBe('100.01');
+
+    // 5. Approved sickness_bhxh leave entry on a Global employee does not block Global run calculation or approval.
+    const o = await setupOrg(
+      'us-sick-leave',
+      { countryCode: 'US', localizationPack: 'global', baseCurrency: 'USD' },
+      'us_gaap',
+    );
+    const emp = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'Global Sick Leave Tester',
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        baseWage: '5000.00',
+        region: 'I',
+      },
+    });
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_leave_entry (org_id, employee_id, month, kind, days, approved, created_by)
+       VALUES ($1, $2, '2026-10', 'sickness_bhxh', 2, true, $3)`,
+      [o.orgId, emp.employeeId, o.owner],
+    );
+    const run = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', { month: '2026-10' });
+    const sheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: run.runId });
+    expect(sheet.lines[0]?.status).toBe('calculated');
+    await expect(
+      o.exec(o.owner, 'hr.payroll.run.approve', {
+        runId: run.runId,
+        fingerprint: sheet.fingerprint,
+        acceptFlags: true,
+      }),
+    ).resolves.toBeDefined();
   });
 });
