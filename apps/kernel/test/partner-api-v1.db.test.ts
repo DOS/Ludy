@@ -536,14 +536,14 @@ suite('Accounting Partner Connect Slice 2 /partner/v1/* product flow (#11760, AD
 
     // Approve both partner proposals as the human owner via /api/rpc/proposal/approve
     const ownerHeaders = { ...(await asBrowser('owner')), 'x-ludy-org': orgSlug };
-    const approveJournalRes = await fetch(`${base}/api/rpc/proposal/approve`, {
+    const approveJournalRes = await fetch(`${base}/api/rpc/inbox/approve`, {
       method: 'POST',
       headers: ownerHeaders,
       body: JSON.stringify({ json: { id: journalPropDto.proposal.id, revision: 1, idempotencyKey: randomUUID() } }),
     });
     expect(approveJournalRes.status).toBe(200);
 
-    const approveReconRes = await fetch(`${base}/api/rpc/proposal/approve`, {
+    const approveReconRes = await fetch(`${base}/api/rpc/inbox/approve`, {
       method: 'POST',
       headers: ownerHeaders,
       body: JSON.stringify({ json: { id: reconPropDto.proposal.id, revision: 1, idempotencyKey: randomUUID() } }),
