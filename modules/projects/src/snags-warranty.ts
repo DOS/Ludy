@@ -67,6 +67,7 @@ import {
   formatCostDecimalOutput,
   loadProject,
   memberProfilesMap,
+  normalizeExpenseAmountInput,
   ownerDisplayName,
   userOf,
   type MemberProfile,
@@ -1478,7 +1479,7 @@ export const projectSnagDispatchWorkOrder = defineCommand({
     ]
       .filter((s): s is string => s !== null && s.length > 0)
       .join('\n\n');
-    const agreedAmount = money(input.agreedAmount).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2);
+    const agreedAmount = normalizeExpenseAmountInput(input.agreedAmount);
     const dueOn = input.dueOn ?? (existing.due_on !== null ? toDateString(existing.due_on) : null);
 
     const insertedWo = await ctx.trx
@@ -2227,10 +2228,13 @@ export const projectWarrantyRequestRetentionRelease = defineCommand({
       existing.retention_currency !== 'VND' && appliedRate !== null
         ? ` [FX ${originalAmount} ${existing.retention_currency} x ${appliedRate}]`
         : '';
-    const rawDescription =
-      input.description ??
-      `Giải tỏa tiền giữ lại bảo hành ${existing.code} (${project.name}): ${existing.title}${fxNote}`;
-    const description = sliceUtf16Safe(rawDescription, 300);
+    const baseDescription =
+      normalizeOptionalText(input.description) ??
+      `Giải tỏa tiền giữ lại bảo hành ${existing.code} (${project.name}): ${existing.title}`;
+    const maxBaseLen = Math.max(0, 300 - fxNote.length);
+    const description = fxNote
+      ? `${sliceUtf16Safe(baseDescription, maxBaseLen)}${fxNote}`.slice(0, 300)
+      : sliceUtf16Safe(baseDescription, 300);
 
     const proposalRes = await ctx.run<{ proposalId: string }>('kernel.proposal.request', {
       command: JOURNAL_VOUCHER_COMMAND,
@@ -2564,7 +2568,10 @@ export const projectWarrantySpawnMaintenanceTask = defineCommand({
     let nextDue: string | null;
     if (existing.maintenance_cadence !== 'none') {
       const advanced = advanceMaintenanceDate(baseDateOn, existing.maintenance_cadence);
-      nextDue = currentNextDue !== null && advanced < currentNextDue ? currentNextDue : advanced;
+      nextDue =
+        advanced !== null && currentNextDue !== null && advanced < currentNextDue
+          ? currentNextDue
+          : (advanced ?? currentNextDue);
     } else {
       nextDue = currentNextDue;
     }

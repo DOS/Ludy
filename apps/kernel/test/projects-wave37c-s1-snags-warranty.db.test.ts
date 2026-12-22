@@ -442,12 +442,19 @@ suite('Wave 37C Slice 1 (#11829): Snag Lists, Warranties, Retention Holdback, Po
         snagId: created2.snag.id,
         vendorName: 'Đội thi công nhôm kính Hùng Phát',
         vendorKind: 'company',
-        agreedAmount: '1500000',
+        agreedAmount: '1500000.1250',
         vatRate: 'KCT',
       }),
     );
     expect(dispatched.workOrderId).toBeTruthy();
     expect(dispatched.snag.linkedWorkOrderId).toBe(dispatched.workOrderId);
+    const woRow = await admin((c) =>
+      c.query<{ agreed_amount: string }>(
+        `SELECT agreed_amount::text AS agreed_amount FROM ludy_projects.project_work_order WHERE org_id = $1 AND id = $2`,
+        [orgId, dispatched.workOrderId],
+      ),
+    );
+    expect(woRow.rows[0]?.agreed_amount).toBe('1500000.1250');
 
     // Duplicate work order dispatch refused
     await expectErrorCode(
@@ -796,7 +803,39 @@ suite('Wave 37C Slice 1 (#11829): Snag Lists, Warranties, Retention Holdback, Po
       'PROJECT_WARRANTY_RETENTION_LOCKED',
     );
 
-    // Create & delete a 3rd warranty
+    // Non-VND (USD) retention release preserves [FX amount x rate] suffix even with a long custom description
+    const warUsd = zProjectWarrantyMutateResult.parse(
+      await exec<ProjectWarrantyMutateResult>(owner, 'projects.warranty.create', {
+        projectId,
+        title: 'Bảo hành thiết bị nhập khẩu USD',
+        warrantyStartOn: startOn,
+        warrantyEndOn: isoDayOffset(150),
+        retentionAmount: '1000',
+        retentionCurrency: 'USD',
+        retentionReleaseDueOn: isoDayOffset(90),
+      }),
+    );
+    const usdRelease = zProjectWarrantyRequestRetentionReleaseResult.parse(
+      await exec<ProjectWarrantyRequestRetentionReleaseResult>(owner, 'projects.warranty.request_retention_release', {
+        projectId,
+        warrantyId: warUsd.warranty.id,
+        exchangeRate: '25000',
+        voucherDate: isoDayOffset(0),
+        description: `Giải tỏa tiền giữ lại bảo hành thiết bị nhập khẩu ${'X'.repeat(260)}`,
+      }),
+    );
+    expect(usdRelease.vndAmount).toBe('25000000');
+    expect(usdRelease.exchangeRate).toBe('25000');
+    const usdPropRow = await admin((c) =>
+      c.query<{ description: string }>(
+        `SELECT payload->>'description' AS description FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`,
+        [orgId, usdRelease.proposalId],
+      ),
+    );
+    expect(usdPropRow.rows[0]?.description.length).toBeLessThanOrEqual(300);
+    expect(usdPropRow.rows[0]?.description).toContain('[FX 1000.0000 USD x 25000]');
+
+    // Create & delete a 4th warranty
     const war3 = zProjectWarrantyMutateResult.parse(
       await exec<ProjectWarrantyMutateResult>(owner, 'projects.warranty.create', {
         projectId,
