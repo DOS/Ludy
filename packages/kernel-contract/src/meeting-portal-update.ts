@@ -3,7 +3,7 @@
 // Pure schemas + deterministic formatter (works 100% with AI off from published minutes, decisions, and accepted action items only).
 import { z } from 'zod';
 import { plainLine, plainText } from './plain-line.ts';
-import { zId } from './schemas.ts';
+import { isCalendarDate, zId } from './schemas.ts';
 
 export const MEETING_PORTAL_UPDATE_TITLE_MAX = 200;
 export const MEETING_PORTAL_UPDATE_BODY_MAX = 4000;
@@ -76,16 +76,22 @@ export const zMeetingPortalUpdateAiInfo = z.strictObject({
 });
 export type MeetingPortalUpdateAiInfo = z.infer<typeof zMeetingPortalUpdateAiInfo>;
 
+// A day that exists: the shape alone would take 2026-02-31 (#11591).
+const zPortalDay = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/u)
+  .refine(isCalendarDate, 'YYYY-MM-DD calendar date');
+
 export const zMeetingPortalUpdateAcceptedItem = z.strictObject({
   id: zId,
   title: z.string().max(300),
-  whenDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/u).nullable(),
+  whenDate: zPortalDay.nullable(),
 });
 export type MeetingPortalUpdateAcceptedItem = z.infer<typeof zMeetingPortalUpdateAcceptedItem>;
 
 export const zMeetingPortalUpdateMinutes = z.strictObject({
   title: z.string().max(300),
-  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/u),
+  date: zPortalDay,
   language: z.enum(['vi', 'en']),
   summary: z.string().max(8000),
   decisions: z.array(z.string().max(500)).max(MEETING_PORTAL_UPDATE_DECISIONS_MAX),
@@ -129,38 +135,167 @@ export interface DeterministicPortalUpdateDraftInput {
 
 // A way to reach someone (an address, a link, a long run of digits such as a phone number) or an amount (a figure with a currency, a percent or a scale word): a line that holds one is not copied into text a customer
 // reads, because minutes of an internal meeting carry prices, discounts and contacts that were agreed for someone else. A line the team means to share is written in by the person, who sees what was left out.
+// Some JavaScript engines (Hermes) refuse Unicode property classes and lookbehind, so the patterns below use neither (#11591): a word edge is "the start, or a character that is not a letter", taken into the match.
+// LETTER is Latin (Vietnamese included), Greek and Cyrillic. A letter of another script counts as an edge, so an amount glued to one is caught, not missed.
+const LETTER = 'a-z\\u00aa\\u00b5\\u00ba\\u00c0-\\u00d6\\u00d8-\\u00f6\\u00f8-\\u02af\\u0370-\\u0373\\u0376-\\u037d\\u037f-\\u0481\\u048a-\\u052f\\u1e00-\\u1fff';
+// The last character of a host name before its ending: a letter or a digit of any script, or a hyphen.
+const HOST_CHAR = `${LETTER}0-9\\-\\u0530-\\u1dff\\u2c00-\\u2dff\\u3040-\\ud7ff\\uf900-\\ufdff\\ufe70-\\ufefe\\u{10000}-\\u{1efff}\\u{20000}-\\u{3ffff}`;
+const WORD_START = `(?:^|[^${LETTER}])`;
+const WORD_END = `(?![${LETTER}])`;
 const NUMBER_WORD = '(?:một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười|mấy|vài|nhiều|one|two|three|four|five|six|seven|eight|nine|ten)';
 const CONTACT_OR_AMOUNT = new RegExp(
   [
     '@',
     'https?:\\/\\/',
     'www\\.',
-    '[\\p{L}\\p{N}-]+\\.(?:com|vn|net|org|io|app|ly|me|co)(?![\\p{L}])',
+    `[${HOST_CHAR}]\\.(?:com|vn|net|org|io|app|ly|me|co)${WORD_END}`,
     '\\d{6,}',
     '\\d(?:[ .\\-]?\\d){6,}',
     '\\d{1,3}(?:[.,]\\d{3})+(?!\\d)',
     '[$€₫]\\s*\\d',
-    '(?<![\\p{L}])(?:usd|eur|vnd|vnđ)\\s*\\d',
-    '\\d\\s*(?:%|đồng(?!\\s+ý)|dong|đ|₫|vnd|vnđ|usd|eur|k|tr|triệu|tỷ|tỉ|nghìn|ngàn|trăm|million|billion|thousand|bn|đô|dollars?|euro)(?![\\p{L}])',
-    '(?<![\\p{L}])phần\\s+trăm(?![\\p{L}])',
-    '(?<![\\p{L}])(?:nghìn|ngàn|million|billion|thousand)(?![\\p{L}])',
-    `(?<![\\p{L}])${NUMBER_WORD}\\s+(?:triệu|tỷ|tỉ|trăm)(?![\\p{L}])`,
+    `${WORD_START}(?:usd|eur|vnd|vnđ)\\s*\\d`,
+    `\\d\\s*(?:%|đồng(?!\\s+ý)|dong|đ|₫|vnd|vnđ|usd|eur|k|tr|triệu|tỷ|tỉ|nghìn|ngàn|trăm|million|billion|thousand|bn|đô|dollars?|euro)${WORD_END}`,
+    `${WORD_START}phần\\s+trăm${WORD_END}`,
+    `${WORD_START}(?:nghìn|ngàn|million|billion|thousand)${WORD_END}`,
+    `${WORD_START}${NUMBER_WORD}\\s+(?:triệu|tỷ|tỉ|trăm)${WORD_END}`,
   ].join('|'),
   'iu',
 );
-// A date such as 20.10.2026, 15-10-2026 or 2026-10-15 is a date, not a phone number.
-const DOTTED_DATE = /(?<![\p{N}])(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[./-]\d{1,2}[./-]\d{2,4})(?![\p{N}])/gu;
 
-function holdsContactOrAmount(text: string): boolean {
-  return CONTACT_OR_AMOUNT.test(text.normalize('NFC').replace(DOTTED_DATE, ' '));
+// Characters a reader does not see: controls (the ones that are white space stay), format and bidi characters, fillers, variation selectors, tag characters and, under the u flag, a surrogate without its pair.
+const UNSEEN_CHARS = new RegExp(
+  '[\\u0000-\\u0008\\u000e-\\u001f\\u007f-\\u0084\\u0086-\\u009f\\u00ad\\u034f\\u0600-\\u0605\\u061c\\u06dd\\u070f\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u202a-\\u202e' +
+    '\\u2060-\\u206f\\u2800\\u3164\\ud800-\\udfff\\ufe00-\\ufe0f\\ufeff\\uffa0\\ufff0-\\ufffb\\u{1bca0}-\\u{1bca3}\\u{1d173}-\\u{1d17a}\\u{e0000}-\\u{e0fff}]',
+  'gu',
+);
+// A mark drawn over or around a digit (a keycap, a strike) leaves the digit readable.
+const DIGIT_MARKS = new RegExp('(\\d)[\\u0300-\\u036f\\u20d0-\\u20f0]+', 'gu');
+
+// Digits joined by dots, slashes or hyphens, read as one token: 09.12.20.12.34 is a phone number, not the date 09.12.20 with something after it.
+const DIGIT_RUN = /\d+(?:[./-]\d+)+/gu;
+
+// A year a meeting would name. A number such as 09.12.3456 is not read as a day in the year 3456.
+function isPlausibleDay(year: string, month: string, day: string): boolean {
+  const fullYear = year.length === 2 ? `20${year}` : year;
+  if (fullYear < '1900' || fullYear > '2199') return false;
+  return isCalendarDate(`${fullYear}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`);
 }
 
+// A date such as 20.10.2026, 15-10-2026, 10-15-2026 or 2026-10-15.
+function isDateToken(token: string): boolean {
+  const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})$/u.exec(token);
+  if (iso) return isPlausibleDay(iso[1] ?? '', iso[2] ?? '', iso[3] ?? '');
+  const local = /^(\d{1,2})[./-](\d{1,2})[./-](\d{4}|\d{2})$/u.exec(token);
+  if (!local) return false;
+  const [first, second, year] = [local[1] ?? '', local[2] ?? '', local[3] ?? ''];
+  return isPlausibleDay(year, second, first) || isPlausibleDay(year, first, second);
+}
+
+// Two dates joined by a hyphen, the first one with or without its year: 15.10-20.10.2026.
+function isDateRangeToken(token: string): boolean {
+  const range = /^(\d{1,2}[./]\d{1,2})([./](?:\d{4}|\d{2}))?-(\d{1,2}[./]\d{1,2}([./](?:\d{4}|\d{2})))$/u.exec(token);
+  if (!range) return false;
+  const [start, startYear, end, endYear] = [range[1] ?? '', range[2], range[3] ?? '', range[4] ?? ''];
+  return isDateToken(`${start}${startYear ?? endYear}`) && isDateToken(end);
+}
+
+// A real date is a date, not a phone number.
+function withoutDates(text: string): string {
+  return text.replace(DIGIT_RUN, (token) => (isDateToken(token) || isDateRangeToken(token) ? ' ' : token));
+}
+
+function holdsContactOrAmount(text: string): boolean {
+  const seen = text.replace(UNSEEN_CHARS, '');
+  // Both forms are read: the compatibility form finds fullwidth digits and letters, but it can also glue letters to a unit (USD followed by a trade mark sign), which the canonical form still shows.
+  return (['NFC', 'NFKC'] as const).some((form) => CONTACT_OR_AMOUNT.test(withoutDates(seen.normalize(form).replace(DIGIT_MARKS, '$1'))));
+}
+
+// The most of one title, decision or item that is read (UTF-16 units). A longer one was not read to its end, so it is left out.
+const RAW_LINE_MAX = 4000;
+
+// One line a customer may read, or null when it is not for them. The filter reads the text as it was written, before any cut could hide half of an amount (#7249), and the plain line made from it, where a control
+// character became a space.
+function shareableLine(raw: string, max: number): string | null {
+  if (raw.length > RAW_LINE_MAX) return null;
+  const line = plainLine(raw, RAW_LINE_MAX);
+  if (line === '') return '';
+  return holdsContactOrAmount(raw) || holdsContactOrAmount(line) ? null : cutText(line, max);
+}
+
+function isRegionalIndicator(code: number): boolean {
+  return code >= 0x1f1e6 && code <= 0x1f1ff;
+}
+
+// A character drawn on the one before it: a combining mark, a joiner, a variation selector, a skin tone or an emoji tag.
+function extendsCluster(code: number): boolean {
+  return (
+    (code >= 0x0300 && code <= 0x036f) ||
+    (code >= 0x0483 && code <= 0x0489) ||
+    (code >= 0x1ab0 && code <= 0x1aff) ||
+    (code >= 0x1dc0 && code <= 0x1dff) ||
+    code === 0x200d ||
+    (code >= 0x20d0 && code <= 0x20ff) ||
+    (code >= 0xfe00 && code <= 0xfe0f) ||
+    (code >= 0xfe20 && code <= 0xfe2f) ||
+    (code >= 0x1f3fb && code <= 0x1f3ff) ||
+    (code >= 0xe0020 && code <= 0xe007f) ||
+    (code >= 0xe0100 && code <= 0xe01ef)
+  );
+}
+
+// Cuts at `max` UTF-16 units, what the schemas count, and never inside a character a reader sees as one: a letter keeps its marks and an emoji its parts.
+function cutText(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const kept: string[] = [];
+  let units = 0;
+  let next = 0;
+  for (const point of text) {
+    next = point.codePointAt(0) ?? 0;
+    if (units + point.length > max) break;
+    kept.push(point);
+    units += point.length;
+  }
+  const codeAt = (index: number): number => kept[index]?.codePointAt(0) ?? 0;
+  let end = kept.length;
+  while (end > 0) {
+    let flags = 0;
+    if (isRegionalIndicator(next)) while (flags < end && isRegionalIndicator(codeAt(end - 1 - flags))) flags += 1;
+    if (!extendsCluster(next) && codeAt(end - 1) !== 0x200d && flags % 2 === 0) break;
+    end -= 1;
+    next = codeAt(end);
+  }
+  // One character with more marks than the limit has no good cut: keep whole code points.
+  return kept.slice(0, end === 0 ? kept.length : end).join('').trim();
+}
+
+// The day as the reader writes it, or nothing when it is not a real day: an impossible date, or other text in its place, is not shown to a customer.
 function formatDayDisplay(date: string, language: 'vi' | 'en'): string {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(date);
-  if (!m) return plainLine(date, 20);
-  const [, year, month, day] = m as unknown as [string, string, string, string];
-  if (language === 'vi') return `${day}/${month}/${year}`;
-  return date;
+  if (!isCalendarDate(date)) return '';
+  if (language === 'en') return date;
+  const [year, month, day] = date.split('-');
+  return `${day}/${month}/${year}`;
+}
+
+// Reads that never throw: a getter or a proxy that does reads as a missing value.
+function readField(source: unknown, key: string | number): unknown {
+  try {
+    return typeof source === 'object' && source !== null ? (source as Record<string | number, unknown>)[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function readText(source: unknown, key: string | number): string {
+  const value = readField(source, key);
+  return typeof value === 'string' ? value : '';
+}
+
+function readLength(source: unknown, max: number): number {
+  try {
+    return Array.isArray(source) ? Math.min(source.length, max) : 0;
+  } catch {
+    return 0;
+  }
 }
 
 /**
@@ -170,69 +305,63 @@ function formatDayDisplay(date: string, language: 'vi' | 'en'): string {
 export function buildDeterministicPortalUpdateDraft(
   input: DeterministicPortalUpdateDraftInput,
 ): MeetingPortalUpdateDraftContent {
-  const lang = input.language;
-  // The filter reads the whole title: a cut at 140 characters could land inside an amount or a contact and hide it from the filter (#7249).
-  const fullTitle = plainLine(input.meetingTitle, 300);
-  const cleanTitle = [...fullTitle].slice(0, 140).join('').trim();
-  const dateDisplay = formatDayDisplay(input.meetingDate, lang);
+  const lang = readField(input, 'language') === 'en' ? 'en' : 'vi';
+  const dateDisplay = formatDayDisplay(readText(input, 'meetingDate'), lang);
 
   // The meeting title is text a customer reads in the heading, so it passes the same filter as the lines (#7249): one that holds a contact or an amount gives the neutral heading and is reported.
-  const titleLeftOut = fullTitle !== '' && holdsContactOrAmount(fullTitle);
-  const headingTitle = titleLeftOut ? '' : cleanTitle;
+  const sharedTitle = shareableLine(readText(input, 'meetingTitle'), 140);
+  const titleLeftOut = sharedTitle === null;
+  const headingTitle = sharedTitle ?? '';
 
-  const rawHeading =
+  const headingText =
     lang === 'vi'
       ? headingTitle
-        ? `Cập nhật sau cuộc họp: ${headingTitle} (${dateDisplay})`
-        : `Cập nhật tiến độ cuộc họp (${dateDisplay})`
+        ? `Cập nhật sau cuộc họp: ${headingTitle}`
+        : 'Cập nhật tiến độ cuộc họp'
       : headingTitle
-        ? `Meeting status update: ${headingTitle} (${dateDisplay})`
-        : `Project meeting update (${dateDisplay})`;
-  const title = plainLine(rawHeading, MEETING_PORTAL_UPDATE_TITLE_MAX);
+        ? `Meeting status update: ${headingTitle}`
+        : 'Project meeting update';
+  const title = cutText(dateDisplay ? `${headingText} (${dateDisplay})` : headingText, MEETING_PORTAL_UPDATE_TITLE_MAX);
 
   const sections: string[] = [];
   // The free-text summary is the team's own account of the talk and is not prefilled (#7194); only what the meeting decided and the accepted items go in, and only when they hold no contact or amount.
-  const summaryLeftOut = plainText(input.summary, 2400).text !== '';
+  const summaryLeftOut = plainText(readText(input, 'summary'), 2400).text !== '';
   let linesLeftOut = 0;
-  const shareable = (text: string): boolean => {
-    if (!holdsContactOrAmount(text)) return true;
-    linesLeftOut += 1;
-    return false;
+  const shareable = (raw: string, max: number): string => {
+    const line = shareableLine(raw, max);
+    if (line === null) linesLeftOut += 1;
+    return line ?? '';
   };
 
-  const decisions = input.decisions
-    .slice(0, MEETING_PORTAL_UPDATE_DECISIONS_MAX)
-    .map((d) => plainLine(d, 300))
-    .filter(Boolean)
-    .filter(shareable);
+  const rawDecisions = readField(input, 'decisions');
+  const decisions: string[] = [];
+  const decisionCount = readLength(rawDecisions, MEETING_PORTAL_UPDATE_DECISIONS_MAX);
+  for (let i = 0; i < decisionCount; i += 1) {
+    const text = shareable(readText(rawDecisions, i), 300);
+    if (text) decisions.push(`- ${text}`);
+  }
   if (decisions.length > 0) {
     const header = lang === 'vi' ? 'Các nội dung đã thống nhất:' : 'Agreed decisions:';
-    sections.push([header, ...decisions.map((d) => `- ${d}`)].join('\n'));
+    sections.push([header, ...decisions].join('\n'));
   }
 
-  const items = input.items
-    .slice(0, MEETING_PORTAL_UPDATE_ITEMS_MAX)
-    .map((item) => {
-      const text = plainLine(item.title, 260);
-      if (!text || !shareable(text)) return '';
-      if (item.whenDate) {
-        const due = formatDayDisplay(item.whenDate, lang);
-        return lang === 'vi' ? `- ${text} (dự kiến ${due})` : `- ${text} (target ${due})`;
-      }
-      return `- ${text}`;
-    })
-    .filter(Boolean);
+  const rawItems = readField(input, 'items');
+  const items: string[] = [];
+  const itemCount = readLength(rawItems, MEETING_PORTAL_UPDATE_ITEMS_MAX);
+  for (let i = 0; i < itemCount; i += 1) {
+    const item = readField(rawItems, i);
+    const text = shareable(readText(item, 'title'), 260);
+    if (!text) continue;
+    const due = formatDayDisplay(readText(item, 'whenDate'), lang);
+    if (due) items.push(lang === 'vi' ? `- ${text} (dự kiến ${due})` : `- ${text} (target ${due})`);
+    else items.push(`- ${text}`);
+  }
   if (items.length > 0) {
     const header = lang === 'vi' ? 'Các bước tiếp theo:' : 'Next deliverables:';
     sections.push([header, ...items].join('\n'));
   }
 
-  const rawBody = sections.join('\n\n').trim();
-  const bodyPoints = [...rawBody];
-  const bodyMd =
-    bodyPoints.length <= MEETING_PORTAL_UPDATE_BODY_MAX
-      ? rawBody
-      : bodyPoints.slice(0, MEETING_PORTAL_UPDATE_BODY_MAX).join('').trim();
+  const bodyMd = cutText(sections.join('\n\n').trim(), MEETING_PORTAL_UPDATE_BODY_MAX);
 
   return { title, bodyMd, leftOut: { summary: summaryLeftOut, ...(titleLeftOut ? { title: true as const } : {}), lines: linesLeftOut } };
 }
