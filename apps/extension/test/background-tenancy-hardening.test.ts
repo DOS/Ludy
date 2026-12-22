@@ -313,7 +313,7 @@ describe('background worker tenancy and runtime hardening (#10822)', () => {
         },
       });
 
-      const reply = await bg.sendAsync(makeStartRequest(`stream-${variant.label}`));
+      const reply = await bg.sendAsync(makeStartRequest(`stream-${variant.label.replace(/\s+/g, '-')}`));
       expect(reply).toEqual({ ok: false, reason: variant.expected });
       expect(bg.getCloseDocumentCalls()).toBe(1);
       expect(bg.sentMessages.filter((m) => m.type === 'capture-start')).toEqual([]);
@@ -396,7 +396,7 @@ describe('background worker tenancy and runtime hardening (#10822)', () => {
         },
       });
 
-      const startPromise = bg.sendAsync(makeStartRequest(`stream-${scenario.name}`));
+      const startPromise = bg.sendAsync(makeStartRequest(`stream-${scenario.name.replace(/\s+/g, '-')}`));
       await meEntered.promise;
       scenario.mutateDuringMe(bg.storageData);
       releaseMe.resolve(makeMeResponse());
