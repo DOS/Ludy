@@ -88,14 +88,14 @@ const SAN_STOCK_WORD_FOLDED = 'san\\b(?!\\s+(?:pham|xuat|nha|bay|van\\s+dong|cho
 // Unambiguous stock-availability or quantity-guarantee phrases (always checked on diacritic-folded text).
 const UNAMBIGUOUS_STOCK_PROMISE_PATTERNS: readonly RegExp[] = [
   new RegExp(
-    `\\b(?:dam\\s+bao|cam\\s+ket|chac\\s+chan|bao\\s+dam|khang\\s+dinh)\\s+${RECIPIENT_GAP_FOLDED}(?:(?:la|rang)\\s+)?(?:van\\s+|se\\s+|luon\\s+)?(?:con\\s+(?:(?:hang|so\\s+luong)\\b|${SAN_STOCK_WORD_FOLDED}|${NON_DURATION_QTY_FOLDED})|(?:co\\s+du|co|du)\\s+(?:(?:hang|so\\s+luong)\\b|${SAN_STOCK_WORD_FOLDED}|${NON_DURATION_QTY_FOLDED}))`,
+    `\\b(?:dam\\s+bao|cam\\s+ket|cam\\s+doan|hua|chac\\s+chan|bao\\s+dam|khang\\s+dinh)\\s+${RECIPIENT_GAP_FOLDED}(?:(?:la|rang)\\s+)?(?:van\\s+|se\\s+|luon\\s+)?(?:con\\s+(?:(?:hang|so\\s+luong)\\b|${SAN_STOCK_WORD_FOLDED}|${NON_DURATION_QTY_FOLDED})|(?:co\\s+du|co|du)\\s+(?:(?:hang|so\\s+luong)\\b|${SAN_STOCK_WORD_FOLDED}|${NON_DURATION_QTY_FOLDED}))`,
     'gi',
   ),
   /\bluon\s+(?:con|co|san|co\s+san|co\s+du)\s+(?:hang|so\s+luong)\b/gi,
   /\bbao\s+con\s+hang\b/gi,
   /\b100%\s*(?:con|co\s+san|co\s+du)\s+hang\b/gi,
   /\b(?:con\s+hang|co\s+hang|co\s+san(?:\s+hang)?|co\s+du\s+hang|san\s+hang|in\s+stock)\s+100%(?![\p{L}\p{N}_])/giu,
-  /\bgiu\s+hang\s+(?:chac\s+chan|dam\s+bao|cam\s+ket)\b/gi,
+  /\bgiu\s+hang\s+(?:chac\s+chan|dam\s+bao|cam\s+ket|cam\s+doan)\b/gi,
   /\b(?:guaranteed|definitely|certainly|always|100%)\s+(?:to\s+be\s+)?in\s+stock\b/gi,
   /\b(?:guarantee|promise|assure)\s+(?:that\s+)?(?:it\s+is\s+|we\s+have\s+)?(?:in\s+stock|stock|availability)\b/gi,
   /\b(?:stock|availability)\s+guaranteed\b/gi,
@@ -105,7 +105,8 @@ const UNAMBIGUOUS_STOCK_PROMISE_PATTERNS: readonly RegExp[] = [
 // "Dạ đảm bảo bên em còn hàng ạ", "Đảm bảo bên em có hàng", "Chắc chắn Cà phê Arabica 500g còn hàng ạ",
 // "We guarantee this coffee is in stock", and reversed "Còn hàng chắc chắn ạ"). `100%` is matched only adjacent
 // to availability phrases above so phrases like "100% nguyên chất, còn hàng" are not falsely flagged.
-const PROMISE_VERB_IN_CLAUSE_RE = /\b(?:dam\s+bao|cam\s+ket|chac\s+chan|bao\s+dam|khang\s+dinh|guaranteed|guarantee|promise|assure|definitely|certainly|always)\b/gi;
+const PROMISE_VERB_IN_CLAUSE_RE =
+  /\b(?:dam\s+bao|cam\s+ket|cam\s+doan|hua|chac\s+chan|bao\s+dam|khang\s+dinh|guaranteed|guarantee|promise|assure|definitely|certainly|always)\b/gi;
 const AVAILABILITY_IN_CLAUSE_RE = new RegExp(
   `\\b(?:con\\s+hang\\b|co\\s+hang\\b|co\\s+${SAN_STOCK_WORD_FOLDED}(?:\\s+hang\\b)?|co\\s+du\\s+hang\\b|san\\s+hang\\b|in\\s+stock\\b|on\\s+hand\\b|con\\s+${NON_DURATION_QTY_FOLDED})`,
   'gi',
@@ -114,11 +115,11 @@ const AVAILABILITY_IN_CLAUSE_RE = new RegExp(
 // Bare "còn" promise without a following noun/number (e.g. "đảm bảo còn ạ", "đảm bảo với anh là còn").
 // Checked with strict diacritic `còn` whenever the body carries Vietnamese diacritics so "chắc chắn con bạn sẽ thích" never triggers.
 const BARE_CON_PROMISE_DIACRITIC_RE = new RegExp(
-  `(?<![\\p{L}\\p{N}_])(?:đảm\\s+bảo|dam\\s+bao|cam\\s+kết|cam\\s+ket|chắc\\s+chắn|chac\\s+chan|bảo\\s+đảm|bao\\s+dam|khẳng\\s+định|khang\\s+dinh)\\s+${RECIPIENT_GAP_DIACRITIC}(?:(?:là|la|rằng|rang)\\s+)?(?:vẫn\\s+|van\\s+|sẽ\\s+|se\\s+|luôn\\s+|luon\\s+)?còn(?![\\p{L}\\p{N}_])`,
+  `(?<![\\p{L}\\p{N}_])(?:đảm\\s+bảo|dam\\s+bao|cam\\s+kết|cam\\s+ket|cam\\s+đoan|cam\\s+doan|hứa|hua|chắc\\s+chắn|chac\\s+chan|bảo\\s+đảm|bao\\s+dam|khẳng\\s+định|khang\\s+dinh)\\s+${RECIPIENT_GAP_DIACRITIC}(?:(?:là|la|rằng|rang)\\s+)?(?:vẫn\\s+|van\\s+|sẽ\\s+|se\\s+|luôn\\s+|luon\\s+)?còn(?![\\p{L}\\p{N}_])`,
   'giu',
 );
 const BARE_CON_PROMISE_FOLDED_RE = new RegExp(
-  `\\b(?:dam\\s+bao|cam\\s+ket|chac\\s+chan|bao\\s+dam|khang\\s+dinh)\\s+${RECIPIENT_GAP_FOLDED}(?:(?:la|rang)\\s+)?(?:van\\s+|se\\s+|luon\\s+)?con\\b`,
+  `\\b(?:dam\\s+bao|cam\\s+ket|cam\\s+doan|hua|chac\\s+chan|bao\\s+dam|khang\\s+dinh)\\s+${RECIPIENT_GAP_FOLDED}(?:(?:la|rang)\\s+)?(?:van\\s+|se\\s+|luon\\s+)?con\\b`,
   'gi',
 );
 
@@ -146,7 +147,10 @@ const SPELLED_NUM_WORD =
   '(?:một|mot|mốt|hai|ba|bốn|bon|tư|tu|năm|nam|lăm|lam|sáu|sau|bảy|bay|tám|tam|chín|chin|mười|muoi|mươi|chục|chuc|trăm|tram|nghìn|nghin|ngàn|ngan|triệu|trieu|tỷ|ty|lẻ|le|linh|rưỡi|ruoi|vài|vai|mấy|may|củ|cu|xị|xi|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million)';
 const SPELLED_MONEY_MAGNITUDE = '(?:nghìn|nghin|ngàn|ngan|triệu|trieu|tỷ|ty|củ|cu|xị|xi|thousand|million)';
 const SPELLED_QTY_UNIT =
-  '(?:cái|cai|chiếc|chiec|hộp|hop|thùng|thung|bộ|bo|túi|tui|chai|lon|gói|goi|cuộn|cuon|kg|g|gam|lít|lit|mét|met|sp|cặp|cap|đôi|doi|set|pcs|units?|items?|bags?|boxes?)';
+  '(?:cái|cai|chiếc|chiec|hộp|hop|thùng|thung|bộ|bó|bo|túi|tui|chai|lon|gói|goi|cuộn|cuon|kg|g|gr|gam|gram|lít|lit|l|ml|mét|met|m|sp|cặp|cap|đôi|doi|set|pcs|pc|units?|items?|bags?|boxes?|kiện|kien|lốc|loc|két|ket|vỉ|vi|tạ|ta|tấn|tan|yến|yen|lạng|lang|bịch|bich|bao|lọ|lo|hũ|hu|ống|ong|tuýp|tuyp|can|bình|binh|thanh|tờ|to|tấm|tam|viên|vien|khay|cây|cay|quyển|quyen|cuốn|cuon|carton|pack|case|pallet|ton|tonne|giỏ|gio|phần|phan|suất|suat|ly|tách|tach)';
+const SPELLED_ORDER_QTY_CUE =
+  '(?:đặt|dat|lấy|lay|mua|order|chốt|chot|nhận\\s+đơn|nhan\\s+don|xác\\s+nhận\\s+đơn|xac\\s+nhan\\s+don|đơn\\s+hàng|don\\s+hang|đơn|don)';
+const SPELLED_ORDER_QTY_FILLER = '(?:\\s+(?:thêm|them|cho|hàng|hang|anh|chị|chi|bạn|ban|em)){0,2}';
 const SPELLED_PRICE_AMOUNT_RE = new RegExp(
   `(?<![\\p{L}\\p{N}_])${SPELLED_PRICE_CUE}\\s+(?:(?:là|la|khoảng|khoang|tầm|tam|chỉ|chi|is|about)\\s+)?${SPELLED_NUM_WORD}(?:\\s+${SPELLED_NUM_WORD}){1,7}(?:\\s+(?:đồng|dong|vnđ|vnd|usd|eur))?(?![\\p{L}\\p{N}_])`,
   'giu',
@@ -164,6 +168,12 @@ const SPELLED_STOCK_AMOUNT_RE = new RegExp(
 // Catches unitless spelled stock counts ("Cốc hiện còn hai mươi ạ", "Cốc còn mười ạ").
 const SPELLED_STOCK_UNITLESS_RE = new RegExp(
   `(?<![\\p{L}\\p{N}_])${SPELLED_STOCK_CUE}\\s+(?:(?:khoảng|khoang|tầm|tam|chỉ|chi|gần|gan|hơn|hon|about)\\s+)?(?:${SPELLED_NUM_WORD}(?:\\s+${SPELLED_NUM_WORD}){1,5}|${SPELLED_NUM_WORD}(?=\\s*(?:(?:ạ|nhé|nha|luôn|thôi)(?![\\p{L}\\p{N}_])|[,;.\\n!?]|$)))(?![\\p{L}\\p{N}_])`,
+  'giu',
+);
+// Catches spelled-out customer order quantities ("đặt hai túi", "dat hai tui", "đặt hai thùng", "mua ba <item>") so a
+// wrong total or wrong unit after a spelled order quantity fails closed instead of matching one unit's price.
+const SPELLED_ORDER_QTY_RE = new RegExp(
+  `(?<![\\p{L}\\p{N}_])${SPELLED_ORDER_QTY_CUE}${SPELLED_ORDER_QTY_FILLER}\\s+${SPELLED_NUM_WORD}(?:\\s+${SPELLED_NUM_WORD}){0,5}(?:\\s+${SPELLED_QTY_UNIT}(?![\\p{L}\\p{N}_])|(?=\\s*${ITEM_SENTINEL}))`,
   'giu',
 );
 
@@ -241,6 +251,10 @@ const DURATION_UNITS_FOLDED = new Set([
   'day', 'days', 'hour', 'hours', 'min', 'mins', 'minute', 'minutes', 'week', 'weeks', 'month', 'months', 'year', 'years',
 ]);
 const DURATION_UNITS = new Set([...DURATION_UNITS_DIACRITIC, ...DURATION_UNITS_FOLDED]);
+const DISTANCE_UNITS = new Set(['km', 'cm', 'mm', 'dm', 'm2', 'm²', 'ha', 'mile', 'miles']);
+const ADDRESS_CUE_BEFORE_RE =
+  /(?<![\p{L}\p{N}_])(?:số\s+nhà|so\s+nha|địa\s+chỉ|dia\s+chi|ngõ|ngo|hẻm|hem|khu|lầu|lau|tầng|tang|phòng|phong|đường|duong|quận|quan|phường|phuong|tại|tai|ở|o)\s*$/iu;
+const STREET_PROPER_NOUN_AFTER_RE = /^\s+\p{Lu}[\p{Ll}\p{M}]+\s+\p{Lu}[\p{Ll}\p{M}]+/u;
 const QUANTITY_UNITS = new Set([
   'cái', 'cai', 'chiếc', 'chiec', 'hộp', 'hop', 'thùng', 'thung', 'bộ', 'bo', 'túi', 'tui',
   'chai', 'lon', 'gói', 'goi', 'cuộn', 'cuon', 'kg', 'g', 'gr', 'gram', 'lít', 'lit', 'l',
@@ -536,9 +550,19 @@ function stripDurationRanges(text: string, items: readonly VerifiedReplyItemSour
 }
 
 function stripNonFigureTokens(text: string, items: readonly VerifiedReplyItemSource[] = []): string {
+  const itemUnitsFolded = new Set(items.map((i) => foldDiacritics(i.unit).trim().toLowerCase()).filter(Boolean));
   const maskUnlessPriceCue = (match: string, offset: number, full: string): string => {
     const before = full.slice(Math.max(0, offset - 32), offset);
     if (PRICE_CONTEXT_BEFORE_RE.test(before)) return match;
+    return maskLengthPreserving(match);
+  };
+  const maskClockTimeUnlessStock = (match: string, offset: number, full: string): string => {
+    // Keep unaccented `<n> gio` when it follows a stock cue ("Coc con 20 gio a") or when an item is sold by `giỏ`.
+    if (/(?<![\p{L}\p{N}_])gio(?![\p{L}\p{N}_])/iu.test(match)) {
+      if (itemUnitsFolded.has('gio')) return match;
+      const before = full.slice(Math.max(0, offset - 32), offset);
+      if (STOCK_CONTEXT_BEFORE_RE.test(before)) return match;
+    }
     return maskLengthPreserving(match);
   };
   return stripDurationRanges(text, items)
@@ -549,7 +573,7 @@ function stripNonFigureTokens(text: string, items: readonly VerifiedReplyItemSou
     .replace(SHORT_DATE_WITH_CUE_RE, maskLengthPreserving)
     .replace(YEAR_WITH_CUE_RE, maskLengthPreserving)
     .replace(CLOCK_TIME_RE, maskLengthPreserving)
-    .replace(VN_CLOCK_TIME_RE, maskLengthPreserving)
+    .replace(VN_CLOCK_TIME_RE, maskClockTimeUnlessStock)
     .replace(CUED_HOTLINE_OR_ACCOUNT_RE, maskUnlessPriceCue)
     .replace(VN_HOTLINE_SHORT_RE, maskUnlessPriceCue)
     .replace(VN_PHONE_RE, maskLengthPreserving)
@@ -799,6 +823,8 @@ function isPositiveStock(item: VerifiedReplyItemSource): boolean {
 
 interface ExtractedFigure {
   raw: string;
+  /** Numeric core without attached unit suffix (e.g. `12.125` for `12.125kg`). */
+  numPart?: string;
   start: number;
   end: number;
   kind: 'price' | 'stock' | 'order_qty' | 'in_stock_claim' | 'bare' | 'unrecognized';
@@ -1097,6 +1123,7 @@ function extractFiguresFromClause(
         }
         out.push({
           raw,
+          numPart,
           start: idx,
           end,
           kind: 'stock',
@@ -1152,9 +1179,11 @@ function extractFiguresFromClause(
       !itemUnits.has(nextWordLower) &&
       !itemUnitsFolded.has(nextWordFolded) &&
       !bareIsLarge &&
-      isDurationUnitWord(nextWordLower, nextWordFolded, clauseHasDiacritics) &&
       !PRICE_CONTEXT_BEFORE_RE.test(before) &&
-      !(STOCK_CONTEXT_BEFORE_RE.test(before) && !clauseHasDiacritics && (nextWordFolded === 'ngay' || nextWordFolded === 'gio'))
+      (DISTANCE_UNITS.has(nextWordLower)
+        ? !STOCK_CONTEXT_BEFORE_RE.test(before)
+        : isDurationUnitWord(nextWordLower, nextWordFolded, clauseHasDiacritics) &&
+          !(STOCK_CONTEXT_BEFORE_RE.test(before) && !clauseHasDiacritics && (nextWordFolded === 'ngay' || nextWordFolded === 'gio')))
     ) {
       continue;
     }
@@ -1241,6 +1270,7 @@ function extractFiguresFromClause(
             : null;
       out.push({
         raw,
+        numPart,
         start: idx,
         end,
         kind: 'stock',
@@ -1261,8 +1291,18 @@ function extractFiguresFromClause(
           return false;
         }
       });
+      if (
+        !thousandsGrouped &&
+        !largeBareNumber &&
+        trailingCurrency === null &&
+        priceExplicitUnit === null &&
+        (ADDRESS_CUE_BEFORE_RE.test(before) || STREET_PROPER_NOUN_AFTER_RE.test(after))
+      ) {
+        continue;
+      }
       out.push({
         raw,
+        numPart,
         start: idx,
         end,
         kind: 'bare',
@@ -1299,9 +1339,16 @@ function extractFiguresFromClause(
     });
   }
 
-  // Catch spelled-out price/stock amounts (cued or uncued money magnitudes like "hai trăm nghìn", plus unitless
-  // multi-word stock counts like "hiện còn hai mươi") so they fail closed.
-  for (const spelledRe of [SPELLED_PRICE_AMOUNT_RE, SPELLED_MONEY_ANYWHERE_RE, SPELLED_STOCK_AMOUNT_RE, SPELLED_STOCK_UNITLESS_RE]) {
+  // Catch spelled-out price/stock/order-qty amounts (cued or uncued money magnitudes like "hai trăm nghìn",
+  // unitless multi-word stock counts like "hiện còn hai mươi", and spelled order quantities like "đặt hai túi")
+  // so they fail closed.
+  for (const spelledRe of [
+    SPELLED_PRICE_AMOUNT_RE,
+    SPELLED_MONEY_ANYWHERE_RE,
+    SPELLED_STOCK_AMOUNT_RE,
+    SPELLED_STOCK_UNITLESS_RE,
+    SPELLED_ORDER_QTY_RE,
+  ]) {
     for (const sp of cleaned.matchAll(spelledRe)) {
       const start = sp.index ?? 0;
       const end = start + sp[0].length;
@@ -1413,9 +1460,9 @@ function figureMatchesTargets(
     if (fig.kind === 'price') {
       return matchesPriceOnItem(item, fig.candidates, fig.explicitCurrency, fig.explicitUnit, orderQtyContext);
     }
-    if (fig.kind === 'stock') return matchesStockOnItem(item, fig.candidates, fig.explicitUnit, fig.raw);
+    if (fig.kind === 'stock') return matchesStockOnItem(item, fig.candidates, fig.explicitUnit, fig.numPart ?? fig.raw);
     return (
-      matchesStockOnItem(item, fig.candidates, fig.explicitUnit, fig.raw) ||
+      matchesStockOnItem(item, fig.candidates, fig.explicitUnit, fig.numPart ?? fig.raw) ||
       matchesPriceOnItem(item, fig.candidates, fig.explicitCurrency, fig.explicitUnit, orderQtyContext)
     );
   };
@@ -1691,10 +1738,12 @@ export function checkReplyItemFigures(
       checkedCount += 1;
       sawFigureSinceLastMention = true;
       // Always enforce the bound order quantity's unit on unitless prices (even when qty === 1 or `isUnitPriceCue`),
-      // while multiplying by `qty` ONLY when the price is NOT an explicit unit-price cue.
+      // while multiplying by `qty` ONLY when the price is NOT an explicit unit-price cue. Fail closed when an explicit
+      // `order_total` appears without a verifiable bound order quantity.
       const matchedOrderQty = orderQtyAppliesTo(clauseOrderQty, figTargets);
       const effectiveOrderQty = matchedOrderQty ? { ...matchedOrderQty, multiply: !fig.isUnitPriceCue } : null;
-      if (figureMatchesTargets(fig, figTargets, effectiveOrderQty)) {
+      const orderTotalMissingQty = fig.nonItemMoneyKind === 'order_total' && matchedOrderQty === null;
+      if (!orderTotalMissingQty && figureMatchesTargets(fig, figTargets, effectiveOrderQty)) {
         matched.push(fig.raw);
       } else if (!seenUnmatched.has(fig.raw)) {
         seenUnmatched.add(fig.raw);

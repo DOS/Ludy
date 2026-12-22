@@ -992,5 +992,35 @@ describe('reply-item-check (#6821)', () => {
     expect(checkReplyItemFigures('Anh đặt 1 thùng Cà phê Arabica 500g 250.000đ ạ.', [COFFEE]).status).toBe('mismatch');
     const setItem: VerifiedReplyItemSource = { ...COFFEE, unit: 'bộ' };
     expect(checkReplyItemFigures('Cà phê Arabica 500g giá 250.000đ/bó ạ.', [setItem]).status).toBe('mismatch');
+
+    // 32. Spelled-out order quantities (accented, unaccented, same-clause, cross-sentence, wrong unit) and unbound
+    // `order_total` fail closed; unaccented `20 gio` stock count is never erased as clock time; attached `12.125kg`
+    // passes; harmless distance (`5 km`) and street numbers (`12 Nguyễn Trãi`) pass; `cam đoan`/`hứa` promises flag.
+    for (const spelledOrderBad of [
+      'Anh đặt hai túi Cà phê Arabica 500g, tổng cộng 250.000đ ạ.',
+      'Anh dat hai tui Ca phe Arabica 500g, tong cong 250.000d a.',
+      'Anh đặt hai túi Cà phê Arabica 500g ạ. Tổng cộng 250.000đ ạ.',
+      'Anh đặt hai thùng Cà phê Arabica 500g giá 250.000đ ạ.',
+      'Cà phê Arabica 500g, tổng cộng 250.000đ ạ.',
+    ]) {
+      expect(checkReplyItemFigures(spelledOrderBad, [COFFEE]).status, spelledOrderBad).toBe('mismatch');
+    }
+
+    expect(checkReplyItemFigures('Coc con 20 gio a', [cupZeroSource]).status).toBe('mismatch');
+    expect(checkReplyItemFigures('Cà phê Arabica 500g hiện còn 12.125kg ạ.', [threeDecimalItem]).status).toBe('verified');
+    expect(
+      checkReplyItemFigures('Cà phê Arabica 500g giá 250.000đ, shop cách 5 km ạ.', [COFFEE]).status,
+    ).toBe('verified');
+    expect(
+      checkReplyItemFigures('Cà phê Arabica 500g giá 250.000đ, shop ở 12 Nguyễn Trãi ạ.', [COFFEE]).status,
+    ).toBe('verified');
+    expect(
+      checkReplyItemFigures('Cà phê Arabica 500g giá 250.000đ, ghé 12 Nguyễn Trãi ạ.', [COFFEE]).status,
+    ).toBe('verified');
+
+    expect(detectStockAvailabilityPromise('Em cam đoan còn hàng ạ')).not.toBeNull();
+    expect(detectStockAvailabilityPromise('Em hứa với anh là còn hàng ạ')).not.toBeNull();
+    expect(detectStockAvailabilityPromise('Em không cam đoan còn hàng ạ')).toBeNull();
+    expect(detectStockAvailabilityPromise('Em không dám hứa còn hàng ạ')).toBeNull();
   });
 });
