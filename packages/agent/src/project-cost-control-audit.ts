@@ -59,7 +59,7 @@ const EM_OR_EN_DASH_RE = /[\u2013\u2014]/;
 const EM_OR_EN_DASH_GLOBAL_RE = /[\u2013\u2014]/g;
 const ASSISTANT_TERM_RE = /\bassistant\b|trợ\s*lý|tro\s*ly/i;
 const COST_CONTROL_AUTONOMOUS_CLAIM_RE =
-  /(?:\b(?:(?:already|automatically)\s+|auto[-\s]?)(?:settled|disbursed|reimbursed|returned|voided|cancelled|booked|posted|approved|linked|bridged|adjusted|updated|created\s+(?:the\s+)?(?:advance|voucher|proposal|return|issue|expense))\b|\b(?:i|vy)\s+(?:have\s+)?(?:(?:already|automatically)\s+)?(?:settled|disbursed|reimbursed|returned|voided|cancelled|booked|posted|approved|linked|adjusted|updated)\b|(?<!không\s)(?<!chưa\s)(?:đã|tự\s*động|đã\s+tự\s*động)\s+(?:hoàn\s+ứng|tạm\s+ứng|thu\s+hồi|hạch\s+toán|ghi\s+sổ|phê\s+duyệt|duyệt\s+đề\s+xuất|hủy\s+phiếu|liên\s+kết\s+tài\s+chính|cập\s+nhật\s+đơn\s+giá|tạo\s+phiếu)|(?<!khong\s)(?<!chua\s)\b(?:da|tu\s*dong|da\s+tu\s*dong)\s+(?:hoan\s+ung|tam\s+ung|thu\s+hoi|hach\s+toan|ghi\s+so|phe\s+duyet|duyet\s+de\s+xuat|huy\s+phieu|lien\s+ket\s+tai\s+chinh|cap\s+nhat\s+don\s+gia|tao\s+phieu)\b)/i;
+  /(?:\b(?:(?:already|automatically)\s+|auto[-\s]?)(?:settled|disbursed|reimbursed|returned|voided|cancelled|booked|posted|approved|linked|bridged|adjusted|updated|created\s+(?:the\s+)?(?:advance|voucher|proposal|return|issue|expense))\b|\b(?:i|vy)\s+(?:(?:have|has)\s+)?(?:(?:already|automatically)\s+)?(?:settled|disbursed|reimbursed|returned|voided|cancelled|booked|posted|approved|linked|bridged|adjusted|updated)\b|\b(?:has|have|was|were)\s+been\s+(?:(?:already|automatically)\s+)?(?:settled|disbursed|reimbursed|returned|voided|cancelled|booked|posted|approved|linked|bridged|adjusted|updated)\b|(?<!không\s)(?<!chưa\s)(?:đã(?:\s+được)?|tự\s*động|đã\s+tự\s*động)\s+(?:hoàn\s+ứng|tạm\s+ứng|thu\s+hồi|hạch\s+toán|ghi\s+sổ|phê\s+duyệt|duyệt\s+đề\s+xuất|hủy\s+phiếu|liên\s+kết\s+tài\s+chính|cập\s+nhật\s+đơn\s+giá|tạo\s+phiếu)|(?<!khong\s)(?<!chua\s)\b(?:da(?:\s+duoc)?|tu\s*dong|da\s+tu\s*dong)\s+(?:hoan\s+ung|tam\s+ung|thu\s+hoi|hach\s+toan|ghi\s+so|phe\s+duyet|duyet\s+de\s+xuat|huy\s+phieu|lien\s+ket\s+tai\s+chinh|cap\s+nhat\s+don\s+gia|tao\s+phieu)\b)/i;
 
 const FOREIGN_CURRENCY_CODE_RE = /\b(VND|USD|EUR|GBP|JPY|SGD|THB|CNY|AUD|CAD|KRW|CHF|HKD)\b/gi;
 const CURRENCY_SYMBOL_CHECKS: ReadonlyArray<{
@@ -761,7 +761,6 @@ function buildAllowedSummaryInput(input: ProjectCostControlAuditAgentInput): {
 
   const safeProject = safeDeterministicText(input.projectName, '');
   if (safeProject) {
-    channels.push(safeProject);
     trustedTexts.push(safeProject);
   }
 
@@ -791,12 +790,10 @@ function buildAllowedSummaryInput(input: ProjectCostControlAuditAgentInput): {
   for (const adv of input.flaggedAdvances.slice(0, PROJECT_COST_CONTROL_AUDIT_PROMPT_ADVANCES_MAX)) {
     const safeRecip = safeDeterministicText(adv.recipientName, '');
     if (safeRecip) {
-      channels.push(safeRecip);
       trustedTexts.push(safeRecip);
     }
     const safePurpose = safeDeterministicText(adv.purpose, '', PROJECT_COST_CONTROL_AUDIT_PURPOSE_MAX);
     if (safePurpose) {
-      channels.push(safePurpose);
       trustedTexts.push(safePurpose);
     }
     figures.push({ label: 'Advance days open', value: adv.daysSinceAdvance });
@@ -814,13 +811,11 @@ function buildAllowedSummaryInput(input: ProjectCostControlAuditAgentInput): {
   for (const mat of input.flaggedMaterials.slice(0, PROJECT_COST_CONTROL_AUDIT_PROMPT_MATERIALS_MAX)) {
     const safeItem = safeDeterministicText(mat.itemName, '');
     if (safeItem) {
-      channels.push(safeItem);
       trustedTexts.push(safeItem);
     }
     if (mat.itemCode) {
       const safeCode = safeDeterministicText(mat.itemCode, '', 64);
       if (safeCode) {
-        channels.push(safeCode);
         trustedTexts.push(safeCode);
       }
     }
@@ -836,12 +831,10 @@ function buildAllowedSummaryInput(input: ProjectCostControlAuditAgentInput): {
   for (const dup of input.duplicatePairs.slice(0, PROJECT_COST_CONTROL_AUDIT_PROMPT_DUPLICATES_MAX)) {
     const safeMat = safeDeterministicText(dup.materialItemName, '');
     if (safeMat) {
-      channels.push(safeMat);
       trustedTexts.push(safeMat);
     }
     const safeExp = safeDeterministicText(dup.expenseTitle, '');
     if (safeExp) {
-      channels.push(safeExp);
       trustedTexts.push(safeExp);
     }
     figures.push({ label: 'Duplicate date diff days', value: dup.dateDiffDays });
@@ -1059,7 +1052,7 @@ export function verifyProjectCostControlAuditOutput(
   const untrustedRemainder = stripTrustedPhrases(joined, trustedTexts);
   if (hasProjectWrittenCountWords(untrustedRemainder)) return null;
 
-  const outside = summaryNumbersOutside(joined, summaryInput);
+  const outside = summaryNumbersOutside(untrustedRemainder, summaryInput);
   if (outside.length > 0) return null;
 
   return {

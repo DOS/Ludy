@@ -143,6 +143,7 @@ const ACTION_KIND_KEYS: Record<
 
 function summarySignature(data: ProjectCostControlSummaryResult): string {
   return [
+    data.locale,
     data.overallRisk,
     data.metrics.openAdvanceAmount,
     data.metrics.materialCostAmount,
@@ -258,9 +259,14 @@ export function ProjectCostControlVyCard({
     runAudit.mutate({ projectId, locale });
   };
 
-  const activeAudit = audit && audit.projectId === projectId ? audit : null;
+  const activeAudit =
+    audit && audit.projectId === projectId && audit.locale === locale ? audit : null;
   const queriedSummary =
-    summaryQuery.data && summaryQuery.data.projectId === projectId ? summaryQuery.data : null;
+    summaryQuery.data &&
+    summaryQuery.data.projectId === projectId &&
+    summaryQuery.data.locale === locale
+      ? summaryQuery.data
+      : null;
   // Live deterministic summary always drives pills, KPIs, and tables so refetches after
   // settlements or edits never freeze behind an older @Vy narrative snapshot.
   const activeData: ProjectCostControlSummaryResult | null = queriedSummary ?? activeAudit;

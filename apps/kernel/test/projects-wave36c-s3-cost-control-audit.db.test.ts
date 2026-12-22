@@ -727,5 +727,57 @@ suite('Projects Wave 36C Slice 3: Deterministic Cost Control & Metered @Vy Audit
     expect(overrunOnlySrc.metrics.projectedExposureOverBudgetAmount).toBe('1000000.0000');
     expect(overrunOnlySrc.flags).toHaveLength(0);
     expect(overrunOnlySrc.recommendedActions[0]?.kind).toBe('review_advance_margin_exposure');
+
+    // Materials-driven overrun with 0 advances must report overallRisk='critical', fire MATERIAL_BUDGET_OVERRUN,
+    // and avoid falsely blaming labor/expenses alone
+    const { projectId: matOverrunId } = await execFull<{ projectId: string }>(
+      orgId,
+      owner.userId,
+      'projects.project.create',
+      {
+        name: 'Du an vuot ngan sach do vat tu',
+        ownerUserId: projLead.userId,
+        billingMode: 'fixed_fee',
+        budgetCurrency: 'VND',
+        budgetAmount: '10000000.00',
+      },
+    );
+    await execFull<ProjectExpenseMutateResult>(
+      orgId,
+      projLead.userId,
+      'projects.expense.create',
+      {
+        projectId: matOverrunId,
+        category: 'contractor',
+        title: 'Chi phi thi cong co ban',
+        vendorName: 'Doi thi cong',
+        incurredOn: today,
+        amount: '5000000.0000',
+        billable: false,
+      },
+    );
+    await withAdmin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_projects.project_material_issue
+          (org_id, id, project_id, source_kind, item_code, item_name, unit, issued_on, quantity, returned_quantity, unit_cost, unit_cost_provisional, currency, status, created_by)
+         VALUES
+          ($1::uuid, $2::uuid, $3::uuid, 'manual', 'VT-99', 'Thep hinh khung', 'kg', $4::date, 60, 0, 100000, false, 'VND', 'issued', $5::uuid)`,
+        [orgId, randomUUID(), matOverrunId, today, projLead.userId],
+      );
+    });
+    const matOverrunSrc = await queryFull<ProjectCostControlAuditSource>(
+      orgId,
+      projLead.userId,
+      'projects.cost_control.audit_source',
+      { projectId: matOverrunId, locale: 'en' },
+    );
+    expect(matOverrunSrc.overallRisk).toBe('critical');
+    expect(matOverrunSrc.metrics.openAdvanceCount).toBe(0);
+    expect(matOverrunSrc.metrics.projectedExposureOverBudgetAmount).toBe('1000000.0000');
+    expect(matOverrunSrc.flags.map((f) => f.code)).toContain('MATERIAL_BUDGET_OVERRUN');
+    const exposureAction = matOverrunSrc.recommendedActions.find(
+      (a) => a.kind === 'review_advance_margin_exposure',
+    );
+    expect(exposureAction?.rationale).toContain('labor, expenses, and materials');
   }, 120_000);
 });

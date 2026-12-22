@@ -412,7 +412,7 @@ describe('project-cost-control-audit (Wave 36C Slice 3)', () => {
       ),
     ).toBeNull();
 
-    // Autonomous write claims (ASCII Vietnamese, diacritic Vietnamese, English)
+    // Autonomous write claims (ASCII Vietnamese, diacritic Vietnamese, passive, English)
     expect(
       verifyProjectCostControlAuditOutput(
         { ...clean, summary: 'Vy da hoan ung khoan 4.000.000 VND cho nhan vien.' },
@@ -427,8 +427,48 @@ describe('project-cost-control-audit (Wave 36C Slice 3)', () => {
     ).toBeNull();
     expect(
       verifyProjectCostControlAuditOutput(
+        { ...clean, summary: 'Khoản 4.000.000 VND đã được hoàn ứng đầy đủ.' },
+        input,
+      ),
+    ).toBeNull();
+    expect(
+      verifyProjectCostControlAuditOutput(
+        { ...clean, summary: 'Khoan 4.000.000 VND da duoc phe duyet xong.' },
+        input,
+      ),
+    ).toBeNull();
+    expect(
+      verifyProjectCostControlAuditOutput(
+        { ...clean, summary: 'Vy has settled the 4.000.000 VND advance.' },
+        input,
+      ),
+    ).toBeNull();
+    expect(
+      verifyProjectCostControlAuditOutput(
+        { ...clean, summary: 'The 4.000.000 VND advance has been settled.' },
+        input,
+      ),
+    ).toBeNull();
+    expect(
+      verifyProjectCostControlAuditOutput(
         { ...clean, summary: 'I have automatically settled the 4.000.000 VND advance.' },
         input,
+      ),
+    ).toBeNull();
+
+    // Numbers embedded inside untrusted purpose labels must NOT become standalone grounded figures
+    const poisonedLabelInput = makeInput({
+      flaggedAdvances: [
+        {
+          ...input.flaggedAdvances[0]!,
+          purpose: 'Ung theo HD 50.000.000',
+        },
+      ],
+    });
+    expect(
+      verifyProjectCostControlAuditOutput(
+        { ...clean, summary: 'Khoan tam ung qua han 50.000.000 VND can xu ly.' },
+        poisonedLabelInput,
       ),
     ).toBeNull();
 

@@ -293,8 +293,8 @@ function buildDeterministicRecommendedActions(
           : 'Rà soát mức vượt ngân sách dự án trước khi duyệt thêm tạm ứng hoặc xuất vật tư',
       rationale:
         locale === 'en'
-          ? 'Recorded labor and expense costs already exceed the configured project budget.'
-          : 'Chi phí nhân công và chi phí trực tiếp đã ghi nhận hiện vượt ngân sách dự án.',
+          ? 'Total actual cost (labor, expenses, and materials) already exceeds the configured project budget.'
+          : 'Tổng chi phí thực tế (nhân công, chi phí trực tiếp và vật tư) hiện đã vượt ngân sách dự án.',
     });
   }
 
@@ -369,12 +369,12 @@ function buildDeterministicRecommendedActions(
       citedExpenseIds: [],
       label:
         locale === 'en'
-          ? 'Link or propose Finance TK 141 records for unbridged cash advances'
-          : 'Liên kết hoặc gửi đề xuất TK 141 sang Tài chính cho khoản tạm ứng chưa đồng bộ',
+          ? 'Link, propose, or reset rejected Finance TK 141 bridges for open advances'
+          : 'Liên kết, gửi đề xuất hoặc gỡ liên kết bị từ chối cho tạm ứng TK 141',
       rationale:
         locale === 'en'
-          ? `${unlinkedFlag.count} open project advances have no linked Finance TK 141 record or pending proposal yet.`
-          : `Có ${unlinkedFlag.count} khoản tạm ứng dự án đang mở chưa liên kết sổ TK 141 hoặc chưa có đề xuất gửi Tài chính.`,
+          ? `${unlinkedFlag.count} open project advances lack an active Finance TK 141 link; reset any rejected/failed link before re-proposing or linking.`
+          : `Có ${unlinkedFlag.count} khoản tạm ứng đang mở chưa có liên kết TK 141 hợp lệ; hãy gỡ liên kết bị từ chối/lỗi trước khi gửi lại hoặc nối chứng từ.`,
     });
   }
 
