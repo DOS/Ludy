@@ -129,30 +129,27 @@ suite('International Accounting Standards Slice 4B: Statements, Ledger & Regime-
     description: string,
     lines: readonly EntryLineInput[],
   ): Promise<string> {
-    const entryId = randomUUID();
-    await withAdmin(async (c) => {
-      await c.query('BEGIN');
-      try {
-        await c.query(
-          `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, entry_date, description, source_type, source_id)
-           VALUES ($1, $2, $3, $4::date, $5, 'finance.journal_voucher', $6)`,
-          [orgId, entryId, entityId, entryDate, description, randomUUID()],
-        );
-        for (let i = 0; i < lines.length; i++) {
-          const line = lines[i]!;
-          await c.query(
-            `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id)
-             VALUES ($1, $2, $3, $4, $5::numeric, $6::numeric, $7::uuid)`,
-            [orgId, entryId, i + 1, line.accountCode, line.debit, line.credit, line.partyId ?? null],
-          );
-        }
-        await c.query('COMMIT');
-      } catch (err) {
-        await c.query('ROLLBACK').catch(() => {});
-        throw err;
-      }
+    return asTenant(orgId, ownerId, async (c) => {
+      const { rows } = await c.query<{ post_journal_entry: string }>(
+        `SELECT ludy_finance.post_journal_entry($1::date, $2::text, 'test.intl_statements', $3::uuid, $4::jsonb, NULL, 1, $5::uuid)`,
+        [
+          entryDate,
+          description,
+          randomUUID(),
+          JSON.stringify(
+            lines.map((line, i) => ({
+              line_no: i + 1,
+              account_code: line.accountCode,
+              debit: line.debit,
+              credit: line.credit,
+              ...(line.partyId ? { party_id: line.partyId } : {}),
+            })),
+          ),
+          entityId,
+        ],
+      );
+      return rows[0]!.post_journal_entry;
     });
-    return entryId;
   }
 
   beforeAll(async () => {
