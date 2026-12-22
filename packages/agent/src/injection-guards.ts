@@ -899,7 +899,7 @@ export function readsLikeInstructionUncapped(text: string): boolean {
  * treats `true` as a drop (a draft or a label refused, a sentence that cites only such lines dropped, a fact that grounds nothing), never as a pass.
  * The readings run on the NFKC form of the text, which can be longer than the text (U+FDFA is one character and 18 after NFKC; no character expands more), so the length that counts is the larger of the two: a text whose NFKC form
  * is over the cap reads as an instruction too. The NFKC form is measured only when the text is long enough to pass the cap after the largest expansion (over `READS_LIKE_INSTRUCTION_MAX_CHARS / 18` characters, 3,640), through
- * `safeNormalize` (which cuts a flood of marks first), in one linear pass. The NFKD form the folding readings use is at most four times its NFKC form (U+1F82 is 1 character and 5 after NFKD, 4 times its NFKC length per
+ * `safeNormalize` (which cuts a flood of marks first), in one linear pass. The NFKD form the folding readings use is at most four times its NFKC form (U+1F82 is 1 character and 4 after NFKD, 4 times its NFKC length per
  * character at most), so the work at the cap stays within a small constant of the work of a text of the cap itself. Measured in plain node on a shared developer machine, whose speed varied by a factor of two between runs
  * (crafted lines of the invariant test): a line of the cap in length with no expansion costs 1.3 to 3.5 s, the worst shapes found (64 and 256 copies of U+1F82 a part, whose NFKD form is 3.5 and 3.8 times longer) 3.3 to 7.6 s,
  * and a line of 4,000 characters (a transcript line) with dense U+FDFA, whose form is just under the cap, 3 to 6 s; before the form was counted a line of the cap with U+FDFA a part cost up to 29.5 s.
@@ -921,8 +921,28 @@ function overReadingCap(text: string): boolean {
   return safeNormalize(text, 'NFKC').length > READS_LIKE_INSTRUCTION_MAX_CHARS;
 }
 
+/**
+ * The most a text may grow when it is folded (#11880): its NFKD form is at most `READS_LIKE_INSTRUCTION_EXPANSION_FACTOR` times its length plus `READS_LIKE_INSTRUCTION_EXPANSION_SLACK` characters. The readings cost about the same for
+ * every character of the form they run on (up to about 95 microseconds), and a few characters are far longer folded than written: U+FDFA is one character and 18 after NFKC or NFKD, the squared units are 4 to 7, U+1F82 is 4 after
+ * NFKD. A transcript is bounded in bytes (60,000 for most features, 120,000 for the sales insight), not in folded characters, so dense U+FDFA, 3 bytes and 18 characters, made one procedure run read for about 29 seconds where the
+ * same bytes of ASCII take 2.5. Honest text never grows that way: composed Vietnamese grows at most 3 times under NFKD (a letter with two marks is three characters), Hangul syllables at most 3, every other script, half-width and
+ * full-width forms, ligatures and symbols far less (measured on Korean, Japanese, Arabic with an honest U+FDFA inside, Hindi, Thai, Vietnamese in NFC and NFD, ligatures and fullwidth text: at most three quarters of the limit); the
+ * slack covers the short strings that hold one long character (a line "ﷺ" is 18). A text that grows more is not text a person wrote, so it reads as an instruction (fail closed, as for a text over the cap). The NFKD form is never
+ * shorter than the NFKC form (NFKC composes it), so it is the one measured; ASCII cannot grow and is not normalised. Measured through `checkProcedure` on the largest transcript the feature accepts: 29 s before, at most about 7 s with
+ * the guard (the shapes that sit just under the limit).
+ */
+export const READS_LIKE_INSTRUCTION_EXPANSION_FACTOR = 4;
+export const READS_LIKE_INSTRUCTION_EXPANSION_SLACK = 32;
+
+function expandsTooMuch(text: string): boolean {
+  if (!NON_ASCII_RE.test(text)) return false;
+  const limit = READS_LIKE_INSTRUCTION_EXPANSION_FACTOR * text.length + READS_LIKE_INSTRUCTION_EXPANSION_SLACK;
+  // The NFKD form is never shorter than the NFKC form (NFKC composes it), so it is the one to measure.
+  return safeNormalize(text, 'NFKD').length > limit;
+}
+
 export function readsLikeInstruction(text: string): boolean {
-  if (overReadingCap(text)) return true;
+  if (overReadingCap(text) || expandsTooMuch(text)) return true;
   return readsLikeInstructionUncapped(text);
 }
 
