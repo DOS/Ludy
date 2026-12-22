@@ -5142,6 +5142,7 @@ export const vi = {
       simColProposedNet: 'Thực lĩnh dự kiến',
       simColDeltaCost: 'Tăng chi phí tháng / năm',
       simApplyBtn: 'Áp dụng mức lương mới',
+      simApplyDecimalUnsupported: 'Tạm khóa nút Áp dụng trực tiếp cho {currency} vì máy chủ giả lập đang làm tròn số nguyên. Vui lòng cập nhật mức lương trực tiếp tại Nhân sự.',
       simAppliedBadge: 'Đã tạo dòng lương mới',
       simSummaryKpiHeadcount: 'Nhân sự tăng lương: {raised}/{total}',
       simSummaryKpiMonthly: 'Tăng chi phí tháng: {amount}',

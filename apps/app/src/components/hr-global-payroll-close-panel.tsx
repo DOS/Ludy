@@ -134,7 +134,8 @@ export function HrGlobalPayrollClosePanel({
   const settlementQ = useQuery({
     ...orpc.hr.payroll.settlement.queryOptions({ input: { runId: runId ?? '' } }),
     enabled: Boolean(runId) && isApproved && settlementOverride === undefined,
-    ...ONCE,
+    staleTime: 0,
+    refetchOnWindowFocus: true,
   });
 
   const briefMut = useMutation({

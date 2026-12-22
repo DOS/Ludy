@@ -214,6 +214,7 @@ export function HrRecurringAllowancesPanel({
   initialCalcBasis?: HrRecurringAllowanceCalcBasis;
 }) {
   const t = useTranslations('hrPayroll.stage8c');
+  const tPayroll = useTranslations('hrPayroll');
   const f = useFormat();
   const orgCurrency = useHrCurrency();
   const isVndOrg = orgCurrency === 'VND';
@@ -267,10 +268,12 @@ export function HrRecurringAllowancesPanel({
 
   const selectedEmpId = employeeId || employees[0]?.id || '';
   const defaultLabel = label.trim() || t(`allowanceCodes.${code}`);
-  const normalizedAmount = normalizeHrCurrencyInput(amount, orgCurrency, locale);
+  const maxAllowanceDecimals = Math.min(hrCurrencyMinorUnits(orgCurrency), 2);
+  const normalizedAmount = normalizeHrCurrencyInput(amount, orgCurrency, locale, maxAllowanceDecimals);
+  const allowanceAmountInvalid = amount.trim() !== '' && !amountOk(normalizedAmount);
   const normalizedExempt =
     isVndOrg && taxExemptAmount.trim() !== ''
-      ? normalizeHrCurrencyInput(taxExemptAmount, orgCurrency, locale)
+      ? normalizeHrCurrencyInput(taxExemptAmount, orgCurrency, locale, maxAllowanceDecimals)
       : '';
   const exemptValid =
     !isVndOrg || taxExemptAmount.trim() === '' || (normalizedExempt !== '' && nonNegAmountOk(normalizedExempt));
@@ -465,9 +468,24 @@ export function HrRecurringAllowancesPanel({
                 className={PHONE_TARGET}
                 inputMode="decimal"
                 value={amount}
+                aria-invalid={allowanceAmountInvalid || undefined}
+                aria-describedby={allowanceAmountInvalid ? 'hr-allow-amount-err' : undefined}
                 onChange={(e) => setAmount(sanitizeHrMoneyInput(e.target.value))}
                 data-testid="hr-allowance-amount"
               />
+              {allowanceAmountInvalid && (
+                <p
+                  id="hr-allow-amount-err"
+                  role="alert"
+                  className="text-xs text-destructive"
+                  data-testid="hr-allowance-amount-error"
+                >
+                  {tPayroll('globalDeductionRules.validation.flatAmount', {
+                    currency: orgCurrency,
+                    decimals: String(maxAllowanceDecimals),
+                  })}
+                </p>
+              )}
             </div>
 
             {isVndOrg && (
@@ -991,6 +1009,7 @@ export function HrRaiseSimulatorPanel({
   const t = useTranslations('hrPayroll.stage8c');
   const f = useFormat();
   const raiseOrgCurrency = useHrCurrency();
+  const raiseHasDecimals = hrCurrencyMinorUnits(raiseOrgCurrency) > 0;
   const locale = useLocale() === 'en' ? 'en' : 'vi';
 
   const [open, setOpen] = useState(defaultOpen || simulationOverride !== undefined);
@@ -1350,7 +1369,8 @@ export function HrRaiseSimulatorPanel({
                             className={PHONE_TARGET}
                             aria-label={`${t('simApplyBtn')}: ${row.employeeName}`}
                             loading={applyMut.isPending && applyMut.variables?.employeeId === row.employeeId}
-                            disabled={!isRaised || !dateValid || applyMut.isPending}
+                            disabled={raiseHasDecimals || !isRaised || !dateValid || applyMut.isPending}
+                            title={raiseHasDecimals ? t('simApplyDecimalUnsupported', { currency: raiseOrgCurrency }) : undefined}
                             onClick={() =>
                               applyMut.mutate({
                                 employeeId: row.employeeId,
@@ -1368,6 +1388,11 @@ export function HrRaiseSimulatorPanel({
                   );
                 })}
               </DataTable>
+              {raiseHasDecimals && (
+                <p className="text-xs text-muted-foreground" data-testid="hr-sim-apply-decimal-note">
+                  {t('simApplyDecimalUnsupported', { currency: raiseOrgCurrency })}
+                </p>
+              )}
             </>
           )}
 

@@ -160,6 +160,7 @@ const { HrHolidayCalendarPanel } = await import(
 );
 const { HrKpiCommissionsPanel, HrRecurringAllowancesPanel, computePerWorkedDayAllowancePreview } =
   await import('../src/components/hr-stage8c-panels.tsx');
+const { HrStage6bApprovalQueues } = await import('../src/components/hr-stage6b-cards.tsx');
 const {
   buildAnnualOrgBudgetUpsertInput,
   buildSeedBaselineInput,
@@ -1283,6 +1284,94 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
         expect(amountInputUsd?.value).toBe('');
         const submitUsd = container.querySelector('[data-testid="hr-allowance-submit"]');
         expect(submitUsd?.disabled).toBe(true);
+      } finally {
+        await domHarness.teardownScopedDom();
+      }
+    });
+
+    it('renders USD currency labels inside both salary-advance and business-trip approval peek sheets without raw i18n keys', async () => {
+      const domHarness = createScopedDomHarness();
+      const body = domHarness.installScopedDom();
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
+
+      cache.current.setQueryData(['hr', 'salaryAdvances', 'settings', 'get', {}], {
+        capPercent: '50',
+        capMode: 'reject',
+      });
+      cache.current.setQueryData(['hr', 'payroll', 'runs', 'list', { limit: 120 }], []);
+      cache.current.setQueryData(['hr', 'salaryAdvances', 'list', { limit: 100 }], [
+        {
+          id: '00000000-0000-7000-8000-000000006001',
+          employeeId: EMP_1,
+          employeeName: 'Alice Morgan',
+          departmentName: 'Engineering',
+          legalEntityId: LE_ID,
+          month: '2026-12',
+          amount: '500.00',
+          reason: 'Relocation bridge',
+          status: 'pending_l1',
+          canApproveL1: true,
+          canApproveFinal: true,
+          payrollRunLocked: false,
+          installments: [],
+          createdAt: '2026-12-01T00:00:00Z',
+        },
+      ]);
+      cache.current.setQueryData(['hr', 'businessTrips', 'list', { limit: 100 }], [
+        {
+          id: '00000000-0000-7000-8000-000000006002',
+          employeeId: EMP_1,
+          employeeName: 'Alice Morgan',
+          legalEntityId: LE_ID,
+          destination: 'Singapore',
+          purpose: 'Partner onboarding',
+          startOn: '2026-12-10',
+          endOn: '2026-12-12',
+          estimatedAllowance: '320.50',
+          status: 'pending_l1',
+          canApproveL1: true,
+          canApproveFinal: true,
+          teammateOverlaps: [],
+          createdAt: '2026-12-01T00:00:00Z',
+        },
+      ]);
+
+      try {
+        setActiveLocale('en');
+        await act(async () => {
+          root.render(
+            <QueryClientProvider client={cache.current}>
+              <I18nProvider>
+                <OrgCurrencyProvider currency="USD">
+                  <HrStage6bApprovalQueues orgSlug="acme-us" />
+                </OrgCurrencyProvider>
+              </I18nProvider>
+            </QueryClientProvider>,
+          );
+        });
+
+        const advPeekBtn = container.querySelector('[data-testid="hr-advance-queue-row-peek-btn"]');
+        expect(advPeekBtn).toBeTruthy();
+        await act(async () => {
+          advPeekBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        });
+        const advSheet = container.querySelector('[data-testid="hr-advance-peek-sheet"]');
+        expect(advSheet?.textContent).toContain('Amount (USD)');
+        expect(advSheet?.textContent).toContain('$500.00');
+        expect(advSheet?.textContent).not.toContain('hrMy.stage6b.advanceAmountLabel');
+
+        const tripPeekBtn = container.querySelector('[data-testid="hr-trip-queue-row-peek-btn"]');
+        expect(tripPeekBtn).toBeTruthy();
+        await act(async () => {
+          tripPeekBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        });
+        const tripSheet = container.querySelector('[data-testid="hr-trip-peek-sheet"]');
+        expect(tripSheet?.textContent).toContain('Estimated allowance (USD)');
+        expect(tripSheet?.textContent).toContain('$320.50');
+        expect(tripSheet?.textContent).not.toContain('hrMy.stage6b.tripAllowanceLabel');
       } finally {
         await domHarness.teardownScopedDom();
       }

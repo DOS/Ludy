@@ -1150,6 +1150,7 @@ export function HrStage6bApprovalQueues(
   const th = useTranslations('hrEmployees');
   const tm = useTranslations('hrMy.stage6b');
   const f = useFormat();
+  const orgCurrency = useHrCurrency();
   const [legalEntityId, setLegalEntityId] = useState('');
   const [advNotes, setAdvNotes] = useState<Record<string, string>>({});
   const [tripNotes, setTripNotes] = useState<Record<string, string>>({});
@@ -1479,7 +1480,7 @@ export function HrStage6bApprovalQueues(
                     ? [{ label: th('peek.department'), value: activeAdvance.departmentName }]
                     : []),
                   { label: th('peek.status'), value: tm(`statuses.${activeAdvance.status}`) },
-                  { label: tm('advanceAmountLabel'), value: f.money(activeAdvance.amount), money: true },
+                  { label: tm('advanceAmountLabel', { currency: orgCurrency }), value: f.money(activeAdvance.amount), money: true },
                   { label: tm('advanceMonthLabel'), value: activeAdvance.month, mono: true },
                   ...(activeAdvance.reason ? [{ label: th('peek.reason'), value: activeAdvance.reason, span2: true }] : []),
                 ]}
@@ -1619,7 +1620,7 @@ export function HrStage6bApprovalQueues(
               { label: th('peek.employee'), value: activeTrip.employeeName },
               { label: th('peek.status'), value: tm(`statuses.${activeTrip.status}`) },
               { label: tm('tripDestinationLabel'), value: activeTrip.destination ?? '-' },
-              { label: tm('tripAllowanceLabel'), value: f.money(activeTrip.estimatedAllowance), money: true },
+              { label: tm('tripAllowanceLabel', { currency: orgCurrency }), value: f.money(activeTrip.estimatedAllowance), money: true },
               { label: tm('tripStartLabel'), value: f.date(activeTrip.startOn), mono: true },
               { label: tm('tripEndLabel'), value: f.date(activeTrip.endOn), mono: true },
               ...(activeTrip.purpose ? [{ label: th('peek.reason'), value: activeTrip.purpose, span2: true }] : []),

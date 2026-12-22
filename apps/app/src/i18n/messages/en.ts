@@ -5121,6 +5121,7 @@ export const en = {
       simColProposedNet: 'Proposed net pay',
       simColDeltaCost: 'Monthly / annual cost delta',
       simApplyBtn: 'Apply new wage',
+      simApplyDecimalUnsupported: 'Direct apply is disabled for {currency} because server raise simulation rounds to whole units. Update employment terms directly in Employees.',
       simAppliedBadge: 'New employment row added',
       simSummaryKpiHeadcount: 'Staff raised: {raised}/{total}',
       simSummaryKpiMonthly: 'Monthly cost delta: {amount}',
