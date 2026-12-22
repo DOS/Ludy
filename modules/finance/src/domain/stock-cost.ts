@@ -120,15 +120,19 @@ export interface FoldOptions {
   // keyed by original outbound move id. Ensures multi-step partial returns against a closed-period
   // issue allocate rounding remainders accurately without exceeding the original issued cost.
   priorMoveReturns?: ReadonlyMap<string, PriorMoveReturnState>;
+  // Internal replay compatibility: when true, uses legacy per-return independent rounding
+  // (`qty * unitCost` rounded per move) to reproduce snapshots closed before #11832.
+  legacyPerReturnRounding?: boolean;
 }
 
-// Same-day deterministic priority: valued receipts before valued adjustments/reversals, then unvalued returns of prior-day moves,
-// then unvalued issues. Unvalued returns/reversals targeting a same-day unvalued outbound move are spliced immediately after their
-// target move so a same-day sell -> void -> resell sequence restores stock before the next issue and is order-independent.
+// Same-day deterministic priority: valued receipts before valued adjustments/reversals, then unvalued reversals of prior-day returns,
+// then unvalued returns of prior-day moves, then unvalued issues. Unvalued returns/reversals targeting a same-day unvalued move are
+// spliced immediately after their target move so same-day sell -> void -> resell and return -> void sequences remain order-independent.
 function sameDayPriority(move: CostMove): number {
   const qty = money(move.quantity);
   if (move.value !== null) return qty.greaterThan(0) ? 0 : 1;
-  return qty.greaterThan(0) ? 2 : 3;
+  if (qty.lessThan(0) && move.reversesMoveId) return 2;
+  return qty.greaterThan(0) ? 3 : 4;
 }
 
 function sortMovesForMonth(moves: readonly CostMove[]): CostMove[] {
@@ -323,6 +327,7 @@ function foldMonthWeightedAverage(
   scale: number,
   moveUnitCosts: Map<string, Dec>,
   returnTracking: ReturnTracking,
+  legacyPerReturnRounding = false,
 ): { figures: MonthFigures; closing: Balance; layers: InternalLayer[]; unpricedMove: boolean } {
   let valuedQuantity = money(0);
   let valuedValue = money(0);
@@ -366,7 +371,31 @@ function foldMonthWeightedAverage(
     let linkedReturnCount = 0;
     let hasUnlinkedPositive = false;
     const linkedReturnCostById = new Map<string, Dec>();
-    const monthLinkedReturns = new Map<string, { qty: Dec; unitCost: Dec }>();
+    const sameMonthLinkedReturnIds = new Set<string>();
+    const sameMonthVoidedReturnIds = new Set<string>();
+    for (const move of moves) {
+      if (move.value !== null || !move.id) continue;
+      const qty = money(move.quantity);
+      if (qty.greaterThan(0)) {
+        const linkedId = move.returnOfMoveId ?? move.reversesMoveId ?? null;
+        if (linkedId && moveUnitCosts.has(linkedId)) {
+          sameMonthLinkedReturnIds.add(move.id);
+        }
+      }
+    }
+    for (const move of moves) {
+      if (move.value !== null) continue;
+      const qty = money(move.quantity);
+      if (qty.lessThan(0) && move.reversesMoveId && sameMonthLinkedReturnIds.has(move.reversesMoveId)) {
+        sameMonthVoidedReturnIds.add(move.reversesMoveId);
+      }
+    }
+
+    const monthLinkedReturns = new Map<
+      string,
+      { qty: Dec; unitCost: Dec; moves: Array<{ id: string; qty: Dec }> }
+    >();
+    const cancelledReturnCostById = new Map<string, Dec>();
     for (const move of moves) {
       if (move.value !== null) continue;
       const qty = money(move.quantity);
@@ -374,28 +403,32 @@ function foldMonthWeightedAverage(
         const linkedId = move.returnOfMoveId ?? move.reversesMoveId ?? null;
         const linkedCost = linkedId ? (moveUnitCosts.get(linkedId) ?? null) : null;
         if (linkedId && linkedCost !== null) {
+          if (move.id && sameMonthVoidedReturnIds.has(move.id)) {
+            // Same-month return immediately voided in the same month: nets strictly to 0.
+            linkedReturnQty = linkedReturnQty.plus(qty);
+            linkedReturnVal = linkedReturnVal.plus(qty.times(linkedCost));
+            linkedReturnCount += 1;
+            cancelledReturnCostById.set(move.id, linkedCost);
+            linkedReturnCostById.set(move.id, linkedCost);
+            continue;
+          }
           linkedReturnQty = linkedReturnQty.plus(qty);
           linkedReturnCount += 1;
           const bucket = monthLinkedReturns.get(linkedId);
           if (bucket) {
             bucket.qty = bucket.qty.plus(qty);
+            if (move.id) bucket.moves.push({ id: move.id, qty });
           } else {
-            monthLinkedReturns.set(linkedId, { qty, unitCost: linkedCost });
+            monthLinkedReturns.set(linkedId, {
+              qty,
+              unitCost: linkedCost,
+              moves: move.id ? [{ id: move.id, qty }] : [],
+            });
           }
           if (move.id) linkedReturnCostById.set(move.id, linkedCost);
         } else if (!linkedId || !sameMonthOutboundIds.has(linkedId)) {
           hasUnlinkedPositive = true;
         }
-      }
-    }
-    for (const [linkedId, entry] of monthLinkedReturns) {
-      const prior = returnTracking.byTarget.get(linkedId);
-      if (prior && prior.qty.greaterThan(0)) {
-        const cumTarget = prior.qty.plus(entry.qty).times(entry.unitCost);
-        const incrementalVal = Decimal.max(money(0), cumTarget.minus(prior.val));
-        linkedReturnVal = linkedReturnVal.plus(incrementalVal);
-      } else {
-        linkedReturnVal = linkedReturnVal.plus(entry.qty.times(entry.unitCost));
       }
     }
 
@@ -404,19 +437,67 @@ function foldMonthWeightedAverage(
     let linkedVoidVal = money(0);
     let linkedVoidCount = 0;
     const linkedVoidCostById = new Map<string, Dec>();
+    const priorVoidsToUndo: Array<{ reversedMoveId: string; qty: Dec; val: Dec }> = [];
     for (const move of moves) {
       if (move.value !== null) continue;
       const qty = money(move.quantity);
       if (qty.lessThan(0) && move.reversesMoveId) {
+        const absQty = qty.negated();
+        const cancelledCost = cancelledReturnCostById.get(move.reversesMoveId) ?? null;
+        if (cancelledCost !== null) {
+          linkedVoidQty = linkedVoidQty.plus(absQty);
+          linkedVoidVal = linkedVoidVal.plus(absQty.times(cancelledCost));
+          linkedVoidCount += 1;
+          if (move.id) linkedVoidCostById.set(move.id, cancelledCost);
+          continue;
+        }
+        const priorRec = !legacyPerReturnRounding ? (returnTracking.byReturnMove.get(move.reversesMoveId) ?? null) : null;
+        if (priorRec !== null) {
+          const voidVal = absQty.equals(priorRec.qty)
+            ? priorRec.val
+            : absQty.times(priorRec.val).dividedBy(priorRec.qty);
+          const voidUnitCost = absQty.greaterThan(0) ? voidVal.dividedBy(absQty) : priorRec.val;
+          linkedVoidQty = linkedVoidQty.plus(absQty);
+          linkedVoidVal = linkedVoidVal.plus(voidVal);
+          linkedVoidCount += 1;
+          if (move.id) linkedVoidCostById.set(move.id, voidUnitCost);
+          priorVoidsToUndo.push({ reversedMoveId: move.reversesMoveId, qty: absQty, val: voidVal });
+          continue;
+        }
         const voidedCost =
           linkedReturnCostById.get(move.reversesMoveId) ?? moveUnitCosts.get(move.reversesMoveId) ?? null;
         if (voidedCost !== null) {
-          const absQty = qty.negated();
           linkedVoidQty = linkedVoidQty.plus(absQty);
           linkedVoidVal = linkedVoidVal.plus(absQty.times(voidedCost));
           linkedVoidCount += 1;
           if (move.id) linkedVoidCostById.set(move.id, voidedCost);
         }
+      }
+    }
+
+    // Apply cumulative prior-return adjustments after accounting for any prior returns voided in this month.
+    const effectivePriorByTarget = new Map<string, LinkedReturnState>();
+    for (const [id, st] of returnTracking.byTarget) {
+      effectivePriorByTarget.set(id, { qty: st.qty, val: st.val });
+    }
+    for (const v of priorVoidsToUndo) {
+      const rec = returnTracking.byReturnMove.get(v.reversedMoveId);
+      if (!rec) continue;
+      const st = effectivePriorByTarget.get(rec.linkedId);
+      if (!st) continue;
+      const nextQty = Decimal.max(money(0), st.qty.minus(v.qty));
+      const nextVal = Decimal.max(money(0), st.val.minus(v.val));
+      if (nextQty.isZero()) effectivePriorByTarget.delete(rec.linkedId);
+      else effectivePriorByTarget.set(rec.linkedId, { qty: nextQty, val: nextVal });
+    }
+    for (const [linkedId, entry] of monthLinkedReturns) {
+      const prior = !legacyPerReturnRounding ? effectivePriorByTarget.get(linkedId) : undefined;
+      if (prior && prior.qty.greaterThan(0)) {
+        const cumTarget = prior.qty.plus(entry.qty).times(entry.unitCost);
+        const incrementalVal = Decimal.max(money(0), cumTarget.minus(prior.val));
+        linkedReturnVal = linkedReturnVal.plus(incrementalVal);
+      } else {
+        linkedReturnVal = linkedReturnVal.plus(entry.qty.times(entry.unitCost));
       }
     }
 
@@ -455,12 +536,36 @@ function foldMonthWeightedAverage(
           quantity: opening.quantity.plus(total),
           value: opening.value.plus(valuedValue).minus(outValue),
         };
-        for (const [linkedId, entry] of monthLinkedReturns) {
-          const prev = returnTracking.byTarget.get(linkedId) ?? { qty: money(0), val: money(0) };
-          const newCumQty = prev.qty.plus(entry.qty);
-          const targetCumVal = newCumQty.times(entry.unitCost).toDecimalPlaces(scale);
-          const incrementalRounded = Decimal.max(money(0), targetCumVal.minus(prev.val));
-          returnTracking.byTarget.set(linkedId, { qty: newCumQty, val: prev.val.plus(incrementalRounded) });
+        if (!legacyPerReturnRounding) {
+          for (const v of priorVoidsToUndo) {
+            undoLinkedReturn(returnTracking, v.reversedMoveId, v.qty, v.val);
+          }
+          let runningUnrounded = money(0);
+          let runningRounded = money(0);
+          const sortedReturns = [...monthLinkedReturns.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+          for (const [linkedId, entry] of sortedReturns) {
+            const prev = returnTracking.byTarget.get(linkedId) ?? { qty: money(0), val: money(0) };
+            const incUnrounded = prev.qty.greaterThan(0)
+              ? Decimal.max(money(0), prev.qty.plus(entry.qty).times(entry.unitCost).minus(prev.val))
+              : entry.qty.times(entry.unitCost);
+            runningUnrounded = runningUnrounded.plus(incUnrounded);
+            const nextRounded = runningUnrounded.toDecimalPlaces(scale);
+            const alloc = Decimal.max(money(0), nextRounded.minus(runningRounded));
+            runningRounded = nextRounded;
+            returnTracking.byTarget.set(linkedId, { qty: prev.qty.plus(entry.qty), val: prev.val.plus(alloc) });
+            const allocUnitCost = entry.qty.greaterThan(0) ? alloc.dividedBy(entry.qty) : entry.unitCost;
+            let retRunningUnrounded = money(0);
+            let retRunningRounded = money(0);
+            for (const rm of entry.moves) {
+              retRunningUnrounded = retRunningUnrounded.plus(rm.qty.times(allocUnitCost));
+              const nextRetRounded = retRunningUnrounded.toDecimalPlaces(scale);
+              const rmVal = Decimal.max(money(0), nextRetRounded.minus(retRunningRounded));
+              retRunningRounded = nextRetRounded;
+              const rmUnitCost = rm.qty.greaterThan(0) ? rmVal.dividedBy(rm.qty) : allocUnitCost;
+              linkedReturnCostById.set(rm.id, rmUnitCost);
+              returnTracking.byReturnMove.set(rm.id, { linkedId, qty: rm.qty, val: rmVal });
+            }
+          }
         }
         for (const move of moves) {
           if (move.value !== null || !move.id) continue;
@@ -623,6 +728,7 @@ function foldMonthMovingAverage(
   scale: number,
   moveUnitCosts: Map<string, Dec>,
   returnTracking: ReturnTracking,
+  legacyPerReturnRounding = false,
 ): { figures: MonthFigures; closing: Balance; layers: InternalLayer[]; unpricedMove: boolean } {
   const ordered = sortMovesForMonth(moves);
   const sameMonthMoveIds = new Set<string>();
@@ -730,10 +836,11 @@ function foldMonthMovingAverage(
         }
       }
       if (unitCost !== null) {
-        const returnVal = hasLinkedCost
-          ? priceLinkedReturn(returnTracking, linkedId, move.id, qty, unitCost, scale)
-          : qty.times(unitCost).toDecimalPlaces(scale);
-        const effectiveUnitCost = qty.greaterThan(0) ? returnVal.dividedBy(qty) : unitCost;
+        const returnVal =
+          hasLinkedCost && !legacyPerReturnRounding
+            ? priceLinkedReturn(returnTracking, linkedId, move.id, qty, unitCost, scale)
+            : qty.times(unitCost).toDecimalPlaces(scale);
+        const effectiveUnitCost = !legacyPerReturnRounding && qty.greaterThan(0) ? returnVal.dividedBy(qty) : unitCost;
         if (move.id) moveUnitCosts.set(move.id, effectiveUnitCost);
         if (fromPriorPeriod) {
           priorReturnQty = priorReturnQty.plus(qty);
@@ -802,6 +909,7 @@ function foldMonthFifo(
   scale: number,
   moveUnitCosts: Map<string, Dec>,
   returnTracking: ReturnTracking,
+  legacyPerReturnRounding = false,
 ): { figures: MonthFigures; closing: Balance; layers: InternalLayer[]; unpricedMove: boolean } {
   const ordered = sortMovesForMonth(moves);
   const sameMonthMoveIds = new Set<string>();
@@ -1101,10 +1209,11 @@ function foldMonthFifo(
       if (unitCost === null) {
         unpricedMove = true;
       } else {
-        const returnVal = hasLinkedCost
-          ? priceLinkedReturn(returnTracking, linkedId, move.id, qty, unitCost, scale)
-          : qty.times(unitCost).toDecimalPlaces(scale);
-        const effectiveUnitCost = qty.greaterThan(0) ? returnVal.dividedBy(qty) : unitCost;
+        const returnVal =
+          hasLinkedCost && !legacyPerReturnRounding
+            ? priceLinkedReturn(returnTracking, linkedId, move.id, qty, unitCost, scale)
+            : qty.times(unitCost).toDecimalPlaces(scale);
+        const effectiveUnitCost = !legacyPerReturnRounding && qty.greaterThan(0) ? returnVal.dividedBy(qty) : unitCost;
         if (move.id) moveUnitCosts.set(move.id, effectiveUnitCost);
         if (fromPriorPeriod) {
           priorReturnQty = priorReturnQty.plus(qty);
@@ -1293,10 +1402,11 @@ export function foldOpenMonthsWithLayers(
   let layers = initOpeningLayers(method, balance, options.openingLayers, sortedMonths[0] ?? upToMonth);
   const moveUnitCosts = seedMoveUnitCosts(options.priorMoveUnitCosts);
   const returnTracking = seedReturnTracking(options.priorMoveReturns);
+  const legacyPerReturnRounding = options.legacyPerReturnRounding === true;
   const foldOne = (m: string, list: readonly CostMove[]) => {
-    if (method === 'moving_average') return foldMonthMovingAverage(balance, m, list, scale, moveUnitCosts, returnTracking);
-    if (method === 'fifo') return foldMonthFifo(balance, layers, m, list, scale, moveUnitCosts, returnTracking);
-    return foldMonthWeightedAverage(balance, m, list, scale, moveUnitCosts, returnTracking);
+    if (method === 'moving_average') return foldMonthMovingAverage(balance, m, list, scale, moveUnitCosts, returnTracking, legacyPerReturnRounding);
+    if (method === 'fifo') return foldMonthFifo(balance, layers, m, list, scale, moveUnitCosts, returnTracking, legacyPerReturnRounding);
+    return foldMonthWeightedAverage(balance, m, list, scale, moveUnitCosts, returnTracking, legacyPerReturnRounding);
   };
 
   for (const key of sortedMonths) {
@@ -1340,11 +1450,12 @@ export function monthFiguresWithMoveCosts(
   let layers = initOpeningLayers(method, balance, options.openingLayers, month);
   const moveUnitCosts = seedMoveUnitCosts(options.priorMoveUnitCosts);
   const returnTracking = seedReturnTracking(options.priorMoveReturns);
+  const legacyPerReturnRounding = options.legacyPerReturnRounding === true;
   let last: { figures: MonthFigures; layers: InternalLayer[]; unpricedMove: boolean } | null = null;
   const foldOne = (m: string, list: readonly CostMove[]) => {
-    if (method === 'moving_average') return foldMonthMovingAverage(balance, m, list, scale, moveUnitCosts, returnTracking);
-    if (method === 'fifo') return foldMonthFifo(balance, layers, m, list, scale, moveUnitCosts, returnTracking);
-    return foldMonthWeightedAverage(balance, m, list, scale, moveUnitCosts, returnTracking);
+    if (method === 'moving_average') return foldMonthMovingAverage(balance, m, list, scale, moveUnitCosts, returnTracking, legacyPerReturnRounding);
+    if (method === 'fifo') return foldMonthFifo(balance, layers, m, list, scale, moveUnitCosts, returnTracking, legacyPerReturnRounding);
+    return foldMonthWeightedAverage(balance, m, list, scale, moveUnitCosts, returnTracking, legacyPerReturnRounding);
   };
 
   for (const key of [...byMonth.keys()].sort()) {

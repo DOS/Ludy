@@ -193,6 +193,41 @@ suite('a partial return of the goods of a sale (#3712)', () => {
     const o = await org();
     const [le] = await rows<{ id: string }>('SELECT id::text AS id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1', [o.orgId]);
     const entityId = le!.id;
+    const [supplier] = await rows<{ id: string }>(
+      "INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, 'NCC FIFO 201', 'organization') RETURNING id::text AS id",
+      [o.orgId],
+    );
+    let invSeq = 0;
+    const valuedPurchase = (itemId: string, date: string, quantity: string, amount: string) =>
+      admin(async (c) => {
+        invSeq += 1;
+        const invNo = String(invSeq).padStart(6, '0');
+        await c.query('BEGIN');
+        try {
+          await c.query('SET LOCAL session_replication_role = replica');
+          const { rows: docs } = await c.query<{ id: string }>(
+            `INSERT INTO ludy_finance.purchase_document (org_id, legal_entity_id, party_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total, direction)
+             VALUES ($1, $2, $3, 'FR', $4, $5, $6, 0, $6, 'purchase') RETURNING id::text AS id`,
+            [o.orgId, entityId, supplier!.id, invNo, date, amount],
+          );
+          const docId = docs[0]!.id;
+          await c.query(
+            `INSERT INTO ludy_finance.purchase_line (org_id, legal_entity_id, document_id, line_no, description, unit, quantity, amount, debit_account)
+             VALUES ($1, $2, $3, 1, 'Vật tư FIFO 201', 'cái', $4, $5, '156')`,
+            [o.orgId, entityId, docId, quantity, amount],
+          );
+          await c.query(
+            `INSERT INTO ludy_finance.stock_move (org_id, legal_entity_id, item_id, move_date, quantity, source_type, document_id, line_no, line_attempt)
+             VALUES ($1, $2, $3, $4, $5, 'document_line', $6, 1, 1)`,
+            [o.orgId, entityId, itemId, date, quantity, docId],
+          );
+          await c.query('COMMIT');
+        } catch (err) {
+          await c.query('ROLLBACK');
+          throw err;
+        }
+      });
+
     await execute(o, 'finance.stock_costing.set', { legalEntityId: entityId, fiscalYear: 2026, method: 'fifo' }, o.owner);
     const { id: item } = await execute<{ id: string }>(o, 'finance.stock_item.save', {
       itemId: null,
@@ -204,11 +239,9 @@ suite('a partial return of the goods of a sale (#3712)', () => {
       trade: 'goods',
     });
 
-    // Month 1 (2026-01): two FIFO layers (1 @ 100 VND, 1 @ 101 VND), issue 2 units -> 201 VND total (avg 100.5).
-    await rows(
-      "INSERT INTO ludy_finance.stock_move (org_id, legal_entity_id, item_id, move_date, quantity, amount, source_type) VALUES ($1, $2, $3, '2026-01-02', 1, 100, 'manual'), ($1, $2, $3, '2026-01-03', 1, 101, 'manual')",
-      [o.orgId, entityId, item],
-    );
+    // Month 1 (2026-01): two FIFO purchase layers (1 @ 100 VND, 1 @ 101 VND), issue 2 units -> 201 VND total (avg 100.5).
+    await valuedPurchase(item, '2026-01-02', '1', '100');
+    await valuedPurchase(item, '2026-01-03', '1', '101');
     const { id: outMoveId } = await execute<{ id: string }>(o, 'finance.stock_move.record', {
       itemId: item,
       date: '2026-01-05',
@@ -240,28 +273,44 @@ suite('a partial return of the goods of a sale (#3712)', () => {
       { account_code: '632', debit: '201', credit: '0' },
     ]);
 
-    // Month 2 (2026-02): partial manual return of 1 unit -> 101 VND.
-    await execute<{ id: string }>(o, 'finance.stock_move.record', {
+    // Month 2 (2026-02): two partial returns (101 + 100 = 201 VND exact) closed in the same month.
+    const { id: ret1Id } = await execute<{ id: string }>(o, 'finance.stock_move.record', {
       itemId: item,
       date: '2026-02-05',
       quantity: '1',
       returnOfMoveId: outMoveId,
     });
-    expect(await closeAndReadGl('2026-02')).toEqual([
-      { account_code: '156', debit: '101', credit: '0' },
-      { account_code: '632', debit: '0', credit: '101' },
-    ]);
-
-    // Month 3 (2026-03): second partial manual return of 1 unit -> 100 VND (cumulative 101 + 100 = 201 VND exact, never 202).
     await execute<{ id: string }>(o, 'finance.stock_move.record', {
       itemId: item,
-      date: '2026-03-05',
+      date: '2026-02-10',
       quantity: '1',
       returnOfMoveId: outMoveId,
     });
+    expect(await closeAndReadGl('2026-02')).toEqual([
+      { account_code: '156', debit: '201', credit: '0' },
+      { account_code: '632', debit: '0', credit: '201' },
+    ]);
+
+    // Month 3 (2026-03): void the first return (101 VND) and close -> surviving return keeps its posted 100 VND.
+    await rows(
+      "INSERT INTO ludy_finance.stock_move (org_id, legal_entity_id, item_id, move_date, quantity, source_type, reverses_move_id) VALUES ($1, $2, $3, '2026-03-05', -1, 'reversal', $4)",
+      [o.orgId, entityId, item, ret1Id],
+    );
     expect(await closeAndReadGl('2026-03')).toEqual([
-      { account_code: '156', debit: '100', credit: '0' },
-      { account_code: '632', debit: '0', credit: '100' },
+      { account_code: '156', debit: '0', credit: '101' },
+      { account_code: '632', debit: '101', credit: '0' },
+    ]);
+
+    // Month 4 (2026-04): return 1 unit again -> must post exact 101 VND (100 surviving + 101 = 201 VND exact, never 200 or 202).
+    await execute<{ id: string }>(o, 'finance.stock_move.record', {
+      itemId: item,
+      date: '2026-04-05',
+      quantity: '1',
+      returnOfMoveId: outMoveId,
+    });
+    expect(await closeAndReadGl('2026-04')).toEqual([
+      { account_code: '156', debit: '101', credit: '0' },
+      { account_code: '632', debit: '0', credit: '101' },
     ]);
   });
 });

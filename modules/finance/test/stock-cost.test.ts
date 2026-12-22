@@ -707,5 +707,97 @@ describe('FIFO costing and layer carry-over (#7039)', () => {
     );
     expect(voidAndReturnAgain?.figures).toMatchObject({ outQuantity: '-2', outValue: '-201', closingQuantity: '2', closingValue: '201' });
     expect(voidAndReturnAgain?.layers.map((l) => l.remainingValue)).toEqual(['101', '100']);
+
+    // 6) Same-day void of a prior-period return followed by a replacement return runs the void first so cumulative rounding stays exact (100 VND).
+    const sameDayVoidAndReplace = monthFiguresWithMoveCosts(
+      [
+        { id: 'm3-ret-new', date: '2026-12-05', quantity: '2', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-3' },
+        { id: 'm3-void-r2', date: '2026-12-05', quantity: '-1', value: null, sourceType: 'reversal', reversesMoveId: 'm2-r2' },
+      ],
+      '2026-12',
+      {
+        method: 'fifo',
+        scale: 0,
+        opening: { quantity: '2', value: '67' },
+        openingLayers: [
+          { sourceDate: '2026-11-01', sourceMoveId: 'm2-r1', remainingQuantity: '1', unitCost: '33', remainingValue: '33' },
+          { sourceDate: '2026-11-02', sourceMoveId: 'm2-r2', remainingQuantity: '1', unitCost: '34', remainingValue: '34' },
+        ],
+        priorMoveUnitCosts: new Map([
+          ['m1-3', repeatingUnitCost],
+          ['m2-r2', '34'],
+        ]),
+        priorMoveReturns: new Map([
+          [
+            'm1-3',
+            {
+              returnedQuantity: '2',
+              returnedValue: '67',
+              priorMoves: [
+                { moveId: 'm2-r1', quantity: '1', value: '33' },
+                { moveId: 'm2-r2', quantity: '1', value: '34' },
+              ],
+            },
+          ],
+        ]),
+      },
+    );
+    expect(sameDayVoidAndReplace?.figures).toMatchObject({ closingQuantity: '3', closingValue: '100', outValue: '-33' });
+
+    // 7) Monthly weighted average: same-month return + void after a prior return nets strictly to 0;
+    //    multi-issue partial returns across open months sum to exact 402 VND (201 + 201).
+    const mwaSameMonthVoid = monthFiguresWithMoveCosts(
+      [
+        { id: 'm3-ret', date: '2026-12-05', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-out' },
+        { id: 'm3-void', date: '2026-12-06', quantity: '-1', value: null, sourceType: 'reversal', reversesMoveId: 'm3-ret' },
+      ],
+      '2026-12',
+      {
+        method: 'monthly_weighted_average',
+        scale: 0,
+        opening: { quantity: '1', value: '101' },
+        priorMoveUnitCosts: m1!.moveUnitCosts,
+        priorMoveReturns: new Map([['m1-out', { returnedQuantity: '1', returnedValue: '101' }]]),
+      },
+    );
+    expect(mwaSameMonthVoid?.figures).toMatchObject({ outQuantity: '0', outValue: '0', closingQuantity: '1', closingValue: '101' });
+
+    const mwaMultiIssue = foldOpenMonthsWithLayers(
+      [
+        { id: 'm2-ret-a', date: '2026-11-05', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-out-a' },
+        { id: 'm2-ret-b', date: '2026-11-06', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-out-b' },
+        { id: 'm3-ret-a', date: '2026-12-05', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-out-a' },
+        { id: 'm3-ret-b', date: '2026-12-06', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-out-b' },
+      ],
+      '2026-12',
+      {
+        method: 'monthly_weighted_average',
+        scale: 0,
+        opening: { quantity: '0', value: '0' },
+        priorMoveUnitCosts: new Map([
+          ['m1-out-a', '100.5'],
+          ['m1-out-b', '100.5'],
+        ]),
+      },
+    );
+    expect(mwaMultiIssue.get('2026-11')?.figures).toMatchObject({ outValue: '-201', closingValue: '201' });
+    expect(mwaMultiIssue.get('2026-12')?.figures).toMatchObject({ outValue: '-201', closingValue: '402' });
+
+    // 8) Legacy replay compatibility reproduces snapshots closed before #11832 (101 + 101 = 202).
+    const legacyReplay = monthFiguresWithMoveCosts(
+      [
+        { id: 'm2-ret-1', date: '2026-11-05', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-out' },
+        { id: 'm2-ret-2', date: '2026-11-10', quantity: '1', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-out' },
+      ],
+      '2026-11',
+      {
+        method: 'fifo',
+        scale: 0,
+        opening: { quantity: '0', value: '0' },
+        priorMoveUnitCosts: m1!.moveUnitCosts,
+        legacyPerReturnRounding: true,
+      },
+    );
+    expect(legacyReplay?.figures).toMatchObject({ outValue: '-202', closingValue: '202' });
   });
 });
