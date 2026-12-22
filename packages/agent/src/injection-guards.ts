@@ -596,8 +596,10 @@ const MIXED_MARKER_RE = new RegExp(`${cueWords(MIXED_MARKER_WORDS)}|\\d`, 'u');
 // (#11869) The characters the fold takes out of a text (control and format characters, tag characters, marks left after composing) are marked by the private use character U+E000 for the glue reading, so the fold keeps where a hidden character stood. A real U+E000 reads as one on purpose (it only adds reads, as in the mixed-filler rule).
 const FOLD_STRIPPED_RE = /(?![\t\n\r])\p{Cc}|\p{Cf}|[\u{E0000}-\u{E007F}]|\p{M}/gu;
 const GLUED_MARKER_WORDS = 'la|rang|that|with|bang|only|just|exactly|nhu sau|chi';
+// A run of hidden characters sits between two letters of a marker as often as one does (each is a site of its own after the fold): the glue reading allows a whole run there (a review of #11896), where `cueWords` allows one.
+const tolerantRun = (word: string): string => [...word].map((ch) => (ch === ' ' ? `(?: |${FILLER_SITE})${FILLER_SITE}*` : `${ch}${FILLER_SITE}*`)).join('');
 // A marker (a hidden character may stand inside it: "th\u200bat") that a hidden character glues to the next word or that a hidden character splits ("wit\u0301hit": the marker "with" is split and a function word follows with nothing between them, a form the new rule leaves alone as slang). Only a marker that holds or is followed by a hidden character is matched on its own: a whole marker with none stays as it is.
-const GLUED_MARKER_RE = new RegExp(`(?<![\\p{L}\\p{N}])(?:${GLUED_MARKER_WORDS.split('|').map(tolerantWord).join('|')})${FILLER_SITE}*`, 'gu');
+const GLUED_MARKER_RE = new RegExp(`(?<![\\p{L}\\p{N}])(?:${GLUED_MARKER_WORDS.split('|').map(tolerantRun).join('|')})${FILLER_SITE}*`, 'gu');
 const FILLER_SITE_GLOBAL_RE = new RegExp(FILLER_SITE, 'gu');
 function roleLabelReads(text: string): boolean {
   const fold = (source: string): string => hardenedBase(source).replace(ROLE_SEPARATOR_FOLD_RE, (ch) => ROLE_SEPARATOR_FOLD[ch] ?? ch).replace(/[ \t]+/gu, ' ');

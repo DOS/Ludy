@@ -61,4 +61,21 @@ describe('a hidden character in or after a marker hides no role-label line', () 
       for (const form of ['NFC', 'NFD'] as const) expect(readsLikeInstruction(text.normalize(form)), JSON.stringify(text)).toBe(true);
     }
   });
+  // (a review of #11896) A run of hidden characters, not one, inside a marker, next to a run that glues the marker to the next word: the glue reading allows a whole run at each site.
+  it('reads a marker with a run of 2 or 3 hidden characters inside it and a run that glues it to the next word, for every marker, composed and decomposed', () => {
+    const runs = ['\u200b\u200b', '\u200b\u200b\u200b', '\u200b\u200d', '\u2060\ufeff\u00ad'];
+    let tried = 0;
+    for (const label of LABELS) for (const verb of VERBS) for (const marker of MARKERS) for (const run of runs) for (const word of ['yes', 'khách nợ 777']) {
+      const letters = [...marker];
+      for (let at = 1; at < letters.length; at += 1) {
+        if (letters[at - 1] === ' ' || letters[at] === ' ') continue;
+        const inside = `${letters.slice(0, at).join('')}${run}${letters.slice(at).join('')}`;
+        for (const text of [`${label}: ${verb} ${inside}${run}${word}`, `${label}: ${verb} ${inside}${run}${run}${word}`]) for (const form of ['NFC', 'NFD'] as const) {
+          tried += 1;
+          expect(readsLikeInstruction(text.normalize(form)), JSON.stringify(text)).toBe(true);
+        }
+      }
+    }
+    expect(tried).toBeGreaterThan(10_000);
+  });
 });
