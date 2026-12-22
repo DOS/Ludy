@@ -31812,6 +31812,7 @@ export const en = {
         xlsxMacro: 'Macro-enabled Excel workbooks are refused for security. Save as a macro-free .xlsx file.',
         xlsxFormula: 'Excel sheets with formula cells are refused. Paste values only and save again before importing.',
         xlsxTooWide: 'Spreadsheet has too many columns. Keep only the columns needed for import.',
+        xlsxTooManyRows: 'Spreadsheet exceeds 2,000 non-empty rows. Split the sheet into smaller batches before importing.',
         xlsxUnsupported: 'This .xlsx uses an unsupported compression format. Re-save as standard .xlsx or CSV.',
         xlsxInvalid: 'Could not read this .xlsx file. Check the file or export as CSV.',
         invalidJson: 'Invalid JSON syntax. Re-export from Trello or Asana and try again.',

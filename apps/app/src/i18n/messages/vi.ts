@@ -31836,6 +31836,7 @@ export const vi = {
         xlsxMacro: 'Tệp Excel chứa macro nên bị từ chối vì lý do an toàn. Hãy lưu lại dạng .xlsx không macro.',
         xlsxFormula: 'Tệp Excel chứa ô công thức. Hãy dán giá trị (Values only) rồi lưu lại trước khi nhập.',
         xlsxTooWide: 'Bảng Excel có quá nhiều cột. Hãy giữ lại các cột cần nhập.',
+        xlsxTooManyRows: 'Bảng Excel có hơn 2.000 dòng dữ liệu. Hãy tách thành các đợt nhỏ hơn trước khi nhập.',
         xlsxUnsupported: 'Tệp Excel dùng định dạng nén không được hỗ trợ. Hãy lưu lại dạng .xlsx chuẩn.',
         xlsxInvalid: 'Không đọc được tệp .xlsx này. Hãy kiểm tra lại tệp hoặc lưu sang CSV.',
         invalidJson: 'Tệp JSON không đúng cú pháp. Hãy xuất lại từ Trello hoặc Asana.',

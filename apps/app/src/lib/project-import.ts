@@ -45,7 +45,8 @@ export type ProjectImportClientErrorCode =
   | 'XLSX_FORMULA'
   | 'XLSX_INVALID'
   | 'XLSX_UNSUPPORTED'
-  | 'XLSX_TOO_WIDE';
+  | 'XLSX_TOO_WIDE'
+  | 'XLSX_TOO_MANY_ROWS';
 
 export type ProjectImportSourceData =
   | ProjectImportStructuredSuccess
@@ -136,7 +137,7 @@ export async function readProjectImportFile(file: File): Promise<ProjectImportRe
       const sheet = await readFirstSheet(bytes, { refuseMacros: true, refuseFormulas: true });
       const table = sheetToProjectTable(sheet);
       if (table.tooWide) return { ok: false, code: 'XLSX_TOO_WIDE' };
-      if (table.tooManyRows) return { ok: false, code: 'FILE_TOO_LARGE' };
+      if (table.tooManyRows) return { ok: false, code: 'XLSX_TOO_MANY_ROWS' };
       if (table.headers.length === 0 || table.rows.length === 0) {
         return { ok: false, code: 'EMPTY_INPUT' };
       }
@@ -273,6 +274,7 @@ export interface ProjectImportPreviewState {
   overdueCount: number;
   matchedAssigneeCount: number;
   unassignedFallbackCount: number;
+  warnings: string[];
 }
 
 export function applyColumnMappingPatch(
@@ -319,6 +321,7 @@ export function buildProjectImportPreview(params: {
   let distinctStatuses: string[];
   let duplicateCount = 0;
   let overdueCount = 0;
+  const warnings = [...params.source.warnings];
 
   if (params.source.kind === 'tabular') {
     const built = buildProjectTasksFromTable({
@@ -336,6 +339,9 @@ export function buildProjectImportPreview(params: {
     distinctStatuses = built.distinctStatuses;
     duplicateCount = built.duplicateCount;
     overdueCount = built.overdueCount;
+    for (const w of built.warnings) {
+      if (!warnings.includes(w)) warnings.push(w);
+    }
   } else {
     const seenTitles = new Set<string>();
     const kept: ProjectImportTaskDraft[] = [];
@@ -447,6 +453,7 @@ export function buildProjectImportPreview(params: {
     overdueCount,
     matchedAssigneeCount,
     unassignedFallbackCount,
+    warnings,
   };
 }
 

@@ -270,6 +270,12 @@ describe('Wave 36D Slice 1: Project Migration Importer pure parsers & bounds (#1
     // deduplicateHeaders never produces colliding header keys
     expect(deduplicateHeaders(['A', 'A', 'A (2)'])).toEqual(['A', 'A (2)', 'A (2) (2)']);
     expect(deduplicateHeaders(['A (2)', 'A', 'A'])).toEqual(['A (2)', 'A', 'A (3)']);
+    // Single-column paste with commas in task titles keeps full titles intact
+    const singleColPaste = parseProjectImportText('Task\nBuy milk, eggs\nCall Alice, Bob', { sourceHint: 'paste' });
+    expect(singleColPaste.ok).toBe(true);
+    if (!singleColPaste.ok || singleColPaste.kind !== 'tabular') throw new Error('expected single-column paste');
+    expect(singleColPaste.headers).toEqual(['Task']);
+    expect(singleColPaste.rows).toEqual([['Buy milk, eggs'], ['Call Alice, Bob']]);
     // ISO timestamp crossing UTC midnight in Asia/Ho_Chi_Minh (+07:00): 18:00Z = 01:00 next day in VN
     expect(normalizeImportDueDate('2026-05-14T18:00:00.000Z', 'Asia/Ho_Chi_Minh')).toBe('2026-05-15');
     expect(normalizeImportDueDate('2026-05-14T18:00:00.000Z', 'UTC')).toBe('2026-05-14');

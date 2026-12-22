@@ -780,56 +780,70 @@ export const projectImport = defineCommand({
     // 9. Attach created tasks to ludy_projects.project_task and link labels.
     if (createdTaskIds.length > 0) {
       const taskNumbers = await allocateProjectTaskNumbers(ctx.trx, ctx.orgId, projectId, createdTaskIds.length, ctx.now);
-      let sortKeys: string[];
+      let sortKeys: string[] = [];
       if (createdProject) {
         sortKeys = spreadKeys(createdTaskIds.length);
       } else {
-        const tailRow = await ctx.trx
+        // Projects created or populated via projects.task.create have NULL sort_key and render via
+        // sort_key ASC NULLS LAST. If any existing row has NULL sort_key, rebalance existing rows first
+        // so newly imported tasks always append strictly after existing cards instead of sorting ahead of them.
+        const nullSortRow = await ctx.trx
           .selectFrom('ludy_projects.project_task')
-          .select('sort_key')
+          .select('task_id')
           .where('org_id', '=', ctx.orgId)
           .where('project_id', '=', projectId)
-          .where('sort_key', 'is not', null)
-          .orderBy('sort_key', 'desc')
+          .where('sort_key', 'is', null)
           .limit(1)
           .executeTakeFirst();
-        let prevKey: string | null = tailRow?.sort_key ?? null;
-        if (prevKey === null) {
-          sortKeys = spreadKeys(createdTaskIds.length);
-        } else {
-          sortKeys = [];
-          let needsRebalance = false;
-          for (let i = 0; i < createdTaskIds.length; i += 1) {
-            const nextKey = keyBetween(prevKey, null);
-            if (nextKey.length > REBALANCE_AT) {
-              needsRebalance = true;
-              break;
+
+        let needsRebalance = nullSortRow !== undefined;
+        if (!needsRebalance) {
+          const tailRow = await ctx.trx
+            .selectFrom('ludy_projects.project_task')
+            .select('sort_key')
+            .where('org_id', '=', ctx.orgId)
+            .where('project_id', '=', projectId)
+            .where('sort_key', 'is not', null)
+            .orderBy('sort_key', 'desc')
+            .limit(1)
+            .executeTakeFirst();
+          let prevKey: string | null = tailRow?.sort_key ?? null;
+          if (prevKey === null) {
+            sortKeys = spreadKeys(createdTaskIds.length);
+          } else {
+            for (let i = 0; i < createdTaskIds.length; i += 1) {
+              const nextKey = keyBetween(prevKey, null);
+              if (nextKey.length > REBALANCE_AT) {
+                needsRebalance = true;
+                break;
+              }
+              sortKeys.push(nextKey);
+              prevKey = nextKey;
             }
-            sortKeys.push(nextKey);
-            prevKey = nextKey;
           }
-          if (needsRebalance) {
-            const { rows: existingOrderRows } = await sql<{ task_id: string }>`
-              SELECT pt.task_id
-                FROM ludy_projects.project_task pt
-                LEFT JOIN ludy_kernel.task t
-                  ON t.org_id = pt.org_id AND t.id = pt.task_id
-               WHERE pt.org_id = ${ctx.orgId}::uuid
-                 AND pt.project_id = ${projectId}::uuid
-               ORDER BY pt.sort_key ASC NULLS LAST, t.due ASC NULLS LAST, t.created_at ASC, pt.task_id ASC, pt.created_at ASC`.execute(ctx.trx);
-            const fresh = spreadKeys(existingOrderRows.length + createdTaskIds.length);
-            if (existingOrderRows.length > 0) {
-              const existingIds = existingOrderRows.map((r) => r.task_id);
-              const existingKeys = fresh.slice(0, existingOrderRows.length);
-              await sql`UPDATE ludy_projects.project_task AS pt
-                SET sort_key = v.key
-                FROM unnest(${existingIds}::uuid[], ${existingKeys}::text[]) AS v(task_id, key)
-                WHERE pt.org_id = ${ctx.orgId}::uuid
-                  AND pt.project_id = ${projectId}::uuid
-                  AND pt.task_id = v.task_id`.execute(ctx.trx);
-            }
-            sortKeys = fresh.slice(existingOrderRows.length);
+        }
+
+        if (needsRebalance) {
+          const { rows: existingOrderRows } = await sql<{ task_id: string }>`
+            SELECT pt.task_id
+              FROM ludy_projects.project_task pt
+              LEFT JOIN ludy_kernel.task t
+                ON t.org_id = pt.org_id AND t.id = pt.task_id
+             WHERE pt.org_id = ${ctx.orgId}::uuid
+               AND pt.project_id = ${projectId}::uuid
+             ORDER BY pt.sort_key ASC NULLS LAST, t.due ASC NULLS LAST, t.created_at ASC, pt.task_id ASC, pt.created_at ASC`.execute(ctx.trx);
+          const fresh = spreadKeys(existingOrderRows.length + createdTaskIds.length);
+          if (existingOrderRows.length > 0) {
+            const existingIds = existingOrderRows.map((r) => r.task_id);
+            const existingKeys = fresh.slice(0, existingOrderRows.length);
+            await sql`UPDATE ludy_projects.project_task AS pt
+              SET sort_key = v.key
+              FROM unnest(${existingIds}::uuid[], ${existingKeys}::text[]) AS v(task_id, key)
+              WHERE pt.org_id = ${ctx.orgId}::uuid
+                AND pt.project_id = ${projectId}::uuid
+                AND pt.task_id = v.task_id`.execute(ctx.trx);
           }
+          sortKeys = fresh.slice(existingOrderRows.length);
         }
       }
 

@@ -330,6 +330,49 @@ describe.skipIf(!ADMIN)('Wave 36D Slice 1 (#11625): Project Migration Importer (
     expect(appended.skippedDuplicates).toBe(2);
     expect(appended.rejectedRows.map((r) => r.reasonCode)).toEqual(['DUPLICATE_TITLE', 'DUPLICATE_TITLE']);
 
+    // 3b. Append into a project populated via projects.task.create (sort_key IS NULL) rebalances existing tasks
+    // first so newly imported tasks always appear strictly AFTER existing cards on the board.
+    const manualProj = await rt.execute<{ id: string }>(
+      'projects.project.create',
+      { name: 'Manual Tasks Project' },
+      { actor: asUser(ownerA.userId), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    const existingTask1 = await rt.execute<{ projectId: string; taskId: string }>(
+      'projects.task.create',
+      { projectId: manualProj.id, title: 'Existing manual task 1', assigneePositionId: null },
+      { actor: asUser(ownerA.userId), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    const existingTask2 = await rt.execute<{ projectId: string; taskId: string }>(
+      'projects.task.create',
+      { projectId: manualProj.id, title: 'Existing manual task 2', assigneePositionId: null },
+      { actor: asUser(ownerA.userId), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    const appendIntoManual = await rt.execute<ProjectImportResult>(
+      'projects.project.import',
+      {
+        sourceFormat: 'csv',
+        targetProjectId: manualProj.id,
+        tasks: [
+          { rowNo: 1, title: 'Imported after manual 1', status: 'todo', priority: 'none', labels: [], checklist: [] },
+          { rowNo: 2, title: 'Imported after manual 2', status: 'todo', priority: 'none', labels: [], checklist: [] },
+        ],
+        skipDuplicates: true,
+      },
+      { actor: asUser(ownerA.userId), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(appendIntoManual.importedTasks).toBe(2);
+    const manualBoard = await rt.query<ProjectBoard>(
+      'projects.board',
+      { projectId: manualProj.id },
+      { actor: asUser(ownerA.userId), orgId: orgA.orgId },
+    );
+    expect(manualBoard.tasks.map((t) => t.id)).toEqual([
+      existingTask1.taskId,
+      existingTask2.taskId,
+      appendIntoManual.taskIds[0],
+      appendIntoManual.taskIds[1],
+    ]);
+
     // 4. Zero-PII audit verification: neither projects.project.import nor kernel.task.create_from_import logs PII.
     const { rows: auditRows } = await adminPool!.query<{ command: string; detail: unknown }>(
       `SELECT command, detail

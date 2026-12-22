@@ -769,7 +769,7 @@ export function guessProjectColumnMapping(headers: readonly string[]): Record<st
 // Delimited CSV / TSV / Paste parser
 // ---------------------------------------------------------------------------
 
-function detectDelimiter(text: string): { delimiter: ',' | ';' | '\t'; isTsv: boolean } {
+function detectDelimiter(text: string): { delimiter: ',' | ';' | '\t' | null; isTsv: boolean } {
   const sampleLines = text
     .split(/\r?\n/)
     .filter((l) => l.trim() !== '')
@@ -793,7 +793,8 @@ function detectDelimiter(text: string): { delimiter: ',' | ';' | '\t'; isTsv: bo
   });
   scored.sort((a, b) => Number(b.consistent) - Number(a.consistent) || b.head - a.head);
   const best = scored[0];
-  if (!best || best.head === 0) return { delimiter: ',', isTsv: false };
+  // If the header line has no delimiter, treat as single-column so commas inside titles stay intact.
+  if (!best || best.head === 0) return { delimiter: null, isTsv: false };
   return { delimiter: best.d, isTsv: best.d === '\t' };
 }
 
@@ -850,7 +851,7 @@ export function parseProjectDelimitedText(
       }
     } else if (ch === '"' && cell === '') {
       quoted = true;
-    } else if (ch === delimiter) {
+    } else if (delimiter !== null && ch === delimiter) {
       endCell();
     } else if (ch === '\n') {
       endRow();
@@ -1165,6 +1166,7 @@ export function parseAsanaProjectJson(
   const warnings: string[] = [];
   const rejectedRows: ProjectImportRejectedRow[] = [];
   const columnMap = new Map<string, ProjectImportColumnSpec>();
+  const allSectionKeys = new Set<string>();
   const labelMap = new Map<string, ProjectImportLabelSpec>();
   const tasks: ProjectImportTaskDraft[] = [];
   let suggestedProjectName: string | null = null;
@@ -1199,6 +1201,7 @@ export function parseAsanaProjectJson(
 
     if (sectionName) {
       const colKey = sectionName.toLowerCase();
+      allSectionKeys.add(colKey);
       if (!columnMap.has(colKey) && columnMap.size < PROJECT_IMPORT_MAX_COLUMNS) {
         const colStatus = inferImportTaskStatus(sectionName);
         columnMap.set(colKey, {
@@ -1279,6 +1282,10 @@ export function parseAsanaProjectJson(
       assigneeHint,
       checklist,
     });
+  }
+
+  if (allSectionKeys.size > PROJECT_IMPORT_MAX_COLUMNS) {
+    warnings.push(`COLUMNS_TRUNCATED:${allSectionKeys.size}`);
   }
 
   return {
@@ -1374,6 +1381,7 @@ export interface BuiltTabularImportPreview {
   distinctStatuses: string[];
   duplicateCount: number;
   overdueCount: number;
+  warnings: string[];
 }
 
 export function buildProjectTasksFromTable(params: {
@@ -1410,6 +1418,7 @@ export function buildProjectTasksFromTable(params: {
   const tasks: ProjectImportTaskDraft[] = [];
   const rejectedRows: ProjectImportRejectedRow[] = [];
   const columnMap = new Map<string, ProjectImportColumnSpec>();
+  const allColumnKeys = new Set<string>();
   const labelMap = new Map<string, ProjectImportLabelSpec>();
   const distinctStatusSet = new Set<string>();
   const seenTitles = new Set<string>();
@@ -1464,6 +1473,7 @@ export function buildProjectTasksFromTable(params: {
 
     if (rawColumn) {
       const colKey = rawColumn.toLowerCase();
+      allColumnKeys.add(colKey);
       if (!columnMap.has(colKey) && columnMap.size < PROJECT_IMPORT_MAX_COLUMNS) {
         const colStatus = Object.hasOwn(statusMapping, rawColumn)
           ? (statusMapping[rawColumn] as ProjectImportStatus)
@@ -1507,6 +1517,11 @@ export function buildProjectTasksFromTable(params: {
     });
   }
 
+  const warnings: string[] = [];
+  if (allColumnKeys.size > PROJECT_IMPORT_MAX_COLUMNS) {
+    warnings.push(`COLUMNS_TRUNCATED:${allColumnKeys.size}`);
+  }
+
   return {
     tasks,
     rejectedRows,
@@ -1515,6 +1530,7 @@ export function buildProjectTasksFromTable(params: {
     distinctStatuses: [...distinctStatusSet],
     duplicateCount,
     overdueCount,
+    warnings,
   };
 }
 

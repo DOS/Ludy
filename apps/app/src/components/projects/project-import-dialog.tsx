@@ -161,17 +161,6 @@ function ProjectImportDialogBody({
   const [skipDuplicates, setSkipDuplicates] = useState(true);
   const [summary, setSummary] = useState<CombinedImportSummary | null>(null);
 
-  const columnsTruncatedTotal = useMemo(() => {
-    if (!source) return null;
-    for (const w of source.warnings) {
-      if (w.startsWith('COLUMNS_TRUNCATED:')) {
-        const n = Number(w.slice('COLUMNS_TRUNCATED:'.length));
-        if (Number.isFinite(n) && n > PROJECT_IMPORT_MAX_COLUMNS) return n;
-      }
-    }
-    return null;
-  }, [source]);
-
   const seatsQuery = useQuery({
     ...orpc.projects.importSeats.queryOptions({
       input: targetProjectId ? { projectId: targetProjectId } : {},
@@ -197,6 +186,17 @@ function ProjectImportDialogBody({
       skipDuplicates,
     });
   }, [source, columnMapping, statusMapping, memberMapping, seats, skipDuplicates]);
+
+  const columnsTruncatedTotal = useMemo(() => {
+    if (!preview) return null;
+    for (const w of preview.warnings) {
+      if (w.startsWith('COLUMNS_TRUNCATED:')) {
+        const n = Number(w.slice('COLUMNS_TRUNCATED:'.length));
+        if (Number.isFinite(n) && n > PROJECT_IMPORT_MAX_COLUMNS) return n;
+      }
+    }
+    return null;
+  }, [preview]);
 
   const applyParsedSource = useCallback(
     (nextSource: ProjectImportSourceData, label: string) => {
@@ -365,6 +365,8 @@ function ProjectImportDialogBody({
         return t('import.errors.xlsxFormula');
       case 'XLSX_TOO_WIDE':
         return t('import.errors.xlsxTooWide');
+      case 'XLSX_TOO_MANY_ROWS':
+        return t('import.errors.xlsxTooManyRows');
       case 'XLSX_UNSUPPORTED':
         return t('import.errors.xlsxUnsupported');
       case 'XLSX_INVALID':
