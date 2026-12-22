@@ -202,6 +202,29 @@ export function ProjectCostControlVyCard({
         }
         setAudit(res);
         setActionError(null);
+        // Sync live summary cache with the freshly read DB snapshot returned by vyAudit so
+        // KPIs, pills, and tables update immediately and the fresh brief is never marked stale.
+        const summarySnapshot: ProjectCostControlSummaryResult = {
+          projectId: res.projectId,
+          projectName: res.projectName,
+          asOfDate: res.asOfDate,
+          locale: res.locale,
+          financeEnabled: res.financeEnabled,
+          truncated: res.truncated,
+          overallRisk: res.overallRisk,
+          metrics: res.metrics,
+          flags: res.flags,
+          flaggedAdvances: res.flaggedAdvances,
+          flaggedMaterials: res.flaggedMaterials,
+          duplicatePairs: res.duplicatePairs,
+          recommendedActions: res.recommendedActions,
+        };
+        queryClient.setQueryData(
+          orpc.projects.costControl.summary.queryOptions({
+            input: { projectId: res.projectId, locale: res.locale },
+          }).queryKey,
+          summarySnapshot,
+        );
       },
       onError: (err, _vars, context) => {
         const originOrg = context?.originOrg;
@@ -635,6 +658,79 @@ export function ProjectCostControlVyCard({
                     <TableCell className="px-3 py-2 whitespace-normal">
                       <div className="flex flex-wrap gap-1">
                         {adv.flagCodes.map((code) => (
+                          <Badge key={code} variant="outline" className="text-xs">
+                            {t(FLAG_LABEL_KEYS[code])}
+                          </Badge>
+                        ))}
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        </div>
+      )}
+
+      {activeData && activeData.flaggedMaterials.length > 0 && (
+        <div className="space-y-2">
+          <h4 className="text-xs font-semibold text-muted-foreground">
+            {t('materialsTableHeading', { count: String(activeData.flaggedMaterials.length) })}
+          </h4>
+          <div
+            className="rounded-lg border border-border bg-background/80"
+            data-testid="project-cost-control-materials-table"
+          >
+            <Table
+              className="min-w-[600px] text-xs"
+              container={{
+                tabIndex: 0,
+                role: 'region',
+                'aria-label': t('materialsTableAria'),
+              }}
+            >
+              <TableHeader>
+                <TableRow className="bg-muted/40 text-muted-foreground">
+                  <TableHead className="px-3 py-2 text-xs font-medium">
+                    {t('colMaterialItem')}
+                  </TableHead>
+                  <TableHead className="px-3 py-2 text-xs font-medium">
+                    {t('colIssuedQty')}
+                  </TableHead>
+                  <TableHead className="px-3 py-2 text-right text-xs font-medium">
+                    {t('colMaterialCost')}
+                  </TableHead>
+                  <TableHead className="px-3 py-2 text-xs font-medium">{t('colFlags')}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {activeData.flaggedMaterials.map((mat) => (
+                  <TableRow key={mat.issueId} className="align-top">
+                    <TableCell className="px-3 py-2 whitespace-normal">
+                      <div className="font-medium text-foreground">{mat.itemName}</div>
+                      {mat.itemCode && (
+                        <div className="mt-0.5 text-xs text-muted-foreground tabular-nums">
+                          {mat.itemCode}
+                        </div>
+                      )}
+                    </TableCell>
+                    <TableCell className="px-3 py-2 whitespace-nowrap tabular-nums text-muted-foreground">
+                      <div>{mat.issuedOn}</div>
+                      <div className="text-xs">
+                        {mat.netQuantity} {mat.unit}
+                      </div>
+                    </TableCell>
+                    <TableCell className="px-3 py-2 text-right whitespace-nowrap tabular-nums">
+                      <div className="font-medium text-foreground">
+                        {formatMoneyAmount(mat.netCostAmount, mat.currency, locale)}
+                      </div>
+                      <div className="text-xs text-muted-foreground">
+                        {formatMoneyAmount(mat.unitCost, mat.currency, locale)}/{mat.unit}
+                      </div>
+                    </TableCell>
+                    <TableCell className="px-3 py-2 whitespace-normal">
+                      <div className="flex flex-wrap gap-1">
+                        {mat.flagCodes.map((code) => (
                           <Badge key={code} variant="outline" className="text-xs">
                             {t(FLAG_LABEL_KEYS[code])}
                           </Badge>

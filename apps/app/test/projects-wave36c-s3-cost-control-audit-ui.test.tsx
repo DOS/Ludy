@@ -330,10 +330,12 @@ describe('Wave 36C Slice 3: ProjectCostControlVyCard UI & i18n parity (#11387)',
     expect(aiHtml).toContain('data-audit-source="ai"');
     expect(aiHtml).toContain('border-dashed');
     expect(aiHtml).toContain('data-testid="project-cost-control-advances-table"');
+    expect(aiHtml).toContain('data-testid="project-cost-control-materials-table"');
     expect(aiHtml).toContain('data-testid="project-cost-control-duplicates-table"');
     expect(aiHtml).toContain('tabindex="0"');
     expect(aiHtml).toContain('role="region"');
     expect(aiHtml).toContain('Tran Van Hung');
+    expect(aiHtml).toContain('Khung nhom gian hang');
     expect(aiHtml).toContain('Mua tam mica le cua hang');
     expect(aiHtml).toContain('data-testid="project-cost-control-vy-actions"');
 
@@ -457,11 +459,27 @@ describe('Wave 36C Slice 3: ProjectCostControlVyCard UI & i18n parity (#11387)',
       });
       expect(container.querySelector('[data-testid="project-cost-control-vy-surface"]')).toBeNull();
 
-      // Live request on PROJECT_B renders cleanly
+      // Live request on PROJECT_B with newer figures than cached summary updates KPIs/pills
+      // immediately and must NOT mark the fresh brief stale!
+      state.client.setQueryData(
+        ['projects', 'costControl', 'summary', { projectId: PROJECT_B, locale: 'vi' }],
+        {
+          ...SAMPLE_SUMMARY,
+          projectId: PROJECT_B,
+          metrics: {
+            ...SAMPLE_SUMMARY.metrics,
+            openAdvanceAmount: '9000000.0000',
+          },
+        },
+      );
       const liveAuditB: ProjectCostControlAuditResult = {
         ...SAMPLE_AUDIT,
         projectId: PROJECT_B,
         projectName: 'Du an B moi',
+        metrics: {
+          ...SAMPLE_AUDIT.metrics,
+          openAdvanceAmount: '2500000.0000',
+        },
         summary: 'Tom tat kiem soat chi phi du an B hop le',
       };
       state.mutationHandlers.set('projects.costControl.vyAudit', () => Promise.resolve(liveAuditB));
@@ -472,6 +490,8 @@ describe('Wave 36C Slice 3: ProjectCostControlVyCard UI & i18n parity (#11387)',
         await Promise.resolve();
       });
       expect(container.textContent).toContain('Tom tat kiem soat chi phi du an B hop le');
+      expect(container.textContent).toContain('2.500.000 VND');
+      expect(container.querySelector('[data-testid="project-cost-control-vy-stale"]')).toBeNull();
 
       // Refetching live summary after a @Vy audit updates pills/KPIs immediately and marks older brief stale!
       const updatedSummaryB: ProjectCostControlSummaryResult = {

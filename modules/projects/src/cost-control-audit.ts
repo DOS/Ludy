@@ -85,6 +85,8 @@ interface RawOpenAdvanceRow {
 interface RawAdvanceTotalsRow {
   open_count: number;
   open_amount: string;
+  overdue_count: number;
+  overdue_amount: string;
 }
 
 interface RawActiveMaterialRow {
@@ -457,7 +459,37 @@ export const projectCostControlAuditSource = defineQuery({
               )
             ),
             0
-          )::text AS open_amount
+          )::text AS open_amount,
+          pg_catalog.count(*) FILTER (
+            WHERE GREATEST(
+              0::numeric,
+              pca.amount - (pca.settled_expense_amount - pca.overspend_reimbursed_amount) - pca.returned_cash_amount
+            ) > 0
+            AND (
+              (pca.due_date IS NOT NULL AND pca.due_date < (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)
+              OR ((pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - pca.advance_date) > ${PROJECT_COST_CONTROL_ADVANCE_OVERDUE_AGE_DAYS}
+            )
+          )::int AS overdue_count,
+          COALESCE(
+            pg_catalog.sum(
+              CASE
+                WHEN GREATEST(
+                  0::numeric,
+                  pca.amount - (pca.settled_expense_amount - pca.overspend_reimbursed_amount) - pca.returned_cash_amount
+                ) > 0
+                AND (
+                  (pca.due_date IS NOT NULL AND pca.due_date < (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)
+                  OR ((pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - pca.advance_date) > ${PROJECT_COST_CONTROL_ADVANCE_OVERDUE_AGE_DAYS}
+                )
+                THEN GREATEST(
+                  0::numeric,
+                  pca.amount - (pca.settled_expense_amount - pca.overspend_reimbursed_amount) - pca.returned_cash_amount
+                )
+                ELSE 0
+              END
+            ),
+            0
+          )::text AS overdue_amount
         FROM ludy_projects.project_cash_advance pca
         WHERE pca.org_id = ${ctx.orgId}::uuid
           AND pca.project_id = ${project.id}::uuid
@@ -483,7 +515,14 @@ export const projectCostControlAuditSource = defineQuery({
           AND pca.project_id = ${project.id}::uuid
           AND pca.currency = ${currency}
           AND pca.status IN ('open', 'partially_settled')
-        ORDER BY pca.advance_date ASC, pca.created_at ASC, pca.id ASC
+        ORDER BY
+          CASE
+            WHEN pca.due_date IS NOT NULL AND pca.due_date < (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date THEN 0
+            ELSE 1
+          END ASC,
+          pca.advance_date ASC,
+          pca.created_at ASC,
+          pca.id ASC
         LIMIT ${PROJECT_COST_CONTROL_MAX_SCAN_ROWS}`.execute(ctx.trx),
       sql<RawMaterialTotalsRow>`
         SELECT
@@ -604,6 +643,8 @@ export const projectCostControlAuditSource = defineQuery({
     const advTotals = advanceTotalsResult.rows[0];
     const openAdvanceCount = Number(advTotals?.open_count ?? 0);
     const openAdvanceDec = money(advTotals?.open_amount ?? '0');
+    const exactOverdueAdvanceCount = Number(advTotals?.overdue_count ?? 0);
+    const exactOverdueAdvanceDec = money(advTotals?.overdue_amount ?? '0');
 
     const matTotals = materialTotalsResult.rows[0];
     const activeMaterialIssueCount = Number(matTotals?.active_count ?? 0);
@@ -674,7 +715,7 @@ export const projectCostControlAuditSource = defineQuery({
         (latestProp.status === 'rejected' ||
           latestProp.status === 'cancelled' ||
           latestProp.status === 'failed' ||
-          latestProp.status === 'expired');
+          (latestProp.status === 'expired' && row.finance_advance_id === null));
       const hasFinanceLink =
         !proposalFailedOrRejected &&
         (row.finance_advance_id !== null || row.finance_advance_proposal_id !== null);
@@ -891,15 +932,18 @@ export const projectCostControlAuditSource = defineQuery({
         ? effectiveMaterialCostDec.div(budgetDec).mul(HUNDRED)
         : null;
 
+    const finalOverdueAdvanceCount = Math.max(exactOverdueAdvanceCount, overdueAdvanceCount);
+    const finalOverdueAdvanceAmount = Decimal.max(exactOverdueAdvanceDec, overdueAdvanceAmount);
+
     // Assemble deterministic flags in priority order.
     const flags: ProjectCostControlAuditFlag[] = [];
 
-    if (overdueAdvanceCount > 0) {
+    if (finalOverdueAdvanceCount > 0) {
       flags.push({
         code: 'OVERDUE_CASH_ADVANCE',
         severity: 'critical',
-        count: overdueAdvanceCount,
-        amount: formatMoney4(overdueAdvanceAmount),
+        count: finalOverdueAdvanceCount,
+        amount: formatMoney4(finalOverdueAdvanceAmount),
       });
     }
 
@@ -1008,8 +1052,8 @@ export const projectCostControlAuditSource = defineQuery({
         projectedExposureOverBudgetDec !== null
           ? formatMoney4(projectedExposureOverBudgetDec)
           : null,
-      overdueAdvanceCount,
-      overdueAdvanceAmount: formatMoney4(overdueAdvanceAmount),
+      overdueAdvanceCount: finalOverdueAdvanceCount,
+      overdueAdvanceAmount: formatMoney4(finalOverdueAdvanceAmount),
       unlinkedFinanceAdvanceCount,
       unlinkedFinanceAdvanceAmount: formatMoney4(unlinkedFinanceAdvanceAmount),
       pendingFinanceProposalCount,
