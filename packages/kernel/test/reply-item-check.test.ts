@@ -856,5 +856,30 @@ describe('reply-item-check (#6821)', () => {
     const spaceOneUnitOk = checkReplyItemFigures('Cà phê Arabica 500g giá 250.000đ 1 túi ạ.', [COFFEE]);
     expect(spaceOneUnitOk.status).toBe('verified');
     expect(spaceOneUnitOk.checkedCount).toBe(1);
+
+    // 25. Order quantity on item A NEVER leaks onto item B (cross-sentence or same-clause);
+    // glued suffixes on large numbers (`199.000ạ`, `199.000vn`) and malformed numbers (`250.0000đ`) fail closed.
+    const itemB: VerifiedReplyItemSource = {
+      id: '00000000-0000-4000-8000-000000000199',
+      sku: 'CF-ROB',
+      name: 'Cà phê Robusta',
+      unit: 'túi',
+      onHand: '10',
+      lastSoldPrice: '250000',
+      currency: 'VND',
+    };
+    expect(
+      checkReplyItemFigures('Anh đặt 2 túi Cà phê Arabica 500g ạ. Cà phê Robusta giá 500.000đ ạ.', [COFFEE, itemB]).status,
+    ).toBe('mismatch');
+    expect(
+      checkReplyItemFigures('Anh đặt 2 túi Cà phê Arabica 500g ạ. Cà phê Robusta giá 250.000đ ạ.', [COFFEE, itemB]).status,
+    ).toBe('verified');
+    expect(
+      checkReplyItemFigures('Anh đặt 2 túi Cà phê Arabica 500g còn Cà phê Robusta giá 500.000đ ạ.', [COFFEE, itemB]).status,
+    ).toBe('mismatch');
+
+    expect(checkReplyItemFigures('Cà phê Arabica 500g chỉ 199.000ạ.', [COFFEE]).status).toBe('mismatch');
+    expect(checkReplyItemFigures('Cà phê Arabica 500g chỉ 199.000vn.', [COFFEE]).status).toBe('mismatch');
+    expect(checkReplyItemFigures('Cà phê Arabica 500g giá 250.0000đ ạ.', [COFFEE]).status).toBe('mismatch');
   });
 });

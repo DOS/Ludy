@@ -866,6 +866,27 @@ function extractFiguresFromClause(
     const prefix = match.groups?.prefix;
     const spaced = match.groups?.spaced;
     const attached = match.groups?.attached;
+
+    // If a matched number ends directly before another digit or decimal/thousands group (e.g. malformed `250.0000đ`
+    // where `NUMBER_CORE` matched only `250.000` leaving `0đ`), fail closed as cue-driven `unrecognized`.
+    if (attached === undefined && spaced === undefined && /^(?:\d|[.,]\d)/.test(after)) {
+      const fullMalformed = cleaned.slice(idx).match(/^[^\s,;!?]+/)?.[0] ?? raw;
+      out.push({
+        raw: fullMalformed,
+        start: idx,
+        end: idx + fullMalformed.length,
+        kind: 'unrecognized',
+        candidates: [],
+        explicitCurrency: null,
+        explicitUnit: null,
+        nonItemMoneyKind: 'none',
+        thousandsGrouped: false,
+        largeBareNumber: false,
+        cueDriven: true,
+      });
+      continue;
+    }
+
     const thousandsGrouped = THOUSANDS_GROUPED_RE.test(numPart.trim());
 
     const suffix = spaced ?? attached;
@@ -998,7 +1019,7 @@ function extractFiguresFromClause(
           nonItemMoneyKind: 'none',
           thousandsGrouped,
           largeBareNumber: false,
-          cueDriven: cueBefore || perUnitAfter !== null,
+          cueDriven: cueBefore || perUnitAfter !== null || isLarge,
         });
       }
       continue;
@@ -1438,7 +1459,14 @@ export function checkReplyItemFigures(
   let checkedCount = 0;
 
   let activeItems: readonly VerifiedReplyItemSource[] = items;
-  let activeOrderQty: { qty: Decimal; unit: string | null } | null = null;
+  let activeOrderQty: { qty: Decimal; unit: string | null; itemIds: ReadonlySet<string> } | null = null;
+  const orderQtyAppliesTo = (
+    oq: { qty: Decimal; unit: string | null; itemIds: ReadonlySet<string> } | null,
+    targets: readonly VerifiedReplyItemSource[],
+  ): { qty: Decimal; unit: string | null } | null => {
+    if (!oq || targets.length === 0 || targets.length !== oq.itemIds.size) return null;
+    return targets.every((t) => oq.itemIds.has(t.id)) ? { qty: oq.qty, unit: oq.unit } : null;
+  };
   for (const clause of clauses) {
     const clauseWords = exemptions?.savedReplyPrices?.length ? meaningfulContextWords(clause) : new Set<string>();
     const mentions = findMentionedItemSpans(clause, items);
@@ -1448,7 +1476,7 @@ export function checkReplyItemFigures(
     let mentionCursor = 0;
     let lastMentionEnd = -1;
     let sawFigureSinceLastMention = true;
-    let clauseOrderQty: { qty: Decimal; unit: string | null } | null = activeOrderQty;
+    let clauseOrderQty: { qty: Decimal; unit: string | null; itemIds: ReadonlySet<string> } | null = activeOrderQty;
 
     for (const fig of figures) {
       // Advance item mentions that appear before this figure in the clause.
@@ -1461,9 +1489,9 @@ export function checkReplyItemFigures(
             currentTargets = [...currentTargets, m.item];
           }
         } else {
-          // New subject (first mention in clause, after a previous figure, or separated by non-conjunction text).
+          // New subject: clear inherited order quantity whenever switching to an item outside that order quantity's item set.
           currentTargets = [m.item];
-          if (sawFigureSinceLastMention && lastMentionEnd >= 0) {
+          if (clauseOrderQty !== null && !clauseOrderQty.itemIds.has(m.item.id)) {
             clauseOrderQty = null;
           }
         }
@@ -1473,17 +1501,29 @@ export function checkReplyItemFigures(
       }
 
       if (fig.kind === 'order_qty') {
+        let qtyTargets = currentTargets;
+        if (mentionCursor < mentions.length) {
+          const nextMention = mentions[mentionCursor]!;
+          const gapToNext = clause.slice(fig.end, nextMention.start);
+          if (isQuantityDirectlyBeforeItem(gapToNext, itemUnitsFolded)) {
+            qtyTargets = mentions
+              .slice(mentionCursor)
+              .filter((m) => m.start === nextMention.start && m.end === nextMention.end)
+              .map((m) => m.item);
+          }
+        }
         const firstCand = fig.candidates[0];
-        if (firstCand) {
+        if (firstCand && qtyTargets.length > 0) {
           try {
             const parsed = new Decimal(firstCand);
             if (parsed.gt(0)) {
-              clauseOrderQty = { qty: parsed, unit: fig.explicitUnit };
+              clauseOrderQty = { qty: parsed, unit: fig.explicitUnit, itemIds: new Set(qtyTargets.map((t) => t.id)) };
             }
           } catch {
             // ignore non-decimal order qty
           }
         }
+        sawFigureSinceLastMention = true;
         continue;
       }
 
@@ -1527,7 +1567,7 @@ export function checkReplyItemFigures(
 
       checkedCount += 1;
       sawFigureSinceLastMention = true;
-      if (figureMatchesTargets(fig, figTargets, clauseOrderQty)) {
+      if (figureMatchesTargets(fig, figTargets, orderQtyAppliesTo(clauseOrderQty, figTargets))) {
         matched.push(fig.raw);
       } else if (!seenUnmatched.has(fig.raw)) {
         seenUnmatched.add(fig.raw);
@@ -1545,6 +1585,9 @@ export function checkReplyItemFigures(
         }
       } else {
         currentTargets = [m.item];
+        if (clauseOrderQty !== null && !clauseOrderQty.itemIds.has(m.item.id)) {
+          clauseOrderQty = null;
+        }
       }
       lastMentionEnd = m.end;
       sawFigureSinceLastMention = false;
