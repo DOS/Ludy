@@ -143,7 +143,7 @@ function dedupeChecklist(items: readonly string[], stripLeadingMarker = true): s
       : item;
     const cleaned = cleanTextFragment(withoutMarker, VOICE_TASK_CHECKLIST_ITEM_MAX);
     if (!cleaned) continue;
-    const key = foldVn(cleaned);
+    const key = cleaned.normalize('NFC').toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(cleaned);
@@ -406,6 +406,7 @@ interface PriorityExtraction {
   hasExplicitPriority: boolean;
   cleanedText: string;
   atEnd: boolean;
+  atClauseEdge: boolean;
 }
 
 interface PriorityRule {
@@ -471,12 +472,16 @@ function extractSpokenPriority(text: string, locale?: 'vi' | 'en'): PriorityExtr
     )
       .replace(/\s+/g, ' ')
       .trim();
+    const atStart = /^[\s,.;:(-]*$/.test(before);
+    const atEnd = /^[\s.,;!?)\]]*$/.test(after);
+    const punctuated = /[,.;:(]\s*$/.test(before) || /^\s*[,.;:!?)[\]]/.test(after);
     return {
       todoPriority: 4,
       projectPriority: 'low',
       hasExplicitPriority: true,
       cleanedText: cleaned,
-      atEnd: /^[\s.,;!?)\]]*$/.test(after),
+      atEnd,
+      atClauseEdge: atStart || atEnd || punctuated,
     };
   }
 
@@ -501,12 +506,16 @@ function extractSpokenPriority(text: string, locale?: 'vi' | 'en'): PriorityExtr
     } else {
       cleaned = `${before} ${after}`;
     }
+    const atStart = /^[\s,.;:(-]*$/.test(before);
+    const atEnd = /^[\s.,;!?)\]]*$/.test(after);
+    const punctuated = /[,.;:(]\s*$/.test(before) || /^\s*[,.;:!?)[\]]/.test(after);
     return {
       todoPriority: rule.todoPriority,
       projectPriority: rule.projectPriority,
       hasExplicitPriority: true,
       cleanedText: cleaned.replace(/\s+/g, ' ').trim(),
-      atEnd: /^[\s.,;!?)\]]*$/.test(after),
+      atEnd,
+      atClauseEdge: atStart || atEnd || punctuated,
     };
   }
   return null;
@@ -590,12 +599,16 @@ export function parseVoiceTaskTranscript(
       todoPriority = spokenPriority.todoPriority;
       projectPriority = spokenPriority.projectPriority;
       hasExplicitPriority = true;
-      if (cleanTextFragment(spokenPriority.cleanedText, VOICE_TASK_TITLE_MAX).length > 0) {
+      if (
+        spokenPriority.atClauseEdge &&
+        cleanTextFragment(spokenPriority.cleanedText, VOICE_TASK_TITLE_MAX).length > 0
+      ) {
         titleCandidate = spokenPriority.cleanedText;
       }
       const spokenForProject = extractSpokenPriority(projectTitleCandidate, options.locale);
       if (
         spokenForProject &&
+        spokenForProject.atClauseEdge &&
         cleanTextFragment(spokenForProject.cleanedText, VOICE_TASK_TITLE_MAX).length > 0
       ) {
         projectTitleCandidate = spokenForProject.cleanedText;

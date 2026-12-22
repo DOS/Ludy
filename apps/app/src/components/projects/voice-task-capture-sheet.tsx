@@ -114,6 +114,7 @@ type VoiceDirtyField =
   | 'title'
   | 'description'
   | 'due'
+  | 'recurrence'
   | 'priority'
   | 'checklist';
 
@@ -193,6 +194,8 @@ export function VoiceTaskCaptureSheet({
   const [recurrence, setRecurrence] = useState<TodoQuickAddRecurrence | null>(
     initialParsed?.recurrence ?? null,
   );
+  const recurrenceRef = useRef(recurrence);
+  recurrenceRef.current = recurrence;
   const [tags, setTags] = useState<string[]>(initialParsed?.tags ?? []);
   const [newStepText, setNewStepText] = useState<string>('');
 
@@ -378,7 +381,9 @@ export function VoiceTaskCaptureSheet({
     if (!dirty.has('due')) {
       setDueOn(parsed.dueOn ?? defaultDueOn ?? '');
       setDueTime(parsed.dueOn ? (parsed.dueTime ?? '') : '');
-      setRecurrence(parsed.dueOn || defaultDueOn ? parsed.recurrence : null);
+    }
+    if (!dirty.has('recurrence')) {
+      setRecurrence(parsed.dueOn || defaultDueOn || dueOn ? parsed.recurrence : null);
     }
     if (!dirty.has('priority')) {
       setProjectPriority(parsed.projectPriority);
@@ -487,10 +492,15 @@ export function VoiceTaskCaptureSheet({
         setDescription(d.description.trim());
       }
       if (!dirty.has('due')) {
-        const nextDueOn = d.dueOn ?? defaultDueOn ?? '';
-        setDueOn(nextDueOn);
-        setDueTime(d.dueOn ? (d.dueTime ?? '') : '');
-        if (!nextDueOn) setRecurrence(null);
+        // AI schema carries no recurrence field; keep deterministic due/recurrence when Vy omits dueOn on a recurring draft.
+        if (d.dueOn !== null || recurrenceRef.current === null) {
+          const nextDueOn = d.dueOn ?? defaultDueOn ?? '';
+          setDueOn(nextDueOn);
+          setDueTime(d.dueOn ? (d.dueTime ?? '') : '');
+          if (!nextDueOn && !dirty.has('recurrence')) {
+            setRecurrence(null);
+          }
+        }
       }
       if (!dirty.has('priority')) {
         setProjectPriority(d.projectPriority);
@@ -833,7 +843,7 @@ export function VoiceTaskCaptureSheet({
               id="voice-capture-transcript"
               rows={3}
               value={transcript}
-              readOnly={speechState === 'listening'}
+              readOnly={speechState === 'listening' || confirmMutation.isPending}
               maxLength={PROJECT_VOICE_CAPTURE_TRANSCRIPT_MAX}
               onChange={(e) => handleTranscriptChange(e.target.value)}
               placeholder={t('transcriptPlaceholder')}
@@ -846,25 +856,27 @@ export function VoiceTaskCaptureSheet({
             )}
           </div>
 
-          {/* Live deterministic preview chips */}
-          {transcript.trim().length > 0 && (
+          {/* Live deterministic preview chips + visible recurrence chip whenever active */}
+          {(transcript.trim().length > 0 || (target === 'todo' && recurrence !== null)) && (
             <div
               className="flex flex-wrap items-center gap-1.5"
               data-testid="voice-capture-preview-chips"
             >
-              <Badge variant="secondary">{t('deterministicBadge')}</Badge>
-              {deterministicPreview.dueOn && (
+              {transcript.trim().length > 0 && (
+                <Badge variant="secondary">{t('deterministicBadge')}</Badge>
+              )}
+              {transcript.trim().length > 0 && deterministicPreview.dueOn && (
                 <Badge variant="outline" data-testid="voice-chip-due">
                   {deterministicPreview.dueOn}
                   {deterministicPreview.dueTime ? ` ${deterministicPreview.dueTime}` : ''}
                 </Badge>
               )}
-              {deterministicPreview.hasExplicitPriority && (
+              {transcript.trim().length > 0 && deterministicPreview.hasExplicitPriority && (
                 <Badge variant="warning" data-testid="voice-chip-priority">
                   {t(`priorities.${deterministicPreview.projectPriority}`)}
                 </Badge>
               )}
-              {deterministicPreview.checklist.length > 0 && (
+              {transcript.trim().length > 0 && deterministicPreview.checklist.length > 0 && (
                 <Badge variant="outline" data-testid="voice-chip-checklist">
                   {t('checklistCountChip', { count: String(deterministicPreview.checklist.length) })}
                 </Badge>
@@ -883,7 +895,7 @@ export function VoiceTaskCaptureSheet({
                     aria-label={t('clearRecurrenceAria')}
                     data-testid="voice-capture-clear-recurrence"
                     onClick={() => {
-                      markFieldDirty('due');
+                      markFieldDirty('recurrence');
                       setRecurrence(null);
                     }}
                     className="ml-0.5 inline-flex items-center rounded-sm hover:text-destructive focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
@@ -892,18 +904,19 @@ export function VoiceTaskCaptureSheet({
                   </button>
                 </Badge>
               )}
-              {target === 'todo' &&
+              {transcript.trim().length > 0 &&
+                target === 'todo' &&
                 tags.map((tag) => (
                   <Badge key={tag} variant="outline" data-testid="voice-chip-tag">
                     #{tag}
                   </Badge>
                 ))}
-              {deterministicPreview.projectHint && (
+              {transcript.trim().length > 0 && deterministicPreview.projectHint && (
                 <Badge variant="outline" data-testid="voice-chip-project">
                   {deterministicPreview.projectHint.name}
                 </Badge>
               )}
-              {deterministicPreview.listHint && (
+              {transcript.trim().length > 0 && deterministicPreview.listHint && (
                 <Badge variant="outline" data-testid="voice-chip-list">
                   {deterministicPreview.listHint.name}
                 </Badge>
@@ -1094,6 +1107,7 @@ export function VoiceTaskCaptureSheet({
                   setDueOn(next);
                   if (!next) {
                     setDueTime('');
+                    markFieldDirty('recurrence');
                     setRecurrence(null);
                   }
                 }}

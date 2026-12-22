@@ -203,6 +203,30 @@ describe('parseVoiceTaskTranscript (#11627)', () => {
     expect(repeatingTailStep.dueOn).toBeNull();
     expect(repeatingTailStep.checklist[1]).toContain('9h');
 
+    // Mid-title adjective priority ("quan trọng", "important") sets priority without deleting the adjective from the title
+    const midTitleVi = parseVoiceTaskTranscript('Gặp khách quan trọng tại kho', {
+      now: NOW_VN,
+      timezone: 'Asia/Ho_Chi_Minh',
+      locale: 'vi',
+    });
+    expect(midTitleVi.projectPriority).toBe('high');
+    expect(midTitleVi.title).toBe('Gặp khách quan trọng tại kho');
+
+    const midTitleEn = parseVoiceTaskTranscript('Send important documents to bank', {
+      now: NOW_VN,
+      timezone: 'Asia/Ho_Chi_Minh',
+      locale: 'en',
+    });
+    expect(midTitleEn.projectPriority).toBe('high');
+    expect(midTitleEn.title).toBe('Send important documents to bank');
+
+    // Checklist dedupe preserves distinct Vietnamese diacritics ("bàn" vs "bán")
+    const diacriticSteps = parseVoiceTaskTranscript(
+      'Chuẩn bị cửa hàng gồm các bước: kiểm tra bàn, kiểm tra bán',
+      { now: NOW_VN, timezone: 'Asia/Ho_Chi_Minh', locale: 'vi' },
+    );
+    expect(diacriticSteps.checklist).toEqual(['kiểm tra bàn', 'kiểm tra bán']);
+
     // Project names with "/" or "&" match cleanly
     const punctuatedProjects = [
       { id: '55555555-5555-4555-8555-555555555555', name: 'Q4/2026' },

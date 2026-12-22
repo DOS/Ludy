@@ -575,6 +575,43 @@ describe('VoiceTaskCaptureSheet SSR, DOM, staleness guards, and VI/EN parity (#1
     });
     expect(titleInput.value).toBe('Kiểm tra tồn kho');
 
+    // Fresh AI result returning dueOn: null on a recurring transcript must preserve deterministic dueOn + recurrence
+    state.handlers.set('projects.voiceCapture.structure', async () => ({
+      agent: 'gm',
+      operation: 'projects.voice_capture',
+      locale: 'vi',
+      timeZone: 'Asia/Ho_Chi_Minh',
+      draft: {
+        target: 'todo',
+        projectId: null,
+        projectName: null,
+        listId: null,
+        listName: null,
+        title: 'Kiểm tra tồn kho định kỳ',
+        description: '',
+        dueOn: null,
+        dueTime: null,
+        todoPriority: 4,
+        projectPriority: 'none',
+        checklist: [],
+      },
+      notesEnabled: true,
+      canCreateTodo: true,
+      canCreateProjectTask: true,
+      projects: [],
+      lists: [],
+      source: 'ai',
+      aiState: 'used',
+      tainted: true,
+      humanApprovalRequired: true,
+    }));
+    await act(async () => {
+      vyBtn.click();
+      await Promise.resolve();
+    });
+    expect(titleInput.value).toBe('Kiểm tra tồn kho định kỳ');
+    expect(container.querySelector('[data-testid="voice-chip-recurrence"]')).not.toBeNull();
+
     // Type manual description, then receive deterministic fallback -> manual notes & title preserved
     await act(async () => {
       setFieldValue(descInput, 'Ghi chú quan trọng của người dùng');
@@ -613,10 +650,10 @@ describe('VoiceTaskCaptureSheet SSR, DOM, staleness guards, and VI/EN parity (#1
       vyBtn.click();
       await Promise.resolve();
     });
-    expect(titleInput.value).toBe('Kiểm tra tồn kho');
+    expect(titleInput.value).toBe('Kiểm tra tồn kho định kỳ');
     expect(descInput.value).toBe('Ghi chú quan trọng của người dùng');
 
-    // Confirm To-Do -> forwards recurrence and tags to notes.todos.create
+    // Confirm To-Do -> forwards preserved recurrence, dueOn, and tags to notes.todos.create
     const confirmBtn = container.querySelector('[data-testid="voice-capture-confirm-btn"]')!;
     await act(async () => {
       confirmBtn.click();
@@ -625,11 +662,12 @@ describe('VoiceTaskCaptureSheet SSR, DOM, staleness guards, and VI/EN parity (#1
     const todoCalls = state.calls.filter((c) => c.route === 'notes.todos.create');
     expect(todoCalls).toHaveLength(1);
     expect(todoCalls[0]!.input).toMatchObject({
-      title: 'Kiểm tra tồn kho',
+      title: 'Kiểm tra tồn kho định kỳ',
       details: 'Ghi chú quan trọng của người dùng',
       recurrence: { freq: 'weekly', interval: 1, byWeekday: 1 },
       tags: ['kho'],
     });
+    expect((todoCalls[0]!.input as { dueOn: string | null }).dueOn).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(typeof (todoCalls[0]!.input as { idempotencyKey?: unknown }).idempotencyKey).toBe('string');
   });
 
