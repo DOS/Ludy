@@ -578,6 +578,40 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
     expect(trustSource).toContain('sm:text-3xl');
   });
 
+  it('keeps homepage eSign copy free of unsupported USB Token or live public CA claims (#11516)', async () => {
+    const { en } = await import('../src/content/en');
+    const { vi } = await import('../src/content/vi');
+
+    expect(JSON.stringify(vi)).not.toMatch(/usb\s*token/i);
+    expect(JSON.stringify(en)).not.toMatch(/usb\s*token/i);
+
+    const viSignCard = vi.appCards.apps.find((app) => app.key === 'sign');
+    const enSignCard = en.appCards.apps.find((app) => app.key === 'sign');
+    expect(viSignCard).toBeDefined();
+    expect(enSignCard).toBeDefined();
+
+    const viCardText = [viSignCard!.short, ...viSignCard!.bullets].join(' ');
+    const enCardText = [enSignCard!.short, ...enSignCard!.bullets].join(' ');
+    for (const claim of [/chữ ký số/i, /dấu thời gian/i, /digital certificate/i, /digital signatures/i]) {
+      expect(viCardText, `vi sign card must not claim "${claim.source}" as available today`).not.toMatch(claim);
+      expect(enCardText, `en sign card must not claim "${claim.source}" as available today`).not.toMatch(claim);
+    }
+
+    expect(vi.modules.sign.soonLabel).toBe(esignVi.soon.label);
+    expect(vi.modules.sign.soonLabel).toBe('Sắp ra mắt');
+    expect(vi.modules.sign.soon).toContain('chữ ký số công cộng Việt Nam');
+    expect(vi.modules.sign.soon).toContain('MISA eSign');
+    expect(vi.modules.sign.soon).not.toContain('MISA WeSign');
+    expect(esignVi.soon.items[0]!.title).toContain('Chữ ký số công cộng');
+
+    expect(en.modules.sign.soonLabel).toBe(esignEn.soon.label);
+    expect(en.modules.sign.soonLabel).toBe('Coming soon');
+    expect(en.modules.sign.soon).toContain('Public CA');
+    expect(en.modules.sign.soon).toContain('MISA eSign');
+    expect(en.modules.sign.soon).not.toContain('MISA WeSign');
+    expect(esignEn.soon.items[0]!.title).toContain('Public CA');
+  });
+
   it('includes a bilingual 4-vendor x 9-row scannable comparison section as a pure Server Component (#5209, #5677, #6278, #7056, #7093)', () => {
     expect(esignVi.comparison.vendors).toHaveLength(4);
     expect(esignEn.comparison.vendors).toHaveLength(4);

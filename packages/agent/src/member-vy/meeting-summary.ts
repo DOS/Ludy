@@ -19,8 +19,9 @@ import {
 import { dayWordsIn } from '../day-words.ts';
 import { privateText, revealPrivateText, type PrivateText } from '../private-text.ts';
 import { nameGuard } from '../added-names.ts';
-import { citedLinesAt, citedScopeLines, everyLineEchoes } from './cited-lines.ts';
+import { CONTIGUOUS_SECONDS, citedLinesAt, citedScopeLines, everyLineEchoes } from './cited-lines.ts';
 import { linkGuardFor } from './link-guard.ts';
+import { amountsIn } from './money-amounts.ts';
 import { quotesGroundedIn, squashSpaces } from './quoted-phrases.ts';
 import { GLOSSARY_LINE, glossaryData, glossaryTerms, spellGlossary } from './glossary.ts';
 import { swappedDateGuard } from '../meeting-translation-dates.ts';
@@ -588,6 +589,7 @@ interface CitedScope {
   quotesHeld: (text: string) => boolean;
   linkInvented: (text: string) => boolean;
   hasMoneyScaleWords: boolean;
+  amountsHeld: ReadonlySet<string>;
   // The lines the scope is made of (the cited lines and their kept neighbours), for the checks that read the words around the moment (#11291).
   lines: SummarySegment[];
 }
@@ -671,6 +673,45 @@ export function checkEnhanced(
   // the names of the people of the meeting and the organization's own words, not claims). One scope per second, built once: the notes' figures and words are read once.
   const noteNumbers = notes.flatMap((n) => numbersIn(n));
   const noteText = notes.join('\n');
+  const noteAmounts = notes.flatMap((n) => amountsIn(n));
+  // The amounts of a cited line, read once however many seconds cite it (the scope of each second holds the same lines).
+  const lineAmounts = new Map<SummarySegment, string[]>();
+  // A turn the transcriber split in two ("Tổng là 120" | "triệu đồng.") says its amount across the cut: a run of lines of a scope that are next to each other in the transcript, of one speaker and contiguous (the neighbour relation of
+  // #11291) is also read as one text. The lines of other speakers that cover the same second are no part of it: a figure of one speaker and a scale word of another are no amount. Each run is read once.
+  const runAmounts = new Map<string, string[]>();
+  const amountsAcross = (lines: readonly SummarySegment[]): string[] => {
+    const inScope = new Set(lines);
+    const out: string[] = [];
+    const ordered = [...lines].sort((a, b) => (segmentIndex.get(a) ?? 0) - (segmentIndex.get(b) ?? 0));
+    let run: SummarySegment[] = [];
+    const flush = (): void => {
+      if (run.length > 1) {
+        const key = `${segmentIndex.get(run[0] as SummarySegment)}-${segmentIndex.get(run[run.length - 1] as SummarySegment)}`;
+        let read = runAmounts.get(key);
+        if (read === undefined) {
+          read = amountsIn(run.map((line) => line.text).join(' '));
+          runAmounts.set(key, read);
+        }
+        out.push(...read);
+      }
+      run = [];
+    };
+    for (const line of ordered) {
+      const last = run[run.length - 1];
+      const next = last !== undefined && inScope.has(line) && (segmentIndex.get(line) ?? -2) === (segmentIndex.get(last) ?? -9) + 1 && line.speakerLabel === last.speakerLabel && line.startSeconds >= last.startSeconds && Math.abs(line.startSeconds - last.endSeconds) <= CONTIGUOUS_SECONDS;
+      if (!next) flush();
+      run.push(line);
+    }
+    flush();
+    return out;
+  };
+  const amountsOfLine = (line: SummarySegment): string[] => {
+    const held = lineAmounts.get(line);
+    if (held !== undefined) return held;
+    const read = amountsIn(line.text);
+    lineAmounts.set(line, read);
+    return read;
+  };
   const glossaryText = glossary.join('\n');
   const squashedNotes = notes.map(squashSpaces);
   const notesHaveMoneyScaleWords = notes.some((n) => hasUngroundedMoneyOrScaleWords(n));
@@ -708,6 +749,7 @@ export function checkEnhanced(
       },
       // Each text is scanned on its own: a scale word at the end of one line and a money word at the start of the next are not one phrase (the scan reads across white space, a newline included).
       hasMoneyScaleWords: notesHaveMoneyScaleWords || citedTexts.some((t) => hasUngroundedMoneyOrScaleWords(t)),
+      amountsHeld: new Set([...scopeLines.flatMap((line) => amountsOfLine(line)), ...amountsAcross(scopeLines), ...noteAmounts]),
       lines: scopeLines,
     };
     scopes.set(second, scope);
@@ -724,7 +766,9 @@ export function checkEnhanced(
       // (#9406) What is quoted, a link-like word and a scale or money word are also read per line, as drops only (enhanced notes had no quotation check before; the link and money checks of the whole transcript below stay).
       !scope.quotesHeld(text) ||
       scope.linkInvented(text) ||
-      (!scope.hasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(text))
+      (!scope.hasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(text)) ||
+      // (#11460) A written amount (a figure and its scale word, "mười triệu", "12 triệu") of the line must be one of the cited lines or the notes: a money or scale word anywhere in them is not enough.
+      amountsIn(text).some((a) => !scope.amountsHeld.has(a))
     );
   };
   // What an added line may repeat letter for letter of a link-like word (#8965): the transcript, the recorder's own notes and the glossary.
@@ -736,6 +780,9 @@ export function checkEnhanced(
   const used = new Set<number>();
   // The recorder's own lines count first, so Vy's additions never push them out of the text's budget.
   const ownTotal = notes.reduce((n, line) => n + line.length + 1, 0);
+  // The budget of the added lines is spent by the lines that are KEPT, in the order the model listed them (#11460, accepted by design): "drops only" holds per line, not per answer. A check that newly drops an early line frees
+  // its slot, and a later line that the budget cut can be kept instead. Nothing ungrounded is kept by that; only which grounded lines fill the cap changes. Spending the budget on every listed line was measured and refused: it would
+  // cost long answers up to a third of their kept lines, and a junk line listed first could push honest lines out.
   let addedTotal = 0;
   let addedCount = 0;
   if (Array.isArray(parsed.sections)) {
