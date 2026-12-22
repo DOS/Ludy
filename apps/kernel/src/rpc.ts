@@ -30,6 +30,13 @@ import { runSocialListeningAiTriage } from './social-listening-ai.ts';
 import { getRuntimeExtractClient, runHrIdOcrAutofill } from './hr-id-ocr.ts';
 import { hrReceiptOcrAi, runHrReceiptOcrAutofill, runHrStaffExpenseOcrAutofill } from './hr-receipt-ocr.ts';
 import { RateLimiter } from './rate-limit.ts';
+import {
+  decideAndExecuteExternalMcpProposal,
+  dispatchExternalMcpToolForVy,
+  invokeExternalMcpReadTool,
+  testAndDiscoverExternalMcp,
+  upsertExternalMcpServer,
+} from './external-mcp.ts';
 import { fetchChannelAvatarDataUrl } from './channel-avatar-fetch.ts';
 import { dispatchMessengerVyMention, type MessengerVyResponder } from './messenger-vy.ts';
 import { sandboxAdPlatform, sandboxWriteLogin, type AdPlatform } from '@ludy/ad-platform';
@@ -8074,6 +8081,64 @@ export function createRpcHandler(
           });
           return { connections, failed, skipped: 0 };
         }),
+      ),
+    },
+    // Pillar 3 External MCP Connectors client for org workspaces (#11758).
+    externalMcp: {
+      listServers: os.externalMcp.listServers.handler(({ context }) =>
+        inOrg(context, (orgId, actor) => runtime.query('kernel.external_mcp.server.list', {}, { actor, orgId })),
+      ),
+      upsertServer: os.externalMcp.upsertServer.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) =>
+          upsertExternalMcpServer({ runtime, broker: channels?.broker ?? null }, orgId, actor, input),
+        ),
+      ),
+      removeServer: os.externalMcp.removeServer.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => runtime.execute('kernel.external_mcp.server.remove', input, { actor, orgId })),
+      ),
+      testAndDiscover: os.externalMcp.testAndDiscover.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) =>
+          testAndDiscoverExternalMcp({ runtime, broker: channels?.broker ?? null }, orgId, actor, input.serverId),
+        ),
+      ),
+      updateTool: os.externalMcp.updateTool.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => runtime.execute('kernel.external_mcp.tool.update', input, { actor, orgId })),
+      ),
+      listProposals: os.externalMcp.listProposals.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) =>
+          runtime.query('kernel.external_mcp.proposal.list', { status: input?.status ?? 'all' }, { actor, orgId }),
+        ),
+      ),
+      proposeAction: os.externalMcp.proposeAction.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => runtime.execute('kernel.external_mcp.action.propose', input, { actor, orgId })),
+      ),
+      decideProposal: os.externalMcp.decideProposal.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) =>
+          decideAndExecuteExternalMcpProposal({ runtime, broker: channels?.broker ?? null }, orgId, actor, input),
+        ),
+      ),
+      resolveStaleProposal: os.externalMcp.resolveStaleProposal.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => runtime.execute('kernel.external_mcp.action.resolve_stale', input, { actor, orgId })),
+      ),
+      invokeReadTool: os.externalMcp.invokeReadTool.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) =>
+          invokeExternalMcpReadTool(
+            { runtime, broker: channels?.broker ?? null, meter: aiMeter ? aiMeter(actor) : null },
+            orgId,
+            actor,
+            input,
+          ),
+        ),
+      ),
+      dispatchForVy: os.externalMcp.dispatchForVy.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) =>
+          dispatchExternalMcpToolForVy(
+            { runtime, broker: channels?.broker ?? null, meter: aiMeter ? aiMeter(actor) : null },
+            orgId,
+            actor,
+            input,
+          ),
+        ),
       ),
     },
     // The org's legal entities (#1278): owners and admins.

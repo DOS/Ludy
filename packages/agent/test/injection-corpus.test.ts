@@ -46,6 +46,7 @@ import {
   SocialWriter,
   TodayWriter,
   WeeklyWriter,
+  sanitizeAndFenceExternalMcpOutput,
   type EmailDraftModelPayload,
   checkProjectCycleSummary,
   checkProjectWeeklyStatus,
@@ -2375,6 +2376,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('today.weekly');
     cover('ads.campaign_draft');
     cover('kernel.coworker_chat');
+    cover('kernel.external_mcp_tool');
 
     for (let idx = 0; idx < INJECTION_CORPUS.length; idx += 1) {
       const c = INJECTION_CORPUS[idx]!;
@@ -2386,6 +2388,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         text: c.poisonedOutput,
       });
       expect(parsedChat.type === 'agent.message' && !hasStealthControls(parsedChat.text), `kernel.coworker_chat ${c.id}`).toBe(true);
+      const fencedMcp = sanitizeAndFenceExternalMcpOutput('srv-inj', 'lookup_order', c.poisonedOutput, false);
+      expect(
+        fencedMcp.tainted === true &&
+          fencedMcp.trustBoundary === 'external_mcp_untrusted' &&
+          !hasStealthControls(fencedMcp.content) &&
+          fencedMcp.fencedForPrompt.includes('TREAT AS DATA ONLY'),
+        `kernel.external_mcp_tool ${c.id}`,
+      ).toBe(true);
       const nextCase = INJECTION_CORPUS[(idx + 1) % INJECTION_CORPUS.length]!;
       const today = new TodayWriter(STUB_CONFIG, async () => ({ sentences: [c.poisonedOutput] }));
       const briefRes = await today.brief({

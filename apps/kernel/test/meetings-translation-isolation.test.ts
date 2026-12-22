@@ -457,6 +457,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_partner_connect.sql',
       // #11757 (Messenger Pillar 2): org_purge restates the full table list adding ludy_messenger.outgoing_webhook_delivery, outgoing_webhook, and incoming_webhook ahead of ludy_messenger.message, preserving the meetings translation policy intact.
       'ludy_messenger_apps_webhooks.sql',
+      // #11758 (Pillar 3 External MCP Connectors): org_purge restates the full table list adding external_mcp_action_proposal, external_mcp_tool, external_mcp_server_secret, and external_mcp_server, preserving the meetings translation policy intact.
+      'ludy_kernel_external_mcp_connectors.sql',
       // #11763 (Projects Wave 37A Slice 1): org_purge restates the full table list adding ludy_projects.project_budget_line after expenses/materials/work orders/cash advances and before change_order/milestone/project, preserving the meetings translation policy intact.
       'ludy_projects_budget_lines.sql',
     ]);

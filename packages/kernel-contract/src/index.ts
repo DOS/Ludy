@@ -1,6 +1,7 @@
 export * from './schemas.ts';
 export * from './localization-pack.ts';
 export * from './org-api-keys.ts';
+export * from './external-mcp.ts';
 export * from './analytics.ts';
 export * from './messenger.ts';
 export * from './contact-detail.ts';

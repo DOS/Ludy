@@ -23,6 +23,10 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_kernel.partner_grant': 'OAuth 2.1 accounting partner access grants: credential-linked integration state ended when the org closes (#11699)',
   'ludy_finance.partner_access_audit': 'append-only partner API access audit log: kept with the books for compliance and viewed via dedicated audit export, not mixed into general org snapshots (#11699)',
   'ludy_kernel.api_key': 'scoped unified org REST API key hashes (key_sha256): definer-only credentials (#10368)',
+  'ludy_kernel.external_mcp_server_secret': 'sealed external Remote MCP server bearer/OAuth token envelopes: definer-only credentials (#11758)',
+  'ludy_kernel.external_mcp_server': 'org external Remote MCP server connector registry: deployment-bound integration config ended when the org closes (#11758)',
+  'ludy_kernel.external_mcp_tool': 'cached external Remote MCP tool schemas and per-tool toggles: deployment-bound integration cache ended when the org closes (#11758)',
+  'ludy_kernel.external_mcp_action_proposal': 'human-reviewed external Remote MCP write action proposals: transient tainted integration queue ended when the org closes (#11758)',
   // Private to one member by row security (no owner or admin path): the snapshot reads as the system context, which would give the owner what the app never shows them.
   'ludy_kernel.notification': "private to its member: a member's own notifications are readable by that member alone",
   'ludy_kernel.notification_mute': "private to its member: a member's own mutes are readable by that member alone",

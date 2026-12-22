@@ -106,9 +106,7 @@ describe('briefFiguresPaired with count labels: the honest wordings stay', () =>
     ['Khách sạn Biển Xanh còn 2 hóa đơn mở, cần nhắc khách sớm.', RECEIVABLE],
     ['Khách sạn Biển Xanh có 1 hóa đơn quá hạn, cần nhắc.', RECEIVABLE],
     ['Nghĩa vụ đã xác nhận trị giá 120.000.000 VND, còn 2 việc chờ: giao bơ trước tám giờ.', OBLIGATION],
-    // a number the title writes, with a wording that is not on the list, is left to the other rules
-    ['Hợp đồng 2 bên cung cấp bơ, 1 trên 3 người đã ký.', SIGN_TITLE],
-    ['Hợp đồng 2 bên cung cấp bơ.', SIGN_TITLE],
+    // (the title quoted as written with its number is kept only with the typed pieces of the cited fact: "keeps the honest counts of a fact whose name or title writes numbers", and the #11547 tests below; with none it is dropped)
   ];
   it.each(KEPT.map(([text, fact]) => [text, fact] as const))('keeps "%s"', (text, fact) => {
     expect(briefFiguresPaired(text, [fact])).toBe(true);
@@ -458,9 +456,40 @@ describe('a count of people with a tail that is not on the list (#11547)', () =>
     expect(briefFiguresPaired('Có 3 người tham gia họp.', [TITLE_2, MINUTES])).toBe(true);
   });
 
-  // A figure right after one of the four title heads (hợp đồng, phụ lục, biên bản, thỏa thuận) that STARTS the sentence is read as the title quoted as written, so the false sentences of that family are still kept (as dev keeps them, #11547): "Hợp đồng 2 bên sẽ ký.",
-  // "Biên bản 2 đối tác sẽ ký." and "Phụ lục 2 vị chưa ký." (signed 1 of 2, title "Hợp đồng 2 bên ..."), with every counting word (người, bên, vị, thành viên, đối tác) and every tail ("sẽ ký", "chưa ký", "không ký", ...).
-  it.todo('drops a count of people after a title head that starts the sentence, for every counting word and tail, without dropping the title quoted as it is written #11547');
+  // A figure right after one of the four title heads (hợp đồng, phụ lục, biên bản, thỏa thuận) that STARTS the sentence is the title quoted as written only when the clause is a verbatim prefix of a piece a person typed in a cited
+  // fact (or starts with the whole title): "Hợp đồng 2 bên sẽ ký." is a claim, whatever the head and the counting word. With no typed piece nothing is a quote (fail closed).
+  const TYPED_2 = [['Tiệm Bánh Nắng Mai', 'Hợp đồng 2 bên cung cấp bơ']] as const;
+  const keptTyped = (text: string): boolean => briefFiguresPaired(text, [TITLE_2], TYPED_2);
+  it('drops a count of people after a title head that starts the sentence, for every counting word and tail, without dropping the title quoted as it is written', () => {
+    for (const head of ['Hợp đồng', 'Phụ lục', 'Biên bản', 'Thỏa thuận']) {
+      for (const word of ['người', 'bên', 'vị', 'thành viên', 'đối tác']) {
+        for (const tail of ['sẽ ký', 'không ký', 'sắp ký', 'sẽ tham gia', 'đang xem xét']) {
+          const text = `${head} 2 ${word} ${tail}.`;
+          expect(keptTyped(text), `typed: ${text}`).toBe(false);
+          expect(briefFiguresPaired(text, [TITLE_2]), `untyped: ${text}`).toBe(false);
+        }
+      }
+    }
+    // the title as typed, a shorter quote of its start, and the whole title followed by more words are the title quoted
+    expect(keptTyped('Hợp đồng 2 bên cung cấp bơ.')).toBe(true);
+    expect(keptTyped('Hợp đồng 2 bên cung cấp.')).toBe(true);
+    expect(keptTyped('Hợp đồng 2 bên cung cấp bơ, 1 trên 2 người đã ký.')).toBe(true);
+    expect(keptTyped('"Hợp đồng 2 bên cung cấp bơ" có 1 người đã ký.')).toBe(true);
+    // only a TITLE is quoted: a customer (or any party) named like a title head, with the title of the contract something else, quotes nothing
+    const NAMED = 'eSign contract for Hợp đồng 2 bên: Hợp đồng cung cấp bơ (in progress; signed: 0 of 3; expires: 2026-12-05)';
+    expect(briefFiguresPaired('Hợp đồng 2 bên sẽ ký.', [NAMED], [['Hợp đồng 2 bên', 'Hợp đồng cung cấp bơ']])).toBe(false);
+    expect(briefFiguresPaired('Hợp đồng 2 bên sẽ ký.', [NAMED], [['Hợp đồng 2 bên']])).toBe(false);
+    // a receivable's party name is never a quote either
+    const RECEIVABLE_NAMED = 'Customer receivable for Hợp đồng 2 bên: 12.000.000 VND; 3 open invoices; 1 overdue; overdue: 8.000.000 VND';
+    expect(briefFiguresPaired('Hợp đồng 2 bên sẽ ký.', [RECEIVABLE_NAMED], [['Hợp đồng 2 bên']])).toBe(false);
+    // a misquote, a head that does not start the clause, and a quote cut at a letter are claims
+    expect(keptTyped('Hợp đồng 2 bên cung cấp sữa sẽ ký.')).toBe(false);
+    expect(keptTyped('Theo hợp đồng 2 bên cung cấp bơ, có 2 người sẽ ký.')).toBe(false);
+    expect(keptTyped('Có hợp đồng 2 bên sẽ ký.')).toBe(false);
+    // no typed piece, no quote: the same title is dropped (fail closed)
+    expect(briefFiguresPaired('Hợp đồng 2 bên cung cấp bơ.', [TITLE_2])).toBe(false);
+    expect(briefFiguresPaired('Hợp đồng 2 bên cung cấp bơ.', [TITLE_2], [undefined])).toBe(false);
+  });
 
   it('keeps the honest counts of signing', () => {
     expect(briefFiguresPaired('Có 1 người đã ký.', [TITLE_2])).toBe(true);
@@ -473,8 +502,15 @@ describe('a count of people with a tail that is not on the list (#11547)', () =>
     expect(sentenceCountsOf('Có 2 người đã ký')[0]?.people).toBeUndefined();
     expect(sentenceCountsOf('Có 2 hóa đơn mới')[0]?.people).toBeUndefined();
     for (const text of ['Với 2 người sẽ ký', 'Có tới 2 người sẽ ký', 'Có 2 vị sẽ ký', 'Có 2 thành viên sẽ ký', 'Có 2 đối tác sẽ ký']) expect(sentenceCountsOf(text)[0]?.people).toBe(true);
-    // a figure right after the head noun of a title is the title quoted as written
-    expect(sentenceCountsOf('Hợp đồng 2 bên cung cấp bơ')[0]?.people).toBeUndefined();
+    // a figure right after the head noun of a title is the title quoted as written only when a typed piece says so
+    expect(sentenceCountsOf('Hợp đồng 2 bên cung cấp bơ', false, ['Hợp đồng 2 bên cung cấp bơ'])[0]?.people).toBeUndefined();
+    expect(sentenceCountsOf('Hợp đồng 2 bên cung cấp bơ')[0]?.people).toBe(true);
+    expect(sentenceCountsOf('Hợp đồng 2 bên sẽ ký', false, ['Hợp đồng 2 bên cung cấp bơ'])[0]?.people).toBe(true);
+    // a quote that stops inside a word is no quote, also when the letter after it is outside the BMP (a pair of surrogates, U+20000)
+    expect(sentenceCountsOf('Hợp đồng 2 bên cung cấp', false, ['Hợp đồng 2 bên cung cấp\u{20000}bơ'])[0]?.people).toBe(true);
+    expect(sentenceCountsOf('Hợp đồng 2 bên cung cấp', false, ['Hợp đồng 2 bên cung cấp bơ'])[0]?.people).toBeUndefined();
+    expect(sentenceCountsOf('Hợp đồng 2 bên cung cấp bơ\u{20000}', false, ['Hợp đồng 2 bên cung cấp bơ'])[0]?.people).toBe(true);
+    expect(sentenceCountsOf('Hợp đồng 2 bên cung cấp bơ', false, [])[0]?.people).toBe(true);
   });
 });
 
