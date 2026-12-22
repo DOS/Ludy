@@ -317,7 +317,9 @@ describe('Wave 38E (Slice 111) Wave 37 real-world QA & 375px mobile polish (#118
   });
 
   it('renders External Template Catalog offline/error state with 44px retry buttons and paired settings labels', async () => {
-    const searchErrQc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const searchErrQc = new QueryClient({
+      defaultOptions: { queries: { retry: false, retryOnMount: false } },
+    });
     const mockSource: SignTemplateCatalogSourceView = {
       id: '00000000-0000-7000-8000-000000000010',
       name: 'luat.app Open API',
@@ -349,7 +351,9 @@ describe('Wave 38E (Slice 111) Wave 37 real-world QA & 375px mobile polish (#118
     expect(dialogHtml).toContain('min-h-11');
     assertPairedLabels(dialogHtml);
 
-    const sourcesErrQc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const sourcesErrQc = new QueryClient({
+      defaultOptions: { queries: { retry: false, retryOnMount: false } },
+    });
     await sourcesErrQc
       .fetchQuery({
         queryKey: ['sign', 'templateCatalog', 'list', 'enabled'],
