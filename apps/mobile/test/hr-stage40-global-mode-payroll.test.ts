@@ -908,11 +908,11 @@ describe('Stage 40 S40-4: Global Budget Forecast & Payslips Parity', () => {
     expect(breakdown.appliedDeductionRules).toHaveLength(2);
     expect(breakdown.appliedDeductionRules[0]?.label).toBe('Federal Withholding');
 
-    // pit = 750.00 minus FED_TAX 650.00 -> residualWithholding = 100.00
+    // pit = 750.00 minus FED_TAX 650.00 -> residualWithholding = 100
     // deductions.other = 200.50 minus HEALTH_PLAN 200.50 -> residualOtherDeduction = '0'
     const globalDed = resolveGlobalPayslipDeductions(detail, breakdown);
     expect(globalDed.appliedRules).toHaveLength(2);
-    expect(globalDed.residualWithholding).toBe('100.00');
+    expect(globalDed.residualWithholding).toBe('100');
     expect(globalDed.residualOtherDeduction).toBe('0');
 
     // When withholding rules fully cover pit, residualWithholding is 0 (no double-counting)

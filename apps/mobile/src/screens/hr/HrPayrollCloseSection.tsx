@@ -74,6 +74,7 @@ import {
   canAccessPayrollClose,
   createPayrollCloseGate,
   deterministicCheckTone,
+  evictStaleRunAttendancePayQueries,
   filterCloseHubStepsForPack,
   filterVietQrItems,
   formatDeterministicCheckSummary,
@@ -695,6 +696,7 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
             setGlobalBriefError(null);
           },
           clearVietQrState: clearVietQrUiState,
+          evictStaleAttendancePay: evictStaleRunAttendancePayQueries,
         });
       }
     }
@@ -994,6 +996,7 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
         setGlobalBriefError(null);
       },
       clearVietQrState: clearVietQrUiState,
+      evictStaleAttendancePay: evictStaleRunAttendancePayQueries,
     });
   }
 

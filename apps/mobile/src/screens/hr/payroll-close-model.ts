@@ -639,6 +639,7 @@ export function resetPayrollCloseRunScopedState(params: {
   clearAuditState: () => void;
   clearGlobalBriefState: () => void;
   clearVietQrState: () => void;
+  evictStaleAttendancePay?: (qc: QueryClient, runId: string) => void;
 }): void {
   params.bumpRequestEpoch();
   params.clearAuditState();
@@ -648,7 +649,8 @@ export function resetPayrollCloseRunScopedState(params: {
     params.qc.cancelQueries({ queryKey: HR_PAYROLL_VIETQR_QUERY_PREFIX }),
   ).catch(() => undefined);
   params.qc.removeQueries({ queryKey: HR_PAYROLL_VIETQR_QUERY_PREFIX });
-  evictStaleRunAttendancePayQueries(params.qc, params.nextRunId);
+  const evict = params.evictStaleAttendancePay ?? evictStaleRunAttendancePayQueries;
+  evict(params.qc, params.nextRunId);
 }
 
 export function globalPayrollCheckTone(
