@@ -1056,7 +1056,8 @@ export function MeetingDetailPage() {
   const redactCandidatesQuery = useRedactCandidatesQuery(id, canHaveDraftRedactions);
 
   const hasMeetingError = Boolean(meetingQuery.error);
-  const mediaMeetingId = !hasMeetingError && meeting && meeting.id === id ? meeting.id : null;
+  const normalizedRouteId = typeof id === 'string' ? id.toLowerCase() : '';
+  const mediaMeetingId = !hasMeetingError && meeting && meeting.id.toLowerCase() === normalizedRouteId ? meeting.id : null;
   const mediaHasAudio = Boolean(mediaMeetingId && meeting?.hasAudio);
   const mediaHasVideo = Boolean(mediaMeetingId && meeting?.hasVideo);
 
@@ -1464,7 +1465,7 @@ export function MeetingDetailPage() {
           </div>
 
           {/* Next to the header, so the owner sees it right after the confirm dialog closes; its code field takes the focus. */}
-          {activeOwnerDeleteError && isStepUpRequired(activeOwnerDeleteError) && pendingOwnerDeleteId === id && (
+          {activeOwnerDeleteError && isStepUpRequired(activeOwnerDeleteError) && pendingOwnerDeleteId?.toLowerCase() === normalizedRouteId && (
             <div className="mb-4">
               <StepUpPrompt
                 action={t('detail.ownerDeleteVerify')}

@@ -294,7 +294,6 @@ function setSelectValue(node: FakeDomNode, nextValue: string): void {
   for (const opt of node.querySelectorAll('option')) {
     opt.selected = opt.value === nextValue;
   }
-  fakeValueSetter.call(node, nextValue);
   node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
 }
 
@@ -519,8 +518,8 @@ describe('meeting-detail pure hardening helpers (#11444)', () => {
     const dirty = '\u0000\u202EHello\u202C\u200B\u{E0041}\uD83D\tVie\u0323\u0302t\uDC00\u3164\u2066World\u2069';
     expect(sanitizeRoadmapQuoteExcerpt(dirty)).toBe('Hello ViệtWorld');
 
-    // Only invisible/control chars yields null.
-    expect(sanitizeRoadmapQuoteExcerpt('\u202E\u200B\u0000\uD83D\uDC00\u3164   ')).toBeNull();
+    // Only invisible/control chars and genuinely lone surrogates (low before high) yields null.
+    expect(sanitizeRoadmapQuoteExcerpt('\u202E\u200B\u0000\uDC00\uD83D\u3164   ')).toBeNull();
     expect(sanitizeRoadmapQuoteExcerpt('')).toBeNull();
     expect(sanitizeRoadmapQuoteExcerpt(null)).toBeNull();
 
@@ -702,6 +701,7 @@ describe('MeetingTitleRename and MeetingDetailPage runtime hardening (#11444)', 
     // Dialog and reader draft are reset.
     expect(container.querySelector('[data-testid="mock-confirm-dialog"]')).toBeNull();
     expect(getReadersSelect(container).value).toBe('');
+    expect(findButtonByText(container, en.meetings.detail.addReader)?.disabled).toBe(true);
 
     // Late resolutions/rejections from org-a must NOT navigate, toast, set readerError, or invalidate org-b queries.
     deleteDeferred.resolve({ deleted: true });
