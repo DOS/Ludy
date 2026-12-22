@@ -1179,6 +1179,7 @@ interface FinanceStockPortResult {
     name: string;
     unit: string;
     onHand: string;
+    nameUnique: boolean;
     tainted: true;
   }>;
   asOf: string;
@@ -1246,7 +1247,7 @@ export const mcpItemsList = defineQuery({
     const stock = stockRes.value as FinanceStockPortResult;
     const prices = await loadLastSoldPrices(
       ctx,
-      stock.items.map((item) => ({ id: item.id, name: item.name, unit: item.unit })),
+      stock.items.map((item) => ({ id: item.id, name: item.name, unit: item.unit, nameUnique: item.nameUnique })),
     );
 
     const items: McpItemRow[] = stock.items.map((item) => {

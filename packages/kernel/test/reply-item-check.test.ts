@@ -63,6 +63,7 @@ describe('reply-item-check (#6821)', () => {
     expect(detectStockAvailabilityPromise('Bên em không đảm bảo còn hàng cho đến khi anh chốt đơn ạ.')).toBeNull();
     expect(detectStockAvailabilityPromise('Bên em không đảm bảo còn 12.5 túi khi anh đặt muộn ạ.')).toBeNull();
     expect(detectStockAvailabilityPromise('Hiện bên em chưa chắc chắn còn hàng vào ngày mai ạ.')).toBeNull();
+    expect(detectStockAvailabilityPromise('Chắc chắn con bạn sẽ thích sản phẩm này ạ.')).toBeNull();
     expect(detectStockAvailabilityPromise('We cannot guarantee availability until checkout.')).toBeNull();
     expect(detectStockAvailabilityPromise('Stock is not guaranteed in stock after today.')).toBeNull();
     expect(detectStockAvailabilityPromise('Hiện tại trong kho đang còn 12.5 túi tại thời điểm kiểm tra ạ.')).toBeNull();
@@ -307,5 +308,119 @@ describe('reply-item-check (#6821)', () => {
     expect(phoneTimeOnly.checkStatus).toBe('not_applicable');
     expect(phoneTimeOnly.blocked).toBe(false);
     expect(stockQueryCalls).toBe(0);
+  });
+
+  it('closes all P1/P2 bypasses: bare "báo giá"/"cốc", saved-reply stock smuggling, comma-separated multi-item replies, overlapping prefix names, and thousands-grouped bare prices', async () => {
+    const COFFEE_BASE_ID = '00000000-0000-4000-8000-000000000105';
+    const CUP_ID = '00000000-0000-4000-8000-000000000106';
+    const SHIRT_S_ID = '00000000-0000-4000-8000-000000000107';
+    const SHIRT_L_ID = '00000000-0000-4000-8000-000000000108';
+    const capturedPriceRequests: Array<Array<{ id: string; name: string; nameUnique?: boolean }>> = [];
+
+    const fullCatalogQuery: QueryContext['query'] = async (name, input) => {
+      if (name === 'finance.stock_item.list') {
+        const { ids, offset = 0 } = (input as { ids?: string[]; offset?: number } | undefined) ?? {};
+        const all = [
+          { id: COFFEE_ID, code: COFFEE.sku, name: COFFEE.name, unit: COFFEE.unit, onHand: COFFEE.onHand },
+          { id: COFFEE_BASE_ID, code: 'CF-BASE', name: 'Cà phê Arabica', unit: 'túi', onHand: '5' },
+          { id: TEA_ID, code: TEA.sku, name: TEA.name, unit: TEA.unit, onHand: TEA.onHand },
+          { id: CUP_ID, code: 'COC-01', name: 'Cốc', unit: 'cái', onHand: '0' },
+          { id: SHIRT_S_ID, code: 'AO-S', name: 'Áo thun', unit: 'cái', onHand: '3' },
+          { id: SHIRT_L_ID, code: 'AO-L', name: 'Áo thun', unit: 'cái', onHand: '7' },
+        ];
+        if (ids) return { status: 'ok', value: all.filter((r) => ids.includes(r.id)) as never };
+        return { status: 'ok', value: all.slice(offset) as never };
+      }
+      const reqItems = (input as { items: Array<{ id: string; name: string; nameUnique?: boolean }> }).items;
+      capturedPriceRequests.push(reqItems);
+      return {
+        status: 'ok',
+        value: {
+          [COFFEE_ID]: { unitPrice: '250000', currency: 'VND' },
+          [COFFEE_BASE_ID]: { unitPrice: '200000', currency: 'VND' },
+          [TEA_ID]: { unitPrice: '180000', currency: 'VND' },
+          [CUP_ID]: { unitPrice: '50000', currency: 'VND' },
+        } as never,
+      };
+    };
+
+    // 1. "Em báo giá <item> <wrong price>" MUST fail closed in both cited and uncited paths (bare "báo giá" never exempts).
+    const quotedCitedBad = await evaluateReplyItemGrounding(
+      'Em báo giá Cà phê Arabica 500g là 199.000đ ạ',
+      [COFFEE_ID],
+      fullCatalogQuery,
+    );
+    expect(quotedCitedBad.checkStatus).toBe('mismatch');
+    expect(quotedCitedBad.unmatched).toEqual(['199.000đ']);
+    expect(quotedCitedBad.blocked).toBe(true);
+
+    const quotedUncitedBad = await evaluateReplyItemGrounding(
+      'Em báo giá Cà phê Arabica 500g là 199.000đ ạ',
+      undefined,
+      fullCatalogQuery,
+    );
+    expect(quotedUncitedBad.checkStatus).toBe('mismatch');
+    expect(quotedUncitedBad.unmatched).toEqual(['199.000đ']);
+    expect(quotedUncitedBad.blocked).toBe(true);
+
+    // "Cốc giá 199k" MUST NOT be exempted as deposit ("cọc").
+    const cupBad = await evaluateReplyItemGrounding('Cốc giá 199k ạ', [CUP_ID], fullCatalogQuery);
+    expect(cupBad.checkStatus).toBe('mismatch');
+    expect(cupBad.unmatched).toEqual(['199k']);
+    expect(cupBad.blocked).toBe(true);
+
+    // 2. Saved reply ("Giảm 10%") NEVER exempts a fabricated stock quantity ("Còn 10 cái" when onHand = 0).
+    const savedStockSmuggle = await evaluateReplyItemGrounding(
+      'Cốc hiện còn 10 cái ạ',
+      [CUP_ID],
+      fullCatalogQuery,
+      { savedReplyBody: 'Ưu đãi tháng 12: Giảm 10% cho mọi đơn hàng.' },
+    );
+    expect(savedStockSmuggle.checkStatus).toBe('mismatch');
+    expect(savedStockSmuggle.unmatched).toEqual(['10']);
+    expect(savedStockSmuggle.blocked).toBe(true);
+
+    // 3. Duplicate-name SKUs: citing ONLY one "Áo thun" SKU still passes `nameUnique: false` from catalog-wide count.
+    capturedPriceRequests.length = 0;
+    const singleShirt = await evaluateReplyItemGrounding('Mã AO-S hiện còn 3 cái ạ', [SHIRT_S_ID], fullCatalogQuery);
+    expect(singleShirt.checkStatus).toBe('verified');
+    expect(capturedPriceRequests[0]?.find((i) => i.id === SHIRT_S_ID)?.nameUnique).toBe(false);
+
+    // 4. Comma-separated multi-item reply binds each figure to its nearest preceding item, and rejects swapped prices.
+    const commaOk = checkReplyItemFigures(
+      'Cà phê Arabica 500g giá 250.000đ, Trà xanh hữu cơ giá 180.000đ ạ.',
+      [COFFEE, TEA],
+    );
+    expect(commaOk.status).toBe('verified');
+    expect(commaOk.checkedCount).toBe(2);
+
+    const commaSwapped = checkReplyItemFigures(
+      'Cà phê Arabica 500g giá 180.000đ, Trà xanh hữu cơ giá 250.000đ ạ.',
+      [COFFEE, TEA],
+    );
+    expect(commaSwapped.status).toBe('mismatch');
+    expect(commaSwapped.unmatched).toEqual(['180.000đ', '250.000đ']);
+
+    // Shared conjunction mention still requires every mentioned item to match.
+    const sharedMismatch = checkReplyItemFigures(
+      'Cà phê Arabica 500g và Trà xanh hữu cơ đều giá 250.000đ ạ.',
+      [COFFEE, TEA],
+    );
+    expect(sharedMismatch.status).toBe('mismatch');
+    expect(sharedMismatch.unmatched).toEqual(['250.000đ']);
+
+    // 5. Overlapping prefix names: citing "Cà phê Arabica 500g" is NOT blocked by shorter catalog item "Cà phê Arabica".
+    const prefixOk = await evaluateReplyItemGrounding(
+      'Cà phê Arabica 500g hiện còn 12.5 túi, giá 250.000đ ạ',
+      [COFFEE_ID],
+      fullCatalogQuery,
+    );
+    expect(prefixOk.checkStatus).toBe('verified');
+    expect(prefixOk.blocked).toBe(false);
+
+    // 6. Uncited thousands-grouped bare price ("Dạ 199.000 một túi ạ") fails closed as missing_source.
+    const bareThousands = await evaluateReplyItemGrounding('Dạ 199.000 một túi ạ', undefined, fullCatalogQuery);
+    expect(bareThousands.checkStatus).toBe('missing_source');
+    expect(bareThousands.blocked).toBe(true);
   });
 });

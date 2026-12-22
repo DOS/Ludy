@@ -32,6 +32,7 @@ export interface McpFinanceStockItem {
   name: string;
   unit: string;
   onHand: string;
+  nameUnique: boolean;
   tainted: true;
 }
 
@@ -88,12 +89,27 @@ export const mcpFinanceStockItems = defineQuery({
       .execute();
 
     const page = rows.slice(0, input.limit);
+    const pageNormNames = [...new Set(page.map((r) => r.name.trim().toLowerCase()).filter(Boolean))];
+    const activeNameCounts = new Map<string, number>();
+    if (pageNormNames.length > 0) {
+      const { rows: countRows } = await sql<{ norm_name: string; cnt: number }>`
+        SELECT pg_catalog.lower(pg_catalog.btrim(name)) AS norm_name,
+               pg_catalog.count(*)::int AS cnt
+        FROM ludy_finance.stock_item
+        WHERE org_id = ${ctx.orgId}::uuid
+          AND active = true
+          AND pg_catalog.lower(pg_catalog.btrim(name)) = ANY(${pageNormNames}::text[])
+        GROUP BY pg_catalog.lower(pg_catalog.btrim(name))
+      `.execute(ctx.trx);
+      for (const cr of countRows) activeNameCounts.set(cr.norm_name, Number(cr.cnt));
+    }
     const items: McpFinanceStockItem[] = page.map((r) => ({
       id: r.id,
       sku: plainLine(r.code, 80),
       name: plainLine(r.name, 200),
       unit: plainLine(r.unit, 40),
       onHand: plainQuantity(r.on_hand ?? '0'),
+      nameUnique: activeNameCounts.get(r.name.trim().toLowerCase()) === 1,
       tainted: true,
     }));
     const last = page.at(-1);

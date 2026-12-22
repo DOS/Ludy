@@ -33,7 +33,7 @@ const suite = ADMIN ? describe : describe.skip;
 
 const HIDDEN_IN_LINE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 const FINANCE_PORT_KEYS = ['asOf', 'items', 'next', 'tainted'];
-const FINANCE_ITEM_KEYS = ['id', 'name', 'onHand', 'sku', 'tainted', 'unit'];
+const FINANCE_ITEM_KEYS = ['id', 'name', 'nameUnique', 'onHand', 'sku', 'tainted', 'unit'];
 const CRM_LIST_KEYS = ['asOf', 'financeEnabled', 'items', 'next', 'stockStatusNote', 'tainted'];
 const CRM_ITEM_KEYS = ['currency', 'id', 'lastSoldPrice', 'name', 'onHand', 'onHandAsOf', 'sku', 'stockStatusNote', 'tainted', 'unit'];
 const SECRET_COST_VALUE = '888777';
@@ -379,7 +379,44 @@ suite('who reaches crm.mcp.items_list and finance.mcp.stock_items, and reply app
     const sentGood = await queryAdmin<{ n: number }>("SELECT count(*)::int AS n FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2 AND direction = 'out'", [a.orgId, convGood]);
     expect(sentGood[0]?.n).toBe(1);
 
-    // 5d. AI off: human sends a reply manually through `kernel.conversation.reply` directly without any AI gate interference.
+    // 5d. Duplicate-name SKUs: two active SKUs both named "Áo thun" with a free-text order line (`stock_item_id IS NULL`).
+    // Citing or filtering only one SKU MUST mark `nameUnique: false`, return `lastSoldPrice: null`, and block a reply claiming that price.
+    const shirtS = randomUUID();
+    const shirtL = randomUUID();
+    const orderShirt = randomUUID();
+    await queryAdmin(
+      `INSERT INTO ludy_finance.stock_item (org_id, id, legal_entity_id, code, name, unit, kind, stock_account, trade, active, created_by)
+       VALUES ($1, $2, $3, 'AO-S', 'Áo thun', 'cái', 'goods', '156', 'goods', true, $5),
+              ($1, $4, $3, 'AO-L', 'Áo thun', 'cái', 'goods', '156', 'goods', true, $5)`,
+      [a.orgId, shirtS, a.entityId, shirtL, a.owner],
+    );
+    await queryAdmin(
+      `INSERT INTO ludy_crm.sales_order (org_id, id, number, quote_id, deal_id, party_id, issuer_entity_id, order_date, currency, status, subtotal, vat_amount, total, buyer_name, created_by, updated_by)
+       VALUES ($1, $2, 'DH-2026-0002', $3, $4, $5, $6, '2026-12-11', 'VND', 'confirmed', 150000, 0, 150000, 'Khách Hàng A', $7, $7)`,
+      [a.orgId, orderShirt, quoteA, dealA, partyA, a.entityId, a.owner],
+    );
+    await queryAdmin(
+      `INSERT INTO ludy_crm.sales_order_line (org_id, id, order_id, line_no, kind, description, unit, quantity, unit_price, discount_percent, vat_rate, amount, vat_amount, stock_item_id)
+       VALUES ($1, $2, $3, 1, 'item', 'Áo thun', 'cái', 1, 150000.00000000, 0, '0', 150000, 0, NULL)`,
+      [a.orgId, randomUUID(), orderShirt],
+    );
+    const singleShirtPort = await rt.query<McpFinanceStockItems>('finance.mcp.stock_items', { q: 'AO-S' }, { actor: ownerEngage, orgId: a.orgId });
+    expect(singleShirtPort.items).toHaveLength(1);
+    expect(singleShirtPort.items[0]?.nameUnique).toBe(false);
+    const singleShirtList = await rt.query<McpItemsList>('crm.mcp.items_list', { q: 'AO-S' }, { actor: ownerEngage, orgId: a.orgId });
+    expect(singleShirtList.items).toHaveLength(1);
+    expect(singleShirtList.items[0]?.lastSoldPrice).toBeNull();
+    const convDup = await makeThread('Áo thun size S giá sao shop?');
+    const dupProp = await rt.execute<{ proposalId: string }>(
+      'kernel.conversation.reply_approved',
+      { payload: { conversationId: convDup, body: 'Dạ mã AO-S giá 150.000đ ạ', lastSeenSeq: 1, citedItemIds: [shirtS] } },
+      { actor: ownerEngage, orgId: a.orgId },
+    );
+    const dupDetail = await rt.query<{ engage: EngageProposalView | null }>('kernel.inbox.get', { id: dupProp.proposalId }, { actor: asUser(a.admin), orgId: a.orgId });
+    expect(dupDetail.engage?.about).toContainEqual({ label: 'itemFiguresCheck', value: 'mismatch:150.000đ' });
+    expect((await refusal(rt.execute('kernel.proposal.approve', { id: dupProp.proposalId, revision: 1 }, { actor: asApprover(a.admin), orgId: a.orgId }))).code).toBe('REPLY_ITEM_CHECK_FAILED');
+
+    // 5e. AI off: human sends a reply manually through `kernel.conversation.reply` directly without any AI gate interference.
     const convManual = await makeThread('Còn hàng không?');
     await rt.execute('kernel.conversation.reply', { conversationId: convManual, body: 'Dạ anh ơi em giữ riêng 99 túi giá 180.000đ, đảm bảo còn hàng nhé!', lastSeenSeq: 1 }, { actor: asUser(a.owner), orgId: a.orgId });
     const sentManual = await queryAdmin<{ n: number }>("SELECT count(*)::int AS n FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2 AND direction = 'out'", [a.orgId, convManual]);

@@ -20,6 +20,8 @@ export interface ItemPriceRef {
   id: string;
   name: string;
   unit?: string | undefined;
+  /** True only when Finance verified that this item's normalized name is unique across ALL active org items. */
+  nameUnique?: boolean | undefined;
 }
 
 export interface LastSoldPrice {
@@ -63,6 +65,10 @@ export async function loadLastSoldPrices(
   if (items.length === 0) return out;
 
   const uniqueNames = uniqueNameKeys(items);
+  // Fail closed on free-text description fallback unless Finance confirmed catalog-wide active-name uniqueness
+  // (`nameUnique === true`) AND the name is unique within the current batch.
+  const canFallbackByName = (item: ItemPriceRef): boolean =>
+    item.nameUnique === true && uniqueNames.has(normalizeKey(item.name));
   const itemIds = [...new Set(items.map((i) => i.id))];
 
   // 1. Confirmed sales order lines linked by stock_item_id (latest 1 row per stock_item_id).
@@ -91,8 +97,8 @@ export async function loadLastSoldPrices(
     out.set(r.stock_item_id, { unitPrice: money(r.unit_price).toFixed(), currency: r.currency });
   }
 
-  // 2. Confirmed sales order free-text lines (`stock_item_id IS NULL`) for still-unmatched items with unique names.
-  const orderMissingByName = items.filter((i) => !out.has(i.id) && uniqueNames.has(normalizeKey(i.name)));
+  // 2. Confirmed sales order free-text lines (`stock_item_id IS NULL`) for still-unmatched items with catalog-unique names.
+  const orderMissingByName = items.filter((i) => !out.has(i.id) && canFallbackByName(i));
   if (orderMissingByName.length > 0) {
     const names = [...new Set(orderMissingByName.map((i) => normalizeKey(i.name)))];
     const { rows: orderNameRows } = await sql<{
@@ -171,8 +177,8 @@ export async function loadLastSoldPrices(
     out.set(r.stock_item_id, { unitPrice: money(r.unit_price).toFixed(), currency: r.currency });
   }
 
-  // 4. Accepted/sent quote free-text lines (`stock_item_id IS NULL`) for still-unmatched items with unique names.
-  const quoteMissingByName = missingAfterOrders.filter((i) => !out.has(i.id) && uniqueNames.has(normalizeKey(i.name)));
+  // 4. Accepted/sent quote free-text lines (`stock_item_id IS NULL`) for still-unmatched items with catalog-unique names.
+  const quoteMissingByName = missingAfterOrders.filter((i) => !out.has(i.id) && canFallbackByName(i));
   if (quoteMissingByName.length > 0) {
     const names = [...new Set(quoteMissingByName.map((i) => normalizeKey(i.name)))];
     const { rows: quoteNameRows } = await sql<{
@@ -221,7 +227,16 @@ export async function loadLastSoldPrices(
 }
 
 export const zCrmItemsLastSoldPricesInput = z.strictObject({
-  items: z.array(z.strictObject({ id: zId, name: z.string().max(300), unit: z.string().max(40).optional() })).max(CRM_ITEM_PRICES_BATCH_MAX),
+  items: z
+    .array(
+      z.strictObject({
+        id: zId,
+        name: z.string().max(300),
+        unit: z.string().max(40).optional(),
+        nameUnique: z.boolean().optional(),
+      }),
+    )
+    .max(CRM_ITEM_PRICES_BATCH_MAX),
 });
 
 /**
