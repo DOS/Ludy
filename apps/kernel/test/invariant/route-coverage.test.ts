@@ -271,6 +271,8 @@ const PENDING: Record<string, string> = {
     'Accounting Partner Connect Slice 2 reconciliation proposal submission (#11760, Refs #11267, ADR-0070): ES256 partner OAuth 2.1 token, finance:partner:propose scope, live partner_grant + org_app_on(finance) SQL gate, zero direct ledger posting (approval queue via Runtime.execute()), synchronous partner_access_audit logging',
   '/partner/v1/proposals':
     'Accounting Partner Connect Slice 2 partner proposals status list (#11760, Refs #11267, ADR-0070): ES256 partner OAuth 2.1 token, finance:partner:propose scope, live partner_grant + org_app_on(finance) SQL gate, bounded pagination, synchronous partner_access_audit logging',
+  '/api/messenger/webhooks/:hookKey':
+    'Messenger Pillar 2 channel-scoped incoming webhook ingress (#11757): pre-body hookKey shape + Bearer/X-Ludy-Webhook-Token header check, per-IP and per-hookKey rate limits, 32 KB body cap, SHA-256 lookup via ludy_messenger.incoming_webhook_resolve checking org_app_on(messenger) + entitlement, constant-time token verification with 24h rotation grace, and validated App Card posting via ludy_messenger.incoming_webhook_post',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 

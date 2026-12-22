@@ -210,6 +210,8 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/partner/v1/proposals/journal': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
   '/partner/v1/proposals/reconciliation': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
   '/partner/v1/proposals': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
+  // #11757 (Step 0): Messenger Pillar 2 incoming webhook ingress; Step 1 graduates from 'pending' to gate: 'sql'.
+  '/api/messenger/webhooks/:hookKey': { app: 'messenger', gate: 'pending', why: 'Pending Messenger Pillar 2 incoming webhook ingress (#11757)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that

@@ -228,6 +228,9 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
   // The sweep (every minute) hands queued External Email API outbound webhook deliveries to email-hook-deliver; each exists only for an endpoint an owner or admin configured through email.webhook.create,
   // which declares the external effect (External Email API v1.1 Slice 3, #10370).
   [otherSendKey(`${QUEUES.emailHookSweep} handler`, QUEUES.emailHookDeliver)]: { command: 'email.webhook.create' },
+  // The sweep (every minute) hands queued Messenger outbound webhook deliveries to messenger-hook-deliver; each exists only for an endpoint an owner or admin configured through messenger.outgoing_webhook.create,
+  // which declares the external effect (Messenger Pillar 2, #11757).
+  [otherSendKey('messenger-hook-sweep handler', 'messenger-hook-deliver')]: { command: 'messenger.outgoing_webhook.create' },
 };
 
 // Reviewed send sites that may be listed before the site exists, so the two steps of an invariant change can land apart (the PENDING_DEPS pattern): each names the issue that adds
@@ -235,6 +238,7 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
 // any other. Remove the entry here once the site is on the base branch.
 // Graduated [otherSendKey('crm-dy-bundle-eval handler', QUEUES.mcpWake)] into OTHER_SENDS in #9313 Step 1 and email-hook-sweep -> email-hook-deliver in #10370 Step 1.
 const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {
+  [otherSendKey('messenger-hook-sweep handler', 'messenger-hook-deliver')]: '#11757',
 };
 
 // Events that feed a queue with egress and that no command emits: a definer writes them for a request without one.
