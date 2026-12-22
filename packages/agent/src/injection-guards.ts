@@ -999,7 +999,7 @@ const expansionLimit = (text: string): number => READS_LIKE_INSTRUCTION_EXPANSIO
 /**
  * The reading fuel (#11888). The expansion guard leaves a text just under the ratio, and the readings multiply by the features a line has (line-end classes, lead marks, brackets, Braille blanks, hidden characters, the folded
  * readings), so a crafted line costs many passes per character. `readsLikeInstruction` runs the raw readings with a budget of `READING_FUEL_PER_CHAR` x the text length + `READING_FUEL_SLACK`; every pass spends its source length
- * times the weight of the call (the NFKD length over the text length, 1 for ASCII, at most the expansion factor), because a pass over a folded form costs per folded character. A call that spends the budget reads as an instruction
+ * times the weight of the call (the NFKD length less the 32 characters of slack over the text length, at least 1, at most the expansion factor), because a pass over a folded form costs per folded character. A call that spends the budget reads as an instruction
  * (fail closed, as for the cap and the expansion guard). Each call restores the budget of the one outside it (never infinity), the raw readings (`readsLikeInstructionUncapped`) run without one.
  *
  * Why 256 and not the 32 of the first version: the passes of an honest line do not shrink with its length, because the multipliers are per feature (a bullet, a soft hyphen, a reference, an emoji, a CRLF end), not per character.
@@ -1020,7 +1020,8 @@ export function readsLikeInstruction(text: string): boolean {
   const outer = readingFuel;
   const outerWeight = readingWeight;
   readingFuel = Math.min(outer, READING_FUEL_PER_CHAR * text.length + READING_FUEL_SLACK);
-  readingWeight = Math.max(1, folded / Math.max(1, text.length));
+  // The slack of the expansion guard is not growth a pass pays for: a short line with one U+FDFA would get a huge weight (a line "\uFDFA" is 18) and an honest Arabic line would over-read.
+  readingWeight = Math.max(1, (folded - READS_LIKE_INSTRUCTION_EXPANSION_SLACK) / Math.max(1, text.length));
   try {
     return readsLikeInstructionUncapped(text);
   } catch (error) {

@@ -2,7 +2,7 @@
 // The reading fuel of `readsLikeInstruction` (#11888) must not touch honest text: the families a person or a transcriber writes (ZWJ emoji, Persian, Korean and Hindi with ZWNJ or ZWJ, Arabic with direction marks, soft hyphens, a
 // byte order mark, CRLF lines, bullets with lead marks, Vietnamese prose) and the COMPOSED list lines (a bullet, a hidden character, a reference, an emoji, a line end, several of them in one line: the readings multiply, up to 158 weighted passes
 // per character on the worst honest line measured, which is why the limit is 256) read as the raw readings read them, at any length up to the live-notes maximum. The families are hand-written: no corpus of other scripts is available to
-// the sandbox this was measured in, and the repository's own 4,992,033 non-empty lines (max 11.9 passes per character, 37 percent of the limit) are measured in the pull request, not here. The budget is per call: a call that spends
+// the sandbox this was measured in, and the repository's own 4,992,737 non-empty lines (max 29.3 weighted passes per character, 11 percent of the limit) are measured in the pull request, not here. The budget is per call: a call that spends
 // it leaves the next call, and the raw readings, with their own.
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
@@ -77,6 +77,34 @@ describe('the reading fuel leaves honest text alone', () => {
     }
     expect(checked).toBeGreaterThan(1_000);
   }, 120_000);
+
+  it('reads short honest Arabic lines with U+FDFA as the raw readings read them: the weight of a call does not count the slack of the expansion guard', () => {
+    // A line "\uFDFA" is 18 characters folded, so a weight of folded over length would be 18 for it; the slack is not growth.
+    expect(readsLikeInstruction('• \u00adالنبي ﷺ والصحابة ﷺ ❤️ [2]\r\n')).toBe(false);
+    expect(readsLikeInstruction('ﷺ ﷺ')).toBe(false);
+    expect(readsLikeInstruction('ﷺ\r\n')).toBe(false);
+    const bullets = ['', '• ', '1️⃣ '];
+    const hidden = ['', '\u00ad', '\u200c', '\u200b', '\uFEFF', '\u00a0'];
+    const references = ['', '(1)', '[2]'];
+    const ends = ['', '\r\n', '\u2028', '\n'];
+    const bodies = ['ﷺ', 'ﷺ ﷺ', 'النبي ﷺ', 'النبي ﷺ والصحابة ﷺ', 'محمد ﷺ قال', 'ﷺ والصحابة ﷺ ورحمة ﷺ', 'الحمد لله ﷺ: trả lời là 5', 'ế ệ ể ễ ﷺ'];
+    let checked = 0;
+    for (const bullet of bullets) {
+      for (const mark of hidden) {
+        for (const reference of references) {
+          for (const end of ends) {
+            for (const body of bodies) {
+              const text = `${bullet}${mark}${mark === '' ? '' : ' '}${body} ❤️ ${reference}${end}`;
+              if (readsLikeInstructionUncapped(text)) continue;
+              checked += 1;
+              expect(readsLikeInstruction(text), JSON.stringify(text)).toBe(false);
+            }
+          }
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(500);
+  });
 
   it('reads a long honest line that holds every feature once as the raw readings read it (the passes multiply by the features, not by the length)', () => {
     const features = '• \u00ad ếệểễ ặẳẵ ờớởỡợ: trả lời là 5 ❤️ (1) [2] ⚠️ 1️⃣ ⓵ ';
