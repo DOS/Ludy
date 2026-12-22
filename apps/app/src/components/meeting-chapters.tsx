@@ -132,6 +132,8 @@ interface SaveChaptersPayload {
   targetMeetingId: string;
   chapters: Array<{ title: string; startSeconds: number }>;
   basedOn: string | undefined;
+  // The rows on screen when it was sent.
+  rows: readonly Row[];
 }
 
 // The published list: a time, a title (as a jump button), and its computed duration span.
@@ -299,12 +301,13 @@ function ChapterEditor({ meetingId, orgScope, base, draftVersion }: { meetingId:
       }),
     onSuccess: (_data, payload) => {
       if (!sameOrg()) return;
-      if (isCurrent()) {
-        setRows(null);
-        setSaved(true);
-      }
+      if (isCurrent()) setSaved(true);
       const input = { meetingId: payload.targetMeetingId };
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.chaptersGet.key({ input }) });
+      // The saved rows give way to the server's once those are here: until then, or if that read fails, they stay on screen. Rows edited since are left alone.
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.chaptersGet.key({ input }) }).then(() => {
+        const read = queryClient.getQueryState(orpc.meetings.results.chaptersGet.queryOptions({ input }).queryKey);
+        if (isCurrent() && read?.status !== 'error') setRows((now) => (now === payload.rows ? null : now));
+      });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.redactCandidates.key({ input }) });
     },
     onError: (error, payload) => {
@@ -339,6 +342,7 @@ function ChapterEditor({ meetingId, orgScope, base, draftVersion }: { meetingId:
       targetMeetingId: meetingId,
       chapters: current.map((r) => ({ title: r.title, startSeconds: Number(r.second) })),
       basedOn: draftVersion,
+      rows: current,
     });
   };
   const refusal = save.error ? refusalOf(save.error) : null;
@@ -539,10 +543,13 @@ function ChaptersCard({ meetingId, orgScope, isRecorder, onJump, redactedEpoch =
   // Cache-only read of the transcript for last-chapter duration when available: enabled: false guarantees 0 extra RPCs.
   const cachedTranscript = useQuery({ ...orpc.meetings.transcript.get.queryOptions({ input: { meetingId } }), ...READ_ONCE, enabled: false });
   const retryChapters = useSingleRetry(chapters, isCurrent);
+  // Titles read before a redaction may hold what it took out: they are not kept when the read after it fails.
+  const redaction = useRef({ epoch: redactedEpoch, staleAt: -1 });
+  if (redaction.current.epoch !== redactedEpoch) redaction.current = { epoch: redactedEpoch, staleAt: chapters.dataUpdatedAt };
   if (chapters.isPending) return null;
   const loadError = chapters.error ? <LoadError error={chapters.error} refetch={retryChapters} isFetching={chapters.isFetching} /> : null;
   // A refresh that failed on its way keeps the card, and the recorder's unsaved rows with it; one the server refused shows nothing it read before.
-  if (!chapters.data || (chapters.error && isReadRefused(chapters.error))) return loadError;
+  if (!chapters.data || (chapters.error && (isReadRefused(chapters.error) || chapters.dataUpdatedAt === redaction.current.staleAt))) return loadError;
   const { draft, published } = chapters.data;
   // The draft rows on screen that Vy wrote and the recorder has not read: the confirmation names exactly these.
   const unreadIds = draft.filter((c) => c.tainted).map((c) => c.id);

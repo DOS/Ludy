@@ -116,12 +116,12 @@ function mount(props: { isRecorder?: boolean; onJump?: (seconds: number) => void
   body.appendChild(container);
   const root = createRoot(container as unknown as Element);
   harness.setMountedRoot(root);
-  const render = () =>
+  const render = (redactedEpoch = 0) =>
     run(() => {
       root.render(
         <QueryClientProvider client={state.client}>
           <IntlProvider locale="en" timeZone="Asia/Ho_Chi_Minh" messages={catalog('en')}>
-            <MeetingChapters meetingId="m1" isRecorder={props.isRecorder ?? true} onJump={props.onJump ?? (() => undefined)} />
+            <MeetingChapters meetingId="m1" isRecorder={props.isRecorder ?? true} onJump={props.onJump ?? (() => undefined)} redactedEpoch={redactedEpoch} />
           </IntlProvider>
         </QueryClientProvider>,
       );
@@ -377,6 +377,45 @@ describe('a read that failed', () => {
     await refresh();
     expect(byId(container, 'load-error')).not.toBeNull();
     expect(byId(container, 'meeting-chapters')).toBeNull();
+  });
+});
+
+describe('a refresh that fails after a change', () => {
+  it('keeps the saved rows on screen until the chapters are read again', async () => {
+    let title = 'Opening';
+    serve(() => answer({ draft: [chapter('c1', title, 0)] }));
+    const good = state.handlers[GET]!;
+    const { container, render } = mount();
+    await render();
+    await run(() => type(titleInput(container), 'Saved title'));
+    state.handlers[GET] = () => Promise.reject(new Error('down'));
+    await run(() => click(button(container, t.save)));
+    expect(container.textContent).toContain(t.saved);
+    expect(titleInput(container)?.value).toBe('Saved title');
+
+    title = 'Title from the server';
+    state.handlers[GET] = good;
+    await run(() => click(byId(container, 'load-error-retry')));
+    expect(titleInput(container)?.value).toBe('Title from the server');
+  });
+
+  it('does not keep the titles read before a redaction', async () => {
+    let title = 'Secret name';
+    serve(() => answer({ published: [chapter('c1', title, 0)] }));
+    const good = state.handlers[GET]!;
+    const { container, render } = mount({ isRecorder: false });
+    await render();
+    expect(container.textContent).toContain('Secret name');
+    state.handlers[GET] = () => Promise.reject(new Error('down'));
+    await render(1);
+    await run(() => void state.client.invalidateQueries({ queryKey: [...GET.split('.'), { meetingId: 'm1' }] }));
+    expect(byId(container, 'load-error')).not.toBeNull();
+    expect(container.textContent).not.toContain('Secret name');
+
+    title = 'Clean title';
+    state.handlers[GET] = good;
+    await run(() => click(byId(container, 'load-error-retry')));
+    expect(byId(container, 'chapter-list')?.textContent).toContain('Clean title');
   });
 });
 
