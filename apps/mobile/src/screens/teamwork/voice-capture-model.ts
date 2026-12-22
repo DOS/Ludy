@@ -586,14 +586,79 @@ function dayOfWeekUtc(ymd: string): number {
   return new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))).getUTCDay();
 }
 
+export interface VoicePendingRetryTracker {
+  beginAttempt(): number;
+  markAmbiguousTimeout(attemptSeq: number, signature: string): boolean;
+  matchesPending(signature: string): boolean;
+  pendingSignature(): string | null;
+  clear(): void;
+}
+
+/**
+ * Pure sequence-fenced tracker for ambiguous online voice-capture timeouts.
+ * Prevents an in-flight request from re-arming retry state after unmount, Clear, or org switch,
+ * and binds the retry lock strictly to the exact draft signature that timed out.
+ */
+export function createVoicePendingRetryTracker(): VoicePendingRetryTracker {
+  let seq = 0;
+  let pendingSig: string | null = null;
+  return {
+    beginAttempt() {
+      return seq;
+    },
+    markAmbiguousTimeout(attemptSeq: number, signature: string) {
+      if (attemptSeq !== seq) return false;
+      pendingSig = signature;
+      return true;
+    },
+    matchesPending(signature: string) {
+      return pendingSig !== null && pendingSig === signature;
+    },
+    pendingSignature() {
+      return pendingSig;
+    },
+    clear() {
+      seq += 1;
+      pendingSig = null;
+    },
+  };
+}
+
+/** Deterministic signature identifying a voice-capture draft within a tenant scope. */
+export function computeVoiceDraftSignature(
+  scopeKey: string,
+  draft: VoiceCaptureConfirmDraft,
+): string {
+  return JSON.stringify({
+    scopeKey,
+    target: draft.target,
+    title: draft.title,
+    description: draft.description,
+    dueOn: draft.dueOn,
+    dueTime: draft.dueTime,
+    todoPriority: draft.todoPriority,
+    projectPriority: draft.projectPriority,
+    projectId: draft.projectId,
+    listId: draft.listId,
+    checklist: draft.checklist,
+  });
+}
+
 function resolveNextWeekday(
   todayIso: string,
   targetDow: number,
   weekMode: 'auto' | 'next' | 'this' = 'auto',
 ): string {
   const currentDow = dayOfWeekUtc(todayIso);
+  if (weekMode === 'this') {
+    // Calculate relative to the current ISO week's Monday (Mon=0..Sun=6) so past days
+    // in this week do not jump forward into next week.
+    const daysSinceMon = currentDow === 0 ? 6 : currentDow - 1;
+    const offsetFromMon = targetDow === 0 ? 6 : targetDow - 1;
+    return addLocalDays(todayIso, offsetFromMon - daysSinceMon);
+  }
   let delta = (targetDow - currentDow + 7) % 7;
-  if (delta === 0 && weekMode !== 'this') delta = 7;
+  if (delta === 0) delta = 7;
   if (weekMode === 'next' && delta < 7) {
     // When user explicitly says "thu 5 tuan sau" / "next thursday", advance to next week's occurrence
     const daysToNextMonday = currentDow === 0 ? 1 : 8 - currentDow;
@@ -661,7 +726,7 @@ function parseDueDateAndTime(
       },
       {
         kind: 'ampm',
-        re: /(?:^|[\s,])(?:at\s+)([1-9]|1[0-2])\s*(am|pm)(?=$|[\s,.;!?])/g,
+        re: /(?:^|[\s,])(?:(?:at|by)\s+)?([1-9]|1[0-2])\s*(am|pm)(?=$|[\s,.;!?])/g,
       },
     ];
     for (const { kind, re } of timePatterns) {
@@ -1239,7 +1304,8 @@ function parsePriority(
     let m = rule.re.exec(folded);
     while (m) {
       const first = m[0][0] ?? '';
-      const offset = first === ' ' || first === ',' || first === '(' || first === '[' ? 1 : 0;
+      const offset =
+        first === ' ' || first === ',' || first === '(' || first === '[' || first === '!' ? 1 : 0;
       const spanStart = m.index + offset;
       const spanEnd = m.index + m[0].length;
       const beforePriority = folded.slice(0, spanStart).trimEnd();
@@ -1249,10 +1315,14 @@ function parsePriority(
       }
       const origSpan = sliceOriginalByFoldedSpan(text, map, spanStart, spanEnd).trim();
       const foldedSpan = folded.slice(spanStart, spanEnd).trim();
-      // Guard multiplier phrases like "gấp đôi", "gấp ba", "gấp 3 lần"
+      // Guard multiplier phrases like "gấp đôi", "gấp hai lần", "gấp năm lần", "gấp rưỡi", "gấp nhiều lần", "gấp 3 lần"
       if (foldedSpan === 'gap') {
         const afterPriority = folded.slice(spanEnd);
-        if (/^\s+(?:doi|ba|boi|\d+(?:[.,]\d+)?\s*(?:lan)?)(?=$|[\s,.;!?])/.test(afterPriority)) {
+        if (
+          /^\s+(?:doi|ba|boi|ruoi|nhieu|hai|bon|tam|chin|muoi|(?:nam|sau|bay)\s+lan|\d+(?:[.,]\d+)?(?:\s*lan)?)(?=$|[\s,.;!?])/.test(
+            afterPriority,
+          )
+        ) {
           m = rule.re.exec(folded);
           continue;
         }

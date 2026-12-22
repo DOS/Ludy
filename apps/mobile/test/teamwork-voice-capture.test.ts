@@ -17,8 +17,10 @@ import {
   VOICE_TITLE_MAX,
   VOICE_TRANSCRIPT_MAX,
   canUseVoiceCapture,
+  computeVoiceDraftSignature,
   createConfirmedOnlineTodoOnServer,
   createConfirmedProjectTaskOnServer,
+  createVoicePendingRetryTracker,
   createWebSpeechSession,
   dueYmdTimeToIsoDatetime,
   foldViAscii,
@@ -598,6 +600,58 @@ describe('offline VI/EN voice capture heuristic parser (Wave 37B Slice 1, #11748
     expect(projectKeptOffline.matchedProjectId).toBeNull();
     expect(projectKeptOffline.title).toBe('Nộp báo cáo cho dự án Kế toán Q4');
 
+    // Extended multiplier guards ("gấp hai lần", "gấp năm lần", "gấp rưỡi", "gấp nhiều lần")
+    for (const phrase of [
+      'Tăng gấp hai lần doanh số',
+      'Doanh thu gấp năm lần quý trước',
+      'Tăng gấp rưỡi năng suất',
+      'Tiết kiệm gấp nhiều lần thời gian',
+    ]) {
+      const res = parseVoiceCaptureTranscript(phrase, { todayIso: TODAY_ISO, locale: 'vi' });
+      expect(res.todoPriority, phrase).toBe(4);
+      expect(res.title, phrase).toBe(phrase);
+    }
+
+    // Leading "!" priority delimiter ("!p1", "!gấp")
+    const bangP1 = parseVoiceCaptureTranscript('!p1 Fix checkout bug', {
+      todayIso: TODAY_ISO,
+      locale: 'en',
+    });
+    expect(bangP1.todoPriority).toBe(1);
+    expect(bangP1.title).toBe('Fix checkout bug');
+
+    const bangGap = parseVoiceCaptureTranscript('!gấp Gửi hóa đơn', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(bangGap.todoPriority).toBe(1);
+    expect(bangGap.title).toBe('Gửi hóa đơn');
+
+    // English bare & "by" am/pm times ("Call client tomorrow 5pm", "Send report by 5pm tomorrow")
+    const bare5pm = parseVoiceCaptureTranscript('Call client tomorrow 5pm', {
+      todayIso: TODAY_ISO,
+      locale: 'en',
+    });
+    expect(bare5pm.dueOn).toBe('2026-12-23');
+    expect(bare5pm.dueTime).toBe('17:00');
+    expect(bare5pm.title).toBe('Call client');
+
+    const by5pm = parseVoiceCaptureTranscript('Send report by 5pm tomorrow', {
+      todayIso: TODAY_ISO,
+      locale: 'en',
+    });
+    expect(by5pm.dueOn).toBe('2026-12-23');
+    expect(by5pm.dueTime).toBe('17:00');
+    expect(by5pm.title).toBe('Send report');
+
+    // "thứ 2 tuần này" on Wednesday 2026-12-23 resolves to Monday 2026-12-21 (NOT next week)
+    const pastThisWeek = parseVoiceCaptureTranscript('Đối soát thứ 2 tuần này', {
+      todayIso: '2026-12-23',
+      locale: 'vi',
+    });
+    expect(pastThisWeek.dueOn).toBe('2026-12-21');
+    expect(pastThisWeek.title).toBe('Đối soát');
+
     // "<hour> <period> nay" (same-day Vietnamese phrases across sáng/trưa/chiều/tối)
     const sangNay = parseVoiceCaptureTranscript('Họp 9h sáng nay', {
       todayIso: TODAY_ISO,
@@ -1128,7 +1182,7 @@ describe('Hermes safety, SPDX, zero auto-spend, >=48px a11y, and VI/EN i18n pari
     expect(structureCalls).toHaveLength(1);
     expect(sheetSource).toContain('handleStructureTap');
     expect(sheetSource).toContain("if (voiceAiResult.source !== 'ai' || voiceTarget === 'note') return;");
-    expect(sheetSource).toContain("resolved.target === 'note' || isOfflineOrReadOnly || !onStructureVoice");
+    expect(sheetSource).toContain("if (resolved.target === 'note')");
     expect(sheetSource).toContain("if (voiceAiResult?.source !== 'ai' && transcript.trim().length > 0)");
     expect(sheetSource).toContain('onClearVoicePendingRetryRef.current?.()');
     expect(sheetSource).toContain('cleanDraft.dueTime !== null');
@@ -1138,6 +1192,42 @@ describe('Hermes safety, SPDX, zero auto-spend, >=48px a11y, and VI/EN i18n pari
     expect(sheetSource).toContain('SecondaryButton');
     expect(VOICE_TRANSCRIPT_MAX).toBe(2000);
     expect(VOICE_TITLE_MAX).toBe(300);
+  });
+
+  it('fences pending online retries against mid-request unmount and binds them to exact draft signature', () => {
+    const tracker = createVoicePendingRetryTracker();
+    const draftA = {
+      target: 'todo' as const,
+      title: 'Gọi khách A',
+      description: '',
+      dueOn: '2026-12-23',
+      dueTime: '14:30',
+      todoPriority: 1 as const,
+      projectPriority: 'urgent' as const,
+      projectId: null,
+      listId: LIST_OPS_ID,
+      checklist: [],
+    };
+    const draftB = { ...draftA, title: 'Gọi khách B' };
+    const sigA = computeVoiceDraftSignature('s|org|u1', draftA);
+    const sigB = computeVoiceDraftSignature('s|org|u1', draftB);
+
+    // 1. Mid-request unmount calls clear() -> late offline timeout must NOT arm pending retry
+    const attempt1 = tracker.beginAttempt();
+    tracker.clear();
+    expect(tracker.markAmbiguousTimeout(attempt1, sigA)).toBe(false);
+    expect(tracker.pendingSignature()).toBeNull();
+    expect(tracker.matchesPending(sigA)).toBe(false);
+
+    // 2. Live timeout arms retry ONLY for sigA, not for a new/edited draft sigB
+    const attempt2 = tracker.beginAttempt();
+    expect(tracker.markAmbiguousTimeout(attempt2, sigA)).toBe(true);
+    expect(tracker.matchesPending(sigA)).toBe(true);
+    expect(tracker.matchesPending(sigB)).toBe(false);
+
+    // 3. Explicit clear resets pending retry cleanly
+    tracker.clear();
+    expect(tracker.matchesPending(sigA)).toBe(false);
   });
 
   it('maintains full VI/EN parity, identical placeholders, zero em/en dashes, and zero assistant/tro ly wording', () => {

@@ -167,8 +167,10 @@ import {
   type VoiceStructureRequestInput,
 } from './QuickCaptureSheet.tsx';
 import {
+  computeVoiceDraftSignature,
   createConfirmedOnlineTodoOnServer,
   createConfirmedProjectTaskOnServer,
+  createVoicePendingRetryTracker,
   formatBodyWithChecklist,
   loadVoiceCaptureContextFromServer,
   structureVoiceTranscriptOnServer,
@@ -341,9 +343,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const [voiceAiStructuring, setVoiceAiStructuring] = useState(false);
   const [voiceAiResult, setVoiceAiResult] = useState<VoiceCaptureStructureApiResult | null>(null);
   const [voiceAiError, setVoiceAiError] = useState<string | null>(null);
-  const [voiceHasPendingOnlineRetry, setVoiceHasPendingOnlineRetry] = useState(false);
+  const [voicePendingRetrySignature, setVoicePendingRetrySignature] = useState<string | null>(null);
   const voiceStructuringRef = useRef(false);
   const voiceStructureSeqRef = useRef(0);
+  const voicePendingRetryTrackerRef = useRef(createVoicePendingRetryTracker());
   const voiceConfirmKeyRef = useRef<{ signature: string; key: string } | null>(null);
   const [timeLogOpen, setTimeLogOpen] = useState(false);
   const [timeLogTarget, setTimeLogTarget] = useState<TimeLogTarget | null>(null);
@@ -485,11 +488,12 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       setCaptureFeedback(null);
       voiceStructureSeqRef.current += 1;
       voiceStructuringRef.current = false;
+      voicePendingRetryTrackerRef.current.clear();
       voiceConfirmKeyRef.current = null;
       setVoiceAiStructuring(false);
       setVoiceAiResult(null);
       setVoiceAiError(null);
-      setVoiceHasPendingOnlineRetry(false);
+      setVoicePendingRetrySignature(null);
       setAcknowledgingSopKey(null);
       setTimeLogOpen(false);
       setTimeLogTarget(null);
@@ -2281,8 +2285,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   }, []);
 
   const handleClearVoicePendingRetry = useCallback(() => {
+    voicePendingRetryTrackerRef.current.clear();
     voiceConfirmKeyRef.current = null;
-    setVoiceHasPendingOnlineRetry(false);
+    setVoicePendingRetrySignature(null);
   }, []);
 
   async function handleStructureVoiceTranscript(input: VoiceStructureRequestInput) {
@@ -2325,29 +2330,20 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     }
   }
 
-  function resolveVoiceConfirmIdempotencyKey(draft: VoiceCaptureConfirmDraft): string {
-    const signature = JSON.stringify({
-      serverUrl,
-      orgId: effectiveOrgId ?? '',
-      userId: userId ?? '',
-      target: draft.target,
-      title: draft.title,
-      description: draft.description,
-      dueOn: draft.dueOn,
-      dueTime: draft.dueTime,
-      todoPriority: draft.todoPriority,
-      projectPriority: draft.projectPriority,
-      projectId: draft.projectId,
-      listId: draft.listId,
-      checklist: draft.checklist,
-    });
+  const voiceScopeKey = `${serverUrl}|${orgSlug.toLowerCase()}|${userId ?? ''}`;
+
+  function resolveVoiceConfirmIdempotencyKey(draft: VoiceCaptureConfirmDraft): {
+    signature: string;
+    key: string;
+  } {
+    const signature = computeVoiceDraftSignature(voiceScopeKey, draft);
     if (!voiceConfirmKeyRef.current || voiceConfirmKeyRef.current.signature !== signature) {
       voiceConfirmKeyRef.current = {
         signature,
         key: createIdempotencyKey(deviceCrypto),
       };
     }
-    return voiceConfirmKeyRef.current.key;
+    return { signature, key: voiceConfirmKeyRef.current.key };
   }
 
   async function handleSubmitVoiceProjectTask(draft: VoiceCaptureConfirmDraft): Promise<boolean> {
@@ -2359,7 +2355,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     submittingRef.current = true;
     setSubmittingCapture(true);
     setCaptureFeedback(null);
-    const idempotencyKey = resolveVoiceConfirmIdempotencyKey(draft);
+    const attemptSeq = voicePendingRetryTrackerRef.current.beginAttempt();
+    const { signature, key: idempotencyKey } = resolveVoiceConfirmIdempotencyKey(draft);
     try {
       const outcome = await createConfirmedProjectTaskOnServer({
         client,
@@ -2377,9 +2374,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       if (!isScopeStillActive()) return false;
       if (!outcome.ok) {
         if (outcome.kind === 'offline') {
-          // Request was already sent; keep draft open with the exact same idempotencyKey
-          // instead of advising a switch to To-do (which could create both a task and a to-do).
-          setVoiceHasPendingOnlineRetry(true);
+          // Only arm pending-retry state if the sheet has not unmounted/cleared mid-request.
+          if (voicePendingRetryTrackerRef.current.markAmbiguousTimeout(attemptSeq, signature)) {
+            setVoicePendingRetrySignature(signature);
+          }
           setCaptureFeedback({
             tone: 'warn',
             text: t('teamwork.voice.feedback.projectTaskRetryOffline'),
@@ -2400,8 +2398,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         }
         return false;
       }
+      voicePendingRetryTrackerRef.current.clear();
       voiceConfirmKeyRef.current = null;
-      setVoiceHasPendingOnlineRetry(false);
+      setVoicePendingRetrySignature(null);
       setCaptureFeedback({
         tone: 'info',
         text: t('teamwork.voice.feedback.projectTaskCreated', { title: draft.title }),
@@ -2420,10 +2419,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
 
   async function handleSubmitVoiceOnlineTodo(draft: VoiceCaptureConfirmDraft): Promise<boolean> {
     if (!allowed || submittingRef.current) return false;
+    const draftSignature = computeVoiceDraftSignature(voiceScopeKey, draft);
     if (isReadOnly || !orgId || !userId) {
-      // If a prior online attempt timed out ambiguously, do NOT enqueue a fresh UUID
-      // into offline-queue.ts (risk of duplicate to-do). Keep the draft open for safe retry.
-      if (voiceHasPendingOnlineRetry) {
+      // Block offline enqueueing ONLY for the exact draft signature that timed out ambiguously.
+      if (voicePendingRetryTrackerRef.current.matchesPending(draftSignature)) {
         setCaptureFeedback({
           tone: 'warn',
           text: t('teamwork.voice.feedback.todoRetryOffline'),
@@ -2443,7 +2442,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     submittingRef.current = true;
     setSubmittingCapture(true);
     setCaptureFeedback(null);
-    const idempotencyKey = resolveVoiceConfirmIdempotencyKey(draft);
+    const attemptSeq = voicePendingRetryTrackerRef.current.beginAttempt();
+    const { signature, key: idempotencyKey } = resolveVoiceConfirmIdempotencyKey(draft);
     try {
       const outcome = await createConfirmedOnlineTodoOnServer({
         client,
@@ -2461,9 +2461,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       if (!isScopeStillActive()) return false;
       if (!outcome.ok) {
         if (outcome.kind === 'offline') {
-          // Keep draft open with the exact same idempotencyKey rather than enqueueing a new UUID,
-          // so retries cannot create a duplicate to-do if the timed-out request already committed.
-          setVoiceHasPendingOnlineRetry(true);
+          // Only arm pending-retry state if the sheet has not unmounted/cleared mid-request.
+          if (voicePendingRetryTrackerRef.current.markAmbiguousTimeout(attemptSeq, signature)) {
+            setVoicePendingRetrySignature(signature);
+          }
           setCaptureFeedback({
             tone: 'warn',
             text: t('teamwork.voice.feedback.todoRetryOffline'),
@@ -2483,8 +2484,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           return false;
         }
       }
+      voicePendingRetryTrackerRef.current.clear();
       voiceConfirmKeyRef.current = null;
-      setVoiceHasPendingOnlineRetry(false);
+      setVoicePendingRetrySignature(null);
       setCaptureFeedback({
         tone: 'info',
         text: t('teamwork.voice.feedback.todoCreated', { title: draft.title }),
@@ -7341,7 +7343,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         <QuickCaptureSheet
           locale={locale}
           todayIso={todayIso}
-          scopeKey={`${serverUrl}|${orgSlug.toLowerCase()}|${userId ?? ''}`}
+          scopeKey={voiceScopeKey}
           defaultKind={captureDefaultKind}
           items={queuedItems}
           canSaveOffline={Boolean(queueScope)}
@@ -7359,7 +7361,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           voiceAiStructuring={voiceAiStructuring}
           voiceAiResult={voiceAiResult}
           voiceAiError={voiceAiError}
-          voiceHasPendingOnlineRetry={voiceHasPendingOnlineRetry}
+          voicePendingRetrySignature={voicePendingRetrySignature}
           onClose={() => setSubTab('my-work')}
           onSubmit={handleQuickCaptureSubmit}
           onStructureVoice={(input) => void handleStructureVoiceTranscript(input)}

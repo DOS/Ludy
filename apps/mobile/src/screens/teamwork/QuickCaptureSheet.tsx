@@ -33,6 +33,7 @@ import {
   VOICE_CHECKLIST_MAX,
   VOICE_TITLE_MAX,
   VOICE_TRANSCRIPT_MAX,
+  computeVoiceDraftSignature,
   createWebSpeechSession,
   formatBodyWithChecklist,
   isWebSpeechRecognitionSupported,
@@ -87,7 +88,7 @@ export interface QuickCaptureSheetProps {
   voiceAiStructuring?: boolean;
   voiceAiResult?: VoiceCaptureStructureApiResult | null;
   voiceAiError?: string | null;
-  voiceHasPendingOnlineRetry?: boolean;
+  voicePendingRetrySignature?: string | null;
   onClose?: () => void;
   onSubmit: (draft: QuickCaptureSubmitDraft) => Promise<boolean>;
   onStructureVoice?: (input: VoiceStructureRequestInput) => void;
@@ -189,7 +190,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
     voiceAiStructuring = false,
     voiceAiResult = null,
     voiceAiError = null,
-    voiceHasPendingOnlineRetry = false,
+    voicePendingRetrySignature = null,
     onClose,
     onSubmit,
     onStructureVoice,
@@ -237,7 +238,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
   const [newStepText, setNewStepText] = useState('');
   const [voiceValidationError, setVoiceValidationError] = useState<string | null>(null);
   const [clipboardNotice, setClipboardNotice] = useState<string | null>(null);
-  const [offlineParsedNotice, setOfflineParsedNotice] = useState(false);
+  const [localParsedNotice, setLocalParsedNotice] = useState<'offline' | 'note_local' | null>(null);
 
   const dirtyFieldsRef = useRef<Set<VoiceDirtyField>>(new Set());
   const speechSessionRef = useRef<WebSpeechSession | null>(null);
@@ -295,7 +296,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
     setNewStepText('');
     setVoiceValidationError(null);
     setClipboardNotice(null);
-    setOfflineParsedNotice(false);
+    setLocalParsedNotice(null);
     onResetVoiceAi?.();
     onClearVoicePendingRetry?.();
   }, [scopeKey, defaultKind, webSpeechAvailable, onResetVoiceAi, onClearVoicePendingRetry]);
@@ -512,7 +513,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
     setTranscript(clipped);
     setVoiceValidationError(null);
     setClipboardNotice(null);
-    setOfflineParsedNotice(false);
+    setLocalParsedNotice(null);
     onResetVoiceAi?.();
     applyOfflineParse(clipped);
   }
@@ -536,7 +537,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
     setNewStepText('');
     setVoiceValidationError(null);
     setClipboardNotice(null);
-    setOfflineParsedNotice(false);
+    setLocalParsedNotice(null);
     onResetVoiceAi?.();
     onClearVoicePendingRetry?.();
   }
@@ -558,7 +559,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
     const clipped = pasted.slice(0, VOICE_TRANSCRIPT_MAX);
     dirtyFieldsRef.current.clear();
     setTranscript(clipped);
-    setOfflineParsedNotice(false);
+    setLocalParsedNotice(null);
     onResetVoiceAiRef.current?.();
     applyOfflineParseRef.current(clipped, { forceOverwrite: true });
   }
@@ -584,7 +585,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
       onTranscript: ({ combinedTranscript }) => {
         const clipped = combinedTranscript.slice(0, VOICE_TRANSCRIPT_MAX);
         setTranscript(clipped);
-        setOfflineParsedNotice(false);
+        setLocalParsedNotice(null);
         onResetVoiceAiRef.current?.();
         applyOfflineParseRef.current(clipped);
       },
@@ -606,11 +607,15 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
 
     // Server @Vy voiceCapture.structure only targets tasks/to-dos and strips dates/contacts;
     // keep private notes strictly on the local parser so dictated text is never lost.
-    if (resolved.target === 'note' || isOfflineOrReadOnly || !onStructureVoice) {
-      setOfflineParsedNotice(true);
+    if (isOfflineOrReadOnly || !onStructureVoice) {
+      setLocalParsedNotice('offline');
       return;
     }
-    setOfflineParsedNotice(false);
+    if (resolved.target === 'note') {
+      setLocalParsedNotice('note_local');
+      return;
+    }
+    setLocalParsedNotice(null);
     onStructureVoice({
       transcript: trimmed,
       locale: voiceLocale,
@@ -754,10 +759,13 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
     }
 
     const cleanDraft = validated.draft;
+    const matchesPendingRetry =
+      voicePendingRetrySignature !== null &&
+      voicePendingRetrySignature === computeVoiceDraftSignature(scopeKey, cleanDraft);
     if (
       cleanDraft.target === 'todo' &&
       onSubmitVoiceOnlineTodo &&
-      (voiceHasPendingOnlineRetry ||
+      (matchesPendingRetry ||
         (!isOfflineOrReadOnly &&
           (cleanDraft.listId !== null ||
             cleanDraft.checklist.length > 0 ||
@@ -1158,9 +1166,13 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
             <Text style={[styles.meta, { color: palette.warning }]}>{clipboardNotice}</Text>
           ) : null}
 
-          {offlineParsedNotice ? (
+          {localParsedNotice ? (
             <Banner tone="info">
-              <Body tone="muted">{t('teamwork.voice.offlineParsedHint')}</Body>
+              <Body tone="muted">
+                {localParsedNotice === 'note_local'
+                  ? t('teamwork.voice.noteParsedLocalHint')
+                  : t('teamwork.voice.offlineParsedHint')}
+              </Body>
             </Banner>
           ) : null}
 
