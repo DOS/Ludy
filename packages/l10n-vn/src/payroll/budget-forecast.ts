@@ -127,6 +127,8 @@ export interface BudgetForecastCommittedOffer {
   region?: Region;
   /** Probation length in whole months (0..12, defaults to 0). */
   probationMonths?: number;
+  /** Optional explicit probation end date YYYY-MM-DD (takes precedence over probationMonths so offer projection matches hire handover caps). */
+  probationEndOn?: string | null | undefined;
   /** Probation wage percent of full gross (VN Labor Code Art. 26: >= 85%, defaults to '85'). */
   probationWagePct?: string;
   /** Whether compulsory insurance applies during probation (defaults to false). */
@@ -159,6 +161,8 @@ export interface ProjectPayrollCashOutflowInput {
   includeTetAccrual?: boolean;
   /** Month YYYY-MM when the lump-sum Tet 13th-month payout cliff hits cash outflow (null = no cliff inside horizon). */
   tetPayoutMonth?: string | null;
+  /** Optional list of YYYY-MM payout months when a 12-month horizon spans two Tet payout cliffs. */
+  tetPayoutMonths?: readonly string[] | undefined;
   /** Months of gross paid at Tet cliff (defaults to '1'). */
   tetBonusMonths?: string;
   /** Include 2% employer KPCD union fee (defaults to true). */
@@ -528,7 +532,17 @@ export function projectPayrollCashOutflow(
   const includeTetAccrual = input.includeTetAccrual ?? true;
   const includeUnionFee = input.includeUnionFee ?? true;
   const tetPayoutMonth = input.tetPayoutMonth ?? null;
-  if (tetPayoutMonth !== null) validateMonth('tetPayoutMonth', tetPayoutMonth);
+  const tetPayoutMonthSet = new Set<string>();
+  if (tetPayoutMonth !== null) {
+    validateMonth('tetPayoutMonth', tetPayoutMonth);
+    tetPayoutMonthSet.add(tetPayoutMonth);
+  }
+  if (input.tetPayoutMonths !== undefined) {
+    for (const ym of input.tetPayoutMonths) {
+      validateMonth('tetPayoutMonths', ym);
+      tetPayoutMonthSet.add(ym);
+    }
+  }
   const tetBonusMonths = parseNonNegative('tetBonusMonths', input.tetBonusMonths ?? '1');
   const defaultCap =
     input.defaultMonthlyBudgetCapVnd !== undefined && input.defaultMonthlyBudgetCapVnd !== null
@@ -615,7 +629,18 @@ export function projectPayrollCashOutflow(
       offer.probationMonthlyGrossVnd !== undefined && offer.probationMonthlyGrossVnd !== null
         ? parseNonNegative(`committedOffers[${offer.id}].probationMonthlyGrossVnd`, offer.probationMonthlyGrossVnd).toDecimalPlaces(0)
         : fullGross.times(probationWagePct).div(PERCENT_SCALE).toDecimalPlaces(0);
-    const probationEnd = probationMonths > 0 ? computeProbationEnd(start, probationMonths) : null;
+    const explicitProbationEnd =
+      offer.probationEndOn !== undefined && offer.probationEndOn !== null
+        ? validateIsoDate(`committedOffers[${offer.id}].probationEndOn`, offer.probationEndOn)
+        : null;
+    const probationEnd =
+      explicitProbationEnd !== null
+        ? explicitProbationEnd.key >= start.key
+          ? explicitProbationEnd
+          : null
+        : probationMonths > 0
+          ? computeProbationEnd(start, probationMonths)
+          : null;
     return {
       id: offer.id,
       start,
@@ -885,7 +910,7 @@ export function projectPayrollCashOutflow(
     const tetAccrual = includeTetAccrual
       ? tetEligibleGross.times(tetBonusMonths).div(MONTHS_PER_YEAR).toDecimalPlaces(0)
       : ZERO;
-    const isTetPayoutMonth = tetPayoutMonth !== null && ym === tetPayoutMonth;
+    const isTetPayoutMonth = tetPayoutMonthSet.has(ym);
     const tetPayoutCliff = isTetPayoutMonth
       ? tetEligibleGross.times(tetBonusMonths).toDecimalPlaces(0)
       : ZERO;

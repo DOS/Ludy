@@ -85,6 +85,7 @@ import { STAFF_ROLES } from './leave-requests.ts';
 import { hrManifest } from './manifest.ts';
 import { isProbationReviewStillActive } from './contract-renewal.ts';
 import { isoDate } from './payroll-dates.ts';
+import { computeSuggestedProbationEndOn } from './recruiting-handover.ts';
 import {
   isoTimestamp,
   loadDepartmentNameMap,
@@ -1581,22 +1582,26 @@ function isSafeScopeForbiddenTerm(raw: string): boolean {
   return !GENERIC_SCOPE_WORDS.has(raw.trim().toLowerCase());
 }
 
-function deriveDefaultTetPayoutMonth(
+function deriveDefaultTetPayoutMonths(
   horizonMonthKeys: readonly string[],
   touchedFiscalYears: readonly number[],
-): string | null {
+): string[] {
   const horizonSet = new Set(horizonMonthKeys);
-  for (const fy of touchedFiscalYears) {
+  const maxFy = touchedFiscalYears.length > 0 ? Math.max(...touchedFiscalYears) : 0;
+  const candidateYears =
+    maxFy > 0 ? [...new Set([...touchedFiscalYears, maxFy + 1])] : [...touchedFiscalYears];
+  const payoutMonths = new Set<string>();
+  for (const fy of candidateYears) {
     const tetHoliday = vietnamPublicHolidays(fy).find((h) => h.name === 'Tết Nguyên đán');
     if (!tetHoliday) continue;
     const tetMonth = tetHoliday.date.slice(0, 7);
     const tetDay = Number(tetHoliday.date.slice(8, 10));
     const payoutMonth = tetDay < 10 ? addMonthsYm(tetMonth, -1) : tetMonth;
     if (horizonSet.has(payoutMonth)) {
-      return payoutMonth;
+      payoutMonths.add(payoutMonth);
     }
   }
-  return null;
+  return [...payoutMonths].sort();
 }
 
 function normalizeRegion(raw: string | null | undefined): Region {
@@ -1711,8 +1716,13 @@ interface ResolvedFinanceData {
   ytdLedgerRevenueVnd: string | null;
 }
 
+type ForecastSnapshotCtx = Pick<
+  QueryContext,
+  'trx' | 'orgId' | 'actor' | 'role' | 'query' | 'reviserOf' | 'agent'
+>;
+
 async function loadReadOnlyFinanceBridge(
-  ctx: QueryContext,
+  ctx: ForecastSnapshotCtx,
   legalEntityId: string,
   startMonth: string,
   fiscalYear: number,
@@ -2003,7 +2013,7 @@ export interface ComputeBudgetForecastOptions {
 }
 
 export async function computeBudgetForecastSnapshot(
-  ctx: QueryContext,
+  ctx: ForecastSnapshotCtx,
   options: ComputeBudgetForecastOptions,
 ): Promise<ComputedBudgetForecastInternal> {
   try {
@@ -2017,7 +2027,7 @@ export async function computeBudgetForecastSnapshot(
 }
 
 async function computeBudgetForecastSnapshotInner(
-  ctx: QueryContext,
+  ctx: ForecastSnapshotCtx,
   options: ComputeBudgetForecastOptions,
 ): Promise<ComputedBudgetForecastInternal> {
   const legalEntityId = await resolveEntity(ctx, options.legalEntityId);
@@ -2046,12 +2056,14 @@ async function computeBudgetForecastSnapshotInner(
   const allRelevantMonths = [...prior3Months, ...horizonMonthKeys];
   const touchedFiscalYears = [...new Set(horizonMonthKeys.map((ym) => Number(ym.slice(0, 4))))];
   const planFiscalYears = [...new Set(allRelevantMonths.map((ym) => Number(ym.slice(0, 4))))];
-  const tetPayoutMonth =
+  const tetPayoutMonths =
     options.tetPayoutMonth !== undefined
-      ? options.tetPayoutMonth
+      ? options.tetPayoutMonth !== null
+        ? [options.tetPayoutMonth]
+        : []
       : includeTetAccrual
-        ? deriveDefaultTetPayoutMonth(horizonMonthKeys, touchedFiscalYears)
-        : null;
+        ? deriveDefaultTetPayoutMonths(horizonMonthKeys, touchedFiscalYears)
+        : [];
 
   const offerStatuses = includePendingOffers
     ? (['accepted', 'approved', 'sent'] as const)
@@ -2501,62 +2513,68 @@ async function computeBudgetForecastSnapshotInner(
     }));
 
     let endedOn = emp.ended_on ? isoDate(emp.ended_on) : null;
-    let probationEndOn = current.probation_end_on ? isoDate(current.probation_end_on) : null;
     const rawProbReview = latestProbationByEmp.get(emp.id);
     const probReview =
       rawProbReview && isProbationReviewStillActive(rawProbReview, termsAscForReview)
         ? rawProbReview
         : undefined;
-    if (probReview) {
-      if (probReview.decision === 'extend' && probReview.extended_until) {
-        const ext = isoDate(probReview.extended_until);
-        if (probationEndOn === null || ext > probationEndOn) {
-          probationEndOn = ext;
-        }
-      } else if (probReview.decision === 'terminate' && endedOn === null) {
-        const termDate = probReview.probation_end_on
-          ? isoDate(probReview.probation_end_on)
-          : isoDate(probReview.period_end);
-        endedOn = termDate;
-      }
+    if (probReview?.decision === 'terminate' && endedOn === null) {
+      const termDate = probReview.probation_end_on
+        ? isoDate(probReview.probation_end_on)
+        : isoDate(probReview.period_end);
+      endedOn = termDate;
     }
 
-    // Cap probationEndOn if a later non-probation employment row converts the employee earlier.
-    if (probationEndOn !== null) {
-      const currentEff = isoDate(current.effective_from);
-      const earlyConversion = history.find((h) => {
-        const hEff = isoDate(h.effective_from);
-        return hEff > currentEff && h.probation_end_on === null && hEff <= probationEndOn!;
-      });
-      if (earlyConversion) {
-        const capped = prevIsoDay(isoDate(earlyConversion.effective_from));
-        probationEndOn = capped < baseRefDate ? null : capped;
+    const latestProbationRowId = [...history]
+      .reverse()
+      .find((h) => h.probation_end_on !== null)?.id ?? current.id;
+
+    // Resolve the effective probation end date for any employment row (accounting for an active
+    // probation extension review and capping if a later non-probation row converts earlier).
+    const probationEndForRow = (row: (typeof history)[number]): string | null => {
+      let rowProbEnd = row.probation_end_on ? isoDate(row.probation_end_on) : null;
+      if (
+        (row.id === current.id || row.id === latestProbationRowId) &&
+        probReview?.decision === 'extend' &&
+        probReview.extended_until
+      ) {
+        const ext = isoDate(probReview.extended_until);
+        if (rowProbEnd === null || ext > rowProbEnd) {
+          rowProbEnd = ext;
+        }
       }
-    }
+      if (rowProbEnd !== null) {
+        const rowEff = isoDate(row.effective_from);
+        const earlyConversion = history.find((h) => {
+          const hEff = isoDate(h.effective_from);
+          return hEff > rowEff && h.probation_end_on === null && hEff <= rowProbEnd!;
+        });
+        if (earlyConversion) {
+          const capped = prevIsoDay(isoDate(earlyConversion.effective_from));
+          rowProbEnd = capped < rowEff ? null : capped;
+        }
+      }
+      return rowProbEnd;
+    };
 
     const insuredOnDate = (onDate: string): boolean => termsOnDate(onDate).contract_type !== 'none';
     const regionOnDate = (onDate: string): Region => normalizeRegion(termsOnDate(onDate).region);
 
-    const probationBaseMonthly =
-      current.probation_wage !== null
-        ? monthlyProbationWageFromTerms(
-            current,
-            current.probation_wage,
-            latestPieceBasePay,
-            lockedPieceRate,
-          )
-        : null;
-
     const baseWageOnDate = (onDate: string): ReturnType<typeof money> => {
       const activeRow = termsOnDate(onDate);
       const activeEff = isoDate(activeRow.effective_from);
+      const activeProbEnd = probationEndForRow(activeRow);
       const inProbation =
-        probationEndOn !== null &&
-        probationBaseMonthly !== null &&
-        activeRow.id === current.id &&
-        onDate <= probationEndOn;
+        activeProbEnd !== null &&
+        activeRow.probation_wage !== null &&
+        onDate <= activeProbEnd;
       let wage = inProbation
-        ? probationBaseMonthly
+        ? monthlyProbationWageFromTerms(
+            activeRow,
+            activeRow.probation_wage!,
+            latestPieceBasePay,
+            lockedPieceRate,
+          )
         : monthlyWageFromTerms(activeRow, null, latestPieceBasePay, lockedPieceRate);
       for (const add of empAddenda) {
         if (add.new_pay_rate === null) continue;
@@ -2582,18 +2600,23 @@ async function computeBudgetForecastSnapshotInner(
     // Collect every exact date inside (baseRefDate..horizonEndLastDay] where pay terms,
     // probation conversion, contract insurance eligibility, region, unsynced addenda,
     // or recurring allowance windows change (so allowances starting/expiring during probation
-    // update both probation and post-probation pay accurately).
+    // and mid-probation employment rows update pay accurately).
     const changeDates = new Set<string>();
     const addChangeDate = (d: string) => {
       if (d > baseRefDate && d <= horizonEndLastDay && (endedOn === null || d <= endedOn)) {
         changeDates.add(d);
       }
     };
-    if (probationEndOn !== null && probationBaseMonthly !== null && probReview?.decision !== 'terminate') {
-      addChangeDate(nextIsoDay(probationEndOn));
-    }
+    const probationEndDates = new Set<string>();
     for (const h of history) {
       addChangeDate(isoDate(h.effective_from));
+      if (h.probation_wage !== null && probReview?.decision !== 'terminate') {
+        const rowProbEnd = probationEndForRow(h);
+        if (rowProbEnd !== null) {
+          addChangeDate(nextIsoDay(rowProbEnd));
+          probationEndDates.add(rowProbEnd);
+        }
+      }
     }
     for (const add of empAddenda) {
       if (add.new_pay_rate !== null) addChangeDate(isoDate(add.effective_on));
@@ -2746,28 +2769,29 @@ async function computeBudgetForecastSnapshotInner(
 
     // Track probation step-up inside horizon window (skip if employee exits on/before probation end
     // or if a synced employment row already lands on the exact conversion date).
-    if (
-      probationEndOn !== null &&
-      probationBaseMonthly !== null &&
-      probReview?.decision !== 'terminate' &&
-      (endedOn === null || endedOn > probationEndOn) &&
-      probationEndOn >= baseRefDate &&
-      probationEndOn <= horizonEndLastDay
-    ) {
-      const stepUpDate = nextIsoDay(probationEndOn);
+    for (const probEnd of [...probationEndDates].sort()) {
+      if (
+        probReview?.decision === 'terminate' ||
+        (endedOn !== null && endedOn <= probEnd) ||
+        probEnd < baseRefDate ||
+        probEnd > horizonEndLastDay
+      ) {
+        continue;
+      }
+      const stepUpDate = nextIsoDay(probEnd);
       const hasSyncedRowOnStepUp = history.some((h) => isoDate(h.effective_from) === stepUpDate);
       if (stepUpDate <= horizonEndLastDay && !hasSyncedRowOnStepUp) {
-        const beforeGross = totalGrossOnDate(probationEndOn);
+        const beforeGross = totalGrossOnDate(probEnd);
         const afterGross = totalGrossOnDate(stepUpDate);
-        const beforeInsurable = insurableGrossOnDate(probationEndOn);
+        const beforeInsurable = insurableGrossOnDate(probEnd);
         const afterInsurable = insurableGrossOnDate(stepUpDate);
         if (afterGross.greaterThan(beforeGross)) {
           raiseMonths.add(stepUpDate.slice(0, 7));
           const beforeBurden = calculateEmployerStatutoryBurden({
             month: stepUpDate.slice(0, 7),
             monthlyGrossVnd: dongStr(beforeInsurable),
-            region: regionOnDate(probationEndOn),
-            insured: insuredOnDate(probationEndOn),
+            region: regionOnDate(probEnd),
+            insured: insuredOnDate(probEnd),
             isForeign: emp.is_foreign,
             includeUnionFee,
           });
@@ -2880,6 +2904,8 @@ async function computeBudgetForecastSnapshotInner(
       offer.probation_months !== null && offer.probation_months > 0
         ? Math.min(12, offer.probation_months)
         : 0;
+    const offerProbationEndOn =
+      probationMonths > 0 ? computeSuggestedProbationEndOn(startOn, probationMonths) : null;
     let probationMonthlyGrossVnd: string | null = null;
     if (probationMonths > 0 && offer.probation_wage !== null) {
       const probGross = money(offer.probation_wage)
@@ -2925,6 +2951,7 @@ async function computeBudgetForecastSnapshotInner(
         probationMonthlyGrossVnd,
         region,
         probationMonths,
+        probationEndOn: offerProbationEndOn,
         probationWagePct: '85',
         probationInsured: insured,
         insured,
@@ -3095,7 +3122,7 @@ async function computeBudgetForecastSnapshotInner(
     committedOffers: scopedOffers.map((o) => o.forecast),
     plannedHires: orgPlannedHires.map((h) => h.forecast),
     includeTetAccrual,
-    tetPayoutMonth,
+    tetPayoutMonths,
     tetBonusMonths,
     includeUnionFee,
     monthlyBudgetCapByMonth: orgCapByMonth,
@@ -4170,8 +4197,14 @@ export const budgetAdvisoryCheck = defineQuery({
         if (amt !== null) runTotal = runTotal.plus(money(amt));
       }
       // For incomplete draft runs with refused/missing pay lines, keep the scope's active run-rate baseline.
+      // For complete runs, replace only the actual-payroll portion with runTotal while keeping committed offers.
       if (!(runRow.status === 'draft' && (hasRefusedPayLine || !hasCalculatedPayLine))) {
-        currentCommittedPayroll = runTotal.isNegative() ? ZERO : runTotal;
+        const committedOffersPart = effectiveScopeVariance
+          ? money(effectiveScopeVariance.committedOffersVnd)
+          : ZERO;
+        currentCommittedPayroll = (runTotal.isNegative() ? ZERO : runTotal).plus(
+          committedOffersPart,
+        );
       }
     }
 

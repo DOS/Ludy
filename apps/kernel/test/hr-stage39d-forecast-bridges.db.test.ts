@@ -1961,5 +1961,33 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
     expect(negRevForecast.revenueBridge.revenueSource).toBe('finance_ledger');
     expect(negRevForecast.revenueBridge.monthlyRevenueVnd).toBe('100000000');
     expect(negRevForecast.revenueBridge.ytdRevenueVnd).toBe('180000000');
+
+    // 15. 12-month forecast spanning two default Tet payout cliffs (2026-02 and 2027-01) triggers BOTH cliffs.
+    await negRevOrg.exec<HrWritten>(negRevOrg.owner, 'hr.payroll.employee.add', {
+      legalEntityId: negRevOrg.legalEntityId,
+      displayName: 'Nhan Su Hai Ky Tet',
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'fixed_term',
+        region: 'I',
+        baseWage: '20000000',
+      },
+    });
+    const dualTetForecast = await negRevOrg.query<HrBudgetForecastResult>(
+      negRevOrg.owner,
+      'hr.budget.forecast.get',
+      {
+        legalEntityId: negRevOrg.legalEntityId,
+        startMonth: '2026-02',
+        horizonMonths: 12,
+        includeTetAccrual: true,
+        includePlannedHeadcount: false,
+      },
+    );
+    const tetPayoutMonthsHit = dualTetForecast.months
+      .filter((m) => m.isTetPayoutMonth)
+      .map((m) => m.month);
+    expect(tetPayoutMonthsHit).toEqual(['2026-02', '2027-01']);
+    expect(dualTetForecast.totals.totalTetPayoutCliffVnd).toBe('40000000');
   });
 });
