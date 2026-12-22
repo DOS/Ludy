@@ -426,7 +426,7 @@ function NewItem({ meetingId, readers }: { meetingId: string; readers: readonly 
           ))}
         </NativeSelect>
         <Input aria-label={t('when')} placeholder={t('when')} value={when} maxLength={200} onChange={(e) => setWhen(e.target.value)} className="w-40" />
-        {/* The field keeps a half-typed date to itself and drops it on leaving, so the button is off while the date is half typed: the item is not added without it. */}
+        {/* The field keeps a half-typed date to itself and drops it on leaving, so the button is off while the date is half typed. */}
         <span
           onInput={(e) => {
             if (e.target instanceof HTMLInputElement) setDateHalfTyped(e.target.type === 'text' && dateFieldError(e.target.value, 'day') !== null);
@@ -1411,8 +1411,8 @@ export function SpeakerSuggestions({ meetingId, runId }: { meetingId: string; ru
     onSuccess: () => {
       void list.refetch();
       // Narrow to transcript.get: redactCandidates is a sensitive audit-logged scan and refetches when the redaction dialog opens (#7525).
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key() });
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key({ input: { meetingId } }) });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.get.key({ input: { meetingId } }) });
     },
   });
   const suggestions = list.data?.suggestions ?? [];
@@ -2063,6 +2063,8 @@ function MeetingResultsPanel({
     // Waits for the results to be read again, so the heading is the one of the result that was just shared.
     onSuccess: async () => {
       void refreshChapters(meetingId);
+      // No draft line is left to name once it is shared, so Vy's name suggestions are read again.
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.speakerSuggestions.key({ input: { meetingId } }) });
       await refreshMeeting(meetingId);
       // The transcript lines are shared with the summary (#4899): invalidate transcript.get only so redactCandidates is not invalidated twice (#7525).
       await queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key({ input: { meetingId } }) });

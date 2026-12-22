@@ -114,7 +114,7 @@ bootstrapDom.installScopedDom();
 const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
-const { MeetingResults, cleanTypedLine, cleanTypedText, memberLabel } = await import('../src/components/meeting-results.tsx');
+const { MeetingResults, SpeakerSuggestions, cleanTypedLine, cleanTypedText, memberLabel } = await import('../src/components/meeting-results.tsx');
 
 const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
 
@@ -439,6 +439,36 @@ describe('MeetingResults hardening', () => {
     });
     await settle();
     expect(callsTo('meetings.assignee.suggest')).toEqual([{ itemId: ITEM_ID }]);
+  });
+
+  it('names a speaker and reads only this meeting again', async () => {
+    seedOrg(ORG_1);
+    state.client.setQueryData(['meetings', 'results', 'speakerSuggestions', { meetingId: MEETING_1, runId: 'run-1' }], {
+      meetingId: MEETING_1,
+      runId: 'run-1',
+      suggestions: [{ label: 'Speaker 1', name: 'Chị Lan', seconds: 5 }],
+    });
+    state.handlers['meetings.results.nameSpeaker'] = async () => ({ meetingId: MEETING_1, name: 'Chị Lan', lines: 2 });
+    const container = new FakeDomNode(1, 'div');
+    harness.installScopedDom().appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.client}>
+          <IntlProvider locale="en" messages={catalog('en')}>
+            <SpeakerSuggestions meetingId={MEETING_1} runId="run-1" />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await act(async () => click(container.querySelector('button')!));
+    await settle();
+    expect(callsTo('meetings.results.nameSpeaker')).toHaveLength(1);
+    expect(state.invalidatedKeys).toEqual([
+      JSON.stringify(['meetings', 'transcript', 'get', { meetingId: MEETING_1 }]),
+      JSON.stringify(['meetings', 'speakingStyle', 'get', { meetingId: MEETING_1 }]),
+    ]);
   });
 
   it('describes the share button by the note beside it while an item is being edited', async () => {
