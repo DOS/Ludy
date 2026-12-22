@@ -32,6 +32,8 @@ const fold = (text: string): string =>
     .replace(/huỷ/gu, 'hủy')
     .replace(/(?<!\p{L})kí(?!\p{L})/gu, 'ký')
     .replace(/\s+/gu, ' ')
+    // "đăng ký", "ký quỹ" and "ký gửi" sign nothing: written as one word, they are read as none of the wordings.
+    .replace(/(?<!\p{L})(?:đăng ký|ký (?:quỹ|gửi))(?!\p{L})/gu, (word) => word.replace(' ', '').replace('ký', 'ky'))
     .trim();
 
 const LINE_START = 'eSign contract';
@@ -72,10 +74,12 @@ const STATUS_WORDS: ReadonlySet<string> = new Set(
 
 // The words just before a wording that take it back ("chưa hoàn tất"), put it in the future ("cần hoàn tất", "sắp hết hạn") or in a condition ("sau khi ký xong"; "trong khi" sets no condition).
 const NEGATED = /(?<!\p{L})(?:chưa|không(?! (?:những|chỉ)(?!\p{L}))|chẳng|chả|not(?! only)|never)(?: \S+){0,2} ?$/u;
-const AHEAD = /(?<!\p{L})(?:sẽ|sắp|cần|phải|để|dự kiến|hạn|chờ|đợi|nhằm|muốn|kịp|mong|hãy|nên|gần(?! đây)|có thể|tránh|kẻo|will|must|to be)(?: \S+){0,2} ?$/u;
+const AHEAD = /(?<!\p{L})(?:sẽ|sắp|cần|phải|để|dự kiến|(?<!(?:dài|ngắn|trung|thời|đúng) )hạn|chờ|đợi|nhằm|muốn|kịp|mong|hãy|nên|gần(?! đây)|có thể|tránh|kẻo|will|must|to be)(?: \S+){0,2} ?$/u;
 // A reminder, a goal or a question ("nhắc khách hoàn tất ký hợp đồng", "mục tiêu là hoàn tất"), in closed shapes only: "như đã nhắc" and "đã sớm hoàn tất" are none.
 const TO_DO = /^ ?(?:(?:cần|nên|hãy) )?(?:nhắc|đề nghị) (?:khách(?: hàng)?|đối tác|hai bên|các bên) (?:sớm )?$|(?<!\p{L})mục tiêu là (?:sớm )?$|(?<!\p{L})để (?:khách(?: hàng)?|đối tác|hai bên|các bên) sớm $|(?<!\p{L})hỏi (?:khách(?: hàng)?|đối tác) về việc $/u;
 const CONDITION = /(?<!\p{L})(?:nếu|(?<!trong )khi|if|when|once|until|after|before)(?: \S+){0,3} ?$|(?<!\p{L})(?:nếu|(?<!trong )khi) .* thì /u;
+// "sau khi họp hợp đồng đã hoàn tất": the event is over and the contract starts the main clause; "sau khi hợp đồng đã hoàn tất" is still a condition.
+const AFTER_EVENT = /(?<!\p{L})sau khi (?:(?!(?:cả|hai|các|mọi|toàn|tất|nào|những|hợp)(?!\p{L}))[^\s\ue000-\uefff]+ ){1,3}(?:hợp đồng|[\ue000-\uefff])/u;
 const CONDITION_AFTER = /^(?: \S+){0,3} (?:nếu|khi|if|when|once)(?!\p{L})/u;
 // "hoàn tất trước ngày ...": a deadline; "hoàn tất 1 trên 2 chữ ký": a count, which the count labels check.
 const DEADLINE = /^ (?:\S+ ){0,2}trước(?!\p{L})/u;
@@ -142,13 +146,15 @@ function claimsOf(clause: string, someSigned: boolean, isOther: (before: string,
       if (overdue && match[0].includes('quá hạn') && LATE_SUBJECT.test(before)) continue;
       if (match[0].startsWith('chưa ') || NEGATED.test(before)) {
         if (unfinished) claims.push({ claim: 'open', words: match[0] });
+        // "không còn chờ ký": nothing is left to sign.
+        else if (claim === 'open' && /(?<!\p{L})(?:không còn|no longer)(?: \S+)? ?$/u.test(before)) claims.push({ claim: 'signed', words: match[0] });
         continue;
       }
       if (claim === 'open') {
         claims.push({ claim, words: match[0] });
         continue;
       }
-      if (CONDITION.test(before) || (!past && CONDITION_AFTER.test(after))) continue;
+      if ((CONDITION.test(before) && !(past && AFTER_EVENT.test(before))) || (!past && CONDITION_AFTER.test(after))) continue;
       if ((!past && (AHEAD.test(before) || TO_DO.test(before))) || (unfinished && !past && DEADLINE.test(after))) {
         if (unfinished) claims.push({ claim: 'open', words: match[0] });
         continue;
@@ -209,7 +215,7 @@ const CLAUSE_END = /[;!?()\n]|:(?! ?[\d\uf001])|[.,](?!\d)| (?:và|nhưng|(?<!kh
 const TEXT_MAX = 2000;
 const escaped = (text: string): string => text.replace(/[\\^$.*+?()[\]{}|/]/gu, '\\$&');
 // A clause that goes on about the same subject starts with what happened to it.
-const GOES_ON = /^ ?(?:đã|đang|vẫn|hiện|bị|chưa|được|cũng|nay|mới|sắp|sẽ|chờ|hoàn|ký|hết)(?!\p{L})/u;
+const GOES_ON = /^ ?(?:đã|đang|vẫn|hiện|bị|chưa|được|cũng|nay|mới|sắp|sẽ|chờ|hoàn|ký|hết|trạng thái|tình trạng|trị giá|giá trị)(?!\p{L})/u;
 // A clause that says something of its subject; one that does not is the first part of a list ("hợp đồng bơ và hợp đồng sữa đã hoàn tất").
 const PREDICATE = /[\d\uf001]|(?<!\p{L})(?:đã|đang|chưa|còn|có|hết|sẽ|sắp|cần|phải|bị|được|chờ|đợi|là|ký|trị giá|is|has|was)(?!\p{L})/u;
 const ALL_OF_THEM = /(?<!\p{L})(?:cả|đều|các|tất cả|mọi|những|toàn bộ|both|all|(?:hai|ba|2|3) hợp đồng)(?!\p{L})/u;
@@ -291,7 +297,8 @@ export function contractStatusHolds(sentenceText: string, cited: readonly Contra
       const list = [...new Set([...listed, ...subject])];
       every = listed.length > 0 || (list.length > 1 && ALL_OF_THEM.test(clause));
       subject = list;
-    } else if (others.length > 0 && !GOES_ON.test(clause)) subject = speaksOfSigning(clause) ? (subject ?? contracts) : null;
+      // An aside with no predicate ("hợp đồng bơ (Tiệm Bánh Nắng Mai) đã hoàn tất") keeps the subject.
+    } else if (others.length > 0 && !GOES_ON.test(clause) && (PREDICATE.test(clause) || speaksOfSigning(clause))) subject = speaksOfSigning(clause) ? (subject ?? contracts) : null;
     if (subject === null) continue;
     const held = subject;
     const inList = listed.length > 0;

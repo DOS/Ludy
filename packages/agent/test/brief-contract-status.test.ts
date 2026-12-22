@@ -292,6 +292,20 @@ describe('the status of an eSign contract in a brief sentence (#11775)', () => {
     all(['Hợp đồng không chỉ đã hoàn tất.', 'Hợp đồng không những đã hoàn tất mà còn có hiệu lực sớm.'], [contract('Bơ', NOBODY)], false);
   });
 
+  it('keeps the contract as the subject across an aside, beside another fact', () => {
+    const decision: Fact = { kind: 'decision', text: 'Decision of the last meeting: Giữ giá bơ.' };
+    const done = [`Hợp đồng bơ (${PARTY}) đã hoàn tất.`, 'Hợp đồng bơ: trạng thái đã hoàn tất.', 'Hợp đồng bơ, trạng thái hiện tại, đã hoàn tất.'];
+    all(done, [contract('Bơ', NOBODY), decision], false);
+    all(done, [contract('Bơ', DONE), decision], true);
+  });
+
+  it('reads "no longer waiting", "after the meeting" and the compounds of "ký"', () => {
+    const over = ['Hợp đồng không còn chờ ký.', 'Hợp đồng không còn thiếu chữ ký.', 'Sau khi họp hợp đồng đã hoàn tất.', 'Hợp đồng thuê dài hạn có hiệu lực.', 'Hợp đồng đã hoàn tất nhưng khách chưa nộp tiền ký quỹ.'];
+    all(over, [contract('Bơ', NOBODY)], false);
+    all(over, [contract('Bơ', DONE)], true);
+    all(['Sau khi hợp đồng đã hoàn tất thì giao hàng.'], [contract('Bơ', NOBODY)], true);
+  });
+
   it('stays fast on a repeated wording and refuses a text no brief holds', () => {
     const facts = [contract('Hợp đồng bơ', DONE), contract('Hợp đồng sữa', NOBODY)];
     const start = performance.now();
