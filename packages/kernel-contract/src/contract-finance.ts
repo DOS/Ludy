@@ -1,4 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import {
+  zAccountingPartnerDirectory,
+  zPartnerAuditListInput,
+  zPartnerAuditListItem,
+  zPartnerGrantListItem,
+  zPartnerGrantRevokeInput,
+  zPartnerGrantRevokedOutput,
+} from './accounting-partner-connect.ts';
 import { zBooksConfigureGlobalInput, zBooksConfigureGlobalResult, zBooksEffective, zBooksEffectiveInput } from './finance-books.ts';
 import { zFinanceBooksHealthInput, zFinanceBooksHealthResult } from './finance-books-health.ts';
 import {
@@ -1898,5 +1906,13 @@ export const financeContractParts = {
     cancel: oc.input(zExpenseClaimCancelInput).output(zExpenseClaimDetailView),
     list: oc.input(zExpenseClaimListInput.optional()).output(zExpenseClaimListResult),
     get: oc.input(zExpenseClaimGetInput).output(zExpenseClaimDetailView.nullable()),
+  },
+  // Accounting Partner Connect Slice 3 (#11761, Refs #11267, ADR-0070): configurable partner directory,
+  // tenant-scoped OAuth 2.1 partner grants, 1-click instant revoke, and immutable access audit log.
+  financePartnerConnect: {
+    partnerDirectory: oc.input(z.strictObject({}).optional()).output(zAccountingPartnerDirectory),
+    partnerGrantList: oc.input(z.strictObject({}).optional()).output(z.array(zPartnerGrantListItem)),
+    partnerGrantRevoke: oc.input(zPartnerGrantRevokeInput).output(zPartnerGrantRevokedOutput),
+    partnerAuditList: oc.input(zPartnerAuditListInput.optional()).output(z.array(zPartnerAuditListItem)),
   },
 };

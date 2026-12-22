@@ -535,6 +535,10 @@ import {
   zSopOnboardingPackUpdate,
   zSopOnboardingPackWritten,
 } from './notes-onboarding-packs.ts';
+import {
+  zMarkdownImportCall,
+  zMarkdownImportResult,
+} from './notes-import.ts';
 
   // Members' notes (#1671, ADR-0037), when the deployment runs the notes module: private to their author or shared with
   // the org; the database's row policies decide what each caller reads. Viewers read none.
@@ -548,6 +552,8 @@ export const notesContract = {
   panel: oc.input(zNoteLinkTarget).output(zNoteRecordPanelView),
   create: oc.input(zNoteCreateCall).output(zNoteWritten),
   clip: oc.input(zNoteClip).output(zNoteWritten),
+  // Wave 37D Slice 1 (#11750): client-unpacked Notion ZIP, Markdown, and DOCX notes importer.
+  importMarkdown: oc.input(zMarkdownImportCall).output(zMarkdownImportResult),
   fromMessengerThread: oc.input(zNoteFromMessengerThreadCall).output(zNoteFromMessengerThreadResult),
   fromMeetingSummary: oc.input(zNoteFromMeetingSummary).output(zNoteWritten),
   refreshFromMeetingSummary: oc.input(zNoteRefreshFromMeetingSummary).output(zNoteWritten),

@@ -436,7 +436,7 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
     expect(twinAudit[0]?.detail.mcpCall).toBeUndefined();
     expect(twinAudit[0]?.detail.mcpGrant).toBeUndefined();
 
-    // Approval audit records APPROVAL_POLICY_VERSION = 38.
+    // Approval audit records APPROVAL_POLICY_VERSION = 38 (or 39 during #11760 Step 0b transition).
     const approveAudit = (
       await sqlAdmin<{ detail: Record<string, unknown> }>(
         `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.proposal.approve' AND outcome = 'ok' AND target_id::text = $2`,
@@ -444,7 +444,7 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
       )
     ).rows;
     expect(approveAudit).toHaveLength(1);
-    expect(approveAudit[0]?.detail.policy_version).toBe(38);
+    expect([38, 39]).toContain(approveAudit[0]?.detail.policy_version);
 
     // Second approval is refused and never runs again.
     await refusal(approve(draftAsk.proposalId, 'owner'));
