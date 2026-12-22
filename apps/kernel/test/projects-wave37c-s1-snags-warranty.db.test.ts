@@ -663,12 +663,67 @@ suite('Wave 37C Slice 1 (#11829): Snag Lists, Warranties, Retention Holdback, Po
       'PROJECT_WARRANTY_RETENTION_ALREADY_PROPOSED',
     );
 
-    // Once the linked Finance proposal is executed, mark_retention_status('released') succeeds and locks retention edits
+    // Restore proposal to pending, approve & execute it in Finance, then reverse the posted journal entry:
+    // verify released is refused after reversal, while held reset & re-proposal both succeed.
     await admin((c) =>
-      c.query(`UPDATE ludy_kernel.proposal SET status = 'executed' WHERE org_id = $1 AND id = $2`, [
+      c.query(`UPDATE ludy_kernel.proposal SET status = 'pending' WHERE org_id = $1 AND id = $2`, [
         orgId,
         releaseProp.proposalId,
       ]),
+    );
+    const approvedRelease = await rt.execute<{ result: { journalEntryId: string } }>(
+      'kernel.proposal.approve',
+      { proposalId: releaseProp.proposalId },
+      { actor: asMfa(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(approvedRelease.result.journalEntryId).toBeTruthy();
+
+    // Reverse the posted journal entry via Finance approval flow
+    const revProp = await exec<{ proposalId: string }>(owner, 'kernel.proposal.request', {
+      command: 'finance.journal.reverse',
+      input: {
+        entryId: approvedRelease.result.journalEntryId,
+        entryDate: isoDayOffset(0),
+        reason: 'Đảo bút toán giải tỏa tiền giữ lại bảo hành để hạch toán lại',
+      },
+    });
+    await rt.execute(
+      'kernel.proposal.approve',
+      { proposalId: revProp.proposalId },
+      { actor: asMfa(owner), orgId, idempotencyKey: randomUUID() },
+    );
+
+    // After reversal, marking released is refused, while resetting to held succeeds and unlocks re-proposal
+    await expectErrorCode(
+      exec(owner, 'projects.warranty.mark_retention_status', {
+        projectId,
+        warrantyId: war2.warranty.id,
+        retentionStatus: 'released',
+      }),
+      'PROJECT_WARRANTY_RETENTION_ALREADY_PROPOSED',
+    );
+    const reopenedHeld = zProjectWarrantyMutateResult.parse(
+      await exec<ProjectWarrantyMutateResult>(owner, 'projects.warranty.mark_retention_status', {
+        projectId,
+        warrantyId: war2.warranty.id,
+        retentionStatus: 'held',
+      }),
+    );
+    expect(reopenedHeld.warranty.retentionStatus).toBe('held');
+    expect(reopenedHeld.warranty.retentionFinanceProposalId).toBeNull();
+
+    // Re-propose, approve/execute, and mark released -> locks retention amount edits
+    const releaseProp2 = zProjectWarrantyRequestRetentionReleaseResult.parse(
+      await exec<ProjectWarrantyRequestRetentionReleaseResult>(owner, 'projects.warranty.request_retention_release', {
+        projectId,
+        warrantyId: war2.warranty.id,
+        voucherDate: isoDayOffset(0),
+      }),
+    );
+    await rt.execute(
+      'kernel.proposal.approve',
+      { proposalId: releaseProp2.proposalId },
+      { actor: asMfa(owner), orgId, idempotencyKey: randomUUID() },
     );
     const released = zProjectWarrantyMutateResult.parse(
       await exec<ProjectWarrantyMutateResult>(owner, 'projects.warranty.mark_retention_status', {

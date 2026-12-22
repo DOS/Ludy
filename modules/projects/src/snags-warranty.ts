@@ -876,7 +876,7 @@ export const projectSnagCreate = defineCommand({
 
     let slaDueAt: Date | null = null;
     if (input.warrantyId) {
-      const war = await assertProjectWarrantyBelongs(ctx.trx, ctx.orgId, project.id, input.warrantyId);
+      const war = await assertProjectWarrantyBelongs(ctx.trx, ctx.orgId, project.id, input.warrantyId, true);
       slaDueAt = new Date(ctx.now.getTime() + war.sla_response_hours * 3_600_000);
     }
     if (input.assigneeUserId) {
@@ -2278,12 +2278,26 @@ export const projectWarrantyMarkRetentionStatus = defineCommand({
       );
     }
 
-    if (existing.retention_status === 'released' || existing.retention_status === 'forfeited') {
+    if (existing.retention_status === 'forfeited') {
       throw new DomainError(
         'PROJECT_WARRANTY_RETENTION_LOCKED',
         409,
-        'Khoản giữ lại bảo hành này đã được tất toán nên không thể thay đổi trạng thái',
+        'Khoản giữ lại bảo hành này đã bị khấu trừ nên không thể thay đổi trạng thái',
       );
+    }
+
+    if (existing.retention_status === 'released') {
+      const canReopenReversed =
+        input.retentionStatus === 'held' &&
+        existing.retention_finance_proposal_id !== null &&
+        !(await isLinkedRetentionProposalBlocking(ctx, existing.retention_finance_proposal_id));
+      if (!canReopenReversed) {
+        throw new DomainError(
+          'PROJECT_WARRANTY_RETENTION_LOCKED',
+          409,
+          'Khoản giữ lại bảo hành này đã được tất toán nên không thể thay đổi trạng thái',
+        );
+      }
     }
 
     let clearProposalLink = false;

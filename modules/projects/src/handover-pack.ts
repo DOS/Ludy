@@ -606,7 +606,7 @@ function buildClientSummaryMarkdown(snapshot: ProjectHandoverPackSnapshot): stri
     lines.push('## Danh mục tồn đọng (Snag list) & Bảo hành');
     if (snapshot.snags.totalSnags > 0) {
       lines.push(
-        `- Tổng mục tồn đọng: ${snapshot.snags.totalSnags} | Đang mở: ${snapshot.snags.openSnagCount} (nghiêm trọng: ${snapshot.snags.openCriticalSnagCount}) | Đã nghiệm thu đóng: ${snapshot.snags.verifiedSnagCount}.`,
+        `- Tổng mục tồn đọng: ${snapshot.snags.totalSnags} | Đang mở: ${snapshot.snags.openSnagCount} | Nghiêm trọng chưa nghiệm thu: ${snapshot.snags.openCriticalSnagCount} | Đã nghiệm thu đóng: ${snapshot.snags.verifiedSnagCount}.`,
       );
     }
     if (snapshot.snags.activeWarrantyCount > 0) {
