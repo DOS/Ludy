@@ -163,7 +163,7 @@ describe('meeting grounding checks', () => {
   // "kí hiệu", "kí tự", "kí quỹ", "kí túc xá", "kilô mét", "kilô byte". On both sides: a cited "hai kí tự" grounds no "hai kg", and a sentence "tám kí tự" or "hai kilô mét" is no dropped weight. ("ký" and "kg" keep dev's reading.)
   it('reads kí, kilô and the like as a weight only where the context says so (#11448)', () => {
     const KG = 'Giao hai kg gạo.';
-    for (const cited of ['Có hai kí tự mới.', 'Có hai kí quỹ mới.', 'Có hai kí số.', 'Có hai kí họa.', 'Có hai KÍ TỰ.', 'Có hai kilô mét.', 'Có hai kí lô mét.', 'Có hai kilô byte.', 'Có hai kilô oát.', 'Có hai kí\nhiệu mới.', 'Có hai kí lô\nhiệu.', 'Có hai kí-hiệu.', 'Có hai kí, hiệu.', 'Có hai kí hiệu.', 'Có hai kí túc xá.', 'Có hai kí tên.']) {
+    for (const cited of ['Có hai kí tự mới.', 'Có hai kí quỹ mới.', 'Có hai kí số.', 'Có hai kí họa.', 'Có hai KÍ TỰ.', 'Có hai kilô mét.', 'Có hai kí lô mét.', 'Có hai kilô byte.', 'Có hai kilô oát.', 'Có hai kí\nhiệu mới.', 'Có hai kí\u00a0\nhiệu mới.', 'Có hai kí\u200b\nhiệu mới.', 'Có hai kí lô\nhiệu.', 'Có hai kí-hiệu.', 'Có hai kí, hiệu.', 'Có hai kí hiệu.', 'Có hai kí túc xá.', 'Có hai kí tên.']) {
       expect(numberWordsGrounded(KG, cited), cited).toBe(false);
     }
     // the sentence side: no weight, no drop

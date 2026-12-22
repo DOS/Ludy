@@ -384,7 +384,7 @@ const NUMBER_RUN_WORD = `(?:${NUMBER_RUN_STRONG}|${NUMBER_RUN_DIGITS}|${NUMBER_R
 const KG_GOODS = 'gạo|thịt|cá|rau|đường|cà phê|muối|bột|trái cây|hoa quả|thức ăn|hàng|sữa|trà|dầu|than|xi măng|thép|nhựa|giấy|vải|hạt|đậu|bánh|tôm|mực|bò|heo|gà|lúa|ngô|khoai|cam|xoài|chuối';
 const KG_AFTER = `(?=\\s*(?:$|[.!?;:…)\\]"”]+(?=\\s|$)|,\\s*(?:\\p{N}|${NUMBER_RUN_WORD}(?![\\p{L}\\p{N}]))|\\p{N}|(?:rưỡi|${KG_GOODS})(?![\\p{L}\\p{N}])))`;
 // A line break after the weight word is no end of the phrase on the cited side ("hai kí" + line break + "hiệu" must not ground "hai kg"): the lines are read each on its own, so a mark is put in front of the break.
-const KG_BEFORE_BREAK_RE = /(?<![\p{L}\p{N}])(kí[ \t]*lô|kílô|kilôgam|kilogam|kilô|kí)([ \t]*[\r\n\u2028\u2029])/giu;
+const KG_BEFORE_BREAK_RE = /(?<![\p{L}\p{N}])(kí[ \t]*lô|kílô|kilôgam|kilogam|kilô|kí)([\s\p{Cf}\u3164]*[\r\n\u2028\u2029])/giu;
 const KG_WORD = `(?:kílô|kilôgam|kilogam|kilô|kí)${KG_AFTER}`;
 // What a lone digit word may count: a percent, a weight, a trip, people and things sold or used, and the units of time and money numberWordsIn already reads. Not the nouns a sentence enumerates by itself
 // ("hai cuộc họp", "ba việc", "hai khoản", "một bản"): a digest or a brief counts those without a fact saying the count, and a check on them would drop honest sentences. Not "bên", "số", "mẹ", "nay" (no unit).
