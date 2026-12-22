@@ -101,18 +101,10 @@ export function closeMonth(
     });
   }
   const negative = figured.filter((f) => money(f.closingQuantity).lessThan(0)).map((f) => ({ itemId: f.itemId, code: f.code, name: f.name, closingQuantity: f.closingQuantity }));
-  // An item is unpriced when it had a move with no value in the month and nothing to price it at,
-  // or when non-negative closing quantity would carry a negative closing value or stranded non-zero value on zero quantity.
+  // An item is unpriced when it had a move with no value in the month and nothing to price it at.
   const moved = new Set(items.filter((i) => i.moves.some((m) => m.sourceType !== 'transfer' && m.value === null && m.date.slice(0, 7) === month)).map((i) => i.itemId));
   const unpriced = figured
-    .filter((f) => {
-      if ((f.unitCost === null && moved.has(f.itemId)) || unpricedIds.has(f.itemId)) return true;
-      const closingQty = money(f.closingQuantity);
-      const closingVal = money(f.closingValue);
-      if (closingQty.greaterThanOrEqualTo(0) && closingVal.lessThan(0)) return true;
-      if (closingQty.isZero() && !closingVal.isZero()) return true;
-      return false;
-    })
+    .filter((f) => (f.unitCost === null && moved.has(f.itemId)) || unpricedIds.has(f.itemId))
     .map((f) => ({ itemId: f.itemId, code: f.code, name: f.name, outQuantity: f.outQuantity }));
   // What left each stock account: positive is cost out of it (credit), negative is cost back into it (debit).
   const byAccount = new Map<string, ReturnType<typeof money>>();

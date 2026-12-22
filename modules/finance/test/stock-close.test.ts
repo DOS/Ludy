@@ -448,5 +448,37 @@ describe('the cost of a closed month', () => {
       'monthly_weighted_average',
     );
     expect(mismatchedCountNeg.unpriced).toHaveLength(1);
+
+    // 4) Stranded value on zero stock (opening 10 @ 100 + return 5 @ 1000 + mismatched count -15 / -1500) is REFUSED.
+    const strandedZero = closeMonth(
+      [
+        item(
+          'A',
+          [
+            { id: 'm2-ret-5h', date: '2026-11-05', quantity: '5', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-1000' },
+            { id: 'm2-cnt-15bad', date: '2026-11-10', quantity: '-15', value: '-1500', sourceType: 'count' },
+          ],
+          { opening: { quantity: '10', value: '1000' }, priorMoveUnitCosts: new Map([['m1-1000', '1000']]) },
+        ),
+      ],
+      '2026-11',
+      'monthly_weighted_average',
+    );
+    expect(strandedZero.unpriced).toHaveLength(1);
+
+    // 5) Moving-average temporary mid-month oversell resolved by a later receipt closes cleanly without STOCK_CLOSE_UNPRICED.
+    const mavgOversell = closeMonth(
+      [
+        item('A', [
+          { id: 'p1', date: '2026-11-01', quantity: '10', value: '1000' },
+          { id: 's1', date: '2026-11-05', quantity: '-15', value: null },
+          { id: 'p2', date: '2026-11-10', quantity: '5', value: '1000' },
+        ]),
+      ],
+      '2026-11',
+      'moving_average',
+    );
+    expect(mavgOversell.unpriced).toEqual([]);
+    expect(mavgOversell.negative).toEqual([]);
   });
 });

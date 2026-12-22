@@ -358,6 +358,31 @@ describe('FIFO costing and layer carry-over (#7039)', () => {
       closingValue: '2500000',
     });
 
+    // Moving average: same-day sell -> void -> resell with a later different-price receipt gives identical
+    // COGS (1,000) and closing (2,000) regardless of whether the voided sale's id sorts before or after the resale.
+    for (const [idA, idB] of [
+      ['a-sale', 'b-resale'],
+      ['z-sale', 'b-resale'],
+    ] as const) {
+      const mavgSameDay = monthFiguresWithMoveCosts(
+        [
+          { id: idA, date: '2026-10-05', quantity: '-10', value: null },
+          { id: 'rev-a', date: '2026-10-05', quantity: '10', value: null, sourceType: 'reversal', reversesMoveId: idA },
+          { id: idB, date: '2026-10-05', quantity: '-10', value: null },
+          { id: 'p-later', date: '2026-10-20', quantity: '10', value: '2000' },
+        ],
+        '2026-10',
+        { method: 'moving_average', scale: 0, opening: { quantity: '10', value: '1000' } },
+      );
+      expect(mavgSameDay?.unpricedMove).toBe(false);
+      expect(mavgSameDay?.figures).toMatchObject({
+        outQuantity: '10',
+        outValue: '1000',
+        closingQuantity: '10',
+        closingValue: '2000',
+      });
+    }
+
     // Full precision preserved in moveUnitCosts so reversing a large repeating-decimal issue loses 0 dong.
     const highQtyM1 = monthFiguresWithMoveCosts(
       [

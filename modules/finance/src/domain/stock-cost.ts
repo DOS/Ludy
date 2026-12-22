@@ -111,16 +111,12 @@ export interface FoldOptions {
 }
 
 // Same-day deterministic priority: valued receipts before valued adjustments/reversals, then unvalued returns of prior-day moves,
-// then unvalued issues, then unvalued returns/reversals targeting a same-day unvalued outbound move (so a same-day void nets to zero).
-function sameDayPriority(move: CostMove, sameDayOutboundKeys: ReadonlySet<string>): number {
+// then unvalued issues. Unvalued returns/reversals targeting a same-day unvalued outbound move are spliced immediately after their
+// target move so a same-day sell -> void -> resell sequence restores stock before the next issue and is order-independent.
+function sameDayPriority(move: CostMove): number {
   const qty = money(move.quantity);
   if (move.value !== null) return qty.greaterThan(0) ? 0 : 1;
-  if (qty.greaterThan(0)) {
-    const linkedId = move.returnOfMoveId ?? move.reversesMoveId ?? null;
-    if (linkedId && sameDayOutboundKeys.has(`${move.date}::${linkedId}`)) return 4;
-    return 2;
-  }
-  return 3;
+  return qty.greaterThan(0) ? 2 : 3;
 }
 
 function sortMovesForMonth(moves: readonly CostMove[]): CostMove[] {
@@ -130,19 +126,45 @@ function sortMovesForMonth(moves: readonly CostMove[]): CostMove[] {
       sameDayOutboundKeys.add(`${move.date}::${move.id}`);
     }
   }
-  return moves
-    .map((move, index) => ({ move, index }))
-    .sort((a, b) => {
-      if (a.move.date !== b.move.date) return a.move.date < b.move.date ? -1 : 1;
-      const pa = sameDayPriority(a.move, sameDayOutboundKeys);
-      const pb = sameDayPriority(b.move, sameDayOutboundKeys);
-      if (pa !== pb) return pa - pb;
-      const ia = a.move.id ?? '';
-      const ib = b.move.id ?? '';
-      if (ia !== ib) return ia < ib ? -1 : 1;
-      return a.index - b.index;
-    })
-    .map((entry) => entry.move);
+  const baseEntries: Array<{ move: CostMove; index: number }> = [];
+  const linkedByTarget = new Map<string, Array<{ move: CostMove; index: number }>>();
+  for (let index = 0; index < moves.length; index += 1) {
+    const move = moves[index]!;
+    if (move.value === null && money(move.quantity).greaterThan(0)) {
+      const linkedId = move.returnOfMoveId ?? move.reversesMoveId ?? null;
+      const targetKey = linkedId ? `${move.date}::${linkedId}` : null;
+      if (targetKey && sameDayOutboundKeys.has(targetKey)) {
+        const bucket = linkedByTarget.get(targetKey);
+        if (bucket) bucket.push({ move, index });
+        else linkedByTarget.set(targetKey, [{ move, index }]);
+        continue;
+      }
+    }
+    baseEntries.push({ move, index });
+  }
+  const cmp = (a: { move: CostMove; index: number }, b: { move: CostMove; index: number }) => {
+    if (a.move.date !== b.move.date) return a.move.date < b.move.date ? -1 : 1;
+    const pa = sameDayPriority(a.move);
+    const pb = sameDayPriority(b.move);
+    if (pa !== pb) return pa - pb;
+    const ia = a.move.id ?? '';
+    const ib = b.move.id ?? '';
+    if (ia !== ib) return ia < ib ? -1 : 1;
+    return a.index - b.index;
+  };
+  baseEntries.sort(cmp);
+  const out: CostMove[] = [];
+  for (const entry of baseEntries) {
+    out.push(entry.move);
+    if (entry.move.id) {
+      const attached = linkedByTarget.get(`${entry.move.date}::${entry.move.id}`);
+      if (attached) {
+        attached.sort(cmp);
+        for (const a of attached) out.push(a.move);
+      }
+    }
+  }
+  return out;
 }
 
 function serializeLayers(layers: readonly InternalLayer[]): FifoLayer[] {
@@ -244,7 +266,8 @@ function foldMonthWeightedAverage(
       }
     }
 
-    if (linkedReturnQty.greaterThan(0) && !hasUnlinkedPositive) {
+    const allowUnlinkedPositive = nonCountPoolQty.greaterThan(0) && nonCountPoolVal.greaterThanOrEqualTo(0);
+    if (linkedReturnQty.greaterThan(0) && (!hasUnlinkedPositive || allowUnlinkedPositive)) {
       if (nonCountPoolQty.greaterThanOrEqualTo(0) && nonCountPoolVal.greaterThanOrEqualTo(0)) {
         const otherUnvaluedQty = unvaluedQuantity.minus(linkedReturnQty);
         const otherOutQty = otherUnvaluedQty.negated();
