@@ -37,6 +37,12 @@ describe('a written amount of an added line must be one the cited lines or the n
     expect(kept(talk, 'Tổng là 12 triệu đồng.')).toEqual([]);
   });
 
+  it('drops an amount that a figure of one speaker and a scale word of another make across their lines', () => {
+    // Lan\'s "Phòng họp số 12" and Nam\'s "triệu đồng là giá thuê" cover the same second: they are two turns, not one split turn, so "12 triệu" is said by nobody.
+    const talk = [seg(0, 20, 'Lan', 'Phòng họp số 12'), seg(10, 30, 'Nam', 'triệu đồng là giá thuê mỗi tháng.')];
+    expect(kept(talk, 'Giá thuê 12 triệu đồng.', 15)).toEqual([]);
+  });
+
   it('drops an amount written with the figure and the scale word joined, or in another form of the same characters', () => {
     const talk = [seg(0, 20, 'Lan', 'Tổng là 120 triệu đồng. Có 12 người dự.')];
     for (const text of ['Tổng là 12triệu đồng.', 'Tổng là 12-triệu đồng.', 'Tổng là 12–triệu đồng.', 'Tổng là １２ triệu đồng.', 'Tổng là 12 trie\u0302\u0323u đồng.']) expect(kept(talk, text)).toEqual([]);

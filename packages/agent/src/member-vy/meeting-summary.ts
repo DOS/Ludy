@@ -19,7 +19,7 @@ import {
 import { dayWordsIn } from '../day-words.ts';
 import { privateText, revealPrivateText, type PrivateText } from '../private-text.ts';
 import { nameGuard } from '../added-names.ts';
-import { citedLinesAt, citedScopeLines, everyLineEchoes } from './cited-lines.ts';
+import { CONTIGUOUS_SECONDS, citedLinesAt, citedScopeLines, everyLineEchoes } from './cited-lines.ts';
 import { linkGuardFor } from './link-guard.ts';
 import { amountsIn } from './money-amounts.ts';
 import { quotesGroundedIn, squashSpaces } from './quoted-phrases.ts';
@@ -676,9 +676,35 @@ export function checkEnhanced(
   const noteAmounts = notes.flatMap((n) => amountsIn(n));
   // The amounts of a cited line, read once however many seconds cite it (the scope of each second holds the same lines).
   const lineAmounts = new Map<SummarySegment, string[]>();
-  // A turn the transcriber split in two ("Tổng là 120" | "triệu đồng.") says its amount across the cut: the lines of a scope that holds several are also read as one text, in the order of the transcript (#11291: they are the cited
-  // line and the same speaker's contiguous neighbours).
-  const amountsAcross = (lines: readonly SummarySegment[]): string[] => (lines.length < 2 ? [] : amountsIn([...lines].sort((a, b) => (segmentIndex.get(a) ?? 0) - (segmentIndex.get(b) ?? 0)).map((line) => line.text).join(' ')));
+  // A turn the transcriber split in two ("Tổng là 120" | "triệu đồng.") says its amount across the cut: a run of lines of a scope that are next to each other in the transcript, of one speaker and contiguous (the neighbour relation of
+  // #11291) is also read as one text. The lines of other speakers that cover the same second are no part of it: a figure of one speaker and a scale word of another are no amount. Each run is read once.
+  const runAmounts = new Map<string, string[]>();
+  const amountsAcross = (lines: readonly SummarySegment[]): string[] => {
+    const inScope = new Set(lines);
+    const out: string[] = [];
+    const ordered = [...lines].sort((a, b) => (segmentIndex.get(a) ?? 0) - (segmentIndex.get(b) ?? 0));
+    let run: SummarySegment[] = [];
+    const flush = (): void => {
+      if (run.length > 1) {
+        const key = `${segmentIndex.get(run[0] as SummarySegment)}-${segmentIndex.get(run[run.length - 1] as SummarySegment)}`;
+        let read = runAmounts.get(key);
+        if (read === undefined) {
+          read = amountsIn(run.map((line) => line.text).join(' '));
+          runAmounts.set(key, read);
+        }
+        out.push(...read);
+      }
+      run = [];
+    };
+    for (const line of ordered) {
+      const last = run[run.length - 1];
+      const next = last !== undefined && inScope.has(line) && (segmentIndex.get(line) ?? -2) === (segmentIndex.get(last) ?? -9) + 1 && line.speakerLabel === last.speakerLabel && line.startSeconds >= last.startSeconds && Math.abs(line.startSeconds - last.endSeconds) <= CONTIGUOUS_SECONDS;
+      if (!next) flush();
+      run.push(line);
+    }
+    flush();
+    return out;
+  };
   const amountsOfLine = (line: SummarySegment): string[] => {
     const held = lineAmounts.get(line);
     if (held !== undefined) return held;

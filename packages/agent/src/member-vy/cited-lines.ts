@@ -26,7 +26,7 @@ export const everyLineEchoes = (lines: readonly { text: string }[]): boolean => 
 // (#11291) A turn of one speaker is often split into several segments by the transcriber, and a model cites the second a turn starts at. The scope an added line is judged against (#9381) is therefore the cited line AND its
 // neighbour on each side, but only a neighbour that is the same speaker's, runs on from the cited line (at most a second apart) and does not itself read like an instruction to the model. A neighbour of another speaker, one after a
 // pause and one that reads like an instruction stays out, so a citation of an ordinary line never lends the claims of an injected line next to it.
-const CONTIGUOUS_SECONDS = 1;
+export const CONTIGUOUS_SECONDS = 1;
 
 interface SpokenLine extends TimedLine {
   speakerLabel: string;
