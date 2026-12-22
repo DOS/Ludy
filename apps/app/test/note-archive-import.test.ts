@@ -11,12 +11,6 @@ import { describe, expect, it } from 'vitest';
 import { en as enMessages } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import {
-  createEmptyResumeState,
-  isDefiniteClientRejection,
-  resolveStableBatchKeys,
-  runChunkedArchiveImport,
-} from '../src/components/notes/note-archive-import-dialog.tsx';
-import {
   MAX_ARCHIVE_BYTES,
   MAX_ENTRIES,
   MAX_ENTRY_BYTES,
@@ -26,9 +20,13 @@ import {
   chunkImportNotes,
   convertDocxDocumentToMarkdown,
   convertNotionCsvToTable,
+  createEmptyResumeState,
   extractDocxBody,
+  isDefiniteClientRejection,
   normalizeImportedMarkdown,
   readArchiveEntries,
+  resolveStableBatchKeys,
+  runChunkedArchiveImport,
   stripNotionIdSuffix,
   unpackImportedFiles,
   unpackNotionArchive,
@@ -566,6 +564,18 @@ describe('Wave 37D Slice 1 (#11750): DOCX, Notion ZIP, CSV, and Markdown convers
       expect(bracketMulti.convertedWikilinks).toBe(0);
       expect(bracketMulti.notes[0]?.body).toContain('[Draft Plan](./Q1%20%5BDraft%5D.md)');
     }
+
+    // Links to ambiguous duplicate titles across folders stay as Markdown links rather than pointing to the wrong page.
+    const dupTitles = await unpackImportedFiles([
+      { name: 'Index.md', relativePath: 'Index.md', bytes: enc.encode('See [HR Overview](HR/Overview.md).') },
+      { name: 'Overview.md', relativePath: 'HR/Overview.md', bytes: enc.encode('HR') },
+      { name: 'Overview.md', relativePath: 'Sales/Overview.md', bytes: enc.encode('Sales') },
+    ]);
+    expect(dupTitles.ok).toBe(true);
+    if (dupTitles.ok) {
+      expect(dupTitles.convertedWikilinks).toBe(0);
+      expect(dupTitles.notes[0]?.body).toContain('[HR Overview](HR/Overview.md)');
+    }
   });
 
   it('computes dry-run preview counts and chunks >200 notes cleanly', () => {
@@ -765,8 +775,8 @@ describe('Wave 37D Slice 1 (#11750): DOCX, Notion ZIP, CSV, and Markdown convers
     const viKeys = Object.keys(viMessages.notes.archiveImport).sort();
     const enKeys = Object.keys(enMessages.notes.archiveImport).sort();
     expect(viKeys).toEqual(enKeys);
-    expect(viMessages.audit.commands.notes.note.import_markdown).toBeTruthy();
-    expect(enMessages.audit.commands.notes.note.import_markdown).toBeTruthy();
+    expect(viMessages.commands.notes.note.import_markdown).toBeTruthy();
+    expect(enMessages.commands.notes.note.import_markdown).toBeTruthy();
     for (const key of viKeys) {
       const viVal = (viMessages.notes.archiveImport as Record<string, string>)[key] ?? '';
       const enVal = (enMessages.notes.archiveImport as Record<string, string>)[key] ?? '';

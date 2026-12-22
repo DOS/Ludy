@@ -8,7 +8,6 @@ import { useTranslations } from 'use-intl';
 import {
   MARKDOWN_IMPORT_MAX_NOTES,
   type EnexExistingNoteRef,
-  type MarkdownImportCallInput,
   type MarkdownImportResult,
   type NotebookSummary,
 } from '@ludy/kernel-contract';
@@ -32,8 +31,14 @@ import { getCacheEpoch } from '../../lib/cache-epoch.ts';
 import {
   buildArchiveDryRunPreview,
   chunkImportNotes,
+  createEmptyResumeState,
+  isDefiniteClientRejection,
   readBrowserFilesForImport,
+  resolveStableBatchKeys,
+  runChunkedArchiveImport,
   unpackImportedFiles,
+  type ArchiveBatchResumeState,
+  type ChunkedArchiveRunOutcome,
   type NoteArchiveErrorCode,
   type NoteArchiveUnpackSuccess,
 } from '../../lib/note-archive-import.ts';
@@ -52,101 +57,6 @@ export interface NoteArchiveImportDialogProps {
   onImported: (result: MarkdownImportResult, meta?: { targetNotebookId: string | null }) => void;
 }
 
-export interface ArchiveBatchResumeState {
-  nextChunkIndex: number;
-  importedNotes: number;
-  createdNotebooks: number;
-  reusedNotebooks: number;
-  skippedDuplicates: number;
-  noteIds: string[];
-  notebookIds: string[];
-}
-
-export function createEmptyResumeState(): ArchiveBatchResumeState {
-  return {
-    nextChunkIndex: 0,
-    importedNotes: 0,
-    createdNotebooks: 0,
-    reusedNotebooks: 0,
-    skippedDuplicates: 0,
-    noteIds: [],
-    notebookIds: [],
-  };
-}
-
-export interface ChunkedArchiveRunOutcome {
-  result: MarkdownImportResult;
-  targetNotebookId: string | null;
-  abortedByOrgSwitch: boolean;
-}
-
-export async function runChunkedArchiveImport(params: {
-  unpacked: NoteArchiveUnpackSuccess;
-  targetNotebookId: string | null;
-  ignoreFileNotebooks: boolean;
-  skipDuplicates: boolean;
-  batchKeys: readonly string[];
-  resumeState: ArchiveBatchResumeState;
-  isContextActive: () => boolean;
-  onBatchProgress?: (progress: { current: number; total: number }) => void;
-  onPartialCommit?: (committedNotes: number) => void;
-  sendBatch: (payload: MarkdownImportCallInput) => Promise<MarkdownImportResult>;
-  keyFactory?: () => string;
-}): Promise<ChunkedArchiveRunOutcome> {
-  const chunks = chunkImportNotes(params.unpacked.notes, MARKDOWN_IMPORT_MAX_NOTES);
-  const state = params.resumeState;
-  const notebookIdSet = new Set<string>(state.notebookIds);
-  const makeKey = params.keyFactory ?? randomBatchKey;
-  let abortedByOrgSwitch = false;
-
-  for (let idx = state.nextChunkIndex; idx < chunks.length; idx += 1) {
-    if (!params.isContextActive()) {
-      abortedByOrgSwitch = true;
-      break;
-    }
-    params.onBatchProgress?.({ current: idx + 1, total: chunks.length });
-    const batchResult = await params.sendBatch({
-      sourceKind: params.unpacked.sourceKind,
-      notes: chunks[idx]!,
-      targetNotebookId: params.targetNotebookId,
-      ignoreFileNotebooks: params.ignoreFileNotebooks,
-      skipDuplicates: params.skipDuplicates,
-      idempotencyKey: params.batchKeys[idx] ?? makeKey(),
-    });
-    state.importedNotes += batchResult.importedNotes;
-    state.createdNotebooks += batchResult.createdNotebooks;
-    state.reusedNotebooks += batchResult.reusedNotebooks;
-    state.skippedDuplicates += batchResult.skippedDuplicates;
-    state.noteIds.push(...batchResult.noteIds);
-    for (const nbId of batchResult.notebookIds) notebookIdSet.add(nbId);
-    state.notebookIds = [...notebookIdSet];
-    state.nextChunkIndex = idx + 1;
-    params.onPartialCommit?.(state.importedNotes);
-  }
-
-  return {
-    targetNotebookId: params.targetNotebookId,
-    abortedByOrgSwitch,
-    result: {
-      sourceKind: params.unpacked.sourceKind,
-      importedNotes: state.importedNotes,
-      createdNotebooks: state.createdNotebooks,
-      reusedNotebooks: state.reusedNotebooks,
-      skippedDuplicates: state.skippedDuplicates,
-      noteIds: [...state.noteIds],
-      notebookIds: [...state.notebookIds],
-    },
-  };
-}
-
-export function isDefiniteClientRejection(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const record = error as { status?: unknown; statusCode?: unknown; data?: { status?: unknown } | null };
-  const rawStatus = record.status ?? record.statusCode ?? record.data?.status;
-  if (typeof rawStatus !== 'number' || !Number.isFinite(rawStatus)) return false;
-  return rawStatus >= 400 && rawStatus < 500 && rawStatus !== 408 && rawStatus !== 429;
-}
-
 interface ArchiveUploadVars {
   originSlug: string;
   originEpoch: number;
@@ -155,35 +65,6 @@ interface ArchiveUploadVars {
   ignoreFileNotebooks: boolean;
   skipDuplicates: boolean;
   batchKeys: readonly string[];
-}
-
-export function resolveStableBatchKeys(
-  cache: { signature: string; keys: string[] } | null,
-  signature: string,
-  batchCount: number,
-  keyFactory: () => string = randomBatchKey,
-): { signature: string; keys: string[] } {
-  if (cache !== null && cache.signature === signature && cache.keys.length === batchCount) {
-    return cache;
-  }
-  return {
-    signature,
-    keys: Array.from({ length: batchCount }, () => keyFactory()),
-  };
-}
-
-function randomBatchKey(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
-  }
-  const bytes = new Uint8Array(16);
-  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-    crypto.getRandomValues(bytes);
-  }
-  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
-  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
-  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 export function resolveArchiveErrorKey(code: NoteArchiveErrorCode): string {
@@ -310,7 +191,10 @@ export function NoteArchiveImportDialog(props: NoteArchiveImportDialogProps) {
           resumeState: resumeStateRef.current,
           isContextActive,
           onBatchProgress: setBatchProgress,
-          onPartialCommit: setCommittedNotesCount,
+          onPartialCommit: (committed) => {
+            setCommittedNotesCount(committed);
+            setOptionsLockedForRetry(false);
+          },
           sendBatch: (payload) => api.notes.importMarkdown(payload),
         });
       } catch (err) {
@@ -350,7 +234,7 @@ export function NoteArchiveImportDialog(props: NoteArchiveImportDialogProps) {
     },
     onError: (err) => {
       setBatchProgress(null);
-      setOptionsLockedForRetry(!isDefiniteClientRejection(err));
+      setOptionsLockedForRetry((prev) => prev || !isDefiniteClientRejection(err));
     },
   });
 

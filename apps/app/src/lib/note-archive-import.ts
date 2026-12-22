@@ -11,7 +11,9 @@ import {
   NOTE_TITLE_MAX,
   NOTEBOOK_NAME_MAX,
   type EnexExistingNoteRef,
+  type MarkdownImportCallInput,
   type MarkdownImportNoteInput,
+  type MarkdownImportResult,
   type NoteImportSourceKind,
 } from '@ludy/kernel-contract';
 
@@ -392,7 +394,11 @@ async function inflateArchiveEntry(
       return fail('INFLATED_TOO_LARGE', 'Archive exceeds 40 MiB total uncompressed limit');
     }
     budget.totalInflated += compressed.byteLength;
-    return { ok: true, data: new Uint8Array(compressed) };
+    const data = new Uint8Array(compressed);
+    if (data.byteLength !== compressed.byteLength) {
+      return fail('INVALID_ARCHIVE', 'Copied archive entry byteLength mismatch');
+    }
+    return { ok: true, data };
   }
 
   if (entry.method !== 8) {
@@ -539,8 +545,11 @@ function scanTagAttrs(
       at = close + 1;
     } else if (options.allowUnquoted && i < len) {
       let valEnd = i;
-      while (valEnd < len && !ATTR_SPACE.test(rawTag.charAt(valEnd)) && rawTag.charAt(valEnd) !== '/' && rawTag.charAt(valEnd) !== '>') {
+      while (valEnd < len && !ATTR_SPACE.test(rawTag.charAt(valEnd)) && rawTag.charAt(valEnd) !== '>') {
         valEnd += 1;
+      }
+      if (valEnd > i && rawTag.charAt(valEnd - 1) === '/' && valEnd === len) {
+        valEnd -= 1;
       }
       out.set(key, decodeEntityChars(rawTag.slice(i, valEnd)));
       at = valEnd;
@@ -648,9 +657,13 @@ function formatMarkdownTable(
   }
   if (colCount === 0) return { markdown: '', truncatedByLength: false };
   const escapeCell = (cell: string) =>
-    stripControlChars(cell.replace(/\r\n?/g, '\n'), true)
-      .replace(/\n+/g, ' ')
-      .replace(/\s+/g, ' ')
+    stripControlChars(
+      cell
+        .replace(/\r\n?/g, '\n')
+        .replace(/\n+/g, ' ')
+        .replace(/\s+/g, ' '),
+      true,
+    )
       .trim()
       .replace(/\|/g, '\\|');
 
@@ -1400,6 +1413,7 @@ function rewriteMarkdownLinksAndImages(
   sourcePath: string,
   pathToTitle: ReadonlyMap<string, string>,
   notionIdToTitle: ReadonlyMap<string, string>,
+  ambiguousTitles: ReadonlySet<string> = new Set(),
 ): { body: string; convertedWikilinks: number; strippedRemoteImages: number } {
   const lines = body.split('\n');
   let activeFence: { char: '`' | '~'; len: number } | null = null;
@@ -1512,7 +1526,7 @@ function rewriteMarkdownLinksAndImages(
                     if (hexId !== null) matchedTitle = notionIdToTitle.get(hexId);
                   }
                 }
-                if (matchedTitle !== undefined) {
+                if (matchedTitle !== undefined && !ambiguousTitles.has(matchedTitle.trim().toLowerCase())) {
                   const safeTitle = wikilinkCompatibleTitle(matchedTitle);
                   if (safeTitle !== null) {
                     out += `[[${safeTitle}]]`;
@@ -1551,6 +1565,7 @@ export function normalizeImportedMarkdown(
     updatedAt?: string | null;
     pathToTitle?: ReadonlyMap<string, string>;
     notionIdToTitle?: ReadonlyMap<string, string>;
+    ambiguousTitles?: ReadonlySet<string>;
   } = {},
 ): { ok: true; note: UnpackedArchiveNote; convertedWikilinks: number; strippedRemoteImages: number } | NoteArchiveImportFailure {
   if (rawText.includes('\u0000')) {
@@ -1568,6 +1583,7 @@ export function normalizeImportedMarkdown(
     options.sourcePath ?? filename,
     options.pathToTitle ?? new Map(),
     options.notionIdToTitle ?? new Map(),
+    options.ambiguousTitles,
   );
   const body = stripControlChars(rewritten.body, true).trim();
   if (body.length > NOTE_BODY_MAX) {
@@ -1697,6 +1713,7 @@ export async function unpackNotionArchive(
   const staged: StagedEntry[] = [];
   const pathToTitle = new Map<string, string>();
   const notionIdToTitle = new Map<string, string>();
+  const titleCounts = new Map<string, number>();
 
   for (const entry of activeEntries) {
     const inflated = await inflateArchiveEntry(bytes, entry, budget);
@@ -1725,10 +1742,17 @@ export async function unpackNotionArchive(
     });
     pathToTitle.set(entry.name.toLowerCase(), title);
     pathToTitle.set(relPath.toLowerCase(), title);
+    const titleKey = title.trim().toLowerCase();
+    titleCounts.set(titleKey, (titleCounts.get(titleKey) ?? 0) + 1);
     const hexId = extractNotionIdHex(stem);
     if (hexId !== null && !notionIdToTitle.has(hexId)) {
       notionIdToTitle.set(hexId, title);
     }
+  }
+
+  const ambiguousTitles = new Set<string>();
+  for (const [key, count] of titleCounts) {
+    if (count > 1) ambiguousTitles.add(key);
   }
 
   const notes: UnpackedArchiveNote[] = [];
@@ -1757,6 +1781,7 @@ export async function unpackNotionArchive(
         notebookName: item.notebookName,
         pathToTitle,
         notionIdToTitle,
+        ambiguousTitles,
       });
       if (!normalized.ok) return normalized;
       notes.push(normalized.note);
@@ -1834,6 +1859,7 @@ export async function unpackImportedFiles(files: readonly ImportFileInput[]): Pr
   // Pre-build relative path -> title index for multi-file Markdown drops.
   const pathToTitle = new Map<string, string>();
   const notionIdToTitle = new Map<string, string>();
+  const titleCounts = new Map<string, number>();
   const decodedTexts: Array<{
     file: ImportFileInput;
     relPath: string;
@@ -1867,8 +1893,15 @@ export async function unpackImportedFiles(files: readonly ImportFileInput[]): Pr
     decodedTexts.push({ file, relPath, rawText: decoded.text, notebookName, updatedAt });
     pathToTitle.set(relPath.toLowerCase(), title);
     pathToTitle.set(file.name.toLowerCase(), title);
+    const titleKey = title.trim().toLowerCase();
+    titleCounts.set(titleKey, (titleCounts.get(titleKey) ?? 0) + 1);
     const hexId = extractNotionIdHex(stem);
     if (hexId !== null && !notionIdToTitle.has(hexId)) notionIdToTitle.set(hexId, title);
+  }
+
+  const ambiguousTitles = new Set<string>();
+  for (const [key, count] of titleCounts) {
+    if (count > 1) ambiguousTitles.add(key);
   }
 
   const notes: UnpackedArchiveNote[] = [];
@@ -1882,6 +1915,7 @@ export async function unpackImportedFiles(files: readonly ImportFileInput[]): Pr
       updatedAt: item.updatedAt,
       pathToTitle,
       notionIdToTitle,
+      ambiguousTitles,
     });
     if (!normalized.ok) return normalized;
     notes.push(normalized.note);
@@ -2092,4 +2126,131 @@ export function chunkImportNotes<T>(
   }
   if (current.length > 0) chunks.push(current);
   return chunks;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Chunked upload runner and retry-idempotency helpers (pure, zero DOM/window dependencies)
+
+export function randomBatchKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  }
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
+  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+export interface ArchiveBatchResumeState {
+  nextChunkIndex: number;
+  importedNotes: number;
+  createdNotebooks: number;
+  reusedNotebooks: number;
+  skippedDuplicates: number;
+  noteIds: string[];
+  notebookIds: string[];
+}
+
+export function createEmptyResumeState(): ArchiveBatchResumeState {
+  return {
+    nextChunkIndex: 0,
+    importedNotes: 0,
+    createdNotebooks: 0,
+    reusedNotebooks: 0,
+    skippedDuplicates: 0,
+    noteIds: [],
+    notebookIds: [],
+  };
+}
+
+export interface ChunkedArchiveRunOutcome {
+  result: MarkdownImportResult;
+  targetNotebookId: string | null;
+  abortedByOrgSwitch: boolean;
+}
+
+export function isDefiniteClientRejection(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const record = error as { status?: unknown; statusCode?: unknown; data?: { status?: unknown } | null };
+  const rawStatus = record.status ?? record.statusCode ?? record.data?.status;
+  if (typeof rawStatus !== 'number' || !Number.isFinite(rawStatus)) return false;
+  return rawStatus >= 400 && rawStatus < 500 && rawStatus !== 408 && rawStatus !== 429;
+}
+
+export function resolveStableBatchKeys(
+  cache: { signature: string; keys: string[] } | null,
+  signature: string,
+  batchCount: number,
+  keyFactory: () => string = randomBatchKey,
+): { signature: string; keys: string[] } {
+  if (cache !== null && cache.signature === signature && cache.keys.length === batchCount) {
+    return cache;
+  }
+  return {
+    signature,
+    keys: Array.from({ length: batchCount }, () => keyFactory()),
+  };
+}
+
+export async function runChunkedArchiveImport(params: {
+  unpacked: NoteArchiveUnpackSuccess;
+  targetNotebookId: string | null;
+  ignoreFileNotebooks: boolean;
+  skipDuplicates: boolean;
+  batchKeys: readonly string[];
+  resumeState: ArchiveBatchResumeState;
+  isContextActive: () => boolean;
+  onBatchProgress?: (progress: { current: number; total: number }) => void;
+  onPartialCommit?: (committedNotes: number) => void;
+  sendBatch: (payload: MarkdownImportCallInput) => Promise<MarkdownImportResult>;
+  keyFactory?: () => string;
+}): Promise<ChunkedArchiveRunOutcome> {
+  const chunks = chunkImportNotes(params.unpacked.notes, MARKDOWN_IMPORT_MAX_NOTES);
+  const state = params.resumeState;
+  const notebookIdSet = new Set<string>(state.notebookIds);
+  const makeKey = params.keyFactory ?? randomBatchKey;
+  let abortedByOrgSwitch = false;
+
+  for (let idx = state.nextChunkIndex; idx < chunks.length; idx += 1) {
+    if (!params.isContextActive()) {
+      abortedByOrgSwitch = true;
+      break;
+    }
+    params.onBatchProgress?.({ current: idx + 1, total: chunks.length });
+    const batchResult = await params.sendBatch({
+      sourceKind: params.unpacked.sourceKind,
+      notes: chunks[idx]!,
+      targetNotebookId: params.targetNotebookId,
+      ignoreFileNotebooks: params.ignoreFileNotebooks,
+      skipDuplicates: params.skipDuplicates,
+      idempotencyKey: params.batchKeys[idx] ?? makeKey(),
+    });
+    state.importedNotes += batchResult.importedNotes;
+    state.createdNotebooks += batchResult.createdNotebooks;
+    state.reusedNotebooks += batchResult.reusedNotebooks;
+    state.skippedDuplicates += batchResult.skippedDuplicates;
+    state.noteIds.push(...batchResult.noteIds);
+    for (const nbId of batchResult.notebookIds) notebookIdSet.add(nbId);
+    state.notebookIds = [...notebookIdSet];
+    state.nextChunkIndex = idx + 1;
+    params.onPartialCommit?.(state.importedNotes);
+  }
+
+  return {
+    targetNotebookId: params.targetNotebookId,
+    abortedByOrgSwitch,
+    result: {
+      sourceKind: params.unpacked.sourceKind,
+      importedNotes: state.importedNotes,
+      createdNotebooks: state.createdNotebooks,
+      reusedNotebooks: state.reusedNotebooks,
+      skippedDuplicates: state.skippedDuplicates,
+      noteIds: [...state.noteIds],
+      notebookIds: [...state.notebookIds],
+    },
+  };
 }

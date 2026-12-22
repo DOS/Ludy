@@ -4,7 +4,7 @@
 // batched [[Page Title]] wikilink resolution into linked_note_ids, skipDuplicates (DB + intra-batch + Vietnamese
 // case folding), strict human-user/RBAC 403 guards (extension tokens, viewers, agents), cross-member and cross-org
 // RLS isolation, idempotency replay, and metadata-only zero-content audit logging.
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
@@ -17,7 +17,7 @@ import {
   type NoteSummary,
   type NotebookSummary,
 } from '@ludy/kernel-contract';
-import { DomainError, Runtime, type Actor } from '@ludy/kernel-runtime';
+import { DomainError, Runtime, type Actor, type UserActor } from '@ludy/kernel-runtime';
 import { notesCommands, notesManifest, notesQueries } from '../src/index.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -34,18 +34,18 @@ suite('notes.note.import_markdown on PostgreSQL 17 (#11750)', () => {
   let db: Db;
   let rt: Runtime;
 
-  const asUser = (userId: string): Actor => ({
+  const asUser = (userId: string): UserActor => ({
     type: 'user',
     userId,
     aal: 'aal2',
     mfaAt: Math.floor(Date.now() / 1000),
   });
 
-  const asExtensionUser = (userId: string): Actor => ({
+  const asExtensionUser = (userId: string, tokenId: string): UserActor => ({
     type: 'user',
     userId,
     aal: 'aal1',
-    extension: true,
+    extension: { tokenId, scopes: ['notes'] },
   });
 
   const identity = (prefix: string) =>
@@ -227,8 +227,14 @@ suite('notes.note.import_markdown on PostgreSQL 17 (#11750)', () => {
       notes: [{ title: 'Blocked', body: 'No access', tags: [] }],
     };
 
-    // Extension token rejected 403
-    await expect(exec(o1, 'notes.note.import_markdown', payload, asExtensionUser(o1.owner))).rejects.toMatchObject({
+    // Valid active extension token with 'notes' scope must still be rejected 403 FORBIDDEN (human-only).
+    const extTokenId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.extension_token (org_id, id, user_id, token_hash, device_name, scopes, created_at, expires_at, created_by)
+       VALUES ($1, $2, $3, $4, 'Clipper', ARRAY['notes'], now(), now() + interval '7 days', $3)`,
+      [o1.orgId, extTokenId, o1.owner, randomBytes(32)],
+    );
+    await expect(exec(o1, 'notes.note.import_markdown', payload, asExtensionUser(o1.owner, extTokenId))).rejects.toMatchObject({
       code: 'FORBIDDEN',
       status: 403,
     });
