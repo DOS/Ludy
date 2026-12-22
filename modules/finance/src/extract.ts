@@ -17,7 +17,8 @@ import { BOOK_CURRENCY, convertInvoice, type ForeignAmounts } from './domain/for
 const zAmount = z.string().regex(/^-?\d{1,20}(\.\d{1,6})?$/);
 import { isOwnTaxCode, loadOwnTaxCodes, ownTaxCodeForEntity, readSeller } from './own-tax-code.ts';
 import { findPartyByName } from './parties.ts';
-import { fallbackPartyName } from './record.ts';
+import { fallbackPartyName, invoiceJournal } from './record.ts';
+import { accountFor, isInternationalRegime } from './domain/account-map.ts';
 import { chartAccounts } from './accounts.ts';
 import { rulesForSuggestion } from './categorization.ts';
 import { HISTORY_WINDOW, anomalyChecks, isPositiveAmount, type VendorHistory } from './domain/anomaly.ts';
@@ -28,8 +29,6 @@ import {
   bookableLines,
   classificationCheck,
   bookableSaleLines,
-  buildPurchaseJournal,
-  buildSalesJournal,
   checkInvoice,
   invoiceExchangeRate,
   lineContribution,
@@ -778,7 +777,14 @@ export async function extractAndPropose(
     const buyerCheck = buyerTaxCodeCheck(invoice.buyer.taxCode, lookup.ownTaxCode);
     if (buyerCheck) checks.push(buyerCheck);
   }
-  const lines = sale ? bookableSaleLines(booked, lookup.learnedRules ?? []) : bookableLines(booked, lookup.vendorDefault, lookup.learnedRules ?? [], lookup.regime);
+  const rawLines = sale ? bookableSaleLines(booked, lookup.learnedRules ?? []) : bookableLines(booked, lookup.vendorDefault, lookup.learnedRules ?? [], lookup.regime);
+  const lines =
+    sale && lookup.regime && isInternationalRegime(lookup.regime)
+      ? rawLines.map((line) => ({
+          ...line,
+          account: line.account && !line.account.startsWith('511') ? line.account : accountFor(lookup.regime!, 'revenue_sales'),
+        }))
+      : rawLines;
   if (lines.length === 0) return fail('Hóa đơn không có dòng hàng hóa, dịch vụ để hạch toán', checks);
   // A purchase line no rule matched has no account yet (#2091): a warning names those lines, and recording refuses them
   // until a reviewer picks the account. A sale's lines are all revenue, so it has none. Nothing is added when every
@@ -846,7 +852,7 @@ export async function extractAndPropose(
     },
     lines,
     ...(lookup.regime ? { regime: lookup.regime, ...(lookup.chartVersion ? { chartVersion: lookup.chartVersion } : {}) } : {}),
-    journal: sale ? buildSalesJournal(lines, booked.vatTotal, memo, lookup.regime) : buildPurchaseJournal(lines, booked.vatTotal, memo),
+    journal: invoiceJournal(sale ? 'sale' : 'purchase', lines, booked.vatTotal, memo, lookup.regime),
     checks,
     sourceFileId: fileId,
     ...(lookupHints.length > 0 ? { lookupHints } : {}),

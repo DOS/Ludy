@@ -11376,10 +11376,19 @@ export function createRpcHandler(
     },
     booksRegime: {
       state: os.booksRegime.state.handler(({ context }) => inFinance(context, (orgId, actor) => runtime.query('finance.books.regime_state', {}, { actor, orgId }))),
+      effective: os.booksRegime.effective.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.books.effective', input ?? {}, { actor, orgId })),
+      ),
       set: os.booksRegime.set.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
           return runtime.execute('finance.books.set_regime', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      configureGlobal: os.booksRegime.configureGlobal.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('finance.books.configure_global', rest, { actor, orgId, idempotencyKey });
         }),
       ),
       cancel: os.booksRegime.cancel.handler(({ context, input }) =>

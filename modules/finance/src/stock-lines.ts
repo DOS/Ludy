@@ -10,6 +10,8 @@ import { ORDER_SOURCE_KIND, zStockAssign, zStockUnassignedInput, type StockUnass
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { chartAccounts } from './accounts.ts';
+import { booksOn, regimeOf } from './books.ts';
+import { accountFor, isInternationalRegime } from './domain/account-map.ts';
 import { money } from '@ludy/l10n-vn';
 import { STOCK_GOODS_ACCOUNT, STOCK_SALE_DEFAULT_ACCOUNT, moveQuantity, movableQuantity, normalizeAlias, oppositeQuantity, sameUnit } from './domain/stock.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -38,8 +40,28 @@ export interface PostedLine {
 }
 
 // The accounts among `codes` that are goods on this side: the goods account itself or a sub-account of it in the entity's chart.
-async function goodsAccounts(ctx: CommandContext, direction: Direction, codes: readonly string[]): Promise<Set<string>> {
-  const chart = await chartAccounts(ctx, [...new Set(codes)]);
+async function goodsAccounts(
+  ctx: CommandContext,
+  direction: Direction,
+  codes: readonly string[],
+  books?: { legalEntityId: string; date: string },
+): Promise<Set<string>> {
+  if (books) {
+    const regime = regimeOf(await booksOn(ctx, books.legalEntityId, books.date));
+    if (isInternationalRegime(regime)) {
+      const allowed =
+        direction === 'purchase'
+          ? new Set([
+              accountFor(regime, 'inventory_merchandise'),
+              accountFor(regime, 'inventory_raw_materials'),
+              accountFor(regime, 'inventory_wip'),
+              accountFor(regime, 'inventory_finished_goods'),
+            ])
+          : new Set([accountFor(regime, 'operating_revenue')]);
+      return new Set(codes.filter((c) => allowed.has(c)));
+    }
+  }
+  const chart = await chartAccounts(ctx, [...new Set(codes)], books);
   return new Set([...chart.values()].filter((account) => account.rootCode === STOCK_GOODS_ACCOUNT[direction]).map((account) => account.code));
 }
 
@@ -95,7 +117,10 @@ export async function postDocumentStock(
     return quantity === null || !money(line.amount).greaterThan(0) ? [] : [{ line, quantity }];
   });
   if (withQuantity.length === 0) return { moved: 0, unassigned: 0 };
-  const goods = await goodsAccounts(ctx, document.direction, withQuantity.map(({ line }) => line.account));
+  const goods = await goodsAccounts(ctx, document.direction, withQuantity.map(({ line }) => line.account), {
+    legalEntityId: document.legalEntityId,
+    date: document.date,
+  });
   // A sale line still on the default 511 moves stock when its text names an item, so the defaults work with no setup; it is never counted as unassigned.
   const onDefaultSale = (line: PostedLine) => document.direction === 'sale' && line.account === STOCK_SALE_DEFAULT_ACCOUNT;
   const candidates = withQuantity.filter(({ line }) => goods.has(line.account) || onDefaultSale(line));
@@ -259,7 +284,10 @@ export const stockAssign = defineCommand({
       .executeTakeFirst();
     if (made) throw new DomainError('STOCK_LINE_ASSIGNED', 409, 'Dòng này đã được gán cho một mặt hàng');
     const account = line.direction === 'sale' ? line.credit_account : line.debit_account;
-    const goods = account === null ? new Set<string>() : await goodsAccounts(ctx, line.direction, [account]);
+    const goods =
+      account === null
+        ? new Set<string>()
+        : await goodsAccounts(ctx, line.direction, [account], { legalEntityId: line.legal_entity_id, date: isoDate(line.invoice_date) });
     const onDefaultSale = line.direction === 'sale' && account === STOCK_SALE_DEFAULT_ACCOUNT;
     if (account === null || !(goods.has(account) || onDefaultSale) || line.correction_kind === 'adjustment' || !money(line.amount).greaterThan(0)) {
       throw new DomainError('STOCK_LINE_NOT_GOODS', 422, 'Chỉ dòng hàng hóa mới gán được vào kho');

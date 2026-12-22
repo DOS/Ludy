@@ -12,6 +12,8 @@ import { sql } from 'kysely';
 import { JOURNAL_VOUCHER_KIND, parseFxRevalKey, fxRevalKey } from '@ludy/kernel-contract';
 import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
 import { prefixConditionSql } from './account-prefix-sql.ts';
+import { booksOn, regimeOf } from './books.ts';
+import { accountFor, isInternationalRegime } from './domain/account-map.ts';
 
 type Ctx = Pick<QueryContext, 'trx' | 'orgId'>;
 
@@ -26,6 +28,10 @@ export interface StandingFxRevaluationEntry {
 // The entries of an entity that carry the key of a date and still stand in the books of that date: an original (not a reversal) on the voucher source with no reversal dated on or before the date, with a line on 413, 515 or 635
 // (or a sub-account of them). `reversedOn` is the date of a reversal that came after it, null when there is none.
 export async function standingFxRevaluationEntries(ctx: Ctx, legalEntityId: string, asOf: string): Promise<StandingFxRevaluationEntry[]> {
+  const regime = regimeOf(await booksOn(ctx, legalEntityId, asOf));
+  const [reserveAcc, gainAcc, lossAcc] = isInternationalRegime(regime)
+    ? [accountFor(regime, 'fx_translation_reserve'), accountFor(regime, 'fx_gain'), accountFor(regime, 'fx_loss')]
+    : ['413', '515', '635'];
   const rows = await ctx.trx
     .selectFrom('ludy_finance.journal_entry as e')
     .select(['e.id', sql<string>`e.entry_date::text`.as('entry_date'), sql<string | null>`(SELECT pg_catalog.min(r.entry_date)::text FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id)`.as('reversed_on')])
@@ -36,7 +42,7 @@ export async function standingFxRevaluationEntries(ctx: Ctx, legalEntityId: stri
     .where(sql<boolean>`pg_catalog.strpos(e.description, ${fxRevalKey(asOf)}) > 0`)
     .where(sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id AND r.entry_date <= ${asOf}::date)`)
     .where(
-      sql<boolean>`EXISTS (SELECT 1 FROM ludy_finance.journal_line l WHERE l.org_id = e.org_id AND l.legal_entity_id = e.legal_entity_id AND l.entry_id = e.id AND (${prefixConditionSql(sql.ref('l.account_code'), '413')} OR ${prefixConditionSql(sql.ref('l.account_code'), '515')} OR ${prefixConditionSql(sql.ref('l.account_code'), '635')}))`,
+      sql<boolean>`EXISTS (SELECT 1 FROM ludy_finance.journal_line l WHERE l.org_id = e.org_id AND l.legal_entity_id = e.legal_entity_id AND l.entry_id = e.id AND (${prefixConditionSql(sql.ref('l.account_code'), reserveAcc)} OR ${prefixConditionSql(sql.ref('l.account_code'), gainAcc)} OR ${prefixConditionSql(sql.ref('l.account_code'), lossAcc)}))`,
     )
     .orderBy('e.entry_date')
     .orderBy('e.id')

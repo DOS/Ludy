@@ -893,7 +893,7 @@ export const zVoucherFxSettlement = z.object({
   settlementRate: zExchangeRate,
   bookVnd: zVoucherAmount,
   paidVnd: zVoucherAmount,
-  fxDiffAccount: z.enum(['515', '635']).nullable(),
+  fxDiffAccount: z.enum(['515', '635', '7050', '7150']).nullable(),
   fxDiffVnd: zJournalAmount,
 });
 export type VoucherFxSettlement = z.infer<typeof zVoucherFxSettlement>;

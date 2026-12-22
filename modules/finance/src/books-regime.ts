@@ -10,8 +10,24 @@
 // Nothing moves a balance: an entity that switches opens its Circular 99 books from the first day of the year, and the converting of the balances it carried is a later step.
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
-import { zBooksRegimeCancelInput, zBooksRegimeSetInput, type BooksRegimeResult, type BooksRegimeState } from '@ludy/kernel-contract';
+import {
+  INTERNATIONAL_ACCOUNTING_REGIMES,
+  VN_ACCOUNTING_REGIMES,
+  getCountryFinancePreset,
+  isInternationalRegime,
+  zBooksConfigureGlobalInput,
+  zBooksEffectiveInput,
+  zBooksRegimeCancelInput,
+  zBooksRegimeSetInput,
+  type BooksConfigureGlobalResult,
+  type BooksEffective,
+  type BooksRegimeResult,
+  type BooksRegimeState,
+  type InternationalAccountingRegime,
+} from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
+import { orgLocale } from './book-currency.ts';
+import { effectiveBooks, regimeOf } from './books.ts';
 import { switchState } from './domain/books-switch.ts';
 import { legalEntityError, resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday, dateLabel } from './period-lock.ts';
@@ -91,6 +107,52 @@ function booksRefusal(error: unknown): never {
         `Pháp nhân đã có bút toán từ ngày ${label(detail.firstEntry)}; chỉ chọn được chế độ cho năm bắt đầu sau bút toán cuối cùng, hoặc hủy lựa chọn của một năm chưa ghi sổ`,
         detail,
       );
+    case 'BOOKS_GLOBAL_ONLY':
+      throw new DomainError(
+        'BOOKS_GLOBAL_ONLY',
+        422,
+        'Global accounting standard configuration is only available for global localization organizations',
+        detail,
+      );
+    case 'BOOKS_REGIME_INVALID':
+      throw new DomainError(
+        'BOOKS_REGIME_INVALID',
+        422,
+        'Accounting standard must be one of us_gaap, uk_gaap, or ifrs_sme',
+        detail,
+      );
+    case 'FISCAL_YEAR_END_INVALID':
+      throw new DomainError(
+        'FISCAL_YEAR_END_INVALID',
+        422,
+        'Fiscal year-end month must be between 1 and 12 (household entities must use December)',
+        detail,
+      );
+    case 'BOOKS_REGIME_LOCKED':
+      throw new DomainError(
+        'BOOKS_REGIME_LOCKED',
+        409,
+        'Accounting standard is locked because journal entries have already been posted for this legal entity',
+        detail,
+      );
+    case 'BOOKS_SETUP_DATA_EXISTS':
+      throw new DomainError(
+        'BOOKS_SETUP_DATA_EXISTS',
+        409,
+        'Cannot switch accounting standard while setup records reference accounts outside the target chart',
+        detail,
+      );
+    case 'FISCAL_YEAR_END_LOCKED':
+      throw new DomainError(
+        'FISCAL_YEAR_END_LOCKED',
+        409,
+        'Fiscal year-end month is locked because the organization already has posted journal entries',
+        detail,
+      );
+    case 'ORG_CLOSED':
+      throw new DomainError('ORG_CLOSED', 403, 'Cannot configure books on a non-active organization', detail);
+    case 'MODULE_OFF':
+      throw new DomainError('MODULE_OFF', 403, 'Finance module is disabled for this organization', detail);
   }
   if (pg?.code === '23505' && pg.constraint === 'legal_entity_books_from_uq') {
     throw new DomainError('BOOKS_ALREADY_TT99', 409, 'Pháp nhân đã có một lựa chọn chế độ kế toán bắt đầu từ ngày này', detail);
@@ -273,5 +335,132 @@ export const booksRegimeState = defineQuery({
       out.push({ legalEntityId: entity.id, name: entity.name, isDefault: entity.is_default, ...state, blockers });
     }
     return { entities: out };
+  },
+});
+
+export const booksConfigureGlobal = defineCommand({
+  name: 'finance.books.configure_global',
+  input: zBooksConfigureGlobalInput,
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: ['owner', 'admin'],
+  handler: async (ctx, input): Promise<BooksConfigureGlobalResult> => {
+    const entity = await resolveLegalEntity(ctx, input.legalEntityId);
+    let row: {
+      legal_entity_id: string;
+      regime: string;
+      chart_version: string;
+      effective_from: string;
+      fiscal_year_end_month: number;
+    };
+    try {
+      const { rows } = await sql<{
+        legal_entity_id: string;
+        regime: string;
+        chart_version: string;
+        effective_from: string;
+        fiscal_year_end_month: number;
+      }>`
+        SELECT legal_entity_id::text,
+               regime,
+               chart_version,
+               effective_from::text,
+               fiscal_year_end_month::int
+          FROM ludy_finance.configure_global_books(
+            ${entity}::uuid,
+            ${input.regime}::text,
+            ${input.fiscalYearEndMonth ?? null}::integer
+          )
+      `.execute(ctx.trx);
+      row = rows[0]!;
+    } catch (error) {
+      booksRefusal(error);
+    }
+    const result: BooksConfigureGlobalResult = {
+      legalEntityId: row.legal_entity_id,
+      regime: row.regime as InternationalAccountingRegime,
+      chartVersion: row.chart_version,
+      effectiveFrom: String(row.effective_from).slice(0, 10),
+      fiscalYearEndMonth: Number(row.fiscal_year_end_month),
+    };
+    ctx.audit({
+      legalEntityId: result.legalEntityId,
+      regime: result.regime,
+      chartVersion: result.chartVersion,
+      effectiveFrom: result.effectiveFrom,
+      fiscalYearEndMonth: result.fiscalYearEndMonth,
+    });
+    await ctx.activity(
+      'kernel.legal_entity',
+      result.legalEntityId,
+      'books.global_configured',
+      `Configured global books standard ${result.regime} (FYE month ${result.fiscalYearEndMonth})`,
+    );
+    await ctx.emit('finance.books.global_configured', {
+      legalEntityId: result.legalEntityId,
+      regime: result.regime,
+      fiscalYearEndMonth: result.fiscalYearEndMonth,
+    });
+    return result;
+  },
+});
+
+export const booksEffective = defineQuery({
+  name: 'finance.books.effective',
+  input: zBooksEffectiveInput,
+  access: ALL,
+  handler: async (ctx, input): Promise<BooksEffective> => {
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const [books, locale, entityRow, profileRow, entryRow, pendingRow] = await Promise.all([
+      effectiveBooks(ctx, legalEntityId, input.date ?? null),
+      orgLocale(ctx),
+      ctx.trx
+        .selectFrom('ludy_kernel.legal_entity')
+        .select('kind')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', legalEntityId)
+        .executeTakeFirst(),
+      ctx.trx
+        .selectFrom('ludy_kernel.tax_profile')
+        .select('fiscal_year_end_month')
+        .where('org_id', '=', ctx.orgId)
+        .orderBy('created_at')
+        .orderBy('id')
+        .limit(1)
+        .executeTakeFirst(),
+      ctx.trx
+        .selectFrom('ludy_finance.journal_entry')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', legalEntityId)
+        .limit(1)
+        .executeTakeFirst(),
+      ctx.trx
+        .selectFrom('ludy_kernel.proposal')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', legalEntityId)
+        .where('status', 'in', ['pending', 'approved'])
+        .where('kind', 'in', POSTING_PROPOSAL_KINDS)
+        .limit(1)
+        .executeTakeFirst(),
+    ]);
+    const regime = regimeOf(books);
+    const countryPreset = getCountryFinancePreset(locale.countryCode);
+    const fiscalYearEndMonth =
+      entityRow?.kind === 'household' ? 12 : (profileRow?.fiscal_year_end_month ?? countryPreset.fiscalYearEndMonth);
+    const locked = Boolean(entryRow) || Boolean(pendingRow);
+    const availableRegimes =
+      locale.localizationPack === 'global' ? [...INTERNATIONAL_ACCOUNTING_REGIMES] : [...VN_ACCOUNTING_REGIMES];
+    return {
+      legalEntityId,
+      regime,
+      version: books.version,
+      fiscalYearEndMonth,
+      locked,
+      isInternational: isInternationalRegime(regime),
+      countryPreset,
+      availableRegimes,
+    };
   },
 });

@@ -15,6 +15,8 @@ import { STOCK_ALIAS_LIST_MAX, zId, zStockAliasListInput, zStockAliasTeach, zSto
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { chartAccounts } from './accounts.ts';
+import { booksOn, regimeOf } from './books.ts';
+import { accountFor, isInternationalRegime } from './domain/account-map.ts';
 import { stockMoveLockKey } from './domain/stock-close.ts';
 import { isSaleOut, normalizeAlias, oppositeQuantity, plainQuantity, returnableQuantity, sameUnit } from './domain/stock.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -221,8 +223,25 @@ export async function loadItem(ctx: Ctx, itemId: string) {
   return item;
 }
 
-// The account an item is booked to is a goods account of the entity's chart (156 or a sub-account of it) that is in use.
-async function assertStockAccount(ctx: QueryContext, code: string): Promise<void> {
+// The account an item is booked to is a goods account of the entity's chart (156 or a sub-account under Vietnam;
+// 1200/1210/1220/1230 under international standards) that is in use.
+async function assertStockAccount(ctx: QueryContext, code: string, legalEntityId: string): Promise<void> {
+  const today = await databaseToday(ctx.trx);
+  const regime = regimeOf(await booksOn(ctx, legalEntityId, today));
+  if (isInternationalRegime(regime)) {
+    const account = (await chartAccounts(ctx, [code], { legalEntityId, date: today })).get(code);
+    if (!account) throw new DomainError('STOCK_ACCOUNT_UNKNOWN', 422, 'Inventory account is not in the entity chart of accounts');
+    const allowed = [
+      accountFor(regime, 'inventory_merchandise'),
+      accountFor(regime, 'inventory_raw_materials'),
+      accountFor(regime, 'inventory_wip'),
+      accountFor(regime, 'inventory_finished_goods'),
+    ];
+    if (!allowed.includes(account.code)) {
+      throw new DomainError('STOCK_ACCOUNT_KIND', 422, `Inventory items must post to an inventory account (${allowed.join(', ')})`);
+    }
+    return;
+  }
   const account = (await chartAccounts(ctx, [code])).get(code);
   if (!account) throw new DomainError('STOCK_ACCOUNT_UNKNOWN', 422, 'Tài khoản kho này không có trong hệ thống tài khoản');
   if (!account.active) throw new DomainError('STOCK_ACCOUNT_INACTIVE', 422, 'Tài khoản kho này đã ngừng sử dụng');
@@ -237,10 +256,10 @@ export const stockItemSave = defineCommand({
   access: EDITORS,
   target: (input) => (input.itemId ? { type: 'finance.stock_item', id: input.itemId } : null),
   handler: async (ctx, input): Promise<{ id: string }> => {
-    await assertStockAccount(ctx, input.stockAccount);
     const userId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
     if (input.itemId === null) {
       const entity = await resolveLegalEntity(ctx, input.legalEntityId);
+      await assertStockAccount(ctx, input.stockAccount, entity);
       try {
         const row = await ctx.trx
           .insertInto('ludy_finance.stock_item')
@@ -268,6 +287,7 @@ export const stockItemSave = defineCommand({
     // a share of this row) waits for this commit instead of slipping between the check and the update.
     await ctx.trx.selectFrom('ludy_finance.stock_item').select('id').where('org_id', '=', ctx.orgId).where('id', '=', input.itemId).forUpdate().executeTakeFirst();
     const item = await loadItem(ctx, input.itemId);
+    await assertStockAccount(ctx, input.stockAccount, item.legal_entity_id);
     if (input.code !== item.code) throw new DomainError('STOCK_ITEM_CODE_FIXED', 422, 'Mã hàng không đổi được sau khi đã tạo');
     if (input.legalEntityId !== null && input.legalEntityId !== item.legal_entity_id) throw new DomainError('STOCK_ITEM_ENTITY_FIXED', 422, 'Mặt hàng thuộc về một pháp nhân và không đổi sang pháp nhân khác được');
     // A taught name carries a factor against the item's unit, so the unit stays while names are taught: the factor would otherwise be applied to a unit it was not made for.

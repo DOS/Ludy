@@ -54,8 +54,8 @@ export const bankAccountNumberSet = defineCommand({
     if (digits === null) throw new DomainError('BANK_ACCOUNT_NUMBER_INVALID', 422, 'Số tài khoản chỉ gồm chữ số (6 đến 20 chữ số); khoảng trắng, dấu chấm và dấu gạch ngang giữa các nhóm số được bỏ qua');
     // The bank is one of the list (never typed free), so the QR names a bank the list holds (#6709).
     if (input.bankCode !== undefined && input.bankCode !== null && !isBankCode(input.bankCode)) throw new DomainError('BANK_CODE_UNKNOWN', 422, 'Ngân hàng này chưa có trong danh sách; hãy chọn một ngân hàng trong danh sách');
-    await bankAccount(ctx, input.bankAccount, true);
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    await bankAccount(ctx, input.bankAccount, true, { legalEntityId });
     // Two records of one number at once: the second waits, then finds the first's row (a lookup of a row that does not
     // exist yet locks nothing).
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`crove.bank_account_number:${ctx.orgId}:${digits}`}, 0))`.execute(ctx.trx);

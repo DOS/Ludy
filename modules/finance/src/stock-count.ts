@@ -32,12 +32,13 @@ import { money } from '@ludy/l10n-vn';
 import { stampBooks } from './books-stamp.ts';
 import { orgBookCurrency } from './book-currency.ts';
 import { assertUsableAccounts } from './accounts.ts';
-import { lockBooks } from './books.ts';
+import { booksOn, lockBooks, regimeOf } from './books.ts';
+import { accountFor, isInternationalRegime } from './domain/account-map.ts';
 import { journalVoucherProblems, journalVoucherTitle } from './domain/journal-voucher.ts';
 import { stockMoveLockKey } from './domain/stock-close.ts';
 import { surplusAmount } from './domain/stock-surplus.ts';
 import { surplusSource } from './stock-surplus.ts';
-import { countDescription, countDifferences, type CountItem, type CountLine, type CountResult } from './domain/stock-count.ts';
+import { SHORTAGE_NORM_ACCOUNT, SHORTAGE_OTHER_ACCOUNT, SURPLUS_ACCOUNT, countDescription, countDifferences, type CountItem, type CountLine, type CountResult } from './domain/stock-count.ts';
 import { monthFigures, nextMonth, previousMonth } from './domain/stock-cost.ts';
 import { postJournalVoucher } from './journal-voucher.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -303,7 +304,19 @@ async function buildCount(
       unitCost: line.unit_cost,
     };
   });
-  const result = countDifferences(inputs, head.loss_norm_percent, currency);
+  const regime = regimeOf(await booksOn(ctx, head.legal_entity_id, head.count_date));
+  const countAccounts = isInternationalRegime(regime)
+    ? {
+        shortageNorm: accountFor(regime, 'cost_of_goods_sold'),
+        shortageOther: accountFor(regime, 'other_receivables'),
+        surplus: accountFor(regime, 'other_payables'),
+      }
+    : {
+        shortageNorm: SHORTAGE_NORM_ACCOUNT,
+        shortageOther: SHORTAGE_OTHER_ACCOUNT,
+        surplus: SURPLUS_ACCOUNT,
+      };
+  const result = countDifferences(inputs, head.loss_norm_percent, currency, countAccounts);
   return { head, worked: result, hash: fingerprint(result, lines) };
 }
 

@@ -11,7 +11,7 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { BLOCKING_CHECK_IDS, isRevenueAccount, zExchangeRate, zId, zLineAccount, zLocalDate, zPurchaseProposal, type DocumentDirection, type PurchaseProposal, type RelatedInvoiceRef } from '@ludy/kernel-contract';
+import { BLOCKING_CHECK_IDS, isInternationalRegime, isRevenueAccount, zExchangeRate, zId, zLineAccount, zLocalDate, zPurchaseProposal, type DocumentDirection, type InternationalAccountingRegime, type PurchaseProposal, type RelatedInvoiceRef } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
 import {
   PAYABLE_ACCOUNT,
@@ -23,10 +23,13 @@ import {
   journalIsBalanced,
   money,
   parseTaxCode,
+  sum,
+  toMoney,
   type JournalLineDraft,
   type ProposedLine,
 } from '@ludy/l10n-vn';
 import { assertUsableAccounts, isInactiveDefaultRefusal } from './accounts.ts';
+import { accountFor } from './domain/account-map.ts';
 import { postNewEntry } from './ledger.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { booksOn, isTt133Books, lockBooks, type BooksOn } from './books.ts';
@@ -48,8 +51,103 @@ function directionOf(payload: PurchaseProposal): DocumentDirection {
   return payload.direction ?? 'purchase';
 }
 
+function buildInternationalPurchaseJournal(
+  lines: ProposedLine[],
+  vatTotal: string,
+  memo: string,
+  regime: InternationalAccountingRegime,
+): JournalLineDraft[] {
+  const byAccount = new Map<string, ReturnType<typeof money>>();
+  for (const line of lines) {
+    const acct = line.account ?? (line as ProposedLine & { debitAccount?: string }).debitAccount ?? '';
+    byAccount.set(acct, (byAccount.get(acct) ?? money(0)).plus(money(line.amount)));
+  }
+  const drafts: JournalLineDraft[] = [];
+  let lineNo = 1;
+  for (const [account, value] of [...byAccount.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    if (value.isZero()) continue;
+    drafts.push(
+      value.isNegative()
+        ? { lineNo: lineNo++, accountCode: account, debit: '0', credit: toMoney(value.negated()), memo }
+        : { lineNo: lineNo++, accountCode: account, debit: toMoney(value), credit: '0', memo },
+    );
+  }
+  const vat = money(vatTotal);
+  if (!vat.isZero()) {
+    const vatInputAccount = accountFor(regime, 'vat_input');
+    drafts.push(
+      vat.isNegative()
+        ? { lineNo: lineNo++, accountCode: vatInputAccount, debit: '0', credit: toMoney(vat.negated()), memo: `Tax ${memo}` }
+        : { lineNo: lineNo++, accountCode: vatInputAccount, debit: toMoney(vat), credit: '0', memo: `Tax ${memo}` },
+    );
+  }
+  const net = sum(drafts.map((d) => money(d.debit).minus(money(d.credit))));
+  if (!net.isZero()) {
+    const payableAccount = accountFor(regime, 'accounts_payable');
+    drafts.push(
+      net.isPositive()
+        ? { lineNo: lineNo++, accountCode: payableAccount, debit: '0', credit: toMoney(net), memo }
+        : { lineNo: lineNo++, accountCode: payableAccount, debit: toMoney(net.negated()), credit: '0', memo },
+    );
+  }
+  return drafts;
+}
+
+function buildInternationalSalesJournal(
+  lines: ProposedLine[],
+  vatTotal: string,
+  memo: string,
+  regime: InternationalAccountingRegime,
+): JournalLineDraft[] {
+  const revenueAccount = accountFor(regime, 'operating_revenue');
+  const deductionAccount = accountFor(regime, 'sales_deductions');
+  const vatOutputAccount = accountFor(regime, 'vat_output');
+  const receivableAccount = accountFor(regime, 'accounts_receivable');
+  const byAccount = new Map<string, ReturnType<typeof money>>();
+  for (const line of lines) {
+    const acct = line.account ?? (line as ProposedLine & { debitAccount?: string }).debitAccount ?? '';
+    byAccount.set(acct, (byAccount.get(acct) ?? money(0)).plus(money(line.amount)));
+  }
+  let deducted = money(0);
+  const lowered: string[] = [];
+  for (const [account, value] of byAccount) {
+    if (account.startsWith(revenueAccount) && value.isNegative()) {
+      deducted = deducted.plus(value.negated());
+      lowered.push(account);
+    }
+  }
+  for (const account of lowered) byAccount.delete(account);
+
+  const credits: Array<Omit<JournalLineDraft, 'lineNo'>> = [];
+  const credit = (account: string, value: ReturnType<typeof money>, text: string) => {
+    if (value.isZero()) return;
+    credits.push(
+      value.isNegative()
+        ? { accountCode: account, debit: toMoney(value.negated()), credit: '0', memo: text }
+        : { accountCode: account, debit: '0', credit: toMoney(value), memo: text },
+    );
+  };
+  for (const [account, value] of [...byAccount.entries()].sort(([a], [b]) => a.localeCompare(b))) credit(account, value, memo);
+  credit(deductionAccount, deducted.negated(), memo);
+  credit(vatOutputAccount, money(vatTotal), `Tax ${memo}`);
+  const net = sum(credits.map((d) => money(d.credit).minus(money(d.debit))));
+  const receivable: Array<Omit<JournalLineDraft, 'lineNo'>> = net.isZero()
+    ? []
+    : [
+        net.isPositive()
+          ? { accountCode: receivableAccount, debit: toMoney(net), credit: '0', memo }
+          : { accountCode: receivableAccount, debit: '0', credit: toMoney(net.negated()), memo },
+      ];
+  return [...receivable, ...credits].map((d, i) => ({ lineNo: i + 1, ...d }));
+}
+
 // The journal of an invoice by its direction.
 export function invoiceJournal(direction: DocumentDirection, lines: ProposedLine[], vatTotal: string, memo: string, regime?: string): JournalLineDraft[] {
+  if (regime && isInternationalRegime(regime)) {
+    return direction === 'sale'
+      ? buildInternationalSalesJournal(lines, vatTotal, memo, regime)
+      : buildInternationalPurchaseJournal(lines, vatTotal, memo, regime);
+  }
   return direction === 'sale' ? buildSalesJournal(lines, vatTotal, memo, regime) : buildPurchaseJournal(lines, vatTotal, memo);
 }
 
@@ -336,21 +434,25 @@ async function lateReason(ctx: CommandContext, legalEntityId: string, issueDate:
 
 // A sale line goes to a revenue account and a purchase line never does (#430, isRevenueAccount); the database holds
 // every writer to the same rule (ludy_finance.check_line_direction). Checked here first to name the line.
-function assertDirectionAccounts(direction: DocumentDirection, lines: ReadonlyArray<Pick<ProposedLine, 'lineNo' | 'account'>>): void {
+function assertDirectionAccounts(direction: DocumentDirection, lines: ReadonlyArray<Pick<ProposedLine, 'lineNo' | 'account'>>, regime?: string): void {
   for (const line of lines) {
-    if (direction === 'sale' && !isRevenueAccount(line.account)) {
+    if (direction === 'sale' && !isRevenueAccount(line.account, regime)) {
       throw new DomainError(
         'NOT_REVENUE_ACCOUNT',
         422,
-        `Dòng ${line.lineNo} là doanh thu nên phải ghi vào tài khoản doanh thu (511, 515, 711, 3387 hoặc tài khoản con của chúng), không phải ${line.account}`,
+        regime && isInternationalRegime(regime)
+          ? `Line ${line.lineNo} is revenue and must post to a revenue account (4000-4900, 7000, 7050, or 2300), not ${line.account}`
+          : `Dòng ${line.lineNo} là doanh thu nên phải ghi vào tài khoản doanh thu (511, 515, 711, 3387 hoặc tài khoản con của chúng), không phải ${line.account}`,
         { lineNo: line.lineNo, account: line.account },
       );
     }
-    if (direction === 'purchase' && isRevenueAccount(line.account)) {
+    if (direction === 'purchase' && isRevenueAccount(line.account, regime)) {
       throw new DomainError(
         'REVENUE_ACCOUNT_ON_PURCHASE',
         422,
-        `Dòng ${line.lineNo} là hàng hóa, dịch vụ mua vào nên không ghi vào tài khoản doanh thu ${line.account}; hãy chọn tài khoản chi phí, hàng hóa hoặc tài sản`,
+        regime && isInternationalRegime(regime)
+          ? `Line ${line.lineNo} is a purchase and must not post to revenue account ${line.account}`
+          : `Dòng ${line.lineNo} là hàng hóa, dịch vụ mua vào nên không ghi vào tài khoản doanh thu ${line.account}; hãy chọn tài khoản chi phí, hàng hóa hoặc tài sản`,
         { lineNo: line.lineNo, account: line.account },
       );
     }
@@ -431,19 +533,19 @@ export const revisePurchase = defineCommand({
       };
     });
     if (chosen.length === 0 && !exchangeRate && !movesEntity && !changesDueDate) return { changed: false as const, payload };
-    // The accounts the user picked now; the others are checked again when the proposal is approved.
-    assertDirectionAccounts(directionOf(payload), chosen);
     // In the chart of the entity's books on the invoice's date (#1403): the entity of the proposal, else the one resolved for the caller.
     const reviseEntity = await resolveLegalEntity(ctx, payload.legalEntityId ?? (await proposalEntity(ctx)));
     // The books are read under the entity's lock: a switch of regime cannot commit between this read and the revision's own commit.
     await lockBooks(ctx, reviseEntity);
+    const books = await documentBooks(ctx, directionOf(payload), reviseEntity, payload.invoice.issueDate);
+    const regime = books?.regime;
+    // The accounts the user picked now; the others are checked again when the proposal is approved.
+    assertDirectionAccounts(directionOf(payload), chosen, regime);
     await assertUsableAccounts(ctx, chosen.map((l) => l.account), { legalEntityId: reviseEntity, date: payload.invoice.issueDate });
     // The accounts check (#2091) names the lines still waiting for an account, so it follows the picks: the
     // proposal carries one only when extraction found a line no rule matched.
     const classification = payload.checks.some((c) => c.id === 'accounts') ? classificationCheck(lines) : null;
     const checks = classification ? payload.checks.map((c) => (c.id === 'accounts' ? classification : c)) : payload.checks;
-    const books = await documentBooks(ctx, directionOf(payload), reviseEntity, payload.invoice.issueDate);
-    const regime = books?.regime;
     // Only the lines a person changed are checked above, so a purchase is revised only under the regime it carries: stamping another one here would let
     // the lines left alone pass as the other circular's accounts (a sale always names the regime in force, as before).
     if (directionOf(payload) === 'purchase' && reviseRegimeRefused({ regime: payload.regime, version: payload.chartVersion }, books)) {
@@ -553,7 +655,6 @@ export const recordPurchase = defineCommand({
     // Line accounts come from the approved revision; changing them is an edit (kernel.proposal.edit). A sub-account
     // deactivated since the proposal was made is refused here, with its code.
     const { lines } = payload;
-    assertDirectionAccounts(direction, lines);
     // The entry the approver saw is the entry posted (DESIGN.md 5.1): a document posts under the regime its proposal carries, the one its preview and its accounts were worked out with. A sale raised before the regime
     // was carried has none and keeps the earlier posting (Dr 511). The rules for a purchase are in purchase-regime.ts. Refusals are named errors: the proposal is rejected and read again. Checked before the accounts, which the new chart may not have.
     const postingDay = lateDate ?? invoice.issueDate;
@@ -565,6 +666,8 @@ export const recordPurchase = defineCommand({
     // The books in force on the day the entry is posted; the vendor default and the learned rules follow them, not the proposal's.
     const postingBooks = regime !== undefined || !sale ? await documentBooks(ctx, direction, accountsEntity, postingDay) : await booksOn(ctx, accountsEntity, postingDay);
     const postingRegime = postingBooks?.regime;
+    const effectiveRegime = regime ?? postingRegime;
+    assertDirectionAccounts(direction, lines, effectiveRegime);
     if (regime !== undefined || !sale) {
       if (approvalRegimeRefused({ carried: regime, carriedVersion: payload.chartVersion, current: postingBooks, accounts: lines.map((l) => l.account) })) {
         throw booksRegimeChanged(regime, postingRegime, { proposed: payload.chartVersion, current: postingBooks?.version });
@@ -578,10 +681,15 @@ export const recordPurchase = defineCommand({
     // A foreign-currency invoice says what it was in its entry's description, which the journal and the MISA export
     // show (#918).
     const memo = foreign ? `${journalMemo(payload)} (${foreignNote(foreign)})` : journalMemo(payload);
-    const journal = invoiceJournal(direction, lines, invoice.vatTotal, memo, regime);
+    const journal = invoiceJournal(direction, lines, invoice.vatTotal, memo, effectiveRegime);
     if (!journalIsBalanced(journal)) throw new DomainError('UNBALANCED', 422, 'Bút toán không cân');
     // The payable (purchase) or receivable (sale) booked must equal the invoice total exactly.
-    const counterAccount = sale ? RECEIVABLE_ACCOUNT : PAYABLE_ACCOUNT;
+    const counterAccount =
+      effectiveRegime && isInternationalRegime(effectiveRegime)
+        ? accountFor(effectiveRegime, sale ? 'accounts_receivable' : 'accounts_payable')
+        : sale
+          ? RECEIVABLE_ACCOUNT
+          : PAYABLE_ACCOUNT;
     const booked = journal
       .filter((j) => j.accountCode === counterAccount)
       .reduce((acc, j) => (sale ? acc.plus(money(j.debit)).minus(money(j.credit)) : acc.plus(money(j.credit)).minus(money(j.debit))), money(0));
