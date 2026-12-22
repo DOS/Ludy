@@ -36,6 +36,14 @@ describe('a sentence with no negator reads as before', () => {
     for (const line of ['Không, có 2 hóa đơn quá hạn.', 'Chưa, có 2 hóa đơn quá hạn.', 'Không. Có 2 hóa đơn quá hạn.', 'Không; còn 2 hóa đơn quá hạn.', 'Khách hàng Hồng có 2 hóa đơn quá hạn.', 'Có 2 hóa đơn của chị Hồng quá hạn.', 'Có 2 hóa đơn quá hạn.', 'Có 2 hóa đơn ok quá hạn.']) for (const form of [line, line.normalize('NFD')]) {
       expect(briefFiguresPaired(form, [RECEIVABLES]), form).toBe(true);
     }
+    // a word that folds to a negator but is not one as written, in front of the figure and in front of the state: "đầu", "Khổng", "Chùa", the names "Hong" and "K"
+    for (const line of ['Từ đầu có 2 hóa đơn quá hạn.', 'Ngay từ đầu còn 2 hóa đơn quá hạn.', 'Anh Khổng có 2 hóa đơn quá hạn.', 'Chùa có 2 hóa đơn quá hạn.', 'Cha có 2 hóa đơn quá hạn.', 'Chị Hong có 2 hóa đơn quá hạn.', 'Nguyen Thi Hong còn 2 hóa đơn quá hạn.', 'Khách K có 2 hóa đơn quá hạn.', 'Có 2 hóa đơn của Hong quá hạn.']) {
+      for (const form of [line, line.normalize('NFD')]) expect(briefFiguresPaired(form, [RECEIVABLES]), form).toBe(true);
+    }
+    // a count of people is not read by the rule in front of the figure
+    for (const line of ['Hợp đồng chưa có 2 người ký.', 'Hợp đồng chưa có 2 đối tác ký.', 'Hợp đồng chưa có 2 thành viên ký.', 'Hợp đồng chưa có 2 vị ký.', 'Hợp đồng chưa có 2 bên ký.']) {
+      expect(blocked(line), line).toBe(false);
+    }
     // "k" is no negator after a figure (thousands), after "ok" or before a figure or a unit; "chưa từng" or "k" with no state after it is no negation of one
     expect(blocked('Có 2 hóa đơn, 50 k quá hạn.')).toBe(false);
     expect(blocked('Có 2 hóa đơn ok k quá hạn.')).toBe(false);
