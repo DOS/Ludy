@@ -555,6 +555,109 @@ describe('the cost of a closed month', () => {
         closingQuantity: '0',
         closingValue: '0',
       });
+
+      // Blended cross-month void emptying stock (both purchase > return cost and return > purchase cost):
+      // Feb buys 5, returns 5 at a different prior cost, issues 5, closes; Mar voids the Feb return.
+      for (const scenario of [
+        { buyVal: '1000', retCost: '100' }, // bought @ 200, returned @ 100
+        { buyVal: '50', retCost: '100' }, // bought @ 10, returned @ 100
+      ]) {
+        const feb = closeMonth(
+          [
+            item(
+              'A',
+              [
+                { id: 'feb-buy', date: '2026-02-01', quantity: '5', value: scenario.buyVal },
+                { id: 'feb-ret', date: '2026-02-05', quantity: '5', value: null, sourceType: 'manual_return', returnOfMoveId: 'jan-out' },
+                { id: 'feb-iss', date: '2026-02-10', quantity: '-5', value: null },
+              ],
+              { opening: { quantity: '0', value: '0' }, priorMoveUnitCosts: new Map([['jan-out', scenario.retCost]]) },
+            ),
+          ],
+          '2026-02',
+          method,
+        );
+        expect(feb.unpriced).toEqual([]);
+        const febItem = feb.items[0]!;
+        const mar = closeMonth(
+          [
+            item(
+              'A',
+              [{ id: 'mar-void', date: '2026-03-05', quantity: '-5', value: null, sourceType: 'reversal', reversesMoveId: 'feb-ret' }],
+              {
+                opening: { quantity: febItem.closingQuantity, value: febItem.closingValue },
+                ...(method === 'fifo' ? { openingLayers: febItem.layers } : {}),
+                priorMoveUnitCosts: new Map([['feb-ret', scenario.retCost]]),
+              },
+            ),
+          ],
+          '2026-03',
+          method,
+        );
+        expect(mar.unpriced).toEqual([]);
+        expect(mar.negative).toEqual([]);
+        expect(mar.items[0]).toMatchObject({ closingQuantity: '0', closingValue: '0' });
+
+        // Same-month blended issue between return and void also empties cleanly at 0/0.
+        const sameMonthBlended = closeMonth(
+          [
+            item(
+              'A',
+              [
+                { id: 'sm-buy', date: '2026-02-01', quantity: '5', value: scenario.buyVal },
+                { id: 'sm-ret', date: '2026-02-05', quantity: '5', value: null, sourceType: 'manual_return', returnOfMoveId: 'jan-out' },
+                { id: 'sm-iss', date: '2026-02-10', quantity: '-5', value: null },
+                { id: 'sm-void', date: '2026-02-15', quantity: '-5', value: null, sourceType: 'reversal', reversesMoveId: 'sm-ret' },
+              ],
+              { opening: { quantity: '0', value: '0' }, priorMoveUnitCosts: new Map([['jan-out', scenario.retCost]]) },
+            ),
+          ],
+          '2026-02',
+          method,
+        );
+        expect(sameMonthBlended.unpriced).toEqual([]);
+        expect(sameMonthBlended.negative).toEqual([]);
+        expect(sameMonthBlended.items[0]).toMatchObject({ closingQuantity: '0', closingValue: '0', outValue: scenario.buyVal });
+      }
+
+      // Blended cross-month void leaving 1 unit on hand when return cost (100) exceeds purchase cost (10):
+      // never drives closingValue negative or triggers STOCK_CLOSE_UNPRICED.
+      const febPartial = closeMonth(
+        [
+          item(
+            'A',
+            [
+              { id: 'fp-buy', date: '2026-02-01', quantity: '5', value: '50' },
+              { id: 'fp-ret', date: '2026-02-05', quantity: '5', value: null, sourceType: 'manual_return', returnOfMoveId: 'jan-out' },
+              { id: 'fp-iss', date: '2026-02-10', quantity: '-4', value: null },
+            ],
+            { opening: { quantity: '0', value: '0' }, priorMoveUnitCosts: new Map([['jan-out', '100']]) },
+          ),
+        ],
+        '2026-02',
+        method,
+      );
+      expect(febPartial.unpriced).toEqual([]);
+      const fpItem = febPartial.items[0]!;
+      const marPartial = closeMonth(
+        [
+          item(
+            'A',
+            [{ id: 'mp-void', date: '2026-03-05', quantity: '-5', value: null, sourceType: 'reversal', reversesMoveId: 'fp-ret' }],
+            {
+              opening: { quantity: fpItem.closingQuantity, value: fpItem.closingValue },
+              ...(method === 'fifo' ? { openingLayers: fpItem.layers } : {}),
+              priorMoveUnitCosts: new Map([['fp-ret', '100']]),
+            },
+          ),
+        ],
+        '2026-03',
+        method,
+      );
+      expect(marPartial.unpriced).toEqual([]);
+      expect(marPartial.negative).toEqual([]);
+      expect(marPartial.items[0]?.closingQuantity).toBe('1');
+      expect(Number(marPartial.items[0]?.closingValue)).toBeGreaterThanOrEqual(0);
     }
 
     // 8) Empty-stock FIFO issue immediately voided closes cleanly with zero unpriced items.
