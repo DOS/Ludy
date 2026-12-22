@@ -11,6 +11,8 @@ import {
   deterministicInventoryHealthCommentaryFallback,
   deterministicStatementVarianceFallback,
   deterministicWorkingCapitalCommentaryFallback,
+  normalizeAgentDecimalToken,
+  normalizeCanonicalAgentDecimal,
   recurringSalesBriefFactsText,
   supplierPayableLineFactsText,
   validateAdvanceSettleProposal,
@@ -288,5 +290,158 @@ describe('Ly currency awareness (#11184)', () => {
       sentence: '2 invoices are waiting with a total of 1,250.50 USD, oldest from 01/07/2026.',
     });
     expect(sentenceCheck.kind).toBe('sentence');
+  });
+
+  it('normalizeCanonicalAgentDecimal and normalizeAgentDecimalToken preserve 3-decimal currencies without 1000x inflation (#11657)', () => {
+    // Canonical fact strings never strip "." as a thousands separator.
+    expect(normalizeCanonicalAgentDecimal('1.234')).toBe('1.234');
+    expect(normalizeCanonicalAgentDecimal('12.345')).toBe('12.345');
+    expect(normalizeCanonicalAgentDecimal('-1.234')).toBe('1.234');
+    expect(normalizeCanonicalAgentDecimal('1.200')).toBe('1.2');
+    expect(normalizeCanonicalAgentDecimal('1.000')).toBe('1');
+    expect(normalizeCanonicalAgentDecimal('0.000')).toBe('0');
+    expect(normalizeCanonicalAgentDecimal('1250.50')).toBe('1250.5');
+
+    // All 3-decimal ISO 4217 currencies (KWD, BHD, OMR, JOD, TND) preserve 3-digit decimals per locale.
+    for (const code of ['KWD', 'BHD', 'OMR', 'JOD', 'TND'] as const) {
+      expect(normalizeAgentDecimalToken('1.234', { currency: code })).toBe('1.234');
+      expect(normalizeAgentDecimalToken('1.234', { currency: code, language: 'en' })).toBe('1.234');
+      expect(normalizeAgentDecimalToken('12.345', { currency: code, language: 'en' })).toBe('12.345');
+      expect(normalizeAgentDecimalToken('1.234', { currency: code, language: 'en' })).not.toBe('1234');
+      expect(normalizeAgentDecimalToken('1,234', { currency: code, language: 'vi' })).toBe('1.234');
+      expect(normalizeAgentDecimalToken('12,345', { currency: code, language: 'vi' })).toBe('12.345');
+      expect(normalizeAgentDecimalToken('1,234', { currency: code, language: 'vi' })).not.toBe('1234');
+
+      // Opposite separator remains a thousands separator for grouped integers.
+      expect(normalizeAgentDecimalToken('1,234', { currency: code, language: 'en' })).toBe('1234');
+      expect(normalizeAgentDecimalToken('1.234', { currency: code, language: 'vi' })).toBe('1234');
+
+      // Unambiguous grouped decimals and multi-group integers still normalize identically.
+      expect(normalizeAgentDecimalToken('1,234.567', { currency: code, language: 'en' })).toBe('1234.567');
+      expect(normalizeAgentDecimalToken('1.234,567', { currency: code, language: 'vi' })).toBe('1234.567');
+      expect(normalizeAgentDecimalToken('1,000,000', { currency: code, language: 'en' })).toBe('1000000');
+      expect(normalizeAgentDecimalToken('1.000.000', { currency: code, language: 'vi' })).toBe('1000000');
+      expect(normalizeAgentDecimalToken('1.000', { currency: code, language: 'en' })).toBe('1');
+      expect(normalizeAgentDecimalToken('1,000', { currency: code, language: 'vi' })).toBe('1');
+    }
+
+    // Existing VND, USD, and EUR grouped integer/decimal normalization remains 100% unchanged.
+    expect(normalizeAgentDecimalToken('1.000.000', { currency: 'VND', language: 'vi' })).toBe('1000000');
+    expect(normalizeAgentDecimalToken('1.000', { currency: 'VND', language: 'vi' })).toBe('1000');
+    expect(normalizeAgentDecimalToken('1,000', { currency: 'USD', language: 'en' })).toBe('1000');
+    expect(normalizeAgentDecimalToken('1,250.50', { currency: 'USD', language: 'en' })).toBe('1250.5');
+    expect(normalizeAgentDecimalToken('1.250,50', { currency: 'EUR', language: 'vi' })).toBe('1250.5');
+    expect(normalizeAgentDecimalToken('1,250.50', { currency: 'EUR', language: 'en' })).toBe('1250.5');
+  });
+
+  it('deterministic AI grounding rejects 1234 KWD against verified fact 1.234 KWD and accepts locale 1.234 / 1,234 KWD (#11657)', () => {
+    const wcKwdEn: WorkingCapitalCommentaryFacts = {
+      ...WC_USD_FACTS,
+      currency: 'KWD',
+      language: 'en',
+      arTotalOpenVnd: '1.234',
+      arNotDueVnd: '1.000',
+      arOverdue1To30Vnd: '0.234',
+      arOverdueTotalVnd: '0.234',
+      apTotalOpenVnd: '12.345',
+      apNotDueVnd: '12.345',
+      watchlistOverdueVnd: '0.234',
+    };
+    const wcFallbackEn = deterministicWorkingCapitalCommentaryFallback(wcKwdEn);
+    expect(wcFallbackEn).toContain('1.234 KWD');
+    expect(wcFallbackEn).toContain('12.345 KWD');
+    expect(checkWorkingCapitalCommentaryOutput(wcKwdEn, { summary: wcFallbackEn }).kind).toBe('summary');
+    expect(
+      checkWorkingCapitalCommentaryOutput(wcKwdEn, {
+        summary: 'For 2026-07, review open AR of 1.234 KWD and open AP of 12.345 KWD.',
+      }).kind,
+    ).toBe('summary');
+    // 1000x inflated integer must be rejected.
+    expect(
+      checkWorkingCapitalCommentaryOutput(wcKwdEn, {
+        summary: 'For 2026-07, review open AR of 1234 KWD and open AP of 12.345 KWD.',
+      }),
+    ).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
+    // EN grouped integer "1,234 KWD" means 1234 KWD and must be rejected against 1.234 KWD.
+    expect(
+      checkWorkingCapitalCommentaryOutput(wcKwdEn, {
+        summary: 'For 2026-07, review open AR of 1,234 KWD.',
+      }),
+    ).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
+
+    // Vietnamese locale uses comma decimal separator ("1,234 KWD").
+    const wcKwdVi: WorkingCapitalCommentaryFacts = { ...wcKwdEn, language: 'vi' };
+    const wcFallbackVi = deterministicWorkingCapitalCommentaryFallback(wcKwdVi);
+    expect(wcFallbackVi).toContain('1,234 KWD');
+    expect(checkWorkingCapitalCommentaryOutput(wcKwdVi, { summary: wcFallbackVi }).kind).toBe('summary');
+    expect(
+      checkWorkingCapitalCommentaryOutput(wcKwdVi, {
+        summary: 'Trong 2026-07, cần rà soát phải thu mở 1,234 KWD và phải trả mở 12,345 KWD.',
+      }).kind,
+    ).toBe('summary');
+    expect(
+      checkWorkingCapitalCommentaryOutput(wcKwdVi, {
+        summary: 'Trong 2026-07, cần rà soát phải thu mở 1234 KWD.',
+      }),
+    ).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
+    expect(
+      checkWorkingCapitalCommentaryOutput(wcKwdVi, {
+        summary: 'Trong 2026-07, cần rà soát phải thu mở 1.234 KWD.',
+      }),
+    ).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
+
+    // Statement variance commentary: KWD mover delta "1.234".
+    const varKwdEn: StatementVarianceCommentaryFacts = {
+      ...VARIANCE_USD_FACTS,
+      currency: 'KWD',
+      language: 'en',
+      movers: [
+        {
+          statement: 'b02',
+          lineCode: '10',
+          direction: 'up',
+          deltaVnd: '1.234',
+          deltaPct: '12.5',
+        },
+      ],
+    };
+    const varFallbackEn = deterministicStatementVarianceFallback(varKwdEn);
+    expect(varFallbackEn.highlights[0]).toContain('1.234 KWD');
+    expect(checkStatementVarianceCommentaryOutput(varKwdEn, varFallbackEn).kind).toBe('commentary');
+    expect(
+      checkStatementVarianceCommentaryOutput(varKwdEn, {
+        headline: 'Review key variances for 2026-07.',
+        highlights: ['Consider reviewing B02 code 10: up 1234 KWD (12.5%).'],
+      }),
+    ).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
+
+    const varKwdVi: StatementVarianceCommentaryFacts = { ...varKwdEn, language: 'vi' };
+    const varFallbackVi = deterministicStatementVarianceFallback(varKwdVi);
+    expect(varFallbackVi.highlights[0]).toContain('1,234 KWD');
+    expect(checkStatementVarianceCommentaryOutput(varKwdVi, varFallbackVi).kind).toBe('commentary');
+
+    // Inventory health commentary: BHD gross/net inventory "1.234" / "1.000".
+    const invBhdEn: InventoryHealthCommentaryFacts = {
+      ...INVENTORY_USD_FACTS,
+      currency: 'BHD',
+      language: 'en',
+      glInventoryGrossVnd: '1.234',
+      glInventoryNetVnd: '1.000',
+      gl156Vnd: '1.234',
+      subledger156Vnd: '1.234',
+      existingProvision2294Vnd: '0.234',
+      periodCogsVnd: '0.500',
+      active0To59ValueVnd: '1.000',
+      slow60To89ValueVnd: '0.234',
+      slowDeadTotalValueVnd: '0.234',
+    };
+    const invFallbackEn = deterministicInventoryHealthCommentaryFallback(invBhdEn);
+    expect(invFallbackEn).toContain('1.234 BHD');
+    expect(checkInventoryHealthCommentaryOutput(invBhdEn, { summary: invFallbackEn }).kind).toBe('summary');
+    expect(
+      checkInventoryHealthCommentaryOutput(invBhdEn, {
+        summary: 'For 2026-07, review gross inventory of 1234 BHD.',
+      }),
+    ).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
   });
 });
