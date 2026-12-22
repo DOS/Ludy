@@ -263,6 +263,7 @@ vi.mock('../src/screens/meetings/actions.ts', () => ({
 
 const { QueryClient: RealQueryClient } = await import('@tanstack/react-query');
 const {
+  copyableSegmentText,
   isStrictlyBoundPublishSession,
   MinutesVersionPublishModal,
   publishRunIdFor,
@@ -1437,7 +1438,10 @@ describe('MinutesVersionPublishModal hardening (#10837)', () => {
       `${copyLabel}: ${t('meetings.detail.minutesVersion.modal.segmentItem', { index: '1' })}`,
     ]);
 
-    // Copying takes the text as shown, without the hidden characters publishing would refuse
+    // Copying drops the hidden characters publishing would refuse, and nothing else
+    expect(copyableSegmentText('- A\u202E\n\t- B  b\u2028\u2764\uFE0F\uD800')).toBe(
+      '- A\n\t- B  b\n\u2764\uFE0F',
+    );
     (copyButtons[0]!.props['onPress'] as () => void)();
     const copied = findElementsByType(driver.flushDirty(), stubComponents.TextInput);
     expect(copied[0]?.props['value']).toBe('Dòng một\nDòng hai');

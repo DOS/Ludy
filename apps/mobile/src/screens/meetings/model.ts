@@ -894,7 +894,8 @@ function hasMinutesVersionHiddenCodePoint(value: string): boolean {
   return false;
 }
 
-function stripMinutesVersionHiddenAndLoneSurrogates(value: string): string {
+/** Drops only what publishing refuses (hidden characters) and lone surrogates; keeps tabs, spaces and line breaks. */
+export function stripMinutesVersionHiddenAndLoneSurrogates(value: string): string {
   if (value.length === 0) return '';
   let out = '';
   for (let i = 0; i < value.length; i += 1) {

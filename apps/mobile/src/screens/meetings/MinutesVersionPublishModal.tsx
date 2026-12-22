@@ -33,6 +33,7 @@ import {
   evictNotFoundMeetingQueries,
   prefillMinutesVersionDraft,
   safeMeetingErrorKey,
+  stripMinutesVersionHiddenAndLoneSurrogates,
   TRANSLATION_SEGMENT_TEXT_MAX,
   translationLanguageNameKey,
   type MinutesVersion,
@@ -139,6 +140,11 @@ export function sanitizePublishSegmentText(raw: unknown): string {
     .map((line) => sanitizeHermesDisplayLine(line))
     .join('\n')
     .trim();
+}
+
+/** Original text as a draft: line breaks unified, and only what publishing refuses removed. */
+export function copyableSegmentText(raw: string): string {
+  return stripMinutesVersionHiddenAndLoneSurrogates(raw.replace(/[\u0085\u2028\u2029]/g, '\n'));
 }
 
 /** Own, non-blank run id of a language, or null. */
@@ -864,10 +870,10 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
                           ) {
                             return;
                           }
-                          // Copy what is shown: publishing refuses hidden characters the recorder cannot see.
+                          // Publishing refuses hidden characters, and the recorder could not see them to delete them.
                           setDraft((prev) => ({
                             ...prev,
-                            [seg.key]: sanitizePublishSegmentText(seg.text),
+                            [seg.key]: copyableSegmentText(seg.text),
                           }));
                           if (submitError && !isStaleError) setSubmitError(null);
                         }}
