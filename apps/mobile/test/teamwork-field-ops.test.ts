@@ -53,7 +53,7 @@ import {
   validateAccountCodeInput,
   validateFieldOpsExchangeRate,
   validateLocalDateYmd,
-  validateNonNegativeMoneyInput,
+  validateMaterialUnitCostInput,
   validatePositiveMoneyInput,
   validatePositiveQuantityInput,
   type FieldOpsClient,
@@ -496,7 +496,7 @@ function makeFakeClient(overrides?: {
               onHand: '45.000000',
               unitCost: '95000.0000',
               provisional: false,
-              costingMethod: 'weighted_avg' as const,
+              costingMethod: 'monthly_weighted_average' as const,
               trackLots: false,
             },
           ],
@@ -555,17 +555,33 @@ describe('Pure BigInt decimal-string money & quantity arithmetic (#11749)', () =
       vat: '1200000',
       gross: '16200000',
     });
-    // VND rounds VAT to 0 decimals half-up (15,000,005 * 8% = 1,200,000.4 -> 1,200,000)
+    // VND rounds VAT to 0 decimals half-up (15,000,005 * 8% = 1,200,000.4 -> 1,200,000; 15,000,007 * 8% = 1,200,000.56 -> 1,200,001)
     expect(computeWorkOrderVatAndGross('15000005', '8%', 'VND')).toEqual({
       net: '15000005',
       vat: '1200000',
       gross: '16200005',
     });
-    // USD rounds VAT to 2 decimals half-up (100.15 * 8% = 8.012 -> 8.01)
-    expect(computeWorkOrderVatAndGross('100.15', '8%', 'USD')).toEqual({
+    expect(computeWorkOrderVatAndGross('15000007', '8%', 'VND')).toEqual({
+      net: '15000007',
+      vat: '1200001',
+      gross: '16200008',
+    });
+    // USD rounds VAT ONCE half-up to 2 decimals matching modules/projects/src/work-orders.ts
+    // (1.062 * 8% = 0.08496 -> 0.08, NOT double-rounded 0.08496 -> 0.0850 -> 0.09; 1.0625 * 8% = 0.085 -> 0.09)
+    expect(computeWorkOrderVatAndGross('100.15', '8%', 'USD', 'en')).toEqual({
       net: '100.15',
       vat: '8.01',
       gross: '108.16',
+    });
+    expect(computeWorkOrderVatAndGross('1.062', '8%', 'USD', 'en')).toEqual({
+      net: '1.062',
+      vat: '0.08',
+      gross: '1.142',
+    });
+    expect(computeWorkOrderVatAndGross('1.0625', '8%', 'USD', 'en')).toEqual({
+      net: '1.0625',
+      vat: '0.09',
+      gross: '1.1525',
     });
     expect(computeWorkOrderVatAndGross('15000000', 'KCT', 'VND')).toEqual({
       net: '15000000',
@@ -621,17 +637,29 @@ describe('Pure BigInt decimal-string money & quantity arithmetic (#11749)', () =
   });
 
   it('validates Vietnamese VND thousands separators, currency-aware amounts, quantities, exchange rates, dates, and accounting codes strictly', () => {
-    // Vietnamese VND thousands separators are normalized cleanly and never misread as 500 or 1.5
-    expect(validatePositiveMoneyInput('500.000', 'VND')).toEqual({ ok: true, value: '500000' });
-    expect(validatePositiveMoneyInput('1.500', 'VND')).toEqual({ ok: true, value: '1500' });
-    expect(validatePositiveMoneyInput('1.500.000', 'VND')).toEqual({ ok: true, value: '1500000' });
-    expect(validatePositiveMoneyInput('5000000.0000', 'VND')).toEqual({ ok: true, value: '5000000' });
-    expect(validatePositiveMoneyInput('1.5', 'VND').ok).toBe(false);
-    expect(validatePositiveMoneyInput('500.25', 'VND').ok).toBe(false);
-    expect(validateNonNegativeMoneyInput('250.000', 'VND')).toEqual({ ok: true, value: '250000' });
-    expect(validateNonNegativeMoneyInput('0', 'VND')).toEqual({ ok: true, value: '0' });
+    // Locale-strict VND thousands separators: dots only in vi, commas only in en
+    expect(validatePositiveMoneyInput('500.000', 'VND', { locale: 'vi' })).toEqual({ ok: true, value: '500000' });
+    expect(validatePositiveMoneyInput('1.500', 'VND', { locale: 'vi' })).toEqual({ ok: true, value: '1500' });
+    expect(validatePositiveMoneyInput('1.500.000', 'VND', { locale: 'vi' })).toEqual({ ok: true, value: '1500000' });
+    expect(validatePositiveMoneyInput('500,000', 'VND', { locale: 'vi' }).ok).toBe(false);
+    expect(validatePositiveMoneyInput('500,000', 'VND', { locale: 'en' })).toEqual({ ok: true, value: '500000' });
+    expect(validatePositiveMoneyInput('1,500,000', 'VND', { locale: 'en' })).toEqual({ ok: true, value: '1500000' });
+    expect(validatePositiveMoneyInput('500.000', 'VND', { locale: 'en' }).ok).toBe(false);
+    expect(validatePositiveMoneyInput('5000000.0000', 'VND', { locale: 'vi' })).toEqual({ ok: true, value: '5000000' });
+    expect(validatePositiveMoneyInput('5000000.0000', 'VND', { locale: 'en' })).toEqual({ ok: true, value: '5000000' });
+    expect(validatePositiveMoneyInput('1.5', 'VND', { locale: 'vi' }).ok).toBe(false);
+    expect(validatePositiveMoneyInput('500.25', 'VND', { locale: 'en' }).ok).toBe(false);
 
-    // FX currencies accept up to 4 decimal places & Vietnamese iOS comma decimal pad ("2,5")
+    // Material unitCost allows 0..4 decimals in all currencies (including VND) matching zProjectMaterialUnitCostInput
+    expect(validateMaterialUnitCostInput('0', 'vi')).toEqual({ ok: true, value: '0' });
+    expect(validateMaterialUnitCostInput('0,5', 'vi')).toEqual({ ok: true, value: '0.5' });
+    expect(validateMaterialUnitCostInput('95000', 'vi')).toEqual({ ok: true, value: '95000' });
+    expect(validateMaterialUnitCostInput('1.250', 'vi').ok).toBe(false);
+    expect(validateMaterialUnitCostInput('0.5', 'en')).toEqual({ ok: true, value: '0.5' });
+    expect(validateMaterialUnitCostInput('0,5', 'en').ok).toBe(false);
+    expect(validateMaterialUnitCostInput('1,250', 'en').ok).toBe(false);
+
+    // FX currencies accept up to 4 decimal places; commas are strictly rejected in en
     expect(validatePositiveMoneyInput('1500000.25', 'USD', { locale: 'en' })).toEqual({
       ok: true,
       value: '1500000.25',
@@ -640,17 +668,21 @@ describe('Pure BigInt decimal-string money & quantity arithmetic (#11749)', () =
       ok: true,
       value: '2.5',
     });
+    expect(validatePositiveMoneyInput('2,5', 'USD', { locale: 'en' }).ok).toBe(false);
+    expect(validatePositiveMoneyInput('1,25', 'USD', { locale: 'en' }).ok).toBe(false);
     expect(validatePositiveMoneyInput('0', 'USD').ok).toBe(false);
     expect(validatePositiveMoneyInput('-500', 'USD').ok).toBe(false);
 
-    // Quantities and FX rates accept Vietnamese comma decimals ("2,5") and reject ambiguous "1.500" in vi
+    // Quantities and FX rates accept Vietnamese comma decimals ("2,5"), reject ambiguous "1.500" in vi, and reject commas in en
     expect(validatePositiveQuantityInput('2,5', 'vi')).toEqual({ ok: true, value: '2.5' });
+    expect(validatePositiveQuantityInput('2,5', 'en').ok).toBe(false);
     expect(validatePositiveQuantityInput('0,125', 'vi')).toEqual({ ok: true, value: '0.125' });
     expect(validatePositiveQuantityInput('1.500', 'vi').ok).toBe(false);
     expect(validatePositiveQuantityInput('1.5', 'vi')).toEqual({ ok: true, value: '1.5' });
     expect(validatePositiveQuantityInput('0.000001', 'en')).toEqual({ ok: true, value: '0.000001' });
     expect(validatePositiveQuantityInput('0', 'vi').ok).toBe(false);
     expect(validateFieldOpsExchangeRate('25400,5', 'vi')).toEqual({ ok: true, value: '25400.5' });
+    expect(validateFieldOpsExchangeRate('25400,5', 'en').ok).toBe(false);
     expect(validateFieldOpsExchangeRate('1.500', 'vi').ok).toBe(false);
     expect(validateFieldOpsExchangeRate('25400.5', 'en')).toEqual({ ok: true, value: '25400.5' });
     expect(validateFieldOpsExchangeRate('0', 'vi').ok).toBe(false);
@@ -754,7 +786,7 @@ describe('Encrypted Keychain-chunked Field Ops Cache & Session Wipe (#11749)', (
         {
           ...snap.workOrders[0]!,
           bankInfo: { bankName: 'VCB', accountNumber: '0123456789', accountHolder: 'Vendor' },
-          vendorContact: 'private@vendor.vn',
+          vendorContact: 'private@vendor.example.com',
           vendorTaxCode: '0101234567',
           magicUrl: 'https://app.ludy.vn/-/work-order#secret',
         },
@@ -764,7 +796,7 @@ describe('Encrypted Keychain-chunked Field Ops Cache & Session Wipe (#11749)', (
     expect(sanitized).not.toBeNull();
     const serializedSanitized = JSON.stringify(sanitized);
     expect(serializedSanitized).not.toContain('0123456789');
-    expect(serializedSanitized).not.toContain('private@vendor.vn');
+    expect(serializedSanitized).not.toContain('private@vendor.example.com');
     expect(serializedSanitized).not.toContain('0101234567');
     expect(serializedSanitized).not.toContain('work-order#secret');
 
@@ -1218,16 +1250,44 @@ describe('Field Ops RPC Loaders, Idempotency Keys, AI-Off Safety, & Step-Up MFA 
       sourceKind: 'manual',
       issuedOn: '2026-12-22',
       quantity: '12.5',
+      currency: 'VND',
       itemName: 'PVC Pipe',
       unit: 'm',
       unitCost: '22000',
+      locale: 'vi',
       stepUpPrompt: 'Verify issue',
     });
     expect(matIssueManual.ok).toBe(true);
     expect(client.projects.materials.issue).toHaveBeenCalledWith(
       expect.objectContaining({
         sourceKind: 'manual',
+        unitCost: '22000',
         idempotencyKey: expect.stringMatching(/^[0-9a-f-]{36}$/i),
+      }),
+    );
+
+    // Fractional unitCost in VND (e.g. bulk screws priced at 0.5 VND each) is allowed up to 4 decimals
+    const matIssueFractionalVnd = await issueProjectMaterialOnServer({
+      client,
+      stepUp: stepUpAllow,
+      crypto,
+      projectId: PROJECT_1_ID,
+      sourceKind: 'manual',
+      issuedOn: '2026-12-22',
+      quantity: '1000',
+      currency: 'VND',
+      itemName: 'M4 Screw',
+      unit: 'pcs',
+      unitCost: '0,5',
+      locale: 'vi',
+      stepUpPrompt: 'Verify fractional issue',
+    });
+    expect(matIssueFractionalVnd.ok).toBe(true);
+    expect(client.projects.materials.issue).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sourceKind: 'manual',
+        currency: 'VND',
+        unitCost: '0.5',
       }),
     );
 
@@ -1357,7 +1417,8 @@ describe('Wipe wiring, hygiene, touch targets, and VI/EN i18n parity (#11749)', 
     const sheetSrc = readFileSync(join(root, 'screens', 'teamwork', 'ProjectFieldOpsSheet.tsx'), 'utf8');
 
     expect(runtimeSrc).toContain('createTeamworkFieldOpsCache(secureKeyValue)');
-    expect(runtimeSrc).toContain('bindFieldOpsCacheSessionWipe(session, teamworkFieldOpsCache)');
+    expect(runtimeSrc).toContain('bindFieldOpsCacheSessionWipe(session, teamworkFieldOpsCache,');
+    expect(runtimeSrc).toContain('sharedFieldOpsIdempotencyStore.clearAll()');
     expect(appSrc).toContain('void teamworkFieldOpsCache.clear()');
     expect(appSrc).toContain('clearTeamworkFieldOpsCache: () => teamworkFieldOpsCache.clear()');
     expect(privacySrc).toContain('clearTeamworkFieldOpsCache: () => teamworkFieldOpsCache.clear()');

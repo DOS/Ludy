@@ -93,6 +93,7 @@ import {
   settleCashAdvanceExpenseOnServer,
   sharedFieldOpsIdempotencyStore,
   shouldRetainIdempotencyKeyAfterError,
+  validateMaterialUnitCostInput,
   validatePositiveMoneyInput,
   validatePositiveQuantityInput,
   workOrderPayableLabelKey,
@@ -1389,11 +1390,10 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
     if (matSourceKind !== 'manual') return null;
     const qtyCheck = validatePositiveQuantityInput(matQty, locale);
     if (!qtyCheck.ok) return null;
-    const costCheck = validatePositiveMoneyInput(matUnitCost, projectCurrency, { locale });
-    const normalizedCost = costCheck.ok ? costCheck.value : matUnitCost.trim() === '0' ? '0' : null;
-    if (!normalizedCost) return null;
-    return multiplyQtyByUnitCost(qtyCheck.value, normalizedCost);
-  }, [matSourceKind, matQty, matUnitCost, projectCurrency, locale]);
+    const costCheck = validateMaterialUnitCostInput(matUnitCost, locale);
+    if (!costCheck.ok) return null;
+    return multiplyQtyByUnitCost(qtyCheck.value, costCheck.value);
+  }, [matSourceKind, matQty, matUnitCost, locale]);
 
   const workOrders = snapshot?.workOrders ?? [];
   const cashAdvances = snapshot?.cashAdvances ?? [];

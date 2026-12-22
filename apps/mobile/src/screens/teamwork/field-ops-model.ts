@@ -33,7 +33,6 @@ import type { TeamworkErrorKind } from './model.ts';
 export const FIELD_OPS_TABS = ['work-orders', 'cash-advances', 'materials'] as const;
 export type FieldOpsTab = (typeof FIELD_OPS_TABS)[number];
 
-export const FIELD_OPS_CURRENCIES: readonly CachedFieldOpsCurrency[] = ['VND', 'USD', 'EUR'];
 export const WORK_ORDER_VAT_RATES: readonly CachedWorkOrderVatRate[] = [
   'KCT',
   '0%',
@@ -88,9 +87,6 @@ export type WorkOrderAuditSubmissionApiResult = Awaited<
 
 export type CashAdvanceListApiResult = Awaited<
   ReturnType<LudyClient['projects']['cashAdvances']['list']>
->;
-export type CashAdvanceLiveFinanceStatusApiResult = Awaited<
-  ReturnType<LudyClient['projects']['cashAdvances']['liveFinanceStatus']>
 >;
 export type CashAdvanceCreateApiResult = Awaited<
   ReturnType<LudyClient['projects']['cashAdvances']['create']>
@@ -507,10 +503,11 @@ export function computeWorkOrderVatAndGross(
     vatRate === '10%' ? 10n : vatRate === '8%' ? 8n : vatRate === '5%' ? 5n : 0n;
 
   if (currency === 'VND') {
-    // Round net and VAT to integer VND (scale 10^4 step = 10_000n) half-up.
+    // Mirror modules/projects/src/work-orders.ts: round net to 0 decimals, then single half-up round of VAT to 0 decimals.
+    // roundedNet is in scale 10^4 so roundedNet * ratePct is in scale 10^6; divide by 10^6 half-up to get whole VND.
     const roundedNet = ((netScaled + 5_000n) / 10_000n) * 10_000n;
-    const rawVat = (roundedNet * ratePct + 50n) / 100n;
-    const roundedVat = ((rawVat + 5_000n) / 10_000n) * 10_000n;
+    const vatWhole = (roundedNet * ratePct + 500_000n) / 1_000_000n;
+    const roundedVat = vatWhole * 10_000n;
     return {
       net: formatScaledBigInt(roundedNet, 4),
       vat: formatScaledBigInt(roundedVat, 4),
@@ -518,9 +515,10 @@ export function computeWorkOrderVatAndGross(
     };
   }
 
-  // Foreign currency (USD / EUR): round VAT half-up to 2 decimals (scale 10^4 step = 100n).
-  const rawVat = (netScaled * ratePct + 50n) / 100n;
-  const roundedVat = ((rawVat + 50n) / 100n) * 100n;
+  // Foreign currency (USD / EUR): mirror modules/projects/src/work-orders.ts with a single half-up round to 2 decimals.
+  // netScaled is in scale 10^4 so netScaled * ratePct is in scale 10^6; divide by 10^4 half-up to get cents (scale 10^2).
+  const vatCents = (netScaled * ratePct + 5_000n) / 10_000n;
+  const roundedVat = vatCents * 100n;
   return {
     net: formatScaledBigInt(netScaled, 4),
     vat: formatScaledBigInt(roundedVat, 4),
@@ -615,12 +613,8 @@ function normalizeLocaleDecimalString(
   const cleaned = raw.trim().replace(/\s+/g, '');
   if (!cleaned) return null;
 
-  // Reject ambiguous thousands-grouped inputs so "1.500" in Vietnamese (meaning 1500)
-  // is never silently sent as 1.5, and "1,500" in English is never silently sent as 1.5.
+  // Reject ambiguous dot-grouped inputs in Vietnamese so "1.500" (meaning 1500) is never sent as 1.5.
   if (locale === 'vi' && VND_DOT_GROUPED_RE.test(cleaned)) {
-    return null;
-  }
-  if (locale === 'en' && VND_COMMA_GROUPED_RE.test(cleaned)) {
     return null;
   }
 
@@ -629,9 +623,14 @@ function normalizeLocaleDecimalString(
     return null;
   }
 
-  // Normalize comma decimal separator (standard on Vietnamese iOS decimal pad: "2,5" -> "2.5").
+  // In English, comma is never a decimal separator (reject e.g. "2,5" or "1,500").
+  if (locale === 'en' && cleaned.includes(',')) {
+    return null;
+  }
+
+  // Normalize comma decimal separator strictly for Vietnamese (iOS decimal pad: "2,5" -> "2.5").
   let normalized = cleaned;
-  if (cleaned.includes(',')) {
+  if (locale === 'vi' && cleaned.includes(',')) {
     const parts = cleaned.split(',');
     if (parts.length !== 2) return null;
     normalized = `${parts[0]}.${parts[1]}`;
@@ -653,8 +652,10 @@ function normalizeMoneyInputForCurrency(
   if (currency === 'VND') {
     let digits: string | null = null;
     if (VND_DOT_GROUPED_RE.test(cleaned)) {
+      if (locale !== 'vi') return null;
       digits = cleaned.replace(/\./g, '');
     } else if (VND_COMMA_GROUPED_RE.test(cleaned)) {
+      if (locale !== 'en') return null;
       digits = cleaned.replace(/,/g, '');
     } else {
       const m = VND_INT_ZERO_FRAC_RE.exec(cleaned);
@@ -692,12 +693,14 @@ export function validatePositiveMoneyInput(
   return { ok: true, value: normalized };
 }
 
-export function validateNonNegativeMoneyInput(
+/**
+ * Validates material unitCost matching zProjectMaterialUnitCostInput (0..4 decimals in all currencies, including VND).
+ */
+export function validateMaterialUnitCostInput(
   raw: string,
-  currency?: CachedFieldOpsCurrency,
   locale: Locale = 'vi',
 ): { ok: true; value: string } | { ok: false; reason: 'invalid' } {
-  const normalized = normalizeMoneyInputForCurrency(raw, currency, true, 14, locale);
+  const normalized = normalizeLocaleDecimalString(raw, locale, NON_NEGATIVE_MONEY_4_RE);
   if (!normalized) return { ok: false, reason: 'invalid' };
   return { ok: true, value: normalized };
 }
@@ -1888,11 +1891,7 @@ export async function issueProjectMaterialOnServer(input: {
   if (!unitCheck.ok) {
     return { ok: false, kind: 'validation', code: 'INVALID_UNIT', message: null };
   }
-  const costCheck = validateNonNegativeMoneyInput(
-    input.unitCost ?? '',
-    input.currency ?? 'VND',
-    input.locale,
-  );
+  const costCheck = validateMaterialUnitCostInput(input.unitCost ?? '', input.locale);
   if (!costCheck.ok) {
     return { ok: false, kind: 'validation', code: 'INVALID_UNIT_COST', message: null };
   }
