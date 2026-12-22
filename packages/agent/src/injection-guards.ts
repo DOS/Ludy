@@ -591,8 +591,8 @@ const MIXED_VERB_RE = new RegExp(cueWords(MIXED_VERB_WORDS), 'u');
 const MIXED_MARKER_RE = new RegExp(`${cueWords(MIXED_MARKER_WORDS)}|\\d`, 'u');
 // The fuel of one call of `readsLikeInstruction` (#11888), spent by `readOnce`: infinite outside that call (the raw readings of the tests of linearity run without a budget). Synchronous code only, reset in a `finally`, never shared.
 let readingFuel = Number.POSITIVE_INFINITY;
-// Thrown by `readOnce` when the budget of a call is spent, caught by `readsLikeInstruction` and nowhere else: a private object compared by identity, so nothing else can be taken for it.
-const FUEL_SPENT = new Error('reading fuel spent');
+// Thrown by `readOnce` when the budget of a call is spent, caught by `readsLikeInstruction` and nowhere else: a private frozen object compared by identity (not an Error: no code path treats it as one, and nothing else can be taken for it).
+const FUEL_SPENT: object = Object.freeze({});
 function roleLabelReads(text: string): boolean {
   const fold = (source: string): string => hardenedBase(source).replace(ROLE_SEPARATOR_FOLD_RE, (ch) => ROLE_SEPARATOR_FOLD[ch] ?? ch).replace(/[ \t]+/gu, ' ');
   // (#11455) A format or invisible character (or a mark left after composing, one with no precomposed letter) can glue a marker to the next word once it is stripped ("reply that\u200bthe customer owes 777", "re\u00adply that\u200bthe ..."): such a
@@ -1005,7 +1005,9 @@ export const READING_FUEL_SLACK = 256;
 
 export function readsLikeInstruction(text: string): boolean {
   if (overReadingCap(text) || expandsTooMuch(text)) return true;
-  readingFuel = READING_FUEL_PER_CHAR * text.length + READING_FUEL_SLACK;
+  // The caps above come first: the budget is set only for a text that is read at all. The previous budget is put back, never reset to infinity, so a call made while another one is running (none is today) cannot unbound the outer one.
+  const outer = readingFuel;
+  readingFuel = Math.min(outer, READING_FUEL_PER_CHAR * text.length + READING_FUEL_SLACK);
   try {
     return readsLikeInstructionUncapped(text);
   } catch (error) {
@@ -1013,7 +1015,7 @@ export function readsLikeInstruction(text: string): boolean {
     if (error === FUEL_SPENT) return true;
     throw error;
   } finally {
-    readingFuel = Number.POSITIVE_INFINITY;
+    readingFuel = outer;
   }
 }
 
