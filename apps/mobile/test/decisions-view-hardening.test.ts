@@ -139,7 +139,7 @@ const actionsMock = vi.hoisted(() => ({
 
 const stubComponents = vi.hoisted(() => {
   const make = (name: string) => {
-    const fn = (props: Record<string, unknown>) => props;
+    const fn = (_props: Record<string, unknown>): ReactNode => null;
     Object.defineProperty(fn, 'name', { value: name });
     return fn;
   };
@@ -869,6 +869,15 @@ describe('Req 2: Scope/epoch cache purge & complete revocation purge (#11677)', 
     // Stale rows are hidden immediately on revocation and query stays disabled to prevent refetch loops
     expect(getFlatListProps(revokedTree).data).toEqual([]);
     expect(queryHarness.registered?.enabled).toBe(false);
+
+    // An async epoch advance after revocation must NOT reset revokedReason or re-enable the query
+    runtimeHarness.epoch += 1;
+    renderView(defaultProps({ onScopeRevoked }));
+    expect(queryHarness.registered?.enabled).toBe(false);
+    runtimeHarness.epoch += 1;
+    runtimeHarness.emitSessionChange();
+    renderView(defaultProps({ onScopeRevoked }));
+    expect(queryHarness.registered?.enabled).toBe(false);
   });
 });
 
@@ -879,9 +888,9 @@ describe('Req 3: Suppress stale-session errors & sanitize retryAfterSeconds (#11
 
     expect(isStaleDecisionsSessionError(makeStaleQueryError(1, scopeA), { currentScope: scopeA, currentEpoch: 1 })).toBe(true);
     expect(isStaleDecisionsSessionError(new Error('stale-session'))).toBe(true);
-    expect(isStaleDecisionsSessionError(makeQueryError('network', { scope: scopeB, epoch: 1 }), { currentScope: scopeA, currentEpoch: 1 })).toBe(true);
-    expect(isStaleDecisionsSessionError(makeQueryError('network', { scope: scopeA, epoch: 1 }), { currentScope: scopeA, currentEpoch: 2 })).toBe(true);
-    expect(isStaleDecisionsSessionError(makeQueryError('network', { scope: scopeA, epoch: 1 }), { currentScope: scopeA, currentEpoch: 1 })).toBe(false);
+    expect(isStaleDecisionsSessionError(makeQueryError('refused', { scope: scopeB, epoch: 1 }), { currentScope: scopeA, currentEpoch: 1 })).toBe(true);
+    expect(isStaleDecisionsSessionError(makeQueryError('refused', { scope: scopeA, epoch: 1 }), { currentScope: scopeA, currentEpoch: 2 })).toBe(true);
+    expect(isStaleDecisionsSessionError(makeQueryError('refused', { scope: scopeA, epoch: 1 }), { currentScope: scopeA, currentEpoch: 1 })).toBe(false);
 
     // Rendering with a stale-session error renders zero danger banners and zero empty banners
     queryHarness.state = makeQueryState({
@@ -948,7 +957,7 @@ describe('Req 4: In-flight locks for Retry, pull-to-refresh, Load more, and onOp
     const refetch = vi.fn(() => refetchDeferred.promise);
     queryHarness.state = makeQueryState({
       isError: true,
-      error: makeQueryError('network', { epoch: 1 }),
+      error: makeQueryError('refused', { epoch: 1 }),
       refetch,
     });
 
@@ -973,7 +982,7 @@ describe('Req 4: In-flight locks for Retry, pull-to-refresh, Load more, and onOp
     // When isFetching is true, Retry button is busy + disabled and taps are ignored
     queryHarness.state = makeQueryState({
       isError: true,
-      error: makeQueryError('network', { epoch: 1 }),
+      error: makeQueryError('refused', { epoch: 1 }),
       isFetching: true,
       refetch,
     });
@@ -991,7 +1000,7 @@ describe('Req 4: In-flight locks for Retry, pull-to-refresh, Load more, and onOp
     runtimeHarness.boundUserId = null;
     queryHarness.state = makeQueryState({
       isError: true,
-      error: makeQueryError('network', { epoch: 1 }),
+      error: makeQueryError('refused', { epoch: 1 }),
       isFetching: false,
       refetch,
     });
@@ -1212,7 +1221,7 @@ describe('Req 5: Hermes-safe Unicode hygiene, date guard, and alert accessibilit
     resetHooks();
     queryHarness.state = makeQueryState({
       isError: true,
-      error: makeQueryError('network', { epoch: 1 }),
+      error: makeQueryError('refused', { epoch: 1 }),
     });
     const errorTree = renderView(defaultProps());
     const errorBanner = findElements(

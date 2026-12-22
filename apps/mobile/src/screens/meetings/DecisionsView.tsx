@@ -500,7 +500,6 @@ export function DecisionsView(props: DecisionsViewProps) {
       observedEpochRef.current = liveEpoch;
       debouncerRef.current.cancel();
       revokedErrRef.current = null;
-      setRevokedReason(null);
       resetActionGuards();
       resetBusyState();
       resetLocalFilters();
@@ -558,7 +557,9 @@ export function DecisionsView(props: DecisionsViewProps) {
           });
         }
         if (mountedRef.current) {
-          setRevokedReason(null);
+          if (tenantLost) {
+            setRevokedReason(null);
+          }
           resetBusyState();
           resetLocalFilters();
         }
