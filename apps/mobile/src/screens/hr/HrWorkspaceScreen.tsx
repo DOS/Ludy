@@ -42,6 +42,14 @@ import {
   purgeOpsBranchCostQueries,
 } from './branch-coverage-model.ts';
 import {
+  HR_BUDGET_FORECAST_QUERY_PREFIX,
+  HR_HEADCOUNT_SLOTS_QUERY_PREFIX,
+  hrBudgetForecastScopeKey,
+  hrHeadcountSlotsScopeKey,
+  purgeBudgetForecastQueries,
+  purgeHeadcountSlotsQueries,
+} from './budget-forecast-model.ts';
+import {
   HR_COMMISSION_APPROVAL_QUERY_PREFIX,
   HR_SELF_COMMISSION_QUERY_PREFIX,
   hrCommissionApprovalScopeKey,
@@ -210,6 +218,8 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     purgeStaffExpenseApprovalQueries(qc);
     purgeSelfCommissionQueries(qc);
     purgeCommissionApprovalQueries(qc);
+    purgeBudgetForecastQueries(qc);
+    purgeHeadcountSlotsQueries(qc);
   }, [serverUrl, orgSlug, userId, qc]);
 
   useEffect(() => {
@@ -218,6 +228,8 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       purgeStaffExpenseApprovalQueries(qc);
       purgeSelfCommissionQueries(qc);
       purgeCommissionApprovalQueries(qc);
+      purgeBudgetForecastQueries(qc);
+      purgeHeadcountSlotsQueries(qc);
     }
   }, [isActiveTab, qc]);
 
@@ -228,6 +240,8 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
         purgeStaffExpenseApprovalQueries(qc);
         purgeSelfCommissionQueries(qc);
         purgeCommissionApprovalQueries(qc);
+        purgeBudgetForecastQueries(qc);
+        purgeHeadcountSlotsQueries(qc);
       }
     });
     return () => subscription.remove();
@@ -248,6 +262,8 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
         purgeStaffExpenseApprovalQueries(qc);
         purgeSelfCommissionQueries(qc);
         purgeCommissionApprovalQueries(qc);
+        purgeBudgetForecastQueries(qc);
+        purgeHeadcountSlotsQueries(qc);
       }
     });
   }, [serverUrl, orgSlug, userId, qc]);
@@ -281,6 +297,12 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     qc.removeQueries({ queryKey: HR_ATTENDANCE_PAY_QUERY_PREFIX });
     qc.removeQueries({ queryKey: hrSelfAttendancePayScopeKey(serverUrl, orgSlug) });
     purgeOpsBranchCostQueries(qc);
+    purgeBudgetForecastQueries(qc);
+    qc.removeQueries({ queryKey: HR_BUDGET_FORECAST_QUERY_PREFIX });
+    qc.removeQueries({ queryKey: hrBudgetForecastScopeKey(serverUrl, orgSlug) });
+    purgeHeadcountSlotsQueries(qc);
+    qc.removeQueries({ queryKey: HR_HEADCOUNT_SLOTS_QUERY_PREFIX });
+    qc.removeQueries({ queryKey: hrHeadcountSlotsScopeKey(serverUrl, orgSlug) });
     qc.removeQueries({ queryKey: ['hr', 'policies', serverUrl, orgSlug] });
     qc.removeQueries({ queryKey: ['hr', 'assets', serverUrl, orgSlug] });
     qc.removeQueries({ queryKey: ['hr', 'self-profile-changes', serverUrl, orgSlug] });
@@ -542,11 +564,13 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       qc.removeQueries({ queryKey: hrRecruitingScopeKey(serverUrl, orgSlug) });
       purgePayrollCloseQueries(qc);
       purgeOpsBranchCostQueries(qc);
+      purgeBudgetForecastQueries(qc);
     }
     if (!canOpenHrOps && !canOpenTeam) {
       qc.removeQueries({ queryKey: hrKioskOfflinePunchScopeKey(serverUrl, orgSlug) });
       purgeStaffExpenseApprovalQueries(qc);
       purgeCommissionApprovalQueries(qc);
+      purgeHeadcountSlotsQueries(qc);
     }
     if (subTab === 'hr-ops' && !canOpenHrOps) {
       if (canOpenAttendance) {
@@ -782,6 +806,10 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
                 if (subTab === 'hr-ops' && tabItem.id !== 'hr-ops') {
                   purgePayrollCloseQueries(qc);
                   purgeOpsBranchCostQueries(qc);
+                  purgeBudgetForecastQueries(qc);
+                }
+                if (subTab === 'team' && tabItem.id !== 'team') {
+                  purgeHeadcountSlotsQueries(qc);
                 }
                 if (
                   (subTab === 'hr-ops' || subTab === 'team') &&
