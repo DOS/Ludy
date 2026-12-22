@@ -50,6 +50,7 @@ import {
 } from './branch-coverage-model.ts';
 import { purgeHeadcountSlotsQueries } from './budget-forecast-model.ts';
 import { purgeCommissionApprovalQueries } from './commission-model.ts';
+import { DEFAULT_HR_CURRENCY, type HrLocalizationPack } from './currency.ts';
 import { HrCommissionApprovalSection } from './HrCommissionApprovalSection.tsx';
 import { HrHeadcountSlotsCard } from './HrHeadcountSlotsCard.tsx';
 import { HrKioskOfflineQueueSection } from './HrKioskOfflineQueueSection.tsx';
@@ -102,6 +103,8 @@ interface HrTeamConsoleViewProps {
   selfEmployeeId?: string | null;
   role: OrgRole;
   locale: Locale;
+  baseCurrency?: string;
+  localizationPack?: HrLocalizationPack;
   isUnlinkedManager?: boolean;
   initialFocusKioskOffline?: boolean;
   initialFocusKioskHighSkew?: boolean;
@@ -327,6 +330,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
     selfEmployeeId = null,
     role,
     locale,
+    baseCurrency = DEFAULT_HR_CURRENCY,
     isUnlinkedManager = false,
     initialFocusKioskOffline = false,
     initialFocusKioskHighSkew = false,
@@ -1531,6 +1535,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
           userId={userId}
           role={role}
           locale={locale}
+          baseCurrency={baseCurrency}
           mode="branch"
           isActive={isActiveTab}
           isReadOnly={isReadOnly}
@@ -1547,6 +1552,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
           selfEmployeeId={selfEmployeeId}
           role={role}
           locale={locale}
+          baseCurrency={baseCurrency}
           mode="manager"
           departmentId={selectedDepartmentId}
           isActive={isActiveTab}

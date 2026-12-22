@@ -17,6 +17,7 @@ import {
 } from '../../ui/parts.tsx';
 import { styles, usePalette } from '../../ui/theme.ts';
 import { formatDateShort, type Locale } from '../approvals/format.ts';
+import { DEFAULT_HR_CURRENCY, resolveHrCurrency } from './currency.ts';
 import { loadHrSelfCommissionStatement } from './commission-actions.ts';
 import {
   commissionFailureMessageKey,
@@ -49,6 +50,7 @@ export interface HrSelfCommissionSectionProps {
   orgSlug: string;
   userId: string | null;
   locale: Locale;
+  baseCurrency?: string;
   employeeLinked: boolean;
   isActive: boolean;
   isReadOnly: boolean;
@@ -64,12 +66,14 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
     orgSlug,
     userId,
     locale,
+    baseCurrency = DEFAULT_HR_CURRENCY,
     employeeLinked,
     isActive,
     isReadOnly,
     refreshSignal = 0,
     onScopeRevoked,
   } = props;
+  const currency = resolveHrCurrency(baseCurrency);
 
   const palette = usePalette();
   const qc = useQueryClient();
@@ -478,12 +482,12 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
                       const label = isProgressiveCommissionTier(tier)
                         ? tier.maxVnd
                           ? t('hr.commission.self.planTierRange', {
-                              min: formatCommissionMoney(tier.minVnd, locale),
-                              max: formatCommissionMoney(tier.maxVnd, locale),
+                              min: formatCommissionMoney(tier.minVnd, locale, currency),
+                              max: formatCommissionMoney(tier.maxVnd, locale, currency),
                               rate: rateText,
                             })
                           : t('hr.commission.self.planTierOpen', {
-                              min: formatCommissionMoney(tier.minVnd, locale),
+                              min: formatCommissionMoney(tier.minVnd, locale, currency),
                               rate: rateText,
                             })
                         : tier.maxAttainmentPct
@@ -533,7 +537,7 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
                     {t('hr.commission.self.summaryPayable')}
                   </Text>
                   <Text style={[styles.amount, { color: palette.success }]}>
-                    {formatCommissionMoney(summary.payableCommissionVnd, locale)}
+                    {formatCommissionMoney(summary.payableCommissionVnd, locale, currency)}
                   </Text>
                 </View>
 
@@ -553,7 +557,7 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
                     {t('hr.commission.self.summaryGross')}
                   </Text>
                   <Text style={[styles.amount, { color: palette.text }]}>
-                    {formatCommissionMoney(summary.grossCommissionVnd, locale)}
+                    {formatCommissionMoney(summary.grossCommissionVnd, locale, currency)}
                   </Text>
                 </View>
               </View>
@@ -584,7 +588,7 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
                       },
                     ]}
                   >
-                    {formatCommissionMoney(summary.totalClawbackVnd, locale)}
+                    {formatCommissionMoney(summary.totalClawbackVnd, locale, currency)}
                   </Text>
                 </View>
 
@@ -605,7 +609,7 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
                       {t('hr.commission.self.summaryCarryover')}
                     </Text>
                     <Text style={[styles.amount, { color: palette.warning }]}>
-                      {formatCommissionMoney(summary.carryoverClawbackVnd, locale)}
+                      {formatCommissionMoney(summary.carryoverClawbackVnd, locale, currency)}
                     </Text>
                   </View>
                 ) : null}
@@ -625,7 +629,8 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
             <Banner tone="warn">
               <Body tone="warning">
                 {t('hr.commission.self.art102Banner', {
-                  carryover: formatCommissionMoney(summary.carryoverClawbackVnd, locale),
+                  zero: formatCommissionMoney('0', locale, currency),
+                  carryover: formatCommissionMoney(summary.carryoverClawbackVnd, locale, currency),
                 })}
               </Body>
             </Banner>
@@ -662,7 +667,7 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
                           { color: isClawback || isNegAmount ? palette.danger : palette.text, flex: 1 },
                         ]}
                       >
-                        {formatCommissionMoney(item.commissionAmountVnd, locale)}
+                        {formatCommissionMoney(item.commissionAmountVnd, locale, currency)}
                       </Text>
                       <Badge
                         tone={commissionStatusBadgeTone(item.status)}
@@ -713,7 +718,7 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
                     <Text style={[styles.meta, { color: palette.muted }]}>
                       {[
                         t('hr.commission.line.eligibleRevenue', {
-                          amount: formatCommissionMoney(item.eligibleRevenueVnd, locale),
+                          amount: formatCommissionMoney(item.eligibleRevenueVnd, locale, currency),
                         }),
                         t('hr.commission.line.splitPct', {
                           pct: formatCommissionPercent(item.splitPct, locale),
@@ -728,7 +733,7 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
                       <Text style={[styles.meta, { color: palette.muted }]}>
                         {item.quotaTargetVnd
                           ? t('hr.commission.line.quotaMeta', {
-                              target: formatCommissionMoney(item.quotaTargetVnd, locale),
+                              target: formatCommissionMoney(item.quotaTargetVnd, locale, currency),
                               pct: formatCommissionPercent(item.quotaAttainmentPct, locale),
                             })
                           : t('hr.commission.line.quotaAttainmentOnly', {
