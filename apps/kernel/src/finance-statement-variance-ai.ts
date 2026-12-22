@@ -67,7 +67,7 @@ export function buildStatementVarianceCommentaryFacts(
     period: statements.period.period,
     compareB02Period,
     compareB01AsOf,
-    regime: statements.regime ?? 'tt133',
+    regime: statements.regime === 'tt99' ? 'tt99' : 'tt133',
     b01Balanced: statements.b01.balanced,
     movers,
     ...(currency !== 'VND' ? { currency } : {}),

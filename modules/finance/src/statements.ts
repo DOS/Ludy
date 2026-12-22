@@ -22,9 +22,13 @@ import {
   STATEMENT_DRILLDOWN_LIMIT_DEFAULT,
   STATEMENT_DRILLDOWN_LIMIT_MAX,
   STATEMENT_DRILLDOWN_MAX_SPAN_DAYS,
+  isInternationalRegime,
   zId,
   zLedgerPeriod,
   zStatementLineDrilldownInput,
+  type AccountingRegime,
+  type InternationalAccountingRegime,
+  type InternationalStatementsPayload,
   type StatementLineDrilldown,
   type StatementLineDrilldownAccount,
   type StatementLineDrilldownVoucher,
@@ -39,6 +43,7 @@ import { orgBookCurrency } from './book-currency.ts';
 import type { BookExportUnit } from './book-export-chrome.ts';
 import { readFiscalYearEndMonth } from './fiscal-year.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
+import { accountFor } from './domain/account-map.ts';
 import {
   B03_DIRECT_LINES,
   buildB03Direct,
@@ -49,6 +54,16 @@ import {
 } from './domain/b03-cash-flow.ts';
 import { buildB09Notes, type B09NotesReport, type B09PartyInfo, type B09RawRow } from './domain/b09-notes.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
+import {
+  buildInternationalBalanceSheet,
+  buildInternationalCashFlowDirect,
+  buildInternationalIncomeStatement,
+  trialBalanceFromEntries,
+  type InternationalBalanceSheet,
+  type InternationalCashFlowDirect,
+  type InternationalIncomeStatement,
+  type IntlReportSection,
+} from './domain/intl-reports.ts';
 import { ledgerPeriod, trialBalance, type LedgerPeriod, type PeriodLine, type TrialBalance } from './domain/ledger-reports.ts';
 import { canonical, parseDecimal } from './domain/money.ts';
 import { comparisonPlan, type ComparisonPlan } from './domain/statement-comparison.ts';
@@ -66,7 +81,7 @@ import {
 } from './domain/statement-variance.ts';
 import { CLOSING_ACCOUNT, buildB01, buildB02, type ReportEntry, type ReportLine, type ReportLineDef, type UnmappedBalance } from './domain/tt133-reports.ts';
 import { b01For, b02LinesFor, type StatementsRegime } from './domain/tt99-reports.ts';
-import { statementsBooks } from './statements-regime.ts';
+import { effectiveBooksRegime, hasMixedChartSpans, statementsBooks } from './statements-regime.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
@@ -98,7 +113,7 @@ export interface StatementsBody {
   period: LedgerPeriod;
   // The chart the income statement is read under (the entity's books on the period's last day; TT133 when left out) and whether a part of it was booked under another chart (#5187). B01 keeps the TT133 layout
   // under both until the TT99 B01-DN map exists (#5204).
-  regime?: StatementsRegime;
+  regime?: AccountingRegime;
   mixedCharts?: boolean;
   currency?: string;
   unit?: BookExportUnit;
@@ -106,6 +121,7 @@ export interface StatementsBody {
   b02: { from: string; to: string; lines: StatementLine[]; unmapped: UnmappedRow[] };
   b03?: B03Statement;
   b09?: B09NotesReport;
+  international?: InternationalStatementsPayload;
 }
 
 // The line amounts of one column, by line code; a code the column's period has no entries for reads 0, never absent.
@@ -187,24 +203,28 @@ function monthBounds(isoDate: string): { monthStart: string; isMonthEnd: boolean
   };
 }
 
-function partitionAccountPrefixes(prefixes?: readonly string[]): {
+function partitionAccountPrefixes(
+  prefixes?: readonly string[],
+  partyPrefixes: readonly [string, string] = ['131', '331'],
+): {
   nonParty: { include: string[] | null; excludeParty: boolean };
   party: string[];
 } {
+  const [arPrefix, apPrefix] = partyPrefixes;
   if (!prefixes) {
-    return { nonParty: { include: null, excludeParty: true }, party: ['131', '331'] };
+    return { nonParty: { include: null, excludeParty: true }, party: [arPrefix, apPrefix] };
   }
   const nonPartyInclude: string[] = [];
   let excludeParty = false;
   const partySet = new Set<string>();
   for (const p of prefixes) {
-    if (p.startsWith('131') || p.startsWith('331')) {
+    if (p.startsWith(arPrefix) || p.startsWith(apPrefix)) {
       partySet.add(p);
-    } else if ('131'.startsWith(p) || '331'.startsWith(p)) {
+    } else if (arPrefix.startsWith(p) || apPrefix.startsWith(p)) {
       nonPartyInclude.push(p);
       excludeParty = true;
-      if ('131'.startsWith(p)) partySet.add('131');
-      if ('331'.startsWith(p)) partySet.add('331');
+      if (arPrefix.startsWith(p)) partySet.add(arPrefix);
+      if (apPrefix.startsWith(p)) partySet.add(apPrefix);
     } else {
       nonPartyInclude.push(p);
     }
@@ -220,8 +240,8 @@ function partitionAccountPrefixes(prefixes?: readonly string[]): {
 // The debits and credits of the legal entity's entries in [from, to] (from null: since the first entry), per account,
 // party and reversal. A line of a party marked as a duplicate (#887) counts under the party kept, as the trial balance and the aging read it (#6878), so a customer's invoices on the duplicate and receipts on the kept party
 // net out instead of showing as a receivable and an advance side by side. `withoutClosing` leaves out every entry that has a line on the year-end closing account.
-// When `from === null && !withoutClosing` (as-of balance reads), non-131/331 accounts read completed months from `period_balance_delta` (plus the partial current month from `journal_line` when `to` is mid-month),
-// while each 131/331 prefix reads `journal_line` in its own UNION ALL branch (enabling Index Only Scan on `journal_line_entity_acct_pat_idx`), all inside one subquery so READ COMMITTED snapshot consistency (#365) is preserved.
+// When `from === null && !withoutClosing` (as-of balance reads), non-AR/AP accounts read completed months from `period_balance_delta` (plus the partial current month from `journal_line` when `to` is mid-month),
+// while each AR/AP prefix reads `journal_line` in its own UNION ALL branch (enabling Index Only Scan on `journal_line_entity_acct_pat_idx`), all inside one subquery so READ COMMITTED snapshot consistency (#365) is preserved.
 export function balances(
   ctx: QueryContext,
   legalEntityId: string,
@@ -230,10 +250,17 @@ export function balances(
   withoutClosing: boolean,
   accountPrefixes?: readonly string[],
   excludeEntryTouchingPrefixes?: readonly string[],
+  regime?: AccountingRegime,
 ): BalancesQueryBuilder {
+  const isIntl = regime !== undefined && isInternationalRegime(regime);
+  const partyPrefixes: readonly [string, string] = isIntl
+    ? [accountFor(regime, 'accounts_receivable'), accountFor(regime, 'accounts_payable')]
+    : ['131', '331'];
+  const closingAccount = isIntl ? accountFor(regime, 'pnl_summary') : CLOSING_ACCOUNT;
+
   if (from === null && !withoutClosing && !(excludeEntryTouchingPrefixes && excludeEntryTouchingPrefixes.length > 0)) {
     const { monthStart, isMonthEnd } = monthBounds(to);
-    const { nonParty, party } = partitionAccountPrefixes(accountPrefixes);
+    const { nonParty, party } = partitionAccountPrefixes(accountPrefixes, partyPrefixes);
     const branches: BalanceBranch[] = [];
 
     if (nonParty.include === null || nonParty.include.length > 0) {
@@ -256,8 +283,8 @@ export function balances(
       }
       if (nonParty.excludeParty) {
         deltaQuery = deltaQuery
-          .where(sql<boolean>`d.account_code NOT LIKE '131%'`)
-          .where(sql<boolean>`d.account_code NOT LIKE '331%'`);
+          .where(sql<boolean>`NOT ${prefixConditionSql(sql.ref('d.account_code'), partyPrefixes[0])}`)
+          .where(sql<boolean>`NOT ${prefixConditionSql(sql.ref('d.account_code'), partyPrefixes[1])}`);
       }
       branches.push(deltaQuery.groupBy('d.account_code') as unknown as BalanceBranch);
 
@@ -285,8 +312,8 @@ export function balances(
         }
         if (nonParty.excludeParty) {
           partialQuery = partialQuery
-            .where(sql<boolean>`jl.account_code NOT LIKE '131%'`)
-            .where(sql<boolean>`jl.account_code NOT LIKE '331%'`);
+            .where(sql<boolean>`NOT ${prefixConditionSql(sql.ref('jl.account_code'), partyPrefixes[0])}`)
+            .where(sql<boolean>`NOT ${prefixConditionSql(sql.ref('jl.account_code'), partyPrefixes[1])}`);
         }
         branches.push(partialQuery.groupBy('jl.account_code') as unknown as BalanceBranch);
       }
@@ -361,7 +388,7 @@ export function balances(
             .select(sql<number>`1`.as('one'))
             .whereRef('c.org_id', '=', 'j.org_id')
             .whereRef('c.entry_id', '=', 'j.id')
-            .where('c.account_code', 'like', `${CLOSING_ACCOUNT}%`),
+            .where('c.account_code', 'like', `${closingAccount}%`),
         ),
       ),
     );
@@ -446,7 +473,13 @@ const b09RowsQuery = (ctx: QueryContext, legalEntityId: string, from: string, to
   return q.groupBy(['l.account_code', partyExpr]);
 };
 
-const cashOpeningSql = (ctx: QueryContext, legalEntityId: string, from: string, to: string) => sql<string>`(
+const cashOpeningSql = (
+  ctx: QueryContext,
+  legalEntityId: string,
+  from: string,
+  to: string,
+  cashPrefixes: readonly string[] = ['111', '112'],
+) => sql<string>`(
   SELECT COALESCE(pg_catalog.sum(l.debit - l.credit), 0)::text
   FROM ludy_finance.journal_line l
   JOIN ludy_finance.journal_entry j ON j.org_id = l.org_id AND j.id = l.entry_id
@@ -456,10 +489,16 @@ const cashOpeningSql = (ctx: QueryContext, legalEntityId: string, from: string, 
       j.entry_date < ${from}::date
       OR (j.entry_date >= ${from}::date AND j.entry_date <= ${to}::date AND ${isOpeningEntrySql})
     )
-    AND (l.account_code LIKE '111%' OR l.account_code LIKE '112%')
+    AND ${prefixDisjunctionSql(sql.ref('l.account_code'), cashPrefixes)}
 )`;
 
-const cashEntriesSql = (ctx: QueryContext, legalEntityId: string, from: string, to: string) => sql<RawCashLine[]>`(
+const cashEntriesSql = (
+  ctx: QueryContext,
+  legalEntityId: string,
+  from: string,
+  to: string,
+  cashPrefixes: readonly string[] = ['111', '112'],
+) => sql<RawCashLine[]>`(
   SELECT COALESCE(json_agg(json_build_array(r.entry_id, r.reversal, r.account_code, r.debit, r.credit) ORDER BY r.entry_id, r.line_no), '[]'::json)
   FROM (
     SELECT j.id::text AS entry_id, (j.reverses_entry_id IS NOT NULL) AS reversal, l.line_no, l.account_code, l.debit::text AS debit, l.credit::text AS credit
@@ -473,12 +512,12 @@ const cashEntriesSql = (ctx: QueryContext, legalEntityId: string, from: string, 
       AND EXISTS (
         SELECT 1 FROM ludy_finance.journal_line l2
         WHERE l2.org_id = j.org_id AND l2.entry_id = j.id
-          AND (l2.account_code LIKE '111%' OR l2.account_code LIKE '112%')
+          AND ${prefixDisjunctionSql(sql.ref('l2.account_code'), cashPrefixes)}
       )
       AND EXISTS (
         SELECT 1 FROM ludy_finance.journal_line l3
         WHERE l3.org_id = j.org_id AND l3.entry_id = j.id
-          AND l3.account_code NOT LIKE '111%' AND l3.account_code NOT LIKE '112%'
+          AND NOT ${prefixDisjunctionSql(sql.ref('l3.account_code'), cashPrefixes)}
       )
   ) AS r
 )`;
@@ -496,9 +535,10 @@ function b02SnapshotBalances(
   from: string,
   to: string,
   tagTouches521: boolean,
+  regime?: AccountingRegime,
 ): SnapshotBalancesQueryBuilder {
   if (!tagTouches521) {
-    return withFalseTouches521(balances(ctx, legalEntityId, from, to, true));
+    return withFalseTouches521(balances(ctx, legalEntityId, from, to, true, undefined, undefined, regime));
   }
   const kept = sql<string | null>`COALESCE(dp.duplicate_of, l.party_id)`;
   const touches521 = sql<boolean>`CASE WHEN ${prefixConditionSql(sql.ref('l.account_code'), '511')} THEN EXISTS (
@@ -547,20 +587,27 @@ async function statementSnapshot(
   period: LedgerPeriod,
   legalEntityId: string,
   plan: ComparisonPlan | null,
-  options: { includeB03: boolean; includeB09: boolean; regime: StatementsRegime },
+  options: { includeB03: boolean; includeB09: boolean; regime: AccountingRegime },
 ): Promise<SnapshotResult> {
   const tagTouches521 = options.regime === 'tt99';
-  let query = withFalseTouches521(balances(ctx, legalEntityId, null, period.to, false))
+  const cashPrefixes: readonly string[] = isInternationalRegime(options.regime)
+    ? [
+        accountFor(options.regime, 'cash_on_hand'),
+        accountFor(options.regime, 'bank_account'),
+        accountFor(options.regime, 'cash_in_transit'),
+      ]
+    : ['111', '112'];
+  let query = withFalseTouches521(balances(ctx, legalEntityId, null, period.to, false, undefined, undefined, options.regime))
     .select(sql.lit('b01').as('part'))
-    .unionAll(b02SnapshotBalances(ctx, legalEntityId, period.from, period.to, tagTouches521).select(sql.lit('b02').as('part')));
+    .unionAll(b02SnapshotBalances(ctx, legalEntityId, period.from, period.to, tagTouches521, options.regime).select(sql.lit('b02').as('part')));
   if (plan?.startOfYear) {
-    query = query.unionAll(withFalseTouches521(balances(ctx, legalEntityId, null, plan.startOfYear, false)).select(sql.lit('start').as('part')));
+    query = query.unionAll(withFalseTouches521(balances(ctx, legalEntityId, null, plan.startOfYear, false, undefined, undefined, options.regime)).select(sql.lit('start').as('part')));
   }
   if (plan?.lastYear) {
-    query = query.unionAll(b02SnapshotBalances(ctx, legalEntityId, plan.lastYear.from, plan.lastYear.to, tagTouches521).select(sql.lit('last_year').as('part')));
+    query = query.unionAll(b02SnapshotBalances(ctx, legalEntityId, plan.lastYear.from, plan.lastYear.to, tagTouches521, options.regime).select(sql.lit('last_year').as('part')));
   }
   if (plan?.previous) {
-    query = query.unionAll(b02SnapshotBalances(ctx, legalEntityId, plan.previous.from, plan.previous.to, tagTouches521).select(sql.lit('previous').as('part')));
+    query = query.unionAll(b02SnapshotBalances(ctx, legalEntityId, plan.previous.from, plan.previous.to, tagTouches521, options.regime).select(sql.lit('previous').as('part')));
   }
 
   if (!options.includeB03 && !options.includeB09) {
@@ -572,10 +619,10 @@ async function statementSnapshot(
 
   const b09OpenSql = options.includeB09 ? b09RowsQuery(ctx, legalEntityId, period.from, period.to, 'opening') : sql`SELECT NULL::text AS account_code, NULL::uuid AS party_id, '0'::numeric AS debit, '0'::numeric AS credit WHERE false`;
   const b09ActSql = options.includeB09 ? b09RowsQuery(ctx, legalEntityId, period.from, period.to, 'movements') : sql`SELECT NULL::text AS account_code, NULL::uuid AS party_id, '0'::numeric AS debit, '0'::numeric AS credit WHERE false`;
-  const cashOpen = options.includeB03 ? cashOpeningSql(ctx, legalEntityId, period.from, period.to) : sql<string>`'0'::text`;
-  const cashLines = options.includeB03 ? cashEntriesSql(ctx, legalEntityId, period.from, period.to) : sql<RawCashLine[]>`'[]'::json`;
-  const lastCashOpen = options.includeB03 && plan?.lastYear ? cashOpeningSql(ctx, legalEntityId, plan.lastYear.from, plan.lastYear.to) : sql<string>`'0'::text`;
-  const lastCashLines = options.includeB03 && plan?.lastYear ? cashEntriesSql(ctx, legalEntityId, plan.lastYear.from, plan.lastYear.to) : sql<RawCashLine[]>`'[]'::json`;
+  const cashOpen = options.includeB03 ? cashOpeningSql(ctx, legalEntityId, period.from, period.to, cashPrefixes) : sql<string>`'0'::text`;
+  const cashLines = options.includeB03 ? cashEntriesSql(ctx, legalEntityId, period.from, period.to, cashPrefixes) : sql<RawCashLine[]>`'[]'::json`;
+  const lastCashOpen = options.includeB03 && plan?.lastYear ? cashOpeningSql(ctx, legalEntityId, plan.lastYear.from, plan.lastYear.to, cashPrefixes) : sql<string>`'0'::text`;
+  const lastCashLines = options.includeB03 && plan?.lastYear ? cashEntriesSql(ctx, legalEntityId, plan.lastYear.from, plan.lastYear.to, cashPrefixes) : sql<RawCashLine[]>`'[]'::json`;
 
   interface SnapshotRow {
     balances: Array<BalanceRow & { part: Part }>;
@@ -627,15 +674,83 @@ async function statementSnapshot(
 
 const amountsOf = (lines: ReportLine[]): ColumnAmounts => Object.fromEntries(lines.map((line) => [line.code, line.amount]));
 
-function comparedPeriod(period: LedgerPeriod | null, rows: BalanceRow[], legalEntityId: string, regime: StatementsRegime, bookCurrency = 'VND'): ComparedPeriod | null {
+function flattenIntlSectionLines(section: IntlReportSection, totalKey: string): StatementLine[] {
+  return [
+    ...section.lines.map((l) => ({ code: l.key, label: l.labelEn, amount: l.amount, total: Boolean(l.total) })),
+    { code: totalKey, label: section.labelEn, amount: section.total, total: true },
+  ];
+}
+
+function flattenIntlBalanceSheetLines(bs: InternationalBalanceSheet): StatementLine[] {
+  return [
+    ...flattenIntlSectionLines(bs.currentAssets, 'current_assets_total'),
+    ...flattenIntlSectionLines(bs.nonCurrentAssets, 'non_current_assets_total'),
+    { code: 'total_assets', label: bs.totalLabels.totalAssets.en, amount: bs.totalAssets, total: true },
+    ...flattenIntlSectionLines(bs.currentLiabilities, 'current_liabilities_total'),
+    ...flattenIntlSectionLines(bs.nonCurrentLiabilities, 'non_current_liabilities_total'),
+    { code: 'total_liabilities', label: bs.totalLabels.totalLiabilities.en, amount: bs.totalLiabilities, total: true },
+    ...flattenIntlSectionLines(bs.equity, 'total_equity'),
+    {
+      code: 'total_liabilities_and_equity',
+      label: bs.totalLabels.totalLiabilitiesAndEquity.en,
+      amount: bs.totalLiabilitiesAndEquity,
+      total: true,
+    },
+  ];
+}
+
+function flattenIntlIncomeLines(is: InternationalIncomeStatement): StatementLine[] {
+  return is.lines.map((l) => ({ code: l.key, label: l.labelEn, amount: l.amount, total: Boolean(l.total) }));
+}
+
+function flattenIntlCashFlowLines(cf: InternationalCashFlowDirect): ReportLine[] {
+  return [
+    ...cf.operating.lines.map((l) => ({ code: l.key, label: l.labelEn, amount: l.amount })),
+    { code: 'operating_total', label: cf.operating.labelEn, amount: cf.operating.total },
+    ...cf.investing.lines.map((l) => ({ code: l.key, label: l.labelEn, amount: l.amount })),
+    { code: 'investing_total', label: cf.investing.labelEn, amount: cf.investing.total },
+    ...cf.financing.lines.map((l) => ({ code: l.key, label: l.labelEn, amount: l.amount })),
+    { code: 'financing_total', label: cf.financing.labelEn, amount: cf.financing.total },
+    ...cf.summaryLines.map((l) => ({ code: l.key, label: l.labelEn, amount: l.amount })),
+  ];
+}
+
+function comparedPeriod(
+  period: LedgerPeriod | null,
+  rows: BalanceRow[],
+  legalEntityId: string,
+  regime: AccountingRegime,
+  bookCurrency = 'VND',
+): ComparedPeriod | null {
   if (!period) return null;
+  if (isInternationalRegime(regime)) {
+    const tb = trialBalanceFromEntries(asEntries(rows, period.from, legalEntityId, bookCurrency), {
+      legalEntityId,
+      from: period.from,
+      to: period.to,
+      bookCurrency,
+      excludeAccountPrefixes: [accountFor(regime, 'pnl_summary')],
+    });
+    const intlIs = buildInternationalIncomeStatement(regime, tb, { currency: bookCurrency });
+    return {
+      period: period.period,
+      from: period.from,
+      to: period.to,
+      amounts: amountsOf(flattenIntlIncomeLines(intlIs)),
+      unmapped: intlIs.unmapped.length,
+    };
+  }
   const b02 = buildB02(asEntries(rows, period.from, legalEntityId, bookCurrency), legalEntityId, period.from, period.to, bookCurrency, b02LinesFor(regime));
   return { period: period.period, from: period.from, to: period.to, amounts: amountsOf(b02.lines), unmapped: b02.unmapped.length };
 }
 
-async function unmappedRows(ctx: QueryContext, unmapped: UnmappedBalance[]): Promise<UnmappedRow[]> {
+async function unmappedRows(
+  ctx: QueryContext,
+  unmapped: UnmappedBalance[],
+  books?: { legalEntityId: string; date: string },
+): Promise<UnmappedRow[]> {
   if (unmapped.length === 0) return [];
-  const chart = await chartAccounts(ctx);
+  const chart = await chartAccounts(ctx, undefined, books);
   const partyIds = [...new Set(unmapped.flatMap((u) => (u.partyId ? [u.partyId] : [])))];
   const parties = new Map<string, string>();
   if (partyIds.length > 0) {
@@ -666,10 +781,139 @@ async function readStatements(
   // B01's start-of-year column is a balance at one day, so its span is that day (#5204).
   const spans = [period, ...(plan?.lastYear ? [plan.lastYear] : []), ...(plan?.previous ? [plan.previous] : [])].map((p) => ({ from: p.from, to: p.to }));
   if (plan?.startOfYear) spans.push({ from: plan.startOfYear, to: plan.startOfYear });
-  const [books, bookCurrency] = await Promise.all([
-    statementsBooks(ctx, legalEntityId, period.to, spans),
+  const [eff, bookCurrency] = await Promise.all([
+    effectiveBooksRegime(ctx, legalEntityId, period.to),
     orgBookCurrency(ctx),
   ]);
+
+  if (isInternationalRegime(eff.regime)) {
+    const intlRegime: InternationalAccountingRegime = eff.regime;
+    const includeCashFlow = options.includeCashFlow ?? withComparison;
+    const [mixedCharts, snapshot] = await Promise.all([
+      hasMixedChartSpans(ctx, legalEntityId, intlRegime, spans),
+      statementSnapshot(ctx, period, legalEntityId, plan, { includeB03: includeCashFlow, includeB09: false, regime: intlRegime }),
+    ]);
+    const sums = snapshot.split;
+    const closingCode = accountFor(intlRegime, 'pnl_summary');
+    const bsTb = trialBalanceFromEntries(asEntries(sums.b01, period.to, legalEntityId, bookCurrency), {
+      legalEntityId,
+      asOf: period.to,
+      bookCurrency,
+    });
+    const isTb = trialBalanceFromEntries(asEntries(sums.b02, period.from, legalEntityId, bookCurrency), {
+      legalEntityId,
+      from: period.from,
+      to: period.to,
+      bookCurrency,
+      excludeAccountPrefixes: [closingCode],
+    });
+    const intlBs = buildInternationalBalanceSheet(intlRegime, bsTb, { currency: bookCurrency });
+    const intlIs = buildInternationalIncomeStatement(intlRegime, isTb, { currency: bookCurrency });
+    const [bsUnmapped, isUnmapped] = await Promise.all([
+      unmappedRows(ctx, intlBs.unmapped, { legalEntityId, date: period.to }),
+      unmappedRows(ctx, intlIs.unmapped, { legalEntityId, date: period.to }),
+    ]);
+    const bsCash = intlBs.currentAssets.lines.find((l) => l.key === 'cash_and_equivalents')?.amount;
+    let intlCf: InternationalCashFlowDirect | undefined;
+    let b03: B03Statement | undefined;
+    if (includeCashFlow) {
+      intlCf = buildInternationalCashFlowDirect(intlRegime, snapshot.cashOpening, groupCashEntries(snapshot.cashLines), {
+        currency: bookCurrency,
+        ...(bsCash !== undefined ? { actualClosingCash: bsCash } : {}),
+      });
+      const lastCf = plan?.lastYear
+        ? buildInternationalCashFlowDirect(intlRegime, snapshot.lastYearCashOpening, groupCashEntries(snapshot.lastYearCashLines), {
+            currency: bookCurrency,
+          })
+        : null;
+      b03 = {
+        lines: flattenIntlCashFlowLines(intlCf),
+        openingCash: intlCf.openingCash,
+        netChange: intlCf.netChangeInCash,
+        closingCash: intlCf.closingCash,
+        actualClosingCash: intlCf.actualClosingCash,
+        balanced: intlCf.balanced,
+        from: period.from,
+        to: period.to,
+        lastYear:
+          plan?.lastYear && lastCf
+            ? {
+                period: plan.lastYear.period,
+                from: plan.lastYear.from,
+                to: plan.lastYear.to,
+                amounts: amountsOf(flattenIntlCashFlowLines(lastCf)),
+              }
+            : null,
+      };
+    }
+    const international: InternationalStatementsPayload = {
+      regime: intlRegime,
+      currency: bookCurrency,
+      balanceSheet: {
+        ...intlBs,
+        currentAssets: {
+          ...intlBs.currentAssets,
+          lines: intlBs.currentAssets.lines.map((l) => ({ ...l, ...(l.accountCodes ? { accountCodes: [...l.accountCodes] } : {}) })),
+        },
+        nonCurrentAssets: {
+          ...intlBs.nonCurrentAssets,
+          lines: intlBs.nonCurrentAssets.lines.map((l) => ({ ...l, ...(l.accountCodes ? { accountCodes: [...l.accountCodes] } : {}) })),
+        },
+        currentLiabilities: {
+          ...intlBs.currentLiabilities,
+          lines: intlBs.currentLiabilities.lines.map((l) => ({ ...l, ...(l.accountCodes ? { accountCodes: [...l.accountCodes] } : {}) })),
+        },
+        nonCurrentLiabilities: {
+          ...intlBs.nonCurrentLiabilities,
+          lines: intlBs.nonCurrentLiabilities.lines.map((l) => ({ ...l, ...(l.accountCodes ? { accountCodes: [...l.accountCodes] } : {}) })),
+        },
+        equity: {
+          ...intlBs.equity,
+          lines: intlBs.equity.lines.map((l) => ({ ...l, ...(l.accountCodes ? { accountCodes: [...l.accountCodes] } : {}) })),
+        },
+        unmapped: bsUnmapped,
+      },
+      incomeStatement: {
+        ...intlIs,
+        lines: intlIs.lines.map((l) => ({ ...l, ...(l.accountCodes ? { accountCodes: [...l.accountCodes] } : {}) })),
+        unmapped: isUnmapped,
+      },
+      ...(intlCf
+        ? {
+            cashFlow: {
+              ...intlCf,
+              operating: {
+                ...intlCf.operating,
+                lines: intlCf.operating.lines.map((l) => ({ ...l, ...(l.accountCodes ? { accountCodes: [...l.accountCodes] } : {}) })),
+              },
+              investing: {
+                ...intlCf.investing,
+                lines: intlCf.investing.lines.map((l) => ({ ...l, ...(l.accountCodes ? { accountCodes: [...l.accountCodes] } : {}) })),
+              },
+              financing: {
+                ...intlCf.financing,
+                lines: intlCf.financing.lines.map((l) => ({ ...l, ...(l.accountCodes ? { accountCodes: [...l.accountCodes] } : {}) })),
+              },
+              summaryLines: intlCf.summaryLines.map((l) => ({ ...l, ...(l.accountCodes ? { accountCodes: [...l.accountCodes] } : {}) })),
+            },
+          }
+        : {}),
+    };
+    const body: StatementsBody = {
+      legalEntityId,
+      period,
+      regime: intlRegime,
+      mixedCharts,
+      currency: bookCurrency,
+      b01: { asOf: period.to, lines: flattenIntlBalanceSheetLines(intlBs), unmapped: bsUnmapped, balanced: intlBs.balanced },
+      b02: { from: period.from, to: period.to, lines: flattenIntlIncomeLines(intlIs), unmapped: isUnmapped },
+      ...(b03 ? { b03 } : {}),
+      international,
+    };
+    return { body, sums, plan, regime: intlRegime as AccountingRegime, setup: null, bookCurrency };
+  }
+
+  const books = await statementsBooks(ctx, legalEntityId, period.to, spans);
   const includeB03 = books.regime === 'tt133' && (options.includeCashFlow ?? withComparison);
   const includeB09 = books.regime === 'tt133' && (options.includeNotes ?? withComparison);
   const snapshot = await statementSnapshot(ctx, period, legalEntityId, plan, { includeB03, includeB09, regime: books.regime });
@@ -701,7 +945,7 @@ async function readStatements(
     ...(b03 ? { b03 } : {}),
     ...(b09 ? { b09 } : {}),
   };
-  return { body, sums, plan, regime: books.regime, setup, bookCurrency };
+  return { body, sums, plan, regime: books.regime as AccountingRegime, setup, bookCurrency };
 }
 
 export interface HtkkYearStatements {
@@ -888,8 +1132,40 @@ export async function comparedStatements(ctx: QueryContext, periodText: string, 
       .executeTakeFirst(),
   ]);
   const start = plan?.startOfYear ?? null;
-  const startB01 = start === null ? null : buildB01(asEntries(sums.start, start, legalEntityId, bookCurrency), legalEntityId, start, bookCurrency, setup);
   const unit: BookExportUnit | undefined = entityRow ? { name: entityRow.name, taxCode: entityRow.tax_code } : undefined;
+  if (isInternationalRegime(regime)) {
+    const startIntlBs =
+      start === null
+        ? null
+        : buildInternationalBalanceSheet(
+            regime,
+            trialBalanceFromEntries(asEntries(sums.start, start, legalEntityId, bookCurrency), {
+              legalEntityId,
+              asOf: start,
+              bookCurrency,
+            }),
+            { currency: bookCurrency },
+          );
+    const comparison: StatementsComparison = {
+      startOfYear:
+        start === null || startIntlBs === null
+          ? null
+          : {
+              asOf: start,
+              amounts: amountsOf(flattenIntlBalanceSheetLines(startIntlBs)),
+              balanced: startIntlBs.balanced,
+              unmapped: startIntlBs.unmapped.length,
+            },
+      lastYear: comparedPeriod(plan?.lastYear ?? null, sums.last_year, legalEntityId, regime, bookCurrency),
+      previous: comparedPeriod(plan?.previous ?? null, sums.previous, legalEntityId, regime, bookCurrency),
+    };
+    return {
+      ...body,
+      ...(unit ? { unit } : {}),
+      comparison,
+    };
+  }
+  const startB01 = start === null ? null : buildB01(asEntries(sums.start, start, legalEntityId, bookCurrency), legalEntityId, start, bookCurrency, setup!);
   const comparison: StatementsComparison = {
     startOfYear: start === null || startB01 === null ? null : { asOf: start, amounts: amountsOf(startB01.lines), balanced: startB01.balanced, unmapped: startB01.unmapped.length },
     lastYear: comparedPeriod(plan?.lastYear ?? null, sums.last_year, legalEntityId, regime, bookCurrency),
@@ -1674,6 +1950,10 @@ export const statementLineDrilldownQuery = defineQuery({
 
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     const effectiveLimit = Math.min(input.limit ?? STATEMENT_DRILLDOWN_LIMIT_DEFAULT, STATEMENT_DRILLDOWN_LIMIT_MAX);
+    const eff = await effectiveBooksRegime(ctx, legalEntityId, input.toDate);
+    if (isInternationalRegime(eff.regime)) {
+      throw new DomainError('INVALID', 422, 'Statement line drilldown is currently supported for Vietnam TT133 and TT99 statements only');
+    }
     const spans = [
       { from: input.fromDate, to: input.toDate },
       ...(compareToDate !== null ? [{ from: compareFromDate ?? compareToDate, to: compareToDate }] : []),

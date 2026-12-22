@@ -1352,19 +1352,36 @@ function allocateCashWeights(
     return result;
   }
 
-  const sorted = [...weights.entries()].sort((a, b) => b[1].comparedTo(a[1]));
-  let allocated = money(0);
-  for (let i = 0; i < sorted.length; i++) {
-    const pair = sorted[i];
-    if (!pair) continue;
-    const [key, weight] = pair;
-    if (i === sorted.length - 1) {
-      result.set(key, signedAmount.minus(allocated));
-    } else {
-      const share = signedAmount.times(weight).dividedBy(totalWeight).toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
-      allocated = allocated.plus(share);
-      result.set(key, share);
-    }
+  // Largest-remainder (Hamilton) allocation in integer minor units so the allocated shares
+  // always sum to signedAmount exactly and never flip sign on sub-cent multi-way splits.
+  const sign = signedAmount.greaterThan(0) ? 1 : -1;
+  const absAmount = signedAmount.abs();
+  const effScale = Math.max(scale, absAmount.decimalPlaces());
+  const factor = new Decimal(10).pow(effScale);
+  const totalUnits = absAmount.times(factor);
+  const sorted = [...weights.entries()].sort((a, b) => b[1].comparedTo(a[1]) || a[0].localeCompare(b[0]));
+
+  const items = sorted.map(([key, weight]) => {
+    const exactUnits = totalUnits.times(weight).dividedBy(totalWeight);
+    const floorUnits = exactUnits.floor();
+    const remainder = exactUnits.minus(floorUnits);
+    return { key, weight, units: floorUnits, remainder };
+  });
+
+  const sumFloor = items.reduce((sum, item) => sum.plus(item.units), money(0));
+  let leftover = totalUnits.minus(sumFloor).toNumber();
+  const byRemainder = [...items].sort(
+    (a, b) => b.remainder.comparedTo(a.remainder) || b.weight.comparedTo(a.weight) || a.key.localeCompare(b.key),
+  );
+  for (let i = 0; i < byRemainder.length && leftover > 0; i++) {
+    const item = byRemainder[i];
+    if (!item) continue;
+    item.units = item.units.plus(1);
+    leftover -= 1;
+  }
+
+  for (const item of items) {
+    result.set(item.key, item.units.dividedBy(factor).times(sign));
   }
   return result;
 }
@@ -1375,6 +1392,13 @@ function createCashClassifier(regime: InternationalAccountingRegime) {
   const investmentPrefixes = roleCodes(regime, ['short_term_investments']);
   const borrowingPrefixes = roleCodes(regime, ['short_term_loans', 'long_term_loans']);
   const customerPrefixes = roleCodes(regime, ['accounts_receivable', 'operating_revenue', 'sales_deductions', 'unearned_revenue']);
+  const inventoryPrefixes = roleCodes(regime, [
+    'inventory_merchandise',
+    'inventory_raw_materials',
+    'inventory_wip',
+    'inventory_finished_goods',
+  ]);
+  const cogsCode = accountFor(regime, 'cost_of_goods_sold');
   const supplierPrefixes = roleCodes(regime, [
     'accounts_payable',
     'accrued_expenses',
@@ -1404,6 +1428,8 @@ function createCashClassifier(regime: InternationalAccountingRegime) {
   const currentYearEarningsCode = accountFor(regime, 'current_year_earnings');
 
   const isCashAccount = (code: string): boolean => matchesAnyPrefix(code, cashPrefixes);
+  const isCogsAccount = (code: string): boolean => code.startsWith(cogsCode);
+  const isInventoryAccount = (code: string): boolean => matchesAnyPrefix(code, inventoryPrefixes);
   const isRealizedFxAccount = (code: string): boolean =>
     code.startsWith(fxGainCode) || code.startsWith(fxLossCode);
   const isAnyFxAccount = (code: string): boolean =>
@@ -1431,7 +1457,14 @@ function createCashClassifier(regime: InternationalAccountingRegime) {
 
     // Investing and financing rules come first so tax/disposal lines paired with fixed assets stay in investing.
     if (isInflow) {
-      if (accountCode.startsWith(ownerEquityCode) || /^30[1-9]/.test(accountCode)) return 'fin_proceeds_equity';
+      if (
+        accountCode.startsWith(ownerEquityCode) ||
+        (accountCode.startsWith('3') &&
+          !accountCode.startsWith(retainedEarningsCode) &&
+          !accountCode.startsWith(currentYearEarningsCode))
+      ) {
+        return 'fin_proceeds_equity';
+      }
       if (matchesAnyPrefix(accountCode, borrowingPrefixes)) return 'fin_proceeds_borrowings';
       if (matchesAnyPrefix(accountCode, ppePrefixes)) return 'inv_proceeds_ppe_intangibles';
       if ((accountCode.startsWith(otherIncomeCode) || accountCode.startsWith(vatOutputCode)) && flags.hasPpe) {
@@ -1439,13 +1472,13 @@ function createCashClassifier(regime: InternationalAccountingRegime) {
       }
       if (matchesAnyPrefix(accountCode, investmentPrefixes)) return 'inv_proceeds_investments';
     } else {
-      if (accountCode.startsWith(ownerEquityCode) || /^30[1-9]/.test(accountCode) || accountCode.startsWith('34')) {
-        return 'fin_repayment_equity';
-      }
-      if (matchesAnyPrefix(accountCode, borrowingPrefixes)) return 'fin_repayment_borrowings';
       if (accountCode.startsWith(retainedEarningsCode) || accountCode.startsWith(currentYearEarningsCode)) {
         return 'fin_dividends_paid';
       }
+      if (accountCode.startsWith('3')) {
+        return 'fin_repayment_equity';
+      }
+      if (matchesAnyPrefix(accountCode, borrowingPrefixes)) return 'fin_repayment_borrowings';
       if (matchesAnyPrefix(accountCode, ppePrefixes)) return 'inv_purchase_ppe_intangibles';
       if (accountCode.startsWith(vatInputCode) && flags.hasPpe) return 'inv_purchase_ppe_intangibles';
       if (matchesAnyPrefix(accountCode, investmentPrefixes)) return 'inv_purchase_investments';
@@ -1469,7 +1502,7 @@ function createCashClassifier(regime: InternationalAccountingRegime) {
     return isInflow ? 'op_other_receipts' : 'op_other_payments';
   };
 
-  return { isCashAccount, isRealizedFxAccount, computeEntryFlags, classify };
+  return { isCashAccount, isCogsAccount, isInventoryAccount, isRealizedFxAccount, computeEntryFlags, classify };
 }
 
 /**
@@ -1491,7 +1524,8 @@ export function buildInternationalCashFlowDirect(
   const currency = normalizeCurrency(options.currency);
   const scale = minorUnits(currency);
   const labels = INTL_STATEMENT_LABELS[regime].cashFlowDirect;
-  const { isCashAccount, isRealizedFxAccount, computeEntryFlags, classify } = createCashClassifier(regime);
+  const { isCashAccount, isCogsAccount, isInventoryAccount, isRealizedFxAccount, computeEntryFlags, classify } =
+    createCashClassifier(regime);
 
   const buckets = new Map<CashFlowBucketKey, DecimalValue>();
   const addBucket = (key: CashFlowBucketKey, delta: DecimalValue): void => {
@@ -1535,7 +1569,64 @@ export function buildInternationalCashFlowDirect(
       continue;
     }
 
-    const flags = computeEntryFlags(entryAccounts);
+    // Net non-cash COGS/inventory pairs (e.g. Dr 5000 / Cr 1200 in combined cash-sale+COGS vouchers,
+    // or Dr 1200 / Cr 5000 in cash sales-return vouchers) before computing cash flow weights so
+    // non-cash inventory reductions never distort customer receipt vs supplier payment weights.
+    const nonCashNets = nonCash.map((line) => ({
+      accountCode: line.accountCode,
+      netCredit: line.origCredit.minus(line.origDebit),
+    }));
+    let cogsDebit = money(0);
+    let invCredit = money(0);
+    let cogsCredit = money(0);
+    let invDebit = money(0);
+    for (const item of nonCashNets) {
+      if (isCogsAccount(item.accountCode)) {
+        if (item.netCredit.lessThan(0)) cogsDebit = cogsDebit.plus(item.netCredit.negated());
+        else if (item.netCredit.greaterThan(0)) cogsCredit = cogsCredit.plus(item.netCredit);
+      } else if (isInventoryAccount(item.accountCode)) {
+        if (item.netCredit.greaterThan(0)) invCredit = invCredit.plus(item.netCredit);
+        else if (item.netCredit.lessThan(0)) invDebit = invDebit.plus(item.netCredit.negated());
+      }
+    }
+    const saleCogsOffset = Decimal.min(cogsDebit, invCredit);
+    if (saleCogsOffset.greaterThan(0)) {
+      let remCogs = saleCogsOffset;
+      let remInv = saleCogsOffset;
+      for (const item of nonCashNets) {
+        if (remCogs.greaterThan(0) && isCogsAccount(item.accountCode) && item.netCredit.lessThan(0)) {
+          const take = Decimal.min(remCogs, item.netCredit.negated());
+          item.netCredit = item.netCredit.plus(take);
+          remCogs = remCogs.minus(take);
+        } else if (remInv.greaterThan(0) && isInventoryAccount(item.accountCode) && item.netCredit.greaterThan(0)) {
+          const take = Decimal.min(remInv, item.netCredit);
+          item.netCredit = item.netCredit.minus(take);
+          remInv = remInv.minus(take);
+        }
+      }
+    }
+    const returnCogsOffset = Decimal.min(cogsCredit, invDebit);
+    if (returnCogsOffset.greaterThan(0)) {
+      let remCogs = returnCogsOffset;
+      let remInv = returnCogsOffset;
+      for (const item of nonCashNets) {
+        if (remCogs.greaterThan(0) && isCogsAccount(item.accountCode) && item.netCredit.greaterThan(0)) {
+          const take = Decimal.min(remCogs, item.netCredit);
+          item.netCredit = item.netCredit.minus(take);
+          remCogs = remCogs.minus(take);
+        } else if (remInv.greaterThan(0) && isInventoryAccount(item.accountCode) && item.netCredit.lessThan(0)) {
+          const take = Decimal.min(remInv, item.netCredit.negated());
+          item.netCredit = item.netCredit.plus(take);
+          remInv = remInv.minus(take);
+        }
+      }
+    }
+
+    const activeAccounts = new Set<string>();
+    for (const item of nonCashNets) {
+      if (!item.netCredit.isZero()) activeAccounts.add(item.accountCode);
+    }
+    const flags = computeEntryFlags(activeAccounts.size > 0 ? activeAccounts : entryAccounts);
     const creditWeights = new Map<CashFlowBucketKey, DecimalValue>();
     const debitWeights = new Map<CashFlowBucketKey, DecimalValue>();
     let totalNonCashCredit = money(0);
@@ -1543,8 +1634,8 @@ export function buildInternationalCashFlowDirect(
     const deferredFxCredits: DecimalValue[] = [];
     const deferredFxDebits: DecimalValue[] = [];
 
-    for (const line of nonCash) {
-      const netCredit = line.origCredit.minus(line.origDebit);
+    for (const line of nonCashNets) {
+      const netCredit = line.netCredit;
       if (netCredit.greaterThan(0)) {
         if (!flags.allNonCashAreFx && isRealizedFxAccount(line.accountCode)) {
           deferredFxCredits.push(netCredit);

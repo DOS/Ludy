@@ -120,6 +120,8 @@ export interface CustomerBounds {
   customers?: number;
   documents?: number;
   seen?: { documents: number };
+  // Optional regime-specific receivable account prefix (defaults to Vietnam TT133/TT99 RECEIVABLE_ACCOUNT '131').
+  accountPrefix?: string;
 }
 
 // The customers of one legal entity with a positive balance on 131, their sales invoices laid under it (domain/payment-reminder.ts),
@@ -136,7 +138,7 @@ export async function loadCustomers(ctx: QueryContext, entity: string, today: st
     .select(sql<string>`sum(l.debit - l.credit)`.as('balance'))
     .where('l.org_id', '=', ctx.orgId)
     .where('l.legal_entity_id', '=', entity)
-    .where(prefixConditionSql(sql.ref('l.account_code'), RECEIVABLE_ACCOUNT))
+    .where(prefixConditionSql(sql.ref('l.account_code'), bounds?.accountPrefix ?? RECEIVABLE_ACCOUNT))
     .groupBy(kept)
     .having(sql<boolean>`sum(l.debit - l.credit) > 0`);
   if (bounds?.entriesTo !== undefined) {

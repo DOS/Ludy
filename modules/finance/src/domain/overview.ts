@@ -4,7 +4,28 @@
 // entity and dates. The comparison is like with like (see overviewPeriods), and the balance cards the same balance at that period's last day.
 // Money is decimal strings and decimal.js throughout.
 import { money, type DecimalValue } from '@ludy/l10n-vn';
-import { OVERVIEW_EXPENSE_GROUPS, OVERVIEW_MONTHS, fiscalYearBounds, fiscalYearOfDate, type FinanceOverview, type OverviewComparison, type OverviewExpense, type OverviewFigure, type OverviewMonth, type OverviewRange } from '@ludy/kernel-contract';
+import {
+  OVERVIEW_EXPENSE_GROUPS,
+  OVERVIEW_MONTHS,
+  fiscalYearBounds,
+  fiscalYearOfDate,
+  isInternationalRegime,
+  type AccountingRegime,
+  type FinanceOverview,
+  type InternationalAccountingRegime,
+  type OverviewComparison,
+  type OverviewExpense,
+  type OverviewFigure,
+  type OverviewMonth,
+  type OverviewRange,
+} from '@ludy/kernel-contract';
+import { accountFor } from './account-map.ts';
+import {
+  buildInternationalBalanceSheet,
+  buildInternationalIncomeStatement,
+  trialBalanceFromEntries,
+  type IntlReportLine,
+} from './intl-reports.ts';
 import { canonical } from './money.ts';
 import { buildB01, buildB02, type Report, type ReportEntry } from './tt133-reports.ts';
 import { B01_ROLES, B02_ROLES, b01For, b02LinesFor, type StatementsRegime } from './tt99-reports.ts';
@@ -159,17 +180,147 @@ export interface OverviewSource {
   monthly: Array<{ month: string; from: string; to: string; entries: ReportEntry[] }>;
   empty: boolean;
   // The chart the income statement is read under (the entity's books on the period's last day); TT133 when left out.
-  regime?: StatementsRegime;
+  regime?: AccountingRegime;
   // True when the period, the comparison period or the six-month chart spans a change of chart of accounts (#5214).
   mixedCharts?: boolean;
   // The organization's book currency (defaults to 'VND').
   bookCurrency?: string;
 }
 
+function intlExpenseMix(
+  regime: InternationalAccountingRegime,
+  now: ReadonlyArray<ReportEntry>,
+  before: ReadonlyArray<ReportEntry>,
+): OverviewExpense[] {
+  const prefixMap: Record<(typeof OVERVIEW_EXPENSE_GROUPS)[number], readonly string[]> = {
+    '632': [accountFor(regime, 'cost_of_goods_sold')],
+    '641': [accountFor(regime, 'selling_expense')],
+    '642': [accountFor(regime, 'admin_expense'), accountFor(regime, 'operating_expense')],
+    '635': [accountFor(regime, 'finance_expense'), accountFor(regime, 'fx_loss')],
+    '811': [accountFor(regime, 'other_expense')],
+  };
+  const sumPrefixes = (entries: ReadonlyArray<ReportEntry>, prefixes: readonly string[]): DecimalValue => {
+    let net = money(0);
+    for (const entry of entries) {
+      for (const l of entry.lines) {
+        if (prefixes.some((p) => l.accountCode.startsWith(p))) {
+          net = net.plus(money(l.debit)).minus(money(l.credit));
+        }
+      }
+    }
+    return net;
+  };
+  const rows = OVERVIEW_EXPENSE_GROUPS.map((group) => ({
+    group,
+    amount: sumPrefixes(now, prefixMap[group]),
+    previous: sumPrefixes(before, prefixMap[group]),
+  })).filter((r) => !r.amount.isZero() || !r.previous.isZero());
+  const total = rows.reduce((sum, r) => (r.amount.greaterThan(0) ? sum.plus(r.amount) : sum), money(0));
+  return rows
+    .map((r) => ({
+      group: r.group,
+      amount: canonical(r.amount),
+      previous: canonical(r.previous),
+      percent: total.isZero() || !r.amount.greaterThan(0) ? '0.0' : r.amount.dividedBy(total).times(100).toFixed(1),
+    }))
+    .sort((a, b) => money(b.amount).comparedTo(money(a.amount)));
+}
+
+function intlLineAmount(lines: ReadonlyArray<IntlReportLine>, key: string): string {
+  return lines.find((l) => l.key === key)?.amount ?? '0';
+}
+
 export function buildOverview(source: OverviewSource): FinanceOverview {
   const { periods, legalEntityId } = source;
   const bookCurrency = source.bookCurrency ?? 'VND';
   const regime = source.regime ?? 'tt133';
+  const inPeriod = (entries: ReportEntry[], from: string, to: string) => entries.filter((e) => e.entryDate >= from && e.entryDate <= to);
+
+  if (isInternationalRegime(regime)) {
+    const closingCode = accountFor(regime, 'pnl_summary');
+    const bsNow = buildInternationalBalanceSheet(
+      regime,
+      trialBalanceFromEntries(source.balancesNow, { legalEntityId, asOf: periods.to, bookCurrency }),
+      { currency: bookCurrency },
+    );
+    const bsBefore = buildInternationalBalanceSheet(
+      regime,
+      trialBalanceFromEntries(source.balancesBefore, { legalEntityId, asOf: periods.previousTo, bookCurrency }),
+      { currency: bookCurrency },
+    );
+    const isNow = buildInternationalIncomeStatement(
+      regime,
+      trialBalanceFromEntries(source.resultsNow, {
+        legalEntityId,
+        from: periods.from,
+        to: periods.to,
+        bookCurrency,
+        excludeAccountPrefixes: [closingCode],
+      }),
+      { currency: bookCurrency },
+    );
+    const isBefore = buildInternationalIncomeStatement(
+      regime,
+      trialBalanceFromEntries(source.resultsBefore, {
+        legalEntityId,
+        from: periods.previousFrom,
+        to: periods.previousTo,
+        bookCurrency,
+        excludeAccountPrefixes: [closingCode],
+      }),
+      { currency: bookCurrency },
+    );
+    return {
+      range: source.range,
+      ...periods,
+      empty: source.empty,
+      mixedCharts: source.mixedCharts ?? false,
+      cash: overviewFigure(
+        intlLineAmount(bsNow.currentAssets.lines, 'cash_and_equivalents'),
+        intlLineAmount(bsBefore.currentAssets.lines, 'cash_and_equivalents'),
+      ),
+      profit: overviewFigure(isNow.profitBeforeTax, isBefore.profitBeforeTax),
+      receivables: overviewFigure(
+        intlLineAmount(bsNow.currentAssets.lines, 'accounts_receivable'),
+        intlLineAmount(bsBefore.currentAssets.lines, 'accounts_receivable'),
+      ),
+      payables: overviewFigure(
+        intlLineAmount(bsNow.currentLiabilities.lines, 'accounts_payable'),
+        intlLineAmount(bsBefore.currentLiabilities.lines, 'accounts_payable'),
+      ),
+      months: source.monthly.map((m) => {
+        const mIs = buildInternationalIncomeStatement(
+          regime,
+          trialBalanceFromEntries(inPeriod(m.entries, m.from, m.to), {
+            legalEntityId,
+            from: m.from,
+            to: m.to,
+            bookCurrency,
+            excludeAccountPrefixes: [closingCode],
+          }),
+          { currency: bookCurrency },
+        );
+        const rev = money(mIs.netRevenue)
+          .plus(money(mIs.financeIncome))
+          .plus(money(mIs.fxGain))
+          .plus(money(mIs.otherIncome));
+        const prof = money(mIs.profitBeforeTax);
+        return {
+          month: m.month,
+          revenue: canonical(rev),
+          costs: canonical(rev.minus(prof)),
+          profit: canonical(prof),
+        };
+      }),
+      expenses: intlExpenseMix(
+        regime,
+        inPeriod(source.resultsNow, periods.from, periods.to),
+        inPeriod(source.resultsBefore, periods.previousFrom, periods.previousTo),
+      ),
+      unmapped: isNow.unmapped.length,
+    };
+  }
+
   const defs = b02LinesFor(regime);
   const roles = B02_ROLES[regime];
   const setup = b01For(regime);
@@ -181,7 +332,6 @@ export function buildOverview(source: OverviewSource): FinanceOverview {
   const b01Before = buildB01(source.balancesBefore, legalEntityId, periods.previousTo, bookCurrency, setup);
   const b02Now = buildB02(source.resultsNow, legalEntityId, periods.from, periods.to, bookCurrency, defs);
   const b02Before = buildB02(source.resultsBefore, legalEntityId, periods.previousFrom, periods.previousTo, bookCurrency, defs);
-  const inPeriod = (entries: ReportEntry[], from: string, to: string) => entries.filter((e) => e.entryDate >= from && e.entryDate <= to);
   return {
     range: source.range,
     ...periods,

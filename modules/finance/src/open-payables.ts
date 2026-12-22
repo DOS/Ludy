@@ -13,7 +13,13 @@ import { bookCurrency } from './payment-reminders.ts';
 
 // Who the entity owes on 331 as of `today`: the credit minus the debit per supplier (a party and the parties marked as its duplicates are one), positive balances only, the largest first, at most `limit`.
 // Lines that name no party are not here: see partylessPayables.
-export async function payableParties(ctx: QueryContext, entity: string, today: string, limit: number): Promise<Array<{ partyId: string; balance: string }>> {
+export async function payableParties(
+  ctx: QueryContext,
+  entity: string,
+  today: string,
+  limit: number,
+  accountPrefix: string = PAYABLE_ACCOUNT,
+): Promise<Array<{ partyId: string; balance: string }>> {
   const kept = sql<string>`coalesce(x.duplicate_of, x.id)`;
   const rows = await ctx.trx
     .selectFrom('ludy_finance.journal_line as l')
@@ -23,7 +29,7 @@ export async function payableParties(ctx: QueryContext, entity: string, today: s
     .select(sql<string>`sum(l.credit - l.debit)`.as('balance'))
     .where('l.org_id', '=', ctx.orgId)
     .where('l.legal_entity_id', '=', entity)
-    .where(prefixConditionSql(sql.ref('l.account_code'), PAYABLE_ACCOUNT))
+    .where(prefixConditionSql(sql.ref('l.account_code'), accountPrefix))
     .where('j.entry_date', '<=', today)
     .groupBy(kept)
     .having(sql<boolean>`sum(l.credit - l.debit) > 0`)
@@ -36,14 +42,19 @@ export async function payableParties(ctx: QueryContext, entity: string, today: s
 
 // The 331 lines that name no party (a manual journal), netted: credit minus debit, a decimal string that may be negative. A credit is a debt no invoice can cover (counted on day 0); a debit is a payment
 // already made (the cash has left), so it lowers what is owed to the suppliers, the largest first (the books do not say which one it paid).
-export async function partylessPayables(ctx: QueryContext, entity: string, today: string): Promise<string> {
+export async function partylessPayables(
+  ctx: QueryContext,
+  entity: string,
+  today: string,
+  accountPrefix: string = PAYABLE_ACCOUNT,
+): Promise<string> {
   const row = await ctx.trx
     .selectFrom('ludy_finance.journal_line as l')
     .innerJoin('ludy_finance.journal_entry as j', (join) => join.onRef('j.org_id', '=', 'l.org_id').onRef('j.id', '=', 'l.entry_id'))
     .select(sql<string | null>`sum(l.credit - l.debit)`.as('balance'))
     .where('l.org_id', '=', ctx.orgId)
     .where('l.legal_entity_id', '=', entity)
-    .where(prefixConditionSql(sql.ref('l.account_code'), PAYABLE_ACCOUNT))
+    .where(prefixConditionSql(sql.ref('l.account_code'), accountPrefix))
     .where('l.party_id', 'is', null)
     .where('j.entry_date', '<=', today)
     .executeTakeFirst();
