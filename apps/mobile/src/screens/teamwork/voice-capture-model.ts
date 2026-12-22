@@ -1,0 +1,1567 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Pure TypeScript, zero-dependency offline VI/EN voice transcript parser, Web Speech adapter,
+// clipboard paste helper, validation, and LudyClient RPC wrappers for Mobile Voice Quick Capture
+// (Wave 37B Slice 1, issue #11748). Hermes-safe (no Unicode property escapes or regex lookbehinds).
+
+import type { LudyClient } from '@ludy/client';
+import type { MessageKey } from '../../i18n.ts';
+import { readErrorCodeAndStatus } from '../approvals/model.ts';
+import type { CachedTodoPriority } from './cache.ts';
+import {
+  DEFAULT_TEAMWORK_TIME_ZONE,
+  addLocalDays,
+  canUseTeamwork,
+  classifyTeamworkError,
+  nextMondayFrom,
+  type TeamworkActionOutcome,
+} from './model.ts';
+import { MAX_OFFLINE_CAPTURE_BODY_LEN, MAX_OFFLINE_NOTE_TITLE_LEN } from './offline-queue.ts';
+import { validateDueDateYmd } from './task-detail-model.ts';
+
+export const VOICE_TRANSCRIPT_MAX = 2000;
+export const VOICE_TITLE_MAX = 300;
+export const VOICE_NOTE_TITLE_MAX = MAX_OFFLINE_NOTE_TITLE_LEN;
+export const VOICE_DESCRIPTION_MAX = 2000;
+export const VOICE_CHECKLIST_MAX = 20;
+export const VOICE_CHECKLIST_ITEM_MAX = 200;
+
+export type VoiceCaptureTarget = 'todo' | 'project_task' | 'note';
+export type VoiceCaptureProjectPriority = 'urgent' | 'high' | 'medium' | 'low' | 'none';
+export type VoiceCaptureSpeechLocale = 'vi-VN' | 'en-US';
+export type VoiceCaptureSpeechState =
+  | 'idle'
+  | 'listening'
+  | 'unsupported'
+  | 'permission_denied'
+  | 'no_speech'
+  | 'network'
+  | 'error';
+
+export interface VoiceCaptureCandidate {
+  id: string;
+  name: string;
+}
+
+export type VoiceCaptureContextApiResult = Awaited<
+  ReturnType<LudyClient['projects']['voiceCapture']['context']>
+>;
+export type VoiceCaptureStructureApiResult = Awaited<
+  ReturnType<LudyClient['projects']['voiceCapture']['structure']>
+>;
+export type VoiceCaptureAiState = VoiceCaptureStructureApiResult['aiState'];
+
+export interface VoiceCaptureClient {
+  projects: Pick<LudyClient['projects'], 'createTask'> & {
+    voiceCapture: Pick<LudyClient['projects']['voiceCapture'], 'context' | 'structure'>;
+  };
+  tasks: Pick<LudyClient['tasks'], 'create'>;
+  notes: {
+    todos: Pick<LudyClient['notes']['todos'], 'create'>;
+  };
+}
+
+export interface VoiceCaptureParsedDraft {
+  transcript: string;
+  title: string;
+  description: string;
+  dueOn: string | null;
+  dueTime: string | null;
+  todoPriority: CachedTodoPriority;
+  projectPriority: VoiceCaptureProjectPriority;
+  hasExplicitPriority: boolean;
+  checklist: string[];
+  suggestedTarget: VoiceCaptureTarget;
+  matchedProjectId: string | null;
+  matchedListId: string | null;
+}
+
+export interface VoiceCaptureConfirmDraft {
+  target: VoiceCaptureTarget;
+  title: string;
+  description: string;
+  dueOn: string | null;
+  dueTime: string | null;
+  todoPriority: CachedTodoPriority;
+  projectPriority: VoiceCaptureProjectPriority;
+  projectId: string | null;
+  listId: string | null;
+  checklist: string[];
+}
+
+export type VoiceCaptureValidationResult =
+  | { ok: true; draft: VoiceCaptureConfirmDraft }
+  | {
+      ok: false;
+      reason:
+        | 'empty_title'
+        | 'title_too_long'
+        | 'body_too_long'
+        | 'control_chars'
+        | 'project_required'
+        | 'invalid_due_date'
+        | 'checklist_too_long'
+        | 'checklist_max_steps';
+      max?: number;
+    };
+
+export interface VoiceCaptureSpeechTranscriptUpdate {
+  finalTranscript: string;
+  interimTranscript: string;
+  combinedTranscript: string;
+}
+
+interface SpeechRecognitionAlternativeLike {
+  readonly transcript: string;
+}
+
+interface SpeechRecognitionResultLike {
+  readonly isFinal: boolean;
+  readonly length: number;
+  readonly [index: number]: SpeechRecognitionAlternativeLike | undefined;
+}
+
+interface SpeechRecognitionResultListLike {
+  readonly length: number;
+  readonly [index: number]: SpeechRecognitionResultLike | undefined;
+}
+
+interface SpeechRecognitionEventLike {
+  readonly resultIndex?: number | undefined;
+  readonly results: SpeechRecognitionResultListLike;
+}
+
+interface SpeechRecognitionErrorEventLike {
+  readonly error?: string | undefined;
+  readonly message?: string | undefined;
+}
+
+export interface WebSpeechRecognitionLike {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  maxAlternatives?: number | undefined;
+  onstart: (() => void) | null;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+}
+
+type WebSpeechRecognitionCtor = new () => WebSpeechRecognitionLike;
+
+export interface WebSpeechSession {
+  readonly isSupported: boolean;
+  start: (seedTranscript?: string) => boolean;
+  stop: () => void;
+  abort: () => void;
+  dispose: () => void;
+}
+
+const YMD_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const TIME_HM_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+const EM_OR_EN_DASH_RE = /[\u2013\u2014]/g;
+const COMBINING_MARKS_RE = /[\u0300-\u036f]/g;
+
+export function canUseVoiceCapture(role: string | null | undefined): boolean {
+  return canUseTeamwork(role);
+}
+
+export function todoPriorityToProjectPriority(
+  priority: CachedTodoPriority,
+  explicit = true,
+): VoiceCaptureProjectPriority {
+  if (priority === 1) return 'urgent';
+  if (priority === 2) return 'high';
+  if (priority === 3) return 'medium';
+  return explicit ? 'low' : 'none';
+}
+
+export function projectPriorityToTodoPriority(
+  priority: VoiceCaptureProjectPriority | null | undefined,
+): CachedTodoPriority {
+  if (priority === 'urgent') return 1;
+  if (priority === 'high') return 2;
+  if (priority === 'medium') return 3;
+  return 4;
+}
+
+export function voiceAiStateHintKey(aiState: VoiceCaptureAiState): MessageKey | null {
+  switch (aiState) {
+    case 'used':
+      return 'teamwork.voice.taintedNotice';
+    case 'off':
+      return 'teamwork.voice.aiStateOff';
+    case 'paused':
+      return 'teamwork.voice.aiStatePaused';
+    case 'forbidden':
+      return 'teamwork.voice.aiStateForbidden';
+    case 'budget':
+      return 'teamwork.voice.aiStateBudget';
+    case 'busy':
+      return 'teamwork.voice.aiStateBusy';
+    case 'refused':
+      return 'teamwork.voice.aiStateRefused';
+    case 'unavailable':
+      return 'teamwork.voice.aiStateUnavailable';
+    default:
+      return null;
+  }
+}
+
+function hasDisallowedControlChar(raw: string, allowNewlines: boolean): boolean {
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (allowNewlines && (code === 0x0a || code === 0x0d || code === 0x09)) continue;
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function stripControlChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (
+      (code >= 0 && code <= 8) ||
+      code === 11 ||
+      code === 12 ||
+      (code >= 14 && code <= 31) ||
+      code === 127
+    ) {
+      out += ' ';
+    } else {
+      out += raw[i] ?? '';
+    }
+  }
+  return out;
+}
+
+/** Hermes-safe Vietnamese diacritic folding (no Unicode property escapes). */
+export function foldViAscii(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(COMBINING_MARKS_RE, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase();
+}
+
+function isAsciiAlphaNum(ch: string): boolean {
+  if (!ch) return false;
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122)
+  );
+}
+
+function normalizeLookupText(text: string): string {
+  const folded = foldViAscii(text);
+  let out = '';
+  let prevSpace = true;
+  for (let i = 0; i < folded.length; i += 1) {
+    const ch = folded[i] ?? '';
+    if (isAsciiAlphaNum(ch)) {
+      out += ch;
+      prevSpace = false;
+    } else if (!prevSpace) {
+      out += ' ';
+      prevSpace = true;
+    }
+  }
+  return out.trim();
+}
+
+function cleanFragment(raw: string, maxLen: number): string {
+  return stripControlChars(raw)
+    .replace(EM_OR_EN_DASH_RE, '-')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s,.;:!*•-]+/, '')
+    .replace(/[\s,.;:-]+$/, '')
+    .trim()
+    .slice(0, maxLen)
+    .trim();
+}
+
+function normalizeTranscript(raw: string): string {
+  return stripControlChars(raw.normalize('NFC').replace(/\r\n?/g, '\n'))
+    .replace(EM_OR_EN_DASH_RE, '-')
+    .trim()
+    .slice(0, VOICE_TRANSCRIPT_MAX)
+    .trim();
+}
+
+/**
+ * Builds an index mapping from folded ASCII string back to original UTF-16 indices so
+ * matches on folded Vietnamese text can cleanly slice/remove spans in the original text.
+ */
+function foldWithIndexMap(original: string): { folded: string; map: number[] } {
+  let folded = '';
+  const map: number[] = [];
+  for (let i = 0; i < original.length; i += 1) {
+    const ch = original[i] ?? '';
+    const f = foldViAscii(ch);
+    for (let j = 0; j < f.length; j += 1) {
+      folded += f[j] ?? '';
+      map.push(i);
+    }
+  }
+  return { folded, map };
+}
+
+function removeFoldedSpan(
+  original: string,
+  map: readonly number[],
+  foldedStart: number,
+  foldedEnd: number,
+): string {
+  if (foldedStart < 0 || foldedEnd <= foldedStart || foldedStart >= map.length) {
+    return original;
+  }
+  const origStart = map[foldedStart] ?? 0;
+  const origEnd = foldedEnd < map.length ? (map[foldedEnd] ?? original.length) : original.length;
+  const before = original.slice(0, origStart);
+  const after = original.slice(origEnd);
+  return `${before} ${after}`.replace(/\s+/g, ' ').trim();
+}
+
+function isWordBoundaryAt(text: string, index: number): boolean {
+  if (index <= 0 || index >= text.length) return true;
+  return !isAsciiAlphaNum(text[index - 1] ?? '') || !isAsciiAlphaNum(text[index] ?? '');
+}
+
+function dedupeChecklist(items: readonly string[], stripMarker: boolean): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of items) {
+    let text = raw.trim();
+    if (stripMarker) {
+      text = text.replace(/^(?:\[\s?[xX]?\s?\]\s*|[-*•]\s+|\d+[.)]\s+)/, '');
+      const foldedLead = foldViAscii(text);
+      const stepLead = /^(?:buoc|step)\s*\d+\s*[:.)-]?\s+/.exec(foldedLead);
+      if (stepLead) {
+        const { map } = foldWithIndexMap(text);
+        const cutAt = map[stepLead[0].length] ?? text.length;
+        text = text.slice(cutAt);
+      }
+    }
+    const cleaned = cleanFragment(text, VOICE_CHECKLIST_ITEM_MAX);
+    if (!cleaned) continue;
+    const key = cleaned.normalize('NFC').toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+    if (out.length >= VOICE_CHECKLIST_MAX) break;
+  }
+  return out;
+}
+
+/** Splits comma-separated checklist items without breaking numbers like 1,500. */
+function splitChecklistCommaOrAnd(body: string): string[] {
+  const parts: string[] = [];
+  let current = '';
+  const flush = () => {
+    const t = current.trim();
+    if (t) parts.push(t);
+    current = '';
+  };
+
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i] ?? '';
+    if (ch === ',') {
+      const prev = i > 0 ? (body[i - 1] ?? '') : '';
+      const next = i + 1 < body.length ? (body[i + 1] ?? '') : '';
+      const betweenDigits =
+        prev >= '0' && prev <= '9' && next >= '0' && next <= '9';
+      if (!betweenDigits) {
+        flush();
+        continue;
+      }
+    }
+    current += ch;
+  }
+  flush();
+
+  const expanded: string[] = [];
+  for (const part of parts) {
+    const { folded, map } = foldWithIndexMap(part);
+    const conjRe = /\s+(?:va|and)\s+/g;
+    let lastOrig = 0;
+    let match = conjRe.exec(folded);
+    while (match) {
+      const segEnd = map[match.index] ?? part.length;
+      const piece = part.slice(lastOrig, segEnd).trim();
+      if (piece) expanded.push(piece);
+      lastOrig = map[match.index + match[0].length] ?? part.length;
+      match = conjRe.exec(folded);
+    }
+    const tail = part.slice(lastOrig).trim();
+    if (tail) expanded.push(tail);
+  }
+  return expanded;
+}
+
+function splitSequentialSteps(body: string): string[] {
+  const { folded, map } = foldWithIndexMap(body);
+  const re = /(?:^|[\s,;.\n])(?:(?:buoc|step)\s*(\d+)\s*[:.)-]?|(\d+)\s*[.)])\s+/g;
+  const starts: Array<{ matchStartOrig: number; contentStartOrig: number }> = [];
+  let expected = 1;
+  let m = re.exec(folded);
+  while (m) {
+    const num = Number(m[1] ?? m[2]);
+    if (num === expected) {
+      const matchStartOrig = map[m.index] ?? 0;
+      const contentStartOrig = map[m.index + m[0].length] ?? body.length;
+      starts.push({ matchStartOrig, contentStartOrig });
+      expected += 1;
+    }
+    m = re.exec(folded);
+  }
+  if (starts.length < 2) return [];
+  const items: string[] = [];
+  for (let i = 0; i < starts.length; i += 1) {
+    const cur = starts[i]!;
+    const end = i + 1 < starts.length ? starts[i + 1]!.matchStartOrig : body.length;
+    const seg = body.slice(cur.contentStartOrig, end).trim();
+    if (seg) items.push(seg);
+  }
+  return dedupeChecklist(items, false);
+}
+
+function extractChecklistAndBody(transcript: string): {
+  header: string;
+  description: string;
+  checklist: string[];
+} {
+  // 1. Check explicit inline checklist introducer (VI or EN)
+  const { folded, map } = foldWithIndexMap(transcript);
+  const cueRe =
+    /(?:^|[\s,.;(\n])(?:bao gom cac buoc|gom cac buoc|bao gom|cac buoc|dau viec|danh sach kiem tra|checklist|subtasks|sub-tasks|action steps|steps)\s*(?:sau day|sau|below)?\s*([:,-])?\s*/g;
+  let cueMatch = cueRe.exec(folded);
+  while (cueMatch) {
+    const sep = cueMatch[1] ?? '';
+    const cueStartOrig = map[cueMatch.index] ?? 0;
+    const bodyStartOrig = map[cueMatch.index + cueMatch[0].length] ?? transcript.length;
+    const body = transcript.slice(bodyStartOrig).trim();
+    if (body) {
+      let extracted = splitSequentialSteps(body);
+      if (extracted.length === 0) {
+        const lines = body
+          .split('\n')
+          .map((l) => l.trim())
+          .filter((l) => l.length > 0);
+        if (lines.length >= 2) {
+          extracted = dedupeChecklist(lines, true);
+        } else if (body.includes(';')) {
+          extracted = dedupeChecklist(body.split(';'), true);
+        } else {
+          const commaAnd = splitChecklistCommaOrAnd(body);
+          if (commaAnd.length >= 2 || sep === ':') {
+            extracted = dedupeChecklist(commaAnd, true);
+          }
+        }
+      }
+      if (extracted.length > 0 && (sep === ':' || extracted.length >= 2)) {
+        const header = transcript.slice(0, cueStartOrig).trim();
+        return { header, description: '', checklist: extracted };
+      }
+    }
+    cueMatch = cueRe.exec(folded);
+  }
+
+  // 2. Check multiline bullet/numbered lines after first line
+  const lines = transcript
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+  if (lines.length >= 2) {
+    const rest = lines.slice(1);
+    const bulletCount = rest.filter((line) => {
+      if (/^(?:\[\s?[xX]?\s?\]\s*|[-*•]\s+|\d+[.)]\s+)/.test(line)) return true;
+      const f = foldViAscii(line);
+      return /^(?:buoc|step)\s*\d+/.test(f);
+    }).length;
+    if (bulletCount > 0 && bulletCount === rest.length) {
+      return {
+        header: lines[0] ?? '',
+        description: '',
+        checklist: dedupeChecklist(rest, true),
+      };
+    }
+    // Split mixed lines: bullet lines -> checklist, plain lines -> description
+    const plainLines: string[] = [];
+    const bulletLines: string[] = [];
+    for (const line of rest) {
+      const f = foldViAscii(line);
+      if (
+        /^(?:\[\s?[xX]?\s?\]\s*|[-*•]\s+|\d+[.)]\s+)/.test(line) ||
+        /^(?:buoc|step)\s*\d+/.test(f)
+      ) {
+        bulletLines.push(line);
+      } else {
+        plainLines.push(line);
+      }
+    }
+    if (bulletLines.length > 0) {
+      return {
+        header: lines[0] ?? '',
+        description: plainLines.join('\n').slice(0, VOICE_DESCRIPTION_MAX),
+        checklist: dedupeChecklist(bulletLines, true),
+      };
+    }
+    return {
+      header: lines[0] ?? '',
+      description: rest.join('\n').slice(0, VOICE_DESCRIPTION_MAX),
+      checklist: [],
+    };
+  }
+
+  // 3. Inline sequential numbered steps ("Title: 1. a 2. b")
+  const inlineSeq = splitSequentialSteps(transcript);
+  if (inlineSeq.length >= 2) {
+    const firstStepRe = /(?:^|[\s,;.\n])(?:(?:buoc|step)\s*1\b|1\s*[.)])\s+/;
+    const m = firstStepRe.exec(folded);
+    if (m && m.index > 0) {
+      const header = transcript.slice(0, map[m.index] ?? 0).trim();
+      if (header.length >= 3) {
+        return { header, description: '', checklist: inlineSeq };
+      }
+    }
+  }
+
+  return { header: transcript, description: '', checklist: [] };
+}
+
+function dayOfWeekUtc(ymd: string): number {
+  const m = YMD_RE.exec(ymd);
+  if (!m) return 1;
+  return new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))).getUTCDay();
+}
+
+function resolveNextWeekday(todayIso: string, targetDow: number, forceNextWeek: boolean): string {
+  const currentDow = dayOfWeekUtc(todayIso);
+  let delta = (targetDow - currentDow + 7) % 7;
+  if (delta === 0) delta = 7;
+  if (forceNextWeek && delta < 7) {
+    // When user explicitly says "thu 5 tuan sau" / "next thursday", advance to next week's occurrence
+    const daysToNextMonday = currentDow === 0 ? 1 : 8 - currentDow;
+    const offsetFromMon = targetDow === 0 ? 6 : targetDow - 1;
+    delta = daysToNextMonday + offsetFromMon;
+  }
+  return addLocalDays(todayIso, delta);
+}
+
+function parseDueDateAndTime(
+  text: string,
+  todayIso: string,
+): { dueOn: string | null; dueTime: string | null; cleanedText: string } {
+  let working = text;
+  let dueOn: string | null = null;
+  let dueTime: string | null = null;
+
+  // 1. Optional time extraction: "luc 14h30", "14h30", "9h", "09:30", "2:30 pm"
+  {
+    const { folded, map } = foldWithIndexMap(working);
+    const timePatterns: RegExp[] = [
+      /(?:^|[\s,])(?:luc\s+|at\s+)?([01]?\d|2[0-3])\s*:\s*([0-5]\d)\s*(am|pm)?(?=$|[\s,.;!?])/g,
+      /(?:^|[\s,])(?:luc\s+|at\s+)?([01]?\d|2[0-3])h([0-5]\d)?(?=$|[\s,.;!?])/g,
+      /(?:^|[\s,])(?:at\s+)([1-9]|1[0-2])\s*(am|pm)(?=$|[\s,.;!?])/g,
+    ];
+    for (const re of timePatterns) {
+      const m = re.exec(folded);
+      if (!m) continue;
+      let hour = Number(m[1]);
+      const minute = m[2] && /^\d+$/.test(m[2]) ? Number(m[2]) : 0;
+      const ampm = (m[3] ?? (m[2] === 'am' || m[2] === 'pm' ? m[2] : '')) || '';
+      if (ampm === 'pm' && hour < 12) hour += 12;
+      if (ampm === 'am' && hour === 12) hour = 0;
+      if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) {
+        dueTime = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+        const spanStart = m.index + (m[0].startsWith(' ') || m[0].startsWith(',') ? 1 : 0);
+        const candidate = removeFoldedSpan(working, map, spanStart, m.index + m[0].length);
+        if (cleanFragment(candidate, VOICE_TITLE_MAX).length > 0) {
+          working = candidate;
+        }
+        break;
+      }
+    }
+  }
+
+  // 2. Date extraction
+  const { folded, map } = foldWithIndexMap(working);
+
+  const tryApplyDate = (ymd: string | null, start: number, end: number): boolean => {
+    if (!ymd) return false;
+    const valid = validateDueDateYmd(ymd);
+    if (!valid.ok) return false;
+    dueOn = valid.ymd;
+    const candidate = removeFoldedSpan(working, map, start, end);
+    if (cleanFragment(candidate, VOICE_TITLE_MAX).length > 0) {
+      working = candidate;
+    }
+    return true;
+  };
+
+  // 2a. Explicit ISO YYYY-MM-DD
+  {
+    const isoRe = /(?:^|[\s,])(?:ngay\s+|han\s+|on\s+|by\s+)?(\d{4}-\d{2}-\d{2})(?=$|[\s,.;!?])/;
+    const m = isoRe.exec(folded);
+    if (m?.[1]) {
+      const offset = m[0].startsWith(' ') || m[0].startsWith(',') ? 1 : 0;
+      if (tryApplyDate(m[1], m.index + offset, m.index + m[0].length)) {
+        return { dueOn, dueTime, cleanedText: working };
+      }
+    }
+  }
+
+  // 2b. Explicit DD/MM/YYYY or DD/MM (VN convention)
+  {
+    const dmyRe =
+      /(?:^|[\s,])(?:ngay\s+|han\s+|truoc\s+|by\s+|on\s+)?([0-3]?\d)[/-]([01]?\d)(?:[/-](\d{4}))?(?=$|[\s,.;!?])/;
+    const m = dmyRe.exec(folded);
+    if (m?.[1] && m[2]) {
+      const dd = Number(m[1]);
+      const mm = Number(m[2]);
+      const todayYear = Number(todayIso.slice(0, 4)) || 2026;
+      const yyyy = m[3] ? Number(m[3]) : todayYear;
+      const candidateYmd = `${String(yyyy).padStart(4, '0')}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+      const offset = m[0].startsWith(' ') || m[0].startsWith(',') ? 1 : 0;
+      let resolved = candidateYmd;
+      if (!m[3] && validateDueDateYmd(candidateYmd).ok && candidateYmd < todayIso) {
+        const nextYearYmd = `${String(todayYear + 1).padStart(4, '0')}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+        if (validateDueDateYmd(nextYearYmd).ok) {
+          resolved = nextYearYmd;
+        }
+      }
+      if (tryApplyDate(resolved, m.index + offset, m.index + m[0].length)) {
+        return { dueOn, dueTime, cleanedText: working };
+      }
+    }
+  }
+
+  // 2c. Relative VI/EN keywords
+  const relativeMatchers: ReadonlyArray<{ re: RegExp; resolve: () => string }> = [
+    {
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:hom nay|today)(?=$|[\s,.;!?])/,
+      resolve: () => todayIso,
+    },
+    {
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:ngay mai|tomorrow)(?=$|[\s,.;!?])/,
+      resolve: () => addLocalDays(todayIso, 1),
+    },
+    {
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:ngay kia|ngay mot|day after tomorrow)(?=$|[\s,.;!?])/,
+      resolve: () => addLocalDays(todayIso, 2),
+    },
+    {
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:cuoi tuan|this weekend|weekend)(?=$|[\s,.;!?])/,
+      resolve: () => {
+        const dow = dayOfWeekUtc(todayIso);
+        if (dow === 6) return addLocalDays(todayIso, 1);
+        if (dow === 0) return todayIso;
+        return addLocalDays(todayIso, 6 - dow);
+      },
+    },
+    {
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:tuan sau|tuan toi|next week)(?=$|[\s,.;!?])/,
+      resolve: () => nextMondayFrom(todayIso),
+    },
+  ];
+  for (const item of relativeMatchers) {
+    const m = item.re.exec(folded);
+    if (!m) continue;
+    const offset = m[0].startsWith(' ') || m[0].startsWith(',') ? 1 : 0;
+    if (tryApplyDate(item.resolve(), m.index + offset, m.index + m[0].length)) {
+      return { dueOn, dueTime, cleanedText: working };
+    }
+  }
+
+  // 2d. Vietnamese weekdays: thu 2..thu 7, thu hai..bay, t2..t7, chu nhat, cn
+  {
+    const vnWeekdayMap: Record<string, number> = {
+      '2': 1,
+      hai: 1,
+      '3': 2,
+      ba: 2,
+      '4': 3,
+      tu: 3,
+      bon: 3,
+      '5': 4,
+      nam: 4,
+      '6': 5,
+      sau: 5,
+      '7': 6,
+      bay: 6,
+    };
+    const vnRe =
+      /(?:^|[\s,])(?:han\s+|truoc\s+|vao\s+)?(?:thu\s+(2|3|4|5|6|7|hai|ba|tu|bon|nam|sau|bay)|t([2-7])|(chu nhat|cn))(?:\s+(tuan sau|tuan toi|toi))?(?=$|[\s,.;!?])/;
+    const m = vnRe.exec(folded);
+    if (m) {
+      let targetDow: number | null = null;
+      if (m[1]) targetDow = vnWeekdayMap[m[1]] ?? null;
+      else if (m[2]) targetDow = vnWeekdayMap[m[2]] ?? null;
+      else if (m[3]) targetDow = 0;
+      if (targetDow !== null) {
+        const forceNextWeek = m[4] === 'tuan sau' || m[4] === 'tuan toi';
+        const offset = m[0].startsWith(' ') || m[0].startsWith(',') ? 1 : 0;
+        if (
+          tryApplyDate(
+            resolveNextWeekday(todayIso, targetDow, forceNextWeek),
+            m.index + offset,
+            m.index + m[0].length,
+          )
+        ) {
+          return { dueOn, dueTime, cleanedText: working };
+        }
+      }
+    }
+  }
+
+  // 2e. English weekdays: (next )?monday..sunday, mon..sun
+  {
+    const enWeekdayMap: Record<string, number> = {
+      monday: 1,
+      mon: 1,
+      tuesday: 2,
+      tue: 2,
+      tues: 2,
+      wednesday: 3,
+      wed: 3,
+      thursday: 4,
+      thu: 4,
+      thur: 4,
+      thurs: 4,
+      friday: 5,
+      fri: 5,
+      saturday: 6,
+      sat: 6,
+      sunday: 0,
+      sun: 0,
+    };
+    const enRe =
+      /(?:^|[\s,])(?:by\s+|on\s+)?(?:(next)\s+)?(monday|mon|tuesday|tues|tue|wednesday|wed|thursday|thurs|thur|thu|friday|fri|saturday|sat|sunday|sun)(?=$|[\s,.;!?])/;
+    const m = enRe.exec(folded);
+    if (m?.[2]) {
+      const targetDow = enWeekdayMap[m[2]];
+      if (targetDow !== undefined) {
+        const offset = m[0].startsWith(' ') || m[0].startsWith(',') ? 1 : 0;
+        if (
+          tryApplyDate(
+            resolveNextWeekday(todayIso, targetDow, m[1] === 'next'),
+            m.index + offset,
+            m.index + m[0].length,
+          )
+        ) {
+          return { dueOn, dueTime, cleanedText: working };
+        }
+      }
+    }
+  }
+
+  // 2f. Standalone "mai" (Vietnamese short tomorrow) when not part of a name/word
+  {
+    const shortMaiRe = /(?:^|[\s,])(?:han\s+|truoc\s+)?mai(?=$|[\s,.;!?])/;
+    const m = shortMaiRe.exec(folded);
+    if (m) {
+      const offset = m[0].startsWith(' ') || m[0].startsWith(',') ? 1 : 0;
+      if (tryApplyDate(addLocalDays(todayIso, 1), m.index + offset, m.index + m[0].length)) {
+        return { dueOn, dueTime, cleanedText: working };
+      }
+    }
+  }
+
+  return { dueOn, dueTime: dueOn ? dueTime : null, cleanedText: working };
+}
+
+function parsePriority(text: string): {
+  todoPriority: CachedTodoPriority;
+  projectPriority: VoiceCaptureProjectPriority;
+  hasExplicitPriority: boolean;
+  cleanedText: string;
+} {
+  const { folded, map } = foldWithIndexMap(text);
+  const rules: ReadonlyArray<{
+    re: RegExp;
+    todoPriority: CachedTodoPriority;
+    projectPriority: VoiceCaptureProjectPriority;
+  }> = [
+    {
+      re: /(?:^|[\s,([!])(?:p1|uu tien cao nhat|khan cap|khan|gap|urgent|asap)(?=$|[\s,.)\]!?:;])/,
+      todoPriority: 1,
+      projectPriority: 'urgent',
+    },
+    {
+      re: /(?:^|[\s,([!])(?:p2|uu tien cao|quan trong|high priority|priority high|important)(?=$|[\s,.)\]!?:;])/,
+      todoPriority: 2,
+      projectPriority: 'high',
+    },
+    {
+      re: /(?:^|[\s,([!])(?:p3|uu tien vua|trung binh|medium priority|priority medium)(?=$|[\s,.)\]!?:;])/,
+      todoPriority: 3,
+      projectPriority: 'medium',
+    },
+    {
+      re: /(?:^|[\s,([!])(?:p4|uu tien thap|low priority|priority low)(?=$|[\s,.)\]!?:;])/,
+      todoPriority: 4,
+      projectPriority: 'low',
+    },
+  ];
+
+  for (const rule of rules) {
+    const m = rule.re.exec(folded);
+    if (!m) continue;
+    const first = m[0][0] ?? '';
+    const offset = first === ' ' || first === ',' || first === '(' || first === '[' ? 1 : 0;
+    const candidate = removeFoldedSpan(text, map, m.index + offset, m.index + m[0].length);
+    const cleanedText =
+      cleanFragment(candidate, VOICE_TITLE_MAX).length > 0 ? candidate : text;
+    return {
+      todoPriority: rule.todoPriority,
+      projectPriority: rule.projectPriority,
+      hasExplicitPriority: true,
+      cleanedText,
+    };
+  }
+
+  return {
+    todoPriority: 4,
+    projectPriority: 'none',
+    hasExplicitPriority: false,
+    cleanedText: text,
+  };
+}
+
+function matchCandidateByCue(
+  text: string,
+  candidates: readonly VoiceCaptureCandidate[],
+  cuePrefixes: readonly string[],
+): { matchedId: string | null; cleanedText: string } {
+  if (candidates.length === 0) return { matchedId: null, cleanedText: text };
+  const { folded, map } = foldWithIndexMap(text);
+
+  // Sort longest candidate name first so specific names win over prefixes.
+  const sorted = [...candidates]
+    .map((c) => ({ id: c.id, norm: normalizeLookupText(c.name) }))
+    .filter((c) => c.norm.length >= 2)
+    .sort((a, b) => b.norm.length - a.norm.length);
+
+  for (const cue of cuePrefixes) {
+    let searchFrom = 0;
+    while (searchFrom < folded.length) {
+      const idx = folded.indexOf(cue, searchFrom);
+      if (idx === -1) break;
+      searchFrom = idx + cue.length;
+      if (!isWordBoundaryAt(folded, idx)) continue;
+
+      const afterCue = idx + cue.length;
+      let cursor = afterCue;
+      while (cursor < folded.length && (folded[cursor] === ' ' || folded[cursor] === ':')) {
+        cursor += 1;
+      }
+
+      for (const candidate of sorted) {
+        const slice = folded.slice(cursor, cursor + candidate.norm.length + 12);
+        const normSlice = normalizeLookupText(slice);
+        if (
+          normSlice === candidate.norm ||
+          normSlice.startsWith(`${candidate.norm} `)
+        ) {
+          // Find approximate end in folded string covering candidate.norm words
+          let endPos = cursor;
+          let matchedChars = 0;
+          const targetNoSpace = candidate.norm.replace(/ /g, '');
+          while (endPos < folded.length && matchedChars < targetNoSpace.length) {
+            const ch = folded[endPos] ?? '';
+            if (isAsciiAlphaNum(ch)) {
+              if (ch === targetNoSpace[matchedChars]) {
+                matchedChars += 1;
+              } else {
+                break;
+              }
+            }
+            endPos += 1;
+          }
+          if (matchedChars === targetNoSpace.length && isWordBoundaryAt(folded, endPos)) {
+            const stripped = removeFoldedSpan(text, map, idx, endPos);
+            return {
+              matchedId: candidate.id,
+              cleanedText:
+                cleanFragment(stripped, VOICE_TITLE_MAX).length > 0 ? stripped : text,
+            };
+          }
+        }
+      }
+    }
+  }
+
+  return { matchedId: null, cleanedText: text };
+}
+
+/**
+ * Pure-TS zero-dependency offline VI/EN heuristic parser for mobile voice/transcript capture.
+ * Extracts target hint (todo / project_task / note), title, due date/time, priority,
+ * project/list candidate match, and checklist lines. Works 100% offline with zero AI calls.
+ */
+export function parseVoiceCaptureTranscript(
+  rawTranscript: string,
+  options: {
+    todayIso: string;
+    locale?: 'vi' | 'en';
+    projects?: readonly VoiceCaptureCandidate[];
+    lists?: readonly VoiceCaptureCandidate[];
+  },
+): VoiceCaptureParsedDraft {
+  const transcript = normalizeTranscript(rawTranscript);
+  if (!transcript) {
+    return {
+      transcript: '',
+      title: '',
+      description: '',
+      dueOn: null,
+      dueTime: null,
+      todoPriority: 4,
+      projectPriority: 'none',
+      hasExplicitPriority: false,
+      checklist: [],
+      suggestedTarget: 'todo',
+      matchedProjectId: null,
+      matchedListId: null,
+    };
+  }
+
+  const { header, description, checklist } = extractChecklistAndBody(transcript);
+  let working = header || transcript.split('\n')[0] || transcript;
+  let suggestedTarget: VoiceCaptureTarget = 'todo';
+  let matchedProjectId: string | null = null;
+  let matchedListId: string | null = null;
+
+  // 1. Detect explicit private note intent at the beginning
+  {
+    const { folded, map } = foldWithIndexMap(working);
+    const noteLeadRe = /^(?:ghi chu|luu y|y tuong|note|memo)\s*[:,-]\s*/;
+    const m = noteLeadRe.exec(folded);
+    if (m) {
+      suggestedTarget = 'note';
+      const cutAt = map[m[0].length] ?? working.length;
+      const remainder = working.slice(cutAt).trim();
+      if (remainder.length > 0) {
+        working = remainder;
+      }
+    }
+  }
+
+  // 2. Match writable project or personal list candidate cues
+  if (suggestedTarget !== 'note') {
+    const projectMatch = matchCandidateByCue(working, options.projects ?? [], [
+      'cho du an',
+      'trong du an',
+      'du an',
+      'for project',
+      'in project',
+      'project',
+    ]);
+    if (projectMatch.matchedId) {
+      suggestedTarget = 'project_task';
+      matchedProjectId = projectMatch.matchedId;
+      working = projectMatch.cleanedText;
+    } else {
+      const listMatch = matchCandidateByCue(working, options.lists ?? [], [
+        'vao danh sach',
+        'danh sach',
+        'in list',
+        'list',
+      ]);
+      if (listMatch.matchedId) {
+        suggestedTarget = 'todo';
+        matchedListId = listMatch.matchedId;
+        working = listMatch.cleanedText;
+      }
+    }
+  }
+
+  // 3. Extract priority (for tasks & to-dos)
+  const priorityResult =
+    suggestedTarget === 'note'
+      ? {
+          todoPriority: 4 as CachedTodoPriority,
+          projectPriority: 'none' as VoiceCaptureProjectPriority,
+          hasExplicitPriority: false,
+          cleanedText: working,
+        }
+      : parsePriority(working);
+  working = priorityResult.cleanedText;
+
+  // 4. Extract due date and optional time (for tasks & to-dos)
+  const dueResult =
+    suggestedTarget === 'note'
+      ? { dueOn: null, dueTime: null, cleanedText: working }
+      : parseDueDateAndTime(working, options.todayIso);
+  working = dueResult.cleanedText;
+
+  const maxTitleLen = suggestedTarget === 'note' ? VOICE_NOTE_TITLE_MAX : VOICE_TITLE_MAX;
+  const cleanedTitle =
+    cleanFragment(working, maxTitleLen) ||
+    cleanFragment(header || transcript, maxTitleLen);
+
+  return {
+    transcript,
+    title: cleanedTitle,
+    description: description.trim().slice(0, VOICE_DESCRIPTION_MAX),
+    dueOn: dueResult.dueOn,
+    dueTime: dueResult.dueOn ? dueResult.dueTime : null,
+    todoPriority: priorityResult.todoPriority,
+    projectPriority: priorityResult.projectPriority,
+    hasExplicitPriority: priorityResult.hasExplicitPriority,
+    checklist,
+    suggestedTarget,
+    matchedProjectId,
+    matchedListId,
+  };
+}
+
+/** Appends checklist items as markdown checkboxes when storing into plain-body offline queue or notes. */
+export function formatBodyWithChecklist(
+  description: string,
+  checklist: readonly string[],
+): string {
+  const cleanDesc = description.replace(/\r\n?/g, '\n').trim();
+  const cleanSteps = checklist
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0)
+    .slice(0, VOICE_CHECKLIST_MAX);
+  if (cleanSteps.length === 0) {
+    return cleanDesc.slice(0, MAX_OFFLINE_CAPTURE_BODY_LEN);
+  }
+  const stepsBlock = cleanSteps.map((s) => `- [ ] ${s}`).join('\n');
+  const combined = cleanDesc ? `${cleanDesc}\n\n${stepsBlock}` : stepsBlock;
+  return combined.slice(0, MAX_OFFLINE_CAPTURE_BODY_LEN);
+}
+
+/** Validates an editable voice-capture draft before explicit human-confirmed creation. */
+export function validateVoiceCaptureDraft(
+  draft: VoiceCaptureConfirmDraft,
+  options?: { requireProjectSelection?: boolean },
+): VoiceCaptureValidationResult {
+  const maxTitle = draft.target === 'note' ? VOICE_NOTE_TITLE_MAX : VOICE_TITLE_MAX;
+  const maxDesc = draft.target === 'project_task' ? VOICE_DESCRIPTION_MAX : MAX_OFFLINE_CAPTURE_BODY_LEN;
+
+  if (
+    hasDisallowedControlChar(draft.title, false) ||
+    hasDisallowedControlChar(draft.description, true)
+  ) {
+    return { ok: false, reason: 'control_chars' };
+  }
+
+  const title = draft.title.trim();
+  if (title.length === 0) {
+    return { ok: false, reason: 'empty_title' };
+  }
+  if (title.length > maxTitle) {
+    return { ok: false, reason: 'title_too_long', max: maxTitle };
+  }
+
+  const description = draft.description.replace(/\r\n?/g, '\n').trim();
+  if (description.length > maxDesc) {
+    return { ok: false, reason: 'body_too_long', max: maxDesc };
+  }
+
+  if (draft.target === 'project_task' && options?.requireProjectSelection && !draft.projectId?.trim()) {
+    return { ok: false, reason: 'project_required' };
+  }
+
+  let validatedDueOn: string | null = null;
+  if (draft.target !== 'note' && draft.dueOn && draft.dueOn.trim().length > 0) {
+    const dueCheck = validateDueDateYmd(draft.dueOn);
+    if (!dueCheck.ok) {
+      return { ok: false, reason: 'invalid_due_date' };
+    }
+    validatedDueOn = dueCheck.ymd;
+  }
+
+  const validatedDueTime =
+    validatedDueOn && draft.dueTime && TIME_HM_RE.test(draft.dueTime.trim())
+      ? draft.dueTime.trim()
+      : null;
+
+  if (draft.checklist.length > VOICE_CHECKLIST_MAX) {
+    return { ok: false, reason: 'checklist_max_steps', max: VOICE_CHECKLIST_MAX };
+  }
+
+  const cleanChecklist: string[] = [];
+  for (const rawStep of draft.checklist) {
+    if (hasDisallowedControlChar(rawStep, false)) {
+      return { ok: false, reason: 'control_chars' };
+    }
+    const trimmedStep = rawStep.replace(/\s+/g, ' ').trim();
+    if (!trimmedStep) continue;
+    if (trimmedStep.length > VOICE_CHECKLIST_ITEM_MAX) {
+      return { ok: false, reason: 'checklist_too_long', max: VOICE_CHECKLIST_ITEM_MAX };
+    }
+    cleanChecklist.push(trimmedStep);
+  }
+
+  return {
+    ok: true,
+    draft: {
+      target: draft.target,
+      title,
+      description,
+      dueOn: validatedDueOn,
+      dueTime: validatedDueTime,
+      todoPriority: draft.todoPriority,
+      projectPriority: draft.projectPriority,
+      projectId: draft.target === 'project_task' ? (draft.projectId?.trim() || null) : null,
+      listId: draft.target === 'todo' ? (draft.listId?.trim() || null) : null,
+      checklist: cleanChecklist,
+    },
+  };
+}
+
+function tzOffsetMsAt(instantMs: number, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(instantMs));
+  const num = (type: Intl.DateTimeFormatPartTypes) =>
+    Number(parts.find((p) => p.type === type)?.value ?? '0');
+  const asUtc = Date.UTC(
+    num('year'),
+    num('month') - 1,
+    num('day'),
+    num('hour'),
+    num('minute'),
+    num('second'),
+  );
+  return asUtc - instantMs;
+}
+
+/**
+ * Converts a local YYYY-MM-DD and optional HH:MM (default 17:00, matching web Wave 36D)
+ * into an ISO 8601 UTC datetime string in the given IANA timezone.
+ */
+export function dueYmdTimeToIsoDatetime(
+  ymd: string,
+  dueTime: string | null | undefined,
+  timeZone: string = DEFAULT_TEAMWORK_TIME_ZONE,
+): string | null {
+  const validated = validateDueDateYmd(ymd);
+  if (!validated.ok) return null;
+  const [yStr, mStr, dStr] = validated.ymd.split('-');
+  const year = Number(yStr);
+  const month = Number(mStr);
+  const day = Number(dStr);
+  const safeTime = dueTime && TIME_HM_RE.test(dueTime.trim()) ? dueTime.trim() : '17:00';
+  const [hStr, minStr] = safeTime.split(':');
+  const hour = Number(hStr);
+  const minute = Number(minStr);
+  const safeTz = timeZone.trim() || DEFAULT_TEAMWORK_TIME_ZONE;
+  const guessUtc = Date.UTC(year, month - 1, day, hour, minute, 0, 0);
+  try {
+    const offset1 = tzOffsetMsAt(guessUtc, safeTz);
+    const refined = guessUtc - offset1;
+    const offset2 = tzOffsetMsAt(refined, safeTz);
+    return new Date(guessUtc - offset2).toISOString();
+  } catch {
+    return `${validated.ymd}T${safeTime}:00.000Z`;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Feature-detected Web Speech API adapter (Expo Web / WebView)
+// ---------------------------------------------------------------------------
+
+export function voiceSpeechLocaleFor(locale: string | null | undefined): VoiceCaptureSpeechLocale {
+  if (typeof locale === 'string' && locale.trim().toLowerCase().startsWith('en')) {
+    return 'en-US';
+  }
+  return 'vi-VN';
+}
+
+function resolveSpeechRecognitionCtor(win?: unknown): WebSpeechRecognitionCtor | null {
+  const host = (win ?? globalThis) as
+    | {
+        SpeechRecognition?: unknown;
+        webkitSpeechRecognition?: unknown;
+      }
+    | null
+    | undefined;
+  if (!host || typeof host !== 'object') return null;
+  const ctor = host.SpeechRecognition ?? host.webkitSpeechRecognition;
+  return typeof ctor === 'function' ? (ctor as WebSpeechRecognitionCtor) : null;
+}
+
+export function isWebSpeechRecognitionSupported(win?: unknown): boolean {
+  return resolveSpeechRecognitionCtor(win) !== null;
+}
+
+function mapSpeechErrorCode(
+  code: string | undefined,
+): 'permission_denied' | 'no_speech' | 'network' | 'error' {
+  switch (code) {
+    case 'not-allowed':
+    case 'service-not-allowed':
+    case 'audio-capture':
+      return 'permission_denied';
+    case 'no-speech':
+      return 'no_speech';
+    case 'network':
+      return 'network';
+    default:
+      return 'error';
+  }
+}
+
+function joinSpeechSegments(a: string, b: string): string {
+  const left = a.trim();
+  const right = b.trim();
+  if (!left) return right;
+  if (!right) return left;
+  return `${left} ${right}`;
+}
+
+export function createWebSpeechSession(options: {
+  lang: VoiceCaptureSpeechLocale;
+  initialTranscript?: string;
+  windowRef?: unknown;
+  onStateChange: (state: VoiceCaptureSpeechState) => void;
+  onTranscript: (update: VoiceCaptureSpeechTranscriptUpdate) => void;
+}): WebSpeechSession {
+  const ctor = resolveSpeechRecognitionCtor(options.windowRef);
+  let recognition: WebSpeechRecognitionLike | null = null;
+  let disposed = false;
+  let intentionalStop = false;
+  let lastErrorState: 'permission_denied' | 'no_speech' | 'network' | 'error' | null = null;
+  let seedFinal = options.initialTranscript?.trim() ?? '';
+
+  const detach = (instance: WebSpeechRecognitionLike | null) => {
+    if (!instance) return;
+    instance.onstart = null;
+    instance.onresult = null;
+    instance.onerror = null;
+    instance.onend = null;
+  };
+
+  const stopInternal = (mode: 'stop' | 'abort') => {
+    intentionalStop = true;
+    const cur = recognition;
+    if (!cur) return;
+    try {
+      if (mode === 'abort') cur.abort();
+      else cur.stop();
+    } catch {
+      // Ignore InvalidStateError when recognition is already stopped.
+    }
+  };
+
+  return {
+    isSupported: ctor !== null,
+    start(seedTranscript?: string): boolean {
+      if (disposed) return false;
+      if (!ctor) {
+        options.onStateChange('unsupported');
+        return false;
+      }
+      if (recognition) {
+        detach(recognition);
+        stopInternal('abort');
+        recognition = null;
+      }
+
+      seedFinal = seedTranscript !== undefined ? seedTranscript.trim() : '';
+      intentionalStop = false;
+      lastErrorState = null;
+
+      let instance: WebSpeechRecognitionLike;
+      try {
+        instance = new ctor();
+      } catch {
+        options.onStateChange('unsupported');
+        return false;
+      }
+
+      instance.lang = options.lang;
+      instance.continuous = true;
+      instance.interimResults = true;
+      instance.maxAlternatives = 1;
+
+      instance.onstart = () => {
+        if (disposed || recognition !== instance) return;
+        options.onStateChange('listening');
+      };
+
+      instance.onresult = (event) => {
+        if (disposed || recognition !== instance) return;
+        let finalChunk = '';
+        let interimChunk = '';
+        for (let i = 0; i < event.results.length; i += 1) {
+          const item = event.results[i];
+          const piece = typeof item?.[0]?.transcript === 'string' ? item[0].transcript.trim() : '';
+          if (!piece) continue;
+          if (item?.isFinal) {
+            finalChunk = joinSpeechSegments(finalChunk, piece);
+          } else {
+            interimChunk = joinSpeechSegments(interimChunk, piece);
+          }
+        }
+        const finalTranscript = joinSpeechSegments(seedFinal, finalChunk);
+        const combinedTranscript = joinSpeechSegments(finalTranscript, interimChunk);
+        options.onTranscript({ finalTranscript, interimTranscript: interimChunk, combinedTranscript });
+      };
+
+      instance.onerror = (event) => {
+        if (disposed || recognition !== instance) return;
+        if (intentionalStop && event.error === 'aborted') return;
+        const mapped = mapSpeechErrorCode(event.error);
+        lastErrorState = mapped;
+        options.onStateChange(mapped);
+      };
+
+      instance.onend = () => {
+        if (disposed || recognition !== instance) return;
+        detach(instance);
+        recognition = null;
+        if (lastErrorState === null) {
+          options.onStateChange('idle');
+        }
+      };
+
+      recognition = instance;
+      try {
+        instance.start();
+        return true;
+      } catch {
+        detach(instance);
+        recognition = null;
+        options.onStateChange('error');
+        return false;
+      }
+    },
+    stop() {
+      stopInternal('stop');
+    },
+    abort() {
+      stopInternal('abort');
+      if (recognition) {
+        detach(recognition);
+        recognition = null;
+      }
+    },
+    dispose() {
+      disposed = true;
+      stopInternal('abort');
+      if (recognition) {
+        detach(recognition);
+        recognition = null;
+      }
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Clipboard Paste Helper (Native RN Clipboard + Web Clipboard fallback)
+// ---------------------------------------------------------------------------
+
+export async function readClipboardText(deps?: {
+  getClipboardString?: () => Promise<string>;
+}): Promise<string | null> {
+  if (deps?.getClipboardString) {
+    try {
+      const value = await deps.getClipboardString();
+      if (typeof value === 'string' && value.trim().length > 0) {
+        return value;
+      }
+    } catch {
+      // Fall through to web clipboard fallback.
+    }
+  }
+  const navClipboard = (
+    globalThis as { navigator?: { clipboard?: { readText?: () => Promise<string> } } }
+  ).navigator?.clipboard;
+  if (navClipboard && typeof navClipboard.readText === 'function') {
+    try {
+      const value = await navClipboard.readText();
+      if (typeof value === 'string' && value.trim().length > 0) {
+        return value;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Strongly-typed LudyClient RPC wrappers (0 new backend RPCs)
+// ---------------------------------------------------------------------------
+
+/** Loads caller-scoped writable projects and personal to-do lists (zero AI spend). */
+export async function loadVoiceCaptureContextFromServer(params: {
+  client: Pick<VoiceCaptureClient, 'projects'>;
+  onKernelError?: (error: unknown) => void;
+}): Promise<TeamworkActionOutcome<VoiceCaptureContextApiResult>> {
+  try {
+    const value = await params.client.projects.voiceCapture.context({});
+    return { ok: true, value };
+  } catch (error) {
+    const kind = classifyTeamworkError(error);
+    if (kind === 'auth' || kind === 'mfa') {
+      params.onKernelError?.(error);
+    }
+    const { code, message } = readErrorCodeAndStatus(error);
+    return { ok: false, kind, code, message: message || null };
+  }
+}
+
+/**
+ * Calls metered @Vy structuring ONLY on explicit user tap.
+ * Degrades fail-closed to deterministic parsing when AI is off, paused, over budget, or forbidden.
+ */
+export async function structureVoiceTranscriptOnServer(params: {
+  client: Pick<VoiceCaptureClient, 'projects'>;
+  transcript: string;
+  locale: 'vi' | 'en';
+  timeZone: string;
+  preferredTarget: VoiceCaptureTarget;
+  preferredProjectId?: string | null;
+  preferredListId?: string | null;
+  onKernelError?: (error: unknown) => void;
+}): Promise<TeamworkActionOutcome<VoiceCaptureStructureApiResult>> {
+  try {
+    const trimmed = params.transcript.trim().slice(0, VOICE_TRANSCRIPT_MAX);
+    const rpcTarget =
+      params.preferredTarget === 'todo' || params.preferredTarget === 'project_task'
+        ? params.preferredTarget
+        : undefined;
+    const value = await params.client.projects.voiceCapture.structure({
+      transcript: trimmed,
+      locale: params.locale,
+      timeZone: params.timeZone,
+      ...(rpcTarget ? { preferredTarget: rpcTarget } : {}),
+      preferredProjectId: params.preferredProjectId || null,
+      preferredListId: params.preferredListId || null,
+    });
+    return { ok: true, value };
+  } catch (error) {
+    const kind = classifyTeamworkError(error);
+    if (kind === 'auth' || kind === 'mfa') {
+      params.onKernelError?.(error);
+    }
+    const { code, message } = readErrorCodeAndStatus(error);
+    return { ok: false, kind, code, message: message || null };
+  }
+}
+
+/**
+ * Explicitly creates a human-confirmed project task (or org task when no project is chosen).
+ * Never invoked automatically; always carries a stable client idempotencyKey.
+ */
+export async function createConfirmedProjectTaskOnServer(params: {
+  client: Pick<VoiceCaptureClient, 'projects' | 'tasks'>;
+  projectId: string | null;
+  title: string;
+  description: string;
+  dueOn: string | null;
+  dueTime: string | null;
+  timeZone: string;
+  projectPriority: VoiceCaptureProjectPriority;
+  checklist: readonly string[];
+  idempotencyKey: string;
+  onKernelError?: (error: unknown) => void;
+}): Promise<TeamworkActionOutcome<{ taskId: string; projectId: string | null }>> {
+  try {
+    const dueIso = params.dueOn
+      ? dueYmdTimeToIsoDatetime(params.dueOn, params.dueTime, params.timeZone)
+      : null;
+    const cleanChecklist = params.checklist
+      .map((s) => s.trim().slice(0, VOICE_CHECKLIST_ITEM_MAX))
+      .filter((s) => s.length > 0)
+      .slice(0, VOICE_CHECKLIST_MAX)
+      .map((text) => ({ text, done: false }));
+    const cleanDesc = params.description.trim().slice(0, VOICE_DESCRIPTION_MAX);
+
+    if (params.projectId) {
+      const created = await params.client.projects.createTask({
+        projectId: params.projectId,
+        title: params.title.trim().slice(0, VOICE_TITLE_MAX),
+        ...(cleanDesc ? { description: cleanDesc } : {}),
+        assigneePositionId: null,
+        ...(dueIso ? { due: dueIso } : {}),
+        priority: params.projectPriority,
+        ...(cleanChecklist.length > 0 ? { checklist: cleanChecklist } : {}),
+        idempotencyKey: params.idempotencyKey,
+      });
+      return { ok: true, value: { taskId: created.taskId, projectId: created.projectId } };
+    }
+
+    const created = await params.client.tasks.create({
+      title: params.title.trim().slice(0, VOICE_TITLE_MAX),
+      ...(cleanDesc ? { description: cleanDesc } : {}),
+      assigneePositionId: null,
+      ...(dueIso ? { due: dueIso } : {}),
+      ...(cleanChecklist.length > 0 ? { checklist: cleanChecklist } : {}),
+      idempotencyKey: params.idempotencyKey,
+    });
+    return { ok: true, value: { taskId: created.taskId, projectId: null } };
+  } catch (error) {
+    const kind = classifyTeamworkError(error);
+    if (kind === 'auth' || kind === 'mfa') {
+      params.onKernelError?.(error);
+    }
+    const { code, message } = readErrorCodeAndStatus(error);
+    return { ok: false, kind, code, message: message || null };
+  }
+}
+
+/**
+ * Explicitly creates a human-confirmed personal to-do online when listId or checklist is present.
+ * Callers fall back to offline-queue.ts if this returns kind === 'offline'.
+ */
+export async function createConfirmedOnlineTodoOnServer(params: {
+  client: Pick<VoiceCaptureClient, 'notes'>;
+  title: string;
+  description: string;
+  dueOn: string | null;
+  dueTime: string | null;
+  timeZone: string;
+  todoPriority: CachedTodoPriority;
+  listId: string | null;
+  checklist: readonly string[];
+  idempotencyKey: string;
+  onKernelError?: (error: unknown) => void;
+}): Promise<TeamworkActionOutcome<{ todoId: string }>> {
+  try {
+    const cleanChecklist = params.checklist
+      .map((s) => s.trim().slice(0, VOICE_CHECKLIST_ITEM_MAX))
+      .filter((s) => s.length > 0)
+      .slice(0, VOICE_CHECKLIST_MAX)
+      .map((text) => ({ text, done: false }));
+    const created = await params.client.notes.todos.create({
+      title: params.title.trim().slice(0, VOICE_TITLE_MAX),
+      details: params.description.trim().slice(0, MAX_OFFLINE_CAPTURE_BODY_LEN),
+      checklist: cleanChecklist,
+      priority: params.todoPriority,
+      listId: params.listId || null,
+      dueOn: params.dueOn || null,
+      dueTime: params.dueOn && params.dueTime ? params.dueTime : null,
+      timeZone: params.timeZone,
+      reminder: 'auto',
+      idempotencyKey: params.idempotencyKey,
+    });
+    return { ok: true, value: { todoId: created.todoId } };
+  } catch (error) {
+    const kind = classifyTeamworkError(error);
+    if (kind === 'auth' || kind === 'mfa') {
+      params.onKernelError?.(error);
+    }
+    const { code, message } = readErrorCodeAndStatus(error);
+    return { ok: false, kind, code, message: message || null };
+  }
+}

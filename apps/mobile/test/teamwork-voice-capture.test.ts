@@ -1,0 +1,646 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit tests for Wave 37B Slice 1 (#11748): Mobile Voice-to-Task and Voice-to-Note Quick Capture.
+// Covers pure-TS zero-dep offline VI/EN heuristic parsing, checklist & due-date parsing, validation,
+// Web Speech adapter, clipboard paste helper, LudyClient RPC wrappers (context, on-demand metered @Vy
+// structure, confirmed project task / org task / online to-do creation), viewer fail-closed guard,
+// Hermes regex safety, a11y >=48px targets, and full VI/EN i18n parity.
+
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { MESSAGES } from '../src/i18n.ts';
+import { TEAMWORK_MESSAGES_EN, TEAMWORK_MESSAGES_VI } from '../src/screens/teamwork/i18n-teamwork.ts';
+import {
+  VOICE_CHECKLIST_ITEM_MAX,
+  VOICE_CHECKLIST_MAX,
+  VOICE_NOTE_TITLE_MAX,
+  VOICE_TITLE_MAX,
+  VOICE_TRANSCRIPT_MAX,
+  canUseVoiceCapture,
+  createConfirmedOnlineTodoOnServer,
+  createConfirmedProjectTaskOnServer,
+  createWebSpeechSession,
+  dueYmdTimeToIsoDatetime,
+  foldViAscii,
+  formatBodyWithChecklist,
+  isWebSpeechRecognitionSupported,
+  loadVoiceCaptureContextFromServer,
+  parseVoiceCaptureTranscript,
+  projectPriorityToTodoPriority,
+  readClipboardText,
+  structureVoiceTranscriptOnServer,
+  todoPriorityToProjectPriority,
+  validateVoiceCaptureDraft,
+  voiceAiStateHintKey,
+  voiceSpeechLocaleFor,
+  type VoiceCaptureClient,
+  type VoiceCaptureStructureApiResult,
+  type WebSpeechRecognitionLike,
+} from '../src/screens/teamwork/voice-capture-model.ts';
+
+const PROJECT_ACC_ID = '01950000-0000-7000-8000-000000000901';
+const PROJECT_WEB_ID = '01950000-0000-7000-8000-000000000902';
+const LIST_OPS_ID = '01950000-0000-7000-8000-000000000911';
+const TASK_CREATED_ID = '01950000-0000-7000-8000-000000000921';
+const TODO_CREATED_ID = '01950000-0000-7000-8000-000000000931';
+const IDEMPOTENCY_KEY = '11111111-2222-4333-8444-555555555555';
+
+// Anchor: 2026-12-22 is a Tuesday (UTC day 2)
+const TODAY_ISO = '2026-12-22';
+
+const SAMPLE_PROJECTS = [
+  { id: PROJECT_ACC_ID, name: 'Kế toán Q4' },
+  { id: PROJECT_WEB_ID, name: 'Website Launch' },
+] as const;
+
+const SAMPLE_LISTS = [{ id: LIST_OPS_ID, name: 'Việc hiện trường' }] as const;
+
+function makeFakeVoiceClient(overrides?: {
+  context?: () => Promise<unknown>;
+  structure?: (input: unknown) => Promise<unknown>;
+  createTask?: (input: unknown) => Promise<unknown>;
+  tasksCreate?: (input: unknown) => Promise<unknown>;
+  todoCreate?: (input: unknown) => Promise<unknown>;
+}): VoiceCaptureClient {
+  return {
+    projects: {
+      createTask:
+        (overrides?.createTask as VoiceCaptureClient['projects']['createTask']) ??
+        vi.fn(async () => ({ projectId: PROJECT_ACC_ID, taskId: TASK_CREATED_ID })),
+      voiceCapture: {
+        context:
+          (overrides?.context as VoiceCaptureClient['projects']['voiceCapture']['context']) ??
+          vi.fn(async () => ({
+            notesEnabled: true,
+            canCreateTodo: true,
+            canCreateProjectTask: true,
+            projects: [...SAMPLE_PROJECTS],
+            lists: [...SAMPLE_LISTS],
+          })),
+        structure:
+          (overrides?.structure as VoiceCaptureClient['projects']['voiceCapture']['structure']) ??
+          vi.fn(async () => makeStructureResult()),
+      },
+    },
+    tasks: {
+      create:
+        (overrides?.tasksCreate as VoiceCaptureClient['tasks']['create']) ??
+        vi.fn(async () => ({ taskId: TASK_CREATED_ID })),
+    },
+    notes: {
+      todos: {
+        create:
+          (overrides?.todoCreate as VoiceCaptureClient['notes']['todos']['create']) ??
+          vi.fn(async () => ({ todoId: TODO_CREATED_ID, revision: 1 })),
+      },
+    },
+  };
+}
+
+function makeStructureResult(
+  overrides: Partial<VoiceCaptureStructureApiResult> = {},
+): VoiceCaptureStructureApiResult {
+  return {
+    agent: 'gm',
+    operation: 'projects.voice_capture',
+    locale: 'vi',
+    timeZone: 'Asia/Ho_Chi_Minh',
+    draft: {
+      target: 'project_task',
+      projectId: PROJECT_ACC_ID,
+      projectName: 'Kế toán Q4',
+      listId: null,
+      listName: null,
+      title: 'Nộp báo cáo thuế quý 4',
+      description: 'Kiểm tra kỹ hóa đơn đầu vào',
+      dueOn: '2026-12-23',
+      dueTime: '14:30',
+      todoPriority: 1,
+      projectPriority: 'urgent',
+      checklist: ['Kiểm tra hóa đơn', 'Đối chiếu sổ quỹ'],
+    },
+    notesEnabled: true,
+    canCreateTodo: true,
+    canCreateProjectTask: true,
+    projects: [...SAMPLE_PROJECTS],
+    lists: [...SAMPLE_LISTS],
+    source: 'ai',
+    aiState: 'used',
+    tainted: true,
+    humanApprovalRequired: true,
+    ...overrides,
+  };
+}
+
+describe('offline VI/EN voice capture heuristic parser (Wave 37B Slice 1, #11748)', () => {
+  it('parses Vietnamese transcript with diacritics, priority, due date, time, project hint, and checklist', () => {
+    const parsed = parseVoiceCaptureTranscript(
+      'Gấp, nộp báo cáo thuế ngày mai lúc 14h30 cho dự án Kế toán Q4, gồm các bước: kiểm tra hóa đơn, đối chiếu sổ quỹ và gửi giám đốc',
+      {
+        todayIso: TODAY_ISO,
+        locale: 'vi',
+        projects: SAMPLE_PROJECTS,
+        lists: SAMPLE_LISTS,
+      },
+    );
+
+    expect(parsed.suggestedTarget).toBe('project_task');
+    expect(parsed.matchedProjectId).toBe(PROJECT_ACC_ID);
+    expect(parsed.todoPriority).toBe(1);
+    expect(parsed.projectPriority).toBe('urgent');
+    expect(parsed.hasExplicitPriority).toBe(true);
+    expect(parsed.dueOn).toBe('2026-12-23');
+    expect(parsed.dueTime).toBe('14:30');
+    expect(parsed.title).toContain('nộp báo cáo thuế');
+    expect(parsed.checklist).toEqual([
+      'kiểm tra hóa đơn',
+      'đối chiếu sổ quỹ',
+      'gửi giám đốc',
+    ]);
+  });
+
+  it('parses Vietnamese without diacritics, weekdays (thu 2..CN), and personal list hints', () => {
+    // 2026-12-22 is Tuesday -> thu 5 is Thursday 2026-12-24
+    const parsedThu5 = parseVoiceCaptureTranscript(
+      'P2 Goi nha cung cap thu 5 vao danh sach Viec hien truong',
+      {
+        todayIso: TODAY_ISO,
+        locale: 'vi',
+        projects: SAMPLE_PROJECTS,
+        lists: SAMPLE_LISTS,
+      },
+    );
+    expect(parsedThu5.suggestedTarget).toBe('todo');
+    expect(parsedThu5.matchedListId).toBe(LIST_OPS_ID);
+    expect(parsedThu5.todoPriority).toBe(2);
+    expect(parsedThu5.projectPriority).toBe('high');
+    expect(parsedThu5.dueOn).toBe('2026-12-24');
+    expect(parsedThu5.title).toBe('Goi nha cung cap');
+
+    // Chu nhat from Tuesday 2026-12-22 -> Sunday 2026-12-27
+    const parsedCn = parseVoiceCaptureTranscript('Kiểm kho chủ nhật tuần này', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(parsedCn.dueOn).toBe('2026-12-27');
+
+    // Hom nay + khẩn
+    const parsedToday = parseVoiceCaptureTranscript('Khẩn cấp ký hợp đồng hôm nay', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(parsedToday.dueOn).toBe(TODAY_ISO);
+    expect(parsedToday.todoPriority).toBe(1);
+
+    // Explicit DD/MM date and invalid calendar date handling
+    const parsedDmy = parseVoiceCaptureTranscript('Chốt công nợ ngày 28/12', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(parsedDmy.dueOn).toBe('2026-12-28');
+
+    const invalidDate = parseVoiceCaptureTranscript('Kiểm tra ngày 31/02', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(invalidDate.dueOn).toBeNull();
+  });
+
+  it('parses English transcripts with priority, relative dates, project cues, and multiline/numbered checklists', () => {
+    const parsed = parseVoiceCaptureTranscript(
+      'Urgent finalize landing page tomorrow for project Website Launch\n- Update pricing hero\n- Verify mobile menu\n- Update pricing hero',
+      {
+        todayIso: TODAY_ISO,
+        locale: 'en',
+        projects: SAMPLE_PROJECTS,
+      },
+    );
+
+    expect(parsed.suggestedTarget).toBe('project_task');
+    expect(parsed.matchedProjectId).toBe(PROJECT_WEB_ID);
+    expect(parsed.dueOn).toBe('2026-12-23');
+    expect(parsed.todoPriority).toBe(1);
+    expect(parsed.projectPriority).toBe('urgent');
+    // Deduplicates case-insensitively
+    expect(parsed.checklist).toEqual(['Update pricing hero', 'Verify mobile menu']);
+
+    const numbered = parseVoiceCaptureTranscript(
+      'Prepare client handover next monday: 1. Export invoices 2. Share portal link',
+      { todayIso: TODAY_ISO, locale: 'en' },
+    );
+    expect(numbered.dueOn).toBe('2026-12-28');
+    expect(numbered.checklist).toEqual(['Export invoices', 'Share portal link']);
+  });
+
+  it('detects private note intent and preserves multi-line body without forcing due dates', () => {
+    const parsed = parseVoiceCaptureTranscript(
+      'Ghi chú: Ý tưởng gói dịch vụ Q1\nTập trung SME tại TP.HCM\nNgân sách 1,500 USD',
+      { todayIso: TODAY_ISO, locale: 'vi' },
+    );
+    expect(parsed.suggestedTarget).toBe('note');
+    expect(parsed.title).toBe('Ý tưởng gói dịch vụ Q1');
+    expect(parsed.description).toContain('Tập trung SME tại TP.HCM');
+    expect(parsed.description).toContain('1,500 USD');
+    expect(parsed.dueOn).toBeNull();
+  });
+
+  it('preserves decimal commas inside checklist items and sanitizes control chars and em dashes', () => {
+    const parsed = parseVoiceCaptureTranscript(
+      'Kiểm toán\u0007 \u2014 checklist: đối chiếu 1,500 hóa đơn, chốt sổ quỹ',
+      { todayIso: TODAY_ISO, locale: 'vi' },
+    );
+    expect(parsed.title).not.toContain('\u0007');
+    expect(parsed.title).not.toContain('\u2014');
+    expect(parsed.checklist).toEqual(['đối chiếu 1,500 hóa đơn', 'chốt sổ quỹ']);
+    expect(foldViAscii('Đặng Thị Ánh')).toBe('dang thi anh');
+  });
+});
+
+describe('validation, checklist body formatting, and timezone due conversion', () => {
+  it('validates editable voice drafts strictly across all targets and bounds', () => {
+    expect(
+      validateVoiceCaptureDraft({
+        target: 'todo',
+        title: '   ',
+        description: '',
+        dueOn: null,
+        dueTime: null,
+        todoPriority: 4,
+        projectPriority: 'none',
+        projectId: null,
+        listId: null,
+        checklist: [],
+      }),
+    ).toEqual({ ok: false, reason: 'empty_title' });
+
+    expect(
+      validateVoiceCaptureDraft({
+        target: 'note',
+        title: 'a'.repeat(VOICE_NOTE_TITLE_MAX + 1),
+        description: '',
+        dueOn: null,
+        dueTime: null,
+        todoPriority: 4,
+        projectPriority: 'none',
+        projectId: null,
+        listId: null,
+        checklist: [],
+      }),
+    ).toEqual({ ok: false, reason: 'title_too_long', max: VOICE_NOTE_TITLE_MAX });
+
+    expect(
+      validateVoiceCaptureDraft(
+        {
+          target: 'project_task',
+          title: 'Deploy mobile app',
+          description: '',
+          dueOn: '2026-12-30',
+          dueTime: null,
+          todoPriority: 2,
+          projectPriority: 'high',
+          projectId: null,
+          listId: null,
+          checklist: [],
+        },
+        { requireProjectSelection: true },
+      ),
+    ).toEqual({ ok: false, reason: 'project_required' });
+
+    expect(
+      validateVoiceCaptureDraft({
+        target: 'todo',
+        title: 'Check tax filing',
+        description: '',
+        dueOn: '2026-02-31',
+        dueTime: null,
+        todoPriority: 1,
+        projectPriority: 'urgent',
+        projectId: null,
+        listId: null,
+        checklist: [],
+      }),
+    ).toEqual({ ok: false, reason: 'invalid_due_date' });
+
+    expect(
+      validateVoiceCaptureDraft({
+        target: 'todo',
+        title: 'Too many steps',
+        description: '',
+        dueOn: null,
+        dueTime: null,
+        todoPriority: 4,
+        projectPriority: 'none',
+        projectId: null,
+        listId: null,
+        checklist: Array.from({ length: VOICE_CHECKLIST_MAX + 1 }, (_, i) => `Step ${i}`),
+      }),
+    ).toEqual({ ok: false, reason: 'checklist_max_steps', max: VOICE_CHECKLIST_MAX });
+
+    expect(
+      validateVoiceCaptureDraft({
+        target: 'todo',
+        title: 'Long step',
+        description: '',
+        dueOn: null,
+        dueTime: null,
+        todoPriority: 4,
+        projectPriority: 'none',
+        projectId: null,
+        listId: null,
+        checklist: ['x'.repeat(VOICE_CHECKLIST_ITEM_MAX + 1)],
+      }),
+    ).toEqual({ ok: false, reason: 'checklist_too_long', max: VOICE_CHECKLIST_ITEM_MAX });
+
+    expect(formatBodyWithChecklist('Ghi chú thêm', ['Bước A', 'Bước B'])).toBe(
+      'Ghi chú thêm\n\n- [ ] Bước A\n- [ ] Bước B',
+    );
+    expect(dueYmdTimeToIsoDatetime('2026-12-23', '14:30', 'Asia/Ho_Chi_Minh')).toBe(
+      '2026-12-23T07:30:00.000Z',
+    );
+    expect(dueYmdTimeToIsoDatetime('2026-12-23', null, 'Asia/Ho_Chi_Minh')).toBe(
+      '2026-12-23T10:00:00.000Z',
+    );
+    expect(todoPriorityToProjectPriority(1)).toBe('urgent');
+    expect(todoPriorityToProjectPriority(4, false)).toBe('none');
+    expect(projectPriorityToTodoPriority('high')).toBe(2);
+    expect(projectPriorityToTodoPriority('none')).toBe(4);
+  });
+});
+
+describe('feature-detected Web Speech adapter and clipboard paste helper', () => {
+  it('handles unsupported runtimes cleanly and streams transcripts on WebView/Expo Web', () => {
+    expect(isWebSpeechRecognitionSupported({})).toBe(false);
+    expect(voiceSpeechLocaleFor('vi')).toBe('vi-VN');
+    expect(voiceSpeechLocaleFor('en')).toBe('en-US');
+
+    let latestInstance: WebSpeechRecognitionLike | null = null;
+    class FakeSpeechRecognition implements WebSpeechRecognitionLike {
+      lang = '';
+      continuous = false;
+      interimResults = false;
+      maxAlternatives = 1;
+      onstart: (() => void) | null = null;
+      onresult: WebSpeechRecognitionLike['onresult'] = null;
+      onerror: WebSpeechRecognitionLike['onerror'] = null;
+      onend: (() => void) | null = null;
+      started = false;
+      stopped = false;
+      aborted = false;
+      constructor() {
+        latestInstance = this;
+      }
+      start() {
+        this.started = true;
+        this.onstart?.();
+      }
+      stop() {
+        this.stopped = true;
+        this.onend?.();
+      }
+      abort() {
+        this.aborted = true;
+      }
+    }
+
+    const fakeWin = { webkitSpeechRecognition: FakeSpeechRecognition };
+    expect(isWebSpeechRecognitionSupported(fakeWin)).toBe(true);
+
+    const states: string[] = [];
+    const updates: string[] = [];
+    const session = createWebSpeechSession({
+      lang: 'vi-VN',
+      windowRef: fakeWin,
+      onStateChange: (s) => states.push(s),
+      onTranscript: (u) => updates.push(u.combinedTranscript),
+    });
+
+    expect(session.start('Gấp')).toBe(true);
+    expect(states).toEqual(['listening']);
+    latestInstance?.onresult?.({
+      results: {
+        length: 2,
+        0: { isFinal: true, length: 1, 0: { transcript: 'nộp báo cáo' } },
+        1: { isFinal: false, length: 1, 0: { transcript: 'ngày mai' } },
+      },
+    });
+    expect(updates).toEqual(['Gấp nộp báo cáo ngày mai']);
+
+    latestInstance?.onerror?.({ error: 'not-allowed' });
+    expect(states).toContain('permission_denied');
+
+    session.dispose();
+    // Post-dispose callbacks must be ignored
+    const countBefore = updates.length;
+    latestInstance?.onresult?.({
+      results: { length: 1, 0: { isFinal: true, length: 1, 0: { transcript: 'stale' } } },
+    });
+    expect(updates.length).toBe(countBefore);
+  });
+
+  it('reads clipboard text from native RN Clipboard or web clipboard fallback safely', async () => {
+    expect(
+      await readClipboardText({ getClipboardString: async () => '  Gọi khách hàng  ' }),
+    ).toBe('  Gọi khách hàng  ');
+    expect(
+      await readClipboardText({
+        getClipboardString: async () => {
+          throw new Error('denied');
+        },
+      }),
+    ).toBeNull();
+  });
+});
+
+describe('LudyClient voice capture RPC wrappers, AI degradation, and role fail-closed guards', () => {
+  it('enforces viewer fail-closed role guard and loads context with zero AI spend', async () => {
+    expect(canUseVoiceCapture('owner')).toBe(true);
+    expect(canUseVoiceCapture('admin')).toBe(true);
+    expect(canUseVoiceCapture('member')).toBe(true);
+    expect(canUseVoiceCapture('viewer')).toBe(false);
+    expect(canUseVoiceCapture(null)).toBe(false);
+
+    const structureMock = vi.fn(async () => makeStructureResult());
+    const client = makeFakeVoiceClient({ structure: structureMock });
+
+    const ctx = await loadVoiceCaptureContextFromServer({ client });
+    expect(ctx.ok).toBe(true);
+    if (ctx.ok) {
+      expect(ctx.value.projects).toHaveLength(2);
+      expect(ctx.value.lists).toHaveLength(1);
+    }
+    expect(structureMock).not.toHaveBeenCalled();
+  });
+
+  it('calls projects.voiceCapture.structure only on demand and omits preferredTarget for note', async () => {
+    const structureMock = vi.fn(async () => makeStructureResult({ source: 'deterministic', aiState: 'budget' }));
+    const client = makeFakeVoiceClient({ structure: structureMock });
+
+    const res = await structureVoiceTranscriptOnServer({
+      client,
+      transcript: 'Ghi chú: kế hoạch mở chi nhánh',
+      locale: 'vi',
+      timeZone: 'Asia/Ho_Chi_Minh',
+      preferredTarget: 'note',
+      preferredProjectId: null,
+      preferredListId: null,
+    });
+    expect(res.ok).toBe(true);
+    expect(structureMock).toHaveBeenCalledWith({
+      transcript: 'Ghi chú: kế hoạch mở chi nhánh',
+      locale: 'vi',
+      timeZone: 'Asia/Ho_Chi_Minh',
+      preferredProjectId: null,
+      preferredListId: null,
+    });
+
+    expect(voiceAiStateHintKey('used')).toBe('teamwork.voice.taintedNotice');
+    expect(voiceAiStateHintKey('off')).toBe('teamwork.voice.aiStateOff');
+    expect(voiceAiStateHintKey('paused')).toBe('teamwork.voice.aiStatePaused');
+    expect(voiceAiStateHintKey('forbidden')).toBe('teamwork.voice.aiStateForbidden');
+    expect(voiceAiStateHintKey('budget')).toBe('teamwork.voice.aiStateBudget');
+    expect(voiceAiStateHintKey('busy')).toBe('teamwork.voice.aiStateBusy');
+    expect(voiceAiStateHintKey('refused')).toBe('teamwork.voice.aiStateRefused');
+    expect(voiceAiStateHintKey('unavailable')).toBe('teamwork.voice.aiStateUnavailable');
+  });
+
+  it('creates confirmed project tasks via projects.createTask (or tasks.create fallback) and online to-dos', async () => {
+    const createProjectTaskMock = vi.fn(async () => ({
+      projectId: PROJECT_ACC_ID,
+      taskId: TASK_CREATED_ID,
+    }));
+    const createOrgTaskMock = vi.fn(async () => ({ taskId: TASK_CREATED_ID }));
+    const createTodoMock = vi.fn(async () => ({ todoId: TODO_CREATED_ID, revision: 1 }));
+    const client = makeFakeVoiceClient({
+      createTask: createProjectTaskMock,
+      tasksCreate: createOrgTaskMock,
+      todoCreate: createTodoMock,
+    });
+
+    const withProject = await createConfirmedProjectTaskOnServer({
+      client,
+      projectId: PROJECT_ACC_ID,
+      title: 'Nộp báo cáo thuế',
+      description: 'Kiểm tra sổ sách',
+      dueOn: '2026-12-23',
+      dueTime: '14:30',
+      timeZone: 'Asia/Ho_Chi_Minh',
+      projectPriority: 'urgent',
+      checklist: ['Bước 1', 'Bước 2'],
+      idempotencyKey: IDEMPOTENCY_KEY,
+    });
+    expect(withProject.ok).toBe(true);
+    expect(createProjectTaskMock).toHaveBeenCalledWith({
+      projectId: PROJECT_ACC_ID,
+      title: 'Nộp báo cáo thuế',
+      description: 'Kiểm tra sổ sách',
+      assigneePositionId: null,
+      due: '2026-12-23T07:30:00.000Z',
+      priority: 'urgent',
+      checklist: [
+        { text: 'Bước 1', done: false },
+        { text: 'Bước 2', done: false },
+      ],
+      idempotencyKey: IDEMPOTENCY_KEY,
+    });
+
+    const withoutProject = await createConfirmedProjectTaskOnServer({
+      client,
+      projectId: null,
+      title: 'General team task',
+      description: '',
+      dueOn: null,
+      dueTime: null,
+      timeZone: 'Asia/Ho_Chi_Minh',
+      projectPriority: 'none',
+      checklist: [],
+      idempotencyKey: IDEMPOTENCY_KEY,
+    });
+    expect(withoutProject.ok).toBe(true);
+    expect(createOrgTaskMock).toHaveBeenCalledWith({
+      title: 'General team task',
+      assigneePositionId: null,
+      idempotencyKey: IDEMPOTENCY_KEY,
+    });
+
+    const onlineTodo = await createConfirmedOnlineTodoOnServer({
+      client,
+      title: 'Gọi nhà cung cấp',
+      description: 'Xác nhận lịch giao',
+      dueOn: '2026-12-24',
+      dueTime: '09:00',
+      timeZone: 'Asia/Ho_Chi_Minh',
+      todoPriority: 2,
+      listId: LIST_OPS_ID,
+      checklist: ['Hỏi giá', 'Chốt ngày giao'],
+      idempotencyKey: IDEMPOTENCY_KEY,
+    });
+    expect(onlineTodo.ok).toBe(true);
+    expect(createTodoMock).toHaveBeenCalledWith({
+      title: 'Gọi nhà cung cấp',
+      details: 'Xác nhận lịch giao',
+      checklist: [
+        { text: 'Hỏi giá', done: false },
+        { text: 'Chốt ngày giao', done: false },
+      ],
+      priority: 2,
+      listId: LIST_OPS_ID,
+      dueOn: '2026-12-24',
+      dueTime: '09:00',
+      timeZone: 'Asia/Ho_Chi_Minh',
+      reminder: 'auto',
+      idempotencyKey: IDEMPOTENCY_KEY,
+    });
+  });
+});
+
+describe('Hermes safety, SPDX, zero auto-spend, >=48px a11y, and VI/EN i18n parity', () => {
+  it('enforces SPDX headers, zero console.*, zero em dashes, and Hermes-safe regexes on voice capture sources', () => {
+    const root = join(import.meta.dirname, '..', 'src', 'screens', 'teamwork');
+    const modelSource = readFileSync(join(root, 'voice-capture-model.ts'), 'utf8');
+    const sheetSource = readFileSync(join(root, 'QuickCaptureSheet.tsx'), 'utf8');
+
+    for (const src of [modelSource, sheetSource]) {
+      expect(src.startsWith('// SPDX-License-Identifier: AGPL-3.0-only')).toBe(true);
+      expect(src).not.toMatch(/\bconsole\.(log|info|debug|warn|error|trace)\b/);
+      expect(src).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+      expect(src).not.toContain('\u2014');
+      // Hermes regex safety: no Unicode property escapes or lookbehinds in regexes
+      expect(src).not.toMatch(/\\p\{/);
+      expect(src).not.toMatch(/\(\?<[=!]/);
+      expect(src).not.toMatch(/Hỏi\s+(Ly|Uy|Dy|My|Ty)/i);
+    }
+
+    // Zero auto-spend: onStructureVoice is only invoked inside explicit handleStructureTap
+    const structureCalls = sheetSource.match(/onStructureVoice\(/g) ?? [];
+    expect(structureCalls).toHaveLength(1);
+    expect(sheetSource).toContain('handleStructureTap');
+    expect(sheetSource).toContain('ChoiceChip');
+    expect(sheetSource).toContain('PrimaryButton');
+    expect(sheetSource).toContain('SecondaryButton');
+    expect(VOICE_TRANSCRIPT_MAX).toBe(2000);
+    expect(VOICE_TITLE_MAX).toBe(300);
+  });
+
+  it('maintains full VI/EN parity, identical placeholders, zero em/en dashes, and zero assistant/tro ly wording', () => {
+    const viKeys = Object.keys(TEAMWORK_MESSAGES_VI).filter((k) => k.startsWith('teamwork.voice.'));
+    const enKeys = Object.keys(TEAMWORK_MESSAGES_EN).filter((k) => k.startsWith('teamwork.voice.'));
+    expect(viKeys.length).toBeGreaterThanOrEqual(45);
+    expect(viKeys).toEqual(enKeys);
+
+    const placeholders = (text: string) =>
+      [...text.matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]).sort();
+
+    for (const key of viKeys) {
+      const viText = MESSAGES.vi[key as keyof typeof MESSAGES.vi];
+      const enText = MESSAGES.en[key as keyof typeof MESSAGES.en];
+      expect(viText.trim().length, `empty vi ${key}`).toBeGreaterThan(0);
+      expect(enText.trim().length, `empty en ${key}`).toBeGreaterThan(0);
+      expect(placeholders(viText), `placeholders ${key}`).toEqual(placeholders(enText));
+      expect(viText, `dash vi ${key}`).not.toMatch(/[\u2014\u2013]/);
+      expect(enText, `dash en ${key}`).not.toMatch(/[\u2014\u2013]/);
+      expect(viText, `no tro ly ${key}`).not.toMatch(/trợ\s*lý/i);
+      expect(enText, `no assistant ${key}`).not.toMatch(/\bassistant\b/i);
+      expect(viText, `no coworker chat ${key}`).not.toMatch(/Hỏi\s+(Ly|Uy|Dy|My|Ty)/i);
+    }
+  });
+});
