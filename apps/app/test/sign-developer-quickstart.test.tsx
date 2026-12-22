@@ -36,8 +36,10 @@ describe('sign-developer-quickstart helpers', () => {
     expect(snippets.embed).toContain('org=your-org#<one-time-signing-token>');
     expect(snippets.embed).toContain('event.origin !== LUDY_ORIGIN');
 
-    // Webhook snippet uses verifyLudySignWebhookSignature and environment placeholder only.
-    expect(snippets.webhook).toContain('verifyLudySignWebhookSignature');
+    // Webhook snippet is self-contained with node:crypto timingSafeEqual and environment placeholder only.
+    expect(snippets.webhook).not.toContain("from '@ludy/sign'");
+    expect(snippets.webhook).toContain("from 'node:crypto'");
+    expect(snippets.webhook).toContain('timingSafeEqual');
     expect(snippets.webhook).toContain('process.env.LUDY_SIGN_WEBHOOK_SECRET');
 
     // cURL snippet targets local http:// origin instead of leaking keys to another host, and its body matches zSignApiV1FromTemplateInput.

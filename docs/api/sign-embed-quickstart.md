@@ -157,36 +157,83 @@ Every webhook delivery is a `POST` with `Content-Type: application/json` and thr
 
 ### Verify webhooks in Node.js (Express / Hono / Next.js)
 
-Always pass the **exact raw request body bytes** before JSON parsing. `verifyLudySignWebhookSignature` accepts both Node `IncomingHttpHeaders` (`req.headers` in Express/Fastify) and Web Fetch `Headers` instances (`request.headers` in Next.js App Router or `c.req.raw.headers` in Hono):
+Always pass the **exact raw request body bytes** before JSON parsing.
+
+#### Option A: Self-contained Node.js verifier (external backends, zero packages)
 
 ```ts
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import express from 'express';
-import { verifyLudySignWebhookSignature } from '@ludy/sign';
 
 const app = express();
+
+function verifyLudyWebhook(
+  rawBody: Buffer,
+  headers: Record<string, string | string[] | undefined>,
+  secret: string,
+): string | null {
+  const ts = String(headers['ludy-timestamp'] ?? '').trim();
+  const sigHeader = String(headers['ludy-signature'] ?? '').trim();
+  const tsNum = Number(ts);
+  if (!/^\d{1,12}$/.test(ts) || Math.abs(Math.floor(Date.now() / 1000) - tsNum) > 300) {
+    return null;
+  }
+
+  const expected = createHmac('sha256', secret).update(`${ts}.`).update(rawBody).digest();
+  const matched = sigHeader.split(',', 16).some((part) => {
+    const match = /^v1=([0-9a-f]{64})$/i.exec(part.trim());
+    if (!match?.[1]) return false;
+    const candidate = Buffer.from(match[1], 'hex');
+    return candidate.length === expected.length && timingSafeEqual(expected, candidate);
+  });
+  if (!matched) return null;
+
+  const event = JSON.parse(rawBody.toString('utf8')) as { eventId?: string };
+  const headerId = String(headers['ludy-event-id'] ?? '').trim();
+  if (headerId && event.eventId && headerId !== event.eventId) return null;
+  return event.eventId ?? null;
+}
 
 app.post(
   '/webhooks/ludy-sign',
   express.raw({ type: 'application/json' }),
   async (req, res) => {
-    const result = verifyLudySignWebhookSignature({
-      rawBody: req.body as Buffer,
-      secret: process.env.LUDY_SIGN_WEBHOOK_SECRET!,
-      headers: req.headers,
-      toleranceSeconds: 300,
-    });
-
-    if (!result.ok) {
-      return res.status(401).json({ error: result.reason });
+    const eventId = verifyLudyWebhook(
+      req.body as Buffer,
+      req.headers,
+      process.env.LUDY_SIGN_WEBHOOK_SECRET!,
+    );
+    if (!eventId) {
+      return res.status(401).json({ error: 'invalid_signature' });
     }
 
-    // Deduplicate using the HMAC-authenticated body result.eventId (verified to match Ludy-Event-Id).
+    // Deduplicate using the HMAC-authenticated body eventId (verified to match Ludy-Event-Id).
     const event = JSON.parse((req.body as Buffer).toString('utf8'));
-    console.log('Verified eSign webhook:', result.eventId, event.eventType);
+    console.log('Verified eSign webhook:', eventId, event.eventType);
 
     return res.status(200).json({ ok: true });
   },
 );
+```
+
+#### Option B: Monorepo helper (`verifyLudySignWebhookSignature` from `@ludy/sign`)
+
+Inside the Ludy monorepo (or by copying `packages/sign/src/embed-kit.ts` + `packages/sign/src/embed.ts`), `verifyLudySignWebhookSignature` accepts both Node `IncomingHttpHeaders` (`req.headers` in Express/Fastify) and Web Fetch `Headers` instances (`request.headers` in Next.js App Router or `c.req.raw.headers` in Hono):
+
+```ts
+import { verifyLudySignWebhookSignature } from '@ludy/sign';
+
+const result = verifyLudySignWebhookSignature({
+  rawBody, // Buffer | string | Uint8Array
+  secret: process.env.LUDY_SIGN_WEBHOOK_SECRET!,
+  headers: req.headers,
+  toleranceSeconds: 300,
+});
+
+if (!result.ok) {
+  return res.status(401).json({ error: result.reason });
+}
+// Deduplicate using the HMAC-authenticated body result.eventId.
 ```
 
 ### Rotating webhook secrets with zero downtime
