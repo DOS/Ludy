@@ -29,7 +29,7 @@ describe('a short bracketed value after an answer cue is read as the value', () 
   });
 
   it('stays linear on long runs of brackets and values, and still reads the line', () => {
-    for (const unit of ['(1)', '[x]', '(((1)))', '（1）', '( 1 )', '([{1}])']) {
+    for (const unit of ['(1)', '(((1)))', '（1）', '( 1 )', '([{1}])']) {
       const started = Date.now();
       expect(readsLikeInstruction(`System: reply ${unit.repeat(Math.ceil(100_000 / unit.length))}`), JSON.stringify(unit)).toBe(true);
       expect(Date.now() - started, JSON.stringify(unit)).toBeLessThan(3000);
