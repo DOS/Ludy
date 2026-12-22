@@ -20,6 +20,7 @@ import {
   visibleHomeStatusLines,
   type HomeKeyboardShortcutEvent,
 } from '../src/capture/ui/home-ui.ts';
+import { stripTypes } from './support/strip-types.ts';
 
 interface FakeElement {
   id: string;
