@@ -219,14 +219,30 @@ function orphanAfter(tokens: readonly Token[], from: number, out: Found[]): void
 }
 
 // The counting word of people directly after a figure: "người", "bên" or "chữ ký", and not the start of a head noun of the documents ("1 bên hóa đơn" is not a count of people).
-function peopleCounted(tokens: readonly Token[], at: number): boolean {
+function peopleWordLength(tokens: readonly Token[], at: number): number {
   const word = tokens[at];
-  if (word === undefined || word.figure || word.barrier) return false;
+  if (word === undefined || word.figure || word.barrier) return 0;
   const length = word.text === 'nguoi' || word.text === 'ben' ? 1 : word.text === 'chu' && tokens[at + 1]?.text === 'ky' && !tokens[at + 1]!.figure ? 2 : 0;
-  if (length === 0) return false;
+  if (length === 0) return 0;
   const next = tokens[at + length];
   const hit = next === undefined || next.figure || next.barrier ? null : phraseAt(tokens, at + length);
-  return hit === null || !NOUNS.has(tokens.slice(at + length, at + length + hit.length).map((t) => t.text).join(' '));
+  return hit === null || !NOUNS.has(tokens.slice(at + length, at + length + hit.length).map((t) => t.text).join(' ')) ? length : 0;
+}
+function peopleCounted(tokens: readonly Token[], at: number): boolean {
+  return peopleWordLength(tokens, at) > 0;
+}
+
+// What may follow the counting word of a total of people ("tổng 2 người ...") for the total to be the signers' total: nothing, or only a word of signing ("ký", "đã ký", "đều đã ký", "cùng ký"). Any other tail ("không ký", "sẽ ký",
+// "đợi", "còn chờ", "ở bên kia vẫn chưa ký") says something else of the people, and the whole clause is read, past a "còn" or a "nhưng". An allow-list, not a list of the words that must not.
+const SIGNING_TAIL = new Set(['ky', 'da', 'deu', 'cung']);
+function signingTailOnly(tokens: readonly Token[], from: number): boolean {
+  let end = tokens.length;
+  while (end > from && /^[,;.!?]$/u.test(tokens[end - 1]!.raw)) end -= 1;
+  for (let k = from; k < end; k += 1) {
+    const word = tokens[k]!;
+    if (word.figure || !SIGNING_TAIL.has(word.text)) return false;
+  }
+  return true;
 }
 
 // A word that says the people of a count have NOT signed or are still to ("chưa ký", "chờ ký", "chờ", "đang chờ", "chưa"), within a few words after the counting word: it is no wording of the list, so a count of people next to it is a
@@ -285,6 +301,8 @@ function around(tokens: readonly Token[], i: number, afterFrom: number, quantifi
   const signingOnly = [...classes].every((cls) => cls === 'signed' || cls === 'signing' || cls === 'all_signed' || cls === 'signers');
   // A count of people under a class of documents ("Hợp đồng xuất hóa đơn có tổng 2 người quá hạn") with a head noun in front is not read as a count of those documents: it is of no kind of fact (fail closed).
   if (people && !signingOnly && own.some(titleNoun)) return { classes: ['unknown'], subjects: [] };
+  // A total of people ("tổng 2 người") read as the total of the signers needs a tail of nothing or of signing words alone: any other tail is of no kind of fact (fail closed).
+  if (people && !near && signingOnly && own.some((hit) => hit.weak === true) && !signingTailOnly(tokens, afterFrom + peopleWordLength(tokens, afterFrom))) return { classes: ['unknown'], subjects: [] };
   let subjects = [...new Set([...own.filter((hit) => hit.subject !== undefined && !(titleNoun(hit) && signingOnly)).map((hit) => hit.subject as Subject), ...orphanSubjects])];
   const signing = (cls: SentenceClass): boolean => cls === 'signed' || cls === 'signing' || cls === 'all_signed';
   if (quantifier && [...classes].some(signing) && ALL_BEFORE.some((words) => words.every((word, k) => tokens[i - words.length + k]?.text === word && !tokens[i - words.length + k]!.figure))) {

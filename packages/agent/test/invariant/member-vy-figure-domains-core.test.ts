@@ -80,6 +80,16 @@ const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = 
   ['Hợp đồng nghĩa vụ giao bơ có tổng 2 người chờ ký.', [SIGN_DONE]],
   ['Có tổng 2 người chưa ký.', [SIGN_DONE]],
   ['Hợp đồng xuất hóa đơn có tổng 2 người chưa ký.', [SIGN_DONE]],
+  // a total of people is the signers' total only with nothing or a word of signing after the counting word, whatever the unlisted tail says (an allow-list: review of #11401)
+  ['Nghĩa vụ có tổng 1 người đợi.', [SIGN_1_1]],
+  ['Nghĩa vụ có tổng 1 người đang đợi ký.', [SIGN_1_1]],
+  ['Nghĩa vụ có tổng 1 người không ký.', [SIGN_1_1]],
+  ['Hợp đồng nghĩa vụ giao bơ có tổng 2 người sẽ ký.', [SIGN_DONE]],
+  ['Hợp đồng nghĩa vụ giao bơ có tổng 2 người sắp ký.', [SIGN_DONE]],
+  ['Nghĩa vụ có tổng 1 người còn chờ.', [SIGN_1_1]],
+  ['Nghĩa vụ có tổng 1 người còn lại chưa ký.', [SIGN_1_1]],
+  ['Nghĩa vụ có tổng 1 người ở bên kia vẫn chưa ký.', [SIGN_1_1]],
+  ['Hợp đồng nghĩa vụ giao bơ có tổng 2 người mà tới giờ vẫn chưa ký.', [SIGN_DONE]],
   // "tổng" beside a signing wording is still a total of the signers
   ['Hợp đồng cung cấp bơ có tổng 2 người đã ký.', [SIGN]],
   ['Hợp đồng cung cấp bơ có tổng 2 người ký rồi.', [SIGN]],

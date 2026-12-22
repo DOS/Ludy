@@ -221,6 +221,14 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
     expect(briefFiguresPaired('Hợp đồng xuất hóa đơn có tổng 2 người.', [TITLED])).toBe(true);
     expect(briefFiguresPaired('Hợp đồng xuất hóa đơn có tổng 1 người.', [TITLED])).toBe(false);
     expect(briefFiguresPaired('Cả 2 người đã ký.', ['eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng bơ (completed; signed: 2 of 2; completed: 2026-12-20)'])).toBe(true);
+    // a total of people is the signers' total with nothing or a word of signing after the counting word; any other tail is of no kind of fact (fail closed, also for an honest "tham gia")
+    const SIGNED_2_OF_2 = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng bơ (completed; signed: 2 of 2; completed: 2026-12-20)';
+    expect(briefFiguresPaired('Có tổng 2 người ký.', [SIGNED_2_OF_2])).toBe(true);
+    expect(briefFiguresPaired('Có tổng 2 người cùng ký.', [SIGNED_2_OF_2])).toBe(true);
+    expect(briefFiguresPaired('Hợp đồng xuất hóa đơn có tổng 2 người.', [SIGNED_2_OF_2])).toBe(true);
+    expect(briefFiguresPaired('Có tổng 2 người sẽ ký.', [SIGNED_2_OF_2])).toBe(false);
+    expect(briefFiguresPaired('Có tổng 2 người tham gia.', [SIGNED_2_OF_2])).toBe(false);
+    expect(briefFiguresPaired('Có tổng 2 người còn lại chưa ký.', [SIGNED_2_OF_2])).toBe(false);
     // the people who have not signed are not the signers of the fact: fail closed, with or without a title noun
     expect(briefFiguresPaired('Có tổng 2 người chưa ký.', ['eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng bơ (completed; signed: 2 of 2; completed: 2026-12-20)'])).toBe(false);
     expect(briefFiguresPaired('Hợp đồng xuất hóa đơn có tổng 2 người chờ ký.', ['eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng bơ (completed; signed: 2 of 2; completed: 2026-12-20)'])).toBe(false);
