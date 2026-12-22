@@ -891,24 +891,43 @@ describe('Wave 37A Slice 2: ProjectBudgetLineImportDialog & Client-Side XLSX Gua
       expect(parsedTpl[0]?.alertThresholdPct).toBe(75);
     }
 
-    // Numeric XLSX cell 1.125 preserved via sheetRowsToCellMatrix
+    // Numeric XLSX cells preserve exact decimals (1.125), strip Excel binary64 float noise
+    // (1.1000000000000001 -> 1.1, 2.2999999999999998 -> 2.3), expand scientific notation (1.5E+7),
+    // and still reject genuine excess decimal precision (1.1234567).
+    expect(normalizeImportNumericString('1.1000000000000001', true)).toBe('1.1');
+    expect(normalizeImportNumericString('2.2999999999999998', true)).toBe('2.3');
+    expect(normalizeImportNumericString('1.5E+7', true)).toBe('15000000');
+    expect(normalizeImportNumericString('1.1234567', true)).toBe('1.1234567');
+
     const encoder = new TextEncoder();
     const numericXlsx = zipStored([
       {
         name: 'xl/worksheets/sheet1.xml',
         data: encoder.encode(
           '<worksheet><sheetData>' +
-            '<row r="1"><c r="A1" t="inlineStr"><is><t>Code</t></is></c><c r="B1" t="inlineStr"><is><t>Line name</t></is></c><c r="C1" t="inlineStr"><is><t>Quantity</t></is></c><c r="D1" t="inlineStr"><is><t>Unit rate</t></is></c></row>' +
+            '<row r="1"><c r="A1" t="inlineStr"><is><t>Code</t></is></c><c r="B1" t="inlineStr"><is><t>Line name</t></is></c><c r="C1" t="inlineStr"><is><t>Quantity</t></is></c><c r="D1" t="inlineStr"><is><t>Unit rate</t></is></c><c r="E1" t="inlineStr"><is><t>Planned amount</t></is></c></row>' +
             '<row r="2"><c r="A2" t="inlineStr"><is><t>BOQ-N1</t></is></c><c r="B2" t="inlineStr"><is><t>Thép</t></is></c><c r="C2" t="n"><v>1.125</v></c><c r="D2" t="n"><v>2000000</v></c></row>' +
+            '<row r="3"><c r="A3" t="inlineStr"><is><t>BOQ-N2</t></is></c><c r="B3" t="inlineStr"><is><t>Cáp 1.1</t></is></c><c r="C3" t="n"><v>1.1000000000000001</v></c><c r="D3" t="n"><v>1000000</v></c></row>' +
+            '<row r="4"><c r="A4" t="inlineStr"><is><t>BOQ-N3</t></is></c><c r="B4" t="inlineStr"><is><t>Ống 2.3</t></is></c><c r="C4" t="n"><v>2.2999999999999998</v></c><c r="D4" t="n"><v>1000000</v></c></row>' +
+            '<row r="5"><c r="A5" t="inlineStr"><is><t>BOQ-N4</t></is></c><c r="B5" t="inlineStr"><is><t>Gói lớn</t></is></c><c r="E5" t="n"><v>1.5E+7</v></c></row>' +
             '</sheetData></worksheet>',
         ),
       },
     ]);
     const numericSheet = await readFirstSheet(numericXlsx, { refuseMacros: true, refuseFormulas: true });
     const numericParsed = parseBudgetLineImportMatrix(sheetRowsToCellMatrix(numericSheet));
-    expect(numericParsed).toHaveLength(1);
+    expect(numericParsed).toHaveLength(4);
+    expect(numericParsed[0]?.errors).toEqual([]);
     expect(numericParsed[0]?.plannedQuantity).toBe('1.125');
     expect(numericParsed[0]?.resolvedPlannedAmount).toBe('2250000.0000');
+    expect(numericParsed[1]?.errors).toEqual([]);
+    expect(numericParsed[1]?.plannedQuantity).toBe('1.1');
+    expect(numericParsed[1]?.resolvedPlannedAmount).toBe('1100000.0000');
+    expect(numericParsed[2]?.errors).toEqual([]);
+    expect(numericParsed[2]?.plannedQuantity).toBe('2.3');
+    expect(numericParsed[2]?.resolvedPlannedAmount).toBe('2300000.0000');
+    expect(numericParsed[3]?.errors).toEqual([]);
+    expect(numericParsed[3]?.resolvedPlannedAmount).toBe('15000000.0000');
 
     // Macro workbook is rejected
     const macroZip = zipStored([

@@ -478,6 +478,24 @@ function ProjectBudgetLineFormDialog({
     }
   }, [draft.plannedQuantity, draft.plannedUnitRate]);
 
+  const willRecomputeFromQtyRate = useMemo(() => {
+    if (computedPreview === null) return false;
+    const planned = draft.plannedAmount.trim();
+    if (planned === '') return true;
+    if (!editingLine) return false;
+    const initial = initialLineDraft(editingLine);
+    const qtyChanged = draft.plannedQuantity.trim() !== initial.plannedQuantity.trim();
+    const rateChanged = draft.plannedUnitRate.trim() !== initial.plannedUnitRate.trim();
+    const plannedChanged = planned !== initial.plannedAmount.trim();
+    return (qtyChanged || rateChanged) && !plannedChanged;
+  }, [
+    computedPreview,
+    draft.plannedAmount,
+    draft.plannedQuantity,
+    draft.plannedUnitRate,
+    editingLine,
+  ]);
+
   const updateDraft = (updater: (prev: BudgetLineFormDraft) => BudgetLineFormDraft) => {
     idempotencyRef.current.rotate();
     setValidationError(null);
@@ -777,7 +795,7 @@ function ProjectBudgetLineFormDialog({
                   className="min-h-11 text-xs tabular-nums"
                   data-testid="budget-line-planned-amount-input"
                 />
-                {computedPreview !== null && draft.plannedAmount.trim() === '' && (
+                {computedPreview !== null && willRecomputeFromQtyRate && (
                   <p className="text-xs text-muted-foreground tabular-nums">
                     {t('form.autoComputedHint', {
                       amount: f.money(computedPreview, projectCurrency),

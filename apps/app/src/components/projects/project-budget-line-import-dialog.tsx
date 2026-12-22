@@ -273,14 +273,34 @@ export function isAmbiguousNumericText(raw: string, isCanonicalNumber = false): 
 /**
  * Normalizes a numeric cell without JS float conversion and without silently inflating
  * canonical decimals such as "1.125" or "0.500" by 1000x.
- * - Canonical numbers (XLSX numeric cells or seeded rows) are preserved verbatim.
+ * - Canonical numbers (XLSX numeric cells or seeded rows) strip IEEE-754 binary64 float
+ *   noise (e.g. "1.1000000000000001" -> "1.1", "2.2999999999999998" -> "2.3") and expand
+ *   scientific notation (e.g. "1.5E+7" -> "15000000") via Decimal(15 sig digits) while
+ *   preserving genuine excess precision so scale checks still reject it.
  * - Pasted text only strips unambiguous grouping separators (multi-group thousands such as
  *   "1,500,000" / "1.500.000", or mixed separators such as "1,500.25" / "500.000,25").
  */
 export function normalizeImportNumericString(raw: string, isCanonicalNumber = false): string {
   const compact = raw.trim().replace(/\s+/g, '');
   if (compact === '') return '';
-  if (isCanonicalNumber) return compact;
+  if (isCanonicalNumber) {
+    const hasExponent = /[eE]/.test(compact);
+    const dotIdx = compact.indexOf('.');
+    const fracLen = dotIdx >= 0 ? compact.length - dotIdx - 1 : 0;
+    const sigDigits = compact.replace(/^-/, '').replace('.', '').replace(/^0+/, '').length;
+    if (hasExponent || (fracLen > 6 && sigDigits >= 15)) {
+      try {
+        const dec = new Decimal(compact);
+        if (!dec.isFinite()) return compact;
+        const cleaned = dec.toSignificantDigits(15, Decimal.ROUND_HALF_UP);
+        const fixed = cleaned.toFixed();
+        return fixed.includes('.') ? fixed.replace(/\.?0+$/, '') : fixed;
+      } catch {
+        return compact;
+      }
+    }
+    return compact;
+  }
 
   // Multi-group comma thousands ("12,500,000" or "12,500,000.25") or comma thousands with dot decimal ("1,500.25")
   if (
@@ -1159,7 +1179,10 @@ function ProjectBudgetLineImportDialogContent({
                   </TableRow>
                 </TableHeader>
                 <TableBody className="tabular-nums">
-                  {parsedRows.map((row) => (
+                  {(exceedsBatchMax
+                    ? parsedRows.slice(0, PROJECT_BUDGET_LINE_BULK_UPSERT_MAX)
+                    : parsedRows
+                  ).map((row) => (
                     <TableRow
                       key={row.sourceRowIndex}
                       data-testid={`budget-line-import-row-${row.sourceRowIndex}`}
