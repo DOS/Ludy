@@ -777,7 +777,7 @@ export async function extractAndPropose(
     const buyerCheck = buyerTaxCodeCheck(invoice.buyer.taxCode, lookup.ownTaxCode);
     if (buyerCheck) checks.push(buyerCheck);
   }
-  const rawLines = sale ? bookableSaleLines(booked, lookup.learnedRules ?? []) : bookableLines(booked, lookup.vendorDefault, lookup.learnedRules ?? [], lookup.regime);
+  const rawLines = sale ? bookableSaleLines(booked, lookup.learnedRules ?? [], lookup.regime) : bookableLines(booked, lookup.vendorDefault, lookup.learnedRules ?? [], lookup.regime);
   const intlRegime = lookup.regime && isInternationalRegime(lookup.regime) ? lookup.regime : null;
   const mapBuiltinIntlAccount = (account: string): string => {
     if (!intlRegime || !account) return account;

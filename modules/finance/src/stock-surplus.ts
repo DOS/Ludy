@@ -99,7 +99,7 @@ export async function surplusVoucherRequest(ctx: Ctx, request: SurplusResolution
     throw new DomainError(
       'STOCK_SURPLUS_ACCOUNT_INVALID',
       422,
-      'Under international accounting standards, resolve stock surplus to other income (711 -> 7000) or supplier payable (331 -> 2000)',
+      'Under international accounting standards, resolve stock surplus to other income (711 -> 4900) or supplier payable (331 -> 2000)',
     );
   }
   return {

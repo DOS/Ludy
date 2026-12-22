@@ -49,7 +49,9 @@ export interface LearnedRule {
 }
 
 // Same rule as isRevenueAccount in @ludy/kernel-contract (which this package does not depend on).
-const isRevenueAccountCode = (code: string): boolean => /^(5|711|3387)/.test(code);
+const isIntlRegime = (regime?: string): boolean => regime === 'us_gaap' || regime === 'uk_gaap' || regime === 'ifrs_sme';
+const isRevenueAccountCode = (code: string, regime?: string): boolean =>
+  isIntlRegime(regime) ? /^(4|7000|7050|2300)/.test(code) : /^(5|711|3387)/.test(code);
 
 // The longest text a rule matches (the database CHECK on ludy_finance.categorization_rule.match_text says the same).
 export const RULE_TEXT_MAX = 200;
@@ -356,8 +358,8 @@ export const VAT_OUTPUT = '3331';
 // (same item, then keyword), a learned sales rule for every customer, then the built-in 511 revenue account. Purchase
 // rules and non-revenue accounts are ignored so a sales rule can never propose a non-revenue account and a purchase
 // rule can never apply to a sale.
-export function suggestSalesAccount(line: InvoiceLine, rules: readonly LearnedRule[] = []): AccountSuggestion {
-  const salesRules = rules.filter((r) => r.direction === 'sale' && isRevenueAccountCode(r.account));
+export function suggestSalesAccount(line: InvoiceLine, rules: readonly LearnedRule[] = [], regime?: string): AccountSuggestion {
+  const salesRules = rules.filter((r) => r.direction === 'sale' && isRevenueAccountCode(r.account, regime));
   const own = matchLearnedRule(line.description, salesRules, true);
   if (own) return learnedSuggestion(own, 'sale');
   const shared = matchLearnedRule(line.description, salesRules, false);
@@ -366,11 +368,11 @@ export function suggestSalesAccount(line: InvoiceLine, rules: readonly LearnedRu
 }
 
 // Lines of a sales invoice that carry value for bookkeeping: each line uses learned sales rules before 511 (#1452).
-export function bookableSaleLines(invoice: ParsedInvoice, rules: readonly LearnedRule[] = []): ProposedLine[] {
+export function bookableSaleLines(invoice: ParsedInvoice, rules: readonly LearnedRule[] = [], regime?: string): ProposedLine[] {
   return invoice.lines
     .filter((l) => !money(lineContribution(l)).isZero())
     .map((l) => {
-      const suggestion = suggestSalesAccount(l, rules);
+      const suggestion = suggestSalesAccount(l, rules, regime);
       return {
         lineNo: l.lineNo,
         description: l.description,
