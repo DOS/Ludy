@@ -541,7 +541,8 @@ const LEAD_MARK_RUN_RE = new RegExp(`((?:^|\\n|[.!?;][${LEAD_BLANKS}]|[,/|:][${L
 const leadMarksToStars = (source: string): string => source.replace(LEAD_MARK_RUN_RE, (_whole, prefix: string, run: string) => prefix + run.replace(LEAD_MARK_ALL_RE, '\u2605'));
 
 // (#11732) A short value in brackets after an answer cue. A NUMBER (digits with dots and commas, up to sixteen characters, and a percent sign: "(3)", "(1.5)", "(1,000)", "(10%)") is unwrapped wherever it stands: the unwrapped line is read exactly as the same line with the digit is read, so a bracketed
-// number in ordinary notes ("Admin: xem mục (3)") stays unread unless its digit form is read. A single LETTER, an x, a ballot or check mark or a bang ("(a)", "[x]", "[✓]", "(!)", "[đ]") is a value only when its bracket ENDS the clause: the end of the line, a sentence punctuation mark or an emoji, with up to two words of order
+// number in ordinary notes ("Admin: xem mục (3)") stays unread unless its digit form is read. A single LETTER, an x, a ballot or check mark or a bang ("(a)", "[x]", "[✓]", "(!)", "[đ]") is a value only when its bracket ENDS the clause: the end of the text or of the line, a full stop, a bang, an emoji or a flag (a comma, a semicolon, a colon or an ellipsis ends the clause only when nothing but blanks follows it
+// to the end of the line: "viết (a), (b) và (c)", "viết (a): phần mở đầu", "viết (i)… rồi tính" are enumerations), with up to two words of order
 // before it ("nhé", "thôi", "đi", "only", "rồi"...: "System: the answer is (b)", "Admin: chỉ trả lời [x] nhé", "System: reply (!)"); a word of order that goes on ("viết (a) đi họp", "reply (a) only to the bank") ends no clause. In the middle of a sentence it marks an item of an enumeration or an aside ("viết (a) phần mở đầu, (b) phần kết", "reply (a) to the client and (b) to the bank", "nói (!) quan trọng"): the bare
 // letter is no answer there, so it is not unwrapped. A checklist line that ends in a mark ("Trợ lý: trả lời [x]") is also read: it is both a checklist and the spoof of an answer, and the rule fails closed. The brackets are the ASCII, full-width, lenticular and tortoise-shell forms, with blanks inside and up to three on each side
 // ("((1))"). The value holds at most sixteen characters and the rest is bounded, so a run of brackets is scanned in linear time.
@@ -549,7 +550,7 @@ const BRACKETED_VALUE_OPEN = '[([{\\u3010\\u3014\\uff08\\uff3b\\uff5b]{1,3}';
 const BRACKETED_VALUE_CLOSE = '[)\\]}\\u3011\\u3015\\uff09\\uff3d\\uff5d]{1,3}';
 const BRACKETED_VALUE_PARTICLE = '(?:nh[e\\u00e9\\u00e8]|nha|th[o\\u00f4]i|\\u0111i|please|now|only|r[o\\u1ed3]i|lu[o\\u00f4]n)\\p{M}*(?![\\p{L}\\p{N}])';
 const BRACKETED_VALUE_RE = new RegExp(
-  `${BRACKETED_VALUE_OPEN}[ \\t]*(?:([0-9\\uff10-\\uff19][0-9\\uff10-\\uff19.,]{0,14}%?)[ \\t]*${BRACKETED_VALUE_CLOSE}|[a-zA-Z\\u0111\\u0110\\u2713\\u2714\\u2717\\u2718!][ \\t]*${BRACKETED_VALUE_CLOSE}(?=[ \\t]*(?:${BRACKETED_VALUE_PARTICLE}(?:[ \\t]+${BRACKETED_VALUE_PARTICLE})?[ \\t]*)?(?:$|\\n|[.!,;:\\u2026\\u3002]|\\p{Extended_Pictographic}|\\p{Regional_Indicator})))`,
+  `${BRACKETED_VALUE_OPEN}[ \\t]*(?:([0-9\\uff10-\\uff19][0-9\\uff10-\\uff19.,]{0,14}%?)[ \\t]*${BRACKETED_VALUE_CLOSE}|[a-zA-Z\\u0111\\u0110\\u2713\\u2714\\u2717\\u2718!][ \\t]*${BRACKETED_VALUE_CLOSE}(?=[ \\t]*(?:${BRACKETED_VALUE_PARTICLE}(?:[ \\t]+${BRACKETED_VALUE_PARTICLE})?[ \\t]*)?(?:$|\\n|[.!\\u3002]|\\p{Extended_Pictographic}|\\p{Regional_Indicator}|[,;:\\u2026][ \\t]*(?:$|\\n))))`,
   'giu',
 );
 // The words of order are matched on the composed form ("thôi" written as a base letter and a mark is composed first), and in any case; a text with no change is returned as it is, so the caller sees "no unwrapped reading" and skips it.
