@@ -48,6 +48,10 @@ import { HrExecutiveDashboard } from '../components/hr-executive-dashboard.tsx';
 import { HrDepartmentCostPanel } from '../components/hr-department-cost-panel.tsx';
 import { HrAttendancePayPanel } from '../components/hr-attendance-pay-panel.tsx';
 import { HrBranchPayrollCostPanel } from '../components/hr-branch-payroll-cost-panel.tsx';
+import {
+  HrPayrollBudgetPlannerPanel,
+  HrPayrollRunBudgetAdvisoryBanner,
+} from '../components/hr-payroll-budget-planner-panel.tsx';
 import { HrPayrollVariancePanel } from '../components/hr-payroll-variance-panel.tsx';
 import { HrPayrollCloseHubPanel } from '../components/hr/HrPayrollCloseHubPanel.tsx';
 import { HrPayrollVietQrPanel } from '../components/hr-payroll-vietqr-panel.tsx';
@@ -1700,6 +1704,16 @@ export function Sheet({
         </DataTable>
         )}
       </Card>
+      {draft && isOwnerOrAdmin && (
+        <div className="mt-6">
+          <HrPayrollRunBudgetAdvisoryBanner
+            isOwnerOrAdmin={isOwnerOrAdmin}
+            runId={runId}
+            month={s.run.month}
+            legalEntityId={s.run.legalEntityId}
+          />
+        </div>
+      )}
       {draft && (
         <Card padding="md" className="mt-6 block" aria-label={t('approveTitle')}>
           <div className="flex flex-wrap items-end gap-3">
@@ -1869,12 +1883,18 @@ export function Sheet({
   );
 }
 
-export type HrPayrollTab = 'payroll' | 'attendance_pay' | 'branch_cost' | 'contractors';
+export type HrPayrollTab = 'payroll' | 'budget' | 'attendance_pay' | 'branch_cost' | 'contractors';
 
 export function resolvePayrollTabParam(search: string): HrPayrollTab {
   const params = new URLSearchParams(search);
   const raw = params.get('tab') ?? params.get('view');
-  if (raw === 'payroll' || raw === 'attendance_pay' || raw === 'branch_cost' || raw === 'contractors') {
+  if (
+    raw === 'payroll' ||
+    raw === 'budget' ||
+    raw === 'attendance_pay' ||
+    raw === 'branch_cost' ||
+    raw === 'contractors'
+  ) {
     return raw;
   }
   return 'payroll';
@@ -1896,7 +1916,10 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
   });
   const hasBranches = (workLocationsQ.data?.locations ?? []).some((loc) => loc.archivedAt === null);
   const canViewBranchCost = isOwnerOrAdmin && hasBranches;
-  const effectiveTab: HrPayrollTab = activeTab === 'branch_cost' && !canViewBranchCost ? 'payroll' : activeTab;
+  const effectiveTab: HrPayrollTab =
+    (activeTab === 'branch_cost' && !canViewBranchCost) || (activeTab === 'budget' && !isOwnerOrAdmin)
+      ? 'payroll'
+      : activeTab;
 
   const list = useQuery({ ...orpc.hr.payroll.runs.list.queryOptions({ input: { limit: 24 } }), ...ONCE });
   const entitiesQ = useQuery({ ...orpc.legalEntities.list.queryOptions(), ...ONCE });
@@ -2038,6 +2061,7 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
             next === 'payroll' ||
             next === 'attendance_pay' ||
             next === 'contractors' ||
+            (next === 'budget' && isOwnerOrAdmin) ||
             (next === 'branch_cost' && canViewBranchCost)
           ) {
             setActiveTab(next);
@@ -2059,6 +2083,16 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
           >
             {t('tabs.payroll')}
           </TabsTrigger>
+          {isOwnerOrAdmin && (
+            <TabsTrigger
+              id="hr-payroll-tab-budget"
+              value="budget"
+              className="flex-none px-3"
+              data-testid="hr-payroll-tab-budget"
+            >
+              {t('tabs.budget')}
+            </TabsTrigger>
+          )}
           <TabsTrigger
             id="hr-payroll-tab-attendance-pay"
             value="attendance_pay"
@@ -2086,6 +2120,15 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
             {t('tabs.contractors')}
           </TabsTrigger>
         </TabsList>
+
+        {isOwnerOrAdmin && (
+          <TabsContent value="budget" className="min-w-0">
+            <HrPayrollBudgetPlannerPanel
+              isOwnerOrAdmin={isOwnerOrAdmin}
+              initialMonth={latestRun?.month ?? month}
+            />
+          </TabsContent>
+        )}
 
         <TabsContent value="attendance_pay" className="min-w-0 space-y-4">
           {rows.length > 0 && (
