@@ -85,6 +85,13 @@ import {
 } from '../components/note-wiki-controls.tsx';
 import { VisibilityBadge, refreshNotes } from '../components/notes-panel.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError, Spinner } from '../components/ui.tsx';
+import { VoiceMicIcon } from '../components/projects/voice-mic-icon.tsx';
+
+const LazyNoteVoiceCaptureDialog = lazy(() =>
+  import('../components/notes/note-voice-capture-dialog.tsx').then((m) => ({
+    default: m.NoteVoiceCaptureDialog,
+  })),
+);
 
 const LazyNoteImportDialog = lazy(() =>
   import('../components/note-import-dialog.tsx').then((m) => ({
@@ -3145,6 +3152,7 @@ export function NotesPage() {
   const dailyPendingRef = useRef(false);
   const [importOpen, setImportOpen] = useState(false);
   const [archiveImportOpen, setArchiveImportOpen] = useState(false);
+  const [voiceCaptureOpen, setVoiceCaptureOpen] = useState(false);
   const go = (next: NotesSearch) => void navigate({ to: '/$slug/notes', params: { slug }, search: next });
 
   // StrictMode-safe sidebar navigation sync (Wave 14D Slice 1, #6953):
@@ -3509,6 +3517,19 @@ export function NotesPage() {
         </div>
         {role !== undefined && (
           <div className="flex flex-wrap items-center gap-1.5">
+            {writer && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setVoiceCaptureOpen(true)}
+                data-testid="notes-voice-capture-btn"
+                className="gap-1.5 max-md:min-h-11"
+              >
+                <VoiceMicIcon className="size-3.5" />
+                <span>{t('voiceCapture.button')}</span>
+              </Button>
+            )}
             <Button
               type="button"
               variant="outline"
@@ -4272,6 +4293,52 @@ export function NotesPage() {
               if (!isSameOrgContext(slug, activePageSlugRef)) return;
               void refreshNotes();
               go(resolveEnexPostImportSearch(result, meta?.targetNotebookId ?? null));
+            }}
+          />
+        </Suspense>
+      )}
+      {writer && voiceCaptureOpen && (
+        <Suspense fallback={null}>
+          <LazyNoteVoiceCaptureDialog
+            open={voiceCaptureOpen}
+            onOpenChange={setVoiceCaptureOpen}
+            slug={slug}
+            notebooks={notebooksList}
+            defaultNotebookId={selectedNotebookObj?.id ?? null}
+            activeNote={
+              !isGovernanceView &&
+              Boolean(search.note) &&
+              open.data &&
+              !open.isPlaceholderData &&
+              open.data.deletedAt === null &&
+              (open.data.mine || (open.data.visibility === 'org' && open.data.editableByOrg === true))
+                ? {
+                    id: open.data.id,
+                    title: open.data.title,
+                    revision: open.data.revision,
+                    body: open.data.body,
+                    editable: true,
+                  }
+                : null
+            }
+            beforeAppend={async () => {
+              const savers = [...openSavers];
+              await Promise.allSettled(savers.map((s) => s.settle()));
+              if (savers.some((s) => s.dirty())) {
+                throw new Error(t('conflict'));
+              }
+            }}
+            onSaved={(result) => {
+              if (!isSameOrgContext(slug, activePageSlugRef)) return;
+              if (result.mode === 'create') {
+                setCreated(null);
+                setFocusBodyNoteId(null);
+                go({
+                  list: result.visibility === 'org' ? 'shared' : 'mine',
+                  ...(result.notebookId ? { notebook: result.notebookId } : {}),
+                  note: result.noteId,
+                });
+              }
             }}
           />
         </Suspense>
