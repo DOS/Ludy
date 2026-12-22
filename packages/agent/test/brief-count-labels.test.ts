@@ -341,7 +341,104 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
   });
   // Taken out of honestShape (the PO's reviewer found false keeps: a sum over two facts, a name that prefixes another fact's name, a supplier read as a customer, a title with no obligation in it); a new shape must bind to ONE cited fact, #11571.
   it.todo('keeps "Nghĩa vụ có cả 2 người đã ký." for a signing line of 2 of 2 whose title is an obligation #11571');
-  it.todo('keeps "Khách có tổng 2 hóa đơn." and "Tổng 2 hóa đơn mở." for one cited receivable that holds 2 open invoices #11571');
+  describe('the receivable total: "Tổng N hóa đơn [mở]" and "Khách có|còn tổng N hóa đơn [mở]" (#11571)', () => {
+    // The line as `briefLines` writes it ("Customer receivable[ for <name>]: <totals>[; +K other currencies]; N open invoices[; N overdue; ...]"); the typed piece is the name.
+    const receivable = (name: string, open: number, overdue = 0, other = 0) => ({
+      text: `Customer receivable${name === '' ? '' : ` for ${name}`}: 12.000.000 VND${other > 0 ? `; +${other} other ${other === 1 ? 'currency' : 'currencies'}` : ''}; ${open} open ${open === 1 ? 'invoice' : 'invoices'}${overdue > 0 ? `; ${overdue} overdue; overdue: 8.000.000 VND; oldest overdue due: 2026-10-30` : ''}; last paid: 2026-09-15`,
+      typed: name === '' ? [] : [name],
+    });
+    // both tone-mark spellings of "hóa" ("hoá" puts the mark on the a); the state word "mở" is required
+    const SHAPES = (n: number) => [`Tổng ${n} hóa đơn mở.`, `Tổng ${n} hoá đơn mở.`, `Khách có tổng ${n} hóa đơn mở.`, `Khách còn tổng ${n} hoá đơn mở.`, `khách có tổng ${n} hóa đơn mở`];
+    // a bare total may be read as all invoices, paid ones included, which the brief does not know: dropped
+    const BARE = (n: number) => [`Tổng ${n} hóa đơn.`, `Tổng ${n} hoá đơn.`, `Khách có tổng ${n} hóa đơn.`, `Khách còn tổng ${n} hoá đơn.`];
+    const NEAR = (n: number) => [`Tổng ${n} hóa đơn quá hạn.`, `Có tổng ${n} hóa đơn mở.`, `Tổng ${n} hóa đơn chưa trả.`, `Khách có tổng ${n} hóa đơn nợ.`, `Tổng ${n} nghĩa vụ.`, `Tổng ${n} người ký.`, `Khách sạn Biển Xanh có tổng ${n} hóa đơn mở.`, `Tổng ${n} hóa đơn mở, 1 quá hạn.`];
+
+    it('keeps the shapes for one cited receivable that holds N open invoices, typed or not', () => {
+      for (const fact of [receivable('Khách sạn Biển Xanh', 2), receivable('Khách sạn Biển Xanh', 2, 1, 1), receivable('', 2)]) {
+        for (const text of SHAPES(2)) {
+          expect(briefFiguresPaired(text, [fact.text], [fact.typed]), text).toBe(true);
+          expect(briefFiguresPaired(text, [fact.text]), text).toBe(true);
+        }
+      }
+    });
+
+    it('keeps a closing full stop or exclamation mark, a blank before it, and drops a question (it makes no claim)', () => {
+      const fact = receivable('Khách sạn Biển Xanh', 2);
+      for (const text of ['Tổng 2 hóa đơn mở', 'Tổng 2 hóa đơn mở.', 'Tổng 2 hóa đơn mở!', 'Tổng 2 hóa đơn mở .']) expect(briefFiguresPaired(text, [fact.text], [fact.typed]), text).toBe(true);
+      for (const text of ['Tổng 2 hóa đơn mở?', 'Tổng 2 hóa đơn mở?!', 'Tổng 2 hóa đơn mở ?', 'Khách có tổng 2 hóa đơn mở?', 'Tổng 2 hóa đơn mở..', 'Tổng 2 hóa đơn mở.!']) expect(briefFiguresPaired(text, [fact.text], [fact.typed]), text).toBe(false);
+    });
+
+    it('drops the other counts, the wordings that are not the shapes, and every shape for a fact that is not one receivable', () => {
+      const fact = receivable('Khách sạn Biển Xanh', 2, 1);
+      for (const text of [...SHAPES(1), ...SHAPES(3), ...NEAR(2), ...BARE(2)]) expect(briefFiguresPaired(text, [fact.text], [fact.typed]), text).toBe(false);
+      // the count of overdue invoices is no total of open invoices
+      for (const text of SHAPES(1)) expect(briefFiguresPaired(text, [fact.text], [fact.typed]), text).toBe(false);
+      const payable = { text: 'Supplier payable for Công ty Bột Sạch: 36.500.000 VND; 2 unpaid bills; since 2026-10-02', typed: ['Công ty Bột Sạch'] };
+      for (const text of SHAPES(2)) {
+        // "khách" is a customer: a supplier payable is not a receivable, and two cited facts leave the verdict to the other readers (a sum over two facts)
+        expect(briefFiguresPaired(text, [payable.text], [payable.typed]), text).toBe(false);
+        expect(briefFiguresPaired(text, [fact.text, receivable('Công ty An', 2).text], [fact.typed, ['Công ty An']]), text).toBe(false);
+        expect(briefFiguresPaired(text, [fact.text, payable.text], [fact.typed, payable.typed]), text).toBe(false);
+      }
+    });
+
+    it('never reads the count from a name: a name that writes the grammar or a figure labels nothing', () => {
+      for (const name of ['Bơ (3 open invoices)', 'Bơ; 3 open invoices', 'X: 3 open invoices; Y']) {
+        const fact = receivable(name, 2);
+        for (const text of SHAPES(3)) {
+          expect(briefFiguresPaired(text, [fact.text], [fact.typed]), `${name} / ${text}`).toBe(false);
+          expect(briefFiguresPaired(text, [fact.text]), `${name} / ${text}`).toBe(false);
+        }
+        // the honest count of the same line: kept with the typed name, dropped (fail closed) without it
+        for (const text of SHAPES(2)) {
+          expect(briefFiguresPaired(text, [fact.text], [fact.typed]), `${name} / ${text}`).toBe(true);
+          expect(briefFiguresPaired(text, [fact.text]), `${name} / ${text}`).toBe(false);
+        }
+      }
+      // a name with a figure and no typed piece: not a receivable of this shape (fail closed), with the piece it is
+      const numbered = receivable('Công ty 3', 2);
+      expect(briefFiguresPaired('Tổng 2 hóa đơn mở.', [numbered.text])).toBe(false);
+      expect(briefFiguresPaired('Tổng 2 hóa đơn mở.', [numbered.text], [numbered.typed])).toBe(true);
+      // a typed piece that does not match its line is a caller that does not match: dropped
+      expect(briefFiguresPaired('Tổng 2 hóa đơn mở.', [numbered.text], [['Công ty khác']])).toBe(false);
+    });
+
+    it('reads the label that code wrote last: a name that spells totals and a count label is followed by the real one (review of #11811)', () => {
+      for (const name of ['X: 5 VND; 3 open invoices; Y', 'X: 5 VND; 3 open invoices; last paid: 2026-01-01; Y', 'X: 5 VND; 3 open invoices; 3 overdue; overdue', 'X: 1 VND; 3 open invoices']) {
+        const fact = receivable(name, 2);
+        for (const text of SHAPES(3)) {
+          expect(briefFiguresPaired(text, [fact.text]), `${name} / ${text}`).toBe(false);
+          expect(briefFiguresPaired(text, [fact.text], [fact.typed]), `${name} / ${text}`).toBe(false);
+        }
+        // the honest count of the same line: kept with the typed name, dropped without it (the line is ambiguous)
+        for (const text of SHAPES(2)) {
+          expect(briefFiguresPaired(text, [fact.text], [fact.typed]), `${name} / ${text}`).toBe(true);
+          expect(briefFiguresPaired(text, [fact.text]), `${name} / ${text}`).toBe(false);
+        }
+      }
+    });
+
+    it('matches the oracle on a grid: it keeps a sentence of the shapes exactly when the one cited receivable holds N open invoices', () => {
+      let kept = 0;
+      for (const name of ['Khách sạn Biển Xanh', 'Bơ (3 open invoices)', 'overdue', '']) {
+        for (let open = 1; open <= 6; open++) {
+          for (const overdue of [0, 1, open]) {
+            for (const other of [0, 2]) {
+              const fact = receivable(name, open, overdue, other);
+              for (let n = 0; n <= 8; n++) {
+                for (const text of SHAPES(n)) {
+                  const got = briefFiguresPaired(text, [fact.text], [fact.typed]);
+                  if (got) kept += 1;
+                  expect(got, `${text} | ${fact.text}`).toBe(n === open);
+                }
+              }
+            }
+          }
+        }
+      }
+      expect(kept).toBeGreaterThan(0);
+    });
+  });
   it.todo('keeps the honest sentences that dev drops and that none of the shapes of honestShape names (a new shape is added with a reviewer, an oracle and a grid) #11571');
   it('keeps "Hợp đồng có tổng 2 người ký (1 đã ký)." for a signing line of 1 of 2, and drops the parenthesis that is not a signing count of the fact (#11539)', () => {
     const ONE_OF_TWO = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng bơ (in progress; signed: 1 of 2; expires: 2026-12-05)';
