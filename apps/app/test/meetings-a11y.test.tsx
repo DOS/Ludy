@@ -123,15 +123,22 @@ describe('the template settings card', () => {
   it('is a named region with a real heading, and the Edit and Archive buttons of a row say which template they are on', () => {
     client.current.setQueryData(['meetings', 'template', 'list'], { templates: [template('t1', 'Giao ban'), template('t2', 'Họp khách hàng')] });
     const html = render(<MinutesTemplatesCard />);
-    expect(tag(html, /<div[^>]*data-testid="minutes-templates-card"[^>]*>/)).toMatch(/role="region"[^>]*aria-labelledby="minutes-templates-title"|aria-labelledby="minutes-templates-title"[^>]*role="region"/);
-    expect(html).toMatch(/<h2 id="minutes-templates-title"[^>]*>/);
+    const headingId = /<h2[^>]*id="([^"]+)"[^>]*>/.exec(html)?.[1] ?? '';
+    expect(headingId).not.toBe('');
+    expect(headingId).not.toBe('minutes-templates-title');
+    const cardTag = tag(html, /<div[^>]*data-testid="minutes-templates-card"[^>]*>/);
+    expect(cardTag).toContain('role="region"');
+    expect(cardTag).toContain(`aria-labelledby="${headingId}"`);
     const rows = html.split('data-testid="minutes-template"').slice(1);
     expect(rows).toHaveLength(2);
     for (const [i, id] of ['t1', 't2'].entries()) {
-      expect(rows[i]).toContain(`id="mt-name-text-${id}"`);
-      expect(tag(rows[i] as string, /<button[^>]*>Edit<\/button>/)).toContain(`aria-describedby="mt-name-text-${id}"`);
-      expect(tag(rows[i] as string, /<button[^>]*>Edit<\/button>/)).toContain('aria-expanded="false"');
-      expect(tag(rows[i] as string, /<button[^>]*>Archive<\/button>/)).toContain(`aria-describedby="mt-name-text-${id}"`);
+      const row = rows[i] as string;
+      const nameTextId = new RegExp(`<p[^>]*id="([^"]*mt-name-text-${id})"[^>]*>`).exec(row)?.[1] ?? '';
+      expect(nameTextId).not.toBe('');
+      expect(nameTextId).not.toBe(`mt-name-text-${id}`);
+      expect(tag(row, /<button[^>]*>Edit<\/button>/)).toContain(`aria-describedby="${nameTextId}"`);
+      expect(tag(row, /<button[^>]*>Edit<\/button>/)).toContain('aria-expanded="false"');
+      expect(tag(row, /<button[^>]*>Archive<\/button>/)).toContain(`aria-describedby="${nameTextId}"`);
     }
   });
 

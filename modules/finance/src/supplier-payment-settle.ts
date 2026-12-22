@@ -38,6 +38,8 @@ import { minorUnits, orgBookCurrency } from './book-currency.ts';
 import { buildVoucherProposal, recordVoucherPayload } from './cash-voucher.ts';
 import { voucherTitle } from './domain/cash-voucher.ts';
 import { canonical } from './domain/money.ts';
+import { booksOn, regimeOf } from './books.ts';
+import { accountFor, isInternationalRegime } from './domain/account-map.ts';
 import { matchesAccountHash } from './supplier-bank-account.ts';
 import { matchesSupplierPaymentMemo } from './supplier-payment-vietqr.ts';
 import { foldVietnamese } from './domain/portal-status.ts';
@@ -178,13 +180,15 @@ export const supplierPaymentSettlePrepare = defineCommand({
     if (!line) throw new DomainError('BANK_LINE_NOT_FOUND', 422, 'Không tìm thấy dòng sao kê; hãy tải lại trang ngân hàng');
     const payment = await loadPayment(ctx, paymentId);
     await checkSettleable(ctx, payment, line, bookCurrency);
+    const regime = regimeOf(await booksOn(ctx, payment.legal_entity_id, line.date));
+    const settleAccount = isInternationalRegime(regime) ? accountFor(regime, 'accounts_payable') : SETTLE_ACCOUNT;
     const draft = await buildVoucherProposal(ctx, {
       type: 'bank_debit',
       date: line.date,
       cashAccount: line.bankAccount,
       partyId: payment.party_id,
       description: settleDescription(payment.invoice_number),
-      lines: [{ account: SETTLE_ACCOUNT, amount: canonical(money(payment.amount)) }],
+      lines: [{ account: settleAccount, amount: canonical(money(payment.amount)) }],
       bankLineId: line.id,
       legalEntityId: payment.legal_entity_id,
     });
@@ -210,6 +214,8 @@ export const supplierPaymentSettleRecord = defineCommand({
     const payment = await loadPayment(ctx, paymentId);
     // The stored proposal is the voucher the preparer builds from the payment, and no other: a row written some other way is refused, so a requester cannot choose a party, an amount or a line.
     const amount = canonical(money(payment.amount));
+    const recordRegime = regimeOf(await booksOn(ctx, payment.legal_entity_id, payload.date));
+    const expectedSettleAccount = isInternationalRegime(recordRegime) ? accountFor(recordRegime, 'accounts_payable') : SETTLE_ACCOUNT;
     const [only] = payload.lines;
     const same =
       payload.type === 'bank_debit' &&
@@ -218,7 +224,7 @@ export const supplierPaymentSettleRecord = defineCommand({
       payload.legalEntityId === payment.legal_entity_id &&
       payload.description === settleDescription(payment.invoice_number) &&
       payload.lines.length === 1 &&
-      only?.account === SETTLE_ACCOUNT &&
+      only?.account === expectedSettleAccount &&
       money(only.amount).equals(money(amount)) &&
       money(payload.total).equals(money(amount)) &&
       payload.bankLineId !== undefined;

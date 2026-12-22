@@ -47,8 +47,8 @@ describe('voucher types', () => {
   });
 
   it('asks for a party on 131 and 331 and their sub-accounts only', () => {
-    expect(['131', '1311', '131.HN', '331', '3311', '331.NCC'].every(needsParty)).toBe(true);
-    expect(['1331', '3331', '141', '6422', '511', '1388'].some(needsParty)).toBe(false);
+    expect(['131', '1311', '131.HN', '331', '3311', '331.NCC'].every((a) => needsParty(a))).toBe(true);
+    expect(['1331', '3331', '141', '6422', '511', '1388'].some((a) => needsParty(a))).toBe(false);
   });
 });
 

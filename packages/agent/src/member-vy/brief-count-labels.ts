@@ -160,7 +160,8 @@ function tokensOf(clause: string): Token[] {
   const tokens: Token[] = [];
   for (const match of text.matchAll(TOKEN)) {
     const figure = /^\p{N}/u.test(match[0]);
-    const word = figure ? match[0] : fold(match[0]);
+    // "kí" (acute, the spelling of "ký") is read as "ky"; "kỉ", "kị", "kĩ" and "ki" are other words and keep the plain fold ("ki"): a bare "ki" is no signing (#11487).
+    const word = figure ? match[0] : match[0].toLowerCase() === 'kí' ? 'ky' : fold(match[0]);
     const barrier = /^[,;.!?]$/u.test(match[0]) || word === 'va' || word === 'and' || word === 'nhung' || word === 'con' || word === 'but' || word === 'de' || word === 'tranh' || word === 'nham' || word === 'neu';
     tokens.push({ text: word, raw: match[0].toLowerCase(), figure, count: figure && counts.has(match.index), barrier, start: match.index, end: match.index + match[0].length });
   }
@@ -270,7 +271,7 @@ function peopleCounted(tokens: readonly Token[], at: number): boolean {
 
 // What may follow the counting word of a total of people ("tổng 2 người ...") for the total to be the signers' total: nothing, or only a word of signing ("ký", "đã ký", "đều đã ký", "cùng ký"). Any other tail ("không ký", "sẽ ký",
 // "đợi", "còn chờ", "ở bên kia vẫn chưa ký") says something else of the people, and the whole clause is read, past a "còn" or a "nhưng". An allow-list, not a list of the words that must not.
-// "kí" is left out: the wordings of the list read folded text, where "kí" is "ki", not "ky", so "đã kí" never gets the class of signing; fail closed (a follow-up of its own).
+// "kí" is left out of the tail on purpose (the tail is read on RAW spellings): a total of people with it is of no kind of fact, fail closed. The wordings themselves read "kí" as "ký" (#11487).
 const SIGNING_TAIL = new Set(['ký', 'đã', 'đều', 'cùng']);
 function signingTailOnly(tokens: readonly Token[], from: number): boolean {
   let end = tokens.length;
@@ -400,6 +401,24 @@ export interface SentenceCount {
   readonly classes: readonly SentenceClass[];
   /** What the head nouns of its window count ("hóa đơn": invoices, "nghĩa vụ": obligations); empty when there is none. */
   readonly subjects: readonly Subject[];
+  /** Set only on a count of no wording of the list that is followed by a counting word of people ("2 người sẽ ký") and does not follow the head noun of a title that starts the clause: a number that a title or a name writes does not hold it (#11547). */
+  readonly people?: true;
+}
+
+// A count of people that no wording of the list reads, with a counting word of people after the figure ("2 người sẽ ký", "2 vị", "2 thành viên", "2 đối tác"), is held by no number that the fact writes (#11547). Every such count is read this way
+// (an allow-list that fails closed), except a figure right after the head noun of a title that starts the clause ("Hợp đồng 2 bên cung cấp bơ"): that is a title quoted as it is written and is left to the other rules. "Hợp đồng 2 bên sẽ ký" is kept by this exemption (a known gap).
+const TITLE_HEADS: ReadonlyArray<readonly string[]> = [['hop', 'dong'], ['phu', 'luc'], ['bien', 'ban'], ['thoa', 'thuan']];
+function peopleWordAfterFigure(tokens: readonly Token[], at: number): boolean {
+  if (peopleCounted(tokens, at)) return true;
+  const word = tokens[at];
+  if (word === undefined || word.figure || word.barrier) return false;
+  const next = tokens[at + 1];
+  const second = next !== undefined && !next.figure && !next.barrier ? next.text : '';
+  return word.raw === 'vị' || (word.text === 'thanh' && second === 'vien') || (word.text === 'doi' && second === 'tac');
+}
+// Only a head that STARTS the clause counts (a quote or a bracket in front is no token): "Theo hợp đồng 2 vị chưa ký", "Ký hợp đồng 2 bên sẽ ký" and "Có hợp đồng 2 người sẽ ký" are claims, not a title.
+function afterTitleHead(tokens: readonly Token[], at: number): boolean {
+  return TITLE_HEADS.some((words) => at === words.length && words.every((word, k) => tokens[k]?.text === word && tokens[k]!.figure === false));
 }
 
 /** The counts of one clause of a sentence (dates already taken out), each with every class its wordings give it, ['unknown'] when no wording is on the list. Linear in the clause. */
@@ -428,7 +447,8 @@ export function sentenceCountsOf(clause: string): SentenceCount[] {
       }
     }
     const found = around(tokens, i, i + 1);
-    out.push({ value: noZeros(token.text), classes: found.classes.length > 0 ? found.classes : ['unknown'], subjects: found.subjects });
+    const unlisted = found.classes.length === 0;
+    out.push({ value: noZeros(token.text), classes: unlisted ? ['unknown'] : found.classes, subjects: found.subjects, ...(unlisted && peopleWordAfterFigure(tokens, i + 1) && !afterTitleHead(tokens, i) ? { people: true as const } : {}) });
   });
   return out;
 }
@@ -527,6 +547,8 @@ function agreeWith(counts: readonly SentenceCount[], fact: LabelledFact): boolea
       // A count of no wording of the list that a head noun of a later clause gives a kind of fact ("2 khoản, đều là nghĩa vụ"; "2 khoản nhưng hóa đơn") says nothing the fact can hold: dropped (fail closed), never through a number
       // that a name or a title writes, and never as a count of that kind either.
       if (cls === 'unknown' && count.subjects.length > 0) return false;
+      // A count of people with no wording of the list ("Có 2 người sẽ ký") is held by no number that the fact writes, a title or a name included: "Hợp đồng 2 bên" does not make it true (#11547).
+      if (cls === 'unknown' && count.people === true) return held === undefined && !fact.free.has(count.value);
       if (cls === 'unknown') return held === undefined || fact.free.has(count.value);
       // "All of them signed" needs a fact whose signed count is its total, both written with this value ("signed: 2 of 2").
       // A head noun of the count ("Cả 2 nghĩa vụ đã ký") counts something else than the people who signed.

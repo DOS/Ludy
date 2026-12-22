@@ -493,7 +493,8 @@ function LiveScratchpad({
           maxLength={NOTES_BODY_MAX * 2}
           rows={5}
           onChange={(e) => {
-            if (!withinNotesLimit(e.target.value)) {
+            // The autosave below sends the text as typed, so the typed length has to fit too, not only the cleaned one.
+            if (!withinNotesLimit(e.target.value) || countCodePoints(e.target.value) > NOTES_BODY_MAX) {
               setLimitError(t('record.scratchpad.limitReached', { max: String(NOTES_BODY_MAX) }));
               return;
             }

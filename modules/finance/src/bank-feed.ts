@@ -96,8 +96,8 @@ export const bankFeedMap = defineCommand({
       .executeTakeFirst();
     if (!connection || !isBankFeedProviderId(connection.provider)) throw new DomainError('BANK_FEED_NOT_FOUND', 404, 'Không tìm thấy kết nối nguồn giao dịch ngân hàng');
     if (connection.status !== 'active') throw new DomainError('BANK_FEED_INACTIVE', 422, 'Kết nối nguồn giao dịch ngân hàng không còn hoạt động; hãy kết nối lại');
-    await bankAccount(ctx, input.bankAccount, true);
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    await bankAccount(ctx, input.bankAccount, true, { legalEntityId });
     // Two maps of one account at once: the second waits, then finds the first's row and remaps it (a FOR UPDATE of a
     // row that does not exist yet would lock nothing).
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`crove.bank_feed:${ctx.orgId}:${connection.id}:${input.externalAccountId}`}, 0))`.execute(ctx.trx);

@@ -25,8 +25,10 @@ import {
   redactMeetingDraft,
   type MeetingActionFailureReason,
 } from './actions.ts';
+import { sanitizeHermesDisplayLine } from './hermes-unicode.ts';
 import {
   buildPreparedRedactionGroups,
+  clearRevokedMeetingsQueries,
   defaultRedactionSelectedKeys,
   invalidateMeetingQueriesAfterRedaction,
   isRedactionReloadableReason,
@@ -50,6 +52,7 @@ import {
 const EMPTY_CANDIDATES: readonly MeetingRedactionCandidate[] = [];
 // Audited sensitive read: avoid focus refetches and keep a long staleTime while the modal stays open.
 const REDACT_CANDIDATES_STALE_MS = 5 * 60_000;
+const REDACTION_RETRY_AFTER_MAX_SECONDS = 86_400;
 
 interface QueryReasonError extends Error {
   reason?: MeetingActionFailureReason;
@@ -92,12 +95,30 @@ function formatRedactionOutcomeError(outcome: {
   reason: MeetingActionFailureReason;
   retryAfterSeconds?: number | null;
 }): string {
-  if (outcome.reason === 'rate-limited' && outcome.retryAfterSeconds) {
+  if (
+    outcome.reason === 'rate-limited' &&
+    typeof outcome.retryAfterSeconds === 'number' &&
+    Number.isFinite(outcome.retryAfterSeconds) &&
+    outcome.retryAfterSeconds > 0
+  ) {
+    const seconds = Math.min(
+      REDACTION_RETRY_AFTER_MAX_SECONDS,
+      Math.ceil(outcome.retryAfterSeconds),
+    );
     return t('meetings.detail.error.rateLimitedWait', {
-      seconds: String(outcome.retryAfterSeconds),
+      seconds: String(seconds),
     });
   }
   return t(safeMeetingErrorKey(outcome.reason));
+}
+
+function sanitizeExcerptEdge(raw: string, edge: 'before' | 'after'): string {
+  const cleaned = sanitizeHermesDisplayLine(raw);
+  if (!cleaned) return '';
+  if (edge === 'before') {
+    return sanitizeHermesDisplayLine(`${raw}0`).endsWith(' 0') ? `${cleaned} ` : cleaned;
+  }
+  return sanitizeHermesDisplayLine(`0${raw}`).startsWith('0 ') ? ` ${cleaned}` : cleaned;
 }
 
 export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
@@ -139,6 +160,8 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
     text: string;
   } | null>(null);
 
+  const liveSession = session.state();
+  const liveBoundUserId = session.boundUserId();
   const isOpen =
     visible &&
     canRedact &&
@@ -146,7 +169,13 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
     isRecorder &&
     !isReadOnly &&
     userId !== null &&
-    userId.trim() !== '';
+    userId.trim() !== '' &&
+    liveSession.status === 'active' &&
+    !liveSession.readOnly &&
+    liveSession.serverUrl === serverUrl &&
+    liveSession.orgSlug === orgSlug &&
+    liveBoundUserId !== null &&
+    liveBoundUserId === userId;
 
   const redactCandidatesQueryKey = useMemo(
     () =>
@@ -381,6 +410,8 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
     if (err.reason === 'module-disabled' || err.reason === 'auth') {
       if (err !== revokedErrRef.current) {
         revokedErrRef.current = err;
+        qc.removeQueries({ queryKey: redactCandidatesQueryKey, exact: true });
+        clearRevokedMeetingsQueries(qc, { serverUrl, orgSlug });
         onCloseRef.current();
         onScopeRevokedRef.current();
       }
@@ -396,7 +427,14 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
     } else {
       notFoundErrRef.current = null;
     }
-  }, [candidatesQuery.error, isSameReadableTenantSessionEpoch]);
+  }, [
+    candidatesQuery.error,
+    isSameReadableTenantSessionEpoch,
+    qc,
+    redactCandidatesQueryKey,
+    serverUrl,
+    orgSlug,
+  ]);
 
   const candidates = candidatesQuery.data?.candidates ?? EMPTY_CANDIDATES;
   const candidateFingerprint = useMemo(
@@ -643,6 +681,8 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
           return;
         }
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          qc.removeQueries({ queryKey: redactCandidatesQueryKey, exact: true });
+          clearRevokedMeetingsQueries(qc, { serverUrl, orgSlug });
           onCloseRef.current();
           onScopeRevokedRef.current();
           return;
@@ -799,15 +839,21 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
   }
 
   const queryError = candidatesQuery.error;
-  const queryErrorText =
-    !queryError || isStaleSessionError(queryError)
-      ? null
-      : queryError.reason
-        ? formatRedactionOutcomeError({
-            reason: queryError.reason,
-            retryAfterSeconds: queryError.retryAfterSeconds ?? null,
-          })
-        : t('meetings.detail.error.refused');
+  const scopedQueryError =
+    queryError &&
+    !isStaleSessionError(queryError) &&
+    (queryError.scope === undefined || queryError.scope === currentScope) &&
+    (queryError.epoch === undefined || isSameReadableTenantSessionEpoch(queryError.epoch))
+      ? queryError
+      : null;
+  const queryErrorText = !scopedQueryError
+    ? null
+    : scopedQueryError.reason
+      ? formatRedactionOutcomeError({
+          reason: scopedQueryError.reason,
+          retryAfterSeconds: scopedQueryError.retryAfterSeconds ?? null,
+        })
+      : t('meetings.detail.error.refused');
   const activeErrorText = submitError?.text ?? queryErrorText;
   const showReloadAction =
     Boolean(queryErrorText) || isRedactionReloadableReason(submitError?.reason);
@@ -915,7 +961,7 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
           ) : null}
 
           {!candidatesQuery.isPending &&
-          !isStaleSessionError(queryError) &&
+          !queryError &&
           candidates.length === 0 &&
           !activeErrorText ? (
             <Banner tone="info">
@@ -967,6 +1013,13 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
                   const rowDisabled =
                     submitting || (!checked && selectedCount >= REDACTION_SELECTIONS_MAX);
                   const kindLabel = t(redactionKindLabelKey(candidate.kind));
+                  const safeSpeaker = speaker ? sanitizeHermesDisplayLine(speaker) : '';
+                  const safeTimeText = timeText ? sanitizeHermesDisplayLine(timeText) : '';
+                  const safeMatchText = sanitizeHermesDisplayLine(candidate.matchText);
+                  const safeMark = sanitizeHermesDisplayLine(candidate.mark);
+                  const safeExcerptBefore = sanitizeExcerptEdge(excerpt.before, 'before');
+                  const safeExcerptMatch = sanitizeHermesDisplayLine(excerpt.match);
+                  const safeExcerptAfter = sanitizeExcerptEdge(excerpt.after, 'after');
 
                   return (
                     <Pressable
@@ -974,7 +1027,7 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
                       accessibilityRole="checkbox"
                       accessibilityLabel={t('meetings.detail.redaction.checkboxA11y', {
                         kind: kindLabel,
-                        match: candidate.matchText,
+                        match: safeMatchText,
                       })}
                       accessibilityState={{ checked, disabled: rowDisabled }}
                       disabled={rowDisabled}
@@ -1018,22 +1071,26 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
                               })}
                             </Text>
                           ) : null}
-                          {speaker && timeText ? (
+                          {safeSpeaker && safeTimeText ? (
                             <Text style={[styles.meta, { color: palette.muted }]}>
                               {t('meetings.detail.redaction.speakerAt', {
-                                speaker,
-                                time: timeText,
+                                speaker: safeSpeaker,
+                                time: safeTimeText,
                               })}
                             </Text>
-                          ) : speaker ? (
-                            <Text style={[styles.meta, { color: palette.muted }]}>{speaker}</Text>
-                          ) : timeText ? (
-                            <Text style={[styles.meta, { color: palette.muted }]}>{timeText}</Text>
+                          ) : safeSpeaker ? (
+                            <Text style={[styles.meta, { color: palette.muted }]}>
+                              {safeSpeaker}
+                            </Text>
+                          ) : safeTimeText ? (
+                            <Text style={[styles.meta, { color: palette.muted }]}>
+                              {safeTimeText}
+                            </Text>
                           ) : null}
                         </View>
                         <Text style={[styles.body, { color: palette.text }]}>
-                          {excerpt.before ? (
-                            <Text style={{ color: palette.muted }}>{excerpt.before}</Text>
+                          {safeExcerptBefore ? (
+                            <Text style={{ color: palette.muted }}>{safeExcerptBefore}</Text>
                           ) : null}
                           <Text
                             style={{
@@ -1042,14 +1099,14 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
                               fontWeight: '700',
                             }}
                           >
-                            {excerpt.match}
+                            {safeExcerptMatch}
                           </Text>
-                          {excerpt.after ? (
-                            <Text style={{ color: palette.muted }}>{excerpt.after}</Text>
+                          {safeExcerptAfter ? (
+                            <Text style={{ color: palette.muted }}>{safeExcerptAfter}</Text>
                           ) : null}
                         </Text>
                         <Text style={[styles.meta, { color: palette.muted }]}>
-                          {`${t('meetings.detail.redaction.markPrefix')} ${candidate.mark}`}
+                          {`${t('meetings.detail.redaction.markPrefix')} ${safeMark}`}
                         </Text>
                       </View>
                     </Pressable>
@@ -1060,7 +1117,7 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
           })}
 
           {activeErrorText ? (
-            <Banner tone="danger">
+            <Banner tone="danger" accessibilityRole="alert" accessibilityLiveRegion="assertive">
               <View style={{ gap: 8 }}>
                 <Body tone="danger">{activeErrorText}</Body>
                 {showReloadAction ? (

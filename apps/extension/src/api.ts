@@ -23,18 +23,33 @@ export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 export const DEFAULT_UPLOAD_TIMEOUT_MS = 5 * 60_000;
 const MAX_RETRY_AFTER_MS = 60_000;
+const MAX_RETRY_AFTER_HEADER_LENGTH = 128;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 const ERROR_CODE_MAX_CODE_POINTS = 100;
 const ERROR_MESSAGE_MAX_CODE_POINTS = 300;
+const MAX_ORG_NAME_CODE_POINTS = 200;
+const MAX_IDENTIFIER_LENGTH = 2048;
+const MAX_TIMESTAMP_LENGTH = 64;
+const MAX_GRANT_URL_LENGTH = 16_384;
+const MIN_RAW_TEXT_SCAN_UNITS = 16_384;
 const MAX_UPLOAD_GRANT_FIELDS = 64;
 const MAX_SCOPES = 64;
 const MAX_FEATURES = 128;
 const MAX_CONFIG_MODULES = 64;
 const MAX_LENGTH_SECONDS = 86_400;
 const LINK_TARGET_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
-const CONTROL_CHAR_RE = /\p{Cc}/u;
+const ISO_TIMESTAMP_RE =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|([+-])(\d{2}):?(\d{2}))?)?$/;
+// Strict disallow list for identifiers, URLs, timestamps, and field keys:
+// controls (\p{Cc}), invisible/format/bidi (\p{Cf}), lone UTF-16 surrogates (\p{Cs}),
+// variation selectors (\uFE00-\uFE0F, \u{E0100}-\u{E01EF}, \u180B-\u180F),
+// invisible fillers (\u034F, \u115F, \u1160, \u2800, \u3164, \uFFA0),
+// line/paragraph separators (\u2028, \u2029), interlinear annotations (\uFFF9-\uFFFB),
+// and Unicode Tag characters (\u{E0000}-\u{E007F}).
+const IDENTIFIER_DISALLOWED_RE =
+  /(?:[\p{Cc}\p{Cf}\p{Cs}\u034F\u115F\u1160\u180E\u2028\u2029\u2800\u3164\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}]|\p{Variation_Selector})/u;
 const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
 export interface ClientOptions {
   requestTimeoutMs?: number;
@@ -58,7 +73,14 @@ export class LudyError extends Error {
 }
 
 export function parseRetryAfterMs(header: string | null, nowMs = Date.now()): number | undefined {
-  if (header === null) return undefined;
+  if (
+    typeof header !== 'string' ||
+    header.length === 0 ||
+    header.length > MAX_RETRY_AFTER_HEADER_LENGTH ||
+    IDENTIFIER_DISALLOWED_RE.test(header)
+  ) {
+    return undefined;
+  }
   const trimmed = header.trim();
   if (trimmed === '') return undefined;
   if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
@@ -68,8 +90,9 @@ export function parseRetryAfterMs(header: string | null, nowMs = Date.now()): nu
   }
   // Reject non-date tokens like "-5" or "foo 1" that V8 Date.parse accepts; every HTTP-date includes a clock time.
   if (!trimmed.includes(':')) return undefined;
+  if (typeof nowMs !== 'number' || !Number.isFinite(nowMs)) return undefined;
   const parsedMs = Date.parse(trimmed);
-  if (!Number.isFinite(parsedMs) || !Number.isFinite(nowMs)) return undefined;
+  if (!Number.isFinite(parsedMs)) return undefined;
   return Math.min(MAX_RETRY_AFTER_MS, Math.max(0, Math.round(parsedMs - nowMs)));
 }
 
@@ -150,12 +173,113 @@ function invalidInput(message: string): LudyError {
   return new LudyError('INVALID_INPUT', 400, message);
 }
 
+type PropReadResult =
+  | { ok: true; present: true; value: unknown }
+  | { ok: true; present: false; value: undefined }
+  | { ok: false };
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  if (typeof value !== 'object' || value === null) return false;
+  try {
+    if (Array.isArray(value)) return false;
+    const proto: unknown = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
 }
 
-function isNonEmptyString(value: unknown): value is string {
-  return typeof value === 'string' && value.trim().length > 0;
+function readOwnProp(record: Record<string, unknown>, key: string): PropReadResult {
+  try {
+    if (!Object.hasOwn(record, key)) {
+      return { ok: true, present: false, value: undefined };
+    }
+    return { ok: true, present: true, value: record[key] };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function safeOwnKeys(record: Record<string, unknown>, maxKeys: number): string[] | null {
+  try {
+    const keys = Object.keys(record);
+    return keys.length <= maxKeys ? keys : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeArrayLength(value: unknown): number | null {
+  try {
+    if (!Array.isArray(value)) return null;
+    const len = value.length;
+    return typeof len === 'number' && Number.isInteger(len) && len >= 0 && len <= 0xffff_ffff ? len : null;
+  } catch {
+    return null;
+  }
+}
+
+function readOwnArrayElement(arr: readonly unknown[], index: number): PropReadResult {
+  try {
+    if (!Object.hasOwn(arr, index)) {
+      return { ok: true, present: false, value: undefined };
+    }
+    return { ok: true, present: true, value: arr[index] };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function readSafeStatus(response: Response | null | undefined): number {
+  if (!response) return 0;
+  try {
+    const rawStatus: unknown = response.status;
+    return typeof rawStatus === 'number' && Number.isSafeInteger(rawStatus) && rawStatus >= 0 ? rawStatus : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function readRetryAfterHeader(response: Response | null | undefined): number | undefined {
+  if (!response) return undefined;
+  let headerValue: unknown = null;
+  try {
+    headerValue = response.headers?.get?.('retry-after') ?? null;
+  } catch {
+    headerValue = null;
+  }
+  return parseRetryAfterMs(typeof headerValue === 'string' ? headerValue : null);
+}
+
+function readSignalOption(options: unknown): AbortSignal | undefined {
+  if (!isPlainRecord(options)) return undefined;
+  const prop = readOwnProp(options, 'signal');
+  if (!prop.ok) return undefined;
+  try {
+    return prop.value instanceof AbortSignal ? prop.value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isSafeIdentifierString(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= MAX_IDENTIFIER_LENGTH &&
+    value.trim() === value &&
+    !IDENTIFIER_DISALLOWED_RE.test(value)
+  );
+}
+
+function hasUnsafeUrlInput(value: unknown): boolean {
+  return (
+    typeof value !== 'string' ||
+    value.length === 0 ||
+    value.length > MAX_GRANT_URL_LENGTH ||
+    value !== value.trim() ||
+    IDENTIFIER_DISALLOWED_RE.test(value)
+  );
 }
 
 function isCanonicalUuid(value: unknown): value is string {
@@ -170,17 +294,55 @@ function assertCanonicalUuid(value: unknown, field: string): string {
 }
 
 function assertNonEmptyTitle(value: unknown): string {
-  if (!isNonEmptyString(value)) {
+  if (typeof value !== 'string') {
     throw invalidInput('Title must be a non-empty string');
   }
-  return value.trim();
+  if (stripDisallowedText(value) === '') {
+    throw invalidInput('Title must be a non-empty string');
+  }
+  return value.trim().normalize('NFC');
+}
+
+function isLeapYear(year: number): boolean {
+  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+}
+
+function daysInGregorianMonth(year: number, month: number): number {
+  if (month === 2) return isLeapYear(year) ? 29 : 28;
+  if (month === 4 || month === 6 || month === 9 || month === 11) return 30;
+  return 31;
 }
 
 function isFiniteTimestampString(value: unknown): value is string {
-  if (typeof value !== 'string' || value === '' || value !== value.trim() || CONTROL_CHAR_RE.test(value)) {
+  if (
+    typeof value !== 'string' ||
+    value.length === 0 ||
+    value.length > MAX_TIMESTAMP_LENGTH ||
+    value !== value.trim() ||
+    IDENTIFIER_DISALLOWED_RE.test(value)
+  ) {
     return false;
   }
-  return ISO_TIMESTAMP_RE.test(value) && Number.isFinite(Date.parse(value));
+  const match = ISO_TIMESTAMP_RE.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 1 || month < 1 || month > 12 || day < 1 || day > daysInGregorianMonth(year, month)) {
+    return false;
+  }
+  if (match[4] !== undefined) {
+    const hour = Number(match[4]);
+    const minute = Number(match[5]);
+    const second = match[6] !== undefined ? Number(match[6]) : 0;
+    if (hour > 23 || minute > 59 || second > 59) return false;
+  }
+  if (match[8] !== undefined && match[9] !== undefined) {
+    const offsetHour = Number(match[8]);
+    const offsetMinute = Number(match[9]);
+    if (offsetHour > 23 || offsetMinute > 59) return false;
+  }
+  return Number.isFinite(Date.parse(value));
 }
 
 function isNonNegativeSafeInt(value: unknown): value is number {
@@ -214,26 +376,40 @@ export interface ExchangeCodeResponse {
 }
 
 function readScopes(raw: unknown): string[] {
-  if (!Array.isArray(raw) || raw.length > MAX_SCOPES) throw badResponse();
+  const len = safeArrayLength(raw);
+  if (len === null || len > MAX_SCOPES) throw badResponse();
+  const arr = raw as readonly unknown[];
   const scopes: string[] = [];
-  for (let i = 0; i < raw.length; i += 1) {
-    const scope = raw[i];
-    if (!isNonEmptyString(scope) || CONTROL_CHAR_RE.test(scope)) throw badResponse();
-    scopes.push(scope);
+  for (let i = 0; i < len; i += 1) {
+    const item = readOwnArrayElement(arr, i);
+    if (!item.ok || !item.present || !isSafeIdentifierString(item.value)) throw badResponse();
+    scopes.push(item.value);
   }
   return scopes;
 }
 
 export function readExchangeCodeResponse(raw: unknown): ExchangeCodeResponse {
   if (!isPlainRecord(raw)) throw badResponse();
-  const { token, tokenId, orgId, scopes, expiresAt } = raw;
+  const tokenProp = readOwnProp(raw, 'token');
+  const tokenIdProp = readOwnProp(raw, 'tokenId');
+  const orgIdProp = readOwnProp(raw, 'orgId');
+  const scopesProp = readOwnProp(raw, 'scopes');
+  const expiresAtProp = readOwnProp(raw, 'expiresAt');
+  if (!tokenProp.ok || !tokenIdProp.ok || !orgIdProp.ok || !scopesProp.ok || !expiresAtProp.ok) {
+    throw badResponse();
+  }
+  const token = tokenProp.value;
+  const tokenId = tokenIdProp.value;
+  const orgId = orgIdProp.value;
+  const scopes = scopesProp.value;
+  const expiresAt = expiresAtProp.value;
   const normalizedToken = typeof token === 'string' ? normalizeBearerToken(token) : null;
   if (
     normalizedToken === null ||
     normalizedToken !== token ||
-    !isNonEmptyString(orgId) ||
+    !isSafeIdentifierString(orgId) ||
     !isFiniteTimestampString(expiresAt) ||
-    (tokenId !== undefined && !isNonEmptyString(tokenId))
+    (tokenId !== undefined && !isSafeIdentifierString(tokenId))
   ) {
     throw badResponse();
   }
@@ -248,10 +424,24 @@ export function readExchangeCodeResponse(raw: unknown): ExchangeCodeResponse {
 
 export function readMeResponse(raw: unknown): Me {
   if (!isPlainRecord(raw)) throw badResponse();
-  const { tokenId, orgId, orgName, scopes, expiresAt, features } = raw;
+  const tokenIdProp = readOwnProp(raw, 'tokenId');
+  const orgIdProp = readOwnProp(raw, 'orgId');
+  const orgNameProp = readOwnProp(raw, 'orgName');
+  const scopesProp = readOwnProp(raw, 'scopes');
+  const expiresAtProp = readOwnProp(raw, 'expiresAt');
+  const featuresProp = readOwnProp(raw, 'features');
+  if (!tokenIdProp.ok || !orgIdProp.ok || !orgNameProp.ok || !scopesProp.ok || !expiresAtProp.ok || !featuresProp.ok) {
+    throw badResponse();
+  }
+  const tokenId = tokenIdProp.value;
+  const orgId = orgIdProp.value;
+  const orgName = orgNameProp.value;
+  const scopes = scopesProp.value;
+  const expiresAt = expiresAtProp.value;
+  const features = featuresProp.value;
   if (
-    !isNonEmptyString(tokenId) ||
-    !isNonEmptyString(orgId) ||
+    !isSafeIdentifierString(tokenId) ||
+    !isSafeIdentifierString(orgId) ||
     !isFiniteTimestampString(expiresAt) ||
     (orgName !== undefined && orgName !== null && typeof orgName !== 'string') ||
     !isPlainRecord(features)
@@ -259,18 +449,29 @@ export function readMeResponse(raw: unknown): Me {
     throw badResponse();
   }
   const validatedScopes = readScopes(scopes);
-  const featureEntries = Object.entries(features);
-  if (featureEntries.length > MAX_FEATURES) throw badResponse();
+  const featureKeys = safeOwnKeys(features, MAX_FEATURES);
+  if (featureKeys === null) throw badResponse();
   const validatedFeatures = Object.create(null) as Record<string, boolean>;
-  for (const [key, value] of featureEntries) {
-    if (typeof value !== 'boolean') throw badResponse();
+  for (let i = 0; i < featureKeys.length; i += 1) {
+    const key = featureKeys[i]!;
+    const valueProp = readOwnProp(features, key);
+    if (!valueProp.ok || typeof valueProp.value !== 'boolean') throw badResponse();
     if (UNSAFE_OBJECT_KEYS.has(key)) continue;
-    validatedFeatures[key] = value;
+    validatedFeatures[key] = valueProp.value;
+  }
+  let normalizedOrgName: string | null | undefined;
+  if (orgName === undefined) {
+    normalizedOrgName = undefined;
+  } else if (orgName === null) {
+    normalizedOrgName = null;
+  } else {
+    const cleanedOrgName = sanitizeText(orgName, MAX_ORG_NAME_CODE_POINTS);
+    normalizedOrgName = cleanedOrgName !== '' ? cleanedOrgName : null;
   }
   return {
     tokenId,
     orgId,
-    ...(orgName !== undefined ? { orgName } : {}),
+    ...(normalizedOrgName !== undefined ? { orgName: normalizedOrgName } : {}),
     scopes: validatedScopes,
     expiresAt,
     features: validatedFeatures,
@@ -285,73 +486,100 @@ export interface UploadGrant {
 
 export function readUploadGrant(raw: unknown): UploadGrant {
   if (!isPlainRecord(raw)) throw badResponse();
-  const { uploadId, url, fields } = raw;
-  if (!isNonEmptyString(uploadId) || !isNonEmptyString(url) || !isPlainRecord(fields)) {
+  const uploadIdProp = readOwnProp(raw, 'uploadId');
+  const urlProp = readOwnProp(raw, 'url');
+  const fieldsProp = readOwnProp(raw, 'fields');
+  if (!uploadIdProp.ok || !urlProp.ok || !fieldsProp.ok) throw badResponse();
+  const uploadId = uploadIdProp.value;
+  const url = urlProp.value;
+  const fields = fieldsProp.value;
+  if (!isSafeIdentifierString(uploadId) || hasUnsafeUrlInput(url) || !isPlainRecord(fields)) {
     throw badResponse();
   }
+  const safeUrl = url as string;
   try {
-    new URL(url);
+    new URL(safeUrl);
   } catch {
     throw badResponse();
   }
-  const entries = Object.entries(fields);
-  if (entries.length > MAX_UPLOAD_GRANT_FIELDS) throw badResponse();
+  const fieldKeys = safeOwnKeys(fields, MAX_UPLOAD_GRANT_FIELDS);
+  if (fieldKeys === null) throw badResponse();
   const validatedFields = Object.create(null) as Record<string, string>;
-  for (let i = 0; i < entries.length; i += 1) {
-    const [key, value] = entries[i]!;
+  for (let i = 0; i < fieldKeys.length; i += 1) {
+    const key = fieldKeys[i]!;
     const trimmedKey = key.trim();
     if (
-      typeof value !== 'string' ||
       trimmedKey === '' ||
       trimmedKey !== key ||
-      CONTROL_CHAR_RE.test(key) ||
+      IDENTIFIER_DISALLOWED_RE.test(key) ||
       UNSAFE_OBJECT_KEYS.has(trimmedKey) ||
       trimmedKey.toLowerCase() === 'file'
     ) {
       throw badResponse();
     }
-    validatedFields[trimmedKey] = value;
+    const valueProp = readOwnProp(fields, key);
+    if (!valueProp.ok || typeof valueProp.value !== 'string') {
+      throw badResponse();
+    }
+    validatedFields[trimmedKey] = valueProp.value;
   }
-  return { uploadId, url, fields: validatedFields };
+  return { uploadId, url: safeUrl, fields: validatedFields };
 }
 
 function readUploaded(raw: unknown): Uploaded {
   if (!isPlainRecord(raw)) throw badResponse();
-  const { fileId } = raw;
-  if (!isCanonicalUuid(fileId)) throw badResponse();
-  return { fileId };
+  const fileIdProp = readOwnProp(raw, 'fileId');
+  if (!fileIdProp.ok || !isCanonicalUuid(fileIdProp.value)) throw badResponse();
+  return { fileId: fileIdProp.value };
 }
 
 // A 200 that is not a JSON object (a captive portal's HTML, a proxy's error page) is a bad reply, never a raw SyntaxError.
-async function readJsonBody(response: Response): Promise<unknown> {
-  const raw = await response.json().catch(() => null);
+async function readJsonBody(response: Response): Promise<Record<string, unknown>> {
+  let raw: unknown = null;
+  try {
+    raw = await response.json();
+  } catch {
+    raw = null;
+  }
   if (!isPlainRecord(raw)) throw badResponse();
   return raw;
 }
 
 // The body of a refusal: the route's own `{code, message}`, or the RPC wire form `{json: {code, message, data}}` that the app's procedures answer in.
 async function failure(response: Response): Promise<LudyError> {
-  const raw = await response.json().catch(() => null);
+  const status = readSafeStatus(response);
+  let raw: unknown = null;
+  try {
+    raw = await response.json();
+  } catch {
+    raw = null;
+  }
   const rawRecord = isPlainRecord(raw) ? raw : null;
+  const jsonProp = rawRecord ? readOwnProp(rawRecord, 'json') : null;
   const body =
-    rawRecord && Object.hasOwn(rawRecord, 'json') && isPlainRecord(rawRecord.json)
-      ? rawRecord.json
-      : rawRecord;
-  const retryAfterMs = parseRetryAfterMs(response.headers?.get?.('retry-after') ?? null);
+    jsonProp && !jsonProp.ok
+      ? null
+      : jsonProp && jsonProp.present && isPlainRecord(jsonProp.value)
+        ? jsonProp.value
+        : rawRecord;
+  const retryAfterMs = readRetryAfterHeader(response);
+  const codeProp = body ? readOwnProp(body, 'code') : null;
   const sanitizedCode =
-    body && Object.hasOwn(body, 'code') && typeof body.code === 'string'
-      ? sanitizeText(body.code, ERROR_CODE_MAX_CODE_POINTS)
+    codeProp && codeProp.ok && typeof codeProp.value === 'string'
+      ? sanitizeText(codeProp.value, ERROR_CODE_MAX_CODE_POINTS)
       : '';
   const code = sanitizedCode !== '' ? sanitizedCode : 'HTTP_ERROR';
+  const messageProp = body ? readOwnProp(body, 'message') : null;
   const sanitizedMessage =
-    body && Object.hasOwn(body, 'message') && typeof body.message === 'string'
-      ? sanitizeText(body.message, ERROR_MESSAGE_MAX_CODE_POINTS)
+    messageProp && messageProp.ok && typeof messageProp.value === 'string'
+      ? sanitizeText(messageProp.value, ERROR_MESSAGE_MAX_CODE_POINTS)
       : '';
-  const details = body && Object.hasOwn(body, 'data') ? body.data : undefined;
+  const dataProp = body ? readOwnProp(body, 'data') : null;
+  const details = dataProp && dataProp.ok && dataProp.present ? dataProp.value : undefined;
   return new LudyError(
     code,
-    response.status,
-    sanitizedMessage !== '' ? sanitizedMessage : `HTTP ${response.status}`,
+    status,
+    sanitizedMessage !== '' ? sanitizedMessage : `HTTP ${status}`,
     details,
     retryAfterMs,
   );
@@ -360,6 +588,9 @@ async function failure(response: Response): Promise<LudyError> {
 // A signed form's address: https, no credentials. Plain http is accepted only when the configured Ludy address is itself
 // plain http on localhost (a stack on the member's own machine), and then only for localhost.
 export function assertGrantUrl(value: string, address: string): URL {
+  if (hasUnsafeUrlInput(value) || hasUnsafeUrlInput(address)) {
+    throw new Error('Refused: the upload address is not a plain https address');
+  }
   let url: URL;
   let base: URL;
   try {
@@ -415,24 +646,56 @@ export interface MeetingLinkTargets {
 
 const MAX_LINK_TARGETS = 20;
 const LINK_TARGET_NAME_MAX_CODE_POINTS = 200;
-// Replace tab/newline/Unicode line separators with a space before stripping other C0/C1 controls and bidi controls.
+// Replace tab/newline/Unicode line separators with a space before stripping controls, bidi/format chars,
+// lone UTF-16 surrogates, variation selectors, Hangul/Braille fillers, and Unicode Tags.
 const TEXT_BREAK_RE = /[\t\n\r\u2028\u2029]+/gu;
-const TEXT_DISALLOWED_RE = /[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/gu;
+// Strips all disallowed characters except U+200D (ZWJ), which is filtered next so interior emoji ZWJ sequences stay intact.
+const TEXT_DISALLOWED_NON_ZWJ_RE =
+  /(?:[\p{Cc}\p{Cs}\u034F\u115F\u1160\u180E\u2800\u3164\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}]|\p{Variation_Selector}|(?!\u200D)\p{Cf})+/gu;
+const NON_EMOJI_ZWJ_RE =
+  /(?<!(?:\p{Extended_Pictographic}|\p{Emoji_Modifier}))\u200D|\u200D(?!\p{Extended_Pictographic})/gu;
 
-function sanitizeText(raw: string, maxCodePoints: number): string {
-  const wellFormed = typeof raw.toWellFormed === 'function' ? raw.toWellFormed() : raw;
-  const cleaned = wellFormed
+function countCodePoints(text: string): number {
+  let count = 0;
+  for (let i = 0; i < text.length; i += (text.codePointAt(i) ?? 0) > 0xffff ? 2 : 1) {
+    count += 1;
+  }
+  return count;
+}
+
+function boundRawText(raw: string, maxRawUnits: number): string {
+  if (raw.length <= maxRawUnits) return raw;
+  let end = maxRawUnits;
+  const prev = raw.charCodeAt(end - 1);
+  const next = raw.charCodeAt(end);
+  if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+    end -= 1;
+  }
+  return raw.slice(0, end);
+}
+
+function stripDisallowedText(raw: string): string {
+  return raw
     .replace(TEXT_BREAK_RE, ' ')
-    .replace(TEXT_DISALLOWED_RE, '')
-    .replace(/ {2,}/g, ' ')
+    .replace(TEXT_DISALLOWED_NON_ZWJ_RE, '')
+    .replace(NON_EMOJI_ZWJ_RE, '')
+    .normalize('NFC')
+    .replace(/\s+/gu, ' ')
     .trim();
+}
+
+function sanitizeText(raw: unknown, maxCodePoints: number): string {
+  if (typeof raw !== 'string' || !Number.isFinite(maxCodePoints) || maxCodePoints <= 0) return '';
+  const maxRawUnits = Math.max(Math.floor(maxCodePoints) * 16, MIN_RAW_TEXT_SCAN_UNITS);
+  const cleaned = stripDisallowedText(boundRawText(raw, maxRawUnits));
   if (cleaned === '') return '';
   let out = '';
-  let count = 0;
-  for (const ch of cleaned) {
-    if (count >= maxCodePoints) break;
-    out += ch;
-    count += 1;
+  let usedCodePoints = 0;
+  for (const { segment } of GRAPHEME_SEGMENTER.segment(cleaned)) {
+    const segCodePoints = countCodePoints(segment);
+    if (usedCodePoints + segCodePoints > maxCodePoints) break;
+    out += segment;
+    usedCodePoints += segCodePoints;
   }
   return out.trim();
 }
@@ -442,12 +705,19 @@ export function sanitizeLinkTargetName(raw: string): string {
 }
 
 function readLinkTargetList(raw: unknown): LinkTargetOption[] | null {
-  if (!Array.isArray(raw) || raw.length > MAX_LINK_TARGETS) return null;
+  const len = safeArrayLength(raw);
+  if (len === null || len > MAX_LINK_TARGETS) return null;
+  const arr = raw as readonly unknown[];
   const out: LinkTargetOption[] = [];
   const seen = new Set<string>();
-  for (const row of raw) {
-    if (!isPlainRecord(row)) return null;
-    const { id, name } = row;
+  for (let i = 0; i < len; i += 1) {
+    const item = readOwnArrayElement(arr, i);
+    if (!item.ok || !item.present || !isPlainRecord(item.value)) return null;
+    const idProp = readOwnProp(item.value, 'id');
+    const nameProp = readOwnProp(item.value, 'name');
+    if (!idProp.ok || !nameProp.ok) return null;
+    const id = idProp.value;
+    const name = nameProp.value;
     if (typeof id !== 'string' || !LINK_TARGET_UUID_RE.test(id)) return null;
     if (typeof name !== 'string') return null;
     const trimmed = sanitizeLinkTargetName(name);
@@ -461,11 +731,15 @@ function readLinkTargetList(raw: unknown): LinkTargetOption[] | null {
 
 export function readLinkTargets(raw: unknown): MeetingLinkTargets | null {
   if (!isPlainRecord(raw)) return null;
-  const body = Object.hasOwn(raw, 'json') ? raw.json : raw;
+  const jsonProp = readOwnProp(raw, 'json');
+  if (!jsonProp.ok) return null;
+  const body = jsonProp.present ? jsonProp.value : raw;
   if (!isPlainRecord(body)) return null;
-  const { projects, parties } = body;
-  const parsedProjects = readLinkTargetList(projects);
-  const parsedParties = readLinkTargetList(parties);
+  const projectsProp = readOwnProp(body, 'projects');
+  const partiesProp = readOwnProp(body, 'parties');
+  if (!projectsProp.ok || !partiesProp.ok) return null;
+  const parsedProjects = readLinkTargetList(projectsProp.value);
+  const parsedParties = readLinkTargetList(partiesProp.value);
   if (!parsedProjects || !parsedParties) return null;
   return { projects: parsedProjects, parties: parsedParties };
 }
@@ -571,8 +845,21 @@ export function createClient(
   clientOptions?: ClientOptions,
 ): Client {
   const normalizedToken = normalizeBearerToken(token);
-  const requestTimeoutMs = resolveTimeout(clientOptions?.requestTimeoutMs, DEFAULT_REQUEST_TIMEOUT_MS);
-  const uploadTimeoutMs = resolveTimeout(clientOptions?.uploadTimeoutMs, DEFAULT_UPLOAD_TIMEOUT_MS);
+  const optionsRecord = isPlainRecord(clientOptions) ? clientOptions : null;
+  const reqTimeoutProp = optionsRecord ? readOwnProp(optionsRecord, 'requestTimeoutMs') : null;
+  const uploadTimeoutProp = optionsRecord ? readOwnProp(optionsRecord, 'uploadTimeoutMs') : null;
+  const requestTimeoutMs = resolveTimeout(
+    reqTimeoutProp && reqTimeoutProp.ok && typeof reqTimeoutProp.value === 'number'
+      ? reqTimeoutProp.value
+      : undefined,
+    DEFAULT_REQUEST_TIMEOUT_MS,
+  );
+  const uploadTimeoutMs = resolveTimeout(
+    uploadTimeoutProp && uploadTimeoutProp.ok && typeof uploadTimeoutProp.value === 'number'
+      ? uploadTimeoutProp.value
+      : undefined,
+    DEFAULT_UPLOAD_TIMEOUT_MS,
+  );
   const call = async (path: string, init: RequestInit = {}, auth = true, timeoutMs = requestTimeoutMs): Promise<Response> => {
     const headers = new Headers(init.headers);
     if (auth) {
@@ -626,37 +913,63 @@ export function createClient(
       return { state: 'unknown' };
     }
     try {
+      const signal = readSignalOption(options);
       const res = await call('/api/rpc/meetings/extensionStatus', {
         ...json({ json: { meetingId } }),
-        ...(options?.signal ? { signal: options.signal } : {}),
+        ...(signal ? { signal } : {}),
       });
-      const raw = await res.json().catch(() => null);
-      const status = isPlainRecord(raw) && isPlainRecord(raw.json) ? raw.json : null;
+      let raw: unknown = null;
+      try {
+        raw = await res.json();
+      } catch {
+        raw = null;
+      }
+      const rawJsonProp = isPlainRecord(raw) ? readOwnProp(raw, 'json') : null;
+      const status =
+        rawJsonProp && rawJsonProp.ok && isPlainRecord(rawJsonProp.value) ? rawJsonProp.value : null;
+      if (!status) {
+        return { state: 'unknown' };
+      }
+      const meetingIdProp = readOwnProp(status, 'meetingId');
+      const statusProp = readOwnProp(status, 'status');
+      const keepVideoProp = readOwnProp(status, 'keepVideo');
+      const liveNotesProp = readOwnProp(status, 'liveNotes');
+      const hasAudioProp = readOwnProp(status, 'hasAudio');
+      const hasVideoProp = readOwnProp(status, 'hasVideo');
+      const lengthSecondsProp = readOwnProp(status, 'lengthSeconds');
       if (
-        !status ||
-        !isCanonicalUuid(status.meetingId) ||
-        status.meetingId.toLowerCase() !== meetingId.toLowerCase() ||
-        typeof status.status !== 'string' ||
-        !VALID_MEETING_SERVER_STATUSES.has(status.status) ||
-        typeof status.keepVideo !== 'boolean' ||
-        typeof status.liveNotes !== 'boolean' ||
-        typeof status.hasAudio !== 'boolean' ||
-        typeof status.hasVideo !== 'boolean'
+        !meetingIdProp.ok ||
+        !statusProp.ok ||
+        !keepVideoProp.ok ||
+        !liveNotesProp.ok ||
+        !hasAudioProp.ok ||
+        !hasVideoProp.ok ||
+        !lengthSecondsProp.ok ||
+        !isCanonicalUuid(meetingIdProp.value) ||
+        meetingIdProp.value.toLowerCase() !== meetingId.toLowerCase() ||
+        typeof statusProp.value !== 'string' ||
+        !VALID_MEETING_SERVER_STATUSES.has(statusProp.value) ||
+        typeof keepVideoProp.value !== 'boolean' ||
+        typeof liveNotesProp.value !== 'boolean' ||
+        typeof hasAudioProp.value !== 'boolean' ||
+        typeof hasVideoProp.value !== 'boolean'
       ) {
         return { state: 'unknown' };
       }
       const lengthSeconds =
-        typeof status.lengthSeconds === 'number' && Number.isFinite(status.lengthSeconds) && status.lengthSeconds >= 0
-          ? Math.min(MAX_LENGTH_SECONDS, Math.round(status.lengthSeconds))
+        typeof lengthSecondsProp.value === 'number' &&
+        Number.isFinite(lengthSecondsProp.value) &&
+        lengthSecondsProp.value >= 0
+          ? Math.min(MAX_LENGTH_SECONDS, Math.round(lengthSecondsProp.value))
           : null;
       return {
         state: 'found',
         meetingId,
-        status: status.status as MeetingServerStatus,
-        keepVideo: status.keepVideo,
-        liveNotes: status.liveNotes,
-        hasAudio: status.hasAudio,
-        hasVideo: status.hasVideo,
+        status: statusProp.value as MeetingServerStatus,
+        keepVideo: keepVideoProp.value,
+        liveNotes: liveNotesProp.value,
+        hasAudio: hasAudioProp.value,
+        hasVideo: hasVideoProp.value,
         lengthSeconds,
       };
     } catch (error) {
@@ -669,16 +982,22 @@ export function createClient(
   };
   return {
     async config(options) {
-      const body = (await readJsonBody(await call('/api/config', options?.signal ? { signal: options.signal } : {}, false))) as { uploads?: unknown; modules?: unknown };
-      const uploads = body.uploads === 'presigned' ? 'presigned' : 'direct';
-      if (!Array.isArray(body.modules)) return { uploads };
+      const signal = readSignalOption(options);
+      const body = await readJsonBody(await call('/api/config', signal ? { signal } : {}, false));
+      const uploadsProp = readOwnProp(body, 'uploads');
+      const modulesProp = readOwnProp(body, 'modules');
+      if (!uploadsProp.ok || !modulesProp.ok) throw badResponse();
+      const uploads = uploadsProp.value === 'presigned' ? 'presigned' : 'direct';
+      const modulesLen = safeArrayLength(modulesProp.value);
+      if (modulesLen === null) return { uploads };
+      const rawModules = modulesProp.value as readonly unknown[];
       const modules: string[] = [];
-      const scanLimit = Math.min(body.modules.length, MAX_CONFIG_MODULES * 4);
+      const scanLimit = Math.min(modulesLen, MAX_CONFIG_MODULES * 4);
       for (let i = 0; i < scanLimit && modules.length < MAX_CONFIG_MODULES; i += 1) {
-        const entry = body.modules[i];
-        if (typeof entry !== 'string') continue;
-        const trimmed = entry.trim();
-        if (trimmed === '' || CONTROL_CHAR_RE.test(trimmed)) continue;
+        const entryProp = readOwnArrayElement(rawModules, i);
+        if (!entryProp.ok || !entryProp.present || typeof entryProp.value !== 'string') continue;
+        const trimmed = entryProp.value.trim();
+        if (trimmed === '' || IDENTIFIER_DISALLOWED_RE.test(trimmed)) continue;
         modules.push(trimmed);
       }
       return { uploads, modules };
@@ -687,7 +1006,8 @@ export function createClient(
       return readExchangeCodeResponse(await readJsonBody(await call('/api/extension/token', json({ code, codeVerifier }), false)));
     },
     async me(options) {
-      return readMeResponse(await readJsonBody(await call('/api/extension/me', options?.signal ? { signal: options.signal } : {})));
+      const signal = readSignalOption(options);
+      return readMeResponse(await readJsonBody(await call('/api/extension/me', signal ? { signal } : {})));
     },
     async agendaNext() {
       return readAgendaNext(await readJsonBody(await call('/api/rpc/meetings/agenda/next', json({ json: {} }))));
@@ -697,11 +1017,18 @@ export function createClient(
     },
     async linkTargets(options) {
       try {
+        const signal = readSignalOption(options);
         const res = await call('/api/rpc/meetings/linkTargets', {
           ...json({ json: {} }),
-          ...(options?.signal ? { signal: options.signal } : {}),
+          ...(signal ? { signal } : {}),
         });
-        return readLinkTargets(await res.json().catch(() => null));
+        let raw: unknown = null;
+        try {
+          raw = await res.json();
+        } catch {
+          raw = null;
+        }
+        return readLinkTargets(raw);
       } catch {
         return null;
       }
@@ -716,12 +1043,22 @@ export function createClient(
           ...(input.sourceUrl ? { sourceUrl: input.sourceUrl } : {}),
         },
       };
-      const out = (await readJsonBody(await call('/api/rpc/notes/clip', json(payload)))) as { json?: unknown };
-      const body = isPlainRecord(out.json) ? out.json : null;
-      if (!body || !isCanonicalUuid(body.noteId) || !isNonNegativeSafeInt(body.revision)) {
+      const out = await readJsonBody(await call('/api/rpc/notes/clip', json(payload)));
+      const outJson = readOwnProp(out, 'json');
+      const body = outJson.ok && isPlainRecord(outJson.value) ? outJson.value : null;
+      const noteIdProp = body ? readOwnProp(body, 'noteId') : null;
+      const revisionProp = body ? readOwnProp(body, 'revision') : null;
+      if (
+        !noteIdProp ||
+        !revisionProp ||
+        !noteIdProp.ok ||
+        !revisionProp.ok ||
+        !isCanonicalUuid(noteIdProp.value) ||
+        !isNonNegativeSafeInt(revisionProp.value)
+      ) {
         throw badResponse();
       }
-      return { noteId: body.noteId, revision: body.revision };
+      return { noteId: noteIdProp.value, revision: revisionProp.value };
     },
     async quickCaptureTodo(input) {
       const title = assertNonEmptyTitle(input?.title);
@@ -733,12 +1070,22 @@ export function createClient(
           ...(input.sourceUrl ? { sourceUrl: input.sourceUrl } : {}),
         },
       };
-      const out = (await readJsonBody(await call('/api/rpc/notes/todos/quickCapture', json(payload)))) as { json?: unknown };
-      const body = isPlainRecord(out.json) ? out.json : null;
-      if (!body || !isCanonicalUuid(body.todoId) || !isNonNegativeSafeInt(body.revision)) {
+      const out = await readJsonBody(await call('/api/rpc/notes/todos/quickCapture', json(payload)));
+      const outJson = readOwnProp(out, 'json');
+      const body = outJson.ok && isPlainRecord(outJson.value) ? outJson.value : null;
+      const todoIdProp = body ? readOwnProp(body, 'todoId') : null;
+      const revisionProp = body ? readOwnProp(body, 'revision') : null;
+      if (
+        !todoIdProp ||
+        !revisionProp ||
+        !todoIdProp.ok ||
+        !revisionProp.ok ||
+        !isCanonicalUuid(todoIdProp.value) ||
+        !isNonNegativeSafeInt(revisionProp.value)
+      ) {
         throw badResponse();
       }
-      return { todoId: body.todoId, revision: body.revision };
+      return { todoId: todoIdProp.value, revision: revisionProp.value };
     },
     async createMeeting(input) {
       const title = assertNonEmptyTitle(input?.title);
@@ -760,10 +1107,12 @@ export function createClient(
           ...(partyId !== undefined ? { partyId } : {}),
         },
       };
-      const out = (await readJsonBody(await call('/api/rpc/meetings/create', json(body)))) as { json?: unknown };
-      const result = isPlainRecord(out.json) ? out.json : null;
-      if (!result || !isCanonicalUuid(result.meetingId)) throw badResponse();
-      return { meetingId: result.meetingId };
+      const out = await readJsonBody(await call('/api/rpc/meetings/create', json(body)));
+      const outJson = readOwnProp(out, 'json');
+      const result = outJson.ok && isPlainRecord(outJson.value) ? outJson.value : null;
+      const meetingIdProp = result ? readOwnProp(result, 'meetingId') : null;
+      if (!meetingIdProp || !meetingIdProp.ok || !isCanonicalUuid(meetingIdProp.value)) throw badResponse();
+      return { meetingId: meetingIdProp.value };
     },
     async sendLiveChunk({ meetingId, seq, lengthSeconds, blob }) {
       const safeMeetingId = assertCanonicalUuid(meetingId, 'meetingId');
@@ -782,8 +1131,11 @@ export function createClient(
     },
     async captureHeartbeat({ meetingId, end }) {
       const safeMeetingId = assertCanonicalUuid(meetingId, 'meetingId');
-      const out = (await readJsonBody(await call('/api/rpc/meetings/captureHeartbeat', json({ json: { meetingId: safeMeetingId, ...(end ? { end: true } : {}) } })))) as { json?: { open?: unknown } };
-      return { open: out.json?.open === true };
+      const out = await readJsonBody(await call('/api/rpc/meetings/captureHeartbeat', json({ json: { meetingId: safeMeetingId, ...(end ? { end: true } : {}) } })));
+      const outJson = readOwnProp(out, 'json');
+      const body = outJson.ok && isPlainRecord(outJson.value) ? outJson.value : null;
+      const openProp = body ? readOwnProp(body, 'open') : null;
+      return { open: openProp !== null && openProp.ok && openProp.value === true };
     },
     extensionMeetingStatus: readExtensionMeetingStatus,
     async extensionMeetingOwned(meetingId, options) {
@@ -816,23 +1168,32 @@ export function createClient(
           ...(text !== undefined ? { text } : {}),
         },
       };
-      const signal = options?.signal;
+      const signal = readSignalOption(options);
       const res = await retryWhileBusy(
         () => call('/api/rpc/meetings/notesAppend', { ...json(payload), ...(signal ? { signal } : {}) }),
         signal,
       );
-      const out = (await readJsonBody(res)) as { json?: unknown };
-      const body = isPlainRecord(out.json) ? out.json : null;
+      const out = await readJsonBody(res);
+      const outJson = readOwnProp(out, 'json');
+      const body = outJson.ok && isPlainRecord(outJson.value) ? outJson.value : null;
+      const meetingIdProp = body ? readOwnProp(body, 'meetingId') : null;
+      const savedProp = body ? readOwnProp(body, 'saved') : null;
+      const updatedAtProp = body ? readOwnProp(body, 'updatedAt') : null;
       if (
-        !body ||
-        !isCanonicalUuid(body.meetingId) ||
-        body.meetingId.toLowerCase() !== safeMeetingId.toLowerCase() ||
-        body.saved !== true ||
-        !isNonEmptyString(body.updatedAt)
+        !meetingIdProp ||
+        !savedProp ||
+        !updatedAtProp ||
+        !meetingIdProp.ok ||
+        !savedProp.ok ||
+        !updatedAtProp.ok ||
+        !isCanonicalUuid(meetingIdProp.value) ||
+        meetingIdProp.value.toLowerCase() !== safeMeetingId.toLowerCase() ||
+        savedProp.value !== true ||
+        !isFiniteTimestampString(updatedAtProp.value)
       ) {
         throw badResponse();
       }
-      return { meetingId: safeMeetingId, saved: true, updatedAt: body.updatedAt };
+      return { meetingId: safeMeetingId, saved: true, updatedAt: updatedAtProp.value };
     },
     async uploadMedia({ meetingId, kind, file, lengthSeconds, uploads, stopReason, signal }) {
       const safeMeetingId = assertCanonicalUuid(meetingId, 'meetingId');
@@ -879,8 +1240,8 @@ export function createClient(
             await cancelBody(stored);
             break;
           }
-          const status = stored?.status ?? 0;
-          const retryAfterMs = stored ? parseRetryAfterMs(stored.headers?.get?.('retry-after') ?? null) : undefined;
+          const status = readSafeStatus(stored);
+          const retryAfterMs = readRetryAfterHeader(stored);
           await cancelBody(stored);
           const transient = status === 0 || status === 429 || status >= 500;
           if (!transient || attempt >= STORAGE_UPLOAD_RETRIES) break;
@@ -890,7 +1251,7 @@ export function createClient(
               : 0;
           await sleepWithSignal(Math.max(1000 * 2 ** attempt, safeRetryAfter), signal);
         }
-        if (!stored?.ok) throw new LudyError('STORAGE_UPLOAD_FAILED', stored?.status ?? 0, 'Không tải được tệp lên kho lưu trữ');
+        if (!stored?.ok) throw new LudyError('STORAGE_UPLOAD_FAILED', readSafeStatus(stored), 'Không tải được tệp lên kho lưu trữ');
         const doneRes = await retryWhileBusy(
           () =>
             call(

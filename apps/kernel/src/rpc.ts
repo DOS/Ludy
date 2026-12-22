@@ -11375,10 +11375,19 @@ export function createRpcHandler(
     },
     booksRegime: {
       state: os.booksRegime.state.handler(({ context }) => inFinance(context, (orgId, actor) => runtime.query('finance.books.regime_state', {}, { actor, orgId }))),
+      effective: os.booksRegime.effective.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.books.effective', input ?? {}, { actor, orgId })),
+      ),
       set: os.booksRegime.set.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
           return runtime.execute('finance.books.set_regime', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      configureGlobal: os.booksRegime.configureGlobal.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('finance.books.configure_global', rest, { actor, orgId, idempotencyKey });
         }),
       ),
       cancel: os.booksRegime.cancel.handler(({ context, input }) =>
@@ -17253,9 +17262,9 @@ export function createRpcHandler(
               let effectivePassphrase = pkcs12Passphrase;
               if (!effectivePrivateKeyPem && certPem && !rest.clearCredential) {
                 const existingSys = await runtime.query<SignSealConfigSystemRecord | null>(
-                  'sign.seal_config.system_get',
+                  'sign.seal_config.admin_sealed_get',
                   {},
-                  { actor: { type: 'system', component: 'sign.seal_config.merge_pkcs12' }, orgId },
+                  { actor, orgId },
                 );
                 if (
                   existingSys &&
@@ -17303,9 +17312,9 @@ export function createRpcHandler(
               }
             } else if (rest.mode === 'csc') {
               const existingSys = await runtime.query<SignSealConfigSystemRecord | null>(
-                'sign.seal_config.system_get',
+                'sign.seal_config.admin_sealed_get',
                 {},
-                { actor: { type: 'system', component: 'sign.seal_config.merge_csc' }, orgId },
+                { actor, orgId },
               );
               const nextNormalizedCscUrl =
                 safeCscUrl !== undefined ? safeCscUrl : (existingSys?.cscBaseUrl ?? null);

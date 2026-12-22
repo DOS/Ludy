@@ -10,13 +10,16 @@ import type { MemberRole } from '@ludy/db';
 import {
   CASH_FORECAST_DOCUMENTS_MAX,
   CASH_FORECAST_PARTIES_MAX,
+  isInternationalRegime,
   zId,
   zLedgerPeriod,
   zLocalDate,
+  type AccountingRegime,
 } from '@ludy/kernel-contract';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, PAYABLE_ACCOUNT, RECEIVABLE_ACCOUNT, money } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
+import { accountFor } from './domain/account-map.ts';
 import type { AgingInvoice } from './domain/aging.ts';
 import { allocatePayable } from './domain/cash-forecast.ts';
 import { ledgerPeriod } from './domain/ledger-reports.ts';
@@ -40,7 +43,7 @@ import { resolveLegalEntity } from './legal-entity.ts';
 import { purchaseDocuments } from './open-payables.ts';
 import { loadCustomers, type Customer } from './payment-reminders.ts';
 import { databaseToday } from './period-lock.ts';
-import { statementsBooks } from './statements-regime.ts';
+import { effectiveBooksRegime, statementsBooks } from './statements-regime.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const WATCHLIST_RATIO_HIGH = money(WATCHLIST_OVERDUE_RATIO_HIGH_PCT);
@@ -78,9 +81,9 @@ async function readSideAggregates(
   entity: string,
   side: 'receivable' | 'payable',
   asOf: string,
+  accountPrefix: string,
 ): Promise<SideAggregates> {
   const balance = side === 'receivable' ? sql`l.debit - l.credit` : sql`l.credit - l.debit`;
-  const accountPrefix = side === 'receivable' ? RECEIVABLE_ACCOUNT : PAYABLE_ACCOUNT;
   const { rows } = await sql<{
     open_total: string;
     open_party_count: string;
@@ -174,8 +177,58 @@ async function readPeriodLedgerTotals(
   entity: string,
   from: string,
   flowTo: string,
-  regime: 'tt133' | 'tt99',
+  regime: AccountingRegime,
 ): Promise<{ revenue: string; cogs: string }> {
+  if (isInternationalRegime(regime)) {
+    const revCode = accountFor(regime, 'operating_revenue');
+    const dedCode = accountFor(regime, 'sales_deductions');
+    const cogsCode = accountFor(regime, 'cost_of_goods_sold');
+    const closingCode = accountFor(regime, 'pnl_summary');
+    const { rows } = await sql<{ net_revenue: string; cogs: string }>`
+      WITH entry_rollup AS (
+        SELECT
+          e.id,
+          pg_catalog.bool_or(${prefixConditionSql(sql.ref('jl.account_code'), closingCode)}) AS touches_closing,
+          COALESCE(
+            pg_catalog.sum(jl.credit - jl.debit) FILTER (
+              WHERE ${prefixConditionSql(sql.ref('jl.account_code'), revCode)}
+                 OR ${prefixConditionSql(sql.ref('jl.account_code'), dedCode)}
+            ),
+            0
+          ) AS net_rev,
+          COALESCE(
+            pg_catalog.sum(jl.debit - jl.credit) FILTER (
+              WHERE ${prefixConditionSql(sql.ref('jl.account_code'), cogsCode)}
+            ),
+            0
+          ) AS net_cogs
+        FROM ludy_finance.journal_entry e
+        JOIN ludy_finance.journal_line jl
+          ON jl.org_id = e.org_id AND jl.entry_id = e.id
+        WHERE e.org_id = ${ctx.orgId}::uuid
+          AND e.legal_entity_id = ${entity}::uuid
+          AND e.entry_date >= ${from}::date
+          AND e.entry_date <= ${flowTo}::date
+          AND (
+            ${prefixConditionSql(sql.ref('jl.account_code'), revCode)}
+            OR ${prefixConditionSql(sql.ref('jl.account_code'), dedCode)}
+            OR ${prefixConditionSql(sql.ref('jl.account_code'), cogsCode)}
+            OR ${prefixConditionSql(sql.ref('jl.account_code'), closingCode)}
+          )
+        GROUP BY e.id
+      )
+      SELECT
+        COALESCE(pg_catalog.sum(er.net_rev), 0)::text AS net_revenue,
+        COALESCE(pg_catalog.sum(er.net_cogs), 0)::text AS cogs
+      FROM entry_rollup er
+      WHERE er.touches_closing IS NOT TRUE`.execute(ctx.trx);
+
+    return {
+      revenue: canonical(money(rows[0]?.net_revenue ?? '0')),
+      cogs: canonical(money(rows[0]?.cogs ?? '0')),
+    };
+  }
+
   const { rows } = await sql<{ net_revenue: string; cogs: string }>`
     WITH entry_rollup AS (
       SELECT
@@ -359,12 +412,17 @@ async function readWatchlistCustomerCosting(
   entity: string,
   from: string,
   flowTo: string,
-  regime: 'tt133' | 'tt99',
+  regime: AccountingRegime,
   candidateIds: readonly string[],
 ): Promise<CustomerCostingOverlayInput[]> {
   if (candidateIds.length === 0) return [];
   const fromMonthStart = `${from.slice(0, 7)}-01`;
   const toMonthStart = `${flowTo.slice(0, 7)}-01`;
+  const isIntl = isInternationalRegime(regime);
+  const revCode = isIntl ? accountFor(regime, 'operating_revenue') : '511';
+  const dedCode = isIntl ? accountFor(regime, 'sales_deductions') : '521';
+  const cogsCode = isIntl ? accountFor(regime, 'cost_of_goods_sold') : '632';
+  const closingCode = isIntl ? accountFor(regime, 'pnl_summary') : '911';
 
   const { rows } = await sql<{
     party_id: string;
@@ -393,8 +451,8 @@ async function readWatchlistCustomerCosting(
         jl.account_code,
         jl.debit,
         jl.credit,
-        pg_catalog.bool_or(${prefixConditionSql(sql.ref('jl.account_code'), '911')}) OVER (PARTITION BY e.id) AS touches_911,
-        pg_catalog.bool_or(${prefixConditionSql(sql.ref('jl.account_code'), '521')}) OVER (PARTITION BY e.id) AS touches_521,
+        pg_catalog.bool_or(${prefixConditionSql(sql.ref('jl.account_code'), closingCode)}) OVER (PARTITION BY e.id) AS touches_911,
+        pg_catalog.bool_or(${prefixConditionSql(sql.ref('jl.account_code'), dedCode)}) OVER (PARTITION BY e.id) AS touches_521,
         COALESCE(
           jl.party_id,
           CASE
@@ -426,14 +484,20 @@ async function readWatchlistCustomerCosting(
         tp.kept_party_id AS party_id,
         COALESCE(pg_catalog.sum(
           CASE
-            WHEN ${prefixConditionSql(sql.ref('el.account_code'), '511')} THEN
+            WHEN ${isIntl ? sql`true` : sql`false`} THEN
+              CASE
+                WHEN ${prefixConditionSql(sql.ref('el.account_code'), revCode)} OR ${prefixConditionSql(sql.ref('el.account_code'), dedCode)}
+                THEN el.credit - el.debit
+                ELSE 0
+              END
+            WHEN ${prefixConditionSql(sql.ref('el.account_code'), revCode)} THEN
               CASE
                 WHEN el.is_reversal THEN
                   (-el.debit) - CASE WHEN ${regime}::text = 'tt99' AND el.touches_521 THEN 0 ELSE (-el.credit) END
                 ELSE
                   el.credit - CASE WHEN ${regime}::text = 'tt99' AND el.touches_521 THEN 0 ELSE el.debit END
               END
-            WHEN ${regime}::text = 'tt99' AND ${prefixConditionSql(sql.ref('el.account_code'), '521')} THEN
+            WHEN ${regime}::text = 'tt99' AND ${prefixConditionSql(sql.ref('el.account_code'), dedCode)} THEN
               CASE WHEN el.is_reversal THEN el.credit ELSE -el.debit END
             ELSE 0
           END
@@ -441,7 +505,10 @@ async function readWatchlistCustomerCosting(
       FROM entry_lines el
       JOIN target_parties tp ON tp.raw_party_id = el.resolved_party_id
       WHERE el.touches_911 IS NOT TRUE
-        AND (${prefixConditionSql(sql.ref('el.account_code'), '511')} OR (${regime}::text = 'tt99' AND ${prefixConditionSql(sql.ref('el.account_code'), '521')}))
+        AND (
+          ${prefixConditionSql(sql.ref('el.account_code'), revCode)}
+          OR ((${isIntl ? sql`true` : sql`${regime}::text = 'tt99'`}) AND ${prefixConditionSql(sql.ref('el.account_code'), dedCode)})
+        )
       GROUP BY tp.kept_party_id
     ),
     customer_sale_docs AS (
@@ -540,7 +607,7 @@ async function readWatchlistCustomerCosting(
       FROM entry_lines el
       JOIN target_parties tp ON tp.raw_party_id = el.resolved_party_id
       WHERE el.touches_911 IS NOT TRUE
-        AND ${prefixConditionSql(sql.ref('el.account_code'), '632')}
+        AND ${prefixConditionSql(sql.ref('el.account_code'), cogsCode)}
       GROUP BY tp.kept_party_id
     )
     SELECT
@@ -586,29 +653,42 @@ export async function financeWorkingCapitalWorkbench(
   const flowTo = effectiveFlowTo(from, to, asOf);
   const periodDays = notStarted ? daysInclusive(from, to) : daysInclusive(from, flowTo);
 
-  const books = await statementsBooks(
-    ctx,
-    entity,
-    notStarted ? asOf : flowTo,
-    notStarted ? [{ from: asOf, to: asOf }] : [{ from, to: flowTo }],
-  );
+  const effectiveDate = notStarted ? asOf : flowTo;
+  const eff = await effectiveBooksRegime(ctx, entity, effectiveDate);
+  const activeRegime: AccountingRegime = isInternationalRegime(eff.regime)
+    ? eff.regime
+    : (
+        await statementsBooks(
+          ctx,
+          entity,
+          effectiveDate,
+          notStarted ? [{ from: asOf, to: asOf }] : [{ from, to: flowTo }],
+        )
+      ).regime;
+  const arPrefix = isInternationalRegime(activeRegime)
+    ? accountFor(activeRegime, 'accounts_receivable')
+    : RECEIVABLE_ACCOUNT;
+  const apPrefix = isInternationalRegime(activeRegime)
+    ? accountFor(activeRegime, 'accounts_payable')
+    : PAYABLE_ACCOUNT;
 
   // 1-3. Parallel Stage 1: AR/AP aggregates (AP top parties included, eliminating duplicate AP scan),
   // AR live aging customers, and period flows (skipped when asOf < from so future revenue is never read).
   const seenArDocs = { documents: 0 };
   const [arAgg, loadedCustomers, apAgg, ledgerTotals, customerRevenue, periodPurchases] =
     await Promise.all([
-      readSideAggregates(ctx, entity, 'receivable', asOf),
+      readSideAggregates(ctx, entity, 'receivable', asOf, arPrefix),
       loadCustomers(ctx, entity, asOf, undefined, {
         customers: CASH_FORECAST_PARTIES_MAX + 1,
         documents: CASH_FORECAST_DOCUMENTS_MAX,
         entriesTo: asOf,
         seen: seenArDocs,
+        accountPrefix: arPrefix,
       }),
-      readSideAggregates(ctx, entity, 'payable', asOf),
+      readSideAggregates(ctx, entity, 'payable', asOf, apPrefix),
       notStarted
         ? Promise.resolve({ revenue: '0', cogs: '0' })
-        : readPeriodLedgerTotals(ctx, entity, from, flowTo, books.regime),
+        : readPeriodLedgerTotals(ctx, entity, from, flowTo, activeRegime),
       notStarted
         ? Promise.resolve({ parties: [] as PartyAmountInput[], total: '0', partyCount: 0 })
         : readCustomerRevenueConcentration(ctx, entity, from, flowTo),
@@ -663,11 +743,11 @@ export async function financeWorkingCapitalWorkbench(
   const supplierIds = suppliers.map((s) => s.partyId);
   const candidateIds = notStarted ? [] : selectWatchlistCandidateIds(arCustomers);
   const [probedDocs, supplierNames, customerCosting] = await Promise.all([
-    purchaseDocuments(ctx, entity, asOf, supplierIds, CASH_FORECAST_DOCUMENTS_MAX + 1),
+    purchaseDocuments(ctx, entity, asOf, supplierIds, CASH_FORECAST_DOCUMENTS_MAX + 1, apPrefix),
     readPartyNames(ctx, supplierIds),
     notStarted
       ? Promise.resolve([] as CustomerCostingOverlayInput[])
-      : readWatchlistCustomerCosting(ctx, entity, from, flowTo, books.regime, candidateIds),
+      : readWatchlistCustomerCosting(ctx, entity, from, flowTo, activeRegime, candidateIds),
   ]);
 
   if (probedDocs.length > CASH_FORECAST_DOCUMENTS_MAX) apTruncated = true;
@@ -712,7 +792,7 @@ export async function financeWorkingCapitalWorkbench(
     asOf,
     periodDays,
     legalEntityId: entity,
-    regime: books.regime,
+    regime: activeRegime,
     arInvoices,
     arUndatedByParty,
     arPartylessUndated: canonical(arPartylessPos),

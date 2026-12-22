@@ -1,8 +1,12 @@
 import { z } from 'zod';
+import { zAccountingRegime } from './accounting-standards.ts';
+import { zInternationalStatementsPayload } from './finance-intl-reports.ts';
 import { NAMED_COWORKER_KEYS } from './coworkers.ts';
 import { ACCOUNT_CODE_PATTERN } from './accounts.ts';
 import { VAT_FILING_PERIODS } from './vat-deadline.ts';
 import { zTaxDueView } from './tax-calendar.ts';
+
+export * from './finance-intl-reports.ts';
 
 // Wire conventions: snake_case is not used on the wire for the MVP API; decimals are strings,
 // accounting dates are YYYY-MM-DD, ids are UUIDs.
@@ -893,7 +897,7 @@ export const zVoucherFxSettlement = z.object({
   settlementRate: zExchangeRate,
   bookVnd: zVoucherAmount,
   paidVnd: zVoucherAmount,
-  fxDiffAccount: z.enum(['515', '635']).nullable(),
+  fxDiffAccount: z.enum(['515', '635', '7050', '7150']).nullable(),
   fxDiffVnd: zJournalAmount,
 });
 export type VoucherFxSettlement = z.infer<typeof zVoucherFxSettlement>;
@@ -2214,12 +2218,13 @@ export const zFinancialStatements = z.object({
   legalEntityId: zId.optional(),
   currency: zBaseCurrency.optional(),
   period: zLedgerPeriodRange,
-  regime: z.enum(['tt133', 'tt99']).optional(),
+  regime: zAccountingRegime.optional(),
   mixedCharts: z.boolean().optional(),
   b01: z.object({ asOf: zLocalDate, lines: z.array(zStatementLine), unmapped: z.array(zUnmappedRow), balanced: z.boolean() }),
   b02: z.object({ from: zLocalDate, to: zLocalDate, lines: z.array(zStatementLine), unmapped: z.array(zUnmappedRow) }),
   b03: zB03Statement.optional(),
   b09: zB09Notes.optional(),
+  international: zInternationalStatementsPayload.optional(),
   comparison: z.object({
     startOfYear: z.object({ asOf: zLocalDate, amounts: zColumnAmounts, balanced: z.boolean(), unmapped: z.number().int().nonnegative() }).nullable(),
     lastYear: zComparedPeriod.nullable(),

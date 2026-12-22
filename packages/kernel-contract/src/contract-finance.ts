@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { zBooksConfigureGlobalInput, zBooksConfigureGlobalResult, zBooksEffective, zBooksEffectiveInput } from './finance-books.ts';
 import { zFinanceBooksHealthInput, zFinanceBooksHealthResult } from './finance-books-health.ts';
 import {
   zAdvanceRequestCancelInput,
@@ -1686,7 +1687,9 @@ export const financeContractParts = {
   // saying the tax authority has been told) and an owner or an admin takes back a choice for a year nobody has posted in yet. A retry with the same idempotencyKey returns the first result.
   booksRegime: {
     state: oc.output(zBooksRegimeState),
+    effective: oc.input(zBooksEffectiveInput.optional()).output(zBooksEffective),
     set: oc.input(zBooksRegimeSetInput.extend({ idempotencyKey: zId })).output(zBooksRegimeResult),
+    configureGlobal: oc.input(zBooksConfigureGlobalInput.extend({ idempotencyKey: zId })).output(zBooksConfigureGlobalResult),
     cancel: oc.input(zBooksRegimeCancelInput.extend({ idempotencyKey: zId })).output(zBooksRegimeResult),
   },
   // Circular 58/2026/TT-BTC micro-enterprise opt-in profile (#8905, TT58-1), Draft/Preview B01-DNSN & B02-DNSN

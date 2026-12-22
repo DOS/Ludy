@@ -570,7 +570,7 @@ export interface StoredCashVoucherFxSettlement {
   settlementRate: string;
   bookVnd: string;
   paidVnd: string;
-  fxDiffAccount: '515' | '635' | null;
+  fxDiffAccount: '515' | '635' | '7050' | '7150' | null;
   fxDiffVnd: string;
 }
 

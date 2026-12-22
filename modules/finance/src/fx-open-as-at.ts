@@ -9,6 +9,8 @@ import type { QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { orgBookCurrency } from './book-currency.ts';
+import { booksOn, regimeOf } from './books.ts';
+import { accountFor, isInternationalRegime } from './domain/account-map.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { canonical } from './domain/money.ts';
 
@@ -64,8 +66,13 @@ export async function loadOpenForeignInvoicesAsAt(
 ): Promise<{ invoices: OpenAsAt[]; more: boolean }> {
   const { legalEntityId, direction, asOf, limit } = options;
   const bookCurrency = (options.bookCurrency ?? (await orgBookCurrency(ctx))).trim().toUpperCase();
+  const regime = regimeOf(await booksOn(ctx, legalEntityId, asOf));
   const expectedVoucherTypes = direction === 'sale' ? ['cash_receipt', 'bank_credit'] : ['cash_payment', 'bank_debit'];
-  const accountPrefix = direction === 'sale' ? '131' : '331';
+  const accountPrefix = isInternationalRegime(regime)
+    ? accountFor(regime, direction === 'sale' ? 'accounts_receivable' : 'accounts_payable')
+    : direction === 'sale'
+      ? '131'
+      : '331';
   const sideBalance = direction === 'sale' ? sql`coalesce(pg_catalog.sum(l.debit - l.credit), 0)` : sql`coalesce(pg_catalog.sum(l.credit - l.debit), 0)`;
   const { rows } = await sql<Row>`
     WITH fx_settled AS (

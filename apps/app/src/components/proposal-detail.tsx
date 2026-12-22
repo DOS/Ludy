@@ -402,8 +402,9 @@ export function VoucherCard({
 }) {
   const t = useTranslations('inboxDetail');
   const root = useTranslations();
+  const bookCurrency = useOrgCurrency();
   const f = useFormat();
-  const journal = previewVoucherJournal(voucher, { feeMemo: t('voucherFeeMemo') });
+  const journal = previewVoucherJournal(voucher, { feeMemo: t('voucherFeeMemo'), currency: bookCurrency });
   const pending = attribution?.pending ?? code === null;
   const fxLines = voucher.lines.flatMap((l) => (l.fxSettlement ? [{ account: l.account, fx: l.fxSettlement }] : []));
   const feeSettlement = voucher.lines.length === 1 ? voucher.feeSettlement : undefined;
@@ -503,7 +504,7 @@ export function VoucherCard({
                 <span className="tabular-nums text-muted-foreground">
                   {t('voucherFxAmounts', { bookVnd: f.money(fx.bookVnd), paidVnd: f.money(fx.paidVnd) })}
                   {fx.fxDiffAccount && !isZeroAmount(fx.fxDiffVnd)
-                    ? fx.fxDiffAccount === '515'
+                    ? fx.fxDiffAccount === '515' || fx.fxDiffAccount === '7050'
                       ? ` · ${t('voucherFxGain', { amount: f.money(fx.fxDiffVnd) })}`
                       : ` · ${t('voucherFxLoss', { amount: f.money(fx.fxDiffVnd) })}`
                     : ''}

@@ -120,6 +120,8 @@ export interface CustomerBounds {
   customers?: number;
   documents?: number;
   seen?: { documents: number };
+  // Optional regime-specific receivable account prefix (defaults to Vietnam TT133/TT99 RECEIVABLE_ACCOUNT '131').
+  accountPrefix?: string;
 }
 
 // The customers of one legal entity with a positive balance on 131, their sales invoices laid under it (domain/payment-reminder.ts),
@@ -136,7 +138,7 @@ export async function loadCustomers(ctx: QueryContext, entity: string, today: st
     .select(sql<string>`sum(l.debit - l.credit)`.as('balance'))
     .where('l.org_id', '=', ctx.orgId)
     .where('l.legal_entity_id', '=', entity)
-    .where(prefixConditionSql(sql.ref('l.account_code'), RECEIVABLE_ACCOUNT))
+    .where(prefixConditionSql(sql.ref('l.account_code'), bounds?.accountPrefix ?? RECEIVABLE_ACCOUNT))
     .groupBy(kept)
     .having(sql<boolean>`sum(l.debit - l.credit) > 0`);
   if (bounds?.entriesTo !== undefined) {
@@ -188,7 +190,11 @@ export async function loadCustomers(ctx: QueryContext, entity: string, today: st
   // The invoices entered behind an opening balance (#6898) are the oldest documents of a customer: they take what room the bound leaves after the invoices of the books (one row more than the room tells the bound was hit),
   // and the balance settles them first.
   const room = bounds?.documents !== undefined ? openingRoom(bounds.documents, shownInvoiceRows.length) : undefined;
-  const openingRead = await openingInvoiceDocuments(ctx, entity, 'receivable', ids, { asOf: bounds?.entriesTo, limit: room === undefined ? Number.MAX_SAFE_INTEGER : room + 1 });
+  const openingRead = await openingInvoiceDocuments(ctx, entity, 'receivable', ids, {
+    asOf: bounds?.entriesTo,
+    limit: room === undefined ? Number.MAX_SAFE_INTEGER : room + 1,
+    accountPrefix: bounds?.accountPrefix,
+  });
   const { kept: openingRows, hit } = room === undefined ? { kept: openingRead, hit: false } : withinRoom(openingRead, room);
   if (hit && bounds?.seen && bounds.documents !== undefined) bounds.seen.documents = bounds.documents + 1;
   const openingByParty = new Map<string, SaleInvoice[]>();

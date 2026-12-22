@@ -18,6 +18,8 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
+import { booksOn, regimeOf } from './books.ts';
+import { accountFor, isInternationalRegime } from './domain/account-map.ts';
 import { bankLineStates, findBankLines } from './bank-match.ts';
 import { assertBookAmount, minorUnits, orgBookCurrency } from './book-currency.ts';
 import { canonical } from './domain/money.ts';
@@ -97,6 +99,12 @@ export const bankMultiMatchCandidates = defineQuery({
     // Balance and invoices as of the latest line's date, for the party and the parties marked as its duplicates (one
     // customer or supplier, as on the reminders and the vouchers).
     const asOf = lines.reduce((max, l) => (l.date > max ? l.date : max), first.date);
+    const regime = regimeOf(await booksOn(ctx, legalEntityId, asOf));
+    const controlPrefix = isInternationalRegime(regime)
+      ? accountFor(regime, inflow ? 'accounts_receivable' : 'accounts_payable')
+      : inflow
+        ? '131'
+        : '331';
     const partyGroupId = party.duplicate_of ?? party.id;
     const partyGroupIdsSql = sql`SELECT pg.id FROM ludy_kernel.party pg WHERE pg.org_id = ${ctx.orgId}::uuid AND (pg.id = ${partyGroupId}::uuid OR pg.duplicate_of = ${partyGroupId}::uuid)`;
     const side = inflow ? sql<string>`coalesce(pg_catalog.sum(l.debit) - pg_catalog.sum(l.credit), 0)` : sql<string>`coalesce(pg_catalog.sum(l.credit) - pg_catalog.sum(l.debit), 0)`;
@@ -107,7 +115,7 @@ export const bankMultiMatchCandidates = defineQuery({
       .where('l.org_id', '=', ctx.orgId)
       .where('l.legal_entity_id', '=', legalEntityId)
       .where(sql<boolean>`l.party_id IN (${partyGroupIdsSql})`)
-      .where(prefixConditionSql(sql.ref('l.account_code'), inflow ? '131' : '331'))
+      .where(prefixConditionSql(sql.ref('l.account_code'), controlPrefix))
       .where('e.entry_date', '<=', asOf)
       .executeTakeFirst();
     const balance = new Decimal(balanceRow?.balance ?? '0').toFixed();
@@ -221,7 +229,7 @@ export const bankMultiMatchCandidates = defineQuery({
               cashAccount: line.bankAccount,
               partyId: party.id,
               description: line.description.replace(/\s+/g, ' ').trim().slice(0, DESCRIPTION_MAX).trim() || (inflow ? 'Thu tiền qua ngân hàng' : 'Chi tiền qua ngân hàng'),
-              lines: voucherLinesFor(matchLines[i]!, inflow, invoices, allocations),
+              lines: voucherLinesFor(matchLines[i]!, inflow, invoices, allocations, regime),
               ...(lineAllocations.length > 0 ? { invoiceAllocations: lineAllocations } : {}),
               bankLineId: line.id,
               matchedBy: { kind: 'manual' },
