@@ -558,7 +558,14 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
       const redirect = new URL(String(interaction.params.redirect_uri ?? ''));
       const partnerMode = isPartnerInteraction(interaction.params, oauth.partnerResource);
       if (partnerMode) {
-        const orgs = (await runtime.forUser(actorOf(user), (db) => myOrgs(db, user.userId))).filter((o) => o.role === 'owner' || o.role === 'admin');
+        if (!runtime.installed('finance')) {
+          throw new DomainError('NOT_FOUND', 404, 'Mô-đun tài chính chưa được bật');
+        }
+        const candidateOrgs = (await runtime.forUser(actorOf(user), (db) => myOrgs(db, user.userId))).filter((o) => o.role === 'owner' || o.role === 'admin');
+        const checkedOrgs = await Promise.all(
+          candidateOrgs.map(async (o) => ((await runtime.appOn(o.orgId, 'finance', { fresh: true })) ? o : null)),
+        );
+        const orgs = checkedOrgs.filter((o): o is (typeof candidateOrgs)[number] => o !== null);
         const directoryPartner = findDirectoryPartner(client.clientId);
         return c.json({
           resourceKind: 'partner' as const,
@@ -676,8 +683,14 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
       if (!client) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy ứng dụng cần kết nối');
       const asked = new Set(String(interaction.params.scope ?? '').split(/\s+/).filter((s) => s.length > 0));
       if (isPartnerInteraction(interaction.params, oauth.partnerResource)) {
+        if (!runtime.installed('finance')) {
+          throw new DomainError('NOT_FOUND', 404, 'Mô-đun tài chính chưa được bật');
+        }
         if (!privileged) {
           throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới cấp được quyền kết nối đối tác kế toán');
+        }
+        if (!(await runtime.appOn(org.orgId, 'finance', { fresh: true }))) {
+          throw new DomainError('FORBIDDEN', 403, 'Ứng dụng Tài chính chưa được bật cho tổ chức này');
         }
         if ((MCP_OFFERED_SCOPES as readonly string[]).some((s) => asked.has(s))) {
           throw new DomainError('INVALID', 422, 'Không được trộn phạm vi MCP và phạm vi đối tác kế toán trong cùng một yêu cầu');

@@ -5,6 +5,7 @@
 // date and not reversed by then (settledFxAmountsByDocument's rule), the party's 131 (sales) or 331 (purchases) balance up to the date is still positive, no supplier payment of it was paid by then, and no exactly-matching
 // VND voucher posted by then settles it. Whole remaining foreign and VND amounts only, as for a settlement.
 import { sql, type RawBuilder, type SqlBool } from 'kysely';
+import type { AccountingRegime } from '@ludy/kernel-contract';
 import type { QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
@@ -62,11 +63,18 @@ interface Row {
 /** The open foreign-currency invoices of one entity and direction on `asOf` (YYYY-MM-DD), oldest first, at most `limit`; `more` says there are others past it. */
 export async function loadOpenForeignInvoicesAsAt(
   ctx: QueryContext,
-  options: { legalEntityId: string; direction: 'purchase' | 'sale'; asOf: string; limit: number; bookCurrency?: string | undefined },
+  options: {
+    legalEntityId: string;
+    direction: 'purchase' | 'sale';
+    asOf: string;
+    limit: number;
+    bookCurrency?: string | undefined;
+    regime?: AccountingRegime | undefined;
+  },
 ): Promise<{ invoices: OpenAsAt[]; more: boolean }> {
   const { legalEntityId, direction, asOf, limit } = options;
   const bookCurrency = (options.bookCurrency ?? (await orgBookCurrency(ctx))).trim().toUpperCase();
-  const regime = regimeOf(await booksOn(ctx, legalEntityId, asOf));
+  const regime = options.regime ?? regimeOf(await booksOn(ctx, legalEntityId, asOf));
   const expectedVoucherTypes = direction === 'sale' ? ['cash_receipt', 'bank_credit'] : ['cash_payment', 'bank_debit'];
   const accountPrefix = isInternationalRegime(regime)
     ? accountFor(regime, direction === 'sale' ? 'accounts_receivable' : 'accounts_payable')

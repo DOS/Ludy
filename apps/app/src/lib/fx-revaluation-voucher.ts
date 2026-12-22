@@ -7,15 +7,17 @@
 //  - TT99: straight to 515 (Cr, all the gains) and 635 (Dr, all the losses).
 //  - TT133: through 413, gross (Cr 413 for the gains, Dr 413 for the losses), then the net closed out of 413: Dr 413 and Cr 515 for a net gain, Dr 635 and Cr 413 for a net loss. 413 ends at nil.
 // Lines are grouped per account and party (the net of the group) so the entry fits the voucher's line limit; an entry that still does not fit is refused, never cut. Rates are typed, never fixed or fetched.
-import { JOURNAL_VOUCHER_MAX_LINES, fxRevalKey, needsParty, parseFxRevalKey, type FxRevaluation, type FxRevaluationRow } from '@ludy/kernel-contract';
+import { JOURNAL_VOUCHER_MAX_LINES, fxRevalKey, isInternationalRegime, needsParty, parseFxRevalKey, type FxRevaluation, type FxRevaluationRow } from '@ludy/kernel-contract';
+import { money, type DecimalValue } from '@ludy/l10n-vn';
 import type { JournalCopy } from './journal-voucher.ts';
 
 export const FX_REVAL_SOURCE_TYPE = 'finance.journal_voucher';
 export const FX_DESCRIPTION_MAX = 300;
 
-// The accounts the counter lines use. 413 has no sub-account under TT133 (khoản 3).
+// The accounts the counter lines use. 413 has no sub-account under TT133 (khoản 3); international regimes post directly to 7050 (FX Gain) / 7150 (FX Loss).
 export const FX_ACCOUNTS = { revaluation: '413', gain: '515', loss: '635' } as const;
-const FX_REVAL_ACCOUNT = /^(413|515|635)/;
+export const FX_INTL_ACCOUNTS = { revaluation: '3300', gain: '7050', loss: '7150' } as const;
+const FX_REVAL_ACCOUNT = /^(413|515|635|3300|7050|7150)/;
 
 export interface FxVoucherLine {
   account: string;
@@ -41,18 +43,28 @@ const WHOLE = /^-?\d+$/;
 interface Group {
   account: string;
   partyId: string;
-  net: bigint;
+  net: DecimalValue;
   count: number;
   // currency -> rate, in the order met
   rates: Map<string, string | null>;
 }
 
-const side = (amount: bigint): { debit: string; credit: string } => (amount > 0n ? { debit: amount.toString(), credit: '' } : { debit: '', credit: (-amount).toString() });
+const side = (amount: DecimalValue): { debit: string; credit: string } =>
+  amount.greaterThan(0) ? { debit: amount.toFixed(), credit: '' } : { debit: '', credit: amount.abs().toFixed() };
 
 // The description: the marker and the words first, then the regime and the rates used; the details are cut with an ellipsis when it would pass the limit, the marker and the regime never.
 function describe(view: FxRevaluation, body: string): string {
   const head = `${fxRevalKey(view.asOf)} ${body.trim()}`;
-  const regime = view.regime === 'tt99' ? 'TT99' : 'TT133';
+  const regime =
+    view.regime === 'tt99'
+      ? 'TT99'
+      : view.regime === 'us_gaap'
+        ? 'US GAAP'
+        : view.regime === 'uk_gaap'
+          ? 'UK GAAP'
+          : view.regime === 'ifrs_sme'
+            ? 'IFRS SME'
+            : 'TT133';
   const rates = view.currencies.filter((c) => c.rate !== null).map((c) => `${c.currency} ${c.rate}`);
   const details = [...rates, ...(view.bankName ? [view.bankName] : [])].join('; ');
   const tail = (d: string) => ` (${regime}${d ? `; ${d}` : ''})`;
@@ -67,29 +79,31 @@ export function fxRevaluationVoucher(view: FxRevaluation, options: { body: strin
   if (view.truncated) return { ok: false, block: 'truncated' };
   if (view.needsRate > 0) return { ok: false, block: 'needs_rate' };
   const live = view.rows.filter((r): r is FxRevaluationRow & { difference: string } => !r.excluded && r.difference !== null);
+  const intl = isInternationalRegime(view.regime);
+  // Keep blocking fractional differences until the general journal voucher form supports multi-currency decimals (prevents VND grouping mis-parse of 3-decimal currencies like KWD/BHD).
   if (live.some((r) => !WHOLE.test(r.difference))) return { ok: false, block: 'not_whole' };
-  const counted = live.filter((r) => BigInt(r.difference) !== 0n);
+  const counted = live.filter((r) => !money(r.difference).isZero());
   if (counted.length === 0) return { ok: false, block: 'nothing_to_post' };
 
-  let gains = 0n;
-  let losses = 0n;
+  let gains = money(0);
+  let losses = money(0);
   const groups = new Map<string, Group>();
   for (const row of counted) {
-    const d = BigInt(row.difference);
-    if (d > 0n) gains += d;
-    else losses -= d;
+    const d = money(row.difference);
+    if (d.greaterThan(0)) gains = gains.plus(d);
+    else losses = losses.plus(d.abs());
     const partyId = row.partyId ?? '';
-    if (needsParty(row.account) && !partyId) return { ok: false, block: 'party_missing' };
+    if (needsParty(row.account, view.regime) && !partyId) return { ok: false, block: 'party_missing' };
     const key = `${row.account}\u0000${partyId}`;
-    const group = groups.get(key) ?? { account: row.account, partyId, net: 0n, count: 0, rates: new Map() };
-    group.net += d;
+    const group = groups.get(key) ?? { account: row.account, partyId, net: money(0), count: 0, rates: new Map() };
+    group.net = group.net.plus(d);
     group.count += 1;
     group.rates.set(row.currency, row.rate);
     groups.set(key, group);
   }
 
   const lines: FxVoucherLine[] = [...groups.values()]
-    .filter((g) => g.net !== 0n)
+    .filter((g) => !g.net.isZero())
     .sort((a, b) => (a.account === b.account ? a.partyId.localeCompare(b.partyId) : a.account.localeCompare(b.account)))
     .map((g) => ({
       account: g.account,
@@ -101,21 +115,27 @@ export function fxRevaluationVoucher(view: FxRevaluation, options: { body: strin
   // Under TT133 the gains and losses meet in 413 and only the net moves: when every group nets to nil there is nothing to post (a Cr 413 against a Dr 413 would be a voucher that does nothing).
   if (view.regime === 'tt133' && lines.length === 0) return { ok: false, block: 'nothing_to_post' };
 
-  const counter = (account: string, amount: bigint, debit: boolean): FxVoucherLine => ({ account, partyId: '', debit: debit ? amount.toString() : '', credit: debit ? '' : amount.toString(), memo: '' });
-  const { revaluation, gain, loss } = FX_ACCOUNTS;
-  if (view.regime === 'tt99') {
-    if (gains > 0n) lines.push(counter(gain, gains, false));
-    if (losses > 0n) lines.push(counter(loss, losses, true));
+  const counter = (account: string, amount: DecimalValue, debit: boolean): FxVoucherLine => ({
+    account,
+    partyId: '',
+    debit: debit ? amount.toFixed() : '',
+    credit: debit ? '' : amount.toFixed(),
+    memo: '',
+  });
+  const { revaluation, gain, loss } = intl ? FX_INTL_ACCOUNTS : FX_ACCOUNTS;
+  if (view.regime === 'tt99' || intl) {
+    if (gains.greaterThan(0)) lines.push(counter(gain, gains, false));
+    if (losses.greaterThan(0)) lines.push(counter(loss, losses, true));
   } else {
-    if (gains > 0n) lines.push(counter(revaluation, gains, false));
-    if (losses > 0n) lines.push(counter(revaluation, losses, true));
-    const net = gains - losses;
-    if (net > 0n) {
+    if (gains.greaterThan(0)) lines.push(counter(revaluation, gains, false));
+    if (losses.greaterThan(0)) lines.push(counter(revaluation, losses, true));
+    const net = gains.minus(losses);
+    if (net.greaterThan(0)) {
       lines.push(counter(revaluation, net, true));
       lines.push(counter(gain, net, false));
-    } else if (net < 0n) {
-      lines.push(counter(loss, -net, true));
-      lines.push(counter(revaluation, -net, false));
+    } else if (net.lessThan(0)) {
+      lines.push(counter(loss, net.abs(), true));
+      lines.push(counter(revaluation, net.abs(), false));
     }
   }
   if (lines.length > JOURNAL_VOUCHER_MAX_LINES) return { ok: false, block: 'too_many_lines' };

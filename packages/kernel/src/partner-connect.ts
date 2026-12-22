@@ -83,6 +83,12 @@ export const partnerGrantApprove = defineCommand({
     if (!input.scopes.includes('finance:partner:read')) {
       throw new DomainError('INVALID', 422, 'Quyền đọc cơ bản finance:partner:read là bắt buộc');
     }
+    const financeCheck = await sql<{ enabled: boolean }>`
+      SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled
+    `.execute(ctx.trx);
+    if (financeCheck.rows[0]?.enabled !== true) {
+      throw new DomainError('FORBIDDEN', 403, 'Ứng dụng Tài chính chưa được bật cho tổ chức này');
+    }
     const expires =
       input.duration === '30d'
         ? sql`pg_catalog.clock_timestamp() + interval '30 days'`
