@@ -169,11 +169,8 @@ suite('Projects Wave 37A Slice 3: Metered @Vy BOQ Starter & Variance/Re-Tagging 
     const viewer = await person('viewer');
     const outsider = await person('outsider');
 
-    const { orgId } = await createOrg(db, { name: 'BOQ Advisor Org', ownerUserId: owner.userId });
-    const { orgId: otherOrgId } = await createOrg(db, {
-      name: 'Other Org',
-      ownerUserId: outsider.userId,
-    });
+    const { orgId } = await createOrg(rt, asUser(owner.userId), 'BOQ Advisor Org');
+    const { orgId: otherOrgId } = await createOrg(rt, asUser(outsider.userId), 'Other Org');
     await inviteAndJoin(orgId, owner.userId, admin, 'admin');
     await inviteAndJoin(orgId, owner.userId, member, 'member');
     await inviteAndJoin(orgId, owner.userId, viewer, 'viewer');
@@ -568,7 +565,7 @@ suite('Projects Wave 37A Slice 3: Metered @Vy BOQ Starter & Variance/Re-Tagging 
     // Runtime budget exhaustion inside meter degrades cleanly to 'budget'.
     const exhaustMeter: AiMeter = {
       check: async () => {
-        throw new AiBudgetExhaustedError(orgId, 'projects', '100', '100');
+        throw new AiBudgetExhaustedError('module', null);
       },
       record: async () => {},
     };
@@ -699,7 +696,10 @@ suite('Projects Wave 37A Slice 3: Metered @Vy BOQ Starter & Variance/Re-Tagging 
   });
 
   it('enforces atomic expectedCurrency, onConflict=skip on bulk_upsert, and onlyIfUnallocated on batch_assign', async () => {
-    const { orgId, ownerId } = await seedOrgWithOwner();
+    const atomicOwner = await person('atomic-owner');
+    const ownerId = atomicOwner.userId;
+    const { orgId } = await createOrg(rt, asUser(ownerId), 'BOQ Atomic Org');
+    const today = vnToday();
 
     // 1. Project starts in VND, then switches to USD before starter save -> expectedCurrency='VND' rejects with 409.
     const { projectId } = await exec<{ projectId: string }>(orgId, ownerId, 'projects.project.create', {
@@ -800,7 +800,7 @@ suite('Projects Wave 37A Slice 3: Metered @Vy BOQ Starter & Variance/Re-Tagging 
       category: 'other',
       amount: '500',
       currency: 'USD',
-      spentOn: '2026-12-20',
+      incurredOn: today,
     });
     const expArchived = await exec<{ expense: { id: string } }>(
       orgId,
@@ -812,7 +812,7 @@ suite('Projects Wave 37A Slice 3: Metered @Vy BOQ Starter & Variance/Re-Tagging 
         category: 'other',
         amount: '400',
         currency: 'USD',
-        spentOn: '2026-12-20',
+        incurredOn: today,
         budgetLineId: archivedCreated.line.id,
       },
     );
@@ -826,7 +826,7 @@ suite('Projects Wave 37A Slice 3: Metered @Vy BOQ Starter & Variance/Re-Tagging 
         category: 'other',
         amount: '300',
         currency: 'USD',
-        spentOn: '2026-12-20',
+        incurredOn: today,
         budgetLineId: created1.line.id,
       },
     );
@@ -854,12 +854,13 @@ suite('Projects Wave 37A Slice 3: Metered @Vy BOQ Starter & Variance/Re-Tagging 
     expect(assignRes.skippedCount).toBe(1);
     expect(assignRes.updatedByKind.expense).toBe(2);
 
-    const rows = await adminDb
-      .selectFrom('ludy_projects.project_expense')
-      .select(['id', 'budget_line_id'])
-      .where('org_id', '=', orgId)
-      .where('project_id', '=', projectId)
-      .execute();
+    const rows = await withAdmin(async (c) => {
+      const r = await c.query<{ id: string; budget_line_id: string | null }>(
+        `SELECT id, budget_line_id FROM ludy_projects.project_expense WHERE org_id = $1::uuid AND project_id = $2::uuid`,
+        [orgId, projectId],
+      );
+      return r.rows;
+    });
     const byId = new Map(rows.map((r) => [r.id, r.budget_line_id]));
     expect(byId.get(expNull.expense.id)).toBe(line2After!.id);
     expect(byId.get(expArchived.expense.id)).toBe(line2After!.id);

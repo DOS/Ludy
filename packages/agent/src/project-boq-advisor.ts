@@ -1103,8 +1103,7 @@ export function verifyProjectBoqAdvisorOutput(
       if (typeof rawRow.plannedAmount !== 'string') return null;
       const scaled = parseNonNegativeMoneyScaled4(rawRow.plannedAmount);
       if (scaled === null) return null;
-      const zeroDecimalCurrency =
-        allowedCurrency === 'VND' || allowedCurrency === 'JPY' || allowedCurrency === 'KRW';
+      const zeroDecimalCurrency = allowedCurrency === 'VND';
       if (zeroDecimalCurrency ? scaled % 10000n !== 0n : scaled % 100n !== 0n) {
         return null;
       }

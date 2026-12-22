@@ -635,7 +635,7 @@ describe('project-boq-advisor (#11828, Wave 37A Slice 3)', () => {
 
     const budgetOut = await runProjectBoqAdvisor(input, {
       generate: async () => {
-        throw new AiBudgetExhaustedError('org-1', 'projects', '100', '100');
+        throw new AiBudgetExhaustedError('module', null);
       },
     });
     expect(budgetOut.source).toBe('deterministic');

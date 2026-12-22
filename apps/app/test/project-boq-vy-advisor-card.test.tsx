@@ -265,7 +265,7 @@ function flattenStrings(node: unknown, prefix = ''): Array<[string, string]> {
 
 function findByTestId(node: FakeDomNode, testId: string): FakeDomNode | null {
   if (node.getAttribute('data-testid') === testId) return node;
-  for (const child of node.children) {
+  for (const child of node.childNodes) {
     const hit = findByTestId(child, testId);
     if (hit) return hit;
   }
@@ -275,7 +275,7 @@ function findByTestId(node: FakeDomNode, testId: string): FakeDomNode | null {
 const fakeValueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
 
 function clickNode(node: FakeDomNode) {
-  node.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+  node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
 }
 
 function setInputValue(node: FakeDomNode, nextValue: string) {
@@ -335,9 +335,11 @@ describe('ProjectBoqVyAdvisorCard (#11828, Wave 37A Slice 3)', () => {
   });
 
   it('runs Starter BOQ and Variance/Re-Tag strictly on click and invokes Apply callbacks for human approval', async () => {
-    dom.installScopedDom();
-    const container = new FakeDomNode('div');
+    const body = dom.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
     const root = createRoot(container as unknown as Element);
+    dom.setMountedRoot(root);
 
     const appliedStarters: ProjectBoqAdvisorStarterRow[][] = [];
     const appliedRetags: ProjectBoqAdvisorRetagSuggestion[][] = [];
@@ -414,16 +416,14 @@ describe('ProjectBoqVyAdvisorCard (#11828, Wave 37A Slice 3)', () => {
     });
     expect(appliedRetags.length).toBe(1);
     expect(appliedRetags[0]?.[0]?.suggestedBudgetLineId).toBe(LINE_1);
-
-    await act(async () => {
-      root.unmount();
-    });
   });
 
   it('supports standalone Apply with explicit 2-step confirmation over bulkUpsert and batchAssign when mounted without external callbacks', async () => {
-    dom.installScopedDom();
-    const container = new FakeDomNode('div');
+    const body = dom.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
     const root = createRoot(container as unknown as Element);
+    dom.setMountedRoot(root);
 
     state.mutationHandlers.set('projects.budgetLines.vyAdvise', async (input) => {
       const req = input as { mode: string };
@@ -508,17 +508,15 @@ describe('ProjectBoqVyAdvisorCard (#11828, Wave 37A Slice 3)', () => {
       batchAssignCalls[0]?.input as { onlyIfUnallocated?: boolean },
     ).toMatchObject({ onlyIfUnallocated: true });
     expect(findByTestId(container, 'project-boq-vy-applied-notice')).not.toBeNull();
-
-    await act(async () => {
-      root.unmount();
-    });
     invalidateSpy.mockRestore();
   });
 
   it('normalizes Vietnamese inline starter amounts (500.000 -> 500000), rejects invalid amounts, removes rows, and keeps skipped duplicate codes editable', async () => {
-    dom.installScopedDom();
-    const container = new FakeDomNode('div');
+    const body = dom.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
     const root = createRoot(container as unknown as Element);
+    dom.setMountedRoot(root);
 
     state.mutationHandlers.set('projects.budgetLines.vyAdvise', async () => SAMPLE_STARTER_RESULT);
     state.mutationHandlers.set('projects.budgetLines.bulkUpsert', async (input) => {
@@ -677,16 +675,14 @@ describe('ProjectBoqVyAdvisorCard (#11828, Wave 37A Slice 3)', () => {
     expect(findByTestId(container, 'project-boq-vy-error')?.textContent).toContain(
       'PROJECT_BUDGET_LINE_CURRENCY_MISMATCH',
     );
-
-    await act(async () => {
-      root.unmount();
-    });
   });
 
   it('tracks partial batchAssign progress when a second target group fails and retries only remaining items', async () => {
-    dom.installScopedDom();
-    const container = new FakeDomNode('div');
+    const body = dom.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
     const root = createRoot(container as unknown as Element);
+    dom.setMountedRoot(root);
 
     const twoGroupVariance: ProjectBoqAdvisorResult = {
       ...SAMPLE_VARIANCE_RESULT,
@@ -763,17 +759,15 @@ describe('ProjectBoqVyAdvisorCard (#11828, Wave 37A Slice 3)', () => {
       (allAssignCalls[2]?.input as { budgetLineId?: string } | undefined)?.budgetLineId,
     ).toBe(LINE_2);
     expect(findByTestId(container, 'project-boq-vy-applied-notice')).not.toBeNull();
-
-    await act(async () => {
-      root.unmount();
-    });
     invalidateSpy.mockRestore();
   });
 
   it('discards stale in-flight advisor responses across org switch, cache epoch bump, and projectId change', async () => {
-    dom.installScopedDom();
-    const container = new FakeDomNode('div');
+    const body = dom.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
     const root = createRoot(container as unknown as Element);
+    dom.setMountedRoot(root);
 
     const renderWithProject = (pid: string) =>
       act(async () => {
@@ -823,9 +817,5 @@ describe('ProjectBoqVyAdvisorCard (#11828, Wave 37A Slice 3)', () => {
       d3.resolve(SAMPLE_STARTER_RESULT);
     });
     expect(findByTestId(container, 'project-boq-vy-surface')).toBeNull();
-
-    await act(async () => {
-      root.unmount();
-    });
   });
 });
