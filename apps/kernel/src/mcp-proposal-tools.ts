@@ -7,11 +7,11 @@
 import { z } from 'zod';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { conversationProposalCommands } from '@ludy/kernel';
-import type { EmailSequenceStepInput, McpWhatsAppTemplateStatus, McpWriteScopeId, McpZnsStatus, OrderZnsNoticeType, WhatsAppTemplateNoticeType } from '@ludy/kernel-contract';
+import type { EmailSequenceStepInput, EmailSequenceTriggerConfig, EmailSequenceTriggerKind, McpWhatsAppTemplateStatus, McpWriteScopeId, McpZnsStatus, OrderZnsNoticeType, WhatsAppTemplateNoticeType } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
 import { adsEngageProposalCommands } from '@ludy/mod-ads';
 import { crmEngageProposalCommands } from '@ludy/mod-crm';
-import { assertEmailSequenceProposalStepsValid, emailEngageProposalCommands } from '@ludy/mod-email';
+import { assertEmailSequenceProposalStepsValid, assertEmailSequenceProposalTriggerValid, emailEngageProposalCommands } from '@ludy/mod-email';
 import { occasionPackApplyApproved, postSubmitApproved, variantScheduleApproved } from '@ludy/mod-social';
 import type { ToolDescriptor } from './mcp-protocol.ts';
 
@@ -251,7 +251,7 @@ const SPECS: readonly ToolSpec[] = [
     tool: 'ludy_email_sequence_draft_propose',
     title: 'Propose creating a draft Email drip sequence',
     description:
-      'Proposes creating ONE NEW draft Email drip sequence (name, topicId from ludy_email_topics, optional triggerKind/stopOnReply/stopOnUnsubscribe/utm*, and 1 to 10 contiguous steps numbered 1..N with delayHours, locale, subject, optional preheader, and safe blocks; serialized steps JSON at most 7500 chars with zero blocking lint errors). Every proposed text is untrusted AI-drafted content: approving creates the sequence ONLY in status "draft" with aiDrafted=true and approvedContentHash=null. It NEVER submits, activates, or sends any email: a person must still review, submit, and approve the sequence in Ludy before any contact is enrolled or emailed.' +
+      'Proposes creating ONE NEW draft Email drip sequence (name, topicId from ludy_email_topics, optional triggerKind in topic_subscribed/tag_added/deal_won/deal_lost/manual_api, optional triggerConfig such as { tag } for tag_added or { stageId } for deal_won/deal_lost, stopOnReply/stopOnUnsubscribe/utm*, and 1 to 10 contiguous steps numbered 1..N with delayHours, locale, subject, optional preheader, and safe blocks; serialized steps JSON at most 7500 chars with zero blocking lint errors). Every proposed text is untrusted AI-drafted content: approving creates the sequence ONLY in status "draft" with aiDrafted=true and approvedContentHash=null. It NEVER submits, activates, or sends any email: a person must still review, submit, and approve the sequence in Ludy before any contact is enrolled or emailed.' +
       HOW,
     module: 'email',
   },
@@ -471,6 +471,10 @@ export function engageProposalTools(runtime: Runtime, actor: UserActor, orgId: s
           }
         }
         if (spec.command === 'email.sequence.create_approved') {
+          assertEmailSequenceProposalTriggerValid(
+            args.triggerKind as EmailSequenceTriggerKind | undefined,
+            args.triggerConfig as EmailSequenceTriggerConfig | null | undefined,
+          );
           assertEmailSequenceProposalStepsValid(args.steps as readonly EmailSequenceStepInput[]);
         }
         return await runtime.execute<Record<string, unknown>>(spec.command, { payload: args }, { actor, orgId });
