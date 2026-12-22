@@ -266,6 +266,7 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
 
   // False drops (fail closed), tracked in #11539: an honest sentence that dev keeps.
   it.todo('keeps "Có 1 nghĩa vụ xuất hóa đơn quá hạn." for an obligation line whose task is "Xuất hóa đơn" (two head nouns in one window are not both what the 1 counts) #11539');
+  it.todo('keeps "Khách sạn Biển Xanh còn 3 hóa đơn mở và/,/nhưng hợp đồng đã ký xong." with a receivable and the contract cited (a clause about a contract after a count of documents; needs a subject allow-list) #11555');
   it.todo('keeps "Hợp đồng có tổng 2 người ký (1 đã ký)." for a signing line of 1 of 2 (the tail of a total may stop at a figure only when the stretch after it passes the signing allow-list: "(2 chưa ký)", "(2 sẽ ký)" must still drop) #11539');
   it.todo('keeps "Nghĩa vụ có tổng 2 người ký (1 đã ký)." for a signing line of 1 of 2 (the tail of a count with a set-aside title noun ends at the next figure too) #11539');
 
@@ -322,9 +323,11 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
   });
 
   it('does not read a clause about another kind of fact as a qualifier of the count before it', () => {
-    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở và hợp đồng đã ký xong.', [RECEIVABLE_3, CONTRACT_DONE])).toBe(true);
-    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở, hợp đồng đã ký xong.', [RECEIVABLE_3, CONTRACT_DONE])).toBe(true);
-    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở nhưng hợp đồng đã ký xong.', [RECEIVABLE_3, CONTRACT_DONE])).toBe(true);
+    // A clause that says something of signing about a contract is dropped with the others (fail closed, #11555): a state of another kind after a count binds that count, "2 hóa đơn mở nhưng đều đã ký" must drop.
+    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở và hợp đồng đã ký xong.', [RECEIVABLE_3, CONTRACT_DONE])).toBe(false);
+    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở, hợp đồng đã ký xong.', [RECEIVABLE_3, CONTRACT_DONE])).toBe(false);
+    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở nhưng hợp đồng đã ký xong.', [RECEIVABLE_3, CONTRACT_DONE])).toBe(false);
+    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở.', [RECEIVABLE_3, CONTRACT_DONE])).toBe(true);
   });
 
   it('reads "tổng" as a total of the signers, except beside a wording of documents with no signing wording', () => {

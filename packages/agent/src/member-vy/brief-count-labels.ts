@@ -199,13 +199,13 @@ function domainOf(cls: SentenceClass): Domain | null {
 }
 
 /**
- * The classes of `classes` that are about what the `reference` classes are about; all of them when the reference is about nothing a domain names (fail closed). With `signingStays`, a word of signing after a count of anything else
- * stays too: "2 hóa đơn mở nhưng đều đã ký" goes on about the two invoices, and a signing state that the fact does not write of them must not pass (the Codex review of #11401). It is left to the caller to say that the
- * stretch has a subject of its own ("nhưng hợp đồng đã ký xong"), which is another kind of fact.
+ * Whether the classes of a count say it is a count of documents, or say nothing a domain names (fail closed): the count that a head noun of a clause with no figure of its own ("đều là nghĩa vụ") may narrow. The orphan classes of
+ * a stretch after a count are never filtered by domain: "2 hóa đơn mở nhưng đều đã ký" and "2 người ký nhưng đều quá hạn" go on about the same count, and a state that the fact does not write of it must not pass (the Codex reviews
+ * of #11401). A stretch about a subject of its own ("nhưng hợp đồng đã ký xong") is dropped with them (fail closed, #11546).
  */
-export function keepSameDomain(reference: readonly SentenceClass[], classes: readonly SentenceClass[], signingStays = false): SentenceClass[] {
-  const domains = new Set(reference.map(domainOf).filter((domain): domain is Domain => domain !== null));
-  return domains.size === 0 ? [...classes] : classes.filter((cls) => domains.has(domainOf(cls) as Domain) || (signingStays && domainOf(cls) === 'signing'));
+export function countsDocuments(reference: readonly SentenceClass[]): boolean {
+  const domains = reference.map(domainOf).filter((domain): domain is Domain => domain !== null);
+  return domains.length === 0 || domains.includes('documents');
 }
 
 interface Found {
@@ -219,19 +219,8 @@ interface Found {
   readonly orphan?: boolean;
   /** The wording stands in front of the figure. */
   readonly before?: boolean;
-  /** The orphan stretch has a subject of its own, a contract ("nhưng hợp đồng đã ký xong"): what it says of signing is about that contract. */
-  readonly ownSubject?: boolean;
   /** "tổng" on its own: a total of the signers, except where a wording of documents stands beside it and no signing wording does ("tổng 2 hóa đơn" is a total of invoices). */
   readonly weak?: boolean;
-}
-
-// A stretch that names a contract has a subject of its own: "hợp đồng" or "contract" next to each other.
-function namesContract(tokens: readonly Token[], from: number, to: number): boolean {
-  for (let k = from; k < to; k += 1) {
-    if (tokens[k]!.figure) continue;
-    if (tokens[k]!.text === 'contract' || (tokens[k]!.text === 'hop' && tokens[k + 1]?.text === 'dong')) return true;
-  }
-  return false;
 }
 
 // The wordings in a window, which ends at a figure or at the end of the clause.
@@ -269,7 +258,7 @@ function orphanAfter(tokens: readonly Token[], from: number, out: Found[]): void
     if (hit === null) continue;
     const phrase = tokens.slice(k, k + hit.length).map((t) => t.text).join(' ');
     // A head noun of the stretch gives no class, only the kind of fact the count is of ("2 quá hạn nhưng là nghĩa vụ").
-    if (!NOUNS.has(phrase)) found.push({ cls: hit.cls, distance: k - from + 1, noun: false, orphan: true, ...(namesContract(tokens, at + 1, k) ? { ownSubject: true } : {}) });
+    if (!NOUNS.has(phrase)) found.push({ cls: hit.cls, distance: k - from + 1, noun: false, orphan: true });
     else found.push({ cls: hit.cls, distance: k - from + 1, noun: true, subject: SUBJECT_OF_NOUN[phrase] as Subject, orphan: true });
   }
   out.push(...found);
@@ -352,10 +341,9 @@ function around(tokens: readonly Token[], i: number, afterFrom: number, quantifi
   const ownQualifiers = own.filter((hit) => !hit.noun && !(hit.weak === true && documentsBeside && !signingBeside));
   const ownNouns = own.filter((hit) => hit.noun).map((hit) => hit.cls);
   const ownClasses = ownQualifiers.length > 0 ? ownQualifiers.map((hit) => hit.cls) : ownNouns;
-  const orphanHits = found.filter((hit) => hit.orphan === true && !hit.noun);
-  const orphans = [...keepSameDomain(ownClasses, orphanHits.filter((hit) => hit.ownSubject !== true).map((hit) => hit.cls), true), ...keepSameDomain(ownClasses, orphanHits.filter((hit) => hit.ownSubject === true).map((hit) => hit.cls))];
+  const orphans = found.filter((hit) => hit.orphan === true && !hit.noun).map((hit) => hit.cls);
   // The head nouns of an orphan stretch say what the count is of too, unless the count is about the people who sign.
-  const orphanSubjects = keepSameDomain(ownClasses, ['open_docs']).length > 0 ? found.filter((hit) => hit.orphan === true && hit.subject !== undefined).map((hit) => hit.subject as Subject) : [];
+  const orphanSubjects = countsDocuments(ownClasses) ? found.filter((hit) => hit.orphan === true && hit.subject !== undefined).map((hit) => hit.subject as Subject) : [];
   // A qualifier of any kind, an orphan one included, beats the head noun; the noun alone labels a count only when there is none.
   const classes = new Set<SentenceClass>(ownQualifiers.length > 0 || orphans.length > 0 ? [...ownQualifiers.map((hit) => hit.cls), ...orphans] : ownNouns);
   if (classes.size === 0) return { classes: [], subjects: [] };
@@ -383,12 +371,6 @@ function around(tokens: readonly Token[], i: number, afterFrom: number, quantifi
  * The classes that the qualifiers of a clause with NO figure give to the count before it ("2 hóa đơn mở, quá hạn", "..., đều quá hạn", "nhưng quá hạn", "còn quá hạn"). Fail closed: such an orphan qualifier is a candidate for
  * the nearest preceding count of the sentence, which must agree with it. Read from the start of the clause (a leading "nhưng", "còn" does not end it) to a purpose word. A head noun alone gives nothing. Linear.
  */
-/** Whether a clause with no figure has a contract for its own subject ("hợp đồng đã ký xong"): what it says of signing is about that contract, not about the count before it. */
-export function orphanNamesContract(clause: string): boolean {
-  const tokens = tokensOf(clause);
-  return namesContract(tokens, 0, tokens.length);
-}
-
 export function orphanClassesOf(clause: string): SentenceClass[] {
   const tokens = tokensOf(clause);
   let start = 0;
@@ -552,6 +534,8 @@ function agreeWith(counts: readonly SentenceCount[], fact: LabelledFact): boolea
     return count.classes.every((cls) => {
       // A reading that fails closed is dropped whenever the fact writes the count at all, and never through a count that a title or a name writes (the Codex review of #11401).
       if (cls === 'blocked') return false;
+      // A count of no wording that a head noun gives a kind of fact ("2 khoản, đều là nghĩa vụ") is held by a count of that kind, never by a number that a name or a title writes.
+      if (cls === 'unknown' && count.subjects.length > 0) return held !== undefined && [...held].some((fc) => count.subjects.every((subject) => SUBJECT_KINDS[subject].has(fc)));
       if (cls === 'unknown') return held === undefined || fact.free.has(count.value);
       // "All of them signed" needs a fact whose signed count is its total, both written with this value ("signed: 2 of 2").
       // A head noun of the count ("Cả 2 nghĩa vụ đã ký") counts something else than the people who signed.

@@ -22,6 +22,8 @@ const OBLIGATION_2 = 'Confirmed obligation for Tiệm Bánh Nắng Mai: Hợp đ
 // a title that writes the same number as the total ("2 bên"): the fail closed readings must not pass through it
 const SIGN_FREE = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng 2 bên cung cấp bơ (in progress; signed: 1 of 2; expires: 2026-12-05)';
 
+const RECEIVABLE_NAME_2 = 'Customer receivable for Công ty 2: 12.000.000 VND; 3 open invoices; 1 overdue; overdue: 8.000.000 VND';
+
 const SIGN_1_3 = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (in progress; signed: 1 of 3; expires: 2026-12-05)';
 
 const SIGN_1_1 = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ (completed; signed: 1 of 1; completed: 2026-12-20)';
@@ -68,6 +70,17 @@ const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = 
   ['Có 2 hóa đơn mở nhưng đều đã ký.', [RECEIVABLE]],
   ['Có 2 hóa đơn mở nhưng đã ký.', [RECEIVABLE]],
   ['Có 2 hóa đơn mở, đều đã ký.', [RECEIVABLE]],
+  // a word of signing after a count of invoices binds the invoices, with or without a contract named in the stretch (the second review of #11401, #11546)
+  ['Có 2 hóa đơn mở, đều đã ký theo hợp đồng.', [RECEIVABLE]],
+  ['Có 2 hóa đơn mở nhưng theo hợp đồng đều đã ký.', [RECEIVABLE]],
+  ['Có 2 hóa đơn mở, đã ký trong hợp đồng.', [RECEIVABLE]],
+  ['Có 2 hóa đơn mở, đã ký của hợp đồng.', [RECEIVABLE]],
+  ['Có 2 hóa đơn mở nhưng với hợp đồng đã ký xong.', [RECEIVABLE]],
+  ['Có 2 hóa đơn mở nhưng hợp đồng đều đã ký.', [RECEIVABLE]],
+  // the mirror image: a state of documents after a count of signers goes on about the signers; a head noun of the next clause is held by a count of that kind, not by a number that a name writes
+  ['Có 2 người ký nhưng đều quá hạn.', [SIGN]],
+  ['Có 2 người ký, đều quá hạn.', [SIGN]],
+  ['Có 2 khoản, đều là nghĩa vụ.', [RECEIVABLE_NAME_2]],
   ['Có 1 hóa đơn quá hạn.', [OBLIGATION]],
   ['Còn 2 hóa đơn chờ.', [OBLIGATION]],
   ['Hợp đồng có 1 hóa đơn đã ký.', [SIGN]],
