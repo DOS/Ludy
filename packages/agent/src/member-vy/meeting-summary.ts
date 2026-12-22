@@ -736,8 +736,11 @@ export function checkEnhanced(
   const used = new Set<number>();
   // The recorder's own lines count first, so Vy's additions never push them out of the text's budget.
   const ownTotal = notes.reduce((n, line) => n + line.length + 1, 0);
-  let addedTotal = 0;
-  let addedCount = 0;
+  // (#11460) The budget of the added lines is spent by every line the model listed, in the order it listed them, whether the checks keep it or not: the first lines that fit are the only candidates. Counted after the checks, a line that a
+  // stricter check drops would free its slot and a later line that the budget had cut would be kept instead, so a stricter check could add a line that the previous version dropped. Counted in front of them, the lines kept are always a subset of
+  // the lines the same checks would keep without a budget, and a check that drops more never keeps more.
+  let candidateTotal = 0;
+  let candidateCount = 0;
   if (Array.isArray(parsed.sections)) {
     for (const entry of parsed.sections) {
       if (!isRecord(entry) || !Array.isArray(entry.lines)) {
@@ -772,14 +775,16 @@ export function checkEnhanced(
           dropped += 1;
           continue;
         }
+        // The budget first (#11460): this line takes its share of it, kept or not, so that the lines that fit are the first ones the model listed.
+        candidateCount += 1;
+        candidateTotal += text.length + 1;
+        const overBudget = candidateCount > ENHANCE_LIMITS.addedLines || candidateTotal > ENHANCE_LIMITS.totalChars - ownTotal;
         // Every line Vy adds rests on a real moment of the transcript, has no figure nobody said and no way to reach someone off the page.
         const real = typeof seconds === 'number' && Number.isInteger(seconds) && segments.some((s) => seconds >= Math.floor(s.startSeconds) && seconds <= Math.ceil(s.endSeconds));
-        if (!real || echoesInstruction(seconds as number) || ungroundedInCited(seconds as number, text) || foreign(text) || ungroundedWords(text) || swappedDate(text) || swappedAmountAt(seconds as number, text) || negationFlips(seconds as number, text) || addsName(text) || hasContact(text) || linksInvented(text) || hasStealthControls(text) || hasPromptMarkupLeak(text) || hasAutonomousActionDirective(text) || (!transcriptHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(text)) || addedCount >= ENHANCE_LIMITS.addedLines || addedTotal + text.length + 1 > ENHANCE_LIMITS.totalChars - ownTotal) {
+        if (overBudget || !real || echoesInstruction(seconds as number) || ungroundedInCited(seconds as number, text) || foreign(text) || ungroundedWords(text) || swappedDate(text) || swappedAmountAt(seconds as number, text) || negationFlips(seconds as number, text) || addsName(text) || hasContact(text) || linksInvented(text) || hasStealthControls(text) || hasPromptMarkupLeak(text) || hasAutonomousActionDirective(text) || (!transcriptHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(text))) {
           dropped += 1;
           continue;
         }
-        addedTotal += text.length + 1;
-        addedCount += 1;
         (groups.get(key) as EnhancedLine[]).push({ own: false, text, seconds: seconds as number });
       }
     }
