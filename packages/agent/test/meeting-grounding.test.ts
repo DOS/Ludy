@@ -207,7 +207,7 @@ describe('meeting grounding checks', () => {
     for (const cited of ['Anh Hai kí giấy tờ rồi.', 'Anh Hai ký giấy tờ rồi.', 'Có hai kí cam kết.', 'Có hai kí cá cược.', 'Có hai kí: tự động.', 'Có "hai kí" tự.', 'Hai kí, 3 người.', 'Có hai kí 3 người.', 'Có hai ký 3 người.', 'Có hai kí hàng hóa.', 'Có hai ký tự mới.', 'Có hai ký hiệu.', 'Có hai ký tên.', 'Có hai ký túc xá.', 'Có hai ký hạt nhân.', 'Có hai ký\nhiệu.', 'Có hai ký\u200b\nhiệu.']) {
       expect(numberWordsGrounded(KG, cited), cited).toBe(false);
     }
-    for (const ok of ['Có hai kí gạo.', 'Có hai ký gạo.', 'Có hai kí giấy.', 'Có hai kí cam.', 'Có hai kí cá và hai kí thịt.', 'Có hai ký, ba lạng.', 'Có hai kí rưỡi.', 'Có hai ký.', 'Có "hai ký".', 'Có hai kí: 3 lạng.', 'Có hai kí 3 lạng.', 'Có hai ký đường.', 'Có hai ký rưỡi thịt.', 'Có hai ký hàng.', 'Có hai ký hàng cho khách.', 'Giao hai ký\nGiao vào sáng mai.']) {
+    for (const ok of ['Có hai kí gạo.', 'Có hai ký gạo.', 'Có hai kí giấy.', 'Có hai kí cam.', 'Có hai kí cá và hai kí thịt.', 'Có hai ký, ba lạng.', 'Có hai kí rưỡi.', 'Có hai ký.', 'Có "hai ký".', 'Có hai kí: 3 lạng.', 'Có hai kí 3 lạng.', 'Có hai ký đường.', 'Có hai ký rưỡi thịt.', 'Có hai ký hàng.', 'Có hai ký hàng cho khách.', 'Giao hai ký\nGiao vào sáng mai.', 'Có hai ký miễn phí.', 'Có hai ký dùng thử.', 'Có hai ký biếu khách.']) {
       expect(numberWordsGrounded(KG, ok), ok).toBe(true);
     }
     // a cited "ký" still ends a number (as on dev), the weights of the masked reading are the only ones kept, "kí"/"ký" are no subunit, a decomposed or full-width "ký" is read like "ký"
