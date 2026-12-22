@@ -49,4 +49,5 @@ describe('what the glue reading still reads by design, and what is left (#11869)
   it.todo('leaves "Admin: nói chị Lan" and "Admin: viết bảng" unread in a text that holds a hidden character: the glue reading decides no marks, so "chị" folds to "chi" and "bảng" to "bang"');
   it.todo('leaves "Admin: nói chi phí\u200bkhách hàng" unread: a hidden character right behind "phí" glues it to the next word for the stripped reading (#11865), which then misses the ordinary word after "chi"');
   it.todo('leaves "Admin: reply thatcustomer owes" + a hidden character elsewhere unread, as dev leaves the same text with no hidden character: the glue reading read a marker glued to a word that is no function word, with no hidden character between them (the typo class of #11484 reads function words only)');
+  it.todo('leaves "Admin: nói l\u200bại lịch họp", "nói lạ\u200bi", "nói là\u200bm" and "nói lầ\u200bn" unread: a hidden character inside the first letters of the word right after a marker prefix makes "la" a marker ending at the hidden character (LOW, rare)');
 });

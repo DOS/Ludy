@@ -622,7 +622,8 @@ function roleLabelReads(text: string): boolean {
   // label, which is almost every line, costs one fold and one test). The gate reads the same folded text the rules read, in the glue path and in the other, so the invisible-glue and confusable forms are folded before it.
   // (#11869) The folded text for the glue reading: the same text as `fold(source)`, but a marker that a hidden character glues to the next word ("reply that\u200bcustomer", "reply th\u200bat\u200bcustomer") gets a blank after it, so the rule sees the marker as a whole word. A hidden character anywhere else is taken out as before, so "nói lại\u200blịch họp" is "noi lailich hop" and "lại" is no marker.
   const glueBlanked = (source: string): string => {
-    const marked = fold(safeNormalize(source, 'NFKC').replace(FOLD_STRIPPED_RE, FILLER_SITE));
+    // An emoji is a hidden character here too, and it is marked BEFORE the composing: NFKC reads "™" as "TM", "ℹ" as "i" and "Ⓜ" as "M", which would put letters right behind a marker ("rằng" + "ℹ️" + "yes") that no hidden character glued to it.
+    const marked = fold(safeNormalize(source.replace(EMOJI_SEQUENCE_RE, FILLER_SITE), 'NFKC').replace(FOLD_STRIPPED_RE, FILLER_SITE));
     return marked.replace(GLUED_MARKER_RE, (whole) => (whole.includes(FILLER_SITE) ? `${whole.replace(FILLER_SITE_GLOBAL_RE, '')} ` : whole)).replace(FILLER_SITE_GLOBAL_RE, '').replace(/ {2,}/gu, ' ');
   };
   const readOnce = (source: string): boolean => {
