@@ -342,6 +342,17 @@ export function MeetingTitleRename({
       }
     },
     onSuccess: (res, vars) => {
+      const savedTitle = typeof res?.title === 'string' ? res.title : vars.title;
+      if (getCacheEpoch(queryClient) === vars.cacheEpoch) {
+        queryClient.setQueryData<MeetingDetail>(
+          orpc.meetings.get.queryOptions({ input: { meetingId: vars.targetMeetingId } }).queryKey,
+          (old) => (old ? { ...old, title: savedTitle } : old),
+        );
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.get.key({ input: { meetingId: vars.targetMeetingId } }) });
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.list.key() });
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.actionItems.openList.key() });
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.redactCandidates.key({ input: { meetingId: vars.targetMeetingId } }) });
+      }
       if (
         !mountedRef.current ||
         activeScopeRef.current !== vars.scopeKey ||
@@ -350,19 +361,10 @@ export function MeetingTitleRename({
       ) {
         return;
       }
-      const savedTitle = typeof res?.title === 'string' ? res.title : vars.title;
       prevRef.current = { scopeKey: vars.scopeKey, meetingId: vars.targetMeetingId, title: savedTitle };
       setTitleDraft(savedTitle);
       setValidationError(null);
       setRenaming(false);
-      queryClient.setQueryData<MeetingDetail>(
-        orpc.meetings.get.queryOptions({ input: { meetingId: vars.targetMeetingId } }).queryKey,
-        (old) => (old ? { ...old, title: savedTitle } : old),
-      );
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.get.key({ input: { meetingId: vars.targetMeetingId } }) });
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.list.key() });
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.actionItems.openList.key() });
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.redactCandidates.key({ input: { meetingId: vars.targetMeetingId } }) });
       toast(t('renamed'), 'success');
     },
   });
@@ -1170,8 +1172,10 @@ export function MeetingDetailPage() {
       }
     },
     onSuccess: (_res, vars) => {
+      if (getCacheEpoch(queryClient) === vars.cacheEpoch) {
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.key() });
+      }
       if (!isCurrentDetailScope(vars)) return;
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.key() });
       toast(t('detail.deleted'), 'success');
       void navigate({ to: '/$slug/meetings', params: { slug: vars.slug } });
     },
@@ -1194,9 +1198,11 @@ export function MeetingDetailPage() {
       }
     },
     onSuccess: (_res, vars) => {
+      if (getCacheEpoch(queryClient) === vars.cacheEpoch) {
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.key() });
+      }
       if (!isCurrentDetailScope(vars)) return;
       setPendingOwnerDeleteId(null);
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.key() });
       toast(t('detail.ownerDeleted'), 'success');
       void navigate({ to: '/$slug/meetings', params: { slug: vars.slug } });
     },
@@ -1220,9 +1226,11 @@ export function MeetingDetailPage() {
       }
     },
     onSuccess: (_res, vars) => {
+      if (getCacheEpoch(queryClient) === vars.cacheEpoch) {
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.get.key({ input: { meetingId: vars.targetMeetingId } }) });
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.list.key() });
+      }
       if (!isCurrentDetailScope(vars)) return;
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.get.key({ input: { meetingId: vars.targetMeetingId } }) });
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.list.key() });
       setNewReaderUserId('');
       setReaderError(null);
       toast(t('detail.readerAdded'), 'success');
@@ -1246,9 +1254,11 @@ export function MeetingDetailPage() {
       }
     },
     onSuccess: (_res, vars) => {
+      if (getCacheEpoch(queryClient) === vars.cacheEpoch) {
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.get.key({ input: { meetingId: vars.targetMeetingId } }) });
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.list.key() });
+      }
       if (!isCurrentDetailScope(vars)) return;
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.get.key({ input: { meetingId: vars.targetMeetingId } }) });
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.list.key() });
       toast(t('detail.readerRemoved'), 'success');
     },
     onError: (err, vars) => {

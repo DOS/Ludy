@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MeetingDetail } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { catalog } from '../src/i18n/runtime.ts';
+import { bumpCacheEpoch } from '../src/lib/cache-epoch.ts';
 import { formatDate } from '../src/lib/format.ts';
 import type { RoadmapSignalSourcePrefill } from '../src/components/roadmap-signal-modal.tsx';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
@@ -624,17 +625,23 @@ describe('MeetingTitleRename and MeetingDetailPage runtime hardening (#11444)', 
     });
     expect(state.renameCalls).toHaveLength(1);
 
-    // Switch to Meeting B before Meeting A's rename resolves.
+    // Switch to Meeting B (same org) before Meeting A's rename resolves.
     await render(<MeetingTitleRename meetingId={MEETING_B} orgSlug="org-a" title="Title B" canRename />);
 
-    // Late resolution for Meeting A must not toast, invalidate, or touch Meeting B's cache.
+    // Late resolution for Meeting A still refreshes Meeting A's cache/list in the same org,
+    // without toasting or touching Meeting B's cache/state.
     deferred.resolve({ meetingId: MEETING_A, title: 'Renamed A' });
     await flushAsync();
     expect(state.toasts).toHaveLength(0);
-    expect(state.invalidatedKeys).toHaveLength(0);
+    const staleSwitchKeys = state.invalidatedKeys.map((k) => JSON.stringify(k));
+    expect(staleSwitchKeys).toContain(`["meetings","get",{"meetingId":"${MEETING_A}"}]`);
+    expect(staleSwitchKeys).toContain('["meetings","list"]');
+    expect(staleSwitchKeys).not.toContain('["meetings","get"]');
+    expect((state.client.getQueryData(['meetings', 'get', { meetingId: MEETING_A }]) as MeetingDetail).title).toBe('Renamed A');
     expect((state.client.getQueryData(['meetings', 'get', { meetingId: MEETING_B }]) as MeetingDetail).title).toBe('Title B');
 
     // Now rename Meeting B with a response that omits `title`: fallback uses submitted `variables.title` and scopes meetings.get invalidation.
+    state.invalidatedKeys = [];
     state.renameHandler = async () => ({ meetingId: MEETING_B });
     await act(async () => {
       clickNode(container.querySelector('[data-testid="meeting-rename-button"]')!);
@@ -686,7 +693,8 @@ describe('MeetingTitleRename and MeetingDetailPage runtime hardening (#11444)', 
     });
     expect(state.deleteCalls).toHaveLength(1);
 
-    // Switch org (slug) while both RPCs are still in flight.
+    // Switch org (slug) and bump cache epoch (as enterOrg does) while both RPCs are still in flight.
+    bumpCacheEpoch(state.client);
     state.slug = 'org-b';
     await render(<MeetingDetailPage />);
     await flushAsync();
@@ -704,6 +712,34 @@ describe('MeetingTitleRename and MeetingDetailPage runtime hardening (#11444)', 
     expect(state.toasts).toHaveLength(0);
     expect(state.invalidatedKeys).toHaveLength(0);
     expect(container.textContent).not.toContain('Stale Org A reader error');
+  });
+
+  it('keeps same-org cache invalidation on unmount during pending delete while suppressing toast and navigate', async () => {
+    const deleteDeferred = createDeferred<Record<string, unknown>>();
+    state.deleteHandler = () => deleteDeferred.promise;
+    seedDetailQueries(makeMeetingDetail(MEETING_A, { isRecorder: true }), 'member');
+
+    const { container, root } = await mountNode(<MeetingDetailPage />);
+    await act(async () => {
+      clickNode(findButtonByText(container, en.meetings.detail.delete)!);
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="mock-confirm-action"]')!);
+    });
+    expect(state.deleteCalls).toHaveLength(1);
+
+    // User clicks Back and unmounts the detail page before the delete commits in the same org.
+    await act(async () => {
+      root.unmount();
+    });
+    domHarness.setMountedRoot(null);
+
+    deleteDeferred.resolve({ deleted: true });
+    await flushAsync();
+
+    expect(state.invalidatedKeys.map((k) => JSON.stringify(k))).toContain('["meetings"]');
+    expect(state.navigateCalls).toHaveLength(0);
+    expect(state.toasts).toHaveLength(0);
   });
 
   it('tears down media audioUrl/videoUrl and aborts fetch on org switch and on meetingQuery error (access revocation)', async () => {
