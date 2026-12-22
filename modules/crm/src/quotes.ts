@@ -57,6 +57,7 @@ import { createMailMessage } from '@ludy/kernel';
 import { computeLineTotals, money, normalizeVatRate, sumLineTotals } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { QUOTE_MAIL_SOURCE, QUOTE_MAIL_TEMPLATE, zQuoteMail } from './quote-mail.ts';
+import { allocateQuotePaymentCode } from './quote-payments.ts';
 import { sentQuotePdfSha256, type QuoteParty } from './pdf/quote-document.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -318,6 +319,14 @@ export interface SummaryRow {
   accepted_note: string | null;
   accepted_at: Date | string | null;
   accepted_line_nos: number[] | null;
+  payment_code: string | null;
+  payment_status: string;
+  payment_proposed_at: Date | string | null;
+  payment_proposed_source: string | null;
+  payment_proposed_amount: string | null;
+  payment_paid_at: Date | string | null;
+  payment_paid_source: string | null;
+  payment_paid_amount: string | null;
 }
 
 export type QuoteBaseDb = Database & {
@@ -363,6 +372,14 @@ function base(ctx: Reader): SelectQueryBuilder<QuoteBaseDb, 'q' | 'd' | 'p' | 'r
       'q.accepted_note',
       'q.accepted_at',
       'q.accepted_line_nos',
+      'q.payment_code',
+      'q.payment_status',
+      'q.payment_proposed_at',
+      'q.payment_proposed_source',
+      'q.payment_proposed_amount',
+      'q.payment_paid_at',
+      'q.payment_paid_source',
+      'q.payment_paid_amount',
       'q.buyer_name',
       'q.buyer_tax_code',
       'q.buyer_address',
@@ -411,6 +428,14 @@ function summary(r: SummaryRow, now: Date): QuoteSummary {
     acceptedNote: r.accepted_note ?? null,
     acceptedAt: r.accepted_at === null || r.accepted_at === undefined ? null : iso(r.accepted_at),
     acceptedLineNos: r.accepted_line_nos ?? null,
+    paymentCode: r.payment_code ?? null,
+    paymentStatus: (r.payment_status ?? 'unpaid') as QuoteSummary['paymentStatus'],
+    paymentProposedAt: r.payment_proposed_at === null || r.payment_proposed_at === undefined ? null : iso(r.payment_proposed_at),
+    paymentProposedSource: (r.payment_proposed_source ?? null) as QuoteSummary['paymentProposedSource'],
+    paymentProposedAmount: r.payment_proposed_amount === null || r.payment_proposed_amount === undefined ? null : money(r.payment_proposed_amount).toFixed(),
+    paymentPaidAt: r.payment_paid_at === null || r.payment_paid_at === undefined ? null : iso(r.payment_paid_at),
+    paymentPaidSource: (r.payment_paid_source ?? null) as QuoteSummary['paymentPaidSource'],
+    paymentPaidAmount: r.payment_paid_amount === null || r.payment_paid_amount === undefined ? null : money(r.payment_paid_amount).toFixed(),
   };
 }
 
@@ -733,13 +758,20 @@ export const quoteRevise = defineCommand({
     const userId = userOf(ctx.actor);
     const source = await ctx.trx
       .selectFrom('ludy_crm.quote')
-      .select(['id', 'deal_id', 'party_id', 'status', 'revision', 'currency', 'remarks', 'terms'])
+      .select(['id', 'deal_id', 'party_id', 'status', 'payment_status', 'revision', 'currency', 'remarks', 'terms'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.quoteId)
+      .forUpdate()
       .executeTakeFirst();
     if (!source) throw notFound();
     if (source.status !== 'sent' && source.status !== 'declined') {
       throw new DomainError('QUOTE_NOT_REVISABLE', 409, source.status === 'draft' ? 'Báo giá nháp được sửa trực tiếp' : 'Báo giá này không tạo được bản sửa đổi');
+    }
+    if (source.payment_status === 'paid') {
+      throw new DomainError('QUOTE_ALREADY_PAID', 409, 'Báo giá đã được xác nhận thanh toán nên không thể tạo bản sửa đổi');
+    }
+    if (source.payment_status === 'proposed') {
+      throw new DomainError('QUOTE_PAYMENT_PROPOSAL_PENDING', 409, 'Báo giá đang có đề xuất thanh toán chờ xác nhận; hãy xác nhận hoặc bỏ qua trước khi sửa đổi');
     }
     const existing = await ctx.trx.selectFrom('ludy_crm.quote').select('id').where('org_id', '=', ctx.orgId).where('revises_id', '=', source.id).executeTakeFirst();
     if (existing) throw new DomainError('QUOTE_ALREADY_REVISED', 409, 'Báo giá này đã có một bản sửa đổi');
@@ -889,8 +921,20 @@ export const quoteSend = defineCommand({
     if (!issuer) throw new DomainError('QUOTE_ISSUER_MISSING', 422, 'Tổ chức chưa có pháp nhân để phát hành báo giá');
     let number: string;
     if (quote.revises_id) {
-      const source = await ctx.trx.selectFrom('ludy_crm.quote').select(['number', 'status', 'issuer_entity_id']).where('org_id', '=', ctx.orgId).where('id', '=', quote.revises_id).executeTakeFirst();
+      const source = await ctx.trx
+        .selectFrom('ludy_crm.quote')
+        .select(['number', 'status', 'payment_status', 'issuer_entity_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', quote.revises_id)
+        .forUpdate()
+        .executeTakeFirst();
       if (!source?.number || (source.status !== 'sent' && source.status !== 'declined')) throw new DomainError('QUOTE_NOT_REVISABLE', 409, 'Báo giá gốc của bản sửa đổi này không còn gửi lại được');
+      if (source.payment_status === 'paid') {
+        throw new DomainError('QUOTE_ALREADY_PAID', 409, 'Báo giá gốc đã được xác nhận thanh toán nên không thể thay thế bằng bản sửa đổi');
+      }
+      if (source.payment_status === 'proposed') {
+        throw new DomainError('QUOTE_PAYMENT_PROPOSAL_PENDING', 409, 'Báo giá gốc đang có đề xuất thanh toán chờ xác nhận; hãy xác nhận hoặc bỏ qua trước khi gửi bản sửa đổi');
+      }
       number = source.number;
       // The revision keeps the number, so it keeps the entity whose series gave it: with the default entity changed in between, the number would otherwise sit in another
       // entity's key and collide with a quote of that entity's own series.
@@ -958,6 +1002,7 @@ export const quoteSend = defineCommand({
       currency: quote.currency,
       localizationPack,
     });
+    const paymentCode = quote.currency === 'VND' ? await allocateQuotePaymentCode(ctx) : null;
     await ctx.trx
       .updateTable('ludy_crm.quote')
       .set({
@@ -980,6 +1025,7 @@ export const quoteSend = defineCommand({
         buyer_tax_code: party.tax_code,
         buyer_address: party.address,
         buyer_email: buyerEmail,
+        payment_code: paymentCode,
         version: locked.version + 1,
         updated_by: userId,
         updated_at: sentAt,
@@ -991,6 +1037,7 @@ export const quoteSend = defineCommand({
       .catch((error: unknown) => {
         const { code, constraint } = error as { code?: string; constraint?: string };
         if (code === '23505' && constraint === 'quote_number_entity_uq') throw new DomainError('QUOTE_NUMBER_TAKEN', 409, 'Số báo giá này đã có trong pháp nhân; hãy thử lại');
+        if (code === '23505' && constraint === 'quote_payment_code_uq') throw new DomainError('QUOTE_PAYMENT_CODE_TAKEN', 409, 'Mã chuyển khoản báo giá vừa trùng; hãy gửi lại');
         throw error;
       });
     let revoked = 0;
