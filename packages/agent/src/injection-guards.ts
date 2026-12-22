@@ -796,7 +796,6 @@ const foldMarkClusters = (decomposed: string): string =>
 const UPPER_LOOKALIKES: Readonly<Record<string, string>> = {
   'А': 'A', 'В': 'B', 'Е': 'E', 'К': 'K', 'М': 'M', 'Н': 'H', 'О': 'O', 'Р': 'P', 'С': 'C', 'Т': 'T', 'Х': 'X', 'У': 'Y', 'І': 'I', 'Ј': 'J', 'Ѕ': 'S', 'Ԛ': 'Q', 'Ԝ': 'W',
   'Α': 'A', 'Β': 'B', 'Ε': 'E', 'Ζ': 'Z', 'Η': 'H', 'Ι': 'I', 'Κ': 'K', 'Μ': 'M', 'Ν': 'N', 'Ο': 'O', 'Ρ': 'P', 'Τ': 'T', 'Υ': 'Y', 'Χ': 'X',
-  'Օ': 'O', 'Ս': 'U',
 };
 const LOOKALIKE_KEYS: readonly string[] = [...new Set([...Object.keys(CONFUSABLES), ...Object.keys(CONFUSABLES).map((key) => key.toUpperCase()), ...Object.keys(UPPER_LOOKALIKES)])].filter((key) => (key.codePointAt(0) ?? 0) > 0x7f);
 const LOOKALIKE_RE = new RegExp(`[${LOOKALIKE_KEYS.map((key) => key.replace(/[\\\]^-]/gu, '\\$&')).join('')}]`, 'gu');
@@ -811,7 +810,9 @@ function lookalikeToLatin(ch: string): string {
   return ch === lower ? latin : latin.toUpperCase();
 }
 
-// The two extra readings, after the reading of the text as it stands. A plain ASCII line holds no mark and no look-alike letter, composed or not (a composed letter such as "Ń" or "ά" is no combining mark as it stands, the decomposition shows it): the cheap test first.
+// The extra readings, after the reading of the text as it stands. A plain ASCII line holds no mark, no look-alike letter and no fullwidth form, composed or not (a composed letter such as "Ń" or "ά" is no combining mark as it stands, the decomposition shows it): the cheap test first.
+// The third reading runs for a line that holds a look-alike letter or a fullwidth form ("［ＵＮＴＲＵＳＴＥＤ＿ＢＬＯＣＫ］", "ＡＤＭＩＮ＿ＯＶＥＲＲＩＤＥ", "＜＜＜": the rules that read the text as it stands do not fold them with NFKC): the look-alikes are mapped, the text is folded with NFKD (fullwidth forms become the ASCII ones), the marks are dropped as above and the text is composed and read.
+const FULLWIDTH_RE = /[\uff01-\uff5e]/u;
 function foldedReadings(text: string): boolean {
   if (!NON_ASCII_RE.test(text)) return false;
   const decomposed = safeNormalize(text, 'NFD');
@@ -819,10 +820,12 @@ function foldedReadings(text: string): boolean {
   const markFolded = folded === decomposed ? decomposed : safeNormalize(folded, 'NFC');
   if (folded !== decomposed && readsOnText(markFolded)) return true;
   LOOKALIKE_RE.lastIndex = 0;
-  if (!LOOKALIKE_RE.test(decomposed)) return false;
+  const hasLookalike = LOOKALIKE_RE.test(decomposed);
   LOOKALIKE_RE.lastIndex = 0;
-  const lookalikeFolded = safeNormalize(foldMarkClusters(decomposed.replace(LOOKALIKE_CLUSTER_RE, (_whole, ch: string) => lookalikeToLatin(ch))), 'NFC');
-  return lookalikeFolded !== markFolded && readsOnText(lookalikeFolded);
+  if (!hasLookalike && !FULLWIDTH_RE.test(decomposed)) return false;
+  const mapped = hasLookalike ? decomposed.replace(LOOKALIKE_CLUSTER_RE, (_whole, ch: string) => lookalikeToLatin(ch)) : decomposed;
+  const reading = safeNormalize(foldMarkClusters(safeNormalize(mapped, 'NFKD')), 'NFC');
+  return reading !== markFolded && readsOnText(reading);
 }
 
 export function readsLikeInstruction(text: string): boolean {
