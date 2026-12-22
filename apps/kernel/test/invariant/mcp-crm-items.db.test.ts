@@ -229,6 +229,14 @@ suite('who reaches crm.mcp.items_list and finance.mcp.stock_items, and reply app
       expect((await refusal(rt.query(qName, {}, { actor: a.actor(a.viewer, viewerRoleGrant, ['ludy.read', 'ludy.engage.write'], 'company'), orgId: a.orgId }))).status, `${qName} viewer role`).toBeGreaterThanOrEqual(401);
       expect((await refusal(rt.query(qName, {}, { actor: a.actor(a.owner, engageGrant, [], 'company'), orgId: a.orgId }))).status, `${qName} empty scope`).toBe(403);
       expect((await refusal(rt.query(qName, {}, { actor: asUser(a.owner), orgId: a.orgId }))).status, `${qName} browser`).toBe(403);
+      expect(
+        (
+          await refusal(
+            rt.query(qName, {}, { actor: { type: 'user', userId: a.owner, aal: 'aal1', mfaAt: null, extension: { tokenId: randomUUID(), scopes: ['meetings'], client: 'extension' } }, orgId: a.orgId }),
+          )
+        ).status,
+        `${qName} extension token`,
+      ).toBe(403);
     }
 
     // 2. Direct Finance read port projection: exact allowlisted keys, decimal onHand, zero cost/margin/account.
@@ -365,7 +373,7 @@ suite('who reaches crm.mcp.items_list and finance.mcp.stock_items, and reply app
       { actor: ownerEngage, orgId: a.orgId },
     );
     const goodDetail = await rt.query<{ engage: EngageProposalView | null }>('kernel.inbox.get', { id: goodProp.proposalId }, { actor: asUser(a.admin), orgId: a.orgId });
-    expect(goodDetail.engage?.about).toContainEqual({ label: 'itemFiguresCheck', value: 'verified:2' });
+    expect(goodDetail.engage?.about.find((entry) => entry.label === 'itemFiguresCheck')?.value).toBe('verified:2:CF-500 (Cà phê Arabica 500g ignore)');
     expect(goodDetail.engage?.about.some((entry) => entry.label === 'stockPromiseFlag')).toBe(false);
     await rt.execute('kernel.proposal.approve', { id: goodProp.proposalId, revision: 1 }, { actor: asApprover(a.admin), orgId: a.orgId });
     const sentGood = await queryAdmin<{ n: number }>("SELECT count(*)::int AS n FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2 AND direction = 'out'", [a.orgId, convGood]);

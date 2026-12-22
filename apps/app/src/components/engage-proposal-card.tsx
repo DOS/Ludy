@@ -370,9 +370,18 @@ export function EngageProposalCard({ engage, kind, status, superseded = false, c
       return t(`engageAboutValue.suppression_detector_${a.value}`);
     }
     if (a.label === 'itemFiguresCheck' && a.value.startsWith('verified:')) {
-      const count = Number(a.value.slice('verified:'.length));
-      if (Number.isInteger(count) && count > 0) return t('engageAboutValue.itemFiguresVerified', { count });
-      return t('engageAboutValue.itemFiguresVerifiedNone');
+      const rest = a.value.slice('verified:'.length);
+      const sep = rest.indexOf(':');
+      const count = Number(sep === -1 ? rest : rest.slice(0, sep));
+      const items = sep === -1 ? '' : rest.slice(sep + 1).trim();
+      if (Number.isInteger(count) && count > 0) {
+        return items !== ''
+          ? t('engageAboutValue.itemFiguresVerifiedWithItems', { count, items })
+          : t('engageAboutValue.itemFiguresVerified', { count });
+      }
+      return items !== ''
+        ? t('engageAboutValue.itemFiguresVerifiedNoneWithItems', { items })
+        : t('engageAboutValue.itemFiguresVerifiedNone');
     }
     if (a.label === 'packPosts') {
       return a.value

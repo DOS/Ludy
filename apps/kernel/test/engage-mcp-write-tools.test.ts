@@ -447,6 +447,8 @@ describe('Dy action bundle write & composite context reads (#9313)', () => {
       expect(names({ type: 'user', userId: 'u', aal: 'aal1' }), toolName).not.toContain(toolName);
     }
     const itemsTool = listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === 'ludy_items_list');
+    // The internal Finance read port (`finance.mcp.stock_items`) is never exposed as a standalone MCP tool.
+    expect(listed(grant(['ludy.read', 'ludy.engage.write', 'ludy.ads.draft'])).some((t) => /stock_items/i.test(t.name))).toBe(false);
     expect(itemsTool?.module).toBe('crm');
     expect(itemsTool?.writeScope).toBe('ludy.engage.write');
     expect(itemsTool?.annotations).toEqual({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });

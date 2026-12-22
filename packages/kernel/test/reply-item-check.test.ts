@@ -49,6 +49,9 @@ describe('reply-item-check (#6821)', () => {
     expect(detectStockAvailabilityPromise('Anh không cần lo đảm bảo còn hàng nhé')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Dam bao con hang luon a')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Bên em chắc chắn còn 12 túi ạ')).not.toBeNull();
+    expect(detectStockAvailabilityPromise('Dạ đảm bảo còn 12.5 túi cho anh nhé')).not.toBeNull();
+    expect(detectStockAvailabilityPromise('Cam kết còn 12.5 túi khi anh đặt')).not.toBeNull();
+    expect(detectStockAvailabilityPromise('Dạ đảm bảo còn ạ')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Cam kết có hàng khi anh đặt')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Sản phẩm này luôn còn hàng tại shop')).not.toBeNull();
     expect(detectStockAvailabilityPromise('This item is guaranteed in stock for you.')).not.toBeNull();
@@ -58,6 +61,7 @@ describe('reply-item-check (#6821)', () => {
     expect(detectStockAvailabilityPromise('Em luôn còn nhớ lời anh dặn ạ.')).toBeNull();
     expect(detectStockAvailabilityPromise('Bên em luôn có sẵn nhân viên tư vấn ạ.')).toBeNull();
     expect(detectStockAvailabilityPromise('Bên em không đảm bảo còn hàng cho đến khi anh chốt đơn ạ.')).toBeNull();
+    expect(detectStockAvailabilityPromise('Bên em không đảm bảo còn 12.5 túi khi anh đặt muộn ạ.')).toBeNull();
     expect(detectStockAvailabilityPromise('Hiện bên em chưa chắc chắn còn hàng vào ngày mai ạ.')).toBeNull();
     expect(detectStockAvailabilityPromise('We cannot guarantee availability until checkout.')).toBeNull();
     expect(detectStockAvailabilityPromise('Stock is not guaranteed in stock after today.')).toBeNull();
@@ -216,5 +220,92 @@ describe('reply-item-check (#6821)', () => {
     });
     expect(smuggledSavedReply.checkStatus).toBe('missing_source');
     expect(smuggledSavedReply.blocked).toBe(true);
+
+    // Uncited bare price/unit (`199k/túi`) or stock count (`còn 50`) without item name fails closed, even after a shipping clause.
+    const slashPrice = await evaluateReplyItemGrounding('Phí ship 30k ạ. Dạ 199k/túi ạ.', undefined, mockQuery);
+    expect(slashPrice.checkStatus).toBe('missing_source');
+    expect(slashPrice.blocked).toBe(true);
+    const bareStock = await evaluateReplyItemGrounding('Dạ còn 50 ạ', undefined, mockQuery);
+    expect(bareStock.checkStatus).toBe('missing_source');
+    expect(bareStock.blocked).toBe(true);
+  });
+
+  it('catches numeric price/stock ranges, un-cited catalog items in cited drafts, diacritic-safe matching, shipping/saved-reply with item names, and avoids catalog queries on ordinary replies', async () => {
+    // 1. Price/stock range preceded by `từ` must NOT be stripped as a short date.
+    const priceRange = checkReplyItemFigures('Cà phê Arabica 500g giá từ 15-20 triệu ạ.', [COFFEE]);
+    expect(priceRange.status).toBe('mismatch');
+    const stockRange = checkReplyItemFigures('Cà phê Arabica 500g hiện còn từ 10-20 túi ạ.', [COFFEE]);
+    expect(stockRange.status).toBe('mismatch');
+
+    // 2. Cited `[COFFEE_ID]` while naming an UN-CITED catalog item (`Trà xanh hữu cơ`) fails closed as mismatch.
+    let stockQueryCalls = 0;
+    const multiCatalogQuery: QueryContext['query'] = async (name, input) => {
+      if (name === 'finance.stock_item.list') {
+        stockQueryCalls += 1;
+        const ids = (input as { ids?: string[] } | undefined)?.ids;
+        const all = [
+          { id: COFFEE_ID, code: COFFEE.sku, name: COFFEE.name, unit: COFFEE.unit, onHand: COFFEE.onHand },
+          { id: TEA_ID, code: TEA.sku, name: TEA.name, unit: TEA.unit, onHand: TEA.onHand },
+          { id: '00000000-0000-4000-8000-000000000103', code: 'BAN-01', name: 'Bàn', unit: 'cái', onHand: '2' },
+          { id: '00000000-0000-4000-8000-000000000104', code: 'COC-01', name: 'Cốc', unit: 'cái', onHand: '5' },
+        ];
+        return { status: 'ok', value: (ids ? all.filter((r) => ids.includes(r.id)) : all) as never };
+      }
+      return {
+        status: 'ok',
+        value: {
+          [COFFEE_ID]: { unitPrice: '250000', currency: 'VND' },
+          [TEA_ID]: { unitPrice: '180000', currency: 'VND' },
+        } as never,
+      };
+    };
+
+    const uncitedInCited = await evaluateReplyItemGrounding(
+      'Trà xanh hữu cơ còn 12.5 hộp, giá 250.000đ ạ',
+      [COFFEE_ID],
+      multiCatalogQuery,
+    );
+    expect(uncitedInCited.checkStatus).toBe('mismatch');
+    expect(uncitedInCited.unmatched).toContain('TRA-XANH');
+    expect(uncitedInCited.blocked).toBe(true);
+
+    // 3. Verified cited reply returns human-readable item labels (`SKU (name)`) and allows shipping fee & saved-reply figures.
+    const verifiedWithShip = await evaluateReplyItemGrounding(
+      'Cà phê Arabica 500g giá 250.000đ, phí ship 30k ạ.',
+      [COFFEE_ID],
+      multiCatalogQuery,
+    );
+    expect(verifiedWithShip.checkStatus).toBe('verified');
+    expect(verifiedWithShip.verifiedItems).toEqual(['CF-500 (Cà phê Arabica 500g)']);
+    expect(verifiedWithShip.blocked).toBe(false);
+
+    const mentionedWithSaved = await evaluateReplyItemGrounding(
+      'Cà phê Arabica 500g giá 260.000đ ạ.',
+      undefined,
+      multiCatalogQuery,
+      { savedReplyBody: 'Ưu đãi Cà phê Arabica 500g giá 260.000đ ạ.' },
+    );
+    expect(mentionedWithSaved.checkStatus).toBe('not_applicable');
+    expect(mentionedWithSaved.blocked).toBe(false);
+
+    // 4. Diacritic-aware matching: "Bạn chuyển khoản cọc 200.000đ" must NOT match catalog items "Bàn" or "Cốc".
+    const diacriticSafe = await evaluateReplyItemGrounding(
+      'Bạn chuyển khoản cọc 200.000đ giúp shop nhé.',
+      undefined,
+      multiCatalogQuery,
+    );
+    expect(diacriticSafe.checkStatus).toBe('not_applicable');
+    expect(diacriticSafe.blocked).toBe(false);
+
+    // 5. Ordinary reply with only phone/time performs ZERO catalog DB queries.
+    stockQueryCalls = 0;
+    const phoneTimeOnly = await evaluateReplyItemGrounding(
+      'Hẹn anh lúc 14:30 ngày 25/12/2026, hotline 0901234567 ạ.',
+      undefined,
+      multiCatalogQuery,
+    );
+    expect(phoneTimeOnly.checkStatus).toBe('not_applicable');
+    expect(phoneTimeOnly.blocked).toBe(false);
+    expect(stockQueryCalls).toBe(0);
   });
 });

@@ -728,7 +728,7 @@ describe('a reply on a thread that has moved on, and the comment of a private re
       about: [
         { label: 'contact', value: 'Anh Minh' },
         { label: 'customerMessage', value: 'Cà phê còn không, giá bao nhiêu?' },
-        { label: 'itemFiguresCheck', value: 'verified:2' },
+        { label: 'itemFiguresCheck', value: 'verified:2:CF-500 (Cà phê Arabica 500g)' },
       ],
       fields: [
         { key: 'conversationId', value: THREAD, long: false },
@@ -737,7 +737,7 @@ describe('a reply on a thread that has moved on, and the comment of a private re
         { key: 'lastSeenSeq', value: '1', long: false },
       ],
     };
-    for (const [locale, expected] of [['vi', 'Đã khớp 2 số liệu'], ['en', 'Matched 2 figure(s)']] as const) {
+    for (const [locale, expected] of [['vi', 'Đã khớp 2 số liệu (CF-500 (Cà phê Arabica 500g))'], ['en', 'Matched 2 figure(s) (CF-500 (Cà phê Arabica 500g))']] as const) {
       const html = render(locale, 'pending', verified, 'kernel.conversation_reply');
       expect(html, locale).toContain(expected);
       expect(html, locale).not.toContain('engage-item-red-flag');
@@ -769,6 +769,8 @@ describe('a reply on a thread that has moved on, and the comment of a private re
       expect(html, locale).toContain('role="alert"');
       for (const w of words) expect(html, `${locale} ${w}`).toContain(w);
       expect(html, locale).not.toContain('engageAbout');
+      // Historical non-pending proposals do not display the pending-only red-flag blocker.
+      expect(render(locale, 'executed', flagged, 'kernel.conversation_reply'), `${locale} executed`).not.toContain('engage-item-red-flag');
     }
   });
 });
