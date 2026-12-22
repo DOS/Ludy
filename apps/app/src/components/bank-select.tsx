@@ -39,13 +39,12 @@ export function BankSelect({
   const chosen = value === '' ? undefined : (bankByCode(value) ?? undefined);
   const placeholderLabel = emptyLabel ?? t('bankChoose');
   const clampedIndex = hits.length === 0 || activeIndex < 0 ? -1 : Math.min(activeIndex, hits.length - 1);
+  const activeBankCode = clampedIndex >= 0 ? hits[clampedIndex]?.code : undefined;
 
   useEffect(() => {
-    if (variant !== 'combobox' || !open || clampedIndex < 0) return;
-    const activeBank = hits[clampedIndex];
-    if (!activeBank) return;
-    optionRefs.current.get(activeBank.code)?.scrollIntoView?.({ block: 'nearest' });
-  }, [variant, open, clampedIndex, hits]);
+    if (variant !== 'combobox' || !open || !activeBankCode) return;
+    optionRefs.current.get(activeBankCode)?.scrollIntoView?.({ block: 'nearest' });
+  }, [variant, open, activeBankCode]);
 
   if (variant === 'combobox') {
     const listboxId = `${id}-listbox`;

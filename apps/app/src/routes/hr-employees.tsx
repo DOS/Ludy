@@ -721,11 +721,14 @@ export function AddForm({
     if (name.trim() === '' || !termsValid(terms) || contractErrors.length > 0 || save.isPending) return;
     const tier2FieldsOk = fields.checkAll(['taxCode', 'insuranceNumber', 'workPermitNumber']);
     if (!tier2FieldsOk || hasInvalidDate(event.currentTarget)) {
-      if (!tier2FieldsOk || (moreDetailsRef.current && hasInvalidDate(moreDetailsRef.current))) {
+      const needsTier2Open =
+        !tier2FieldsOk || Boolean(moreDetailsRef.current && hasInvalidDate(moreDetailsRef.current));
+      if (needsTier2Open) {
         setMoreOpen(true);
       }
       const form = event.currentTarget;
-      if (!focusFirstInvalid(form) && typeof requestAnimationFrame === 'function') {
+      const focusedNow = focusFirstInvalid(form);
+      if ((!focusedNow || (needsTier2Open && !moreOpen)) && typeof requestAnimationFrame === 'function') {
         requestAnimationFrame(() => {
           focusFirstInvalid(form);
         });
@@ -1979,13 +1982,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
   };
   const activeEmployeeCount = allRows.filter((r) => r.status === 'active').length;
   const linkSummary =
-    linkSummaryQuery.data &&
-    typeof linkSummaryQuery.data === 'object' &&
-    !Array.isArray(linkSummaryQuery.data) &&
-    typeof linkSummaryQuery.data.totalCount === 'number' &&
-    Array.isArray(linkSummaryQuery.data.linkedUserIds)
-      ? linkSummaryQuery.data
-      : null;
+    linkSummaryQuery.data && !Array.isArray(linkSummaryQuery.data) ? linkSummaryQuery.data : null;
   const linkedUserIdsReady = !manager || linkSummary !== null;
   const linkedUserIds = new Set<string>(linkSummary ? linkSummary.linkedUserIds : []);
   const unlinkedMembers = linkedUserIdsReady

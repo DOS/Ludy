@@ -5,6 +5,7 @@ import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { VN_BANKS } from '@ludy/l10n-vn';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
@@ -201,7 +202,8 @@ describe('BankSelect combobox variant (#11743)', () => {
     expect(onChange).not.toHaveBeenCalled();
 
     // ArrowDown highlights first option and calls scrollIntoView({ block: 'nearest' }).
-    const firstOpt = container.querySelector('[role="option"][id^="hr-add-bank-opt-"]')!;
+    const firstOpt = container.querySelector(`[data-testid="hr-bank-option-${VN_BANKS[0]!.code}"]`)!;
+    expect(firstOpt).toBeTruthy();
     const scrollSpy = vi.fn();
     (firstOpt as unknown as { scrollIntoView?: (arg?: unknown) => void }).scrollIntoView = scrollSpy;
     await act(async () => {

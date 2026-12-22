@@ -3042,10 +3042,11 @@ export const employeeLinkSummary = defineQuery({
   handler: async (ctx): Promise<HrEmployeeLinkSummary> => {
     const { rows } = await sql<{ total_count: number; linked_user_ids: string[] }>`
       SELECT
-        count(*) FILTER (WHERE ${legalEntityScopeSql('legal_entity_id')})::int AS total_count,
+        count(*)::int AS total_count,
         COALESCE(array_agg(user_id) FILTER (WHERE user_id IS NOT NULL), ARRAY[]::uuid[])::text[] AS linked_user_ids
       FROM ludy_hr.payroll_employee
       WHERE org_id = ${ctx.orgId}
+        AND ${legalEntityScopeSql('legal_entity_id')}
     `.execute(ctx.trx);
     const row = rows[0];
     return {

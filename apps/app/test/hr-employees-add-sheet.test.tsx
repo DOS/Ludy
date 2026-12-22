@@ -1032,28 +1032,37 @@ describe('HR /hr/employees Add Employee Sheet & directory-first layout (#9271)',
     expect(sheetForm.querySelector('#hr-add-name')?.value).toBe('Đặng Tranh Chấp');
     await typeInto(sheetForm.querySelector('#hr-add-wage'), '17000000');
 
-    // First submit fails with 409 HR_MEMBER_ALREADY_LINKED and server linkSummary now marks racedMember as linked.
-    apiSpies.addEmployee.mockRejectedValueOnce(
-      Object.assign(new Error('Thành viên này đã được liên kết với một hồ sơ nhân viên khác'), {
+    // First submit sends racedMember.userId, fails with 409 HR_MEMBER_ALREADY_LINKED, and server linkSummary now marks racedMember as linked.
+    apiSpies.addEmployee.mockImplementationOnce(async () => {
+      cache.current.setQueryData(['hr', 'payroll', 'employees', 'linkSummary'], {
+        totalCount: 2,
+        linkedUserIds: [racedMember.userId],
+      });
+      throw Object.assign(new Error('Thành viên này đã được liên kết với một hồ sơ nhân viên khác'), {
         code: 'HR_MEMBER_ALREADY_LINKED',
         status: 409,
-      }),
-    );
-    cache.current.setQueryData(['hr', 'payroll', 'employees', 'linkSummary'], {
-      totalCount: 2,
-      linkedUserIds: [racedMember.userId],
+      });
     });
     await act(async () => {
       sheetForm.querySelector('#hr-add-employee-form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
     });
     await waitUntil(
-      () =>
-        apiSpies.addEmployee.mock.calls.length === 1 &&
-        sheetForm.querySelector('[data-testid="hr-add-linked-member"]')?.value === '',
+      () => {
+        const sel = sheetForm.querySelector('[data-testid="hr-add-linked-member"]');
+        return (
+          apiSpies.addEmployee.mock.calls.length === 1 &&
+          sel !== null &&
+          !sel.options.some((opt) => opt.value === racedMember.userId)
+        );
+      },
       '409 clears stale linked member selection',
     );
+    const firstPayload = apiSpies.addEmployee.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(firstPayload.userId).toBe(racedMember.userId);
+    const updatedSelect = sheetForm.querySelector('[data-testid="hr-add-linked-member"]')!;
+    expect(updatedSelect.options[updatedSelect.selectedIndex]?.value ?? '').toBe('');
     expect(sheetForm.querySelector('#hr-add-name')?.value).toBe('Đặng Tranh Chấp');
-    expect(sheetForm.querySelector('[data-testid="hr-add-linked-member"]')?.textContent).not.toContain('Đặng Tranh Chấp');
+    expect(updatedSelect.textContent).not.toContain('Đặng Tranh Chấp');
 
     // Retrying submit succeeds without sending the stale userId.
     apiSpies.addEmployee.mockResolvedValueOnce({ employeeId: EMP_ID });
