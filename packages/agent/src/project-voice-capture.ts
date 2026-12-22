@@ -339,7 +339,7 @@ export function projectVoiceCapturePrompt(input: ProjectVoiceCaptureAgentInput):
 const EMAIL_TOKEN_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/gi;
 const PHONE_TOKEN_RE = /(?:\+?\d[\d\s().-]{7,}\d)/g;
 const CURRENCY_OR_PCT_AMOUNT_RE =
-  /(?:[₫$€£¥₩]\s*\d+(?:[.,]\d+)*|\d+(?:[.,]\d+)*\s*(?:%|₫|\$|€|£|¥|₩|\b(?:vnd|usd|eur|gbp|jpy|sgd|thb|cny|đồng|dong|đ|d|triệu|trieu|tr|tỷ|ty|tỉ|ti|nghìn|nghin|ngàn|ngan|k|m|b|million|billion|thousand)\b))/giu;
+  /(?:[₫$€£¥₩]\s*\d+(?:[.,]\d+)*(?![\p{L}\p{N}])|(?<![\p{L}\p{N}.,])\d+(?:[.,]\d+)*\s*(?:%|₫|\$|€|£|¥|₩|(?:vnd|usd|eur|gbp|jpy|sgd|thb|cny|đồng|dong|đ|d|triệu|trieu|tr|tỷ|ty|tỉ|ti|nghìn|nghin|ngàn|ngan|k|m|b|million|billion|thousand)(?![\p{L}\p{N}])))/giu;
 
 function normalizeDigitsOnly(s: string): string {
   return s.replace(/\D/g, '');
@@ -386,6 +386,8 @@ function isSafeDraftText(
   if (!cleaned) return '';
   const nfc = cleaned.normalize('NFC');
 
+  const src = sourceTranscript ?? '';
+
   if (
     UUID_LEAK_RE.test(cleaned) ||
     ASSISTANT_TERM_RE.test(nfc) ||
@@ -393,14 +395,11 @@ function isSafeDraftText(
     hasAutonomousActionDirective(cleaned) ||
     hasMarkdownNoise(cleaned) ||
     draftLinksOutside(cleaned, []).length > 0 ||
-    hasObfuscatedContactOrLink(cleaned) ||
+    hasObfuscatedContactOrLink(cleaned, src ? [src] : []) ||
     hasNegativeNumberSign(cleaned)
   ) {
     return null;
   }
-
-  const src = sourceTranscript ?? '';
-  const normSrc = normalizePhraseForGrounding(src);
 
   // Allow plain contact tokens (email/phone) only when verbatim in the user's own transcript.
   if (hasAddress(cleaned)) {
@@ -414,7 +413,7 @@ function isSafeDraftText(
     }
   }
 
-  // Ground EVERY worded money/scale phrase (e.g. "năm triệu đồng", "5 tỷ đồng") verbatim against transcript.
+  // Ground EVERY worded money/scale phrase (e.g. "năm triệu đồng", "5 tỷ đồng") strictly against source matches.
   const moneyScaleMatches = ungroundedMoneyOrScaleMatches(cleaned);
   if (moneyScaleMatches.length > 0) {
     if (!src) return null;
@@ -423,13 +422,13 @@ function isSafeDraftText(
     );
     for (const phrase of moneyScaleMatches) {
       const normPhrase = normalizePhraseForGrounding(phrase);
-      if (!sourceMoneyMatches.has(normPhrase) && !normSrc.includes(normPhrase)) {
+      if (!sourceMoneyMatches.has(normPhrase)) {
         return null;
       }
     }
   }
 
-  // Ground EVERY numeric currency/scale/percent figure (preserving decimal & thousands separators) verbatim against transcript.
+  // Ground EVERY numeric currency/scale/percent figure (preserving decimal & thousands separators) strictly against source matches.
   const amountMatches = [...cleaned.matchAll(CURRENCY_OR_PCT_AMOUNT_RE)];
   if (amountMatches.length > 0) {
     if (!src) return null;
@@ -438,7 +437,7 @@ function isSafeDraftText(
     );
     for (const m of amountMatches) {
       const normAmt = normalizePhraseForGrounding(m[0]);
-      if (!sourceAmountSet.has(normAmt) && !normSrc.includes(normAmt)) {
+      if (!sourceAmountSet.has(normAmt)) {
         return null;
       }
     }

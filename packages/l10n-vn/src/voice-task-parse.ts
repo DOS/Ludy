@@ -386,9 +386,10 @@ const VOICE_PRIORITY_RULES_COMMON: readonly PriorityRule[] = [
   },
 ];
 
-// Diacritic-free Vietnamese "gap" (= gấp) is gated away from English locale so "cash gap" / "UI gap" never misparses.
+// Diacritic-free Vietnamese "gap" (= gấp) is gated away from English locale and away from verb "gặp" ("gap khach hang"):
+// only match bare ASCII "gap" at clause end or after an urgency verb/noun cue like "can gap" / "viec gap".
 const VN_ASCII_GAP_RULE: PriorityRule = {
-  re: /(?:^|(?<=[\s,.;:(]))(?<![\p{L}])gap(?![\p{L}])(?=$|[\s,.;:!?)])/iu,
+  re: /(?:(?<=[\s,.;:(])(?:can|viec)\s+gap(?=$|[\s,.;:!?)])|(?<=[\s,.;:(])gap(?=\s*(?:$|[.,;!?)\]])))/iu,
   todoPriority: 1,
   projectPriority: 'urgent',
 };

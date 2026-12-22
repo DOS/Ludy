@@ -730,14 +730,18 @@ describe('VoiceTaskCaptureSheet SSR, DOM, staleness guards, and VI/EN parity (#1
 
       const recordBtn = container.querySelector('[data-testid="voice-capture-record-btn"]')!;
       const vyBtn = container.querySelector('[data-testid="voice-capture-vy-btn"]')!;
+      const confirmBtn = container.querySelector('[data-testid="voice-capture-confirm-btn"]')!;
+      const transcriptEl = container.querySelector('[data-testid="voice-capture-transcript"]')!;
       const titleInput = container.querySelector('[data-testid="voice-capture-title"]')!;
+      const descInput = container.querySelector('[data-testid="voice-capture-description"]')!;
 
-      // Start dictation -> Vy button is disabled while listening
+      // Start dictation -> both Vy and Confirm buttons are disabled while listening
       await act(async () => {
         recordBtn.click();
       });
       expect(activeRecognition).not.toBeNull();
       expect(vyBtn.getAttribute('disabled')).not.toBeNull();
+      expect(confirmBtn.getAttribute('disabled')).not.toBeNull();
 
       // Stop dictation -> late final result arrives before onend, then Vy button enables with complete text
       await act(async () => {
@@ -745,14 +749,50 @@ describe('VoiceTaskCaptureSheet SSR, DOM, staleness guards, and VI/EN parity (#1
       });
       expect(vyBtn.getAttribute('disabled')).toBeNull();
 
+      // Vy fills description on transcript A, then switching to transcript B clears Vy-authored description
+      state.handlers.set('projects.voiceCapture.structure', async (input) => ({
+        agent: 'gm',
+        operation: 'projects.voice_capture',
+        locale: 'vi',
+        timeZone: 'Asia/Ho_Chi_Minh',
+        draft: {
+          target: 'todo',
+          projectId: null,
+          projectName: null,
+          listId: null,
+          listName: null,
+          title: `Structured: ${(input as { transcript: string }).transcript}`,
+          description: 'Ghi chú từ Vy cho việc A',
+          dueOn: '2026-12-23',
+          dueTime: null,
+          todoPriority: 1,
+          projectPriority: 'urgent',
+          checklist: [],
+        },
+        notesEnabled: true,
+        canCreateTodo: true,
+        canCreateProjectTask: true,
+        projects: [],
+        lists: [],
+        source: 'ai',
+        aiState: 'used',
+        tainted: true,
+        humanApprovalRequired: true,
+      }));
       await act(async () => {
         vyBtn.click();
         await Promise.resolve();
       });
       expect(titleInput.value).toBe('Structured: Gửi hợp đồng gấp ngày mai');
+      expect(descInput.value).toBe('Ghi chú từ Vy cho việc A');
+
+      // Entering transcript B clears Vy's old description from A
+      await act(async () => {
+        setFieldValue(transcriptEl, 'Gọi nhà cung cấp ngày mai');
+      });
+      expect(descInput.value).toBe('');
 
       // Confirm fails once, then succeeds on retry reusing the exact same idempotencyKey
-      const confirmBtn = container.querySelector('[data-testid="voice-capture-confirm-btn"]')!;
       await act(async () => {
         confirmBtn.click();
         await Promise.resolve();

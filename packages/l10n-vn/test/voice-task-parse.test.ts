@@ -98,6 +98,16 @@ describe('parseVoiceTaskTranscript (#11627)', () => {
       expect(neg.title.toLowerCase(), phrase).not.toMatch(/\b(?:không|chưa|not)\s*$/u);
     }
 
+    // Diacritic-free "gap khach hang" (= gặp khách hàng) must not be misparsed as urgent
+    const asciiMeet = parseVoiceTaskTranscript('Mai 9h gap khach hang', {
+      now: NOW_VN,
+      timezone: 'Asia/Ho_Chi_Minh',
+      locale: 'vi',
+    });
+    expect(asciiMeet.hasExplicitPriority).toBe(false);
+    expect(asciiMeet.projectPriority).toBe('none');
+    expect(asciiMeet.title.toLowerCase()).toContain('gap khach hang');
+
     // English "gap" must not be misparsed as Vietnamese "gấp"
     const enGap = parseVoiceTaskTranscript('Review cash gap report tomorrow', {
       now: NOW_VN,

@@ -193,6 +193,7 @@ export function VoiceTaskCaptureSheet({
   const sessionRef = useRef<VoiceSpeechSession | null>(null);
   const requestSeqRef = useRef(0);
   const userEditedRef = useRef(false);
+  const userTypedDescriptionRef = useRef(false);
   const contextAppliedRef = useRef(false);
   const confirmKeyRef = useRef<{ signature: string; key: string } | null>(null);
   const scopeKeyRef = useRef('');
@@ -244,6 +245,7 @@ export function VoiceTaskCaptureSheet({
       prevScopeRef.current = scopeKey;
       requestSeqRef.current += 1;
       userEditedRef.current = false;
+      userTypedDescriptionRef.current = false;
       contextAppliedRef.current = false;
       confirmKeyRef.current = null;
       sessionRef.current?.dispose();
@@ -253,6 +255,7 @@ export function VoiceTaskCaptureSheet({
       setTarget(defaultTarget);
       setProjectId(defaultProjectId ?? '');
       setListId(defaultListId ?? '');
+      setDescription('');
       setDueOn(defaultDueOn ?? '');
       setDueTime('');
       setRecurrence(null);
@@ -341,6 +344,9 @@ export function VoiceTaskCaptureSheet({
       nextTarget = restoredTarget;
     }
     setTitle(nextTarget === 'project_task' ? parsed.projectTitle : parsed.title);
+    if (!userTypedDescriptionRef.current) {
+      setDescription('');
+    }
     setDueOn(parsed.dueOn ?? defaultDueOn ?? '');
     setDueTime(parsed.dueOn ? (parsed.dueTime ?? '') : '');
     setProjectPriority(parsed.projectPriority);
@@ -439,7 +445,12 @@ export function VoiceTaskCaptureSheet({
       setProjectId(d.projectId ?? '');
       setListId(d.listId ?? '');
       setTitle(d.title);
-      setDescription((prev) => (d.description.trim().length > 0 ? d.description : prev));
+      if (d.description.trim().length > 0) {
+        setDescription(d.description);
+        userTypedDescriptionRef.current = false;
+      } else if (!userTypedDescriptionRef.current) {
+        setDescription('');
+      }
       setDueOn(d.dueOn ?? '');
       setDueTime(d.dueOn ? (d.dueTime ?? '') : '');
       if (!d.dueOn) setRecurrence(null);
@@ -568,6 +579,7 @@ export function VoiceTaskCaptureSheet({
       setTags([]);
       setNewStepText('');
       userEditedRef.current = false;
+      userTypedDescriptionRef.current = false;
       confirmKeyRef.current = null;
       setVyResult(null);
       setVyError(null);
@@ -591,10 +603,7 @@ export function VoiceTaskCaptureSheet({
   });
 
   function handleConfirmCreate() {
-    if (confirmMutation.isPending) return;
-    if (speechState === 'listening') {
-      sessionRef.current?.stop();
-    }
+    if (confirmMutation.isPending || speechState === 'listening') return;
     const cleanTitle = title.trim().slice(0, PROJECT_VOICE_CAPTURE_TITLE_MAX);
     if (!cleanTitle) {
       setSubmitError(t('titleRequiredError'));
@@ -684,6 +693,7 @@ export function VoiceTaskCaptureSheet({
                 : null;
 
   const canConfirm =
+    speechState !== 'listening' &&
     title.trim().length > 0 &&
     !confirmMutation.isPending &&
     (target === 'todo' ? canCreateTodo : canCreateProjectTask && projectId.length > 0);
@@ -1103,7 +1113,9 @@ export function VoiceTaskCaptureSheet({
               disabled={confirmMutation.isPending}
               onChange={(e) => {
                 markManualFieldEdit();
-                setDescription(e.target.value);
+                const next = e.target.value;
+                userTypedDescriptionRef.current = next.trim().length > 0;
+                setDescription(next);
               }}
               placeholder={t('descriptionPlaceholder')}
               data-testid="voice-capture-description"

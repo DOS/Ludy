@@ -205,20 +205,52 @@ describe('project-voice-capture @Vy coworker (#11627)', () => {
     expect(det.title).toContain('nam@acme.vn');
     expect(det.checklist).toEqual(['Xác nhận 5 triệu đồng', 'Gửi mail']);
 
-    // Grounded money + contact in AI draft passes verification
+    // Grounded money + contact (email & phone) in AI draft passes verification
+    const contactInput = sampleInput({
+      transcript: 'Thu 5 triệu đồng của khách và gọi 0912345678 hoặc gửi biên nhận cho nam@acme.vn',
+    });
     const verified = verifyProjectVoiceCaptureOutput(
       validAiOutput({
         title: 'Thu 5 triệu đồng của khách',
-        description: 'Gửi biên nhận cho nam@acme.vn',
+        description: 'Gọi 0912345678 hoặc gửi biên nhận cho nam@acme.vn',
         checklist: ['Xác nhận 5 triệu đồng'],
       }),
-      moneyInput,
+      contactInput,
     );
     expect(verified).not.toBeNull();
     expect(verified!.title).toBe('Thu 5 triệu đồng của khách');
 
+    // Substring truncation attacks (15 triệu -> 5 triệu, 1.500.000 VND -> 500.000 VND) fail closed
+    expect(
+      verifyProjectVoiceCaptureOutput(
+        validAiOutput({ title: 'Thu 5 triệu đồng của khách' }),
+        sampleInput({ transcript: 'Thu 15 triệu đồng của khách' }),
+      ),
+    ).toBeNull();
+    expect(
+      verifyProjectVoiceCaptureOutput(
+        validAiOutput({ title: 'Thu 500.000 VND của khách' }),
+        sampleInput({ transcript: 'Thu 1.500.000 VND của khách' }),
+      ),
+    ).toBeNull();
+
+    // Invented amounts in Unicode / compact VN forms ("5.000.000 đồng", "500.000đ", "5 tỷ", "900k", "5tr") all fail closed
+    const cleanNoMoney = sampleInput({ transcript: 'Gửi báo giá cho khách ngày mai' });
+    for (const invented of [
+      'Thu 5.000.000 đồng của khách',
+      'Thu 500.000đ của khách',
+      'Chốt hợp đồng 5 tỷ',
+      'Chi 900k mua vật tư',
+      'Tạm ứng 5tr cho công trình',
+    ]) {
+      expect(
+        verifyProjectVoiceCaptureOutput(validAiOutput({ title: invented }), cleanNoMoney),
+        invented,
+      ).toBeNull();
+    }
+
     // Altered scale (5 triệu -> 5 tỷ), altered separator (1.5 triệu -> 15 triệu),
-    // altered worded amount (năm triệu -> chín triệu), and plain invented currency (5.000.000 đồng) all fail closed
+    // and altered worded amount (năm triệu -> chín triệu) all fail closed
     expect(
       verifyProjectVoiceCaptureOutput(
         validAiOutput({ title: 'Thu 5 tỷ đồng của khách' }),
