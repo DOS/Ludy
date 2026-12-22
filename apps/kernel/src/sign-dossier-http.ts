@@ -155,7 +155,13 @@ async function buildAndRespondZip(
     kind: 'readiness_json',
   });
 
-  const pngPixelBudget = { remaining: SIGN_KYC_PDF_MAX_PNG_PIXELS };
+  const README_RESERVE_BYTES = 256 * 1024;
+  const pendingWatermarkedPdfs: Array<{
+    readonly item: SignDossierDataResult['items'][number];
+    readonly attachments: WatermarkedKycAttachmentInput[];
+  }> = [];
+
+  // Pass 1: pack all original files across all envelopes first so derived watermarked PDFs never starve originals.
   for (const item of data.items) {
     const kycImageAttachments: WatermarkedKycAttachmentInput[] = [];
     for (const file of item.files) {
@@ -216,31 +222,43 @@ async function buildAndRespondZip(
     }
 
     if (kycImageAttachments.length > 0) {
-      const watermarkedPdf = buildWatermarkedKycAuditPdf({
-        envelopeId: item.envelopeId,
-        envelopeTitle: item.readiness.title,
-        certificateCode: item.readiness.certificateCode,
-        signingDateIso: item.readiness.completedAt ?? item.readiness.sentAt ?? data.generatedAt,
-        locale: 'vi',
-        attachments: kycImageAttachments,
-        pngPixelBudget,
+      pendingWatermarkedPdfs.push({ item, attachments: kycImageAttachments });
+    }
+  }
+
+  // Pass 2: append optional watermarked KYC evidence PDFs only while headroom (excluding README reserve) remains.
+  const pngPixelBudget = { remaining: SIGN_KYC_PDF_MAX_PNG_PIXELS };
+  for (const pending of pendingWatermarkedPdfs) {
+    const availableForDerived = remainingRawBytes - README_RESERVE_BYTES;
+    if (availableForDerived <= 0) break;
+    const minJpegBytes = pending.attachments.reduce(
+      (sum, att) => sum + (att.contentType === 'image/jpeg' ? att.bytes.byteLength : 0),
+      0,
+    );
+    if (minJpegBytes > availableForDerived) continue;
+    const watermarkedPdf = buildWatermarkedKycAuditPdf({
+      envelopeId: pending.item.envelopeId,
+      envelopeTitle: pending.item.readiness.title,
+      certificateCode: pending.item.readiness.certificateCode,
+      signingDateIso: pending.item.readiness.completedAt ?? pending.item.readiness.sentAt ?? data.generatedAt,
+      locale: 'vi',
+      attachments: pending.attachments,
+      pngPixelBudget,
+    });
+    if (watermarkedPdf.byteLength <= remainingRawBytes - README_RESERVE_BYTES) {
+      remainingRawBytes -= watermarkedPdf.byteLength;
+      const pdfEntryPath =
+        data.mode === 'bundle'
+          ? `${pending.item.folderName}/attachments/kyc-attachments-watermarked.pdf`
+          : 'attachments/kyc-attachments-watermarked.pdf';
+      entries.push({ name: pdfEntryPath, data: watermarkedPdf, compression: 'store' });
+      fileManifest.push({
+        path: pdfEntryPath,
+        sha256: sha256Hex(watermarkedPdf),
+        sizeBytes: watermarkedPdf.byteLength,
+        envelopeId: pending.item.envelopeId,
+        kind: 'kyc_watermarked_pdf',
       });
-      // Optional derived evidence PDF: omit gracefully if including it would push a valid ZIP past the 150 MiB cap.
-      if (watermarkedPdf.byteLength <= remainingRawBytes) {
-        remainingRawBytes -= watermarkedPdf.byteLength;
-        const pdfEntryPath =
-          data.mode === 'bundle'
-            ? `${item.folderName}/attachments/kyc-attachments-watermarked.pdf`
-            : 'attachments/kyc-attachments-watermarked.pdf';
-        entries.push({ name: pdfEntryPath, data: watermarkedPdf, compression: 'store' });
-        fileManifest.push({
-          path: pdfEntryPath,
-          sha256: sha256Hex(watermarkedPdf),
-          sizeBytes: watermarkedPdf.byteLength,
-          envelopeId: item.envelopeId,
-          kind: 'kyc_watermarked_pdf',
-        });
-      }
     }
   }
 
