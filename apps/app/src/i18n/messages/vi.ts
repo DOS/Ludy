@@ -38634,7 +38634,6 @@ export const vi = {
     },
     voiceCapture: {
       openBtn: 'Ghi giọng nói',
-      openBtnAria: 'Mở màn hình ghi việc bằng giọng nói',
       title: 'Ghi việc nhanh bằng giọng nói',
       subtitle: 'Đọc hoặc dán nội dung việc bằng tiếng Việt hoặc tiếng Anh; hệ thống tự tách ngày, độ ưu tiên và các bước để bạn xác nhận tạo.',
       startDictation: 'Bắt đầu đọc',

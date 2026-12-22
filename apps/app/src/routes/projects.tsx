@@ -821,7 +821,6 @@ export function ProjectsPage() {
                     variant="outline"
                     className="min-h-11 gap-1.5 md:min-h-9"
                     onClick={() => setVoiceCaptureOpen(true)}
-                    aria-label={t('voiceCapture.openBtnAria')}
                     data-testid="projects-voice-capture-button"
                   >
                     <VoiceMicIcon />

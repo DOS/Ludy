@@ -135,7 +135,7 @@ function cleanTextFragment(raw: string, maxLen: number): string {
   return stripControlChars(raw)
     .replace(EM_OR_EN_DASH_RE, '-')
     .replace(/\s+/g, ' ')
-    .replace(/^[\s,.;:\u2013\u2014•*-]+/, '')
+    .replace(/^(?:[\s,.;:]+|[-*•\u2013\u2014]+(?=\s|$))+/, '')
     .replace(/[\s,.;:-]+$/, '')
     .trim()
     .slice(0, maxLen)
@@ -166,7 +166,7 @@ function dedupeChecklist(items: readonly string[], stripLeadingMarker = true): D
     const rawTrimmed = stripControlChars(withoutMarker)
       .replace(EM_OR_EN_DASH_RE, '-')
       .replace(/\s+/g, ' ')
-      .replace(/^[\s,.;:\u2013\u2014•*-]+/, '')
+      .replace(/^(?:[\s,.;:]+|[-*•\u2013\u2014]+(?=\s|$))+/, '')
       .replace(/[\s,.;:-]+$/, '')
       .trim();
     if (!rawTrimmed) continue;
@@ -547,7 +547,7 @@ const VOICE_PRIORITY_RULES_COMMON: readonly PriorityRule[] = [
     projectPriority: 'medium',
   },
   {
-    re: /(?:^|(?<=[\s,.;:(]))(?:ưu\s+tiên\s+thấp|uu\s+tien\s+thap|không\s+gấp|khong\s+gap|low\s+priority|priority\s*[:=]?\s*low)(?=$|[\s,.;:!?)])/iu,
+    re: /(?:^|(?<=[\s,.;:(]))(?:ưu\s+tiên\s+thấp|uu\s+tien\s+thap|không\s+gấp|low\s+priority|priority\s*[:=]?\s*low)(?=$|[\s,.;:!?)])/iu,
     todoPriority: 4,
     projectPriority: 'low',
   },
@@ -688,6 +688,24 @@ export function parseVoiceTaskTranscript(
   // Run parseTodoQuickAdd for dates, times, !p1..p4 priority, #tags, and /List tokens
   const quick = parseTodoQuickAdd(working, { now, timeZone: timezone });
 
+  // Guard Vietnamese "Thu <2-7> triệu/tỷ/ngàn/đồng/k/..." (collect money/units) from being misread as Thursday ("Thứ 5")
+  const vnCollectMoneyAfterWeekdayRe =
+    /^\s*(?:triệu|trieu|tỷ|ty|ngàn|ngan|nghìn|nghin|trăm|tram|đồng|dong|vnd|usd|đ|k|tr|%|tờ|cái|hộp|thùng|chiếc|kg|lít)(?![\p{L}\p{N}])/iu;
+  const falsePositiveThuDates = new Set(
+    quick.tokens.filter((t) => {
+      if (t.kind !== 'date') return false;
+      const rawSpan = working.slice(t.start, t.end).trim();
+      return /^thu\s+[2-7]$/i.test(rawSpan) && vnCollectMoneyAfterWeekdayRe.test(working.slice(t.end));
+    }),
+  );
+  const effectiveQuickTokens =
+    falsePositiveThuDates.size > 0
+      ? quick.tokens.filter((t) => !falsePositiveThuDates.has(t))
+      : quick.tokens;
+  const clearFalseDate =
+    falsePositiveThuDates.size > 0 &&
+    !effectiveQuickTokens.some((t) => t.kind === 'date' || t.kind === 'recurrence');
+
   // Match /ListName token from parseTodoQuickAdd against caller's lists with accent disambiguation
   let finalListHint = listMatch.match;
   let matchedSlashList = false;
@@ -702,9 +720,9 @@ export function parseVoiceTaskTranscript(
   }
 
   // Keep unmatched /List tokens intact in title (matching quick-add.ts), and always keep /List, #tags, and recurrence in projectTitle
-  const todoStrippedTokens = quick.tokens.filter((t) => t.kind !== 'list' || matchedSlashList);
+  const todoStrippedTokens = effectiveQuickTokens.filter((t) => t.kind !== 'list' || matchedSlashList);
   let titleCandidate = buildTitleWithoutSpans(working, todoStrippedTokens);
-  const projectStrippedTokens = quick.tokens.filter(
+  const projectStrippedTokens = effectiveQuickTokens.filter(
     (t) => t.kind !== 'recurrence' && t.kind !== 'tag' && t.kind !== 'list',
   );
   let projectTitleCandidate = buildTitleWithoutSpans(working, projectStrippedTokens);
@@ -736,10 +754,10 @@ export function parseVoiceTaskTranscript(
     }
   }
 
-  let dueOn = quick.dueOn;
+  let dueOn = clearFalseDate ? null : quick.dueOn;
   let dueTime = quick.dueTime;
-  let dueAt = quick.dueAt;
-  let remindAt = quick.remindAt;
+  let dueAt = clearFalseDate ? null : quick.dueAt;
+  let remindAt = clearFalseDate ? null : quick.remindAt;
   let recurrence = quick.recurrence;
   const finalChecklist = [...checklist];
 

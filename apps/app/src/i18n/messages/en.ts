@@ -38610,7 +38610,6 @@ export const en = {
     },
     voiceCapture: {
       openBtn: 'Voice capture',
-      openBtnAria: 'Open voice-to-task capture sheet',
       title: 'Voice-to-task quick capture',
       subtitle: 'Dictate or paste a task in Vietnamese or English; dates, priority, and steps parse instantly for you to confirm.',
       startDictation: 'Start dictation',

@@ -190,8 +190,8 @@ suite('Projects Wave 36D Slice 2: Voice-to-Task Capture & Metered @Vy Structurin
     const viewerA = await person('viewer-a');
     const ownerB = await person('owner-b');
 
-    const orgA = (await createOrg(db, { name: 'Voice Org A', ownerUserId: ownerA.userId })).orgId;
-    const orgB = (await createOrg(db, { name: 'Voice Org B', ownerUserId: ownerB.userId })).orgId;
+    const orgA = (await createOrg(rtFull, asUser(ownerA.userId), 'Voice Org A')).orgId;
+    const orgB = (await createOrg(rtFull, asUser(ownerB.userId), 'Voice Org B')).orgId;
 
     await inviteAndJoin(orgA, ownerA.userId, memberA, 'member');
     await inviteAndJoin(orgA, ownerA.userId, viewerA, 'viewer');
@@ -294,10 +294,11 @@ suite('Projects Wave 36D Slice 2: Voice-to-Task Capture & Metered @Vy Structurin
     const beforeCounts = await countRows();
     const meterCalls: string[] = [];
     const testMeter: AiMeter = {
-      check: async () => {},
+      admit: async () => {},
       record: async (entry) => {
         meterCalls.push(entry.feature);
       },
+      release: async () => {},
     };
     const stubConfig = { baseURL: 'http://127.0.0.1:1/v1', apiKey: null, model: 'stub', maxRetries: 0 };
 
@@ -411,7 +412,7 @@ suite('Projects Wave 36D Slice 2: Voice-to-Task Capture & Metered @Vy Structurin
     // 4. Runtime AiBudgetExhaustedError fallback
     const budgetThrowReader = new InboxReader(stubConfig, {
       projectVoiceCapture: async () => {
-        throw new AiBudgetExhaustedError('projects');
+        throw new AiBudgetExhaustedError('module', null);
       },
     });
     const budgetThrowRes = await prepareProjectVoiceCapture(

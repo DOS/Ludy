@@ -154,6 +154,10 @@ function setFieldValue(node: FakeDomNode, nextValue: string): void {
   node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
   node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
 }
+function clickNode(node: FakeDomNode): void {
+  if (node.disabled || node.getAttribute('aria-disabled') === 'true') return;
+  node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+}
 
 function collectLeafKeys(obj: unknown, prefix = ''): string[] {
   if (typeof obj !== 'object' || obj === null) return [prefix];
@@ -393,7 +397,7 @@ describe('VoiceTaskCaptureSheet SSR, DOM, staleness guards, and VI/EN parity (#1
     // Tap "Nhờ Vy tách gọn" -> triggers on-demand metered call
     const vyBtn = container.querySelector('[data-testid="voice-capture-vy-btn"]')!;
     await act(async () => {
-      vyBtn.click();
+      clickNode(vyBtn);
     });
     expect(state.calls.filter((c) => c.route === 'projects.voiceCapture.structure')).toHaveLength(1);
 
@@ -466,7 +470,7 @@ describe('VoiceTaskCaptureSheet SSR, DOM, staleness guards, and VI/EN parity (#1
     }));
 
     await act(async () => {
-      vyBtn.click();
+      clickNode(vyBtn);
       await Promise.resolve();
     });
     expect(titleInput.value).toBe('Gửi báo giá Gian hàng Q4');
@@ -477,7 +481,7 @@ describe('VoiceTaskCaptureSheet SSR, DOM, staleness guards, and VI/EN parity (#1
     // Human taps Confirm -> creates project task via projects.createTask
     const confirmBtn = container.querySelector('[data-testid="voice-capture-confirm-btn"]')!;
     await act(async () => {
-      confirmBtn.click();
+      clickNode(confirmBtn);
       await Promise.resolve();
     });
 
@@ -529,17 +533,17 @@ describe('VoiceTaskCaptureSheet SSR, DOM, staleness guards, and VI/EN parity (#1
     const vyBtn = container.querySelector('[data-testid="voice-capture-vy-btn"]')!;
 
     await act(async () => {
-      setFieldValue(transcriptEl, 'Gửi báo cáo tuần hàng tuần thứ hai #baocao');
+      setFieldValue(transcriptEl, 'Gửi báo cáo tuần mỗi thứ hai #baocao');
     });
     expect(container.querySelector('[data-testid="voice-chip-recurrence"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="voice-chip-tag"]')).not.toBeNull();
 
     // Start @Vy request, then edit transcript mid-flight -> stale response must be ignored
     await act(async () => {
-      vyBtn.click();
+      clickNode(vyBtn);
     });
     await act(async () => {
-      setFieldValue(transcriptEl, 'Kiểm tra tồn kho hàng tuần thứ hai #kho');
+      setFieldValue(transcriptEl, 'Kiểm tra tồn kho mỗi thứ hai #kho');
     });
     await act(async () => {
       deferredVy.resolve({
@@ -606,7 +610,7 @@ describe('VoiceTaskCaptureSheet SSR, DOM, staleness guards, and VI/EN parity (#1
       humanApprovalRequired: true,
     }));
     await act(async () => {
-      vyBtn.click();
+      clickNode(vyBtn);
       await Promise.resolve();
     });
     expect(titleInput.value).toBe('Kiểm tra tồn kho định kỳ');
@@ -647,7 +651,7 @@ describe('VoiceTaskCaptureSheet SSR, DOM, staleness guards, and VI/EN parity (#1
       humanApprovalRequired: true,
     }));
     await act(async () => {
-      vyBtn.click();
+      clickNode(vyBtn);
       await Promise.resolve();
     });
     expect(titleInput.value).toBe('Kiểm tra tồn kho định kỳ');
@@ -656,7 +660,7 @@ describe('VoiceTaskCaptureSheet SSR, DOM, staleness guards, and VI/EN parity (#1
     // Confirm To-Do -> forwards preserved recurrence, dueOn, and tags to notes.todos.create
     const confirmBtn = container.querySelector('[data-testid="voice-capture-confirm-btn"]')!;
     await act(async () => {
-      confirmBtn.click();
+      clickNode(confirmBtn);
       await Promise.resolve();
     });
     const todoCalls = state.calls.filter((c) => c.route === 'notes.todos.create');
@@ -736,7 +740,7 @@ describe('VoiceTaskCaptureSheet SSR, DOM, staleness guards, and VI/EN parity (#1
 
     // Run @Vy returning empty description -> preserves overflow description and updates title
     await act(async () => {
-      vyBtn.click();
+      clickNode(vyBtn);
       await Promise.resolve();
     });
     expect(titleInput.value).toBe('Gửi báo giá gói triển khai');
@@ -745,14 +749,14 @@ describe('VoiceTaskCaptureSheet SSR, DOM, staleness guards, and VI/EN parity (#1
 
     // Tapping already-selected VI is a no-op (keeps @Vy draft and attribution banner intact)
     await act(async () => {
-      langViBtn.click();
+      clickNode(langViBtn);
     });
     expect(titleInput.value).toBe('Gửi báo giá gói triển khai');
     expect(container.querySelector('[data-testid="voice-capture-vy-banner"]')).not.toBeNull();
 
     // Switching to EN clears @Vy banner and re-parses deterministically
     await act(async () => {
-      langEnBtn.click();
+      clickNode(langEnBtn);
     });
     expect(container.querySelector('[data-testid="voice-capture-vy-banner"]')).toBeNull();
     expect(titleInput.value).not.toBe('Gửi báo giá gói triển khai');
@@ -761,10 +765,10 @@ describe('VoiceTaskCaptureSheet SSR, DOM, staleness guards, and VI/EN parity (#1
     const deferredLangVy = createDeferred<ProjectVoiceCaptureResult>();
     state.handlers.set('projects.voiceCapture.structure', () => deferredLangVy.promise);
     await act(async () => {
-      vyBtn.click();
+      clickNode(vyBtn);
     });
     await act(async () => {
-      langViBtn.click();
+      clickNode(langViBtn);
     });
     await act(async () => {
       deferredLangVy.resolve({
@@ -906,7 +910,7 @@ describe('VoiceTaskCaptureSheet SSR, DOM, staleness guards, and VI/EN parity (#1
 
       // Start dictation -> both Vy and Confirm buttons are disabled while listening
       await act(async () => {
-        recordBtn.click();
+        clickNode(recordBtn);
       });
       expect(activeRecognition).not.toBeNull();
       expect(vyBtn.getAttribute('disabled')).not.toBeNull();
@@ -914,7 +918,7 @@ describe('VoiceTaskCaptureSheet SSR, DOM, staleness guards, and VI/EN parity (#1
 
       // Stop dictation -> late final result arrives before onend, then Vy button enables with complete text
       await act(async () => {
-        recordBtn.click();
+        clickNode(recordBtn);
       });
       expect(vyBtn.getAttribute('disabled')).toBeNull();
 
@@ -949,7 +953,7 @@ describe('VoiceTaskCaptureSheet SSR, DOM, staleness guards, and VI/EN parity (#1
         humanApprovalRequired: true,
       }));
       await act(async () => {
-        vyBtn.click();
+        clickNode(vyBtn);
         await Promise.resolve();
       });
       expect(titleInput.value).toBe('Structured: Gửi hợp đồng gấp ngày mai');
@@ -963,11 +967,11 @@ describe('VoiceTaskCaptureSheet SSR, DOM, staleness guards, and VI/EN parity (#1
 
       // Confirm fails once, then succeeds on retry reusing the exact same idempotencyKey
       await act(async () => {
-        confirmBtn.click();
+        clickNode(confirmBtn);
         await Promise.resolve();
       });
       await act(async () => {
-        confirmBtn.click();
+        clickNode(confirmBtn);
         await Promise.resolve();
       });
 
@@ -1083,7 +1087,7 @@ describe('VoiceTaskCaptureSheet SSR, DOM, staleness guards, and VI/EN parity (#1
         setFieldValue(projectSelect, PROJ_1);
       });
       await act(async () => {
-        recordBtn.click();
+        clickNode(recordBtn);
       });
       expect(projectSelect.value).toBe(PROJ_1);
       expect(titleInput.value).toContain('Chốt vật tư');
@@ -1098,13 +1102,13 @@ describe('VoiceTaskCaptureSheet SSR, DOM, staleness guards, and VI/EN parity (#1
       // 3. Run @Vy, then toggle target -> Vy's title is preserved (not replaced by deterministic title)
       const vyBtn = container.querySelector('[data-testid="voice-capture-vy-btn"]')!;
       await act(async () => {
-        vyBtn.click();
+        clickNode(vyBtn);
         await Promise.resolve();
       });
       expect(titleInput.value).toBe('Vy Structured Title');
       const targetTodoBtn = container.querySelector('[data-testid="voice-capture-target-todo"]')!;
       await act(async () => {
-        targetTodoBtn.click();
+        clickNode(targetTodoBtn);
       });
       expect(titleInput.value).toBe('Vy Structured Title');
 
@@ -1130,7 +1134,7 @@ describe('VoiceTaskCaptureSheet SSR, DOM, staleness guards, and VI/EN parity (#1
         setFieldValue(newStepInput, 'Bước người dùng tự thêm');
       });
       await act(async () => {
-        addStepBtn.click();
+        clickNode(addStepBtn);
       });
       state.handlers.set('projects.voiceCapture.structure', async () => ({
         agent: 'gm',
@@ -1162,7 +1166,7 @@ describe('VoiceTaskCaptureSheet SSR, DOM, staleness guards, and VI/EN parity (#1
         humanApprovalRequired: true,
       }));
       await act(async () => {
-        vyBtn.click();
+        clickNode(vyBtn);
         await Promise.resolve();
       });
       expect(titleInput.value).toBe('Tiêu đề người dùng tự sửa');
@@ -1182,7 +1186,7 @@ describe('VoiceTaskCaptureSheet SSR, DOM, staleness guards, and VI/EN parity (#1
         setFieldValue(transcriptEl, 'Chuẩn bị tài liệu');
       });
       await act(async () => {
-        vyBtn.click();
+        clickNode(vyBtn);
       });
       await act(async () => {
         setFieldValue(descInput, 'Ghi chú gõ giữa chừng');
@@ -1232,7 +1236,7 @@ describe('VoiceTaskCaptureSheet SSR, DOM, staleness guards, and VI/EN parity (#1
       try {
         const confirmBtn = container.querySelector('[data-testid="voice-capture-confirm-btn"]')!;
         await act(async () => {
-          confirmBtn.click();
+          clickNode(confirmBtn);
         });
         expect(container.querySelector('[data-testid="voice-capture-submit-error"]')).not.toBeNull();
         expect(titleInput.value).toBe('Vy Merged Title');

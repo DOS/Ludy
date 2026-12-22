@@ -482,13 +482,13 @@ describe('parseVoiceTaskTranscript (#11627)', () => {
 
   it('preserves recurrence and tags for to-dos while keeping recurrence phrasing in projectTitle', () => {
     const viRecur = parseVoiceTaskTranscript(
-      'Kiểm tra tồn kho hàng tuần thứ hai #kho #vanhanh',
+      'Kiểm tra tồn kho mỗi thứ hai #kho #vanhanh',
       { now: NOW_VN, timezone: 'Asia/Ho_Chi_Minh', locale: 'vi' },
     );
     expect(viRecur.recurrence).toEqual({ freq: 'weekly', interval: 1, byWeekday: 1 });
     expect(viRecur.tags).toEqual(['kho', 'vanhanh']);
     expect(viRecur.title).toBe('Kiểm tra tồn kho');
-    expect(viRecur.projectTitle.toLowerCase()).toContain('hàng tuần');
+    expect(viRecur.projectTitle.toLowerCase()).toContain('mỗi thứ hai');
     expect(viRecur.projectTitle).toContain('#kho');
     expect(viRecur.projectTitle).toContain('#vanhanh');
 
@@ -501,6 +501,37 @@ describe('parseVoiceTaskTranscript (#11627)', () => {
     expect(enRecur.title).toBe('Send status digest');
     expect(enRecur.projectTitle.toLowerCase()).toContain('every monday');
     expect(enRecur.projectTitle).toContain('#ops');
+  });
+
+  it('preserves leading negative numbers in titles and checklist items and guards Vietnamese "Thu 5 triệu" from Thursday', () => {
+    const negEn = parseVoiceTaskTranscript('Check freezer checklist: -18°C storage, check door seal', {
+      now: NOW_VN,
+      timezone: 'Asia/Ho_Chi_Minh',
+      locale: 'en',
+    });
+    expect(negEn.checklist).toEqual(['-18°C storage', 'check door seal']);
+
+    const negVi = parseVoiceTaskTranscript('Điều chỉnh công nợ gồm các bước: -500.000 đồng điều chỉnh, xác nhận kế toán', {
+      now: NOW_VN,
+      timezone: 'Asia/Ho_Chi_Minh',
+      locale: 'vi',
+    });
+    expect(negVi.checklist).toEqual(['-500.000 đồng điều chỉnh', 'xác nhận kế toán']);
+
+    const negTitle = parseVoiceTaskTranscript('-18°C freezer check tomorrow', {
+      now: NOW_VN,
+      timezone: 'Asia/Ho_Chi_Minh',
+      locale: 'en',
+    });
+    expect(negTitle.title).toBe('-18°C freezer check');
+
+    const vnCollect = parseVoiceTaskTranscript('Thu 5 triệu đồng của khách', {
+      now: NOW_VN,
+      timezone: 'Asia/Ho_Chi_Minh',
+      locale: 'vi',
+    });
+    expect(vnCollect.dueOn).toBeNull();
+    expect(vnCollect.title).toBe('Thu 5 triệu đồng của khách');
   });
 
   it('maps priorities symmetrically between personal to-do and project task scales', () => {

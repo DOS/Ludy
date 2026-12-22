@@ -116,7 +116,7 @@ describe('project-voice-capture @Vy coworker (#11627)', () => {
 
     const budgetRes = await runProjectVoiceCapture(sampleInput(), {
       generate: async () => {
-        throw new AiBudgetExhaustedError('projects');
+        throw new AiBudgetExhaustedError('module', null);
       },
     });
     expect(budgetRes.source).toBe('deterministic');
@@ -196,23 +196,23 @@ describe('project-voice-capture @Vy coworker (#11627)', () => {
   it('preserves user money and contact phrasing grounded in transcript while refusing ungrounded injections and cross-org IDs', () => {
     const moneyInput = sampleInput({
       preferredProjectId: PROJ_FOREIGN,
-      transcript: 'Thu 5 triệu đồng của khách và gửi biên nhận cho nam@acme.vn gồm các bước 1. Xác nhận 5 triệu đồng 2. Gửi mail',
+      transcript: 'Thu 5 triệu đồng của khách và gửi biên nhận cho nam@example.com gồm các bước 1. Xác nhận 5 triệu đồng 2. Gửi mail',
       projects: [{ id: PROJ_1, name: 'Gian hàng Q4' }],
     });
     const det = buildDeterministicProjectVoiceCapture(moneyInput);
     expect(det.projectId).not.toBe(PROJ_FOREIGN);
     expect(det.title).toContain('5 triệu đồng');
-    expect(det.title).toContain('nam@acme.vn');
+    expect(det.title).toContain('nam@example.com');
     expect(det.checklist).toEqual(['Xác nhận 5 triệu đồng', 'Gửi mail']);
 
     // Grounded money + contact (email & phone) in AI draft passes verification
     const contactInput = sampleInput({
-      transcript: 'Thu 5 triệu đồng của khách và gọi 0912345678 hoặc gửi biên nhận cho nam@acme.vn',
+      transcript: 'Thu 5 triệu đồng của khách và gọi 0912345678 hoặc gửi biên nhận cho nam@example.com',
     });
     const verified = verifyProjectVoiceCaptureOutput(
       validAiOutput({
         title: 'Thu 5 triệu đồng của khách',
-        description: 'Gọi 0912345678 hoặc gửi biên nhận cho nam@acme.vn',
+        description: 'Gọi 0912345678 hoặc gửi biên nhận cho nam@example.com',
         checklist: ['Xác nhận 5 triệu đồng'],
       }),
       contactInput,
