@@ -509,11 +509,12 @@ function builtLines(facts: BriefFacts): Array<Omit<BriefLine, 'n'> & { typed?: s
   }
   if (isRecord(facts.supplier) && typeof facts.supplier.partyId === 'string') {
     const supplierSource: BriefSource = { type: 'supplier', id: facts.supplier.partyId };
-    const payableCount = typeof facts.supplier.payableCount === 'number' && Number.isFinite(facts.supplier.payableCount) ? facts.supplier.payableCount : 0;
+    const rawPayableCount = typeof facts.supplier.payableCount === 'number' ? facts.supplier.payableCount : 0;
+    const payableCount = Number.isFinite(rawPayableCount) ? rawPayableCount : 0;
     const payableTotals = Array.isArray(facts.supplier.payableTotals)
       ? facts.supplier.payableTotals.filter((t) => isRecord(t) && typeof t.amount === 'string' && typeof t.currency === 'string')
       : [];
-    if (payableCount > 0 && payableTotals.length > 0) {
+    if (rawPayableCount > 0 && payableTotals.length > 0) {
       const totals = payableTotals.map((t) => `${groupedAmount(t.amount)} ${oneLine(t.currency, 10)}`).join(', ');
       const omitted = typeof facts.supplier.omittedCurrencyCount === 'number' && Number.isFinite(facts.supplier.omittedCurrencyCount) ? facts.supplier.omittedCurrencyCount : 0;
       const oldestPayableDate = typeof facts.supplier.oldestPayableDate === 'string' ? oneLine(facts.supplier.oldestPayableDate, 30) : '';
@@ -544,7 +545,8 @@ function builtLines(facts: BriefFacts): Array<Omit<BriefLine, 'n'> & { typed?: s
   }
   if (isRecord(facts.receivable) && typeof facts.receivable.partyId === 'string') {
     const receivableSource: BriefSource = { type: 'receivable', id: facts.receivable.partyId };
-    const openCount = typeof facts.receivable.openCount === 'number' && Number.isFinite(facts.receivable.openCount) ? facts.receivable.openCount : 0;
+    const rawOpenCount = typeof facts.receivable.openCount === 'number' ? facts.receivable.openCount : 0;
+    const openCount = Number.isFinite(rawOpenCount) ? rawOpenCount : 0;
     const overdueCount = typeof facts.receivable.overdueCount === 'number' && Number.isFinite(facts.receivable.overdueCount) ? facts.receivable.overdueCount : 0;
     const openTotals = Array.isArray(facts.receivable.openTotals)
       ? facts.receivable.openTotals.filter((t) => isRecord(t) && typeof t.amount === 'string' && typeof t.currency === 'string')
@@ -552,7 +554,7 @@ function builtLines(facts: BriefFacts): Array<Omit<BriefLine, 'n'> & { typed?: s
     const overdueTotalsList = Array.isArray(facts.receivable.overdueTotals)
       ? facts.receivable.overdueTotals.filter((t) => isRecord(t) && typeof t.amount === 'string' && typeof t.currency === 'string')
       : [];
-    if (openCount > 0 && openTotals.length > 0) {
+    if (rawOpenCount > 0 && openTotals.length > 0) {
       const totals = openTotals.map((t) => `${groupedAmount(t.amount)} ${oneLine(t.currency, 10)}`).join(', ');
       const omitted = typeof facts.receivable.omittedCurrencyCount === 'number' && Number.isFinite(facts.receivable.omittedCurrencyCount) ? facts.receivable.omittedCurrencyCount : 0;
       const overdueTotals =

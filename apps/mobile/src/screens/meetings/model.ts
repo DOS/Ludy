@@ -11249,11 +11249,15 @@ export function buildMeetingBriefLines(facts: MeetingBriefFacts | null | undefin
       type: 'supplier',
       id: facts.supplier.partyId,
     };
-    if (facts.supplier.payableCount > 0 && facts.supplier.payableTotals.length > 0) {
+    const rawPayableCount = typeof facts.supplier.payableCount === 'number' ? facts.supplier.payableCount : 0;
+    const payableCount = Number.isFinite(rawPayableCount) ? rawPayableCount : 0;
+    if (rawPayableCount > 0 && facts.supplier.payableTotals.length > 0) {
       const totals = facts.supplier.payableTotals
         .map((total) => `${groupedMoneyAmount(total.amount)} ${flattenBriefText(total.currency, 10)}`)
         .join(', ');
-      const omitted = facts.supplier.omittedCurrencyCount;
+      const omitted = Number.isFinite(facts.supplier.omittedCurrencyCount)
+        ? facts.supplier.omittedCurrencyCount
+        : 0;
       const oldestPayableDate =
         facts.supplier.oldestPayableDate !== null
           ? flattenBriefText(facts.supplier.oldestPayableDate, 30)
@@ -11263,7 +11267,7 @@ export function buildMeetingBriefLines(facts: MeetingBriefFacts | null | undefin
         ...(omitted > 0
           ? [`+${omitted} other ${omitted === 1 ? 'currency' : 'currencies'}`]
           : []),
-        `${facts.supplier.payableCount} unpaid ${facts.supplier.payableCount === 1 ? 'bill' : 'bills'}`,
+        `${payableCount} unpaid ${payableCount === 1 ? 'bill' : 'bills'}`,
         ...(oldestPayableDate !== '' ? [`since ${oldestPayableDate}`] : []),
       ];
       lines.push({
@@ -11294,13 +11298,20 @@ export function buildMeetingBriefLines(facts: MeetingBriefFacts | null | undefin
       type: 'receivable',
       id: facts.receivable.partyId,
     };
-    if (facts.receivable.openCount > 0 && facts.receivable.openTotals.length > 0) {
+    const rawOpenCount = typeof facts.receivable.openCount === 'number' ? facts.receivable.openCount : 0;
+    const openCount = Number.isFinite(rawOpenCount) ? rawOpenCount : 0;
+    const overdueCount = Number.isFinite(facts.receivable.overdueCount)
+      ? facts.receivable.overdueCount
+      : 0;
+    if (rawOpenCount > 0 && facts.receivable.openTotals.length > 0) {
       const totals = facts.receivable.openTotals
         .map((total) => `${groupedMoneyAmount(total.amount)} ${flattenBriefText(total.currency, 10)}`)
         .join(', ');
-      const omitted = facts.receivable.omittedCurrencyCount;
+      const omitted = Number.isFinite(facts.receivable.omittedCurrencyCount)
+        ? facts.receivable.omittedCurrencyCount
+        : 0;
       const overdueTotals =
-        facts.receivable.overdueCount > 0 && facts.receivable.overdueTotals.length > 0
+        overdueCount > 0 && facts.receivable.overdueTotals.length > 0
           ? `overdue: ${facts.receivable.overdueTotals
               .map((total) => `${groupedMoneyAmount(total.amount)} ${flattenBriefText(total.currency, 10)}`)
               .join(', ')}`
@@ -11318,8 +11329,8 @@ export function buildMeetingBriefLines(facts: MeetingBriefFacts | null | undefin
         ...(omitted > 0
           ? [`+${omitted} other ${omitted === 1 ? 'currency' : 'currencies'}`]
           : []),
-        `${facts.receivable.openCount} open ${facts.receivable.openCount === 1 ? 'invoice' : 'invoices'}`,
-        ...(facts.receivable.overdueCount > 0 ? [`${facts.receivable.overdueCount} overdue`] : []),
+        `${openCount} open ${openCount === 1 ? 'invoice' : 'invoices'}`,
+        ...(overdueCount > 0 ? [`${overdueCount} overdue`] : []),
         ...(overdueTotals !== null ? [overdueTotals] : []),
         ...(oldestOverdueDate !== '' ? [`oldest overdue due: ${oldestOverdueDate}`] : []),
         ...(lastPaidDate !== '' ? [`last paid: ${lastPaidDate}`] : []),
