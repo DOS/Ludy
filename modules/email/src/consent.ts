@@ -3000,7 +3000,8 @@ export const emailSuppressionRemove = defineCommand({
       .where('id', '=', row.id)
       .where('lifted_at', 'is', null)
       .execute();
-    ctx.audit({ suppressionId: row.id, scope: row.scope, suppressionReason: row.reason });
+    // Only pure 'manual' suppressions pass canLiftEmailSuppressionReason above.
+    ctx.audit({ suppressionId: row.id, scope: row.scope, suppressionReason: 'manual' });
     return {
       id: row.id,
       lifted: true,

@@ -83,6 +83,7 @@ export function defaultCampaignBlocks(
 const refreshCampaigns = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.email.campaigns.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.email.campaign.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.email.campaignLinkAnalytics.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.email.marketingStatus.key() });
 };
 
@@ -378,10 +379,11 @@ export function EmailCampaignsPanel({
     refetchInterval: (q) =>
       q.state.data?.campaign.status === 'sending' || q.state.data?.campaign.status === 'scheduled' ? 5000 : false,
   });
+  const detailStatus = detailQuery.data?.campaign.status;
   const linkAnalyticsQuery = useQuery({
     ...orpc.email.campaignLinkAnalytics.queryOptions({ input: { id: selectedId ?? '' } }),
     enabled: Boolean(selectedId),
-    staleTime: 30_000,
+    refetchInterval: detailStatus === 'sending' || detailStatus === 'scheduled' ? 5000 : false,
   });
   const approvedCampaign =
     canManage && detailQuery.data?.campaign.status === 'approved' ? detailQuery.data.campaign : null;

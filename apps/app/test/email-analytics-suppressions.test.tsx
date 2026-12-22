@@ -257,6 +257,12 @@ describe('EmailSuppressionsView UI (#11818)', () => {
   });
 
   it('keeps pagination accessible when offset > 0 is empty and disables Next at EMAIL_SUPPRESSION_MAX_OFFSET', () => {
+    const extractButtonTag = (html: string, testId: string): string => {
+      const match = html.match(new RegExp(`<button[^>]*data-testid="${testId}"[^>]*>`));
+      return match ? match[0] : '';
+    };
+    const hasDisabledAttr = (tag: string): boolean => /\sdisabled(?:=""|(?=\s|>))/.test(tag);
+
     const emptySecondPageHtml = renderWithIntl(
       'en',
       <EmailSuppressionsView
@@ -264,8 +270,9 @@ describe('EmailSuppressionsView UI (#11818)', () => {
         data={{ suppressions: [], total: 25, limit: 25, offset: 25 }}
       />,
     );
-    expect(emptySecondPageHtml).toContain('data-testid="email-suppression-prev-btn"');
-    expect(emptySecondPageHtml).not.toMatch(/disabled=""[^>]*data-testid="email-suppression-prev-btn"|data-testid="email-suppression-prev-btn"[^>]*disabled/);
+    const prevBtnTag = extractButtonTag(emptySecondPageHtml, 'email-suppression-prev-btn');
+    expect(prevBtnTag).not.toBe('');
+    expect(hasDisabledAttr(prevBtnTag)).toBe(false);
 
     const maxOffsetHtml = renderWithIntl(
       'en',
@@ -274,6 +281,8 @@ describe('EmailSuppressionsView UI (#11818)', () => {
         data={{ suppressions: sampleData.suppressions, total: 6000, limit: 25, offset: 5000 }}
       />,
     );
-    expect(maxOffsetHtml).toMatch(/disabled=""[^>]*data-testid="email-suppression-next-btn"|data-testid="email-suppression-next-btn"[^>]*disabled/);
+    const nextBtnTag = extractButtonTag(maxOffsetHtml, 'email-suppression-next-btn');
+    expect(nextBtnTag).not.toBe('');
+    expect(hasDisabledAttr(nextBtnTag)).toBe(true);
   });
 });
