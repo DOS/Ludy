@@ -225,6 +225,12 @@ const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = 
   ['Có 2 vị sẽ ký.', [SIGN_FREE]],
   ['Có 2 thành viên sẽ ký.', [SIGN_FREE]],
   ['Có 2 đối tác sẽ ký.', [SIGN_FREE]],
+  // a head of a title that does not START the sentence is no title quoted as written
+  ['Theo hợp đồng 2 vị chưa ký.', [SIGN_FREE]],
+  ['Ký hợp đồng 2 bên sẽ ký.', [SIGN_FREE]],
+  ['Trong hợp đồng 2 người sẽ ký.', [SIGN_FREE]],
+  ['Có hợp đồng 2 người sẽ ký.', [SIGN_FREE]],
+  ['Theo hợp đồng 2 người sẽ ký.', [SIGN_FREE]],
 ];
 
 const reply = (text: string, cites: number[]) => JSON.stringify({ sentences: [{ text, cites }] });

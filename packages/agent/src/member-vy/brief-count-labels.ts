@@ -401,12 +401,12 @@ export interface SentenceCount {
   readonly classes: readonly SentenceClass[];
   /** What the head nouns of its window count ("hóa đơn": invoices, "nghĩa vụ": obligations); empty when there is none. */
   readonly subjects: readonly Subject[];
-  /** Set only on a count of no wording of the list that is followed by a counting word of people ("2 người sẽ ký") and does not follow the head noun of a title: a number that a title or a name writes does not hold it (#11547). */
+  /** Set only on a count of no wording of the list that is followed by a counting word of people ("2 người sẽ ký") and does not follow the head noun of a title that starts the clause: a number that a title or a name writes does not hold it (#11547). */
   readonly people?: true;
 }
 
 // A count of people that no wording of the list reads, with a counting word of people after the figure ("2 người sẽ ký", "2 vị", "2 thành viên", "2 đối tác"), is held by no number that the fact writes (#11547). Every such count is read this way
-// (an allow-list that fails closed), except a figure right after the head noun of a title ("Hợp đồng 2 bên cung cấp bơ"): that is a title quoted as it is written and is left to the other rules. "Hợp đồng 2 bên sẽ ký" is kept by this exemption (a known gap).
+// (an allow-list that fails closed), except a figure right after the head noun of a title that starts the clause ("Hợp đồng 2 bên cung cấp bơ"): that is a title quoted as it is written and is left to the other rules. "Hợp đồng 2 bên sẽ ký" is kept by this exemption (a known gap).
 const TITLE_HEADS: ReadonlyArray<readonly string[]> = [['hop', 'dong'], ['phu', 'luc'], ['bien', 'ban'], ['thoa', 'thuan']];
 function peopleWordAfterFigure(tokens: readonly Token[], at: number): boolean {
   if (peopleCounted(tokens, at)) return true;
@@ -416,8 +416,9 @@ function peopleWordAfterFigure(tokens: readonly Token[], at: number): boolean {
   const second = next !== undefined && !next.figure && !next.barrier ? next.text : '';
   return word.raw === 'vị' || (word.text === 'thanh' && second === 'vien') || (word.text === 'doi' && second === 'tac');
 }
+// Only a head that STARTS the clause counts (a quote or a bracket in front is no token): "Theo hợp đồng 2 vị chưa ký", "Ký hợp đồng 2 bên sẽ ký" and "Có hợp đồng 2 người sẽ ký" are claims, not a title.
 function afterTitleHead(tokens: readonly Token[], at: number): boolean {
-  return TITLE_HEADS.some((words) => words.every((word, k) => tokens[at - words.length + k]?.text === word && tokens[at - words.length + k]!.figure === false));
+  return TITLE_HEADS.some((words) => at === words.length && words.every((word, k) => tokens[k]?.text === word && tokens[k]!.figure === false));
 }
 
 /** The counts of one clause of a sentence (dates already taken out), each with every class its wordings give it, ['unknown'] when no wording is on the list. Linear in the clause. */

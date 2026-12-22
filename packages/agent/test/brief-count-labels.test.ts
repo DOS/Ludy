@@ -353,8 +353,9 @@ describe('a count of people with a tail that is not on the list (#11547)', () =>
     expect(briefFiguresPaired('Có 3 người tham gia họp.', [TITLE_2, MINUTES])).toBe(true);
   });
 
-  // A figure right after the head noun of a title is read as the title quoted as written, so the false "Hợp đồng 2 bên sẽ ký." (signed 1 of 2) is still kept: a known gap of #11547.
-  it.todo('drops "Hợp đồng 2 bên sẽ ký." for a contract titled "Hợp đồng 2 bên ..." (signed 1 of 2) without dropping the title quoted as it is written #11547');
+  // A figure right after one of the four title heads (hợp đồng, phụ lục, biên bản, thỏa thuận) that STARTS the sentence is read as the title quoted as written, so the false sentences of that family are still kept (as dev keeps them, #11547): "Hợp đồng 2 bên sẽ ký.",
+  // "Biên bản 2 đối tác sẽ ký." and "Phụ lục 2 vị chưa ký." (signed 1 of 2, title "Hợp đồng 2 bên ..."), with every counting word (người, bên, vị, thành viên, đối tác) and every tail ("sẽ ký", "chưa ký", "không ký", ...).
+  it.todo('drops a count of people after a title head that starts the sentence, for every counting word and tail, without dropping the title quoted as it is written #11547');
 
   it('keeps the honest counts of signing', () => {
     expect(briefFiguresPaired('Có 1 người đã ký.', [TITLE_2])).toBe(true);
