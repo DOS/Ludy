@@ -539,7 +539,7 @@ describe.skipIf(!ADMIN)('ludy_sign.org_seal_config DB integration (#11286)', () 
     // 4. Cross-tenant isolation: org B owner cannot read org A's sealed config and sees null in org B.
     await expect(
       runtime.query('sign.seal_config.admin_sealed_get', {}, { actor: ownerB, orgId: orgA.orgId }),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    ).rejects.toMatchObject({ code: 'NOT_A_MEMBER', status: 403 });
 
     const orgBSealed = await runtime.query<SignSealConfigSystemRecord | null>(
       'sign.seal_config.admin_sealed_get',
