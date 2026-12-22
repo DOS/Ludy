@@ -176,4 +176,46 @@ describe('AccountingPartnerSettingsCard (#11761)', () => {
     expect(html).not.toContain('data-testid="accounting-partner-audit-section"');
     expect(html).toContain('data-testid="accounting-partner-directory-section"');
   });
+
+  it('shows neutral OAuth-disabled notice and disables connect CTA on populated directory cards when OAUTH_SERVER=off (#11789)', () => {
+    configHolder.mcpEnabled = false;
+    try {
+      const html = renderCard({
+        canManage: true,
+        directory: {
+          version: 1,
+          partners: [
+            {
+              id: 'example-cpa',
+              name: 'Example Accounting Partner',
+              tagline: 'Monthly bookkeeping and review',
+              description: 'Connect your books over OAuth 2.1.',
+              logoUrl: 'https://cdn.example.com/logo.svg',
+              websiteUrl: 'https://partner.example.com',
+              privacyUrl: 'https://partner.example.com/privacy',
+              supportUrl: 'https://partner.example.com/support',
+              oauthClientId: 'https://partner.example.com/oauth/client-metadata.json',
+              authorizeInitiateUrl: 'https://partner.example.com/connect/ludy',
+              localizationPacks: ['vn'],
+              countryCodes: ['VN'],
+              recommendedScopes: ['finance:partner:read'],
+              defaultDuration: '30d',
+              recommended: true,
+            },
+          ],
+        },
+        grants: [],
+        locale: 'en',
+      });
+      expect(html).toContain('data-testid="accounting-partner-oauth-disabled-notice"');
+      expect(html).toContain('OAuth 2.1 partner connect is not enabled');
+      expect(html).toContain('data-testid="accounting-partner-directory-card"');
+      expect(html).toContain('data-testid="accounting-partner-connect-disabled"');
+      expect(html).toContain('disabled=""');
+      expect(html).not.toContain('data-testid="accounting-partner-connect-link"');
+      expect(html).not.toContain('https://partner.example.com/connect/ludy');
+    } finally {
+      configHolder.mcpEnabled = true;
+    }
+  });
 });

@@ -123,7 +123,12 @@ export function AccountingPartnerSettingsCard({
   const activeGrants = grantList.filter((grant) => isPartnerGrantActive(grant));
   const endedGrants = grantList.filter((grant) => !isPartnerGrantActive(grant));
   const directoryPartners = directory.data?.partners ?? [];
-  const oauthEnabled = getConfig().mcpEnabled === true;
+  let oauthEnabled = false;
+  try {
+    oauthEnabled = getConfig().mcpEnabled === true;
+  } catch {
+    oauthEnabled = false;
+  }
   const discoveryOrigin = typeof window === 'undefined' ? '' : serverOrigin();
   const discoveryUrl = discoveryOrigin ? `${discoveryOrigin}/.well-known/oauth-protected-resource/partner` : '/.well-known/oauth-protected-resource/partner';
 
@@ -336,70 +341,96 @@ export function AccountingPartnerSettingsCard({
         {directory.isPending && <RowsSkeleton rows={1} />}
         {directory.error && <ErrorText>{errorMessage(directory.error)}</ErrorText>}
         {directory.data && directoryPartners.length > 0 && (
-          <ul className="space-y-3" data-testid="accounting-partner-directory-list">
-            {directoryPartners.map((partner) => (
-              <li
-                key={partner.id}
-                className="space-y-3 rounded-lg border p-3.5 text-sm"
-                data-testid="accounting-partner-directory-card"
+          <div className="space-y-3">
+            {!oauthEnabled && (
+              <div
+                role="status"
+                className="space-y-1 rounded-lg border border-dashed bg-muted/20 p-3 text-xs"
+                data-testid="accounting-partner-oauth-disabled-notice"
               >
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="flex min-w-0 items-start gap-3">
-                    <span
-                      aria-hidden="true"
-                      className="inline-flex size-10 shrink-0 items-center justify-center rounded-lg border bg-muted/40 text-xs font-semibold text-foreground"
-                    >
-                      {partnerInitials(partner.name)}
-                    </span>
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-medium text-foreground">{partner.name}</span>
-                        {partner.recommended && <Badge variant="secondary">{t('recommendedBadge')}</Badge>}
+                <p className="font-medium text-foreground">{t('oauthDisabledTitle')}</p>
+                <p className="text-subtle-foreground">{t('oauthDisabledHint')}</p>
+              </div>
+            )}
+            <ul className="space-y-3" data-testid="accounting-partner-directory-list">
+              {directoryPartners.map((partner) => (
+                <li
+                  key={partner.id}
+                  className="space-y-3 rounded-lg border p-3.5 text-sm"
+                  data-testid="accounting-partner-directory-card"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="flex min-w-0 items-start gap-3">
+                      <span
+                        aria-hidden="true"
+                        className="inline-flex size-10 shrink-0 items-center justify-center rounded-lg border bg-muted/40 text-xs font-semibold text-foreground"
+                      >
+                        {partnerInitials(partner.name)}
+                      </span>
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium text-foreground">{partner.name}</span>
+                          {partner.recommended && <Badge variant="secondary">{t('recommendedBadge')}</Badge>}
+                        </div>
+                        <p className="text-xs font-medium text-foreground/80">{partner.tagline}</p>
+                        <p className="text-xs text-subtle-foreground">{partner.description}</p>
                       </div>
-                      <p className="text-xs font-medium text-foreground/80">{partner.tagline}</p>
-                      <p className="text-xs text-subtle-foreground">{partner.description}</p>
                     </div>
+                    {oauthEnabled ? (
+                      <a
+                        href={partner.authorizeInitiateUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className={buttonVariants({ variant: 'default', size: 'sm', className: 'max-md:min-h-11' })}
+                        aria-label={t('connectOf', { name: partner.name })}
+                        data-testid="accounting-partner-connect-link"
+                      >
+                        {t('connect')}
+                      </a>
+                    ) : (
+                      <Button
+                        type="button"
+                        variant="default"
+                        size="sm"
+                        disabled
+                        className="max-md:min-h-11"
+                        aria-label={t('connectOf', { name: partner.name })}
+                        data-testid="accounting-partner-connect-disabled"
+                      >
+                        {t('connect')}
+                      </Button>
+                    )}
                   </div>
-                  <a
-                    href={partner.authorizeInitiateUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className={buttonVariants({ variant: 'default', size: 'sm', className: 'max-md:min-h-11' })}
-                    aria-label={t('connectOf', { name: partner.name })}
-                    data-testid="accounting-partner-connect-link"
-                  >
-                    {t('connect')}
-                  </a>
-                </div>
-                <div className="flex flex-wrap items-center gap-3 text-xs text-subtle-foreground">
-                  <a
-                    href={partner.websiteUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="underline underline-offset-2 hover:text-foreground max-md:inline-flex max-md:min-h-11 max-md:items-center"
-                  >
-                    {t('websiteLink', { name: partner.name })}
-                  </a>
-                  <a
-                    href={partner.privacyUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="underline underline-offset-2 hover:text-foreground max-md:inline-flex max-md:min-h-11 max-md:items-center"
-                  >
-                    {t('privacyLink', { name: partner.name })}
-                  </a>
-                  <a
-                    href={partner.supportUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="underline underline-offset-2 hover:text-foreground max-md:inline-flex max-md:min-h-11 max-md:items-center"
-                  >
-                    {t('supportLink', { name: partner.name })}
-                  </a>
-                </div>
-              </li>
-            ))}
-          </ul>
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-subtle-foreground">
+                    <a
+                      href={partner.websiteUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="underline underline-offset-2 hover:text-foreground max-md:inline-flex max-md:min-h-11 max-md:items-center"
+                    >
+                      {t('websiteLink', { name: partner.name })}
+                    </a>
+                    <a
+                      href={partner.privacyUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="underline underline-offset-2 hover:text-foreground max-md:inline-flex max-md:min-h-11 max-md:items-center"
+                    >
+                      {t('privacyLink', { name: partner.name })}
+                    </a>
+                    <a
+                      href={partner.supportUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="underline underline-offset-2 hover:text-foreground max-md:inline-flex max-md:min-h-11 max-md:items-center"
+                    >
+                      {t('supportLink', { name: partner.name })}
+                    </a>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
         {directory.data && directoryPartners.length === 0 && (
           <div className="space-y-2 rounded-lg border border-dashed p-3.5 text-sm" data-testid="accounting-partner-directory-empty">

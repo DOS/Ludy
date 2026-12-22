@@ -18,6 +18,7 @@ export * from './email.ts';
 export * from './email-reply-opt-out.ts';
 export * from './errors.ts';
 export * from './eval.ts';
+export * from './external-agent-connectors.ts';
 export * from './external-agent-http.ts';
 export * from './external-agent-port.ts';
 export * from './inbox.ts';

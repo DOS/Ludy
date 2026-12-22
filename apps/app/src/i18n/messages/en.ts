@@ -350,6 +350,7 @@ export const en = {
     settingsQuotes: 'Quotes',
     settingsAccounting: 'Accounting and tax',
     settingsConnections: 'Connections',
+    settingsIntegrations: 'Integrations Hub',
     settingsNotifications: 'My notifications',
     settingsSecurity: 'My account',
     settingsData: 'Data and deleting the organization',
@@ -23180,6 +23181,127 @@ export const en = {
     title: 'Integrations',
     lead: 'Connect {brand} to your company\'s bank and invoice provider.',
   },
+  integrationsHub: {
+    title: 'Integrations Hub',
+    subtitle: 'Discover, connect, and manage all native apps and external connectors for your organization in one place.',
+    settingsCardHint: 'View live status across all native integrations (Zalo, calendars, ads, marketplaces, banks, GitHub, MCP) in one place.',
+    settingsCardHintCloud: 'View live status across all native integrations (Zalo, calendars, ads, marketplaces, banks, GitHub, MCP) and DOS Claw Connectors.',
+    openHub: 'Open Integrations Hub',
+    backToConnections: 'Back to Connections',
+    nativeHeading: 'Native {brand} integrations',
+    searchPlaceholder: 'Search integrations...',
+    categoryFilterLabel: 'Filter by integration category',
+    noMatches: 'No integrations match your search.',
+    summary: {
+      connected: '{count}/{total} integration groups connected',
+    },
+    categories: {
+      all: 'All',
+      communication: 'Communication',
+      calendar_meetings: 'Calendar & Meetings',
+      social_ads: 'Social & Ads',
+      commerce: 'Commerce',
+      finance_payments: 'Finance & Payments',
+      developer: 'Developer',
+      ai_mcp: 'AI & MCP',
+    },
+    status: {
+      connected: 'Connected',
+      connectedCount: 'Connected ({count})',
+      disconnected: 'Not connected',
+      expired: 'Expired',
+      error: 'Error',
+      configure: 'Configure in app',
+      unknown: 'Unavailable',
+      moduleOff: 'App disabled',
+    },
+    actions: {
+      connect: 'Connect',
+      manage: 'Configure',
+      enableApp: 'Enable app',
+      adminOnly: 'Admin only',
+    },
+    items: {
+      messagingChannels: {
+        name: 'Zalo OA, Messenger & Messaging',
+        description: 'Connect Zalo OA/ZNS, Facebook Messenger, Telegram, and WhatsApp to your shared Inbox.',
+      },
+      emailWebhooks: {
+        name: 'Outbound Email & Webhooks',
+        description: 'Configure signed delivery webhooks to track sent, opened, and bounced organization emails.',
+      },
+      externalCalendars: {
+        name: 'Google Calendar, Outlook & CalDAV',
+        description: 'Sync busy times two-way and write confirmed customer bookings to your calendar.',
+      },
+      meetingPlatforms: {
+        name: 'Google Meet, Zoom & Teams',
+        description: 'Import meeting recordings automatically to draft minutes and follow-up actions.',
+      },
+      socialChannels: {
+        name: 'Social Channels',
+        description: 'Connect Facebook, Instagram, TikTok, Threads, Bluesky, and WordPress for publishing.',
+      },
+      adsAccounts: {
+        name: 'Ads Accounts',
+        description: 'Track spend and performance across Meta Ads, Google Ads, and TikTok Ads.',
+      },
+      marketplaces: {
+        name: 'Marketplaces (Shopee, TikTok Shop, Lazada)',
+        description: 'Reconcile marketplace orders, platform fees, and settlements into your books.',
+      },
+      bankFeeds: {
+        name: 'Bank Feeds & VietQR (Tingee, SePay)',
+        description: 'Receive live bank statement lines and reconcile receivables automatically.',
+      },
+      einvoice: {
+        name: 'e-Invoice Providers',
+        description: 'Connect your e-invoice provider to issue and archive tax-compliant invoices.',
+      },
+      misaAmis: {
+        name: 'MISA AMIS Accounting',
+        description: 'Sync master data and push accounting vouchers to MISA AMIS.',
+      },
+      esignCa: {
+        name: 'Digital Signature & Ludy eSign',
+        description: 'Configure CA certificates, company stamps, and contract signing rules.',
+      },
+      projectsGit: {
+        name: 'GitHub, GitLab & Bitbucket',
+        description: 'Link repositories, pull requests, and issues directly to project tasks.',
+      },
+      orgApiKeys: {
+        name: 'Organization API Keys',
+        description: 'Create scoped API keys to connect external tools and internal automations.',
+      },
+      remoteMcp: {
+        name: 'Remote MCP AI Apps',
+        description: 'Connect Claude, ChatGPT, or OpenClaw to organization data over standard OAuth MCP.',
+      },
+      aiCoworkers: {
+        name: '{gm} & AI Coworkers',
+        description: 'Manage permissions, monthly budgets, and active status for {gm} and hired AI coworkers.',
+      },
+    },
+    bridge: {
+      title: 'DOS Claw Connectors',
+      lead: '1-click OAuth connectors (Google Workspace, Slack, Lark, Meta, HubSpot, MISA...) via Agent Gateway for {gm}.',
+      cloudBadge: 'Ludy Cloud',
+      aiGovernanceNote: '{gm} calls run under the AI budget meter and human-approval gates; core {brand} keeps working with AI off.',
+      vyInactiveNote: '{gm} is not active for this org. You can still disconnect existing grants, but activate {gm} before adding new ones.',
+      adminOnly: 'Only organization Owners or Admins can connect or disconnect DOS Claw Connectors.',
+      loading: 'Loading DOS Claw Connectors...',
+      retry: 'Retry',
+      empty: 'No connectors are currently available on the Agent Gateway for this organization.',
+      accountLabel: 'Account: {account}',
+      connect: 'Connect (OAuth)',
+      reconnect: 'Reconnect',
+      disconnect: 'Disconnect',
+      disconnectTitle: 'Disconnect {name}?',
+      disconnectDescription: '{gm} will no longer be able to access data from this connector until an admin reconnects it.',
+      invalidAuthUrl: 'The connector gateway returned an invalid authorization URL. Please try again later.',
+    },
+  },
   einvoiceConnections: {
     title: 'E-invoices: your provider',
     intro: 'Connect your e-invoice provider ({brand} does not create series).',
@@ -31036,6 +31158,30 @@ export const en = {
     oauthDisabledHint: 'Ask your deployment administrator to enable the OAuth 2.1 authorization server to connect external accounting partners.',
     copyDiscoveryUrl: 'Copy discovery URL',
     copied: 'Copied',
+  },
+  accountingPartnerDiscovery: {
+    badge: 'Optional partner',
+    reviewPartners: 'Review partners',
+    dismiss: 'Dismiss',
+    dismissLabel: 'Dismiss accounting partner suggestion',
+    oauthSafetyNote: '1-click OAuth 2.1 consent with instant revoke in Settings.',
+    featuredSingle: 'Featured partner: {name}',
+    featuredWithMore: 'Featured partner: {name} (+{otherCount, number} more)',
+    availableCount: '{count, plural, one {# partner available} other {# partners available}}',
+    touchpoints: {
+      setup: {
+        title: 'Want an accounting partner to review your setup?',
+        body: 'Connect an external accounting partner to review your chart of accounts and ongoing bookkeeping without sharing your login.',
+      },
+      monthEnd: {
+        title: 'Want an accounting partner for month-end close?',
+        body: 'Grant scoped, time-limited OAuth 2.1 access so an external accountant can review your books and help close the month.',
+      },
+      dossier: {
+        title: 'Need an accounting partner to review your tax-audit dossier?',
+        body: 'Share read-only access to your 5-folder dossier and trial balance roll-forward with a verified accounting partner.',
+      },
+    },
   },
   // Settings "Apps & Modules" (ADR-0053, #3312): toggle switchable modules grouped by parent App.
   orgApps: {
@@ -49606,6 +49752,11 @@ export const en = {
       },
     },
     kernel: {
+      external_connector: {
+        preflight: 'Check external AI connector management access',
+        connect_start: 'Start external AI connector OAuth',
+        disconnect: 'Disconnect external AI connector',
+      },
       api_key: {
         create: 'Create a unified organization API key',
         list: 'List organization API keys',

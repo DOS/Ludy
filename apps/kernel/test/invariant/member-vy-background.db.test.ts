@@ -280,6 +280,9 @@ const PENDING_BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPoli
   // #11180 (Projects Wave 36B Slice 1, graduated from Step 0 #11199): ludy_projects.portal_messaging_settings, portal_notification, and portal_zns_consent graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
   // #11385 (Projects Wave 36C Slice 1, graduated from Step 0 #11384): ludy_projects.project_cash_advance, project_cash_advance_settlement, project_material_issue, and project_material_return graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
   // #11763 (Projects Wave 37A Slice 1, graduated from Step 0 #11746): ludy_projects.project_budget_line graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
+  // #11799 (Projects Wave 37C Step 0): per-project defect snag and warranty tables.
+  { t: "ludy_projects.project_snag", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_warranty", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
 ];
 const ALL_BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPolicyEntry[] = [
   ...BRIEFING_SEALED_CLOSED_POLICIES,

@@ -371,6 +371,7 @@ export const vi = {
     settingsQuotes: 'Báo giá',
     settingsAccounting: 'Kế toán và thuế',
     settingsConnections: 'Kết nối',
+    settingsIntegrations: 'Trung tâm tích hợp',
     settingsNotifications: 'Thông báo của tôi',
     settingsSecurity: 'Tài khoản của tôi',
     settingsData: 'Dữ liệu và xóa tổ chức',
@@ -23201,6 +23202,127 @@ export const vi = {
     title: 'Tích hợp',
     lead: 'Kết nối {brand} với ngân hàng và đơn vị phát hành hóa đơn của công ty.',
   },
+  integrationsHub: {
+    title: 'Trung tâm tích hợp',
+    subtitle: 'Khám phá, kết nối và quản lý toàn bộ ứng dụng tích hợp của tổ chức tại một nơi.',
+    settingsCardHint: 'Xem trạng thái kết nối toàn bộ ứng dụng tích hợp (Zalo, lịch, quảng cáo, sàn TMĐT, ngân hàng, GitHub, MCP) tại một nơi.',
+    settingsCardHintCloud: 'Xem trạng thái kết nối toàn bộ ứng dụng (Zalo, lịch, quảng cáo, sàn TMĐT, ngân hàng, GitHub, MCP) và DOS Claw Connectors.',
+    openHub: 'Mở trung tâm tích hợp',
+    backToConnections: 'Về Kết nối',
+    nativeHeading: 'Tích hợp gốc trên {brand}',
+    searchPlaceholder: 'Tìm kiếm tích hợp...',
+    categoryFilterLabel: 'Lọc theo danh mục tích hợp',
+    noMatches: 'Không tìm thấy tích hợp phù hợp với từ khóa này.',
+    summary: {
+      connected: 'Đang kết nối {count}/{total} nhóm tích hợp',
+    },
+    categories: {
+      all: 'Tất cả',
+      communication: 'Liên lạc',
+      calendar_meetings: 'Lịch & Cuộc họp',
+      social_ads: 'Mạng xã hội & Quảng cáo',
+      commerce: 'Thương mại điện tử',
+      finance_payments: 'Tài chính & Thanh toán',
+      developer: 'Lập trình viên',
+      ai_mcp: 'AI & MCP',
+    },
+    status: {
+      connected: 'Đã kết nối',
+      connectedCount: 'Đã kết nối ({count})',
+      disconnected: 'Chưa kết nối',
+      expired: 'Hết hạn',
+      error: 'Lỗi kết nối',
+      configure: 'Cấu hình trong ứng dụng',
+      unknown: 'Chưa xác định',
+      moduleOff: 'Chưa bật ứng dụng',
+    },
+    actions: {
+      connect: 'Kết nối',
+      manage: 'Cấu hình',
+      enableApp: 'Bật ứng dụng',
+      adminOnly: 'Dành cho quản trị viên',
+    },
+    items: {
+      messagingChannels: {
+        name: 'Zalo OA, Messenger & Nhắn tin',
+        description: 'Kết nối Zalo OA/ZNS, Facebook Messenger, Telegram và WhatsApp vào Hộp thư chung.',
+      },
+      emailWebhooks: {
+        name: 'Email gửi đi & Webhooks',
+        description: 'Cấu hình webhook theo dõi trạng thái gửi, mở và phản hồi Email của tổ chức.',
+      },
+      externalCalendars: {
+        name: 'Google Calendar, Outlook & CalDAV',
+        description: 'Đồng bộ lịch rảnh/bận hai chiều và tự động ghi lịch hẹn khách hàng.',
+      },
+      meetingPlatforms: {
+        name: 'Google Meet, Zoom & Teams',
+        description: 'Tự động nhập bản ghi âm cuộc họp để tóm tắt biên bản và việc cần làm.',
+      },
+      socialChannels: {
+        name: 'Kênh Mạng xã hội',
+        description: 'Kết nối Facebook, Instagram, TikTok, Threads, Bluesky và WordPress để lên lịch đăng bài.',
+      },
+      adsAccounts: {
+        name: 'Tài khoản Quảng cáo',
+        description: 'Theo dõi chi tiêu và hiệu quả quảng cáo Meta Ads, Google Ads, TikTok Ads.',
+      },
+      marketplaces: {
+        name: 'Sàn TMĐT (Shopee, TikTok Shop, Lazada)',
+        description: 'Đối soát đơn hàng, phí sàn và doanh thu thương mại điện tử vào sổ sách.',
+      },
+      bankFeeds: {
+        name: 'Ngân hàng & VietQR (Tingee, SePay)',
+        description: 'Nhận sao kê giao dịch tự động và đối chiếu công nợ theo thời gian thực.',
+      },
+      einvoice: {
+        name: 'Hóa đơn điện tử',
+        description: 'Kết nối nhà cung cấp hóa đơn điện tử để phát hành và lưu trữ chứng từ.',
+      },
+      misaAmis: {
+        name: 'MISA AMIS Kế toán',
+        description: 'Đồng bộ danh mục và đẩy chứng từ kế toán sang MISA AMIS.',
+      },
+      esignCa: {
+        name: 'Chữ ký số & Ludy eSign',
+        description: 'Cấu hình chứng thư số CA, con dấu công ty và quy tắc ký hợp đồng.',
+      },
+      projectsGit: {
+        name: 'GitHub, GitLab & Bitbucket',
+        description: 'Liên kết kho mã nguồn, Pull Request và issue trực tiếp với công việc dự án.',
+      },
+      orgApiKeys: {
+        name: 'Khóa API tổ chức',
+        description: 'Tạo và quản lý khóa API có phạm vi rõ ràng để tích hợp hệ thống bên ngoài.',
+      },
+      remoteMcp: {
+        name: 'Ứng dụng AI từ xa (MCP)',
+        description: 'Kết nối Claude, ChatGPT hoặc OpenClaw vào dữ liệu tổ chức qua chuẩn MCP bảo mật.',
+      },
+      aiCoworkers: {
+        name: '{gm} & Đồng nghiệp AI',
+        description: 'Quản lý quyền, ngân sách và chế độ hoạt động của {gm} cùng các đồng nghiệp AI.',
+      },
+    },
+    bridge: {
+      title: 'DOS Claw Connectors',
+      lead: 'Kết nối một chạm các dịch vụ (Google Workspace, Slack, Lark, Meta, HubSpot, MISA...) qua Agent Gateway cho {gm}.',
+      cloudBadge: 'Ludy Cloud',
+      aiGovernanceNote: 'Thao tác của {gm} qua connectors đi qua bộ đếm ngân sách AI và hàng đợi duyệt; phần lõi {brand} vẫn chạy khi tắt AI.',
+      vyInactiveNote: '{gm} đang tạm ngưng hoặc chưa kích hoạt. Bạn vẫn có thể ngắt kết nối cũ, nhưng cần bật {gm} để kết nối mới.',
+      adminOnly: 'Chỉ Chủ sở hữu hoặc Quản trị viên tổ chức mới có thể kết nối hoặc ngắt kết nối DOS Claw Connectors.',
+      loading: 'Đang tải danh sách DOS Claw Connectors...',
+      retry: 'Thử lại',
+      empty: 'Chưa có connector nào khả dụng trên cổng Agent Gateway cho tổ chức này.',
+      accountLabel: 'Tài khoản: {account}',
+      connect: 'Kết nối (OAuth)',
+      reconnect: 'Kết nối lại',
+      disconnect: 'Ngắt kết nối',
+      disconnectTitle: 'Ngắt kết nối {name}?',
+      disconnectDescription: '{gm} sẽ không còn truy cập được dữ liệu từ connector này cho tới khi quản trị viên kết nối lại.',
+      invalidAuthUrl: 'Cổng kết nối trả về địa chỉ xác thực không hợp lệ. Hãy thử lại sau.',
+    },
+  },
   einvoiceConnections: {
     title: 'Hóa đơn điện tử: nhà cung cấp của bạn',
     intro: 'Kết nối nhà cung cấp hóa đơn điện tử ({brand} không tự tạo ký hiệu).',
@@ -31057,6 +31179,30 @@ export const vi = {
     oauthDisabledHint: 'Hãy nhờ quản trị hệ thống bật máy chủ xác thực OAuth 2.1 để kết nối với phần mềm kế toán bên ngoài.',
     copyDiscoveryUrl: 'Sao chép địa chỉ kết nối',
     copied: 'Đã sao chép',
+  },
+  accountingPartnerDiscovery: {
+    badge: 'Đối tác tùy chọn',
+    reviewPartners: 'Xem đối tác',
+    dismiss: 'Ẩn',
+    dismissLabel: 'Ẩn gợi ý đối tác kế toán',
+    oauthSafetyNote: 'Cấp quyền OAuth 2.1 một chạm và thu hồi ngay trong Cài đặt.',
+    featuredSingle: 'Đối tác gợi ý: {name}',
+    featuredWithMore: 'Đối tác gợi ý: {name} (+{otherCount, number} đối tác khác)',
+    availableCount: 'Hiện có {count, number} đối tác kế toán khả dụng',
+    touchpoints: {
+      setup: {
+        title: 'Cần đối tác kế toán đồng hành thiết lập sổ sách?',
+        body: 'Kết nối với đối tác kế toán bên ngoài để rà soát hệ thống tài khoản và sổ sách định kỳ mà không cần chia sẻ mật khẩu.',
+      },
+      monthEnd: {
+        title: 'Cần đối tác kế toán hỗ trợ khóa sổ cuối tháng?',
+        body: 'Cấp quyền OAuth 2.1 theo phạm vi và thời hạn rõ ràng để kế toán dịch vụ rà soát sổ sách và hỗ trợ khóa sổ.',
+      },
+      dossier: {
+        title: 'Cần đối tác kế toán rà soát hồ sơ quyết toán thuế?',
+        body: 'Chia sẻ quyền chỉ đọc bộ hồ sơ 5 thư mục và bảng đối chiếu số dư với đối tác kế toán đã xác minh.',
+      },
+    },
   },
   // Settings "Ứng dụng & Phân hệ" (ADR-0053, #3312): toggle switchable modules grouped by parent App.
   orgApps: {
@@ -49630,6 +49776,11 @@ export const vi = {
       },
     },
     kernel: {
+      external_connector: {
+        preflight: 'Kiểm tra quyền quản lý kết nối đồng nghiệp AI',
+        connect_start: 'Bắt đầu kết nối connector đồng nghiệp AI',
+        disconnect: 'Ngắt kết nối connector đồng nghiệp AI',
+      },
       api_key: {
         create: 'Tạo khóa API thống nhất của tổ chức',
         list: 'Xem danh sách khóa API của tổ chức',
