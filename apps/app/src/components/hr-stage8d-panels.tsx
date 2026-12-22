@@ -35,6 +35,11 @@ import { cn } from '@ludy/ui/lib/utils';
 import { StepUpPrompt } from './two-factor.tsx';
 import { Empty, ErrorText, LoadError, TableSkeleton } from './ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
+import {
+  normalizeHrCurrencyInput,
+  sanitizeHrMoneyInput,
+  useHrCurrency,
+} from '../lib/hr-currency.ts';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
@@ -95,6 +100,7 @@ export function HrOffboardingPanel({
   const t = useTranslations('hrStage8d.offboarding');
   const ta = useTranslations('hrEmployees.assets');
   const f = useFormat();
+  const orgCurrency = useHrCurrency();
   const { locale } = useLocaleSetting();
   const lang = locale === 'en' ? 'en' : 'vi';
 
@@ -158,13 +164,16 @@ export function HrOffboardingPanel({
     onSuccess: () => void refresh(),
   });
 
+  const parsedNewAmount =
+    newAmount.trim() === '' ? '' : normalizeHrCurrencyInput(newAmount, orgCurrency, locale, 2);
+
   const addTaskMut = useMutation({
     mutationFn: () =>
       client.hr.offboarding.addTask({
         employeeId,
         title: newTitle.trim(),
         category: newCategory,
-        settlementAmount: newAmount.trim() ? newAmount.trim() : null,
+        settlementAmount: parsedNewAmount || null,
         dueOn: newDueOn || null,
         note: newNote.trim() || null,
       }),
@@ -268,7 +277,8 @@ export function HrOffboardingPanel({
     },
   });
 
-  const amountValid = newAmount.trim() === '' || HR_OFFBOARDING_AMOUNT_RE.test(newAmount.trim());
+  const amountValid =
+    newAmount.trim() === '' || (parsedNewAmount !== '' && HR_OFFBOARDING_AMOUNT_RE.test(parsedNewAmount));
   const canAddTask = newTitle.trim().length > 0 && amountValid && !addTaskMut.isPending;
 
   const handleAddTask = (ev: FormEvent) => {
@@ -344,7 +354,7 @@ export function HrOffboardingPanel({
             <div>
               <div className="text-xs text-muted-foreground">{t('settlementLeaveLabel')}</div>
               <div className="mt-0.5 text-sm font-semibold tabular-nums text-foreground">
-                {f.money(view.settlement.estimatedLeavePayoutAmount, 'VND')}
+                {f.money(view.settlement.estimatedLeavePayoutAmount)}
               </div>
               <div className="text-xs text-subtle-foreground">
                 {t('unusedLeaveMeta', { days: view.settlement.unusedLeaveDays })}
@@ -353,7 +363,7 @@ export function HrOffboardingPanel({
             <div>
               <div className="text-xs text-muted-foreground">{t('settlementSeveranceLabel')}</div>
               <div className="mt-0.5 text-sm font-semibold tabular-nums text-foreground">
-                {f.money(view.settlement.severanceAmount, 'VND')}
+                {f.money(view.settlement.severanceAmount)}
               </div>
               <div className="text-xs text-subtle-foreground">{t('statutoryPreviewHint')}</div>
             </div>
@@ -363,7 +373,7 @@ export function HrOffboardingPanel({
                 className="mt-0.5 text-sm font-semibold tabular-nums text-foreground"
                 data-testid="hr-offboarding-settlement-total"
               >
-                {f.money(view.settlement.totalEstimatedSettlementAmount, 'VND')}
+                {f.money(view.settlement.totalEstimatedSettlementAmount)}
               </div>
               <div className="text-xs text-subtle-foreground">
                 {t('asOfDateMeta', { date: view.settlement.asOfDate })}
@@ -441,7 +451,7 @@ export function HrOffboardingPanel({
               >
                 {t('blockerAdvances', {
                   count: f.number(view.preExitReadiness.openSalaryAdvancesCount),
-                  amount: f.money(view.preExitReadiness.openSalaryAdvanceAmount, 'VND'),
+                  amount: f.money(view.preExitReadiness.openSalaryAdvanceAmount),
                 })}
               </Badge>
             </div>
@@ -499,7 +509,7 @@ export function HrOffboardingPanel({
               >
                 {t('syncSettlementDone', {
                   month: syncSettlementResult.month,
-                  amount: f.money(syncSettlementResult.syncedTotalAmount, 'VND'),
+                  amount: f.money(syncSettlementResult.syncedTotalAmount),
                 })}
               </Badge>
             )}
@@ -547,7 +557,7 @@ export function HrOffboardingPanel({
                 <Badge variant="success" data-testid="hr-offboarding-settle-leave-done">
                   {t('settleLeaveDone', {
                     days: settledLeaveResult.payoutDays,
-                    amount: f.money(settledLeaveResult.payoutAmount, 'VND'),
+                    amount: f.money(settledLeaveResult.payoutAmount),
                     month: settledLeaveResult.adjustmentMonth,
                   })}
                 </Badge>
@@ -650,7 +660,7 @@ export function HrOffboardingPanel({
                       )}
                       {task.settlementAmount && (
                         <span className="tabular-nums">
-                          {t('taskAmountMeta', { amount: f.money(task.settlementAmount, 'VND') })}
+                          {t('taskAmountMeta', { amount: f.money(task.settlementAmount) })}
                         </span>
                       )}
                       {task.dueOn && <span>{t('dueOnMeta', { date: task.dueOn })}</span>}
@@ -736,14 +746,15 @@ export function HrOffboardingPanel({
                 </NativeSelect>
               </div>
               <div className="space-y-1">
-                <Label htmlFor={`offb-amt-${employeeId}`}>{t('taskAmountLabel')}</Label>
+                <Label htmlFor={`offb-amt-${employeeId}`}>{t('taskAmountLabel', { currency: orgCurrency })}</Label>
                 <Input
                   id={`offb-amt-${employeeId}`}
                   className={PHONE_TARGET}
                   inputMode="decimal"
                   placeholder="0"
                   value={newAmount}
-                  onChange={(ev) => setNewAmount(ev.target.value)}
+                  aria-invalid={!amountValid || undefined}
+                  onChange={(ev) => setNewAmount(sanitizeHrMoneyInput(ev.target.value))}
                 />
               </div>
             </div>

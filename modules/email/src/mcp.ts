@@ -30,6 +30,7 @@ import {
   EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE,
   EMAIL_BEHAVIOUR_PRESETS,
   EMAIL_CAMPAIGN_STATUSES,
+  EMAIL_SEQUENCE_TRIGGER_KINDS,
   ENGAGE_WAKE_ROWS_MAX,
   plainLine,
   plainText,
@@ -98,6 +99,10 @@ export const zMcpEmailSequencesInput = z.strictObject({
     .enum(MCP_EMAIL_SEQUENCE_STATUSES)
     .optional()
     .describe('Only drip sequences in this state: draft, pending_approval, active, paused or archived. Leave out for all.'),
+  triggerKind: z
+    .enum(EMAIL_SEQUENCE_TRIGGER_KINDS)
+    .optional()
+    .describe('Only drip sequences with this trigger kind: topic_subscribed, tag_added, deal_won, deal_lost or manual_api. Leave out for all.'),
   limit: z
     .number()
     .int()
@@ -759,6 +764,7 @@ export const mcpEmailSequences = defineQuery({
       .select(sql<string>`pg_catalog.count(*)::text`.as('cnt'))
       .where('org_id', '=', ctx.orgId);
     if (input.status) countQ = countQ.where('status', '=', input.status);
+    if (input.triggerKind) countQ = countQ.where('trigger_kind', '=', input.triggerKind);
     const total = Number((await countQ.executeTakeFirst())?.cnt ?? '0');
 
     const { rows } = await sql<{
@@ -791,6 +797,7 @@ export const mcpEmailSequences = defineQuery({
       FROM ludy_email.sequence s
       WHERE s.org_id = ${ctx.orgId}::uuid
         AND (${input.status ?? null}::text IS NULL OR s.status = ${input.status ?? null}::text)
+        AND (${input.triggerKind ?? null}::text IS NULL OR s.trigger_kind = ${input.triggerKind ?? null}::text)
       ORDER BY s.updated_at DESC, s.id DESC
       LIMIT ${input.limit}
     `.execute(ctx.trx);

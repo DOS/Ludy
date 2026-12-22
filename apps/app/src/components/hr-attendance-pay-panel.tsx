@@ -27,6 +27,14 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { DataTable, Empty, ErrorText, LoadError, Notice, TableSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import {
+  formatHrCanonicalForLocale,
+  hrCurrencyMinorUnits,
+  normalizeHrCurrencyInput,
+  sanitizeHrMoneyInput,
+  useHrCurrency,
+  useHrCurrencyDefault,
+} from '../lib/hr-currency.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
@@ -58,13 +66,19 @@ export function buildDeterministicAttendancePayPanelBrief(
   preview: HrAttendancePayPreviewResult,
   locale: 'vi' | 'en',
   formatMoney: (value: string, currency?: string) => string,
+  currency?: string,
 ): HrAttendancePayBriefView {
   const { totals, month, rows } = preview;
   const isVi = locale === 'vi';
 
-  const summary = isVi
-    ? `Kỳ lương ${month}: ${totals.qualifiedCount}/${totals.employeeCount} nhân sự đủ điều kiện thưởng Chuyên cần (${formatMoney(totals.computedAttendanceBonusTotal, 'VND')}), ${totals.nearMissCount} nhân sự sát ngưỡng, ${totals.mealPitCapExceededCount} nhân sự vượt trần miễn thuế ăn trưa 1.200.000 đ/tháng.`
-    : `Payroll ${month}: ${totals.qualifiedCount}/${totals.employeeCount} employees qualify for attendance bonus (${formatMoney(totals.computedAttendanceBonusTotal, 'VND')}), ${totals.nearMissCount} near-miss, and ${totals.mealPitCapExceededCount} exceeded the 1,200,000 VND/month meal PIT-exempt cap.`;
+  const isGlobalCurrency = currency !== undefined && currency !== 'VND';
+  const summary = isGlobalCurrency
+    ? isVi
+      ? `Kỳ lương ${month}: ${totals.qualifiedCount}/${totals.employeeCount} nhân sự đủ điều kiện thưởng Chuyên cần (${formatMoney(totals.computedAttendanceBonusTotal, currency)}), ${totals.nearMissCount} nhân sự sát ngưỡng.`
+      : `Payroll ${month}: ${totals.qualifiedCount}/${totals.employeeCount} employees qualify for attendance bonus (${formatMoney(totals.computedAttendanceBonusTotal, currency)}), ${totals.nearMissCount} near-miss.`
+    : isVi
+      ? `Kỳ lương ${month}: ${totals.qualifiedCount}/${totals.employeeCount} nhân sự đủ điều kiện thưởng Chuyên cần (${formatMoney(totals.computedAttendanceBonusTotal, currency)}), ${totals.nearMissCount} nhân sự sát ngưỡng, ${totals.mealPitCapExceededCount} nhân sự vượt trần miễn thuế ăn trưa 1.200.000 đ/tháng.`
+      : `Payroll ${month}: ${totals.qualifiedCount}/${totals.employeeCount} employees qualify for attendance bonus (${formatMoney(totals.computedAttendanceBonusTotal, currency)}), ${totals.nearMissCount} near-miss, and ${totals.mealPitCapExceededCount} exceeded the 1,200,000 VND/month meal PIT-exempt cap.`;
 
   const highlights: string[] = [];
   for (const check of preview.deterministicChecks) {
@@ -149,6 +163,7 @@ export interface HrAttendancePayPanelProps {
   legalEntityId?: string | undefined;
   month?: string | undefined;
   draft?: boolean | undefined;
+  currency?: string | undefined;
   onSynced?: (() => void | Promise<void>) | undefined;
   policiesOverride?: readonly HrAttendanceBonusPolicyView[] | undefined;
   previewOverride?: HrAttendancePayPreviewResult | null | undefined;
@@ -162,6 +177,7 @@ export function HrAttendancePayPanel({
   legalEntityId,
   month,
   draft,
+  currency: runCurrency,
   onSynced,
   policiesOverride,
   previewOverride,
@@ -170,13 +186,17 @@ export function HrAttendancePayPanel({
   lyBriefOverride,
 }: HrAttendancePayPanelProps) {
   const t = useTranslations('hrPayroll.attendancePay');
+  const tPayroll = useTranslations('hrPayroll');
   const f = useFormat();
+  const orgCurrency = useHrCurrency();
   const locale = useLocale() === 'en' ? 'en' : 'vi';
 
   const [showArchived, setShowArchived] = useState(false);
   const [editingPolicyId, setEditingPolicyId] = useState<string | null>(null);
   const [name, setName] = useState('');
-  const [bonusAmount, setBonusAmount] = useState('500000');
+  const [bonusAmount, setBonusAmount, resetBonusAmount] = useHrCurrencyDefault((c) =>
+    c === 'VND' ? '500000' : '',
+  );
   const [maxLateCount, setMaxLateCount] = useState('0');
   const [maxEarlyLeaveCount, setMaxEarlyLeaveCount] = useState('0');
   const [maxUnpaidLeaveDays, setMaxUnpaidLeaveDays] = useState('0');
@@ -255,7 +275,7 @@ export function HrAttendancePayPanel({
   const resetPolicyForm = () => {
     setEditingPolicyId(null);
     setName('');
-    setBonusAmount('500000');
+    resetBonusAmount();
     setMaxLateCount('0');
     setMaxEarlyLeaveCount('0');
     setMaxUnpaidLeaveDays('0');
@@ -268,7 +288,7 @@ export function HrAttendancePayPanel({
   const beginEditPolicy = (policy: HrAttendanceBonusPolicyView) => {
     setEditingPolicyId(policy.id);
     setName(policy.name);
-    setBonusAmount(policy.bonusAmount);
+    setBonusAmount(formatHrCanonicalForLocale(policy.bonusAmount, locale));
     setMaxLateCount(String(policy.maxLateCount));
     setMaxEarlyLeaveCount(String(policy.maxEarlyLeaveCount));
     setMaxUnpaidLeaveDays(policy.maxUnpaidLeaveDays);
@@ -277,6 +297,15 @@ export function HrAttendancePayPanel({
     setWorkLocationId(policy.workLocationId ?? '');
     setDepartmentId(policy.departmentId ?? '');
   };
+
+  const maxBonusDecimals = Math.min(hrCurrencyMinorUnits(orgCurrency), 2);
+  const normalizedBonusAmount = normalizeHrCurrencyInput(
+    bonusAmount,
+    orgCurrency,
+    locale,
+    maxBonusDecimals,
+  );
+  const bonusAmountInvalid = bonusAmount.trim() !== '' && normalizedBonusAmount === '';
 
   const savePolicyMut = useMutation({
     mutationFn: () => {
@@ -288,7 +317,7 @@ export function HrAttendancePayPanel({
         return client.hr.payroll.attendanceBonusPolicies.update({
           policyId: editingPolicyId,
           name: name.trim(),
-          bonusAmount,
+          bonusAmount: normalizedBonusAmount,
           maxLateCount: Number.parseInt(maxLateCount, 10),
           maxEarlyLeaveCount: Number.parseInt(maxEarlyLeaveCount, 10),
           maxUnpaidLeaveDays,
@@ -301,7 +330,7 @@ export function HrAttendancePayPanel({
       return client.hr.payroll.attendanceBonusPolicies.create({
         ...(legalEntityId ? { legalEntityId } : {}),
         name: name.trim(),
-        bonusAmount,
+        bonusAmount: normalizedBonusAmount,
         maxLateCount: Number.parseInt(maxLateCount, 10),
         maxEarlyLeaveCount: Number.parseInt(maxEarlyLeaveCount, 10),
         maxUnpaidLeaveDays,
@@ -352,7 +381,8 @@ export function HrAttendancePayPanel({
 
   const canSavePolicy =
     name.trim().length > 0 &&
-    amountOk(bonusAmount) &&
+    normalizedBonusAmount !== '' &&
+    amountOk(normalizedBonusAmount) &&
     countWithin31Ok(maxLateCount) &&
     countWithin31Ok(maxEarlyLeaveCount) &&
     dayWithin31Ok(maxUnpaidLeaveDays) &&
@@ -366,7 +396,9 @@ export function HrAttendancePayPanel({
 
   const handleGenerateBrief = () => {
     if (!preview) return;
-    setLyBrief(buildDeterministicAttendancePayPanelBrief(preview, locale, f.money));
+    setLyBrief(
+      buildDeterministicAttendancePayPanelBrief(preview, locale, f.money, runCurrency ?? orgCurrency),
+    );
   };
 
   const formatScope = (policy: HrAttendanceBonusPolicyView): string => {
@@ -436,15 +468,30 @@ export function HrAttendancePayPanel({
             </div>
 
             <div className="space-y-1">
-              <Label htmlFor="hr-att-pol-amount">{t('policyBonusAmount')}</Label>
+              <Label htmlFor="hr-att-pol-amount">{t('policyBonusAmount', { currency: orgCurrency })}</Label>
               <Input
                 id="hr-att-pol-amount"
                 className={PHONE_TARGET}
                 inputMode="decimal"
                 value={bonusAmount}
-                onChange={(e) => setBonusAmount(normalizeNumeric(e.target.value))}
+                aria-invalid={bonusAmountInvalid || undefined}
+                aria-describedby={bonusAmountInvalid ? 'hr-att-pol-amount-err' : undefined}
+                onChange={(e) => setBonusAmount(sanitizeHrMoneyInput(e.target.value))}
                 data-testid="hr-attendance-policy-amount"
               />
+              {bonusAmountInvalid && (
+                <p
+                  id="hr-att-pol-amount-err"
+                  role="alert"
+                  className="text-xs text-destructive"
+                  data-testid="hr-attendance-policy-amount-error"
+                >
+                  {tPayroll('globalDeductionRules.validation.flatAmount', {
+                    currency: orgCurrency,
+                    decimals: String(maxBonusDecimals),
+                  })}
+                </p>
+              )}
             </div>
 
             <div className="space-y-1">
@@ -600,7 +647,7 @@ export function HrAttendancePayPanel({
                   {formatScope(pol)}
                 </TableCell>
                 <TableCell data-label={t('colPolicyAmount')} className={NUM}>
-                  {f.money(pol.bonusAmount, 'VND')}
+                  {f.money(pol.bonusAmount)}
                 </TableCell>
                 <TableCell data-label={t('colPolicyRules')} className="text-xs text-muted-foreground">
                   <div className="flex flex-wrap gap-1.5">
@@ -787,12 +834,12 @@ export function HrAttendancePayPanel({
                 <StatCard
                   density="compact"
                   label={t('kpiAttendanceBonusTotal')}
-                  value={f.money(preview.totals.computedAttendanceBonusTotal, 'VND')}
+                  value={f.money(preview.totals.computedAttendanceBonusTotal, runCurrency)}
                 />
                 <StatCard
                   density="compact"
                   label={t('kpiPerDayAllowanceTotal')}
-                  value={f.money(preview.totals.computedPerDayAllowanceTotal, 'VND')}
+                  value={f.money(preview.totals.computedPerDayAllowanceTotal, runCurrency)}
                   hint={t('kpiMealPitCapHint', { count: String(preview.totals.mealPitCapExceededCount) })}
                 />
                 <StatCard
@@ -868,10 +915,10 @@ export function HrAttendancePayPanel({
                           </div>
                         </TableCell>
                         <TableCell data-label={t('colAttendanceBonus')} className={NUM}>
-                          <div className="font-medium">{f.money(row.computedAttendanceBonus, 'VND')}</div>
+                          <div className="font-medium">{f.money(row.computedAttendanceBonus, runCurrency)}</div>
                           {!money(row.attendanceBonusDiff).isZero() && (
                             <div className="text-xs text-muted-foreground">
-                              {t('diffLabel', { amount: f.money(row.attendanceBonusDiff, 'VND') })}
+                              {t('diffLabel', { amount: f.money(row.attendanceBonusDiff, runCurrency) })}
                             </div>
                           )}
                           {row.attendanceBonusManualOverride && (
@@ -881,12 +928,12 @@ export function HrAttendancePayPanel({
                           )}
                         </TableCell>
                         <TableCell data-label={t('colPerDayAllowances')} className={NUM}>
-                          <div className="font-medium">{f.money(row.computedPerDayAllowanceTotal, 'VND')}</div>
+                          <div className="font-medium">{f.money(row.computedPerDayAllowanceTotal, runCurrency)}</div>
                           {money(row.computedPerDayTaxableTotal).greaterThan(0) && (
                             <div className="text-xs text-muted-foreground">
                               {t('taxSplitCompact', {
-                                exempt: f.money(row.computedPerDayTaxExemptTotal, 'VND'),
-                                taxable: f.money(row.computedPerDayTaxableTotal, 'VND'),
+                                exempt: f.money(row.computedPerDayTaxExemptTotal, runCurrency),
+                                taxable: f.money(row.computedPerDayTaxableTotal, runCurrency),
                               })}
                             </div>
                           )}

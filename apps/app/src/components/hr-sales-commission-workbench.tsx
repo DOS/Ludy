@@ -49,6 +49,7 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { DataTable, Empty, ErrorText, LoadError, MoneyText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { useHrCurrency } from '../lib/hr-currency.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
@@ -465,8 +466,14 @@ function tierToDraftRow(tier: HrCommissionTier): TierDraftRow {
   return { min: tier.minAttainmentPct, max: tier.maxAttainmentPct ?? '', ratePct: tier.ratePct };
 }
 
-function defaultTiersForPresetKind(kind: HrCommissionPresetKindValue): TierDraftRow[] {
+function defaultTiersForPresetKind(
+  kind: HrCommissionPresetKindValue,
+  currency = 'VND',
+): TierDraftRow[] {
   if (kind === 'progressive_tiers') {
+    if (currency !== 'VND') {
+      return [{ min: '0', max: '', ratePct: '2' }];
+    }
     return [
       { min: '0', max: '100000000', ratePct: '2' },
       { min: '100000000', max: '300000000', ratePct: '3.5' },
@@ -605,6 +612,8 @@ export function HrSalesCommissionWorkbench({
 }: HrSalesCommissionWorkbenchProps = {}) {
   const t = useTranslations('hrEmployees.stage39cCommissions');
   const f = useFormat();
+  const commOrgCurrency = useHrCurrency();
+  const isVndOrg = commOrgCurrency === 'VND';
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const isAdmin = mode === 'admin';
 
@@ -1556,7 +1565,7 @@ export function HrSalesCommissionWorkbench({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {isAdmin && (
+          {isAdmin && isVndOrg && (
             <>
               <Button
                 type="button"
@@ -1606,20 +1615,32 @@ export function HrSalesCommissionWorkbench({
               </Button>
             </>
           )}
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className={PHONE_TARGET}
-            loading={lyBriefMut.isPending}
-            disabled={lyBriefMut.isPending}
-            onClick={() => lyBriefMut.mutate()}
-            data-testid="hr-commission-ly-brief-btn"
-          >
-            {t('lyBriefBtn')}
-          </Button>
+          {isVndOrg && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={PHONE_TARGET}
+              loading={lyBriefMut.isPending}
+              disabled={lyBriefMut.isPending}
+              onClick={() => lyBriefMut.mutate()}
+              data-testid="hr-commission-ly-brief-btn"
+            >
+              {t('lyBriefBtn')}
+            </Button>
+          )}
         </div>
       </div>
+
+      {!isVndOrg && (
+        <div
+          role="status"
+          className="rounded-md border border-warning/40 bg-warning/10 p-3 text-xs text-foreground"
+          data-testid="hr-commission-vnd-only-notice"
+        >
+          {t('vndOnlyNotice', { currency: commOrgCurrency })}
+        </div>
+      )}
 
       {/* Filters Row */}
       <div className="flex flex-wrap items-end gap-3 rounded-lg border border-border bg-muted/20 p-3">
@@ -1743,8 +1764,8 @@ export function HrSalesCommissionWorkbench({
         )}
       </div>
 
-      {/* CRM + Finance 131 Attribution Bar (Owner/Admin only) */}
-      {isAdmin && (
+      {/* CRM + Finance 131 Attribution Bar (Owner/Admin only, VND-only engine) */}
+      {isAdmin && isVndOrg && (
         <div
           className="flex flex-wrap items-end justify-between gap-3 rounded-lg border border-border bg-muted/10 p-3"
           data-testid="hr-commission-attribution-bar"
@@ -2162,7 +2183,7 @@ export function HrSalesCommissionWorkbench({
                           ? []
                           : cur.presetKind === nextKind && cur.tiers.length > 0
                             ? cur.tiers
-                            : defaultTiersForPresetKind(nextKind),
+                            : defaultTiersForPresetKind(nextKind, 'VND'),
                     }));
                   }}
                   data-testid="hr-commission-plan-kind-select"
@@ -2626,7 +2647,7 @@ export function HrSalesCommissionWorkbench({
               <>
                 <div className="space-y-1">
                   <Label htmlFor="hr-comm-manual-gross" className="text-xs">
-                    {t('manualGrossRevenueLabel')}
+                    {t('manualGrossRevenueLabel', { currency: 'VND' })}
                   </Label>
                   <Input
                     id="hr-comm-manual-gross"
@@ -2718,7 +2739,7 @@ export function HrSalesCommissionWorkbench({
             {manualLineKind === 'adjustment' && (
               <div className="space-y-1">
                 <Label htmlFor="hr-comm-manual-amount" className="text-xs">
-                  {t('manualAdjustmentAmountLabel')}
+                  {t('manualAdjustmentAmountLabel', { currency: 'VND' })}
                 </Label>
                 <Input
                   id="hr-comm-manual-amount"
@@ -3151,6 +3172,7 @@ export function HrSalesCommissionWorkbench({
                     size="sm"
                     className={PHONE_TARGET}
                     disabled={
+                      !isVndOrg ||
                       !validMonth ||
                       activePeriodLocked ||
                       isStaleListData ||
@@ -3180,6 +3202,7 @@ export function HrSalesCommissionWorkbench({
                       className={PHONE_TARGET}
                       loading={syncPayrollMut.isPending}
                       disabled={
+                        !isVndOrg ||
                         !validMonth ||
                         activePeriodLocked ||
                         hasSubEntityFilters ||

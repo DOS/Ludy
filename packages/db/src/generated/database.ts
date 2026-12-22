@@ -2126,6 +2126,7 @@ export interface EmailSequenceTable {
   utm_medium: string | null;
   utm_campaign: string | null;
   utm_content: string | null;
+  trigger_config: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_email.signup_form */

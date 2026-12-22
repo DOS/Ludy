@@ -25,6 +25,7 @@ import { Label } from '@ludy/ui/components/label';
 import { ErrorText } from './ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { client, errorMessage, getCurrentOrg } from '../lib/api.ts';
+import { useHrCurrency } from '../lib/hr-currency.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const PHONE_INPUT_TARGET = 'max-md:min-h-11';
@@ -102,6 +103,8 @@ export function HrSelfCoworkerCard({
   const tCorr = useTranslations('hrMy.attendance.corrections');
   const tProfileLetters = useTranslations('hrMy.profileLetters');
   const f = useFormat();
+  const orgCurrency = useHrCurrency();
+  const isVndOrg = orgCurrency === 'VND';
   const { locale } = useLocaleSetting();
   const params = useParams({ strict: false }) as { slug?: string } | undefined;
   const slug = params?.slug || getCurrentOrg() || '';
@@ -449,11 +452,16 @@ export function HrSelfCoworkerCard({
                       <p className="font-medium text-foreground">{t('draft.previewSalaryAdvanceTitle')}</p>
                       <div className="flex flex-wrap items-center gap-2 text-xs text-foreground">
                         <span>
-                          {t('draft.previewSalaryAdvanceMeta', {
-                            month: d.month,
-                            amount: f.money(d.amount, 'VND'),
-                            months: String(d.installmentMonths),
-                          })}
+                          {isVndOrg
+                            ? t('draft.previewSalaryAdvanceMeta', {
+                                month: d.month,
+                                amount: f.money(d.amount, 'VND'),
+                                months: String(d.installmentMonths),
+                              })
+                            : t('draft.previewSalaryAdvanceMetaNoAmount', {
+                                month: d.month,
+                                months: String(d.installmentMonths),
+                              })}
                         </span>
                         {d.advanceReasonKind === 'civic_duty' && (
                           <Badge variant="brand" data-testid="hr-my-ly-civic-duty-chip">
@@ -474,7 +482,7 @@ export function HrSelfCoworkerCard({
                           onClick={() => {
                             onApplySalaryAdvance({
                               month: d.month,
-                              amount: d.amount,
+                              amount: isVndOrg ? d.amount : '',
                               installmentMonths: d.installmentMonths,
                               advanceReasonKind: d.advanceReasonKind,
                               reason: d.reason,

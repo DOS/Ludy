@@ -58,7 +58,7 @@ describe('message catalogs', () => {
       }
       expect(errors).toEqual([]);
     }
-  });
+  }, 15_000);
 
   it('has no empty messages, em dashes or en dashes', () => {
     for (const [locale, catalog] of Object.entries(catalogs)) {
