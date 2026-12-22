@@ -249,6 +249,8 @@ const PENDING: Record<string, string> = {
     'public eSign privacy-preserving page-by-page signer engagement telemetry (#11285, Wave 37C Slice 105 Step 0b): POST JSON with 43-char 256-bit signing token in body (never URL), enforces per-IP and per-token-hash rate limits, 2048B body cap, no-store/no-referrer headers, org_app_on(org_id, sign) + billing entitlement + passcode/OTP verification -> uniform opaque 204/404, and clamps page (1..500) and dwell (100..600000 ms) via ludy_sign.public_record_page_engagement',
   '/.well-known/oauth-protected-resource/partner':
     'Accounting Partner Connect RFC 9728 protected resource metadata (#11699, ADR-0070): static JSON naming the ${PUBLIC_URL}/partner/v1 resource, issuer, and PARTNER_OFFERED_SCOPES; no tenant data, no state',
+  '/api/messenger/webhooks/:hookKey':
+    'Messenger Pillar 2 channel-scoped incoming webhook ingress (#11757): pre-body hookKey shape + Bearer/X-Ludy-Webhook-Token header check, per-IP and per-hookKey rate limits, 32 KB body cap, SHA-256 lookup via ludy_messenger.incoming_webhook_resolve checking org_app_on(messenger) + entitlement, constant-time token verification with 24h rotation grace, and validated App Card posting via ludy_messenger.incoming_webhook_post',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 

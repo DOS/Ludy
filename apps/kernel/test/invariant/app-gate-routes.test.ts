@@ -198,6 +198,8 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/public/sign/engagement': { app: 'sign', gate: 'pending', why: '#11285 Wave 37C Slice 105 pending public page engagement route (resolvePublicToken + ludy_sign.public_record_page_engagement gate org_app_on + entitlement + passcode/OTP -> opaque 204/404)' },
   // #11699 (Step 0, Refs #11267, ADR-0070): Accounting Partner Connect RFC 9728 protected resource metadata; Slice 1 moves this route from 'pending' to app: 'kernel', gate: 'kernel'.
   '/.well-known/oauth-protected-resource/partner': { app: 'finance', gate: 'pending', why: '#11699 (Step 0 pre-registration for Accounting Partner Connect RFC 9728 protected resource metadata; Slice 1 moves to app kernel / gate kernel)' },
+  // #11757 (Step 0): Messenger Pillar 2 incoming webhook ingress; Step 1 graduates from 'pending' to gate: 'sql'.
+  '/api/messenger/webhooks/:hookKey': { app: 'messenger', gate: 'pending', why: 'Pending Messenger Pillar 2 incoming webhook ingress (#11757)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that
@@ -233,10 +235,10 @@ describe('public routes against the per-org app gate (ADR-0053, slice c C2)', ()
     expect(Object.keys(CLASSES).filter((p) => !paths.has(p))).toEqual([]);
   });
 
-  it('gates every route of Social, CRM, Finance, Sign, Projects, HR and non-ticket Email in SQL or by dropping, and keeps kernel and pending classes honest', () => {
+  it('gates every route of Social, CRM, Finance, Sign, Projects, HR, Messenger and non-ticket Email in SQL or by dropping, and keeps kernel and pending classes honest', () => {
     const { pending } = publicLists();
     for (const [path, c] of Object.entries(CLASSES)) {
-      if (!pending.includes(path) && (['social', 'crm', 'notes', 'social+crm', 'social+crm+notes', 'social+crm+notes+projects', 'finance', 'sign', 'projects', 'hr'].includes(c.app) || (c.app === 'email' && path !== '/api/email/preview'))) {
+      if (!pending.includes(path) && (['social', 'crm', 'notes', 'social+crm', 'social+crm+notes', 'social+crm+notes+projects', 'finance', 'sign', 'projects', 'hr', 'messenger'].includes(c.app) || (c.app === 'email' && path !== '/api/email/preview'))) {
         expect(['sql', 'dropped'], path).toContain(c.gate);
       }
       // The kernel class belongs to the kernel app and the kernel app to the kernel class: an app's route cannot be filed as kernel.
