@@ -424,6 +424,9 @@ export const vi = {
     },
     expandAppRail: 'Mở rộng thanh ứng dụng',
     collapseAppRail: 'Thu gọn thanh ứng dụng',
+    // The words on the rail's own button; each opens the full name above, so the spoken name holds the seen one.
+    expandAppRailShort: 'Mở rộng',
+    collapseAppRailShort: 'Thu gọn',
     unreadBadge: 'Chưa đọc',
     appsLabel: 'Ứng dụng',
     appSwitcherLabel: 'Chuyển ứng dụng',

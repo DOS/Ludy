@@ -2,6 +2,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AppRail } from '../src/components/app-rail.tsx';
+import { en } from '../src/i18n/messages/en.ts';
+import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import type { InstalledApp, AppGroupId, AppId, NavItem } from '../src/lib/apps.ts';
 import type { ReactNode, AriaAttributes } from 'react';
 
@@ -149,15 +151,16 @@ describe('AppRail', () => {
     expect(html).not.toContain('aria-label="overview"');
   });
 
-  it('renders collapsed desktop state at 48px (md:w-12) with 40px icon buttons', () => {
+  it('renders the collapsed desktop rail at 72px with each name under its icon and the badge on the icon (#11755)', () => {
     mockCollapsed = true;
+    mockPathname = '/acme/tasks';
     const html = renderToStaticMarkup(
       <AppRail
         slug="acme"
         apps={mockApps}
         currentAppId={'teamwork' as AppId}
-        badges={{}}
-        appDots={{}}
+        badges={{ tasks: 2 }}
+        appDots={{ finance: true }}
         vyOpen={false}
         onOpenVy={vi.fn()}
         canUseVy={true}
@@ -166,10 +169,62 @@ describe('AppRail', () => {
     );
     expect(html).toContain('hidden');
     expect(html).toContain('md:flex');
-    expect(html).toContain('md:w-12');
-    expect(html).toContain('h-10 w-10');
+    expect(html).toContain('md:w-[72px]');
+    expect(html).not.toContain('md:w-12');
     expect(html).not.toContain('md:w-[200px]');
     expect(html).not.toContain('max-md:fixed');
+
+    for (const label of ['Vy', 'apps.teamwork', 'apps.finance', 'settings', 'expandAppRailShort']) {
+      expect(html, label).toMatch(new RegExp(`<span class="[^"]*\\btruncate\\b[^"]*\\btext-center\\b[^"]*\\btext-xs\\b[^"]*">${label}</span>`));
+    }
+    // The badge sits inside the icon box, before the name, so it cannot cover the name.
+    expect(html).toMatch(/<span class="relative flex shrink-0">(?:(?!<\/a>).)*aria-hidden="true">2<\/span><\/span><span[^>]*>apps\.teamwork<\/span>/s);
+    expect(html).toContain('aria-label="apps.teamwork (2)"');
+    expect(html).toContain('aria-label="apps.finance (unreadBadge)"');
+    expect((html.match(/aria-current="page"/g) || []).length).toBe(1);
+    // The full names stay in the tooltips.
+    expect(html).toContain('<div data-testid="tooltip-content">apps.teamwork</div>');
+    expect(html).toContain('<div data-testid="tooltip-content">expandAppRail</div>');
+  });
+
+  it('shows the short eSign name under the collapsed icon and keeps the full one as the spoken name (#11755)', () => {
+    mockCollapsed = true;
+    mockPathname = '/acme/tasks';
+    const signApps: InstalledApp[] = [{ id: 'sign' as AppId, home: '/$slug/sign/envelopes' as NavItem['to'], groups: [] }];
+    const html = renderToStaticMarkup(
+      <AppRail slug="acme" apps={signApps} currentAppId={null} badges={{}} appDots={{}} canUseVy={true} gmName="Vy" />
+    );
+    expect(html).toContain('aria-label="appNames.sign"');
+    expect(html).toContain('>apps.sign</span>');
+    expect(html).toContain('<div data-testid="tooltip-content">appNames.sign</div>');
+  });
+
+  it('lines the expanded Collapse button up with Settings and shows its label (#11755)', () => {
+    mockCollapsed = false;
+    mockPathname = '/acme/tasks';
+    const html = renderToStaticMarkup(
+      <AppRail
+        slug="acme"
+        apps={mockApps}
+        currentAppId={'teamwork' as AppId}
+        badges={{}}
+        appDots={{}}
+        canUseVy={true}
+        gmName="Vy"
+      />
+    );
+    const button = html.match(/<button[^>]*aria-label="collapseAppRail"[^>]*>.*?<\/button>/s)?.[0] ?? '';
+    const settings = html.match(/<a[^>]*data-testid="rail-settings-link"[^>]*>/)?.[0] ?? '';
+    for (const item of [button, settings]) expect(item).toContain('h-10 w-full gap-3 px-2.5');
+    expect(button).not.toContain('justify-center');
+    expect(button).toContain('<span class="truncate text-sm font-medium">collapseAppRailShort</span>');
+  });
+
+  it('keeps the visible toggle word inside its spoken name in both languages (#11755)', () => {
+    for (const { nav } of [viMessages, en]) {
+      expect(nav.expandAppRail.startsWith(nav.expandAppRailShort)).toBe(true);
+      expect(nav.collapseAppRail.startsWith(nav.collapseAppRailShort)).toBe(true);
+    }
   });
 
   it('renders drawer variant with 44px touch targets and no fixed overlay', () => {
@@ -191,6 +246,8 @@ describe('AppRail', () => {
     expect(html).toContain('w-14');
     expect(html).toContain('min-h-[44px] min-w-[44px]');
     expect(html).not.toContain('max-md:fixed');
+    expect(html).not.toContain('>apps.teamwork</span>');
+    expect(html).not.toContain('expandAppRail');
     expect(html).toContain('aria-label="apps.teamwork (2)"');
     expect(html).toMatch(/<span[^>]*aria-hidden="true"[^>]*>2<\/span>/);
   });
