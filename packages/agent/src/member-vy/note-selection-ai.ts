@@ -19,6 +19,7 @@ import { contactsIn } from './meeting-translation.ts';
 import { extractJsonObject, hasPromptTagLeak, NoteAiError, sanitizeNoteAiText, type NoteAiLanguage } from './note-ai.ts';
 import { type BoundPorts } from './ports.ts';
 import { runFeature, type FeatureOutput } from './run-feature.ts';
+import { safeNormalize } from '../mark-run-cap.ts';
 
 export const NOTE_SELECTION_AI_LIMITS = {
   maxSelectionChars: 4_000,
@@ -249,8 +250,7 @@ const ACTION_PREFIX_RE =
   /^(?:todo|action|next step|follow\s*up|send|call|check|review|prepare|update|finish|schedule|confirm|contact|can|phai|nho|gui|goi|kiem\s+tra|hoan\s+thanh|chuan\s+bi|cap\s+nhat|lien\s+he|xac\s+nhan|dat\s+lich|lam)(?:[\s:]|$)/;
 
 function foldActionPrefix(text: string): string {
-  return text
-    .normalize('NFD')
+  return safeNormalize(text, 'NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[đĐ]/g, 'd')
     .toLowerCase();

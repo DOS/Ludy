@@ -23,6 +23,8 @@ const NOT_SHOWN: Record<string, string> = {
   CONVERSATION_MERGE_INVALID: 'conversation merge',
   // Projects automation recursion depth guard (#6621) runs inside background system dispatch, never called by SPA screens.
   PROJECT_AUTOMATION_DEPTH_EXCEEDED: 'projects automation',
+  // Accounting Partner Connect Slice 1 (#11699, ADR-0070): backend-only slice; Settings -> Accounting Partner UI (Slice 3) will word this code.
+  PARTNER_GRANT_NOT_FOUND: 'accounting partner connect slice 1',
   // External OIDC org sync (#8036, ADR-0068): internal sync/webhook guard, never called directly by SPA screens.
   EXTERNAL_LINK_NOT_FOUND: 'external org sync',
   // User-actor guard on finance intake commands (#7989): SPA callers always authenticate as user actors; only system/agent actors hit this guard.

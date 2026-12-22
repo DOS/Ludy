@@ -215,8 +215,7 @@ const PENDING_TABLES = new Set<string>([
   // #8905 (TT58-1, step 1; Refs #8461): ludy_finance.micro_enterprise_profile graduated to active RLS checks in Step 1.
   // #10102 (Wave 5C-B1, Step 0 #10109 -> Slice 1; Refs #10099): ludy_finance.employee_advance, ludy_finance.expense_claim, and ludy_finance.expense_claim_line graduated to active RLS checks.
   // #10100 (Wave 5C-A1, Step 1; Refs #10099): ludy_finance.recurring_sales_invoice and ludy_finance.recurring_sales_invoice_run graduated to active RLS checks in Step 1.
-  // #11699 (Accounting Partner Connect Slice 1, ADR-0070): append-only tenant-isolated partner API access audit log. Lands before its table.
-  'ludy_finance.partner_access_audit',
+  // #11699 (Accounting Partner Connect Slice 1, graduated from Step 0 #11706, ADR-0070): ludy_finance.partner_access_audit graduated to active APPEND_ONLY RLS checks.
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing policy and append-only FIFO closing layers. Lands before their tables.
   'ludy_finance.stock_costing_policy',
   // #7042 (Optional lot and expiry tracking, Build 14d; Refs #2525): ludy_finance.stock_lot graduated to active RLS checks in Step 1.
@@ -243,8 +242,7 @@ const PENDING_TABLES = new Set<string>([
   // #10368 (Unified org API keys, graduated from Step 0 #10378): ludy_kernel.api_key graduated to active MACHINERY RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
-  // #11699 (Accounting Partner Connect Slice 1, ADR-0070): legal-entity-scoped OAuth 2.1 partner grants with optional expiry and instant revoke. Lands before its table.
-  'ludy_kernel.partner_grant',
+  // #11699 (Accounting Partner Connect Slice 1, graduated from Step 0 #11706, ADR-0070): ludy_kernel.partner_grant graduated to active RLS checks.
   // #8183 (Zalo OA share-info card, Step 1 graduated from Step 0 #8313): ludy_kernel.contact_share_consent graduated to active RLS checks.
   // #8182 (Zalo OA follower broadcast, Step 1 graduated from Step 0 #8304): ludy_kernel.zalo_broadcast, ludy_kernel.zalo_broadcast_config, and ludy_kernel.zalo_broadcast_opt_out graduated to active RLS checks.
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
@@ -274,6 +272,8 @@ const PENDING_TABLES = new Set<string>([
   // #11031 Step 0 (#10977) -> Slice 1 (Wave 36A): ludy_projects.project_work_order, project_work_order_attachment, and project_work_order_submission graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #11180 Step 0 (#11199) -> Slice 1 (Wave 36B): ludy_projects.portal_messaging_settings, portal_notification, and portal_zns_consent graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + owner/admin write + briefing_sealed_closed.
   // #11385 Step 0 (#11384) -> Slice 1 (Wave 36C): ludy_projects.project_cash_advance, project_cash_advance_settlement, project_material_issue, and project_material_return graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
+  // #11746 (Projects Wave 37A Step 0): per-project budget line table. Lands before its migration.
+  'ludy_projects.project_budget_line',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -527,6 +527,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.project_automation_proposal', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6621, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_automation_rule', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6621, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_automation_run', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6621, ADR-0066); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_budget_line', () => 'false'], // Projects Wave 37A Step 0 (#11746); per-project budget lines, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_calendar_feed', () => 'false'], // Per-project member ICS feed (#9409, ADR-0037); owner-only in user context, agent contexts read none.
   ['ludy_projects.project_cash_advance', () => 'false'], // Projects Wave 36C Step 0 (#11384 -> #11385); per-project TK 141 cash advances, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_cash_advance_settlement', () => 'false'], // Projects Wave 36C Step 0 (#11384 -> #11385); per-project cash advance receipt settlements and cash returns, read in user and system contexts only, agent contexts read none.
@@ -975,6 +976,7 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_projects.portal_document_request',
   'ludy_projects.portal_notification',
   'ludy_projects.project_automation_rule',
+  'ludy_projects.project_budget_line',
   'ludy_projects.project_cash_advance',
   'ludy_projects.project_cash_advance_settlement',
   'ludy_projects.project_change_order',
@@ -1010,6 +1012,7 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
 const PROJECT_OWNER_WRITE_TABLES = new Set<string>([
   'ludy_projects.portal_notification',
   'ludy_projects.project_automation_rule',
+  'ludy_projects.project_budget_line',
   'ludy_projects.project_cash_advance',
   'ludy_projects.project_cash_advance_settlement',
   'ludy_projects.project_change_order',
@@ -1045,6 +1048,7 @@ const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_projects.portal_document_request', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.portal_notification', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_automation_rule', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_budget_line', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_cash_advance', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_cash_advance_settlement', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_change_order', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -9396,6 +9400,32 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // Projects Wave 37A Step 0 (#11746): per-project budget line under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_budget_line': {
+    update: { set: 'name = name', blindSet: "name = 'RLS matrix budget line updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          project_id: project.id,
+          code: 'BOQ-01',
+          name: 'RLS matrix budget line',
+          category: 'materials',
+          planned_amount: '1000000.0000',
+          revised_amount: '1000000.0000',
+          currency: 'VND',
+          source_kind: 'manual',
+          alert_threshold_pct: 80,
+          status: 'active',
+          sort_order: 0,
+          created_by: o.owner,
+        },
+      };
+    },
+  },
   // Wave 23 Slice 2 (#9409, Refs #9407): per-project member revocable ICS calendar feed (SHA-256 token hash only); tenant roles update only privacy/filter preferences and revoked_at.
   'ludy_projects.project_calendar_feed': {
     update: { set: 'revoked_at = revoked_at' },
@@ -13646,6 +13676,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
                 : {}),
               ...(table === 'ludy_projects.project_work_order_submission' && 'round_no' in baseRow ? { round_no: ++freshSeqNo } : {}),
               ...(table === 'ludy_projects.portal_csat_rating' && 'target_id' in baseRow ? { target_id: randomUUID() } : {}),
+              ...(table === 'ludy_projects.project_budget_line' && 'code' in baseRow ? { code: `BOQ-${String(++freshSeqNo).padStart(2, '0')}` } : {}),
               ...(extra?.labelId ? { label_id: extra.labelId } : {}),
               ...(extra?.fieldId ? { field_id: extra.fieldId } : {}),
               ...(extra?.goalId ? { goal_id: extra.goalId } : {}),

@@ -47471,6 +47471,11 @@ export const en = {
       },
     },
     finance: {
+      partner: {
+        audit: {
+          list: 'View accounting partner access audit log',
+        },
+      },
       document_request: {
         create: 'Create document request',
         cancel: 'Cancel request',
@@ -50031,6 +50036,13 @@ export const en = {
           signals_check: 'Check which signals a wake-up already sent',
           target: 'Read the wake-up receiver of a connection',
           test: 'Send a test wake-up message to an AI app',
+        },
+      },
+      partner: {
+        grant: {
+          approve: 'Approve an accounting partner connection',
+          list: 'List connected accounting partners',
+          revoke: 'Revoke an accounting partner connection',
         },
       },
       session: {
