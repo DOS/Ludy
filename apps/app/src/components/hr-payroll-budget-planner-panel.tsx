@@ -48,7 +48,6 @@ import {
 import { DataTable, Empty, ErrorText, LoadError, MoneyText, Notice, TableSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
@@ -466,8 +465,6 @@ export function HrPayrollBudgetPlannerPanel({
   const t = useTranslations('hrPayroll.budgetPlanner');
   const f = useFormat();
   const locale = useLocale() === 'en' ? 'en' : 'vi';
-  const coworkerNames = useCoworkerNames();
-  const financeName = coworkerNames.finance;
   const uid = useId();
 
   const [startMonth, setStartMonth] = useState(
@@ -1346,14 +1343,14 @@ export function HrPayrollBudgetPlannerPanel({
               <div className="min-w-0 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <h3 className="text-sm font-semibold text-foreground">
-                    {t('ly.title', { finance: financeName })}
+                    {t('ly.title')}
                   </h3>
                   <Badge variant="outline" data-testid="hr-budget-ly-llm-zero">
                     {t('ly.deterministicBadge')}
                   </Badge>
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  {t('ly.subtitle', { finance: financeName })}
+                  {t('ly.subtitle')}
                 </p>
               </div>
               <Button
@@ -1367,7 +1364,7 @@ export function HrPayrollBudgetPlannerPanel({
               >
                 {briefMut.isPending
                   ? t('ly.generatingBriefBtn')
-                  : t('ly.generateBriefBtn', { finance: financeName })}
+                  : t('ly.generateBriefBtn')}
               </Button>
             </div>
 
@@ -1419,7 +1416,7 @@ export function HrPayrollBudgetPlannerPanel({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="text-xs font-semibold text-foreground">
-                      {t('ly.briefHeading', { finance: financeName })}
+                      {t('ly.briefHeading')}
                     </span>
                     {activeBrief.tainted && (
                       <Badge variant="proposal" data-testid="hr-budget-ly-tainted-badge">

@@ -470,7 +470,7 @@ export function HrHireSimulatorDrawer({
             {simulateMut.error && <ErrorText>{errorMessage(simulateMut.error)}</ErrorText>}
           </form>
 
-          {activeResult && sim && (
+          {result && sim && (
             <div className="space-y-3 border-t border-border pt-4" data-testid="hr-hire-sim-result">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold text-foreground">{t('resultTitle')}</h3>
@@ -578,7 +578,7 @@ export function HrHireSimulatorDrawer({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-medium text-foreground">{t('runwayTitle')}</span>
                   <Badge variant="outline" data-testid="hr-hire-sim-cash-source">
-                    {t(`cashSources.${activeResult.cashReserveSource}`)}
+                    {t(`cashSources.${result.cashReserveSource}`)}
                   </Badge>
                 </div>
                 {sim.runwayMonthsBefore !== null && sim.runwayMonthsAfter !== null ? (
