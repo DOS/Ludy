@@ -201,19 +201,22 @@ export function PortalNotificationComposeDialog({
   }, [pendingNotification, activeTarget, projectName, portalLabel, locale]);
 
   const defaultEmailHash = useMemo(() => {
-    if (pendingNotification?.channel === 'email') {
+    if (mode === 'approve' && pendingNotification?.channel === 'email') {
       const matched = emailRecipients.find((r) => r.recipientMasked === pendingNotification.recipientMasked);
-      if (matched) return matched.recipientHash;
+      return matched?.recipientHash ?? '';
     }
     return emailRecipients[0]?.recipientHash ?? '';
-  }, [pendingNotification, emailRecipients]);
+  }, [mode, pendingNotification, emailRecipients]);
+
+  const defaultPartyId = useMemo(
+    () => pendingNotification?.partyId ?? primaryPartyRecipient?.partyId ?? '',
+    [pendingNotification?.partyId, primaryPartyRecipient?.partyId],
+  );
 
   const [selectedEmailHash, setSelectedEmailHash] = useState<string>(defaultEmailHash);
   const [emailRecipientChanged, setEmailRecipientChanged] = useState(false);
   const [customRecipientEmail, setCustomRecipientEmail] = useState('');
-  const [selectedPartyId, setSelectedPartyId] = useState<string>(
-    () => pendingNotification?.partyId ?? primaryPartyRecipient?.partyId ?? '',
-  );
+  const [selectedPartyId, setSelectedPartyId] = useState<string>(defaultPartyId);
   const [subject, setSubject] = useState(initialDraft.subject);
   const [bodyText, setBodyText] = useState(initialDraft.bodyText);
   const [tainted, setTainted] = useState(Boolean(pendingNotification?.tainted));
@@ -225,6 +228,8 @@ export function PortalNotificationComposeDialog({
   const [lastError, setLastError] = useState<unknown>(null);
   const submitKeyRef = useRef<{ signature: string; key: string } | null>(null);
   const draftEditedRef = useRef(false);
+  const emailSelectionInitializedRef = useRef(Boolean(defaultEmailHash));
+  const partySelectionInitializedRef = useRef(Boolean(defaultPartyId));
 
   useEffect(() => {
     if (!open) return;
@@ -236,9 +241,11 @@ export function PortalNotificationComposeDialog({
         : '';
     setSelectedTargetKey(nextKey);
     setSelectedEmailHash(defaultEmailHash);
+    emailSelectionInitializedRef.current = Boolean(defaultEmailHash);
     setEmailRecipientChanged(false);
     setCustomRecipientEmail('');
-    setSelectedPartyId(pendingNotification?.partyId ?? primaryPartyRecipient?.partyId ?? '');
+    setSelectedPartyId(defaultPartyId);
+    partySelectionInitializedRef.current = Boolean(defaultPartyId);
     setSubject(initialDraft.subject);
     setBodyText(initialDraft.bodyText);
     setTainted(Boolean(pendingNotification?.tainted));
@@ -252,17 +259,47 @@ export function PortalNotificationComposeDialog({
     draftEditedRef.current = false;
   }, [open, selectionKey, initialChannel]);
 
+  // Preserve initial default selection ONLY once before any recipient is set (e.g. async initial fetch).
+  // Never auto-reselect emailRecipients[0] / partyRecipients[0] after a previously selected contact disappears.
+  useEffect(() => {
+    if (!open || emailSelectionInitializedRef.current) return;
+    if (selectedEmailHash || emailRecipientChanged || customRecipientEmail.trim()) return;
+    if (!defaultEmailHash) return;
+    emailSelectionInitializedRef.current = true;
+    setSelectedEmailHash(defaultEmailHash);
+  }, [open, defaultEmailHash, selectedEmailHash, emailRecipientChanged, customRecipientEmail]);
+
+  useEffect(() => {
+    if (!open || partySelectionInitializedRef.current) return;
+    if (selectedPartyId || !defaultPartyId) return;
+    partySelectionInitializedRef.current = true;
+    setSelectedPartyId(defaultPartyId);
+  }, [open, defaultPartyId, selectedPartyId]);
+
   const selectedEmailRecipient = useMemo(
-    () => emailRecipients.find((r) => r.recipientHash === selectedEmailHash) ?? emailRecipients[0] ?? null,
+    () =>
+      selectedEmailHash
+        ? (emailRecipients.find((r) => r.recipientHash === selectedEmailHash) ?? null)
+        : null,
     [emailRecipients, selectedEmailHash],
   );
   const selectedPartyRecipient = useMemo(
     () =>
       selectedPartyId
         ? (partyRecipients.find((r) => r.partyId === selectedPartyId) ?? null)
-        : primaryPartyRecipient,
-    [partyRecipients, selectedPartyId, primaryPartyRecipient],
+        : null,
+    [partyRecipients, selectedPartyId],
   );
+  const trimmedCustomEmail = isOrgAdmin ? customRecipientEmail.trim() : '';
+  const isStagedEmailRecipientMissing =
+    mode === 'approve' &&
+    pendingNotification?.channel === 'email' &&
+    !emailRecipientChanged &&
+    !selectedEmailRecipient;
+  const isSelectedEmailRecipientMissing =
+    !trimmedCustomEmail &&
+    ((Boolean(selectedEmailHash) && !selectedEmailRecipient) || isStagedEmailRecipientMissing);
+  const hasResolvedEmailRecipient = Boolean(selectedEmailRecipient || trimmedCustomEmail);
 
   const effectiveTargetKind: PortalNotificationTargetKindContract =
     activeTarget?.targetKind ?? 'portal_update';
@@ -457,10 +494,14 @@ export function PortalNotificationComposeDialog({
       return;
     }
 
-    const trimmedEmail = isOrgAdmin ? customRecipientEmail.trim() : '';
+    const trimmedEmail = trimmedCustomEmail;
     if (channel === 'email') {
       if (trimmedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
         setValidationError(t('compose.invalidEmailError'));
+        return;
+      }
+      if (isSelectedEmailRecipientMissing) {
+        setValidationError(t('compose.emailRecipientMissingWarning'));
         return;
       }
       if (!selectedEmailRecipient && !trimmedEmail) {
@@ -485,7 +526,8 @@ export function PortalNotificationComposeDialog({
       mode === 'approve' &&
       pendingNotification?.channel === 'email' &&
       !emailRecipientChanged &&
-      !trimmedEmail;
+      !trimmedEmail &&
+      Boolean(selectedEmailRecipient);
     const recipientPayload =
       channel === 'email'
         ? trimmedEmail
@@ -556,7 +598,8 @@ export function PortalNotificationComposeDialog({
   const canSubmit =
     !isSubmitting &&
     Boolean(activeTarget) &&
-    (channel !== 'zns' || znsReadiness.ready);
+    (channel !== 'zns' || znsReadiness.ready) &&
+    (channel !== 'email' || (!isSelectedEmailRecipientMissing && hasResolvedEmailRecipient));
 
   return (
     <Dialog
@@ -666,13 +709,26 @@ export function PortalNotificationComposeDialog({
                       id={`${idPrefix}-email-recipient`}
                       data-testid="portal-notify-email-recipient-select"
                       value={selectedEmailRecipient?.recipientHash ?? ''}
+                      aria-invalid={isSelectedEmailRecipientMissing ? 'true' : undefined}
+                      aria-describedby={
+                        isSelectedEmailRecipientMissing
+                          ? `${idPrefix}-email-recipient-missing-alert`
+                          : undefined
+                      }
                       onChange={(e) => {
+                        emailSelectionInitializedRef.current = true;
                         setSelectedEmailHash(e.target.value);
                         setEmailRecipientChanged(true);
                         setCustomRecipientEmail('');
+                        setValidationError(null);
                       }}
                       className="w-full [&>select]:min-h-11"
                     >
+                      {!selectedEmailRecipient && (
+                        <NativeSelectOption value="" disabled>
+                          {t('compose.emailRecipientPlaceholder')}
+                        </NativeSelectOption>
+                      )}
                       {emailRecipients.map((r) => (
                         <NativeSelectOption key={r.recipientHash} value={r.recipientHash}>
                           {r.partyName ? `${r.partyName} (${r.recipientMasked})` : r.recipientMasked}
@@ -683,6 +739,18 @@ export function PortalNotificationComposeDialog({
                     <p className="text-xs text-muted-foreground" data-testid="portal-notify-no-email-recipients">
                       {t('compose.noEmailRecipientsHint')}
                     </p>
+                  )}
+                  {isSelectedEmailRecipientMissing && (
+                    <Alert
+                      variant="destructive"
+                      id={`${idPrefix}-email-recipient-missing-alert`}
+                      aria-live="assertive"
+                      data-testid="portal-notify-email-recipient-missing-alert"
+                    >
+                      <AlertDescription>
+                        {t('compose.emailRecipientMissingWarning')}
+                      </AlertDescription>
+                    </Alert>
                   )}
                   {selectedEmailRecipient && (
                     <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -710,7 +778,10 @@ export function PortalNotificationComposeDialog({
                       data-testid="portal-notify-custom-email-input"
                       value={customRecipientEmail}
                       placeholder={t('compose.customEmailPlaceholder')}
-                      onChange={(e) => setCustomRecipientEmail(e.target.value)}
+                      onChange={(e) => {
+                        setCustomRecipientEmail(e.target.value);
+                        if (validationError) setValidationError(null);
+                      }}
                       className="min-h-11"
                     />
                   </div>
@@ -771,11 +842,11 @@ export function PortalNotificationComposeDialog({
                   />
                 </div>
 
-                {(customRecipientEmail.trim() || selectedEmailRecipient || pendingNotification?.channel === 'email') && (
+                {(trimmedCustomEmail || selectedEmailRecipient) && (
                   <p className="text-xs text-muted-foreground" data-testid="portal-notify-resolved-email-recipient">
                     {t('compose.resolvedEmailRecipient', {
                       recipient:
-                        (isOrgAdmin && customRecipientEmail.trim()) ||
+                        trimmedCustomEmail ||
                         (mode === 'approve' && pendingNotification?.channel === 'email' && !emailRecipientChanged
                           ? pendingNotification.recipientMasked
                           : selectedEmailRecipient?.recipientMasked) ||

@@ -34169,6 +34169,8 @@ export const en = {
           targetLabel: 'Notification item',
           channelTabsAria: 'Notification channel',
           emailRecipientLabel: 'Email recipient',
+          emailRecipientPlaceholder: 'Select an email recipient...',
+          emailRecipientMissingWarning: 'The previously selected email recipient is no longer available. Please explicitly choose a recipient before sending.',
           noEmailRecipientsHint: 'No client email or portal link allowlisted email is available yet.',
           cooldownStatus: '24h limit: {used, number}/{limit, number} sent',
           emailSuppressedBadge: 'Email suppressed',
