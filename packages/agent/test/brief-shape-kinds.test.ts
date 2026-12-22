@@ -103,6 +103,15 @@ const argumentCount = (rawCall: string): number => {
   return call.trimEnd().endsWith(',') ? count - 1 : count;
 };
 
+// The code of a file without its comments (a name in a comment is no use of it).
+const withoutComments = (text: string): string => text.replace(/\/\*[\s\S]*?\*\//gu, '').replace(/\/\/[^\n]*/gu, '');
+// The names a file imports from the module of the figure checks.
+const importedNames = (text: string): string[] => {
+  const found = /import\s*\{([^}]*)\}\s*from\s*'[^']*brief-figure-pairing(?:\.ts)?'/u.exec(text);
+  return found === null ? [] : (found[1] as string).split(',').map((name) => name.trim()).filter((name) => name !== '');
+};
+const FEATURES = ['member-vy/meeting-customer-voice.ts', 'member-vy/meeting-open-focus.ts', 'member-vy/meeting-project-status.ts'];
+
 describe('only the brief and the digest pass the kind of each cited fact (#11852)', () => {
   const callers = sourceFiles(SRC)
     .filter((file) => !file.endsWith('brief-figure-pairing.ts'))
@@ -141,6 +150,37 @@ describe('only the brief and the digest pass the kind of each cited fact (#11852
     expect(calls.length).toBe(1);
     expect(argumentCount(calls[0] as string)).toBe(4);
     expect(calls[0]).toMatch(/\.kind\b/u);
+  });
+
+  it('imports exactly briefFiguresPaired in each feature, and uses the name once besides the import (no alias, spread, call, apply, bind or copy)', () => {
+    for (const file of FEATURES) {
+      const raw = readFileSync(join(SRC, file), 'utf8');
+      const code = withoutComments(raw);
+      expect(importedNames(raw), file).toEqual(['briefFiguresPaired']);
+      expect(code.match(/briefFiguresPaired/gu)?.length, `${file}: the import and the one call`).toBe(2);
+      expect(code, file).not.toMatch(/briefFiguresPaired\s*\.\s*(?:call|apply|bind)\b/u);
+      expect(code, file).not.toMatch(/\bas\s+briefFiguresPaired\b|briefFiguresPaired\s+as\b/u);
+      for (const call of callsOf(join(SRC, file))) expect(call, `${file}: a spread hides arguments`).not.toContain('...');
+    }
+  });
+
+  it('is imported by the brief with briefFiguresPaired and signingCountsOf only, and no shape function or builtByBriefLines is imported outside the module and the brief', () => {
+    expect(importedNames(readFileSync(join(SRC, 'member-vy/meetings-brief.ts'), 'utf8')).sort()).toEqual(['briefFiguresPaired', 'signingCountsOf']);
+    const code = withoutComments(readFileSync(join(SRC, 'member-vy/meetings-brief.ts'), 'utf8'));
+    expect(code.match(/briefFiguresPaired/gu)?.length).toBe(2);
+    expect(code).not.toMatch(/briefFiguresPaired\s*\.\s*(?:call|apply|bind)\b/u);
+    for (const file of sourceFiles(SRC)) {
+      if (file.endsWith('brief-figure-pairing.ts') || file.endsWith('meetings-brief.ts')) continue;
+      const text = withoutComments(readFileSync(file, 'utf8'));
+      for (const name of ['honestShape', 'honestFactTotal', 'honestContractClause', 'honestSigningCounts', 'signingCountsOf', 'builtByBriefLines']) {
+        expect(text, `${file.slice(SRC.length)} uses ${name}`).not.toMatch(new RegExp(`\\b${name}\\b`, 'u'));
+      }
+    }
+  });
+
+  it('exports from the module of the figure checks exactly the known names, so a new wrapper of briefFiguresPaired is a visible change to this pin', () => {
+    const names = [...readFileSync(join(SRC, 'member-vy/brief-figure-pairing.ts'), 'utf8').matchAll(/^export\s+(?:async\s+)?(?:function|const|interface|type|class)\s+(\w+)/gmu)].map((found) => found[1]).sort();
+    expect(names).toEqual(['Day', 'briefFiguresPaired', 'builtByBriefLines', 'daysIn', 'honestContractClause', 'honestFactTotal', 'honestShape', 'honestSigningCounts', 'sameDay', 'signingCountsOf', 'withoutDays']);
   });
 
   it('counts the arguments of the calls it reads', () => {
