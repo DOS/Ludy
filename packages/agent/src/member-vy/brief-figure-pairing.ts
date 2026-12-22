@@ -10,7 +10,8 @@
 //     fact when it supplies the complementary kind (a date after a figure, or a figure after a date).
 import { amountPairingGuard } from './amount-pairing.ts';
 import { figuresIn, sameFigure, type Figure } from './meeting-ask.ts';
-import { countsAgreeWith, labelledFactOfTyped, orphanClassesOf, sentenceCountsOf, spokenCountsAsDigits, type LabelledFact, type SentenceCount } from './brief-count-labels.ts';
+import * as base from './brief-count-labels-base.ts';
+import { countsAgreeWith, labelledFactOfTyped, orphanClassesOf, orphanSubjectsOf, sentenceCountsOf, spokenCountsAsDigits, type LabelledFact, type SentenceCount } from './brief-count-labels.ts';
 
 // A date as people write it: "2026-12-01", "01/12/2026" or "1/12" (day first, as Vietnamese write it; the year may be left out).
 const DATE = /(?<![\d./-])(?:\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{2,4}|\d{1,2}\/\d{1,2})(?![\d/]|-\d)/gu;
@@ -132,7 +133,26 @@ function hasAtMostOneDistinctiveToken(leader: FactInfo, others: readonly FactInf
  * pieces of a fact a person typed: the count labels of a fact are read from the words code wrote around them only (#11333).
  */
 export function briefFiguresPaired(sentenceText: string, citedTexts: readonly string[], typedPieces?: ReadonlyArray<readonly string[] | undefined>): boolean {
-  return figuresPaired(sentenceText, citedTexts) && countLabelsAgree(sentenceText, citedTexts, typedPieces);
+  if (!figuresPaired(sentenceText, citedTexts) || !countLabelsAgree(sentenceText, citedTexts, typedPieces)) return false;
+  // The readings of #11388 may keep, beyond what the count-label reader of dev keeps, only the exact shapes of `honestShape`; everywhere else the verdict is also the one of dev's reader (drops only, by construction).
+  return honestShape(sentenceText, citedTexts) || countLabelsAgreeBase(sentenceText, citedTexts, typedPieces);
+}
+
+// The shapes of sentence that the readings of #11388 exist for, written out in full: one clause, anchored on the whole normalized sentence, only the tokens named here (no free words, no negator, no other subject, no tail, no
+// name before the sentence), and only where EXACTLY ONE labelled fact is cited: with two or more cited facts a number can belong to another fact than the one the sentence is about, and the verdict is dev's alone. A sentence
+// of one of these shapes that the reader of #11388 keeps is kept even where the reader of dev drops it; any other sentence needs both. Two shapes: a number, a noun and a listed state ("Còn 1 nghĩa vụ quá hạn.") and a state
+// with the head noun after it ("Còn 1 quá hạn, là nghĩa vụ."). The shapes "Nghĩa vụ có cả N người đã ký." and "Tổng N hóa đơn mở." and the optional name before the sentence were taken out (they kept false sentences: a sum
+// over two facts, a name that is the prefix of another fact's name, a supplier read as a customer, a title with no obligation in it); a new one must bind to a single cited fact, bind a name to the fact that holds N, bind
+// "khách" to receivables and require the noun to appear in the title (#11571).
+const HONEST_SHAPES: readonly RegExp[] = [
+  /^(?:có |còn )?\d{1,4} (?:nghĩa vụ|hóa đơn)(?: (?:quá hạn|chờ xử lý|chờ|mở|chưa trả))?$/u,
+  /^(?:có |còn )\d{1,4} (?:quá hạn|chờ xử lý|chờ|mở|chưa trả)(?:, | nhưng )(?:đều )?là (?:nghĩa vụ|hóa đơn)$/u,
+];
+export function honestShape(sentenceText: string, citedTexts: readonly string[]): boolean {
+  // The labelled facts are counted by the reader's own predicate (the one that gives a text its labels), not by a pattern of the kind: a text the reader labels always counts.
+  if (citedTexts.filter((cited) => base.labelledFactOf(withoutDays(cited)) !== null).length !== 1) return false;
+  const text = sentenceText.normalize('NFC').trim().toLowerCase().replace(/[.!?]+$/u, '').replace(/\s+/gu, ' ');
+  return HONEST_SHAPES.some((shape) => shape.test(text));
 }
 
 function figuresPaired(sentenceText: string, citedTexts: readonly string[]): boolean {
@@ -281,6 +301,9 @@ function figuresPaired(sentenceText: string, citedTexts: readonly string[]): boo
 interface LabelFact extends FactInfo {
   labelled: LabelledFact | null;
 }
+interface LabelFactBase extends FactInfo {
+  labelled: base.LabelledFact | null;
+}
 
 // The facts the leader of the clause is sure of (the same scoring as the cross-fact check of `figuresPaired`), or null when it is not sure or there is no leader to speak of.
 function sureLeaders(clauseNoDays: string, clauseFigures: readonly Figure[], clauseDays: readonly Day[], holders: readonly FactInfo[], facts: readonly FactInfo[]): readonly FactInfo[] | null {
@@ -338,7 +361,9 @@ function countLabelsAgree(sentenceText: string, citedTexts: readonly string[], t
     if (clauseDays.length === 0 && clauseFigures.length === 0) {
       if (previous !== null) {
         const classes = orphanClassesOf(clauseNoDays);
-        if (classes.length > 0 && !previous.judges.every((h) => countsAgreeWith([{ value: previous!.count.value, classes }], h.labelled as LabelledFact))) return false;
+        // A head noun of the clause ("đều là nghĩa vụ") narrows the kind of fact the count is of, whatever the count is about (a count of signers is no count of obligations).
+        const subjects = orphanSubjectsOf(clauseNoDays);
+        if ((classes.length > 0 || subjects.length > 0) && !previous.judges.every((h) => countsAgreeWith([{ value: previous!.count.value, classes: classes.length > 0 ? classes : previous!.count.classes, subjects: [...new Set([...previous!.count.subjects, ...subjects])] }], h.labelled as LabelledFact))) return false;
       }
       continue;
     }
@@ -354,6 +379,48 @@ function countLabelsAgree(sentenceText: string, citedTexts: readonly string[], t
     const judges = named.length > 0 ? named : labelledHolders;
     if (!judges.every((h) => countsAgreeWith(counts, h.labelled as LabelledFact))) return false;
     previous = { count: counts[counts.length - 1] as SentenceCount, judges };
+  }
+  return true;
+}
+
+/**
+ * The verdict of the count-label reader of dev (`brief-count-labels-base.ts`, frozen), the upper bound of `briefFiguresPaired` outside `honestShape`: the same walk as `countLabelsAgree` over dev's reading of the labels.
+ */
+function countLabelsAgreeBase(sentenceText: string, citedTexts: readonly string[], typedPieces?: ReadonlyArray<readonly string[] | undefined>): boolean {
+  const facts: LabelFactBase[] = citedTexts.map((text, index) => {
+    const noDays = withoutDays(text);
+    const figures = figuresIn(noDays);
+    return { noDays, days: daysIn(text), figures, figureCounts: countFigures(figures), tokens: subjectTokens(noDays), swapped: amountPairingGuard(noDays), labelled: base.labelledFactOfTyped(text, typedPieces?.[index], withoutDays) };
+  });
+  if (!facts.some((f) => f.labelled !== null)) return true;
+  const parts = base.spokenCountsAsDigits(sentenceText).normalize('NFKC').split(CLAUSE_SEP);
+  // The last count of the sentence and the labelled facts that judged it: a clause with no figure that holds a qualifier ("2 hóa đơn mở, quá hạn") is a candidate label for that count.
+  let previous: { count: base.SentenceCount; judges: readonly LabelFactBase[] } | null = null;
+  for (let i = 0, clauseCount = 0; i < parts.length && clauseCount < MAX_CLAUSES; i += 2, clauseCount += 1) {
+    const clause = (parts[i] ?? '').trim();
+    if (clause === '') continue;
+    const clauseDays = daysIn(clause);
+    const clauseNoDays = withoutDays(clause);
+    const clauseFigures = figuresIn(clauseNoDays);
+    if (clauseDays.length === 0 && clauseFigures.length === 0) {
+      if (previous !== null) {
+        const classes = base.orphanClassesOf(clauseNoDays);
+        if (classes.length > 0 && !previous.judges.every((h) => base.countsAgreeWith([{ value: previous!.count.value, classes }], h.labelled as base.LabelledFact))) return false;
+      }
+      continue;
+    }
+    const holders = facts.filter((f) => clauseDays.every((d) => f.days.some((k) => sameDay(d, k))) && clauseFigures.every((g) => f.figures.some((k) => sameFigure(k, g))));
+    // A clause that the figure rules passed as written and that no fact holds now: a count in words that no fact writes.
+    if (holders.length === 0) return false;
+    const labelledHolders = holders.filter((h) => h.labelled !== null);
+    if (labelledHolders.length === 0) continue;
+    const counts = base.sentenceCountsOf(clauseNoDays);
+    if (counts.length === 0) continue;
+    const leaders = sureLeaders(clauseNoDays, clauseFigures, clauseDays, holders, facts);
+    const named = leaders === null ? [] : labelledHolders.filter((h) => leaders.includes(h));
+    const judges = named.length > 0 ? named : labelledHolders;
+    if (!judges.every((h) => base.countsAgreeWith(counts, h.labelled as base.LabelledFact))) return false;
+    previous = { count: counts[counts.length - 1] as base.SentenceCount, judges };
   }
   return true;
 }

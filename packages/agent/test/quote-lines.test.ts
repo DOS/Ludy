@@ -202,6 +202,493 @@ describe('checkQuoteLines', () => {
       ],
     });
   });
+
+  it('rejects foreign-currency amounts and bare quantity phrases in checkQuoteLines (#11549)', () => {
+    const usdBase: QuoteSuggestRequest = {
+      dealTitle: 'Annual SaaS Plan',
+      dealAmount: null,
+      currency: 'USD',
+      localizationPack: 'global',
+      partyName: 'Northwind Inc.',
+      messages: [],
+      earlier: [],
+    };
+
+    // Foreign-currency amounts (both <1000 and >=1000, ISO codes and symbols) must NEVER ground as USD prices.
+    const foreignOnUsd = checkQuoteLines(
+      {
+        ...usdBase,
+        messages: [
+          'We need 10 seats at 250 EUR, 2 audits at EUR 450, 3 addons at €49.99, 4 kits at 75.50€, 1 setup at 2500 EUR, 5 passes at $120 CAD, 6 keys at S$90, and 1 pack at 500.000 VND (500.000đ)',
+        ],
+      },
+      {
+        lines: [
+          line({ description: 'Pro seat', unit: 'seat', quantity: '10', unitPrice: '250', vatRate: '0%' }),
+          line({ description: 'Audit', unit: 'audit', quantity: '2', unitPrice: '450', vatRate: '0%' }),
+          line({ description: 'Addon', unit: 'unit', quantity: '3', unitPrice: '49.99', vatRate: '0%' }),
+          line({ description: 'Kit', unit: 'kit', quantity: '4', unitPrice: '75.5', vatRate: '0%' }),
+          line({ description: 'Setup', unit: 'pkg', quantity: '1', unitPrice: '2500', vatRate: '0%' }),
+          line({ description: 'Pass', unit: 'pass', quantity: '5', unitPrice: '120', vatRate: '0%' }),
+          line({ description: 'Key', unit: 'key', quantity: '6', unitPrice: '90', vatRate: '0%' }),
+          line({ description: 'Pack', unit: 'pack', quantity: '1', unitPrice: '500000', vatRate: '0%' }),
+        ],
+      },
+    );
+    expect(foreignOnUsd.kind).toBe('proposal');
+    if (foreignOnUsd.kind === 'proposal') {
+      expect(foreignOnUsd.lines.map((l) => [l.unitPrice, l.priceFrom])).toEqual(
+        Array.from({ length: 8 }, () => [null, null]),
+      );
+    }
+
+    // Mixed foreign + target currency message rejects foreign EUR while keeping target USD.
+    const mixedOnUsd = checkQuoteLines(
+      {
+        ...usdBase,
+        messages: ['Not 250 EUR, please quote 10 seats at 300 USD'],
+      },
+      {
+        lines: [
+          line({ description: 'Wrong EUR', unit: 'seat', quantity: '10', unitPrice: '250', vatRate: '0%' }),
+          line({ description: 'Right USD', unit: 'seat', quantity: '10', unitPrice: '300', vatRate: '0%' }),
+        ],
+      },
+    );
+    expect(mixedOnUsd).toEqual({
+      kind: 'proposal',
+      lines: [
+        { description: 'Wrong EUR', unit: 'seat', quantity: '10', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Right USD', unit: 'seat', quantity: '10', unitPrice: '300', priceFrom: 'message', vatRate: '0%' },
+      ],
+    });
+
+    // EUR quote rejects USD ($180 / 39.99 USD) and accepts EUR (€49.99 / 250 EUR) in the same message.
+    const eurReq: QuoteSuggestRequest = {
+      ...usdBase,
+      currency: 'EUR',
+      messages: ['10 seats at $180 or 39.99 USD; actually 2 kits at €49.99 and 3 setups at 250 EUR'],
+    };
+    const eurGot = checkQuoteLines(eurReq, {
+      lines: [
+        line({ description: 'USD seat', unit: 'seat', quantity: '10', unitPrice: '180', vatRate: '0%' }),
+        line({ description: 'USD small', unit: 'seat', quantity: '10', unitPrice: '39.99', vatRate: '0%' }),
+        line({ description: 'EUR kit', unit: 'kit', quantity: '2', unitPrice: '49.99', vatRate: '0%' }),
+        line({ description: 'EUR setup', unit: 'setup', quantity: '3', unitPrice: '250', vatRate: '0%' }),
+      ],
+    });
+    expect(eurGot).toEqual({
+      kind: 'proposal',
+      lines: [
+        { description: 'USD seat', unit: 'seat', quantity: '10', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'USD small', unit: 'seat', quantity: '10', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'EUR kit', unit: 'kit', quantity: '2', unitPrice: '49.99', priceFrom: 'message', vatRate: '0%' },
+        { description: 'EUR setup', unit: 'setup', quantity: '3', unitPrice: '250', priceFrom: 'message', vatRate: '0%' },
+      ],
+    });
+
+    const eurOnlyUsdMsg = checkQuoteLines(
+      { ...eurReq, messages: ['10 seats at $250 and 2 setups at 49.99 USD'] },
+      {
+        lines: [
+          line({ description: 'Seat', unit: 'seat', quantity: '10', unitPrice: '250', vatRate: '0%' }),
+          line({ description: 'Setup', unit: 'setup', quantity: '2', unitPrice: '49.99', vatRate: '0%' }),
+        ],
+      },
+    );
+    expect(eurOnlyUsdMsg).toEqual({
+      kind: 'proposal',
+      lines: [
+        { description: 'Seat', unit: 'seat', quantity: '10', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Setup', unit: 'setup', quantity: '2', unitPrice: null, priceFrom: null, vatRate: '0%' },
+      ],
+    });
+
+    // VND quote rejects foreign 2500 USD even though 2500 >= 1000.
+    const vndForeign = checkQuoteLines(
+      { ...REQUEST, dealAmount: null, earlier: [], messages: ['10 hộp bánh A giá 2500 USD'] },
+      { lines: [line({ quantity: '10', unitPrice: '2500' })] },
+    );
+    expect(vndForeign).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Bánh A', unit: 'hộp', quantity: '10', unitPrice: null, priceFrom: null, vatRate: null }],
+    });
+
+    // Bare quantity and time phrases ("quote for 10 seats", "call at 10 am", "2.50 hours") must NEVER ground as prices.
+    const bareQuantity = checkQuoteLines(
+      {
+        ...usdBase,
+        messages: ['Please send a quote for 10 seats, for 5 users, call at 10 am, 2.50 hours of training, 250 EUR 3 kits'],
+      },
+      {
+        lines: [
+          line({ description: 'Seat', unit: 'seat', quantity: '10', unitPrice: '10', vatRate: '0%' }),
+          line({ description: 'User', unit: 'user', quantity: '5', unitPrice: '5', vatRate: '0%' }),
+          line({ description: 'Training', unit: 'hour', quantity: '2.5', unitPrice: '2.5', vatRate: '0%' }),
+          line({ description: 'Kit', unit: 'kit', quantity: '3', unitPrice: '250', vatRate: '0%' }),
+        ],
+      },
+    );
+    expect(bareQuantity).toEqual({
+      kind: 'proposal',
+      lines: [
+        { description: 'Seat', unit: 'seat', quantity: '10', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'User', unit: 'user', quantity: '5', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Training', unit: 'hour', quantity: '2.5', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Kit', unit: 'kit', quantity: '3', unitPrice: null, priceFrom: null, vatRate: '0%' },
+      ],
+    });
+
+    // Quantity right before a currency symbol ("2 $50 gift cards", "10 $250 vouchers", "1 €2500 setup", "3 €49.99 addons", newline boundary).
+    const qtyBeforeSymUsd = checkQuoteLines(
+      { ...usdBase, messages: ['We need 2 $50 gift cards and 10 $250 vouchers'] },
+      {
+        lines: [
+          line({ description: 'Gift card wrong', unit: 'card', quantity: '2', unitPrice: '2', vatRate: '0%' }),
+          line({ description: 'Gift card right', unit: 'card', quantity: '2', unitPrice: '50', vatRate: '0%' }),
+          line({ description: 'Voucher wrong', unit: 'voucher', quantity: '10', unitPrice: '10', vatRate: '0%' }),
+          line({ description: 'Voucher right', unit: 'voucher', quantity: '10', unitPrice: '250', vatRate: '0%' }),
+        ],
+      },
+    );
+    expect(qtyBeforeSymUsd).toEqual({
+      kind: 'proposal',
+      lines: [
+        { description: 'Gift card wrong', unit: 'card', quantity: '2', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Gift card right', unit: 'card', quantity: '2', unitPrice: '50', priceFrom: 'message', vatRate: '0%' },
+        { description: 'Voucher wrong', unit: 'voucher', quantity: '10', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Voucher right', unit: 'voucher', quantity: '10', unitPrice: '250', priceFrom: 'message', vatRate: '0%' },
+      ],
+    });
+
+    const qtyBeforeForeignSym = checkQuoteLines(
+      {
+        ...usdBase,
+        messages: ['1 €2500 setup, 3 €49.99 addons', 'Qty 1', '€2500'],
+      },
+      {
+        lines: [
+          line({ description: 'Setup', unit: 'pkg', quantity: '1', unitPrice: '2500', vatRate: '0%' }),
+          line({ description: 'Addon', unit: 'unit', quantity: '3', unitPrice: '49.99', vatRate: '0%' }),
+        ],
+      },
+    );
+    expect(qtyBeforeForeignSym).toEqual({
+      kind: 'proposal',
+      lines: [
+        { description: 'Setup', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Addon', unit: 'unit', quantity: '3', unitPrice: null, priceFrom: null, vatRate: '0%' },
+      ],
+    });
+
+    // Space-grouped foreign thousands, fullwidth/zero-width evasion, currency words, ranges/lists, ISO-before-symbol,
+    // clause-boundary bridging after stripping, comma backtracking, dot-thousands, and lowercase "rm".
+    const hardenedEdgeCases = checkQuoteLines(
+      {
+        ...usdBase,
+        messages: [
+          '2 kits at 1 250 000 VND, 1 plan at EUR 2 500 000, 1 pack at 2500\u200B EUR, 1 box at €\u200B1800, 1 unit at ２５００ ＥＵＲ',
+          'setup at 250 euros, 2500 euros, 2500-3000 EUR, 2200 or 2800 EUR, rm 2600 EUR',
+          '10 seats at €250 5% discount, quote at 250 EUR 3 kits, 10 seats at 1,500.00 hours, at 1,000 seats, 10 seats at CAD $49,99',
+        ],
+      },
+      {
+        lines: [
+          line({ description: 'Space VND', unit: 'kit', quantity: '2', unitPrice: '1250', vatRate: '0%' }),
+          line({ description: 'Space EUR', unit: 'plan', quantity: '1', unitPrice: '2500000', vatRate: '0%' }),
+          line({ description: 'ZWSP EUR', unit: 'pack', quantity: '1', unitPrice: '2500', vatRate: '0%' }),
+          line({ description: 'ZWSP sym', unit: 'box', quantity: '1', unitPrice: '1800', vatRate: '0%' }),
+          line({ description: 'Word euros', unit: 'pkg', quantity: '1', unitPrice: '250', vatRate: '0%' }),
+          line({ description: 'Range low', unit: 'pkg', quantity: '1', unitPrice: '2200', vatRate: '0%' }),
+          line({ description: 'Lowercase rm', unit: 'pkg', quantity: '1', unitPrice: '2600', vatRate: '0%' }),
+          line({ description: 'Bridge pct', unit: 'seat', quantity: '10', unitPrice: '5', vatRate: '0%' }),
+          line({ description: 'Bridge qty', unit: 'kit', quantity: '3', unitPrice: '3', vatRate: '0%' }),
+          line({ description: 'Backtrack comma', unit: 'seat', quantity: '10', unitPrice: '1', vatRate: '0%' }),
+          line({ description: 'CAD prefix', unit: 'seat', quantity: '10', unitPrice: '49.99', vatRate: '0%' }),
+        ],
+      },
+    );
+    expect(hardenedEdgeCases.kind).toBe('proposal');
+    if (hardenedEdgeCases.kind === 'proposal') {
+      expect(hardenedEdgeCases.lines.map((l) => [l.unitPrice, l.priceFrom])).toEqual(
+        Array.from({ length: 11 }, () => [null, null]),
+      );
+    }
+
+    // Currency word "dollars" rejected on VND quotes; "euros", comma-decimals, and dot-thousands parsed accurately on EUR quotes without truncated prefixes.
+    const vndWordForeign = checkQuoteLines(
+      { ...REQUEST, dealAmount: null, earlier: [], messages: ['10 hộp bánh A giá 2500 dollars'] },
+      { lines: [line({ quantity: '10', unitPrice: '2500' })] },
+    );
+    expect(vndWordForeign).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Bánh A', unit: 'hộp', quantity: '10', unitPrice: null, priceFrom: null, vatRate: null }],
+    });
+
+    const eurFormatting = checkQuoteLines(
+      { ...usdBase, currency: 'EUR', messages: ['10 seats at 49,99 EUR, 2 audits at €1.250, 1 plan at 300 euros'] },
+      {
+        lines: [
+          line({ description: 'Truncated comma', unit: 'seat', quantity: '10', unitPrice: '49', vatRate: '0%' }),
+          line({ description: 'Exact comma', unit: 'seat', quantity: '10', unitPrice: '49.99', vatRate: '0%' }),
+          line({ description: 'Wrong small decimal', unit: 'audit', quantity: '2', unitPrice: '1.25', vatRate: '0%' }),
+          line({ description: 'Grouped thousands', unit: 'audit', quantity: '2', unitPrice: '1250', vatRate: '0%' }),
+          line({ description: 'Euro word', unit: 'plan', quantity: '1', unitPrice: '300', vatRate: '0%' }),
+        ],
+      },
+    );
+    expect(eurFormatting).toEqual({
+      kind: 'proposal',
+      lines: [
+        { description: 'Truncated comma', unit: 'seat', quantity: '10', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Exact comma', unit: 'seat', quantity: '10', unitPrice: '49.99', priceFrom: 'message', vatRate: '0%' },
+        { description: 'Wrong small decimal', unit: 'audit', quantity: '2', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Grouped thousands', unit: 'audit', quantity: '2', unitPrice: '1250', priceFrom: 'message', vatRate: '0%' },
+        { description: 'Euro word', unit: 'plan', quantity: '1', unitPrice: '300', priceFrom: 'message', vatRate: '0%' },
+      ],
+    });
+
+    // Prefix range must stop before a trailing foreign currency ("$2500 or 2300 EUR", "USD 250 / 230 EUR"),
+    // suffix symbol adjacency ("2500€ 2 kits", "2500$ 2 cái"), "<num> ISO <num>" ("10 EUR 2500 vouchers"),
+    // and letter-prefixed dollar symbols ("R$ 2500", "Z$ 2500").
+    const crossCurrencyRangeUsd = checkQuoteLines(
+      { ...usdBase, messages: ['$2500 or 2300 EUR, USD 250 / 230 EUR, 2500€ 2 kits, 10 EUR 2500 vouchers, R$ 2700, Z$ 2900'] },
+      {
+        lines: [
+          line({ description: 'USD 2500', unit: 'pkg', quantity: '1', unitPrice: '2500', vatRate: '0%' }),
+          line({ description: 'EUR 2300 leaked', unit: 'pkg', quantity: '1', unitPrice: '2300', vatRate: '0%' }),
+          line({ description: 'USD 250', unit: 'pkg', quantity: '1', unitPrice: '250', vatRate: '0%' }),
+          line({ description: 'EUR 230 leaked', unit: 'pkg', quantity: '1', unitPrice: '230', vatRate: '0%' }),
+          line({ description: 'Suffix EUR qty', unit: 'kit', quantity: '2', unitPrice: '2', vatRate: '0%' }),
+          line({ description: 'BRL real', unit: 'pkg', quantity: '1', unitPrice: '2700', vatRate: '0%' }),
+          line({ description: 'Unknown dollar', unit: 'pkg', quantity: '1', unitPrice: '2900', vatRate: '0%' }),
+        ],
+      },
+    );
+    expect(crossCurrencyRangeUsd).toEqual({
+      kind: 'proposal',
+      lines: [
+        { description: 'USD 2500', unit: 'pkg', quantity: '1', unitPrice: '2500', priceFrom: 'message', vatRate: '0%' },
+        { description: 'EUR 2300 leaked', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'USD 250', unit: 'pkg', quantity: '1', unitPrice: '250', priceFrom: 'message', vatRate: '0%' },
+        { description: 'EUR 230 leaked', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Suffix EUR qty', unit: 'kit', quantity: '2', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'BRL real', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Unknown dollar', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
+      ],
+    });
+
+    const crossCurrencyRangeEur = checkQuoteLines(
+      { ...usdBase, currency: 'EUR', messages: ['$2600 or 2300 EUR, USD 250 / 230 EUR, 2500€ 2 kits, 10 EUR 250 vouchers'] },
+      {
+        lines: [
+          line({ description: 'USD 2600 rejected', unit: 'pkg', quantity: '1', unitPrice: '2600', vatRate: '0%' }),
+          line({ description: 'EUR 2500 kept', unit: 'pkg', quantity: '1', unitPrice: '2500', vatRate: '0%' }),
+          line({ description: 'EUR 2300 kept', unit: 'pkg', quantity: '1', unitPrice: '2300', vatRate: '0%' }),
+          line({ description: 'EUR 230 kept', unit: 'pkg', quantity: '1', unitPrice: '230', vatRate: '0%' }),
+          line({ description: 'Suffix EUR qty rejected', unit: 'kit', quantity: '2', unitPrice: '2', vatRate: '0%' }),
+          line({ description: 'Ambiguous ISO qty rejected', unit: 'voucher', quantity: '10', unitPrice: '10', vatRate: '0%' }),
+        ],
+      },
+    );
+    expect(crossCurrencyRangeEur).toEqual({
+      kind: 'proposal',
+      lines: [
+        { description: 'USD 2600 rejected', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'EUR 2500 kept', unit: 'pkg', quantity: '1', unitPrice: '2500', priceFrom: 'message', vatRate: '0%' },
+        { description: 'EUR 2300 kept', unit: 'pkg', quantity: '1', unitPrice: '2300', priceFrom: 'message', vatRate: '0%' },
+        { description: 'EUR 230 kept', unit: 'pkg', quantity: '1', unitPrice: '230', priceFrom: 'message', vatRate: '0%' },
+        { description: 'Suffix EUR qty rejected', unit: 'kit', quantity: '2', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Ambiguous ISO qty rejected', unit: 'voucher', quantity: '10', unitPrice: null, priceFrom: null, vatRate: '0%' },
+      ],
+    });
+
+    const vndSuffixDollar = checkQuoteLines(
+      { ...REQUEST, dealAmount: null, earlier: [], messages: ['2500$ 2 cái túi quà'] },
+      { lines: [line({ description: 'Túi quà', unit: 'cái', quantity: '2', unitPrice: '2500' })] },
+    );
+    expect(vndSuffixDollar).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Túi quà', unit: 'cái', quantity: '2', unitPrice: null, priceFrom: null, vatRate: null }],
+    });
+
+    const usdWithForeignIsoAndQty = checkQuoteLines(
+      { ...usdBase, messages: ['10 EUR 2500 vouchers, 2500€ 2 kits'] },
+      {
+        lines: [
+          line({ description: 'Voucher', unit: 'voucher', quantity: '10', unitPrice: '2500', vatRate: '0%' }),
+          line({ description: 'Kit', unit: 'kit', quantity: '2', unitPrice: '2500', vatRate: '0%' }),
+        ],
+      },
+    );
+    expect(usdWithForeignIsoAndQty).toEqual({
+      kind: 'proposal',
+      lines: [
+        { description: 'Voucher', unit: 'voucher', quantity: '10', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Kit', unit: 'kit', quantity: '2', unitPrice: null, priceFrom: null, vatRate: '0%' },
+      ],
+    });
+
+    // Prefix range with separators/magnitude/quantity continuations must never backtrack into foreign amounts or quantities.
+    const prefixRangeBacktrackUsd = checkQuoteLines(
+      {
+        ...usdBase,
+        messages: [
+          '$2,500 or 2,300 EUR, USD 1,250 / 1,150 EUR, $2500 or 3k EUR, $2500 or 2 400 EUR, $250 or 230.50 EUR, $250/10 users, $50 - 2 seats',
+        ],
+      },
+      {
+        lines: [
+          line({ description: 'Backtrack low', unit: 'pkg', quantity: '1', unitPrice: '2', vatRate: '0%' }),
+          line({ description: 'Foreign alpha', unit: 'pkg', quantity: '1', unitPrice: '2300', vatRate: '0%' }),
+          line({ description: 'Foreign beta', unit: 'pkg', quantity: '1', unitPrice: '1150', vatRate: '0%' }),
+          line({ description: 'Foreign gamma', unit: 'pkg', quantity: '1', unitPrice: '3000', vatRate: '0%' }),
+          line({ description: 'Foreign delta', unit: 'pkg', quantity: '1', unitPrice: '2400', vatRate: '0%' }),
+          line({ description: 'Foreign epsilon', unit: 'pkg', quantity: '1', unitPrice: '230', vatRate: '0%' }),
+          line({ description: 'Foreign zeta', unit: 'pkg', quantity: '1', unitPrice: '230.5', vatRate: '0%' }),
+          line({ description: 'Quantity users', unit: 'user', quantity: '10', unitPrice: '10', vatRate: '0%' }),
+          line({ description: 'Valid USD plan', unit: 'pkg', quantity: '1', unitPrice: '2500', vatRate: '0%' }),
+          line({ description: 'Valid USD seat', unit: 'seat', quantity: '2', unitPrice: '50', vatRate: '0%' }),
+        ],
+      },
+    );
+    expect(prefixRangeBacktrackUsd).toEqual({
+      kind: 'proposal',
+      lines: [
+        { description: 'Backtrack low', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Foreign alpha', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Foreign beta', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Foreign gamma', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Foreign delta', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Foreign epsilon', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Foreign zeta', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Quantity users', unit: 'user', quantity: '10', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Valid USD plan', unit: 'pkg', quantity: '1', unitPrice: '2500', priceFrom: 'message', vatRate: '0%' },
+        { description: 'Valid USD seat', unit: 'seat', quantity: '2', unitPrice: '50', priceFrom: 'message', vatRate: '0%' },
+      ],
+    });
+
+    const prefixRangeBacktrackEur = checkQuoteLines(
+      { ...usdBase, currency: 'EUR', messages: ['$2,500 or 2,300 EUR, USD 1,250 / 1,150 EUR, $250 or 230.50 EUR'] },
+      {
+        lines: [
+          line({ description: 'USD rejected', unit: 'pkg', quantity: '1', unitPrice: '2500', vatRate: '0%' }),
+          line({ description: 'EUR alpha', unit: 'pkg', quantity: '1', unitPrice: '2300', vatRate: '0%' }),
+          line({ description: 'EUR beta', unit: 'pkg', quantity: '1', unitPrice: '1150', vatRate: '0%' }),
+          line({ description: 'EUR gamma', unit: 'pkg', quantity: '1', unitPrice: '230.5', vatRate: '0%' }),
+        ],
+      },
+    );
+    expect(prefixRangeBacktrackEur).toEqual({
+      kind: 'proposal',
+      lines: [
+        { description: 'USD rejected', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'EUR alpha', unit: 'pkg', quantity: '1', unitPrice: '2300', priceFrom: 'message', vatRate: '0%' },
+        { description: 'EUR beta', unit: 'pkg', quantity: '1', unitPrice: '1150', priceFrom: 'message', vatRate: '0%' },
+        { description: 'EUR gamma', unit: 'pkg', quantity: '1', unitPrice: '230.5', priceFrom: 'message', vatRate: '0%' },
+      ],
+    });
+
+    // High-denomination VND prices followed by a bare quantity remain grounded via >= 1000 filter.
+    const vndPriceBeforeQty = checkQuoteLines(
+      { ...REQUEST, dealAmount: null, earlier: [], messages: ['Bánh A 120000 VND 10 hộp'] },
+      {
+        lines: [
+          line({ description: 'Bánh A', unit: 'hộp', quantity: '10', unitPrice: '120000' }),
+          line({ description: 'Bánh A qty', unit: 'hộp', quantity: '10', unitPrice: '10' }),
+        ],
+      },
+    );
+    expect(vndPriceBeforeQty).toEqual({
+      kind: 'proposal',
+      lines: [
+        { description: 'Bánh A', unit: 'hộp', quantity: '10', unitPrice: '120000', priceFrom: 'message', vatRate: null },
+        { description: 'Bánh A qty', unit: 'hộp', quantity: '10', unitPrice: null, priceFrom: null, vatRate: null },
+      ],
+    });
+
+    // Dollar ranges with trailing non-USD currency ("$2500-3000 CAD", "$100-150 CAD", "$250 Canadian dollars") reject on USD
+    // while lowercase text touching "$" ("10x$50", "at$75") still grounds as USD.
+    const dollarRangesAndTextTouch = checkQuoteLines(
+      { ...usdBase, messages: ['$2500-3000 CAD, $100-150 CAD, $250 Canadian dollars, 10x$50, at$75'] },
+      {
+        lines: [
+          line({ description: 'CAD low', unit: 'pkg', quantity: '1', unitPrice: '2500', vatRate: '0%' }),
+          line({ description: 'CAD small', unit: 'pkg', quantity: '1', unitPrice: '100', vatRate: '0%' }),
+          line({ description: 'CAD words', unit: 'pkg', quantity: '1', unitPrice: '250', vatRate: '0%' }),
+          line({ description: 'Lowercase x touch', unit: 'unit', quantity: '10', unitPrice: '50', vatRate: '0%' }),
+          line({ description: 'Lowercase at touch', unit: 'unit', quantity: '1', unitPrice: '75', vatRate: '0%' }),
+        ],
+      },
+    );
+    expect(dollarRangesAndTextTouch).toEqual({
+      kind: 'proposal',
+      lines: [
+        { description: 'CAD low', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'CAD small', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'CAD words', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Lowercase x touch', unit: 'unit', quantity: '10', unitPrice: '50', priceFrom: 'message', vatRate: '0%' },
+        { description: 'Lowercase at touch', unit: 'unit', quantity: '1', unitPrice: '75', priceFrom: 'message', vatRate: '0%' },
+      ],
+    });
+
+    // Adjacent target VND + foreign USD amounts ("62500000 VND 2500 USD", "62500000 ₫ 2500 USD") ground VND and strip foreign USD.
+    const vndFollowedByForeign = checkQuoteLines(
+      { ...REQUEST, dealAmount: null, earlier: [], messages: ['62500000 VND 2500 USD', '48000000 ₫ 1800 USD'] },
+      {
+        lines: [
+          line({ description: 'Gói A', unit: 'gói', quantity: '1', unitPrice: '62500000' }),
+          line({ description: 'Gói A foreign', unit: 'gói', quantity: '1', unitPrice: '2500' }),
+          line({ description: 'Gói B', unit: 'gói', quantity: '1', unitPrice: '48000000' }),
+          line({ description: 'Gói B foreign', unit: 'gói', quantity: '1', unitPrice: '1800' }),
+        ],
+      },
+    );
+    expect(vndFollowedByForeign).toEqual({
+      kind: 'proposal',
+      lines: [
+        { description: 'Gói A', unit: 'gói', quantity: '1', unitPrice: '62500000', priceFrom: 'message', vatRate: null },
+        { description: 'Gói A foreign', unit: 'gói', quantity: '1', unitPrice: null, priceFrom: null, vatRate: null },
+        { description: 'Gói B', unit: 'gói', quantity: '1', unitPrice: '48000000', priceFrom: 'message', vatRate: null },
+        { description: 'Gói B foreign', unit: 'gói', quantity: '1', unitPrice: null, priceFrom: null, vatRate: null },
+      ],
+    });
+
+    // Weight unit "pounds of flour" on GBP quotes must not ground as GBP price, and suffix "50$ CAD" / "75 $ CAD" must reject on USD.
+    const gbpWeightVsPrice = checkQuoteLines(
+      { ...usdBase, currency: 'GBP', messages: ['Deliver 2 pounds of flour at £10 per pound'] },
+      {
+        lines: [
+          line({ description: 'Flour weight', unit: 'lb', quantity: '2', unitPrice: '2', vatRate: '0%' }),
+          line({ description: 'Flour price', unit: 'lb', quantity: '2', unitPrice: '10', vatRate: '0%' }),
+        ],
+      },
+    );
+    expect(gbpWeightVsPrice).toEqual({
+      kind: 'proposal',
+      lines: [
+        { description: 'Flour weight', unit: 'lb', quantity: '2', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Flour price', unit: 'lb', quantity: '2', unitPrice: '10', priceFrom: 'message', vatRate: '0%' },
+      ],
+    });
+
+    const suffixDollarWithCad = checkQuoteLines(
+      { ...usdBase, messages: ['Please quote 50$ CAD per seat and 75 $ CAD setup'] },
+      {
+        lines: [
+          line({ description: 'CAD seat', unit: 'seat', quantity: '1', unitPrice: '50', vatRate: '0%' }),
+          line({ description: 'CAD setup', unit: 'pkg', quantity: '1', unitPrice: '75', vatRate: '0%' }),
+        ],
+      },
+    );
+    expect(suffixDollarWithCad).toEqual({
+      kind: 'proposal',
+      lines: [
+        { description: 'CAD seat', unit: 'seat', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'CAD setup', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
+      ],
+    });
+  });
 });
 
 describe('InboxReader.quoteLines', () => {
