@@ -159,6 +159,39 @@ describe('the status of an eSign contract in a brief sentence (#11775)', () => {
     all(['Hợp đồng đã hoàn tất.', 'Hợp đồng bơ đã hoàn tất.'], [open, milk], false);
   });
 
+  it('keeps an acceptance row dropped whatever ordinary words another fact or a title holds', () => {
+    const decision = (text: string): Fact => ({ kind: 'decision', text: `Decision of the last meeting: ${text}` });
+    const open = contract('Bơ', NOBODY);
+    all(['Hợp đồng đã hoàn thành việc ký.', 'Hợp đồng bơ đã hoàn thành việc ký.', 'Hợp đồng đã hoàn tất việc ký.'], [open, decision('Phân công việc cho Bách.')], false);
+    all(['Hợp đồng đã hoàn thành phần ký.'], [open, decision('Bách lo phần giao hàng.')], false);
+    all(['Hợp đồng đã hoàn tất.'], [open, { kind: 'item', text: 'Open item: Hoàn tất hợp đồng (accepted as a task; owner: Bách; status: open)', title: 'Hoàn tất hợp đồng' }], false);
+    all(['Hợp đồng bị hủy.', 'Hợp đồng đã bị hủy.'], [open, decision('Hủy hợp đồng cũ.')], false);
+    all(['Hợp đồng đã hoàn thành việc ký.'], [contract('Hoàn thành việc ký', NOBODY)], false);
+  });
+
+  it('keeps honest sentences near a status wording', () => {
+    all(
+      [
+        'Hợp đồng đang chờ ký, hết hạn: 2026-12-05.',
+        'Hợp đồng đang chờ ký. Hết hạn: 2026-12-05.',
+        'Hợp đồng đã được soạn để khách ký.',
+        'Hợp đồng đã được duyệt để ký.',
+        'Hợp đồng đã được soạn sẵn chờ khách ký.',
+        'Khách hỏi về phí hủy hợp đồng.',
+        'Hợp đồng đang chờ ký, cần bàn điều khoản chấm dứt hợp đồng.',
+        'Hợp đồng đang chờ ký, khách có quyền hủy hợp đồng.',
+        'Hợp đồng đang chờ ký, khách dọa hủy hợp đồng.',
+      ],
+      [contract('Bơ', NOBODY)],
+      true,
+    );
+    // one of two signed, by name (the fact of the meeting names them)
+    const people: Fact = { kind: 'decision', text: 'Decision of the last meeting: Bách và Lan theo dõi hợp đồng.' };
+    all(['Bách đã ký hợp đồng.', 'Lan đã ký, khách chưa ký.', 'Đã ký 1 trên 2, hết hạn: 2026-12-05.'], [contract('Bơ', ONE), people], true);
+    all(['Bách đã ký hợp đồng.'], [contract('Bơ', NOBODY), people], false);
+    all(['Hợp đồng đã hoàn tất, khách chưa thanh toán từ khi ký.', 'Hợp đồng đã hoàn tất nhưng chưa giao hàng sau khi ký.'], [contract('Bơ', DONE)], true);
+  });
+
   it('holds "hai hợp đồng" and "toàn bộ hợp đồng" to every cited contract', () => {
     all(['Hai hợp đồng đã hoàn tất.', 'Toàn bộ hợp đồng đã hoàn tất.'], [contract('Hợp đồng bơ', DONE), contract('Hợp đồng sữa', NOBODY)], false);
   });
