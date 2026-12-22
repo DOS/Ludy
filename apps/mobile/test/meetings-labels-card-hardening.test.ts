@@ -482,10 +482,10 @@ function findViewWrappingBody(
     }
     if (!isValidElement(cur)) return;
     const el = cur as ReactElement<Record<string, unknown>>;
-    if (el.type === stubComponents.Body && el.props['children'] === bodyText) {
+    if ((el.type as unknown) === stubComponents.Body && el.props['children'] === bodyText) {
       for (let i = ancestors.length - 1; i >= 0; i -= 1) {
         const ancestor = ancestors[i];
-        if (ancestor && ancestor.type === stubComponents.View) {
+        if (ancestor && (ancestor.type as unknown) === stubComponents.View) {
           match = ancestor;
           return;
         }

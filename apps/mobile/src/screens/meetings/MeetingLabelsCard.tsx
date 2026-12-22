@@ -867,8 +867,8 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
 
   const retryBusy = retrying || labelsQuery.isFetching;
   const loadErrorMatchesContext =
-    (labelsQuery.error?.scope === undefined || labelsQuery.error.scope === currentScope) &&
-    (labelsQuery.error?.epoch === undefined || labelsQuery.error.epoch === meetingsCache.epoch());
+    (labelsQuery.error?.scope === undefined || labelsQuery.error?.scope === currentScope) &&
+    (labelsQuery.error?.epoch === undefined || labelsQuery.error?.epoch === meetingsCache.epoch());
 
   return (
     <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
@@ -910,7 +910,7 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
           labelsQuery.error?.reason !== 'not-found' ? (
             <View style={{ gap: 8 }}>
               <View accessibilityRole="alert" accessibilityLiveRegion="polite">
-                <Banner tone="danger" accessibilityRole="alert" accessibilityLiveRegion="polite">
+                <Banner tone="danger">
                   <Body tone="danger">
                     {labelsQuery.error?.reason
                       ? formatOutcomeError({
@@ -1041,7 +1041,7 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
 
               {validationProblem !== null ? (
                 <View accessibilityRole="alert" accessibilityLiveRegion="polite">
-                  <Banner tone="danger" accessibilityRole="alert" accessibilityLiveRegion="polite">
+                  <Banner tone="danger">
                     <Body tone="danger">
                       {t(meetingLabelProblemKey(validationProblem), {
                         max: String(MEETING_LABEL_LENGTH_MAX),
@@ -1120,11 +1120,7 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
               accessibilityRole={feedback.tone === 'danger' ? 'alert' : undefined}
               accessibilityLiveRegion="polite"
             >
-              <Banner
-                tone={feedback.tone}
-                accessibilityRole={feedback.tone === 'danger' ? 'alert' : 'summary'}
-                accessibilityLiveRegion="polite"
-              >
+              <Banner tone={feedback.tone}>
                 <Body tone={feedback.tone === 'danger' ? 'danger' : 'normal'}>{feedback.text}</Body>
               </Banner>
             </View>
