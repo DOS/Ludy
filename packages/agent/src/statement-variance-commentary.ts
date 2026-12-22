@@ -345,18 +345,15 @@ function collectGroundedNumbers(facts: StatementVarianceCommentaryFacts): Ground
   return { unsigned, negative, allVndUnsigned, allVndNegative, allPctUnsigned, allPctNegative, byMoverKey };
 }
 
-function normalizeExtractedNumber(raw: string): string {
-  return normalizeAgentDecimalToken(raw);
-}
-
 function hasUngroundedNumber(
   text: string,
   grounded: GroundedSets,
   currency: string,
+  language: 'vi' | 'en',
 ): 'NEGATIVE' | 'UNGROUNDED_NUMBER' | null {
   // 1. Every currency amount (suffix or prefix) must match an actual mover deltaVnd (never a year or line code).
   for (const { isNeg, raw } of extractActiveCurrencyAmounts(text, currency)) {
-    const normalized = normalizeExtractedNumber(raw);
+    const normalized = normalizeAgentDecimalToken(raw, { currency, language });
     if (isNeg) {
       if (!grounded.allVndNegative.has(normalized)) return 'NEGATIVE';
     } else if (!grounded.allVndUnsigned.has(normalized)) {
@@ -369,7 +366,7 @@ function hasUngroundedNumber(
     const isNeg = match[1] === '-';
     const raw = match[2];
     if (!raw) continue;
-    const normalized = normalizeExtractedNumber(raw);
+    const normalized = normalizeAgentDecimalToken(raw);
     if (isNeg) {
       if (!grounded.allPctNegative.has(normalized)) return 'NEGATIVE';
     } else if (!grounded.allPctUnsigned.has(normalized)) {
@@ -382,7 +379,7 @@ function hasUngroundedNumber(
     const isNeg = match[1] === '-';
     const raw = match[2];
     if (!raw) continue;
-    const normalized = normalizeExtractedNumber(raw);
+    const normalized = normalizeAgentDecimalToken(raw, { currency, language });
     if (isNeg) {
       if (!grounded.negative.has(normalized)) return 'NEGATIVE';
       continue;
@@ -396,6 +393,7 @@ function checkHighlightMoverAlignment(
   text: string,
   grounded: GroundedSets,
   currency: string,
+  language: 'vi' | 'en',
 ): 'NEGATIVE' | 'UNGROUNDED_NUMBER' | null {
   const citations = [...text.matchAll(MOVER_CITATION_RE)];
   if (citations.length === 0) return null;
@@ -414,7 +412,7 @@ function checkHighlightMoverAlignment(
   if (profiles.length === 1) {
     const profile = profiles[0]!;
     for (const { isNeg, raw } of extractActiveCurrencyAmounts(text, currency)) {
-      const normalized = normalizeExtractedNumber(raw);
+      const normalized = normalizeAgentDecimalToken(raw, { currency, language });
       if (isNeg) {
         if (!profile.vndNegative.has(normalized)) return 'NEGATIVE';
       } else if (!profile.vndUnsigned.has(normalized)) {
@@ -425,7 +423,7 @@ function checkHighlightMoverAlignment(
       const isNeg = match[1] === '-';
       const raw = match[2];
       if (!raw) continue;
-      const normalized = normalizeExtractedNumber(raw);
+      const normalized = normalizeAgentDecimalToken(raw);
       if (isNeg) {
         if (!profile.pctNegative.has(normalized)) return 'NEGATIVE';
       } else if (!profile.pctUnsigned.has(normalized)) {
@@ -587,6 +585,7 @@ function checkSegment(
   grounded: GroundedSets,
   checkMoverBinding: boolean,
   currency: string,
+  language: 'vi' | 'en',
 ):
   | { ok: true; text: string }
   | {
@@ -620,10 +619,10 @@ function checkSegment(
   if (hasDisallowedCurrency(normalized, currency)) return { ok: false, code: 'CURRENCY' };
   if (SCALED_MONEY_WORDS.test(normalized)) return { ok: false, code: 'UNGROUNDED_NUMBER' };
   if (PROMISE_WORDS.some((re) => re.test(normalized))) return { ok: false, code: 'PROMISE' };
-  const numIssue = hasUngroundedNumber(normalized, grounded, currency);
+  const numIssue = hasUngroundedNumber(normalized, grounded, currency, language);
   if (numIssue !== null) return { ok: false, code: numIssue };
   if (checkMoverBinding) {
-    const bindingIssue = checkHighlightMoverAlignment(normalized, grounded, currency);
+    const bindingIssue = checkHighlightMoverAlignment(normalized, grounded, currency, language);
     if (bindingIssue !== null) return { ok: false, code: bindingIssue };
   }
   return { ok: true, text: trimmed };
@@ -638,7 +637,14 @@ export function checkStatementVarianceCommentaryOutput(
   }
   const currency = normalizeAgentCurrency(facts.currency);
   const grounded = collectGroundedNumbers(facts);
-  const headlineCheck = checkSegment(output.headline, STATEMENT_VARIANCE_HEADLINE_MAX, grounded, false, currency);
+  const headlineCheck = checkSegment(
+    output.headline,
+    STATEMENT_VARIANCE_HEADLINE_MAX,
+    grounded,
+    false,
+    currency,
+    facts.language,
+  );
   if (!headlineCheck.ok) return { kind: 'none', code: headlineCheck.code };
 
   const hedgeRe = facts.language === 'en' ? EN_HEDGE : VI_HEDGE;
@@ -655,7 +661,14 @@ export function checkStatementVarianceCommentaryOutput(
   let totalLen = headlineCheck.text.length;
   for (const h of rawHighlights) {
     if (typeof h !== 'string') return { kind: 'none', code: 'FORMAT' };
-    const checked = checkSegment(h, STATEMENT_VARIANCE_HIGHLIGHT_MAX, grounded, true, currency);
+    const checked = checkSegment(
+      h,
+      STATEMENT_VARIANCE_HIGHLIGHT_MAX,
+      grounded,
+      true,
+      currency,
+      facts.language,
+    );
     if (!checked.ok) return { kind: 'none', code: checked.code };
     totalLen += checked.text.length;
     highlights.push(checked.text);

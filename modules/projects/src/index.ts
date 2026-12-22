@@ -274,6 +274,11 @@ export {
   type ProjectCostControlAuditSource,
 };
 import {
+  projectVoiceCaptureQueries,
+  type ProjectVoiceCaptureContextSource,
+} from './voice-capture.ts';
+export { type ProjectVoiceCaptureContextSource };
+import {
   projectWorkOrderAuditQueries,
   projectWorkOrderAuditSubmissionSource,
   projectWorkOrderDraftBriefSource,
@@ -404,6 +409,13 @@ import {
   projectTemplateCreate,
   projectTemplateList,
 } from './templates.ts';
+import {
+  projectImport,
+  projectImportCommands,
+  projectImportQueries,
+  projectImportSeats,
+} from './import.ts';
+export { projectImport, projectImportSeats };
 import {
   projectByCrmSource,
   projectCreateFromCrmQuote,
@@ -1243,6 +1255,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   projectTemplateCreate,
   projectTemplateArchive,
   projectCreateFromTemplate,
+  ...projectImportCommands,
   projectTaskRecurrenceSet,
   projectTaskRecurrenceClear,
   projectRecurringAdvance,
@@ -1320,6 +1333,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   tasksFromSourceSeats,
   kickoffFromNoteStatus,
   projectTemplateList,
+  ...projectImportQueries,
   projectTaskRecurrenceGet,
   projectDependencyList,
   projectTimeline,
@@ -1380,4 +1394,5 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectCashAdvanceQueries,
   ...projectMaterialQueries,
   ...projectCostControlAuditQueries,
+  ...projectVoiceCaptureQueries,
 ] as unknown as QueryDef<unknown, unknown>[];

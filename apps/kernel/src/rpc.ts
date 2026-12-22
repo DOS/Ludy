@@ -175,7 +175,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import { attestSentQuoteLogoPdf, readLogoImage, renderQuotePdf, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectRetainerMonthEndBriefInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource, PortalNotificationVyDraftSource, ProjectWorkOrderDraftBriefSource, ProjectWorkOrderAuditSubmissionSource, ProjectCostControlAuditSource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectRetainerMonthEndBriefInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource, PortalNotificationVyDraftSource, ProjectWorkOrderDraftBriefSource, ProjectWorkOrderAuditSubmissionSource, ProjectCostControlAuditSource, ProjectVoiceCaptureContextSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type ProjectTriageThreadAiPort, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -464,6 +464,10 @@ import {
   prepareProjectCostControlAudit,
   projectCostControlAuditAi,
 } from './project-cost-control-audit-ai.ts';
+import {
+  prepareProjectVoiceCapture,
+  projectVoiceCaptureAi,
+} from './project-voice-capture-ai.ts';
 import { prepareProjectTimeBillingAudit, projectTimeBillingAuditAi } from './project-time-billing-audit-ai.ts';
 import {
   prepareProjectChangeOrderDraft,
@@ -2256,6 +2260,15 @@ export function createRpcHandler(
       ? {
           projectCostControlAudit:
             conversationReader.projectCostControlAudit.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const projectVoiceCaptureCoworker = projectVoiceCaptureAi(
+    conversationReader?.projectVoiceCapture
+      ? {
+          projectVoiceCapture:
+            conversationReader.projectVoiceCapture.bind(conversationReader),
         }
       : null,
     suggestionBudget(),
@@ -13318,6 +13331,8 @@ export function createRpcHandler(
       listTemplates: os.projects.listTemplates.handler(projectsQuery('projects.template.list')),
       createTemplate: os.projects.createTemplate.handler(projectsCommand('projects.template.create')),
       archiveTemplate: os.projects.archiveTemplate.handler(projectsCommand('projects.template.archive')),
+      importSeats: os.projects.importSeats.handler(projectsQuery('projects.import.seats')),
+      importProject: os.projects.importProject.handler(projectsCommand('projects.project.import')),
       createFromTemplate: os.projects.createFromTemplate.handler(({ context, input }) =>
         inProjects(context, async (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
@@ -15751,6 +15766,40 @@ export function createRpcHandler(
               actor.userId,
               source,
               input.locale ?? 'vi',
+            );
+          }),
+        ),
+      },
+      voiceCapture: {
+        context: os.projects.voiceCapture.context.handler(({ context }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectVoiceCaptureContextSource>(
+              'projects.voice_capture.context',
+              {},
+              { actor, orgId },
+            );
+            return {
+              notesEnabled: source.notesEnabled,
+              canCreateTodo: source.canCreateTodo,
+              canCreateProjectTask: source.canCreateProjectTask,
+              projects: source.projects,
+              lists: source.lists,
+            };
+          }),
+        ),
+        structure: os.projects.voiceCapture.structure.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectVoiceCaptureContextSource>(
+              'projects.voice_capture.context',
+              {},
+              { actor, orgId },
+            );
+            return prepareProjectVoiceCapture(
+              projectVoiceCaptureCoworker,
+              orgId,
+              actor.userId,
+              source,
+              input,
             );
           }),
         ),

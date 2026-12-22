@@ -63,7 +63,13 @@ export * from './owner-tax-brief.ts';
 export * from './supplier-risk-summary.ts';
 export * from './cit-evidence-summary.ts';
 export * from './tax-dossier-readiness.ts';
-export { agentCurrencyMinorUnits, normalizeAgentCurrency } from './currency.ts';
+export {
+  agentCurrencyMinorUnits,
+  normalizeAgentCurrency,
+  normalizeAgentDecimalToken,
+  normalizeCanonicalAgentDecimal,
+  type NormalizeAgentDecimalOptions,
+} from './currency.ts';
 export * from './working-capital-commentary.ts';
 export * from './inventory-health-commentary.ts';
 export * from './statement-variance-commentary.ts';
@@ -114,6 +120,7 @@ export * from './project-change-order-draft.ts';
 export * from './project-esign-handoff-draft.ts';
 export * from './project-work-order-audit.ts';
 export * from './project-cost-control-audit.ts';
+export * from './project-voice-capture.ts';
 export * from './project-crm-kickoff.ts';
 export * from './teamwork-mobile-brief.ts';
 export * from './project-handover.ts';

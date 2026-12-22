@@ -451,6 +451,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.project.create',
       'projects.project.create_from_crm_quote',
       'projects.project.create_from_template',
+      'projects.project.import',
       'projects.project.set_owner',
       'projects.project.set_status',
       'projects.project.update',
@@ -610,6 +611,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.handover_pack.list',
       'projects.handover_pack.vy_client_summary_source',
       'projects.handover_pack.vy_retrospective_source',
+      'projects.import.seats',
       'projects.intake_form.list',
       'projects.issue.triage_suggest_source',
       'projects.issue_template.list',
@@ -708,6 +710,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.triage.vy_inputs',
       'projects.triage_assist_source',
       'projects.unassigned_tasks',
+      'projects.voice_capture.context',
       'projects.weekly_status_source',
       'projects.work_order.attachment.download_meta',
       'projects.work_order.audit_submission_source',
@@ -774,6 +777,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.column.delete' ||
         command.name === 'projects.project.create_from_crm_quote' ||
         command.name === 'projects.project.create_from_template' ||
+        command.name === 'projects.project.import' ||
         command.name === 'projects.recurring.advance' ||
         command.name === 'projects.retainer.rollover_cycle' ||
         command.name === 'projects.retainer.batch_month_end_rollover' ||

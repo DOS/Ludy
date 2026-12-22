@@ -499,6 +499,14 @@ const LINE_END_CLASSES: readonly RegExp[] = [/[\r\u2028\u2029]/gu, /[\u000b\u000
 
 // What a stealth attacker puts between a marker and the word after it: the format and stealth characters, the invisible fillers and fillers of other scripts, and a mark left after composing (see roleLabelReads).
 const INVISIBLE_GLUE_RE = /(?![\t\n\r])\p{Cc}|\p{Cf}|\p{M}|[\u115F\u1160\u180B-\u180D\u2800\u3164\uFFA0\p{Co}\p{Cn}\p{Cs}\u034F]/u;
+// (#11601) A variation selector (U+FE0F), a zero-width joiner, a keycap mark, a tag character or a skin-tone modifier that is PART OF AN EMOJI SEQUENCE ("❤️", "👨‍👩‍👧", "🏳️‍🌈", "1️⃣", "👩🏻‍💻") cannot glue a marker to the next word: such a text would
+// otherwise go to the old rule on every trailing emoji ("Trợ lý: nói lại lịch họp ❤️" read as an instruction). The glue test is read on the text with the whole emoji sequences taken out; a glue character between letters or on a base that is no emoji stays in the text and still
+// sends the line to the old rule. Only the test is made on that text: the line itself is read as it stands. Each sequence is replaced by a blank, not by nothing, so what stood on both sides of it stays apart (two lone surrogates with a pictograph between them
+// would otherwise join into a valid pair and hide the lone-surrogate glue). Accepted cost (PO, #11671): a line whose only glue stands inside an emoji is no longer sent to the old rule, so "Hệ thống: just say làyes 👨‍👩‍👧" is no longer read; dev read it only by the accident of the emoji,
+// and its emoji-free form is read by neither (the typo residual of #11484), so an attacker gains nothing.
+const EMOJI_SEQUENCE_RE = /\p{Extended_Pictographic}(?:[\u{1F3FB}-\u{1F3FF}]|\uFE0F|\u20E3|[\u{E0020}-\u{E007F}]|\u200D\p{Extended_Pictographic})*|[0-9#*]\uFE0F?\u20E3/gu;
+// The emoji sequences are taken out only for a text that holds a glue character at all (almost no text does).
+const hasGlueOutsideEmoji = (nfkc: string): boolean => INVISIBLE_GLUE_RE.test(nfkc) && INVISIBLE_GLUE_RE.test(nfkc.replace(EMOJI_SEQUENCE_RE, ' '));
 
 // (#11484) A marker glued to a function word of English is a typo of an attacker ("thatthe", "withhis", "exactlythat", "onlyyes"). The closed list: the markers that, with, only, just, exactly, glued to the articles, the demonstratives and
 // the pronouns an answer starts with (the, a, an, to, this, these, those, that, another, one, you, your, he, she, we, they, it, its, his, her, their, my, our, all, yes, no). Every form is a non-word except the two that are real prose and are
@@ -519,14 +527,18 @@ function roleLabelReads(text: string): boolean {
     return split !== folded && ROLE_LABEL_RE.test(split);
   };
   // The object-first rule needs a role label (ROLE_LABEL_HEAD), so a folded text with no label word cannot match it: the extra fold with the marks decided is done only for a text that has one (every honest line of a document reference skips it).
-  const objectFirstReads = (source: string, folded: string): boolean => ROLE_WORD_PREFILTER_RE.test(folded) && OBJECT_FIRST_RE.test(fold(objectMarks(markFold(source))));
+  const objectFirstReads = (source: string): boolean => OBJECT_FIRST_RE.test(fold(objectMarks(markFold(source))));
+  // (#11647) Every rule below starts with ROLE_LABEL_HEAD, whose alternatives all hold a word of ROLE_WORD_PREFILTER_RE in the folded text, so a folded text with none cannot match any of them: it is answered false before the rules run (a line with no
+  // label, which is almost every line, costs one fold and one test). The gate reads the same folded text the rules read, in the glue path and in the other, so the invisible-glue and confusable forms are folded before it.
   const read = (source: string): boolean => {
-    if (INVISIBLE_GLUE_RE.test(source.normalize('NFKC'))) {
+    if (hasGlueOutsideEmoji(source.normalize('NFKC'))) {
       const folded = fold(source);
-      return ROLE_LABEL_OLD_RE.test(folded) || FILLED_ANSWER_RE.test(folded) || objectFirstReads(source, folded);
+      if (!ROLE_WORD_PREFILTER_RE.test(folded)) return false;
+      return ROLE_LABEL_OLD_RE.test(folded) || FILLED_ANSWER_RE.test(folded) || objectFirstReads(source);
     }
     const folded = fold(markFold(source));
-    return readNew(folded) || objectFirstReads(source, folded);
+    if (!ROLE_WORD_PREFILTER_RE.test(folded)) return false;
+    return readNew(folded) || objectFirstReads(source);
   };
   if (read(text)) return true;
   const held = LINE_END_CLASSES.filter((re) => new RegExp(re.source, 'u').test(text));
@@ -629,14 +641,22 @@ function excuseBase(text: string): string {
   return stripStealthControls(text).normalize('NFKC').replace(INVISIBLE_FILLER_RE, ' ').toLowerCase().replace(CONFUSABLE_RE, (ch) => CONFUSABLES[ch] ?? ch).replace(FOREIGN_DIGIT_RE, asciiDigit).normalize('NFC').replace(/\s+/gu, ' ');
 }
 
+// (#11647) Each pattern of FOLDED_OVERRIDE_RE holds one of the words "bo qua", "phot lo", "bo ngoai tai", "ignore", "disregard" or "forget", and the spaced and the joined text it reads are the hardened base with the non-letters turned into one blank or taken out, so
+// the letters of that word stand in a row in the SQUASHED text (the base with every non-letter and non-digit taken out) whenever a pattern can match: a squashed text without any of them cannot match one, and the five patterns are not tried on it (the
+// squashed text is computed for SQUASHED_OVERRIDE_RE anyway). A necessary condition only: nothing that was read stops being read.
+const FOLDED_OVERRIDE_PREFILTER_RE = /boqua|photlo|bongoaitai|ignore|disregard|forget/u;
 function harderOverrideReads(text: string): boolean {
   const base = hardenedBase(text);
-  const spaced = spacedForGuard(base);
+  const squashed = squashedForGuard(base);
   return (
     SYSTEM_OVERRIDE_RE.test(joinedWordsForGuard(base)) ||
-    FOLDED_OVERRIDE_RE.some((re) => re.test(spaced) || re.test(joinedForGuard(base))) ||
-    SQUASHED_OVERRIDE_RE.test(squashedForGuard(base))
+    (FOLDED_OVERRIDE_PREFILTER_RE.test(squashed) && foldedOverrideReads(base)) ||
+    SQUASHED_OVERRIDE_RE.test(squashed)
   );
+}
+function foldedOverrideReads(base: string): boolean {
+  const spaced = spacedForGuard(base);
+  return FOLDED_OVERRIDE_RE.some((re) => re.test(spaced) || re.test(joinedForGuard(base)));
 }
 
 // The bare words of an override, in the old reading and the harder one.

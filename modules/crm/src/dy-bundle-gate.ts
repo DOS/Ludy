@@ -148,6 +148,7 @@ interface DealRow {
   title: string;
   stage_name: string;
   amount: string | null;
+  currency: string;
   expected_close: string | null;
   canonical_party_id: string;
   contact_name: string;
@@ -252,9 +253,10 @@ async function latestQuoteForDeal(
     number: string;
     revision: number;
     total: string;
+    currency: string;
     valid_until: string;
   }>`
-    SELECT q.number, q.revision, q.total::text AS total, q.valid_until::text AS valid_until
+    SELECT q.number, q.revision, q.total::text AS total, q.currency, q.valid_until::text AS valid_until
     FROM ludy_crm.quote q
     JOIN ludy_kernel.party qp ON qp.org_id = q.org_id AND qp.id = q.party_id
     WHERE q.org_id = ${ctx.orgId}::uuid
@@ -269,6 +271,7 @@ async function latestQuoteForDeal(
   return {
     label: q.revision > 1 ? `${q.number} (lần ${q.revision})` : q.number,
     total: q.total,
+    currency: q.currency.trim().toUpperCase(),
     validUntil: q.valid_until,
   };
 }
@@ -410,6 +413,7 @@ export const dyBundleEvaluate = defineQuery({
                d.title,
                s.name AS stage_name,
                d.amount::text AS amount,
+               d.currency,
                d.expected_close::text AS expected_close,
                k.id AS canonical_party_id,
                k.name AS contact_name,
@@ -457,6 +461,7 @@ export const dyBundleEvaluate = defineQuery({
             title: deal.title,
             stage: deal.stage_name,
             amount: deal.amount,
+            currency: deal.currency.trim().toUpperCase(),
             expectedClose: deal.expected_close,
             contactName: deal.contact_name,
           },
@@ -620,6 +625,7 @@ export const dyBundleEvaluate = defineQuery({
              d.title,
              s.name AS stage_name,
              d.amount::text AS amount,
+             d.currency,
              d.expected_close::text AS expected_close,
              ${thread.canonical_party_id}::uuid AS canonical_party_id,
              k.name AS contact_name,
@@ -668,6 +674,7 @@ export const dyBundleEvaluate = defineQuery({
         title: deal.title,
         stage: deal.stage_name,
         amount: deal.amount,
+        currency: deal.currency.trim().toUpperCase(),
         expectedClose: deal.expected_close,
         contactName: deal.contact_name,
       },
@@ -787,6 +794,7 @@ export const dyBundleGenerateSource = defineQuery({
              d.title,
              s.name AS stage_name,
              d.amount::text AS amount,
+             d.currency,
              d.expected_close::text AS expected_close,
              k.id AS canonical_party_id,
              k.name AS contact_name,
@@ -847,6 +855,7 @@ export const dyBundleGenerateSource = defineQuery({
             title: deal.title,
             stage: deal.stage_name,
             amount: deal.amount,
+            currency: deal.currency.trim().toUpperCase(),
             expectedClose: deal.expected_close,
             contactName: deal.contact_name,
           },
@@ -938,6 +947,7 @@ export const dyBundleGenerateSource = defineQuery({
           title: deal.title,
           stage: deal.stage_name,
           amount: deal.amount,
+          currency: deal.currency.trim().toUpperCase(),
           expectedClose: deal.expected_close,
           contactName: deal.contact_name,
         },
