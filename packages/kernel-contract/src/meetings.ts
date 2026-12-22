@@ -1449,7 +1449,15 @@ export type LiveResult = z.infer<typeof zLiveResult>;
 export const zLiveNotesInput = z.strictObject({
   meetingId: zId,
   language: zMeetingLanguage,
-  previous: z.strictObject({ summary: z.string(), decisions: z.array(z.string()), items: z.array(z.string()) }).nullable(),
+  // The bounds of the stored draft the previous notes are read from (the summary of a result, its decisions, the titles of its items): the system writes nothing longer, and the bound is what the length cap of the instruction
+  // check (`READS_LIKE_INSTRUCTION_MAX_CHARS`, which the joined previous notes have to stay under) assumes (#11876).
+  previous: z
+    .strictObject({
+      summary: z.string().max(RESULT_SUMMARY_MAX),
+      decisions: z.array(z.string().max(RESULT_DECISION_MAX)).max(RESULT_DECISIONS_MAX),
+      items: z.array(z.string().max(ITEM_TITLE_MAX)).max(ITEMS_PER_MEETING_MAX),
+    })
+    .nullable(),
   lines: z.array(z.strictObject({ startSeconds: z.number().int().min(0), endSeconds: z.number().int().min(0), text: z.string() })),
   // A hash of what the run is given (the previous notes and these lines) and the last line it reads (#5932): the route stores both with the result, and the copy keys the same lines again, so words an erase
   // changed in a line or in the notes meanwhile are not copied back. Present on every answer of the module; optional so an older reader still parses one.
