@@ -367,6 +367,43 @@ suite('Accounting Partner Connect Slice 1 OAuth 2.1, isolation, revoke and audit
     const badTarget = await authorize(clientId, reg.redirect, verifier, 'finance:partner:read', `${base}/api`);
     expect(badTarget.status).toBe(303);
     expect(new URL(badTarget.location).searchParams.get('error')).toBe('invalid_target');
+
+    const missingBaseline = await authorize(clientId, reg.redirect, verifier, 'finance:partner:dossier', partnerResource);
+    expect(missingBaseline.status).toBe(303);
+    expect(new URL(missingBaseline.location).searchParams.get('error')).toBe('invalid_scope');
+  });
+
+  it('fails closed when partner consent omits explicit partnerScopes or duration or uses member kind', async () => {
+    const reg = await register('Legacy Form Probe');
+    expect(reg.status).toBe(201);
+    const clientId = String(reg.body.client_id);
+    const verifier = randomBytes(32).toString('base64url');
+    const started = await authorize(clientId, reg.redirect, verifier, 'finance:partner:read', partnerResource);
+    expect(started.status).toBe(303);
+    const uid = new URL(started.location, base).pathname.split('/').pop() as string;
+    const headers = { ...(await asBrowser('ownerA', null)), cookie: started.cookie };
+
+    // Legacy MCP consent form without partnerScopes/duration must be refused with 422.
+    const missingFields = await fetch(`${base}/oauth/interaction/${uid}/consent`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ decision: 'approve', orgId: orgA.orgId }),
+    });
+    expect(missingFields.status).toBe(422);
+
+    // Member kind must be refused with 422.
+    const memberKind = await fetch(`${base}/oauth/interaction/${uid}/consent`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        decision: 'approve',
+        orgId: orgA.orgId,
+        kind: 'member',
+        partnerScopes: ['finance:partner:read'],
+        duration: '30d',
+      }),
+    });
+    expect(memberKind.status).toBe(422);
   });
 
   it('enforces ES256 audience isolation, narrowed scopes, 30d expiry, and 1-click instant revoke', async () => {
@@ -399,17 +436,29 @@ suite('Accounting Partner Connect Slice 1 OAuth 2.1, isolation, revoke and audit
     });
     expect(mcpProbe.status).toBe(401);
 
+    // Partner token is also rejected by /api/* routes (browser JWT audience only).
+    const apiProbe = await fetch(`${base}/api/rpc/org/list`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${conn.access}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({}),
+    });
+    expect(apiProbe.status).toBe(401);
+
     // Browser Supabase JWT is refused by partner verifier.
     expect(await sharedOauth.verifyPartnerAccessToken(await jwt('ownerA'))).toBeNull();
 
-    // Live DB verify + check succeed before revoke.
+    // Live DB verify + check succeed before revoke; client-supplied directoryPartnerId is ignored (always null until Slice 3).
     const verified = await sharedRuntime.orgless((db) =>
-      sql<{ grant_id: string; org_id: string; expires_at: Date | null }>`
-        SELECT grant_id, org_id, expires_at FROM ludy_kernel.partner_grant_verify(${claims!.grantId}::uuid, ${conn.clientId}::text)
+      sql<{ grant_id: string; org_id: string; directory_partner_id: string | null; expires_at: Date | null }>`
+        SELECT grant_id, org_id, directory_partner_id, expires_at FROM ludy_kernel.partner_grant_verify(${claims!.grantId}::uuid, ${conn.clientId}::text)
       `.execute(db),
     );
     expect(verified.rows).toHaveLength(1);
     expect(verified.rows[0]?.org_id).toBe(orgA.orgId);
+    expect(verified.rows[0]?.directory_partner_id).toBeNull();
     expect(verified.rows[0]?.expires_at).not.toBeNull();
 
     // 1-click instant revoke invalidates unexpired access token and refresh token immediately.

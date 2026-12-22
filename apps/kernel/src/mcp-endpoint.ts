@@ -654,7 +654,21 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
         if ((MCP_OFFERED_SCOPES as readonly string[]).some((s) => asked.has(s))) {
           throw new DomainError('INVALID', 422, 'Không được trộn phạm vi MCP và phạm vi đối tác kế toán trong cùng một yêu cầu');
         }
-        const approvedPartnerScopes = parsed.data.partnerScopes ?? [PARTNER_READ_SCOPE];
+        // Fail closed against legacy MCP consent forms: partner consent requires explicit partnerScopes and duration
+        // and rejects member-kind or MCP-only fields.
+        if (
+          parsed.data.kind !== 'company' ||
+          parsed.data.draft ||
+          parsed.data.writes.length > 0 ||
+          parsed.data.memberRead ||
+          parsed.data.coworker !== null ||
+          !parsed.data.partnerScopes ||
+          parsed.data.partnerScopes.length === 0 ||
+          !parsed.data.duration
+        ) {
+          throw new DomainError('INVALID', 422, 'Yêu cầu chấp thuận kết nối đối tác kế toán phải nêu rõ phạm vi và thời hạn');
+        }
+        const approvedPartnerScopes = parsed.data.partnerScopes;
         if (!approvedPartnerScopes.includes(PARTNER_READ_SCOPE) || approvedPartnerScopes.some((s) => !asked.has(s))) {
           throw new DomainError('INVALID', 422, 'Phạm vi đối tác kế toán đã chọn không hợp lệ hoặc không nằm trong phạm vi ứng dụng yêu cầu');
         }
@@ -676,10 +690,11 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
             {
               clientId,
               clientName: typeof client.clientName === 'string' && client.clientName.trim() !== '' ? client.clientName.trim().slice(0, 120) : clientId.slice(0, 120),
-              ...(parsed.data.directoryPartnerId !== undefined ? { directoryPartnerId: parsed.data.directoryPartnerId } : {}),
+              // ADR-0070 §2: directory_partner_id is derived server-side from ACCOUNTING_PARTNER_DIRECTORY_JSON (Slice 3), never trusted from the client body.
+              directoryPartnerId: null,
               scopes: uniqueScopes,
               oauthGrantId,
-              duration: parsed.data.duration ?? '30d',
+              duration: parsed.data.duration,
             },
             { actor: actorOf(user), orgId: parsed.data.orgId },
           );
@@ -1007,7 +1022,7 @@ function isPartnerInteraction(params: Record<string, unknown>, partnerResource: 
 
 function askedPartnerScopes(raw: unknown): string[] {
   const asked = new Set(String(raw ?? '').split(/\s+/).filter((s) => s.length > 0));
-  if (!asked.has(PARTNER_READ_SCOPE)) return [PARTNER_READ_SCOPE];
+  if (!asked.has(PARTNER_READ_SCOPE)) return [];
   return [PARTNER_READ_SCOPE, ...PARTNER_OPTIONAL_SCOPES.filter((scope) => asked.has(scope))];
 }
 // The rows of a list in an answer; anything that is not a list counts as none.

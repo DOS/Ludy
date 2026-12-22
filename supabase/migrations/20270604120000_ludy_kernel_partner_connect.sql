@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS ludy_kernel.partner_grant (
       'finance:partner:doc-request',
       'finance:partner:propose'
     ]::text[]
-    AND 'finance:partner:read' = ANY (scopes)
+    AND ARRAY['finance:partner:read']::text[] <@ scopes
   ),
   expires_at timestamptz,
   revoked_at timestamptz,
@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS ludy_kernel.partner_grant (
   CONSTRAINT partner_grant_expires_after_created_ck CHECK (expires_at IS NULL OR expires_at > created_at)
 );
 
+CREATE UNIQUE INDEX IF NOT EXISTS partner_grant_id_uq
+  ON ludy_kernel.partner_grant (id);
 CREATE UNIQUE INDEX IF NOT EXISTS partner_grant_live_uq
   ON ludy_kernel.partner_grant (org_id, client_id)
   WHERE revoked_at IS NULL;
@@ -175,15 +177,13 @@ BEGIN
 
   SELECT pg_catalog.array_agg(DISTINCT s ORDER BY s) INTO v_scopes FROM pg_catalog.unnest(p_scopes) AS s;
 
-  SELECT g.oauth_grant_id INTO v_old
-  FROM ludy_kernel.partner_grant g
-  WHERE g.org_id = v_org AND g.client_id = p_client_id AND g.revoked_at IS NULL;
+  UPDATE ludy_kernel.partner_grant g
+  SET revoked_at = v_now,
+      revoked_by = v_user,
+      updated_at = v_now
+  WHERE g.org_id = v_org AND g.client_id = p_client_id AND g.revoked_at IS NULL
+  RETURNING g.oauth_grant_id INTO v_old;
   IF FOUND THEN
-    UPDATE ludy_kernel.partner_grant g
-    SET revoked_at = v_now,
-        revoked_by = v_user,
-        updated_at = v_now
-    WHERE g.org_id = v_org AND g.client_id = p_client_id AND g.revoked_at IS NULL;
     PERFORM ludy_kernel.oauth_record_revoke_by_grant(v_old);
   END IF;
 

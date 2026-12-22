@@ -178,6 +178,7 @@ export interface LudyFinanceSchema {
   'ludy_finance.opening_invoice': FinanceOpeningInvoiceTable;
   'ludy_finance.org_account': FinanceOrgAccountTable;
   'ludy_finance.owner_tax_confirmation': FinanceOwnerTaxConfirmationTable;
+  'ludy_finance.partner_access_audit': FinancePartnerAccessAuditTable;
   'ludy_finance.payment_collection_intent': FinancePaymentCollectionIntentTable;
   'ludy_finance.payment_collection_webhook_event': FinancePaymentCollectionWebhookEventTable;
   'ludy_finance.payment_reminder_log': FinancePaymentReminderLogTable;
@@ -369,6 +370,7 @@ export interface LudyKernelSchema {
   'ludy_kernel.org_external_link': KernelOrgExternalLinkTable;
   'ludy_kernel.org_usage': KernelOrgUsageTable;
   'ludy_kernel.outbox_event': KernelOutboxEventTable;
+  'ludy_kernel.partner_grant': KernelPartnerGrantTable;
   'ludy_kernel.party': KernelPartyTable;
   'ludy_kernel.permission_catalog': KernelPermissionCatalogTable;
   'ludy_kernel.permission_default': KernelPermissionDefaultTable;
@@ -3459,6 +3461,20 @@ export interface FinanceOwnerTaxConfirmationTable {
   confirmed_by: ColumnType<string, string, NotGranted>;
   confirmed_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   risk_level: ColumnType<string, string, NotGranted>;
+}
+
+/** ludy_finance.partner_access_audit */
+export interface FinancePartnerAccessAuditTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  grant_id: ColumnType<string, string, NotGranted>;
+  client_id: ColumnType<string, string, NotGranted>;
+  scope_used: ColumnType<string | null, string | null, NotGranted>;
+  http_method: ColumnType<string, string, NotGranted>;
+  endpoint: ColumnType<string, string, NotGranted>;
+  http_status: ColumnType<number, number, NotGranted>;
+  request_ref: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
 /** ludy_finance.payment_collection_intent */
@@ -7046,6 +7062,24 @@ export interface KernelOutboxEventTable {
   actor_type: ColumnType<string | null, NotGranted, NotGranted>;
   agent_id: ColumnType<string | null, NotGranted, NotGranted>;
   agent_run: ColumnType<string | null, NotGranted, NotGranted>;
+}
+
+/** ludy_kernel.partner_grant */
+export interface KernelPartnerGrantTable {
+  org_id: string;
+  id: Generated<string>;
+  oauth_grant_id: string;
+  client_id: string;
+  client_name: string;
+  directory_partner_id: string | null;
+  consented_by: string;
+  scopes: string[];
+  expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  revoked_by: string | null;
+  last_used_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_kernel.party */

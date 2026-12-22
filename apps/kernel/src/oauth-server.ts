@@ -191,18 +191,23 @@ export async function createOauthServer(config: Config, run: RunDb): Promise<Oau
       resourceIndicators: {
         enabled: true,
         defaultResource: async (ctx) => {
-          const { hasMcp, hasPartner } = classifyScopes(ctx.oidc?.params?.scope);
-          if (hasMcp && hasPartner) throw new errors.InvalidScope('MCP and accounting partner scopes cannot be mixed');
+          const rawScope = typeof ctx.oidc?.params?.scope === 'string' ? ctx.oidc.params.scope : '';
+          const { hasMcp, hasPartner } = classifyScopes(rawScope);
+          if (hasMcp && hasPartner) throw new errors.InvalidScope('MCP and accounting partner scopes cannot be mixed', rawScope);
           return hasPartner ? partnerResource : resource;
         },
         useGrantedResource: async () => true,
         getResourceServerInfo: async (ctx, indicator) => {
           if (indicator !== resource && indicator !== partnerResource) throw new errors.InvalidTarget();
-          const { hasMcp, hasPartner } = classifyScopes(ctx.oidc?.params?.scope);
-          if (hasMcp && hasPartner) throw new errors.InvalidScope('MCP and accounting partner scopes cannot be mixed');
-          if (indicator === resource && hasPartner) throw new errors.InvalidScope('accounting partner scopes require the partner resource');
-          if (indicator === partnerResource && hasMcp) throw new errors.InvalidScope('MCP scopes cannot be requested for the accounting partner resource');
+          const rawScope = typeof ctx.oidc?.params?.scope === 'string' ? ctx.oidc.params.scope : '';
+          const { hasMcp, hasPartner } = classifyScopes(rawScope);
+          if (hasMcp && hasPartner) throw new errors.InvalidScope('MCP and accounting partner scopes cannot be mixed', rawScope);
+          if (indicator === resource && hasPartner) throw new errors.InvalidScope('accounting partner scopes require the partner resource', rawScope);
+          if (indicator === partnerResource && hasMcp) throw new errors.InvalidScope('MCP scopes cannot be requested for the accounting partner resource', rawScope);
           if (indicator === partnerResource) {
+            if (rawScope !== '' && !rawScope.split(/\s+/).includes(PARTNER_READ_SCOPE)) {
+              throw new errors.InvalidScope('accounting partner requests must include finance:partner:read', rawScope);
+            }
             return { scope: PARTNER_OFFERED_SCOPES.join(' '), audience: partnerResource, accessTokenTTL: ACCESS_TOKEN_SECONDS, accessTokenFormat: 'jwt', jwt: { sign: { alg: 'ES256' } } };
           }
           return { scope: MCP_OFFERED_SCOPES.join(' '), audience: resource, accessTokenTTL: ACCESS_TOKEN_SECONDS, accessTokenFormat: 'jwt', jwt: { sign: { alg: 'ES256' } } };
@@ -289,6 +294,11 @@ export async function createOauthServer(config: Config, run: RunDb): Promise<Oau
           } catch {
             throw new errors.InvalidGrant('the account is not allowed to use this deployment');
           }
+        }
+        if (row.expires_at === null) {
+          // Continuous partner grants remain active until explicitly revoked: renew the provider Grant TTL on refresh.
+          const liveGrant = await provider.Grant.find(grantId);
+          if (liveGrant) await liveGrant.save();
         }
         return { [GRANT_CLAIM]: row.grant_id, [ORG_CLAIM]: row.org_id };
       }
