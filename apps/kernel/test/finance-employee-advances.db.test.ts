@@ -1001,4 +1001,314 @@ suite('standalone TK 141 employee advances & expense claims (#10102, Wave 5C-B1)
     );
     expect(okClaim.totalAmount).toBe('500000');
   });
+
+  it('supports return-only 100% cash refund, partial cash refunds, refund after keep_open claim, and rejects over-refunds (#11438)', async () => {
+    const o = await makeOrg();
+    const o2 = await makeOrg();
+
+    // 1. Full 100% cash refund (cancelled trip: zero expense receipts, Dr 1111 / Cr 141).
+    const advFull = await rt.execute<EmployeeAdvanceView>(
+      'finance.advance_request.create',
+      {
+        partyId: o.employeePartyId,
+        advanceDate: '2026-10-01',
+        amount: '4000000',
+        payoutAccount: '1111',
+        purpose: 'Tạm ứng công tác hủy chuyến',
+      },
+      { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+
+    // Draft (not yet disbursed) advance cannot be refunded.
+    await expect(
+      rt.execute(
+        'kernel.proposal.request',
+        {
+          command: 'finance.advance_request.refund_approve',
+          input: {
+            advanceId: advFull.id,
+            refundDate: '2026-10-02',
+            amount: '4000000',
+            receiptAccount: '1111',
+          },
+        },
+        { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'ADVANCE_NOT_OPEN' });
+
+    await requestAndApprove(o, 'finance.advance_request.approve', { advanceId: advFull.id });
+    expect(Number(await balance141(o, o.employeePartyId))).toBe(4_000_000);
+
+    // Refuses non-cash/bank receipt account, refund date before advance date, over-refund, and cross-org refund.
+    await expect(
+      rt.execute(
+        'kernel.proposal.request',
+        {
+          command: 'finance.advance_request.refund_approve',
+          input: {
+            advanceId: advFull.id,
+            refundDate: '2026-10-02',
+            amount: '1000000',
+            receiptAccount: '6422',
+          },
+        },
+        { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'ADVANCE_REFUND_INVALID' });
+
+    await expect(
+      rt.execute(
+        'kernel.proposal.request',
+        {
+          command: 'finance.advance_request.refund_approve',
+          input: {
+            advanceId: advFull.id,
+            refundDate: '2026-09-30',
+            amount: '1000000',
+            receiptAccount: '1111',
+          },
+        },
+        { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'ADVANCE_REFUND_INVALID' });
+
+    await expect(
+      rt.execute(
+        'kernel.proposal.request',
+        {
+          command: 'finance.advance_request.refund_approve',
+          input: {
+            advanceId: advFull.id,
+            refundDate: '2026-10-02',
+            amount: '4000001',
+            receiptAccount: '1111',
+          },
+        },
+        { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'ADVANCE_REFUND_EXCEEDS_REMAINING' });
+
+    await expect(
+      rt.execute(
+        'kernel.proposal.request',
+        {
+          command: 'finance.advance_request.refund_approve',
+          input: {
+            advanceId: advFull.id,
+            refundDate: '2026-10-02',
+            amount: '1000000',
+            receiptAccount: '1111',
+          },
+        },
+        { actor: asMfa(o2.member), orgId: o2.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'ADVANCE_NOT_FOUND' });
+
+    // Pending refund proposal populates kernel.inbox.get.advanceRefund and blocks a concurrent refund proposal.
+    const { proposalId: pendingRefundPropId } = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      {
+        command: 'finance.advance_request.refund_approve',
+        input: {
+          advanceId: advFull.id,
+          refundDate: '2026-10-03',
+          amount: '4000000',
+          receiptAccount: '1111',
+          note: 'Hoàn quỹ 100% do hủy chuyến công tác',
+        },
+      },
+      { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const refundDetail = await rt.query<{
+      total: string | null;
+      issueDate: string | null;
+      advanceRefund?: { advanceId: string; amount: string; receiptAccount: string } | null;
+    } | null>('kernel.inbox.get', { id: pendingRefundPropId }, { actor: asMfa(o.owner), orgId: o.orgId });
+    expect(refundDetail?.total).toBe('4000000');
+    expect(refundDetail?.issueDate).toBe('2026-10-03');
+    expect(refundDetail?.advanceRefund).toMatchObject({
+      advanceId: advFull.id,
+      amount: '4000000',
+      receiptAccount: '1111',
+    });
+
+    await expect(
+      rt.execute(
+        'kernel.proposal.request',
+        {
+          command: 'finance.advance_request.refund_approve',
+          input: {
+            advanceId: advFull.id,
+            refundDate: '2026-10-03',
+            amount: '1000000',
+            receiptAccount: '1111',
+          },
+        },
+        { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'ADVANCE_SETTLEMENT_PENDING' });
+
+    const fullRefundResult = (await rt.execute(
+      'kernel.proposal.approve',
+      { id: pendingRefundPropId, revision: 1 },
+      { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    )) as { advance: EmployeeAdvanceView; voucherId: string; journalEntryId: string; voucherCode: string };
+
+    expect(fullRefundResult.advance.status).toBe('settled');
+    expect(fullRefundResult.advance.settledAmount).toBe('4000000');
+    expect(fullRefundResult.advance.remainingAmount).toBe('0');
+    expect(fullRefundResult.voucherId).toBeTruthy();
+    expect(fullRefundResult.journalEntryId).toBeTruthy();
+    expect(Number(await balance141(o, o.employeePartyId))).toBe(0);
+
+    // Verify balanced Dr 1111 / Cr 141 journal lines on the refund voucher.
+    const fullRefundLines = await admin(async (c) => {
+      const { rows } = await c.query<{ account_code: string; debit: string; credit: string; party_id: string | null }>(
+        `SELECT account_code, debit::text, credit::text, party_id
+           FROM ludy_finance.journal_line
+          WHERE org_id = $1 AND entry_id = $2
+          ORDER BY line_no ASC`,
+        [o.orgId, fullRefundResult.journalEntryId],
+      );
+      return rows;
+    });
+    expect(fullRefundLines).toEqual([
+      { account_code: '1111', debit: '4000000.0000', credit: '0.0000', party_id: null },
+      { account_code: '141', debit: '0.0000', credit: '4000000.0000', party_id: o.employeePartyId },
+    ]);
+
+    // Reversing the approved refund voucher JE is refused so TK 141 subledger cannot drift.
+    await expect(
+      rt.execute(
+        'finance.journal.prepare_reversal',
+        { entryId: fullRefundResult.journalEntryId, entryDate: '2026-10-04', reason: 'Thử đảo phiếu thu hoàn ứng' },
+        { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'EMPLOYEE_ADVANCE_REFUNDED' });
+
+    // Already-settled advance refuses any further cash refund.
+    await expect(
+      rt.execute(
+        'kernel.proposal.request',
+        {
+          command: 'finance.advance_request.refund_approve',
+          input: {
+            advanceId: advFull.id,
+            refundDate: '2026-10-04',
+            amount: '1000',
+            receiptAccount: '1111',
+          },
+        },
+        { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'ADVANCE_NOT_OPEN' });
+
+    // 2. Partial cash refund via bank (1121 -> Dr 1121 / Cr 141), then second refund closes advance.
+    const advPartial = await rt.execute<EmployeeAdvanceView>(
+      'finance.advance_request.create',
+      {
+        partyId: o.employeePartyId,
+        advanceDate: '2026-10-05',
+        amount: '5000000',
+        payoutAccount: '1121',
+        purpose: 'Tạm ứng mua vật tư',
+      },
+      { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    await requestAndApprove(o, 'finance.advance_request.approve', { advanceId: advPartial.id });
+
+    const partial1 = (await requestAndApprove(o, 'finance.advance_request.refund_approve', {
+      advanceId: advPartial.id,
+      refundDate: '2026-10-06',
+      amount: '2000000',
+      receiptAccount: '1121',
+      note: 'Hoàn ứng đợt 1 qua chuyển khoản',
+    })) as { advance: EmployeeAdvanceView; journalEntryId: string };
+    expect(partial1.advance.status).toBe('partially_settled');
+    expect(partial1.advance.settledAmount).toBe('2000000');
+    expect(partial1.advance.remainingAmount).toBe('3000000');
+    expect(Number(await balance141(o, o.employeePartyId))).toBe(3_000_000);
+
+    // Over-refund against remaining 3,000,000 is rejected.
+    await expect(
+      rt.execute(
+        'kernel.proposal.request',
+        {
+          command: 'finance.advance_request.refund_approve',
+          input: {
+            advanceId: advPartial.id,
+            refundDate: '2026-10-07',
+            amount: '3000001',
+            receiptAccount: '1121',
+          },
+        },
+        { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'ADVANCE_REFUND_EXCEEDS_REMAINING' });
+
+    const partial2 = (await requestAndApprove(o, 'finance.advance_request.refund_approve', {
+      advanceId: advPartial.id,
+      refundDate: '2026-10-08',
+      amount: '3000000',
+      receiptAccount: '1111',
+    })) as { advance: EmployeeAdvanceView };
+    expect(partial2.advance.status).toBe('settled');
+    expect(partial2.advance.settledAmount).toBe('5000000');
+    expect(partial2.advance.remainingAmount).toBe('0');
+    expect(Number(await balance141(o, o.employeePartyId))).toBe(0);
+
+    // 3. Remaining cash refund after a prior keep_open expense claim.
+    const advMixed = await rt.execute<EmployeeAdvanceView>(
+      'finance.advance_request.create',
+      {
+        partyId: o.employeePartyId,
+        advanceDate: '2026-10-10',
+        amount: '6000000',
+        payoutAccount: '1111',
+        purpose: 'Tạm ứng công tác Hà Nội',
+      },
+      { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    await requestAndApprove(o, 'finance.advance_request.approve', { advanceId: advMixed.id });
+
+    const keepOpenClaim = await rt.execute<ExpenseClaimDetailView>(
+      'finance.expense_claim.create',
+      {
+        partyId: o.employeePartyId,
+        kind: 'advance_settlement',
+        advanceId: advMixed.id,
+        claimDate: '2026-10-12',
+        title: 'Quyết toán đợt 1 (giữ dư mở)',
+        deltaMode: 'keep_open',
+        lines: [
+          {
+            expenseDate: '2026-10-11',
+            description: 'Khách sạn Hà Nội',
+            expenseAccount: '6422',
+            amountNet: '3500000',
+            vatAmount: '0',
+            vatDeductible: false,
+            paymentMethod: 'bank',
+          },
+        ],
+      },
+      { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    await requestAndApprove(o, 'finance.expense_claim.approve', { claimId: keepOpenClaim.id });
+    expect(Number(await balance141(o, o.employeePartyId))).toBe(2_500_000);
+
+    // Return remaining 2,500,000 in cash to close the advance cleanly.
+    const finalRefund = (await requestAndApprove(o, 'finance.advance_request.refund_approve', {
+      advanceId: advMixed.id,
+      refundDate: '2026-10-15',
+      amount: '2500000',
+      receiptAccount: '1111',
+      note: 'Hoàn quỹ phần dư sau quyết toán đợt 1',
+    })) as { advance: EmployeeAdvanceView };
+    expect(finalRefund.advance.status).toBe('settled');
+    expect(finalRefund.advance.settledAmount).toBe('6000000');
+    expect(finalRefund.advance.remainingAmount).toBe('0');
+    expect(Number(await balance141(o, o.employeePartyId))).toBe(0);
+  });
 });
