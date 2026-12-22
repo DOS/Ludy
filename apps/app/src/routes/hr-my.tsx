@@ -57,6 +57,7 @@ import { HrSelfCoworkerCard,
 } from '../components/hr-self-coworker-card.tsx';
 import { HrSelfServiceHubPanel } from '../components/hr/HrSelfServiceHubPanel.tsx';
 import { HrTeamManagerConsolePanel } from '../components/hr/HrTeamManagerConsolePanel.tsx';
+import { HrHeadcountQuotaStrip } from '../components/hr-headcount-quota-strip.tsx';
 import { HrSelfAssetsCard } from '../components/hr-stage6c-panels.tsx';
 import { HrSelfCertificatesCard } from '../components/hr-certificates-panels.tsx';
 import { HrSelfEmployeeDocumentsCard } from '../components/hr-employee-documents-panels.tsx';
@@ -374,6 +375,7 @@ export function resolveHrMyTabParam(search: string, fallback: HrMyTab = 'overvie
   if (tabParam === 'overview' || tabParam === 'attendance' || tabParam === 'pay' || tabParam === 'profile') {
     return tabParam;
   }
+  if (tabParam === 'headcount_slots') return 'overview';
   if (tabParam === 'checkin' || tabParam === 'timesheet' || tabParam === 'shifts') return 'attendance';
   if (tabParam === 'payslips' || tabParam === 'staff_expenses' || tabParam === 'commissions') return 'pay';
   if (qs.get('timesheetPeriodId')) return 'attendance';
@@ -721,6 +723,10 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
     typeof window !== 'undefined' && window.location
       ? new URLSearchParams(window.location.search).get('tab') === 'commissions'
       : false;
+  const deepLinkedHeadcountSlots =
+    typeof window !== 'undefined' && window.location
+      ? new URLSearchParams(window.location.search).get('tab') === 'headcount_slots'
+      : false;
   useEffect(() => {
     if (!deepLinkedStaffExpenses || activeTab !== 'pay') return;
     if (!profile) return;
@@ -777,11 +783,22 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
       )}
 
       {profile && !linked && !effectiveManagesTeam && managesBranch && (
-        <HrStaffExpensesQueue
-          key={slug || 'default'}
-          mode="branch_self"
-          scrollOnReady={deepLinkedStaffExpenses}
-        />
+        <div className="space-y-6">
+          {!isOrgManagerRole && (
+            <HrHeadcountQuotaStrip
+              key={`headcount-branch-${slug || 'default'}`}
+              id="hr-my-headcount-quota"
+              enabled={managesBranch}
+              isOwnerOrAdmin={false}
+              scrollOnReady={deepLinkedHeadcountSlots}
+            />
+          )}
+          <HrStaffExpensesQueue
+            key={slug || 'default'}
+            mode="branch_self"
+            scrollOnReady={deepLinkedStaffExpenses}
+          />
+        </div>
       )}
 
       {profile && (linked || effectiveManagesTeam || isOrgManagerRole) && (
@@ -866,6 +883,16 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
               )}
 
               <HrTeamManagerConsolePanel key={slug || 'default'} expectManagerConsole={managesTeam} />
+
+              {(effectiveManagesTeam || managesBranch || isOrgManagerRole) && (
+                <HrHeadcountQuotaStrip
+                  key={`headcount-overview-${slug || 'default'}`}
+                  id="hr-my-headcount-quota"
+                  enabled={effectiveManagesTeam || managesBranch || isOrgManagerRole}
+                  isOwnerOrAdmin={isOrgManagerRole}
+                  scrollOnReady={deepLinkedHeadcountSlots}
+                />
+              )}
 
               {linked && (
                 <HrSelfServiceHubPanel linked={linked} onJumpToSection={handleJumpToSection} />

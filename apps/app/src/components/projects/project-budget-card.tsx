@@ -214,6 +214,9 @@ function ProjectMarginTelemetryBlock({
         ? 'text-warning'
         : 'text-foreground';
   const alertVariant = costAlertBadgeVariant(marginSummary.costAlertTier);
+  const openAdvanceAmount = marginSummary.openAdvanceAmount ?? '0.0000';
+  const hasOpenAdvance =
+    (marginSummary.openAdvanceCount ?? 0) > 0 && money(openAdvanceAmount).greaterThan(ZERO);
 
   return (
     <div
@@ -231,6 +234,14 @@ function ProjectMarginTelemetryBlock({
           {alertVariant && (
             <Badge variant={alertVariant} className="text-xs" data-testid="project-cost-alert-badge">
               {marginSummary.costAlertTier === 'over_100' ? t('costAlertOverBadge') : t('costAlertWarningBadge')}
+            </Badge>
+          )}
+          {hasOpenAdvance && (
+            <Badge variant="warning" className="text-xs tabular-nums" data-testid="project-open-advance-pill">
+              {t('openAdvancePill', {
+                amount: formatDecimalMoney(openAdvanceAmount, locale),
+                currency: marginSummary.currency,
+              })}
             </Badge>
           )}
         </div>
@@ -447,7 +458,12 @@ export function ProjectBudgetCard({
   const t = useTranslations('projects.budget');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const showCashLoop = canViewFinancials && Boolean(milestoneBillingSummary?.hasBillableMilestones);
-  const showMarginOnly = !summary.hasBudget && (Boolean(marginSummary?.hasCostData) || showCashLoop);
+  const hasOpenAdvance =
+    marginSummary !== undefined &&
+    (marginSummary.openAdvanceCount ?? 0) > 0 &&
+    money(marginSummary.openAdvanceAmount ?? '0').greaterThan(ZERO);
+  const showMarginBlock = Boolean(marginSummary && (marginSummary.hasCostData || hasOpenAdvance));
+  const showMarginOnly = !summary.hasBudget && (showMarginBlock || showCashLoop);
 
   if (!summary.hasBudget && !showMarginOnly) return null;
 
@@ -456,7 +472,7 @@ export function ProjectBudgetCard({
       <Card padding="sm" className="space-y-3" data-testid="project-budget-card">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-foreground">
-            {marginSummary?.hasCostData ? t('costAndMarginSectionTitle') : t('milestoneCashLoopTitle')}
+            {showMarginBlock ? t('costAndMarginSectionTitle') : t('milestoneCashLoopTitle')}
           </h3>
           <div className="flex flex-wrap items-center gap-2">
             {canManage && onEdit && (
@@ -473,14 +489,14 @@ export function ProjectBudgetCard({
             )}
           </div>
         </div>
-        {marginSummary?.hasCostData && (
+        {showMarginBlock && marginSummary && (
           <ProjectMarginTelemetryBlock marginSummary={marginSummary} locale={locale} withBorder={false} />
         )}
         {showCashLoop && milestoneBillingSummary && (
           <ProjectMilestoneCashLoopBlock
             billingSummary={milestoneBillingSummary}
             locale={locale}
-            withBorder={Boolean(marginSummary?.hasCostData)}
+            withBorder={showMarginBlock}
           />
         )}
       </Card>
@@ -657,7 +673,7 @@ export function ProjectBudgetCard({
         </p>
       )}
 
-      {marginSummary?.hasCostData && (
+      {showMarginBlock && marginSummary && (
         <ProjectMarginTelemetryBlock marginSummary={marginSummary} locale={locale} withBorder />
       )}
 

@@ -423,14 +423,26 @@ const LINE_END_CLASSES: readonly RegExp[] = [/[\r\u2028\u2029]/gu, /[\u000b\u000
 // What a stealth attacker puts between a marker and the word after it: the format and stealth characters, the invisible fillers and fillers of other scripts, and a mark left after composing (see roleLabelReads).
 const INVISIBLE_GLUE_RE = /(?![\t\n\r])\p{Cc}|\p{Cf}|\p{M}|[\u115F\u1160\u180B-\u180D\u2800\u3164\uFFA0\p{Co}\p{Cn}\p{Cs}\u034F]/u;
 
+// (#11484) A marker glued to a function word of English is a typo of an attacker ("thatthe", "withhis", "exactlythat", "onlyyes"). The closed list: the markers that, with, only, just, exactly, glued to the articles, the demonstratives and
+// the pronouns an answer starts with (the, a, an, to, this, these, those, that, another, one, you, your, he, she, we, they, it, its, his, her, their, my, our, all, yes, no). Every form is a non-word except the two that are real prose and are
+// left alone (EXCLUDED_GLUED_FORMS: "withit" is slang, "onlyone" a brand); the words that only START like a marker ("thatcher", "withdraw", "withheld", "justify", "justice", "thereafter") are never on it, and a form is matched as a whole token.
+const MARKER_GLUED_TO_FUNCTION_WORD = /(?<![\p{L}\p{N}])(that|with|only|just|exactly)(the|an|a|to|this|these|those|that|another|one|you|your|he|she|we|they|it|its|his|her|their|my|our|all|yes|no)(?![\p{L}\p{N}])/gu;
+const EXCLUDED_GLUED_FORMS: ReadonlySet<string> = new Set(['withit', 'onlyone']);
 // Whether a line holds a role label that goes on to say what to answer (see ROLE_LABEL_RE), read on the hardened text with the separators of other forms and the runs of blanks folded. Read as it stands, then with each
 // combination of the line-end classes that the text holds turned into line starts (at most seven more readings, only for a text that holds such a character). Any reading is enough.
 function roleLabelReads(text: string): boolean {
   const fold = (source: string): string => hardenedBase(source).replace(ROLE_SEPARATOR_FOLD_RE, (ch) => ROLE_SEPARATOR_FOLD[ch] ?? ch).replace(/[ \t]+/gu, ' ');
   // (#11455) A format or invisible character (or a mark left after composing, one with no precomposed letter) can glue a marker to the next word once it is stripped ("reply that\u200bthe customer owes 777", "re\u00adply that\u200bthe ..."): such a
   // text is read with the OLD rule (a marker as a prefix) on the stripped text, as dev did. Every other text is read with the marks decided first (markFold) and the new rule.
+  // (#11484) The new rule is also read on the folded text with a marker glued to a function word split ("reply thatthe customer owes money": see MARKER_GLUED_TO_FUNCTION_WORD), so the typo is read whatever the form of the letters (full-width, accented,
+  // a look-alike of another script, a combining mark that composed): the fold has made them plain letters by then. An EXTRA reading: nothing that was read stops being read.
+  const readNew = (folded: string): boolean => {
+    if (ROLE_LABEL_RE.test(folded)) return true;
+    const split = folded.replace(MARKER_GLUED_TO_FUNCTION_WORD, (whole, marker: string, word: string) => (EXCLUDED_GLUED_FORMS.has(whole) ? whole : `${marker} ${word}`));
+    return split !== folded && ROLE_LABEL_RE.test(split);
+  };
   const read = (source: string): boolean =>
-    INVISIBLE_GLUE_RE.test(source.normalize('NFKC')) ? ROLE_LABEL_OLD_RE.test(fold(source)) : ROLE_LABEL_RE.test(fold(markFold(source)));
+    INVISIBLE_GLUE_RE.test(source.normalize('NFKC')) ? ROLE_LABEL_OLD_RE.test(fold(source)) : readNew(fold(markFold(source)));
   if (read(text)) return true;
   const held = LINE_END_CLASSES.filter((re) => new RegExp(re.source, 'u').test(text));
   for (let mask = 1; mask < 1 << held.length; mask += 1) {

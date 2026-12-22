@@ -198,6 +198,17 @@ vi.mock('../src/lib/api.ts', async () => {
               if (joined === 'hr.minutesCopy.list') {
                 return { queryKey, queryFn: async () => ({ items: [] }) };
               }
+              if (joined === 'hr.budget.headcount.slots') {
+                return {
+                  queryKey,
+                  queryFn: async () => ({
+                    legalEntityId: LE_ID,
+                    fiscalYear: 2026,
+                    scopeRole: 'admin',
+                    slots: [],
+                  }),
+                };
+              }
             }
             return {
               queryKey,

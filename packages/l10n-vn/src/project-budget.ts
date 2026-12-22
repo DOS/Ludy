@@ -247,6 +247,11 @@ export interface ProjectMarginAggregatedTotalsInput {
   hasExplicitCostRate?: boolean | undefined;
   trailing28dCostAmount?: string | null | undefined;
   activeWeeksInTrailingWindow?: number | null | undefined;
+  openAdvanceAmount?: string | null | undefined;
+  openAdvanceCount?: number | undefined;
+  materialCostAmount?: string | null | undefined;
+  materialIssueCount?: number | undefined;
+  hasProvisionalMaterialCost?: boolean | undefined;
 }
 
 export interface ProjectMarginSummaryValue {
@@ -260,7 +265,13 @@ export interface ProjectMarginSummaryValue {
   billableExpenseAmount: string;
   unbilledExpenseAmount: string;
   expenseCount: number;
+  materialCostAmount: string;
+  materialIssueCount: number;
+  hasProvisionalMaterialCost: boolean;
   totalActualCostAmount: string;
+  openAdvanceAmount: string;
+  openAdvanceCount: number;
+  committedExposureAmount: string;
   grossMarginAmount: string | null;
   grossMarginPct: string | null;
   costBurnPct: string | null;
@@ -349,9 +360,34 @@ export function computeProjectMarginSummaryFromTotals(
     totals.expenseCount !== undefined && Number.isFinite(totals.expenseCount) && totals.expenseCount > 0
       ? Math.trunc(totals.expenseCount)
       : 0;
+  const materialCostDec = (parseOptionalNonNegative(totals.materialCostAmount) ?? ZERO).toDecimalPlaces(
+    4,
+    Decimal.ROUND_HALF_UP,
+  );
+  const materialIssueCount =
+    totals.materialIssueCount !== undefined &&
+    Number.isFinite(totals.materialIssueCount) &&
+    totals.materialIssueCount > 0
+      ? Math.trunc(totals.materialIssueCount)
+      : 0;
+  const hasProvisionalMaterialCost = totals.hasProvisionalMaterialCost === true;
+  const openAdvanceDec = (parseOptionalNonNegative(totals.openAdvanceAmount) ?? ZERO).toDecimalPlaces(
+    4,
+    Decimal.ROUND_HALF_UP,
+  );
+  const openAdvanceCount =
+    totals.openAdvanceCount !== undefined &&
+    Number.isFinite(totals.openAdvanceCount) &&
+    totals.openAdvanceCount > 0
+      ? Math.trunc(totals.openAdvanceCount)
+      : 0;
 
   const totalActualCostDec = laborCostDec
     .plus(expenseTotalDec)
+    .plus(materialCostDec)
+    .toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+  const committedExposureDec = totalActualCostDec
+    .plus(openAdvanceDec)
     .toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
 
   let grossMarginRaw: DecimalValue | null = null;
@@ -395,6 +431,7 @@ export function computeProjectMarginSummaryFromTotals(
     defaultRateDec !== null ||
     totals.hasExplicitCostRate === true ||
     expenseCount > 0 ||
+    materialIssueCount > 0 ||
     totalActualCostDec.greaterThan(ZERO);
 
   return {
@@ -410,7 +447,13 @@ export function computeProjectMarginSummaryFromTotals(
     billableExpenseAmount: billableExpenseDec.toFixed(4),
     unbilledExpenseAmount: unbilledExpenseDec.toFixed(4),
     expenseCount,
+    materialCostAmount: materialCostDec.toFixed(4),
+    materialIssueCount,
+    hasProvisionalMaterialCost,
     totalActualCostAmount: totalActualCostDec.toFixed(4),
+    openAdvanceAmount: openAdvanceDec.toFixed(4),
+    openAdvanceCount,
+    committedExposureAmount: committedExposureDec.toFixed(4),
     grossMarginAmount,
     grossMarginPct,
     costBurnPct,

@@ -160,6 +160,49 @@ describe('meeting grounding checks', () => {
     expect(spokenNumbersIn('Giao hai ký gạo.')).toEqual(['hai kg']);
   });
 
+  // (#11448) "kí", "kilô" and "kilogam" are count units of a lone digit word like "ký" and "kg": the number is compared, and the four spellings are one key.
+  it('compares a lone digit word before kí, kilô and kilogam like one before kg and ký (#11448)', () => {
+    for (const unit of ['kí', 'kilô', 'kílô', 'kilôgam', 'kilogam', 'KILÔ']) {
+      expect(spokenNumbersIn(`Giao hai ${unit} gạo.`)).toEqual(['hai kg']);
+      expect(numberWordsGrounded(`Giao hai ${unit} gạo.`, 'Giao ba kg gạo.')).toBe(false);
+      expect(numberWordsGrounded(`Giao hai ${unit} gạo.`, 'Giao hai tấn gạo.')).toBe(false);
+      expect(numberWordsGrounded(`Giao hai ${unit} gạo.`, `Giao ba ${unit} gạo.`)).toBe(false);
+      for (const cited of ['Giao hai kg gạo.', 'Giao hai ký gạo.', 'Giao hai kí gạo.', 'Giao hai kilô gạo.', 'Giao hai kilogam gạo.']) {
+        expect(numberWordsGrounded(`Giao hai ${unit} gạo.`, cited)).toBe(true);
+        expect(numberWordsGrounded('Giao hai kg gạo.', cited)).toBe(true);
+      }
+    }
+  });
+  // (#11448) "kí", "kilô", "kílô", "kilôgam" and "kilogam" are the weight "kg" only in a context that says so (the text ends, a mark ends the phrase, a digit or a number word follows, or a weighed good): the same words start
+  // "kí hiệu", "kí tự", "kí quỹ", "kí túc xá", "kilô mét", "kilô byte". On both sides: a cited "hai kí tự" grounds no "hai kg", and a sentence "tám kí tự" or "hai kilô mét" is no dropped weight. ("ký" and "kg" keep dev's reading.)
+  it('reads kí, kilô and the like as a weight only where the context says so (#11448)', () => {
+    const KG = 'Giao hai kg gạo.';
+    for (const cited of ['Có hai kí tự mới.', 'Có hai kí quỹ mới.', 'Có hai kí số.', 'Có hai kí họa.', 'Có hai KÍ TỰ.', 'Có hai kilô mét.', 'Có hai kí lô mét.', 'Có hai kilô byte.', 'Có hai kilô oát.', 'Có hai kí\nhiệu mới.', 'Có hai kí\u00a0\nhiệu mới.', 'Có hai kí\u200b\nhiệu mới.', 'Có hai kí lô\nhiệu.', 'Có hai kí-hiệu.', 'Có hai kí, hiệu.', 'Có hai kí hiệu.', 'Có hai kí túc xá.', 'Có hai kí tên.']) {
+      expect(numberWordsGrounded(KG, cited), cited).toBe(false);
+    }
+    // the sentence side: no weight, no drop
+    expect(numberWordsGrounded('Có tám kí tự.', 'Họp về kế hoạch quý.')).toBe(true);
+    expect(numberWordsGrounded('Có hai kí hiệu.', 'Họp về kế hoạch quý.')).toBe(true);
+    expect(numberWordsGrounded('Đi hai kilô mét.', 'Họp về kế hoạch quý.')).toBe(true);
+    expect(numberWordsGrounded('Đi hai km.', 'Đi hai kilô mét.')).toBe(true);
+    // and a weight in a clear context is a weight: the end, a mark, a number, a good
+    for (const ok of ['Giao hai kí.', 'Giao hai kí, ba lạng.', 'Giao hai kí rưỡi.', 'Giao hai kí gạo.', 'Giao hai kí lô gạo.', 'Giao hai kilôgam.', 'Giao hai kílô thịt.']) {
+      expect(numberWordsGrounded(ok, 'Họp về kế hoạch quý.'), ok).toBe(false);
+      expect(numberWordsGrounded('Giao hai kg gạo.', ok), ok).toBe(true);
+    }
+  });
+  // The cited lines are independent facts joined by a line break (meeting-procedure, meeting-notes-minutes): a line that ends with the weight and no mark keeps it when the next line starts with a capital, a digit or a bullet (the Codex review of #11528);
+  // a next line that goes on in lower case ("kí" + break + "hiệu") is part of the word.
+  it('keeps a weight at the end of an independent cited line, and not one that runs into the next word (#11448)', () => {
+    expect(numberWordsGrounded('Giao hai kilogam.', 'Giao hai kilogam\nGiao vào sáng mai.')).toBe(true);
+    expect(numberWordsGrounded('Giao hai kg.', 'Giao hai kí\n- Giao vào sáng mai.')).toBe(true);
+    expect(numberWordsGrounded('Giao hai kg.', 'Giao hai kí\n3 người đi cùng.')).toBe(true);
+    expect(numberWordsGrounded('Giao hai kg.', 'Giao hai ký\nGiao vào sáng mai.')).toBe(true);
+    expect(numberWordsGrounded('Giao hai kg gạo.', 'Có hai kí\nhiệu mới.')).toBe(false);
+    expect(numberWordsGrounded('Giao hai kg gạo.', 'Có hai kí\u200b\nhiệu mới.')).toBe(false);
+  });
+  it.todo('does not read "kí" + line break + a capitalised "Hiệu" as a weight: the next line starts with a capital, so it is read as an independent line (#11537)');
+
   it('reads each cited line on its own: a number never runs from one line into the next (#9390, Codex review)', () => {
     expect(numberWordsGrounded('Ngân sách ba triệu.', 'Ngân sách ba triệu\nHai người phụ trách')).toBe(true);
     expect(numberWordsGrounded('Ngân sách ba triệu.', 'Ngân sách ba triệu\r\nHai người phụ trách')).toBe(true);
