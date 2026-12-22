@@ -1659,6 +1659,21 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrBudgetBrief: async () => ({
+      output: {
+        summary:
+          'Kỳ 2026-12: quỹ lương cam kết đạt 215.000.000 đồng (107,5% hạn mức) và tỷ lệ quỹ lương trên doanh thu đạt 43,0% vượt mục tiêu 35,0%.',
+        highlights: [
+          'D1 đạt 115.000.000 đồng (115,0% hạn mức ngân sách).',
+          'B1 đạt 84.000.000 đồng (93,33% hạn mức ngân sách).',
+          'Tháng 2027-01 có đỉnh chi 380.000.000 đồng (tăng 165.000.000 đồng).',
+        ],
+        nextActions: [
+          'Quản trị viên rà soát hạn mức và chuẩn bị nguồn tiền cho tháng 2027-01.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {

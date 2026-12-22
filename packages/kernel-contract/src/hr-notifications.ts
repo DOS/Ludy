@@ -43,6 +43,8 @@ export const HR_APPROVAL_REQUEST_KINDS = [
   'salary_advance',
   'staff_expense',
   'commission_statement',
+  'payroll_budget_overrun',
+  'hiring_budget_alert',
 ] as const;
 
 export type HrApprovalRequestKind = (typeof HR_APPROVAL_REQUEST_KINDS)[number];

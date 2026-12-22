@@ -84,6 +84,8 @@ const HR_OPS_PULSE_MESSAGES_VI = {
   'hr.ops.feed.items.petty-cash-cap-warning': 'Hạn mức chi phí định kỳ chi nhánh gần hoặc vượt ngưỡng',
   'hr.ops.feed.items.commission-pending-approval': 'Dòng sao kê hoa hồng bán hàng chờ duyệt',
   'hr.ops.feed.items.commission-clawback-review': 'Khoản thu hồi hoa hồng (clawback) chờ rà soát',
+  'hr.ops.feed.items.payroll-budget-overrun': 'Quỹ lương tiệm cận hoặc vượt hạn mức ngân sách',
+  'hr.ops.feed.items.hiring-budget-alert': 'Định biên tuyển dụng đã đầy hoặc vượt chỉ tiêu',
 
   'hr.ops.feed.brief.probationOverdue': '{count} nhân sự đã quá hạn kết thúc thử việc (từ {date}).',
   'hr.ops.feed.brief.probationUpcoming': '{count} nhân sự sắp kết thúc thử việc (hạn gần nhất {date}).',
@@ -114,6 +116,8 @@ const HR_OPS_PULSE_MESSAGES_VI = {
   'hr.ops.feed.brief.pettyCashCapWarning': 'Có {count} nhóm hạn mức chi phí tháng tại chi nhánh đạt từ 80% hoặc vượt ngưỡng cảnh báo.',
   'hr.ops.feed.brief.commissionPendingApproval': 'Có {count} dòng sao kê hoa hồng bán hàng đang chờ kiểm tra và phê duyệt.',
   'hr.ops.feed.brief.commissionClawbackReview': 'Có {count} khoản thu hồi hoa hồng (clawback) đang chờ rà soát trước khi đồng bộ bảng lương.',
+  'hr.ops.feed.brief.payrollBudgetOverrun': 'Có {count} phạm vi quỹ lương đạt từ 90% hoặc vượt hạn mức ngân sách tháng.',
+  'hr.ops.feed.brief.hiringBudgetAlert': 'Có {count} phạm vi định biên tuyển dụng đã đầy hoặc vượt số suất được duyệt.',
 
   'hr.ops.exec.title': 'Nhịp đập Nhân sự & Quỹ lương',
   'hr.ops.exec.subtitle': 'Chỉ số điều hành chuẩn xác theo kỳ lương và biến động nhân sự theo phòng ban.',
@@ -284,6 +288,8 @@ const HR_OPS_PULSE_MESSAGES_EN: Record<HrOpsPulseMessageKey, string> = {
   'hr.ops.feed.items.petty-cash-cap-warning': 'Branch petty-cash monthly caps approaching or exceeded',
   'hr.ops.feed.items.commission-pending-approval': 'Sales commission statements awaiting approval',
   'hr.ops.feed.items.commission-clawback-review': 'Sales commission clawbacks awaiting review',
+  'hr.ops.feed.items.payroll-budget-overrun': 'Payroll budget approaching or exceeding cap',
+  'hr.ops.feed.items.hiring-budget-alert': 'Hiring headcount plan slots full or exceeded',
 
   'hr.ops.feed.brief.probationOverdue': '{count} employee(s) have overdue probation end dates (since {date}).',
   'hr.ops.feed.brief.probationUpcoming': '{count} employee(s) finish probation soon (earliest {date}).',
@@ -314,6 +320,8 @@ const HR_OPS_PULSE_MESSAGES_EN: Record<HrOpsPulseMessageKey, string> = {
   'hr.ops.feed.brief.pettyCashCapWarning': '{count} branch petty-cash cap bucket(s) reached at least 80% or exceeded the monthly warning threshold.',
   'hr.ops.feed.brief.commissionPendingApproval': '{count} sales commission statement line(s) are waiting for review and approval.',
   'hr.ops.feed.brief.commissionClawbackReview': '{count} sales commission clawback line(s) are waiting for review before payroll sync.',
+  'hr.ops.feed.brief.payrollBudgetOverrun': '{count} payroll budget scope(s) reached at least 90% or exceeded the monthly cap.',
+  'hr.ops.feed.brief.hiringBudgetAlert': '{count} hiring headcount scope(s) reached or exceeded approved headcount slots.',
 
   'hr.ops.exec.title': 'Executive HR & Payroll Pulse',
   'hr.ops.exec.subtitle': 'Deterministic headcount, payroll cost, leave liability, and department metrics.',
