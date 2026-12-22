@@ -104,6 +104,9 @@ export function hrWatchHref(item: Pick<HrActionFeedItem, 'href' | 'tabHint'>): s
   if (base === '/hr/payroll' && item.tabHint === 'budget') {
     return safeHrHref('/hr/payroll?tab=budget');
   }
+  if (base === '/hr/recruiting' && (item.tabHint === 'headcount_slots' || item.tabHint === 'budget')) {
+    return safeHrHref('/hr/recruiting?tab=headcount_slots');
+  }
   if (base === '/hr/my' && item.tabHint === 'headcount_slots') {
     return safeHrHref('/hr/my?tab=headcount_slots');
   }
