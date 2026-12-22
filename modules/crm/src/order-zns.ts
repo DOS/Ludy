@@ -38,6 +38,7 @@ import { money } from '@ludy/l10n-vn';
 import {
   BOOKING_ZNS_REMIND_QUEUED_EVENT,
   formatMoney2,
+  formatOrderAmountDisplay,
   lockOrgZnsCap,
   monthPhoneSendCount,
   monthSpentVnd,
@@ -78,9 +79,33 @@ function parseParamMap(raw: unknown): OrderZnsParamMap {
   return parsed.success ? parsed.data : {};
 }
 
-function formatOrderAmountDisplay(raw: string, currency: string | null | undefined): string {
-  const code = (currency ?? 'VND').trim().toUpperCase() || 'VND';
-  return `${formatMoney2(money(raw))} ${code}`;
+export function buildOrderZnsTemplateData(input: {
+  paramMap: unknown;
+  orderNumber: string;
+  customerName: string;
+  orderTotal: string;
+  orderCurrency?: string | null;
+  orderDate: string;
+  trackingCode?: string;
+  carrierName?: string;
+  businessName: string;
+}): Record<string, string> {
+  const fieldValues: Record<OrderZnsParamSource, string> = {
+    order_number: input.orderNumber,
+    customer_name: input.customerName,
+    order_total: formatOrderAmountDisplay(input.orderTotal, input.orderCurrency),
+    order_date: input.orderDate,
+    tracking_code: input.trackingCode ?? '',
+    carrier_name: input.carrierName ?? '',
+    business_name: input.businessName,
+  };
+  const paramMap = parseParamMap(input.paramMap);
+  const templateData: Record<string, string> = {};
+  for (const [paramKey, sourceField] of Object.entries(paramMap)) {
+    const val = fieldValues[sourceField];
+    if (val !== '') templateData[paramKey] = val.slice(0, 120);
+  }
+  return templateData;
 }
 
 async function resolveCanonicalParty(
@@ -1125,22 +1150,17 @@ export const orderZnsSendRead = defineQuery({
       if (!(await isOrderDeliveredForZns(ctx, row.order_id, row.shipment_id))) return null;
     }
 
-    const fieldValues: Record<OrderZnsParamSource, string> = {
-      order_number: row.order_number,
-      customer_name: (row.buyer_name ?? 'Quý khách').trim() || 'Quý khách',
-      order_total: formatOrderAmountDisplay(row.order_total, row.order_currency),
-      order_date: typeof row.order_date === 'string' ? row.order_date.slice(0, 10) : new Date(row.order_date).toISOString().slice(0, 10),
-      tracking_code: trackingCode,
-      carrier_name: carrierName,
-      business_name: row.business_name,
-    };
-
-    const paramMap = parseParamMap(row.param_map);
-    const templateData: Record<string, string> = {};
-    for (const [paramKey, sourceField] of Object.entries(paramMap)) {
-      const val = fieldValues[sourceField];
-      if (val !== '') templateData[paramKey] = val.slice(0, 120);
-    }
+    const templateData = buildOrderZnsTemplateData({
+      paramMap: row.param_map,
+      orderNumber: row.order_number,
+      customerName: (row.buyer_name ?? 'Quý khách').trim() || 'Quý khách',
+      orderTotal: row.order_total,
+      orderCurrency: row.order_currency,
+      orderDate: typeof row.order_date === 'string' ? row.order_date.slice(0, 10) : new Date(row.order_date).toISOString().slice(0, 10),
+      trackingCode,
+      carrierName,
+      businessName: row.business_name,
+    });
     if (Object.keys(templateData).length === 0) return null;
 
     return {
