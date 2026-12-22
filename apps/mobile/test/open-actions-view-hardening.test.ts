@@ -734,7 +734,7 @@ describe('OpenActionsView hardening pure helpers (#11654)', () => {
     expect(isStaleOpenActionsSessionError(new Error('stale-session'))).toBe(true);
     expect(isStaleOpenActionsSessionError({ isStaleSession: true })).toBe(true);
     expect(
-      isStaleOpenActionsSessionError(Object.assign(new Error('network'), { reason: 'network' })),
+      isStaleOpenActionsSessionError(Object.assign(new Error('refused'), { reason: 'refused' })),
     ).toBe(false);
     expect(
       isStaleOpenActionsSessionError(
@@ -884,7 +884,7 @@ describe('OpenActionsView behavioral hardening (#11654)', () => {
     driver = createDriver();
     queryHarness.queryState = makeInfiniteQueryState({
       isError: true,
-      error: Object.assign(new Error('network'), { reason: 'network' as const }),
+      error: Object.assign(new Error('refused'), { reason: 'refused' as const }),
     });
     const errTree = driver.render(makeProps());
     expect(collectStrings(errTree)).toContain(t('meetings.openActions.error.generic'));
