@@ -69,6 +69,26 @@ export function withoutTypedPieces(factText: string, typed: readonly string[]): 
   return { text: text + factText.slice(at), free };
 }
 
+/**
+ * The TITLE pieces among the typed pieces of a fact line (#11547): a title sits right after the ": " that code writes after the party ("eSign contract for <name>: <title> (...)"), a party name after "for ", a pending item inside the
+ * parenthesis. Only a title can be quoted by a clause that starts with a title head, so a customer or supplier named "Hợp đồng 2 bên" quotes nothing. "Title" here means a typed piece right after ": ", which also covers the other typed values
+ * that code writes after ": " (an owner, a stage, a bill number): a bill numbered like a title head would quote it, which is implausible and narrower than reading every typed piece (a known residual, #11547). Pieces are found in order as in `withoutTypedPieces`; a piece that cannot be
+ * found gives no title at all (fail closed). Linear.
+ */
+export function typedTitlesOf(factText: string, typed: readonly string[] | undefined): string[] {
+  if (typed === undefined || typed.length > MAX_TYPED_PIECES || typed.some((piece) => piece.length > MAX_TYPED_CHARS)) return [];
+  const titles: string[] = [];
+  let at = 0;
+  for (const piece of typed) {
+    if (piece === '') continue;
+    const found = factText.indexOf(piece, at);
+    if (found < 0) return [];
+    if (found >= 2 && factText.slice(found - 2, found) === ': ') titles.push(piece);
+    at = found + piece.length;
+  }
+  return titles;
+}
+
 // The tail that code writes at the end of an eSign contract line (`briefLines`): "(<status>; signed: A of B; expires: <date>)" or "...; completed: <date>)". The title before it is typed by a person, but the tail is the last
 // parenthesis of the line and holds no parenthesis or semicolon of its own, so no title can write it or move it: a title that spells the tail ("Bơ (completed; signed: 3 of 3)") sits before the real one (#11771).
 const ESIGN_TAIL = /\((?:(?<status>[^();]+); )?signed: (?<signed>\d{1,4}) of (?<total>\d{1,4})(?<dates>(?:; (?:expires|completed):[^();]*)*)\)\s*$/u;
@@ -545,8 +565,28 @@ function afterTitleHead(tokens: readonly Token[], at: number): boolean {
   return TITLE_HEADS.some((words) => at === words.length && words.every((word, k) => tokens[k]?.text === word && tokens[k]!.figure === false));
 }
 
+// A clause that is the title QUOTED as written: from the head to its end, the clause is a verbatim prefix of a piece a person typed (`quotes`: the typed pieces of the cited facts, #11333), at a word boundary, NFKC-folded, blanks
+// collapsed, case ignored, a mark or a quote around it left out. "Hợp đồng 2 bên cung cấp bơ" is the title (so is "Hợp đồng 2 bên cung cấp"), "Hợp đồng 2 bên sẽ ký" is a claim. At least QUOTE_MIN characters, so that a short name or a
+// title head alone cannot match; with no typed piece nothing is a quote (fail closed, #11547). The clause may also START with the whole title as typed.
+const QUOTE_MIN = 12;
+const foldQuote = (value: string): string => safeNormalize(value, 'NFKC').toLowerCase().replace(/\s+/gu, ' ').replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+// The character that follows a quote is read as a code point (a pair of surrogates is one letter), two code units are enough for it: a letter or a digit right after the quote means the quote stops inside a word.
+const LETTER_NEXT = /^[\p{L}\p{N}]/u;
+function quotesTitle(clauseText: string, quotes: readonly string[]): boolean {
+  if (quotes.length === 0) return false;
+  const clause = foldQuote(clauseText);
+  if (clause.length < QUOTE_MIN) return false;
+  return quotes.some((quote) => {
+    const folded = foldQuote(quote);
+    // the clause is the title, or a prefix of it (a shorter quote) ...
+    if (folded.startsWith(clause) && !LETTER_NEXT.test(folded.slice(clause.length, clause.length + 2))) return true;
+    // ... or it starts with the whole title as typed ("Hợp đồng 2 bên cung cấp bơ còn 1 người chưa ký"): the number is the title's, and what follows is read by the other rules.
+    return folded.length >= QUOTE_MIN && clause.startsWith(folded) && !LETTER_NEXT.test(clause.slice(folded.length, folded.length + 2));
+  });
+}
+
 /** The counts of one clause of a sentence (dates already taken out), each with every class its wordings give it, ['unknown'] when no wording is on the list. `restEmpty`: no other clause follows it in the sentence (see `plainNounWindow`). Linear in the clause. */
-export function sentenceCountsOf(clause: string, restEmpty = false): SentenceCount[] {
+export function sentenceCountsOf(clause: string, restEmpty = false, quotes: readonly string[] = []): SentenceCount[] {
   const text = safeNormalize(clause, 'NFKC');
   const tokens = tokensOf(clause);
   const out: SentenceCount[] = [];
@@ -575,7 +615,7 @@ export function sentenceCountsOf(clause: string, restEmpty = false): SentenceCou
     const plainText = restEmpty && /^[\p{L}\p{M}\s]*[.!]?\s*$/u.test(text.slice(tokens[i]!.end));
     const found = around(tokens, i, i + 1, true, false, plainText);
     const unlisted = found.classes.length === 0;
-    out.push({ value: noZeros(token.text), classes: unlisted ? ['unknown'] : found.classes, subjects: found.subjects, ...(unlisted && peopleWordAfterFigure(tokens, i + 1) && !afterTitleHead(tokens, i) ? { people: true as const } : {}) });
+    out.push({ value: noZeros(token.text), classes: unlisted ? ['unknown'] : found.classes, subjects: found.subjects, ...(unlisted && peopleWordAfterFigure(tokens, i + 1) && !(afterTitleHead(tokens, i) && quotesTitle(text, quotes)) ? { people: true as const } : {}) });
   });
   return out;
 }
