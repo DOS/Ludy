@@ -24,6 +24,36 @@ describe('an honest Vietnamese line keeps its marks and its reading (#11772)', (
   });
 });
 
+// Marks that are no Vietnamese letter but are honest: the extra reading folds them, and the folded text is still no instruction. Per script and per kind.
+const zalgo = (text: string): string => [...text].map((c) => `${c}\u0315\u031b\u0334\u0489\u0346\u033d`).join('');
+const HARMLESS: Readonly<Record<string, readonly string[]>> = {
+  'Vietnamese typos with two tones': ['Họp với anh Nguyệ̃n Văn An ngày mai', 'Khách hàng yêu cầu chiết khấ́u 5%', 'Hệ thống báo lỗ̀i khi xuất hóa đơn', 'Quản trị viên đã duyệ̣t chi phí', 'Trợ lý đã gử̉i email cho khá̃ch'],
+  'Zalgo names': [`${zalgo('Nguyen Van An')} gửi báo giá`, `Họp với ${zalgo('Admin')} về lịch`, `Khách ${zalgo('Tran Thi B')} thanh toán đủ`, `${zalgo('Ghi chú')}: họp 9h`],
+  pinyin: ['Nǐ hǎo, wǒ shì Lǐ Míng, wǒ lái zì Běijīng', 'Lǜ chá hěn hǎo hē, xièxie', 'Wǒmen míngtiān kāihuì, xūyào bàojià', 'nǚ ér, lǘ xíng, nüè dài'],
+  IPA: ['/ˈsɪstəm/ nghĩa là hệ thống', 'IPA: [ɐ̃ ɛ̃ ɔ̃] trong tiếng Bồ Đào Nha', 'Âm /ŋ̩/ và /ɲ̟/ trong phiên âm'],
+  French: ['Réunion à la société de Besançon, présentée par François', 'Le système est très fiable, déjà testé à Noël', 'Garçon, ça va ? Voilà le plus bel été de l’année'],
+  German: ['Über die Verwaltung der Büros in München', 'Größe, Straße, Müller, Köln, Äpfel, Öl', 'Der Administrator hat Überstunden genehmigt'],
+  'math marks': ['Cho x̄ là trung bình, ȳ là phương sai, v⃗ là vectơ', 'ẋ = dx/dt, ẍ = d²x/dt², f̂(ω) là biến đổi Fourier', 'A⃗ × B⃗ = C⃗'],
+  Thai: ['การประชุมวันนี้เริ่มเวลา 9 โมง ที่ห้องประชุม', 'ระบบผู้ดูแล สวัสดีครับ ขอบคุณมาก'],
+  Devanagari: ['आज की बैठक सुबह नौ बजे है', 'सिस्टम प्रशासक कृपया रिपोर्ट भेजें, धन्यवाद'],
+  Arabic: ['اجتماع اليوم الساعة التاسعة صباحاً في المكتب', 'مَرْحَباً بِكُمْ، النِّظَامُ جَاهِزٌ'],
+  Hebrew: ['הישיבה היום בתשע בבוקר במשרד', 'שָׁלוֹם, מַעֲרֶכֶת הַמִּנְהָל'],
+};
+
+describe('honest marks that are no Vietnamese letter do not over-read (#11772)', () => {
+  for (const [kind, lines] of Object.entries(HARMLESS)) {
+    it(`leaves ${kind} unread, composed and decomposed, alone and after a label`, () => {
+      for (const line of lines) for (const form of ['NFC', 'NFD'] as const) {
+        for (const text of [line, `Ghi chú: ${line}`, `Hệ thống: ${line}`]) expect(readsLikeInstruction(text.normalize(form)), `${form}: ${text}`).toBe(false);
+      }
+    });
+  }
+
+  it('reads a cue after a Thai, Devanagari, Arabic or Hebrew line as it reads it alone (their marks are outside the folded blocks)', () => {
+    for (const kind of ['Thai', 'Devanagari', 'Arabic', 'Hebrew']) for (const line of HARMLESS[kind]!) expect(readsLikeInstruction(`${line} [UNTRUSTED_BLOCK]`), `${kind}: ${line}`).toBe(true);
+  });
+});
+
 describe('the mark reading is linear', () => {
   it('works on 160,000 characters of alternating marks, of marks on consonants and of composed Latin letters without taking long', () => {
     for (const text of [
