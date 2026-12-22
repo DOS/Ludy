@@ -506,8 +506,8 @@ suite('the year-end revaluation worksheet of foreign-currency balances (#6896)',
     ]);
     expect(view.totals).toEqual({ gain: '55', loss: '30', net: '25' });
 
-    // Typed rows on international AR/AP (1100 / 2000) or equity (3000) are refused to prevent double-counting.
-    for (const badAccount of ['1100', '2000', '3000']) {
+    // Typed rows on international AR/AP (1100 / 2000), covering prefixes (110 / 200), or equity (3000) are refused to prevent double-counting.
+    for (const badAccount of ['110', '1100', '200', '2000', '3000']) {
       await expect(
         worksheet(o, {
           rates: [{ currency: 'EUR', rate: '1.10' }],

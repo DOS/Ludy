@@ -18,6 +18,7 @@ export const defaultFxDate = (today: Date, fiscalYearEndMonth = 12): string => {
 const RATE = /^\d{1,13}(\.\d{1,10})?$/;
 const FOREIGN = /^\d{1,16}(\.\d{1,4})?$/;
 const WHOLE = /^-?\d{1,15}$/;
+const DECIMAL_BOOK = /^-?\d{1,15}(\.\d{1,4})?$/;
 const ACCOUNT = /^\d{3,8}$/;
 
 /** A typed rate as the server takes it: a positive decimal with at most 10 decimals, or null. Spaces are dropped; a comma is not a decimal point here (the field says so). */
@@ -32,10 +33,18 @@ export const fxForeign = (text: string): string | null => {
   return FOREIGN.test(value) ? value : null;
 };
 
-/** A typed book value in whole dong: grouping spaces, dots or commas are dropped, a leading minus kept. Empty stays null (the ledger's balance is then used). */
-export const fxBook = (text: string): string | null => {
-  const value = text.replace(/[\s.,]/g, '');
-  return value !== '' && WHOLE.test(value) ? value : null;
+/** A typed book value in the org's book currency: whole units strip grouping dots/commas (VND); decimal currencies preserve the decimal dot (e.g. 115.50 USD). Empty stays null (the ledger's balance is then used). */
+export const fxBook = (text: string, bookCurrency = 'VND'): string | null => {
+  const units = CURRENCY_MINOR_UNITS[bookCurrency.toUpperCase()] ?? 0;
+  if (units === 0) {
+    const value = text.replace(/[\s.,]/g, '');
+    return value !== '' && WHOLE.test(value) ? value : null;
+  }
+  const value = text.replace(/[\s,]/g, '');
+  if (value === '' || !DECIMAL_BOOK.test(value)) return null;
+  const dot = value.indexOf('.');
+  if (dot !== -1 && value.length - dot - 1 > units) return null;
+  return value;
 };
 
 export interface FxRowDraft {
@@ -54,13 +63,13 @@ export const emptyFxRow = (): FxRowDraft => ({ id: `fx-row-${(nextRowId += 1)}`,
 const blank = (r: FxRowDraft) => r.account.trim() === '' && r.foreign.trim() === '' && r.book.trim() === '' && r.label.trim() === '';
 
 /** The drafts as request items; `invalid` lists the indexes of the rows that are not complete and right (a row left empty is ignored). */
-export function fxItemsOf(drafts: readonly FxRowDraft[]): { items: NonNullable<FxRevaluationInput['items']>; invalid: number[] } {
+export function fxItemsOf(drafts: readonly FxRowDraft[], bookCurrency = 'VND'): { items: NonNullable<FxRevaluationInput['items']>; invalid: number[] } {
   const items: NonNullable<FxRevaluationInput['items']> = [];
   const invalid: number[] = [];
   drafts.forEach((r, index) => {
     if (blank(r)) return;
     const foreign = fxForeign(r.foreign);
-    const book = r.book.trim() === '' ? undefined : fxBook(r.book);
+    const book = r.book.trim() === '' ? undefined : fxBook(r.book, bookCurrency);
     if (!ACCOUNT.test(r.account.trim()) || !FX_CURRENCIES.includes(r.currency) || foreign === null || book === null) {
       invalid.push(index);
       return;

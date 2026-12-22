@@ -78,7 +78,11 @@ export async function financeFxRevaluation(ctx: QueryContext, input: FxRevaluati
   const raw: Array<Omit<TypedItem, 'bookVnd' | 'bookSource'> & { bookVnd: string | undefined }> = [];
   for (const item of input.items) {
     const side = accountSide(item.account, regime);
-    const fromInvoices = item.account.startsWith(arAccount) || item.account.startsWith(apAccount);
+    const fromInvoices =
+      item.account.startsWith(arAccount) ||
+      arAccount.startsWith(item.account) ||
+      item.account.startsWith(apAccount) ||
+      apAccount.startsWith(item.account);
     if (side === null || fromInvoices) {
       const allowedClasses = isInternationalRegime(regime) ? 'loại 1 (tài sản) và loại 2 (nợ phải trả)' : 'loại 1, 2 (tài sản) và loại 3 (nợ phải trả)';
       throw new DomainError(

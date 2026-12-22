@@ -178,13 +178,14 @@ export function FxRevaluationCard({ slug, legalEntityId, ready, today = new Date
     setVoucherOpen(null);
     setAsked({ asOf, rates: [], items: [], excludedDocumentIds: [] });
   }
+  const org = useQuery(orpc.org.get.queryOptions());
+  const bookCurrency = org.data?.baseCurrency ?? 'VND';
   const { rates, invalid: badRates } = fxRatesOf(rateTexts);
-  const { items, invalid: badRows } = fxItemsOf(drafts);
+  const { items, invalid: badRows } = fxItemsOf(drafts, bookCurrency);
   const dateOk = /^\d{4}-\d{2}-\d{2}$/.test(asOf);
   const canAsk = dateOk && badRates.length === 0 && badRows.length === 0;
   const input = { ...asked, ...(legalEntityId ? { legalEntityId } : {}) };
   const read = useQuery({ ...orpc.financeFxRevaluation.get.queryOptions({ input }), enabled: ready, retry: false });
-  const org = useQuery(orpc.org.get.queryOptions());
   const data = read.data;
   const entryDate = data?.asOf ?? asked.asOf;
   const journal = useQuery({

@@ -562,12 +562,10 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
           throw new DomainError('NOT_FOUND', 404, 'Mô-đun tài chính chưa được bật');
         }
         const candidateOrgs = (await runtime.forUser(actorOf(user), (db) => myOrgs(db, user.userId))).filter((o) => o.role === 'owner' || o.role === 'admin');
-        const orgs: typeof candidateOrgs = [];
-        for (const o of candidateOrgs) {
-          if (await runtime.appOn(o.orgId, 'finance', { fresh: true })) {
-            orgs.push(o);
-          }
-        }
+        const checkedOrgs = await Promise.all(
+          candidateOrgs.map(async (o) => ((await runtime.appOn(o.orgId, 'finance', { fresh: true })) ? o : null)),
+        );
+        const orgs = checkedOrgs.filter((o): o is (typeof candidateOrgs)[number] => o !== null);
         const directoryPartner = findDirectoryPartner(client.clientId);
         return c.json({
           resourceKind: 'partner' as const,
