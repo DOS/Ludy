@@ -180,7 +180,9 @@ export function honestContractClause(sentenceText: string, citedTexts: readonly 
   // The eSign line is of the very customer of the receivable (defence in depth: a brief that cites two customers must not borrow the other one's signed contract).
   const signer = /^eSign contract for ([^:]+): /u.exec(contract);
   if (signer === null || signer[1]!.toLowerCase().replace(/\s+/gu, ' ') !== name) return false;
-  const done = /\(completed; signed: (\d+) of (\d+);/u.exec(contract);
+  // The status and the signed counts are read from the parenthesis code writes at the END of the line (`eSign contract[ for <name>]: <title> (<status>; signed: A of B[; expires|completed: <date>])`, `briefLines` in
+  // kernel-contract/meeting-brief.ts): a title a person typed sits before it and may hold a parenthesis of the same words, so the text is never searched for the words, only anchored at its end.
+  const done = /\(completed; signed: (\d+) of (\d+)(?:; completed: [^()]*)?\)\s*$/u.exec(contract);
   return done !== null && done[1] === done[2] && Number(done[1]) >= 1;
 }
 
