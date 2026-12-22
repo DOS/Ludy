@@ -6,6 +6,7 @@ import { useId, useState, type KeyboardEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { useTranslations } from 'use-intl';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { cn } from '@ludy/ui/lib/utils';
 import { PHONE_TARGET } from '../../lib/touch-target.ts';
 import {
@@ -40,6 +41,7 @@ export interface VyTasksRailProps {
   items?: readonly VyRailItem[];
   /** Legacy task list prop kept for standalone unit tests. */
   tasks?: readonly TaskItem[];
+  isPending?: boolean | undefined;
   onSelectItem?: (item: VyRailItem) => void;
   onSelectTask?: (task: TaskItem) => void;
 }
@@ -56,10 +58,12 @@ export function VyTasksRail({
   onFilterChange,
   items,
   tasks,
+  isPending = false,
   onSelectItem,
   onSelectTask,
 }: VyTasksRailProps) {
   const t = useTranslations('vyWorkspace.tasksRail');
+  const tc = useTranslations('common');
   const idBase = useId();
   const [collapsedSections, setCollapsedSections] = useState<Partial<Record<VyRailSection, boolean>>>({});
 
@@ -169,9 +173,19 @@ export function VyTasksRail({
         id={`${idBase}-panel`}
         role="tabpanel"
         aria-labelledby={`${idBase}-tab-${activeFilter}`}
-        className="flex-1 overflow-y-auto"
+        className="app-shell-scroll flex-1 overflow-y-auto"
       >
-        {groups.length === 0 ? (
+        {isPending && railItems.length === 0 ? (
+          <div aria-busy="true" data-testid="vy-rail-skeleton" className="divide-y divide-border/60">
+            <span className="sr-only">{tc('loading')}</span>
+            {[0, 1, 2].map((i) => (
+              <div key={i} className="space-y-2 px-4 py-3">
+                <Skeleton className="h-4 w-4/5" />
+                <Skeleton className="h-3 w-1/2" />
+              </div>
+            ))}
+          </div>
+        ) : groups.length === 0 ? (
           <div className="p-8 text-center text-sm text-muted-foreground" data-testid="vy-rail-empty">
             {t('empty')}
           </div>

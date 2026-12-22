@@ -935,6 +935,7 @@ function Editor({
         docKind: payload.docKind,
         ...(payload.sopStatus !== undefined ? { sopStatus: payload.sopStatus } : {}),
         ...(payload.reviewDueOn !== undefined ? { reviewDueOn: payload.reviewDueOn } : {}),
+        ...(payload.signoffNote !== undefined ? { signoffNote: payload.signoffNote } : {}),
       });
     },
     onMutate: () => ({ originOrg: slug }),

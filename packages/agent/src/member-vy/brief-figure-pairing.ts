@@ -11,7 +11,7 @@
 import { amountPairingGuard } from './amount-pairing.ts';
 import { figuresIn, sameFigure, type Figure } from './meeting-ask.ts';
 import * as base from './brief-count-labels-base.ts';
-import { countsAgreeWith, labelledFactOfTyped, orphanClassesOf, orphanSubjectsOf, sentenceCountsOf, spokenCountsAsDigits, type LabelledFact, type SentenceCount } from './brief-count-labels.ts';
+import { countsAgreeWith, isContractClause, labelledFactOfTyped, orphanClassesOf, orphanSubjectsOf, sentenceCountsOf, spokenCountsAsDigits, type LabelledFact, type SentenceCount } from './brief-count-labels.ts';
 import { safeNormalize } from '../mark-run-cap.ts';
 
 // A date as people write it: "2026-12-01", "01/12/2026" or "1/12" (day first, as Vietnamese write it; the year may be left out).
@@ -136,7 +136,7 @@ function hasAtMostOneDistinctiveToken(leader: FactInfo, others: readonly FactInf
 export function briefFiguresPaired(sentenceText: string, citedTexts: readonly string[], typedPieces?: ReadonlyArray<readonly string[] | undefined>): boolean {
   if (!figuresPaired(sentenceText, citedTexts) || !countLabelsAgree(sentenceText, citedTexts, typedPieces)) return false;
   // The readings of #11388 may keep, beyond what the count-label reader of dev keeps, only the exact shapes of `honestShape`; everywhere else the verdict is also the one of dev's reader (drops only, by construction).
-  return honestShape(sentenceText, citedTexts) || countLabelsAgreeBase(sentenceText, citedTexts, typedPieces);
+  return honestShape(sentenceText, citedTexts) || honestContractClause(sentenceText, citedTexts) || countLabelsAgreeBase(sentenceText, citedTexts, typedPieces);
 }
 
 // The shapes of sentence that the readings of #11388 exist for, written out in full: one clause, anchored on the whole normalized sentence, only the tokens named here (no free words, no negator, no other subject, no tail, no
@@ -156,6 +156,34 @@ export function honestShape(sentenceText: string, citedTexts: readonly string[])
   if (citedTexts.filter((cited) => base.labelledFactOf(withoutDays(cited)) !== null).length !== 1) return false;
   const text = safeNormalize(sentenceText, 'NFC').trim().toLowerCase().replace(/[.!?]+$/u, '').replace(/\s+/gu, ' ');
   return HONEST_SHAPES.some((shape) => shape.test(text));
+}
+
+// The sentence shape of #11555: "<name> còn|có N hóa đơn mở|quá hạn, hợp đồng đã ký xong." or "... quá hạn và hợp đồng đã ký xong." for EXACTLY two cited labelled facts, a customer receivable of that very name that holds N in that state and a completed eSign contract (signed M of M),
+// the two the sentence talks about. The clause about the contract has to be grounded on a cited contract line: with no such line the sentence does not pass (#11546), and a contract that is not fully signed does not make it true.
+const CONTRACT_CLAUSE = /^(?<name>[^\d:]{1,80}?) (?:còn|có) (?<n>\d{1,4}) hóa đơn (?<state>mở|quá hạn)(?:, | và )hợp đồng (?:đã ký xong|đã ký hết|ký xong)$/u;
+export function honestContractClause(sentenceText: string, citedTexts: readonly string[]): boolean {
+  const labelled = citedTexts.filter((cited) => base.labelledFactOf(withoutDays(cited)) !== null);
+  if (labelled.length !== 2) return false;
+  const text = safeNormalize(sentenceText, 'NFC').trim().toLowerCase().replace(/\s*[.!]$/u, '');
+  const match = CONTRACT_CLAUSE.exec(text);
+  if (match === null) return false;
+  const { name, n, state } = match.groups as { name: string; n: string; state: string };
+  const receivables = labelled.filter((cited) => cited.startsWith('Customer receivable for '));
+  const contracts = labelled.filter((cited) => cited.startsWith('eSign contract for '));
+  if (receivables.length !== 1 || contracts.length !== 1) return false;
+  const receivable = safeNormalize(withoutDays(receivables[0]!), 'NFC');
+  const who = /^Customer receivable for ([^:]+): /u.exec(receivable);
+  if (who === null || who[1]!.toLowerCase().replace(/\s+/gu, ' ') !== name) return false;
+  const held = state === 'mở' ? /(?:^|; )(\d+) open invoices(?:;|$)/u.exec(receivable) : /(?:^|; )(\d+) overdue(?:;|$)/u.exec(receivable);
+  if (held === null || String(Number(held[1])) !== String(Number(n))) return false;
+  const contract = safeNormalize(withoutDays(contracts[0]!), 'NFC');
+  // The eSign line is of the very customer of the receivable (defence in depth: a brief that cites two customers must not borrow the other one's signed contract).
+  const signer = /^eSign contract for ([^:]+): /u.exec(contract);
+  if (signer === null || signer[1]!.toLowerCase().replace(/\s+/gu, ' ') !== name) return false;
+  // The status and the signed counts are read from the parenthesis code writes at the END of the line (`eSign contract[ for <name>]: <title> (<status>; signed: A of B[; expires|completed: <date>])`, `briefLines` in
+  // kernel-contract/meeting-brief.ts): a title a person typed sits before it and may hold a parenthesis of the same words, so the text is never searched for the words, only anchored at its end.
+  const done = /\(completed; signed: (\d+) of (\d+)(?:; completed: [^()]*)?\)\s*$/u.exec(contract);
+  return done !== null && done[1] === done[2] && Number(done[1]) >= 1;
 }
 
 function figuresPaired(sentenceText: string, citedTexts: readonly string[]): boolean {
@@ -362,6 +390,8 @@ function countLabelsAgree(sentenceText: string, citedTexts: readonly string[], t
     const clauseNoDays = withoutDays(clause);
     const clauseFigures = figuresIn(clauseNoDays);
     if (clauseDays.length === 0 && clauseFigures.length === 0) {
+      // "hợp đồng đã ký xong" is a clause about the contract and binds no count (#11555); the sentence shape of `honestContractClause` grounds it on a cited eSign line.
+      if (isContractClause(clauseNoDays)) continue;
       if (previous !== null) {
         const classes = orphanClassesOf(clauseNoDays);
         // A head noun of the clause ("đều là nghĩa vụ") narrows the kind of fact the count is of, whatever the count is about (a count of signers is no count of obligations).

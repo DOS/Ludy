@@ -73,6 +73,21 @@ export function setSidebarCollapsed(next: boolean | ((prev: boolean) => boolean)
   notify();
 }
 
+export function resetSidebarCollapsed(): void {
+  const prev = memoryCollapsed;
+  memoryCollapsed = false;
+  storageWriteFailed = false;
+  const store = localStorageOrNull();
+  if (store) {
+    try {
+      store.removeItem(SIDEBAR_COLLAPSED_STORAGE_KEY);
+    } catch {
+      // Ignore blocked storage during logout/user-switch cleanup.
+    }
+  }
+  if (prev !== false) notify();
+}
+
 function attachStorageSync(): void {
   if (stopStorageListener || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
   memoryCollapsed = readSidebarCollapsed();

@@ -4,6 +4,7 @@ import { auth } from './auth.ts';
 import { forgetInvite } from './invite.ts';
 import { clearOauthLoginAttempt, clearOauthMfaAttempt, clearOauthStepUpAttempt, markOauthSignedOut } from './oauth-login.ts';
 import { clearRecentItems } from './palette-recents.ts';
+import { clearShellChromeCache } from './shell-cache.ts';
 import { forgetPushDevice } from './push.ts';
 import { clearAllCreatedDocxWarnings } from './sign-docx-notices.ts';
 import { forgetShare } from './social-share.ts';
@@ -28,6 +29,7 @@ export async function signOut(options: { keepInvite?: boolean } = {}): Promise<v
   clearOauthStepUpAttempt();
   forgetShare();
   clearRecentItems();
+  clearShellChromeCache();
   clearAllCreatedDocxWarnings();
   await forgetPushDevice((endpoint) => client.notifications.push.unsubscribe({ endpoint }));
   return signOutWithRevoke({
