@@ -426,12 +426,54 @@ describe('Stage 40 S40-4: Multi-currency HR formatting (currency.ts)', () => {
 
 describe('Stage 40 S40-4: Global Payroll Close, Ly 3 Deterministic Checks & Zod Sync', () => {
   const sampleSteps: HrPayrollCloseStep[] = [
-    { id: 'preclose_inputs', status: 'done', blockingCount: 0, warningCount: 0 },
-    { id: 'run_approval', status: 'done', blockingCount: 0, warningCount: 0 },
-    { id: 'gl_reconcile', status: 'done', blockingCount: 0, warningCount: 0 },
-    { id: 'bhxh_c12', status: 'pending', blockingCount: 1, warningCount: 1 },
-    { id: 'disbursement_bank', status: 'warning', blockingCount: 0, warningCount: 1 },
-    { id: 'payslip_delivery', status: 'pending', blockingCount: 0, warningCount: 0 },
+    {
+      id: 'preclose_inputs',
+      status: 'done',
+      blockingCount: 0,
+      warningCount: 0,
+      targetRoute: '/hr/attendance',
+      targetSectionAnchor: 'preclose',
+    },
+    {
+      id: 'run_approval',
+      status: 'done',
+      blockingCount: 0,
+      warningCount: 0,
+      targetRoute: '/hr/payroll',
+      targetSectionAnchor: 'run',
+    },
+    {
+      id: 'gl_reconcile',
+      status: 'done',
+      blockingCount: 0,
+      warningCount: 0,
+      targetRoute: '/hr/payroll',
+      targetSectionAnchor: 'gl',
+    },
+    {
+      id: 'bhxh_c12',
+      status: 'pending',
+      blockingCount: 1,
+      warningCount: 1,
+      targetRoute: '/hr/payroll',
+      targetSectionAnchor: 'bhxh',
+    },
+    {
+      id: 'disbursement_bank',
+      status: 'warning',
+      blockingCount: 0,
+      warningCount: 1,
+      targetRoute: '/hr/payroll',
+      targetSectionAnchor: 'bank',
+    },
+    {
+      id: 'payslip_delivery',
+      status: 'pending',
+      blockingCount: 0,
+      warningCount: 0,
+      targetRoute: '/hr/payroll',
+      targetSectionAnchor: 'payslips',
+    },
   ];
 
   it('hides bhxh_c12 step and VietQR section in Global Mode while keeping 100% VN parity', () => {
@@ -455,12 +497,54 @@ describe('Stage 40 S40-4: Global Payroll Close, Ly 3 Deterministic Checks & Zod 
 
     // Global overallStatus derives from visible 5 steps (ignoring hidden bhxh_c12)
     const allFiveDone: HrPayrollCloseStep[] = [
-      { id: 'preclose_inputs', status: 'done', blockingCount: 0, warningCount: 0 },
-      { id: 'run_approval', status: 'done', blockingCount: 0, warningCount: 0 },
-      { id: 'gl_reconcile', status: 'done', blockingCount: 0, warningCount: 0 },
-      { id: 'bhxh_c12', status: 'warning', blockingCount: 0, warningCount: 1 },
-      { id: 'disbursement_bank', status: 'done', blockingCount: 0, warningCount: 0 },
-      { id: 'payslip_delivery', status: 'done', blockingCount: 0, warningCount: 0 },
+      {
+        id: 'preclose_inputs',
+        status: 'done',
+        blockingCount: 0,
+        warningCount: 0,
+        targetRoute: '/hr/attendance',
+        targetSectionAnchor: 'preclose',
+      },
+      {
+        id: 'run_approval',
+        status: 'done',
+        blockingCount: 0,
+        warningCount: 0,
+        targetRoute: '/hr/payroll',
+        targetSectionAnchor: 'run',
+      },
+      {
+        id: 'gl_reconcile',
+        status: 'done',
+        blockingCount: 0,
+        warningCount: 0,
+        targetRoute: '/hr/payroll',
+        targetSectionAnchor: 'gl',
+      },
+      {
+        id: 'bhxh_c12',
+        status: 'warning',
+        blockingCount: 0,
+        warningCount: 1,
+        targetRoute: '/hr/payroll',
+        targetSectionAnchor: 'bhxh',
+      },
+      {
+        id: 'disbursement_bank',
+        status: 'done',
+        blockingCount: 0,
+        warningCount: 0,
+        targetRoute: '/hr/payroll',
+        targetSectionAnchor: 'bank',
+      },
+      {
+        id: 'payslip_delivery',
+        status: 'done',
+        blockingCount: 0,
+        warningCount: 0,
+        targetRoute: '/hr/payroll',
+        targetSectionAnchor: 'payslips',
+      },
     ];
     const fiveVisible = filterCloseHubStepsForPack(allFiveDone, 'global');
     expect(
