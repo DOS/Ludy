@@ -2,8 +2,9 @@
 // Accounting Partner Connect Slice 2 finance domain handlers (#11760, Refs #11267, ADR-0070):
 // Read queries and Runtime.execute()-gated write commands for /partner/v1/* endpoints.
 // Every handler enforces explicit org_id scoping on top of RLS, decimal-string money serialization,
-// bounded pagination (<= 100), and zero direct ledger posting (all partner proposals enter the
-// human approval queue as pending tainted proposals).
+// microsecond-preserving cursor pagination (<= 100), and zero direct ledger posting (all partner
+// proposals enter the human approval queue as pending tainted proposals).
+import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
@@ -11,10 +12,11 @@ import { eligibleApprovers, ownersAndAdmins } from '@ludy/kernel';
 import {
   JOURNAL_VOUCHER_COMMAND,
   JOURNAL_VOUCHER_KIND,
-  isCountryCode,
-  isLocalizationPack,
   vietnamToday,
   voucherCode,
+  zCountryCode,
+  zJournalVoucherProposal,
+  zLocalizationPack,
   zPartnerBankLinesQuery,
   zPartnerDocumentRequestCreateInput,
   zPartnerDocumentRequestsListQuery,
@@ -26,8 +28,8 @@ import {
   zPartnerTaxSnapshotsQuery,
   zPartnerTrialBalanceQuery,
   zPartnerVouchersQuery,
-  type CountryCode,
   type DocumentRequestStatus,
+  type JournalVoucherProposal,
   type LocalizationPack,
   type PartnerBankLineItem,
   type PartnerBankLinesResponse,
@@ -57,23 +59,35 @@ import {
   type VoucherType,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type PartnerGrant, type QueryContext } from '@ludy/kernel-runtime';
-import { Decimal, journalIsBalanced, money } from '@ludy/l10n-vn';
-import { assertUsableAccounts, chartAccounts } from './accounts.ts';
+import { Decimal, money, type DecimalValue } from '@ludy/l10n-vn';
+import { chartAccounts } from './accounts.ts';
+import { bankLineStates, bankVoucherType } from './bank-match.ts';
 import { assertBookAmount, orgBookCurrency, orgLocale } from './book-currency.ts';
+import { stampBooks } from './books-stamp.ts';
 import { booksOn, regimeOf } from './books.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
-import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
+import { JOURNAL_VOUCHER_SOURCE, journalVoucherTitle, journalVoucherTotal } from './domain/journal-voucher.ts';
 import { canonical } from './domain/money.ts';
 import { addDays } from './domain/payment-reminder.ts';
+import { VAT_OFFSET_KEY_PREFIX } from './domain/vat-offset.ts';
+import { FCT_KEY_PREFIX, fctKeyReserved } from './fct.ts';
+import { checkJournalVoucherLines } from './journal-voucher.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
-import { periodLockedThrough } from './period-lock.ts';
+import { dateLabel, periodLockedThrough } from './period-lock.ts';
+import { latestRevision, reversedSource } from './source-entry.ts';
+import { vatOffsetKeyReserved } from './vat-offset.ts';
 
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
 const PARTNER_PROPOSAL_FLAG = 'partner_proposal';
 const PARTNER_JOURNAL_FLAG = 'partner_journal';
 const PARTNER_RECONCILIATION_FLAG = 'partner_reconciliation';
 const PARTNER_PERIOD_RE = /^\d{4}-(0[1-9]|1[0-2]|Q[1-4])$/;
+const ISO_TS_US_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/;
 const ZERO = money('0');
+
+function partnerClientFlag(clientId: string): string {
+  return `partner_client:${createHash('sha256').update(clientId, 'utf8').digest('hex').slice(0, 24)}`;
+}
 
 function requirePartner(ctx: Pick<QueryContext, 'actor' | 'orgId'>): PartnerGrant {
   if (ctx.actor.type !== 'user' || !ctx.actor.partner || ctx.actor.partner.orgId !== ctx.orgId) {
@@ -86,7 +100,7 @@ function toIso(value: Date | string): string {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 }
 
-function formatMoney(value: string | Decimal | null | undefined): string {
+function formatMoney(value: string | DecimalValue | null | undefined): string {
   if (value === null || value === undefined || value === '') return '0';
   return canonical(value instanceof Decimal ? value : money(value));
 }
@@ -114,13 +128,13 @@ function decodeCursor(raw: string): { d: string; id: string } {
   }
 }
 
+// Preserves full Postgres microsecond precision (YYYY-MM-DDTHH24:MI:SS.USZ) so pagination never loops or skips rows.
 function decodeTimestampCursor(raw: string): { ts: string; id: string } {
   const { d, id } = decodeCursor(raw);
-  const parsed = Date.parse(d);
-  if (!Number.isFinite(parsed)) {
+  if (!ISO_TS_US_RE.test(d) || !Number.isFinite(Date.parse(d))) {
     throw new DomainError('INVALID_CURSOR', 400, 'Invalid pagination cursor');
   }
-  return { ts: new Date(parsed).toISOString(), id };
+  return { ts: d, id };
 }
 
 function decodeLocalDateCursor(raw: string): { date: string; id: string } {
@@ -185,8 +199,10 @@ export const partnerOrgGet = defineQuery({
       .limit(1)
       .executeTakeFirst();
     const books = defaultEntity ? await booksOn(ctx, defaultEntity.id, vietnamToday()) : null;
-    const countryCode: CountryCode = isCountryCode(locale.countryCode) ? locale.countryCode : 'VN';
-    const localizationPack: LocalizationPack = isLocalizationPack(locale.localizationPack) ? locale.localizationPack : 'vn';
+    const parsedCountry = zCountryCode.safeParse(locale.countryCode);
+    const parsedPack = zLocalizationPack.safeParse(locale.localizationPack);
+    const countryCode = parsedCountry.success ? parsedCountry.data : 'VN';
+    const localizationPack: LocalizationPack = parsedPack.success ? parsedPack.data : 'vn';
     return {
       orgId: tenant.org_id,
       name: tenant.name,
@@ -342,7 +358,7 @@ export const partnerVouchersList = defineQuery({
             WHEN pg_catalog.btrim(COALESCE(pd.invoice_series, '')) <> '' THEN pd.invoice_series || '-' || pd.invoice_number
             ELSE pd.invoice_number
           END AS voucher_number,
-          pg_catalog.to_char(pd.invoice_date, 'YYYY-MM-DD') AS voucher_date,
+          pd.invoice_date AS voucher_date_raw,
           pd.legal_entity_id,
           pa.name AS party_name,
           pa.tax_code AS party_tax_code,
@@ -364,6 +380,7 @@ export const partnerVouchersList = defineQuery({
           AND (${legalEntityId}::uuid IS NULL OR pd.legal_entity_id = ${legalEntityId}::uuid)
           AND (${input.fromDate ?? null}::date IS NULL OR pd.invoice_date >= ${input.fromDate ?? null}::date)
           AND (${input.toDate ?? null}::date IS NULL OR pd.invoice_date <= ${input.toDate ?? null}::date)
+          AND (${cursor?.date ?? null}::date IS NULL OR (pd.invoice_date, pd.id) < (${cursor?.date ?? null}::date, ${cursor?.id ?? null}::uuid))
 
         UNION ALL
 
@@ -371,7 +388,7 @@ export const partnerVouchersList = defineQuery({
           cv.id,
           'cash_voucher' AS kind,
           (cv.voucher_type || '#' || cv.number::text) AS voucher_number,
-          pg_catalog.to_char(cv.voucher_date, 'YYYY-MM-DD') AS voucher_date,
+          cv.voucher_date AS voucher_date_raw,
           cv.legal_entity_id,
           COALESCE(pa.name, cv.person_name) AS party_name,
           pa.tax_code AS party_tax_code,
@@ -379,18 +396,7 @@ export const partnerVouchersList = defineQuery({
           cv.amount::text AS subtotal,
           '0'::text AS vat_total,
           cv.amount::text AS total,
-          CASE
-            WHEN EXISTS (
-              SELECT 1
-              FROM ludy_finance.journal_entry e
-              JOIN ludy_finance.journal_entry r
-                ON r.org_id = e.org_id AND r.reverses_entry_id = e.id
-              WHERE e.org_id = cv.org_id
-                AND e.source_type = ${VOUCHER_SOURCE}
-                AND e.source_id = cv.id
-            ) THEN 'voided'
-            ELSE 'posted'
-          END AS status,
+          CASE WHEN ${reversedSource('cv', VOUCHER_SOURCE)} THEN 'voided' ELSE 'posted' END AS status,
           cv.created_at AS updated_at
         FROM ludy_finance.cash_voucher cv
         LEFT JOIN ludy_kernel.party pa ON pa.org_id = cv.org_id AND pa.id = cv.party_id
@@ -398,6 +404,7 @@ export const partnerVouchersList = defineQuery({
           AND (${legalEntityId}::uuid IS NULL OR cv.legal_entity_id = ${legalEntityId}::uuid)
           AND (${input.fromDate ?? null}::date IS NULL OR cv.voucher_date >= ${input.fromDate ?? null}::date)
           AND (${input.toDate ?? null}::date IS NULL OR cv.voucher_date <= ${input.toDate ?? null}::date)
+          AND (${cursor?.date ?? null}::date IS NULL OR (cv.voucher_date, cv.id) < (${cursor?.date ?? null}::date, ${cursor?.id ?? null}::uuid))
 
         UNION ALL
 
@@ -405,53 +412,49 @@ export const partnerVouchersList = defineQuery({
           jv.id,
           'journal_voucher' AS kind,
           ('NVK' || pg_catalog.lpad(jv.number::text, 5, '0')) AS voucher_number,
-          pg_catalog.to_char(jv.voucher_date, 'YYYY-MM-DD') AS voucher_date,
+          jv.voucher_date AS voucher_date_raw,
           jv.legal_entity_id,
           NULL::text AS party_name,
           NULL::text AS party_tax_code,
           ${currency}::text AS currency,
-          COALESCE((
-            SELECT pg_catalog.sum(jl.debit)::text
-            FROM ludy_finance.journal_entry je
-            JOIN ludy_finance.journal_line jl ON jl.org_id = je.org_id AND jl.entry_id = je.id
-            WHERE je.org_id = jv.org_id
-              AND je.source_type = ${JOURNAL_VOUCHER_SOURCE}
-              AND je.source_id = jv.id
-              AND je.reverses_entry_id IS NULL
-          ), '0') AS subtotal,
+          COALESCE(jv_tot.total_debit, '0') AS subtotal,
           '0'::text AS vat_total,
-          COALESCE((
-            SELECT pg_catalog.sum(jl.debit)::text
-            FROM ludy_finance.journal_entry je
-            JOIN ludy_finance.journal_line jl ON jl.org_id = je.org_id AND jl.entry_id = je.id
-            WHERE je.org_id = jv.org_id
-              AND je.source_type = ${JOURNAL_VOUCHER_SOURCE}
-              AND je.source_id = jv.id
-              AND je.reverses_entry_id IS NULL
-          ), '0') AS total,
-          CASE
-            WHEN EXISTS (
-              SELECT 1
-              FROM ludy_finance.journal_entry e
-              JOIN ludy_finance.journal_entry r
-                ON r.org_id = e.org_id AND r.reverses_entry_id = e.id
-              WHERE e.org_id = jv.org_id
-                AND e.source_type = ${JOURNAL_VOUCHER_SOURCE}
-                AND e.source_id = jv.id
-            ) THEN 'voided'
-            ELSE 'posted'
-          END AS status,
+          COALESCE(jv_tot.total_debit, '0') AS total,
+          CASE WHEN ${reversedSource('jv', JOURNAL_VOUCHER_SOURCE)} THEN 'voided' ELSE 'posted' END AS status,
           jv.created_at AS updated_at
         FROM ludy_finance.journal_voucher jv
+        LEFT JOIN LATERAL (
+          SELECT pg_catalog.sum(jl.debit)::text AS total_debit
+          FROM ludy_finance.journal_entry je
+          JOIN ludy_finance.journal_line jl ON jl.org_id = je.org_id AND jl.entry_id = je.id
+          WHERE je.org_id = jv.org_id
+            AND je.source_type = ${JOURNAL_VOUCHER_SOURCE}
+            AND je.source_id = jv.id
+            AND je.reverses_entry_id IS NULL
+            AND ${latestRevision('je')}
+        ) jv_tot ON true
         WHERE jv.org_id = ${ctx.orgId}::uuid
           AND (${legalEntityId}::uuid IS NULL OR jv.legal_entity_id = ${legalEntityId}::uuid)
           AND (${input.fromDate ?? null}::date IS NULL OR jv.voucher_date >= ${input.fromDate ?? null}::date)
           AND (${input.toDate ?? null}::date IS NULL OR jv.voucher_date <= ${input.toDate ?? null}::date)
+          AND (${cursor?.date ?? null}::date IS NULL OR (jv.voucher_date, jv.id) < (${cursor?.date ?? null}::date, ${cursor?.id ?? null}::uuid))
       )
-      SELECT *
+      SELECT
+        id,
+        kind,
+        voucher_number,
+        pg_catalog.to_char(voucher_date_raw, 'YYYY-MM-DD') AS voucher_date,
+        legal_entity_id,
+        party_name,
+        party_tax_code,
+        currency,
+        subtotal,
+        vat_total,
+        total,
+        status,
+        updated_at
       FROM unified
-      WHERE (${cursor?.date ?? null}::text IS NULL OR (voucher_date, id) < (${cursor?.date ?? null}::text, ${cursor?.id ?? null}::uuid))
-      ORDER BY voucher_date DESC, id DESC
+      ORDER BY voucher_date_raw DESC, id DESC
       LIMIT ${limit + 1}
     `.execute(ctx.trx);
 
@@ -522,7 +525,7 @@ export const partnerBankLinesList = defineQuery({
           bl.id,
           bl.legal_entity_id,
           bl.bank_account,
-          pg_catalog.to_char(bl.value_date, 'YYYY-MM-DD') AS value_date,
+          bl.value_date AS value_date_raw,
           bl.amount::text AS amount,
           bl.description,
           bl.counterparty_account,
@@ -549,6 +552,7 @@ export const partnerBankLinesList = defineQuery({
         WHERE bl.org_id = ${ctx.orgId}::uuid
           AND (${input.fromDate ?? null}::date IS NULL OR bl.value_date >= ${input.fromDate ?? null}::date)
           AND (${input.toDate ?? null}::date IS NULL OR bl.value_date <= ${input.toDate ?? null}::date)
+          AND (${cursor?.date ?? null}::date IS NULL OR (bl.value_date, bl.id) < (${cursor?.date ?? null}::date, ${cursor?.id ?? null}::uuid))
       ),
       classified AS (
         SELECT
@@ -563,7 +567,7 @@ export const partnerBankLinesList = defineQuery({
         id,
         legal_entity_id,
         bank_account,
-        value_date,
+        pg_catalog.to_char(value_date_raw, 'YYYY-MM-DD') AS value_date,
         amount,
         description,
         counterparty_account,
@@ -572,8 +576,7 @@ export const partnerBankLinesList = defineQuery({
         created_at
       FROM classified
       WHERE (${input.reconciliationStatus ?? null}::text IS NULL OR reconciliation_status = ${input.reconciliationStatus ?? null}::text)
-        AND (${cursor?.date ?? null}::text IS NULL OR (value_date, id) < (${cursor?.date ?? null}::text, ${cursor?.id ?? null}::uuid))
-      ORDER BY value_date DESC, id DESC
+      ORDER BY value_date_raw DESC, id DESC
       LIMIT ${limit + 1}
     `.execute(ctx.trx);
 
@@ -624,35 +627,86 @@ export const partnerTaxSnapshotsList = defineQuery({
       input_tax: string;
       net_payable: string;
       calculated_at: Date;
+      cursor_ts: string;
     }>`
-      WITH snapshots AS (
-        SELECT
+      WITH latest_brief AS (
+        SELECT DISTINCT ON (otc.legal_entity_id, otc.period)
+          otc.id,
+          otc.legal_entity_id,
+          otc.period,
+          otc.brief_snapshot,
+          otc.confirmed_at
+        FROM ludy_finance.owner_tax_confirmation otc
+        WHERE otc.org_id = ${ctx.orgId}::uuid
+        ORDER BY otc.legal_entity_id, otc.period, otc.confirmed_at DESC, otc.id DESC
+      ),
+      latest_vat_filed AS (
+        SELECT DISTINCT ON (vrf.legal_entity_id, vrf.period)
           vrf.id,
-          'vat'::text AS tax_type,
+          vrf.legal_entity_id,
           vrf.period,
-          '0'::text AS taxable_base,
-          COALESCE(vrf.carried_out_amount, 0)::text AS output_tax,
-          COALESCE(vrf.deductible_amount, 0)::text AS input_tax,
-          (COALESCE(vrf.carried_out_amount, 0) - COALESCE(vrf.deductible_amount, 0))::text AS net_payable,
-          vrf.created_at AS calculated_at
+          vrf.status,
+          vrf.deductible_amount,
+          vrf.created_at
         FROM ludy_finance.vat_return_filed vrf
         WHERE vrf.org_id = ${ctx.orgId}::uuid
+        ORDER BY vrf.legal_entity_id, vrf.period, vrf.created_at DESC, vrf.id DESC
+      ),
+      snapshots AS (
+        SELECT
+          lb.id,
+          'vat'::text AS tax_type,
+          lb.period,
+          '0'::text AS taxable_base,
+          COALESCE(NULLIF(lb.brief_snapshot #>> '{vat,outputVat}', ''), '0') AS output_tax,
+          COALESCE(NULLIF(lb.brief_snapshot #>> '{vat,inputVat}', ''), '0') AS input_tax,
+          COALESCE(NULLIF(lb.brief_snapshot #>> '{vat,payable}', ''), '0') AS net_payable,
+          lb.confirmed_at AS calculated_at
+        FROM latest_brief lb
+        WHERE lb.brief_snapshot ? 'vat'
 
         UNION ALL
 
         SELECT
-          otc.id,
+          lvf.id,
+          'vat'::text AS tax_type,
+          lvf.period,
+          '0'::text AS taxable_base,
+          '0'::text AS output_tax,
+          COALESCE(lvf.deductible_amount, 0)::text AS input_tax,
+          '0'::text AS net_payable,
+          lvf.created_at AS calculated_at
+        FROM latest_vat_filed lvf
+        WHERE lvf.status = 'filed'
+          AND NOT EXISTS (
+            SELECT 1 FROM latest_brief lb
+            WHERE lb.legal_entity_id = lvf.legal_entity_id AND lb.period = lvf.period
+          )
+
+        UNION ALL
+
+        SELECT
+          lb.id,
           'cit'::text AS tax_type,
-          otc.period,
-          COALESCE(NULLIF(otc.brief_snapshot ->> 'citTaxableBase', ''), '0') AS taxable_base,
-          COALESCE(NULLIF(otc.brief_snapshot ->> 'citEstimatedTax', ''), '0') AS output_tax,
+          lb.period,
+          '0'::text AS taxable_base,
+          COALESCE(NULLIF(lb.brief_snapshot #>> '{cit,estimatedQuarter}', ''), '0') AS output_tax,
           '0'::text AS input_tax,
-          COALESCE(NULLIF(otc.brief_snapshot ->> 'citEstimatedTax', ''), '0') AS net_payable,
-          otc.confirmed_at AS calculated_at
-        FROM ludy_finance.owner_tax_confirmation otc
-        WHERE otc.org_id = ${ctx.orgId}::uuid
+          COALESCE(NULLIF(lb.brief_snapshot #>> '{cit,payable}', ''), '0') AS net_payable,
+          lb.confirmed_at AS calculated_at
+        FROM latest_brief lb
+        WHERE lb.brief_snapshot ? 'cit'
       )
-      SELECT *
+      SELECT
+        id,
+        tax_type,
+        period,
+        taxable_base,
+        output_tax,
+        input_tax,
+        net_payable,
+        calculated_at,
+        pg_catalog.to_char(calculated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_ts
       FROM snapshots
       WHERE period ~ '^[0-9]{4}-(0[1-9]|1[0-2]|Q[1-4])$'
         AND (${input.period ?? null}::text IS NULL OR period = ${input.period ?? null}::text)
@@ -677,10 +731,10 @@ export const partnerTaxSnapshotsList = defineQuery({
         netPayable: formatMoney(r.net_payable),
         calculatedAt: toIso(r.calculated_at),
       }));
-    const last = items[items.length - 1];
+    const lastRow = page[page.length - 1];
     return {
       items,
-      nextCursor: hasMore && last ? encodeCursor(last.calculatedAt, last.id) : null,
+      nextCursor: hasMore && lastRow ? encodeCursor(lastRow.cursor_ts, lastRow.id) : null,
       hasMore,
     };
   },
@@ -695,7 +749,8 @@ export const partnerSyncDeltaList = defineQuery({
   access: GRANTORS,
   partner: { scope: 'finance:partner:read' },
   handler: async (ctx, input): Promise<PartnerSyncDeltaResponse> => {
-    requirePartner(ctx);
+    const grant = requirePartner(ctx);
+    const clientFlag = partnerClientFlag(grant.clientId);
     const cursor = input.cursor ? decodeTimestampCursor(input.cursor) : null;
     const limit = input.limit;
 
@@ -704,6 +759,7 @@ export const partnerSyncDeltaList = defineQuery({
       entity_id: string;
       change_type: 'created' | 'updated' | 'voided';
       occurred_at: Date;
+      cursor_ts: string;
     }>`
       WITH delta_events AS (
         SELECT 'voucher'::text AS entity_type, pd.id AS entity_id, 'created'::text AS change_type, pd.created_at AS occurred_at
@@ -721,6 +777,16 @@ export const partnerSyncDeltaList = defineQuery({
         SELECT 'voucher'::text AS entity_type, cv.id AS entity_id, 'created'::text AS change_type, cv.created_at AS occurred_at
         FROM ludy_finance.cash_voucher cv
         WHERE cv.org_id = ${ctx.orgId}::uuid
+
+        UNION ALL
+
+        SELECT 'voucher'::text AS entity_type, orig.source_id AS entity_id, 'voided'::text AS change_type, rev.created_at AS occurred_at
+        FROM ludy_finance.journal_entry rev
+        JOIN ludy_finance.journal_entry orig
+          ON orig.org_id = rev.org_id AND orig.id = rev.reverses_entry_id
+        WHERE rev.org_id = ${ctx.orgId}::uuid
+          AND orig.source_type IN (${VOUCHER_SOURCE}, ${JOURNAL_VOUCHER_SOURCE})
+          AND orig.source_id IS NOT NULL
 
         UNION ALL
 
@@ -753,10 +819,15 @@ export const partnerSyncDeltaList = defineQuery({
           p.decided_at AS occurred_at
         FROM ludy_kernel.proposal p
         WHERE p.org_id = ${ctx.orgId}::uuid
-          AND p.policy_flags @> ARRAY[${PARTNER_PROPOSAL_FLAG}]::text[]
+          AND p.policy_flags @> ARRAY[${PARTNER_PROPOSAL_FLAG}, ${clientFlag}]::text[]
           AND p.decided_at IS NOT NULL
       )
-      SELECT entity_type, entity_id, change_type, occurred_at
+      SELECT
+        entity_type,
+        entity_id,
+        change_type,
+        occurred_at,
+        pg_catalog.to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_ts
       FROM delta_events
       WHERE (${cursor?.ts ?? null}::timestamptz IS NULL OR (occurred_at, entity_id) > (${cursor?.ts ?? null}::timestamptz, ${cursor?.id ?? null}::uuid))
       ORDER BY occurred_at ASC, entity_id ASC
@@ -765,16 +836,13 @@ export const partnerSyncDeltaList = defineQuery({
 
     const hasMore = rows.length > limit;
     const page = hasMore ? rows.slice(0, limit) : rows;
-    const events: PartnerSyncDeltaEvent[] = page.map((r) => {
-      const occurredAt = toIso(r.occurred_at);
-      return {
-        cursor: encodeCursor(occurredAt, r.entity_id),
-        entityType: r.entity_type,
-        entityId: r.entity_id,
-        changeType: r.change_type,
-        occurredAt,
-      };
-    });
+    const events: PartnerSyncDeltaEvent[] = page.map((r) => ({
+      cursor: encodeCursor(r.cursor_ts, r.entity_id),
+      entityType: r.entity_type,
+      entityId: r.entity_id,
+      changeType: r.change_type,
+      occurredAt: toIso(r.occurred_at),
+    }));
     const last = events[events.length - 1];
     return {
       events,
@@ -816,6 +884,7 @@ export const partnerDossiersList = defineQuery({
       readiness_status: 'draft' | 'ready' | 'exported';
       document_count: number;
       generated_at: Date;
+      cursor_ts: string;
     }>`
       WITH dossier_rows AS (
         SELECT
@@ -826,12 +895,17 @@ export const partnerDossiersList = defineQuery({
           END AS legal_entity_id,
           COALESCE(ae.detail ->> 'period', ae.detail ->> 'year', pg_catalog.to_char(ae.occurred_at, 'YYYY-MM')) AS period_label,
           'exported'::text AS readiness_status,
-          COALESCE((ae.detail ->> 'documents')::int, 0) AS document_count,
+          CASE
+            WHEN (ae.detail ->> 'documents') ~ '^[0-9]+$' THEN (ae.detail ->> 'documents')::int
+            ELSE 0
+          END AS document_count,
           ae.occurred_at AS generated_at
         FROM ludy_kernel.audit_event ae
         WHERE ae.org_id = ${ctx.orgId}::uuid
           AND ae.command IN ('finance.period_archive.build', 'finance.archive.record', 'finance.tax_audit_dossier.export')
           AND ae.outcome = 'ok'
+          AND COALESCE(ae.detail ->> 'outcome', 'recorded') NOT IN ('duplicate', 'superseded')
+          AND (${cursor?.ts ?? null}::timestamptz IS NULL OR (ae.occurred_at, ae.id) < (${cursor?.ts ?? null}::timestamptz, ${cursor?.id ?? null}::uuid))
 
         UNION ALL
 
@@ -844,11 +918,18 @@ export const partnerDossiersList = defineQuery({
           otc.confirmed_at AS generated_at
         FROM ludy_finance.owner_tax_confirmation otc
         WHERE otc.org_id = ${ctx.orgId}::uuid
+          AND (${cursor?.ts ?? null}::timestamptz IS NULL OR (otc.confirmed_at, otc.id) < (${cursor?.ts ?? null}::timestamptz, ${cursor?.id ?? null}::uuid))
       )
-      SELECT id, legal_entity_id, period_label, readiness_status, document_count, generated_at
+      SELECT
+        id,
+        legal_entity_id,
+        period_label,
+        readiness_status,
+        document_count,
+        generated_at,
+        pg_catalog.to_char(generated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_ts
       FROM dossier_rows
       WHERE (${input.fiscalYear ?? null}::int IS NULL OR pg_catalog.left(period_label, 4) = ${input.fiscalYear ? String(input.fiscalYear) : null}::text)
-        AND (${cursor?.ts ?? null}::timestamptz IS NULL OR (generated_at, id) < (${cursor?.ts ?? null}::timestamptz, ${cursor?.id ?? null}::uuid))
       ORDER BY generated_at DESC, id DESC
       LIMIT ${limit + 1}
     `.execute(ctx.trx);
@@ -884,10 +965,10 @@ export const partnerDossiersList = defineQuery({
         generatedAt: toIso(r.generated_at),
       };
     });
-    const last = items[items.length - 1];
+    const lastRow = page[page.length - 1];
     return {
       items,
-      nextCursor: hasMore && last ? encodeCursor(last.generatedAt, last.id) : null,
+      nextCursor: hasMore && lastRow ? encodeCursor(lastRow.cursor_ts, lastRow.id) : null,
       hasMore,
     };
   },
@@ -917,6 +998,7 @@ export const partnerDocumentRequestsList = defineQuery({
       received_count: number;
       created_at: Date;
       updated_at: Date;
+      cursor_ts: string;
     }>`
       SELECT
         dr.id,
@@ -936,7 +1018,8 @@ export const partnerDocumentRequestsList = defineQuery({
           WHERE item.org_id = dr.org_id AND item.request_id = dr.id AND item.status IN ('received', 'matched')
         ), 0) AS received_count,
         dr.created_at,
-        dr.updated_at
+        dr.updated_at,
+        pg_catalog.to_char(dr.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_ts
       FROM ludy_finance.document_request dr
       WHERE dr.org_id = ${ctx.orgId}::uuid
         AND (${input.status ?? null}::text IS NULL OR dr.status = ${input.status ?? null}::text)
@@ -960,10 +1043,10 @@ export const partnerDocumentRequestsList = defineQuery({
       createdAt: toIso(r.created_at),
       updatedAt: toIso(r.updated_at),
     }));
-    const last = items[items.length - 1];
+    const lastRow = page[page.length - 1];
     return {
       items,
-      nextCursor: hasMore && last ? encodeCursor(last.createdAt, last.id) : null,
+      nextCursor: hasMore && lastRow ? encodeCursor(lastRow.cursor_ts, lastRow.id) : null,
       hasMore,
     };
   },
@@ -1028,7 +1111,7 @@ export const partnerDocumentRequestCreate = defineCommand({
         legal_entity_id: legalEntityId,
         recipient_name: payload.recipientName,
         recipient_email: payload.recipientEmail ?? null,
-        channel: 'manual',
+        channel: 'zalo_copy',
         due_date: dueDate,
         remind_every_days: remindEveryDays,
         next_remind_at: nextRemindAt,
@@ -1105,74 +1188,70 @@ export const partnerJournalProposalCreate = defineCommand({
       );
     }
 
+    if (input.description.includes(VAT_OFFSET_KEY_PREFIX)) throw vatOffsetKeyReserved();
+    if (input.description.toLowerCase().includes(FCT_KEY_PREFIX)) throw fctKeyReserved();
+
     const lockedThrough = await periodLockedThrough(ctx, legalEntityId);
     if (lockedThrough && input.entryDate <= lockedThrough) {
       throw new DomainError(
         'PERIOD_LOCKED',
         422,
-        `Accounting period through ${lockedThrough} is locked; entryDate ${input.entryDate} cannot be proposed`,
+        `Accounting period through ${dateLabel(lockedThrough)} is locked; entryDate ${input.entryDate} cannot be proposed`,
       );
     }
 
     const sortedLines = [...input.lines].sort((a, b) => a.lineNo - b.lineNo);
-    for (const line of sortedLines) {
-      assertBookAmount(line.debit, bookCurrency, { lineNo: line.lineNo, account: line.accountCode });
-      assertBookAmount(line.credit, bookCurrency, { lineNo: line.lineNo, account: line.accountCode });
-    }
+    const checkedLines = sortedLines.map((l) => ({
+      account: l.accountCode,
+      partyId: null as string | null,
+      debit: formatMoney(l.debit),
+      credit: formatMoney(l.credit),
+      memo: l.memo.trim(),
+    }));
+    await checkJournalVoucherLines(ctx, checkedLines, false, { legalEntityId, date: input.entryDate });
 
-    if (!journalIsBalanced(sortedLines.map((l) => ({ debit: l.debit, credit: l.credit })))) {
-      throw new DomainError('JOURNAL_UNBALANCED', 422, 'Total debit must equal total credit');
-    }
-
-    const activeBooks = await booksOn(ctx, legalEntityId, input.entryDate);
-    await assertUsableAccounts(
-      ctx,
-      sortedLines.map((l) => l.accountCode),
-      { legalEntityId, date: input.entryDate },
-    );
-
-    let totalDebit = ZERO;
-    for (const line of sortedLines) {
-      totalDebit = totalDebit.plus(money(line.debit));
-    }
-    if (totalDebit.lessThanOrEqualTo(0)) {
-      throw new DomainError('JOURNAL_VOUCHER_INVALID', 422, 'Journal proposal total must be positive');
-    }
-    const totalAmount = canonical(totalDebit);
-
-    const payload = {
-      legalEntityId,
+    const built: JournalVoucherProposal = {
       date: input.entryDate,
-      description: input.description,
-      referenceCode: input.referenceCode ?? null,
-      currency: bookCurrency,
-      lines: sortedLines.map((l) => ({
-        account: l.accountCode,
-        partyId: null,
-        partyName: null,
-        partyTaxCode: null,
-        debit: formatMoney(l.debit),
-        credit: formatMoney(l.credit),
-        memo: l.memo,
+      description: input.description.trim(),
+      lines: checkedLines.map((l) => ({
+        account: l.account,
+        party: null,
+        debit: l.debit,
+        credit: l.credit,
+        ...(l.memo ? { memo: l.memo } : {}),
       })),
-      total: totalAmount,
-      books: activeBooks,
+      total: journalVoucherTotal(checkedLines),
+      legalEntityId,
     };
 
-    const requestInput = {
-      partnerConnect: {
-        kind: 'journal' as const,
-        grantId: grant.grantId,
-        clientId: grant.clientId,
-        idempotencyKey: input.idempotencyKey,
-        referenceCode: input.referenceCode ?? null,
-        currency: bookCurrency,
-        totalAmount,
-      },
+    const parsedProposal = zJournalVoucherProposal.safeParse(built);
+    if (!parsedProposal.success) {
+      throw new DomainError(
+        'JOURNAL_VOUCHER_INVALID',
+        422,
+        parsedProposal.error.issues[0]?.message ?? 'Journal proposal does not satisfy approval schema limits',
+        { fields: [...new Set(parsedProposal.error.issues.map((i) => i.path.join('.')))] },
+      );
+    }
+
+    const stampedPayload = await stampBooks(ctx, parsedProposal.data);
+    const totalAmount = stampedPayload.total;
+    const title = journalVoucherTitle(stampedPayload, bookCurrency);
+
+    const resubmitInput = {
+      date: input.entryDate,
+      description: input.description.trim(),
+      legalEntityId,
+      lines: checkedLines.map((l) => ({
+        account: l.account,
+        debit: l.debit,
+        credit: l.credit,
+        ...(l.memo ? { memo: l.memo } : {}),
+      })),
     };
 
     const approvers = await eligibleApprovers(ctx.trx, ctx.orgId, JOURNAL_VOUCHER_COMMAND);
-    const authorRef = ctx.actor.type === 'user' ? { type: 'user' as const, id: ctx.actor.userId } : { type: 'system' as const, component: 'partner-api' };
+    const authorRef = { type: 'system' as const, component: `partner:${grant.grantId}` };
 
     const inserted = await ctx.trx
       .insertInto('ludy_kernel.proposal')
@@ -1180,13 +1259,13 @@ export const partnerJournalProposalCreate = defineCommand({
         org_id: ctx.orgId,
         kind: JOURNAL_VOUCHER_KIND,
         command: JOURNAL_VOUCHER_COMMAND,
-        title: input.description.slice(0, 200),
-        payload: JSON.stringify(payload),
-        request_input: JSON.stringify(requestInput),
+        title,
+        payload: JSON.stringify(stampedPayload),
+        request_input: JSON.stringify(resubmitInput),
         eligible_approvers: approvers,
         authors: JSON.stringify([authorRef]),
         tainted: true,
-        policy_flags: [PARTNER_PROPOSAL_FLAG, PARTNER_JOURNAL_FLAG],
+        policy_flags: [PARTNER_PROPOSAL_FLAG, PARTNER_JOURNAL_FLAG, partnerClientFlag(grant.clientId)],
         legal_entity_id: legalEntityId,
       })
       .returning(['id', 'legal_entity_id', 'status', 'title', 'decision_note', 'created_at', 'decided_at'])
@@ -1248,7 +1327,7 @@ export const partnerReconciliationProposalCreate = defineCommand({
 
     const bankLine = await ctx.trx
       .selectFrom('ludy_finance.bank_line')
-      .select(['id', 'legal_entity_id', 'amount', 'description'])
+      .select(['id', 'legal_entity_id', 'bank_account', 'amount', 'description'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.bankLineId)
       .executeTakeFirst();
@@ -1265,25 +1344,41 @@ export const partnerReconciliationProposalCreate = defineCommand({
       throw new DomainError('BANK_LINE_NOT_FOUND', 422, 'Bank line does not belong to the requested legal entity');
     }
 
-    const { rows: voucherRows } = await sql<{ id: string }>`
-      SELECT id FROM ludy_finance.cash_voucher
-      WHERE org_id = ${ctx.orgId}::uuid AND legal_entity_id = ${legalEntityId}::uuid AND id = ${input.voucherId}::uuid
-      UNION ALL
-      SELECT id FROM ludy_finance.purchase_document
-      WHERE org_id = ${ctx.orgId}::uuid AND legal_entity_id = ${legalEntityId}::uuid AND id = ${input.voucherId}::uuid
-      UNION ALL
-      SELECT id FROM ludy_finance.journal_voucher
-      WHERE org_id = ${ctx.orgId}::uuid AND legal_entity_id = ${legalEntityId}::uuid AND id = ${input.voucherId}::uuid
-      LIMIT 1
-    `.execute(ctx.trx);
-
-    if (voucherRows.length === 0) {
-      throw new DomainError('VOUCHER_NOT_FOUND', 404, 'Voucher not found in this legal entity');
+    const lineState = (await bankLineStates(ctx, [bankLine.id])).get(bankLine.id);
+    if (lineState?.status === 'matched') {
+      throw new DomainError('BANK_LINE_MATCHED', 409, 'Bank line is already matched');
     }
 
-    const summary = input.note && input.note.trim().length > 0
-      ? input.note.trim().slice(0, 200)
-      : `Reconcile bank line ${input.bankLineId.slice(0, 8)} with voucher ${input.voucherId.slice(0, 8)}`;
+    const voucher = await ctx.trx
+      .selectFrom('ludy_finance.cash_voucher as cv')
+      .select(['cv.id', 'cv.legal_entity_id', 'cv.voucher_type', 'cv.cash_account', 'cv.amount', 'cv.bank_line_id', 'cv.counter_bank_line_id'])
+      .where('cv.org_id', '=', ctx.orgId)
+      .where('cv.legal_entity_id', '=', legalEntityId)
+      .where('cv.id', '=', input.voucherId)
+      .executeTakeFirst();
+
+    if (!voucher) {
+      throw new DomainError('VOUCHER_NOT_FOUND', 404, 'Bank voucher not found in this legal entity');
+    }
+    const expectedType = bankVoucherType(bankLine.amount);
+    if (voucher.voucher_type !== expectedType) {
+      throw new DomainError('VOUCHER_TYPE_MISMATCH', 422, 'Voucher direction does not match bank line direction');
+    }
+    if (voucher.cash_account !== bankLine.bank_account) {
+      throw new DomainError('BANK_ACCOUNT_MISMATCH', 422, 'Voucher bank account does not match bank line account');
+    }
+    const lineAbs = money(bankLine.amount).abs();
+    if (!matchedDecimal.equals(lineAbs) || !matchedDecimal.equals(money(voucher.amount))) {
+      throw new DomainError('AMOUNT_MISMATCH', 422, 'matchedAmount must equal both bank line amount and voucher amount');
+    }
+    if (voucher.bank_line_id !== null || voucher.counter_bank_line_id !== null) {
+      throw new DomainError('VOUCHER_ALREADY_LINKED', 409, 'Voucher is already linked to a bank line');
+    }
+
+    const summary =
+      input.note && input.note.trim().length > 0
+        ? input.note.trim().slice(0, 200)
+        : `Reconcile bank line ${input.bankLineId.slice(0, 8)} with voucher ${input.voucherId.slice(0, 8)}`;
 
     const payload = {
       legalEntityId,
@@ -1294,21 +1389,8 @@ export const partnerReconciliationProposalCreate = defineCommand({
       note: input.note ?? null,
     };
 
-    const requestInput = {
-      partnerConnect: {
-        kind: 'reconciliation' as const,
-        grantId: grant.grantId,
-        clientId: grant.clientId,
-        idempotencyKey: input.idempotencyKey,
-        bankLineId: input.bankLineId,
-        voucherId: input.voucherId,
-        currency: bookCurrency,
-        totalAmount,
-      },
-    };
-
-    const approvers = await ownersAndAdmins(ctx.trx, ctx.orgId);
-    const authorRef = ctx.actor.type === 'user' ? { type: 'user' as const, id: ctx.actor.userId } : { type: 'system' as const, component: 'partner-api' };
+    const approvers = await ownersAndAdmins(ctx);
+    const authorRef = { type: 'system' as const, component: `partner:${grant.grantId}` };
 
     const inserted = await ctx.trx
       .insertInto('ludy_kernel.proposal')
@@ -1318,11 +1400,11 @@ export const partnerReconciliationProposalCreate = defineCommand({
         command: 'finance.bank.link_voucher',
         title: summary,
         payload: JSON.stringify(payload),
-        request_input: JSON.stringify(requestInput),
+        request_input: JSON.stringify({ legalEntityId, bankLineId: input.bankLineId, voucherId: input.voucherId }),
         eligible_approvers: approvers,
         authors: JSON.stringify([authorRef]),
         tainted: true,
-        policy_flags: [PARTNER_PROPOSAL_FLAG, PARTNER_RECONCILIATION_FLAG],
+        policy_flags: [PARTNER_PROPOSAL_FLAG, PARTNER_RECONCILIATION_FLAG, partnerClientFlag(grant.clientId)],
         legal_entity_id: legalEntityId,
       })
       .returning(['id', 'legal_entity_id', 'status', 'title', 'decision_note', 'created_at', 'decided_at'])
@@ -1365,7 +1447,8 @@ export const partnerProposalsList = defineQuery({
   access: GRANTORS,
   partner: { scope: 'finance:partner:propose' },
   handler: async (ctx, input): Promise<PartnerProposalsListResponse> => {
-    requirePartner(ctx);
+    const grant = requirePartner(ctx);
+    const clientFlag = partnerClientFlag(grant.clientId);
     const bookCurrency = await orgBookCurrency(ctx);
     const cursor = input.cursor ? decodeTimestampCursor(input.cursor) : null;
     const limit = input.limit;
@@ -1384,10 +1467,10 @@ export const partnerProposalsList = defineQuery({
       title: string;
       policy_flags: string[] | null;
       payload: Record<string, unknown> | null;
-      request_input: Record<string, unknown> | null;
       decision_note: string | null;
       created_at: Date;
       decided_at: Date | null;
+      cursor_ts: string;
     }>`
       SELECT
         p.id,
@@ -1396,13 +1479,13 @@ export const partnerProposalsList = defineQuery({
         p.title,
         p.policy_flags,
         p.payload,
-        p.request_input,
         p.decision_note,
         p.created_at,
-        p.decided_at
+        p.decided_at,
+        pg_catalog.to_char(p.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_ts
       FROM ludy_kernel.proposal p
       WHERE p.org_id = ${ctx.orgId}::uuid
-        AND p.policy_flags @> ARRAY[${PARTNER_PROPOSAL_FLAG}]::text[]
+        AND p.policy_flags @> ARRAY[${PARTNER_PROPOSAL_FLAG}, ${clientFlag}]::text[]
         AND (${kindFlag}::text IS NULL OR p.policy_flags @> ARRAY[${kindFlag}]::text[])
         AND (${dbStatuses === null}::boolean OR p.status = ANY(${dbStatuses ?? []}::text[]))
         AND (${cursor?.ts ?? null}::timestamptz IS NULL OR (p.created_at, p.id) < (${cursor?.ts ?? null}::timestamptz, ${cursor?.id ?? null}::uuid))
@@ -1415,17 +1498,14 @@ export const partnerProposalsList = defineQuery({
     const items: PartnerProposalSummary[] = page.map((r) => {
       const flags = r.policy_flags ?? [];
       const kind: PartnerProposalKind = flags.includes(PARTNER_RECONCILIATION_FLAG) ? 'reconciliation' : 'journal';
-      const meta = (r.request_input?.partnerConnect ?? {}) as Record<string, unknown>;
       const payload = r.payload ?? {};
-      const rawCurrency = typeof meta.currency === 'string' ? meta.currency : typeof payload.currency === 'string' ? payload.currency : bookCurrency;
+      const rawCurrency = typeof payload.currency === 'string' ? payload.currency : bookCurrency;
       const rawAmount =
-        typeof meta.totalAmount === 'string'
-          ? meta.totalAmount
-          : typeof payload.total === 'string'
-            ? payload.total
-            : typeof payload.matchedAmount === 'string'
-              ? payload.matchedAmount
-              : '0';
+        typeof payload.total === 'string'
+          ? payload.total
+          : typeof payload.matchedAmount === 'string'
+            ? payload.matchedAmount
+            : '0';
       return {
         id: r.id,
         kind,
@@ -1439,10 +1519,10 @@ export const partnerProposalsList = defineQuery({
         decidedAt: r.decided_at ? toIso(r.decided_at) : null,
       };
     });
-    const last = items[items.length - 1];
+    const lastRow = page[page.length - 1];
     return {
       items,
-      nextCursor: hasMore && last ? encodeCursor(last.createdAt, last.id) : null,
+      nextCursor: hasMore && lastRow ? encodeCursor(lastRow.cursor_ts, lastRow.id) : null,
       hasMore,
     };
   },

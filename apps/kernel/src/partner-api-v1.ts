@@ -297,7 +297,7 @@ export function mountPartnerApiV1(app: Hono, deps: PartnerApiV1Deps): void {
         );
         accountAccess(rows[0]?.email);
       } catch {
-        await recordAuditStrict(deps.runtime, {
+        const audited = await recordAuditStrict(deps.runtime, {
           orgId: grantRow.org_id,
           grantId: grantRow.grant_id,
           clientId: claims.clientId,
@@ -307,6 +307,9 @@ export function mountPartnerApiV1(app: Hono, deps: PartnerApiV1Deps): void {
           httpStatus: 401,
           requestRef: null,
         });
+        if (!audited) {
+          return { ok: false, response: c.json({ error: 'audit_failed', error_description: 'Unable to record audit entry' }, 500) };
+        }
         return {
           ok: false,
           response: unauthorized(c, deps.config, 'Account is not permitted on this deployment'),
@@ -413,7 +416,7 @@ export function mountPartnerApiV1(app: Hono, deps: PartnerApiV1Deps): void {
 
     const reqRef = opts.requestRef ? opts.requestRef(parsed.data) : null;
     try {
-      const raw = await deps.runtime.query<I, O>(opts.queryName, parsed.data, {
+      const raw = await deps.runtime.query<O>(opts.queryName, parsed.data, {
         actor: auth.ctx.actor,
         orgId: auth.ctx.grant.org_id,
       });
@@ -434,8 +437,8 @@ export function mountPartnerApiV1(app: Hono, deps: PartnerApiV1Deps): void {
       return c.json(validated, 200);
     } catch (err) {
       const domainErr = toDomainError(err);
-      const status = domainErr.status as 400 | 401 | 403 | 404 | 409 | 422 | 500 | 503;
-      await recordAuditStrict(deps.runtime, {
+      const status = domainErr.status;
+      const audited = await recordAuditStrict(deps.runtime, {
         orgId: auth.ctx.grant.org_id,
         grantId: auth.ctx.grant.grant_id,
         clientId: auth.ctx.claims.clientId,
@@ -445,6 +448,9 @@ export function mountPartnerApiV1(app: Hono, deps: PartnerApiV1Deps): void {
         httpStatus: status,
         requestRef: reqRef,
       });
+      if (!audited) {
+        return c.json({ error: 'audit_failed', error_description: 'Unable to record audit entry' }, 500);
+      }
       return c.json({ error: domainErr.code, error_description: domainErr.message }, status);
     }
   }
@@ -507,12 +513,12 @@ export function mountPartnerApiV1(app: Hono, deps: PartnerApiV1Deps): void {
 
     const idempotencyKey = `partner:${auth.ctx.grant.grant_id}:${opts.endpoint}:${parsed.data.idempotencyKey}`;
     try {
-      const result = await deps.runtime.execute<I, O>(opts.commandName, parsed.data, {
+      const result = await deps.runtime.execute<O>(opts.commandName, parsed.data, {
         actor: auth.ctx.actor,
         orgId: auth.ctx.grant.org_id,
         idempotencyKey,
       });
-      const validated = opts.outputSchema.parse(result.value);
+      const validated = opts.outputSchema.parse(result);
       const reqRef = opts.requestRef ? opts.requestRef(parsed.data, validated) : parsed.data.idempotencyKey;
       const audited = await recordAuditStrict(deps.runtime, {
         orgId: auth.ctx.grant.org_id,
@@ -530,8 +536,8 @@ export function mountPartnerApiV1(app: Hono, deps: PartnerApiV1Deps): void {
       return c.json(validated, 201);
     } catch (err) {
       const domainErr = toDomainError(err);
-      const status = domainErr.status as 400 | 401 | 403 | 404 | 409 | 422 | 500 | 503;
-      await recordAuditStrict(deps.runtime, {
+      const status = domainErr.status;
+      const audited = await recordAuditStrict(deps.runtime, {
         orgId: auth.ctx.grant.org_id,
         grantId: auth.ctx.grant.grant_id,
         clientId: auth.ctx.claims.clientId,
@@ -541,6 +547,9 @@ export function mountPartnerApiV1(app: Hono, deps: PartnerApiV1Deps): void {
         httpStatus: status,
         requestRef: parsed.data.idempotencyKey,
       });
+      if (!audited) {
+        return c.json({ error: 'audit_failed', error_description: 'Unable to record audit entry' }, 500);
+      }
       return c.json({ error: domainErr.code, error_description: domainErr.message }, status);
     }
   }

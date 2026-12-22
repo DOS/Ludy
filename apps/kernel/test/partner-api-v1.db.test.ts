@@ -226,38 +226,45 @@ suite('Accounting Partner Connect Slice 2 /partner/v1/* product flow (#11760, AD
       );
       bankLineId2 = bl2.rows[0]!.id;
 
-      // Seed a cash voucher + balanced journal entry
-      const cv = await c.query<{ id: string }>(
-        `INSERT INTO ludy_finance.cash_voucher (org_id, legal_entity_id, voucher_type, number, voucher_date, cash_account, description, amount, created_by)
-         VALUES ($1, $2, 'bank_debit', 1, '2026-05-10', '1121', 'Supplier payment A', '1500000', $3) RETURNING id`,
+      // Seed a cash voucher + balanced journal entry inside one transaction so deferred triggers pass
+      await c.query('BEGIN');
+      try {
+        const cv = await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.cash_voucher (org_id, legal_entity_id, voucher_type, number, voucher_date, cash_account, description, amount, created_by)
+           VALUES ($1, $2, 'bank_debit', 1, '2026-05-10', '1121', 'Supplier payment A', '1500000', $3) RETURNING id`,
+          [orgId, legalEntityId, ownerUserId],
+        );
+        cashVoucherId = cv.rows[0]!.id;
+
+        const je = await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.journal_entry (org_id, legal_entity_id, entry_date, source_type, source_id, description, created_by)
+           VALUES ($1, $2, '2026-05-10', 'finance.cash_voucher', $3, 'Supplier payment A', $4) RETURNING id`,
+          [orgId, legalEntityId, cashVoucherId, ownerUserId],
+        );
+        const entryId = je.rows[0]!.id;
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, legal_entity_id, entry_id, line_no, account_code, debit, credit, memo)
+           VALUES ($1, $2, $3, 1, '6422', '1500000', '0', 'Expense'),
+                  ($1, $2, $3, 2, '1121', '0', '1500000', 'Bank')`,
+          [orgId, legalEntityId, entryId],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+
+      // Seed VAT return snapshot (status = filed requires source per vat_return_filed_figures)
+      await c.query(
+        `INSERT INTO ludy_finance.vat_return_filed (org_id, legal_entity_id, period, status, source, carried_in_amount, deductible_amount, carried_out_amount, marked_by)
+         VALUES ($1, $2, '2026-Q2', 'filed', 'manual', '0', '150000', '0', $3)`,
         [orgId, legalEntityId, ownerUserId],
       );
-      cashVoucherId = cv.rows[0]!.id;
 
-      const je = await c.query<{ id: string }>(
-        `INSERT INTO ludy_finance.journal_entry (org_id, legal_entity_id, entry_date, source_type, source_id, description, created_by)
-         VALUES ($1, $2, '2026-05-10', 'finance.cash_voucher', $3, 'Supplier payment A', $4) RETURNING id`,
-        [orgId, legalEntityId, cashVoucherId, ownerUserId],
-      );
-      const entryId = je.rows[0]!.id;
-      await c.query(
-        `INSERT INTO ludy_finance.journal_line (org_id, legal_entity_id, entry_id, line_no, account_code, debit, credit, memo)
-         VALUES ($1, $2, $3, 1, '6422', '1500000', '0', 'Expense'),
-                ($1, $2, $3, 2, '1121', '0', '1500000', 'Bank')`,
-        [orgId, legalEntityId, entryId],
-      );
-
-      // Seed VAT return snapshot
-      await c.query(
-        `INSERT INTO ludy_finance.vat_return_filed (org_id, legal_entity_id, period, status, carried_in_amount, deductible_amount, carried_out_amount, marked_by)
-         VALUES ($1, $2, '2026-Q2', 'filed', '0', '150000', '250000', $3)`,
-        [orgId, legalEntityId, ownerUserId],
-      );
-
-      // Seed owner tax confirmation (for dossiers + CIT snapshot)
+      // Seed owner tax confirmation (risk_level IN ('R2','R3') and real brief_snapshot structure)
       await c.query(
         `INSERT INTO ludy_finance.owner_tax_confirmation (org_id, legal_entity_id, period, ledger_fingerprint, brief_sha256, brief_snapshot, confirmed_by, risk_level)
-         VALUES ($1, $2, '2026-05', $3, $4, '{"citTaxableBase":"10000000","citEstimatedTax":"2000000"}'::jsonb, $5, 'low')`,
+         VALUES ($1, $2, '2026-05', $3, $4, '{"vat":{"outputVat":"250000","inputVat":"150000","carriedIn":"0","deductible":"150000","ledger3331Balance":"100000","ledger133Balance":"0","payable":"100000"},"cit":{"householdExempt":false,"quarter":"2026-Q2","ratePercent":"20","estimatedQuarter":"2000000","ledger3334Balance":"2000000","payable":"2000000"}}'::jsonb, $5, 'R2')`,
         [orgId, legalEntityId, 'a'.repeat(64), 'b'.repeat(64), ownerUserId],
       );
     });
@@ -393,7 +400,8 @@ suite('Accounting Partner Connect Slice 2 /partner/v1/* product flow (#11760, AD
     const taxRes = await fetch(`${base}/partner/v1/tax/snapshots`, { headers: authHeaders() });
     expect(taxRes.status).toBe(200);
     const taxDto = zPartnerTaxSnapshotsResponse.parse(await taxRes.json());
-    expect(taxDto.items.some((t) => t.taxType === 'vat' && t.period === '2026-Q2' && t.netPayable === '100000')).toBe(true);
+    expect(taxDto.items.some((t) => t.taxType === 'vat' && t.period === '2026-05' && t.outputTax === '250000' && t.netPayable === '100000')).toBe(true);
+    expect(taxDto.items.some((t) => t.taxType === 'vat' && t.period === '2026-Q2' && t.inputTax === '150000')).toBe(true);
     expect(taxDto.items.some((t) => t.taxType === 'cit' && t.period === '2026-05' && t.netPayable === '2000000')).toBe(true);
 
     // 6. GET /partner/v1/sync/delta
