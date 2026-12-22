@@ -117,7 +117,8 @@ describe('Wave 36D Slice 1: Project Migration Importer pure parsers & bounds (#1
     expect(first.title).toBe('Build checkout page');
     expect(first.status).toBe('in_progress');
     expect(first.columnName).toBe('Doing');
-    expect(first.dueOn).toBe('2026-08-20');
+    // 2026-08-20T17:00:00.000Z converts to 2026-08-21 00:00 in Asia/Ho_Chi_Minh (+07:00)
+    expect(first.dueOn).toBe('2026-08-21');
     expect(first.labels).toEqual(['Backend', 'Urgent']);
     expect(first.assigneeHint).toBe('minh@example.com');
     expect(first.checklist).toEqual([
@@ -435,7 +436,7 @@ describe('Wave 36D Slice 1: Project Migration Importer pure parsers & bounds (#1
     expect(truncatedListCard.warnings).toContain('COLUMNS_TRUNCATED:15');
     expect(truncatedListCard.tasks[0]!.status).toBe('done');
     expect(truncatedListCard.tasks[0]!.rawStatusLabel).toBe('Done');
-    expect(truncatedListCard.tasks[0]!.columnName).toBeNull();
+    expect(truncatedListCard.tasks[0]!.columnName).toBe('Done');
 
     expect(parseImportLabelsCell(Array.from({ length: 15 }, (_, i) => `L${i}`).join(','))).toHaveLength(
       PROJECT_IMPORT_MAX_TASK_LABELS,

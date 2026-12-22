@@ -957,15 +957,12 @@ export function parseTrelloBoardJson(
   if (activeLists.length > PROJECT_IMPORT_MAX_COLUMNS) {
     warnings.push(`COLUMNS_TRUNCATED:${activeLists.length}`);
   }
-  const listById = new Map<
-    string,
-    { name: string; status: ProjectImportStatus; order: number; inCappedColumns: boolean }
-  >();
+  const listById = new Map<string, { name: string; status: ProjectImportStatus; order: number }>();
   const columns: ProjectImportColumnSpec[] = [];
   const seenColNames = new Set<string>();
 
   // Record every active list in listById so cards in lists beyond the 12-column cap still
-  // retain their inferred status and rawStatusLabel (falling back to a matching status column).
+  // retain their inferred status, rawStatusLabel, and list name (the server preserves over-cap names as labels).
   activeLists.forEach((l, order) => {
     const inCappedColumns = order < PROJECT_IMPORT_MAX_COLUMNS;
     let colName = l.name;
@@ -977,7 +974,7 @@ export function parseTrelloBoardJson(
       seenColNames.add(colName.toLowerCase());
     }
     const status = inferImportTaskStatus(colName);
-    listById.set(l.id, { name: colName, status, order, inCappedColumns });
+    listById.set(l.id, { name: colName, status, order });
     if (inCappedColumns) {
       columns.push({ name: colName, taskStatus: status, color: defaultColumnColorForStatus(status) });
     }
@@ -1124,7 +1121,7 @@ export function parseTrelloBoardJson(
       description,
       status: dueComplete ? 'done' : (listInfo?.status ?? 'todo'),
       rawStatusLabel: dueComplete ? 'Done' : (listInfo?.name ?? null),
-      columnName: listInfo?.inCappedColumns ? listInfo.name : null,
+      columnName: listInfo?.name ?? null,
       dueOn,
       priority: 'none',
       labels: cardLabels,
