@@ -911,6 +911,7 @@ function QuoteRow({
   signEnabled,
   signEnvelope,
   signLoading,
+  withFinance,
   projectsEnabled,
   linkedProject,
   onCreateProject,
@@ -928,6 +929,7 @@ function QuoteRow({
   signEnabled: boolean;
   signEnvelope: SignEnvelopeBySourceItem | null;
   signLoading: boolean;
+  withFinance: boolean;
   projectsEnabled: boolean;
   linkedProject: Pick<ProjectByCrmSourceItem, 'id' | 'name'> | null;
   onCreateProject: () => void;
@@ -940,10 +942,38 @@ function QuoteRow({
   const { locale } = useLocaleSetting();
   const remove = useMutation(orpc.crm.quotes.deleteDraft.mutationOptions({ onSuccess: refreshQuotes }));
   const revise = useMutation(orpc.crm.quotes.revise.mutationOptions({ onSuccess: refreshQuotes }));
+  const [syncNotice, setSyncNotice] = useState<'none' | 'proposed' | null>(null);
+  const confirmPayment = useMutation(
+    orpc.crm.quotes.confirmPayment.mutationOptions({
+      onSuccess: () => {
+        setSyncNotice(null);
+        refreshQuotes();
+      },
+    }),
+  );
+  const dismissProposal = useMutation(
+    orpc.crm.quotes.dismissPaymentProposal.mutationOptions({
+      onSuccess: () => {
+        setSyncNotice(null);
+        refreshQuotes();
+      },
+    }),
+  );
+  const syncPayment = useMutation(
+    orpc.crm.quotes.syncPaymentMatches.mutationOptions({
+      onSuccess: (res) => {
+        setSyncNotice(res.proposed > 0 ? 'proposed' : 'none');
+        refreshQuotes();
+      },
+    }),
+  );
   const label = quote.number ? quoteLabel(quote) : t('draftLabel');
   const decisionWords = useTranslations('quotes.decision');
   const [decision, setDecision] = useState<QuoteDecisionMode | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmManualPaid, setConfirmManualPaid] = useState(false);
+  const canManagePayment = canEdit && (quote.status === 'sent' || quote.status === 'accepted');
+  const paymentStatus = quote.paymentStatus ?? 'unpaid';
   const canDecide = canDecideQuote(quote, canEdit);
   const editing = quote.status === 'draft' && canEdit;
   const showSignedBanner = isCompletedSignQuoteBannerVisible(quote, signEnvelope, signEnabled);
@@ -981,17 +1011,41 @@ function QuoteRow({
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="font-semibold text-foreground">{label}</span>
             <Badge variant={statusVariant(quote.status, quote.expired)}>{quote.expired ? t('status.expired') : t(`status.${quote.status}`)}</Badge>
+            {(quote.status === 'sent' || quote.status === 'accepted') && paymentStatus === 'paid' && (
+              <Badge variant="success" data-testid="quote-payment-paid-badge">
+                {t('payment.paidBadge')}
+              </Badge>
+            )}
+            {(quote.status === 'sent' || quote.status === 'accepted') && paymentStatus === 'proposed' && (
+              <Badge variant="warning" data-testid="quote-payment-proposed-badge">
+                {t('payment.proposedBadge')}
+              </Badge>
+            )}
             <AiWrittenBadge actorOrigin={quote.actorOrigin} tainted={quote.tainted} />
           </div>
           <p className="text-xs text-muted-foreground">
             {t('row.validAndLines', { date: formatDate(quote.validUntil, locale), count: String(quote.lineCount) })}
           </p>
+          {quote.paymentCode && (quote.status === 'sent' || quote.status === 'accepted') && (
+            <p className="text-xs text-muted-foreground" data-testid="quote-payment-code">
+              {t('payment.transferCode', { code: quote.paymentCode })}
+            </p>
+          )}
           {quote.firstViewedAt && (
             <p className="text-xs text-muted-foreground" data-testid="quote-viewed">
               {t('row.viewed', { time: formatDate(quote.firstViewedAt.slice(0, 10), locale) })}
             </p>
           )}
-          {(remove.error || revise.error || pdf.error) && <ErrorText>{errorMessage(remove.error ?? revise.error ?? pdf.error)}</ErrorText>}
+          {syncNotice && (
+            <p className="text-xs text-muted-foreground" role="status" aria-live="polite" data-testid="quote-payment-sync-status">
+              {syncNotice === 'proposed' ? t('payment.syncProposed') : t('payment.syncNone')}
+            </p>
+          )}
+          {(remove.error || revise.error || pdf.error || confirmPayment.error || dismissProposal.error || syncPayment.error) && (
+            <ErrorText>
+              {errorMessage(remove.error ?? revise.error ?? pdf.error ?? confirmPayment.error ?? dismissProposal.error ?? syncPayment.error)}
+            </ErrorText>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-2 sm:justify-end">
           <MoneyText className="text-sm font-semibold text-foreground" data-testid="quote-row-total">
@@ -1040,13 +1094,27 @@ function QuoteRow({
               <DropdownMenuContent align="end">
                 {canDecide && <DropdownMenuItem onClick={onOpen}>{t('row.view')}</DropdownMenuItem>}
                 <DropdownMenuItem onClick={() => pdf.mutate()}>{t('row.pdf')}</DropdownMenuItem>
-                {canDecide && (
+                {canDecide && paymentStatus === 'unpaid' && (
                   <DropdownMenuItem onClick={() => setDecision((d) => (d === 'decline' ? null : 'decline'))} data-testid="quote-decline-open">
                     {decisionWords('decline')}
                   </DropdownMenuItem>
                 )}
-                {canEdit && (quote.status === 'sent' || quote.status === 'declined') && (
+                {canEdit && (quote.status === 'sent' || quote.status === 'declined') && paymentStatus === 'unpaid' && (
                   <DropdownMenuItem onClick={() => revise.mutate({ quoteId: quote.id })}>{t('row.revise')}</DropdownMenuItem>
+                )}
+                {canManagePayment && paymentStatus === 'unpaid' && withFinance && quote.paymentCode && (
+                  <DropdownMenuItem
+                    disabled={syncPayment.isPending}
+                    onClick={() => syncPayment.mutate({ quoteId: quote.id })}
+                    data-testid="quote-payment-sync"
+                  >
+                    {t('payment.checkBankMatch')}
+                  </DropdownMenuItem>
+                )}
+                {canManagePayment && paymentStatus !== 'paid' && (
+                  <DropdownMenuItem onClick={() => setConfirmManualPaid(true)} data-testid="quote-payment-mark-manual">
+                    {t('payment.markManualPaid')}
+                  </DropdownMenuItem>
                 )}
                 {editing && (
                   <>
@@ -1065,9 +1133,62 @@ function QuoteRow({
               destructive
               onConfirm={() => remove.mutate({ quoteId: quote.id })}
             />
+            <ConfirmDialog
+              open={confirmManualPaid}
+              onOpenChange={setConfirmManualPaid}
+              title={t('payment.manualDialogTitle')}
+              description={t('payment.manualDialogDescription', {
+                total: formatMoney(quote.total, locale, quote.currency ?? fallbackCurrency),
+              })}
+              confirm={t('payment.confirmPaidButton')}
+              onConfirm={() => confirmPayment.mutate({ quoteId: quote.id, version: quote.version, mode: 'manual' })}
+            />
           </div>
         </div>
       </div>
+      {(quote.status === 'sent' || quote.status === 'accepted') && paymentStatus === 'proposed' && (
+        <ProposalSurface proposed className="space-y-2 p-3" data-testid="quote-payment-proposal">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0 space-y-0.5">
+              <p className="text-sm font-medium text-foreground">{t('payment.proposalTitle')}</p>
+              <p className="text-xs text-muted-foreground">
+                {t('payment.proposalHint', {
+                  amount: formatMoney(quote.paymentProposedAmount ?? quote.total, locale, quote.currency ?? fallbackCurrency),
+                  code: quote.paymentCode ?? '',
+                  source: quote.paymentProposedSource === 'payment_collection' ? t('payment.sourceCollection') : t('payment.sourceBankFeed'),
+                })}
+              </p>
+            </div>
+            {canEdit && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  className={PHONE_TARGET}
+                  loading={confirmPayment.isPending}
+                  disabled={confirmPayment.isPending || dismissProposal.isPending}
+                  onClick={() => confirmPayment.mutate({ quoteId: quote.id, version: quote.version, mode: 'confirm_proposal' })}
+                  data-testid="quote-payment-confirm"
+                >
+                  {t('payment.confirmPaidButton')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className={PHONE_TARGET}
+                  loading={dismissProposal.isPending}
+                  disabled={confirmPayment.isPending || dismissProposal.isPending}
+                  onClick={() => dismissProposal.mutate({ quoteId: quote.id, version: quote.version })}
+                  data-testid="quote-payment-dismiss"
+                >
+                  {t('payment.dismissProposalButton')}
+                </Button>
+              </div>
+            )}
+          </div>
+        </ProposalSurface>
+      )}
       {signEnabled && (
         <QuoteSignedBanner
           quote={quote}
@@ -1336,6 +1457,7 @@ export function DealQuotes({
                 signEnabled={signEnabled}
                 signEnvelope={signEnvelopesPending ? null : (signEnvelopeByQuote.get(q.id) ?? null)}
                 signLoading={signEnvelopesPending || signEnvelopesError}
+                withFinance={withFinance}
                 projectsEnabled={projectsEnabled}
                 linkedProject={linkedProjectByQuote.get(q.id) ?? null}
                 onCreateProject={() => setKickoffQuote(q)}
