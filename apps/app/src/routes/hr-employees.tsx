@@ -26,6 +26,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
@@ -653,7 +654,7 @@ export function AddForm({
   const [workPermitExpiresOn, setWorkPermitExpiresOn] = useState('');
   const [terms, setTerms] = useState(blankTerms);
   const [moreOpen, setMoreOpen] = useState(false);
-  const moreDetailsRef = useRef<HTMLDetailsElement>(null);
+  const moreDetailsRef = useRef<HTMLDivElement>(null);
   const contractErrors = previewContractCheck(terms).filter((item) => item.severity === 'error');
   const fields = useFieldErrors<'taxCode' | 'insuranceNumber' | 'workPermitNumber'>((field) => {
     if (field === 'taxCode') return idNumberOk(tax) ? null : t('taxCodeInvalid');
@@ -707,6 +708,9 @@ export function AddForm({
           setLinkedUserId('');
           setAutoFilledMemberName('');
         }
+        if (code === 'HR_MEMBER_NOT_FOUND' || code === 'HR_MEMBER_ROLE_VIEWER') {
+          void queryClient.invalidateQueries({ queryKey: orpc.org.get.key() });
+        }
         void queryClient.invalidateQueries({ queryKey: orpc.hr.payroll.employees.linkSummary.key() });
       }
     },
@@ -719,7 +723,6 @@ export function AddForm({
     if (!tier2FieldsOk || hasInvalidDate(event.currentTarget)) {
       if (!tier2FieldsOk || (moreDetailsRef.current && hasInvalidDate(moreDetailsRef.current))) {
         setMoreOpen(true);
-        if (moreDetailsRef.current) moreDetailsRef.current.open = true;
       }
       const form = event.currentTarget;
       if (!focusFirstInvalid(form) && typeof requestAnimationFrame === 'function') {
@@ -859,40 +862,23 @@ export function AddForm({
           }}
         />
       </div>
-      <details
-        ref={moreDetailsRef}
-        open={moreOpen}
-        onToggle={(e) => setMoreOpen(e.currentTarget.open)}
-        className={cn(
-          'group rounded-lg border border-border/70 bg-muted/20 px-3 py-2',
-          !inSheet && 'mt-3',
-        )}
-        data-testid="hr-add-more-details"
-      >
-        <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 text-sm font-medium text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring md:min-h-9 [&::-webkit-details-marker]:hidden">
-          <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-            <span>{t('addMoreDetailsTitle')}</span>
-            <span className="text-xs font-normal text-muted-foreground">{t('addMoreDetailsHint')}</span>
-            {moreFilledCount > 0 && (
+      <div ref={moreDetailsRef} className={!inSheet ? 'mt-3' : undefined}>
+        <DisclosureCard
+          title={t('addMoreDetailsTitle')}
+          summary={t('addMoreDetailsHint')}
+          badge={
+            moreFilledCount > 0 ? (
               <Badge variant="secondary" data-testid="hr-add-more-count">
                 {moreFilledCount}
               </Badge>
-            )}
-          </span>
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 24 24"
-            className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth={2}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="m6 9 6 6 6-6" />
-          </svg>
-        </summary>
-        <div className="mt-3 grid gap-3 border-t border-border/60 pt-3 sm:grid-cols-2">
+            ) : undefined
+          }
+          open={moreOpen}
+          onOpenChange={setMoreOpen}
+          keepMounted
+          data-testid="hr-add-more-details"
+        >
+          <div className="grid gap-3 sm:grid-cols-2">
           <div className="space-y-1">
             <Label htmlFor={`${id}-address`}>{t('address')}</Label>
             <Input id={`${id}-address`} value={address} maxLength={500} onChange={(e) => setAddress(e.target.value)} />
@@ -1001,8 +987,9 @@ export function AddForm({
               )}
             </div>
           )}
-        </div>
-      </details>
+          </div>
+        </DisclosureCard>
+      </div>
       <p className={inSheet ? 'text-xs text-muted-foreground' : 'mt-2 text-xs text-muted-foreground'}>{t('sealedHint')}</p>
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
     </>
@@ -1663,7 +1650,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
     }),
     ...ONCE,
   });
-  // Unfiltered, all-status employee count + linked user IDs within the caller's legal-entity scope
+  // Unfiltered, all-status employee totalCount (scoped to caller's legal entities) + visible linkedUserIds
   // (no directory filter or 200-row cap) so banner, AddForm picker, and 0-employee onboarding stay consistent.
   const linkSummaryQuery = useQuery({
     ...orpc.hr.payroll.employees.linkSummary.queryOptions(),

@@ -37,6 +37,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -606,31 +607,14 @@ export function TermsFields({
         </div>
         {baseWageField}
         {contractDetailsSection}
-        <details
-          className="group sm:col-span-full rounded-lg border border-border/70 bg-muted/20 px-3 py-2"
+        <DisclosureCard
+          title={t('payrollDefaultsTitle')}
+          summary={defaultsSummary}
+          keepMounted
+          className="sm:col-span-full"
           data-testid="hr-add-payroll-defaults"
         >
-          <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 text-xs font-medium text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring md:min-h-8 [&::-webkit-details-marker]:hidden">
-            <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-              <span>{t('payrollDefaultsTitle')}</span>
-              <span className="font-normal text-muted-foreground" data-testid="hr-add-payroll-defaults-summary">
-                {defaultsSummary}
-              </span>
-            </span>
-            <svg
-              aria-hidden="true"
-              viewBox="0 0 24 24"
-              className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth={2}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="m6 9 6 6 6-6" />
-            </svg>
-          </summary>
-          <div className="mt-3 grid gap-3 border-t border-border/60 pt-3 sm:grid-cols-2">
+          <div className="grid gap-3 sm:grid-cols-2">
             {regionField}
             {payFunctionField}
             {payBasisField}
@@ -638,7 +622,7 @@ export function TermsFields({
             {hourlyFields}
             {pieceRateField}
           </div>
-        </details>
+        </DisclosureCard>
       </>
     );
   }

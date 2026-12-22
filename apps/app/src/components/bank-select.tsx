@@ -64,6 +64,7 @@ export function BankSelect({
       closePopover();
     };
     const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+      if (event.nativeEvent?.isComposing || event.keyCode === 229) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();

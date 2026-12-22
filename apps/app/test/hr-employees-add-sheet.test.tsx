@@ -871,8 +871,9 @@ describe('HR /hr/employees Add Employee Sheet & directory-first layout (#9271)',
     });
     const sheetForm = container.querySelector('[data-slot="sheet-content"][data-testid="hr-employee-form"]')!;
     const details = sheetForm.querySelector('[data-testid="hr-add-more-details"]')!;
+    const detailsTrigger = details.querySelector('[data-slot="collapsible-trigger"]')!;
     expect(details).toBeTruthy();
-    expect(details.hasAttribute('open')).toBe(false);
+    expect(detailsTrigger.getAttribute('aria-expanded')).toBe('false');
     expect(sheetForm.querySelector('[data-testid="hr-add-payroll-defaults"]')).toBeTruthy();
     expect(sheetForm.querySelector('[data-testid="hr-bank-combobox-trigger"]')).toBeTruthy();
 
@@ -883,7 +884,7 @@ describe('HR /hr/employees Add Employee Sheet & directory-first layout (#9271)',
     await act(async () => {
       sheetForm.querySelector('#hr-add-employee-form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
     });
-    expect(details.hasAttribute('open')).toBe(true);
+    expect(detailsTrigger.getAttribute('aria-expanded')).toBe('true');
     expect(apiSpies.addEmployee).not.toHaveBeenCalled();
 
     // Close and reopen fresh to verify OCR draft apply also auto-opens Tier 2.
@@ -895,7 +896,8 @@ describe('HR /hr/employees Add Employee Sheet & directory-first layout (#9271)',
     });
     const freshSheet = container.querySelector('[data-slot="sheet-content"][data-testid="hr-employee-form"]')!;
     const freshDetails = freshSheet.querySelector('[data-testid="hr-add-more-details"]')!;
-    expect(freshDetails.hasAttribute('open')).toBe(false);
+    const freshTrigger = freshDetails.querySelector('[data-slot="collapsible-trigger"]')!;
+    expect(freshTrigger.getAttribute('aria-expanded')).toBe('false');
 
     const fileInput = freshSheet.querySelector('[data-testid="hr-id-ocr-input"]')! as unknown as FakeDomNode & { files?: unknown[] };
     fileInput.files = [
@@ -913,7 +915,7 @@ describe('HR /hr/employees Add Employee Sheet & directory-first layout (#9271)',
     await act(async () => {
       clickNode(freshSheet.querySelector('[data-testid="hr-id-ocr-apply"]')!);
     });
-    expect(freshDetails.hasAttribute('open')).toBe(true);
+    expect(freshTrigger.getAttribute('aria-expanded')).toBe('true');
     expect(freshSheet.querySelector('#hr-add-name')?.value).toBe('Nguyễn Văn OCR');
     expect(freshSheet.querySelector('#hr-add-identity')?.value).toBe('079091001234');
   });

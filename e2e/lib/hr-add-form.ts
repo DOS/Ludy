@@ -3,9 +3,9 @@ import type { Locator, Page } from '@playwright/test';
 
 /** Expands Tier-2 additional details in the Add Employee drawer when collapsed. */
 export async function expandAddEmployeeMoreDetails(form: Locator): Promise<void> {
-  const details = form.getByTestId('hr-add-more-details');
-  if ((await details.getAttribute('open')) === null) {
-    await details.locator('summary').click();
+  const trigger = form.getByTestId('hr-add-more-details').locator('[data-slot="collapsible-trigger"]');
+  if ((await trigger.getAttribute('aria-expanded')) !== 'true') {
+    await trigger.click();
   }
 }
 
