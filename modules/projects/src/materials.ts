@@ -1825,7 +1825,7 @@ export const projectMaterialSyncFinanceCosts = defineCommand({
         continue;
       }
       const bookUnitCost = resolveCardMoveUnitCost(card, row.finance_stock_move_id);
-      if (bookUnitCost === null && card.provisional) {
+      if (bookUnitCost === null) {
         if (row.unit_cost_provisional) stillProvisionalCount += 1;
         continue;
       }
@@ -1836,7 +1836,7 @@ export const projectMaterialSyncFinanceCosts = defineCommand({
         bookCurrency,
         input.exchangeRate,
       );
-      const nextProvisional = card.provisional || bookUnitCost === null;
+      const nextProvisional = card.provisional;
       const prevUnitCost = formatCostDecimalOutput(row.unit_cost) ?? '0.0000';
 
       if (converted.unitCost !== prevUnitCost || nextProvisional !== row.unit_cost_provisional) {

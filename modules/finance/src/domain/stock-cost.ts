@@ -160,7 +160,7 @@ function seedMoveUnitCosts(prior?: ReadonlyMap<string, string>): Map<string, Dec
 function serializeMoveUnitCosts(map: ReadonlyMap<string, Dec>): Map<string, string> {
   const out = new Map<string, string>();
   for (const [id, cost] of map) {
-    out.set(id, plain(cost.toDecimalPlaces(6)));
+    out.set(id, plain(cost));
   }
   return out;
 }
@@ -220,10 +220,19 @@ function foldMonthWeightedAverage(
   }
 
   // Zero-pool fallback for cross-period linked returns/reversals (#11700):
-  // When a prior closed month exhausted stock (opening = 0) and no valued purchase has arrived yet,
-  // price linked positive returns (sale_return / manual_return / outbound reversal) using their
-  // original move's closed-period unit cost. Unlinked positive unvalued moves stay unpriced.
-  if (hasUnvalued) {
+  // Only applies when the cost pool is strictly empty (pool === 0 and total pool value === 0, e.g.
+  // prior closed month exhausted stock and no valued purchase has arrived yet), never when a valued
+  // purchase reversal left a negative pool or unreconciled residual value.
+  // Prices linked positive returns (sale_return / manual_return / outbound reversal) using their
+  // original move's closed-period unit cost; same-month returns/reversals of same-month outbound moves
+  // net cleanly at the fallback average; unlinked positive unvalued moves stay unpriced.
+  if (hasUnvalued && pool.isZero() && opening.value.plus(valuedValue).isZero()) {
+    const sameMonthOutboundIds = new Set<string>();
+    for (const move of moves) {
+      if (move.value === null && move.id && money(move.quantity).lessThan(0)) {
+        sameMonthOutboundIds.add(move.id);
+      }
+    }
     let linkedReturnQty = money(0);
     let linkedReturnVal = money(0);
     let hasUnlinkedPositive = false;
@@ -236,7 +245,7 @@ function foldMonthWeightedAverage(
         if (linkedCost !== null) {
           linkedReturnQty = linkedReturnQty.plus(qty);
           linkedReturnVal = linkedReturnVal.plus(qty.times(linkedCost));
-        } else {
+        } else if (!linkedId || !sameMonthOutboundIds.has(linkedId)) {
           hasUnlinkedPositive = true;
         }
       }
@@ -621,6 +630,51 @@ function foldMonthFifo(
     } else {
       // Unvalued stock-in (sale_return, manual_return, or reversal of an outbound move).
       const linkedId = move.returnOfMoveId ?? move.reversesMoveId ?? null;
+      // If the linked outbound move still has uncovered intra-month shortfall, cancel that uncovered
+      // portion directly first (zero cost was consumed for it) and price only the already-consumed
+      // portion at its actual consumed unit cost so reversing a shortfall issue nets strictly to zero.
+      const sfIdx = linkedId ? shortfallEntries.findIndex((e) => e.moveId === linkedId) : -1;
+      if (sfIdx >= 0) {
+        const entry = shortfallEntries[sfIdx]!;
+        const consumedSoFar = entry.totalQty.minus(entry.remaining);
+        const cancelShortfall = Decimal.min(qty, entry.remaining);
+        shortfallQty = shortfallQty.minus(cancelShortfall);
+        entry.remaining = entry.remaining.minus(cancelShortfall);
+        entry.totalQty = entry.totalQty.minus(cancelShortfall);
+        if (entry.remaining.isZero()) {
+          shortfallEntries.splice(sfIdx, 1);
+          if (entry.totalQty.greaterThan(0) && entry.moveId) {
+            moveUnitCosts.set(entry.moveId, entry.costAcc.dividedBy(entry.totalQty));
+          }
+        }
+        const returnConsumedQty = qty.minus(cancelShortfall);
+        if (returnConsumedQty.greaterThan(0)) {
+          let unitCost: Dec | null = consumedSoFar.greaterThan(0) ? entry.costAcc.dividedBy(consumedSoFar) : null;
+          if (unitCost === null) {
+            unitCost = queueAverage() ?? fallbackAvg;
+          }
+          if (unitCost === null) {
+            unpricedMove = true;
+          } else {
+            const returnVal = returnConsumedQty.equals(consumedSoFar)
+              ? entry.costAcc.toDecimalPlaces(scale)
+              : returnConsumedQty.times(unitCost).toDecimalPlaces(scale);
+            if (move.id) moveUnitCosts.set(move.id, unitCost);
+            lastKnownUnitCost = unitCost;
+            outVal = outVal.minus(returnVal);
+            queue.push({
+              sourceDate: move.date,
+              sourceMoveId: move.id ?? null,
+              qty: returnConsumedQty,
+              unitCost,
+              val: returnVal,
+            });
+            coverShortfall();
+          }
+        }
+        continue;
+      }
+
       let unitCost: Dec | null = linkedId ? (moveUnitCosts.get(linkedId) ?? null) : null;
       if (unitCost === null) {
         unitCost = queueAverage() ?? fallbackAvg;

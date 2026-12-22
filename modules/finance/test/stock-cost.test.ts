@@ -302,7 +302,7 @@ describe('FIFO costing and layer carry-over (#7039)', () => {
     expect(fifo?.moveUnitCosts.get('outA')).toBe('100000');
     expect(fifo?.moveUnitCosts.get('outB')).toBe('150000');
 
-    // Multi-layer split issue: 4 @ 100k + 2 @ 150k = 700k / 6 = 116666.666667, then 4 @ 150k.
+    // Multi-layer split issue: 4 @ 100k + 2 @ 150k = 700k / 6 = 116666.666666..., then 4 @ 150k.
     const splitMoves: CostMove[] = [
       { id: 'p1', date: '2026-10-01', quantity: '4', value: '400000' },
       { id: 'p2', date: '2026-10-02', quantity: '6', value: '900000' },
@@ -310,7 +310,7 @@ describe('FIFO costing and layer carry-over (#7039)', () => {
       { id: 'outB', date: '2026-10-06', quantity: '-4', value: null },
     ];
     const split = monthFiguresWithMoveCosts(splitMoves, '2026-10', { method: 'fifo', scale: 4 });
-    expect(split?.moveUnitCosts.get('outA')).toBe('116666.666667');
+    expect(money(split?.moveUnitCosts.get('outA') ?? '0').toDecimalPlaces(6).toFixed()).toBe('116666.666667');
     expect(split?.moveUnitCosts.get('outB')).toBe('150000');
 
     // Intra-month shortfall covered by later receipt still assigns exact per-move cost.
@@ -320,6 +320,45 @@ describe('FIFO costing and layer carry-over (#7039)', () => {
     ];
     const covered = monthFiguresWithMoveCosts(shortfallMoves, '2026-10', { method: 'fifo', scale: 0 });
     expect(covered?.moveUnitCosts.get('out1')).toBe('140000');
+
+    // Reversing a partial-shortfall FIFO issue nets strictly to zero with no inventory inflation.
+    const shortfallRevMoves: CostMove[] = [
+      { id: 'p1', date: '2026-10-01', quantity: '1', value: '100' },
+      { id: 'out1', date: '2026-10-02', quantity: '-2', value: null },
+      { id: 'rev1', date: '2026-10-03', quantity: '2', value: null, sourceType: 'reversal', reversesMoveId: 'out1' },
+      { id: 'p2', date: '2026-10-04', quantity: '1', value: '300' },
+    ];
+    const shortfallRev = monthFiguresWithMoveCosts(shortfallRevMoves, '2026-10', { method: 'fifo', scale: 0 });
+    expect(shortfallRev?.unpricedMove).toBe(false);
+    expect(shortfallRev?.figures).toMatchObject({
+      inQuantity: '2',
+      inValue: '400',
+      outQuantity: '0',
+      outValue: '0',
+      closingQuantity: '2',
+      closingValue: '400',
+    });
+
+    // Full precision preserved in moveUnitCosts so reversing a large repeating-decimal issue loses 0 dong.
+    const highQtyM1 = monthFiguresWithMoveCosts(
+      [
+        { id: 'p1', date: '2026-10-01', quantity: '3000000', value: '4000000' },
+        { id: 'out1', date: '2026-10-02', quantity: '-3000000', value: null },
+      ],
+      '2026-10',
+      { method: 'fifo', scale: 0 },
+    );
+    const highQtyM2 = monthFiguresWithMoveCosts(
+      [{ id: 'rev1', date: '2026-11-01', quantity: '3000000', value: null, sourceType: 'reversal', reversesMoveId: 'out1' }],
+      '2026-11',
+      {
+        method: 'fifo',
+        scale: 0,
+        opening: { quantity: '0', value: '0' },
+        priorMoveUnitCosts: highQtyM1!.moveUnitCosts,
+      },
+    );
+    expect(highQtyM2?.figures).toMatchObject({ outValue: '-4000000', closingValue: '4000000' });
 
     // Moving average assigns running average at each issue time.
     const movingMoves: CostMove[] = [
@@ -390,6 +429,24 @@ describe('FIFO costing and layer carry-over (#7039)', () => {
         unitCost: '100000',
       });
 
+      // Returning 4 from prior month, issuing 2, then reversing that same-month issue succeeds under all 3 methods.
+      const sameMonthRev = monthFiguresWithMoveCosts(
+        [
+          retMove,
+          { id: 'm2-out-c', date: '2026-11-08', quantity: '-2', value: null },
+          { id: 'm2-rev-c', date: '2026-11-09', quantity: '2', value: null, sourceType: 'reversal', reversesMoveId: 'm2-out-c' },
+        ],
+        '2026-11',
+        { method, scale: 0, opening: exhaustedOpening, priorMoveUnitCosts },
+      );
+      expect(sameMonthRev?.unpricedMove).toBe(false);
+      expect(sameMonthRev?.figures).toMatchObject({
+        outQuantity: '-4',
+        outValue: '-400000',
+        closingQuantity: '4',
+        closingValue: '400000',
+      });
+
       // An unlinked manual positive move with zero opening still flags unpricedMove.
       const unlinked = monthFiguresWithMoveCosts(
         [{ id: 'm2-loose', date: '2026-11-05', quantity: '4', value: null, sourceType: 'manual' }],
@@ -398,5 +455,22 @@ describe('FIFO costing and layer carry-over (#7039)', () => {
       );
       expect(unlinked?.unpricedMove).toBe(true);
     }
+
+    // Weighted average zero-pool fallback MUST NOT run when pool < 0 (unreconciled purchase reversal).
+    const negPool = monthFiguresWithMoveCosts(
+      [
+        { id: 'm2-rev-p', date: '2026-11-02', quantity: '-1', value: '-200', sourceType: 'reversal' },
+        { id: 'm2-ret-1', date: '2026-11-05', quantity: '1', value: null, sourceType: 'sale_return', returnOfMoveId: 'm1-out-a' },
+      ],
+      '2026-11',
+      {
+        method: 'monthly_weighted_average',
+        scale: 0,
+        opening: exhaustedOpening,
+        priorMoveUnitCosts: new Map([['m1-out-a', '150']]),
+      },
+    );
+    expect(negPool?.unpricedMove).toBe(true);
+    expect(negPool?.figures.unitCost).toBeNull();
   });
 });

@@ -1353,8 +1353,8 @@ suite('Wave 36C Slice 2: Project Materials & Warehouse Stock Consumption Bridge 
 
     // Two projects each with 1,200,000 VND budget:
     // - Project A draws Layer 1 (10 * 100,000 = 1,000,000 VND -> 83.33% warning_80, positive margin +200,000).
-    // - Project B draws Layer 2 (10 * 150,000 = 1,500,000 VND -> 125% overrun_100, negative margin -300,000).
-    // Under the old monthly-average bug (125,000 VND), BOTH projects would wrongly report 1,250,000 (overrun_100)!
+    // - Project B draws Layer 2 (10 * 150,000 = 1,500,000 VND -> 125% over_100, negative margin -300,000).
+    // Under the old monthly-average bug (125,000 VND), BOTH projects would wrongly report 1,250,000 (over_100)!
     const projLow = (
       await execFull<{ projectId: string }>(fifoOrg.orgId, owner.userId, 'projects.project.create', {
         name: 'FIFO Project Layer 1',

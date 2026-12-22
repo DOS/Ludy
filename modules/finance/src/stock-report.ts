@@ -214,27 +214,86 @@ function fromSnapshot(s: SnapshotRow): MonthFigures {
 
 const MAX_PRIOR_RETURN_CHAIN_DEPTH = 12;
 
+interface PriorCostMemo {
+  // Memoized closed-month per-move costs keyed by `${legalEntityId}::${month}::${itemId}`.
+  closedMoveCosts: Map<string, Map<string, string>>;
+  // Memoized closedMonths lookups keyed by `${legalEntityId}::${month}::${sortedItemIds}`.
+  closedSnapshots: Map<string, ClosedMonths>;
+  bookCurrency?: string | undefined;
+}
+
+function createPriorCostMemo(bookCurrency?: string | undefined): PriorCostMemo {
+  return {
+    closedMoveCosts: new Map(),
+    closedSnapshots: new Map(),
+    ...(bookCurrency !== undefined ? { bookCurrency } : {}),
+  };
+}
+
+function formatDisplayUnitCost(raw: string): string {
+  return plain(money(raw).toDecimalPlaces(6).toFixed());
+}
+
+function snapshotMatchesFigures(snap: SnapshotRow | undefined, figures: MonthFigures): boolean {
+  if (!snap) return true;
+  return (
+    money(snap.out_value).equals(money(figures.outValue)) &&
+    money(snap.closing_value).equals(money(figures.closingValue))
+  );
+}
+
+async function loadClosedMemo(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  month: string,
+  legalEntityId: string,
+  itemIds: readonly string[],
+  memo: PriorCostMemo,
+): Promise<ClosedMonths> {
+  const key = `${legalEntityId}::${month}::${[...itemIds].sort().join(',')}`;
+  const cached = memo.closedSnapshots.get(key);
+  if (cached) return cached;
+  const loaded = await closedMonths(ctx, month, legalEntityId, itemIds);
+  memo.closedSnapshots.set(key, loaded);
+  return loaded;
+}
+
 async function computeClosedMonthMoveUnitCosts(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   closedMonth: string,
   legalEntityId: string,
   itemIds: readonly string[],
   method: StockCostingMethod,
-  bookCurrency: string,
+  closedAtMonth: ClosedMonths,
+  memo: PriorCostMemo,
   depth = 0,
 ): Promise<Map<string, Map<string, string>>> {
   const out = new Map<string, Map<string, string>>();
   if (itemIds.length === 0 || method === 'monthly_weighted_average') return out;
 
-  const prevClosed = await closedMonths(ctx, previousMonth(closedMonth), legalEntityId, itemIds);
+  const missingItemIds: string[] = [];
+  for (const itemId of itemIds) {
+    const cacheKey = `${legalEntityId}::${closedMonth}::${itemId}`;
+    const cached = memo.closedMoveCosts.get(cacheKey);
+    if (cached) {
+      out.set(itemId, cached);
+    } else {
+      missingItemIds.push(itemId);
+    }
+  }
+  if (missingItemIds.length === 0) return out;
+
+  if (memo.bookCurrency === undefined) {
+    memo.bookCurrency = await orgBookCurrency(ctx);
+  }
+  const prevClosed = await loadClosedMemo(ctx, previousMonth(closedMonth), legalEntityId, missingItemIds, memo);
   const prevLast = prevClosed.lastByEntity.get(legalEntityId);
   const from = prevLast === undefined ? undefined : `${nextMonth(prevLast)}-01`;
   const monthMoves = await movesUpTo(ctx, closedMonth, {
     legalEntityId,
-    itemIds,
+    itemIds: missingItemIds,
     ...(from ? { from } : {}),
   });
-  const nestedPrior = await resolvePriorMoveUnitCosts(ctx, monthMoves, bookCurrency, depth);
+  const nestedPrior = await resolvePriorMoveUnitCostsInternal(ctx, monthMoves, memo, depth);
 
   const byItem = new Map<string, StockCostMoveRow[]>();
   for (const m of monthMoves) {
@@ -243,10 +302,16 @@ async function computeClosedMonthMoveUnitCosts(
     else byItem.set(m.item_id, [m]);
   }
 
-  const closeScale = minorUnits(bookCurrency.trim().toUpperCase());
-  for (const itemId of itemIds) {
+  const closeScale = minorUnits(memo.bookCurrency.trim().toUpperCase());
+  for (const itemId of missingItemIds) {
     const own = byItem.get(itemId) ?? [];
-    if (own.length === 0) continue;
+    const cacheKey = `${legalEntityId}::${closedMonth}::${itemId}`;
+    if (own.length === 0) {
+      const empty = new Map<string, string>();
+      memo.closedMoveCosts.set(cacheKey, empty);
+      out.set(itemId, empty);
+      continue;
+    }
     const prevSnap = prevClosed.snapshots.get(itemId);
     const opening: OpeningBalance | undefined =
       prevLast !== undefined
@@ -256,28 +321,53 @@ async function computeClosedMonthMoveUnitCosts(
         : undefined;
     const openingLayers = method === 'fifo' && prevLast !== undefined ? prevClosed.layers.get(itemId) : undefined;
     const priorForItem = nestedPrior.get(itemId);
-    const res = monthFiguresWithMoveCosts(own.map(costOf), closedMonth, {
+    const costMoves = own.map(costOf);
+    const closedSnap = closedAtMonth.snapshots.get(itemId);
+
+    const withPrior = monthFiguresWithMoveCosts(costMoves, closedMonth, {
       scale: closeScale,
       method,
       ...(opening ? { opening } : {}),
       ...(openingLayers ? { openingLayers } : {}),
       ...(priorForItem && priorForItem.size > 0 ? { priorMoveUnitCosts: priorForItem } : {}),
     });
-    if (res && res.moveUnitCosts.size > 0) {
-      out.set(itemId, res.moveUnitCosts);
+
+    // Preserve posted closed-period figures: if an older month was closed before cross-period
+    // priorMoveUnitCosts existed and replaying with priorForItem diverges from the stored snapshot,
+    // fall back to replaying without priorMoveUnitCosts if that matches the posted snapshot.
+    let chosen = withPrior;
+    if (
+      priorForItem &&
+      priorForItem.size > 0 &&
+      closedSnap &&
+      (!withPrior || !snapshotMatchesFigures(closedSnap, withPrior.figures))
+    ) {
+      const legacy = monthFiguresWithMoveCosts(costMoves, closedMonth, {
+        scale: closeScale,
+        method,
+        ...(opening ? { opening } : {}),
+        ...(openingLayers ? { openingLayers } : {}),
+      });
+      if (legacy && snapshotMatchesFigures(closedSnap, legacy.figures)) {
+        chosen = legacy;
+      }
     }
+
+    const costs =
+      chosen && (!closedSnap || snapshotMatchesFigures(closedSnap, chosen.figures))
+        ? chosen.moveUnitCosts
+        : new Map<string, string>();
+    memo.closedMoveCosts.set(cacheKey, costs);
+    out.set(itemId, costs);
   }
   return out;
 }
 
-// Resolves closed-period unit costs for prior-period moves referenced by `return_of_move_id` or `reverses_move_id`
-// on unvalued moves in `moves` that are not themselves present in `moves` (#11700).
-// Returns a map keyed by `item_id` -> (`move_id` -> decimal unit cost string). Zero DB queries when no such reference exists.
-export async function resolvePriorMoveUnitCosts(
+async function resolvePriorMoveUnitCostsInternal(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   moves: readonly StockCostMoveRow[],
-  bookCurrency?: string | undefined,
-  depth = 0,
+  memo: PriorCostMemo,
+  depth: number,
 ): Promise<Map<string, Map<string, string>>> {
   const result = new Map<string, Map<string, string>>();
   if (depth >= MAX_PRIOR_RETURN_CHAIN_DEPTH || moves.length === 0) return result;
@@ -330,10 +420,9 @@ export async function resolvePriorMoveUnitCosts(
     bucket.set(moveId, unitCost);
   };
 
-  let resolvedBookCurrency = bookCurrency;
   for (const group of byEntityMonth.values()) {
     const itemIds = [...group.items.keys()];
-    const closedAtOrig = await closedMonths(ctx, group.month, group.legalEntityId, itemIds);
+    const closedAtOrig = await loadClosedMemo(ctx, group.month, group.legalEntityId, itemIds, memo);
     if (closedAtOrig.lastByEntity.get(group.legalEntityId) !== group.month) continue;
 
     const origMethod = closedAtOrig.methodByEntity.get(group.legalEntityId) ?? 'monthly_weighted_average';
@@ -341,30 +430,28 @@ export async function resolvePriorMoveUnitCosts(
       for (const [itemId, refMoveIds] of group.items) {
         const snap = closedAtOrig.snapshots.get(itemId);
         if (snap && snap.unit_cost !== null) {
-          const unitCost = plain(money(snap.unit_cost).toDecimalPlaces(6).toFixed());
+          // Keep full stored precision (numeric(28, 10)) for internal cross-period return accounting.
+          const unitCost = plain(snap.unit_cost);
           for (const refMoveId of refMoveIds) setCost(itemId, refMoveId, unitCost);
         }
       }
       continue;
     }
 
-    if (resolvedBookCurrency === undefined) {
-      resolvedBookCurrency = await orgBookCurrency(ctx);
-    }
     const perItemCosts = await computeClosedMonthMoveUnitCosts(
       ctx,
       group.month,
       group.legalEntityId,
       itemIds,
       origMethod,
-      resolvedBookCurrency,
+      closedAtOrig,
+      memo,
       depth + 1,
     );
     for (const [itemId, refMoveIds] of group.items) {
       const itemCosts = perItemCosts.get(itemId);
       const snap = closedAtOrig.snapshots.get(itemId);
-      const snapUnitCost =
-        snap && snap.unit_cost !== null ? plain(money(snap.unit_cost).toDecimalPlaces(6).toFixed()) : null;
+      const snapUnitCost = snap && snap.unit_cost !== null ? plain(snap.unit_cost) : null;
       for (const refMoveId of refMoveIds) {
         const exact = itemCosts?.get(refMoveId) ?? snapUnitCost;
         if (exact !== null) setCost(itemId, refMoveId, exact);
@@ -373,6 +460,17 @@ export async function resolvePriorMoveUnitCosts(
   }
 
   return result;
+}
+
+// Resolves closed-period unit costs for prior-period moves referenced by `return_of_move_id` or `reverses_move_id`
+// on unvalued moves in `moves` that are not themselves present in `moves` (#11700).
+// Returns a map keyed by `item_id` -> (`move_id` -> full-precision decimal unit cost string). Zero DB queries when no such reference exists.
+export async function resolvePriorMoveUnitCosts(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  moves: readonly StockCostMoveRow[],
+  bookCurrency?: string | undefined,
+): Promise<Map<string, Map<string, string>>> {
+  return resolvePriorMoveUnitCostsInternal(ctx, moves, createPriorCostMemo(bookCurrency), 0);
 }
 
 // An item's figures and per-move unit costs for `month`: what the close stored when its entity closed that month, else the months folded from the balance
@@ -593,34 +691,67 @@ export const stockCard = defineQuery({
       priorCostsByItem.get(item.id),
     );
     const costingMethod: StockCostingMethod = isClosed ? (closed.methodByEntity.get(item.legal_entity_id) ?? policyMethod) : policyMethod;
-    let moveUnitCosts = openMoveUnitCosts;
-    if (isClosed && costingMethod !== 'monthly_weighted_average') {
-      const bookCurrency = await orgBookCurrency(ctx);
-      const closedCosts = await computeClosedMonthMoveUnitCosts(
-        ctx,
-        input.month,
-        item.legal_entity_id,
-        [item.id],
-        costingMethod,
-        bookCurrency,
-      );
-      moveUnitCosts = closedCosts.get(item.id) ?? new Map();
-    }
     const start = `${input.month}-01`;
     const scopedMoves = wh ? moves.filter((m) => (wh.isDefault ? m.warehouse_id === wh.id || m.warehouse_id === null : m.warehouse_id === wh.id)) : moves;
     const openingQuantity = wh
       ? plainQuantity(scopedMoves.filter((m) => m.move_date < start).reduce((sum, m) => sum.plus(money(m.quantity)), money('0')).toFixed())
       : (figures?.openingQuantity ?? '0');
     const inMonth = scopedMoves.filter((m) => m.move_date >= start);
+    const hasUnvaluedInMonth = inMonth.some((m) => m.value === null && !m.is_transfer_move);
+
+    let moveUnitCosts = openMoveUnitCosts;
+    if (isClosed && hasUnvaluedInMonth) {
+      if (costingMethod !== 'monthly_weighted_average') {
+        const memo = createPriorCostMemo();
+        const closedCosts = await computeClosedMonthMoveUnitCosts(
+          ctx,
+          input.month,
+          item.legal_entity_id,
+          [item.id],
+          costingMethod,
+          closed,
+          memo,
+        );
+        moveUnitCosts = closedCosts.get(item.id) ?? new Map();
+      } else if (
+        figures &&
+        money(figures.openingQuantity).isZero() &&
+        money(figures.inQuantity).isZero() &&
+        inMonth.some(
+          (m) =>
+            m.value === null &&
+            !m.is_transfer_move &&
+            money(m.quantity).greaterThan(0) &&
+            (m.return_of_move_id !== null || m.reverses_move_id !== null),
+        )
+      ) {
+        // Zero-pool closed weighted-average month with cross-period linked returns: preserve each
+        // linked return's exact original unit cost on the closed card instead of the blended average.
+        const closedPrior = await resolvePriorMoveUnitCosts(ctx, inMonth);
+        const priorForItem = closedPrior.get(item.id);
+        if (priorForItem && priorForItem.size > 0) {
+          const perMove = new Map<string, string>();
+          for (const m of inMonth) {
+            if (m.value !== null || m.is_transfer_move) continue;
+            const refId = money(m.quantity).greaterThan(0) ? (m.return_of_move_id ?? m.reverses_move_id) : null;
+            const linked = refId ? priorForItem.get(refId) : undefined;
+            if (linked !== undefined) perMove.set(m.id, linked);
+          }
+          moveUnitCosts = perMove;
+        }
+      }
+    }
+
     let balance = money(openingQuantity);
     const card = inMonth.map((m) => {
       balance = balance.plus(money(m.quantity));
       let moveUnitCost: string | null = null;
       if (m.value === null && !m.is_transfer_move) {
-        if (isClosed && costingMethod === 'monthly_weighted_average') {
+        const rawCost = moveUnitCosts.get(m.id);
+        if (rawCost !== undefined) {
+          moveUnitCost = formatDisplayUnitCost(rawCost);
+        } else if (isClosed) {
           moveUnitCost = figures?.unitCost ?? null;
-        } else {
-          moveUnitCost = moveUnitCosts.get(m.id) ?? (isClosed ? (figures?.unitCost ?? null) : null);
         }
       }
       return {

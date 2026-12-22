@@ -46,7 +46,7 @@ import { databaseToday, dateLabel, periodLockedThrough } from './period-lock.ts'
 import { writeStockMovesBatch, type StockMoveWrite } from './stock.ts';
 import { readStockCostingMethod } from './stock-costing.ts';
 import { validateLotForItem } from './stock-lot.ts';
-import { closedMonths, costOf, movesUpTo } from './stock-report.ts';
+import { closedMonths, costOf, movesUpTo, resolvePriorMoveUnitCosts } from './stock-report.ts';
 import { loadWarehouseForRead, resolveWarehouseId } from './stock-warehouse.ts';
 
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -195,6 +195,7 @@ async function bookFigures(
   const last = closed.lastByEntity.get(legalEntityId);
   const method = await readStockCostingMethod(ctx, legalEntityId, Number(month.slice(0, 4)));
   const moves = (await movesUpTo(ctx, month, { legalEntityId, ...(last === undefined ? {} : { from: `${nextMonth(last)}-01` }) })).filter((m) => m.move_date <= countDate);
+  const priorCostsByItem = last !== undefined ? await resolvePriorMoveUnitCosts(ctx, moves) : new Map<string, Map<string, string>>();
   const byItem = new Map<string, typeof moves>();
   for (const move of moves) {
     const bucket = byItem.get(move.item_id);
@@ -222,11 +223,13 @@ async function bookFigures(
     const opening = snapshot ? { quantity: snapshot.closing_quantity, value: snapshot.closing_value } : undefined;
     const openingLayers = method === 'fifo' && last !== undefined ? closed.layers.get(itemId) : undefined;
     const entityQuantity = own.reduce((sum, m) => sum.plus(money(m.quantity)), money(snapshot ? snapshot.closing_quantity : '0'));
+    const priorForItem = priorCostsByItem.get(itemId);
     const average =
       monthFigures(own.map(costOf), month, {
         method,
         ...(opening ? { opening } : {}),
         ...(openingLayers ? { openingLayers } : {}),
+        ...(priorForItem && priorForItem.size > 0 ? { priorMoveUnitCosts: priorForItem } : {}),
       })?.unitCost ?? null;
     const bookQuantity = whQtyByItem ? (whQtyByItem.get(itemId) ?? '0') : entityQuantity.toFixed();
     figures.set(itemId, { bookQuantity, averageCost: average });
