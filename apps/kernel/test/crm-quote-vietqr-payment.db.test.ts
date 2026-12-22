@@ -26,7 +26,7 @@ import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { wakeBody } from '../src/mcp-wake-body.ts';
 import { engageWakeFeed } from '../src/mcp-wake-engage.ts';
-import { quoteView } from '../src/quote-link.ts';
+import { quoteAcceptPublic, quoteView } from '../src/quote-link.ts';
 import { enterUser } from './context-token.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -124,12 +124,12 @@ suite('crm quote VietQR payment code, deterministic bank-feed proposal, human-on
       return { quote: sent.quote, link };
     };
 
-    const addBankAccount = (bankCode: string, accountNumber = '0071001234567') =>
+    const addBankAccount = (bankCode: string, accountNumber = '0071001234567', bankAccount = '1121') =>
       admin((c) =>
         c.query(
           `INSERT INTO ludy_finance.bank_account_number (org_id, legal_entity_id, bank_account, account_number, bank_code)
-           VALUES ($1, $2, '1121', $3, $4)`,
-          [orgId, legalEntityId, accountNumber, bankCode],
+           VALUES ($1, $2, $5, $3, $4)`,
+          [orgId, legalEntityId, accountNumber, bankCode, bankAccount],
         ),
       );
 
@@ -210,8 +210,14 @@ suite('crm quote VietQR payment code, deterministic bank-feed proposal, human-on
     const noBankDoc = (await quoteView(rt, { token: vnd.link.token })) as QuoteDocument;
     expect(noBankDoc.vietQr).toBeUndefined();
 
-    // Configure verified VCB account -> VND quote shows valid EMVCo VietQR with ONLY transfer code in memo (zero PII).
-    await o.addBankAccount('VCB', '0071001234567');
+    // Foreign-currency 1122 account and unverified-BIN bank are skipped in favor of a verified VND 1121 account.
+    await o.addBankAccount('VCB', '999988887777', '1122');
+    await o.addBankAccount('CIMB', '555544443333', '1121');
+    const skippedDoc = (await quoteView(rt, { token: vnd.link.token })) as QuoteDocument;
+    expect(skippedDoc.vietQr).toBeUndefined();
+
+    // Configure verified VCB 1121 account -> VND quote shows valid EMVCo VietQR with ONLY transfer code in memo (zero PII).
+    await o.addBankAccount('VCB', '0071001234567', '1121');
     const vndDoc = (await quoteView(rt, { token: vnd.link.token })) as QuoteDocument;
     expect(vndDoc.vietQr).toBeDefined();
     expect(vndDoc.vietQr?.status).toBe('pending');
@@ -331,6 +337,12 @@ suite('crm quote VietQR payment code, deterministic bank-feed proposal, human-on
     expect(paidDoc.paymentStatus).toBe('paid');
     expect(paidDoc.vietQr).toMatchObject({ status: 'paid', transferCode: code, qrData: null });
 
+    // Paid quote refuses revise and decline at command level.
+    await expect(o.exec(o.member, 'crm.quote.revise', { quoteId: quote.id })).rejects.toMatchObject({ code: 'QUOTE_ALREADY_PAID' });
+    await expect(
+      o.exec(o.member, 'crm.quote.decline', { quoteId: quote.id, version: paid.version, reason: 'Khách đổi ý' }),
+    ).rejects.toMatchObject({ code: 'QUOTE_ALREADY_PAID' });
+
     // Direct SQL as human user trying to tamper with another column while marking paid is refused.
     const humanClient = await pool.connect();
     try {
@@ -411,5 +423,56 @@ suite('crm quote VietQR payment code, deterministic bank-feed proposal, human-on
       expect(serialized).not.toContain(SELLER_CANARY);
       expect(serialized).not.toContain('buyer6822@example.com');
     }
+  });
+
+  it('protects paid and proposed quotes during public optional-line self-accept (#6822)', async () => {
+    const o = await setupOrg();
+    await o.addBankAccount('VCB', '0071005556667', '1121');
+
+    // Quote with mandatory line (3.3M) + optional unselected line (+1.1M).
+    const makeOptionalQuote = async () => {
+      const d0 = await o.exec<Quote>(o.member, 'crm.quote.save', { dealId: o.deal.id, currency: 'VND', lines: [] });
+      const d1 = await o.exec<Quote>(o.member, 'crm.quote.save', {
+        quoteId: d0.id,
+        version: d0.version,
+        currency: 'VND',
+        lines: [
+          pricedLine(),
+          {
+            kind: 'item',
+            description: 'Gói mở rộng tùy chọn',
+            unit: 'gói',
+            quantity: '1',
+            unitPrice: '1000000',
+            vatRate: '10%',
+            optional: true,
+            selected: false,
+          },
+        ],
+      });
+      const sent = await o.exec<QuoteSent>(o.member, 'crm.quote.send', { quoteId: d1.id, version: d1.version, via: 'link' });
+      const link = await o.exec<QuoteLinkCreated>(o.member, 'crm.quote.create_link', { quoteId: sent.quote.id });
+      return { quote: sent.quote, link };
+    };
+
+    // Case 1: Paid quote refuses self-accept that changes total.
+    const paidQ = await makeOptionalQuote();
+    await o.exec<Quote>(o.member, 'crm.quote.confirm_payment', { quoteId: paidQ.quote.id, version: paidQ.quote.version, mode: 'manual' });
+    await expect(
+      quoteAcceptPublic(rt, { token: paidQ.link.token, selectedLineNos: [1, 2], acceptedByName: 'Khách A' }),
+    ).rejects.toMatchObject({ code: 'QUOTE_ALREADY_PAID', status: 409 });
+
+    // Case 2: Proposed quote whose total changes during self-accept clears stale proposal back to unpaid.
+    const propQ = await makeOptionalQuote();
+    await o.addBankLine(`CK ${propQ.quote.paymentCode}`, '3300000');
+    await worker.execute<QuoteSyncPaymentMatchesResult>('crm.quote.sync_payment_matches', { quoteId: propQ.quote.id }, { actor: SYSTEM, orgId: o.orgId });
+    const staged = await o.query<Quote>(o.member, 'crm.quote.get', { quoteId: propQ.quote.id });
+    expect(staged.paymentStatus).toBe('proposed');
+
+    const accepted = await quoteAcceptPublic(rt, { token: propQ.link.token, selectedLineNos: [1, 2], acceptedByName: 'Khách B' });
+    expect(accepted?.total).toBe('4400000');
+    const afterAccept = await o.query<Quote>(o.member, 'crm.quote.get', { quoteId: propQ.quote.id });
+    expect(afterAccept.paymentStatus).toBe('unpaid');
+    expect(afterAccept.paymentProposedAmount).toBeNull();
   });
 });

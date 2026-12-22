@@ -6,7 +6,9 @@
 //   and works 100% with AI off.
 // - Confirming paid updates quote payment state and timeline only; it never posts to Finance ledger (#61).
 import { randomBytes } from 'node:crypto';
+import { sql } from 'kysely';
 import {
+  QUOTE_PAYMENT_CODE_PATTERN,
   QUOTE_PAYMENT_CODE_PREFIX,
   vietnamDayOf,
   zQuoteConfirmPayment,
@@ -29,6 +31,8 @@ const PAYMENT_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const PAYMENT_CODE_BODY_LENGTH = 8;
 const PAYMENT_CODE_MAX_ATTEMPTS = 8;
 const SYNC_QUOTES_MAX = 200;
+const SYNC_PAGES_MAX = 5;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function randomQuotePaymentCode(): string {
   const bytes = randomBytes(PAYMENT_CODE_BODY_LENGTH);
@@ -77,93 +81,123 @@ export const quoteSyncPaymentMatches = defineCommand({
     if (!ctx.installed('finance')) return { checked: 0, proposed: 0, proposedQuoteIds: [] };
     if (ctx.appEnabled && !(await ctx.appEnabled('finance'))) return { checked: 0, proposed: 0, proposedQuoteIds: [] };
 
-    let query = ctx.trx
-      .selectFrom('ludy_crm.quote')
-      .select(['id', 'issuer_entity_id', 'payment_code', 'total', 'currency', 'sent_at'])
-      .where('org_id', '=', ctx.orgId)
-      .where('status', 'in', ['sent', 'accepted'])
-      .where('currency', '=', 'VND')
-      .where('payment_code', 'is not', null)
-      .where('payment_status', '=', 'unpaid')
-      .where('issuer_entity_id', 'is not', null)
-      .where('sent_at', 'is not', null);
-    if (input.quoteId) query = query.where('id', '=', input.quoteId);
-
-    const rows = await query.orderBy('sent_at', 'desc').orderBy('id', 'desc').limit(SYNC_QUOTES_MAX).execute();
-    if (rows.length === 0) return { checked: 0, proposed: 0, proposedQuoteIds: [] };
-
-    const candidates: FinanceQuotePaymentMatchCandidate[] = rows.flatMap((row) => {
-      if (!row.issuer_entity_id || !row.payment_code || !row.sent_at) return [];
-      const total = money(row.total).toFixed();
-      if (money(total).lessThanOrEqualTo(0)) return [];
-      return [
-        {
-          quoteId: row.id,
-          issuerEntityId: row.issuer_entity_id,
-          paymentCode: row.payment_code,
-          total,
-          currency: 'VND' as const,
-          sentOn: vietnamDayOf(row.sent_at),
-        },
-      ];
-    });
-    if (candidates.length === 0) return { checked: 0, proposed: 0, proposedQuoteIds: [] };
-
-    const lookup = await ctx.query<FinanceQuotePaymentMatchResult>('finance.bank.quote_payment_matches', { quotes: candidates });
-    if (lookup.status !== 'ok') return { checked: candidates.length, proposed: 0, proposedQuoteIds: [] };
-
+    let checked = 0;
     const proposedQuoteIds: string[] = [];
-    for (const match of lookup.value.matches) {
-      const locked = await ctx.trx
+    const maxPages = input.quoteId || input.referenceId ? 1 : SYNC_PAGES_MAX;
+    let cursor: { sentAt: Date; id: string } | null = null;
+
+    for (let page = 0; page < maxPages; page += 1) {
+      let query = ctx.trx
         .selectFrom('ludy_crm.quote')
-        .select(['id', 'deal_id', 'party_id', 'status', 'currency', 'payment_code', 'payment_status', 'total', 'version', 'updated_by'])
+        .select(['id', 'issuer_entity_id', 'payment_code', 'total', 'currency', 'sent_at'])
         .where('org_id', '=', ctx.orgId)
-        .where('id', '=', match.quoteId)
-        .forUpdate()
-        .executeTakeFirst();
-      if (!locked) continue;
-      if ((locked.status !== 'sent' && locked.status !== 'accepted') || locked.payment_status !== 'unpaid') continue;
-      if (locked.currency !== 'VND' || locked.payment_code === null) continue;
-      if (!money(match.amount).equals(money(locked.total))) continue;
+        .where('status', 'in', ['sent', 'accepted'])
+        .where('currency', '=', 'VND')
+        .where('payment_code', 'is not', null)
+        .where('payment_status', '=', 'unpaid')
+        .where('issuer_entity_id', 'is not', null)
+        .where('sent_at', 'is not', null)
+        .where(
+          sql<boolean>`NOT (status = 'accepted' AND EXISTS (SELECT 1 FROM ludy_crm.sales_order o WHERE o.org_id = ludy_crm.quote.org_id AND o.quote_id = ludy_crm.quote.id AND o.status = 'cancelled'))`,
+        );
+      if (input.quoteId) query = query.where('id', '=', input.quoteId);
+      if (input.referenceId) {
+        const ref = input.referenceId.trim();
+        const upperRef = ref.toUpperCase();
+        if (UUID_RE.test(ref)) {
+          query = query.where('id', '=', ref);
+        } else if (QUOTE_PAYMENT_CODE_PATTERN.test(upperRef)) {
+          query = query.where('payment_code', '=', upperRef);
+        } else {
+          break;
+        }
+      }
+      if (cursor) {
+        query = query.where(sql<boolean>`(sent_at, id) < (${cursor.sentAt}::timestamptz, ${cursor.id}::uuid)`);
+      }
 
-      // Ensure no other quote in the org already proposed or confirmed the exact same credit reference.
-      const claimedByOther = await ctx.trx
-        .selectFrom('ludy_crm.quote')
-        .select('id')
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '<>', locked.id)
-        .where((eb) =>
-          eb.or([
-            eb.and([eb('payment_proposed_source', '=', match.source), eb('payment_proposed_ref_id', '=', match.refId)]),
-            eb.and([eb('payment_paid_source', '=', match.source), eb('payment_paid_ref_id', '=', match.refId)]),
-          ]),
-        )
-        .limit(1)
-        .executeTakeFirst();
-      if (claimedByOther) continue;
+      const rows = await query.orderBy('sent_at', 'desc').orderBy('id', 'desc').limit(SYNC_QUOTES_MAX).execute();
+      if (rows.length === 0) break;
 
-      await ctx.trx
-        .updateTable('ludy_crm.quote')
-        .set({
-          payment_status: 'proposed',
-          payment_proposed_at: ctx.now,
-          payment_proposed_source: match.source,
-          payment_proposed_ref_id: match.refId,
-          payment_proposed_amount: money(match.amount).toFixed(),
-          version: locked.version + 1,
-          updated_by: ctx.actor.type === 'user' ? ctx.actor.userId : locked.updated_by,
-          updated_at: ctx.now,
-        })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', locked.id)
-        .execute();
+      const candidates: FinanceQuotePaymentMatchCandidate[] = rows.flatMap((row) => {
+        if (!row.issuer_entity_id || !row.payment_code || !row.sent_at) return [];
+        const total = money(row.total).toFixed();
+        if (money(total).lessThanOrEqualTo(0)) return [];
+        return [
+          {
+            quoteId: row.id,
+            issuerEntityId: row.issuer_entity_id,
+            paymentCode: row.payment_code,
+            total,
+            currency: 'VND' as const,
+            sentOn: vietnamDayOf(row.sent_at),
+          },
+        ];
+      });
+      checked += candidates.length;
 
-      await ctx.activity('kernel.party', locked.party_id, 'quote.payment_proposed', 'Đề xuất đánh dấu báo giá đã thanh toán từ sao kê khớp mã');
-      proposedQuoteIds.push(locked.id);
+      if (candidates.length > 0) {
+        const lookup = await ctx.query<FinanceQuotePaymentMatchResult>('finance.bank.quote_payment_matches', { quotes: candidates });
+        if (lookup.status !== 'ok') break;
+
+        for (const match of lookup.value.matches) {
+          const locked = await ctx.trx
+            .selectFrom('ludy_crm.quote')
+            .select(['id', 'deal_id', 'party_id', 'status', 'currency', 'payment_code', 'payment_status', 'total', 'version', 'updated_by'])
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', match.quoteId)
+            .forUpdate()
+            .executeTakeFirst();
+          if (!locked) continue;
+          if ((locked.status !== 'sent' && locked.status !== 'accepted') || locked.payment_status !== 'unpaid') continue;
+          if (locked.currency !== 'VND' || locked.payment_code === null) continue;
+          if (!money(match.amount).equals(money(locked.total))) continue;
+
+          // Ensure no other quote in the org already proposed or confirmed the exact same credit reference.
+          const claimedByOther = await ctx.trx
+            .selectFrom('ludy_crm.quote')
+            .select('id')
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '<>', locked.id)
+            .where((eb) =>
+              eb.or([
+                eb.and([eb('payment_proposed_source', '=', match.source), eb('payment_proposed_ref_id', '=', match.refId)]),
+                eb.and([eb('payment_paid_source', '=', match.source), eb('payment_paid_ref_id', '=', match.refId)]),
+              ]),
+            )
+            .limit(1)
+            .executeTakeFirst();
+          if (claimedByOther) continue;
+
+          await ctx.trx
+            .updateTable('ludy_crm.quote')
+            .set({
+              payment_status: 'proposed',
+              payment_proposed_at: ctx.now,
+              payment_proposed_source: match.source,
+              payment_proposed_ref_id: match.refId,
+              payment_proposed_amount: money(match.amount).toFixed(),
+              version: locked.version + 1,
+              updated_by: ctx.actor.type === 'user' ? ctx.actor.userId : locked.updated_by,
+              updated_at: ctx.now,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', locked.id)
+            .execute();
+
+          await ctx.activity('kernel.party', locked.party_id, 'quote.payment_proposed', 'Đề xuất đánh dấu báo giá đã thanh toán từ sao kê khớp mã');
+          proposedQuoteIds.push(locked.id);
+        }
+      }
+
+      if (rows.length < SYNC_QUOTES_MAX) break;
+      const last = rows[rows.length - 1];
+      if (!last?.sent_at) break;
+      cursor = { sentAt: last.sent_at, id: last.id };
     }
 
-    ctx.audit({ checked: candidates.length, proposed: proposedQuoteIds.length, quoteIds: proposedQuoteIds });
-    return { checked: candidates.length, proposed: proposedQuoteIds.length, proposedQuoteIds };
+    ctx.audit({ checked, proposed: proposedQuoteIds.length, quoteIds: proposedQuoteIds });
+    return { checked, proposed: proposedQuoteIds.length, proposedQuoteIds };
   },
 });
 

@@ -352,6 +352,7 @@ export type QuoteDismissPaymentProposal = z.infer<typeof zQuoteDismissPaymentPro
 
 export const zQuoteSyncPaymentMatches = z.strictObject({
   quoteId: zId.optional(),
+  referenceId: z.string().trim().min(1).max(128).optional(),
 });
 export type QuoteSyncPaymentMatches = z.infer<typeof zQuoteSyncPaymentMatches>;
 
@@ -363,7 +364,7 @@ export const zQuoteSyncPaymentMatchesResult = z.strictObject({
 export type QuoteSyncPaymentMatchesResult = z.infer<typeof zQuoteSyncPaymentMatchesResult>;
 
 // Cross-module deterministic Finance query contract for matching unpaid VND quotes
-// against open incoming bank_line credits and paid payment_collection_intent records (#6822).
+// against incoming VND bank_line credits and paid payment_collection_intent records (#6822).
 export const zFinanceQuotePaymentMatchCandidate = z.strictObject({
   quoteId: zId,
   issuerEntityId: zId,

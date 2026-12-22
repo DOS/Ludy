@@ -113,8 +113,7 @@ function QuoteDocumentView({ token }: { token: string | null }) {
   const doc = page.data;
   const logoUrl = useLogoUrl(token, doc?.hasLogo === true);
   const loading = token !== null && page.isLoading;
-  const [vaCopyStatus, setVaCopyStatus] = useState('');
-  const [vietQrCopyStatus, setVietQrCopyStatus] = useState('');
+  const [copyStatus, setCopyStatus] = useState('');
   const [selectedOverride, setSelectedOverride] = useState<{ key: string; lineNos: number[] } | null>(null);
   const [acceptedByName, setAcceptedByName] = useState('');
   const [acceptedNote, setAcceptedNote] = useState('');
@@ -131,11 +130,11 @@ function QuoteDocumentView({ token }: { token: string | null }) {
   const vietQrSvg = vietQr && vietQr.status === 'pending' && vietQr.qrData ? safeQrSvgPath(vietQr.qrData, 2) : null;
   const handleCopyVa = async (va: string) => {
     const ok = await copyTextToClipboard(va);
-    setVaCopyStatus(ok ? t('paymentCollection.copiedVaStatus') : t('paymentCollection.copyFailedStatus'));
+    setCopyStatus(ok ? t('paymentCollection.copiedVaStatus') : t('paymentCollection.copyFailedStatus'));
   };
   const handleCopyVietQrField = async (value: string, field: 'account' | 'code') => {
     const ok = await copyTextToClipboard(value);
-    setVietQrCopyStatus(
+    setCopyStatus(
       ok
         ? t(field === 'account' ? 'vietQr.copiedAccountStatus' : 'vietQr.copiedCodeStatus')
         : t('vietQr.copyFailedStatus'),
@@ -696,7 +695,7 @@ function QuoteDocumentView({ token }: { token: string | null }) {
                 </div>
               )}
               <div role="status" aria-live="polite" className="sr-only" data-testid="quote-payment-collection-copy-status">
-                {vaCopyStatus || vietQrCopyStatus}
+                {copyStatus}
               </div>
             </section>
           )}
@@ -791,7 +790,7 @@ function QuoteDocumentView({ token }: { token: string | null }) {
                 </div>
               </dl>
               <div role="status" aria-live="polite" className="sr-only" data-testid="quote-vietqr-copy-status">
-                {vietQrCopyStatus}
+                {copyStatus}
               </div>
             </section>
           )}

@@ -15,6 +15,7 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { defineQuery } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
+import { orgBookCurrency } from './book-currency.ts';
 import { daysBetweenIsoDates } from './domain/bank-match.ts';
 import { foldVietnamese } from './domain/portal-status.ts';
 
@@ -198,29 +199,39 @@ export const financeQuotePaymentMatches = defineQuery({
     const minWindowDate = isoDateDaysAgo(new Date(), MAX_LOOKBACK_DAYS);
     const sinceDate = earliestSentOn > minWindowDate ? earliestSentOn : minWindowDate;
 
-    const lineRows = await ctx.trx
-      .selectFrom('ludy_finance.bank_line')
-      .select(['id', 'legal_entity_id', 'value_date', 'amount', 'description', 'bank_ref', 'ambiguous'])
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', 'in', entityIds)
-      .where('value_date', '>=', sinceDate)
-      .where('ambiguous', '=', false)
-      .where(sql<boolean>`amount > 0`)
-      .where(sql<boolean>`amount = ANY(${exactTotals}::numeric[])`)
-      .orderBy('value_date', 'desc')
-      .orderBy('id', 'desc')
-      .limit(BANK_LINE_MATCH_LIMIT)
-      .execute();
+    const bookCurrency = await orgBookCurrency(ctx);
+    let bankLines: QuoteMatchBankLine[] = [];
+    if (bookCurrency === 'VND') {
+      // Pre-filter for LDYQ transfer-code marker and exclude foreign-currency 1122 accounts before bounding.
+      // Fetch LIMIT + 1 so any truncated candidate set fails closed rather than claiming a false unique match.
+      const lineRows = await ctx.trx
+        .selectFrom('ludy_finance.bank_line')
+        .select(['id', 'legal_entity_id', 'value_date', 'amount', 'description', 'bank_ref', 'ambiguous'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', 'in', entityIds)
+        .where('value_date', '>=', sinceDate)
+        .where('ambiguous', '=', false)
+        .where(sql<boolean>`pg_catalog.left(bank_account, 4) <> '1122'`)
+        .where(sql<boolean>`amount > 0`)
+        .where(sql<boolean>`amount = ANY(${exactTotals}::numeric[])`)
+        .where(sql<boolean>`pg_catalog.upper(description || ' ' || COALESCE(bank_ref, '')) LIKE '%LDYQ%'`)
+        .orderBy('value_date', 'desc')
+        .orderBy('id', 'desc')
+        .limit(BANK_LINE_MATCH_LIMIT + 1)
+        .execute();
 
-    const bankLines: QuoteMatchBankLine[] = lineRows.map((row) => ({
-      id: row.id,
-      legalEntityId: row.legal_entity_id,
-      valueDate: typeof row.value_date === 'string' ? row.value_date.slice(0, 10) : new Date(row.value_date).toISOString().slice(0, 10),
-      amount: money(row.amount).toFixed(),
-      description: row.description,
-      reference: row.bank_ref,
-      ambiguous: row.ambiguous,
-    }));
+      if (lineRows.length <= BANK_LINE_MATCH_LIMIT) {
+        bankLines = lineRows.map((row) => ({
+          id: row.id,
+          legalEntityId: row.legal_entity_id,
+          valueDate: typeof row.value_date === 'string' ? row.value_date.slice(0, 10) : new Date(row.value_date).toISOString().slice(0, 10),
+          amount: money(row.amount).toFixed(),
+          description: row.description,
+          reference: row.bank_ref,
+          ambiguous: row.ambiguous,
+        }));
+      }
+    }
 
     const refIds = [...new Set(input.quotes.flatMap((q) => [q.quoteId, q.paymentCode]))];
     const intentRows = await ctx.trx
@@ -233,18 +244,21 @@ export const financeQuotePaymentMatches = defineQuery({
       .where('currency', '=', 'VND')
       .where('reference_id', 'in', refIds)
       .orderBy('created_at', 'desc')
-      .limit(PAID_INTENT_MATCH_LIMIT)
+      .limit(PAID_INTENT_MATCH_LIMIT + 1)
       .execute();
 
-    const paidIntents: QuoteMatchPaidIntent[] = intentRows.map((row) => ({
-      id: row.id,
-      legalEntityId: row.legal_entity_id,
-      referenceId: row.reference_id,
-      amount: money(row.amount).toFixed(),
-      paidAmount: money(row.paid_amount).toFixed(),
-      currency: row.currency,
-      paidOn: vietnamDayOf(row.paid_at ?? row.created_at),
-    }));
+    const paidIntents: QuoteMatchPaidIntent[] =
+      intentRows.length <= PAID_INTENT_MATCH_LIMIT
+        ? intentRows.map((row) => ({
+            id: row.id,
+            legalEntityId: row.legal_entity_id,
+            referenceId: row.reference_id,
+            amount: money(row.amount).toFixed(),
+            paidAmount: money(row.paid_amount).toFixed(),
+            currency: row.currency,
+            paidOn: vietnamDayOf(row.paid_at ?? row.created_at),
+          }))
+        : [];
 
     return { matches: matchQuoteBankCredits(input.quotes, bankLines, paidIntents) };
   },

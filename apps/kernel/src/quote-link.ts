@@ -18,7 +18,7 @@ import {
 } from '@ludy/kernel-contract';
 import { money, vietQrForBank } from '@ludy/l10n-vn';
 import { DomainError, readVerified, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
-import { publicPageAllowed } from './public-page-gate.ts';
+import { publicPageAllowed, publicPageAllowedOrg } from './public-page-gate.ts';
 import type { RateLimiter } from './rate-limit.ts';
 import { sniffType } from './sniff.ts';
 
@@ -75,29 +75,50 @@ export function sanitizePublicQuoteVietQr(
     return parsed.success ? parsed.data : null;
   }
   if (quote.paymentStatus === 'paid') return null;
-  const bankCode = typeof obj.bankCode === 'string' ? obj.bankCode.trim().toUpperCase() : '';
-  const accountNumber = typeof obj.accountNumber === 'string' ? obj.accountNumber.replace(/\s+/g, '') : '';
-  if (!bankCode || !accountNumber) return null;
-  const qrData = vietQrForBank(bankCode, { accountNumber, amount: normalizedAmount, memo: transferCode });
-  if (!qrData) return null;
-  const parsed = zPublicQuoteVietQr.safeParse({
-    status: 'pending',
-    transferCode,
-    amount: normalizedAmount,
-    currency: 'VND',
-    bankCode,
-    accountNumber,
-    qrData,
-    paidAt: null,
-  });
-  return parsed.success ? parsed.data : null;
+  const rawCandidates: Array<{ bankCode: string; accountNumber: string }> = [];
+  if (Array.isArray(obj.candidates)) {
+    for (const entry of obj.candidates) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      const item = entry as Record<string, unknown>;
+      const bankCode = typeof item.bankCode === 'string' ? item.bankCode.trim().toUpperCase() : '';
+      const accountNumber = typeof item.accountNumber === 'string' ? item.accountNumber.replace(/\s+/g, '') : '';
+      if (bankCode && accountNumber) rawCandidates.push({ bankCode, accountNumber });
+    }
+  } else {
+    const bankCode = typeof obj.bankCode === 'string' ? obj.bankCode.trim().toUpperCase() : '';
+    const accountNumber = typeof obj.accountNumber === 'string' ? obj.accountNumber.replace(/\s+/g, '') : '';
+    if (bankCode && accountNumber) rawCandidates.push({ bankCode, accountNumber });
+  }
+  for (const candidate of rawCandidates) {
+    const qrData = vietQrForBank(candidate.bankCode, {
+      accountNumber: candidate.accountNumber,
+      amount: normalizedAmount,
+      memo: transferCode,
+    });
+    if (!qrData) continue;
+    const parsed = zPublicQuoteVietQr.safeParse({
+      status: 'pending',
+      transferCode,
+      amount: normalizedAmount,
+      currency: 'VND',
+      bankCode: candidate.bankCode,
+      accountNumber: candidate.accountNumber,
+      qrData,
+      paidAt: null,
+    });
+    if (parsed.success) return parsed.data;
+  }
+  return null;
 }
 
 // null: a malformed body, or a token that names no live link (the same answer either way).
 export async function quoteView(runtime: Runtime, body: unknown): Promise<QuoteDocument | null> {
   const input = zView.safeParse(body);
   if (!input.success) return null;
-  if (!(await publicPageAllowed(runtime, { module: 'crm', kind: 'quote_link' }, input.data.token))) return null;
+  const orgId = await publicPageAllowedOrg(runtime, { module: 'crm', kind: 'quote_link' }, input.data.token);
+  if (!orgId) return null;
+  const financeEntitled =
+    runtime.installed('finance') && (await runtime.appEntitled(orgId, 'finance').catch(() => false));
   return runtime.orgless(async (db) => {
     const { rows } = await sql<{ page: (QuoteDocument & { paymentCollection?: unknown; vietQr?: unknown }) | null }>`
       SELECT ludy_crm.quote_link_view(${input.data.token}) AS page
@@ -105,6 +126,7 @@ export async function quoteView(runtime: Runtime, body: unknown): Promise<QuoteD
     const raw = rows[0]?.page ?? null;
     if (!raw) return null;
     const { paymentCollection: rawPc, vietQr: rawVietQr, ...rest } = raw;
+    if (!financeEntitled) return rest;
     const rawSanitizedPc = sanitizePublicPaymentCollection(rawPc);
     const paymentCollection =
       rest.paymentStatus === 'paid' && rawSanitizedPc?.status === 'pending' ? null : rawSanitizedPc;

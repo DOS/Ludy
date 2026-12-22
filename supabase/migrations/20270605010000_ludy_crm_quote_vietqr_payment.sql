@@ -219,6 +219,9 @@ BEGIN
   ELSIF OLD.status = 'sent' AND NEW.status IN ('accepted', 'declined') THEN
     -- A person records the customer's decision (Q4, ADR-0050): only the status, the decision time, a decline's reason, and (for eSign accept) accepted_envelope_id change;
     -- the quote was not expired; an acceptance has its sales order, made earlier in the same transaction.
+    IF NEW.status = 'declined' AND OLD.payment_status <> 'unpaid' THEN
+      RAISE EXCEPTION 'QUOTE_PAYMENT_LOCKED' USING ERRCODE = '42501', DETAIL = 'a quote with confirmed or proposed payment cannot be declined';
+    END IF;
     IF (pg_catalog.to_jsonb(NEW) - v_keep - 'status' - 'decided_at' - 'decline_reason' - 'accepted_envelope_id')
        IS DISTINCT FROM (pg_catalog.to_jsonb(OLD) - v_keep - 'status' - 'decided_at' - 'decline_reason' - 'accepted_envelope_id') THEN
       RAISE EXCEPTION 'QUOTE_FORBIDDEN' USING ERRCODE = '42501', DETAIL = 'a decision changes the status, its time and its reason only';
@@ -243,6 +246,9 @@ BEGIN
     END IF;
   ELSIF OLD.status IN ('sent', 'declined') AND NEW.status = 'superseded' THEN
     -- Replaced by the revision that was sent in this transaction (a declined quote is revised too): nothing but the status changes.
+    IF OLD.payment_status <> 'unpaid' THEN
+      RAISE EXCEPTION 'QUOTE_PAYMENT_LOCKED' USING ERRCODE = '42501', DETAIL = 'a quote with confirmed or proposed payment cannot be superseded';
+    END IF;
     IF (pg_catalog.to_jsonb(NEW) - v_keep - 'status') IS DISTINCT FROM (pg_catalog.to_jsonb(OLD) - v_keep - 'status')
        OR NOT EXISTS (SELECT 1 FROM ludy_crm.quote r WHERE r.org_id = OLD.org_id AND r.revises_id = OLD.id AND r.status = 'sent') THEN
       RAISE EXCEPTION 'QUOTE_FROZEN' USING ERRCODE = '42501', DETAIL = 'a sent or declined quote is only replaced by its sent revision';
@@ -291,8 +297,11 @@ DECLARE
   v_today date := (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date;
   v_payment_collection jsonb := NULL;
   v_vietqr jsonb := NULL;
+  v_vietqr_candidates jsonb := NULL;
   v_can_self_accept boolean := false;
   v_finance_on boolean := false;
+  v_order_cancelled boolean := false;
+  v_has_partial_collection boolean := false;
 BEGIN
   IF p_token IS NULL OR p_token !~ '^[A-Za-z0-9_-]{43}$' THEN
     RETURN NULL;
@@ -333,6 +342,13 @@ BEGIN
   );
 
   v_finance_on := ludy_kernel.org_app_on(v_quote.org_id, 'finance');
+  v_order_cancelled := (
+    v_quote.status = 'accepted'
+    AND EXISTS (
+      SELECT 1 FROM ludy_crm.sales_order o
+      WHERE o.org_id = v_quote.org_id AND o.quote_id = v_quote.id AND o.status = 'cancelled'
+    )
+  );
 
   IF v_quote.status IN ('sent', 'accepted') AND v_finance_on THEN
     SELECT pg_catalog.jsonb_build_object(
@@ -354,6 +370,7 @@ BEGIN
     INTO v_payment_collection
     FROM ludy_finance.payment_collection_intent i
     WHERE i.org_id = v_quote.org_id
+      AND (v_quote.issuer_entity_id IS NULL OR i.legal_entity_id = v_quote.issuer_entity_id)
       AND i.reference_kind = 'quote'
       AND (i.reference_id = v_quote.id::text OR (v_quote.payment_code IS NOT NULL AND i.reference_id = v_quote.payment_code))
       AND i.amount = v_quote.total
@@ -362,6 +379,7 @@ BEGIN
         i.status = 'paid'
         OR (
           i.status = 'pending'
+          AND NOT v_order_cancelled
           AND (v_quote.status = 'accepted' OR v_quote.valid_until IS NULL OR v_quote.valid_until >= v_today)
           AND (i.expires_at IS NULL OR i.expires_at > pg_catalog.now())
         )
@@ -369,15 +387,26 @@ BEGIN
     ORDER BY (i.status = 'paid') DESC, i.created_at DESC
     LIMIT 1;
 
+    -- Do not fall back to a full-amount VietQR when a partial Tingee/sandbox collection already received money.
+    SELECT EXISTS (
+      SELECT 1 FROM ludy_finance.payment_collection_intent i
+      WHERE i.org_id = v_quote.org_id
+        AND (v_quote.issuer_entity_id IS NULL OR i.legal_entity_id = v_quote.issuer_entity_id)
+        AND i.reference_kind = 'quote'
+        AND (i.reference_id = v_quote.id::text OR (v_quote.payment_code IS NOT NULL AND i.reference_id = v_quote.payment_code))
+        AND i.status = 'partial'
+    ) INTO v_has_partial_collection;
+
     -- Local Finance VietQR for VND quotes with a unique transfer code (#6822):
     -- Strictly VND only; never exposes seller/buyer PII; returns paid state once human-confirmed,
-    -- or pending bank details for verified EMVCo VietQR generation in quoteView when unexpired/accepted.
+    -- or pending VND bank account candidates (excluding 1122 foreign-currency accounts) for verified
+    -- EMVCo VietQR generation in quoteView when unexpired, not cancelled, and no partial collection exists.
     IF v_quote.currency = 'VND' AND v_quote.payment_code IS NOT NULL THEN
       IF v_quote.payment_status = 'paid' THEN
         v_vietqr := pg_catalog.jsonb_build_object(
           'status', 'paid',
           'transferCode', v_quote.payment_code,
-          'amount', pg_catalog.trim_scale(v_quote.total)::text,
+          'amount', pg_catalog.trim_scale(COALESCE(v_quote.payment_paid_amount, v_quote.total))::text,
           'currency', 'VND',
           'bankCode', NULL,
           'accountNumber', NULL,
@@ -385,24 +414,32 @@ BEGIN
             THEN pg_catalog.to_char(v_quote.payment_paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
             ELSE NULL END
         );
-      ELSIF v_quote.issuer_entity_id IS NOT NULL
+      ELSIF NOT v_order_cancelled
+        AND NOT v_has_partial_collection
+        AND v_quote.issuer_entity_id IS NOT NULL
         AND (v_quote.status = 'accepted' OR v_quote.valid_until IS NULL OR v_quote.valid_until >= v_today) THEN
-        SELECT pg_catalog.jsonb_build_object(
-          'status', 'pending',
-          'transferCode', v_quote.payment_code,
-          'amount', pg_catalog.trim_scale(v_quote.total)::text,
-          'currency', 'VND',
-          'bankCode', b.bank_code,
-          'accountNumber', b.account_number,
-          'paidAt', NULL
-        )
-        INTO v_vietqr
-        FROM ludy_finance.bank_account_number b
-        WHERE b.org_id = v_quote.org_id
-          AND b.legal_entity_id = v_quote.issuer_entity_id
-          AND b.bank_code IS NOT NULL
-        ORDER BY b.created_at ASC, b.id ASC
-        LIMIT 1;
+        SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('bankCode', c.bank_code, 'accountNumber', c.account_number))
+        INTO v_vietqr_candidates
+        FROM (
+          SELECT b.bank_code, b.account_number
+          FROM ludy_finance.bank_account_number b
+          WHERE b.org_id = v_quote.org_id
+            AND b.legal_entity_id = v_quote.issuer_entity_id
+            AND b.bank_code IS NOT NULL
+            AND pg_catalog.left(b.bank_account, 4) <> '1122'
+          ORDER BY (pg_catalog.left(b.bank_account, 4) = '1121') DESC, b.created_at ASC, b.id ASC
+          LIMIT 10
+        ) c;
+        IF v_vietqr_candidates IS NOT NULL AND pg_catalog.jsonb_array_length(v_vietqr_candidates) > 0 THEN
+          v_vietqr := pg_catalog.jsonb_build_object(
+            'status', 'pending',
+            'transferCode', v_quote.payment_code,
+            'amount', pg_catalog.trim_scale(v_quote.total)::text,
+            'currency', 'VND',
+            'candidates', v_vietqr_candidates,
+            'paidAt', NULL
+          );
+        END IF;
       END IF;
     END IF;
   END IF;
@@ -483,6 +520,234 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION ludy_crm.quote_link_view(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION ludy_crm.quote_link_view(text) TO ludy_app;
+
+-- ---------------------------------------------------------------------------
+-- 3b. Restate ludy_crm.quote_link_accept(...) to preserve payment integrity (#6822)
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION ludy_crm.quote_link_accept(
+  p_token text,
+  p_selected_line_nos smallint[],
+  p_accepted_by_name text,
+  p_accepted_note text,
+  p_idempotency_key text
+)
+RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_link ludy_crm.quote_link;
+  v_quote ludy_crm.quote;
+  v_now timestamptz := pg_catalog.now();
+  v_today date := (v_now AT TIME ZONE 'Asia/Ho_Chi_Minh')::date;
+  v_name text;
+  v_note text;
+  v_idem text;
+  v_input_count integer;
+  v_distinct_count integer;
+  v_matched_count integer;
+  v_missing_mandatory boolean;
+  v_locked_nos smallint[];
+  v_subtotal numeric(20, 4);
+  v_vat_amount numeric(20, 4);
+  v_total numeric(20, 4);
+  v_clear_proposal boolean := false;
+  v_event uuid;
+BEGIN
+  IF p_token IS NULL OR p_token !~ '^[A-Za-z0-9_-]{43}$' THEN
+    RETURN NULL;
+  END IF;
+  SELECT l.* INTO v_link FROM ludy_crm.quote_link l
+  WHERE l.token_sha256 = pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p_token, 'UTF8')), 'hex');
+  IF v_link.id IS NULL OR v_link.revoked_at IS NOT NULL OR v_link.expires_at <= v_now THEN
+    RETURN NULL;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM ludy_kernel.tenant t WHERE t.org_id = v_link.org_id AND t.status = 'active' AND ludy_kernel.org_app_on(t.org_id, 'crm')) THEN
+    RETURN NULL;
+  END IF;
+
+  -- Lock quote first (same lock order as quote_link_view and quoteSend revision supersede) to prevent deadlocks and concurrent replay.
+  SELECT q.* INTO v_quote FROM ludy_crm.quote q WHERE q.org_id = v_link.org_id AND q.id = v_link.quote_id FOR UPDATE;
+  IF v_quote.id IS NULL OR v_quote.status = 'draft' THEN
+    RETURN NULL;
+  END IF;
+  -- Re-lock and re-verify the link after locking the quote (maintaining quote -> quote_link lock order) so a concurrent revocation cannot be missed.
+  SELECT l.* INTO v_link FROM ludy_crm.quote_link l
+  WHERE l.org_id = v_quote.org_id AND l.id = v_link.id FOR UPDATE;
+  IF v_link.id IS NULL OR v_link.revoked_at IS NOT NULL OR v_link.expires_at <= v_now THEN
+    RETURN NULL;
+  END IF;
+
+  -- Refuse quotes for erased parties.
+  IF NOT EXISTS (SELECT 1 FROM ludy_kernel.party p WHERE p.org_id = v_quote.org_id AND p.id = v_quote.party_id AND p.erased_at IS NULL) THEN
+    RETURN pg_catalog.jsonb_build_object('ok', false, 'code', 'QUOTE_PARTY_ERASED', 'httpStatus', 410, 'message', 'Báo giá này không còn hiệu lực');
+  END IF;
+
+  v_idem := NULLIF(pg_catalog.btrim(COALESCE(p_idempotency_key, '')), '');
+  IF v_idem IS NOT NULL AND v_idem !~ '^[A-Za-z0-9_-]{8,64}$' THEN
+    v_idem := NULL;
+  END IF;
+
+  -- Idempotent replay for the exact same idempotency key; distinct replays get 409 QUOTE_ALREADY_ACCEPTED.
+  IF v_quote.status = 'accepted' THEN
+    IF v_idem IS NOT NULL AND v_quote.accepted_idempotency_key = v_idem THEN
+      RETURN pg_catalog.jsonb_build_object(
+        'ok', true,
+        'quoteId', v_quote.id,
+        'status', 'accepted',
+        'subtotal', pg_catalog.trim_scale(v_quote.subtotal)::text,
+        'vatAmount', pg_catalog.trim_scale(v_quote.vat_amount)::text,
+        'total', pg_catalog.trim_scale(v_quote.total)::text,
+        'selectedLineNos', COALESCE(pg_catalog.to_jsonb(v_quote.accepted_line_nos), '[]'::jsonb),
+        'acceptedByName', COALESCE(v_quote.accepted_by_name, ''),
+        'acceptedNote', v_quote.accepted_note,
+        'acceptedAt', pg_catalog.to_char(COALESCE(v_quote.accepted_at, v_quote.decided_at, v_now) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+      );
+    END IF;
+    RETURN pg_catalog.jsonb_build_object('ok', false, 'code', 'QUOTE_ALREADY_ACCEPTED', 'httpStatus', 409, 'message', 'Báo giá này đã được chấp nhận trước đó');
+  END IF;
+
+  IF v_quote.status IN ('declined', 'superseded') THEN
+    RETURN pg_catalog.jsonb_build_object('ok', false, 'code', 'QUOTE_WITHDRAWN', 'httpStatus', 410, 'message', 'Báo giá này đã bị thu hồi hoặc đã có bản thay thế');
+  END IF;
+  IF v_quote.status <> 'sent' THEN
+    RETURN pg_catalog.jsonb_build_object('ok', false, 'code', 'QUOTE_NOT_DECIDABLE', 'httpStatus', 409, 'message', 'Báo giá này hiện không thể chấp nhận');
+  END IF;
+  IF v_quote.valid_until < v_today THEN
+    RETURN pg_catalog.jsonb_build_object('ok', false, 'code', 'QUOTE_EXPIRED', 'httpStatus', 410, 'message', 'Báo giá này đã hết hạn hiệu lực');
+  END IF;
+  IF EXISTS (SELECT 1 FROM ludy_crm.quote r WHERE r.org_id = v_quote.org_id AND r.revises_id = v_quote.id AND r.status IN ('draft', 'sent')) THEN
+    RETURN pg_catalog.jsonb_build_object('ok', false, 'code', 'QUOTE_WITHDRAWN', 'httpStatus', 410, 'message', 'Báo giá này đã có bản sửa đổi mới hơn');
+  END IF;
+  IF v_quote.issuer_entity_id IS NULL OR v_quote.buyer_name IS NULL THEN
+    RETURN pg_catalog.jsonb_build_object('ok', false, 'code', 'QUOTE_INCOMPLETE', 'httpStatus', 422, 'message', 'Báo giá chưa đủ thông tin người bán và người mua');
+  END IF;
+
+  v_name := pg_catalog.btrim(COALESCE(p_accepted_by_name, ''));
+  IF pg_catalog.length(v_name) < 1 OR pg_catalog.length(v_name) > 200 THEN
+    RETURN pg_catalog.jsonb_build_object('ok', false, 'code', 'VALIDATION', 'httpStatus', 422, 'message', 'Vui lòng nhập họ và tên người xác nhận hợp lệ');
+  END IF;
+  v_note := NULLIF(pg_catalog.btrim(COALESCE(p_accepted_note, '')), '');
+  IF v_note IS NOT NULL AND pg_catalog.length(v_note) > 500 THEN
+    RETURN pg_catalog.jsonb_build_object('ok', false, 'code', 'VALIDATION', 'httpStatus', 422, 'message', 'Ghi chú tối đa 500 ký tự');
+  END IF;
+
+  v_input_count := COALESCE(pg_catalog.cardinality(p_selected_line_nos), 0);
+  IF v_input_count = 0 THEN
+    RETURN pg_catalog.jsonb_build_object('ok', false, 'code', 'QUOTE_SELECTION_EMPTY', 'httpStatus', 422, 'message', 'Vui lòng chọn ít nhất một mục hàng để chấp nhận báo giá');
+  END IF;
+
+  -- Reject NULL elements, duplicate line numbers, unknown line numbers, or text lines.
+  SELECT pg_catalog.count(DISTINCT n)::int INTO v_distinct_count
+  FROM pg_catalog.unnest(p_selected_line_nos) AS n
+  WHERE n IS NOT NULL;
+  IF v_distinct_count <> v_input_count THEN
+    RETURN pg_catalog.jsonb_build_object('ok', false, 'code', 'QUOTE_LINE_SELECTION_INVALID', 'httpStatus', 422, 'message', 'Danh sách mục hàng được chọn không hợp lệ');
+  END IF;
+
+  SELECT pg_catalog.count(*)::int INTO v_matched_count
+  FROM ludy_crm.quote_line l
+  WHERE l.org_id = v_quote.org_id
+    AND l.quote_id = v_quote.id
+    AND l.kind = 'item'
+    AND l.line_no = ANY(p_selected_line_nos);
+  IF v_matched_count <> v_input_count THEN
+    RETURN pg_catalog.jsonb_build_object('ok', false, 'code', 'QUOTE_LINE_SELECTION_INVALID', 'httpStatus', 422, 'message', 'Danh sách mục hàng được chọn không hợp lệ');
+  END IF;
+
+  -- Refuse deselecting any mandatory line (optional = false).
+  SELECT EXISTS (
+    SELECT 1 FROM ludy_crm.quote_line l
+    WHERE l.org_id = v_quote.org_id
+      AND l.quote_id = v_quote.id
+      AND l.kind = 'item'
+      AND NOT l.optional
+      AND NOT (l.line_no = ANY(p_selected_line_nos))
+  ) INTO v_missing_mandatory;
+  IF v_missing_mandatory THEN
+    RETURN pg_catalog.jsonb_build_object('ok', false, 'code', 'QUOTE_MANDATORY_LINE_REQUIRED', 'httpStatus', 422, 'message', 'Không thể bỏ chọn các mục bắt buộc trong báo giá');
+  END IF;
+
+  SELECT pg_catalog.array_agg(n ORDER BY n) INTO v_locked_nos
+  FROM pg_catalog.unnest(p_selected_line_nos) AS n;
+
+  -- Recalculate final persisted totals strictly server-side from NUMERIC quote_line amounts (never trusting client totals).
+  SELECT
+    COALESCE(pg_catalog.sum(l.amount), 0)::numeric(20, 4),
+    COALESCE(pg_catalog.sum(l.vat_amount), 0)::numeric(20, 4)
+  INTO v_subtotal, v_vat_amount
+  FROM ludy_crm.quote_line l
+  WHERE l.org_id = v_quote.org_id
+    AND l.quote_id = v_quote.id
+    AND l.kind = 'item'
+    AND l.line_no = ANY(v_locked_nos);
+  v_total := v_subtotal + v_vat_amount;
+
+  IF v_total <= 0 THEN
+    RETURN pg_catalog.jsonb_build_object('ok', false, 'code', 'QUOTE_SELECTION_EMPTY', 'httpStatus', 422, 'message', 'Tổng tiền các mục đã chọn phải lớn hơn 0');
+  END IF;
+
+  -- Payment integrity (#6822): never let optional-line toggles change the total of a quote already confirmed paid,
+  -- and clear any stale proposed bank-feed match if the accepted total changed so re-matching can run cleanly.
+  IF v_total IS DISTINCT FROM v_quote.total THEN
+    IF v_quote.payment_status = 'paid' THEN
+      RETURN pg_catalog.jsonb_build_object('ok', false, 'code', 'QUOTE_ALREADY_PAID', 'httpStatus', 409, 'message', 'Báo giá này đã được xác nhận thanh toán nên không thể thay đổi tổng tiền');
+    END IF;
+    IF v_quote.payment_status = 'proposed' THEN
+      v_clear_proposal := true;
+    END IF;
+  END IF;
+
+  -- Persist acceptance and locked selected lines on ludy_crm.quote (never mutating ludy_crm.quote_line).
+  UPDATE ludy_crm.quote
+  SET status = 'accepted',
+      decided_at = v_now,
+      accepted_at = v_now,
+      accepted_by_name = v_name,
+      accepted_note = v_note,
+      accepted_line_nos = v_locked_nos,
+      accepted_idempotency_key = v_idem,
+      subtotal = v_subtotal,
+      vat_amount = v_vat_amount,
+      total = v_total,
+      payment_status = CASE WHEN v_clear_proposal THEN 'unpaid' ELSE payment_status END,
+      payment_proposed_at = CASE WHEN v_clear_proposal THEN NULL ELSE payment_proposed_at END,
+      payment_proposed_source = CASE WHEN v_clear_proposal THEN NULL ELSE payment_proposed_source END,
+      payment_proposed_ref_id = CASE WHEN v_clear_proposal THEN NULL ELSE payment_proposed_ref_id END,
+      payment_proposed_amount = CASE WHEN v_clear_proposal THEN NULL ELSE payment_proposed_amount END,
+      version = version + 1,
+      updated_at = v_now
+  WHERE org_id = v_quote.org_id AND id = v_quote.id AND status = 'sent';
+
+  -- Emit zero-PII outbox event so worker finalizes sales order inside Runtime.execute() and wakes Dy (engage.quote_accepted).
+  INSERT INTO ludy_kernel.outbox_event (org_id, type, payload, actor_type)
+  VALUES (
+    v_quote.org_id,
+    'crm.quote.self_accepted',
+    pg_catalog.jsonb_build_object(
+      'quoteId', v_quote.id,
+      'dealId', v_quote.deal_id,
+      'linkId', v_link.id,
+      'acceptedOn', v_today::text
+    ),
+    'system'
+  )
+  RETURNING id INTO v_event;
+  INSERT INTO ludy_kernel.outbox_pending (org_id, event_id) VALUES (v_quote.org_id, v_event);
+  PERFORM pg_catalog.pg_notify('ludy_outbox', '');
+
+  RETURN pg_catalog.jsonb_build_object(
+    'ok', true,
+    'quoteId', v_quote.id,
+    'status', 'accepted',
+    'subtotal', pg_catalog.trim_scale(v_subtotal)::text,
+    'vatAmount', pg_catalog.trim_scale(v_vat_amount)::text,
+    'total', pg_catalog.trim_scale(v_total)::text,
+    'selectedLineNos', pg_catalog.to_jsonb(v_locked_nos),
+    'acceptedByName', v_name,
+    'acceptedNote', v_note,
+    'acceptedAt', pg_catalog.to_char(v_now AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+  );
+END $$;
+REVOKE ALL ON FUNCTION ludy_crm.quote_link_accept(text, smallint[], text, text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ludy_crm.quote_link_accept(text, smallint[], text, text, text) TO ludy_app;
 
 -- ---------------------------------------------------------------------------
 -- 4. Register zero-PII Dy wake types engage.quote_paid and engage.quote_overdue (#6822)

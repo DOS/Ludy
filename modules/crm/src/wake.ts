@@ -121,10 +121,17 @@ export const crmWakeFacts = defineQuery({
       JOIN ludy_crm.deal d ON d.org_id = q.org_id AND d.id = q.deal_id
       WHERE q.org_id = ${ctx.orgId}::uuid
         AND q.status IN ('sent', 'accepted')
-        AND q.payment_status <> 'paid'
+        AND q.payment_status = 'unpaid'
         AND q.valid_until < ${todayVn}::date
         AND q.valid_until >= ${overdueSince}::date
         AND (d.closed_at IS NULL OR q.status = 'accepted')
+        AND NOT (
+          q.status = 'accepted'
+          AND EXISTS (
+            SELECT 1 FROM ludy_crm.sales_order o
+            WHERE o.org_id = q.org_id AND o.quote_id = q.id AND o.status = 'cancelled'
+          )
+        )
       ORDER BY q.valid_until DESC, q.id
       LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}`.execute(ctx.trx);
 

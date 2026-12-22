@@ -4241,10 +4241,12 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     // Payment-collection webhook for a CRM quote (#6822): stages deterministic `proposed` match (never `paid`), works with AI off.
     if (job.data.type === PAYMENT_COLLECTION_RECEIVED_EVENT) {
       if (!deps.runtime.installed('crm')) return;
+      const rawRef = (job.data as { referenceId?: unknown }).referenceId;
+      const referenceId = typeof rawRef === 'string' && rawRef.trim().length > 0 && rawRef.trim().length <= 128 ? rawRef.trim() : undefined;
       try {
         await deps.runtime.execute(
           'crm.quote.sync_payment_matches',
-          {},
+          referenceId ? { referenceId } : {},
           { actor: { type: 'system', component: 'crm.quote_payment_sync' }, orgId: job.data.orgId },
         );
       } catch (error) {
@@ -6466,12 +6468,23 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
               }
               // Payment-collection webhook matched to a CRM quote (#6822): stage human-confirmable `proposed` status (runs with AI off).
               if (row.type === PAYMENT_COLLECTION_RECEIVED_EVENT && row.payload.referenceKind === 'quote' && deps.runtime.installed('crm')) {
-                await boss.send(QUEUES.notify, { orgId: row.org_id, eventId: row.event_id, type: row.type } satisfies AgentDispatchJob & { type: string }, {
-                  singletonKey: jobKey(row.org_id, QUEUES.notify, row.event_id),
-                  retryLimit: NOTIFY_RETRY_LIMIT,
-                  retryDelay: 20,
-                  retryBackoff: true,
-                });
+                const refId =
+                  typeof row.payload.referenceId === 'string' && row.payload.referenceId.trim().length > 0 && row.payload.referenceId.trim().length <= 128
+                    ? row.payload.referenceId.trim()
+                    : undefined;
+                await boss.send(
+                  QUEUES.notify,
+                  { orgId: row.org_id, eventId: row.event_id, type: row.type, ...(refId ? { referenceId: refId } : {}) } satisfies AgentDispatchJob & {
+                    type: string;
+                    referenceId?: string;
+                  },
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.notify, row.event_id),
+                    retryLimit: NOTIFY_RETRY_LIMIT,
+                    retryDelay: 20,
+                    retryBackoff: true,
+                  },
+                );
               }
               if (row.type === ROADMAP_ANNOUNCEMENT_NOTIFY_EVENT && deps.runtime.installed('projects')) {
                 await boss.send(QUEUES.notify, { orgId: row.org_id, eventId: row.event_id, type: row.type } satisfies AgentDispatchJob & { type: string }, {

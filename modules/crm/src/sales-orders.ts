@@ -79,6 +79,7 @@ interface QuoteForDecision {
   deal_id: string;
   party_id: string;
   status: string;
+  payment_status: string;
   version: number;
   valid_until: Date | string;
   currency: string;
@@ -99,7 +100,7 @@ interface QuoteForDecision {
 async function loadQuoteForDecision(ctx: Pick<CommandContext, 'trx' | 'orgId'>, quoteId: string): Promise<QuoteForDecision> {
   const quote = await ctx.trx
     .selectFrom('ludy_crm.quote')
-    .select(['id', 'deal_id', 'party_id', 'status', 'version', 'valid_until', 'currency', 'subtotal', 'vat_amount', 'total', 'issuer_entity_id', 'sent_at', 'sent_pdf_sha256', 'seller_logo_file_id', 'seller_logo_frozen', 'buyer_name', 'buyer_tax_code', 'buyer_address', 'buyer_email'])
+    .select(['id', 'deal_id', 'party_id', 'status', 'payment_status', 'version', 'valid_until', 'currency', 'subtotal', 'vat_amount', 'total', 'issuer_entity_id', 'sent_at', 'sent_pdf_sha256', 'seller_logo_file_id', 'seller_logo_frozen', 'buyer_name', 'buyer_tax_code', 'buyer_address', 'buyer_email'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', quoteId)
     .forUpdate()
@@ -135,6 +136,12 @@ export const quoteAccept = defineCommand({
     if (!validDate(acceptedOn) || acceptedOn > today) throw new DomainError('ORDER_DATE_INVALID', 422, 'Ngày khách đồng ý không hợp lệ');
     const quote = await loadQuoteForDecision(ctx, input.quoteId);
     await checkDecidable(ctx, quote, input.version);
+    if (quote.payment_status === 'paid') {
+      throw new DomainError('QUOTE_ALREADY_PAID', 409, 'Báo giá đã được xác nhận thanh toán nên không thể đánh dấu từ chối');
+    }
+    if (quote.payment_status === 'proposed') {
+      throw new DomainError('QUOTE_PAYMENT_PROPOSAL_PENDING', 409, 'Báo giá đang có đề xuất thanh toán chờ xác nhận; hãy xác nhận hoặc bỏ qua trước khi từ chối');
+    }
     // The customer cannot say yes before the quote was sent (Vietnam calendar).
     if (quote.sent_at && acceptedOn < vietnamToday(quote.sent_at)) throw new DomainError('ORDER_DATE_INVALID', 422, 'Ngày khách đồng ý không được trước ngày gửi báo giá');
     // A newer revision (a draft being written or one already sent) replaces this quote: accepting the old one would freeze a price the seller has withdrawn.
@@ -325,6 +332,12 @@ export const quoteDecline = defineCommand({
     const userId = userOf(ctx.actor);
     const quote = await loadQuoteForDecision(ctx, input.quoteId);
     await checkDecidable(ctx, quote, input.version);
+    if (quote.payment_status === 'paid') {
+      throw new DomainError('QUOTE_ALREADY_PAID', 409, 'Báo giá đã được xác nhận thanh toán nên không thể đánh dấu từ chối');
+    }
+    if (quote.payment_status === 'proposed') {
+      throw new DomainError('QUOTE_PAYMENT_PROPOSAL_PENDING', 409, 'Báo giá đang có đề xuất thanh toán chờ xác nhận; hãy xác nhận hoặc bỏ qua trước khi từ chối');
+    }
     const reason = input.reason === undefined || input.reason === null || input.reason === '' ? null : input.reason;
     await ctx.trx
       .updateTable('ludy_crm.quote')
