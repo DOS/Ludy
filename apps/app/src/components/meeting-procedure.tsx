@@ -6,7 +6,7 @@
 // Texts are plain text. Absent when AI is off (the status says so), for a person who is not the recorder, and for a meeting with no transcript.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
 import type { ProcedureAnswer, ProcedureSaved } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
@@ -63,6 +63,9 @@ export const procedureErrorCodeOf = (error: unknown): string | null => {
 };
 export const isTerminalProcedureError = (error: unknown): boolean =>
   TERMINAL_CODES.includes(procedureErrorCodeOf(error) ?? '') || errorLayers(error).some((layer) => TERMINAL_STATUSES.includes(readField(layer, 'status')));
+
+const isTerminalAnswer = (answer: ProcedureAnswer | null | undefined): boolean =>
+  answer?.proposal === null && answer.reason === 'failed' && TERMINAL_CODES.includes(answer.errorCode ?? '');
 
 const isCiteSecond = (seconds: unknown): seconds is number => typeof seconds === 'number' && Number.isFinite(seconds) && seconds >= 0;
 const earliestCite = (cites: readonly number[]): number | null => {
@@ -153,11 +156,15 @@ export function MeetingProcedure({ slug, meetingId, isRecorder, hasTranscript, o
   const headingId = useId();
   const scopeKey = `${slug}\0${meetingId}`;
   const status = useQuery({ ...orpc.meetings.procedure.status.queryOptions({ input: { meetingId } }), enabled: isRecorder && hasTranscript });
-  const visible = isRecorder && hasTranscript && Boolean(status.data?.enabled);
+  const entitled = isRecorder && hasTranscript;
+  const visible = entitled && Boolean(status.data?.enabled);
+  // Out of budget or paused is not a loss of access: the card hides, but a proposal already paid for is kept and comes back with it (saving it needs no budget).
+  const kept = visible || (entitled && (status.data?.reason === 'budget' || status.data?.reason === 'paused'));
 
   const scopeEpochRef = useRef(0);
   const prevScopeKeyRef = useRef(scopeKey);
-  const prevVisibleRef = useRef(visible);
+  const prevKeptRef = useRef(kept);
+  const prevEntitledRef = useRef(entitled);
   const runInFlightRef = useRef(false);
   const saveInFlightRef = useRef(false);
   const runSeqRef = useRef(0);
@@ -167,6 +174,8 @@ export function MeetingProcedure({ slug, meetingId, isRecorder, hasTranscript, o
   const [runOutcome, setRunOutcome] = useState<RunOutcome | null>(null);
   const [saveOutcome, setSaveOutcome] = useState<SaveOutcome | null>(null);
   const [pendingOp, setPendingOp] = useState<PendingOp | null>(null);
+  // Why the last click failed, for when that same reason hides the card: the person still reads it.
+  const [notice, setNotice] = useState<{ scopeKey: string; message: string } | null>(null);
 
   const cancelPendingFocus = useCallback(() => {
     if (focusRafRef.current !== null) {
@@ -239,7 +248,7 @@ export function MeetingProcedure({ slug, meetingId, isRecorder, hasTranscript, o
         answer: data,
         error: null,
       });
-      if (data.proposal === null && data.reason === 'failed' && TERMINAL_CODES.includes(data.errorCode ?? '')) refreshStatus(vars.targetMeetingId);
+      if (isTerminalAnswer(data)) refreshStatus(vars.targetMeetingId);
     },
     onError: (error, vars) => {
       if (!isCurrent(vars)) return;
@@ -285,6 +294,7 @@ export function MeetingProcedure({ slug, meetingId, isRecorder, hasTranscript, o
     setPendingOp(null);
     setRunOutcome(null);
     setSaveOutcome(null);
+    setNotice(null);
     resetRunRef.current();
     resetSaveRef.current();
   }, [cancelPendingFocus]);
@@ -295,16 +305,40 @@ export function MeetingProcedure({ slug, meetingId, isRecorder, hasTranscript, o
     resetCard();
   }, [scopeKey, resetCard]);
 
-  // Access or AI went away: what the card held goes with it, so nothing old shows if they come back.
-  useEffect(() => {
-    if (prevVisibleRef.current && !visible) resetCard();
-    prevVisibleRef.current = visible;
-  }, [visible, resetCard]);
-
-  // The recorder alone, with a transcript to read, and only when this system lets Vy work: otherwise no card and no word about it.
-  if (!visible) return null;
   const activeRunOutcome = runOutcome?.scopeKey === scopeKey ? runOutcome : null;
   const activeSaveOutcome = saveOutcome?.scopeKey === scopeKey ? saveOutcome : null;
+  const terminalFailure = (() => {
+    const error = activeSaveOutcome?.error ?? activeRunOutcome?.error ?? null;
+    if (error !== null) return isTerminalProcedureError(error) ? errorMessage(error) : null;
+    const failedAnswer = activeRunOutcome?.answer;
+    if (!isTerminalAnswer(failedAnswer)) return null;
+    return `${t('failed')} ${t(`codes.${procedureRunCodeOf(failedAnswer?.errorCode ?? null)}`)}`;
+  })();
+
+  // Access or AI went away: what the card held goes with it, so nothing old shows if they come back. A layout effect, so the reason takes the card's place with no empty frame between.
+  useLayoutEffect(() => {
+    if (!visible) cancelPendingFocus();
+    if ((prevKeptRef.current && !kept) || (prevEntitledRef.current && !entitled)) resetCard();
+    prevKeptRef.current = kept;
+    prevEntitledRef.current = entitled;
+    if (visible) setNotice(null);
+    else if (entitled && terminalFailure !== null) setNotice({ scopeKey, message: terminalFailure });
+  }, [visible, kept, entitled, terminalFailure, scopeKey, resetCard, cancelPendingFocus]);
+
+  // The recorder alone, with a transcript to read, and only when this system lets Vy work: otherwise no card and no word about it, but for the failure of a click made just before Vy went away.
+  if (!visible) {
+    if (!entitled || notice?.scopeKey !== scopeKey) return null;
+    return (
+      <Card role="region" aria-labelledby={headingId} data-testid="meeting-procedure-notice">
+        <CardHeader>
+          <CardTitle id={headingId} role="heading" aria-level={2} className="text-base font-medium">{t('title')}</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <ErrorText>{notice.message}</ErrorText>
+        </CardContent>
+      </Card>
+    );
+  }
   const activeRunPending = pendingOp?.scopeKey === scopeKey && pendingOp.kind === 'run';
   const activeSavePending = pendingOp?.scopeKey === scopeKey && pendingOp.kind === 'save';
   const activeRunError = activeRunOutcome?.error ?? null;

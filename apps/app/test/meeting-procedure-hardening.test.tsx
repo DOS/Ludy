@@ -14,6 +14,8 @@ import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 const rpc = vi.hoisted(() => ({
   client: null as unknown as import('@tanstack/react-query').QueryClient,
   currentOrg: 'acme' as string | null,
+  // What the server answers when the status is read again; null: what is cached.
+  nextStatus: null as { meetingId: string; enabled: boolean; reason: string | null } | null,
   propose: vi.fn<(input: { meetingId: string }) => Promise<ProcedureAnswer>>(),
   save: vi.fn<(input: { meetingId: string; runId: string }) => Promise<ProcedureSaved>>(),
 }));
@@ -40,6 +42,7 @@ vi.mock('../src/lib/api.ts', async () => {
           return () => ({
             queryKey: path,
             queryFn: () => {
+              if (rpc.nextStatus !== null) return Promise.resolve(rpc.nextStatus);
               const cached = rpc.client.getQueryData(path);
               return cached === undefined ? Promise.reject(new Error('not fetched')) : Promise.resolve(cached);
             },
@@ -171,6 +174,7 @@ describe('MeetingProcedure (#11709)', () => {
     vi.useRealTimers();
     domHarness.installScopedDom();
     rpc.currentOrg = 'acme';
+    rpc.nextStatus = null;
     rpc.client.setQueryData(STATUS_KEY, { meetingId: M1, enabled: true, reason: null });
   });
 
@@ -306,6 +310,55 @@ describe('MeetingProcedure (#11709)', () => {
     rpc.save.mockRejectedValueOnce(new Error('wrapped', { cause: { code: 'VY_NOT_ALLOWED' } }));
     await click('procedure-save');
     expect(statusInvalidations(invalidate)).toBe(3);
+  });
+
+  const setStatus = (reason: string | null) => settle(() => rpc.client.setQueryData(STATUS_KEY, { meetingId: M1, enabled: reason === null, reason }));
+
+  it('keeps the words of the failure when the status read again hides the card, for a run out of budget', async () => {
+    rpc.propose.mockResolvedValueOnce(failed('AI_BUDGET_EXHAUSTED'));
+    const { find, click } = await mount(card());
+    rpc.nextStatus = { meetingId: M1, enabled: false, reason: 'budget' };
+    await click('procedure-run');
+    await vi.waitFor(async () => {
+      await settle(() => undefined);
+      expect(find('meeting-procedure-notice')?.textContent).toContain('Ngân sách AI');
+    });
+    expect(find('procedure-run')).toBeNull();
+    rpc.nextStatus = null;
+    await setStatus(null);
+    expect(find('meeting-procedure-notice')).toBeNull();
+    expect(find('procedure-run')).not.toBeNull();
+  });
+
+  it('keeps the words of a forbidden save, drops the proposal, and says nothing to someone who is no longer the recorder', async () => {
+    rpc.propose.mockResolvedValueOnce(answer());
+    rpc.save.mockRejectedValueOnce(Object.assign(new Error('not allowed'), { status: 403 }));
+    const { render, find, click } = await mount(card());
+    await click('procedure-run');
+    rpc.nextStatus = { meetingId: M1, enabled: false, reason: 'forbidden' };
+    await click('procedure-save');
+    await vi.waitFor(async () => {
+      await settle(() => undefined);
+      expect(find('meeting-procedure-notice')?.textContent).toContain('not allowed');
+    });
+    expect(find('procedure-proposal')).toBeNull();
+    await render(card({ isRecorder: false }));
+    expect(find('meeting-procedure-notice')).toBeNull();
+  });
+
+  it('keeps a paid-for proposal while the budget is out, and drops it when Vy is turned off', async () => {
+    rpc.propose.mockResolvedValue(answer());
+    const { find, click } = await mount(card());
+    await click('procedure-run');
+    await setStatus('budget');
+    expect(find('meeting-procedure')).toBeNull();
+    expect(find('meeting-procedure-notice')).toBeNull();
+    await setStatus(null);
+    expect(find('procedure-proposal')).not.toBeNull();
+    await setStatus('off');
+    await setStatus(null);
+    expect(find('meeting-procedure')).not.toBeNull();
+    expect(find('procedure-proposal')).toBeNull();
   });
 
   it('clears the proposal when the refusal is wrapped', async () => {
