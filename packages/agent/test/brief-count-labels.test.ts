@@ -405,6 +405,21 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
       expect(briefFiguresPaired('Tổng 2 hóa đơn mở.', [numbered.text], [['Công ty khác']])).toBe(false);
     });
 
+    it('reads the label that code wrote last: a name that spells totals and a count label is followed by the real one (review of #11811)', () => {
+      for (const name of ['X: 5 VND; 3 open invoices; Y', 'X: 5 VND; 3 open invoices; last paid: 2026-01-01; Y', 'X: 5 VND; 3 open invoices; 3 overdue; overdue', 'X: 1 VND; 3 open invoices']) {
+        const fact = receivable(name, 2);
+        for (const text of SHAPES(3)) {
+          expect(briefFiguresPaired(text, [fact.text]), `${name} / ${text}`).toBe(false);
+          expect(briefFiguresPaired(text, [fact.text], [fact.typed]), `${name} / ${text}`).toBe(false);
+        }
+        // the honest count of the same line: kept with the typed name, dropped without it (the line is ambiguous)
+        for (const text of SHAPES(2)) {
+          expect(briefFiguresPaired(text, [fact.text], [fact.typed]), `${name} / ${text}`).toBe(true);
+          expect(briefFiguresPaired(text, [fact.text]), `${name} / ${text}`).toBe(false);
+        }
+      }
+    });
+
     it('matches the oracle on a grid: it keeps a sentence of the shapes exactly when the one cited receivable holds N open invoices', () => {
       let kept = 0;
       for (const name of ['Khách sạn Biển Xanh', 'Bơ (3 open invoices)', 'overdue', '']) {

@@ -164,9 +164,10 @@ export function honestShape(sentenceText: string, citedTexts: readonly string[])
 // The receivable total of #11571: "Tổng N hóa đơn mở." and "Khách có|còn tổng N hóa đơn mở." (both tone-mark spellings of "hóa"/"hoá"; the state word "mở" is required: a bare "Tổng N hóa đơn" may be read as all invoices, paid ones included, which the brief does not know) for EXACTLY ONE cited labelled fact, a customer receivable that holds N open invoices (`briefLines`:
 // "Customer receivable[ for <name>]: <totals>[; +K other currencies]; N open invoices[; ...]"). "Khách" binds to a customer receivable only (a supplier payable, an eSign line or an obligation never holds it), the sentence has no name
 // (a name prefix is the business of a later shape), and N is read from the words code wrote: the customer's name is taken out first when its typed piece is passed, and without the piece a name with a figure or a
-// separator in it is no receivable of this shape (fail closed), so no name can write the count.
+// separator in it is no receivable of this shape (fail closed), so no name can write the count. The count label must also be the LAST one: what follows it is only the parts code writes after it
+// (never another label or totals), so a name that spells totals and a label ("X: 5 VND; 3 open invoices; Y") is followed by the real label and the line is no receivable of this shape (review of #11811).
 const RECEIVABLE_TOTAL = /^(?:khách (?:có|còn) )?tổng (?<n>\d{1,4}) h(?:óa|oá) đơn mở$/u;
-const RECEIVABLE_OPEN = /^Customer receivable(?: for\s*[^:;()\d]{0,100})?: [^;]*(?:; \+\d{1,4} other currenc(?:y|ies))?; (?<n>\d{1,4}) open invoices?(?:; |$)/u;
+const RECEIVABLE_OPEN = /^Customer receivable(?: for\s*[^:;()\d]{0,100})?: [^;]*(?:; \+\d{1,4} other currenc(?:y|ies))?; (?<n>\d{1,4}) open invoices?(?:; (?:\d{1,4} overdue|overdue: [^;]*|oldest overdue due: [^;]*|last paid: [^;]*))*$/u;
 export function honestReceivableTotal(sentenceText: string, citedTexts: readonly string[], typedPieces?: ReadonlyArray<readonly string[] | undefined>): boolean {
   // The sentence first (a short text), the cited facts only for a sentence of the shape.
   // Only one closing full stop or exclamation mark, after at most one blank, as #11736 does: a question ("?", "?!") makes no claim and is no sentence of the shape.
