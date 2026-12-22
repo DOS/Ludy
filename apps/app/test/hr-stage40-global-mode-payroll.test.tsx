@@ -613,7 +613,9 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
       domHarness.setMountedRoot(root);
 
       const ruleList: HrGlobalDeductionRuleListResult = {
+        legalEntityId: LE_ID,
         currency: 'USD',
+        localizationPack: 'global',
         rules: [
           {
             id: RULE_1,
@@ -935,7 +937,7 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
       const groupedEn = {
         ...baseEn,
         bonus: '1,500',
-        allowances: [{ label: 'Commute', amount: '1,250.50', taxable: true }],
+        allowances: [{ label: 'Commute', amount: '1,250.50', type: 'other' as const, namedInContract: true }],
       };
       expect(formOk(groupedEn, 'USD', 'en')).toBe(true);
       const parsedEn = inputsOf(groupedEn, 'USD', 'en');
@@ -1124,7 +1126,9 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
         art20: {
           consecutiveFixedTermCount: 1,
           mustConvertToIndefinite: false,
-          nextFixedTermSequence: 2,
+          activeFixedTermSequence: 1,
+          nextFixedTermSequence: 2 as const,
+          recommendedContractType: 'fixed_term' as const,
           activeContractStartDate: '2026-01-01',
           activeFixedTermEndOn: '2026-12-31',
         },

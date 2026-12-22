@@ -372,6 +372,7 @@ export function TermsFields({
   const f = useFormat();
   const orgCurrency = useHrCurrency();
   const locale: Locale = useLocale() === 'vi' ? 'vi' : 'en';
+  const currencyUnitLabel = locale === 'vi' && orgCurrency === 'VND' ? 'đ' : orgCurrency;
   const [expanded, setExpanded] = useState(defaultExpanded);
   const findings = previewContractCheck(value, orgCurrency, locale);
   const errors = findings.filter((item) => item.severity === 'error');
@@ -427,7 +428,7 @@ export function TermsFields({
 
   const baseWageField = value.payBasis === 'monthly' ? (
     <div className="space-y-1">
-      <Label htmlFor={`${id}-wage`}>{t('baseWage', { currency: orgCurrency })}</Label>
+      <Label htmlFor={`${id}-wage`}>{t('baseWage', { currency: currencyUnitLabel })}</Label>
       <Input id={`${id}-wage`} value={value.baseWage} inputMode="decimal" maxLength={24} onChange={(e) => onChange({ baseWage: sanitizeHrMoneyInput(e.target.value) })} />
     </div>
   ) : null;
@@ -435,7 +436,7 @@ export function TermsFields({
   const hourlyFields = value.payBasis === 'hourly' ? (
     <>
       <div className="space-y-1">
-        <Label htmlFor={`${id}-hourly-rate`}>{t('hourlyRate', { currency: orgCurrency })}</Label>
+        <Label htmlFor={`${id}-hourly-rate`}>{t('hourlyRate', { currency: currencyUnitLabel })}</Label>
         <Input
           id={`${id}-hourly-rate`}
           value={value.hourlyRate}
@@ -476,7 +477,7 @@ export function TermsFields({
 
   const pieceRateField = value.payBasis === 'piece_rate' ? (
     <div className="space-y-1">
-      <Label htmlFor={`${id}-piece-rate`}>{t('pieceRate', { currency: orgCurrency })}</Label>
+      <Label htmlFor={`${id}-piece-rate`}>{t('pieceRate', { currency: currencyUnitLabel })}</Label>
       <Input
         id={`${id}-piece-rate`}
         value={value.pieceRate}
@@ -594,7 +595,7 @@ export function TermsFields({
             />
           </div>
           <div className="space-y-1">
-            <Label htmlFor={`${id}-probation-wage`}>{t('probationWage', { currency: orgCurrency })}</Label>
+            <Label htmlFor={`${id}-probation-wage`}>{t('probationWage', { currency: currencyUnitLabel })}</Label>
             <Input
               id={`${id}-probation-wage`}
               value={value.probationWage}
