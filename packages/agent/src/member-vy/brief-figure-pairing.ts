@@ -144,7 +144,7 @@ export function briefFiguresPaired(sentenceText: string, citedTexts: readonly st
   if (!figuresPaired(sentenceText, citedTexts)) return false;
   // An exact shape bound to ONE cited receivable (#11571): it carries its own binding to the fact and reads the count from the words code wrote, so it does not need the reading of the count labels.
   if (honestFactTotal(sentenceText, citedTexts, typedPieces, kinds)) return true;
-  if (!countLabelsAgree(sentenceText, citedTexts, typedPieces)) return false;
+  if (!countLabelsAgree(sentenceText, citedTexts, typedPieces, kinds === undefined)) return false;
   // The readings of #11388 may keep, beyond what the count-label reader of dev keeps, only the exact shapes of `honestShape`; everywhere else the verdict is also the one of dev's reader (drops only, by construction).
   return honestShape(sentenceText, citedTexts, kinds) || honestContractClause(sentenceText, citedTexts, kinds) || countLabelsAgreeBase(sentenceText, citedTexts, typedPieces);
 }
@@ -159,6 +159,14 @@ const BUILDER_KIND_OF_LABEL: ReadonlyArray<readonly [RegExp, string]> = [
   [/^eSign contract(?![\p{L}\p{N}])/u, 'sign_contract'],
   [/^Confirmed obligation(?![\p{L}\p{N}])/u, 'sign_obligation'],
 ];
+// (#11771) Whether a cited text OPENS with the words of a line `briefLines` builds ("Supplier payable for ...", "Confirmed obligation for ..."), read more broadly than `LABELLED_KINDS` reads it, because the answer is a drop: after NFKC, in
+// any case, with a lead of blanks, bullets, quotes, brackets, list numbers, hidden characters and marks skipped and any hidden character or run of blanks inside the words ignored. Only the first 160 characters are looked at (a linear scan).
+const BUILDER_OPENING_RE = /^(?:customer\s*receivable|supplier\s*payable|esign\s*contract|confirmed\s*obligation)(?![\p{L}\p{N}])/u;
+const BUILDER_OPENING_LEAD_RE = /^[\s\p{Cf}\p{Cc}\p{M}\u00a0\u2800\u115f\u1160\u3164\uffa0*>"'`()[\]{}<|#\-\u2022\u00b7\u25aa\u2023\u25e6\u201c\u201d\u2018\u2019\u2013\u2014\d.]+/u;
+function opensWithBuilderLabel(text: string): boolean {
+  const head = safeNormalize(text.slice(0, 160), 'NFKC').replace(/[\p{Cf}\p{Cc}\u2800\u115f\u1160\u3164\uffa0]/gu, ' ').toLowerCase();
+  return BUILDER_OPENING_RE.test(head.replace(BUILDER_OPENING_LEAD_RE, '').replace(/\p{M}/gu, ''));
+}
 export function builtByBriefLines(citedText: string, kind: string | undefined): boolean {
   if (kind === undefined) return false;
   const text = safeNormalize(citedText, 'NFKC').trimStart();
@@ -566,6 +574,8 @@ function figuresPaired(sentenceText: string, citedTexts: readonly string[]): boo
 // ---- the count labels (#9403): a second pass, on the facts that write labelled counts. See brief-count-labels.ts.
 interface LabelFact extends FactInfo {
   labelled: LabelledFact | null;
+  // (#11771) The line opens like a line of the builder and the caller gave neither typed pieces nor kinds (a caller that gives kinds is the brief, which gives its typed pieces): a name or a title a person typed in it could spell a label, so its counts are no proof of a label.
+  spoofable: boolean;
 }
 interface LabelFactBase extends FactInfo {
   labelled: base.LabelledFact | null;
@@ -608,13 +618,13 @@ function sureLeaders(clauseNoDays: string, clauseFigures: readonly Figure[], cla
  * Whether the counts of a sentence are the counts that the labelled facts it cites give to those labels. Only adds drops. A count in words next to a wording of the labels is read as a digit here (and only here). A clause is judged
  * against the labelled facts that hold it: the ones its leader is sure of when there is such a leader, every one of them otherwise; a fact that is not labelled does not excuse them.
  */
-function countLabelsAgree(sentenceText: string, citedTexts: readonly string[], typedPieces?: ReadonlyArray<readonly string[] | undefined>): boolean {
+function countLabelsAgree(sentenceText: string, citedTexts: readonly string[], typedPieces: ReadonlyArray<readonly string[] | undefined> | undefined, unknownCaller: boolean): boolean {
   const facts: LabelFact[] = citedTexts.map((text, index) => {
     const noDays = withoutDays(text);
     const figures = figuresIn(noDays);
-    return { noDays, days: daysIn(text), figures, figureCounts: countFigures(figures), tokens: subjectTokens(noDays), swapped: amountPairingGuard(noDays), labelled: labelledFactOfTyped(text, typedPieces?.[index], withoutDays) };
+    return { noDays, days: daysIn(text), figures, figureCounts: countFigures(figures), tokens: subjectTokens(noDays), swapped: amountPairingGuard(noDays), labelled: labelledFactOfTyped(text, typedPieces?.[index], withoutDays), spoofable: unknownCaller && typedPieces === undefined && opensWithBuilderLabel(text) };
   });
-  if (!facts.some((f) => f.labelled !== null)) return true;
+  if (!facts.some((f) => f.labelled !== null || f.spoofable)) return true;
   const parts = safeNormalize(spokenCountsAsDigits(sentenceText), 'NFKC').split(CLAUSE_SEP);
   // The TITLES a person typed in the cited facts (not a party's name): the only things a clause can quote as written (a title head and a number that begin a clause are a title quoted, #11547).
   const quotes = citedTexts.flatMap((text, k) => typedTitlesOf(text, typedPieces?.[k]));
@@ -641,10 +651,12 @@ function countLabelsAgree(sentenceText: string, citedTexts: readonly string[], t
     // A clause that the figure rules passed as written and that no fact holds now: a count in words that no fact writes.
     if (holders.length === 0) return false;
     const labelledHolders = holders.filter((h) => h.labelled !== null);
-    if (labelledHolders.length === 0) continue;
     // The noun next to a figure may stand for the count (#11539) only in a plain window, with nothing after the clause but one "." or "!" ("?" is a question, no claim; a newline, a bracket, another mark or another clause closes the window).
     const after = parts.slice(i + 1);
     const restEmpty = after.length === 0 || (after.length <= 2 && ['.', '!'].includes((after[0] ?? '').trim()) && (after[1] ?? '').trim() === '');
+    // (#11771) A count that a line of the builder holds with no typed pieces given: the line's typed parts are unknown, so what labels its counts cannot be told from a name or a title (fail closed: only ever a drop).
+    if (holders.some((h) => h.spoofable) && sentenceCountsOf(clauseNoDays, restEmpty, quotes, clause).length > 0) return false;
+    if (labelledHolders.length === 0) continue;
     // The title is compared with the clause AS WRITTEN, dates in place (`clause`), against the title as typed: a date taken out of either side would shrink the title to a shorter head and a paraphrase could read as the quote (#11547).
     const counts = sentenceCountsOf(clauseNoDays, restEmpty, quotes, clause);
     if (counts.length === 0) continue;
