@@ -234,15 +234,19 @@ function peopleCounted(tokens: readonly Token[], at: number): boolean {
 
 // What may follow the counting word of a total of people ("tổng 2 người ...") for the total to be the signers' total: nothing, or only a word of signing ("ký", "đã ký", "đều đã ký", "cùng ký"). Any other tail ("không ký", "sẽ ký",
 // "đợi", "còn chờ", "ở bên kia vẫn chưa ký") says something else of the people, and the whole clause is read, past a "còn" or a "nhưng". An allow-list, not a list of the words that must not.
-const SIGNING_TAIL = new Set(['ky', 'da', 'deu', 'cung']);
+const SIGNING_TAIL = new Set(['ký', 'kí', 'đã', 'đều', 'cùng']);
 function signingTailOnly(tokens: readonly Token[], from: number): boolean {
   let end = tokens.length;
   while (end > from && /^[,;.!?]$/u.test(tokens[end - 1]!.raw)) end -= 1;
+  if (end === from) return true;
+  let signs = false;
+  // The RAW spellings: a folded "da", "ky" or "cung" is also "dạ", "kỳ", "cũng". A tail that is not empty must hold the word "ký" itself.
   for (let k = from; k < end; k += 1) {
     const word = tokens[k]!;
-    if (word.figure || !SIGNING_TAIL.has(word.text)) return false;
+    if (word.figure || !SIGNING_TAIL.has(word.raw)) return false;
+    if (word.raw === 'ký' || word.raw === 'kí') signs = true;
   }
-  return true;
+  return signs;
 }
 
 // A word that says the people of a count have NOT signed or are still to ("chưa ký", "chờ ký", "chờ", "đang chờ", "chưa"), within a few words after the counting word: it is no wording of the list, so a count of people next to it is a
@@ -301,8 +305,8 @@ function around(tokens: readonly Token[], i: number, afterFrom: number, quantifi
   const signingOnly = [...classes].every((cls) => cls === 'signed' || cls === 'signing' || cls === 'all_signed' || cls === 'signers');
   // A count of people under a class of documents ("Hợp đồng xuất hóa đơn có tổng 2 người quá hạn") with a head noun in front is not read as a count of those documents: it is of no kind of fact (fail closed).
   if (people && !signingOnly && own.some(titleNoun)) return { classes: ['unknown'], subjects: [] };
-  // A total of people ("tổng 2 người") read as the total of the signers needs a tail of nothing or of signing words alone: any other tail is of no kind of fact (fail closed).
-  if (people && !near && signingOnly && own.some((hit) => hit.weak === true) && !signingTailOnly(tokens, afterFrom + peopleWordLength(tokens, afterFrom))) return { classes: ['unknown'], subjects: [] };
+  // A total of people ("tổng 2 người") read as the total of the signers, or a count of people whose title noun is set aside, needs a tail of nothing or of signing words alone with "ký" in it: any other tail is of no kind of fact (fail closed).
+  if (people && !near && signingOnly && (own.some((hit) => hit.weak === true) || own.some(titleNoun)) && !signingTailOnly(tokens, afterFrom + peopleWordLength(tokens, afterFrom))) return { classes: ['unknown'], subjects: [] };
   let subjects = [...new Set([...own.filter((hit) => hit.subject !== undefined && !(titleNoun(hit) && signingOnly)).map((hit) => hit.subject as Subject), ...orphanSubjects])];
   const signing = (cls: SentenceClass): boolean => cls === 'signed' || cls === 'signing' || cls === 'all_signed';
   if (quantifier && [...classes].some(signing) && ALL_BEFORE.some((words) => words.every((word, k) => tokens[i - words.length + k]?.text === word && !tokens[i - words.length + k]!.figure))) {

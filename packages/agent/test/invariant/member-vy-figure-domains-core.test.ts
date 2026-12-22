@@ -90,6 +90,17 @@ const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = 
   ['Nghĩa vụ có tổng 1 người còn lại chưa ký.', [SIGN_1_1]],
   ['Nghĩa vụ có tổng 1 người ở bên kia vẫn chưa ký.', [SIGN_1_1]],
   ['Hợp đồng nghĩa vụ giao bơ có tổng 2 người mà tới giờ vẫn chưa ký.', [SIGN_DONE]],
+  // the signing tail is matched on the raw spellings and needs "ký" itself: "đã", "dạ", "cũng", "kỳ" alone are no signing (review of #11401)
+  ['Nghĩa vụ có tổng 2 người đã.', [SIGN]],
+  ['Hợp đồng xuất hóa đơn có tổng 2 người đã.', [SIGN]],
+  ['Hóa đơn có tổng 2 người đã.', [SIGN]],
+  ['Nghĩa vụ có tổng 2 người dạ.', [SIGN]],
+  ['Nghĩa vụ có tổng 2 người cũng.', [SIGN]],
+  // a title noun set aside for a count of people, with or without "tổng" or "cả", needs the same signing-only tail
+  ['Nghĩa vụ có 2 người không ký được.', [SIGN_DONE]],
+  ['Nghĩa vụ có 2 người ký không được.', [SIGN_DONE]],
+  ['Nghĩa vụ có 2 người ký không.', [SIGN_DONE]],
+  ['Nghĩa vụ có cả 1 người không ký được.', [SIGN_1_1]],
   // "tổng" beside a signing wording is still a total of the signers
   ['Hợp đồng cung cấp bơ có tổng 2 người đã ký.', [SIGN]],
   ['Hợp đồng cung cấp bơ có tổng 2 người ký rồi.', [SIGN]],

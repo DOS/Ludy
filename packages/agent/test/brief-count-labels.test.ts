@@ -226,6 +226,11 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
     expect(briefFiguresPaired('Có tổng 2 người ký.', [SIGNED_2_OF_2])).toBe(true);
     expect(briefFiguresPaired('Có tổng 2 người cùng ký.', [SIGNED_2_OF_2])).toBe(true);
     expect(briefFiguresPaired('Hợp đồng xuất hóa đơn có tổng 2 người.', [SIGNED_2_OF_2])).toBe(true);
+    expect(briefFiguresPaired('Nghĩa vụ có cả 2 người đã ký.', [SIGNED_2_OF_2])).toBe(true);
+    expect(briefFiguresPaired('Hợp đồng xuất hóa đơn có tổng 2 người ký.', [SIGNED_2_OF_2])).toBe(true);
+    expect(briefFiguresPaired('Có tổng 2 người đã.', [SIGNED_2_OF_2])).toBe(false);
+    expect(briefFiguresPaired('Nghĩa vụ có 2 người ký không.', [SIGNED_2_OF_2])).toBe(false);
+    expect(briefFiguresPaired('Nghĩa vụ có tổng 2 người ký rồi.', [SIGNED_2_OF_2])).toBe(false);
     expect(briefFiguresPaired('Có tổng 2 người sẽ ký.', [SIGNED_2_OF_2])).toBe(false);
     expect(briefFiguresPaired('Có tổng 2 người tham gia.', [SIGNED_2_OF_2])).toBe(false);
     expect(briefFiguresPaired('Có tổng 2 người còn lại chưa ký.', [SIGNED_2_OF_2])).toBe(false);
