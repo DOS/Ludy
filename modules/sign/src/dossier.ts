@@ -68,6 +68,8 @@ interface SignDossierFileRef {
   readonly sizeBytes: number;
   readonly filename: string;
   readonly contentType: string;
+  readonly fieldLabel?: string | null | undefined;
+  readonly signerName?: string | null | undefined;
 }
 
 export interface SignDossierEnvelopeItem {
@@ -228,6 +230,8 @@ export function buildAuditDossierReadme(input: {
     '               (Open Verify PDF in Ludy with the sealed PDF + certificate.json to verify',
     '               the PDF SHA-256 matches the hash stored in certificate.json; full event',
     '               chain and certificate authenticity require checking the Ludy record).',
+    '- Watermark:   Anh CCCD/DKKD dinh kem (PNG/JPEG) duoc dong goi kem ban PDF da dong dau',
+    '               nuoc theo ma hop dong (attachments/kyc-attachments-watermarked.pdf).',
     '',
     '2. ARCHIVE FILES / DANH SACH TEP TRONG HO SO NEN',
     '-------------------------------------------------',
@@ -627,7 +631,7 @@ async function hydrateDossierEnvelopes(
     .filter((r) => !isConfidentialSourceKind(r.source_kind))
     .map((r) => r.id);
 
-  const [obligations, fields, kycChecks, childFollowups, deposits, docRows, caRows] = await Promise.all([
+  const [obligations, fields, kycChecks, childFollowups, deposits, docRows, caRows, signerRows] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_sign.envelope_obligation')
       .select([
@@ -647,6 +651,7 @@ async function hydrateDossierEnvelopes(
       .select([
         'id',
         'envelope_id',
+        'signer_id',
         'field_type',
         'field_key',
         'label',
@@ -712,7 +717,17 @@ async function hydrateDossierEnvelopes(
           .orderBy('id', 'asc')
           .execute()
       : Promise.resolve([]),
+    options.includeFiles
+      ? ctx.trx
+          .selectFrom('ludy_sign.signer')
+          .select(['id', 'name'])
+          .where('org_id', '=', ctx.orgId)
+          .where('envelope_id', 'in', envIds)
+          .execute()
+      : Promise.resolve([]),
   ]);
+
+  const signerNameById = new Map(signerRows.map((s) => [s.id, s.name]));
 
   const obligationByEnv = new Map(obligations.map((o) => [o.envelope_id, o]));
   const fieldsByEnv = new Map<string, typeof fields>();
@@ -881,6 +896,7 @@ async function hydrateDossierEnvelopes(
         entryName: string,
         kind: SignDossierFileKind,
         fallbackFilename?: string,
+        extra?: { readonly fieldLabel?: string | null; readonly signerName?: string | null },
       ): void => {
         if (!fileId || !readableIds.has(fileId)) return;
         const meta = fileMetaById.get(fileId);
@@ -896,6 +912,8 @@ async function hydrateDossierEnvelopes(
           sizeBytes: Number.isFinite(sizeBytes) && sizeBytes >= 0 ? sizeBytes : 0,
           filename: fallbackFilename || meta.filename,
           contentType: meta.content_type,
+          ...(extra?.fieldLabel !== undefined ? { fieldLabel: extra.fieldLabel } : {}),
+          ...(extra?.signerName !== undefined ? { signerName: extra.signerName } : {}),
         });
       };
 
@@ -924,7 +942,16 @@ async function hydrateDossierEnvelopes(
         if (!fld.attachment_file_id) continue;
         attachIdx += 1;
         const safeName = sanitizeZipSegment(fld.attachment_filename ?? `attachment-${attachIdx}.pdf`, `attachment-${attachIdx}`, 48);
-        pushFile(fld.attachment_file_id, `attachments/${String(attachIdx).padStart(2, '0')}-${safeName}`, 'attachment', fld.attachment_filename ?? undefined);
+        pushFile(
+          fld.attachment_file_id,
+          `attachments/${String(attachIdx).padStart(2, '0')}-${safeName}`,
+          'attachment',
+          fld.attachment_filename ?? undefined,
+          {
+            fieldLabel: fld.label ?? null,
+            signerName: signerNameById.get(fld.signer_id) ?? null,
+          },
+        );
       }
 
       if (dep) {

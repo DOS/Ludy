@@ -100,6 +100,7 @@ import {
   canManageEnvelopeLinks,
   canVoidEnvelope,
   downloadSignEnvelopeDossierZip,
+  downloadSignEnvelopeKycAuditPdf,
   downloadSignFile,
   downloadSignPdfBytes,
   fetchUserScopeForSession,
@@ -2744,6 +2745,17 @@ export function SignEnvelopeDetailPage() {
     }
   };
 
+  const handleDownloadWatermarkedKycPdf = async () => {
+    if (!envelope) return;
+    try {
+      const blob = await downloadSignEnvelopeKycAuditPdf(envelope.id, undefined, slug || undefined);
+      triggerDownload(blob, `${envelope.certificateCode ?? envelope.id}-kyc-watermarked.pdf`);
+      toast(t('kyc.downloadWatermarkedPdfToast'));
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+    }
+  };
+
   const copyDigest = async (value: string) => {
     if (await copyTextToClipboard(value)) {
       toast(t('evidence.copiedToast'));
@@ -4692,7 +4704,9 @@ export function SignEnvelopeDetailPage() {
                 <EnvelopeKycCard
                   envelopeId={envelope.id}
                   hasUploadedAttachments={hasUploadedAttachments}
+                  sourceKind={envelope.sourceKind}
                   onDownloadAttachment={(fileId, filename) => handleDownload(fileId, filename)}
+                  onDownloadWatermarkedKycPdf={handleDownloadWatermarkedKycPdf}
                 />
               </DetailSidebarSection>
             </div>

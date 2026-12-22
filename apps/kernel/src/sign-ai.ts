@@ -1770,7 +1770,12 @@ export async function proposeEnvelopeKycCheck(
     }
   };
 
-  if (!ai.reader?.checkKycAttachment || source.aiStopped) {
+  if (
+    !ai.reader?.checkKycAttachment ||
+    source.aiStopped ||
+    source.sourceKind === 'hr_contract' ||
+    source.sourceKind === 'meeting_minutes'
+  ) {
     return kycOutcome('off', await safeExisting());
   }
   if (!source.sha256Verified) {
@@ -1878,7 +1883,11 @@ export async function proposeEnvelopeKycCheck(
     const expectedEntityName =
       params.expectedEntityName !== undefined
         ? params.expectedEntityName
-        : source.obligationCounterpartyName;
+        : (source.contractCompanyName ?? source.obligationCounterpartyName);
+    const expectedTaxCode =
+      params.expectedTaxCode !== undefined
+        ? params.expectedTaxCode
+        : source.contractTaxCode;
     const expectedSignerName = params.expectedSignerName?.trim() ? params.expectedSignerName.trim() : source.signerName;
 
     const kycResult = await runScoped(() =>
@@ -1888,7 +1897,7 @@ export async function proposeEnvelopeKycCheck(
         signerName: expectedSignerName,
         signerRoleLabel: source.signerRoleLabel,
         expectedEntityName: expectedEntityName ?? null,
-        expectedTaxCode: params.expectedTaxCode ?? null,
+        expectedTaxCode: expectedTaxCode ?? null,
         pageCount: maxPage,
         pages: extractedPages,
         ...(visionImage ? { image: visionImage } : {}),

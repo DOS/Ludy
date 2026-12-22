@@ -28,7 +28,9 @@ import { ErrorText } from '../ui.tsx';
 export interface EnvelopeKycCardProps {
   envelopeId: string;
   hasUploadedAttachments: boolean;
+  sourceKind?: string | null | undefined;
   onDownloadAttachment: (fileId: string, filename: string) => Promise<void> | void;
+  onDownloadWatermarkedKycPdf?: (() => Promise<void> | void) | undefined;
 }
 
 type AiNoticeKey =
@@ -59,10 +61,17 @@ interface KycSlotRowProps {
   envelopeId: string;
   slot: SignKycAttachmentSlotContract;
   canWrite: boolean;
+  confidentialAiExcluded: boolean;
   onDownloadAttachment: (fileId: string, filename: string) => Promise<void> | void;
 }
 
-function KycSlotRow({ envelopeId, slot, canWrite, onDownloadAttachment }: KycSlotRowProps) {
+function KycSlotRow({
+  envelopeId,
+  slot,
+  canWrite,
+  confidentialAiExcluded,
+  onDownloadAttachment,
+}: KycSlotRowProps) {
   const t = useTranslations('sign');
   const f = useFormat();
   const check = slot.check;
@@ -339,27 +348,29 @@ function KycSlotRow({ envelopeId, slot, canWrite, onDownloadAttachment }: KycSlo
                 ? t('kyc.runningDeterministic')
                 : t('kyc.runDeterministicButton')}
             </Button>
-            <AiActionButton
-              aiModule="sign"
-              type="button"
-              size="sm"
-              variant="outline"
-              className="gap-1.5 max-md:min-h-11"
-              loading={analyzeVyMutation.isPending}
-              onClick={() => analyzeVyMutation.mutate()}
-              data-testid={`sign-kyc-analyze-vy-${slot.fieldId}`}
-            >
-              <span>
-                {analyzeVyMutation.isPending
-                  ? t('kyc.analyzingVy')
-                  : isImage
-                    ? t('kyc.analyzeVyImageButton')
-                    : t('kyc.analyzeVyButton')}
-              </span>
-              <Badge variant="outline" className="px-1.5 py-0 text-xs">
-                {t('kyc.proposalBadge')}
-              </Badge>
-            </AiActionButton>
+            {!confidentialAiExcluded ? (
+              <AiActionButton
+                aiModule="sign"
+                type="button"
+                size="sm"
+                variant="outline"
+                className="gap-1.5 max-md:min-h-11"
+                loading={analyzeVyMutation.isPending}
+                onClick={() => analyzeVyMutation.mutate()}
+                data-testid={`sign-kyc-analyze-vy-${slot.fieldId}`}
+              >
+                <span>
+                  {analyzeVyMutation.isPending
+                    ? t('kyc.analyzingVy')
+                    : isImage
+                      ? t('kyc.analyzeVyImageButton')
+                      : t('kyc.analyzeVyButton')}
+                </span>
+                <Badge variant="outline" className="px-1.5 py-0 text-xs">
+                  {t('kyc.proposalBadge')}
+                </Badge>
+              </AiActionButton>
+            ) : null}
           </>
         ) : null}
         <Button
@@ -609,9 +620,13 @@ export function kycRefetchIntervalMs(
 export function EnvelopeKycCard({
   envelopeId,
   hasUploadedAttachments,
+  sourceKind,
   onDownloadAttachment,
+  onDownloadWatermarkedKycPdf,
 }: EnvelopeKycCardProps) {
   const t = useTranslations('sign');
+  const confidentialAiExcluded = sourceKind === 'hr_contract' || sourceKind === 'meeting_minutes';
+  const [downloadingWatermarked, setDownloadingWatermarked] = useState(false);
 
   const kycQuery = useQuery({
     queryKey: ['sign', 'kyc', envelopeId],
@@ -637,12 +652,44 @@ export function EnvelopeKycCard({
 
   const items = kycQuery.data?.items ?? [];
   if (items.length === 0) return null;
+  const hasImageAttachments = items.some(
+    (slot) => slot.contentType === 'image/png' || slot.contentType === 'image/jpeg',
+  );
 
   return (
     <Card data-testid="sign-kyc-card">
-      <CardHeader className="space-y-1 pb-2">
-        <CardTitle className="text-sm">{t('kyc.cardTitle')}</CardTitle>
-        <p className="text-xs text-muted-foreground">{t('kyc.cardHint')}</p>
+      <CardHeader className="space-y-1.5 pb-2">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="space-y-1">
+            <CardTitle className="text-sm">{t('kyc.cardTitle')}</CardTitle>
+            <p className="text-xs text-muted-foreground">{t('kyc.cardHint')}</p>
+          </div>
+          {hasImageAttachments && onDownloadWatermarkedKycPdf ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="shrink-0 max-md:min-h-11"
+              loading={downloadingWatermarked}
+              onClick={async () => {
+                setDownloadingWatermarked(true);
+                try {
+                  await onDownloadWatermarkedKycPdf();
+                } finally {
+                  setDownloadingWatermarked(false);
+                }
+              }}
+              data-testid="sign-kyc-download-watermarked-pdf"
+            >
+              {t('kyc.downloadWatermarkedPdfButton')}
+            </Button>
+          ) : null}
+        </div>
+        {confidentialAiExcluded ? (
+          <p className="text-xs text-muted-foreground" data-testid="sign-kyc-confidential-ai-note">
+            {t('kyc.confidentialAiExcludedNote')}
+          </p>
+        ) : null}
       </CardHeader>
       <CardContent className="space-y-3">
         {items.map((slot) => (
@@ -651,6 +698,7 @@ export function EnvelopeKycCard({
             envelopeId={envelopeId}
             slot={slot}
             canWrite={Boolean(kycQuery.data?.canWrite)}
+            confidentialAiExcluded={confidentialAiExcluded}
             onDownloadAttachment={onDownloadAttachment}
           />
         ))}
