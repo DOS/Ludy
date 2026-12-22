@@ -199,7 +199,7 @@ describe('pure helpers', () => {
   });
 
   it('saves composed text without invisible characters, keeps the line breaks, and counts the limit on what is sent', () => {
-    const typed = `${'Hợp đồng'.normalize('NFD')}\u202e\u2066\u0007\u2800\u3164\u034f\uffa0\u{e0041}\ud800\nDòng 2`;
+    const typed = `${'Hợp đồng'.normalize('NFD')}\u202e\u2066\u0007\u2800\u3164\u034f\uffa0\u{e0002}\u{e0041}\ud800\nDòng 2`;
     expect(notesSaveInput('m1', typed, null).body).toBe('Hợp đồng\nDòng 2');
     expect(notesSaveInput('m1', '\u200b\u3164\u2800', null).body).toBe('');
     expect(withinNotesLimit(`${'a'.repeat(6000)}\u202e\u2800`)).toBe(true);
@@ -238,6 +238,7 @@ describe('an org switch', () => {
 
   it('drops the answer of an expansion when the cache was cleared for another org meanwhile', async () => {
     seedNotes('Saved', true);
+    mocks.client.setQueryData(PREVIEW_KEY, previewOf([{ own: false, text: 'From the org left', seconds: 1 }]));
     const pending = deferred<Summarized>();
     mocks.handlers['meetings.results.enhance'] = () => pending.promise;
     const { container } = await mount(<MeetingNotes meetingId={MEETING} />);

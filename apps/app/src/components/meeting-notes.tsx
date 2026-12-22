@@ -34,6 +34,9 @@ const NOTES_MAX = NOTES_BODY_MAX;
 // The last second a time in the notes can point at: 24 hours.
 const SEEK_SECONDS_MAX = 86_400;
 const ERROR_CHAIN_MAX = 5;
+// The whole block of tag characters, the unassigned ones included, as the server strips it.
+const TAG_CHARS = /[\u{E0000}-\u{E007F}]/gu;
+const cleanNoteText = (value: string): string => cleanTranscriptText(value.replace(TAG_CHARS, ''));
 
 type CopyFeedbackState = 'idle' | 'copied' | 'failed';
 type CopySummaryVars = { meetingId: string; runId: string; seq: number; scope: string };
@@ -128,7 +131,7 @@ function renderNoteLine(line: string, onSeek: ((second: number) => void) | undef
  * instead of being overwritten by the older text (#5786).
  */
 export function notesSaveInput(meetingId: string, text: string, loadedAt: string | null) {
-  return { meetingId, body: cleanTranscriptText(text), basedOn: loadedAt };
+  return { meetingId, body: cleanNoteText(text), basedOn: loadedAt };
 }
 
 /** A draft keeps the stamp of the notes it started from: a refetch that brings newer notes under an open draft must not move it, or the save would pass with the older text over the newer notes. */
@@ -138,7 +141,7 @@ export function draftAfterSave(draft: NotesDraft | null, sent: string, savedAt: 
   return draft !== null && draft.text !== sent ? { text: draft.text, basedOn: savedAt } : null;
 }
 /** The box limit is in code points like the server's; `maxLength` (UTF-16 units) is only the outer bound, twice the limit, since an astral character is two units. What counts is the text a save sends. */
-export const withinNotesLimit = (text: string): boolean => Array.from(cleanTranscriptText(text)).length <= NOTES_MAX;
+export const withinNotesLimit = (text: string): boolean => Array.from(cleanNoteText(text)).length <= NOTES_MAX;
 export function editNotes(draft: NotesDraft | null, text: string, loadedAt: string | null): NotesDraft {
   return { text, basedOn: draft ? draft.basedOn : loadedAt };
 }
@@ -231,7 +234,7 @@ export function NotesPreviewPanel({
     ...section,
     lines: section.lines.map((line) => ({
       ...line,
-      text: typeof line.text === 'string' ? cleanTranscriptText(line.text).replace(/\s+/gu, ' ') : '',
+      text: typeof line.text === 'string' ? cleanNoteText(line.text).replace(/\s+/gu, ' ') : '',
       seconds: isSeekSecond(line.seconds) ? line.seconds : null,
     })),
   }));
@@ -443,8 +446,8 @@ export function MeetingNotes({
   const activeDraft = draftState?.scope === scope ? draftState.draft : null;
   const saved = notes.data?.body ?? '';
   const text = activeDraft?.text ?? saved;
-  const cleanText = cleanTranscriptText(text);
-  const dirty = activeDraft !== null && cleanText !== cleanTranscriptText(saved);
+  const cleanText = cleanNoteText(text);
+  const dirty = activeDraft !== null && cleanText !== cleanNoteText(saved);
   const budget = getNotesCharBudget(cleanText, NOTES_MAX);
 
   const enhance = useMutation({
@@ -471,7 +474,7 @@ export function MeetingNotes({
       const input = { meetingId: vars.meetingId };
       queryClient.setQueryData(orpc.meetings.results.notesGet.queryKey({ input }), {
         meetingId: vars.meetingId,
-        body: done.saved ? cleanTranscriptText(vars.text) : '',
+        body: done.saved ? cleanNoteText(vars.text) : '',
         updatedAt: done.updatedAt,
       });
       if (mountedRef.current && latestScopeRef.current === vars.scope && saveSeqRef.current === vars.seq) {
