@@ -308,14 +308,16 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
       mountedRef.current = false;
       speechSessionRef.current?.dispose();
       speechSessionRef.current = null;
+      onResetVoiceAiRef.current?.();
     };
   }, []);
 
-  // Apply structured @Vy result (ONLY when source === 'ai'; deterministic fallback preserves edits).
+  // Apply structured @Vy result (ONLY when source === 'ai' and target is not 'note';
+  // server voiceCapture.structure has no note target and strips dates/contacts).
   useEffect(() => {
     if (!voiceAiResult || voiceAiResult === lastAppliedAiRef.current) return;
     lastAppliedAiRef.current = voiceAiResult;
-    if (voiceAiResult.source !== 'ai') return;
+    if (voiceAiResult.source !== 'ai' || voiceTarget === 'note') return;
 
     const draft = voiceAiResult.draft;
     const dirty = dirtyFieldsRef.current;
@@ -592,7 +594,9 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
     // Preserve manual edits (dirty fields) and fill only untouched fields synchronously.
     const resolved = applyOfflineParse(trimmed);
 
-    if (isOfflineOrReadOnly || !onStructureVoice) {
+    // Server @Vy voiceCapture.structure only targets tasks/to-dos and strips dates/contacts;
+    // keep private notes strictly on the local parser so dictated text is never lost.
+    if (resolved.target === 'note' || isOfflineOrReadOnly || !onStructureVoice) {
       setOfflineParsedNotice(true);
       return;
     }
@@ -666,6 +670,10 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
       speechSessionRef.current?.stop();
     }
 
+    const pendingStep = newStepText.trim();
+    const effectiveChecklist =
+      pendingStep.length > 0 ? [...voiceChecklist, pendingStep] : voiceChecklist;
+
     if (voiceTarget === 'project_task') {
       if (isOfflineOrReadOnly) {
         setVoiceValidationError(t('teamwork.voice.feedback.projectTaskOffline'));
@@ -682,7 +690,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
           projectPriority: voiceProjectPriority,
           projectId: voiceProjectId || null,
           listId: null,
-          checklist: voiceChecklist,
+          checklist: effectiveChecklist,
         },
         { requireProjectSelection: true },
       );
@@ -706,7 +714,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
       !isOfflineOrReadOnly &&
       Boolean(onSubmitVoiceOnlineTodo) &&
       (voiceListId.trim().length > 0 ||
-        voiceChecklist.some((s) => s.trim().length > 0) ||
+        effectiveChecklist.some((s) => s.trim().length > 0) ||
         (voiceDueOn.trim().length > 0 && voiceDueTime !== null));
 
     const validated = validateVoiceCaptureDraft(
@@ -720,7 +728,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
         projectPriority: voiceProjectPriority,
         projectId: null,
         listId: voiceTarget === 'todo' ? voiceListId || null : null,
-        checklist: voiceChecklist,
+        checklist: effectiveChecklist,
       },
       {
         checkCombinedBody: !willUseOnlineTodo,

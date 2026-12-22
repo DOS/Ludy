@@ -668,8 +668,11 @@ function parseDueDateAndTime(
       timeHadExplicitPeriod = period.length > 0;
       if (period === 'trua') {
         if (hour >= 1 && hour <= 2) hour += 12;
-      } else if (period === 'pm' || period === 'chieu' || period === 'toi') {
+      } else if (period === 'pm' || period === 'chieu') {
         if (hour >= 1 && hour < 12) hour += 12;
+      } else if (period === 'toi') {
+        if (hour === 12) hour = 0;
+        else if (hour >= 1 && hour < 12) hour += 12;
       } else if (period === 'dem') {
         if (hour === 12) hour = 0;
         else if (hour >= 6 && hour <= 11) hour += 12;
@@ -780,70 +783,86 @@ function parseDueDateAndTime(
     const mm = parts[1] ?? '00';
     if (Number.isNaN(hh)) return;
     if (datePeriod === 'trua' && hh >= 1 && hh <= 2) hh += 12;
-    else if ((datePeriod === 'chieu' || datePeriod === 'toi') && hh >= 1 && hh < 12) hh += 12;
-    else if (datePeriod === 'sang' && hh === 12) hh = 0;
+    else if (datePeriod === 'chieu' && hh >= 1 && hh < 12) hh += 12;
+    else if (datePeriod === 'toi') {
+      if (hh === 12) hh = 0;
+      else if (hh >= 1 && hh < 12) hh += 12;
+    } else if (datePeriod === 'sang' && hh === 12) hh = 0;
     dueTime = `${String(hh).padStart(2, '0')}:${mm}`;
   };
 
   const dayRelativeMatchers: ReadonlyArray<{
     re: RegExp;
+    accentedAllowRe: RegExp;
     resolve: () => string;
     datePeriod?: 'sang' | 'trua' | 'chieu' | 'toi';
   }> = [
     {
-      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:day after tomorrow|ngay kia|ngay mot)(?=$|[\s,.;!?])/,
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:day after tomorrow|ngay kia|ngay mot)(?=$|[\s,.;!?])/g,
+      accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:day after tomorrow|ngày kia|ngày mốt)$/i,
       resolve: () => addLocalDays(todayIso, 2),
     },
     {
-      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:chieu hom nay|chieu nay)(?=$|[\s,.;!?])/,
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:chieu hom nay|chieu nay)(?=$|[\s,.;!?])/g,
+      accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:chiều hôm nay|chiều nay)$/i,
       resolve: () => todayIso,
       datePeriod: 'chieu',
     },
     {
-      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:toi hom nay|toi nay)(?=$|[\s,.;!?])/,
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:toi hom nay|toi nay)(?=$|[\s,.;!?])/g,
+      accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:tối hôm nay|tối nay)$/i,
       resolve: () => todayIso,
       datePeriod: 'toi',
     },
     {
-      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:trua hom nay|trua nay)(?=$|[\s,.;!?])/,
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:trua hom nay|trua nay)(?=$|[\s,.;!?])/g,
+      accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:trưa hôm nay|trưa nay)$/i,
       resolve: () => todayIso,
       datePeriod: 'trua',
     },
     {
-      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:sang hom nay|sang nay)(?=$|[\s,.;!?])/,
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:sang hom nay|sang nay)(?=$|[\s,.;!?])/g,
+      accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:sáng hôm nay|sáng nay)$/i,
       resolve: () => todayIso,
       datePeriod: 'sang',
     },
     {
-      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:hom nay|today)(?=$|[\s,.;!?])/,
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:hom nay|today)(?=$|[\s,.;!?])/g,
+      accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:hôm nay|today)$/i,
       resolve: () => todayIso,
     },
     {
-      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:chieu mai|chieu ngay mai)(?=$|[\s,.;!?])/,
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:chieu mai|chieu ngay mai)(?=$|[\s,.;!?])/g,
+      accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:chiều mai|chiều ngày mai)$/i,
       resolve: () => addLocalDays(todayIso, 1),
       datePeriod: 'chieu',
     },
     {
-      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:toi mai|toi ngay mai)(?=$|[\s,.;!?])/,
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:toi mai|toi ngay mai)(?=$|[\s,.;!?])/g,
+      accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:tối mai|tối ngày mai)$/i,
       resolve: () => addLocalDays(todayIso, 1),
       datePeriod: 'toi',
     },
     {
-      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:trua mai|trua ngay mai)(?=$|[\s,.;!?])/,
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:trua mai|trua ngay mai)(?=$|[\s,.;!?])/g,
+      accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:trưa mai|trưa ngày mai)$/i,
       resolve: () => addLocalDays(todayIso, 1),
       datePeriod: 'trua',
     },
     {
-      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:sang mai|sang ngay mai)(?=$|[\s,.;!?])/,
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:sang mai|sang ngay mai)(?=$|[\s,.;!?])/g,
+      accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:sáng mai|sáng ngày mai)$/i,
       resolve: () => addLocalDays(todayIso, 1),
       datePeriod: 'sang',
     },
     {
-      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:ngay mai|tomorrow)(?=$|[\s,.;!?])/,
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:ngay mai|tomorrow)(?=$|[\s,.;!?])/g,
+      accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:ngày mai|tomorrow)$/i,
       resolve: () => addLocalDays(todayIso, 1),
     },
     {
-      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:cuoi tuan sau|cuoi tuan toi|next weekend)(?=$|[\s,.;!?])/,
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:cuoi tuan sau|cuoi tuan toi|next weekend)(?=$|[\s,.;!?])/g,
+      accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:cuối tuần sau|cuối tuần tới|next weekend)$/i,
       resolve: () => {
         const dow = dayOfWeekUtc(todayIso);
         const daysToNextSat = dow === 6 ? 7 : dow === 0 ? 6 : 6 - dow + 7;
@@ -851,7 +870,8 @@ function parseDueDateAndTime(
       },
     },
     {
-      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:cuoi tuan|this weekend|weekend)(?=$|[\s,.;!?])/,
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:cuoi tuan|this weekend|weekend)(?=$|[\s,.;!?])/g,
+      accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:cuối tuần|this weekend|weekend)$/i,
       resolve: () => {
         const dow = dayOfWeekUtc(todayIso);
         if (dow === 6) return addLocalDays(todayIso, 1);
@@ -860,20 +880,25 @@ function parseDueDateAndTime(
       },
     },
   ];
+  const dateTextHasDiacritics = hasNonAsciiChar(workingAfterTime);
   for (const item of dayRelativeMatchers) {
-    const m = item.re.exec(folded);
-    if (!m) continue;
-    const offset = m[0].startsWith(' ') || m[0].startsWith(',') ? 1 : 0;
-    const spanStart = m.index + offset;
-    const spanEnd = m.index + m[0].length;
-    const origSpan = sliceOriginalByFoldedSpan(workingAfterTime, map, spanStart, spanEnd);
-    // Reject diacritic mismatches like "khuyến mãi" matching "mai" or "tôi" matching "tối"
-    if (hasNonAsciiChar(origSpan) && (/mãi|mái|mại/i.test(origSpan) || /\btôi\b/i.test(origSpan))) {
-      continue;
-    }
-    if (tryApplyDate(item.resolve(), spanStart, spanEnd)) {
-      applyDatePeriodToDueTime(item.datePeriod ?? null);
-      return { dueOn, dueTime, cleanedText: working };
+    item.re.lastIndex = 0;
+    let m = item.re.exec(folded);
+    while (m) {
+      const offset = m[0].startsWith(' ') || m[0].startsWith(',') ? 1 : 0;
+      const spanStart = m.index + offset;
+      const spanEnd = m.index + m[0].length;
+      const origSpan = sliceOriginalByFoldedSpan(workingAfterTime, map, spanStart, spanEnd).trim();
+      // Strict accented allowlist: rejects "tới nay", "ngày một", "khuyến mãi", "tôi mai", etc.
+      if ((hasNonAsciiChar(origSpan) || dateTextHasDiacritics) && !item.accentedAllowRe.test(origSpan)) {
+        m = item.re.exec(folded);
+        continue;
+      }
+      if (tryApplyDate(item.resolve(), spanStart, spanEnd)) {
+        applyDatePeriodToDueTime(item.datePeriod ?? null);
+        return { dueOn, dueTime, cleanedText: working };
+      }
+      m = item.re.exec(folded);
     }
   }
 
@@ -1045,22 +1070,28 @@ function parseDueDateAndTime(
   return { dueOn: null, dueTime: null, cleanedText: working };
 }
 
-function parsePriority(text: string): {
+function parsePriority(
+  text: string,
+  locale: 'vi' | 'en' = 'vi',
+): {
   todoPriority: CachedTodoPriority;
   projectPriority: VoiceCaptureProjectPriority;
   hasExplicitPriority: boolean;
   cleanedText: string;
 } {
   const { folded, map } = foldWithIndexMap(text);
+  const textHasDiacritics = hasNonAsciiChar(text);
   const rules: ReadonlyArray<{
     re: RegExp;
-    accentedAllowRe?: RegExp;
+    accentedAllowRe: RegExp;
+    enAllowRe?: RegExp;
     todoPriority: CachedTodoPriority;
     projectPriority: VoiceCaptureProjectPriority;
   }> = [
     {
       re: /(?:^|[\s,([!])(?:p1|uu tien cao nhat|khan cap|khan|gap|urgent|asap)(?=$|[\s,.)\]!?:;])/g,
       accentedAllowRe: /^(?:p1|ưu tiên cao nhất|khẩn cấp|khẩn|gấp|urgent|asap)$/i,
+      enAllowRe: /^(?:p1|urgent|asap|ưu tiên cao nhất|khẩn cấp|khẩn|gấp)$/i,
       todoPriority: 1,
       projectPriority: 'urgent',
     },
@@ -1071,8 +1102,9 @@ function parsePriority(text: string): {
       projectPriority: 'high',
     },
     {
-      re: /(?:^|[\s,([!])(?:p3|uu tien vua|trung binh|medium priority|priority medium)(?=$|[\s,.)\]!?:;])/g,
-      accentedAllowRe: /^(?:p3|ưu tiên vừa|trung bình|medium priority|priority medium)$/i,
+      re: /(?:^|[\s,([!])(?:p3|uu tien trung binh|muc trung binh|uu tien vua|medium priority|priority medium)(?=$|[\s,.)\]!?:;])/g,
+      accentedAllowRe:
+        /^(?:p3|ưu tiên trung bình|mức trung bình|ưu tiên vừa|medium priority|priority medium)$/i,
       todoPriority: 3,
       projectPriority: 'medium',
     },
@@ -1093,9 +1125,13 @@ function parsePriority(text: string): {
       const spanStart = m.index + offset;
       const spanEnd = m.index + m[0].length;
       const origSpan = sliceOriginalByFoldedSpan(text, map, spanStart, spanEnd).trim();
-      // When original token contains Vietnamese diacritics, verify exact accented word
-      // so "Gặp khách hàng A gấp" skips "Gặp" and still matches the later "gấp".
-      if (hasNonAsciiChar(origSpan) && rule.accentedAllowRe && !rule.accentedAllowRe.test(origSpan)) {
+      // Reject English "gap" when locale === 'en', and reject unaccented "khan"/"gap" inside
+      // diacritic-bearing Vietnamese ("hàng khan hiếm", "Gặp khách hàng A").
+      if (locale === 'en' && rule.enAllowRe && !rule.enAllowRe.test(origSpan)) {
+        m = rule.re.exec(folded);
+        continue;
+      }
+      if ((hasNonAsciiChar(origSpan) || textHasDiacritics) && !rule.accentedAllowRe.test(origSpan)) {
         m = rule.re.exec(folded);
         continue;
       }
@@ -1280,7 +1316,7 @@ export function parseVoiceCaptureTranscript(
         hasExplicitPriority: false,
         cleanedText: working,
       }
-    : parsePriority(working);
+    : parsePriority(working, options.locale ?? 'vi');
   working = priorityResult.cleanedText;
 
   // 4. Extract due date and optional time (skipped for notes so dictated dates/times are never stripped)

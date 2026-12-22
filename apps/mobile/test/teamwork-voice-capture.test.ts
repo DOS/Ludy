@@ -434,6 +434,50 @@ describe('offline VI/EN voice capture heuristic parser (Wave 37B Slice 1, #11748
     expect(overflowed.description).toContain('Bước kiểm tra số 21');
     expect(overflowed.description).toContain('Bước kiểm tra số 23');
 
+    // Accented allowlist guards for relative dates & priority false positives
+    const toiNay = parseVoiceCaptureTranscript('Tổng hợp công nợ từ đầu năm tới nay', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(toiNay.dueOn).toBeNull();
+    expect(toiNay.title).toBe('Tổng hợp công nợ từ đầu năm tới nay');
+
+    const ngayMotLan = parseVoiceCaptureTranscript('Kiểm kho ngày một lần', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(ngayMotLan.dueOn).toBeNull();
+    expect(ngayMotLan.title).toBe('Kiểm kho ngày một lần');
+
+    const khanHiem = parseVoiceCaptureTranscript('Kiểm tra hàng khan hiếm', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(khanHiem.todoPriority).toBe(4);
+    expect(khanHiem.title).toBe('Kiểm tra hàng khan hiếm');
+
+    const fixGapEn = parseVoiceCaptureTranscript('Fix gap in report', {
+      todayIso: TODAY_ISO,
+      locale: 'en',
+    });
+    expect(fixGapEn.todoPriority).toBe(4);
+    expect(fixGapEn.title).toBe('Fix gap in report');
+
+    const luongTrungBinh = parseVoiceCaptureTranscript('Tính lương trung bình tháng 12', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(luongTrungBinh.todoPriority).toBe(4);
+    expect(luongTrungBinh.title).toBe('Tính lương trung bình tháng 12');
+
+    // "12h tối mai" resolves to 00:00 (midnight), not 12:00 noon
+    const midnightToi = parseVoiceCaptureTranscript('Khóa sổ 12h tối mai', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(midnightToi.dueOn).toBe('2026-12-23');
+    expect(midnightToi.dueTime).toBe('00:00');
+
     // Long single-line note (>200 chars) preserves full dictation text in description without silent loss
     const longNoteBody = Array.from({ length: 40 }, (_, i) => `Chi tiết mục ${i + 1} cho kế hoạch quý tới`).join(' ');
     const longNote = parseVoiceCaptureTranscript(`Ghi chú: ${longNoteBody}`, {
@@ -887,10 +931,12 @@ describe('Hermes safety, SPDX, zero auto-spend, >=48px a11y, and VI/EN i18n pari
       expect(src).not.toMatch(/Hỏi\s+(Ly|Uy|Dy|My|Ty)/i);
     }
 
-    // Zero auto-spend: onStructureVoice is only invoked inside explicit handleStructureTap
+    // Zero auto-spend & note protection: onStructureVoice is only invoked inside explicit handleStructureTap
     const structureCalls = sheetSource.match(/onStructureVoice\(/g) ?? [];
     expect(structureCalls).toHaveLength(1);
     expect(sheetSource).toContain('handleStructureTap');
+    expect(sheetSource).toContain("if (voiceAiResult.source !== 'ai' || voiceTarget === 'note') return;");
+    expect(sheetSource).toContain("resolved.target === 'note' || isOfflineOrReadOnly || !onStructureVoice");
     expect(sheetSource).toContain('cleanDraft.dueTime !== null');
     expect(sheetSource).toContain("editable={!submitting && speechState !== 'listening'}");
     expect(sheetSource).toContain('ChoiceChip');
