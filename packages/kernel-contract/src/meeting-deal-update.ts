@@ -95,10 +95,16 @@ export const zDealUpdateAnswer = z.strictObject({
 });
 export type DealUpdateAnswer = z.infer<typeof zDealUpdateAnswer>;
 
+// Confirm input accepts shape-only YYYY-MM-DD on dueOn so meetings.deal_update.confirm can return the localized DEAL_UPDATE_DATE_INVALID error after isValidCalendarDay rejects impossible dates, while still bounding text length.
+const zDealUpdateConfirmNextStep = z.strictObject({
+  text: z.string().max(DEAL_UPDATE_STEP_MAX * 4),
+  dueOn: z.string().regex(ISO_DAY_RE).nullable(),
+});
+
 export const zDealUpdateConfirm = zMeetingRef.extend({
   dealId: zId,
   minutesKey: z.string().min(1).max(80).refine(isValidMinutesKey, { message: 'Invalid minutes key' }),
-  nextStep: zDealUpdateNextStep.nullable(),
+  nextStep: zDealUpdateConfirmNextStep.nullable(),
   note: z.string().max(DEAL_UPDATE_NOTE_MAX * 4).nullable(),
   // The recorder's tick that the next step and the note will be read by the whole organization although the meeting is for attendees only. Needed only then (#6109); the server decides, not the card.
   orgVisibleAck: z.boolean().optional(),
