@@ -123,9 +123,23 @@ describe('meeting grounding checks', () => {
     // the sentence's side only, and no other number is tied
     expect(numberWordsGrounded('Chi hai tỉ cho thiết bị.', 'Chi ba tỷ cho thiết bị.')).toBe(false);
   });
-  // The reverse, an honest sentence "hai tỷ" for a cited "hai tỉ cho thiết bị", stays dropped as before: reading the cited side the same way would let a cited "thứ năm tỉ giá" ground "năm tỷ" (a must-drop row of the
-  // invariant). Not asserted as wanted behaviour: tracked in #11396.
-  it.todo('keeps "Chi hai tỷ cho thiết bị." for a cited "Chi hai tỉ cho thiết bị." without grounding "năm tỷ" by a cited "thứ năm tỉ giá" #11396');
+  // The reverse (#11396): an honest sentence "hai tỷ" for a cited "hai tỉ cho thiết bị" is kept: a cited "tỉ" before a function word (a preposition, a conjunction, a particle) is "tỷ". The cited side reads only that whitelist, so a
+  // cited "thứ năm tỉ giá" is still no "năm tỷ" (the must-drop rows of the invariant).
+  it('keeps "hai tỷ" for a cited "hai tỉ" before a function word, and nothing for "tỉ" before another word (#11396)', () => {
+    expect(numberWordsGrounded('Chi hai tỷ cho thiết bị.', 'Chi hai tỉ cho thiết bị.')).toBe(true);
+    expect(numberWordsGrounded('Cần hai tỷ để mua máy.', 'Cần hai tỉ để mua máy.')).toBe(true);
+    expect(numberWordsGrounded('Ngân sách ba mươi tỷ.', 'Ngân sách ba mươi tỉ của năm nay.')).toBe(true);
+    expect(numberWordsGrounded('Chi hai tỷ cho thiết bị.', 'Chi hai tỉ vào thiết bị.')).toBe(true);
+    // a digit and "tỉ rưỡi" copied as it stands is still kept (the cited text is read as written as well as with the function-word rule)
+    expect(numberWordsGrounded('Doanh thu 5 tỉ rưỡi.', 'Doanh thu 5 tỉ rưỡi.')).toBe(true);
+    expect(numberWordsGrounded('Doanh thu 2 tỉ rưỡi đồng.', 'Doanh thu 2 tỉ rưỡi đồng.')).toBe(true);
+    // other numbers, and "tỉ" in front of a word that starts a ratio compound, are not tied
+    expect(numberWordsGrounded('Chi ba tỷ cho thiết bị.', 'Chi hai tỉ cho thiết bị.')).toBe(false);
+    expect(numberWordsGrounded('Doanh thu năm tỷ.', 'Thứ năm tỉ giá tăng mạnh.')).toBe(false);
+    expect(numberWordsGrounded('Doanh thu năm tỷ.', 'Thứ năm tỉ lệ chốt đơn tăng.')).toBe(false);
+    expect(numberWordsGrounded('Doanh thu hai tỷ.', 'Thứ hai tỉ trọng hàng nhập tăng.')).toBe(false);
+    expect(numberWordsGrounded('Doanh thu 5 tỷ.', 'Ngày 5 tỉ giá tăng.')).toBe(false);
+  });
 
   // "năm" after a scale word is the year only before "nay" or "ngoái": before the other time words it is as often a duration ("một trăm năm qua"), so it stays part of the number (fail closed, #11435). Not asserted as wanted behaviour.
   it('keeps "năm" in a number before a time word that may be a duration (#9390, Codex review)', () => {

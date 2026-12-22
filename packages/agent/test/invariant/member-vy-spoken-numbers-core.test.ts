@@ -96,6 +96,18 @@ const CHANGED: ReadonlyArray<readonly [sentence: string, cited: string]> = [
   ['Doanh thu hai tỷ.', 'Thứ hai tỉ (lệ) tăng.'],
   ['Doanh thu hai tỷ.', 'Thứ hai tỉ\u2010lệ tăng.'],
   ['Doanh thu hai tỷ.', `Thứ hai tỉ${'-'.repeat(60)}lệ tăng.`],
+  ['Doanh thu năm tỷ.', 'Thứ năm tỉ\u200b giá tăng mạnh.'],
+  ['Doanh thu hai tỷ.', 'Thứ hai tỉ \u200blệ tăng.'],
+  ['Doanh thu năm tỷ.', 'Thứ năm tỉ\u2800 giá tăng mạnh.'],
+  ['Doanh thu hai tỷ.', 'Thứ hai tỉ \u2800lệ tăng.'],
+  ['Doanh thu năm tỷ.', 'Thứ năm tỉ\u3164 giá tăng mạnh.'],
+  ['Doanh thu hai tỷ.', 'Thứ hai tỉ \u3164lệ tăng.'],
+  ['Doanh thu năm tỷ.', 'Thứ năm tỉ\u00ad giá tăng mạnh.'],
+  ['Doanh thu hai tỷ.', 'Thứ hai tỉ \u00adlệ tăng.'],
+  ['Doanh thu hai tỷ.', 'Thứ hai tỉ \ufe0flệ tăng.'],
+  // a hidden character between "tỉ" and a function word keeps the cited "tỉ" as it is (#11396): the function-word rule reads plain blanks only
+  ['Chi hai tỷ cho thiết bị.', 'Chi hai tỉ\u200b cho thiết bị.'],
+  ['Chi hai tỷ cho thiết bị.', 'Chi hai tỉ \u200bcho thiết bị.'],
   ['Có hai mươi bốn người.', 'Có hai mươi tư-vấn viên.'],
   ['Có hai mươi bốn người.', `Có hai mươi tư${'-'.repeat(60)}vấn viên.`],
   // a long row of invisible fillers, or a braille blank, between a digit word and its unit

@@ -303,9 +303,9 @@ export const vi = {
       },
       {
         key: 'sign' as const, name: 'Ludy Ký số', shortLabel: 'Ký số', coworker: N.gm,
-        short: 'Hợp đồng điện tử, chữ ký số VN và dấu thời gian.',
+        short: 'Ký hợp đồng điện tử qua Zalo, QR và thu cọc VietQR.',
         bullets: [
-          'Gửi ký hợp đồng điện tử hỗ trợ chữ ký số USB Token / CA tại Việt Nam.',
+          'Gửi ký hợp đồng điện tử qua Zalo hoặc QR, khách không cần tài khoản.',
           'Lưu vết kiểm toán chống chỉnh sửa và kiểm tra tính toàn vẹn công khai.'
         ]
       }
@@ -675,7 +675,7 @@ export const vi = {
         'Nối từ báo giá CRM, biên bản họp, thu cọc VietQR sau ký và xuất gói kiểm toán',
       ],
       soonLabel: 'Sắp ra mắt',
-      soon: 'Kết nối chữ ký số công cộng Việt Nam (VNPT SmartCA, Viettel MySign, MISA WeSign) và xác thực hợp đồng lao động điện tử',
+      soon: 'Kết nối chữ ký số công cộng Việt Nam (VNPT SmartCA, Viettel MySign, MISA eSign) và xác thực hợp đồng lao động điện tử',
     },
   },
   trust: {
