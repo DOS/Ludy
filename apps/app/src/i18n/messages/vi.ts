@@ -10147,6 +10147,7 @@ export const vi = {
       advanceSubtitle: 'Gửi đề nghị tạm ứng lương theo tháng. Khoản được duyệt sẽ tự động khấu trừ vào phiếu lương nháp.',
       advanceMonthLabel: 'Tháng hưởng lương (YYYY-MM)',
       advanceAmountLabel: 'Số tiền tạm ứng (đồng)',
+      advanceAmountInvalid: 'Nhập số tiền dương hợp lệ (tối đa 2 chữ số thập phân).',
       advanceReasonLabel: 'Lý do tạm ứng',
       advanceReasonPlaceholder: 'Nêu rõ lý do cần tạm ứng lương',
       advanceSubmit: 'Gửi đơn tạm ứng',

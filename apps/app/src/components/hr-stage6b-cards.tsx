@@ -41,6 +41,7 @@ import {
   normalizeHrCurrencyInput,
   sanitizeHrMoneyInput,
   useHrCurrency,
+  useHrCurrencyDefault,
 } from '../lib/hr-currency.ts';
 import { useListPeekNav } from '../lib/list-peek-nav.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -239,7 +240,7 @@ export function HrSelfAdvanceTripCards({
 
   // Salary advance state
   const [advMonth, setAdvMonth] = useState(currentMonth);
-  const [advAmount, setAdvAmount] = useState(() => (orgCurrency === 'VND' ? '1000000' : ''));
+  const [advAmount, setAdvAmount] = useHrCurrencyDefault((c) => (c === 'VND' ? '1000000' : ''));
   const [advInstallmentMonths, setAdvInstallmentMonths] = useState('1');
   const [advReasonKind, setAdvReasonKind] = useState<HrSalaryAdvanceReasonKind>('general');
   const [advReason, setAdvReason] = useState('');
@@ -278,8 +279,11 @@ export function HrSelfAdvanceTripCards({
 
   const advMonthTrimmedForPreview = advMonth.trim();
   const validPreviewMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(advMonthTrimmedForPreview);
-  const normalizedAdvAmount = normalizeHrCurrencyInput(advAmount, orgCurrency, locale);
-  const normalizedPreviewAmount = /^\d{1,12}(\.\d{1,2})?$/.test(normalizedAdvAmount) ? normalizedAdvAmount : '0';
+  const normalizedAdvAmount = normalizeHrCurrencyInput(advAmount, orgCurrency, locale, 2);
+  const advAmountValid =
+    /^\d{1,12}(\.\d{1,2})?$/.test(normalizedAdvAmount) && !/^0+(?:\.0+)?$/.test(normalizedAdvAmount);
+  const advAmountInvalid = advAmount.trim() !== '' && !advAmountValid;
+  const normalizedPreviewAmount = advAmountValid ? normalizedAdvAmount : '0';
   const parsedInstallmentMonths = Math.max(1, Math.min(12, Number.parseInt(advInstallmentMonths, 10) || 1));
 
   const previewQ = useQuery({
@@ -455,10 +459,17 @@ export function HrSelfAdvanceTripCards({
                 id="adv-amount"
                 inputMode="decimal"
                 value={advAmount}
+                aria-invalid={advAmountInvalid || undefined}
+                aria-describedby={advAmountInvalid ? 'adv-amount-error' : undefined}
                 onChange={(e) => setAdvAmount(sanitizeHrMoneyInput(e.target.value))}
                 className={PHONE_TARGET}
                 data-testid="hr-self-advance-amount"
               />
+              {advAmountInvalid && (
+                <p id="adv-amount-error" role="alert" className="text-xs text-destructive" data-testid="hr-self-advance-amount-error">
+                  {t('advanceAmountInvalid')}
+                </p>
+              )}
             </div>
             <div className={`space-y-1 ${PHONE_SELECT_TARGET}`}>
               <Label htmlFor="adv-installments">{t('installmentMonthsLabel')}</Label>
@@ -610,7 +621,7 @@ export function HrSelfAdvanceTripCards({
                 type="submit"
                 size="sm"
                 loading={submitAdvance.isPending}
-                disabled={advReason.trim() === '' || advAmount.trim() === '' || isAdvMonthLocked || Boolean(preview?.blockedByCap)}
+                disabled={advReason.trim() === '' || !advAmountValid || isAdvMonthLocked || Boolean(preview?.blockedByCap)}
                 className={PHONE_TARGET}
                 data-testid="hr-self-advance-submit"
               >
@@ -1702,8 +1713,10 @@ export function HrPayrollAdjustmentsPanel(props: {
   const [employeeId, setEmployeeId] = useState(props.employees[0]?.id ?? '');
   const selectedEmployeeId = employeeId || props.employees[0]?.id || '';
   const [kind, setKind] = useState<HrPayrollAdjustmentKind>('retro_pay');
-  const [amount, setAmount] = useState(() => (orgCurrency === 'VND' ? '500000' : ''));
-  const normalizedAdjustmentAmount = normalizeHrCurrencyInput(amount, orgCurrency, locale);
+  const [amount, setAmount] = useHrCurrencyDefault((c) => (c === 'VND' ? '500000' : ''));
+  const normalizedAdjustmentAmount = normalizeHrCurrencyInput(amount, orgCurrency, locale, 2);
+  const adjustmentAmountValid =
+    /^\d{1,12}(\.\d{1,2})?$/.test(normalizedAdjustmentAmount) && !/^0+(?:\.0+)?$/.test(normalizedAdjustmentAmount);
   const [reason, setReason] = useState('');
   const [syncNotice, setSyncNotice] = useState<'synced' | 'manual_override' | 'awaiting' | null>(null);
 
@@ -1829,7 +1842,7 @@ export function HrPayrollAdjustmentsPanel(props: {
               type="button"
               size="sm"
               loading={create.isPending}
-              disabled={!selectedEmployeeId || normalizedAdjustmentAmount === '' || reason.trim() === ''}
+              disabled={!selectedEmployeeId || !adjustmentAmountValid || reason.trim() === ''}
               className={PHONE_TARGET}
               onClick={() => create.mutate()}
               data-testid="hr-adj-create"

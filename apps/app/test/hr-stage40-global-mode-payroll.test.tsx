@@ -11,17 +11,18 @@
 // 7. VyTasksRail watch routing (`global-payroll-draft-open`, `global-payroll-missing-payout-details`)
 // 8. EN/VI i18n key parity, zero em/en dashes, and zero "Ask Ly" / "Hỏi Ly" violations
 import { QueryClientProvider } from '@tanstack/react-query';
-import { createElement, type ReactNode } from 'react';
+import { act, createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type {
-  HrActionFeedItem,
-  HrGlobalDeductionRuleListResult,
-  HrGlobalPayrollBriefResult,
-  HrPayslip,
-  HrRunSheet,
-  HrRunSummary,
-  PayrollSettlement,
+import {
+  HR_INSURANCE_FUNDS,
+  type HrActionFeedItem,
+  type HrGlobalDeductionRuleListResult,
+  type HrGlobalPayrollBriefResult,
+  type HrPayslip,
+  type HrRunSheet,
+  type HrRunSummary,
+  type PayrollSettlement,
 } from '@ludy/kernel-contract';
 import { en as enMessages } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
@@ -32,7 +33,11 @@ import {
   hrGrossSalaryPresets,
   isValidHrCurrencyAmount,
   normalizeHrCurrencyInput,
+  normalizeHrSignedCurrencyInput,
+  sanitizeHrSignedMoneyInput,
+  useHrCurrencyDefault,
 } from '../src/lib/hr-currency.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 import {
   HR_WATCH_ID_PREFIX,
   hrWatchHref,
@@ -154,8 +159,20 @@ const { HrHolidayCalendarPanel } = await import(
   '../src/components/hr-stage11a-holiday-ot-panels.tsx'
 );
 const { HrRecurringAllowancesPanel } = await import('../src/components/hr-stage8c-panels.tsx');
-const { HrPayrollContent, Sheet, Payslip, resolvePayrollTabParam, stateOf, inputsOf, formOk } =
-  await import('../src/routes/hr-payroll.tsx');
+const {
+  HrPayrollContent,
+  Sheet,
+  Payslip,
+  resolvePayrollTabParam,
+  stateOf,
+  inputsOf,
+  formOk,
+  buildAdjustLinePayload,
+} = await import('../src/routes/hr-payroll.tsx');
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
 const { SelfPayslipDetail, buildDeterministicPayslipExplanation } = await import(
   '../src/routes/hr-my.tsx'
 );
@@ -809,6 +826,165 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
       const parsedVi = inputsOf(groupedVi, 'USD', 'vi');
       expect(parsedVi.bonus).toBe('1500');
       expect(parsedVi.deductions[0]?.amount).toBe('2500.25');
+
+      // Contract-capped 2-decimal endpoints reject 3-decimal KWD inputs instead of silently dropping to 0
+      expect(normalizeHrCurrencyInput('100.125', 'KWD', 'en', 2)).toBe('');
+      expect(normalizeHrCurrencyInput('100.12', 'KWD', 'en', 2)).toBe('100.12');
+    });
+
+    it('parses AdjustForm signed, grouped, and decimal amounts in en and vi locales without misreading separators', () => {
+      const zeroSplit = Object.fromEntries(
+        HR_INSURANCE_FUNDS.map((fund) => [fund, { employee: '0', employer: '0' }]),
+      ) as Record<(typeof HR_INSURANCE_FUNDS)[number], { employee: string; employer: string }>;
+
+      expect(sanitizeHrSignedMoneyInput('-1,500.50abc')).toBe('-1,500.50');
+      expect(normalizeHrSignedCurrencyInput('-1,500.50', 'USD', 'en')).toBe('-1500.50');
+      expect(normalizeHrSignedCurrencyInput('-1.500,50', 'USD', 'vi')).toBe('-1500.50');
+      expect(normalizeHrSignedCurrencyInput('1500,50', 'USD', 'vi')).toBe('1500.50');
+      expect(normalizeHrSignedCurrencyInput('1.500', 'USD', 'vi')).toBe('1500');
+      expect(normalizeHrSignedCurrencyInput('500.000', 'VND', 'vi')).toBe('500000');
+      expect(normalizeHrSignedCurrencyInput('1.5', 'VND', 'en')).toBe('');
+
+      // Global USD adjustment in vi locale
+      const globalVi = buildAdjustLinePayload({
+        gross: '-1.500,50',
+        pit: '-150,25',
+        split: zeroSplit,
+        isGlobal: true,
+        currency: 'USD',
+        locale: 'vi',
+      });
+      expect(globalVi).toEqual({
+        valid: true,
+        gross: '-1500.50',
+        pit: '-150.25',
+        employeeInsurance: '0',
+        employerInsurance: '0',
+        funds: [],
+      });
+
+      // Global USD adjustment in en locale
+      const globalEn = buildAdjustLinePayload({
+        gross: '2,250.75',
+        pit: '225.00',
+        split: zeroSplit,
+        isGlobal: true,
+        currency: 'USD',
+        locale: 'en',
+      });
+      expect(globalEn).toEqual({
+        valid: true,
+        gross: '2250.75',
+        pit: '225.00',
+        employeeInsurance: '0',
+        employerInsurance: '0',
+        funds: [],
+      });
+
+      // Vietnam VND adjustment with grouped & signed fund splits in vi locale
+      const vnSplit = {
+        ...zeroSplit,
+        bhxh_retirement: { employee: '-400.000', employer: '-700.000' },
+        bhyt: { employee: '75.000', employer: '150.000' },
+      };
+      const vnRes = buildAdjustLinePayload({
+        gross: '500.000',
+        pit: '50.000',
+        split: vnSplit,
+        isGlobal: false,
+        currency: 'VND',
+        locale: 'vi',
+      });
+      expect(vnRes).toEqual({
+        valid: true,
+        gross: '500000',
+        pit: '50000',
+        employeeInsurance: '-325000',
+        employerInsurance: '-550000',
+        funds: [
+          { fund: 'bhxh_retirement', employee: '-400000', employer: '-700000' },
+          { fund: 'bhyt', employee: '75000', employer: '150000' },
+        ],
+      });
+
+      // Invalid fractional VND fund input is rejected
+      const badVn = buildAdjustLinePayload({
+        gross: '500.000',
+        pit: '0',
+        split: { ...zeroSplit, bhyt: { employee: '10,5', employer: '0' } },
+        isGlobal: false,
+        currency: 'VND',
+        locale: 'vi',
+      });
+      expect(badVn).toEqual({ valid: false });
+    });
+
+    it('resets untouched VND defaults when org currency resolves asynchronously from undefined to USD without clobbering user edits', async () => {
+      const domHarness = createScopedDomHarness();
+      const body = domHarness.installScopedDom();
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
+
+      let editProbeValue: ((v: string) => void) | null = null;
+      function CurrencyDefaultProbe() {
+        const [untouched] = useHrCurrencyDefault((c) => (c === 'VND' ? '1000000' : ''));
+        const [edited, setEdited] = useHrCurrencyDefault((c) => (c === 'VND' ? '500000' : ''));
+        editProbeValue = setEdited;
+        return (
+          <div>
+            <span data-testid="probe-untouched">{untouched}</span>
+            <span data-testid="probe-edited">{edited}</span>
+          </div>
+        );
+      }
+
+      const renderWithCurrency = (currency?: string) => (
+        <QueryClientProvider client={cache.current}>
+          <I18nProvider>
+            <OrgCurrencyProvider currency={currency}>
+              <CurrencyDefaultProbe />
+              <HrRecurringAllowancesPanel
+                legalEntityId={LE_ID}
+                employeesOverride={[{ id: EMP_1, name: 'Alice Morgan' }]}
+                allowancesOverride={[]}
+              />
+            </OrgCurrencyProvider>
+          </I18nProvider>
+        </QueryClientProvider>
+      );
+
+      try {
+        setActiveLocale('en');
+        // Phase 1: org.get still pending -> OrgCurrencyProvider receives undefined (falls back to VND)
+        await act(async () => {
+          root.render(renderWithCurrency(undefined));
+        });
+        expect(container.querySelector('[data-testid="probe-untouched"]')?.textContent).toBe('1000000');
+        expect(container.querySelector('[data-testid="probe-edited"]')?.textContent).toBe('500000');
+        const amountInputPending = container.querySelector('[data-testid="hr-allowance-amount"]');
+        expect(amountInputPending?.value).toBe('730000');
+
+        // User edits the second probe field before org.get resolves
+        await act(async () => {
+          editProbeValue?.('250');
+        });
+        expect(container.querySelector('[data-testid="probe-edited"]')?.textContent).toBe('250');
+
+        // Phase 2: org.get resolves to USD -> untouched VND defaults clear immediately; user edit stays intact
+        await act(async () => {
+          root.render(renderWithCurrency('USD'));
+        });
+        expect(container.querySelector('[data-testid="probe-untouched"]')?.textContent).toBe('');
+        expect(container.querySelector('[data-testid="probe-edited"]')?.textContent).toBe('250');
+        const amountInputUsd = container.querySelector('[data-testid="hr-allowance-amount"]');
+        expect(amountInputUsd?.value).toBe('');
+        const submitUsd = container.querySelector('[data-testid="hr-allowance-submit"]');
+        expect(submitUsd?.disabled).toBe(true);
+      } finally {
+        await domHarness.teardownScopedDom();
+      }
     });
   });
 

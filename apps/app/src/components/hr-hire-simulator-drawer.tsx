@@ -31,7 +31,11 @@ import {
 import { ErrorText, MoneyText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage } from '../lib/api.ts';
-import { hrGrossSalaryPresets, useHrCurrency } from '../lib/hr-currency.ts';
+import {
+  hrGrossSalaryPresets,
+  useHrCurrency,
+  useHrCurrencyDefault,
+} from '../lib/hr-currency.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
@@ -132,7 +136,9 @@ export function HrHireSimulatorDrawer({
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const uid = useId();
 
-  const [grossInput, setGrossInput] = useState(() => hrGrossSalaryPresets(orgCurrency)[1] ?? '15000000');
+  const [grossInput, setGrossInput] = useHrCurrencyDefault(
+    (c) => hrGrossSalaryPresets(c)[1] ?? '',
+  );
   const [countInput, setCountInput] = useState('1');
   const [region, setRegion] = useState<HrBudgetRegion>('I');
   const [insured, setInsured] = useState(true);

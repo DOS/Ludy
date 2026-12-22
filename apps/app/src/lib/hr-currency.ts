@@ -3,6 +3,7 @@
 // Organization base-currency formatting and precision helpers for all Web HR routes and panels.
 // Uses exact decimal strings with Intl.NumberFormat and decimal.js (zero JS float arithmetic),
 // respecting ISO 4217 CURRENCY_MINOR_UNITS precision across VND, USD, EUR, GBP, SGD, JPY, KRW, KWD, BHD, CLF.
+import { useState } from 'react';
 import { CURRENCY_MINOR_UNITS } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
 import { FORMAT_LOCALE, type Locale } from '../i18n/locale.ts';
@@ -118,19 +119,32 @@ export function sanitizeHrMoneyInput(raw: string): string {
 }
 
 /**
+ * Strips everything except a leading minus sign, digits, and grouping/decimal separators while typing a signed amount.
+ */
+export function sanitizeHrSignedMoneyInput(raw: string): string {
+  const trimmed = raw.trimStart();
+  const sign = trimmed.startsWith('-') ? '-' : '';
+  return `${sign}${trimmed.replace(/[^\d.,]/g, '')}`;
+}
+
+/**
  * Normalizes a locale-formatted non-negative money input string (e.g. "5,000" JPY or "1,500.50" USD in en,
  * "1.500" or "1.500,50" in vi) into a canonical dot-decimal string respecting CURRENCY_MINOR_UNITS.
+ * Pass `maxDecimals` when a backend endpoint caps precision below the currency's ISO minor units (e.g. 2 dp for KWD).
  * Returns '' for invalid, ambiguous, or over-precision inputs so grouped thousands are never misread as decimals.
  */
 export function normalizeHrCurrencyInput(
   raw: string,
   currency?: string | null,
   locale: Locale = 'en',
+  maxDecimals?: number,
 ): string {
   const compact = raw.trim().replace(/\s+/g, '');
   if (!compact || !/^[\d.,]+$/.test(compact)) return '';
 
-  const minorUnits = hrCurrencyMinorUnits(currency);
+  const isoMinorUnits = hrCurrencyMinorUnits(currency);
+  const minorUnits =
+    maxDecimals !== undefined ? Math.max(0, Math.min(isoMinorUnits, maxDecimals)) : isoMinorUnits;
   const groupSep = locale === 'vi' ? '.' : ',';
   const decSep = locale === 'vi' ? ',' : '.';
   const hasGroup = compact.includes(groupSep);
@@ -169,6 +183,65 @@ export function normalizeHrCurrencyInput(
     return `${integerRaw}.${fracRaw}`;
   }
   return integerRaw;
+}
+
+/**
+ * Normalizes a locale-formatted signed money input string (e.g. "-1,500.50" in en, "-1.500,50" in vi)
+ * into a canonical signed dot-decimal string respecting CURRENCY_MINOR_UNITS.
+ * Returns '' for invalid, ambiguous, or over-precision inputs.
+ */
+export function normalizeHrSignedCurrencyInput(
+  raw: string,
+  currency?: string | null,
+  locale: Locale = 'en',
+  maxDecimals?: number,
+): string {
+  const compact = raw.trim().replace(/\s+/g, '');
+  if (!compact) return '';
+  const negative = compact.startsWith('-');
+  const unsigned = negative ? compact.slice(1) : compact;
+  const parsed = normalizeHrCurrencyInput(unsigned, currency, locale, maxDecimals);
+  if (!parsed) return '';
+  if (!negative || /^0+(?:\.0+)?$/.test(parsed)) return parsed;
+  return `-${parsed}`;
+}
+
+/**
+ * Holds a form amount whose initial default depends on the active org currency (e.g. VND-scale defaults).
+ * When org.get resolves asynchronously after mount (default 'VND' -> 'USD'/'JPY'/etc.), resets untouched
+ * defaults synchronously during render without clobbering user edits.
+ */
+export function useHrCurrencyDefault(
+  resolveDefault: (currency: string) => string,
+  currencyOverride?: string | null,
+): [
+  string,
+  (next: string | ((prev: string) => string)) => void,
+  (next?: string) => void,
+] {
+  const activeCurrency = useHrCurrency(currencyOverride);
+  const [value, setValue] = useState(() => resolveDefault(activeCurrency));
+  const [trackedCurrency, setTrackedCurrency] = useState(activeCurrency);
+  const [dirty, setDirty] = useState(false);
+
+  if (trackedCurrency !== activeCurrency) {
+    setTrackedCurrency(activeCurrency);
+    if (!dirty) {
+      setValue(resolveDefault(activeCurrency));
+    }
+  }
+
+  const setUserValue = (next: string | ((prev: string) => string)) => {
+    setDirty(true);
+    setValue(next);
+  };
+
+  const resetValue = (next?: string) => {
+    setDirty(false);
+    setValue(next ?? resolveDefault(activeCurrency));
+  };
+
+  return [value, setUserValue, resetValue];
 }
 
 /**

@@ -10126,6 +10126,7 @@ export const en = {
       advanceSubtitle: 'Submit a salary advance request for a pay month. Approved advances settle automatically on your payslip.',
       advanceMonthLabel: 'Payroll month (YYYY-MM)',
       advanceAmountLabel: 'Amount (VND)',
+      advanceAmountInvalid: 'Enter a valid positive amount (up to 2 decimal places).',
       advanceReasonLabel: 'Reason',
       advanceReasonPlaceholder: 'Explain why an advance is needed',
       advanceSubmit: 'Submit advance request',

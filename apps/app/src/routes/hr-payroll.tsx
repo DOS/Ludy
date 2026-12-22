@@ -78,7 +78,9 @@ import {
   formatHrCanonicalForLocale,
   normalizeHrCurrency,
   normalizeHrCurrencyInput,
+  normalizeHrSignedCurrencyInput,
   sanitizeHrMoneyInput,
+  sanitizeHrSignedMoneyInput,
   useHrCurrency,
 } from '../lib/hr-currency.ts';
 import type { Locale } from '../i18n/locale.ts';
@@ -776,44 +778,134 @@ function BlockingRules({ rules }: { rules: readonly HrRuleView[] }) {
   );
 }
 
+export type AdjustFundSplit = Record<
+  (typeof HR_INSURANCE_FUNDS)[number],
+  { employee: string; employer: string }
+>;
+
+export function buildAdjustLinePayload(args: {
+  gross: string;
+  pit: string;
+  split: AdjustFundSplit;
+  isGlobal: boolean;
+  currency: string;
+  locale: Locale;
+}):
+  | {
+      valid: true;
+      gross: string;
+      pit: string;
+      employeeInsurance: string;
+      employerInsurance: string;
+      funds: { fund: (typeof HR_INSURANCE_FUNDS)[number]; employee: string; employer: string }[];
+    }
+  | { valid: false } {
+  const parsedGross = normalizeHrSignedCurrencyInput(args.gross, args.currency, args.locale);
+  const parsedPit = normalizeHrSignedCurrencyInput(args.pit, args.currency, args.locale);
+  if (!parsedGross || !parsedPit || !signedOk(parsedGross) || !signedOk(parsedPit)) {
+    return { valid: false };
+  }
+  if (args.isGlobal) {
+    return {
+      valid: true,
+      gross: parsedGross,
+      pit: parsedPit,
+      employeeInsurance: '0',
+      employerInsurance: '0',
+      funds: [],
+    };
+  }
+  const parsedSplit: {
+    fund: (typeof HR_INSURANCE_FUNDS)[number];
+    employee: string;
+    employer: string;
+  }[] = [];
+  let empTotal = money(0);
+  let erTotal = money(0);
+  for (const fund of HR_INSURANCE_FUNDS) {
+    const emp = normalizeHrSignedCurrencyInput(args.split[fund].employee, args.currency, args.locale);
+    const er = normalizeHrSignedCurrencyInput(args.split[fund].employer, args.currency, args.locale);
+    if (!emp || !er || !signedOk(emp) || !signedOk(er)) {
+      return { valid: false };
+    }
+    const empDec = money(emp);
+    const erDec = money(er);
+    empTotal = empTotal.plus(empDec);
+    erTotal = erTotal.plus(erDec);
+    if (!empDec.isZero() || !erDec.isZero()) {
+      parsedSplit.push({ fund, employee: toMoney(empDec), employer: toMoney(erDec) });
+    }
+  }
+  return {
+    valid: true,
+    gross: parsedGross,
+    pit: parsedPit,
+    employeeInsurance: toMoney(empTotal),
+    employerInsurance: toMoney(erTotal),
+    funds: parsedSplit,
+  };
+}
+
 function AdjustForm({
   sheet,
   approvedRuns,
   onClose,
   isGlobal = false,
+  currency,
 }: {
   sheet: HrRunSheet;
   approvedRuns: readonly { id: string; month: string }[];
   onClose: () => void;
   isGlobal?: boolean | undefined;
+  currency?: string | undefined;
 }) {
   const t = useTranslations('hrPayroll');
+  const locale: Locale = useLocale() === 'vi' ? 'vi' : 'en';
+  const activeCurrency = useHrCurrency(currency ?? sheet.run.currency);
   const [runId, setRunId] = useState(approvedRuns[0]?.id ?? '');
   const [employeeId, setEmployeeId] = useState(sheet.lines.find((l) => l.kind === 'pay')?.employeeId ?? '');
   const [note, setNote] = useState('');
   const [gross, setGross] = useState('');
   const [pit, setPit] = useState('0');
   // The insurance of the difference, split across the funds as typed (the employee's part and the employer's part of each): the totals the server checks are the sums of what is typed here.
-  const [split, setSplit] = useState<Record<(typeof HR_INSURANCE_FUNDS)[number], { employee: string; employer: string }>>(() =>
-    Object.fromEntries(HR_INSURANCE_FUNDS.map((fund) => [fund, { employee: '0', employer: '0' }])) as Record<(typeof HR_INSURANCE_FUNDS)[number], { employee: string; employer: string }>,
+  const [split, setSplit] = useState<AdjustFundSplit>(() =>
+    Object.fromEntries(HR_INSURANCE_FUNDS.map((fund) => [fund, { employee: '0', employer: '0' }])) as AdjustFundSplit,
   );
-  const splitOk = HR_INSURANCE_FUNDS.every((fund) => signedOk(split[fund].employee) && signedOk(split[fund].employer));
-  const sumOf = (pick: 'employee' | 'employer') => (splitOk ? toMoney(HR_INSURANCE_FUNDS.reduce((acc, fund) => acc.plus(money(split[fund][pick])), money(0))) : '0');
+  const parsed = buildAdjustLinePayload({
+    gross,
+    pit,
+    split,
+    isGlobal,
+    currency: activeCurrency,
+    locale,
+  });
   const people = sheet.lines.filter((l) => l.kind === 'pay');
   const save = useMutation({
-    mutationFn: () =>
-      client.hr.payroll.lines.adjust({
+    mutationFn: () => {
+      const payload = buildAdjustLinePayload({
+        gross,
+        pit,
+        split,
+        isGlobal,
+        currency: activeCurrency,
+        locale,
+      });
+      if (!payload.valid) {
+        return Promise.reject(new Error('Invalid adjustment amount'));
+      }
+      return client.hr.payroll.lines.adjust({
         runId: sheet.run.id,
         adjustsRunId: runId,
         employeeId,
         note: note.trim(),
-        gross,
-        pit,
-        employeeInsurance: sumOf('employee'),
-        employerInsurance: sumOf('employer'),
+        gross: payload.gross,
+        pit: payload.pit,
+        employeeInsurance: payload.employeeInsurance,
+        employerInsurance: payload.employerInsurance,
         // A fund left at zero is not sent: the server holds the split of what is typed, each fund once.
-        funds: HR_INSURANCE_FUNDS.filter((fund) => !money(split[fund].employee).isZero() || !money(split[fund].employer).isZero()).map((fund) => ({ fund, employee: toMoney(money(split[fund].employee)), employer: toMoney(money(split[fund].employer)) })),
-      }),
+        funds: payload.funds,
+      });
+    },
     onSuccess: async () => {
       await refresh();
       onClose();
@@ -846,11 +938,11 @@ function AdjustForm({
         </div>
         <div className="space-y-1">
           <Label htmlFor="adj-gross">{t('adjustGross')}</Label>
-          <Input id="adj-gross" value={gross} inputMode="decimal" onChange={(e) => setGross(e.target.value.replace(/[^\d.-]/g, ''))} />
+          <Input id="adj-gross" value={gross} inputMode="decimal" onChange={(e) => setGross(sanitizeHrSignedMoneyInput(e.target.value))} />
         </div>
         <div className="space-y-1">
           <Label htmlFor="adj-pit">{t('adjustPit')}</Label>
-          <Input id="adj-pit" value={pit} inputMode="decimal" onChange={(e) => setPit(e.target.value.replace(/[^\d.-]/g, ''))} />
+          <Input id="adj-pit" value={pit} inputMode="decimal" onChange={(e) => setPit(sanitizeHrSignedMoneyInput(e.target.value))} />
         </div>
         {!isGlobal && (
           <fieldset className="space-y-2 sm:col-span-3" data-testid="hr-adjust-funds">
@@ -863,18 +955,21 @@ function AdjustForm({
                   <Label htmlFor={`adj-${fund}-employee`} className="text-xs">
                     {t('adjustFundEmployee')}
                   </Label>
-                  <Input id={`adj-${fund}-employee`} value={split[fund].employee} inputMode="decimal" onChange={(e) => setSplit({ ...split, [fund]: { ...split[fund], employee: e.target.value.replace(/[^\d.-]/g, '') } })} />
+                  <Input id={`adj-${fund}-employee`} value={split[fund].employee} inputMode="decimal" onChange={(e) => setSplit({ ...split, [fund]: { ...split[fund], employee: sanitizeHrSignedMoneyInput(e.target.value) } })} />
                 </div>
                 <div className="space-y-1">
                   <Label htmlFor={`adj-${fund}-employer`} className="text-xs">
                     {t('adjustFundEmployer')}
                   </Label>
-                  <Input id={`adj-${fund}-employer`} value={split[fund].employer} inputMode="decimal" onChange={(e) => setSplit({ ...split, [fund]: { ...split[fund], employer: e.target.value.replace(/[^\d.-]/g, '') } })} />
+                  <Input id={`adj-${fund}-employer`} value={split[fund].employer} inputMode="decimal" onChange={(e) => setSplit({ ...split, [fund]: { ...split[fund], employer: sanitizeHrSignedMoneyInput(e.target.value) } })} />
                 </div>
               </div>
             ))}
             <p className="text-xs text-muted-foreground" data-testid="hr-adjust-funds-total">
-              {t('adjustFundsTotal', { employee: sumOf('employee'), employer: sumOf('employer') })}
+              {t('adjustFundsTotal', {
+                employee: parsed.valid ? parsed.employeeInsurance : '0',
+                employer: parsed.valid ? parsed.employerInsurance : '0',
+              })}
             </p>
           </fieldset>
         )}
@@ -885,7 +980,7 @@ function AdjustForm({
       </div>
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
       <div className="mt-3 flex gap-2">
-        <Button loading={save.isPending} disabled={runId === '' || employeeId === '' || note.trim() === '' || ![gross, pit].every(signedOk) || !splitOk} onClick={() => save.mutate()} data-testid="hr-adjust-save">
+        <Button loading={save.isPending} disabled={runId === '' || employeeId === '' || note.trim() === '' || !parsed.valid} onClick={() => save.mutate()} data-testid="hr-adjust-save">
           {t('adjustSave')}
         </Button>
         <Button variant="ghost" onClick={onClose}>
@@ -1747,7 +1842,7 @@ export function Sheet({
       )}
       {draft && s.obstacles.includes('refused_lines') && <ErrorText>{t('refusedLines')}</ErrorText>}
       {payslip && <Payslip key={payslip} lineId={payslip} currency={runCurrency} isGlobal={isGlobalRun} onClose={() => setPayslip(null)} />}
-      {adjusting && <AdjustForm sheet={s} approvedRuns={approvedRuns} isGlobal={isGlobalRun} onClose={() => setAdjusting(false)} />}
+      {adjusting && <AdjustForm sheet={s} approvedRuns={approvedRuns} isGlobal={isGlobalRun} currency={runCurrency} onClose={() => setAdjusting(false)} />}
       <Card className="block gap-0 py-0 [&>div:last-child]:rounded-none [&>div:last-child]:border-0" data-testid="hr-payroll-lines-card">
         <FilterBar
           variant="embedded"

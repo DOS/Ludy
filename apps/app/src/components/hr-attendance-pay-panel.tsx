@@ -32,6 +32,7 @@ import {
   normalizeHrCurrencyInput,
   sanitizeHrMoneyInput,
   useHrCurrency,
+  useHrCurrencyDefault,
 } from '../lib/hr-currency.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
@@ -189,7 +190,9 @@ export function HrAttendancePayPanel({
   const [showArchived, setShowArchived] = useState(false);
   const [editingPolicyId, setEditingPolicyId] = useState<string | null>(null);
   const [name, setName] = useState('');
-  const [bonusAmount, setBonusAmount] = useState(() => (orgCurrency === 'VND' ? '500000' : ''));
+  const [bonusAmount, setBonusAmount, resetBonusAmount] = useHrCurrencyDefault((c) =>
+    c === 'VND' ? '500000' : '',
+  );
   const [maxLateCount, setMaxLateCount] = useState('0');
   const [maxEarlyLeaveCount, setMaxEarlyLeaveCount] = useState('0');
   const [maxUnpaidLeaveDays, setMaxUnpaidLeaveDays] = useState('0');
@@ -268,7 +271,7 @@ export function HrAttendancePayPanel({
   const resetPolicyForm = () => {
     setEditingPolicyId(null);
     setName('');
-    setBonusAmount(orgCurrency === 'VND' ? '500000' : '');
+    resetBonusAmount();
     setMaxLateCount('0');
     setMaxEarlyLeaveCount('0');
     setMaxUnpaidLeaveDays('0');

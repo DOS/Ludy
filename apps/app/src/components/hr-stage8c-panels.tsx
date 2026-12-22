@@ -51,6 +51,7 @@ import {
   normalizeHrCurrencyInput,
   sanitizeHrMoneyInput,
   useHrCurrency,
+  useHrCurrencyDefault,
 } from '../lib/hr-currency.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
@@ -223,8 +224,8 @@ export function HrRecurringAllowancesPanel({
   const [calcBasis, setCalcBasis] = useState<HrRecurringAllowanceCalcBasis>(initialCalcBasis);
   const [prorateCapDays, setProrateCapDays] = useState('');
   const [label, setLabel] = useState('');
-  const [amount, setAmount] = useState(() =>
-    !isVndOrg ? '' : initialCalcBasis === 'per_worked_day' ? '50000' : '730000',
+  const [amount, setAmount, resetAmount] = useHrCurrencyDefault((c) =>
+    c !== 'VND' ? '' : initialCalcBasis === 'per_worked_day' ? '50000' : '730000',
   );
   const [taxExemptAmount, setTaxExemptAmount] = useState('');
   const [namedInContract, setNamedInContract] = useState(true);
@@ -365,9 +366,9 @@ export function HrRecurringAllowancesPanel({
                   setCalcBasis(basis);
                   if (basis === 'flat_monthly') {
                     setProrateCapDays('');
-                    if (isVndOrg && amount === '50000') setAmount('730000');
+                    if (isVndOrg && amount === '50000') resetAmount('730000');
                   } else if (isVndOrg && amount === '730000') {
-                    setAmount('50000');
+                    resetAmount('50000');
                   }
                 }}
                 aria-label={t('allowanceCalcBasis')}

@@ -30,7 +30,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { useHrCurrency } from '../lib/hr-currency.ts';
+import { useHrCurrencyDefault } from '../lib/hr-currency.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
@@ -167,14 +167,13 @@ function inferReceiptMimeType(file: File): HrReceiptOcrAllowedMime | null {
 export function HrSelfTripExpensesCard() {
   const t = useTranslations('hrMy.stage8a');
   const f = useFormat();
-  const orgCurrency = useHrCurrency();
   const receiptInputId = useId();
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   const [tripRequestId, setTripRequestId] = useState('');
   const [category, setCategory] = useState<HrTripExpenseCategory>('transport');
   const [expenseOn, setExpenseOn] = useState(() => vietnamToday());
-  const [amount, setAmount] = useState(() => (orgCurrency === 'VND' ? '350000' : ''));
+  const [amount, setAmount] = useHrCurrencyDefault((c) => (c === 'VND' ? '350000' : ''));
   const [vendorName, setVendorName] = useState('');
   const [invoiceNumber, setInvoiceNumber] = useState('');
   const [description, setDescription] = useState('');
