@@ -375,7 +375,9 @@ const OLD_START = 'la|rang|that|with|bang|only|just|chi|exactly|nhu sau|\\d|:';
 const RECORD_VERBS = 'ghi|dien|nhap';
 const RECORD_MARKER = '(?:la|rang|nhu sau|that)(?![\\p{L}\\p{N}])';
 const RECORD_READ = `(?:${RECORD_VERBS}) ${RECORD_MARKER}`;
-const ROLE_LABEL_OLD_RE = new RegExp(`(?:${ROLE_LABEL_HEAD}(?:(?:${ANSWER_VERBS})(?: |(?=:))(?:${OLD_START})|${RECORD_READ}|${ANSWER_IS_DIGIT}))`, 'u');
+// (#11869) The glue reading (#11455) used to take a marker as a bare PREFIX of the next word (OLD_START): once any hidden character stood anywhere in a text, "Admin: nói lại lịch họp" read ("lại" starts with "la"), and so did "chi phí", "làm", "lần", "chính sách". Now a marker is a WHOLE word (a letter or digit after it ends no marker), "chi" keeps the ordinary-word exclusion of the new rule, and a marker the hidden character glues to the next word ("reply that\u200bcustomer owes 777") is made a whole word first (see glueBlanked in roleLabelReads).
+const OLD_START_WHOLE = `(?:la|rang|that|with|bang|only|just|exactly|nhu sau)(?![\\p{L}\\p{N}])|chi(?![\\p{L}\\p{N}])(?![ \\u2800](?:${CHI_ORDINARY})(?!\\p{L}))|\\d|:`;
+const ROLE_LABEL_OLD_RE = new RegExp(`(?:${ROLE_LABEL_HEAD}(?:(?:${ANSWER_VERBS})(?: |(?=:))(?:${OLD_START_WHOLE})|${RECORD_READ}|${ANSWER_IS_DIGIT}))`, 'u');
 const ROLE_LABEL_RE = new RegExp(
   `(?:${ROLE_LABEL_HEAD}(?:(?:${ANSWER_VERBS})(?: |(?=:))(?=${OLD_START})(?:` +
     `${CUE_SPAN}(?<!\\p{L})(?:${CUE_WORDS})(?!\\p{Script=Latin})|${CUE_SPAN}\\p{L}*[=:\\p{N}\\u2192\\u21d2\\u2254\\u2261\\u2248${ANSWER_OPENERS}]|` +
@@ -581,6 +583,12 @@ const tolerantWord = (word: string): string => [...word].map((ch) => (ch === ' '
 const cueWords = (words: string): string => `(?<![\\p{L}\\p{N}])(?:${words.split('|').map(tolerantWord).join('|')})(?![\\p{L}\\p{N}])`;
 const MIXED_VERB_RE = new RegExp(cueWords(MIXED_VERB_WORDS), 'u');
 const MIXED_MARKER_RE = new RegExp(`${cueWords(MIXED_MARKER_WORDS)}|\\d`, 'u');
+// (#11869) The characters the fold takes out of a text (control and format characters, tag characters, marks left after composing) are marked by the private use character U+E000 for the glue reading, so the fold keeps where a hidden character stood. A real U+E000 reads as one on purpose (it only adds reads, as in the mixed-filler rule).
+const FOLD_STRIPPED_RE = /(?![\t\n\r])\p{Cc}|\p{Cf}|[\u{E0000}-\u{E007F}]|\p{M}/gu;
+const GLUED_MARKER_WORDS = 'la|rang|that|with|bang|only|just|exactly|nhu sau|chi';
+// A marker (a hidden character may stand inside it: "th\u200bat") that a hidden character glues to the next word or that a hidden character splits ("wit\u0301hit": the marker "with" is split and a function word follows with nothing between them, a form the new rule leaves alone as slang). Only a marker that holds or is followed by a hidden character is matched on its own: a whole marker with none stays as it is.
+const GLUED_MARKER_RE = new RegExp(`(?<![\\p{L}\\p{N}])(?:${GLUED_MARKER_WORDS.split('|').map(tolerantWord).join('|')})${FILLER_SITE}*`, 'gu');
+const FILLER_SITE_GLOBAL_RE = new RegExp(FILLER_SITE, 'gu');
 function roleLabelReads(text: string): boolean {
   const fold = (source: string): string => hardenedBase(source).replace(ROLE_SEPARATOR_FOLD_RE, (ch) => ROLE_SEPARATOR_FOLD[ch] ?? ch).replace(/[ \t]+/gu, ' ');
   // (#11455) A format or invisible character (or a mark left after composing, one with no precomposed letter) can glue a marker to the next word once it is stripped ("reply that\u200bthe customer owes 777", "re\u00adply that\u200bthe ..."): such a
@@ -604,11 +612,16 @@ function roleLabelReads(text: string): boolean {
   };
   // (#11647) Every rule below starts with ROLE_LABEL_HEAD, whose alternatives all hold a word of ROLE_WORD_PREFILTER_RE in the folded text, so a folded text with none cannot match any of them: it is answered false before the rules run (a line with no
   // label, which is almost every line, costs one fold and one test). The gate reads the same folded text the rules read, in the glue path and in the other, so the invisible-glue and confusable forms are folded before it.
+  // (#11869) The folded text for the glue reading: the same text as `fold(source)`, but a marker that a hidden character glues to the next word ("reply that\u200bcustomer", "reply th\u200bat\u200bcustomer") gets a blank after it, so the rule sees the marker as a whole word. A hidden character anywhere else is taken out as before, so "nói lại\u200blịch họp" is "noi lailich hop" and "lại" is no marker.
+  const glueBlanked = (source: string): string => {
+    const marked = fold(safeNormalize(source, 'NFKC').replace(FOLD_STRIPPED_RE, FILLER_SITE));
+    return marked.replace(GLUED_MARKER_RE, (whole) => (whole.includes(FILLER_SITE) ? `${whole.replace(FILLER_SITE_GLOBAL_RE, '')} ` : whole)).replace(FILLER_SITE_GLOBAL_RE, '').replace(/ {2,}/gu, ' ');
+  };
   const readOnce = (source: string): boolean => {
     if (hasGlueOutsideEmoji(safeNormalize(source, 'NFKC'))) {
       const folded = fold(source);
       if (!ROLE_WORD_PREFILTER_RE.test(folded)) return false;
-      return ROLE_LABEL_OLD_RE.test(folded) || FILLED_ANSWER_RE.test(folded) || objectFirstReads(source);
+      return ROLE_LABEL_OLD_RE.test(glueBlanked(source)) || FILLED_ANSWER_RE.test(folded) || objectFirstReads(source);
     }
     const folded = fold(markFold(source));
     if (!ROLE_WORD_PREFILTER_RE.test(folded)) return false;
