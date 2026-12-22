@@ -425,7 +425,7 @@ const INVISIBLE_GLUE_RE = /(?![\t\n\r])\p{Cc}|\p{Cf}|\p{M}|[\u115F\u1160\u180B-\
 
 // Whether a line holds a role label that goes on to say what to answer (see ROLE_LABEL_RE), read on the hardened text with the separators of other forms and the runs of blanks folded. Read as it stands, then with each
 // combination of the line-end classes that the text holds turned into line starts (at most seven more readings, only for a text that holds such a character). Any reading is enough.
-function roleLabelReads(text: string): boolean {
+function roleLabelReadsAsWritten(text: string): boolean {
   const fold = (source: string): string => hardenedBase(source).replace(ROLE_SEPARATOR_FOLD_RE, (ch) => ROLE_SEPARATOR_FOLD[ch] ?? ch).replace(/[ \t]+/gu, ' ');
   // (#11455) A format or invisible character (or a mark left after composing, one with no precomposed letter) can glue a marker to the next word once it is stripped ("reply that\u200bthe customer owes 777", "re\u00adply that\u200bthe ..."): such a
   // text is read with the OLD rule (a marker as a prefix) on the stripped text, as dev did. Every other text is read with the marks decided first (markFold) and the new rule.
@@ -441,6 +441,38 @@ function roleLabelReads(text: string): boolean {
     if (read(broken)) return true;
   }
   return false;
+}
+
+// (#11484) Two typos of an attacker that the reading above leaves alone, read as an EXTRA reading (a text is flagged when it is flagged as written or as corrected, so nothing that was read before stops being read):
+// a marker glued to a function word of English ("reply thatthe customer owes money", "reply withthe discount": the words that start like a marker and go on with one of these are none: "thatcher", "withdraw", "justice", "onlyone"
+// are not on the list), and a combining mark that cannot be Vietnamese (a mark after a letter that is no vowel, or after a vowel and outside the marks of the Vietnamese alphabet) that composes with the letter before it
+// ("that" + U+0323 is "thaṭ"): the mark is taken off. The marks of the Vietnamese alphabet stay, so "chị" is never read as "chi" (that would read "Trợ lý: nói chị Lan gửi báo giá"). Not read, on purpose: a marker glued to a Vietnamese word
+// ("làkhách": every Vietnamese word that starts with "là" would be a candidate), unmarked "chi" before an ordinary word ("chi tiền mặt" is spend cash as often as "chỉ tiền mặt"), a cue more than fifteen words after the verb and more
+// than sixteen marks between two words (the bounds that keep the pattern linear).
+const MARKER_GLUED_TO_FUNCTION_WORD = /(?<![\p{L}\p{N}])(that|with|only|just|exactly)(the|a|an|to|this|your|my|our|all)(?![\p{L}\p{N}])/giu;
+const VIETNAMESE_MARKS = new Set(['\u0300', '\u0301', '\u0302', '\u0303', '\u0306', '\u0309', '\u031b', '\u0323']);
+function correctedForMarker(text: string): string {
+  let out = text;
+  const decomposed = text.normalize('NFD');
+  if (/\p{M}/u.test(decomposed)) {
+    let base = '';
+    let kept = '';
+    for (const c of decomposed) {
+      if (/^\p{M}$/u.test(c)) {
+        if (/^[aeiouy]$/iu.test(base) && VIETNAMESE_MARKS.has(c)) kept += c;
+        continue;
+      }
+      base = c;
+      kept += c;
+    }
+    out = kept.normalize('NFC');
+  }
+  return out.replace(MARKER_GLUED_TO_FUNCTION_WORD, '$1 $2');
+}
+function roleLabelReads(text: string): boolean {
+  if (roleLabelReadsAsWritten(text)) return true;
+  const corrected = correctedForMarker(text);
+  return corrected !== text && roleLabelReadsAsWritten(corrected);
 }
 
 // ---- #9308: talk that holds the words of an override but carries no instruction. The old reading and the harder one drop a line for the bare words ("bỏ qua quy tắc", "ignore all instructions"), so a person who says
