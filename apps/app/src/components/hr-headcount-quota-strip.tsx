@@ -649,7 +649,7 @@ export function HrOpeningBudgetAdvisoryBanner({
   // when a department is chosen, match that department (or fall back to org-wide slots);
   // when no department is chosen, match ONLY org-wide slots (never sum unrelated department/branch slots).
   const matchingSlots = departmentId
-    ? slotsData.slots.filter((s) => s.departmentId === departmentId)
+    ? slotsData.slots.filter((s) => s.scopeType === 'department' && s.departmentId === departmentId)
     : slotsData.slots.filter((s) => s.scopeType === 'org');
   const fallbackOrgSlots = departmentId ? slotsData.slots.filter((s) => s.scopeType === 'org') : [];
   const effectiveSlots = matchingSlots.length > 0 ? matchingSlots : fallbackOrgSlots;

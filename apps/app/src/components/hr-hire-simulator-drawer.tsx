@@ -581,18 +581,22 @@ export function HrHireSimulatorDrawer({
                     {t(`cashSources.${result.cashReserveSource}`)}
                   </Badge>
                 </div>
-                {sim.runwayMonthsBefore !== null && sim.runwayMonthsAfter !== null ? (
+                {sim.runwayMonthsBefore !== null || sim.runwayMonthsAfter !== null ? (
                   <dl className="grid gap-2 text-sm sm:grid-cols-3">
                     <div>
                       <dt className="text-xs text-muted-foreground">{t('runwayBefore')}</dt>
                       <dd className="font-medium tabular-nums">
-                        {t('monthsValue', { months: sim.runwayMonthsBefore })}
+                        {sim.runwayMonthsBefore !== null
+                          ? t('monthsValue', { months: sim.runwayMonthsBefore })
+                          : '-'}
                       </dd>
                     </div>
                     <div>
                       <dt className="text-xs text-muted-foreground">{t('runwayAfter')}</dt>
-                      <dd className="font-medium tabular-nums">
-                        {t('monthsValue', { months: sim.runwayMonthsAfter })}
+                      <dd className="font-medium tabular-nums" data-testid="hr-hire-sim-runway-after">
+                        {sim.runwayMonthsAfter !== null
+                          ? t('monthsValue', { months: sim.runwayMonthsAfter })
+                          : '-'}
                       </dd>
                     </div>
                     <div>
