@@ -284,7 +284,7 @@ suite('Accounting Partner Connect Slice 2 /partner/v1/* product flow (#11760, AD
       // Seed VAT return snapshot (status = filed requires source per vat_return_filed_figures)
       await c.query(
         `INSERT INTO ludy_finance.vat_return_filed (org_id, legal_entity_id, period, status, source, carried_in_amount, deductible_amount, carried_out_amount, marked_by)
-         VALUES ($1, $2, '2026-Q2', 'filed', 'manual', '0', '150000', '0', $3)`,
+         VALUES ($1, $2, '2026-Q2', 'filed', 'entered', '0', '150000', '0', $3)`,
         [orgId, legalEntityId, ownerUserId],
       );
 
@@ -438,7 +438,7 @@ suite('Accounting Partner Connect Slice 2 /partner/v1/* product flow (#11760, AD
     expect(taxPage2.items.length).toBe(1);
     const bothTax = [...taxPage1.items, ...taxPage2.items];
     expect(bothTax.some((t) => t.taxType === 'vat' && t.period === '2026-05' && t.outputTax === '250000' && t.netPayable === '100000')).toBe(true);
-    expect(bothTax.some((t) => t.taxType === 'cit' && t.period === '2026-05' && t.netPayable === '2000000')).toBe(true);
+    expect(bothTax.some((t) => t.taxType === 'cit' && t.period === '2026-Q2' && t.netPayable === '2000000')).toBe(true);
 
     // 6. GET /partner/v1/sync/delta
     const deltaRes = await fetch(`${base}/partner/v1/sync/delta?limit=50`, { headers: authHeaders() });
