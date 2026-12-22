@@ -477,8 +477,8 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
       expect(html).toContain('data-testid="hr-global-rule-archive-HEALTH_PLAN"');
       expect(html).toContain('max-md:min-h-11');
 
-      const draft = draftFromGlobalDeductionRule(ruleList.rules[0]!);
-      const validFlat = buildGlobalDeductionRulePayload(draft, 'USD', LE_ID);
+      const draft = draftFromGlobalDeductionRule(ruleList.rules[0]!, 'en');
+      const validFlat = buildGlobalDeductionRulePayload(draft, 'USD', LE_ID, 'en');
       expect('payload' in validFlat).toBe(true);
       if ('payload' in validFlat) {
         expect(validFlat.payload).toMatchObject({
@@ -491,6 +491,28 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
           employeeId: null,
         });
       }
+
+      // Edit round-trip in vi locale preserves canonical amounts without 1,000x inflation or rejection
+      const viUsdDraft = draftFromGlobalDeductionRule(ruleList.rules[0]!, 'vi');
+      expect(viUsdDraft.flatAmount).toBe('150,00');
+      const viUsdRes = buildGlobalDeductionRulePayload(viUsdDraft, 'USD', LE_ID, 'vi');
+      expect('payload' in viUsdRes && viUsdRes.payload.flatAmount).toBe('150.00');
+
+      const kwdRule = {
+        ...ruleList.rules[0]!,
+        code: 'KWD_PLAN',
+        flatAmount: '185.500',
+        currency: 'KWD',
+      };
+      const viKwdDraft = draftFromGlobalDeductionRule(kwdRule, 'vi');
+      expect(viKwdDraft.flatAmount).toBe('185,500');
+      const viKwdRes = buildGlobalDeductionRulePayload(viKwdDraft, 'KWD', LE_ID, 'vi');
+      expect('payload' in viKwdRes && viKwdRes.payload.flatAmount).toBe('185.500');
+
+      const enKwdDraft = draftFromGlobalDeductionRule(kwdRule, 'en');
+      expect(enKwdDraft.flatAmount).toBe('185.500');
+      const enKwdRes = buildGlobalDeductionRulePayload(enKwdDraft, 'KWD', LE_ID, 'en');
+      expect('payload' in enKwdRes && enKwdRes.payload.flatAmount).toBe('185.500');
 
       // Grouped thousands in drawer payload builder preserve full amount across locales
       const groupedJpy = buildGlobalDeductionRulePayload(

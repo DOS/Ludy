@@ -81,15 +81,20 @@ export function emptyGlobalDeductionDraft(): HrGlobalDeductionRuleDraft {
 
 export function draftFromGlobalDeductionRule(
   rule: HrGlobalDeductionRuleView,
+  locale: Locale = 'en',
 ): HrGlobalDeductionRuleDraft {
+  const formatCanonicalForLocale = (value: string | null): string => {
+    if (!value) return '';
+    return locale === 'vi' ? value.replace('.', ',') : value;
+  };
   return {
     id: rule.id,
     code: rule.code,
     label: rule.label,
     kind: rule.kind,
     calcMode: rule.calcMode,
-    flatAmount: rule.flatAmount ?? '',
-    ratePct: rule.ratePct ?? '',
+    flatAmount: formatCanonicalForLocale(rule.flatAmount),
+    ratePct: formatCanonicalForLocale(rule.ratePct),
     appliesToAll: rule.appliesToAll,
     employeeId: rule.employeeId ?? '',
     note: rule.note ?? '',
@@ -371,7 +376,7 @@ export function HrGlobalDeductionRulesDrawer({
                                 className={PHONE_TARGET}
                                 aria-label={t('editRuleAria', { label: rule.label })}
                                 onClick={() => {
-                                  setDraft(draftFromGlobalDeductionRule(rule));
+                                  setDraft(draftFromGlobalDeductionRule(rule, locale));
                                   setValidationErrorKey(null);
                                 }}
                                 data-testid={`hr-global-rule-edit-${rule.code}`}

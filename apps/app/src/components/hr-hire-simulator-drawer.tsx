@@ -31,7 +31,7 @@ import {
 import { ErrorText, MoneyText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage } from '../lib/api.ts';
-import { hrGrossSalaryPresets, useHrCurrency } from '../lib/hr-currency.ts';
+import { hrCurrencyMinorUnits, hrGrossSalaryPresets, useHrCurrency } from '../lib/hr-currency.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
@@ -39,12 +39,18 @@ const PHONE_INPUT = 'max-md:min-h-11';
 const PHONE_SELECT = 'max-md:min-h-11 [&_select]:max-md:min-h-11';
 const NON_NEGATIVE_MONEY_RE = /^\d{1,16}(\.\d{1,4})?$/;
 
-/** Normalizes localized VND money strings (Vietnamese or English grouping) to canonical dot-decimal format. */
-export function normalizeBudgetMoneyInput(raw: string, locale: 'vi' | 'en' = 'vi'): string {
+/** Normalizes localized money strings (Vietnamese or English grouping) to canonical dot-decimal format. */
+export function normalizeBudgetMoneyInput(
+  raw: string,
+  locale: 'vi' | 'en' = 'vi',
+  maxDecimals = 2,
+): string {
   const compact = raw.trim().replace(/\s+/g, '');
   if (!compact || !/^[\d.,]+$/.test(compact)) return '';
 
-  if (/^\d+\.\d{1,2}$/.test(compact) && !(locale === 'vi' && /^\d{1,3}\.\d{3}$/.test(compact))) {
+  const decimalRe = new RegExp(`^\\d+\\.\\d{1,${maxDecimals}}$`);
+  const fracRe = new RegExp(`^\\d{1,${maxDecimals}}$`);
+  if (decimalRe.test(compact) && !(locale === 'vi' && /^\d{1,3}\.\d{3}$/.test(compact))) {
     return compact;
   }
 
@@ -70,7 +76,7 @@ export function normalizeBudgetMoneyInput(raw: string, locale: 'vi' | 'en' = 'vi
   const cleanInteger = integerPart.replaceAll(groupSep, '');
   if (!/^\d+$/.test(cleanInteger)) return '';
   if (decimalPart !== undefined) {
-    if (decimalPart.length === 0 || !/^\d{1,2}$/.test(decimalPart)) return '';
+    if (decimalPart.length === 0 || !fracRe.test(decimalPart)) return '';
     return `${cleanInteger}.${decimalPart}`;
   }
   return cleanInteger;
@@ -206,18 +212,21 @@ export function HrHireSimulatorDrawer({
     manualCashInput,
   ]);
 
-  const normalizedGross = normalizeBudgetMoneyInput(grossInput, locale);
+  const maxMoneyDecimals = Math.max(2, hrCurrencyMinorUnits(simCurrency));
+  const normalizedGross = normalizeBudgetMoneyInput(grossInput, locale, maxMoneyDecimals);
   const grossValid = normalizedGross !== '' && NON_NEGATIVE_MONEY_RE.test(normalizedGross);
   const trimmedCount = countInput.trim();
   const parsedCount = /^\d+$/.test(trimmedCount) ? Number(trimmedCount) : Number.NaN;
   const countValid = Number.isSafeInteger(parsedCount) && parsedCount >= 1 && parsedCount <= 1000;
 
-  const normalizedOtherBurn = otherBurnInput.trim() === '' ? '' : normalizeBudgetMoneyInput(otherBurnInput, locale);
+  const normalizedOtherBurn =
+    otherBurnInput.trim() === '' ? '' : normalizeBudgetMoneyInput(otherBurnInput, locale, maxMoneyDecimals);
   const otherBurnValid =
     otherBurnInput.trim() === '' ||
     (normalizedOtherBurn !== '' && NON_NEGATIVE_MONEY_RE.test(normalizedOtherBurn));
 
-  const normalizedManualCash = manualCashInput.trim() === '' ? '' : normalizeBudgetMoneyInput(manualCashInput, locale);
+  const normalizedManualCash =
+    manualCashInput.trim() === '' ? '' : normalizeBudgetMoneyInput(manualCashInput, locale, maxMoneyDecimals);
   const manualCashValid =
     manualCashInput.trim() === '' ||
     (normalizedManualCash !== '' && NON_NEGATIVE_MONEY_RE.test(normalizedManualCash));
