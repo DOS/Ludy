@@ -1889,7 +1889,7 @@ export function ProjectTimeTab({
           )}
 
           {summary.canManageProject && (
-            <ProjectBoqVyAdvisorCard projectId={projectId} />
+            <ProjectBoqVyAdvisorCard projectId={projectId} canWrite={effectiveCanWrite} />
           )}
 
           <ProjectExpensesCard

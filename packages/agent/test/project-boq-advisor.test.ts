@@ -277,6 +277,87 @@ describe('project-boq-advisor (#11828, Wave 37A Slice 3)', () => {
     expect(prompt).toContain('50.000.000');
   });
 
+  it('prioritizes flagged lines past position 40 in both prompt and verifier allowlist', () => {
+    const fortyTwoHealthy = Array.from({ length: 42 }, (_, idx) => ({
+      id: `01900000-0000-7000-8000-${String(idx + 1).padStart(12, '0')}`,
+      code: `HL-${String(idx + 1).padStart(2, '0')}`,
+      name: `Hang muc on dinh ${idx + 1}`,
+      category: 'overhead' as const,
+      status: 'active' as const,
+      plannedAmount: '1000000.0000',
+      revisedAmount: '1000000.0000',
+      actualAmount: '100000.0000',
+      committedAmount: '0.0000',
+      totalExposureAmount: '100000.0000',
+      remainingAmount: '900000.0000',
+      exposureUtilizationPct: '10.00',
+      alertThresholdPct: 80,
+      varianceStatus: 'healthy' as const,
+    }));
+    const line43 = {
+      id: LINE_1,
+      code: 'BOQ-43',
+      name: 'Vat tu khung nhom vuot tran',
+      category: 'materials' as const,
+      status: 'active' as const,
+      plannedAmount: '50000000.0000',
+      revisedAmount: '50000000.0000',
+      actualAmount: '45000000.0000',
+      committedAmount: '15000000.0000',
+      totalExposureAmount: '60000000.0000',
+      remainingAmount: '-10000000.0000',
+      exposureUtilizationPct: '120.00',
+      alertThresholdPct: 80,
+      varianceStatus: 'over_budget' as const,
+    };
+    const bigInput = makeVarianceInput({
+      budgetLines: [...fortyTwoHealthy, line43],
+      metrics: {
+        ...makeVarianceInput().metrics,
+        activeLineCount: 43,
+      },
+      flags: [
+        {
+          code: 'LINE_OVER_BUDGET',
+          severity: 'critical',
+          count: 1,
+          amount: '10000000.0000',
+          budgetLineIds: [LINE_1],
+        },
+      ],
+      untaggedItems: [],
+      deterministicRetagSuggestions: [],
+    });
+    const bigPrompt = projectBoqAdvisorPrompt(bigInput);
+    expect(bigPrompt).toContain('BOQ-43');
+    expect(bigPrompt).toContain('3 additional healthy lines omitted');
+
+    const verified = verifyProjectBoqAdvisorOutput(
+      {
+        summary: 'Co 1 hang muc BOQ-43 vuot du toan 10.000.000 VND tren 43 hang muc.',
+        highlights: [
+          'BOQ-43 dat muc chiu chi 60.000.000 VND tren du toan dieu chinh 50.000.000 VND.',
+          'Can kiem tra 1 hang muc vuot tran truoc khi duyet chi moi.',
+        ],
+        starterRows: [],
+        retagSuggestions: [],
+        recommendedActions: [
+          {
+            kind: 'review_overrun_lines',
+            priority: 'high',
+            flagCode: 'LINE_OVER_BUDGET',
+            citedBudgetLineIds: [LINE_1],
+            label: 'Ra soat BOQ-43 vuot du toan',
+            rationale: 'Kiem tra muc vuot 10.000.000 VND cua BOQ-43.',
+          },
+        ],
+        verifiedFlagCodes: ['LINE_OVER_BUDGET'],
+      },
+      bigInput,
+    );
+    expect(verified).not.toBeNull();
+  });
+
   it('accepts valid grounded AI starter output within project budget cap and rejects budget overflow or unbudgeted fabrication', () => {
     const input = makeStarterInput();
     const valid: ProjectBoqAdvisorAiOutput = {

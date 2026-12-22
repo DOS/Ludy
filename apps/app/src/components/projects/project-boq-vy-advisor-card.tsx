@@ -46,12 +46,33 @@ import { ErrorText, RowsSkeleton } from '../ui.tsx';
 export interface ProjectBoqVyAdvisorCardProps {
   projectId: string;
   hasBudgetLines?: boolean | undefined;
+  canWrite?: boolean | undefined;
   onApplyStarterRows?: ((rows: ProjectBoqAdvisorStarterRow[]) => void) | undefined;
   onApplyRetagSuggestions?:
     | ((suggestions: ProjectBoqAdvisorRetagSuggestion[]) => void)
     | undefined;
   initialResult?: ProjectBoqAdvisorResult | null | undefined;
   disabled?: boolean | undefined;
+}
+
+class PartialBatchAssignError extends Error {
+  readonly completedKeys: readonly string[];
+  readonly totalUpdated: number;
+  readonly totalRequested: number;
+  readonly causeError: unknown;
+
+  constructor(args: {
+    completedKeys: readonly string[];
+    totalUpdated: number;
+    totalRequested: number;
+    causeError: unknown;
+  }) {
+    super('Partial batch assign failure');
+    this.completedKeys = args.completedKeys;
+    this.totalUpdated = args.totalUpdated;
+    this.totalRequested = args.totalRequested;
+    this.causeError = args.causeError;
+  }
 }
 
 function formatMoneyAmount(raw: string, currency: string, locale: 'vi' | 'en'): string {
@@ -170,6 +191,7 @@ const ITEM_KIND_KEYS: Record<
 export function ProjectBoqVyAdvisorCard({
   projectId,
   hasBudgetLines = false,
+  canWrite = true,
   onApplyStarterRows,
   onApplyRetagSuggestions,
   initialResult = null,
@@ -187,6 +209,8 @@ export function ProjectBoqVyAdvisorCard({
   const [actionError, setActionError] = useState<string | null>(null);
   const [appliedNotice, setAppliedNotice] = useState<string | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<'starter' | 'retag' | null>(null);
+  const [starterSaved, setStarterSaved] = useState(false);
+  const [completedRetagKeys, setCompletedRetagKeys] = useState<ReadonlySet<string>>(() => new Set());
 
   const runAdvisor = useMutation(
     orpc.projects.budgetLines.vyAdvise.mutationOptions({
@@ -217,6 +241,8 @@ export function ProjectBoqVyAdvisorCard({
         setActionError(null);
         setAppliedNotice(null);
         setPendingConfirm(null);
+        setStarterSaved(false);
+        setCompletedRetagKeys(new Set());
       },
       onError: (err, _vars, context) => {
         const originOrg = context?.originOrg;
@@ -236,68 +262,36 @@ export function ProjectBoqVyAdvisorCard({
     }),
   );
 
-  const saveStarterMutation = useMutation(
-    orpc.projects.budgetLines.bulkUpsert.mutationOptions({
-      onMutate: () => ({
-        originOrg: captureCurrentOrg(),
-        originProjectId: activeProjectIdRef.current,
-        originEpoch: getCacheEpoch(queryClient),
-      }),
-      onSuccess: (res, _vars, context) => {
-        if (
-          !isSameOrgContext(context?.originOrg) ||
-          activeProjectIdRef.current !== context?.originProjectId ||
-          getCacheEpoch(queryClient) !== context?.originEpoch
-        ) {
-          return;
-        }
-        setPendingConfirm(null);
-        setActionError(null);
-        setAppliedNotice(
-          t('savedStarterNotice', { count: String(res.createdCount + res.updatedCount) }),
-        );
-        void queryClient.invalidateQueries({ queryKey: orpc.projects.budgetLines.key() });
-        void queryClient.invalidateQueries({ queryKey: orpc.projects.time.key() });
-      },
-      onError: (err, _vars, context) => {
-        if (
-          !isSameOrgContext(context?.originOrg) ||
-          activeProjectIdRef.current !== context?.originProjectId ||
-          getCacheEpoch(queryClient) !== context?.originEpoch
-        ) {
-          return;
-        }
-        setActionError(errorMessage(err));
-      },
-    }),
-  );
-
-  const batchAssignMutation = useMutation({
-    mutationFn: async (suggestions: ProjectBoqAdvisorRetagSuggestion[]) => {
-      const grouped = new Map<string, Array<{ kind: ProjectBudgetLineAssignKind; id: string }>>();
-      for (const s of suggestions) {
-        const list = grouped.get(s.suggestedBudgetLineId) ?? [];
-        list.push({ kind: s.itemKind, id: s.itemId });
-        grouped.set(s.suggestedBudgetLineId, list);
+  const saveStarterMutation = useMutation({
+    mutationFn: async (rows: ProjectBoqAdvisorStarterRow[]) => {
+      const existing = await client.projects.budgetLines.list({ projectId });
+      const existingCodes = new Set(existing.lines.map((l) => l.code.trim().toLowerCase()));
+      const freshRows = rows.filter((r) => !existingCodes.has(r.code.trim().toLowerCase()));
+      if (freshRows.length === 0) {
+        return { savedCount: 0, skippedAll: true };
       }
-      let totalUpdated = 0;
-      for (const [budgetLineId, items] of grouped.entries()) {
-        const res = await client.projects.budgetLines.batchAssign({
-          projectId,
-          budgetLineId,
-          items,
-          idempotencyKey: crypto.randomUUID(),
-        });
-        totalUpdated += res.updatedCount;
-      }
-      return totalUpdated;
+      const res = await client.projects.budgetLines.bulkUpsert({
+        projectId,
+        idempotencyKey: crypto.randomUUID(),
+        items: freshRows.map((row) => ({
+          code: row.code,
+          name: row.name,
+          category: row.category,
+          unit: row.unit,
+          plannedAmount: row.plannedAmount,
+          sourceKind: 'template' as const,
+          alertThresholdPct: row.alertThresholdPct,
+          note: row.rationale,
+        })),
+      });
+      return { savedCount: res.createdCount + res.updatedCount, skippedAll: false };
     },
     onMutate: () => ({
       originOrg: captureCurrentOrg(),
       originProjectId: activeProjectIdRef.current,
       originEpoch: getCacheEpoch(queryClient),
     }),
-    onSuccess: (totalUpdated, _vars, context) => {
+    onSuccess: (res, _vars, context) => {
       if (
         !isSameOrgContext(context?.originOrg) ||
         activeProjectIdRef.current !== context?.originProjectId ||
@@ -306,10 +300,13 @@ export function ProjectBoqVyAdvisorCard({
         return;
       }
       setPendingConfirm(null);
+      setStarterSaved(true);
       setActionError(null);
-      setAppliedNotice(t('savedRetagNotice', { count: String(totalUpdated) }));
-      void queryClient.invalidateQueries({ queryKey: orpc.projects.budgetLines.key() });
-      void queryClient.invalidateQueries({ queryKey: orpc.projects.time.key() });
+      setAppliedNotice(
+        res.skippedAll
+          ? t('starterDuplicateSkippedNotice')
+          : t('savedStarterNotice', { count: String(res.savedCount) }),
+      );
     },
     onError: (err, _vars, context) => {
       if (
@@ -321,6 +318,115 @@ export function ProjectBoqVyAdvisorCard({
       }
       setActionError(errorMessage(err));
     },
+    onSettled: (_data, _err, _vars, context) => {
+      if (
+        !isSameOrgContext(context?.originOrg) ||
+        activeProjectIdRef.current !== context?.originProjectId ||
+        getCacheEpoch(queryClient) !== context?.originEpoch
+      ) {
+        return;
+      }
+      void queryClient.invalidateQueries({ queryKey: orpc.projects.key() });
+    },
+  });
+
+  const batchAssignMutation = useMutation({
+    mutationFn: async (suggestions: ProjectBoqAdvisorRetagSuggestion[]) => {
+      const grouped = new Map<
+        string,
+        Array<{ key: string; kind: ProjectBudgetLineAssignKind; id: string }>
+      >();
+      for (const s of suggestions) {
+        const key = `${s.itemKind}:${s.itemId}`;
+        if (completedRetagKeys.has(key)) continue;
+        const list = grouped.get(s.suggestedBudgetLineId) ?? [];
+        list.push({ key, kind: s.itemKind, id: s.itemId });
+        grouped.set(s.suggestedBudgetLineId, list);
+      }
+      const totalRequested = [...grouped.values()].reduce((acc, list) => acc + list.length, 0);
+      const newlyCompletedKeys: string[] = [];
+      let totalUpdated = 0;
+      for (const [budgetLineId, entries] of grouped.entries()) {
+        try {
+          const res = await client.projects.budgetLines.batchAssign({
+            projectId,
+            budgetLineId,
+            items: entries.map(({ kind, id }) => ({ kind, id })),
+            idempotencyKey: crypto.randomUUID(),
+          });
+          totalUpdated += res.updatedCount;
+          for (const entry of entries) newlyCompletedKeys.push(entry.key);
+        } catch (causeError: unknown) {
+          if (newlyCompletedKeys.length > 0) {
+            throw new PartialBatchAssignError({
+              completedKeys: newlyCompletedKeys,
+              totalUpdated,
+              totalRequested,
+              causeError,
+            });
+          }
+          throw causeError;
+        }
+      }
+      return { totalUpdated, completedKeys: newlyCompletedKeys };
+    },
+    onMutate: () => ({
+      originOrg: captureCurrentOrg(),
+      originProjectId: activeProjectIdRef.current,
+      originEpoch: getCacheEpoch(queryClient),
+    }),
+    onSuccess: (res, _vars, context) => {
+      if (
+        !isSameOrgContext(context?.originOrg) ||
+        activeProjectIdRef.current !== context?.originProjectId ||
+        getCacheEpoch(queryClient) !== context?.originEpoch
+      ) {
+        return;
+      }
+      setCompletedRetagKeys((prev) => {
+        const next = new Set(prev);
+        for (const k of res.completedKeys) next.add(k);
+        return next;
+      });
+      setPendingConfirm(null);
+      setActionError(null);
+      setAppliedNotice(t('savedRetagNotice', { count: String(res.totalUpdated) }));
+    },
+    onError: (err, _vars, context) => {
+      if (
+        !isSameOrgContext(context?.originOrg) ||
+        activeProjectIdRef.current !== context?.originProjectId ||
+        getCacheEpoch(queryClient) !== context?.originEpoch
+      ) {
+        return;
+      }
+      if (err instanceof PartialBatchAssignError) {
+        setCompletedRetagKeys((prev) => {
+          const next = new Set(prev);
+          for (const k of err.completedKeys) next.add(k);
+          return next;
+        });
+        setActionError(
+          t('partialRetagError', {
+            done: String(err.totalUpdated),
+            total: String(err.totalRequested),
+            error: errorMessage(err.causeError),
+          }),
+        );
+        return;
+      }
+      setActionError(errorMessage(err));
+    },
+    onSettled: (_data, _err, _vars, context) => {
+      if (
+        !isSameOrgContext(context?.originOrg) ||
+        activeProjectIdRef.current !== context?.originProjectId ||
+        getCacheEpoch(queryClient) !== context?.originEpoch
+      ) {
+        return;
+      }
+      void queryClient.invalidateQueries({ queryKey: orpc.projects.key() });
+    },
   });
 
   useEffect(() => {
@@ -331,6 +437,8 @@ export function ProjectBoqVyAdvisorCard({
       setActionError(null);
       setAppliedNotice(null);
       setPendingConfirm(null);
+      setStarterSaved(false);
+      setCompletedRetagKeys(new Set());
     }
   }, [projectId]);
 
@@ -352,9 +460,16 @@ export function ProjectBoqVyAdvisorCard({
     hasBudgetLines ||
     (activeResult !== null &&
       activeResult.metrics.activeLineCount + activeResult.metrics.lockedLineCount > 0);
+  const remainingRetagSuggestions = activeResult
+    ? activeResult.retagSuggestions.filter(
+        (s) => !completedRetagKeys.has(`${s.itemKind}:${s.itemId}`),
+      )
+    : [];
 
   const handleApplyStarter = () => {
-    if (!activeResult || activeResult.starterRows.length === 0 || isSaving) return;
+    if (!canWrite || starterSaved || !activeResult || activeResult.starterRows.length === 0 || isSaving) {
+      return;
+    }
     setActionError(null);
     if (onApplyStarterRows) {
       onApplyStarterRows(activeResult.starterRows);
@@ -367,32 +482,20 @@ export function ProjectBoqVyAdvisorCard({
   };
 
   const handleConfirmSaveStarter = () => {
-    if (!activeResult || activeResult.starterRows.length === 0 || isSaving) return;
+    if (!canWrite || starterSaved || !activeResult || activeResult.starterRows.length === 0 || isSaving) {
+      return;
+    }
     setActionError(null);
-    saveStarterMutation.mutate({
-      projectId,
-      idempotencyKey: crypto.randomUUID(),
-      items: activeResult.starterRows.map((row, idx) => ({
-        code: row.code,
-        name: row.name,
-        category: row.category,
-        unit: row.unit,
-        plannedAmount: row.plannedAmount,
-        sourceKind: 'template' as const,
-        alertThresholdPct: row.alertThresholdPct,
-        sortOrder: idx,
-        note: row.rationale,
-      })),
-    });
+    saveStarterMutation.mutate(activeResult.starterRows);
   };
 
   const handleApplyRetag = () => {
-    if (!activeResult || activeResult.retagSuggestions.length === 0 || isSaving) return;
+    if (!canWrite || !activeResult || remainingRetagSuggestions.length === 0 || isSaving) return;
     setActionError(null);
     if (onApplyRetagSuggestions) {
-      onApplyRetagSuggestions(activeResult.retagSuggestions);
+      onApplyRetagSuggestions(remainingRetagSuggestions);
       setAppliedNotice(
-        t('appliedRetagNotice', { count: String(activeResult.retagSuggestions.length) }),
+        t('appliedRetagNotice', { count: String(remainingRetagSuggestions.length) }),
       );
       return;
     }
@@ -400,9 +503,9 @@ export function ProjectBoqVyAdvisorCard({
   };
 
   const handleConfirmBatchAssign = () => {
-    if (!activeResult || activeResult.retagSuggestions.length === 0 || isSaving) return;
+    if (!canWrite || !activeResult || remainingRetagSuggestions.length === 0 || isSaving) return;
     setActionError(null);
-    batchAssignMutation.mutate(activeResult.retagSuggestions);
+    batchAssignMutation.mutate(remainingRetagSuggestions);
   };
 
   return (
@@ -576,7 +679,7 @@ export function ProjectBoqVyAdvisorCard({
                   size="sm"
                   variant="default"
                   className="min-h-11 shrink-0 px-3"
-                  disabled={disabled || isSaving}
+                  disabled={!canWrite || disabled || isSaving || starterSaved}
                   onClick={handleApplyStarter}
                   data-testid="project-boq-vy-apply-starter"
                 >
@@ -703,24 +806,25 @@ export function ProjectBoqVyAdvisorCard({
                     size="sm"
                     variant="default"
                     className="min-h-11 shrink-0 px-3"
-                    disabled={disabled || isSaving}
+                    disabled={
+                      !canWrite || disabled || isSaving || remainingRetagSuggestions.length === 0
+                    }
                     onClick={handleApplyRetag}
                     data-testid="project-boq-vy-apply-retag"
                   >
                     {t('applyRetagBtn', {
-                      count: String(activeResult.retagSuggestions.length),
+                      count: String(remainingRetagSuggestions.length),
                     })}
                   </Button>
                 )}
               </div>
-              {pendingConfirm === 'retag' && activeResult.retagSuggestions.length > 0 && (
+              {pendingConfirm === 'retag' && remainingRetagSuggestions.length > 0 && (
                 <div
                   role="region"
                   aria-label={t('confirmRetagTitle', {
-                    count: String(activeResult.retagSuggestions.length),
+                    count: String(remainingRetagSuggestions.length),
                     lines: String(
-                      new Set(activeResult.retagSuggestions.map((s) => s.suggestedBudgetLineId))
-                        .size,
+                      new Set(remainingRetagSuggestions.map((s) => s.suggestedBudgetLineId)).size,
                     ),
                   })}
                   className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs"
@@ -728,10 +832,9 @@ export function ProjectBoqVyAdvisorCard({
                 >
                   <span className="font-medium text-foreground">
                     {t('confirmRetagTitle', {
-                      count: String(activeResult.retagSuggestions.length),
+                      count: String(remainingRetagSuggestions.length),
                       lines: String(
-                        new Set(activeResult.retagSuggestions.map((s) => s.suggestedBudgetLineId))
-                          .size,
+                        new Set(remainingRetagSuggestions.map((s) => s.suggestedBudgetLineId)).size,
                       ),
                     })}
                   </span>
@@ -741,14 +844,14 @@ export function ProjectBoqVyAdvisorCard({
                       size="sm"
                       variant="default"
                       className="min-h-11 px-3"
-                      disabled={isSaving}
+                      disabled={!canWrite || isSaving}
                       onClick={handleConfirmBatchAssign}
                       data-testid="project-boq-vy-confirm-retag-btn"
                     >
                       {isSaving
                         ? t('savingBtn')
                         : t('confirmRetagBtn', {
-                            count: String(activeResult.retagSuggestions.length),
+                            count: String(remainingRetagSuggestions.length),
                           })}
                     </Button>
                     <Button

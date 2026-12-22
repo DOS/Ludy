@@ -898,7 +898,8 @@ function buildAllowedSummaryInput(
     for (const form of decimalAllowedForms(flag.amount, locale)) channels.push(form);
   }
 
-  for (const line of input.budgetLines.slice(0, PROJECT_BOQ_ADVISOR_PROMPT_LINES_MAX)) {
+  const { shown: promptLines } = prioritizeBudgetLinesForPrompt(input);
+  for (const line of promptLines) {
     const safeCode = safeDeterministicText(line.code, '', 32);
     if (safeCode) trustedTexts.push(safeCode);
     const safeName = safeDeterministicText(line.name, '', 120);

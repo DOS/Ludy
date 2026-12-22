@@ -110,7 +110,9 @@ const { ProjectBoqVyAdvisorCard } = await import(
 const PROJECT_A = '11111111-1111-4111-8111-111111111111';
 const PROJECT_B = '22222222-2222-4222-8222-222222222222';
 const LINE_1 = '33333333-3333-4333-8333-333333333333';
+const LINE_2 = '33333333-3333-4333-8333-333333333334';
 const ITEM_1 = '44444444-4444-4444-8444-444444444444';
+const ITEM_2 = '44444444-4444-4444-8444-444444444445';
 
 const SAMPLE_STARTER_RESULT: ProjectBoqAdvisorResult = {
   projectId: PROJECT_A,
@@ -420,6 +422,14 @@ describe('ProjectBoqVyAdvisorCard (#11828, Wave 37A Slice 3)', () => {
       const req = input as { mode: string };
       return req.mode === 'starter' ? SAMPLE_STARTER_RESULT : SAMPLE_VARIANCE_RESULT;
     });
+    state.mutationHandlers.set('projects.budgetLines.list', async () => ({
+      projectId: PROJECT_A,
+      projectCurrency: 'VND',
+      lines: [],
+      activeCount: 0,
+      canManageProject: true,
+      canWrite: true,
+    }));
     state.mutationHandlers.set('projects.budgetLines.bulkUpsert', async () => ({
       projectId: PROJECT_A,
       createdCount: 2,
@@ -432,6 +442,7 @@ describe('ProjectBoqVyAdvisorCard (#11828, Wave 37A Slice 3)', () => {
       updatedCount: 1,
       updatedByKind: { expense: 0, material_issue: 1, work_order: 0, cash_advance: 0 },
     }));
+    const invalidateSpy = vi.spyOn(state.client, 'invalidateQueries');
 
     await act(async () => {
       root.render(
@@ -460,7 +471,10 @@ describe('ProjectBoqVyAdvisorCard (#11828, Wave 37A Slice 3)', () => {
     expect(
       state.mutationCalls.filter((c) => c.route === 'projects.budgetLines.bulkUpsert').length,
     ).toBe(1);
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['projects'] });
     expect(findByTestId(container, 'project-boq-vy-applied-notice')).not.toBeNull();
+    // Starter Apply button is disabled after save to prevent accidental overwrite.
+    expect(findByTestId(container, 'project-boq-vy-apply-starter')?.getAttribute('disabled')).not.toBeNull();
 
     // Run Variance -> Apply opens explicit confirmation -> Confirm writes via batchAssign.
     await act(async () => {
@@ -484,6 +498,94 @@ describe('ProjectBoqVyAdvisorCard (#11828, Wave 37A Slice 3)', () => {
     await act(async () => {
       root.unmount();
     });
+    invalidateSpy.mockRestore();
+  });
+
+  it('tracks partial batchAssign progress when a second target group fails and retries only remaining items', async () => {
+    dom.installScopedDom();
+    const container = new FakeDomNode('div');
+    const root = createRoot(container as unknown as Element);
+
+    const twoGroupVariance: ProjectBoqAdvisorResult = {
+      ...SAMPLE_VARIANCE_RESULT,
+      retagSuggestions: [
+        SAMPLE_VARIANCE_RESULT.retagSuggestions[0]!,
+        {
+          itemKind: 'work_order',
+          itemId: ITEM_2,
+          itemLabel: 'Thi cong lap dat den',
+          itemAmount: '8000000.0000',
+          suggestedBudgetLineId: LINE_2,
+          suggestedBudgetLineCode: 'BOQ-02',
+          suggestedBudgetLineName: 'Thau phu lap dat',
+          confidence: 'high',
+          reason: 'Khop nhom thau phu cua BOQ-02.',
+        },
+      ],
+    };
+
+    let line2Attempts = 0;
+    state.mutationHandlers.set('projects.budgetLines.vyAdvise', async () => twoGroupVariance);
+    state.mutationHandlers.set('projects.budgetLines.batchAssign', async (input) => {
+      const req = input as { budgetLineId: string };
+      if (req.budgetLineId === LINE_2 && line2Attempts === 0) {
+        line2Attempts += 1;
+        throw new Error('LINE_ARCHIVED');
+      }
+      return {
+        projectId: PROJECT_A,
+        budgetLineId: req.budgetLineId,
+        updatedCount: 1,
+        updatedByKind: { expense: 0, material_issue: 0, work_order: 1, cash_advance: 0 },
+      };
+    });
+    const invalidateSpy = vi.spyOn(state.client, 'invalidateQueries');
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.client}>
+          <IntlProvider locale="vi" messages={catalog('vi')}>
+            <ProjectBoqVyAdvisorCard projectId={PROJECT_A} />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    await act(async () => {
+      clickNode(findByTestId(container, 'project-boq-vy-run-variance')!);
+    });
+    await act(async () => {
+      clickNode(findByTestId(container, 'project-boq-vy-apply-retag')!);
+    });
+    await act(async () => {
+      clickNode(findByTestId(container, 'project-boq-vy-confirm-retag-btn')!);
+    });
+
+    // First group succeeded, second group failed -> partial error displayed + projects invalidated.
+    expect(findByTestId(container, 'project-boq-vy-error')).not.toBeNull();
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['projects'] });
+    const firstPassCalls = state.mutationCalls.filter(
+      (c) => c.route === 'projects.budgetLines.batchAssign',
+    );
+    expect(firstPassCalls.length).toBe(2);
+
+    // Retry ONLY calls LINE_2 (remaining group), never re-running LINE_1.
+    await act(async () => {
+      clickNode(findByTestId(container, 'project-boq-vy-confirm-retag-btn')!);
+    });
+    const allAssignCalls = state.mutationCalls.filter(
+      (c) => c.route === 'projects.budgetLines.batchAssign',
+    );
+    expect(allAssignCalls.length).toBe(3);
+    expect(
+      (allAssignCalls[2]?.input as { budgetLineId?: string } | undefined)?.budgetLineId,
+    ).toBe(LINE_2);
+    expect(findByTestId(container, 'project-boq-vy-applied-notice')).not.toBeNull();
+
+    await act(async () => {
+      root.unmount();
+    });
+    invalidateSpy.mockRestore();
   });
 
   it('discards stale in-flight advisor responses across org switch, cache epoch bump, and projectId change', async () => {
