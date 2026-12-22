@@ -89,6 +89,14 @@ export interface ProjectsPulseViewProps {
   onBackToProjectsList: () => void;
   onOpenApprovals?: (() => void) | undefined;
   onOpenTimeLog?: ((target: TimeLogTarget) => void) | undefined;
+  onOpenFieldOps?:
+    | ((context: {
+        projectId: string;
+        projectName: string;
+        canManage: boolean;
+        canWrite: boolean;
+      }) => void)
+    | undefined;
   onOpenTaskDetail?:
     | ((
         projectId: string,
@@ -137,6 +145,7 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
     onBackToProjectsList,
     onOpenApprovals,
     onOpenTimeLog,
+    onOpenFieldOps,
     onOpenTaskDetail,
     onToggleTaskStatus,
     onSelectTaskStatus,
@@ -679,7 +688,7 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
             ) : null}
           </View>
 
-          {(onOpenTimeLog && headerName) || renderHeaderActionSlot ? (
+          {(onOpenTimeLog && headerName) || (onOpenFieldOps && headerName) || renderHeaderActionSlot ? (
             <View style={styles.actionsRow}>
               {onOpenTimeLog && headerName ? (
                 <SecondaryButton
@@ -689,6 +698,20 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
                     onOpenTimeLog({
                       projectId: selectedProjectId,
                       projectName: headerName,
+                    })
+                  }
+                />
+              ) : null}
+              {onOpenFieldOps && headerName ? (
+                <SecondaryButton
+                  label={t('teamwork.fieldOps.trigger')}
+                  accessibilityLabel={t('teamwork.fieldOps.triggerA11y', { name: headerName })}
+                  onPress={() =>
+                    onOpenFieldOps({
+                      projectId: selectedProjectId,
+                      projectName: headerName,
+                      canManage: headerCanManage,
+                      canWrite: headerCanWrite,
                     })
                   }
                 />

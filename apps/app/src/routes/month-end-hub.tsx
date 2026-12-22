@@ -57,6 +57,7 @@ import { DateInput } from '../components/date-input.tsx';
 import { CarryForwardPanel } from '../components/carry-forward-panel.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { CAPITALIZATION_GUARD_ANCHOR_ID } from '../components/finance/capitalization-guard-panel.tsx';
+import { PartnerDiscoveryBanner } from '../components/finance/partner-discovery-banner.tsx';
 import { TbSupportingDossierPanel } from '../components/finance/tb-supporting-dossier-panel.tsx';
 import { OwnerTaxBriefCard } from '../components/owner-tax-brief-card.tsx';
 import { PeriodicOpsPanel } from '../components/periodic-ops-panel.tsx';
@@ -2549,6 +2550,17 @@ export function MonthEndHubView({
           )}
         </TabsContent>
       </Tabs>
+
+      {activeTab !== 'dossier' && (
+        <PartnerDiscoveryBanner
+          touchpoint="month-end"
+          slug={slug}
+          role={orgQuery.data?.role}
+          localizationPack={orgQuery.data?.localizationPack}
+          countryCode={orgQuery.data?.countryCode}
+          className="mt-4"
+        />
+      )}
     </PageCanvas>
   );
 }

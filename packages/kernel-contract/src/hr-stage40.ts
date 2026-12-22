@@ -154,3 +154,118 @@ export const zHrGlobalDeductionRuleActionResult = z.object({
   updatedAt: z.string(),
 });
 export type HrGlobalDeductionRuleActionResult = z.infer<typeof zHrGlobalDeductionRuleActionResult>;
+
+// ---------------------------------------------------------------------------
+// Stage 40 S40-2 (#11626): English payslip PDF, generic CSV bank payout export,
+// Ly 3 deterministic llmCost: 0 checks + metered brief (`hr.global_payroll_brief`)
+// ---------------------------------------------------------------------------
+
+export const zHrPayslipPdfResult = z.strictObject({
+  lineId: zId,
+  runId: zId,
+  month: z.string(),
+  currency: z.string(),
+  localizationPack: zLocalizationPack,
+  filename: z.string(),
+  contentType: z.literal('application/pdf'),
+  pdfBase64: z.string(),
+});
+export type HrPayslipPdfResult = z.infer<typeof zHrPayslipPdfResult>;
+
+export const zHrBankFileCsvExportInput = z.strictObject({
+  runId: zId,
+  paymentNote: z
+    .string()
+    .trim()
+    .min(1)
+    .max(140)
+    .refine((v) => !v.includes('\u0000'), 'no NUL character')
+    .optional(),
+});
+export type HrBankFileCsvExportInput = z.input<typeof zHrBankFileCsvExportInput>;
+
+export const zHrBankFileCsvExportResult = z.strictObject({
+  runId: zId,
+  month: z.string(),
+  currency: z.string(),
+  filename: z.string(),
+  contentType: z.literal('text/csv; charset=utf-8'),
+  rowCount: z.number().int().nonnegative(),
+  missingBankCount: z.number().int().nonnegative().optional(),
+  totalAmount: z.string(),
+  csv: z.string(),
+});
+export type HrBankFileCsvExportResult = z.infer<typeof zHrBankFileCsvExportResult>;
+
+export const HR_GLOBAL_PAYROLL_CHECK_CODES = [
+  'global_missing_payout_details',
+  'global_net_variance_outlier',
+  'global_vn_statutory_leak_guard',
+] as const;
+export type HrGlobalPayrollCheckCode = (typeof HR_GLOBAL_PAYROLL_CHECK_CODES)[number];
+
+export const zHrGlobalPayrollDeterministicCheck = z.strictObject({
+  code: z.enum(HR_GLOBAL_PAYROLL_CHECK_CODES),
+  severity: z.enum(['info', 'warn']),
+  count: z.number().int().nonnegative(),
+  llmCost: z.literal(0),
+  aliases: z.array(z.string()),
+  summaryVi: z.string(),
+  summaryEn: z.string(),
+});
+export type HrGlobalPayrollDeterministicCheck = z.infer<typeof zHrGlobalPayrollDeterministicCheck>;
+
+export const HR_GLOBAL_PAYROLL_BRIEF_AI_REASONS = [
+  'ok',
+  'off',
+  'budget',
+  'rate_limited',
+  'refused',
+  'unavailable',
+] as const;
+export type HrGlobalPayrollBriefAiReason = (typeof HR_GLOBAL_PAYROLL_BRIEF_AI_REASONS)[number];
+
+export const zHrGlobalPayrollBriefAsk = z.strictObject({
+  runId: zId,
+  lang: z.enum(['vi', 'en']).optional(),
+});
+export type HrGlobalPayrollBriefAsk = z.input<typeof zHrGlobalPayrollBriefAsk>;
+
+export const zHrGlobalPayrollBriefResult = z.strictObject({
+  runId: zId,
+  month: z.string(),
+  currency: z.string(),
+  localizationPack: zLocalizationPack,
+  checks: z.array(zHrGlobalPayrollDeterministicCheck),
+  summary: z.string(),
+  highlights: z.array(z.string()),
+  nextActions: z.array(z.string()),
+  ai: z.strictObject({
+    ok: z.boolean(),
+    reason: z.enum(HR_GLOBAL_PAYROLL_BRIEF_AI_REASONS),
+  }),
+  tainted: z.literal(true),
+  humanApprovalRequired: z.literal(true),
+});
+export type HrGlobalPayrollBriefResult = z.infer<typeof zHrGlobalPayrollBriefResult>;
+
+export const zHrGlobalPayrollBriefAuditInput = z.strictObject({
+  runId: zId,
+  month: z.string(),
+  currency: z.string(),
+  lang: z.enum(['vi', 'en']),
+  aiOk: z.boolean(),
+  aiOutcome: z.enum(HR_GLOBAL_PAYROLL_BRIEF_AI_REASONS),
+  checkCount: z.number().int().nonnegative(),
+  flaggedCheckCount: z.number().int().nonnegative(),
+});
+export type HrGlobalPayrollBriefAuditInput = z.infer<typeof zHrGlobalPayrollBriefAuditInput>;
+
+export const zHrGlobalPayrollAiStatusInput = z.strictObject({});
+export type HrGlobalPayrollAiStatusInput = z.input<typeof zHrGlobalPayrollAiStatusInput>;
+
+export const zHrGlobalPayrollAiStatusResult = z.strictObject({
+  aiStopped: z.boolean(),
+  aiBudgetSpent: z.boolean(),
+});
+export type HrGlobalPayrollAiStatusResult = z.infer<typeof zHrGlobalPayrollAiStatusResult>;

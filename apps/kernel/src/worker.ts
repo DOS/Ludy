@@ -171,6 +171,7 @@ import {
   isSignTemplateInspectJob,
   runSignCaReconcileJob,
   runSignPdfInspectJob,
+  runSignPdfSealCscJob,
   runSignPdfSealJob,
   sweepSignBlobs,
   sweepSignCleanup,
@@ -211,6 +212,13 @@ import {
   runEmailHookSweep,
   type EmailHookJob,
 } from './email-hook.ts';
+import {
+  MESSENGER_HOOK_SWEEP_CRON,
+  MESSENGER_HOOK_SWEEP_EXPIRE_SECONDS,
+  runMessengerHookDelivery,
+  runMessengerHookSweep,
+  type MessengerHookJob,
+} from './messenger-hook.ts';
 import { runSignSmsDelivery, type SignMessagingDeliverJob } from './sign-messaging.ts';
 import type { SignMessagingDeliveryReadResult } from '@ludy/mod-sign';
 import {
@@ -796,6 +804,19 @@ async function enqueueSignSeal(boss: JobSender, orgId: string, envelopeId: strin
     { orgId, envelopeId } satisfies SignEnvelopeJob,
     {
       singletonKey: jobKey(orgId, QUEUES.signPdfSeal, envelopeId),
+      retryLimit: SIGN_JOB_RETRY_LIMIT,
+      retryDelay: 20,
+      retryBackoff: true,
+    },
+  );
+}
+
+async function enqueueSignSealCsc(boss: JobSender, orgId: string, envelopeId: string): Promise<void> {
+  await boss.send(
+    QUEUES.signPdfSealCsc,
+    { orgId, envelopeId } satisfies SignEnvelopeJob,
+    {
+      singletonKey: jobKey(orgId, QUEUES.signPdfSealCsc, envelopeId),
       retryLimit: SIGN_JOB_RETRY_LIMIT,
       retryDelay: 20,
       retryBackoff: true,
@@ -2592,12 +2613,44 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
             extract: deps.extract,
             broker: deps.channels?.broker,
             finalAttempt,
+            enqueueCscSeal: (orgId, envelopeId) => enqueueSignSealCsc(boss, orgId, envelopeId),
             ...(sealPublicUrl ? { publicUrl: sealPublicUrl } : {}),
           },
           job.data,
         );
         if (done.status !== 'skipped') {
           console.log(`[sign-seal] ${job.data.envelopeId.slice(0, 8)}: ${done.status}`);
+        }
+      },
+    );
+    await boss.work<SignEnvelopeJob>(
+      QUEUES.signPdfSealCsc,
+      {
+        batchSize: 1,
+        localConcurrency: signConcurrency,
+        pollingIntervalSeconds: EXTRACT_POLL_SECONDS,
+        includeMetadata: true,
+      },
+      async ([job]) => {
+        if (!job) return;
+        const sealPublicUrl = deps.appUrl ?? deps.publicUrl;
+        const jobMeta = job as { retryCount?: number; retryLimit?: number };
+        const retryLimit = typeof jobMeta.retryLimit === 'number' ? jobMeta.retryLimit : SIGN_JOB_RETRY_LIMIT;
+        const finalAttempt = typeof jobMeta.retryCount === 'number' && jobMeta.retryCount >= retryLimit;
+        const done = await runSignPdfSealCscJob(
+          {
+            workerDb: deps.workerDb,
+            runtime: deps.runtime,
+            store: deps.store,
+            extract: deps.extract,
+            broker: deps.channels?.broker,
+            finalAttempt,
+            ...(sealPublicUrl ? { publicUrl: sealPublicUrl } : {}),
+          },
+          job.data,
+        );
+        if (done.status !== 'skipped') {
+          console.log(`[sign-seal-csc] ${job.data.envelopeId.slice(0, 8)}: ${done.status}`);
         }
       },
     );
@@ -3046,6 +3099,26 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await boss.schedule(QUEUES.emailHookSweep, EMAIL_HOOK_SWEEP_CRON, null, { tz: MEMBER_VY_SWEEP_TZ, missed: 'once', expireInSeconds: EMAIL_HOOK_SWEEP_EXPIRE_SECONDS });
   } else {
     await dropCron(QUEUES.emailHookSweep);
+  }
+  // Outbound Messenger Pillar 2 webhooks (#11757): a sweep every minute hands queued deliveries to messenger-hook-deliver, and one job per delivery posts signed safe metadata
+  // to the endpoint an owner or admin configured through messenger.outgoing_webhook.create (messenger-hook.ts, using postSigned of mcp-wake.ts). Without a credential key no secret can be opened, so neither runs.
+  if (deps.runtime.installed('messenger') && wakeBroker && wakeBroker.id !== 'none') {
+    await boss.work<MessengerHookJob>(QUEUES.messengerHookDeliver, { batchSize: 1, includeMetadata: true }, async ([job]) => {
+      if (!job) return;
+      await runMessengerHookDelivery({ runtime: deps.runtime, broker: wakeBroker }, job.data, { retryCount: job.retryCount, retryLimit: WAKE_RETRY_LIMIT });
+    });
+    await boss.work(QUEUES.messengerHookSweep, { batchSize: 1 }, async () => {
+      const done = await runMessengerHookSweep({
+        runtime: deps.runtime,
+        workerDb: deps.workerDb,
+        send: (job: MessengerHookJob) =>
+          boss.send(QUEUES.messengerHookDeliver, job, { singletonKey: jobKey(job.orgId, QUEUES.messengerHookDeliver, job.id), retryLimit: WAKE_RETRY_LIMIT, retryDelay: WAKE_RETRY_DELAY_SECONDS, retryBackoff: true, expireInSeconds: WAKE_JOB_EXPIRE_SECONDS }),
+      });
+      if (done.handedOver + done.expired + done.failures > 0) console.log(`[messenger-hook-sweep] handed over ${done.handedOver}, expired ${done.expired}, failures ${done.failures}`);
+    });
+    await boss.schedule(QUEUES.messengerHookSweep, MESSENGER_HOOK_SWEEP_CRON, null, { tz: MEMBER_VY_SWEEP_TZ, missed: 'once', expireInSeconds: MESSENGER_HOOK_SWEEP_EXPIRE_SECONDS });
+  } else {
+    await dropCron(QUEUES.messengerHookSweep);
   }
 
   // Opt-in BYO Zalo ZNS & SMS OTP / signer push delivery (eSign Wave 35B Slice 102, #10247, Gap A10):

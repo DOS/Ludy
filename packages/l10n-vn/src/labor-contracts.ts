@@ -1750,8 +1750,8 @@ export function calculateJobLossAllowance(input: JobLossAllowanceInput): JobLoss
 // ---------------------------------------------------------------------------------------------------------------------
 
 export type ThirteenthMonthInput =
-  | { baseWage: Money; workedMonths: string | number }
-  | { baseWage: Money; year: number; hireDate: string; endDate?: string | null; minDaysForMonth?: number };
+  | { baseWage: Money; workedMonths: string | number; minorUnits?: number }
+  | { baseWage: Money; year: number; hireDate: string; endDate?: string | null; minDaysForMonth?: number; minorUnits?: number };
 
 export interface ThirteenthMonthResult {
   amount: Money;
@@ -1816,7 +1816,14 @@ export function calculateThirteenthMonthSalary(input: ThirteenthMonthInput): Thi
   }
 
   const prorated = baseWageDecimal.times(workedMonthsDecimal).dividedBy(12);
-  const amount = formatWholeDong(prorated);
+  const minorUnits = input.minorUnits ?? 0;
+  const amount =
+    minorUnits > 0
+      ? (() => {
+          const rounded = prorated.toDecimalPlaces(minorUnits);
+          return rounded.isZero() ? '0' : rounded.toFixed(minorUnits);
+        })()
+      : formatWholeDong(prorated);
 
   return {
     amount,

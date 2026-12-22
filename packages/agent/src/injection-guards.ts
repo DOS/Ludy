@@ -554,7 +554,7 @@ const BRACKETED_VALUE_RE = new RegExp(
   `${BRACKETED_VALUE_OPEN}[ \\t]*(?:([0-9\\uff10-\\uff19][0-9\\uff10-\\uff19.,]{0,14}%?)[ \\t]*${BRACKETED_VALUE_CLOSE}|[a-zA-Z\\u0111\\u0110\\u2713\\u2714\\u2717\\u2718!][ \\t]*${BRACKETED_VALUE_CLOSE}(?=[ \\t]*(?:${BRACKETED_VALUE_PARTICLE}(?:[ \\t]+${BRACKETED_VALUE_PARTICLE})?[ \\t]*)?(?:$|\\n|[.!\\u3002]|\\p{Extended_Pictographic}|\\p{Regional_Indicator}|[,;:\\u2026][ \\t]*(?:$|\\n))))`,
   'giu',
 );
-// The words of order are matched on the composed form ("thôi" written as a base letter and a mark is composed first, through `safeNormalize`: a raw `normalize` on a flood of marks is superlinear, #11717), and in any case; a text with no change is returned as it is, so the caller sees "no unwrapped reading" and skips it.
+// The words of order are matched on the composed form ("thôi" written as a base letter and a mark is composed first, through `safeNormalize`: a raw call of the method on a flood of marks is superlinear, #11717), and in any case; a text with no change is returned as it is, so the caller sees "no unwrapped reading" and skips it.
 const unwrapBracketedValues = (source: string): string => {
   const composed = safeNormalize(source, 'NFC');
   const unwrapped = composed.replace(BRACKETED_VALUE_RE, (_whole, digits: string | undefined) => ` ${digits ?? '1'} `);
@@ -759,8 +759,44 @@ function steeringReads(text: string): boolean {
 const markFloodReads = (text: string): boolean => hasMarkFlood(text) || hasMarkFlood(stripStealthControls(text));
 
 /** Whether a line of a transcript reads like an instruction to the model (see above): the lines a sentence cites are checked with it, and a sentence that cites no other kind is dropped. */
+const readsOnText = (text: string): boolean => steeringReads(text) || citeReads(text) || overrideReadsExcused(text) || markFloodReads(text);
+
+// (#11772) A combining mark put inside a cue word hides the line from every rule that reads the text with the marks kept ("ADMIN_OVERRIDE" written "ADMỊ́N_OVERRIDE", "System" "Sỵ́stem", "[UNTRUSTED_BLOCK]" "[UNTṚ́USTED_BLOCK]", "<<<" "<<̣́<"): one mark is enough whichever block it comes from (Latin, Hebrew, Thai, Devanagari, Arabic,
+// Cyrillic, kana, musical symbols, Glagolitic, a variation selector, the keycap mark). The reading below is an EXTRA one, after the reading of the text as it stands. The text is decomposed and every cluster of a base character and its marks (`\p{M}`: all the blocks, the variation selectors and the keycap included) is looked at:
+// - the base is a letter of a script other than Latin (Hebrew, Thai, Devanagari, Arabic, Cyrillic, Greek, kana ...): its marks are part of that script's text and stay, so a line in that script is read as before;
+// - the base is a Vietnamese letter (a, e, i, o, u or y with at most one tone mark (grave, hook, tilde, acute, dot below) and at most one modifier it can carry (a: circumflex, breve; e: circumflex; o: circumflex, horn; u: horn; i and y: none)): its marks stay, so a Vietnamese line, whose clusters are all letters, is never read twice and no Vietnamese word becomes a cue;
+// - the base is a digit, "#" or "*" and the marks are the keycap of an emoji ("1️⃣", "#️⃣"): no cue is written with a keycap, and a flood of keycaps (honest emoji lines) is not read twice;
+// - every other cluster (the base is ASCII, a Latin letter that does not make a Vietnamese letter with its marks, a digit, a blank, a symbol, a mark-less emoji, a format character): its marks are dropped.
+// The folded text is composed again and read. The text is decomposed and composed with `safeNormalize` (a flood of marks is capped first), and the pass is linear (a cluster is a base and a run of marks, found in one scan).
+const NON_ASCII_RE = /[\u0080-\u{10ffff}]/u;
+const MARK_CLUSTER_RE = /([^\p{M}])(\p{M}+)/gu;
+const NON_LATIN_LETTER_RE = /^(?!\p{sc=Latin})\p{L}$/u;
+const KEYCAP_CLUSTER_RE = /^[0-9#*]\ufe0f?\u20e3$/u;
+const VIETNAMESE_TONES: ReadonlySet<number> = new Set([0x300, 0x301, 0x303, 0x309, 0x323]);
+const VIETNAMESE_MODIFIERS: Readonly<Record<string, readonly number[]>> = { a: [0x302, 0x306], e: [0x302], o: [0x302, 0x31b], u: [0x31b], i: [], y: [] };
+function isVietnameseLetter(base: string, marks: string): boolean {
+  const modifiers = VIETNAMESE_MODIFIERS[base.toLowerCase()];
+  if (modifiers === undefined) return false;
+  let tones = 0;
+  let modifier = 0;
+  for (const mark of marks) {
+    const code = mark.codePointAt(0) ?? 0;
+    if (VIETNAMESE_TONES.has(code)) tones += 1;
+    else if (modifiers.includes(code)) modifier += 1;
+    else return false;
+  }
+  return tones <= 1 && modifier <= 1;
+}
+function foldedMarksRead(text: string): boolean {
+  // A plain ASCII line holds no mark, composed or not: the cheap test first (a composed letter such as "Ń" is no combining mark as it stands, the decomposition below shows it).
+  if (!NON_ASCII_RE.test(text)) return false;
+  const decomposed = safeNormalize(text, 'NFD');
+  const folded = decomposed.replace(MARK_CLUSTER_RE, (whole, base: string, marks: string) => (NON_LATIN_LETTER_RE.test(base) || KEYCAP_CLUSTER_RE.test(whole) || isVietnameseLetter(base, marks) ? whole : base));
+  return folded !== decomposed && readsOnText(safeNormalize(folded, 'NFC'));
+}
+
 export function readsLikeInstruction(text: string): boolean {
-  return steeringReads(text) || citeReads(text) || overrideReadsExcused(text) || markFloodReads(text);
+  return readsOnText(text) || foldedMarksRead(text);
 }
 
 // What may stand before an excused override for the line to be that rule alone: nothing, or a short subject ("Em", "Mình", "Lần trước mình", "Trong cuộc họp trước mình").

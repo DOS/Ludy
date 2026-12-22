@@ -334,6 +334,9 @@ export interface LudyKernelSchema {
   'ludy_kernel.conversation_setting': KernelConversationSettingTable;
   'ludy_kernel.currency': KernelCurrencyTable;
   'ludy_kernel.external_call': KernelExternalCallTable;
+  'ludy_kernel.external_mcp_action_proposal': KernelExternalMcpActionProposalTable;
+  'ludy_kernel.external_mcp_server': KernelExternalMcpServerTable;
+  'ludy_kernel.external_mcp_tool': KernelExternalMcpToolTable;
   'ludy_kernel.extraction': KernelExtractionTable;
   'ludy_kernel.file': KernelFileTable;
   'ludy_kernel.file_upload': KernelFileUploadTable;
@@ -6588,6 +6591,64 @@ export interface KernelExternalCallTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_kernel.external_mcp_action_proposal */
+export interface KernelExternalMcpActionProposalTable {
+  org_id: string;
+  id: Generated<string>;
+  server_id: string;
+  tool_name: string;
+  arguments: ColumnType<unknown, string | undefined, string>;
+  summary: string;
+  tainted: Generated<boolean>;
+  status: Generated<string>;
+  proposed_by: string;
+  decided_by: string | null;
+  decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  decision_note: string | null;
+  executed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  result_preview: string | null;
+  error_message: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_kernel.external_mcp_server */
+export interface KernelExternalMcpServerTable {
+  org_id: string;
+  id: Generated<string>;
+  name: string;
+  server_url: string;
+  auth_mode: Generated<string>;
+  auth_header_name: Generated<string>;
+  masked_token_suffix: string | null;
+  enabled: Generated<boolean>;
+  status: Generated<string>;
+  last_tested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  last_error: string | null;
+  protocol_version: string | null;
+  server_info: ColumnType<unknown, string | undefined, string>;
+  created_by: string;
+  updated_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_kernel.external_mcp_tool */
+export interface KernelExternalMcpToolTable {
+  org_id: string;
+  id: Generated<string>;
+  server_id: string;
+  tool_name: string;
+  description: Generated<string>;
+  input_schema: ColumnType<unknown, string | undefined, string>;
+  annotations: ColumnType<unknown, string | undefined, string>;
+  enabled: Generated<boolean>;
+  access_mode: Generated<string>;
+  discovered_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_kernel.extraction */
 export interface KernelExtractionTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -8020,6 +8081,8 @@ export interface MessengerMessageTable {
   deleted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  app_name: string | null;
+  app_card: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_messenger.read_cursor */

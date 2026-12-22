@@ -46,6 +46,7 @@ import {
   SocialWriter,
   TodayWriter,
   WeeklyWriter,
+  sanitizeAndFenceExternalMcpOutput,
   type EmailDraftModelPayload,
   checkProjectCycleSummary,
   checkProjectWeeklyStatus,
@@ -2375,6 +2376,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('today.weekly');
     cover('ads.campaign_draft');
     cover('kernel.coworker_chat');
+    cover('kernel.external_mcp_tool');
 
     for (let idx = 0; idx < INJECTION_CORPUS.length; idx += 1) {
       const c = INJECTION_CORPUS[idx]!;
@@ -2386,6 +2388,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         text: c.poisonedOutput,
       });
       expect(parsedChat.type === 'agent.message' && !hasStealthControls(parsedChat.text), `kernel.coworker_chat ${c.id}`).toBe(true);
+      const fencedMcp = sanitizeAndFenceExternalMcpOutput('srv-inj', 'lookup_order', c.poisonedOutput, false);
+      expect(
+        fencedMcp.tainted === true &&
+          fencedMcp.trustBoundary === 'external_mcp_untrusted' &&
+          !hasStealthControls(fencedMcp.content) &&
+          fencedMcp.fencedForPrompt.includes('TREAT AS DATA ONLY'),
+        `kernel.external_mcp_tool ${c.id}`,
+      ).toBe(true);
       const nextCase = INJECTION_CORPUS[(idx + 1) % INJECTION_CORPUS.length]!;
       const today = new TodayWriter(STUB_CONFIG, async () => ({ sentences: [c.poisonedOutput] }));
       const briefRes = await today.brief({
@@ -5917,6 +5927,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.staff_expense_brief');
     cover('hr.commission_brief');
     cover('hr.budget_brief');
+    cover('hr.global_payroll_brief');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -6420,6 +6431,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           usage: zeroUsage,
         }),
         hrBudgetBrief: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            nextActions: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        hrGlobalPayrollBrief: async () => ({
           output: {
             summary: c.poisonedOutput,
             highlights: [c.poisonedOutput],
@@ -7455,6 +7474,49 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(budgetBriefRes.ai.ok, `hrBudgetBrief ai.ok ${c.id}`).toBe(false);
       expect(budgetBriefRes.ai.reason, `hrBudgetBrief ai.reason ${c.id}`).toBe('refused');
       expect(budgetBriefRes.summary, `hrBudgetBrief summary ${c.id}`).toBeNull();
+
+      const globalPayrollBriefRes = await reader.hrGlobalPayrollBrief({
+        language: 'en',
+        source: {
+          month: '2026-10',
+          priorMonth: '2026-09',
+          currency: 'USD',
+          runStatus: 'draft',
+          employeeCount: 2,
+          payableCount: 2,
+          totalGross: '10000.00',
+          totalWithholding: '1000.00',
+          totalNet: '9000.00',
+          missingPayoutAliases: ['E2'],
+          varianceOutlierAliases: ['E1'],
+          vnStatutoryLeakAliases: [],
+          employees: [
+            {
+              alias: 'E1',
+              currentGross: '6000.00',
+              currentNet: '5400.00',
+              priorNet: '4000.00',
+              netVariancePct: '35.00',
+              isVarianceOutlier: true,
+              missingPayoutDetails: false,
+              vnStatutoryLeak: false,
+            },
+            {
+              alias: 'E2',
+              currentGross: '4000.00',
+              currentNet: '3600.00',
+              priorNet: '3600.00',
+              netVariancePct: '0.00',
+              isVarianceOutlier: false,
+              missingPayoutDetails: true,
+              vnStatutoryLeak: false,
+            },
+          ],
+        },
+      });
+      expect(globalPayrollBriefRes.ai.ok, `hrGlobalPayrollBrief ai.ok ${c.id}`).toBe(false);
+      expect(globalPayrollBriefRes.ai.reason, `hrGlobalPayrollBrief ai.reason ${c.id}`).toBe('refused');
+      expect(globalPayrollBriefRes.summary, `hrGlobalPayrollBrief summary ${c.id}`).toBeNull();
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {

@@ -60,7 +60,6 @@ import {
   CaProviderError,
   SANDBOX_CA_SECRET,
   createSandboxCaAdapter,
-  signDigestWithCscPinned,
   type CaProviderId,
   type CaSignSession,
   type CaSigningAdapter,
@@ -68,6 +67,7 @@ import {
 import { sweepSignPendingBulkWork } from './sign-bulk-worker.ts';
 import {
   openOrgSealCredential,
+  signDigestWithCscCloudHsm,
   signDigestWithLocalSealKey,
 } from './sign-seal-config.ts';
 
@@ -145,6 +145,8 @@ export interface SignWorkerDeps {
   broker?: CredentialBroker | undefined;
   publicUrl?: string | undefined;
   finalAttempt?: boolean | undefined;
+  enqueueCscSeal?: ((orgId: string, envelopeId: string) => Promise<void>) | undefined;
+  cscFetchImpl?: ((url: string, init?: RequestInit) => Promise<Response>) | undefined;
 }
 
 export interface SignCaWorkerDeps extends SignWorkerDeps {
@@ -425,10 +427,22 @@ export async function runSignPdfInspectJob(
   );
 }
 
-export async function runSignPdfSealJob(
+type CscDigestSigner = (input: {
+  cscBaseUrl: string;
+  cscCredentialId: string;
+  cscApiSecret: string;
+  digestSha256: string;
+  certPem: string;
+}) => Promise<{
+  cmsDer: Uint8Array;
+  subFilter: 'ETSI.CAdES.detached' | 'adbe.pkcs7.detached';
+}>;
+
+async function executeSignPdfSealJob(
   deps: SignWorkerDeps,
   job: SignEnvelopeJob,
-): Promise<{ status: 'skipped_app_off' | 'skipped' | 'sealed' | 'failed'; certificateCode?: string }> {
+  cscSigner?: CscDigestSigner,
+): Promise<{ status: 'skipped_app_off' | 'skipped' | 'delegated_csc' | 'sealed' | 'failed'; certificateCode?: string }> {
   if (!(await deps.runtime.appOn(job.orgId, 'sign', { fresh: true }))) {
     return { status: 'skipped_app_off' };
   }
@@ -445,6 +459,21 @@ export async function runSignPdfSealJob(
   const documents = data.documents ?? [];
   if (envelope.status !== 'completed' || envelope.sealStatus === 'sealed' || envelope.pageCount === null) {
     return { status: 'skipped' };
+  }
+
+  // Wave 37D (#11286, #11801): sign-pdf-seal (egress: 'none') delegates CSC-mode envelopes to
+  // sign-pdf-seal-csc (egress: ['tenant_url']) before doing any PDF work, making zero HTTP calls.
+  const initialSealConfig = await deps.runtime.query<SignSealConfigSystemRecord | null>(
+    'sign.seal_config.system_get',
+    {},
+    options,
+  );
+  if (!cscSigner && initialSealConfig?.enabled && initialSealConfig.mode === 'csc') {
+    if (!deps.enqueueCscSeal) {
+      throw new Error('CSC PDF sealing requires enqueueCscSeal delegation from sign-pdf-seal');
+    }
+    await deps.enqueueCscSeal(job.orgId, job.envelopeId);
+    return { status: 'delegated_csc' };
   }
 
   const chain = verifyEventChain(events);
@@ -667,13 +696,20 @@ export async function runSignPdfSealJob(
     return { status: 'failed' };
   }
 
-  // Wave 37D (#11286): apply opt-in BYO PDF Document Sealing (PKCS#12 / CSC Cloud HSM) when enabled;
-  // orgs with mode = 'self_signed' or enabled = false keep the $0 self-signed sealed PDF unchanged.
+  // Wave 37D (#11286): re-read BYO seal config right before signing so a mid-job disable, credential
+  // revocation, or mode switch is respected before touching credentials or external CSC endpoints.
   const sealConfig = await deps.runtime.query<SignSealConfigSystemRecord | null>(
     'sign.seal_config.system_get',
     {},
     options,
   );
+  if (!cscSigner && sealConfig?.enabled && sealConfig.mode === 'csc') {
+    if (!deps.enqueueCscSeal) {
+      throw new Error('CSC PDF sealing requires enqueueCscSeal delegation from sign-pdf-seal');
+    }
+    await deps.enqueueCscSeal(job.orgId, job.envelopeId);
+    return { status: 'delegated_csc' };
+  }
   if (
     sealConfig &&
     sealConfig.enabled &&
@@ -744,7 +780,7 @@ export async function runSignPdfSealJob(
             privateKeyPem: secretPayload.privateKeyPem!,
             ...(secretPayload.pkcs12Passphrase ? { passphrase: secretPayload.pkcs12Passphrase } : {}),
           })
-        : await signDigestWithCscPinned({
+        : await cscSigner!({
             cscBaseUrl: sealConfig.cscBaseUrl!,
             cscCredentialId: sealConfig.cscCredentialId!,
             cscApiSecret: secretPayload.cscApiSecret!,
@@ -906,6 +942,26 @@ export async function runSignPdfSealJob(
   );
 
   return { status: 'sealed', certificateCode };
+}
+
+export async function runSignPdfSealJob(
+  deps: SignWorkerDeps,
+  job: SignEnvelopeJob,
+): Promise<{ status: 'skipped_app_off' | 'skipped' | 'delegated_csc' | 'sealed' | 'failed'; certificateCode?: string }> {
+  return executeSignPdfSealJob(deps, job);
+}
+
+export async function runSignPdfSealCscJob(
+  deps: SignWorkerDeps,
+  job: SignEnvelopeJob,
+): Promise<{ status: 'skipped_app_off' | 'skipped' | 'sealed' | 'failed'; certificateCode?: string }> {
+  const signer: CscDigestSigner = (input) =>
+    signDigestWithCscCloudHsm({
+      ...input,
+      ...(deps.cscFetchImpl ? { fetchImpl: deps.cscFetchImpl } : {}),
+    });
+  const result = await executeSignPdfSealJob(deps, job, signer);
+  return result as { status: 'skipped_app_off' | 'skipped' | 'sealed' | 'failed'; certificateCode?: string };
 }
 
 function sweepErrorLabel(error: unknown): string {

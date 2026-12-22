@@ -4,6 +4,7 @@
 // citations: docs/plan/fx-revaluation.md (TT133/2016 Điều 52 and Điều 11 khoản 6; TT99/2025 Phụ lục II, tài khoản 413, and Điều 5). The rule is ONE rate for assets and liabilities, the average of the bank's
 // buying and selling transfer rates, of the bank the business usually uses; the difference goes through 413 (netted, then 515 or 635) under TT133 and straight to 515 or 635 under TT99.
 import { z } from 'zod';
+import { zAccountingRegime } from './accounting-standards.ts';
 import { zAccountCode, zExchangeRate, zId, zLocalDate, zMoney } from './schemas.ts';
 
 // A three-letter currency code; handlers enforce currency !== orgBookCurrency(ctx) dynamically.
@@ -80,9 +81,9 @@ export type FxRevaluationTotals = z.infer<typeof zFxRevaluationTotals>;
 export const zFxRevaluation = z.object({
   asOf: zLocalDate,
   legalEntityId: zId,
-  // The books the entity keeps on the date, and where the difference goes under them: TT133 through 413 (netted, then closed to 515 or 635), TT99 straight to 515 or 635.
-  regime: z.enum(['tt133', 'tt99']),
-  destination: z.enum(['tt133_413_net', 'tt99_direct']),
+  // The books the entity keeps on the date, and where the difference goes under them: TT133 through 413 (netted, then closed to 515 or 635), TT99 straight to 515 or 635, international regimes straight to 7050 or 7150.
+  regime: zAccountingRegime,
+  destination: z.enum(['tt133_413_net', 'tt99_direct', 'intl_direct']),
   bankName: z.string().nullable(),
   // The currencies found in the rows, each with the rate typed (null when none): the screen asks for one rate per currency.
   currencies: z.array(z.object({ currency: z.string(), rate: zExchangeRate.nullable() })),

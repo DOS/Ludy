@@ -244,7 +244,7 @@ describe('SH-1: the org\'s own screens show no app menu', () => {
     expect(kernelOnlyHtml).toContain('Tài khoản của tôi');
     expect(kernelOnlyHtml).not.toContain('Báo giá');
     expect(kernelOnlyHtml).not.toContain('Kế toán và thuế');
-    expect(kernelOnlyHtml).not.toContain('Kết nối');
+    expect(kernelOnlyHtml).toContain('Kết nối');
   });
 
   it('still shows the menu of the app a screen belongs to, and shows the active app in the App Switcher', () => {

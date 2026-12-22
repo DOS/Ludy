@@ -10,6 +10,11 @@ body,
   height: 100%;
 }
 
+/* Reserve vertical scrollbar gutter on internal scroll panes so appearing scrollbars never shift content (#11741). */
+.app-shell-scroll {
+  scrollbar-gutter: stable;
+}
+
 /* Suppress transitions during dark/light theme toggles so colors switch atomically without flicker and without inline <style> tags (CSP style-src 'self', #9898). */
 html.ludy-theme-switching *,
 html.ludy-theme-switching *::before,

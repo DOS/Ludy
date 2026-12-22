@@ -43,6 +43,8 @@ const SEALED_STORES = [
   'ludy_hr.chat_channel_target.envelope',
   'ludy_kernel.calendar_credential.envelope',
   'ludy_kernel.credential.envelope',
+  // #11758 (graduated from Step 0 #11796): CredentialBroker-sealed external Remote MCP server tokens (definer-only MACHINERY table; pinned in external-mcp-connectors.db.test.ts).
+  'ludy_kernel.external_mcp_server_secret.envelope',
   'ludy_kernel.meeting_platform_credential.envelope',
   'ludy_meetings.chat_channel_target.envelope',
   'ludy_social.chat_alert_target.envelope',

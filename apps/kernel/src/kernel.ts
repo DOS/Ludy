@@ -27,9 +27,12 @@ import {
   createAgentProvisioningHttpClient,
   createProjectTriageThreadAi,
   generateMessengerVyReplyText,
+  createExternalAgentConnectorsHttpClient,
   createExternalAgentHttpClient,
+  NOOP_EXTERNAL_AGENT_CONNECTORS_PORT,
   type AgentProvisioningPort,
   type ExternalAgentChatPort,
+  type ExternalAgentConnectorsPort,
   type InvoiceReader,
 } from '@ludy/agent';
 import {
@@ -132,7 +135,7 @@ import { createBitbucketClient, createGithubClient, createGitlabClient } from '@
 import { createBitbucketTransport, createGitlabTransport, githubTransport } from './github-transport.ts';
 import { adsBusy, adsCommands, adsManifest, adsQueries } from '@ludy/mod-ads';
 import { analyticsCommands, analyticsManifest, analyticsQueries } from '@ludy/mod-analytics';
-import { messengerCommands, messengerManifest, messengerQueries } from '@ludy/mod-messenger';
+import { messengerCommands, messengerManifest, messengerQueries, setMessengerWebhookBrokerAvailable } from '@ludy/mod-messenger';
 import { configureEmail, emailCommands, emailManifest, emailQueries, setEmailWebhookBrokerAvailable } from '@ludy/mod-email';
 import { meetingsBusy, meetingsCommands, meetingsManifest, meetingsQueries, setBotEnabled, setBotRtmsEnabled, setMeetingVideoImport, setSummaryEnabled, setTranscribeBroker, setTranscribeEnabled, setTranslationTargets } from '@ludy/mod-meetings';
 import {
@@ -292,7 +295,7 @@ export interface KernelAdapters {
           >
         >)
     | null;
-  inboxReader?: (Pick<InboxReader, 'intents' | 'rank' | 'rankCompanies'> & Partial<Pick<InboxReader, 'reminderWords' | 'followupWords' | 'meetingReminderWords' | 'overviewSentence' | 'monthCloseNote' | 'monthEndSummary' | 'taxCalendarBrief' | 'yearEndNote' | 'householdQttNote' | 'expenseVarianceNotes' | 'unusualEntriesNotes' | 'quarterSummaryNotes' | 'citEstimateNote' | 'openingInvoiceDraft' | 'advanceSettleProposal' | 'classifyIntakeDocument' | 'suggestExportTemplate' | 'draftLyAction' | 'cashForecastSentence' | 'budgetAlertSentence' | 'recurringSalesBrief' | 'vatLateSentence' | 'vatWorkingNote' | 'payrollMatchSentence' | 'signDepositMatchSentence' | 'marketplaceLineSentence' | 'marketplaceFeeNotes' | 'marketplaceProposalNote' | 'originalDifferenceNote' | 'marketplaceColumns' | 'supplierPayableLineSentence' | 'bankCandidatesLineSentence' | 'bankLineAccount' | 'misaCheckLineSentence' | 'misaAmisBlockerNotes' | 'stockSurplusNote' | 'stockCostingExplain' | 'stockTransferSuggest' | 'stockExpiryAlert' | 'marketplaceStockAnomaly' | 'einvoiceRateExplanation' | 'einvoiceReasonSuggestion' | 'stockMatch' | 'reorderText' | 'einvoiceDraft' | 'quoteLines' | 'crmFollowupWords' | 'meetingBrief' | 'meetingResearch' | 'extractContactProfile' | 'projectWeeklyStatus' | 'projectCycleSummary' | 'roadmapDedupe' | 'roadmapChangelogDraft' | 'portalStatusDraft' | 'projectPortalFeedbackDigest' | 'projectPortalReplyDraft' | 'projectPortalDocReminderDraft' | 'projectEsignHandoffDraft' | 'projectClientDeliveryBrief' | 'meetingPortalUpdateDraft' | 'roadmapSignalMatch' | 'projectTriageAssist' | 'projectIssueTriageSuggest' | 'projectAutomationRuleDraft' | 'projectAutomationVySuggest' | 'projectWorkloadRebalanceAssist' | 'projectDeliveryInsights' | 'projectPortfolioExecutiveBrief' | 'projectOkrRiskBrief' | 'projectCashGapBrief' | 'projectRetainerAdvisor' | 'projectMarginAudit' | 'projectRetainerMonthEndBrief' | 'notesWikiSopAudit' | 'teamworkMobileDailyBrief' | 'projectHandoverClientSummary' | 'projectHandoverRetroDraft' | 'projectBulkTriageSuggest' | 'projectSopAdvisor' | 'projectExpenseCostAudit' | 'projectTimeBillingAudit' | 'projectChangeOrderDraft' | 'projectCrmKickoffPlan' | 'projectMessengerThreadActions' | 'payrollPrepare' | 'payrollFlag' | 'payrollExplain' | 'payrollDiffExplain' | 'laborCheck' | 'recruitingBrief' | 'attendanceAnomalies' | 'cvExtract' | 'hrProbationSummary' | 'hrRequestDraft' | 'hrPolicyQa' | 'hrAddendumCheck' | 'hrContractRenewalCheck' | 'hrOkrCheckinDraft' | 'shiftCoverageSuggest' | 'hrExecutiveDigest' | 'hrRaiseImpactSummary' | 'absenceCoverageSummary' | 'hrPayslipDeliverySummary' | 'hrSalaryAdvanceSummary' | 'hrCertificateComplianceSummary' | 'hrEmployeeDocumentChecklistSummary' | 'hrRecognitionDisciplineSummary' | 'hrApprovalTriage' | 'hrCandidateEmailDraft' | 'hrReviewDraft' | 'hrPitFinalizationSummary' | 'hrContractorPayoutCheck' | 'hrPreboardingReadiness' | 'hrShiftScheduleCheck' | 'hrTimesheetFreezeCheck' | 'hrPayrollVarianceDigest' | 'hrPayrollGlReconcileExplain' | 'hrPayrollPitAnnualExplain' | 'hrPayrollBhxhReconcileExplain' | 'hrOffboardingExplain' | 'hrContractConversionAudit' | 'hrSelfPayslipVarianceExplain' | 'hrPayrollCloseAudit' | 'hrTeamManagerCoverageAdvise' | 'hrStaffExpenseBrief' | 'hrCommissionBrief' | 'hrBudgetBrief' | 'signAcceptanceDraft' | 'projectPortalCashCsatDraft' | 'projectPortalNotificationDraft' | 'projectWorkOrderBriefDraft' | 'projectWorkOrderSubmissionAudit' | 'projectCostControlAudit' | 'projectImportAssist' | 'projectVoiceCapture'>>) | null;
+  inboxReader?: (Pick<InboxReader, 'intents' | 'rank' | 'rankCompanies'> & Partial<Pick<InboxReader, 'reminderWords' | 'followupWords' | 'meetingReminderWords' | 'overviewSentence' | 'monthCloseNote' | 'monthEndSummary' | 'taxCalendarBrief' | 'yearEndNote' | 'householdQttNote' | 'expenseVarianceNotes' | 'unusualEntriesNotes' | 'quarterSummaryNotes' | 'citEstimateNote' | 'openingInvoiceDraft' | 'advanceSettleProposal' | 'classifyIntakeDocument' | 'suggestExportTemplate' | 'draftLyAction' | 'cashForecastSentence' | 'budgetAlertSentence' | 'recurringSalesBrief' | 'vatLateSentence' | 'vatWorkingNote' | 'payrollMatchSentence' | 'signDepositMatchSentence' | 'marketplaceLineSentence' | 'marketplaceFeeNotes' | 'marketplaceProposalNote' | 'originalDifferenceNote' | 'marketplaceColumns' | 'supplierPayableLineSentence' | 'bankCandidatesLineSentence' | 'bankLineAccount' | 'misaCheckLineSentence' | 'misaAmisBlockerNotes' | 'stockSurplusNote' | 'stockCostingExplain' | 'stockTransferSuggest' | 'stockExpiryAlert' | 'marketplaceStockAnomaly' | 'einvoiceRateExplanation' | 'einvoiceReasonSuggestion' | 'stockMatch' | 'reorderText' | 'einvoiceDraft' | 'quoteLines' | 'crmFollowupWords' | 'meetingBrief' | 'meetingResearch' | 'extractContactProfile' | 'projectWeeklyStatus' | 'projectCycleSummary' | 'roadmapDedupe' | 'roadmapChangelogDraft' | 'portalStatusDraft' | 'projectPortalFeedbackDigest' | 'projectPortalReplyDraft' | 'projectPortalDocReminderDraft' | 'projectEsignHandoffDraft' | 'projectClientDeliveryBrief' | 'meetingPortalUpdateDraft' | 'roadmapSignalMatch' | 'projectTriageAssist' | 'projectIssueTriageSuggest' | 'projectAutomationRuleDraft' | 'projectAutomationVySuggest' | 'projectWorkloadRebalanceAssist' | 'projectDeliveryInsights' | 'projectPortfolioExecutiveBrief' | 'projectOkrRiskBrief' | 'projectCashGapBrief' | 'projectRetainerAdvisor' | 'projectMarginAudit' | 'projectRetainerMonthEndBrief' | 'notesWikiSopAudit' | 'teamworkMobileDailyBrief' | 'projectHandoverClientSummary' | 'projectHandoverRetroDraft' | 'projectBulkTriageSuggest' | 'projectSopAdvisor' | 'projectExpenseCostAudit' | 'projectTimeBillingAudit' | 'projectChangeOrderDraft' | 'projectCrmKickoffPlan' | 'projectMessengerThreadActions' | 'payrollPrepare' | 'payrollFlag' | 'payrollExplain' | 'payrollDiffExplain' | 'laborCheck' | 'recruitingBrief' | 'attendanceAnomalies' | 'cvExtract' | 'hrProbationSummary' | 'hrRequestDraft' | 'hrPolicyQa' | 'hrAddendumCheck' | 'hrContractRenewalCheck' | 'hrOkrCheckinDraft' | 'shiftCoverageSuggest' | 'hrExecutiveDigest' | 'hrRaiseImpactSummary' | 'absenceCoverageSummary' | 'hrPayslipDeliverySummary' | 'hrSalaryAdvanceSummary' | 'hrCertificateComplianceSummary' | 'hrEmployeeDocumentChecklistSummary' | 'hrRecognitionDisciplineSummary' | 'hrApprovalTriage' | 'hrCandidateEmailDraft' | 'hrReviewDraft' | 'hrPitFinalizationSummary' | 'hrContractorPayoutCheck' | 'hrPreboardingReadiness' | 'hrShiftScheduleCheck' | 'hrTimesheetFreezeCheck' | 'hrPayrollVarianceDigest' | 'hrPayrollGlReconcileExplain' | 'hrPayrollPitAnnualExplain' | 'hrPayrollBhxhReconcileExplain' | 'hrOffboardingExplain' | 'hrContractConversionAudit' | 'hrSelfPayslipVarianceExplain' | 'hrPayrollCloseAudit' | 'hrTeamManagerCoverageAdvise' | 'hrStaffExpenseBrief' | 'hrCommissionBrief' | 'hrBudgetBrief' | 'hrGlobalPayrollBrief' | 'signAcceptanceDraft' | 'projectPortalCashCsatDraft' | 'projectPortalNotificationDraft' | 'projectWorkOrderBriefDraft' | 'projectWorkOrderSubmissionAudit' | 'projectCostControlAudit' | 'projectImportAssist' | 'projectVoiceCapture'>>) | null;
   storage: BlobStore;
   // Outbound mail (member invites, issue #129); the default logs that nothing was sent.
   mail?: MailProvider;
@@ -305,6 +308,8 @@ export interface KernelAdapters {
   partyTaxLookup?: PartyTaxLookupOptions | null;
   // External AI coworker chat port (#5682); defaults to NOOP_EXTERNAL_AGENT_CHAT_PORT when AGENT_GATEWAY_URL is unset.
   externalAgentChat?: ExternalAgentChatPort | null;
+  // External AI agent connectors bridge port (#11756); defaults to NOOP_EXTERNAL_AGENT_CONNECTORS_PORT when AGENT_GATEWAY_URL is unset.
+  externalAgentConnectors?: ExternalAgentConnectorsPort | null;
   // Org provisioning port (#7278): creates an org's default Vy at the agent gateway and ends it when the entitlement is disabled; defaults to NOOP_AGENT_PROVISIONING_PORT (no call) when AGENT_GATEWAY_URL is unset.
   agentProvisioning?: AgentProvisioningPort | null;
   // Post-seal eSign hash anchor provider (ADR-0069, #9230): defaults to NoopHashAnchorProvider ('none') when SIGN_HASH_ANCHOR_PROVIDER is unset.
@@ -440,6 +445,7 @@ export function moduleDefinitions(
   setSignCaBrokerAvailable(hasCredentialKey);
   setSignWebhookBrokerAvailable(hasCredentialKey);
   setEmailWebhookBrokerAvailable(hasCredentialKey);
+  setMessengerWebhookBrokerAvailable(hasCredentialKey);
   setProjectsGithubBrokerAvailable(hasCredentialKey);
   setProjectsGithubAppInfo({
     configured: Boolean(
@@ -1450,6 +1456,11 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
     externalAgentChat:
       adapters.externalAgentChat ??
       (config.externalAgentGateway ? createExternalAgentHttpClient(config.externalAgentGateway) : NOOP_EXTERNAL_AGENT_CHAT_PORT),
+    externalAgentConnectors:
+      adapters.externalAgentConnectors ??
+      (config.externalAgentGateway
+        ? createExternalAgentConnectorsHttpClient(config.externalAgentGateway)
+        : NOOP_EXTERNAL_AGENT_CONNECTORS_PORT),
     agentProvisioning:
       adapters.agentProvisioning ?? (config.externalAgentGateway ? createAgentProvisioningHttpClient(config.externalAgentGateway) : NOOP_AGENT_PROVISIONING_PORT),
     signHashAnchor: adapters.signHashAnchor ?? resolveHashAnchorProviderFromConfig(config),
@@ -1735,6 +1746,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
           })(),
           ...(stream ? { stream } : {}),
           ...(resolved.externalAgentChat ? { externalAgentChat: resolved.externalAgentChat } : {}),
+          ...(resolved.externalAgentConnectors ? { externalAgentConnectors: resolved.externalAgentConnectors } : {}),
           // An API process of its own waits in /readyz for its workers' build (#1952); the single "all" process is its
           // own worker, so it has none to wait for.
           workerBuildCheck: role === 'api',
@@ -1745,6 +1757,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
         console.log(`[api] listening on ${config.HOST}:${config.PORT}`);
         stops.push(async () => {
           await resolved.externalAgentChat?.close?.();
+          await resolved.externalAgentConnectors?.close?.();
           await new Promise<void>((resolve) => server.close(() => resolve()));
         });
         // Stopped before the server (stops run in reverse): open streams would keep server.close() waiting.
@@ -2032,6 +2045,9 @@ export function defaultAdapters(config: Config): KernelAdapters {
     // crove-local: the vault keyed by CREDENTIAL_KEY or CREDENTIAL_KEY_FILE; none without a key (ADR-0025).
     broker: createCredentialBroker(config),
     externalAgentChat: config.externalAgentGateway ? createExternalAgentHttpClient(config.externalAgentGateway) : NOOP_EXTERNAL_AGENT_CHAT_PORT,
+    externalAgentConnectors: config.externalAgentGateway
+      ? createExternalAgentConnectorsHttpClient(config.externalAgentGateway)
+      : NOOP_EXTERNAL_AGENT_CONNECTORS_PORT,
     agentProvisioning: config.externalAgentGateway ? createAgentProvisioningHttpClient(config.externalAgentGateway) : NOOP_AGENT_PROVISIONING_PORT,
     signHashAnchor: resolveHashAnchorProviderFromConfig(config),
   };

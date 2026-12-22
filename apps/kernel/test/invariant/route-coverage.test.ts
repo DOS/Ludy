@@ -243,36 +243,42 @@ const PUBLIC: Record<string, string> = {
     'public eSign privacy-preserving page-by-page signer engagement telemetry (#11285, Wave 37C Slice 105, graduated from Step 0b #11292): POST JSON with 43-char 256-bit signing token in body (never URL), enforces per-IP and per-token-hash rate limits, 2048B body cap, no-store/no-referrer headers, org_app_on(org_id, sign) + billing entitlement + passcode/OTP verification -> uniform opaque 204/404, and clamps page (1..500) and dwell (100..600000 ms) via ludy_sign.public_record_page_engagement',
   '/.well-known/oauth-protected-resource/partner':
     'Accounting Partner Connect RFC 9728 protected resource metadata (#11699, graduated from Step 0 #11706, ADR-0070): static JSON naming the ${PUBLIC_URL}/partner/v1 resource, issuer, and PARTNER_OFFERED_SCOPES; no tenant data, no state',
+  '/api/messenger/webhooks/:hookKey':
+    'Messenger Pillar 2 channel-scoped incoming webhook ingress (#11757, graduated from Step 0 #11777): pre-body hookKey shape + Bearer/X-Ludy-Webhook-Token header check, per-IP and per-hookKey rate limits, 32 KB body cap, SHA-256 lookup via ludy_messenger.incoming_webhook_resolve checking org_app_on(messenger) + entitlement, constant-time token verification with 24h rotation grace, and validated App Card posting via ludy_messenger.incoming_webhook_post',
+  '/partner/v1/org':
+    'Accounting Partner Connect Slice 2 org profile read (#11760, graduated from Step 0 #11765, Refs #11267, ADR-0070): ES256 partner OAuth 2.1 token (${PUBLIC_URL}/partner/v1), finance:partner:read scope, live partner_grant + org_app_on(finance) SQL gate, synchronous partner_access_audit logging',
+  '/partner/v1/ledger/trial-balance':
+    'Accounting Partner Connect Slice 2 trial balance read (#11760, graduated from Step 0 #11765, Refs #11267, ADR-0070): ES256 partner OAuth 2.1 token, finance:partner:read scope, live partner_grant + org_app_on(finance) SQL gate, decimal-string money DTO, synchronous partner_access_audit logging',
+  '/partner/v1/vouchers':
+    'Accounting Partner Connect Slice 2 vouchers read (#11760, graduated from Step 0 #11765, Refs #11267, ADR-0070): ES256 partner OAuth 2.1 token, finance:partner:read scope, live partner_grant + org_app_on(finance) SQL gate, bounded pagination, synchronous partner_access_audit logging',
+  '/partner/v1/bank-lines':
+    'Accounting Partner Connect Slice 2 bank lines read (#11760, graduated from Step 0 #11765, Refs #11267, ADR-0070): ES256 partner OAuth 2.1 token, finance:partner:read scope, live partner_grant + org_app_on(finance) SQL gate, bounded pagination, synchronous partner_access_audit logging',
+  '/partner/v1/tax/snapshots':
+    'Accounting Partner Connect Slice 2 tax snapshots read (#11760, graduated from Step 0 #11765, Refs #11267, ADR-0070): ES256 partner OAuth 2.1 token, finance:partner:read scope, live partner_grant + org_app_on(finance) SQL gate, bounded pagination, synchronous partner_access_audit logging',
+  '/partner/v1/sync/delta':
+    'Accounting Partner Connect Slice 2 incremental sync delta read (#11760, graduated from Step 0 #11765, Refs #11267, ADR-0070): ES256 partner OAuth 2.1 token, finance:partner:read scope, live partner_grant + org_app_on(finance) SQL gate, bounded cursor pagination, synchronous partner_access_audit logging',
+  '/partner/v1/dossiers':
+    'Accounting Partner Connect Slice 2 accounting dossiers read (#11760, graduated from Step 0 #11765, Refs #11267, ADR-0070): ES256 partner OAuth 2.1 token, finance:partner:dossier scope, live partner_grant + org_app_on(finance) SQL gate, bounded pagination, synchronous partner_access_audit logging',
+  '/partner/v1/document-requests':
+    'Accounting Partner Connect Slice 2 document requests read and create (#11760, graduated from Step 0 #11765, Refs #11267, ADR-0070): ES256 partner OAuth 2.1 token, finance:partner:doc-request scope, live partner_grant + org_app_on(finance) SQL gate, mutations via Runtime.execute(), synchronous partner_access_audit logging',
+  '/partner/v1/proposals/journal':
+    'Accounting Partner Connect Slice 2 journal proposal submission (#11760, graduated from Step 0 #11765, Refs #11267, ADR-0070): ES256 partner OAuth 2.1 token, finance:partner:propose scope, live partner_grant + org_app_on(finance) SQL gate, zero direct ledger posting (approval queue via Runtime.execute()), synchronous partner_access_audit logging',
+  '/partner/v1/proposals/reconciliation':
+    'Accounting Partner Connect Slice 2 reconciliation proposal submission (#11760, graduated from Step 0 #11765, Refs #11267, ADR-0070): ES256 partner OAuth 2.1 token, finance:partner:propose scope, live partner_grant + org_app_on(finance) SQL gate, zero direct ledger posting (approval queue via Runtime.execute()), synchronous partner_access_audit logging',
+  '/partner/v1/proposals':
+    'Accounting Partner Connect Slice 2 partner proposals status list (#11760, graduated from Step 0 #11765, Refs #11267, ADR-0070): ES256 partner OAuth 2.1 token, finance:partner:propose scope, live partner_grant + org_app_on(finance) SQL gate, bounded pagination, synchronous partner_access_audit logging',
 };
 
 // Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
-  '/partner/v1/org':
-    'Accounting Partner Connect Slice 2 org profile read (#11760, Refs #11267, ADR-0070): ES256 partner OAuth 2.1 token (${PUBLIC_URL}/partner/v1), finance:partner:read scope, live partner_grant + org_app_on(finance) SQL gate, synchronous partner_access_audit logging',
-  '/partner/v1/ledger/trial-balance':
-    'Accounting Partner Connect Slice 2 trial balance read (#11760, Refs #11267, ADR-0070): ES256 partner OAuth 2.1 token, finance:partner:read scope, live partner_grant + org_app_on(finance) SQL gate, decimal-string money DTO, synchronous partner_access_audit logging',
-  '/partner/v1/vouchers':
-    'Accounting Partner Connect Slice 2 vouchers read (#11760, Refs #11267, ADR-0070): ES256 partner OAuth 2.1 token, finance:partner:read scope, live partner_grant + org_app_on(finance) SQL gate, bounded pagination, synchronous partner_access_audit logging',
-  '/partner/v1/bank-lines':
-    'Accounting Partner Connect Slice 2 bank lines read (#11760, Refs #11267, ADR-0070): ES256 partner OAuth 2.1 token, finance:partner:read scope, live partner_grant + org_app_on(finance) SQL gate, bounded pagination, synchronous partner_access_audit logging',
-  '/partner/v1/tax/snapshots':
-    'Accounting Partner Connect Slice 2 tax snapshots read (#11760, Refs #11267, ADR-0070): ES256 partner OAuth 2.1 token, finance:partner:read scope, live partner_grant + org_app_on(finance) SQL gate, bounded pagination, synchronous partner_access_audit logging',
-  '/partner/v1/sync/delta':
-    'Accounting Partner Connect Slice 2 incremental sync delta read (#11760, Refs #11267, ADR-0070): ES256 partner OAuth 2.1 token, finance:partner:read scope, live partner_grant + org_app_on(finance) SQL gate, bounded cursor pagination, synchronous partner_access_audit logging',
-  '/partner/v1/dossiers':
-    'Accounting Partner Connect Slice 2 accounting dossiers read (#11760, Refs #11267, ADR-0070): ES256 partner OAuth 2.1 token, finance:partner:dossier scope, live partner_grant + org_app_on(finance) SQL gate, bounded pagination, synchronous partner_access_audit logging',
-  '/partner/v1/document-requests':
-    'Accounting Partner Connect Slice 2 document requests read and create (#11760, Refs #11267, ADR-0070): ES256 partner OAuth 2.1 token, finance:partner:doc-request scope, live partner_grant + org_app_on(finance) SQL gate, mutations via Runtime.execute(), synchronous partner_access_audit logging',
-  '/partner/v1/proposals/journal':
-    'Accounting Partner Connect Slice 2 journal proposal submission (#11760, Refs #11267, ADR-0070): ES256 partner OAuth 2.1 token, finance:partner:propose scope, live partner_grant + org_app_on(finance) SQL gate, zero direct ledger posting (approval queue via Runtime.execute()), synchronous partner_access_audit logging',
-  '/partner/v1/proposals/reconciliation':
-    'Accounting Partner Connect Slice 2 reconciliation proposal submission (#11760, Refs #11267, ADR-0070): ES256 partner OAuth 2.1 token, finance:partner:propose scope, live partner_grant + org_app_on(finance) SQL gate, zero direct ledger posting (approval queue via Runtime.execute()), synchronous partner_access_audit logging',
-  '/partner/v1/proposals':
-    'Accounting Partner Connect Slice 2 partner proposals status list (#11760, Refs #11267, ADR-0070): ES256 partner OAuth 2.1 token, finance:partner:propose scope, live partner_grant + org_app_on(finance) SQL gate, bounded pagination, synchronous partner_access_audit logging',
-  '/api/messenger/webhooks/:hookKey':
-    'Messenger Pillar 2 channel-scoped incoming webhook ingress (#11757): pre-body hookKey shape + Bearer/X-Ludy-Webhook-Token header check, per-IP and per-hookKey rate limits, 32 KB body cap, SHA-256 lookup via ludy_messenger.incoming_webhook_resolve checking org_app_on(messenger) + entitlement, constant-time token verification with 24h rotation grace, and validated App Card posting via ludy_messenger.incoming_webhook_post',
+  '/api/v1/email/send-batch':
+    'external Email API v1.3 batch transactional send (#11819, Step 0): Bearer unified org API key hashed via SHA-256, enforces email:send scope, org_app_on + entitlement opaque 404, required Idempotency-Key, per-IP + per-key rate limits, 512 KB cap, 1..100 items, verified sender domain policy, suppression refusal, atomic daily cap, optional sendAt and tags via ludy_email.api_v1_resolve_batch_context and ludy_email.api_v1_send_batch',
+  '/api/v1/email/messages/:id/cancel':
+    'external Email API v1.3 scheduled transactional message cancel (#11819, Step 0): Bearer unified org API key hashed via SHA-256, enforces email:send scope, org_app_on + entitlement opaque 404, per-IP + per-key rate limits, and atomically cancels only source = email.api_v1 rows in status = scheduled (409 otherwise) via ludy_email.api_v1_message_cancel',
+  '/api/v1/email/suppressions':
+    'external Email API v1.3 org-scoped suppression list read (#11819, Step 0): Bearer unified org API key hashed via SHA-256, enforces email:read scope, org_app_on + entitlement opaque 404, per-IP + per-key rate limits, no-store/no-referrer/nosniff headers, and returns paginated active org suppressions with masked hash prefixes (never raw PII) via ludy_email.api_v1_suppressions_list',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
@@ -325,7 +331,7 @@ function app(authenticate: HttpDeps['authenticate']) {
     whatsappWebhook: { appSecret: 'w'.repeat(32), verifyToken: 'u'.repeat(24) },
     stream: { hub: { ready: false }, tickets: unused, slots: unused, recheckSeconds: 30 } as unknown as NonNullable<HttpDeps['stream']>,
     // The MCP endpoint's authorization server, so /mcp, /oauth/* and the well-known routes are registered and listed (#2975).
-    oauth: { provider: { callback: () => async () => undefined }, issuer: 'http://localhost', resource: 'http://localhost/mcp', verifyAccessToken: async () => null } as unknown as NonNullable<HttpDeps['oauth']>,
+    oauth: { provider: { callback: () => async () => undefined }, issuer: 'http://localhost', resource: 'http://localhost/mcp', partnerResource: 'http://localhost/partner/v1', verifyAccessToken: async () => null, verifyPartnerAccessToken: async () => null } as unknown as NonNullable<HttpDeps['oauth']>,
   });
 }
 

@@ -192,6 +192,10 @@ export function HrActionFeedPanel({
         return t('brief.payrollBudgetOverrun', { count });
       case 'hiringBudgetAlert':
         return t('brief.hiringBudgetAlert', { count });
+      case 'globalPayrollDraftOpen':
+        return t('brief.globalPayrollDraftOpen', { count });
+      case 'globalPayrollMissingPayoutDetails':
+        return t('brief.globalPayrollMissingPayoutDetails', { count });
     }
   };
 

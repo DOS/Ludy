@@ -37,7 +37,7 @@ import { TodayList } from '../components/today-list.tsx';
 import { weeklyTiles } from '../components/today-weekly.tsx';
 import { DueWhen, TONE_CLASS, usePeriodLabel } from '../components/tax-due.tsx';
 import { useChosenEntity, useLegalEntity } from '../components/entity-switcher.tsx';
-import { CardSkeleton, DataTable, Empty, ErrorText, PageCanvas, PageHeader, Spinner } from '../components/ui.tsx';
+import { CardSkeleton, DataTable, Empty, ErrorText, PageCanvas, PageHeader, Spinner, TableSkeleton } from '../components/ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { client, clientForOrg, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { OPEN_TASK_STATUSES, agentPermissions } from '../lib/agents.ts';
@@ -581,7 +581,7 @@ export function OverviewPage({ initialCustomizing = false }: { initialCustomizin
             </p>
           )}
           {overview.isPending ? (
-            <CardSkeleton />
+            <TableSkeleton columns={4} rows={3} />
           ) : (
             overview.data &&
             (dues.length === 0 ? (
@@ -799,8 +799,9 @@ export function OverviewPage({ initialCustomizing = false }: { initialCustomizin
 
       {/* Row 3: Role x Enabled-App modular summary blocks in persisted order (#4928). */}
       {awaitingServerLayout ? (
-        <div data-testid="overview-modular-blocks-loading" className="mt-6">
-          <CardSkeleton />
+        <div data-testid="overview-modular-blocks-loading" className="mt-6 space-y-6">
+          <CardSkeleton className="min-h-36" />
+          <CardSkeleton className="min-h-36" />
         </div>
       ) : visibleBlocks.length > 0 ? (
         <div data-testid="overview-modular-blocks" className="mt-6 space-y-6">

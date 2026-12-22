@@ -188,6 +188,8 @@ export const QUEUES = {
   // Created by the eSign core migration (20270104060000): PDF inspection, sealing, overdue expiration, and OTP/token cleanup (#3323).
   signPdfInspect: 'sign-pdf-inspect',
   signPdfSeal: 'sign-pdf-seal',
+  // Created by the eSign CSC seal queue migration (20270604200000): dedicated opt-in BYO CSC Cloud HSM sealing queue (#11801, #11286).
+  signPdfSealCsc: 'sign-pdf-seal-csc',
   signCaReconcile: 'sign-ca-reconcile',
   signExpireSweep: 'sign-expire-sweep',
   signCleanup: 'sign-cleanup',
@@ -200,6 +202,9 @@ export const QUEUES = {
   // Created by the External Email API v1.1 webhooks migration (20270603030000): signed HMAC outbound delivery webhook and its minute sweep (#10370).
   emailHookDeliver: 'email-hook-deliver',
   emailHookSweep: 'email-hook-sweep',
+  // Created by the Messenger Pillar 2 apps & webhooks migration (20270604180000): signed HMAC outbound webhook delivery and its minute sweep (#11757).
+  messengerHookDeliver: 'messenger-hook-deliver',
+  messengerHookSweep: 'messenger-hook-sweep',
   // Created by the eSign hash anchor receipt migration (20270526170000): two-stage post-seal Merkle hash anchoring sweep ('none') and submit (['tenant_url']) (ADR-0069, #9230).
   signAnchorSweep: 'sign-anchor-sweep',
   signAnchorSubmit: 'sign-anchor-submit',
@@ -391,6 +396,9 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   // External Email API v1.1 outbound webhooks (#10370): one signed HTTPS POST per delivery to an owner/admin-configured receiver URL through postSigned (egressFetch), and a sweep that reads and updates the database only.
   [QUEUES.emailHookDeliver]: ['tenant_url'],
   [QUEUES.emailHookSweep]: 'none',
+  // Messenger Pillar 2 outbound webhooks (#11757): one signed HTTPS POST per delivery to an owner/admin-configured receiver URL through postSigned (egressFetch), and a sweep that reads and updates the database only.
+  [QUEUES.messengerHookDeliver]: ['tenant_url'],
+  [QUEUES.messengerHookSweep]: 'none',
   // The platform's reply and hide calls of the conversation core, through the publishers' conversation adapters (the offline sandbox reaches nothing).
   [QUEUES.conversationsReply]: CHANNELS,
   // The model reads a thread's text and writes the draft (packages/agent's ConversationWriter): the AI endpoint, nothing else.
@@ -414,8 +422,11 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   // The calendar adapters (channels.calendars: provider:channel for OAuth, tenant_url for CalDAV): the provider's events are written through them.
   [QUEUES.calendarWriteback]: ['provider:channel', 'tenant_url'],
   // eSign jobs talk only to internal crove-extract/DB or pinned CA adapters in @ludy/sign (#3323, #11286).
+  // sign-pdf-seal stays strictly offline ('none': $0 self-signed + local PKCS#12) and delegates CSC-mode envelopes to sign-pdf-seal-csc (#11801).
   [QUEUES.signPdfInspect]: 'none',
   [QUEUES.signPdfSeal]: 'none',
+  // Opt-in BYO CSC Cloud HSM PDF sealing (#11801, #11286): calls tenant-configured CSC signHash URL via egressFetch (['tenant_url']).
+  [QUEUES.signPdfSealCsc]: ['tenant_url'],
   [QUEUES.signCaReconcile]: 'none',
   [QUEUES.signExpireSweep]: 'none',
   [QUEUES.signCleanup]: 'none',
@@ -468,6 +479,7 @@ const QUEUE_POLICIES: Partial<Record<QueueName, 'stately' | 'exclusive'>> = {
   [QUEUES.emailDomainCheck]: 'stately',
   [QUEUES.emailCampaignReplyAi]: 'stately',
   [QUEUES.emailHookDeliver]: 'stately',
+  [QUEUES.messengerHookDeliver]: 'stately',
   [QUEUES.mcpWake]: 'stately',
   [QUEUES.crmDyBundleGenerate]: 'stately',
   [QUEUES.meetingHook]: 'stately',
@@ -475,6 +487,7 @@ const QUEUE_POLICIES: Partial<Record<QueueName, 'stately' | 'exclusive'>> = {
   [QUEUES.meetingsImport]: 'stately',
   [QUEUES.signPdfInspect]: 'exclusive',
   [QUEUES.signPdfSeal]: 'exclusive',
+  [QUEUES.signPdfSealCsc]: 'exclusive',
   [QUEUES.signCaReconcile]: 'exclusive',
   [QUEUES.signBulkDispatch]: 'exclusive',
   [QUEUES.signHookDeliver]: 'stately',
