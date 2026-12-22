@@ -133,7 +133,7 @@ const CONDITIONAL_OR_QUESTION_BEFORE_STOCK_RE =
 // "có hàng", "có đủ hàng", "có sẵn", "sẵn hàng", "in stock", "on hand", "available", plus diacritic-strict bare
 // "vẫn còn ạ" / "vẫn có ạ" / "còn nhiều ạ").
 const IN_STOCK_CLAIM_RE =
-  /(?<![\p{L}\p{N}_])(?:(?:còn|con|có|co)\s+(?:(?:(?:rất|rat)\s+)?(?:nhiều|nhieu)|ít|it|một\s+ít|mot\s+it|đủ|du|sẵn|san|vài|vai|mấy|may)?\s*hàng|có\s+sẵn|co\s+san|sẵn\s+hàng|san\s+hang|đang\s+sẵn(?:\s+hàng)?|dang\s+san(?:\s+hang)?|in\s+stock|on\s+hand|available)(?![\p{L}\p{N}_])/giu;
+  /(?<![\p{L}\p{N}_])(?:(?:còn|con|có|co)\s+(?:(?:(?:rất|rat)\s+)?(?:nhiều|nhieu)|ít|it|một\s+ít|mot\s+it|đủ|du|sẵn|san|vài|vai|mấy|may)?\s*(?:hàng|hang)|có\s+sẵn|co\s+san|sẵn\s+hàng|san\s+hang|đang\s+sẵn(?:\s+(?:hàng|hang))?|dang\s+san(?:\s+(?:hàng|hang))?|in\s+stock|on\s+hand|available)(?![\p{L}\p{N}_])/giu;
 const BARE_IN_STOCK_DIACRITIC_RE =
   /(?<![\p{L}\p{N}_])(?:(?:(?:hiện|đang|vẫn)\s+)?còn(?:\s+(?:nhiều|rất\s+nhiều|ít|một\s+ít))?|(?:vẫn|hiện)\s+có)(?=\s*(?:(?:anh|chị|em|bạn|mình)\s+)?(?:(?:ạ|nhé|nha)(?![\p{L}\p{N}_])|[,;.\n!?]|$))/giu;
 
@@ -903,9 +903,12 @@ function extractFiguresFromClause(
     const perUnitAfter = extractPerUnitAfter(afterWithoutTrailingCur, itemUnits, itemUnitsFolded);
     const perUnitBefore = extractPerUnitBefore(before, itemUnits, itemUnitsFolded);
     const priceExplicitUnit = perUnitAfter ?? perUnitBefore;
-    const isUnitPriceCue = priceExplicitUnit !== null || UNIT_PRICE_CUE_BEFORE_RE.test(before);
     // Any explicit per-unit form (`/túi`, `/1 túi`, `một túi`, `mỗi thùng`, `đ/túi`) immediately disqualifies non-item fee/total exemption.
     const nonItemMoneyKind: NonItemMoneyKind = priceExplicitUnit === null ? classifyNonItemMoneyContext(before, afterWithoutTrailingCur) : 'none';
+    const isUnitPriceCue =
+      priceExplicitUnit !== null ||
+      UNIT_PRICE_CUE_BEFORE_RE.test(before) ||
+      (nonItemMoneyKind !== 'order_total' && PRICE_CONTEXT_BEFORE_RE.test(before));
 
     // Compound Vietnamese shorthand (e.g. `1tr5` = 1,500,000, `2k5` = 2,500).
     if (match.groups?.compLead && match.groups?.compMul && match.groups?.compFrac) {
@@ -1928,7 +1931,7 @@ export async function evaluateReplyItemGrounding(
               if (fig.kind === 'stock' || fig.kind === 'in_stock_claim') return true;
               if (fig.kind === 'unrecognized') return fig.cueDriven;
               if (fig.kind === 'price') return fig.nonItemMoneyKind === 'none';
-              if (fig.kind === 'bare' && (fig.thousandsGrouped || fig.largeBareNumber)) {
+              if (fig.kind === 'bare' && (fig.thousandsGrouped || fig.largeBareNumber || fig.cueDriven)) {
                 return fig.nonItemMoneyKind === 'none';
               }
               return false;

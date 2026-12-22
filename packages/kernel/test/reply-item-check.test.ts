@@ -923,5 +923,27 @@ describe('reply-item-check (#6821)', () => {
     expect(checkReplyItemFigures('The cup is available now.', [cupZeroSource]).status).toBe('mismatch');
     expect(checkReplyItemFigures('Cốc bên em vẫn có ạ.', [cupZeroSource]).status).toBe('mismatch');
     expect(checkReplyItemFigures('Cà phê Arabica 500g giá 250.000đ, giao 25/12 ạ.', [COFFEE]).status).toBe('verified');
+
+    // 28. Unaccented in-stock claims (`Coc hien con hang a`, `Coc co hang a`) fail closed at zero stock cited & uncited;
+    // uncited per-unit shorthand (`Dạ 199/túi ạ`) fails closed; plain `Giá` after order qty checks unit price.
+    for (const unaccentedZero of ['Coc hien con hang a', 'Coc co hang a']) {
+      const cRes = await evaluateReplyItemGrounding(unaccentedZero, [CUP_ID], fullCatalogQuery);
+      expect(cRes.checkStatus, `cited: ${unaccentedZero}`).toBe('mismatch');
+      expect(cRes.blocked, `cited: ${unaccentedZero}`).toBe(true);
+      const uRes = await evaluateReplyItemGrounding(unaccentedZero, undefined, fullCatalogQuery);
+      expect(uRes.checkStatus, `uncited: ${unaccentedZero}`).toBe('mismatch');
+      expect(uRes.blocked, `uncited: ${unaccentedZero}`).toBe(true);
+    }
+
+    const slashSmallPrice = await evaluateReplyItemGrounding('Dạ 199/túi ạ', undefined, fullCatalogQuery);
+    expect(slashSmallPrice.checkStatus).toBe('missing_source');
+    expect(slashSmallPrice.blocked).toBe(true);
+
+    expect(
+      checkReplyItemFigures('Anh đặt 2 túi Cà phê Arabica 500g ạ. Giá 500.000đ ạ.', [COFFEE]).status,
+    ).toBe('mismatch');
+    expect(
+      checkReplyItemFigures('Anh đặt 2 túi Cà phê Arabica 500g ạ. Giá 250.000đ ạ.', [COFFEE]).status,
+    ).toBe('verified');
   });
 });
