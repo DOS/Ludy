@@ -52,10 +52,8 @@ export const quoteSuggestSource = defineQuery({
       .executeTakeFirst();
     const orgBaseCurrency = (tenant?.base_currency ?? 'VND').trim().toUpperCase();
     const localizationPack: LocalizationPack = tenant?.localization_pack === 'global' ? 'global' : 'vn';
-    const storedDealCurrency = (row.currency || 'VND').trim().toUpperCase();
-    // Temporary fallback until #11193 switches deal creation to tenant.base_currency on global orgs.
-    const defaultQuoteCurrency = storedDealCurrency !== 'VND' ? storedDealCurrency : orgBaseCurrency;
-    const currency = (input.currency ?? defaultQuoteCurrency).trim().toUpperCase();
+    const storedDealCurrency = row.currency?.trim().toUpperCase() || orgBaseCurrency;
+    const currency = (input.currency ?? storedDealCurrency).trim().toUpperCase();
     const setting = await sql<{ auto_draft: boolean }>`SELECT auto_draft FROM ludy_kernel.conversation_setting WHERE org_id = ${ctx.orgId}::uuid`.execute(ctx.trx);
     const wordsAllowed = setting.rows[0]?.auto_draft ?? true;
     const messages: string[] = [];
