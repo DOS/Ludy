@@ -32,6 +32,7 @@ import type { MilestoneBillingDrawerProject } from './projects/milestone-billing
 import { ProjectBudgetSection } from './projects/project-budget-card.tsx';
 import { ProjectChangeOrdersPanel } from './projects/project-change-orders-panel.tsx';
 import { ProjectExpenseVyAuditorCard } from './projects/project-expense-vy-auditor-card.tsx';
+import { ProjectCostControlVyCard } from './projects/project-cost-control-vy-card.tsx';
 import { ProjectTimeVyAuditorCard } from './projects/project-time-vy-auditor-card.tsx';
 import { ProjectExpensesCard } from './projects/project-expenses-card.tsx';
 import { ProjectCashAdvancesCard } from './projects/project-cash-advances-card.tsx';
@@ -1861,6 +1862,10 @@ export function ProjectTimeTab({
             projectCurrency={summary.projectCurrency}
             members={members}
           />
+
+          {summary.canManageProject && (
+            <ProjectCostControlVyCard projectId={projectId} />
+          )}
 
           <ProjectExpensesCard
             slug={slug}

@@ -573,6 +573,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.comms.search',
       'projects.comms.thread.get',
       'projects.comms.thread.list',
+      'projects.cost_control.audit_source',
       'projects.custom_field.ai_fill_source',
       'projects.custom_field.ai_schema_source',
       'projects.custom_field.list',
