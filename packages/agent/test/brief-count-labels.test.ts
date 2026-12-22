@@ -499,6 +499,14 @@ describe('a count of people with a tail that is not on the list (#11547)', () =>
     expect(kept('Hợp đồng 2 bên ngày 01/12/2026 cung cấp bơ.')).toBe(true);
     expect(kept('Hợp đồng 2 bên ngày 01/12/2026 cung cấp.')).toBe(true);
     expect(kept('Hợp đồng 2 bên ngày 01/12/2026 cung cấp bơ, 1 trên 2 người đã ký.')).toBe(true);
+    // a date between the words, at the start or at the end: the title quoted as typed (date included) is the title; the same words with the date left out or moved are not
+    for (const title of ['Hợp đồng 2 01/12/2026 bên cung cấp bơ', 'Hợp đồng 01/12/2026 2 bên cung cấp bơ', 'Hợp đồng 2 bên 01/12/2026 cung cấp bơ']) {
+      const fact = `eSign contract for Tiệm Bánh Nắng Mai: ${title} (in progress; signed: 1 of 2; expires: 2026-12-05)`;
+      const typed = [['Tiệm Bánh Nắng Mai', title]] as const;
+      expect(briefFiguresPaired(`${title}.`, [fact], typed), `verbatim: ${title}`).toBe(true);
+      expect(briefFiguresPaired('Hợp đồng 2 bên cung cấp bơ.', [fact], typed), `date left out: ${title}`).toBe(false);
+      expect(briefFiguresPaired('Hợp đồng 2 bên sẽ ký.', [fact], typed), `head claim: ${title}`).toBe(false);
+    }
     // a claim after the head, a misquote and a quote with another date are not the title
     expect(kept('Hợp đồng 2 bên ngày 01/12/2026 sẽ ký.')).toBe(false);
     expect(kept('Hợp đồng 2 bên ngày 01/12/2026 cung cấp sữa sẽ ký.')).toBe(false);
@@ -508,10 +516,10 @@ describe('a count of people with a tail that is not on the list (#11547)', () =>
     // no typed piece, no quote (fail closed)
     expect(briefFiguresPaired('Hợp đồng 2 bên ngày 01/12/2026 cung cấp bơ.', [DATED])).toBe(false);
     // a title that ENDS in a date would shrink to its bare head once the day is stripped, so it stays as typed: a claim that starts with the head is a claim
-    // (a title that STARTS with a date, or writes two dates side by side, shrinks the same way)
-    for (const title of ['Hợp đồng 2 bên 01/12/2026', 'Hợp đồng 2 bên (01/12/2026)', 'Hợp đồng 2 bên - 2026-12-01', 'Hợp đồng 2 bên ngày 01/12/2026', '01/12/2026 Hợp đồng 2 bên', '2026-12-01 - Hợp đồng 2 bên', 'Hợp đồng 2 bên 01/12 02/12 03/12']) {
+    // (a date at the start, the end or BETWEEN the words of a title is never taken out of the quote: the clause is compared with the title as typed, dates in place)
+    for (const title of ['Hợp đồng 2 bên 01/12/2026', 'Hợp đồng 2 bên (01/12/2026)', 'Hợp đồng 2 bên - 2026-12-01', 'Hợp đồng 2 bên ngày 01/12/2026', '01/12/2026 Hợp đồng 2 bên', '2026-12-01 - Hợp đồng 2 bên', 'Hợp đồng 2 bên 01/12 02/12 03/12', 'Hợp đồng 2 01/12/2026 bên', 'Hợp đồng 01/12/2026 2 bên', 'Hợp đồng 2 bên 01/12/2026 x']) {
       const fact = `eSign contract for Tiệm Bánh Nắng Mai: ${title} (in progress; signed: 1 of 2; expires: 2026-12-05)`;
-      for (const claim of ['Hợp đồng 2 bên sẽ ký.', 'Hợp đồng 2 bên cùng ký.', 'Hợp đồng 2 bên ngày sẽ ký.']) {
+      for (const claim of ['Hợp đồng 2 bên sẽ ký.', 'Hợp đồng 2 bên cùng ký.', 'Hợp đồng 2 bên ngày sẽ ký.', 'Hợp đồng 2 bên x sẽ ký.']) {
         expect(briefFiguresPaired(claim, [fact], [['Tiệm Bánh Nắng Mai', title]]), `${title} | ${claim}`).toBe(false);
       }
     }

@@ -34,16 +34,6 @@ export function daysIn(text: string): Day[] {
 
 export const withoutDays = (text: string): string => text.replace(DATE, ' ');
 
-/**
- * A typed title as the clause can quote it (#11547): the clause is read without its days (`clauseNoDays`), so a title with a date in the middle ("Hợp đồng 2 bên ngày 01/12/2026 cung cấp bơ") is compared without it too. Only when words sit on both sides of
- * every date: a title that STARTS or ENDS with a date, or writes two dates side by side, would shrink to its bare head once the day is stripped, and a claim that starts with that head ("Hợp đồng 2 bên sẽ ký.") would then read as the title quoted. Such a title is
- * kept as typed (fail closed).
- */
-function quoteWithoutDays(title: string): string {
-  const pieces = title.split(DATE);
-  return pieces.length > 1 && pieces.every((piece) => /[\p{L}\p{N}]/u.test(piece)) ? withoutDays(title) : title;
-}
-
 export const sameDay = (claimed: Day, held: Day): boolean =>
   held.m === claimed.m && held.d === claimed.d && (claimed.y === null || held.y === null || held.y === claimed.y);
 
@@ -393,7 +383,7 @@ function countLabelsAgree(sentenceText: string, citedTexts: readonly string[], t
   if (!facts.some((f) => f.labelled !== null)) return true;
   const parts = safeNormalize(spokenCountsAsDigits(sentenceText), 'NFKC').split(CLAUSE_SEP);
   // The TITLES a person typed in the cited facts (not a party's name): the only things a clause can quote as written (a title head and a number that begin a clause are a title quoted, #11547).
-  const quotes = citedTexts.flatMap((text, k) => typedTitlesOf(text, typedPieces?.[k]).map(quoteWithoutDays));
+  const quotes = citedTexts.flatMap((text, k) => typedTitlesOf(text, typedPieces?.[k]));
   // The last count of the sentence and the labelled facts that judged it: a clause with no figure that holds a qualifier ("2 hóa đơn mở, quá hạn") is a candidate label for that count.
   let previous: { count: SentenceCount; judges: readonly LabelFact[] } | null = null;
   for (let i = 0, clauseCount = 0; i < parts.length && clauseCount < MAX_CLAUSES; i += 2, clauseCount += 1) {
@@ -421,7 +411,8 @@ function countLabelsAgree(sentenceText: string, citedTexts: readonly string[], t
     // The noun next to a figure may stand for the count (#11539) only in a plain window, with nothing after the clause but one "." or "!" ("?" is a question, no claim; a newline, a bracket, another mark or another clause closes the window).
     const after = parts.slice(i + 1);
     const restEmpty = after.length === 0 || (after.length <= 2 && ['.', '!'].includes((after[0] ?? '').trim()) && (after[1] ?? '').trim() === '');
-    const counts = sentenceCountsOf(clauseNoDays, restEmpty, quotes);
+    // The title is compared with the clause AS WRITTEN, dates in place (`clause`), against the title as typed: a date taken out of either side would shrink the title to a shorter head and a paraphrase could read as the quote (#11547).
+    const counts = sentenceCountsOf(clauseNoDays, restEmpty, quotes, clause);
     if (counts.length === 0) continue;
     const leaders = sureLeaders(clauseNoDays, clauseFigures, clauseDays, holders, facts);
     const named = leaders === null ? [] : labelledHolders.filter((h) => leaders.includes(h));
