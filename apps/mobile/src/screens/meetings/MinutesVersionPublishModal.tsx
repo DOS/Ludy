@@ -26,7 +26,7 @@ import {
   publishMeetingMinutesVersion,
   type MeetingActionFailureReason,
 } from './actions.ts';
-import { hasVisibleHermesText, sanitizeHermesDisplayLine } from './hermes-unicode.ts';
+import { hasVisibleHermesText } from './hermes-unicode.ts';
 import {
   buildMinutesVersionPublishPayload,
   clearRevokedMeetingsQueries,
@@ -132,19 +132,13 @@ export function isStrictlyBoundPublishSession(
   );
 }
 
-/** Scrubs each line for display and keeps the line breaks of a multi-line segment. */
-export function sanitizePublishSegmentText(raw: unknown): string {
+/**
+ * Original text to show and to copy: line breaks unified, and only the hidden characters publishing
+ * refuses (controls, bidi, tags, fillers) and lone surrogates removed. Indentation and emoji stay.
+ */
+export function cleanPublishSegmentText(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  return raw
-    .split(/\r\n|[\n\r\u0085\u2028\u2029]/)
-    .map((line) => sanitizeHermesDisplayLine(line))
-    .join('\n')
-    .trim();
-}
-
-/** Original text as a draft: line breaks unified, and only what publishing refuses removed. */
-export function copyableSegmentText(raw: string): string {
-  return stripMinutesVersionHiddenAndLoneSurrogates(raw.replace(/[\u0085\u2028\u2029]/g, '\n'));
+  return stripMinutesVersionHiddenAndLoneSurrogates(raw.replace(/\r\n?|[\u0085\u2028\u2029]/g, '\n'));
 }
 
 /** Own, non-blank run id of a language, or null. */
@@ -873,7 +867,7 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
                           // Publishing refuses hidden characters, and the recorder could not see them to delete them.
                           setDraft((prev) => ({
                             ...prev,
-                            [seg.key]: copyableSegmentText(seg.text),
+                            [seg.key]: cleanPublishSegmentText(seg.text),
                           }));
                           if (submitError && !isStaleError) setSubmitError(null);
                         }}
@@ -881,7 +875,7 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
                     </View>
 
                     <Text style={[styles.meta, { color: palette.muted }]}>
-                      {`${t('meetings.detail.minutesVersion.modal.originalLabel')} ${sanitizePublishSegmentText(seg.text)}`}
+                      {`${t('meetings.detail.minutesVersion.modal.originalLabel')} ${cleanPublishSegmentText(seg.text)}`}
                     </Text>
 
                     {aiSeg?.state === 'warn' ? (

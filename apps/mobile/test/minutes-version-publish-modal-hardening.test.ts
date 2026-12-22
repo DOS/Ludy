@@ -263,11 +263,10 @@ vi.mock('../src/screens/meetings/actions.ts', () => ({
 
 const { QueryClient: RealQueryClient } = await import('@tanstack/react-query');
 const {
-  copyableSegmentText,
+  cleanPublishSegmentText,
   isStrictlyBoundPublishSession,
   MinutesVersionPublishModal,
   publishRunIdFor,
-  sanitizePublishSegmentText,
 } = await import('../src/screens/meetings/MinutesVersionPublishModal.tsx');
 
 type ModalProps = Parameters<typeof MinutesVersionPublishModal>[0];
@@ -1398,13 +1397,13 @@ describe('MinutesVersionPublishModal hardening (#10837)', () => {
   });
 
   it('scrubs displayed segment text, keeps its line breaks, and labels copy buttons and AI hints for screen readers', async () => {
-    expect(sanitizePublishSegmentText('A\u202EB\r\nC\uD800\u200BD\n\nE\u{E0041}')).toBe('AB\nCD\n\nE');
-    expect(sanitizePublishSegmentText(null)).toBe('');
+    expect(cleanPublishSegmentText('A\u202EB\r\nC\uD800\u200BD\n\nE\u{E0041}')).toBe('AB\nCD\n\nE');
+    expect(cleanPublishSegmentText(null)).toBe('');
 
     actionsMock.loadMeetingTranslationSource.mockResolvedValueOnce({
       ok: true,
       value: makeSource('en', HASH_V1, [
-        { key: 'summary', text: 'Dòng một\u202E\nDòng hai\u200B' },
+        { key: 'summary', text: 'Dòng một\u202E\n\t- Dòng hai\u200B \u2764\uFE0F' },
         { key: `item:${ITEM_1}`, text: 'Gửi báo giá.' },
       ]),
     });
@@ -1427,7 +1426,7 @@ describe('MinutesVersionPublishModal hardening (#10837)', () => {
 
     const originalLabel = t('meetings.detail.minutesVersion.modal.originalLabel');
     const texts = findElementsByType(tree, stubComponents.Text).map((el) => el.props['children']);
-    expect(texts).toContain(`${originalLabel} Dòng một\nDòng hai`);
+    expect(texts).toContain(`${originalLabel} Dòng một\n\t- Dòng hai \u2764\uFE0F`);
 
     const copyLabel = t('meetings.detail.minutesVersion.modal.copyOriginal');
     const copyButtons = findElementsByType(tree, stubComponents.SecondaryButton).filter(
@@ -1439,12 +1438,12 @@ describe('MinutesVersionPublishModal hardening (#10837)', () => {
     ]);
 
     // Copying drops the hidden characters publishing would refuse, and nothing else
-    expect(copyableSegmentText('- A\u202E\n\t- B  b\u2028\u2764\uFE0F\uD800')).toBe(
+    expect(cleanPublishSegmentText('- A\u202E\n\t- B  b\u2028\u2764\uFE0F\uD800')).toBe(
       '- A\n\t- B  b\n\u2764\uFE0F',
     );
     (copyButtons[0]!.props['onPress'] as () => void)();
     const copied = findElementsByType(driver.flushDirty(), stubComponents.TextInput);
-    expect(copied[0]?.props['value']).toBe('Dòng một\nDòng hai');
+    expect(copied[0]?.props['value']).toBe('Dòng một\n\t- Dòng hai \u2764\uFE0F');
 
     const hints = findElementsByType(tree, stubComponents.Banner).filter(
       (b) => b.props['tone'] === 'warn',
