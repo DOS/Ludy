@@ -66,7 +66,7 @@ const CLAIMS: readonly (readonly [Claim, RegExp])[] = [
   ['done', re('(?:đã )?(?:được )?(?:hoàn tất|hoàn thành)|(?:đã|xem như|coi như|chưa) xong|(?:đã )?có hiệu lực|(?:is|was|been|has|already|now|fully) (?:completed|complete|finalized|finalised)')],
   // "đã được hai bên ký" is a signature; "đã được gửi cho khách ký" is not.
   ['signed', re('(?:đã )?(?:được )?ký (?:xong|hết|đủ|đầy đủ|trọn vẹn|thành công)|(?:đã|được) ký|ký rồi|đã (?:có |nhận |thu )?đủ (?:\\S+ )?chữ ký|đã có chữ ký của (?:cả )?(?:hai|các|mọi) (?:bên|người)|đã được(?: (?!(?:gửi|chuyển|đưa|trình|nhắc|mời|để|chờ|đợi)(?!\\p{L}))\\S+){1,4} ký|(?:is|was|been|has|already|now|fully) signed')],
-  ['open', re('(?:chờ|đợi)(?: \\S+){0,4} ký|đang (?:(?:được|trong quá trình|(?:ở|trong) (?:bước|giai đoạn)) )?ký|ký dở|dở dang|đang tiến hành(?= ?$| ký)|thiếu (?:\\S+ ){0,2}chữ ký|in progress|(?:awaiting|pending)(?: \\S+){0,2} signatures?')],
+  ['open', re('(?:chờ|đợi)(?: (?!(?:sau|từ|khi|kể)(?!\\p{L}))\\S+){0,4} ký|đang (?:(?:được|trong quá trình|(?:ở|trong) (?:bước|giai đoạn)) )?ký|ký dở|dở dang|đang tiến hành(?= ?$| ký)|thiếu (?:\\S+ ){0,2}chữ ký|in progress|(?:awaiting|pending)(?: \\S+){0,2} signatures?')],
   ['cancelled', re('(?:đã|(?<!chuẩn )bị|được)(?: (?!(?:chuẩn|đề nghị|yêu cầu|muốn|định|dọa|đòi|xin|hỏi|bàn|thảo luận|xem xét|cân nhắc)(?!\\p{L}))\\S+){0,2} (?:hủy|chấm dứt|từ chối|thu hồi|vô hiệu)|hủy rồi|vô hiệu|(?:hủy|hủy bỏ|chấm dứt|từ chối)(?: ký)? hợp đồng|từ chối ký|(?:is|was|been|has) (?:cancelled|canceled|voided|declined|terminated)')],
   ['expired', re('(?:đã|(?<!chuẩn )bị) (?:hết|quá)(?: thời)? hạn|(?:hết|quá) hạn(?: ký)? rồi|(?:hết|quá) hạn(?: ký)?(?= ?$)|hết hiệu lực|không còn hiệu lực|(?:is|was|been|has|already) expired')],
 ];
@@ -78,7 +78,9 @@ const STATUS_WORDS: ReadonlySet<string> = new Set(
 );
 
 // The words just before a wording that take it back ("chưa hoàn tất"), put it in the future ("cần hoàn tất", "sắp hết hạn") or in a condition ("sau khi ký xong"; "trong khi" sets no condition).
-const NEGATED = /(?<!\p{L})(?:chưa|không(?! (?:những|chỉ)(?!\p{L}))|chẳng|chả|not(?! only)|never)(?: \S+){0,2} ?$/u;
+const NEGATED = /(?<!\p{L})(?:chưa|không(?! (?:những|chỉ)(?!\p{L}))|chẳng|chả|not(?! only)|never)(?: \S+){0,2} ?$|(?<!\p{L})(?:chưa|không) (?:có )?hợp đồng nào(?: \S+){0,2} ?$|(?<!\p{L})chưa được (?:cả )?(?:hai|các) bên ?$/u;
+// "chưa có hợp đồng nào hoàn tất" speaks of every contract.
+const NONE_OF_THEM = /(?<!\p{L})(?:chưa|không) (?:có )?hợp đồng nào(?!\p{L})/u;
 // A wording with its own "đã" is taken back only by a word that governs it ("không phải đã hoàn tất"), not by one before it ("không may đã bị hủy").
 const NEGATED_PAST = /(?<!\p{L})(?:chưa|(?:không|chẳng|chả) phải(?: \S+){0,2}|not|never) ?$/u;
 const AHEAD = /(?<!\p{L})(?:sẽ|sắp|cần|phải|để|dự kiến|(?<!(?:dài|ngắn|trung|thời|đúng|gia) )hạn|chờ|đợi|nhằm|muốn|kịp|mong|hãy|nên|gần(?! đây)|chuẩn bị|có thể|tránh|kẻo|will|must|to be)(?: \S+){0,2} ?$/u;
@@ -114,6 +116,8 @@ const DATE_MARK = '\uf001';
 const DATE_BEFORE = /\uf001(?: (?:là|thì))?(?: ngày)? ?$/u;
 // "trước ngày hết hạn", "nguy cơ hết hạn", "kẻo hợp đồng bơ bị hết hạn": the day it will expire, or the risk of it.
 const NOT_EXPIRED_YET = /(?<!\p{L})(?:(?:ngày|thời điểm|thời hạn|mốc) |(?:nguy cơ|rủi ro|tránh|kẻo)(?: \S+){0,4} ?)$/u;
+// "ngày 2026-12-05 hợp đồng bơ hết hạn": the date opens the clause.
+const DATE_FIRST = /^ ?(?:(?:đến|vào|tới) )?(?:ngày )?\uf001 (?:thì )?(?:hợp đồng|[\ue000-\uefff])/u;
 const DATES = /\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{4})?(?!\d)/gu;
 
 // Someone who signs, as the subject of "ký": one of the signers having signed says nothing of the contract ("mới 1 bên ký xong") when the line counts a signature, all of them does ("cả hai bên đã ký xong").
@@ -197,7 +201,7 @@ function claimsOf(clause: string, { someSigned = false, oneSide = true, onSigner
         continue;
       }
       // "đến 2026-12-05 hết hạn", "2026-12-05 là ngày hết hạn": the date it will expire.
-      if (/^hết hạn(?: ký)?$/u.test(match[0]) && DATE_BEFORE.test(before)) continue;
+      if (/^hết hạn(?: ký)?$/u.test(match[0]) && (DATE_BEFORE.test(before) || DATE_FIRST.test(before))) continue;
       if (wording === 'expired' && !past && NOT_EXPIRED_YET.test(before)) continue;
       // "còn 2 hóa đơn quá hạn", "có 3 việc quá hạn": not the contract, unless it is the subject.
       if (match[0].startsWith('quá hạn') && (before.search(CONTRACT_WORD) < 0 || LATE_SUBJECT.test(before))) continue;
@@ -318,7 +322,7 @@ export function contractStatusHolds(sentenceText: string, cited: readonly Contra
   if (contracts.length === 0) return true;
 
   if (sentenceText.length > TEXT_MAX) return false;
-  let text = fold(sentenceText).replace(DATES, DATE_MARK);
+  let text = fold(sentenceText).replace(DATES, DATE_MARK).replace(/^((?:(?:đến|vào|tới) )?(?:ngày )?\uf001), /u, '$1 ');
   // The longest name first, so a title inside another one does not cut it.
   const names = [...contracts.map((c, i) => [c.title, String.fromCharCode(TITLE_MARK + i)] as const), ...[...parties].map((p) => [p, PARTY_MARK] as const)];
   for (const [name, mark] of names.sort((a, b) => b[0].length - a[0].length)) if (isPlainName(name)) text = text.replace(new RegExp(`${opensWithStatus(name) ? '(?<!(?:đã|bị|được) )' : ''}(?<![\\p{L}\\p{N}])${escaped(name.replace(DATES, DATE_MARK))}(?![\\p{L}\\p{N}])`, 'gu'), mark);
@@ -395,7 +399,7 @@ export function contractStatusHolds(sentenceText: string, cited: readonly Contra
     if (about) {
       subject = named.length > 0 ? named : contracts;
       const list = [...new Set([...listed, ...subject])];
-      every = listed.length > 0 || (list.length > 1 && (ALL_OF_THEM.test(clause) || joined.length > 0));
+      every = listed.length > 0 || (list.length > 1 && (ALL_OF_THEM.test(clause) || NONE_OF_THEM.test(clause) || joined.length > 0));
       subject = list;
       // An aside with no predicate ("hợp đồng bơ (Tiệm Bánh Nắng Mai) đã hoàn tất") keeps the subject.
     } else if (others.length > 0 && !GOES_ON.test(clause) && (PREDICATE.test(clause) || speaksOfSigning(clause))) subject = speaksOfSigning(clause) ? (subject ?? contracts) : null;
