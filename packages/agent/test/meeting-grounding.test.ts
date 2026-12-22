@@ -201,6 +201,30 @@ describe('meeting grounding checks', () => {
     expect(numberWordsGrounded('Giao hai kg gạo.', 'Có hai kí\nhiệu mới.')).toBe(false);
     expect(numberWordsGrounded('Giao hai kg gạo.', 'Có hai kí\u200b\nhiệu mới.')).toBe(false);
   });
+  // (#11537, #11531) The context after "kí" and "ký" on the CITED side: ":" and the closing quotes and brackets are neutral, a number after the word counts only with a weight subunit, a good that starts other words must end its phrase, and "ký" has the context too.
+  it('reads kí and ký in a cited line as a weight only in a weight context (#11537, #11531)', () => {
+    const KG = 'Giao hai kg gạo.';
+    for (const cited of ['Anh Hai kí giấy tờ rồi.', 'Anh Hai ký giấy tờ rồi.', 'Có hai kí cam kết.', 'Có hai kí cá cược.', 'Có hai kí: tự động.', 'Có "hai kí" tự.', 'Hai kí, 3 người.', 'Có hai kí 3 người.', 'Có hai ký 3 người.', 'Có hai kí hàng hóa.', 'Có hai ký tự mới.', 'Có hai ký hiệu.', 'Có hai ký tên.', 'Có hai ký túc xá.', 'Có hai ký hạt nhân.', 'Có hai ký\nhiệu.', 'Có hai ký\u200b\nhiệu.']) {
+      expect(numberWordsGrounded(KG, cited), cited).toBe(false);
+    }
+    for (const ok of ['Có hai kí gạo.', 'Có hai ký gạo.', 'Có hai kí giấy.', 'Có hai kí cam.', 'Có hai kí cá và hai kí thịt.', 'Có hai ký, ba lạng.', 'Có hai kí rưỡi.', 'Có hai ký.', 'Có "hai ký".', 'Có hai kí: 3 lạng.', 'Có hai kí 3 lạng.', 'Có hai ký đường.', 'Có hai ký rưỡi thịt.', 'Có hai ký hàng.', 'Có hai ký hàng cho khách.', 'Giao hai ký\nGiao vào sáng mai.', 'Có hai ký miễn phí.', 'Có hai ký dùng thử.', 'Có hai ký khuyến mãi.']) {
+      expect(numberWordsGrounded(KG, ok), ok).toBe(true);
+    }
+    // a cited "ký" still ends a number (as on dev), the weights of the masked reading are the only ones kept, "kí"/"ký" are no subunit, a decomposed or full-width "ký" is read like "ký"
+    expect(numberWordsGrounded('Có hai mươi tư vấn viên.', 'Có hai mươi tư ký tự.')).toBe(false);
+    expect(numberWordsGrounded('Mua hai kg gạo.', 'Có hai kí ba kí tự.')).toBe(false);
+    expect(numberWordsGrounded('Mua hai kg gạo.', 'Có hai ky\u0301 tự.')).toBe(false);
+    expect(numberWordsGrounded('Mua hai kg gạo.', 'Có hai \uff4b\u00fd tự.')).toBe(false);
+    expect(numberWordsGrounded('Mua hai kg gạo.', 'Có hai kí, ba lạng.')).toBe(true);
+    expect(numberWordsGrounded('Mua hai kg gạo.', 'Có hai kí ba g.')).toBe(false);
+    // the sentence side reads the weight in the wide context of #11528: a weight it says is checked, whatever follows
+    expect(numberWordsGrounded('Mua hai kí cá tươi.', 'Mua ba kí cá tươi.')).toBe(false);
+    expect(numberWordsGrounded('Giao hai kí, 3 người nhận.', 'Giao ba kí, 3 người nhận.')).toBe(false);
+    expect(numberWordsGrounded('Gửi hai kí hàng mẫu.', 'Gửi hàng mẫu.')).toBe(false);
+    // the sentence side keeps dev's reading of "ký" (a weight is checked wherever it stands): a wrong "hai ký" is dropped
+    expect(numberWordsGrounded('Giao hai ký trước năm giờ.', 'Họp về kế hoạch quý.')).toBe(false);
+    expect(numberWordsGrounded('Giao hai ký gạo.', 'Giao ba kg gạo.')).toBe(false);
+  });
   it.todo('does not read "kí" + line break + a capitalised "Hiệu" as a weight: the next line starts with a capital, so it is read as an independent line (#11537)');
 
   it('reads each cited line on its own: a number never runs from one line into the next (#9390, Codex review)', () => {

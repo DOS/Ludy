@@ -282,7 +282,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 233 commands and 154 queries with consistent module prefix', () => {
+  it('exports all 233 commands and 155 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.attachment.set_portal_curated',
       'projects.automation.dispatch',
@@ -578,6 +578,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.comms.search',
       'projects.comms.thread.get',
       'projects.comms.thread.list',
+      'projects.cost_control.audit_source',
       'projects.custom_field.ai_fill_source',
       'projects.custom_field.ai_schema_source',
       'projects.custom_field.list',

@@ -72,6 +72,8 @@ const NOTES_FEATURE: Feature = Object.freeze<Feature>({
 });
 
 export const FEATURES: readonly Feature[] = Object.freeze([MEETINGS_FEATURE, NOTES_FEATURE]);
+const KNOWN_FEATURE_SCOPES: ReadonlySet<string> = new Set<string>(FEATURES.map((f) => f.scope));
+const MAX_SCOPES_SCAN = 256;
 
 // Permissions to hand back when turning a feature off: keep shared permissions if the other feature using them is still on.
 export function permissionsToRemove(turningOff: 'meetings' | 'clipper', enabled: Record<string, boolean>): string[] {
@@ -123,10 +125,11 @@ export function visibleFeatures(me: Pick<Me, 'scopes' | 'features'> | null): Fea
     const rawFeatures = readOwn(rawMe, 'features');
     if (!Array.isArray(rawScopes) || !isPlainRecord(rawFeatures)) return [];
     const scopeSet = new Set<string>();
-    for (let i = 0; i < rawScopes.length; i += 1) {
+    const scopeLimit = Math.min(rawScopes.length, MAX_SCOPES_SCAN);
+    for (let i = 0; i < scopeLimit; i += 1) {
       if (!Object.hasOwn(rawScopes, i)) continue;
       const scope: unknown = rawScopes[i];
-      if (typeof scope === 'string') scopeSet.add(scope);
+      if (typeof scope === 'string' && KNOWN_FEATURE_SCOPES.has(scope)) scopeSet.add(scope);
     }
     return FEATURES.filter((f) => hasOwnTrue(rawFeatures, f.id, false) && scopeSet.has(f.scope));
   } catch {

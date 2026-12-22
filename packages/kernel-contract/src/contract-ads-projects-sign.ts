@@ -96,6 +96,11 @@ import {
   zProjectMaterialUpdateManualInput,
 } from './projects-materials.ts';
 import {
+  zProjectCostControlAuditInput,
+  zProjectCostControlAuditResult,
+  zProjectCostControlSummaryResult,
+} from './projects-cost-control.ts';
+import {
   zProjectEsignHandoffVyDraftInput,
   zProjectEsignHandoffVyDraftResult,
 } from './projects-esign-handoff.ts';
@@ -2267,6 +2272,14 @@ export const projectsContract = {
     syncFinanceCosts: oc
       .input(zProjectMaterialSyncFinanceCostsInput.extend({ idempotencyKey: zId }))
       .output(zProjectMaterialSyncFinanceCostsResult),
+  },
+  costControl: {
+    summary: oc
+      .input(zProjectCostControlAuditInput)
+      .output(zProjectCostControlSummaryResult),
+    vyAudit: oc
+      .input(zProjectCostControlAuditInput)
+      .output(zProjectCostControlAuditResult),
   },
 };
 

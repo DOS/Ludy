@@ -22,18 +22,65 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 import { vnDay } from './retention.ts';
-import { ROLES, openMeeting, userOf } from './transcript.ts';
+import { ROLES, clockNow, openMeeting, userOf } from './transcript.ts';
 
-const DAY_RE = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/u;
+const DAY_RE = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/u;
 const SKIP_PROJECT_ERRORS = new Set(['PROJECT_NOT_FOUND', 'FORBIDDEN']);
 const ITEMS_FETCH_LIMIT = 100;
 const PROJECTS_FETCH_LIMIT = 50;
+export const DECISIONS_SCAN_MAX = 200;
 const SUMMARY_MAX_UTF16 = 8000;
 const DECISION_MAX_UTF16 = 500;
 const ITEM_TITLE_MAX_UTF16 = 300;
 const MEETING_TITLE_MAX_UTF16 = 300;
 const PROJECT_NAME_MAX_UTF16 = 200;
 const PORTAL_LINK_LABEL_MAX_UTF16 = 120;
+
+// Validates a real Gregorian YYYY-MM-DD calendar date (rejecting impossible dates like 2026-02-31).
+export function parseGregorianDay(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const match = DAY_RE.exec(raw);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const dayOfMonth = Number(match[3]);
+  if (year < 1 || year > 9999) return null;
+  const probe = new Date(0);
+  probe.setUTCFullYear(year, month - 1, dayOfMonth);
+  probe.setUTCHours(0, 0, 0, 0);
+  if (
+    !Number.isFinite(probe.getTime()) ||
+    probe.getUTCFullYear() !== year ||
+    probe.getUTCMonth() !== month - 1 ||
+    probe.getUTCDate() !== dayOfMonth
+  ) {
+    return null;
+  }
+  return raw;
+}
+
+function tryVnDay(raw: unknown): string | null {
+  if (raw === null || raw === undefined) return null;
+  const parsed =
+    raw instanceof Date
+      ? raw
+      : typeof raw === 'string' && raw.trim() !== ''
+        ? new Date(raw)
+        : typeof raw === 'number' && Number.isFinite(raw)
+          ? new Date(raw)
+          : null;
+  if (!parsed || !Number.isFinite(parsed.getTime())) return null;
+  try {
+    return vnDay(parsed);
+  } catch {
+    return null;
+  }
+}
+
+// Resolves the meeting's Vietnam calendar day from started_at, falling back to created_at and then fallbackNow on invalid/out-of-range timestamps.
+export function safeMeetingVnDay(startedAt: unknown, createdAt: unknown, fallbackNow: Date): string {
+  return tryVnDay(startedAt) ?? tryVnDay(createdAt) ?? tryVnDay(fallbackNow) ?? vnDay(new Date());
+}
 
 // Truncates a string to at most maxUnits UTF-16 code units without splitting a surrogate pair.
 function truncateUtf16(value: string, maxUnits: number): string {
@@ -47,6 +94,21 @@ function truncateUtf16(value: string, maxUnits: number): string {
   return value.slice(0, end);
 }
 
+// Scans at most DECISIONS_SCAN_MAX JSONB entries and stops once MEETING_PORTAL_UPDATE_DECISIONS_MAX clean decisions are collected.
+export function extractPortalDecisions(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const limit = Math.min(raw.length, DECISIONS_SCAN_MAX);
+  const out: string[] = [];
+  for (let i = 0; i < limit && out.length < MEETING_PORTAL_UPDATE_DECISIONS_MAX; i += 1) {
+    const entry = raw[i];
+    if (typeof entry !== 'string') continue;
+    const trimmed = truncateUtf16(entry.trim(), DECISION_MAX_UTF16).trimEnd();
+    if (trimmed === '') continue;
+    out.push(trimmed);
+  }
+  return out;
+}
+
 export const portalUpdateSource = defineQuery({
   name: 'meetings.portal_update.source',
   input: zMeetingPortalUpdateSourceInput,
@@ -55,74 +117,62 @@ export const portalUpdateSource = defineQuery({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<MeetingPortalUpdateSource> => {
     userOf(ctx.actor);
-    await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    const now = clockNow(ctx);
+    await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
 
     const meetingRow = await ctx.trx
       .selectFrom('ludy_meetings.meeting')
       .select(['id', 'title', 'language', 'started_at', 'created_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.meetingId)
-      .executeTakeFirstOrThrow();
+      .executeTakeFirst();
+    if (!meetingRow) {
+      throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+    }
 
-    const [publishedResult, acceptedItemRows, linkRows, aiMetaRows] = await Promise.all([
-      ctx.trx
-        .selectFrom('ludy_meetings.meeting_result')
-        .select(['summary', 'decisions'])
-        .where('org_id', '=', ctx.orgId)
-        .where('meeting_id', '=', input.meetingId)
-        .where('stage', '=', 'published')
-        .executeTakeFirst(),
-      ctx.trx
-        .selectFrom('ludy_meetings.action_item')
-        .select(['id', 'title', sql<string | null>`when_parsed::text`.as('when_parsed')])
-        .where('org_id', '=', ctx.orgId)
-        .where('meeting_id', '=', input.meetingId)
-        .where('stage', '=', 'published')
-        .where('status', '=', 'accepted')
-        .where(sql<boolean>`NOT pg_catalog.jsonb_exists(flags, 'contact_in_title')`)
-        .orderBy('transcript_seconds')
-        .orderBy('created_at')
-        .orderBy('id')
-        .limit(ITEMS_FETCH_LIMIT)
-        .execute(),
-      ctx.trx
-        .selectFrom('ludy_meetings.meeting_link')
-        .select('project_id')
-        .where('org_id', '=', ctx.orgId)
-        .where('meeting_id', '=', input.meetingId)
-        .where('project_id', 'is not', null)
-        .orderBy('created_at', 'asc')
-        .orderBy('id', 'asc')
-        .limit(PROJECTS_FETCH_LIMIT)
-        .execute(),
-      sql<{ ai_stopped: boolean; vy_allowed: boolean; budget_spent: boolean }>`
-        SELECT
-          (
-            ludy_kernel.global_kill_switch_on('ai')
-            OR EXISTS (
-              SELECT 1 FROM ludy_kernel.kill_switch k
-              WHERE k.org_id = ${ctx.orgId}::uuid
-                AND k.released_at IS NULL
-                AND (k.scope = 'org' OR (k.scope = 'module' AND k.target = 'meetings'))
-            )
-          ) AS ai_stopped,
-          ludy_kernel.ctx_vy_use() AS vy_allowed,
-          ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, 'meetings', NULL::uuid) AS budget_spent`.execute(ctx.trx),
-    ]);
+    const publishedResult = await ctx.trx
+      .selectFrom('ludy_meetings.meeting_result')
+      .select(['summary', 'decisions'])
+      .where('org_id', '=', ctx.orgId)
+      .where('meeting_id', '=', input.meetingId)
+      .where('stage', '=', 'published')
+      .executeTakeFirst();
+
+    const acceptedItemRows = await ctx.trx
+      .selectFrom('ludy_meetings.action_item')
+      .select(['id', 'title', sql<string | null>`when_parsed::text`.as('when_parsed')])
+      .where('org_id', '=', ctx.orgId)
+      .where('meeting_id', '=', input.meetingId)
+      .where('stage', '=', 'published')
+      .where('status', '=', 'accepted')
+      .where(sql<boolean>`NOT pg_catalog.jsonb_exists(flags, 'contact_in_title')`)
+      .orderBy('transcript_seconds')
+      .orderBy('created_at')
+      .orderBy('id')
+      .limit(ITEMS_FETCH_LIMIT)
+      .execute();
+
+    const aiMetaRows = await sql<{ ai_stopped: boolean; vy_allowed: boolean; budget_spent: boolean }>`
+      SELECT
+        (
+          ludy_kernel.global_kill_switch_on('ai')
+          OR EXISTS (
+            SELECT 1 FROM ludy_kernel.kill_switch k
+            WHERE k.org_id = ${ctx.orgId}::uuid
+              AND k.released_at IS NULL
+              AND (k.scope = 'org' OR (k.scope = 'module' AND k.target = 'meetings'))
+          )
+        ) AS ai_stopped,
+        ludy_kernel.ctx_vy_use() AS vy_allowed,
+        ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, 'meetings', NULL::uuid) AS budget_spent`.execute(ctx.trx);
 
     const summary = truncateUtf16((publishedResult?.summary ?? '').trim(), SUMMARY_MAX_UTF16).trimEnd();
-    const decisions = Array.isArray(publishedResult?.decisions)
-      ? (publishedResult.decisions as unknown[])
-          .filter((d): d is string => typeof d === 'string')
-          .map((d) => truncateUtf16(d.trim(), DECISION_MAX_UTF16).trimEnd())
-          .filter(Boolean)
-          .slice(0, MEETING_PORTAL_UPDATE_DECISIONS_MAX)
-      : [];
+    const decisions = extractPortalDecisions(publishedResult?.decisions);
     const items = acceptedItemRows
       .map((row) => ({
         id: row.id,
         rawTitle: row.title.trim(),
-        whenDate: row.when_parsed !== null && DAY_RE.test(row.when_parsed) ? row.when_parsed : null,
+        whenDate: parseGregorianDay(row.when_parsed),
       }))
       // The stored flag keeps an item out in SQL; the rule of today judges the full untruncated title before UTF-16 clamping so truncation can never clip a trailing contact detail (#8989, #10258).
       .filter((item) => item.rawTitle !== '' && !holdsContactDetail(item.rawTitle))
@@ -156,11 +206,24 @@ export const portalUpdateSource = defineQuery({
       });
     }
 
+    const linkRows = await ctx.trx
+      .selectFrom('ludy_meetings.meeting_link')
+      .select('project_id')
+      .where('org_id', '=', ctx.orgId)
+      .where('meeting_id', '=', input.meetingId)
+      .where('project_id', 'is not', null)
+      .orderBy('created_at', 'asc')
+      .orderBy('id', 'asc')
+      .limit(PROJECTS_FETCH_LIMIT)
+      .execute();
+
     const seenProjects = new Set<string>();
     const projects: MeetingPortalUpdateProject[] = [];
     for (const row of linkRows) {
-      const projectId = row.project_id;
-      if (!projectId || seenProjects.has(projectId)) continue;
+      const rawProjectId = row.project_id?.trim();
+      if (!rawProjectId) continue;
+      const projectId = rawProjectId.toLowerCase();
+      if (seenProjects.has(projectId)) continue;
       seenProjects.add(projectId);
 
       try {
@@ -201,7 +264,7 @@ export const portalUpdateSource = defineQuery({
     }
 
     const language: 'vi' | 'en' = meetingRow.language === 'en' ? 'en' : 'vi';
-    const meetingDate = vnDay(new Date(meetingRow.started_at ?? meetingRow.created_at));
+    const meetingDate = safeMeetingVnDay(meetingRow.started_at, meetingRow.created_at, now);
     const rawMeetingTitle = meetingRow.title.trim();
     const minutes = {
       title: truncateUtf16(rawMeetingTitle, MEETING_TITLE_MAX_UTF16).trimEnd(),

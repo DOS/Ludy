@@ -13,7 +13,7 @@ import { memberNames } from './results.ts';
 import { dayText, vnDay } from './retention.ts';
 import { attendeeNames } from './speaker.ts';
 import { isSummaryEnabled } from './summary-run.ts';
-import { openMeeting, ROLES, userOf } from './transcript.ts';
+import { clockNow, openMeeting, ROLES, stripUnsafeUnicode, userOf } from './transcript.ts';
 
 export const SALES_INSIGHT_FEATURE = 'meetings.sales_insight';
 
@@ -21,17 +21,31 @@ const MEETING_LINKS_SCAN_MAX = 50;
 const LINKED_PARTIES_MAX = 200;
 const TRIM_WHITESPACE_CHARS = ' \t\n\r\f\v\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
 const WHITESPACE_RUN_RE = /[\s\u0085]+/gu;
-// Strips ASCII/C1 control chars (\p{Cc}) and Unicode bidi override/isolate/mark chars before names reach Vy prompts.
-const SPEAKER_CONTROL_OR_BIDI_RE = /[\p{Cc}\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]/gu;
 
 type Trx = QueryContext['trx'];
 
-function cleanSpeakerName(raw: string): string {
-  return raw
-    .replace(WHITESPACE_RUN_RE, ' ')
-    .replace(SPEAKER_CONTROL_OR_BIDI_RE, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+// Strips lone surrogates, control chars (\p{Cc}), format/bidi/zero-width invisibles (\p{Cf}), tag chars, and CGJ, normalizes to NFC, and collapses whitespace before Set deduplication.
+export function cleanSpeakerName(raw: string): string {
+  return stripUnsafeUnicode(raw).replace(WHITESPACE_RUN_RE, ' ').trim();
+}
+
+// Clamps transcript timestamp seconds to a finite non-negative number.
+export function clampNonNegativeSeconds(raw: unknown): number {
+  if (typeof raw === 'string' && raw.trim() === '') return 0;
+  const n = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw) : Number.NaN;
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return n;
+}
+
+// Maps non-null vyReason(ctx) refusals to registered domain errors (fail closed).
+export function assertSalesInsightVyAllowed(reason: Awaited<ReturnType<typeof vyReason>>): void {
+  if (reason === null) return;
+  if (reason === 'off') throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
+  if (reason === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'You do not have permission to use Vy');
+  if (reason === 'paused' || reason === 'budget') {
+    throw new DomainError('AI_BUDGET_EXHAUSTED', 422, 'Vy is paused or out of monthly AI budget');
+  }
+  throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
 }
 
 export interface SalesInsightSegmentFact {
@@ -68,7 +82,14 @@ async function linkedOpenDeal(ctx: { trx: Trx; orgId: string; query: QueryContex
     .orderBy('id', 'desc')
     .limit(MEETING_LINKS_SCAN_MAX)
     .execute();
-  const dealIds = [...new Set(links.flatMap((l) => (l.deal_id ? [l.deal_id] : [])))];
+  const seenDeals = new Set<string>();
+  const dealIds: string[] = [];
+  for (const l of links) {
+    const normalized = l.deal_id?.trim().toLowerCase();
+    if (!normalized || seenDeals.has(normalized)) continue;
+    seenDeals.add(normalized);
+    dealIds.push(normalized);
+  }
   if (dealIds.length === 0) return { ok: false, reason: 'no_deal' };
 
   let sawClosed = false;
@@ -100,7 +121,8 @@ async function linkedOpenDeal(ctx: { trx: Trx; orgId: string; query: QueryContex
   try {
     const stages = await ctx.query<Array<{ id: string; name: string }>>('crm.stage.list', {});
     if (stages.status === 'ok') {
-      stage = stages.value.find((s) => s.id === selected.stageId)?.name ?? '';
+      const targetStageId = selected.stageId.trim().toLowerCase();
+      stage = stages.value.find((s) => s.id.trim().toLowerCase() === targetStageId)?.name ?? '';
     }
   } catch (error: unknown) {
     if (!(error instanceof DomainError && (error.code === 'MODULE_OFF' || error.code === 'FORBIDDEN'))) {
@@ -116,10 +138,22 @@ function noOpenDeal(reason: 'no_crm' | 'no_deal' | 'deal_closed'): DomainError {
     : new DomainError('MEETING_NO_DEAL', 409, 'Cuộc họp này chưa liên kết với cơ hội nào');
 }
 
-async function recorderOf(ctx: { trx: Trx; orgId: string }, meetingId: string, userId: string): Promise<{ language: 'vi' | 'en'; recorderUserId: string }> {
-  const meeting = await openMeeting(ctx.trx, ctx.orgId, meetingId);
-  if (meeting.recorder_user_id !== userId) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
-  const row = await ctx.trx.selectFrom('ludy_meetings.meeting').select('language').where('org_id', '=', ctx.orgId).where('id', '=', meetingId).executeTakeFirstOrThrow();
+async function recorderOf(
+  ctx: { trx: Trx; orgId: string; now?: Date | undefined },
+  meetingId: string,
+  userId: string,
+): Promise<{ language: 'vi' | 'en'; recorderUserId: string }> {
+  const meeting = await openMeeting(ctx.trx, ctx.orgId, meetingId, clockNow(ctx));
+  if (meeting.recorder_user_id.toLowerCase() !== userId.toLowerCase()) {
+    throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+  }
+  const row = await ctx.trx
+    .selectFrom('ludy_meetings.meeting')
+    .select('language')
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', meetingId)
+    .executeTakeFirst();
+  if (!row) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
   return { language: row.language === 'en' ? 'en' : 'vi', recorderUserId: meeting.recorder_user_id };
 }
 
@@ -160,13 +194,17 @@ async function transcriptLinesOf(trx: Trx, orgId: string, meetingId: string): Pr
     .execute();
   return rows
     .filter((r) => r.text.trim() !== '')
-    .map((r) => ({
-      id: r.id,
-      startSeconds: Number(r.start_seconds),
-      endSeconds: Number(r.end_seconds),
-      speakerLabel: r.speaker_label,
-      text: r.text,
-    }));
+    .map((r) => {
+      const startSeconds = clampNonNegativeSeconds(r.start_seconds);
+      const endSeconds = Math.max(startSeconds, clampNonNegativeSeconds(r.end_seconds));
+      return {
+        id: r.id,
+        startSeconds,
+        endSeconds,
+        speakerLabel: r.speaker_label,
+        text: r.text,
+      };
+    });
 }
 
 async function isTranscribing(ctx: { query: QueryContext['query'] }, meetingId: string): Promise<boolean> {
@@ -175,23 +213,28 @@ async function isTranscribing(ctx: { query: QueryContext['query'] }, meetingId: 
 }
 
 async function speakerMappingOf(ctx: QueryContext, meetingId: string, recorderUserId: string, dealPartyId: string): Promise<{ internalNames: string[]; customerNames: string[] }> {
-  const [attendees, members, partyLinks] = await Promise.all([
-    attendeeNames(ctx, meetingId, recorderUserId),
-    memberNames(ctx),
-    ctx.trx
-      .selectFrom('ludy_meetings.meeting_link')
-      .select('party_id')
-      .where('org_id', '=', ctx.orgId)
-      .where('meeting_id', '=', meetingId)
-      .where('party_id', 'is not', null)
-      .orderBy('created_at', 'desc')
-      .orderBy('id', 'desc')
-      .limit(MEETING_LINKS_SCAN_MAX)
-      .execute(),
-  ]);
+  const attendees = await attendeeNames(ctx, meetingId, recorderUserId);
+  const members = await memberNames(ctx);
+  const partyLinks = await ctx.trx
+    .selectFrom('ludy_meetings.meeting_link')
+    .select('party_id')
+    .where('org_id', '=', ctx.orgId)
+    .where('meeting_id', '=', meetingId)
+    .where('party_id', 'is not', null)
+    .orderBy('created_at', 'desc')
+    .orderBy('id', 'desc')
+    .limit(MEETING_LINKS_SCAN_MAX)
+    .execute();
   const internalNames = [...new Set([...attendees.map((p) => p.name), ...members.map((p) => p.name)].map(cleanSpeakerName).filter(Boolean))];
   const linkedPartyIds = partyLinks.flatMap((l) => (l.party_id ? [l.party_id] : []));
-  const candidateRootIds = [...new Set([dealPartyId, ...linkedPartyIds].filter(Boolean))];
+  const seenRoots = new Set<string>();
+  const candidateRootIds: string[] = [];
+  for (const rawId of [dealPartyId, ...linkedPartyIds]) {
+    const normalized = rawId.trim().toLowerCase();
+    if (normalized === '' || seenRoots.has(normalized)) continue;
+    seenRoots.add(normalized);
+    candidateRootIds.push(normalized);
+  }
   if (candidateRootIds.length === 0) return { internalNames, customerNames: [] };
 
   const activeRoots = await ctx.trx
@@ -265,6 +308,10 @@ export const salesInsightFacts = defineQuery({
   handler: async (ctx, input): Promise<SalesInsightFactsRead> => {
     const userId = userOf(ctx.actor);
     const { language, recorderUserId } = await recorderOf(ctx, input.meetingId, userId);
+    if (!isSummaryEnabled()) {
+      throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
+    }
+    assertSalesInsightVyAllowed(await vyReason(ctx));
     const linked = await linkedOpenDeal(ctx, input.meetingId);
     if (!linked.ok) throw noOpenDeal(linked.reason);
     if (await isTranscribing(ctx, input.meetingId)) {
@@ -300,14 +347,20 @@ export const salesInsightStart = defineCommand({
     await lockMeetingMedia(ctx, input.meetingId);
     const locked = await ctx.trx
       .selectFrom('ludy_meetings.meeting')
-      .select(['id', sql<string | null>`text_retention_date::text`.as('text_day')])
+      .select(['id', 'recorder_user_id', sql<string | null>`text_retention_date::text`.as('text_day')])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.meetingId)
       .forShare()
       .executeTakeFirst();
-    if (!locked || (locked.text_day !== null && dayText(locked.text_day) <= vnDay(ctx.now))) {
+    if (
+      !locked ||
+      locked.recorder_user_id.toLowerCase() !== userId.toLowerCase() ||
+      (locked.text_day !== null && dayText(locked.text_day) <= vnDay(clockNow(ctx)))
+    ) {
       throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
     }
+    const lockedLinked = await linkedOpenDeal(ctx, input.meetingId);
+    if (!lockedLinked.ok) throw noOpenDeal(lockedLinked.reason);
     if (await isTranscribing(ctx, input.meetingId)) {
       throw new DomainError('TRANSCRIBE_RUNNING', 409, 'This meeting is still being transcribed; wait for it to finish');
     }
@@ -320,7 +373,7 @@ export const salesInsightStart = defineCommand({
       subjectId: randomUUID(),
     });
     await markAudioUsed(ctx, input.meetingId);
-    ctx.audit({ meetingId: input.meetingId, runId: started.runId, dealId: linked.deal.id });
+    ctx.audit({ meetingId: input.meetingId, runId: started.runId, dealId: lockedLinked.deal.id });
     return { meetingId: input.meetingId, runId: started.runId };
   },
 });

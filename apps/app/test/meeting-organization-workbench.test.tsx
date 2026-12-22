@@ -862,7 +862,7 @@ describe('Meeting Organization Workbench mounted StrictMode DOM flows (#9874)', 
     await render();
 
     // Deals are deduplicated across PARTY_1 and PARTY_2 (2 deals + 1 placeholder = 3 options).
-    const dealSelect = container.querySelector('#link-deal');
+    const dealSelect = container.querySelector('[data-testid="link-deal"]');
     expect(dealSelect?.querySelectorAll('option')).toHaveLength(3);
     await act(async () => {
       setSelectValue(dealSelect, DEAL_2);
@@ -899,7 +899,7 @@ describe('Meeting Organization Workbench mounted StrictMode DOM flows (#9874)', 
     const pendingSearch = createDeferred<Array<{ id: string; name: string }>>();
     rpcState.partySearch.mockImplementationOnce(() => pendingSearch.promise);
 
-    const searchInput = container.querySelector('#link-party-search');
+    const searchInput = container.querySelector('[data-testid="link-party-search"]');
     await act(async () => {
       setInputValue(searchInput, 'Ac');
     });
@@ -950,7 +950,7 @@ describe('Meeting Organization Workbench mounted StrictMode DOM flows (#9874)', 
       setInputValue(searchInput, 'Giữ tạm');
     });
     await render(<MeetingLinks meetingId={M2} isRecorder />);
-    expect(container.querySelector('#link-party-search')?.value).toBe('');
+    expect(container.querySelector('[data-testid="link-party-search"]')?.value).toBe('');
     expect(container.querySelector('[data-testid="meeting-links-copy"]')).toBeNull();
   });
 
