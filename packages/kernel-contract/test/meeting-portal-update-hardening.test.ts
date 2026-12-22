@@ -79,7 +79,7 @@ describe('the contact and amount filter of the client portal draft (#11591)', ()
 
   it('keeps the word edges of Vietnamese and English, in both spellings', () => {
     const kept = ['Chốt tỷ lệ hoàn thành', 'Triệu tập họp nhóm', 'Cả 3 đồng ý', 'Chọn 3 kênh', 'Chia 2 trang', 'Xong 2 đợt', 'Sửa file main.component', 'Eurusd 5'];
-    const gone = ['Giá 500 VNĐ', 'Giảm 50 phần trăm', 'Phần trăm hoa hồng', 'Giá năm triệu', 'USD 500', '(usd500)', 'Link bit.ly/abc', 'Xem ví-dụ.vn', 'Xem 例え.com', 'Vài nghìn', '2 million'];
+    const gone = ['Giá 500 VNĐ', 'Giảm 50 phần trăm', 'Phần trăm hoa hồng', 'Giá năm triệu', 'USD 500', '(usd500)', 'Link bit.ly/abc', 'Xem ví-dụ.vn', 'Xem 例え.com', 'Xem 佐々.com', 'Vài nghìn', '2 million'];
     for (const line of kept) for (const form of ['NFC', 'NFD']) expect([line, isLeftOut(line.normalize(form))]).toEqual([line, false]);
     for (const line of gone) for (const form of ['NFC', 'NFD']) expect([line, isLeftOut(line.normalize(form))]).toEqual([line, true]);
   });

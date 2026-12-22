@@ -139,7 +139,7 @@ export interface DeterministicPortalUpdateDraftInput {
 // LETTER is Latin (Vietnamese included), Greek and Cyrillic. A letter of another script counts as an edge, so an amount glued to one is caught, not missed.
 const LETTER = 'a-z\\u00aa\\u00b5\\u00ba\\u00c0-\\u00d6\\u00d8-\\u00f6\\u00f8-\\u02af\\u0370-\\u0373\\u0376-\\u037d\\u037f-\\u0481\\u048a-\\u052f\\u1e00-\\u1fff';
 // The last character of a host name before its ending: a letter or a digit of any script, or a hyphen.
-const HOST_CHAR = `${LETTER}0-9\\-\\u0530-\\u1dff\\u2c00-\\u2dff\\u3040-\\ud7ff\\uf900-\\ufdff\\ufe70-\\ufefe\\u{10000}-\\u{1efff}\\u{20000}-\\u{3ffff}`;
+const HOST_CHAR = `${LETTER}0-9\\-\\u0530-\\u1dff\\u2c00-\\u2dff\\u3005-\\u3007\\u3040-\\ud7ff\\uf900-\\ufdff\\ufe70-\\ufefe\\u{10000}-\\u{1efff}\\u{20000}-\\u{3ffff}`;
 const WORD_START = `(?:^|[^${LETTER}])`;
 const WORD_END = `(?![${LETTER}])`;
 const NUMBER_WORD = '(?:một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười|mấy|vài|nhiều|one|two|three|four|five|six|seven|eight|nine|ten)';
