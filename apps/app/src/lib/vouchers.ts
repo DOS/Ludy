@@ -324,8 +324,8 @@ export function computeFxSettlementPreview(params: {
   settlementRateText: string;
   extraSettledForeign?: string;
   extraSettledBookVnd?: string;
-  baseCurrency?: string;
-  regime?: AccountingRegime;
+  baseCurrency?: string | undefined;
+  regime?: AccountingRegime | undefined;
 }): FxPreviewResult {
   const minor = minorUnitsOf(params.baseCurrency ?? 'VND');
   const step = new Decimal(1).div(new Decimal(10).pow(minor));

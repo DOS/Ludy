@@ -721,9 +721,9 @@ export const voidedProposals = defineQuery({
 // date is given, loads the chart in force for that entity on that date (TT133, TT99, US GAAP, UK GAAP, or IFRS for SMEs).
 export const accountsList = defineQuery({
   name: 'finance.accounts.list',
-  input: z.object({ legalEntityId: zId.optional(), date: zLocalDate.optional() }),
+  input: z.object({ legalEntityId: zId.optional(), date: zLocalDate.optional() }).optional(),
   access: ALL,
-  handler: async (ctx, input): Promise<OrgChartAccount[]> => {
+  handler: async (ctx, input = {}): Promise<OrgChartAccount[]> => {
     const books =
       input.legalEntityId !== undefined || input.date !== undefined
         ? {
