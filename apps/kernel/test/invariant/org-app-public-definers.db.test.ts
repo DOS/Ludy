@@ -138,21 +138,7 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     { reason: '#11393 (International Accounting Standards Slice 1 configure_global_books definer, Step 1 PR pending)', expires: '2027-06-30' },
   ],
   // #11699 (Accounting Partner Connect Slice 1, graduated from Step 0 #11706, ADR-0070): all 9 partner_grant_* and partner_access_audit_record definers graduated to EXEMPT below.
-  [
-    'ludy_kernel.external_mcp_secret_put(uuid,text,bytea)',
-    'sealed-context ludy_kernel definer (requires ctx_org_id, ctx_user_id, active tenant, and owner/admin role); stores CredentialBroker-sealed bearer/OAuth token envelope for an org external Remote MCP server (kernel is always effective per ADR-0053, #11758)',
-    { reason: '#11758 (Pillar 3 External MCP server secret seal definer, Step 1 PR pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_kernel.external_mcp_secret_get(uuid)',
-    'sealed-context ludy_kernel definer (requires ctx_org_id, active tenant, and active org member role in user context, limiting non-admin members to enabled servers); reads CredentialBroker-sealed token envelope for SSRF-guarded MCP calls (kernel is always effective per ADR-0053, #11758)',
-    { reason: '#11758 (Pillar 3 External MCP server secret read definer, Step 1 PR pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_kernel.external_mcp_secret_drop(uuid)',
-    'sealed-context ludy_kernel definer (requires ctx_org_id, ctx_user_id, active tenant, and owner/admin role); drops CredentialBroker-sealed token envelope when removing or clearing credentials of an external Remote MCP server (kernel is always effective per ADR-0053, #11758)',
-    { reason: '#11758 (Pillar 3 External MCP server secret drop definer, Step 1 PR pending)', expires: '2027-06-30' },
-  ],
+  // #11758 (Pillar 3 External MCP Connectors, graduated from Step 0 #11796): all 3 external_mcp_secret_{put,get,drop} definers graduated to EXEMPT below.
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
@@ -526,6 +512,9 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_kernel.enter_mcp_company_write_context(uuid,uuid,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.enter_mcp_member_context(uuid,uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.enter_user_context(uuid,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.external_mcp_secret_drop(uuid)', 'sealed-context ludy_kernel definer (requires ctx_org_id, ctx_user_id, active tenant, and owner/admin role); drops CredentialBroker-sealed token envelope for an external Remote MCP server (kernel is always effective per ADR-0053, #11758)'],
+  ['ludy_kernel.external_mcp_secret_get(uuid)', 'sealed-context ludy_kernel definer (requires ctx_org_id, active tenant, and active org member role in user context, limiting non-admin members to enabled servers); reads CredentialBroker-sealed token envelope for SSRF-guarded MCP calls (kernel is always effective per ADR-0053, #11758)'],
+  ['ludy_kernel.external_mcp_secret_put(uuid,text,bytea)', 'sealed-context ludy_kernel definer (requires ctx_org_id, ctx_user_id, active tenant, and owner/admin role); stores CredentialBroker-sealed bearer/OAuth token envelope for an org external Remote MCP server (kernel is always effective per ADR-0053, #11758)'],
   ['ludy_kernel.external_org_list_for_user(uuid,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053; ADR-0068 list externally synced orgs for user and issuer)'],
   ['ludy_kernel.external_org_lookup(text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053; ADR-0068 immutable external org lookup)'],
   ['ludy_kernel.external_org_provision_or_link(uuid,text,text,text,text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053; ADR-0068 atomic external org provision-or-link)'],

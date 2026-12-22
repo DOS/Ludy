@@ -106,6 +106,7 @@ import { taxCalendarCommands } from './tax-calendar.ts';
 import { lockChartChanges, positionsHeldBy, rerouteStrandedTasks } from './task-reroute.ts';
 import { coworkerChatCommands } from './coworker-chat.ts';
 import { externalConnectorCommands } from './external-connectors.ts';
+import { externalMcpCommands } from './external-mcp.ts';
 import { emitProposalDecided } from './proposal-decided.ts';
 
 const MEMBERS = ['owner', 'admin', 'member'] as const;
@@ -1459,6 +1460,7 @@ const otherKernelCommands = [
   ...partnerConnectCommands,
   ...coworkerChatCommands,
   ...externalConnectorCommands,
+  ...externalMcpCommands,
   syncExternalOrgCommand,
   syncExternalOrgSystemCommand,
 ];
