@@ -353,7 +353,7 @@ describe('International Accounting Standards Slice 5 UI (#11660)', () => {
     const root = createRoot(container as unknown as HTMLElement);
     const wrapped = (
       <QueryClientProvider client={testState.queryClient}>
-        <I18nProvider locale={locale}>{node}</I18nProvider>
+        <I18nProvider>{node}</I18nProvider>
       </QueryClientProvider>
     );
     return {
@@ -394,10 +394,11 @@ describe('International Accounting Standards Slice 5 UI (#11660)', () => {
     await view.unmount();
   });
 
-  it('pre-selects UK GAAP & March for GB and submits finance.books.configure_global in 1 tap for owner', async () => {
+  it('pre-selects UK GAAP & March for unconfigured GB org (tt133 fallback) and keeps confirmation notice after refetch', async () => {
     testState.effective = makeEffective({
-      regime: 'uk_gaap',
-      fiscalYearEndMonth: 3,
+      regime: 'tt133',
+      isInternational: false,
+      fiscalYearEndMonth: 12,
       countryPreset: getCountryFinancePreset('GB'),
     });
     const view = mount(<GlobalFinanceSetupCard isGlobalOrg role="owner" countryCode="GB" />);
@@ -429,10 +430,13 @@ describe('International Accounting Standards Slice 5 UI (#11660)', () => {
     });
     expect(typeof testState.configureCalls[0]?.idempotencyKey).toBe('string');
 
+    // Wait for invalidated effective query to refetch with the new regime & FY month, and verify notice survives remount.
+    await waitUntil(() => testState.effectiveCalls >= 2, 'effective query refetched');
     await waitUntil(
       () => (view.container.querySelector('[data-testid="global-finance-setup-done"]')?.textContent ?? '').includes('UK GAAP'),
-      'confirmation status shown',
+      'confirmation status persists after refetch',
     );
+    expect(view.container.querySelector('[data-testid="global-finance-setup-done"]')?.textContent).toContain('March');
     await view.unmount();
   });
 
@@ -503,13 +507,16 @@ describe('International Accounting Standards Slice 5 UI (#11660)', () => {
     ];
 
     for (const c of cases) {
+      setActiveLocale('en');
       const enHtml = renderToStaticMarkup(
-        <I18nProvider locale="en">
-          <InternationalStatementsPanel
-            international={makeIntlPayload(c.regime, c.currency, { balanced: true })}
-            period={{ from: '2026-01-01', to: '2026-03-31' }}
-          />
-        </I18nProvider>,
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <InternationalStatementsPanel
+              international={makeIntlPayload(c.regime, c.currency, { balanced: true })}
+              period={{ from: '2026-01-01', to: '2026-03-31' }}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
       );
       expect(enHtml).toContain(c.expectedTitleEn);
       expect(enHtml).toContain(c.currency);
@@ -524,13 +531,16 @@ describe('International Accounting Standards Slice 5 UI (#11660)', () => {
       expect(enHtml).not.toContain('Ask Ly');
       expect(enHtml).not.toContain('Hỏi Ly');
 
+      setActiveLocale('vi');
       const viHtml = renderToStaticMarkup(
-        <I18nProvider locale="vi">
-          <InternationalStatementsPanel
-            international={makeIntlPayload(c.regime, c.currency, { balanced: false, diff: '125.50' })}
-            period={{ from: '2026-01-01', to: '2026-03-31' }}
-          />
-        </I18nProvider>,
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <InternationalStatementsPanel
+              international={makeIntlPayload(c.regime, c.currency, { balanced: false, diff: '125.50' })}
+              period={{ from: '2026-01-01', to: '2026-03-31' }}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
       );
       expect(viHtml).toContain(c.expectedTitleVi);
       expect(viHtml).toContain('Chênh lệch');

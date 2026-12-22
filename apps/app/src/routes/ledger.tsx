@@ -735,6 +735,7 @@ function B09NotesSection({ notes, from, to }: { notes: B09Data; from: string; to
 
 function Statements({ period, isGlobalOrg }: { period: string; isGlobalOrg: boolean }) {
   const t = useTranslations('ledger');
+  const tg = useTranslations('globalBooks');
   const f = useFormat();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const entity = useChosenEntity();
@@ -790,6 +791,25 @@ function Statements({ period, isGlobalOrg }: { period: string; isGlobalOrg: bool
   if (!data) return null;
   if (data.international) {
     return <InternationalStatementsPanel international={data.international} period={data.period} />;
+  }
+  if (isGlobalOrg) {
+    return (
+      <Empty
+        title={tg('statements.notConfiguredTitle')}
+        hint={tg('statements.notConfiguredHint')}
+        action={
+          <Link
+            to="/$slug/settings/accounting"
+            params={{ slug }}
+            hash="books-regime"
+            className={cn(buttonVariants({ variant: 'outline' }), 'min-h-11')}
+            data-testid="intl-statements-setup-link"
+          >
+            {tg('statements.notConfiguredAction')}
+          </Link>
+        }
+      />
+    );
   }
   const { startOfYear } = data.comparison;
   // The forms are B01-DNN and B02-DNN under Circular 133 and B 01-DN and B 02-DN under Circular 99.

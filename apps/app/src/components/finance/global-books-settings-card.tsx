@@ -22,22 +22,32 @@ import { ErrorText, RowsSkeleton } from '../ui.tsx';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
 
 const MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
+type MonthNum = (typeof MONTHS)[number];
+
+function toMonthKey(month: number): `months.m${MonthNum}` {
+  const safe = (month >= 1 && month <= 12 ? Math.trunc(month) : 12) as MonthNum;
+  return `months.m${safe}`;
+}
 
 export interface GlobalBooksSettingsCardProps {
   role: string | null | undefined;
   countryCode?: string | null | undefined;
   isGlobalOrg?: boolean | undefined;
   legalEntityId?: string | undefined;
+  entityName?: string | undefined;
+  ready?: boolean | undefined;
 }
 
 function GlobalBooksSettingsEditor({
   effective,
   countryCode,
   legalEntityId,
+  onSaved,
 }: {
   effective: BooksEffective;
   countryCode?: string | null | undefined;
   legalEntityId?: string | undefined;
+  onSaved: (message: string | null) => void;
 }) {
   const t = useTranslations('globalBooks');
   const regimeId = useId();
@@ -50,20 +60,22 @@ function GlobalBooksSettingsEditor({
   const initialRegime: InternationalAccountingRegime = isInternationalRegime(effective.regime)
     ? effective.regime
     : fallbackRegime;
+  const initialFyEndMonth = effective.isInternational
+    ? effective.fiscalYearEndMonth
+    : preset.fiscalYearEndMonth;
 
   const [regime, setRegime] = useState<InternationalAccountingRegime>(initialRegime);
-  const [fiscalYearEndMonth, setFiscalYearEndMonth] = useState<number>(effective.fiscalYearEndMonth);
+  const [fiscalYearEndMonth, setFiscalYearEndMonth] = useState<number>(initialFyEndMonth);
   const [idempotencyKey, setIdempotencyKey] = useState<string>(() => crypto.randomUUID());
-  const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
   const save = useMutation(
     orpc.booksRegime.configureGlobal.mutationOptions({
       onSuccess: (result) => {
         setIdempotencyKey(crypto.randomUUID());
-        setSavedNotice(
+        onSaved(
           t('settings.saved', {
             standard: ACCOUNTING_STANDARD_META[result.regime].displayLabel,
-            month: t(`months.m${result.fiscalYearEndMonth}`),
+            month: t(toMonthKey(result.fiscalYearEndMonth)),
           }),
         );
         void queryClient.invalidateQueries({ queryKey: orpc.booksRegime.effective.key() });
@@ -81,7 +93,7 @@ function GlobalBooksSettingsEditor({
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
     if (save.isPending) return;
-    setSavedNotice(null);
+    onSaved(null);
     save.mutate({
       ...(legalEntityId ? { legalEntityId } : {}),
       regime,
@@ -103,11 +115,13 @@ function GlobalBooksSettingsEditor({
           </label>
           <NativeSelect
             id={regimeId}
-            aria-label={t('fields.standard')}
             className="w-full [&_select]:min-h-11"
             value={regime}
             disabled={save.isPending}
-            onChange={(e) => setRegime(e.target.value as InternationalAccountingRegime)}
+            onChange={(e) => {
+              setRegime(e.target.value as InternationalAccountingRegime);
+              setIdempotencyKey(crypto.randomUUID());
+            }}
             data-testid="global-books-settings-regime"
           >
             {INTERNATIONAL_ACCOUNTING_REGIMES.map((code) => (
@@ -124,16 +138,18 @@ function GlobalBooksSettingsEditor({
           </label>
           <NativeSelect
             id={fyId}
-            aria-label={t('fields.fiscalYearEnd')}
             className="w-full [&_select]:min-h-11"
             value={String(fiscalYearEndMonth)}
             disabled={save.isPending}
-            onChange={(e) => setFiscalYearEndMonth(Number(e.target.value))}
+            onChange={(e) => {
+              setFiscalYearEndMonth(Number(e.target.value));
+              setIdempotencyKey(crypto.randomUUID());
+            }}
             data-testid="global-books-settings-fy"
           >
             {MONTHS.map((m) => (
               <NativeSelectOption key={m} value={String(m)}>
-                {t(`months.m${m}`)}
+                {t(toMonthKey(m))}
               </NativeSelectOption>
             ))}
           </NativeSelect>
@@ -153,14 +169,6 @@ function GlobalBooksSettingsEditor({
       </div>
 
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
-      <p
-        className={savedNotice ? 'text-sm font-medium text-success' : 'sr-only'}
-        role="status"
-        aria-live="polite"
-        data-testid="global-books-settings-done"
-      >
-        {savedNotice ?? ''}
-      </p>
     </form>
   );
 }
@@ -170,30 +178,41 @@ export function GlobalBooksSettingsCard({
   countryCode,
   isGlobalOrg = true,
   legalEntityId,
+  entityName,
+  ready = true,
 }: GlobalBooksSettingsCardProps) {
   const t = useTranslations('globalBooks');
   const headingId = useId();
-  const effectiveQuery = useQuery(
-    orpc.booksRegime.effective.queryOptions({
+  const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const effectiveQuery = useQuery({
+    ...orpc.booksRegime.effective.queryOptions({
       input: legalEntityId ? { legalEntityId } : {},
     }),
-  );
+    enabled: ready,
+  });
 
   const effective = effectiveQuery.data;
   const canConfigure = isGlobalOrg && (role === 'owner' || role === 'admin');
 
   return (
     <Card
-      as="section"
+      role="region"
       aria-labelledby={headingId}
       padding="md"
       className="block"
       data-testid="global-books-settings-card"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 id={headingId} className="text-sm font-semibold text-foreground">
-          {t('settings.title')}
-        </h2>
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 id={headingId} className="text-sm font-semibold text-foreground">
+            {t('settings.title')}
+          </h2>
+          {entityName && (
+            <Badge variant="outline" data-testid="global-books-entity-name">
+              {entityName}
+            </Badge>
+          )}
+        </div>
         {effective && (
           <Badge
             variant={effective.locked ? 'secondary' : 'outline'}
@@ -210,7 +229,7 @@ export function GlobalBooksSettingsCard({
           <ErrorText>{errorMessage(effectiveQuery.error)}</ErrorText>
         </div>
       )}
-      {effectiveQuery.isPending && !effectiveQuery.error && (
+      {(!ready || (effectiveQuery.isPending && !effectiveQuery.error)) && (
         <div className="mt-3">
           <RowsSkeleton rows={2} />
         </div>
@@ -234,7 +253,7 @@ export function GlobalBooksSettingsCard({
             <div>
               <dt className="text-xs text-subtle-foreground">{t('fields.fiscalYearEnd')}</dt>
               <dd className="font-medium text-foreground" data-testid="global-books-fy-end">
-                {t(`months.m${effective.fiscalYearEndMonth}`)}
+                {t(toMonthKey(effective.fiscalYearEndMonth))}
               </dd>
             </div>
           </dl>
@@ -249,6 +268,7 @@ export function GlobalBooksSettingsCard({
               effective={effective}
               countryCode={countryCode}
               legalEntityId={legalEntityId ?? effective.legalEntityId}
+              onSaved={setSavedNotice}
             />
           ) : (
             <p className="mt-3 text-xs text-subtle-foreground" data-testid="global-books-readonly-note">
@@ -257,6 +277,15 @@ export function GlobalBooksSettingsCard({
           )}
         </>
       )}
+
+      <p
+        className={savedNotice ? 'mt-3 text-sm font-medium text-success' : 'sr-only'}
+        role="status"
+        aria-live="polite"
+        data-testid="global-books-settings-done"
+      >
+        {savedNotice ?? ''}
+      </p>
     </Card>
   );
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // International Accounting Standards Slice 5 (#11660, Refs #11253):
 // 1-tap first-time finance setup card mounted on Accounting Overview for unlocked Global organizations.
-// Hidden completely for Vietnam (vn) organizations and once books are locked after the first journal entry.
+// Hidden completely for Vietnam (vn) organizations and once books are locked.
 // 100% deterministic / AI-off; zero coworker chat controls (DESIGN.md 1.1 / #1210).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useId, useState, type FormEvent } from 'react';
@@ -22,6 +22,12 @@ import { ErrorText } from '../ui.tsx';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
 
 const MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
+type MonthNum = (typeof MONTHS)[number];
+
+function toMonthKey(month: number): `months.m${MonthNum}` {
+  const safe = (month >= 1 && month <= 12 ? Math.trunc(month) : 12) as MonthNum;
+  return `months.m${safe}`;
+}
 
 export interface GlobalFinanceSetupCardProps {
   isGlobalOrg: boolean;
@@ -36,14 +42,15 @@ function GlobalFinanceSetupForm({
   canConfigure,
   countryCode,
   legalEntityId,
+  onConfirmed,
 }: {
   effective: BooksEffective;
   canConfigure: boolean;
   countryCode?: string | null | undefined;
   legalEntityId?: string | undefined;
+  onConfirmed: (message: string | null) => void;
 }) {
   const t = useTranslations('globalBooks');
-  const headingId = useId();
   const regimeId = useId();
   const fyId = useId();
 
@@ -54,21 +61,23 @@ function GlobalFinanceSetupForm({
   const initialRegime: InternationalAccountingRegime = isInternationalRegime(effective.regime)
     ? effective.regime
     : recommendedRegime;
-  const initialFyEndMonth = effective.fiscalYearEndMonth || preset.fiscalYearEndMonth || 12;
+  // Use the country preset's fiscal year end when the entity has not yet been configured to an international standard.
+  const initialFyEndMonth = effective.isInternational
+    ? effective.fiscalYearEndMonth
+    : preset.fiscalYearEndMonth;
 
   const [regime, setRegime] = useState<InternationalAccountingRegime>(initialRegime);
   const [fiscalYearEndMonth, setFiscalYearEndMonth] = useState<number>(initialFyEndMonth);
   const [idempotencyKey, setIdempotencyKey] = useState<string>(() => crypto.randomUUID());
-  const [confirmed, setConfirmed] = useState<string | null>(null);
 
   const configure = useMutation(
     orpc.booksRegime.configureGlobal.mutationOptions({
       onSuccess: (result) => {
         setIdempotencyKey(crypto.randomUUID());
-        setConfirmed(
+        onConfirmed(
           t('setup.done', {
             standard: ACCOUNTING_STANDARD_META[result.regime].displayLabel,
-            month: t(`months.m${result.fiscalYearEndMonth}`),
+            month: t(toMonthKey(result.fiscalYearEndMonth)),
           }),
         );
         void queryClient.invalidateQueries({ queryKey: orpc.booksRegime.effective.key() });
@@ -86,7 +95,7 @@ function GlobalFinanceSetupForm({
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
     if (!canConfigure || configure.isPending) return;
-    setConfirmed(null);
+    onConfirmed(null);
     configure.mutate({
       ...(legalEntityId ? { legalEntityId } : {}),
       regime,
@@ -95,11 +104,125 @@ function GlobalFinanceSetupForm({
     });
   };
 
+  if (!canConfigure) {
+    return (
+      <div className="mt-3 space-y-2" data-testid="global-finance-setup-readonly">
+        <dl className="grid grid-cols-1 gap-2 text-sm sm:grid-cols-2">
+          <div>
+            <dt className="text-xs text-subtle-foreground">{t('fields.standard')}</dt>
+            <dd className="font-medium text-foreground">{ACCOUNTING_STANDARD_META[initialRegime].displayLabel}</dd>
+          </div>
+          <div>
+            <dt className="text-xs text-subtle-foreground">{t('fields.fiscalYearEnd')}</dt>
+            <dd className="font-medium text-foreground">{t(toMonthKey(initialFyEndMonth))}</dd>
+          </div>
+        </dl>
+        <p className="text-xs text-subtle-foreground">{t('ownerAdminOnly')}</p>
+      </div>
+    );
+  }
+
+  return (
+    <form onSubmit={handleSubmit} className="mt-4 space-y-3" data-testid="global-finance-setup-form">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="min-w-0 space-y-1">
+          <label htmlFor={regimeId} className="block text-xs font-medium text-muted-foreground">
+            {t('fields.standard')}
+          </label>
+          <NativeSelect
+            id={regimeId}
+            className="w-full [&_select]:min-h-11"
+            value={regime}
+            disabled={configure.isPending}
+            onChange={(e) => {
+              setRegime(e.target.value as InternationalAccountingRegime);
+              setIdempotencyKey(crypto.randomUUID());
+            }}
+            data-testid="global-finance-setup-regime"
+          >
+            {INTERNATIONAL_ACCOUNTING_REGIMES.map((code) => (
+              <NativeSelectOption key={code} value={code}>
+                {ACCOUNTING_STANDARD_META[code].displayLabel}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </div>
+
+        <div className="min-w-0 space-y-1">
+          <label htmlFor={fyId} className="block text-xs font-medium text-muted-foreground">
+            {t('fields.fiscalYearEnd')}
+          </label>
+          <NativeSelect
+            id={fyId}
+            className="w-full [&_select]:min-h-11"
+            value={String(fiscalYearEndMonth)}
+            disabled={configure.isPending}
+            onChange={(e) => {
+              setFiscalYearEndMonth(Number(e.target.value));
+              setIdempotencyKey(crypto.randomUUID());
+            }}
+            data-testid="global-finance-setup-fy"
+          >
+            {MONTHS.map((m) => (
+              <NativeSelectOption key={m} value={String(m)}>
+                {t(toMonthKey(m))}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-3">
+        <Button
+          type="submit"
+          className="min-h-11"
+          loading={configure.isPending}
+          disabled={configure.isPending}
+          data-testid="global-finance-setup-submit"
+        >
+          {t('setup.confirmButton', { standard: ACCOUNTING_STANDARD_META[regime].shortLabel })}
+        </Button>
+        <p className="text-xs text-subtle-foreground">{t('setup.lockHint')}</p>
+      </div>
+
+      {configure.error && <ErrorText>{errorMessage(configure.error)}</ErrorText>}
+    </form>
+  );
+}
+
+export function GlobalFinanceSetupCard({
+  isGlobalOrg,
+  role,
+  countryCode,
+  legalEntityId,
+  ready = true,
+}: GlobalFinanceSetupCardProps) {
+  const t = useTranslations('globalBooks');
+  const headingId = useId();
+  const [confirmed, setConfirmed] = useState<string | null>(null);
+
+  const effectiveQuery = useQuery({
+    ...orpc.booksRegime.effective.queryOptions({
+      input: legalEntityId ? { legalEntityId } : {},
+    }),
+    enabled: isGlobalOrg && ready,
+  });
+
+  if (!isGlobalOrg) return null;
+  if (effectiveQuery.isPending || !effectiveQuery.data) return null;
+  if (effectiveQuery.data.locked) return null;
+
+  const effective = effectiveQuery.data;
+  const canConfigure = role === 'owner' || role === 'admin';
+  const preset = getCountryFinancePreset(countryCode ?? effective.countryPreset.countryCode);
+  const recommendedRegime: InternationalAccountingRegime = isInternationalRegime(preset.defaultRegime)
+    ? preset.defaultRegime
+    : 'ifrs_sme';
   const recommendedLabel = ACCOUNTING_STANDARD_META[recommendedRegime].shortLabel;
 
   return (
     <Card
-      as="section"
+      role="region"
       aria-labelledby={headingId}
       className="mb-4 p-4"
       data-testid="global-finance-setup-card"
@@ -118,82 +241,14 @@ function GlobalFinanceSetupForm({
         </div>
       </div>
 
-      {canConfigure ? (
-        <form onSubmit={handleSubmit} className="mt-4 space-y-3" data-testid="global-finance-setup-form">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="min-w-0 space-y-1">
-              <label htmlFor={regimeId} className="block text-xs font-medium text-muted-foreground">
-                {t('fields.standard')}
-              </label>
-              <NativeSelect
-                id={regimeId}
-                aria-label={t('fields.standard')}
-                className="w-full [&_select]:min-h-11"
-                value={regime}
-                disabled={configure.isPending}
-                onChange={(e) => setRegime(e.target.value as InternationalAccountingRegime)}
-                data-testid="global-finance-setup-regime"
-              >
-                {INTERNATIONAL_ACCOUNTING_REGIMES.map((code) => (
-                  <NativeSelectOption key={code} value={code}>
-                    {ACCOUNTING_STANDARD_META[code].displayLabel}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </div>
-
-            <div className="min-w-0 space-y-1">
-              <label htmlFor={fyId} className="block text-xs font-medium text-muted-foreground">
-                {t('fields.fiscalYearEnd')}
-              </label>
-              <NativeSelect
-                id={fyId}
-                aria-label={t('fields.fiscalYearEnd')}
-                className="w-full [&_select]:min-h-11"
-                value={String(fiscalYearEndMonth)}
-                disabled={configure.isPending}
-                onChange={(e) => setFiscalYearEndMonth(Number(e.target.value))}
-                data-testid="global-finance-setup-fy"
-              >
-                {MONTHS.map((m) => (
-                  <NativeSelectOption key={m} value={String(m)}>
-                    {t(`months.m${m}`)}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            <Button
-              type="submit"
-              className="min-h-11"
-              loading={configure.isPending}
-              disabled={configure.isPending}
-              data-testid="global-finance-setup-submit"
-            >
-              {t('setup.confirmButton', { standard: ACCOUNTING_STANDARD_META[regime].shortLabel })}
-            </Button>
-            <p className="text-xs text-subtle-foreground">{t('setup.lockHint')}</p>
-          </div>
-
-          {configure.error && <ErrorText>{errorMessage(configure.error)}</ErrorText>}
-        </form>
-      ) : (
-        <div className="mt-3 space-y-2" data-testid="global-finance-setup-readonly">
-          <dl className="grid grid-cols-1 gap-2 text-sm sm:grid-cols-2">
-            <div>
-              <dt className="text-xs text-subtle-foreground">{t('fields.standard')}</dt>
-              <dd className="font-medium text-foreground">{ACCOUNTING_STANDARD_META[initialRegime].displayLabel}</dd>
-            </div>
-            <div>
-              <dt className="text-xs text-subtle-foreground">{t('fields.fiscalYearEnd')}</dt>
-              <dd className="font-medium text-foreground">{t(`months.m${initialFyEndMonth}`)}</dd>
-            </div>
-          </dl>
-          <p className="text-xs text-subtle-foreground">{t('ownerAdminOnly')}</p>
-        </div>
-      )}
+      <GlobalFinanceSetupForm
+        key={`${effective.legalEntityId}:${effective.regime}:${effective.fiscalYearEndMonth}`}
+        effective={effective}
+        canConfigure={canConfigure}
+        countryCode={countryCode}
+        legalEntityId={legalEntityId ?? effective.legalEntityId}
+        onConfirmed={setConfirmed}
+      />
 
       <p
         className={confirmed ? 'mt-3 text-sm font-medium text-success' : 'sr-only'}
@@ -204,37 +259,5 @@ function GlobalFinanceSetupForm({
         {confirmed ?? ''}
       </p>
     </Card>
-  );
-}
-
-export function GlobalFinanceSetupCard({
-  isGlobalOrg,
-  role,
-  countryCode,
-  legalEntityId,
-  ready = true,
-}: GlobalFinanceSetupCardProps) {
-  const effectiveQuery = useQuery({
-    ...orpc.booksRegime.effective.queryOptions({
-      input: legalEntityId ? { legalEntityId } : {},
-    }),
-    enabled: isGlobalOrg && ready,
-  });
-
-  if (!isGlobalOrg) return null;
-  if (effectiveQuery.isPending || !effectiveQuery.data) return null;
-  if (effectiveQuery.data.locked) return null;
-
-  const effective = effectiveQuery.data;
-  const canConfigure = role === 'owner' || role === 'admin';
-
-  return (
-    <GlobalFinanceSetupForm
-      key={`${effective.legalEntityId}:${effective.regime}:${effective.fiscalYearEndMonth}`}
-      effective={effective}
-      canConfigure={canConfigure}
-      countryCode={countryCode}
-      legalEntityId={legalEntityId ?? effective.legalEntityId}
-    />
   );
 }

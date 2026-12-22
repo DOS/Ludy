@@ -96,6 +96,7 @@ function SectionRows({
   locale: 'vi' | 'en';
   isEn: boolean;
 }) {
+  const t = useTranslations('globalBooks');
   const sectionLabel = isEn ? section.labelEn : section.labelVi;
   return (
     <Fragment>
@@ -116,7 +117,7 @@ function SectionRows({
         </TableRow>
       ))}
       <TableRow className={`font-medium ${TOTAL_RULE}`}>
-        <TableCell className="text-foreground">{sectionLabel}</TableCell>
+        <TableCell className="text-foreground">{t('statements.sectionTotal', { section: sectionLabel })}</TableCell>
         <TableCell />
         <TableCell className={NUM}>
           <MoneyText>{formatMoney(section.total, locale, currency)}</MoneyText>

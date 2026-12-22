@@ -7,6 +7,7 @@ import { buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { GlobalFinanceInfoNote } from '../../components/vn-only-guard.tsx';
+import { useChosenEntity } from '../../components/entity-switcher.tsx';
 import { GlobalBooksSettingsCard } from '../../components/finance/global-books-settings-card.tsx';
 import { AwayAutoReplyCard } from '../../components/away-auto-reply-card.tsx';
 import { ZaloShareInfoCard } from '../../components/zalo-share-info-card.tsx';
@@ -262,6 +263,11 @@ export function SettingsSalesPage() {
 
 // Kế toán và thuế, with the finance module: the master data the books and the exports read.
 export function SettingsAccountingPage() {
+  const entity = useChosenEntity();
+  const chosenEntity =
+    entity.entities.find((e) => e.id === entity.legalEntityId) ??
+    entity.entities.find((e) => e.isDefault) ??
+    entity.entities[0];
   return (
     <SettingsFrame>
       {({ org, canManage }) => {
@@ -273,10 +279,13 @@ export function SettingsAccountingPage() {
             {isGlobal && (
               <Anchor id={SETTINGS_CARD.booksRegime}>
                 <GlobalBooksSettingsCard
-                  key={`global-books-settings:${org.slug}`}
+                  key={`global-books-settings:${org.slug}:${entity.legalEntityId ?? 'default'}`}
                   role={org.role}
                   countryCode={org.countryCode}
                   isGlobalOrg
+                  legalEntityId={entity.legalEntityId}
+                  entityName={entity.entities.length > 1 ? chosenEntity?.name : undefined}
+                  ready={entity.ready}
                 />
               </Anchor>
             )}
