@@ -2136,6 +2136,11 @@ export const projectMemberCompletedTasks = defineQuery({
          AND t.completed_by IS NOT NULL
          AND t.completed_by = ${input.userId}::uuid
          AND t.done_at IS NOT NULL
+         AND NOT (
+           COALESCE(t.source_ref ->> 'type', '') = 'projects.import'
+           AND COALESCE(t.source_ref ->> 'importedDone', '') = 'true'
+           AND t.done_at = t.created_at
+         )
          AND t.done_at >= (${input.from}::date::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
          AND t.done_at < ((${input.to}::date + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')`.execute(ctx.trx);
 
@@ -2167,6 +2172,11 @@ export const projectMemberCompletedTasks = defineQuery({
          AND t.completed_by IS NOT NULL
          AND t.completed_by = ${input.userId}::uuid
          AND t.done_at IS NOT NULL
+         AND NOT (
+           COALESCE(t.source_ref ->> 'type', '') = 'projects.import'
+           AND COALESCE(t.source_ref ->> 'importedDone', '') = 'true'
+           AND t.done_at = t.created_at
+         )
          AND t.done_at >= (${input.from}::date::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
          AND t.done_at < ((${input.to}::date + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
        ORDER BY t.done_at DESC, t.id DESC

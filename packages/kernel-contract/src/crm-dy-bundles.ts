@@ -34,6 +34,7 @@ export const CONVERSATION_INBOUND_RECORDED_EVENT = 'kernel.conversation.inbound_
 export const DY_BUNDLE_GENERATE_REQUESTED_EVENT = 'crm.dy_bundle.generate_requested';
 
 const zIsoDate = z.iso.date();
+const zIsoCurrency = z.string().regex(/^[A-Z]{3}$/);
 
 // Emitted by kernel.conversation.ingest / email_ingest on newly stored inbound email or direct messages.
 // Strict IDs and deterministic flags only: zero message text, subject, or customer PII in the outbox payload.
@@ -102,6 +103,7 @@ export const zDyBundleFacts = z.strictObject({
     title: z.string(),
     stage: z.string(),
     amount: z.string().nullable(),
+    currency: zIsoCurrency.optional(),
     expectedClose: z.string().nullable(),
     contactName: z.string(),
   }),
@@ -128,6 +130,7 @@ export const zDyBundleFacts = z.strictObject({
     .strictObject({
       label: z.string(),
       total: z.string(),
+      currency: zIsoCurrency.optional(),
       validUntil: z.string(),
     })
     .nullable()

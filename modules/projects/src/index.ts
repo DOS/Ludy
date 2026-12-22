@@ -405,6 +405,13 @@ import {
   projectTemplateList,
 } from './templates.ts';
 import {
+  projectImport,
+  projectImportCommands,
+  projectImportQueries,
+  projectImportSeats,
+} from './import.ts';
+export { projectImport, projectImportSeats };
+import {
   projectByCrmSource,
   projectCreateFromCrmQuote,
   projectCrmKickoffCommands,
@@ -1243,6 +1250,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   projectTemplateCreate,
   projectTemplateArchive,
   projectCreateFromTemplate,
+  ...projectImportCommands,
   projectTaskRecurrenceSet,
   projectTaskRecurrenceClear,
   projectRecurringAdvance,
@@ -1320,6 +1328,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   tasksFromSourceSeats,
   kickoffFromNoteStatus,
   projectTemplateList,
+  ...projectImportQueries,
   projectTaskRecurrenceGet,
   projectDependencyList,
   projectTimeline,
