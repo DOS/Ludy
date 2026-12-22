@@ -134,6 +134,11 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     "sealed-context definer (requires ctx_org_id, ctx_user_id owner/admin role, ludy_kernel.org_app_on(ctx_org_id, 'finance'), active global tenant, period_lock FOR UPDATE, and zero posted journal entries or pending posting proposals); configures international books regime and optional fiscal year-end before first posting (#11393)",
     { reason: '#11393 (International Accounting Standards Slice 1 configure_global_books definer, Step 1 PR pending)', expires: '2027-06-30' },
   ],
+  [
+    'ludy_sign.ca_connection_update_session_cas(uuid,text,text,text,text,text)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement',
+    { reason: '#11552 (Step 0: pre-register atomic CAS definer for CA 2FA OTP session updates)', expires: '2027-02-28' },
+  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
