@@ -91,6 +91,10 @@ const UNDER_WAY = /(?<!\p{L})đang(?: (?:được|dần|gấp rút|(?:trong|ở)
 const OTHER_THING = /^ (?:(?:nốt|các|những|việc|phần|thủ tục|hồ sơ) )*(?:thanh toán|giao hàng|bàn giao|nghiệm thu|báo giá|nghĩa vụ|hóa đơn|triển khai)(?!\p{L})/u;
 // A reminder, a goal or a question ("nhắc khách hoàn tất ký hợp đồng", "mục tiêu là hoàn tất"), in closed shapes only: "như đã nhắc" and "đã sớm hoàn tất" are none.
 const TO_DO = /^ ?(?:(?:cần|nên|hãy) )?(?:nhắc|đề nghị) (?:khách(?: hàng)?(?: \uf000)?|đối tác|hai bên|các bên|\uf000) (?:sớm )?$|(?<!\p{L})mục tiêu (?:(?:cuộc họp|buổi họp|của \S+|lần này) ){0,2}là (?:sớm )?$|(?<!\p{L})(?:theo dõi|thúc đẩy|hỗ trợ) việc $|(?<!\p{L})để (?:khách(?: hàng)?(?: \uf000)?|đối tác|hai bên|các bên|\uf000) sớm $|(?<!\p{L})hỏi (?:khách(?: hàng)?|đối tác) về việc $/u;
+// "thúc đẩy khách ký xong", "nhắc anh Nam hoàn tất", "ưu tiên hoàn tất": a verb that asks for it, with whom it asks; "như đã nhắc" asks for nothing, and a contract in between starts a clause of its own.
+const ASKED = /(?<!\p{L})(?<!(?:đã|đồng) )(?:nhắc|đề nghị|thúc đẩy|đốc thúc|giục|ưu tiên|cơ hội)(?: (?!(?:đã|vừa|rồi|là|thì|hợp)(?!\p{L}))[^\s\ue000-\uefff]+){0,5} $/u;
+// "khách đã ký hợp đồng bơ chưa": a question.
+const ASKS_WHETHER = /(?<!\p{L})chưa ?$/u;
 // Where the words that govern a wording start again: after a causal "nên" ("đã ký xong nên hợp đồng có hiệu lực"), and for "bị hủy" and "bị hết hạn" after another verb too ("chưa ký nên bị hủy", "đang chờ ký bị hủy").
 const CAUSAL = /(?<!\p{L})nên (?=(?:hợp đồng|khách|đối tác|hai bên|các bên|bên|đã|đang|chưa|bị|vẫn|có hiệu lực)(?!\p{L})|[\ue000-\uf000])/gu;
 const OTHER_VERB = /(?<!\p{L})(?:nên|vì|do|ký(?: (?:xong|kết))?|hoàn tất|hoàn thành|thanh toán|trả lời|phản hồi|gia hạn) /gu;
@@ -121,7 +125,12 @@ const NOT_EXPIRED_YET = /(?<!\p{L})(?:(?:ngày|thời điểm|thời hạn|mốc
 // "ngày 2026-12-05 hợp đồng bơ hết hạn": the date opens the clause.
 const DATE_FIRST = /^ ?(?:(?:đến|vào|tới) )?(?:ngày )?\uf001 (?:thì )?(?:hợp đồng|[\ue000-\uefff])/u;
 // "cần thống nhất và hoàn tất hợp đồng": what governs the first verb governs a bare one after "và" too, though a clause ends there.
-const GOVERNED_TWO = /(?<!\p{L})(cần|phải|sẽ|sắp|hãy|muốn)(?!\p{L})([^;!?()\n.,:]*) và (?=(?:hoàn tất|hoàn thành|ký)(?!\p{L}))/gu;
+const GOVERNED_TWO = /(?<!\p{L})(cần|phải|sẽ|sắp|hãy|muốn|nhắc|đề nghị|thúc đẩy)(?!\p{L})([^;!?()\n.,:]*) và (?=(?:hoàn tất|hoàn thành|ký)(?!\p{L}))/gu;
+// "đã rà soát và ký": the "đã" of the first verb is the second one's too.
+const PAST_TWO = /(?<!\p{L})đã(?!\p{L})([^;!?()\n.,:]*) và (?=(?:hoàn tất|hoàn thành|ký)(?!\p{L}))/gu;
+const NOT_PAST = /(?<!\p{L})(?:cần|phải|sẽ|sắp|hãy|muốn|nhắc|đề nghị|thúc đẩy|chưa|chờ|đợi|để)(?!\p{L})/u;
+// "cần làm: ký xong hợp đồng bơ", "mục tiêu buổi họp: ...": the label says what follows is still to do.
+const TO_DO_LABEL = /((?:^|[.;!?\n] ?)(?:(?:các |những )?việc )?(?:cần làm|mục tiêu|ưu tiên|đề xuất|gợi ý)(?: [^\s.,;:!?()]+){0,4}) ?: ?(?=(?:hoàn tất|hoàn thành|ký)(?!\p{L}))/gu;
 const DATES = /\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{4})?(?!\d)/gu;
 
 // Someone who signs, as the subject of "ký": one of the signers having signed says nothing of the contract ("mới 1 bên ký xong") when the line counts a signature, all of them does ("cả hai bên đã ký xong").
@@ -222,10 +231,11 @@ function claimsOf(clause: string, { someSigned = false, oneSide = true, onSigner
         continue;
       }
       if ((CONDITION.test(before) && !((past || (suffered && !AHEAD.test(near))) && AFTER_EVENT.test(before))) || (!past && CONDITION_AFTER.test(after))) continue;
-      if ((!past && (AHEAD.test(near) || TO_DO.test(before))) || (unfinished && !past && DEADLINE.test(after))) {
+      if ((!past && (AHEAD.test(near) || TO_DO.test(before) || ASKED.test(before))) || (unfinished && !past && DEADLINE.test(after))) {
         if (unfinished) claims.push({ claim: left, words: match[0], verbFirst });
         continue;
       }
+      if (past && ASKS_WHETHER.test(after)) continue;
       if (claim === 'cancelled' && !past && CANCEL_TALK.test(before)) continue;
       if (unfinished && (COUNTED.test(after) || COUNT_BEFORE.test(before) || /\d+ trên \d/u.test(match[0]) || /^ bởi \d+ trên \d/u.test(after))) continue;
       if (claim === 'signed' && someSigned && oneSide && !/(?<!\p{L})đều(?!\p{L})/u.test(before)) {
@@ -332,6 +342,7 @@ export function contractStatusHolds(sentenceText: string, cited: readonly Contra
   const names = [...contracts.map((c, i) => [c.title, String.fromCharCode(TITLE_MARK + i)] as const), ...[...parties].map((p) => [p, PARTY_MARK] as const)];
   for (const [name, mark] of names.sort((a, b) => b[0].length - a[0].length)) if (isPlainName(name)) text = text.replace(new RegExp(`${opensWithStatus(name) ? '(?<!(?:đã|bị|được) )' : ''}(?<![\\p{L}\\p{N}])${escaped(name.replace(DATES, DATE_MARK))}(?![\\p{L}\\p{N}])`, 'gu'), mark);
 
+  text = text.replace(TO_DO_LABEL, '$1: cần ').replace(PAST_TWO, (whole, middle: string) => (NOT_PAST.test(middle) ? whole : `đã${middle} và đã `));
   text = text.replace(GOVERNED_TWO, (whole, verb: string, middle: string) => (/(?<!\p{L})(?:đã|vừa)(?!\p{L})/u.test(middle) ? whole : `${verb}${middle} và cần `));
 
   const titleWords = contracts.map((c) => wordsIn(c.title));

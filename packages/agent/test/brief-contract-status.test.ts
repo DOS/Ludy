@@ -515,6 +515,33 @@ describe('the status of an eSign contract in a brief sentence (#11775)', () => {
     all(['Khách cần thanh toán, hợp đồng bơ đã hoàn tất.', 'Khách cần thanh toán và hợp đồng bơ đã hoàn tất.'], [contract('Bơ', NOBODY)], false);
   });
 
+  it('reads a label, a request and a question as no completion', () => {
+    all(
+      [
+        'Cần làm: ký xong hợp đồng bơ.',
+        'Mục tiêu: ký xong hợp đồng bơ.',
+        'Mục tiêu buổi họp: ký xong hợp đồng bơ.',
+        'Việc cần làm: hoàn tất hợp đồng bơ.',
+        'Hỏi khách đã ký hợp đồng bơ chưa.',
+        'Cần xác nhận hợp đồng bơ đã ký chưa.',
+        'Cần rà soát và hoàn tất hợp đồng bơ.',
+        'Nhắc khách ký và hoàn tất hợp đồng bơ.',
+        'Thúc đẩy khách ký xong hợp đồng bơ.',
+        'Đề nghị ký xong hợp đồng bơ trong buổi họp.',
+        'Ưu tiên hoàn tất ký hợp đồng bơ.',
+        'Nhắc anh Nam hoàn tất ký hợp đồng bơ.',
+        'Buổi họp là cơ hội hoàn tất hợp đồng bơ.',
+      ],
+      [contract('Bơ', NOBODY)],
+      true,
+    );
+    all(
+      ['Hợp đồng bơ đã rà soát và ký.', 'Hợp đồng bơ đã được phê duyệt và ký.', 'Mục tiêu: hợp đồng bơ đã ký xong.', 'Như đã nhắc, hợp đồng bơ đã hoàn tất.', 'Đã nhắc khách, hợp đồng bơ đã ký xong.', 'Nhắc khách hợp đồng bơ đã ký xong.'],
+      [contract('Bơ', NOBODY)],
+      false,
+    );
+  });
+
   it('stays fast on a repeated wording and refuses a text no brief holds', () => {
     const facts = [contract('Hợp đồng bơ', DONE), contract('Hợp đồng sữa', NOBODY)];
     const start = performance.now();
