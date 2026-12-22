@@ -27,6 +27,7 @@ import {
   createCashAdvanceOnServer,
   createFieldOpsActionLock,
   createFieldOpsIdempotencyRegistry,
+  createScopedFieldOpsIdempotencyStore,
   defaultMaterialSyncStockForReturnKind,
   formatMoneyInputPrefill,
   formatQuantityCompact,
@@ -94,6 +95,7 @@ function makeProjectSnapshot(
     projectId,
     projectName: 'Site Renovation Alpha',
     projectCurrency: 'VND',
+    bookCurrency: 'VND',
     savedAt,
     canManage: true,
     canWrite: true,
@@ -151,6 +153,7 @@ function makeProjectSnapshot(
         financeAdvanceId: null,
         financeAdvanceProposalId: null,
         financeAdvanceStatus: null,
+        financeAdvanceCurrency: null,
         financeAdvanceProposalStatus: null,
         settlementCount: 1,
         unbridgedReceiptCount: 1,
@@ -585,14 +588,29 @@ describe('Pure BigInt decimal-string money & quantity arithmetic (#11749)', () =
     expect(validateNonNegativeMoneyInput('250.000', 'VND')).toEqual({ ok: true, value: '250000' });
     expect(validateNonNegativeMoneyInput('0', 'VND')).toEqual({ ok: true, value: '0' });
 
-    // FX currencies accept up to 4 decimal places
-    expect(validatePositiveMoneyInput('1500000.25', 'USD')).toEqual({ ok: true, value: '1500000.25' });
+    // FX currencies accept up to 4 decimal places & Vietnamese iOS comma decimal pad ("2,5")
+    expect(validatePositiveMoneyInput('1500000.25', 'USD', { locale: 'en' })).toEqual({
+      ok: true,
+      value: '1500000.25',
+    });
+    expect(validatePositiveMoneyInput('2,5', 'USD', { locale: 'vi' })).toEqual({
+      ok: true,
+      value: '2.5',
+    });
     expect(validatePositiveMoneyInput('0', 'USD').ok).toBe(false);
     expect(validatePositiveMoneyInput('-500', 'USD').ok).toBe(false);
-    expect(validatePositiveQuantityInput('0.000001').ok).toBe(true);
-    expect(validatePositiveQuantityInput('0').ok).toBe(false);
-    expect(validateFieldOpsExchangeRate('25400.5').ok).toBe(true);
-    expect(validateFieldOpsExchangeRate('0').ok).toBe(false);
+
+    // Quantities and FX rates accept Vietnamese comma decimals ("2,5") and reject ambiguous "1.500" in vi
+    expect(validatePositiveQuantityInput('2,5', 'vi')).toEqual({ ok: true, value: '2.5' });
+    expect(validatePositiveQuantityInput('0,125', 'vi')).toEqual({ ok: true, value: '0.125' });
+    expect(validatePositiveQuantityInput('1.500', 'vi').ok).toBe(false);
+    expect(validatePositiveQuantityInput('1.5', 'vi')).toEqual({ ok: true, value: '1.5' });
+    expect(validatePositiveQuantityInput('0.000001', 'en')).toEqual({ ok: true, value: '0.000001' });
+    expect(validatePositiveQuantityInput('0', 'vi').ok).toBe(false);
+    expect(validateFieldOpsExchangeRate('25400,5', 'vi')).toEqual({ ok: true, value: '25400.5' });
+    expect(validateFieldOpsExchangeRate('1.500', 'vi').ok).toBe(false);
+    expect(validateFieldOpsExchangeRate('25400.5', 'en')).toEqual({ ok: true, value: '25400.5' });
+    expect(validateFieldOpsExchangeRate('0', 'vi').ok).toBe(false);
     expect(validateLocalDateYmd('2026-12-22').ok).toBe(true);
     expect(validateLocalDateYmd('2026-02-30').ok).toBe(false);
     expect(validateAccountCodeInput('1111')).toEqual({ ok: true, value: '1111' });
@@ -655,6 +673,14 @@ describe('Pure BigInt decimal-string money & quantity arithmetic (#11749)', () =
     // Changing payload mints a fresh key to avoid IDEMPOTENCY_MISMATCH
     const keyChanged = registry.getOrCreate('ca:create', '{"amount":"600000"}');
     expect(keyChanged).not.toBe(key1);
+    expect(shouldRetainIdempotencyKeyAfterError('generic', 'IDEMPOTENCY_MISMATCH')).toBe(false);
+
+    // Scoped process store survives sheet remount and clears on org switch / sign-out
+    const scoped = createScopedFieldOpsIdempotencyStore();
+    const sKey1 = scoped.getOrCreate('s|orgA|u1|p1', 'ca:create', '{"a":1}', crypto);
+    expect(scoped.getOrCreate('s|orgA|u1|p1', 'ca:create', '{"a":1}', crypto)).toBe(sKey1);
+    scoped.clearAll();
+    expect(scoped.getOrCreate('s|orgA|u1|p1', 'ca:create', '{"a":1}', crypto)).not.toBe(sKey1);
   });
 });
 
@@ -800,6 +826,24 @@ describe('Encrypted Keychain-chunked Field Ops Cache & Session Wipe (#11749)', (
     expect(clearSpy).toHaveBeenCalledTimes(2);
 
     unsub();
+  });
+
+  it('removes fixed cache keys in clear() even when Keychain readMeta/readStage throws', async () => {
+    const removed: string[] = [];
+    const brokenStore = {
+      get: vi.fn(async () => {
+        throw new Error('Keychain unavailable');
+      }),
+      set: vi.fn(async () => undefined),
+      remove: vi.fn(async (key: string) => {
+        removed.push(key);
+      }),
+    };
+    const cache = createTeamworkFieldOpsCache(brokenStore);
+    await expect(cache.clear()).resolves.toBeUndefined();
+    expect(removed).toContain('ludy.teamwork.fieldOps.meta.v1');
+    expect(removed).toContain('ludy.teamwork.fieldOps.stage.v1');
+    expect(removed).toContain('ludy.teamwork.fieldOps.org.v1');
   });
 
   it('merges partial server loads with previous valid snapshot instead of overwriting failed sections with empty lists', () => {

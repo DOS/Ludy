@@ -15,9 +15,6 @@ import type { MessageKey } from '../../i18n.ts';
 import { createIdempotencyKey, type Locale, type RandomBytesPort } from '../approvals/format.ts';
 import { isLikelyNetworkError, readErrorCodeAndStatus } from '../approvals/model.ts';
 import {
-  MAX_CACHED_CASH_ADVANCES,
-  MAX_CACHED_MATERIALS,
-  MAX_CACHED_WORK_ORDERS,
   type CachedCashAdvanceProposalStatus,
   type CachedCashAdvanceStatus,
   type CachedFieldOpsCashAdvance,
@@ -64,6 +61,7 @@ export type FieldOpsPaymentMethod = NonNullable<
 >;
 
 export const FIELD_OPS_LIST_LIMIT = 50;
+export const FIELD_OPS_MAX_LIVE_PAGES = 4;
 export const FIELD_OPS_LIVE_FINANCE_MAX = 50;
 export const MAX_WORK_ORDER_DECISION_NOTE_LEN = 2000;
 export const MAX_RECIPIENT_NAME_LEN = 120;
@@ -177,7 +175,7 @@ export interface FieldOpsIdempotencyRegistry {
   getOrCreate(slotKey: string, payloadFingerprint: string): string;
   /** Drops the stored key once the mutation succeeds or is definitively rejected. */
   clear(slotKey: string): void;
-  /** Drops all pending keys (called on project/org switch). */
+  /** Drops all pending keys (called on sign-out or org switch). */
   clearAll(): void;
 }
 
@@ -204,7 +202,59 @@ export function createFieldOpsIdempotencyRegistry(
   };
 }
 
-export function shouldRetainIdempotencyKeyAfterError(kind: FieldOpsErrorKind): boolean {
+/**
+ * Process-lifetime scoped idempotency store that survives sheet unmount/remount while the same
+ * session/org is active, and is wiped immediately on org switch or sign-out.
+ */
+export interface ScopedFieldOpsIdempotencyStore {
+  getOrCreate(
+    scopeKey: string,
+    slotKey: string,
+    payloadFingerprint: string,
+    crypto: RandomBytesPort,
+  ): string;
+  clear(scopeKey: string, slotKey: string): void;
+  clearScope(scopeKey: string): void;
+  clearAll(): void;
+}
+
+export function createScopedFieldOpsIdempotencyStore(): ScopedFieldOpsIdempotencyStore {
+  const entries = new Map<string, { fingerprint: string; key: string }>();
+  const makeKey = (scopeKey: string, slotKey: string) => `${scopeKey}::${slotKey}`;
+  return {
+    getOrCreate(scopeKey, slotKey, payloadFingerprint, crypto) {
+      const composite = makeKey(scopeKey, slotKey);
+      const existing = entries.get(composite);
+      if (existing && existing.fingerprint === payloadFingerprint) {
+        return existing.key;
+      }
+      const key = createIdempotencyKey(crypto);
+      entries.set(composite, { fingerprint: payloadFingerprint, key });
+      return key;
+    },
+    clear(scopeKey, slotKey) {
+      entries.delete(makeKey(scopeKey, slotKey));
+    },
+    clearScope(scopeKey) {
+      const prefix = `${scopeKey}::`;
+      for (const k of Array.from(entries.keys())) {
+        if (k.startsWith(prefix)) entries.delete(k);
+      }
+    },
+    clearAll() {
+      entries.clear();
+    },
+  };
+}
+
+export const sharedFieldOpsIdempotencyStore: ScopedFieldOpsIdempotencyStore =
+  createScopedFieldOpsIdempotencyStore();
+
+export function shouldRetainIdempotencyKeyAfterError(
+  kind: FieldOpsErrorKind,
+  code?: string | null,
+): boolean {
+  if (code === 'IDEMPOTENCY_MISMATCH') return false;
   return (
     kind === 'offline' ||
     kind === 'generic' ||
@@ -417,8 +467,9 @@ export function computeWorkOrderVatAndGross(
   netRaw: string,
   vatRate: CachedWorkOrderVatRate,
   currency: CachedFieldOpsCurrency = 'VND',
+  locale: Locale = 'vi',
 ): { net: string; vat: string; gross: string } | null {
-  const normalized = normalizeMoneyInputForCurrency(netRaw, currency, false);
+  const normalized = normalizeMoneyInputForCurrency(netRaw, currency, false, 12, locale);
   const netScaled = normalized ? parseDecimalToScaledBigInt(normalized, 4) : null;
   if (netScaled === null || netScaled <= 0n) return null;
   const ratePct =
@@ -511,11 +562,45 @@ export function validateOptionalText(
   return { ok: true, value: trimmed };
 }
 
+function normalizeLocaleDecimalString(
+  raw: string,
+  locale: Locale,
+  re: RegExp,
+): string | null {
+  const cleaned = raw.trim().replace(/\s+/g, '');
+  if (!cleaned) return null;
+
+  // Reject ambiguous thousands-grouped inputs so "1.500" in Vietnamese (meaning 1500)
+  // is never silently sent as 1.5, and "1,500" in English is never silently sent as 1.5.
+  if (locale === 'vi' && VND_DOT_GROUPED_RE.test(cleaned)) {
+    return null;
+  }
+  if (locale === 'en' && VND_COMMA_GROUPED_RE.test(cleaned)) {
+    return null;
+  }
+
+  // Reject mixed separators (e.g. "1.500,25" or "1,500.25") rather than guessing.
+  if (cleaned.includes('.') && cleaned.includes(',')) {
+    return null;
+  }
+
+  // Normalize comma decimal separator (standard on Vietnamese iOS decimal pad: "2,5" -> "2.5").
+  let normalized = cleaned;
+  if (cleaned.includes(',')) {
+    const parts = cleaned.split(',');
+    if (parts.length !== 2) return null;
+    normalized = `${parts[0]}.${parts[1]}`;
+  }
+
+  return re.test(normalized) ? normalized : null;
+}
+
 function normalizeMoneyInputForCurrency(
   raw: string,
   currency: CachedFieldOpsCurrency | undefined,
   allowZero: boolean,
   maxIntDigits: 12 | 14 = 14,
+  locale: Locale = 'vi',
 ): string | null {
   const cleaned = raw.trim().replace(/\s+/g, '');
   if (!cleaned) return null;
@@ -543,20 +628,20 @@ function normalizeMoneyInputForCurrency(
     : maxIntDigits === 12
       ? POSITIVE_WORK_ORDER_MONEY_4_RE
       : POSITIVE_MONEY_4_RE;
-  if (!re.test(cleaned)) return null;
-  return cleaned;
+  return normalizeLocaleDecimalString(cleaned, locale, re);
 }
 
 export function validatePositiveMoneyInput(
   raw: string,
   currency?: CachedFieldOpsCurrency,
-  options?: { maxIntDigits?: 12 | 14 },
+  options?: { maxIntDigits?: 12 | 14; locale?: Locale },
 ): { ok: true; value: string } | { ok: false; reason: 'invalid' } {
   const normalized = normalizeMoneyInputForCurrency(
     raw,
     currency,
     false,
     options?.maxIntDigits ?? 14,
+    options?.locale ?? 'vi',
   );
   if (!normalized) return { ok: false, reason: 'invalid' };
   return { ok: true, value: normalized };
@@ -565,26 +650,29 @@ export function validatePositiveMoneyInput(
 export function validateNonNegativeMoneyInput(
   raw: string,
   currency?: CachedFieldOpsCurrency,
+  locale: Locale = 'vi',
 ): { ok: true; value: string } | { ok: false; reason: 'invalid' } {
-  const normalized = normalizeMoneyInputForCurrency(raw, currency, true, 14);
+  const normalized = normalizeMoneyInputForCurrency(raw, currency, true, 14, locale);
   if (!normalized) return { ok: false, reason: 'invalid' };
   return { ok: true, value: normalized };
 }
 
 export function validatePositiveQuantityInput(
   raw: string,
+  locale: Locale = 'vi',
 ): { ok: true; value: string } | { ok: false; reason: 'invalid' } {
-  const cleaned = raw.trim().replace(/\s+/g, '');
-  if (!POSITIVE_QTY_6_RE.test(cleaned)) return { ok: false, reason: 'invalid' };
-  return { ok: true, value: cleaned };
+  const normalized = normalizeLocaleDecimalString(raw, locale, POSITIVE_QTY_6_RE);
+  if (!normalized) return { ok: false, reason: 'invalid' };
+  return { ok: true, value: normalized };
 }
 
 export function validateFieldOpsExchangeRate(
   raw: string,
+  locale: Locale = 'vi',
 ): { ok: true; value: string } | { ok: false; reason: 'invalid' } {
-  const cleaned = raw.trim().replace(/\s+/g, '');
-  if (!POSITIVE_FX_RATE_6_RE.test(cleaned)) return { ok: false, reason: 'invalid' };
-  return { ok: true, value: cleaned };
+  const normalized = normalizeLocaleDecimalString(raw, locale, POSITIVE_FX_RATE_6_RE);
+  if (!normalized) return { ok: false, reason: 'invalid' };
+  return { ok: true, value: normalized };
 }
 
 export function validateAccountCodeInput(
@@ -843,22 +931,78 @@ export async function loadProjectFieldOpsFromServer(input: {
   onKernelError?: (err: unknown) => void;
 }): Promise<FieldOpsLoadOutcome> {
   const savedAt = input.savedAt ?? Date.now();
+
+  async function fetchAllWorkOrders(): Promise<WorkOrderListApiResult> {
+    const first = await input.client.projects.workOrders.list({
+      projectId: input.projectId,
+      limit: FIELD_OPS_LIST_LIMIT,
+      offset: 0,
+    });
+    const allItems = [...first.items];
+    let page = 1;
+    while (allItems.length < first.total && page < FIELD_OPS_MAX_LIVE_PAGES) {
+      const next = await input.client.projects.workOrders.list({
+        projectId: input.projectId,
+        limit: FIELD_OPS_LIST_LIMIT,
+        offset: allItems.length,
+      });
+      if (next.items.length === 0) break;
+      allItems.push(...next.items);
+      page += 1;
+    }
+    return { ...first, items: allItems };
+  }
+
+  async function fetchAllCashAdvances(): Promise<CashAdvanceListApiResult> {
+    const first = await input.client.projects.cashAdvances.list({
+      projectId: input.projectId,
+      limit: FIELD_OPS_LIST_LIMIT,
+      offset: 0,
+    });
+    const allItems = [...first.items];
+    let hasMore = first.hasMore;
+    let page = 1;
+    while (hasMore && allItems.length < first.totalCount && page < FIELD_OPS_MAX_LIVE_PAGES) {
+      const next = await input.client.projects.cashAdvances.list({
+        projectId: input.projectId,
+        limit: FIELD_OPS_LIST_LIMIT,
+        offset: allItems.length,
+      });
+      if (next.items.length === 0) break;
+      allItems.push(...next.items);
+      hasMore = next.hasMore;
+      page += 1;
+    }
+    return { ...first, items: allItems, hasMore: allItems.length < first.totalCount };
+  }
+
+  async function fetchAllMaterials(): Promise<MaterialListApiResult> {
+    const first = await input.client.projects.materials.list({
+      projectId: input.projectId,
+      limit: FIELD_OPS_LIST_LIMIT,
+      offset: 0,
+    });
+    const allItems = [...first.items];
+    let hasMore = first.hasMore;
+    let page = 1;
+    while (hasMore && allItems.length < first.totalCount && page < FIELD_OPS_MAX_LIVE_PAGES) {
+      const next = await input.client.projects.materials.list({
+        projectId: input.projectId,
+        limit: FIELD_OPS_LIST_LIMIT,
+        offset: allItems.length,
+      });
+      if (next.items.length === 0) break;
+      allItems.push(...next.items);
+      hasMore = next.hasMore;
+      page += 1;
+    }
+    return { ...first, items: allItems, hasMore: allItems.length < first.totalCount };
+  }
+
   const [woRes, caRes, matRes] = await Promise.allSettled([
-    input.client.projects.workOrders.list({
-      projectId: input.projectId,
-      limit: FIELD_OPS_LIST_LIMIT,
-      offset: 0,
-    }),
-    input.client.projects.cashAdvances.list({
-      projectId: input.projectId,
-      limit: FIELD_OPS_LIST_LIMIT,
-      offset: 0,
-    }),
-    input.client.projects.materials.list({
-      projectId: input.projectId,
-      limit: FIELD_OPS_LIST_LIMIT,
-      offset: 0,
-    }),
+    fetchAllWorkOrders(),
+    fetchAllCashAdvances(),
+    fetchAllMaterials(),
   ]);
 
   const failures: Array<{ ok: false; kind: TeamworkErrorKind; code: string | null; message: string | null }> = [];
@@ -884,119 +1028,120 @@ export async function loadProjectFieldOpsFromServer(input: {
   const caData = caRes.status === 'fulfilled' ? caRes.value : null;
   const matData = matRes.status === 'fulfilled' ? matRes.value : null;
 
-  let liveFinanceByAdvanceId = new Map<
+  const liveFinanceByAdvanceId = new Map<
     string,
     {
       financeAdvanceStatus: string | null;
+      financeAdvanceCurrency: string | null;
       financeAdvanceProposalStatus: CachedCashAdvanceProposalStatus | null;
     }
   >();
   let liveFinanceEnabled: boolean | null = null;
+  let detectedBookCurrency: string | null = null;
 
   if (caData && caData.items.length > 0) {
-    const advanceIds = caData.items.slice(0, FIELD_OPS_LIVE_FINANCE_MAX).map((item) => item.id);
-    try {
-      const live = await input.client.projects.cashAdvances.liveFinanceStatus({
-        projectId: input.projectId,
-        advanceIds,
-      });
-      liveFinanceEnabled = live.financeEnabled;
-      liveFinanceByAdvanceId = new Map(
-        live.items.map((row) => [
-          row.advanceId,
-          {
+    for (let start = 0; start < caData.items.length; start += FIELD_OPS_LIVE_FINANCE_MAX) {
+      const batch = caData.items.slice(start, start + FIELD_OPS_LIVE_FINANCE_MAX).map((i) => i.id);
+      try {
+        const live = await input.client.projects.cashAdvances.liveFinanceStatus({
+          projectId: input.projectId,
+          advanceIds: batch,
+        });
+        liveFinanceEnabled = live.financeEnabled;
+        for (const row of live.items) {
+          if (!detectedBookCurrency && row.financeAdvanceCurrency) {
+            detectedBookCurrency = row.financeAdvanceCurrency;
+          }
+          liveFinanceByAdvanceId.set(row.advanceId, {
             financeAdvanceStatus: row.financeAdvanceStatus,
+            financeAdvanceCurrency: row.financeAdvanceCurrency,
             financeAdvanceProposalStatus: row.financeAdvanceProposalStatus,
-          },
-        ]),
-      );
-    } catch (error) {
-      const normalized = normalizeFieldOpsError(error, input.onKernelError);
-      if (normalized.kind === 'auth' || normalized.kind === 'mfa') {
-        return normalized;
+          });
+        }
+      } catch (error) {
+        const normalized = normalizeFieldOpsError(error, input.onKernelError);
+        if (normalized.kind === 'auth' || normalized.kind === 'mfa') {
+          return normalized;
+        }
+        break;
       }
-      // Best-effort live finance enrichment: degrade gracefully without blocking core field ops.
     }
   }
 
-  const workOrders: CachedFieldOpsWorkOrder[] = (woData?.items ?? [])
-    .slice(0, MAX_CACHED_WORK_ORDERS)
-    .map((item) => ({
+  // Keep all paged live items in memory; Keychain cache bounds are applied inside field-ops-cache.ts on saveProject.
+  const workOrders: CachedFieldOpsWorkOrder[] = (woData?.items ?? []).map((item) => ({
+    id: item.id,
+    projectId: item.projectId,
+    vendorName: item.vendorName,
+    vendorKind: item.vendorKind,
+    title: item.title,
+    agreedAmount: item.agreedAmount,
+    currency: item.currency,
+    vatRate: item.vatRate,
+    dueOn: item.dueOn,
+    status: item.status,
+    acceptedAmount: item.acceptedAmount,
+    acceptedVatAmount: item.acceptedVatAmount,
+    payableStatus: item.payableStatus,
+    financeProposalId: item.financeProposalId,
+    latestRoundNo: item.latestRoundNo,
+    latestClaimedAmount: item.latestClaimedAmount,
+    pitReminderRequired: item.pitReminderRequired,
+    hasVendorParty: item.vendorPartyId !== null,
+    updatedAt: item.updatedAt,
+  }));
+
+  const cashAdvances: CachedFieldOpsCashAdvance[] = (caData?.items ?? []).map((item) => {
+    const live = liveFinanceByAdvanceId.get(item.id);
+    return {
       id: item.id,
       projectId: item.projectId,
-      vendorName: item.vendorName,
-      vendorKind: item.vendorKind,
-      title: item.title,
-      agreedAmount: item.agreedAmount,
+      recipientName: item.recipientName,
+      advanceDate: item.advanceDate,
+      dueDate: item.dueDate,
+      amount: item.amount,
+      settledExpenseAmount: item.settledExpenseAmount,
+      returnedCashAmount: item.returnedCashAmount,
+      overspendReimbursedAmount: item.overspendReimbursedAmount,
+      openRemainingAmount: item.openRemainingAmount,
       currency: item.currency,
-      vatRate: item.vatRate,
-      dueOn: item.dueOn,
+      purpose: item.purpose,
       status: item.status,
-      acceptedAmount: item.acceptedAmount,
-      acceptedVatAmount: item.acceptedVatAmount,
-      payableStatus: item.payableStatus,
-      financeProposalId: item.financeProposalId,
-      latestRoundNo: item.latestRoundNo,
-      latestClaimedAmount: item.latestClaimedAmount,
-      pitReminderRequired: item.pitReminderRequired,
-      hasVendorParty: item.vendorPartyId !== null,
-      updatedAt: item.updatedAt,
-    }));
-
-  const cashAdvances: CachedFieldOpsCashAdvance[] = (caData?.items ?? [])
-    .slice(0, MAX_CACHED_CASH_ADVANCES)
-    .map((item) => {
-      const live = liveFinanceByAdvanceId.get(item.id);
-      return {
-        id: item.id,
-        projectId: item.projectId,
-        recipientName: item.recipientName,
-        advanceDate: item.advanceDate,
-        dueDate: item.dueDate,
-        amount: item.amount,
-        settledExpenseAmount: item.settledExpenseAmount,
-        returnedCashAmount: item.returnedCashAmount,
-        overspendReimbursedAmount: item.overspendReimbursedAmount,
-        openRemainingAmount: item.openRemainingAmount,
-        currency: item.currency,
-        purpose: item.purpose,
-        status: item.status,
-        isOverdue: item.isOverdue,
-        financeAdvanceId: item.financeAdvanceId,
-        financeAdvanceProposalId: item.financeAdvanceProposalId,
-        financeAdvanceStatus: live?.financeAdvanceStatus ?? null,
-        financeAdvanceProposalStatus: live?.financeAdvanceProposalStatus ?? null,
-        settlementCount: item.settlementCount,
-        unbridgedReceiptCount: item.unbridgedReceiptCount,
-        unbridgedCashReturnCount: item.unbridgedCashReturnCount,
-        hasRecipientParty: item.recipientPartyId !== null,
-        canManage: item.canManage,
-        updatedAt: item.updatedAt,
-      };
-    });
-
-  const materials: CachedFieldOpsMaterial[] = (matData?.items ?? [])
-    .slice(0, MAX_CACHED_MATERIALS)
-    .map((item) => ({
-      id: item.id,
-      projectId: item.projectId,
-      sourceKind: item.sourceKind,
-      itemCode: item.itemCode,
-      itemName: item.itemName,
-      unit: item.unit,
-      issuedOn: item.issuedOn,
-      quantity: item.quantity,
-      returnedQuantity: item.returnedQuantity,
-      netQuantity: item.netQuantity,
-      unitCost: item.unitCost,
-      unitCostProvisional: item.unitCostProvisional,
-      netCostAmount: item.netCostAmount,
-      currency: item.currency,
-      status: item.status,
-      returnCount: item.returnCount,
+      isOverdue: item.isOverdue,
+      financeAdvanceId: item.financeAdvanceId,
+      financeAdvanceProposalId: item.financeAdvanceProposalId,
+      financeAdvanceStatus: live?.financeAdvanceStatus ?? null,
+      financeAdvanceCurrency: live?.financeAdvanceCurrency ?? null,
+      financeAdvanceProposalStatus: live?.financeAdvanceProposalStatus ?? null,
+      settlementCount: item.settlementCount,
+      unbridgedReceiptCount: item.unbridgedReceiptCount,
+      unbridgedCashReturnCount: item.unbridgedCashReturnCount,
+      hasRecipientParty: item.recipientPartyId !== null,
       canManage: item.canManage,
       updatedAt: item.updatedAt,
-    }));
+    };
+  });
+
+  const materials: CachedFieldOpsMaterial[] = (matData?.items ?? []).map((item) => ({
+    id: item.id,
+    projectId: item.projectId,
+    sourceKind: item.sourceKind,
+    itemCode: item.itemCode,
+    itemName: item.itemName,
+    unit: item.unit,
+    issuedOn: item.issuedOn,
+    quantity: item.quantity,
+    returnedQuantity: item.returnedQuantity,
+    netQuantity: item.netQuantity,
+    unitCost: item.unitCost,
+    unitCostProvisional: item.unitCostProvisional,
+    netCostAmount: item.netCostAmount,
+    currency: item.currency,
+    status: item.status,
+    returnCount: item.returnCount,
+    canManage: item.canManage,
+    updatedAt: item.updatedAt,
+  }));
 
   const projectCurrency: CachedFieldOpsCurrency =
     caData?.projectCurrency ?? matData?.projectCurrency ?? 'VND';
@@ -1009,6 +1154,7 @@ export async function loadProjectFieldOpsFromServer(input: {
     projectId: input.projectId,
     projectName: input.projectName,
     projectCurrency,
+    bookCurrency: detectedBookCurrency ?? 'VND',
     savedAt,
     canManage,
     canWrite,
@@ -1174,6 +1320,7 @@ export async function acceptWorkOrderOnServer(input: {
   decisionNote?: string;
   createFinancePayableProposal: boolean;
   createVendorPartyIfMissing?: boolean;
+  locale?: Locale;
   stepUpPrompt: string;
   isOffline?: boolean;
   idempotencyKey?: string;
@@ -1186,6 +1333,7 @@ export async function acceptWorkOrderOnServer(input: {
   if (input.acceptedAmount !== undefined && input.acceptedAmount.trim().length > 0) {
     const check = validatePositiveMoneyInput(input.acceptedAmount, input.currency, {
       maxIntDigits: 12,
+      locale: input.locale,
     });
     if (!check.ok) {
       return { ok: false, kind: 'validation', code: 'INVALID_AMOUNT', message: null };
@@ -1312,6 +1460,7 @@ export async function createCashAdvanceOnServer(input: {
   currency?: CachedFieldOpsCurrency;
   purpose: string;
   note?: string;
+  locale?: Locale;
   isOffline?: boolean;
   idempotencyKey?: string;
   onKernelError?: (err: unknown) => void;
@@ -1327,7 +1476,9 @@ export async function createCashAdvanceOnServer(input: {
   if (!purposeCheck.ok) {
     return { ok: false, kind: 'validation', code: 'INVALID_PURPOSE', message: null };
   }
-  const amountCheck = validatePositiveMoneyInput(input.amount, input.currency ?? 'VND');
+  const amountCheck = validatePositiveMoneyInput(input.amount, input.currency ?? 'VND', {
+    locale: input.locale,
+  });
   if (!amountCheck.ok) {
     return { ok: false, kind: 'validation', code: 'INVALID_AMOUNT', message: null };
   }
@@ -1380,6 +1531,7 @@ export async function settleCashAdvanceExpenseOnServer(input: {
   amount: string;
   billable?: boolean;
   note?: string;
+  locale?: Locale;
   isOffline?: boolean;
   idempotencyKey?: string;
   onKernelError?: (err: unknown) => void;
@@ -1399,7 +1551,9 @@ export async function settleCashAdvanceExpenseOnServer(input: {
   if (!dateCheck.ok) {
     return { ok: false, kind: 'validation', code: 'INVALID_DATE', message: null };
   }
-  const amountCheck = validatePositiveMoneyInput(input.amount, input.currency ?? 'VND');
+  const amountCheck = validatePositiveMoneyInput(input.amount, input.currency ?? 'VND', {
+    locale: input.locale,
+  });
   if (!amountCheck.ok) {
     return { ok: false, kind: 'validation', code: 'INVALID_AMOUNT', message: null };
   }
@@ -1437,6 +1591,7 @@ export async function recordCashAdvanceReturnOnServer(input: {
   returnedOn: string;
   amount: string;
   note?: string;
+  locale?: Locale;
   isOffline?: boolean;
   idempotencyKey?: string;
   onKernelError?: (err: unknown) => void;
@@ -1448,7 +1603,9 @@ export async function recordCashAdvanceReturnOnServer(input: {
   if (!dateCheck.ok) {
     return { ok: false, kind: 'validation', code: 'INVALID_DATE', message: null };
   }
-  const amountCheck = validatePositiveMoneyInput(input.amount, input.currency ?? 'VND');
+  const amountCheck = validatePositiveMoneyInput(input.amount, input.currency ?? 'VND', {
+    locale: input.locale,
+  });
   if (!amountCheck.ok) {
     return { ok: false, kind: 'validation', code: 'INVALID_AMOUNT', message: null };
   }
@@ -1481,6 +1638,7 @@ export async function proposeFinanceCashAdvanceOnServer(input: {
   advanceId: string;
   payoutAccount?: string;
   exchangeRate?: string;
+  locale?: Locale;
   stepUpPrompt: string;
   isOffline?: boolean;
   idempotencyKey?: string;
@@ -1496,7 +1654,7 @@ export async function proposeFinanceCashAdvanceOnServer(input: {
   }
   let validRate: string | undefined;
   if (input.exchangeRate !== undefined && input.exchangeRate.trim().length > 0) {
-    const fx = validateFieldOpsExchangeRate(input.exchangeRate);
+    const fx = validateFieldOpsExchangeRate(input.exchangeRate, input.locale);
     if (!fx.ok) {
       return { ok: false, kind: 'validation', code: 'INVALID_EXCHANGE_RATE', message: null };
     }
@@ -1529,6 +1687,7 @@ export async function proposeFinanceCashAdvanceSettlementOnServer(input: {
   expenseAccount?: string;
   paymentMethod?: FieldOpsPaymentMethod;
   exchangeRate?: string;
+  locale?: Locale;
   stepUpPrompt: string;
   isOffline?: boolean;
   idempotencyKey?: string;
@@ -1544,7 +1703,7 @@ export async function proposeFinanceCashAdvanceSettlementOnServer(input: {
   }
   let validRate: string | undefined;
   if (input.exchangeRate !== undefined && input.exchangeRate.trim().length > 0) {
-    const fx = validateFieldOpsExchangeRate(input.exchangeRate);
+    const fx = validateFieldOpsExchangeRate(input.exchangeRate, input.locale);
     if (!fx.ok) {
       return { ok: false, kind: 'validation', code: 'INVALID_EXCHANGE_RATE', message: null };
     }
@@ -1591,6 +1750,7 @@ export async function issueProjectMaterialOnServer(input: {
   financeWarehouseId?: string | null;
   exchangeRate?: string;
   note?: string;
+  locale?: Locale;
   stepUpPrompt: string;
   isOffline?: boolean;
   idempotencyKey?: string;
@@ -1600,7 +1760,7 @@ export async function issueProjectMaterialOnServer(input: {
   if (!dateCheck.ok) {
     return { ok: false, kind: 'validation', code: 'INVALID_DATE', message: null };
   }
-  const qtyCheck = validatePositiveQuantityInput(input.quantity);
+  const qtyCheck = validatePositiveQuantityInput(input.quantity, input.locale);
   if (!qtyCheck.ok) {
     return { ok: false, kind: 'validation', code: 'INVALID_QUANTITY', message: null };
   }
@@ -1611,7 +1771,7 @@ export async function issueProjectMaterialOnServer(input: {
 
   let validRate: string | undefined;
   if (input.exchangeRate !== undefined && input.exchangeRate.trim().length > 0) {
-    const fx = validateFieldOpsExchangeRate(input.exchangeRate);
+    const fx = validateFieldOpsExchangeRate(input.exchangeRate, input.locale);
     if (!fx.ok) {
       return { ok: false, kind: 'validation', code: 'INVALID_EXCHANGE_RATE', message: null };
     }
@@ -1654,7 +1814,11 @@ export async function issueProjectMaterialOnServer(input: {
   if (!unitCheck.ok) {
     return { ok: false, kind: 'validation', code: 'INVALID_UNIT', message: null };
   }
-  const costCheck = validateNonNegativeMoneyInput(input.unitCost ?? '', input.currency ?? 'VND');
+  const costCheck = validateNonNegativeMoneyInput(
+    input.unitCost ?? '',
+    input.currency ?? 'VND',
+    input.locale,
+  );
   if (!costCheck.ok) {
     return { ok: false, kind: 'validation', code: 'INVALID_UNIT_COST', message: null };
   }
@@ -1697,6 +1861,7 @@ export async function returnProjectMaterialOnServer(input: {
   maxNetQuantity?: string;
   returnNote?: string;
   syncFinanceStock?: boolean;
+  locale?: Locale;
   stepUpPrompt: string;
   isOffline?: boolean;
   idempotencyKey?: string;
@@ -1713,7 +1878,7 @@ export async function returnProjectMaterialOnServer(input: {
 
   let validQty: string | undefined;
   if (input.returnKind === 'partial_return') {
-    const qtyCheck = validatePositiveQuantityInput(input.quantity ?? '');
+    const qtyCheck = validatePositiveQuantityInput(input.quantity ?? '', input.locale);
     if (!qtyCheck.ok) {
       return { ok: false, kind: 'validation', code: 'INVALID_QUANTITY', message: null };
     }

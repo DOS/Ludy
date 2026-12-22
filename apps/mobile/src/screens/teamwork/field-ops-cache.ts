@@ -94,6 +94,7 @@ export interface CachedFieldOpsCashAdvance {
   financeAdvanceId: string | null;
   financeAdvanceProposalId: string | null;
   financeAdvanceStatus: string | null;
+  financeAdvanceCurrency: string | null;
   financeAdvanceProposalStatus: CachedCashAdvanceProposalStatus | null;
   settlementCount: number;
   unbridgedReceiptCount: number;
@@ -148,6 +149,7 @@ export interface CachedProjectFieldOpsSnapshot {
   projectId: string;
   projectName: string;
   projectCurrency: CachedFieldOpsCurrency;
+  bookCurrency: string;
   savedAt: number;
   canManage: boolean;
   canWrite: boolean;
@@ -490,6 +492,9 @@ function sanitizeCashAdvance(raw: unknown): CachedFieldOpsCashAdvance | null {
     financeAdvanceStatus: isNonEmptyString(item.financeAdvanceStatus)
       ? item.financeAdvanceStatus.trim().slice(0, 40)
       : null,
+    financeAdvanceCurrency: isNonEmptyString(item.financeAdvanceCurrency)
+      ? item.financeAdvanceCurrency.trim().toUpperCase().slice(0, 8)
+      : null,
     financeAdvanceProposalStatus: proposalStatus,
     settlementCount: nonNegInt(item.settlementCount),
     unbridgedReceiptCount: nonNegInt(item.unbridgedReceiptCount),
@@ -620,6 +625,9 @@ export function sanitizeProjectFieldOpsSnapshot(
     projectId: p.projectId.trim().slice(0, 128),
     projectName: truncateText(p.projectName, MAX_TEXT_LEN),
     projectCurrency: sanitizeCurrency(p.projectCurrency),
+    bookCurrency: isNonEmptyString(p.bookCurrency)
+      ? p.bookCurrency.trim().toUpperCase().slice(0, 8)
+      : 'VND',
     savedAt: typeof p.savedAt === 'number' && Number.isFinite(p.savedAt) ? p.savedAt : Date.now(),
     canManage: p.canManage === true,
     canWrite: p.canWrite === true,
@@ -819,11 +827,24 @@ export function createTeamworkFieldOpsCache(store: KeyValue): TeamworkFieldOpsCa
   }
 
   async function clearUnlocked(): Promise<void> {
-    const meta = await readMeta();
-    const stage = await readStage();
+    let meta: FieldOpsCacheMeta | null = null;
+    let stage: FieldOpsCacheStage | null = null;
+    try {
+      meta = await readMeta();
+    } catch {
+      meta = null;
+    }
+    try {
+      stage = await readStage();
+    } catch {
+      stage = null;
+    }
     const gens = new Map<number, number>();
     if (meta) gens.set(meta.gen, Math.max(gens.get(meta.gen) ?? 0, meta.chunks));
     if (stage) gens.set(stage.gen, Math.max(gens.get(stage.gen) ?? 0, stage.chunks));
+    if (gens.size === 0 && highestGen > 0) {
+      gens.set(highestGen, MAX_CHUNKS);
+    }
     await Promise.allSettled([
       store.remove(META_KEY),
       store.remove(STAGE_KEY),
@@ -1080,12 +1101,18 @@ export interface SessionLifecycleSource {
 export function bindFieldOpsCacheSessionWipe(
   sessionSource: SessionLifecycleSource,
   cache: Pick<TeamworkFieldOpsCache, 'clear'>,
+  onClear?: () => void,
 ): () => void {
   const initial = sessionSource.state();
   let prevServerUrl: string | null = initial.status === 'active' ? initial.serverUrl : null;
   let prevOrgSlug: string | null = initial.status === 'active' ? initial.orgSlug : null;
   let prevUserId: string | null = initial.status === 'active' ? sessionSource.boundUserId() : null;
   let lastStatus = initial.status;
+
+  const triggerClear = () => {
+    onClear?.();
+    void cache.clear().catch(() => undefined);
+  };
 
   return sessionSource.subscribe(() => {
     const nextState = sessionSource.state();
@@ -1094,7 +1121,7 @@ export function bindFieldOpsCacheSessionWipe(
       prevOrgSlug = null;
       prevUserId = null;
       if (lastStatus !== 'signed-out') {
-        void cache.clear();
+        triggerClear();
       }
       lastStatus = nextState.status;
       return;
@@ -1114,7 +1141,7 @@ export function bindFieldOpsCacheSessionWipe(
         prevUserId !== null && nextUserId !== null && nextUserId !== prevUserId;
 
       if (serverChanged || orgChanged || userChanged) {
-        void cache.clear();
+        triggerClear();
         prevServerUrl = nextServerUrl;
         prevOrgSlug = nextOrgSlug;
         prevUserId = nextUserId;

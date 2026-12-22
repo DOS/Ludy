@@ -50,6 +50,7 @@ import {
   createTeamworkFieldOpsCache,
   type TeamworkFieldOpsCache,
 } from './screens/teamwork/field-ops-cache.ts';
+import { sharedFieldOpsIdempotencyStore } from './screens/teamwork/field-ops-model.ts';
 import {
   createTeamworkProjectsCache,
   type TeamworkProjectsCache,
@@ -145,7 +146,9 @@ export const session = createSessionManager({
   },
 });
 
-bindFieldOpsCacheSessionWipe(session, teamworkFieldOpsCache);
+bindFieldOpsCacheSessionWipe(session, teamworkFieldOpsCache, () => {
+  sharedFieldOpsIdempotencyStore.clearAll();
+});
 
 export const stepUp = createStepUpGate({
   localAuth: deviceLocalAuth,
