@@ -138,15 +138,14 @@ export function briefFiguresPaired(sentenceText: string, citedTexts: readonly st
   return honestShape(sentenceText, citedTexts) || countLabelsAgreeBase(sentenceText, citedTexts, typedPieces);
 }
 
-// The shapes of sentence that the readings of #11388 exist for, written out in full (the honest rows of its tests): one clause, anchored on the whole normalized sentence, only the tokens named here (no free words, no negator, no
-// other subject, no tail). A name before the shape is allowed only when it is exactly the name of a cited fact. A sentence of one of these shapes that the reader of #11388 keeps is kept even where the reader of dev drops it;
-// any other sentence needs both. A number, a noun and a listed state ("Còn 1 nghĩa vụ quá hạn."), a state with the head noun after it ("Còn 1 quá hạn, là nghĩa vụ."), a title noun with the people who all signed
-// ("Nghĩa vụ có cả 2 người đã ký.") and a total of invoices ("Tổng 2 hóa đơn mở.").
+// The shapes of sentence that the readings of #11388 exist for, written out in full: one clause, anchored on the whole normalized sentence, only the tokens named here (no free words, no negator, no other subject, no tail). A name
+// before the shape is allowed only when it is exactly the name of a cited fact. A sentence of one of these shapes that the reader of #11388 keeps is kept even where the reader of dev drops it; any other sentence needs both.
+// Two shapes: a number, a noun and a listed state ("Còn 1 nghĩa vụ quá hạn.") and a state with the head noun after it ("Còn 1 quá hạn, là nghĩa vụ."). The shapes "Nghĩa vụ có cả N người đã ký." and "Tổng N hóa đơn mở." were taken
+// out (they kept false sentences: a sum over two facts, a name that is the prefix of another fact's name, a supplier read as a customer, a title with no obligation in it); a new one must bind to a single cited fact, bind
+// a name prefix to the fact that holds N, bind "khách" to receivables and require the noun to appear in the title (#11571).
 const HONEST_SHAPES: readonly RegExp[] = [
   /^(?:có |còn )?\d{1,4} (?:nghĩa vụ|hóa đơn)(?: (?:quá hạn|chờ xử lý|chờ|mở|chưa trả))?$/u,
   /^(?:có |còn )\d{1,4} (?:quá hạn|chờ xử lý|chờ|mở|chưa trả)(?:, | nhưng )(?:đều )?là (?:nghĩa vụ|hóa đơn)$/u,
-  /^(?:nghĩa vụ|hóa đơn) có cả \d{1,4} (?:người|bên) đã ký$/u,
-  /^(?:khách )?(?:có )?tổng \d{1,4} hóa đơn(?: mở)?$/u,
 ];
 const FACT_NAME = /^(?:Customer receivable|Supplier payable|eSign contract|Confirmed obligation) for ([^:\n]{1,120}):/u;
 export function honestShape(sentenceText: string, citedTexts: readonly string[]): boolean {

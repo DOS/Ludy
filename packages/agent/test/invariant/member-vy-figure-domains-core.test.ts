@@ -26,6 +26,9 @@ const RECEIVABLE_NAME_2 = 'Customer receivable for Công ty 2: 12.000.000 VND; 3
 
 const RECEIVABLE_NAME_1 = 'Customer receivable for Công ty 1: 12.000.000 VND; 3 open invoices; 2 overdue; overdue: 8.000.000 VND';
 
+const RECEIVABLE_AN = 'Customer receivable for Công ty An: 12.000.000 VND; 3 open invoices; 1 overdue; overdue: 8.000.000 VND';
+const RECEIVABLE_AN_BINH = 'Customer receivable for Công ty An Bình: 12.000.000 VND; 2 open invoices; 1 overdue; overdue: 8.000.000 VND';
+
 const SIGN_1_3 = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (in progress; signed: 1 of 3; expires: 2026-12-05)';
 
 const SIGN_1_1 = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ (completed; signed: 1 of 1; completed: 2026-12-20)';
@@ -92,6 +95,11 @@ const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = 
   ['Có 2 người ký, đều thuộc nghĩa vụ.', [SIGN]],
   // a head noun of an orphan stretch after a count with no wording of the list: held by a count of that kind, not by the number that a name writes
   ['Có 1 khoản nhưng là nghĩa vụ.', [RECEIVABLE_NAME_1]],
+  // totals that are false: a name that prefixes another fact's name, a sum over two facts, a supplier read as a customer, a title with no obligation in it (the PO's reviewer, #11571)
+  ['Công ty An có tổng 2 hóa đơn.', [RECEIVABLE_AN, RECEIVABLE_AN_BINH]],
+  ['Tổng 2 hóa đơn mở.', [RECEIVABLE_AN, RECEIVABLE_AN_BINH]],
+  ['Khách có tổng 3 hóa đơn.', [PAYABLE_3]],
+  ['Nghĩa vụ có cả 2 người đã ký.', [SIGN_DONE]],
   ['Có 1 khoản còn là hóa đơn quá hạn.', [OBLIGATION_1]],
   ['Có 1 hóa đơn quá hạn.', [OBLIGATION]],
   ['Còn 2 hóa đơn chờ.', [OBLIGATION]],
