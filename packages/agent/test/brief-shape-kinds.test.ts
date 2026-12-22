@@ -164,15 +164,15 @@ describe('only the brief and the digest pass the kind of each cited fact (#11852
     }
   });
 
-  it('is imported by the brief with briefFiguresPaired and signingCountsOf only, and no shape function or builtByBriefLines is imported outside the module and the brief', () => {
-    expect(importedNames(readFileSync(join(SRC, 'member-vy/meetings-brief.ts'), 'utf8')).sort()).toEqual(['briefFiguresPaired', 'signingCountsOf']);
+  it('is imported by the brief with briefFiguresPaired, receivableNotOverdueOf and signingCountsOf only, and no shape function or builtByBriefLines is imported outside the module and the brief', () => {
+    expect(importedNames(readFileSync(join(SRC, 'member-vy/meetings-brief.ts'), 'utf8')).sort()).toEqual(['briefFiguresPaired', 'receivableNotOverdueOf', 'signingCountsOf']);
     const code = withoutComments(readFileSync(join(SRC, 'member-vy/meetings-brief.ts'), 'utf8'));
     expect(code.match(/briefFiguresPaired/gu)?.length).toBe(2);
     expect(code).not.toMatch(/briefFiguresPaired\s*\.\s*(?:call|apply|bind)\b/u);
     for (const file of sourceFiles(SRC)) {
       if (file.endsWith('brief-figure-pairing.ts') || file.endsWith('meetings-brief.ts')) continue;
       const text = withoutComments(readFileSync(file, 'utf8'));
-      for (const name of ['honestShape', 'honestFactTotal', 'honestContractClause', 'honestSigningCounts', 'signingCountsOf', 'builtByBriefLines']) {
+      for (const name of ['honestShape', 'honestFactTotal', 'honestContractClause', 'honestSigningCounts', 'honestNotOverdue', 'receivableNotOverdueOf', 'signingCountsOf', 'builtByBriefLines']) {
         expect(text, `${file.slice(SRC.length)} uses ${name}`).not.toMatch(new RegExp(`\\b${name}\\b`, 'u'));
       }
     }
@@ -180,7 +180,7 @@ describe('only the brief and the digest pass the kind of each cited fact (#11852
 
   it('exports from the module of the figure checks exactly the known names, so a new wrapper of briefFiguresPaired is a visible change to this pin', () => {
     const names = [...readFileSync(join(SRC, 'member-vy/brief-figure-pairing.ts'), 'utf8').matchAll(/^export\s+(?:async\s+)?(?:function|const|interface|type|class)\s+(\w+)/gmu)].map((found) => found[1]).sort();
-    expect(names).toEqual(['Day', 'briefFiguresPaired', 'builtByBriefLines', 'daysIn', 'honestContractClause', 'honestFactTotal', 'honestShape', 'honestSigningCounts', 'sameDay', 'signingCountsOf', 'withoutDays']);
+    expect(names).toEqual(['Day', 'briefFiguresPaired', 'builtByBriefLines', 'daysIn', 'honestContractClause', 'honestFactTotal', 'honestNotOverdue', 'honestShape', 'honestSigningCounts', 'receivableNotOverdueOf', 'sameDay', 'signingCountsOf', 'withoutDays']);
   });
 
   it('counts the arguments of the calls it reads', () => {

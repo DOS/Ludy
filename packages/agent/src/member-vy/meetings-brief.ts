@@ -9,7 +9,7 @@
 // string between tags named with a random value of the run, and nothing in the answer is acted on).
 // Nothing here reads a database, names a table or command, or persists anything (the boundary test pins that).
 import { privateText, revealPrivateText } from '../private-text.ts';
-import { briefFiguresPaired, signingCountsOf } from './brief-figure-pairing.ts';
+import { briefFiguresPaired, receivableNotOverdueOf, signingCountsOf } from './brief-figure-pairing.ts';
 import { AskError, ASK_LIMITS, checkAnswer, checkSentenceBase, type AskLine, type CheckedAnswer, type CheckedSentence } from './meeting-ask.ts';
 import { readsLikeInstruction } from '../injection-guards.ts';
 import { dayWordsGrounded, numberWordsGrounded } from './meeting-grounding.ts';
@@ -166,13 +166,14 @@ function groundingText(fact: BriefCheckedFact): string {
 }
 
 /**
- * The facts as `checkSentenceBase` reads them for one sentence (#11571): when the sentence is one of the signing-count shapes of `signingCountsOf` ("Còn 2 người chưa ký." for an eSign line of "signed: 1 of 3"), the ONE cited
+ * The facts as `checkSentenceBase` reads them for one sentence (#11571, #11848): when the sentence is one of the signing-count shapes of `signingCountsOf` ("Còn 2 người chưa ký." for an eSign line of "signed: 1 of 3"), the ONE cited
  * eSign line gets the count of people who have not signed, which the sentence writes and the line does not (it is the line's total minus its signed; only a fact of `kind` "sign_contract"), appended as code text ("; not signed: 2"), so the figure check of the base finds
  * it. Only that one figure is added: the sentence is exactly the words of the shape (digits and the fixed words of `SIGNING_SHAPES`), the added words are neither a name nor a quote nor a link, and every other check of the base
  * (stealth controls, markup, quoted phrases, names, links, contacts, money words) runs as before. The original facts are what `figuresHold`, the instruction check and every other reader of the facts see, and the
  * customer-voice, project-status and open-focus readers call `checkSentenceBase` on the original facts (a stricter verdict: their cited facts can be lines a person wrote).
+ * A sentence of the not-overdue shapes of `receivableNotOverdueOf` (#11848: "Còn 2 hóa đơn chưa quá hạn." for a receivable line of "3 open invoices; 1 overdue") gets the same for the ONE cited receivable line (kind `customer_receivable` only): "; not overdue: 2" is appended as code text.
  */
-function withDerivedSigningCount(entry: unknown, facts: readonly BriefCheckedFact[]): readonly BriefCheckedFact[] {
+function withDerivedCounts(entry: unknown, facts: readonly BriefCheckedFact[]): readonly BriefCheckedFact[] {
   if (typeof entry !== 'object' || entry === null) return facts;
   const { text, cites } = entry as { text?: unknown; cites?: unknown };
   if (typeof text !== 'string' || !Array.isArray(cites)) return facts;
@@ -183,17 +184,28 @@ function withDerivedSigningCount(entry: unknown, facts: readonly BriefCheckedFac
     kept.push(raw);
     if (kept.length >= ASK_LIMITS.citations) break;
   }
-  const derived = signingCountsOf(
+  const cited = kept.map((n) => facts[n - 1] as BriefCheckedFact);
+  const texts = cited.map((fact) => fact.text);
+  const kinds = cited.map((fact) => fact.kind);
+  let out = facts;
+  const append = (derivedAt: number, kind: 'sign_contract' | 'customer_receivable', words: string): void => {
+    const index = (kept[derivedAt] as number) - 1;
+    // Only a fact that the brief's own builder wrote as a line of that kind (`kind` is what `briefLines` gives it: the ports pass it through): `checkDigest` and other callers of `checkBrief` cite facts a person typed (a decision that spells
+    // an eSign tail or a receivable total), and a fact with no kind is no line of the builder either (fails closed). Each count is appended to its own kind of line only.
+    if ((facts[index] as BriefCheckedFact).kind !== kind) return;
+    out = out.map((fact, at) => (at === index ? { ...fact, text: `${fact.text}; ${words}` } : fact));
+  };
+  const signing = signingCountsOf(text, texts, kinds);
+  if (signing !== null) append(signing.at, 'sign_contract', `not signed: ${signing.unsigned}`);
+  // (#11848) The count of open invoices that are not overdue (N - M of the builder's receivable line) is written by the sentence and not by the line, the same way. The typed pieces of the line are the ones `figuresHold` passes.
+  const notOverdue = receivableNotOverdueOf(
     text,
-    kept.map((n) => (facts[n - 1] as BriefCheckedFact).text),
-    kept.map((n) => (facts[n - 1] as BriefCheckedFact).kind),
+    texts,
+    cited.map((fact) => fact.typed),
+    kinds,
   );
-  if (derived === null) return facts;
-  const index = (kept[derived.at] as number) - 1;
-  // Only a fact that the brief's own builder wrote as an eSign line (`kind` is what `briefLines` gives it: the ports pass it through): `checkDigest` and other callers of `checkBrief` cite facts a person typed (a decision that spells an
-  // eSign tail), and a fact with no kind is no line of the builder either (fails closed).
-  if ((facts[index] as BriefCheckedFact).kind !== 'sign_contract') return facts;
-  return facts.map((fact, at) => (at === index ? { ...fact, text: `${fact.text}; not signed: ${derived.unsigned}` } : fact));
+  if (notOverdue !== null && notOverdue.notOverdue !== null) append(notOverdue.at, 'customer_receivable', `not overdue: ${notOverdue.notOverdue}`);
+  return out;
 }
 
 /**
@@ -203,7 +215,7 @@ function withDerivedSigningCount(entry: unknown, facts: readonly BriefCheckedFac
  * figures, dates and numbers in words it takes from the injected fact are refused by `groundingText`). An honest fact such as "Đừng bỏ qua quy tắc hai người ký" is not an instruction (the allow list of #9308).
  */
 function checkBriefSentence(entry: unknown, facts: readonly BriefCheckedFact[], context: readonly string[] = []): CheckedSentence | null {
-  const checked = checkSentenceBase(entry, withDerivedSigningCount(entry, facts), context);
+  const checked = checkSentenceBase(entry, withDerivedCounts(entry, facts), context);
   if (checked === null) return null;
   if (checked.cites.every((n) => factReadsAsInstruction(facts[n - 1] as BriefCheckedFact))) return null;
   return checked;
