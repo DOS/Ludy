@@ -400,15 +400,23 @@ export interface SentenceCount {
   readonly classes: readonly SentenceClass[];
   /** What the head nouns of its window count ("hóa đơn": invoices, "nghĩa vụ": obligations); empty when there is none. */
   readonly subjects: readonly Subject[];
-  /** Set only on a count of no wording of the list that is followed by the counting word of people ("2 người sẽ ký"): a number that a title or a name writes does not hold it (#11547). */
+  /** Set only on a count of no wording of the list that is followed by a counting word of people ("2 người sẽ ký") and does not follow the head noun of a title: a number that a title or a name writes does not hold it (#11547). */
   readonly people?: true;
 }
 
-// The words that say a count of people is claimed ("Có 2 người sẽ ký", "Còn 2 bên", "Mới có 1 người"), not named: a figure after a head noun ("Hợp đồng 2 bên cung cấp bơ") is a title quoted as it is written and is left to the other rules.
-const CLAIM_LEAD = new Set(['co', 'con', 'tong', 'moi', 'gom', 'ca', 'du', 'chi', 'da', 'se', 'them', 'hien', 'dang']);
-function claimsCount(tokens: readonly Token[], at: number): boolean {
-  const before = tokens[at - 1];
-  return before === undefined || before.barrier || (!before.figure && CLAIM_LEAD.has(before.text));
+// A count of people that no wording of the list reads, with a counting word of people after the figure ("2 người sẽ ký", "2 vị", "2 thành viên", "2 đối tác"), is held by no number that the fact writes (#11547). Every such count is read this way
+// (an allow-list that fails closed), except a figure right after the head noun of a title ("Hợp đồng 2 bên cung cấp bơ"): that is a title quoted as it is written and is left to the other rules. "Hợp đồng 2 bên sẽ ký" is kept by this exemption (a known gap).
+const TITLE_HEADS: ReadonlyArray<readonly string[]> = [['hop', 'dong'], ['phu', 'luc'], ['bien', 'ban'], ['thoa', 'thuan']];
+function peopleWordAfterFigure(tokens: readonly Token[], at: number): boolean {
+  if (peopleCounted(tokens, at)) return true;
+  const word = tokens[at];
+  if (word === undefined || word.figure || word.barrier) return false;
+  const next = tokens[at + 1];
+  const second = next !== undefined && !next.figure && !next.barrier ? next.text : '';
+  return word.raw === 'vị' || (word.text === 'thanh' && second === 'vien') || (word.text === 'doi' && second === 'tac');
+}
+function afterTitleHead(tokens: readonly Token[], at: number): boolean {
+  return TITLE_HEADS.some((words) => words.every((word, k) => tokens[at - words.length + k]?.text === word && tokens[at - words.length + k]!.figure === false));
 }
 
 /** The counts of one clause of a sentence (dates already taken out), each with every class its wordings give it, ['unknown'] when no wording is on the list. Linear in the clause. */
@@ -438,7 +446,7 @@ export function sentenceCountsOf(clause: string): SentenceCount[] {
     }
     const found = around(tokens, i, i + 1);
     const unlisted = found.classes.length === 0;
-    out.push({ value: noZeros(token.text), classes: unlisted ? ['unknown'] : found.classes, subjects: found.subjects, ...(unlisted && peopleCounted(tokens, i + 1) && claimsCount(tokens, i) ? { people: true as const } : {}) });
+    out.push({ value: noZeros(token.text), classes: unlisted ? ['unknown'] : found.classes, subjects: found.subjects, ...(unlisted && peopleWordAfterFigure(tokens, i + 1) && !afterTitleHead(tokens, i) ? { people: true as const } : {}) });
   });
   return out;
 }

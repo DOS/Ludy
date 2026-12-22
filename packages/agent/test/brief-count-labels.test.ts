@@ -353,6 +353,9 @@ describe('a count of people with a tail that is not on the list (#11547)', () =>
     expect(briefFiguresPaired('Có 3 người tham gia họp.', [TITLE_2, MINUTES])).toBe(true);
   });
 
+  // A figure right after the head noun of a title is read as the title quoted as written, so the false "Hợp đồng 2 bên sẽ ký." (signed 1 of 2) is still kept: a known gap of #11547.
+  it.todo('drops "Hợp đồng 2 bên sẽ ký." for a contract titled "Hợp đồng 2 bên ..." (signed 1 of 2) without dropping the title quoted as it is written #11547');
+
   it('keeps the honest counts of signing', () => {
     expect(briefFiguresPaired('Có 1 người đã ký.', [TITLE_2])).toBe(true);
     expect(briefFiguresPaired('Hợp đồng có 1 người ký.', [TITLE_2])).toBe(true);
@@ -363,6 +366,9 @@ describe('a count of people with a tail that is not on the list (#11547)', () =>
     expect(sentenceCountsOf('Có 2 người sẽ ký')[0]?.people).toBe(true);
     expect(sentenceCountsOf('Có 2 người đã ký')[0]?.people).toBeUndefined();
     expect(sentenceCountsOf('Có 2 hóa đơn mới')[0]?.people).toBeUndefined();
+    for (const text of ['Với 2 người sẽ ký', 'Có tới 2 người sẽ ký', 'Có 2 vị sẽ ký', 'Có 2 thành viên sẽ ký', 'Có 2 đối tác sẽ ký']) expect(sentenceCountsOf(text)[0]?.people).toBe(true);
+    // a figure right after the head noun of a title is the title quoted as written
+    expect(sentenceCountsOf('Hợp đồng 2 bên cung cấp bơ')[0]?.people).toBeUndefined();
   });
 });
 

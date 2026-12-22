@@ -202,6 +202,15 @@ const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = 
   ['Còn 2 người sẽ ký vào thứ sáu.', [SIGN_FREE]],
   ['Hợp đồng có 2 người sẽ ký.', [SIGN_FREE]],
   ['Hợp đồng có tổng 2 người sắp ký.', [SIGN_FREE]],
+  // any claiming word, and the other counting words of people, are read the same way (the PO's reviewer)
+  ['Với 2 người sẽ ký.', [SIGN_FREE]],
+  ['Có tới 2 người sẽ ký.', [SIGN_FREE]],
+  ['Có khoảng 2 người sẽ ký.', [SIGN_FREE]],
+  ['Có đến 2 người sẽ ký.', [SIGN_FREE]],
+  ['Theo đó 2 người sẽ ký.', [SIGN_FREE]],
+  ['Có 2 vị sẽ ký.', [SIGN_FREE]],
+  ['Có 2 thành viên sẽ ký.', [SIGN_FREE]],
+  ['Có 2 đối tác sẽ ký.', [SIGN_FREE]],
 ];
 
 const reply = (text: string, cites: number[]) => JSON.stringify({ sentences: [{ text, cites }] });
