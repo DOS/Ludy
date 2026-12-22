@@ -30,7 +30,7 @@ import { useAnimatedPresence } from '../lib/animated-presence.ts';
 import { orpc } from '../lib/api.ts';
 import { createOrgScopedKeepPreviousData } from '../lib/cache-epoch.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
-import { classifyShellRouteKind, reconcileShellCacheUser, writeShellChromeCache } from '../lib/shell-cache.ts';
+import { reconcileShellCacheUser } from '../lib/shell-cache.ts';
 import { ALL_NAV, NAV_KEYWORDS, SETTINGS_ITEMS, appOfPath, installedApps, isShellItemHidden, paletteName, visibleApps } from '../lib/apps.ts';
 import { getConfig } from '../lib/auth.ts';
 import { effectiveModules, installedItems } from '../lib/modules.ts';
@@ -143,9 +143,6 @@ export function OrgLayout() {
       reconcileShellCacheUser(me.data.userId, { onUserSwitch: clearRecentItems });
     }
   }, [me.data?.userId]);
-  useEffect(() => {
-    writeShellChromeCache({ lastRouteKind: classifyShellRouteKind(pathname) });
-  }, [pathname]);
   // Hints of this org's changes (issue #69); the counts below poll only while the stream is down.
   useInvalidationStream(slug);
   const live = useStreamLive();

@@ -3,10 +3,10 @@
 // (never PII, emails, names, tokens, secrets, org slugs, or business/financial records) and wipes
 // all shell chrome state on logout or user switch.
 import { useSyncExternalStore } from 'react';
-import { resetAppRailCollapsed } from './app-rail-prefs.ts';
+import { APP_RAIL_COLLAPSED_STORAGE_KEY, resetAppRailCollapsed } from './app-rail-prefs.ts';
 import { parseOrgPathname } from './org-path.ts';
-import { resetSidebarCollapsed } from './sidebar-rail.ts';
-import { resetVyDockMinimized } from './vy-floating-dock.ts';
+import { SIDEBAR_COLLAPSED_STORAGE_KEY, resetSidebarCollapsed } from './sidebar-rail.ts';
+import { VY_DOCK_MINIMIZED_STORAGE_KEY, resetVyDockMinimized } from './vy-floating-dock.ts';
 
 export const SHELL_CHROME_STORAGE_KEY = 'ludy-shell-chrome-v1';
 export const SHELL_CHROME_USER_KEY = 'ludy-shell-chrome-user-v1';
@@ -188,9 +188,9 @@ export function clearShellChromeCache(storage?: ShellStorageLike | null): void {
   } else {
     // Also wipe companion shell chrome keys when an explicit storage handle is passed (unit tests).
     try {
-      store?.removeItem('ludy-sidebar-collapsed');
-      store?.removeItem('ludy-app-rail-collapsed');
-      store?.removeItem('ludy-vy-dock-minimized');
+      store?.removeItem(SIDEBAR_COLLAPSED_STORAGE_KEY);
+      store?.removeItem(APP_RAIL_COLLAPSED_STORAGE_KEY);
+      store?.removeItem(VY_DOCK_MINIMIZED_STORAGE_KEY);
     } catch {
       // Ignore blocked storage.
     }

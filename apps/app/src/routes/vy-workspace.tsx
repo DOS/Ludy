@@ -45,6 +45,7 @@ function mapTaskStatus(status: string): TaskStatus {
 
 export function VyWorkspacePage() {
   const t = useTranslations('vyWorkspace');
+  const tc = useTranslations('common');
   const tToday = useTranslations('today');
   const tTodayItems = useTranslations('today.items');
   const tDock = useTranslations('nav.vyDock');
@@ -315,6 +316,7 @@ export function VyWorkspacePage() {
                 data-testid="vy-workspace-chat-skeleton"
                 className="flex min-h-0 flex-1 flex-col justify-between rounded-2xl border border-border/60 bg-card/40 p-4"
               >
+                <span className="sr-only">{tc('loading')}</span>
                 <div className="space-y-3">
                   <Skeleton className="h-5 w-48" />
                   <Skeleton className="h-4 w-72 max-w-full" />

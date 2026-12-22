@@ -63,6 +63,7 @@ export function VyTasksRail({
   onSelectTask,
 }: VyTasksRailProps) {
   const t = useTranslations('vyWorkspace.tasksRail');
+  const tc = useTranslations('common');
   const idBase = useId();
   const [collapsedSections, setCollapsedSections] = useState<Partial<Record<VyRailSection, boolean>>>({});
 
@@ -176,6 +177,7 @@ export function VyTasksRail({
       >
         {isPending && railItems.length === 0 ? (
           <div aria-busy="true" data-testid="vy-rail-skeleton" className="divide-y divide-border/60">
+            <span className="sr-only">{tc('loading')}</span>
             {[0, 1, 2].map((i) => (
               <div key={i} className="space-y-2 px-4 py-3">
                 <Skeleton className="h-4 w-4/5" />

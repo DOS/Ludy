@@ -66,6 +66,7 @@ export function MessengerPage() {
   const search = useSearch({ strict: false }) as MessengerSearch;
   const navigate = useNavigate();
   const t = useTranslations('messenger');
+  const tc = useTranslations('common');
   const f = useFormat();
   const gmName = COWORKER_ROSTER.gm;
 
@@ -643,6 +644,7 @@ export function MessengerPage() {
               >
                 {messagesQuery.isPending ? (
                   <div aria-busy="true" data-testid="messenger-timeline-skeleton" className="space-y-4 py-2">
+                    <span className="sr-only">{tc('loading')}</span>
                     {[0, 1, 2, 3, 4].map((i) => (
                       <div key={i} className="flex items-start gap-3">
                         <Skeleton className="size-8 shrink-0 rounded-full" />

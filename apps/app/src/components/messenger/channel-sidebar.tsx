@@ -34,6 +34,7 @@ export function MessengerChannelSidebar({
   isPending = false,
 }: MessengerChannelSidebarProps) {
   const t = useTranslations('messenger.sidebar');
+  const tc = useTranslations('common');
   const tObj = useTranslations('messenger.objectTypes');
 
   const { channels: teamChannels, dms, objectThreads } = useMemo(
@@ -124,6 +125,7 @@ export function MessengerChannelSidebar({
           </div>
           {isPending && channels.length === 0 ? (
             <div aria-busy="true" data-testid="messenger-channels-skeleton" className="space-y-1.5 px-1 py-1">
+              <span className="sr-only">{tc('loading')}</span>
               {[0, 1, 2].map((i) => (
                 <Skeleton key={i} className="h-9 w-full rounded-lg" />
               ))}
@@ -161,6 +163,7 @@ export function MessengerChannelSidebar({
           </div>
           {isPending && channels.length === 0 ? (
             <div aria-busy="true" className="space-y-1.5 px-1 py-1">
+              <span className="sr-only">{tc('loading')}</span>
               {[0, 1].map((i) => (
                 <Skeleton key={i} className="h-9 w-full rounded-lg" />
               ))}

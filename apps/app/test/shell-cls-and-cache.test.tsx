@@ -6,6 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
 import { bootApp } from '../src/lib/app-boot.ts';
+import { APP_RAIL_COLLAPSED_STORAGE_KEY } from '../src/lib/app-rail-prefs.ts';
+import { SIDEBAR_COLLAPSED_STORAGE_KEY } from '../src/lib/sidebar-rail.ts';
+import { VY_DOCK_MINIMIZED_STORAGE_KEY } from '../src/lib/vy-floating-dock.ts';
 import {
   SHELL_CHROME_STORAGE_KEY,
   SHELL_CHROME_USER_KEY,
@@ -108,9 +111,9 @@ describe('non-PII shell chrome cache (#11741)', () => {
 
     // Populate shell chrome keys for user A.
     writeShellChromeCache({ vyBriefCollapsed: true, lastRouteKind: 'vy' }, store);
-    store.setItem('ludy-sidebar-collapsed', '1');
-    store.setItem('ludy-app-rail-collapsed', '0');
-    store.setItem('ludy-vy-dock-minimized', '1');
+    store.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, '1');
+    store.setItem(APP_RAIL_COLLAPSED_STORAGE_KEY, '0');
+    store.setItem(VY_DOCK_MINIMIZED_STORAGE_KEY, '1');
 
     // Same user reloading keeps preferences intact.
     const onSwitchSame = vi.fn();
@@ -123,16 +126,27 @@ describe('non-PII shell chrome cache (#11741)', () => {
     expect(reconcileShellCacheUser(userB, { storage: store, onUserSwitch: onSwitch })).toBe(true);
     expect(onSwitch).toHaveBeenCalledTimes(1);
     expect(store.getItem(SHELL_CHROME_STORAGE_KEY)).toBeNull();
-    expect(store.getItem('ludy-sidebar-collapsed')).toBeNull();
-    expect(store.getItem('ludy-app-rail-collapsed')).toBeNull();
-    expect(store.getItem('ludy-vy-dock-minimized')).toBeNull();
+    expect(store.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY)).toBeNull();
+    expect(store.getItem(APP_RAIL_COLLAPSED_STORAGE_KEY)).toBeNull();
+    expect(store.getItem(VY_DOCK_MINIMIZED_STORAGE_KEY)).toBeNull();
     expect(store.getItem(SHELL_CHROME_USER_KEY)).toBe(fingerprintUserId(userB));
 
     // Explicit logout wipe removes every shell chrome key including user fingerprint.
     writeShellChromeCache({ vyBriefCollapsed: true, lastRouteKind: 'settings' }, store);
-    store.setItem('ludy-sidebar-collapsed', '1');
+    store.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, '1');
     clearShellChromeCache(store);
     expect(store.values.size).toBe(0);
+
+    // Production no-arg clearShellChromeCache() path against window.localStorage wipes all real keys.
+    const browserStore = new MemoryStorage();
+    vi.stubGlobal('window', { localStorage: browserStore });
+    browserStore.setItem(SHELL_CHROME_STORAGE_KEY, JSON.stringify({ version: 1, vyBriefCollapsed: true, lastRouteKind: 'vy' }));
+    browserStore.setItem(SHELL_CHROME_USER_KEY, fpA);
+    browserStore.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, '1');
+    browserStore.setItem(APP_RAIL_COLLAPSED_STORAGE_KEY, '0');
+    browserStore.setItem(VY_DOCK_MINIMIZED_STORAGE_KEY, '1');
+    clearShellChromeCache();
+    expect(browserStore.values.size).toBe(0);
   });
 
   it('degrades safely when storage throws', () => {

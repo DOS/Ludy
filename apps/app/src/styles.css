@@ -4,13 +4,6 @@
 @import './styles/accounting-motion.css';
 @import './styles/motion.css';
 
-:root {
-  --app-topbar-height: 3rem;
-  --app-rail-width-collapsed: 3rem;
-  --app-rail-width-expanded: 200px;
-  --app-subsidebar-width: 12rem;
-}
-
 html {
   scrollbar-gutter: stable;
 }
