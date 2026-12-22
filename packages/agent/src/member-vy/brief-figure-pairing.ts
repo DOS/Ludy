@@ -140,13 +140,15 @@ export function briefFiguresPaired(sentenceText: string, citedTexts: readonly st
 
 // The shapes of sentence that the readings of #11388 exist for, written out in full: one clause, anchored on the whole normalized sentence, only the tokens named here (no free words, no negator, no other subject, no tail, no
 // name before the sentence), and only where EXACTLY ONE labelled fact is cited: with two or more cited facts a number can belong to another fact than the one the sentence is about, and the verdict is dev's alone. A sentence
-// of one of these shapes that the reader of #11388 keeps is kept even where the reader of dev drops it; any other sentence needs both. Two shapes: a number, a noun and a listed state ("Còn 1 nghĩa vụ quá hạn.") and a state
-// with the head noun after it ("Còn 1 quá hạn, là nghĩa vụ."). The shapes "Nghĩa vụ có cả N người đã ký." and "Tổng N hóa đơn mở." and the optional name before the sentence were taken out (they kept false sentences: a sum
+// of one of these shapes that the reader of #11388 keeps is kept even where the reader of dev drops it; any other sentence needs both. Three shapes: a number, a noun and a listed state ("Còn 1 nghĩa vụ quá hạn."), a state
+// with the head noun after it ("Còn 1 quá hạn, là nghĩa vụ.") and a number of people who signed in the spelling "kí" ("Hợp đồng có 1 người đã kí."). The shapes "Nghĩa vụ có cả N người đã ký." and "Tổng N hóa đơn mở." and the optional name before the sentence were taken out (they kept false sentences: a sum
 // over two facts, a name that is the prefix of another fact's name, a supplier read as a customer, a title with no obligation in it); a new one must bind to a single cited fact, bind a name to the fact that holds N, bind
 // "khách" to receivables and require the noun to appear in the title (#11571).
 const HONEST_SHAPES: readonly RegExp[] = [
   /^(?:có |còn )?\d{1,4} (?:nghĩa vụ|hóa đơn)(?: (?:quá hạn|chờ xử lý|chờ|mở|chưa trả))?$/u,
   /^(?:có |còn )\d{1,4} (?:quá hạn|chờ xử lý|chờ|mở|chưa trả)(?:, | nhưng )(?:đều )?là (?:nghĩa vụ|hóa đơn)$/u,
+  // The signing shape, in the one spelling that dev's reader does not read: "kí" (#11487). "ký" keeps dev's reading.
+  /^(?:hợp đồng )?(?:có |còn )?\d{1,4} (?:người|bên) đã kí(?: xong| rồi)?$/u,
 ];
 export function honestShape(sentenceText: string, citedTexts: readonly string[]): boolean {
   // The labelled facts are counted by the reader's own predicate (the one that gives a text its labels), not by a pattern of the kind: a text the reader labels always counts.

@@ -160,7 +160,8 @@ function tokensOf(clause: string): Token[] {
   const tokens: Token[] = [];
   for (const match of text.matchAll(TOKEN)) {
     const figure = /^\p{N}/u.test(match[0]);
-    const word = figure ? match[0] : fold(match[0]);
+    // "kí" (acute, the spelling of "ký") is read as "ky"; "kỉ", "kị", "kĩ" and "ki" are other words and keep the plain fold ("ki"): a bare "ki" is no signing (#11487).
+    const word = figure ? match[0] : match[0].toLowerCase() === 'kí' ? 'ky' : fold(match[0]);
     const barrier = /^[,;.!?]$/u.test(match[0]) || word === 'va' || word === 'and' || word === 'nhung' || word === 'con' || word === 'but' || word === 'de' || word === 'tranh' || word === 'nham' || word === 'neu';
     tokens.push({ text: word, raw: match[0].toLowerCase(), figure, count: figure && counts.has(match.index), barrier, start: match.index, end: match.index + match[0].length });
   }
@@ -270,7 +271,7 @@ function peopleCounted(tokens: readonly Token[], at: number): boolean {
 
 // What may follow the counting word of a total of people ("tổng 2 người ...") for the total to be the signers' total: nothing, or only a word of signing ("ký", "đã ký", "đều đã ký", "cùng ký"). Any other tail ("không ký", "sẽ ký",
 // "đợi", "còn chờ", "ở bên kia vẫn chưa ký") says something else of the people, and the whole clause is read, past a "còn" or a "nhưng". An allow-list, not a list of the words that must not.
-// "kí" is left out: the wordings of the list read folded text, where "kí" is "ki", not "ky", so "đã kí" never gets the class of signing; fail closed (a follow-up of its own).
+// "kí" is left out of the tail on purpose (the tail is read on RAW spellings): a total of people with it is of no kind of fact, fail closed. The wordings themselves read "kí" as "ký" (#11487).
 const SIGNING_TAIL = new Set(['ký', 'đã', 'đều', 'cùng']);
 function signingTailOnly(tokens: readonly Token[], from: number): boolean {
   let end = tokens.length;
