@@ -448,7 +448,7 @@ suite('invariant (#11763): Wave 37A project_budget_line RLS, RBAC, triggers, age
           {
             projectId: privateProjectId,
             budgetLineId: created.line.id,
-            assignments: [{ kind: 'expense', id: randomUUID() }],
+            items: [{ kind: 'expense', id: randomUUID() }],
           },
           { actor: asUser(who), orgId, idempotencyKey: randomUUID() },
         ),

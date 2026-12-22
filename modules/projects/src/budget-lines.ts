@@ -9,6 +9,7 @@ import {
   PROJECT_BUDGET_LINE_AMOUNT_MAX,
   PROJECT_BUDGET_LINE_CATEGORIES_CONTRACT,
   auditValue,
+  computeProjectMarginSummaryFromTotals,
   tableWrite,
   zProjectBudgetLineBatchAssignInput,
   zProjectBudgetLineBulkUpsertInput,
@@ -48,6 +49,7 @@ import {
   assertNotArchived,
   canManageProject,
   canWriteProject,
+  computeActiveWeeksFromEarliest,
   formatCostDecimalOutput,
   loadProject,
   memberProfilesMap,
@@ -373,6 +375,13 @@ interface RawSnapshotCostRow {
   budget_line_id: string | null;
   cnt: number;
   total_amount: string;
+  billable_amount: string;
+  unbilled_amount: string;
+  trailing_amount: string;
+  earliest_trailing_ts: Date | string | null;
+  extra_int: number;
+  extra_flag: boolean;
+  now_ts: Date | string;
 }
 
 export async function loadProjectBudgetLineVarianceSummary(
@@ -382,8 +391,8 @@ export async function loadProjectBudgetLineVarianceSummary(
   includeArchived: boolean,
 ): Promise<ProjectBudgetLineVarianceSummaryResult> {
   // Single-statement UNION ALL guarantees expenses, materials, open work orders, open cash advances,
-  // and labor are read from the exact same PostgreSQL MVCC snapshot (zero double-counting or drop
-  // under concurrent work_order.accept or cash_advance.settle_expense).
+  // labor, AND marginSummary inputs are read from the exact same PostgreSQL MVCC snapshot (zero
+  // double-counting, drop, or marginSummary drift under concurrent writes).
   const [rawLines, snapshotCostRes] = await Promise.all([
     fetchBudgetLineRowsForProject(trx, orgId, project.id, includeArchived),
     sql<RawSnapshotCostRow>`
@@ -391,7 +400,31 @@ export async function loadProjectBudgetLineVarianceSummary(
         'expense'::text AS source_kind,
         pe.budget_line_id,
         pg_catalog.count(*)::int AS cnt,
-        COALESCE(pg_catalog.sum(pe.amount), 0)::text AS total_amount
+        COALESCE(pg_catalog.sum(pe.amount), 0)::text AS total_amount,
+        COALESCE(pg_catalog.sum(CASE WHEN pe.billable THEN pe.amount ELSE 0 END), 0)::text AS billable_amount,
+        COALESCE(pg_catalog.sum(CASE WHEN pe.billable AND pe.billed_at IS NULL THEN pe.amount ELSE 0 END), 0)::text AS unbilled_amount,
+        COALESCE(
+          pg_catalog.sum(
+            CASE
+              WHEN pe.incurred_on >= (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 27
+               AND pe.incurred_on <= (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+              THEN pe.amount
+              ELSE 0
+            END
+          ),
+          0
+        )::text AS trailing_amount,
+        pg_catalog.min(
+          CASE
+            WHEN pe.incurred_on >= (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 27
+             AND pe.incurred_on <= (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+            THEN pe.incurred_on::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh'
+            ELSE NULL
+          END
+        ) AS earliest_trailing_ts,
+        0::int AS extra_int,
+        false AS extra_flag,
+        pg_catalog.now() AS now_ts
       FROM ludy_projects.project_expense pe
       WHERE pe.org_id = ${orgId}::uuid
         AND pe.project_id = ${project.id}::uuid
@@ -407,7 +440,36 @@ export async function loadProjectBudgetLineVarianceSummary(
             pg_catalog.round(GREATEST(0::numeric, pmi.quantity - pmi.returned_quantity) * pmi.unit_cost, 4)
           ),
           0
-        )::text AS total_amount
+        )::text AS total_amount,
+        '0'::text AS billable_amount,
+        '0'::text AS unbilled_amount,
+        COALESCE(
+          pg_catalog.sum(
+            CASE
+              WHEN pmi.issued_on >= (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 27
+               AND pmi.issued_on <= (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+              THEN pg_catalog.round(GREATEST(0::numeric, pmi.quantity - pmi.returned_quantity) * pmi.unit_cost, 4)
+              ELSE 0
+            END
+          ),
+          0
+        )::text AS trailing_amount,
+        pg_catalog.min(
+          CASE
+            WHEN pmi.issued_on >= (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 27
+             AND pmi.issued_on <= (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+             AND (pmi.quantity - pmi.returned_quantity) > 0
+             AND pmi.unit_cost > 0
+            THEN pmi.issued_on::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh'
+            ELSE NULL
+          END
+        ) AS earliest_trailing_ts,
+        0::int AS extra_int,
+        COALESCE(
+          pg_catalog.bool_or(pmi.unit_cost_provisional AND (pmi.quantity - pmi.returned_quantity) > 0),
+          false
+        ) AS extra_flag,
+        pg_catalog.now() AS now_ts
       FROM ludy_projects.project_material_issue pmi
       WHERE pmi.org_id = ${orgId}::uuid
         AND pmi.project_id = ${project.id}::uuid
@@ -419,7 +481,14 @@ export async function loadProjectBudgetLineVarianceSummary(
         'work_order'::text AS source_kind,
         pwo.budget_line_id,
         pg_catalog.count(*)::int AS cnt,
-        COALESCE(pg_catalog.sum(pwo.agreed_amount), 0)::text AS total_amount
+        COALESCE(pg_catalog.sum(pwo.agreed_amount), 0)::text AS total_amount,
+        '0'::text AS billable_amount,
+        '0'::text AS unbilled_amount,
+        '0'::text AS trailing_amount,
+        NULL::timestamptz AS earliest_trailing_ts,
+        0::int AS extra_int,
+        false AS extra_flag,
+        pg_catalog.now() AS now_ts
       FROM ludy_projects.project_work_order pwo
       WHERE pwo.org_id = ${orgId}::uuid
         AND pwo.project_id = ${project.id}::uuid
@@ -439,7 +508,14 @@ export async function loadProjectBudgetLineVarianceSummary(
             )
           ),
           0
-        )::text AS total_amount
+        )::text AS total_amount,
+        '0'::text AS billable_amount,
+        '0'::text AS unbilled_amount,
+        '0'::text AS trailing_amount,
+        NULL::timestamptz AS earliest_trailing_ts,
+        0::int AS extra_int,
+        false AS extra_flag,
+        pg_catalog.now() AS now_ts
       FROM ludy_projects.project_cash_advance pca
       WHERE pca.org_id = ${orgId}::uuid
         AND pca.project_id = ${project.id}::uuid
@@ -459,7 +535,35 @@ export async function loadProjectBudgetLineVarianceSummary(
             )
           ),
           0
-        )::text AS total_amount
+        )::text AS total_amount,
+        '0'::text AS billable_amount,
+        '0'::text AS unbilled_amount,
+        COALESCE(
+          pg_catalog.sum(
+            CASE
+              WHEN te.started_at >= pg_catalog.now() - interval '28 days'
+               AND te.started_at <= pg_catalog.now()
+              THEN pg_catalog.round(
+                (te.duration_minutes::numeric * COALESCE(te.cost_rate, p.default_hourly_cost_rate, 0)) / 60,
+                4
+              )
+              ELSE 0
+            END
+          ),
+          0
+        )::text AS trailing_amount,
+        pg_catalog.min(
+          CASE
+            WHEN te.started_at >= pg_catalog.now() - interval '28 days'
+             AND te.started_at <= pg_catalog.now()
+             AND COALESCE(te.cost_rate, p.default_hourly_cost_rate, 0) > 0
+            THEN te.started_at
+            ELSE NULL
+          END
+        ) AS earliest_trailing_ts,
+        COALESCE(pg_catalog.sum(te.duration_minutes), 0)::int AS extra_int,
+        COALESCE(pg_catalog.bool_or(te.cost_rate IS NOT NULL), false) AS extra_flag,
+        pg_catalog.now() AS now_ts
       FROM ludy_projects.time_entry te
       JOIN ludy_projects.project p
         ON p.org_id = te.org_id
@@ -523,24 +627,53 @@ export async function loadProjectBudgetLineVarianceSummary(
   };
 
   let laborCostDec: InstanceType<typeof Decimal> = ZERO;
+  let laborMinutesTotal = 0;
+  let hasExplicitCostRate = false;
+  let totalExpenseCount = 0;
+  let billableExpenseDec: InstanceType<typeof Decimal> = ZERO;
+  let unbilledExpenseDec: InstanceType<typeof Decimal> = ZERO;
+  let totalMaterialIssueCount = 0;
+  let hasProvisionalMaterialCost = false;
+  let totalOpenAdvanceCount = 0;
+  let trailingCostDec: InstanceType<typeof Decimal> = ZERO;
+  const earliestTrailingTimestamps: Array<Date | string | null | undefined> = [];
+  let snapshotNowDate = new Date();
+
   for (const row of snapshotCostRes.rows) {
+    if (row.now_ts) {
+      snapshotNowDate = row.now_ts instanceof Date ? row.now_ts : new Date(row.now_ts);
+    }
+    if (row.earliest_trailing_ts) {
+      earliestTrailingTimestamps.push(row.earliest_trailing_ts);
+    }
     if (row.source_kind === 'labor') {
       laborCostDec = laborCostDec.plus(money(row.total_amount));
+      laborMinutesTotal += Number(row.extra_int ?? 0);
+      if (row.extra_flag) hasExplicitCostRate = true;
+      trailingCostDec = trailingCostDec.plus(money(row.trailing_amount));
       continue;
     }
     const b = bucketFor(row.budget_line_id);
     if (row.source_kind === 'expense') {
       b.expenseDec = b.expenseDec.plus(money(row.total_amount));
       b.expenseCount += Number(row.cnt ?? 0);
+      totalExpenseCount += Number(row.cnt ?? 0);
+      billableExpenseDec = billableExpenseDec.plus(money(row.billable_amount));
+      unbilledExpenseDec = unbilledExpenseDec.plus(money(row.unbilled_amount));
+      trailingCostDec = trailingCostDec.plus(money(row.trailing_amount));
     } else if (row.source_kind === 'material') {
       b.materialDec = b.materialDec.plus(money(row.total_amount));
       b.materialIssueCount += Number(row.cnt ?? 0);
+      totalMaterialIssueCount += Number(row.cnt ?? 0);
+      if (row.extra_flag) hasProvisionalMaterialCost = true;
+      trailingCostDec = trailingCostDec.plus(money(row.trailing_amount));
     } else if (row.source_kind === 'work_order') {
       b.workOrderDec = b.workOrderDec.plus(money(row.total_amount));
       b.openWorkOrderCount += Number(row.cnt ?? 0);
     } else if (row.source_kind === 'cash_advance') {
       b.advanceDec = b.advanceDec.plus(money(row.total_amount));
       b.openAdvanceCount += Number(row.cnt ?? 0);
+      totalOpenAdvanceCount += Number(row.cnt ?? 0);
     }
   }
 
@@ -717,6 +850,33 @@ export async function loadProjectBudgetLineVarianceSummary(
       varianceAmount: formatMoney4(acc.revisedDec.minus(acc.actualDec)),
     });
   }
+
+  const marginSummary = computeProjectMarginSummaryFromTotals(
+    {
+      budgetAmount: project.budget_amount,
+      budgetCurrency: project.budget_currency,
+      defaultHourlyCostRate: project.default_hourly_cost_rate,
+    },
+    {
+      laborMinutesTotal,
+      laborCostAmount: formatMoney4(laborCostDec),
+      expenseTotalAmount: formatMoney4(actualExpenseTotalDec),
+      billableExpenseAmount: formatMoney4(billableExpenseDec),
+      unbilledExpenseAmount: formatMoney4(unbilledExpenseDec),
+      expenseCount: totalExpenseCount,
+      hasExplicitCostRate,
+      trailing28dCostAmount: formatMoney4(trailingCostDec),
+      activeWeeksInTrailingWindow: computeActiveWeeksFromEarliest(
+        snapshotNowDate,
+        ...earliestTrailingTimestamps,
+      ),
+      openAdvanceAmount: formatMoney4(committedAdvanceTotalDec),
+      openAdvanceCount: totalOpenAdvanceCount,
+      materialCostAmount: formatMoney4(actualMaterialTotalDec),
+      materialIssueCount: totalMaterialIssueCount,
+      hasProvisionalMaterialCost,
+    },
+  );
 
   return {
     projectId: project.id,
@@ -1044,22 +1204,26 @@ export const projectBudgetLineUpdate = defineCommand({
       input.category ?? (existing.category as ProjectBudgetLineCategoryContract);
     const nextUnit =
       input.unit !== undefined ? (normalizeOptionalText(input.unit) ?? null) : existing.unit;
-    const nextPlannedQty =
+    const qtyOrRateChanged = input.plannedQuantity !== undefined || input.plannedUnitRate !== undefined;
+    let nextPlannedQty =
       input.plannedQuantity !== undefined
         ? input.plannedQuantity !== null
           ? normalizePositiveQty6(input.plannedQuantity)
           : null
         : existing.planned_quantity;
-    const nextPlannedRate =
+    let nextPlannedRate =
       input.plannedUnitRate !== undefined
         ? input.plannedUnitRate !== null
           ? normalizeNonNegativeMoney4(input.plannedUnitRate, 'Đơn giá dự toán')
           : null
         : existing.planned_unit_rate;
-    const qtyOrRateChanged = input.plannedQuantity !== undefined || input.plannedUnitRate !== undefined;
     let nextPlannedAmount: string;
     if (input.plannedAmount !== undefined) {
       nextPlannedAmount = normalizeNonNegativeMoney4(input.plannedAmount, 'Giá trị dự toán ban đầu');
+      if (!qtyOrRateChanged && nextPlannedAmount !== existing.planned_amount) {
+        nextPlannedQty = null;
+        nextPlannedRate = null;
+      }
     } else if (qtyOrRateChanged && nextPlannedQty !== null && nextPlannedRate !== null) {
       const computed = money(nextPlannedQty)
         .mul(money(nextPlannedRate))
@@ -1397,6 +1561,9 @@ export const projectBudgetLineBulkUpsert = defineCommand({
           : hadPriorRevision
             ? match.revised_amount
             : item.plannedAmount;
+        const plannedAmountChanged = !money(item.plannedAmount).equals(money(match.planned_amount));
+        const clearStaleQtyRate =
+          plannedAmountChanged && !item.hasPlannedQuantity && !item.hasPlannedUnitRate;
         await ctx.trx
           .updateTable('ludy_projects.project_budget_line')
           .set({
@@ -1406,10 +1573,14 @@ export const projectBudgetLineBulkUpsert = defineCommand({
             unit: item.hasUnit ? item.unit : match.unit,
             planned_quantity: item.hasPlannedQuantity
               ? item.plannedQuantity
-              : match.planned_quantity,
+              : clearStaleQtyRate
+                ? null
+                : match.planned_quantity,
             planned_unit_rate: item.hasPlannedUnitRate
               ? item.plannedUnitRate
-              : match.planned_unit_rate,
+              : clearStaleQtyRate
+                ? null
+                : match.planned_unit_rate,
             planned_amount: item.plannedAmount,
             revised_amount: nextRevisedAmount,
             milestone_id: item.milestoneId !== undefined ? item.milestoneId : match.milestone_id,

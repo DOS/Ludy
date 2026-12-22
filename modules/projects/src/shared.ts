@@ -568,7 +568,7 @@ interface RawMarginMaterialAggRow {
   earliest_trailing_ts: Date | string | null;
 }
 
-function computeActiveWeeksFromEarliest(
+export function computeActiveWeeksFromEarliest(
   nowDate: Date,
   ...dates: Array<Date | string | null | undefined>
 ): number {
