@@ -139,6 +139,7 @@ export * from './projects-roadmap.ts';
 export * from './projects-triage.ts';
 export * from './projects-github.ts';
 export * from './projects-sop-playbooks.ts';
+export * from './projects-import.ts';
 export * from './notes-share.ts';
 export * from './notes-wiki.ts';
 export * from './notes-onboarding-packs.ts';

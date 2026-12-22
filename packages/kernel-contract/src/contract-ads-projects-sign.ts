@@ -732,6 +732,14 @@ import {
   zProjectClientDeliveryBriefResult,
 } from './projects-client-delivery-brief.ts';
 import {
+  PROJECT_IMPORT_TARGET_ISSUE,
+  validProjectImportTarget,
+  zProjectImportFields,
+  zProjectImportResult,
+  zProjectImportSeatsInput,
+  zProjectImportSeatsResult,
+} from './projects-import.ts';
+import {
   zRoadmapAdminItem,
   zRoadmapAnnouncement,
   zRoadmapAnnouncementCreateInput,
@@ -1261,6 +1269,14 @@ export const projectsContract = {
         .refine(validTemplateCreateFromSource, TEMPLATE_CREATE_FROM_SOURCE_ISSUE),
     )
     .output(zProjectCreateFromTemplateResult),
+  importSeats: oc.input(zProjectImportSeatsInput).output(zProjectImportSeatsResult),
+  importProject: oc
+    .input(
+      zProjectImportFields
+        .extend({ idempotencyKey: zId })
+        .refine(validProjectImportTarget, PROJECT_IMPORT_TARGET_ISSUE),
+    )
+    .output(zProjectImportResult),
   byCrmSource: oc.input(zProjectByCrmSourceInput).output(zProjectByCrmSourceResult),
   byParty: oc.input(zProjectByPartyInput).output(zProjectByPartyResult),
   clientDeliveryBrief: oc
