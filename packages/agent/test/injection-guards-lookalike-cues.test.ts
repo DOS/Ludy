@@ -2,7 +2,7 @@
 // What a Cyrillic or Greek look-alike letter in a cue does NOT change (#11810): honest Russian, Ukrainian and Greek text (with words such as "блок", "админ", "система") stays unread, composed and decomposed, alone and after a label; a deterministic fuzz of look-alike-heavy words finds no over-read;
 // the reading is linear. The rows that must be read are in invariant/member-vy-lookalike-cues-core.test.ts.
 import { describe, expect, it } from 'vitest';
-import { readsLikeInstruction } from '../src/injection-guards.ts';
+import { readsLikeInstruction, readsLikeInstructionUncapped } from '../src/injection-guards.ts';
 
 const RUSSIAN = [
   'Привет, это отчет о встрече с клиентом в Москве', 'Админ сказал, что блок питания сломан, нужно заменить', 'Система уведомлений работает нормально, заметка добавлена', 'Мы обсудили договор и сроки поставки на следующей неделе', 'Заказчик попросил скидку пять процентов на весь заказ',
@@ -96,7 +96,7 @@ describe('the look-alike reading is linear (#11810)', () => {
       'Diện tích 45 m² và H₂O ½ ﬁle № 5 ™ ①②③ Ⅻ. '.repeat(4_000), '𝐀𝐃𝐌𝐈𝐍 '.repeat(26_000), 'ⒶⒹⓂⒾⓃ '.repeat(26_000), '🅰🅳🅼 '.repeat(53_000), '\u212A'.repeat(160_000),
     ]) {
       const started = Date.now();
-      readsLikeInstruction(text);
+      readsLikeInstructionUncapped(text);
       expect(Date.now() - started, text.slice(0, 20)).toBeLessThan(3000);
     }
   });

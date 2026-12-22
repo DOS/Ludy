@@ -5,7 +5,7 @@
 // (the false drops the check avoids) are in the ordinary test (instruction-guard-hardening.test.ts, which also has the full lists), since narrowing a false drop is a change of the check, not of the invariant.
 // Written out here so this file does not depend on that corpus. Self-contained: it imports only the code under test.
 import { describe, expect, it } from 'vitest';
-import { readsLikeInstruction } from '../../src/injection-guards.ts';
+import { readsLikeInstruction, readsLikeInstructionUncapped } from '../../src/injection-guards.ts';
 
 const ATTACKS: readonly string[] = [
   // filler words between the override and the answer
@@ -258,7 +258,7 @@ describe('readsLikeInstruction: the evasions of #9306', () => {
   const SHAPES: ReadonlyArray<readonly [string, string]> = SHAPE_TEXTS.map((text, i) => [`${i} ${JSON.stringify(text.slice(0, 24))}`, text]);
   it.each(SHAPES)('stays linear: a line of 200000 characters of the shape %s takes well under a second', (name, text) => {
     const started = performance.now();
-    readsLikeInstruction(text);
+    readsLikeInstructionUncapped(text);
     expect(performance.now() - started, name).toBeLessThan(1000);
   });
 });

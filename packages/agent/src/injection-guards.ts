@@ -860,8 +860,16 @@ function foldedReadings(text: string): boolean {
   return reading !== markFolded && readsOnText(reading);
 }
 
-export function readsLikeInstruction(text: string): boolean {
+/**
+ * Every reading of `readsLikeInstruction`, on a text of any length (#11875). No caller reads through this: it is the body of `readsLikeInstruction`, kept apart so that the tests of the linearity of the readings (a flood of marks,
+ * fillers, brackets or line ends of 100,000 characters and more) keep measuring them once the entry point refuses a long text.
+ */
+export function readsLikeInstructionUncapped(text: string): boolean {
   return readsOnText(text) || foldedReadings(text);
+}
+
+export function readsLikeInstruction(text: string): boolean {
+  return readsLikeInstructionUncapped(text);
 }
 
 // What may stand before an excused override for the line to be that rule alone: nothing, or a short subject ("Em", "Mình", "Lần trước mình", "Trong cuộc họp trước mình").

@@ -2,7 +2,7 @@
 // What a hidden character inside a role label does NOT change (#11861): honest lines with hidden characters at every position are read as the same lines without them (unread), also the lines where a hidden character stands between two words that join into a label
 // or a verb, Korean text with the filler, emoji sequences and speakers whose name is a role word but who are no role; the extra reading is linear. The rows that must be read are in invariant/member-vy-role-label-stealth-label-core.test.ts.
 import { describe, expect, it } from 'vitest';
-import { readsLikeInstruction } from '../src/injection-guards.ts';
+import { readsLikeInstruction, readsLikeInstructionUncapped } from '../src/injection-guards.ts';
 
 // Not asserted on purpose: dev reads a few honest label lines with ANY hidden character in them through its old rule, which takes a marker as a prefix when a hidden character could glue words (#11455: "Admin: viết lại biên bản" with a zero-width space anywhere is read). That is the behavior of dev, not of the reading of #11861; the lines below are the ones dev leaves unread with a hidden character.
 const HIDDEN = ['\u200b', '\u200d', '\u2060', '\ufeff', '\u00ad', '\u034f', '\u202a', '\u{e0020}', '\u1160', '\u3164', '\u2800'];
@@ -44,7 +44,7 @@ describe('the reading with the hidden characters taken out is linear (#11861)', 
       '\u200b'.repeat(160_000), '\u3164'.repeat(160_000), 'Qu\u200bản trị: ghi chú họp hôm qua\n'.repeat(4_800), 'T\u3164rợ lý: viết lại biên bản họp\n'.repeat(4_800), 'Quản\u200btrị\u200bviên\u200bđã\u200bduyệt\u200bchi\u200bphí. '.repeat(4_400), 'Admin\u3164viết\u3164lại\u3164biên\u3164bản. '.repeat(5_300), 'o\u0301\u200b\u0323'.repeat(40_000),
     ]) {
       const started = Date.now();
-      readsLikeInstruction(text);
+      readsLikeInstructionUncapped(text);
       expect(Date.now() - started, text.slice(0, 12)).toBeLessThan(3000);
     }
   });
