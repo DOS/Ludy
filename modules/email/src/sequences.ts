@@ -11,19 +11,25 @@ import { batchCreateMailMessages, kernelManifest, mailAddressHash } from '@ludy/
 import {
   EMAIL_MAX_24H_MARKETING_PER_ADDRESS,
   lintEmailCampaignContent,
+  normalizeEmailSequenceTriggerConfig,
   tableWrite,
   zEmailBlocks,
   zEmailSequenceCreateCall,
+  zEmailSequenceCrmTriggerInput,
   zEmailSequenceDecideCall,
+  zEmailSequenceEnrollCall,
   zEmailSequenceFunnelInput,
   zEmailSequenceGetInput,
   zEmailSequenceListInput,
   zEmailSequenceRefCall,
   zEmailSequenceStopEnrollmentCall,
+  zEmailSequenceTriggerConfig,
   zEmailSequenceUpdateCall,
   zId,
   type EmailBlock,
+  type EmailSequenceCrmTriggerResult,
   type EmailSequenceDetail,
+  type EmailSequenceEnrollResult,
   type EmailSequenceEnrollmentCounts,
   type EmailSequenceEnrollmentStatus,
   type EmailSequenceEnrollmentView,
@@ -33,6 +39,7 @@ import {
   type EmailSequenceStepInput,
   type EmailSequenceStepView,
   type EmailSequenceSummary,
+  type EmailSequenceTriggerConfig,
   type EmailSequenceTriggerKind,
   type EmailTemplateLocale,
 } from '@ludy/kernel-contract';
@@ -93,6 +100,31 @@ function parseBlocks(raw: unknown): EmailBlock[] {
   return parsed.success ? parsed.data : [];
 }
 
+function parseTriggerConfig(raw: unknown): EmailSequenceTriggerConfig | null {
+  if (raw === null || raw === undefined) return null;
+  const parsed = zEmailSequenceTriggerConfig.safeParse(raw);
+  if (!parsed.success) return null;
+  if (parsed.data.tag === undefined && parsed.data.stageId === undefined) return null;
+  return parsed.data;
+}
+
+function requireValidTriggerConfig(
+  triggerKind: EmailSequenceTriggerKind,
+  raw: EmailSequenceTriggerConfig | null | undefined,
+): EmailSequenceTriggerConfig | null {
+  const res = normalizeEmailSequenceTriggerConfig(triggerKind, raw);
+  if (!res.ok) {
+    throw new DomainError('SEQUENCE_TRIGGER_CONFIG_INVALID', 422, res.message);
+  }
+  return res.value;
+}
+
+function sameTriggerConfig(a: EmailSequenceTriggerConfig | null, b: EmailSequenceTriggerConfig | null): boolean {
+  if (a === null && b === null) return true;
+  if (a === null || b === null) return false;
+  return (a.tag ?? null) === (b.tag ?? null) && (a.stageId ?? null) === (b.stageId ?? null);
+}
+
 export function computeSequenceStepContentHash(step: {
   stepOrder: number;
   delayHours: number;
@@ -119,6 +151,7 @@ export function computeSequenceContentHash(input: {
   name?: string | null;
   topicId: string;
   triggerKind: EmailSequenceTriggerKind;
+  triggerConfig?: EmailSequenceTriggerConfig | null;
   stopOnReply: boolean;
   stopOnUnsubscribe: boolean;
   utmEnabled?: boolean;
@@ -147,9 +180,17 @@ export function computeSequenceContentHash(input: {
       blocks: s.blocks,
       contentHash: s.contentHash,
     }));
+  const normalizedTriggerConfig =
+    input.triggerConfig && (input.triggerConfig.tag !== undefined || input.triggerConfig.stageId !== undefined)
+      ? {
+          ...(input.triggerConfig.tag !== undefined ? { tag: input.triggerConfig.tag } : {}),
+          ...(input.triggerConfig.stageId !== undefined ? { stageId: input.triggerConfig.stageId } : {}),
+        }
+      : null;
   const basePayload = {
     topicId: input.topicId,
     triggerKind: input.triggerKind,
+    ...(normalizedTriggerConfig !== null ? { triggerConfig: normalizedTriggerConfig } : {}),
     stopOnReply: input.stopOnReply,
     stopOnUnsubscribe: input.stopOnUnsubscribe,
     steps: ordered,
@@ -306,6 +347,7 @@ interface SequenceHeaderRow {
   topic_id: string;
   topic_name: string;
   trigger_kind: EmailSequenceTriggerKind;
+  trigger_config: unknown;
   status: EmailSequenceStatus;
   stop_on_reply: boolean;
   stop_on_unsubscribe: boolean;
@@ -363,6 +405,7 @@ async function loadSequenceDetail(
       's.topic_id',
       'tp.name as topic_name',
       's.trigger_kind',
+      's.trigger_config',
       's.status',
       's.stop_on_reply',
       's.stop_on_unsubscribe',
@@ -406,10 +449,12 @@ async function loadSequenceDetail(
     .execute();
 
   const steps = stepRows.map(mapStepRow);
+  const triggerConfig = parseTriggerConfig(row.trigger_config);
   const currentContentHash = computeSequenceContentHash({
     name: row.name,
     topicId: row.topic_id,
     triggerKind: row.trigger_kind,
+    triggerConfig,
     stopOnReply: row.stop_on_reply,
     stopOnUnsubscribe: row.stop_on_unsubscribe,
     utmEnabled: row.utm_enabled,
@@ -486,6 +531,7 @@ async function loadSequenceDetail(
     topicId: row.topic_id,
     topicName: row.topic_name,
     triggerKind: row.trigger_kind,
+    triggerConfig,
     status: row.status,
     stopOnReply: row.stop_on_reply,
     stopOnUnsubscribe: row.stop_on_unsubscribe,
@@ -528,6 +574,7 @@ export const emailSequenceList = defineQuery({
         's.topic_id',
         'tp.name as topic_name',
         's.trigger_kind',
+        's.trigger_config',
         's.status',
         's.stop_on_reply',
         's.stop_on_unsubscribe',
@@ -549,6 +596,7 @@ export const emailSequenceList = defineQuery({
 
     if (input.status) q = q.where('s.status', '=', input.status);
     if (input.topicId) q = q.where('s.topic_id', '=', input.topicId);
+    if (input.triggerKind) q = q.where('s.trigger_kind', '=', input.triggerKind);
 
     const rows = (await q.orderBy('s.updated_at', 'desc').orderBy('s.id', 'desc').limit(100).execute()) as SequenceHeaderRow[];
     if (rows.length === 0) return { sequences: [] };
@@ -600,10 +648,12 @@ export const emailSequenceList = defineQuery({
 
     const sequences: EmailSequenceSummary[] = rows.map((row) => {
       const steps = stepsBySeq.get(row.id) ?? [];
+      const triggerConfig = parseTriggerConfig(row.trigger_config);
       const currentContentHash = computeSequenceContentHash({
         name: row.name,
         topicId: row.topic_id,
         triggerKind: row.trigger_kind,
+        triggerConfig,
         stopOnReply: row.stop_on_reply,
         stopOnUnsubscribe: row.stop_on_unsubscribe,
         utmEnabled: row.utm_enabled,
@@ -619,6 +669,7 @@ export const emailSequenceList = defineQuery({
         topicId: row.topic_id,
         topicName: row.topic_name,
         triggerKind: row.trigger_kind,
+        triggerConfig,
         status: row.status,
         stopOnReply: row.stop_on_reply,
         stopOnUnsubscribe: row.stop_on_unsubscribe,
@@ -670,6 +721,7 @@ export const emailSequenceCreate = defineCommand({
       'name',
       'topic_id',
       'trigger_kind',
+      'trigger_config',
       'status',
       'stop_on_reply',
       'stop_on_unsubscribe',
@@ -698,6 +750,7 @@ export const emailSequenceCreate = defineCommand({
       throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên là con người mới tạo được chuỗi email');
     }
     await ensureActiveTopic(ctx, input.topicId);
+    const triggerConfig = requireValidTriggerConfig(input.triggerKind, input.triggerConfig);
     const steps = normalizeAndValidateSteps(input.steps);
     const utm = requireValidSequenceUtmConfig(input);
     const actorUserId = ctx.actor.userId;
@@ -709,6 +762,7 @@ export const emailSequenceCreate = defineCommand({
         name: input.name.trim(),
         topic_id: input.topicId,
         trigger_kind: input.triggerKind,
+        trigger_config: triggerConfig ? JSON.stringify(triggerConfig) : null,
         status: 'draft',
         stop_on_reply: input.stopOnReply,
         stop_on_unsubscribe: input.stopOnUnsubscribe,
@@ -748,7 +802,7 @@ export const emailSequenceCreate = defineCommand({
       )
       .execute();
 
-    ctx.audit({ sequenceId: inserted.id, topicId: input.topicId, stepCount: steps.length, aiDrafted: Boolean(input.aiDrafted) });
+    ctx.audit({ sequenceId: inserted.id, topicId: input.topicId, triggerKind: input.triggerKind, stepCount: steps.length, aiDrafted: Boolean(input.aiDrafted) });
     const detail = await loadSequenceDetail(ctx, inserted.id);
     if (!detail) throw new Error(`Missing created email sequence ${inserted.id}`);
     return detail;
@@ -765,6 +819,8 @@ export const emailSequenceUpdate = defineCommand({
     tableWrite(emailManifest.tables, 'ludy_email', 'sequence', [
       'name',
       'topic_id',
+      'trigger_kind',
+      'trigger_config',
       'status',
       'stop_on_reply',
       'stop_on_unsubscribe',
@@ -803,6 +859,8 @@ export const emailSequenceUpdate = defineCommand({
         'id',
         'name',
         'topic_id',
+        'trigger_kind',
+        'trigger_config',
         'status',
         'stop_on_reply',
         'stop_on_unsubscribe',
@@ -828,6 +886,18 @@ export const emailSequenceUpdate = defineCommand({
       await ensureActiveTopic(ctx, input.topicId);
     }
 
+    const existingTriggerConfig = parseTriggerConfig(existing.trigger_config);
+    const nextTriggerKind: EmailSequenceTriggerKind = input.triggerKind ?? existing.trigger_kind;
+    const rawNextTriggerConfig =
+      input.triggerConfig !== undefined
+        ? input.triggerConfig
+        : input.triggerKind !== undefined && input.triggerKind !== existing.trigger_kind
+          ? null
+          : existingTriggerConfig;
+    const nextTriggerConfig = requireValidTriggerConfig(nextTriggerKind, rawNextTriggerConfig);
+    const triggerChanged =
+      nextTriggerKind !== existing.trigger_kind || !sameTriggerConfig(nextTriggerConfig, existingTriggerConfig);
+
     const nextName = input.name !== undefined ? input.name.trim() : existing.name;
     const utm = requireValidSequenceUtmConfig({
       utmEnabled: input.utmEnabled !== undefined ? input.utmEnabled : existing.utm_enabled,
@@ -851,6 +921,7 @@ export const emailSequenceUpdate = defineCommand({
     const behaviorOrStepsChanged =
       normalizedSteps !== null ||
       nextTopicId !== existing.topic_id ||
+      triggerChanged ||
       (input.stopOnReply !== undefined && input.stopOnReply !== existing.stop_on_reply) ||
       (input.stopOnUnsubscribe !== undefined && input.stopOnUnsubscribe !== existing.stop_on_unsubscribe) ||
       utmChanged;
@@ -869,6 +940,8 @@ export const emailSequenceUpdate = defineCommand({
       .set({
         name: nextName,
         topic_id: nextTopicId,
+        trigger_kind: nextTriggerKind,
+        trigger_config: nextTriggerConfig ? JSON.stringify(nextTriggerConfig) : null,
         stop_on_reply: input.stopOnReply ?? existing.stop_on_reply,
         stop_on_unsubscribe: input.stopOnUnsubscribe ?? existing.stop_on_unsubscribe,
         utm_enabled: utm.utmEnabled,
@@ -1375,6 +1448,7 @@ export const emailSequenceDispatchEnrollment = defineCommand({
         'name',
         'topic_id',
         'trigger_kind',
+        'trigger_config',
         'status',
         'stop_on_reply',
         'stop_on_unsubscribe',
@@ -1406,6 +1480,7 @@ export const emailSequenceDispatchEnrollment = defineCommand({
       name: sequence.name,
       topicId: sequence.topic_id,
       triggerKind: sequence.trigger_kind,
+      triggerConfig: parseTriggerConfig(sequence.trigger_config),
       stopOnReply: sequence.stop_on_reply,
       stopOnUnsubscribe: sequence.stop_on_unsubscribe,
       utmEnabled: sequence.utm_enabled,
@@ -1686,6 +1761,7 @@ export const emailSequenceRenderContext = defineQuery({
         's.status',
         's.topic_id',
         's.trigger_kind',
+        's.trigger_config',
         's.stop_on_reply',
         's.stop_on_unsubscribe',
         's.utm_enabled',
@@ -1726,6 +1802,7 @@ export const emailSequenceRenderContext = defineQuery({
       name: seq.name,
       topicId: seq.topic_id,
       triggerKind: seq.trigger_kind,
+      triggerConfig: parseTriggerConfig(seq.trigger_config),
       stopOnReply: seq.stop_on_reply,
       stopOnUnsubscribe: seq.stop_on_unsubscribe,
       utmEnabled: seq.utm_enabled,
@@ -2041,6 +2118,450 @@ export const emailSequenceFunnel = defineQuery({
   },
 });
 
+export const emailSequenceEnroll = defineCommand({
+  name: 'email.sequence.enroll',
+  input: zEmailSequenceEnrollCall.omit({ idempotencyKey: true }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MEMBERS,
+  writes: [
+    tableWrite(emailManifest.tables, 'ludy_email', 'sequence_enrollment', [
+      'sequence_id',
+      'contact_point_id',
+      'status',
+      'current_step',
+      'next_send_at',
+      'enrolled_at',
+      'completed_at',
+      'stopped_at',
+      'updated_at',
+    ]),
+  ],
+  target: (input) => ({ type: 'email.sequence', id: input.sequenceId }),
+  handler: async (ctx, input): Promise<EmailSequenceEnrollResult> => {
+    if (!isHumanUser(ctx)) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên là con người mới đăng ký thủ công người nhận vào chuỗi email');
+    }
+
+    const seq = await ctx.trx
+      .selectFrom('ludy_email.sequence as s')
+      .innerJoin('ludy_email.topic as tp', (j) => j.onRef('tp.org_id', '=', 's.org_id').onRef('tp.id', '=', 's.topic_id'))
+      .select([
+        's.id',
+        's.name',
+        's.topic_id',
+        'tp.archived_at as topic_archived_at',
+        's.trigger_kind',
+        's.trigger_config',
+        's.status',
+        's.stop_on_reply',
+        's.stop_on_unsubscribe',
+        's.utm_enabled',
+        's.utm_source',
+        's.utm_medium',
+        's.utm_campaign',
+        's.utm_content',
+        's.approved_content_hash',
+        's.approved_by',
+        's.approved_at',
+      ])
+      .where('s.org_id', '=', ctx.orgId)
+      .where('s.id', '=', input.sequenceId)
+      .forShare('s')
+      .executeTakeFirst();
+
+    if (!seq) {
+      throw new DomainError('SEQUENCE_NOT_FOUND', 404, 'Không tìm thấy chuỗi email tự động này');
+    }
+    if (seq.topic_archived_at !== null) {
+      throw new DomainError('TOPIC_NOT_FOUND', 404, 'Chủ đề đăng ký của chuỗi email này đã lưu trữ');
+    }
+    if (!seq.approved_content_hash || !seq.approved_by || !seq.approved_at) {
+      throw new DomainError('SEQUENCE_NOT_APPROVED', 409, 'Chuỗi email phải được duyệt R2 trước khi đăng ký người nhận');
+    }
+    if (seq.status !== 'active') {
+      throw new DomainError('SEQUENCE_NOT_ACTIVE', 409, 'Chuỗi email phải đang chạy trước khi đăng ký người nhận');
+    }
+
+    const stepRows = await ctx.trx
+      .selectFrom('ludy_email.sequence_step')
+      .select(['id', 'step_order', 'delay_hours', 'locale', 'subject', 'preheader', 'blocks', 'content_hash', 'created_at', 'updated_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('sequence_id', '=', seq.id)
+      .orderBy('step_order', 'asc')
+      .execute();
+
+    const steps = stepRows.map(mapStepRow);
+    const firstStep = steps[0];
+    if (!firstStep) {
+      throw new DomainError('SEQUENCE_EMPTY_STEPS', 422, 'Chuỗi email chưa có bước gửi nào');
+    }
+    const currentHash = computeSequenceContentHash({
+      name: seq.name,
+      topicId: seq.topic_id,
+      triggerKind: seq.trigger_kind,
+      triggerConfig: parseTriggerConfig(seq.trigger_config),
+      stopOnReply: seq.stop_on_reply,
+      stopOnUnsubscribe: seq.stop_on_unsubscribe,
+      utmEnabled: seq.utm_enabled,
+      utmSource: seq.utm_source,
+      utmMedium: seq.utm_medium,
+      utmCampaign: seq.utm_campaign,
+      utmContent: seq.utm_content,
+      steps,
+    });
+    if (currentHash !== seq.approved_content_hash) {
+      throw new DomainError('SEQUENCE_NOT_APPROVED', 409, 'Nội dung chuỗi email đã thay đổi, cần duyệt lại trước khi đăng ký người nhận');
+    }
+
+    const cp = await ctx.trx
+      .selectFrom('ludy_kernel.contact_point as cp')
+      .innerJoin('ludy_kernel.party as p', (j) => j.onRef('p.org_id', '=', 'cp.org_id').onRef('p.id', '=', 'cp.party_id'))
+      .select(['cp.id', 'cp.value_norm', 'p.name as party_name'])
+      .where('cp.org_id', '=', ctx.orgId)
+      .where('cp.id', '=', input.contactPointId)
+      .where('cp.kind', '=', 'email')
+      .where('cp.erased_at', 'is', null)
+      .where('cp.value_norm', 'is not', null)
+      .where('p.duplicate_of', 'is', null)
+      .where('p.erased_at', 'is', null)
+      .executeTakeFirst();
+
+    if (!cp || !cp.value_norm) {
+      throw new DomainError('CONTACT_NOT_FOUND', 404, 'Không tìm thấy địa chỉ email liên hệ hợp lệ');
+    }
+
+    const hash = await mailAddressHash(ctx, cp.value_norm);
+    const sup = await ctx.trx
+      .selectFrom('ludy_kernel.mail_suppression')
+      .select(['reason'])
+      .where('org_id', '=', ctx.orgId)
+      .where('to_hash', '=', hash)
+      .where('lifted_at', 'is', null)
+      .limit(1)
+      .executeTakeFirst();
+
+    if (sup) {
+      if (sup.reason === 'erasure') {
+        throw new DomainError('CONTACT_ERASED_SUPPRESSED', 409, 'Địa chỉ email này đã được xóa theo PDPL và không thể đăng ký vào chuỗi');
+      }
+      if (sup.reason === 'complaint') {
+        throw new DomainError('MAIL_COMPLAINT_REQUIRES_DOI', 409, 'Địa chỉ email này đã báo cáo thư rác và không thể đăng ký vào chuỗi');
+      }
+      throw new DomainError('CONTACT_SUPPRESSED', 409, 'Địa chỉ email này đang nằm trong danh sách chặn gửi');
+    }
+
+    const sub = await ctx.trx
+      .selectFrom('ludy_email.subscription')
+      .select(['status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('contact_point_id', '=', cp.id)
+      .where('topic_id', '=', seq.topic_id)
+      .executeTakeFirst();
+
+    if (sub?.status !== 'subscribed') {
+      throw new DomainError('CONTACT_NOT_SUBSCRIBED', 409, 'Liên hệ cần đang đăng ký nhận chủ đề của chuỗi trước khi tham gia');
+    }
+
+    const nextSendAt = new Date(ctx.now.getTime() + firstStep.delayHours * 3_600_000);
+    const { rows: insertedRows } = await sql<{
+      id: string;
+      sequence_id: string;
+      contact_point_id: string;
+      status: EmailSequenceEnrollmentStatus;
+      current_step: number;
+      next_send_at: Date | null;
+      enrolled_at: Date;
+      completed_at: Date | null;
+      stopped_at: Date | null;
+    }>`
+      INSERT INTO ludy_email.sequence_enrollment (
+        org_id, sequence_id, contact_point_id, status, current_step, next_send_at, enrolled_at, completed_at, stopped_at, updated_at
+      )
+      VALUES (
+        ${ctx.orgId}::uuid,
+        ${seq.id}::uuid,
+        ${cp.id}::uuid,
+        'active',
+        0,
+        ${nextSendAt}::timestamptz,
+        ${ctx.now}::timestamptz,
+        NULL,
+        NULL,
+        ${ctx.now}::timestamptz
+      )
+      ON CONFLICT (org_id, sequence_id, contact_point_id) WHERE status = 'active' DO NOTHING
+      RETURNING id, sequence_id, contact_point_id, status, current_step, next_send_at, enrolled_at, completed_at, stopped_at
+    `.execute(ctx.trx);
+
+    let alreadyEnrolled = false;
+    let enr = insertedRows[0];
+    if (!enr) {
+      alreadyEnrolled = true;
+      enr = await ctx.trx
+        .selectFrom('ludy_email.sequence_enrollment')
+        .select(['id', 'sequence_id', 'contact_point_id', 'status', 'current_step', 'next_send_at', 'enrolled_at', 'completed_at', 'stopped_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('sequence_id', '=', seq.id)
+        .where('contact_point_id', '=', cp.id)
+        .where('status', '=', 'active')
+        .executeTakeFirstOrThrow();
+    }
+
+    ctx.audit({ sequenceId: seq.id, enrollmentId: enr.id, alreadyEnrolled });
+    return {
+      enrollment: {
+        id: enr.id,
+        sequenceId: enr.sequence_id,
+        contactPointId: enr.contact_point_id,
+        contactEmail: cp.value_norm,
+        contactName: cp.party_name ?? null,
+        status: enr.status,
+        currentStep: Number(enr.current_step),
+        nextSendAt: enr.next_send_at ? enr.next_send_at.toISOString() : null,
+        enrolledAt: enr.enrolled_at.toISOString(),
+        completedAt: enr.completed_at ? enr.completed_at.toISOString() : null,
+        stoppedAt: enr.stopped_at ? enr.stopped_at.toISOString() : null,
+      },
+      alreadyEnrolled,
+    };
+  },
+});
+
+export const emailSequenceEnrollForCrmTrigger = defineCommand({
+  name: 'email.sequence.enroll_for_crm_trigger',
+  input: zEmailSequenceCrmTriggerInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MEMBERS,
+  writes: [
+    tableWrite(emailManifest.tables, 'ludy_email', 'sequence_enrollment', [
+      'sequence_id',
+      'contact_point_id',
+      'status',
+      'current_step',
+      'next_send_at',
+      'enrolled_at',
+      'completed_at',
+      'stopped_at',
+      'updated_at',
+    ]),
+  ],
+  handler: async (ctx, input): Promise<EmailSequenceCrmTriggerResult> => {
+    if (ctx.actor.type !== 'user' && ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Không có quyền kích hoạt chuỗi email từ sự kiện CRM');
+    }
+    if (ctx.actor.type === 'user' && (ctx.actor.mcp || ctx.actor.extension || ctx.agent || ctx.memberVy)) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ tác nhân hợp lệ mới kích hoạt được chuỗi email từ sự kiện CRM');
+    }
+
+    const candidates = await ctx.trx
+      .selectFrom('ludy_email.sequence as s')
+      .innerJoin('ludy_email.topic as tp', (j) => j.onRef('tp.org_id', '=', 's.org_id').onRef('tp.id', '=', 's.topic_id'))
+      .select([
+        's.id',
+        's.name',
+        's.topic_id',
+        's.trigger_kind',
+        's.trigger_config',
+        's.status',
+        's.stop_on_reply',
+        's.stop_on_unsubscribe',
+        's.utm_enabled',
+        's.utm_source',
+        's.utm_medium',
+        's.utm_campaign',
+        's.utm_content',
+        's.approved_content_hash',
+        's.approved_by',
+        's.approved_at',
+      ])
+      .where('s.org_id', '=', ctx.orgId)
+      .where('s.status', '=', 'active')
+      .where('s.trigger_kind', '=', input.triggerKind)
+      .where('s.approved_content_hash', 'is not', null)
+      .where('s.approved_by', 'is not', null)
+      .where('s.approved_at', 'is not', null)
+      .where('tp.archived_at', 'is', null)
+      .execute();
+
+    if (candidates.length === 0) {
+      return { matchedSequences: 0, enrolledCount: 0, skippedCount: 0 };
+    }
+
+    const lowerTags =
+      input.triggerKind === 'tag_added' ? new Set(input.tags.map((t) => t.replace(/\s+/g, ' ').trim().toLowerCase())) : null;
+    const stageIdLower = input.triggerKind !== 'tag_added' ? input.stageId.toLowerCase() : null;
+
+    const matchingCandidates = candidates.filter((seq) => {
+      const cfg = parseTriggerConfig(seq.trigger_config);
+      if (input.triggerKind === 'tag_added') {
+        const configuredTag = cfg?.tag?.trim().toLowerCase();
+        return Boolean(configuredTag && lowerTags?.has(configuredTag));
+      }
+      if (!cfg?.stageId) return true;
+      return cfg.stageId.toLowerCase() === stageIdLower;
+    });
+
+    if (matchingCandidates.length === 0) {
+      return { matchedSequences: 0, enrolledCount: 0, skippedCount: 0 };
+    }
+
+    const seqIds = matchingCandidates.map((s) => s.id);
+    const allStepRows = await ctx.trx
+      .selectFrom('ludy_email.sequence_step')
+      .select(['id', 'sequence_id', 'step_order', 'delay_hours', 'locale', 'subject', 'preheader', 'blocks', 'content_hash', 'created_at', 'updated_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('sequence_id', 'in', seqIds)
+      .orderBy('step_order', 'asc')
+      .execute();
+
+    const stepsBySeq = new Map<string, EmailSequenceStepView[]>();
+    for (const row of allStepRows) {
+      const list = stepsBySeq.get(row.sequence_id) ?? [];
+      list.push(mapStepRow(row));
+      stepsBySeq.set(row.sequence_id, list);
+    }
+
+    const verifiedSequences: Array<{ id: string; topicId: string; firstDelayHours: number }> = [];
+    for (const seq of matchingCandidates) {
+      const steps = stepsBySeq.get(seq.id) ?? [];
+      const firstStep = steps[0];
+      if (!firstStep || !seq.approved_content_hash) continue;
+      const currentHash = computeSequenceContentHash({
+        name: seq.name,
+        topicId: seq.topic_id,
+        triggerKind: seq.trigger_kind,
+        triggerConfig: parseTriggerConfig(seq.trigger_config),
+        stopOnReply: seq.stop_on_reply,
+        stopOnUnsubscribe: seq.stop_on_unsubscribe,
+        utmEnabled: seq.utm_enabled,
+        utmSource: seq.utm_source,
+        utmMedium: seq.utm_medium,
+        utmCampaign: seq.utm_campaign,
+        utmContent: seq.utm_content,
+        steps,
+      });
+      if (currentHash !== seq.approved_content_hash) continue;
+      verifiedSequences.push({ id: seq.id, topicId: seq.topic_id, firstDelayHours: firstStep.delayHours });
+    }
+
+    if (verifiedSequences.length === 0) {
+      return { matchedSequences: 0, enrolledCount: 0, skippedCount: 0 };
+    }
+
+    const uniquePartyIds = [...new Set(input.partyIds.map((id) => id.toLowerCase()))];
+    const contactRows = await ctx.trx
+      .selectFrom('ludy_kernel.contact_point as cp')
+      .innerJoin('ludy_kernel.party as p', (j) => j.onRef('p.org_id', '=', 'cp.org_id').onRef('p.id', '=', 'cp.party_id'))
+      .select(['cp.id', 'cp.value_norm'])
+      .where('cp.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`cp.party_id = ANY(${uniquePartyIds}::uuid[])`)
+      .where('cp.kind', '=', 'email')
+      .where('cp.erased_at', 'is', null)
+      .where('cp.value_norm', 'is not', null)
+      .where('p.duplicate_of', 'is', null)
+      .where('p.erased_at', 'is', null)
+      .execute();
+
+    if (contactRows.length === 0) {
+      return { matchedSequences: verifiedSequences.length, enrolledCount: 0, skippedCount: 0 };
+    }
+
+    const topicIds = [...new Set(verifiedSequences.map((s) => s.topicId))];
+    const cpIds = contactRows.map((c) => c.id);
+    const subscribedRows = await ctx.trx
+      .selectFrom('ludy_email.subscription')
+      .select(['contact_point_id', 'topic_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('contact_point_id', 'in', cpIds)
+      .where('topic_id', 'in', topicIds)
+      .where('status', '=', 'subscribed')
+      .execute();
+
+    const subscribedSet = new Set(subscribedRows.map((r) => `${r.contact_point_id}:${r.topic_id}`));
+
+    // Compute address hashes once per contact point and batch-check active org suppressions.
+    const hashByCp = new Map<string, string>();
+    const uniqueHashes = new Set<string>();
+    for (const cp of contactRows) {
+      if (!cp.value_norm) continue;
+      const hash = await mailAddressHash(ctx, cp.value_norm);
+      hashByCp.set(cp.id, hash);
+      uniqueHashes.add(hash);
+    }
+
+    const suppressedHashes = new Set<string>();
+    if (uniqueHashes.size > 0) {
+      const supRows = await ctx.trx
+        .selectFrom('ludy_kernel.mail_suppression')
+        .select(['to_hash'])
+        .where('org_id', '=', ctx.orgId)
+        .where('to_hash', 'in', [...uniqueHashes])
+        .where('lifted_at', 'is', null)
+        .execute();
+      for (const s of supRows) suppressedHashes.add(s.to_hash);
+    }
+
+    let enrolledCount = 0;
+    let skippedCount = 0;
+    const toInsert: Array<{ sequence_id: string; contact_point_id: string; next_send_at: string }> = [];
+
+    for (const seq of verifiedSequences) {
+      const nextSendAt = new Date(ctx.now.getTime() + seq.firstDelayHours * 3_600_000).toISOString();
+      for (const cp of contactRows) {
+        const hash = hashByCp.get(cp.id);
+        if (!hash || suppressedHashes.has(hash) || !subscribedSet.has(`${cp.id}:${seq.topicId}`)) {
+          skippedCount += 1;
+          continue;
+        }
+        toInsert.push({
+          sequence_id: seq.id,
+          contact_point_id: cp.id,
+          next_send_at: nextSendAt,
+        });
+      }
+    }
+
+    if (toInsert.length > 0) {
+      const payload = JSON.stringify(toInsert);
+      const { rows: inserted } = await sql<{ id: string }>`
+        INSERT INTO ludy_email.sequence_enrollment (
+          org_id, sequence_id, contact_point_id, status, current_step, next_send_at, enrolled_at, completed_at, stopped_at, updated_at
+        )
+        SELECT
+          ${ctx.orgId}::uuid,
+          (elem ->> 'sequence_id')::uuid,
+          (elem ->> 'contact_point_id')::uuid,
+          'active',
+          0,
+          (elem ->> 'next_send_at')::timestamptz,
+          ${ctx.now}::timestamptz,
+          NULL,
+          NULL,
+          ${ctx.now}::timestamptz
+        FROM pg_catalog.jsonb_array_elements(${payload}::jsonb) AS elem
+        ON CONFLICT (org_id, sequence_id, contact_point_id) WHERE status = 'active' DO NOTHING
+        RETURNING id
+      `.execute(ctx.trx);
+      enrolledCount = inserted.length;
+      skippedCount += toInsert.length - enrolledCount;
+    }
+
+    ctx.audit({
+      triggerKind: input.triggerKind,
+      matchedSequences: verifiedSequences.length,
+      enrolledCount,
+      skippedCount,
+    });
+    return {
+      matchedSequences: verifiedSequences.length,
+      enrolledCount,
+      skippedCount,
+    };
+  },
+});
+
 export const sequenceCommands = [
   emailSequenceCreate,
   emailSequenceUpdate,
@@ -2048,6 +2569,8 @@ export const sequenceCommands = [
   emailSequenceDecide,
   emailSequencePause,
   emailSequenceResume,
+  emailSequenceEnroll,
+  emailSequenceEnrollForCrmTrigger,
   emailSequenceStopEnrollment,
   emailSequenceDispatchEnrollment,
 ];

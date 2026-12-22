@@ -602,6 +602,20 @@ export const dealMove = defineCommand({
       const kind = stage.kind === 'won' ? 'deal.won' : stage.kind === 'lost' ? 'deal.lost' : 'deal.stage_changed';
       const summary = stage.kind === 'won' ? 'Cơ hội đã thắng' : stage.kind === 'lost' ? 'Cơ hội đã thua' : 'Chuyển cơ hội sang giai đoạn khác';
       await ctx.activity('kernel.party', before.party_id, kind, summary);
+      if ((stage.kind === 'won' || stage.kind === 'lost') && ctx.installed('email')) {
+        await ctx.tryRun(
+          'email.sequence.enroll_for_crm_trigger',
+          {
+            triggerKind: stage.kind === 'won' ? 'deal_won' : 'deal_lost',
+            partyIds: [before.party_id],
+            stageId: stage.id,
+          },
+          {
+            recover: (refusal) =>
+              refusal.code === 'COMMAND_NOT_FOUND' || refusal.code === 'MODULE_OFF',
+          },
+        );
+      }
     }
     if (firstReferralWon && before.referred_by_party_id !== null) {
       await ctx.activity('kernel.party', before.referred_by_party_id, REFERRAL_WON_ACTIVITY_KIND, 'Cơ hội được giới thiệu đã thắng');

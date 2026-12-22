@@ -12,13 +12,18 @@ import { useTranslations } from 'use-intl';
 import {
   EMAIL_SEQUENCE_MAX_DELAY_HOURS,
   EMAIL_SEQUENCE_MAX_STEPS,
+  EMAIL_SEQUENCE_TRIGGER_KINDS,
+  EMAIL_SEQUENCE_TRIGGER_TAG_MAX_LENGTH,
   EMAIL_TEMPLATE_LOCALES,
   lintEmailCampaignContent,
+  normalizeEmailSequenceTriggerConfig,
   type EmailBlock,
   type EmailSequenceDetail,
   type EmailSequenceEnrollmentStatus,
   type EmailSequenceStatus,
   type EmailSequenceStepInput,
+  type EmailSequenceTriggerConfig,
+  type EmailSequenceTriggerKind,
   type EmailTemplateLocale,
   type EmailTopic,
   type LocalizationPack,
@@ -289,6 +294,17 @@ function formatDelayLabel(delayHours: number, t: ReturnType<typeof useTranslatio
   return t('delayHours', { hours: String(delayHours) });
 }
 
+export function formatSequenceTriggerBadge(
+  triggerKind: EmailSequenceTriggerKind,
+  triggerConfig: EmailSequenceTriggerConfig | null | undefined,
+  t: ReturnType<typeof useTranslations<'email.sequences'>>,
+): string {
+  if (triggerKind === 'tag_added' && triggerConfig?.tag) {
+    return t('triggerBadgeTag', { tag: triggerConfig.tag });
+  }
+  return t(`triggerKind.${triggerKind}`);
+}
+
 function stoppedTotal(counts: EmailSequenceDetail['counts']): number {
   return counts.stoppedUnsubscribed + counts.stoppedReplied + counts.stoppedSuppressed + counts.stoppedManual;
 }
@@ -326,6 +342,10 @@ export function EmailSequencesPanel({
 
   const [name, setName] = useState('');
   const [topicId, setTopicId] = useState(activeTopics[0]?.id ?? '');
+  const [triggerKind, setTriggerKind] = useState<EmailSequenceTriggerKind>('topic_subscribed');
+  const [triggerTag, setTriggerTag] = useState('');
+  const [triggerStageId, setTriggerStageId] = useState<string | null>(null);
+  const [triggerError, setTriggerError] = useState<string | null>(null);
   const [stopOnReply, setStopOnReply] = useState(true);
   const [stopOnUnsubscribe, setStopOnUnsubscribe] = useState(true);
   const [utmEnabled, setUtmEnabled] = useState(true);
@@ -419,6 +439,10 @@ export function EmailSequencesPanel({
     setEditingWasApproved(false);
     setName('');
     setTopicId(activeTopics[0]?.id ?? '');
+    setTriggerKind('topic_subscribed');
+    setTriggerTag('');
+    setTriggerStageId(null);
+    setTriggerError(null);
     setStopOnReply(true);
     setStopOnUnsubscribe(true);
     setUtmEnabled(true);
@@ -440,6 +464,10 @@ export function EmailSequencesPanel({
     setEditingWasApproved(detail.status !== 'draft' || detail.approvedContentHash !== null);
     setName(detail.name);
     setTopicId(detail.topicId);
+    setTriggerKind(detail.triggerKind);
+    setTriggerTag(detail.triggerConfig?.tag ?? '');
+    setTriggerStageId(detail.triggerConfig?.stageId ?? null);
+    setTriggerError(null);
     setStopOnReply(detail.stopOnReply);
     setStopOnUnsubscribe(detail.stopOnUnsubscribe);
     setUtmEnabled(detail.utmEnabled);
@@ -511,6 +539,18 @@ export function EmailSequencesPanel({
   const handleSave = (e: FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !topicId || steps.length === 0) return;
+    const rawTriggerConfig: EmailSequenceTriggerConfig | null =
+      triggerKind === 'tag_added'
+        ? { tag: triggerTag.trim() }
+        : (triggerKind === 'deal_won' || triggerKind === 'deal_lost') && triggerStageId
+          ? { stageId: triggerStageId }
+          : null;
+    const checkedTrigger = normalizeEmailSequenceTriggerConfig(triggerKind, rawTriggerConfig);
+    if (!checkedTrigger.ok) {
+      setTriggerError(triggerKind === 'tag_added' ? t('triggerTagRequired') : checkedTrigger.message);
+      return;
+    }
+    setTriggerError(null);
     if (utmEnabled && hasInvalidUtmInputs({ utmEnabled, utmSource, utmMedium, utmCampaign, utmContent })) {
       setUtmError(tUtm('invalidParamError'));
       return;
@@ -533,6 +573,8 @@ export function EmailSequencesPanel({
         id: editingId,
         name: name.trim(),
         topicId,
+        triggerKind,
+        triggerConfig: checkedTrigger.value,
         stopOnReply,
         stopOnUnsubscribe,
         ...utmPayload,
@@ -544,7 +586,8 @@ export function EmailSequencesPanel({
       createMutation.mutate({
         name: name.trim(),
         topicId,
-        triggerKind: 'topic_subscribed',
+        triggerKind,
+        triggerConfig: checkedTrigger.value,
         stopOnReply,
         stopOnUnsubscribe,
         ...utmPayload,
@@ -626,6 +669,9 @@ export function EmailSequencesPanel({
                       <Badge variant={STATUS_VARIANT[seq.status]}>{t(`status.${seq.status}`)}</Badge>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                      <Badge variant="outline" data-testid="email-sequence-trigger-badge">
+                        {formatSequenceTriggerBadge(seq.triggerKind, seq.triggerConfig, t)}
+                      </Badge>
                       <Badge variant="outline">{seq.topicName}</Badge>
                       <Badge variant="outline" className="tabular-nums">{t('stepCountBadge', { count: String(seq.stepCount) })}</Badge>
                       {seq.aiDrafted && <Badge variant="secondary">{t('aiDraftBadge')}</Badge>}
@@ -659,6 +705,9 @@ export function EmailSequencesPanel({
                       <Badge variant={STATUS_VARIANT[detail.status]}>{t(`status.${detail.status}`)}</Badge>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant="outline" data-testid="email-sequence-detail-trigger">
+                        {formatSequenceTriggerBadge(detail.triggerKind, detail.triggerConfig, t)}
+                      </Badge>
                       <Badge variant="outline">{detail.topicName}</Badge>
                       {detail.stopOnReply && <Badge variant="secondary">{t('stopOnReplyShort')}</Badge>}
                       {detail.stopOnUnsubscribe && <Badge variant="secondary">{t('stopOnUnsubscribeShort')}</Badge>}
@@ -923,6 +972,7 @@ export function EmailSequencesPanel({
                       {...control}
                       required
                       maxLength={160}
+                      className="min-h-[44px]"
                       value={name}
                       onChange={(e) => setName(e.target.value)}
                       placeholder={t('namePlaceholder')}
@@ -948,6 +998,58 @@ export function EmailSequencesPanel({
                   )}
                 </Field>
               </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label={t('triggerLabel')}>
+                  {(control) => (
+                    <NativeSelect
+                      {...control}
+                      className="w-full min-h-[44px]"
+                      value={triggerKind}
+                      onChange={(e) => {
+                        const next = e.target.value as EmailSequenceTriggerKind;
+                        setTriggerKind(next);
+                        setTriggerError(null);
+                        if (next !== 'tag_added') setTriggerTag('');
+                        if (next !== 'deal_won' && next !== 'deal_lost') setTriggerStageId(null);
+                      }}
+                      data-testid="email-sequence-trigger-select"
+                    >
+                      {EMAIL_SEQUENCE_TRIGGER_KINDS.map((kind) => (
+                        <NativeSelectOption key={kind} value={kind}>
+                          {t(`triggerKind.${kind}`)}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  )}
+                </Field>
+                {triggerKind === 'tag_added' ? (
+                  <Field label={t('triggerTagLabel')}>
+                    {(control) => (
+                      <Input
+                        {...control}
+                        required
+                        maxLength={EMAIL_SEQUENCE_TRIGGER_TAG_MAX_LENGTH}
+                        className="min-h-[44px]"
+                        value={triggerTag}
+                        onChange={(e) => {
+                          setTriggerTag(e.target.value);
+                          if (triggerError) setTriggerError(null);
+                        }}
+                        placeholder={t('triggerTagPlaceholder')}
+                        data-testid="email-sequence-trigger-tag-input"
+                      />
+                    )}
+                  </Field>
+                ) : (
+                  <div className="flex items-end">
+                    <p className="text-xs text-muted-foreground pb-2" data-testid="email-sequence-trigger-hint">
+                      {t('triggerConsentHint')}
+                    </p>
+                  </div>
+                )}
+              </div>
+              {triggerError && <ErrorText>{triggerError}</ErrorText>}
 
               <div className="flex flex-wrap items-center gap-4 rounded-lg border border-border px-3 py-2">
                 <label className="inline-flex min-h-[44px] items-center gap-2 text-sm text-foreground cursor-pointer">

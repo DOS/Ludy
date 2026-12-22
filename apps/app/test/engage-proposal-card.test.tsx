@@ -883,6 +883,27 @@ describe('the occasion pack apply card (#8435)', () => {
     expect(draftVi).not.toContain(topicId);
     expect(draftVi).not.toContain('Hỏi Uy');
 
+    // CRM-triggered sequence proposals render human-readable trigger labels in VI and EN (#11817).
+    for (const [triggerValue, expectedVi, expectedEn] of [
+      ['tag_added', 'Khi gắn thẻ CRM cho khách', 'When a CRM tag is added'],
+      ['deal_won', 'Khi thắng cơ hội bán hàng', 'When a deal is won'],
+      ['deal_lost', 'Khi thua cơ hội bán hàng', 'When a deal is lost'],
+      ['manual_api', 'Đăng ký thủ công hoặc qua API', 'Manual or API enrollment'],
+    ] as const) {
+      const crmDraftView: EngageProposalView = {
+        ...draftView,
+        fields: [
+          { key: 'name', value: `Seq ${triggerValue}`, long: false },
+          { key: 'topicId', value: topicId, long: false },
+          { key: 'triggerKind', value: triggerValue, long: false },
+          ...(triggerValue === 'tag_added' ? [{ key: 'triggerConfig', value: '{"tag":"VIP"}', long: false }] : []),
+          { key: 'steps', value: '[{"stepOrder":1,"subject":"Hi"}]', long: true },
+        ],
+      };
+      expect(render('vi', 'pending', crmDraftView, 'email.sequence_create')).toContain(expectedVi);
+      expect(render('en', 'pending', crmDraftView, 'email.sequence_create')).toContain(expectedEn);
+    }
+
     const pauseSeqMissingAbout: EngageProposalView = {
       command: 'email.sequence.pause_approved',
       about: [],

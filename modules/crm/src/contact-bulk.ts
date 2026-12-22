@@ -149,14 +149,23 @@ export const contactBulkUpdate = defineCommand({
 
     if (input.action === 'add_tags') {
       const updates: Array<{ party_id: string; tags: string[] }> = [];
+      const newlyAddedByTag = new Map<string, string[]>();
       for (const partyId of uniqueIds) {
         const existing = profileByParty.get(partyId)?.tags ?? [];
+        const existingLower = new Set(existing.map((t) => t.toLowerCase()));
         const next = mergeTags(existing, normalizedTags);
         if (next.length > PARTY_TAGS_MAX_PER_PARTY) {
           throw new DomainError('PARTY_TAGS_LIMIT', 422, `Mỗi liên hệ hoặc công ty chỉ được gắn tối đa ${PARTY_TAGS_MAX_PER_PARTY} thẻ`);
         }
         if (!sameTagList(existing, next)) {
           updates.push({ party_id: partyId, tags: next });
+          for (const tag of normalizedTags) {
+            if (!existingLower.has(tag.toLowerCase())) {
+              const bucket = newlyAddedByTag.get(tag) ?? [];
+              bucket.push(partyId);
+              newlyAddedByTag.set(tag, bucket);
+            }
+          }
         }
       }
 
@@ -177,6 +186,20 @@ export const contactBulkUpdate = defineCommand({
             updated_by = EXCLUDED.updated_by,
             updated_at = EXCLUDED.updated_at
         `.execute(ctx.trx);
+
+        if (ctx.installed('email')) {
+          for (const [tag, tagPartyIds] of newlyAddedByTag) {
+            if (tagPartyIds.length === 0) continue;
+            await ctx.tryRun(
+              'email.sequence.enroll_for_crm_trigger',
+              { triggerKind: 'tag_added', partyIds: tagPartyIds, tags: [tag] },
+              {
+                recover: (refusal) =>
+                  refusal.code === 'COMMAND_NOT_FOUND' || refusal.code === 'MODULE_OFF',
+              },
+            );
+          }
+        }
       }
 
       const updatedSet = new Set(updates.map((u) => u.party_id));

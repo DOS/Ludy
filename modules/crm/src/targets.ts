@@ -385,12 +385,20 @@ export const partyProfileSet = defineCommand({
     const targetOwnerUserId: string | null = hasOwner ? (input.targetOwnerUserId ?? null) : null;
     const targetNotes = hasNotes ? normalizeTargetNotes(input.targetNotes) : null;
     let normalizedTags: string[] = [];
+    let existingTagKeys = new Set<string>();
     if (hasTags) {
       const parsed = normalizePartyTags(input.tags ?? []);
       if (parsed === null) {
         throw new DomainError('PARTY_TAG_INVALID', 422, 'Thẻ không hợp lệ (tối đa 50 ký tự, không chứa ký tự điều khiển)');
       }
       normalizedTags = parsed;
+      const existingProfile = await sql<{ tags: string[] | null }>`
+        SELECT pp.tags
+        FROM ludy_crm.party_profile pp
+        WHERE pp.org_id = ${ctx.orgId}::uuid AND pp.party_id = ${partyId}::uuid
+        LIMIT 1
+      `.execute(ctx.trx);
+      existingTagKeys = new Set((existingProfile.rows[0]?.tags ?? []).map((t) => t.toLowerCase()));
     }
     if (targetOwnerUserId !== null) await assertOrgMember(ctx, targetOwnerUserId);
 
@@ -422,6 +430,19 @@ export const partyProfileSet = defineCommand({
     `.execute(ctx.trx);
 
     const saved = res.rows[0]!;
+    if (hasTags && ctx.installed('email')) {
+      const addedTags = normalizedTags.filter((t) => !existingTagKeys.has(t.toLowerCase()));
+      if (addedTags.length > 0) {
+        await ctx.tryRun(
+          'email.sequence.enroll_for_crm_trigger',
+          { triggerKind: 'tag_added', partyIds: [partyId], tags: addedTags },
+          {
+            recover: (refusal) =>
+              refusal.code === 'COMMAND_NOT_FOUND' || refusal.code === 'MODULE_OFF',
+          },
+        );
+      }
+    }
     ctx.audit({ profileId: saved.id, partyId, lifecycleStage: saved.lifecycle_stage, targetTier: saved.target_tier });
     return partyProfileView(saved);
   },

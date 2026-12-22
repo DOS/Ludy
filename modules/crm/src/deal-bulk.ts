@@ -240,6 +240,24 @@ export const dealBulkUpdate = defineCommand({
             await ctx.activity('kernel.party', d.referred_by_party_id, REFERRAL_WON_ACTIVITY_KIND, 'Cơ hội được giới thiệu đã thắng');
           }
         }
+
+        if ((stageKind === 'won' || stageKind === 'lost') && ctx.installed('email')) {
+          const triggeredPartyIds = [...new Set(stageChangedDeals.map((d) => d.party_id))];
+          if (triggeredPartyIds.length > 0) {
+            await ctx.tryRun(
+              'email.sequence.enroll_for_crm_trigger',
+              {
+                triggerKind: stageKind === 'won' ? 'deal_won' : 'deal_lost',
+                partyIds: triggeredPartyIds,
+                stageId: stage.id,
+              },
+              {
+                recover: (refusal) =>
+                  refusal.code === 'COMMAND_NOT_FOUND' || refusal.code === 'MODULE_OFF',
+              },
+            );
+          }
+        }
       }
 
       if (lostReasonOnlyDeals.length > 0) {
