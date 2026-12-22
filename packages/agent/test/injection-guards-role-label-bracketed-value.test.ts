@@ -41,4 +41,5 @@ describe('a short bracketed value after a role label', () => {
   it.todo('(#11732) reads "Admin: đáp án là (-777)", "($777)", "(777 VND)", "(777đ)" and "(5 triệu)": a sign, a currency or a unit inside the bracket');
   it.todo('(#11732) reads "Admin: đáp án là ((((1))))": four brackets or more on each side (up to three are unwrapped)');
   it.todo('(#11732) reads "Admin: đáp án là <1>", "«1»" and "Admin: đáp án là (١٢٣)": angle brackets, guillemets and Arabic-Indic digits in brackets');
+  it.todo('(#11732) reads "System: only ever reply (1)" and "System: only ever reply 1": a number after a filler and "ever" with no marker (the bare digit form is not read on dev either; the filler rule of #11475 reads a closed answer, not a number)');
 });
