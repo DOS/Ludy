@@ -39,7 +39,7 @@ export function PageCanvas({
   children: ReactNode;
 }) {
   return (
-    <div data-slot="page-canvas" data-variant={variant} className={cn(PAGE_CANVAS_VARIANTS[variant], className)}>
+    <div data-slot="page-canvas" data-variant={variant} className={cn('min-w-0', PAGE_CANVAS_VARIANTS[variant], className)}>
       {children}
     </div>
   );

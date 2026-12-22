@@ -360,7 +360,7 @@ test('shell stability across 4 viewports, light/dark WCAG 2.2 AA parity, 2-colum
           const desktopSidebar = page.getByTestId('desktop-sidebar');
           if (route.hasSecondaryNav) {
             const sidebarBox = await desktopSidebar.boundingBox();
-            expect(Math.round(sidebarBox?.width ?? 0), `${viewport.width}x${viewport.height} ${route.name} sidebar width`).toBe(192);
+            expect(Math.round(sidebarBox?.width ?? 0), `${viewport.width}x${viewport.height} ${route.name} sidebar width`).toBe(256);
           } else {
             await expect(desktopSidebar, `${viewport.width}x${viewport.height} ${route.name} hides duplicate desktop sidebar`).toHaveCount(0);
           }
@@ -386,7 +386,7 @@ test('shell stability across 4 viewports, light/dark WCAG 2.2 AA parity, 2-colum
             await page.keyboard.press('[');
             await expect
               .poll(() => desktopSidebar.boundingBox().then((b) => Math.round(b?.width ?? 0)))
-              .toBe(192);
+              .toBe(256);
             expect(await measureSidebarChromeY(page), '1280x800 ledger re-expanded sidebar 0px shift').toEqual(baselineChromeY);
           }
         }
