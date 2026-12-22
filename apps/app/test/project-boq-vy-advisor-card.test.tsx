@@ -71,6 +71,7 @@ vi.mock('../src/lib/api.ts', async () => {
   };
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
+      apply: (_t, _thisArg, argList: unknown[]) => invoke(path.join('.'), argList[0]),
       get: (_t, prop: string) => {
         if (prop === 'call') return (input: unknown) => invoke(path.join('.'), input);
         if (prop === 'mutationOptions') {
@@ -404,6 +405,81 @@ describe('ProjectBoqVyAdvisorCard (#11828, Wave 37A Slice 3)', () => {
     });
     expect(appliedRetags.length).toBe(1);
     expect(appliedRetags[0]?.[0]?.suggestedBudgetLineId).toBe(LINE_1);
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it('supports standalone Apply with explicit 2-step confirmation over bulkUpsert and batchAssign when mounted without external callbacks', async () => {
+    dom.installScopedDom();
+    const container = new FakeDomNode('div');
+    const root = createRoot(container as unknown as Element);
+
+    state.mutationHandlers.set('projects.budgetLines.vyAdvise', async (input) => {
+      const req = input as { mode: string };
+      return req.mode === 'starter' ? SAMPLE_STARTER_RESULT : SAMPLE_VARIANCE_RESULT;
+    });
+    state.mutationHandlers.set('projects.budgetLines.bulkUpsert', async () => ({
+      projectId: PROJECT_A,
+      createdCount: 2,
+      updatedCount: 0,
+      lines: [],
+    }));
+    state.mutationHandlers.set('projects.budgetLines.batchAssign', async () => ({
+      projectId: PROJECT_A,
+      budgetLineId: LINE_1,
+      updatedCount: 1,
+      updatedByKind: { expense: 0, material_issue: 1, work_order: 0, cash_advance: 0 },
+    }));
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.client}>
+          <IntlProvider locale="vi" messages={catalog('vi')}>
+            <ProjectBoqVyAdvisorCard projectId={PROJECT_A} />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    // Run Starter -> Apply opens explicit confirmation (no write yet) -> Confirm writes via bulkUpsert.
+    await act(async () => {
+      clickNode(findByTestId(container, 'project-boq-vy-run-starter')!);
+    });
+    await act(async () => {
+      clickNode(findByTestId(container, 'project-boq-vy-apply-starter')!);
+    });
+    expect(findByTestId(container, 'project-boq-vy-confirm-starter')).not.toBeNull();
+    expect(state.mutationCalls.filter((c) => c.route === 'projects.budgetLines.bulkUpsert')).toEqual(
+      [],
+    );
+    await act(async () => {
+      clickNode(findByTestId(container, 'project-boq-vy-confirm-starter-btn')!);
+    });
+    expect(
+      state.mutationCalls.filter((c) => c.route === 'projects.budgetLines.bulkUpsert').length,
+    ).toBe(1);
+    expect(findByTestId(container, 'project-boq-vy-applied-notice')).not.toBeNull();
+
+    // Run Variance -> Apply opens explicit confirmation -> Confirm writes via batchAssign.
+    await act(async () => {
+      clickNode(findByTestId(container, 'project-boq-vy-run-variance')!);
+    });
+    await act(async () => {
+      clickNode(findByTestId(container, 'project-boq-vy-apply-retag')!);
+    });
+    expect(findByTestId(container, 'project-boq-vy-confirm-retag')).not.toBeNull();
+    expect(
+      state.mutationCalls.filter((c) => c.route === 'projects.budgetLines.batchAssign'),
+    ).toEqual([]);
+    await act(async () => {
+      clickNode(findByTestId(container, 'project-boq-vy-confirm-retag-btn')!);
+    });
+    expect(
+      state.mutationCalls.filter((c) => c.route === 'projects.budgetLines.batchAssign').length,
+    ).toBe(1);
+    expect(findByTestId(container, 'project-boq-vy-applied-notice')).not.toBeNull();
 
     await act(async () => {
       root.unmount();

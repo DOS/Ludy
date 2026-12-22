@@ -273,6 +273,8 @@ describe('project-boq-advisor (#11828, Wave 37A Slice 3)', () => {
     const instructions = projectBoqAdvisorInstructions('vi', 'starter', 'VND');
     expect(instructions).toContain('Vy');
     expect(instructions).toContain('VND');
+    expect(instructions).toContain('25.000.000 VND');
+    expect(prompt).toContain('50.000.000');
   });
 
   it('accepts valid grounded AI starter output within project budget cap and rejects budget overflow or unbudgeted fabrication', () => {

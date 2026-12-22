@@ -36,7 +36,7 @@ import {
   TableHeader,
   TableRow,
 } from '@ludy/ui/components/table';
-import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import { client, errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import { getCacheEpoch } from '../../lib/cache-epoch.ts';
 import { captureCurrentOrg, isSameOrgContext } from '../../lib/project-optimistic.ts';
 import { formatDecimalMoney } from '../../lib/projects-time.ts';
@@ -186,6 +186,7 @@ export function ProjectBoqVyAdvisorCard({
   const [result, setResult] = useState<ProjectBoqAdvisorResult | null>(initialResult);
   const [actionError, setActionError] = useState<string | null>(null);
   const [appliedNotice, setAppliedNotice] = useState<string | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<'starter' | 'retag' | null>(null);
 
   const runAdvisor = useMutation(
     orpc.projects.budgetLines.vyAdvise.mutationOptions({
@@ -215,6 +216,7 @@ export function ProjectBoqVyAdvisorCard({
         setResult(res);
         setActionError(null);
         setAppliedNotice(null);
+        setPendingConfirm(null);
       },
       onError: (err, _vars, context) => {
         const originOrg = context?.originOrg;
@@ -234,6 +236,93 @@ export function ProjectBoqVyAdvisorCard({
     }),
   );
 
+  const saveStarterMutation = useMutation(
+    orpc.projects.budgetLines.bulkUpsert.mutationOptions({
+      onMutate: () => ({
+        originOrg: captureCurrentOrg(),
+        originProjectId: activeProjectIdRef.current,
+        originEpoch: getCacheEpoch(queryClient),
+      }),
+      onSuccess: (res, _vars, context) => {
+        if (
+          !isSameOrgContext(context?.originOrg) ||
+          activeProjectIdRef.current !== context?.originProjectId ||
+          getCacheEpoch(queryClient) !== context?.originEpoch
+        ) {
+          return;
+        }
+        setPendingConfirm(null);
+        setActionError(null);
+        setAppliedNotice(
+          t('savedStarterNotice', { count: String(res.createdCount + res.updatedCount) }),
+        );
+        void queryClient.invalidateQueries({ queryKey: orpc.projects.budgetLines.key() });
+        void queryClient.invalidateQueries({ queryKey: orpc.projects.time.key() });
+      },
+      onError: (err, _vars, context) => {
+        if (
+          !isSameOrgContext(context?.originOrg) ||
+          activeProjectIdRef.current !== context?.originProjectId ||
+          getCacheEpoch(queryClient) !== context?.originEpoch
+        ) {
+          return;
+        }
+        setActionError(errorMessage(err));
+      },
+    }),
+  );
+
+  const batchAssignMutation = useMutation({
+    mutationFn: async (suggestions: ProjectBoqAdvisorRetagSuggestion[]) => {
+      const grouped = new Map<string, Array<{ kind: ProjectBudgetLineAssignKind; id: string }>>();
+      for (const s of suggestions) {
+        const list = grouped.get(s.suggestedBudgetLineId) ?? [];
+        list.push({ kind: s.itemKind, id: s.itemId });
+        grouped.set(s.suggestedBudgetLineId, list);
+      }
+      let totalUpdated = 0;
+      for (const [budgetLineId, items] of grouped.entries()) {
+        const res = await client.projects.budgetLines.batchAssign({
+          projectId,
+          budgetLineId,
+          items,
+          idempotencyKey: crypto.randomUUID(),
+        });
+        totalUpdated += res.updatedCount;
+      }
+      return totalUpdated;
+    },
+    onMutate: () => ({
+      originOrg: captureCurrentOrg(),
+      originProjectId: activeProjectIdRef.current,
+      originEpoch: getCacheEpoch(queryClient),
+    }),
+    onSuccess: (totalUpdated, _vars, context) => {
+      if (
+        !isSameOrgContext(context?.originOrg) ||
+        activeProjectIdRef.current !== context?.originProjectId ||
+        getCacheEpoch(queryClient) !== context?.originEpoch
+      ) {
+        return;
+      }
+      setPendingConfirm(null);
+      setActionError(null);
+      setAppliedNotice(t('savedRetagNotice', { count: String(totalUpdated) }));
+      void queryClient.invalidateQueries({ queryKey: orpc.projects.budgetLines.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.projects.time.key() });
+    },
+    onError: (err, _vars, context) => {
+      if (
+        !isSameOrgContext(context?.originOrg) ||
+        activeProjectIdRef.current !== context?.originProjectId ||
+        getCacheEpoch(queryClient) !== context?.originEpoch
+      ) {
+        return;
+      }
+      setActionError(errorMessage(err));
+    },
+  });
+
   useEffect(() => {
     if (prevProjectIdRef.current !== projectId) {
       prevProjectIdRef.current = projectId;
@@ -241,13 +330,17 @@ export function ProjectBoqVyAdvisorCard({
       setResult(null);
       setActionError(null);
       setAppliedNotice(null);
+      setPendingConfirm(null);
     }
   }, [projectId]);
 
+  const isSaving = saveStarterMutation.isPending || batchAssignMutation.isPending;
+
   const handleRun = (mode: ProjectBoqAdvisorMode) => {
-    if (disabled || runAdvisor.isPending) return;
+    if (disabled || runAdvisor.isPending || isSaving) return;
     setActionError(null);
     setAppliedNotice(null);
+    setPendingConfirm(null);
     runAdvisor.mutate({ projectId, mode, locale });
   };
 
@@ -255,23 +348,61 @@ export function ProjectBoqVyAdvisorCard({
     result && result.projectId === projectId && result.locale === locale ? result : null;
   const noticeKey = activeResult ? aiStateNoticeKey(activeResult.aiState) : null;
   const currency = activeResult?.metrics.currency ?? 'VND';
+  const effectiveHasBudgetLines =
+    hasBudgetLines ||
+    (activeResult !== null &&
+      activeResult.metrics.activeLineCount + activeResult.metrics.lockedLineCount > 0);
 
   const handleApplyStarter = () => {
-    if (!activeResult || activeResult.starterRows.length === 0 || !onApplyStarterRows) return;
-    onApplyStarterRows(activeResult.starterRows);
-    setAppliedNotice(
-      t('appliedStarterNotice', { count: String(activeResult.starterRows.length) }),
-    );
+    if (!activeResult || activeResult.starterRows.length === 0 || isSaving) return;
+    setActionError(null);
+    if (onApplyStarterRows) {
+      onApplyStarterRows(activeResult.starterRows);
+      setAppliedNotice(
+        t('appliedStarterNotice', { count: String(activeResult.starterRows.length) }),
+      );
+      return;
+    }
+    setPendingConfirm('starter');
+  };
+
+  const handleConfirmSaveStarter = () => {
+    if (!activeResult || activeResult.starterRows.length === 0 || isSaving) return;
+    setActionError(null);
+    saveStarterMutation.mutate({
+      projectId,
+      idempotencyKey: crypto.randomUUID(),
+      items: activeResult.starterRows.map((row, idx) => ({
+        code: row.code,
+        name: row.name,
+        category: row.category,
+        unit: row.unit,
+        plannedAmount: row.plannedAmount,
+        sourceKind: 'template' as const,
+        alertThresholdPct: row.alertThresholdPct,
+        sortOrder: idx,
+        note: row.rationale,
+      })),
+    });
   };
 
   const handleApplyRetag = () => {
-    if (!activeResult || activeResult.retagSuggestions.length === 0 || !onApplyRetagSuggestions) {
+    if (!activeResult || activeResult.retagSuggestions.length === 0 || isSaving) return;
+    setActionError(null);
+    if (onApplyRetagSuggestions) {
+      onApplyRetagSuggestions(activeResult.retagSuggestions);
+      setAppliedNotice(
+        t('appliedRetagNotice', { count: String(activeResult.retagSuggestions.length) }),
+      );
       return;
     }
-    onApplyRetagSuggestions(activeResult.retagSuggestions);
-    setAppliedNotice(
-      t('appliedRetagNotice', { count: String(activeResult.retagSuggestions.length) }),
-    );
+    setPendingConfirm('retag');
+  };
+
+  const handleConfirmBatchAssign = () => {
+    if (!activeResult || activeResult.retagSuggestions.length === 0 || isSaving) return;
+    setActionError(null);
+    batchAssignMutation.mutate(activeResult.retagSuggestions);
   };
 
   return (
@@ -289,9 +420,9 @@ export function ProjectBoqVyAdvisorCard({
           <Button
             type="button"
             size="sm"
-            variant={hasBudgetLines ? 'outline' : 'default'}
+            variant={effectiveHasBudgetLines ? 'outline' : 'default'}
             className="min-h-11 shrink-0 gap-1.5 px-3"
-            disabled={disabled || runAdvisor.isPending}
+            disabled={disabled || runAdvisor.isPending || isSaving}
             onClick={() => handleRun('starter')}
             data-testid="project-boq-vy-run-starter"
           >
@@ -302,9 +433,9 @@ export function ProjectBoqVyAdvisorCard({
           <Button
             type="button"
             size="sm"
-            variant={hasBudgetLines ? 'default' : 'outline'}
+            variant={effectiveHasBudgetLines ? 'default' : 'outline'}
             className="min-h-11 shrink-0 gap-1.5 px-3"
-            disabled={disabled || runAdvisor.isPending}
+            disabled={disabled || runAdvisor.isPending || isSaving}
             onClick={() => handleRun('variance_retag')}
             data-testid="project-boq-vy-run-variance"
           >
@@ -440,19 +571,62 @@ export function ProjectBoqVyAdvisorCard({
                 <h4 className="text-xs font-semibold text-muted-foreground">
                   {t('starterTableHeading', { count: String(activeResult.starterRows.length) })}
                 </h4>
-                {onApplyStarterRows && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="default"
-                    className="min-h-11 shrink-0 px-3"
-                    onClick={handleApplyStarter}
-                    data-testid="project-boq-vy-apply-starter"
-                  >
-                    {t('applyStarterBtn', { count: String(activeResult.starterRows.length) })}
-                  </Button>
-                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="default"
+                  className="min-h-11 shrink-0 px-3"
+                  disabled={disabled || isSaving}
+                  onClick={handleApplyStarter}
+                  data-testid="project-boq-vy-apply-starter"
+                >
+                  {t('applyStarterBtn', { count: String(activeResult.starterRows.length) })}
+                </Button>
               </div>
+              {pendingConfirm === 'starter' && (
+                <div
+                  role="region"
+                  aria-label={t('confirmStarterTitle', {
+                    count: String(activeResult.starterRows.length),
+                  })}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs"
+                  data-testid="project-boq-vy-confirm-starter"
+                >
+                  <span className="font-medium text-foreground">
+                    {t('confirmStarterTitle', {
+                      count: String(activeResult.starterRows.length),
+                    })}
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="default"
+                      className="min-h-11 px-3"
+                      disabled={isSaving}
+                      onClick={handleConfirmSaveStarter}
+                      data-testid="project-boq-vy-confirm-starter-btn"
+                    >
+                      {isSaving
+                        ? t('savingBtn')
+                        : t('confirmStarterBtn', {
+                            count: String(activeResult.starterRows.length),
+                          })}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="min-h-11 px-3"
+                      disabled={isSaving}
+                      onClick={() => setPendingConfirm(null)}
+                      data-testid="project-boq-vy-cancel-confirm"
+                    >
+                      {t('cancelConfirmBtn')}
+                    </Button>
+                  </div>
+                </div>
+              )}
               <div className="rounded-lg border border-border bg-background/80">
                 <Table
                   className="min-w-[640px] text-xs"
@@ -523,12 +697,13 @@ export function ProjectBoqVyAdvisorCard({
                     count: String(activeResult.retagSuggestions.length),
                   })}
                 </h4>
-                {onApplyRetagSuggestions && activeResult.retagSuggestions.length > 0 && (
+                {activeResult.retagSuggestions.length > 0 && (
                   <Button
                     type="button"
                     size="sm"
                     variant="default"
                     className="min-h-11 shrink-0 px-3"
+                    disabled={disabled || isSaving}
                     onClick={handleApplyRetag}
                     data-testid="project-boq-vy-apply-retag"
                   >
@@ -538,6 +713,58 @@ export function ProjectBoqVyAdvisorCard({
                   </Button>
                 )}
               </div>
+              {pendingConfirm === 'retag' && activeResult.retagSuggestions.length > 0 && (
+                <div
+                  role="region"
+                  aria-label={t('confirmRetagTitle', {
+                    count: String(activeResult.retagSuggestions.length),
+                    lines: String(
+                      new Set(activeResult.retagSuggestions.map((s) => s.suggestedBudgetLineId))
+                        .size,
+                    ),
+                  })}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs"
+                  data-testid="project-boq-vy-confirm-retag"
+                >
+                  <span className="font-medium text-foreground">
+                    {t('confirmRetagTitle', {
+                      count: String(activeResult.retagSuggestions.length),
+                      lines: String(
+                        new Set(activeResult.retagSuggestions.map((s) => s.suggestedBudgetLineId))
+                          .size,
+                      ),
+                    })}
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="default"
+                      className="min-h-11 px-3"
+                      disabled={isSaving}
+                      onClick={handleConfirmBatchAssign}
+                      data-testid="project-boq-vy-confirm-retag-btn"
+                    >
+                      {isSaving
+                        ? t('savingBtn')
+                        : t('confirmRetagBtn', {
+                            count: String(activeResult.retagSuggestions.length),
+                          })}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="min-h-11 px-3"
+                      disabled={isSaving}
+                      onClick={() => setPendingConfirm(null)}
+                      data-testid="project-boq-vy-cancel-confirm"
+                    >
+                      {t('cancelConfirmBtn')}
+                    </Button>
+                  </div>
+                </div>
+              )}
 
               {activeResult.retagSuggestions.length === 0 ? (
                 <p className="text-xs text-muted-foreground" data-testid="project-boq-vy-no-retag">

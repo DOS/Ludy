@@ -826,12 +826,16 @@ function buildDeterministicRetagSuggestions(args: {
           ? `Matches category ${best.line.category} and shared keywords with ${best.line.code}.`
           : best.categoryMatched
             ? `Matches BOQ category ${best.line.category} under ${best.line.code}.`
-            : `Matches descriptive keywords on BOQ line ${best.line.code}.`
+            : best.tokenMatches >= 1
+              ? `Matches descriptive keywords on BOQ line ${best.line.code}.`
+              : `Matches related BOQ category ${best.line.category} under ${best.line.code}.`
         : best.categoryMatched && best.tokenMatches >= 1
           ? `Khớp nhóm chi phí ${best.line.category} và từ khóa mô tả của hạng mục ${best.line.code}.`
           : best.categoryMatched
             ? `Khớp nhóm chi phí ${best.line.category} của hạng mục ${best.line.code}.`
-            : `Khớp từ khóa mô tả với hạng mục dự toán ${best.line.code}.`;
+            : best.tokenMatches >= 1
+              ? `Khớp từ khóa mô tả với hạng mục dự toán ${best.line.code}.`
+              : `Khớp nhóm chi phí liên quan ${best.line.category} của hạng mục ${best.line.code}.`;
 
     suggestions.push({
       itemKind: item.itemKind,
@@ -1004,7 +1008,22 @@ function buildDeterministicRecommendedActions(args: {
   }
 
   const unallocFlag = findFlag('UNALLOCATED_COST_POOL');
-  if (unallocFlag && retagCount > 0) {
+  if (unallocFlag && mode === 'starter') {
+    actions.push({
+      kind: 'retag_unallocated_costs',
+      priority: 'medium',
+      flagCode: 'UNALLOCATED_COST_POOL',
+      citedBudgetLineIds: [],
+      label:
+        locale === 'en'
+          ? 'Run variance & re-tag mode after saving BOQ'
+          : 'Chạy chế độ phân tích chênh lệch và gắn mã sau khi lưu BOQ',
+      rationale:
+        locale === 'en'
+          ? `${unallocFlag.count} unallocated cost items exist; switch to variance & re-tag mode to review batch assignment suggestions.`
+          : `Hiện có ${unallocFlag.count} khoản chi phí chưa gắn mã; chuyển sang chế độ phân tích chênh lệch để xem gợi ý gán hàng loạt.`,
+    });
+  } else if (unallocFlag && retagCount > 0) {
     actions.push({
       kind: 'retag_unallocated_costs',
       priority: 'high',
