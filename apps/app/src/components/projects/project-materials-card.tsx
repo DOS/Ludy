@@ -881,6 +881,8 @@ export function ProjectMaterialsCard({
               className="min-h-11 text-xs md:min-h-8"
               onClick={() => {
                 setIssueError(null);
+                issueMutation.reset();
+                linkMoveMutation.reset();
                 setEditingTarget(null);
                 setReturnTarget(null);
                 setIssueOpen((prev) => !prev);
@@ -1857,6 +1859,7 @@ export function ProjectMaterialsCard({
                             setIssueOpen(false);
                             setEditingTarget(null);
                             setReturnError(null);
+                            returnMutation.reset();
                             returnIdempotencyRef.current.rotate();
                             setReturnTarget(item);
                             setReturnDraft({
@@ -1882,6 +1885,7 @@ export function ProjectMaterialsCard({
                             setIssueOpen(false);
                             setReturnTarget(null);
                             setEditError(null);
+                            updateManualMutation.reset();
                             editIdempotencyRef.current.rotate();
                             setEditingTarget(item);
                             setEditDraft({

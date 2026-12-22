@@ -795,7 +795,12 @@ export const projectMaterialFinanceCatalog = defineQuery({
           }
         }
       } catch (err) {
-        if (!(err instanceof DomainError && (err.status === 403 || err.status === 404))) {
+        if (
+          !(
+            err instanceof DomainError &&
+            (err.status === 403 || err.status === 404 || err.code === 'STOCK_WAREHOUSE_ENTITY_MISMATCH')
+          )
+        ) {
           throw err;
         }
       }
@@ -1325,6 +1330,22 @@ export const projectMaterialUpdateManual = defineCommand({
         ? sliceUtf16Safe(input.unit.trim(), PROJECT_MATERIAL_UNIT_MAX)
         : existing.unit;
     const nextIssuedOn = input.issuedOn ?? toDateString(existing.issued_on);
+    if (input.issuedOn !== undefined && returnedDec.greaterThan(ZERO)) {
+      const { rows: minReturnRows } = await sql<{ earliest_returned_on: string | null }>`
+        SELECT MIN(pmr.returned_on)::text AS earliest_returned_on
+        FROM ludy_projects.project_material_return pmr
+        WHERE pmr.org_id = ${ctx.orgId}::uuid
+          AND pmr.project_id = ${project.id}::uuid
+          AND pmr.issue_id = ${existing.id}::uuid`.execute(ctx.trx);
+      const earliestReturnedOn = minReturnRows[0]?.earliest_returned_on ?? null;
+      if (earliestReturnedOn !== null && nextIssuedOn > earliestReturnedOn) {
+        throw new DomainError(
+          'PROJECT_MATERIAL_ISSUE_DATE_AFTER_RETURN',
+          422,
+          'Ngày xuất vật tư không thể sau ngày hoàn nhập đã ghi nhận',
+        );
+      }
+    }
     const nextNote = input.note !== undefined ? normalizeOptionalText(input.note) ?? null : existing.note;
 
     await ctx.trx
@@ -1501,7 +1522,12 @@ export const projectMaterialReturn = defineCommand({
           origMove = origMovesRes.value.find((m) => m.id === existing.finance_stock_move_id);
         }
       } catch (err) {
-        if (!(err instanceof DomainError && (err.status === 403 || err.status === 404))) {
+        if (
+          !(
+            err instanceof DomainError &&
+            (err.status === 403 || err.status === 404 || err.code === 'STOCK_WAREHOUSE_ENTITY_MISMATCH')
+          )
+        ) {
           throw err;
         }
       }
