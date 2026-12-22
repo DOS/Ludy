@@ -33,10 +33,10 @@ Public repository rule: NEVER commit real `ClientID`, `ClientSecret`, `Authoriza
 
 All four blocking prerequisites below must be verified before enabling `SIGN_LIVE_CA_ENABLED=true`:
 
-1. **[CHECK] Legal sign-off (#62) and kernel boot-refusal removal:**
+1. **[CHECK] Legal sign-off (#62), kernel boot-refusal removal, and compose env passthrough:**
    - Confirm issue #62 legal review is signed off and recorded.
    - Confirm the `#62` unlock PR has removed the hard startup refusal on `SIGN_LIVE_CA_ENABLED=true` in `apps/kernel/src/config.ts` (before that PR lands, setting `SIGN_LIVE_CA_ENABLED=true` intentionally throws at kernel startup so live CA cannot be turned on prematurely).
-   - Confirm the target environment has `SIGN_LIVE_CA_ENABLED=true` configured on both `api` and `worker` services, and the credential broker is available (`liveCaEnabled: true` and `brokerAvailable: true` in `sign.ca.settings`).
+   - Confirm the `#62` / `#11585` unlock PR passes `SIGN_LIVE_CA_ENABLED: ${SIGN_LIVE_CA_ENABLED:-false}` through the deployment compose/environment manifests (`docker-compose*.yml` and `tools/deploy/**`) to both `api` and `worker` services (compose files list environment variables explicitly rather than using `env_file`).
    - While `#62` is unapproved / gate closed, Ludy returns `422 SIGN_LIVE_CA_GATED` (`Live public CA providers require legal sign-off (#62) before activation`).
 2. **[CHECK] Worker live MISA adapter, egress, and 2FA OTP boundary (#11585):**
    - Confirm `#11585` is merged and deployed on the target environment with all three wiring pieces:
@@ -57,6 +57,11 @@ All four blocking prerequisites below must be verified before enabling `SIGN_LIV
    ```
 
    Verify `/readyz` returns `{"ready":true}` and `/api/config` includes `"sign"` in `"modules"`.
+
+### Enable `SIGN_LIVE_CA_ENABLED` and redeploy
+
+5. **[OPERATOR]** After prerequisites 1-4 pass and the owner approves in the PO chat, set `SIGN_LIVE_CA_ENABLED=true` in the target deployment environment and restart/redeploy both `api` and `worker`.
+6. **[CHECK]** Confirm `sign.ca.settings` now reports `liveCaEnabled: true` and `brokerAvailable: true` (the `#62` legal-gate banner is gone and the broker-missing banner is not shown).
 
 ---
 
@@ -121,7 +126,7 @@ CA PAdES digital signing is triggered by a workspace `owner`/`admin` from the **
 1. **[OWNER]** In `<APP_URL>/<org-slug>/sign/envelopes`, create a non-production test envelope using a 1-page sample PDF (zero real customer data).
 2. **[OWNER]** Add a single test signer (your own email), place one signature field, and send the envelope.
 3. **[OWNER]** Open the signing link (`/-/sign#<token>`) and complete the signer ceremony so the envelope transitions to **`completed`** with its base sealed PDF.
-4. **[OWNER]** Return to the envelope detail page (`<APP_URL>/<org-slug>/sign/envelopes/<envelopeId>`) as `owner`/`admin`, select the active `misa_wesign` connection if needed, and click **Apply CA PAdES digital signature** (`sign-apply-pades-btn`).
+4. **[OWNER]** Return to the envelope detail page (`<APP_URL>/<org-slug>/sign/envelopes/<envelopeId>`) as `owner`/`admin`. Note that the envelope page automatically targets the first active non-sandbox CA connection (there is no per-envelope CA selector), so disable any other active live CA connections (VNPT/Viettel) first and confirm the **Apply CA PAdES digital signature** button (`sign-apply-pades-btn`) names MISA before clicking it.
 5. **[OWNER]** Approve the remote signing push notification on the MISA eSign mobile app when prompted.
 6. **[CHECK]** Verify all of the following:
    - The CA signing request status (`sign-ca-request-status`) transitions from `pending` to **`signed`**.

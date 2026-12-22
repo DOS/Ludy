@@ -266,7 +266,7 @@ describe('Wave 38E (Slice 111) Wave 37 real-world QA & 375px mobile polish (#118
       requireEmailOtp: false,
       otpVerified: false,
       verifiedEmail: null,
-      pageCount: 2,
+      pageCount: 1,
       fieldCount: 4,
       intakeSchema,
     };
