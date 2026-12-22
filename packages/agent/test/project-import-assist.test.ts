@@ -246,7 +246,22 @@ describe('Project Import Cleanup & Smart Mapping Assistant (@Vy, #11628)', () =>
           ['2026-11-01', '2026-11-10', 'Launch beta', 'Lan', 'lan@acme.test', '2026-12-20', 'Sprint 1', 'EPIC-1', '80%', 'Minh'],
           ['2026-11-02', '2026-11-12', 'Ship docs', 'Minh', 'minh@acme.test', '2026-12-25', 'Sprint 2', 'EPIC-2', '90%', 'Lan'],
         ],
-        distinctStatuses: ['Not done', 'Chưa hoàn thành', 'Incomplete', 'Đã nghiệm thu'],
+        distinctStatuses: [
+          'Not done',
+          'Chưa hoàn thành',
+          'Incomplete',
+          'Đã nghiệm thu',
+          'TRUE',
+          'Yes',
+          'Kết thúc',
+          'Đóng',
+          'Waiting',
+          'Đang chờ',
+          'Cần hoàn thành',
+          'To be done',
+          'Sắp hoàn thành',
+          'Almost done',
+        ],
         duplicateCount: 0,
         overdueCount: 0,
       }),
@@ -267,6 +282,16 @@ describe('Project Import Cleanup & Smart Mapping Assistant (@Vy, #11628)', () =>
     expect(statusMap['Chưa hoàn thành']).toBe('todo');
     expect(statusMap['Incomplete']).toBe('todo');
     expect(statusMap['Đã nghiệm thu']).toBe('done');
+    expect(statusMap['TRUE']).toBe('done');
+    expect(statusMap['Yes']).toBe('done');
+    expect(statusMap['Kết thúc']).toBe('done');
+    expect(statusMap['Đóng']).toBe('done');
+    expect(statusMap['Waiting']).toBe('in_progress');
+    expect(statusMap['Đang chờ']).toBe('in_progress');
+    expect(statusMap['Cần hoàn thành']).toBe('todo');
+    expect(statusMap['To be done']).toBe('todo');
+    expect(statusMap['Sắp hoàn thành']).toBe('in_progress');
+    expect(statusMap['Almost done']).toBe('in_progress');
 
     const viSample = buildDeterministicProjectImportAssist(
       makeInput({

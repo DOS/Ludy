@@ -406,6 +406,12 @@ const STATUS_NEGATED_RE =
 const STATUS_COMPLETED_REVIEW_RE =
   /^da\s+(?:nghiem thu|review|kiem tra|duyet)\b|\b(?:nghiem thu|review|kiem tra)\s+(?:xong|hoan thanh|hoan tat)\b/;
 
+const STATUS_PARTIAL_IN_PROGRESS_RE =
+  /^(?:dang|sap|partially|almost|nearly)\b|\b(?:partially completed|almost done)\b/;
+
+const STATUS_PROSPECTIVE_TODO_RE =
+  /^(?:can|cho|se|to be|pending|planned|scheduled)\b|\b(?:to be|can)\s+(?:hoan thanh|xong|done|completed|complete|finished)\b/;
+
 interface AliasRule<T extends string> {
   value: T;
   exact: readonly string[];
@@ -608,6 +614,7 @@ const STATUS_ALIAS_RULES: readonly AliasRule<ProjectImportStatusAgent>[] = [
     exact: [
       'in review',
       'review',
+      'reviewing',
       'qa',
       'testing',
       'test',
@@ -615,6 +622,7 @@ const STATUS_ALIAS_RULES: readonly AliasRule<ProjectImportStatusAgent>[] = [
       'verification',
       'approval',
       'pending review',
+      'pending approval',
       'client review',
       'feedback',
       'awaiting approval',
@@ -625,10 +633,39 @@ const STATUS_ALIAS_RULES: readonly AliasRule<ProjectImportStatusAgent>[] = [
       'cho khach duyet',
       'cho phan hoi',
       'kiem tra',
+      'nghiem thu',
       'nghiem thu thu',
       'cho nghiem thu',
     ],
-    contains: ['khach duyet', 'cho duyet', 'doi duyet', 'review', 'kiem tra', 'qa', 'approval'],
+    contains: ['khach duyet', 'cho duyet', 'doi duyet', 'review', 'kiem tra', 'nghiem thu', 'qa', 'approval'],
+  },
+  {
+    value: 'in_progress',
+    exact: [
+      'in progress',
+      'doing',
+      'working',
+      'active',
+      'wip',
+      'started',
+      'ongoing',
+      'waiting',
+      'blocked',
+      'on hold',
+      'dang lam',
+      'dang thuc hien',
+      'dang trien khai',
+      'dang xu ly',
+      'dang chay',
+      'dang tien hanh',
+      'dang lam do',
+      'dang cho',
+      'trien khai',
+      'do dang',
+      'tam dung',
+      'dang xu li',
+    ],
+    contains: ['dang lam', 'dang thuc hien', 'dang trien khai', 'dang xu ly', 'in progress', 'doing', 'wip'],
   },
   {
     value: 'done',
@@ -641,42 +678,21 @@ const STATUS_ALIAS_RULES: readonly AliasRule<ProjectImportStatusAgent>[] = [
       'shipped',
       'resolved',
       'approved',
+      'true',
+      'yes',
       'xong',
       'da xong',
       'hoan thanh',
+      'da hoan thanh',
       'hoan tat',
       'da dong',
-      'nghiem thu',
+      'ket thuc',
+      'dong',
       'ban giao',
       'da duyet',
       'da chot',
     ],
-    contains: ['hoan thanh', 'hoan tat', 'da xong', 'complete', 'done', 'closed', 'ban giao'],
-  },
-  {
-    value: 'in_progress',
-    exact: [
-      'in progress',
-      'doing',
-      'working',
-      'active',
-      'wip',
-      'started',
-      'ongoing',
-      'blocked',
-      'on hold',
-      'dang lam',
-      'dang thuc hien',
-      'dang trien khai',
-      'dang xu ly',
-      'dang chay',
-      'dang tien hanh',
-      'dang lam do',
-      'do dang',
-      'tam dung',
-      'dang xu li',
-    ],
-    contains: ['dang lam', 'dang thuc hien', 'dang trien khai', 'dang xu ly', 'in progress', 'doing', 'wip'],
+    contains: ['hoan thanh', 'hoan tat', 'da xong', 'da dong', 'da duyet', 'complete', 'completed', 'done', 'finished', 'closed', 'ban giao'],
   },
   {
     value: 'todo',
@@ -691,6 +707,8 @@ const STATUS_ALIAS_RULES: readonly AliasRule<ProjectImportStatusAgent>[] = [
       'queued',
       'ready',
       'icebox',
+      'false',
+      'no',
       'can lam',
       'chua lam',
       'moi',
@@ -893,13 +911,19 @@ export function buildDeterministicProjectImportAssist(
     let confidence: ProjectImportConfidenceAgent = 'low';
     let via: 'exact' | 'contains' | 'default' = 'default';
 
-    // Guard negated forms (e.g. "Chưa hoàn thành", "Not done", "Incomplete") -> 'todo'.
+    // Match inferImportTaskStatus precedence:
+    // 1. Negated forms ("Chưa hoàn thành", "Not done", "Incomplete") -> 'todo'.
+    // 2. Completed review/acceptance ("Đã nghiệm thu", "Đã review xong") -> 'done'.
+    // 3. Exact alias matches (in_review -> in_progress -> done -> todo).
+    // 4. Review contains-match ("Đợi khách duyệt", "Client review") -> 'in_review'.
+    // 5. Partial/near-done & in-progress guards ("Sắp hoàn thành", "Almost done", "Đang ...") -> 'in_progress'.
+    // 6. Prospective/future completion wording ("Cần hoàn thành", "To be done", "Pending") -> 'todo'.
+    // 7. Remaining whole-phrase contains rules (done -> todo).
     if (STATUS_NEGATED_RE.test(folded)) {
       targetStatus = 'todo';
       confidence = 'high';
       via = 'exact';
     } else if (STATUS_COMPLETED_REVIEW_RE.test(folded)) {
-      // Completed review/acceptance phrases ("Đã nghiệm thu", "Đã review xong") -> 'done'.
       targetStatus = 'done';
       confidence = 'high';
       via = 'exact';
@@ -914,12 +938,31 @@ export function buildDeterministicProjectImportAssist(
       }
 
       if (via === 'default') {
-        for (const rule of STATUS_ALIAS_RULES) {
-          if (rule.contains.some((kw) => containsWholePhrase(folded, kw))) {
-            targetStatus = rule.value;
-            confidence = 'medium';
-            via = 'contains';
-            break;
+        const reviewRule = STATUS_ALIAS_RULES[0]!;
+        const progressRule = STATUS_ALIAS_RULES[1]!;
+        if (reviewRule.contains.some((kw) => containsWholePhrase(folded, kw))) {
+          targetStatus = 'in_review';
+          confidence = 'medium';
+          via = 'contains';
+        } else if (
+          STATUS_PARTIAL_IN_PROGRESS_RE.test(folded) ||
+          progressRule.contains.some((kw) => containsWholePhrase(folded, kw))
+        ) {
+          targetStatus = 'in_progress';
+          confidence = 'medium';
+          via = 'contains';
+        } else if (STATUS_PROSPECTIVE_TODO_RE.test(folded)) {
+          targetStatus = 'todo';
+          confidence = 'medium';
+          via = 'contains';
+        } else {
+          for (const rule of STATUS_ALIAS_RULES.slice(2)) {
+            if (rule.contains.some((kw) => containsWholePhrase(folded, kw))) {
+              targetStatus = rule.value;
+              confidence = 'medium';
+              via = 'contains';
+              break;
+            }
           }
         }
       }

@@ -105,6 +105,12 @@ vi.mock('../src/lib/api.ts', async () => {
             };
           };
         }
+        if (prop === 'mutationOptions') {
+          return (opts: Record<string, unknown> = {}) => ({
+            ...opts,
+            mutationFn: async () => ({}),
+          });
+        }
         if (prop === 'queryKey' || prop === 'key') {
           return (opts?: { input?: unknown }) => (opts?.input === undefined ? path : [...path, opts.input]);
         }
@@ -126,6 +132,7 @@ vi.mock('../src/lib/api.ts', async () => {
     },
     queryClient: state.client,
     errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
+    getCurrentOrg: () => 'org-a',
   };
 });
 
@@ -430,5 +437,42 @@ describe('ProjectImportDialog & browser .xlsx reader (#11625)', () => {
       doneBtn!.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
     });
     expect(onImported).toHaveBeenCalledTimes(1);
+  });
+
+  it('mounts default ProjectImportVyAssistCard in Step 2 without step2AssistSlot and without auto-spend', async () => {
+    const body = domHarness.installScopedDom();
+    const host = new FakeDomNode(1, 'div');
+    body.appendChild(host);
+    activeRoot = createRoot(host as unknown as Element);
+
+    await act(async () => {
+      activeRoot!.render(
+        <QueryClientProvider client={state.client}>
+          <I18nProvider>
+            <ProjectImportDialog open={true} onOpenChange={() => undefined} mode="new" />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    const pasteArea = findByTestId(host, 'project-import-paste-input');
+    expect(pasteArea).not.toBeNull();
+    await act(async () => {
+      setFakeInputValue(pasteArea!, 'Đầu việc\tTiến độ\nThiết kế UI\tĐang làm');
+    });
+    await flush();
+
+    await act(async () => {
+      findByTestId(host, 'project-import-parse-paste')!.dispatchEvent({
+        type: 'click',
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await flush();
+
+    expect(findByTestId(host, 'project-import-vy-assist-card')).not.toBeNull();
+    expect(findByTestId(host, 'project-import-vy-assist-run')).not.toBeNull();
   });
 });

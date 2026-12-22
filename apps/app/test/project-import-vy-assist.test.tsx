@@ -434,7 +434,7 @@ describe('ProjectImportVyAssistCard UI & i18n (#11628)', () => {
     });
   });
 
-  it('omits low-confidence ignore suggestions and preserves existing manual title mapping on Apply', async () => {
+  it('omits low-confidence ignore columns and low-confidence fallback statuses so manual mappings survive Apply', async () => {
     const body = domHarness.installScopedDom();
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
@@ -449,7 +449,10 @@ describe('ProjectImportVyAssistCard UI & i18n (#11628)', () => {
         { header: 'Col 2', field: 'ignore', confidence: 'medium', reason: 'Internal code.' },
         { header: 'Col 3', field: 'priority', confidence: 'high', reason: 'Priority column.' },
       ],
-      statusMappings: [],
+      statusMappings: [
+        { rawStatus: 'Archived', targetStatus: 'todo', confidence: 'low', reason: 'Unknown status.' },
+        { rawStatus: 'Đang làm', targetStatus: 'in_progress', confidence: 'high', reason: 'In progress.' },
+      ],
       source: 'deterministic',
       aiState: 'off',
       fallbackReason: 'off',
@@ -463,11 +466,11 @@ describe('ProjectImportVyAssistCard UI & i18n (#11628)', () => {
               format="csv"
               headers={['Col 1', 'Col 2', 'Col 3']}
               sampleRows={[]}
-              distinctStatuses={[]}
+              distinctStatuses={['Archived', 'Đang làm']}
               duplicateCount={0}
               overdueCount={0}
               columnMapping={{ 'Col 1': 'description', 'Col 2': 'title', 'Col 3': '' }}
-              statusMapping={{}}
+              statusMapping={{ Archived: 'done', 'Đang làm': 'todo' }}
               onApplyMapping={(patch) => patches.push(patch)}
               initialResult={fallbackWithUnmatched}
             />
@@ -485,7 +488,12 @@ describe('ProjectImportVyAssistCard UI & i18n (#11628)', () => {
       });
     });
 
-    expect(patches).toEqual([{ columnMapping: { 'Col 3': 'priority' } }]);
+    expect(patches).toEqual([
+      {
+        columnMapping: { 'Col 3': 'priority' },
+        statusMapping: { 'Đang làm': 'in_progress' },
+      },
+    ]);
 
     await act(async () => {
       root.unmount();

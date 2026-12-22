@@ -278,20 +278,6 @@ export function ProjectImportVyAssistCard({
   const [actionError, setActionError] = useState<string | null>(null);
   const [applied, setApplied] = useState(false);
 
-  const resetMutationRef = useRef(runAssist.reset);
-  resetMutationRef.current = runAssist.reset;
-
-  useEffect(() => {
-    if (prevSessionRef.current !== sessionSignature) {
-      prevSessionRef.current = sessionSignature;
-      requestSeqRef.current += 1;
-      resetMutationRef.current();
-      setResult(null);
-      setActionError(null);
-      setApplied(false);
-    }
-  }, [sessionSignature]);
-
   const runAssist = useMutation(
     orpc.projects.importAssist.vySuggest.mutationOptions({
       onMutate: () => {
@@ -339,6 +325,20 @@ export function ProjectImportVyAssistCard({
     }),
   );
 
+  const resetMutationRef = useRef(runAssist.reset);
+  resetMutationRef.current = runAssist.reset;
+
+  useEffect(() => {
+    if (prevSessionRef.current !== sessionSignature) {
+      prevSessionRef.current = sessionSignature;
+      requestSeqRef.current += 1;
+      resetMutationRef.current();
+      setResult(null);
+      setActionError(null);
+      setApplied(false);
+    }
+  }, [sessionSignature]);
+
   const sanitized = useMemo(
     () => sanitizeImportSamplesForVy({ headers, sampleRows, distinctStatuses }),
     [headers, sampleRows, distinctStatuses],
@@ -384,9 +384,12 @@ export function ProjectImportVyAssistCard({
 
     const nextStatusMapping: Record<string, ProjectImportAssistStatus> = {};
     for (const item of result.statusMappings) {
-      if (allowedStatusKeySet.has(item.rawStatus) && ALLOWED_STATUS_SET.has(item.targetStatus)) {
-        nextStatusMapping[item.rawStatus] = item.targetStatus;
+      if (!allowedStatusKeySet.has(item.rawStatus) || !ALLOWED_STATUS_SET.has(item.targetStatus)) {
+        continue;
       }
+      // Do not overwrite an existing manual/inferred status mapping with a low-confidence fallback.
+      if (item.confidence === 'low' && Boolean(statusMapping[item.rawStatus])) continue;
+      nextStatusMapping[item.rawStatus] = item.targetStatus;
     }
 
     onApplyMapping({
