@@ -24,7 +24,7 @@ import {
   type BlobStore,
   type UserActor,
 } from '@ludy/kernel-runtime';
-import { signCommands, signQueries } from '@ludy/mod-sign';
+import { signCommands, signQueries, type SignSealConfigSystemRecord } from '@ludy/mod-sign';
 import { AVAILABLE_MODULES } from '../src/config.ts';
 import { orgPurgeCommand } from '../src/org-purge.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
@@ -139,7 +139,13 @@ describe.skipIf(!ADMIN)('ludy_sign.org_seal_config DB integration (#11286)', () 
     }
   }
 
-  async function seedOrg(): Promise<{ orgId: string; ownerId: string; memberId: string }> {
+  async function seedOrg(): Promise<{
+    orgId: string;
+    ownerId: string;
+    adminId: string;
+    memberId: string;
+    viewerId: string;
+  }> {
     const orgId = randomUUID();
     const tag = orgId.slice(0, 8);
     return admin(async (c) => {
@@ -154,12 +160,28 @@ describe.skipIf(!ADMIN)('ludy_sign.org_seal_config DB integration (#11286)', () 
             [`owner-${tag}`, `owner-${tag}@example.com`],
           )
         ).rows[0]!.id;
+        const adminId = (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.user_account (issuer, subject, email)
+             VALUES ('seal-test', $1, $2)
+             RETURNING id`,
+            [`admin-${tag}`, `admin-${tag}@example.com`],
+          )
+        ).rows[0]!.id;
         const memberId = (
           await c.query<{ id: string }>(
             `INSERT INTO ludy_kernel.user_account (issuer, subject, email)
              VALUES ('seal-test', $1, $2)
              RETURNING id`,
             [`member-${tag}`, `member-${tag}@example.com`],
+          )
+        ).rows[0]!.id;
+        const viewerId = (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.user_account (issuer, subject, email)
+             VALUES ('seal-test', $1, $2)
+             RETURNING id`,
+            [`viewer-${tag}`, `viewer-${tag}@example.com`],
           )
         ).rows[0]!.id;
         await c.query(
@@ -169,11 +191,14 @@ describe.skipIf(!ADMIN)('ludy_sign.org_seal_config DB integration (#11286)', () 
         );
         await c.query(
           `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
-           VALUES ($1::uuid, $2::uuid, 'owner'), ($1::uuid, $3::uuid, 'member')`,
-          [orgId, ownerId, memberId],
+           VALUES ($1::uuid, $2::uuid, 'owner'),
+                  ($1::uuid, $3::uuid, 'admin'),
+                  ($1::uuid, $4::uuid, 'member'),
+                  ($1::uuid, $5::uuid, 'viewer')`,
+          [orgId, ownerId, adminId, memberId, viewerId],
         );
         await c.query('COMMIT');
-        return { orgId, ownerId, memberId };
+        return { orgId, ownerId, adminId, memberId, viewerId };
       } catch (err) {
         await c.query('ROLLBACK');
         throw err;
@@ -388,5 +413,139 @@ describe.skipIf(!ADMIN)('ludy_sign.org_seal_config DB integration (#11286)', () 
       (await c.query('SELECT id FROM ludy_sign.org_seal_config WHERE org_id = $1::uuid', [orgId])).rows,
     );
     expect(leftRows).toEqual([]);
+  });
+
+  it('allows owner/admin on ludy_app to read sign.seal_config.admin_sealed_get while blocking non-admins, agents, system, ludy_app system_get, and cross-tenant callers (#11622)', async () => {
+    const orgA = await seedOrg();
+    const orgB = await seedOrg();
+    const vault = new CredentialVault([parseVaultKey(generateVaultKey())]);
+    const ownerA: UserActor = {
+      type: 'user',
+      userId: orgA.ownerId,
+      sessionId: randomUUID(),
+      aal: 'aal2',
+      mfaAt: Math.floor(Date.now() / 1000),
+    };
+    const adminA: UserActor = {
+      type: 'user',
+      userId: orgA.adminId,
+      sessionId: randomUUID(),
+      aal: 'aal1',
+    };
+    const memberA: UserActor = {
+      type: 'user',
+      userId: orgA.memberId,
+      sessionId: randomUUID(),
+      aal: 'aal1',
+    };
+    const viewerA: UserActor = {
+      type: 'user',
+      userId: orgA.viewerId,
+      sessionId: randomUUID(),
+      aal: 'aal1',
+    };
+    const ownerB: UserActor = {
+      type: 'user',
+      userId: orgB.ownerId,
+      sessionId: randomUUID(),
+      aal: 'aal1',
+    };
+
+    const sealed = sealOrgSealCredential(
+      vault,
+      orgA.orgId,
+      'csc',
+      { mode: 'csc', cscApiSecret: 'split-role-secret-9999' },
+      '9999',
+    );
+    const futureExpiry = new Date(Date.now() + 30 * 86_400_000).toISOString();
+
+    await runtime.execute<SignSealConfigView>(
+      'sign.seal_config.upsert',
+      {
+        mode: 'csc',
+        enabled: true,
+        label: 'Split Role Seal',
+        cscBaseUrl: 'https://cs-try.ssl.com',
+        cscCredentialId: 'cred-split-1',
+        credentialKeyId: sealed.keyId,
+        credentialEnvelopeBase64: sealed.envelopeBase64,
+        credentialHint: sealed.hint,
+        certValidUntil: futureExpiry,
+      },
+      { actor: ownerA, orgId: orgA.orgId },
+    );
+
+    // 1. owner and admin succeed on ludy_app runtime and receive the sealed record.
+    const ownerSealed = await runtime.query<SignSealConfigSystemRecord | null>(
+      'sign.seal_config.admin_sealed_get',
+      {},
+      { actor: ownerA, orgId: orgA.orgId },
+    );
+    expect(ownerSealed).not.toBeNull();
+    expect(ownerSealed?.mode).toBe('csc');
+    expect(ownerSealed?.cscBaseUrl).toBe('https://cs-try.ssl.com');
+    expect(ownerSealed?.credentialKeyId).toBe(sealed.keyId);
+    expect(ownerSealed?.credentialEnvelopeBase64).toBe(sealed.envelopeBase64);
+
+    const adminSealed = await runtime.query<SignSealConfigSystemRecord | null>(
+      'sign.seal_config.admin_sealed_get',
+      {},
+      { actor: adminA, orgId: orgA.orgId },
+    );
+    expect(adminSealed?.credentialKeyId).toBe(sealed.keyId);
+    expect(adminSealed?.credentialEnvelopeBase64).toBe(sealed.envelopeBase64);
+
+    // 2. member, viewer, agent, and system actors are rejected with 403 FORBIDDEN on sign.seal_config.admin_sealed_get.
+    await expect(
+      runtime.query('sign.seal_config.admin_sealed_get', {}, { actor: memberA, orgId: orgA.orgId }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    await expect(
+      runtime.query('sign.seal_config.admin_sealed_get', {}, { actor: viewerA, orgId: orgA.orgId }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    const agentActor = { type: 'agent' as const, agentId: randomUUID(), runId: randomUUID() };
+    await expect(
+      runtime.query('sign.seal_config.admin_sealed_get', {}, { actor: agentActor, orgId: orgA.orgId }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    const systemActor = { type: 'system' as const, component: 'sign.seal_config.test' };
+    await expect(
+      runtime.query('sign.seal_config.admin_sealed_get', {}, { actor: systemActor, orgId: orgA.orgId }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    await expect(
+      workerRuntime.query('sign.seal_config.admin_sealed_get', {}, { actor: systemActor, orgId: orgA.orgId }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    // 3. ludy_app calling sign.seal_config.system_get remains forbidden; ludy_worker system_get still works.
+    await expect(
+      runtime.query('sign.seal_config.system_get', {}, { actor: systemActor, orgId: orgA.orgId }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    await expect(
+      runtime.query('sign.seal_config.system_get', {}, { actor: ownerA, orgId: orgA.orgId }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    const workerSealed = await workerRuntime.query<SignSealConfigSystemRecord | null>(
+      'sign.seal_config.system_get',
+      {},
+      { actor: systemActor, orgId: orgA.orgId },
+    );
+    expect(workerSealed?.credentialKeyId).toBe(sealed.keyId);
+    expect(workerSealed?.credentialEnvelopeBase64).toBe(sealed.envelopeBase64);
+
+    // 4. Cross-tenant isolation: org B owner cannot read org A's sealed config and sees null in org B.
+    await expect(
+      runtime.query('sign.seal_config.admin_sealed_get', {}, { actor: ownerB, orgId: orgA.orgId }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    const orgBSealed = await runtime.query<SignSealConfigSystemRecord | null>(
+      'sign.seal_config.admin_sealed_get',
+      {},
+      { actor: ownerB, orgId: orgB.orgId },
+    );
+    expect(orgBSealed).toBeNull();
   });
 });
