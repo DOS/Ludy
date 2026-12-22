@@ -430,15 +430,20 @@ async function resolvePriorMoveUnitCostsInternal(
       for (const [itemId, refMoveIds] of group.items) {
         const snap = closedAtOrig.snapshots.get(itemId);
         if (!snap) continue;
-        // Derive full-precision unit cost from the closed snapshot pool when non-empty so large
-        // repeating-decimal cross-period returns lose 0 minor units; fall back to stored unit_cost for zero-pool months.
+        // Derive full-precision unit cost from the closed snapshot pool when it matches the stored
+        // 6-decimal `unit_cost` (preserving exact repeating-decimal precision on standard weighted-average
+        // months while honoring `snap.unit_cost` when the closed month included linked returns in Case 1).
         const poolQty = money(snap.opening_quantity).plus(money(snap.in_quantity));
-        let unitCost: string | null = null;
+        let unitCost: string | null = snap.unit_cost !== null ? plain(snap.unit_cost) : null;
         if (poolQty.greaterThan(0)) {
-          const text = money(snap.opening_value).plus(money(snap.in_value)).dividedBy(poolQty).toFixed();
-          unitCost = text === '-0' ? '0' : text;
-        } else if (snap.unit_cost !== null) {
-          unitCost = plain(snap.unit_cost);
+          const recomputed = money(snap.opening_value).plus(money(snap.in_value)).dividedBy(poolQty);
+          if (
+            snap.unit_cost === null ||
+            recomputed.toDecimalPlaces(6).equals(money(snap.unit_cost).toDecimalPlaces(6))
+          ) {
+            const text = recomputed.toFixed();
+            unitCost = text === '-0' ? '0' : text;
+          }
         }
         if (unitCost !== null) {
           for (const refMoveId of refMoveIds) setCost(itemId, refMoveId, unitCost);

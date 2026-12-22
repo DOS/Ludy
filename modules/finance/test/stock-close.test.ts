@@ -344,6 +344,55 @@ describe('the cost of a closed month', () => {
         closingQuantity: buyQty,
         closingValue: buyVal,
       });
+
+      // Issuing all remaining purchased stock closes cleanly to exact 0 quantity and 0 value (no stranded value).
+      const exhaustedPurchase = closeMonth(
+        [
+          item(
+            'A',
+            [
+              { id: 'm2-ret-4', date: '2026-11-05', quantity: '4', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-100' },
+              { id: 'm2-cnt-4', date: '2026-11-10', quantity: '-4', value: '-400', sourceType: 'count' },
+              { id: 'm2-buy', date: '2026-11-20', quantity: buyQty, value: buyVal },
+              { id: 'm2-out', date: '2026-11-25', quantity: `-${buyQty}`, value: null },
+            ],
+            { opening: { quantity: '0', value: '0' }, priorMoveUnitCosts: new Map([['m1-100', '100']]) },
+          ),
+        ],
+        '2026-11',
+        'monthly_weighted_average',
+      );
+      expect(exhaustedPurchase.unpriced).toEqual([]);
+      expect(exhaustedPurchase.items[0]).toMatchObject({
+        closingQuantity: '0',
+        closingValue: '0',
+        unitCost: '200',
+      });
     }
+
+    // Opening 10 @ 100 + linked return 5 @ 10 + count -5 / -500 + issue all 10 closes at exact 0 value (never negative).
+    const exhaustedMixed = closeMonth(
+      [
+        item(
+          'A',
+          [
+            { id: 'm2-ret-5', date: '2026-11-05', quantity: '5', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-10' },
+            { id: 'm2-cnt-5', date: '2026-11-10', quantity: '-5', value: '-500', sourceType: 'count' },
+            { id: 'm2-out-10', date: '2026-11-20', quantity: '-10', value: null },
+          ],
+          { opening: { quantity: '10', value: '1000' }, priorMoveUnitCosts: new Map([['m1-10', '10']]) },
+        ),
+      ],
+      '2026-11',
+      'monthly_weighted_average',
+    );
+    expect(exhaustedMixed.unpriced).toEqual([]);
+    expect(exhaustedMixed.items[0]).toMatchObject({
+      outQuantity: '5',
+      outValue: '500',
+      closingQuantity: '0',
+      closingValue: '0',
+      unitCost: '55',
+    });
   });
 });

@@ -430,6 +430,55 @@ suite('stock costing methods (#7039)', () => {
       bookQuantity: '9',
       averageCost: '10000',
     });
+
+    // Return in Month 3 against a closed Month 2 weighted-average period that had both a count shortage
+    // and a linked prior-period return honors Month 2's stored snap.unit_cost (55), not opening+in/pool (100).
+    const oCase1 = await org();
+    const c1Item = await makeItem(oCase1, 'WAVG-CASE1');
+    // Month 1 (2026-01): 5 @ 10 -> issue 5 (m1Out @ 10), plus 10 @ 100 remaining at end of Month 1.
+    // Wait: use 2026-01 for cheap issue (5 @ 10, issue 5) + 2026-02 with purchase (10 @ 100), count (-5 / -500),
+    // linked return (5 @ 10 from Jan), and issue all 10 (m2Out @ 55).
+    await valuedMove(oCase1, c1Item, '2026-01-02', '5', '50');
+    const c1JanOut = await outMove(oCase1, c1Item, '2026-01-10', '5');
+    const { proposalId: c1Prop1 } = await askClose(oCase1, '2026-01');
+    await approveClose(oCase1, c1Prop1);
+
+    await valuedMove(oCase1, c1Item, '2026-02-01', '10', '1000');
+    await rows(
+      "INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type, reverses_move_id) VALUES ($1, $2, '2026-02-05', '5', 'reversal', $3)",
+      [oCase1.orgId, c1Item, c1JanOut],
+    );
+    const c1Count = await execute<{ id: string }>(oCase1, 'finance.stock_count.create', {
+      legalEntityId: oCase1.entityId,
+      countDate: '2026-02-10',
+      lossNormPercent: '0',
+      lines: [{ itemId: c1Item, countedQuantity: '10' }],
+    });
+    const { proposalId: c1CntProp } = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      { command: 'finance.stock.count_confirm', input: { countId: c1Count.id } },
+      { actor: asUser(oCase1.member), orgId: oCase1.orgId, idempotencyKey: randomUUID() },
+    );
+    await approveClose(oCase1, c1CntProp);
+    const c1FebOut = await outMove(oCase1, c1Item, '2026-02-20', '10');
+    const { proposalId: c1Prop2 } = await askClose(oCase1, '2026-02');
+    await approveClose(oCase1, c1Prop2);
+
+    // Month 3 (2026-03): reverse c1FebOut (10 units) -> must restore exact 550 (10 * 55), not 1000 (10 * 100).
+    await rows(
+      "INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type, reverses_move_id) VALUES ($1, $2, '2026-03-05', '10', 'reversal', $3)",
+      [oCase1.orgId, c1Item, c1FebOut],
+    );
+    const { proposalId: c1Prop3 } = await askClose(oCase1, '2026-03');
+    const c1Closed3 = await approveClose(oCase1, c1Prop3);
+    const c1Gl3 = await rows<{ account_code: string; debit: string; credit: string }>(
+      'SELECT account_code, debit::bigint::text AS debit, credit::bigint::text AS credit FROM ludy_finance.journal_line WHERE org_id = $1 AND entry_id = $2 ORDER BY account_code',
+      [oCase1.orgId, c1Closed3.journalEntryId],
+    );
+    expect(c1Gl3).toEqual([
+      { account_code: '156', debit: '550', credit: '0' },
+      { account_code: '632', debit: '0', credit: '550' },
+    ]);
   });
 
   it('enforces cross-org tenant isolation on legalEntityId', async () => {

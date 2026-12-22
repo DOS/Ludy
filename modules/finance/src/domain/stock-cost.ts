@@ -234,9 +234,9 @@ function foldMonthWeightedAverage(
     const otherOutQty = otherUnvaluedQty.negated();
 
     // Case 1: Both stock-count adjustments and linked prior-period returns exist in the same month.
-    // Value linked returns at their original cost and derive the monthly average from
-    // (opening + non-count receipts + linked returns), keeping count moves out of the denominator
-    // so a count shortage paired with a later purchase never distorts the return's valuation.
+    // Value linked returns at their original cost and derive `effectiveAvg` from the effective pool
+    // `(opening + valued + linkedReturn)` when positive so exhausting all stock always closes at
+    // exact closing value 0 (`outValue = otherOutQty * effectiveAvg - linkedReturnVal`).
     if (
       countMoveCount > 0 &&
       linkedReturnQty.greaterThan(0) &&
@@ -244,23 +244,30 @@ function foldMonthWeightedAverage(
       nonCountPoolQty.greaterThanOrEqualTo(0) &&
       nonCountPoolVal.greaterThanOrEqualTo(0)
     ) {
-      const avgDenom = nonCountPoolQty.plus(linkedReturnQty);
-      const avgNumer = nonCountPoolVal.plus(linkedReturnVal);
       const effectivePoolQty = pool.plus(linkedReturnQty);
       const effectivePoolVal = opening.value.plus(valuedValue).plus(linkedReturnVal);
       const minorUnit = new Decimal(1).dividedBy(new Decimal(10).pow(scale));
       const writeOffTolerance = minorUnit.times(Math.max(1, linkedReturnCount + countMoveCount));
+      const hasPositiveEffectivePool =
+        effectivePoolQty.greaterThan(0) && effectivePoolVal.greaterThanOrEqualTo(0);
       const isFullZeroWriteOff =
         nonCountPoolQty.isZero() &&
         nonCountPoolVal.isZero() &&
         effectivePoolQty.isZero() &&
         otherUnvaluedQty.isZero() &&
         effectivePoolVal.abs().lessThanOrEqualTo(writeOffTolerance);
+      const fallbackNonCountPool =
+        !hasPositiveEffectivePool &&
+        !isFullZeroWriteOff &&
+        nonCountPoolQty.greaterThan(0) &&
+        nonCountPoolVal.greaterThanOrEqualTo(0);
 
-      if (isFullZeroWriteOff || (avgDenom.greaterThan(0) && avgNumer.greaterThanOrEqualTo(0))) {
+      if (isFullZeroWriteOff || hasPositiveEffectivePool || fallbackNonCountPool) {
         const effectiveAvg = isFullZeroWriteOff
           ? linkedReturnVal.dividedBy(linkedReturnQty)
-          : avgNumer.dividedBy(avgDenom);
+          : hasPositiveEffectivePool
+            ? effectivePoolVal.dividedBy(effectivePoolQty)
+            : nonCountPoolVal.dividedBy(nonCountPoolQty);
         const outValue = isFullZeroWriteOff
           ? opening.value.plus(valuedValue).toDecimalPlaces(scale)
           : otherOutQty.times(effectiveAvg).minus(linkedReturnVal).toDecimalPlaces(scale);
