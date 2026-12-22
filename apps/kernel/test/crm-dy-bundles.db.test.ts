@@ -2261,8 +2261,8 @@ suite('event-driven Dy pre-staged action bundles (#9313)', () => {
       [o.orgId, identId],
     );
     await rows(
-      `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, party_id, party_linked_by, sender_unverified, status)
-       VALUES ($1, $2, $3, 'direct', 'th-khoa-usd', $4, $5, 'person', false, 'open')`,
+      `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, party_id, party_linked_by, sender_unverified)
+       VALUES ($1, $2, $3, 'direct', 'th-khoa-usd', $4, $5, 'person', false)`,
       [o.orgId, convId, o.fbConn, identId, customerId],
     );
     await rows(

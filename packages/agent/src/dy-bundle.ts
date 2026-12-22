@@ -302,6 +302,19 @@ const REGIONAL_SYMBOL_PREFIX_TO_CODE: Readonly<Record<string, string>> = Object.
   'CN¥': 'CNY',
   'JP¥': 'JPY',
 });
+const REGIONAL_SYMBOLS_BY_CODE: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  SGD: ['S$', 'SG$'],
+  AUD: ['A$', 'AU$'],
+  CAD: ['C$', 'CA$'],
+  HKD: ['HK$'],
+  NZD: ['NZ$'],
+  TWD: ['NT$', 'TW$'],
+  MXN: ['MX$'],
+  BRL: ['R$', 'BR$'],
+  USD: ['US$'],
+  CNY: ['CN¥'],
+  JPY: ['JP¥'],
+});
 const REGIONAL_SYMBOL_PREFIX_RE =
   /(?<![\p{L}])(?:(SG|S|AU|A|CA|C|HK|NZ|NT|TW|MX|BR|R|US)\s*(\$)|(CN|JP)\s*(¥))/giu;
 
@@ -395,7 +408,7 @@ const UPPERCASE_TRY_ADJACENT_RE = new RegExp(
 );
 
 const VND_NON_CURRENCY_FOLLOW_VI =
-  '(?:ý|y|nghiệp|nghiep|thời|thoi|bộ|bo|hành|hanh|tình|tinh|thuận|thuan|lòng|long|hương|huong|minh|cảm|cam)';
+  '(?:ý|y|nghiệp|nghiep|thời|thoi|bộ|bo|hành|hanh|tình|tinh|thuận|thuan|lòng|long|hương|huong|minh|cảm|cam|phục|phuc|hồ|ho|phạm|pham|chí|chi|đội|doi)';
 const VND_UNIT_WORD_SOURCE = `(?:vnđ|vnd|đồng(?!\\s+${VND_NON_CURRENCY_FOLLOW_VI}(?![\\p{L}]))|dong(?!\\s+${VND_NON_CURRENCY_FOLLOW_VI}(?![\\p{L}]))|đ)`;
 const VND_UNIT_AFTER_DIGIT_RE = new RegExp(
   `(?<=\\d)\\s*(?:(?:triệu|trieu|nghìn|nghin|ngàn|ngan|tỷ|tỉ|ty|tr|k)\\s*)?${VND_UNIT_WORD_SOURCE}(?![\\p{L}])`,
@@ -404,24 +417,41 @@ const VND_UNIT_AFTER_DIGIT_RE = new RegExp(
 const VND_PHRASE_RE =
   /(?<![\p{L}])(?:vnđ|vnd|đồng\s+việt\s+nam|việt\s+nam\s+đồng|viet\s+nam\s+dong|dong\s+viet\s+nam)(?![\p{L}])/iu;
 
+const REGIONAL_DOLLAR_WORD_BY_CODE: Readonly<Record<string, string>> = Object.freeze({
+  SGD: '(?:đô(?:\\s+la)?\\s+(?:singapore|sing)|do(?:\\s+la)?\\s+(?:singapore|sing))',
+  AUD: '(?:đô(?:\\s+la)?\\s+(?:úc|uc)|do(?:\\s+la)?\\s+(?:úc|uc))',
+  CAD: '(?:đô(?:\\s+la)?\\s+canada|do(?:\\s+la)?\\s+canada)',
+  HKD: '(?:đô(?:\\s+la)?\\s+(?:hồng\\s+kông|hong\\s+kong)|do(?:\\s+la)?\\s+(?:hồng\\s+kông|hong\\s+kong))',
+});
+const REGIONAL_DOLLAR_WORD_RE = new RegExp(
+  `(?<=\\d)\\s*(?:${Object.values(REGIONAL_DOLLAR_WORD_BY_CODE).join('|')})(?![\\p{L}])`,
+  'giu',
+);
+
 const CURRENCY_WORD_SUFFIX_BY_CODE: Readonly<Record<string, string>> = Object.freeze({
   USD: '(?:dollars?|đô\\s+la|do\\s+la|đô)',
   EUR: 'euros?',
-  GBP: 'pounds?',
+  GBP: '(?:pounds?|bảng(?:\\s+anh)?|bang(?:\\s+anh)?)',
   JPY: '(?:yen|yên)',
   CNY: '(?:nhân\\s+dân\\s+tệ|nhan\\s+dan\\s+te|yuan|tệ)',
   THB: 'baht',
   KRW: 'won',
   RUB: '(?:rúp|rubles?)',
-  SGD: '(?:đô\\s+sing|do\\s+sing)',
+  SGD: REGIONAL_DOLLAR_WORD_BY_CODE.SGD!,
+  AUD: REGIONAL_DOLLAR_WORD_BY_CODE.AUD!,
+  CAD: REGIONAL_DOLLAR_WORD_BY_CODE.CAD!,
+  HKD: REGIONAL_DOLLAR_WORD_BY_CODE.HKD!,
 });
 
 const STANDALONE_CURRENCY_WORD_BY_CODE: Readonly<Record<string, RegExp>> = Object.freeze({
-  USD: /(?<![\p{L}])(?:dollars?|đô\s+la)(?![\p{L}])/iu,
+  USD: /(?<![\p{L}])(?:dollars?|đô\s+la(?!\s+(?:úc|uc|canada|hồng\s+kông|hong\s+kong|singapore|sing)(?![\p{L}])))(?![\p{L}])/iu,
   EUR: /(?<![\p{L}])euros?(?![\p{L}])/iu,
-  GBP: /(?<![\p{L}])pounds?(?![\p{L}])/iu,
+  GBP: /(?<![\p{L}])(?:pounds?|bảng\s+anh)(?![\p{L}])/iu,
   CNY: /(?<![\p{L}])(?:nhân\s+dân\s+tệ|yuan)(?![\p{L}])/iu,
-  SGD: /(?<![\p{L}])đô\s+sing(?![\p{L}])/iu,
+  SGD: /(?<![\p{L}])đô(?:\s+la)?\s+(?:singapore|sing)(?![\p{L}])/iu,
+  AUD: /(?<![\p{L}])đô(?:\s+la)?\s+úc(?![\p{L}])/iu,
+  CAD: /(?<![\p{L}])đô(?:\s+la)?\s+canada(?![\p{L}])/iu,
+  HKD: /(?<![\p{L}])đô(?:\s+la)?\s+hồng\s+kông(?![\p{L}])/iu,
 });
 
 const DIGIT_SCALE_RE = new RegExp(
@@ -506,12 +536,15 @@ function allowedNumericTokensForAmount(raw: string, currency: string): string[] 
 }
 
 function hasDisallowedCurrencyForBundle(normText: string, allowedCurrencies: ReadonlySet<string>): boolean {
+  let textWithoutRegionalSymbols = normText;
   for (const m of normText.matchAll(REGIONAL_SYMBOL_PREFIX_RE)) {
     const key = `${(m[1] ?? m[3] ?? '').toUpperCase()}${m[2] ?? m[4] ?? ''}`;
     const code = REGIONAL_SYMBOL_PREFIX_TO_CODE[key];
     if (code && !allowedCurrencies.has(code)) return true;
   }
-  for (const m of normText.matchAll(/\p{Sc}/gu)) {
+  textWithoutRegionalSymbols = normText.replace(REGIONAL_SYMBOL_PREFIX_RE, ' ');
+
+  for (const m of textWithoutRegionalSymbols.matchAll(/\p{Sc}/gu)) {
     const code = CURRENCY_SYMBOL_TO_CODE[m[0]];
     if (!code || !allowedCurrencies.has(code)) return true;
   }
@@ -526,10 +559,17 @@ function hasDisallowedCurrencyForBundle(normText: string, allowedCurrencies: Rea
   for (const [code, re] of Object.entries(STANDALONE_CURRENCY_WORD_BY_CODE)) {
     if (!allowedCurrencies.has(code) && re.test(normText)) return true;
   }
-  for (const [code, wordSource] of Object.entries(CURRENCY_WORD_SUFFIX_BY_CODE)) {
+  for (const [code, wordSource] of Object.entries(REGIONAL_DOLLAR_WORD_BY_CODE)) {
     if (allowedCurrencies.has(code)) continue;
     const afterDigitRe = new RegExp(`(?<=\\d)\\s*${wordSource}(?![\\p{L}])`, 'iu');
     if (afterDigitRe.test(normText)) return true;
+  }
+  const textWithoutRegionalDollarWords = normText.replace(REGIONAL_DOLLAR_WORD_RE, ' ');
+  for (const [code, wordSource] of Object.entries(CURRENCY_WORD_SUFFIX_BY_CODE)) {
+    if (code in REGIONAL_DOLLAR_WORD_BY_CODE || allowedCurrencies.has(code)) continue;
+    const scanText = code === 'USD' ? textWithoutRegionalDollarWords : normText;
+    const afterDigitRe = new RegExp(`(?<=\\d)\\s*${wordSource}(?![\\p{L}])`, 'iu');
+    if (afterDigitRe.test(scanText)) return true;
   }
   for (const m of normText.matchAll(EXTRA_ISO_SUFFIX_RE)) {
     const code = m[1]?.toUpperCase();
@@ -566,27 +606,45 @@ function extractCurrencyAmountTokens(normText: string, currency: string): string
     return tokens;
   }
 
-  const codeEsc = escapeRegExp(code);
+  const codeAlt = code === 'CNY' ? '(?:CNY|RMB)' : escapeRegExp(code);
   const symbol = CODE_TO_CURRENCY_SYMBOL[code];
+  const regionalSymbols = REGIONAL_SYMBOLS_BY_CODE[code] ?? [];
   const wordSuffix = CURRENCY_WORD_SUFFIX_BY_CODE[code];
-  const suffixParts = [`${codeEsc}(?![\\p{L}])`];
+  const suffixParts = [`${codeAlt}(?![\\p{L}])`];
   if (symbol) suffixParts.push(escapeRegExp(symbol));
   if (wordSuffix) suffixParts.push(`${wordSuffix}(?![\\p{L}])`);
 
+  const scanForSuffix = code === 'USD' ? normText.replace(REGIONAL_DOLLAR_WORD_RE, ' ') : normText;
   const suffixRe = new RegExp(
     `(?<![\\d.,])(${AGENT_NUMBER_TOKEN_SOURCE})\\s*(?:${suffixParts.join('|')})`,
     'giu',
   );
   const codePrefixRe = new RegExp(
-    `(?<![\\p{L}\\p{N}])${codeEsc}\\s*(${AGENT_NUMBER_TOKEN_SOURCE})(?!\\d|[.,]\\d)`,
+    `(?<![\\p{L}\\p{N}])${codeAlt}\\s*(${AGENT_NUMBER_TOKEN_SOURCE})(?!\\d|[.,]\\d)`,
     'giu',
   );
-  for (const m of normText.matchAll(suffixRe)) if (m[1]) tokens.push(m[1]);
+  for (const m of scanForSuffix.matchAll(suffixRe)) if (m[1]) tokens.push(m[1]);
   for (const m of normText.matchAll(codePrefixRe)) if (m[1]) tokens.push(m[1]);
+
+  if (regionalSymbols.length > 0) {
+    const regAlt = regionalSymbols
+      .map((s) => `${escapeRegExp(s.slice(0, -1))}\\s*${escapeRegExp(s.slice(-1))}`)
+      .join('|');
+    const regPrefixRe = new RegExp(
+      `(?<![\\p{L}])(?:${regAlt})\\s*(${AGENT_NUMBER_TOKEN_SOURCE})(?!\\d|[.,]\\d)`,
+      'giu',
+    );
+    for (const m of normText.matchAll(regPrefixRe)) if (m[1]) tokens.push(m[1]);
+  }
   if (symbol) {
+    // Strip regional symbol prefixes (e.g. S$, A$, HK$, CN¥) before matching bare symbol so S$500 is checked under SGD, not USD.
+    const textWithoutRegionalSymbols = normText.replace(REGIONAL_SYMBOL_PREFIX_RE, (match, p1, p2, p3, p4) => {
+      const key = `${(p1 ?? p3 ?? '').toUpperCase()}${p2 ?? p4 ?? ''}`;
+      return REGIONAL_SYMBOL_PREFIX_TO_CODE[key] === code ? match : ' ';
+    });
     // Match currency symbols even when prefixed or glued (e.g. "US$100", "gia$100", "500 $100").
     const symPrefixRe = new RegExp(`${escapeRegExp(symbol)}\\s*(${AGENT_NUMBER_TOKEN_SOURCE})(?!\\d|[.,]\\d)`, 'gu');
-    for (const m of normText.matchAll(symPrefixRe)) if (m[1]) tokens.push(m[1]);
+    for (const m of textWithoutRegionalSymbols.matchAll(symPrefixRe)) if (m[1]) tokens.push(m[1]);
   }
   return tokens;
 }
@@ -619,6 +677,7 @@ function trustedFigureTexts(facts: DyBundleFacts): string[] {
   for (const { raw, currency } of verifiedAmountEntries(facts)) {
     out.push(crmFollowupAmount(raw, currency));
     const symbol = CODE_TO_CURRENCY_SYMBOL[currency];
+    const regionalSymbols = REGIONAL_SYMBOLS_BY_CODE[currency] ?? [];
     if (currency !== 'VND') {
       out.push(`${formatNonVndAgentAmount(raw, currency, 'en')} ${currency}`);
     }
@@ -626,6 +685,9 @@ function trustedFigureTexts(facts: DyBundleFacts): string[] {
       out.push(`${token} ${currency}`, `${currency} ${token}`);
       if (symbol) {
         out.push(`${symbol}${token}`, `${symbol} ${token}`);
+      }
+      for (const regSym of regionalSymbols) {
+        out.push(`${regSym}${token}`, `${regSym} ${token}`);
       }
     }
   }
@@ -724,6 +786,13 @@ export function checkDyBundleOutput(facts: DyBundleFacts, output: z.infer<typeof
     }
     for (const m of metaNorm.matchAll(PLAIN_LARGE_INT_RE)) {
       allAllowedPlainIntegers.add(m[0]);
+    }
+  }
+  // Preserve small non-currency decimal quantities from untrusted sources (e.g. "1,5 kg") matching customerMayGive (<= 3 chars),
+  // without adding them to allowedTokensByCurrency so currency-tagged amounts remain strictly bound to verified facts.
+  for (const src of untrusted) {
+    for (const m of src.normalize('NFKC').matchAll(DECIMAL_OR_GROUPED_RE)) {
+      if (m[0].length <= 3) allAllowedNumericTokens.add(m[0]);
     }
   }
 
