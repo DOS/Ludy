@@ -788,7 +788,8 @@ export const stockMoveReturn = defineCommand({
 
 export const stockMoveList = defineQuery({
   name: 'finance.stock_move.list',
-  input: z.strictObject({ itemId: zId, limit: z.number().int().min(1).max(500).optional(), warehouseId: zId.optional() }),
+  // `moveId` reads one known move of the item however many newer ones exist (#11802); the item, tenant and entity limits still apply.
+  input: z.strictObject({ itemId: zId, moveId: zId.optional(), limit: z.number().int().min(1).max(500).optional(), warehouseId: zId.optional() }),
   access: ALL,
   handler: async (ctx, input): Promise<StockMove[]> => {
     const item = await loadItem(ctx, input.itemId);
@@ -804,6 +805,7 @@ export const stockMoveList = defineQuery({
       )
       .where('m.org_id', '=', ctx.orgId)
       .where('m.item_id', '=', input.itemId);
+    if (input.moveId) query = query.where('m.id', '=', input.moveId);
     if (wh) {
       query = wh.isDefault
         ? query.where((eb) => eb.or([eb('m.warehouse_id', '=', wh.id), eb('m.warehouse_id', 'is', null)]))

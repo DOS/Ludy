@@ -161,7 +161,22 @@ import {
   type QueuedTeamworkCaptureItem,
   type TeamworkQueueScope,
 } from './offline-queue.ts';
-import { QuickCaptureSheet, type QuickCaptureSubmitDraft } from './QuickCaptureSheet.tsx';
+import {
+  QuickCaptureSheet,
+  type QuickCaptureSubmitDraft,
+  type VoiceStructureRequestInput,
+} from './QuickCaptureSheet.tsx';
+import {
+  computeVoiceDraftSignature,
+  createConfirmedOnlineTodoOnServer,
+  createConfirmedProjectTaskOnServer,
+  createVoicePendingRetryTracker,
+  formatBodyWithChecklist,
+  loadVoiceCaptureContextFromServer,
+  structureVoiceTranscriptOnServer,
+  type VoiceCaptureConfirmDraft,
+  type VoiceCaptureStructureApiResult,
+} from './voice-capture-model.ts';
 import {
   QuickTimeLogSheet,
   RunningTimerBanner,
@@ -325,6 +340,15 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const [myWorkFeedback, setMyWorkFeedback] = useState<TeamworkFeedbackBanner | null>(null);
   const [alertsFeedback, setAlertsFeedback] = useState<TeamworkFeedbackBanner | null>(null);
   const [captureFeedback, setCaptureFeedback] = useState<TeamworkFeedbackBanner | null>(null);
+  const [voiceAiStructuring, setVoiceAiStructuring] = useState(false);
+  const [voiceAiResult, setVoiceAiResult] = useState<VoiceCaptureStructureApiResult | null>(null);
+  const [voiceAiError, setVoiceAiError] = useState<string | null>(null);
+  const [voicePendingRetrySignatures, setVoicePendingRetrySignatures] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
+  const voiceStructuringRef = useRef(false);
+  const voiceStructureSeqRef = useRef(0);
+  const voicePendingRetryTrackerRef = useRef(createVoicePendingRetryTracker());
   const [timeLogOpen, setTimeLogOpen] = useState(false);
   const [timeLogTarget, setTimeLogTarget] = useState<TimeLogTarget | null>(null);
   const [shareSheetTarget, setShareSheetTarget] = useState<ShareLinkSheetTarget | null>(null);
@@ -462,6 +486,14 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       setProjectsFeedback(null);
       setMyWorkFeedback(null);
       setAlertsFeedback(null);
+      setCaptureFeedback(null);
+      voiceStructureSeqRef.current += 1;
+      voiceStructuringRef.current = false;
+      voicePendingRetryTrackerRef.current.clear();
+      setVoiceAiStructuring(false);
+      setVoiceAiResult(null);
+      setVoiceAiError(null);
+      setVoicePendingRetrySignatures(new Set());
       setAcknowledgingSopKey(null);
       setTimeLogOpen(false);
       setTimeLogTarget(null);
@@ -777,6 +809,31 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       ] as const,
     [serverUrl, orgId, orgSlug, userId, role, weekStartOn, timeZone],
   );
+
+  const voiceCaptureContextQueryKey = useMemo(
+    () =>
+      [
+        'teamwork',
+        'voiceCaptureContext',
+        serverUrl,
+        orgId ?? '',
+        orgSlug,
+        userId ?? '',
+        role,
+      ] as const,
+    [serverUrl, orgId, orgSlug, userId, role],
+  );
+
+  const voiceCaptureContextQuery = useQuery({
+    queryKey: voiceCaptureContextQueryKey,
+    enabled: Boolean(allowed && !isReadOnly && orgId && userId && subTab === 'quick-capture'),
+    retry: false,
+    queryFn: () =>
+      loadVoiceCaptureContextFromServer({
+        client,
+        onKernelError: (err) => void session.reportKernelError(err),
+      }),
+  });
 
   const myWorkQuery = useQuery({
     queryKey: myWorkQueryKey,
@@ -2212,6 +2269,223 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           text: t('teamwork.capture.feedback.queuedOffline'),
         });
       }
+      return true;
+    } finally {
+      submittingRef.current = false;
+      setSubmittingCapture(false);
+    }
+  }
+
+  const handleResetVoiceAi = useCallback(() => {
+    voiceStructureSeqRef.current += 1;
+    voiceStructuringRef.current = false;
+    setVoiceAiStructuring(false);
+    setVoiceAiResult(null);
+    setVoiceAiError(null);
+  }, []);
+
+  const handleClearVoicePendingRetry = useCallback(() => {
+    voicePendingRetryTrackerRef.current.clear();
+    setVoicePendingRetrySignatures(new Set());
+  }, []);
+
+  async function handleStructureVoiceTranscript(input: VoiceStructureRequestInput) {
+    if (!allowed || isReadOnly || !orgId || !userId || voiceStructuringRef.current) return;
+    const seq = ++voiceStructureSeqRef.current;
+    voiceStructuringRef.current = true;
+    setVoiceAiStructuring(true);
+    setVoiceAiResult(null);
+    setVoiceAiError(null);
+    try {
+      const outcome = await structureVoiceTranscriptOnServer({
+        client,
+        transcript: input.transcript,
+        locale: input.locale,
+        timeZone,
+        preferredTarget: input.preferredTarget,
+        preferredProjectId: input.preferredProjectId,
+        preferredListId: input.preferredListId,
+        onKernelError: (err) => void session.reportKernelError(err),
+      });
+      if (!isScopeStillActive() || voiceStructureSeqRef.current !== seq) return;
+      if (!outcome.ok) {
+        if (outcome.kind === 'mfa') {
+          setVoiceAiError(t('teamwork.error.mfa'));
+        } else if (outcome.kind === 'auth') {
+          setVoiceAiError(t('teamwork.error.auth'));
+        } else if (outcome.kind === 'module-disabled') {
+          setVoiceAiError(t('teamwork.projects.moduleOff'));
+        } else {
+          setVoiceAiError(t('teamwork.voice.aiErrorFallback'));
+        }
+        return;
+      }
+      setVoiceAiResult(outcome.value);
+    } finally {
+      if (voiceStructureSeqRef.current === seq) {
+        voiceStructuringRef.current = false;
+        setVoiceAiStructuring(false);
+      }
+    }
+  }
+
+  const voiceScopeKey = `${serverUrl}|${orgSlug.toLowerCase()}|${userId ?? ''}`;
+
+  function resolveVoiceConfirmIdempotencyKey(draft: VoiceCaptureConfirmDraft): {
+    signature: string;
+    key: string;
+  } {
+    const signature = computeVoiceDraftSignature(voiceScopeKey, draft);
+    const key = voicePendingRetryTrackerRef.current.resolveKey(signature, () =>
+      createIdempotencyKey(deviceCrypto),
+    );
+    return { signature, key };
+  }
+
+  async function handleSubmitVoiceProjectTask(draft: VoiceCaptureConfirmDraft): Promise<boolean> {
+    if (!allowed || submittingRef.current) return false;
+    if (isReadOnly || !orgId || !userId) {
+      setCaptureFeedback({ tone: 'warn', text: t('teamwork.voice.feedback.projectTaskOffline') });
+      return false;
+    }
+    submittingRef.current = true;
+    setSubmittingCapture(true);
+    setCaptureFeedback(null);
+    const attemptSeq = voicePendingRetryTrackerRef.current.beginAttempt();
+    const { signature, key: idempotencyKey } = resolveVoiceConfirmIdempotencyKey(draft);
+    try {
+      const outcome = await createConfirmedProjectTaskOnServer({
+        client,
+        projectId: draft.projectId,
+        title: draft.title,
+        description: draft.description,
+        dueOn: draft.dueOn,
+        dueTime: draft.dueTime,
+        timeZone,
+        projectPriority: draft.projectPriority,
+        checklist: draft.checklist,
+        idempotencyKey,
+        onKernelError: (err) => void session.reportKernelError(err),
+      });
+      if (!isScopeStillActive()) return false;
+      if (!outcome.ok) {
+        if (outcome.kind === 'offline') {
+          // Only arm pending-retry state if the sheet has not unmounted/cleared mid-request.
+          if (voicePendingRetryTrackerRef.current.markAmbiguousTimeout(attemptSeq, signature)) {
+            setVoicePendingRetrySignatures(voicePendingRetryTrackerRef.current.pendingSignatures());
+          }
+          setCaptureFeedback({
+            tone: 'warn',
+            text: t('teamwork.voice.feedback.projectTaskRetryOffline'),
+          });
+        } else if (outcome.kind === 'mfa') {
+          setCaptureFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+        } else if (outcome.kind === 'auth') {
+          setCaptureFeedback({ tone: 'danger', text: t('teamwork.error.auth') });
+        } else if (outcome.kind === 'module-disabled') {
+          setCaptureFeedback({ tone: 'danger', text: t('teamwork.projects.moduleOff') });
+        } else if (outcome.kind === 'forbidden') {
+          setCaptureFeedback({ tone: 'danger', text: t('teamwork.error.forbidden') });
+        } else {
+          setCaptureFeedback({
+            tone: 'danger',
+            text: t('teamwork.voice.feedback.projectTaskFailed'),
+          });
+        }
+        return false;
+      }
+      voicePendingRetryTrackerRef.current.clear();
+      setVoicePendingRetrySignatures(new Set());
+      setCaptureFeedback({
+        tone: 'info',
+        text: t('teamwork.voice.feedback.projectTaskCreated', { title: draft.title }),
+      });
+      void qc.invalidateQueries({ queryKey: myWorkQueryKey });
+      void qc.invalidateQueries({ queryKey: projectsListQueryKey });
+      if (draft.projectId && selectedProjectId === draft.projectId) {
+        void qc.invalidateQueries({ queryKey: projectBoardQueryKey });
+      }
+      return true;
+    } finally {
+      submittingRef.current = false;
+      setSubmittingCapture(false);
+    }
+  }
+
+  async function handleSubmitVoiceOnlineTodo(draft: VoiceCaptureConfirmDraft): Promise<boolean> {
+    if (!allowed || submittingRef.current) return false;
+    const draftSignature = computeVoiceDraftSignature(voiceScopeKey, draft);
+    if (isReadOnly || !orgId || !userId) {
+      // Block offline enqueueing ONLY for the exact draft signature that timed out ambiguously.
+      if (voicePendingRetryTrackerRef.current.matchesPending(draftSignature)) {
+        setCaptureFeedback({
+          tone: 'warn',
+          text: t('teamwork.voice.feedback.todoRetryOffline'),
+        });
+        return false;
+      }
+      return handleQuickCaptureSubmit({
+        kind: 'todo',
+        title: draft.title,
+        body: formatBodyWithChecklist(draft.description, draft.checklist, {
+          offlineDueTime: draft.dueTime,
+        }),
+        dueOn: draft.dueOn,
+        priority: draft.todoPriority,
+      });
+    }
+    submittingRef.current = true;
+    setSubmittingCapture(true);
+    setCaptureFeedback(null);
+    const attemptSeq = voicePendingRetryTrackerRef.current.beginAttempt();
+    const { signature, key: idempotencyKey } = resolveVoiceConfirmIdempotencyKey(draft);
+    try {
+      const outcome = await createConfirmedOnlineTodoOnServer({
+        client,
+        title: draft.title,
+        description: draft.description,
+        dueOn: draft.dueOn,
+        dueTime: draft.dueTime,
+        timeZone,
+        todoPriority: draft.todoPriority,
+        listId: draft.listId,
+        checklist: draft.checklist,
+        idempotencyKey,
+        onKernelError: (err) => void session.reportKernelError(err),
+      });
+      if (!isScopeStillActive()) return false;
+      if (!outcome.ok) {
+        if (outcome.kind === 'offline') {
+          // Only arm pending-retry state if the sheet has not unmounted/cleared mid-request.
+          if (voicePendingRetryTrackerRef.current.markAmbiguousTimeout(attemptSeq, signature)) {
+            setVoicePendingRetrySignatures(voicePendingRetryTrackerRef.current.pendingSignatures());
+          }
+          setCaptureFeedback({
+            tone: 'warn',
+            text: t('teamwork.voice.feedback.todoRetryOffline'),
+          });
+          return false;
+        } else if (outcome.kind === 'mfa') {
+          setCaptureFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+          return false;
+        } else if (outcome.kind === 'auth') {
+          setCaptureFeedback({ tone: 'danger', text: t('teamwork.error.auth') });
+          return false;
+        } else if (outcome.kind === 'module-disabled') {
+          setCaptureFeedback({ tone: 'danger', text: t('teamwork.moduleOff') });
+          return false;
+        } else {
+          setCaptureFeedback({ tone: 'danger', text: t('teamwork.feedback.actionFailed') });
+          return false;
+        }
+      }
+      voicePendingRetryTrackerRef.current.clear();
+      setVoicePendingRetrySignatures(new Set());
+      setCaptureFeedback({
+        tone: 'info',
+        text: t('teamwork.voice.feedback.todoCreated', { title: draft.title }),
+      });
+      void qc.invalidateQueries({ queryKey: myWorkQueryKey });
       return true;
     } finally {
       submittingRef.current = false;
@@ -7063,6 +7337,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         <QuickCaptureSheet
           locale={locale}
           todayIso={todayIso}
+          scopeKey={voiceScopeKey}
           defaultKind={captureDefaultKind}
           items={queuedItems}
           canSaveOffline={Boolean(queueScope)}
@@ -7071,8 +7346,23 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           syncingQueue={syncingQueue}
           feedback={captureFeedback}
           showCloseButton
+          voiceContext={
+            voiceCaptureContextQuery.data && voiceCaptureContextQuery.data.ok
+              ? voiceCaptureContextQuery.data.value
+              : null
+          }
+          voiceContextLoading={voiceCaptureContextQuery.isLoading}
+          voiceAiStructuring={voiceAiStructuring}
+          voiceAiResult={voiceAiResult}
+          voiceAiError={voiceAiError}
+          voicePendingRetrySignatures={voicePendingRetrySignatures}
           onClose={() => setSubTab('my-work')}
           onSubmit={handleQuickCaptureSubmit}
+          onStructureVoice={(input) => void handleStructureVoiceTranscript(input)}
+          onSubmitVoiceProjectTask={handleSubmitVoiceProjectTask}
+          onSubmitVoiceOnlineTodo={handleSubmitVoiceOnlineTodo}
+          onResetVoiceAi={handleResetVoiceAi}
+          onClearVoicePendingRetry={handleClearVoicePendingRetry}
           onSyncNow={() => void runQueueFlush({ forceRetry: true, showFeedback: true })}
           onRetryItem={(itemId) => void handleRetryQueuedItem(itemId)}
           onRemoveItem={(itemId) => void handleRemoveQueuedItem(itemId)}
