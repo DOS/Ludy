@@ -625,4 +625,254 @@ suite('eSign Slice 2c Vietnam CA settings, #62 gate, and reconcile_only state ma
     expect(eventTypes).toContain('ca_requested');
     expect(eventTypes).toContain('ca_completed');
   });
+
+  it('enforces atomic CAS on sign.ca.connection.apply_otp_verification against concurrent rotation, disablement, RBAC, and cross-tenant calls (#11552)', async () => {
+    setSignLiveCaEnabled(true);
+    setSignCaBrokerAvailable(true);
+
+    const initialKeyId = 'k1-misa-initial';
+    const initialEnvelope = 'SEALED_MISA_INITIAL_ENVELOPE_001';
+    const misaConn = await runtime.execute<SignCaConnectionRecord>(
+      'sign.ca.connection.save',
+      {
+        provider: 'misa_wesign',
+        label: 'MISA eSign Cong ty A',
+        certRef: 'misa-cert-001',
+        status: 'active',
+        keyId: initialKeyId,
+        secretEnvelope: initialEnvelope,
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
+    // 1. Happy path: non-'works' test state updates last_test_state without mutating secret.
+    const failedOtp = await runtime.execute<SignCaConnectionRecord>(
+      'sign.ca.connection.apply_otp_verification',
+      {
+        connectionId: misaConn.id,
+        expectedKeyId: initialKeyId,
+        expectedSecretEnvelope: initialEnvelope,
+        testState: 'wrong_credentials',
+      },
+      { actor: asUser(adminA), orgId: orgA },
+    );
+    expect(failedOtp.lastTestState).toBe('wrong_credentials');
+    expect(failedOtp.lastTestedAt).toBeTruthy();
+    expect('secretEnvelope' in failedOtp).toBe(false);
+    expect('keyId' in failedOtp).toBe(false);
+
+    const afterFailedOtpRow = await adminPool!.query<{ key_id: string; secret_envelope: string; last_test_state: string | null }>(
+      'SELECT key_id, secret_envelope, last_test_state FROM ludy_sign.ca_connection WHERE org_id = $1::uuid AND id = $2::uuid',
+      [orgA, misaConn.id],
+    );
+    expect(afterFailedOtpRow.rows[0]).toEqual({
+      key_id: initialKeyId,
+      secret_envelope: initialEnvelope,
+      last_test_state: 'wrong_credentials',
+    });
+
+    // 2. Happy path: matching expected secret with testState='works' atomically updates secret + last_test_state.
+    const sessionKeyId = 'k1-misa-otp-session';
+    const sessionEnvelope = 'SEALED_MISA_OTP_SESSION_ENVELOPE_002';
+    const verifiedOtp = await runtime.execute<SignCaConnectionRecord>(
+      'sign.ca.connection.apply_otp_verification',
+      {
+        connectionId: misaConn.id,
+        expectedKeyId: initialKeyId,
+        expectedSecretEnvelope: initialEnvelope,
+        newKeyId: sessionKeyId,
+        newSecretEnvelope: sessionEnvelope,
+        testState: 'works',
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(verifiedOtp.lastTestState).toBe('works');
+    expect(verifiedOtp.status).toBe('active');
+
+    const afterSessionRow = await adminPool!.query<{ key_id: string; secret_envelope: string; last_test_state: string | null }>(
+      'SELECT key_id, secret_envelope, last_test_state FROM ludy_sign.ca_connection WHERE org_id = $1::uuid AND id = $2::uuid',
+      [orgA, misaConn.id],
+    );
+    expect(afterSessionRow.rows[0]).toEqual({
+      key_id: sessionKeyId,
+      secret_envelope: sessionEnvelope,
+      last_test_state: 'works',
+    });
+
+    // Verify new secret sentinel NEVER leaks into audit_event, idempotency_key, or outbox_event.
+    const leakScan = await adminPool!.query<{ found: string }>(
+      `SELECT 'audit' AS found FROM ludy_kernel.audit_event WHERE org_id = $1 AND detail::text LIKE '%' || $2 || '%'
+       UNION ALL
+       SELECT 'idempotency' AS found FROM ludy_kernel.idempotency_key WHERE org_id = $1 AND response::text LIKE '%' || $2 || '%'
+       UNION ALL
+       SELECT 'outbox' AS found FROM ludy_kernel.outbox_event WHERE org_id = $1 AND payload::text LIKE '%' || $2 || '%'`,
+      [orgA, sessionEnvelope],
+    );
+    expect(leakScan.rows).toEqual([]);
+
+    // 3. Concurrent credential rotation: save rotates secret and resets last_test_state to NULL.
+    const rotatedKeyId = 'k1-misa-rotated';
+    const rotatedEnvelope = 'SEALED_MISA_ROTATED_ENVELOPE_003';
+    await runtime.execute<SignCaConnectionRecord>(
+      'sign.ca.connection.save',
+      {
+        id: misaConn.id,
+        provider: 'misa_wesign',
+        label: 'MISA eSign Cong ty A (Rotated)',
+        certRef: 'misa-cert-002',
+        status: 'active',
+        keyId: rotatedKeyId,
+        secretEnvelope: rotatedEnvelope,
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
+    // Stale OTP verification with pre-rotation secret must fail with 409 SIGN_CA_CONNECTION_CONFLICT
+    // and leave rotated secret AND last_test_state (null) untouched.
+    await expect(
+      runtime.execute(
+        'sign.ca.connection.apply_otp_verification',
+        {
+          connectionId: misaConn.id,
+          expectedKeyId: sessionKeyId,
+          expectedSecretEnvelope: sessionEnvelope,
+          newKeyId: 'k1-stale-overwrite',
+          newSecretEnvelope: 'STALE_OVERWRITE_ENVELOPE',
+          testState: 'works',
+        },
+        { actor: asUser(adminA), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_CA_CONNECTION_CONFLICT', status: 409 });
+
+    await expect(
+      runtime.execute(
+        'sign.ca.connection.apply_otp_verification',
+        {
+          connectionId: misaConn.id,
+          expectedKeyId: sessionKeyId,
+          expectedSecretEnvelope: sessionEnvelope,
+          testState: 'signing_needs_person',
+        },
+        { actor: asUser(adminA), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_CA_CONNECTION_CONFLICT', status: 409 });
+
+    const afterRotationConflictRow = await adminPool!.query<{
+      status: string;
+      key_id: string;
+      secret_envelope: string;
+      last_test_state: string | null;
+    }>(
+      'SELECT status, key_id, secret_envelope, last_test_state FROM ludy_sign.ca_connection WHERE org_id = $1::uuid AND id = $2::uuid',
+      [orgA, misaConn.id],
+    );
+    expect(afterRotationConflictRow.rows[0]).toEqual({
+      status: 'active',
+      key_id: rotatedKeyId,
+      secret_envelope: rotatedEnvelope,
+      last_test_state: null,
+    });
+
+    // 4. RBAC & cross-tenant isolation: member, viewer, agent, and orgB owner are rejected.
+    for (const reader of [memberA, viewerA]) {
+      await expect(
+        runtime.execute(
+          'sign.ca.connection.apply_otp_verification',
+          {
+            connectionId: misaConn.id,
+            expectedKeyId: rotatedKeyId,
+            expectedSecretEnvelope: rotatedEnvelope,
+            testState: 'works',
+          },
+          { actor: asUser(reader), orgId: orgA },
+        ),
+      ).rejects.toMatchObject({ status: 403 });
+    }
+
+    await expect(
+      workerRuntime.execute(
+        'sign.ca.connection.apply_otp_verification',
+        {
+          connectionId: misaConn.id,
+          expectedKeyId: rotatedKeyId,
+          expectedSecretEnvelope: rotatedEnvelope,
+          testState: 'works',
+        },
+        {
+          actor: {
+            type: 'agent',
+            agentId: '00000000-0000-7000-8000-000000000999',
+            runId: '01900000-0000-7000-8000-000000000099',
+          },
+          orgId: orgA,
+        },
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+
+    await expect(
+      workerRuntime.execute(
+        'sign.ca.connection.apply_otp_verification',
+        {
+          connectionId: misaConn.id,
+          expectedKeyId: rotatedKeyId,
+          expectedSecretEnvelope: rotatedEnvelope,
+          testState: 'works',
+        },
+        { actor: asSystem('sign.worker'), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+
+    await expect(
+      runtime.execute(
+        'sign.ca.connection.apply_otp_verification',
+        {
+          connectionId: misaConn.id,
+          expectedKeyId: rotatedKeyId,
+          expectedSecretEnvelope: rotatedEnvelope,
+          testState: 'works',
+        },
+        { actor: asUser(ownerB), orgId: orgB },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_CA_CONNECTION_NOT_FOUND', status: 404 });
+
+    // 5. Concurrent disablement: disable wipes secret and sets status='disabled'.
+    await runtime.execute<SignCaConnectionRecord>(
+      'sign.ca.connection.disable',
+      { connectionId: misaConn.id },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
+    // Stale OTP verification against disabled connection must fail with 409 SIGN_CA_CONNECTION_DISABLED,
+    // keep status='disabled' and wiped secret, and leave last_test_state null.
+    await expect(
+      runtime.execute(
+        'sign.ca.connection.apply_otp_verification',
+        {
+          connectionId: misaConn.id,
+          expectedKeyId: rotatedKeyId,
+          expectedSecretEnvelope: rotatedEnvelope,
+          newKeyId: 'k1-reenable-attempt',
+          newSecretEnvelope: 'REENABLE_ENVELOPE',
+          testState: 'works',
+        },
+        { actor: asUser(adminA), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_CA_CONNECTION_DISABLED', status: 409 });
+
+    const afterDisableConflictRow = await adminPool!.query<{
+      status: string;
+      key_id: string;
+      secret_envelope: string;
+      last_test_state: string | null;
+    }>(
+      'SELECT status, key_id, secret_envelope, last_test_state FROM ludy_sign.ca_connection WHERE org_id = $1::uuid AND id = $2::uuid',
+      [orgA, misaConn.id],
+    );
+    expect(afterDisableConflictRow.rows[0]).toEqual({
+      status: 'disabled',
+      key_id: 'disabled',
+      secret_envelope: 'disabled',
+      last_test_state: null,
+    });
+  });
 });
