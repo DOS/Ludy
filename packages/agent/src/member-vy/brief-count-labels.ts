@@ -229,6 +229,17 @@ function peopleCounted(tokens: readonly Token[], at: number): boolean {
   return hit === null || !NOUNS.has(tokens.slice(at + length, at + length + hit.length).map((t) => t.text).join(' '));
 }
 
+// A word that says the people of a count have NOT signed or are still to ("chưa ký", "chờ ký", "chờ", "đang chờ", "chưa"), within a few words after the counting word: it is no wording of the list, so a count of people next to it is a
+// count of the others than the signers.
+function notSignedAfter(tokens: readonly Token[], from: number): boolean {
+  for (let k = from; k < from + 4; k += 1) {
+    const word = tokens[k];
+    if (word === undefined || word.figure || word.barrier) return false;
+    if (word.raw === 'chưa' || word.raw === 'chờ' || word.text === 'chua' || (word.text === 'cho' && tokens[k + 1]?.text === 'ky')) return true;
+  }
+  return false;
+}
+
 interface Around {
   readonly classes: SentenceClass[];
   /** What the head nouns of the window count (empty when there is none): the count must be of that kind of fact, whatever qualifier stands beside the noun. */
@@ -256,6 +267,8 @@ function around(tokens: readonly Token[], i: number, afterFrom: number, quantifi
   const signingBeside = own.some((hit) => !hit.noun && hit.weak !== true && signingFamily(hit.cls));
   // A head noun in front of the figure of a count of people ("Hợp đồng xuất hóa đơn có tổng 2 người") is part of a title, not a wording of documents beside "tổng".
   const people = peopleCounted(tokens, afterFrom);
+  // "2 người chưa ký", "1 bên chờ", "2 người chờ ký": the people who have not signed are not the signers of the fact, whatever "tổng" or a title says: of no kind of fact (fail closed).
+  if (people && !near && notSignedAfter(tokens, afterFrom + 1)) return { classes: ['unknown'], subjects: [] };
   const titleNoun = (hit: Found): boolean => hit.noun && hit.before === true && people;
   const documentsBeside = own.some((hit) => hit.weak !== true && !signingFamily(hit.cls) && !titleNoun(hit));
   const ownQualifiers = own.filter((hit) => !hit.noun && !(hit.weak === true && documentsBeside && !signingBeside));

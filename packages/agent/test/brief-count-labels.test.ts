@@ -221,6 +221,11 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
     expect(briefFiguresPaired('Hợp đồng xuất hóa đơn có tổng 2 người.', [TITLED])).toBe(true);
     expect(briefFiguresPaired('Hợp đồng xuất hóa đơn có tổng 1 người.', [TITLED])).toBe(false);
     expect(briefFiguresPaired('Cả 2 người đã ký.', ['eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng bơ (completed; signed: 2 of 2; completed: 2026-12-20)'])).toBe(true);
+    // the people who have not signed are not the signers of the fact: fail closed, with or without a title noun
+    expect(briefFiguresPaired('Có tổng 2 người chưa ký.', ['eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng bơ (completed; signed: 2 of 2; completed: 2026-12-20)'])).toBe(false);
+    expect(briefFiguresPaired('Hợp đồng xuất hóa đơn có tổng 2 người chờ ký.', ['eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng bơ (completed; signed: 2 of 2; completed: 2026-12-20)'])).toBe(false);
+    expect(briefFiguresPaired('Còn 2 người cho thấy sự quan tâm.', [TITLED])).toBe(false);
+    expect(briefFiguresPaired('Có tổng 2 người.', [TITLED])).toBe(true);
     // the wrong count and a count of the noun itself are still dropped
     expect(briefFiguresPaired('Hợp đồng xuất hóa đơn có 2 người đã ký.', [TITLED])).toBe(false);
     expect(briefFiguresPaired('Hợp đồng xuất hóa đơn có 1 hóa đơn đã ký.', [TITLED])).toBe(false);

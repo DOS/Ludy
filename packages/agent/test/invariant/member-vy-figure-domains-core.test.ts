@@ -19,6 +19,8 @@ const RECEIVABLE_2_2 = 'Customer receivable for Khách sạn Biển Xanh: 12.000
 const PAYABLE_2 = 'Supplier payable for Tiệm Bánh Nắng Mai: 36.500.000 VND; 2 unpaid bills; since 2026-10-02';
 const OBLIGATION_2 = 'Confirmed obligation for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (value: 120.000.000 VND; 2 pending obligations (2 overdue); Giao bơ trước tám giờ due 2026-12-01)';
 
+const SIGN_1_1 = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ (completed; signed: 1 of 1; completed: 2026-12-20)';
+
 const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = [
   // an obligation noun with its qualifier is that qualifier's count, not the pending total
   ['Còn 2 nghĩa vụ quá hạn.', [OBLIGATION]],
@@ -71,6 +73,13 @@ const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = 
   ['Cả hai nghĩa vụ đã ký.', [SIGN_DONE]],
   // a head noun in a title is no excuse for a count of people under a class of documents
   ['Hợp đồng xuất hóa đơn có tổng 2 người quá hạn.', [RECEIVABLE_2_2]],
+  // the people who have NOT signed or are to sign are not the signers of the fact, with "tổng" or a title in front (review of #11401)
+  ['Nghĩa vụ có tổng 1 người chưa ký.', [SIGN_1_1]],
+  ['Nghĩa vụ có tổng 1 bên chờ.', [SIGN_1_1]],
+  ['Hợp đồng nghĩa vụ giao bơ có tổng 2 người chưa ký.', [SIGN_DONE]],
+  ['Hợp đồng nghĩa vụ giao bơ có tổng 2 người chờ ký.', [SIGN_DONE]],
+  ['Có tổng 2 người chưa ký.', [SIGN_DONE]],
+  ['Hợp đồng xuất hóa đơn có tổng 2 người chưa ký.', [SIGN_DONE]],
   // "tổng" beside a signing wording is still a total of the signers
   ['Hợp đồng cung cấp bơ có tổng 2 người đã ký.', [SIGN]],
   ['Hợp đồng cung cấp bơ có tổng 2 người ký rồi.', [SIGN]],
