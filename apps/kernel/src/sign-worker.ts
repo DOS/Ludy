@@ -146,6 +146,7 @@ export interface SignWorkerDeps {
   publicUrl?: string | undefined;
   finalAttempt?: boolean | undefined;
   enqueueCscSeal?: ((orgId: string, envelopeId: string) => Promise<void>) | undefined;
+  cscFetchImpl?: ((url: string, init?: RequestInit) => Promise<Response>) | undefined;
 }
 
 export interface SignCaWorkerDeps extends SignWorkerDeps {
@@ -462,12 +463,12 @@ async function executeSignPdfSealJob(
 
   // Wave 37D (#11286, #11801): sign-pdf-seal (egress: 'none') delegates CSC-mode envelopes to
   // sign-pdf-seal-csc (egress: ['tenant_url']) before doing any PDF work, making zero HTTP calls.
-  const sealConfig = await deps.runtime.query<SignSealConfigSystemRecord | null>(
+  const initialSealConfig = await deps.runtime.query<SignSealConfigSystemRecord | null>(
     'sign.seal_config.system_get',
     {},
     options,
   );
-  if (!cscSigner && sealConfig?.enabled && sealConfig.mode === 'csc') {
+  if (!cscSigner && initialSealConfig?.enabled && initialSealConfig.mode === 'csc') {
     if (!deps.enqueueCscSeal) {
       throw new Error('CSC PDF sealing requires enqueueCscSeal delegation from sign-pdf-seal');
     }
@@ -695,8 +696,20 @@ async function executeSignPdfSealJob(
     return { status: 'failed' };
   }
 
-  // Wave 37D (#11286): apply opt-in BYO PDF Document Sealing (PKCS#12 / CSC Cloud HSM) when enabled;
-  // orgs with mode = 'self_signed' or enabled = false keep the $0 self-signed sealed PDF unchanged.
+  // Wave 37D (#11286): re-read BYO seal config right before signing so a mid-job disable, credential
+  // revocation, or mode switch is respected before touching credentials or external CSC endpoints.
+  const sealConfig = await deps.runtime.query<SignSealConfigSystemRecord | null>(
+    'sign.seal_config.system_get',
+    {},
+    options,
+  );
+  if (!cscSigner && sealConfig?.enabled && sealConfig.mode === 'csc') {
+    if (!deps.enqueueCscSeal) {
+      throw new Error('CSC PDF sealing requires enqueueCscSeal delegation from sign-pdf-seal');
+    }
+    await deps.enqueueCscSeal(job.orgId, job.envelopeId);
+    return { status: 'delegated_csc' };
+  }
   if (
     sealConfig &&
     sealConfig.enabled &&
@@ -942,7 +955,12 @@ export async function runSignPdfSealCscJob(
   deps: SignWorkerDeps,
   job: SignEnvelopeJob,
 ): Promise<{ status: 'skipped_app_off' | 'skipped' | 'sealed' | 'failed'; certificateCode?: string }> {
-  const result = await executeSignPdfSealJob(deps, job, signDigestWithCscCloudHsm);
+  const signer: CscDigestSigner = (input) =>
+    signDigestWithCscCloudHsm({
+      ...input,
+      ...(deps.cscFetchImpl ? { fetchImpl: deps.cscFetchImpl } : {}),
+    });
+  const result = await executeSignPdfSealJob(deps, job, signer);
   return result as { status: 'skipped_app_off' | 'skipped' | 'sealed' | 'failed'; certificateCode?: string };
 }
 

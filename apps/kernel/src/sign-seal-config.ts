@@ -10,6 +10,7 @@ import { X509Certificate, createPrivateKey, sign as cryptoSign, verify as crypto
 import { createSecureContext } from 'node:tls';
 import {
   DomainError,
+  EgressError,
   egressFetch,
   type CredentialBroker,
   type EgressOptions,
@@ -387,6 +388,14 @@ export async function signDigestWithCscCloudHsm(input: {
   subFilter: 'ETSI.CAdES.detached' | 'adbe.pkcs7.detached';
 }> {
   const safeBase = assertSafeCscBaseUrl(input.cscBaseUrl);
+  const trimmedSecret = input.cscApiSecret.trim();
+  if (!trimmedSecret || !/^[\x21-\x7e]+$/.test(trimmedSecret)) {
+    throw new DomainError(
+      'SIGN_SEAL_CSC_AUTH_OR_CONFIG',
+      422,
+      'CSC Cloud HSM API secret is empty or contains invalid HTTP header characters',
+    );
+  }
   if (!input.certPem || !input.certPem.trim()) {
     throw new DomainError(
       'SIGN_SEAL_CSC_CERT_REQUIRED',
@@ -400,7 +409,7 @@ export async function signDigestWithCscCloudHsm(input: {
   let signAlgo: string;
   if (keyType === 'ec') {
     signAlgo = '1.2.840.10045.4.3.2';
-  } else if (keyType === 'rsa' || keyType === 'rsa-pss') {
+  } else if (keyType === 'rsa') {
     signAlgo = '1.2.840.113549.1.1.11';
   } else {
     throw new DomainError(
@@ -428,22 +437,41 @@ export async function signDigestWithCscCloudHsm(input: {
 
   const hashBase64 = Buffer.from(hashHexToSign, 'hex').toString('base64');
   const signUrl = `${safeBase}/csc/v1/signatures/signHash`;
-  const response = await fetcher(signUrl, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      accept: 'application/json',
-      authorization: `Bearer ${input.cscApiSecret}`,
-    },
-    body: JSON.stringify({
-      credentialID: input.cscCredentialId,
-      hash: [hashBase64],
-      hashAlgo: '2.16.840.1.101.3.4.2.1',
-      signAlgo,
-    }),
-  });
+  let response: Response;
+  try {
+    response = await fetcher(signUrl, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json',
+        authorization: `Bearer ${trimmedSecret}`,
+      },
+      body: JSON.stringify({
+        credentialID: input.cscCredentialId,
+        hash: [hashBase64],
+        hashAlgo: '2.16.840.1.101.3.4.2.1',
+        signAlgo,
+      }),
+    });
+  } catch (error) {
+    if (error instanceof DomainError || error instanceof EgressError) {
+      throw error;
+    }
+    throw new DomainError(
+      'SIGN_SEAL_CSC_FAILED',
+      503,
+      'CSC Cloud HSM signing request failed due to a transport error',
+    );
+  }
 
   if (!response.ok) {
+    if (response.status >= 300 && response.status < 400) {
+      throw new DomainError(
+        'SIGN_SEAL_CSC_URL_BLOCKED',
+        422,
+        `CSC Cloud HSM endpoint redirected with HTTP ${response.status}`,
+      );
+    }
     if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
       throw new DomainError(
         'SIGN_SEAL_CSC_AUTH_OR_CONFIG',
