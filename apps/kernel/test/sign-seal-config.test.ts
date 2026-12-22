@@ -8,8 +8,15 @@
 //   - Expiry classification (<= 30d warning) & deterministic Vy Vietnamese/English explainer (100% AI-off parity)
 import { createHash, generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { CredentialVault, EgressError, generateVaultKey, parseVaultKey } from '@ludy/kernel-runtime';
-import { buildDeterministicSealExplanation, classifySealCertExpiry } from '@ludy/mod-sign';
+import {
+  CredentialVault,
+  EgressError,
+  fileKey,
+  generateVaultKey,
+  parseVaultKey,
+  type BlobStore,
+} from '@ludy/kernel-runtime';
+import { buildDeterministicSealExplanation, classifySealCertExpiry, computeSigningEventHash } from '@ludy/mod-sign';
 import { cmsHasCadesSignedAttrs, isCmsSignedDataDer, preparePadesSignedAttrs } from '@ludy/sign';
 import {
   assertSafeCscBaseUrl,
@@ -20,6 +27,7 @@ import {
   signDigestWithLocalSealKey,
   validatePkcs12Bundle,
 } from '../src/sign-seal-config.ts';
+import { runSignPdfSealCscJob, runSignPdfSealJob, type SignWorkerDeps } from '../src/sign-worker.ts';
 
 function derLen(n: number): Uint8Array {
   if (n < 0x80) return new Uint8Array([n]);
@@ -172,10 +180,12 @@ describe('BYO PDF Document Sealing boundary (#11286)', () => {
       'https://10.0.0.5/csc',
       'https://192.168.1.10/csc',
       'https://user:pass@cs-try.ssl.com',
+      'https://cs-try.ssl.com:8443/csc',
     ]) {
       expect(() => assertSafeCscBaseUrl(bad)).toThrow();
     }
     expect(assertSafeCscBaseUrl('https://cs-try.ssl.com/')).toBe('https://cs-try.ssl.com');
+    expect(assertSafeCscBaseUrl('https://cs-try.ssl.com:443/')).toBe('https://cs-try.ssl.com');
 
     const { certPem, privateKeyPem } = generateSelfSignedCertPair(180);
     const certMeta = parseAndValidateSealCertPem(certPem);
@@ -256,6 +266,326 @@ describe('BYO PDF Document Sealing boundary (#11286)', () => {
         },
       }),
     ).rejects.toBeInstanceOf(EgressError);
+
+    // Missing certPem fails before making any HTTP call; CMS envelopes and transient 503 are classified accurately.
+    let calledOnMissingCert = false;
+    await expect(
+      signDigestWithCscCloudHsm({
+        cscBaseUrl: 'https://cs-try.ssl.com',
+        cscCredentialId: 'cred-123',
+        cscApiSecret: 'csc-token-xyz',
+        digestSha256,
+        certPem: '',
+        fetchImpl: async () => {
+          calledOnMissingCert = true;
+          return new Response('{}', { status: 200 });
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'SIGN_SEAL_CSC_CERT_REQUIRED', status: 422 });
+    expect(calledOnMissingCert).toBe(false);
+
+    await expect(
+      signDigestWithCscCloudHsm({
+        cscBaseUrl: 'https://cs-try.ssl.com',
+        cscCredentialId: 'cred-123',
+        cscApiSecret: 'csc-token-xyz',
+        digestSha256,
+        certPem,
+        fetchImpl: async () =>
+          new Response(JSON.stringify({ signatures: [Buffer.from(result.cmsDer).toString('base64')] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+      }),
+    ).rejects.toMatchObject({ code: 'SIGN_SEAL_CSC_SIGNATURE_MISMATCH', status: 422 });
+
+    await expect(
+      signDigestWithCscCloudHsm({
+        cscBaseUrl: 'https://cs-try.ssl.com',
+        cscCredentialId: 'cred-123',
+        cscApiSecret: 'csc-token-xyz',
+        digestSha256,
+        certPem,
+        fetchImpl: async () => new Response('upstream unavailable', { status: 503 }),
+      }),
+    ).rejects.toMatchObject({ code: 'SIGN_SEAL_CSC_FAILED', status: 503 });
+
+    // HTTP 3xx redirect must fail permanently (422) rather than retrying as 503.
+    await expect(
+      signDigestWithCscCloudHsm({
+        cscBaseUrl: 'https://cs-try.ssl.com',
+        cscCredentialId: 'cred-123',
+        cscApiSecret: 'csc-token-xyz',
+        digestSha256,
+        certPem,
+        fetchImpl: async () => new Response('', { status: 302, headers: { location: 'https://other.example.test' } }),
+      }),
+    ).rejects.toMatchObject({ code: 'SIGN_SEAL_CSC_URL_BLOCKED', status: 422 });
+
+    // API secret containing CR/LF must be rejected before header construction without leaking the secret.
+    const leakySecret = 'top-secret-token\r\nX-Injected: 1';
+    try {
+      await signDigestWithCscCloudHsm({
+        cscBaseUrl: 'https://cs-try.ssl.com',
+        cscCredentialId: 'cred-123',
+        cscApiSecret: leakySecret,
+        digestSha256,
+        certPem,
+        fetchImpl: async () => new Response('{}', { status: 200 }),
+      });
+      expect.unreachable('expected invalid secret to throw');
+    } catch (err) {
+      expect(err).toMatchObject({ code: 'SIGN_SEAL_CSC_AUTH_OR_CONFIG', status: 422 });
+      expect(String(err)).not.toContain('top-secret-token');
+    }
+  });
+
+  it('delegates CSC-mode envelopes from sign-pdf-seal to sign-pdf-seal-csc and handles retries/fallback (#11801)', async () => {
+    const orgId = '01900000-0000-7000-8000-0000000000cc';
+    const envelopeId = '01900000-0000-7000-8000-0000000000dd';
+    const vault = new CredentialVault([parseVaultKey(generateVaultKey())]);
+    const { certPem, privateKeyPem } = generateSelfSignedCertPair(180);
+    const certMeta = parseAndValidateSealCertPem(certPem);
+    const sealedCred = sealOrgSealCredential(
+      vault,
+      orgId,
+      'csc',
+      { mode: 'csc', cscApiSecret: 'csc-worker-secret', certPem },
+      '0001',
+    );
+    const blobs = new Map<string, Uint8Array>();
+    const store: BlobStore = {
+      async put(key, bytes) {
+        const copy = Uint8Array.from(bytes);
+        blobs.set(key, copy);
+        return `content:${createHash('sha256').update(copy).digest('hex')}`;
+      },
+      async get(key) {
+        const found = blobs.get(key);
+        if (!found) throw new Error(`blob not found: ${key}`);
+        return Uint8Array.from(found);
+      },
+      async delete(key) {
+        blobs.delete(key);
+      },
+    };
+    const sourcePdf = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n', 'ascii');
+    const sourceSha256 = createHash('sha256').update(sourcePdf).digest('hex');
+    const sourceKey = fileKey(orgId, sourceSha256);
+    const sourceGeneration = await store.put(sourceKey, sourcePdf, 'application/pdf');
+    // Placeholder and final CMS-embedded PDFs share the same ByteRange slices [0..8] + [12..20]
+    // while differing in the embedded signature slot [8..12] so ByteRange digest verification passes.
+    const prepPdf = Buffer.from('%PDF-1.40000\n%%EOF!\n', 'ascii');
+    const cmsEmbeddedPdf = Buffer.from('%PDF-1.4ABCD\n%%EOF!\n', 'ascii');
+    const cmsEmbeddedSha256 = createHash('sha256').update(cmsEmbeddedPdf).digest('hex');
+    const prepDigestSha256 = createHash('sha256')
+      .update(prepPdf.subarray(0, 8))
+      .update(prepPdf.subarray(12, 20))
+      .digest('hex');
+
+    const completedAtIso = '2027-06-01T00:00:00.000Z';
+    const eventHash = computeSigningEventHash({
+      orgId,
+      envelopeId,
+      signerId: null,
+      hostUserId: null,
+      seq: 1,
+      eventType: 'envelope_created',
+      actorType: 'user',
+      actorId: null,
+      actorLabel: 'Owner',
+      ipHash: null,
+      userAgent: null,
+      documentSha256: sourceSha256,
+      prevEventHash: null,
+      payloadJson: {},
+      occurredAt: completedAtIso,
+    });
+
+    const sealJobData = {
+      envelope: {
+        id: envelopeId,
+        title: 'CSC Test Contract',
+        status: 'completed',
+        sealStatus: 'pending',
+        pageCount: 1,
+        sourceStorageKey: sourceKey,
+        sourceGeneration,
+        sourceSha256,
+        completedAtIso,
+      },
+      signers: [
+        {
+          id: '01900000-0000-7000-8000-0000000000ee',
+          routing_order: 1,
+          signer_role: 'signer',
+          role_label: 'Signer',
+          name: 'Test Signer',
+          email: 'signer@example.test',
+          delivery_mode: 'email',
+          require_email_otp: false,
+          status: 'signed',
+          signed_at: completedAtIso,
+          otp_verified_at: null,
+          signature_kind: 'type',
+          signer_ip_hash: null,
+          created_at: completedAtIso,
+        },
+      ],
+      fields: [],
+      events: [
+        {
+          org_id: orgId,
+          envelope_id: envelopeId,
+          seq: 1,
+          event_type: 'envelope_created',
+          signer_id: null,
+          host_user_id: null,
+          actor_type: 'user',
+          actor_id: null,
+          actor_label: 'Owner',
+          ip_hash: null,
+          user_agent: null,
+          document_sha256: sourceSha256,
+          prev_event_hash: null,
+          payload_json: {},
+          event_hash: eventHash,
+          occurred_at: completedAtIso,
+        },
+      ],
+      documents: [],
+    };
+    const cscConfig = {
+      enabled: true,
+      mode: 'csc',
+      label: 'Org CSC Seal',
+      cscBaseUrl: 'https://cs-try.ssl.com',
+      cscCredentialId: 'cred-worker-1',
+      credentialKeyId: sealedCred.keyId,
+      credentialEnvelopeBase64: sealedCred.envelopeBase64,
+      certValidUntil: new Date(Date.now() + 90 * 86_400_000).toISOString(),
+    };
+
+    const executedCommands: Array<{ name: string; input: Record<string, unknown> }> = [];
+    const extractCalls: string[] = [];
+    let embedCallCount = 0;
+    const makeDeps = (overrides: Partial<SignWorkerDeps> = {}): SignWorkerDeps => ({
+      workerDb: {} as SignWorkerDeps['workerDb'],
+      runtime: {
+        appOn: async () => true,
+        query: async (name: string) => {
+          if (name === 'sign.envelope.seal_job_data') return sealJobData;
+          if (name === 'sign.seal_config.system_get') return cscConfig;
+          return null;
+        },
+        execute: async (name: string, input: Record<string, unknown>) => {
+          executedCommands.push({ name, input });
+          if (name === 'kernel.file.ingest') return { fileId: `file-${executedCommands.length}` };
+          return {};
+        },
+      } as unknown as SignWorkerDeps['runtime'],
+      store,
+      extract: {
+        extract: async (kind: string) => {
+          extractCalls.push(kind);
+          if (kind === 'pdf_seal') {
+            return { ok: true, sealedPdfBase64: sourcePdf.toString('base64') };
+          }
+          if (kind === 'pdf_embed_cms') {
+            embedCallCount += 1;
+            const outPdf = embedCallCount % 2 === 1 ? prepPdf : cmsEmbeddedPdf;
+            return { ok: true, pdfBase64: outPdf.toString('base64'), byteRange: [0, 8, 12, 8] as const };
+          }
+          return { ok: false, code: 'unsupported', message: 'unexpected' };
+        },
+      } as unknown as SignWorkerDeps['extract'],
+      broker: vault,
+      ...overrides,
+    });
+
+    // 1. sign-pdf-seal delegates CSC-mode envelopes to sign-pdf-seal-csc with zero extract/seal_complete calls.
+    const delegated: Array<{ orgId: string; envelopeId: string }> = [];
+    const delegatedRes = await runSignPdfSealJob(
+      makeDeps({
+        enqueueCscSeal: async (o, e) => {
+          delegated.push({ orgId: o, envelopeId: e });
+        },
+      }),
+      { orgId, envelopeId },
+    );
+    expect(delegatedRes).toEqual({ status: 'delegated_csc' });
+    expect(delegated).toEqual([{ orgId, envelopeId }]);
+    expect(extractCalls).toEqual([]);
+    expect(executedCommands).toEqual([]);
+
+    // 2. Missing enqueueCscSeal callback throws rather than silently sealing as self-signed.
+    await expect(runSignPdfSealJob(makeDeps(), { orgId, envelopeId })).rejects.toThrow(/enqueueCscSeal/);
+
+    // 3. sign-pdf-seal-csc rethrows transient 503 when finalAttempt is false (for pg-boss retry).
+    let cscAttempts = 0;
+    embedCallCount = 0;
+    await expect(
+      runSignPdfSealCscJob(
+        makeDeps({
+          finalAttempt: false,
+          cscFetchImpl: async () => {
+            cscAttempts += 1;
+            return new Response('upstream unavailable', { status: 503 });
+          },
+        }),
+        { orgId, envelopeId },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_SEAL_CSC_FAILED', status: 503 });
+    expect(cscAttempts).toBe(1);
+    expect(executedCommands).toEqual([]);
+
+    // 4. On finalAttempt: true, transient 503 falls back cleanly to $0 self-signed seal and completes.
+    embedCallCount = 0;
+    const fallbackRes = await runSignPdfSealCscJob(
+      makeDeps({
+        finalAttempt: true,
+        cscFetchImpl: async () => new Response('upstream unavailable', { status: 503 }),
+      }),
+      { orgId, envelopeId },
+    );
+    expect(fallbackRes.status).toBe('sealed');
+    expect(executedCommands.some((c) => c.name === 'sign.envelope.seal_complete')).toBe(true);
+    const fallbackIngest = executedCommands.find(
+      (c) => c.name === 'kernel.file.ingest' && c.input.source === 'sign_sealed',
+    );
+    expect(fallbackIngest?.input.sha256).toBe(sourceSha256);
+
+    // 5. Happy path: valid CSC HSM signature embeds CMS (2 pdf_embed_cms calls) and ingests the CMS-sealed PDF.
+    executedCommands.length = 0;
+    extractCalls.length = 0;
+    embedCallCount = 0;
+    const prepared = preparePadesSignedAttrs({
+      digestSha256: prepDigestSha256,
+      certificateChainDer: certMeta.chainDer,
+    });
+    const canonicalSet = Uint8Array.from(prepared.signedAttrsDer);
+    canonicalSet[0] = 0x31;
+    const happyRes = await runSignPdfSealCscJob(
+      makeDeps({
+        finalAttempt: false,
+        cscFetchImpl: async (_url, init) => {
+          const body = JSON.parse(String(init?.body ?? '{}')) as { hash: string[] };
+          expect(Buffer.from(body.hash[0]!, 'base64').toString('hex')).toBe(prepared.signedAttrsSetSha256);
+          const sig = cryptoSign('sha256', Buffer.from(canonicalSet), privateKeyPem);
+          return new Response(JSON.stringify({ signatures: [sig.toString('base64')] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        },
+      }),
+      { orgId, envelopeId },
+    );
+    expect(happyRes.status).toBe('sealed');
+    expect(extractCalls.filter((k) => k === 'pdf_embed_cms')).toHaveLength(2);
+    const happyIngest = executedCommands.find(
+      (c) => c.name === 'kernel.file.ingest' && c.input.source === 'sign_sealed',
+    );
+    expect(happyIngest?.input.sha256).toBe(cmsEmbeddedSha256);
   });
 
   it('classifies expiry <= 30 days as expiring_soon and provides 100% deterministic Vietnamese explainer', () => {
