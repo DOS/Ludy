@@ -147,6 +147,8 @@ interface Token {
   readonly count: boolean;
   /** A mark or a word that ends a clause ("," ";" "." "và"): no wording and no connector is read across it. */
   readonly barrier: boolean;
+  /** A blank (whitespace) stands right before the token: a glued symbol such as "✗" or "‰" is no blank. */
+  readonly blankBefore: boolean;
   readonly start: number;
   readonly end: number;
 }
@@ -163,7 +165,7 @@ function tokensOf(clause: string): Token[] {
     // "kí" (acute, the spelling of "ký") is read as "ky"; "kỉ", "kị", "kĩ" and "ki" are other words and keep the plain fold ("ki"): a bare "ki" is no signing (#11487).
     const word = figure ? match[0] : match[0].toLowerCase() === 'kí' ? 'ky' : fold(match[0]);
     const barrier = /^[,;.!?]$/u.test(match[0]) || word === 'va' || word === 'and' || word === 'nhung' || word === 'con' || word === 'but' || word === 'de' || word === 'tranh' || word === 'nham' || word === 'neu';
-    tokens.push({ text: word, raw: match[0].toLowerCase(), figure, count: figure && counts.has(match.index), barrier, start: match.index, end: match.index + match[0].length });
+    tokens.push({ text: word, raw: match[0].toLowerCase(), figure, count: figure && counts.has(match.index), barrier, blankBefore: /^\s$/u.test(text.charAt(match.index - 1)), start: match.index, end: match.index + match[0].length });
   }
   // "trong đó" ("of which") opens another count: it ends the window of the count before it.
   tokens.forEach((token, i) => {
@@ -282,8 +284,8 @@ function signingTailOnly(tokens: readonly Token[], from: number): boolean {
   for (let k = from; k < end; k += 1) {
     const word = tokens[k]!;
     // A figure after the signing words ("tổng 2 người ký (1 đã ký)") ends this tail only where it is a real count (not "1%", "1,5", "1/2") and the stretch after it passes the signing allow-list itself; the count of the parenthesis is read on its own (#11539).
-    // ...and a blank stands right after it (one character between the figure and the next word: "1‰ đã ký" has a symbol there, which makes no token).
-    if (word.figure) return signs && word.count && tokens[k + 1] !== undefined && tokens[k + 1]!.start - word.end === 1 && signedStretch(tokens, k + 1, end);
+    // ...and one blank, and only a blank, stands right after it ("1‰ đã ký" has a symbol there and "1✗đã ký" a glued one, which make no token).
+    if (word.figure) return signs && word.count && tokens[k + 1] !== undefined && tokens[k + 1]!.start - word.end === 1 && tokens[k + 1]!.blankBefore && signedStretch(tokens, k + 1, end);
     if (!SIGNING_TAIL.has(word.raw)) return false;
     if (word.raw === 'ký') signs = true;
   }

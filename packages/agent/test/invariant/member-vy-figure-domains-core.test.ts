@@ -258,6 +258,8 @@ const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = 
   ['Hợp đồng cung cấp bơ có tổng 2 người ký (1.5 đã ký).', [SIGN]],
   ['Hợp đồng cung cấp bơ có tổng 2 người ký (1‰ đã ký).', [SIGN]],
   ['Hợp đồng cung cấp bơ có tổng 2 người ký (1x đã ký).', [SIGN]],
+  ['Hợp đồng cung cấp bơ có tổng 2 người ký (1✗đã ký).', [SIGN]],
+  ['Hợp đồng cung cấp bơ có tổng 2 người ký (1‰đã ký).', [SIGN]],
   // a count of people with a tail that is not on the list is not held by the number that a title writes ("Hợp đồng 2 bên ...", #11547)
   ['Có 2 người sẽ ký.', [SIGN_FREE]],
   ['Có 2 bên sẽ ký.', [SIGN_FREE]],
