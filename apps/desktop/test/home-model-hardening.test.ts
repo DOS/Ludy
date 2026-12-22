@@ -3,7 +3,6 @@
 // TrayIcon/TrayItemId/macPermissions allowlisting, primary action ordering, countdown/metric bounds,
 // and prep UUID scrubbing + deduplication (#11364).
 import { readFileSync } from 'node:fs';
-import { stripTypeScriptTypes } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
@@ -28,6 +27,7 @@ import {
   type HomeViewContext,
 } from '../src/capture/ui/home-model.ts';
 import type { TraySpec } from '../src/tray-model.ts';
+import { stripTypes } from './support/strip-types.ts';
 
 const AGENDA_UUID = '11111111-1111-4111-8111-111111111111';
 const PREV_MEETING_UUID = '22222222-2222-4222-8222-222222222222';
@@ -644,7 +644,7 @@ describe('home-model prep UUID scrubbing, deduplication, and strict Gregorian pa
     expect(parseStrictIsoTimestamp('0000-01-01T00:00:00Z')).toBeNull();
 
     const src = readFileSync(fileURLToPath(new URL('../src/capture/ui/home-model.ts', import.meta.url)), 'utf8');
-    expect(stripTypeScriptTypes(src, { mode: 'strip' })).not.toMatch(/^\s*import\b/m);
+    expect(stripTypes(src)).not.toMatch(/^\s*import\b/m);
     expect(src).not.toContain('\u2014');
   });
 });

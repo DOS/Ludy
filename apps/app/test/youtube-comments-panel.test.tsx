@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
 import { YOUTUBE_ORG_DAILY_BUDGET_UNITS, YOUTUBE_POLL_BUDGET_UNITS, type YoutubeCommentsStatus } from '@ludy/kernel-contract';
-import { catalog } from '../src/i18n/runtime.ts';
+import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 
@@ -31,6 +31,8 @@ vi.mock('../src/lib/api.ts', async () => {
   return { orpc: node([]), queryClient: client.current, errorMessage: (e: unknown) => String(e), isStepUpRequired: () => false, client: {} };
 });
 
+// useFormat() reads the active locale when provider.tsx loads. Pin it: Bun has no navigator.languages (#2872).
+setActiveLocale('en');
 const { YoutubeCommentsPanel } = await import('../src/components/youtube-comments-panel.tsx');
 
 const ID = '3f2b8c1e-4d5a-4e6f-8a9b-0c1d2e3f4a5b';

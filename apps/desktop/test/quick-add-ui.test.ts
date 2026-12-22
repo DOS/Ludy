@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // DOM and accessibility unit tests for Quick Add window (focus management, helper hints, aria-invalid, 1200ms auto-close).
 import { readFileSync } from 'node:fs';
-import { stripTypeScriptTypes } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -11,6 +10,7 @@ import {
   scopeKeyFor,
   type QuickAddViewState,
 } from '../src/capture/ui/quick-add-ui.ts';
+import { stripTypes } from './support/strip-types.ts';
 
 interface FakeEvent {
   preventDefault(): void;
@@ -486,7 +486,7 @@ describe('quick-add-ui DOM & accessibility', () => {
 
     const quickAddSrc = readFileSync(fileURLToPath(new URL('../src/capture/ui/quick-add-ui.ts', import.meta.url)), 'utf8');
     expect(quickAddSrc).not.toContain('\u2014');
-    expect(stripTypeScriptTypes(quickAddSrc, { mode: 'strip' })).not.toMatch(/\bimport\s+[^'"]*['"]/);
+    expect(stripTypes(quickAddSrc)).not.toMatch(/\bimport\s+[^'"]*['"]/);
   });
 
   it('clears all draft fields, validation flags, and banners on org switch, host switch, or sign-out, while preserving same-org draft (#10039)', async () => {

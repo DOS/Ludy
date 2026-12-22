@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Hardening tests for Quick Add window UI: NFC/invisible hygiene, getter-safe IPC reads, shortcut guards, and error focus rescue (#11423).
 import { readFileSync } from 'node:fs';
-import { stripTypeScriptTypes } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -12,6 +11,7 @@ import {
   scopeKeyFor,
   type QuickAddViewState,
 } from '../src/capture/ui/quick-add-ui.ts';
+import { stripTypes } from './support/strip-types.ts';
 
 interface FakeEvent {
   preventDefault(): void;
@@ -802,6 +802,6 @@ describe('quick-add-ui hardening (#11423)', () => {
     expect(quickAddSrc.split(/\r?\n/)[0]).toBe('// SPDX-License-Identifier: AGPL-3.0-only');
     expect(quickAddSrc).not.toContain('\u2014');
     expect(quickAddSrc).not.toMatch(/Hỏi\s+(?:Ly|Uy|Dy|My|Ty)/i);
-    expect(stripTypeScriptTypes(quickAddSrc, { mode: 'strip' })).not.toMatch(/\bimport\s+[^'"]*['"]/);
+    expect(stripTypes(quickAddSrc)).not.toMatch(/\bimport\s+[^'"]*['"]/);
   });
 });

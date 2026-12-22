@@ -6,11 +6,13 @@ import { renderToString } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
 import type { FinanceCitEstimate } from '@ludy/kernel-contract';
-import { catalog } from '../src/i18n/runtime.ts';
+import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 import { citQuarterParts, citQuarters } from '../src/lib/cit-estimate.ts';
 
 vi.mock('../src/lib/api.ts', () => ({ orpc: {}, client: {}, queryClient: {}, apiFetch: () => undefined, getCurrentOrg: () => null, errorMessage: String }));
 
+// useFormat() reads the active locale when provider.tsx loads. Pin it: Bun has no navigator.languages (#2872).
+setActiveLocale('en');
 const { CitEstimateTable, CitProposeForm, CitTrueUpForm, CitYearInputForm, citInputAmount, citInputDateValid, citTrueUpAmount, citYearInputRequest } = await import('../src/routes/cit-estimate-card.tsx');
 
 const DATA: FinanceCitEstimate = {

@@ -12,7 +12,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { EXPENSE_BUDGET_CATEGORIES, type CashForecast, type CashForecastExplanation, type ProjectCashForecastUpcomingInflowsResult } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
-import { catalog } from '../src/i18n/runtime.ts';
+import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 
 vi.mock('@tanstack/react-router', () => ({
   Link: ({
@@ -55,6 +55,8 @@ vi.mock('../src/lib/api.ts', () => {
   return { orpc: node([]), errorMessage: (e: unknown) => String(e), queryClient: {} };
 });
 
+// useFormat() reads the active locale when provider.tsx loads. Pin it: Bun has no navigator.languages (#2872).
+setActiveLocale('en');
 const { CashForecastView, EXPLAIN_TRANSIENT_RETRY_MS, cashForecastExplainFingerprint, cashForecastExplainRetryMs } = await import(
   '../src/components/cash-forecast-card.tsx'
 );

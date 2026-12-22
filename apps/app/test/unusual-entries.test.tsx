@@ -8,7 +8,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
 import type { FinanceUnusualEntries, UnusualEntryHit } from '@ludy/kernel-contract';
-import { catalog } from '../src/i18n/runtime.ts';
+import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 import { accountText, canReviewEntries, detailKind, noteFor } from '../src/lib/unusual-entries.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
@@ -38,6 +38,8 @@ vi.mock('../src/lib/api.ts', async () => {
   return { orpc: node([]), queryClient: client.current, errorMessage: (e: unknown) => String(e), isStepUpRequired: () => false, client: {} };
 });
 
+// useFormat() reads the active locale when provider.tsx loads. Pin it: Bun has no navigator.languages (#2872).
+setActiveLocale('en');
 const { UnusualEntriesList } = await import('../src/routes/unusual-entries-card.tsx');
 
 const base: UnusualEntryHit = {

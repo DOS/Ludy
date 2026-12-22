@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // DOM and style tests for the always-visible recording pill (draggable bar, loading/error recovery, dark-mode focus contrast).
 import { readFileSync } from 'node:fs';
-import { stripTypeScriptTypes } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
@@ -30,6 +29,7 @@ import {
   type PillQuickTag,
   type PillViewPayload,
 } from '../src/capture/ui/pill-ui.ts';
+import { stripTypes } from './support/strip-types.ts';
 
 interface FakeListenerEvent {
   preventDefault(): void;
@@ -401,7 +401,7 @@ describe('pill-ui DOM and styles', () => {
     expect(pillHtml).not.toMatch(/\sstyle=/);
     expect(pillHtml).not.toContain('\u2014');
     expect(pillSrc).not.toContain('\u2014');
-    expect(stripTypeScriptTypes(pillSrc, { mode: 'strip' })).not.toMatch(/\bimport\s+[^'"]*['"]\.\//);
+    expect(stripTypes(pillSrc)).not.toMatch(/\bimport\s+[^'"]*['"]\.\//);
     expect(css).toContain('.pill-tag-chip');
     expect(css).toContain('.pill-note-timestamp');
     expect(css).toMatch(/input\[type='text'\]\.pill-note-input\s*\{[^}]*min-height:\s*24px;/s);

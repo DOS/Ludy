@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { readFileSync } from 'node:fs';
-import { stripTypeScriptTypes } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import {
   parseBuildArgs,
@@ -22,6 +21,7 @@ import {
   parseUpdateUrl,
   resolveDesktopApiUrl,
 } from '../src/config.ts';
+import { stripTypes } from './support/strip-types.ts';
 
 describe('parseLudyUrl', () => {
   it('keeps the origin of an https address', () => {
@@ -260,7 +260,7 @@ describe('loadConfig', () => {
   });
   it('stamps BUILD_DEFAULT_LUDY_URL and BUILD_DEFAULT_LUDY_API_URL cleanly into stripped config.ts and parses CLI flags', () => {
     const src = readFileSync(new URL('../src/config.ts', import.meta.url), 'utf8');
-    const stripped = stripTypeScriptTypes(src, { mode: 'strip' });
+    const stripped = stripTypes(src);
     expect(stampDefaultLudyUrl(stripped, PACKAGED_DEFAULT_LUDY_URL)).toContain('export const BUILD_DEFAULT_LUDY_URL');
     expect(stampDefaultLudyUrl(stripped, PACKAGED_DEFAULT_LUDY_URL)).toContain('"https://app.ludy.vn";');
     expect(stampDefaultLudyUrl(stripped, null)).toContain('null;');

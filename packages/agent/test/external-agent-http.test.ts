@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for external agent ports, RFC 7523 ES256 client assertion JWTs, OAuth token caching, SSE stream parsing,
 // AI meter enforcement, input validation, URL safety guards, concurrency/cleanup hardening, and no-op defaults (#5681, #5673).
-import { createPrivateKey, generateKeyPairSync, verify } from 'node:crypto';
+import { createPrivateKey, generateKeyPairSync, getCurves, verify } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   AiBudgetExhaustedError,
@@ -23,6 +23,10 @@ import {
   type AiUsage,
   type ExternalAgentStreamEvent,
 } from '../src/index.ts';
+
+// A curve besides P-384 that must be refused: secp256k1, the size of P-256. Bun's BoringSSL has none (#2872), so P-521
+// stands in there.
+const REFUSED_CURVE = getCurves().includes('secp256k1') ? 'secp256k1' : 'P-521';
 
 function makeEcKeyPair(namedCurve = 'P-256') {
   return generateKeyPairSync('ec', {
@@ -112,7 +116,7 @@ describe('parseExternalAgentEnv', () => {
   it('supports AGENT_GATEWAY_PRIVATE_KEY_FILE and escaped newlines, and rejects RSA or non-P-256 EC curves', () => {
     const { privateKey } = makeEcKeyPair('P-256');
     const rsa = makeRsaKeyPair();
-    const secp256k1 = makeEcKeyPair('secp256k1');
+    const secp256k1 = makeEcKeyPair(REFUSED_CURVE);
     const p384 = makeEcKeyPair('P-384');
 
     const fromFile = parseExternalAgentEnv(
@@ -220,7 +224,7 @@ describe('buildClientAssertionJwt', () => {
 
   it('produces verifiable signatures directly and rejects non-P-256 keys', () => {
     const { privateKey, publicKey } = makeEcKeyPair('P-256');
-    const secp256k1 = makeEcKeyPair('secp256k1');
+    const secp256k1 = makeEcKeyPair(REFUSED_CURVE);
     const p384 = makeEcKeyPair('P-384');
 
     const jwt = buildClientAssertionJwt({

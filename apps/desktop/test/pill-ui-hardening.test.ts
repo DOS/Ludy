@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Hardening tests for Ludy Desktop's floating recording pill UI controller (#11275).
 import { readFileSync } from 'node:fs';
-import { stripTypeScriptTypes } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
@@ -15,6 +14,7 @@ import {
   type PillNoteResponse,
   type PillViewPayload,
 } from '../src/capture/ui/pill-ui.ts';
+import { stripTypes } from './support/strip-types.ts';
 
 interface FakeEvent {
   key?: string;
@@ -272,7 +272,7 @@ describe('pill-ui hardening (#11275)', () => {
     // Keep pill-ui.ts self-contained (zero runtime module imports) and free of em dashes.
     const pillSrc = readFileSync(fileURLToPath(new URL('../src/capture/ui/pill-ui.ts', import.meta.url)), 'utf8');
     expect(pillSrc).not.toContain('\u2014');
-    expect(stripTypeScriptTypes(pillSrc, { mode: 'strip' })).not.toMatch(/\bimport\s+[^'"]*['"]\.\//);
+    expect(stripTypes(pillSrc)).not.toMatch(/\bimport\s+[^'"]*['"]\.\//);
   });
 
   it('enforces a single active controller per window/document in bootPillUi() and guards missing required DOM nodes', async () => {
