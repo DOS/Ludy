@@ -24,7 +24,12 @@ describe('amountsIn', () => {
     expect(amountsIn('một triệu hai trăm nghìn đồng')).toEqual(['một triệu', 'hai trăm nghìn']);
     expect(amountsIn('1,5 Tỉ và 3 ngàn')).toEqual(['1.5 tỷ', '3 nghìn']);
     expect(amountsIn('Có 12 người, tỷ lệ cao, triệu phú, hai bên')).toEqual([]);
-    expect(amountsIn('12triệu, 12-triệu, 12, triệu, １２ triệu')).toEqual(['12 triệu', '12 triệu', '12 triệu', '12 triệu']);
+    expect(amountsIn('12triệu, 12-triệu, １２ triệu, 12 triệu\u034F, 12\uFE0F triệu, 12 trie\u0302\u0323u')).toEqual(['12 triệu', '12 triệu', '12 triệu', '12 triệu', '12 triệu', '12 triệu']);
+    // A comma, a full stop or a spaced hyphen between the figure and a scale word is no joining: "Tháng 12, triệu người dùng", "Năm 2025, triệu khách hàng", "Thứ hai, triệu phú", "Trong năm, triệu người", "12 - triệu".
+    expect(amountsIn('Tháng 12, triệu người dùng. Năm 2025, triệu khách hàng. Thứ hai, triệu phú. Trong năm, triệu người. 12 - triệu')).toEqual([]);
+    // A word that only shares the letters of a scale word is no scale word.
+    expect(amountsIn('12 tí, 12 tỉnh, 12 ti vi, 12 tri')).toEqual([]);
+    expect(amountsIn('constructor 12 constructor, hasOwnProperty 3 toString')).toEqual([]);
     expect(amountsIn('hai '.repeat(20_000))).toEqual([]);
   });
 });

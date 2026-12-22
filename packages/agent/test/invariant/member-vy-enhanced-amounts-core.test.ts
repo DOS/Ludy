@@ -39,7 +39,12 @@ describe('a written amount of an added line must be one the cited lines or the n
 
   it('drops an amount written with the figure and the scale word joined, or in another form of the same characters', () => {
     const talk = [seg(0, 20, 'Lan', 'Tổng là 120 triệu đồng. Có 12 người dự.')];
-    for (const text of ['Tổng là 12triệu đồng.', 'Tổng là 12-triệu đồng.', 'Tổng là 12, triệu đồng.', 'Tổng là １２ triệu đồng.', 'Tổng là 12 trie\u0302\u0323u đồng.']) expect(kept(talk, text)).toEqual([]);
+    for (const text of ['Tổng là 12triệu đồng.', 'Tổng là 12-triệu đồng.', 'Tổng là １２ triệu đồng.', 'Tổng là 12 trie\u0302\u0323u đồng.']) expect(kept(talk, text)).toEqual([]);
+  });
+
+  it('drops an amount whose scale word or figure carries an invisible character or a combining mark', () => {
+    const talk = [seg(0, 20, 'Lan', 'Tổng là 120 triệu đồng. Có 12 người dự.')];
+    for (const text of ['Tổng là 12 triệu\u034F đồng.', 'Tổng là 12 triệu\uFE0F đồng.', 'Tổng là 12 triệu\u0307 đồng.', 'Tổng là 12\uFE0F triệu đồng.', 'Tổng là 12 nghìn\u0331 đồng.', 'Tổng là 12 triệu\u180B đồng.', 'Tổng là 12 triệu\u{E0100} đồng.']) expect(kept(talk, text)).toEqual([]);
   });
 
   it('stays linear on a long run of number words or of digits and dots that no scale word follows, in a cited line and in the notes, cited at many seconds', () => {
@@ -57,7 +62,8 @@ describe('a written amount of an added line must be one the cited lines or the n
     }
   }, 60_000);
 
-  it('stays linear on a long cited text and many amounts in the added line', () => {    const talk = [seg(0, 20, 'Lan', `${'Tổng là 120 triệu đồng, có 12 người dự. '.repeat(2_000)}`)];
+  it('stays linear on a long cited text and many amounts in the added line', () => {
+    const talk = [seg(0, 20, 'Lan', `${'Tổng là 120 triệu đồng, có 12 người dự. '.repeat(2_000)}`)];
     const line = `Tổng là ${Array.from({ length: 200 }, (_, i) => `${i + 1} triệu`).join(', ')}.`;
     const started = Date.now();
     kept(talk, line);
