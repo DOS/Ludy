@@ -27,6 +27,7 @@ import {
   type LedgerReport,
   type WorkingCapitalWorkbench,
 } from '@ludy/mod-finance';
+import { runAskBooksEntry } from '../src/finance-ask-books.ts';
 import { contextToken } from './context-token.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -363,6 +364,19 @@ suite('International Accounting Standards Slice 4B: Statements, Ledger & Regime-
     );
     expect(apAging.undated).toBe('5000');
     expect(apAging.advances).toBe('0');
+
+    // 6. Ask Books (profit_loss and cash_balance) for international entity
+    const askQuery = <T>(name: string, input: unknown) => rt.query<T>(name, input, scope);
+    const askPeriod = { kind: 'month' as const, value: '2026-06', from: '2026-06-01', to: '2026-06-30', partial: false };
+    const plCard = await runAskBooksEntry(askQuery, 'profit_loss', askPeriod, usOrg.entityId, '2026-06-30');
+    expect(plCard.figures).toEqual([
+      { key: 'revenue', amount: '20000' },
+      { key: 'cost_of_goods', amount: '8000' },
+      { key: 'profit_before_tax', amount: '9800' },
+      { key: 'profit_after_tax', amount: '9800' },
+    ]);
+    const cashCard = await runAskBooksEntry(askQuery, 'cash_balance', askPeriod, usOrg.entityId, '2026-06-30');
+    expect(cashCard.figures).toEqual([{ key: 'cash', amount: '57000' }]);
   });
 
   it('returns balanced IFRS for SMEs (EUR) statements with decimal cents, investing interest classification, and regime-aware KPIs', async () => {
@@ -504,7 +518,8 @@ suite('International Accounting Standards Slice 4B: Statements, Ledger & Regime-
     expect(parsedStmt.b02.lines.find((l) => l.code === '11')?.amount).toBe('20000000');
     expect(parsedStmt.b02.lines.find((l) => l.code === '50')?.amount).toBe('30000000');
     expect(parsedStmt.b03).toBeDefined();
-    expect(parsedStmt.b03!.balanced).toBe(true);
+    expect(parsedStmt.b03!.method).toBe('direct');
+    expect(parsedStmt.b03!.closingCash).toBe('100000000');
     expect(parsedStmt.b09).toBeDefined();
 
     const overview = await rt.query<FinanceOverview>(

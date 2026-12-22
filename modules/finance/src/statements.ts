@@ -703,15 +703,15 @@ function flattenIntlIncomeLines(is: InternationalIncomeStatement): StatementLine
   return is.lines.map((l) => ({ code: l.key, label: l.labelEn, amount: l.amount, total: Boolean(l.total) }));
 }
 
-function flattenIntlCashFlowLines(cf: InternationalCashFlowDirect): ReportLine[] {
+function flattenIntlCashFlowLines(cf: InternationalCashFlowDirect): StatementLine[] {
   return [
-    ...cf.operating.lines.map((l) => ({ code: l.key, label: l.labelEn, amount: l.amount })),
-    { code: 'operating_total', label: cf.operating.labelEn, amount: cf.operating.total },
-    ...cf.investing.lines.map((l) => ({ code: l.key, label: l.labelEn, amount: l.amount })),
-    { code: 'investing_total', label: cf.investing.labelEn, amount: cf.investing.total },
-    ...cf.financing.lines.map((l) => ({ code: l.key, label: l.labelEn, amount: l.amount })),
-    { code: 'financing_total', label: cf.financing.labelEn, amount: cf.financing.total },
-    ...cf.summaryLines.map((l) => ({ code: l.key, label: l.labelEn, amount: l.amount })),
+    ...cf.operating.lines.map((l) => ({ code: l.key, label: l.labelEn, amount: l.amount, total: Boolean(l.total) })),
+    { code: 'operating_total', label: cf.operating.labelEn, amount: cf.operating.total, total: true },
+    ...cf.investing.lines.map((l) => ({ code: l.key, label: l.labelEn, amount: l.amount, total: Boolean(l.total) })),
+    { code: 'investing_total', label: cf.investing.labelEn, amount: cf.investing.total, total: true },
+    ...cf.financing.lines.map((l) => ({ code: l.key, label: l.labelEn, amount: l.amount, total: Boolean(l.total) })),
+    { code: 'financing_total', label: cf.financing.labelEn, amount: cf.financing.total, total: true },
+    ...cf.summaryLines.map((l) => ({ code: l.key, label: l.labelEn, amount: l.amount, total: Boolean(l.total) })),
   ];
 }
 
@@ -827,12 +827,9 @@ async function readStatements(
           })
         : null;
       b03 = {
+        method: 'direct',
         lines: flattenIntlCashFlowLines(intlCf),
-        openingCash: intlCf.openingCash,
-        netChange: intlCf.netChangeInCash,
         closingCash: intlCf.closingCash,
-        actualClosingCash: intlCf.actualClosingCash,
-        balanced: intlCf.balanced,
         from: period.from,
         to: period.to,
         lastYear:
