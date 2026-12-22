@@ -7,6 +7,7 @@
 //
 // This file holds the shapes and the pure numbering both sides use (the model call is in packages/agent, the card in apps/app). No model call, database or network access here.
 import { z } from 'zod';
+import { hermesLine } from './hermes-line.ts';
 import { zAskStatus } from './meeting-ask.ts';
 import { BRIEF_SENTENCE_CHARS_MAX, BRIEF_SENTENCES_MAX, BRIEF_STATES, briefItemDue, briefItemOwner, vnDateOf, zFactsKey } from './meeting-brief.ts';
 import { zSeriesOpenItem } from './meetings.ts';
@@ -85,29 +86,58 @@ export interface DigestLine {
 }
 
 const TEXT_CHARS = 300;
-const flat = (value: string, max: number): string => Array.from(value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, ' ').trim()).slice(0, max).join('');
+// Cut by code points, so a surrogate pair is never split.
+const flat = (value: unknown, max: number): string => {
+  if (!Number.isFinite(max) || max < 1) return '';
+  return Array.from(hermesLine(value, 'space')).slice(0, max).join('').trimEnd();
+};
 const STATUS_TEXT: Record<string, string> = { todo: 'to do', in_progress: 'in progress', waiting: 'waiting', in_review: 'in review' };
+const listOf = <T>(value: readonly T[]): readonly T[] => (Array.isArray(value) ? value : []);
+const isRecord = (value: unknown): boolean => typeof value === 'object' && value !== null;
+const dayOf = (read: () => string | null): string => {
+  try {
+    return flat(read(), 40);
+  } catch {
+    // A due instant or a start time that is no date writes no day.
+    return '';
+  }
+};
 
 /**
  * The facts of a digest as numbered lines, in a fixed order (meeting by meeting, newest first; a meeting's decisions, then its open items), each with its meeting. The model is given exactly these lines, a
- * sentence cites their numbers, and the card lists the same facts: so a citation can only name a fact the member can see. Pure.
+ * sentence cites their numbers, and the card lists the same facts: so a citation can only name a fact the member can see. A fact with nothing visible keeps its number, because the web and mobile
+ * cards count every row: leaving it out here alone would move every later citation. Pure.
  */
 export function digestLines(facts: DigestFacts): DigestLine[] {
-  const lines: Omit<DigestLine, 'n'>[] = [];
-  for (const meeting of facts.meetings) {
-    const where = { meeting: flat(meeting.title, 120), date: vnDateOf(meeting.startedAt) };
-    for (const decision of meeting.decisions) lines.push({ kind: 'decision', text: flat(decision, TEXT_CHARS), ...where, meetingId: meeting.meetingId });
-    for (const item of meeting.items) {
+  const lines: DigestLine[] = [];
+  const full = (): boolean => lines.length >= DIGEST_LINES_MAX;
+  const push = (line: Omit<DigestLine, 'n'>): void => {
+    lines.push({ ...line, n: lines.length + 1 });
+  };
+  for (const meeting of listOf(facts?.meetings)) {
+    if (full()) break;
+    if (!isRecord(meeting) || typeof meeting.meetingId !== 'string' || typeof meeting.startedAt !== 'string') continue;
+    const where = { meeting: flat(meeting.title, 120), date: dayOf(() => vnDateOf(meeting.startedAt)), meetingId: meeting.meetingId };
+    for (const decision of listOf(meeting.decisions)) {
+      if (full()) break;
+      push({ kind: 'decision', text: flat(decision, TEXT_CHARS), ...where });
+    }
+    for (const item of listOf(meeting.items)) {
+      if (full()) break;
+      if (!isRecord(item)) continue;
+      const title = flat(item.title, TEXT_CHARS);
       const owner = flat(briefItemOwner(item), 100);
+      const due = dayOf(() => briefItemDue(item));
+      const rawStatus = flat(item.taskStatus, 40);
+      const status = Object.hasOwn(STATUS_TEXT, rawStatus) ? STATUS_TEXT[rawStatus] : rawStatus;
       const parts = [
         item.assigned ? 'accepted as a task' : 'not given to anyone yet',
         ...(owner !== '' ? [`owner: ${owner}`] : []),
-        ...(briefItemDue(item) !== null ? [`due: ${briefItemDue(item)}`] : []),
-        ...(item.taskStatus !== null ? [`status: ${STATUS_TEXT[item.taskStatus] ?? item.taskStatus}`] : []),
+        ...(due !== '' ? [`due: ${due}`] : []),
+        ...(rawStatus !== '' ? [`status: ${status}`] : []),
       ];
-      const title = flat(item.title, TEXT_CHARS);
-      lines.push({ kind: 'item', text: `${title} (${parts.join('; ')})`, title, ...where, meetingId: meeting.meetingId });
+      push({ kind: 'item', text: `${title} (${parts.join('; ')})`, title, ...where });
     }
   }
-  return lines.slice(0, DIGEST_LINES_MAX).map((line, index) => ({ ...line, n: index + 1 }));
+  return lines;
 }
