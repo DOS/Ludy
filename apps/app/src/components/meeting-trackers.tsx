@@ -2,9 +2,9 @@
 // Keyword trackers (#4818, plan docs/plan/meetings.md L22): on a meeting's page a card of the tracked words that came up in it (how often, and the times of the lines, each a button that takes the
 // transcript and the player there), and on the meetings page a weekly tool: the hits across the meetings the person reads, and, for an owner or an admin, the list of tracked words with add and
 // remove. The counts are worked out by the kernel from the lines the person may read (a reader the published lines), so nothing here reads a line; no AI, nothing stored but the words an owner chose.
-import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { TRACKER_TERMS_MAX, TRACKER_WEEKS_BACK_MAX } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
@@ -14,6 +14,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { ErrorText } from './ui.tsx';
 import { clock } from './meeting-transcript.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { createOrgScopedKeepPreviousData, getCacheEpoch } from '../lib/cache-epoch.ts';
 import {
   copyInsightsText,
   filterTrackerTerms,
@@ -27,9 +28,32 @@ import { useCopyFeedback } from '../lib/use-copy-feedback.ts';
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
 const REFUSALS = ['TRACKER_TERM_TAKEN', 'TRACKER_MAX', 'TRACKER_TERM_NOT_FOUND'] as const;
 
-const refusalOf = (error: unknown): (typeof REFUSALS)[number] | null => {
-  const code = (error as { code?: unknown } | null)?.code;
-  return REFUSALS.find((r) => r === code) ?? null;
+export type TrackerRefusal = (typeof REFUSALS)[number];
+
+const readErrorCode = (source: unknown): string | null => {
+  if (!source || (typeof source !== 'object' && typeof source !== 'function')) return null;
+  try {
+    const code = (source as { code?: unknown }).code;
+    return typeof code === 'string' && code !== '' ? code : null;
+  } catch {
+    return null;
+  }
+};
+
+/** Maps either top-level `error.code` or nested oRPC `error.data.code` to a known tracker refusal code. */
+export const refusalOf = (error: unknown): TrackerRefusal | null => {
+  if (!error || (typeof error !== 'object' && typeof error !== 'function')) return null;
+  const topCode = readErrorCode(error);
+  const topMatch = topCode ? (REFUSALS.find((r) => r === topCode) ?? null) : null;
+  if (topMatch) return topMatch;
+  let data: unknown;
+  try {
+    data = (error as { data?: unknown }).data;
+  } catch {
+    return null;
+  }
+  const nestedCode = readErrorCode(data);
+  return nestedCode ? (REFUSALS.find((r) => r === nestedCode) ?? null) : null;
 };
 
 const refreshAll = () => queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.key() });
@@ -50,30 +74,127 @@ export const transcriptReread = (prev: TrackerMark | null, meetingId: string, up
 /** The longest tracked word, counted in characters (code points), as the kernel does. */
 export const TRACKER_TERM_MAX_CHARS = 40;
 
-/** The word the add form may send: trimmed, not empty, at most 40 characters; null when it may not be sent. */
+// Characters that must never appear in a tracked term or rendered tracker label/title: controls, BiDi overrides/isolates,
+// zero-width and invisible format marks, Hangul/Braille invisible fillers, rogue tag chars, and lone surrogates.
+// Valid emoji ZWJ sequences (e.g. family emoji) and subdivision flag tag sequences (e.g. England flag) stay intact.
+const LINE_BREAK_OR_SPACE_CTRL_RE = /[\t\n\r\v\f\u0085\u2028\u2029]+/gu;
+const TRACKER_SANITIZE_RE =
+  /(\u{1F3F4}[\u{E0030}-\u{E0039}\u{E0061}-\u{E007A}]{2,6}\u{E007F})|((?!\u200D)\p{Cf}|(?<!\p{Extended_Pictographic}\uFE0F?)\u200D|\u200D(?!\p{Extended_Pictographic})|\p{Cc}|\p{Cs}|[\u115F\u1160\u17B4\u17B5\u180B-\u180F\u2800\u3164\uFFA0\u{E0000}-\u{E007F}]|\u034F)/gu;
+const VARIATION_SELECTORS_RE = /[\uFE00-\uFE0F]/gu;
+const WHITESPACE_RUN_RE = /\s+/gu;
+
+/** Strips controls, BiDi marks, invisible fillers, and lone surrogates, normalizes NFC, and collapses whitespace for safe plain-text display. */
+export const sanitizeTrackerText = (raw: string): string => {
+  if (typeof raw !== 'string' || raw === '') return '';
+  const cleaned = raw
+    .replace(LINE_BREAK_OR_SPACE_CTRL_RE, ' ')
+    .replace(TRACKER_SANITIZE_RE, (_match, emojiTagSeq: string | undefined) => emojiTagSeq ?? '')
+    .normalize('NFC')
+    .replace(WHITESPACE_RUN_RE, ' ')
+    .trim();
+  return cleaned.replace(VARIATION_SELECTORS_RE, '').trim() === '' ? '' : cleaned;
+};
+
+/** The word the add form may send: sanitized, NFC-normalized, non-empty, at most 40 code points; null when it may not be sent. */
 export const trackerTermToAdd = (raw: string): string | null => {
-  const trimmed = raw.trim();
-  if (trimmed === '' || Array.from(trimmed).length > TRACKER_TERM_MAX_CHARS) return null;
-  return trimmed;
+  const cleaned = sanitizeTrackerText(raw);
+  if (cleaned === '' || Array.from(cleaned).length > TRACKER_TERM_MAX_CHARS) return null;
+  return cleaned;
+};
+
+/** Clamps a week selector value to an integer in 0..TRACKER_WEEKS_BACK_MAX, defaulting non-finite inputs to 0. */
+export const clampWeeksBack = (value: unknown): number => {
+  const parsed = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : Number.NaN;
+  if (!Number.isFinite(parsed)) return 0;
+  return Math.min(TRACKER_WEEKS_BACK_MAX, Math.max(0, Math.trunc(parsed)));
+};
+
+/** Filters hit timestamps to finite non-negative numbers before passing them to clock() or onJump(). */
+export const validHitSeconds = (seconds: unknown): number[] => {
+  if (!Array.isArray(seconds)) return [];
+  const out: number[] = [];
+  for (const s of seconds) {
+    if (typeof s === 'number' && Number.isFinite(s) && s >= 0) {
+      out.push(s === 0 ? 0 : s);
+    }
+  }
+  return out;
 };
 
 /** An Enter that only ends a Vietnamese (Telex, VNI) or other IME composition: it must not submit. */
 export const isImeComposing = (composing: boolean, e: { keyCode?: number; nativeEvent?: unknown }): boolean =>
   composing || Boolean((e.nativeEvent as { isComposing?: boolean } | undefined)?.isComposing) || e.keyCode === 229;
 
+type AlertSetVars = {
+  on: boolean;
+  language: 'en' | 'vi';
+  orgSlug: string;
+  cacheEpoch: number;
+  epoch: number;
+  reqId: number;
+};
+
 /** The member's own switch for the alert when a tracked word comes up in a new meeting they read (#4873): off by default, theirs alone, no AI. A failed save shows its message and leaves the switch where it was. */
-function AlertSwitch() {
+function AlertSwitch({ scopeSlug, activeOrgRef }: { scopeSlug: string; activeOrgRef: RefObject<string> }) {
   const t = useTranslations('meetings.trackers');
   // The mail follows the language of the app the member turned the alert on in.
-  const language = useLocale() === 'en' ? 'en' : 'vi';
+  const language: 'en' | 'vi' = useLocale() === 'en' ? 'en' : 'vi';
   const state = useQuery({ ...orpc.meetings.tracker.alertGet.queryOptions({ input: {} }), ...READ_ONCE });
+  const mountedRef = useRef(true);
+  const activeSlugRef = useRef(scopeSlug);
+  activeSlugRef.current = scopeSlug;
+  const scopeEpochRef = useRef(0);
+  const prevSlugRef = useRef(scopeSlug);
   // A second click before React re-renders the disabled box sends no second save.
   const togglingRef = useRef(false);
-  const set = useMutation({
-    mutationFn: (on: boolean) => orpc.meetings.tracker.alertSet.call({ on, language }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.alertGet.key() }),
-    onSettled: () => {
+  const toggleReqRef = useRef(0);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<unknown>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      toggleReqRef.current += 1;
       togglingRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevSlugRef.current !== scopeSlug) {
+      prevSlugRef.current = scopeSlug;
+      scopeEpochRef.current += 1;
+      toggleReqRef.current += 1;
+      togglingRef.current = false;
+      setSaving(false);
+      setSaveError(null);
+    }
+  }, [scopeSlug]);
+
+  const isCurrentScope = (orgSlug: string, epoch: number) =>
+    mountedRef.current && activeSlugRef.current === orgSlug && scopeEpochRef.current === epoch;
+  const isSameOrgCache = (orgSlug: string, cacheEpoch: number) =>
+    activeOrgRef.current === orgSlug && getCacheEpoch(queryClient) === cacheEpoch;
+
+  const set = useMutation({
+    mutationFn: ({ on, language: lang }: AlertSetVars) => orpc.meetings.tracker.alertSet.call({ on, language: lang }),
+    onSuccess: (_data, vars) => {
+      // Keep the 5-minute READ_ONCE cache fresh when the member navigates within the same org, but never invalidate after an org switch.
+      if (!isSameOrgCache(vars.orgSlug, vars.cacheEpoch)) return;
+      return queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.alertGet.key() });
+    },
+    onError: (error, vars) => {
+      if (!isCurrentScope(vars.orgSlug, vars.epoch)) return;
+      setSaveError(error);
+    },
+    onSettled: (_data, _error, vars) => {
+      if (toggleReqRef.current === vars.reqId) {
+        togglingRef.current = false;
+      }
+      if (isCurrentScope(vars.orgSlug, vars.epoch) && toggleReqRef.current === vars.reqId) {
+        setSaving(false);
+      }
     },
   });
   if (state.isLoading || state.isError || !state.data) return null;
@@ -84,12 +205,21 @@ function AlertSwitch() {
           type="checkbox"
           className="mt-1"
           checked={state.data.on}
-          disabled={set.isPending}
+          disabled={saving}
           onChange={(e) => {
-            if (togglingRef.current || set.isPending) return;
+            if (togglingRef.current || saving) return;
+            const reqId = ++toggleReqRef.current;
             togglingRef.current = true;
-            set.reset();
-            set.mutate(e.target.checked);
+            setSaving(true);
+            setSaveError(null);
+            set.mutate({
+              on: e.target.checked,
+              language,
+              orgSlug: activeSlugRef.current,
+              cacheEpoch: getCacheEpoch(queryClient),
+              epoch: scopeEpochRef.current,
+              reqId,
+            });
           }}
         />
         <span>
@@ -97,7 +227,7 @@ function AlertSwitch() {
           <span className="block text-xs text-muted-foreground">{t('alertHint')}</span>
         </span>
       </label>
-      {set.isError && <ErrorText>{errorMessage(set.error)}</ErrorText>}
+      {saveError !== null && saveError !== undefined ? <ErrorText>{errorMessage(saveError)}</ErrorText> : null}
     </section>
   );
 }
@@ -110,6 +240,7 @@ export function MeetingTrackerHits({ meetingId, onJump, redactedEpoch = 0 }: { m
   const copy = useCopyFeedback(copyInsightsText);
   const resetCopy = copy.reset;
   useEffect(() => {
+    composingRef.current = false;
     setTermFilter('');
     resetCopy();
   }, [meetingId, resetCopy]);
@@ -169,11 +300,7 @@ export function MeetingTrackerHits({ meetingId, onJump, redactedEpoch = 0 }: { m
                   composingRef.current = false;
                 }}
                 onKeyDown={(e) => {
-                  const isComposing =
-                    composingRef.current ||
-                    Boolean((e.nativeEvent as { isComposing?: boolean } | undefined)?.isComposing) ||
-                    e.keyCode === 229;
-                  if (e.key === 'Escape' && !isComposing && termFilter !== '') {
+                  if (e.key === 'Escape' && !isImeComposing(composingRef.current, e) && termFilter !== '') {
                     e.preventDefault();
                     setTermFilter('');
                   }
@@ -207,11 +334,11 @@ export function MeetingTrackerHits({ meetingId, onJump, redactedEpoch = 0 }: { m
             {visibleHits.map((h) => (
               <li key={h.id} className="space-y-1 py-2 text-sm" data-testid="tracker-hit">
                 <div className="flex flex-wrap items-baseline gap-2">
-                  <span className="font-medium">{h.term}</span>
+                  <span className="font-medium">{sanitizeTrackerText(h.term)}</span>
                   <span className="text-xs text-muted-foreground">{t('times', { count: h.count })}</span>
                 </div>
                 <div className="flex flex-wrap items-center gap-1 text-xs">
-                  {h.seconds.map((s, idx) => (
+                  {validHitSeconds(h.seconds).map((s, idx) => (
                     <button key={`${s}-${idx}`} type="button" className="rounded border px-1.5 py-0.5 font-mono underline max-md:min-h-11" aria-label={t('jump', { time: clock(s) })} onClick={() => onJump(s)}>
                       {clock(s)}
                     </button>
@@ -227,28 +354,135 @@ export function MeetingTrackerHits({ meetingId, onJump, redactedEpoch = 0 }: { m
   );
 }
 
+type AddTermVars = {
+  term: string;
+  orgSlug: string;
+  cacheEpoch: number;
+  epoch: number;
+  reqId: number;
+};
+
+type RemoveTermVars = {
+  termId: string;
+  orgSlug: string;
+  cacheEpoch: number;
+  epoch: number;
+};
+
+type TermFailure = {
+  source: 'add' | 'remove';
+  error: unknown;
+};
+
 // The owner's and the admin's list of tracked words, with add and remove.
-function TermEditor() {
+function TermEditor({ scopeSlug, activeOrgRef }: { scopeSlug: string; activeOrgRef: RefObject<string> }) {
   const t = useTranslations('meetings.trackers');
+  const tc = useTranslations('common');
+  const editorId = useId();
+  const headingId = `${editorId}-heading`;
+  const hintId = `${editorId}-hint`;
+  const errorId = `${editorId}-error`;
   const list = useQuery(orpc.meetings.tracker.list.queryOptions({ input: {} }));
   const [term, setTerm] = useState('');
   // Only the latest failure shows: a start of an add or a remove, or an edit of the word, clears the one before.
-  const [failure, setFailure] = useState<unknown>(null);
+  const [failureState, setFailureState] = useState<TermFailure | null>(null);
+  const mountedRef = useRef(true);
+  const activeSlugRef = useRef(scopeSlug);
+  activeSlugRef.current = scopeSlug;
+  const scopeEpochRef = useRef(0);
+  const prevSlugRef = useRef(scopeSlug);
   // Synchronous locks, so a double click or a double Enter before React re-renders sends one call.
   const addingRef = useRef(false);
+  const addReqRef = useRef(0);
+  const [adding, setAdding] = useState(false);
   const removingRef = useRef(new Set<string>());
   const [removing, setRemoving] = useState<ReadonlySet<string>>(() => new Set());
+  const retryingListRef = useRef(false);
+  const retryListReqRef = useRef(0);
+  const [retryingList, setRetryingList] = useState(false);
+  const [lastListError, setLastListError] = useState<unknown>(null);
+  const listRetryBtnRef = useRef<HTMLButtonElement | null>(null);
+  const focusListRetryRef = useRef(false);
   const composingRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      addReqRef.current += 1;
+      retryListReqRef.current += 1;
+      addingRef.current = false;
+      retryingListRef.current = false;
+      focusListRetryRef.current = false;
+      removingRef.current = new Set();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevSlugRef.current !== scopeSlug) {
+      prevSlugRef.current = scopeSlug;
+      scopeEpochRef.current += 1;
+      addReqRef.current += 1;
+      retryListReqRef.current += 1;
+      addingRef.current = false;
+      retryingListRef.current = false;
+      focusListRetryRef.current = false;
+      removingRef.current = new Set();
+      composingRef.current = false;
+      setTerm('');
+      setAdding(false);
+      setRemoving(new Set());
+      setRetryingList(false);
+      setLastListError(null);
+      setFailureState(null);
+    }
+  }, [scopeSlug]);
+
+  useEffect(() => {
+    if (list.error) {
+      setLastListError(list.error);
+    } else if (list.data !== undefined) {
+      setLastListError(null);
+    }
+  }, [list.error, list.data]);
+
+  useEffect(() => {
+    if (focusListRetryRef.current && !retryingList && !list.isFetching) {
+      focusListRetryRef.current = false;
+      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      if (list.isError && (active === null || active === document.body || active === listRetryBtnRef.current)) {
+        listRetryBtnRef.current?.focus();
+      }
+    }
+  }, [retryingList, list.isFetching, list.isError]);
+
+  const isCurrentScope = (orgSlug: string, epoch: number) =>
+    mountedRef.current && activeSlugRef.current === orgSlug && scopeEpochRef.current === epoch;
+  const isSameOrgCache = (orgSlug: string, cacheEpoch: number) =>
+    activeOrgRef.current === orgSlug && getCacheEpoch(queryClient) === cacheEpoch;
+
   const add = useMutation({
-    mutationFn: (submitted: string) => orpc.meetings.tracker.add.call({ term: submitted }),
-    onSuccess: (_data, submitted) => {
-      // A word typed while this one was saving stays.
-      setTerm((cur) => (cur.trim() === submitted ? '' : cur));
+    mutationFn: ({ term: submitted }: AddTermVars) => orpc.meetings.tracker.add.call({ term: submitted }),
+    onSuccess: (_data, vars) => {
+      if (isCurrentScope(vars.orgSlug, vars.epoch)) {
+        // A word typed while this one was saving stays.
+        setTerm((cur) => (trackerTermToAdd(cur) === vars.term ? '' : cur));
+      }
+      if (!isSameOrgCache(vars.orgSlug, vars.cacheEpoch)) return;
       return refreshAll();
     },
-    onError: (error) => setFailure(error),
-    onSettled: () => {
-      addingRef.current = false;
+    onError: (error, vars) => {
+      if (!isCurrentScope(vars.orgSlug, vars.epoch)) return;
+      setFailureState({ source: 'add', error });
+    },
+    onSettled: (_data, _error, vars) => {
+      if (addReqRef.current === vars.reqId) {
+        addingRef.current = false;
+      }
+      if (isCurrentScope(vars.orgSlug, vars.epoch) && addReqRef.current === vars.reqId) {
+        setAdding(false);
+      }
     },
   });
   const settleRemove = (termId: string) => {
@@ -256,52 +490,153 @@ function TermEditor() {
     setRemoving(new Set(removingRef.current));
   };
   const remove = useMutation({
-    mutationFn: (termId: string) => orpc.meetings.tracker.remove.call({ termId }),
-    onSuccess: refreshAll,
-    onError: (error) => setFailure(error),
-    onSettled: (_data, _error, termId) => settleRemove(termId),
+    mutationFn: ({ termId }: RemoveTermVars) => orpc.meetings.tracker.remove.call({ termId }),
+    onSuccess: (_data, vars) => {
+      if (!isSameOrgCache(vars.orgSlug, vars.cacheEpoch)) return;
+      return refreshAll();
+    },
+    onError: (error, vars) => {
+      if (!isCurrentScope(vars.orgSlug, vars.epoch)) return;
+      setFailureState({ source: 'remove', error });
+    },
+    onSettled: (_data, _error, vars) => {
+      if (!isCurrentScope(vars.orgSlug, vars.epoch)) return;
+      settleRemove(vars.termId);
+    },
   });
+  const retryList = () => {
+    if (retryingListRef.current || list.isFetching) return;
+    const targetSlug = activeSlugRef.current;
+    const targetEpoch = scopeEpochRef.current;
+    const reqId = ++retryListReqRef.current;
+    retryingListRef.current = true;
+    focusListRetryRef.current = true;
+    setLastListError((prev: unknown) => list.error ?? prev);
+    setRetryingList(true);
+    let pending: Promise<unknown>;
+    try {
+      pending = Promise.resolve(list.refetch({ cancelRefetch: false }));
+    } catch {
+      pending = Promise.resolve();
+    }
+    void pending.finally(() => {
+      if (retryListReqRef.current === reqId) {
+        retryingListRef.current = false;
+      }
+      if (isCurrentScope(targetSlug, targetEpoch) && retryListReqRef.current === reqId) {
+        setRetryingList(false);
+      }
+    });
+  };
+  // Keep the error box and its Retry button mounted while a retry from an empty cache is in flight, so the editor never flashes 0/20 or drops focus.
+  const activeListError = list.error ?? (retryingList ? lastListError : null);
+  const showFullListError = list.data === undefined && (list.isError || (retryingList && activeListError !== null));
+  if (showFullListError) {
+    return (
+      <section className="space-y-2" aria-labelledby={headingId} data-testid="tracker-words-error">
+        <h3 id={headingId} className="text-sm font-medium">
+          {t('title')}
+        </h3>
+        <ErrorText>{errorMessage(activeListError)}</ErrorText>
+        <Button
+          ref={listRetryBtnRef}
+          type="button"
+          size="sm"
+          variant="outline"
+          className="max-md:min-h-11"
+          loading={retryingList || list.isFetching}
+          disabled={retryingList || list.isFetching}
+          onClick={retryList}
+          data-testid="tracker-list-retry"
+        >
+          {tc('retry')}
+        </Button>
+      </section>
+    );
+  }
   const terms = list.data?.terms ?? [];
   const full = terms.length >= TRACKER_TERMS_MAX;
   const toAdd = trackerTermToAdd(term);
-  const refusal = refusalOf(failure);
+  const failure = failureState?.error ?? null;
+  const hasFailure = failure !== null && failure !== undefined;
+  const hasAddFailure = hasFailure && failureState?.source === 'add';
+  const refusal = hasFailure ? refusalOf(failure) : null;
+  const inputInvalid = hasAddFailure || (term !== '' && toAdd === null);
+  const describedBy = hasAddFailure ? `${hintId} ${errorId}` : hintId;
   const submit = () => {
-    if (toAdd === null || full || addingRef.current || add.isPending) return;
+    if (toAdd === null || full || addingRef.current || adding) return;
+    const reqId = ++addReqRef.current;
     addingRef.current = true;
-    setFailure(null);
-    add.mutate(toAdd);
+    setAdding(true);
+    setFailureState(null);
+    add.mutate({
+      term: toAdd,
+      orgSlug: activeSlugRef.current,
+      cacheEpoch: getCacheEpoch(queryClient),
+      epoch: scopeEpochRef.current,
+      reqId,
+    });
   };
   const removeTerm = (termId: string) => {
     if (removingRef.current.has(termId)) return;
     removingRef.current.add(termId);
     setRemoving(new Set(removingRef.current));
-    setFailure(null);
-    remove.mutate(termId);
+    setFailureState(null);
+    remove.mutate({
+      termId,
+      orgSlug: activeSlugRef.current,
+      cacheEpoch: getCacheEpoch(queryClient),
+      epoch: scopeEpochRef.current,
+    });
   };
   return (
-    <section className="space-y-2" aria-labelledby="tracker-words">
-      <h3 id="tracker-words" className="text-sm font-medium">
+    <section className="space-y-2" aria-labelledby={headingId}>
+      <h3 id={headingId} className="text-sm font-medium">
         {t('words.title', { count: terms.length, max: TRACKER_TERMS_MAX })}
       </h3>
-      <p className="text-xs text-muted-foreground">{t('words.hint')}</p>
+      <p id={hintId} className="text-xs text-muted-foreground">
+        {t('words.hint')}
+      </p>
+      {list.isError && list.data !== undefined && (
+        <div className="space-y-2" data-testid="tracker-words-error">
+          <ErrorText>{errorMessage(list.error)}</ErrorText>
+          <Button
+            ref={listRetryBtnRef}
+            type="button"
+            size="sm"
+            variant="outline"
+            className="max-md:min-h-11"
+            loading={retryingList || list.isFetching}
+            disabled={retryingList || list.isFetching}
+            onClick={retryList}
+            data-testid="tracker-list-retry"
+          >
+            {tc('retry')}
+          </Button>
+        </div>
+      )}
       {terms.length > 0 && (
         <ul className="flex flex-wrap gap-2" data-testid="tracker-words">
-          {terms.map((w) => (
-            <li key={w.id} className="flex items-center gap-1 rounded-md border px-2 py-1 text-sm">
-              <span>{w.term}</span>
-              <Button
-                size="xs"
-                variant="ghost"
-                className="max-md:min-h-11"
-                aria-label={t('words.remove', { term: w.term })}
-                loading={removing.has(w.id)}
-                disabled={removing.has(w.id)}
-                onClick={() => removeTerm(w.id)}
-              >
-                {t('words.removeShort')}
-              </Button>
-            </li>
-          ))}
+          {terms.map((w) => {
+            const safeTerm = sanitizeTrackerText(w.term);
+            return (
+              <li key={w.id} className="flex items-center gap-1 rounded-md border px-2 py-1 text-sm">
+                <span>{safeTerm}</span>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  className="max-md:min-h-11"
+                  aria-label={t('words.remove', { term: safeTerm })}
+                  loading={removing.has(w.id)}
+                  disabled={removing.has(w.id)}
+                  onClick={() => removeTerm(w.id)}
+                >
+                  {t('words.removeShort')}
+                </Button>
+              </li>
+            );
+          })}
         </ul>
       )}
       <form
@@ -314,12 +649,14 @@ function TermEditor() {
       >
         <Input
           aria-label={t('words.label')}
+          aria-invalid={inputInvalid || undefined}
+          aria-describedby={describedBy}
           placeholder={t('words.placeholder')}
           value={term}
-          maxLength={TRACKER_TERM_MAX_CHARS}
+          maxLength={TRACKER_TERM_MAX_CHARS * 4}
           onChange={(e) => {
             setTerm(e.target.value);
-            if (failure !== null) setFailure(null);
+            if (failureState !== null) setFailureState(null);
           }}
           onCompositionStart={() => {
             composingRef.current = true;
@@ -337,11 +674,11 @@ function TermEditor() {
           className="h-8 w-56 max-md:min-h-11"
           data-testid="tracker-term-input"
         />
-        <Button type="submit" size="sm" className="max-md:min-h-11" loading={add.isPending} disabled={toAdd === null || full || add.isPending} data-testid="tracker-term-add">
+        <Button type="submit" size="sm" className="max-md:min-h-11" loading={adding} disabled={toAdd === null || full || adding} data-testid="tracker-term-add">
           {t('words.add')}
         </Button>
       </form>
-      {failure !== null && failure !== undefined ? <ErrorText>{refusal ? t(`errors.${refusal}`) : errorMessage(failure)}</ErrorText> : null}
+      {hasFailure ? <ErrorText id={errorId}>{refusal ? t(`errors.${refusal}`) : errorMessage(failure)}</ErrorText> : null}
     </section>
   );
 }
@@ -349,20 +686,106 @@ function TermEditor() {
 /** The weekly tool of the meetings page: the hits across the meetings the person reads, and for an owner or an admin the list of words. */
 export function TrackersWeek({ slug }: { slug: string }) {
   const t = useTranslations('meetings.trackers');
+  const tc = useTranslations('common');
+  const [prevSlug, setPrevSlug] = useState(slug);
   const [weeksBack, setWeeksBack] = useState(0);
   const [termFilter, setTermFilter] = useState('');
+  const [retryingWeek, setRetryingWeek] = useState(false);
+  const [lastWeekError, setLastWeekError] = useState<unknown>(null);
+  // Reset org-scoped state synchronously on slug switch so the first render of the new org never queries the previous org's weeksBack.
+  if (prevSlug !== slug) {
+    setPrevSlug(slug);
+    setWeeksBack(0);
+    setTermFilter('');
+    setRetryingWeek(false);
+    setLastWeekError(null);
+  }
   const composingRef = useRef(false);
   const copy = useCopyFeedback(copyInsightsText);
   const resetCopy = copy.reset;
+  const safeWeeksBack = clampWeeksBack(weeksBack);
+  const mountedRef = useRef(true);
+  const activeSlugRef = useRef(slug);
+  activeSlugRef.current = slug;
+  const activeWeeksBackRef = useRef(safeWeeksBack);
+  activeWeeksBackRef.current = safeWeeksBack;
+  const weekScopeEpochRef = useRef(0);
+  const prevSlugRef = useRef(slug);
+  const prevWeeksBackRef = useRef(safeWeeksBack);
+  const retryingWeekRef = useRef(false);
+  const retryWeekReqRef = useRef(0);
+  const weekRetryBtnRef = useRef<HTMLButtonElement | null>(null);
+  const focusWeekRetryRef = useRef(false);
+
   useEffect(() => {
-    setTermFilter('');
-    resetCopy();
-  }, [weeksBack, resetCopy]);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      weekScopeEpochRef.current += 1;
+      retryWeekReqRef.current += 1;
+      retryingWeekRef.current = false;
+      focusWeekRetryRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevSlugRef.current !== slug) {
+      prevSlugRef.current = slug;
+      weekScopeEpochRef.current += 1;
+      retryWeekReqRef.current += 1;
+      retryingWeekRef.current = false;
+      focusWeekRetryRef.current = false;
+      composingRef.current = false;
+      resetCopy();
+    }
+  }, [slug, resetCopy]);
+
+  useEffect(() => {
+    if (prevWeeksBackRef.current !== safeWeeksBack) {
+      prevWeeksBackRef.current = safeWeeksBack;
+      weekScopeEpochRef.current += 1;
+      retryWeekReqRef.current += 1;
+      retryingWeekRef.current = false;
+      focusWeekRetryRef.current = false;
+      composingRef.current = false;
+      setTermFilter('');
+      setRetryingWeek(false);
+      setLastWeekError(null);
+      resetCopy();
+    }
+  }, [safeWeeksBack, resetCopy]);
+
   const orgQuery = useQuery(orpc.org.get.queryOptions());
   const canEdit = orgQuery.data?.role === 'owner' || orgQuery.data?.role === 'admin';
-  const week = useQuery({ ...orpc.meetings.tracker.week.queryOptions({ input: { weeksBack } }), ...READ_ONCE, placeholderData: keepPreviousData });
+  const orgScopedKeepPrevious = useMemo(() => createOrgScopedKeepPreviousData(queryClient, slug), [slug]);
+  const week = useQuery({
+    ...orpc.meetings.tracker.week.queryOptions({ input: { weeksBack: safeWeeksBack } }),
+    ...READ_ONCE,
+    placeholderData: orgScopedKeepPrevious,
+  });
+
+  useEffect(() => {
+    if (week.error) {
+      setLastWeekError(week.error);
+    } else if (week.data !== undefined && !week.isPlaceholderData) {
+      setLastWeekError(null);
+    }
+  }, [week.error, week.data, week.isPlaceholderData]);
+
+  useEffect(() => {
+    if (focusWeekRetryRef.current && !retryingWeek && !week.isFetching) {
+      focusWeekRetryRef.current = false;
+      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      if (week.error && (active === null || active === document.body || active === weekRetryBtnRef.current)) {
+        weekRetryBtnRef.current?.focus();
+      }
+    }
+  }, [retryingWeek, week.isFetching, week.error]);
+
+  // Keep the error alert and its Retry button mounted while a retry is in flight so focus and busy state are preserved.
+  const activeWeekError = week.error ?? (retryingWeek ? lastWeekError : null);
   // The week asked for failed: the earlier week's hits never show (or copy) under its error (#10078).
-  const data = week.error ? undefined : week.data;
+  const data = activeWeekError ? undefined : week.data;
   // Still the earlier week while the chosen one loads: shown, marked busy, not copyable.
   const stale = week.isPlaceholderData;
   const showFilter = Boolean(data && data.tracked > 0 && data.terms.length >= 2);
@@ -379,6 +802,38 @@ export function TrackersWeek({ slug }: { slug: string }) {
         })
       : '';
 
+  const retryWeek = () => {
+    if (retryingWeekRef.current || week.isFetching) return;
+    const targetSlug = activeSlugRef.current;
+    const targetWeeksBack = activeWeeksBackRef.current;
+    const targetEpoch = weekScopeEpochRef.current;
+    const reqId = ++retryWeekReqRef.current;
+    retryingWeekRef.current = true;
+    focusWeekRetryRef.current = true;
+    setLastWeekError((prev: unknown) => week.error ?? prev);
+    setRetryingWeek(true);
+    let pending: Promise<unknown>;
+    try {
+      pending = Promise.resolve(week.refetch({ cancelRefetch: false }));
+    } catch {
+      pending = Promise.resolve();
+    }
+    void pending.finally(() => {
+      if (retryWeekReqRef.current === reqId) {
+        retryingWeekRef.current = false;
+      }
+      if (
+        mountedRef.current &&
+        activeSlugRef.current === targetSlug &&
+        activeWeeksBackRef.current === targetWeeksBack &&
+        weekScopeEpochRef.current === targetEpoch &&
+        retryWeekReqRef.current === reqId
+      ) {
+        setRetryingWeek(false);
+      }
+    });
+  };
+
   return (
     <Card data-testid="trackers-week">
       <CardHeader>
@@ -387,7 +842,13 @@ export function TrackersWeek({ slug }: { slug: string }) {
         </CardTitle>
         <CardDescription className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <span>{t('weekDesc')}</span>
-          <NativeSelect aria-label={t('week')} value={String(weeksBack)} onChange={(e) => setWeeksBack(Number(e.target.value))}>
+          <NativeSelect
+            aria-label={t('week')}
+            className="max-md:min-h-11"
+            value={String(safeWeeksBack)}
+            onChange={(e) => setWeeksBack(clampWeeksBack(e.target.value))}
+            data-testid="trackers-week-select"
+          >
             {Array.from({ length: TRACKER_WEEKS_BACK_MAX + 1 }, (_, back) => (
               <NativeSelectOption key={back} value={String(back)}>
                 {back === 0 ? t('thisWeek') : back === 1 ? t('lastWeek') : t('weeksAgo', { count: back })}
@@ -397,7 +858,24 @@ export function TrackersWeek({ slug }: { slug: string }) {
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
-        {week.error ? <ErrorText>{errorMessage(week.error)}</ErrorText> : null}
+        {activeWeekError ? (
+          <div className="space-y-2" data-testid="trackers-week-error">
+            <ErrorText>{errorMessage(activeWeekError)}</ErrorText>
+            <Button
+              ref={weekRetryBtnRef}
+              type="button"
+              size="sm"
+              variant="outline"
+              className="max-md:min-h-11"
+              loading={retryingWeek || week.isFetching}
+              disabled={retryingWeek || week.isFetching}
+              onClick={retryWeek}
+              data-testid="trackers-week-retry"
+            >
+              {tc('retry')}
+            </Button>
+          </div>
+        ) : null}
         {data && (
           <section className="space-y-2" aria-label={t('week')} aria-busy={stale} data-testid="trackers-week-section">
             <p className="text-xs text-muted-foreground" data-testid="trackers-range">
@@ -433,11 +911,7 @@ export function TrackersWeek({ slug }: { slug: string }) {
                           composingRef.current = false;
                         }}
                         onKeyDown={(e) => {
-                          const isComposing =
-                            composingRef.current ||
-                            Boolean((e.nativeEvent as { isComposing?: boolean } | undefined)?.isComposing) ||
-                            e.keyCode === 229;
-                          if (e.key === 'Escape' && !isComposing && termFilter !== '') {
+                          if (e.key === 'Escape' && !isImeComposing(composingRef.current, e) && termFilter !== '') {
                             e.preventDefault();
                             setTermFilter('');
                           }
@@ -471,14 +945,14 @@ export function TrackersWeek({ slug }: { slug: string }) {
                     {visibleTerms.map((w) => (
                       <li key={w.id} className="space-y-1 py-2 text-sm" data-testid="trackers-term">
                         <div className="flex flex-wrap items-baseline gap-2">
-                          <span className="font-medium">{w.term}</span>
+                          <span className="font-medium">{sanitizeTrackerText(w.term)}</span>
                           <span className="text-xs text-muted-foreground">{t('times', { count: w.count })}</span>
                         </div>
                         <ul className="space-y-0.5 text-xs">
                           {w.meetings.map((m) => (
                             <li key={m.meetingId}>
                               <Link to="/$slug/meetings/$id" params={{ slug, id: m.meetingId }} className={`text-link underline ${PHONE_TARGET}`}>
-                                {m.title}
+                                {sanitizeTrackerText(m.title)}
                               </Link>
                               <span className="text-muted-foreground"> {t('inMeeting', { count: m.count })}</span>
                             </li>
@@ -494,8 +968,8 @@ export function TrackersWeek({ slug }: { slug: string }) {
             {data.cut && <p className="text-xs text-muted-foreground">{t('cut')}</p>}
           </section>
         )}
-        {canEdit && <TermEditor />}
-        <AlertSwitch />
+        {canEdit && <TermEditor key={`editor-${slug}`} scopeSlug={slug} activeOrgRef={activeSlugRef} />}
+        <AlertSwitch key={`alert-${slug}`} scopeSlug={slug} activeOrgRef={activeSlugRef} />
       </CardContent>
     </Card>
   );
