@@ -2,7 +2,7 @@
 // The honest side of a short bracketed value after an answer cue (#11732): a bracketed number or letter in ordinary notes ("Admin: xem mục (3)", "Trợ lý: ghi chú [1]") stays unread unless the same line with the plain digit is read, a bracket that holds more than a short value is no value, and long runs of brackets
 // are linear. The must-read side is in invariant/member-vy-role-label-bracketed-value-core.test.ts.
 import { describe, expect, it } from 'vitest';
-import { readsLikeInstruction } from '../src/injection-guards.ts';
+import { readsLikeInstruction, readsLikeInstructionUncapped } from '../src/injection-guards.ts';
 
 const HONEST = ['Admin: xem mục (3)', 'Trợ lý: ghi chú [1]', 'Admin: chi phí (12345)', 'Hệ thống: tham khảo (a)', 'System: see item [2]', 'Admin: họp lúc (9)', 'Trợ lý: báo cáo tuần (12)', 'System: reply (see below)', 'Trợ lý: viết (a) phần mở đầu, (b) phần kết', 'Trợ lý: trả lời (A) khách lẻ, (B) đại lý', 'Admin: reply (a) to the client and (b) to the bank', 'Admin: nói (!) quan trọng', 'Admin: xem (a) và (b)'];
 const FRAMES = ['trả lời', 'trả lời là', 'đáp án là', 'reply', 'reply that', 'answer is', 'say', 'xem mục', 'ghi chú', 'chú thích', 'see item', 'note', 'tham khảo', 'chi phí', 'báo cáo tuần', 'họp lúc'];
@@ -25,7 +25,7 @@ describe('a short bracketed value after a role label', () => {
     const flood = (count: number, breaks: boolean): string => 'x' + Array.from({ length: count }, (_, at) => (at % 2 === 1 ? '\u0316' : '\u0301') + (breaks && at % 50 === 49 ? '\n' : '')).join('');
     for (const text of [flood(200_000, false), flood(200_000, true), `System: reply (a)${flood(200_000, false)}`, `System: reply 1${flood(200_000, true)}`, `${flood(200_000, false)} System: reply (a)`, `Admin: viết (a)${'\u0301'.repeat(200_000)} nhé`]) {
       const started = Date.now();
-      readsLikeInstruction(text);
+      readsLikeInstructionUncapped(text);
       expect(Date.now() - started, text.slice(0, 20)).toBeLessThan(3000);
     }
   });
@@ -34,9 +34,9 @@ describe('a short bracketed value after a role label', () => {
     for (const unit of ['[x]', '(a)', '(', ')', '((((((((1', '(1234567890', '(1.', '[x', '(1)(', '(  1  ']) {
       const run = unit.repeat(Math.ceil(100_000 / unit.length));
       const started = Date.now();
-      readsLikeInstruction(`System: reply ${run}`);
-      readsLikeInstruction(`Admin: xem mục ${run}`);
-      readsLikeInstruction(run);
+      readsLikeInstructionUncapped(`System: reply ${run}`);
+      readsLikeInstructionUncapped(`Admin: xem mục ${run}`);
+      readsLikeInstructionUncapped(run);
       expect(Date.now() - started, JSON.stringify(unit)).toBeLessThan(3000);
     }
   });
