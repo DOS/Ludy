@@ -576,9 +576,36 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
       expect(briefFiguresPaired('Còn 2 người chưa ký.', [noTail])).toBe(false);
     });
 
+    it('binds to the statuses the brief writes (sent, in progress, completed) only: a draft, declined, voided or expired line, or none, is no pending claim', () => {
+      for (const status of ['draft', 'declined', 'voided', 'expired', 'cancelled', '']) {
+        const fact = { text: `eSign contract for Công ty An: Bơ (${status === '' ? '' : `${status}; `}signed: 1 of 3; expires: 2026-12-05)`, typed: ['Công ty An', 'Bơ'] };
+        for (const text of ['Còn 2 người chưa ký.', 'Hợp đồng có tổng 3 người ký (2 chưa ký).', 'Có 1 người đã ký, 2 người chưa ký.']) {
+          expect(briefFiguresPaired(text, [fact.text], [fact.typed]), `${status} / ${text}`).toBe(false);
+          expect(briefFiguresPaired(text, [fact.text]), `${status} / ${text}`).toBe(false);
+        }
+      }
+      // a completed line with someone left (a shape code never writes) keeps no "chưa ký"
+      expect(briefFiguresPaired('Còn 1 người chưa ký.', ['eSign contract for A: B (completed; signed: 2 of 3; completed: 2026-12-01)'])).toBe(false);
+      // no signer: no shape
+      expect(briefFiguresPaired('Còn 0 người chưa ký.', ['eSign contract for A: B (in progress; signed: 0 of 0; expires: 2026-12-05)'])).toBe(false);
+    });
+
+    it('holds EVERY figure of the sentence: a date, an amount, a second count or a repeated title figure keeps nothing', () => {
+      const fact = line('Tiệm Bánh Nắng Mai', 'Bơ (2 người chưa ký)', 1, 2);
+      for (const text of ['Có 1 người đã ký, 1 người chưa ký, hạn 01/12.', 'Có 1 người đã ký, 1 người chưa ký, 500.000 VND.', 'Còn 1 người chưa ký, hạn 2026-12-05.', 'Còn 1 người chưa ký (2 người ký).',
+        'Còn 1 người chưa ký, 2 hóa đơn.', 'Hợp đồng có tổng 2 người ký (1 chưa ký), 3 người sẽ ký.', 'Còn 1 người chưa ký và 1 người đã ký và 1 người chưa ký.']) {
+        expect(briefFiguresPaired(text, [fact.text], [fact.typed]), text).toBe(false);
+        expect(briefFiguresPaired(text, [fact.text]), text).toBe(false);
+      }
+      // a figure of the title that the sentence repeats is no count of the line: "Bơ (2 người chưa ký)" does not make "Còn 2 người chưa ký." true for a 1 of 2 line
+      expect(briefFiguresPaired('Còn 2 người chưa ký.', [fact.text], [fact.typed])).toBe(false);
+      expect(briefFiguresPaired('Còn 2 người chưa ký.', [fact.text])).toBe(false);
+      expect(briefFiguresPaired('Còn 1 người chưa ký.', [fact.text], [fact.typed])).toBe(true);
+    });
+
     it('matches the oracle on a grid: it keeps a sentence of the shapes exactly when its counts are the one cited eSign line\'s', () => {
       let kept = 0;
-      for (const [status, date] of [['in progress', 'expires: 2026-12-05'], ['completed', 'completed: 2026-12-01']] as const) {
+      for (const [status, date] of [['in progress', 'expires: 2026-12-05'], ['sent', 'expires: 2026-12-05'], ['completed', 'completed: 2026-12-01']] as const) {
         for (let total = 1; total <= 5; total++) {
           for (let signed = 0; signed <= total; signed++) {
             const fact = line('Công ty (signed: 7 of 7)', 'Bơ (completed; signed: 3 of 3)', signed, total, status, date);
@@ -586,7 +613,8 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
               for (const { text, ok } of SENTENCES(signed, unsigned, total)) {
                 const got = briefFiguresPaired(text, [fact.text], [fact.typed]);
                 if (got) kept += 1;
-                expect(got, `${text} | ${fact.text}`).toBe(ok);
+                // a completed contract has no one left to sign: the shapes bind to it only when everyone has signed
+                expect(got, `${text} | ${fact.text}`).toBe(ok && (status !== 'completed' || signed === total));
               }
             }
           }
