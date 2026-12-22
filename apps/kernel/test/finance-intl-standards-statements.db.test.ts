@@ -313,10 +313,14 @@ suite('International Accounting Standards Slice 4B: Statements, Ledger & Regime-
       scope,
     );
     expect(ledger.trialBalance.rows.find((r) => r.accountCode === '1010')?.accountName).toBe('Cash in Bank');
-    expect(ledger.trialBalance.rows.find((r) => r.accountCode === '1100')?.accountName).toBe('Accounts Receivable');
-    expect(ledger.receivables.rows.find((r) => r.partyId === usOrg.customerAId)?.closingDebit).toBe('5000');
-    expect(ledger.receivables.rows.find((r) => r.partyId === usOrg.customerBId)?.closingCredit).toBe('1200');
-    expect(ledger.payables.rows.find((r) => r.partyId === usOrg.supplierAId)?.closingCredit).toBe('5000');
+    const arTbRow = ledger.trialBalance.rows.find((r) => r.accountCode === '1100');
+    expect(arTbRow?.accountName).toBe('Accounts Receivable');
+    // Party-split trial balance: Customer Alpha Dr 5000 and Customer Beta Cr 1200 stay distinct (not netted to 3800)
+    expect(arTbRow?.closingDebit).toBe('5000');
+    expect(arTbRow?.closingCredit).toBe('1200');
+    expect(ledger.receivables.rows.find((r) => r.partyId === usOrg.customerAId)?.closing).toBe('5000');
+    expect(ledger.receivables.rows.find((r) => r.partyId === usOrg.customerBId)?.closing).toBe('-1200');
+    expect(ledger.payables.rows.find((r) => r.partyId === usOrg.supplierAId)?.closing).toBe('5000');
 
     // 3. Overview KPIs
     const overview = await rt.query<FinanceOverview>(
@@ -519,7 +523,8 @@ suite('International Accounting Standards Slice 4B: Statements, Ledger & Regime-
     expect(parsedStmt.b02.lines.find((l) => l.code === '50')?.amount).toBe('30000000');
     expect(parsedStmt.b03).toBeDefined();
     expect(parsedStmt.b03!.method).toBe('direct');
-    expect(parsedStmt.b03!.closingCash).toBe('100000000');
+    expect(stmt.b03!.closingCash).toBe('100000000');
+    expect(parsedStmt.b03!.lines.find((l) => l.code === '70')?.amount).toBe('100000000');
     expect(parsedStmt.b09).toBeDefined();
 
     const overview = await rt.query<FinanceOverview>(
@@ -537,8 +542,8 @@ suite('International Accounting Standards Slice 4B: Statements, Ledger & Regime-
       { period: '2026-06', legalEntityId: vnOrg.entityId },
       scope,
     );
-    expect(ledger.receivables.rows.find((r) => r.partyId === vnOrg.customerAId)?.closingDebit).toBe('50000000');
-    expect(ledger.payables.rows.find((r) => r.partyId === vnOrg.supplierAId)?.closingCredit).toBe('30000000');
+    expect(ledger.receivables.rows.find((r) => r.partyId === vnOrg.customerAId)?.closing).toBe('50000000');
+    expect(ledger.payables.rows.find((r) => r.partyId === vnOrg.supplierAId)?.closing).toBe('30000000');
 
     const wc = await rt.query<WorkingCapitalWorkbench>(
       'finance.working_capital.workbench',

@@ -350,9 +350,9 @@ function report(data: LedgerData): LedgerReport {
   const apAccount = isInternationalRegime(data.regime) ? accountFor(data.regime, 'accounts_payable') : PAYABLE_ACCOUNT;
   return {
     period: data.period,
-    trialBalance: trialBalance(data.chart, data.opening, data.lines),
-    receivables: partyLedger(data.chart, data.opening, data.lines, arAccount, data.parties),
-    payables: partyLedger(data.chart, data.opening, data.lines, apAccount, data.parties),
+    trialBalance: trialBalance(data.chart, data.opening, data.lines, [arAccount, apAccount]),
+    receivables: partyLedger(data.chart, data.opening, data.lines, arAccount, data.parties, 'receivable'),
+    payables: partyLedger(data.chart, data.opening, data.lines, apAccount, data.parties, 'payable'),
   };
 }
 

@@ -981,10 +981,14 @@ export async function loadHtkkYearStatements(
     { from: plan.lastYear.from, to: plan.lastYear.to },
     { from: plan.startOfYear, to: plan.startOfYear },
   ];
-  const [books, bookCurrency] = await Promise.all([
+  const [eff, books, bookCurrency] = await Promise.all([
+    effectiveBooksRegime(ctx, legalEntityId, period.to),
     statementsBooks(ctx, legalEntityId, period.to, spans),
     orgBookCurrency(ctx),
   ]);
+  if (isInternationalRegime(eff.regime)) {
+    throw new DomainError('STATEMENTS_HTKK_REGIME', 422, 'HTKK XML filing is only supported for Vietnam TT133 books');
+  }
   if (books.regime === 'tt99' || books.mixedCharts) {
     return { regime: books.regime, mixedCharts: books.mixedCharts };
   }
