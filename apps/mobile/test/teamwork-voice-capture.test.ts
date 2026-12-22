@@ -822,13 +822,27 @@ describe('offline VI/EN voice capture heuristic parser (Wave 37B Slice 1, #11748
     expect(cuePrefixTodo.title).toBe('Chuẩn bị cho hội nghị khách hàng');
     expect(cuePrefixTodo.checklist).toEqual(['đặt phòng', 'gửi thư']);
 
+    // Private notes preserve dictated text, checked items ([x]), duplicates, and mixed line order verbatim
     const cuePrefixNote = parseVoiceCaptureTranscript(
       'Ghi chú: Chuẩn bị các bước cho hội nghị khách hàng: 1. đặt phòng 2. gửi thư',
       { todayIso: TODAY_ISO, locale: 'vi' },
     );
     expect(cuePrefixNote.suggestedTarget).toBe('note');
-    expect(cuePrefixNote.title).toBe('Chuẩn bị các bước cho hội nghị khách hàng');
-    expect(cuePrefixNote.checklist).toEqual(['đặt phòng', 'gửi thư']);
+    expect(cuePrefixNote.title).toBe(
+      'Chuẩn bị các bước cho hội nghị khách hàng: 1. đặt phòng 2. gửi thư',
+    );
+    expect(cuePrefixNote.checklist).toEqual([]);
+
+    const multilineVerbatimNote = parseVoiceCaptureTranscript(
+      'Ghi chú: Kiểm kho quý 4\n[x] Đã mở kho\nGhi chú thêm ở giữa\n- Đếm hàng\n- Đếm hàng',
+      { todayIso: TODAY_ISO, locale: 'vi' },
+    );
+    expect(multilineVerbatimNote.suggestedTarget).toBe('note');
+    expect(multilineVerbatimNote.title).toBe('Kiểm kho quý 4');
+    expect(multilineVerbatimNote.checklist).toEqual([]);
+    expect(multilineVerbatimNote.description).toBe(
+      '[x] Đã mở kho\nGhi chú thêm ở giữa\n- Đếm hàng\n- Đếm hàng',
+    );
 
     // Note cue detected BEFORE inline checklist splitting: prose with colon after "checklist" stays intact
     const noteInlineChecklistProse = parseVoiceCaptureTranscript(
@@ -902,6 +916,52 @@ describe('offline VI/EN voice capture heuristic parser (Wave 37B Slice 1, #11748
     expect(tonight11pm.dueOn).toBe(TODAY_ISO);
     expect(tonight11pm.dueTime).toBe('23:00');
     expect(tonight11pm.title).toBe('Run batch');
+
+    // English "tonight" uses evening PM period ("toi"), never overnight rollover for 1..5
+    const tonight530 = parseVoiceCaptureTranscript('Call client at 5:30 tonight', {
+      todayIso: TODAY_ISO,
+      locale: 'en',
+    });
+    expect(tonight530.dueOn).toBe(TODAY_ISO);
+    expect(tonight530.dueTime).toBe('17:30');
+    expect(tonight530.title).toBe('Call client');
+
+    const tonight1130 = parseVoiceCaptureTranscript('Run batch at 11:30 tonight', {
+      todayIso: TODAY_ISO,
+      locale: 'en',
+    });
+    expect(tonight1130.dueOn).toBe(TODAY_ISO);
+    expect(tonight1130.dueTime).toBe('23:30');
+    expect(tonight1130.title).toBe('Run batch');
+
+    // English bare "sat" and "sun" require date/time context so everyday words stay intact
+    const satVerb = parseVoiceCaptureTranscript('We sat with ACME to review pricing', {
+      todayIso: TODAY_ISO,
+      locale: 'en',
+    });
+    expect(satVerb.dueOn).toBeNull();
+    expect(satVerb.title).toBe('We sat with ACME to review pricing');
+
+    const satVerbWithFri = parseVoiceCaptureTranscript(
+      'We sat with ACME to review pricing on Fri',
+      { todayIso: TODAY_ISO, locale: 'en' },
+    );
+    expect(satVerbWithFri.dueOn).toBe('2026-12-25');
+    expect(satVerbWithFri.title).toBe('We sat with ACME to review pricing');
+
+    const sunNoun = parseVoiceCaptureTranscript('Avoid sun exposure on samples', {
+      todayIso: TODAY_ISO,
+      locale: 'en',
+    });
+    expect(sunNoun.dueOn).toBeNull();
+    expect(sunNoun.title).toBe('Avoid sun exposure on samples');
+
+    const bySat = parseVoiceCaptureTranscript('Deliver order by Sat', {
+      todayIso: TODAY_ISO,
+      locale: 'en',
+    });
+    expect(bySat.dueOn).toBe('2026-12-26');
+    expect(bySat.title).toBe('Deliver order');
 
     const demMai1h = parseVoiceCaptureTranscript('Chạy batch đêm mai lúc 1h', {
       todayIso: TODAY_ISO,

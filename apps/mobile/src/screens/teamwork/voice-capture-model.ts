@@ -466,16 +466,34 @@ function appendChecklistOverflow(baseDescription: string, overflow: readonly str
 
 function extractChecklistAndBody(
   transcript: string,
-  options?: { skipInlineCues?: boolean },
+  options?: { preserveNoteBody?: boolean },
 ): {
   header: string;
   description: string;
   checklist: string[];
 } {
+  // Private notes keep dictated lines, markers (e.g. [x]), duplicates, and ordering verbatim.
+  if (options?.preserveNoteBody) {
+    const rawLines = transcript.split('\n');
+    const firstNonEmptyIdx = rawLines.findIndex((l) => l.trim().length > 0);
+    if (firstNonEmptyIdx === -1) {
+      return { header: '', description: '', checklist: [] };
+    }
+    const header = rawLines[firstNonEmptyIdx]?.trim() ?? '';
+    const remaining = rawLines
+      .slice(firstNonEmptyIdx + 1)
+      .join('\n')
+      .trim();
+    return {
+      header,
+      description: remaining.slice(0, VOICE_DESCRIPTION_MAX),
+      checklist: [],
+    };
+  }
+
   // 1. Check explicit inline checklist introducer (VI or EN) with strict trailing word boundary.
-  // Skipped for forced private notes so prose sentences are never split.
   const { folded, map } = foldWithIndexMap(transcript);
-  if (!options?.skipInlineCues) {
+  {
     const cueRe =
       /(?:^|[\s,.;(\n])(bao gom cac buoc|gom cac buoc|bao gom|cac buoc|dau viec|danh sach kiem tra|checklist|subtasks|sub-tasks|action steps|steps)(?=$|[\s:,.;-])(?:\s*(?:sau day|sau|below)(?=$|[\s:,.;-]))?\s*([:,-])?\s*/g;
     let cueMatch = cueRe.exec(folded);
@@ -1089,14 +1107,14 @@ function parseDueDateAndTime(
       datePeriod: 'chieu',
     },
     {
-      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:toi hom nay|toi nay)(?=$|[\s,.;!?])/g,
-      accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:tối hôm nay|tối nay)$/i,
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:toi hom nay|toi nay|tonight)(?=$|[\s,.;!?])/g,
+      accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:tối hôm nay|tối nay|tonight)$/i,
       resolve: () => todayIso,
       datePeriod: 'toi',
     },
     {
-      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:dem hom nay|dem nay|tonight)(?=$|[\s,.;!?])/g,
-      accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:đêm hôm nay|đêm nay|tonight)$/i,
+      re: /(?:^|[\s,])(?:han\s+|truoc\s+|by\s+)?(?:dem hom nay|dem nay)(?=$|[\s,.;!?])/g,
+      accentedAllowRe: /^(?:hạn\s+|trước\s+|by\s+)?(?:đêm hôm nay|đêm nay)$/i,
       resolve: () => todayIso,
       datePeriod: 'dem',
     },
@@ -1351,33 +1369,45 @@ function parseDueDateAndTime(
     };
     const enRe =
       locale === 'en'
-        ? /(?:^|[\s,])(?:by\s+|on\s+)?(?:(next|this)\s+)?(monday|mon|tuesday|tues|tue|wednesday|wed|thursday|thurs|thur|thu|friday|fri|saturday|sat|sunday|sun)(?:\s+(next week|this week))?(?=$|[\s,.;!?])/
-        : /(?:^|[\s,])(?:by\s+|on\s+)?(?:(next|this)\s+)?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s+(next week|this week))?(?=$|[\s,.;!?])/;
-    const m = enRe.exec(folded);
-    if (m?.[2]) {
-      const offset = m[0].startsWith(' ') || m[0].startsWith(',') ? 1 : 0;
-      const spanStart = m.index + offset;
-      const spanEnd = m.index + m[0].length;
-      const origSpan = sliceOriginalByFoldedSpan(workingAfterTime, map, spanStart, spanEnd);
-      const targetDow = enFullWeekdayMap[m[2]] ?? enAbbrevWeekdayMap[m[2]];
-      // Reject Vietnamese diacritic words (e.g. "món", "sát", "thư", "thử")
-      if (targetDow !== undefined && !hasNonAsciiChar(origSpan)) {
-        const weekMode: 'auto' | 'next' | 'this' =
-          m[1] === 'next' || m[3] === 'next week'
-            ? 'next'
-            : m[1] === 'this' || m[3] === 'this week'
-              ? 'this'
-              : 'auto';
+        ? /(?:^|[\s,])(?:(by|on)\s+)?(?:(next|this)\s+)?(monday|mon|tuesday|tues|tue|wednesday|wed|thursday|thurs|thur|thu|friday|fri|saturday|sat|sunday|sun)(?:\s+(next week|this week))?(?=$|[\s,.;!?])/g
+        : /(?:^|[\s,])(?:(by|on)\s+)?(?:(next|this)\s+)?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s+(next week|this week))?(?=$|[\s,.;!?])/g;
+    let m = enRe.exec(folded);
+    while (m) {
+      if (m[3]) {
+        const offset = m[0].startsWith(' ') || m[0].startsWith(',') ? 1 : 0;
+        const spanStart = m.index + offset;
+        const spanEnd = m.index + m[0].length;
+        const origSpan = sliceOriginalByFoldedSpan(workingAfterTime, map, spanStart, spanEnd);
+        const token = m[3];
+        const targetDow = enFullWeekdayMap[token] ?? enAbbrevWeekdayMap[token];
+        // Guard English everyday words "sat" (verb) and "sun" (noun) unless accompanied by date/time context.
+        const isAmbiguousEnAbbrev = token === 'sat' || token === 'sun';
+        const hasEnDateContext =
+          Boolean(m[1]) || Boolean(m[2]) || Boolean(m[4]) || dueTime !== null;
+        // Reject Vietnamese diacritic words (e.g. "món", "sát", "thư", "thử")
         if (
-          tryApplyDate(
-            resolveNextWeekday(todayIso, targetDow, weekMode),
-            spanStart,
-            spanEnd,
-          )
+          targetDow !== undefined &&
+          !hasNonAsciiChar(origSpan) &&
+          (!isAmbiguousEnAbbrev || hasEnDateContext)
         ) {
-          return { dueOn, dueTime, cleanedText: working };
+          const weekMode: 'auto' | 'next' | 'this' =
+            m[2] === 'next' || m[4] === 'next week'
+              ? 'next'
+              : m[2] === 'this' || m[4] === 'this week'
+                ? 'this'
+                : 'auto';
+          if (
+            tryApplyDate(
+              resolveNextWeekday(todayIso, targetDow, weekMode),
+              spanStart,
+              spanEnd,
+            )
+          ) {
+            return { dueOn, dueTime, cleanedText: working };
+          }
         }
       }
+      m = enRe.exec(folded);
     }
   }
 
@@ -1635,7 +1665,7 @@ export function parseVoiceCaptureTranscript(
     hasLeadingNoteCue;
 
   const { header, description, checklist } = extractChecklistAndBody(transcript, {
-    skipInlineCues: isNoteIntent,
+    preserveNoteBody: isNoteIntent,
   });
   let working = header || transcript.split('\n')[0] || transcript;
   let suggestedTarget: VoiceCaptureTarget = defaultFallbackTarget;
