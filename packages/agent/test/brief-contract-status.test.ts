@@ -447,6 +447,22 @@ describe('the status of an eSign contract in a brief sentence (#11775)', () => {
     all(['HĐ đã hoàn tất.'], [contract('Bơ', DONE), decision], true);
   });
 
+  it('checks a list of objects whatever follows it', () => {
+    const list = ['Đã hoàn tất hợp đồng bơ và hợp đồng sữa, cần giao hàng.', 'Đã hoàn tất hợp đồng bơ và hợp đồng sữa ngày 2026-12-01.'];
+    all(list, [contract('Hợp đồng bơ', DONE), contract('Hợp đồng sữa', NOBODY)], false);
+    all(list, [contract('Hợp đồng bơ', DONE), contract('Hợp đồng sữa', DONE)], true);
+    all([`Đã hoàn tất hợp đồng bơ, hợp đồng sữa (${PARTY}) đang chờ ký.`], [contract('Hợp đồng bơ', DONE), contract('Hợp đồng sữa', NOBODY)], true);
+  });
+
+  it('adds up the signers named one clause at a time', () => {
+    const both = ['Khách đã ký và bên mình cũng đã ký hợp đồng.', 'Khách đã ký, bên mình cũng đã ký.'];
+    all(both, [contract('Bơ', ONE)], false);
+    all(both, [contract('Bơ', DONE)], true);
+    all(['Khách đã ký và bên mình chưa ký.', `Khách đã ký, ${PARTY} đã ký hợp đồng.`], [contract('Bơ', ONE)], true);
+    all(['Hợp đồng chưa có chữ ký nào.', 'Các bên đều chưa ký.'], [contract('Bơ', ONE)], false);
+    all(['Hợp đồng chưa có chữ ký nào.', 'Các bên đều chưa ký.'], [contract('Bơ', NOBODY)], true);
+  });
+
   it('stays fast on a repeated wording and refuses a text no brief holds', () => {
     const facts = [contract('Hợp đồng bơ', DONE), contract('Hợp đồng sữa', NOBODY)];
     const start = performance.now();

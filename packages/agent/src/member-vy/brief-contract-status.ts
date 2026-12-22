@@ -153,6 +153,8 @@ interface Reading {
   someSigned?: boolean;
   /** The signer a clause names may be the only one the sentence says signed. */
   oneSide?: boolean;
+  /** Told the words that name a signer who is said to have signed alone. */
+  onSigner?: (words: string) => void;
   /** A word a cited fact gives as part of a name ("Bách đã ký hợp đồng"). */
   isName?: (word: string) => boolean;
   /** Tells a "hoàn tất" of something else ("đã hoàn thành việc gửi hợp đồng"). */
@@ -164,7 +166,7 @@ interface Reading {
 }
 
 /** What a clause says of the contract. */
-function claimsOf(clause: string, { someSigned = false, oneSide = true, isName = () => false, isOther = () => false, overdue = false, obligation = false }: Reading = {}): Said[] {
+function claimsOf(clause: string, { someSigned = false, oneSide = true, onSigner = () => undefined, isName = () => false, isOther = () => false, overdue = false, obligation = false }: Reading = {}): Said[] {
   const claims: Said[] = [];
   for (const [wording, pattern] of CLAIMS) {
     for (const match of clause.matchAll(pattern)) {
@@ -215,7 +217,10 @@ function claimsOf(clause: string, { someSigned = false, oneSide = true, isName =
       if (claim === 'cancelled' && !past && CANCEL_TALK.test(before)) continue;
       if (unfinished && (COUNTED.test(after) || COUNT_BEFORE.test(before) || /\d+ trên \d/u.test(match[0]) || /^ bởi \d+ trên \d/u.test(after))) continue;
       if (claim === 'signed' && someSigned && oneSide && !/(?<!\p{L})đều(?!\p{L})/u.test(before)) {
-        if (PARTIAL_AFTER.test(after) && !EVERY_AFTER.test(match[0] + after)) continue;
+        if (PARTIAL_AFTER.test(after) && !EVERY_AFTER.test(match[0] + after)) {
+          onSigner(after);
+          continue;
+        }
         // The subject is what stands between the last "hợp đồng" and the verb, with a signer named inside the wording ("đã được khách ký").
         const from = [...before.matchAll(CONTRACT_WORD)].at(-1)?.index;
         const subject = before.slice(from ?? 0) + match[0];
@@ -224,14 +229,17 @@ function claimsOf(clause: string, { someSigned = false, oneSide = true, isName =
             ? // A name a cited fact holds is a person ("Bách đã ký hợp đồng"); any other word is not ("cuối cùng đã ký xong").
               SOME_SIGNER.test(subject) || [...wordsIn(before)].some((word) => !STATUS_WORDS.has(word) && !ADVERBS.has(word) && isName(word))
             : COUNTED_SIGNER.test(subject) || NEXT_SIGNER.test(before) || SOME_SIGNER.test(match[0]);
-        if (!EVERY_SIGNER.test(subject) && signer) continue;
+        if (!EVERY_SIGNER.test(subject) && signer) {
+          onSigner(from === undefined || NEXT_SIGNER.test(before) ? before : match[0]);
+          continue;
+        }
       }
       claims.push({ claim, words: match[0], verbFirst });
     }
   }
   // "chưa được hai bên ký", but not "chưa thanh toán từ khi ký".
   const unsigned = /(?<!\p{L})chưa(?: (?!(?:từ|sau|khi|kể|đã)(?!\p{L}))[^\s\ue000-\uefff]+){0,4} ký(?!\p{L})/u.exec(clause);
-  if (unsigned !== null) claims.push({ claim: /^chưa (?:có )?(?:ai|bên nào|người nào)(?!\p{L})/u.test(unsigned[0]) ? 'nobody' : 'missing', words: unsigned[0], verbFirst: false });
+  if (unsigned !== null) claims.push({ claim: /^chưa (?:có )?(?:ai|bên nào|người nào)(?!\p{L})/u.test(unsigned[0]) || /^ nào(?!\p{L})/u.test(clause.slice(unsigned.index + unsigned[0].length)) || /(?:bên|người) đều $/u.test(clause.slice(0, unsigned.index)) ? 'nobody' : 'missing', words: unsigned[0], verbFirst: false });
   return claims;
 }
 
@@ -273,6 +281,8 @@ const GOES_ON = /^ ?(?:đã|đang|vẫn|hiện|bị|chưa|được|cũng|nay|m�
 // A clause that says something of its subject; one that does not is the first part of a list ("hợp đồng bơ và hợp đồng sữa đã hoàn tất").
 const PREDICATE = /[\d\uf001]|(?<!\p{L})(?:đã|đang|chưa|còn|có|hết|sẽ|sắp|cần|phải|bị|được|chờ|đợi|là|ký|trị giá|is|has|was)(?!\p{L})/u;
 const ALL_OF_THEM = /(?<!\p{L})(?:cả|đều|các|tất cả|mọi|những|toàn bộ|both|all|(?:hai|ba|2|3) hợp đồng)(?!\p{L})/u;
+const OUR_SIDE = /(?<!\p{L})(?:mình|chúng ta|sếp|giám đốc)(?!\p{L})/u;
+const THEIR_SIDE = /\uf000|(?<!\p{L})(?:khách|đối tác|nhà cung cấp)(?!\p{L})/u;
 const COLLECTIVE = /(?<!\p{L})(?:tất cả|cả (?:hai|ba|bốn|năm|\d+)|toàn bộ|đều|both|all)(?!\p{L})/u;
 const SIGNERS = /[\uf000]|(?<!\p{L})(?:bên|người|chữ ký|khách|đối tác|mình|phía|parties|signers)(?!\p{L})/u;
 // "một trong hai hợp đồng đã hoàn tất", "có hai hợp đồng: một đã hoàn tất, một đang chờ ký": one of them, whatever the clause before said of all of them; "một bên" is a signer.
@@ -355,8 +365,8 @@ export function contractStatusHolds(sentenceText: string, cited: readonly Contra
   const overdue = others.some((other) => OVERDUE.test(other.text));
   const obligation = others.some((other) => other.text.startsWith('confirmed obligation'));
   // "Bách và Lan đã ký": two names a cited fact holds, right beside the conjunction, are two signers.
-  const people = [...nameWords].filter((word) => word !== '' && !STATUS_WORDS.has(word) && !ADVERBS.has(word)).map(escaped);
-  const person = `(?:${[SIGNER, ...(people.length > 0 ? [`(?<![\\p{L}\\p{N}])(?:${people.join('|')})(?![\\p{L}\\p{N}])`] : [])].join('|')})`;
+  const people = [...nameWords].filter((word) => word !== '' && !STATUS_WORDS.has(word) && !ADVERBS.has(word));
+  const person = `(?:${[SIGNER, ...(people.length > 0 ? [`(?<![\\p{L}\\p{N}])(?:${people.map(escaped).join('|')})(?![\\p{L}\\p{N}])`] : [])].join('|')})`;
   const twoPeople = new RegExp(`${person} (?:và|cùng|với) ${person}(?: (?!(?:ký|chưa|đang|chờ|đợi|và)(?!\\p{L}))\\S+){0,5} ký(?!\\p{L})`, 'u');
   const twoSigners = SECOND_SIGNER.test(text) || BOTH_SIGNERS.test(text) || twoPeople.test(text);
   let subject: readonly Contract[] | null = others.length === 0 ? contracts : null;
@@ -365,14 +375,20 @@ export function contractStatusHolds(sentenceText: string, cited: readonly Contra
   // "đã hoàn tất hợp đồng bơ và hợp đồng sữa": the claims of a verb-first clause, and the contracts named after it that have no predicate of their own.
   let carried: readonly Said[] = [];
   let further: readonly Contract[] = [];
+  const carriedHolds = (): boolean => carried.every((said) => further.every((c) => supports(c, said.claim)));
+  // Who the sentence says signed each contract, one clause at a time ("khách đã ký, bên mình cũng đã ký").
+  const signers = new Map<Contract, { sides: Set<string>; people: Set<string> }>();
   for (const clause of text.split(CLAUSE_END)) {
     const joined = contracts.length > 1 ? joinedIn(clause) : [];
     const named = joined.length > 0 ? joined : namedIn(clause);
-    if (PREDICATE.test(clause)) {
+    const about = named.length > 0 || clause.search(CONTRACT_WORD) >= 0;
+    // A date after a contract is no predicate of its own ("... và hợp đồng sữa ngày 2026-12-01").
+    if (PREDICATE.test(clause.replace(/[\d\uf001]/gu, ''))) {
+      // A clause about something else ends the list; one that goes on speaks of the last contract named ("hợp đồng sữa (Nắng Mai) đang chờ ký").
+      if (!about && !GOES_ON.test(clause) && !carriedHolds()) return false;
       carried = [];
       further = [];
     } else if (carried.length > 0) further = [...further, ...named];
-    const about = named.length > 0 || clause.search(CONTRACT_WORD) >= 0;
     if (about) {
       subject = named.length > 0 ? named : contracts;
       const list = [...new Set([...listed, ...subject])];
@@ -391,13 +407,25 @@ export function contractStatusHolds(sentenceText: string, cited: readonly Contra
     // An empty clause or an aside ("hợp đồng bơ, và hợp đồng sữa ...") does not end a list.
     // Nor is an opening topic that names none of them ("về hợp đồng, hợp đồng bơ ...") the first item of one.
     listed = PREDICATE.test(clause) ? [] : named.length > 0 ? held : listed;
+    const onSigner = (words: string): void => {
+      const contract = held[0];
+      if (held.length !== 1 || contract === undefined) return;
+      const said = signers.get(contract) ?? { sides: new Set<string>(), people: new Set<string>() };
+      signers.set(contract, said);
+      if (OUR_SIDE.test(words)) said.sides.add('ours');
+      else if (THEIR_SIDE.test(words)) said.sides.add('theirs');
+      // The given name, the last word of a full name.
+      const name = [...(words.match(/[\p{L}\p{N}]+/gu) ?? [])].filter((word) => people.includes(word)).at(-1);
+      if (name !== undefined) said.people.add(name);
+    };
     const all = every && !ONE_OF_THEM.test(clause);
-    const claims = claimsOf(clause, { someSigned: all ? held.every((c) => c.signed > 0) : held.some((c) => c.signed > 0), oneSide: !twoSigners || held.some((c) => c.signed > 1), isName: (word) => nameWords.has(word), isOther, overdue, obligation });
+    const claims = claimsOf(clause, { someSigned: all ? held.every((c) => c.signed > 0) : held.some((c) => c.signed > 0), onSigner, oneSide: !twoSigners || held.some((c) => c.signed > 1), isName: (word) => nameWords.has(word), isOther, overdue, obligation });
     if (claims.length > 0) carried = claims.filter((said) => said.verbFirst);
     for (const said of claims) {
       if (all ? held.every((c) => supports(c, said.claim)) : held.some((c) => supports(c, said.claim))) continue;
       if (named.length > 0 || inList || !saidElsewhere(clause, said)) return false;
     }
   }
-  return carried.every((said) => further.every((c) => supports(c, said.claim)));
+  for (const [contract, { sides, people: names }] of signers) if (Math.max(sides.size, names.size) > contract.signed) return false;
+  return carriedHolds();
 }
