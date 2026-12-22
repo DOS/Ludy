@@ -8,6 +8,154 @@ export const AUDIO_MIME_CANDIDATES = ['audio/webm;codecs=opus', 'audio/webm', 'a
 // so activeStop can always flush chunks, release devices, and deliver workerStopped().
 export const RECORDER_STOP_TIMEOUT_MS = 2_500;
 export const RECORDER_DRAIN_TIMEOUT_MS = 1_000;
+export const MAX_PCM_FRAME_BYTES = 4 * 1024 * 1024;
+export const MAX_WORKER_ERROR_CODE_POINTS = 200;
+const DEFAULT_WORKER_ERROR = 'CAPTURE_WORKER_FAILED';
+const MAX_WORKER_ERROR_SCAN_CHARS = 4_096;
+const ERROR_WHITESPACE_RE = /[\t\n\r\v\f\u0085\u2028\u2029]+/g;
+const ERROR_INVISIBLE_AND_CONTROL_RE =
+  /(?:[\p{Cc}\p{Cf}\u00AD\u061C\u115F\u1160\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2069\u2800\u3164\uFEFF\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}]|\u034F|\u17B4|\u17B5|[\u180B-\u180D]|[\uFE00-\uFE0F]|[\u{E0100}-\u{E01EF}])+/gu;
+
+type OwnPropertyRead =
+  | { readonly ok: true; readonly present: true; readonly value: unknown }
+  | { readonly ok: true; readonly present: false; readonly value: undefined }
+  | { readonly ok: false; readonly present: false; readonly value: undefined };
+
+function isRecordObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) return false;
+  try {
+    return !Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function readOwnProperty(target: object, key: string): OwnPropertyRead {
+  try {
+    if (!Object.prototype.hasOwnProperty.call(target, key)) {
+      return { ok: true, present: false, value: undefined };
+    }
+    const value = (target as Record<string, unknown>)[key];
+    return { ok: true, present: true, value };
+  } catch {
+    return { ok: false, present: false, value: undefined };
+  }
+}
+
+function sliceUtf16Prefix(raw: string, maxUnits: number): string {
+  if (raw.length <= maxUnits) return raw;
+  let end = maxUnits;
+  const lastCode = raw.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    const nextCode = raw.charCodeAt(end);
+    if (nextCode >= 0xdc00 && nextCode <= 0xdfff) {
+      end -= 1;
+    }
+  }
+  return raw.slice(0, end);
+}
+
+function stripLoneSurrogates(raw: string): string {
+  let out = '';
+  let start = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < raw.length) {
+        const next = raw.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          i += 1;
+          continue;
+        }
+      }
+      out += raw.slice(start, i);
+      start = i + 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      out += raw.slice(start, i);
+      start = i + 1;
+    }
+  }
+  return start < raw.length ? out + raw.slice(start) : out;
+}
+
+function capCodePoints(text: string, maxCodePoints: number): string {
+  if (!Number.isFinite(maxCodePoints) || maxCodePoints <= 0 || text.length === 0) return '';
+  const limit = Math.floor(maxCodePoints);
+  let count = 0;
+  let endIndex = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    let step = 1;
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        step = 2;
+      }
+    }
+    if (count >= limit) break;
+    count += 1;
+    endIndex = i + step;
+    if (step === 2) i += 1;
+  }
+  return endIndex >= text.length ? text : text.slice(0, endIndex);
+}
+
+export function sanitizeWorkerErrorMessage(error: unknown): string {
+  let raw = '';
+  try {
+    if (error instanceof Error) {
+      const message: unknown = error.message;
+      if (typeof message === 'string') {
+        raw = message;
+      }
+    }
+  } catch {
+    return DEFAULT_WORKER_ERROR;
+  }
+  if (raw.length === 0) return DEFAULT_WORKER_ERROR;
+  const bounded = sliceUtf16Prefix(raw, MAX_WORKER_ERROR_SCAN_CHARS);
+  const cleaned = stripLoneSurrogates(bounded)
+    .replace(ERROR_WHITESPACE_RE, ' ')
+    .replace(ERROR_INVISIBLE_AND_CONTROL_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (cleaned.length === 0) return DEFAULT_WORKER_ERROR;
+  const capped = capCodePoints(cleaned, MAX_WORKER_ERROR_CODE_POINTS).trim();
+  return capped.length > 0 ? capped : DEFAULT_WORKER_ERROR;
+}
+
+function readEventBlob(ev: BlobEvent | null | undefined): Blob | null {
+  if (ev === null || ev === undefined) return null;
+  try {
+    const blob = ev.data;
+    if (!blob || typeof blob !== 'object') return null;
+    const size = blob.size;
+    if (typeof size !== 'number' || !Number.isFinite(size) || size <= 0) return null;
+    return blob;
+  } catch {
+    return null;
+  }
+}
+
+function readRecorderMimeType(recorder: MediaRecorder, fallback: string | undefined): string {
+  try {
+    const raw = recorder.mimeType;
+    if (typeof raw === 'string' && raw.length > 0) {
+      return raw;
+    }
+  } catch {
+    // ignore hostile or detached MediaRecorder.mimeType getter
+  }
+  return fallback || 'audio/webm';
+}
+
+function isTrackEnded(track: MediaStreamTrack): boolean {
+  try {
+    return track.readyState === 'ended';
+  } catch {
+    return false;
+  }
+}
 
 export function desktopAudioMimeCandidates(isSupported: (t: string) => boolean): Array<string | undefined> {
   const candidates: Array<string | undefined> = [];
@@ -99,23 +247,38 @@ export interface WorkerStartConfig {
   liveNotes: boolean;
 }
 
-export function isValidWorkerStartConfig(cfg: unknown): cfg is WorkerStartConfig {
-  if (typeof cfg !== 'object' || cfg === null || Array.isArray(cfg)) return false;
-  const record = cfg as Record<string, unknown>;
+function parseWorkerStartConfig(cfg: unknown): WorkerStartConfig | null {
+  if (!isRecordObject(cfg)) return null;
+  const sourceRead = readOwnProperty(cfg, 'source');
   if (
-    typeof record.source !== 'string' ||
-    !ALLOWED_CAPTURE_SOURCES.has(record.source) ||
-    typeof record.mode !== 'string' ||
-    !ALLOWED_CAPTURE_MODES.has(record.mode) ||
-    typeof record.liveNotes !== 'boolean'
+    !sourceRead.ok ||
+    !sourceRead.present ||
+    typeof sourceRead.value !== 'string' ||
+    !ALLOWED_CAPTURE_SOURCES.has(sourceRead.value)
   ) {
-    return false;
+    return null;
   }
+  const modeRead = readOwnProperty(cfg, 'mode');
+  if (!modeRead.ok || !modeRead.present || typeof modeRead.value !== 'string' || !ALLOWED_CAPTURE_MODES.has(modeRead.value)) {
+    return null;
+  }
+  const liveNotesRead = readOwnProperty(cfg, 'liveNotes');
+  if (!liveNotesRead.ok || !liveNotesRead.present || typeof liveNotesRead.value !== 'boolean') {
+    return null;
+  }
+  const source = sourceRead.value as WorkerStartConfig['source'];
+  const mode = modeRead.value as WorkerStartConfig['mode'];
+  const liveNotes = liveNotesRead.value;
   // Enforce strict source/mode privacy gate: microphone-only source may only use mic-only mode,
   // and system-audio sources must use a system loopback mode (never mic-only).
-  const isMicSource = record.source === 'microphone';
-  const isMicOnlyMode = record.mode === 'mic-only';
-  return isMicSource === isMicOnlyMode;
+  const isMicSource = source === 'microphone';
+  const isMicOnlyMode = mode === 'mic-only';
+  if (isMicSource !== isMicOnlyMode) return null;
+  return { source, mode, liveNotes };
+}
+
+export function isValidWorkerStartConfig(cfg: unknown): cfg is WorkerStartConfig {
+  return parseWorkerStartConfig(cfg) !== null;
 }
 
 interface RecorderStartHandlers {
@@ -308,9 +471,10 @@ export function bootCaptureWorker(): () => void {
     }
   });
 
-  const offStart = bridge.onWorkerStart(async (rawCfg: unknown) => {
+  const handleWorkerStart = async (rawCfg: unknown) => {
     if (disposed) return;
-    if (!isValidWorkerStartConfig(rawCfg)) {
+    const cfg = parseWorkerStartConfig(rawCfg);
+    if (!cfg) {
       try {
         bridge.workerReady({ ok: false, error: 'INVALID_CONFIG' });
       } catch {
@@ -318,7 +482,6 @@ export function bootCaptureWorker(): () => void {
       }
       return;
     }
-    const cfg = rawCfg;
     const myRun = ++runToken;
     const isCurrent = () => myRun === runToken;
     teardownActive();
@@ -337,6 +500,35 @@ export function bootCaptureWorker(): () => void {
         bridge.workerUnexpectedEnd(reason);
       } catch {
         // ignore bridge unexpected-end notification error
+      }
+    };
+
+    const attachTrackEndedListener = (
+      track: MediaStreamTrack,
+      reason: 'device_lost' | 'unknown',
+      detachers: Array<() => void>,
+    ) => {
+      const onTrackEnded = () => {
+        notifyUnexpectedEnd(reason);
+      };
+      if (isTrackEnded(track)) {
+        onTrackEnded();
+        return;
+      }
+      try {
+        if (typeof track.addEventListener === 'function') {
+          track.addEventListener('ended', onTrackEnded);
+          detachers.push(() => {
+            if (typeof track.removeEventListener === 'function') {
+              track.removeEventListener('ended', onTrackEnded);
+            }
+          });
+        }
+      } catch {
+        // ignore track ended listener attachment error
+      }
+      if (isTrackEnded(track)) {
+        onTrackEnded();
       }
     };
 
@@ -435,15 +627,33 @@ export function bootCaptureWorker(): () => void {
         const offPcm = bridge.onWorkerPcm((buf: unknown) => {
           if (!isActiveRun() || paused || stopping) return;
           try {
-            if (buf instanceof ArrayBuffer && buf.byteLength > 0) {
-              worklet.port.postMessage(buf, [buf]);
+            if (!(buf instanceof ArrayBuffer)) return;
+            if ((buf as { detached?: unknown }).detached === true) return;
+            const byteLength = buf.byteLength;
+            if (
+              typeof byteLength !== 'number' ||
+              !Number.isFinite(byteLength) ||
+              byteLength <= 0 ||
+              byteLength > MAX_PCM_FRAME_BYTES
+            ) {
+              return;
             }
+            worklet.port.postMessage(buf, [buf]);
           } catch {
             // ignore detached/invalid PCM buffer or closed worklet port
           }
         });
         runCleanup.push(() => {
-          offPcm();
+          try {
+            offPcm();
+          } catch {
+            // ignore PCM listener detach error during teardown
+          }
+          try {
+            worklet.port.postMessage({ type: 'stop' });
+          } catch {
+            // ignore worklet stop error during teardown
+          }
           try {
             worklet.port.postMessage({ type: 'clear' });
           } catch {
@@ -497,16 +707,9 @@ export function bootCaptureWorker(): () => void {
         const audioTracks = display.getAudioTracks();
         if (audioTracks.length === 0) throw new Error('SYSTEM_LOOPBACK_NO_AUDIO');
         for (const at of audioTracks) {
+          if (!at) continue;
           mutedTracks.push(at);
-          const onDisplayTrackEnded = () => {
-            notifyUnexpectedEnd('unknown');
-          };
-          at.addEventListener('ended', onDisplayTrackEnded);
-          displayTrackDetachers.push(() => {
-            if (typeof at.removeEventListener === 'function') {
-              at.removeEventListener('ended', onDisplayTrackEnded);
-            }
-          });
+          attachTrackEndedListener(at, 'unknown', displayTrackDetachers);
         }
         const source = ctx.createMediaStreamSource(display);
         displaySourceNode = source;
@@ -547,16 +750,9 @@ export function bootCaptureWorker(): () => void {
           if (cfg.source === 'microphone') throw new Error('MICROPHONE_UNAVAILABLE');
         } else {
           for (const mt of mic.getAudioTracks()) {
+            if (!mt) continue;
             mutedTracks.push(mt);
-            const onMicTrackEnded = () => {
-              notifyUnexpectedEnd('device_lost');
-            };
-            mt.addEventListener('ended', onMicTrackEnded);
-            micTrackDetachers.push(() => {
-              if (typeof mt.removeEventListener === 'function') {
-                mt.removeEventListener('ended', onMicTrackEnded);
-              }
-            });
+            attachTrackEndedListener(mt, 'device_lost', micTrackDetachers);
           }
           const micSource = ctx.createMediaStreamSource(mic);
           micSourceNode = micSource;
@@ -645,10 +841,11 @@ export function bootCaptureWorker(): () => void {
         recorder: MediaRecorder,
         candidateMime: string | undefined,
       ) => {
-        const blob = ev?.data;
-        if (!isActiveRun() || !blob || !(blob.size > 0) || (paused && !stopping)) return;
+        if (!isActiveRun() || (paused && !stopping)) return;
+        const blob = readEventBlob(ev);
+        if (!blob) return;
         const offsetMs = currentActiveMs();
-        const resolvedMime = recorder.mimeType || candidateMime || 'audio/webm';
+        const resolvedMime = readRecorderMimeType(recorder, candidateMime);
         let readPromise: Promise<ArrayBuffer | null>;
         try {
           readPromise = Promise.resolve(blob.arrayBuffer()).catch(() => null);
@@ -658,7 +855,18 @@ export function bootCaptureWorker(): () => void {
         const emitPromise = mainEmitChain
           .then(async () => {
             const bytes = await readPromise;
-            if (!(bytes instanceof ArrayBuffer) || bytes.byteLength === 0 || !isActiveRun()) return;
+            if (!isActiveRun()) return;
+            try {
+              if (
+                !(bytes instanceof ArrayBuffer) ||
+                (bytes as { detached?: unknown }).detached === true ||
+                bytes.byteLength === 0
+              ) {
+                return;
+              }
+            } catch {
+              return;
+            }
             const seq = mainSeq;
             mainSeq += 1;
             bridge.workerChunk({ kind: 'main', seq, bytes, mimeType: resolvedMime, offsetMs, durationMs: 5000 });
@@ -703,10 +911,11 @@ export function bootCaptureWorker(): () => void {
           recorder: MediaRecorder,
           candidateMime: string | undefined,
         ) => {
-          const blob = ev?.data;
-          if (!isActiveRun() || liveFailed || !blob || !(blob.size > 0) || (paused && !stopping)) return;
+          if (!isActiveRun() || liveFailed || (paused && !stopping)) return;
+          const blob = readEventBlob(ev);
+          if (!blob) return;
           const offsetMs = currentActiveMs();
-          const resolvedMime = recorder.mimeType || candidateMime || 'audio/webm';
+          const resolvedMime = readRecorderMimeType(recorder, candidateMime);
           let readPromise: Promise<ArrayBuffer | null>;
           try {
             readPromise = Promise.resolve(blob.arrayBuffer()).catch(() => null);
@@ -716,7 +925,18 @@ export function bootCaptureWorker(): () => void {
           const emitPromise = liveEmitChain
             .then(async () => {
               const bytes = await readPromise;
-              if (!(bytes instanceof ArrayBuffer) || bytes.byteLength === 0 || !isActiveRun() || liveFailed) return;
+              if (!isActiveRun() || liveFailed) return;
+              try {
+                if (
+                  !(bytes instanceof ArrayBuffer) ||
+                  (bytes as { detached?: unknown }).detached === true ||
+                  bytes.byteLength === 0
+                ) {
+                  return;
+                }
+              } catch {
+                return;
+              }
               const durationMs = Math.max(1000, offsetMs - lastLiveOffsetMs);
               lastLiveOffsetMs = offsetMs;
               const seq = liveSeq;
@@ -879,37 +1099,33 @@ export function bootCaptureWorker(): () => void {
             }
             stopPromises.push(stopRecorder(mainRecorder, mainStopped, resolveMainStop, () => mainStopSettled));
             await Promise.all(stopPromises);
-            if (pendingReads.size > 0) {
-              let drainTimedOut = false;
-              let drainTimer: ReturnType<typeof setTimeout> | null = null;
-              const drainTimeout = new Promise<void>((resolve) => {
-                drainTimer = setTimeout(() => {
-                  drainTimer = null;
-                  drainTimedOut = true;
-                  resolve();
-                }, RECORDER_DRAIN_TIMEOUT_MS);
-              });
-              try {
-                while (!drainTimedOut) {
-                  if (pendingReads.size > 0) {
-                    await Promise.race([Promise.allSettled(pendingReads), drainTimeout]);
-                    continue;
-                  }
-                  const mainTail = mainEmitChain;
-                  const liveTail = liveEmitChain;
-                  await Promise.race([Promise.allSettled([mainTail, liveTail]), drainTimeout]);
-                  if (pendingReads.size === 0 && mainTail === mainEmitChain && liveTail === liveEmitChain) {
-                    break;
-                  }
+            let drainTimedOut = false;
+            let drainTimer: ReturnType<typeof setTimeout> | null = null;
+            const drainTimeout = new Promise<void>((resolve) => {
+              drainTimer = setTimeout(() => {
+                drainTimer = null;
+                drainTimedOut = true;
+                resolve();
+              }, RECORDER_DRAIN_TIMEOUT_MS);
+            });
+            try {
+              while (!drainTimedOut) {
+                if (pendingReads.size > 0) {
+                  await Promise.race([Promise.allSettled(pendingReads), drainTimeout]);
+                  continue;
                 }
-              } finally {
-                if (drainTimer !== null) {
-                  clearTimeout(drainTimer);
-                  drainTimer = null;
+                const mainTail = mainEmitChain;
+                const liveTail = liveEmitChain;
+                await Promise.race([Promise.allSettled([mainTail, liveTail]), drainTimeout]);
+                if (pendingReads.size === 0 && mainTail === mainEmitChain && liveTail === liveEmitChain) {
+                  break;
                 }
               }
-            } else {
-              await Promise.allSettled([mainEmitChain, liveEmitChain]);
+            } finally {
+              if (drainTimer !== null) {
+                clearTimeout(drainTimer);
+                drainTimer = null;
+              }
             }
           } finally {
             paused = false;
@@ -938,7 +1154,7 @@ export function bootCaptureWorker(): () => void {
         return;
       }
       try {
-        bridge.workerReady({ ok: true, micMissing, mimeType: mainRecorder.mimeType || mainMimeType || 'audio/webm' });
+        bridge.workerReady({ ok: true, micMissing, mimeType: readRecorderMimeType(mainRecorder, mainMimeType) });
       } catch {
         // ignore bridge ready delivery error without falling into failure cleanup or emitting a duplicate workerReady
       }
@@ -948,13 +1164,26 @@ export function bootCaptureWorker(): () => void {
         if (activeCleanup === runCleanup) activeCleanup = [];
         activeStop = null;
         try {
-          bridge.workerReady({ ok: false, error: error instanceof Error ? error.message : 'CAPTURE_WORKER_FAILED' });
+          bridge.workerReady({ ok: false, error: sanitizeWorkerErrorMessage(error) });
         } catch {
           // ignore bridge ready error during failure cleanup
         }
       }
     }
-  });
+  };
+
+  let offStart: (() => void) | undefined;
+  try {
+    offStart = bridge.onWorkerStart(handleWorkerStart);
+  } catch (error) {
+    disposed = true;
+    try {
+      if (typeof offStop === 'function') offStop();
+    } catch {
+      // ignore rollback stop unsubscribe error
+    }
+    throw error;
+  }
 
   return () => {
     if (disposed) return;
