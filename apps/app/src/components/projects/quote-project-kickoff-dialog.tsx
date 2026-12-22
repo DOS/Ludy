@@ -240,8 +240,12 @@ export function QuoteProjectKickoffForm({
       ? quoteDetailQuery.data.currency.trim().toUpperCase()
       : null;
   const quoteCurrency = explicitQuoteCurrency ?? detailQuoteCurrency ?? 'VND';
-  const awaitingCurrency = explicitQuoteCurrency === null && needsQuoteDetail && quoteDetailQuery.isPending;
-  const formattedBudget = rawBudget && !awaitingCurrency ? formatMoney(rawBudget, locale, quoteCurrency) : '';
+  const currencyUnresolved =
+    explicitQuoteCurrency === null &&
+    needsQuoteDetail &&
+    detailQuoteCurrency === null &&
+    (quoteDetailQuery.isPending || quoteDetailQuery.isError);
+  const formattedBudget = rawBudget && !currencyUnresolved ? formatMoney(rawBudget, locale, quoteCurrency) : '';
   const refLabel = quoteLabel(quote);
   const isPrivate = visibility === 'private';
 

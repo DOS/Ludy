@@ -338,6 +338,115 @@ describe('checkQuoteLines', () => {
         { description: 'Kit', unit: 'kit', quantity: '3', unitPrice: null, priceFrom: null, vatRate: '0%' },
       ],
     });
+
+    // Quantity right before a currency symbol ("2 $50 gift cards", "10 $250 vouchers", "1 €2500 setup", "3 €49.99 addons", newline boundary).
+    const qtyBeforeSymUsd = checkQuoteLines(
+      { ...usdBase, messages: ['We need 2 $50 gift cards and 10 $250 vouchers'] },
+      {
+        lines: [
+          line({ description: 'Gift card wrong', unit: 'card', quantity: '2', unitPrice: '2', vatRate: '0%' }),
+          line({ description: 'Gift card right', unit: 'card', quantity: '2', unitPrice: '50', vatRate: '0%' }),
+          line({ description: 'Voucher wrong', unit: 'voucher', quantity: '10', unitPrice: '10', vatRate: '0%' }),
+          line({ description: 'Voucher right', unit: 'voucher', quantity: '10', unitPrice: '250', vatRate: '0%' }),
+        ],
+      },
+    );
+    expect(qtyBeforeSymUsd).toEqual({
+      kind: 'proposal',
+      lines: [
+        { description: 'Gift card wrong', unit: 'card', quantity: '2', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Gift card right', unit: 'card', quantity: '2', unitPrice: '50', priceFrom: 'message', vatRate: '0%' },
+        { description: 'Voucher wrong', unit: 'voucher', quantity: '10', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Voucher right', unit: 'voucher', quantity: '10', unitPrice: '250', priceFrom: 'message', vatRate: '0%' },
+      ],
+    });
+
+    const qtyBeforeForeignSym = checkQuoteLines(
+      {
+        ...usdBase,
+        messages: ['1 €2500 setup, 3 €49.99 addons', 'Qty 1', '€2500'],
+      },
+      {
+        lines: [
+          line({ description: 'Setup', unit: 'pkg', quantity: '1', unitPrice: '2500', vatRate: '0%' }),
+          line({ description: 'Addon', unit: 'unit', quantity: '3', unitPrice: '49.99', vatRate: '0%' }),
+        ],
+      },
+    );
+    expect(qtyBeforeForeignSym).toEqual({
+      kind: 'proposal',
+      lines: [
+        { description: 'Setup', unit: 'pkg', quantity: '1', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Addon', unit: 'unit', quantity: '3', unitPrice: null, priceFrom: null, vatRate: '0%' },
+      ],
+    });
+
+    // Space-grouped foreign thousands, fullwidth/zero-width evasion, currency words, ranges/lists, ISO-before-symbol,
+    // clause-boundary bridging after stripping, comma backtracking, dot-thousands, and lowercase "rm".
+    const hardenedEdgeCases = checkQuoteLines(
+      {
+        ...usdBase,
+        messages: [
+          '2 kits at 1 250 000 VND, 1 plan at EUR 2 500 000, 1 pack at 2500\u200B EUR, 1 box at €\u200B1800, 1 unit at ２５００ ＥＵＲ',
+          'setup at 250 euros, 2500 euros, 2500-3000 EUR, 2200 or 2800 EUR, rm 2600 EUR',
+          '10 seats at €250 5% discount, quote at 250 EUR 3 kits, 10 seats at 1,500.00 hours, at 1,000 seats, 10 seats at CAD $49,99',
+        ],
+      },
+      {
+        lines: [
+          line({ description: 'Space VND', unit: 'kit', quantity: '2', unitPrice: '1250', vatRate: '0%' }),
+          line({ description: 'Space EUR', unit: 'plan', quantity: '1', unitPrice: '2500000', vatRate: '0%' }),
+          line({ description: 'ZWSP EUR', unit: 'pack', quantity: '1', unitPrice: '2500', vatRate: '0%' }),
+          line({ description: 'ZWSP sym', unit: 'box', quantity: '1', unitPrice: '1800', vatRate: '0%' }),
+          line({ description: 'Word euros', unit: 'pkg', quantity: '1', unitPrice: '250', vatRate: '0%' }),
+          line({ description: 'Range low', unit: 'pkg', quantity: '1', unitPrice: '2200', vatRate: '0%' }),
+          line({ description: 'Lowercase rm', unit: 'pkg', quantity: '1', unitPrice: '2600', vatRate: '0%' }),
+          line({ description: 'Bridge pct', unit: 'seat', quantity: '10', unitPrice: '5', vatRate: '0%' }),
+          line({ description: 'Bridge qty', unit: 'kit', quantity: '3', unitPrice: '3', vatRate: '0%' }),
+          line({ description: 'Backtrack comma', unit: 'seat', quantity: '10', unitPrice: '1', vatRate: '0%' }),
+          line({ description: 'CAD prefix', unit: 'seat', quantity: '10', unitPrice: '49.99', vatRate: '0%' }),
+        ],
+      },
+    );
+    expect(hardenedEdgeCases.kind).toBe('proposal');
+    if (hardenedEdgeCases.kind === 'proposal') {
+      expect(hardenedEdgeCases.lines.map((l) => [l.unitPrice, l.priceFrom])).toEqual(
+        Array.from({ length: 11 }, () => [null, null]),
+      );
+    }
+
+    // Currency word "dollars" rejected on VND quotes; "euros", comma-decimals, and dot-thousands parsed accurately on EUR quotes without truncated prefixes.
+    const vndWordForeign = checkQuoteLines(
+      { ...REQUEST, dealAmount: null, earlier: [], messages: ['10 hộp bánh A giá 2500 dollars'] },
+      { lines: [line({ quantity: '10', unitPrice: '2500' })] },
+    );
+    expect(vndWordForeign).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Bánh A', unit: 'hộp', quantity: '10', unitPrice: null, priceFrom: null, vatRate: null }],
+    });
+
+    const eurFormatting = checkQuoteLines(
+      { ...usdBase, currency: 'EUR', messages: ['10 seats at 49,99 EUR, 2 audits at €1.250, 1 plan at 300 euros'] },
+      {
+        lines: [
+          line({ description: 'Truncated comma', unit: 'seat', quantity: '10', unitPrice: '49', vatRate: '0%' }),
+          line({ description: 'Exact comma', unit: 'seat', quantity: '10', unitPrice: '49.99', vatRate: '0%' }),
+          line({ description: 'Wrong dot decimal', unit: 'audit', quantity: '2', unitPrice: '1.25', vatRate: '0%' }),
+          line({ description: 'Dot thousands', unit: 'audit', quantity: '2', unitPrice: '1250', vatRate: '0%' }),
+          line({ description: 'Euro word', unit: 'plan', quantity: '1', unitPrice: '300', vatRate: '0%' }),
+        ],
+      },
+    );
+    expect(eurFormatting).toEqual({
+      kind: 'proposal',
+      lines: [
+        { description: 'Truncated comma', unit: 'seat', quantity: '10', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Exact comma', unit: 'seat', quantity: '10', unitPrice: '49.99', priceFrom: 'message', vatRate: '0%' },
+        { description: 'Wrong dot decimal', unit: 'audit', quantity: '2', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Dot thousands', unit: 'audit', quantity: '2', unitPrice: '1250', priceFrom: 'message', vatRate: '0%' },
+        { description: 'Euro word', unit: 'plan', quantity: '1', unitPrice: '300', priceFrom: 'message', vatRate: '0%' },
+      ],
+    });
   });
 });
 

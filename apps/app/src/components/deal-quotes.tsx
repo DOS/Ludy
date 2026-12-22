@@ -380,6 +380,7 @@ export function QuoteEditor({
   onSent,
   onClose,
   fallbackCurrency,
+  orgBaseCurrency: orgBaseCurrencyProp,
   isGlobal,
   signEnabled,
   signEnvelope,
@@ -396,6 +397,7 @@ export function QuoteEditor({
   onSent: (done: SentState) => void;
   onClose: () => void;
   fallbackCurrency?: string | undefined;
+  orgBaseCurrency?: string | undefined;
   isGlobal?: boolean | undefined;
   signEnabled?: boolean | undefined;
   signEnvelope?: SignEnvelopeBySourceItem | null | undefined;
@@ -431,8 +433,12 @@ export function QuoteEditor({
     }),
   );
   const earlier = useQuery({ ...orpc.crm.quotes.list.queryOptions({ input: { partyId: quote.partyId, limit: 20 } }), enabled: !readOnly });
-  const orgBaseCurrency = defaults.data?.baseCurrency ?? fallbackCurrency ?? 'VND';
-  const presetsMatchQuoteCurrency = quoteCurrency === orgBaseCurrency;
+  const resolvedOrgBaseCurrency = defaults.data?.baseCurrency ?? orgBaseCurrencyProp;
+  const orgBaseCurrency = resolvedOrgBaseCurrency ?? fallbackCurrency ?? 'VND';
+  const presetsMatchQuoteCurrency =
+    resolvedOrgBaseCurrency !== undefined
+      ? quoteCurrency === resolvedOrgBaseCurrency
+      : !defaults.isPending && !defaults.isError && quoteCurrency === orgBaseCurrency;
   const currencyOptions = useMemo(() => {
     const known = Object.keys(CURRENCY_MINOR_UNITS);
     return known.includes(quoteCurrency) ? known : [quoteCurrency, ...known];
@@ -918,6 +924,7 @@ function QuoteRow({
   canEdit: boolean;
   isOpen?: boolean | undefined;
   fallbackCurrency?: string | undefined;
+  orgBaseCurrency?: string | undefined;
   isGlobal?: boolean | undefined;
   signEnabled: boolean;
   signEnvelope: SignEnvelopeBySourceItem | null;
@@ -1359,6 +1366,7 @@ export function DealQuotes({
             canEdit={canEdit}
             sent={sentFor?.quoteId === opened.data.id ? sentFor : null}
             fallbackCurrency={dealCurrency}
+            orgBaseCurrency={orgBaseCurrency}
             isGlobal={isGlobalOrg}
             signEnabled={signEnabled}
             signEnvelope={quotes.data ? (signEnvelopesPending ? null : (signEnvelopeByQuote.get(opened.data.id) ?? null)) : undefined}

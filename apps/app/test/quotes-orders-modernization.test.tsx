@@ -22,6 +22,7 @@ const ORDER_1_ID = '00000000-0000-4000-8000-000000000210';
 const testState = vi.hoisted(() => ({
   queryClient: null as unknown as import('@tanstack/react-query').QueryClient,
   modules: ['finance'] as string[],
+  org: { role: 'owner', members: [] } as { role: string; members: unknown[]; baseCurrency?: string; localizationPack?: 'vn' | 'global' },
   quotesById: {} as Record<string, Quote>,
   quotesByDeal: [] as QuoteSummary[],
   ordersByDeal: [] as SalesOrderSummary[],
@@ -80,7 +81,7 @@ vi.mock('../src/lib/api.ts', async () => {
             return {
               queryKey: input === undefined ? path : [...path, input],
               queryFn: async () => {
-                if (route === 'org.get') return { role: 'owner', members: [] };
+                if (route === 'org.get') return testState.org;
                 if (route === 'crm.deals.get') return sampleDeal;
                 if (route === 'crm.pipeline.stages') return [];
                 if (route === 'crm.contacts.hygiene') return null;
@@ -325,6 +326,7 @@ describe('CRM UX Wave 2 Slice 1A: Quotes & Sales Orders modernization (#10656)',
     setActiveLocale('vi');
     testState.queryClient.clear();
     testState.modules = ['finance'];
+    testState.org = { role: 'owner', members: [] };
     testState.quotesById = {};
     testState.quotesByDeal = [];
     testState.ordersByDeal = [];
@@ -699,7 +701,8 @@ describe('CRM UX Wave 2 Slice 1A: Quotes & Sales Orders modernization (#10656)',
         lines: [{ description: 'USD Seat', unit: 'seat', quantity: '2', unitPrice: '49.99', priceFrom: 'message', vatRate: '0%' }],
       },
     ];
-    testState.queryClient.setQueryData(['org', 'get'], { role: 'owner', members: [], baseCurrency: 'USD', localizationPack: 'global' });
+    testState.org = { role: 'owner', members: [], baseCurrency: 'USD', localizationPack: 'global' };
+    testState.queryClient.setQueryData(['org', 'get'], testState.org);
     testState.quotesByDeal = [];
     testState.ordersByDeal = [];
 
@@ -721,7 +724,7 @@ describe('CRM UX Wave 2 Slice 1A: Quotes & Sales Orders modernization (#10656)',
     });
     await waitUntil(() => container.querySelector('[data-testid="deal-quotes"]') !== null, 'deal quotes mounted');
     const buttons = container.querySelectorAll('button');
-    const createBtn = buttons.find((b) => (b.textContent ?? '').includes('Create quote'));
+    const createBtn = buttons.find((b) => (b.textContent ?? '').includes(en.quotes.create));
     expect(createBtn).toBeDefined();
     await act(async () => {
       clickNode(createBtn!);
@@ -730,7 +733,27 @@ describe('CRM UX Wave 2 Slice 1A: Quotes & Sales Orders modernization (#10656)',
     await waitUntil(() => testState.saveCalls.length === 1, 'crm.quotes.save called');
     expect(testState.saveCalls[0]).toEqual({ dealId: DEAL_ID, currency: 'VND', lines: [] });
 
-    // 2. Switching draft currency in QuoteEditor from USD to EUR remounts/resets QuoteSuggestions so USD prices vanish.
+    // 2. VND draft on a USD Global org must NOT show USD org presets even when defaults omits baseCurrency.
+    const vndDraft = makeQuoteDetail(QUOTE_2_ID, { status: 'draft', currency: 'VND', lines: [] });
+    const vndEditorHtml = renderToStaticMarkup(
+      <QueryClientProvider client={testState.queryClient}>
+        <I18nProvider>
+          <QuoteEditor
+            quote={vndDraft}
+            canEdit
+            sent={null}
+            onSent={() => undefined}
+            onClose={() => undefined}
+            fallbackCurrency="VND"
+            orgBaseCurrency="USD"
+            isGlobal
+          />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(vndEditorHtml).not.toContain('quote-preset-select');
+
+    // 3. Switching draft currency in QuoteEditor from USD to EUR remounts/resets QuoteSuggestions so USD prices vanish.
     const usdDraft = makeQuoteDetail(QUOTE_1_ID, { status: 'draft', currency: 'USD', lines: [] });
     await act(async () => {
       root.render(
