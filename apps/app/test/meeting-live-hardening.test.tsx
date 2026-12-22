@@ -210,6 +210,24 @@ describe('one org and one meeting per pane', () => {
     await tickClock(LIVE_POLL_MS);
     expect(callsOf('meetings.liveTick')).toEqual([{ meetingId: 'm2' }]);
   });
+
+  it('still refreshes the old meeting when its join ends after the page moved on in the same org', async () => {
+    vi.useFakeTimers();
+    const joining = deferred();
+    state.handlers['meetings.liveStatus'] = async ({ meetingId }) => status({ meetingId, state: 'stopped', assemble: PIECES });
+    state.handlers.assemble = () => joining.promise;
+    const { container, render } = mount();
+    await render('m1');
+    await tickClock(1);
+    await run(() => click(byId(container, 'live-assemble-button')));
+    await render('m2');
+    await tickClock(1);
+    const invalidate = vi.spyOn(state.client, 'invalidateQueries');
+    await run(() => joining.resolve({ meetingId: 'm1', fileId: 'f1', pieces: 4, missing: [], lengthSeconds: 60 }));
+    expect(invalidate.mock.calls.map((c) => c[0]?.queryKey)).toEqual([['meetings', 'liveStatus', { meetingId: 'm1' }], ['meetings', 'get', { meetingId: 'm1' }], ['meetings', 'list']]);
+    // The next meeting still offers its own join.
+    expect(byId(container, 'live-assemble-button')?.disabled).toBe(false);
+  });
 });
 
 describe('locks and the clipboard', () => {
