@@ -2,8 +2,9 @@
 // row by row and as a whole, and turned into the lines of one opening entry. The command (../opening-balance.ts)
 // supplies the chart of accounts and the facts of the ledger; it never posts what this refuses.
 // Amounts are whole VND (no decimals), parsed with decimal.js, never JS numbers.
-import type { OpeningBalanceImport, OpeningBalancePreview, OpeningEntryError, OpeningRowError } from '@ludy/kernel-contract';
+import { isInternationalRegime, type AccountingRegime, type OpeningBalanceImport, type OpeningBalancePreview, type OpeningEntryError, type OpeningRowError } from '@ludy/kernel-contract';
 import { Decimal, parseTaxCode, type DecimalValue, type Money } from '@ludy/l10n-vn';
+import { accountFor } from './account-map.ts';
 import { parseStatementDate } from './bank-statement.ts';
 import { AMOUNT_LIMIT, canonical, checkAmount, minorUnits, MoneyError } from './money.ts';
 
@@ -50,7 +51,21 @@ export interface OpeningInvoiceItem {
 // Receivables and payables, with their sub-accounts: the accounts a party balance is kept on, as the ledger's
 // per-party report and the bank suggestions read them.
 const PARTY_ACCOUNTS = ['131', '331'];
-export const isPartyAccount = (code: string) => PARTY_ACCOUNTS.some((root) => code.startsWith(root));
+export const isPartyAccount = (code: string, regime?: AccountingRegime): boolean => {
+  if (regime && isInternationalRegime(regime)) {
+    const ar = accountFor(regime, 'accounts_receivable');
+    const ap = accountFor(regime, 'accounts_payable');
+    return code === ar || code.startsWith(`${ar}.`) || code === ap || code.startsWith(`${ap}.`);
+  }
+  return PARTY_ACCOUNTS.some((root) => code.startsWith(root));
+};
+export const isReceivableOpeningAccount = (code: string, regime?: AccountingRegime): boolean => {
+  if (regime && isInternationalRegime(regime)) {
+    const ar = accountFor(regime, 'accounts_receivable');
+    return code === ar || code.startsWith(`${ar}.`);
+  }
+  return code.startsWith('131');
+};
 
 type PartyRead = { party: OpeningParty | null; taxCode: string | null; name: string | null; error: 'PARTY_TAX_CODE_INVALID' | null };
 
@@ -114,6 +129,7 @@ export function checkOpeningBalance(
   chart: ReadonlyMap<string, OpeningChartAccount>,
   ledger: LedgerFacts,
   bookCurrency: string = OPENING_BALANCE_CURRENCY,
+  regime?: AccountingRegime,
 ): OpeningCheck {
   const rows = input.rows.map((row) => {
     const code = row.accountCode.trim();
@@ -137,13 +153,13 @@ export function checkOpeningBalance(
       else if (!account) errors.push('ACCOUNT_UNKNOWN');
       else if (!account.active) errors.push('ACCOUNT_INACTIVE');
       if (party.error) errors.push(party.error);
-      if ((party.party || party.error) && code !== '' && !isPartyAccount(code)) errors.push('PARTY_NOT_ALLOWED');
+      if ((party.party || party.error) && code !== '' && !isPartyAccount(code, regime)) errors.push('PARTY_NOT_ALLOWED');
       if (hasInvoice) {
         if (zeroAmounts) errors.push('INVOICE_AMOUNT_REQUIRED');
-        if (code !== '' && !isPartyAccount(code)) errors.push('INVOICE_NOT_ALLOWED');
+        if (code !== '' && !isPartyAccount(code, regime)) errors.push('INVOICE_NOT_ALLOWED');
         else if (!party.party && !party.error) errors.push('INVOICE_PARTY_REQUIRED');
-        if (code !== '' && isPartyAccount(code) && debit.ok && credit.ok && !zeroAmounts) {
-          const isReceivable = code.startsWith('131');
+        if (code !== '' && isPartyAccount(code, regime) && debit.ok && credit.ok && !zeroAmounts) {
+          const isReceivable = isReceivableOpeningAccount(code, regime);
           if (isReceivable && credit.value !== '0') errors.push('INVOICE_WRONG_SIDE');
           else if (!isReceivable && debit.value !== '0') errors.push('INVOICE_WRONG_SIDE');
         }
@@ -197,7 +213,7 @@ export function checkOpeningBalance(
   for (const group of groups.values()) {
     if (group.length <= 1) continue;
     const first = group[0]!;
-    const allHaveInvoice = isPartyAccount(first.accountCode) && first.party !== null && group.every((r) => r.rawInvoiceNumber !== '' && r.rawIssueDate !== '');
+    const allHaveInvoice = isPartyAccount(first.accountCode, regime) && first.party !== null && group.every((r) => r.rawInvoiceNumber !== '' && r.rawIssueDate !== '');
     if (!allHaveInvoice) {
       for (const row of group) row.errors.push('ACCOUNT_DUPLICATE');
       continue;
@@ -210,7 +226,7 @@ export function checkOpeningBalance(
     for (const row of group) {
       if ((invoiceCounts.get(row.rawInvoiceNumber.toLocaleLowerCase('vi')) ?? 0) > 1) row.errors.push('INVOICE_DUPLICATE');
     }
-    const isReceivable = first.accountCode.startsWith('131');
+    const isReceivable = isReceivableOpeningAccount(first.accountCode, regime);
     let groupTotal = zero();
     for (const row of group) {
       const amt = isReceivable ? row.debit : row.credit;
@@ -250,7 +266,7 @@ export function checkOpeningBalance(
         if (emittedGroups.has(k)) continue;
         emittedGroups.add(k);
         const group = groups.get(k) ?? [row];
-        const isReceivable = row.accountCode.startsWith('131');
+        const isReceivable = isReceivableOpeningAccount(row.accountCode, regime);
         let groupTotal = zero();
         for (const g of group) groupTotal = groupTotal.plus((isReceivable ? g.debit : g.credit) ?? '0');
         const firstParty = group[0]?.party ?? row.party;

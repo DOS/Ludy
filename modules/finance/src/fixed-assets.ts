@@ -37,7 +37,9 @@ import { money } from '@ludy/l10n-vn';
 import { stampBooks } from './books-stamp.ts';
 import { assertBookAmount, orgBookCurrency } from './book-currency.ts';
 import { assertUsableAccounts } from './accounts.ts';
-import { booksOn, dayAfter, lockBooks, type BooksOn } from './books.ts';
+import { booksOn, dayAfter, lockBooks, regimeOf, type BooksOn } from './books.ts';
+import { accountFor, isInternationalRegime } from './domain/account-map.ts';
+import { databaseToday, dateLabel, periodLockedThrough } from './period-lock.ts';
 import { addMonths, lastMonth, monthAmount, monthsBetween, remainingValue } from './domain/depreciation.ts';
 import { journalVoucherTitle, journalVoucherTotal } from './domain/journal-voucher.ts';
 import { canonical } from './domain/money.ts';
@@ -56,7 +58,6 @@ import { postJournalVoucher } from './journal-voucher.ts';
 import { fixedAssetOpeningCheckQuery } from './fixed-asset-opening-check.ts';
 import { openingEntryDate } from './opening-balance.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
-import { dateLabel, periodLockedThrough } from './period-lock.ts';
 import { chartChangeRefused } from './purchase-regime.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -118,25 +119,54 @@ export const createFixedAsset = defineCommand({
     }
     const fixed = input.kind === 'fixed_asset';
     const accumulated = input.accumulatedAccount ?? null;
-    const prefix = (code: string, ...p: string[]) => p.some((x) => code.startsWith(x));
-    if (fixed ? !prefix(input.assetAccount, '211', '213') || accumulated === null || !prefix(accumulated, '214') : !prefix(input.assetAccount, '242') || accumulated !== null) {
-      throw new DomainError(
-        'ASSET_ACCOUNTS',
-        422,
-        fixed ? 'Tài sản cố định ghi trên tài khoản 211 hoặc 213, khấu hao lũy kế trên tài khoản 214' : 'Chi phí trả trước ghi trên tài khoản 242 và không có tài khoản hao mòn',
-      );
-    }
-    if (!prefix(input.expenseAccount, '6', '8', '154')) {
-      throw new DomainError('ASSET_ACCOUNTS', 422, 'Tài khoản chi phí phải là 154, tài khoản loại 6 hoặc loại 8');
-    }
     // The register of one legal entity (#1280); an entry from a purchase line must be of the document's entity.
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     // The books are read under the entity's lock: a switch of regime cannot commit between this check and the asset's own commit.
     await lockBooks(ctx, legalEntityId);
-    // In the chart of the entity's books in the month the asset starts (#1403): its first monthly entry is dated that month's last day.
-    await assertUsableAccounts(ctx, [input.assetAccount, input.expenseAccount, ...(accumulated ? [accumulated] : [])], { legalEntityId, date: firstDay(input.startMonth) });
     // The books those accounts were checked under are kept with the entry: depreciation judges a later month against them, whatever books are added afterwards.
     const registeredUnder = await booksOn(ctx, legalEntityId, firstDay(input.startMonth));
+    const regime = regimeOf(registeredUnder);
+    const prefix = (code: string, ...p: string[]) => p.some((x) => code.startsWith(x));
+    if (isInternationalRegime(regime)) {
+      const ppe = accountFor(regime, 'fixed_assets');
+      const accumDep = accountFor(regime, 'accumulated_depreciation');
+      const intang = accountFor(regime, 'intangible_assets');
+      const accumAmort = accountFor(regime, 'accumulated_amortization');
+      const prepaid = accountFor(regime, 'prepaid_expenses');
+      const wip = accountFor(regime, 'inventory_wip');
+      const pnlSummary = accountFor(regime, 'pnl_summary');
+      const assetOk = fixed
+        ? (input.assetAccount === ppe && accumulated === accumDep) || (input.assetAccount === intang && accumulated === accumAmort)
+        : input.assetAccount === prepaid && accumulated === null;
+      if (!assetOk) {
+        throw new DomainError(
+          'ASSET_ACCOUNTS',
+          422,
+          fixed
+            ? `Fixed assets must use (${ppe}/${accumDep}) or (${intang}/${accumAmort})`
+            : `Prepaid expenses must use account ${prepaid} with no accumulated depreciation account`,
+        );
+      }
+      const expenseOk =
+        input.expenseAccount !== pnlSummary &&
+        (prefix(input.expenseAccount, '5', '6', '8', '71', '79') || input.expenseAccount === wip);
+      if (!expenseOk) {
+        throw new DomainError('ASSET_ACCOUNTS', 422, `Depreciation expense account ${input.expenseAccount} is not a valid expense or WIP account`);
+      }
+    } else {
+      if (fixed ? !prefix(input.assetAccount, '211', '213') || accumulated === null || !prefix(accumulated, '214') : !prefix(input.assetAccount, '242') || accumulated !== null) {
+        throw new DomainError(
+          'ASSET_ACCOUNTS',
+          422,
+          fixed ? 'Tài sản cố định ghi trên tài khoản 211 hoặc 213, khấu hao lũy kế trên tài khoản 214' : 'Chi phí trả trước ghi trên tài khoản 242 và không có tài khoản hao mòn',
+        );
+      }
+      if (!prefix(input.expenseAccount, '6', '8', '154')) {
+        throw new DomainError('ASSET_ACCOUNTS', 422, 'Tài khoản chi phí phải là 154, tài khoản loại 6 hoặc loại 8');
+      }
+    }
+    // In the chart of the entity's books in the month the asset starts (#1403): its first monthly entry is dated that month's last day.
+    await assertUsableAccounts(ctx, [input.assetAccount, input.expenseAccount, ...(accumulated ? [accumulated] : [])], { legalEntityId, date: firstDay(input.startMonth) });
     const broughtForward = input.broughtForward ?? null;
     // A purchase line is an asset bought in the books' own time, so it has nothing carried in with the opening balances.
     if (broughtForward && input.source) throw new DomainError('ASSET_BROUGHT_FORWARD', 422, 'Tài sản nhập từ dòng hóa đơn mua vào không có khấu hao mang sang từ số dư đầu kỳ');
@@ -430,7 +460,14 @@ const COVERED_BY_EARLIER_ENTRY = sql<boolean>`(
 // register entry names as its source (an entry that was stopped early still names it). `until` keeps the invoices dated on or before that day (the year-end check). Nothing is created: the person decides, and
 // finance.fixed_asset.create takes the line as `source`. The lines of a replacement that an earlier entry already covers (COVERED_BY_EARLIER_ENTRY, #6654) are left out, or only they are (`coverage` 'covered'), to be counted.
 const ASSET_ACCOUNT_PREFIXES = ['211', '213', '242'] as const;
-function unregisteredLines(ctx: QueryContext, legalEntityId: string, until?: string, coverage: 'uncovered' | 'covered' = 'uncovered') {
+const INTL_ASSET_ACCOUNT_PREFIXES = ['1500', '1600', '1300'] as const;
+function unregisteredLines(
+  ctx: QueryContext,
+  legalEntityId: string,
+  prefixes: readonly string[],
+  until?: string,
+  coverage: 'uncovered' | 'covered' = 'uncovered',
+) {
   const lines = ctx.trx
     .selectFrom('ludy_finance.purchase_line as l')
     .innerJoin('ludy_finance.purchase_document as d', (join) => join.onRef('d.org_id', '=', 'l.org_id').onRef('d.id', '=', 'l.document_id'))
@@ -438,7 +475,7 @@ function unregisteredLines(ctx: QueryContext, legalEntityId: string, until?: str
     .where('d.legal_entity_id', '=', legalEntityId)
     .where('d.direction', '=', 'purchase')
     .where('l.amount', '>', '0')
-    .where((eb) => eb.or(ASSET_ACCOUNT_PREFIXES.map((prefix) => eb('l.debit_account', 'like', `${prefix}%`))))
+    .where((eb) => eb.or(prefixes.map((prefix) => eb('l.debit_account', 'like', `${prefix}%`))))
     .where(({ not, exists, selectFrom }) =>
       not(exists(selectFrom('ludy_finance.purchase_document_void as v').select('v.document_id').whereRef('v.org_id', '=', 'd.org_id').whereRef('v.document_id', '=', 'd.id'))),
     )
@@ -457,17 +494,24 @@ function unregisteredLines(ctx: QueryContext, legalEntityId: string, until?: str
   return until === undefined ? lines : lines.where('d.invoice_date', '<=', until);
 }
 
+async function assetPrefixesFor(ctx: QueryContext, legalEntityId: string, until?: string): Promise<readonly string[]> {
+  const onDate = until ?? (await databaseToday(ctx.trx));
+  const regime = regimeOf(await booksOn(ctx, legalEntityId, onDate));
+  return isInternationalRegime(regime) ? INTL_ASSET_ACCOUNT_PREFIXES : ASSET_ACCOUNT_PREFIXES;
+}
+
 // How many such lines the entity has (the year-end checklist counts them, by the invoices up to the year's last day).
 export async function countUnregisteredAssetLines(ctx: QueryContext, legalEntityId: string, until?: string): Promise<number> {
-  const row = await unregisteredLines(ctx, legalEntityId, until)
+  const prefixes = await assetPrefixesFor(ctx, legalEntityId, until);
+  const row = await unregisteredLines(ctx, legalEntityId, prefixes, until)
     .select((eb) => eb.fn.countAll<string>().as('n'))
     .executeTakeFirst();
   return Number(row?.n ?? 0);
 }
 
 // How many lines of a replacement the list leaves out because an earlier entry covers them (#6654), for the note on the screen.
-async function countCoveredAssetLines(ctx: QueryContext, legalEntityId: string): Promise<number> {
-  const row = await unregisteredLines(ctx, legalEntityId, undefined, 'covered')
+async function countCoveredAssetLines(ctx: QueryContext, legalEntityId: string, prefixes: readonly string[]): Promise<number> {
+  const row = await unregisteredLines(ctx, legalEntityId, prefixes, undefined, 'covered')
     .select((eb) => eb.fn.countAll<string>().as('n'))
     .executeTakeFirst();
   return Number(row?.n ?? 0);
@@ -480,10 +524,11 @@ export const unregisteredAssetsQuery = defineQuery({
   handler: async (ctx, input): Promise<UnregisteredAssets> => {
     // The register of one legal entity (#1280).
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const prefixes = await assetPrefixesFor(ctx, legalEntityId);
     const total = await countUnregisteredAssetLines(ctx, legalEntityId);
-    const covered = await countCoveredAssetLines(ctx, legalEntityId);
+    const covered = await countCoveredAssetLines(ctx, legalEntityId, prefixes);
     if (total === 0) return { lines: [], total: 0, covered };
-    const rows = await unregisteredLines(ctx, legalEntityId)
+    const rows = await unregisteredLines(ctx, legalEntityId, prefixes)
       .select(['l.document_id', 'l.line_no', 'l.description', 'l.amount', 'l.debit_account', 'd.invoice_date', 'd.correction_kind'])
       .orderBy('d.invoice_date')
       .orderBy('l.document_id')
@@ -500,7 +545,7 @@ export const unregisteredAssetsQuery = defineQuery({
         invoiceDate: r.invoice_date,
         account: r.debit_account ?? '',
         amount: canonical(money(r.amount)),
-        kind: r.debit_account?.startsWith('242') ? ('prepaid_cost' as const) : ('fixed_asset' as const),
+        kind: r.debit_account?.startsWith('242') || r.debit_account === '1300' ? ('prepaid_cost' as const) : ('fixed_asset' as const),
         // An adjustment invoice changes the cost of an asset that is already there: the screen says so and offers no new entry (#6654). It is still listed and counted at year end.
         adjustment: r.correction_kind === 'adjustment',
       })),

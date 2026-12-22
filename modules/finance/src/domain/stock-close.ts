@@ -71,6 +71,7 @@ export function closeMonth(
   month: string,
   method: StockCostingMethod = 'monthly_weighted_average',
   bookCurrency = 'VND',
+  cogsAccount: string = COGS_ACCOUNT,
 ): CloseResult {
   const scale = minorUnits(bookCurrency.trim().toUpperCase());
   const figured: CloseItemFigures[] = [];
@@ -111,7 +112,7 @@ export function closeMonth(
     net = net.plus(amount);
     lines.push(amount.greaterThan(0) ? { account, debit: '0', credit: plain(amount) } : { account, debit: plain(amount.negated()), credit: '0' });
   }
-  if (!net.isZero()) lines.push(net.greaterThan(0) ? { account: COGS_ACCOUNT, debit: plain(net), credit: '0' } : { account: COGS_ACCOUNT, debit: '0', credit: plain(net.negated()) });
+  if (!net.isZero()) lines.push(net.greaterThan(0) ? { account: cogsAccount, debit: plain(net), credit: '0' } : { account: cogsAccount, debit: '0', credit: plain(net.negated()) });
   const total = lines.reduce((sum, l) => sum.plus(money(l.debit)), money(0));
   return { costingMethod: method, items: figured, negative, unpriced, lines, total: plain(total) };
 }

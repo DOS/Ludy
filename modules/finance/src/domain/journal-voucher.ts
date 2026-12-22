@@ -1,7 +1,7 @@
 // General journal vouchers (issue #888) as pure functions: the problems of a voucher, its total and its TT133 journal
 // entry. Each voucher line is one journal line, in the order entered, debit or credit as entered; lines on the accounts
 // kept per party (131, 331) name their party, so receivables and payables per party follow the voucher.
-import { needsParty, type JournalVoucherProposal } from '@ludy/kernel-contract';
+import { needsParty, type AccountingRegime, type JournalVoucherProposal } from '@ludy/kernel-contract';
 import { money, sum, toMoney, type JournalLineDraft } from '@ludy/l10n-vn';
 
 export const JOURNAL_VOUCHER_SOURCE = 'finance.journal_voucher';
@@ -34,11 +34,14 @@ export function journalVoucherTotal(lines: readonly Pick<Line, 'debit'>[]): stri
 }
 
 // The problems of a voucher, in a fixed order, before any account or party is looked up.
-export function journalVoucherProblems(lines: readonly (Line & { partyId: string | null })[]): JournalVoucherProblem[] {
+export function journalVoucherProblems(
+  lines: readonly (Line & { partyId: string | null })[],
+  regime?: AccountingRegime,
+): JournalVoucherProblem[] {
   const problems: JournalVoucherProblem[] = [];
   if (lines.some((l) => positive(l.debit) === positive(l.credit))) problems.push('LINE_SIDE');
   if (!money(journalVoucherTotal(lines)).equals(money(toMoney(sum(lines.map((l) => l.credit)))))) problems.push('UNBALANCED');
-  if (lines.some((l) => l.partyId === null && needsParty(l.account))) problems.push('PARTY_REQUIRED');
+  if (lines.some((l) => l.partyId === null && needsParty(l.account, regime))) problems.push('PARTY_REQUIRED');
   if (money(journalVoucherTotal(lines)).greaterThan(MAX_TOTAL)) problems.push('TOTAL_TOO_LARGE');
   return problems;
 }

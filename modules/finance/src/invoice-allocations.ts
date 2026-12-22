@@ -8,6 +8,8 @@ import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, money } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { assertBookAmount, orgBookCurrency } from './book-currency.ts';
+import { booksOn, regimeOf } from './books.ts';
+import { accountFor, isInternationalRegime } from './domain/account-map.ts';
 import { layOpenInvoices, type MultiMatchInvoiceRow } from './domain/bank-multi-match.ts';
 import { lockFxDocument, settledFxAmountsByDocument } from './fx-settlement.ts';
 import { namedPaymentsByDocument, namedReceiptsByDocument } from './named-receipts.ts';
@@ -52,10 +54,19 @@ export async function validateVoucherInvoiceAllocations(
 
   const inflow = isInflow(params.type);
   const direction: 'sale' | 'purchase' = inflow ? 'sale' : 'purchase';
-  const controlPrefix = inflow ? '131' : '331';
+  const regime = regimeOf(await booksOn(ctx, params.legalEntityId, params.date));
+  const intl = isInternationalRegime(regime);
+  const controlPrefix = intl
+    ? accountFor(regime, inflow ? 'accounts_receivable' : 'accounts_payable')
+    : inflow
+      ? '131'
+      : '331';
 
   const controlLineTotal = params.lines.reduce(
-    (sum, line) => (levelOneAccount(line.account) === controlPrefix && line.fxSettlement === undefined ? sum.plus(money(line.amount)) : sum),
+    (sum, line) =>
+      ((intl ? line.account === controlPrefix : levelOneAccount(line.account) === controlPrefix) && line.fxSettlement === undefined
+        ? sum.plus(money(line.amount))
+        : sum),
     money(0),
   );
   if (allocTotal.greaterThan(controlLineTotal)) {

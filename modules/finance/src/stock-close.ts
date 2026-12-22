@@ -26,9 +26,10 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { stampBooks } from './books-stamp.ts';
 import { orgBookCurrency } from './book-currency.ts';
-import { closeDescription, closeMonth, monthEnd, stockMoveLockKey, type CloseItem, type CloseResult } from './domain/stock-close.ts';
+import { COGS_ACCOUNT, closeDescription, closeMonth, monthEnd, stockMoveLockKey, type CloseItem, type CloseResult } from './domain/stock-close.ts';
 import { assertUsableAccounts } from './accounts.ts';
-import { lockBooks } from './books.ts';
+import { booksOn, lockBooks, regimeOf } from './books.ts';
+import { accountFor, isInternationalRegime } from './domain/account-map.ts';
 import { nextMonth, previousMonth } from './domain/stock-cost.ts';
 import { journalVoucherProblems, journalVoucherTitle } from './domain/journal-voucher.ts';
 import { postJournalVoucher } from './journal-voucher.ts';
@@ -95,10 +96,13 @@ async function build(ctx: QueryContext, month: string, legalEntityId: string): P
     if (bucket) bucket.push(costOf(move));
     else byItem.set(move.item_id, [costOf(move)]);
   }
-  const [method, bookCurrency] = await Promise.all([
+  const [method, bookCurrency, books] = await Promise.all([
     readStockCostingMethod(ctx, legalEntityId, Number(month.slice(0, 4))),
     orgBookCurrency(ctx),
+    booksOn(ctx, legalEntityId, monthEnd(month)),
   ]);
+  const regime = regimeOf(books);
+  const cogsAccount = isInternationalRegime(regime) ? accountFor(regime, 'cost_of_goods_sold') : COGS_ACCOUNT;
   const closeItems: CloseItem[] = items.map((item) => {
     const snapshot = closed.snapshots.get(item.id);
     const openingLayers = method === 'fifo' ? closed.layers.get(item.id) : undefined;
@@ -113,7 +117,7 @@ async function build(ctx: QueryContext, month: string, legalEntityId: string): P
       ...(openingLayers ? { openingLayers } : {}),
     };
   });
-  const result = closeMonth(closeItems, month, method, bookCurrency);
+  const result = closeMonth(closeItems, month, method, bookCurrency, cogsAccount);
   if (result.negative.length > 0) {
     const named = result.negative.slice(0, 5).map((n) => n.code).join(', ');
     throw new DomainError(

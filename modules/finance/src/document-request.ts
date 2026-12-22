@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { randomBytes } from 'node:crypto';
+import { booksOn, regimeOf } from './books.ts';
+import { accountFor, isInternationalRegime } from './domain/account-map.ts';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import {
@@ -1018,12 +1020,18 @@ export const documentRequestApproveMatch = defineCommand({
 
     const type = bankVoucherType(line.amount);
     const inflow = type === 'bank_credit';
-    const counterAccount = payload.counterAccount ?? defaultCounterAccount(type);
+    const regime = regimeOf(await booksOn(ctx, line.legalEntityId, line.date));
+    const counterAccount = payload.counterAccount ?? defaultCounterAccount(type, regime);
     const description =
       line.description.replace(/\s+/g, ' ').trim().slice(0, VOUCHER_DESCRIPTION_MAX).trim() ||
       (inflow ? 'Thu tiền qua ngân hàng' : 'Chi tiền qua ngân hàng');
 
-    const isControlAccount = counterAccount.slice(0, 3) === (inflow ? '131' : '331');
+    const controlPrefix = isInternationalRegime(regime)
+      ? accountFor(regime, inflow ? 'accounts_receivable' : 'accounts_payable')
+      : inflow
+        ? '131'
+        : '331';
+    const isControlAccount = counterAccount === controlPrefix || counterAccount.startsWith(`${controlPrefix}.`) || (!isInternationalRegime(regime) && counterAccount.slice(0, 3) === controlPrefix);
     const canAllocateDoc =
       doc !== null &&
       isControlAccount &&

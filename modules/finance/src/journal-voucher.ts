@@ -37,7 +37,8 @@ import { prefixConditionSql } from './account-prefix-sql.ts';
 import { assertBookAmount, orgBookCurrency } from './book-currency.ts';
 import { assertUsableAccounts } from './accounts.ts';
 import { autoCloseDocumentRequestsForBankLines } from './document-request.ts';
-import { lockBooks } from './books.ts';
+import { booksOn, lockBooks, regimeOf } from './books.ts';
+import { accountFor, isInternationalRegime } from './domain/account-map.ts';
 import { canonical } from './domain/money.ts';
 import { checkCitPriorVoucher, checkCitVoucher, citTrueUpVoucherRequest, citVoucherRequest, lockCitYearClosing, refuseSecondCitEntry } from './cit-proposal.ts';
 import { carryResultVoucherRequest, checkCarryResultVoucher, lockCarryResultTaxProfile, refuseSecondCarryResult } from './carry-result.ts';
@@ -144,9 +145,14 @@ async function refuseSecondInventoryProvision(
     );
   }
 
+  const provisionBooks = await booksOn(ctx, legalEntityId, voucherDate);
+  const provisionRegime = regimeOf(provisionBooks);
+  const provisionAccount = isInternationalRegime(provisionRegime)
+    ? accountFor(provisionRegime, 'inventory_provision')
+    : INVENTORY_PROVISION_ACCOUNT;
   let netDebit2294 = money('0');
   for (const l of lines) {
-    if (l.account === INVENTORY_PROVISION_ACCOUNT || l.account.startsWith(INVENTORY_PROVISION_ACCOUNT)) {
+    if (l.account === provisionAccount || l.account.startsWith(provisionAccount)) {
       netDebit2294 = netDebit2294.plus(money(l.debit)).minus(money(l.credit));
     }
   }
@@ -159,7 +165,7 @@ async function refuseSecondInventoryProvision(
       WHERE l.org_id = ${ctx.orgId}::uuid
         AND l.legal_entity_id = ${legalEntityId}::uuid
         AND j.entry_date <= ${voucherDate}::date
-        AND ${prefixConditionSql(sql.ref('l.account_code'), INVENTORY_PROVISION_ACCOUNT)}`.execute(ctx.trx);
+        AND ${prefixConditionSql(sql.ref('l.account_code'), provisionAccount)}`.execute(ctx.trx);
     const availableBalance2294 = money(rows[0]?.bal ?? '0');
     if (availableBalance2294.lessThan(netDebit2294)) {
       throw new DomainError(
@@ -198,12 +204,13 @@ export async function checkJournalVoucherLines(
     assertBookAmount(l.debit, bookCurrency, { lineNo: i + 1, account: l.account });
     assertBookAmount(l.credit, bookCurrency, { lineNo: i + 1, account: l.account });
   }
-  const problems = journalVoucherProblems(lines);
-  const first = problems[0];
-  if (first) throw new DomainError('JOURNAL_VOUCHER_INVALID', 422, PROBLEM_MESSAGES[first], { problems });
   const books = entry ? { legalEntityId: await resolveLegalEntity(ctx, entry.legalEntityId), date: entry.date } : undefined;
   // Posting (lock): the entity's books are locked before the first read of them, so a switch of regime cannot commit between this check and the posting's commit.
   if (lock && books) await lockBooks(ctx, books.legalEntityId);
+  const activeBooks = books ? await booksOn(ctx, books.legalEntityId, books.date) : undefined;
+  const problems = journalVoucherProblems(lines, activeBooks ? regimeOf(activeBooks) : undefined);
+  const first = problems[0];
+  if (first) throw new DomainError('JOURNAL_VOUCHER_INVALID', 422, PROBLEM_MESSAGES[first], { problems });
   await assertUsableAccounts(ctx, lines.map((l) => l.account), books);
   const ids = [...new Set(lines.flatMap((l) => (l.partyId ? [l.partyId] : [])))];
   const parties = new Map<string, { id: string; name: string; tax_code: string | null }>();

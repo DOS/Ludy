@@ -13,6 +13,9 @@ import { z } from 'zod';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
+import { booksOn, regimeOf } from './books.ts';
+import { accountFor, isInternationalRegime } from './domain/account-map.ts';
+import { databaseToday } from './period-lock.ts';
 import { orgBookCurrency } from './book-currency.ts';
 import { canonical } from './domain/money.ts';
 import { allocateAskablePayables, type SupplierPayableCandidate } from './domain/supplier-payable.ts';
@@ -80,6 +83,9 @@ export async function assertInvoiceOpenOnPayableLedger(
   params: { legalEntityId: string; keptPartyId: string; documentId: string; excludeProposalId?: string },
 ): Promise<void> {
   const bookCurrency = await orgBookCurrency(ctx);
+  const today = await databaseToday(ctx.trx);
+  const regime = regimeOf(await booksOn(ctx, params.legalEntityId, today));
+  const apPrefix = isInternationalRegime(regime) ? accountFor(regime, 'accounts_payable') : '331';
   const docId = params.documentId.toLowerCase();
   const partyGroupIdsSql = sql`SELECT pg.id FROM ludy_kernel.party pg WHERE pg.org_id = ${ctx.orgId}::uuid AND (pg.id = ${params.keptPartyId}::uuid OR pg.duplicate_of = ${params.keptPartyId}::uuid)`;
   const { rows: balRows } = await sql<{ balance: string }>`
@@ -87,7 +93,7 @@ export async function assertInvoiceOpenOnPayableLedger(
       FROM ludy_finance.journal_line l
      WHERE l.org_id = ${ctx.orgId}::uuid
        AND l.legal_entity_id = ${params.legalEntityId}::uuid
-       AND ${prefixConditionSql(sql.ref('l.account_code'), '331')}
+       AND ${prefixConditionSql(sql.ref('l.account_code'), apPrefix)}
        AND l.party_id IN (${partyGroupIdsSql})`.execute(ctx.trx);
   const balance = balRows[0]?.balance ?? '0';
   if (money(balance).lessThanOrEqualTo(0)) {
@@ -219,8 +225,19 @@ export const supplierPaymentPayable = defineQuery({
                pg_catalog.sum(l.credit - l.debit) AS balance
           FROM ludy_finance.journal_line l
           JOIN ludy_kernel.party x ON x.org_id = l.org_id AND x.id = l.party_id
-         WHERE l.org_id = ${ctx.orgId}::uuid
-           AND ${prefixConditionSql(sql.ref('l.account_code'), '331')}
+          WHERE l.org_id = ${ctx.orgId}::uuid
+            AND (
+              ${prefixConditionSql(sql.ref('l.account_code'), '331')}
+              OR (
+                EXISTS (
+                  SELECT 1 FROM ludy_finance.legal_entity_books AS b
+                   WHERE b.org_id = l.org_id
+                     AND b.legal_entity_id = l.legal_entity_id
+                     AND b.regime IN ('us_gaap', 'uk_gaap', 'ifrs_sme')
+                )
+                AND ${prefixConditionSql(sql.ref('l.account_code'), '2000')}
+              )
+            )
          GROUP BY l.legal_entity_id, coalesce(x.duplicate_of, x.id)
         HAVING pg_catalog.sum(l.credit - l.debit) > 0
       ),

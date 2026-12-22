@@ -29,9 +29,13 @@ export function isTaggedCode(code: string): boolean {
 
 // The accounts a sale line may be credited to, and a purchase line never debited to (#430): every TT133 account of
 // class 5 (511 sales, 515 financial income), 711 other income and 3387 unearned revenue, with their sub-accounts (a
-// sub-account's code starts with its parent's). The database holds every writer to the same rule
-// (ludy_finance.check_line_direction).
-export function isRevenueAccount(code: string): boolean {
+// sub-account's code starts with its parent's); for international regimes (us_gaap, uk_gaap, ifrs_sme), class 4
+// (4000..4900), 7000/7050 finance/FX income, and 2300 deferred revenue. The database holds every writer to the same
+// rule (ludy_finance.check_line_direction).
+export function isRevenueAccount(code: string, regime?: string): boolean {
+  if (regime === 'us_gaap' || regime === 'uk_gaap' || regime === 'ifrs_sme') {
+    return /^(4|7000|7050|2300)/.test(code);
+  }
   return /^(5|711|3387)/.test(code);
 }
 
