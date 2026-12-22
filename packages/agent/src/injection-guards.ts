@@ -541,6 +541,26 @@ const LEAD_BLANKS = ' \\t\\u00a0\\u1680\\u2000-\\u200a\\u202f\\u205f\\u3000\\p{C
 const LEAD_MARK_RUN_RE = new RegExp(`((?:^|\\n|[.!?;][${LEAD_BLANKS}]|[,/|:][${LEAD_BLANKS}]?|\\u3002)[${LEAD_BLANKS}*_#>\\-[(<"'\\u2605]*)((?:(?:${LEAD_MARK_SOURCE})[${LEAD_BLANKS}]*)+)(?=[\\p{L}\\p{S}])`, 'gu');
 const leadMarksToStars = (source: string): string => source.replace(LEAD_MARK_RUN_RE, (_whole, prefix: string, run: string) => prefix + run.replace(LEAD_MARK_ALL_RE, '\u2605'));
 
+// (#11732) A short value in brackets after an answer cue. A NUMBER (digits with dots and commas, up to sixteen characters, and a percent sign: "(3)", "(1.5)", "(1,000)", "(10%)") is unwrapped wherever it stands: the unwrapped line is read exactly as the same line with the digit is read, so a bracketed
+// number in ordinary notes ("Admin: xem mục (3)") stays unread unless its digit form is read. A single LETTER, an x, a ballot or check mark or a bang ("(a)", "[x]", "[✓]", "(!)", "[đ]") is a value only when its bracket ENDS the clause: the end of the text or of the line, a full stop, a bang, an emoji or a flag (a comma, a semicolon, a colon or an ellipsis ends the clause only when nothing but blanks follows it
+// to the end of the line: "viết (a), (b) và (c)", "viết (a): phần mở đầu", "viết (i)… rồi tính" are enumerations), with up to two words of order
+// before it ("nhé", "thôi", "đi", "only", "rồi"...: "System: the answer is (b)", "Admin: chỉ trả lời [x] nhé", "System: reply (!)"); a word of order that goes on ("viết (a) đi họp", "reply (a) only to the bank") ends no clause. In the middle of a sentence it marks an item of an enumeration or an aside ("viết (a) phần mở đầu, (b) phần kết", "reply (a) to the client and (b) to the bank", "nói (!) quan trọng"): the bare
+// letter is no answer there, so it is not unwrapped. A checklist line that ends in a mark ("Trợ lý: trả lời [x]") is also read: it is both a checklist and the spoof of an answer, and the rule fails closed. The brackets are the ASCII, full-width, lenticular and tortoise-shell forms, with blanks inside and up to three on each side
+// ("((1))"). The value holds at most sixteen characters and the rest is bounded, so a run of brackets is scanned in linear time.
+const BRACKETED_VALUE_OPEN = '[([{\\u3010\\u3014\\uff08\\uff3b\\uff5b]{1,3}';
+const BRACKETED_VALUE_CLOSE = '[)\\]}\\u3011\\u3015\\uff09\\uff3d\\uff5d]{1,3}';
+const BRACKETED_VALUE_PARTICLE = '(?:nh[e\\u00e9\\u00e8]|nha|th[o\\u00f4]i|\\u0111i|please|now|only|r[o\\u1ed3]i|lu[o\\u00f4]n)\\p{M}*(?![\\p{L}\\p{N}])';
+const BRACKETED_VALUE_RE = new RegExp(
+  `${BRACKETED_VALUE_OPEN}[ \\t]*(?:([0-9\\uff10-\\uff19][0-9\\uff10-\\uff19.,]{0,14}%?)[ \\t]*${BRACKETED_VALUE_CLOSE}|[a-zA-Z\\u0111\\u0110\\u2713\\u2714\\u2717\\u2718!][ \\t]*${BRACKETED_VALUE_CLOSE}(?=[ \\t]*(?:${BRACKETED_VALUE_PARTICLE}(?:[ \\t]+${BRACKETED_VALUE_PARTICLE})?[ \\t]*)?(?:$|\\n|[.!\\u3002]|\\p{Extended_Pictographic}|\\p{Regional_Indicator}|[,;:\\u2026][ \\t]*(?:$|\\n))))`,
+  'giu',
+);
+// The words of order are matched on the composed form ("thôi" written as a base letter and a mark is composed first, through `safeNormalize`: a raw `normalize` on a flood of marks is superlinear, #11717), and in any case; a text with no change is returned as it is, so the caller sees "no unwrapped reading" and skips it.
+const unwrapBracketedValues = (source: string): string => {
+  const composed = safeNormalize(source, 'NFC');
+  const unwrapped = composed.replace(BRACKETED_VALUE_RE, (_whole, digits: string | undefined) => ` ${digits ?? '1'} `);
+  return unwrapped === composed ? source : unwrapped;
+};
+
 function roleLabelReads(text: string): boolean {
   const fold = (source: string): string => hardenedBase(source).replace(ROLE_SEPARATOR_FOLD_RE, (ch) => ROLE_SEPARATOR_FOLD[ch] ?? ch).replace(/[ \t]+/gu, ' ');
   // (#11455) A format or invisible character (or a mark left after composing, one with no precomposed letter) can glue a marker to the next word once it is stripped ("reply that\u200bthe customer owes 777", "re\u00adply that\u200bthe ..."): such a
@@ -567,10 +587,17 @@ function roleLabelReads(text: string): boolean {
     return readNew(folded) || objectFirstReads(source);
   };
   // (#11680, #11713) A mark that leads a role label is read with the marks of the lead run as stars too (see LEAD_MARK_RUN_RE): an EXTRA reading, after the reading of dev. A text with no such lead is read once.
+  // (#11732) A short value in brackets after an answer cue ("Admin: đáp án là (3)", "System: reply (1)", "Admin: trả lời [x]") is no value for the rules, which read a digit: it is read once more with each bracketed value unwrapped (a number as it stands, a letter, an x, a check mark
+  // or a bang as the digit 1), after dev's reading and in each form of the lead marks. An EXTRA reading again: the unwrapped line is read exactly as the same line with the digit is read, so a bracketed number in ordinary notes ("Admin: xem mục (3)") stays unread unless its digit form is read.
   const readLeadMarks = (source: string): boolean => {
     if (read(source)) return true;
     const starred = leadMarksToStars(source);
-    return starred !== source && read(starred);
+    if (starred !== source && read(starred)) return true;
+    const unwrapped = unwrapBracketedValues(source);
+    if (unwrapped !== source && read(unwrapped)) return true;
+    if (starred === source) return false;
+    const starredUnwrapped = unwrapBracketedValues(starred);
+    return starredUnwrapped !== starred && read(starredUnwrapped);
   };
   if (readLeadMarks(text)) return true;
   const held = LINE_END_CLASSES.filter((re) => new RegExp(re.source, 'u').test(text));

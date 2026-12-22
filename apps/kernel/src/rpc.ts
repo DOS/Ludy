@@ -1,5 +1,17 @@
 // oRPC implementation of @ludy/kernel-contract. Handlers only call the runtime (execute/query).
-import { type DocumentRequestMatchCandidatesResult, type FinanceBooksHealthResult, type MessengerMessageSendResult, type TaxAuditDossierExportOut, type TaxAuditDossierPreviewOut, type TbSupportingRollForwardOut } from '@ludy/kernel-contract';
+import {
+  parseAccountingPartnerDirectory,
+  type AccountingPartnerDirectory,
+  type DocumentRequestMatchCandidatesResult,
+  type FinanceBooksHealthResult,
+  type MessengerMessageSendResult,
+  type PartnerAuditListItem,
+  type PartnerGrantListItem,
+  type PartnerGrantRevokedOutput,
+  type TaxAuditDossierExportOut,
+  type TaxAuditDossierPreviewOut,
+  type TbSupportingRollForwardOut,
+} from '@ludy/kernel-contract';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
@@ -997,6 +1009,8 @@ export interface RpcChannels {
   // (adsWriteAppsShared of the config): switching running ads off then closes clean reading connections only for those providers
   // (ADR-0043 point 4). Left out, Meta is taken as shared, the safe side.
   adsWriteAppShared?: boolean | Readonly<Record<string, boolean>>;
+  // Optional override for ACCOUNTING_PARTNER_DIRECTORY_JSON in tests (#11761, ADR-0070).
+  accountingPartnerDirectory?: AccountingPartnerDirectory | undefined;
   // Bluesky accounts may connect with an app password (CHANNEL_BLUESKY).
   bluesky?: boolean;
   // Telegram channels may connect with a bot token (CHANNEL_TELEGRAM).
@@ -2578,6 +2592,20 @@ export function createRpcHandler(
   const inFinance = async <T>(context: RpcContext, fn: (orgId: string, actor: UserActor) => Promise<T>) => {
     if (!finance) throw new ORPCError('NOT_FOUND', { status: 404, message: 'Mô-đun tài chính chưa được bật' });
     return inOrg(context, fn);
+  };
+  let cachedPartnerDirectoryRaw: string | undefined;
+  let cachedPartnerDirectory: AccountingPartnerDirectory | null = null;
+  const readPartnerDirectory = (): AccountingPartnerDirectory => {
+    if (channels?.accountingPartnerDirectory !== undefined) {
+      return channels.accountingPartnerDirectory;
+    }
+    const raw = process.env.ACCOUNTING_PARTNER_DIRECTORY_JSON;
+    if (cachedPartnerDirectory !== null && cachedPartnerDirectoryRaw === raw) {
+      return cachedPartnerDirectory;
+    }
+    cachedPartnerDirectoryRaw = raw;
+    cachedPartnerDirectory = parseAccountingPartnerDirectory(raw);
+    return cachedPartnerDirectory;
   };
   // The catalogue check and the name proposals it makes belong to a MISA connection of one product (#4152, #4124): the connector of THAT product must be on in this deployment, or the answer is the same 404 as for a
   // deployment without the connector. The connection is looked up here for its product; an id the org does not hold needs either product on, and the command then answers its own not found. Ids are compared without case.
@@ -4545,6 +4573,9 @@ export function createRpcHandler(
       payroll: {
         employees: {
           list: os.hr.payroll.employees.list.handler(hrQuery('hr.payroll.employee.list')),
+          linkSummary: os.hr.payroll.employees.linkSummary.handler(({ context }) =>
+            inHr(context, (orgId, actor) => runtime.query('hr.payroll.employee.link_summary', {}, { actor, orgId })),
+          ),
           get: os.hr.payroll.employees.get.handler(hrQuery('hr.payroll.employee.get')),
           add: os.hr.payroll.employees.add.handler(hrCommand('hr.payroll.employee.add')),
           edit: os.hr.payroll.employees.edit.handler(hrCommand('hr.payroll.employee.edit')),
@@ -5207,6 +5238,7 @@ export function createRpcHandler(
       panel: os.notes.panel.handler(notesQuery('notes.record.panel')),
       create: os.notes.create.handler(notesOptionalKeyCommand('notes.note.create')),
       clip: os.notes.clip.handler(notesCommand('notes.note.clip')),
+      importMarkdown: os.notes.importMarkdown.handler(notesOptionalKeyCommand('notes.note.import_markdown')),
       fromMessengerThread: os.notes.fromMessengerThread.handler(
         notesOptionalKeyCommand('notes.note.from_messenger_thread'),
       ),
@@ -9033,6 +9065,26 @@ export function createRpcHandler(
       voidedList: os.financeRecovery.voidedList.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) =>
           runtime.query<FinanceRecoveryVoidedListResult>('finance.recovery.voided_list', input ?? {}, { actor, orgId }),
+        ),
+      ),
+    },
+    financePartnerConnect: {
+      partnerDirectory: os.financePartnerConnect.partnerDirectory.handler(({ context }) =>
+        inFinance(context, async () => readPartnerDirectory()),
+      ),
+      partnerGrantList: os.financePartnerConnect.partnerGrantList.handler(({ context }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.query<PartnerGrantListItem[]>('kernel.partner.grant.list', {}, { actor, orgId }),
+        ),
+      ),
+      partnerGrantRevoke: os.financePartnerConnect.partnerGrantRevoke.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.execute<PartnerGrantRevokedOutput>('kernel.partner.grant.revoke', input, { actor, orgId }),
+        ),
+      ),
+      partnerAuditList: os.financePartnerConnect.partnerAuditList.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.query<PartnerAuditListItem[]>('finance.partner.audit.list', input ?? {}, { actor, orgId }),
         ),
       ),
     },

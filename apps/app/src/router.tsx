@@ -898,6 +898,10 @@ export const orgRoute = createRoute({
     // Never mutate the active org or clear its cache while hovering a link to another org.
     if (preload && getCurrentOrg() !== params.slug) return;
     await enterOrg(params.slug);
+    // Warm core shell boot queries in parallel with org.apps so OrgLayout renders with zero waterfall (#11741).
+    prefetchActiveOrg(params.slug, orpc.me.get.queryOptions());
+    prefetchActiveOrg(params.slug, orpc.org.get.queryOptions());
+    prefetchActiveOrg(params.slug, orpc.ai.meter.queryOptions({ input: {} }));
     await loadOrgApps(params.slug);
     requireInstalledScreen(params.slug, matches);
   },

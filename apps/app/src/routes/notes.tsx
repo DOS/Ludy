@@ -91,6 +91,11 @@ const LazyNoteImportDialog = lazy(() =>
     default: m.NoteImportDialog,
   })),
 );
+const LazyNoteArchiveImportDialog = lazy(() =>
+  import('../components/notes/note-archive-import-dialog.tsx').then((m) => ({
+    default: m.NoteArchiveImportDialog,
+  })),
+);
 const LazyNotePrintDialog = lazy(() =>
   import('../components/note-print-dialog.tsx').then((m) => ({
     default: m.NotePrintDialog,
@@ -930,6 +935,7 @@ function Editor({
         docKind: payload.docKind,
         ...(payload.sopStatus !== undefined ? { sopStatus: payload.sopStatus } : {}),
         ...(payload.reviewDueOn !== undefined ? { reviewDueOn: payload.reviewDueOn } : {}),
+        ...(payload.signoffNote !== undefined ? { signoffNote: payload.signoffNote } : {}),
       });
     },
     onMutate: () => ({ originOrg: slug }),
@@ -3138,6 +3144,7 @@ export function NotesPage() {
   };
   const dailyPendingRef = useRef(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [archiveImportOpen, setArchiveImportOpen] = useState(false);
   const go = (next: NotesSearch) => void navigate({ to: '/$slug/notes', params: { slug }, search: next });
 
   // StrictMode-safe sidebar navigation sync (Wave 14D Slice 1, #6953):
@@ -3249,11 +3256,11 @@ export function NotesPage() {
   // Preview-only duplicate estimates capped at the notes.list schema max (200); the server import command checks all rows under lock.
   const importMineNotes = useQuery({
     ...orpc.notes.list.queryOptions({ input: { view: 'mine', limit: 200 } }),
-    enabled: writer && importOpen,
+    enabled: writer && (importOpen || archiveImportOpen),
   });
   const importArchivedNotes = useQuery({
     ...orpc.notes.list.queryOptions({ input: { view: 'archived', limit: 200 } }),
-    enabled: writer && importOpen,
+    enabled: writer && (importOpen || archiveImportOpen),
   });
   const existingPrivateNotesForImport = useMemo(() => {
     const active = importMineNotes.data ?? mineLinkable.data ?? (view === 'mine' ? all.data : undefined) ?? [];
@@ -3589,6 +3596,16 @@ export function NotesPage() {
                 className="w-60 max-w-[calc(100vw-2rem)]"
                 data-testid="notes-workspace-more-menu"
               >
+                {writer && (
+                  <DropdownMenuItem
+                    onClick={() => setArchiveImportOpen(true)}
+                    data-testid="notes-import-archive-btn"
+                    className="max-md:min-h-11"
+                  >
+                    <ProjectIcon name="upload" className="size-3.5" />
+                    <span>{t('archiveImport.button')}</span>
+                  </DropdownMenuItem>
+                )}
                 {writer && (
                   <DropdownMenuItem
                     onClick={() => setImportOpen(true)}
@@ -4230,6 +4247,23 @@ export function NotesPage() {
             mode="enex"
             open={importOpen}
             onOpenChange={setImportOpen}
+            slug={slug}
+            notebooks={notebooksList}
+            existingNotes={existingPrivateNotesForImport}
+            defaultNotebookId={selectedNotebookObj?.id ?? null}
+            onImported={(result, meta) => {
+              if (!isSameOrgContext(slug, activePageSlugRef)) return;
+              void refreshNotes();
+              go(resolveEnexPostImportSearch(result, meta?.targetNotebookId ?? null));
+            }}
+          />
+        </Suspense>
+      )}
+      {writer && archiveImportOpen && (
+        <Suspense fallback={null}>
+          <LazyNoteArchiveImportDialog
+            open={archiveImportOpen}
+            onOpenChange={setArchiveImportOpen}
             slug={slug}
             notebooks={notebooksList}
             existingNotes={existingPrivateNotesForImport}

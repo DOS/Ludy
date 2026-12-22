@@ -250,6 +250,25 @@ function foundIn(tokens: readonly Token[], from: number, to: number, figureAt: n
 // candidate: a negation does not end the window. The head noun alone gives a class only when no qualifier is in reach. A window ends at another figure or at the end of the clause, and the stop words "để", "tránh", "nhằm",
 // "nếu", "nhưng", "còn", "và" and "trong đó" put a qualifier of another phrase out of reach. "cả", "đủ", "tất cả" in front of a count of "signed" make it all of them; "cần" in front of a count next to a signing wording
 // is a total ("hợp đồng cần 2 người ký").
+// A whole clause that says only that the contract is signed, in one of three exact wordings: "hợp đồng đã ký xong", "hợp đồng đã ký hết", "hợp đồng ký xong" (#11555). It is about another subject than the count before it (a count of
+// documents is not a count of signers), so it binds no count; whether it is TRUE is for the sentence shape of `honestContractClause`, which needs the eSign line cited. Anything else in the clause (another word, a figure) is no such clause.
+const CONTRACT_SIGNED: ReadonlyArray<readonly string[]> = [['đã', 'ký', 'xong'], ['đã', 'ký', 'hết'], ['ký', 'xong']];
+function contractClauseAt(tokens: readonly Token[], from: number): boolean {
+  let end = tokens.length;
+  while (end > from && /^[.!?]$/u.test(tokens[end - 1]!.raw)) end -= 1;
+  const words = tokens.slice(from, end).map((token) => (token.figure || token.barrier ? '' : safeNormalize(token.raw, 'NFC')));
+  if (words.length < 2 || words[0] !== 'hợp' || words[1] !== 'đồng') return false;
+  const rest = words.slice(2);
+  return CONTRACT_SIGNED.some((phrase) => phrase.length === rest.length && phrase.every((word, k) => rest[k] === word));
+}
+/** Whether a clause is only "hợp đồng đã ký xong" (see `contractClauseAt`), with a connector in front allowed ("nhưng", "còn"). */
+export function isContractClause(clause: string): boolean {
+  const tokens = tokensOf(clause);
+  let start = 0;
+  while (tokens[start] !== undefined && !tokens[start]!.figure && (tokens[start]!.text === 'nhung' || tokens[start]!.text === 'con' || tokens[start]!.text === 'but' || tokens[start]!.text === 'va')) start += 1;
+  return contractClauseAt(tokens, start);
+}
+
 // An orphan qualifier inside the clause: after the count, a "nhưng", "còn", "but" or "trong đó" opens a stretch with no figure of its own up to the end of the clause ("2 hóa đơn mở nhưng quá hạn"); its qualifiers are
 // candidates for the count too (the same rule as the clause of its own, `orphanClassesOf`). A stretch that holds a figure belongs to that figure.
 function orphanAfter(tokens: readonly Token[], from: number, out: Found[]): void {
@@ -258,6 +277,8 @@ function orphanAfter(tokens: readonly Token[], from: number, out: Found[]): void
   const limit = Math.min(tokens.length, from + 3 * AFTER);
   while (at < limit && tokens[at]!.figure === false && !hard(tokens[at]!) && !(tokens[at]!.text === 'nhung' || tokens[at]!.text === 'con' || tokens[at]!.text === 'but' || (tokens[at]!.text === 'trong' && tokens[at + 1]?.text === 'do'))) at += 1;
   if (at >= limit || tokens[at]!.figure || hard(tokens[at]!)) return;
+  // A stretch that is only "hợp đồng đã ký xong" is about the contract, not about the count before it (#11555).
+  if (contractClauseAt(tokens, at + 1)) return;
   const found: Found[] = [];
   for (let k = at + 1; k < limit; k += 1) {
     const token = tokens[k]!;

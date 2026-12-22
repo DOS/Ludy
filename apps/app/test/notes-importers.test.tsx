@@ -195,13 +195,18 @@ describe('Notes v2 E5a (#3564) import buttons and role gating', () => {
         moreBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
       });
       const enexBtn = container.querySelector('[data-testid="notes-import-enex-btn"]');
-      const text = enexBtn?.textContent ?? null;
+      const archiveBtn = container.querySelector('[data-testid="notes-import-archive-btn"]');
+      const result = { enex: enexBtn?.textContent ?? null, archive: archiveBtn?.textContent ?? null };
       await domHarness.teardownScopedDom();
-      return text;
+      return result;
     };
 
-    expect(await openWorkspaceOverflow('vi')).toContain('Nhập .enex');
-    expect(await openWorkspaceOverflow('en')).toContain('Import .enex');
+    const viBtns = await openWorkspaceOverflow('vi');
+    expect(viBtns.enex).toContain('Nhập .enex');
+    expect(viBtns.archive).toContain('Nhập Notion / Markdown / Word');
+    const enBtns = await openWorkspaceOverflow('en');
+    expect(enBtns.enex).toContain('Import .enex');
+    expect(enBtns.archive).toContain('Import Notion / Markdown / Word');
 
     const workViDom = await mountAndOpenMoreMenu('vi');
     expect(workViDom.querySelector('[data-testid="my-work-import-csv-btn"]')?.textContent).toContain('Nhập .csv');
@@ -212,7 +217,7 @@ describe('Notes v2 E5a (#3564) import buttons and role gating', () => {
     await domHarness.teardownScopedDom();
 
     testState.client.setQueryData(['me', 'get', {}], { orgs: [{ slug: 'demo-org', role: 'viewer' }] });
-    expect(await openWorkspaceOverflow('vi')).toBeNull();
+    expect(await openWorkspaceOverflow('vi')).toEqual({ enex: null, archive: null });
     const workViewerDom = await mountAndOpenMoreMenu('vi');
     expect(workViewerDom.querySelector('[data-testid="my-work-import-csv-btn"]')).toBeNull();
     await domHarness.teardownScopedDom();

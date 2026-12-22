@@ -5,6 +5,7 @@
 // apps/kernel/test/hr-payroll-run.db.test.ts; here the lists are empty and say so.
 import { expect, test } from '@playwright/test';
 import { sql } from '../lib/db.ts';
+import { expandAddEmployeeMoreDetails, pickAddEmployeeBank } from '../lib/hr-add-form.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 import { nextTotp } from '../lib/totp.ts';
 
@@ -18,12 +19,12 @@ test('an owner records the identifiers, reads each declaration list with its lay
     await page.getByTestId('hr-employee-new').click();
     const form = page.getByTestId('hr-employee-form');
     await form.getByLabel('Họ và tên').fill('Nguyễn Thị Kê Khai');
+    await expandAddEmployeeMoreDetails(form);
     await form.getByLabel('Ngày sinh').fill('1990-05-17');
     await form.getByLabel('Mã số thuế cá nhân').fill('8123456789');
     await form.getByLabel('Số sổ BHXH').fill('7305186294');
     // The bank the person is paid at (#2897) sits next to the sealed account number.
-    await form.getByLabel('Tìm ngân hàng').fill('ngoai thuong');
-    await form.getByLabel('Ngân hàng', { exact: true }).selectOption('VCB');
+    await pickAddEmployeeBank(page, form, 'ngoai thuong', 'VCB');
     await form.getByLabel('Lương cơ bản (đ/tháng)').fill('15000000');
     await page.getByTestId('hr-employee-save').click();
     await page.getByTestId('hr-employee-row').filter({ hasText: 'Nguyễn Thị Kê Khai' }).getByTestId('hr-employee-open').click();

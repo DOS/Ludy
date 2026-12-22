@@ -433,9 +433,51 @@ export const zPartnerGrantRevokeResult = z.strictObject({
 });
 export type PartnerGrantRevokeResult = z.infer<typeof zPartnerGrantRevokeResult>;
 
+// oRPC list/revoke/audit DTOs backed by Slice 1 kernel/finance queries (ADR-0070, Refs #11761).
+export const zPartnerGrantListItem = z.strictObject({
+  id: zId,
+  consentedBy: zId,
+  clientId: z.string().min(1),
+  clientName: z.string().min(1),
+  directoryPartnerId: z.string().nullable(),
+  scopes: z.array(zPartnerScope).min(1),
+  createdAt: z.iso.datetime({ offset: true }),
+  expiresAt: z.iso.datetime({ offset: true }).nullable(),
+  lastUsedAt: z.iso.datetime({ offset: true }).nullable(),
+  revokedAt: z.iso.datetime({ offset: true }).nullable(),
+  revokedBy: zId.nullable(),
+});
+export type PartnerGrantListItem = z.infer<typeof zPartnerGrantListItem>;
+
+export const zPartnerGrantRevokedOutput = z.strictObject({
+  grantId: zId,
+  revoked: z.literal(true),
+});
+export type PartnerGrantRevokedOutput = z.infer<typeof zPartnerGrantRevokedOutput>;
+
+export const zPartnerAuditListInput = z.strictObject({
+  grantId: zId.optional(),
+  scopeUsed: zPartnerScope.optional(),
+  limit: z.number().int().min(1).max(200).default(50),
+});
+export type PartnerAuditListInput = z.infer<typeof zPartnerAuditListInput>;
+
 export const PARTNER_HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] as const;
 export type PartnerHttpMethod = (typeof PARTNER_HTTP_METHODS)[number];
 export const zPartnerHttpMethod = z.enum(PARTNER_HTTP_METHODS);
+
+export const zPartnerAuditListItem = z.strictObject({
+  id: zId,
+  grantId: zId,
+  clientId: z.string().min(1),
+  scopeUsed: zPartnerScope.nullable(),
+  httpMethod: zPartnerHttpMethod,
+  endpoint: z.string().min(1).max(256),
+  httpStatus: z.number().int().min(100).max(599),
+  requestRef: z.string().max(200).nullable(),
+  createdAt: z.iso.datetime({ offset: true }),
+});
+export type PartnerAuditListItem = z.infer<typeof zPartnerAuditListItem>;
 
 export const zPartnerAccessAuditRow = z.strictObject({
   id: zId,
@@ -444,7 +486,7 @@ export const zPartnerAccessAuditRow = z.strictObject({
   clientId: z.string().min(1),
   scopeUsed: zPartnerScope.nullable(),
   httpMethod: zPartnerHttpMethod,
-  endpoint: z.string().min(1).max(200),
+  endpoint: z.string().min(1).max(256),
   httpStatus: z.number().int().min(100).max(599),
   requestRef: z.string().max(200).nullable(),
   createdAt: z.iso.datetime({ offset: true }),
