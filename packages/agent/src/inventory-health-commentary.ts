@@ -545,7 +545,7 @@ export function inventoryHealthCommentaryInstructions(
 
 export function inventoryHealthCommentaryPrompt(facts: InventoryHealthCommentaryFacts): string {
   const currency = normalizeAgentCurrency(facts.currency);
-  const norm = currency === 'VND' ? normalizeWholeDigits : normalizeDecimalToken;
+  const norm = currency === 'VND' ? normalizeWholeDigits : normalizeCanonicalAgentDecimal;
   return [
     'Aggregate PII-free inventory capital health metrics:',
     ...(currency !== 'VND' ? [`currency=${currency}`] : []),

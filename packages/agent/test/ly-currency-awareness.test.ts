@@ -11,11 +11,14 @@ import {
   deterministicInventoryHealthCommentaryFallback,
   deterministicStatementVarianceFallback,
   deterministicWorkingCapitalCommentaryFallback,
+  InventoryHealthCommentaryCoworker,
+  inventoryHealthCommentaryPrompt,
   normalizeAgentDecimalToken,
   normalizeCanonicalAgentDecimal,
   recurringSalesBriefFactsText,
   supplierPayableLineFactsText,
   validateAdvanceSettleProposal,
+  type AiConfig,
   type InventoryHealthCommentaryFacts,
   type RecurringSalesBriefFacts,
   type StatementVarianceCommentaryFacts,
@@ -334,7 +337,7 @@ describe('Ly currency awareness (#11184)', () => {
     expect(normalizeAgentDecimalToken('1,250.50', { currency: 'EUR', language: 'en' })).toBe('1250.5');
   });
 
-  it('deterministic AI grounding rejects 1234 KWD against verified fact 1.234 KWD and accepts locale 1.234 / 1,234 KWD (#11657)', () => {
+  it('deterministic AI grounding rejects 1234 KWD against verified fact 1.234 KWD and accepts locale 1.234 / 1,234 KWD (#11657)', async () => {
     const wcKwdEn: WorkingCapitalCommentaryFacts = {
       ...WC_USD_FACTS,
       currency: 'KWD',
@@ -443,5 +446,21 @@ describe('Ly currency awareness (#11184)', () => {
         summary: 'For 2026-07, review gross inventory of 1234 BHD.',
       }),
     ).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
+
+    // Prompt builder must emit canonical 3-decimal amounts without 1000x inflation.
+    const invPrompt = inventoryHealthCommentaryPrompt(invBhdEn);
+    expect(invPrompt).toContain('glInventoryGrossVnd=1.234');
+    expect(invPrompt).not.toContain('glInventoryGrossVnd=1234');
+
+    const stubConfig: AiConfig = { baseUrl: 'http://127.0.0.1:0', apiKey: 'test', model: 'test' };
+    const acceptedCoworker = new InventoryHealthCommentaryCoworker(stubConfig, async () => ({
+      output: { summary: 'For 2026-07, review gross inventory of 1.234 BHD and net inventory of 1.000 BHD.' },
+    }));
+    expect((await acceptedCoworker.draft(invBhdEn)).kind).toBe('summary');
+
+    const rejectedCoworker = new InventoryHealthCommentaryCoworker(stubConfig, async () => ({
+      output: { summary: 'For 2026-07, review gross inventory of 1234 BHD.' },
+    }));
+    expect(await rejectedCoworker.draft(invBhdEn)).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
   });
 });
