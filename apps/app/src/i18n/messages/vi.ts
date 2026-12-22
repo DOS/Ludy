@@ -31058,6 +31058,30 @@ export const vi = {
     copyDiscoveryUrl: 'Sao chép địa chỉ kết nối',
     copied: 'Đã sao chép',
   },
+  accountingPartnerDiscovery: {
+    badge: 'Đối tác tùy chọn',
+    reviewPartners: 'Xem đối tác',
+    dismiss: 'Ẩn',
+    dismissLabel: 'Ẩn gợi ý đối tác kế toán',
+    oauthSafetyNote: 'Cấp quyền OAuth 2.1 một chạm và thu hồi ngay trong Cài đặt.',
+    featuredSingle: 'Đối tác gợi ý: {name}',
+    featuredWithMore: 'Đối tác gợi ý: {name} (+{otherCount, number} đối tác khác)',
+    availableCount: 'Hiện có {count, number} đối tác kế toán khả dụng',
+    touchpoints: {
+      setup: {
+        title: 'Cần đối tác kế toán đồng hành thiết lập sổ sách?',
+        body: 'Kết nối với đối tác kế toán bên ngoài để rà soát hệ thống tài khoản và sổ sách định kỳ mà không cần chia sẻ mật khẩu.',
+      },
+      monthEnd: {
+        title: 'Cần đối tác kế toán hỗ trợ khóa sổ cuối tháng?',
+        body: 'Cấp quyền OAuth 2.1 theo phạm vi và thời hạn rõ ràng để kế toán dịch vụ rà soát sổ sách và hỗ trợ khóa sổ.',
+      },
+      dossier: {
+        title: 'Cần đối tác kế toán rà soát hồ sơ quyết toán thuế?',
+        body: 'Chia sẻ quyền chỉ đọc bộ hồ sơ 5 thư mục và bảng đối chiếu số dư với đối tác kế toán đã xác minh.',
+      },
+    },
+  },
   // Settings "Ứng dụng & Phân hệ" (ADR-0053, #3312): toggle switchable modules grouped by parent App.
   orgApps: {
     title: 'Ứng dụng & Phân hệ',

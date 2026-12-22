@@ -59,6 +59,7 @@ import { toast } from '../../lib/toast.ts';
 import { canEnterVoucher } from '../../lib/vouchers.ts';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { CodeText, Empty, ErrorText, LoadError, MoneyText } from '../ui.tsx';
+import { PartnerDiscoveryBanner } from './partner-discovery-banner.tsx';
 
 const WRAP_BADGE_CLASS = 'h-auto max-w-full whitespace-normal text-left leading-snug';
 const ACTION_LINK_CLASS =
@@ -1464,6 +1465,8 @@ export function TbSupportingDossierPanel({
           </div>
         ) : null}
       </Card>
+
+      <PartnerDiscoveryBanner touchpoint="dossier" slug={slug} role={orgQuery.data?.role} />
     </div>
   );
 }

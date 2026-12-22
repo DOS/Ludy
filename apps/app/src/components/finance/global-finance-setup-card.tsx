@@ -20,6 +20,7 @@ import { Card } from '@ludy/ui/components/card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ErrorText } from '../ui.tsx';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import { PartnerDiscoveryBanner } from './partner-discovery-banner.tsx';
 
 const MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
 type MonthNum = (typeof MONTHS)[number];
@@ -32,6 +33,7 @@ function toMonthKey(month: number): `months.m${MonthNum}` {
 export interface GlobalFinanceSetupCardProps {
   isGlobalOrg: boolean;
   role: string | null | undefined;
+  slug?: string | undefined;
   countryCode?: string | null | undefined;
   legalEntityId?: string | undefined;
   entityKind?: string | undefined;
@@ -211,6 +213,7 @@ function GlobalFinanceSetupForm({
 export function GlobalFinanceSetupCard({
   isGlobalOrg,
   role,
+  slug,
   countryCode,
   legalEntityId,
   entityKind,
@@ -303,6 +306,8 @@ export function GlobalFinanceSetupCard({
       >
         {confirmed ?? ''}
       </p>
+
+      <PartnerDiscoveryBanner touchpoint="setup" slug={slug} role={role} className="mt-4" />
     </Card>
   );
 }
