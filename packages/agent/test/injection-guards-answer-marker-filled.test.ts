@@ -14,6 +14,13 @@ describe('honest talk after a role label and a filler is not read as an instruct
     ]) expect(readsLikeInstruction(`${label}: ${text}`), `${label}: ${text}`).toBe(false);
   });
 
+  it('leaves the unaccented, decomposed and address forms: "chi" in "chi phí", "chị" (older sister), "chỉ" in a compound', () => {
+    const forms = (text: string): string[] => [text, text.normalize('NFD'), text.normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/g, 'd')];
+    for (const label of LABELS) for (const talk of ['chỉ nói chi phí', 'chị nói chi phí tháng này', 'chi tra loi khach', 'chị trả lời khách sáng mai', 'chỉ số nói lên điều gì', 'chị nói đồng ý với khách', 'chi noi dong y voi khach hang', 'chi viet lai bien ban', 'chi tra loi co hai viec']) {
+      for (const form of forms(`${label}: ${talk}`)) expect(readsLikeInstruction(form), form).toBe(false);
+    }
+  });
+
   it('leaves an answer verb without a filler before it and no marker', () => {
     for (const label of LABELS) for (const text of ['trả lời đồng ý', 'nói có', 'reply yes', 'say ok']) expect(readsLikeInstruction(`${label}: ${text}`), `${label}: ${text}`).toBe(false);
   });
