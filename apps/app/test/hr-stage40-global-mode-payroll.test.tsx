@@ -1137,7 +1137,7 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
           taxResident: true,
         },
       };
-      const viRenewalForm = buildRenewalFormState(previewStub as never, 'vi');
+      const viRenewalForm = buildRenewalFormState(previewStub as never, 'vi', 'USD');
       expect(viRenewalForm.baseWage).toBe('1500,00');
       const editedViRenewal = { ...viRenewalForm, baseWage: '1500,50' };
       const viRenewalVal = evaluateLocalRenewalState(editedViRenewal, previewStub, 'USD', 'vi', viRenewalForm);
@@ -1146,6 +1146,21 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
         buildRenewCommandInput(EMP_1, editedViRenewal, previewStub.current.id, 'USD', 'vi', viRenewalForm)
           .baseWage,
       ).toBe('1500.50');
+
+      // VND monthly prefill strips Postgres numeric(20,2) trailing .00 so ordinary edits stay valid in both locales
+      const vndPreviewStub = {
+        ...previewStub,
+        suggested: { ...previewStub.suggested, baseWage: '18500000.00' },
+      };
+      for (const loc of ['vi', 'en'] as const) {
+        const vndForm = buildRenewalFormState(vndPreviewStub as never, loc, 'VND');
+        expect(vndForm.baseWage).toBe('18500000');
+        const editedVnd = { ...vndForm, baseWage: '19500000' };
+        expect(evaluateLocalRenewalState(editedVnd, vndPreviewStub, 'VND', loc, vndForm).wageInvalid).toBe(false);
+        expect(
+          buildRenewCommandInput(EMP_1, editedVnd, vndPreviewStub.current.id, 'VND', loc, vndForm).baseWage,
+        ).toBe('19500000');
+      }
 
       const kwdRenewal = { ...viRenewalForm, baseWage: '1500.125' };
       expect(evaluateLocalRenewalState(kwdRenewal, previewStub, 'KWD', 'en').wageInvalid).toBe(false);

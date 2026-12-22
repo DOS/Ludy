@@ -138,9 +138,11 @@ export interface RenewalFormState {
 export function buildRenewalFormState(
   preview: HrContractRenewalPreviewResult,
   locale?: Locale,
+  currency?: string,
 ): RenewalFormState {
   const s = preview.suggested;
-  const fmt = (v: string) => (locale ? formatHrCanonicalForLocale(v, locale) : v);
+  const fmtRate = (v: string) => (locale ? formatHrCanonicalForLocale(v, locale) : v);
+  const fmtWage = (v: string) => (locale ? formatHrCanonicalForLocale(v, locale, currency) : v);
   return {
     mode: s.mode,
     effectiveFrom: s.effectiveFrom,
@@ -152,9 +154,9 @@ export function buildRenewalFormState(
     region: s.region,
     payFunction: s.payFunction,
     payBasis: s.payBasis,
-    baseWage: fmt(s.baseWage),
-    hourlyRate: s.hourlyRate ? fmt(s.hourlyRate) : '',
-    pieceRate: s.pieceRate ? fmt(s.pieceRate) : '',
+    baseWage: fmtWage(s.baseWage),
+    hourlyRate: s.hourlyRate ? fmtRate(s.hourlyRate) : '',
+    pieceRate: s.pieceRate ? fmtRate(s.pieceRate) : '',
     scheduledHoursPerDay: s.scheduledHoursPerDay ?? '',
     taxResident: s.taxResident,
     useArt20Exception: false,
@@ -469,7 +471,9 @@ export function HrContractRenewalDrawer({
   const handoffAttemptRef = useRef<HrContractSignHandoffAttempt | null>(null);
 
   const initialSuggestedForm: RenewalFormState | null =
-    open && preview && preview.employeeId === employeeId ? buildRenewalFormState(preview, locale) : null;
+    open && preview && preview.employeeId === employeeId
+      ? buildRenewalFormState(preview, locale, orgCurrency)
+      : null;
   const form: RenewalFormState | null = formState ?? initialSuggestedForm;
 
   const activeDraftSignature =
@@ -492,18 +496,20 @@ export function HrContractRenewalDrawer({
     }
     if (preview && scopeKey && seededScope !== scopeKey && preview.employeeId === employeeId) {
       setSeededScope(scopeKey);
-      setFormState(buildRenewalFormState(preview, locale));
+      setFormState(buildRenewalFormState(preview, locale, orgCurrency));
       setLyCheckState(null);
       setCreatedEmployment(null);
       handoffAttemptRef.current = null;
     }
-  }, [open, preview, scopeKey, seededScope, employeeId, locale]);
+  }, [open, preview, scopeKey, seededScope, employeeId, locale, orgCurrency]);
 
   const patchForm = (patch: Partial<RenewalFormState>) => {
     setFormState((prevState) => {
       const prev =
         prevState ??
-        (open && preview && preview.employeeId === employeeId ? buildRenewalFormState(preview, locale) : null);
+        (open && preview && preview.employeeId === employeeId
+          ? buildRenewalFormState(preview, locale, orgCurrency)
+          : null);
       if (!prev) return prev;
       let next = { ...prev, ...patch };
       if (patch.mode !== undefined && patch.mode !== prev.mode && preview) {

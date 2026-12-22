@@ -853,7 +853,9 @@ export function HrContractorPayoutsPanel({
                       </Button>
                     </>
                   )}
-                  {(p.status === 'approved' || p.status === 'paid') && (
+                  {(p.status === 'approved' || p.status === 'paid') &&
+                    (p.localizationPack ?? (isGlobalOrg ? 'global' : 'vn')) === 'vn' &&
+                    (p.currency ?? orgCurrency).toUpperCase() === 'VND' && (
                     <Button
                       type="button"
                       variant="outline"

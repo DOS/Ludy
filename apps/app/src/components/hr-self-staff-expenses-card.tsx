@@ -33,7 +33,11 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { DateInput } from './date-input.tsx';
 import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { useHrCurrency } from '../lib/hr-currency.ts';
+import {
+  formatHrCanonicalForLocale,
+  normalizeHrCurrencyInput,
+  useHrCurrency,
+} from '../lib/hr-currency.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
@@ -349,8 +353,8 @@ export function HrSelfStaffExpensesCard({
     [policies, category, effectiveWorkLocationId],
   );
 
-  const cleanedAmount = normalizeStaffExpenseAmount(amount, locale);
-  const amountValid = isValidPositiveStaffExpenseMoney(amount, locale);
+  const cleanedAmount = normalizeHrCurrencyInput(amount, orgCurrency, locale, 2);
+  const amountValid = cleanedAmount !== '' && !/^0+(?:\.0+)?$/.test(cleanedAmount);
   const dateValid = LOCAL_DATE_RE.test(expenseOn);
   const missingVatHint = useMemo(() => {
     if (hasVatInvoice || !amountValid) return false;
@@ -385,7 +389,7 @@ export function HrSelfStaffExpensesCard({
     setEditingClaimId(item.id);
     setCategory(item.category);
     setExpenseOn(item.expenseOn);
-    setAmount(locale === 'vi' ? item.amount.replace('.', ',') : item.amount);
+    setAmount(formatHrCanonicalForLocale(item.amount, locale, orgCurrency));
     setWorkLocationTouched(true);
     setWorkLocationId(
       item.workLocationId && workLocations.some((wl) => wl.id === item.workLocationId)
