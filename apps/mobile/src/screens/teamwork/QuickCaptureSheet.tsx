@@ -1314,7 +1314,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
               <View style={styles.actionsRow}>
                 <ChoiceChip
                   label={t('teamwork.voice.listNone')}
-                  selected={voiceListId === ''}
+                  selected={isOfflineOrReadOnly || voiceListId === ''}
                   disabled={submitting}
                   onPress={() => {
                     markDirty('list');
@@ -1325,8 +1325,8 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
                   <ChoiceChip
                     key={list.id}
                     label={list.name}
-                    selected={voiceListId === list.id}
-                    disabled={submitting}
+                    selected={!isOfflineOrReadOnly && voiceListId === list.id}
+                    disabled={submitting || isOfflineOrReadOnly}
                     onPress={() => {
                       markDirty('list');
                       setVoiceListId(list.id);
@@ -1334,6 +1334,11 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
                   />
                 ))}
               </View>
+              {isOfflineOrReadOnly ? (
+                <Text style={[styles.meta, { color: palette.muted }]}>
+                  {t('teamwork.voice.listOfflineHint')}
+                </Text>
+              ) : null}
             </>
           ) : null}
 

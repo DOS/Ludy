@@ -709,6 +709,55 @@ describe('offline VI/EN voice capture heuristic parser (Wave 37B Slice 1, #11748
       expect(res.title, phrase).toBe(phrase);
     }
 
+    // Dotted English meridiems ("3:00 p.m.", "3 p.m.", "12:30 a.m.")
+    const dottedColonPm = parseVoiceCaptureTranscript('Call client at 3:00 p.m. tomorrow', {
+      todayIso: TODAY_ISO,
+      locale: 'en',
+    });
+    expect(dottedColonPm.dueOn).toBe('2026-12-23');
+    expect(dottedColonPm.dueTime).toBe('15:00');
+    expect(dottedColonPm.title).toBe('Call client');
+
+    const dottedBarePm = parseVoiceCaptureTranscript('Call client 3 p.m. tomorrow', {
+      todayIso: TODAY_ISO,
+      locale: 'en',
+    });
+    expect(dottedBarePm.dueOn).toBe('2026-12-23');
+    expect(dottedBarePm.dueTime).toBe('15:00');
+    expect(dottedBarePm.title).toBe('Call client');
+
+    const dottedAm = parseVoiceCaptureTranscript('Run backup 12:30 a.m. tomorrow', {
+      todayIso: TODAY_ISO,
+      locale: 'en',
+    });
+    expect(dottedAm.dueOn).toBe('2026-12-23');
+    expect(dottedAm.dueTime).toBe('00:30');
+    expect(dottedAm.title).toBe('Run backup');
+
+    // Generic checklist words without colon/newline/numbers must NOT split ordinary prose
+    const stepsProse = parseVoiceCaptureTranscript('Email next steps to Anna and Bob tomorrow', {
+      todayIso: TODAY_ISO,
+      locale: 'en',
+    });
+    expect(stepsProse.checklist).toEqual([]);
+    expect(stepsProse.dueOn).toBe('2026-12-23');
+    expect(stepsProse.title).toBe('Email next steps to Anna and Bob');
+
+    const checklistProse = parseVoiceCaptureTranscript('Gửi checklist cho Lan và Hùng ngày mai', {
+      todayIso: TODAY_ISO,
+      locale: 'vi',
+    });
+    expect(checklistProse.checklist).toEqual([]);
+    expect(checklistProse.dueOn).toBe('2026-12-23');
+    expect(checklistProse.title).toBe('Gửi checklist cho Lan và Hùng');
+
+    const forcedNoteChecklistProse = parseVoiceCaptureTranscript(
+      'Gửi checklist: Lan, Hùng ngày mai',
+      { todayIso: TODAY_ISO, locale: 'vi', forcedTarget: 'note' },
+    );
+    expect(forcedNoteChecklistProse.checklist).toEqual([]);
+    expect(forcedNoteChecklistProse.title).toBe('Gửi checklist: Lan, Hùng ngày mai');
+
     // "<hour> <period> nay" (same-day Vietnamese phrases across sáng/trưa/chiều/tối)
     const sangNay = parseVoiceCaptureTranscript('Họp 9h sáng nay', {
       todayIso: TODAY_ISO,

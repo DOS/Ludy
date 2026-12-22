@@ -463,52 +463,63 @@ function appendChecklistOverflow(baseDescription: string, overflow: readonly str
   return combined.slice(0, VOICE_DESCRIPTION_MAX);
 }
 
-function extractChecklistAndBody(transcript: string): {
+function extractChecklistAndBody(
+  transcript: string,
+  options?: { skipInlineCues?: boolean },
+): {
   header: string;
   description: string;
   checklist: string[];
 } {
-  // 1. Check explicit inline checklist introducer (VI or EN) with strict trailing word boundary
+  // 1. Check explicit inline checklist introducer (VI or EN) with strict trailing word boundary.
+  // Skipped for forced private notes so prose sentences are never split.
   const { folded, map } = foldWithIndexMap(transcript);
-  const cueRe =
-    /(?:^|[\s,.;(\n])(?:bao gom cac buoc|gom cac buoc|bao gom|cac buoc|dau viec|danh sach kiem tra|checklist|subtasks|sub-tasks|action steps|steps)(?=$|[\s:,.;-])(?:\s*(?:sau day|sau|below)(?=$|[\s:,.;-]))?\s*([:,-])?\s*/g;
-  let cueMatch = cueRe.exec(folded);
-  while (cueMatch) {
-    const sep = cueMatch[1] ?? '';
-    const cueStartOrig = map[cueMatch.index] ?? 0;
-    const bodyStartOrig = map[cueMatch.index + cueMatch[0].length] ?? transcript.length;
-    const body = transcript.slice(bodyStartOrig).trim();
-    if (body) {
-      let extracted: { items: string[]; overflow: string[]; leadingPrefix: string } =
-        splitSequentialSteps(body);
-      if (extracted.items.length === 0) {
-        const lines = body
-          .split('\n')
-          .map((l) => l.trim())
-          .filter((l) => l.length > 0);
-        if (lines.length >= 2) {
-          extracted = { ...dedupeChecklist(lines, true), leadingPrefix: '' };
-        } else if (body.includes(';')) {
-          extracted = { ...dedupeChecklist(body.split(';'), true), leadingPrefix: '' };
-        } else {
-          const commaAnd = splitChecklistCommaOrAnd(body);
-          if (commaAnd.length >= 2 || sep === ':') {
-            extracted = { ...dedupeChecklist(commaAnd, true), leadingPrefix: '' };
+  if (!options?.skipInlineCues) {
+    const cueRe =
+      /(?:^|[\s,.;(\n])(bao gom cac buoc|gom cac buoc|bao gom|cac buoc|dau viec|danh sach kiem tra|checklist|subtasks|sub-tasks|action steps|steps)(?=$|[\s:,.;-])(?:\s*(?:sau day|sau|below)(?=$|[\s:,.;-]))?\s*([:,-])?\s*/g;
+    let cueMatch = cueRe.exec(folded);
+    while (cueMatch) {
+      const cueWord = (cueMatch[1] ?? '').trim();
+      const sep = cueMatch[2] ?? '';
+      const isExplicitMultiWordCue =
+        cueWord === 'bao gom cac buoc' || cueWord === 'gom cac buoc';
+      const cueStartOrig = map[cueMatch.index] ?? 0;
+      const bodyStartOrig = map[cueMatch.index + cueMatch[0].length] ?? transcript.length;
+      const body = transcript.slice(bodyStartOrig).trim();
+      if (body) {
+        let extracted: { items: string[]; overflow: string[]; leadingPrefix: string } =
+          splitSequentialSteps(body);
+        if (extracted.items.length === 0) {
+          const lines = body
+            .split('\n')
+            .map((l) => l.trim())
+            .filter((l) => l.length > 0);
+          if (lines.length >= 2) {
+            extracted = { ...dedupeChecklist(lines, true), leadingPrefix: '' };
+          } else if (sep === ':' || isExplicitMultiWordCue) {
+            if (body.includes(';')) {
+              extracted = { ...dedupeChecklist(body.split(';'), true), leadingPrefix: '' };
+            } else {
+              const commaAnd = splitChecklistCommaOrAnd(body);
+              if (commaAnd.length >= 2 || sep === ':') {
+                extracted = { ...dedupeChecklist(commaAnd, true), leadingPrefix: '' };
+              }
+            }
           }
         }
+        if (extracted.items.length > 0 && (sep === ':' || extracted.items.length >= 2)) {
+          const beforeCue = transcript.slice(0, cueStartOrig).trim();
+          const cleanedPrefix = extracted.leadingPrefix.replace(/[\s,.;:-]+$/, '').trim();
+          const header = [beforeCue, cleanedPrefix].filter((p) => p.length > 0).join(' ');
+          return {
+            header,
+            description: appendChecklistOverflow('', extracted.overflow),
+            checklist: extracted.items,
+          };
+        }
       }
-      if (extracted.items.length > 0 && (sep === ':' || extracted.items.length >= 2)) {
-        const beforeCue = transcript.slice(0, cueStartOrig).trim();
-        const cleanedPrefix = extracted.leadingPrefix.replace(/[\s,.;:-]+$/, '').trim();
-        const header = [beforeCue, cleanedPrefix].filter((p) => p.length > 0).join(' ');
-        return {
-          header,
-          description: appendChecklistOverflow('', extracted.overflow),
-          checklist: extracted.items,
-        };
-      }
+      cueMatch = cueRe.exec(folded);
     }
-    cueMatch = cueRe.exec(folded);
   }
 
   // 2. Check multiline bullet/numbered lines after first line
@@ -730,7 +741,7 @@ function parseDueDateAndTime(
     const timePatterns: ReadonlyArray<{ kind: 'colon' | 'vn' | 'ampm'; re: RegExp }> = [
       {
         kind: 'colon',
-        re: /(?:^|[\s,])(?:luc\s+|at\s+)?([01]?\d|2[0-3])\s*:\s*([0-5]\d)(?:\s*(am|pm|sang|trua|chieu|toi|dem))?(?=$|[\s,.;!?])/g,
+        re: /(?:^|[\s,])(?:luc\s+|at\s+|by\s+)?([01]?\d|2[0-3])\s*:\s*([0-5]\d)(?:\s*(a\.?m\.?|p\.?m\.?|sang|trua|chieu|toi|dem))?(?=$|[\s,.;!?])/g,
       },
       {
         kind: 'vn',
@@ -738,7 +749,7 @@ function parseDueDateAndTime(
       },
       {
         kind: 'ampm',
-        re: /(?:^|[\s,])(?:(?:at|by)\s+)?([1-9]|1[0-2])\s*(am|pm)(?=$|[\s,.;!?])/g,
+        re: /(?:^|[\s,])(?:(?:at|by)\s+)?([1-9]|1[0-2])\s*(a\.?m\.?|p\.?m\.?)(?=$|[\s,.;!?])/g,
       },
     ];
     for (const { kind, re } of timePatterns) {
@@ -768,9 +779,9 @@ function parseDueDateAndTime(
 
         if (kind === 'colon') {
           minute = m[2] ? Number(m[2]) : 0;
-          period = m[3] ?? '';
+          period = (m[3] ?? '').replace(/\./g, '');
         } else if (kind === 'ampm') {
-          period = m[2] ?? '';
+          period = (m[2] ?? '').replace(/\./g, '');
         } else {
           // kind === 'vn': m[2] = 'ruoi' | 'kem N' | 'MM', m[3] = kem N, m[4] = MM, m[5] = period
           const sub = m[2] ?? '';
@@ -1578,7 +1589,9 @@ export function parseVoiceCaptureTranscript(
     };
   }
 
-  const { header, description, checklist } = extractChecklistAndBody(transcript);
+  const { header, description, checklist } = extractChecklistAndBody(transcript, {
+    skipInlineCues: options.forcedTarget === 'note',
+  });
   let working = header || transcript.split('\n')[0] || transcript;
   let suggestedTarget: VoiceCaptureTarget = defaultFallbackTarget;
   let matchedProjectId: string | null = null;
