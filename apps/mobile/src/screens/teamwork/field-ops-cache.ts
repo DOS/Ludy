@@ -63,6 +63,7 @@ export interface CachedFieldOpsWorkOrder {
   latestRoundNo: number;
   latestClaimedAmount: string | null;
   pitReminderRequired: boolean;
+  hasVendorParty: boolean;
   updatedAt: string;
 }
 
@@ -97,6 +98,7 @@ export interface CachedFieldOpsCashAdvance {
   settlementCount: number;
   unbridgedReceiptCount: number;
   unbridgedCashReturnCount: number;
+  hasRecipientParty: boolean;
   canManage: boolean;
   updatedAt: string;
 }
@@ -419,6 +421,7 @@ function sanitizeWorkOrder(raw: unknown): CachedFieldOpsWorkOrder | null {
     latestRoundNo: nonNegInt(item.latestRoundNo),
     latestClaimedAmount: sanitizeNullableDecimal(item.latestClaimedAmount),
     pitReminderRequired: item.pitReminderRequired === true,
+    hasVendorParty: item.hasVendorParty === true,
     updatedAt: isNonEmptyString(item.updatedAt) ? item.updatedAt.trim().slice(0, 40) : '',
   };
 }
@@ -491,6 +494,7 @@ function sanitizeCashAdvance(raw: unknown): CachedFieldOpsCashAdvance | null {
     settlementCount: nonNegInt(item.settlementCount),
     unbridgedReceiptCount: nonNegInt(item.unbridgedReceiptCount),
     unbridgedCashReturnCount: nonNegInt(item.unbridgedCashReturnCount),
+    hasRecipientParty: item.hasRecipientParty === true,
     canManage: item.canManage === true,
     updatedAt: isNonEmptyString(item.updatedAt) ? item.updatedAt.trim().slice(0, 40) : '',
   };
@@ -1077,19 +1081,18 @@ export function bindFieldOpsCacheSessionWipe(
   sessionSource: SessionLifecycleSource,
   cache: Pick<TeamworkFieldOpsCache, 'clear'>,
 ): () => void {
-  const computeScopeKey = (st: SessionState): string | null => {
-    if (st.status !== 'active') return null;
-    const uid = sessionSource.boundUserId() ?? '';
-    return `${st.serverUrl}|${st.orgSlug ?? ''}|${uid}`;
-  };
-
-  let previousActiveScope = computeScopeKey(sessionSource.state());
-  let lastStatus = sessionSource.state().status;
+  const initial = sessionSource.state();
+  let prevServerUrl: string | null = initial.status === 'active' ? initial.serverUrl : null;
+  let prevOrgSlug: string | null = initial.status === 'active' ? initial.orgSlug : null;
+  let prevUserId: string | null = initial.status === 'active' ? sessionSource.boundUserId() : null;
+  let lastStatus = initial.status;
 
   return sessionSource.subscribe(() => {
     const nextState = sessionSource.state();
     if (nextState.status === 'signed-out') {
-      previousActiveScope = null;
+      prevServerUrl = null;
+      prevOrgSlug = null;
+      prevUserId = null;
       if (lastStatus !== 'signed-out') {
         void cache.clear();
       }
@@ -1098,11 +1101,28 @@ export function bindFieldOpsCacheSessionWipe(
     }
 
     if (nextState.status === 'active') {
-      const nextScope = computeScopeKey(nextState);
-      if (previousActiveScope !== null && nextScope !== previousActiveScope) {
+      const nextServerUrl = nextState.serverUrl;
+      const nextOrgSlug = nextState.orgSlug;
+      const nextUserId = sessionSource.boundUserId();
+
+      // Only wipe when a previously known non-null server, orgSlug, or userId changes to a different value.
+      // Initial null -> bound transitions (e.g., silent session.bindUser() before lock -> offline unlock) preserve the cache.
+      const serverChanged = prevServerUrl !== null && nextServerUrl !== prevServerUrl;
+      const orgChanged =
+        prevOrgSlug !== null && nextOrgSlug !== null && nextOrgSlug !== prevOrgSlug;
+      const userChanged =
+        prevUserId !== null && nextUserId !== null && nextUserId !== prevUserId;
+
+      if (serverChanged || orgChanged || userChanged) {
         void cache.clear();
+        prevServerUrl = nextServerUrl;
+        prevOrgSlug = nextOrgSlug;
+        prevUserId = nextUserId;
+      } else {
+        if (nextServerUrl) prevServerUrl = nextServerUrl;
+        if (nextOrgSlug !== null) prevOrgSlug = nextOrgSlug;
+        if (nextUserId !== null) prevUserId = nextUserId;
       }
-      previousActiveScope = nextScope;
     }
     lastStatus = nextState.status;
   });

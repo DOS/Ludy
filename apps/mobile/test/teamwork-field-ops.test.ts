@@ -26,10 +26,13 @@ import {
   computeWorkOrderVatAndGross,
   createCashAdvanceOnServer,
   createFieldOpsActionLock,
+  createFieldOpsIdempotencyRegistry,
+  formatMoneyInputPrefill,
   formatQuantityCompact,
   issueProjectMaterialOnServer,
   loadMaterialFinanceCatalogFromServer,
   loadProjectFieldOpsFromServer,
+  mergePartialFieldOpsSnapshot,
   multiplyQtyByUnitCost,
   normalizeFieldOpsError,
   parseDecimalToScaledBigInt,
@@ -39,6 +42,7 @@ import {
   requestWorkOrderRevisionOnServer,
   returnProjectMaterialOnServer,
   settleCashAdvanceExpenseOnServer,
+  shouldRetainIdempotencyKeyAfterError,
   subtractDecimalStrings,
   sumDecimalMoneyStrings,
   validateAccountCodeInput,
@@ -112,6 +116,7 @@ function makeProjectSnapshot(
         latestRoundNo: 1,
         latestClaimedAmount: '15000000.0000',
         pitReminderRequired: false,
+        hasVendorParty: true,
         updatedAt: '2026-12-20T09:00:00Z',
       },
     ],
@@ -148,6 +153,7 @@ function makeProjectSnapshot(
         settlementCount: 1,
         unbridgedReceiptCount: 1,
         unbridgedCashReturnCount: 0,
+        hasRecipientParty: true,
         canManage: true,
         updatedAt: '2026-12-20T09:00:00Z',
       },
@@ -537,35 +543,116 @@ describe('Pure BigInt decimal-string money & quantity arithmetic (#11749)', () =
     expect(compareDecimalStrings('90.000001', '90', 6)).toBe(1);
     expect(multiplyQtyByUnitCost('2.5', '150000.25')).toBe('375000.625');
     expect(multiplyQtyByUnitCost('0.333333', '100')).toBe('33.3333');
-    expect(computeWorkOrderVatAndGross('15000000', '8%')).toEqual({
+    expect(computeWorkOrderVatAndGross('15000000', '8%', 'VND')).toEqual({
       net: '15000000',
       vat: '1200000',
       gross: '16200000',
     });
-    expect(computeWorkOrderVatAndGross('15000000', 'KCT')).toEqual({
+    // VND rounds VAT to 0 decimals half-up (15,000,005 * 8% = 1,200,000.4 -> 1,200,000)
+    expect(computeWorkOrderVatAndGross('15000005', '8%', 'VND')).toEqual({
+      net: '15000005',
+      vat: '1200000',
+      gross: '16200005',
+    });
+    // USD rounds VAT to 2 decimals half-up (100.15 * 8% = 8.012 -> 8.01)
+    expect(computeWorkOrderVatAndGross('100.15', '8%', 'USD')).toEqual({
+      net: '100.15',
+      vat: '8.01',
+      gross: '108.16',
+    });
+    expect(computeWorkOrderVatAndGross('15000000', 'KCT', 'VND')).toEqual({
       net: '15000000',
       vat: '0',
       gross: '15000000',
     });
+    expect(formatMoneyInputPrefill('5000000.0000', 'VND')).toBe('5000000');
+    expect(formatMoneyInputPrefill('125.5000', 'USD')).toBe('125.5');
     expect(formatQuantityCompact('12.500000')).toBe('12.5');
     expect(formatQuantityCompact('5.000000')).toBe('5');
     expect(parseDecimalToScaledBigInt('not-a-number', 4)).toBeNull();
   });
 
-  it('validates amounts, quantities, exchange rates, dates, and accounting codes strictly', () => {
-    expect(validatePositiveMoneyInput('1500000.25').ok).toBe(true);
-    expect(validatePositiveMoneyInput('0').ok).toBe(false);
-    expect(validatePositiveMoneyInput('-500').ok).toBe(false);
-    expect(validateNonNegativeMoneyInput('0').ok).toBe(true);
+  it('validates Vietnamese VND thousands separators, currency-aware amounts, quantities, exchange rates, dates, and accounting codes strictly', () => {
+    // Vietnamese VND thousands separators are normalized cleanly and never misread as 500 or 1.5
+    expect(validatePositiveMoneyInput('500.000', 'VND')).toEqual({ ok: true, value: '500000' });
+    expect(validatePositiveMoneyInput('1.500', 'VND')).toEqual({ ok: true, value: '1500' });
+    expect(validatePositiveMoneyInput('1.500.000', 'VND')).toEqual({ ok: true, value: '1500000' });
+    expect(validatePositiveMoneyInput('5000000.0000', 'VND')).toEqual({ ok: true, value: '5000000' });
+    expect(validatePositiveMoneyInput('1.5', 'VND').ok).toBe(false);
+    expect(validatePositiveMoneyInput('500.25', 'VND').ok).toBe(false);
+    expect(validateNonNegativeMoneyInput('250.000', 'VND')).toEqual({ ok: true, value: '250000' });
+    expect(validateNonNegativeMoneyInput('0', 'VND')).toEqual({ ok: true, value: '0' });
+
+    // FX currencies accept up to 4 decimal places
+    expect(validatePositiveMoneyInput('1500000.25', 'USD')).toEqual({ ok: true, value: '1500000.25' });
+    expect(validatePositiveMoneyInput('0', 'USD').ok).toBe(false);
+    expect(validatePositiveMoneyInput('-500', 'USD').ok).toBe(false);
     expect(validatePositiveQuantityInput('0.000001').ok).toBe(true);
     expect(validatePositiveQuantityInput('0').ok).toBe(false);
     expect(validateFieldOpsExchangeRate('25400.5').ok).toBe(true);
     expect(validateFieldOpsExchangeRate('0').ok).toBe(false);
     expect(validateLocalDateYmd('2026-12-22').ok).toBe(true);
     expect(validateLocalDateYmd('2026-02-30').ok).toBe(false);
-    expect(validateAccountCodeInput('1111').ok).toBe(true);
-    expect(validateAccountCodeInput('1121.VCB').ok).toBe(true);
+    expect(validateAccountCodeInput('1111')).toEqual({ ok: true, value: '1111' });
+    expect(validateAccountCodeInput('1121.vcb')).toEqual({ ok: true, value: '1121.VCB' });
+    expect(validateAccountCodeInput('1234567890.SUBACCOUNT1234567890').ok).toBe(true);
+    expect(validateAccountCodeInput('1121.bad-tag').ok).toBe(false);
     expect(validateAccountCodeInput('bad code!').ok).toBe(false);
+  });
+
+  it('reuses idempotencyKey across retry after lost response and mints a new key when payload changes', async () => {
+    const crypto = counterCrypto();
+    const registry = createFieldOpsIdempotencyRegistry(crypto);
+    const key1 = registry.getOrCreate('ca:create', '{"amount":"500000"}');
+    const keyRetry = registry.getOrCreate('ca:create', '{"amount":"500000"}');
+    expect(keyRetry).toBe(key1);
+    expect(shouldRetainIdempotencyKeyAfterError('offline')).toBe(true);
+    expect(shouldRetainIdempotencyKeyAfterError('generic')).toBe(true);
+    expect(shouldRetainIdempotencyKeyAfterError('validation')).toBe(false);
+
+    // Lost response retry test through createCashAdvanceOnServer
+    const createMock = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError('Network request failed'))
+      .mockResolvedValueOnce({
+        advance: { ...makeProjectSnapshot().cashAdvances[0]! },
+        marginSummary: {} as never,
+      });
+    const client = makeFakeClient({ cashAdvances: { create: createMock } });
+    const firstAttempt = await createCashAdvanceOnServer({
+      client,
+      crypto,
+      projectId: PROJECT_1_ID,
+      recipientName: 'Nguyen Van An',
+      advanceDate: '2026-12-22',
+      amount: '500.000',
+      currency: 'VND',
+      purpose: 'Site supplies',
+      idempotencyKey: key1,
+    });
+    expect(firstAttempt.ok).toBe(false);
+    if (!firstAttempt.ok) expect(firstAttempt.kind).toBe('offline');
+
+    const secondAttempt = await createCashAdvanceOnServer({
+      client,
+      crypto,
+      projectId: PROJECT_1_ID,
+      recipientName: 'Nguyen Van An',
+      advanceDate: '2026-12-22',
+      amount: '500.000',
+      currency: 'VND',
+      purpose: 'Site supplies',
+      idempotencyKey: registry.getOrCreate('ca:create', '{"amount":"500000"}'),
+    });
+    expect(secondAttempt.ok).toBe(true);
+    expect(createMock).toHaveBeenCalledTimes(2);
+    expect(createMock.mock.calls[0]?.[0]?.idempotencyKey).toBe(key1);
+    expect(createMock.mock.calls[1]?.[0]?.idempotencyKey).toBe(key1);
+    expect(createMock.mock.calls[1]?.[0]?.amount).toBe('500000');
+
+    // Changing payload mints a fresh key to avoid IDEMPOTENCY_MISMATCH
+    const keyChanged = registry.getOrCreate('ca:create', '{"amount":"600000"}');
+    expect(keyChanged).not.toBe(key1);
   });
 });
 
@@ -672,13 +759,13 @@ describe('Encrypted Keychain-chunked Field Ops Cache & Session Wipe (#11749)', (
     expect(store.data.size).toBe(0);
   });
 
-  it('wipes cache automatically on org switch and sign-out via bindFieldOpsCacheSessionWipe', async () => {
+  it('preserves cache across silent bindUser + lock -> offline unlock, and wipes on org switch, user switch, and sign-out', async () => {
     let currentState: SessionState = {
       status: 'active',
       serverUrl: SERVER,
       orgSlug: 'org-a',
     };
-    let currentUserId: string | null = USER_1_ID;
+    let currentUserId: string | null = null;
     const listeners = new Set<() => void>();
     const fakeSession = {
       state: () => currentState,
@@ -690,6 +777,14 @@ describe('Encrypted Keychain-chunked Field Ops Cache & Session Wipe (#11749)', (
     };
     const clearSpy = vi.fn(async () => undefined);
     const unsub = bindFieldOpsCacheSessionWipe(fakeSession, { clear: clearSpy });
+
+    // Silent bindUser followed by lock -> offline unlock MUST NOT falsely wipe offline cache
+    currentUserId = USER_1_ID;
+    currentState = { status: 'locked', serverUrl: SERVER };
+    listeners.forEach((fn) => fn());
+    currentState = { status: 'active', serverUrl: SERVER, orgSlug: 'org-a', readOnly: true };
+    listeners.forEach((fn) => fn());
+    expect(clearSpy).toHaveBeenCalledTimes(0);
 
     // Org switch wipes cache
     currentState = { status: 'active', serverUrl: SERVER, orgSlug: 'org-b' };
@@ -703,6 +798,32 @@ describe('Encrypted Keychain-chunked Field Ops Cache & Session Wipe (#11749)', (
     expect(clearSpy).toHaveBeenCalledTimes(2);
 
     unsub();
+  });
+
+  it('merges partial server loads with previous valid snapshot instead of overwriting failed sections with empty lists', () => {
+    const previous = makeProjectSnapshot();
+    const partialIncoming: CachedProjectFieldOpsSnapshot = {
+      ...previous,
+      savedAt: previous.savedAt + 10_000,
+      cashAdvances: [],
+      cashAdvancesTotal: 0,
+      cashAdvancesSummary: {
+        totalAdvancedAmount: '0',
+        totalSettledExpenseAmount: '0',
+        totalReturnedCashAmount: '0',
+        totalOverspendAmount: '0',
+        openAdvanceAmount: '0',
+        openAdvanceCount: 0,
+        overdueOpenCount: 0,
+      },
+    };
+    const merged = mergePartialFieldOpsSnapshot(previous, partialIncoming, {
+      workOrders: false,
+      cashAdvances: true,
+      materials: false,
+    });
+    expect(merged.cashAdvances).toHaveLength(1);
+    expect(merged.cashAdvancesSummary.totalAdvancedAmount).toBe('5000000.0000');
   });
 });
 

@@ -153,14 +153,67 @@ export type FieldOpsActionOutcome<T> =
   | { ok: true; value: T }
   | { ok: false; kind: FieldOpsErrorKind; code: string | null; message: string | null };
 
+export interface FieldOpsSectionErrors {
+  workOrders: boolean;
+  cashAdvances: boolean;
+  materials: boolean;
+}
+
 export type FieldOpsLoadOutcome =
   | {
       ok: true;
       value: CachedProjectFieldOpsSnapshot;
       partial: boolean;
       partialFailureCount: number;
+      sectionErrors: FieldOpsSectionErrors;
     }
   | { ok: false; kind: TeamworkErrorKind; code: string | null; message: string | null };
+
+export interface FieldOpsIdempotencyRegistry {
+  /**
+   * Returns an existing idempotency key for `(slotKey, payloadFingerprint)` so retries after a lost
+   * response reuse the same key; mints a fresh UUID v4 whenever the payload fingerprint changes.
+   */
+  getOrCreate(slotKey: string, payloadFingerprint: string): string;
+  /** Drops the stored key once the mutation succeeds or is definitively rejected. */
+  clear(slotKey: string): void;
+  /** Drops all pending keys (called on project/org switch). */
+  clearAll(): void;
+}
+
+export function createFieldOpsIdempotencyRegistry(
+  crypto: RandomBytesPort,
+): FieldOpsIdempotencyRegistry {
+  const entries = new Map<string, { fingerprint: string; key: string }>();
+  return {
+    getOrCreate(slotKey: string, payloadFingerprint: string): string {
+      const existing = entries.get(slotKey);
+      if (existing && existing.fingerprint === payloadFingerprint) {
+        return existing.key;
+      }
+      const key = createIdempotencyKey(crypto);
+      entries.set(slotKey, { fingerprint: payloadFingerprint, key });
+      return key;
+    },
+    clear(slotKey: string): void {
+      entries.delete(slotKey);
+    },
+    clearAll(): void {
+      entries.clear();
+    },
+  };
+}
+
+export function shouldRetainIdempotencyKeyAfterError(kind: FieldOpsErrorKind): boolean {
+  return (
+    kind === 'offline' ||
+    kind === 'generic' ||
+    kind === 'mfa' ||
+    kind === 'step-up-cancelled' ||
+    kind === 'step-up-account-mismatch' ||
+    kind === 'step-up-failed'
+  );
+}
 
 export interface FieldOpsActionLock {
   isBusy(key: string): boolean;
@@ -201,12 +254,17 @@ export function createFieldOpsActionLock(): FieldOpsActionLock {
 const DECIMAL_SIGNED_RE = /^([+-])?(\d+)(?:\.(\d+))?$/;
 const POSITIVE_MONEY_4_RE =
   /^(?:0\.(?:[1-9]\d{0,3}|0[1-9]\d{0,2}|00[1-9]\d?|000[1-9])|[1-9]\d{0,13}(?:\.\d{1,4})?)$/;
+const POSITIVE_WORK_ORDER_MONEY_4_RE =
+  /^(?:0\.(?:[1-9]\d{0,3}|0[1-9]\d{0,2}|00[1-9]\d?|000[1-9])|[1-9]\d{0,11}(?:\.\d{1,4})?)$/;
 const NON_NEGATIVE_MONEY_4_RE = /^(?:0|[1-9]\d{0,13})(?:\.\d{1,4})?$/;
+const VND_DOT_GROUPED_RE = /^[1-9]\d{0,2}(?:\.\d{3})+$/;
+const VND_COMMA_GROUPED_RE = /^[1-9]\d{0,2}(?:,\d{3})+$/;
+const VND_INT_ZERO_FRAC_RE = /^(\d{1,14})(?:\.0{1,4})?$/;
 const POSITIVE_QTY_6_RE =
   /^(?:0\.(?:[1-9]\d{0,5}|0[1-9]\d{0,4}|00[1-9]\d{0,3}|000[1-9]\d{0,2}|0000[1-9]\d?|00000[1-9])|[1-9]\d{0,13}(?:\.\d{1,6})?)$/;
 const POSITIVE_FX_RATE_6_RE =
   /^(?:0\.(?:[1-9]\d{0,5}|0[1-9]\d{0,4}|00[1-9]\d{0,3}|000[1-9]\d{0,2}|0000[1-9]\d?|00000[1-9])|[1-9]\d{0,9}(?:\.\d{1,6})?)$/;
-const ACCOUNT_CODE_RE = /^[0-9]{3,8}(?:\.[A-Za-z0-9_-]{1,12})?$/;
+const ACCOUNT_CODE_RE = /^[0-9]{3,10}(?:\.[A-Z0-9]{1,20})?$/;
 const YMD_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 function pow10BigInt(digits: number): bigint {
@@ -310,22 +368,57 @@ export function multiplyQtyByUnitCost(quantityRaw: string, unitCostRaw: string):
 
 /**
  * Exact BigInt VAT and gross total preview for subcontractor work order acceptance.
+ * Mirrors server currency rounding: 0 decimals for VND, 2 decimals for FX VAT.
  */
 export function computeWorkOrderVatAndGross(
   netRaw: string,
   vatRate: CachedWorkOrderVatRate,
+  currency: CachedFieldOpsCurrency = 'VND',
 ): { net: string; vat: string; gross: string } | null {
-  const netScaled = parseDecimalToScaledBigInt(netRaw, 4);
+  const normalized = normalizeMoneyInputForCurrency(netRaw, currency, false);
+  const netScaled = normalized ? parseDecimalToScaledBigInt(normalized, 4) : null;
   if (netScaled === null || netScaled <= 0n) return null;
   const ratePct =
     vatRate === '10%' ? 10n : vatRate === '8%' ? 8n : vatRate === '5%' ? 5n : 0n;
-  const vatScaled = (netScaled * ratePct + 50n) / 100n;
-  const grossScaled = netScaled + vatScaled;
+
+  if (currency === 'VND') {
+    // Round net and VAT to integer VND (scale 10^4 step = 10_000n) half-up.
+    const roundedNet = ((netScaled + 5_000n) / 10_000n) * 10_000n;
+    const rawVat = (roundedNet * ratePct + 50n) / 100n;
+    const roundedVat = ((rawVat + 5_000n) / 10_000n) * 10_000n;
+    return {
+      net: formatScaledBigInt(roundedNet, 4),
+      vat: formatScaledBigInt(roundedVat, 4),
+      gross: formatScaledBigInt(roundedNet + roundedVat, 4),
+    };
+  }
+
+  // Foreign currency (USD / EUR): round VAT half-up to 2 decimals (scale 10^4 step = 100n).
+  const rawVat = (netScaled * ratePct + 50n) / 100n;
+  const roundedVat = ((rawVat + 50n) / 100n) * 100n;
   return {
     net: formatScaledBigInt(netScaled, 4),
-    vat: formatScaledBigInt(vatScaled, 4),
-    gross: formatScaledBigInt(grossScaled, 4),
+    vat: formatScaledBigInt(roundedVat, 4),
+    gross: formatScaledBigInt(netScaled + roundedVat, 4),
   };
+}
+
+/**
+ * Formats a server decimal string for clean editable TextInput prefill
+ * (e.g., VND '5000000.0000' -> '5000000', FX '125.5000' -> '125.5').
+ */
+export function formatMoneyInputPrefill(
+  raw: string | null | undefined,
+  currency: CachedFieldOpsCurrency = 'VND',
+): string {
+  if (!raw) return '';
+  const parsed = parseDecimalToScaledBigInt(raw, 4);
+  if (parsed === null) return raw.trim();
+  if (currency === 'VND') {
+    const rounded = ((parsed + 5_000n) / 10_000n) * 10_000n;
+    return formatScaledBigInt(rounded, 4);
+  }
+  return formatScaledBigInt(parsed, 4);
 }
 
 /**
@@ -375,20 +468,64 @@ export function validateOptionalText(
   return { ok: true, value: trimmed };
 }
 
+function normalizeMoneyInputForCurrency(
+  raw: string,
+  currency: CachedFieldOpsCurrency | undefined,
+  allowZero: boolean,
+  maxIntDigits: 12 | 14 = 14,
+): string | null {
+  const cleaned = raw.trim().replace(/\s+/g, '');
+  if (!cleaned) return null;
+
+  if (currency === 'VND') {
+    let digits: string | null = null;
+    if (VND_DOT_GROUPED_RE.test(cleaned)) {
+      digits = cleaned.replace(/\./g, '');
+    } else if (VND_COMMA_GROUPED_RE.test(cleaned)) {
+      digits = cleaned.replace(/,/g, '');
+    } else {
+      const m = VND_INT_ZERO_FRAC_RE.exec(cleaned);
+      if (m?.[1]) {
+        digits = m[1].replace(/^0+(?=\d)/, '');
+      }
+    }
+    if (!digits) return null;
+    if (digits.length > maxIntDigits) return null;
+    if (!allowZero && digits === '0') return null;
+    return digits;
+  }
+
+  const re = allowZero
+    ? NON_NEGATIVE_MONEY_4_RE
+    : maxIntDigits === 12
+      ? POSITIVE_WORK_ORDER_MONEY_4_RE
+      : POSITIVE_MONEY_4_RE;
+  if (!re.test(cleaned)) return null;
+  return cleaned;
+}
+
 export function validatePositiveMoneyInput(
   raw: string,
+  currency?: CachedFieldOpsCurrency,
+  options?: { maxIntDigits?: 12 | 14 },
 ): { ok: true; value: string } | { ok: false; reason: 'invalid' } {
-  const cleaned = raw.trim().replace(/\s+/g, '');
-  if (!POSITIVE_MONEY_4_RE.test(cleaned)) return { ok: false, reason: 'invalid' };
-  return { ok: true, value: cleaned };
+  const normalized = normalizeMoneyInputForCurrency(
+    raw,
+    currency,
+    false,
+    options?.maxIntDigits ?? 14,
+  );
+  if (!normalized) return { ok: false, reason: 'invalid' };
+  return { ok: true, value: normalized };
 }
 
 export function validateNonNegativeMoneyInput(
   raw: string,
+  currency?: CachedFieldOpsCurrency,
 ): { ok: true; value: string } | { ok: false; reason: 'invalid' } {
-  const cleaned = raw.trim().replace(/\s+/g, '');
-  if (!NON_NEGATIVE_MONEY_4_RE.test(cleaned)) return { ok: false, reason: 'invalid' };
-  return { ok: true, value: cleaned };
+  const normalized = normalizeMoneyInputForCurrency(raw, currency, true, 14);
+  if (!normalized) return { ok: false, reason: 'invalid' };
+  return { ok: true, value: normalized };
 }
 
 export function validatePositiveQuantityInput(
@@ -410,9 +547,9 @@ export function validateFieldOpsExchangeRate(
 export function validateAccountCodeInput(
   raw: string,
 ): { ok: true; value: string } | { ok: false; reason: 'invalid' } {
-  const trimmed = raw.trim();
-  if (!ACCOUNT_CODE_RE.test(trimmed)) return { ok: false, reason: 'invalid' };
-  return { ok: true, value: trimmed };
+  const normalized = raw.trim().toUpperCase();
+  if (!ACCOUNT_CODE_RE.test(normalized)) return { ok: false, reason: 'invalid' };
+  return { ok: true, value: normalized };
 }
 
 export function validateLocalDateYmd(
@@ -759,6 +896,7 @@ export async function loadProjectFieldOpsFromServer(input: {
       latestRoundNo: item.latestRoundNo,
       latestClaimedAmount: item.latestClaimedAmount,
       pitReminderRequired: item.pitReminderRequired,
+      hasVendorParty: item.vendorPartyId !== null,
       updatedAt: item.updatedAt,
     }));
 
@@ -788,6 +926,7 @@ export async function loadProjectFieldOpsFromServer(input: {
         settlementCount: item.settlementCount,
         unbridgedReceiptCount: item.unbridgedReceiptCount,
         unbridgedCashReturnCount: item.unbridgedCashReturnCount,
+        hasRecipientParty: item.recipientPartyId !== null,
         canManage: item.canManage,
         updatedAt: item.updatedAt,
       };
@@ -878,6 +1017,52 @@ export async function loadProjectFieldOpsFromServer(input: {
     value: snapshot,
     partial: failures.length > 0,
     partialFailureCount: failures.length,
+    sectionErrors: {
+      workOrders: woRes.status === 'rejected',
+      cashAdvances: caRes.status === 'rejected',
+      materials: matRes.status === 'rejected',
+    },
+  };
+}
+
+/**
+ * Merges a partial server snapshot with an existing cached/in-memory snapshot so failed sections
+ * retain their previously valid items and summaries instead of being overwritten with empty lists.
+ */
+export function mergePartialFieldOpsSnapshot(
+  previous: CachedProjectFieldOpsSnapshot | null,
+  incoming: CachedProjectFieldOpsSnapshot,
+  sectionErrors: FieldOpsSectionErrors,
+): CachedProjectFieldOpsSnapshot {
+  if (!previous || previous.projectId !== incoming.projectId) return incoming;
+  return {
+    ...incoming,
+    workOrders: sectionErrors.workOrders ? previous.workOrders : incoming.workOrders,
+    workOrdersTotal: sectionErrors.workOrders ? previous.workOrdersTotal : incoming.workOrdersTotal,
+    workOrdersSummary: sectionErrors.workOrders
+      ? previous.workOrdersSummary
+      : incoming.workOrdersSummary,
+    workOrdersTruncated: sectionErrors.workOrders
+      ? previous.workOrdersTruncated
+      : incoming.workOrdersTruncated,
+    cashAdvances: sectionErrors.cashAdvances ? previous.cashAdvances : incoming.cashAdvances,
+    cashAdvancesTotal: sectionErrors.cashAdvances
+      ? previous.cashAdvancesTotal
+      : incoming.cashAdvancesTotal,
+    cashAdvancesSummary: sectionErrors.cashAdvances
+      ? previous.cashAdvancesSummary
+      : incoming.cashAdvancesSummary,
+    cashAdvancesTruncated: sectionErrors.cashAdvances
+      ? previous.cashAdvancesTruncated
+      : incoming.cashAdvancesTruncated,
+    materials: sectionErrors.materials ? previous.materials : incoming.materials,
+    materialsTotal: sectionErrors.materials ? previous.materialsTotal : incoming.materialsTotal,
+    materialsSummary: sectionErrors.materials
+      ? previous.materialsSummary
+      : incoming.materialsSummary,
+    materialsTruncated: sectionErrors.materials
+      ? previous.materialsTruncated
+      : incoming.materialsTruncated,
   };
 }
 
@@ -937,6 +1122,7 @@ export async function acceptWorkOrderOnServer(input: {
   crypto: RandomBytesPort;
   projectId: string;
   workOrderId: string;
+  currency?: CachedFieldOpsCurrency;
   acceptedAmount?: string;
   vatRate?: CachedWorkOrderVatRate;
   deductibleVat?: boolean;
@@ -944,6 +1130,7 @@ export async function acceptWorkOrderOnServer(input: {
   billable?: boolean;
   decisionNote?: string;
   createFinancePayableProposal: boolean;
+  createVendorPartyIfMissing?: boolean;
   stepUpPrompt: string;
   isOffline?: boolean;
   idempotencyKey?: string;
@@ -954,7 +1141,9 @@ export async function acceptWorkOrderOnServer(input: {
   }
   let validAmount: string | undefined;
   if (input.acceptedAmount !== undefined && input.acceptedAmount.trim().length > 0) {
-    const check = validatePositiveMoneyInput(input.acceptedAmount);
+    const check = validatePositiveMoneyInput(input.acceptedAmount, input.currency, {
+      maxIntDigits: 12,
+    });
     if (!check.ok) {
       return { ok: false, kind: 'validation', code: 'INVALID_AMOUNT', message: null };
     }
@@ -985,7 +1174,7 @@ export async function acceptWorkOrderOnServer(input: {
       billable: input.billable === true,
       ...(noteCheck.value !== undefined ? { decisionNote: noteCheck.value } : {}),
       createFinancePayableProposal: input.createFinancePayableProposal,
-      createVendorPartyIfMissing: false,
+      createVendorPartyIfMissing: input.createVendorPartyIfMissing === true,
       idempotencyKey,
     });
 
@@ -1095,7 +1284,7 @@ export async function createCashAdvanceOnServer(input: {
   if (!purposeCheck.ok) {
     return { ok: false, kind: 'validation', code: 'INVALID_PURPOSE', message: null };
   }
-  const amountCheck = validatePositiveMoneyInput(input.amount);
+  const amountCheck = validatePositiveMoneyInput(input.amount, input.currency ?? 'VND');
   if (!amountCheck.ok) {
     return { ok: false, kind: 'validation', code: 'INVALID_AMOUNT', message: null };
   }
@@ -1140,6 +1329,7 @@ export async function settleCashAdvanceExpenseOnServer(input: {
   crypto: RandomBytesPort;
   projectId: string;
   advanceId: string;
+  currency?: CachedFieldOpsCurrency;
   category: FieldOpsExpenseCategory;
   title: string;
   vendorName?: string;
@@ -1166,7 +1356,7 @@ export async function settleCashAdvanceExpenseOnServer(input: {
   if (!dateCheck.ok) {
     return { ok: false, kind: 'validation', code: 'INVALID_DATE', message: null };
   }
-  const amountCheck = validatePositiveMoneyInput(input.amount);
+  const amountCheck = validatePositiveMoneyInput(input.amount, input.currency ?? 'VND');
   if (!amountCheck.ok) {
     return { ok: false, kind: 'validation', code: 'INVALID_AMOUNT', message: null };
   }
@@ -1200,6 +1390,7 @@ export async function recordCashAdvanceReturnOnServer(input: {
   crypto: RandomBytesPort;
   projectId: string;
   advanceId: string;
+  currency?: CachedFieldOpsCurrency;
   returnedOn: string;
   amount: string;
   note?: string;
@@ -1214,7 +1405,7 @@ export async function recordCashAdvanceReturnOnServer(input: {
   if (!dateCheck.ok) {
     return { ok: false, kind: 'validation', code: 'INVALID_DATE', message: null };
   }
-  const amountCheck = validatePositiveMoneyInput(input.amount);
+  const amountCheck = validatePositiveMoneyInput(input.amount, input.currency ?? 'VND');
   if (!amountCheck.ok) {
     return { ok: false, kind: 'validation', code: 'INVALID_AMOUNT', message: null };
   }
@@ -1420,7 +1611,7 @@ export async function issueProjectMaterialOnServer(input: {
   if (!unitCheck.ok) {
     return { ok: false, kind: 'validation', code: 'INVALID_UNIT', message: null };
   }
-  const costCheck = validateNonNegativeMoneyInput(input.unitCost ?? '');
+  const costCheck = validateNonNegativeMoneyInput(input.unitCost ?? '', input.currency ?? 'VND');
   if (!costCheck.ok) {
     return { ok: false, kind: 'validation', code: 'INVALID_UNIT_COST', message: null };
   }

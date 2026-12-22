@@ -17,8 +17,8 @@ import {
   View,
 } from 'react-native';
 import type { StepUpGate } from '../../auth/step-up.ts';
-import { t, teamworkFieldOpsCache, stepUp as runtimeStepUp } from '../../runtime.ts';
 import { deviceCrypto } from '../../platform/crypto.ts';
+import { stepUp as runtimeStepUp, t, teamworkFieldOpsCache } from '../../runtime.ts';
 import {
   Badge,
   Banner,
@@ -50,7 +50,6 @@ import type {
   TeamworkFieldOpsCache,
 } from './field-ops-cache.ts';
 import {
-  FIELD_OPS_CURRENCIES,
   FIELD_OPS_EXPENSE_CATEGORIES,
   MAX_ADVANCE_PURPOSE_LEN,
   MAX_EXPENSE_NOTE_LEN,
@@ -71,6 +70,8 @@ import {
   computeWorkOrderVatAndGross,
   createCashAdvanceOnServer,
   createFieldOpsActionLock,
+  createFieldOpsIdempotencyRegistry,
+  formatMoneyInputPrefill,
   formatQuantityCompact,
   issueProjectMaterialOnServer,
   loadMaterialFinanceCatalogFromServer,
@@ -79,6 +80,7 @@ import {
   materialSourceLabelKey,
   materialStatusLabelKey,
   materialStatusTone,
+  mergePartialFieldOpsSnapshot,
   multiplyQtyByUnitCost,
   proposeFinanceCashAdvanceOnServer,
   proposeFinanceCashAdvanceSettlementOnServer,
@@ -86,6 +88,8 @@ import {
   requestWorkOrderRevisionOnServer,
   returnProjectMaterialOnServer,
   settleCashAdvanceExpenseOnServer,
+  shouldRetainIdempotencyKeyAfterError,
+  validatePositiveMoneyInput,
   workOrderPayableLabelKey,
   workOrderStatusLabelKey,
   workOrderStatusTone,
@@ -96,6 +100,7 @@ import {
   type FieldOpsTab,
   type MaterialFinanceCatalogApiResult,
   type MaterialReturnKind,
+  type WorkOrderAcceptApiResult,
   type WorkOrderAuditSubmissionApiResult,
   type WorkOrderGetApiResult,
 } from './field-ops-model.ts';
@@ -159,6 +164,23 @@ function mapValidationCodeToText(code: string | null): string {
   }
 }
 
+function formatFallbackReasonLabel(
+  reason: NonNullable<WorkOrderAcceptApiResult['financeFallbackReason']>,
+): string {
+  switch (reason) {
+    case 'missing_vendor_party':
+      return t('teamwork.fieldOps.wo.fallbackReason.missingVendorParty');
+    case 'non_vnd_currency':
+      return t('teamwork.fieldOps.wo.fallbackReason.nonVndCurrency');
+    case 'finance_inactive':
+      return t('teamwork.fieldOps.wo.fallbackReason.financeInactive');
+    case 'books_unsupported':
+      return t('teamwork.fieldOps.wo.fallbackReason.booksUnsupported');
+    default:
+      return t('teamwork.fieldOps.wo.fallbackReason.other');
+  }
+}
+
 export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
   const {
     client,
@@ -169,7 +191,6 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
     projectId,
     projectName,
     canManageFallback,
-    canWriteFallback,
     locale,
     todayIso,
     isOfflineOrReadOnly,
@@ -208,6 +229,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
   const [woAcceptAmount, setWoAcceptAmount] = useState('');
   const [woAcceptVat, setWoAcceptVat] = useState<CachedWorkOrderVatRate>('KCT');
   const [woAcceptCreatePayable, setWoAcceptCreatePayable] = useState(true);
+  const [woCreateVendorIfMissing, setWoCreateVendorIfMissing] = useState(true);
   const [woAcceptBillable, setWoAcceptBillable] = useState(false);
   const [woDecisionNote, setWoDecisionNote] = useState('');
 
@@ -215,7 +237,6 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
   const [newCaOpen, setNewCaOpen] = useState(false);
   const [caRecipient, setCaRecipient] = useState('');
   const [caAmount, setCaAmount] = useState('');
-  const [caCurrency, setCaCurrency] = useState<CachedFieldOpsCurrency>('VND');
   const [caDate, setCaDate] = useState(todayIso);
   const [caDueDate, setCaDueDate] = useState('');
   const [caPurpose, setCaPurpose] = useState('');
@@ -259,9 +280,27 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
   const [matReturnNote, setMatReturnNote] = useState('');
   const [matSyncStock, setMatSyncStock] = useState(true);
 
+  // Refs keep callbacks and latest state stable so parent re-renders never reset drafts or trigger refetch loops.
+  const onKernelErrorRef = useRef(onKernelError);
+  onKernelErrorRef.current = onKernelError;
+  const isScopeStillActiveRef = useRef(isScopeStillActive);
+  isScopeStillActiveRef.current = isScopeStillActive;
+  const isOfflineRef = useRef(isOfflineOrReadOnly);
+  isOfflineRef.current = isOfflineOrReadOnly;
+  const activeProjectIdRef = useRef(projectId);
+  activeProjectIdRef.current = projectId;
+  const snapshotRef = useRef<CachedProjectFieldOpsSnapshot | null>(snapshot);
+  snapshotRef.current = snapshot;
+
   const lockRef = useRef(createFieldOpsActionLock());
+  const idempotencyRef = useRef(createFieldOpsIdempotencyRegistry(crypto));
   const loadSeqRef = useRef(0);
+  const woDetailSeqRef = useRef(0);
+  const woAuditSeqRef = useRef(0);
+  const catalogSeqRef = useRef(0);
   const mountedRef = useRef(true);
+  const prevRefreshTokenRef = useRef(refreshToken);
+  const prevOfflineRef = useRef(isOfflineOrReadOnly);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -270,24 +309,37 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
     };
   }, []);
 
-  const canStillApply = useCallback((): boolean => {
+  const canStillApply = useCallback((expectedProjectId?: string): boolean => {
     if (!mountedRef.current) return false;
-    if (isScopeStillActive && !isScopeStillActive()) return false;
+    if (expectedProjectId && activeProjectIdRef.current !== expectedProjectId) return false;
+    const scopeCheck = isScopeStillActiveRef.current;
+    if (scopeCheck && !scopeCheck()) return false;
     return true;
-  }, [isScopeStillActive]);
+  }, []);
 
   const syncBusySet = useCallback(() => {
     setBusyKeys(lockRef.current.lockedKeys());
   }, []);
 
-  const canManage = snapshot ? snapshot.canManage || canManageFallback : canManageFallback;
-  const canWrite = snapshot ? snapshot.canWrite || canWriteFallback || canManage : canWriteFallback;
+  const dispatchKernelError = useCallback((err: unknown) => {
+    onKernelErrorRef.current?.(err);
+  }, []);
+
+  // Respect live server permissions once loaded; use fallback only before first load completes.
+  const canManage = snapshot ? snapshot.canManage : canManageFallback;
   const financeEnabled = snapshot?.financeEnabled ?? false;
   const canDirectStockWrite = snapshot?.canDirectStockWrite ?? false;
   const projectCurrency: CachedFieldOpsCurrency = snapshot?.projectCurrency ?? 'VND';
 
+  useEffect(() => {
+    if (!canDirectStockWrite && matSourceKind === 'finance_stock') {
+      setMatSourceKind('manual');
+    }
+  }, [canDirectStockWrite, matSourceKind]);
+
   const loadData = useCallback(
     async (opts?: { isRefresh?: boolean; preserveFeedback?: boolean }) => {
+      const targetProjectId = projectId;
       const seq = (loadSeqRef.current += 1);
       if (opts?.isRefresh) {
         setRefreshing(true);
@@ -302,21 +354,21 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       setPartialWarning(false);
 
       // 1. Hydrate scoped read-only cache first for immediate offline resilience.
+      let cachedProj: CachedProjectFieldOpsSnapshot | null = null;
       if (userId) {
-        let cachedProj: CachedProjectFieldOpsSnapshot | null = null;
         if (orgId) {
-          cachedProj = await cache.loadProject({ serverUrl, orgId, userId }, projectId);
+          cachedProj = await cache.loadProject({ serverUrl, orgId, userId }, targetProjectId);
         } else {
           const allCached = await cache.loadByVerifiedSlug(serverUrl, orgSlug, userId);
-          cachedProj = allCached?.projects.find((p) => p.projectId === projectId) ?? null;
+          cachedProj = allCached?.projects.find((p) => p.projectId === targetProjectId) ?? null;
         }
-        if (canStillApply() && loadSeqRef.current === seq && cachedProj) {
+        if (canStillApply(targetProjectId) && loadSeqRef.current === seq && cachedProj) {
           setSnapshot((prev) => prev ?? cachedProj);
         }
       }
 
-      if (isOfflineOrReadOnly) {
-        if (canStillApply() && loadSeqRef.current === seq) {
+      if (isOfflineRef.current) {
+        if (canStillApply(targetProjectId) && loadSeqRef.current === seq) {
           setLoading(false);
           setRefreshing(false);
         }
@@ -327,13 +379,13 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       const startEpoch = cache.epoch();
       const res = await loadProjectFieldOpsFromServer({
         client,
-        projectId,
+        projectId: targetProjectId,
         projectName,
         savedAt: Date.now(),
-        onKernelError,
+        onKernelError: dispatchKernelError,
       });
 
-      if (!canStillApply() || loadSeqRef.current !== seq) return;
+      if (!canStillApply(targetProjectId) || loadSeqRef.current !== seq) return;
 
       if (!res.ok) {
         if (res.kind === 'mfa') {
@@ -353,17 +405,22 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
         return;
       }
 
-      setSnapshot(res.value);
+      const baseline = snapshotRef.current ?? cachedProj;
+      const mergedSnapshot = res.partial
+        ? mergePartialFieldOpsSnapshot(baseline, res.value, res.sectionErrors)
+        : res.value;
+      setSnapshot(mergedSnapshot);
       setPartialWarning(res.partial);
-      setCaCurrency(res.value.projectCurrency);
-      if (orgId && userId) {
+
+      // Never overwrite the encrypted Keychain snapshot with partial/failed empty sections.
+      if (!res.partial && orgId && userId) {
         await cache.saveProject(
           { serverUrl, orgId, orgSlug, userId },
-          res.value,
+          mergedSnapshot,
           { expectedEpoch: startEpoch },
         );
       }
-      if (canStillApply() && loadSeqRef.current === seq) {
+      if (canStillApply(targetProjectId) && loadSeqRef.current === seq) {
         setLoading(false);
         setRefreshing(false);
       }
@@ -372,8 +429,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       cache,
       canStillApply,
       client,
-      isOfflineOrReadOnly,
-      onKernelError,
+      dispatchKernelError,
       orgId,
       orgSlug,
       projectId,
@@ -383,17 +439,71 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
     ],
   );
 
+  // Scope/project change effect: reset all project-bound state, drafts, and sequence fences cleanly.
   useEffect(() => {
+    woDetailSeqRef.current += 1;
+    woAuditSeqRef.current += 1;
+    catalogSeqRef.current += 1;
+    idempotencyRef.current.clearAll();
     setSnapshot(null);
     setExpandedWoId(null);
     setWoDetailById({});
+    setLoadingWoDetailId(null);
     setWoAuditById({});
+    setWoAcceptAmount('');
+    setWoAcceptVat('KCT');
+    setWoAcceptCreatePayable(true);
+    setWoCreateVendorIfMissing(true);
+    setWoAcceptBillable(false);
+    setWoDecisionNote('');
+    setNewCaOpen(false);
+    setCaRecipient('');
+    setCaAmount('');
+    setCaDate(todayIso);
+    setCaDueDate('');
+    setCaPurpose('');
+    setCaNote('');
     setExpandedCaId(null);
-    setExpandedMatId(null);
+    setSettleTitle('');
+    setSettleVendor('');
+    setSettleAmount('');
+    setSettleNote('');
+    setSettleBillable(false);
+    setReturnAmount('');
+    setReturnNote('');
+    setCaFxRate('');
+    setNewMatOpen(false);
+    setMatSourceKind('manual');
+    setMatName('');
+    setMatCode('');
+    setMatUnit('');
+    setMatQty('');
+    setMatUnitCost('');
+    setMatDate(todayIso);
+    setMatNote('');
+    setMatFxRate('');
+    setCatalogSearch('');
     setCatalog(null);
+    setCatalogLoading(false);
     setSelectedStockItemId(null);
+    setSelectedWarehouseId(null);
+    setExpandedMatId(null);
+    setMatReturnQty('');
+    setMatReturnNote('');
     void loadData({ isRefresh: false });
-  }, [projectId, serverUrl, orgId, userId, refreshToken, loadData]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId, serverUrl, orgId, userId]);
+
+  // Non-destructive refresh effect for MFA verification or offline -> online reconnect.
+  useEffect(() => {
+    const tokenBumped = refreshToken !== prevRefreshTokenRef.current;
+    const reconnected = prevOfflineRef.current && !isOfflineOrReadOnly;
+    prevRefreshTokenRef.current = refreshToken;
+    prevOfflineRef.current = isOfflineOrReadOnly;
+    if (tokenBumped || reconnected) {
+      void loadData({ isRefresh: true, preserveFeedback: true });
+    }
+  }, [refreshToken, isOfflineOrReadOnly, loadData]);
 
   function handleActionFailure<T>(
     outcome: Extract<FieldOpsActionOutcome<T>, { ok: false }>,
@@ -428,7 +538,10 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       return;
     }
     if (outcome.kind === 'conflict') {
-      setFeedback({ tone: 'warn', text: t('teamwork.fieldOps.conflictFeedback') });
+      setFeedback({
+        tone: 'warn',
+        text: outcome.message?.trim() || t('teamwork.fieldOps.conflictFeedback'),
+      });
       void loadData({ isRefresh: true, preserveFeedback: true });
       return;
     }
@@ -453,28 +566,39 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
     }
   }
 
+  function finalizeIdempotency<T>(slotKey: string, outcome: FieldOpsActionOutcome<T>): void {
+    if (outcome.ok || !shouldRetainIdempotencyKeyAfterError(outcome.kind)) {
+      idempotencyRef.current.clear(slotKey);
+    }
+  }
+
   async function handleInspectWorkOrder(wo: CachedFieldOpsWorkOrder) {
     if (expandedWoId === wo.id) {
       setExpandedWoId(null);
       return;
     }
     setExpandedWoId(wo.id);
-    setWoAcceptAmount(wo.latestClaimedAmount ?? wo.agreedAmount);
+    setWoAcceptAmount(
+      formatMoneyInputPrefill(wo.latestClaimedAmount ?? wo.agreedAmount, wo.currency),
+    );
     setWoAcceptVat(wo.vatRate);
     setWoAcceptCreatePayable(financeEnabled && wo.currency === 'VND');
+    setWoCreateVendorIfMissing(!wo.hasVendorParty);
     setWoAcceptBillable(false);
     setWoDecisionNote('');
 
     if (isOfflineOrReadOnly) return;
+    const targetProjectId = projectId;
+    const seq = (woDetailSeqRef.current += 1);
     setLoadingWoDetailId(wo.id);
     const res = await loadWorkOrderDetailFromServer({
       client,
-      projectId,
+      projectId: targetProjectId,
       workOrderId: wo.id,
       isOffline: isOfflineOrReadOnly,
-      onKernelError,
+      onKernelError: dispatchKernelError,
     });
-    if (!canStillApply()) return;
+    if (!canStillApply(targetProjectId) || woDetailSeqRef.current !== seq) return;
     setLoadingWoDetailId((cur) => (cur === wo.id ? null : cur));
     if (res.ok) {
       setWoDetailById((prev) => ({ ...prev, [wo.id]: res.value.workOrder }));
@@ -488,17 +612,19 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       setFeedback({ tone: 'warn', text: t('teamwork.fieldOps.offlineWriteBlocked') });
       return;
     }
+    const targetProjectId = projectId;
+    const seq = (woAuditSeqRef.current += 1);
     const actionKey = `wo:audit:${wo.id}`;
     await withSingleFlight(actionKey, async () => {
       const res = await auditWorkOrderSubmissionOnServer({
         client,
-        projectId,
+        projectId: targetProjectId,
         workOrderId: wo.id,
         locale,
         isOffline: isOfflineOrReadOnly,
-        onKernelError,
+        onKernelError: dispatchKernelError,
       });
-      if (!canStillApply()) return;
+      if (!canStillApply(targetProjectId) || woAuditSeqRef.current !== seq) return;
       if (!res.ok) {
         handleActionFailure(res);
         return;
@@ -512,9 +638,19 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       setFeedback({ tone: 'warn', text: t('teamwork.fieldOps.offlineWriteBlocked') });
       return;
     }
-    const effectiveNet = woAcceptAmount.trim() || wo.latestClaimedAmount || wo.agreedAmount;
-    const preview = computeWorkOrderVatAndGross(effectiveNet, woAcceptVat);
+    const rawNet =
+      woAcceptAmount.trim() ||
+      formatMoneyInputPrefill(wo.latestClaimedAmount ?? wo.agreedAmount, wo.currency);
+    const amountCheck = validatePositiveMoneyInput(rawNet, wo.currency, { maxIntDigits: 12 });
+    if (!amountCheck.ok) {
+      setFeedback({ tone: 'warn', text: t('teamwork.fieldOps.validation.invalidAmount') });
+      return;
+    }
+    const effectiveNet = amountCheck.value;
+    const preview = computeWorkOrderVatAndGross(effectiveNet, woAcceptVat, wo.currency);
     const displayAmount = formatMoney(preview?.gross ?? effectiveNet, wo.currency, locale);
+    const requestPayable = financeEnabled && woAcceptCreatePayable;
+    const createVendor = requestPayable && !wo.hasVendorParty && woCreateVendorIfMissing;
 
     Alert.alert(
       t('teamwork.fieldOps.wo.acceptConfirmTitle'),
@@ -524,35 +660,64 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
         {
           text: t('teamwork.fieldOps.wo.acceptConfirmAction'),
           onPress: () => {
-            void withSingleFlight(`wo:accept:${wo.id}`, async () => {
+            const targetProjectId = projectId;
+            const slotKey = `wo:accept:${wo.id}`;
+            const fingerprint = JSON.stringify({
+              projectId: targetProjectId,
+              workOrderId: wo.id,
+              effectiveNet,
+              vat: woAcceptVat,
+              billable: woAcceptBillable,
+              note: woDecisionNote.trim(),
+              requestPayable,
+              createVendor,
+            });
+            const idempotencyKey = idempotencyRef.current.getOrCreate(slotKey, fingerprint);
+            void withSingleFlight(slotKey, async () => {
               const res = await acceptWorkOrderOnServer({
                 client,
                 stepUp,
                 crypto,
-                projectId,
+                projectId: targetProjectId,
                 workOrderId: wo.id,
+                currency: wo.currency,
                 acceptedAmount: effectiveNet,
                 vatRate: woAcceptVat,
                 incurredOn: todayIso,
                 billable: woAcceptBillable,
                 decisionNote: woDecisionNote,
-                createFinancePayableProposal: financeEnabled && woAcceptCreatePayable,
+                createFinancePayableProposal: requestPayable,
+                createVendorPartyIfMissing: createVendor,
                 stepUpPrompt: t('teamwork.fieldOps.wo.acceptStepUpPrompt', { title: wo.title }),
                 isOffline: isOfflineOrReadOnly,
-                onKernelError,
+                idempotencyKey,
+                onKernelError: dispatchKernelError,
               });
-              if (!canStillApply()) return;
+              finalizeIdempotency(slotKey, res);
+              if (!canStillApply(targetProjectId)) return;
               if (!res.ok) {
                 handleActionFailure(res);
                 return;
               }
-              setFeedback({
-                tone: 'info',
-                text: t('teamwork.fieldOps.wo.acceptedFeedback', {
-                  title: wo.title,
-                  gross: formatMoney(res.value.grossTotal, wo.currency, locale),
-                }),
-              });
+              const grossDisplay = formatMoney(res.value.grossTotal, wo.currency, locale);
+              if (requestPayable && res.value.financeFallbackReason) {
+                setFeedback({
+                  tone: 'warn',
+                  text: t('teamwork.fieldOps.wo.acceptedFallbackWarning', {
+                    title: wo.title,
+                    gross: grossDisplay,
+                    reason: formatFallbackReasonLabel(res.value.financeFallbackReason),
+                  }),
+                });
+              } else {
+                setFeedback({
+                  tone: 'info',
+                  text: t('teamwork.fieldOps.wo.acceptedFeedback', {
+                    title: wo.title,
+                    gross: grossDisplay,
+                  }),
+                });
+              }
               setExpandedWoId(null);
               await loadData({ isRefresh: true, preserveFeedback: true });
             });
@@ -567,17 +732,27 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       setFeedback({ tone: 'warn', text: t('teamwork.fieldOps.offlineWriteBlocked') });
       return;
     }
-    await withSingleFlight(`wo:revise:${wo.id}`, async () => {
+    const targetProjectId = projectId;
+    const slotKey = `wo:revise:${wo.id}`;
+    const fingerprint = JSON.stringify({
+      projectId: targetProjectId,
+      workOrderId: wo.id,
+      note: woDecisionNote.trim(),
+    });
+    const idempotencyKey = idempotencyRef.current.getOrCreate(slotKey, fingerprint);
+    await withSingleFlight(slotKey, async () => {
       const res = await requestWorkOrderRevisionOnServer({
         client,
         crypto,
-        projectId,
+        projectId: targetProjectId,
         workOrderId: wo.id,
         decisionNote: woDecisionNote,
         isOffline: isOfflineOrReadOnly,
-        onKernelError,
+        idempotencyKey,
+        onKernelError: dispatchKernelError,
       });
-      if (!canStillApply()) return;
+      finalizeIdempotency(slotKey, res);
+      if (!canStillApply(targetProjectId)) return;
       if (!res.ok) {
         handleActionFailure(res);
         return;
@@ -597,22 +772,37 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       setFeedback({ tone: 'warn', text: t('teamwork.fieldOps.offlineWriteBlocked') });
       return;
     }
-    await withSingleFlight('ca:create', async () => {
+    const targetProjectId = projectId;
+    const slotKey = 'ca:create';
+    const fingerprint = JSON.stringify({
+      projectId: targetProjectId,
+      recipient: caRecipient.trim(),
+      date: caDate.trim(),
+      dueDate: caDueDate.trim(),
+      amount: caAmount.trim(),
+      currency: projectCurrency,
+      purpose: caPurpose.trim(),
+      note: caNote.trim(),
+    });
+    const idempotencyKey = idempotencyRef.current.getOrCreate(slotKey, fingerprint);
+    await withSingleFlight(slotKey, async () => {
       const res = await createCashAdvanceOnServer({
         client,
         crypto,
-        projectId,
+        projectId: targetProjectId,
         recipientName: caRecipient,
         advanceDate: caDate,
         dueDate: caDueDate || undefined,
         amount: caAmount,
-        currency: caCurrency,
+        currency: projectCurrency,
         purpose: caPurpose,
         note: caNote,
         isOffline: isOfflineOrReadOnly,
-        onKernelError,
+        idempotencyKey,
+        onKernelError: dispatchKernelError,
       });
-      if (!canStillApply()) return;
+      finalizeIdempotency(slotKey, res);
+      if (!canStillApply(targetProjectId)) return;
       if (!res.ok) {
         handleActionFailure(res);
         return;
@@ -638,12 +828,27 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       setFeedback({ tone: 'warn', text: t('teamwork.fieldOps.offlineWriteBlocked') });
       return;
     }
-    await withSingleFlight(`ca:settle:${advance.id}`, async () => {
+    const targetProjectId = projectId;
+    const slotKey = `ca:settle:${advance.id}`;
+    const fingerprint = JSON.stringify({
+      projectId: targetProjectId,
+      advanceId: advance.id,
+      cat: settleCat,
+      title: settleTitle.trim(),
+      vendor: settleVendor.trim(),
+      date: settleDate.trim(),
+      amount: settleAmount.trim(),
+      billable: settleBillable,
+      note: settleNote.trim(),
+    });
+    const idempotencyKey = idempotencyRef.current.getOrCreate(slotKey, fingerprint);
+    await withSingleFlight(slotKey, async () => {
       const res = await settleCashAdvanceExpenseOnServer({
         client,
         crypto,
-        projectId,
+        projectId: targetProjectId,
         advanceId: advance.id,
+        currency: advance.currency,
         category: settleCat,
         title: settleTitle,
         vendorName: settleVendor,
@@ -652,9 +857,11 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
         billable: settleBillable,
         note: settleNote,
         isOffline: isOfflineOrReadOnly,
-        onKernelError,
+        idempotencyKey,
+        onKernelError: dispatchKernelError,
       });
-      if (!canStillApply()) return;
+      finalizeIdempotency(slotKey, res);
+      if (!canStillApply(targetProjectId)) return;
       if (!res.ok) {
         handleActionFailure(res);
         return;
@@ -667,6 +874,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       setSettleVendor('');
       setSettleAmount('');
       setSettleNote('');
+      setSettleBillable(false);
       await loadData({ isRefresh: true, preserveFeedback: true });
     });
   }
@@ -676,19 +884,32 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       setFeedback({ tone: 'warn', text: t('teamwork.fieldOps.offlineWriteBlocked') });
       return;
     }
-    await withSingleFlight(`ca:return:${advance.id}`, async () => {
+    const targetProjectId = projectId;
+    const slotKey = `ca:return:${advance.id}`;
+    const fingerprint = JSON.stringify({
+      projectId: targetProjectId,
+      advanceId: advance.id,
+      date: returnDate.trim(),
+      amount: returnAmount.trim(),
+      note: returnNote.trim(),
+    });
+    const idempotencyKey = idempotencyRef.current.getOrCreate(slotKey, fingerprint);
+    await withSingleFlight(slotKey, async () => {
       const res = await recordCashAdvanceReturnOnServer({
         client,
         crypto,
-        projectId,
+        projectId: targetProjectId,
         advanceId: advance.id,
+        currency: advance.currency,
         returnedOn: returnDate,
         amount: returnAmount,
         note: returnNote,
         isOffline: isOfflineOrReadOnly,
-        onKernelError,
+        idempotencyKey,
+        onKernelError: dispatchKernelError,
       });
-      if (!canStillApply()) return;
+      finalizeIdempotency(slotKey, res);
+      if (!canStillApply(targetProjectId)) return;
       if (!res.ok) {
         handleActionFailure(res);
         return;
@@ -708,12 +929,21 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       setFeedback({ tone: 'warn', text: t('teamwork.fieldOps.offlineWriteBlocked') });
       return;
     }
-    await withSingleFlight(`ca:proposeAdv:${advance.id}`, async () => {
+    const targetProjectId = projectId;
+    const slotKey = `ca:proposeAdv:${advance.id}`;
+    const fingerprint = JSON.stringify({
+      projectId: targetProjectId,
+      advanceId: advance.id,
+      payoutAccount: caPayoutAccount.trim().toUpperCase(),
+      fxRate: advance.currency !== 'VND' ? caFxRate.trim() : '',
+    });
+    const idempotencyKey = idempotencyRef.current.getOrCreate(slotKey, fingerprint);
+    await withSingleFlight(slotKey, async () => {
       const res = await proposeFinanceCashAdvanceOnServer({
         client,
         stepUp,
         crypto,
-        projectId,
+        projectId: targetProjectId,
         advanceId: advance.id,
         payoutAccount: caPayoutAccount,
         exchangeRate: advance.currency !== 'VND' ? caFxRate : undefined,
@@ -722,9 +952,11 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
           amount: formatMoney(advance.amount, advance.currency, locale),
         }),
         isOffline: isOfflineOrReadOnly,
-        onKernelError,
+        idempotencyKey,
+        onKernelError: dispatchKernelError,
       });
-      if (!canStillApply()) return;
+      finalizeIdempotency(slotKey, res);
+      if (!canStillApply(targetProjectId)) return;
       if (!res.ok) {
         handleActionFailure(res);
         return;
@@ -742,12 +974,22 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       setFeedback({ tone: 'warn', text: t('teamwork.fieldOps.offlineWriteBlocked') });
       return;
     }
-    await withSingleFlight(`ca:proposeSettle:${advance.id}`, async () => {
+    const targetProjectId = projectId;
+    const slotKey = `ca:proposeSettle:${advance.id}`;
+    const fingerprint = JSON.stringify({
+      projectId: targetProjectId,
+      advanceId: advance.id,
+      expenseAccount: caExpenseAccount.trim().toUpperCase(),
+      paymentMethod: caPaymentMethod,
+      fxRate: advance.currency !== 'VND' ? caFxRate.trim() : '',
+    });
+    const idempotencyKey = idempotencyRef.current.getOrCreate(slotKey, fingerprint);
+    await withSingleFlight(slotKey, async () => {
       const res = await proposeFinanceCashAdvanceSettlementOnServer({
         client,
         stepUp,
         crypto,
-        projectId,
+        projectId: targetProjectId,
         advanceId: advance.id,
         expenseAccount: caExpenseAccount,
         paymentMethod: caPaymentMethod,
@@ -756,9 +998,11 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
           recipient: advance.recipientName,
         }),
         isOffline: isOfflineOrReadOnly,
-        onKernelError,
+        idempotencyKey,
+        onKernelError: dispatchKernelError,
       });
-      if (!canStillApply()) return;
+      finalizeIdempotency(slotKey, res);
+      if (!canStillApply(targetProjectId)) return;
       if (!res.ok) {
         handleActionFailure(res);
         return;
@@ -772,27 +1016,35 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
   }
 
   const loadFinanceCatalog = useCallback(
-    async (searchText?: string) => {
-      if (isOfflineOrReadOnly) return;
+    async (searchText?: string, warehouseId?: string | null) => {
+      if (isOfflineRef.current) return;
+      const targetProjectId = projectId;
+      const seq = (catalogSeqRef.current += 1);
       setCatalogLoading(true);
       const res = await loadMaterialFinanceCatalogFromServer({
         client,
-        projectId,
+        projectId: targetProjectId,
         search: searchText,
-        isOffline: isOfflineOrReadOnly,
-        onKernelError,
+        warehouseId: warehouseId ?? undefined,
+        isOffline: isOfflineRef.current,
+        onKernelError: dispatchKernelError,
       });
-      if (!canStillApply()) return;
+      if (!canStillApply(targetProjectId) || catalogSeqRef.current !== seq) return;
       setCatalogLoading(false);
       if (res.ok) {
         setCatalog(res.value);
-        const defaultWh = res.value.warehouses.find((w) => w.isDefault && w.id)?.id ?? null;
-        setSelectedWarehouseId((cur) => cur ?? defaultWh);
+        const visibleIds = new Set(res.value.items.map((item) => item.id));
+        setSelectedStockItemId((cur) => (cur && visibleIds.has(cur) ? cur : null));
+        if (warehouseId === undefined) {
+          const defaultWh = res.value.warehouses.find((w) => w.isDefault && w.id)?.id ?? null;
+          setSelectedWarehouseId((cur) => cur ?? defaultWh);
+        }
       } else {
         setCatalog(null);
+        setSelectedStockItemId(null);
       }
     },
-    [canStillApply, client, isOfflineOrReadOnly, onKernelError, projectId],
+    [canStillApply, client, dispatchKernelError, projectId],
   );
 
   async function handleIssueMaterial() {
@@ -800,19 +1052,41 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       setFeedback({ tone: 'warn', text: t('teamwork.fieldOps.offlineWriteBlocked') });
       return;
     }
-    const selectedStock =
-      matSourceKind === 'finance_stock'
-        ? catalog?.items.find((item) => item.id === selectedStockItemId) ?? null
-        : null;
+    let selectedStock: MaterialFinanceCatalogApiResult['items'][number] | null = null;
+    if (matSourceKind === 'finance_stock') {
+      selectedStock = catalog?.items.find((item) => item.id === selectedStockItemId) ?? null;
+      if (!selectedStock) {
+        setFeedback({ tone: 'warn', text: t('teamwork.fieldOps.validation.selectStockItem') });
+        return;
+      }
+    }
     const itemLabel = selectedStock?.name ?? (matName.trim() || 'material');
     const unitLabel = selectedStock?.unit ?? (matUnit.trim() || 'unit');
+    const targetProjectId = projectId;
+    const slotKey = 'mat:issue';
+    const fingerprint = JSON.stringify({
+      projectId: targetProjectId,
+      sourceKind: matSourceKind,
+      issuedOn: matDate.trim(),
+      quantity: matQty.trim(),
+      currency: projectCurrency,
+      itemCode: matSourceKind === 'manual' ? matCode.trim() : '',
+      itemName: matSourceKind === 'manual' ? matName.trim() : '',
+      unit: matSourceKind === 'manual' ? matUnit.trim() : '',
+      unitCost: matSourceKind === 'manual' ? matUnitCost.trim() : '',
+      stockId: selectedStock?.id ?? '',
+      whId: matSourceKind === 'finance_stock' ? (selectedWarehouseId ?? '') : '',
+      fxRate: matSourceKind === 'finance_stock' ? matFxRate.trim() : '',
+      note: matNote.trim(),
+    });
+    const idempotencyKey = idempotencyRef.current.getOrCreate(slotKey, fingerprint);
 
-    await withSingleFlight('mat:issue', async () => {
+    await withSingleFlight(slotKey, async () => {
       const res = await issueProjectMaterialOnServer({
         client,
         stepUp,
         crypto,
-        projectId,
+        projectId: targetProjectId,
         sourceKind: matSourceKind,
         issuedOn: matDate,
         quantity: matQty,
@@ -821,7 +1095,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
         itemName: matSourceKind === 'manual' ? matName : undefined,
         unit: matSourceKind === 'manual' ? matUnit : undefined,
         unitCost: matSourceKind === 'manual' ? matUnitCost : undefined,
-        financeStockItemId: matSourceKind === 'finance_stock' ? (selectedStockItemId ?? '') : undefined,
+        financeStockItemId: selectedStock?.id,
         financeWarehouseId: matSourceKind === 'finance_stock' ? selectedWarehouseId : undefined,
         exchangeRate:
           matSourceKind === 'finance_stock' &&
@@ -836,9 +1110,11 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
           item: itemLabel,
         }),
         isOffline: isOfflineOrReadOnly,
-        onKernelError,
+        idempotencyKey,
+        onKernelError: dispatchKernelError,
       });
-      if (!canStillApply()) return;
+      finalizeIdempotency(slotKey, res);
+      if (!canStillApply(targetProjectId)) return;
       if (!res.ok) {
         handleActionFailure(res);
         return;
@@ -864,25 +1140,41 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       setFeedback({ tone: 'warn', text: t('teamwork.fieldOps.offlineWriteBlocked') });
       return;
     }
-    await withSingleFlight(`mat:return:${mat.id}`, async () => {
+    const targetProjectId = projectId;
+    const slotKey = `mat:return:${mat.id}`;
+    const effectiveSync =
+      mat.sourceKind === 'finance_stock' && canDirectStockWrite ? matSyncStock : undefined;
+    const fingerprint = JSON.stringify({
+      projectId: targetProjectId,
+      issueId: mat.id,
+      returnKind: matReturnKind,
+      returnedOn: matReturnDate.trim(),
+      quantity: matReturnKind === 'partial_return' ? matReturnQty.trim() : '',
+      note: matReturnNote.trim(),
+      sync: effectiveSync ?? null,
+    });
+    const idempotencyKey = idempotencyRef.current.getOrCreate(slotKey, fingerprint);
+
+    await withSingleFlight(slotKey, async () => {
       const res = await returnProjectMaterialOnServer({
         client,
         stepUp,
         crypto,
-        projectId,
+        projectId: targetProjectId,
         issueId: mat.id,
         returnKind: matReturnKind,
         returnedOn: matReturnDate,
         quantity: matReturnKind === 'partial_return' ? matReturnQty : undefined,
         maxNetQuantity: mat.netQuantity,
         returnNote: matReturnNote,
-        syncFinanceStock:
-          mat.sourceKind === 'finance_stock' && canDirectStockWrite ? matSyncStock : undefined,
+        syncFinanceStock: effectiveSync,
         stepUpPrompt: t('teamwork.fieldOps.mat.returnStepUpPrompt', { item: mat.itemName }),
         isOffline: isOfflineOrReadOnly,
-        onKernelError,
+        idempotencyKey,
+        onKernelError: dispatchKernelError,
       });
-      if (!canStillApply()) return;
+      finalizeIdempotency(slotKey, res);
+      if (!canStillApply(targetProjectId)) return;
       if (!res.ok) {
         handleActionFailure(res);
         return;
@@ -900,8 +1192,11 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
 
   const manualEstimatedTotal = useMemo(() => {
     if (matSourceKind !== 'manual') return null;
-    return multiplyQtyByUnitCost(matQty, matUnitCost);
-  }, [matSourceKind, matQty, matUnitCost]);
+    const costCheck = validatePositiveMoneyInput(matUnitCost, projectCurrency);
+    const normalizedCost = costCheck.ok ? costCheck.value : matUnitCost.trim() === '0' ? '0' : null;
+    if (!normalizedCost) return null;
+    return multiplyQtyByUnitCost(matQty, normalizedCost);
+  }, [matSourceKind, matQty, matUnitCost, projectCurrency]);
 
   const workOrders = snapshot?.workOrders ?? [];
   const cashAdvances = snapshot?.cashAdvances ?? [];
@@ -950,8 +1245,10 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
             const reviseBusy = busyKeys.has(`wo:revise:${wo.id}`);
             const vatPreview = isExpanded
               ? computeWorkOrderVatAndGross(
-                  woAcceptAmount.trim() || wo.latestClaimedAmount || wo.agreedAmount,
+                  woAcceptAmount.trim() ||
+                    formatMoneyInputPrefill(wo.latestClaimedAmount ?? wo.agreedAmount, wo.currency),
                   woAcceptVat,
+                  wo.currency,
                 )
               : null;
 
@@ -1224,6 +1521,15 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                           />
                         ) : null}
 
+                        {financeEnabled && woAcceptCreatePayable && !wo.hasVendorParty ? (
+                          <CheckboxRow
+                            label={t('teamwork.fieldOps.wo.createVendorIfMissingLabel')}
+                            checked={woCreateVendorIfMissing}
+                            disabled={isOfflineOrReadOnly || acceptBusy}
+                            onToggle={() => setWoCreateVendorIfMissing((prev) => !prev)}
+                          />
+                        ) : null}
+
                         <CheckboxRow
                           label={t('teamwork.fieldOps.wo.billableLabel')}
                           checked={woAcceptBillable}
@@ -1351,22 +1657,11 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                 />
 
                 <Text style={[styles.meta, { color: palette.muted }]}>
-                  {t('teamwork.fieldOps.ca.currencyLabel')}
+                  {t('teamwork.fieldOps.ca.currencyFixedHint', { currency: projectCurrency })}
                 </Text>
-                <View style={styles.actionsRow}>
-                  {FIELD_OPS_CURRENCIES.map((cur) => (
-                    <ChoiceChip
-                      key={cur}
-                      label={cur}
-                      selected={caCurrency === cur}
-                      disabled={isOfflineOrReadOnly || creating}
-                      onPress={() => setCaCurrency(cur)}
-                    />
-                  ))}
-                </View>
 
                 <Text style={[styles.meta, { color: palette.muted }]}>
-                  {t('teamwork.fieldOps.ca.amountLabel', { currency: caCurrency })}
+                  {t('teamwork.fieldOps.ca.amountLabel', { currency: projectCurrency })}
                 </Text>
                 <TextInput
                   style={[
@@ -1385,7 +1680,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                   keyboardType="decimal-pad"
                   editable={!isOfflineOrReadOnly && !creating}
                   accessibilityLabel={t('teamwork.fieldOps.ca.amountLabel', {
-                    currency: caCurrency,
+                    currency: projectCurrency,
                   })}
                 />
 
@@ -1501,8 +1796,18 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
             const returnBusy = busyKeys.has(`ca:return:${adv.id}`);
             const proposeAdvBusy = busyKeys.has(`ca:proposeAdv:${adv.id}`);
             const proposeSettleBusy = busyKeys.has(`ca:proposeSettle:${adv.id}`);
-            const canAct = adv.status === 'open' || adv.status === 'partially_settled';
-            const unbridgedCount = adv.unbridgedReceiptCount + adv.unbridgedCashReturnCount;
+            const isOpenOrPartial = adv.status === 'open' || adv.status === 'partially_settled';
+            const canBridgeSettled =
+              adv.status === 'settled' &&
+              financeEnabled &&
+              adv.financeAdvanceId !== null &&
+              adv.unbridgedReceiptCount > 0;
+            const canAct = canManage && (isOpenOrPartial || canBridgeSettled);
+            const financeAdvanceReadyForSettlement =
+              adv.financeAdvanceId !== null &&
+              (!adv.financeAdvanceStatus ||
+                adv.financeAdvanceStatus === 'disbursed' ||
+                adv.financeAdvanceStatus === 'partially_settled');
 
             return (
               <View
@@ -1559,7 +1864,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                   </Text>
                 ) : null}
 
-                {canAct && (canWrite || canManage) ? (
+                {canAct ? (
                   <View style={styles.actionsRow}>
                     <SecondaryButton
                       label={
@@ -1574,9 +1879,18 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                           setExpandedCaId(null);
                         } else {
                           setExpandedCaId(adv.id);
+                          setSettleCat('contractor');
+                          setSettleTitle('');
+                          setSettleVendor('');
+                          setSettleAmount('');
+                          setSettleNote('');
+                          setSettleBillable(false);
                           setSettleDate(todayIso);
                           setReturnDate(todayIso);
-                          setReturnAmount(adv.openRemainingAmount);
+                          setReturnAmount(
+                            formatMoneyInputPrefill(adv.openRemainingAmount, adv.currency),
+                          );
+                          setReturnNote('');
                           setCaFxRate('');
                         }
                       }}
@@ -1593,8 +1907,8 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                       gap: 10,
                     }}
                   >
-                    {/* Settle Expense Receipt */}
-                    {canWrite ? (
+                    {/* Settle Expense Receipt (manager-gated, open/partial only) */}
+                    {canManage && isOpenOrPartial ? (
                       <View style={{ gap: 6 }}>
                         <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
                           {t('teamwork.fieldOps.ca.settleHeading')}
@@ -1717,8 +2031,8 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                       </View>
                     ) : null}
 
-                    {/* Record Unused Cash Return */}
-                    {canManage ? (
+                    {/* Record Unused Cash Return (open/partial only) */}
+                    {canManage && isOpenOrPartial ? (
                       <View
                         style={{
                           borderTopWidth: 1,
@@ -1796,9 +2110,9 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                     {canManage && financeEnabled ? (
                       <View
                         style={{
-                          borderTopWidth: 1,
+                          borderTopWidth: isOpenOrPartial ? 1 : 0,
                           borderTopColor: palette.border,
-                          paddingTop: 8,
+                          paddingTop: isOpenOrPartial ? 8 : 0,
                           gap: 6,
                         }}
                       >
@@ -1833,78 +2147,92 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                           </>
                         ) : null}
 
-                        {!adv.financeAdvanceId && !adv.financeAdvanceProposalId ? (
-                          <>
+                        {isOpenOrPartial &&
+                        !adv.financeAdvanceId &&
+                        !adv.financeAdvanceProposalId ? (
+                          adv.hasRecipientParty ? (
+                            <>
+                              <Text style={[styles.meta, { color: palette.muted }]}>
+                                {t('teamwork.fieldOps.ca.payoutAccountLabel')}
+                              </Text>
+                              <TextInput
+                                style={[
+                                  styles.input,
+                                  {
+                                    color: palette.text,
+                                    borderColor: palette.border,
+                                    backgroundColor: palette.background,
+                                    minHeight: 48,
+                                  },
+                                ]}
+                                value={caPayoutAccount}
+                                onChangeText={setCaPayoutAccount}
+                                editable={!isOfflineOrReadOnly && !proposeAdvBusy}
+                                accessibilityLabel={t('teamwork.fieldOps.ca.payoutAccountLabel')}
+                              />
+                              <PrimaryButton
+                                label={t('teamwork.fieldOps.ca.proposeAdvance')}
+                                busy={proposeAdvBusy}
+                                disabled={isOfflineOrReadOnly || proposeAdvBusy}
+                                onPress={() => void handleProposeFinanceAdvance(adv)}
+                              />
+                            </>
+                          ) : (
                             <Text style={[styles.meta, { color: palette.muted }]}>
-                              {t('teamwork.fieldOps.ca.payoutAccountLabel')}
+                              {t('teamwork.fieldOps.ca.partyRequiredHint')}
                             </Text>
-                            <TextInput
-                              style={[
-                                styles.input,
-                                {
-                                  color: palette.text,
-                                  borderColor: palette.border,
-                                  backgroundColor: palette.background,
-                                  minHeight: 48,
-                                },
-                              ]}
-                              value={caPayoutAccount}
-                              onChangeText={setCaPayoutAccount}
-                              editable={!isOfflineOrReadOnly && !proposeAdvBusy}
-                              accessibilityLabel={t('teamwork.fieldOps.ca.payoutAccountLabel')}
-                            />
-                            <PrimaryButton
-                              label={t('teamwork.fieldOps.ca.proposeAdvance')}
-                              busy={proposeAdvBusy}
-                              disabled={isOfflineOrReadOnly || proposeAdvBusy}
-                              onPress={() => void handleProposeFinanceAdvance(adv)}
-                            />
-                          </>
+                          )
                         ) : null}
 
-                        {unbridgedCount > 0 ? (
-                          <>
+                        {adv.unbridgedReceiptCount > 0 ? (
+                          financeAdvanceReadyForSettlement ? (
+                            <>
+                              <Text style={[styles.meta, { color: palette.muted }]}>
+                                {t('teamwork.fieldOps.ca.expenseAccountLabel')}
+                              </Text>
+                              <TextInput
+                                style={[
+                                  styles.input,
+                                  {
+                                    color: palette.text,
+                                    borderColor: palette.border,
+                                    backgroundColor: palette.background,
+                                    minHeight: 48,
+                                  },
+                                ]}
+                                value={caExpenseAccount}
+                                onChangeText={setCaExpenseAccount}
+                                editable={!isOfflineOrReadOnly && !proposeSettleBusy}
+                                accessibilityLabel={t('teamwork.fieldOps.ca.expenseAccountLabel')}
+                              />
+                              <View style={styles.actionsRow}>
+                                <ChoiceChip
+                                  label={t('teamwork.fieldOps.ca.paymentMethod.cash')}
+                                  selected={caPaymentMethod === 'cash'}
+                                  disabled={isOfflineOrReadOnly || proposeSettleBusy}
+                                  onPress={() => setCaPaymentMethod('cash')}
+                                />
+                                <ChoiceChip
+                                  label={t('teamwork.fieldOps.ca.paymentMethod.bank')}
+                                  selected={caPaymentMethod === 'bank'}
+                                  disabled={isOfflineOrReadOnly || proposeSettleBusy}
+                                  onPress={() => setCaPaymentMethod('bank')}
+                                />
+                              </View>
+                              <PrimaryButton
+                                label={t('teamwork.fieldOps.ca.proposeSettlement', {
+                                  count: String(adv.unbridgedReceiptCount),
+                                })}
+                                busy={proposeSettleBusy}
+                                disabled={isOfflineOrReadOnly || proposeSettleBusy}
+                                onPress={() => void handleProposeFinanceSettlement(adv)}
+                              />
+                            </>
+                          ) : (
                             <Text style={[styles.meta, { color: palette.muted }]}>
-                              {t('teamwork.fieldOps.ca.expenseAccountLabel')}
+                              {t('teamwork.fieldOps.ca.financeSettlementRequiresAdvanceHint')}
                             </Text>
-                            <TextInput
-                              style={[
-                                styles.input,
-                                {
-                                  color: palette.text,
-                                  borderColor: palette.border,
-                                  backgroundColor: palette.background,
-                                  minHeight: 48,
-                                },
-                              ]}
-                              value={caExpenseAccount}
-                              onChangeText={setCaExpenseAccount}
-                              editable={!isOfflineOrReadOnly && !proposeSettleBusy}
-                              accessibilityLabel={t('teamwork.fieldOps.ca.expenseAccountLabel')}
-                            />
-                            <View style={styles.actionsRow}>
-                              <ChoiceChip
-                                label={t('teamwork.fieldOps.ca.paymentMethod.cash')}
-                                selected={caPaymentMethod === 'cash'}
-                                disabled={isOfflineOrReadOnly || proposeSettleBusy}
-                                onPress={() => setCaPaymentMethod('cash')}
-                              />
-                              <ChoiceChip
-                                label={t('teamwork.fieldOps.ca.paymentMethod.bank')}
-                                selected={caPaymentMethod === 'bank'}
-                                disabled={isOfflineOrReadOnly || proposeSettleBusy}
-                                onPress={() => setCaPaymentMethod('bank')}
-                              />
-                            </View>
-                            <PrimaryButton
-                              label={t('teamwork.fieldOps.ca.proposeSettlement', {
-                                count: String(unbridgedCount),
-                              })}
-                              busy={proposeSettleBusy}
-                              disabled={isOfflineOrReadOnly || proposeSettleBusy}
-                              onPress={() => void handleProposeFinanceSettlement(adv)}
-                            />
-                          </>
+                          )
                         ) : null}
                       </View>
                     ) : null}
@@ -1946,7 +2274,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
           </View>
         ) : null}
 
-        {canWrite ? (
+        {canManage ? (
           <View style={{ gap: 8 }}>
             <SecondaryButton
               label={
@@ -1959,8 +2287,8 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
               onPress={() => {
                 const nextOpen = !newMatOpen;
                 setNewMatOpen(nextOpen);
-                if (nextOpen && matSourceKind === 'finance_stock' && !catalog) {
-                  void loadFinanceCatalog(catalogSearch);
+                if (nextOpen && matSourceKind === 'finance_stock' && canDirectStockWrite && !catalog) {
+                  void loadFinanceCatalog(catalogSearch, selectedWarehouseId);
                 }
               }}
             />
@@ -1983,15 +2311,17 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                     disabled={isOfflineOrReadOnly || issuing}
                     onPress={() => setMatSourceKind('manual')}
                   />
-                  <ChoiceChip
-                    label={t('teamwork.fieldOps.mat.source.financeStock')}
-                    selected={matSourceKind === 'finance_stock'}
-                    disabled={isOfflineOrReadOnly || issuing}
-                    onPress={() => {
-                      setMatSourceKind('finance_stock');
-                      if (!catalog) void loadFinanceCatalog(catalogSearch);
-                    }}
-                  />
+                  {canDirectStockWrite ? (
+                    <ChoiceChip
+                      label={t('teamwork.fieldOps.mat.source.financeStock')}
+                      selected={matSourceKind === 'finance_stock'}
+                      disabled={isOfflineOrReadOnly || issuing}
+                      onPress={() => {
+                        setMatSourceKind('finance_stock');
+                        if (!catalog) void loadFinanceCatalog(catalogSearch, selectedWarehouseId);
+                      }}
+                    />
+                  ) : null}
                 </View>
 
                 {matSourceKind === 'manual' ? (
@@ -2104,7 +2434,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                         label={t('teamwork.refresh')}
                         busy={catalogLoading}
                         disabled={isOfflineOrReadOnly || catalogLoading}
-                        onPress={() => void loadFinanceCatalog(catalogSearch)}
+                        onPress={() => void loadFinanceCatalog(catalogSearch, selectedWarehouseId)}
                       />
                     </View>
 
@@ -2137,7 +2467,10 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                                     key={wh.id ?? wh.code}
                                     label={wh.name}
                                     selected={selectedWarehouseId === wh.id}
-                                    onPress={() => setSelectedWarehouseId(wh.id)}
+                                    onPress={() => {
+                                      setSelectedWarehouseId(wh.id);
+                                      void loadFinanceCatalog(catalogSearch, wh.id);
+                                    }}
                                   />
                                 ))}
                             </View>
@@ -2311,6 +2644,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
             const returnBusy = busyKeys.has(`mat:return:${mat.id}`);
             const canReturn =
               canManage && (mat.status === 'issued' || mat.status === 'partially_returned');
+            const canVoid = mat.status === 'issued';
 
             return (
               <View
@@ -2400,12 +2734,14 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                         disabled={isOfflineOrReadOnly || returnBusy}
                         onPress={() => setMatReturnKind('full_return')}
                       />
-                      <ChoiceChip
-                        label={t('teamwork.fieldOps.mat.returnKind.void')}
-                        selected={matReturnKind === 'void'}
-                        disabled={isOfflineOrReadOnly || returnBusy}
-                        onPress={() => setMatReturnKind('void')}
-                      />
+                      {canVoid ? (
+                        <ChoiceChip
+                          label={t('teamwork.fieldOps.mat.returnKind.void')}
+                          selected={matReturnKind === 'void'}
+                          disabled={isOfflineOrReadOnly || returnBusy}
+                          onPress={() => setMatReturnKind('void')}
+                        />
+                      ) : null}
                     </View>
 
                     {matReturnKind === 'partial_return' ? (

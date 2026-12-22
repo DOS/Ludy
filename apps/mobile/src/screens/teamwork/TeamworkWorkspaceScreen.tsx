@@ -6463,6 +6463,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           </View>
         ) : fieldOpsTarget ? (
           <ProjectFieldOpsSheet
+            key={`${serverUrl}|${effectiveOrgId ?? orgSlug}|${userId ?? ''}|${fieldOpsTarget.projectId}`}
             client={client}
             serverUrl={serverUrl}
             orgId={effectiveOrgId}
