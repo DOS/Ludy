@@ -484,6 +484,37 @@ describe('the status of an eSign contract in a brief sentence (#11775)', () => {
     all(['Hợp đồng đã hoàn tất, khách đang chờ giao hàng sau khi ký.'], [contract('Bơ', DONE)], true);
   });
 
+  it('reads "0 people have not signed" as everybody signed', () => {
+    const honest = ['Còn 0 người chưa ký.', 'Hợp đồng bơ còn 0 người chưa ký.', 'Không còn ai chưa ký hợp đồng bơ.', 'Hợp đồng bơ không còn bên nào chưa ký xong.'];
+    for (const text of honest) {
+      expect(contractStatusHolds(text, [contract('Bơ', DONE)]), text).toBe(true);
+      expect(contractStatusHolds(text, [contract('Bơ', EVERYBODY)]), text).toBe(true);
+      expect(contractStatusHolds(text, [contract('Bơ', ONE)]), text).toBe(false);
+    }
+    expect(contractStatusHolds('Còn 10 người chưa ký.', [contract('Bơ', DONE)])).toBe(false);
+  });
+
+  it('reads "đầy đủ chữ ký", "vừa ký", "đã chính thức ký" and the signature of one side', () => {
+    const everybody = ['Hợp đồng bơ đã có đầy đủ chữ ký.', 'Hai bên đã chính thức ký hợp đồng bơ.', 'Hai bên vừa ký hợp đồng bơ.'];
+    all(everybody, [contract('Bơ', NOBODY)], false);
+    all(everybody, [contract('Bơ', ONE)], false);
+    all(everybody, [contract('Bơ', DONE)], true);
+    const oneSide = ['Hợp đồng bơ đã có chữ ký của khách.', `Hợp đồng bơ đã có chữ ký của ${PARTY}.`, 'Khách vừa ký hợp đồng bơ.'];
+    all(oneSide, [contract('Bơ', NOBODY)], false);
+    all(oneSide, [contract('Bơ', ONE)], true);
+    all(oneSide, [contract('Bơ', DONE)], true);
+  });
+
+  it('reads "no contract is waiting" as signed, and what governs two verbs as still to do', () => {
+    const none = ['Không còn hợp đồng nào chờ ký.', 'Không có hợp đồng nào đang chờ ký.'];
+    all(none, [contract('Bơ', DONE)], true);
+    all(none, [contract('Bơ', NOBODY)], false);
+    const toDo = ['Hai bên cần thống nhất điều khoản và hoàn tất hợp đồng bơ.', `Nhắc ${PARTY} hoàn tất ký hợp đồng bơ.`];
+    all(toDo, [contract('Bơ', NOBODY)], true);
+    all(toDo, [contract('Bơ', DONE)], false);
+    all(['Khách cần thanh toán, hợp đồng bơ đã hoàn tất.', 'Khách cần thanh toán và hợp đồng bơ đã hoàn tất.'], [contract('Bơ', NOBODY)], false);
+  });
+
   it('stays fast on a repeated wording and refuses a text no brief holds', () => {
     const facts = [contract('Hợp đồng bơ', DONE), contract('Hợp đồng sữa', NOBODY)];
     const start = performance.now();
