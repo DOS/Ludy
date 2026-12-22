@@ -1247,18 +1247,19 @@ export const projectSnagLinkTask = defineCommand({
   access: WRITERS,
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectSnagLinkTaskResult> => {
-    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
-    assertNotArchived(project);
+    // Canonical lock order (position -> project -> snag): read unlocked before nested projects.task.create,
+    // then lock project -> snag and re-verify invariants after nested creation so any failure rolls back atomically.
+    const initialProject = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    assertNotArchived(initialProject);
 
-    const existing = (await ctx.trx
+    const initialSnag = (await ctx.trx
       .selectFrom('ludy_projects.project_snag')
       .select(SNAG_SELECT_COLS)
       .where('org_id', '=', ctx.orgId)
-      .where('project_id', '=', project.id)
+      .where('project_id', '=', initialProject.id)
       .where('id', '=', input.snagId)
-      .forUpdate()
       .executeTakeFirst()) as RawSnagRow | undefined;
-    if (!existing) throw snagNotFound();
+    if (!initialSnag) throw snagNotFound();
 
     let resolvedTaskId: string;
     let createdTask = false;
@@ -1270,7 +1271,7 @@ export const projectSnagLinkTask = defineCommand({
         )
         .select('pt.task_id')
         .where('pt.org_id', '=', ctx.orgId)
-        .where('pt.project_id', '=', project.id)
+        .where('pt.project_id', '=', initialProject.id)
         .where('pt.task_id', '=', input.taskId)
         .executeTakeFirst();
       if (!found) {
@@ -1278,23 +1279,35 @@ export const projectSnagLinkTask = defineCommand({
       }
       resolvedTaskId = found.task_id;
     } else {
-      const taskTitle = sliceUtf16Safe(`[${existing.code}] ${existing.title}`, 300);
+      const taskTitle = sliceUtf16Safe(`[${initialSnag.code}] ${initialSnag.title}`, 300);
       const descParts: string[] = [];
-      if (existing.location) descParts.push(`Vị trí: ${existing.location}`);
-      if (existing.description) descParts.push(existing.description);
-      const dueIso = existing.due_on !== null ? `${toDateString(existing.due_on)}T10:00:00.000Z` : undefined;
+      if (initialSnag.location) descParts.push(`Vị trí: ${initialSnag.location}`);
+      if (initialSnag.description) descParts.push(initialSnag.description);
+      const dueIso = initialSnag.due_on !== null ? `${toDateString(initialSnag.due_on)}T10:00:00.000Z` : undefined;
       const created = await ctx.run<{ projectId: string; taskId: string }>('projects.task.create', {
-        projectId: project.id,
+        projectId: initialProject.id,
         title: taskTitle,
         ...(descParts.length > 0 ? { description: sliceUtf16Safe(descParts.join('\n\n'), 10000) } : {}),
         assigneePositionId: input.assigneePositionId ?? null,
         ...(dueIso ? { due: dueIso } : {}),
-        priority: existing.severity === 'critical' ? 'urgent' : existing.severity === 'major' ? 'high' : 'medium',
+        priority: initialSnag.severity === 'critical' ? 'urgent' : initialSnag.severity === 'major' ? 'high' : 'medium',
         issueType: 'bug',
       });
       resolvedTaskId = created.taskId;
       createdTask = true;
     }
+
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
+    assertNotArchived(project);
+    const existing = (await ctx.trx
+      .selectFrom('ludy_projects.project_snag')
+      .select(SNAG_SELECT_COLS)
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', input.snagId)
+      .forUpdate()
+      .executeTakeFirst()) as RawSnagRow | undefined;
+    if (!existing) throw snagNotFound();
 
     const updated = (await ctx.trx
       .updateTable('ludy_projects.project_snag')
@@ -1386,11 +1399,20 @@ export const projectSnagDispatchWorkOrder = defineCommand({
     if (!existing) throw snagNotFound();
 
     if (existing.linked_work_order_id !== null) {
-      throw new DomainError(
-        'PROJECT_SNAG_WORK_ORDER_ALREADY_LINKED',
-        409,
-        'Mục lỗi này đã được điều phối lệnh giao việc thầu phụ trước đó',
-      );
+      const linkedWo = await ctx.trx
+        .selectFrom('ludy_projects.project_work_order')
+        .select('status')
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('id', '=', existing.linked_work_order_id)
+        .executeTakeFirst();
+      if (linkedWo && linkedWo.status !== 'cancelled') {
+        throw new DomainError(
+          'PROJECT_SNAG_WORK_ORDER_ALREADY_LINKED',
+          409,
+          'Mục lỗi này đã được điều phối lệnh giao việc thầu phụ trước đó',
+        );
+      }
     }
 
     const currency = (input.currency ?? project.budget_currency) as ProjectWarrantyCurrency;
@@ -2386,7 +2408,86 @@ export const projectWarrantySpawnMaintenanceTask = defineCommand({
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectWarrantySpawnMaintenanceTaskResult> => {
     const userId = userOf(ctx.actor);
-    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
+    // Canonical lock order (position/playbook -> project -> warranty): read unlocked before nested
+    // projects.sop_playbook.run_now or projects.task.create, then lock project -> warranty and re-verify
+    // invariants after nested execution so any failed re-check rolls back atomically.
+    const initialProject = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    assertNotArchived(initialProject);
+    assertCanManage(ctx, initialProject, userId);
+
+    const initialWarranty = (await ctx.trx
+      .selectFrom('ludy_projects.project_warranty')
+      .select(WARRANTY_SELECT_COLS)
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', initialProject.id)
+      .where('id', '=', input.warrantyId)
+      .executeTakeFirst()) as RawWarrantyRow | undefined;
+    if (!initialWarranty) throw warrantyNotFound();
+
+    if (initialWarranty.status === 'voided' || initialWarranty.status === 'closed') {
+      throw new DomainError(
+        'PROJECT_WARRANTY_CLOSED',
+        409,
+        'Không thể tạo lịch bảo trì định kỳ cho phiếu bảo hành đã đóng hoặc bị hủy',
+      );
+    }
+
+    const baseDateOn =
+      input.dueOn ??
+      (initialWarranty.maintenance_next_due_on !== null
+        ? toDateString(initialWarranty.maintenance_next_due_on)
+        : vietnamToday(ctx.now));
+
+    let spawnedMode: 'playbook' | 'task' = 'task';
+    let taskId: string | null = null;
+    let playbookRunId: string | null = null;
+
+    if (input.runPlaybook && initialWarranty.maintenance_playbook_id !== null) {
+      await assertSopPlaybookUsable(ctx.trx, ctx.orgId, initialProject.id, initialWarranty.maintenance_playbook_id);
+      const runKey = `warranty:${initialWarranty.id}:${baseDateOn}`.slice(0, 80);
+      const runRes = await ctx.run<{
+        run: { id: string; targetProjectId?: string | null };
+        taskIds: string[];
+      }>('projects.sop_playbook.run_now', {
+        playbookId: initialWarranty.maintenance_playbook_id,
+        runKey,
+        baseDateOn,
+        targetProjectId: initialProject.id,
+      });
+      if (runRes.run.targetProjectId !== undefined && runRes.run.targetProjectId !== initialProject.id) {
+        throw new DomainError(
+          'PROJECT_SOP_PLAYBOOK_RUN_CONFLICT',
+          409,
+          'Lần chạy quy trình bảo trì đã thuộc về một dự án khác',
+        );
+      }
+      spawnedMode = 'playbook';
+      playbookRunId = runRes.run.id;
+      taskId = runRes.taskIds[0] ?? null;
+    } else {
+      const taskTitle = sliceUtf16Safe(
+        input.title ?? `[Bảo trì định kỳ ${initialWarranty.code}] ${initialWarranty.title} (${baseDateOn})`,
+        300,
+      );
+      const desc =
+        input.description !== undefined
+          ? normalizeOptionalText(input.description)
+          : initialWarranty.scope_md
+            ? sliceUtf16Safe(`Bảo trì định kỳ theo phiếu bảo hành ${initialWarranty.code}:\n\n${initialWarranty.scope_md}`, 10000)
+            : `Bảo trì định kỳ theo phiếu bảo hành ${initialWarranty.code}`;
+      const taskRes = await ctx.run<{ projectId: string; taskId: string }>('projects.task.create', {
+        projectId: initialProject.id,
+        title: taskTitle,
+        ...(desc ? { description: desc } : {}),
+        assigneePositionId: input.assigneePositionId ?? null,
+        due: `${baseDateOn}T10:00:00.000Z`,
+        priority: 'medium',
+      });
+      spawnedMode = 'task';
+      taskId = taskRes.taskId;
+    }
+
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
     assertNotArchived(project);
     assertCanManage(ctx, project, userId);
 
@@ -2399,66 +2500,12 @@ export const projectWarrantySpawnMaintenanceTask = defineCommand({
       .forUpdate()
       .executeTakeFirst()) as RawWarrantyRow | undefined;
     if (!existing) throw warrantyNotFound();
-
     if (existing.status === 'voided' || existing.status === 'closed') {
       throw new DomainError(
         'PROJECT_WARRANTY_CLOSED',
         409,
         'Không thể tạo lịch bảo trì định kỳ cho phiếu bảo hành đã đóng hoặc bị hủy',
       );
-    }
-
-    const baseDateOn =
-      input.dueOn ??
-      (existing.maintenance_next_due_on !== null ? toDateString(existing.maintenance_next_due_on) : vietnamToday(ctx.now));
-
-    let spawnedMode: 'playbook' | 'task' = 'task';
-    let taskId: string | null = null;
-    let playbookRunId: string | null = null;
-
-    if (input.runPlaybook && existing.maintenance_playbook_id !== null) {
-      await assertSopPlaybookUsable(ctx.trx, ctx.orgId, project.id, existing.maintenance_playbook_id);
-      const runKey = `warranty:${existing.id}:${baseDateOn}`.slice(0, 80);
-      const runRes = await ctx.run<{
-        run: { id: string; targetProjectId?: string | null };
-        taskIds: string[];
-      }>('projects.sop_playbook.run_now', {
-        playbookId: existing.maintenance_playbook_id,
-        runKey,
-        baseDateOn,
-        targetProjectId: project.id,
-      });
-      if (runRes.run.targetProjectId !== undefined && runRes.run.targetProjectId !== project.id) {
-        throw new DomainError(
-          'PROJECT_SOP_PLAYBOOK_RUN_CONFLICT',
-          409,
-          'Lần chạy quy trình bảo trì đã thuộc về một dự án khác',
-        );
-      }
-      spawnedMode = 'playbook';
-      playbookRunId = runRes.run.id;
-      taskId = runRes.taskIds[0] ?? null;
-    } else {
-      const taskTitle = sliceUtf16Safe(
-        input.title ?? `[Bảo trì định kỳ ${existing.code}] ${existing.title} (${baseDateOn})`,
-        300,
-      );
-      const desc =
-        input.description !== undefined
-          ? normalizeOptionalText(input.description)
-          : existing.scope_md
-            ? sliceUtf16Safe(`Bảo trì định kỳ theo phiếu bảo hành ${existing.code}:\n\n${existing.scope_md}`, 10000)
-            : `Bảo trì định kỳ theo phiếu bảo hành ${existing.code}`;
-      const taskRes = await ctx.run<{ projectId: string; taskId: string }>('projects.task.create', {
-        projectId: project.id,
-        title: taskTitle,
-        ...(desc ? { description: desc } : {}),
-        assigneePositionId: input.assigneePositionId ?? null,
-        due: `${baseDateOn}T10:00:00.000Z`,
-        priority: 'medium',
-      });
-      spawnedMode = 'task';
-      taskId = taskRes.taskId;
     }
 
     const nextDue =

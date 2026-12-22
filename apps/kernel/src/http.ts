@@ -5792,7 +5792,7 @@ export function createHttpApp(deps: HttpDeps) {
       '/api/projects/portal/defect',
       portalEdgeGuard(portalDefectSubmitLimit),
       portalDefectPreBodyTokenGuard,
-      portalBodyLimit(8192),
+      portalBodyLimit(32768),
       async (c) => {
         try {
           const headerToken = c.req.header(PORTAL_TOKEN_HEADER)?.trim() ?? '';

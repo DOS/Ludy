@@ -857,7 +857,8 @@ BEGIN
     WHERE pw.org_id = v_link.org_id
       AND pw.project_id = v_link.project_id
       AND pw.id = p_warranty_id
-      AND pw.status <> 'voided';
+      AND pw.status <> 'voided'
+    FOR SHARE;
     IF NOT FOUND THEN
       RETURN pg_catalog.jsonb_build_object(
         'orgId', v_link.org_id,
@@ -876,7 +877,8 @@ BEGIN
       AND pw.status = 'active'
       AND pw.warranty_end_on >= (v_now AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
     ORDER BY pw.warranty_end_on DESC, pw.seq_no DESC, pw.id DESC
-    LIMIT 1;
+    LIMIT 1
+    FOR SHARE;
   END IF;
 
   IF v_sla_hours IS NOT NULL THEN
