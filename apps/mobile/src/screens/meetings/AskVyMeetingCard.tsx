@@ -15,6 +15,7 @@ import {
   searchMeetingAskLines,
   type MeetingActionFailureReason,
 } from './actions.ts';
+import { sanitizeHermesDisplayLine } from './hermes-unicode.ts';
 import {
   ASK_QUESTION_MAX,
   ASK_QUESTION_MIN,
@@ -54,10 +55,111 @@ export interface AskVyMeetingCardProps {
   transcriptSignature?: string;
   citationNotice?: { kind: 'loading' | 'offline' | 'error' | 'empty' } | null;
   onDismissCitationNotice?: () => void;
-  onRetryTranscript?: () => void;
+  onRetryTranscript?: () => void | Promise<unknown>;
   onJumpToCitation: (citation: AskVyCitationTarget) => void;
   onScopeRevoked: () => void;
   onMeetingNotFound: () => void;
+}
+
+/**
+ * Clamps transcript/citation seek seconds to a finite non-negative integer so NaN,
+ * Infinity, negative, or fractional timestamps never break audio seek or clock formatting.
+ */
+export function clampCitationStartSeconds(seconds: unknown): number {
+  return typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0
+    ? Math.floor(seconds)
+    : 0;
+}
+
+/**
+ * Hermes-safe speaker display sanitizer: strips BiDi overrides, C0/C1 controls, zero-width
+ * characters, and lone UTF-16 surrogates via `hermes-unicode.ts`, then applies speaker
+ * length/display normalization.
+ */
+export function sanitizeAskVySpeakerLabel(raw: unknown): string {
+  const scrubbed = sanitizeHermesDisplayLine(raw);
+  if (scrubbed.length === 0) return '';
+  return sanitizeHermesDisplayLine(
+    cleanSpeakerDisplayName(scrubbed) || normalizeSpeakerDisplayText(scrubbed),
+  );
+}
+
+/**
+ * Validates `estimate.inputTokens` and `estimate.outputTokens` as finite non-negative numbers
+ * and returns their floored finite integer sum, or `null` when either input is missing or invalid.
+ */
+export function safeAskEstimateTokens(
+  estimate: { inputTokens: unknown; outputTokens: unknown } | null | undefined,
+): number | null {
+  if (!estimate || typeof estimate !== 'object') return null;
+  const { inputTokens, outputTokens } = estimate;
+  if (
+    typeof inputTokens !== 'number' ||
+    !Number.isFinite(inputTokens) ||
+    inputTokens < 0 ||
+    typeof outputTokens !== 'number' ||
+    !Number.isFinite(outputTokens) ||
+    outputTokens < 0
+  ) {
+    return null;
+  }
+  const total = inputTokens + outputTokens;
+  if (!Number.isFinite(total) || total < 0) {
+    return null;
+  }
+  const floored = Math.floor(total);
+  return Object.is(floored, -0) ? 0 : floored;
+}
+
+/**
+ * Guards `askAnswer.dropped` so only finite positive counts render (floored to integer).
+ */
+export function safeDroppedSentenceCount(dropped: unknown): number {
+  return typeof dropped === 'number' && Number.isFinite(dropped) && dropped > 0
+    ? Math.floor(dropped)
+    : 0;
+}
+
+/**
+ * Deduplicates per-sentence citation indices while keeping only finite integers within
+ * `[0, sourceCount)` so duplicate or out-of-range indices never create duplicate chips/keys.
+ */
+export function dedupeSentenceSourceIndices(
+  indices: readonly unknown[] | null | undefined,
+  sourceCount: number,
+): number[] {
+  if (!Array.isArray(indices) || !Number.isInteger(sourceCount) || sourceCount <= 0) {
+    return [];
+  }
+  const seen = new Set<number>();
+  const out: number[] = [];
+  for (const idx of indices) {
+    if (
+      typeof idx !== 'number' ||
+      !Number.isInteger(idx) ||
+      idx < 0 ||
+      idx >= sourceCount
+    ) {
+      continue;
+    }
+    const normalized = idx === 0 ? 0 : idx;
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    out.push(normalized);
+  }
+  return out;
+}
+
+function formatRetryAfterSeconds(retryAfterSeconds: unknown): string | null {
+  if (
+    typeof retryAfterSeconds !== 'number' ||
+    !Number.isFinite(retryAfterSeconds) ||
+    retryAfterSeconds <= 0
+  ) {
+    return null;
+  }
+  const rounded = Math.ceil(retryAfterSeconds);
+  return Number.isFinite(rounded) && rounded > 0 ? String(rounded) : null;
 }
 
 function CitationChipButton(props: {
@@ -67,9 +169,9 @@ function CitationChipButton(props: {
 }) {
   const { hit, canPlayAudio, onPress } = props;
   const palette = usePalette();
-  const timeLabel = formatTranscriptClock(hit.startSeconds) ?? '00:00';
-  const speaker =
-    cleanSpeakerDisplayName(hit.speakerLabel) || normalizeSpeakerDisplayText(hit.speakerLabel);
+  const clampedStartSeconds = clampCitationStartSeconds(hit.startSeconds);
+  const timeLabel = formatTranscriptClock(clampedStartSeconds) ?? '00:00';
+  const speaker = sanitizeAskVySpeakerLabel(hit.speakerLabel);
 
   return (
     <Pressable
@@ -122,35 +224,40 @@ function PlainHitsList(props: {
       <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
         {t('meetings.detail.ask.noneHits')}
       </Text>
-      {hits.map((hit, index) => (
-        <View
-          key={`${hit.segmentId}-${index}`}
-          style={[
-            styles.card,
-            {
-              padding: 12,
-              borderColor: palette.border,
-              backgroundColor: palette.background,
-              gap: 6,
-            },
-          ]}
-        >
-          <View style={styles.actionsRow}>
-            <CitationChipButton
-              hit={hit}
-              canPlayAudio={canPlayAudio}
-              onPress={() =>
-                onJumpToCitation({
-                  segmentId: hit.segmentId,
-                  startSeconds: hit.startSeconds,
-                  speakerLabel: hit.speakerLabel,
-                })
-              }
-            />
+      {hits.map((hit, index) => {
+        const safeText = sanitizeHermesDisplayLine(hit.text);
+        const safeStartSeconds = clampCitationStartSeconds(hit.startSeconds);
+        const safeSpeakerLabel = sanitizeAskVySpeakerLabel(hit.speakerLabel);
+        return (
+          <View
+            key={`${hit.segmentId}-${index}`}
+            style={[
+              styles.card,
+              {
+                padding: 12,
+                borderColor: palette.border,
+                backgroundColor: palette.background,
+                gap: 6,
+              },
+            ]}
+          >
+            <View style={styles.actionsRow}>
+              <CitationChipButton
+                hit={hit}
+                canPlayAudio={canPlayAudio}
+                onPress={() =>
+                  onJumpToCitation({
+                    segmentId: hit.segmentId,
+                    startSeconds: safeStartSeconds,
+                    speakerLabel: safeSpeakerLabel,
+                  })
+                }
+              />
+            </View>
+            {safeText ? <Body>{safeText}</Body> : null}
           </View>
-          <Body>{hit.text}</Body>
-        </View>
-      ))}
+        );
+      })}
     </View>
   );
 }
@@ -183,6 +290,7 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
 
   const [questionText, setQuestionText] = useState('');
   const [asking, setAsking] = useState(false);
+  const [retryingTranscript, setRetryingTranscript] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [askAnswer, setAskAnswer] = useState<MeetingAskAnswer | null>(null);
@@ -191,8 +299,10 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
   const mountedRef = useRef(true);
   const actingRef = useRef(false);
   const retryingStatusRef = useRef(false);
+  const retryingTranscriptRef = useRef(false);
   const requestSeqRef = useRef(0);
   const retrySeqRef = useRef(0);
+  const retryTranscriptSeqRef = useRef(0);
   const sessionEpochRef = useRef(meetingsCache.epoch());
   const scopeRef = useRef(currentScope);
   const transcriptSignatureRef = useRef(transcriptSignature);
@@ -200,6 +310,7 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
   const onScopeRevokedRef = useRef(onScopeRevoked);
   const onMeetingNotFoundRef = useRef(onMeetingNotFound);
   const onDismissCitationNoticeRef = useRef(onDismissCitationNotice);
+  const onRetryTranscriptRef = useRef(onRetryTranscript);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -207,8 +318,10 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
       mountedRef.current = false;
       actingRef.current = false;
       retryingStatusRef.current = false;
+      retryingTranscriptRef.current = false;
       requestSeqRef.current += 1;
       retrySeqRef.current += 1;
+      retryTranscriptSeqRef.current += 1;
     };
   }, []);
 
@@ -232,6 +345,10 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
     onDismissCitationNoticeRef.current = onDismissCitationNotice;
   }, [onDismissCitationNotice]);
 
+  useEffect(() => {
+    onRetryTranscriptRef.current = onRetryTranscript;
+  }, [onRetryTranscript]);
+
   const askStatusQueryKey = useMemo(
     () => ['meetings', 'ask-status', serverUrl, orgSlug, userId ?? '', aiEnabled ? 'ai1' : 'ai0'] as const,
     [serverUrl, orgSlug, userId, aiEnabled],
@@ -240,9 +357,12 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
   function clearAnswersAndInFlight() {
     actingRef.current = false;
     retryingStatusRef.current = false;
+    retryingTranscriptRef.current = false;
     requestSeqRef.current += 1;
     retrySeqRef.current += 1;
+    retryTranscriptSeqRef.current += 1;
     setAsking(false);
+    setRetryingTranscript(false);
     setValidationError(null);
     setSubmitError(null);
     setAskAnswer(null);
@@ -260,6 +380,14 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
     sessionEpochRef.current = meetingsCache.epoch();
     resetConversationState();
   }, [serverUrl, orgSlug, userId, meetingId]);
+
+  // Purge askStatusQueryKey on unmount and on scope/key change cleanup so prior org/user
+  // AI budget estimates never linger in React Query cache (#11446).
+  useEffect(() => {
+    return () => {
+      queryClient.removeQueries({ queryKey: askStatusQueryKey, exact: true });
+    };
+  }, [askStatusQueryKey, meetingId, queryClient]);
 
   useEffect(() => {
     const prev = prevTranscriptSignatureRef.current;
@@ -281,23 +409,55 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
     return session.subscribe(() => {
       const cur = session.state();
       const bound = session.boundUserId();
-      const stillValid =
+      const sameTenantAndEpoch =
         cur.status === 'active' &&
-        !cur.readOnly &&
+        serverUrl.trim().length > 0 &&
+        orgSlug.trim().length > 0 &&
         cur.serverUrl === serverUrl &&
         cur.orgSlug === orgSlug &&
         userId !== null &&
+        userId.trim().length > 0 &&
         bound === userId &&
         meetingsCache.epoch() === sessionEpochRef.current;
-      if (!stillValid) {
+      if (!sameTenantAndEpoch) {
         sessionEpochRef.current = meetingsCache.epoch();
         queryClient.removeQueries({ queryKey: askStatusQueryKey, exact: true });
         if (mountedRef.current) {
           resetConversationState();
         }
+        return;
+      }
+      if (cur.readOnly) {
+        // Legitimate offline read-only transition for the same tenant/user/epoch: cancel in-flight
+        // online locks without wiping already-rendered answers or typed questions (#11446).
+        if (actingRef.current || retryingStatusRef.current || retryingTranscriptRef.current) {
+          actingRef.current = false;
+          retryingStatusRef.current = false;
+          retryingTranscriptRef.current = false;
+          requestSeqRef.current += 1;
+          retrySeqRef.current += 1;
+          retryTranscriptSeqRef.current += 1;
+          if (mountedRef.current) {
+            setAsking(false);
+            setRetryingTranscript(false);
+          }
+        }
       }
     });
   }, [serverUrl, orgSlug, userId, askStatusQueryKey, queryClient]);
+
+  const currentSession = session.state();
+  const currentBoundUserId = session.boundUserId();
+  const hasStrictOnlineBinding =
+    currentSession.status === 'active' &&
+    !currentSession.readOnly &&
+    serverUrl.trim().length > 0 &&
+    orgSlug.trim().length > 0 &&
+    currentSession.serverUrl === serverUrl &&
+    currentSession.orgSlug === orgSlug &&
+    userId !== null &&
+    userId.trim().length > 0 &&
+    currentBoundUserId === userId;
 
   const askStatusQuery = useQuery<
     MeetingAskStatus,
@@ -306,16 +466,21 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
     queryKey: askStatusQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const startScope = currentScope;
       const isStatusSessionActive = (): boolean => {
         const cur = session.state();
         const bound = session.boundUserId();
         return (
           !signal.aborted &&
+          scopeRef.current === startScope &&
           cur.status === 'active' &&
           !cur.readOnly &&
+          serverUrl.trim().length > 0 &&
+          orgSlug.trim().length > 0 &&
           cur.serverUrl === serverUrl &&
           cur.orgSlug === orgSlug &&
           userId !== null &&
+          userId.trim().length > 0 &&
           bound === userId &&
           meetingsCache.epoch() === startEpoch
         );
@@ -359,7 +524,7 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
 
       return outcome.value;
     },
-    enabled: canRender && !isReadOnly && aiEnabled && userId !== null,
+    enabled: canRender && !isReadOnly && aiEnabled && userId !== null && hasStrictOnlineBinding,
     retry: false,
     staleTime: 60_000,
     refetchOnWindowFocus: false,
@@ -378,15 +543,21 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
       meetingsCache.epoch() === startEpoch &&
       cur.status === 'active' &&
       !cur.readOnly &&
+      serverUrl.trim().length > 0 &&
+      orgSlug.trim().length > 0 &&
       cur.serverUrl === serverUrl &&
       cur.orgSlug === orgSlug &&
       userId !== null &&
+      userId.trim().length > 0 &&
       bound === userId
     );
   }
 
-  const askStatus = aiEnabled ? (askStatusQuery.data ?? null) : null;
-  const statusErrorReason = aiEnabled && askStatusQuery.isError ? (askStatusQuery.error.reason ?? null) : null;
+  const askStatus = aiEnabled && hasStrictOnlineBinding ? (askStatusQuery.data ?? null) : null;
+  const statusErrorReason =
+    aiEnabled && hasStrictOnlineBinding && askStatusQuery.isError
+      ? (askStatusQuery.error.reason ?? null)
+      : null;
   const availability = resolveAskVyAvailability({
     aiEnabled,
     isReadOnly,
@@ -398,9 +569,7 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
       ? formatAskEstimateCost(askStatus?.estimate?.cost ?? null, locale)
       : null;
   const estimateTokens =
-    availability.mode === 'vy' && askStatus?.estimate
-      ? askStatus.estimate.inputTokens + askStatus.estimate.outputTokens
-      : null;
+    availability.mode === 'vy' ? safeAskEstimateTokens(askStatus?.estimate) : null;
 
   async function handleSubmit() {
     if (!mountedRef.current || actingRef.current || isReadOnly || role === 'viewer') return;
@@ -471,13 +640,14 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
             onMeetingNotFoundRef.current();
             return;
           }
-          if (outcome.reason === 'ask-busy' && outcome.retryAfterSeconds) {
+          const retrySeconds = formatRetryAfterSeconds(outcome.retryAfterSeconds);
+          if (outcome.reason === 'ask-busy' && retrySeconds !== null) {
             setSubmitError(
-              t('meetings.detail.ask.error.busyWait', { seconds: String(outcome.retryAfterSeconds) }),
+              t('meetings.detail.ask.error.busyWait', { seconds: retrySeconds }),
             );
-          } else if (outcome.reason === 'rate-limited' && outcome.retryAfterSeconds) {
+          } else if (outcome.reason === 'rate-limited' && retrySeconds !== null) {
             setSubmitError(
-              t('meetings.detail.error.rateLimitedWait', { seconds: String(outcome.retryAfterSeconds) }),
+              t('meetings.detail.error.rateLimitedWait', { seconds: retrySeconds }),
             );
           } else {
             setSubmitError(t(safeMeetingErrorKey(outcome.reason)));
@@ -536,13 +706,14 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
             onMeetingNotFoundRef.current();
             return;
           }
-          if (outcome.reason === 'ask-busy' && outcome.retryAfterSeconds) {
+          const retrySeconds = formatRetryAfterSeconds(outcome.retryAfterSeconds);
+          if (outcome.reason === 'ask-busy' && retrySeconds !== null) {
             setSubmitError(
-              t('meetings.detail.ask.error.busyWait', { seconds: String(outcome.retryAfterSeconds) }),
+              t('meetings.detail.ask.error.busyWait', { seconds: retrySeconds }),
             );
-          } else if (outcome.reason === 'rate-limited' && outcome.retryAfterSeconds) {
+          } else if (outcome.reason === 'rate-limited' && retrySeconds !== null) {
             setSubmitError(
-              t('meetings.detail.error.rateLimitedWait', { seconds: String(outcome.retryAfterSeconds) }),
+              t('meetings.detail.error.rateLimitedWait', { seconds: retrySeconds }),
             );
           } else {
             setSubmitError(t(safeMeetingErrorKey(outcome.reason)));
@@ -596,6 +767,54 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
     }
   }
 
+  function handleRetryTranscript() {
+    const retryFn = onRetryTranscriptRef.current;
+    if (
+      !mountedRef.current ||
+      retryingTranscriptRef.current ||
+      actingRef.current ||
+      asking ||
+      isReadOnly ||
+      !retryFn
+    ) {
+      return;
+    }
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      queryClient.removeQueries({ queryKey: askStatusQueryKey, exact: true });
+      resetConversationState();
+      return;
+    }
+    const seq = ++retryTranscriptSeqRef.current;
+    retryingTranscriptRef.current = true;
+    setRetryingTranscript(true);
+
+    let result: unknown;
+    try {
+      result = retryFn();
+    } catch {
+      if (scopeRef.current === activeScope && retryTranscriptSeqRef.current === seq) {
+        retryingTranscriptRef.current = false;
+        if (mountedRef.current) {
+          setRetryingTranscript(false);
+        }
+      }
+      return;
+    }
+
+    void Promise.resolve(result)
+      .catch(() => undefined)
+      .finally(() => {
+        if (scopeRef.current === activeScope && retryTranscriptSeqRef.current === seq) {
+          retryingTranscriptRef.current = false;
+          if (mountedRef.current) {
+            setRetryingTranscript(false);
+          }
+        }
+      });
+  }
+
   const hasResultOrText =
     questionText.length > 0 ||
     askAnswer !== null ||
@@ -603,33 +822,43 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
     validationError !== null ||
     submitError !== null;
   const isStatusChecking =
-    aiEnabled && !isReadOnly && userId !== null && askStatusQuery.isPending;
+    aiEnabled && !isReadOnly && userId !== null && hasStrictOnlineBinding && askStatusQuery.isPending;
   const showVySubmitLabel = availability.mode === 'vy' || isStatusChecking;
+  const statusRetrySeconds = formatRetryAfterSeconds(askStatusQuery.error?.retryAfterSeconds);
+  const droppedCount = askAnswer ? safeDroppedSentenceCount(askAnswer.dropped) : 0;
 
   return (
     <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
       <SectionHeading>{t('meetings.detail.ask.heading')}</SectionHeading>
 
       {isReadOnly ? (
-        <Banner tone="warn">
-          <Body tone="warning">{t('meetings.detail.ask.status.offline')}</Body>
-        </Banner>
+        <View accessibilityRole="alert" accessibilityLiveRegion="polite">
+          <Banner tone="warn" accessibilityRole="alert" accessibilityLiveRegion="polite">
+            <Body tone="warning">{t('meetings.detail.ask.status.offline')}</Body>
+          </Banner>
+        </View>
       ) : isStatusChecking ? (
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+        <View
+          role="status"
+          accessibilityLiveRegion="polite"
+          style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}
+        >
           <ActivityIndicator accessibilityLabel={t('meetings.detail.ask.checking')} />
           <Body tone="muted">{t('meetings.detail.ask.checking')}</Body>
         </View>
       ) : statusErrorReason ? (
         <View style={{ gap: 8 }}>
-          <Banner tone="danger">
-            <Body tone="danger">
-              {statusErrorReason === 'rate-limited' && askStatusQuery.error?.retryAfterSeconds
-                ? t('meetings.detail.error.rateLimitedWait', {
-                    seconds: String(askStatusQuery.error.retryAfterSeconds),
-                  })
-                : t(safeMeetingErrorKey(statusErrorReason))}
-            </Body>
-          </Banner>
+          <View accessibilityRole="alert" accessibilityLiveRegion="polite">
+            <Banner tone="danger" accessibilityRole="alert" accessibilityLiveRegion="polite">
+              <Body tone="danger">
+                {statusErrorReason === 'rate-limited' && statusRetrySeconds !== null
+                  ? t('meetings.detail.error.rateLimitedWait', {
+                      seconds: statusRetrySeconds,
+                    })
+                  : t(safeMeetingErrorKey(statusErrorReason))}
+              </Body>
+            </Banner>
+          </View>
           <SecondaryButton
             label={t('meetings.prep.retry')}
             busy={askStatusQuery.isFetching || asking}
@@ -638,9 +867,11 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
           />
         </View>
       ) : availability.blockedReason ? (
-        <Banner tone="info">
-          <Body tone="muted">{t(mapAskBlockedReasonKey(availability.blockedReason))}</Body>
-        </Banner>
+        <View role="status" accessibilityLiveRegion="polite">
+          <Banner tone="info" accessibilityRole="summary" accessibilityLiveRegion="polite">
+            <Body tone="muted">{t(mapAskBlockedReasonKey(availability.blockedReason))}</Body>
+          </Banner>
+        </View>
       ) : null}
 
       <TextInput
@@ -697,7 +928,7 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
                 : t('meetings.detail.ask.submitPlain')
           }
           busy={asking}
-          disabled={isReadOnly || userId === null || asking || isStatusChecking}
+          disabled={isReadOnly || userId === null || !hasStrictOnlineBinding || asking || isStatusChecking}
           onPress={() => void handleSubmit()}
         />
         {hasResultOrText ? (
@@ -711,15 +942,19 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
       </View>
 
       {validationError ? (
-        <Banner tone="danger">
-          <Body tone="danger">{validationError}</Body>
-        </Banner>
+        <View accessibilityRole="alert" accessibilityLiveRegion="polite">
+          <Banner tone="danger" accessibilityRole="alert" accessibilityLiveRegion="polite">
+            <Body tone="danger">{validationError}</Body>
+          </Banner>
+        </View>
       ) : null}
 
       {submitError ? (
-        <Banner tone="danger">
-          <Body tone="danger">{submitError}</Body>
-        </Banner>
+        <View accessibilityRole="alert" accessibilityLiveRegion="polite">
+          <Banner tone="danger" accessibilityRole="alert" accessibilityLiveRegion="polite">
+            <Body tone="danger">{submitError}</Body>
+          </Banner>
+        </View>
       ) : null}
 
       {askAnswer ? (
@@ -738,34 +973,46 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
             <Text style={[styles.meta, { color: palette.text, fontWeight: '700' }]}>
               {t('meetings.detail.ask.answerTitle')}
             </Text>
-            {askAnswer.sentences.map((sentence, idx) => (
-              <View key={`ask-sentence-${idx}`} style={{ gap: 6 }}>
-                <Body>{sentence.text}</Body>
-                <View style={styles.actionsRow}>
-                  {sentence.sources.map((sourceIdx) => {
-                    const source = askAnswer.sources[sourceIdx];
-                    if (!source) return null;
-                    return (
-                      <CitationChipButton
-                        key={`ask-cite-${idx}-${sourceIdx}-${source.segmentId}`}
-                        hit={source}
-                        canPlayAudio={canPlayAudio}
-                        onPress={() =>
-                          onJumpToCitation({
-                            segmentId: source.segmentId,
-                            startSeconds: source.startSeconds,
-                            speakerLabel: source.speakerLabel,
-                          })
-                        }
-                      />
-                    );
-                  })}
+            {askAnswer.sentences.map((sentence, idx) => {
+              const safeSentenceText = sanitizeHermesDisplayLine(sentence.text);
+              const validSourceIndices = dedupeSentenceSourceIndices(
+                sentence.sources,
+                askAnswer.sources.length,
+              );
+              if (!safeSentenceText && validSourceIndices.length === 0) return null;
+              return (
+                <View key={`ask-sentence-${idx}`} style={{ gap: 6 }}>
+                  {safeSentenceText ? <Body>{safeSentenceText}</Body> : null}
+                  {validSourceIndices.length > 0 ? (
+                    <View style={styles.actionsRow}>
+                      {validSourceIndices.map((sourceIdx) => {
+                        const source = askAnswer.sources[sourceIdx];
+                        if (!source) return null;
+                        const safeStartSeconds = clampCitationStartSeconds(source.startSeconds);
+                        const safeSpeakerLabel = sanitizeAskVySpeakerLabel(source.speakerLabel);
+                        return (
+                          <CitationChipButton
+                            key={`ask-cite-${idx}-${sourceIdx}-${source.segmentId}`}
+                            hit={source}
+                            canPlayAudio={canPlayAudio}
+                            onPress={() =>
+                              onJumpToCitation({
+                                segmentId: source.segmentId,
+                                startSeconds: safeStartSeconds,
+                                speakerLabel: safeSpeakerLabel,
+                              })
+                            }
+                          />
+                        );
+                      })}
+                    </View>
+                  ) : null}
                 </View>
-              </View>
-            ))}
-            {askAnswer.dropped > 0 ? (
+              );
+            })}
+            {droppedCount > 0 ? (
               <Text style={[styles.meta, { color: palette.muted }]}>
-                {t('meetings.detail.ask.dropped', { count: String(askAnswer.dropped) })}
+                {t('meetings.detail.ask.dropped', { count: String(droppedCount) })}
               </Text>
             ) : null}
             <Text style={[styles.meta, { color: palette.muted }]}>
@@ -775,9 +1022,11 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
         ) : (
           <View style={{ gap: 8 }}>
             {askAnswer.state === 'failed' ? (
-              <Banner tone="danger">
-                <Body tone="danger">{t(mapAskErrorCodeKey(askAnswer.errorCode))}</Body>
-              </Banner>
+              <View accessibilityRole="alert" accessibilityLiveRegion="polite">
+                <Banner tone="danger" accessibilityRole="alert" accessibilityLiveRegion="polite">
+                  <Body tone="danger">{t(mapAskErrorCodeKey(askAnswer.errorCode))}</Body>
+                </Banner>
+              </View>
             ) : (
               <Body tone="muted">{t('meetings.detail.ask.none')}</Body>
             )}
@@ -804,39 +1053,39 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
 
       {citationNotice ? (
         <View style={{ gap: 8 }}>
-          <Banner
-            tone={
-              citationNotice.kind === 'error'
-                ? 'danger'
-                : citationNotice.kind === 'offline'
-                  ? 'warn'
-                  : 'info'
-            }
-          >
-            <Body
-              tone={
-                citationNotice.kind === 'error'
-                  ? 'danger'
-                  : citationNotice.kind === 'offline'
-                    ? 'warning'
-                    : 'muted'
-              }
-            >
-              {citationNotice.kind === 'loading'
-                ? t('meetings.detail.ask.citationLoadingTranscript')
-                : citationNotice.kind === 'offline'
-                  ? t('meetings.detail.ask.citationTranscriptOffline')
-                  : citationNotice.kind === 'error'
-                    ? t('meetings.detail.ask.citationTranscriptError')
+          {citationNotice.kind === 'error' || citationNotice.kind === 'offline' ? (
+            <View accessibilityRole="alert" accessibilityLiveRegion="polite">
+              <Banner
+                tone={citationNotice.kind === 'error' ? 'danger' : 'warn'}
+                accessibilityRole="alert"
+                accessibilityLiveRegion="polite"
+              >
+                <Body tone={citationNotice.kind === 'error' ? 'danger' : 'warning'}>
+                  {citationNotice.kind === 'offline'
+                    ? t('meetings.detail.ask.citationTranscriptOffline')
+                    : t('meetings.detail.ask.citationTranscriptError')}
+                </Body>
+              </Banner>
+            </View>
+          ) : (
+            <View role="status" accessibilityLiveRegion="polite">
+              <Banner tone="info" accessibilityRole="summary" accessibilityLiveRegion="polite">
+                <Body tone="muted">
+                  {citationNotice.kind === 'loading'
+                    ? t('meetings.detail.ask.citationLoadingTranscript')
                     : t('meetings.detail.ask.citationTranscriptEmpty')}
-            </Body>
-          </Banner>
+                </Body>
+              </Banner>
+            </View>
+          )}
           {(citationNotice.kind === 'error' || citationNotice.kind === 'empty') &&
           !isReadOnly &&
           onRetryTranscript ? (
             <SecondaryButton
               label={t('meetings.detail.ask.reloadTranscript')}
-              onPress={onRetryTranscript}
+              busy={retryingTranscript}
+              disabled={asking || retryingTranscript}
+              onPress={handleRetryTranscript}
             />
           ) : null}
         </View>
