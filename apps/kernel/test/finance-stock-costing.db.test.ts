@@ -407,6 +407,29 @@ suite('stock costing methods (#7039)', () => {
       bookQuantity: '9',
       averageCost: '10000',
     });
+
+    // Open-prior-month variant: January NOT closed yet; February issues 10 @ 200,000 and returns 9 @ 10,000 from Jan.
+    // Stock count preview still prices on-hand stock at 10,000 (90,000 / 9), never 200,000.
+    const oOpenCount = await org();
+    await execute<StockCostingView>(oOpenCount, 'finance.stock_costing.set', { fiscalYear: 2026, method: 'fifo' });
+    const ocItem = await makeItem(oOpenCount, 'FIFO-OPEN-COUNT');
+    await valuedMove(oOpenCount, ocItem, '2026-01-02', '9', '90000');
+    const ocCheapOut = await outMove(oOpenCount, ocItem, '2026-01-05', '9');
+    await valuedMove(oOpenCount, ocItem, '2026-01-20', '10', '2000000');
+    await outMove(oOpenCount, ocItem, '2026-02-02', '10');
+    await rows(
+      "INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type, reverses_move_id) VALUES ($1, $2, '2026-02-05', '9', 'reversal', $3)",
+      [oOpenCount.orgId, ocItem, ocCheapOut],
+    );
+    const ocPreview = await query<Array<{ itemId: string; bookQuantity: string; averageCost: string | null }>>(
+      oOpenCount,
+      'finance.stock_count.preview',
+      { legalEntityId: oOpenCount.entityId, countDate: '2026-02-10' },
+    );
+    expect(ocPreview.find((r) => r.itemId === ocItem)).toMatchObject({
+      bookQuantity: '9',
+      averageCost: '10000',
+    });
   });
 
   it('enforces cross-org tenant isolation on legalEntityId', async () => {

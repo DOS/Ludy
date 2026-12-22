@@ -225,17 +225,26 @@ async function bookFigures(
     const entityQuantity = own.reduce((sum, m) => sum.plus(money(m.quantity)), money(snapshot ? snapshot.closing_quantity : '0'));
     const priorForItem = priorCostsByItem.get(itemId);
     const hasPriorReturns = priorForItem !== undefined && priorForItem.size > 0;
+    const inMonthIds = new Set(own.filter((m) => m.move_date.slice(0, 7) === month).map((m) => m.id));
+    const hasCrossPeriodReturn =
+      hasPriorReturns ||
+      own.some((m) => {
+        if (m.value !== null || m.is_transfer_move || m.move_date.slice(0, 7) !== month) return false;
+        if (!money(m.quantity).greaterThan(0)) return false;
+        const refId = m.return_of_move_id ?? m.reverses_move_id;
+        return refId !== null && !inMonthIds.has(refId);
+      });
     const fig = monthFigures(own.map(costOf), month, {
       method,
       ...(opening ? { opening } : {}),
       ...(openingLayers ? { openingLayers } : {}),
       ...(hasPriorReturns ? { priorMoveUnitCosts: priorForItem } : {}),
     });
-    // When cross-period returns priced at a prior period's cost sit in an open FIFO or moving-average
-    // month alongside different-cost layers, value stock-count differences at on-hand average cost
-    // (closingValue / closingQuantity) so a shortage never writes off more than the goods on hand are worth.
+    // When cross-period returns (whether the prior month is closed or still open) sit in an open FIFO
+    // or moving-average month alongside different-cost layers, value stock-count differences at on-hand
+    // average cost (closingValue / closingQuantity) so a shortage never writes off more than on-hand value.
     let average: string | null = fig?.unitCost ?? null;
-    if (hasPriorReturns && method !== 'monthly_weighted_average' && fig) {
+    if (hasCrossPeriodReturn && method !== 'monthly_weighted_average' && fig) {
       const closingQty = money(fig.closingQuantity);
       const closingVal = money(fig.closingValue);
       if (closingQty.greaterThan(0) && closingVal.greaterThanOrEqualTo(0)) {

@@ -194,5 +194,32 @@ describe('the cost of a closed month', () => {
       );
       expect(unlinked.unpriced).toHaveLength(1);
     }
+
+    // Weighted-average: return 4 @ 100,000 after exhausted closed month, followed by a confirmed stock-count
+    // shortage (-1 / -100,000, sourceType='count') closes cleanly with closing = 3 @ 300,000 (no STOCK_CLOSE_UNPRICED).
+    const afterCountShortage = closeMonth(
+      [
+        item(
+          'A',
+          [
+            retMove,
+            { id: 'm2-cnt', date: '2026-11-12', quantity: '-1', value: '-100000', sourceType: 'count' },
+          ],
+          { opening: { quantity: '0', value: '0' }, priorMoveUnitCosts },
+        ),
+      ],
+      '2026-11',
+      'monthly_weighted_average',
+    );
+    expect(afterCountShortage.unpriced).toEqual([]);
+    expect(afterCountShortage.items[0]).toMatchObject({
+      inQuantity: '-1',
+      inValue: '-100000',
+      outQuantity: '-4',
+      outValue: '-400000',
+      closingQuantity: '3',
+      closingValue: '300000',
+      unitCost: '100000',
+    });
   });
 });
