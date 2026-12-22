@@ -45,7 +45,7 @@ describe('the reading fuel of readsLikeInstruction', () => {
     expect(readsLikeInstruction(`${INSTRUCTION}\n${crafted(4_000)}`)).toBe(true);
   });
 
-  // The worst shape that spends the budget (about 2.3 s for 60,000 bytes locally, 16 s before the fuel) and the worst that stays under it (under 1 s): both in seconds. The bound is generous for a slow CI machine.
+  // The dense U+FDFA shapes that spend the budget take about 3.4 to 4 s for 60,000 bytes locally (10 to 16 s before the fuel); the worst shape that stays under the budget was measured at 5.6 s per 60,000 bytes. The bound is generous for a slow CI machine and is a ceiling, not the expected time.
   it('reads 60,000 bytes of the worst shapes in a bounded time', () => {
     for (const [length, every] of [[200, 3], [200, 2], [1_000, 3]] as const) {
       const lines: string[] = [];
