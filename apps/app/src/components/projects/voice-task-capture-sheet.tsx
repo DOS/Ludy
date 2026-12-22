@@ -162,6 +162,7 @@ export function VoiceTaskCaptureSheet({
   );
 
   const [speechLang, setSpeechLang] = useState<VoiceSpeechLocale>(() => voiceSpeechLocaleFor(locale));
+  const captureLocale: 'vi' | 'en' = speechLang === 'en-US' ? 'en' : 'vi';
   const [speechState, setSpeechState] = useState<VoiceSpeechState>(() =>
     isVoiceSpeechSupported() ? 'idle' : 'unsupported',
   );
@@ -186,7 +187,7 @@ export function VoiceTaskCaptureSheet({
         : initialParsed.title
       : '',
   );
-  const [description, setDescription] = useState<string>('');
+  const [description, setDescription] = useState<string>(initialParsed?.description ?? '');
   const [dueOn, setDueOn] = useState<string>(initialParsed?.dueOn ?? defaultDueOn ?? '');
   const [dueTime, setDueTime] = useState<string>(
     initialParsed?.dueOn ? (initialParsed.dueTime ?? '') : '',
@@ -244,16 +245,16 @@ export function VoiceTaskCaptureSheet({
     ? contextQuery.data.canCreateProjectTask
     : projects.length > 0 || defaultTarget === 'project_task';
 
-  // Instant deterministic parse preview (zero AI calls)
+  // Instant deterministic parse preview (zero AI calls; follows selected dictation captureLocale)
   const deterministicPreview = useMemo(
     () =>
       parseVoiceTaskTranscript(transcript, {
         timezone: timeZone,
-        locale,
+        locale: captureLocale,
         projects,
         lists,
       }),
-    [transcript, timeZone, locale, projects, lists],
+    [transcript, timeZone, captureLocale, projects, lists],
   );
 
   // Reset ALL draft state cleanly when org/scope changes so org A data never bleeds into org B
@@ -320,29 +321,15 @@ export function VoiceTaskCaptureSheet({
   useEffect(() => {
     if (!open || !contextQuery.data || contextAppliedRef.current) return;
     contextAppliedRef.current = true;
-    const dirty = dirtyFieldsRef.current;
     if (transcript.trim().length === 0) return;
-    const parsed = parseVoiceTaskTranscript(transcript, {
-      timezone: timeZone,
-      locale,
-      projects: contextQuery.data.projects,
-      lists: contextQuery.data.lists,
-    });
-    if (parsed.projectHint && contextQuery.data.canCreateProjectTask && !dirty.has('target') && !dirty.has('project')) {
-      setProjectId(parsed.projectHint.id);
-      setTarget('project_task');
-      if (!dirty.has('title')) setTitle(parsed.projectTitle);
-    } else if (parsed.listHint && contextQuery.data.canCreateTodo && !dirty.has('target') && !dirty.has('list')) {
-      setListId(parsed.listHint.id);
-      if (!dirty.has('title')) setTitle(parsed.title);
-    }
-  }, [open, contextQuery.data, transcript, timeZone, locale]);
+    applyDeterministicRef.current(transcript);
+  }, [open, contextQuery.data, transcript]);
 
-  function applyDeterministicToFields(nextTranscript: string) {
+  function applyDeterministicToFields(nextTranscript: string, localeOverride?: 'vi' | 'en') {
     const dirty = dirtyFieldsRef.current;
     const parsed = parseVoiceTaskTranscript(nextTranscript, {
       timezone: timeZone,
-      locale,
+      locale: localeOverride ?? captureLocale,
       projects,
       lists,
     });
@@ -382,7 +369,7 @@ export function VoiceTaskCaptureSheet({
       setTitle(effectiveTarget === 'project_task' ? parsed.projectTitle : parsed.title);
     }
     if (!dirty.has('description')) {
-      setDescription('');
+      setDescription(parsed.description);
     }
     if (!dirty.has('due')) {
       setDueOn(parsed.dueOn ?? defaultDueOn ?? '');
@@ -462,7 +449,7 @@ export function VoiceTaskCaptureSheet({
     }) => {
       const result = await client.projects.voiceCapture.structure({
         transcript: vars.text,
-        locale,
+        locale: captureLocale,
         timeZone,
         preferredTarget: target,
         preferredProjectId: projectId || null,
@@ -808,7 +795,12 @@ export function VoiceTaskCaptureSheet({
                 variant={speechLang === 'vi-VN' ? 'secondary' : 'ghost'}
                 disabled={speechState === 'listening'}
                 aria-pressed={speechLang === 'vi-VN'}
-                onClick={() => setSpeechLang('vi-VN')}
+                onClick={() => {
+                  setSpeechLang('vi-VN');
+                  if (transcript.trim().length > 0) {
+                    applyDeterministicRef.current(transcript, 'vi');
+                  }
+                }}
                 data-testid="voice-capture-lang-vi"
                 className="min-h-11 px-2.5 text-xs md:min-h-9"
               >
@@ -820,7 +812,12 @@ export function VoiceTaskCaptureSheet({
                 variant={speechLang === 'en-US' ? 'secondary' : 'ghost'}
                 disabled={speechState === 'listening'}
                 aria-pressed={speechLang === 'en-US'}
-                onClick={() => setSpeechLang('en-US')}
+                onClick={() => {
+                  setSpeechLang('en-US');
+                  if (transcript.trim().length > 0) {
+                    applyDeterministicRef.current(transcript, 'en');
+                  }
+                }}
                 data-testid="voice-capture-lang-en"
                 className="min-h-11 px-2.5 text-xs md:min-h-9"
               >
@@ -908,15 +905,16 @@ export function VoiceTaskCaptureSheet({
                   </span>
                   <button
                     type="button"
+                    disabled={confirmMutation.isPending}
                     aria-label={t('clearRecurrenceAria')}
                     data-testid="voice-capture-clear-recurrence"
                     onClick={() => {
                       markFieldDirty('recurrence');
                       setRecurrence(null);
                     }}
-                    className="ml-0.5 inline-flex items-center rounded-sm hover:text-destructive focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    className="-my-2 -mr-1.5 inline-flex min-h-11 min-w-11 items-center justify-center rounded-sm hover:text-destructive focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
                   >
-                    <ProjectIcon name="remove" className="size-3" />
+                    <ProjectIcon name="remove" className="size-3.5" />
                   </button>
                 </Badge>
               )}

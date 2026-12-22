@@ -301,6 +301,64 @@ describe('parseVoiceTaskTranscript (#11627)', () => {
       { now: NOW_VN, timezone: 'Asia/Ho_Chi_Minh', locale: 'vi' },
     );
     expect(cueLeadIn.checklist).toEqual(['chuẩn bị mặt bằng', 'Kiểm kho', 'Gọi thợ']);
+
+    // Long dictation (>300 chars) preserves the full bounded transcript in description so nothing is lost
+    const longBody = `Gửi báo cáo tổng kết dự án ${'chi tiết hạng mục thi công '.repeat(20)}`.trim();
+    const longParsed = parseVoiceTaskTranscript(longBody, { now: NOW_VN, timezone: 'Asia/Ho_Chi_Minh' });
+    expect(longParsed.title.length).toBeLessThanOrEqual(300);
+    expect(longParsed.description).toBe(longParsed.transcript);
+
+    // Ordinary prose containing "steps," or "steps -" with a single fragment is NOT treated as a checklist
+    const nextStepsComma = parseVoiceTaskTranscript('Review next steps, send recap', {
+      now: NOW_VN,
+      timezone: 'Asia/Ho_Chi_Minh',
+      locale: 'en',
+    });
+    expect(nextStepsComma.checklist).toEqual([]);
+    expect(nextStepsComma.title).toBe('Review next steps, send recap');
+
+    const nextStepsDash = parseVoiceTaskTranscript('Review next steps - tomorrow', {
+      now: NOW_VN,
+      timezone: 'Asia/Ho_Chi_Minh',
+      locale: 'en',
+    });
+    expect(nextStepsDash.checklist).toEqual([]);
+    expect(nextStepsDash.dueOn).toBe('2026-12-23');
+    expect(nextStepsDash.title).toContain('Review next steps');
+
+    // Accent-colliding explicit project names ("Bán hàng" vs "Bạn hàng") disambiguate in BOTH orders
+    const pBanHang = { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', name: 'Bán hàng' };
+    const pBanBe = { id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', name: 'Bạn hàng' };
+    const orderAB = parseVoiceTaskTranscript('Chốt lịch dự án Bạn hàng', {
+      now: NOW_VN,
+      timezone: 'Asia/Ho_Chi_Minh',
+      projects: [pBanHang, pBanBe],
+    });
+    const orderBA = parseVoiceTaskTranscript('Chốt lịch dự án Bạn hàng', {
+      now: NOW_VN,
+      timezone: 'Asia/Ho_Chi_Minh',
+      projects: [pBanBe, pBanHang],
+    });
+    expect(orderAB.projectHint?.id).toBe(pBanBe.id);
+    expect(orderBA.projectHint?.id).toBe(pBanBe.id);
+
+    // Trailing priority BEFORE trailing date ("... Chốt giá gấp ngày mai") extracts both date and priority
+    const priorityBeforeDate = parseVoiceTaskTranscript(
+      'Gửi báo giá gồm các bước 1. Kiểm tra 2. Chốt giá gấp ngày mai',
+      { now: NOW_VN, timezone: 'Asia/Ho_Chi_Minh', locale: 'vi' },
+    );
+    expect(priorityBeforeDate.dueOn).toBe('2026-12-23');
+    expect(priorityBeforeDate.projectPriority).toBe('urgent');
+    expect(priorityBeforeDate.checklist).toEqual(['Kiểm tra', 'Chốt giá']);
+
+    // NFD-decomposed Vietnamese input still matches NFC checklist cues cleanly
+    const nfdTranscript = 'Chuẩn bị hàng gồm các bước: 1. Kiểm kho 2. Giao hàng'.normalize('NFD');
+    const nfdParsed = parseVoiceTaskTranscript(nfdTranscript, {
+      now: NOW_VN,
+      timezone: 'Asia/Ho_Chi_Minh',
+      locale: 'vi',
+    });
+    expect(nfdParsed.checklist).toEqual(['Kiểm kho', 'Giao hàng']);
   });
 
   it('supports diacritic-free Vietnamese cues, bullet lists, and Vietnam timezone day rollover', () => {

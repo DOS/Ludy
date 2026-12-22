@@ -264,6 +264,10 @@ export function buildDeterministicProjectVoiceCapture(
     .filter((item) => item.length > 0)
     .slice(0, PROJECT_VOICE_CAPTURE_AGENT_CHECKLIST_MAX);
 
+  const description = parsed.description
+    ? sanitizeDeterministicField(parsed.description, PROJECT_VOICE_CAPTURE_AGENT_DESCRIPTION_MAX)
+    : '';
+
   return {
     target,
     projectId,
@@ -271,7 +275,7 @@ export function buildDeterministicProjectVoiceCapture(
     listId,
     listName,
     title: fallbackTitle,
-    description: '',
+    description,
     dueOn: parsed.dueOn,
     dueTime: parsed.dueOn !== null ? parsed.dueTime : null,
     todoPriority: parsed.todoPriority,

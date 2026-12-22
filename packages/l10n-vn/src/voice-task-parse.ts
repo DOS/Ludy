@@ -143,29 +143,48 @@ function cleanTextFragment(raw: string, maxLen: number): string {
 }
 
 function normalizeTranscript(raw: string): string {
-  return stripControlChars(raw.replace(/\r\n?/g, '\n'))
+  return stripControlChars(raw.normalize('NFC').replace(/\r\n?/g, '\n'))
     .replace(EM_OR_EN_DASH_RE, '-')
     .trim()
     .slice(0, VOICE_TASK_TRANSCRIPT_MAX)
     .trim();
 }
 
-function dedupeChecklist(items: readonly string[], stripLeadingMarker = true): string[] {
+interface DedupeChecklistResult {
+  items: string[];
+  truncated: boolean;
+}
+
+function dedupeChecklist(items: readonly string[], stripLeadingMarker = true): DedupeChecklistResult {
   const out: string[] = [];
   const seen = new Set<string>();
+  let truncated = false;
   for (const item of items) {
     const withoutMarker = stripLeadingMarker
       ? item.replace(/^(?:(?:bước|buoc|step)\s*\d+\s*[:.)-]?(?=\s|$)|\d+\s*[.)](?=\s|$)|[-*•](?=\s|$))\s*/iu, '')
       : item;
-    const cleaned = cleanTextFragment(withoutMarker, VOICE_TASK_CHECKLIST_ITEM_MAX);
+    const rawTrimmed = stripControlChars(withoutMarker)
+      .replace(EM_OR_EN_DASH_RE, '-')
+      .replace(/\s+/g, ' ')
+      .replace(/^[\s,.;:\u2013\u2014•*-]+/, '')
+      .replace(/[\s,.;:-]+$/, '')
+      .trim();
+    if (!rawTrimmed) continue;
+    if (rawTrimmed.length > VOICE_TASK_CHECKLIST_ITEM_MAX) {
+      truncated = true;
+    }
+    const cleaned = rawTrimmed.slice(0, VOICE_TASK_CHECKLIST_ITEM_MAX).trim();
     if (!cleaned) continue;
     const key = cleaned.normalize('NFC').toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
+    if (out.length >= VOICE_TASK_CHECKLIST_MAX) {
+      truncated = true;
+      break;
+    }
     out.push(cleaned);
-    if (out.length >= VOICE_TASK_CHECKLIST_MAX) break;
   }
-  return out;
+  return { items: out, truncated };
 }
 
 const NON_STEP_NUMBER_PRECEDING = new Set([
@@ -227,9 +246,13 @@ function collectSequentialNumberedMatches(
   return seq;
 }
 
-function splitChecklistBody(body: string, explicitCue: boolean): string[] {
+function splitChecklistBody(
+  body: string,
+  explicitCue: boolean,
+  requireMultiple = false,
+): DedupeChecklistResult {
   const trimmed = body.trim();
-  if (!trimmed) return [];
+  if (!trimmed) return { items: [], truncated: false };
 
   // 1. Sequential numbered items ("1. ... 2. ... 3. ...") or spoken "bước 1 ... bước 2 ..."
   const numberedMatches = collectSequentialNumberedMatches(trimmed, explicitCue);
@@ -264,7 +287,8 @@ function splitChecklistBody(body: string, explicitCue: boolean): string[] {
   // 3. Explicit cue followed by semicolon / comma (never inside decimals/thousands) / "và" / "and" separated items
   if (explicitCue) {
     if (trimmed.includes(';')) {
-      return dedupeChecklist(trimmed.split(';'), true);
+      const res = dedupeChecklist(trimmed.split(';'), true);
+      return !requireMultiple || res.items.length >= 2 ? res : { items: [], truncated: false };
     }
     const commaParts = trimmed
       .split(/\s*(?:(?<!\d),|,(?!\d))\s*|\s+(?:và|va|and)\s+/iu)
@@ -273,33 +297,53 @@ function splitChecklistBody(body: string, explicitCue: boolean): string[] {
     if (commaParts.length >= 2) {
       return dedupeChecklist(commaParts, true);
     }
-    if (lines.length === 1 && lines[0]) {
+    if (!requireMultiple && lines.length === 1 && lines[0]) {
       return dedupeChecklist([lines[0]], true);
     }
   }
 
-  return [];
+  return { items: [], truncated: false };
 }
 
-function extractChecklist(transcript: string): { header: string; checklist: string[] } {
-  // Explicit VI/EN checklist introducers
-  const cuePatterns: readonly RegExp[] = [
-    /(?:^|[\s,.;(\n])((?:bao\s+gồm|bao\s+gom|gồm|gom)\s+(?:các\s+bước|cac\s+buoc|các\s+đầu\s+việc|cac\s+dau\s+viec|các\s+việc|cac\s+viec))\s*[:,-]?\s*/iu,
-    /(?:^|[\s,.;(\n])((?:các\s+bước|cac\s+buoc|danh\s+sách\s+kiểm\s+tra|danh\s+sach\s+kiem\s+tra|đầu\s+việc|dau\s+viec))\s*[:,-]\s*/iu,
-    /(?:^|[\s,.;(\n])((?:with\s+|including\s+)?(?:checklist|subtasks|sub-tasks|action\s+steps|steps))\s*[:,-]\s*/iu,
-    /(?:^|[\s,.;(\n])((?:gồm|gom)\s*[:,-]?)\s*(?=(?:1\s*[.)]|(?:bước|buoc)\s*1\b))/iu,
+function extractChecklist(transcript: string): {
+  header: string;
+  checklist: string[];
+  checklistTruncated: boolean;
+} {
+  // Explicit VI/EN checklist introducers. Bare nouns ("steps", "checklist", "các bước", "đầu việc")
+  // accept ":" freely, but require >= 2 separated items when followed by "," or "-" so ordinary prose
+  // like "Review next steps, send recap" or "Review next steps - tomorrow" is never misparsed.
+  const cuePatterns: ReadonlyArray<{ re: RegExp; requireMultipleUnlessColon: boolean }> = [
+    {
+      re: /(?:^|[\s,.;(\n])((?:bao\s+gồm|bao\s+gom|gồm|gom)\s+(?:các\s+bước|cac\s+buoc|các\s+đầu\s+việc|cac\s+dau\s+viec|các\s+việc|cac\s+viec))\s*([:,-])?\s*/iu,
+      requireMultipleUnlessColon: false,
+    },
+    {
+      re: /(?:^|[\s,.;(\n])((?:các\s+bước|cac\s+buoc|danh\s+sách\s+kiểm\s+tra|danh\s+sach\s+kiem\s+tra|đầu\s+việc|dau\s+viec))\s*([:,-])\s*/iu,
+      requireMultipleUnlessColon: true,
+    },
+    {
+      re: /(?:^|[\s,.;(\n])((?:with\s+|including\s+)?(?:checklist|subtasks|sub-tasks|action\s+steps|steps))\s*([:,-])\s*/iu,
+      requireMultipleUnlessColon: true,
+    },
+    {
+      re: /(?:^|[\s,.;(\n])((?:gồm|gom)\s*([:,-])?)\s*(?=(?:1\s*[.)]|(?:bước|buoc)\s*1\b))/iu,
+      requireMultipleUnlessColon: false,
+    },
   ];
 
-  for (const re of cuePatterns) {
+  for (const { re, requireMultipleUnlessColon } of cuePatterns) {
     const match = re.exec(transcript);
     if (!match) continue;
+    const sep = match[2] ?? '';
+    const requireMultiple = requireMultipleUnlessColon && sep !== ':';
     const cueStart = match.index;
     const bodyStart = cueStart + match[0].length;
     const body = transcript.slice(bodyStart);
-    const items = splitChecklistBody(body, true);
+    const { items, truncated } = splitChecklistBody(body, true, requireMultiple);
     if (items.length > 0) {
       const header = transcript.slice(0, cueStart).trim();
-      return { header, checklist: items };
+      return { header, checklist: items, checklistTruncated: truncated };
     }
   }
 
@@ -308,10 +352,10 @@ function extractChecklist(transcript: string): { header: string; checklist: stri
   if (inlineSeq.length >= 2) {
     const start = inlineSeq[0]!.index ?? 0;
     const body = transcript.slice(start);
-    const items = splitChecklistBody(body, false);
+    const { items, truncated } = splitChecklistBody(body, false);
     if (items.length >= 2) {
       const header = transcript.slice(0, start).trim();
-      return { header, checklist: items };
+      return { header, checklist: items, checklistTruncated: truncated };
     }
   }
 
@@ -320,14 +364,14 @@ function extractChecklist(transcript: string): { header: string; checklist: stri
   const firstBulletIdx = lines.findIndex((line, idx) => idx > 0 && /^(?:[-*•]|\d+[.)])\s+\S/u.test(line.trim()));
   if (firstBulletIdx > 0) {
     const body = lines.slice(firstBulletIdx).join('\n');
-    const items = splitChecklistBody(body, false);
+    const { items, truncated } = splitChecklistBody(body, false);
     if (items.length >= 2) {
       const header = lines.slice(0, firstBulletIdx).join(' ').trim();
-      return { header, checklist: items };
+      return { header, checklist: items, checklistTruncated: truncated };
     }
   }
 
-  return { header: transcript, checklist: [] };
+  return { header: transcript, checklist: [], checklistTruncated: false };
 }
 
 interface CandidateMatchResult {
@@ -355,6 +399,17 @@ function buildFoldedIndexMap(text: string): { folded: string; toOrigStart: numbe
   return { folded, toOrigStart, toOrigEnd };
 }
 
+function disambiguateFoldedGroup<T extends { name: string }>(
+  group: readonly T[],
+  matchedNameText: string,
+): T | null {
+  if (group.length === 0) return null;
+  if (group.length === 1) return group[0]!;
+  const targetExact = normalizeAccentSensitive(matchedNameText);
+  const exactMatches = group.filter((c) => normalizeAccentSensitive(c.name) === targetExact);
+  return exactMatches.length === 1 ? exactMatches[0]! : null;
+}
+
 function matchCandidateHint(
   text: string,
   candidates: readonly VoiceTaskTargetCandidate[] | undefined,
@@ -364,25 +419,27 @@ function matchCandidateHint(
     return { match: null, cleanedText: text };
   }
 
-  const normalizedCandidates = candidates
-    .map((c) => ({
-      id: c.id,
-      name: c.name,
-      norm: normalizeLookup(c.name),
-    }))
-    .filter((c) => c.norm.length >= 2)
-    .sort((a, b) => b.norm.length - a.norm.length);
+  const groupsByNorm = new Map<string, Array<{ id: string; name: string; norm: string }>>();
+  for (const c of candidates) {
+    const norm = normalizeLookup(c.name);
+    if (norm.length < 2) continue;
+    const bucket = groupsByNorm.get(norm);
+    const entry = { id: c.id, name: c.name, norm };
+    if (bucket) bucket.push(entry);
+    else groupsByNorm.set(norm, [entry]);
+  }
 
-  if (normalizedCandidates.length === 0) {
+  const orderedGroups = [...groupsByNorm.entries()].sort((a, b) => b[0].length - a[0].length);
+  if (orderedGroups.length === 0) {
     return { match: null, cleanedText: text };
   }
 
   const { folded, toOrigStart, toOrigEnd } = buildFoldedIndexMap(text);
   const prefixAlternation = cuePrefixes.map(escapeRegExp).join('|');
 
-  // Pass 1: explicit spoken routing cue + candidate name (strips routing phrase cleanly from title)
-  for (const cand of normalizedCandidates) {
-    const wordsPattern = cand.norm.split(' ').map(escapeRegExp).join('[^\\p{L}\\p{N}]+');
+  // Pass 1: explicit spoken routing cue + candidate name (disambiguates accent-colliding names like "Bán hàng" vs "Bạn hàng")
+  for (const [norm, group] of orderedGroups) {
+    const wordsPattern = norm.split(' ').map(escapeRegExp).join('[^\\p{L}\\p{N}]+');
     const explicitRe = new RegExp(
       `(?:^|(?<=[\\s,.;:(]))(?:(?:cho|thuoc|trong|vao|o|for|in|to|under)\\s+)?(?:${prefixAlternation})\\s+(?:["'“”]?)(${wordsPattern})(?:["'“”]?)(?=$|[\\s,.;:!?)]|$)`,
       'iu',
@@ -392,10 +449,17 @@ function matchCandidateHint(
     const startIdx = toOrigStart[m.index] ?? 0;
     const endFoldedPos = m.index + m[0].length - 1;
     const endIdx = toOrigEnd[endFoldedPos] ?? text.length;
-    const matchedText = text.slice(startIdx, endIdx).trim();
+    const matchedFull = text.slice(startIdx, endIdx).trim();
+    const nameFoldedStart = m.index + m[0].lastIndexOf(m[1]!);
+    const nameFoldedEnd = nameFoldedStart + m[1]!.length - 1;
+    const matchedName = text
+      .slice(toOrigStart[nameFoldedStart] ?? startIdx, toOrigEnd[nameFoldedEnd] ?? endIdx)
+      .trim();
+    const picked = disambiguateFoldedGroup(group, matchedName);
+    if (!picked) continue;
     const cleaned = `${text.slice(0, startIdx)} ${text.slice(endIdx)}`.replace(/\s+/g, ' ').trim();
     return {
-      match: { id: cand.id, name: cand.name, matchedText },
+      match: { id: picked.id, name: picked.name, matchedText: matchedFull },
       cleanedText: cleaned,
     };
   }
@@ -404,9 +468,9 @@ function matchCandidateHint(
   // When the transcript contains any Vietnamese diacritics, require accent-sensitive equality so
   // ordinary words ("cho" vs "Chợ", "mua" vs "Mùa", "khó" vs "Kho", "bạn" vs "Bán") never hijack routing.
   const textHasAccents = hasNonAsciiDiacritics(text);
-  for (const cand of normalizedCandidates) {
-    if (cand.norm.length < 3) continue;
-    const wordsPattern = cand.norm.split(' ').map(escapeRegExp).join('[^\\p{L}\\p{N}]+');
+  for (const [norm, group] of orderedGroups) {
+    if (norm.length < 3) continue;
+    const wordsPattern = norm.split(' ').map(escapeRegExp).join('[^\\p{L}\\p{N}]+');
     const bareRe = new RegExp(`(?:^|(?<=[\\s,.;:("']))(${wordsPattern})(?=$|[\\s,.;:!?)"'])`, 'iu');
     const m = bareRe.exec(folded);
     if (!m) continue;
@@ -414,14 +478,16 @@ function matchCandidateHint(
     const endFoldedPos = m.index + m[0].length - 1;
     const endIdx = toOrigEnd[endFoldedPos] ?? text.length;
     const matchedText = text.slice(startIdx, endIdx).trim();
+    const picked = disambiguateFoldedGroup(group, matchedText);
+    if (!picked) continue;
     if (
       (textHasAccents || hasNonAsciiDiacritics(matchedText)) &&
-      normalizeAccentSensitive(matchedText) !== normalizeAccentSensitive(cand.name)
+      normalizeAccentSensitive(matchedText) !== normalizeAccentSensitive(picked.name)
     ) {
       continue;
     }
     return {
-      match: { id: cand.id, name: cand.name, matchedText },
+      match: { id: picked.id, name: picked.name, matchedText },
       cleanedText: text,
     };
   }
@@ -586,7 +652,7 @@ export function parseVoiceTaskTranscript(
     };
   }
 
-  const { header, checklist } = extractChecklist(transcript);
+  const { header, checklist, checklistTruncated } = extractChecklist(transcript);
   let working = header || checklist[0] || transcript;
 
   // Match caller-provided project and list hints (explicit cues strip routing phrase cleanly)
@@ -599,12 +665,13 @@ export function parseVoiceTaskTranscript(
   // Run parseTodoQuickAdd for dates, times, !p1..p4 priority, #tags, and /List tokens
   const quick = parseTodoQuickAdd(working, { now, timeZone: timezone });
 
-  // Match /ListName token from parseTodoQuickAdd against caller's lists when no explicit list hint matched yet
+  // Match /ListName token from parseTodoQuickAdd against caller's lists with accent disambiguation
   let finalListHint = listMatch.match;
   let matchedSlashList = false;
   if (!finalListHint && quick.listName && options.lists && options.lists.length > 0) {
     const targetNorm = normalizeLookup(quick.listName);
-    const matched = options.lists.find((l) => normalizeLookup(l.name) === targetNorm);
+    const sameFolded = options.lists.filter((l) => normalizeLookup(l.name) === targetNorm);
+    const matched = disambiguateFoldedGroup(sameFolded, quick.listName);
     if (matched) {
       finalListHint = { id: matched.id, name: matched.name, matchedText: `/${quick.listName}` };
       matchedSlashList = true;
@@ -707,8 +774,31 @@ export function parseVoiceTaskTranscript(
       }
     }
 
+    // 3. Re-check trailing priority after stripping date/time (handles "... Chốt giá gấp ngày mai")
+    if (!hasExplicitPriority) {
+      const tailPriorityAfterDate = extractSpokenPriority(lastStep, options.locale);
+      if (tailPriorityAfterDate && tailPriorityAfterDate.atEnd) {
+        const strippedStep = cleanTextFragment(
+          tailPriorityAfterDate.cleanedText,
+          VOICE_TASK_CHECKLIST_ITEM_MAX,
+        );
+        if (strippedStep.length > 0) {
+          todoPriority = tailPriorityAfterDate.todoPriority;
+          projectPriority = tailPriorityAfterDate.projectPriority;
+          hasExplicitPriority = true;
+          lastStep = strippedStep;
+        }
+      }
+    }
+
     finalChecklist[lastIdx] = lastStep;
   }
+
+  const rawTitleNormalized = cleanTextFragment(titleCandidate, VOICE_TASK_TRANSCRIPT_MAX);
+  const rawProjectTitleNormalized = cleanTextFragment(projectTitleCandidate, VOICE_TASK_TRANSCRIPT_MAX);
+  const titleTruncated =
+    rawTitleNormalized.length > VOICE_TASK_TITLE_MAX ||
+    rawProjectTitleNormalized.length > VOICE_TASK_TITLE_MAX;
 
   let title = cleanTextFragment(titleCandidate, VOICE_TASK_TITLE_MAX);
   if (!title) {
@@ -719,13 +809,16 @@ export function parseVoiceTaskTranscript(
     projectTitle = title;
   }
 
+  // Preserve full transcript in description whenever long dictation truncated the title or checklist.
+  const description = titleTruncated || checklistTruncated ? transcript : '';
+
   const suggestedTarget: 'todo' | 'project_task' = projectMatch.match !== null ? 'project_task' : 'todo';
 
   return {
     transcript,
     title,
     projectTitle,
-    description: '',
+    description,
     dueOn,
     dueTime,
     dueAt,
