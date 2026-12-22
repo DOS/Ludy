@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Collapsible Developer Quickstart (Embed & Webhooks) snippet panel for eSign Settings (#11870, Wave 38A).
+// Displays 1-click copy TypeScript, Node.js, and cURL snippets using safe environment placeholders (zero secrets).
+import { Check, Copy } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslations } from 'use-intl';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
+import { useCoworkerNames } from '../lib/coworker-names.ts';
+import { toast } from '../lib/toast.ts';
+
+export type SignQuickstartSnippetTab = 'embed' | 'webhook' | 'curl';
+
+export interface SignDeveloperQuickstartCardProps {
+  orgSlug?: string | null | undefined;
+  defaultOpen?: boolean | undefined;
+  defaultTab?: SignQuickstartSnippetTab | undefined;
+}
+
+const SAFE_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+
+function resolveSafeBaseUrl(): string {
+  if (typeof window !== 'undefined' && typeof window.location?.origin === 'string') {
+    if (window.location.origin.startsWith('https://')) {
+      return window.location.origin;
+    }
+  }
+  return 'https://app.ludy.vn';
+}
+
+function resolveSafeSlug(orgSlug: string | null | undefined): string {
+  const trimmed = orgSlug?.trim().toLowerCase() ?? '';
+  return SAFE_SLUG_RE.test(trimmed) ? trimmed : 'your-org';
+}
+
+export function buildSignDeveloperQuickstartSnippets(options: {
+  baseUrl: string;
+  orgSlug: string;
+}): Record<SignQuickstartSnippetTab, string> {
+  const { baseUrl, orgSlug } = options;
+
+  const embed = [
+    "import { createLudySignEmbed } from '@ludy/sign';",
+    '',
+    'const embed = createLudySignEmbed({',
+    "  container: document.getElementById('sign-container')!,",
+    `  baseUrl: '${baseUrl}',`,
+    `  orgSlug: '${orgSlug}',`,
+    "  token: '<one-time-signing-token>',",
+    "  onReady: () => console.log('Ceremony ready'),",
+    "  onSigned: () => console.log('Document signed'),",
+    "  onDeclined: () => console.log('Signer declined'),",
+    "  onError: (evt) => console.error('Embed error', evt.status),",
+    '});',
+    '',
+    '// Clean up listener and iframe when unmounting:',
+    '// embed.destroy();',
+  ].join('\n');
+
+  const webhook = [
+    "import { verifyLudySignWebhookSignature } from '@ludy/sign';",
+    '',
+    '// Pass the exact raw request body bytes (before JSON.parse):',
+    'const result = verifyLudySignWebhookSignature({',
+    '  rawBody, // string | Uint8Array',
+    '  secret: process.env.LUDY_SIGN_WEBHOOK_SECRET!,',
+    '  headers: req.headers, // Ludy-Signature, Ludy-Timestamp, Ludy-Event-Id',
+    '  toleranceSeconds: 300,',
+    '});',
+    '',
+    'if (!result.ok) {',
+    '  return res.status(401).json({ error: result.reason });',
+    '}',
+    '// Deduplicate deliveries using result.eventId (Ludy-Event-Id).',
+    'res.status(200).json({ ok: true });',
+  ].join('\n');
+
+  const curl = [
+    '# 1. List active eSign templates (requires sign:read)',
+    `curl -sS "${baseUrl}/api/v1/sign/templates" \\`,
+    '  -H "Authorization: Bearer $LUDY_SIGN_API_KEY"',
+    '',
+    '# 2. Stage a draft envelope from a template (requires sign:draft)',
+    `curl -sS -X POST "${baseUrl}/api/v1/sign/envelopes/from-template" \\`,
+    '  -H "Authorization: Bearer $LUDY_SIGN_API_KEY" \\',
+    '  -H "Content-Type: application/json" \\',
+    '  -d \'{"templateId":"<template-uuid>","title":"Service Agreement"}\'',
+    '',
+    '# 3. Optional: Send an inspected draft (opt-in sign:send)',
+    `curl -sS -X POST "${baseUrl}/api/v1/sign/envelopes/<envelope-uuid>/send" \\`,
+    '  -H "Authorization: Bearer $LUDY_SIGN_API_KEY"',
+  ].join('\n');
+
+  return { embed, webhook, curl };
+}
+
+export function SignDeveloperQuickstartCard({
+  orgSlug,
+  defaultOpen = false,
+  defaultTab = 'embed',
+}: SignDeveloperQuickstartCardProps) {
+  const t = useTranslations('sign.developerQuickstart');
+  const gmName = useCoworkerNames().gm;
+  const [activeTab, setActiveTab] = useState<SignQuickstartSnippetTab>(defaultTab);
+  const [copiedTab, setCopiedTab] = useState<SignQuickstartSnippetTab | null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  const snippets = useMemo(
+    () =>
+      buildSignDeveloperQuickstartSnippets({
+        baseUrl: resolveSafeBaseUrl(),
+        orgSlug: resolveSafeSlug(orgSlug),
+      }),
+    [orgSlug],
+  );
+
+  const handleCopy = async (tab: SignQuickstartSnippetTab) => {
+    try {
+      if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+        toast.error(t('copyErrorToast'));
+        return;
+      }
+      await navigator.clipboard.writeText(snippets[tab]);
+      setCopiedTab(tab);
+      toast(t('copiedToast'));
+      if (timerRef.current !== null) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => {
+        setCopiedTab(null);
+        timerRef.current = null;
+      }, 2000);
+    } catch {
+      toast.error(t('copyErrorToast'));
+    }
+  };
+
+  const tabMeta: readonly {
+    id: SignQuickstartSnippetTab;
+    label: string;
+    hint: string;
+  }[] = [
+    { id: 'embed', label: t('tabEmbed'), hint: t('embedHint') },
+    { id: 'webhook', label: t('tabWebhook'), hint: t('webhookHint') },
+    { id: 'curl', label: t('tabCurl'), hint: t('curlHint') },
+  ];
+
+  return (
+    <DisclosureCard
+      title={t('title')}
+      summary={t('summary')}
+      badge={<Badge variant="outline">{t('badge')}</Badge>}
+      defaultOpen={defaultOpen}
+      data-testid="sign-developer-quickstart-card"
+    >
+      <div className="space-y-4">
+        <p className="text-xs text-muted-foreground">{t('securityNotice')}</p>
+
+        <Tabs
+          value={activeTab}
+          onValueChange={(value) => setActiveTab(value as SignQuickstartSnippetTab)}
+        >
+          <TabsList className="flex h-auto w-full flex-wrap justify-start gap-1">
+            {tabMeta.map((tab) => (
+              <TabsTrigger
+                key={tab.id}
+                value={tab.id}
+                className="min-h-11 px-3"
+                data-testid={`sign-quickstart-tab-${tab.id}`}
+              >
+                {tab.label}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+
+          {tabMeta.map((tab) => {
+            const isCopied = copiedTab === tab.id;
+            return (
+              <TabsContent key={tab.id} value={tab.id} className="mt-3 space-y-2.5">
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                  <p className="text-xs text-muted-foreground">{tab.hint}</p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="min-h-11 shrink-0 gap-1.5"
+                    onClick={() => void handleCopy(tab.id)}
+                    data-testid={`sign-quickstart-copy-${tab.id}`}
+                  >
+                    {isCopied ? (
+                      <Check aria-hidden="true" className="size-4" />
+                    ) : (
+                      <Copy aria-hidden="true" className="size-4" />
+                    )}
+                    <span>{isCopied ? t('copiedButton') : t('copyButton')}</span>
+                  </Button>
+                </div>
+
+                <pre
+                  className="overflow-x-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-xs leading-relaxed text-foreground"
+                  data-testid={`sign-quickstart-code-${tab.id}`}
+                >
+                  <code>{snippets[tab.id]}</code>
+                </pre>
+              </TabsContent>
+            );
+          })}
+        </Tabs>
+
+        <p className="text-xs text-muted-foreground">{t('vyHint', { gm: gmName })}</p>
+      </div>
+    </DisclosureCard>
+  );
+}
