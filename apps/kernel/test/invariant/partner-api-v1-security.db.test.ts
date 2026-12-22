@@ -525,7 +525,22 @@ suite('Accounting Partner Connect Slice 2 /partner/v1/* security invariants (#11
     };
     let refusedRule: unknown = null;
     try {
-      await sharedRuntime.execute('finance.journal_voucher.record', {}, { actor: partnerActor, orgId: orgA.orgId });
+      await sharedRuntime.execute(
+        'finance.journal_voucher.record',
+        {
+          payload: {
+            date: '2026-06-15',
+            description: 'Direct ledger write attempt',
+            lines: [
+              { account: '6422', party: null, debit: '500000', credit: '0' },
+              { account: '111', party: null, debit: '0', credit: '500000' },
+            ],
+            total: '500000',
+            legalEntityId: orgA.legalEntityId,
+          },
+        },
+        { actor: partnerActor, orgId: orgA.orgId },
+      );
     } catch (err) {
       expect(err).toBeInstanceOf(DomainError);
       expect((err as DomainError).status).toBe(403);
