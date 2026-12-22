@@ -508,7 +508,8 @@ describe('a count of people with a tail that is not on the list (#11547)', () =>
     // no typed piece, no quote (fail closed)
     expect(briefFiguresPaired('Hợp đồng 2 bên ngày 01/12/2026 cung cấp bơ.', [DATED])).toBe(false);
     // a title that ENDS in a date would shrink to its bare head once the day is stripped, so it stays as typed: a claim that starts with the head is a claim
-    for (const title of ['Hợp đồng 2 bên 01/12/2026', 'Hợp đồng 2 bên (01/12/2026)', 'Hợp đồng 2 bên - 2026-12-01', 'Hợp đồng 2 bên ngày 01/12/2026']) {
+    // (a title that STARTS with a date, or writes two dates side by side, shrinks the same way)
+    for (const title of ['Hợp đồng 2 bên 01/12/2026', 'Hợp đồng 2 bên (01/12/2026)', 'Hợp đồng 2 bên - 2026-12-01', 'Hợp đồng 2 bên ngày 01/12/2026', '01/12/2026 Hợp đồng 2 bên', '2026-12-01 - Hợp đồng 2 bên', 'Hợp đồng 2 bên 01/12 02/12 03/12']) {
       const fact = `eSign contract for Tiệm Bánh Nắng Mai: ${title} (in progress; signed: 1 of 2; expires: 2026-12-05)`;
       for (const claim of ['Hợp đồng 2 bên sẽ ký.', 'Hợp đồng 2 bên cùng ký.', 'Hợp đồng 2 bên ngày sẽ ký.']) {
         expect(briefFiguresPaired(claim, [fact], [['Tiệm Bánh Nắng Mai', title]]), `${title} | ${claim}`).toBe(false);

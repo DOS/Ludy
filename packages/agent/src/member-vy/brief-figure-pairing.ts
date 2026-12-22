@@ -35,13 +35,13 @@ export function daysIn(text: string): Day[] {
 export const withoutDays = (text: string): string => text.replace(DATE, ' ');
 
 /**
- * A typed title as the clause can quote it (#11547): the clause is read without its days (`clauseNoDays`), so a title with a date in the middle ("Hợp đồng 2 bên ngày 01/12/2026 cung cấp bơ") is compared without it too. Only when words follow the
- * last date: a title that ENDS in a date ("Hợp đồng 2 bên 01/12/2026") would shrink to its bare head, and a claim that starts with that head ("Hợp đồng 2 bên sẽ ký.") would then read as the title quoted, so such a title is kept as typed (fail closed).
+ * A typed title as the clause can quote it (#11547): the clause is read without its days (`clauseNoDays`), so a title with a date in the middle ("Hợp đồng 2 bên ngày 01/12/2026 cung cấp bơ") is compared without it too. Only when words sit on both sides of
+ * every date: a title that STARTS or ENDS with a date, or writes two dates side by side, would shrink to its bare head once the day is stripped, and a claim that starts with that head ("Hợp đồng 2 bên sẽ ký.") would then read as the title quoted. Such a title is
+ * kept as typed (fail closed).
  */
 function quoteWithoutDays(title: string): string {
-  let lastEnd = -1;
-  for (const hit of title.matchAll(DATE)) lastEnd = (hit.index ?? 0) + hit[0].length;
-  return lastEnd >= 0 && /[\p{L}\p{N}]/u.test(title.slice(lastEnd)) ? withoutDays(title) : title;
+  const pieces = title.split(DATE);
+  return pieces.length > 1 && pieces.every((piece) => /[\p{L}\p{N}]/u.test(piece)) ? withoutDays(title) : title;
 }
 
 export const sameDay = (claimed: Day, held: Day): boolean =>
