@@ -214,8 +214,8 @@ function TranscriptLineEditor({ segment, time, onSeek, onShow, onSave, onClose, 
 
   const cleanedText = cleanTranscriptText(text);
   const cleanedSpeaker = cleanTranscriptSpeaker(speaker);
-  const textChanged = cleanedText !== segment.text;
-  const speakerChanged = cleanedSpeaker !== segment.speakerLabel;
+  const textChanged = cleanedText !== cleanTranscriptText(segment.text);
+  const speakerChanged = cleanedSpeaker !== cleanTranscriptSpeaker(segment.speakerLabel);
   const unchanged = !textChanged && !speakerChanged;
   const canSave = !unchanged && cleanedText !== '' && cleanedSpeaker !== '';
 
@@ -273,7 +273,7 @@ function TranscriptLineEditor({ segment, time, onSeek, onShow, onSave, onClose, 
             setSpeaker(next);
             setSpeakerDirty(next !== segment.speakerLabel);
           }}
-          className="h-7 w-44 text-xs"
+          className="h-7 w-44 text-xs max-md:min-h-11"
         />
         {segment.corrected && <Badge variant="outline">{labels ? labels.corrected : t('corrected')}</Badge>}
         {onShow && (

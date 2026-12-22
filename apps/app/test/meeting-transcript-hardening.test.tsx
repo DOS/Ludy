@@ -320,7 +320,6 @@ describe('MeetingTranscript hardening (#11478)', () => {
     startDef.resolve({});
     await settle();
     expect(state.invalidatedKeys).toEqual([JSON.stringify(['meetings', 'transcript', 'status', { meetingId: MEETING_1 }])]);
-    expect(state.client.getQueryState(['meetings', 'transcript', 'status', { meetingId: MEETING_1 }])?.isInvalidated).toBe(true);
     expect(state.client.getQueryState(['meetings', 'transcript', 'status', { meetingId: MEETING_2 }])?.isInvalidated).toBe(false);
     expect(state.client.getQueryState(['meetings', 'transcript', 'redactCandidates', { meetingId: MEETING_1 }])?.isInvalidated).toBe(false);
 
@@ -397,6 +396,8 @@ describe('MeetingTranscript hardening (#11478)', () => {
       JSON.stringify(['meetings', 'transcript', 'redactCandidates', { meetingId: MEETING_1 }]),
       JSON.stringify(['meetings', 'transcript', 'status', { meetingId: MEETING_1 }]),
     ]);
+    expect(state.client.getQueryState(['meetings', 'transcript', 'status', { meetingId: MEETING_1 }])?.isInvalidated).toBe(true);
+    expect(state.client.getQueryState(['meetings', 'transcript', 'redactCandidates', { meetingId: MEETING_1 }])?.isInvalidated).toBe(true);
     expect(state.client.getQueryState(['meetings', 'transcript', 'redactCandidates', { meetingId: MEETING_2 }])?.isInvalidated).toBe(false);
     expect(state.client.getQueryState(['meetings', 'speakingStyle', 'get', { meetingId: MEETING_2 }])?.isInvalidated).toBe(false);
     expect(state.client.getQueryState(['meetings', 'tracker', 'hits', { meetingId: MEETING_2 }])?.isInvalidated).toBe(false);
@@ -477,7 +478,7 @@ describe('MeetingTranscript hardening (#11478)', () => {
     const saveDef = deferred<unknown>();
     state.handlers['meetings.transcript.correct'] = () => saveDef.promise;
 
-    const { container } = await mountNode(() => (
+    const { container, rerender } = await mountNode(() => (
       <QueryClientProvider client={state.client}>
         <IntlProvider locale="en" messages={catalog('en')}>
           <MeetingTranscript meetingId={MEETING_1} />
@@ -492,6 +493,7 @@ describe('MeetingTranscript hardening (#11478)', () => {
     const textInput = container.querySelector(`textarea[aria-label="${en.meetings.transcript.text}"]`)!;
     const findBtn = (label: string) => container.querySelectorAll('button').find((b) => b.textContent === label)!;
 
+    expect(speakerInput.className).toContain('max-md:min-h-11');
     expect(findBtn(en.meetings.transcript.save).className).toContain('max-md:min-h-11');
     expect(findBtn(en.meetings.transcript.cancel).className).toContain('max-md:min-h-11');
 
@@ -535,6 +537,29 @@ describe('MeetingTranscript hardening (#11478)', () => {
     expect(state.client.getQueryState(['meetings', 'transcript', 'redactCandidates', { meetingId: MEETING_1 }])?.isInvalidated).toBe(false);
     expect(state.client.getQueryState(['meetings', 'speakingStyle', 'get', { meetingId: MEETING_2 }])?.isInvalidated).toBe(false);
     expect(state.client.getQueryState(['meetings', 'tracker', 'hits', { meetingId: MEETING_2 }])?.isInvalidated).toBe(false);
+
+    // Text-only edit on a double-spaced stored speaker label keeps Save disabled on open and sends no speakerLabel.
+    const doubleSpacedCalls: unknown[] = [];
+    await rerender(
+      <IntlProvider locale="en" messages={catalog('en')}>
+        <LineHarness
+          segment={makeSegment('s-ds', 10, 'Nội dung cũ', { speakerLabel: 'Nguyễn  Nam' })}
+          onSave={async (input) => {
+            doubleSpacedCalls.push(input);
+          }}
+        />
+      </IntlProvider>,
+    );
+    const dsEditBtn = container.querySelector(`button[aria-label="${en.meetings.transcript.editLine.replace('{time}', '0:10')}"]`)!;
+    await act(async () => click(dsEditBtn));
+    const dsSave = () => container.querySelectorAll('button').find((b) => b.textContent === en.meetings.transcript.save)!;
+    expect(dsSave().disabled).toBe(true);
+    const dsText = container.querySelector(`textarea[aria-label="${en.meetings.transcript.text}"]`)!;
+    await act(async () => typeInto(dsText, 'Nội dung mới'));
+    expect(dsSave().disabled).toBe(false);
+    await act(async () => click(dsSave()));
+    await settle();
+    expect(doubleSpacedCalls).toEqual([{ segmentId: 's-ds', beforeText: 'Nội dung cũ', text: 'Nội dung mới' }]);
   });
 
   it('locks SpeakerMergeBar rename and Vy speakerGuess, guards IME Enter, sanitizes token estimates, surfaces guessStatusQuery.error, and scopes invalidations', async () => {
