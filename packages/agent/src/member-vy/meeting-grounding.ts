@@ -385,7 +385,7 @@ const NUMBER_RUN_WORD = `(?:${NUMBER_RUN_STRONG}|${NUMBER_RUN_DIGITS}|${NUMBER_R
 // side only drops. The narrow context below applies to the CITED lines only (a cited line grounds a weight only where it is surely one).
 const KG_GOODS_WIDE = 'gạo|thịt|cá|rau|đường|cà phê|muối|bột|trái cây|hoa quả|thức ăn|hàng|sữa|trà|dầu|than|xi măng|thép|nhựa|giấy|vải|hạt|đậu|bánh|tôm|mực|bò|heo|gà|lúa|ngô|khoai|cam|xoài|chuối';
 const KG_AFTER_WIDE = `(?=\\s*(?:$|[.!?;:…)\\]"”]+(?=\\s|$)|,\\s*(?:\\p{N}|${NUMBER_RUN_WORD}(?![\\p{L}\\p{N}]))|\\p{N}|(?:rưỡi|${KG_GOODS_WIDE})(?![\\p{L}\\p{N}])))`;
-const KG_GOODS_NARROW = 'gạo|thịt|đường|muối|bột|sữa|trà|dầu|nhựa|thép|vải|rau|đậu|bánh|tôm|mực|heo|lúa|ngô|khoai|xoài|chuối|cà phê|trái cây|hoa quả|thức ăn|xi măng|miễn phí|dùng thử|tặng|biếu|khuyến mãi';
+const KG_GOODS_NARROW = 'gạo|thịt|đường|muối|bột|sữa|trà|dầu|nhựa|thép|vải|rau|đậu|bánh|tôm|mực|heo|lúa|ngô|khoai|xoài|chuối|cà phê|trái cây|hoa quả|thức ăn|xi măng|miễn phí|dùng thử|khuyến mãi';
 // A good that starts other words ("cam kết", "cá cược", "giấy tờ", "hàng hóa", "hạt nhân", "than phiền", "bò cạp", "gà"): it is a weighed good only when the phrase ends right after it.
 const KG_GOODS_END = 'cam|cá|giấy|hàng|hạt|than|bò|gà';
 // The smaller weights that follow a number after the weight word ("hai kí 3 lạng", "hai kí, ba lạng"): a bare digit after "kí" is as often a count of people or things.
