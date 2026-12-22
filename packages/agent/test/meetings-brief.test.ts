@@ -14,6 +14,7 @@ import {
 } from '../src/index.ts';
 import { bindPorts, noKnowledge } from '../src/member-vy/ports.ts';
 import { BRIEF_LIMITS, BriefError, checkBrief, writeBrief } from '../src/member-vy/meetings-brief.ts';
+import { checkDigest } from '../src/member-vy/meetings-digest.ts';
 
 const facts = [
   { text: 'Decision of the last meeting: Chốt giá gói kế toán 15.000.000 đồng' },
@@ -495,6 +496,23 @@ describe('checkBrief with the signing counts of an eSign line', () => {
     expect(kept('Còn 2 người chưa ký.', [esign(1, 3), receivable], [1, 2])).toBe(0);
     expect(kept('Còn 2 người chưa ký.', [esign(1, 3), esign(1, 3)], [1, 2])).toBe(0);
     expect(kept('Còn 2 người chưa ký.', [receivable])).toBe(0);
+  });
+
+  it('extends only a fact of kind sign_contract: a decision (checkDigest), a deal or a fact with no kind that spells an eSign tail keeps nothing', () => {
+    const text = 'eSign contract: Hợp đồng X (sent; signed: 0 of 9)';
+    expect(kept('Còn 9 người chưa ký.', [{ text, kind: 'sign_contract', title: 'Hợp đồng X' }])).toBe(1);
+    for (const kind of ['decision', 'item', 'deal', 'supplier_payable', 'customer_receivable', 'sign_obligation', undefined]) {
+      const fact = kind === undefined ? { text } : { text, kind };
+      expect(kept('Còn 9 người chưa ký.', [fact]), String(kind)).toBe(0);
+    }
+  });
+
+  it('drops the count for a decision a person typed that spells an eSign tail, through checkDigest too (a figure the line already writes included)', () => {
+    for (const [sentence, tail] of [['Còn 9 người chưa ký.', 'signed: 0 of 9'], ['Còn 2 người chưa ký.', 'signed: 1 of 3']] as const) {
+      const decision = { text: `eSign contract: Hợp đồng X (sent; ${tail})`, kind: 'decision' };
+      expect(checkDigest(JSON.stringify({ sentences: [{ text: sentence, cites: [1] }] }), [decision], 7).sentences, sentence).toEqual([]);
+      expect(kept(sentence, [decision]), sentence).toBe(0);
+    }
   });
 
   it('keeps the stricter verdict of the base for what the shape does not name (an invented name, a link)', () => {

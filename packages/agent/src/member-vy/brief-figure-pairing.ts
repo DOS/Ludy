@@ -133,10 +133,10 @@ function hasAtMostOneDistinctiveToken(leader: FactInfo, others: readonly FactInf
  * digits) and the labelled facts, and never feeds the rewrite to the figure rules, whose subject words and clauses would change with it. `typedPieces` (one list for each cited text, as `BriefLine.typed` gives it) are the
  * pieces of a fact a person typed: the count labels of a fact are read from the words code wrote around them only (#11333).
  */
-export function briefFiguresPaired(sentenceText: string, citedTexts: readonly string[], typedPieces?: ReadonlyArray<readonly string[] | undefined>): boolean {
+export function briefFiguresPaired(sentenceText: string, citedTexts: readonly string[], typedPieces?: ReadonlyArray<readonly string[] | undefined>, kinds?: ReadonlyArray<string | undefined>): boolean {
   // An exact shape bound to ONE cited eSign line (#11571, #11539): a count of the people who have not signed is no figure of the line (it is total minus signed), so the shape is judged before the figure pairing; it holds no
   // amount or date for that pairing to check, only counts in the exact words below.
-  if (honestSigningCounts(sentenceText, citedTexts)) return true;
+  if (honestSigningCounts(sentenceText, citedTexts, kinds)) return true;
   if (!figuresPaired(sentenceText, citedTexts)) return false;
   // An exact shape bound to ONE cited receivable (#11571): it carries its own binding to the fact and reads the count from the words code wrote, so it does not need the reading of the count labels.
   if (honestFactTotal(sentenceText, citedTexts, typedPieces)) return true;
@@ -220,7 +220,7 @@ const SIGNING_SHAPES: ReadonlyArray<RegExp> = [
  * The signing counts of a sentence (see `SIGNING_SHAPES`) for its ONE cited eSign line, or null: the index (in `citedTexts`) of that line and the count of people who have not signed, B - A, which the sentence writes and the
  * line does not. Every other condition of the shapes is checked here (one labelled fact, an eSign tail, a status the brief writes, the sentence's counts are the line's arithmetic).
  */
-export function signingCountsOf(sentenceText: string, citedTexts: readonly string[]): { at: number; unsigned: string } | null {
+export function signingCountsOf(sentenceText: string, citedTexts: readonly string[], kinds?: ReadonlyArray<string | undefined>): { at: number; unsigned: string } | null {
   const text = safeNormalize(sentenceText, 'NFC').trim().toLowerCase().replace(/\s+/gu, ' ').replace(/ ?[.!]?$/u, '');
   let found: RegExpExecArray | null = null;
   for (const shape of SIGNING_SHAPES) {
@@ -230,6 +230,9 @@ export function signingCountsOf(sentenceText: string, citedTexts: readonly strin
   if (found === null) return null;
   const labelled = citedTexts.map((cited, at) => ({ cited, at })).filter(({ cited }) => base.labelledFactOf(withoutDays(cited)) !== null);
   if (labelled.length !== 1) return null;
+  // A caller that knows the kind of each cited fact (the brief and the digest: the kind the builder gave the line) binds the shapes to a line of the builder's own eSign kind; a fact of another kind, or of none, that spells an eSign
+  // tail (a decision a person typed) keeps nothing. A caller that does not know the kinds reads the text alone, as the other shapes do.
+  if (kinds !== undefined && kinds[labelled[0]!.at] !== 'sign_contract') return null;
   const tail = eSignTail(safeNormalize(withoutDays(labelled[0]!.cited), 'NFKC'));
   if (tail === null) return null;
   // The statuses the brief can write for a contract are "sent", "in progress" and "completed" (`zBriefSignContract`; the query of party-brief-summary reads no other). The shape binds to those only: a line with any other
@@ -242,7 +245,7 @@ export function signingCountsOf(sentenceText: string, citedTexts: readonly strin
   if (Number(u) !== total - signed || (s !== undefined && Number(s) !== signed) || (t !== undefined && Number(t) !== total)) return null;
   return { at: labelled[0]!.at, unsigned: String(total - signed) };
 }
-export const honestSigningCounts = (sentenceText: string, citedTexts: readonly string[]): boolean => signingCountsOf(sentenceText, citedTexts) !== null;
+export const honestSigningCounts = (sentenceText: string, citedTexts: readonly string[], kinds?: ReadonlyArray<string | undefined>): boolean => signingCountsOf(sentenceText, citedTexts, kinds) !== null;
 
 // The sentence shape of #11555: "<name> còn|có N hóa đơn mở|quá hạn, hợp đồng đã ký xong." or "... quá hạn và hợp đồng đã ký xong." for EXACTLY two cited labelled facts, a customer receivable of that very name that holds N in that state and a completed eSign contract (signed M of M),
 // the two the sentence talks about. The clause about the contract has to be grounded on a cited contract line: with no such line the sentence does not pass (#11546), and a contract that is not fully signed does not make it true.

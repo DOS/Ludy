@@ -55,7 +55,7 @@ export class BriefError extends Error {
  * (12 January, not 1 December); the figures left once the dates are taken out of the sentence must be written in a
  * cited fact once its dates are taken out too; and each clause's figures and dates must stay with the fact they belong to.
  */
-function figuresHold(sentence: CheckedSentence, groundedIn: (n: number) => string, facts: readonly { text: string; typed?: readonly string[] | undefined }[]): boolean {
+function figuresHold(sentence: CheckedSentence, groundedIn: (n: number) => string, facts: readonly { text: string; typed?: readonly string[] | undefined; kind?: string | undefined }[]): boolean {
   // The typed pieces of a fact are pieces of its own text: a fact that grounds a different text (an instruction-like one) has none to take out.
   return briefFiguresPaired(
     sentence.text,
@@ -64,6 +64,8 @@ function figuresHold(sentence: CheckedSentence, groundedIn: (n: number) => strin
       const fact = facts[n - 1] as { text: string; typed?: readonly string[] | undefined };
       return groundedIn(n) === fact.text ? fact.typed : undefined;
     }),
+    // The kind of each cited fact (the builder's own, passed by the ports): the signing-count shapes bind to a line of kind "sign_contract" only.
+    sentence.cites.map((n) => (facts[n - 1] as { kind?: string | undefined }).kind),
   );
 }
 
@@ -165,7 +167,7 @@ function groundingText(fact: BriefCheckedFact): string {
 
 /**
  * The facts as `checkSentenceBase` reads them for one sentence (#11571): when the sentence is one of the signing-count shapes of `signingCountsOf` ("Còn 2 người chưa ký." for an eSign line of "signed: 1 of 3"), the ONE cited
- * eSign line gets the count of people who have not signed, which the sentence writes and the line does not (it is the line's total minus its signed), appended as code text ("; not signed: 2"), so the figure check of the base finds
+ * eSign line gets the count of people who have not signed, which the sentence writes and the line does not (it is the line's total minus its signed; only a fact of `kind` "sign_contract"), appended as code text ("; not signed: 2"), so the figure check of the base finds
  * it. Only that one figure is added: the sentence is exactly the words of the shape (digits and the fixed words of `SIGNING_SHAPES`), the added words are neither a name nor a quote nor a link, and every other check of the base
  * (stealth controls, markup, quoted phrases, names, links, contacts, money words) runs as before. The original facts are what `figuresHold`, the instruction check and every other reader of the facts see, and the
  * customer-voice, project-status and open-focus readers call `checkSentenceBase` on the original facts (a stricter verdict: their cited facts can be lines a person wrote).
@@ -181,9 +183,16 @@ function withDerivedSigningCount(entry: unknown, facts: readonly BriefCheckedFac
     kept.push(raw);
     if (kept.length >= ASK_LIMITS.citations) break;
   }
-  const derived = signingCountsOf(text, kept.map((n) => (facts[n - 1] as BriefCheckedFact).text));
+  const derived = signingCountsOf(
+    text,
+    kept.map((n) => (facts[n - 1] as BriefCheckedFact).text),
+    kept.map((n) => (facts[n - 1] as BriefCheckedFact).kind),
+  );
   if (derived === null) return facts;
   const index = (kept[derived.at] as number) - 1;
+  // Only a fact that the brief's own builder wrote as an eSign line (`kind` is what `briefLines` gives it: the ports pass it through): `checkDigest` and other callers of `checkBrief` cite facts a person typed (a decision that spells an
+  // eSign tail), and a fact with no kind is no line of the builder either (fails closed).
+  if ((facts[index] as BriefCheckedFact).kind !== 'sign_contract') return facts;
   return facts.map((fact, at) => (at === index ? { ...fact, text: `${fact.text}; not signed: ${derived.unsigned}` } : fact));
 }
 
