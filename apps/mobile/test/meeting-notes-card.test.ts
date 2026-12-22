@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Behavioral, pure-helper, and regression tests for Mobile MeetingNotesCard (#10276):
-// 1. Complete session.subscribe and scope-change teardown wipe (preserving bound === null || bound === userId).
+// 1. Complete session.subscribe and scope-change teardown wipe (strict isStrictlyBoundNotesUser fail-closed binding, #11415).
 // 2. Monotonic sequence action lock (actionSeqRef + activeActionIdRef) across Save, Reload, Retries, Enhance, and Copy-to-Draft.
 // 3. Guarded onCopiedToDraft() refresh so server copy always dismisses enhanceRunId and surfaces a warn banner on refresh failure.
 // 4. Query error recovery, locked retries, stale-session banner suppression, and fail-closed gating across all 3 queries.
@@ -137,35 +137,55 @@ const runtimeHarness = vi.hoisted(() => {
   };
 });
 
-const queryHarness = vi.hoisted(() => ({
-  registered: new Map<string, RegisteredQuery>(),
-  invalidateQueries: vi.fn(async (_opts?: { queryKey?: readonly unknown[]; exact?: boolean }): Promise<void> => {}),
-  setQueryData: vi.fn((_queryKey: readonly unknown[], _updater: unknown): void => {}),
-  notes: {
-    data: undefined as MeetingNotes | undefined,
-    isPending: false,
-    isFetching: false,
-    isError: false,
-    error: null as MockQueryError | null,
-    refetch: vi.fn(async () => ({ isError: false, data: undefined, error: null })),
-  } as MockQueryState<MeetingNotes>,
-  summaryStatus: {
-    data: undefined as MeetingSummaryStatus | undefined,
-    isPending: false,
-    isFetching: false,
-    isError: false,
-    error: null as MockQueryError | null,
-    refetch: vi.fn(async () => ({ isError: false, data: undefined, error: null })),
-  } as MockQueryState<MeetingSummaryStatus>,
-  preview: {
-    data: undefined as MeetingNotesPreview | undefined,
-    isPending: false,
-    isFetching: false,
-    isError: false,
-    error: null as MockQueryError | null,
-    refetch: vi.fn(async () => ({ isError: false, data: undefined, error: null })),
-  } as MockQueryState<MeetingNotesPreview>,
-}));
+const queryHarness = vi.hoisted(() => {
+  const invalidateQueries = vi.fn(
+    async (_opts?: { queryKey?: readonly unknown[]; exact?: boolean }): Promise<void> => {},
+  );
+  const cancelQueries = vi.fn(
+    async (_opts?: { queryKey?: readonly unknown[]; exact?: boolean }): Promise<void> => {},
+  );
+  const removeQueries = vi.fn(
+    (_opts?: { queryKey?: readonly unknown[]; exact?: boolean }): void => {},
+  );
+  const setQueryData = vi.fn((_queryKey: readonly unknown[], _updater: unknown): void => {});
+  return {
+    registered: new Map<string, RegisteredQuery>(),
+    invalidateQueries,
+    cancelQueries,
+    removeQueries,
+    setQueryData,
+    queryClient: {
+      invalidateQueries,
+      cancelQueries,
+      removeQueries,
+      setQueryData,
+    },
+    notes: {
+      data: undefined as MeetingNotes | undefined,
+      isPending: false,
+      isFetching: false,
+      isError: false,
+      error: null as MockQueryError | null,
+      refetch: vi.fn(async () => ({ isError: false, data: undefined, error: null })),
+    } as MockQueryState<MeetingNotes>,
+    summaryStatus: {
+      data: undefined as MeetingSummaryStatus | undefined,
+      isPending: false,
+      isFetching: false,
+      isError: false,
+      error: null as MockQueryError | null,
+      refetch: vi.fn(async () => ({ isError: false, data: undefined, error: null })),
+    } as MockQueryState<MeetingSummaryStatus>,
+    preview: {
+      data: undefined as MeetingNotesPreview | undefined,
+      isPending: false,
+      isFetching: false,
+      isError: false,
+      error: null as MockQueryError | null,
+      refetch: vi.fn(async () => ({ isError: false, data: undefined, error: null })),
+    } as MockQueryState<MeetingNotesPreview>,
+  };
+});
 
 const actionsMock = vi.hoisted(() => ({
   loadMeetingNotes: vi.fn(),
@@ -255,10 +275,7 @@ vi.mock('@tanstack/react-query', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@tanstack/react-query')>();
   return {
     ...actual,
-    useQueryClient: () => ({
-      invalidateQueries: queryHarness.invalidateQueries,
-      setQueryData: queryHarness.setQueryData,
-    }),
+    useQueryClient: () => queryHarness.queryClient,
     useQuery: (options: {
       queryKey: readonly unknown[];
       queryFn: (ctx: { signal: AbortSignal }) => Promise<unknown>;
@@ -600,6 +617,8 @@ describe('MeetingNotesCard (#10276)', () => {
 
     queryHarness.registered.clear();
     queryHarness.invalidateQueries.mockReset().mockResolvedValue(undefined);
+    queryHarness.cancelQueries.mockReset().mockResolvedValue(undefined);
+    queryHarness.removeQueries.mockReset();
     queryHarness.setQueryData.mockReset();
 
     queryHarness.notes = {
@@ -937,34 +956,44 @@ describe('MeetingNotesCard (#10276)', () => {
       }
     });
 
-    it('preserves bound === null || bound === userId compatibility without wiping active edits', async () => {
-      runtimeHarness.boundUserId = null;
+    it('fails closed when boundUserId is null by wiping active edits, purging queries, and rejecting queryFn (#11415)', async () => {
       const props = makeBaseProps();
       let tree = renderCard(props);
 
       const input = findFirstElement(tree, (el) => el.type === stubComponents.TextInput, 'TextInput');
-      changeText(input, 'Ghi chú vẫn còn khi boundUserId là null');
+      changeText(input, 'Ghi chú riêng phải xóa khi boundUserId là null');
       tree = renderCard(props);
+      expect(
+        findFirstElement(tree, (el) => el.type === stubComponents.TextInput, 'TextInput').props['value'],
+      ).toBe('Ghi chú riêng phải xóa khi boundUserId là null');
 
+      queryHarness.removeQueries.mockClear();
+      runtimeHarness.boundUserId = null;
       runtimeHarness.emitSessionChange();
       tree = renderCard(props);
 
       const afterInput = findFirstElement(tree, (el) => el.type === stubComponents.TextInput, 'TextInput');
-      expect(afterInput.props['value']).toBe('Ghi chú vẫn còn khi boundUserId là null');
-
-      // Query fn also allows bound === null
-      actionsMock.loadMeetingNotes.mockResolvedValueOnce({
-        ok: true,
-        value: { meetingId: MEETING_A, body: 'ok', updatedAt: '2026-12-18T08:00:00.000Z' },
+      expect(afterInput.props['value']).toBe(queryHarness.notes.data?.body);
+      expect(collectText(tree)).not.toContain('Ghi chú riêng phải xóa khi boundUserId là null');
+      expect(queryHarness.removeQueries).toHaveBeenCalledWith({
+        queryKey: ['meetings', 'notes', SERVER_URL, ORG_ALPHA, USER_A, MEETING_A],
+        exact: true,
       });
+      expect(queryHarness.removeQueries).toHaveBeenCalledWith({
+        queryKey: ['meetings', 'summary-status', SERVER_URL, ORG_ALPHA, USER_A, MEETING_A],
+        exact: true,
+      });
+      expect(queryHarness.removeQueries).toHaveBeenCalledWith({
+        queryKey: ['meetings', 'notes-enhance-preview', SERVER_URL, ORG_ALPHA, USER_A, MEETING_A],
+      });
+
       const registered = queryHarness.registered.get('notes');
       expect(registered).toBeDefined();
-      const loaded = await registered!.queryFn({ signal: new AbortController().signal });
-      expect(loaded).toEqual({
-        meetingId: MEETING_A,
-        body: 'ok',
-        updatedAt: '2026-12-18T08:00:00.000Z',
-      });
+      expect(registered?.enabled).toBe(false);
+      await expect(
+        registered!.queryFn({ signal: new AbortController().signal }),
+      ).rejects.toThrow('stale-session');
+      expect(actionsMock.loadMeetingNotes).not.toHaveBeenCalled();
     });
 
     it('invalidates in-flight action tokens on unmount so late completions do not write cache or callbacks', async () => {
@@ -1786,7 +1815,8 @@ describe('MeetingNotesCard (#10276)', () => {
       expect(src).toContain('accessibilityState={{');
       expect(src).toContain('isSameTenantSessionEpoch(');
       expect(src).toContain('isSameTenantEpoch(');
-      expect(src).toContain('bound === null || bound === userId');
+      expect(src).toContain('isStrictlyBoundNotesUser(');
+      expect(src).not.toContain('bound === null || bound === userId');
       expect(src).not.toContain('scopeRef.current = `${');
       expect(src).not.toContain('actingRef');
     });
