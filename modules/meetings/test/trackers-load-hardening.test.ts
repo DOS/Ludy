@@ -641,10 +641,18 @@ describe('Unicode NFC, BiDi, variation-selector, and invisible-filler hygiene (#
     ]);
 
     const hits = collectMeetingTrackerHits(
-      [{ id: TERM_A.toUpperCase(), term: 'Gia\uFE0F\u0301\u3164' }],
-      [{ second: 5, text: 'Giá tốt' }],
+      [
+        { id: TERM_A.toUpperCase(), term: 'Gia\uFE0F\u0301\u3164' },
+        { id: TERM_B, term: 'gói 1\uFE0F\u20E3' },
+      ],
+      [
+        { second: 5, text: 'Giá\uFE0F tốt cho gói 1\uFE0F\u20E3' },
+      ],
     );
-    expect(hits).toEqual([{ id: TERM_A, term: 'Giá', count: 1, seconds: [5], more: false }]);
+    expect(hits).toEqual([
+      { id: TERM_A, term: 'Giá', count: 1, seconds: [5], more: false },
+      { id: TERM_B, term: 'gói 1\u20E3', count: 1, seconds: [5], more: false },
+    ]);
 
     const seriesMeetings: SeriesMeeting[] = [1, 2, 3].map((n) => ({
       id: `00000000-0000-7000-8000-0000000005a${n}`.toUpperCase(),

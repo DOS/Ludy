@@ -235,7 +235,7 @@ export function collectMeetingTrackerHits(
     const text = readProp(row, 'text');
     if (typeof text !== 'string' || text.length === 0) continue;
     const rawSecond = readProp(row, 'second');
-    lines.push({ second: clampSecond(rawSecond as number), words: lineWords(text) });
+    lines.push({ second: clampSecond(rawSecond as number), words: lineWords(text.replace(EXTRA_INVISIBLE_RE, '')) });
   }
   if (lines.length === 0) return [];
   return tracked.flatMap((t) => {
@@ -280,7 +280,7 @@ export function rankWeeklyTrackerHits(
     const meetingId = canonicalUuid(readProp(m, 'id'));
     if (meetingId === '' || seenMeetings.has(meetingId)) continue;
     seenMeetings.add(meetingId);
-    const words = (byMeeting.get(meetingId) ?? []).map(lineWords);
+    const words = (byMeeting.get(meetingId) ?? []).map((text) => lineWords(text.replace(EXTRA_INVISIBLE_RE, '')));
     if (words.length === 0) continue;
     const title = cleanTrackerText(readProp(m, 'title'));
     for (const t of tracked) {
