@@ -1,6 +1,6 @@
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { Fragment, useEffect, useId, useState } from 'react';
+import { Fragment, useEffect, useId, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { useTranslations } from 'use-intl';
 import {
@@ -10,8 +10,8 @@ import {
   defaultCounterAccount,
   isCalendarDate,
   isInflow,
-  levelOneAccount,
   vietnamToday,
+  type AccountingRegime,
   type BankLineVoucher,
   type CashVoucherView,
   type OpenForeignInvoice,
@@ -37,6 +37,7 @@ import { ExportTemplateDrawer } from '../components/export-template-drawer.tsx';
 import { DuplicateHint, FormPanel } from '../components/form-panel.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { DataTable, Empty, ErrorText, fieldControl, FieldError, fieldErrorId, fieldHintId, focusFirstInvalid, LoadError, PageHeader, TableSkeleton, useFieldErrors } from '../components/ui.tsx';
+import type { Locale } from '../i18n/locale.ts';
 import { useFormat, useLocaleSetting, useOrgCurrency } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
@@ -58,11 +59,14 @@ import {
   computeFxSettlementPreview,
   findDuplicateVoucher,
   formatRateInput,
+  isFxGainAccount,
+  matchesFxSettlementAccount,
   maxForeignScaleFor,
   minorUnitsOf,
   nextVoucherCursor,
   normalizeAmount,
   previewVoucherJournal,
+  reformatVoucherLineAmount,
   voucherFieldError,
   voucherFormError,
   voucherCopyOf,
@@ -80,16 +84,19 @@ interface Line {
   key: string;
   account: string;
   amount: string;
+  // Locale active when `amount` was typed or formatted, so switching locale reformats without re-parsing (#11702).
+  amountLocale: Locale;
   memo: string;
   fxDocumentId: string;
   fxForeignAmount: string;
   fxRateText: string;
 }
 
-const newLine = (account: string): Line => ({
+const newLine = (account: string, amountLocale: Locale): Line => ({
   key: crypto.randomUUID(),
   account,
   amount: '',
+  amountLocale,
   memo: '',
   fxDocumentId: '',
   fxForeignAmount: '',
@@ -176,22 +183,62 @@ export function VoucherFormPanel({
   const f = useFormat();
   const formatCanonicalForInput = (canonical: string) =>
     minorUnitsOf(bookCurrency) > 0 ? showDecimal(canonical, locale) : canonical;
-  const accounts = useQuery(orpc.accounts.list.queryOptions());
-  const parties = useQuery(orpc.parties.list.queryOptions({ input: { all: true } }));
+  // The voucher goes to the books of the entity chosen in the shell (#1280); one from a statement line is in the
+  // line's entity, the one its list was read in.
+  const entity = useChosenEntity();
   const prefill = fromLine?.voucher ?? null;
   const [type, setType] = useState<VoucherType>(prefill?.type ?? copy?.type ?? 'cash_payment');
   const [date, setDate] = useState(() => prefill?.date ?? vietnamToday());
+  const effectiveDate = isCalendarDate(date) ? date : vietnamToday();
+  const booksEffective = useQuery({
+    ...orpc.booksRegime.effective.queryOptions({
+      input: { legalEntityId: entity.legalEntityId, date: effectiveDate },
+    }),
+    enabled: entity.ready,
+    placeholderData: keepPreviousData,
+  });
+  const regime: AccountingRegime | undefined = booksEffective.data?.regime;
+  const accounts = useQuery({
+    ...orpc.accounts.list.queryOptions({
+      input: { legalEntityId: entity.legalEntityId, date: effectiveDate },
+    }),
+    enabled: entity.ready,
+    placeholderData: keepPreviousData,
+  });
+  const parties = useQuery(orpc.parties.list.queryOptions({ input: { all: true } }));
   const [cashAccount, setCashAccount] = useState(prefill ? (fromLine?.bankAccount ?? '') : (copy?.cashAccount ?? ''));
   const [partyId, setPartyId] = useState(fromLine?.suggested?.party.id ?? copy?.partyId ?? '');
   const [personName, setPersonName] = useState(copy?.personName ?? '');
   const [description, setDescription] = useState(prefill?.description ?? copy?.description ?? '');
   const [lines, setLines] = useState<Line[]>(() =>
     prefill
-      ? [{ ...newLine(prefill.counterAccount), amount: formatCanonicalForInput(prefill.amount) }]
+      ? [{ ...newLine(prefill.counterAccount, locale), amount: formatCanonicalForInput(prefill.amount) }]
       : copy
-        ? copy.lines.map((l) => ({ ...newLine(l.account), amount: formatCanonicalForInput(l.amount) }))
-        : [newLine(defaultCounterAccount('cash_payment'))],
+        ? copy.lines.map((l) => ({ ...newLine(l.account, locale), amount: formatCanonicalForInput(l.amount) }))
+        : [newLine(defaultCounterAccount('cash_payment', regime), locale)],
   );
+  const prevRegimeRef = useRef<AccountingRegime | undefined>(regime);
+  useEffect(() => {
+    const prev = prevRegimeRef.current;
+    prevRegimeRef.current = regime;
+    if (prev === regime || prefill || copy) return;
+    const prevDefault = defaultCounterAccount(type, prev);
+    const nextDefault = defaultCounterAccount(type, regime);
+    if (prevDefault === nextDefault) return;
+    setLines((current) => current.map((l) => (l.account === prevDefault ? { ...l, account: nextDefault } : l)));
+  }, [regime, type, prefill, copy]);
+  useEffect(() => {
+    setLines((current) => {
+      let changed = false;
+      const next = current.map((l) => {
+        if (l.amountLocale === locale) return l;
+        changed = true;
+        const reformatted = reformatVoucherLineAmount(l.amount, l.amountLocale, locale, bookCurrency);
+        return { ...l, amount: reformatted.amount, amountLocale: reformatted.amountLocale };
+      });
+      return changed ? next : current;
+    });
+  }, [locale, bookCurrency]);
   const [counterBankLine, setCounterBankLine] = useState<{ id: string; bankAccount: string; date: string } | null>(
     () => initialCounterBankLine ?? null,
   );
@@ -216,9 +263,6 @@ export function VoucherFormPanel({
   // One key per form: a retry of the same request returns the same proposal.
   const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
   const request = useMutation(orpc.inbox.request.mutationOptions({ onSettled: () => void queryClient.invalidateQueries() }));
-  // The voucher goes to the books of the entity chosen in the shell (#1280); one from a statement line is in the
-  // line's entity, the one its list was read in.
-  const entity = useChosenEntity();
   // The vouchers already posted on the date typed, read once the date is a date: the duplicate hint looks in them.
   const dayVouchers = useQuery({
     ...orpc.vouchers.list.queryOptions({ input: { from: date, to: date, legalEntityId: entity.legalEntityId } }),
@@ -257,7 +301,6 @@ export function VoucherFormPanel({
     fxInvoiceMap.set(inv.documentId, inv);
   }
   const availableFxInvoices = [...fxInvoiceMap.values()];
-  const expectedFxRoot = inflow ? '131' : '331';
 
   const fxErrorText = (code: 'INVALID_FOREIGN_AMOUNT' | 'INVALID_FX_RATE' | 'OVER_SETTLED' | 'AMOUNT_TOO_SMALL' | 'AMOUNT_TOO_LARGE', lineNum: number) => {
     switch (code) {
@@ -278,14 +321,25 @@ export function VoucherFormPanel({
   const fxAccForeign = new Map<string, string>();
   const fxAccBook = new Map<string, string>();
   const lineComputations = lines.map((l, idx) => {
-    const canFx = levelOneAccount(l.account) === expectedFxRoot;
+    const displayed =
+      l.amountLocale === locale
+        ? { amount: l.amount, amountLocale: l.amountLocale }
+        : reformatVoucherLineAmount(l.amount, l.amountLocale, locale, bookCurrency);
+    const canFx = matchesFxSettlementAccount(l.account, type, regime);
     if (!canFx || !l.fxDocumentId) {
-      return { effectiveAmount: l.amount, fxSettlement: undefined as VoucherFxSettlement | undefined, fxError: null as string | null, invoice: null as OpenForeignInvoice | null };
+      return {
+        effectiveAmount: displayed.amount,
+        effectiveAmountLocale: displayed.amountLocale,
+        fxSettlement: undefined as VoucherFxSettlement | undefined,
+        fxError: null as string | null,
+        invoice: null as OpenForeignInvoice | null,
+      };
     }
     const inv = fxInvoiceMap.get(l.fxDocumentId) ?? null;
     if (!inv) {
       return {
-        effectiveAmount: l.amount,
+        effectiveAmount: displayed.amount,
+        effectiveAmountLocale: displayed.amountLocale,
         fxSettlement: undefined,
         fxError: openForeignQuery.isPending ? t('errors.fxLoading', { line: idx + 1 }) : t('errors.fxUnavailable', { line: idx + 1 }),
         invoice: null,
@@ -301,18 +355,31 @@ export function VoucherFormPanel({
       extraSettledForeign: prevForeignStr,
       extraSettledBookVnd: prevBookStr,
       baseCurrency: bookCurrency,
+      regime,
     });
     if (!res.ok) {
-      return { effectiveAmount: l.amount, fxSettlement: undefined, fxError: fxErrorText(res.code, idx + 1), invoice: inv };
+      return {
+        effectiveAmount: displayed.amount,
+        effectiveAmountLocale: displayed.amountLocale,
+        fxSettlement: undefined,
+        fxError: fxErrorText(res.code, idx + 1),
+        invoice: inv,
+      };
     }
     fxAccForeign.set(inv.documentId, addExactAmounts(prevForeignStr, res.settlement.foreignAmount));
     fxAccBook.set(inv.documentId, addExactAmounts(prevBookStr, res.settlement.bookVnd));
-    return { effectiveAmount: formatCanonicalForInput(res.settlement.paidVnd), fxSettlement: res.settlement, fxError: null, invoice: inv };
+    return {
+      effectiveAmount: formatCanonicalForInput(res.settlement.paidVnd),
+      effectiveAmountLocale: locale,
+      fxSettlement: res.settlement,
+      fxError: null,
+      invoice: inv,
+    };
   });
 
   const chart = accounts.data ?? [];
   // A voucher from a statement line keeps the line's bank account, even one no longer in use.
-  const cashChoices = prefill ? chart.filter((a) => a.code === cashAccount) : cashAccountChoices(chart, type);
+  const cashChoices = prefill ? chart.filter((a) => a.code === cashAccount) : cashAccountChoices(chart, type, regime);
   // The first cash or bank account in use until the user picks one.
   const cash = prefill ? cashAccount : cashChoices.some((a) => a.code === cashAccount) ? cashAccount : (cashChoices[0]?.code ?? '');
   const form: VoucherForm = {
@@ -324,6 +391,7 @@ export function VoucherFormPanel({
     lines: lines.map((l, idx) => ({
       account: l.account,
       amount: lineComputations[idx]?.effectiveAmount ?? l.amount,
+      amountLocale: lineComputations[idx]?.effectiveAmountLocale ?? l.amountLocale,
       fxSettlement: lineComputations[idx]?.fxSettlement,
       fxError: lineComputations[idx]?.fxError,
     })),
@@ -333,7 +401,7 @@ export function VoucherFormPanel({
     prefill && amountUnits(total, bookCurrency) !== amountUnits(prefill.amount, bookCurrency)
       ? t('form.lineTotal', { amount: f.money(prefill.amount) })
       : null;
-  const problem = voucherFormError(form, root, bookCurrency, locale) ?? totalProblem;
+  const problem = voucherFormError(form, root, bookCurrency, locale, regime) ?? totalProblem;
   // Each problem sits under its field or its line, checked on leaving it and on submit (DESIGN.md §4.2, #2004); only
   // the count of lines and a total that differs from the statement line stay below them, after a submit.
   const ids = useId();
@@ -345,10 +413,11 @@ export function VoucherFormPanel({
       root,
       bookCurrency,
       locale,
+      regime,
     ),
   );
   const control = (field: FormField) => fieldControl(idOf(field), { error: Boolean(fields.of(field)) });
-  const formLevel = touched ? (voucherFieldError(form, 'lines', root, bookCurrency, locale) ?? totalProblem) : null;
+  const formLevel = touched ? (voucherFieldError(form, 'lines', root, bookCurrency, locale, regime) ?? totalProblem) : null;
   const journal = previewVoucherJournal(form, { currency: bookCurrency, locale });
   const duplicate = findDuplicateVoucher(dayVouchers.data?.items ?? [], { type, date, total, partyId, personName }, bookCurrency);
   const advancePartyIds = voucherAdvancePartyIds({ type, partyId, lines }, parties.data);
@@ -371,7 +440,7 @@ export function VoucherFormPanel({
     setLines((current) =>
       current.map((l) => ({
         ...l,
-        account: l.account === defaultCounterAccount(type) ? defaultCounterAccount(next) : l.account,
+        account: l.account === defaultCounterAccount(type, regime) ? defaultCounterAccount(next, regime) : l.account,
         ...(crossingDirection ? { fxDocumentId: '', fxForeignAmount: '', fxRateText: '' } : {}),
       })),
     );
@@ -397,7 +466,7 @@ export function VoucherFormPanel({
                   setIdempotencyKey(crypto.randomUUID());
                   setDescription('');
                   setPersonName('');
-                  setLines([newLine(defaultCounterAccount(type))]);
+                  setLines([newLine(defaultCounterAccount(type, regime), locale)]);
                   setTouched(false);
                   fields.reset();
                 }}
@@ -451,7 +520,7 @@ export function VoucherFormPanel({
               const fx = comp?.fxSettlement;
               return {
                 account: l.account,
-                amount: fx ? fx.paidVnd : normalizeAmount(l.amount, bookCurrency, locale),
+                amount: fx ? fx.paidVnd : normalizeAmount(l.amount, bookCurrency, l.amountLocale),
                 ...(l.memo.trim() ? { memo: l.memo.trim() } : {}),
                 ...(fx ? { fxSettlement: { documentId: fx.documentId, foreignAmount: fx.foreignAmount, exchangeRate: fx.settlementRate } } : {}),
               };
@@ -546,7 +615,7 @@ export function VoucherFormPanel({
                 onClick={() => {
                   setPartyId('');
                   setCounterBankLine({ id: pair.counterBankLineId, bankAccount: pair.counterBankAccount, date: pair.counterDate });
-                  setLines([{ ...newLine(pair.counterBankAccount), amount: pair.amount }]);
+                  setLines([{ ...newLine(pair.counterBankAccount, locale), amount: formatCanonicalForInput(pair.amount) }]);
                   if (!description.trim()) setDescription(t('form.internalTransferDefaultDescription'));
                   fields.edit('party');
                 }}
@@ -573,7 +642,7 @@ export function VoucherFormPanel({
                   if (!cash) return;
                   setPartyId('');
                   setCounterBankLine(null);
-                  setLines([{ ...newLine(cash.counterAccount), amount: cash.amount }]);
+                  setLines([{ ...newLine(cash.counterAccount, locale), amount: formatCanonicalForInput(cash.amount) }]);
                   fields.edit('party');
                 }}
               >
@@ -675,7 +744,7 @@ export function VoucherFormPanel({
         </div>
         <div className="text-xs">
           <label className="block">
-            <span className="text-subtle-foreground">{cashRootOf(type) === '111' ? t('form.cashAccountCash') : t('form.cashAccountBank')}</span>
+            <span className="text-subtle-foreground">{type === 'cash_receipt' || type === 'cash_payment' ? t('form.cashAccountCash') : t('form.cashAccountBank')}</span>
             <NativeSelect
               {...control('cashAccount')}
               className="mt-1 w-full"
@@ -694,7 +763,9 @@ export function VoucherFormPanel({
               ))}
             </NativeSelect>
           </label>
-          {accounts.data && cashChoices.length === 0 && <p className="mt-1 text-warning">{t('form.noCashAccount', { root: cashRootOf(type) })}</p>}
+          {booksEffective.data && accounts.data && cashChoices.length === 0 && (
+            <p className="mt-1 text-warning">{t('form.noCashAccount', { root: cashRootOf(type, regime) })}</p>
+          )}
           <FieldError id={idOf('cashAccount')} className="mt-1">
             {fields.of('cashAccount')}
           </FieldError>
@@ -749,7 +820,7 @@ export function VoucherFormPanel({
                     value={l.account}
                     onChange={(e) => {
                       const nextAcc = e.target.value;
-                      const clearFx = levelOneAccount(nextAcc) !== expectedFxRoot;
+                      const clearFx = !matchesFxSettlementAccount(nextAcc, type, regime);
                       if (counterBankLine && nextAcc !== counterBankLine.bankAccount) {
                         setCounterBankLine(null);
                       }
@@ -772,10 +843,10 @@ export function VoucherFormPanel({
                     currency={bookCurrency}
                     aria-label={t('form.lineAmountFor', { line: String(i + 1) })}
                     placeholder={t('form.lineAmount')}
-                    readOnly={Boolean(l.fxDocumentId && levelOneAccount(l.account) === expectedFxRoot)}
+                    readOnly={Boolean(l.fxDocumentId && matchesFxSettlementAccount(l.account, type, regime))}
                     value={lineComputations[i]?.effectiveAmount ?? l.amount}
                     onChange={(amount) => {
-                      setLine(l.key, { amount });
+                      setLine(l.key, { amount, amountLocale: locale });
                       fields.edit(lineField);
                     }}
                     onBlur={(e) => fields.blur(lineField, e.target.value)}
@@ -805,7 +876,7 @@ export function VoucherFormPanel({
                     ✕
                   </Button>
                 </div>
-                {levelOneAccount(l.account) === expectedFxRoot && (availableFxInvoices.length > 0 || l.fxDocumentId || fxSearchActive) && (
+                {matchesFxSettlementAccount(l.account, type, regime) && (availableFxInvoices.length > 0 || l.fxDocumentId || fxSearchActive) && (
                   <div className="ml-2 space-y-2 rounded-md border border-border/60 bg-muted/30 p-2.5 text-xs">
                     {((openForeignQuery.data?.length ?? 0) >= 20 || fxSearchActive) && (
                       <Input
@@ -897,7 +968,7 @@ export function VoucherFormPanel({
                         })}{' '}
                         {lineComputations[i]!.fxSettlement!.fxDiffAccount && !isZeroAmount(lineComputations[i]!.fxSettlement!.fxDiffVnd) ? (
                           <span className="font-medium text-foreground">
-                            {lineComputations[i]!.fxSettlement!.fxDiffAccount === '515'
+                            {isFxGainAccount(lineComputations[i]!.fxSettlement!.fxDiffAccount)
                               ? t('form.fxGain', { amount: f.money(lineComputations[i]!.fxSettlement!.fxDiffVnd) })
                               : t('form.fxLoss', { amount: f.money(lineComputations[i]!.fxSettlement!.fxDiffVnd) })}
                           </span>
@@ -920,7 +991,7 @@ export function VoucherFormPanel({
             disabled={lines.length >= VOUCHER_MAX_LINES}
             onClick={() => {
               setCounterBankLine(null);
-              setLines((current) => [...current, newLine(defaultCounterAccount(type))]);
+              setLines((current) => [...current, newLine(defaultCounterAccount(type, regime), locale)]);
             }}
           >
             {t('form.addLine')}

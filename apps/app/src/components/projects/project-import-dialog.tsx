@@ -65,6 +65,7 @@ import {
 import { PHONE_TARGET } from '../../lib/touch-target.ts';
 import { refreshProjectQueries } from '../project-task-dialog.tsx';
 import { ErrorText } from '../ui.tsx';
+import { ProjectImportVyAssistCard } from './project-import-vy-assist-card.tsx';
 
 type Step = 'upload' | 'map' | 'summary';
 
@@ -151,6 +152,7 @@ function ProjectImportDialogBody({
   const [pasteText, setPasteText] = useState('');
   const [sourceLabel, setSourceLabel] = useState('');
   const [source, setSource] = useState<ProjectImportSourceData | null>(null);
+  const [sourceRevision, setSourceRevision] = useState(0);
   const [clientError, setClientError] = useState<ProjectImportClientErrorCode | null>(null);
 
   const [projectName, setProjectName] = useState('');
@@ -202,6 +204,7 @@ function ProjectImportDialogBody({
     (nextSource: ProjectImportSourceData, label: string) => {
       setSource(nextSource);
       setSourceLabel(label);
+      setSourceRevision((rev) => rev + 1);
       setClientError(null);
       setSummary(null);
       if (mode === 'new') {
@@ -255,7 +258,25 @@ function ProjectImportDialogBody({
       statusMapping?: Record<string, ProjectImportStatus>;
     }) => {
       if (patch.columnMapping && source?.kind === 'tabular') {
-        setColumnMapping((prev) => applyColumnMappingPatch(source.headers, prev, patch.columnMapping!));
+        const normalizedPatch: Record<string, string> = {};
+        for (const [header, field] of Object.entries(patch.columnMapping)) {
+          if (field === 'due_date') normalizedPatch[header] = 'dueOn';
+          else if (field === 'section') normalizedPatch[header] = 'column';
+          else if (field === 'ignore') normalizedPatch[header] = '';
+          else normalizedPatch[header] = field;
+        }
+        setColumnMapping((prev) => {
+          const applied = applyColumnMappingPatch(source.headers, prev, normalizedPatch);
+          const hadTitle = Object.values(prev).includes('title');
+          const hasTitle = Object.values(applied).includes('title');
+          if (hadTitle && !hasTitle) {
+            const prevTitleHeader = Object.entries(prev).find(([, f]) => f === 'title')?.[0];
+            if (prevTitleHeader && prevTitleHeader in applied) {
+              applied[prevTitleHeader] = 'title';
+            }
+          }
+          return applied;
+        });
       }
       if (patch.statusMapping) {
         setStatusMapping((prev) => {
@@ -660,17 +681,34 @@ function ProjectImportDialogBody({
 
             {source.kind === 'tabular' &&
               source.headers.length > 0 &&
-              step2AssistSlot?.({
-                format: source.format,
-                headers: source.headers,
-                sampleRows: source.rows.slice(0, 5),
-                distinctStatuses: preview.distinctStatuses,
-                duplicateCount: preview.duplicateCount,
-                overdueCount: preview.overdueCount,
-                columnMapping,
-                statusMapping,
-                onApplyMapping: handleApplyAssistMapping,
-              })}
+              (step2AssistSlot ? (
+                step2AssistSlot({
+                  format: source.format,
+                  headers: source.headers,
+                  sampleRows: source.rows.slice(0, 5),
+                  distinctStatuses: preview.distinctStatuses,
+                  duplicateCount: preview.duplicateCount,
+                  overdueCount: preview.overdueCount,
+                  columnMapping,
+                  statusMapping,
+                  onApplyMapping: handleApplyAssistMapping,
+                })
+              ) : (
+                <ProjectImportVyAssistCard
+                  format={source.format}
+                  headers={source.headers}
+                  sampleRows={source.rows.slice(0, 5)}
+                  distinctStatuses={preview.distinctStatuses}
+                  duplicateCount={preview.duplicateCount}
+                  overdueCount={preview.overdueCount}
+                  totalRowCount={source.rows.length}
+                  columnMapping={columnMapping}
+                  statusMapping={statusMapping}
+                  onApplyMapping={handleApplyAssistMapping}
+                  importSessionKey={`${mode}:${targetProjectId ?? ''}:${sourceRevision}:${sourceLabel}:${source.format}`}
+                  disabled={importMutation.isPending}
+                />
+              ))}
 
             {source.kind === 'tabular' && source.headers.length > 0 && (
               <section aria-label={t('import.map.columnsHeading')} className="space-y-2.5">
