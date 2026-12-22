@@ -12,10 +12,13 @@ import {
   findDuplicateVoucher,
   formatRateInput,
   isVoucherAmount,
+  matchesCashRoot,
+  matchesFxSettlementAccount,
   nextVoucherCursor,
   normalizeAmount,
   parseForeignAmount,
   previewVoucherJournal,
+  reformatVoucherLineAmount,
   VOUCHER_PROBLEMS,
   voucherFieldError,
   voucherFormError,
@@ -528,5 +531,139 @@ describe('Global multi-currency book amounts & FX minor-unit rounding (#11618)',
         fxDiffVnd: '1',
       }),
     });
+  });
+
+  it('uses international 7050/7150 FX gain/loss accounts when an international regime is active (#11702)', () => {
+    const intlRes = computeFxSettlementPreview({
+      voucherType: 'bank_credit',
+      invoice: {
+        ...invoice,
+        currency: 'EUR',
+        bookRate: '1.08',
+        foreignTotal: '10',
+        bookTotal: '10.8',
+        remainingForeign: '10',
+        remainingBookVnd: '10.8',
+      },
+      foreignAmountText: '10',
+      settlementRateText: '1.1',
+      baseCurrency: 'USD',
+      regime: 'us_gaap',
+    });
+    expect(intlRes).toEqual({
+      ok: true,
+      settlement: expect.objectContaining({
+        bookVnd: '10.8',
+        paidVnd: '11',
+        fxDiffAccount: '7050',
+        fxDiffVnd: '0.2',
+      }),
+    });
+  });
+});
+
+describe('international regime cash/bank vouchers (#11702)', () => {
+  const intlChart = [
+    account('1000'),
+    account('1000.USD'),
+    account('1000.OLD', false),
+    account('10001'),
+    account('1010'),
+    account('1010.CHASE'),
+    account('1100'),
+    account('2000'),
+    account('6200'),
+    account('111'),
+    account('112'),
+  ];
+
+  it('offers 1000/1010 accounts (and dot-tagged sub-accounts) for international regimes and excludes VN 111/112', () => {
+    for (const regime of ['us_gaap', 'uk_gaap', 'ifrs_sme'] as const) {
+      expect(cashAccountChoices(intlChart, 'cash_receipt', regime).map((a) => a.code)).toEqual(['1000', '1000.USD']);
+      expect(cashAccountChoices(intlChart, 'cash_payment', regime).map((a) => a.code)).toEqual(['1000', '1000.USD']);
+      expect(cashAccountChoices(intlChart, 'bank_credit', regime).map((a) => a.code)).toEqual(['1010', '1010.CHASE']);
+      expect(cashAccountChoices(intlChart, 'bank_debit', regime).map((a) => a.code)).toEqual(['1010', '1010.CHASE']);
+      expect(matchesCashRoot('10001', 'cash_payment', regime)).toBe(false);
+      expect(matchesFxSettlementAccount('1100', 'cash_receipt', regime)).toBe(true);
+      expect(matchesFxSettlementAccount('2000', 'bank_debit', regime)).toBe(true);
+      expect(matchesFxSettlementAccount('131', 'cash_receipt', regime)).toBe(false);
+    }
+  });
+
+  it('validates international cash/bank accounts and party requirements for us_gaap, uk_gaap, and ifrs_sme', () => {
+    for (const regime of ['us_gaap', 'uk_gaap', 'ifrs_sme'] as const) {
+      const validCash = form({
+        type: 'cash_payment',
+        cashAccount: '1000',
+        partyId: '0192f0c0-0000-7000-8000-000000000001',
+        lines: [{ account: '2000', amount: '125.50' }],
+      });
+      expect(voucherFormError(validCash, en, 'USD', 'en', regime)).toBeNull();
+
+      const validBank = form({
+        type: 'bank_credit',
+        cashAccount: '1010',
+        partyId: '',
+        lines: [{ account: '6200', amount: '400' }],
+      });
+      expect(voucherFormError(validBank, en, 'USD', 'en', regime)).toBeNull();
+
+      // Rejects VN 111 on an international cash voucher and reports root 1000.
+      const vnCashOnIntl = form({
+        type: 'cash_payment',
+        cashAccount: '111',
+        lines: [{ account: '6200', amount: '50' }],
+      });
+      expect(voucherFieldError(vnCashOnIntl, 'cashAccount', en, 'USD', 'en', regime)).toContain('1000');
+
+      // Requires party for 2000 (AP) / 1100 (AR) under international regimes.
+      const missingParty = form({
+        type: 'cash_payment',
+        cashAccount: '1000',
+        partyId: '',
+        lines: [{ account: '2000', amount: '50' }],
+      });
+      expect(voucherFieldError(missingParty, 'party', en, 'USD', 'en', regime)).not.toBeNull();
+    }
+  });
+});
+
+describe('locale-safe voucher line amounts (#11702)', () => {
+  it('preserves exact KWD 3-decimal amounts across vi <-> en locale switches without 1000x inflation', () => {
+    const viToEn = reformatVoucherLineAmount('1,234', 'vi', 'en', 'KWD');
+    expect(viToEn).toEqual({ amount: '1.234', amountLocale: 'en' });
+    expect(normalizeAmount(viToEn.amount, 'KWD', viToEn.amountLocale)).toBe('1.234');
+
+    const enToVi = reformatVoucherLineAmount(viToEn.amount, 'en', 'vi', 'KWD');
+    expect(enToVi).toEqual({ amount: '1,234', amountLocale: 'vi' });
+    expect(normalizeAmount(enToVi.amount, 'KWD', enToVi.amountLocale)).toBe('1.234');
+
+    const groupedViToEn = reformatVoucherLineAmount('1.234,567', 'vi', 'en', 'KWD');
+    expect(groupedViToEn).toEqual({ amount: '1,234.567', amountLocale: 'en' });
+    expect(normalizeAmount(groupedViToEn.amount, 'KWD', groupedViToEn.amountLocale)).toBe('1234.567');
+  });
+
+  it('preserves USD 2-decimal and VND 0-decimal amounts across locale switches and keeps invalid input invalid', () => {
+    expect(reformatVoucherLineAmount('12,50', 'vi', 'en', 'USD')).toEqual({ amount: '12.5', amountLocale: 'en' });
+    expect(reformatVoucherLineAmount('1.500.000', 'vi', 'en', 'VND')).toEqual({ amount: '1500000', amountLocale: 'en' });
+    // Partial or over-precision text stays bound to its edit locale and remains invalid.
+    expect(reformatVoucherLineAmount('12,', 'vi', 'en', 'KWD')).toEqual({ amount: '12,', amountLocale: 'vi' });
+    expect(reformatVoucherLineAmount('12,3456', 'vi', 'en', 'KWD')).toEqual({ amount: '12,3456', amountLocale: 'vi' });
+  });
+
+  it('honors per-line amountLocale in voucherTotal, voucherFormError, and previewVoucherJournal even before reformat runs', () => {
+    const kwdForm = form({
+      cashAccount: '1010',
+      type: 'bank_debit',
+      partyId: '',
+      lines: [{ account: '6200', amount: '1,234', amountLocale: 'vi' }],
+    });
+    // Live locale switched to 'en', while line was typed in 'vi': must read 1.234 KWD, never 1234 KWD.
+    expect(voucherTotal(kwdForm.lines, 'KWD', 'en')).toBe('1.234');
+    expect(voucherFormError(kwdForm, en, 'KWD', 'en', 'ifrs_sme')).toBeNull();
+    expect(previewVoucherJournal(kwdForm, { currency: 'KWD', locale: 'en' })).toEqual([
+      { accountCode: '6200', debit: '1.234', credit: '0' },
+      { accountCode: '1010', debit: '0', credit: '1.234' },
+    ]);
   });
 });
