@@ -200,6 +200,18 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/.well-known/oauth-protected-resource/partner': { app: 'finance', gate: 'pending', why: '#11699 (Step 0 pre-registration for Accounting Partner Connect RFC 9728 protected resource metadata; Slice 1 moves to app kernel / gate kernel)' },
   // #11757 (Step 0): Messenger Pillar 2 incoming webhook ingress; Step 1 graduates from 'pending' to gate: 'sql'.
   '/api/messenger/webhooks/:hookKey': { app: 'messenger', gate: 'pending', why: 'Pending Messenger Pillar 2 incoming webhook ingress (#11757)' },
+  // #11760 (Step 0, Refs #11267, ADR-0070): Accounting Partner Connect Slice 2 /partner/v1/* routes; Slice 2 implementation PR graduates these from 'pending' to gate: 'sql'.
+  '/partner/v1/org': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
+  '/partner/v1/ledger/trial-balance': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
+  '/partner/v1/vouchers': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
+  '/partner/v1/bank-lines': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
+  '/partner/v1/tax/snapshots': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
+  '/partner/v1/sync/delta': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
+  '/partner/v1/dossiers': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
+  '/partner/v1/document-requests': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
+  '/partner/v1/proposals/journal': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
+  '/partner/v1/proposals/reconciliation': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
+  '/partner/v1/proposals': { app: 'finance', gate: 'pending', why: 'Pending Accounting Partner Connect Slice 2 (#11760, ADR-0070)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that
