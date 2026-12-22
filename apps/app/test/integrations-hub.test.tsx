@@ -124,7 +124,7 @@ function renderHub(opts: {
 }
 
 describe('Integrations Hub catalog helpers (#11756)', () => {
-  it('covers all 7 categories and resolves connected, disconnected, and module_off states', () => {
+  it('covers all 7 categories and resolves connected, disconnected, configure, unknown, and module_off states', () => {
     const items = buildNativeIntegrationsCatalog({
       modules: ['kernel', 'social', 'finance', 'meetings', 'projects'],
       mcpEnabled: true,
@@ -132,6 +132,7 @@ describe('Integrations Hub catalog helpers (#11756)', () => {
         messagingChannels: 2,
         calendars: 1,
         bankFeeds: 1,
+        einvoice: 0,
       },
     });
 
@@ -143,6 +144,9 @@ describe('Integrations Hub catalog helpers (#11756)', () => {
     expect(items.find((i) => i.id === 'messaging-channels')).toMatchObject({ status: 'connected', connectedCount: 2 });
     expect(items.find((i) => i.id === 'ads-accounts')).toMatchObject({ status: 'module_off' });
     expect(items.find((i) => i.id === 'einvoice')).toMatchObject({ status: 'disconnected', connectedCount: 0 });
+    expect(items.find((i) => i.id === 'misa-amis')).toMatchObject({ status: 'unknown' });
+    expect(items.find((i) => i.id === 'projects-git')).toMatchObject({ status: 'configure' });
+    expect(items.find((i) => i.id === 'ai-coworkers')).toMatchObject({ status: 'configure' });
   });
 
   it('omits VN-only finance items on global pack and remote-mcp when mcpEnabled is false', () => {

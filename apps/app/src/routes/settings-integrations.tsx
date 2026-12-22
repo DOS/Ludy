@@ -235,12 +235,16 @@ function NativeIntegrationCard({
       ? t('status.connectedCount', { count: item.connectedCount })
       : item.status === 'module_off'
         ? t('status.moduleOff')
-        : t('status.disconnected');
+        : item.status === 'configure'
+          ? t('status.configure')
+          : item.status === 'unknown'
+            ? t('status.unknown')
+            : t('status.disconnected');
 
   const actionLabel =
     item.status === 'module_off'
       ? t('actions.enableApp')
-      : item.status === 'connected'
+      : item.status === 'connected' || item.status === 'configure'
         ? t('actions.manage')
         : t('actions.connect');
 
@@ -347,13 +351,20 @@ export function SettingsIntegrationsHubPage() {
   });
 
   const catalog = useMemo(() => {
-    const channelRows = channelsQuery.data ?? [];
-    const messagingCount = channelRows.filter(
-      (row) => isActiveStatus(row.status) && MESSAGING_PROVIDERS.has(row.provider),
-    ).length;
-    const socialCount = channelRows.filter(
-      (row) => isActiveStatus(row.status) && !MESSAGING_PROVIDERS.has(row.provider),
-    ).length;
+    const channelRows = channelsQuery.data;
+    const messagingCount = channelRows
+      ? channelRows.filter(
+          (row) =>
+            isActiveStatus(row.status) &&
+            (MESSAGING_PROVIDERS.has(row.provider) ||
+              (row.provider === 'facebook_page' && row.chatState !== 'off')),
+        ).length
+      : undefined;
+    const socialCount = channelRows
+      ? channelRows.filter(
+          (row) => isActiveStatus(row.status) && !MESSAGING_PROVIDERS.has(row.provider),
+        ).length
+      : undefined;
 
     const now = Date.now();
     return buildNativeIntegrationsCatalog({
@@ -361,18 +372,38 @@ export function SettingsIntegrationsHubPage() {
       mcpEnabled,
       isGlobalPack: globalPack,
       counts: {
-        messagingChannels: messagingCount,
-        emailWebhooks: (emailWebhooksQuery.data?.items ?? []).filter((w) => w.enabled).length,
-        calendars: (calendarsQuery.data ?? []).filter((c) => isActiveStatus(c.status)).length,
-        meetingPlatforms: (meetingPlatformsQuery.data ?? []).filter((m) => isActiveStatus(m.status)).length,
-        socialChannels: socialCount,
-        adAccounts: (adsAccountsQuery.data ?? []).filter((a) => isActiveStatus(a.connectionStatus)).length,
-        marketplaces: (marketplaceQuery.data ?? []).filter((m) => isActiveStatus(m.status)).length,
-        bankFeeds: (bankFeedsQuery.data ?? []).filter((b) => isActiveStatus(b.status)).length,
-        einvoice: (einvoiceQuery.data ?? []).filter((e) => isActiveStatus(e.status)).length,
-        misaAmis: (misaAmisQuery.data ?? []).filter((m) => isActiveStatus(m.status)).length,
-        apiKeys: (orgApiKeysQuery.data?.items ?? []).filter((k) => k.revokedAt === null).length,
-        mcpGrants: (mcpGrantsQuery.data ?? []).filter((g) => g.revokedAt === null && new Date(g.expiresAt).getTime() > now).length,
+        ...(messagingCount !== undefined ? { messagingChannels: messagingCount } : {}),
+        ...(emailWebhooksQuery.data !== undefined
+          ? { emailWebhooks: emailWebhooksQuery.data.items.filter((w) => w.enabled).length }
+          : {}),
+        ...(calendarsQuery.data !== undefined
+          ? { calendars: calendarsQuery.data.filter((c) => isActiveStatus(c.status)).length }
+          : {}),
+        ...(meetingPlatformsQuery.data !== undefined
+          ? { meetingPlatforms: meetingPlatformsQuery.data.filter((m) => isActiveStatus(m.status)).length }
+          : {}),
+        ...(socialCount !== undefined ? { socialChannels: socialCount } : {}),
+        ...(adsAccountsQuery.data !== undefined
+          ? { adAccounts: adsAccountsQuery.data.filter((a) => isActiveStatus(a.connectionStatus)).length }
+          : {}),
+        ...(marketplaceQuery.data !== undefined
+          ? { marketplaces: marketplaceQuery.data.filter((m) => isActiveStatus(m.status)).length }
+          : {}),
+        ...(bankFeedsQuery.data !== undefined
+          ? { bankFeeds: bankFeedsQuery.data.filter((b) => isActiveStatus(b.status)).length }
+          : {}),
+        ...(einvoiceQuery.data !== undefined
+          ? { einvoice: einvoiceQuery.data.filter((e) => isActiveStatus(e.status)).length }
+          : {}),
+        ...(misaAmisQuery.data !== undefined
+          ? { misaAmis: misaAmisQuery.data.filter((m) => isActiveStatus(m.status)).length }
+          : {}),
+        ...(orgApiKeysQuery.data !== undefined
+          ? { apiKeys: orgApiKeysQuery.data.items.filter((k) => k.revokedAt === null).length }
+          : {}),
+        ...(mcpGrantsQuery.data !== undefined
+          ? { mcpGrants: mcpGrantsQuery.data.filter((g) => g.revokedAt === null && new Date(g.expiresAt).getTime() > now).length }
+          : {}),
       },
     });
   }, [
@@ -403,7 +434,8 @@ export function SettingsIntegrationsHubPage() {
     });
   }, [catalog, selectedCategory, search, t]);
 
-  const connectedNativeCount = catalog.filter((item) => item.status === 'connected').length;
+  const countableItems = catalog.filter((item) => item.status === 'connected' || item.status === 'disconnected');
+  const connectedNativeCount = countableItems.filter((item) => item.status === 'connected').length;
 
   if (org.isLoading) return <PageSkeleton body="cards" />;
   if (org.error) return <LoadError error={org.error} refetch={() => org.refetch()} isFetching={org.isFetching} />;
@@ -429,7 +461,7 @@ export function SettingsIntegrationsHubPage() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
             <Badge variant="secondary" data-testid="integrations-hub-connected-count">
-              {t('summary.connected', { count: connectedNativeCount, total: catalog.length })}
+              {t('summary.connected', { count: connectedNativeCount, total: countableItems.length })}
             </Badge>
           </div>
           <div className="w-full sm:w-72">

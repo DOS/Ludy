@@ -61,14 +61,17 @@ export const externalConnectorConnectStart = defineCommand({
 
 export const externalConnectorDisconnect = defineCommand({
   name: 'kernel.external_connector.disconnect',
-  input: z.strictObject({ connectorId: zExternalConnectorId }),
+  input: z.strictObject({
+    connectorId: zExternalConnectorId,
+    phase: z.enum(['requested', 'completed', 'failed']).optional(),
+  }),
   risk: 'R1',
   sideEffect: 'internal',
   access: ADMIN_ROLES,
   writes: [],
   handler: async (ctx, input): Promise<{ connectorId: string; recorded: true }> => {
     requireUser(ctx);
-    ctx.audit({ connectorId: input.connectorId, action: 'disconnect' });
+    ctx.audit({ connectorId: input.connectorId, action: 'disconnect', phase: input.phase ?? 'requested' });
     return { connectorId: input.connectorId, recorded: true as const };
   },
 });

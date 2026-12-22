@@ -23211,6 +23211,8 @@ export const en = {
       disconnected: 'Not connected',
       expired: 'Expired',
       error: 'Error',
+      configure: 'Configure in app',
+      unknown: 'Unavailable',
       moduleOff: 'App disabled',
     },
     actions: {

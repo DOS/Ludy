@@ -298,6 +298,21 @@ export function createExternalAgentConnectorsHttpClient(
   let inFlight: Promise<string> | null = null;
   let closed = false;
 
+  async function safeFetch(url: string, init: RequestInit, callerSignal?: AbortSignal): Promise<Response> {
+    try {
+      return await fetchImpl(url, init);
+    } catch (error) {
+      if (callerSignal?.aborted) throw error;
+      if (error instanceof ExternalAgentHttpError || error instanceof ExternalAgentValidationError) throw error;
+      const isTimeout = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+      throw new ExternalAgentHttpError(
+        isTimeout ? 504 : 503,
+        isTimeout ? 'External agent connectors gateway request timed out' : 'External agent connectors gateway is unreachable',
+        { retryable: true },
+      );
+    }
+  }
+
   async function exchangeToken(): Promise<CachedToken> {
     const requestedAtMs = now();
     const assertion = buildClientAssertionJwt({
@@ -314,7 +329,7 @@ export function createExternalAgentConnectorsHttpClient(
     form.set('client_assertion', assertion);
     form.set('client_id', clientId);
     form.set('scope', CONNECTORS_SCOPE);
-    const response = await fetchImpl(tokenEndpointUrl, {
+    const response = await safeFetch(tokenEndpointUrl, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
       body: form.toString(),
@@ -365,17 +380,21 @@ export function createExternalAgentConnectorsHttpClient(
     allowEmptySuccess = false,
   ): Promise<Record<string, unknown> | null> {
     const token = await getAccessToken(signal);
-    const response = await fetchImpl(`${gatewayUrl}${path}`, {
-      method,
-      headers: {
-        authorization: `Bearer ${token}`,
-        accept: 'application/json',
-        ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+    const response = await safeFetch(
+      `${gatewayUrl}${path}`,
+      {
+        method,
+        headers: {
+          authorization: `Bearer ${token}`,
+          accept: 'application/json',
+          ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+        },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        redirect: 'error',
+        signal: combineSignals(requestTimeoutMs, signal),
       },
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-      redirect: 'error',
-      signal: combineSignals(requestTimeoutMs, signal),
-    });
+      signal,
+    );
     if (allowStatus !== undefined && response.status === allowStatus) {
       await response.body?.cancel().catch(() => undefined);
       return null;

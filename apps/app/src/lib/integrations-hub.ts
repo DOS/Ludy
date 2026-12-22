@@ -19,7 +19,7 @@ export const INTEGRATION_CATEGORIES = [
 
 export type IntegrationCategory = (typeof INTEGRATION_CATEGORIES)[number];
 
-export type NativeIntegrationStatus = 'connected' | 'disconnected' | 'module_off';
+export type NativeIntegrationStatus = 'connected' | 'disconnected' | 'configure' | 'unknown' | 'module_off';
 
 export type NativeIntegrationRoute =
   | '/$slug/social/channels'
@@ -73,8 +73,13 @@ function hasAnyModule(installed: ReadonlySet<string>, required?: readonly string
   return required.some((mod) => installed.has(mod));
 }
 
-function resolveStatus(installed: ReadonlySet<string>, required: readonly string[] | undefined, count: number): NativeIntegrationStatus {
+function resolveStatus(
+  installed: ReadonlySet<string>,
+  required: readonly string[] | undefined,
+  count: number | undefined,
+): NativeIntegrationStatus {
   if (!hasAnyModule(installed, required)) return 'module_off';
+  if (count === undefined) return 'unknown';
   return count > 0 ? 'connected' : 'disconnected';
 }
 
@@ -94,7 +99,7 @@ export function buildNativeIntegrationsCatalog(input: BuildNativeCatalogInput): 
       requiredModules: ['social'],
       adminManaged: true,
       connectedCount: c.messagingChannels ?? 0,
-      status: resolveStatus(installed, ['social'], c.messagingChannels ?? 0),
+      status: resolveStatus(installed, ['social'], c.messagingChannels),
     },
     {
       id: 'email-webhooks',
@@ -106,7 +111,7 @@ export function buildNativeIntegrationsCatalog(input: BuildNativeCatalogInput): 
       requiredModules: ['email'],
       adminManaged: true,
       connectedCount: c.emailWebhooks ?? 0,
-      status: resolveStatus(installed, ['email'], c.emailWebhooks ?? 0),
+      status: resolveStatus(installed, ['email'], c.emailWebhooks),
     },
     // Calendar & Meetings
     {
@@ -118,7 +123,7 @@ export function buildNativeIntegrationsCatalog(input: BuildNativeCatalogInput): 
       hash: 'booking-settings',
       adminManaged: false,
       connectedCount: c.calendars ?? 0,
-      status: (c.calendars ?? 0) > 0 ? 'connected' : 'disconnected',
+      status: resolveStatus(installed, undefined, c.calendars),
     },
     {
       id: 'meeting-platforms',
@@ -130,7 +135,7 @@ export function buildNativeIntegrationsCatalog(input: BuildNativeCatalogInput): 
       requiredModules: ['meetings'],
       adminManaged: false,
       connectedCount: c.meetingPlatforms ?? 0,
-      status: resolveStatus(installed, ['meetings'], c.meetingPlatforms ?? 0),
+      status: resolveStatus(installed, ['meetings'], c.meetingPlatforms),
     },
     // Social & Ads
     {
@@ -142,7 +147,7 @@ export function buildNativeIntegrationsCatalog(input: BuildNativeCatalogInput): 
       requiredModules: ['social'],
       adminManaged: true,
       connectedCount: c.socialChannels ?? 0,
-      status: resolveStatus(installed, ['social'], c.socialChannels ?? 0),
+      status: resolveStatus(installed, ['social'], c.socialChannels),
     },
     {
       id: 'ads-accounts',
@@ -153,7 +158,7 @@ export function buildNativeIntegrationsCatalog(input: BuildNativeCatalogInput): 
       requiredModules: ['ads'],
       adminManaged: true,
       connectedCount: c.adAccounts ?? 0,
-      status: resolveStatus(installed, ['ads'], c.adAccounts ?? 0),
+      status: resolveStatus(installed, ['ads'], c.adAccounts),
     },
     // Commerce
     {
@@ -166,7 +171,7 @@ export function buildNativeIntegrationsCatalog(input: BuildNativeCatalogInput): 
       requiredModules: ['finance'],
       adminManaged: true,
       connectedCount: c.marketplaces ?? 0,
-      status: resolveStatus(installed, ['finance'], c.marketplaces ?? 0),
+      status: resolveStatus(installed, ['finance'], c.marketplaces),
     },
     // Finance & Payments
     {
@@ -179,7 +184,7 @@ export function buildNativeIntegrationsCatalog(input: BuildNativeCatalogInput): 
       requiredModules: ['finance'],
       adminManaged: true,
       connectedCount: c.bankFeeds ?? 0,
-      status: resolveStatus(installed, ['finance'], c.bankFeeds ?? 0),
+      status: resolveStatus(installed, ['finance'], c.bankFeeds),
     },
     ...(!globalPack
       ? [
@@ -193,7 +198,7 @@ export function buildNativeIntegrationsCatalog(input: BuildNativeCatalogInput): 
             requiredModules: ['finance'],
             adminManaged: true,
             connectedCount: c.einvoice ?? 0,
-            status: resolveStatus(installed, ['finance'], c.einvoice ?? 0),
+            status: resolveStatus(installed, ['finance'], c.einvoice),
           },
           {
             id: 'misa-amis',
@@ -205,7 +210,7 @@ export function buildNativeIntegrationsCatalog(input: BuildNativeCatalogInput): 
             requiredModules: ['finance'],
             adminManaged: true,
             connectedCount: c.misaAmis ?? 0,
-            status: resolveStatus(installed, ['finance'], c.misaAmis ?? 0),
+            status: resolveStatus(installed, ['finance'], c.misaAmis),
           },
         ]
       : []),
@@ -218,7 +223,7 @@ export function buildNativeIntegrationsCatalog(input: BuildNativeCatalogInput): 
       requiredModules: ['sign'],
       adminManaged: true,
       connectedCount: 0,
-      status: resolveStatus(installed, ['sign'], 0),
+      status: hasAnyModule(installed, ['sign']) ? 'configure' : 'module_off',
     },
     // Developer
     {
@@ -230,7 +235,7 @@ export function buildNativeIntegrationsCatalog(input: BuildNativeCatalogInput): 
       requiredModules: ['projects'],
       adminManaged: true,
       connectedCount: 0,
-      status: resolveStatus(installed, ['projects'], 0),
+      status: hasAnyModule(installed, ['projects']) ? 'configure' : 'module_off',
     },
     {
       id: 'org-api-keys',
@@ -241,7 +246,7 @@ export function buildNativeIntegrationsCatalog(input: BuildNativeCatalogInput): 
       hash: 'org-api-keys',
       adminManaged: true,
       connectedCount: c.apiKeys ?? 0,
-      status: (c.apiKeys ?? 0) > 0 ? 'connected' : 'disconnected',
+      status: resolveStatus(installed, undefined, c.apiKeys),
     },
     // AI & MCP
     ...(input.mcpEnabled
@@ -254,7 +259,7 @@ export function buildNativeIntegrationsCatalog(input: BuildNativeCatalogInput): 
             to: '/$slug/ai-connections' as const,
             adminManaged: false,
             connectedCount: c.mcpGrants ?? 0,
-            status: (c.mcpGrants ?? 0) > 0 ? ('connected' as const) : ('disconnected' as const),
+            status: resolveStatus(installed, undefined, c.mcpGrants),
           },
         ]
       : []),
@@ -266,7 +271,7 @@ export function buildNativeIntegrationsCatalog(input: BuildNativeCatalogInput): 
       to: '/$slug/agents',
       adminManaged: true,
       connectedCount: 0,
-      status: 'disconnected',
+      status: 'configure',
     },
   ];
 

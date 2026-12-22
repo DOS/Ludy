@@ -218,14 +218,27 @@ export function mountExternalConnectorRoutes(
       if (!enabled) {
         throw new ExternalAgentNotConfiguredError();
       }
-      const result = await externalAgentConnectors.disconnect({
-        orgId,
-        connectorId,
-        signal: c.req.raw.signal,
-      });
+      // Record intent BEFORE calling the external gateway so an org-wide credential revocation
+      // always leaves an audit trail even if the client disconnects mid-flight or the gateway times out.
+      // Intentionally omit c.req.raw.signal on DELETE so a closed tab cannot leave an untracked revocation;
+      // the HTTP client's own requestTimeoutMs bounds the upstream call.
       await runtime.execute(
         'kernel.external_connector.disconnect',
-        { connectorId },
+        { connectorId, phase: 'requested' },
+        { actor, orgId },
+      );
+      let result: { connectorId: string; disconnected: boolean };
+      try {
+        result = await externalAgentConnectors.disconnect({ orgId, connectorId });
+      } catch (error) {
+        await runtime
+          .execute('kernel.external_connector.disconnect', { connectorId, phase: 'failed' }, { actor, orgId })
+          .catch(() => undefined);
+        throw error;
+      }
+      await runtime.execute(
+        'kernel.external_connector.disconnect',
+        { connectorId, phase: 'completed' },
         { actor, orgId },
       );
       return c.json(result);

@@ -151,4 +151,17 @@ describe('createExternalAgentConnectorsHttpClient', () => {
     );
     client.close();
   });
+
+  it('maps fetch network failures to retryable 503 ExternalAgentHttpError', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => {
+      throw new TypeError('fetch failed');
+    });
+    const client = createExternalAgentConnectorsHttpClient(BASE_CONFIG, { fetch: fetchMock });
+    await expect(client.listConnectors({ orgId: 'org-1' })).rejects.toMatchObject({
+      name: 'ExternalAgentHttpError',
+      status: 503,
+      retryable: true,
+    });
+    client.close();
+  });
 });

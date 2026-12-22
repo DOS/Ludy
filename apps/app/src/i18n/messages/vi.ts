@@ -23232,6 +23232,8 @@ export const vi = {
       disconnected: 'Chưa kết nối',
       expired: 'Hết hạn',
       error: 'Lỗi kết nối',
+      configure: 'Cấu hình trong ứng dụng',
+      unknown: 'Chưa xác định',
       moduleOff: 'Chưa bật ứng dụng',
     },
     actions: {
