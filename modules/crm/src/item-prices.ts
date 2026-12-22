@@ -163,7 +163,7 @@ export async function loadLastSoldPrices(
     WHERE l.org_id = ${ctx.orgId}::uuid
       AND q.status IN ('accepted', 'sent')
       AND l.kind = 'item'
-      AND l.selected = true
+      AND (CASE WHEN q.status = 'accepted' AND q.accepted_line_nos IS NOT NULL THEN l.line_no = ANY(q.accepted_line_nos) ELSE l.selected = true END)
       AND l.unit_price IS NOT NULL
       AND l.stock_item_id = ANY(${missingIds}::uuid[])
     ORDER BY l.stock_item_id,
@@ -199,7 +199,7 @@ export async function loadLastSoldPrices(
       WHERE l.org_id = ${ctx.orgId}::uuid
         AND q.status IN ('accepted', 'sent')
         AND l.kind = 'item'
-        AND l.selected = true
+        AND (CASE WHEN q.status = 'accepted' AND q.accepted_line_nos IS NOT NULL THEN l.line_no = ANY(q.accepted_line_nos) ELSE l.selected = true END)
         AND l.stock_item_id IS NULL
         AND l.unit_price IS NOT NULL
         AND pg_catalog.lower(pg_catalog.btrim(l.description)) = ANY(${names}::text[])

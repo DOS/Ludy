@@ -52,6 +52,8 @@ describe('reply-item-check (#6821)', () => {
     expect(detectStockAvailabilityPromise('Dạ đảm bảo còn 12.5 túi cho anh nhé')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Cam kết còn 12.5 túi khi anh đặt')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Dạ đảm bảo còn ạ')).not.toBeNull();
+    expect(detectStockAvailabilityPromise('Dạ đảm bảo có đủ hàng cho anh nhé')).not.toBeNull();
+    expect(detectStockAvailabilityPromise('Chắc chắn là còn hàng ạ')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Cam kết có hàng khi anh đặt')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Sản phẩm này luôn còn hàng tại shop')).not.toBeNull();
     expect(detectStockAvailabilityPromise('This item is guaranteed in stock for you.')).not.toBeNull();
@@ -418,9 +420,81 @@ describe('reply-item-check (#6821)', () => {
     expect(prefixOk.checkStatus).toBe('verified');
     expect(prefixOk.blocked).toBe(false);
 
-    // 6. Uncited thousands-grouped bare price ("Dạ 199.000 một túi ạ") fails closed as missing_source.
+    // 6. Uncited thousands-grouped bare price ("Dạ 199.000 một túi ạ"), ungrouped >=1000 bare price ("Dạ 199000 một túi ạ"),
+    // and VND `₫` symbol ("Dạ 199000₫/túi ạ") all fail closed as missing_source.
     const bareThousands = await evaluateReplyItemGrounding('Dạ 199.000 một túi ạ', undefined, fullCatalogQuery);
     expect(bareThousands.checkStatus).toBe('missing_source');
     expect(bareThousands.blocked).toBe(true);
+
+    const bareUngrouped = await evaluateReplyItemGrounding('Dạ 199000 một túi ạ', undefined, fullCatalogQuery);
+    expect(bareUngrouped.checkStatus).toBe('missing_source');
+    expect(bareUngrouped.blocked).toBe(true);
+
+    const dongSign = await evaluateReplyItemGrounding('Dạ 199000₫/túi ạ', undefined, fullCatalogQuery);
+    expect(dongSign.checkStatus).toBe('missing_source');
+    expect(dongSign.blocked).toBe(true);
+
+    // 7. Saved reply about Arabica MUST NOT exempt a wrong price on Robusta (item-level saved-reply binding).
+    const ROBUSTA_ID = '00000000-0000-4000-8000-000000000109';
+    const arabicaRobustaQuery: QueryContext['query'] = async (name, input) => {
+      if (name === 'finance.stock_item.list') {
+        const ids = (input as { ids?: string[] } | undefined)?.ids;
+        const all = [
+          { id: COFFEE_ID, code: COFFEE.sku, name: COFFEE.name, unit: COFFEE.unit, onHand: COFFEE.onHand },
+          { id: ROBUSTA_ID, code: 'CF-ROB', name: 'Cà phê Robusta', unit: 'túi', onHand: '8' },
+        ];
+        return { status: 'ok', value: (ids ? all.filter((r) => ids.includes(r.id)) : all) as never };
+      }
+      return {
+        status: 'ok',
+        value: {
+          [COFFEE_ID]: { unitPrice: '250000', currency: 'VND' },
+          [ROBUSTA_ID]: { unitPrice: '180000', currency: 'VND' },
+        } as never,
+      };
+    };
+    const crossProductSaved = await evaluateReplyItemGrounding(
+      'Cà phê Robusta giá 250.000đ ạ',
+      [ROBUSTA_ID],
+      arabicaRobustaQuery,
+      { savedReplyBody: 'Cà phê Arabica 500g giá 250.000đ ạ.' },
+    );
+    expect(crossProductSaved.checkStatus).toBe('mismatch');
+    expect(crossProductSaved.unmatched).toEqual(['250.000đ']);
+    expect(crossProductSaved.blocked).toBe(true);
+
+    // 8. Fee/total context ONLY exempts the first non-item figure (never later item prices or `x unitPrice` or `/unit`).
+    const shipPlusItemPrice = await evaluateReplyItemGrounding(
+      'Cà phê Arabica 500g phí ship 30k và 199k/túi ạ',
+      [COFFEE_ID],
+      fullCatalogQuery,
+    );
+    expect(shipPlusItemPrice.checkStatus).toBe('mismatch');
+    expect(shipPlusItemPrice.unmatched).toEqual(['199k']);
+    expect(shipPlusItemPrice.blocked).toBe(true);
+
+    const totalMultiplyPrice = await evaluateReplyItemGrounding(
+      'Tổng cộng 3 túi x 199k ạ',
+      undefined,
+      fullCatalogQuery,
+    );
+    expect(totalMultiplyPrice.checkStatus).toBe('missing_source');
+    expect(totalMultiplyPrice.blocked).toBe(true);
+
+    // 9. Glued cue-figures (`giá199k`, `còn50 túi`), unaccented verified replies, and quantities before item names.
+    const glued = checkReplyItemFigures('Cà phê Arabica 500g giá199k còn50 túi ạ.', [COFFEE]);
+    expect(glued.status).toBe('mismatch');
+    expect(glued.unmatched).toEqual(['giá199k', 'còn50']);
+
+    const unaccentedOk = checkReplyItemFigures('Ca phe Arabica 500g gia 250k a', [COFFEE]);
+    expect(unaccentedOk.status).toBe('verified');
+    expect(unaccentedOk.checkedCount).toBe(1);
+
+    const qtyBeforeItemOk = checkReplyItemFigures(
+      '12.5 túi Cà phê Arabica 500g và 4 hộp Trà xanh hữu cơ ạ.',
+      [COFFEE, TEA],
+    );
+    expect(qtyBeforeItemOk.status).toBe('verified');
+    expect(qtyBeforeItemOk.checkedCount).toBe(2);
   });
 });
