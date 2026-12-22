@@ -350,6 +350,10 @@ export function actionFeedItemTitleKey(id: HrActionFeedItemId): MessageKey {
       return 'hr.ops.feed.items.commission-pending-approval';
     case 'commission-clawback-review':
       return 'hr.ops.feed.items.commission-clawback-review';
+    case 'payroll-budget-overrun':
+      return 'hr.ops.feed.items.payroll-budget-overrun';
+    case 'hiring-budget-alert':
+      return 'hr.ops.feed.items.hiring-budget-alert';
   }
 }
 
@@ -411,6 +415,10 @@ export function actionFeedBriefMessageKey(key: HrActionFeedBriefKey): MessageKey
       return 'hr.ops.feed.brief.commissionPendingApproval';
     case 'commissionClawbackReview':
       return 'hr.ops.feed.brief.commissionClawbackReview';
+    case 'payrollBudgetOverrun':
+      return 'hr.ops.feed.brief.payrollBudgetOverrun';
+    case 'hiringBudgetAlert':
+      return 'hr.ops.feed.brief.hiringBudgetAlert';
   }
 }
 
