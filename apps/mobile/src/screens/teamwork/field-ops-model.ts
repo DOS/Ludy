@@ -215,6 +215,49 @@ export function shouldRetainIdempotencyKeyAfterError(kind: FieldOpsErrorKind): b
   );
 }
 
+/**
+ * Default Finance warehouse sync flag by return kind:
+ * returns default to true when direct stock write is permitted; void defaults to false so users
+ * must explicitly opt in before reversing a posted Finance stock move (which cannot be relinked).
+ */
+export function defaultMaterialSyncStockForReturnKind(
+  returnKind: MaterialReturnKind,
+  sourceKind: CachedMaterialSourceKind,
+  canDirectStockWrite: boolean,
+): boolean {
+  if (sourceKind !== 'finance_stock' || !canDirectStockWrite) return false;
+  return returnKind !== 'void';
+}
+
+/**
+ * Best-effort Keychain cache purge when server denies access to a project or tenant scope.
+ * Swallows storage errors so a failing Keychain never blocks UI error rendering.
+ */
+export async function purgeFieldOpsCacheOnError(input: {
+  kind: TeamworkErrorKind;
+  cache: Pick<
+    import('./field-ops-cache.ts').TeamworkFieldOpsCache,
+    'removeProject' | 'clearScope'
+  >;
+  scope: { serverUrl: string; orgId: string; userId: string } | null;
+  projectId: string;
+}): Promise<'project' | 'scope' | 'none'> {
+  if (!input.scope) return 'none';
+  try {
+    if (input.kind === 'forbidden' || input.kind === 'not-found') {
+      await input.cache.removeProject(input.scope, input.projectId);
+      return 'project';
+    }
+    if (input.kind === 'auth' || input.kind === 'module-disabled') {
+      await input.cache.clearScope(input.scope);
+      return 'scope';
+    }
+  } catch {
+    // Best-effort purge: never propagate SecureStore rejection to callers.
+  }
+  return 'none';
+}
+
 export interface FieldOpsActionLock {
   isBusy(key: string): boolean;
   tryAcquire(key: string): boolean;

@@ -27,6 +27,7 @@ import {
   createCashAdvanceOnServer,
   createFieldOpsActionLock,
   createFieldOpsIdempotencyRegistry,
+  defaultMaterialSyncStockForReturnKind,
   formatMoneyInputPrefill,
   formatQuantityCompact,
   issueProjectMaterialOnServer,
@@ -38,6 +39,7 @@ import {
   parseDecimalToScaledBigInt,
   proposeFinanceCashAdvanceOnServer,
   proposeFinanceCashAdvanceSettlementOnServer,
+  purgeFieldOpsCacheOnError,
   recordCashAdvanceReturnOnServer,
   requestWorkOrderRevisionOnServer,
   returnProjectMaterialOnServer,
@@ -824,6 +826,64 @@ describe('Encrypted Keychain-chunked Field Ops Cache & Session Wipe (#11749)', (
     });
     expect(merged.cashAdvances).toHaveLength(1);
     expect(merged.cashAdvancesSummary.totalAdvancedAmount).toBe('5000000.0000');
+  });
+
+  it('purges cached project on forbidden/not-found, clears scope on auth/module-disabled, and swallows rejecting store errors', async () => {
+    const store = memoryStore();
+    const cache = createTeamworkFieldOpsCache(store);
+    const scope = { serverUrl: SERVER, orgId: ORG_A_ID, userId: USER_1_ID };
+
+    await cache.saveProject({ ...scope, orgSlug: 'org-a' }, makeProjectSnapshot(PROJECT_1_ID));
+    expect(await cache.loadProject(scope, PROJECT_1_ID)).not.toBeNull();
+
+    // Forbidden removes project snapshot from Keychain
+    expect(
+      await purgeFieldOpsCacheOnError({
+        kind: 'forbidden',
+        cache,
+        scope,
+        projectId: PROJECT_1_ID,
+      }),
+    ).toBe('project');
+    expect(await cache.loadProject(scope, PROJECT_1_ID)).toBeNull();
+
+    // Auth error clears full scope
+    await cache.saveProject({ ...scope, orgSlug: 'org-a' }, makeProjectSnapshot(PROJECT_1_ID));
+    expect(
+      await purgeFieldOpsCacheOnError({
+        kind: 'auth',
+        cache,
+        scope,
+        projectId: PROJECT_1_ID,
+      }),
+    ).toBe('scope');
+    expect(await cache.load(scope)).toBeNull();
+
+    // Rejecting Keychain store never throws out of purgeFieldOpsCacheOnError
+    const rejectingCache = {
+      removeProject: vi.fn(async () => {
+        throw new Error('Keychain locked');
+      }),
+      clearScope: vi.fn(async () => {
+        throw new Error('Keychain locked');
+      }),
+    };
+    await expect(
+      purgeFieldOpsCacheOnError({
+        kind: 'forbidden',
+        cache: rejectingCache,
+        scope,
+        projectId: PROJECT_1_ID,
+      }),
+    ).resolves.toBe('none');
+  });
+
+  it('defaults material void stock reversal to false while keeping returns synced for direct-stock managers', () => {
+    expect(defaultMaterialSyncStockForReturnKind('partial_return', 'finance_stock', true)).toBe(true);
+    expect(defaultMaterialSyncStockForReturnKind('full_return', 'finance_stock', true)).toBe(true);
+    expect(defaultMaterialSyncStockForReturnKind('void', 'finance_stock', true)).toBe(false);
+    expect(defaultMaterialSyncStockForReturnKind('partial_return', 'finance_stock', false)).toBe(false);
+    expect(defaultMaterialSyncStockForReturnKind('partial_return', 'manual', true)).toBe(false);
   });
 });
 

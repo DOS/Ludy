@@ -71,6 +71,7 @@ import {
   createCashAdvanceOnServer,
   createFieldOpsActionLock,
   createFieldOpsIdempotencyRegistry,
+  defaultMaterialSyncStockForReturnKind,
   formatMoneyInputPrefill,
   formatQuantityCompact,
   issueProjectMaterialOnServer,
@@ -84,6 +85,7 @@ import {
   multiplyQtyByUnitCost,
   proposeFinanceCashAdvanceOnServer,
   proposeFinanceCashAdvanceSettlementOnServer,
+  purgeFieldOpsCacheOnError,
   recordCashAdvanceReturnOnServer,
   requestWorkOrderRevisionOnServer,
   returnProjectMaterialOnServer,
@@ -296,7 +298,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
   const idempotencyRef = useRef(createFieldOpsIdempotencyRegistry(crypto));
   const loadSeqRef = useRef(0);
   const woDetailSeqRef = useRef(0);
-  const woAuditSeqRef = useRef(0);
+  const woAuditSeqByIdRef = useRef<Map<string, number>>(new Map());
   const catalogSeqRef = useRef(0);
   const mountedRef = useRef(true);
   const prevRefreshTokenRef = useRef(refreshToken);
@@ -353,76 +355,98 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       setNeedsMfa(false);
       setPartialWarning(false);
 
-      // 1. Hydrate scoped read-only cache first for immediate offline resilience.
+      // 1. Hydrate scoped read-only cache first (best-effort so Keychain errors never block live fetches).
       let cachedProj: CachedProjectFieldOpsSnapshot | null = null;
-      if (userId) {
-        if (orgId) {
-          cachedProj = await cache.loadProject({ serverUrl, orgId, userId }, targetProjectId);
-        } else {
-          const allCached = await cache.loadByVerifiedSlug(serverUrl, orgSlug, userId);
-          cachedProj = allCached?.projects.find((p) => p.projectId === targetProjectId) ?? null;
+      try {
+        if (userId) {
+          try {
+            if (orgId) {
+              cachedProj = await cache.loadProject({ serverUrl, orgId, userId }, targetProjectId);
+            } else {
+              const allCached = await cache.loadByVerifiedSlug(serverUrl, orgSlug, userId);
+              cachedProj = allCached?.projects.find((p) => p.projectId === targetProjectId) ?? null;
+            }
+          } catch {
+            cachedProj = null;
+          }
+          if (canStillApply(targetProjectId) && loadSeqRef.current === seq && cachedProj) {
+            setSnapshot((prev) => prev ?? cachedProj);
+          }
         }
-        if (canStillApply(targetProjectId) && loadSeqRef.current === seq && cachedProj) {
-          setSnapshot((prev) => prev ?? cachedProj);
-        }
-      }
 
-      if (isOfflineRef.current) {
+        if (isOfflineRef.current) {
+          return;
+        }
+
+        // 2. Fetch live server data (zero AI auto-spend; auditSubmission is never invoked here).
+        const startEpoch = cache.epoch();
+        const res = await loadProjectFieldOpsFromServer({
+          client,
+          projectId: targetProjectId,
+          projectName,
+          savedAt: Date.now(),
+          onKernelError: dispatchKernelError,
+        });
+
+        if (!canStillApply(targetProjectId) || loadSeqRef.current !== seq) return;
+
+        if (!res.ok) {
+          const cacheScope = orgId && userId ? { serverUrl, orgId, userId } : null;
+          if (
+            res.kind === 'forbidden' ||
+            res.kind === 'not-found' ||
+            res.kind === 'auth' ||
+            res.kind === 'module-disabled'
+          ) {
+            setSnapshot(null);
+            await purgeFieldOpsCacheOnError({
+              kind: res.kind,
+              cache,
+              scope: cacheScope,
+              projectId: targetProjectId,
+            });
+          }
+          if (res.kind === 'mfa') {
+            setNeedsMfa(true);
+            setErrorText(t('teamwork.error.mfa'));
+          } else if (res.kind === 'auth') {
+            setErrorText(t('teamwork.error.auth'));
+          } else if (res.kind === 'forbidden') {
+            setErrorText(t('teamwork.error.forbidden'));
+          } else if (res.kind === 'not-found') {
+            setErrorText(t('teamwork.projects.notFound'));
+          } else if (res.kind === 'module-disabled') {
+            setErrorText(t('teamwork.projects.moduleOff'));
+          } else if (res.kind !== 'offline') {
+            setErrorText(t('teamwork.fieldOps.errorGeneric'));
+          }
+          return;
+        }
+
+        const baseline = snapshotRef.current ?? cachedProj;
+        const mergedSnapshot = res.partial
+          ? mergePartialFieldOpsSnapshot(baseline, res.value, res.sectionErrors)
+          : res.value;
+        setSnapshot(mergedSnapshot);
+        setPartialWarning(res.partial);
+
+        // Never overwrite the encrypted Keychain snapshot with partial/failed empty sections; best-effort write.
+        if (!res.partial && orgId && userId) {
+          try {
+            await cache.saveProject(
+              { serverUrl, orgId, orgSlug, userId },
+              mergedSnapshot,
+              { expectedEpoch: startEpoch },
+            );
+          } catch {
+            // Best-effort cache write: live server data is already on screen.
+          }
+        }
+      } finally {
         if (canStillApply(targetProjectId) && loadSeqRef.current === seq) {
           setLoading(false);
           setRefreshing(false);
         }
-        return;
-      }
-
-      // 2. Fetch live server data (zero AI auto-spend; auditSubmission is never invoked here).
-      const startEpoch = cache.epoch();
-      const res = await loadProjectFieldOpsFromServer({
-        client,
-        projectId: targetProjectId,
-        projectName,
-        savedAt: Date.now(),
-        onKernelError: dispatchKernelError,
-      });
-
-      if (!canStillApply(targetProjectId) || loadSeqRef.current !== seq) return;
-
-      if (!res.ok) {
-        if (res.kind === 'mfa') {
-          setNeedsMfa(true);
-          setErrorText(t('teamwork.error.mfa'));
-        } else if (res.kind === 'auth') {
-          setErrorText(t('teamwork.error.auth'));
-        } else if (res.kind === 'forbidden') {
-          setErrorText(t('teamwork.error.forbidden'));
-        } else if (res.kind === 'module-disabled') {
-          setErrorText(t('teamwork.projects.moduleOff'));
-        } else if (res.kind !== 'offline') {
-          setErrorText(t('teamwork.fieldOps.errorGeneric'));
-        }
-        setLoading(false);
-        setRefreshing(false);
-        return;
-      }
-
-      const baseline = snapshotRef.current ?? cachedProj;
-      const mergedSnapshot = res.partial
-        ? mergePartialFieldOpsSnapshot(baseline, res.value, res.sectionErrors)
-        : res.value;
-      setSnapshot(mergedSnapshot);
-      setPartialWarning(res.partial);
-
-      // Never overwrite the encrypted Keychain snapshot with partial/failed empty sections.
-      if (!res.partial && orgId && userId) {
-        await cache.saveProject(
-          { serverUrl, orgId, orgSlug, userId },
-          mergedSnapshot,
-          { expectedEpoch: startEpoch },
-        );
-      }
-      if (canStillApply(targetProjectId) && loadSeqRef.current === seq) {
-        setLoading(false);
-        setRefreshing(false);
       }
     },
     [
@@ -442,7 +466,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
   // Scope/project change effect: reset all project-bound state, drafts, and sequence fences cleanly.
   useEffect(() => {
     woDetailSeqRef.current += 1;
-    woAuditSeqRef.current += 1;
+    woAuditSeqByIdRef.current.clear();
     catalogSeqRef.current += 1;
     idempotencyRef.current.clearAll();
     setSnapshot(null);
@@ -613,7 +637,8 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       return;
     }
     const targetProjectId = projectId;
-    const seq = (woAuditSeqRef.current += 1);
+    const nextSeq = (woAuditSeqByIdRef.current.get(wo.id) ?? 0) + 1;
+    woAuditSeqByIdRef.current.set(wo.id, nextSeq);
     const actionKey = `wo:audit:${wo.id}`;
     await withSingleFlight(actionKey, async () => {
       const res = await auditWorkOrderSubmissionOnServer({
@@ -624,7 +649,12 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
         isOffline: isOfflineOrReadOnly,
         onKernelError: dispatchKernelError,
       });
-      if (!canStillApply(targetProjectId) || woAuditSeqRef.current !== seq) return;
+      if (
+        !canStillApply(targetProjectId) ||
+        woAuditSeqByIdRef.current.get(wo.id) !== nextSeq
+      ) {
+        return;
+      }
       if (!res.ok) {
         handleActionFailure(res);
         return;
@@ -1016,7 +1046,11 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
   }
 
   const loadFinanceCatalog = useCallback(
-    async (searchText?: string, warehouseId?: string | null) => {
+    async (
+      searchText?: string,
+      warehouseId?: string | null,
+      options?: { autoSelectDefault?: boolean },
+    ) => {
       if (isOfflineRef.current) return;
       const targetProjectId = projectId;
       const seq = (catalogSeqRef.current += 1);
@@ -1030,16 +1064,32 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
         onKernelError: dispatchKernelError,
       });
       if (!canStillApply(targetProjectId) || catalogSeqRef.current !== seq) return;
-      setCatalogLoading(false);
       if (res.ok) {
+        const defaultWh = res.value.warehouses.find((w) => w.isDefault && w.id)?.id ?? null;
+        if (warehouseId == null && defaultWh && options?.autoSelectDefault !== false) {
+          setSelectedWarehouseId(defaultWh);
+          const scopedRes = await loadMaterialFinanceCatalogFromServer({
+            client,
+            projectId: targetProjectId,
+            search: searchText,
+            warehouseId: defaultWh,
+            isOffline: isOfflineRef.current,
+            onKernelError: dispatchKernelError,
+          });
+          if (!canStillApply(targetProjectId) || catalogSeqRef.current !== seq) return;
+          setCatalogLoading(false);
+          const finalCatalog = scopedRes.ok ? scopedRes.value : res.value;
+          setCatalog(finalCatalog);
+          const visibleIds = new Set(finalCatalog.items.map((item) => item.id));
+          setSelectedStockItemId((cur) => (cur && visibleIds.has(cur) ? cur : null));
+          return;
+        }
+        setCatalogLoading(false);
         setCatalog(res.value);
         const visibleIds = new Set(res.value.items.map((item) => item.id));
         setSelectedStockItemId((cur) => (cur && visibleIds.has(cur) ? cur : null));
-        if (warehouseId === undefined) {
-          const defaultWh = res.value.warehouses.find((w) => w.isDefault && w.id)?.id ?? null;
-          setSelectedWarehouseId((cur) => cur ?? defaultWh);
-        }
       } else {
+        setCatalogLoading(false);
         setCatalog(null);
         setSelectedStockItemId(null);
       }
@@ -1239,7 +1289,8 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
           workOrders.map((wo) => {
             const isExpanded = expandedWoId === wo.id;
             const detail = woDetailById[wo.id] ?? null;
-            const audit = woAuditById[wo.id] ?? null;
+            const rawAudit = woAuditById[wo.id] ?? null;
+            const audit = rawAudit && rawAudit.roundNo === wo.latestRoundNo ? rawAudit : null;
             const auditBusy = busyKeys.has(`wo:audit:${wo.id}`);
             const acceptBusy = busyKeys.has(`wo:accept:${wo.id}`);
             const reviseBusy = busyKeys.has(`wo:revise:${wo.id}`);
@@ -2702,7 +2753,13 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                           setMatReturnDate(todayIso);
                           setMatReturnQty(formatQuantityCompact(mat.netQuantity));
                           setMatReturnNote('');
-                          setMatSyncStock(mat.sourceKind === 'finance_stock' && canDirectStockWrite);
+                          setMatSyncStock(
+                            defaultMaterialSyncStockForReturnKind(
+                              'partial_return',
+                              mat.sourceKind,
+                              canDirectStockWrite,
+                            ),
+                          );
                         }
                       }}
                     />
@@ -2726,20 +2783,47 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                         label={t('teamwork.fieldOps.mat.returnKind.partial')}
                         selected={matReturnKind === 'partial_return'}
                         disabled={isOfflineOrReadOnly || returnBusy}
-                        onPress={() => setMatReturnKind('partial_return')}
+                        onPress={() => {
+                          setMatReturnKind('partial_return');
+                          setMatSyncStock(
+                            defaultMaterialSyncStockForReturnKind(
+                              'partial_return',
+                              mat.sourceKind,
+                              canDirectStockWrite,
+                            ),
+                          );
+                        }}
                       />
                       <ChoiceChip
                         label={t('teamwork.fieldOps.mat.returnKind.full')}
                         selected={matReturnKind === 'full_return'}
                         disabled={isOfflineOrReadOnly || returnBusy}
-                        onPress={() => setMatReturnKind('full_return')}
+                        onPress={() => {
+                          setMatReturnKind('full_return');
+                          setMatSyncStock(
+                            defaultMaterialSyncStockForReturnKind(
+                              'full_return',
+                              mat.sourceKind,
+                              canDirectStockWrite,
+                            ),
+                          );
+                        }}
                       />
                       {canVoid ? (
                         <ChoiceChip
                           label={t('teamwork.fieldOps.mat.returnKind.void')}
                           selected={matReturnKind === 'void'}
                           disabled={isOfflineOrReadOnly || returnBusy}
-                          onPress={() => setMatReturnKind('void')}
+                          onPress={() => {
+                            setMatReturnKind('void');
+                            setMatSyncStock(
+                              defaultMaterialSyncStockForReturnKind(
+                                'void',
+                                mat.sourceKind,
+                                canDirectStockWrite,
+                              ),
+                            );
+                          }}
                         />
                       ) : null}
                     </View>
@@ -2810,12 +2894,25 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                     />
 
                     {mat.sourceKind === 'finance_stock' && canDirectStockWrite ? (
-                      <CheckboxRow
-                        label={t('teamwork.fieldOps.mat.syncStockLabel')}
-                        checked={matSyncStock}
-                        disabled={isOfflineOrReadOnly || returnBusy}
-                        onToggle={() => setMatSyncStock((prev) => !prev)}
-                      />
+                      <View style={{ gap: 6 }}>
+                        <CheckboxRow
+                          label={
+                            matReturnKind === 'void'
+                              ? t('teamwork.fieldOps.mat.voidReverseStockLabel')
+                              : t('teamwork.fieldOps.mat.syncStockLabel')
+                          }
+                          checked={matSyncStock}
+                          disabled={isOfflineOrReadOnly || returnBusy}
+                          onToggle={() => setMatSyncStock((prev) => !prev)}
+                        />
+                        {matReturnKind === 'void' && matSyncStock ? (
+                          <Banner tone="warn">
+                            <Body tone="warning">
+                              {t('teamwork.fieldOps.mat.voidReverseStockWarning')}
+                            </Body>
+                          </Banner>
+                        ) : null}
+                      </View>
                     ) : null}
 
                     <DangerButton
@@ -2911,6 +3008,18 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
               label={verifyingMfa ? t('stepUp.verifying') : t('stepUp.verifyButton')}
               busy={verifyingMfa}
               onPress={onVerifyMfa}
+            />
+          ) : null}
+        </Banner>
+      ) : null}
+
+      {errorText && snapshot && !needsMfa ? (
+        <Banner tone="danger">
+          <Body tone="danger">{errorText}</Body>
+          {!isOfflineOrReadOnly ? (
+            <SecondaryButton
+              label={t('teamwork.refresh')}
+              onPress={() => void loadData({ isRefresh: true })}
             />
           ) : null}
         </Banner>
