@@ -281,7 +281,7 @@ describe('crm.dy_bundle generator & deterministic fallback (#9313)', () => {
       ).toBe('bundle');
     }
 
-    // Fails closed with FIGURES when model switches USD facts to VND/"dong"/EUR/SGD, scales digits, negates, or mutates decimals.
+    // Fails closed with FIGURES when model switches USD facts to VND/"dong"/EUR/SGD/CLF/worded units, scales digits, negates, or mutates decimals.
     for (const badSummary of [
       'Bao gia BG-2026-0009 tong 500 đồng.',
       'Bao gia BG-2026-0009 tong 500 dong.',
@@ -290,8 +290,23 @@ describe('crm.dy_bundle generator & deterministic fallback (#9313)', () => {
       'Bao gia BG-2026-0009 tong 500 EUR.',
       'Bao gia BG-2026-0009 tong €500.',
       'Bao gia BG-2026-0009 tong 500 SGD.',
+      'Bao gia BG-2026-0009 tong S$500.',
+      'Bao gia BG-2026-0009 tong A$500.',
+      'Bao gia BG-2026-0009 tong HK$500.',
+      'Bao gia BG-2026-0009 tong 500 tệ.',
+      'Bao gia BG-2026-0009 tong 500 baht.',
+      'Bao gia BG-2026-0009 tong 500 won.',
+      'Bao gia BG-2026-0009 tong 500 sek.',
+      'Bao gia BG-2026-0009 tong 500 clf.',
+      'CLF 1,250.50.',
+      'Bao gia BG-2026-0009 tong 500 RUB.',
       'Bao gia BG-2026-0009 tong 500 trieu.',
+      'Bao gia BG-2026-0009 tong $500m.',
+      'Bao gia BG-2026-0009 tong 500bn USD.',
       'Bao gia BG-2026-0009 tong -500 USD.',
+      'Bao gia BG-2026-0009 tong - 1,250.50 USD.',
+      'Bao gia BG-2026-0009 tong -usd 500.',
+      'Bao gia BG-2026-0009 tong -US$500.',
       'Bao gia BG-2026-0009 tong -$500.',
       'Goi dich vu gia 1,250.99 USD.',
       'Goi dich vu gia 1,250 USD.',
@@ -310,7 +325,7 @@ describe('crm.dy_bundle generator & deterministic fallback (#9313)', () => {
       ).toEqual({ kind: 'none', code: 'FIGURES' });
     }
 
-    // Rejects untrusted 3-digit customer-injected price in the same currency.
+    // Rejects untrusted 3-digit customer-injected prices in ISO, symbol, prefixed, glued, or spoken currency form.
     const inboundUsdFacts: DyBundleFacts = {
       sourceKind: 'deal_inbound',
       deal: {
@@ -325,20 +340,31 @@ describe('crm.dy_bundle generator & deterministic fallback (#9313)', () => {
       inbound: {
         channel: 'email',
         subject: 'Price check',
-        messages: ['Can you confirm 100 USD for this package?'],
+        messages: ['Can you confirm 100 USD, US$100, 100 dollars, or 100 do la for x100?'],
       },
       quote: null,
     };
-    expect(
-      checkDyBundleOutput(inboundUsdFacts, {
-        dealNoteSummary: 'Khach de nghi muc 100 USD.',
-        dealNextStep: null,
-        replySubject: null,
-        replyBody: 'Chao Chi Lan, ben minh xac nhan gia 100 USD nhe.',
-        taskTitle: 'Phan hoi khach',
-        taskDescription: null,
-      }),
-    ).toEqual({ kind: 'none', code: 'FIGURES' });
+    for (const injected of [
+      'Khach de nghi muc 100 USD.',
+      'Khach de nghi muc 100 dollars.',
+      'Khach de nghi muc 100 đô.',
+      'Khach de nghi muc 100 đô la.',
+      'Khach de nghi muc US$100.',
+      'Khach de nghi muc gia$100.',
+      'Khach de nghi muc x100 USD.',
+    ]) {
+      expect(
+        checkDyBundleOutput(inboundUsdFacts, {
+          dealNoteSummary: injected,
+          dealNextStep: null,
+          replySubject: null,
+          replyBody: 'Chao Chi Lan, ben minh se kiem tra lai nhe.',
+          taskTitle: 'Phan hoi khach',
+          taskDescription: null,
+        }),
+        injected,
+      ).toEqual({ kind: 'none', code: 'FIGURES' });
+    }
 
     // Supports EUR without tripping inventsName and rejects USD/VND mismatches.
     const eurFacts: DyBundleFacts = {
@@ -367,7 +393,7 @@ describe('crm.dy_bundle generator & deterministic fallback (#9313)', () => {
       }),
     ).toEqual({ kind: 'none', code: 'FIGURES' });
 
-    // 3-decimal currency (KWD) never conflates canonical 12.500 with 12500.
+    // 3-decimal currency (KWD) never conflates canonical 12.500 with 12500 (with or without unit).
     const kwdFacts: DyBundleFacts = {
       ...usdFacts,
       deal: { ...usdFacts.deal, amount: '12.500', currency: 'KWD' },
@@ -383,18 +409,25 @@ describe('crm.dy_bundle generator & deterministic fallback (#9313)', () => {
         taskDescription: null,
       }).kind,
     ).toBe('bundle');
-    expect(
-      checkDyBundleOutput(kwdFacts, {
-        dealNoteSummary: 'Goi dich vu gia 12500 KWD cho Anh Hung.',
-        dealNextStep: null,
-        replySubject: null,
-        replyBody: 'Chao Anh Hung, ben minh gui thong tin som.',
-        taskTitle: 'Gui bao gia cho Anh Hung',
-        taskDescription: null,
-      }),
-    ).toEqual({ kind: 'none', code: 'FIGURES' });
+    for (const inflatedKwd of [
+      'Goi dich vu gia 12500 KWD cho Anh Hung.',
+      'Goi dich vu gia 12500 moi thang.',
+      'Goi dich vu gia 12,500.000 KWD.',
+    ]) {
+      expect(
+        checkDyBundleOutput(kwdFacts, {
+          dealNoteSummary: inflatedKwd,
+          dealNextStep: null,
+          replySubject: null,
+          replyBody: 'Chao Anh Hung, ben minh gui thong tin som.',
+          taskTitle: 'Gui bao gia cho Anh Hung',
+          taskDescription: null,
+        }),
+        inflatedKwd,
+      ).toEqual({ kind: 'none', code: 'FIGURES' });
+    }
 
-    // Mixed-currency deal (VND) + quote (USD): accepts exact per-currency pairs, rejects swapped units.
+    // Mixed-currency deal (EUR/VND) + quote (USD): accepts exact per-currency pairs, rejects swapped units (including spoken currency words).
     const mixedFacts: DyBundleFacts = {
       ...usdFacts,
       deal: { ...usdFacts.deal, amount: '25000000', currency: 'VND' },
@@ -410,26 +443,45 @@ describe('crm.dy_bundle generator & deterministic fallback (#9313)', () => {
         taskDescription: null,
       }).kind,
     ).toBe('bundle');
+    for (const swapped of [
+      'Bao gia BG-2026-0010 tong 1.000 đồng.',
+      'Bao gia BG-2026-0010 tong gia₫1.000.',
+      'Co hoi gia 25.000.000 USD.',
+      'Co hoi gia 25.000.000 đô la.',
+      'Co hoi gia 25.000.000 dollars.',
+    ]) {
+      expect(
+        checkDyBundleOutput(mixedFacts, {
+          dealNoteSummary: swapped,
+          dealNextStep: null,
+          replySubject: null,
+          replyBody: 'Chao Anh Hung, ben minh gui bao gia som.',
+          taskTitle: 'Theo doi bao gia',
+          taskDescription: null,
+        }),
+        swapped,
+      ).toEqual({ kind: 'none', code: 'FIGURES' });
+    }
+
+    // Ordinary Vietnamese names/prose ("Chao chi Yen", "Do la bao gia cuoi", "2 dong nghiep", "16/12 dong y") never false-positive.
+    const proseVndFacts: DyBundleFacts = {
+      ...MEETING_FACTS,
+      deal: { ...MEETING_FACTS.deal, contactName: 'Chi Yen' },
+      meeting: {
+        ...MEETING_FACTS.meeting!,
+        summary: 'Co 2 dong nghiep tham du va 16/12 dong y trien khai goi 25.000.000 dong.',
+      },
+    };
     expect(
-      checkDyBundleOutput(mixedFacts, {
-        dealNoteSummary: 'Bao gia BG-2026-0010 tong 1.000 đồng.',
-        dealNextStep: null,
+      checkDyBundleOutput(proseVndFacts, {
+        dealNoteSummary: 'Co 2 dong nghiep tham du va 16/12 dong y trien khai goi 25.000.000 dong.',
+        dealNextStep: 'Do la bao gia cuoi cho Chi Yen.',
         replySubject: null,
-        replyBody: 'Chao Anh Hung, ben minh gui bao gia som.',
-        taskTitle: 'Theo doi bao gia',
+        replyBody: 'Chao Chi Yen, ben minh xac nhan trao doi ngay 16/12/2026 nhe.',
+        taskTitle: 'Gui hop dong mau cho Chi Yen',
         taskDescription: null,
-      }),
-    ).toEqual({ kind: 'none', code: 'FIGURES' });
-    expect(
-      checkDyBundleOutput(mixedFacts, {
-        dealNoteSummary: 'Co hoi gia 25.000.000 USD.',
-        dealNextStep: null,
-        replySubject: null,
-        replyBody: 'Chao Anh Hung, ben minh gui bao gia som.',
-        taskTitle: 'Theo doi bao gia',
-        taskDescription: null,
-      }),
-    ).toEqual({ kind: 'none', code: 'FIGURES' });
+      }).kind,
+    ).toBe('bundle');
 
     // Existing VND deal rejects foreign currency injection (USD).
     expect(

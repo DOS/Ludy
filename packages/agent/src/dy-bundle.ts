@@ -255,10 +255,8 @@ const cleanLine = (value: unknown): string => cleanText(value).replace(/\n+/g, '
 const CAPITAL_OK = new Set(['VAT', 'Zalo', 'Ludy', 'Dy', 'CRM', 'Email', 'OK']);
 const DECIMAL_OR_GROUPED_RE =
   /(?<![\d.,])(?:\d{1,3}(?:,\d{3})+\.\d+|\d{1,3}(?:\.\d{3})+,\d+|\d{1,3}(?:[.,]\d{3})+|\d+[.,]\d+)(?!\d|[.,]\d)/gu;
+const PLAIN_LARGE_INT_RE = /(?<![\d.,])\d{4,}(?!\d|[.,]\d)/gu;
 const DATE_RE = /(?<![\d./-])(?:\d{4}-\d{2}-\d{2}|\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|\d{1,2}\/\d{1,2})(?!\d|[/.-]\d)/gu;
-const DIGIT_SCALE_RE =
-  /(?<=\d)\s*(?:triệu|trieu|nghìn|nghin|ngàn|ngan|tỷ|tỉ|ty|tr|k|hundred|thousand|million|billion)(?![\p{L}])/iu;
-const NEGATIVE_CURRENCY_SIGN_RE = /(?<![\p{L}\p{N}])[-\u2013\u2212\uFF0D\uFE63]\s*(?:\p{Sc}|[A-Z]{3})\s*\d/u;
 
 const CURRENCY_SYMBOL_TO_CODE: Readonly<Record<string, string>> = Object.freeze({
   $: 'USD',
@@ -286,6 +284,27 @@ const CODE_TO_CURRENCY_SYMBOL: Readonly<Record<string, string>> = Object.freeze(
   RUB: '₽',
 });
 
+const REGIONAL_SYMBOL_PREFIX_TO_CODE: Readonly<Record<string, string>> = Object.freeze({
+  'S$': 'SGD',
+  'SG$': 'SGD',
+  'A$': 'AUD',
+  'AU$': 'AUD',
+  'C$': 'CAD',
+  'CA$': 'CAD',
+  'HK$': 'HKD',
+  'NZ$': 'NZD',
+  'NT$': 'TWD',
+  'TW$': 'TWD',
+  'MX$': 'MXN',
+  'R$': 'BRL',
+  'BR$': 'BRL',
+  'US$': 'USD',
+  'CN¥': 'CNY',
+  'JP¥': 'JPY',
+});
+const REGIONAL_SYMBOL_PREFIX_RE =
+  /(?<![\p{L}])(?:(SG|S|AU|A|CA|C|HK|NZ|NT|TW|MX|BR|R|US)\s*(\$)|(CN|JP)\s*(¥))/giu;
+
 const CORE_ISO_CURRENCIES = ['VND', 'USD', 'EUR', 'GBP', 'JPY'] as const;
 const EXTRA_ISO_CURRENCIES = [
   'SGD',
@@ -293,6 +312,7 @@ const EXTRA_ISO_CURRENCIES = [
   'CAD',
   'CHF',
   'CNY',
+  'RMB',
   'HKD',
   'KRW',
   'THB',
@@ -306,26 +326,112 @@ const EXTRA_ISO_CURRENCIES = [
   'BHD',
   'OMR',
   'JOD',
+  'IQD',
+  'LYD',
+  'TND',
   'AED',
   'SAR',
+  'QAR',
+  'CLF',
+  'CLP',
+  'RUB',
+  'BRL',
+  'MXN',
+  'SEK',
+  'NOK',
+  'DKK',
+  'PLN',
+  'ZAR',
+  'CZK',
+  'HUF',
+  'ILS',
+  'PKR',
+  'NGN',
+  'ARS',
+  'COP',
+  'UAH',
+  'EGP',
+  'PYG',
+  'RWF',
+  'UGX',
+  'VUV',
+  'XAF',
+  'XOF',
+  'XPF',
+  'BDT',
+  'LKR',
+  'MMK',
+  'KHR',
+  'LAK',
+  'BND',
+  'NPR',
+  'KZT',
+  'RON',
+  'BGN',
+  'ISK',
+  'HRK',
+  'RSD',
+  'UYU',
+  'VES',
+  'GHS',
+  'KES',
+  'TZS',
+  'DZD',
 ] as const;
 const EXTRA_ISO_CURRENCY_ALT = EXTRA_ISO_CURRENCIES.join('|');
+const ALL_KNOWN_ISO_ALT = [...CORE_ISO_CURRENCIES, ...EXTRA_ISO_CURRENCIES].join('|');
 const EXTRA_ISO_SUFFIX_RE = new RegExp(
-  `(?<![A-Za-z0-9])(?:${AGENT_NUMBER_TOKEN_SOURCE})\\s*(${EXTRA_ISO_CURRENCY_ALT})(?![\\p{L}])`,
+  `(?<![\\d.,])(?:${AGENT_NUMBER_TOKEN_SOURCE})\\s*(${EXTRA_ISO_CURRENCY_ALT})(?![\\p{L}])`,
   'giu',
 );
 const EXTRA_ISO_PREFIX_RE = new RegExp(
-  `(?<!\\d[\\t ]*)(?<![\\p{L}\\p{N}])(${EXTRA_ISO_CURRENCY_ALT})\\s*(?:${AGENT_NUMBER_TOKEN_SOURCE})(?!\\d|[.,]\\d)`,
+  `(?<![\\p{L}\\p{N}])(${EXTRA_ISO_CURRENCY_ALT})\\s*(?:${AGENT_NUMBER_TOKEN_SOURCE})(?!\\d|[.,]\\d)`,
   'giu',
 );
-const VND_UNIT_AFTER_DIGIT_RE =
-  /(?<=\d)\s*(?:(?:triệu|trieu|nghìn|nghin|ngàn|ngan|tỷ|tỉ|ty|tr|k)\s*)?(?:đồng|dong|đ)(?![\p{L}])/iu;
+// Uppercase-only check for TRY (Turkish Lira) so lowercase English "try 2" is never misclassified.
+const UPPERCASE_TRY_ADJACENT_RE = new RegExp(
+  `(?:(?<![\\d.,])(?:${AGENT_NUMBER_TOKEN_SOURCE})\\s*TRY(?![A-Za-z])|(?<![A-Za-z0-9])TRY\\s*(?:${AGENT_NUMBER_TOKEN_SOURCE})(?!\\d|[.,]\\d))`,
+  'u',
+);
+
+const VND_NON_CURRENCY_FOLLOW_VI =
+  '(?:ý|y|nghiệp|nghiep|thời|thoi|bộ|bo|hành|hanh|tình|tinh|thuận|thuan|lòng|long|hương|huong|minh|cảm|cam)';
+const VND_UNIT_WORD_SOURCE = `(?:vnđ|vnd|đồng(?!\\s+${VND_NON_CURRENCY_FOLLOW_VI}(?![\\p{L}]))|dong(?!\\s+${VND_NON_CURRENCY_FOLLOW_VI}(?![\\p{L}]))|đ)`;
+const VND_UNIT_AFTER_DIGIT_RE = new RegExp(
+  `(?<=\\d)\\s*(?:(?:triệu|trieu|nghìn|nghin|ngàn|ngan|tỷ|tỉ|ty|tr|k)\\s*)?${VND_UNIT_WORD_SOURCE}(?![\\p{L}])`,
+  'iu',
+);
 const VND_PHRASE_RE =
   /(?<![\p{L}])(?:vnđ|vnd|đồng\s+việt\s+nam|việt\s+nam\s+đồng|viet\s+nam\s+dong|dong\s+viet\s+nam)(?![\p{L}])/iu;
-const USD_WORD_RE = /(?<![\p{L}])(?:dollars?|đô\s+la|do\s+la)(?![\p{L}])|(?<=\d)\s*đô(?![\p{L}])/iu;
-const EUR_WORD_RE = /(?<![\p{L}])euros?(?![\p{L}])/iu;
-const GBP_WORD_RE = /(?<![\p{L}])pounds?(?![\p{L}])/iu;
-const JPY_WORD_RE = /(?<![\p{L}])yen(?![\p{L}])|(?<=\d)\s*yên(?![\p{L}])/iu;
+
+const CURRENCY_WORD_SUFFIX_BY_CODE: Readonly<Record<string, string>> = Object.freeze({
+  USD: '(?:dollars?|đô\\s+la|do\\s+la|đô)',
+  EUR: 'euros?',
+  GBP: 'pounds?',
+  JPY: '(?:yen|yên)',
+  CNY: '(?:nhân\\s+dân\\s+tệ|nhan\\s+dan\\s+te|yuan|tệ)',
+  THB: 'baht',
+  KRW: 'won',
+  RUB: '(?:rúp|rubles?)',
+  SGD: '(?:đô\\s+sing|do\\s+sing)',
+});
+
+const STANDALONE_CURRENCY_WORD_BY_CODE: Readonly<Record<string, RegExp>> = Object.freeze({
+  USD: /(?<![\p{L}])(?:dollars?|đô\s+la)(?![\p{L}])/iu,
+  EUR: /(?<![\p{L}])euros?(?![\p{L}])/iu,
+  GBP: /(?<![\p{L}])pounds?(?![\p{L}])/iu,
+  CNY: /(?<![\p{L}])(?:nhân\s+dân\s+tệ|yuan)(?![\p{L}])/iu,
+  SGD: /(?<![\p{L}])đô\s+sing(?![\p{L}])/iu,
+});
+
+const DIGIT_SCALE_RE = new RegExp(
+  `(?<=\\d)\\s*(?:triệu|trieu|nghìn|nghin|ngàn|ngan|tỷ|tỉ|ty|tr|k|mn|bn|mio|bio|hundred|thousand|million|billion)(?![\\p{L}])|(?:\\p{Sc}\\s*(?:${AGENT_NUMBER_TOKEN_SOURCE})\\s*[mb](?![\\p{L}]))|(?:\\d\\s*[mb]\\s*(?:\\p{Sc}|(?:${ALL_KNOWN_ISO_ALT})(?![\\p{L}])))`,
+  'iu',
+);
+const NEGATIVE_CURRENCY_SIGN_RE = new RegExp(
+  `(?<![\\p{L}\\p{N}])[-\\u2013\\u2212\\uFF0D\\uFE63]\\s*(?:(?:[A-Za-z]{1,2}\\s*)?\\p{Sc}|(?:${ALL_KNOWN_ISO_ALT})(?![\\p{L}]))\\s*\\d|(?<![\\p{L}\\p{N}])[-\\u2013\\u2212\\uFF0D\\uFE63]\\s+(?:${AGENT_NUMBER_TOKEN_SOURCE})\\s*(?:\\p{Sc}|(?:${ALL_KNOWN_ISO_ALT}|${VND_UNIT_WORD_SOURCE}|dollars?|đô\\s+la|do\\s+la|đô|euros?|pounds?|yen|yên)(?![\\p{L}]))`,
+  'iu',
+);
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -400,6 +506,11 @@ function allowedNumericTokensForAmount(raw: string, currency: string): string[] 
 }
 
 function hasDisallowedCurrencyForBundle(normText: string, allowedCurrencies: ReadonlySet<string>): boolean {
+  for (const m of normText.matchAll(REGIONAL_SYMBOL_PREFIX_RE)) {
+    const key = `${(m[1] ?? m[3] ?? '').toUpperCase()}${m[2] ?? m[4] ?? ''}`;
+    const code = REGIONAL_SYMBOL_PREFIX_TO_CODE[key];
+    if (code && !allowedCurrencies.has(code)) return true;
+  }
   for (const m of normText.matchAll(/\p{Sc}/gu)) {
     const code = CURRENCY_SYMBOL_TO_CODE[m[0]];
     if (!code || !allowedCurrencies.has(code)) return true;
@@ -412,18 +523,26 @@ function hasDisallowedCurrencyForBundle(normText: string, allowedCurrencies: Rea
   if (!allowedCurrencies.has('VND') && (VND_PHRASE_RE.test(normText) || VND_UNIT_AFTER_DIGIT_RE.test(normText))) {
     return true;
   }
-  if (!allowedCurrencies.has('USD') && USD_WORD_RE.test(normText)) return true;
-  if (!allowedCurrencies.has('EUR') && EUR_WORD_RE.test(normText)) return true;
-  if (!allowedCurrencies.has('GBP') && GBP_WORD_RE.test(normText)) return true;
-  if (!allowedCurrencies.has('JPY') && JPY_WORD_RE.test(normText)) return true;
-
+  for (const [code, re] of Object.entries(STANDALONE_CURRENCY_WORD_BY_CODE)) {
+    if (!allowedCurrencies.has(code) && re.test(normText)) return true;
+  }
+  for (const [code, wordSource] of Object.entries(CURRENCY_WORD_SUFFIX_BY_CODE)) {
+    if (allowedCurrencies.has(code)) continue;
+    const afterDigitRe = new RegExp(`(?<=\\d)\\s*${wordSource}(?![\\p{L}])`, 'iu');
+    if (afterDigitRe.test(normText)) return true;
+  }
   for (const m of normText.matchAll(EXTRA_ISO_SUFFIX_RE)) {
     const code = m[1]?.toUpperCase();
-    if (code && !allowedCurrencies.has(code)) return true;
+    const mapped = code === 'RMB' ? 'CNY' : code;
+    if (mapped && !allowedCurrencies.has(mapped)) return true;
   }
   for (const m of normText.matchAll(EXTRA_ISO_PREFIX_RE)) {
     const code = m[1]?.toUpperCase();
-    if (code && !allowedCurrencies.has(code)) return true;
+    const mapped = code === 'RMB' ? 'CNY' : code;
+    if (mapped && !allowedCurrencies.has(mapped)) return true;
+  }
+  if (!allowedCurrencies.has('TRY') && UPPERCASE_TRY_ADJACENT_RE.test(normText)) {
+    return true;
   }
   return false;
 }
@@ -433,30 +552,42 @@ function extractCurrencyAmountTokens(normText: string, currency: string): string
   const tokens: string[] = [];
   if (code === 'VND') {
     const suffixRe = new RegExp(
-      `(?<![A-Za-z0-9])(${AGENT_NUMBER_TOKEN_SOURCE})\\s*(?:vnđ|vnd|đồng|dong|₫|đ(?![\\p{L}]))`,
+      `(?<![\\d.,])(${AGENT_NUMBER_TOKEN_SOURCE})\\s*(?:${VND_UNIT_WORD_SOURCE}(?![\\p{L}])|₫)`,
       'giu',
     );
-    const prefixRe = new RegExp(
-      `(?<!\\d[\\t ]*)(?<![\\p{L}\\p{N}])(?:vnđ|vnd|₫)\\s*(${AGENT_NUMBER_TOKEN_SOURCE})(?!\\d|[.,]\\d)`,
+    const codePrefixRe = new RegExp(
+      `(?<![\\p{L}\\p{N}])(?:vnđ|vnd)\\s*(${AGENT_NUMBER_TOKEN_SOURCE})(?!\\d|[.,]\\d)`,
       'giu',
     );
+    const symPrefixRe = new RegExp(`₫\\s*(${AGENT_NUMBER_TOKEN_SOURCE})(?!\\d|[.,]\\d)`, 'gu');
     for (const m of normText.matchAll(suffixRe)) if (m[1]) tokens.push(m[1]);
-    for (const m of normText.matchAll(prefixRe)) if (m[1]) tokens.push(m[1]);
+    for (const m of normText.matchAll(codePrefixRe)) if (m[1]) tokens.push(m[1]);
+    for (const m of normText.matchAll(symPrefixRe)) if (m[1]) tokens.push(m[1]);
     return tokens;
   }
 
   const codeEsc = escapeRegExp(code);
   const symbol = CODE_TO_CURRENCY_SYMBOL[code];
-  const prefixUnit = symbol ? `(?:${codeEsc}|${escapeRegExp(symbol)})` : codeEsc;
-  const suffixUnit = symbol ? `(?:${codeEsc}(?![\\p{L}])|${escapeRegExp(symbol)})` : `${codeEsc}(?![\\p{L}])`;
+  const wordSuffix = CURRENCY_WORD_SUFFIX_BY_CODE[code];
+  const suffixParts = [`${codeEsc}(?![\\p{L}])`];
+  if (symbol) suffixParts.push(escapeRegExp(symbol));
+  if (wordSuffix) suffixParts.push(`${wordSuffix}(?![\\p{L}])`);
 
-  const suffixRe = new RegExp(`(?<![A-Za-z0-9])(${AGENT_NUMBER_TOKEN_SOURCE})\\s*${suffixUnit}`, 'giu');
-  const prefixRe = new RegExp(
-    `(?<!\\d[\\t ]*)(?<![\\p{L}\\p{N}])${prefixUnit}\\s*(${AGENT_NUMBER_TOKEN_SOURCE})(?!\\d|[.,]\\d)`,
+  const suffixRe = new RegExp(
+    `(?<![\\d.,])(${AGENT_NUMBER_TOKEN_SOURCE})\\s*(?:${suffixParts.join('|')})`,
+    'giu',
+  );
+  const codePrefixRe = new RegExp(
+    `(?<![\\p{L}\\p{N}])${codeEsc}\\s*(${AGENT_NUMBER_TOKEN_SOURCE})(?!\\d|[.,]\\d)`,
     'giu',
   );
   for (const m of normText.matchAll(suffixRe)) if (m[1]) tokens.push(m[1]);
-  for (const m of normText.matchAll(prefixRe)) if (m[1]) tokens.push(m[1]);
+  for (const m of normText.matchAll(codePrefixRe)) if (m[1]) tokens.push(m[1]);
+  if (symbol) {
+    // Match currency symbols even when prefixed or glued (e.g. "US$100", "gia$100", "500 $100").
+    const symPrefixRe = new RegExp(`${escapeRegExp(symbol)}\\s*(${AGENT_NUMBER_TOKEN_SOURCE})(?!\\d|[.,]\\d)`, 'gu');
+    for (const m of normText.matchAll(symPrefixRe)) if (m[1]) tokens.push(m[1]);
+  }
   return tokens;
 }
 
@@ -487,10 +618,14 @@ function trustedFigureTexts(facts: DyBundleFacts): string[] {
   const out = trustedNonMoneyTexts(facts);
   for (const { raw, currency } of verifiedAmountEntries(facts)) {
     out.push(crmFollowupAmount(raw, currency));
+    const symbol = CODE_TO_CURRENCY_SYMBOL[currency];
     if (currency !== 'VND') {
       out.push(`${formatNonVndAgentAmount(raw, currency, 'en')} ${currency}`);
-      for (const token of allowedNumericTokensForAmount(raw, currency)) {
-        out.push(`${token} ${currency}`);
+    }
+    for (const token of allowedNumericTokensForAmount(raw, currency)) {
+      out.push(`${token} ${currency}`, `${currency} ${token}`);
+      if (symbol) {
+        out.push(`${symbol}${token}`, `${symbol} ${token}`);
       }
     }
   }
@@ -569,6 +704,7 @@ export function checkDyBundleOutput(facts: DyBundleFacts, output: z.infer<typeof
   const allowedCurrencies = new Set(amountEntries.map((e) => e.currency));
   const allowedTokensByCurrency = new Map<string, Set<string>>();
   const allAllowedNumericTokens = new Set<string>();
+  const allAllowedPlainIntegers = new Set<string>();
   for (const entry of amountEntries) {
     let bucket = allowedTokensByCurrency.get(entry.currency);
     if (!bucket) {
@@ -578,11 +714,16 @@ export function checkDyBundleOutput(facts: DyBundleFacts, output: z.infer<typeof
     for (const token of allowedNumericTokensForAmount(entry.raw, entry.currency)) {
       bucket.add(token);
       allAllowedNumericTokens.add(token);
+      if (/^\d{4,}$/.test(token)) allAllowedPlainIntegers.add(token);
     }
   }
-  if (facts.quote) {
-    for (const m of facts.quote.label.normalize('NFKC').matchAll(DECIMAL_OR_GROUPED_RE)) {
+  for (const meta of nonMoneyTrusted) {
+    const metaNorm = meta.normalize('NFKC');
+    for (const m of metaNorm.matchAll(DECIMAL_OR_GROUPED_RE)) {
       allAllowedNumericTokens.add(m[0]);
+    }
+    for (const m of metaNorm.matchAll(PLAIN_LARGE_INT_RE)) {
+      allAllowedPlainIntegers.add(m[0]);
     }
   }
 
@@ -618,7 +759,8 @@ export function checkDyBundleOutput(facts: DyBundleFacts, output: z.infer<typeof
         draftFiguresOutside(t, trusted, untrusted).length > 0 ||
         hasNumberWords(rest(t)) ||
         dayKeys(t).some((k) => !days.has(k)) ||
-        [...norm.matchAll(DECIMAL_OR_GROUPED_RE)].some((m) => !allAllowedNumericTokens.has(m[0]))
+        [...norm.matchAll(DECIMAL_OR_GROUPED_RE)].some((m) => !allAllowedNumericTokens.has(m[0])) ||
+        [...normNoMeta.matchAll(PLAIN_LARGE_INT_RE)].some((m) => !allAllowedPlainIntegers.has(m[0]))
       );
     })
   ) {
