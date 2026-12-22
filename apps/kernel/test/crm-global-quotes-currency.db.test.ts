@@ -305,6 +305,53 @@ suite('crm global mode multi-currency quotes and sales orders on PostgreSQL (#11
     });
     expect(suggestEur.currency).toBe('EUR');
     expect(suggestEur.dealAmount).toBeNull();
+
+    // 10. Explicit VND deal on a USD Global org must keep VND on new quotes and default suggest_source (#11549).
+    const vndDeal = await o.exec<Deal>(o.member, 'crm.deal.create', {
+      partyId,
+      title: 'Vietnam Local Implementation',
+      amount: '5000000',
+      currency: 'VND',
+      expectedClose: '2027-12-31',
+    });
+    expect(vndDeal.currency).toBe('VND');
+
+    const vndQuote = await o.exec<Quote>(o.member, 'crm.quote.save', { dealId: vndDeal.id, lines: [] });
+    expect(vndQuote.currency).toBe('VND');
+
+    const vndSaved = await o.exec<Quote>(o.member, 'crm.quote.save', {
+      quoteId: vndQuote.id,
+      version: vndQuote.version,
+      lines: [
+        {
+          kind: 'item',
+          description: 'Local onboarding',
+          unit: 'pkg',
+          quantity: '3',
+          unitPrice: '333.5',
+          vatRate: '10%',
+        },
+      ],
+    });
+    expect(vndSaved.currency).toBe('VND');
+    expect(vndSaved.subtotal).toBe('1001');
+    expect(vndSaved.vatAmount).toBe('100');
+    expect(vndSaved.total).toBe('1101');
+
+    // Explicit input.currency still overrides deal.currency when caller chooses another currency.
+    const overrideEur = await o.exec<Quote>(o.member, 'crm.quote.save', {
+      dealId: vndDeal.id,
+      currency: 'EUR',
+      lines: [],
+    });
+    expect(overrideEur.currency).toBe('EUR');
+
+    // Default suggest_source on the explicit VND deal preserves VND currency and grounds the VND dealAmount.
+    const suggestVndDefault = await o.query<{ currency?: string; dealAmount: string | null }>(o.member, 'crm.quote.suggest_source', {
+      dealId: vndDeal.id,
+    });
+    expect(suggestVndDefault.currency).toBe('VND');
+    expect(suggestVndDefault.dealAmount).toBe('5000000');
   });
 
   it('preserves VND / 10% VAT / Vietnamese PDF and single-currency reports for vn orgs', async () => {

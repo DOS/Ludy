@@ -153,26 +153,167 @@ const key = (description: string) => description.normalize('NFKC').replace(/\s+/
 
 type LineProblem = 'FIGURES' | 'RATE' | 'LINK' | 'LINE' | 'DROP';
 
-// For non-VND/KRW/JPY currencies where real prices can be < 1000 (e.g. $49.99 or 250 USD), require explicit currency or price context
-// and complete numeric token boundaries so bare quantities ("10 seats") or truncated prefixes ("250" from "$2500") are never treated as unit prices.
+// Known currency codes and symbols used to strip foreign-currency figures before deterministic price grounding
+// and to ground sub-1000 prices only when they match the target quote currency (#11549).
+const ISO_CURRENCY_CODES = [
+  'USD', 'EUR', 'GBP', 'SGD', 'AUD', 'CAD', 'CHF', 'HKD', 'THB', 'MYR', 'IDR', 'PHP', 'INR',
+  'CNY', 'RMB', 'VND', 'VNĐ', 'KRW', 'JPY', 'KWD', 'BHD', 'CLF', 'NZD', 'TWD', 'SEK', 'NOK',
+  'DKK', 'PLN', 'BRL', 'MXN', 'ZAR', 'AED', 'SAR',
+] as const;
+
+const ISO_CANONICAL: Readonly<Record<string, string>> = {
+  RMB: 'CNY',
+  VNĐ: 'VND',
+};
+
+const SYMBOL_CURRENCIES: Readonly<Record<string, readonly string[]>> = {
+  'US$': ['USD'],
+  'SG$': ['SGD'],
+  'S$': ['SGD'],
+  'AU$': ['AUD'],
+  'A$': ['AUD'],
+  'CA$': ['CAD'],
+  'C$': ['CAD'],
+  'HK$': ['HKD'],
+  'NZ$': ['NZD'],
+  'NT$': ['TWD'],
+  'JP¥': ['JPY'],
+  'CN¥': ['CNY'],
+  RM: ['MYR'],
+  RP: ['IDR'],
+  $: ['USD', 'SGD', 'AUD', 'CAD', 'HKD', 'NZD', 'TWD', 'MXN'],
+  '€': ['EUR'],
+  '£': ['GBP'],
+  '¥': ['JPY', 'CNY'],
+  '₫': ['VND'],
+  '₩': ['KRW'],
+  '฿': ['THB'],
+  '₱': ['PHP'],
+  '₹': ['INR'],
+};
+
+const ISO_ALT = ISO_CURRENCY_CODES.join('|');
+const DOLLAR_ISO_ALT = 'USD|SGD|AUD|CAD|HKD|NZD|TWD|MXN';
+const YEN_ISO_ALT = 'JPY|CNY|RMB';
+const PREFIXED_SYMBOL_ALT = String.raw`US\$|SG\$|S\$|AU\$|A\$|CA\$|C\$|HK\$|NZ\$|NT\$|JP¥|CN¥|RM|Rp|RP`;
+const SUFFIX_SYMBOL_ALT = String.raw`US\$|SG\$|S\$|AU\$|A\$|CA\$|C\$|HK\$|NZ\$|NT\$|JP¥|CN¥|[$€£¥₫₩฿₱₹]`;
+const CURRENCY_SPAN_NUM = String.raw`\d+(?:[.,]\d+)*(?:\s*(?:tr(?:iệu|ieu)?|tỷ|ty|k|nghìn|nghin|ngàn|ngan)(?![\p{L}])\d*)?`;
+
+// Single left-to-right scanner for currency-tagged amounts so prefix ISO codes never steal a trailing number
+// from a preceding suffix-tagged amount (e.g. "250 EUR 10 seats" strips "250 EUR" and preserves "10 seats").
+const CURRENCY_TAGGED_AMOUNT = new RegExp(
+  [
+    String.raw`(?<![\p{L}])(?<pSym>${PREFIXED_SYMBOL_ALT})\s*(?<![\d.,])(?<pNum>${CURRENCY_SPAN_NUM})(?!\d)`,
+    String.raw`(?<dSym>\$)\s*(?<![\d.,])(?<dNum>${CURRENCY_SPAN_NUM})(?!\d)(?:\s*(?<dIso>${DOLLAR_ISO_ALT})(?![\p{L}]))?`,
+    String.raw`(?<ySym>¥)\s*(?<![\d.,])(?<yNum>${CURRENCY_SPAN_NUM})(?!\d)(?:\s*(?<yIso>${YEN_ISO_ALT})(?![\p{L}]))?`,
+    String.raw`(?<uSym>[€£₫₩฿₱₹])\s*(?<![\d.,])(?<uNum>${CURRENCY_SPAN_NUM})(?!\d)`,
+    String.raw`(?<![\d.,])(?<sNum>${CURRENCY_SPAN_NUM})(?!\d)\s*(?:(?<sIso>${ISO_ALT})(?![\p{L}])|(?<sSym>${SUFFIX_SYMBOL_ALT})|(?<sVnd>đồng|dong|đ)(?![\p{L}]))`,
+    String.raw`(?<![\p{L}])(?<iIso>${ISO_ALT})\s*(?<![\d.,])(?<iNum>${CURRENCY_SPAN_NUM})(?!\d)`,
+  ].join('|'),
+  'giu',
+);
+
+// For non-VND/KRW/JPY currencies where real prices can be < 1000 (e.g. 49.99 or "at 250 each"), require explicit price context
+// (excluding bare "for" which commonly introduces quantities like "quote for 10 seats"), complete numeric token boundaries,
+// and reject trailing quantity/time units so bare quantities are never treated as unit prices.
+const QUANTITY_OR_TIME_UNIT = String.raw`(?:am|pm|seats?|users?|licenses?|units?|boxes?|pcs?|pieces?|items?|months?|weeks?|days?|hours?|hrs?|years?|people|members?|accounts?|sessions?|kg|g|ml|l|cm|mm|m)\b`;
 const CONTEXTUAL_PRICE_PATTERNS: readonly RegExp[] = [
-  /[$€£¥₫]\s*(?<![\d.,])(\d{1,3}(?:,\d{3})+(?:\.\d{1,6})?|\d+(?:\.\d{1,6})?)(?!\d)(?!\.\d)/gu,
-  /\b(?:USD|EUR|GBP|SGD|AUD|CAD|CHF|HKD|THB|MYR|IDR|PHP|INR|CNY|VND|KRW|JPY)\s*(?<![\d.,])(\d{1,3}(?:,\d{3})+(?:\.\d{1,6})?|\d+(?:\.\d{1,6})?)(?!\d)(?!\.\d)/giu,
-  /(?<![\d.,])(\d{1,3}(?:,\d{3})+(?:\.\d{1,6})?|\d+(?:\.\d{1,6})?)(?!\d)(?!\.\d)\s*(?:USD|EUR|GBP|SGD|AUD|CAD|CHF|HKD|THB|MYR|IDR|PHP|INR|CNY|VND|KRW|JPY)\b/giu,
-  /(?:@|\bat\b|\bprice\b|\brate\b|\bcost\b|\bfor\b)\s*[:=]?\s*[$€£¥₫]?\s*(?<![\d.,])(\d{1,3}(?:,\d{3})+(?:\.\d{1,6})?|\d+(?:\.\d{1,6})?)(?!\d)(?!\.\d)/giu,
-  /(?<![\d.,])(\d{1,12}\.\d{2})(?!\d)(?!\.\d)/gu,
+  new RegExp(
+    String.raw`(?:@|\bat\b|\bprice\b|\brate\b|\bcost\b)\s*[:=]?\s*(?<![\d.,])(\d{1,3}(?:,\d{3})+(?:\.\d{1,6})?|\d+(?:\.\d{1,6})?)(?!\d)(?!\.\d)(?!:\d)(?!\s*${QUANTITY_OR_TIME_UNIT})`,
+    'giu',
+  ),
+  new RegExp(
+    String.raw`(?<![\d.,])(\d{1,12}\.\d{2})(?!\d)(?!\.\d)(?!\s*${QUANTITY_OR_TIME_UNIT})`,
+    'giu',
+  ),
 ];
 
+function canonicalIso(code: string): string {
+  const upper = code.trim().toUpperCase();
+  return ISO_CANONICAL[upper] ?? upper;
+}
+
+function markerMatchesCurrency(marker: string, kind: 'iso' | 'sym' | 'vnd', targetCurrency: string): boolean {
+  if (kind === 'vnd') return targetCurrency === 'VND';
+  if (kind === 'iso') return canonicalIso(marker) === targetCurrency;
+  const allowed = SYMBOL_CURRENCIES[marker.trim().toUpperCase()];
+  return allowed !== undefined && allowed.includes(targetCurrency);
+}
+
+function parseContextualPriceNumber(raw: string): string | null {
+  const trimmed = raw.trim();
+  const normalized = /^\d{1,3}(?:\.\d{3})+,\d{1,2}$/.test(trimmed)
+    ? trimmed.replace(/\./g, '').replace(',', '.')
+    : /^\d{1,12},\d{1,2}$/.test(trimmed)
+      ? trimmed.replace(',', '.')
+      : /^\d{1,3}(?:,\d{3})+(?:\.\d{1,6})?$/.test(trimmed)
+        ? trimmed.replace(/,/g, '')
+        : trimmed;
+  const plain = plainDecimal(normalized);
+  return plain !== null && money(plain).greaterThan(0) ? plain : null;
+}
+
+function scanCurrencyAmounts(written: string, targetCurrency: string): { cleaned: string; targetPrices: Set<string> } {
+  const targetPrices = new Set<string>();
+  CURRENCY_TAGGED_AMOUNT.lastIndex = 0;
+  const cleaned = written.replace(CURRENCY_TAGGED_AMOUNT, (...args: unknown[]) => {
+    const full = String(args[0] ?? '');
+    const groups = args[args.length - 1] as Record<string, string | undefined> | undefined;
+    if (!groups) return full;
+
+    let rawNum: string | undefined;
+    let matches = false;
+    if (groups.pSym !== undefined && groups.pNum !== undefined) {
+      // Keep RM/Rp case-sensitive so ordinary lowercase abbreviations ("rm 10") are not treated as currency prefixes.
+      if (/^(?:rm|rp)$/i.test(groups.pSym) && !/^(?:RM|Rp|RP)$/.test(groups.pSym)) return full;
+      rawNum = groups.pNum;
+      matches = markerMatchesCurrency(groups.pSym, 'sym', targetCurrency);
+    } else if (groups.dSym !== undefined && groups.dNum !== undefined) {
+      rawNum = groups.dNum;
+      matches = groups.dIso !== undefined
+        ? markerMatchesCurrency(groups.dIso, 'iso', targetCurrency)
+        : markerMatchesCurrency(groups.dSym, 'sym', targetCurrency);
+    } else if (groups.ySym !== undefined && groups.yNum !== undefined) {
+      rawNum = groups.yNum;
+      matches = groups.yIso !== undefined
+        ? markerMatchesCurrency(groups.yIso, 'iso', targetCurrency)
+        : markerMatchesCurrency(groups.ySym, 'sym', targetCurrency);
+    } else if (groups.uSym !== undefined && groups.uNum !== undefined) {
+      rawNum = groups.uNum;
+      matches = markerMatchesCurrency(groups.uSym, 'sym', targetCurrency);
+    } else if (groups.sNum !== undefined) {
+      rawNum = groups.sNum;
+      if (groups.sIso !== undefined) matches = markerMatchesCurrency(groups.sIso, 'iso', targetCurrency);
+      else if (groups.sSym !== undefined) matches = markerMatchesCurrency(groups.sSym, 'sym', targetCurrency);
+      else if (groups.sVnd !== undefined) matches = markerMatchesCurrency(groups.sVnd, 'vnd', targetCurrency);
+    } else if (groups.iIso !== undefined && groups.iNum !== undefined) {
+      rawNum = groups.iNum;
+      matches = markerMatchesCurrency(groups.iIso, 'iso', targetCurrency);
+    } else {
+      return full;
+    }
+
+    if (!matches) return ' ';
+    if (rawNum !== undefined) {
+      const parsed = parseContextualPriceNumber(rawNum);
+      if (parsed !== null) targetPrices.add(parsed);
+    }
+    return full;
+  });
+  return { cleaned, targetPrices };
+}
+
 function messagePricesOf(written: string, currency: string): Set<string> {
-  const all = [...figuresOfText(written)];
+  const { cleaned, targetPrices } = scanCurrencyAmounts(written, currency);
+  const all = [...figuresOfText(cleaned)];
   const prices = new Set(all.filter((f) => money(f).greaterThanOrEqualTo(1000)));
   if (currency === 'VND' || currency === 'KRW' || currency === 'JPY') return prices;
+  for (const p of targetPrices) prices.add(p);
   for (const pattern of CONTEXTUAL_PRICE_PATTERNS) {
     pattern.lastIndex = 0;
-    for (const match of written.matchAll(pattern)) {
-      const raw = match[1]?.replace(/,/g, '') ?? '';
-      const normalized = plainDecimal(raw);
-      if (normalized !== null && money(normalized).greaterThan(0)) {
+    for (const match of cleaned.matchAll(pattern)) {
+      const normalized = parseContextualPriceNumber(match[1] ?? '');
+      if (normalized !== null) {
         prices.add(normalized);
       }
     }

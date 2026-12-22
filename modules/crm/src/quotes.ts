@@ -624,9 +624,10 @@ export const quoteSave = defineCommand({
       if (!deal) throw new DomainError('DEAL_NOT_FOUND', 404, 'Không tìm thấy cơ hội này');
       const orgLocale = await readOrgLocale(ctx);
       const setting = await loadSetting(ctx, orgLocale);
-      // Until #11193 switches deal creation to org base_currency, legacy deals may carry 'VND' on global orgs:
-      // prefer explicit input.currency, then non-VND deal.currency, then orgLocale.baseCurrency.
-      const currency = input.currency ?? (deal.currency && deal.currency !== 'VND' ? deal.currency : orgLocale.baseCurrency);
+      // Respect the linked deal's currency (including an explicit 'VND' deal on a non-VND global org);
+      // fall back to orgLocale.baseCurrency only when the deal has no currency set.
+      const dealCurrency = deal.currency?.trim().toUpperCase();
+      const currency = input.currency ?? (dealCurrency || orgLocale.baseCurrency);
       const computed = computeRows(input.lines, currency);
       const row = await ctx.trx
         .insertInto('ludy_crm.quote')

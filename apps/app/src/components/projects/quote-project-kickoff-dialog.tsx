@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Wave 32A Slice 2 (#10309): Reusable CRM Quote -> Delivery Project kickoff dialog and form.
 // Lazy-mounted: fires zero queries while closed; uses orpc.projects.createFromCrmQuote with
-// zero-setup defaults (prefilled name, read-only VND budget pill, builtin:client-onboarding template,
+// zero-setup defaults (prefilled name, read-only quote-currency budget pill, builtin:client-onboarding template,
 // milestone line checklist, optional SOP playbook, optional Client Portal disabled on private projects),
 // and gracefully recovers from 409 PROJECT_CRM_QUOTE_ALREADY_LINKED.
 import { useMutation, useQuery } from '@tanstack/react-query';
@@ -44,6 +44,7 @@ export interface QuoteKickoffSource {
   number: string | null;
   revision: number;
   status: QuoteStatus;
+  currency?: string | null | undefined;
   subtotal?: string | null | undefined;
   total?: string | null | undefined;
   acceptedLineNos?: readonly number[] | null | undefined;
@@ -230,7 +231,17 @@ export function QuoteProjectKickoffForm({
         : typeof quote.total === 'string' && quote.total.trim().length > 0
           ? quote.total
           : quoteDetailQuery.data?.total) ?? null;
-  const formattedBudget = rawBudget ? formatMoney(rawBudget, locale, 'VND') : '';
+  const explicitQuoteCurrency =
+    typeof quote.currency === 'string' && quote.currency.trim().length > 0
+      ? quote.currency.trim().toUpperCase()
+      : null;
+  const detailQuoteCurrency =
+    typeof quoteDetailQuery.data?.currency === 'string' && quoteDetailQuery.data.currency.trim().length > 0
+      ? quoteDetailQuery.data.currency.trim().toUpperCase()
+      : null;
+  const quoteCurrency = explicitQuoteCurrency ?? detailQuoteCurrency ?? 'VND';
+  const awaitingCurrency = explicitQuoteCurrency === null && needsQuoteDetail && quoteDetailQuery.isPending;
+  const formattedBudget = rawBudget && !awaitingCurrency ? formatMoney(rawBudget, locale, quoteCurrency) : '';
   const refLabel = quoteLabel(quote);
   const isPrivate = visibility === 'private';
 
@@ -510,7 +521,7 @@ export function QuoteProjectKickoffForm({
                         <span className="truncate text-foreground">{line.description}</span>
                       </label>
                       <span className="shrink-0 text-muted-foreground tabular-nums">
-                        {formatMoney(line.amount, locale, 'VND')}
+                        {formatMoney(line.amount, locale, quoteCurrency)}
                       </span>
                     </li>
                   ))}
