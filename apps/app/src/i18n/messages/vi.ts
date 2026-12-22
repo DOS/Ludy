@@ -45121,7 +45121,7 @@ export const vi = {
       PROJECT_MATERIAL_FINANCE_MOVE_NOT_FOUND: 'Không tìm thấy phát sinh kho này cho mặt hàng đã chọn',
       PROJECT_MATERIAL_FINANCE_MOVE_NOT_OUTBOUND: 'Chỉ có thể liên kết phát sinh xuất kho (số lượng âm) vào dự án',
       PROJECT_MATERIAL_FINANCE_MOVE_REVERSED: 'Phát sinh xuất kho này đã bị đảo bên Tài chính nên không thể liên kết',
-      PROJECT_MATERIAL_FINANCE_MOVE_UNVERIFIED: 'Không thể xác minh phiếu xuất kho gốc trong 500 phát sinh gần nhất bên Tài chính; hãy kiểm tra hoặc tắt đồng bộ kho khi hoàn nhập',
+      PROJECT_MATERIAL_FINANCE_MOVE_UNVERIFIED: 'Không thể xác minh phát sinh kho này bên Tài chính. Hãy kiểm tra bên Tài chính rồi thử lại, hoặc tắt đồng bộ kho khi hoàn nhập',
       PROJECT_MATERIAL_FINANCE_STOCK_FORBIDDEN: 'Chỉ chủ sở hữu hoặc quản trị viên mới được ghi phát sinh kho trực tiếp sang Tài chính',
       PROJECT_MATERIAL_INVALID_QUANTITY: 'Số lượng vật tư phải lớn hơn 0 và tối đa 6 chữ số thập phân',
       PROJECT_MATERIAL_INVALID_RETURN_QUANTITY: 'Số lượng hoàn nhập vật tư không hợp lệ',

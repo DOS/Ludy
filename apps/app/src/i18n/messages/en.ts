@@ -45096,7 +45096,7 @@ export const en = {
       PROJECT_MATERIAL_FINANCE_MOVE_NOT_FOUND: 'The selected Finance stock move was not found for this stock item.',
       PROJECT_MATERIAL_FINANCE_MOVE_NOT_OUTBOUND: 'Only outbound stock moves (negative quantity) can be linked to a project.',
       PROJECT_MATERIAL_FINANCE_MOVE_REVERSED: 'This Finance stock-out move has already been reversed and cannot be linked.',
-      PROJECT_MATERIAL_FINANCE_MOVE_UNVERIFIED: 'Could not verify the original Finance stock move within the latest 500 moves; check Finance or uncheck Finance stock sync.',
+      PROJECT_MATERIAL_FINANCE_MOVE_UNVERIFIED: 'Could not verify this stock move in Finance. Check Finance and try again, or when returning, turn off Finance stock sync.',
       PROJECT_MATERIAL_FINANCE_STOCK_FORBIDDEN: 'Only organization owners or admins can write stock moves directly to Finance.',
       PROJECT_MATERIAL_INVALID_QUANTITY: 'Material quantity must be greater than 0 with up to 6 decimal places.',
       PROJECT_MATERIAL_INVALID_RETURN_QUANTITY: 'Return quantity is invalid.',

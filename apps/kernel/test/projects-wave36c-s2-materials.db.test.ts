@@ -1688,4 +1688,111 @@ suite('Wave 36C Slice 2: Project Materials & Warehouse Stock Consumption Bridge 
       { account_code: '632', debit: '0', credit: '300000' },
     ]);
   });
+
+  it('books closed-period issues and returns on the effective Finance date despite 501 newer moves, and fails closed when unverified (#11802)', async () => {
+    const owner = await person('closed-date-owner');
+    const org = await createOrg(rtFull, asUser(owner.userId), 'Closed Date Org');
+    const item = await execFull<{ id: string }>(org.orgId, owner.userId, 'finance.stock_item.save', {
+      itemId: null,
+      legalEntityId: null,
+      code: 'XM-CLOSED',
+      name: 'Xi măng kỳ đã đóng',
+      unit: 'bao',
+      stockAccount: '156',
+      trade: 'goods',
+    });
+    const { projectId } = await execFull<{ projectId: string }>(org.orgId, owner.userId, 'projects.project.create', {
+      name: 'Công trình kỳ đã đóng',
+      budgetAmount: '10000000',
+      budgetCurrency: 'VND',
+    });
+    await adminQuery(
+      `INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type)
+       VALUES ($1, $2, '2026-08-10', '24', 'manual')`,
+      [org.orgId, item.id],
+    );
+    const issue = (runtime: Runtime, issuedOn: string) =>
+      runtime.execute<ProjectMaterialIssueMutateResult>(
+        'projects.material.issue',
+        { projectId, sourceKind: 'finance_stock', financeStockItemId: item.id, issuedOn, quantity: '4' },
+        { actor: asUser(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
+      );
+    const beforeClose = await issue(rtFull, '2026-08-12');
+    expect(beforeClose.issue.issuedOn).toBe('2026-08-12');
+
+    // Close August at 20 bags @ 250,000, then put 501 moves on a later date than any move the test records.
+    await seedClosedStockPeriod(org.orgId, item.id, '2026-08', '20', '5000000', '250000');
+    await adminQuery(
+      `INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type)
+       SELECT $1::uuid, $2::uuid, (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + 2, 1, 'manual'
+       FROM pg_catalog.generate_series(1, 501)`,
+      [org.orgId, item.id],
+    );
+    const moveDate = async (moveId: string) =>
+      (
+        await adminQuery<{ move_date: string }>(
+          'SELECT move_date::text AS move_date FROM ludy_finance.stock_move WHERE org_id = $1 AND id = $2',
+          [org.orgId, moveId],
+        )
+      )[0]!.move_date;
+    const moveCount = async () =>
+      (
+        await adminQuery<{ n: number }>(
+          'SELECT pg_catalog.count(*)::int AS n FROM ludy_finance.stock_move WHERE org_id = $1',
+          [org.orgId],
+        )
+      )[0]!.n;
+
+    // Issue dated in the closed month: issued_on follows the move and the cost stays provisional (open month).
+    const advanced = await issue(rtFull, '2026-08-20');
+    const advancedDate = await moveDate(advanced.issue.financeStockMoveId!);
+    expect(advancedDate > '2026-08-31').toBe(true);
+    expect(advanced.issue.issuedOn).toBe(advancedDate);
+    expect(advanced.issue.unitCostProvisional).toBe(true);
+
+    // A row the old fallback left on the closed month is not finalized from that month's cost.
+    await adminQuery(
+      "UPDATE ludy_projects.project_material_issue SET issued_on = '2026-08-20' WHERE org_id = $1 AND id = $2",
+      [org.orgId, advanced.issue.id],
+    );
+    const synced = await execFull<ProjectMaterialSyncFinanceCostsResult>(
+      org.orgId,
+      owner.userId,
+      'projects.material.sync_finance_costs',
+      { projectId, issueIds: [advanced.issue.id] },
+    );
+    expect(synced.checkedCount).toBe(1);
+    expect(synced.finalizedCount).toBe(0);
+    expect(synced.stillProvisionalCount).toBe(1);
+
+    // The original stock-out is older than the latest 500 moves: the return still finds it, and is dated as booked.
+    const returned = await execFull<ProjectMaterialReturnResult>(org.orgId, owner.userId, 'projects.material.return', {
+      projectId,
+      issueId: beforeClose.issue.id,
+      returnKind: 'partial_return',
+      returnedOn: '2026-08-15',
+      quantity: '1',
+    });
+    expect(returned.financeSynced).toBe(true);
+    const returnDate = await moveDate(returned.materialReturn.financeReturnMoveId!);
+    expect(returnDate > '2026-08-31').toBe(true);
+    expect(returned.materialReturn.returnedOn).toBe(returnDate);
+
+    // When Finance cannot show the created move, the issue is refused and the nested Finance move rolls back.
+    const shipped = ['kernel', 'projects', 'finance'] as const;
+    const rtBlind = new Runtime(db, { manifests: TEST_MANIFESTS, stepUp: 'required' }).register({
+      commands: [...buildKernelCommands({ shippedModules: shipped }), ...projectsCommands, ...financeCommands],
+      queries: [
+        ...kernelQueries({
+          inboundDomain: null,
+          apps: { shipped, deployment: shipped, entitlements: async () => ['full'] },
+        }),
+        ...projectsQueries,
+        ...financeQueries.map((q) => (q.name === 'finance.stock_move.list' ? { ...q, handler: async () => [] } : q)),
+      ],
+    });
+    const before = await moveCount();
+    await expectErrorCode(issue(rtBlind, '2026-08-20'), 'PROJECT_MATERIAL_FINANCE_MOVE_UNVERIFIED');
+    expect(await moveCount()).toBe(before);
+  });
 });
