@@ -31846,6 +31846,8 @@ export const en = {
         overdueBadge: '{count} overdue tasks',
         rejectedBadge: '{count} skipped rows',
         columnsTruncatedNotice: 'Source has {total} columns. Only the first {max} board columns will be created; tasks from the remaining columns keep their mapped status.',
+        seatsLoadError: 'Could not load organization members for assignee mapping. Retry before confirming import.',
+        seatsRetry: 'Retry',
       },
       preview: {
         cappedNotice: 'Showing {shown} of {total} tasks ready to import.',

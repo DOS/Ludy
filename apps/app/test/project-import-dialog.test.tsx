@@ -300,9 +300,9 @@ describe('ProjectImportDialog & browser .xlsx reader (#11625)', () => {
   });
 
   it('runs full 3-step paste -> Step 2 (with step2AssistSlot) -> Step 3 summary flow', async () => {
-    domHarness.installScopedDom();
-    const host = domHarness.document.createElement('div');
-    domHarness.document.body.appendChild(host);
+    const body = domHarness.installScopedDom();
+    const host = new FakeDomNode(1, 'div');
+    body.appendChild(host);
     activeRoot = createRoot(host as unknown as Element);
 
     let capturedSlotArgs: ProjectImportStep2AssistSlotArgs | null = null;

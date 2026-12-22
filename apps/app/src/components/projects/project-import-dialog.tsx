@@ -426,6 +426,7 @@ function ProjectImportDialogBody({
   const canSubmit =
     preview !== null &&
     preview.tasks.length > 0 &&
+    seatsQuery.isSuccess &&
     !importMutation.isPending &&
     (mode === 'existing' ? Boolean(targetProjectId) : projectName.trim().length > 0);
 
@@ -490,7 +491,7 @@ function ProjectImportDialogBody({
               <div className="space-y-1">
                 <p className="text-sm font-medium text-foreground">{t('import.upload.dropPrompt')}</p>
                 <p className="text-xs text-muted-foreground">
-                  {t('import.upload.limits', { maxTasks: PROJECT_IMPORT_MAX_TASKS })}
+                  {t('import.upload.limits', { maxTasks: String(PROJECT_IMPORT_MAX_TASKS) })}
                 </p>
               </div>
               <input
@@ -651,8 +652,8 @@ function ProjectImportDialogBody({
                 className="rounded-lg border border-warning/40 bg-warning/10 px-3.5 py-2.5 text-xs text-foreground"
               >
                 {t('import.map.columnsTruncatedNotice', {
-                  total: columnsTruncatedTotal,
-                  max: PROJECT_IMPORT_MAX_COLUMNS,
+                  total: String(columnsTruncatedTotal),
+                  max: String(PROJECT_IMPORT_MAX_COLUMNS),
                 })}
               </div>
             )}
@@ -758,6 +759,24 @@ function ProjectImportDialogBody({
               </section>
             )}
 
+            {seatsQuery.isError && (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-foreground"
+              >
+                <span>{t('import.map.seatsLoadError')}</span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className={cn('min-h-11 md:min-h-8', PHONE_TARGET)}
+                  onClick={() => void seatsQuery.refetch()}
+                >
+                  {t('import.map.seatsRetry')}
+                </Button>
+              </div>
+            )}
+
             {preview.distinctAssigneeHints.length > 0 && (
               <section aria-label={t('import.map.membersHeading')} className="space-y-2.5">
                 <p className="text-xs font-semibold text-muted-foreground">
@@ -822,31 +841,31 @@ function ProjectImportDialogBody({
 
             <div aria-live="polite" className="flex flex-wrap items-center gap-2">
               <Badge variant="success" data-testid="project-import-ready-count">
-                {t('import.map.readyBadge', { count: preview.tasks.length })}
+                {t('import.map.readyBadge', { count: String(preview.tasks.length) })}
               </Badge>
               {preview.columns.length > 0 && (
                 <Badge variant="outline" data-testid="project-import-columns-count">
-                  {t('import.map.columnsBadge', { count: preview.columns.length })}
+                  {t('import.map.columnsBadge', { count: String(preview.columns.length) })}
                 </Badge>
               )}
               {preview.labels.length > 0 && (
                 <Badge variant="outline" data-testid="project-import-labels-count">
-                  {t('import.map.labelsBadge', { count: preview.labels.length })}
+                  {t('import.map.labelsBadge', { count: String(preview.labels.length) })}
                 </Badge>
               )}
               {preview.unassignedFallbackCount > 0 && (
                 <Badge variant="warning" data-testid="project-import-unassigned-count">
-                  {t('import.map.unassignedBadge', { count: preview.unassignedFallbackCount })}
+                  {t('import.map.unassignedBadge', { count: String(preview.unassignedFallbackCount) })}
                 </Badge>
               )}
               {preview.overdueCount > 0 && (
                 <Badge variant="warning" data-testid="project-import-overdue-count">
-                  {t('import.map.overdueBadge', { count: preview.overdueCount })}
+                  {t('import.map.overdueBadge', { count: String(preview.overdueCount) })}
                 </Badge>
               )}
               {preview.rejectedRows.length > 0 && (
                 <Badge variant="destructive" data-testid="project-import-rejected-count">
-                  {t('import.map.rejectedBadge', { count: preview.rejectedRows.length })}
+                  {t('import.map.rejectedBadge', { count: String(preview.rejectedRows.length) })}
                 </Badge>
               )}
             </div>
@@ -899,8 +918,8 @@ function ProjectImportDialogBody({
             {preview.tasks.length > PREVIEW_ROW_CAP && (
               <p className="text-xs text-muted-foreground">
                 {t('import.preview.cappedNotice', {
-                  shown: PREVIEW_ROW_CAP,
-                  total: preview.tasks.length,
+                  shown: String(PREVIEW_ROW_CAP),
+                  total: String(preview.tasks.length),
                 })}
               </p>
             )}
@@ -917,9 +936,9 @@ function ProjectImportDialogBody({
               </h3>
               <p className="text-sm text-muted-foreground">
                 {t('import.summary.subheading', {
-                  imported: summary.result.importedTasks,
-                  columns: summary.result.createdColumns,
-                  labels: summary.result.createdLabels,
+                  imported: String(summary.result.importedTasks),
+                  columns: String(summary.result.createdColumns),
+                  labels: String(summary.result.createdLabels),
                 })}
               </p>
             </div>
@@ -944,8 +963,8 @@ function ProjectImportDialogBody({
                 </p>
                 <p className="mt-0.5 text-xs text-muted-foreground">
                   {t('import.summary.structureDetail', {
-                    columns: summary.result.createdColumns,
-                    labels: summary.result.createdLabels,
+                    columns: String(summary.result.createdColumns),
+                    labels: String(summary.result.createdLabels),
                   })}
                 </p>
               </div>
@@ -973,7 +992,7 @@ function ProjectImportDialogBody({
               <div className="space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-xs font-semibold text-muted-foreground">
-                    {t('import.summary.rejectsListTitle', { count: summary.allRejectedRows.length })}
+                    {t('import.summary.rejectsListTitle', { count: String(summary.allRejectedRows.length) })}
                   </p>
                   <Button
                     type="button"
@@ -1018,8 +1037,8 @@ function ProjectImportDialogBody({
                 {summary.allRejectedRows.length > PREVIEW_ROW_CAP && (
                   <p className="text-xs text-muted-foreground">
                     {t('import.summary.rejectsCappedNotice', {
-                      shown: PREVIEW_ROW_CAP,
-                      total: summary.allRejectedRows.length,
+                      shown: String(PREVIEW_ROW_CAP),
+                      total: String(summary.allRejectedRows.length),
                     })}
                   </p>
                 )}
@@ -1058,7 +1077,7 @@ function ProjectImportDialogBody({
             >
               {importMutation.isPending
                 ? t('import.actions.importing')
-                : t('import.actions.importCount', { count: preview.tasks.length })}
+                : t('import.actions.importCount', { count: String(preview.tasks.length) })}
             </Button>
           </>
         )}

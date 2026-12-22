@@ -975,9 +975,16 @@ export function parseTrelloBoardJson(
     const inCappedColumns = order < PROJECT_IMPORT_MAX_COLUMNS;
     let colName = l.name;
     if (inCappedColumns) {
-      const baseKey = colName.toLowerCase();
-      if (seenColNames.has(baseKey)) {
-        colName = cleanSingleLine(`${colName} ${order + 1}`, PROJECT_IMPORT_COLUMN_NAME_MAX);
+      if (seenColNames.has(colName.toLowerCase())) {
+        let suffix = 2;
+        let candidate = '';
+        do {
+          const tag = ` (${suffix})`;
+          const prefix = safeSlice(l.name, Math.max(1, PROJECT_IMPORT_COLUMN_NAME_MAX - tag.length)).trimEnd();
+          candidate = `${prefix}${tag}`;
+          suffix += 1;
+        } while (seenColNames.has(candidate.toLowerCase()));
+        colName = candidate;
       }
       seenColNames.add(colName.toLowerCase());
     }

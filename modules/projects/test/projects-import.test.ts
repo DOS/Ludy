@@ -453,6 +453,30 @@ describe('Wave 36D Slice 1: Project Migration Importer pure parsers & bounds (#1
     expect(truncatedListCard.tasks[0]!.rawStatusLabel).toBe('Done');
     expect(truncatedListCard.tasks[0]!.columnName).toBe('Done');
 
+    // Duplicate Trello list names (including existing suffixed names and 80-char names) always deduplicate uniquely
+    const longListName = 'X'.repeat(80);
+    const dupListsBoard = parseProjectImportText(
+      JSON.stringify({
+        name: 'Dup Lists',
+        lists: [
+          { id: 'd1', name: 'Backlog', closed: false, pos: 1 },
+          { id: 'd2', name: 'Backlog (2)', closed: false, pos: 2 },
+          { id: 'd3', name: 'Backlog', closed: false, pos: 3 },
+          { id: 'd4', name: longListName, closed: false, pos: 4 },
+          { id: 'd5', name: longListName, closed: false, pos: 5 },
+        ],
+        cards: [{ id: 'dc1', idList: 'd3', name: 'Card in 3rd list', closed: false, pos: 1 }],
+      }),
+      { filename: 'dups.json' },
+    );
+    expect(dupListsBoard.ok).toBe(true);
+    if (!dupListsBoard.ok || dupListsBoard.kind !== 'structured') throw new Error('expected trello result');
+    const colNames = dupListsBoard.columns.map((c) => c.name);
+    expect(new Set(colNames.map((n) => n.toLowerCase())).size).toBe(5);
+    expect(colNames[2]).toBe('Backlog (3)');
+    expect(colNames[4]!.length).toBeLessThanOrEqual(80);
+    expect(colNames[4]).not.toBe(colNames[3]);
+
     expect(parseImportLabelsCell(Array.from({ length: 15 }, (_, i) => `L${i}`).join(','))).toHaveLength(
       PROJECT_IMPORT_MAX_TASK_LABELS,
     );

@@ -31870,6 +31870,8 @@ export const vi = {
         overdueBadge: '{count} việc đã quá hạn',
         rejectedBadge: '{count} dòng bị bỏ qua',
         columnsTruncatedNotice: 'Nguồn có {total} cột. Chỉ tạo tối đa {max} cột bảng đầu tiên; các công việc ở cột còn lại vẫn giữ nguyên trạng thái đã ghép.',
+        seatsLoadError: 'Không tải được danh sách thành viên để ghép người phụ trách. Hãy thử lại trước khi xác nhận nhập.',
+        seatsRetry: 'Thử lại',
       },
       preview: {
         cappedNotice: 'Đang hiển thị {shown} trong tổng số {total} công việc sẵn sàng nhập.',

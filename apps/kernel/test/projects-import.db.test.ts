@@ -307,7 +307,7 @@ describe.skipIf(!ADMIN)('Wave 36D Slice 1 (#11625): Project Migration Importer (
     expect(completedForImporter.tasks).toEqual([]);
 
     const analytics = await rt.query<{ leadTime: { completedCount: number } }>(
-      'projects.delivery_analytics',
+      'projects.project.delivery_analytics',
       { projectId: imported.projectId },
       { actor: asUser(ownerA.userId), orgId: orgA.orgId },
     );
