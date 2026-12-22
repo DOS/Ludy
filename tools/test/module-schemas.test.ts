@@ -284,6 +284,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['finance'],
     why: 'orgless public Finance online balance-confirmation link routes (#9888, Wave 5B-1): calls ludy_finance.balance_confirmation_public_view and balance_confirmation_public_respond behind publicPageAllowed, registered only when finance is installed (http.ts)',
   },
+  'apps/kernel/src/partner-api-v1.ts': {
+    modules: ['finance'],
+    why: "Accounting Partner Connect /partner/v1/* HTTP edge (#11760, ADR-0070): verifies OAuth 2.1 partner access tokens, enforces org_app_on(org_id, 'finance') and finance entitlement, and records every authenticated partner request through ludy_finance.partner_access_audit_record only when finance is installed (http.ts)",
+  },
   'apps/kernel/src/period-balance.ts': { modules: ['finance'], why: 'the period balance reconciliation, worked and scheduled only when finance is installed (worker.ts)' },
   'apps/kernel/src/public-page-gate.ts': {
     modules: ['crm', 'email', 'finance', 'meetings', 'notes', 'projects', 'social'],

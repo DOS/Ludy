@@ -83,7 +83,7 @@ function parseInventoryProvisionKey(description: string): string | null {
  * - When reversing TK 2294 (net debit > 0 on `2294%`), refuses (409 `INVENTORY_PROVISION_REVERSAL_EXCEEDS_BALANCE`)
  *   if the current TK 2294 credit balance as of `voucherDate` is smaller than the requested debit.
  */
-async function refuseSecondInventoryProvision(
+export async function refuseSecondInventoryProvision(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   legalEntityId: string,
   description: string,
