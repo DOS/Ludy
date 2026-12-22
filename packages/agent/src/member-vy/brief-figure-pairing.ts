@@ -139,6 +139,8 @@ export function briefFiguresPaired(sentenceText: string, citedTexts: readonly st
   if (honestSigningCounts(sentenceText, citedTexts, kinds)) return true;
   // The count of the open invoices that are not overdue (#11848) is no figure of the receivable line either (it is N - M): the same, judged before the figures are paired.
   if (honestNotOverdue(sentenceText, citedTexts, typedPieces, kinds)) return true;
+  // (#11884) The other readings below must not keep a count of the brief's code that no shape proved over a line that does not write it: see `unprovenClaimDrops`. The fact totals are proved by their own shape, judged here too.
+  if (kinds !== undefined && !honestFactTotal(sentenceText, citedTexts, typedPieces, kinds) && unprovenClaimDrops(sentenceText, citedTexts, kinds)) return false;
   if (!figuresPaired(sentenceText, citedTexts)) return false;
   // An exact shape bound to ONE cited receivable (#11571): it carries its own binding to the fact and reads the count from the words code wrote, so it does not need the reading of the count labels.
   if (honestFactTotal(sentenceText, citedTexts, typedPieces, kinds)) return true;
@@ -293,6 +295,48 @@ export function receivableNotOverdueOf(
 }
 export const honestNotOverdue = (sentenceText: string, citedTexts: readonly string[], typedPieces?: ReadonlyArray<readonly string[] | undefined>, kinds?: ReadonlyArray<string | undefined>): boolean =>
   receivableNotOverdueOf(sentenceText, citedTexts, typedPieces, kinds) !== null;
+
+// (#11884) A sentence that is exactly one of the code-count wordings (the not-overdue counts, the fact totals, the signing counts) CLAIMS a count the brief's code computes. The shapes above keep it only when the one labelled line of its kind
+// proves it. The count-label reader of dev (`countLabelsAgree`) reads a count only against the labelled lines: with no labelled line cited it reads nothing, and a figure held only by an UNLABELLED cited line (a decision "giữ hợp đồng 2 năm, 2 triệu",
+// an invoice number "5 open invoices") is not judged against the labelled counts, so the same wording was kept over a count no line of the builder gives. On the brief path (`kinds` known) such a claim that no shape proves is therefore dropped, with two cases kept as
+// dev has them: (a) no labelled line of the wording's own kind is cited AND (b) the sentence is an exact normalised quote of a cited unlabelled line (a person wrote those words, the sentence repeats them: the reader of dev decides). A claim that contradicts a cited
+// labelled line of its own kind always drops. The generic wordings of `honestShape` ("Có 2 hóa đơn mở.") are not claims here: a person's line legitimately grounds those words, and the reader of dev judges them against the labelled lines.
+type CodeCountClaim = { readonly kinds: readonly string[] };
+const CODE_COUNT_CLAIMS: ReadonlyArray<{ readonly sentence: RegExp; readonly kinds: readonly string[] }> = [
+  ...NOT_OVERDUE_SHAPES.map(({ shape }) => ({ sentence: shape, kinds: ['customer_receivable'] as readonly string[] })),
+  { sentence: FACT_TOTALS[0]!.sentence, kinds: ['customer_receivable'] },
+  { sentence: FACT_TOTALS[1]!.sentence, kinds: ['supplier_payable'] },
+];
+const SIGNING_CLAIM_KINDS: readonly string[] = ['sign_contract'];
+const normalisedClaim = (text: string): string => safeNormalize(text, 'NFC').trim().toLowerCase().replace(/\s+/gu, ' ').replace(/ ?[.!]?$/u, '');
+function codeCountClaim(sentenceText: string): CodeCountClaim | null {
+  const text = normalisedClaim(sentenceText);
+  for (const { sentence, kinds } of CODE_COUNT_CLAIMS) if (sentence.test(text)) return { kinds };
+  for (const shape of SIGNING_SHAPES) if (shape.test(text)) return { kinds: SIGNING_CLAIM_KINDS };
+  return null;
+}
+// Whether the whole normalised sentence is written in a cited line that no label reads (a decision, an item, a deal, an invoice, a bill: the words of a person or of a line with no count label), as a run of whole words.
+function quotesUnlabelledLine(sentenceText: string, citedTexts: readonly string[]): boolean {
+  const quote = normalisedClaim(sentenceText);
+  if (quote === '') return false;
+  return citedTexts.some((cited) => {
+    if (base.labelledFactOf(withoutDays(cited)) !== null) return false;
+    const line = safeNormalize(cited, 'NFC').toLowerCase().replace(/\s+/gu, ' ');
+    for (let at = line.indexOf(quote); at !== -1; at = line.indexOf(quote, at + 1)) {
+      const before = at === 0 ? '' : (line[at - 1] as string);
+      const after = line[at + quote.length] ?? '';
+      if (!/[\p{L}\p{N}]/u.test(before) && !/[\p{L}\p{N}]/u.test(after)) return true;
+    }
+    return false;
+  });
+}
+// A claim that no shape proved: dropped unless it cites no labelled line of its own kind and quotes an unlabelled line.
+function unprovenClaimDrops(sentenceText: string, citedTexts: readonly string[], kinds: ReadonlyArray<string | undefined>): boolean {
+  const claim = codeCountClaim(sentenceText);
+  if (claim === null) return false;
+  if (citedTexts.some((cited, at) => kinds[at] !== undefined && claim.kinds.includes(kinds[at]!) && builtByBriefLines(cited, kinds[at]))) return true;
+  return !quotesUnlabelledLine(sentenceText, citedTexts);
+}
 
 // The signing counts of #11571 / #11539: sentences that count the people who have not signed, which the line never writes (it holds "signed: A of B"): "Còn U người chưa ký.", "Hợp đồng có tổng B người ký (U chưa ký).",
 // "Có A người đã ký, U người chưa ký." ("và" for the comma; "chờ ký" is not read: an invariant row of the figure-domains suite pins "(2 chờ ký)" as dropped, and changing an invariant is a Step 0 of its own). They are kept only for EXACTLY ONE cited labelled fact that is an eSign contract line, the counts read from the tail code writes at the END
