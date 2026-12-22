@@ -327,10 +327,14 @@ function foldMonthWeightedAverage(
         effectivePoolVal.abs().lessThanOrEqualTo(writeOffTolerance);
 
       if (isFullZeroWriteOff || hasPositiveEffectivePool) {
+        const writeOffBasisQty = nonCountPoolQty.plus(netLinkedQty);
+        const writeOffBasisVal = nonCountPoolVal.plus(netLinkedVal);
         const effectiveAvg = isFullZeroWriteOff
-          ? linkedReturnQty.greaterThan(0)
-            ? linkedReturnVal.dividedBy(linkedReturnQty)
-            : linkedVoidVal.dividedBy(linkedVoidQty)
+          ? writeOffBasisQty.greaterThan(0) && writeOffBasisVal.greaterThanOrEqualTo(0)
+            ? writeOffBasisVal.dividedBy(writeOffBasisQty)
+            : linkedReturnQty.greaterThan(0)
+              ? linkedReturnVal.dividedBy(linkedReturnQty)
+              : linkedVoidVal.dividedBy(linkedVoidQty)
           : effectivePoolVal.dividedBy(effectivePoolQty);
         const outValue =
           isFullZeroWriteOff || otherOutQty.equals(effectivePoolQty)

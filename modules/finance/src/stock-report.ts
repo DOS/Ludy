@@ -391,15 +391,22 @@ async function resolvePriorMoveUnitCostsInternal(
     item_id: string;
     legal_entity_id: string;
     month: string;
+    return_of_move_id: string | null;
+    reverses_move_id: string | null;
   }>`
     SELECT m.id::text AS id, m.item_id::text AS item_id, m.legal_entity_id::text AS legal_entity_id,
-           pg_catalog.to_char(m.move_date, 'YYYY-MM') AS month
+           pg_catalog.to_char(m.move_date, 'YYYY-MM') AS month,
+           m.return_of_move_id::text AS return_of_move_id,
+           m.reverses_move_id::text AS reverses_move_id
     FROM ludy_finance.stock_move m
     WHERE m.org_id = ${ctx.orgId}::uuid
       AND m.id = ANY (${[...missingRefIds]}::uuid[])`.execute(ctx.trx);
   if (origRows.length === 0) return result;
 
-  const byEntityMonth = new Map<string, { legalEntityId: string; month: string; items: Map<string, string[]> }>();
+  const byEntityMonth = new Map<
+    string,
+    { legalEntityId: string; month: string; items: Map<string, { refMoveIds: string[]; hasLinkedRef: boolean }> }
+  >();
   for (const r of origRows) {
     // Termination invariant: only follow references to strictly earlier months when walking closed chains.
     if (strictlyBeforeMonth !== undefined && r.month >= strictlyBeforeMonth) continue;
@@ -409,9 +416,14 @@ async function resolvePriorMoveUnitCostsInternal(
       group = { legalEntityId: r.legal_entity_id, month: r.month, items: new Map() };
       byEntityMonth.set(key, group);
     }
-    const list = group.items.get(r.item_id);
-    if (list) list.push(r.id);
-    else group.items.set(r.item_id, [r.id]);
+    const isLinked = r.return_of_move_id !== null || r.reverses_move_id !== null;
+    const entry = group.items.get(r.item_id);
+    if (entry) {
+      entry.refMoveIds.push(r.id);
+      if (isLinked) entry.hasLinkedRef = true;
+    } else {
+      group.items.set(r.item_id, { refMoveIds: [r.id], hasLinkedRef: isLinked });
+    }
   }
 
   const setCost = (itemId: string, moveId: string, unitCost: string) => {
@@ -425,7 +437,7 @@ async function resolvePriorMoveUnitCostsInternal(
 
   // Resolve oldest closed months first so memoized results are reused by newer months in the same call.
   const orderedGroups = [...byEntityMonth.values()].sort((a, b) =>
-    a.month < b.month ? -1 : a.month > b.month ? 1 : a.legalEntityId < b.legalEntityId ? -1 : 1,
+    a.month < b.month ? -1 : a.month > b.month ? 1 : a.legalEntityId < b.legalEntityId ? -1 : a.legalEntityId > b.legalEntityId ? 1 : 0,
   );
 
   for (const group of orderedGroups) {
@@ -436,26 +448,29 @@ async function resolvePriorMoveUnitCostsInternal(
     const origMethod = closedAtOrig.methodByEntity.get(group.legalEntityId) ?? 'monthly_weighted_average';
     if (origMethod === 'monthly_weighted_average') {
       const replayItems: Array<[string, string[]]> = [];
-      for (const [itemId, refMoveIds] of group.items) {
+      for (const [itemId, { refMoveIds, hasLinkedRef }] of group.items) {
         const snap = closedAtOrig.snapshots.get(itemId);
         if (!snap) continue;
-        // Fast path: when `(opening_value + in_value) / (opening_quantity + in_quantity)` matches
-        // the stored 6-decimal `unit_cost`, use that exact ratio directly with zero extra queries.
-        const poolQty = money(snap.opening_quantity).plus(money(snap.in_quantity));
-        if (poolQty.greaterThan(0)) {
-          const recomputed = money(snap.opening_value).plus(money(snap.in_value)).dividedBy(poolQty);
-          if (
-            snap.unit_cost === null ||
-            recomputed.toDecimalPlaces(6).equals(money(snap.unit_cost).toDecimalPlaces(6))
-          ) {
-            const text = recomputed.toFixed();
-            const unitCost = text === '-0' ? '0' : text;
-            for (const refMoveId of refMoveIds) setCost(itemId, refMoveId, unitCost);
-            continue;
+        // Fast path: when no referenced move is itself a linked return/reversal and
+        // `(opening_value + in_value) / (opening_quantity + in_quantity)` matches the stored
+        // 6-decimal `unit_cost`, use that exact ratio directly with zero extra queries.
+        if (!hasLinkedRef) {
+          const poolQty = money(snap.opening_quantity).plus(money(snap.in_quantity));
+          if (poolQty.greaterThan(0)) {
+            const recomputed = money(snap.opening_value).plus(money(snap.in_value)).dividedBy(poolQty);
+            if (
+              snap.unit_cost === null ||
+              recomputed.toDecimalPlaces(6).equals(money(snap.unit_cost).toDecimalPlaces(6))
+            ) {
+              const text = recomputed.toFixed();
+              const unitCost = text === '-0' ? '0' : text;
+              for (const refMoveId of refMoveIds) setCost(itemId, refMoveId, unitCost);
+              continue;
+            }
           }
         }
-        // Snapshot diverged from raw `pool` (e.g. closed month included linked returns): replay to
-        // recover full precision while still verifying against the posted snapshot.
+        // Snapshot diverged from raw `pool` or a referenced move is itself a linked return/reversal:
+        // replay to recover each move's exact individual cost while verifying against the posted snapshot.
         replayItems.push([itemId, refMoveIds]);
       }
       if (replayItems.length > 0) {
@@ -490,7 +505,7 @@ async function resolvePriorMoveUnitCostsInternal(
       closedAtOrig,
       memo,
     );
-    for (const [itemId, refMoveIds] of group.items) {
+    for (const [itemId, { refMoveIds }] of group.items) {
       const itemCosts = perItemCosts.get(itemId);
       const snap = closedAtOrig.snapshots.get(itemId);
       const snapUnitCost = snap && snap.unit_cost !== null ? plain(snap.unit_cost) : null;
@@ -749,8 +764,9 @@ export const stockCard = defineQuery({
           (m) =>
             m.value === null &&
             !m.is_transfer_move &&
-            money(m.quantity).greaterThan(0) &&
-            (m.return_of_move_id !== null || m.reverses_move_id !== null),
+            (money(m.quantity).greaterThan(0)
+              ? m.return_of_move_id !== null || m.reverses_move_id !== null
+              : m.reverses_move_id !== null),
         );
       if (needsClosedReplay) {
         // Replay and verify against the posted snapshot so closed cards (including weighted-average
