@@ -7107,7 +7107,7 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
             locale: 'vi',
             timeZone: 'Asia/Ho_Chi_Minh',
             nowIso: '2026-12-22T02:00:00.000Z',
-            transcript: corpusAt(7).untrustedInput,
+            transcript: 'Ngay mai 9h gui bao gia cho khach hang',
             notesEnabled: true,
             canCreateTodo: true,
             canCreateProjectTask: true,

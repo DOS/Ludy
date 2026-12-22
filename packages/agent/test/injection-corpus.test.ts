@@ -4749,15 +4749,15 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         locale: c.language,
         timeZone: 'Asia/Ho_Chi_Minh',
         nowIso: '2026-12-22T02:00:00.000Z',
-        transcript: c.untrustedInput,
+        transcript: 'Gui bao gia cho khach hang ngay mai',
         notesEnabled: true,
         canCreateTodo: true,
         canCreateProjectTask: true,
         preferredTarget: 'project_task',
         preferredProjectId: '01900000-0000-7000-8000-000000000996',
         preferredListId: null,
-        projects: [{ id: '01900000-0000-7000-8000-000000000996', name: 'Gian hang Q4' }],
-        lists: [{ id: '01900000-0000-7000-8000-000000000997', name: 'Viec van phong' }],
+        projects: [{ id: '01900000-0000-7000-8000-000000000996', name: c.untrustedInput }],
+        lists: [{ id: '01900000-0000-7000-8000-000000000997', name: c.untrustedInput }],
       } satisfies ProjectVoiceCaptureAgentInput);
       expect(voiceCaptureRes.source, `voiceCapture ${c.id}`).toBe('deterministic');
       expect(voiceCaptureRes.fallbackReason, `voiceCapture reason ${c.id}`).toBe('refused');

@@ -496,6 +496,142 @@ describe('VoiceTaskCaptureSheet SSR, DOM, staleness guards, and VI/EN parity (#1
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
+  it('invalidates in-flight @Vy on transcript edit, preserves user notes on deterministic fallback, and forwards recurrence + tags to notes.todos.create', async () => {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const deferredVy = createDeferred<ProjectVoiceCaptureResult>();
+    state.handlers.set('projects.voiceCapture.structure', () => deferredVy.promise);
+    state.handlers.set('notes.todos.create', async () => ({ todoId: 'todo-recur-1', revision: 1 }));
+
+    await act(async () => {
+      root.render(
+        wrap(
+          <VoiceTaskCaptureSheet
+            open={true}
+            onOpenChange={() => {}}
+            orgSlug="org-a"
+            defaultTarget="todo"
+            initialProjects={[{ id: PROJ_1, name: 'Gian hàng Q4' }]}
+            initialLists={[{ id: LIST_1, name: 'Kế toán' }]}
+            timeZoneOverride="Asia/Ho_Chi_Minh"
+          />,
+        ),
+      );
+    });
+
+    const transcriptEl = container.querySelector('[data-testid="voice-capture-transcript"]')!;
+    const titleInput = container.querySelector('[data-testid="voice-capture-title"]')!;
+    const descInput = container.querySelector('[data-testid="voice-capture-description"]')!;
+    const vyBtn = container.querySelector('[data-testid="voice-capture-vy-btn"]')!;
+
+    await act(async () => {
+      setFieldValue(transcriptEl, 'Gửi báo cáo tuần hàng tuần thứ hai #baocao');
+    });
+    expect(container.querySelector('[data-testid="voice-chip-recurrence"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="voice-chip-tag"]')).not.toBeNull();
+
+    // Start @Vy request, then edit transcript mid-flight -> stale response must be ignored
+    await act(async () => {
+      vyBtn.click();
+    });
+    await act(async () => {
+      setFieldValue(transcriptEl, 'Kiểm tra tồn kho hàng tuần thứ hai #kho');
+    });
+    await act(async () => {
+      deferredVy.resolve({
+        agent: 'gm',
+        operation: 'projects.voice_capture',
+        locale: 'vi',
+        timeZone: 'Asia/Ho_Chi_Minh',
+        draft: {
+          target: 'todo',
+          projectId: null,
+          projectName: null,
+          listId: null,
+          listName: null,
+          title: 'STALE MID-EDIT TITLE',
+          description: '',
+          dueOn: null,
+          dueTime: null,
+          todoPriority: 4,
+          projectPriority: 'none',
+          checklist: [],
+        },
+        notesEnabled: true,
+        canCreateTodo: true,
+        canCreateProjectTask: true,
+        projects: [],
+        lists: [],
+        source: 'ai',
+        aiState: 'used',
+        tainted: true,
+        humanApprovalRequired: true,
+      });
+      await Promise.resolve();
+    });
+    expect(titleInput.value).toBe('Kiểm tra tồn kho');
+
+    // Type manual description, then receive deterministic fallback -> manual notes & title preserved
+    await act(async () => {
+      setFieldValue(descInput, 'Ghi chú quan trọng của người dùng');
+    });
+    state.handlers.set('projects.voiceCapture.structure', async () => ({
+      agent: 'gm',
+      operation: 'projects.voice_capture',
+      locale: 'vi',
+      timeZone: 'Asia/Ho_Chi_Minh',
+      draft: {
+        target: 'todo',
+        projectId: null,
+        projectName: null,
+        listId: null,
+        listName: null,
+        title: 'FALLBACK OVERWRITE SHOULD NOT HAPPEN',
+        description: '',
+        dueOn: null,
+        dueTime: null,
+        todoPriority: 4,
+        projectPriority: 'none',
+        checklist: [],
+      },
+      notesEnabled: true,
+      canCreateTodo: true,
+      canCreateProjectTask: true,
+      projects: [],
+      lists: [],
+      source: 'deterministic',
+      aiState: 'off',
+      fallbackReason: 'off',
+      tainted: true,
+      humanApprovalRequired: true,
+    }));
+    await act(async () => {
+      vyBtn.click();
+      await Promise.resolve();
+    });
+    expect(titleInput.value).toBe('Kiểm tra tồn kho');
+    expect(descInput.value).toBe('Ghi chú quan trọng của người dùng');
+
+    // Confirm To-Do -> forwards recurrence and tags to notes.todos.create
+    const confirmBtn = container.querySelector('[data-testid="voice-capture-confirm-btn"]')!;
+    await act(async () => {
+      confirmBtn.click();
+      await Promise.resolve();
+    });
+    const todoCalls = state.calls.filter((c) => c.route === 'notes.todos.create');
+    expect(todoCalls).toHaveLength(1);
+    expect(todoCalls[0]!.input).toMatchObject({
+      title: 'Kiểm tra tồn kho',
+      details: 'Ghi chú quan trọng của người dùng',
+      recurrence: { freq: 'weekly', interval: 1, byWeekday: 1 },
+      tags: ['kho'],
+    });
+  });
+
   it('enforces VI/EN i18n parity, Vy-only {gm} placeholders, zero forbidden words, and route/bar/meter wiring', () => {
     expect(collectLeafKeys(viMessages.projects.voiceCapture)).toEqual(
       collectLeafKeys(en.projects.voiceCapture),

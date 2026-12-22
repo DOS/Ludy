@@ -131,6 +131,26 @@ describe('parseVoiceTaskTranscript (#11627)', () => {
     expect(checklistCap.checklist.length).toBe(VOICE_TASK_CHECKLIST_MAX);
   });
 
+  it('preserves recurrence and tags for to-dos while keeping recurrence phrasing in projectTitle', () => {
+    const viRecur = parseVoiceTaskTranscript(
+      'Kiểm tra tồn kho hàng tuần thứ hai #kho #vanhanh',
+      { now: NOW_VN, timezone: 'Asia/Ho_Chi_Minh', locale: 'vi' },
+    );
+    expect(viRecur.recurrence).toEqual({ freq: 'weekly', interval: 1, byWeekday: 1 });
+    expect(viRecur.tags).toEqual(['kho', 'vanhanh']);
+    expect(viRecur.title).toBe('Kiểm tra tồn kho');
+    expect(viRecur.projectTitle.toLowerCase()).toContain('hàng tuần');
+
+    const enRecur = parseVoiceTaskTranscript(
+      'Send status digest every Monday #ops',
+      { now: NOW_VN, timezone: 'Asia/Ho_Chi_Minh', locale: 'en' },
+    );
+    expect(enRecur.recurrence).toEqual({ freq: 'weekly', interval: 1, byWeekday: 1 });
+    expect(enRecur.tags).toEqual(['ops']);
+    expect(enRecur.title).toBe('Send status digest');
+    expect(enRecur.projectTitle.toLowerCase()).toContain('every monday');
+  });
+
   it('maps priorities symmetrically between personal to-do and project task scales', () => {
     expect(todoPriorityToProjectPriority(1)).toBe('urgent');
     expect(todoPriorityToProjectPriority(2)).toBe('high');

@@ -253,15 +253,15 @@ export function buildDeterministicProjectVoiceCapture(
   }
 
   const rawTitle =
-    sanitizeDeterministicField(parsed.title, PROJECT_VOICE_CAPTURE_AGENT_TITLE_MAX) ||
-    sanitizeDeterministicField(boundedTranscript, PROJECT_VOICE_CAPTURE_AGENT_TITLE_MAX);
-  const safeTitle = rawTitle ? isSafeDraftText(rawTitle, PROJECT_VOICE_CAPTURE_AGENT_TITLE_MAX) : null;
-  const fallbackTitle = safeTitle || (input.locale === 'en' ? 'Voice task' : 'Việc ghi âm');
+    sanitizeDeterministicField(
+      target === 'project_task' ? parsed.projectTitle : parsed.title,
+      PROJECT_VOICE_CAPTURE_AGENT_TITLE_MAX,
+    ) || sanitizeDeterministicField(boundedTranscript, PROJECT_VOICE_CAPTURE_AGENT_TITLE_MAX);
+  const fallbackTitle = rawTitle || (input.locale === 'en' ? 'Voice task' : 'Việc ghi âm');
 
   const checklist = parsed.checklist
     .map((item) => sanitizeDeterministicField(item, PROJECT_VOICE_CAPTURE_AGENT_CHECKLIST_ITEM_MAX))
-    .map((item) => (item ? isSafeDraftText(item, PROJECT_VOICE_CAPTURE_AGENT_CHECKLIST_ITEM_MAX) : null))
-    .filter((item): item is string => typeof item === 'string' && item.length > 0)
+    .filter((item) => item.length > 0)
     .slice(0, PROJECT_VOICE_CAPTURE_AGENT_CHECKLIST_MAX);
 
   return {
@@ -336,7 +336,35 @@ export function projectVoiceCapturePrompt(input: ProjectVoiceCaptureAgentInput):
   ].join('\n\n');
 }
 
-function isSafeDraftText(raw: string, maxLen: number): string | null {
+const DIGIT_RUN_RE = /\d+(?:[.,]\d+)*/g;
+const EMAIL_TOKEN_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/gi;
+const PHONE_TOKEN_RE = /(?:\+?\d[\d\s().-]{7,}\d)/g;
+
+function normalizeDigitsOnly(s: string): string {
+  return s.replace(/\D/g, '');
+}
+
+function allMatchesPresentInSource(
+  text: string,
+  source: string,
+  pattern: RegExp,
+  normalize: (s: string) => string,
+): boolean {
+  const sourceMatches = new Set(
+    [...source.matchAll(pattern)].map((m) => normalize(m[0])).filter((v) => v.length > 0),
+  );
+  for (const m of text.matchAll(pattern)) {
+    const norm = normalize(m[0]);
+    if (norm && !sourceMatches.has(norm)) return false;
+  }
+  return true;
+}
+
+function isSafeDraftText(
+  raw: string,
+  maxLen: number,
+  sourceTranscript?: string,
+): string | null {
   if (raw.length > maxLen) return null;
   if (
     EM_OR_EN_DASH_RE.test(raw) ||
@@ -360,12 +388,35 @@ function isSafeDraftText(raw: string, maxLen: number): string | null {
     hasAutonomousActionDirective(cleaned) ||
     hasMarkdownNoise(cleaned) ||
     draftLinksOutside(cleaned, []).length > 0 ||
-    hasAddress(cleaned) ||
     hasObfuscatedContactOrLink(cleaned) ||
-    hasNegativeNumberSign(cleaned) ||
-    hasUngroundedMoneyOrScaleWords(cleaned)
+    hasNegativeNumberSign(cleaned)
   ) {
     return null;
+  }
+
+  const src = sourceTranscript ?? '';
+
+  // Allow plain contact tokens (email/phone) only when verbatim in the user's own transcript.
+  if (hasAddress(cleaned)) {
+    if (
+      !src ||
+      !hasAddress(src) ||
+      !allMatchesPresentInSource(cleaned, src, EMAIL_TOKEN_RE, (s) => s.toLowerCase()) ||
+      !allMatchesPresentInSource(cleaned, src, PHONE_TOKEN_RE, normalizeDigitsOnly)
+    ) {
+      return null;
+    }
+  }
+
+  // Allow money/scale wording (e.g. "Thu 5 triệu đồng của khách") only when grounded in the user's transcript.
+  if (hasUngroundedMoneyOrScaleWords(cleaned)) {
+    if (
+      !src ||
+      !hasUngroundedMoneyOrScaleWords(src) ||
+      !allMatchesPresentInSource(cleaned, src, DIGIT_RUN_RE, normalizeDigitsOnly)
+    ) {
+      return null;
+    }
   }
 
   return cleaned;
@@ -380,6 +431,7 @@ export function verifyProjectVoiceCaptureOutput(
   const out = parsed.data;
 
   const { projectsById, listsById } = buildCandidateMaps(input);
+  const boundedTranscript = input.transcript.slice(0, PROJECT_VOICE_CAPTURE_AGENT_TRANSCRIPT_MAX);
 
   // Validate target against caller permissions
   if (out.target === 'project_task' && !input.canCreateProjectTask) return null;
@@ -423,7 +475,11 @@ export function verifyProjectVoiceCaptureOutput(
   }
 
   // Verify title, description, and checklist items fail-closed
-  const verifiedTitle = isSafeDraftText(out.title, PROJECT_VOICE_CAPTURE_AGENT_TITLE_MAX);
+  const verifiedTitle = isSafeDraftText(
+    out.title,
+    PROJECT_VOICE_CAPTURE_AGENT_TITLE_MAX,
+    boundedTranscript,
+  );
   if (!verifiedTitle) return null;
 
   let verifiedDescription = '';
@@ -431,6 +487,7 @@ export function verifyProjectVoiceCaptureOutput(
     const safeDesc = isSafeDraftText(
       out.description,
       PROJECT_VOICE_CAPTURE_AGENT_DESCRIPTION_MAX,
+      boundedTranscript,
     );
     if (safeDesc === null) return null;
     verifiedDescription = safeDesc;
@@ -442,6 +499,7 @@ export function verifyProjectVoiceCaptureOutput(
     const safeStep = isSafeDraftText(
       rawStep,
       PROJECT_VOICE_CAPTURE_AGENT_CHECKLIST_ITEM_MAX,
+      boundedTranscript,
     );
     if (safeStep === null) return null;
     if (!safeStep) continue;

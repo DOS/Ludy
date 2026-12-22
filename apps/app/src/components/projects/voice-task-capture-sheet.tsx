@@ -6,6 +6,7 @@
 
 import { useMutation, useQuery } from '@tanstack/react-query';
 import {
+  NOTE_TAGS_MAX,
   PROJECT_VOICE_CAPTURE_CHECKLIST_ITEM_MAX,
   PROJECT_VOICE_CAPTURE_CHECKLIST_MAX,
   PROJECT_VOICE_CAPTURE_DESCRIPTION_MAX,
@@ -23,6 +24,7 @@ import {
   parseVoiceTaskTranscript,
   projectPriorityToTodoPriority,
   todoPriorityToProjectPriority,
+  type TodoQuickAddRecurrence,
 } from '@ludy/l10n-vn';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
@@ -149,16 +151,23 @@ export function VoiceTaskCaptureSheet({
   const [interimText, setInterimText] = useState<string>('');
 
   // Editable confirmation fields (populated deterministically on mount/change, or by @Vy on demand)
-  const [target, setTarget] = useState<ProjectVoiceCaptureTarget>(
-    initialParsed?.projectHint ? 'project_task' : defaultTarget,
-  );
+  const initialTarget: ProjectVoiceCaptureTarget = initialParsed?.projectHint
+    ? 'project_task'
+    : defaultTarget;
+  const [target, setTarget] = useState<ProjectVoiceCaptureTarget>(initialTarget);
   const [projectId, setProjectId] = useState<string>(
     initialParsed?.projectHint?.id ?? defaultProjectId ?? '',
   );
   const [listId, setListId] = useState<string>(
     initialParsed?.listHint?.id ?? defaultListId ?? '',
   );
-  const [title, setTitle] = useState<string>(initialParsed?.title ?? '');
+  const [title, setTitle] = useState<string>(
+    initialParsed
+      ? initialTarget === 'project_task'
+        ? initialParsed.projectTitle
+        : initialParsed.title
+      : '',
+  );
   const [description, setDescription] = useState<string>('');
   const [dueOn, setDueOn] = useState<string>(initialParsed?.dueOn ?? defaultDueOn ?? '');
   const [dueTime, setDueTime] = useState<string>(
@@ -171,6 +180,10 @@ export function VoiceTaskCaptureSheet({
     initialParsed?.todoPriority ?? 4,
   );
   const [checklist, setChecklist] = useState<string[]>(initialParsed?.checklist ?? []);
+  const [recurrence, setRecurrence] = useState<TodoQuickAddRecurrence | null>(
+    initialParsed?.recurrence ?? null,
+  );
+  const [tags, setTags] = useState<string[]>(initialParsed?.tags ?? []);
   const [newStepText, setNewStepText] = useState<string>('');
 
   const [vyResult, setVyResult] = useState<ProjectVoiceCaptureResult | null>(null);
@@ -179,9 +192,16 @@ export function VoiceTaskCaptureSheet({
 
   const sessionRef = useRef<VoiceSpeechSession | null>(null);
   const requestSeqRef = useRef(0);
+  const userEditedRef = useRef(false);
+  const contextAppliedRef = useRef(false);
   const scopeKeyRef = useRef('');
   const scopeKey = `${orgSlug}:${defaultTarget}:${defaultProjectId ?? ''}:${defaultListId ?? ''}`;
   scopeKeyRef.current = scopeKey;
+
+  function markManualFieldEdit() {
+    userEditedRef.current = true;
+    requestSeqRef.current += 1;
+  }
 
   // Read-only context query: zero AI spend on mount, fetches caller-scoped writable projects/lists.
   const contextQuery = useQuery({
@@ -222,6 +242,8 @@ export function VoiceTaskCaptureSheet({
     if (prevScopeRef.current !== scopeKey) {
       prevScopeRef.current = scopeKey;
       requestSeqRef.current += 1;
+      userEditedRef.current = false;
+      contextAppliedRef.current = false;
       sessionRef.current?.dispose();
       sessionRef.current = null;
       setSpeechState(isVoiceSpeechSupported() ? 'idle' : 'unsupported');
@@ -231,6 +253,8 @@ export function VoiceTaskCaptureSheet({
       setListId(defaultListId ?? '');
       setDueOn(defaultDueOn ?? '');
       setDueTime('');
+      setRecurrence(null);
+      setTags([]);
       setVyResult(null);
       setVyError(null);
       setSubmitError(null);
@@ -264,25 +288,51 @@ export function VoiceTaskCaptureSheet({
     }
   }, [target, canCreateTodo, canCreateProjectTask]);
 
-  function applyDeterministicToFields(nextTranscript: string) {
+  // Re-apply project/list hints once when contextQuery first resolves for seeded drafts
+  useEffect(() => {
+    if (!open || !contextQuery.data || contextAppliedRef.current) return;
+    contextAppliedRef.current = true;
+    if (userEditedRef.current || transcript.trim().length === 0) return;
+    const parsed = parseVoiceTaskTranscript(transcript, {
+      timezone: timeZone,
+      locale,
+      projects: contextQuery.data.projects,
+      lists: contextQuery.data.lists,
+    });
+    if (parsed.projectHint && contextQuery.data.canCreateProjectTask) {
+      setProjectId(parsed.projectHint.id);
+      setTarget('project_task');
+      setTitle(parsed.projectTitle);
+    } else if (parsed.listHint && contextQuery.data.canCreateTodo) {
+      setListId(parsed.listHint.id);
+      setTitle(parsed.title);
+    }
+  }, [open, contextQuery.data, transcript, timeZone, locale]);
+
+  function applyDeterministicToFields(nextTranscript: string, forceOverwrite = false) {
+    if (!forceOverwrite && userEditedRef.current) return;
     const parsed = parseVoiceTaskTranscript(nextTranscript, {
       timezone: timeZone,
       locale,
       projects,
       lists,
     });
-    setTitle(parsed.title);
+    let nextTarget = target;
+    if (parsed.projectHint && canCreateProjectTask) {
+      setProjectId(parsed.projectHint.id);
+      setTarget('project_task');
+      nextTarget = 'project_task';
+    } else if (parsed.listHint && canCreateTodo) {
+      setListId(parsed.listHint.id);
+    }
+    setTitle(nextTarget === 'project_task' ? parsed.projectTitle : parsed.title);
     setDueOn(parsed.dueOn ?? defaultDueOn ?? '');
     setDueTime(parsed.dueOn ? (parsed.dueTime ?? '') : '');
     setProjectPriority(parsed.projectPriority);
     setTodoPriority(parsed.todoPriority);
     setChecklist(parsed.checklist);
-    if (parsed.projectHint && canCreateProjectTask) {
-      setProjectId(parsed.projectHint.id);
-      setTarget('project_task');
-    } else if (parsed.listHint && canCreateTodo) {
-      setListId(parsed.listHint.id);
-    }
+    setRecurrence(parsed.recurrence);
+    setTags(parsed.tags);
   }
 
   const applyDeterministicRef = useRef(applyDeterministicToFields);
@@ -290,11 +340,13 @@ export function VoiceTaskCaptureSheet({
 
   function handleTranscriptChange(nextRaw: string) {
     const clipped = nextRaw.slice(0, PROJECT_VOICE_CAPTURE_TRANSCRIPT_MAX);
+    requestSeqRef.current += 1;
+    userEditedRef.current = false;
     setTranscript(clipped);
     setVyResult(null);
     setVyError(null);
     setSubmitError(null);
-    applyDeterministicRef.current(clipped);
+    applyDeterministicRef.current(clipped, true);
   }
 
   function handleToggleDictation() {
@@ -321,11 +373,12 @@ export function VoiceTaskCaptureSheet({
       },
       onTranscript: ({ combinedTranscript, interimTranscript }) => {
         const clipped = combinedTranscript.slice(0, PROJECT_VOICE_CAPTURE_TRANSCRIPT_MAX);
+        requestSeqRef.current += 1;
         setInterimText(interimTranscript);
         setTranscript(clipped);
         setVyResult(null);
         setVyError(null);
-        applyDeterministicRef.current(clipped);
+        applyDeterministicRef.current(clipped, false);
       },
     });
     sessionRef.current = session;
@@ -362,12 +415,16 @@ export function VoiceTaskCaptureSheet({
       }
       setVyResult(result);
       setVyError(null);
+      if (result.source === 'deterministic') {
+        // Keep the user's current edits intact when AI degrades to deterministic fallback.
+        return;
+      }
       const d = result.draft;
       setTarget(d.target);
       setProjectId(d.projectId ?? '');
       setListId(d.listId ?? '');
       setTitle(d.title);
-      setDescription(d.description);
+      setDescription((prev) => (d.description.trim().length > 0 ? d.description : prev));
       setDueOn(d.dueOn ?? '');
       setDueTime(d.dueOn ? (d.dueTime ?? '') : '');
       setProjectPriority(d.projectPriority);
@@ -420,6 +477,8 @@ export function VoiceTaskCaptureSheet({
       todoPriority: TodoPriority;
       projectPriority: ProjectTaskPriority;
       checklist: string[];
+      recurrence: TodoQuickAddRecurrence | null;
+      tags: string[];
     }) => {
       const cleanChecklist = vars.checklist
         .map((step) => step.trim().slice(0, PROJECT_VOICE_CAPTURE_CHECKLIST_ITEM_MAX))
@@ -447,6 +506,7 @@ export function VoiceTaskCaptureSheet({
         return { vars };
       }
 
+      const boundedTags = vars.tags.slice(0, NOTE_TAGS_MAX);
       await client.notes.todos.create({
         title: vars.title,
         details: vars.description,
@@ -457,6 +517,8 @@ export function VoiceTaskCaptureSheet({
         dueTime: vars.dueOn && vars.dueTime ? vars.dueTime : null,
         timeZone,
         reminder: 'auto',
+        ...(boundedTags.length > 0 ? { tags: boundedTags } : {}),
+        ...(vars.recurrence !== null ? { recurrence: vars.recurrence } : {}),
       });
       return { vars };
     },
@@ -487,7 +549,10 @@ export function VoiceTaskCaptureSheet({
       setProjectPriority('none');
       setTodoPriority(4);
       setChecklist([]);
+      setRecurrence(null);
+      setTags([]);
       setNewStepText('');
+      userEditedRef.current = false;
       setVyResult(null);
       setVyError(null);
       setSubmitError(null);
@@ -538,22 +603,27 @@ export function VoiceTaskCaptureSheet({
       todoPriority,
       projectPriority,
       checklist,
+      recurrence: target === 'todo' ? recurrence : null,
+      tags: target === 'todo' ? tags : [],
     });
   }
 
   function handleAddStep() {
     const clean = newStepText.trim().slice(0, PROJECT_VOICE_CAPTURE_CHECKLIST_ITEM_MAX);
     if (!clean || checklist.length >= PROJECT_VOICE_CAPTURE_CHECKLIST_MAX) return;
+    markManualFieldEdit();
     setChecklist((prev) => [...prev, clean]);
     setNewStepText('');
   }
 
   function handleUpdateStep(index: number, value: string) {
     const clipped = value.slice(0, PROJECT_VOICE_CAPTURE_CHECKLIST_ITEM_MAX);
+    markManualFieldEdit();
     setChecklist((prev) => prev.map((item, i) => (i === index ? clipped : item)));
   }
 
   function handleRemoveStep(index: number) {
+    markManualFieldEdit();
     setChecklist((prev) => prev.filter((_, i) => i !== index));
   }
 
@@ -664,6 +734,7 @@ export function VoiceTaskCaptureSheet({
               id="voice-capture-transcript"
               rows={3}
               value={transcript}
+              readOnly={speechState === 'listening'}
               maxLength={PROJECT_VOICE_CAPTURE_TRANSCRIPT_MAX}
               onChange={(e) => handleTranscriptChange(e.target.value)}
               placeholder={t('transcriptPlaceholder')}
@@ -699,6 +770,20 @@ export function VoiceTaskCaptureSheet({
                   {t('checklistCountChip', { count: String(deterministicPreview.checklist.length) })}
                 </Badge>
               )}
+              {deterministicPreview.recurrence && (
+                <Badge variant="outline" data-testid="voice-chip-recurrence">
+                  {deterministicPreview.recurrence.freq === 'daily'
+                    ? t('recurrenceDaily')
+                    : deterministicPreview.recurrence.freq === 'weekly'
+                      ? t('recurrenceWeekly')
+                      : t('recurrenceMonthly')}
+                </Badge>
+              )}
+              {deterministicPreview.tags.map((tag) => (
+                <Badge key={tag} variant="outline" data-testid="voice-chip-tag">
+                  #{tag}
+                </Badge>
+              ))}
               {deterministicPreview.projectHint && (
                 <Badge variant="outline" data-testid="voice-chip-project">
                   {deterministicPreview.projectHint.name}
@@ -763,6 +848,11 @@ export function VoiceTaskCaptureSheet({
                 aria-pressed={target === 'todo'}
                 disabled={!canCreateTodo || confirmMutation.isPending}
                 onClick={() => {
+                  if (!userEditedRef.current && transcript.trim().length > 0) {
+                    setTitle(deterministicPreview.title);
+                  } else {
+                    markManualFieldEdit();
+                  }
                   setTarget('todo');
                   setSubmitError(null);
                 }}
@@ -777,6 +867,11 @@ export function VoiceTaskCaptureSheet({
                 aria-pressed={target === 'project_task'}
                 disabled={!canCreateProjectTask || confirmMutation.isPending}
                 onClick={() => {
+                  if (!userEditedRef.current && transcript.trim().length > 0) {
+                    setTitle(deterministicPreview.projectTitle);
+                  } else {
+                    markManualFieldEdit();
+                  }
                   setTarget('project_task');
                   setSubmitError(null);
                 }}
@@ -797,6 +892,7 @@ export function VoiceTaskCaptureSheet({
                 value={projectId}
                 disabled={confirmMutation.isPending}
                 onChange={(e) => {
+                  markManualFieldEdit();
                   setProjectId(e.target.value);
                   setSubmitError(null);
                 }}
@@ -818,7 +914,10 @@ export function VoiceTaskCaptureSheet({
                 id="voice-capture-list"
                 value={listId}
                 disabled={confirmMutation.isPending}
-                onChange={(e) => setListId(e.target.value)}
+                onChange={(e) => {
+                  markManualFieldEdit();
+                  setListId(e.target.value);
+                }}
                 data-testid="voice-capture-list-select"
                 className="min-h-11 w-full"
               >
@@ -841,6 +940,7 @@ export function VoiceTaskCaptureSheet({
               maxLength={PROJECT_VOICE_CAPTURE_TITLE_MAX}
               disabled={confirmMutation.isPending}
               onChange={(e) => {
+                markManualFieldEdit();
                 setTitle(e.target.value);
                 setSubmitError(null);
               }}
@@ -860,6 +960,7 @@ export function VoiceTaskCaptureSheet({
                 value={dueOn}
                 disabled={confirmMutation.isPending}
                 onChange={(e) => {
+                  markManualFieldEdit();
                   const next = e.target.value;
                   setDueOn(next);
                   if (!next) setDueTime('');
@@ -876,7 +977,10 @@ export function VoiceTaskCaptureSheet({
                 type="time"
                 value={dueTime}
                 disabled={confirmMutation.isPending || dueOn.length === 0}
-                onChange={(e) => setDueTime(e.target.value)}
+                onChange={(e) => {
+                  markManualFieldEdit();
+                  setDueTime(e.target.value);
+                }}
                 data-testid="voice-capture-due-time"
                 className="min-h-11"
               />
@@ -890,6 +994,7 @@ export function VoiceTaskCaptureSheet({
                   value={projectPriority}
                   disabled={confirmMutation.isPending}
                   onChange={(e) => {
+                    markManualFieldEdit();
                     const next = e.target.value as ProjectTaskPriority;
                     setProjectPriority(next);
                     setTodoPriority(projectPriorityToTodoPriority(next));
@@ -909,6 +1014,7 @@ export function VoiceTaskCaptureSheet({
                   value={String(todoPriority)}
                   disabled={confirmMutation.isPending}
                   onChange={(e) => {
+                    markManualFieldEdit();
                     const next = Number(e.target.value) as TodoPriority;
                     setTodoPriority(next);
                     setProjectPriority(todoPriorityToProjectPriority(next));
@@ -934,7 +1040,10 @@ export function VoiceTaskCaptureSheet({
               value={description}
               maxLength={PROJECT_VOICE_CAPTURE_DESCRIPTION_MAX}
               disabled={confirmMutation.isPending}
-              onChange={(e) => setDescription(e.target.value)}
+              onChange={(e) => {
+                markManualFieldEdit();
+                setDescription(e.target.value);
+              }}
               placeholder={t('descriptionPlaceholder')}
               data-testid="voice-capture-description"
             />

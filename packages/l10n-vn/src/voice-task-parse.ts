@@ -3,7 +3,11 @@
 // Zero AI calls, zero async I/O, pure synchronous TypeScript building on parseTodoQuickAdd.
 
 import { assertValidTimeZone } from './time-zone.ts';
-import { parseTodoQuickAdd } from './todo-quick-add.ts';
+import {
+  buildTitleWithoutSpans,
+  parseTodoQuickAdd,
+  type TodoQuickAddRecurrence,
+} from './todo-quick-add.ts';
 
 export const VOICE_TASK_TRANSCRIPT_MAX = 2000;
 export const VOICE_TASK_TITLE_MAX = 300;
@@ -37,12 +41,15 @@ interface VoiceTaskParseOptions {
 interface VoiceTaskParseResult {
   transcript: string;
   title: string;
+  /** Title keeping recurrence text intact for project tasks (which cannot be created recurring here). */
+  projectTitle: string;
   description: string;
   dueOn: string | null;
   dueTime: string | null;
   dueAt: string | null;
   remindAt: string | null;
   timezone: string;
+  recurrence: TodoQuickAddRecurrence | null;
   todoPriority: VoiceTaskTodoPriority;
   projectPriority: VoiceTaskProjectPriority;
   hasExplicitPriority: boolean;
@@ -452,12 +459,14 @@ export function parseVoiceTaskTranscript(
     return {
       transcript: '',
       title: '',
+      projectTitle: '',
       description: '',
       dueOn: null,
       dueTime: null,
       dueAt: null,
       remindAt: null,
       timezone,
+      recurrence: null,
       todoPriority: 4,
       projectPriority: 'none',
       hasExplicitPriority: false,
@@ -493,6 +502,9 @@ export function parseVoiceTaskTranscript(
   }
 
   let titleCandidate = quick.title;
+  const nonRecurrenceTokens = quick.tokens.filter((t) => t.kind !== 'recurrence');
+  let projectTitleCandidate =
+    quick.recurrence !== null ? buildTitleWithoutSpans(working, nonRecurrenceTokens) : quick.title;
   let todoPriority: VoiceTaskTodoPriority = quick.priority ?? 4;
   let projectPriority: VoiceTaskProjectPriority =
     quick.priority !== null ? todoPriorityToProjectPriority(quick.priority) : 'none';
@@ -507,6 +519,13 @@ export function parseVoiceTaskTranscript(
       if (cleanTextFragment(spokenPriority.cleanedText, VOICE_TASK_TITLE_MAX).length > 0) {
         titleCandidate = spokenPriority.cleanedText;
       }
+      const spokenForProject = extractSpokenPriority(projectTitleCandidate, options.locale);
+      if (
+        spokenForProject &&
+        cleanTextFragment(spokenForProject.cleanedText, VOICE_TASK_TITLE_MAX).length > 0
+      ) {
+        projectTitleCandidate = spokenForProject.cleanedText;
+      }
     }
   }
 
@@ -514,18 +533,24 @@ export function parseVoiceTaskTranscript(
   if (!title) {
     title = cleanTextFragment(header || checklist[0] || transcript, VOICE_TASK_TITLE_MAX);
   }
+  let projectTitle = cleanTextFragment(projectTitleCandidate, VOICE_TASK_TITLE_MAX);
+  if (!projectTitle) {
+    projectTitle = title;
+  }
 
   const suggestedTarget: 'todo' | 'project_task' = projectMatch.match !== null ? 'project_task' : 'todo';
 
   return {
     transcript,
     title,
+    projectTitle,
     description: '',
     dueOn: quick.dueOn,
     dueTime: quick.dueTime,
     dueAt: quick.dueAt,
     remindAt: quick.remindAt,
     timezone,
+    recurrence: quick.recurrence,
     todoPriority,
     projectPriority,
     hasExplicitPriority,
