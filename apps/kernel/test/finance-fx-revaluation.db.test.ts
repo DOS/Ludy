@@ -397,4 +397,123 @@ suite('the year-end revaluation worksheet of foreign-currency balances (#6896)',
     const otherView = await worksheet(o, { legalEntityId: otherEntity, rates: [{ currency: 'USD', rate: '25000' }] });
     expect(otherView.rows.map((r) => [r.documentId, r.foreignBalance, r.bookVnd])).toEqual([[otherDocId, '20', '480000']]);
   });
+
+  it('revalues international (US GAAP / USD) open invoices on 1100/2000, reads 2xxx liabilities as credit balance, and refuses typed 1100/2000 (#11800)', async () => {
+    const owner = await person('intl-owner');
+    const { orgId } = await createOrg(rt, asUser(owner), `Intl FX ${randomUUID().slice(0, 6)}`, randomUUID(), 'team', {
+      countryCode: 'US',
+      localizationPack: 'global',
+      baseCurrency: 'USD',
+    });
+    const entity = await admin(
+      async (c) =>
+        (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]
+          ?.id as string,
+    );
+    await rt.execute(
+      'finance.books.configure_global',
+      { legalEntityId: entity, regime: 'us_gaap', fiscalYearEndMonth: 12 },
+      { actor: { type: 'user', userId: owner, aal: 'aal2', mfaAt: new Date() }, orgId },
+    );
+
+    const o: Org = { orgId, owner, entity };
+    let saleDocId = '';
+    let purchaseDocId = '';
+    await admin(async (a) => {
+      await a.query('BEGIN');
+      try {
+        const customer = (
+          await a.query<{ id: string }>('INSERT INTO ludy_kernel.party (org_id, name) VALUES ($1, $2) RETURNING id', [
+            orgId,
+            'EU Customer',
+          ])
+        ).rows[0]!.id;
+        const supplier = (
+          await a.query<{ id: string }>('INSERT INTO ludy_kernel.party (org_id, name) VALUES ($1, $2) RETURNING id', [
+            orgId,
+            'EU Supplier',
+          ])
+        ).rows[0]!.id;
+
+        // Open EUR sale invoice: 1000 EUR @ 1.05 = 1050 USD on 1100 (AR) / 4000 (Revenue).
+        saleDocId = (
+          await a.query<{ id: string }>(
+            `INSERT INTO ludy_finance.purchase_document
+               (org_id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total, legal_entity_id)
+             VALUES ($1, $2, 'INV', 'US-001', '2026-11-15', 'EUR', 1050, 0, 1050, 'sale', 1.05, 'entered', 1000, 0, 1000, $3) RETURNING id`,
+            [orgId, customer, entity],
+          )
+        ).rows[0]!.id;
+        const saleEntryId = (
+          await a.query<{ id: string }>(
+            "INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, '2026-11-15', 'EU sale', 'finance.purchase_document', $2, $3) RETURNING id",
+            [orgId, saleDocId, entity],
+          )
+        ).rows[0]!.id;
+        await a.query(
+          'INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id) VALUES ($1, $2, 1, $3, 1050, 0, $4), ($1, $2, 2, $5, 0, 1050, NULL)',
+          [orgId, saleEntryId, '1100', customer, '4000'],
+        );
+
+        // Open EUR purchase invoice: 500 EUR @ 1.04 = 520 USD on 6300 (Operating Expense) / 2000 (AP).
+        purchaseDocId = (
+          await a.query<{ id: string }>(
+            `INSERT INTO ludy_finance.purchase_document
+               (org_id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total, legal_entity_id)
+             VALUES ($1, $2, 'BILL', 'US-002', '2026-11-20', 'EUR', 520, 0, 520, 'purchase', 1.04, 'entered', 500, 0, 500, $3) RETURNING id`,
+            [orgId, supplier, entity],
+          )
+        ).rows[0]!.id;
+        const purchaseEntryId = (
+          await a.query<{ id: string }>(
+            "INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, '2026-11-20', 'EU purchase', 'finance.purchase_document', $2, $3) RETURNING id",
+            [orgId, purchaseDocId, entity],
+          )
+        ).rows[0]!.id;
+        await a.query(
+          'INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id) VALUES ($1, $2, 1, $3, 520, 0, NULL), ($1, $2, 2, $4, 0, 520, $5)',
+          [orgId, purchaseEntryId, '6300', '2000', supplier],
+        );
+
+        // EUR short-term loan on 2400 (liability, credit balance 115 USD) and EUR bank on 1010 (asset, debit balance 115 USD).
+        const loanEntryId = (
+          await a.query<{ id: string }>(
+            "INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, '2026-12-01', 'EUR loan draw', 'finance.journal_voucher', $2, $3) RETURNING id",
+            [orgId, randomUUID(), entity],
+          )
+        ).rows[0]!.id;
+        await a.query(
+          'INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id) VALUES ($1, $2, 1, $3, 115, 0, NULL), ($1, $2, 2, $4, 0, 115, NULL)',
+          [orgId, loanEntryId, '1010', '2400'],
+        );
+        await a.query('COMMIT');
+      } catch (error) {
+        await a.query('ROLLBACK');
+        throw error;
+      }
+    });
+
+    const view = await worksheet(o, {
+      rates: [{ currency: 'EUR', rate: '1.10' }],
+      items: [{ account: '2400', currency: 'EUR', foreignBalance: '100' }],
+    });
+    expect(view.regime).toBe('us_gaap');
+    expect(view.destination).toBe('intl_direct');
+    expect(view.rows.map((r) => [r.source, r.side, r.account, r.documentId, r.bookVnd, r.revaluedVnd, r.difference, r.outcome])).toEqual([
+      ['invoice', 'asset', '1100', saleDocId, '1050', '1100', '50', 'gain'],
+      ['invoice', 'liability', '2000', purchaseDocId, '520', '550', '-30', 'loss'],
+      ['typed', 'liability', '2400', null, '115', '110', '5', 'gain'],
+    ]);
+    expect(view.totals).toEqual({ gain: '55', loss: '30', net: '25' });
+
+    // Typed rows on international AR/AP (1100 / 2000) or equity (3000) are refused to prevent double-counting.
+    for (const badAccount of ['1100', '2000', '3000']) {
+      await expect(
+        worksheet(o, {
+          rates: [{ currency: 'EUR', rate: '1.10' }],
+          items: [{ account: badAccount, currency: 'EUR', foreignBalance: '100', bookVnd: '100' }],
+        }),
+      ).rejects.toMatchObject({ code: 'FX_REVALUATION_ACCOUNT', status: 422 });
+    }
+  });
 });

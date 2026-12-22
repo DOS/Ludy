@@ -337,3 +337,50 @@ describe('fxVoucherToJournalCopy', () => {
     expect('partyId' in (copy.lines[2] ?? {})).toBe(false);
   });
 });
+
+describe('international regimes (us_gaap / uk_gaap / ifrs_sme, #11800)', () => {
+  it('posts 1100/2000 directly to 7050 (FX Gain) and 7150 (FX Loss) and enforces party on 1100/2000', () => {
+    const v = view(
+      [
+        row({ account: '1100', side: 'asset', partyId: P1, difference: '50' }),
+        row({ account: '2000', side: 'liability', partyId: P2, difference: '-30' }),
+      ],
+      { regime: 'us_gaap', destination: 'intl_direct', currencies: [{ currency: 'EUR', rate: '1.1' }] },
+    );
+    expect(lines(v)).toEqual([
+      ['1100', P1, '50', ''],
+      ['2000', P2, '', '30'],
+      ['7050', '', '', '50'],
+      ['7150', '', '30', ''],
+    ]);
+    expect(balanced(v)).toBe(true);
+    const built = build(v);
+    expect(built.ok && built.voucher.description).toContain('US GAAP');
+
+    // Missing party on international AR (1100) is blocked.
+    const missingParty = build(
+      view([row({ account: '1100', side: 'asset', partyId: null, difference: '50' })], {
+        regime: 'us_gaap',
+        destination: 'intl_direct',
+      }),
+    );
+    expect(missingParty).toEqual({ ok: false, block: 'party_missing' });
+
+    // postedFxRevaluation recognizes international FX gain/loss lines (7050/7150).
+    expect(
+      postedFxRevaluation(
+        [
+          {
+            id: 'intl-1',
+            description: `${fxRevalKey('2026-12-31')} Year-end FX revaluation (US GAAP)`,
+            sourceType: 'finance.journal_voucher',
+            lines: [{ accountCode: '1100' }, { accountCode: '7050' }],
+            reverses: null,
+            reversedBy: null,
+          },
+        ],
+        '2026-12-31',
+      )?.id,
+    ).toBe('intl-1');
+  });
+});

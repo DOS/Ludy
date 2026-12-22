@@ -6,7 +6,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type { FxRevaluation, FxRevaluationRow } from '@ludy/kernel-contract';
+import { isInternationalRegime, type FxRevaluation, type FxRevaluationRow } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -37,7 +37,8 @@ function FxRevaluationTable({ data, excluded, onToggle }: { data: FxRevaluation;
     <div data-testid="fx-table">
       <Alert role="note" className="mb-3" data-testid="fx-rule">
         <AlertDescription>
-          {t(data.regime === 'tt99' ? 'ruleTt99' : 'ruleTt133')} {t(data.destination === 'tt99_direct' ? 'destTt99' : 'destTt133')}
+          {t(data.regime === 'tt99' ? 'ruleTt99' : isInternationalRegime(data.regime) ? 'ruleIntl' : 'ruleTt133')}{' '}
+          {t(data.destination === 'tt99_direct' ? 'destTt99' : data.destination === 'intl_direct' ? 'destIntl' : 'destTt133')}
         </AlertDescription>
       </Alert>
       <p className="mb-3 text-xs text-subtle-foreground" data-testid="fx-as-at-note">{t('asAtNote')}</p>
