@@ -33,9 +33,10 @@ describe('a shape of code-written counts keeps nothing for a caller that does no
   });
 
   it('drops them in the contract clause of a receivable and an eSign line when either kind is not the builder\'s', () => {
-    const receivable = 'Customer receivable for Công ty A: 1.000.000 VND; 2 open invoices';
+    // 3 open invoices and "signed: 2 of 2": no figure of the sentence is shared by the two lines, so the reader of the count labels does not drop it and only the kinds decide (with 2 invoices the shared 2 dropped it whatever the kinds were).
+    const receivable = 'Customer receivable for Công ty A: 1.000.000 VND; 3 open invoices';
     const contract = 'eSign contract for Công ty A: Hợp đồng dịch vụ (completed; signed: 2 of 2; completed: 2026-12-01)';
-    const sentence = 'Công ty A còn 2 hóa đơn mở, hợp đồng đã ký xong.';
+    const sentence = 'Công ty A còn 3 hóa đơn mở, hợp đồng đã ký xong.';
     expect(briefFiguresPaired(sentence, [receivable, contract])).toBe(false);
     for (const kinds of [['decision', 'sign_contract'], ['customer_receivable', 'decision'], ['sign_contract', 'customer_receivable'], [undefined, 'sign_contract'], ['customer_receivable', 'weird']]) {
       expect(briefFiguresPaired(sentence, [receivable, contract], undefined, kinds), kinds.join(',')).toBe(false);
@@ -63,6 +64,17 @@ describe('a human-written line of another feature that spells a code-written tai
         }
       }
     }
+  });
+
+  it('drops the contract clause of two lines a person wrote in customer voice and in the decided block of project status', () => {
+    const receivable = 'Customer receivable for Công ty A: 1.000.000 VND; 3 open invoices';
+    const contract = 'eSign contract for Công ty A: Hợp đồng dịch vụ (completed; signed: 2 of 2; completed: 2026-12-01)';
+    const text = 'Công ty A còn 3 hóa đơn mở, hợp đồng đã ký xong.';
+    const voice = checkCustomerVoice(JSON.stringify({ themes: [{ text, cites: [1, 2] }] }), [{ text: receivable }, { text: contract }]);
+    expect(voice.themes).toEqual([]);
+    const status = checkProjectStatus(JSON.stringify({ decided: [{ text, cites: [1, 2] }], risks: [{ text, cites: [1, 2] }] }), [{ kind: 'decision', text: receivable }, { kind: 'decision', text: contract }]);
+    expect(status.decided).toEqual([]);
+    expect(status.risks).toEqual([]);
   });
 
   it('open focus drops them over a row whose title spells the words', () => {

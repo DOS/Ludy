@@ -105,13 +105,27 @@ const argumentCount = (rawCall: string): number => {
 
 describe('only the brief and the digest pass the kind of each cited fact (#11852)', () => {
   const callers = sourceFiles(SRC)
-    .filter((file) => !file.endsWith('brief-figure-pairing.ts') && !file.includes('/zz-'))
+    .filter((file) => !file.endsWith('brief-figure-pairing.ts'))
     .filter((file) => callsOf(file).length > 0)
     .map((file) => file.slice(SRC.length))
     .sort();
 
   it('is called from exactly the brief and the three features that read lines a person wrote', () => {
     expect(callers).toEqual(['member-vy/meeting-customer-voice.ts', 'member-vy/meeting-open-focus.ts', 'member-vy/meeting-project-status.ts', 'member-vy/meetings-brief.ts']);
+  });
+
+  it('is imported by name only, from exactly the four callers, so no alias or namespace import can hide a call from the pin', () => {
+    const importers = sourceFiles(SRC)
+      .filter((file) => !file.endsWith('brief-figure-pairing.ts') && /from '[^']*brief-figure-pairing(?:\.ts)?'/u.test(readFileSync(file, 'utf8')))
+      .map((file) => file.slice(SRC.length))
+      .sort();
+    expect(importers).toEqual(callers);
+    for (const file of importers) {
+      const text = readFileSync(join(SRC, file), 'utf8');
+      expect(text, file).not.toMatch(/import\s*\*\s*as\s+\w+\s+from\s+'[^']*brief-figure-pairing/u);
+      expect(text, file).not.toMatch(/briefFiguresPaired\s+as\s+/u);
+      expect(text, file).not.toMatch(/import\(\s*'[^']*brief-figure-pairing/u);
+    }
   });
 
   it('is called with the sentence and the cited facts alone by the three features (no typed pieces, no kinds)', () => {
