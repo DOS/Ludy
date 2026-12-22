@@ -9,6 +9,7 @@ import {
   PROJECT_BUDGET_CURRENCIES,
   PROJECT_BUDGET_LINES_ACTIVE_MAX,
   PROJECT_BUDGET_LINE_ALERT_THRESHOLD_DEFAULT,
+  PROJECT_BUDGET_LINE_AMOUNT_MAX,
   PROJECT_BUDGET_LINE_CODE_MAX,
   PROJECT_BUDGET_LINE_NAME_MAX,
   PROJECT_BUDGET_LINE_UNIT_MAX,
@@ -72,6 +73,18 @@ import { parseStoredTemplateTasks, starterProjectTemplates } from './templates.t
 const TABLES = projectsManifest.tables;
 const PROJECT = TABLES.ludy_projects.project;
 const CRM_SOURCE_PROJECT_LIST_LIMIT = 200;
+const BUDGET_LINE_AMOUNT_MAX_DEC = new Decimal(PROJECT_BUDGET_LINE_AMOUNT_MAX);
+const BUDGET_LINE_QTY_MAX_DEC = new Decimal('99999999999999.999999');
+
+function sliceUtf16Safe(text: string, maxLen: number): string {
+  if (text.length <= maxLen) return text;
+  let end = maxLen;
+  const code = text.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) {
+    end -= 1;
+  }
+  return text.slice(0, end);
+}
 
 async function isModuleActive(
   ctx: Pick<CommandContext, 'installed' | 'appEnabled'> | Pick<QueryContext, 'installed' | 'appEnabled'>,
@@ -189,14 +202,25 @@ function normalizeQuoteLineBudgetLine(
       'Giá trị hạng mục dự toán trên báo giá không được âm',
     );
   }
-  const plannedAmount = amountDec.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4);
+  const roundedAmount = amountDec.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+  if (roundedAmount.greaterThan(BUDGET_LINE_AMOUNT_MAX_DEC)) {
+    throw new DomainError(
+      'PROJECT_CRM_QUOTE_INVALID_AMOUNT',
+      422,
+      'Giá trị hạng mục dự toán trên báo giá vượt quá giới hạn cho phép',
+    );
+  }
+  const plannedAmount = roundedAmount.toFixed(4);
 
   let plannedQuantity: string | null = null;
   if (typeof line.quantity === 'string' && line.quantity.trim().length > 0) {
     try {
       const qtyDec = money(line.quantity.trim());
       if (qtyDec.isFinite() && qtyDec.greaterThan(0)) {
-        plannedQuantity = qtyDec.toDecimalPlaces(6, Decimal.ROUND_HALF_UP).toFixed(6);
+        const roundedQty = qtyDec.toDecimalPlaces(6, Decimal.ROUND_HALF_UP);
+        if (roundedQty.greaterThan(0) && roundedQty.lessThanOrEqualTo(BUDGET_LINE_QTY_MAX_DEC)) {
+          plannedQuantity = roundedQty.toFixed(6);
+        }
       }
     } catch {
       plannedQuantity = null;
@@ -208,22 +232,24 @@ function normalizeQuoteLineBudgetLine(
     try {
       const rateDec = money(line.unitPrice.trim());
       if (rateDec.isFinite() && rateDec.greaterThanOrEqualTo(0)) {
-        plannedUnitRate = rateDec.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4);
+        const roundedRate = rateDec.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+        if (roundedRate.lessThanOrEqualTo(BUDGET_LINE_AMOUNT_MAX_DEC)) {
+          plannedUnitRate = roundedRate.toFixed(4);
+        }
       }
     } catch {
       plannedUnitRate = null;
     }
   }
 
-  const cleanedName = line.description
-    .replaceAll('\u0000', '')
-    .trim()
-    .slice(0, PROJECT_BUDGET_LINE_NAME_MAX)
-    .trim();
+  const cleanedName = sliceUtf16Safe(
+    line.description.replaceAll('\u0000', '').trim(),
+    PROJECT_BUDGET_LINE_NAME_MAX,
+  ).trim();
   const name = cleanedName.length > 0 ? cleanedName : `Hạng mục #${line.lineNo}`;
   const cleanedUnit =
     typeof line.unit === 'string'
-      ? line.unit.replaceAll('\u0000', '').trim().slice(0, PROJECT_BUDGET_LINE_UNIT_MAX).trim()
+      ? sliceUtf16Safe(line.unit.replaceAll('\u0000', '').trim(), PROJECT_BUDGET_LINE_UNIT_MAX).trim()
       : '';
   const unit = cleanedUnit.length > 0 ? cleanedUnit : null;
   const category: ProjectBudgetLineCategoryContract = line.stockItemId ? 'materials' : 'other';

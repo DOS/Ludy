@@ -1217,7 +1217,7 @@ export const projectChangeOrderApply = defineCommand({
       if (input.budgetLineAction.mode === 'adjust_existing') {
         const targetLine = await ctx.trx
           .selectFrom('ludy_projects.project_budget_line')
-          .select(['id', 'revised_amount', 'status'])
+          .select(['id', 'currency', 'revised_amount', 'status'])
           .where('org_id', '=', ctx.orgId)
           .where('project_id', '=', project.id)
           .where('id', '=', input.budgetLineAction.budgetLineId)
@@ -1228,6 +1228,13 @@ export const projectChangeOrderApply = defineCommand({
             'PROJECT_BUDGET_LINE_NOT_FOUND',
             404,
             'Không tìm thấy hạng mục dự toán này trong dự án',
+          );
+        }
+        if (targetLine.currency !== project.budget_currency) {
+          throw new DomainError(
+            'PROJECT_EXPENSE_CURRENCY_MISMATCH',
+            409,
+            'Đơn vị tiền tệ của hạng mục dự toán không khớp với tiền tệ dự án',
           );
         }
         if (targetLine.status === 'archived') {

@@ -369,6 +369,35 @@ suite('Wave 37A Slice 1 (#11763): Project BOQ Budget Lines, Variance Engine, CRM
       status: 'active',
     });
 
+    // 4b. Updating qty/rate on an unrevised line recomputes plannedAmount and carries into revisedAmount.
+    const qtyRateUpdated = await exec<ProjectBudgetLineMutateResult>(
+      org.orgId,
+      owner.userId,
+      'projects.budget_line.update',
+      {
+        projectId,
+        budgetLineId: line1.id,
+        plannedQuantity: '12',
+        plannedUnitRate: '1000000',
+      },
+    );
+    expect(qtyRateUpdated.line.plannedAmount).toBe('12000000.0000');
+    expect(qtyRateUpdated.line.revisedAmount).toBe('12000000.0000');
+    // Restore line1 back to 10 x 1,000,000 = 10,000,000 for deterministic reconciliation math below.
+    const restoredLine1 = await exec<ProjectBudgetLineMutateResult>(
+      org.orgId,
+      owner.userId,
+      'projects.budget_line.update',
+      {
+        projectId,
+        budgetLineId: line1.id,
+        plannedQuantity: '10',
+        plannedUnitRate: '1000000',
+      },
+    );
+    expect(restoredLine1.line.plannedAmount).toBe('10000000.0000');
+    expect(restoredLine1.line.revisedAmount).toBe('10000000.0000');
+
     // 5. Seed real cost items across ALL 4 cost tables + labor time_entry for Zero-Double-Counting verification!
     // 5a. Labor: 2 hours (120 mins) @ 200,000/hr = 400,000 VND (unallocated bucket).
     await exec(org.orgId, owner.userId, 'projects.time.log', {
@@ -383,7 +412,7 @@ suite('Wave 37A Slice 1 (#11763): Project BOQ Budget Lines, Variance Engine, CRM
     const exp1 = await exec<ProjectExpenseMutateResult>(org.orgId, owner.userId, 'projects.expense.create', {
       projectId,
       budgetLineId: line1.id,
-      category: 'materials',
+      category: 'other',
       title: 'Phu kien ban le',
       incurredOn: '2026-09-02',
       amount: '3000000',
@@ -798,6 +827,32 @@ suite('Wave 37A Slice 1 (#11763): Project BOQ Budget Lines, Variance Engine, CRM
     expect(updatedLine1.plannedAmount).toBe('20000000.0000');
     expect(updatedLine1.revisedAmount).toBe('14000000.0000');
     expect(updatedLine1.changeOrderId).toBe(co2.changeOrder.id);
+
+    // Regression: re-importing via bulk_upsert without revisedAmount must NOT clobber applied CO revisedAmount.
+    await exec<ProjectBudgetLineMutateResult>(org.orgId, owner.userId, 'projects.budget_line.update', {
+      projectId: kickoff.projectId,
+      budgetLineId: updatedLine1.id,
+      note: 'Ghi chu bao toan',
+    });
+    const reimported = await exec<ProjectBudgetLineBulkUpsertResult>(
+      org.orgId,
+      owner.userId,
+      'projects.budget_line.bulk_upsert',
+      {
+        projectId: kickoff.projectId,
+        items: [
+          {
+            code: updatedLine1.code,
+            name: updatedLine1.name,
+            category: updatedLine1.category,
+            plannedAmount: '20000000',
+          },
+        ],
+      },
+    );
+    const afterReimportLine1 = reimported.lines.find((l) => l.id === updatedLine1.id)!;
+    expect(afterReimportLine1.revisedAmount).toBe('14000000.0000');
+    expect(afterReimportLine1.note).toBe('Ghi chu bao toan');
   }, 60_000);
 
   it('paginates projects.material.sync_finance_costs cleanly past 200 provisional rows (#11606 Item 3)', async () => {
@@ -904,12 +959,17 @@ suite('Wave 37A Slice 1 (#11763): Project BOQ Budget Lines, Variance Engine, CRM
         billingMode: 'retainer',
         budgetCurrency: 'VND',
         budgetAmount: '20000000',
-        retainerCadence: 'monthly',
-        retainerHoursCap: '40',
-        retainerFeeAmount: '20000000',
-        retainerFeeCurrency: 'VND',
+        budgetHours: '40',
       },
     );
+    await exec(org.orgId, owner.userId, 'projects.retainer.update_config', {
+      projectId: retProjId,
+      cadence: 'monthly',
+      hoursCap: '40.00',
+      feeAmount: '20000000',
+      feeCurrency: 'VND',
+      rolloverMode: 'none',
+    });
 
     // Issue #1: 10 units @ 100,000 = 1,000,000 on 2026-01-15.
     //   - Partial return 2 units on 2026-01-25 (within Jan!)

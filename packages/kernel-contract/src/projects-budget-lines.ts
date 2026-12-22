@@ -136,7 +136,7 @@ export const zProjectBudgetLineQtyOut = z
 
 export const zProjectBudgetLinePctOut = z
   .string()
-  .regex(/^-?\d{1,12}\.\d{2}$/, 'percentage string formatted to 2 decimals');
+  .regex(/^-?\d{1,24}\.\d{2}$/, 'percentage string formatted to 2 decimals');
 
 export const zProjectBudgetLine = z.object({
   id: zId,

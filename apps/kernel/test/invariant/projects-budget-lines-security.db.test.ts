@@ -397,6 +397,63 @@ suite('invariant (#11763): Wave 37A project_budget_line RLS, RBAC, triggers, age
         ),
         expectedCode,
       );
+      await expectErrorCode(
+        rt.execute(
+          'projects.budget_line.update',
+          {
+            projectId: privateProjectId,
+            budgetLineId: created.line.id,
+            name: 'Unauthorized edit',
+          },
+          { actor: asUser(who), orgId, idempotencyKey: randomUUID() },
+        ),
+        expectedCode,
+      );
+      await expectErrorCode(
+        rt.execute(
+          'projects.budget_line.delete',
+          {
+            projectId: privateProjectId,
+            budgetLineId: created.line.id,
+          },
+          { actor: asUser(who), orgId, idempotencyKey: randomUUID() },
+        ),
+        expectedCode,
+      );
+      await expectErrorCode(
+        rt.execute(
+          'projects.budget_line.bulk_upsert',
+          {
+            projectId: privateProjectId,
+            items: [{ code: 'BOQ-DENIED-2', name: 'Denied', category: 'other', plannedAmount: '1000' }],
+          },
+          { actor: asUser(who), orgId, idempotencyKey: randomUUID() },
+        ),
+        expectedCode,
+      );
+      await expectErrorCode(
+        rt.execute(
+          'projects.budget_line.reorder',
+          {
+            projectId: privateProjectId,
+            orderedIds: [created.line.id],
+          },
+          { actor: asUser(who), orgId, idempotencyKey: randomUUID() },
+        ),
+        expectedCode,
+      );
+      await expectErrorCode(
+        rt.execute(
+          'projects.budget_line.batch_assign',
+          {
+            projectId: privateProjectId,
+            budgetLineId: created.line.id,
+            assignments: [{ kind: 'expense', id: randomUUID() }],
+          },
+          { actor: asUser(who), orgId, idempotencyKey: randomUUID() },
+        ),
+        expectedCode,
+      );
     }
 
     // 3. Direct SQL RLS checks over real login roles.
@@ -579,7 +636,7 @@ suite('invariant (#11763): Wave 37A project_budget_line RLS, RBAC, triggers, age
       {
         projectId: purgeProjectId,
         budgetLineId: pLine.line.id,
-        category: 'materials',
+        category: 'other',
         title: 'Expense linked to BOQ',
         incurredOn: today,
         amount: '500000',

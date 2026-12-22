@@ -50,7 +50,6 @@ import {
   canWriteProject,
   formatCostDecimalOutput,
   loadProject,
-  loadProjectMarginSummary,
   memberProfilesMap,
   userOf,
   type ProjectRow,
@@ -309,24 +308,68 @@ function hydrateBudgetLines(
   });
 }
 
+const BUDGET_LINE_ARCHIVED_HISTORY_MAX = 500;
+
 async function fetchBudgetLineRowsForProject(
   trx: Trx,
   orgId: string,
   projectId: string,
   includeArchived: boolean,
 ): Promise<RawBudgetLineRow[]> {
-  let q = trx
-    .selectFrom('ludy_projects.project_budget_line')
-    .select(BUDGET_LINE_SELECT_COLUMNS)
-    .where('org_id', '=', orgId)
-    .where('project_id', '=', projectId);
   if (!includeArchived) {
-    q = q.where('status', '!=', 'archived');
+    return (await trx
+      .selectFrom('ludy_projects.project_budget_line')
+      .select(BUDGET_LINE_SELECT_COLUMNS)
+      .where('org_id', '=', orgId)
+      .where('project_id', '=', projectId)
+      .where('status', '!=', 'archived')
+      .orderBy('sort_order', 'asc')
+      .orderBy('id', 'asc')
+      .execute()) as RawBudgetLineRow[];
   }
-  return (await q.orderBy('sort_order', 'asc').orderBy('id', 'asc').execute()) as RawBudgetLineRow[];
+  const { rows } = await sql<RawBudgetLineRow>`
+    SELECT *
+    FROM (
+      (
+        SELECT
+          id, project_id, code, name, category, unit,
+          planned_quantity::text AS planned_quantity,
+          planned_unit_rate::text AS planned_unit_rate,
+          planned_amount::text AS planned_amount,
+          revised_amount::text AS revised_amount,
+          currency, milestone_id, change_order_id, source_kind,
+          source_quote_line_no, alert_threshold_pct, status, sort_order,
+          note, created_by, created_at, updated_at
+        FROM ludy_projects.project_budget_line
+        WHERE org_id = ${orgId}::uuid
+          AND project_id = ${projectId}::uuid
+          AND status <> 'archived'
+      )
+      UNION ALL
+      (
+        SELECT
+          id, project_id, code, name, category, unit,
+          planned_quantity::text AS planned_quantity,
+          planned_unit_rate::text AS planned_unit_rate,
+          planned_amount::text AS planned_amount,
+          revised_amount::text AS revised_amount,
+          currency, milestone_id, change_order_id, source_kind,
+          source_quote_line_no, alert_threshold_pct, status, sort_order,
+          note, created_by, created_at, updated_at
+        FROM ludy_projects.project_budget_line
+        WHERE org_id = ${orgId}::uuid
+          AND project_id = ${projectId}::uuid
+          AND status = 'archived'
+        ORDER BY updated_at DESC, id DESC
+        LIMIT ${BUDGET_LINE_ARCHIVED_HISTORY_MAX}
+      )
+    ) AS bounded_lines
+    ORDER BY sort_order ASC, id ASC`.execute(trx);
+  return rows;
 }
 
-interface RawGroupedCostRow {
+interface RawSnapshotCostRow {
+  source_kind: 'expense' | 'material' | 'work_order' | 'cash_advance' | 'labor';
   budget_line_id: string | null;
   cnt: number;
   total_amount: string;
@@ -338,67 +381,104 @@ export async function loadProjectBudgetLineVarianceSummary(
   project: Pick<ProjectRow, 'id' | 'budget_amount' | 'budget_currency' | 'default_hourly_cost_rate'>,
   includeArchived: boolean,
 ): Promise<ProjectBudgetLineVarianceSummaryResult> {
-  const [rawLines, expenseAggRes, materialAggRes, workOrderAggRes, advanceAggRes, marginSummary] =
-    await Promise.all([
-      fetchBudgetLineRowsForProject(trx, orgId, project.id, includeArchived),
-      sql<RawGroupedCostRow>`
-        SELECT
-          pe.budget_line_id,
-          pg_catalog.count(*)::int AS cnt,
-          COALESCE(pg_catalog.sum(pe.amount), 0)::text AS total_amount
-        FROM ludy_projects.project_expense pe
-        WHERE pe.org_id = ${orgId}::uuid
-          AND pe.project_id = ${project.id}::uuid
-          AND pe.currency = ${project.budget_currency}
-        GROUP BY pe.budget_line_id`.execute(trx),
-      sql<RawGroupedCostRow>`
-        SELECT
-          pmi.budget_line_id,
-          pg_catalog.count(*)::int AS cnt,
-          COALESCE(
-            pg_catalog.sum(
-              pg_catalog.round(GREATEST(0::numeric, pmi.quantity - pmi.returned_quantity) * pmi.unit_cost, 4)
-            ),
-            0
-          )::text AS total_amount
-        FROM ludy_projects.project_material_issue pmi
-        WHERE pmi.org_id = ${orgId}::uuid
-          AND pmi.project_id = ${project.id}::uuid
-          AND pmi.currency = ${project.budget_currency}
-          AND pmi.status <> 'voided'
-        GROUP BY pmi.budget_line_id`.execute(trx),
-      sql<RawGroupedCostRow>`
-        SELECT
-          pwo.budget_line_id,
-          pg_catalog.count(*)::int AS cnt,
-          COALESCE(pg_catalog.sum(pwo.agreed_amount), 0)::text AS total_amount
-        FROM ludy_projects.project_work_order pwo
-        WHERE pwo.org_id = ${orgId}::uuid
-          AND pwo.project_id = ${project.id}::uuid
-          AND pwo.currency = ${project.budget_currency}
-          AND pwo.status IN ('draft', 'sent', 'submitted', 'revision_requested')
-        GROUP BY pwo.budget_line_id`.execute(trx),
-      sql<RawGroupedCostRow>`
-        SELECT
-          pca.budget_line_id,
-          pg_catalog.count(*)::int AS cnt,
-          COALESCE(
-            pg_catalog.sum(
-              GREATEST(
-                0::numeric,
-                pca.amount - (pca.settled_expense_amount - pca.overspend_reimbursed_amount) - pca.returned_cash_amount
-              )
-            ),
-            0
-          )::text AS total_amount
-        FROM ludy_projects.project_cash_advance pca
-        WHERE pca.org_id = ${orgId}::uuid
-          AND pca.project_id = ${project.id}::uuid
-          AND pca.currency = ${project.budget_currency}
-          AND pca.status IN ('open', 'partially_settled')
-        GROUP BY pca.budget_line_id`.execute(trx),
-      loadProjectMarginSummary(trx, orgId, project),
-    ]);
+  // Single-statement UNION ALL guarantees expenses, materials, open work orders, open cash advances,
+  // and labor are read from the exact same PostgreSQL MVCC snapshot (zero double-counting or drop
+  // under concurrent work_order.accept or cash_advance.settle_expense).
+  const [rawLines, snapshotCostRes] = await Promise.all([
+    fetchBudgetLineRowsForProject(trx, orgId, project.id, includeArchived),
+    sql<RawSnapshotCostRow>`
+      SELECT
+        'expense'::text AS source_kind,
+        pe.budget_line_id,
+        pg_catalog.count(*)::int AS cnt,
+        COALESCE(pg_catalog.sum(pe.amount), 0)::text AS total_amount
+      FROM ludy_projects.project_expense pe
+      WHERE pe.org_id = ${orgId}::uuid
+        AND pe.project_id = ${project.id}::uuid
+        AND pe.currency = ${project.budget_currency}
+      GROUP BY pe.budget_line_id
+      UNION ALL
+      SELECT
+        'material'::text AS source_kind,
+        pmi.budget_line_id,
+        pg_catalog.count(*)::int AS cnt,
+        COALESCE(
+          pg_catalog.sum(
+            pg_catalog.round(GREATEST(0::numeric, pmi.quantity - pmi.returned_quantity) * pmi.unit_cost, 4)
+          ),
+          0
+        )::text AS total_amount
+      FROM ludy_projects.project_material_issue pmi
+      WHERE pmi.org_id = ${orgId}::uuid
+        AND pmi.project_id = ${project.id}::uuid
+        AND pmi.currency = ${project.budget_currency}
+        AND pmi.status <> 'voided'
+      GROUP BY pmi.budget_line_id
+      UNION ALL
+      SELECT
+        'work_order'::text AS source_kind,
+        pwo.budget_line_id,
+        pg_catalog.count(*)::int AS cnt,
+        COALESCE(pg_catalog.sum(pwo.agreed_amount), 0)::text AS total_amount
+      FROM ludy_projects.project_work_order pwo
+      WHERE pwo.org_id = ${orgId}::uuid
+        AND pwo.project_id = ${project.id}::uuid
+        AND pwo.currency = ${project.budget_currency}
+        AND pwo.status IN ('draft', 'sent', 'submitted', 'revision_requested')
+      GROUP BY pwo.budget_line_id
+      UNION ALL
+      SELECT
+        'cash_advance'::text AS source_kind,
+        pca.budget_line_id,
+        pg_catalog.count(*)::int AS cnt,
+        COALESCE(
+          pg_catalog.sum(
+            GREATEST(
+              0::numeric,
+              pca.amount - (pca.settled_expense_amount - pca.overspend_reimbursed_amount) - pca.returned_cash_amount
+            )
+          ),
+          0
+        )::text AS total_amount
+      FROM ludy_projects.project_cash_advance pca
+      WHERE pca.org_id = ${orgId}::uuid
+        AND pca.project_id = ${project.id}::uuid
+        AND pca.currency = ${project.budget_currency}
+        AND pca.status IN ('open', 'partially_settled')
+      GROUP BY pca.budget_line_id
+      UNION ALL
+      SELECT
+        'labor'::text AS source_kind,
+        NULL::uuid AS budget_line_id,
+        pg_catalog.count(*)::int AS cnt,
+        COALESCE(
+          pg_catalog.sum(
+            pg_catalog.round(
+              (te.duration_minutes::numeric * COALESCE(te.cost_rate, p.default_hourly_cost_rate, 0)) / 60,
+              4
+            )
+          ),
+          0
+        )::text AS total_amount
+      FROM ludy_projects.time_entry te
+      JOIN ludy_projects.project p
+        ON p.org_id = te.org_id
+       AND p.id = te.project_id
+      WHERE te.org_id = ${orgId}::uuid
+        AND te.project_id = ${project.id}::uuid
+        AND te.ended_at IS NOT NULL
+        AND te.duration_minutes IS NOT NULL
+        AND te.duration_minutes > 0
+        AND (
+          te.task_id IS NULL
+          OR EXISTS (
+            SELECT 1
+            FROM ludy_kernel.task t
+            WHERE t.org_id = te.org_id
+              AND t.id = te.task_id
+          )
+        )`.execute(trx),
+  ]);
 
   const creatorIds = [
     ...new Set(rawLines.map((r) => r.created_by).filter((id): id is string => id !== null)),
@@ -442,25 +522,26 @@ export async function loadProjectBudgetLineVarianceSummary(
     return unallocAcc;
   };
 
-  for (const row of expenseAggRes.rows) {
+  let laborCostDec: InstanceType<typeof Decimal> = ZERO;
+  for (const row of snapshotCostRes.rows) {
+    if (row.source_kind === 'labor') {
+      laborCostDec = laborCostDec.plus(money(row.total_amount));
+      continue;
+    }
     const b = bucketFor(row.budget_line_id);
-    b.expenseDec = b.expenseDec.plus(money(row.total_amount));
-    b.expenseCount += Number(row.cnt ?? 0);
-  }
-  for (const row of materialAggRes.rows) {
-    const b = bucketFor(row.budget_line_id);
-    b.materialDec = b.materialDec.plus(money(row.total_amount));
-    b.materialIssueCount += Number(row.cnt ?? 0);
-  }
-  for (const row of workOrderAggRes.rows) {
-    const b = bucketFor(row.budget_line_id);
-    b.workOrderDec = b.workOrderDec.plus(money(row.total_amount));
-    b.openWorkOrderCount += Number(row.cnt ?? 0);
-  }
-  for (const row of advanceAggRes.rows) {
-    const b = bucketFor(row.budget_line_id);
-    b.advanceDec = b.advanceDec.plus(money(row.total_amount));
-    b.openAdvanceCount += Number(row.cnt ?? 0);
+    if (row.source_kind === 'expense') {
+      b.expenseDec = b.expenseDec.plus(money(row.total_amount));
+      b.expenseCount += Number(row.cnt ?? 0);
+    } else if (row.source_kind === 'material') {
+      b.materialDec = b.materialDec.plus(money(row.total_amount));
+      b.materialIssueCount += Number(row.cnt ?? 0);
+    } else if (row.source_kind === 'work_order') {
+      b.workOrderDec = b.workOrderDec.plus(money(row.total_amount));
+      b.openWorkOrderCount += Number(row.cnt ?? 0);
+    } else if (row.source_kind === 'cash_advance') {
+      b.advanceDec = b.advanceDec.plus(money(row.total_amount));
+      b.openAdvanceCount += Number(row.cnt ?? 0);
+    }
   }
 
   let plannedTotalDec = ZERO;
@@ -571,7 +652,6 @@ export async function loadProjectBudgetLineVarianceSummary(
     };
   });
 
-  const laborCostDec = money(marginSummary.laborCostAmount);
   const unallocActualDec = laborCostDec.plus(unallocAcc.expenseDec).plus(unallocAcc.materialDec);
   const unallocCommittedDec = unallocAcc.workOrderDec.plus(unallocAcc.advanceDec);
   const unallocExposureDec = unallocActualDec.plus(unallocCommittedDec);
@@ -929,6 +1009,13 @@ export const projectBudgetLineUpdate = defineCommand({
     const nextStatus: ProjectBudgetLineStatusContract =
       input.status ?? (existing.status as ProjectBudgetLineStatusContract);
     if (existing.status === 'archived' && nextStatus !== 'archived') {
+      if (existing.currency !== project.budget_currency) {
+        throw new DomainError(
+          'PROJECT_EXPENSE_CURRENCY_MISMATCH',
+          409,
+          'Không thể khôi phục hạng mục dự toán có đơn vị tiền tệ khác với tiền tệ hiện tại của dự án',
+        );
+      }
       const { rows: countRows } = await sql<{ active_count: number }>`
         SELECT pg_catalog.count(*)::int AS active_count
         FROM ludy_projects.project_budget_line
@@ -969,14 +1056,34 @@ export const projectBudgetLineUpdate = defineCommand({
           ? normalizeNonNegativeMoney4(input.plannedUnitRate, 'Đơn giá dự toán')
           : null
         : existing.planned_unit_rate;
-    const nextPlannedAmount =
-      input.plannedAmount !== undefined
-        ? normalizeNonNegativeMoney4(input.plannedAmount, 'Giá trị dự toán ban đầu')
-        : existing.planned_amount;
+    const qtyOrRateChanged = input.plannedQuantity !== undefined || input.plannedUnitRate !== undefined;
+    let nextPlannedAmount: string;
+    if (input.plannedAmount !== undefined) {
+      nextPlannedAmount = normalizeNonNegativeMoney4(input.plannedAmount, 'Giá trị dự toán ban đầu');
+    } else if (qtyOrRateChanged && nextPlannedQty !== null && nextPlannedRate !== null) {
+      const computed = money(nextPlannedQty)
+        .mul(money(nextPlannedRate))
+        .toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+      if (!computed.isFinite() || computed.isNegative() || computed.greaterThan(AMOUNT_MAX_DEC)) {
+        throw new DomainError(
+          'PROJECT_BUDGET_LINE_INVALID_AMOUNT',
+          422,
+          'Giá trị dự toán tính từ khối lượng x đơn giá vượt quá giới hạn cho phép',
+        );
+      }
+      nextPlannedAmount = formatMoney4(computed);
+    } else {
+      nextPlannedAmount = existing.planned_amount;
+    }
+    const hadPriorRevision =
+      existing.change_order_id !== null ||
+      !money(existing.revised_amount).equals(money(existing.planned_amount));
     const nextRevisedAmount =
       input.revisedAmount !== undefined
         ? normalizeNonNegativeMoney4(input.revisedAmount, 'Giá trị dự toán điều chỉnh')
-        : existing.revised_amount;
+        : !hadPriorRevision && nextPlannedAmount !== existing.planned_amount
+          ? nextPlannedAmount
+          : existing.revised_amount;
     const nextMilestoneId =
       input.milestoneId !== undefined ? input.milestoneId : existing.milestone_id;
     const nextChangeOrderId =
@@ -1175,15 +1282,21 @@ export const projectBudgetLineBulkUpsert = defineCommand({
         lower,
         name: item.name.trim(),
         category: item.category,
+        hasUnit: item.unit !== undefined,
         unit: normalizeOptionalText(item.unit) ?? null,
+        hasPlannedQuantity: item.plannedQuantity !== undefined,
         plannedQuantity: amounts.plannedQuantity,
+        hasPlannedUnitRate: item.plannedUnitRate !== undefined,
         plannedUnitRate: amounts.plannedUnitRate,
         plannedAmount: amounts.plannedAmount,
+        hasRevisedAmount: item.revisedAmount !== undefined,
         revisedAmount: amounts.revisedAmount,
         milestoneId: item.milestoneId,
         sourceKind: (item.sourceKind ?? 'manual') as ProjectBudgetLineSourceKindContract,
+        hasAlertThresholdPct: item.alertThresholdPct !== undefined,
         alertThresholdPct: item.alertThresholdPct ?? PROJECT_BUDGET_LINE_ALERT_THRESHOLD_DEFAULT,
         sortOrder: item.sortOrder,
+        hasNote: item.note !== undefined,
         note: normalizeOptionalText(item.note) ?? null,
       };
     });
@@ -1276,21 +1389,35 @@ export const projectBudgetLineBulkUpsert = defineCommand({
     for (const item of normalizedItems) {
       const match = existingByLowerCode.get(item.lower);
       if (match) {
+        const hadPriorRevision =
+          match.change_order_id !== null ||
+          !money(match.revised_amount).equals(money(match.planned_amount));
+        const nextRevisedAmount = item.hasRevisedAmount
+          ? item.revisedAmount
+          : hadPriorRevision
+            ? match.revised_amount
+            : item.plannedAmount;
         await ctx.trx
           .updateTable('ludy_projects.project_budget_line')
           .set({
             code: item.code,
             name: item.name,
             category: item.category,
-            unit: item.unit,
-            planned_quantity: item.plannedQuantity,
-            planned_unit_rate: item.plannedUnitRate,
+            unit: item.hasUnit ? item.unit : match.unit,
+            planned_quantity: item.hasPlannedQuantity
+              ? item.plannedQuantity
+              : match.planned_quantity,
+            planned_unit_rate: item.hasPlannedUnitRate
+              ? item.plannedUnitRate
+              : match.planned_unit_rate,
             planned_amount: item.plannedAmount,
-            revised_amount: item.revisedAmount,
+            revised_amount: nextRevisedAmount,
             milestone_id: item.milestoneId !== undefined ? item.milestoneId : match.milestone_id,
-            alert_threshold_pct: item.alertThresholdPct,
+            alert_threshold_pct: item.hasAlertThresholdPct
+              ? item.alertThresholdPct
+              : match.alert_threshold_pct,
             sort_order: item.sortOrder ?? match.sort_order,
-            note: item.note,
+            note: item.hasNote ? item.note : match.note,
             updated_at: ctx.now,
           })
           .where('org_id', '=', ctx.orgId)
@@ -1410,7 +1537,10 @@ export const projectBudgetLineReorder = defineCommand({
       UPDATE ludy_projects.project_budget_line pbl
          SET sort_order = ord.sort_order,
              updated_at = ${ctx.now}
-        FROM pg_catalog.unnest(${fullOrderIds}::uuid[], ${fullOrders}::int[]) AS ord(id, sort_order)
+        FROM ROWS FROM (
+          pg_catalog.unnest(${fullOrderIds}::uuid[]),
+          pg_catalog.unnest(${fullOrders}::int[])
+        ) AS ord(id, sort_order)
        WHERE pbl.org_id = ${ctx.orgId}::uuid
          AND pbl.project_id = ${project.id}::uuid
          AND pbl.id = ord.id`.execute(ctx.trx);

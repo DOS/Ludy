@@ -499,7 +499,10 @@ export async function loadRetainerMonthEndConsole(
               ),
               0
             )::text AS amount
-          FROM pg_catalog.unnest(${projectIds}::uuid[], ${projectEndDates}::date[]) AS pc(project_id, current_end_on)
+          FROM ROWS FROM (
+            pg_catalog.unnest(${projectIds}::uuid[]),
+            pg_catalog.unnest(${projectEndDates}::date[])
+          ) AS pc(project_id, current_end_on)
           JOIN ludy_projects.project_material_issue pmi
             ON pmi.org_id = ${ctx.orgId}::uuid
            AND pmi.project_id = pc.project_id
