@@ -160,12 +160,14 @@ const BUILDER_KIND_OF_LABEL: ReadonlyArray<readonly [RegExp, string]> = [
   [/^Confirmed obligation(?![\p{L}\p{N}])/u, 'sign_obligation'],
 ];
 // (#11771) Whether a cited text OPENS with the words of a line `briefLines` builds ("Supplier payable for ...", "Confirmed obligation for ..."), read more broadly than `LABELLED_KINDS` reads it, because the answer is a drop: after NFKC, in
-// any case, with a lead of blanks, bullets, quotes, brackets, list numbers, hidden characters and marks skipped and any hidden character or run of blanks inside the words ignored. Only the first 160 characters are looked at (a linear scan).
+// any case, with a lead of blanks, bullets, quotes, brackets, list numbers, dates, hidden characters and marks skipped and any hidden character or run of blanks inside the words ignored. The dates are taken out and the lead is skipped
+// over the WHOLE text first (as the reader of dev does, `withoutDays` then `trimStart`: a lead of any length, a date written with a "/" goes first), and only then are the first 160 characters looked at. Every step is a linear scan.
 const BUILDER_OPENING_RE = /^(?:customer\s*receivable|supplier\s*payable|esign\s*contract|confirmed\s*obligation)(?![\p{L}\p{N}])/u;
-const BUILDER_OPENING_LEAD_RE = /^[\s\p{Cf}\p{Cc}\p{M}\u00a0\u2800\u115f\u1160\u3164\uffa0*>"'`()[\]{}<|#\-\u2022\u00b7\u25aa\u2023\u25e6\u201c\u201d\u2018\u2019\u2013\u2014\d.]+/u;
+const BUILDER_OPENING_LEAD_RE = /^[\s\p{Cf}\p{Cc}\p{M}\u00a0\u2800\u115f\u1160\u3164\uffa0*>"'`()[\]{}<|#\-\u2022\u00b7\u25aa\u2023\u25e6\u201c\u201d\u2018\u2019\u2013\u2014\d./]+/u;
 function opensWithBuilderLabel(text: string): boolean {
-  const head = safeNormalize(text.slice(0, 160), 'NFKC').replace(/[\p{Cf}\p{Cc}\u2800\u115f\u1160\u3164\uffa0]/gu, ' ').toLowerCase();
-  return BUILDER_OPENING_RE.test(head.replace(BUILDER_OPENING_LEAD_RE, '').replace(/\p{M}/gu, ''));
+  const lead = safeNormalize(withoutDays(text), 'NFKC').replace(BUILDER_OPENING_LEAD_RE, '');
+  const head = lead.slice(0, 160).replace(/[\p{Cf}\p{Cc}\u2800\u115f\u1160\u3164\uffa0]/gu, ' ').toLowerCase();
+  return BUILDER_OPENING_RE.test(head.replace(/\p{M}/gu, ''));
 }
 export function builtByBriefLines(citedText: string, kind: string | undefined): boolean {
   if (kind === undefined) return false;
