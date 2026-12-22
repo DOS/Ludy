@@ -925,7 +925,7 @@ export const projectMaterialIssue = defineCommand({
         }
       } else {
         issuedOn = moveInInitialCard.date;
-        financeWarehouseId = moveInInitialCard.warehouseId ?? input.financeWarehouseId ?? null;
+        financeWarehouseId = input.financeWarehouseId ?? null;
       }
 
       const card = effectiveCard ?? preCard;
@@ -1507,6 +1507,14 @@ export const projectMaterialReturn = defineCommand({
       }
     }
     const origMoveAlreadyReversed = origMove?.reversed === true;
+
+    if (shouldSyncFinance && existing.finance_stock_move_id !== null && !origMove) {
+      throw new DomainError(
+        'PROJECT_MATERIAL_FINANCE_MOVE_UNVERIFIED',
+        409,
+        'Không thể xác minh phiếu xuất kho gốc trong 500 phát sinh gần nhất bên Tài chính. Hãy kiểm tra trạng thái bên Tài chính hoặc hoàn nhập riêng phần dự án (tắt đồng bộ kho).',
+      );
+    }
 
     let financeReturnMoveId: string | null = null;
     if (shouldSyncFinance && !origMoveAlreadyReversed) {

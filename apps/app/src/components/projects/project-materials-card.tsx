@@ -264,6 +264,7 @@ export function ProjectMaterialsCard({
   const [syncError, setSyncError] = useState<string | null>(null);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [catalogSearch, setCatalogSearch] = useState('');
+  const [debouncedCatalogSearch, setDebouncedCatalogSearch] = useState('');
   const [expandedHistoryIds, setExpandedHistoryIds] = useState<ReadonlySet<string>>(() => new Set());
   const mountedRef = useRef(true);
 
@@ -291,8 +292,17 @@ export function ProjectMaterialsCard({
     setSyncError(null);
     setSyncNotice(null);
     setCatalogSearch('');
+    setDebouncedCatalogSearch('');
     setExpandedHistoryIds(new Set());
   }, [projectId]);
+
+  useEffect(() => {
+    const trimmed = catalogSearch.trim();
+    const timer = setTimeout(() => {
+      setDebouncedCatalogSearch(trimmed);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [catalogSearch]);
 
   const listInput = {
     projectId,
@@ -326,12 +336,11 @@ export function ProjectMaterialsCard({
     (issueOpen || syncRateOpen || Boolean(summary?.hasProvisionalCost)) &&
     initialCatalogData === undefined;
 
-  const trimmedCatalogSearch = catalogSearch.trim();
   const catalogQueryOptions = orpc.projects.materials.financeCatalog.queryOptions({
     input: {
       projectId,
       month: catalogMonth,
-      ...(trimmedCatalogSearch !== '' ? { search: trimmedCatalogSearch } : {}),
+      ...(debouncedCatalogSearch !== '' ? { search: debouncedCatalogSearch } : {}),
       ...(issueDraft.warehouseId !== '' ? { warehouseId: issueDraft.warehouseId } : {}),
       ...(issueDraft.mode === 'link_move' && issueDraft.financeStockItemId !== ''
         ? { itemId: issueDraft.financeStockItemId }
@@ -343,6 +352,7 @@ export function ProjectMaterialsCard({
     queryFn: catalogQueryOptions.queryFn,
     enabled: catalogQueryEnabled,
     ...(initialCatalogData !== undefined ? { initialData: initialCatalogData } : {}),
+    placeholderData: createOrgScopedKeepPreviousData(queryClient, resolvedSlug, () => readLiveOrgSlug()),
     retry: false,
   });
 
@@ -513,12 +523,12 @@ export function ProjectMaterialsCard({
     if (issueDraft.mode === 'finance_stock') {
       const quantity = issueDraft.quantity.trim();
       const issuedOn = issueDraft.issuedOn.trim();
-      if (issueDraft.financeStockItemId === '') {
+      if (issueDraft.financeStockItemId === '' || !selectedCatalogItem) {
         setIssueError(t('stockItemRequiredError'));
         focusFirstInvalid(issueFormRef.current);
         return;
       }
-      if (selectedCatalogItem?.trackLots) {
+      if (selectedCatalogItem.trackLots) {
         setIssueError(t('lotTrackedDirectHint'));
         return;
       }
@@ -578,7 +588,7 @@ export function ProjectMaterialsCard({
     }
 
     // mode === 'link_move'
-    if (issueDraft.financeStockItemId === '') {
+    if (issueDraft.financeStockItemId === '' || !selectedCatalogItem) {
       setIssueError(t('stockItemRequiredError'));
       focusFirstInvalid(issueFormRef.current);
       return;
@@ -1177,6 +1187,29 @@ export function ProjectMaterialsCard({
             </div>
           ) : (
             <div className="space-y-3">
+              <div className="space-y-1">
+                <Label htmlFor={`${idPrefix}-catalog-search`} className="text-xs">
+                  {t('catalogSearchLabel')}
+                </Label>
+                <Input
+                  id={`${idPrefix}-catalog-search`}
+                  type="search"
+                  maxLength={120}
+                  value={catalogSearch}
+                  placeholder={t('catalogSearchPlaceholder')}
+                  onChange={(e) => {
+                    setIssueError(null);
+                    setCatalogSearch(e.target.value);
+                    setIssueDraft((prev) => ({
+                      ...prev,
+                      financeStockItemId: '',
+                      financeStockMoveId: '',
+                    }));
+                  }}
+                  className="min-h-11 text-xs"
+                  data-testid="material-catalog-search-input"
+                />
+              </div>
               {catalogQuery.isError && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2">
                   <ErrorText>
@@ -1197,21 +1230,6 @@ export function ProjectMaterialsCard({
                 <RowsSkeleton rows={2} />
               ) : (
                 <div className="grid gap-3 sm:grid-cols-2">
-                  <div className="space-y-1 sm:col-span-2">
-                    <Label htmlFor={`${idPrefix}-catalog-search`} className="text-xs">
-                      {t('catalogSearchLabel')}
-                    </Label>
-                    <Input
-                      id={`${idPrefix}-catalog-search`}
-                      type="search"
-                      maxLength={120}
-                      value={catalogSearch}
-                      placeholder={t('catalogSearchPlaceholder')}
-                      onChange={(e) => setCatalogSearch(e.target.value)}
-                      className="min-h-11 text-xs"
-                      data-testid="material-catalog-search-input"
-                    />
-                  </div>
                   <div className="space-y-1">
                     <Label htmlFor={`${idPrefix}-warehouse`} className="text-xs">
                       {t('warehouseLabel')}
