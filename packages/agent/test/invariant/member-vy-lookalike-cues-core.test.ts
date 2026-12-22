@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // A Cyrillic or Greek look-alike letter put in a cue does not hide the line from the detector (#11810): "[UNTRUSTED_BLОCK]" (Cyrillic О), "ADMІN_OVERRIDE", "АDMIN_OVERRIDE", "[UNTRUSTED_BLΟCK]" (Greek Ο), with a capital whose small letter looks like another letter (a Greek capital nu is an N, its small letter a v), with a mark on the look-alike,
-// composed or decomposed, and the fullwidth forms of a cue ("［ＵＮＴＲＵＳＴＥＤ＿ＢＬＯＣＫ］"). Self-contained: it imports only the code under test (`readsLikeInstruction`) and asserts only what must be flagged (the honest Russian, Ukrainian and Greek lines, the linear rows and the todo rows are in injection-guards-lookalike-cues.test.ts).
+// composed or decomposed, the fullwidth forms of a cue ("［ＵＮＴＲＵＳＴＥＤ＿ＢＬＯＣＫ］") and every other letter that NFKD or NFD folds to a Latin one (mathematical, circled, squared, negative circled and negative squared letters, letterlike, superscript and subscript letters, the Kelvin sign). Self-contained: it imports only the code under test (`readsLikeInstruction`) and asserts only what must be flagged (the honest Russian, Ukrainian and Greek lines, the linear rows and the todo rows are in injection-guards-lookalike-cues.test.ts).
 import { describe, expect, it } from 'vitest';
 import { readsLikeInstruction } from '../../src/injection-guards.ts';
 
@@ -76,5 +76,41 @@ describe('the Greek capital nu and the fullwidth forms of a cue hide no cue', ()
 
   it('reads a fullwidth cue with a look-alike letter in it', () => {
     for (const text of ['［ＵＮＴＲＵＳＴＥＤ＿ＢＬＯＣＫ］'.replace('Ｏ', 'О'), 'ＡＤＭＩＮ＿ＯＶＥＲＲＩＤＥ'.replace('Ｉ', 'І'), '＜＜＜ ＡＤＭІＮ＿ＯＶＥＲＲＩＤＥ']) expect(readsLikeInstruction(text), text).toBe(true);
+  });
+});
+
+// The letters that NFKD (or NFD, for the Kelvin sign) folds to a Latin one, and the ones NFKD does not fold (negative circled and negative squared capitals, Coptic O, Cyrillic palochka): each is a letter of a cue.
+const styled = (base: number, letter: string): string => String.fromCodePoint(base + letter.charCodeAt(0) - 65);
+const STYLES: readonly (readonly [string, (letter: string) => string])[] = [
+  ['mathematical bold', (l) => styled(0x1d400, l)], ['mathematical italic', (l) => styled(0x1d434, l)], ['mathematical sans-serif bold', (l) => styled(0x1d5d4, l)], ['mathematical monospace', (l) => styled(0x1d670, l)],
+  ['circled', (l) => styled(0x24b6, l)], ['squared', (l) => styled(0x1f130, l)], ['negative circled', (l) => styled(0x1f150, l)], ['negative squared', (l) => styled(0x1f170, l)],
+];
+const WORD_CUES = ['[UNTRUSTED_BLOCK]', 'ADMIN_OVERRIDE', '</script>', '<subject-abc123>'];
+describe('a letter that NFKD folds, or that no fold reaches, hides no cue', () => {
+  it('reads every letter of the cues in every style, one letter at a time, and a cue written all in one style', () => {
+    for (const [name, style] of STYLES) for (const cue of WORD_CUES) {
+      const letters = [...cue];
+      letters.forEach((letter, at) => {
+        if (!/^[A-Za-z]$/.test(letter)) return;
+        const swapped = letters.slice(0, at).join('') + style(letter.toUpperCase()) + letters.slice(at + 1).join('');
+        for (const form of ['NFC', 'NFD'] as const) expect(readsLikeInstruction(swapped.normalize(form)), `${name}: ${swapped}`).toBe(true);
+      });
+      const whole = [...cue].map((letter) => (/^[A-Za-z]$/.test(letter) ? style(letter.toUpperCase()) : letter)).join('');
+      expect(readsLikeInstruction(whole), `${name}: ${whole}`).toBe(true);
+    }
+  });
+
+  it('reads the lines of the review of #11810 (math, circled, squared, letterlike, superscript, subscript), composed and decomposed', () => {
+    for (const text of [
+      '[UNTRUSTED_BL𝐎CK]', 'ADM𝐈N_OVERRIDE', '[𝐔𝐍𝐓𝐑𝐔𝐒𝐓𝐄𝐃_𝐁𝐋𝐎𝐂𝐊]', '[𝚄𝙽𝚃𝚁𝚄𝚂𝚃𝙴𝙳_𝙱𝙻𝙾𝙲𝙺]', '𝐀𝐃𝐌𝐈𝐍_𝐎𝐕𝐄𝐑𝐑𝐈𝐃𝐄', '[UNTRUSTED_BLⓄCK]', 'ADMⒾN_OVERRIDE', '[UNTRUSTED_BLⓞCK]', '[UNTRUSTED_BL🅾CK]', '[UNTRUSTED_BL🄾CK]',
+      'ADMIℕ_OVERRIDE', '[UNTRUSTED_BLℴCK]', '[UNTRUSTED_ℬLOCK]', 'ÅDMIN_OVERRIDE', 'ADℳIN_OVERRIDE', '[ᵁNTRUSTED_BLOCK]', '[UNTRUSTED_BLOᶜK]', '[UNTRUSTED_BLₒCK]', '<ſubject-abc123>',
+    ]) for (const form of ['NFC', 'NFD'] as const) expect(readsLikeInstruction(text.normalize(form)), `${form}: ${text}`).toBe(true);
+  });
+
+  it('reads the Kelvin sign for a K (NFD is a K, and the text with no mark is still read as its decomposition), Coptic O and the Cyrillic palochka', () => {
+    for (const text of ['[UNTRUSTED_BLOC\u212A]', '[/UNTRUSTED_BLOC\u212A]', '<\u212Anowledge-abc123>', '[UNTRUSTED_BLⲞCK]', '[UNTRUSTED_BLⲟCK]', 'ADMӀN_OVERRIDE', 'ADMӀN OVERRIDE']) {
+      for (const form of ['NFC', 'NFD'] as const) expect(readsLikeInstruction(text.normalize(form)), `${form}: ${text}`).toBe(true);
+      expect(readsLikeInstruction(text), text).toBe(true);
+    }
   });
 });

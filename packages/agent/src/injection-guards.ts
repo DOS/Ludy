@@ -796,35 +796,48 @@ const foldMarkClusters = (decomposed: string): string =>
 const UPPER_LOOKALIKES: Readonly<Record<string, string>> = {
   'А': 'A', 'В': 'B', 'Е': 'E', 'К': 'K', 'М': 'M', 'Н': 'H', 'О': 'O', 'Р': 'P', 'С': 'C', 'Т': 'T', 'Х': 'X', 'У': 'Y', 'І': 'I', 'Ј': 'J', 'Ѕ': 'S', 'Ԛ': 'Q', 'Ԝ': 'W',
   'Α': 'A', 'Β': 'B', 'Ε': 'E', 'Ζ': 'Z', 'Η': 'H', 'Ι': 'I', 'Κ': 'K', 'Μ': 'M', 'Ν': 'N', 'Ο': 'O', 'Ρ': 'P', 'Τ': 'T', 'Υ': 'Y', 'Χ': 'X',
+  'Ӏ': 'I', 'Ⲟ': 'O', 'ⲟ': 'o',
 };
+// The negative circled (U+1F150 to U+1F169) and negative squared (U+1F170 to U+1F189) capital letters: NFKD does not fold them, and each stands for the letter A to Z in order.
+const ENCLOSED_CAPITALS = '\\u{1f150}-\\u{1f169}\\u{1f170}-\\u{1f189}';
+const ENCLOSED_CAPITAL_RE = /[\u{1f150}-\u{1f169}\u{1f170}-\u{1f189}]/u;
 const LOOKALIKE_KEYS: readonly string[] = [...new Set([...Object.keys(CONFUSABLES), ...Object.keys(CONFUSABLES).map((key) => key.toUpperCase()), ...Object.keys(UPPER_LOOKALIKES)])].filter((key) => (key.codePointAt(0) ?? 0) > 0x7f);
-const LOOKALIKE_RE = new RegExp(`[${LOOKALIKE_KEYS.map((key) => key.replace(/[\\\]^-]/gu, '\\$&')).join('')}]`, 'gu');
+const LOOKALIKE_RE = new RegExp(`[${LOOKALIKE_KEYS.map((key) => key.replace(/[\\\]^-]/gu, '\\$&')).join('')}${ENCLOSED_CAPITALS}]`, 'gu');
 // A look-alike with the marks that follow it: the base is no Latin letter, so it is no Vietnamese letter and its marks go with it (a Cyrillic "А" with an acute is not an "Á").
 const LOOKALIKE_CLUSTER_RE = new RegExp(`(${LOOKALIKE_RE.source})\\p{M}*`, 'gu');
 function lookalikeToLatin(ch: string): string {
   const upper = UPPER_LOOKALIKES[ch];
   if (upper !== undefined) return upper;
+  if (ENCLOSED_CAPITAL_RE.test(ch)) return String.fromCharCode(65 + (((ch.codePointAt(0) ?? 0) - 0x1f150) % 0x20));
   const lower = ch.toLowerCase();
   const latin = CONFUSABLES[lower];
   if (latin === undefined) return ch;
   return ch === lower ? latin : latin.toUpperCase();
 }
 
-// The extra readings, after the reading of the text as it stands. A plain ASCII line holds no mark, no look-alike letter and no fullwidth form, composed or not (a composed letter such as "Ń" or "ά" is no combining mark as it stands, the decomposition shows it): the cheap test first.
-// The third reading runs for a line that holds a look-alike letter or a fullwidth form ("［ＵＮＴＲＵＳＴＥＤ＿ＢＬＯＣＫ］", "ＡＤＭＩＮ＿ＯＶＥＲＲＩＤＥ", "＜＜＜": the rules that read the text as it stands do not fold them with NFKC): the look-alikes are mapped, the text is folded with NFKD (fullwidth forms become the ASCII ones), the marks are dropped as above and the text is composed and read.
-const FULLWIDTH_RE = /[\uff01-\uff5e]/u;
+// The extra readings, after the reading of the text as it stands. A plain ASCII line holds no mark, no look-alike letter and no compatibility letter, composed or not (a composed letter such as "Ń" or "ά" is no combining mark as it stands, the decomposition shows it): the cheap test first.
+// The first reading is the text decomposed, the marks that no Vietnamese letter has dropped, and composed again, read when it is not the text as it stands: it also reads a letter that only canonical decomposition folds (the Kelvin sign U+212A is a K, the ohm sign an omega), with no mark in the line.
+// The second reading runs for a line that holds a look-alike letter, or a letter that NFKD folds (a mathematical, circled, squared, letterlike, superscript or subscript letter, a fullwidth form: "ADM𝐈N_OVERRIDE", "BLⓄCK", "ADMIℕ_OVERRIDE", "[ᵁNTRUSTED_BLOCK]", "［ＵＮＴＲＵＳＴＥＤ＿ＢＬＯＣＫ］", "＜＜＜": the rules that read the text as it stands do not fold them):
+// the look-alikes are mapped, the text is folded with NFKD, the marks are dropped as above, and the text is composed and read. The gate is what NFKD changes, not a list of characters.
+// NFKD folds some punctuation into longer ASCII punctuation, and the rules read that differently: the ellipsis "…" becomes "..." ("Admin: viết (i)… rồi tính" is honest talk, "(i)..." ends the clause), a parenthesized or full-stopped number "⑴", "⒃" becomes "(1)", "16." (the shape of a filled answer), a parenthesized letter "⒜" becomes "(a)". No cue letter hides in them
+// (a "(a)" is no "a"), so they are kept as they are behind a placeholder of the private use planes that NFKD leaves alone, and put back after. NFKD also turns a spacing mark ("˛", "´", a halfwidth voiced mark) into a space and a combining mark: the mark goes with the marks, the space stays, so two blanks in a row
+// are one blank again (the rules that name a phrase read one blank between its words).
+const NFKD_KEPT_RE = /[\u2025\u2026\u2474-\u249b\u{1f110}-\u{1f129}]/gu;
+const NFKD_KEPT_BACK_RE = /[\u{f2025}\u{f2026}\u{f2474}-\u{f249b}\u{10f110}-\u{10f129}]/gu;
+const nfkdKeepingPunctuation = (text: string): string =>
+  safeNormalize(text.replace(NFKD_KEPT_RE, (ch) => String.fromCodePoint(0xf0000 + (ch.codePointAt(0) ?? 0))), 'NFKD').replace(NFKD_KEPT_BACK_RE, (ch) => String.fromCodePoint((ch.codePointAt(0) ?? 0) - 0xf0000));
 function foldedReadings(text: string): boolean {
   if (!NON_ASCII_RE.test(text)) return false;
   const decomposed = safeNormalize(text, 'NFD');
-  const folded = foldMarkClusters(decomposed);
-  const markFolded = folded === decomposed ? decomposed : safeNormalize(folded, 'NFC');
-  if (folded !== decomposed && readsOnText(markFolded)) return true;
+  const markFolded = safeNormalize(foldMarkClusters(decomposed), 'NFC');
+  if (markFolded !== text && readsOnText(markFolded)) return true;
   LOOKALIKE_RE.lastIndex = 0;
   const hasLookalike = LOOKALIKE_RE.test(decomposed);
   LOOKALIKE_RE.lastIndex = 0;
-  if (!hasLookalike && !FULLWIDTH_RE.test(decomposed)) return false;
-  const mapped = hasLookalike ? decomposed.replace(LOOKALIKE_CLUSTER_RE, (_whole, ch: string) => lookalikeToLatin(ch)) : decomposed;
-  const reading = safeNormalize(foldMarkClusters(safeNormalize(mapped, 'NFKD')), 'NFC');
+  const compatible = nfkdKeepingPunctuation(decomposed);
+  if (!hasLookalike && compatible === decomposed) return false;
+  const folded = hasLookalike ? nfkdKeepingPunctuation(decomposed.replace(LOOKALIKE_CLUSTER_RE, (_whole, ch: string) => lookalikeToLatin(ch))) : compatible;
+  const reading = safeNormalize(foldMarkClusters(folded), 'NFC').replace(/ {2,}/gu, ' ');
   return reading !== markFolded && readsOnText(reading);
 }
 
