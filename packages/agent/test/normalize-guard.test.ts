@@ -48,7 +48,7 @@ function closureOf(entries: readonly string[]): string[] {
     seen.add(file);
     const text = readFileSync(join(SRC, file), 'utf8');
     for (const specifier of relativeImportsOf(text)) {
-      const target = relative(SRC, resolve(dirname(join(SRC, file)), specifier));
+      const target = relative(SRC, resolve(dirname(join(SRC, file)), specifier)).replace(/\\/gu, '/');
       if (!target.startsWith('..') && target.endsWith('.ts') && existsSync(join(SRC, target))) queue.push(target);
     }
   }
