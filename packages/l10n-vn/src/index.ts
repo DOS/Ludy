@@ -23,6 +23,7 @@ export * from './labor-contracts.ts';
 export * from './recruiting.ts';
 export * from './recruiting-intake.ts';
 export * from './todo-quick-add.ts';
+export * from './voice-task-parse.ts';
 export * from './id-document.ts';
 export * from './receipt-document.ts';
 export * from './amount-in-words.ts';

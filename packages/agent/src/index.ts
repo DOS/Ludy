@@ -120,6 +120,7 @@ export * from './project-change-order-draft.ts';
 export * from './project-esign-handoff-draft.ts';
 export * from './project-work-order-audit.ts';
 export * from './project-cost-control-audit.ts';
+export * from './project-voice-capture.ts';
 export * from './project-crm-kickoff.ts';
 export * from './teamwork-mobile-brief.ts';
 export * from './project-handover.ts';

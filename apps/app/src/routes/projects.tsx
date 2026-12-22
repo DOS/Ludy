@@ -101,6 +101,7 @@ import {
 import { ProjectMeetingsCard } from '../components/project-meetings-card.tsx';
 import { ProjectMilestonesDialog, ProjectMilestonesStrip } from '../components/project-milestones-panel.tsx';
 import { ProjectBudgetPill } from '../components/projects/project-budget-card.tsx';
+import { VoiceMicIcon } from '../components/projects/voice-mic-icon.tsx';
 import {
   ProjectHrOkrBadge,
   useHrOkrAlignmentOptions,
@@ -241,6 +242,11 @@ const LazyProjectImportDialog = lazy(() =>
 const LazyProjectCrmKickoffPickerDialog = lazy(() =>
   import('../components/projects/project-crm-kickoff-picker-dialog.tsx').then((m) => ({
     default: m.ProjectCrmKickoffPickerDialog,
+  })),
+);
+const LazyVoiceTaskCaptureSheet = lazy(() =>
+  import('../components/projects/voice-task-capture-sheet.tsx').then((m) => ({
+    default: m.VoiceTaskCaptureSheet,
   })),
 );
 const LazyProjectTimeTab = lazy(() =>
@@ -648,6 +654,7 @@ export function ProjectsPage() {
   const [templateOpen, setTemplateOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [crmKickoffOpen, setCrmKickoffOpen] = useState(false);
+  const [voiceCaptureOpen, setVoiceCaptureOpen] = useState(false);
   const [metaFieldsOpen, setMetaFieldsOpen] = useState(false);
   const [settingsPopoverOpen, setSettingsPopoverOpen] = useState(false);
   const debouncedPortfolioSearch = useDebounced(search.trim(), 200);
@@ -809,6 +816,16 @@ export function ProjectsPage() {
               )}
               {canWrite && workspaceTab === 'projects' && (
                 <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="min-h-11 gap-1.5 md:min-h-9"
+                    onClick={() => setVoiceCaptureOpen(true)}
+                    data-testid="projects-voice-capture-button"
+                  >
+                    <VoiceMicIcon />
+                    <span>{t('voiceCapture.openBtn')}</span>
+                  </Button>
                   {crmEnabled && (
                     <Button
                       variant="outline"
@@ -1006,6 +1023,24 @@ export function ProjectsPage() {
                 mode="new"
                 onImported={(result) => {
                   void navigate({ to: '/$slug/projects/$id', params: { slug, id: result.projectId } });
+                }}
+              />
+            </Suspense>
+          )}
+
+          {canWrite && voiceCaptureOpen && (
+            <Suspense fallback={null}>
+              <LazyVoiceTaskCaptureSheet
+                key={slug}
+                open={voiceCaptureOpen}
+                onOpenChange={setVoiceCaptureOpen}
+                orgSlug={slug}
+                defaultTarget="project_task"
+                initialProjects={(query.data?.projects ?? [])
+                  .filter((p) => p.status !== 'archived')
+                  .map((p) => ({ id: p.id, name: p.name }))}
+                onCreated={() => {
+                  refreshProjectQueries();
                 }}
               />
             </Suspense>

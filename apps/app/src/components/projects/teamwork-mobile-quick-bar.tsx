@@ -4,7 +4,7 @@
 // preserves unsent drafts in localStorage across reloads/offline states, and works 100% deterministically with AI off.
 
 import { useMutation } from '@tanstack/react-query';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { TODO_TITLE_MAX } from '@ludy/kernel-contract';
 import { parseTodoQuickAdd } from '@ludy/l10n-vn';
@@ -16,6 +16,13 @@ import { client, errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import { browserTimeZone } from '../../lib/my-work.ts';
 import { buildTodoCreatePayload, type TodoQuickAddListOption } from '../../lib/quick-add.ts';
 import { toast } from '../../lib/toast.ts';
+import { VoiceMicIcon } from './voice-mic-icon.tsx';
+
+const LazyVoiceTaskCaptureSheet = lazy(() =>
+  import('./voice-task-capture-sheet.tsx').then((m) => ({
+    default: m.VoiceTaskCaptureSheet,
+  })),
+);
 
 export const MOBILE_QUICK_BAR_DRAFT_PREFIX = 'ludy:my-work:mobile-draft:';
 
@@ -86,7 +93,9 @@ function readNavigatorOnline(): boolean {
 export interface TeamworkMobileQuickBarProps {
   orgSlug: string;
   lists?: readonly TodoQuickAddListOption[] | undefined;
+  projects?: readonly TodoQuickAddListOption[] | undefined;
   listId?: string | null | undefined;
+  defaultProjectId?: string | null | undefined;
   defaultDueOn?: string | null | undefined;
   timeZoneOverride?: string | undefined;
   onCreated?: ((title: string) => void) | undefined;
@@ -96,7 +105,9 @@ export interface TeamworkMobileQuickBarProps {
 export function TeamworkMobileQuickBar({
   orgSlug,
   lists,
+  projects,
   listId = null,
+  defaultProjectId = null,
   defaultDueOn = null,
   timeZoneOverride,
   onCreated,
@@ -113,6 +124,7 @@ export function TeamworkMobileQuickBar({
   );
   const [isOnline, setIsOnline] = useState<boolean>(() => readNavigatorOnline());
   const [inlineNotice, setInlineNotice] = useState<{ tone: 'error' | 'warn'; text: string } | null>(null);
+  const [voiceOpen, setVoiceOpen] = useState(false);
 
   useEffect(() => {
     const saved = readMobileQuickBarDraft(orgSlug);
@@ -120,6 +132,7 @@ export function TeamworkMobileQuickBar({
     setDraft(saved);
     setRestoredFromStorage(saved.trim().length > 0);
     setInlineNotice(null);
+    setVoiceOpen(false);
   }, [orgSlug]);
 
   useEffect(() => {
@@ -281,6 +294,17 @@ export function TeamworkMobileQuickBar({
           </Button>
         )}
         <Button
+          type="button"
+          variant="outline"
+          disabled={createMutation.isPending}
+          onClick={() => setVoiceOpen(true)}
+          aria-label={t('voiceCapture')}
+          data-testid="teamwork-mobile-quick-bar-voice"
+          className="min-h-11 min-w-11 shrink-0 px-2.5"
+        >
+          <VoiceMicIcon />
+        </Button>
+        <Button
           type="submit"
           disabled={createMutation.isPending || draft.trim().length === 0}
           data-testid="teamwork-mobile-quick-bar-submit"
@@ -290,6 +314,33 @@ export function TeamworkMobileQuickBar({
           <span>{createMutation.isPending ? t('submitting') : t('submit')}</span>
         </Button>
       </form>
+      {voiceOpen && (
+        <Suspense fallback={null}>
+          <LazyVoiceTaskCaptureSheet
+            key={orgSlug}
+            open={voiceOpen}
+            onOpenChange={setVoiceOpen}
+            orgSlug={orgSlug}
+            defaultTarget="todo"
+            defaultListId={listId}
+            defaultProjectId={defaultProjectId}
+            defaultDueOn={defaultDueOn}
+            initialLists={lists}
+            initialProjects={projects}
+            timeZoneOverride={timeZone}
+            initialTranscript={draft}
+            onCreated={(created) => {
+              if (draft.trim().length > 0) {
+                clearMobileQuickBarDraft(orgSlug);
+                draftRef.current = '';
+                setDraft('');
+                setRestoredFromStorage(false);
+              }
+              onCreated?.(created.title);
+            }}
+          />
+        </Suspense>
+      )}
     </section>
   );
 }

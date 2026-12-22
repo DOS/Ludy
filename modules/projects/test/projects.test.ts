@@ -710,6 +710,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.triage.vy_inputs',
       'projects.triage_assist_source',
       'projects.unassigned_tasks',
+      'projects.voice_capture.context',
       'projects.weekly_status_source',
       'projects.work_order.attachment.download_meta',
       'projects.work_order.audit_submission_source',
