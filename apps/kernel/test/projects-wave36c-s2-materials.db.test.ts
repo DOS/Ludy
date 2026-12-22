@@ -1281,4 +1281,411 @@ suite('Wave 36C Slice 2: Project Materials & Warehouse Stock Consumption Bridge 
     ).find((i) => i.id === isolatedItem.id)?.onHand;
     expect(onHandFinalZero).toBe('0');
   });
+
+  it('records and syncs exact per-move FIFO material costs across two projects before and after month close (#11700)', async () => {
+    const owner = await person('fifo-owner');
+    const member = await person('fifo-member');
+    const fifoOrg = await createOrg(rtFull, asUser(owner.userId), 'FIFO Projects Org');
+    await inviteAndJoin(fifoOrg.orgId, owner.userId, member, 'member');
+
+    const [le] = await adminQuery<{ id: string }>(
+      'SELECT id::text AS id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1',
+      [fifoOrg.orgId],
+    );
+    const entityId = le!.id;
+    const [supplier] = await adminQuery<{ id: string }>(
+      "INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, 'NCC FIFO', 'organization') RETURNING id::text AS id",
+      [fifoOrg.orgId],
+    );
+
+    await execMfa(fifoOrg.orgId, owner.userId, 'finance.stock_costing.set', {
+      legalEntityId: entityId,
+      fiscalYear: 2026,
+      method: 'fifo',
+    });
+
+    const fifoItem = await execFull<{ id: string }>(fifoOrg.orgId, owner.userId, 'finance.stock_item.save', {
+      itemId: null,
+      legalEntityId: entityId,
+      code: 'CAP-FIFO',
+      name: 'Cáp điện FIFO (#11700)',
+      unit: 'cuộn',
+      stockAccount: '156',
+      trade: 'goods',
+    });
+
+    // Seed two distinct FIFO purchase layers in 2026-01:
+    // Layer 1: 10 rolls @ 100,000 VND (1,000,000)
+    // Layer 2: 10 rolls @ 150,000 VND (1,500,000)
+    const seedFifoPurchase = async (invNo: string, date: string, qty: string, amount: string) => {
+      const client = new pg.Client({ connectionString: adminUrl });
+      await client.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query('SET LOCAL session_replication_role = replica');
+        const { rows: docs } = await client.query<{ id: string }>(
+          `INSERT INTO ludy_finance.purchase_document (org_id, legal_entity_id, party_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total, direction)
+           VALUES ($1, $2, $3, 'FF', $4, $5, $6, 0, $6, 'purchase') RETURNING id::text AS id`,
+          [fifoOrg.orgId, entityId, supplier!.id, invNo, date, amount],
+        );
+        const docId = docs[0]!.id;
+        await client.query(
+          `INSERT INTO ludy_finance.purchase_line (org_id, legal_entity_id, document_id, line_no, description, unit, quantity, amount, debit_account)
+           VALUES ($1, $2, $3, 1, 'Cáp điện FIFO', 'cuộn', $4, $5, '156')`,
+          [fifoOrg.orgId, entityId, docId, qty, amount],
+        );
+        await client.query(
+          `INSERT INTO ludy_finance.stock_move (org_id, legal_entity_id, item_id, move_date, quantity, source_type, document_id, line_no, line_attempt)
+           VALUES ($1, $2, $3, $4, $5, 'document_line', $6, 1, 1)`,
+          [fifoOrg.orgId, entityId, fifoItem.id, date, qty, docId],
+        );
+        await client.query('COMMIT');
+      } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+      } finally {
+        await client.end();
+      }
+    };
+
+    await seedFifoPurchase('000001', '2026-01-02', '10', '1000000');
+    await seedFifoPurchase('000002', '2026-01-04', '10', '1500000');
+
+    // Two projects each with 1,200,000 VND budget:
+    // - Project A draws Layer 1 (10 * 100,000 = 1,000,000 VND -> 83.33% warning_80, positive margin +200,000).
+    // - Project B draws Layer 2 (10 * 150,000 = 1,500,000 VND -> 125% over_100, negative margin -300,000).
+    // Under the old monthly-average bug (125,000 VND), BOTH projects would wrongly report 1,250,000 (over_100)!
+    const projLow = (
+      await execFull<{ projectId: string }>(fifoOrg.orgId, owner.userId, 'projects.project.create', {
+        name: 'FIFO Project Layer 1',
+        billingMode: 'fixed_fee',
+        budgetCurrency: 'VND',
+        budgetAmount: '1200000',
+      })
+    ).projectId;
+    const projHigh = (
+      await execFull<{ projectId: string }>(fifoOrg.orgId, owner.userId, 'projects.project.create', {
+        name: 'FIFO Project Layer 2',
+        billingMode: 'fixed_fee',
+        budgetCurrency: 'VND',
+        budgetAmount: '1200000',
+      })
+    ).projectId;
+
+    const issueLow = await execFull<ProjectMaterialIssueMutateResult>(
+      fifoOrg.orgId,
+      owner.userId,
+      'projects.material.issue',
+      {
+        projectId: projLow,
+        sourceKind: 'finance_stock',
+        financeStockItemId: fifoItem.id,
+        issuedOn: '2026-01-10',
+        quantity: '10',
+      },
+    );
+    const issueHigh = await execFull<ProjectMaterialIssueMutateResult>(
+      fifoOrg.orgId,
+      owner.userId,
+      'projects.material.issue',
+      {
+        projectId: projHigh,
+        sourceKind: 'finance_stock',
+        financeStockItemId: fifoItem.id,
+        issuedOn: '2026-01-12',
+        quantity: '10',
+      },
+    );
+
+    expect(issueLow.issue.unitCost).toBe('100000.0000');
+    expect(issueLow.issue.netCostAmount).toBe('1000000.0000');
+    expect(issueLow.marginSummary.materialCostAmount).toBe('1000000.0000');
+    expect(issueLow.marginSummary.grossMarginAmount).toBe('200000.0000');
+    expect(issueLow.marginSummary.costAlertTier).toBe('warning_80');
+    expect(issueLow.marginSummary.marginStatus).not.toBe('negative');
+
+    expect(issueHigh.issue.unitCost).toBe('150000.0000');
+    expect(issueHigh.issue.netCostAmount).toBe('1500000.0000');
+    expect(issueHigh.marginSummary.materialCostAmount).toBe('1500000.0000');
+    expect(issueHigh.marginSummary.grossMarginAmount).toBe('-300000.0000');
+    expect(issueHigh.marginSummary.costAlertTier).toBe('over_100');
+    expect(issueHigh.marginSummary.marginStatus).toBe('negative');
+
+    // Pre-close sync_finance_costs keeps exact per-move FIFO costs (never overwrites with monthly average 125,000).
+    const preSyncLow = await execFull<ProjectMaterialSyncFinanceCostsResult>(
+      fifoOrg.orgId,
+      owner.userId,
+      'projects.material.sync_finance_costs',
+      { projectId: projLow },
+    );
+    expect(preSyncLow.updatedCount).toBe(0);
+    expect(preSyncLow.stillProvisionalCount).toBe(1);
+
+    const preSyncHigh = await execFull<ProjectMaterialSyncFinanceCostsResult>(
+      fifoOrg.orgId,
+      owner.userId,
+      'projects.material.sync_finance_costs',
+      { projectId: projHigh },
+    );
+    expect(preSyncHigh.updatedCount).toBe(0);
+    expect(preSyncHigh.stillProvisionalCount).toBe(1);
+
+    // Close Month 1 (2026-01) through Finance proposal + MFA approval.
+    const closeProp = await execFull<{ proposalId: string }>(
+      fifoOrg.orgId,
+      member.userId,
+      'kernel.proposal.request',
+      {
+        command: 'finance.stock.close_period',
+        input: { month: '2026-01', legalEntityId: entityId },
+      },
+    );
+    const closeDetail = await queryFull<{ revision: number }>(
+      fifoOrg.orgId,
+      owner.userId,
+      'kernel.inbox.get',
+      { id: closeProp.proposalId },
+    );
+    await execMfa(fifoOrg.orgId, owner.userId, 'kernel.proposal.approve', {
+      id: closeProp.proposalId,
+      revision: closeDetail.revision,
+    });
+
+    // Post-close sync_finance_costs finalizes BOTH projects at their exact per-move FIFO costs (100,000 and 150,000).
+    const postSyncLow = await execFull<ProjectMaterialSyncFinanceCostsResult>(
+      fifoOrg.orgId,
+      owner.userId,
+      'projects.material.sync_finance_costs',
+      { projectId: projLow },
+    );
+    expect(postSyncLow.finalizedCount).toBe(1);
+    expect(postSyncLow.stillProvisionalCount).toBe(0);
+    expect(postSyncLow.marginSummary.materialCostAmount).toBe('1000000.0000');
+    expect(postSyncLow.marginSummary.grossMarginAmount).toBe('200000.0000');
+    expect(postSyncLow.marginSummary.costAlertTier).toBe('warning_80');
+    expect(postSyncLow.marginSummary.marginStatus).not.toBe('negative');
+
+    const postSyncHigh = await execFull<ProjectMaterialSyncFinanceCostsResult>(
+      fifoOrg.orgId,
+      owner.userId,
+      'projects.material.sync_finance_costs',
+      { projectId: projHigh },
+    );
+    expect(postSyncHigh.finalizedCount).toBe(1);
+    expect(postSyncHigh.stillProvisionalCount).toBe(0);
+    expect(postSyncHigh.marginSummary.materialCostAmount).toBe('1500000.0000');
+    expect(postSyncHigh.marginSummary.grossMarginAmount).toBe('-300000.0000');
+    expect(postSyncHigh.marginSummary.costAlertTier).toBe('over_100');
+    expect(postSyncHigh.marginSummary.marginStatus).toBe('negative');
+
+    const lowDetail = await queryFull<ProjectMaterialGetResult>(
+      fifoOrg.orgId,
+      owner.userId,
+      'projects.material.get',
+      { projectId: projLow, issueId: issueLow.issue.id },
+    );
+    const highDetail = await queryFull<ProjectMaterialGetResult>(
+      fifoOrg.orgId,
+      owner.userId,
+      'projects.material.get',
+      { projectId: projHigh, issueId: issueHigh.issue.id },
+    );
+    expect(lowDetail.issue.unitCost).toBe('100000.0000');
+    expect(lowDetail.issue.unitCostProvisional).toBe(false);
+    expect(highDetail.issue.unitCost).toBe('150000.0000');
+    expect(highDetail.issue.unitCostProvisional).toBe(false);
+
+    // Requirement 2 (#11700): Non-void projects.material.return in Month 2 (2026-02) after exhausted
+    // closed Month 1 (closing_quantity = 0) links via manual_return + return_of_move_id and closes
+    // Month 2 cleanly at projLow's exact 100,000 FIFO cost (Dr 156 400,000 / Cr 632 400,000, zero STOCK_CLOSE_UNPRICED).
+    const m2Return = await execFull<ProjectMaterialReturnResult>(
+      fifoOrg.orgId,
+      owner.userId,
+      'projects.material.return',
+      {
+        projectId: projLow,
+        issueId: issueLow.issue.id,
+        returnKind: 'partial_return',
+        returnedOn: '2026-02-05',
+        quantity: '4',
+        returnNote: 'Hoàn nhập 4 cuộn thừa sau kỳ đóng kho hết tồn (#11700)',
+      },
+    );
+    expect(m2Return.financeSynced).toBe(true);
+    expect(m2Return.materialReturn.financeReturnMoveId).toBeTruthy();
+    expect(m2Return.issue.netCostAmount).toBe('600000.0000');
+
+    const closePropM2 = await execFull<{ proposalId: string }>(
+      fifoOrg.orgId,
+      member.userId,
+      'kernel.proposal.request',
+      {
+        command: 'finance.stock.close_period',
+        input: { month: '2026-02', legalEntityId: entityId },
+      },
+    );
+    const closeDetailM2 = await queryFull<{ revision: number }>(
+      fifoOrg.orgId,
+      owner.userId,
+      'kernel.inbox.get',
+      { id: closePropM2.proposalId },
+    );
+    const closedM2 = await execMfa<{ journalEntryId: string; periodId: string }>(
+      fifoOrg.orgId,
+      owner.userId,
+      'kernel.proposal.approve',
+      {
+        id: closePropM2.proposalId,
+        revision: closeDetailM2.revision,
+      },
+    );
+    const glM2 = await adminQuery<{ account_code: string; debit: string; credit: string }>(
+      'SELECT account_code, debit::bigint::text AS debit, credit::bigint::text AS credit FROM ludy_finance.journal_line WHERE org_id = $1 AND entry_id = $2 ORDER BY account_code',
+      [fifoOrg.orgId, closedM2.journalEntryId],
+    );
+    expect(glM2).toEqual([
+      { account_code: '156', debit: '400000', credit: '0' },
+      { account_code: '632', debit: '0', credit: '400000' },
+    ]);
+    const layersM2 = await adminQuery<{ source_move_id: string | null; remaining_quantity: string; remaining_value: string }>(
+      'SELECT source_move_id::text AS source_move_id, remaining_quantity::text AS remaining_quantity, remaining_value::text AS remaining_value FROM ludy_finance.stock_period_layer WHERE org_id = $1 AND period_id = $2',
+      [fifoOrg.orgId, closedM2.periodId],
+    );
+    expect(layersM2).toHaveLength(1);
+    expect(layersM2[0]?.source_move_id).toBe(m2Return.materialReturn.financeReturnMoveId);
+    expect(Number(layersM2[0]?.remaining_quantity)).toBe(4);
+    expect(Number(layersM2[0]?.remaining_value)).toBe(400000);
+
+    // Same end-to-end closed-exhausted-month projects.material.return under default monthly_weighted_average.
+    const wOwner = await person('wavg-owner');
+    const wMember = await person('wavg-member');
+    const wOrg = await createOrg(rtFull, asUser(wOwner.userId), 'WAVG Closed Return Org');
+    await inviteAndJoin(wOrg.orgId, wOwner.userId, wMember, 'member');
+    const [wLe] = await adminQuery<{ id: string }>(
+      'SELECT id::text AS id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1',
+      [wOrg.orgId],
+    );
+    const wEntityId = wLe!.id;
+    const [wSupplier] = await adminQuery<{ id: string }>(
+      "INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, 'NCC WAVG', 'organization') RETURNING id::text AS id",
+      [wOrg.orgId],
+    );
+    const wItem = await execFull<{ id: string }>(wOrg.orgId, wOwner.userId, 'finance.stock_item.save', {
+      itemId: null,
+      legalEntityId: wEntityId,
+      code: 'GACH-WAVG',
+      name: 'Gạch WAVG (#11700)',
+      unit: 'hộp',
+      stockAccount: '156',
+      trade: 'goods',
+    });
+    {
+      const client = new pg.Client({ connectionString: adminUrl });
+      await client.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query('SET LOCAL session_replication_role = replica');
+        const { rows: docs } = await client.query<{ id: string }>(
+          `INSERT INTO ludy_finance.purchase_document (org_id, legal_entity_id, party_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total, direction)
+           VALUES ($1, $2, $3, 'WW', '000001', '2026-01-02', '1000000', 0, '1000000', 'purchase') RETURNING id::text AS id`,
+          [wOrg.orgId, wEntityId, wSupplier!.id],
+        );
+        const docId = docs[0]!.id;
+        await client.query(
+          `INSERT INTO ludy_finance.purchase_line (org_id, legal_entity_id, document_id, line_no, description, unit, quantity, amount, debit_account)
+           VALUES ($1, $2, $3, 1, 'Gạch WAVG', 'hộp', '10', '1000000', '156')`,
+          [wOrg.orgId, wEntityId, docId],
+        );
+        await client.query(
+          `INSERT INTO ludy_finance.stock_move (org_id, legal_entity_id, item_id, move_date, quantity, source_type, document_id, line_no, line_attempt)
+           VALUES ($1, $2, $3, '2026-01-02', '10', 'document_line', $4, 1, 1)`,
+          [wOrg.orgId, wEntityId, wItem.id, docId],
+        );
+        await client.query('COMMIT');
+      } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+      } finally {
+        await client.end();
+      }
+    }
+    const wProj = (
+      await execFull<{ projectId: string }>(wOrg.orgId, wOwner.userId, 'projects.project.create', {
+        name: 'WAVG Closed Return Project',
+        billingMode: 'fixed_fee',
+        budgetCurrency: 'VND',
+        budgetAmount: '2000000',
+      })
+    ).projectId;
+    const wIssue = await execFull<ProjectMaterialIssueMutateResult>(
+      wOrg.orgId,
+      wOwner.userId,
+      'projects.material.issue',
+      {
+        projectId: wProj,
+        sourceKind: 'finance_stock',
+        financeStockItemId: wItem.id,
+        issuedOn: '2026-01-10',
+        quantity: '10',
+      },
+    );
+    const wClose1 = await execFull<{ proposalId: string }>(
+      wOrg.orgId,
+      wMember.userId,
+      'kernel.proposal.request',
+      { command: 'finance.stock.close_period', input: { month: '2026-01', legalEntityId: wEntityId } },
+    );
+    const wDetail1 = await queryFull<{ revision: number }>(
+      wOrg.orgId,
+      wOwner.userId,
+      'kernel.inbox.get',
+      { id: wClose1.proposalId },
+    );
+    await execMfa(wOrg.orgId, wOwner.userId, 'kernel.proposal.approve', {
+      id: wClose1.proposalId,
+      revision: wDetail1.revision,
+    });
+
+    const wRet = await execFull<ProjectMaterialReturnResult>(
+      wOrg.orgId,
+      wOwner.userId,
+      'projects.material.return',
+      {
+        projectId: wProj,
+        issueId: wIssue.issue.id,
+        returnKind: 'partial_return',
+        returnedOn: '2026-02-06',
+        quantity: '3',
+        returnNote: 'Hoàn nhập 3 hộp thừa sau kỳ đóng bình quân hết tồn (#11700)',
+      },
+    );
+    expect(wRet.financeSynced).toBe(true);
+
+    const wClose2 = await execFull<{ proposalId: string }>(
+      wOrg.orgId,
+      wMember.userId,
+      'kernel.proposal.request',
+      { command: 'finance.stock.close_period', input: { month: '2026-02', legalEntityId: wEntityId } },
+    );
+    const wDetail2 = await queryFull<{ revision: number }>(
+      wOrg.orgId,
+      wOwner.userId,
+      'kernel.inbox.get',
+      { id: wClose2.proposalId },
+    );
+    const wClosed2 = await execMfa<{ journalEntryId: string }>(
+      wOrg.orgId,
+      wOwner.userId,
+      'kernel.proposal.approve',
+      { id: wClose2.proposalId, revision: wDetail2.revision },
+    );
+    const wGl2 = await adminQuery<{ account_code: string; debit: string; credit: string }>(
+      'SELECT account_code, debit::bigint::text AS debit, credit::bigint::text AS credit FROM ludy_finance.journal_line WHERE org_id = $1 AND entry_id = $2 ORDER BY account_code',
+      [wOrg.orgId, wClosed2.journalEntryId],
+    );
+    expect(wGl2).toEqual([
+      { account_code: '156', debit: '300000', credit: '0' },
+      { account_code: '632', debit: '0', credit: '300000' },
+    ]);
+  });
 });
