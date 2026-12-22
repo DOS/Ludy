@@ -16,6 +16,7 @@ import {
   FOLLOWUP_REPLY_ITEMS_MAX,
   FOLLOWUP_REPLY_MESSAGES_MAX,
   FOLLOWUP_REPLY_MESSAGE_CHARS_MAX,
+  FOLLOWUP_STAMP_MAX,
   followupClean,
   freshOfReply,
   zFollowupReplies,
@@ -34,7 +35,7 @@ import { followupItemFingerprint } from './followup-stamp.ts';
 import { vyReason } from './ask.ts';
 import { dayText, vnDay } from './retention.ts';
 import { isSummaryEnabled } from './summary-run.ts';
-import { lockMeeting, openMeeting, userOf } from './transcript.ts';
+import { clockNow, lockMeeting, openMeeting, userOf } from './transcript.ts';
 
 const FOLLOWUP_REPLY_FEATURE = 'meetings.followup_reply';
 
@@ -45,17 +46,93 @@ const WENT_OUT = ['sent', 'delivered', 'ambiguous'] as const;
 // The most mails and the most inbound messages looked at: a meeting is sent a few times to at most FOLLOWUP_RECIPIENTS_MAX addresses each.
 const MAILS_MAX = 500;
 const MESSAGES_MAX = 2000;
+export const IDENTITIES_MAX = FOLLOWUP_REPLIES_MAX * 4;
+export const FOLLOWUP_STAMP_SCAN_MAX = FOLLOWUP_STAMP_MAX * 4;
+const COMBINING_MARK_RE = /^\p{M}$/u;
 
 const escapeRegex = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-function clip(value: string, max: number): string {
-  if (value.length <= max) return value.trim();
-  const end = value.charCodeAt(max - 1) >= 0xd800 && value.charCodeAt(max - 1) <= 0xdbff ? max - 1 : max;
-  return value.slice(0, end).trim();
+
+function normalizeUuid(value: string): string {
+  return value.trim().toLowerCase();
 }
 
-async function requireRecorder(trx: QueryContext['trx'] | CommandContext['trx'], orgId: string, meetingId: string, userId: string) {
-  const meeting = await openMeeting(trx, orgId, meetingId);
-  if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can check follow-up replies for this meeting');
+export function toFiniteDate(raw: unknown): Date | null {
+  if (raw instanceof Date) {
+    return Number.isFinite(raw.getTime()) ? raw : null;
+  }
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const parsed = new Date(raw);
+    return Number.isFinite(parsed.getTime()) ? parsed : null;
+  }
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const parsed = new Date(raw);
+    return Number.isFinite(parsed.getTime()) ? parsed : null;
+  }
+  return null;
+}
+
+export function earliestFiniteDate(values: readonly unknown[]): Date | null {
+  let minMs = Number.POSITIVE_INFINITY;
+  for (const value of values) {
+    const parsed = toFiniteDate(value);
+    if (parsed === null) continue;
+    const ms = parsed.getTime();
+    if (ms < minMs) minMs = ms;
+  }
+  return Number.isFinite(minMs) ? new Date(minMs) : null;
+}
+
+function isCombiningCodePoint(cp: number | undefined): boolean {
+  return cp !== undefined && COMBINING_MARK_RE.test(String.fromCodePoint(cp));
+}
+
+function prevCodePointStart(text: string, index: number): number {
+  if (index <= 0) return 0;
+  const prev = index - 1;
+  const code = text.charCodeAt(prev);
+  if (code >= 0xdc00 && code <= 0xdfff && prev > 0) {
+    const hi = text.charCodeAt(prev - 1);
+    if (hi >= 0xd800 && hi <= 0xdbff) return prev - 1;
+  }
+  return prev;
+}
+
+export function clip(value: string, max: number): string {
+  if (!Number.isFinite(max) || max <= 0) return '';
+  const limit = Math.floor(max);
+  const normalized = value.normalize('NFC').trim();
+  if (normalized.length <= limit) return normalized;
+  let end = limit;
+  if (end > 0) {
+    const last = normalized.charCodeAt(end - 1);
+    if (last >= 0xd800 && last <= 0xdbff) {
+      end -= 1;
+    }
+  }
+  if (end < normalized.length && isCombiningCodePoint(normalized.codePointAt(end))) {
+    while (end > 0) {
+      const start = prevCodePointStart(normalized, end);
+      if (!isCombiningCodePoint(normalized.codePointAt(start))) break;
+      end = start;
+    }
+    if (end > 0) {
+      end = prevCodePointStart(normalized, end);
+    }
+  }
+  return normalized.slice(0, end).trim();
+}
+
+async function requireRecorder(
+  trx: QueryContext['trx'] | CommandContext['trx'],
+  orgId: string,
+  meetingId: string,
+  userId: string,
+  now: Date,
+) {
+  const meeting = await openMeeting(trx, orgId, meetingId, now);
+  if (normalizeUuid(meeting.recorder_user_id) !== normalizeUuid(userId)) {
+    throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can check follow-up replies for this meeting');
+  }
   return meeting;
 }
 
@@ -75,7 +152,7 @@ type MailStampKind = 'stamped' | 'legacy' | 'purged';
 
 // What a sent follow-up mail carried as its items stood at the send (#7191, #7508): item id -> the fingerprint of its words written into the payload.
 // A mail whose payload a retention purge dropped is 'purged' and says nothing; a pre-stamp mail whose payload still exists without `stamp` is 'legacy'; a stamped mail is 'stamped'.
-function readFollowupStamp(payload: unknown): { stampKind: MailStampKind; stamp: ReadonlyMap<string, string> } {
+export function readFollowupStamp(payload: unknown): { stampKind: MailStampKind; stamp: ReadonlyMap<string, string> } {
   if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
     return { stampKind: 'purged', stamp: new Map() };
   }
@@ -84,11 +161,15 @@ function readFollowupStamp(payload: unknown): { stampKind: MailStampKind; stamp:
     return { stampKind: 'legacy', stamp: new Map() };
   }
   const stamp = new Map<string, string>();
-  for (const entry of raw as unknown[]) {
+  const scanLimit = Math.min(raw.length, FOLLOWUP_STAMP_SCAN_MAX);
+  for (let i = 0; i < scanLimit && stamp.size < FOLLOWUP_STAMP_MAX; i += 1) {
+    const entry = raw[i];
     if (typeof entry !== 'object' || entry === null) continue;
     const { id, fp } = entry as Record<string, unknown>;
     if (typeof id !== 'string' || typeof fp !== 'string') continue;
-    stamp.set(id, fp);
+    const normalizedId = normalizeUuid(id);
+    if (normalizedId === '') continue;
+    stamp.set(normalizedId, fp);
   }
   return { stampKind: 'stamped', stamp };
 }
@@ -110,7 +191,7 @@ interface SentMail {
   message_id_header: string;
   provider: string | null;
   provider_message_id: string | null;
-  created_at: Date;
+  created_at: Date | null;
   stampKind: MailStampKind;
   stamp: ReadonlyMap<string, string>;
 }
@@ -120,6 +201,7 @@ async function loadFollowupMailAndIdentities(
   orgId: string,
   meetingId: string,
   includePayload = false,
+  knownInboxAccess?: boolean,
 ): Promise<{
   addresses: string[];
   inboxAccess: boolean;
@@ -158,7 +240,7 @@ async function loadFollowupMailAndIdentities(
           message_id_header: m.message_id_header,
           provider: m.provider,
           provider_message_id: m.provider_message_id,
-          created_at: m.created_at,
+          created_at: toFiniteDate(m.created_at),
           ...(includePayload ? readFollowupStamp(m.payload) : { stampKind: 'legacy' as const, stamp: emptyStamp }),
         },
       ];
@@ -167,7 +249,8 @@ async function loadFollowupMailAndIdentities(
   let mailsCut = 0;
   if (newestFirst.length >= MAILS_MAX) {
     const total = await wentOut.select((eb) => eb.fn.countAll<string>().as('n')).executeTakeFirst();
-    mailsCut = Math.max(0, Number(total?.n ?? 0) - newestFirst.length);
+    const totalCount = Number(total?.n ?? 0);
+    mailsCut = Number.isFinite(totalCount) ? Math.max(0, totalCount - newestFirst.length) : 0;
   }
   const addresses = [...new Set(allSent.map((m) => m.to_address))].sort().slice(0, FOLLOWUP_REPLIES_MAX);
   const keptAddressSet = new Set(addresses);
@@ -175,15 +258,17 @@ async function loadFollowupMailAndIdentities(
 
   // The Inbox's own row security hides email threads from a member who may not read them (owner and admin, or the permission to read direct conversations): ask it, and say so
   // rather than answer "no reply" from a lookup that could see nothing (even when no follow-up mails exist yet).
-  const inboxAccess = await hasInboxEmailAccess(trx, orgId);
+  const inboxAccess = knownInboxAccess !== undefined ? knownInboxAccess : await hasInboxEmailAccess(trx, orgId);
   if (!inboxAccess || addresses.length === 0) {
     return { addresses, inboxAccess, sent, addressOfIdentity: new Map(), firstMailAt: null, idKeys: [], sesPatterns: [], mailsCut };
   }
 
-  const idKeys = [...new Set(sent.map((m) => m.message_id_header.trim().toLowerCase()).filter(Boolean))];
+  const datedSent = sent.filter((m) => m.created_at !== null);
+  const firstMailAt = earliestFiniteDate(datedSent.map((m) => m.created_at));
+  const idKeys = [...new Set(datedSent.map((m) => m.message_id_header.trim().toLowerCase()).filter(Boolean))];
   const sesPatterns = [
     ...new Set(
-      sent.flatMap((m) => {
+      datedSent.flatMap((m) => {
         const providerId = m.provider_message_id?.trim().toLowerCase() ?? '';
         return m.provider === 'ses' && providerId !== ''
           ? [`^<${escapeRegex(providerId)}@([a-z0-9-]+\\.)?amazonses\\.com>$`]
@@ -191,11 +276,11 @@ async function loadFollowupMailAndIdentities(
       }),
     ),
   ];
-  if (idKeys.length === 0 && sesPatterns.length === 0) {
+  if (firstMailAt === null || (idKeys.length === 0 && sesPatterns.length === 0)) {
     return { addresses, inboxAccess: true, sent, addressOfIdentity: new Map(), firstMailAt: null, idKeys: [], sesPatterns: [], mailsCut };
   }
 
-  // The Inbox identities of the recipients: the exact address (trimmed, case-insensitive) decides, never a name or a subject. At most FOLLOWUP_REPLIES_MAX of them, so the message read below has a short list.
+  // The Inbox identities of the recipients: the exact address (trimmed, case-insensitive) decides, never a name or a subject. Bounded by IDENTITIES_MAX so duplicate-cased identities cannot cause unbounded reads.
   const identities = await trx
     .selectFrom('ludy_kernel.conversation_identity')
     .select(['id', 'external_user_id'])
@@ -203,13 +288,14 @@ async function loadFollowupMailAndIdentities(
     .where('provider', '=', 'email')
     .where('erased_at', 'is', null)
     .where(sql<boolean>`pg_catalog.lower(pg_catalog.btrim(external_user_id)) = ANY (${addresses}::text[])`)
+    .orderBy('id', 'asc')
+    .limit(IDENTITIES_MAX)
     .execute();
   if (identities.length === 0) {
     return { addresses, inboxAccess: true, sent, addressOfIdentity: new Map(), firstMailAt: null, idKeys: [], sesPatterns: [], mailsCut };
   }
 
-  const addressOfIdentity = new Map(identities.map((i) => [i.id, i.external_user_id.trim().toLowerCase()]));
-  const firstMailAt = new Date(Math.min(...sent.map((m) => m.created_at.getTime())));
+  const addressOfIdentity = new Map(identities.map((i) => [normalizeUuid(i.id), i.external_user_id.trim().toLowerCase()]));
 
   return { addresses, inboxAccess: true, sent, addressOfIdentity, firstMailAt, idKeys, sesPatterns, mailsCut };
 }
@@ -221,13 +307,17 @@ function matchedSentMail(
   receivedAt: Date,
   emailRefs: readonly string[],
 ): SentMail | null {
-  const trimmedRefs = emailRefs.map((r) => r.trim()).filter(Boolean);
+  const receivedDate = toFiniteDate(receivedAt);
+  if (receivedDate === null) return null;
+  const trimmedRefs = emailRefs.filter((r): r is string => typeof r === 'string').map((r) => r.trim()).filter(Boolean);
   const refs = new Set(trimmedRefs.map((r) => r.toLowerCase()));
   const sesIds = new Set(sesProviderIdsFromRefs(trimmedRefs).map((id) => id.toLowerCase()));
-  const receivedMs = receivedAt.getTime();
+  const receivedMs = receivedDate.getTime();
   for (let i = sent.length - 1; i >= 0; i -= 1) {
     const mail = sent[i]!;
-    if (mail.to_address !== address || mail.created_at.getTime() > receivedMs) continue;
+    const mailDate = toFiniteDate(mail.created_at);
+    if (mailDate === null) continue;
+    if (mail.to_address !== address || mailDate.getTime() > receivedMs) continue;
     const messageId = mail.message_id_header.trim().toLowerCase();
     const providerId = mail.provider_message_id?.trim().toLowerCase() ?? '';
     if (
@@ -250,7 +340,7 @@ export function followupRepliesQuery(messagesMax: number) {
     target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
     handler: async (ctx, input): Promise<FollowupReplies> => {
       const userId = userOf(ctx.actor);
-      await requireRecorder(ctx.trx, ctx.orgId, input.meetingId, userId);
+      await requireRecorder(ctx.trx, ctx.orgId, input.meetingId, userId, clockNow(ctx));
 
       const loaded = await loadFollowupMailAndIdentities(ctx.trx, ctx.orgId, input.meetingId);
       const unanswered = (inboxAccess: boolean) =>
@@ -282,15 +372,20 @@ export function followupRepliesQuery(messagesMax: number) {
       const latest = new Map<string, { at: Date; conversationId: string }>();
       let unverified = 0;
       for (const message of messages) {
-        const address = message.identity_id === null ? undefined : loaded.addressOfIdentity.get(message.identity_id);
+        const address = message.identity_id === null ? undefined : loaded.addressOfIdentity.get(normalizeUuid(message.identity_id));
         if (address === undefined) continue;
-        if (matchedSentMail(loaded.sent, address, message.received_at, message.email_refs) === null) continue;
+        const receivedAt = toFiniteDate(message.received_at);
+        if (receivedAt === null) continue;
+        const refs = Array.isArray(message.email_refs) ? message.email_refs : [];
+        if (matchedSentMail(loaded.sent, address, receivedAt, refs) === null) continue;
         if (message.sender_verified !== true) {
           unverified += 1;
           continue;
         }
         const seen = latest.get(address);
-        if (seen === undefined || message.received_at.getTime() > seen.at.getTime()) latest.set(address, { at: message.received_at, conversationId: message.conversation_id });
+        if (seen === undefined || receivedAt.getTime() > seen.at.getTime()) {
+          latest.set(address, { at: receivedAt, conversationId: message.conversation_id });
+        }
       }
 
       return zFollowupReplies.parse({
@@ -314,8 +409,8 @@ export const followupReplyStatus = defineQuery({
   access: EDITORS,
   handler: async (ctx, input): Promise<FollowupReplyStatus> => {
     const userId = userOf(ctx.actor);
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    if (meeting.recorder_user_id !== userId) {
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, clockNow(ctx));
+    if (normalizeUuid(meeting.recorder_user_id) !== normalizeUuid(userId)) {
       return zFollowupReplyStatus.parse({ meetingId: input.meetingId, enabled: false, reason: 'not_recorder' });
     }
     if (!isSummaryEnabled()) {
@@ -343,13 +438,16 @@ function followupReplyFactsQuery(messagesMax: number) {
     target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
     handler: async (ctx, input): Promise<FollowupReplyFacts> => {
       const userId = userOf(ctx.actor);
-      await requireRecorder(ctx.trx, ctx.orgId, input.meetingId, userId);
+      await requireRecorder(ctx.trx, ctx.orgId, input.meetingId, userId, clockNow(ctx));
       const meetingRow = await ctx.trx
         .selectFrom('ludy_meetings.meeting')
         .select('language')
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.meetingId)
-        .executeTakeFirstOrThrow();
+        .executeTakeFirst();
+      if (!meetingRow) {
+        throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+      }
       const language = meetingRow.language === 'en' ? 'en' : 'vi';
 
       if (!(await isConversationAutoDraftEnabled(ctx))) {
@@ -384,7 +482,8 @@ function followupReplyFactsQuery(messagesMax: number) {
           .where('stage', '=', 'published')
           .where('status', 'in', ['suggested', 'accepted'])
           .executeTakeFirst();
-        itemsCut = Math.max(0, Number(total?.n ?? 0) - rawItems.length);
+        const totalCount = Number(total?.n ?? 0);
+        itemsCut = Number.isFinite(totalCount) ? Math.max(0, totalCount - rawItems.length) : 0;
       }
       // What the caps left out is carried on every answer from here on (#7511), also when there is nothing to check: "nothing to check" must not hide that items past the cap were not looked at.
       // The sent mails past the newest MAILS_MAX are counted the same way (#7629): a reply to one of them is not looked for.
@@ -418,7 +517,7 @@ function followupReplyFactsQuery(messagesMax: number) {
         return finish([], []);
       }
 
-      const loaded = await loadFollowupMailAndIdentities(ctx.trx, ctx.orgId, input.meetingId, true);
+      const loaded = await loadFollowupMailAndIdentities(ctx.trx, ctx.orgId, input.meetingId, true, true);
       mailsCut = loaded.mailsCut;
       if (!loaded.inboxAccess) {
         return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: false, items: [], replies: [] });
@@ -461,18 +560,21 @@ function followupReplyFactsQuery(messagesMax: number) {
         clipped?: true;
       }> = [];
       for (const message of messages) {
-        const address = message.identity_id === null ? undefined : loaded.addressOfIdentity.get(message.identity_id);
+        const address = message.identity_id === null ? undefined : loaded.addressOfIdentity.get(normalizeUuid(message.identity_id));
         if (address === undefined) continue;
-        const matched = matchedSentMail(loaded.sent, address, message.received_at, message.email_refs);
+        const receivedAt = toFiniteDate(message.received_at);
+        if (receivedAt === null) continue;
+        const refs = Array.isArray(message.email_refs) ? message.email_refs : [];
+        const matched = matchedSentMail(loaded.sent, address, receivedAt, refs);
         if (matched === null) continue;
         const cleaned = followupClean(freshOfReply(message.body), false);
         const fresh = clip(cleaned, FOLLOWUP_REPLY_MESSAGE_CHARS_MAX);
         if (fresh === '') continue;
         // Longer than the read: the model sees the first part only, so a retraction after it is never seen (#7623).
-        const clipped = cleaned.length > FOLLOWUP_REPLY_MESSAGE_CHARS_MAX;
+        const clipped = cleaned.normalize('NFC').trim().length > FOLLOWUP_REPLY_MESSAGE_CHARS_MAX;
         let carriedIds: string[];
         if (matched.stampKind === 'stamped') {
-          carriedIds = candidates.filter((item) => matched.stamp.get(item.id) === item.fp).map((item) => item.id);
+          carriedIds = candidates.filter((item) => matched.stamp.get(normalizeUuid(item.id)) === item.fp).map((item) => item.id);
         } else if (matched.stampKind === 'legacy') {
           carriedIds = anyStamped ? [] : candidates.map((item) => item.id);
         } else {
@@ -482,7 +584,7 @@ function followupReplyFactsQuery(messagesMax: number) {
           id: message.id,
           conversationId: message.conversation_id,
           address,
-          receivedAt: message.received_at.toISOString(),
+          receivedAt: receivedAt.toISOString(),
           text: fresh,
           itemIds: carriedIds,
           ...(clipped ? { clipped: true as const } : {}),
@@ -595,15 +697,17 @@ export const followupReplyStart = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
+    const now = clockNow(ctx);
+    // Check recorder ownership and retention first so non-recorders never probe feature flags or acquire row locks.
+    await requireRecorder(ctx.trx, ctx.orgId, input.meetingId, userId, now);
     if (!isSummaryEnabled()) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
-    await requireRecorder(ctx.trx, ctx.orgId, input.meetingId, userId);
     if (!(await hasInboxEmailAccess(ctx.trx, ctx.orgId))) {
       throw new DomainError('FOLLOWUP_REPLY_NO_INBOX', 403, 'You do not have permission to read customer email threads');
     }
     if (!(await isConversationAutoDraftEnabled(ctx))) {
       throw new DomainError('FOLLOWUP_REPLY_AUTO_DRAFT_OFF', 422, 'AI reading customer messages is turned off for this organization');
     }
-    // Hold the meeting row FOR NO KEY UPDATE and re-verify recorder ownership and text retention so concurrent delete, recorder change, or retention expiry cannot race kernel.member_vy.run.start (#10227).
+    // Hold the meeting row FOR NO KEY UPDATE and re-verify retention, recorder ownership, inbox access, and auto_draft under lock so concurrent changes cannot race kernel.member_vy.run.start (#10227, #11558).
     await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
     const locked = await ctx.trx
       .selectFrom('ludy_meetings.meeting')
@@ -611,11 +715,17 @@ export const followupReplyStart = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.meetingId)
       .executeTakeFirst();
-    if (!locked || (locked.text_day !== null && dayText(locked.text_day) <= vnDay(new Date()))) {
+    if (!locked || (locked.text_day !== null && dayText(locked.text_day) <= vnDay(now))) {
       throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
     }
-    if (locked.recorder_user_id !== userId) {
+    if (normalizeUuid(locked.recorder_user_id) !== normalizeUuid(userId)) {
       throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can check follow-up replies for this meeting');
+    }
+    if (!(await hasInboxEmailAccess(ctx.trx, ctx.orgId))) {
+      throw new DomainError('FOLLOWUP_REPLY_NO_INBOX', 403, 'You do not have permission to read customer email threads');
+    }
+    if (!(await isConversationAutoDraftEnabled(ctx))) {
+      throw new DomainError('FOLLOWUP_REPLY_AUTO_DRAFT_OFF', 422, 'AI reading customer messages is turned off for this organization');
     }
     const started = await ctx.run<{ runId: string }>('kernel.member_vy.run.start', {
       feature: FOLLOWUP_REPLY_FEATURE,

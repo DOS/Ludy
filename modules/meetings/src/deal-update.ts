@@ -13,6 +13,7 @@ import type { MemberRole } from '@ludy/db';
 import {
   DEAL_UPDATE_NOTE_MAX,
   DEAL_UPDATE_STEP_MAX,
+  RESULT_DECISIONS_MAX,
   dealUpdateTextProblem,
   followupClean,
   zDealUpdateAsk,
@@ -27,7 +28,7 @@ import { DomainError, defineCommand, defineQuery, sha256Hex, type CommandContext
 import { vyReason } from './ask.ts';
 import { dayText, vnDay } from './retention.ts';
 import { isSummaryEnabled } from './summary-run.ts';
-import { lockMeeting, userOf } from './transcript.ts';
+import { clockNow, lockMeeting, stripUnsafeUnicode, userOf } from './transcript.ts';
 
 export const DEAL_UPDATE_FEATURE = 'meetings.deal_update';
 
@@ -50,14 +51,64 @@ export interface DealUpdateMinutes {
 const DAY = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/u;
 // A meeting holds at most this many published action items for deal-update facts and key hashing; real meetings hold a few dozen.
 const DEAL_UPDATE_ITEMS_MAX = 300;
+export const DEAL_UPDATE_DECISIONS_MAX = RESULT_DECISIONS_MAX;
+export const DEAL_UPDATE_DECISIONS_SCAN_MAX = RESULT_DECISIONS_MAX * 4;
+const INVISIBLE_FILLER_RE = /[\u00ad\u061c\u115f\u1160\u180b-\u180e\u2800\u3164\uffa0]+/gu;
+
+function normalizeUuid(value: string): string {
+  return value.trim().toLowerCase();
+}
+
+export function cleanVisibleText(raw: string): string {
+  return stripUnsafeUnicode(raw).replace(INVISIBLE_FILLER_RE, '').trim();
+}
+
+export function hasVisibleText(raw: string): boolean {
+  return cleanVisibleText(raw).length > 0;
+}
+
+export function extractDealUpdateDecisions(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const scanLimit = Math.min(raw.length, DEAL_UPDATE_DECISIONS_SCAN_MAX);
+  const out: string[] = [];
+  for (let i = 0; i < scanLimit && out.length < DEAL_UPDATE_DECISIONS_MAX; i += 1) {
+    const entry = raw[i];
+    if (typeof entry !== 'string') continue;
+    const cleaned = cleanVisibleText(entry);
+    if (cleaned === '') continue;
+    out.push(cleaned);
+  }
+  return out;
+}
+
+export function safeIsoTimestamp(raw: unknown): string {
+  if (raw instanceof Date) {
+    const ms = raw.getTime();
+    return Number.isFinite(ms) ? raw.toISOString() : 'invalid';
+  }
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const parsed = new Date(raw);
+    const ms = parsed.getTime();
+    return Number.isFinite(ms) ? parsed.toISOString() : 'invalid';
+  }
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const parsed = new Date(raw);
+    const ms = parsed.getTime();
+    return Number.isFinite(ms) ? parsed.toISOString() : 'invalid';
+  }
+  return 'invalid';
+}
 
 function isValidCalendarDay(value: string): boolean {
   if (!DAY.test(value)) return false;
   const year = Number(value.slice(0, 4));
   const month = Number(value.slice(5, 7));
   const day = Number(value.slice(8, 10));
-  const utc = new Date(Date.UTC(year, month - 1, day));
-  return utc.getUTCFullYear() === year && utc.getUTCMonth() === month - 1 && utc.getUTCDate() === day;
+  if (year < 1 || year > 9999) return false;
+  const utc = new Date(0);
+  utc.setUTCFullYear(year, month - 1, day);
+  utc.setUTCHours(0, 0, 0, 0);
+  return Number.isFinite(utc.getTime()) && utc.getUTCFullYear() === year && utc.getUTCMonth() === month - 1 && utc.getUTCDate() === day;
 }
 
 // The published minutes only: a draft is the recorder's to review first, and a deal's history is never written from an unreviewed text. The key covers the minutes and the deal the proposal was made for (its id,
@@ -89,14 +140,23 @@ async function publishedMinutes(
     .limit(DEAL_UPDATE_ITEMS_MAX)
     .execute();
   if (!result && items.length === 0) return null;
+  const rawSummary = typeof result?.summary === 'string' ? result.summary : '';
   const minutes: DealUpdateMinutes = {
-    summary: result?.summary ?? '',
-    decisions: Array.isArray(result?.decisions) ? (result.decisions as unknown[]).filter((d): d is string => typeof d === 'string' && d.trim() !== '') : [],
+    summary: hasVisibleText(rawSummary) ? rawSummary : '',
+    decisions: extractDealUpdateDecisions(result?.decisions),
     items: items.map((i) => ({ title: i.title, who: i.who_drafted ?? '', when: i.when_drafted ?? '', whenDate: i.when_parsed !== null && isValidCalendarDay(i.when_parsed) ? i.when_parsed : null })),
   };
-  if (minutes.summary.trim() === '' && minutes.decisions.length === 0 && minutes.items.length === 0) return null;
-  const stamp = result ? `${result.id}:${new Date(result.updated_at).toISOString()}` : 'items-only';
-  const key = sha256Hex(JSON.stringify(['deal_update', stamp, minutes, items.map((i) => `${i.id}:${new Date(i.updated_at).toISOString()}`), [deal.id, deal.version, deal.title, deal.stage]]));
+  if (minutes.summary === '' && minutes.decisions.length === 0 && minutes.items.length === 0) return null;
+  const stamp = result ? `${normalizeUuid(result.id)}:${safeIsoTimestamp(result.updated_at)}` : 'items-only';
+  const key = sha256Hex(
+    JSON.stringify([
+      'deal_update',
+      stamp,
+      minutes,
+      items.map((i) => `${normalizeUuid(i.id)}:${safeIsoTimestamp(i.updated_at)}`),
+      [normalizeUuid(deal.id), deal.version, deal.title, deal.stage],
+    ]),
+  );
   return { minutes, key };
 }
 
@@ -128,7 +188,8 @@ async function linkedDeal(ctx: { trx: Trx; orgId: string; query: QueryContext['q
   try {
     const stages = await ctx.query<Array<{ id: string; name: string }>>('crm.stage.list', {});
     if (stages.status === 'ok') {
-      stage = stages.value.find((s) => s.id === deal.value.stageId)?.name ?? '';
+      const targetStageId = normalizeUuid(deal.value.stageId);
+      stage = stages.value.find((s) => normalizeUuid(s.id) === targetStageId)?.name ?? '';
     }
   } catch (error: unknown) {
     if (!(error instanceof DomainError && error.code === 'FORBIDDEN')) throw error;
@@ -141,6 +202,7 @@ async function readMeetingForRecorder(
   trx: Trx,
   orgId: string,
   meetingId: string,
+  now: Date,
 ): Promise<{ recorderUserId: string; language: 'vi' | 'en'; orgVisible: boolean }> {
   const row = await trx
     .selectFrom('ludy_meetings.meeting')
@@ -148,7 +210,7 @@ async function readMeetingForRecorder(
     .where('org_id', '=', orgId)
     .where('id', '=', meetingId)
     .executeTakeFirst();
-  if (!row || (row.text_day !== null && dayText(row.text_day) <= vnDay(new Date()))) {
+  if (!row || (row.text_day !== null && dayText(row.text_day) <= vnDay(now))) {
     throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
   }
   return {
@@ -158,9 +220,15 @@ async function readMeetingForRecorder(
   };
 }
 
-async function recorderOf(ctx: { trx: Trx; orgId: string }, meetingId: string, userId: string): Promise<{ language: 'vi' | 'en'; orgVisible: boolean }> {
-  const meeting = await readMeetingForRecorder(ctx.trx, ctx.orgId, meetingId);
-  if (meeting.recorderUserId !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy to update the deal');
+async function recorderOf(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'> & { now?: Date | undefined },
+  meetingId: string,
+  userId: string,
+): Promise<{ language: 'vi' | 'en'; orgVisible: boolean }> {
+  const meeting = await readMeetingForRecorder(ctx.trx, ctx.orgId, meetingId, clockNow(ctx));
+  if (normalizeUuid(meeting.recorderUserId) !== normalizeUuid(userId)) {
+    throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy to update the deal');
+  }
   return { language: meeting.language, orgVisible: meeting.orgVisible };
 }
 
@@ -171,10 +239,10 @@ export const dealUpdateStatus = defineQuery({
   access: EDITORS,
   handler: async (ctx, input): Promise<DealUpdateStatus> => {
     const userId = userOf(ctx.actor);
-    const meeting = await readMeetingForRecorder(ctx.trx, ctx.orgId, input.meetingId);
+    const meeting = await readMeetingForRecorder(ctx.trx, ctx.orgId, input.meetingId, clockNow(ctx));
     const none = (reason: NonNullable<DealUpdateStatus['reason']>): DealUpdateStatus =>
       zDealUpdateStatus.parse({ meetingId: input.meetingId, available: false, enabled: false, reason, deal: null, minutesKey: null, orgVisible: false });
-    if (meeting.recorderUserId !== userId) return none('not_recorder');
+    if (normalizeUuid(meeting.recorderUserId) !== normalizeUuid(userId)) return none('not_recorder');
     const linked = await linkedDeal(ctx, input.meetingId);
     if (!linked.ok) return none(linked.reason);
     const published = await publishedMinutes(ctx.trx, ctx.orgId, input.meetingId, linked.deal);
@@ -276,7 +344,7 @@ export const dealUpdateConfirm = defineCommand({
     const linked = await linkedDeal(ctx, input.meetingId);
     if (!linked.ok) throw noDeal(linked.reason);
     // The deal named on screen is the one the meeting is linked to now (a link moved since the proposal was shown is refused, never followed).
-    if (linked.deal.id !== input.dealId) throw new DomainError('STALE_DEAL_UPDATE', 409, 'Liên kết cơ hội của cuộc họp đã thay đổi; hãy mở lại đề xuất');
+    if (normalizeUuid(linked.deal.id) !== normalizeUuid(input.dealId)) throw new DomainError('STALE_DEAL_UPDATE', 409, 'Liên kết cơ hội của cuộc họp đã thay đổi; hãy mở lại đề xuất');
     const published = await publishedMinutes(ctx.trx, ctx.orgId, input.meetingId, linked.deal);
     if (!published) throw new DomainError('NO_PUBLISHED_SUMMARY', 409, 'Chia sẻ tóm tắt của cuộc họp trước khi cập nhật cơ hội');
     if (published.key !== input.minutesKey) throw new DomainError('STALE_DEAL_UPDATE', 409, 'Tóm tắt của cuộc họp đã thay đổi từ lúc Vy đề xuất; hãy nhờ Vy đề xuất lại');
@@ -297,7 +365,15 @@ export const dealUpdateConfirm = defineCommand({
     if (dueOn !== null && (!isValidCalendarDay(dueOn) || !published.minutes.items.some((i) => i.whenDate === dueOn))) {
       throw new DomainError('DEAL_UPDATE_DATE_INVALID', 422, 'Ngày hạn phải là ngày được ghi trong việc cần làm của cuộc họp');
     }
-    const due = dueOn === null ? null : new Date(zonedInstant('Asia/Ho_Chi_Minh', dueOn, 23 * 60 + 59)).toISOString();
+    let due: string | null = null;
+    if (dueOn !== null) {
+      const dueMs = zonedInstant('Asia/Ho_Chi_Minh', dueOn, 23 * 60 + 59);
+      const dueDate = Number.isFinite(dueMs) ? new Date(dueMs) : null;
+      if (dueDate === null || !Number.isFinite(dueDate.getTime())) {
+        throw new DomainError('DEAL_UPDATE_DATE_INVALID', 422, 'Ngày hạn phải là ngày được ghi trong việc cần làm của cuộc họp');
+      }
+      due = dueDate.toISOString();
+    }
 
     const applied = await ctx.run<{ dealId: string; taskId: string; noteSaved: boolean; remindersClosed: number }>('crm.deal.meeting_update.apply', {
       dealId: linked.deal.id,
