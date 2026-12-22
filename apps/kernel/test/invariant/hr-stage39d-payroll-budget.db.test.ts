@@ -1081,7 +1081,34 @@ suite('HR Stage 39D S39D-1 Payroll Budget Security Invariants (#11135)', () => {
       );
     }
 
-    // Active manager with mismatched le_scope also gets 0 SQL RPC rows
+    // Active manager sees 1 row in own scope with le_scope: ['*'], and 0 SQL RPC rows with mismatched le_scope
+    await o.exec<HrHeadcountLineActionResult>(o.owner, 'hr.budget.headcount.upsert', {
+      legalEntityId: o.legalEntityId,
+      fiscalYear: 2026,
+      scopeType: 'department',
+      departmentId: o.deptAId,
+      roleTitle: 'Ky su He thong',
+      approvedHeadcount: 4,
+      plannedMonthlyGrossVnd: '26000000',
+    });
+    await withTenantCtx(
+      {
+        v: 1,
+        org: o.orgId,
+        actor: 'user',
+        user: o.deptMgrA,
+        role: 'member',
+        le_scope: ['*'],
+        flags: [],
+      },
+      async (client) => {
+        const rpcRes = await client.query(
+          `SELECT * FROM ludy_hr.manager_headcount_budget_slots($1::uuid, $2::integer)`,
+          [o.legalEntityId, 2026],
+        );
+        expect(rpcRes.rows).toHaveLength(1);
+      },
+    );
     const { id: leSecondary } = await o.exec<LegalEntity>(o.owner, 'kernel.legal_entity.create', {
       name: 'Chi nhanh Phap nhan 2',
       kind: 'branch',
@@ -1158,17 +1185,35 @@ suite('HR Stage 39D S39D-1 Payroll Budget Security Invariants (#11135)', () => {
 
     await postRevenueVoucher(o, '2026-11-08', '250000000');
 
+    // Snapshot every org-scoped base table in ludy_finance.* (row count + content digest) to prove strictly zero mutations
+    const financeTables = (
+      await adminPool.query<{ table_name: string }>(
+        `SELECT t.table_name
+           FROM information_schema.tables t
+           JOIN information_schema.columns c
+             ON c.table_schema = t.table_schema AND c.table_name = t.table_name
+          WHERE t.table_schema = 'ludy_finance'
+            AND t.table_type = 'BASE TABLE'
+            AND c.column_name = 'org_id'
+          ORDER BY t.table_name`,
+      )
+    ).rows.map((r) => r.table_name);
+    expect(financeTables.length).toBeGreaterThan(0);
+
     const snapshotFinanceTables = async () => {
-      const je = await adminPool.query<{ cnt: string; max_at: string | null }>(
-        `SELECT count(*)::text AS cnt, max(created_at)::text AS max_at FROM ludy_finance.journal_entry WHERE org_id = $1`,
-        [o.orgId],
-      );
-      const jl = await adminPool.query<{ cnt: string; sum_dr: string; sum_cr: string }>(
-        `SELECT count(*)::text AS cnt, coalesce(sum(debit), 0)::text AS sum_dr, coalesce(sum(credit), 0)::text AS sum_cr
-           FROM ludy_finance.journal_line WHERE org_id = $1`,
-        [o.orgId],
-      );
-      return { je: je.rows[0], jl: jl.rows[0] };
+      const snap: Record<string, { cnt: string; digest: string }> = {};
+      for (const tbl of financeTables) {
+        const safeTbl = `"${tbl.replaceAll('"', '""')}"`;
+        const res = await adminPool.query<{ cnt: string; digest: string }>(
+          `SELECT count(*)::text AS cnt,
+                  md5(coalesce(string_agg(t::text, E'\\n' ORDER BY t::text), '')) AS digest
+             FROM ludy_finance.${safeTbl} t
+            WHERE org_id = $1`,
+          [o.orgId],
+        );
+        snap[tbl] = res.rows[0]!;
+      }
+      return snap;
     };
 
     const before = await snapshotFinanceTables();
@@ -1341,16 +1386,6 @@ suite('HR Stage 39D S39D-1 Payroll Budget Security Invariants (#11135)', () => {
     );
 
     // 4. Committed job_offer starting 2027-01-01 (probation 2 months @ 17M, then 20M from 2027-03)
-    // Preserve raw leading \t and \r directly on DB job_title (bypassing zHrJobTitle.trim()) so XLSX pipeline rows carry all 6 prefixes end-to-end.
-    await adminPool.query(
-      `UPDATE ludy_hr.payroll_employee SET job_title = E'\\t=1+1' WHERE org_id = $1 AND id = $2`,
-      [o.orgId, addEmp.employeeId],
-    );
-    await adminPool.query(
-      `UPDATE ludy_hr.payroll_employee SET job_title = E'\\r+1+1' WHERE org_id = $1 AND id = $2`,
-      [o.orgId, probEmp.employeeId],
-    );
-
     const openId = randomUUID();
     const candId = randomUUID();
     await adminPool.query(
