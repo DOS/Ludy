@@ -981,6 +981,7 @@ describe('HR Stage 40 S40-5 Web cross-channel verification (#11631)', () => {
         await Promise.resolve();
       });
     }
+    expect(state.qc.getQueryState(['hr', 'today', 'actionFeed', { windowDays: 30 }])?.status).toBe('error');
     expect(container403.querySelectorAll('[data-testid="vy-rail-hr-watch"]')).toHaveLength(0);
 
     // 4. AI/Vy off (canUseVy = false) still renders deterministic Global payroll watches.

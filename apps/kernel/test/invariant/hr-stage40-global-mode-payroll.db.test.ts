@@ -46,9 +46,9 @@ import {
 import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import {
-  isVietnamHoliday,
-  type HrActionFeedResult,
+import { isVietnamHoliday } from '@ludy/kernel-contract';
+import type {
+  HrActionFeedResult,
   HrAttendanceListResult,
   HrBankFileCsvExportResult,
   HrBudgetForecastResult,
@@ -1866,7 +1866,10 @@ suite('Stage 40 S40-5 Wave 2 Global Mode HR & Multi-Currency Payroll Security In
       [gOrg.orgId],
     );
     expect(briefAudits.rows.length).toBeGreaterThanOrEqual(1);
-    const briefAuditStr = JSON.stringify(briefAudits.rows);
+    const briefAuditStr = JSON.stringify(briefAudits.rows).replace(
+      /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi,
+      '<uuid>',
+    );
     expect(briefAuditStr).not.toContain('Canary Private Name One');
     expect(briefAuditStr).not.toContain('Canary Missing Bank Two');
     expect(briefAuditStr).not.toContain('7000');
@@ -1886,7 +1889,10 @@ suite('Stage 40 S40-5 Wave 2 Global Mode HR & Multi-Currency Payroll Security In
       href: '/hr/employees',
     });
     expect(ownerFeed.items.some((i) => i.id === 'draft-payroll-runs')).toBe(false);
-    const feedJson = JSON.stringify(ownerFeed);
+    const feedJson = JSON.stringify(ownerFeed).replace(
+      /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi,
+      '<uuid>',
+    );
     expect(feedJson).not.toContain('Canary Private Name One');
     expect(feedJson).not.toContain('Canary Missing Bank Two');
     expect(feedJson).not.toContain('US990000111122227777');
