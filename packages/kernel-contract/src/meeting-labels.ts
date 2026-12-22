@@ -5,16 +5,63 @@
 //
 // This file holds the shapes, the limits and the text rule both sides use. No database or network access here.
 import { z } from 'zod';
+import { INVISIBLE_PATTERN } from './invisible-chars.ts';
 import { zId } from './schemas.ts';
 
 // How many labels one meeting may have, and how long a label may be.
 export const MEETING_LABELS_MAX = 5;
 export const MEETING_LABEL_LENGTH_MAX = 40;
 
-/** Collapses every run of spaces and tabs to one space and trims the ends; a line break is kept so the check below can refuse it. */
+// Spaces that sit on a line: the ASCII space and tab, the no-break space and the Unicode space separators. Line breaks are not here on purpose.
+const LINE_SPACES = /[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]+/g;
+
+/** Collapses every run of spaces and tabs to one space and trims the ends; a line break inside the text is kept so the check below can refuse it. Anything that is not a string is the empty text. */
 export function cleanLabelText(text: string): string {
-  return text.normalize('NFC').replace(/[ \t ]+/g, ' ').trim();
+  if (typeof text !== 'string') return '';
+  return text.normalize('NFC').replace(LINE_SPACES, ' ').trim();
 }
+
+// The first and last code point of every run of Unicode decimal digits (general category Nd, Unicode 17). A table, because the mobile app's engine (Hermes) cannot compile a Unicode property escape (#11611).
+const DECIMAL_DIGITS: readonly (readonly [number, number])[] = [
+  [0x0030, 0x0039], [0x0660, 0x0669], [0x06f0, 0x06f9], [0x07c0, 0x07c9], [0x0966, 0x096f], [0x09e6, 0x09ef],
+  [0x0a66, 0x0a6f], [0x0ae6, 0x0aef], [0x0b66, 0x0b6f], [0x0be6, 0x0bef], [0x0c66, 0x0c6f], [0x0ce6, 0x0cef],
+  [0x0d66, 0x0d6f], [0x0de6, 0x0def], [0x0e50, 0x0e59], [0x0ed0, 0x0ed9], [0x0f20, 0x0f29], [0x1040, 0x1049],
+  [0x1090, 0x1099], [0x17e0, 0x17e9], [0x1810, 0x1819], [0x1946, 0x194f], [0x19d0, 0x19d9], [0x1a80, 0x1a89],
+  [0x1a90, 0x1a99], [0x1b50, 0x1b59], [0x1bb0, 0x1bb9], [0x1c40, 0x1c49], [0x1c50, 0x1c59], [0xa620, 0xa629],
+  [0xa8d0, 0xa8d9], [0xa900, 0xa909], [0xa9d0, 0xa9d9], [0xa9f0, 0xa9f9], [0xaa50, 0xaa59], [0xabf0, 0xabf9],
+  [0xff10, 0xff19], [0x104a0, 0x104a9], [0x10d30, 0x10d39], [0x10d40, 0x10d49], [0x11066, 0x1106f], [0x110f0, 0x110f9],
+  [0x11136, 0x1113f], [0x111d0, 0x111d9], [0x112f0, 0x112f9], [0x11450, 0x11459], [0x114d0, 0x114d9], [0x11650, 0x11659],
+  [0x116c0, 0x116c9], [0x116d0, 0x116e3], [0x11730, 0x11739], [0x118e0, 0x118e9], [0x11950, 0x11959], [0x11bf0, 0x11bf9],
+  [0x11c50, 0x11c59], [0x11d50, 0x11d59], [0x11da0, 0x11da9], [0x11de0, 0x11de9], [0x11f50, 0x11f59], [0x16130, 0x16139],
+  [0x16a60, 0x16a69], [0x16ac0, 0x16ac9], [0x16b50, 0x16b59], [0x16d70, 0x16d79], [0x1ccf0, 0x1ccf9], [0x1d7ce, 0x1d7ff],
+  [0x1e140, 0x1e149], [0x1e2f0, 0x1e2f9], [0x1e4f0, 0x1e4f9], [0x1e5f1, 0x1e5fa], [0x1e950, 0x1e959], [0x1fbf0, 0x1fbf9],
+];
+
+function isDecimalDigit(code: number): boolean {
+  if (code < 0x80) return code >= 0x30 && code <= 0x39;
+  return DECIMAL_DIGITS.some(([first, last]) => code >= first && code <= last);
+}
+
+// What may stand between the digits of one number, in any amount: whitespace, a dot, a dash, a slash, brackets and a plus.
+const DIGIT_SEPARATOR = /[\s.\-/()+]/;
+const LABEL_DIGITS_REFUSED = 7;
+
+function hasLongDigitRun(text: string): boolean {
+  let digits = 0;
+  for (const ch of text) {
+    if (isDecimalDigit(ch.codePointAt(0) ?? 0)) {
+      digits += 1;
+      if (digits >= LABEL_DIGITS_REFUSED) return true;
+    } else if (!DIGIT_SEPARATOR.test(ch)) {
+      digits = 0;
+    }
+  }
+  return false;
+}
+
+// One character a label never holds: the contract's one invisible-character class (controls, line and paragraph separators, zero-width, soft-hyphen and bidi marks, fillers, tag characters). A label made of
+// them would be invisible, or would flip or hide the text around it.
+const INVISIBLE = new RegExp(INVISIBLE_PATTERN, 'u');
 
 export type LabelProblem = 'empty' | 'too_long' | 'control' | 'address' | 'digits';
 
@@ -29,28 +76,15 @@ export function labelProblem(text: string): LabelProblem | null {
   if ([...clean].length > MEETING_LABEL_LENGTH_MAX) return 'too_long';
   for (const ch of clean) {
     const code = ch.codePointAt(0) ?? 0;
-    // Control characters, line and paragraph separators, zero-width, soft-hyphen and bidi marks and isolates, the Arabic letter mark, the Mongolian vowel separator, the interlinear annotation marks and the
-    // tag characters (a label made of them would be invisible, or would flip or hide the text around it).
-    if (
-      code < 0x20 ||
-      (code >= 0x7f && code <= 0x9f) ||
-      code === 0x00ad ||
-      code === 0x061c ||
-      code === 0x180e ||
-      (code >= 0x200b && code <= 0x200f) ||
-      (code >= 0x2028 && code <= 0x202e) ||
-      (code >= 0x2060 && code <= 0x2069) ||
-      code === 0xfeff ||
-      (code >= 0xfff9 && code <= 0xfffb) ||
-      (code >= 0xe0000 && code <= 0xe007f)
-    ) {
-      return 'control';
-    }
+    // The loop reads whole code points, so a surrogate seen here has no partner (PostgreSQL refuses it as text).
+    if ((code >= 0xd800 && code <= 0xdfff) || INVISIBLE.test(ch)) return 'control';
   }
-  if (clean.includes('@')) return 'address';
+  // The two checks below read the text after NFKC, so a fullwidth or small "@" and fullwidth digits count as what they look like.
+  const folded = clean.normalize('NFKC');
+  if (folded.includes('@')) return 'address';
   // Seven digits, with any run of separators between them (a phone number is written "+84 (912) 345 678" as well as "0912 345 678"): everything the personal-data scan reports needs eight digits, so none of it fits in a label (#6039).
-  // Read after NFKC and with every decimal digit, so fullwidth and Arabic-Indic digits count as the digits they are (#7386; the title check reads them the same way).
-  if (/\p{Nd}(?:[\s.\-/()+]*\p{Nd}){6,}/u.test(clean.normalize('NFKC'))) return 'digits';
+  // Every decimal digit counts, so Arabic-Indic digits are the digits they are (#7386; the title check reads them the same way).
+  if (hasLongDigitRun(folded)) return 'digits';
   return null;
 }
 
