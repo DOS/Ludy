@@ -763,6 +763,7 @@ export function VoucherFormPanel({
                   </NativeSelect>
                   <AmountInput
                     {...linked}
+                    currency={bookCurrency}
                     aria-label={t('form.lineAmountFor', { line: String(i + 1) })}
                     placeholder={t('form.lineAmount')}
                     readOnly={Boolean(l.fxDocumentId && levelOneAccount(l.account) === expectedFxRoot)}
