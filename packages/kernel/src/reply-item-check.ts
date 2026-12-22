@@ -190,14 +190,15 @@ const FEE_OR_DEPOSIT_FOLDED_RE = new RegExp(
   'i',
 );
 const ORDER_TOTAL_DIACRITIC_RE = new RegExp(
-  `(?<![\\p{L}\\p{N}_])(?:tổng\\s+đơn|tổng\\s+cộng|tổng\\s+tiền|tổng\\s+báo\\s+giá|tổng\\s+thanh\\s+toán|tổng\\s+hóa\\s+đơn|order\\s+total|quote\\s+total|invoice\\s+total|subtotal)(?:\\s+${FEE_CONNECTOR_DIACRITIC}){0,3}\\s*:?\\s*$`,
+  `(?<![\\p{L}\\p{N}_])(?:tổng\\s+đơn|tổng\\s+cộng|tổng\\s+tiền|tổng\\s+giá(?:\\s+trị)?|giá\\s+tổng|tổng\\s+báo\\s+giá|tổng\\s+thanh\\s+toán|tổng\\s+hóa\\s+đơn|order\\s+total|quote\\s+total|invoice\\s+total|subtotal)(?:\\s+${FEE_CONNECTOR_DIACRITIC}){0,3}\\s*:?\\s*$`,
   'iu',
 );
 const ORDER_TOTAL_FOLDED_RE = new RegExp(
-  `\\b(?:tong\\s+don|tong\\s+cong|tong\\s+tien|tong\\s+bao\\s+gia|tong\\s+thanh\\s+toan|tong\\s+hoa\\s+don|order\\s+total|quote\\s+total|invoice\\s+total|subtotal)(?:\\s+${FEE_CONNECTOR_FOLDED}){0,3}\\s*:?\\s*$`,
+  `\\b(?:tong\\s+don|tong\\s+cong|tong\\s+tien|tong\\s+gia(?:\\s+tri)?|gia\\s+tong|tong\\s+bao\\s+gia|tong\\s+thanh\\s+toan|tong\\s+hoa\\s+don|order\\s+total|quote\\s+total|invoice\\s+total|subtotal)(?:\\s+${FEE_CONNECTOR_FOLDED}){0,3}\\s*:?\\s*$`,
   'i',
 );
-const QUOTE_TOTAL_PHRASE_RE = /(?:tổng\s+báo\s+giá|báo\s+giá\s+tổng(?:\s+cộng)?|tong\s+bao\s+gia|bao\s+gia\s+tong(?:\s+cong)?)/giu;
+const QUOTE_TOTAL_PHRASE_RE =
+  /(?:tổng\s+báo\s+giá|báo\s+giá\s+tổng(?:\s+cộng)?|tổng\s+giá(?:\s+trị)?|giá\s+tổng|tong\s+bao\s+gia|bao\s+gia\s+tong(?:\s+cong)?|tong\s+gia(?:\s+tri)?|gia\s+tong)/giu;
 const ANY_PRICE_WORD_RE = /(?<![\p{L}\p{N}_])(?:giá|gia|price)(?![\p{L}\p{N}_])/iu;
 const INCLUDED_OR_FREE_FEE_RE = /\b(?:bao\s+gom|gom|da\s+co|free|mien\s+phi|mien|freeship|included|including)\b/i;
 const MULTIPLIER_BEFORE_RE = /(?:^|[\s\d])(?:x|×|\*)\s*$/i;
@@ -264,8 +265,7 @@ const NON_UNIT_FOLLOW_WORDS = new Set([
   'in', 'at', 'on', 'for', 'of', 'to', 'from', 'with', 'and', 'or', 'left', 'now', 'only', 'available',
 ]);
 
-const DISCOUNT_CUE_BEFORE_RE =
-  /(?:giảm(?:\s+giá)?|giam(?:\s+gia)?|chiết\s+khấu|chiet\s+khau|sale|off|discount|ưu\s+đãi|uu\s+dai|khuyến\s+mãi|khuyen\s+mai)\s*(?:tới|toi|đến|den|lên\s+đến|len\s+den|thêm|them|ngay|còn|con|up\s+to)?\s*$/iu;
+const DISCOUNT_SEGMENT_FOLDED_RE = /\b(?:giam|bot|chiet\s+khau|sale|off|discount|uu\s+dai|khuyen\s+mai)\b/i;
 
 const PRICE_CONTEXT_BEFORE_RE = /(?:giá(?:\s+bán|\s+hiện\s+tại|\s+gần\s+nhất|\s+niêm\s+yết)?|gia(?:\s+ban|\s+hien\s+tai|\s+gan\s+nhat)?|đơn\s+giá|don\s+gia|price|unit\s+price)\s*(?:là|la|chỉ|chi|khoảng|khoang|tầm|tam|từ|tu|:)?\s*$/iu;
 const UNIT_PRICE_CUE_BEFORE_RE =
@@ -397,24 +397,25 @@ type NonItemMoneyKind = 'none' | 'fee_or_deposit' | 'order_total';
 function classifyNonItemMoneyContext(before: string, after: string): NonItemMoneyKind {
   const segment = before.split(/[,;.\n!?\uE000]/).at(-1) ?? '';
   if (segment.trim() === '') return 'none';
-  if (PRICE_CONTEXT_BEFORE_RE.test(segment)) return 'none';
   if (MULTIPLIER_BEFORE_RE.test(segment)) return 'none';
   if (PER_UNIT_AFTER_RE.test(after)) return 'none';
 
   const segmentFolded = foldDiacritics(segment);
   if (INCLUDED_OR_FREE_FEE_RE.test(segmentFolded)) return 'none';
 
-  // Refuse exemption if any price cue ("giá", "price") appears earlier in the same comma segment
-  // (e.g. "giá đã bao gồm phí ship là 199k" or "free shipping giá chỉ 199k"), excluding literal "tổng báo giá".
-  const segmentWithoutQuoteTotal = segment.replace(QUOTE_TOTAL_PHRASE_RE, ' ');
-  if (ANY_PRICE_WORD_RE.test(segmentWithoutQuoteTotal)) return 'none';
+  // Refuse exemption if any stray price cue ("giá", "price") appears in the segment outside an explicit total phrase
+  // ("tổng giá", "tổng báo giá", "báo giá tổng cộng"). Check order totals BEFORE `PRICE_CONTEXT_BEFORE_RE` so
+  // "tổng giá 250.000đ" is classified as `order_total`, never as a unit price.
+  const segmentWithoutTotalPhrase = segment.replace(QUOTE_TOTAL_PHRASE_RE, ' ');
+  if (ANY_PRICE_WORD_RE.test(segmentWithoutTotalPhrase)) return 'none';
 
   const useDiacritics = HAS_VI_DIACRITICS_RE.test(segment);
-  if (useDiacritics ? FEE_OR_DEPOSIT_DIACRITIC_RE.test(segment) : FEE_OR_DEPOSIT_FOLDED_RE.test(segmentFolded)) {
-    return 'fee_or_deposit';
-  }
   if (useDiacritics ? ORDER_TOTAL_DIACRITIC_RE.test(segment) : ORDER_TOTAL_FOLDED_RE.test(segmentFolded)) {
     return 'order_total';
+  }
+  if (PRICE_CONTEXT_BEFORE_RE.test(segment)) return 'none';
+  if (useDiacritics ? FEE_OR_DEPOSIT_DIACRITIC_RE.test(segment) : FEE_OR_DEPOSIT_FOLDED_RE.test(segmentFolded)) {
+    return 'fee_or_deposit';
   }
   return 'none';
 }
@@ -1099,7 +1100,13 @@ function extractFiguresFromClause(
           cueDriven: true,
         });
       } else {
-        const isDiscountPercent = suffixLower === '%' && DISCOUNT_CUE_BEFORE_RE.test(before);
+        let isDiscountPercent = false;
+        if (suffixLower === '%') {
+          const segStart = cleaned.lastIndexOf(',', idx) + 1;
+          const nextComma = cleaned.indexOf(',', end);
+          const segEnd = nextComma === -1 ? cleaned.length : nextComma;
+          isDiscountPercent = DISCOUNT_SEGMENT_FOLDED_RE.test(foldDiacritics(cleaned.slice(segStart, segEnd)));
+        }
         const looksMoneySuffix = MONEY_LIKE_UNRECOGNIZED_SUFFIX_RE.test(suffixLower);
         const cueBefore = PRICE_CONTEXT_BEFORE_RE.test(before) || STOCK_CONTEXT_BEFORE_RE.test(before) || isDiscountPercent || looksMoneySuffix;
         out.push({

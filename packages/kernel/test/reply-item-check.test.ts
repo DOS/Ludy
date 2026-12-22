@@ -967,5 +967,20 @@ describe('reply-item-check (#6821)', () => {
     const threeDecimalItem: VerifiedReplyItemSource = { ...COFFEE, unit: 'kg', onHand: '12.125' };
     expect(checkReplyItemFigures('Cà phê Arabica 500g hiện còn 12.125 kg ạ.', [threeDecimalItem]).status).toBe('verified');
     expect(checkReplyItemFigures('Cà phê Arabica 500g hiện còn 12,125 kg ạ.', [threeDecimalItem]).status).toBe('verified');
+
+    // 30. "tổng giá" / "tong gia" / "tổng báo giá" is treated as an order total (multiplied by order qty, never unit price);
+    // discount percentages anywhere in the comma segment ("giảm cho anh 50%", "bớt 50%", "50% off") fail closed.
+    expect(checkReplyItemFigures('Anh đặt 2 túi Cà phê Arabica 500g, tổng giá 250.000đ ạ.', [COFFEE]).status).toBe('mismatch');
+    expect(checkReplyItemFigures('Anh đặt 2 túi Cà phê Arabica 500g, tổng giá 500.000đ ạ.', [COFFEE]).status).toBe('verified');
+    expect(checkReplyItemFigures('Anh dat 2 tui Ca phe Arabica 500g, tong gia 250.000d a.', [COFFEE]).status).toBe('mismatch');
+    expect(checkReplyItemFigures('Anh dat 2 tui Ca phe Arabica 500g, tong gia 500.000d a.', [COFFEE]).status).toBe('verified');
+
+    for (const discountPhrase of [
+      'Cà phê Arabica 500g giá 250.000đ, giảm cho anh 50% ạ.',
+      'Cà phê Arabica 500g giá 250.000đ, bớt 50% ạ.',
+      'Cà phê Arabica 500g giá 250.000đ, 50% off.',
+    ]) {
+      expect(checkReplyItemFigures(discountPhrase, [COFFEE]).status, discountPhrase).toBe('mismatch');
+    }
   });
 });
