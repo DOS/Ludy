@@ -48024,6 +48024,47 @@ export const en = {
         audit: {
           list: 'View accounting partner access audit log',
         },
+        org: {
+          get: 'Read organization profile via accounting partner API',
+        },
+        trial_balance: {
+          get: 'Read trial balance via accounting partner API',
+        },
+        vouchers: {
+          list: 'List vouchers via accounting partner API',
+        },
+        bank_lines: {
+          list: 'List bank statement lines via accounting partner API',
+        },
+        tax_snapshots: {
+          list: 'List tax snapshots via accounting partner API',
+        },
+        sync_delta: {
+          list: 'Read incremental sync deltas via accounting partner API',
+        },
+        dossiers: {
+          list: 'List accounting dossiers via accounting partner API',
+        },
+        document_requests: {
+          list: 'List document requests via accounting partner API',
+        },
+        document_request: {
+          create: 'Create a document request via accounting partner API',
+        },
+        proposal: {
+          journal: {
+            create: 'Submit a journal proposal from an accounting partner',
+          },
+          reconciliation: {
+            create: 'Submit a bank reconciliation proposal from an accounting partner',
+          },
+        },
+        proposals: {
+          list: 'List accounting partner proposals',
+        },
+      },
+      partner_reconciliation: {
+        apply: 'Apply an approved accounting partner bank reconciliation',
       },
       document_request: {
         create: 'Create document request',

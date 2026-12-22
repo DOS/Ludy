@@ -28,6 +28,7 @@ import {
 import { styles, usePalette } from '../../ui/theme.ts';
 import { formatDateShort, type Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
+import { DEFAULT_HR_CURRENCY, resolveHrCurrency } from './currency.ts';
 import {
   approveHrCommissionStatementLine,
   loadHrCommissionStatementsForApproval,
@@ -72,6 +73,7 @@ export interface HrCommissionApprovalSectionProps {
   selfEmployeeId?: string | null;
   role: OrgRole;
   locale: Locale;
+  baseCurrency?: string;
   mode: 'manager' | 'owner';
   departmentId?: string;
   isActive: boolean;
@@ -107,6 +109,7 @@ export function HrCommissionApprovalSection(props: HrCommissionApprovalSectionPr
     selfEmployeeId = null,
     role,
     locale,
+    baseCurrency = DEFAULT_HR_CURRENCY,
     mode,
     departmentId = '',
     isActive,
@@ -115,6 +118,7 @@ export function HrCommissionApprovalSection(props: HrCommissionApprovalSectionPr
     onScopeRevoked,
     onDecided,
   } = props;
+  const currency = resolveHrCurrency(baseCurrency);
 
   const palette = usePalette();
   const qc = useQueryClient();
@@ -634,6 +638,7 @@ export function HrCommissionApprovalSection(props: HrCommissionApprovalSectionPr
             items: allItems,
             summary: fallbackSummary,
             locale,
+            currency,
             reason: outcome.reason === 'rate-limited' ? 'rate_limited' : 'unavailable',
           }),
         );
@@ -830,9 +835,9 @@ export function HrCommissionApprovalSection(props: HrCommissionApprovalSectionPr
         <View style={{ gap: 6 }}>
           <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
             {t('hr.commission.approval.summaryBar', {
-              payable: formatCommissionMoney(summary.payableCommissionVnd, locale),
-              gross: formatCommissionMoney(summary.grossCommissionVnd, locale),
-              clawback: formatCommissionMoney(summary.totalClawbackVnd, locale),
+              payable: formatCommissionMoney(summary.payableCommissionVnd, locale, currency),
+              gross: formatCommissionMoney(summary.grossCommissionVnd, locale, currency),
+              clawback: formatCommissionMoney(summary.totalClawbackVnd, locale, currency),
             })}
           </Text>
           <Text style={[styles.meta, { color: palette.muted }]}>
@@ -846,7 +851,8 @@ export function HrCommissionApprovalSection(props: HrCommissionApprovalSectionPr
             <Banner tone="warn">
               <Body tone="warning">
                 {t('hr.commission.approval.art102Notice', {
-                  carryover: formatCommissionMoney(summary.carryoverClawbackVnd, locale),
+                  zero: formatCommissionMoney('0', locale, currency),
+                  carryover: formatCommissionMoney(summary.carryoverClawbackVnd, locale, currency),
                 })}
               </Body>
             </Banner>
@@ -1057,7 +1063,7 @@ export function HrCommissionApprovalSection(props: HrCommissionApprovalSectionPr
                     { color: isClawback || isNegAmount ? palette.danger : palette.text },
                   ]}
                 >
-                  {formatCommissionMoney(item.commissionAmountVnd, locale)}
+                  {formatCommissionMoney(item.commissionAmountVnd, locale, currency)}
                 </Text>
 
                 {metaParts.length > 0 ? (
@@ -1092,7 +1098,7 @@ export function HrCommissionApprovalSection(props: HrCommissionApprovalSectionPr
                 <Text style={[styles.meta, { color: palette.muted }]}>
                   {[
                     t('hr.commission.line.eligibleRevenue', {
-                      amount: formatCommissionMoney(item.eligibleRevenueVnd, locale),
+                      amount: formatCommissionMoney(item.eligibleRevenueVnd, locale, currency),
                     }),
                     t('hr.commission.line.splitPct', {
                       pct: formatCommissionPercent(item.splitPct, locale),
@@ -1107,7 +1113,7 @@ export function HrCommissionApprovalSection(props: HrCommissionApprovalSectionPr
                   <Text style={[styles.meta, { color: palette.muted }]}>
                     {item.quotaTargetVnd
                       ? t('hr.commission.line.quotaMeta', {
-                          target: formatCommissionMoney(item.quotaTargetVnd, locale),
+                          target: formatCommissionMoney(item.quotaTargetVnd, locale, currency),
                           pct: formatCommissionPercent(item.quotaAttainmentPct, locale),
                         })
                       : t('hr.commission.line.quotaAttainmentOnly', {

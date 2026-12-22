@@ -26,8 +26,9 @@ import {
   SectionHeading,
 } from '../../ui/parts.tsx';
 import { styles, usePalette } from '../../ui/theme.ts';
-import { formatDateShort, formatMoney, type Locale } from '../approvals/format.ts';
+import { formatDateShort, type Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
+import { DEFAULT_HR_CURRENCY, formatHrMoney, resolveHrCurrency } from './currency.ts';
 import { vietnamCurrentMonth } from './model.ts';
 import {
   approveHrStaffExpense,
@@ -66,6 +67,7 @@ export interface HrStaffExpenseApprovalSectionProps {
   userId: string | null;
   role: OrgRole;
   locale: Locale;
+  baseCurrency?: string;
   mode: 'branch' | 'owner';
   isActive: boolean;
   isReadOnly: boolean;
@@ -95,6 +97,7 @@ export function HrStaffExpenseApprovalSection(props: HrStaffExpenseApprovalSecti
     userId,
     role,
     locale,
+    baseCurrency = DEFAULT_HR_CURRENCY,
     mode,
     isActive,
     isReadOnly,
@@ -102,6 +105,7 @@ export function HrStaffExpenseApprovalSection(props: HrStaffExpenseApprovalSecti
     onScopeRevoked,
     onDecided,
   } = props;
+  const currency = resolveHrCurrency(baseCurrency);
   const palette = usePalette();
   const qc = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
@@ -558,6 +562,7 @@ export function HrStaffExpenseApprovalSection(props: HrStaffExpenseApprovalSecti
             claims: fallbackData.claims,
             totals: fallbackData.totals,
             locale,
+            currency,
             reason: outcome.reason === 'rate-limited' ? 'rate_limited' : 'unavailable',
           }),
         );
@@ -814,7 +819,7 @@ export function HrStaffExpenseApprovalSection(props: HrStaffExpenseApprovalSecti
                 </View>
 
                 <Text style={[styles.amount, { color: palette.text }]}>
-                  {formatMoney(item.amount, 'VND', locale)}
+                  {formatHrMoney(item.amount, currency, locale)}
                 </Text>
 
                 <Text style={[styles.meta, { color: palette.muted }]}>
@@ -844,7 +849,7 @@ export function HrStaffExpenseApprovalSection(props: HrStaffExpenseApprovalSecti
                     <Badge
                       tone="warn"
                       label={t('hr.staffExpenses.list.exceedsCapBadge', {
-                        cap: formatMoney(item.branchCapVnd, 'VND', locale),
+                        cap: formatHrMoney(item.branchCapVnd, currency, locale),
                       })}
                     />
                   ) : null}
@@ -881,7 +886,7 @@ export function HrStaffExpenseApprovalSection(props: HrStaffExpenseApprovalSecti
                     <Body tone="warning">
                       {item.branchCapVnd
                         ? t('hr.staffExpenses.approval.capEscalationNotice', {
-                            cap: formatMoney(item.branchCapVnd, 'VND', locale),
+                            cap: formatHrMoney(item.branchCapVnd, currency, locale),
                           })
                         : t('hr.staffExpenses.approval.capEscalationGeneric')}
                     </Body>
