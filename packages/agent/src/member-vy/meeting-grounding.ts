@@ -378,11 +378,18 @@ const NUMBER_RUN_DIGITS = 'một|mốt|hai|ba|bốn|tư|năm|lăm|sáu|bảy|tá
 const NUMBER_RUN_WORD = `(?:${NUMBER_RUN_STRONG}|${NUMBER_RUN_DIGITS}|${NUMBER_RUN_JOIN})`;
 // What a lone digit word may count: a percent, a weight, a trip, people and things sold or used, and the units of time and money numberWordsIn already reads. Not the nouns a sentence enumerates by itself
 // ("hai cuộc họp", "ba việc", "hai khoản", "một bản"): a digest or a brief counts those without a fact saying the count, and a check on them would drop honest sentences. Not "bên", "số", "mẹ", "nay" (no unit).
-// (#11448) "kí" is a weight ("hai kí gạo") and also the start of other words ("kí hiệu", "kí ức", "kí túc xá", "kí tên", "kí gửi", "kí kết", "kí giả", "kí sinh", "kí sự", "kí hợp đồng", "kí nhận", "kí duyệt"): before one of those it is no unit,
-// so "Có hai kí hiệu." is not read as "hai kg". "kilô", "kílô", "kilôgam" and "kilogam" are weights only. ("ký" has no such guard: the same ambiguity on dev, unchanged.)
-const KI_COMPOUND = '(?:hiệu|ức|túc|tên|gửi|kết|giả|sinh|sự|hợp|nhận|duyệt|xác|thác|chữ)(?![\\p{L}\\p{N}])';
+// (#11448) "kí", "kílô", "kilô", "kilôgam" and "kilogam" (and "kí lô", written as one word before the scan) are the weight "kg" only in a context that says so: after them the text ends, a mark ends the phrase, a digit or a number word follows ("hai kí rưỡi",
+// "hai kí, ba lạng"), or one of the goods that are weighed ("hai kí gạo"). An ALLOW list, on both sides of the comparison: the same words start other words ("kí hiệu", "kí tự", "kí quỹ", "kí túc xá", "kí tên", "kilô mét", "kilô byte", "kilô oát"),
+// and a cited "hai kí tự" must not ground "hai kg" any more than a sentence "tám kí tự" (a password length) may be dropped as a weight. ("ký" and "kg" keep dev's reading: no guard.)
+const KG_GOODS = 'gạo|thịt|cá|rau|đường|cà phê|muối|bột|trái cây|hoa quả|thức ăn|hàng|sữa|trà|dầu|than|xi măng|thép|nhựa|giấy|vải|hạt|đậu|bánh|tôm|mực|bò|heo|gà|lúa|ngô|khoai|cam|xoài|chuối';
+const KG_AFTER = `(?=\\s*(?:$|[.!?;:…)\\]"”]+(?=\\s|$)|,\\s*(?:\\p{N}|${NUMBER_RUN_WORD}(?![\\p{L}\\p{N}]))|\\p{N}|(?:rưỡi|${KG_GOODS})(?![\\p{L}\\p{N}])))`;
+// A line break after the weight word is no end of the phrase on the cited side ("hai kí" + line break + "hiệu" must not ground "hai kg"): the lines are read each on its own, so a mark is put in front of the break.
+const KG_BEFORE_BREAK_RE = /(?<![\p{L}\p{N}])(kí[ \t]*lô|kílô|kilôgam|kilogam|kilô|kí)([ \t]*[\r\n\u2028\u2029])/giu;
+const KG_WORD = `(?:kílô|kilôgam|kilogam|kilô|kí)${KG_AFTER}`;
+// What a lone digit word may count: a percent, a weight, a trip, people and things sold or used, and the units of time and money numberWordsIn already reads. Not the nouns a sentence enumerates by itself
+// ("hai cuộc họp", "ba việc", "hai khoản", "một bản"): a digest or a brief counts those without a fact saying the count, and a check on them would drop honest sentences. Not "bên", "số", "mẹ", "nay" (no unit).
 const COUNT_UNIT =
-  `(?:phần trăm|người|chuyến|ký|kí(?! ${KI_COMPOUND})|kilô|kílô|kilôgam|kilogam|kg|cái|chiếc|bộ|lần|thùng|bao|hộp|lô|xe|máy|bàn|ghế|cây|ngày|tuần|tháng|quý|năm|đồng|đô|giờ|phút|nghìn|ngàn|triệu|tỷ|tỉ)`;
+  `(?:phần trăm|người|chuyến|ký|${KG_WORD}|kg|cái|chiếc|bộ|lần|thùng|bao|hộp|lô|xe|máy|bàn|ghế|cây|ngày|tuần|tháng|quý|năm|đồng|đô|giờ|phút|nghìn|ngàn|triệu|tỷ|tỉ)`;
 const NUMBER_RUN_RE = new RegExp(`(?<![\\p{L}\\p{N}])${NUMBER_RUN_WORD}(?:\\s+${NUMBER_RUN_WORD})*(?![\\p{L}\\p{N}])`, 'giu');
 const UNIT_AFTER_RE = new RegExp(`^\\s+${COUNT_UNIT}(?![\\p{L}\\p{N}])`, 'iu');
 const STRONG_RE = new RegExp(`^(?:${NUMBER_RUN_STRONG})$`, 'iu');
@@ -430,7 +437,8 @@ export function spokenNumbersIn(text: string): string[] {
     .normalize('NFKC')
     .toLowerCase()
     .replace(/\s+/gu, ' ')
-    .replace(TI_MI_RE, 'tỉmỉ');
+    .replace(TI_MI_RE, 'tỉmỉ')
+    .replace(/(?<![\p{L}\p{N}])kí lô(?![\p{L}\p{N}])/gu, 'kilô');
   const out: string[] = [];
   for (const m of read.matchAll(NUMBER_RUN_RE)) {
     // "linh" and "lẻ" only continue a number, and so does "tỉ": a run that starts or ends with one is a number and a name or a word ("Linh ba người", "tỉ lệ").
@@ -473,7 +481,7 @@ export function numberWordsGrounded(text: string, citedText: string): boolean {
   if (said.length === 0) return true;
   // The cited text is a list of lines (the facts a sentence cites are joined by a line break): a number never runs from one line into the next ("Ngân sách ba triệu" and "Hai người phụ trách" are not "ba triệu hai"). The
   // sentence side is read as one text, so that a line break written into a sentence cannot split a number it says.
-  const held = new Set([...numberWordsIn(oneSpellingText(citedText)), ...citedText.split(LINE_BREAK_RE).flatMap((line) => spokenNumbersIn(line))]);
+  const held = new Set([...numberWordsIn(oneSpellingText(citedText)), ...citedText.replace(KG_BEFORE_BREAK_RE, '$1 \u00b7$2').split(LINE_BREAK_RE).flatMap((line) => spokenNumbersIn(line))]);
   // A number of the sentence that ends in "tỉ" left as it is (the word after it is not one that ends a number: "Chi hai tỉ cho thiết bị") is the number the cited text writes with "tỷ" as well as the one it writes with "tỉ". Only
   // the sentence's side reads it so: a cited "thứ năm tỉ giá" is no "năm tỷ", and a sentence that says "năm tỷ" is not grounded by it.
   return said.every((w) => held.has(w) || (w.endsWith(' tỉ') && held.has(`${w.slice(0, -2)}tỷ`)));

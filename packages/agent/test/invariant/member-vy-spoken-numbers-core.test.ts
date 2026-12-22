@@ -44,6 +44,17 @@ const CHANGED: ReadonlyArray<readonly [sentence: string, cited: string]> = [
   ['Giao hai kilô gạo.', 'Giao hai tấn gạo.'],
   ['Giao hai kilôgam gạo.', 'Giao ba kg gạo.'],
   ['Giao hai kílô gạo.', 'Giao ba kg gạo.'],
+  // a cited "kí" or "kilô" that is part of another word is no weight (#11448)
+  ['Giao hai kg gạo.', 'Có hai kí tự mới.'],
+  ['Giao hai kg gạo.', 'Có hai kí quỹ mới.'],
+  ['Giao hai kg gạo.', 'Có hai KÍ TỰ.'],
+  ['Giao hai kg gạo.', 'Có hai kilô mét.'],
+  ['Giao hai kg gạo.', 'Có hai kí lô mét.'],
+  ['Giao hai kg gạo.', 'Có hai kilô byte.'],
+  ['Giao hai kg gạo.', 'Có hai kilô oát.'],
+  ['Giao hai kg gạo.', 'Có hai kí\nhiệu mới.'],
+  ['Giao hai kg gạo.', 'Có hai kí-hiệu.'],
+  ['Giao hai kg gạo.', 'Có hai kí, hiệu.'],
   // "tỉ" left as it is in a sentence is the cited "tỷ" of the same words and no other number
   ['Chi hai tỉ cho thiết bị.', 'Chi ba tỷ cho thiết bị.'],
   ['Cần hai tỉ để mua máy.', 'Cần hai mươi tỷ để mua máy.'],

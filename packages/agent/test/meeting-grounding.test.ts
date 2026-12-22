@@ -159,14 +159,23 @@ describe('meeting grounding checks', () => {
       }
     }
   });
-  // "kí" also starts other words: a lone digit word before "kí hiệu", "kí túc xá", "kí tên", "kí hợp đồng" ... is no weight, so those honest sentences are kept ("ký" has no such guard: the same on dev).
-  it('does not read a lone digit word before kí hiệu, kí túc xá, kí tên and the like as a weight (#11448)', () => {
-    for (const compound of ['hiệu', 'ức', 'túc xá', 'tên', 'gửi', 'kết', 'giả', 'sinh', 'sự', 'hợp đồng', 'nhận', 'duyệt', 'xác nhận']) {
-      expect(spokenNumbersIn(`Có hai kí ${compound}.`), compound).toEqual([]);
-      expect(numberWordsGrounded(`Có hai kí ${compound}.`, 'Họp về kế hoạch quý.'), compound).toBe(true);
+  // (#11448) "kí", "kilô", "kílô", "kilôgam" and "kilogam" are the weight "kg" only in a context that says so (the text ends, a mark ends the phrase, a digit or a number word follows, or a weighed good): the same words start
+  // "kí hiệu", "kí tự", "kí quỹ", "kí túc xá", "kilô mét", "kilô byte". On both sides: a cited "hai kí tự" grounds no "hai kg", and a sentence "tám kí tự" or "hai kilô mét" is no dropped weight. ("ký" and "kg" keep dev's reading.)
+  it('reads kí, kilô and the like as a weight only where the context says so (#11448)', () => {
+    const KG = 'Giao hai kg gạo.';
+    for (const cited of ['Có hai kí tự mới.', 'Có hai kí quỹ mới.', 'Có hai kí số.', 'Có hai kí họa.', 'Có hai KÍ TỰ.', 'Có hai kilô mét.', 'Có hai kí lô mét.', 'Có hai kilô byte.', 'Có hai kilô oát.', 'Có hai kí\nhiệu mới.', 'Có hai kí lô\nhiệu.', 'Có hai kí-hiệu.', 'Có hai kí, hiệu.', 'Có hai kí hiệu.', 'Có hai kí túc xá.', 'Có hai kí tên.']) {
+      expect(numberWordsGrounded(KG, cited), cited).toBe(false);
     }
-    // but a weight stays a weight
-    expect(numberWordsGrounded('Có hai kí gạo.', 'Họp về kế hoạch quý.')).toBe(false);
+    // the sentence side: no weight, no drop
+    expect(numberWordsGrounded('Có tám kí tự.', 'Họp về kế hoạch quý.')).toBe(true);
+    expect(numberWordsGrounded('Có hai kí hiệu.', 'Họp về kế hoạch quý.')).toBe(true);
+    expect(numberWordsGrounded('Đi hai kilô mét.', 'Họp về kế hoạch quý.')).toBe(true);
+    expect(numberWordsGrounded('Đi hai km.', 'Đi hai kilô mét.')).toBe(true);
+    // and a weight in a clear context is a weight: the end, a mark, a number, a good
+    for (const ok of ['Giao hai kí.', 'Giao hai kí, ba lạng.', 'Giao hai kí rưỡi.', 'Giao hai kí gạo.', 'Giao hai kí lô gạo.', 'Giao hai kilôgam.', 'Giao hai kílô thịt.']) {
+      expect(numberWordsGrounded(ok, 'Họp về kế hoạch quý.'), ok).toBe(false);
+      expect(numberWordsGrounded('Giao hai kg gạo.', ok), ok).toBe(true);
+    }
   });
 
   it('reads each cited line on its own: a number never runs from one line into the next (#9390, Codex review)', () => {
