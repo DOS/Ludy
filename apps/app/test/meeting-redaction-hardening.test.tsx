@@ -539,6 +539,10 @@ describe('DraftRedactionDialog org/epoch fencing, rescan lock, and RedactionRevi
     };
   }
 
+  function setCache(queryKey: readonly unknown[], value: unknown): void {
+    mockState.client.setQueryData(queryKey, value);
+  }
+
   function seedMeeting(meetingId: string, candidate: RedactionCandidate): void {
     const data: TranscriptRedactCandidates = {
       meetingId,
@@ -548,7 +552,7 @@ describe('DraftRedactionDialog org/epoch fencing, rescan lock, and RedactionRevi
     };
     mockState.candidatesByMeeting[meetingId] = data;
     mockState.client.setQueryData(orpc.meetings.transcript.redactCandidates.queryKey({ input: { meetingId } }), data);
-    mockState.client.setQueryData(orpc.meetings.get.queryKey({ input: { meetingId } }), { id: meetingId, title: 'Meeting' });
+    setCache(orpc.meetings.get.queryKey({ input: { meetingId } }), { id: meetingId, title: 'Meeting' });
   }
 
   it('fences onSuccess, onError, onSettled, and cache invalidations across org switches and cache-epoch bumps', async () => {
