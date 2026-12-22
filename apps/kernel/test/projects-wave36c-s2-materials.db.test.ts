@@ -1014,13 +1014,19 @@ suite('Wave 36C Slice 2: Project Materials & Warehouse Stock Consumption Bridge 
           name: 'Bảo trì Retainer 2026-10',
           billingMode: 'retainer',
           budgetCurrency: 'VND',
-          retainerCadence: 'monthly',
-          retainerFeeAmount: '10000000',
-          retainerFeeCurrency: 'VND',
-          retainerHoursCap: '40',
+          budgetAmount: '10000000',
+          budgetHours: '40',
         })
       ).projectId,
     };
+    await execFull(org.orgId, owner.userId, 'projects.retainer.update_config', {
+      projectId: retainerProj.id,
+      cadence: 'monthly',
+      hoursCap: '40.00',
+      feeAmount: '10000000',
+      feeCurrency: 'VND',
+      rolloverMode: 'none',
+    });
     await execFull<ProjectMaterialIssueMutateResult>(org.orgId, owner.userId, 'projects.material.issue', {
       projectId: retainerProj.id,
       sourceKind: 'manual',
