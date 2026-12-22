@@ -441,6 +441,11 @@ describe('a count of people with a tail that is not on the list (#11547)', () =>
     expect(sentenceCountsOf('Hợp đồng 2 bên cung cấp bơ', false, ['Hợp đồng 2 bên cung cấp bơ'])[0]?.people).toBeUndefined();
     expect(sentenceCountsOf('Hợp đồng 2 bên cung cấp bơ')[0]?.people).toBe(true);
     expect(sentenceCountsOf('Hợp đồng 2 bên sẽ ký', false, ['Hợp đồng 2 bên cung cấp bơ'])[0]?.people).toBe(true);
+    // a quote that stops inside a word is no quote, also when the letter after it is outside the BMP (a pair of surrogates, U+20000)
+    expect(sentenceCountsOf('Hợp đồng 2 bên cung cấp', false, ['Hợp đồng 2 bên cung cấp\u{20000}bơ'])[0]?.people).toBe(true);
+    expect(sentenceCountsOf('Hợp đồng 2 bên cung cấp', false, ['Hợp đồng 2 bên cung cấp bơ'])[0]?.people).toBeUndefined();
+    expect(sentenceCountsOf('Hợp đồng 2 bên cung cấp bơ\u{20000}', false, ['Hợp đồng 2 bên cung cấp bơ'])[0]?.people).toBe(true);
+    expect(sentenceCountsOf('Hợp đồng 2 bên cung cấp bơ', false, [])[0]?.people).toBe(true);
   });
 });
 

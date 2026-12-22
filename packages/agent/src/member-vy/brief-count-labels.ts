@@ -505,15 +505,18 @@ function afterTitleHead(tokens: readonly Token[], at: number): boolean {
 // title head alone cannot match; with no typed piece nothing is a quote (fail closed, #11547). The clause may also START with the whole title as typed.
 const QUOTE_MIN = 12;
 const foldQuote = (value: string): string => safeNormalize(value, 'NFKC').toLowerCase().replace(/\s+/gu, ' ').replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+// The character that follows a quote is read as a code point (a pair of surrogates is one letter), two code units are enough for it: a letter or a digit right after the quote means the quote stops inside a word.
+const LETTER_NEXT = /^[\p{L}\p{N}]/u;
 function quotesTitle(clauseText: string, quotes: readonly string[]): boolean {
+  if (quotes.length === 0) return false;
   const clause = foldQuote(clauseText);
   if (clause.length < QUOTE_MIN) return false;
   return quotes.some((quote) => {
     const folded = foldQuote(quote);
     // the clause is the title, or a prefix of it (a shorter quote) ...
-    if (folded.startsWith(clause) && !/[\p{L}\p{N}]/u.test(folded.charAt(clause.length))) return true;
+    if (folded.startsWith(clause) && !LETTER_NEXT.test(folded.slice(clause.length, clause.length + 2))) return true;
     // ... or it starts with the whole title as typed ("Hợp đồng 2 bên cung cấp bơ còn 1 người chưa ký"): the number is the title's, and what follows is read by the other rules.
-    return folded.length >= QUOTE_MIN && clause.startsWith(folded) && !/[\p{L}\p{N}]/u.test(clause.charAt(folded.length));
+    return folded.length >= QUOTE_MIN && clause.startsWith(folded) && !LETTER_NEXT.test(clause.slice(folded.length, folded.length + 2));
   });
 }
 
