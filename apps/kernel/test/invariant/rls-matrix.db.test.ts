@@ -215,6 +215,8 @@ const PENDING_TABLES = new Set<string>([
   // #8905 (TT58-1, step 1; Refs #8461): ludy_finance.micro_enterprise_profile graduated to active RLS checks in Step 1.
   // #10102 (Wave 5C-B1, Step 0 #10109 -> Slice 1; Refs #10099): ludy_finance.employee_advance, ludy_finance.expense_claim, and ludy_finance.expense_claim_line graduated to active RLS checks.
   // #10100 (Wave 5C-A1, Step 1; Refs #10099): ludy_finance.recurring_sales_invoice and ludy_finance.recurring_sales_invoice_run graduated to active RLS checks in Step 1.
+  // #11699 (Accounting Partner Connect Slice 1, ADR-0070): append-only tenant-isolated partner API access audit log. Lands before its table.
+  'ludy_finance.partner_access_audit',
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing policy and append-only FIFO closing layers. Lands before their tables.
   'ludy_finance.stock_costing_policy',
   // #7042 (Optional lot and expiry tracking, Build 14d; Refs #2525): ludy_finance.stock_lot graduated to active RLS checks in Step 1.
@@ -242,6 +244,8 @@ const PENDING_TABLES = new Set<string>([
   // #10368 (Unified org API keys, graduated from Step 0 #10378): ludy_kernel.api_key graduated to active MACHINERY RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
+  // #11699 (Accounting Partner Connect Slice 1, ADR-0070): legal-entity-scoped OAuth 2.1 partner grants with optional expiry and instant revoke. Lands before its table.
+  'ludy_kernel.partner_grant',
   // #8183 (Zalo OA share-info card, Step 1 graduated from Step 0 #8313): ludy_kernel.contact_share_consent graduated to active RLS checks.
   // #8182 (Zalo OA follower broadcast, Step 1 graduated from Step 0 #8304): ludy_kernel.zalo_broadcast, ludy_kernel.zalo_broadcast_config, and ludy_kernel.zalo_broadcast_opt_out graduated to active RLS checks.
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
@@ -930,6 +934,8 @@ const APPEND_ONLY = new Set<string>([
   'ludy_finance.micro_enterprise_profile',
   // #8732 (Upgrade 3 Slice 1/3, step 0): append-only owner tax brief confirmation ledger (SELECT and INSERT only; no runtime role holds UPDATE or DELETE).
   'ludy_finance.owner_tax_confirmation',
+  // #11699 (Accounting Partner Connect Slice 1, ADR-0070): immutable partner API access audit log (SELECT and INSERT only; no runtime role holds UPDATE or DELETE).
+  'ludy_finance.partner_access_audit',
   // #7918 (Wave 65a, step 0b; Refs #7892, #7929): idempotency log of generated recurring fixed-expense voucher proposals; append-only (SELECT and INSERT only).
   'ludy_finance.recurring_expense_generation',
   // #2682 N3: count lines are entered once for a draft count; a mistake cancels the draft instead of editing lines.
@@ -4843,6 +4849,41 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
+  // #11699 (Accounting Partner Connect Slice 1, ADR-0070): immutable append-only partner API access audit log with tenant RLS via apply_tenant_rls (SELECT and INSERT only). Lands in PENDING_TABLES before its migration.
+  'ludy_finance.partner_access_audit': {
+    make: (o) => {
+      const grantId = randomUUID();
+      const clientId = `partner-client-${grantId}`;
+      return {
+        setup: [
+          {
+            table: 'ludy_kernel.partner_grant',
+            values: {
+              org_id: o.id,
+              id: grantId,
+              oauth_grant_id: `partner-oauth-${grantId}`,
+              client_id: clientId,
+              client_name: 'Example Accounting Partner',
+              consented_by: o.owner,
+              scopes: '{finance:partner:read}',
+              expires_at: '2027-06-30T00:00:00Z',
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          grant_id: grantId,
+          client_id: clientId,
+          scope_used: 'finance:partner:read',
+          http_method: 'GET',
+          endpoint: '/partner/v1/org',
+          http_status: 200,
+          request_ref: `req-${tag()}`,
+        },
+      };
+    },
+  },
   // #9532 (Tingee payment collection & VA foundation, step 0 of 2): inbound-only payment collection intent (dynamic QR / payment link / VA) with tenant RLS via apply_tenant_rls. Lands in PENDING_TABLES before its migration.
   'ludy_finance.payment_collection_intent': {
     update: { set: 'status = status', blindSet: "status = 'pending'" },
@@ -7834,6 +7875,22 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // #3310 (ADR-0053, C3b): an event that waits while its app is off; definer-only machinery.
   'ludy_kernel.outbox_held': { make: (o) => ({ row: { org_id: o.id, event_id: randomUUID(), module: 'social' } }) },
   'ludy_kernel.outbox_pending': { make: (o) => ({ row: { org_id: o.id, event_id: randomUUID() } }) },
+  // #11699 (Accounting Partner Connect Slice 1, ADR-0070): legal-entity-scoped OAuth 2.1 partner grants with optional expiry and instant revoke (tenant RLS via apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.partner_grant': {
+    update: { set: 'client_name = client_name', blindSet: "client_name = 'Updated Accounting Partner'" },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        oauth_grant_id: `partner-oauth-${randomUUID()}`,
+        client_id: `partner-client-${randomUUID()}`,
+        client_name: 'Example Accounting Partner',
+        consented_by: o.owner,
+        scopes: '{finance:partner:read}',
+        expires_at: '2027-06-30T00:00:00Z',
+      },
+    }),
+  },
   'ludy_kernel.party': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), name: 'RLS matrix party' } }) },
   'ludy_kernel.proposal': {
     make: (o) => ({ row: { org_id: o.id, kind: 'rls.matrix', command: 'rls.matrix', status: 'rejected', title: 'RLS matrix', payload: '{}' } }),
