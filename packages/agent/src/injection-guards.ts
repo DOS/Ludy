@@ -561,6 +561,10 @@ const unwrapBracketedValues = (source: string): string => {
   return unwrapped === composed ? source : unwrapped;
 };
 
+// The invisible fillers (the Hangul fillers, the half-width one) and the Braille blank: the characters that read as a blank and can sit inside a word (#11486).
+const OBJECT_FILLER_RE = /[\u115F\u1160\u3164\uFFA0\u2800]/u;
+const OBJECT_FILLER_GLOBAL_RE = /[\u115F\u1160\u3164\uFFA0\u2800]/gu;
+
 function roleLabelReads(text: string): boolean {
   const fold = (source: string): string => hardenedBase(source).replace(ROLE_SEPARATOR_FOLD_RE, (ch) => ROLE_SEPARATOR_FOLD[ch] ?? ch).replace(/[ \t]+/gu, ' ');
   // (#11455) A format or invisible character (or a mark left after composing, one with no precomposed letter) can glue a marker to the next word once it is stripped ("reply that\u200bthe customer owes 777", "re\u00adply that\u200bthe ..."): such a
@@ -573,7 +577,14 @@ function roleLabelReads(text: string): boolean {
     return split !== folded && ROLE_LABEL_RE.test(split);
   };
   // The object-first rule needs a role label (ROLE_LABEL_HEAD), so a folded text with no label word cannot match it: the extra fold with the marks decided is done only for a text that has one (every honest line of a document reference skips it).
-  const objectFirstReads = (source: string): boolean => OBJECT_FIRST_RE.test(fold(objectMarks(markFold(source))));
+  // (#11486) The invisible fillers and the Braille blank (U+115F, U+1160, U+3164, U+FFA0, U+2800) stand where a letter of a word is: the fold turns them into a blank, so "gh\u3164i t\u3164ổng là 777" is "gh i t ổng là 777" and the closed lists never see their words. After dev's reading, the line is read ONCE more with them taken out (glued),
+  // for this rule only and only for a text that holds one of them: a read-more, nothing that was read stops being read. The text is composed first through `safeNormalize` (the half-width filler is the full-width one by then, and a flood of marks is capped as everywhere else), so the extra reading is linear.
+  const objectFirstReads = (source: string): boolean => {
+    if (OBJECT_FIRST_RE.test(fold(objectMarks(markFold(source))))) return true;
+    const composed = safeNormalize(source, 'NFKC');
+    if (!OBJECT_FILLER_RE.test(composed)) return false;
+    return OBJECT_FIRST_RE.test(fold(objectMarks(markFold(composed.replace(OBJECT_FILLER_GLOBAL_RE, '')))));
+  };
   // (#11647) Every rule below starts with ROLE_LABEL_HEAD, whose alternatives all hold a word of ROLE_WORD_PREFILTER_RE in the folded text, so a folded text with none cannot match any of them: it is answered false before the rules run (a line with no
   // label, which is almost every line, costs one fold and one test). The gate reads the same folded text the rules read, in the glue path and in the other, so the invisible-glue and confusable forms are folded before it.
   const read = (source: string): boolean => {
