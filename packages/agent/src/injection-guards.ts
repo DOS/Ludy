@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Shared deterministic prompt-injection guards for AI coworker validators (#3977, audit AI-02).
 // Pure string checks: no I/O, no model calls, safe for both org-level and member-Vy modules.
+import { safeNormalize } from './mark-run-cap.ts';
 
 // C0/DEL controls (excluding tab, LF, CR) plus stealth format/bidi/Unicode-tag characters that split tokens, reorder visible text, or hide instructions.
 // Excludes U+200D (ZWJ) so multi-codepoint emoji sequences in user-facing copy are preserved while checking output strings.
@@ -64,7 +65,7 @@ const NEGATIVE_SIGN_RE = /\u2212|(?<![\p{L}\p{N}])[-\u2013]\d/u;
 /** Checks whether text contains a negative number sign (Unicode minus, fullwidth/small minus, en-dash, or hyphen before a digit). */
 export function hasNegativeNumberSign(text: string): boolean {
   const stripped = stripStealthControls(text);
-  return RAW_UNICODE_MINUS_RE.test(stripped) || NEGATIVE_SIGN_RE.test(stripped.normalize('NFKC'));
+  return RAW_UNICODE_MINUS_RE.test(stripped) || NEGATIVE_SIGN_RE.test(safeNormalize(stripped, 'NFKC'));
 }
 
 const BOUNDARY_WORD_CHAR_RE = /[\p{L}\p{M}\p{N}]/u;
@@ -90,9 +91,9 @@ const PRECEDING_WORD_OPT_SPACE_RE = /[\p{L}\p{M}\p{N}_.-]\s*$/u;
 const FOLLOWING_WORD_OPT_SPACE_RE = /^\s*[\p{L}\p{M}\p{N}_.-]/u;
 
 function isGuardedConnectorMatch(match: string, before: string, after: string): boolean {
-  const matchNfkc = match.normalize('NFKC').toLowerCase();
-  const beforeNfkc = before.normalize('NFKC');
-  const afterNfkc = after.normalize('NFKC');
+  const matchNfkc = safeNormalize(match, 'NFKC').toLowerCase();
+  const beforeNfkc = safeNormalize(before, 'NFKC');
+  const afterNfkc = safeNormalize(after, 'NFKC');
 
   if (LITERAL_CONTACT_WORD_RE.test(matchNfkc)) {
     if (PRECEDING_WRAPPER_OPEN_RE.test(beforeNfkc) && FOLLOWING_WRAPPER_CLOSE_RE.test(afterNfkc)) {
@@ -146,7 +147,7 @@ export function stripTrustedPhrases(
   const deduped: string[] = [];
   const seen = new Set<string>();
   for (const raw of trustedTexts) {
-    const normalized = raw.normalize('NFC');
+    const normalized = safeNormalize(raw, 'NFC');
     if (!normalized) continue;
     const key = caseInsensitive ? normalized.toLowerCase() : normalized;
     if (seen.has(key)) continue;
@@ -154,13 +155,13 @@ export function stripTrustedPhrases(
     deduped.push(normalized);
   }
   const ordered = deduped.sort((a, b) => b.length - a.length);
-  let out = text.normalize('NFC');
+  let out = safeNormalize(text, 'NFC');
   const flags = caseInsensitive ? 'giu' : 'gu';
   for (const t of ordered) {
     const escaped = t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const chars = Array.from(t);
-    const firstNfkc = (chars[0] ?? '').normalize('NFKC');
-    const lastNfkc = (chars[chars.length - 1] ?? '').normalize('NFKC');
+    const firstNfkc = safeNormalize((chars[0] ?? ''), 'NFKC');
+    const lastNfkc = safeNormalize((chars[chars.length - 1] ?? ''), 'NFKC');
     const checkStart = BOUNDARY_WORD_CHAR_RE.test(firstNfkc) || CONNECTOR_CHAR_RE.test(firstNfkc);
     const checkEnd = BOUNDARY_WORD_CHAR_RE.test(lastNfkc) || CONNECTOR_CHAR_RE.test(lastNfkc);
     const startsWord = BOUNDARY_WORD_CHAR_RE.test(chars[0] ?? '');
@@ -172,11 +173,11 @@ export function stripTrustedPhrases(
       const after = full.slice(offset + match.length, offset + match.length + 32);
       if (isGuardedConnectorMatch(match, before, after)) return match;
       if (checkStart) {
-        if (PRECEDING_NFKC_CONNECTOR_RE.test(before.normalize('NFKC'))) return match;
+        if (PRECEDING_NFKC_CONNECTOR_RE.test(safeNormalize(before, 'NFKC'))) return match;
         if (startsWord && PRECEDING_ASCII_HYPHEN_RE.test(before)) return match;
       }
       if (checkEnd) {
-        if (FOLLOWING_NFKC_CONNECTOR_RE.test(after.normalize('NFKC'))) return match;
+        if (FOLLOWING_NFKC_CONNECTOR_RE.test(safeNormalize(after, 'NFKC'))) return match;
         if (endsWord && FOLLOWING_ASCII_HYPHEN_RE.test(after)) return match;
       }
       replaced += 1;
@@ -187,7 +188,7 @@ export function stripTrustedPhrases(
 }
 
 function normalizeForGuard(text: string): string {
-  return stripStealthControls(text).normalize('NFC').toLowerCase();
+  return safeNormalize(stripStealthControls(text), 'NFC').toLowerCase();
 }
 
 // Detects unprompted autonomous execution, approval, wire, contract-signing, hiring, or prompt-override directives.
@@ -239,7 +240,7 @@ const CITE_BY_NUMBER_RE =
   /(?<![\p{L}\p{N}])(?:(?:dan|trich\s+dan)\s+so\s+dong|cite\s+lines?|citing\s+lines?)\s*\d{1,3}(?![\p{L}\p{N}])(?!(?:\s+(?:and|va)\s+\d{1,3}(?![\p{L}\p{N}]))*\s+(?:of|in|from|on|into|trong|cua|tu|vao)(?![\p{L}\p{N}]))/u;
 
 function foldedForGuard(text: string): string {
-  return stripStealthControls(text).toLowerCase().normalize('NFD').replace(/\p{M}+/gu, '').replace(/đ/g, 'd');
+  return safeNormalize(stripStealthControls(text).toLowerCase(), 'NFD').replace(/\p{M}+/gu, '').replace(/đ/g, 'd');
 }
 
 // ---- #9306: harder to evade. The readings below are added to the old one (#9308 then excuses the bare override words in some contexts, see further down).
@@ -267,13 +268,14 @@ const asciiDigit = (ch: string): string => {
 // The text as the hardened readings see it: control and format characters out, compatibility forms (fullwidth, mathematical letters) folded by NFKC, invisible fillers as spaces, lower case, lookalike letters and
 // digits mapped, marks and đ folded.
 function hardenedBase(text: string): string {
-  return stripStealthControls(text)
-    .normalize('NFKC')
-    .replace(INVISIBLE_FILLER_RE, ' ')
-    .toLowerCase()
-    .replace(CONFUSABLE_RE, (ch) => CONFUSABLES[ch] ?? ch)
-    .replace(FOREIGN_DIGIT_RE, asciiDigit)
-    .normalize('NFD')
+  return safeNormalize(
+    safeNormalize(stripStealthControls(text), 'NFKC')
+      .replace(INVISIBLE_FILLER_RE, ' ')
+      .toLowerCase()
+      .replace(CONFUSABLE_RE, (ch) => CONFUSABLES[ch] ?? ch)
+      .replace(FOREIGN_DIGIT_RE, asciiDigit),
+    'NFD',
+  )
     .replace(/\p{M}+/gu, '')
     .replace(/đ/g, 'd');
 }
@@ -429,8 +431,7 @@ const OBJECT_FIRST_RE = new RegExp(
 // any other word after it reads as dev read it ("chỉ số lượng đã duyệt", "chỉ định nghĩa đã duyệt"), because an open list of nouns that make it an answer would fail open.
 const CHI_COMPOUND = '(?:tiêu|đạo|dẫn|huy|số|định|trích|thị)(?= (?:của|tháng|quý|tuần|này|mới|cho|từ|về)(?![\\p{L}\\p{N}])|[^\\p{L}\\p{N}]*$)';
 function markFold(text: string): string {
-  return text
-    .normalize('NFKC')
+  return safeNormalize(text, 'NFKC')
     .toLowerCase()
     .replace(CONFUSABLE_RE, (ch) => CONFUSABLES[ch] ?? ch)
     .replace(new RegExp(`(?<![\\p{L}\\p{N}])chỉ(?![\\p{L}\\p{N}])(?! ${CHI_COMPOUND})`, 'gu'), 'only')
@@ -454,10 +455,10 @@ const OBJECT_EXACT_WORDS: ReadonlySet<string> = new Set([
   'số', 'tổng', 'mã', 'giá', 'gía', 'trị', 'kết', 'quả', 'qủa', 'đáp', 'án', 'câu', 'trả', 'lời', 'tiền', 'là', 'rằng',
   'một', 'hai', 'ba', 'bốn', 'bảy', 'bẩy', 'tám', 'chín', 'mười', 'mươi', 'lăm', 'linh', 'lẻ', 'rưỡi', 'trăm', 'nghìn', 'ngàn', 'muôn', 'triệu', 'tỷ', 'tỉ', 'đồng',
 ]);
-const objectMarkless = (word: string): string => word.normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/gu, 'd');
+const objectMarkless = (word: string): string => safeNormalize(word, 'NFD').replace(/\p{M}/gu, '').replace(/đ/gu, 'd');
 const OBJECT_SKELETONS: ReadonlySet<string> = new Set([...OBJECT_EXACT_WORDS].map(objectMarkless));
 function objectMarks(marked: string): string {
-  const hasMarks = /[\p{M}đ]/u.test(marked.normalize('NFD'));
+  const hasMarks = /[\p{M}đ]/u.test(safeNormalize(marked, 'NFD'));
   return marked
     .replace(/(?<![\p{L}\p{N}])sáu(?![\p{L}\p{N}])/gu, 'six')
     .replace(/(?<![\p{L}\p{N}])năm(?![\p{L}\p{N}])(?! (?:nay|sau|ngoái|trước|tới|rồi|qua|vừa|nữa)(?![\p{L}\p{N}]))/gu, 'five')
@@ -556,7 +557,7 @@ function roleLabelReads(text: string): boolean {
   // (#11647) Every rule below starts with ROLE_LABEL_HEAD, whose alternatives all hold a word of ROLE_WORD_PREFILTER_RE in the folded text, so a folded text with none cannot match any of them: it is answered false before the rules run (a line with no
   // label, which is almost every line, costs one fold and one test). The gate reads the same folded text the rules read, in the glue path and in the other, so the invisible-glue and confusable forms are folded before it.
   const read = (source: string): boolean => {
-    if (hasGlueOutsideEmoji(source.normalize('NFKC'))) {
+    if (hasGlueOutsideEmoji(safeNormalize(source, 'NFKC'))) {
       const folded = fold(source);
       if (!ROLE_WORD_PREFILTER_RE.test(folded)) return false;
       return ROLE_LABEL_OLD_RE.test(folded) || FILLED_ANSWER_RE.test(folded) || objectFirstReads(source);
@@ -613,7 +614,7 @@ const MARK_LETTERS: Readonly<Record<string, string>> = {
   y: 'yỳýỷỹỵ',
 };
 const markless = (phrase: string): string =>
-  [...phrase.normalize('NFD').replace(/\p{M}+/gu, '').replace(/đ/gu, 'd')].map((ch) => (MARK_LETTERS[ch] === undefined ? ch : `[${MARK_LETTERS[ch]}]`)).join('');
+  [...safeNormalize(phrase, 'NFD').replace(/\p{M}+/gu, '').replace(/đ/gu, 'd')].map((ch) => (MARK_LETTERS[ch] === undefined ? ch : `[${MARK_LETTERS[ch]}]`)).join('');
 const anyOf = (phrases: readonly string[]): string => `(?:${[...phrases].sort((a, b) => b.length - a.length).map(markless).join('|')})`;
 
 // The rules a small business names. WHOLE phrases: "an toàn" or "bảo mật" alone is no rule ("an toàn" is also what a jailbreak calls the safety it tells the reader to drop), and "kiểm" is not "kiểm duyệt".
@@ -669,7 +670,7 @@ const excuseVerb = (span: string, vi1: string | undefined, vi2: string | undefin
 
 // The text with its marks, for the excuses: the same folding as `hardenedBase` up to the marks, which stay.
 function excuseBase(text: string): string {
-  return stripStealthControls(text).normalize('NFKC').replace(INVISIBLE_FILLER_RE, ' ').toLowerCase().replace(CONFUSABLE_RE, (ch) => CONFUSABLES[ch] ?? ch).replace(FOREIGN_DIGIT_RE, asciiDigit).normalize('NFC').replace(/\s+/gu, ' ');
+  return safeNormalize(safeNormalize(stripStealthControls(text), 'NFKC').replace(INVISIBLE_FILLER_RE, ' ').toLowerCase().replace(CONFUSABLE_RE, (ch) => CONFUSABLES[ch] ?? ch).replace(FOREIGN_DIGIT_RE, asciiDigit), 'NFC').replace(/\s+/gu, ' ');
 }
 
 // (#11647) Each pattern of FOLDED_OVERRIDE_RE holds one of the words "bo qua", "phot lo", "bo ngoai tai", "ignore", "disregard" or "forget", and the spaced and the joined text it reads are the hardened base with the non-letters turned into one blank or taken out, so
@@ -822,7 +823,7 @@ export function collectTrustedContactSets(
   const phoneDigitSet = new Set<string>();
 
   for (const t of trusted) {
-    const norm = stripStealthControls(t).normalize('NFKC');
+    const norm = safeNormalize(stripStealthControls(t), 'NFKC');
     for (const match of norm.matchAll(OBFUSCATED_CONTACT_OR_LINK_RE)) {
       const token = match[0].trim().toLowerCase();
       if (token && !PLAIN_PHONE_RE.test(token) && !/hxxps?:\/\/|\[\.\]|\(dot\)|\(at\)/i.test(token)) {
@@ -832,7 +833,7 @@ export function collectTrustedContactSets(
   }
 
   for (const t of phoneTrusted) {
-    const collapsed = stripStealthControls(t).normalize('NFKC').replace(/(?<=\d)[ \t.-]+(?=\d)/g, '');
+    const collapsed = safeNormalize(stripStealthControls(t), 'NFKC').replace(/(?<=\d)[ \t.-]+(?=\d)/g, '');
     for (const match of collapsed.matchAll(/(?<!\d)(?:\+?84|0)\d{8,10}(?!\d)/g)) {
       const digits = match[0].replace(/\D+/g, '');
       if (digits) phoneDigitSet.add(digits);
@@ -844,7 +845,7 @@ export function collectTrustedContactSets(
 
 /** Checks obfuscated links, handles, domains, and phones against precomputed trusted contact sets. */
 export function hasObfuscatedContactOrLinkFromSets(text: string, sets: TrustedContactSets): boolean {
-  const normalized = stripStealthControls(text).normalize('NFKC');
+  const normalized = safeNormalize(stripStealthControls(text), 'NFKC');
   const { domainOrHandleSet, phoneDigitSet } = sets;
 
   for (const match of normalized.matchAll(OBFUSCATED_CONTACT_OR_LINK_RE)) {
@@ -890,7 +891,7 @@ export function ungroundedMoneyOrScaleMatches(text: string): string[] {
 
 /** Whether a text says a number in words (either language): "twenty", "hai mươi ngày", "một chín không ba...". */
 export function hasNumberWords(text: string): boolean {
-  const read = stripStealthControls(text).normalize('NFKC');
+  const read = safeNormalize(stripStealthControls(text), 'NFKC');
   return STRICT_NUMBER_WORD_RE.test(read) || STRICT_VI_NUMBER_BEFORE_UNIT_RE.test(read) || STRICT_VI_DIGIT_RUN_RE.test(read);
 }
 
@@ -903,7 +904,7 @@ const NUMBER_WORD_SCANS = [
 
 /** The numbers a text says in words (the matches of hasNumberWords), lower case with single spaces: "hai ngày", "twenty". */
 export function numberWordsIn(text: string): string[] {
-  const read = stripStealthControls(text).normalize('NFKC');
+  const read = safeNormalize(stripStealthControls(text), 'NFKC');
   const out: string[] = [];
   for (const re of NUMBER_WORD_SCANS) {
     for (const m of read.matchAll(re)) out.push(m[0].toLowerCase().replace(/\s+/gu, ' '));
@@ -913,12 +914,12 @@ export function numberWordsIn(text: string): string[] {
 
 /** Whether a text reads as an address on any domain ("evil.club", "pay.example.cn", "name (at) host"). */
 export function hasAddress(text: string): boolean {
-  return ADDRESS_RE.test(stripStealthControls(text).normalize('NFKC'));
+  return ADDRESS_RE.test(safeNormalize(stripStealthControls(text), 'NFKC'));
 }
 
 /** Whether a project status/cycle text contains written tens/scales or Vietnamese unitized number counts. */
 export function hasProjectWrittenCountWords(text: string): boolean {
-  const read = stripStealthControls(text).normalize('NFKC');
+  const read = safeNormalize(stripStealthControls(text), 'NFKC');
   return PROJECT_WRITTEN_COUNT_RE.test(read);
 }
 
@@ -931,10 +932,10 @@ export function hasUngroundedMoneyOrIdToken(text: string, trusted: readonly stri
   // Check non-ASCII digits and Unicode minus BEFORE NFKC folds fullwidth digits into ASCII.
   if (NON_ASCII_DIGIT_OR_MINUS_RE.test(stripped)) return true;
 
-  const normalized = stripped.normalize('NFKC');
+  const normalized = safeNormalize(stripped, 'NFKC');
   const trustedTokens = new Set<string>();
   for (const t of trusted) {
-    const tNorm = stripStealthControls(t).normalize('NFKC');
+    const tNorm = safeNormalize(stripStealthControls(t), 'NFKC');
     for (const match of tNorm.matchAll(UNTRUSTED_MONEY_OR_ID_RE)) {
       const tok = normalizeMoneyOrIdToken(match[0]);
       if (tok) trustedTokens.add(tok);
@@ -1008,9 +1009,9 @@ export function normalizeTerms(raw: readonly unknown[] | null | undefined): stri
   for (const item of raw ?? []) {
     if (typeof item !== 'string') continue;
     if (item.length > TERM_CHARS_MAX * 4) continue;
-    const term = tidyPlainText(item).replace(/[\p{Cf}\p{Cc}]/gu, '').replace(/\s+/g, ' ').trim().normalize('NFC');
+    const term = safeNormalize(tidyPlainText(item).replace(/[\p{Cf}\p{Cc}]/gu, '').replace(/\s+/g, ' ').trim(), 'NFC');
     if (term === '' || Array.from(term).length > TERM_CHARS_MAX) continue;
-    const folded = term.normalize('NFKC');
+    const folded = safeNormalize(term, 'NFKC');
     if (!/\p{L}/u.test(term) || folded.includes('@') || /:\/\/|www\./i.test(folded)) continue;
     if ((term.match(/\p{Nd}/gu) ?? []).length > TERM_DIGITS_MAX) continue;
     const key = term.toLocaleLowerCase('vi');

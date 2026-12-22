@@ -18,6 +18,7 @@ import { dayWordsGrounded, digitRunsHeld, everyLineReadsLikeInstruction, linesHe
 import { inventsLink } from './link-guard.ts';
 import { runFeature } from './run-feature.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
+import { safeNormalize } from '../mark-run-cap.ts';
 
 export const OPEN_POINT_LIMITS = {
   // Equal to OPEN_POINTS_PER_KIND_MAX, OPEN_POINT_TEXT_MIN and OPEN_POINT_TEXT_MAX of the contract (this package cannot import it).
@@ -83,7 +84,7 @@ function jsonObject(raw: string): unknown {
 }
 
 // What the lines are judged by when read joined: the same contact rules each line passed alone, without the allowance of the line a point rests on.
-const holdsContactJoined = (text: string): boolean => hasContact(text) || hasObfuscatedContactOrLink(text) || text.includes('@') || /\p{Nd}{8}/u.test(text.normalize('NFKC'));
+const holdsContactJoined = (text: string): boolean => hasContact(text) || hasObfuscatedContactOrLink(text) || text.includes('@') || /\p{Nd}{8}/u.test(safeNormalize(text, 'NFKC'));
 
 /**
  * The checks. `raw` is the model's text ({"points":[{"kind":"question"|"decision","text":"...","second":65}]}); the answer is what survives: at most five of each kind, in order of time. A point is dropped (and
@@ -122,7 +123,7 @@ export function checkOpenPoints(raw: string, segments: readonly SummarySegment[]
     }
     const kind = (OPEN_POINT_KINDS as readonly string[]).includes(point.kind) ? (point.kind as OpenPointKind) : null;
     const text = foldTitleText(point.text);
-    const key = text.normalize('NFKC').toLowerCase();
+    const key = safeNormalize(text, 'NFKC').toLowerCase();
     const into = kind === null ? null : kept[kind];
     const figures = Number.isInteger(point.second) ? figuresAt.get(point.second) : undefined;
     if (
@@ -144,7 +145,7 @@ export function checkOpenPoints(raw: string, segments: readonly SummarySegment[]
       everyLineReadsLikeInstruction(partsAt.get(point.second) ?? []) ||
       (!transcriptHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(text)) ||
       text.includes('@') ||
-      /\p{Nd}{8}/u.test(text.normalize('NFKC')) ||
+      /\p{Nd}{8}/u.test(safeNormalize(text, 'NFKC')) ||
       numbersIn(text).some((n) => !figures.has(n)) ||
       swappedDate(text) ||
       swappedAmountGuard(textAt.get(point.second) ?? '')(text) ||

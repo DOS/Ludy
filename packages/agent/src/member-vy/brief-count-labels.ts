@@ -5,6 +5,7 @@
 // currencies". A fact that writes one of them is a LABELLED fact (an allow-list of fact labels: any other fact is not looked at here). A count of a sentence that rests on labelled facts only is held to this rule, which fails
 // closed: it must carry a label from the allow-list of wordings below, and the label must be the one the fact gives to a count of that value. A wording that is not on the list carries no count of a labelled fact (a
 // count that the free text of the same fact holds, a title that says "2 bên", is left to the other rules). The rule only ever DROPS more, after the other rules of `briefFiguresPaired`. Every scan here is linear.
+import { safeNormalize } from '../mark-run-cap.ts';
 
 /** What a count of a labelled fact counts. */
 export type FactClass = 'signed' | 'signers' | 'open_invoices' | 'unpaid_bills' | 'overdue_invoices' | 'overdue_obligations' | 'pending_obligations' | 'other_currencies';
@@ -63,14 +64,14 @@ export function withoutTypedPieces(factText: string, typed: readonly string[]): 
     if (found < 0) return null;
     text += `${factText.slice(at, found)} `;
     at = found + piece.length;
-    for (const match of piece.normalize('NFKC').matchAll(COUNT_FIGURE)) free.push(noZeros(match[1] as string));
+    for (const match of safeNormalize(piece, 'NFKC').matchAll(COUNT_FIGURE)) free.push(noZeros(match[1] as string));
   }
   return { text: text + factText.slice(at), free };
 }
 
 /** The labelled counts of a fact (text without its dates), or null when the fact writes none of the labels: such a fact is left to the other rules. Linear. */
 export function labelledFactOf(factText: string): LabelledFact | null {
-  const text = factText.normalize('NFKC').trimStart();
+  const text = safeNormalize(factText, 'NFKC').trimStart();
   if (!LABELLED_KINDS.test(text)) return null;
   const byValue = new Map<string, Set<FactClass>>();
   const spans = new Set<number>();
@@ -112,7 +113,7 @@ export function labelledFactOfTyped(rawText: string, typed: readonly string[] | 
 }
 
 // ---- the sentence side: the allow-list of wordings. Matched on tokens without marks (hóa/hoá, ký/ky), lower case.
-const fold = (text: string): string => text.toLowerCase().normalize('NFKD').replace(/\p{M}+/gu, '').replace(/đ/gu, 'd');
+const fold = (text: string): string => safeNormalize(text.toLowerCase(), 'NFKD').replace(/\p{M}+/gu, '').replace(/đ/gu, 'd');
 
 // A class that is listed first wins when a window holds wordings of two classes ("hóa đơn quá hạn" holds "hóa đơn" and "quá hạn": it is overdue; "tổng 3 hóa đơn" is a count of invoices, not of signers). "người ký" and "bên ký"
 // ("2 người ký") are said of the people who sign and of the people who have signed alike, so they carry either; "đã ký", "ký rồi" and "ký xong" say signed, "tổng" and "trên tổng" say the total.
@@ -156,7 +157,7 @@ interface Token {
 const TOKEN = /\p{L}+|\p{N}+(?:[.,]\p{N}+)*|[,;.!?]/gu;
 
 function tokensOf(clause: string): Token[] {
-  const text = clause.normalize('NFKC');
+  const text = safeNormalize(clause, 'NFKC');
   const counts = new Set<number>();
   for (const match of text.matchAll(COUNT_FIGURE)) counts.add(match.index);
   const tokens: Token[] = [];
@@ -332,14 +333,14 @@ function plainNounWindow(tokens: readonly Token[], from: number, restEmpty: bool
   // Nothing may follow this clause in the sentence (the caller splits a sentence at its marks and passes whether the rest is empty).
   if (!restEmpty) return false;
   for (let k = 0; k < from - 1; k += 1) {
-    const word = tokens[k]!.raw.normalize('NFC');
+    const word = safeNormalize(tokens[k]!.raw, 'NFC');
     if (tokens[k]!.figure) return false;
     if (word === 'hiện' && (tokens[k + 1]?.raw === 'tại' || tokens[k + 1]?.raw === 'nay') && k + 1 < from - 1) { k += 1; continue; }
     if (!PLAIN_LEAD.has(word)) return false;
   }
   let end = tokens.length;
   while (end > from && /^[.!]$/u.test(tokens[end - 1]!.raw)) end -= 1;
-  const matches = (words: readonly string[], at: number): boolean => words.every((word, k) => at + k < end && !tokens[at + k]!.figure && tokens[at + k]!.raw.normalize('NFC') === word);
+  const matches = (words: readonly string[], at: number): boolean => words.every((word, k) => at + k < end && !tokens[at + k]!.figure && safeNormalize(tokens[at + k]!.raw, 'NFC') === word);
   let states = 0;
   let at = from;
   while (at < end) {
@@ -347,7 +348,7 @@ function plainNounWindow(tokens: readonly Token[], from: number, restEmpty: bool
     if (noun !== undefined) { at += noun.length; continue; }
     const state = PLAIN_STATES.find((words) => matches(words, at));
     if (state !== undefined) { states += 1; at += state.length; if (states > 1) return false; continue; }
-    if (PLAIN_LINKS.has(tokens[at]!.raw.normalize('NFC')) && !tokens[at]!.figure) { at += 1; continue; }
+    if (PLAIN_LINKS.has(safeNormalize(tokens[at]!.raw, 'NFC')) && !tokens[at]!.figure) { at += 1; continue; }
     return false;
   }
   return true;
@@ -480,7 +481,7 @@ function afterTitleHead(tokens: readonly Token[], at: number): boolean {
 
 /** The counts of one clause of a sentence (dates already taken out), each with every class its wordings give it, ['unknown'] when no wording is on the list. `restEmpty`: no other clause follows it in the sentence (see `plainNounWindow`). Linear in the clause. */
 export function sentenceCountsOf(clause: string, restEmpty = false): SentenceCount[] {
-  const text = clause.normalize('NFKC');
+  const text = safeNormalize(clause, 'NFKC');
   const tokens = tokensOf(clause);
   const out: SentenceCount[] = [];
   const taken = new Set<number>();
@@ -525,13 +526,13 @@ const NOT_A_COUNT_BEFORE = new Set(['muoi', 'chuc', 'tram', 'nghin', 'ngan', 'tr
 // 2026-12-04" is not "quá hạn 4 2026-12-04"). A word typed without marks is still read, as before.
 const DIGIT_WORD_SPELLINGS: Readonly<Record<string, string>> = { bon: 'bốn', tu: 'tư', nam: 'năm', sau: 'sáu', bay: 'bảy', tam: 'tám', chin: 'chín' };
 function spelledAsDigitWord(token: Token): boolean {
-  const raw = token.raw.normalize('NFC');
+  const raw = safeNormalize(token.raw, 'NFC');
   return raw === token.text || raw === DIGIT_WORD_SPELLINGS[token.text];
 }
 
 /** The text with each count written in words, next to a wording of the allow-list, written as a digit ("cả hai người đã ký" is "cả 2 người đã ký"). The text itself when there is none. Linear. */
 export function spokenCountsAsDigits(text: string): string {
-  const read = text.normalize('NFKC');
+  const read = safeNormalize(text, 'NFKC');
   const tokens = tokensOf(read);
   const swaps: Array<{ start: number; end: number; digits: string }> = [];
   tokens.forEach((token, i) => {

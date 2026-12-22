@@ -163,6 +163,11 @@ const CHANGED: ReadonlyArray<readonly [sentence: string, cited: string]> = [
   ['Có năm tỷ.', 'Có năm tỉ\u0301năm'],
   ['Có 5 tỷ.', 'Có năm tỉ\ufe0fhai trăm'],
   ['Có 5 tỷ.', 'Có năm tỉ\u0301ba'],
+  // (#11717) a run of more than eight combining marks is a flood: a cited line that holds one grounds nothing (and the line before it is read as if a lower case line followed), a sentence that holds one is not grounded
+  ['Giao hai kg gạo.', 'Giao hai ký\nhiệu.' + '\u0301\u0323'.repeat(5)],
+  ['Giao hai kg gạo.', 'Giao hai ký gạo.' + '\u0301\u0323'.repeat(5)],
+  ['Giao hai kg gạo.' + '\u0301\u0323'.repeat(5), 'Giao hai kg gạo.'],
+  ['Có năm tỷ.', 'Có năm tỷ.' + '\u0323'.repeat(9)],
   ['Doanh thu hai tỷ.', 'Thứ hai tỉ \u2800lệ tăng.'],
   ['Doanh thu năm tỷ.', 'Thứ năm tỉ\u3164 giá tăng mạnh.'],
   ['Doanh thu hai tỷ.', 'Thứ hai tỉ \u3164lệ tăng.'],
