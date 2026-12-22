@@ -1274,29 +1274,34 @@ export const emailCampaignLinkAnalytics = defineQuery({
     if (!campaign) throw new DomainError('CAMPAIGN_NOT_FOUND', 404, 'Không tìm thấy chiến dịch email này');
     const setting = await readMarketingSetting(ctx);
 
-    const { rows: clickTotalRows } = await sql<{ total_clicks: string }>`
-      SELECT COALESCE(pg_catalog.sum(click_count), 0)::text AS total_clicks
-        FROM ludy_email.campaign_link
-       WHERE org_id = ${ctx.orgId}::uuid
-         AND campaign_id = ${campaign.id}::uuid`.execute(ctx.trx);
-
+    // Compute campaign-wide totalClicks and per-URL aggregates in a single SQL snapshot
+    // so totalClicks and per-link clickShare can never drift under concurrent clicks.
     const { rows: linkRows } = await sql<{
       target_url: string;
       click_count: string;
       last_clicked_at: Date | null;
+      campaign_total_clicks: string;
     }>`
+      WITH grouped AS (
+        SELECT
+          target_url,
+          COALESCE(pg_catalog.sum(click_count), 0)::bigint AS clicks,
+          pg_catalog.max(last_clicked_at) AS last_clicked_at
+          FROM ludy_email.campaign_link
+         WHERE org_id = ${ctx.orgId}::uuid
+           AND campaign_id = ${campaign.id}::uuid
+         GROUP BY target_url
+      )
       SELECT
         target_url,
-        COALESCE(pg_catalog.sum(click_count), 0)::text AS click_count,
-        pg_catalog.max(last_clicked_at) AS last_clicked_at
-        FROM ludy_email.campaign_link
-       WHERE org_id = ${ctx.orgId}::uuid
-         AND campaign_id = ${campaign.id}::uuid
-       GROUP BY target_url
-       ORDER BY pg_catalog.sum(click_count) DESC, target_url ASC
+        clicks::text AS click_count,
+        last_clicked_at,
+        COALESCE(pg_catalog.sum(clicks) OVER (), 0)::text AS campaign_total_clicks
+        FROM grouped
+       ORDER BY clicks DESC, target_url ASC
        LIMIT 200`.execute(ctx.trx);
 
-    const totalClicks = Number(clickTotalRows[0]?.total_clicks ?? '0');
+    const totalClicks = Number(linkRows[0]?.campaign_total_clicks ?? '0');
     const links = buildRankedCampaignLinkBreakdown(
       linkRows.map((row) => ({
         targetUrl: row.target_url,

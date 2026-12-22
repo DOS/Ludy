@@ -75,7 +75,9 @@ export interface CampaignMetricsCsvLabels {
   metricCol: string;
   valueCol: string;
   detailCol: string;
+  timestampCol: string;
   summarySection: string;
+  linksSection: string;
   campaignName: string;
   campaignId: string;
   status: string;
@@ -103,10 +105,12 @@ export interface CampaignMetricsCsvLabels {
 
 const DEFAULT_CSV_LABELS: CampaignMetricsCsvLabels = {
   sectionCol: 'Section',
-  metricCol: 'Metric',
-  valueCol: 'Value',
-  detailCol: 'Rate / Detail',
+  metricCol: 'Metric / Destination URL',
+  valueCol: 'Value / Clicks',
+  detailCol: 'Rate / Click share',
+  timestampCol: 'Timestamp / Rank',
   summarySection: 'Campaign summary',
+  linksSection: 'Link click breakdown',
   campaignName: 'Campaign name',
   campaignId: 'Campaign ID',
   status: 'Status',
@@ -155,32 +159,31 @@ export function buildCampaignMetricsCsv(
   const engagementBase = analytics.deliveredCount > 0 ? analytics.deliveredCount : analytics.sentCount;
   const rankedLinks = aggregateRankedCampaignLinks(analytics.links, analytics.totalClicks);
 
+  // Uniform 5-column RFC-4180 layout across both summary and per-link sections so strict CSV parsers never reject row-width mismatches.
   const lines: string[] = [
-    csvRow([L.sectionCol, L.metricCol, L.valueCol, L.detailCol]),
-    csvRow([L.summarySection, L.campaignName, campaign.name, '']),
-    csvRow([L.summarySection, L.campaignId, campaign.id, '']),
-    csvRow([L.summarySection, L.status, campaign.status, '']),
-    csvRow([L.summarySection, L.sentAt, campaign.sentAt ?? '', '']),
-    csvRow([L.summarySection, L.sent, analytics.sentCount, '']),
-    csvRow([L.summarySection, L.delivered, analytics.deliveredCount, pctString(analytics.deliveredCount, deliveryBase)]),
-    csvRow([L.summarySection, L.bounced, analytics.bouncedCount, pctString(analytics.bouncedCount, deliveryBase)]),
-    csvRow([L.summarySection, L.hardBounced, analytics.hardBouncedCount, pctString(analytics.hardBouncedCount, deliveryBase)]),
-    csvRow([L.summarySection, L.softBounced, analytics.softBouncedCount, pctString(analytics.softBouncedCount, deliveryBase)]),
-    csvRow([L.summarySection, L.complaints, analytics.complainedCount, pctString(analytics.complainedCount, engagementBase)]),
-    csvRow([L.summarySection, L.unsubscribes, analytics.unsubscribedCount, pctString(analytics.unsubscribedCount, engagementBase)]),
-    csvRow([L.summarySection, L.replies, analytics.replyCount ?? 0, '']),
-    csvRow([L.summarySection, L.clickTracking, analytics.clickTrackingEnabled ? L.enabled : L.disabled, '']),
-    csvRow([L.summarySection, L.totalClicks, analytics.totalClicks, pctString(analytics.totalClicks, engagementBase)]),
-    csvRow([L.summarySection, L.openTracking, analytics.openTrackingEnabled ? L.enabled : L.disabled, '']),
-    csvRow([L.summarySection, L.opensDirectional, analytics.openCount, pctString(analytics.openCount, engagementBase)]),
-    '',
-    csvRow([L.linksRankCol, L.linksUrlCol, L.linksClicksCol, L.linksShareCol, L.linksLastClickedCol]),
+    csvRow([L.sectionCol, L.metricCol, L.valueCol, L.detailCol, L.timestampCol]),
+    csvRow([L.summarySection, L.campaignName, campaign.name, '', '']),
+    csvRow([L.summarySection, L.campaignId, campaign.id, '', '']),
+    csvRow([L.summarySection, L.status, campaign.status, '', '']),
+    csvRow([L.summarySection, L.sentAt, campaign.sentAt ?? '', '', '']),
+    csvRow([L.summarySection, L.sent, analytics.sentCount, '', '']),
+    csvRow([L.summarySection, L.delivered, analytics.deliveredCount, pctString(analytics.deliveredCount, deliveryBase), '']),
+    csvRow([L.summarySection, L.bounced, analytics.bouncedCount, pctString(analytics.bouncedCount, deliveryBase), '']),
+    csvRow([L.summarySection, L.hardBounced, analytics.hardBouncedCount, pctString(analytics.hardBouncedCount, deliveryBase), '']),
+    csvRow([L.summarySection, L.softBounced, analytics.softBouncedCount, pctString(analytics.softBouncedCount, deliveryBase), '']),
+    csvRow([L.summarySection, L.complaints, analytics.complainedCount, pctString(analytics.complainedCount, engagementBase), '']),
+    csvRow([L.summarySection, L.unsubscribes, analytics.unsubscribedCount, pctString(analytics.unsubscribedCount, engagementBase), '']),
+    csvRow([L.summarySection, L.replies, analytics.replyCount ?? 0, '', '']),
+    csvRow([L.summarySection, L.clickTracking, analytics.clickTrackingEnabled ? L.enabled : L.disabled, '', '']),
+    csvRow([L.summarySection, L.totalClicks, analytics.totalClicks, pctString(analytics.totalClicks, engagementBase), '']),
+    csvRow([L.summarySection, L.openTracking, analytics.openTrackingEnabled ? L.enabled : L.disabled, '', '']),
+    csvRow([L.summarySection, L.opensDirectional, analytics.openCount, pctString(analytics.openCount, engagementBase), '']),
   ];
 
   for (const link of rankedLinks) {
     lines.push(
       csvRow([
-        link.rank,
+        `${L.linksSection} (#${link.rank})`,
         link.url,
         link.totalClicks,
         `${(link.clickShare * 100).toFixed(1)}%`,

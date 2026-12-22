@@ -9,7 +9,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createDb, createPool, type Db } from '@ludy/db';
+import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type {
@@ -46,8 +46,6 @@ SUITE('email per-link click breakdown and org suppression manager on PostgreSQL 
   const dbName = `ludy_test_11818_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let pool: pg.Pool;
-  let workerPool: pg.Pool;
-  let workerDb: Db;
   let api: Runtime;
 
   let orgAId = '';
@@ -98,12 +96,6 @@ SUITE('email per-link click breakdown and org suppression manager on PostgreSQL 
     appUrl.password = 'test-app-pw';
     pool = createPool({ connectionString: appUrl.toString(), max: 4 });
 
-    const workerUrl = new URL(adminUrl);
-    workerUrl.username = 'ludy_worker';
-    workerUrl.password = 'test-worker-pw';
-    workerPool = createPool({ connectionString: workerUrl.toString(), max: 4 });
-    workerDb = createDb(workerPool);
-
     const registered = {
       commands: [...kernelCommands, ...emailCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...emailQueries],
@@ -153,23 +145,20 @@ SUITE('email per-link click breakdown and org suppression manager on PostgreSQL 
 
     mcpGrantAId = randomUUID();
     await admin(
-      `INSERT INTO ludy_kernel.mcp_client_grant (org_id, id, client_id, client_name, granted_by, scopes, kind)
-       VALUES ($1, $2, $3, 'Test MCP', $4, ARRAY['ludy.read', 'ludy.engage.write'], 'company')`,
-      [orgAId, mcpGrantAId, `client-${mcpGrantAId}`, ownerAId],
+      `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+       VALUES ($1, $2, $3, $4, 'Test MCP', 'mcp.example.org', ARRAY['ludy.read', 'ludy.engage.write']::text[], $5, now(), now() + interval '30 days', $3, 'company', NULL)`,
+      [orgAId, mcpGrantAId, ownerAId, `client-${mcpGrantAId}`, `oauth-${mcpGrantAId}`],
     );
   }, 120_000);
 
   afterAll(async () => {
     await pool?.end();
-    await workerPool?.end();
     if (ADMIN) {
       const root = new pg.Client({ connectionString: ADMIN });
       await root.connect();
-      await root.query(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1`, [dbName]);
-      await root.query(`DROP DATABASE IF EXISTS ${dbName}`);
+      await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
       await root.end();
     }
-    void workerDb;
   });
 
   it('returns ranked per-URL click breakdown with clickShare and zero recipient PII, isolated per org', async () => {
@@ -523,6 +512,59 @@ SUITE('email per-link click breakdown and org suppression manager on PostgreSQL 
       ),
       'SUPPRESSION_NOT_FOUND',
       404,
+    );
+
+    // 9. A live manual row that subsequently absorbs a spam complaint, hard bounce (last_blocked_at),
+    // or unsubscribe_all (last_unsubscribed_at) MUST report canLift: false and be strictly refused on remove.
+    const absorbedRows = await admin<{ id: string; scope: string; tag: string }>(
+      `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason, last_blocked_at, last_unsubscribed_at)
+       VALUES
+         ($1, ludy_kernel.mail_address_hash('manual-then-complaint@example.test'), 'marketing', 'manual', now(), NULL),
+         ($1, ludy_kernel.mail_address_hash('manual-then-bounce@example.test'), 'all', 'manual', now(), NULL),
+         ($1, ludy_kernel.mail_address_hash('manual-then-unsub@example.test'), 'marketing', 'manual', NULL, now())
+       RETURNING id, scope,
+         CASE
+           WHEN last_blocked_at IS NOT NULL AND scope = 'marketing' THEN 'complaint'
+           WHEN last_blocked_at IS NOT NULL AND scope = 'all' THEN 'hard_bounce'
+           ELSE 'unsubscribe'
+         END AS tag`,
+      [orgAId],
+    );
+    const absorbedByTag = new Map(absorbedRows.map((r) => [r.tag, r.id]));
+    const afterAbsorb = await api.query<EmailSuppressionListResult>(
+      'email.suppression.list',
+      { reason: 'manual' },
+      { actor: asUser(ownerAId), orgId: orgAId },
+    );
+    expect(afterAbsorb.total).toBe(3);
+    expect(afterAbsorb.suppressions.every((s) => s.canLift === false)).toBe(true);
+
+    await expectDomainError(
+      api.execute(
+        'email.suppression.remove',
+        { id: absorbedByTag.get('complaint')!, reason: 'Try lift manual after complaint' },
+        { actor: asUser(ownerAId), orgId: orgAId },
+      ),
+      'MAIL_COMPLAINT_LIFT',
+      409,
+    );
+    await expectDomainError(
+      api.execute(
+        'email.suppression.remove',
+        { id: absorbedByTag.get('hard_bounce')!, reason: 'Try lift manual after hard bounce' },
+        { actor: asUser(ownerAId), orgId: orgAId },
+      ),
+      'MAIL_HARD_BOUNCE_LIFT',
+      409,
+    );
+    await expectDomainError(
+      api.execute(
+        'email.suppression.remove',
+        { id: absorbedByTag.get('unsubscribe')!, reason: 'Try lift manual after unsubscribe' },
+        { actor: asUser(ownerAId), orgId: orgAId },
+      ),
+      'SUPPRESSION_LIFT_FORBIDDEN',
+      409,
     );
   });
 });

@@ -2862,6 +2862,8 @@ export const emailSuppressionList = defineQuery({
         'ms.scope',
         'ms.reason',
         'ms.created_at',
+        'ms.last_blocked_at',
+        'ms.last_unsubscribed_at',
         'm.to_address',
       ])
       .orderBy('ms.created_at', 'desc')
@@ -2880,7 +2882,10 @@ export const emailSuppressionList = defineQuery({
         scope,
         reason,
         createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : new Date(row.created_at).toISOString(),
-        canLift: canLiftEmailSuppressionReason(reason),
+        canLift:
+          canLiftEmailSuppressionReason(reason) &&
+          row.last_blocked_at === null &&
+          row.last_unsubscribed_at === null,
       };
     });
 
@@ -2899,7 +2904,7 @@ export const emailSuppressionAdd = defineCommand({
       throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới thêm địa chỉ vào danh sách chặn được');
     }
     const emailNorm = normalizeContactEmail(input.email);
-    if (!emailNorm) {
+    if (!emailNorm || !z.email().max(320).safeParse(emailNorm).success) {
       throw new DomainError('INVALID_EMAIL', 422, 'Địa chỉ email không hợp lệ');
     }
     const res = await ctx.run<{ added: boolean }>('kernel.mail.suppression.add', {
@@ -2923,7 +2928,7 @@ export const emailSuppressionRemove = defineCommand({
     }
     const row = await ctx.trx
       .selectFrom('ludy_kernel.mail_suppression')
-      .select(['id', 'scope', 'reason', 'lifted_at'])
+      .select(['id', 'scope', 'reason', 'lifted_at', 'last_blocked_at', 'last_unsubscribed_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.id)
       .forUpdate()
@@ -2951,6 +2956,29 @@ export const emailSuppressionRemove = defineCommand({
         'MAIL_ERASURE_LIFT',
         409,
         'Địa chỉ này đã bị xóa theo yêu cầu bảo vệ dữ liệu cá nhân (PDPL) và không thể bỏ chặn',
+      );
+    }
+    // A live manual row can later absorb a spam complaint, hard bounce (last_blocked_at),
+    // or unsubscribe_all / chat opt-out (last_unsubscribed_at) via ON CONFLICT DO NOTHING.
+    if (row.last_blocked_at !== null) {
+      if (row.scope === 'marketing') {
+        throw new DomainError(
+          'MAIL_COMPLAINT_LIFT',
+          409,
+          'Người nhận đã báo thư là spam; chỉ chính họ xác nhận đăng ký hai bước mới bỏ chặn được',
+        );
+      }
+      throw new DomainError(
+        'MAIL_HARD_BOUNCE_LIFT',
+        409,
+        'Địa chỉ bị trả lại vĩnh viễn (hard bounce) không thể bỏ chặn thủ công để bảo vệ uy tín gửi thư',
+      );
+    }
+    if (row.last_unsubscribed_at !== null) {
+      throw new DomainError(
+        'SUPPRESSION_LIFT_FORBIDDEN',
+        409,
+        'Người nhận đã hủy đăng ký toàn bộ; không thể bỏ chặn thủ công',
       );
     }
     if (!canLiftEmailSuppressionReason(reason)) {

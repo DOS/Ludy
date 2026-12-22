@@ -4,10 +4,11 @@
 // manual suppression add (delegated via email.suppression.add -> kernel.mail.suppression.add),
 // and safe R2 removal strictly limited to manual suppressions (complaint, hard_bounce, erasure locked).
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   EMAIL_SUPPRESSION_DEFAULT_LIMIT,
+  EMAIL_SUPPRESSION_MAX_OFFSET,
   EMAIL_SUPPRESSION_REASONS,
   EMAIL_SUPPRESSION_SCOPES,
   type EmailSuppressionItem,
@@ -117,10 +118,10 @@ export function EmailSuppressionsView({
   const limit = data?.limit ?? EMAIL_SUPPRESSION_DEFAULT_LIMIT;
   const offset = data?.offset ?? 0;
   const items = data?.suppressions ?? [];
-  const rangeStart = total === 0 ? 0 : offset + 1;
-  const rangeEnd = Math.min(offset + items.length, total);
+  const rangeStart = total === 0 || items.length === 0 ? 0 : offset + 1;
+  const rangeEnd = items.length === 0 ? 0 : Math.min(offset + items.length, total);
   const canPrev = offset > 0;
-  const canNext = offset + limit < total;
+  const canNext = offset + limit < total && offset + limit <= EMAIL_SUPPRESSION_MAX_OFFSET;
   const hasActiveFilters = Boolean(searchEmail.trim() || scopeFilter || reasonFilter);
 
   return (
@@ -250,115 +251,121 @@ export function EmailSuppressionsView({
         <ErrorText>{errorMessage(loadError)}</ErrorText>
       ) : isLoading && !data ? (
         <CardSkeleton />
-      ) : items.length === 0 ? (
+      ) : items.length === 0 && offset === 0 ? (
         <Empty title={t('emptyTitle')} hint={t('emptyHint')} />
       ) : (
         <div className="space-y-3">
-          <div
-            tabIndex={0}
-            role="region"
-            aria-label={t('tableCaption')}
-            className="overflow-x-auto rounded-md border border-border"
-          >
-            <Table className="text-xs" data-testid="email-suppressions-table">
-              <TableCaption className="sr-only">{t('tableCaption')}</TableCaption>
-              <TableHeader>
-                <TableRow>
-                  <TableHead scope="col">{t('colAddress')}</TableHead>
-                  <TableHead scope="col">{t('colScope')}</TableHead>
-                  <TableHead scope="col">{t('colReason')}</TableHead>
-                  <TableHead scope="col">{t('colCreatedAt')}</TableHead>
-                  <TableHead scope="col">{t('colActions')}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {items.map((item) => (
-                  <TableRow key={item.id} data-testid="email-suppression-row">
-                    <TableCell>
-                      <div className="space-y-0.5">
-                        {item.maskedEmail && (
-                          <p className="font-mono text-xs font-medium text-foreground">{item.maskedEmail}</p>
-                        )}
-                        <p className="font-mono text-xs text-muted-foreground">
-                          {t('hashLabel', { prefix: item.toHashPrefix })}
-                        </p>
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      <Badge variant="outline">{t(`scope.${item.scope}`)}</Badge>
-                    </TableCell>
-                    <TableCell>
-                      <Badge variant={REASON_VARIANT[item.reason]}>{t(`reason.${item.reason}`)}</Badge>
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap text-muted-foreground tabular-nums">
-                      {dateTime(item.createdAt)}
-                    </TableCell>
-                    <TableCell>
-                      {item.canLift ? (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className={TOUCH_BUTTON}
-                          data-testid="email-suppression-lift-btn"
-                          onClick={() => onSelectLiftTarget(item)}
-                        >
-                          {t('liftButton')}
-                        </Button>
-                      ) : (
-                        <span
-                          className="inline-flex items-center text-xs text-muted-foreground"
-                          data-testid="email-suppression-locked-badge"
-                        >
-                          {item.reason === 'complaint'
-                            ? t('lockedComplaint')
-                            : item.reason === 'hard_bounce'
-                              ? t('lockedHardBounce')
-                              : item.reason === 'erasure'
-                                ? t('lockedErasure')
-                                : t('lockedOther')}
-                        </span>
-                      )}
-                    </TableCell>
+          {items.length === 0 ? (
+            <Empty title={t('emptyTitle')} hint={t('emptyHint')} />
+          ) : (
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label={t('tableCaption')}
+              className="overflow-x-auto rounded-md border border-border"
+            >
+              <Table className="text-xs" data-testid="email-suppressions-table">
+                <TableCaption className="sr-only">{t('tableCaption')}</TableCaption>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead scope="col">{t('colAddress')}</TableHead>
+                    <TableHead scope="col">{t('colScope')}</TableHead>
+                    <TableHead scope="col">{t('colReason')}</TableHead>
+                    <TableHead scope="col">{t('colCreatedAt')}</TableHead>
+                    <TableHead scope="col">{t('colActions')}</TableHead>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-            <span className="tabular-nums">
-              {t('paginationSummary', {
-                start: String(rangeStart),
-                end: String(rangeEnd),
-                total: String(total),
-              })}
-            </span>
-            <div className="flex flex-wrap gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className={TOUCH_BUTTON}
-                disabled={!canPrev}
-                onClick={onPrevPage}
-                data-testid="email-suppression-prev-btn"
-              >
-                {t('prevPage')}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className={TOUCH_BUTTON}
-                disabled={!canNext}
-                onClick={onNextPage}
-                data-testid="email-suppression-next-btn"
-              >
-                {t('nextPage')}
-              </Button>
+                </TableHeader>
+                <TableBody>
+                  {items.map((item) => (
+                    <TableRow key={item.id} data-testid="email-suppression-row">
+                      <TableCell>
+                        <div className="space-y-0.5">
+                          {item.maskedEmail && (
+                            <p className="font-mono text-xs font-medium text-foreground">{item.maskedEmail}</p>
+                          )}
+                          <p className="font-mono text-xs text-muted-foreground">
+                            {t('hashLabel', { prefix: item.toHashPrefix })}
+                          </p>
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant="outline">{t(`scope.${item.scope}`)}</Badge>
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant={REASON_VARIANT[item.reason]}>{t(`reason.${item.reason}`)}</Badge>
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap text-muted-foreground tabular-nums">
+                        {dateTime(item.createdAt)}
+                      </TableCell>
+                      <TableCell>
+                        {item.canLift ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className={TOUCH_BUTTON}
+                            data-testid="email-suppression-lift-btn"
+                            onClick={() => onSelectLiftTarget(item)}
+                          >
+                            {t('liftButton')}
+                          </Button>
+                        ) : (
+                          <span
+                            className="inline-flex items-center text-xs text-muted-foreground"
+                            data-testid="email-suppression-locked-badge"
+                          >
+                            {item.reason === 'complaint'
+                              ? t('lockedComplaint')
+                              : item.reason === 'hard_bounce'
+                                ? t('lockedHardBounce')
+                                : item.reason === 'erasure'
+                                  ? t('lockedErasure')
+                                  : t('lockedOther')}
+                          </span>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
             </div>
-          </div>
+          )}
+
+          {(total > 0 || offset > 0) && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+              <span className="tabular-nums">
+                {t('paginationSummary', {
+                  start: String(rangeStart),
+                  end: String(rangeEnd),
+                  total: String(total),
+                })}
+              </span>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className={TOUCH_BUTTON}
+                  disabled={!canPrev}
+                  onClick={onPrevPage}
+                  data-testid="email-suppression-prev-btn"
+                >
+                  {t('prevPage')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className={TOUCH_BUTTON}
+                  disabled={!canNext}
+                  onClick={onNextPage}
+                  data-testid="email-suppression-next-btn"
+                >
+                  {t('nextPage')}
+                </Button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -430,6 +437,7 @@ export function EmailSuppressionsView({
 export function EmailSuppressionsCard() {
   const t = useTranslations('email.suppressions');
   const [searchEmail, setSearchEmail] = useState('');
+  const [debouncedSearchEmail, setDebouncedSearchEmail] = useState('');
   const [scopeFilter, setScopeFilter] = useState<'' | EmailSuppressionScope>('');
   const [reasonFilter, setReasonFilter] = useState<'' | EmailSuppressionReason>('');
   const [offset, setOffset] = useState(0);
@@ -439,12 +447,19 @@ export function EmailSuppressionsCard() {
   const [liftTarget, setLiftTarget] = useState<EmailSuppressionItem | null>(null);
   const [liftReason, setLiftReason] = useState('');
 
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearchEmail(searchEmail.trim());
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchEmail]);
+
   const listQuery = useQuery(
     orpc.email.suppressions.queryOptions({
       input: {
         ...(scopeFilter ? { scope: scopeFilter } : {}),
         ...(reasonFilter ? { reason: reasonFilter } : {}),
-        ...(searchEmail.trim() ? { email: searchEmail.trim() } : {}),
+        ...(debouncedSearchEmail ? { email: debouncedSearchEmail } : {}),
         limit: EMAIL_SUPPRESSION_DEFAULT_LIMIT,
         offset,
       },
@@ -466,6 +481,9 @@ export function EmailSuppressionsCard() {
       onSuccess: async () => {
         setLiftTarget(null);
         setLiftReason('');
+        if ((listQuery.data?.suppressions.length ?? 0) <= 1 && offset > 0) {
+          setOffset((prev) => Math.max(0, prev - EMAIL_SUPPRESSION_DEFAULT_LIMIT));
+        }
         toast(t('liftedToast'));
         await refreshSuppressions();
       },
@@ -489,6 +507,7 @@ export function EmailSuppressionsCard() {
 
   const handleClearFilters = () => {
     setSearchEmail('');
+    setDebouncedSearchEmail('');
     setScopeFilter('');
     setReasonFilter('');
     setOffset(0);
@@ -528,7 +547,9 @@ export function EmailSuppressionsCard() {
       onReasonFilterChange={handleReasonFilterChange}
       onClearFilters={handleClearFilters}
       onPrevPage={() => setOffset((prev) => Math.max(0, prev - EMAIL_SUPPRESSION_DEFAULT_LIMIT))}
-      onNextPage={() => setOffset((prev) => prev + EMAIL_SUPPRESSION_DEFAULT_LIMIT)}
+      onNextPage={() =>
+        setOffset((prev) => Math.min(EMAIL_SUPPRESSION_MAX_OFFSET, prev + EMAIL_SUPPRESSION_DEFAULT_LIMIT))
+      }
       addEmail={addEmail}
       onAddEmailChange={setAddEmail}
       addScope={addScope}

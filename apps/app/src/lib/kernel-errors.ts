@@ -113,9 +113,12 @@ export const KERNEL_ERROR_CODES = [
   'INVITE_USED',
   'INVITE_RATE_LIMITED',
   'TOO_MANY_INVITES',
-  // Outbound mail (#538).
+  // Outbound mail (#538, #11818).
   'NOT_SUPPRESSED',
+  'SUPPRESSION_NOT_FOUND',
   'MAIL_COMPLAINT_LIFT',
+  'MAIL_HARD_BOUNCE_LIFT',
+  'SUPPRESSION_LIFT_FORBIDDEN',
   // Proposals and extraction.
   'PROPOSAL_DECIDED',
   'PROPOSAL_EXPIRED',

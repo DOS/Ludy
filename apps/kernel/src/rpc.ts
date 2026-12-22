@@ -62,7 +62,7 @@ import {
   type SignSealConfigSystemRecord,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignSealConfigView, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
+import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignLinkBreakdown, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignSealConfigView, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
 import type {
   ContactProfileExtractSourceOutput,
   CrmEnrichmentApplyOutput,
@@ -12682,14 +12682,18 @@ export function createRpcHandler(
               { retryAfterSeconds: ticket.retryAfterSeconds },
             );
           }
-          const clicksByUrl = new Map<string, number>();
-          if (detail.analytics.clickTrackingEnabled) {
-            for (const link of detail.analytics.links) {
-              if (link.clickCount <= 0) continue;
-              clicksByUrl.set(link.targetUrl, (clicksByUrl.get(link.targetUrl) ?? 0) + link.clickCount);
-            }
+          let clickedLinksCount = 0;
+          let topLinkClicks: number[] = [];
+          if (detail.analytics.clickTrackingEnabled && detail.analytics.totalClicks > 0) {
+            const breakdown = await runtime.query<EmailCampaignLinkBreakdown>(
+              'email.campaign.link_analytics',
+              { id: input.campaignId },
+              { actor, orgId },
+            );
+            const positive = breakdown.links.filter((link) => link.totalClicks > 0);
+            clickedLinksCount = positive.length;
+            topLinkClicks = positive.slice(0, 3).map((link) => link.totalClicks);
           }
-          const rankedLinkClicks = [...clicksByUrl.values()].sort((a, b) => b - a);
           let summaryResult: Awaited<ReturnType<NonNullable<Pick<EmailWriter, 'summarizeCampaign'>['summarizeCampaign']>>>;
           try {
             summaryResult = await emailWriter.summarizeCampaign({
@@ -12705,10 +12709,10 @@ export function createRpcHandler(
               unsubscribedCount: detail.analytics.unsubscribedCount,
               clickTrackingEnabled: detail.analytics.clickTrackingEnabled,
               totalClicks: detail.analytics.totalClicks,
-              ...(detail.analytics.clickTrackingEnabled && rankedLinkClicks.length > 0
+              ...(detail.analytics.clickTrackingEnabled && topLinkClicks.length > 0
                 ? {
-                    clickedLinksCount: rankedLinkClicks.length,
-                    topLinkClicks: rankedLinkClicks.slice(0, 3),
+                    clickedLinksCount,
+                    topLinkClicks,
                   }
                 : {}),
               openTrackingEnabled: detail.analytics.openTrackingEnabled,

@@ -161,9 +161,9 @@ describe('formula-safe campaign metrics CSV export (#11818)', () => {
     const csv = buildCampaignMetricsCsv(detail);
     expect(csv.startsWith('\uFEFF')).toBe(true);
     expect(csv).toContain('"\'=Promo, ""Tet"" 2026"');
-    expect(csv).toContain('1,https://ludy.vn/pricing,15,75.0%,2026-12-20T11:00:00.000Z');
-    expect(csv).toContain('2,https://ludy.vn/docs,5,25.0%,2026-12-20T10:00:00.000Z');
-    expect(csv).toContain('Delivered,95,95.0%');
+    expect(csv).toContain('Link click breakdown (#1),https://ludy.vn/pricing,15,75.0%,2026-12-20T11:00:00.000Z');
+    expect(csv).toContain('Link click breakdown (#2),https://ludy.vn/docs,5,25.0%,2026-12-20T10:00:00.000Z');
+    expect(csv).toContain('Campaign summary,Delivered,95,95.0%,');
     expect(
       campaignMetricsCsvFilename(
         { id: detail.campaign.id, name: 'Khuyến mãi Tết 2026!' },
@@ -254,5 +254,26 @@ describe('EmailSuppressionsView UI (#11818)', () => {
     expect(enHtml).toContain('Lift suppression');
     expect(enHtml).toContain('Locked (recipient DOI required)');
     expect(enHtml).toContain('Locked (hard bounce)');
+  });
+
+  it('keeps pagination accessible when offset > 0 is empty and disables Next at EMAIL_SUPPRESSION_MAX_OFFSET', () => {
+    const emptySecondPageHtml = renderWithIntl(
+      'en',
+      <EmailSuppressionsView
+        {...baseProps}
+        data={{ suppressions: [], total: 25, limit: 25, offset: 25 }}
+      />,
+    );
+    expect(emptySecondPageHtml).toContain('data-testid="email-suppression-prev-btn"');
+    expect(emptySecondPageHtml).not.toContain('data-testid="email-suppression-prev-btn" disabled');
+
+    const maxOffsetHtml = renderWithIntl(
+      'en',
+      <EmailSuppressionsView
+        {...baseProps}
+        data={{ suppressions: sampleData.suppressions, total: 6000, limit: 25, offset: 5000 }}
+      />,
+    );
+    expect(maxOffsetHtml).toMatch(/disabled=""[^>]*data-testid="email-suppression-next-btn"|data-testid="email-suppression-next-btn"[^>]*disabled/);
   });
 });
