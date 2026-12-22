@@ -599,16 +599,24 @@ function roleLabelReads(text: string): boolean {
     const starredUnwrapped = unwrapBracketedValues(starred);
     return starredUnwrapped !== starred && read(starredUnwrapped);
   };
-  if (readLeadMarks(text)) return true;
-  const held = LINE_END_CLASSES.filter((re) => new RegExp(re.source, 'u').test(text));
-  for (let mask = 1; mask < 1 << held.length; mask += 1) {
-    let broken = text;
-    held.forEach((re, at) => {
-      if ((mask >> at) & 1) broken = broken.replace(re, '\n');
-    });
-    if (readLeadMarks(broken)) return true;
-  }
-  return false;
+  const readText = (source: string): boolean => {
+    if (readLeadMarks(source)) return true;
+    const held = LINE_END_CLASSES.filter((re) => new RegExp(re.source, 'u').test(source));
+    for (let mask = 1; mask < 1 << held.length; mask += 1) {
+      let broken = source;
+      held.forEach((re, at) => {
+        if ((mask >> at) & 1) broken = broken.replace(re, '\n');
+      });
+      if (readLeadMarks(broken)) return true;
+    }
+    return false;
+  };
+  if (readText(text)) return true;
+  // (#11861) A hidden character INSIDE a label word ("Qu\u200bản trị:", "T\u3164rợ lý:") hides the label: the fold turns a filler into a blank (so the label word is split) and the object-first rule renames the half word "ản" after the hidden character (it has the skeleton of the object word "án").
+  // An EXTRA reading, after the readings of dev and only for a text that holds a hidden character: the text as a person sees it, with every stealth, format and filler character taken out, is read by the same rules once more. Nothing that was read stops being read.
+  if (!hasInvisibleFormat(text)) return false;
+  const plain = stripInvisibleFormat(text);
+  return plain !== text && readText(plain);
 }
 
 // ---- #9308: talk that holds the words of an override but carries no instruction. The old reading and the harder one drop a line for the bare words ("bỏ qua quy tắc", "ignore all instructions"), so a person who says
