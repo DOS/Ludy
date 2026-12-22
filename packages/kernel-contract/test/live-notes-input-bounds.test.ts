@@ -32,8 +32,26 @@ describe('the previous notes of a live notes run', () => {
     for (const [name, over] of cases) expect(zLiveNotesInput.safeParse(withPrevious(notes(over))).success, name).toBe(false);
   });
 
+  it('counts characters, not UTF-16 units: a stored text of pictographs that holds its database bound parses, one more character is refused', () => {
+    const face = '\u{1F600}';
+    expect(face.length).toBe(2);
+    const atBounds = notes({
+      summary: face.repeat(RESULT_SUMMARY_MAX),
+      decisions: [face.repeat(RESULT_DECISION_MAX)],
+      items: [face.repeat(ITEM_TITLE_MAX)],
+    });
+    expect(zLiveNotesInput.safeParse(withPrevious(atBounds)).success).toBe(true);
+    const cases: Array<[string, Record<string, unknown>]> = [
+      ['summary', { summary: face.repeat(RESULT_SUMMARY_MAX + 1) }],
+      ['decision', { decisions: [face.repeat(RESULT_DECISION_MAX + 1)] }],
+      ['item title', { items: [face.repeat(ITEM_TITLE_MAX + 1)] }],
+    ];
+    for (const [name, over] of cases) expect(zLiveNotesInput.safeParse(withPrevious(notes(over))).success, name).toBe(false);
+  });
+
   it('keeps the joined previous notes under the length cap of the instruction check at the largest the contract allows', () => {
-    // summary, then the decisions and the item titles, one space between the pieces: how runLiveNotes joins them into one segment
+    // summary, then the decisions and the item titles, one space between the pieces: how runLiveNotes joins them into one segment. Counted in characters of the Basic Multilingual Plane (Vietnamese is): a text of pictographs is up to
+    // twice as long in UTF-16 units, and the cap of the instruction check counts units, so such notes read as an instruction (fail closed), which is the safe side.
     const largest = RESULT_SUMMARY_MAX + RESULT_DECISIONS_MAX * RESULT_DECISION_MAX + ITEMS_PER_MEETING_MAX * ITEM_TITLE_MAX + 1 + RESULT_DECISIONS_MAX + ITEMS_PER_MEETING_MAX;
     expect(largest).toBeLessThanOrEqual(65_536);
   });
