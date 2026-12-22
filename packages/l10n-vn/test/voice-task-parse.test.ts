@@ -206,7 +206,7 @@ describe('parseVoiceTaskTranscript (#11627)', () => {
     expect(repeatingTailStep.dueOn).toBeNull();
     expect(repeatingTailStep.checklist[1]).toContain('9h');
 
-    // Mid-title adjective priority ("quan trọng", "important") sets priority without deleting the adjective from the title
+    // Mid-title and edge content adjectives ("quan trọng", "important", "critical") set priority without deleting subject words
     const midTitleVi = parseVoiceTaskTranscript('Gặp khách quan trọng tại kho', {
       now: NOW_VN,
       timezone: 'Asia/Ho_Chi_Minh',
@@ -215,6 +215,22 @@ describe('parseVoiceTaskTranscript (#11627)', () => {
     expect(midTitleVi.projectPriority).toBe('high');
     expect(midTitleVi.title).toBe('Gặp khách quan trọng tại kho');
 
+    const endTitleVi = parseVoiceTaskTranscript('Gặp khách hàng quan trọng', {
+      now: NOW_VN,
+      timezone: 'Asia/Ho_Chi_Minh',
+      locale: 'vi',
+    });
+    expect(endTitleVi.projectPriority).toBe('high');
+    expect(endTitleVi.title).toBe('Gặp khách hàng quan trọng');
+
+    const punctuatedEndVi = parseVoiceTaskTranscript('Gửi báo cáo, quan trọng', {
+      now: NOW_VN,
+      timezone: 'Asia/Ho_Chi_Minh',
+      locale: 'vi',
+    });
+    expect(punctuatedEndVi.projectPriority).toBe('high');
+    expect(punctuatedEndVi.title).toBe('Gửi báo cáo');
+
     const midTitleEn = parseVoiceTaskTranscript('Send important documents to bank', {
       now: NOW_VN,
       timezone: 'Asia/Ho_Chi_Minh',
@@ -222,6 +238,75 @@ describe('parseVoiceTaskTranscript (#11627)', () => {
     });
     expect(midTitleEn.projectPriority).toBe('high');
     expect(midTitleEn.title).toBe('Send important documents to bank');
+
+    const startTitleEn = parseVoiceTaskTranscript('Important documents to send', {
+      now: NOW_VN,
+      timezone: 'Asia/Ho_Chi_Minh',
+      locale: 'en',
+    });
+    expect(startTitleEn.projectPriority).toBe('high');
+    expect(startTitleEn.title).toBe('Important documents to send');
+
+    const criticalStartEn = parseVoiceTaskTranscript('Critical bug in checkout flow', {
+      now: NOW_VN,
+      timezone: 'Asia/Ho_Chi_Minh',
+      locale: 'en',
+    });
+    expect(criticalStartEn.projectPriority).toBe('urgent');
+    expect(criticalStartEn.title).toBe('Critical bug in checkout flow');
+
+    const punctuatedStartEn = parseVoiceTaskTranscript('Important: send quarterly report', {
+      now: NOW_VN,
+      timezone: 'Asia/Ho_Chi_Minh',
+      locale: 'en',
+    });
+    expect(punctuatedStartEn.projectPriority).toBe('high');
+    expect(punctuatedStartEn.title).toBe('send quarterly report');
+
+    // Vietnamese demonstrative checklist cues ("gồm các bước sau:", "các bước 1. A 2. B", "steps 1. A 2. B")
+    const sauNumbered = parseVoiceTaskTranscript(
+      'Gửi báo giá gồm các bước sau: 1. Kiểm tra 2. Chốt giá',
+      { now: NOW_VN, timezone: 'Asia/Ho_Chi_Minh', locale: 'vi' },
+    );
+    expect(sauNumbered.title).toBe('Gửi báo giá');
+    expect(sauNumbered.checklist).toEqual(['Kiểm tra', 'Chốt giá']);
+
+    const sauComma = parseVoiceTaskTranscript(
+      'Gửi báo giá gồm các bước sau: kiểm tra số liệu, chốt giá',
+      { now: NOW_VN, timezone: 'Asia/Ho_Chi_Minh', locale: 'vi' },
+    );
+    expect(sauComma.title).toBe('Gửi báo giá');
+    expect(sauComma.checklist).toEqual(['kiểm tra số liệu', 'chốt giá']);
+
+    const sauNoDiacritic = parseVoiceTaskTranscript(
+      'Gui bao gia gom cac buoc sau: 1. Kiem tra 2. Chot gia',
+      { now: NOW_VN, timezone: 'Asia/Ho_Chi_Minh', locale: 'vi' },
+    );
+    expect(sauNoDiacritic.title).toBe('Gui bao gia');
+    expect(sauNoDiacritic.checklist).toEqual(['Kiem tra', 'Chot gia']);
+
+    const sauKhiProse = parseVoiceTaskTranscript(
+      'Chuẩn bị gồm các bước sau khi họp với khách hàng',
+      { now: NOW_VN, timezone: 'Asia/Ho_Chi_Minh', locale: 'vi' },
+    );
+    expect(sauKhiProse.checklist).toEqual([]);
+    expect(sauKhiProse.title).toContain('sau khi họp');
+
+    const bareStepsVi = parseVoiceTaskTranscript('Làm báo cáo các bước 1. Thu thập số liệu 2. Gửi sếp', {
+      now: NOW_VN,
+      timezone: 'Asia/Ho_Chi_Minh',
+      locale: 'vi',
+    });
+    expect(bareStepsVi.title).toBe('Làm báo cáo');
+    expect(bareStepsVi.checklist).toEqual(['Thu thập số liệu', 'Gửi sếp']);
+
+    const bareStepsEn = parseVoiceTaskTranscript('Prepare proposal steps 1. Draft scope 2. Review pricing', {
+      now: NOW_VN,
+      timezone: 'Asia/Ho_Chi_Minh',
+      locale: 'en',
+    });
+    expect(bareStepsEn.title).toBe('Prepare proposal');
+    expect(bareStepsEn.checklist).toEqual(['Draft scope', 'Review pricing']);
 
     // Checklist dedupe preserves distinct Vietnamese diacritics ("bàn" vs "bán")
     const diacriticSteps = parseVoiceTaskTranscript(

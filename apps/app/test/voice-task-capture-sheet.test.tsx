@@ -671,6 +671,137 @@ describe('VoiceTaskCaptureSheet SSR, DOM, staleness guards, and VI/EN parity (#1
     expect(typeof (todoCalls[0]!.input as { idempotencyKey?: unknown }).idempotencyKey).toBe('string');
   });
 
+  it('ignores no-op language clicks, clears @Vy state and invalidates in-flight @Vy on language switch, and preserves overflow description when @Vy returns empty description', async () => {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const longTranscript = `${'Gửi báo giá chi tiết cho khách hàng về gói triển khai phần mềm '.repeat(7)}gấp ngày mai`;
+    state.handlers.set('projects.voiceCapture.structure', async () => ({
+      agent: 'gm',
+      operation: 'projects.voice_capture',
+      locale: 'vi',
+      timeZone: 'Asia/Ho_Chi_Minh',
+      draft: {
+        target: 'todo',
+        projectId: null,
+        projectName: null,
+        listId: null,
+        listName: null,
+        title: 'Gửi báo giá gói triển khai',
+        description: '',
+        dueOn: '2026-12-23',
+        dueTime: null,
+        todoPriority: 1,
+        projectPriority: 'urgent',
+        checklist: [],
+      },
+      notesEnabled: true,
+      canCreateTodo: true,
+      canCreateProjectTask: true,
+      projects: [],
+      lists: [],
+      source: 'ai',
+      aiState: 'used',
+      tainted: true,
+      humanApprovalRequired: true,
+    }));
+
+    await act(async () => {
+      root.render(
+        wrap(
+          <VoiceTaskCaptureSheet
+            open={true}
+            onOpenChange={() => {}}
+            orgSlug="org-a"
+            defaultTarget="todo"
+            initialTranscript={longTranscript}
+            timeZoneOverride="Asia/Ho_Chi_Minh"
+          />,
+        ),
+      );
+    });
+
+    const titleInput = container.querySelector('[data-testid="voice-capture-title"]')!;
+    const descInput = container.querySelector('[data-testid="voice-capture-description"]')!;
+    const vyBtn = container.querySelector('[data-testid="voice-capture-vy-btn"]')!;
+    const langViBtn = container.querySelector('[data-testid="voice-capture-lang-vi"]')!;
+    const langEnBtn = container.querySelector('[data-testid="voice-capture-lang-en"]')!;
+
+    // Overflow description seeded from long transcript before @Vy runs
+    expect(descInput.value.length).toBeGreaterThan(300);
+    const preservedOverflow = descInput.value;
+
+    // Run @Vy returning empty description -> preserves overflow description and updates title
+    await act(async () => {
+      vyBtn.click();
+      await Promise.resolve();
+    });
+    expect(titleInput.value).toBe('Gửi báo giá gói triển khai');
+    expect(descInput.value).toBe(preservedOverflow);
+    expect(container.querySelector('[data-testid="voice-capture-vy-banner"]')).not.toBeNull();
+
+    // Tapping already-selected VI is a no-op (keeps @Vy draft and attribution banner intact)
+    await act(async () => {
+      langViBtn.click();
+    });
+    expect(titleInput.value).toBe('Gửi báo giá gói triển khai');
+    expect(container.querySelector('[data-testid="voice-capture-vy-banner"]')).not.toBeNull();
+
+    // Switching to EN clears @Vy banner and re-parses deterministically
+    await act(async () => {
+      langEnBtn.click();
+    });
+    expect(container.querySelector('[data-testid="voice-capture-vy-banner"]')).toBeNull();
+    expect(titleInput.value).not.toBe('Gửi báo giá gói triển khai');
+
+    // Switching language mid-flight invalidates pending @Vy response
+    const deferredLangVy = createDeferred<ProjectVoiceCaptureResult>();
+    state.handlers.set('projects.voiceCapture.structure', () => deferredLangVy.promise);
+    await act(async () => {
+      vyBtn.click();
+    });
+    await act(async () => {
+      langViBtn.click();
+    });
+    await act(async () => {
+      deferredLangVy.resolve({
+        agent: 'gm',
+        operation: 'projects.voice_capture',
+        locale: 'en',
+        timeZone: 'Asia/Ho_Chi_Minh',
+        draft: {
+          target: 'todo',
+          projectId: null,
+          projectName: null,
+          listId: null,
+          listName: null,
+          title: 'STALE LANG SWITCH TITLE',
+          description: '',
+          dueOn: null,
+          dueTime: null,
+          todoPriority: 4,
+          projectPriority: 'none',
+          checklist: [],
+        },
+        notesEnabled: true,
+        canCreateTodo: true,
+        canCreateProjectTask: true,
+        projects: [],
+        lists: [],
+        source: 'ai',
+        aiState: 'used',
+        tainted: true,
+        humanApprovalRequired: true,
+      });
+      await Promise.resolve();
+    });
+    expect(titleInput.value).not.toBe('STALE LANG SWITCH TITLE');
+    expect(container.querySelector('[data-testid="voice-capture-vy-banner"]')).toBeNull();
+  });
+
   it('disables @Vy while listening so late onresult after stop() completes before @Vy runs, and reuses idempotencyKey across retries', async () => {
     const body = domHarness.installScopedDom();
     const container = new FakeDomNode(1, 'div');

@@ -311,19 +311,20 @@ function extractChecklist(transcript: string): {
   checklistTruncated: boolean;
 } {
   // Explicit VI/EN checklist introducers. Bare nouns ("steps", "checklist", "các bước", "đầu việc")
-  // accept ":" freely, but require >= 2 separated items when followed by "," or "-" so ordinary prose
-  // like "Review next steps, send recap" or "Review next steps - tomorrow" is never misparsed.
+  // accept ":" freely, require >= 2 separated items after "," or "-", or accept no separator right
+  // before an explicit "1." / "bước 1" / "step 1" sequence so ordinary prose like
+  // "Review next steps, send recap" or "gồm các bước sau khi họp" is never misparsed.
   const cuePatterns: ReadonlyArray<{ re: RegExp; requireMultipleUnlessColon: boolean }> = [
     {
-      re: /(?:^|[\s,.;(\n])((?:bao\s+gồm|bao\s+gom|gồm|gom)\s+(?:các\s+bước|cac\s+buoc|các\s+đầu\s+việc|cac\s+dau\s+viec|các\s+việc|cac\s+viec))\s*([:,-])?\s*/iu,
+      re: /(?:^|[\s,.;(\n])((?:bao\s+gồm|bao\s+gom|gồm|gom)\s+(?:các\s+bước|cac\s+buoc|các\s+đầu\s+việc|cac\s+dau\s+viec|các\s+việc|cac\s+viec))(?:(?:\s+(?:sau\s+đây|sau\s+day|sau|dưới\s+đây|duoi\s+day))\s*(?:([:,-])\s*|(?=(?:1\s*[.)]|(?:bước|buoc|step)\s*1\b)))|(?!\s+(?:sau\s+đây|sau\s+day|sau|dưới\s+đây|duoi\s+day)\b)\s*([:,-])?\s*)/iu,
       requireMultipleUnlessColon: false,
     },
     {
-      re: /(?:^|[\s,.;(\n])((?:các\s+bước|cac\s+buoc|danh\s+sách\s+kiểm\s+tra|danh\s+sach\s+kiem\s+tra|đầu\s+việc|dau\s+viec))\s*([:,-])\s*/iu,
+      re: /(?:^|[\s,.;(\n])((?:các\s+bước|cac\s+buoc|danh\s+sách\s+kiểm\s+tra|danh\s+sach\s+kiem\s+tra|đầu\s+việc|dau\s+viec)(?:\s+(?:sau\s+đây|sau\s+day|sau|dưới\s+đây|duoi\s+day))?)\s*(?:([:,-])\s*|(?=(?:1\s*[.)]|(?:bước|buoc|step)\s*1\b)))/iu,
       requireMultipleUnlessColon: true,
     },
     {
-      re: /(?:^|[\s,.;(\n])((?:with\s+|including\s+)?(?:checklist|subtasks|sub-tasks|action\s+steps|steps))\s*([:,-])\s*/iu,
+      re: /(?:^|[\s,.;(\n])((?:with\s+|including\s+)?(?:checklist|subtasks|sub-tasks|action\s+steps|steps)(?:\s+(?:below|as\s+follows))?)\s*(?:([:,-])\s*|(?=(?:1\s*[.)]|(?:bước|buoc|step)\s*1\b)))/iu,
       requireMultipleUnlessColon: true,
     },
     {
@@ -335,7 +336,7 @@ function extractChecklist(transcript: string): {
   for (const { re, requireMultipleUnlessColon } of cuePatterns) {
     const match = re.exec(transcript);
     if (!match) continue;
-    const sep = match[2] ?? '';
+    const sep = match[2] ?? match[3] ?? '';
     const requireMultiple = requireMultipleUnlessColon && sep !== ':';
     const cueStart = match.index;
     const bodyStart = cueStart + match[0].length;
@@ -508,11 +509,13 @@ interface PriorityRule {
   re: RegExp;
   todoPriority: VoiceTaskTodoPriority;
   projectPriority: VoiceTaskProjectPriority;
+  /** Bare adjectives ("important", "critical", "quan trọng") stay in the title unless separated by punctuation. */
+  stripOnlyWhenPunctuated?: boolean;
 }
 
 const VOICE_PRIORITY_RULES_COMMON: readonly PriorityRule[] = [
   {
-    re: /(?:^|(?<=[\s,.;:(]))(?:rất\s+gấp|rat\s+gap|cực\s+gấp|cuc\s+gap|gấp\s+lắm|gap\s+lam|khẩn\s+cấp|khan\s+cap|ưu\s+tiên\s+khẩn(?:\s+cấp)?|uu\s+tien\s+khan(?:\s+cap)?|urgent(?:\s+priority)?|priority\s*[:=]?\s*urgent|asap|critical(?:\s+priority)?)(?=$|[\s,.;:!?)])/iu,
+    re: /(?:^|(?<=[\s,.;:(]))(?:rất\s+gấp|rat\s+gap|cực\s+gấp|cuc\s+gap|gấp\s+lắm|gap\s+lam|khẩn\s+cấp|khan\s+cap|ưu\s+tiên\s+khẩn(?:\s+cấp)?|uu\s+tien\s+khan(?:\s+cap)?|urgent(?:\s+priority)?|priority\s*[:=]?\s*urgent|asap|critical\s+priority)(?=$|[\s,.;:!?)])/iu,
     todoPriority: 1,
     projectPriority: 'urgent',
   },
@@ -522,9 +525,21 @@ const VOICE_PRIORITY_RULES_COMMON: readonly PriorityRule[] = [
     projectPriority: 'urgent',
   },
   {
-    re: /(?:^|(?<=[\s,.;:(]))(?:ưu\s+tiên\s+cao|uu\s+tien\s+cao|quan\s+trọng|quan\s+trong|high\s+priority|priority\s*[:=]?\s*high|important)(?=$|[\s,.;:!?)])/iu,
+    re: /(?:^|(?<=[\s,.;:(]))critical(?=$|[\s,.;:!?)])/iu,
+    todoPriority: 1,
+    projectPriority: 'urgent',
+    stripOnlyWhenPunctuated: true,
+  },
+  {
+    re: /(?:^|(?<=[\s,.;:(]))(?:ưu\s+tiên\s+cao|uu\s+tien\s+cao|high\s+priority|priority\s*[:=]?\s*high)(?=$|[\s,.;:!?)])/iu,
     todoPriority: 2,
     projectPriority: 'high',
+  },
+  {
+    re: /(?:^|(?<=[\s,.;:(]))(?:quan\s+trọng|quan\s+trong|important)(?=$|[\s,.;:!?)])/iu,
+    todoPriority: 2,
+    projectPriority: 'high',
+    stripOnlyWhenPunctuated: true,
   },
   {
     re: /(?:^|(?<=[\s,.;:(]))(?:ưu\s+tiên\s+trung\s+bình|uu\s+tien\s+trung\s+binh|medium\s+priority|priority\s*[:=]?\s*medium|normal\s+priority)(?=$|[\s,.;:!?)])/iu,
@@ -603,14 +618,22 @@ function extractSpokenPriority(text: string, locale?: 'vi' | 'en'): PriorityExtr
     }
     const atStart = /^[\s,.;:(-]*$/.test(before);
     const atEnd = /^[\s.,;!?)\]]*$/.test(after);
-    const punctuated = /[,.;:(]\s*$/.test(before) || /^\s*[,.;:!?)[\]]/.test(after);
+    const beforePunctuated = /[,.;:(-]\s*$/.test(before);
+    const afterPunctuated = /^\s*[,.;:!?)\]-]/.test(after);
+    const parenthesized = before.endsWith('(') && after.startsWith(')');
+    const punctuated = beforePunctuated || afterPunctuated;
+    const separatedByPunctuation =
+      parenthesized ||
+      (atStart && !atEnd && afterPunctuated) ||
+      (!atStart && atEnd && beforePunctuated) ||
+      (!atStart && !atEnd && beforePunctuated && afterPunctuated);
     return {
       todoPriority: rule.todoPriority,
       projectPriority: rule.projectPriority,
       hasExplicitPriority: true,
       cleanedText: cleaned.replace(/\s+/g, ' ').trim(),
       atEnd,
-      atClauseEdge: atStart || atEnd || punctuated,
+      atClauseEdge: rule.stripOnlyWhenPunctuated ? separatedByPunctuation : (atStart || atEnd || punctuated),
     };
   }
   return null;
@@ -728,7 +751,7 @@ export function parseVoiceTaskTranscript(
     // 1. Trailing spoken priority at the very end of the step (e.g. "... ngày mai 9h gấp")
     if (!hasExplicitPriority) {
       const tailPriority = extractSpokenPriority(lastStep, options.locale);
-      if (tailPriority && tailPriority.atEnd) {
+      if (tailPriority && tailPriority.atEnd && tailPriority.atClauseEdge) {
         const strippedStep = cleanTextFragment(tailPriority.cleanedText, VOICE_TASK_CHECKLIST_ITEM_MAX);
         if (strippedStep.length > 0) {
           todoPriority = tailPriority.todoPriority;

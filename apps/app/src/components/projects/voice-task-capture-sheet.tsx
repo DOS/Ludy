@@ -482,7 +482,7 @@ export function VoiceTaskCaptureSheet({
       if (!dirty.has('title')) {
         setTitle(d.title);
       }
-      if (!dirty.has('description')) {
+      if (!dirty.has('description') && d.description.trim()) {
         setDescription(d.description.trim());
       }
       if (!dirty.has('due')) {
@@ -796,6 +796,10 @@ export function VoiceTaskCaptureSheet({
                 disabled={speechState === 'listening'}
                 aria-pressed={speechLang === 'vi-VN'}
                 onClick={() => {
+                  if (speechLang === 'vi-VN') return;
+                  requestSeqRef.current += 1;
+                  setVyResult(null);
+                  setVyError(null);
                   setSpeechLang('vi-VN');
                   if (transcript.trim().length > 0) {
                     applyDeterministicRef.current(transcript, 'vi');
@@ -813,6 +817,10 @@ export function VoiceTaskCaptureSheet({
                 disabled={speechState === 'listening'}
                 aria-pressed={speechLang === 'en-US'}
                 onClick={() => {
+                  if (speechLang === 'en-US') return;
+                  requestSeqRef.current += 1;
+                  setVyResult(null);
+                  setVyError(null);
                   setSpeechLang('en-US');
                   if (transcript.trim().length > 0) {
                     applyDeterministicRef.current(transcript, 'en');
