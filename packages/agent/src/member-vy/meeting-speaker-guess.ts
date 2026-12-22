@@ -25,6 +25,7 @@ import { quotesGrounded } from './meeting-grounding.ts';
 import { clock, hasContact, oneLine, plainName, type SummarySegment } from './meeting-summary.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
+import { safeNormalize } from '../mark-run-cap.ts';
 
 export const SPEAKER_GUESS_LIMITS = {
   maxGuesses: 12,
@@ -185,7 +186,7 @@ export function normalizeParticipants(raw: readonly SpeakerGuessParticipant[] | 
   for (const entry of raw ?? []) {
     const p = cleanParticipant(entry);
     if (!p) continue;
-    const key = `${p.kind}:${p.contactId ?? ''}:${p.name.normalize('NFC').toLocaleLowerCase('vi')}`;
+    const key = `${p.kind}:${p.contactId ?? ''}:${safeNormalize(p.name, 'NFC').toLocaleLowerCase('vi')}`;
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(p);
@@ -371,7 +372,7 @@ export function checkSpeakerGuesses(
     }
   }
 
-  const exactKey = (text: string): string => text.normalize('NFC').toLocaleLowerCase('vi');
+  const exactKey = (text: string): string => safeNormalize(text, 'NFC').toLocaleLowerCase('vi');
   const byExact = new Map<string, SpeakerGuessParticipant[]>();
   const byPlain = new Map<string, SpeakerGuessParticipant[]>();
   for (const p of normalizeParticipants(participants)) {

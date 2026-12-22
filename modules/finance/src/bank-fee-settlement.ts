@@ -31,6 +31,8 @@ import { DomainError, defineCommand, defineQuery, type CommandContext, type Quer
 import { Decimal, money, type DecimalValue } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { assertUsableAccounts, chartAccounts } from './accounts.ts';
+import { booksOn, regimeOf } from './books.ts';
+import { accountFor, isInternationalRegime } from './domain/account-map.ts';
 import { BANK_LINE_PENDING_COMMANDS, bankLineStates, findBankLine, lockBankLines } from './bank-match.ts';
 import { openBankLine } from './bank-open-line.ts';
 import { minorUnits, orgBookCurrency } from './book-currency.ts';
@@ -38,6 +40,7 @@ import { canonical } from './domain/money.ts';
 import {
   DEFAULT_BANK_FEE_ACCOUNT,
   DEFAULT_BANK_FEE_ACCOUNT_TT133,
+  INTL_BANK_FEE_ACCOUNTS,
   LEARNABLE_BANK_FEE_ACCOUNTS,
   buildBankFeeSettlementPlan,
   defaultBankFeeToleranceMin,
@@ -263,8 +266,10 @@ export async function learnedBankFeeAccount(
   legalEntityId: string,
   date: string,
 ): Promise<string | null> {
-  const activeChart = await chartAccounts(ctx, [...LEARNABLE_BANK_FEE_ACCOUNTS], { legalEntityId, date });
-  const usableCodes = LEARNABLE_BANK_FEE_ACCOUNTS.filter((code) => activeChart.get(code)?.active === true);
+  const regime = regimeOf(await booksOn(ctx, legalEntityId, date));
+  const candidates = isInternationalRegime(regime) ? INTL_BANK_FEE_ACCOUNTS : LEARNABLE_BANK_FEE_ACCOUNTS;
+  const activeChart = await chartAccounts(ctx, [...candidates], { legalEntityId, date });
+  const usableCodes = candidates.filter((code) => activeChart.get(code)?.active === true);
   if (usableCodes.length === 0) return null;
 
   const { rows } = await sql<{ account_code: string }>`
@@ -317,6 +322,10 @@ async function resolveFeeAccount(
   if (learned) {
     return { account: learned, source: 'learned' };
   }
+  const regime = regimeOf(await booksOn(ctx, legalEntityId, date));
+  if (isInternationalRegime(regime)) {
+    return { account: accountFor(regime, 'operating_expense'), source: 'default' };
+  }
   const chart = await chartAccounts(ctx, [DEFAULT_BANK_FEE_ACCOUNT, DEFAULT_BANK_FEE_ACCOUNT_TT133], { legalEntityId, date });
   if (chart.get(DEFAULT_BANK_FEE_ACCOUNT)?.active === true) {
     return { account: DEFAULT_BANK_FEE_ACCOUNT, source: 'default' };
@@ -340,7 +349,12 @@ async function computeSingleInvoiceOpenAmount(
   },
 ): Promise<SingleInvoiceOpenLookup> {
   const isSale = params.direction === 'sale';
-  const controlPrefix = isSale ? '131' : '331';
+  const regime = regimeOf(await booksOn(ctx, params.legalEntityId, params.asOfDate));
+  const controlPrefix = isInternationalRegime(regime)
+    ? accountFor(regime, isSale ? 'accounts_receivable' : 'accounts_payable')
+    : isSale
+      ? '131'
+      : '331';
   const deltaSql = isSale ? sql`l.debit - l.credit` : sql`l.credit - l.debit`;
   const partyGroupIdsSql = sql`SELECT pg.id FROM ludy_kernel.party pg WHERE pg.org_id = ${ctx.orgId}::uuid AND (pg.id = ${params.partyGroupId}::uuid OR pg.duplicate_of = ${params.partyGroupId}::uuid)`;
 
@@ -509,8 +523,14 @@ export async function validateVoucherFeeSettlement(
 
   const inflow = isInflow(params.type);
   const direction: 'sale' | 'purchase' = inflow ? 'sale' : 'purchase';
-  const expectedControlRoot = inflow ? '131' : '331';
-  if (params.lines[0]!.account.slice(0, 3) !== expectedControlRoot) {
+  const regime = regimeOf(await booksOn(ctx, params.legalEntityId, params.date));
+  const intl = isInternationalRegime(regime);
+  const expectedControlRoot = intl
+    ? accountFor(regime, inflow ? 'accounts_receivable' : 'accounts_payable')
+    : inflow
+      ? '131'
+      : '331';
+  if (intl ? params.lines[0]!.account !== expectedControlRoot : params.lines[0]!.account.slice(0, 3) !== expectedControlRoot) {
     throwSettlementProblem('CONTROL_ACCOUNT_INVALID');
   }
 
@@ -593,6 +613,7 @@ export async function validateVoucherFeeSettlement(
     feeAccount: fee.feeAccount,
     invoiceSeries: doc.invoice_series,
     invoiceNumber: doc.invoice_number,
+    regime,
   });
   if (!built.ok) {
     throwSettlementProblem(built.problems[0]!, {
@@ -711,6 +732,7 @@ async function validateSettlement(
   );
 
   const bookCurrency = await orgBookCurrency(ctx);
+  const regime = regimeOf(await booksOn(ctx, legalEntityId, line.date));
   const { account: feeAccount, source: feeAccountSource } = await resolveFeeAccount(ctx, legalEntityId, line.date, input.feeAccount);
 
   const built = buildBankFeeSettlementPlan({
@@ -727,6 +749,7 @@ async function validateSettlement(
     invoiceSeries: doc.invoice_series,
     invoiceNumber: doc.invoice_number,
     description: input.description,
+    regime,
   });
   if (!built.ok) {
     throwSettlementProblem(built.problems[0]!, {
@@ -908,28 +931,32 @@ export const bankFeeSettlementCandidates = defineQuery({
     // re-validate exact per-line-date open amounts under advisory locks before proposing or posting.
     const maxDate = validLines.reduce((max, l) => (l.value_date > max ? l.value_date : max), validLines[0]!.value_date);
     const lockedThrough = await periodLockedThrough(ctx, legalEntityId);
+    const books = await booksOn(ctx, legalEntityId, maxDate);
+    const regime = regimeOf(books);
+    const arPrefix = isInternationalRegime(regime) ? accountFor(regime, 'accounts_receivable') : '131';
+    const apPrefix = isInternationalRegime(regime) ? accountFor(regime, 'accounts_payable') : '331';
     const resolvedFee = await resolveFeeAccount(ctx, legalEntityId, maxDate);
     const feeAccountSource: 'learned' | 'default' = resolvedFee.source === 'learned' ? 'learned' : 'default';
 
-    // Single batched read of parties with open 131 or 331 balances in this legal entity (deterministic ORDER BY).
+    // Single batched read of parties with open AR or AP balances in this legal entity (deterministic ORDER BY).
     const { rows: balanceRows } = await sql<{
       party_group_id: string;
       open131: string;
       open331: string;
     }>`
       SELECT coalesce(p.duplicate_of, p.id)::text AS party_group_id,
-             coalesce(pg_catalog.sum(CASE WHEN ${prefixConditionSql(sql.ref('l.account_code'), '131')} THEN l.debit - l.credit ELSE 0 END), 0)::text AS open131,
-             coalesce(pg_catalog.sum(CASE WHEN ${prefixConditionSql(sql.ref('l.account_code'), '331')} THEN l.credit - l.debit ELSE 0 END), 0)::text AS open331
+             coalesce(pg_catalog.sum(CASE WHEN ${prefixConditionSql(sql.ref('l.account_code'), arPrefix)} THEN l.debit - l.credit ELSE 0 END), 0)::text AS open131,
+             coalesce(pg_catalog.sum(CASE WHEN ${prefixConditionSql(sql.ref('l.account_code'), apPrefix)} THEN l.credit - l.debit ELSE 0 END), 0)::text AS open331
         FROM ludy_finance.journal_line l
         JOIN ludy_finance.journal_entry e ON e.org_id = l.org_id AND e.id = l.entry_id
         JOIN ludy_kernel.party p ON p.org_id = l.org_id AND p.id = l.party_id
        WHERE l.org_id = ${ctx.orgId}::uuid
          AND l.legal_entity_id = ${legalEntityId}::uuid
-         AND (${prefixConditionSql(sql.ref('l.account_code'), '131')} OR ${prefixConditionSql(sql.ref('l.account_code'), '331')})
+         AND (${prefixConditionSql(sql.ref('l.account_code'), arPrefix)} OR ${prefixConditionSql(sql.ref('l.account_code'), apPrefix)})
          AND e.entry_date <= ${maxDate}::date
        GROUP BY coalesce(p.duplicate_of, p.id)
-      HAVING coalesce(pg_catalog.sum(CASE WHEN ${prefixConditionSql(sql.ref('l.account_code'), '131')} THEN l.debit - l.credit ELSE 0 END), 0) > 0
-          OR coalesce(pg_catalog.sum(CASE WHEN ${prefixConditionSql(sql.ref('l.account_code'), '331')} THEN l.credit - l.debit ELSE 0 END), 0) > 0
+      HAVING coalesce(pg_catalog.sum(CASE WHEN ${prefixConditionSql(sql.ref('l.account_code'), arPrefix)} THEN l.debit - l.credit ELSE 0 END), 0) > 0
+          OR coalesce(pg_catalog.sum(CASE WHEN ${prefixConditionSql(sql.ref('l.account_code'), apPrefix)} THEN l.credit - l.debit ELSE 0 END), 0) > 0
        ORDER BY coalesce(p.duplicate_of, p.id) ASC
        LIMIT ${CANDIDATE_OPEN_PARTIES_MAX + 1}`.execute(ctx.trx);
 
@@ -1123,6 +1150,7 @@ export const bankFeeSettlementCandidates = defineQuery({
           feeAccount: resolvedFee.account,
           invoiceSeries: doc.series,
           invoiceNumber: doc.number,
+          regime,
         });
         if (built.ok) {
           lineMatches.push({ doc, plan: built.plan });

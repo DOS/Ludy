@@ -36,6 +36,12 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText, TableSkeleton } from './ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
+import {
+  formatHrCanonicalForLocale,
+  normalizeHrCurrencyInput,
+  sanitizeHrMoneyInput,
+  useHrCurrency,
+} from '../lib/hr-currency.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
@@ -117,6 +123,8 @@ function RecognitionDisciplineForm({
   onCancel: () => void;
 }) {
   const t = useTranslations('hrEmployees.recognitionDiscipline');
+  const orgCurrency = useHrCurrency();
+  const { locale } = useLocaleSetting();
   const today = vietnamToday();
   const [employeeId, setEmployeeId] = useState(fixedEmployeeId ?? employeeOptions?.[0]?.id ?? '');
   const [entryKind, setEntryKind] = useState<HrRecognitionDisciplineKind>('recognition');
@@ -132,13 +140,19 @@ function RecognitionDisciplineForm({
 
   const isDiscipline = entryKind === 'discipline';
   const invalidHearingDate = Boolean(isDiscipline && hearingHeldOn && issuedOn && hearingHeldOn > issuedOn);
-  const hasBonus = Boolean(!isDiscipline && spotBonusAmount.trim());
+  const parsedSpotBonus =
+    spotBonusAmount.trim() === '' ? '' : normalizeHrCurrencyInput(spotBonusAmount, orgCurrency, locale, 2);
+  const spotBonusValid =
+    spotBonusAmount.trim() === '' || (parsedSpotBonus !== '' && !/^0+(?:\.0+)?$/.test(parsedSpotBonus));
+  const hasBonus = Boolean(!isDiscipline && parsedSpotBonus !== '' && spotBonusValid);
   const canSubmit =
     Boolean(title.trim()) &&
     Boolean(issuedOn) &&
     Boolean(employeeId) &&
     !invalidHearingDate &&
-    (!createPayrollAdjustment || (hasBonus && /^\d{4}-(0[1-9]|1[0-2])$/.test(adjustmentMonth.trim())));
+    (isDiscipline ||
+      (spotBonusValid &&
+        (!createPayrollAdjustment || (hasBonus && /^\d{4}-(0[1-9]|1[0-2])$/.test(adjustmentMonth.trim())))));
 
   const saveMut = useMutation({
     mutationFn: async () => {
@@ -161,9 +175,9 @@ function RecognitionDisciplineForm({
         title: title.trim(),
         summary: cleanSummary,
         issuedOn,
-        spotBonusAmount: spotBonusAmount.trim() ? spotBonusAmount.trim() : null,
-        adjustmentMonth: spotBonusAmount.trim() ? adjustmentMonth.trim() : null,
-        createPayrollAdjustment: Boolean(spotBonusAmount.trim() && createPayrollAdjustment),
+        spotBonusAmount: parsedSpotBonus || null,
+        adjustmentMonth: parsedSpotBonus ? adjustmentMonth.trim() : null,
+        createPayrollAdjustment: Boolean(parsedSpotBonus && createPayrollAdjustment),
       });
     },
     onSuccess: async () => {
@@ -295,13 +309,14 @@ function RecognitionDisciplineForm({
       ) : (
         <>
           <div className="space-y-1">
-            <Label htmlFor={`hr-rd-bonus-${formId}`}>{t('spotBonusLabel')}</Label>
+            <Label htmlFor={`hr-rd-bonus-${formId}`}>{t('spotBonusLabel', { currency: orgCurrency })}</Label>
             <Input
               id={`hr-rd-bonus-${formId}`}
               className={PHONE_TARGET}
               inputMode="decimal"
               value={spotBonusAmount}
-              onChange={(ev) => setSpotBonusAmount(ev.target.value)}
+              aria-invalid={!spotBonusValid || undefined}
+              onChange={(ev) => setSpotBonusAmount(sanitizeHrMoneyInput(ev.target.value))}
               placeholder={t('spotBonusPlaceholder')}
               data-testid="hr-rd-bonus-amount"
             />
@@ -511,7 +526,14 @@ function RecognitionDisciplineRowActions({
   onChanged: () => Promise<void> | void;
 }) {
   const t = useTranslations('hrEmployees.recognitionDiscipline');
-  const [bonusAmt, setBonusAmt] = useState(item.spotBonusAmount ?? '');
+  const orgCurrency = useHrCurrency();
+  const { locale } = useLocaleSetting();
+  const [bonusAmt, setBonusAmt] = useState(() =>
+    formatHrCanonicalForLocale(item.spotBonusAmount, locale, orgCurrency),
+  );
+  const parsedBonusAmt = normalizeHrCurrencyInput(bonusAmt, orgCurrency, locale, 2);
+  const bonusAmtValid = parsedBonusAmt !== '' && !/^0+(?:\.0+)?$/.test(parsedBonusAmt);
+  const bonusAmtInvalid = bonusAmt.trim() !== '' && !bonusAmtValid;
   const [bonusMonth, setBonusMonth] = useState(item.adjustmentMonth ?? currentMonthVn());
   const [revokeReason, setRevokeReason] = useState('');
 
@@ -527,7 +549,7 @@ function RecognitionDisciplineRowActions({
     mutationFn: () =>
       client.hr.recognitionDiscipline.linkBonus({
         recordId: item.id,
-        spotBonusAmount: bonusAmt.trim(),
+        spotBonusAmount: parsedBonusAmt,
         adjustmentMonth: bonusMonth.trim(),
       }),
     onSuccess: async () => {
@@ -601,13 +623,14 @@ function RecognitionDisciplineRowActions({
       {linkBonusTargetId === item.id && (
         <div className="flex flex-wrap items-end gap-2 rounded border bg-muted/20 p-2" data-testid="hr-rd-link-bonus-box">
           <div className="space-y-1">
-            <Label htmlFor={`hr-rd-link-amt-${item.id}`}>{t('spotBonusLabel')}</Label>
+            <Label htmlFor={`hr-rd-link-amt-${item.id}`}>{t('spotBonusLabel', { currency: orgCurrency })}</Label>
             <Input
               id={`hr-rd-link-amt-${item.id}`}
               className={`w-36 ${PHONE_TARGET}`}
               value={bonusAmt}
-              onChange={(ev) => setBonusAmt(ev.target.value)}
-              placeholder="500000"
+              aria-invalid={bonusAmtInvalid || undefined}
+              onChange={(ev) => setBonusAmt(sanitizeHrMoneyInput(ev.target.value))}
+              placeholder={orgCurrency === 'VND' ? '500000' : undefined}
             />
           </div>
           <div className="space-y-1">
@@ -624,7 +647,7 @@ function RecognitionDisciplineRowActions({
             type="button"
             size="sm"
             className={PHONE_TARGET}
-            disabled={!bonusAmt.trim() || !/^\d{4}-(0[1-9]|1[0-2])$/.test(bonusMonth.trim()) || linkBonusMut.isPending}
+            disabled={!bonusAmtValid || !/^\d{4}-(0[1-9]|1[0-2])$/.test(bonusMonth.trim()) || linkBonusMut.isPending}
             onClick={() => linkBonusMut.mutate()}
             data-testid="hr-rd-link-bonus-confirm"
           >
@@ -866,7 +889,7 @@ export function HrRecognitionDisciplineWorkspace({
                     )}
                     {item.spotBonusAmount && (
                       <span className="font-medium text-foreground tabular-nums">
-                        {t('spotBonusInline', { amount: f.money(item.spotBonusAmount, 'VND') })}
+                        {t('spotBonusInline', { amount: f.money(item.spotBonusAmount) })}
                         {item.adjustmentStatus
                           ? ` (${t(`adjustmentStatuses.${item.adjustmentStatus}`)})`
                           : ''}
@@ -1006,7 +1029,7 @@ export function HrEmployeeRecognitionDisciplinePanel({
                 {item.summary && <p className="text-xs text-subtle-foreground">{item.summary}</p>}
                 {item.spotBonusAmount && (
                   <p className="text-xs font-medium text-foreground tabular-nums">
-                    {t('spotBonusInline', { amount: f.money(item.spotBonusAmount, 'VND') })}
+                    {t('spotBonusInline', { amount: f.money(item.spotBonusAmount) })}
                   </p>
                 )}
                 <ExpungementMeta
@@ -1191,7 +1214,7 @@ export function HrSelfRecognitionDisciplineCard() {
                     )}
                     {rec.spotBonusAmount && (
                       <span className="font-medium text-foreground">
-                        {t('spotBonusInline', { amount: f.money(rec.spotBonusAmount, 'VND') })}
+                        {t('spotBonusInline', { amount: f.money(rec.spotBonusAmount) })}
                       </span>
                     )}
                   </div>

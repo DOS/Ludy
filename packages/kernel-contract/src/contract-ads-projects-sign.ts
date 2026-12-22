@@ -56,6 +56,84 @@ import {
   zProjectWorkOrderUpdateInput,
 } from './projects-work-orders.ts';
 import {
+  zProjectCashAdvanceCancelInput,
+  zProjectCashAdvanceCreateInput,
+  zProjectCashAdvanceGetInput,
+  zProjectCashAdvanceGetResult,
+  zProjectCashAdvanceLinkFinanceAdvanceInput,
+  zProjectCashAdvanceLinkFinanceAdvanceResult,
+  zProjectCashAdvanceListInput,
+  zProjectCashAdvanceListResult,
+  zProjectCashAdvanceLiveFinanceStatusInput,
+  zProjectCashAdvanceLiveFinanceStatusResult,
+  zProjectCashAdvanceMutateResult,
+  zProjectCashAdvanceProposeFinanceAdvanceInput,
+  zProjectCashAdvanceProposeFinanceAdvanceResult,
+  zProjectCashAdvanceProposeFinanceSettlementInput,
+  zProjectCashAdvanceProposeFinanceSettlementResult,
+  zProjectCashAdvanceRecordCashReturnInput,
+  zProjectCashAdvanceRecordCashReturnResult,
+  zProjectCashAdvanceResetFinanceLinkInput,
+  zProjectCashAdvanceResetFinanceLinkResult,
+  zProjectCashAdvanceSettleExpenseInput,
+  zProjectCashAdvanceSettleExpenseResult,
+  zProjectCashAdvanceUpdateInput,
+} from './projects-cash-advances.ts';
+import {
+  zProjectMaterialFinanceCatalogInput,
+  zProjectMaterialFinanceCatalogResult,
+  zProjectMaterialGetInput,
+  zProjectMaterialGetResult,
+  zProjectMaterialIssueInput,
+  zProjectMaterialIssueMutateResult,
+  zProjectMaterialLinkFinanceMoveInput,
+  zProjectMaterialListInput,
+  zProjectMaterialListResult,
+  PROJECT_MATERIAL_SYNC_MUTUALLY_EXCLUSIVE_ISSUE,
+  validProjectMaterialSyncFinanceCostsInput,
+  zProjectMaterialReturnInput,
+  zProjectMaterialReturnResult,
+  zProjectMaterialSyncFinanceCostsFields,
+  zProjectMaterialSyncFinanceCostsResult,
+  zProjectMaterialUpdateManualInput,
+} from './projects-materials.ts';
+import {
+  PROJECT_BUDGET_LINE_CREATE_AMOUNT_ISSUE,
+  PROJECT_BUDGET_LINE_UPDATE_ISSUE,
+  validProjectBudgetLineCreateAmount,
+  validProjectBudgetLineUpdateInput,
+  zProjectBudgetLineBatchAssignInput,
+  zProjectBudgetLineBatchAssignResult,
+  zProjectBudgetLineBulkUpsertInput,
+  zProjectBudgetLineBulkUpsertResult,
+  zProjectBudgetLineCreateFields,
+  zProjectBudgetLineDeleteInput,
+  zProjectBudgetLineDeleteResult,
+  zProjectBudgetLineListInput,
+  zProjectBudgetLineListResult,
+  zProjectBudgetLineMutateResult,
+  zProjectBudgetLineReorderInput,
+  zProjectBudgetLineReorderResult,
+  zProjectBudgetLineUpdateFields,
+  zProjectBudgetLineVarianceSummaryInput,
+  zProjectBudgetLineVarianceSummaryResult,
+} from './projects-budget-lines.ts';
+import {
+  zProjectCostControlAuditInput,
+  zProjectCostControlAuditResult,
+  zProjectCostControlSummaryResult,
+} from './projects-cost-control.ts';
+import {
+  zProjectImportAssistInput,
+  zProjectImportAssistResult,
+} from './projects-import-assist.ts';
+import {
+  zProjectVoiceCaptureContextInput,
+  zProjectVoiceCaptureContextResult,
+  zProjectVoiceCaptureInput,
+  zProjectVoiceCaptureResult,
+} from './projects-voice-capture.ts';
+import {
   zProjectEsignHandoffVyDraftInput,
   zProjectEsignHandoffVyDraftResult,
 } from './projects-esign-handoff.ts';
@@ -73,6 +151,8 @@ import {
   zPortalNotificationRecipientsInput,
   zPortalNotificationRecipientsResult,
   zPortalNotificationSendResult,
+  zPortalNotificationVyDraftInput,
+  zPortalNotificationVyDraftResult,
   zPortalZnsConsentConfirmInput,
   zPortalZnsConsentResult,
   zPortalZnsConsentRevokeInput,
@@ -685,6 +765,14 @@ import {
   zProjectClientDeliveryBriefResult,
 } from './projects-client-delivery-brief.ts';
 import {
+  PROJECT_IMPORT_TARGET_ISSUE,
+  validProjectImportTarget,
+  zProjectImportFields,
+  zProjectImportResult,
+  zProjectImportSeatsInput,
+  zProjectImportSeatsResult,
+} from './projects-import.ts';
+import {
   zRoadmapAdminItem,
   zRoadmapAnnouncement,
   zRoadmapAnnouncementCreateInput,
@@ -870,6 +958,7 @@ import {
   zEmailCampaignDecideCall,
   zEmailCampaignDetail,
   zEmailCampaignGetInput,
+  zEmailCampaignLinkBreakdown,
   zEmailCampaignList,
   zEmailCampaignListInput,
   zEmailCampaignPickWinnerCall,
@@ -914,6 +1003,12 @@ import {
   zEmailStarterTemplateListInput,
   zEmailSubscriptionChangeCall,
   zEmailSubscriptionSummary,
+  zEmailSuppressionAddCall,
+  zEmailSuppressionAddResult,
+  zEmailSuppressionListInput,
+  zEmailSuppressionListResult,
+  zEmailSuppressionRemoveCall,
+  zEmailSuppressionRemoveResult,
   zEmailTemplateCreateCall,
   zEmailTemplateDetail,
   zEmailTemplateGetInput,
@@ -938,6 +1033,8 @@ import {
   zEmailSequenceCreateCall,
   zEmailSequenceDecideCall,
   zEmailSequenceDetail,
+  zEmailSequenceEnrollCall,
+  zEmailSequenceEnrollResult,
   zEmailSequenceEnrollmentView,
   zEmailSequenceGetInput,
   zEmailSequenceList,
@@ -1022,6 +1119,10 @@ export const emailContract = {
   campaigns: oc.input(zEmailCampaignListInput).output(zEmailCampaignList),
   campaign: oc.input(zEmailCampaignGetInput).output(zEmailCampaignDetail),
   campaignAnalytics: oc.input(zEmailCampaignGetInput).output(zEmailCampaignAnalytics),
+  campaignLinkAnalytics: oc.input(zEmailCampaignGetInput).output(zEmailCampaignLinkBreakdown),
+  suppressions: oc.input(zEmailSuppressionListInput).output(zEmailSuppressionListResult),
+  addSuppression: oc.input(zEmailSuppressionAddCall).output(zEmailSuppressionAddResult),
+  removeSuppression: oc.input(zEmailSuppressionRemoveCall).output(zEmailSuppressionRemoveResult),
   createCampaign: oc.input(zEmailCampaignCreateCall).output(zEmailCampaign),
   updateCampaign: oc.input(zEmailCampaignUpdateCall).output(zEmailCampaign),
   cloneCampaign: oc.input(zEmailCampaignCloneCall).output(zEmailCampaign),
@@ -1049,6 +1150,7 @@ export const emailContract = {
   decideSequence: oc.input(zEmailSequenceDecideCall).output(zEmailSequenceDetail),
   pauseSequence: oc.input(zEmailSequenceRefCall).output(zEmailSequenceDetail),
   resumeSequence: oc.input(zEmailSequenceRefCall).output(zEmailSequenceDetail),
+  enrollSequence: oc.input(zEmailSequenceEnrollCall).output(zEmailSequenceEnrollResult),
   stopSequenceEnrollment: oc.input(zEmailSequenceStopEnrollmentCall).output(zEmailSequenceEnrollmentView),
   draftSequenceWithAi: oc.input(zEmailSequenceAiDraftCall).output(zEmailSequenceAiDraftResult),
   sequenceFunnel: oc.input(zEmailSequenceFunnelInput).output(zEmailSequenceFunnel),
@@ -1214,6 +1316,14 @@ export const projectsContract = {
         .refine(validTemplateCreateFromSource, TEMPLATE_CREATE_FROM_SOURCE_ISSUE),
     )
     .output(zProjectCreateFromTemplateResult),
+  importSeats: oc.input(zProjectImportSeatsInput).output(zProjectImportSeatsResult),
+  importProject: oc
+    .input(
+      zProjectImportFields
+        .extend({ idempotencyKey: zId })
+        .refine(validProjectImportTarget, PROJECT_IMPORT_TARGET_ISSUE),
+    )
+    .output(zProjectImportResult),
   byCrmSource: oc.input(zProjectByCrmSourceInput).output(zProjectByCrmSourceResult),
   byParty: oc.input(zProjectByPartyInput).output(zProjectByPartyResult),
   clientDeliveryBrief: oc
@@ -2035,6 +2145,9 @@ export const projectsContract = {
       dismiss: oc
         .input(zPortalNotificationDismissInput.extend({ idempotencyKey: zId }))
         .output(zPortalNotificationDismissResult),
+      vyDraft: oc
+        .input(zPortalNotificationVyDraftInput)
+        .output(zPortalNotificationVyDraftResult),
     },
   },
   intakeForms: {
@@ -2166,6 +2279,122 @@ export const projectsContract = {
     auditSubmission: oc
       .input(zProjectWorkOrderAuditSubmissionInput)
       .output(zProjectWorkOrderAuditSubmissionResult),
+  },
+  cashAdvances: {
+    list: oc.input(zProjectCashAdvanceListInput).output(zProjectCashAdvanceListResult),
+    get: oc.input(zProjectCashAdvanceGetInput).output(zProjectCashAdvanceGetResult),
+    liveFinanceStatus: oc
+      .input(zProjectCashAdvanceLiveFinanceStatusInput)
+      .output(zProjectCashAdvanceLiveFinanceStatusResult),
+    create: oc
+      .input(zProjectCashAdvanceCreateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectCashAdvanceMutateResult),
+    update: oc
+      .input(zProjectCashAdvanceUpdateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectCashAdvanceMutateResult),
+    cancel: oc
+      .input(zProjectCashAdvanceCancelInput.extend({ idempotencyKey: zId }))
+      .output(zProjectCashAdvanceMutateResult),
+    settleExpense: oc
+      .input(zProjectCashAdvanceSettleExpenseInput.extend({ idempotencyKey: zId }))
+      .output(zProjectCashAdvanceSettleExpenseResult),
+    recordCashReturn: oc
+      .input(zProjectCashAdvanceRecordCashReturnInput.extend({ idempotencyKey: zId }))
+      .output(zProjectCashAdvanceRecordCashReturnResult),
+    proposeFinanceAdvance: oc
+      .input(zProjectCashAdvanceProposeFinanceAdvanceInput.extend({ idempotencyKey: zId }))
+      .output(zProjectCashAdvanceProposeFinanceAdvanceResult),
+    linkFinanceAdvance: oc
+      .input(zProjectCashAdvanceLinkFinanceAdvanceInput.extend({ idempotencyKey: zId }))
+      .output(zProjectCashAdvanceLinkFinanceAdvanceResult),
+    proposeFinanceSettlement: oc
+      .input(zProjectCashAdvanceProposeFinanceSettlementInput.extend({ idempotencyKey: zId }))
+      .output(zProjectCashAdvanceProposeFinanceSettlementResult),
+    resetFinanceLink: oc
+      .input(zProjectCashAdvanceResetFinanceLinkInput.extend({ idempotencyKey: zId }))
+      .output(zProjectCashAdvanceResetFinanceLinkResult),
+  },
+  materials: {
+    list: oc.input(zProjectMaterialListInput).output(zProjectMaterialListResult),
+    get: oc.input(zProjectMaterialGetInput).output(zProjectMaterialGetResult),
+    financeCatalog: oc
+      .input(zProjectMaterialFinanceCatalogInput)
+      .output(zProjectMaterialFinanceCatalogResult),
+    issue: oc
+      .input(zProjectMaterialIssueInput.extend({ idempotencyKey: zId }))
+      .output(zProjectMaterialIssueMutateResult),
+    linkFinanceMove: oc
+      .input(zProjectMaterialLinkFinanceMoveInput.extend({ idempotencyKey: zId }))
+      .output(zProjectMaterialIssueMutateResult),
+    updateManual: oc
+      .input(zProjectMaterialUpdateManualInput.extend({ idempotencyKey: zId }))
+      .output(zProjectMaterialIssueMutateResult),
+    returnMaterial: oc
+      .input(zProjectMaterialReturnInput.extend({ idempotencyKey: zId }))
+      .output(zProjectMaterialReturnResult),
+    syncFinanceCosts: oc
+      .input(
+        zProjectMaterialSyncFinanceCostsFields
+          .extend({ idempotencyKey: zId })
+          .refine(
+            validProjectMaterialSyncFinanceCostsInput,
+            PROJECT_MATERIAL_SYNC_MUTUALLY_EXCLUSIVE_ISSUE,
+          ),
+      )
+      .output(zProjectMaterialSyncFinanceCostsResult),
+  },
+  budgetLines: {
+    list: oc.input(zProjectBudgetLineListInput).output(zProjectBudgetLineListResult),
+    varianceSummary: oc
+      .input(zProjectBudgetLineVarianceSummaryInput)
+      .output(zProjectBudgetLineVarianceSummaryResult),
+    create: oc
+      .input(
+        zProjectBudgetLineCreateFields
+          .extend({ idempotencyKey: zId })
+          .refine(validProjectBudgetLineCreateAmount, PROJECT_BUDGET_LINE_CREATE_AMOUNT_ISSUE),
+      )
+      .output(zProjectBudgetLineMutateResult),
+    update: oc
+      .input(
+        zProjectBudgetLineUpdateFields
+          .extend({ idempotencyKey: zId })
+          .refine(validProjectBudgetLineUpdateInput, PROJECT_BUDGET_LINE_UPDATE_ISSUE),
+      )
+      .output(zProjectBudgetLineMutateResult),
+    delete: oc
+      .input(zProjectBudgetLineDeleteInput.extend({ idempotencyKey: zId }))
+      .output(zProjectBudgetLineDeleteResult),
+    bulkUpsert: oc
+      .input(zProjectBudgetLineBulkUpsertInput.extend({ idempotencyKey: zId }))
+      .output(zProjectBudgetLineBulkUpsertResult),
+    reorder: oc
+      .input(zProjectBudgetLineReorderInput.extend({ idempotencyKey: zId }))
+      .output(zProjectBudgetLineReorderResult),
+    batchAssign: oc
+      .input(zProjectBudgetLineBatchAssignInput.extend({ idempotencyKey: zId }))
+      .output(zProjectBudgetLineBatchAssignResult),
+  },
+  costControl: {
+    summary: oc
+      .input(zProjectCostControlAuditInput)
+      .output(zProjectCostControlSummaryResult),
+    vyAudit: oc
+      .input(zProjectCostControlAuditInput)
+      .output(zProjectCostControlAuditResult),
+  },
+  importAssist: {
+    vySuggest: oc
+      .input(zProjectImportAssistInput)
+      .output(zProjectImportAssistResult),
+  },
+  voiceCapture: {
+    context: oc
+      .input(zProjectVoiceCaptureContextInput)
+      .output(zProjectVoiceCaptureContextResult),
+    structure: oc
+      .input(zProjectVoiceCaptureInput)
+      .output(zProjectVoiceCaptureResult),
   },
 };
 

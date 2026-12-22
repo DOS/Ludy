@@ -21,10 +21,12 @@ import { privateText, revealPrivateText } from '../private-text.ts';
 import { nameGuard } from '../added-names.ts';
 import { dayWordsGrounded, numberWordsGrounded } from './meeting-grounding.ts';
 import { inventsLink, trimMarks } from './link-guard.ts';
+import { quotedPhrases, squashSpaces, withoutQuotedPhrases } from './quoted-phrases.ts';
 import { numbersIn } from './meeting-summary.ts';
 import { contactsIn } from './meeting-translation.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
+import { safeNormalize } from '../mark-run-cap.ts';
 
 export const ASK_LIMITS = {
   // The most of one line the model is given (a line is a sentence or two; a longer one is cut in the prompt only, the checks read the whole line).
@@ -102,45 +104,8 @@ export class AskError extends Error {
 // The checks
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
 
-// Case, width and spacing never decide whether a quoted phrase is in a line: NFKC, lower case, one space between words. Linear (a split on whitespace, no backtracking pattern).
-export const squashSpaces = (text: string): string => text.normalize('NFKC').toLowerCase().split(/\s+/u).filter((w) => w !== '').join(' ');
-
-// Curly double and single quotes, guillemets (double and single), and the corner brackets of Japanese, Chinese and Korean text (full and half width); a straight double quote and its fullwidth form
-// open and close too. A straight single quote is an apostrophe and quotes nothing. A model that writes a quotation in any of these must still show it in the cited text (#5838).
-const OPENING = new Set(['“', '«', '„', '‘', '‹', '「', '『', '｢']);
-const CLOSING = new Set(['”', '»', '’', '›', '」', '』', '｣']);
-const TOGGLING = new Set(['"', '＂']);
-const PUNCT_EDGE = new Set(['.', ',', ';', ':', '!', '?', '…', '-', ' ']);
-
-function trimPunctuation(phrase: string): string {
-  const chars = [...phrase];
-  let from = 0;
-  let to = chars.length;
-  while (from < to && PUNCT_EDGE.has(chars[from] as string)) from += 1;
-  while (to > from && PUNCT_EDGE.has(chars[to - 1] as string)) to -= 1;
-  return chars.slice(from, to).join('');
-}
-
-/**
- * The phrases a sentence puts between quotation marks (curly double or single quotes, guillemets or straight double quotes), each trimmed of edge punctuation. A mark that is never closed quotes
- * nothing; a phrase over `quoteChars` is returned whole, so the length check fails it (it cannot be a quote of one line). One linear pass.
- */
-export function quotedPhrases(text: string): string[] {
-  const out: string[] = [];
-  let open = -1;
-  const chars = [...text];
-  for (let i = 0; i < chars.length; i += 1) {
-    const c = chars[i] as string;
-    if (open < 0) {
-      if (OPENING.has(c) || TOGGLING.has(c)) open = i;
-    } else if (CLOSING.has(c) || TOGGLING.has(c)) {
-      const phrase = trimPunctuation(chars.slice(open + 1, i).join(''));
-      if (phrase !== '') out.push(phrase);
-      open = -1;
-    }
-  }
-  return out;
-}
+// The quoted-phrase helpers live in quoted-phrases.ts (a leaf module, #9406); the old names stay exported from here.
+export { quotedPhrases, squashSpaces, withoutQuotedPhrases };
 
 // A contact the scan found that is a way to reach a person (an address or a phone number), not a link.
 const isPerson = isTrustedPersonContact;
@@ -175,7 +140,7 @@ function trimToWord(token: string): string {
   return chars.slice(from, to).join('');
 }
 export function hasBareLink(text: string): boolean {
-  for (const raw of text.normalize('NFKC').split(/\s+/u)) {
+  for (const raw of safeNormalize(text, 'NFKC').split(/\s+/u)) {
     const token = trimToWord(raw).toLowerCase();
     if (token === '') continue;
     const host = token.split('/')[0] as string;
@@ -206,7 +171,7 @@ export const sameFigure = (a: Figure, b: Figure): boolean => a.digits === b.digi
  */
 export function checkSentenceBase(entry: unknown, lines: readonly AskLine[], context: readonly string[] = []): CheckedSentence | null {
   if (!isRecord(entry) || typeof entry.text !== 'string' || !Array.isArray(entry.cites)) return null;
-  const text = entry.text.normalize('NFC').split(/\s+/u).filter((w) => w !== '').join(' ');
+  const text = safeNormalize(entry.text, 'NFC').split(/\s+/u).filter((w) => w !== '').join(' ');
   if (text === '' || text.length > ASK_LIMITS.sentenceChars) return null;
   if (hasStealthControls(entry.text) || hasPromptMarkupLeak(text) || hasAutonomousActionDirective(text)) return null;
   const cites: number[] = [];

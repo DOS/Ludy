@@ -10,6 +10,8 @@ import { ORDER_SOURCE_KIND, zStockAssign, zStockUnassignedInput, type StockUnass
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { chartAccounts } from './accounts.ts';
+import { booksOn, regimeOf } from './books.ts';
+import { accountFor, isInternationalRegime } from './domain/account-map.ts';
 import { money } from '@ludy/l10n-vn';
 import { STOCK_GOODS_ACCOUNT, STOCK_SALE_DEFAULT_ACCOUNT, moveQuantity, movableQuantity, normalizeAlias, oppositeQuantity, sameUnit } from './domain/stock.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -38,8 +40,26 @@ export interface PostedLine {
 }
 
 // The accounts among `codes` that are goods on this side: the goods account itself or a sub-account of it in the entity's chart.
-async function goodsAccounts(ctx: CommandContext, direction: Direction, codes: readonly string[]): Promise<Set<string>> {
-  const chart = await chartAccounts(ctx, [...new Set(codes)]);
+async function goodsAccounts(
+  ctx: CommandContext,
+  direction: Direction,
+  codes: readonly string[],
+  books?: { legalEntityId: string; date: string },
+): Promise<Set<string>> {
+  if (books) {
+    const regime = regimeOf(await booksOn(ctx, books.legalEntityId, books.date));
+    if (isInternationalRegime(regime)) {
+      if (direction === 'sale') return new Set();
+      const allowed = new Set([
+        accountFor(regime, 'inventory_merchandise'),
+        accountFor(regime, 'inventory_raw_materials'),
+        accountFor(regime, 'inventory_wip'),
+        accountFor(regime, 'inventory_finished_goods'),
+      ]);
+      return new Set(codes.filter((c) => allowed.has(c)));
+    }
+  }
+  const chart = await chartAccounts(ctx, [...new Set(codes)], books);
   return new Set([...chart.values()].filter((account) => account.rootCode === STOCK_GOODS_ACCOUNT[direction]).map((account) => account.code));
 }
 
@@ -95,9 +115,15 @@ export async function postDocumentStock(
     return quantity === null || !money(line.amount).greaterThan(0) ? [] : [{ line, quantity }];
   });
   if (withQuantity.length === 0) return { moved: 0, unassigned: 0 };
-  const goods = await goodsAccounts(ctx, document.direction, withQuantity.map(({ line }) => line.account));
-  // A sale line still on the default 511 moves stock when its text names an item, so the defaults work with no setup; it is never counted as unassigned.
-  const onDefaultSale = (line: PostedLine) => document.direction === 'sale' && line.account === STOCK_SALE_DEFAULT_ACCOUNT;
+  const goods = await goodsAccounts(ctx, document.direction, withQuantity.map(({ line }) => line.account), {
+    legalEntityId: document.legalEntityId,
+    date: document.date,
+  });
+  const regime = regimeOf(await booksOn(ctx, document.legalEntityId, document.date));
+  const intlDefaultSaleAccount = isInternationalRegime(regime) ? accountFor(regime, 'operating_revenue') : null;
+  // A sale line still on the default revenue account (511 in VN, 4000 in international regimes) moves stock when its text names an item, so the defaults work with no setup; it is never counted as unassigned.
+  const onDefaultSale = (line: PostedLine) =>
+    document.direction === 'sale' && (line.account === STOCK_SALE_DEFAULT_ACCOUNT || (intlDefaultSaleAccount !== null && line.account === intlDefaultSaleAccount));
   const candidates = withQuantity.filter(({ line }) => goods.has(line.account) || onDefaultSale(line));
   if (candidates.length === 0) return { moved: 0, unassigned: 0 };
   const keys = [...new Set(candidates.map(({ line }) => normalizeAlias(line.description)).filter((key) => key !== ''))];
@@ -200,7 +226,23 @@ export const stockUnassigned = defineQuery({
       .where(
         sql<boolean>`CASE WHEN d.direction = 'sale'
           THEN (l.credit_account = ${STOCK_GOODS_ACCOUNT.sale} OR l.credit_account IN (SELECT o.code FROM ludy_finance.org_account AS o WHERE o.org_id = l.org_id AND o.root_code = ${STOCK_GOODS_ACCOUNT.sale}))
-          ELSE (l.debit_account = ${STOCK_GOODS_ACCOUNT.purchase} OR l.debit_account IN (SELECT o.code FROM ludy_finance.org_account AS o WHERE o.org_id = l.org_id AND o.root_code = ${STOCK_GOODS_ACCOUNT.purchase}))
+          ELSE (
+            l.debit_account = ${STOCK_GOODS_ACCOUNT.purchase}
+            OR l.debit_account IN (SELECT o.code FROM ludy_finance.org_account AS o WHERE o.org_id = l.org_id AND o.root_code = ${STOCK_GOODS_ACCOUNT.purchase})
+            OR (
+              EXISTS (
+                SELECT 1 FROM ludy_finance.legal_entity_books AS b
+                 WHERE b.org_id = l.org_id
+                   AND b.legal_entity_id = d.legal_entity_id
+                   AND b.effective_from <= d.invoice_date
+                   AND b.regime IN ('us_gaap', 'uk_gaap', 'ifrs_sme')
+              )
+              AND (
+                l.debit_account IN ('1200', '1210', '1220', '1230')
+                OR l.debit_account IN (SELECT o.code FROM ludy_finance.org_account AS o WHERE o.org_id = l.org_id AND o.root_code IN ('1200', '1210', '1220', '1230'))
+              )
+            )
+          )
         END`,
       );
     if (legalEntityId) query = query.where('d.legal_entity_id', '=', legalEntityId);
@@ -259,8 +301,16 @@ export const stockAssign = defineCommand({
       .executeTakeFirst();
     if (made) throw new DomainError('STOCK_LINE_ASSIGNED', 409, 'Dòng này đã được gán cho một mặt hàng');
     const account = line.direction === 'sale' ? line.credit_account : line.debit_account;
-    const goods = account === null ? new Set<string>() : await goodsAccounts(ctx, line.direction, [account]);
-    const onDefaultSale = line.direction === 'sale' && account === STOCK_SALE_DEFAULT_ACCOUNT;
+    const invoiceDate = isoDate(line.invoice_date);
+    const goods =
+      account === null
+        ? new Set<string>()
+        : await goodsAccounts(ctx, line.direction, [account], { legalEntityId: line.legal_entity_id, date: invoiceDate });
+    const lineRegime = regimeOf(await booksOn(ctx, line.legal_entity_id, invoiceDate));
+    const intlDefaultSaleAccount = isInternationalRegime(lineRegime) ? accountFor(lineRegime, 'operating_revenue') : null;
+    const onDefaultSale =
+      line.direction === 'sale' &&
+      (account === STOCK_SALE_DEFAULT_ACCOUNT || (intlDefaultSaleAccount !== null && account === intlDefaultSaleAccount));
     if (account === null || !(goods.has(account) || onDefaultSale) || line.correction_kind === 'adjustment' || !money(line.amount).greaterThan(0)) {
       throw new DomainError('STOCK_LINE_NOT_GOODS', 422, 'Chỉ dòng hàng hóa mới gán được vào kho');
     }

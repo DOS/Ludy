@@ -237,8 +237,8 @@ export const bankBalanceCheck = defineQuery({
   input: zBankBalanceCheckInput,
   access: ALL,
   handler: async (ctx, input): Promise<BankBalanceCheck> => {
-    if (input.bankAccount !== undefined) await bankAccount(ctx, input.bankAccount, false);
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    if (input.bankAccount !== undefined) await bankAccount(ctx, input.bankAccount, false, { legalEntityId });
     const accounts = await bankBalanceChecks(ctx, legalEntityId, input.month, {
       ...(input.bankAccount !== undefined ? { bankAccount: input.bankAccount } : {}),
       diagnose: true,

@@ -14,16 +14,20 @@ const source = readFileSync(
 describe('SpeakerRenameModal hardening (#10453)', () => {
   it('fails closed on user binding and never uses the fail-open check', () => {
     expect(source).not.toContain('bound === null || bound === userId');
-    expect(source).toContain('userId !== null && bound !== null && bound === userId');
-    expect(source.match(/isBoundTo\(bound, userId\)/g)?.length).toBe(2);
+    expect(source).toContain('userId.trim().length > 0');
+    expect(source).toContain('bound.trim().length > 0');
+    expect(source).toContain('bound === userId');
+    expect(source.match(/isBoundTo\(bound, userId\)/g)?.length).toBeGreaterThanOrEqual(2);
   });
 
-  it('tracks the meetings epoch in session.subscribe and only closes while visible', () => {
+  it('tracks the meetings epoch in session.subscribe, purges caches even when closed, and only closes while visible', () => {
     const start = source.indexOf('session.subscribe(');
     expect(start).toBeGreaterThan(-1);
-    const block = source.slice(start - 200, start + 700);
-    expect(block).toContain('if (!visible) return undefined;');
-    expect(block).toContain('meetingsCache.epoch() === subscribedEpoch');
+    const block = source.slice(start - 200, start + 900);
+    expect(block).not.toContain('if (!visible) return undefined;');
+    expect(block).toContain('nextEpoch === subscribedEpoch');
+    expect(block).toContain('purgeSpeakerQueries');
+    expect(block).toContain('if (visibleRef.current)');
   });
 
   it('fences every onKernelError callback and never reports directly', () => {

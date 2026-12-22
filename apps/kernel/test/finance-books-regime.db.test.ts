@@ -159,7 +159,7 @@ suite('finance books regime per legal entity (#1403)', () => {
       charts: (await c.query<{ regime: string }>('SELECT regime FROM ludy_finance.chart ORDER BY regime')).rows.map((r) => r.regime),
       accounts: (await c.query<{ n: string }>(`SELECT count(*) AS n FROM ludy_finance.chart_account WHERE regime = 'tt99'`)).rows[0]?.n,
     }));
-    expect(read).toEqual({ charts: ['tt133', 'tt99'], accounts: '184' });
+    expect(read).toEqual({ charts: ['ifrs_sme', 'tt133', 'tt99', 'uk_gaap', 'us_gaap'], accounts: '184' });
     expect(
       await refusal(asApp(owner, (c) => c.query(`INSERT INTO ludy_finance.chart_account (regime, version, code, name) VALUES ('tt99', '2026.1', '999', 'x')`))),
     ).toMatchObject({ code: '42501', message: expect.stringMatching(PRIVILEGE_DENIED) });

@@ -426,6 +426,10 @@ describe('Action Feed filtering, formatting, and safe in-app routing', () => {
       'petty-cash-cap-warning',
       'commission-pending-approval',
       'commission-clawback-review',
+      'payroll-budget-overrun',
+      'hiring-budget-alert',
+      'global-payroll-draft-open',
+      'global-payroll-missing-payout-details',
     ];
     for (const id of allItemIds) {
       expect(tVi(actionFeedItemTitleKey(id)).trim()).not.toBe('');
@@ -461,6 +465,10 @@ describe('Action Feed filtering, formatting, and safe in-app routing', () => {
       'pettyCashCapWarning',
       'commissionPendingApproval',
       'commissionClawbackReview',
+      'payrollBudgetOverrun',
+      'hiringBudgetAlert',
+      'globalPayrollDraftOpen',
+      'globalPayrollMissingPayoutDetails',
     ];
     for (const key of allBriefKeys) {
       const bullet: HrActionFeedBriefBullet = {

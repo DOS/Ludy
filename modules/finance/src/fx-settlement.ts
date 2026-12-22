@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Foreign-currency invoice settlement queries and validation for cash/bank vouchers (#963).
 import { sql } from 'kysely';
-import { isInflow, type OpenForeignInvoice, type VoucherFxSettlement, type VoucherFxSettlementRequest, type VoucherType } from '@ludy/kernel-contract';
+import { isInflow, isInternationalRegime, type AccountingRegime, type OpenForeignInvoice, type VoucherFxSettlement, type VoucherFxSettlementRequest, type VoucherType } from '@ludy/kernel-contract';
 import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
 import { money, type DecimalValue } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { orgBookCurrency } from './book-currency.ts';
+import { booksOn, regimeOf } from './books.ts';
+import { accountFor } from './domain/account-map.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { FxSettlementError, computeFxSettlement } from './domain/foreign-currency.ts';
 import { canonical } from './domain/money.ts';
+import { databaseToday } from './period-lock.ts';
 import { latestRevision } from './source-entry.ts';
 
 export const lockFxDocument = (ctx: QueryContext, documentId: string) =>
@@ -139,17 +142,25 @@ export async function loadOpenForeignInvoices(
     beforeDate?: string | undefined;
     limit?: number | undefined;
     bookCurrency?: string | undefined;
+    regime?: AccountingRegime | undefined;
   },
 ): Promise<Array<OpenForeignInvoice & { partyGroupId: string }>> {
   const { legalEntityId, direction, partyIds, documentIds, invoiceNumbers, search, beforeDate, limit = 100 } = options;
   if (partyIds && partyIds.length === 0 && !documentIds?.length && !invoiceNumbers?.length) return [];
   const bookCurrency = options.bookCurrency ?? (await orgBookCurrency(ctx));
+  const regime =
+    options.regime ??
+    regimeOf(await booksOn(ctx, legalEntityId, beforeDate ?? (await databaseToday(ctx.trx))));
 
   const normalizedNumber = sql`CASE WHEN pg_catalog.regexp_replace(d.invoice_number, '[[:space:]]+', '', 'g') ~ '^[0-9]+$' THEN pg_catalog.regexp_replace(pg_catalog.regexp_replace(d.invoice_number, '[[:space:]]+', '', 'g'), '^0+(?=[0-9])', '') ELSE pg_catalog.upper(pg_catalog.regexp_replace(d.invoice_number, '[[:space:]]+', '', 'g')) END`;
   const partyMatch = sql<boolean>`coalesce(p.duplicate_of, p.id) IN (SELECT coalesce(x.duplicate_of, x.id) FROM ludy_kernel.party x WHERE x.org_id = ${ctx.orgId}::uuid AND x.id = ANY(${sql.val([...(partyIds ?? [])])}::uuid[]))`;
   const expectedVoucherTypes = direction === 'sale' ? ['cash_receipt', 'bank_credit'] : ['cash_payment', 'bank_debit'];
   const searchPattern = search?.trim() ? `%${search.trim().replace(/[!%_]/g, '!$&')}%` : null;
-  const accountPrefix = direction === 'sale' ? '131' : '331';
+  const accountPrefix = isInternationalRegime(regime)
+    ? accountFor(regime, direction === 'sale' ? 'accounts_receivable' : 'accounts_payable')
+    : direction === 'sale'
+      ? '131'
+      : '331';
   const docIdLowerList = documentIds?.length ? [...new Set(documentIds.map((id) => id.toLowerCase()))] : null;
   const sideBalance =
     direction === 'sale' ? sql`coalesce(pg_catalog.sum(l.debit - l.credit), 0)` : sql`coalesce(pg_catalog.sum(l.credit - l.debit), 0)`;
@@ -347,6 +358,7 @@ async function assertFxTimelineAndLedgerBalance(
     direction: 'purchase' | 'sale';
     partyGroupId: string;
     voucherDate: string;
+    accountPrefix: string;
     batches: ReadonlyArray<{ documentId: string; foreignTotal: string; bookTotal: string; batchForeign: DecimalValue; batchBook: DecimalValue }>;
   },
 ): Promise<void> {
@@ -416,7 +428,7 @@ async function assertFxTimelineAndLedgerBalance(
     ) AS posted`.execute(ctx.trx);
   if (!postedRows[0]?.posted) return;
 
-  const accountPrefix = params.direction === 'sale' ? '131' : '331';
+  const accountPrefix = params.accountPrefix;
   const sideBalance =
     params.direction === 'sale' ? sql`coalesce(pg_catalog.sum(l.debit - l.credit), 0)` : sql`coalesce(pg_catalog.sum(l.credit - l.debit), 0)`;
   const { rows: balRows } = await sql<{ current_bal: string; asof_bal: string }>`
@@ -466,11 +478,16 @@ export async function resolveFxSettlements(
   const requests = params.lines.map((l) => l.fxSettlement);
   if (requests.every((r) => r === undefined)) return params.lines.map(() => undefined);
   const bookCurrency = await orgBookCurrency(ctx);
+  const regime = regimeOf(await booksOn(ctx, params.legalEntityId, params.date));
   const direction = isInflow(params.type) ? 'sale' : 'purchase';
   const docIds = [...new Set(requests.flatMap((r) => (r ? [r.documentId.toLowerCase()] : [])))].sort();
-  const docs = await loadOpenForeignInvoices(ctx, { legalEntityId: params.legalEntityId, direction, documentIds: docIds, limit: docIds.length + 1, bookCurrency });
+  const docs = await loadOpenForeignInvoices(ctx, { legalEntityId: params.legalEntityId, direction, documentIds: docIds, limit: docIds.length + 1, bookCurrency, regime });
   const byId = new Map(docs.map((d) => [d.documentId.toLowerCase(), d]));
-  const accountPrefix = direction === 'sale' ? '131' : '331';
+  const accountPrefix = isInternationalRegime(regime)
+    ? accountFor(regime, direction === 'sale' ? 'accounts_receivable' : 'accounts_payable')
+    : direction === 'sale'
+      ? '131'
+      : '331';
   const { rows: postedEntries } = await sql<{ source_id: string; entry_date: string; account_code: string | null }>`
     SELECT je.source_id::text AS source_id,
            je.entry_date::text AS entry_date,
@@ -537,6 +554,7 @@ export async function resolveFxSettlements(
         foreignAmount: req.foreignAmount,
         settlementRate: req.exchangeRate,
         bookCurrency,
+        regime,
       });
     } catch (error) {
       if (error instanceof FxSettlementError) throwFxError(error);
@@ -558,6 +576,7 @@ export async function resolveFxSettlements(
       direction,
       partyGroupId: params.partyGroupId,
       voucherDate: params.date,
+      accountPrefix,
       batches: [...inVoucherForeign.entries()].map(([id, batchForeign]) => {
         const doc = byId.get(id)!;
         return {

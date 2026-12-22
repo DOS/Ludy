@@ -321,7 +321,7 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     // 36 (#9795, graduated from step 0 #9801): the proposal-only twin that sends one fixed approved WhatsApp Business outbound template notice within the monthly VND cap and proven PDPL consent (`crm.whatsapp.template_send_approved`).
     // 37 (#9834, graduated from step 0 #9845): the proposal-only twin that suppresses an opted-out campaign reply sender (`email.reply.suppress_approved`).
     // 38 (#10763, graduated from step 0 #10767): the three Email MCP proposal-only twins that propose creating a draft drip sequence (`email.sequence.create_approved`), pausing an active sequence (`email.sequence.pause_approved`), or pausing a scheduled/sending campaign (`email.campaign.pause_approved`).
-    // 39 (#11760, step 0b): Accounting Partner Connect Slice 2 reconciliation proposal apply command (`finance.partner_reconciliation.apply`); two-step accepts 38 and 39 until Slice 2 lands, then Slice 2 pins 39 only.
+    // 39 (#11760, graduated from step 0b #11785): Accounting Partner Connect Slice 2 reconciliation proposal apply command (`finance.partner_reconciliation.apply`).
     const registeredPolicies = approvalPolicies();
     expect(registeredPolicies.some((p) => p.command === 'kernel.zalo.broadcast_send_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'kernel.conversation.request_info_approved')).toBe(true);
@@ -335,7 +335,9 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     expect(registeredPolicies.some((p) => p.command === 'email.sequence.create_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'email.sequence.pause_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'email.campaign.pause_approved')).toBe(true);
-    expect([38, 39]).toContain((approvedAudit as { policy_version?: unknown }).policy_version);
+    expect(registeredPolicies.some((p) => p.command === 'finance.partner_reconciliation.apply')).toBe(true);
+    // Accept 39 (current) and 40 (Step 0 for #11438 finance.advance_request.refund_approve).
+    expect([39, 40]).toContain((approvedAudit as { policy_version?: unknown }).policy_version);
 
     // Back on founder, the owner approves the earlier proposal again (it is in its snapshot), flagged with the version.
     await o.setPreset(asMfa(o.owner), 'founder');

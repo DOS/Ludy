@@ -3,7 +3,7 @@
 // - QuotePresetPicker: 1-click quick-insert inside QuoteEditor without leaving the draft.
 // - QuotePresetsDialog: create, edit, filter, archive, and restore presets inside CRM with zero Finance inventory setup.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   QUOTE_DESCRIPTION_MAX,
@@ -54,11 +54,13 @@ function isPositiveDecimal(raw: string): boolean {
 export function QuotePresetPicker({
   room,
   canEdit,
+  currency = 'VND',
   onInsert,
   onOpenManage,
 }: {
   room: number;
   canEdit: boolean;
+  currency?: string | undefined;
   onInsert: (preset: QuotePreset) => void;
   onOpenManage: () => void;
 }) {
@@ -124,7 +126,7 @@ export function QuotePresetPicker({
                       <option value="">{t('pickPlaceholder')}</option>
                       {items.map((item) => (
                         <option key={item.id} value={item.id}>
-                          {`${item.name} (${formatMoney(item.unitPrice, locale, 'VND')}${item.unit ? ` / ${item.unit}` : ''})`}
+                          {`${item.name} (${formatMoney(item.unitPrice, locale, currency)}${item.unit ? ` / ${item.unit}` : ''})`}
                         </option>
                       ))}
                     </NativeSelect>
@@ -188,10 +190,14 @@ export function QuotePresetsDialog({
   open,
   onOpenChange,
   canEdit,
+  currency = 'VND',
+  defaultVat = '10%',
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   canEdit: boolean;
+  currency?: string | undefined;
+  defaultVat?: string | undefined;
 }) {
   const t = useTranslations('quotes.presets');
   const { locale } = useLocaleSetting();
@@ -215,9 +221,15 @@ export function QuotePresetsDialog({
   const [description, setDescription] = useState('');
   const [unit, setUnit] = useState('');
   const [unitPrice, setUnitPrice] = useState('');
-  const [vatRate, setVatRate] = useState('10%');
+  const [vatRate, setVatRate] = useState(defaultVat);
   const [validationError, setValidationError] = useState(false);
   const [pendingArchiveIds, setPendingArchiveIds] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    if (!formOpen && !editingId) {
+      setVatRate(defaultVat);
+    }
+  }, [defaultVat, editingId, formOpen]);
 
   const resetForm = () => {
     setEditingId(null);
@@ -226,7 +238,7 @@ export function QuotePresetsDialog({
     setDescription('');
     setUnit('');
     setUnitPrice('');
-    setVatRate('10%');
+    setVatRate(defaultVat);
     setValidationError(false);
   };
 
@@ -236,7 +248,7 @@ export function QuotePresetsDialog({
     setDescription('');
     setUnit('');
     setUnitPrice('');
-    setVatRate('10%');
+    setVatRate(defaultVat);
     setValidationError(false);
     setFormOpen(true);
   };
@@ -470,8 +482,8 @@ export function QuotePresetsDialog({
                       <p className="break-words text-xs text-muted-foreground">{preset.description}</p>
                       <p className="text-xs text-subtle-foreground tabular-nums">
                         {preset.unit
-                          ? t('activeMeta', { unit: preset.unit, price: formatMoney(preset.unitPrice, locale, 'VND'), vat: preset.vatRate })
-                          : t('activeMetaNoUnit', { price: formatMoney(preset.unitPrice, locale, 'VND'), vat: preset.vatRate })}
+                          ? t('activeMeta', { unit: preset.unit, price: formatMoney(preset.unitPrice, locale, currency), vat: preset.vatRate })
+                          : t('activeMetaNoUnit', { price: formatMoney(preset.unitPrice, locale, currency), vat: preset.vatRate })}
                       </p>
                     </div>
                     {canEdit && (

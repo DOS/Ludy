@@ -114,22 +114,28 @@ export async function bootApp<TRouter>(deps: BootAppDeps<TRouter>): Promise<void
   deps.onBrandReady?.();
 
   try {
-    await localePromise;
-    let loadedRouter: TRouter | null = null;
-    const loadRouter = async (): Promise<TRouter> => {
-      if (loadedRouter === null) {
-        loadedRouter = (await deps.importRouter()).router;
+    let loadedRouterPromise: Promise<TRouter> | null = null;
+    const loadRouter = (): Promise<TRouter> => {
+      if (loadedRouterPromise === null) {
+        loadedRouterPromise = deps.importRouter().then((mod) => mod.router);
+        // Attach a no-op handler so an early chunk failure never triggers an unhandled rejection while auth settles.
+        loadedRouterPromise.catch(() => {});
       }
-      return loadedRouter;
+      return loadedRouterPromise;
     };
 
-    await deps.bootWorkspaceAuthSession({
-      prepareNavigation: async () => {
-        const router = await loadRouter();
-        return () => deps.navigateToLogin(router);
-      },
-    });
-    const router = await loadRouter();
+    // Start importing the router chunk in parallel with locale + workspace auth boot to eliminate a serial startup waterfall (#11741).
+    const routerPromise = loadRouter();
+    await Promise.all([
+      localePromise,
+      deps.bootWorkspaceAuthSession({
+        prepareNavigation: async () => {
+          const router = await loadRouter();
+          return () => deps.navigateToLogin(router);
+        },
+      }),
+    ]);
+    const router = await routerPromise;
     deps.renderRouter(router);
   } catch (error) {
     const tryReload = deps.tryChunkReload ?? (() => tryChunkReloadOnce());

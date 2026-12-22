@@ -451,12 +451,12 @@ export function TaxCalendarPage() {
               label={t('kpi.estimatedPayable')}
               value={
                 <MoneyText className="text-base sm:text-xl lg:text-2xl">
-                  {f.money(kpis.estimatedPayableVnd)}
+                  {f.money(kpis.estimatedPayableVnd, 'VND')}
                 </MoneyText>
               }
               hint={
                 hub.summary.fctOpenCount > 0
-                  ? t('kpi.estimatedPayableFctHint', { amount: f.money(hub.summary.estimatedFctOutflowVnd) })
+                  ? t('kpi.estimatedPayableFctHint', { amount: f.money(hub.summary.estimatedFctOutflowVnd, 'VND') })
                   : t('kpi.estimatedPayableHint')
               }
               className="min-w-0"
@@ -640,7 +640,7 @@ export function TaxCalendarPage() {
 
                     <TableCell data-label={t('columns.estimatedPayable')} className="text-right tabular-nums">
                       {item.estimatedAmountVnd !== null ? (
-                        <MoneyText>{f.money(item.estimatedAmountVnd)}</MoneyText>
+                        <MoneyText>{f.money(item.estimatedAmountVnd, 'VND')}</MoneyText>
                       ) : (
                         <span className="text-muted-foreground">-</span>
                       )}

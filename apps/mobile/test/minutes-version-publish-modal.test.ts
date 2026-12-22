@@ -96,6 +96,8 @@ const runtimeHarness = vi.hoisted(() => {
   };
 });
 
+const queryHarness = vi.hoisted(() => ({ qc: { removeQueries: vi.fn() } }));
+
 const actionsMock = vi.hoisted(() => ({
   loadMeetingTranslationSource: vi.fn(),
   publishMeetingMinutesVersion: vi.fn(),
@@ -178,6 +180,11 @@ vi.mock('react', async (importOriginal) => {
       }
     }) as typeof actual.useEffect,
   };
+});
+
+vi.mock('@tanstack/react-query', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@tanstack/react-query')>();
+  return { ...actual, useQueryClient: () => queryHarness.qc };
 });
 
 vi.mock('react-native', () => ({
@@ -591,7 +598,7 @@ describe('MinutesVersionPublishModal hardening (#10040)', () => {
       expect(findElementsByType(tree, stubComponents.TextInput), scenario.name).toHaveLength(0);
     }
 
-    // When visible=false, no session subscription is held
+    // The subscription is held while hidden too (#11644), and a notification then closes nothing
     activeDriver!.unmount();
     hookDriver.states = [];
     hookDriver.refs = [];
@@ -602,7 +609,14 @@ describe('MinutesVersionPublishModal hardening (#10040)', () => {
     runtimeHarness.boundUserId = USER_1;
     const closedDriver = createModalDriver();
     activeDriver = closedDriver;
-    closedDriver.render(makeProps({ visible: false }));
+    const onCloseHidden = vi.fn();
+    closedDriver.render(makeProps({ visible: false, onClose: onCloseHidden }));
+    expect(runtimeHarness.listeners.size).toBe(1);
+    runtimeHarness.sessionState = { status: 'signed-out', notice: null };
+    runtimeHarness.emitSessionChange();
+    closedDriver.flushDirty();
+    expect(onCloseHidden).not.toHaveBeenCalled();
+    closedDriver.unmount();
     expect(runtimeHarness.listeners.size).toBe(0);
   });
 

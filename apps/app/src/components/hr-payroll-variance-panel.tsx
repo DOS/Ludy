@@ -58,10 +58,11 @@ const COMPONENT_KEYS: ReadonlyArray<keyof HrPayrollVarianceComponentDeltas> = [
 function formatSignedMoney(
   formatMoney: (value: string | null | undefined, currency?: string) => string,
   amount: string,
+  currency?: string,
 ): string {
   const dec = money(amount);
-  if (dec.isZero()) return formatMoney('0', 'VND');
-  const absFormatted = formatMoney(dec.abs().toFixed(), 'VND');
+  if (dec.isZero()) return formatMoney('0', currency);
+  const absFormatted = formatMoney(dec.abs().toFixed(), currency);
   return dec.isNegative() ? `-${absFormatted}` : `+${absFormatted}`;
 }
 
@@ -88,10 +89,12 @@ function deltaColorClass(amount: string): string {
 
 export function HrPayrollVariancePanel({
   runId,
+  currency,
   dataOverride,
   errorOverride,
 }: {
   runId: string;
+  currency?: string | undefined;
   dataOverride?: HrPayrollVarianceView | undefined;
   errorOverride?: unknown;
 }) {
@@ -144,9 +147,10 @@ export function HrPayrollVariancePanel({
   const selectedBaselineId = baselineRunId !== '' ? baselineRunId : (data?.baselineRun?.id ?? '');
   const departmentOptions = data ? data.departments.filter((d) => d.departmentId !== null) : [];
 
+  const formatMoney = (value: string | null | undefined, cur?: string) => f.money(value, cur ?? currency);
   const formatMetricDelta = (deltaAmount: string, deltaPercent: string | null): string => {
     if (!data || data.baselineRun === null) return t('noBaselineShort');
-    const signedAmt = formatSignedMoney(f.money, deltaAmount);
+    const signedAmt = formatSignedMoney(formatMoney, deltaAmount);
     const signedPct = formatSignedPercent(deltaPercent);
     return signedPct !== null ? `${signedAmt} (${signedPct})` : signedAmt;
   };
@@ -293,7 +297,7 @@ export function HrPayrollVariancePanel({
         <StatCard
           density="compact"
           label={t('kpi.net')}
-          value={<MoneyText>{f.money(data.totals.net.current, 'VND')}</MoneyText>}
+          value={<MoneyText>{f.money(data.totals.net.current, currency)}</MoneyText>}
           delta={formatMetricDelta(data.totals.net.deltaAmount, data.totals.net.deltaPercent)}
           deltaTone={data.baselineRun ? deltaToneOf(data.totals.net.deltaAmount) : 'neutral'}
           data-testid="hr-variance-kpi-net"
@@ -301,7 +305,7 @@ export function HrPayrollVariancePanel({
         <StatCard
           density="compact"
           label={t('kpi.gross')}
-          value={<MoneyText>{f.money(data.totals.gross.current, 'VND')}</MoneyText>}
+          value={<MoneyText>{f.money(data.totals.gross.current, currency)}</MoneyText>}
           delta={formatMetricDelta(data.totals.gross.deltaAmount, data.totals.gross.deltaPercent)}
           deltaTone={data.baselineRun ? deltaToneOf(data.totals.gross.deltaAmount) : 'neutral'}
           data-testid="hr-variance-kpi-gross"
@@ -309,7 +313,7 @@ export function HrPayrollVariancePanel({
         <StatCard
           density="compact"
           label={t('kpi.employerCost')}
-          value={<MoneyText>{f.money(data.totals.employerCost.current, 'VND')}</MoneyText>}
+          value={<MoneyText>{f.money(data.totals.employerCost.current, currency)}</MoneyText>}
           delta={formatMetricDelta(data.totals.employerCost.deltaAmount, data.totals.employerCost.deltaPercent)}
           deltaTone={data.baselineRun ? deltaToneOf(data.totals.employerCost.deltaAmount) : 'neutral'}
           data-testid="hr-variance-kpi-employer-cost"
@@ -433,22 +437,22 @@ export function HrPayrollVariancePanel({
                         </div>
                       </TableCell>
                       <TableCell className={NUM}>
-                        <MoneyText>{f.money(row.baselineNet, 'VND')}</MoneyText>
+                        <MoneyText>{f.money(row.baselineNet, currency)}</MoneyText>
                       </TableCell>
                       <TableCell className={NUM}>
-                        <MoneyText>{f.money(row.currentNet, 'VND')}</MoneyText>
+                        <MoneyText>{f.money(row.currentNet, currency)}</MoneyText>
                       </TableCell>
                       <TableCell className={`${NUM} font-medium ${deltaColorClass(row.deltaNet)}`}>
                         <div>
-                          <MoneyText>{formatSignedMoney(f.money, row.deltaNet)}</MoneyText>
+                          <MoneyText>{formatSignedMoney(formatMoney, row.deltaNet)}</MoneyText>
                         </div>
                         {pct !== null && <div className="text-xs">{pct}</div>}
                       </TableCell>
                       <TableCell className={NUM}>
-                        <MoneyText>{formatSignedMoney(f.money, row.deltaGross)}</MoneyText>
+                        <MoneyText>{formatSignedMoney(formatMoney, row.deltaGross)}</MoneyText>
                       </TableCell>
                       <TableCell className={NUM}>
-                        <MoneyText>{formatSignedMoney(f.money, row.deltaEmployerCost)}</MoneyText>
+                        <MoneyText>{formatSignedMoney(formatMoney, row.deltaEmployerCost)}</MoneyText>
                       </TableCell>
                       <TableCell>
                         {nonZeroComponents.length === 0 ? (
@@ -457,7 +461,7 @@ export function HrPayrollVariancePanel({
                           <div className="flex flex-wrap gap-1 text-xs">
                             {nonZeroComponents.map((key) => (
                               <Badge key={key} variant="outline" className="tabular-nums">
-                                {t(`components.${key}`)}: {formatSignedMoney(f.money, row.componentDeltas[key])}
+                                {t(`components.${key}`)}: {formatSignedMoney(formatMoney, row.componentDeltas[key])}
                               </Badge>
                             ))}
                           </div>

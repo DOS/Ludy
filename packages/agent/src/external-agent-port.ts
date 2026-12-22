@@ -259,3 +259,66 @@ export const NOOP_AGENT_PROVISIONING_PORT: AgentProvisioningPort = {
     throw new ExternalAgentNotConfiguredError();
   },
 };
+
+export const EXTERNAL_CONNECTOR_STATUSES = ['connected', 'disconnected', 'expired', 'error'] as const;
+export type ExternalConnectorStatus = (typeof EXTERNAL_CONNECTOR_STATUSES)[number];
+
+export interface ExternalConnectorView {
+  id: string;
+  slug: string;
+  name: string;
+  category: string;
+  description?: string | undefined;
+  status: ExternalConnectorStatus;
+  accountLabel?: string | null | undefined;
+  connectedAt?: string | null | undefined;
+  scopes?: readonly string[] | undefined;
+}
+
+export interface ListExternalConnectorsInput {
+  orgId: string;
+  signal?: AbortSignal | undefined;
+}
+
+export interface StartExternalConnectorOAuthInput {
+  orgId: string;
+  connectorId: string;
+  redirectUri: string;
+  signal?: AbortSignal | undefined;
+}
+
+export interface StartExternalConnectorOAuthResult {
+  authorizationUrl: string;
+  state?: string | undefined;
+}
+
+export interface DisconnectExternalConnectorInput {
+  orgId: string;
+  connectorId: string;
+  signal?: AbortSignal | undefined;
+}
+
+export interface DisconnectExternalConnectorResult {
+  connectorId: string;
+  disconnected: boolean;
+}
+
+export interface ExternalAgentConnectorsPort {
+  listConnectors(input: ListExternalConnectorsInput): Promise<ExternalConnectorView[]>;
+  startConnect(input: StartExternalConnectorOAuthInput): Promise<StartExternalConnectorOAuthResult>;
+  disconnect(input: DisconnectExternalConnectorInput): Promise<DisconnectExternalConnectorResult>;
+  close?(): Promise<void> | void;
+}
+
+export const NOOP_EXTERNAL_AGENT_CONNECTORS_PORT: ExternalAgentConnectorsPort = {
+  async listConnectors(): Promise<ExternalConnectorView[]> {
+    throw new ExternalAgentNotConfiguredError();
+  },
+  async startConnect(): Promise<StartExternalConnectorOAuthResult> {
+    throw new ExternalAgentNotConfiguredError();
+  },
+  async disconnect(): Promise<DisconnectExternalConnectorResult> {
+    throw new ExternalAgentNotConfiguredError();
+  },
+  close(): void {},
+};

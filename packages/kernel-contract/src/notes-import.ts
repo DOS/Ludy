@@ -2234,6 +2234,52 @@ export const zEnexImportResult = z.object({
 });
 export type EnexImportResult = z.infer<typeof zEnexImportResult>;
 
+// Wave 37D Slice 1 (#11750): client-unpacked Notion ZIP, Markdown, and DOCX notes importer.
+export const MARKDOWN_IMPORT_MAX_NOTES = 200;
+export const NOTE_IMPORT_SOURCE_KINDS = ['markdown', 'notion_zip', 'docx'] as const;
+export type NoteImportSourceKind = (typeof NOTE_IMPORT_SOURCE_KINDS)[number];
+export const zNoteImportSourceKind = z.enum(NOTE_IMPORT_SOURCE_KINDS);
+
+const hasNoNulByte = (value: string) => !value.includes('\u0000');
+
+export const zMarkdownImportNoteInput = z.strictObject({
+  title: z.string().trim().min(1).max(NOTE_TITLE_MAX).refine(hasNoNulByte, 'Disallowed NUL byte'),
+  body: z.string().max(NOTE_BODY_MAX).refine(hasNoNulByte, 'Disallowed NUL byte'),
+  tags: z
+    .array(z.string().trim().toLowerCase().min(1).max(NOTE_TAG_MAX).refine(hasNoNulByte, 'Disallowed NUL byte'))
+    .max(NOTE_TAGS_MAX)
+    .default([]),
+  notebookName: z.string().trim().min(1).max(NOTEBOOK_NAME_MAX).refine(hasNoNulByte, 'Disallowed NUL byte').nullable().optional(),
+  createdAt: z.iso.datetime({ offset: true }).nullable().optional(),
+  updatedAt: z.iso.datetime({ offset: true }).nullable().optional(),
+});
+export type MarkdownImportNoteInput = z.infer<typeof zMarkdownImportNoteInput>;
+
+export const zMarkdownImportCommand = z.strictObject({
+  sourceKind: zNoteImportSourceKind,
+  targetNotebookId: zId.nullable().optional(),
+  ignoreFileNotebooks: z.boolean().default(false),
+  skipDuplicates: z.boolean().default(false),
+  notes: z.array(zMarkdownImportNoteInput).min(1).max(MARKDOWN_IMPORT_MAX_NOTES),
+});
+export type MarkdownImportCommandInput = z.input<typeof zMarkdownImportCommand>;
+
+export const zMarkdownImportCall = zMarkdownImportCommand.extend({
+  idempotencyKey: zId.optional(),
+});
+export type MarkdownImportCallInput = z.input<typeof zMarkdownImportCall>;
+
+export const zMarkdownImportResult = z.object({
+  sourceKind: zNoteImportSourceKind,
+  importedNotes: z.number().int().nonnegative(),
+  createdNotebooks: z.number().int().nonnegative(),
+  reusedNotebooks: z.number().int().nonnegative(),
+  skippedDuplicates: z.number().int().nonnegative(),
+  noteIds: z.array(z.string()),
+  notebookIds: z.array(z.string()),
+});
+export type MarkdownImportResult = z.infer<typeof zMarkdownImportResult>;
+
 export const zTodoistImportCommand = z.strictObject({
   csv: z.string().min(1).max(TODOIST_CSV_MAX_BYTES),
   defaultListName: z.string().trim().min(1).max(TODO_LIST_NAME_MAX).nullable().optional(),

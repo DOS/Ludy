@@ -34,21 +34,79 @@ import { lockMeetingMedia, markAudioUsed } from './media-record.ts';
 import { dayText, vnDay } from './retention.ts';
 import { openItemsOf, previousMeetingOf } from './series.ts';
 import { isSummaryEnabled } from './summary-run.ts';
-import { ROLES, openMeeting, userOf } from './transcript.ts';
+import { ROLES, clockNow, openMeeting, stripUnsafeUnicode, userOf } from './transcript.ts';
 
 export const ADHERENCE_FEATURE = 'meetings.adherence';
+export const ADHERENCE_START_LOCK_PREFIX = 'meetings.adherence.start';
 type Trx = QueryContext['trx'];
 
-const LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
 const TRIM_WHITESPACE_CHARS = ' \t\n\r\f\v\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
 
-// One line of text as the model and the page read it: lone surrogates gone, control, format and line-break characters collapsed with white space to one space, truncated by UTF-16 code units without splitting a surrogate pair.
+function sameUuid(a: string, b: string): boolean {
+  return a.toLowerCase() === b.toLowerCase();
+}
+
+/** Canonical case-folded advisory lock key serializing concurrent `meetings.adherence.start` calls per (org, meeting). */
+export function adherenceStartLockKey(orgId: string, meetingId: string): string {
+  return `${ADHERENCE_START_LOCK_PREFIX}:${orgId.toLowerCase()}:${meetingId.toLowerCase()}`;
+}
+
+async function lockAdherenceStart(trx: Trx, orgId: string, meetingId: string): Promise<void> {
+  const key = adherenceStartLockKey(orgId, meetingId);
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`.execute(trx);
+}
+
+/** Maps a non-null `vyReason(ctx)` refusal to the adherence DomainError code and HTTP status (fail closed). */
+export function assertAdherenceVyAllowed(reason: Awaited<ReturnType<typeof vyReason>>): void {
+  if (reason === null) return;
+  if (reason === 'off') throw new DomainError('ADHERENCE_OFF', 422, 'Vy checking an agenda is not turned on here');
+  if (reason === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'You do not have permission to use Vy');
+  if (reason === 'paused' || reason === 'budget') {
+    throw new DomainError('AI_BUDGET_EXHAUSTED', 422, 'Vy is paused or out of monthly AI budget');
+  }
+  throw new DomainError('ADHERENCE_OFF', 422, 'Vy checking an agenda is not turned on here');
+}
+
+/** Parses a numeric value and clamps non-finite or negative values to 0. */
+export function nonNegativeFinite(raw: unknown): number {
+  if (typeof raw === 'string' && raw.trim() === '') return 0;
+  const n = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw) : Number.NaN;
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+/** Parses a numeric count and clamps non-finite, negative, or fractional values to a non-negative safe integer. */
+export function nonNegativeInt(raw: unknown): number {
+  const n = Math.floor(nonNegativeFinite(raw));
+  return Number.isSafeInteger(n) ? n : Number.MAX_SAFE_INTEGER;
+}
+
+/** Converts a timestamp (`Date`, ISO string, or finite epoch ms) to ISO 8601 without throwing RangeError on invalid dates. */
+export function safeIsoTimestamp(raw: unknown): string {
+  if (raw instanceof Date) {
+    const ms = raw.getTime();
+    return Number.isFinite(ms) ? raw.toISOString() : '';
+  }
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const parsed = new Date(raw);
+    const ms = parsed.getTime();
+    return Number.isFinite(ms) ? parsed.toISOString() : '';
+  }
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const parsed = new Date(raw);
+    const ms = parsed.getTime();
+    return Number.isFinite(ms) ? parsed.toISOString() : '';
+  }
+  return '';
+}
+
+// One line of text as the model and the page read it: unsafe Unicode (lone surrogates, control, BiDi, format, tag chars) stripped and normalized NFC,
+// line breaks and whitespace collapsed to one space, truncated by UTF-16 code units without splitting a surrogate pair.
 export function oneLine(value: string, max: number): string {
-  const limit = max > 0 ? Math.floor(max) : 0;
+  const limit = Number.isFinite(max) && max > 0 ? Math.floor(max) : 0;
   if (limit === 0) return '';
-  const cleaned = value
-    .replace(LONE_SURROGATE_RE, '')
-    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, ' ')
+  const cleaned = stripUnsafeUnicode(value)
+    .normalize('NFC')
+    .replace(/[\p{Zl}\p{Zp}\s]+/gu, ' ')
     .trim();
   if (cleaned.length <= limit) return cleaned;
   let end = limit;
@@ -68,7 +126,7 @@ export function collectAgendaItems(
   openItemsRaw: readonly string[],
   maxItems: number = ADHERENCE_AGENDA_MAX,
 ): { agenda: AdherenceAgendaLine[]; omitted: number } {
-  const limit = maxItems > 0 ? Math.floor(maxItems) : 0;
+  const limit = Number.isFinite(maxItems) && maxItems > 0 ? Math.floor(maxItems) : 0;
   const seen = new Set<string>();
   const agenda: AdherenceAgendaLine[] = [];
   let omitted = 0;
@@ -91,15 +149,16 @@ export function collectAgendaItems(
 }
 
 // The open items of the series as of the previous meeting, as agenda lines: the title only (an item's person, date and task status are not agenda).
-async function openItemLines(trx: Trx, orgId: string, meetingId: string): Promise<{ previous: { id: string; title: string; at: Date } | null; lines: string[] }> {
+async function openItemLines(trx: Trx, orgId: string, meetingId: string, now: Date): Promise<{ previous: { id: string; title: string; at: Date } | null; lines: string[] }> {
   const meeting = await trx
     .selectFrom('ludy_meetings.meeting')
     .select(['series_id', sql<Date>`coalesce(started_at, created_at)`.as('at')])
     .where('org_id', '=', orgId)
     .where('id', '=', meetingId)
-    .executeTakeFirstOrThrow();
+    .executeTakeFirst();
+  if (!meeting) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
   if (meeting.series_id === null) return { previous: null, lines: [] };
-  const previous = await previousMeetingOf(trx, orgId, meeting.series_id, meeting.at, meetingId);
+  const previous = await previousMeetingOf(trx, orgId, meeting.series_id, meeting.at, meetingId, now);
   if (!previous) return { previous: null, lines: [] };
   const items = await openItemsOf(trx, orgId, previous.id);
   return { previous, lines: items.map((item) => oneLine(item.title, ADHERENCE_LINE_CHARS)).filter((line) => line !== '') };
@@ -121,7 +180,7 @@ async function transcriptOf(trx: Trx, orgId: string, meetingId: string, limit: n
     WHERE stage = CASE WHEN EXISTS (SELECT 1 FROM s WHERE stage = 'draft') THEN 'draft' ELSE 'published' END
     ORDER BY start_seconds, id
     LIMIT ${limit}`.execute(trx);
-  return rows.map((r) => ({ startSeconds: Number(r.start_seconds), text: r.text }));
+  return rows.map((r) => ({ startSeconds: nonNegativeFinite(r.start_seconds), text: r.text }));
 }
 
 export const adherenceAgenda = defineQuery({
@@ -132,10 +191,11 @@ export const adherenceAgenda = defineQuery({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<AdherenceAgenda> => {
     const userId = userOf(ctx.actor);
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    const now = clockNow(ctx);
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
     const empty = (): AdherenceAgenda => zAdherenceAgenda.parse({ meetingId: input.meetingId, previous: null, items: [], transcriptLines: 0, transcriptFits: false });
-    if (meeting.recorder_user_id !== userId) return empty();
-    const { previous, lines } = await openItemLines(ctx.trx, ctx.orgId, input.meetingId);
+    if (!sameUuid(meeting.recorder_user_id, userId)) return empty();
+    const { previous, lines } = await openItemLines(ctx.trx, ctx.orgId, input.meetingId, now);
     const { agenda, omitted } = collectAgendaItems([], lines);
     // Counted in the database over the non-empty lines the recorder reads (the draft, else the published ones), so a very long transcript is never loaded to be counted.
     const counted = await sql<{ n: string; bytes: string }>`
@@ -154,17 +214,25 @@ export const adherenceAgenda = defineQuery({
         count(*)::text AS n,
         coalesce(sum(pg_catalog.octet_length(pg_catalog.left(text, ${ADHERENCE_TRANSCRIPT_LINE_CHARS}))), 0)::text AS bytes
       FROM pick`.execute(ctx.trx);
-    const n = Number(counted.rows[0]?.n ?? 0);
-    const bytes = Number(counted.rows[0]?.bytes ?? 0);
+    const n = nonNegativeInt(counted.rows[0]?.n ?? 0);
+    const rawBytes = Number(counted.rows[0]?.bytes ?? 0);
+    const bytesValid = Number.isFinite(rawBytes) && rawBytes >= 0;
+    const bytes = nonNegativeFinite(counted.rows[0]?.bytes ?? 0);
     return zAdherenceAgenda.parse({
       meetingId: input.meetingId,
-      previous: previous ? { meetingId: previous.id, title: previous.title, startedAt: previous.at.toISOString() } : null,
+      previous: previous
+        ? {
+            meetingId: previous.id,
+            title: oneLine(previous.title, ADHERENCE_LINE_CHARS),
+            startedAt: safeIsoTimestamp(previous.at),
+          }
+        : null,
       items: agenda.map((item) => ({ text: item.text })),
       // The open items the twelve listed leave out, said and not silent (#7452).
       ...(omitted > 0 ? { omitted } : {}),
       transcriptLines: n,
       // An estimate for the button (the text, the framing of each line and room for the agenda); the exact count is made when the check is asked, and a transcript that passes here but not there is told so and no run starts.
-      transcriptFits: n > 0 && n <= ADHERENCE_TRANSCRIPT_LINES_MAX && bytes + 48 * n + 3_000 <= ADHERENCE_TRANSCRIPT_BYTES_MAX,
+      transcriptFits: bytesValid && n > 0 && n <= ADHERENCE_TRANSCRIPT_LINES_MAX && bytes + 48 * n + 3_000 <= ADHERENCE_TRANSCRIPT_BYTES_MAX,
     });
   },
 });
@@ -177,11 +245,12 @@ export const adherenceFacts = defineQuery({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<AdherenceFacts> => {
     const userId = userOf(ctx.actor);
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy to check its agenda');
+    const now = clockNow(ctx);
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
+    if (!sameUuid(meeting.recorder_user_id, userId)) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy to check its agenda');
     const none = (reason: 'no_agenda' | 'no_transcript' | 'too_long'): AdherenceFacts => zAdherenceFacts.parse({ eligible: false, reason, agenda: [], transcript: [] });
     // The typed lines first (what the recorder meant), then the open items of the series; a line that repeats an earlier one (case, diacritics and Vietnamese đ/Đ folded away) is dropped.
-    const { lines: items } = await openItemLines(ctx.trx, ctx.orgId, input.meetingId);
+    const { lines: items } = await openItemLines(ctx.trx, ctx.orgId, input.meetingId, now);
     const { agenda, omitted } = collectAgendaItems(input.typed, items);
     if (agenda.length === 0) return none('no_agenda');
     const rows = await transcriptOf(ctx.trx, ctx.orgId, input.meetingId, ADHERENCE_TRANSCRIPT_LINES_MAX + 1);
@@ -207,8 +276,9 @@ export const adherenceStatus = defineQuery({
   access: ROLES,
   handler: async (ctx, input): Promise<AdherenceStatus> => {
     const userId = userOf(ctx.actor);
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    const reason = meeting.recorder_user_id !== userId ? ('not_recorder' as const) : await vyReason(ctx);
+    const now = clockNow(ctx);
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
+    const reason = !sameUuid(meeting.recorder_user_id, userId) ? ('not_recorder' as const) : await vyReason(ctx);
     return zAdherenceStatus.parse({ meetingId: input.meetingId, enabled: reason === null, reason, estimate: null });
   },
 });
@@ -225,21 +295,27 @@ export const adherenceStart = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
+    const now = clockNow(ctx);
     if (!isSummaryEnabled()) throw new DomainError('ADHERENCE_OFF', 422, 'Vy checking an agenda is not turned on here');
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy to check its agenda');
-    // The meeting's media lock and a FOR SHARE hold on the meeting, as the summary's, the chapters', the commitments' and the open points' start take them (#3187).
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
+    if (!sameUuid(meeting.recorder_user_id, userId)) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy to check its agenda');
+    // Lock order: media advisory lock -> adherence start advisory lock, then unlocked re-read of the meeting row (never FOR SHARE)
+    // to catch concurrent deletion, retention expiry, or recorder transfer, and enforce Vy gates, live transcription, and transcript presence under lock.
     await lockMeetingMedia(ctx, input.meetingId);
+    await lockAdherenceStart(ctx.trx, ctx.orgId, input.meetingId);
     const locked = await ctx.trx
       .selectFrom('ludy_meetings.meeting')
-      .select(['id', sql<string | null>`text_retention_date::text`.as('text_day')])
+      .select(['id', 'recorder_user_id', sql<string | null>`text_retention_date::text`.as('text_day')])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.meetingId)
-      .forShare()
       .executeTakeFirst();
-    if (!locked || (locked.text_day !== null && dayText(locked.text_day) <= vnDay(ctx.now))) {
+    if (!locked || (locked.text_day !== null && dayText(locked.text_day) <= vnDay(now))) {
       throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
     }
+    if (!sameUuid(locked.recorder_user_id, userId)) {
+      throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy to check its agenda');
+    }
+    assertAdherenceVyAllowed(await vyReason(ctx));
     const live = await ctx.query<{ live: boolean }>('kernel.member_vy.run.live', { feature: 'meetings.transcribe', subjectId: input.meetingId });
     if (live.status !== 'ok' || live.value.live) throw new DomainError('TRANSCRIBE_RUNNING', 409, 'This meeting is still being transcribed; wait for it to finish');
     const any = await ctx.trx

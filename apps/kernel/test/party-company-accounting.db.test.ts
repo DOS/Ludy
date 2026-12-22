@@ -324,6 +324,8 @@ suite('the company of a person and the accounting (#2438)', () => {
       // Client portal omnichannel notifications and PDPL ZNS consent (#11180, Wave 36B Slice 1) attach consent/delivery state to a client party without reading party.kind in SQL.
       'ludy_projects.portal_zns_consent.party_id',
       'ludy_projects.portal_notification.party_id',
+      // Project cash advances (#11385, Wave 36C Slice 1) store an optional recipient party reference (ON DELETE SET NULL) for Finance TK 141 bridging without reading party.kind in SQL.
+      'ludy_projects.project_cash_advance.recipient_party_id',
     ];
     const { rows } = await admin((c) =>
       c.query<{ ref: string }>(

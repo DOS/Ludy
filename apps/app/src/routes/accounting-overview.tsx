@@ -25,6 +25,7 @@ import { FrequentReportsCard } from '../components/frequent-reports-card.tsx';
 import { MonthCloseCard } from '../components/month-close-card.tsx';
 import { YearEndCard } from '../components/year-end-card.tsx';
 import { BadDebtProvisionCard } from '../components/bad-debt-provision-card.tsx';
+import { GlobalFinanceSetupCard } from '../components/finance/global-finance-setup-card.tsx';
 import { WorkingCapitalWorkbench } from '../components/finance/working-capital-workbench.tsx';
 import { FxRevaluationCard } from '../components/fx-revaluation-card.tsx';
 import { ExpenseVarianceCard } from './expense-variance-card.tsx';
@@ -307,6 +308,19 @@ export function AccountingOverviewPage() {
       />
       <BooksHealthCard slug={slug} />
       {isGlobalOrg && <GlobalFinanceInfoNote className="mb-4" />}
+      {isGlobalOrg && (
+        <GlobalFinanceSetupCard
+          key={`global-finance-setup:${slug}:${entity.legalEntityId ?? 'default'}`}
+          isGlobalOrg={isGlobalOrg}
+          role={org.data?.role}
+          slug={slug}
+          countryCode={org.data?.countryCode}
+          legalEntityId={entity.legalEntityId}
+          entityKind={chosenKind}
+          hasOtherEntities={entity.entities.length > 1}
+          ready={entity.ready}
+        />
+      )}
       <AccountingWorkbench slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
       {overview.isError && <LoadError error={overview.error} refetch={overview.refetch} isFetching={overview.isFetching} />}
       {!data && !overview.isError && (

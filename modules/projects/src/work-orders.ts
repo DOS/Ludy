@@ -61,6 +61,7 @@ import { projectsManifest } from './manifest.ts';
 import {
   READERS,
   WRITERS,
+  assertActiveBudgetLineBelongsToProject,
   assertCanManage,
   assertClientPartyExists,
   assertNotArchived,
@@ -154,6 +155,7 @@ interface RawWorkOrderRow {
   project_id: string;
   task_id: string | null;
   milestone_id: string | null;
+  budget_line_id: string | null;
   vendor_party_id: string | null;
   vendor_name: string;
   vendor_kind: string;
@@ -248,6 +250,7 @@ function hydrateWorkOrder(
     projectId: row.project_id,
     taskId: row.task_id,
     milestoneId: row.milestone_id,
+    budgetLineId: row.budget_line_id,
     vendorPartyId: row.vendor_party_id,
     vendorName: row.vendor_name,
     vendorKind,
@@ -549,6 +552,7 @@ export const projectWorkOrderList = defineQuery({
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id);
     if (input.status) countQ = countQ.where('status', '=', input.status);
+    if (input.budgetLineId) countQ = countQ.where('budget_line_id', '=', input.budgetLineId);
     const countRow = await countQ.executeTakeFirst();
     const total = Number(countRow?.cnt ?? 0);
 
@@ -558,6 +562,7 @@ export const projectWorkOrderList = defineQuery({
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id);
     if (input.status) rowsQ = rowsQ.where('status', '=', input.status);
+    if (input.budgetLineId) rowsQ = rowsQ.where('budget_line_id', '=', input.budgetLineId);
     const rows = (await rowsQ
       .orderBy('created_at', 'desc')
       .orderBy('id', 'desc')
@@ -767,6 +772,7 @@ export const projectWorkOrderCreate = defineCommand({
       'project_id',
       'task_id',
       'milestone_id',
+      'budget_line_id',
       'vendor_party_id',
       'vendor_name',
       'vendor_kind',
@@ -800,6 +806,9 @@ export const projectWorkOrderCreate = defineCommand({
     if (input.milestoneId) {
       await assertProjectMilestoneExists(ctx.trx, ctx.orgId, project.id, input.milestoneId);
     }
+    if (input.budgetLineId) {
+      await assertActiveBudgetLineBelongsToProject(ctx.trx, ctx.orgId, project.id, input.budgetLineId);
+    }
     if (input.vendorPartyId) await assertClientPartyExists(ctx.trx, ctx.orgId, input.vendorPartyId);
 
     const agreedAmount = normalizeExpenseAmountInput(input.agreedAmount);
@@ -829,6 +838,7 @@ export const projectWorkOrderCreate = defineCommand({
         project_id: project.id,
         task_id: input.taskId ?? null,
         milestone_id: input.milestoneId ?? null,
+        budget_line_id: input.budgetLineId ?? null,
         vendor_party_id: input.vendorPartyId ?? null,
         vendor_name: vendorName,
         vendor_kind: input.vendorKind,
@@ -889,6 +899,7 @@ export const projectWorkOrderUpdate = defineCommand({
     tableWrite(TABLES, 'ludy_projects', 'project_work_order', [
       'task_id',
       'milestone_id',
+      'budget_line_id',
       'vendor_party_id',
       'vendor_name',
       'vendor_kind',
@@ -951,6 +962,12 @@ export const projectWorkOrderUpdate = defineCommand({
         await assertProjectMilestoneExists(ctx.trx, ctx.orgId, project.id, input.milestoneId);
       }
       patch.milestone_id = input.milestoneId;
+    }
+    if (input.budgetLineId !== undefined) {
+      if (input.budgetLineId !== null && input.budgetLineId !== existing.budget_line_id) {
+        await assertActiveBudgetLineBelongsToProject(ctx.trx, ctx.orgId, project.id, input.budgetLineId);
+      }
+      patch.budget_line_id = input.budgetLineId;
     }
     if (input.vendorPartyId !== undefined) {
       if (input.vendorPartyId !== null) {
@@ -1474,12 +1491,24 @@ export const projectWorkOrderAccept = defineCommand({
       }
     }
 
-    // 2. Atomically insert ONE project_expense (category = 'contractor') for live margin roll-up.
+    // 2. Atomically insert ONE project_expense (category = 'contractor') for live margin roll-up,
+    // auto-inheriting budget_line_id from the work order unless explicitly overridden.
+    const expenseBudgetLineId =
+      input.budgetLineId !== undefined ? input.budgetLineId : existing.budget_line_id;
+    if (
+      input.budgetLineId !== undefined &&
+      input.budgetLineId !== null &&
+      input.budgetLineId !== existing.budget_line_id
+    ) {
+      await assertActiveBudgetLineBelongsToProject(ctx.trx, ctx.orgId, project.id, input.budgetLineId);
+    }
+
     const insertedExpense = await ctx.trx
       .insertInto('ludy_projects.project_expense')
       .values({
         org_id: ctx.orgId,
         project_id: project.id,
+        budget_line_id: expenseBudgetLineId,
         category: 'contractor',
         title: sliceUtf16Safe(existing.title, 200),
         vendor_name: existing.vendor_name,
@@ -1528,7 +1557,15 @@ export const projectWorkOrderAccept = defineCommand({
         );
       }
 
-      if (payableAccount.startsWith('331') && !resolvedVendorPartyId) {
+      const tenantLocale = await ctx.trx
+        .selectFrom('ludy_kernel.tenant')
+        .select('base_currency')
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirstOrThrow();
+
+      if (tenantLocale.base_currency !== 'VND') {
+        financeFallbackReason = 'books_unsupported';
+      } else if (payableAccount.startsWith('331') && !resolvedVendorPartyId) {
         financeFallbackReason = 'missing_vendor_party';
       } else if (grossVnd.lte(0)) {
         financeFallbackReason = 'books_unsupported';

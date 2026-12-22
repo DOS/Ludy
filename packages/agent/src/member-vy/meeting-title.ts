@@ -14,6 +14,7 @@ import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 import { linkGuardFor } from './link-guard.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
+import { safeNormalize } from '../mark-run-cap.ts';
 
 export const TITLE_LIMITS = {
   candidates: 3,
@@ -59,7 +60,7 @@ const LEADING_NUM_WORDS_RE = new RegExp(`(?:^|[^\\p{L}\\p{N}])((?:(?:${NUM_LEAD_
 function moneyScalePhrasesIn(text: string): string[] {
   const raw = ungroundedMoneyOrScaleMatches(text);
   if (raw.length === 0) return [];
-  const normalized = stripStealthControls(text).normalize('NFC').toLowerCase();
+  const normalized = safeNormalize(stripStealthControls(text), 'NFC').toLowerCase();
   const out: string[] = [];
   for (const phrase of new Set(raw)) {
     const clean = phrase.replace(/\s+/gu, ' ');
@@ -125,8 +126,8 @@ export function checkTitles(raw: string, segments: readonly SummarySegment[], gl
     }
     const folded = foldTitleText(entry);
     const title = glossary.length === 0 ? folded : spellGlossary(folded, glossary);
-    const key = title.normalize('NFKC').toLowerCase();
-    const digits = title.normalize('NFKC').replace(/[^\p{Nd}]/gu, '').length;
+    const key = safeNormalize(title, 'NFKC').toLowerCase();
+    const digits = safeNormalize(title, 'NFKC').replace(/[^\p{Nd}]/gu, '').length;
     if (
       title.length < TITLE_LIMITS.minChars ||
       title.length > TITLE_LIMITS.maxChars ||

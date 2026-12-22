@@ -549,7 +549,7 @@ export function EnvelopeObligationsCard({
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-medium text-foreground">
                     {t('depositProposalLabel', {
-                      amount: f.money(proposal.depositProposal.amount),
+                      amount: f.money(proposal.depositProposal.amount, 'VND'),
                     })}
                     {proposal.depositProposal.dueDays !== null
                       ? ` (${t('depositProposalDueDays', { days: String(proposal.depositProposal.dueDays) })})`

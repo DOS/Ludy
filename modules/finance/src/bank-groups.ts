@@ -28,6 +28,9 @@ import { fiscalYearEndMonthForPeriod } from './fiscal-year.ts';
 import { openForeignInvoicesByNumbers } from './fx-settlement.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { latestRevision } from './source-entry.ts';
+import { booksOn, regimeOf } from './books.ts';
+import { accountFor, isInternationalRegime } from './domain/account-map.ts';
+import { databaseToday } from './period-lock.ts';
 
 const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -44,6 +47,13 @@ async function openBalancesBatch(
 ): Promise<Map<string, DecimalValue>> {
   const out = new Map<string, DecimalValue>();
   if (partyIds.length === 0) return out;
+  const today = await databaseToday(ctx.trx);
+  const regime = regimeOf(await booksOn(ctx, legalEntityId, today));
+  const controlPrefix = isInternationalRegime(regime)
+    ? accountFor(regime, inflow ? 'accounts_receivable' : 'accounts_payable')
+    : inflow
+      ? '131'
+      : '331';
   const side = inflow ? sql<string>`pg_catalog.sum(l.debit) - pg_catalog.sum(l.credit)` : sql<string>`pg_catalog.sum(l.credit) - pg_catalog.sum(l.debit)`;
   const rows = await ctx.trx
     .selectFrom('ludy_finance.journal_line as l')
@@ -51,7 +61,7 @@ async function openBalancesBatch(
     .where('l.org_id', '=', ctx.orgId)
     .where('l.legal_entity_id', '=', legalEntityId)
     .where('l.party_id', 'in', [...partyIds])
-    .where('l.account_code', 'like', inflow ? '131%' : '331%')
+    .where('l.account_code', 'like', `${controlPrefix}%`)
     .groupBy('l.party_id')
     .execute();
   for (const row of rows) {

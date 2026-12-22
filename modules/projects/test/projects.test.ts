@@ -42,7 +42,10 @@ describe('@ludy/mod-projects (#2591)', () => {
       'project_automation_proposal',
       'project_automation_rule',
       'project_automation_run',
+      'project_budget_line',
       'project_calendar_feed',
+      'project_cash_advance',
+      'project_cash_advance_settlement',
       'project_change_order',
       'project_column',
       'project_comms_attachment',
@@ -62,6 +65,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'project_intake_form',
       'project_issue_template',
       'project_label',
+      'project_material_issue',
+      'project_material_return',
       'project_member',
       'project_meta_field',
       'project_meta_field_value',
@@ -278,7 +283,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 228 commands and 151 queries with consistent module prefix', () => {
+  it('exports all 233 commands and 155 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.attachment.set_portal_curated',
       'projects.automation.dispatch',
@@ -293,10 +298,25 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.automation.rule.delete',
       'projects.automation.rule.update',
       'projects.automation.run.retry',
+      'projects.budget_line.batch_assign',
+      'projects.budget_line.bulk_upsert',
+      'projects.budget_line.create',
+      'projects.budget_line.delete',
+      'projects.budget_line.reorder',
+      'projects.budget_line.update',
       'projects.calendar_feed.revoke',
       'projects.calendar_feed.rotate',
       'projects.calendar_feed.upsert',
       'projects.capacity.upsert',
+      'projects.cash_advance.cancel',
+      'projects.cash_advance.create',
+      'projects.cash_advance.link_finance_advance',
+      'projects.cash_advance.propose_finance_advance',
+      'projects.cash_advance.propose_finance_settlement',
+      'projects.cash_advance.record_cash_return',
+      'projects.cash_advance.reset_finance_link',
+      'projects.cash_advance.settle_expense',
+      'projects.cash_advance.update',
       'projects.change_order.apply',
       'projects.change_order.cancel',
       'projects.change_order.create',
@@ -384,6 +404,11 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.label.create',
       'projects.label.delete',
       'projects.label.update',
+      'projects.material.issue',
+      'projects.material.link_finance_move',
+      'projects.material.return',
+      'projects.material.sync_finance_costs',
+      'projects.material.update_manual',
       'projects.member.add',
       'projects.member.remove',
       'projects.meta_field.archive',
@@ -433,6 +458,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.project.create',
       'projects.project.create_from_crm_quote',
       'projects.project.create_from_template',
+      'projects.project.import',
       'projects.project.set_owner',
       'projects.project.set_status',
       'projects.project.update',
@@ -537,7 +563,12 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.board_snapshots',
       'projects.budget.health_inputs',
       'projects.budget.retainer_rollover',
+      'projects.budget_line.list',
+      'projects.budget_line.variance_summary',
       'projects.calendar_feed.get',
+      'projects.cash_advance.get',
+      'projects.cash_advance.list',
+      'projects.cash_advance.live_finance_status',
       'projects.cash_forecast.upcoming_inflows',
       'projects.cash_gap.brief_inputs',
       'projects.change_order.draft_source',
@@ -557,6 +588,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.comms.search',
       'projects.comms.thread.get',
       'projects.comms.thread.list',
+      'projects.cost_control.audit_source',
       'projects.custom_field.ai_fill_source',
       'projects.custom_field.ai_schema_source',
       'projects.custom_field.list',
@@ -588,11 +620,16 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.handover_pack.list',
       'projects.handover_pack.vy_client_summary_source',
       'projects.handover_pack.vy_retrospective_source',
+      'projects.import.seats',
+      'projects.import_assist.source',
       'projects.intake_form.list',
       'projects.issue.triage_suggest_source',
       'projects.issue_template.list',
       'projects.kickoff_from_note.status',
       'projects.label.list',
+      'projects.material.finance_catalog',
+      'projects.material.get',
+      'projects.material.list',
       'projects.mcp.roadmap_demand_summary',
       'projects.mcp.roadmap_ideas',
       'projects.mcp.triage_summary',
@@ -618,6 +655,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.portal.messaging_settings.get',
       'projects.portal.notification.list',
       'projects.portal.notification.recipients',
+      'projects.portal.notification.vy_draft_source',
       'projects.portal.notification.zns_read',
       'projects.portal.payment_bank_options',
       'projects.portal.status_draft_source',
@@ -682,6 +720,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.triage.vy_inputs',
       'projects.triage_assist_source',
       'projects.unassigned_tasks',
+      'projects.voice_capture.context',
       'projects.weekly_status_source',
       'projects.work_order.attachment.download_meta',
       'projects.work_order.audit_submission_source',
@@ -726,7 +765,9 @@ describe('@ludy/mod-projects (#2591)', () => {
       } else if (
         command.name === 'projects.roadmap.board.create' ||
         command.name === 'projects.roadmap.board.update' ||
-        command.name === 'projects.change_order.apply'
+        command.name === 'projects.change_order.apply' ||
+        command.name === 'projects.material.issue' ||
+        command.name === 'projects.material.return'
       ) {
         expect(command.risk).toBe('R2');
         expect(command.sideEffect).toBe('internal');
@@ -746,6 +787,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.column.delete' ||
         command.name === 'projects.project.create_from_crm_quote' ||
         command.name === 'projects.project.create_from_template' ||
+        command.name === 'projects.project.import' ||
         command.name === 'projects.recurring.advance' ||
         command.name === 'projects.retainer.rollover_cycle' ||
         command.name === 'projects.retainer.batch_month_end_rollover' ||
@@ -770,7 +812,12 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.expense.propose_finance_voucher' ||
         command.name === 'projects.expense.create_passthrough_invoice_draft' ||
         command.name === 'projects.time.create_finance_invoice_draft' ||
-        command.name === 'projects.work_order.accept'
+        command.name === 'projects.work_order.accept' ||
+        command.name === 'projects.cash_advance.propose_finance_advance' ||
+        command.name === 'projects.cash_advance.propose_finance_settlement' ||
+        command.name === 'projects.cash_advance.reset_finance_link' ||
+        command.name === 'projects.material.issue' ||
+        command.name === 'projects.material.return'
       ) {
         expect(command.writes).toBeUndefined();
       } else {

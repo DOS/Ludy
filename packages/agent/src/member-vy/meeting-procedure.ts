@@ -19,6 +19,7 @@ import { contactsIn } from './meeting-translation.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
+import { safeNormalize } from '../mark-run-cap.ts';
 
 export const PROCEDURE_LIMITS = {
   // Equal to PROCEDURE_STEPS_MAX, PROCEDURE_TITLE_MIN, PROCEDURE_TITLE_MAX, PROCEDURE_STEP_TEXT_MIN, PROCEDURE_STEP_TEXT_MAX, PROCEDURE_CITES_MAX and PROCEDURE_WHO_MAX of the contract (this package cannot import it).
@@ -78,7 +79,7 @@ const wholeSecond = (seconds: number): number => Math.max(0, Math.floor(seconds)
 // A label as the transcript text writes it (transcriptLines folds spaces and keeps 80 characters): the form a speaker is matched in.
 const labelOf = (value: string | null | undefined): string => (value ?? '').replace(/\s+/g, ' ').trim().slice(0, PROCEDURE_LIMITS.whoChars);
 // Text as it is checked and shown: Unicode NFKC first (so a full-width digit or at sign is the plain one), then one line without control or invisible characters.
-const cleanText = (raw: string): string => foldTitleText(raw.normalize('NFKC'));
+const cleanText = (raw: string): string => foldTitleText(safeNormalize(raw, 'NFKC'));
 const length = (text: string): number => Array.from(text).length;
 
 function jsonObject(raw: string): unknown {

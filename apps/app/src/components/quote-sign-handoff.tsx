@@ -61,6 +61,7 @@ export interface QuoteSignSource {
   expired: boolean;
   dealTitle: string;
   partyName: string;
+  currency?: string | null | undefined;
   total?: string | null | undefined;
   sentAt?: string | null | undefined;
   updatedAt?: string | undefined;
@@ -376,10 +377,13 @@ export async function performQuoteSignHandoff({
   assertSameOrgActive(pinnedOrg);
   const envelopeId = attempt.envelopeId;
   if (slug) {
-    const search = buildInstallmentHandoffSearch({
-      preset: installmentPreset,
-      totalAmount: quote.total ?? null,
-    });
+    const isVndQuote = (quote.currency ?? 'VND').trim().toUpperCase() === 'VND';
+    const search = isVndQuote
+      ? buildInstallmentHandoffSearch({
+          preset: installmentPreset,
+          totalAmount: quote.total ?? null,
+        })
+      : undefined;
     await navigate({
       to: '/$slug/sign/envelopes/$id',
       params: { slug, id: envelopeId },
@@ -421,6 +425,7 @@ function QuoteSignHandoffView({
     priorEnvelopeId: string | null;
   } | null>(null);
   const [installmentPreset, setInstallmentPreset] = useState<SignInstallmentPreset | ''>('');
+  const isVndQuote = (quote.currency ?? 'VND').trim().toUpperCase() === 'VND';
 
   const handoff = useMutation({
     mutationFn: () => {
@@ -443,7 +448,7 @@ function QuoteSignHandoffView({
         signerRoleLabel: t('signerRoleLabel'),
         navigate: (opts) => navigate(opts),
         attempt: attemptRef.current.attempt,
-        ...(installmentPreset ? { installmentPreset } : {}),
+        ...(isVndQuote && installmentPreset ? { installmentPreset } : {}),
         ...(onCreated ? { onCreated } : {}),
       });
     },
@@ -487,22 +492,24 @@ function QuoteSignHandoffView({
       )}
       {showButton && (
         <div className="inline-flex flex-wrap items-center gap-1.5" data-testid="quote-sign-handoff-actions">
-          <NativeSelect
-            value={installmentPreset}
-            onChange={(e) => {
-              const val = e.target.value;
-              setInstallmentPreset(isSignInstallmentPreset(val) ? val : '');
-            }}
-            disabled={handoff.isPending}
-            aria-label={t('installmentPresetLabel')}
-            className="h-8 max-md:min-h-11 w-auto text-xs"
-            data-testid="quote-sign-installment-preset"
-          >
-            <NativeSelectOption value="">{t('installmentPresetNone')}</NativeSelectOption>
-            <NativeSelectOption value="50_50">{t('installmentPreset5050')}</NativeSelectOption>
-            <NativeSelectOption value="30_40_30">{t('installmentPreset304030')}</NativeSelectOption>
-            <NativeSelectOption value="30_70">{t('installmentPreset3070')}</NativeSelectOption>
-          </NativeSelect>
+          {isVndQuote && (
+            <NativeSelect
+              value={installmentPreset}
+              onChange={(e) => {
+                const val = e.target.value;
+                setInstallmentPreset(isSignInstallmentPreset(val) ? val : '');
+              }}
+              disabled={handoff.isPending}
+              aria-label={t('installmentPresetLabel')}
+              className="h-8 max-md:min-h-11 w-auto text-xs"
+              data-testid="quote-sign-installment-preset"
+            >
+              <NativeSelectOption value="">{t('installmentPresetNone')}</NativeSelectOption>
+              <NativeSelectOption value="50_50">{t('installmentPreset5050')}</NativeSelectOption>
+              <NativeSelectOption value="30_40_30">{t('installmentPreset304030')}</NativeSelectOption>
+              <NativeSelectOption value="30_70">{t('installmentPreset3070')}</NativeSelectOption>
+            </NativeSelect>
+          )}
           <Button
             type="button"
             size="sm"

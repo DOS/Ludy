@@ -25,6 +25,7 @@ import { foldTitleText } from './meeting-chapters.ts';
 import { contactsIn } from './meeting-translation.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
+import { MARK_RUN_CUT_RE, safeNormalize } from '../mark-run-cap.ts';
 
 export const SALES_INSIGHT_LIMITS = {
   transcriptBytes: 120_000,
@@ -155,6 +156,7 @@ const CUSTOMER_HINT_RE = /(?:^|\s)(?:khach(?:\s+hang)?|customer|client)(?=$|\s)/
 
 function foldName(raw: string): string {
   return stripStealthControls(raw)
+    .replace(MARK_RUN_CUT_RE, '$1')
     .normalize('NFKD')
     .replace(/\p{M}+/gu, '')
     .replace(/[đĐ]/g, 'd')
@@ -314,7 +316,7 @@ function trimToWord(token: string): string {
 
 function bareHostTokens(text: string): string[] {
   const hosts: string[] = [];
-  for (const raw of text.normalize('NFKC').split(/\s+/u)) {
+  for (const raw of safeNormalize(text, 'NFKC').split(/\s+/u)) {
     const token = trimToWord(raw).toLowerCase();
     if (token === '') continue;
     const host = (token.split('@').at(-1) ?? token).split(/[/?#:]/)[0] ?? '';
@@ -339,7 +341,7 @@ function phoneVariants(digits: string): string[] {
 
 function phoneRuns8Plus(text: string): Set<string> {
   const out = new Set<string>();
-  for (const read of [text, text.normalize('NFKC')]) {
+  for (const read of [text, safeNormalize(text, 'NFKC')]) {
     for (const match of read.matchAll(LONG_DIGIT_RUN_RE)) {
       const digits = match[0].replace(/\D+/g, '');
       if (digits.length >= 8 && digits.length <= 20) out.add(digits);
@@ -351,8 +353,8 @@ function phoneRuns8Plus(text: string): Set<string> {
 function hasUnverifiedContactOrLink(clean: string, citedText: string, trustedSets: TrustedContactSets, citedContacts: ReadonlySet<string>, citedPhones: ReadonlySet<string>, citedHosts: ReadonlySet<string>): boolean {
   if (hasObfuscatedContactOrLinkFromSets(clean, trustedSets)) return true;
 
-  const citedLower = citedText.normalize('NFKC').toLowerCase();
-  for (const contact of [...contactsIn(clean), ...contactsIn(clean.normalize('NFKC'))]) {
+  const citedLower = safeNormalize(citedText, 'NFKC').toLowerCase();
+  for (const contact of [...contactsIn(clean), ...contactsIn(safeNormalize(clean, 'NFKC'))]) {
     if (citedContacts.has(contact)) continue;
     if (contact.startsWith('tel:')) {
       const digits = contact.slice(4);
@@ -372,7 +374,7 @@ function hasUnverifiedContactOrLink(clean: string, citedText: string, trustedSet
 
   // Catch remaining obfuscated email/link hints not verbatim in the cited lines.
   const obfuscated = /\p{L}\s*(?:\[\.\]|\(dot\))\s*\p{L}|\p{L}\s+dot\s+\p{L}|\(at\)|hxxps?:\/\//giu;
-  for (const match of clean.normalize('NFKC').matchAll(obfuscated)) {
+  for (const match of safeNormalize(clean, 'NFKC').matchAll(obfuscated)) {
     if (!citedLower.includes(match[0].toLowerCase())) return true;
   }
 
@@ -501,7 +503,7 @@ export function checkSalesInsight(rawText: string, segments: readonly SalesInsig
       const citedText = citedEntries.map((c) => c.seg.text).join('\n');
       const citedFigs = figuresIn(citedText);
       const trustedSets = collectTrustedContactSets([citedText]);
-      const citedContacts = new Set<string>([...contactsIn(citedText), ...contactsIn(citedText.normalize('NFKC'))]);
+      const citedContacts = new Set<string>([...contactsIn(citedText), ...contactsIn(safeNormalize(citedText, 'NFKC'))]);
       const citedPhones = phoneRuns8Plus(citedText);
       const citedHosts = new Set<string>(bareHostTokens(citedText));
 

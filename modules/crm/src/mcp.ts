@@ -205,6 +205,7 @@ export interface McpQuote {
   status: string;
   expired: boolean;
   validUntil: string;
+  currency: string;
   subtotal: string;
   vatAmount: string;
   total: string;
@@ -214,6 +215,9 @@ export interface McpQuote {
   sentAt: string | null;
   sentVia: string | null;
   firstViewedAt: string | null;
+  paymentStatus: 'unpaid' | 'proposed' | 'paid';
+  paymentProposedAt: string | null;
+  paymentPaidAt: string | null;
   createdAt: string;
   updatedAt: string;
   tainted: true;
@@ -258,6 +262,7 @@ function quoteOf(s: ReturnType<typeof quoteSummaryView>): McpQuote {
     status: s.status,
     expired: s.expired,
     validUntil: s.validUntil,
+    currency: s.currency ?? 'VND',
     subtotal: s.subtotal,
     vatAmount: s.vatAmount,
     total: s.total,
@@ -266,6 +271,9 @@ function quoteOf(s: ReturnType<typeof quoteSummaryView>): McpQuote {
     sentAt: s.sentAt,
     sentVia: s.sentVia,
     firstViewedAt: s.firstViewedAt,
+    paymentStatus: s.paymentStatus ?? 'unpaid',
+    paymentProposedAt: s.paymentProposedAt ?? null,
+    paymentPaidAt: s.paymentPaidAt ?? null,
     createdAt: s.createdAt,
     updatedAt: s.updatedAt,
     tainted: true,
@@ -448,6 +456,7 @@ interface SalesOrderBaseRow {
   deal_id: string;
   party_id: string;
   order_date: Date | string;
+  currency: string;
   status: string;
   subtotal: string;
   vat_amount: string;
@@ -473,6 +482,7 @@ function salesOrderBase(ctx: Pick<QueryContext, 'trx' | 'orgId'>) {
       'o.deal_id',
       'o.party_id',
       'o.order_date',
+      'o.currency',
       'o.status',
       'o.subtotal',
       'o.vat_amount',
@@ -505,7 +515,7 @@ function salesOrderSummaryOf(
     subtotal: money(row.subtotal).toFixed(),
     vatAmount: money(row.vat_amount).toFixed(),
     total: money(row.total).toFixed(),
-    currency: 'VND',
+    currency: row.currency,
     lineCount: counts.lineCount,
     deliverableLineCount: counts.deliverableLineCount,
     deliveredLineCount: counts.deliveredLineCount,

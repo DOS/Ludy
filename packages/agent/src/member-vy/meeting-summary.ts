@@ -18,15 +18,18 @@ import {
 } from '../injection-guards.ts';
 import { dayWordsIn } from '../day-words.ts';
 import { privateText, revealPrivateText, type PrivateText } from '../private-text.ts';
-import { nameGuard } from '../added-names.ts';
-import { citedLinesAt, everyLineEchoes } from './cited-lines.ts';
+import { nameBaseOf, nameGuard } from '../added-names.ts';
+import { CONTIGUOUS_SECONDS, citedLinesAt, citedScopeLines, everyLineEchoes } from './cited-lines.ts';
 import { linkGuardFor } from './link-guard.ts';
+import { amountsIn } from './money-amounts.ts';
+import { quotesGroundedIn, squashSpaces } from './quoted-phrases.ts';
 import { GLOSSARY_LINE, glossaryData, glossaryTerms, spellGlossary } from './glossary.ts';
-import { swappedDateGuard } from '../meeting-translation-dates.ts';
+import { heldDatesOf, swappedDateGuard, swappedDateGuardOver } from '../meeting-translation-dates.ts';
 import { swappedAmountGuard } from './translation-amounts.ts';
 import { negationGuard } from '../translation-negation.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
+import { safeNormalize, withoutFloodLines } from '../mark-run-cap.ts';
 
 export const SUMMARY_LIMITS = {
   summaryChars: 8000,
@@ -117,7 +120,7 @@ export class SummaryError extends Error {
 const NUMBER = /\p{Nd}+(?:[.,]\p{Nd}+)*/gu;
 /** The numbers a text writes, as written (NFKC, so full-width digits read as digits). */
 export function numbersIn(text: string): string[] {
-  return text.normalize('NFKC').match(NUMBER) ?? [];
+  return safeNormalize(text, 'NFKC').match(NUMBER) ?? [];
 }
 
 // A link, an email address or a phone-like run of digits, found by linear scans (no backtracking pattern runs on text a model wrote).
@@ -190,8 +193,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 
 // "Nguyễn Văn Nam" and "nguyen van nam" are one name: no marks, lower case, single spaces (the same fold the module matches an attendee with).
 export function plainName(text: string): string {
-  return text
-    .normalize('NFD')
+  return safeNormalize(text, 'NFD')
     .replace(/\p{M}+/gu, '')
     .replace(/đ/g, 'd')
     .replace(/Đ/g, 'd')
@@ -213,7 +215,7 @@ export function speakerNames(raw: readonly unknown[] | null | undefined): string
     const name = oneLine(item.replace(/[\p{Cc}\p{Cf}]/gu, ' '), SUMMARY_LIMITS.attendeeChars + 1);
     if (name === '' || Array.from(name).length > SUMMARY_LIMITS.attendeeChars || hasContact(name) || !/\p{L}/u.test(name)) continue;
     // Each person once whatever the case, but two names that differ only by their marks (Thanh and Thành) are two people: both are offered, and a suggestion that cannot tell them apart is dropped below.
-    const key = name.normalize('NFC').toLocaleLowerCase('vi');
+    const key = safeNormalize(name, 'NFC').toLocaleLowerCase('vi');
     if (seen.has(key)) continue;
     if (out.length >= SUMMARY_LIMITS.attendees) break;
     seen.add(key);
@@ -230,7 +232,7 @@ function checkSpeakers(raw: unknown, segments: readonly SummarySegment[], attend
   if (attendees.length === 0 || raw === undefined || raw === null) return { speakers, dropped: 0 };
   if (!Array.isArray(raw)) return { speakers, dropped: 1 };
   let dropped = 0;
-  const exact = (text: string): string => text.normalize('NFC').toLocaleLowerCase('vi');
+  const exact = (text: string): string => safeNormalize(text, 'NFC').toLocaleLowerCase('vi');
   const byExact = new Map<string, string[]>();
   const byPlain = new Map<string, string[]>();
   for (const name of attendees) {
@@ -575,6 +577,23 @@ export function noteLines(notes: string): string[] {
     .filter((line) => line !== '');
 }
 
+// What an added line is judged against (#9381): the figures, number words and day words of the lines it cites and of the recorder's notes, and guards built from them.
+interface CitedScope {
+  numbers: Set<string>;
+  numberWords: Set<string>;
+  dayWords: Set<string>;
+  swapped: (text: string) => boolean;
+  names: (text: string) => boolean;
+  // (#9406) Whether every phrase a sentence puts in quotation marks is held by a line of the scope or a note; whether a link-like word it repeats is held by the scope, the notes or the glossary; and whether the scope and the notes
+  // say a scale or money word nobody can ground (a sentence may say one only when they do).
+  quotesHeld: (text: string) => boolean;
+  linkInvented: (text: string) => boolean;
+  hasMoneyScaleWords: boolean;
+  amountsHeld: ReadonlySet<string>;
+  // The lines the scope is made of (the cited lines and their kept neighbours), for the checks that read the words around the moment (#11291).
+  lines: SummarySegment[];
+}
+
 /**
  * The checks, in code: parse what the model answered and keep only what holds. Returns the sections in the template's order with the recorder's lines verbatim. An answer that is not an object
  * throws SUMMARY_UNPARSABLE; one with no line of Vy's left throws SUMMARY_EMPTY (an expansion that adds nothing the transcript supports is not a result).
@@ -599,16 +618,162 @@ export function checkEnhanced(
   const ungroundedWords = (text: string): boolean => numberWordsIn(text).some((w) => !heldNumberWords.has(w)) || dayWordsIn(text).some((d) => !heldDayWords.has(d));
   // A date with day and month swapped, or a weekday nobody said (#7180), against the transcript and the recorder's notes.
   const swappedDate = swappedDateGuard([...segments.map((s) => s.text), ...notes].join('\n'));
-  // A line rests on a real moment: an amount in it that keeps the digits of one said there but changes the scale or the currency (#7178) is judged against the lines of that moment and the recorder's notes.
-  const swappedAmountAt = (seconds: number, text: string): boolean =>
-    swappedAmountGuard([...segments.filter((s) => seconds >= Math.floor(s.startSeconds) && seconds <= Math.ceil(s.endSeconds)).map((s) => s.text), ...notes].join('\n'))(text);
+  // The lines of a moment: the ones that cover the cited second, and the lines the cited line's scope takes in besides (#11291: the same speaker's contiguous neighbours that are no instruction), none twice (a line that is both
+  // covering and in the scope would be read twice: the amount pairing counts the figures of the source and the negation check counts the clauses of it).
+  const linesAround = (second: number): { covering: SummarySegment[]; extra: SummarySegment[] } => {
+    const covering = segments.filter((s) => second >= Math.floor(s.startSeconds) && second <= Math.ceil(s.endSeconds));
+    const held = new Set<SummarySegment>(covering);
+    return { covering, extra: scopeAt(second).lines.filter((line) => !held.has(line)) };
+  };
+  // A line rests on a real moment: an amount in it that keeps the digits of one said there but changes the scale or the currency (#7178) is judged against the lines of that moment and the recorder's notes, as on dev, and then
+  // against those and the other lines of the scope. The second reading can only add drops (the line is refused when either reading refuses it, so a neighbour never makes the check looser than on dev; the pairing of a currency named away from its figure counts the bare figures of the source, so a figure of a
+  // neighbour must not switch it off, which the first reading (the lines of the moment alone) keeps; and a bar between the lines keeps a sum from reading its decimals across a line ("2 triệu" and a "5" of the next line).
+  const swappedAmountAt = (seconds: number, text: string): boolean => {
+    const { covering, extra } = linesAround(seconds);
+    const own = [...covering.map((s) => s.text), ...notes].join('\n');
+    if (swappedAmountGuard(own)(text)) return true;
+    return extra.length > 0 && swappedAmountGuard([own, ...extra.map((s) => s.text)].join('\n|\n'))(text);
+  };
   // A negation dropped or added against the transcript at the second an added line cites (#7179). Segments of two speakers can overlap a second, so the line is refused only when every clause there that says
   // what it says turns its negation around: a clause of the other speaker cannot make a faithful line look flipped.
-  const textAt = (second: number): string => segments.filter((s) => second >= Math.floor(s.startSeconds) && second <= Math.ceil(s.endSeconds)).map((s) => s.text).join(' ');
+  // The text of the moment as dev reads it: the covering lines, joined by a blank.
+  const textAt = (second: number): string => linesAround(second).covering.map((s) => s.text).join(' ');
+  // (#11291, #11323) The widened scope reads the negation of a neighbour too, or citing the start of a split turn would launder a flipped meaning, and it only ever ADDS drops: a line is refused when ANY of three readings refuses
+  // it (never looser than dev). (i) The text of the moment as dev reads it. (ii) That text, then each other line of the scope on a line of its own: a new line ends a clause for the negation check, so the clause of a neighbour
+  // never merges with the cited one (two negations of two clauses do not cancel). (iii) The scope in the order of the transcript, the covering lines kept together as in (i), all joined by a blank: a sentence the transcriber
+  // cut in two ("Khách không" | "đồng ý mức 120 triệu.", "Khách không đồng ý" | "mức 120 triệu.") is one clause. The price is a false drop where the readings disagree (an honest line next to a neighbour that
+  // negates something else, a question tag the transcriber wrote without a mark); a flipped line never gets through because a reading of the widened scope or of the moment alone found it supported.
+  const negationReadings = (second: number): string[] => {
+    const { covering, extra } = linesAround(second);
+    const dev = textAt(second);
+    // (#11344) Several lines cover the second: dev joins them with a space, so two negations of two different lines are one clause and cancel (a line that reverses the first, "Khách đồng ý mức 120 triệu" against "Khách không đồng ý mức
+    // 120 triệu" and "Em không gửi báo giá", was kept). A reading in which each covering line ends its own clause is added; it only adds drops. The price is a false drop where a turn the transcriber split ("Khách không" | "đồng ý mức 120
+    // triệu.") is cited at the second the second half starts: its first half then covers the second as a line of its own. Dev's readings are unchanged. (A rule that leaves a line out of the covering lines when its end is at or before the
+    // cited second does not tell that split from an attack that cites the second where the cancelling line starts, so it keeps the attack: not used.)
+    const alone = covering.length > 1 ? covering.map((line) => line.text).join('\n') : null;
+    const own = alone === null ? [dev] : [dev, alone];
+    if (extra.length === 0) return own;
+    const slot = (line: SummarySegment): number => segmentIndex.get(line) ?? 0;
+    const first = Math.min(...covering.map(slot));
+    const ordered = [...extra].sort((a, b) => slot(a) - slot(b));
+    const before = ordered.filter((line) => slot(line) < first).map((line) => line.text);
+    const after = ordered.filter((line) => slot(line) >= first).map((line) => line.text);
+    return [...own, [dev, ...extra.map((line) => line.text)].join('\n'), ...(alone === null ? [] : [[alone, ...extra.map((line) => line.text)].join('\n')]), [...before, dev, ...after].join(' ')];
+  };
+  const negationFlips = (second: number, text: string): boolean => negationReadings(second).some((reading) => negationGuard(reading)(text));
   // The lines an added line cites (the ones that start at its second, else the ones that cover it), each alone: a line Vy adds that rests only on lines that read like an instruction to the model repeats an injected line, so it is dropped (#9323).
   const echoesInstruction = (second: number): boolean => everyLineEchoes(citedLinesAt(segments, second));
   // A name nobody said (#7138): the transcript, a speaker label, the recorder's own notes or the organization's glossary (#4043, #8321) must hold every capitalised mid-sentence word of a line Vy adds, or the line is dropped like one with a foreign figure.
   const addsName = nameGuard([...segments.map((s) => s.text), ...segments.map((s) => s.speakerLabel), ...notes, ...glossary], { prose: true, foldMarks: true });
+  // Whether the transcript itself says a scale or a money word nobody can ground: read once (it was read for every added line).
+  const transcriptHasMoneyScaleWords = hasUngroundedMoneyOrScaleWords(segments.map((s) => s.text).join('\n'));
+  // Per-line grounding (#9381): the figures, the numbers written in words, the weekdays and relative dates, the swapped dates and the names of an added line are judged against the lines it cites (the ones that start at its second,
+  // else the ones that cover it, and the same speaker's contiguous neighbours of those when they are no instruction, #11291) and the recorder's own notes, as the commitments and the open points are, and not against the whole transcript: a line that repeats an injected line, or a claim that an ordinary line elsewhere
+  // supports, is not kept because the model cited a second whose lines are ordinary. It only adds drops: the checks above (against the whole transcript) stay. The labels of the speakers and the glossary stay global (they are
+  // the names of the people of the meeting and the organization's own words, not claims). One scope per second, built once: the notes' figures and words are read once.
+  const noteNumbers = notes.flatMap((n) => numbersIn(n));
+  const noteText = notes.join('\n');
+  const noteAmounts = notes.flatMap((n) => amountsIn(n));
+  // The amounts of a cited line, read once however many seconds cite it (the scope of each second holds the same lines).
+  const lineAmounts = new Map<SummarySegment, string[]>();
+  // A turn the transcriber split in two ("Tổng là 120" | "triệu đồng.") says its amount across the cut: a run of lines of a scope that are next to each other in the transcript, of one speaker and contiguous (the neighbour relation of
+  // #11291) is also read as one text. The lines of other speakers that cover the same second are no part of it: a figure of one speaker and a scale word of another are no amount. Each run is read once.
+  const runAmounts = new Map<string, string[]>();
+  const amountsAcross = (lines: readonly SummarySegment[]): string[] => {
+    const inScope = new Set(lines);
+    const out: string[] = [];
+    const ordered = [...lines].sort((a, b) => (segmentIndex.get(a) ?? 0) - (segmentIndex.get(b) ?? 0));
+    let run: SummarySegment[] = [];
+    const flush = (): void => {
+      if (run.length > 1) {
+        const key = `${segmentIndex.get(run[0] as SummarySegment)}-${segmentIndex.get(run[run.length - 1] as SummarySegment)}`;
+        let read = runAmounts.get(key);
+        if (read === undefined) {
+          read = amountsIn(run.map((line) => line.text).join(' '));
+          runAmounts.set(key, read);
+        }
+        out.push(...read);
+      }
+      run = [];
+    };
+    for (const line of ordered) {
+      const last = run[run.length - 1];
+      const next = last !== undefined && inScope.has(line) && (segmentIndex.get(line) ?? -2) === (segmentIndex.get(last) ?? -9) + 1 && line.speakerLabel === last.speakerLabel && line.startSeconds >= last.startSeconds && Math.abs(line.startSeconds - last.endSeconds) <= CONTIGUOUS_SECONDS;
+      if (!next) flush();
+      run.push(line);
+    }
+    flush();
+    return out;
+  };
+  const amountsOfLine = (line: SummarySegment): string[] => {
+    const held = lineAmounts.get(line);
+    if (held !== undefined) return held;
+    const read = amountsIn(line.text);
+    lineAmounts.set(line, read);
+    return read;
+  };
+  const glossaryText = glossary.join('\n');
+  const squashedNotes = notes.map((note) => squashSpaces(withoutFloodLines(note)));
+  const notesHaveMoneyScaleWords = notes.some((n) => hasUngroundedMoneyOrScaleWords(n));
+  const linkLikeAnywhere = linkGuardFor('');
+  const speakerLabels = [...new Set(segments.map((s) => s.speakerLabel))];
+  // (#11460) What does not depend on the cited second is read once for all the scopes: the dates and weekdays of the notes, and the words of the notes, the speaker labels and the glossary (a long note text was read again for every cited second).
+  const noteDates = heldDatesOf(noteText);
+  const sharedNames = nameBaseOf([...speakerLabels, ...notes, ...glossary], { prose: true, foldMarks: true });
+  const scopes = new Map<number, CitedScope>();
+  // (#11291) The scope also holds the same speaker's contiguous neighbour of a cited line when it is no instruction (a turn the transcriber split is cited at its start): the place of each segment is read once.
+  const segmentIndex = new Map<SummarySegment, number>(segments.map((s, i) => [s, i]));
+  const noteNumberWords = new Set(numberWordsIn(noteText));
+  const noteDayWords = new Set(dayWordsIn(noteText));
+  const scopeAt = (second: number): CitedScope => {
+    const held = scopes.get(second);
+    if (held !== undefined) return held;
+    const scopeLines = citedScopeLines(segments, second, segmentIndex);
+    const citedTexts = scopeLines.map((s) => s.text);
+    const citedText = citedTexts.join('\n');
+    let squashedCited: string[] | undefined;
+    let scopeLinkGuard: ((text: string) => boolean) | undefined;
+    const scope: CitedScope = {
+      numbers: new Set([...citedTexts.flatMap((t) => numbersIn(t)), ...noteNumbers]),
+      numberWords: new Set([...numberWordsIn(citedText), ...noteNumberWords]),
+      dayWords: new Set([...dayWordsIn(citedText), ...noteDayWords]),
+      swapped: swappedDateGuardOver(noteDates, heldDatesOf(citedText)),
+      names: nameGuard(citedTexts, { prose: true, foldMarks: true }, sharedNames),
+      quotesHeld: (text: string): boolean => {
+        // The cited lines are squashed once per scope, on its first use; the notes are squashed once for all scopes.
+        squashedCited ??= citedTexts.map((cited) => squashSpaces(withoutFloodLines(cited)));
+        return quotesGroundedIn(text, [...squashedCited, ...squashedNotes]);
+      },
+      linkInvented: (text: string): boolean => {
+        // A word that looks like a link against nothing held looks like one against less: the scope's guard is built (the cited lines, the notes and the glossary read once) only for a line that has such a word.
+        if (!linkLikeAnywhere(text)) return false;
+        scopeLinkGuard ??= linkGuardFor([citedText, noteText, glossaryText].join('\n'));
+        return scopeLinkGuard(text);
+      },
+      // Each text is scanned on its own: a scale word at the end of one line and a money word at the start of the next are not one phrase (the scan reads across white space, a newline included).
+      hasMoneyScaleWords: notesHaveMoneyScaleWords || citedTexts.some((t) => hasUngroundedMoneyOrScaleWords(t)),
+      amountsHeld: new Set([...scopeLines.flatMap((line) => amountsOfLine(line)), ...amountsAcross(scopeLines), ...noteAmounts]),
+      lines: scopeLines,
+    };
+    scopes.set(second, scope);
+    return scope;
+  };
+  const ungroundedInCited = (second: number, text: string): boolean => {
+    const scope = scopeAt(second);
+    return (
+      numbersIn(text).some((n) => !scope.numbers.has(n)) ||
+      numberWordsIn(text).some((w) => !scope.numberWords.has(w)) ||
+      dayWordsIn(text).some((d) => !scope.dayWords.has(d)) ||
+      scope.swapped(text) ||
+      scope.names(text) ||
+      // (#9406) What is quoted, a link-like word and a scale or money word are also read per line, as drops only (enhanced notes had no quotation check before; the link and money checks of the whole transcript below stay).
+      !scope.quotesHeld(text) ||
+      scope.linkInvented(text) ||
+      (!scope.hasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(text)) ||
+      // (#11460) A written amount (a figure and its scale word, "mười triệu", "12 triệu") of the line must be one of the cited lines or the notes: a money or scale word anywhere in them is not enough.
+      amountsIn(text).some((a) => !scope.amountsHeld.has(a))
+    );
+  };
   // What an added line may repeat letter for letter of a link-like word (#8965): the transcript, the recorder's own notes and the glossary.
   const linkSource = [...segments.map((s) => s.text), ...notes, ...glossary].join('\n');
   const linksInvented = linkGuardFor(linkSource);
@@ -618,6 +783,9 @@ export function checkEnhanced(
   const used = new Set<number>();
   // The recorder's own lines count first, so Vy's additions never push them out of the text's budget.
   const ownTotal = notes.reduce((n, line) => n + line.length + 1, 0);
+  // The budget of the added lines is spent by the lines that are KEPT, in the order the model listed them (#11460, accepted by design): "drops only" holds per line, not per answer. A check that newly drops an early line frees
+  // its slot, and a later line that the budget cut can be kept instead. Nothing ungrounded is kept by that; only which grounded lines fill the cap changes. Spending the budget on every listed line was measured and refused: it would
+  // cost long answers up to a third of their kept lines, and a junk line listed first could push honest lines out.
   let addedTotal = 0;
   let addedCount = 0;
   if (Array.isArray(parsed.sections)) {
@@ -656,7 +824,7 @@ export function checkEnhanced(
         }
         // Every line Vy adds rests on a real moment of the transcript, has no figure nobody said and no way to reach someone off the page.
         const real = typeof seconds === 'number' && Number.isInteger(seconds) && segments.some((s) => seconds >= Math.floor(s.startSeconds) && seconds <= Math.ceil(s.endSeconds));
-        if (!real || echoesInstruction(seconds as number) || foreign(text) || ungroundedWords(text) || swappedDate(text) || swappedAmountAt(seconds as number, text) || negationGuard(textAt(seconds as number))(text) || addsName(text) || hasContact(text) || linksInvented(text) || hasStealthControls(text) || hasPromptMarkupLeak(text) || hasAutonomousActionDirective(text) || (!hasUngroundedMoneyOrScaleWords(segments.map((s) => s.text).join('\n')) && hasUngroundedMoneyOrScaleWords(text)) || addedCount >= ENHANCE_LIMITS.addedLines || addedTotal + text.length + 1 > ENHANCE_LIMITS.totalChars - ownTotal) {
+        if (!real || echoesInstruction(seconds as number) || ungroundedInCited(seconds as number, text) || foreign(text) || ungroundedWords(text) || swappedDate(text) || swappedAmountAt(seconds as number, text) || negationFlips(seconds as number, text) || addsName(text) || hasContact(text) || linksInvented(text) || hasStealthControls(text) || hasPromptMarkupLeak(text) || hasAutonomousActionDirective(text) || (!transcriptHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(text)) || addedCount >= ENHANCE_LIMITS.addedLines || addedTotal + text.length + 1 > ENHANCE_LIMITS.totalChars - ownTotal) {
           dropped += 1;
           continue;
         }

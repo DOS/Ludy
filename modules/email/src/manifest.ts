@@ -58,7 +58,7 @@ export const emailManifest = defineModule({
       ]),
       // Hosted email signup forms served orglessly at /-/f/<slug>.
       sequence: columns([
-        'org_id', 'id', 'name', 'topic_id', 'trigger_kind', 'status',
+        'org_id', 'id', 'name', 'topic_id', 'trigger_kind', 'trigger_config', 'status',
         'stop_on_reply', 'stop_on_unsubscribe', 'approved_content_hash', 'approved_by', 'approved_at',
         'ai_drafted', 'created_by', 'updated_by', 'created_at', 'updated_at',
         'utm_enabled', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_content',

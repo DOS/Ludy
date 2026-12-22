@@ -61,6 +61,7 @@ export interface ProjectProfitabilityProjectInput {
   unbilledExpenseAmount?: string | null | undefined;
   laborCostAmount?: string | null | undefined;
   directExpenseAmount?: string | null | undefined;
+  materialCostAmount?: string | null | undefined;
   totalLoggedMinutes: number;
   billableLoggedMinutes: number;
   nonBillableLoggedMinutes: number;
@@ -92,6 +93,7 @@ export interface ProjectProfitabilityRow {
   recognizedRevenueAmount: string;
   laborCostAmount: string;
   directExpenseAmount: string;
+  materialCostAmount: string;
   totalCostAmount: string;
   netProfitAmount: string;
   netMarginPct: string | null;
@@ -117,6 +119,7 @@ export interface PortfolioProfitabilityCurrencyBucket {
   recognizedRevenueAmount: string;
   laborCostAmount: string;
   directExpenseAmount: string;
+  materialCostAmount: string;
   totalCostAmount: string;
   netProfitAmount: string;
   netMarginPct: string | null;
@@ -140,6 +143,7 @@ export interface PortfolioProfitabilityClientRollup {
   recognizedRevenueAmount: string;
   laborCostAmount: string;
   directExpenseAmount: string;
+  materialCostAmount: string;
   totalCostAmount: string;
   netProfitAmount: string;
   netMarginPct: string | null;
@@ -399,6 +403,9 @@ export function computeProjectProfitabilityRow(
   const directExpense = (
     parseOptionalNonNegative(input.directExpenseAmount, 'directExpenseAmount') ?? ZERO
   ).toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+  const materialCost = (
+    parseOptionalNonNegative(input.materialCostAmount, 'materialCostAmount') ?? ZERO
+  ).toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
 
   const hasBillableMilestones = input.hasBillableMilestones;
   const hasRetainerMilestones = input.hasRetainerMilestones ?? hasBillableMilestones;
@@ -427,7 +434,7 @@ export function computeProjectProfitabilityRow(
   billedRevenue = billedRevenue.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
   unbilledWip = unbilledWip.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
   const recognizedRevenue = billedRevenue.plus(unbilledWip).toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
-  const totalCost = laborCost.plus(directExpense).toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+  const totalCost = laborCost.plus(directExpense).plus(materialCost).toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
   const netProfit = recognizedRevenue.minus(totalCost).toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
 
   const { netMarginPct, marginHealth } = computeNetMarginAndHealth(recognizedRevenue, totalCost, netProfit);
@@ -478,6 +485,7 @@ export function computeProjectProfitabilityRow(
     recognizedRevenueAmount: recognizedRevenue.toFixed(4),
     laborCostAmount: laborCost.toFixed(4),
     directExpenseAmount: directExpense.toFixed(4),
+    materialCostAmount: materialCost.toFixed(4),
     totalCostAmount: totalCost.toFixed(4),
     netProfitAmount: netProfit.toFixed(4),
     netMarginPct,
@@ -503,6 +511,7 @@ interface MutableProfitabilityRollup {
   recognizedRevenue: DecimalValue;
   laborCost: DecimalValue;
   directExpense: DecimalValue;
+  materialCost: DecimalValue;
   totalCost: DecimalValue;
   netProfit: DecimalValue;
   totalLoggedMinutes: number;
@@ -522,6 +531,7 @@ function makeMutableProfitabilityRollup(): MutableProfitabilityRollup {
     recognizedRevenue: ZERO,
     laborCost: ZERO,
     directExpense: ZERO,
+    materialCost: ZERO,
     totalCost: ZERO,
     netProfit: ZERO,
     totalLoggedMinutes: 0,
@@ -545,6 +555,7 @@ function accumulateProfitabilityRollup(
   acc.recognizedRevenue = acc.recognizedRevenue.plus(money(row.recognizedRevenueAmount));
   acc.laborCost = acc.laborCost.plus(money(row.laborCostAmount));
   acc.directExpense = acc.directExpense.plus(money(row.directExpenseAmount));
+  acc.materialCost = acc.materialCost.plus(money(row.materialCostAmount));
   acc.totalCost = acc.totalCost.plus(money(row.totalCostAmount));
   acc.netProfit = acc.netProfit.plus(money(row.netProfitAmount));
   acc.totalLoggedMinutes += row.totalLoggedMinutes;
@@ -628,6 +639,7 @@ export function computePortfolioProfitability(
     const recognizedRevenue = acc.recognizedRevenue.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
     const laborCost = acc.laborCost.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
     const directExpense = acc.directExpense.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+    const materialCost = acc.materialCost.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
     const totalCost = acc.totalCost.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
     const netProfit = acc.netProfit.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
     const { netMarginPct, marginHealth } = computeNetMarginAndHealth(recognizedRevenue, totalCost, netProfit);
@@ -644,6 +656,7 @@ export function computePortfolioProfitability(
       recognizedRevenueAmount: recognizedRevenue.toFixed(4),
       laborCostAmount: laborCost.toFixed(4),
       directExpenseAmount: directExpense.toFixed(4),
+      materialCostAmount: materialCost.toFixed(4),
       totalCostAmount: totalCost.toFixed(4),
       netProfitAmount: netProfit.toFixed(4),
       netMarginPct,
@@ -665,6 +678,7 @@ export function computePortfolioProfitability(
     const recognizedRevenue = acc.recognizedRevenue.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
     const laborCost = acc.laborCost.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
     const directExpense = acc.directExpense.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+    const materialCost = acc.materialCost.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
     const totalCost = acc.totalCost.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
     const netProfit = acc.netProfit.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
     const { netMarginPct, marginHealth } = computeNetMarginAndHealth(recognizedRevenue, totalCost, netProfit);
@@ -679,6 +693,7 @@ export function computePortfolioProfitability(
       recognizedRevenueAmount: recognizedRevenue.toFixed(4),
       laborCostAmount: laborCost.toFixed(4),
       directExpenseAmount: directExpense.toFixed(4),
+      materialCostAmount: materialCost.toFixed(4),
       totalCostAmount: totalCost.toFixed(4),
       netProfitAmount: netProfit.toFixed(4),
       netMarginPct,

@@ -21,7 +21,7 @@ import {
 import { money } from '@ludy/l10n-vn';
 import { DomainError, defineCommand } from '@ludy/kernel-runtime';
 import { resolveWorkLocation, userOf } from './employees.ts';
-import { loadHolidayOverrides } from './holidays.ts';
+import { loadHolidayOverrides, orgIncludeVietnamHolidays } from './holidays.ts';
 import { STAFF_ROLES } from './leave-requests.ts';
 import { hrManifest } from './manifest.ts';
 import {
@@ -196,7 +196,7 @@ export const shiftRosterCopyWeek = defineCommand({
     const activeLocIds = new Set(activeLocRows.map((l) => l.id));
 
     const sourceTplIds = [...new Set(sourceRows.map((r) => r.shift_template_id))];
-    const [tplRows, existingTargetRows, unavailRows, holidayOverrides] = await Promise.all([
+    const [tplRows, existingTargetRows, unavailRows, holidayOverrides, includeVietnamDefaults] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_hr.shift_template')
         .select(['id', 'archived_at', 'start_minute', 'end_minute', 'break_minutes', 'crosses_midnight'])
@@ -214,6 +214,7 @@ export const shiftRosterCopyWeek = defineCommand({
         .execute(),
       loadUnavailableSpans(ctx.trx, ctx.orgId, legalEntityId, minTargetDate, maxTargetDate),
       loadHolidayOverrides(ctx.trx, ctx.orgId, legalEntityId, minTargetDate, maxTargetDate),
+      orgIncludeVietnamHolidays(ctx.trx, ctx.orgId),
     ]);
 
     const activeTplIds = new Set(tplRows.filter((t) => t.archived_at === null).map((t) => t.id));
@@ -283,7 +284,7 @@ export const shiftRosterCopyWeek = defineCommand({
           else skippedReasons.approvedTrip += 1;
           continue;
         }
-        if (isEffectiveHoliday(targetDate, holidayOverrides)) {
+        if (isEffectiveHoliday(targetDate, holidayOverrides, includeVietnamDefaults)) {
           skippedReasons.publicHoliday += 1;
           continue;
         }

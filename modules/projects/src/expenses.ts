@@ -23,6 +23,7 @@ import { projectsManifest } from './manifest.ts';
 import {
   READERS,
   WRITERS,
+  assertActiveBudgetLineBelongsToProject,
   assertCanManage,
   assertNotArchived,
   canManageProject,
@@ -44,6 +45,7 @@ const PROJECT_EXPENSE = TABLES.ludy_projects.project_expense;
 export interface RawExpenseRow {
   id: string;
   project_id: string;
+  budget_line_id: string | null;
   category: string;
   title: string;
   vendor_name: string | null;
@@ -131,6 +133,7 @@ export function hydrateExpenses(
     return {
       id: row.id,
       projectId: row.project_id,
+      budgetLineId: row.budget_line_id,
       category: row.category as ProjectExpenseCategory,
       title: row.title,
       vendorName: row.vendor_name,
@@ -164,6 +167,7 @@ export async function fetchExpenseRowById(
     SELECT
       pe.id,
       pe.project_id,
+      pe.budget_line_id,
       pe.category,
       pe.title,
       pe.vendor_name,
@@ -201,6 +205,9 @@ export const projectExpenseList = defineQuery({
     const offset = input.offset ?? 0;
 
     let filterSql = sql`pe.org_id = ${ctx.orgId}::uuid AND pe.project_id = ${project.id}::uuid`;
+    if (input.budgetLineId !== undefined) {
+      filterSql = sql`${filterSql} AND pe.budget_line_id = ${input.budgetLineId}::uuid`;
+    }
     if (input.category !== undefined) {
       filterSql = sql`${filterSql} AND pe.category = ${input.category}`;
     }
@@ -223,6 +230,7 @@ export const projectExpenseList = defineQuery({
         SELECT
           pe.id,
           pe.project_id,
+          pe.budget_line_id,
           pe.category,
           pe.title,
           pe.vendor_name,
@@ -279,6 +287,7 @@ export const projectExpenseCreate = defineCommand({
     tableWrite(TABLES, 'ludy_projects', 'project_expense', [
       'org_id',
       'project_id',
+      'budget_line_id',
       'category',
       'title',
       'vendor_name',
@@ -310,12 +319,17 @@ export const projectExpenseCreate = defineCommand({
     const amount = normalizeExpenseAmountInput(input.amount);
     const vendorName = normalizeOptionalText(input.vendorName) ?? null;
     const note = normalizeOptionalText(input.note) ?? null;
+    const budgetLineId = input.budgetLineId ?? null;
+    if (budgetLineId !== null) {
+      await assertActiveBudgetLineBelongsToProject(ctx.trx, ctx.orgId, project.id, budgetLineId);
+    }
 
     const inserted = await ctx.trx
       .insertInto('ludy_projects.project_expense')
       .values({
         org_id: ctx.orgId,
         project_id: project.id,
+        budget_line_id: budgetLineId,
         category: input.category,
         title: input.title.trim(),
         vendor_name: vendorName,
@@ -371,6 +385,7 @@ export const projectExpenseUpdate = defineCommand({
   access: WRITERS,
   writes: [
     tableWrite(TABLES, 'ludy_projects', 'project_expense', [
+      'budget_line_id',
       'category',
       'title',
       'vendor_name',
@@ -418,6 +433,19 @@ export const projectExpenseUpdate = defineCommand({
         'Khoản chi phí được tạo từ lệnh giao việc đã nghiệm thu nên không thể chỉnh sửa hoặc xóa',
       );
     }
+    const linkedAdvanceSettlement = await ctx.trx
+      .selectFrom('ludy_projects.project_cash_advance_settlement')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('expense_id', '=', existing.id)
+      .executeTakeFirst();
+    if (linkedAdvanceSettlement) {
+      throw new DomainError(
+        'PROJECT_EXPENSE_LINKED_ADVANCE_SETTLEMENT',
+        409,
+        'Khoản chi phí được tạo từ chứng từ hoàn ứng tạm ứng nên không thể chỉnh sửa hoặc xóa trực tiếp',
+      );
+    }
     if (existing.voucher_handoff_status !== 'none' || existing.finance_voucher_proposal_id !== null) {
       throw new DomainError(
         'PROJECT_EXPENSE_FINANCE_LOCKED',
@@ -439,10 +467,16 @@ export const projectExpenseUpdate = defineCommand({
       input.amount !== undefined ? normalizeExpenseAmountInput(input.amount) : (formatCostDecimalOutput(existing.amount) ?? existing.amount);
     const nextBillable = input.billable ?? existing.billable;
     const nextNote = input.note !== undefined ? (normalizeOptionalText(input.note) ?? null) : existing.note;
+    const nextBudgetLineId =
+      input.budgetLineId !== undefined ? input.budgetLineId : existing.budget_line_id;
+    if (nextBudgetLineId !== null && nextBudgetLineId !== existing.budget_line_id) {
+      await assertActiveBudgetLineBelongsToProject(ctx.trx, ctx.orgId, project.id, nextBudgetLineId);
+    }
 
     await ctx.trx
       .updateTable('ludy_projects.project_expense')
       .set({
+        budget_line_id: nextBudgetLineId,
         category: nextCategory,
         title: nextTitle,
         vendor_name: nextVendorName,
@@ -530,6 +564,19 @@ export const projectExpenseDelete = defineCommand({
         'PROJECT_EXPENSE_LINKED_WORK_ORDER',
         409,
         'Khoản chi phí được tạo từ lệnh giao việc đã nghiệm thu nên không thể chỉnh sửa hoặc xóa',
+      );
+    }
+    const linkedAdvanceSettlement = await ctx.trx
+      .selectFrom('ludy_projects.project_cash_advance_settlement')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('expense_id', '=', existing.id)
+      .executeTakeFirst();
+    if (linkedAdvanceSettlement) {
+      throw new DomainError(
+        'PROJECT_EXPENSE_LINKED_ADVANCE_SETTLEMENT',
+        409,
+        'Khoản chi phí được tạo từ chứng từ hoàn ứng tạm ứng nên không thể chỉnh sửa hoặc xóa trực tiếp',
       );
     }
     if (existing.voucher_handoff_status !== 'none' || existing.finance_voucher_proposal_id !== null) {

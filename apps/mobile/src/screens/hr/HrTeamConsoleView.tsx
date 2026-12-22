@@ -48,8 +48,11 @@ import {
   type HrShiftCoverageBranchGapsResult,
   type SalaryFreeBranchSummary,
 } from './branch-coverage-model.ts';
+import { purgeHeadcountSlotsQueries } from './budget-forecast-model.ts';
 import { purgeCommissionApprovalQueries } from './commission-model.ts';
+import { DEFAULT_HR_CURRENCY, type HrLocalizationPack } from './currency.ts';
 import { HrCommissionApprovalSection } from './HrCommissionApprovalSection.tsx';
+import { HrHeadcountSlotsCard } from './HrHeadcountSlotsCard.tsx';
 import { HrKioskOfflineQueueSection } from './HrKioskOfflineQueueSection.tsx';
 import { HrStaffExpenseApprovalSection } from './HrStaffExpenseApprovalSection.tsx';
 import { purgeStaffExpenseApprovalQueries } from './staff-expense-model.ts';
@@ -100,6 +103,8 @@ interface HrTeamConsoleViewProps {
   selfEmployeeId?: string | null;
   role: OrgRole;
   locale: Locale;
+  baseCurrency?: string;
+  localizationPack?: HrLocalizationPack;
   isUnlinkedManager?: boolean;
   initialFocusKioskOffline?: boolean;
   initialFocusKioskHighSkew?: boolean;
@@ -325,6 +330,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
     selfEmployeeId = null,
     role,
     locale,
+    baseCurrency = DEFAULT_HR_CURRENCY,
     isUnlinkedManager = false,
     initialFocusKioskOffline = false,
     initialFocusKioskHighSkew = false,
@@ -342,6 +348,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
   const [kioskOfflineRefreshSignal, setKioskOfflineRefreshSignal] = useState(0);
   const [staffExpenseRefreshSignal, setStaffExpenseRefreshSignal] = useState(0);
   const [commissionRefreshSignal, setCommissionRefreshSignal] = useState(0);
+  const [headcountSlotsRefreshSignal, setHeadcountSlotsRefreshSignal] = useState(0);
   const [categoryFilter, setCategoryFilter] = useState<TeamQueueCategoryFilter>('all');
   const [readinessFilter, setReadinessFilter] = useState<TeamQueueReadinessFilter>('all');
   const [selectedCoverageDate, setSelectedCoverageDate] = useState<string | null>(null);
@@ -434,12 +441,14 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
     setAdviseResult(null);
     purgeStaffExpenseApprovalQueries(qc);
     purgeCommissionApprovalQueries(qc);
+    purgeHeadcountSlotsQueries(qc);
   }, [serverUrl, orgSlug, userId, qc]);
 
   useEffect(() => {
     if (!isActiveTab) {
       purgeStaffExpenseApprovalQueries(qc);
       purgeCommissionApprovalQueries(qc);
+      purgeHeadcountSlotsQueries(qc);
     }
   }, [isActiveTab, qc]);
 
@@ -798,6 +807,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
     setKioskOfflineRefreshSignal((prev) => prev + 1);
     setStaffExpenseRefreshSignal((prev) => prev + 1);
     setCommissionRefreshSignal((prev) => prev + 1);
+    setHeadcountSlotsRefreshSignal((prev) => prev + 1);
     void consoleQuery.refetch();
     void teamBranchSummaryQuery.refetch();
     void teamBranchGapsQuery.refetch();
@@ -1489,6 +1499,20 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
       ) : null}
 
       {!isReadOnly && !consoleErrorReason ? (
+        <HrHeadcountSlotsCard
+          serverUrl={serverUrl}
+          orgSlug={orgSlug}
+          userId={userId}
+          role={role}
+          departmentId={selectedDepartmentId}
+          isActive={isActiveTab}
+          isReadOnly={isReadOnly}
+          refreshSignal={headcountSlotsRefreshSignal}
+          onScopeRevoked={onScopeRevoked}
+        />
+      ) : null}
+
+      {!isReadOnly && !consoleErrorReason ? (
         <HrKioskOfflineQueueSection
           serverUrl={serverUrl}
           orgSlug={orgSlug}
@@ -1511,6 +1535,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
           userId={userId}
           role={role}
           locale={locale}
+          baseCurrency={baseCurrency}
           mode="branch"
           isActive={isActiveTab}
           isReadOnly={isReadOnly}
@@ -1527,6 +1552,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
           selfEmployeeId={selfEmployeeId}
           role={role}
           locale={locale}
+          baseCurrency={baseCurrency}
           mode="manager"
           departmentId={selectedDepartmentId}
           isActive={isActiveTab}

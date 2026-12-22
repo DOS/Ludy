@@ -43,6 +43,7 @@ import { EmailCampaignsPanel } from '../components/email-campaigns-panel.tsx';
 import { EmailMessagesPanel } from '../components/email-messages-panel.tsx';
 import { EmailSequencesPanel } from '../components/email-sequences-panel.tsx';
 import { EmailSignupFormsPanel } from '../components/email-signup-forms-panel.tsx';
+import { EmailSuppressionsCard } from '../components/email-suppressions-card.tsx';
 import { EmailTemplatesPanel } from '../components/email-templates-panel.tsx';
 import { CardSkeleton, DataTable, Empty, ErrorText, Field, PageHeader, TableSkeleton, focusFirstInvalid, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -1676,6 +1677,7 @@ export function EmailPage() {
       ) : (
         <div className="space-y-6">
           <EmailDeliverabilityHealthCard />
+          <EmailSuppressionsCard />
           <Card padding="md">
             <AddDomain />
           </Card>

@@ -6,9 +6,10 @@
 import type { LudyClient } from '@ludy/client';
 import type { QueryClient } from '@tanstack/react-query';
 import type { MessageKey } from '../../i18n.ts';
-import { formatMoney, isPositiveMoney, type Locale } from '../approvals/format.ts';
+import { isPositiveMoney, type Locale } from '../approvals/format.ts';
 import { readErrorCodeAndStatus } from '../approvals/model.ts';
 import type { OrgRole } from '../conversations/model.ts';
+import { formatHrMoney, resolveHrCurrency } from './currency.ts';
 import {
   classifyHrActionError,
   hrFailureMessageKey,
@@ -922,6 +923,14 @@ export function summarizeStaffExpensesForMonth(
   };
 }
 
+export function formatStaffExpenseMoney(
+  raw: string | null | undefined,
+  locale: Locale = 'vi',
+  currency = 'VND',
+): string {
+  return formatHrMoney(raw, currency, locale);
+}
+
 export function buildDeterministicStaffExpenseBrief(params: {
   legalEntityId: string;
   month: string;
@@ -929,17 +938,27 @@ export function buildDeterministicStaffExpenseBrief(params: {
   claims: readonly HrStaffExpenseView[];
   totals: HrStaffExpenseTotals;
   locale: Locale;
+  currency?: string | null;
   reason?: Exclude<HrStaffExpenseBriefAiReason, 'ok'>;
 }): HrStaffExpenseBriefResult {
   const checks = buildDeterministicStaffExpenseChecks(params.claims);
   const vi = params.locale === 'vi';
+  const currency = resolveHrCurrency(params.currency);
   const submittedCount = params.claims.filter((c) => c.status === 'submitted').length;
   const approvedCount = params.claims.filter((c) => c.status === 'approved').length;
   const escalatedCount = params.claims.filter(
     (c) => c.status === 'submitted' && c.exceedsBranchCap,
   ).length;
-  const submittedAmt = formatMoney(params.totals.submittedTotal, 'VND', params.locale);
-  const approvedAmt = formatMoney(params.totals.approvedTotal, 'VND', params.locale);
+  const submittedAmt = formatStaffExpenseMoney(
+    params.totals.submittedTotal,
+    params.locale,
+    currency,
+  );
+  const approvedAmt = formatStaffExpenseMoney(
+    params.totals.approvedTotal,
+    params.locale,
+    currency,
+  );
 
   const summary = vi
     ? `Kỳ ${params.month}: ${submittedCount} khoản chờ duyệt (${submittedAmt}) và ${approvedCount} khoản đã duyệt (${approvedAmt}).`

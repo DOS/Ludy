@@ -114,6 +114,7 @@ const READY_DATA: FxRevaluation = {
 
 interface RenderOptions {
   role?: 'owner' | 'admin' | 'member' | 'viewer';
+  baseCurrency?: string;
   entries?: Array<{
     id: string;
     entryDate: string;
@@ -129,7 +130,9 @@ interface RenderOptions {
 function render(data: FxRevaluation | null, locale: 'vi' | 'en', options: RenderOptions = {}): string {
   cache.current.clear();
   if (data) cache.current.setQueryData(['financeFxRevaluation', 'get'], data, { updatedAt: 1000 });
-  if (options.role) cache.current.setQueryData(['org', 'get'], { role: options.role }, { updatedAt: 1000 });
+  if (options.role || options.baseCurrency) {
+    cache.current.setQueryData(['org', 'get'], { role: options.role ?? 'owner', ...(options.baseCurrency ? { baseCurrency: options.baseCurrency } : {}) }, { updatedAt: 1000 });
+  }
   if (options.entries) cache.current.setQueryData(['journal', 'list'], options.entries, { updatedAt: 1000 });
   return renderToString(
     <QueryClientProvider client={cache.current}>
@@ -309,5 +312,44 @@ describe('the year-end revaluation card (#6896, #6934)', () => {
     expect(html).toContain('Vietcombank');
     expect(html).toContain('Điền sẵn từ bảng tính đánh giá lại.');
     expect(html).toContain('USD @ 25000 x1');
+  });
+
+  it('shows book-currency rate/column labels and international 1100/2000 hints for US GAAP USD orgs without false loading alert (#11800)', () => {
+    const loadingHtml = render(null, 'en');
+    expect(loadingHtml).not.toContain('role="alert"');
+
+    const intlData: FxRevaluation = {
+      ...READY_DATA,
+      regime: 'us_gaap',
+      destination: 'intl_direct',
+      currencies: [{ currency: 'EUR', rate: '1.1' }],
+      rows: [
+        {
+          source: 'invoice',
+          side: 'asset',
+          account: '1100',
+          documentId: DOC,
+          partyId: PARTY,
+          label: 'EU Customer · INV US-001',
+          currency: 'EUR',
+          foreignBalance: '1000',
+          bookVnd: '1050',
+          bookSource: 'invoice',
+          rate: '1.1',
+          revaluedVnd: '1100',
+          difference: '50',
+          outcome: 'gain',
+          excluded: false,
+        },
+      ],
+      byCurrency: [{ currency: 'EUR', gain: '50', loss: '0', net: '50' }],
+      totals: { gain: '50', loss: '0', net: '50' },
+    };
+    const enIntl = render(intlData, 'en', { role: 'owner', baseCurrency: 'USD', entries: [] });
+    expect(enIntl).toContain('Rate for EUR (USD)');
+    expect(enIntl).toContain('USD per unit');
+    expect(enIntl).toContain('Book value (USD)');
+    expect(enIntl).toContain('1100 and 2000 come from the invoices');
+    expect(enIntl).toContain('7050 (Foreign Exchange Gain)');
   });
 });

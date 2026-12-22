@@ -1110,6 +1110,8 @@ export interface SignInviteDraftRequest {
   tone: 'formal' | 'friendly' | 'concise';
   language: 'vi' | 'en';
   isReminder?: boolean;
+  focusPageNumber?: number | null;
+  focusPageDwellMs?: number | null;
 }
 
 export interface SignInviteDraftModelOutput {
@@ -7433,6 +7435,7 @@ export interface SignTemplatePrefillSalesOrderContext {
   buyerTaxCode: string | null;
   buyerAddress: string | null;
   buyerEmail: string | null;
+  currency?: string | undefined;
   subtotal: string;
   vatAmount: string;
   total: string;
@@ -7448,6 +7451,7 @@ export interface SignTemplatePrefillQuoteContext {
   buyerTaxCode: string | null;
   buyerAddress: string | null;
   buyerEmail: string | null;
+  currency?: string | undefined;
   subtotal: string;
   vatAmount: string;
   total: string;
@@ -7734,7 +7738,7 @@ export function signTemplatePrefillPrompt(request: SignTemplatePrefillRequest): 
         q.buyerTaxCode ? `buyerTaxCode=<<<${oneLine(q.buyerTaxCode, 60)}>>>` : null,
         q.buyerAddress ? `buyerAddress=<<<${oneLine(q.buyerAddress, 500)}>>>` : null,
         q.buyerEmail ? `buyerEmail=<<<${oneLine(q.buyerEmail, 254)}>>>` : null,
-        `subtotal=${oneLine(q.subtotal, 40)}, vatAmount=${oneLine(q.vatAmount, 40)}, total=${oneLine(q.total, 40)} VND`,
+        `subtotal=${oneLine(q.subtotal, 40)}, vatAmount=${oneLine(q.vatAmount, 40)}, total=${oneLine(q.total, 40)} ${oneLine(q.currency ?? 'VND', 10)}`,
         linesBlock ? `lines:\n${linesBlock}` : null,
       ]
         .filter(Boolean)
@@ -7760,7 +7764,7 @@ export function signTemplatePrefillPrompt(request: SignTemplatePrefillRequest): 
         o.buyerTaxCode ? `buyerTaxCode=<<<${oneLine(o.buyerTaxCode, 60)}>>>` : null,
         o.buyerAddress ? `buyerAddress=<<<${oneLine(o.buyerAddress, 500)}>>>` : null,
         o.buyerEmail ? `buyerEmail=<<<${oneLine(o.buyerEmail, 254)}>>>` : null,
-        `subtotal=${oneLine(o.subtotal, 40)}, vatAmount=${oneLine(o.vatAmount, 40)}, total=${oneLine(o.total, 40)} VND`,
+        `subtotal=${oneLine(o.subtotal, 40)}, vatAmount=${oneLine(o.vatAmount, 40)}, total=${oneLine(o.total, 40)} ${oneLine(o.currency ?? 'VND', 10)}`,
         linesBlock ? `lines:\n${linesBlock}` : null,
       ]
         .filter(Boolean)
@@ -9917,15 +9921,25 @@ export function buildDeterministicSignInviteDraft(request: SignInviteDraftReques
     oneLine(request.recipientRoleLabel, 80) || (request.language === 'en' ? 'Signer' : 'Người ký');
   const recipientName = request.recipientName ? oneLine(request.recipientName, 100) : '';
   const isReminder = Boolean(request.isReminder);
+  const focusPage =
+    typeof request.focusPageNumber === 'number' &&
+    Number.isInteger(request.focusPageNumber) &&
+    request.focusPageNumber >= 1 &&
+    request.focusPageNumber <= 500
+      ? request.focusPageNumber
+      : null;
 
   if (request.language === 'en') {
     const salutation = recipientName || 'there';
+    const focusClause = focusPage !== null
+      ? ` If you have any questions about page ${focusPage}, please reply so ${orgName} can clarify right away.`
+      : '';
     if (isReminder) {
       if (request.tone === 'friendly') {
         return {
           subject: oneLine(`Friendly reminder to sign: ${docTitle}`, SIGN_INVITE_DRAFT_SUBJECT_MAX),
           message: cleanInviteDraftText(
-            `Hi ${salutation}, just a quick reminder from ${orgName} to review and sign "${docTitle}" (${roleLabel}) using the secure link below. Thank you!`,
+            `Hi ${salutation}, just a quick reminder from ${orgName} to review and sign "${docTitle}" (${roleLabel}) using the secure link below.${focusClause} Thank you!`,
             SIGN_INVITE_DRAFT_MESSAGE_MAX,
             false,
           ),
@@ -9935,7 +9949,7 @@ export function buildDeterministicSignInviteDraft(request: SignInviteDraftReques
         return {
           subject: oneLine(`Reminder to sign: ${docTitle}`, SIGN_INVITE_DRAFT_SUBJECT_MAX),
           message: cleanInviteDraftText(
-            `Hi ${salutation}, "${docTitle}" (${roleLabel}) from ${orgName} is awaiting your signature. Please complete it via the link below.`,
+            `Hi ${salutation}, "${docTitle}" (${roleLabel}) from ${orgName} is awaiting your signature. Please complete it via the link below.${focusClause}`,
             SIGN_INVITE_DRAFT_MESSAGE_MAX,
             false,
           ),
@@ -9944,7 +9958,7 @@ export function buildDeterministicSignInviteDraft(request: SignInviteDraftReques
       return {
         subject: oneLine(`Signature reminder: ${docTitle}`, SIGN_INVITE_DRAFT_SUBJECT_MAX),
         message: cleanInviteDraftText(
-          `Dear ${salutation}, this is a reminder from ${orgName} regarding "${docTitle}" for your role as ${roleLabel}. Please open the secure signing link below to review and complete your signature.`,
+          `Dear ${salutation}, this is a reminder from ${orgName} regarding "${docTitle}" for your role as ${roleLabel}. Please open the secure signing link below to review and complete your signature.${focusClause}`,
           SIGN_INVITE_DRAFT_MESSAGE_MAX,
           false,
         ),
@@ -9983,12 +9997,15 @@ export function buildDeterministicSignInviteDraft(request: SignInviteDraftReques
 
   const salutation = recipientName || 'Quý đối tác';
   const casualSalutation = recipientName || 'bạn';
+  const viFocusClause = focusPage !== null
+    ? ` Nếu bạn cần làm rõ thêm điều khoản ở trang ${focusPage}, vui lòng phản hồi để ${orgName} hỗ trợ ngay.`
+    : '';
   if (isReminder) {
     if (request.tone === 'friendly') {
       return {
         subject: oneLine(`Nhắc nhẹ bạn ký tài liệu: ${docTitle}`, SIGN_INVITE_DRAFT_SUBJECT_MAX),
         message: cleanInviteDraftText(
-          `Chào ${casualSalutation}, bạn nhớ dành ít phút xem và ký tài liệu "${docTitle}" (vai trò: ${roleLabel}) giúp ${orgName} qua liên kết bên dưới nhé. Cảm ơn bạn nhiều!`,
+          `Chào ${casualSalutation}, bạn nhớ dành ít phút xem và ký tài liệu "${docTitle}" (vai trò: ${roleLabel}) giúp ${orgName} qua liên kết bên dưới nhé.${viFocusClause} Cảm ơn bạn nhiều!`,
           SIGN_INVITE_DRAFT_MESSAGE_MAX,
           false,
         ),
@@ -9998,7 +10015,7 @@ export function buildDeterministicSignInviteDraft(request: SignInviteDraftReques
       return {
         subject: oneLine(`Nhắc ký: ${docTitle}`, SIGN_INVITE_DRAFT_SUBJECT_MAX),
         message: cleanInviteDraftText(
-          `Chào ${casualSalutation}, tài liệu "${docTitle}" (${roleLabel}) từ ${orgName} đang chờ bạn ký. Vui lòng hoàn tất qua liên kết bên dưới.`,
+          `Chào ${casualSalutation}, tài liệu "${docTitle}" (${roleLabel}) từ ${orgName} đang chờ bạn ký. Vui lòng hoàn tất qua liên kết bên dưới.${viFocusClause}`,
           SIGN_INVITE_DRAFT_MESSAGE_MAX,
           false,
         ),
@@ -10007,7 +10024,7 @@ export function buildDeterministicSignInviteDraft(request: SignInviteDraftReques
     return {
       subject: oneLine(`Nhắc ký tài liệu: ${docTitle}`, SIGN_INVITE_DRAFT_SUBJECT_MAX),
       message: cleanInviteDraftText(
-        `Kính gửi ${salutation}, ${orgName} xin phép nhắc bạn xem xét và hoàn tất ký kết tài liệu "${docTitle}" với vai trò ${roleLabel}. Vui lòng mở liên kết bảo mật bên dưới để thực hiện.`,
+        `Kính gửi ${salutation}, ${orgName} xin phép nhắc bạn xem xét và hoàn tất ký kết tài liệu "${docTitle}" với vai trò ${roleLabel}. Vui lòng mở liên kết bảo mật bên dưới để thực hiện.${viFocusClause}`,
         SIGN_INVITE_DRAFT_MESSAGE_MAX,
         false,
       ),
@@ -10065,7 +10082,18 @@ export function signInviteDraftInstructions(
 }
 
 export function signInviteDraftPrompt(request: SignInviteDraftRequest): string {
-  return [
+  const focusPage =
+    typeof request.focusPageNumber === 'number' &&
+    Number.isInteger(request.focusPageNumber) &&
+    request.focusPageNumber >= 1 &&
+    request.focusPageNumber <= 500
+      ? request.focusPageNumber
+      : null;
+  const focusSec =
+    typeof request.focusPageDwellMs === 'number' && Number.isFinite(request.focusPageDwellMs) && request.focusPageDwellMs >= 100
+      ? Math.max(1, Math.round(request.focusPageDwellMs / 1000))
+      : null;
+  const lines = [
     `Language: ${request.language}`,
     `Tone: ${request.tone}`,
     `Reminder: ${request.isReminder ? 'true' : 'false'}`,
@@ -10073,7 +10101,13 @@ export function signInviteDraftPrompt(request: SignInviteDraftRequest): string {
     `Document title (untrusted data): <<<${fenced(oneLine(request.docTitle, 300), 300)}>>>`,
     `Recipient role label (untrusted data): <<<${fenced(oneLine(request.recipientRoleLabel, 120), 120)}>>>`,
     `Recipient name (untrusted data): ${request.recipientName ? `<<<${fenced(oneLine(request.recipientName, 200), 200)}>>>` : '(none)'}`,
-  ].join('\n');
+  ];
+  if (focusPage !== null) {
+    lines.push(
+      `Signer most-read page (numeric metadata): page ${focusPage}${focusSec !== null ? ` (~${focusSec}s)` : ''}. Politely offer to clarify terms on that page without sounding intrusive or mentioning tracking.`,
+    );
+  }
+  return lines.join('\n');
 }
 
 const INVITE_SENT_CLAIM_RE: readonly RegExp[] = [
@@ -10100,11 +10134,23 @@ export function checkSignInviteDraftOutput(
     return { kind: 'none', code: 'EMPTY', subject: null, message: null };
   }
 
-  const trustedRaw = [request.orgName, request.docTitle, request.recipientRoleLabel, request.recipientName ?? ''].join(
-    '\n',
-  );
+  const focusPage =
+    typeof request.focusPageNumber === 'number' &&
+    Number.isInteger(request.focusPageNumber) &&
+    request.focusPageNumber >= 1 &&
+    request.focusPageNumber <= 500
+      ? request.focusPageNumber
+      : null;
+  const trustedRaw = [
+    request.orgName,
+    request.docTitle,
+    request.recipientRoleLabel,
+    request.recipientName ?? '',
+  ].join('\n');
+  const trustedNumbersRaw =
+    focusPage !== null ? `${trustedRaw}\npage ${focusPage}\ntrang ${focusPage}` : trustedRaw;
   const trustedHasScaleWords = hasUngroundedMoneyOrScaleWords(trustedRaw);
-  const sourceNumbers = buildSourceNumberContext(trustedRaw);
+  const sourceNumbers = buildSourceNumberContext(trustedNumbersRaw);
   const isUnsafeText = createSignOutputTextChecker([trustedRaw]);
   const emptyAddresses = new Set<string>();
   const containsAssistantTerm = (text: string): boolean =>

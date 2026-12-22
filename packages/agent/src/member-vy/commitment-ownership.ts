@@ -10,8 +10,9 @@
 // hai mươi ngày thôi") are not the speaker's own promise either; a question with "có ... không" or a question word is a question whoever asks it. Every one of these only adds drops.
 // Limits: a shared word is a loose match; a condition said after the promise ("Em gửi báo giá, nếu khách đồng ý.") and a spoken question with no question mark are not seen.
 import { negationFlipped } from '../translation-negation.ts';
+import { safeNormalize } from '../mark-run-cap.ts';
 
-const normalize = (text: string): string => text.normalize('NFC').replace(/[‘’ʼ]/g, "'").toLowerCase();
+const normalize = (text: string): string => safeNormalize(text, 'NFC').replace(/[‘’ʼ]/g, "'").toLowerCase();
 const BEFORE = '(?<![\\p{L}\\p{N}_])';
 const AFTER = '(?![\\p{L}\\p{N}_])';
 
@@ -86,7 +87,7 @@ function readSelfKin(spoken: string): SelfKin | null {
 const NOT_A_NAME = new Set(['anh', 'chị', 'em', 'ông', 'bà', 'cô', 'chú', 'bác', 'con', 'mai', 'bạn']);
 // The names by which another speaker is called in a sentence: the whole label, and its last word when the label is all capitalized words ("Minh Anh" is also "Anh" unless that is a pronoun).
 function namesOf(label: string): string[] {
-  const whole = label.normalize('NFC').replace(/\s+/g, ' ').trim();
+  const whole = safeNormalize(label, 'NFC').replace(/\s+/g, ' ').trim();
   const words = whole.split(' ');
   const names = [whole];
   const last = words[words.length - 1] ?? '';
@@ -192,8 +193,8 @@ function promisedWord(text: string, own: string): string | null {
 export function commitmentNotTheirs(cited: string, text: string, own: string, others: readonly string[], self: SelfKin | null = null): boolean {
   const said = contentWords(text);
   if (said.size === 0) return false;
-  const line = cited.normalize('NFC');
-  const proposed = text.normalize('NFC');
+  const line = safeNormalize(cited, 'NFC');
+  const proposed = safeNormalize(text, 'NFC');
   const sentences = sentencesOf(line).filter((sentence) => shares(said, sentence) > 0);
   if (sentences.length === 0) return false;
   // A refusal said, or the reverse (the text refuses what was promised): every clause that says it reads against the text.

@@ -36,6 +36,7 @@ import { signEnvelopePollMs } from './quote-sign-handoff.tsx';
 import { ErrorText, TableSkeleton } from './ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { useHrCurrency } from '../lib/hr-currency.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 const PHONE_TARGET = 'max-md:min-h-11';
@@ -93,6 +94,7 @@ export function HrAddendumPanel({
 }) {
   const t = useTranslations('hrEmployees.addendum');
   const f = useFormat();
+  const orgCurrency = useHrCurrency();
   const { locale } = useLocaleSetting();
 
   const latestEmployment = employee.employments[employee.employments.length - 1] ?? null;
@@ -633,8 +635,8 @@ export function HrAddendumPanel({
                     {(item.previousPayRate !== null || item.newPayRate !== null) && (
                       <span>
                         {t('payDeltaSummary', {
-                          prev: item.previousPayRate ? f.money(item.previousPayRate) : '-',
-                          next: item.newPayRate ? f.money(item.newPayRate) : '-',
+                          prev: item.previousPayRate ? f.money(item.previousPayRate, orgCurrency) : '-',
+                          next: item.newPayRate ? f.money(item.newPayRate, orgCurrency) : '-',
                         })}
                       </span>
                     )}
@@ -688,6 +690,7 @@ export function HrAddendumPanel({
 export function HrCareerTimelinePanel({ employeeId }: { employeeId: string }) {
   const t = useTranslations('hrEmployees.timeline');
   const f = useFormat();
+  const orgCurrency = useHrCurrency();
   const q = useQuery({
     ...orpc.hr.timeline.get.queryOptions({ input: { employeeId } }),
     ...ONCE,
@@ -724,7 +727,7 @@ export function HrCareerTimelinePanel({ employeeId }: { employeeId: string }) {
               {ev.subtitle && (
                 <p className="text-xs text-subtle-foreground">
                   {ev.kind === 'employment_started' && typeof ev.metadata.baseWage === 'string'
-                    ? `${f.money(ev.metadata.baseWage)} đ`
+                    ? f.money(ev.metadata.baseWage, orgCurrency)
                     : ev.subtitle}
                 </p>
               )}

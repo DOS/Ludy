@@ -1,25 +1,48 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The offscreen document: it holds the capture, because a service worker cannot (ADR-0047 point 10). It answers only the
 // background worker's messages and reports the elapsed time once a second for the REC badge.
+import { isRecordingStopReason, type RecordingStopReason } from '@ludy/meeting-recorder';
 import { startCapture, type Running } from './capture-run.ts';
 import {
   isOwnSender,
   parseCaptureStart,
+  type CaptureHeld,
   type CaptureStart,
   type Lost,
   type OffscreenMessage,
   type PauseReply,
+  type StartFailure,
   type StartReply,
   type StopReply,
   type Tick,
 } from './messages.ts';
 
 const LOST_TITLE_MAX_CODE_POINTS = 200;
+const LOST_TITLE_MAX_RAW_LENGTH = 4096;
+const MAX_HELD_SINCE_LENGTH = 64;
 // Strips C0/C1 controls (\p{Cc}), format/bidi/zero-width chars (\p{Cf}, including \u200B-\u200D, \uFEFF, \u2060, \u00AD),
-// lone UTF-16 surrogates (\p{Cs}), combining grapheme joiner (\u034F), Mongolian vowel separator (\u180E),
-// line/paragraph separators (\u2028-\u2029), interlinear annotations (\uFFF9-\uFFFB), and Unicode Tags (\u{E0000}-\u{E007F}).
-const LOST_TITLE_DISALLOWED_RE = /[\p{Cc}\p{Cf}\p{Cs}\u034F\u180E\u2028\u2029\uFFF9-\uFFFB\u{E0000}-\u{E007F}]+/gu;
+// lone UTF-16 surrogates (\p{Cs}), combining grapheme joiner (\u034F), Hangul/Braille fillers (\u115F, \u1160, \u2800,
+// \u3164, \uFFA0), Mongolian variation selectors & vowel separator (\u180B-\u180E), line/paragraph separators
+// (\u2028-\u2029), variation selectors (\uFE00-\uFE0F, \u{E0100}-\u{E01EF}), interlinear annotations (\uFFF9-\uFFFB),
+// and Unicode Tags (\u{E0000}-\u{E007F}).
+const LOST_TITLE_DISALLOWED_RE =
+  /(?:[\p{Cc}\p{Cf}\p{Cs}\u034F\u115F\u1160\u180E\u2028\u2029\u2800\u3164\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}]|\p{Variation_Selector})+/gu;
 const LOST_TITLE_GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+const START_FAILURES: ReadonlySet<string> = new Set<StartFailure>([
+  'invalid',
+  'title',
+  'consentMethod',
+  'consentAgreed',
+  'consentPolicy',
+  'permission',
+  'busy',
+  'signedOut',
+  'device',
+  'store',
+  'setup',
+  'captureRunning',
+  'linkTarget',
+]);
 
 let current: Running | null = null;
 let ticker: ReturnType<typeof setInterval> | undefined;
@@ -51,12 +74,75 @@ function hasRuntimeContext(): boolean {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null) return false;
-  const proto: unknown = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
+  try {
+    const proto: unknown = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
 }
 
 function readOwn(record: Record<string, unknown>, key: string): unknown {
-  return Object.hasOwn(record, key) ? record[key] : undefined;
+  try {
+    return Object.hasOwn(record, key) ? record[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function safeReadProp(target: unknown, key: string): unknown {
+  if (typeof target !== 'object' || target === null) return undefined;
+  try {
+    return (target as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function safeReadString(target: unknown, key: string, fallback = ''): string {
+  const value = safeReadProp(target, key);
+  return typeof value === 'string' ? value : fallback;
+}
+
+function isStartFailure(value: unknown): value is StartFailure {
+  return typeof value === 'string' && START_FAILURES.has(value);
+}
+
+function extractCaptureHeld(raw: unknown): CaptureHeld | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const kind = readOwn(raw, 'kind');
+  const since = readOwn(raw, 'since');
+  const own = readOwn(raw, 'own');
+  if (kind !== 'extension' && kind !== 'app' && kind !== 'desktop') return undefined;
+  if (
+    typeof since !== 'string' ||
+    since.length === 0 ||
+    since.length > MAX_HELD_SINCE_LENGTH ||
+    /\s/u.test(since) ||
+    /[\p{Cc}\p{Cf}\p{Cs}]/u.test(since)
+  ) {
+    return undefined;
+  }
+  return { kind, since, ...(own === true ? { own: true as const } : {}) };
+}
+
+function extractStopResult(
+  done: unknown,
+  fallbackMeetingId: string,
+): { uploaded: boolean; meetingId: string; message?: string } {
+  if (!isPlainObject(done)) {
+    return { uploaded: false, meetingId: fallbackMeetingId };
+  }
+  const rawUploaded = readOwn(done, 'uploaded');
+  const rawMeetingId = readOwn(done, 'meetingId');
+  const rawMessage = readOwn(done, 'message');
+  const meetingId = typeof rawMeetingId === 'string' && rawMeetingId !== '' ? rawMeetingId : fallbackMeetingId;
+  const message = typeof rawMessage === 'string' ? rawMessage : undefined;
+  return {
+    uploaded: rawUploaded === true,
+    meetingId,
+    ...(message !== undefined ? { message } : {}),
+  };
 }
 
 type OffscreenMessageType = OffscreenMessage['type'];
@@ -93,9 +179,20 @@ function countCodePoints(text: string): number {
   return count;
 }
 
+function boundRawLostTitle(raw: string): string {
+  if (raw.length <= LOST_TITLE_MAX_RAW_LENGTH) return raw;
+  let end = LOST_TITLE_MAX_RAW_LENGTH;
+  const prev = raw.charCodeAt(end - 1);
+  const next = raw.charCodeAt(end);
+  if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+    end -= 1;
+  }
+  return raw.slice(0, end);
+}
+
 export function sanitizeLostTitle(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  const cleaned = raw
+  const cleaned = boundRawLostTitle(raw)
     .replace(/[\r\n\t]+/g, ' ')
     .replace(LOST_TITLE_DISALLOWED_RE, '')
     .normalize('NFC')
@@ -164,26 +261,30 @@ function enqueuePauseOperation(action: 'pause' | 'resume'): Promise<PauseReply> 
     }
     try {
       if (action === 'pause') {
-        const res = target.pause ? await target.pause() : { paused: true, elapsedMs: target.elapsedMs() };
+        const res: unknown =
+          typeof target.pause === 'function' ? await target.pause() : { paused: true, elapsedMs: target.elapsedMs() };
         if (current !== target || stopping !== null || seq !== pauseSeq) {
           return { ok: false, reason: 'idle' };
         }
         return {
           ok: true,
-          paused: res.paused === true,
-          elapsedMs: sanitizeNonNegativeNumber(res.elapsedMs, 0),
+          paused: safeReadProp(res, 'paused') === true,
+          elapsedMs: sanitizeNonNegativeNumber(safeReadProp(res, 'elapsedMs'), 0),
         };
       }
-      const res = target.resume ? await target.resume() : { paused: false, elapsedMs: target.elapsedMs(), resumedAt: Date.now() };
+      const res: unknown =
+        typeof target.resume === 'function'
+          ? await target.resume()
+          : { paused: false, elapsedMs: target.elapsedMs(), resumedAt: Date.now() };
       if (current !== target || stopping !== null || seq !== pauseSeq) {
         return { ok: false, reason: 'idle' };
       }
       const fallbackResumedAt = sanitizeNonNegativeNumber(Date.now(), 0);
       return {
         ok: true,
-        paused: res.paused === true,
-        elapsedMs: sanitizeNonNegativeNumber(res.elapsedMs, 0),
-        resumedAt: sanitizeNonNegativeNumber(res.resumedAt, fallbackResumedAt),
+        paused: safeReadProp(res, 'paused') === true,
+        elapsedMs: sanitizeNonNegativeNumber(safeReadProp(res, 'elapsedMs'), 0),
+        resumedAt: sanitizeNonNegativeNumber(safeReadProp(res, 'resumedAt'), fallbackResumedAt),
       };
     } catch {
       if (current !== target || stopping !== null || seq !== pauseSeq) {
@@ -223,7 +324,9 @@ function handleMessage(raw: unknown, sender: unknown, respond: (response?: unkno
     const activeRunning = current ?? failedStop;
     safeRespond(respond, {
       active: activeRunning !== null || startPromise !== null || stopping !== null,
-      ...(activeRunning ? { meetingId: activeRunning.meetingId, paused: safeIsPaused(activeRunning) } : {}),
+      ...(activeRunning
+        ? { meetingId: safeReadString(activeRunning, 'meetingId', ''), paused: safeIsPaused(activeRunning) }
+        : {}),
     });
     return undefined;
   }
@@ -264,9 +367,17 @@ function handleMessage(raw: unknown, sender: unknown, respond: (response?: unkno
           .catch(() => undefined);
       }
       if (stopping !== null) return { ok: false, reason: 'setup' };
-      const started = await startCapture(command);
-      if (!started.ok) return { ok: false, reason: started.reason, ...(started.held ? { held: started.held } : {}) };
-      const running = started.running;
+      const started: unknown = await startCapture(command);
+      if (!isPlainObject(started)) return { ok: false, reason: 'setup' };
+      if (readOwn(started, 'ok') !== true) {
+        const rawReason = readOwn(started, 'reason');
+        const reason: StartFailure = isStartFailure(rawReason) ? rawReason : 'setup';
+        const held = extractCaptureHeld(readOwn(started, 'held'));
+        return { ok: false, reason, ...(held ? { held } : {}) };
+      }
+      const rawRunning = readOwn(started, 'running');
+      if (typeof rawRunning !== 'object' || rawRunning === null) return { ok: false, reason: 'setup' };
+      const running = rawRunning as Running;
       current = running;
       let lostClaimed = false;
       try {
@@ -274,6 +385,7 @@ function handleMessage(raw: unknown, sender: unknown, respond: (response?: unkno
         // worker is told so the badge and the popup say so. The same running object, so a stop the member clicks is not reported.
         running.onLost((reason) => {
           if (lostClaimed || (current !== running && failedStop !== running) || stopping !== null) return;
+          const safeReason: RecordingStopReason = isRecordingStopReason(reason) ? reason : 'unknown';
           lostClaimed = true;
           current = null;
           failedStop = null;
@@ -285,22 +397,30 @@ function handleMessage(raw: unknown, sender: unknown, respond: (response?: unkno
               if (pauseChain) {
                 await awaitPendingPauseChain();
               }
-              let done: { uploaded: boolean; meetingId: string; message?: string };
+              let done: unknown;
               try {
-                done = await running.stop(reason);
+                done = await running.stop(safeReason);
               } catch {
-                done = { uploaded: false, meetingId: running.meetingId };
+                done = undefined;
               }
+              const fallbackMeetingId = safeReadString(running, 'meetingId', '');
+              const stopResult = extractStopResult(done, fallbackMeetingId);
+              const lostMeetingId = fallbackMeetingId || stopResult.meetingId;
               // Wait until capture-start's reply has been sent so the worker can bind meetingId before receiving 'lost'.
               await startResponded;
               await safeSendRuntimeMessage({
                 type: 'lost',
-                reason,
-                meetingId: running.meetingId,
+                reason: safeReason,
+                meetingId: lostMeetingId,
                 title: sanitizeLostTitle(command.title),
-                uploaded: done.uploaded,
+                uploaded: stopResult.uploaded,
               } satisfies Lost);
-              return { ok: true, ...done };
+              return {
+                ok: true,
+                uploaded: stopResult.uploaded,
+                meetingId: stopResult.meetingId,
+                ...(stopResult.message !== undefined ? { message: stopResult.message } : {}),
+              };
             } finally {
               settled = true;
               if (stopping === task) stopping = null;
@@ -328,12 +448,16 @@ function handleMessage(raw: unknown, sender: unknown, respond: (response?: unkno
             }
           }, 1000);
         }
+        const meetingId = safeReadString(running, 'meetingId', '');
+        const startedAt = sanitizeNonNegativeNumber(safeReadProp(running, 'startedAt'), 0);
+        const micMissing = safeReadProp(running, 'micMissing') === true;
+        const videoMissing = safeReadProp(running, 'videoMissing') === true;
         return {
           ok: true,
-          meetingId: running.meetingId,
-          startedAt: running.startedAt,
-          micMissing: running.micMissing,
-          ...(running.videoMissing ? { videoMissing: true } : {}),
+          meetingId,
+          startedAt,
+          micMissing,
+          ...(videoMissing ? { videoMissing: true } : {}),
         };
       } catch {
         clearTicker();
@@ -393,8 +517,15 @@ function handleMessage(raw: unknown, sender: unknown, respond: (response?: unkno
           // Keep ticker cleared even if running.stop() rejects so intervals never leak while awaiting a retry.
           clearTicker();
           try {
-            const done = await running.stop();
-            return { ok: true, ...done };
+            const done: unknown = await running.stop();
+            const fallbackMeetingId = safeReadString(running, 'meetingId', '');
+            const stopResult = extractStopResult(done, fallbackMeetingId);
+            return {
+              ok: true,
+              uploaded: stopResult.uploaded,
+              meetingId: stopResult.meetingId,
+              ...(stopResult.message !== undefined ? { message: stopResult.message } : {}),
+            };
           } catch {
             failedStop = running;
             return { ok: false, reason: 'error' };

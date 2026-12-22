@@ -39,6 +39,7 @@ import {
   type LoadedOpenActionItems,
   type MeetingActionFailureReason,
 } from './actions.ts';
+import { sanitizeHermesDisplayLine } from './hermes-unicode.ts';
 import {
   canDismissOpenAction,
   clearRevokedMeetingsQueries,
@@ -89,7 +90,135 @@ export interface OpenActionsViewProps {
 type QueryReasonError = Error & {
   reason?: MeetingActionFailureReason;
   retryAfterSeconds?: number | null;
+  isStaleSession?: true;
 };
+
+const OPEN_ACTIONS_RETRY_AFTER_MAX_SECONDS = 86_400;
+const OPEN_ACTIONS_YMD_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const OPEN_ACTIONS_ISO_DATETIME_RE =
+  /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:[Zz]|([+-])(\d{2})(?::?(\d{2}))?)?$/;
+
+function createStaleSessionError(): QueryReasonError {
+  return Object.assign(new Error('stale-session'), {
+    isStaleSession: true as const,
+  });
+}
+
+/**
+ * Identifies internal `stale-session` query aborts thrown on tenant, user, or epoch mismatch
+ * so danger banners and count resets suppress internal aborts during sign-out or account switch (#11654).
+ */
+export function isStaleOpenActionsSessionError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as {
+    message?: unknown;
+    reason?: unknown;
+    isStaleSession?: unknown;
+  };
+  return (
+    candidate.isStaleSession === true ||
+    (candidate.message === 'stale-session' && candidate.reason === undefined)
+  );
+}
+
+/**
+ * Clamps a retry-after duration to a finite positive integer (rounded up, capped at 24h)
+ * or `null` when missing, non-finite, zero, or negative (#11654).
+ */
+export function clampOpenActionsRetryAfterSeconds(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    return null;
+  }
+  const rounded = Math.ceil(value);
+  if (!Number.isFinite(rounded) || rounded <= 0) return null;
+  return Math.min(rounded, OPEN_ACTIONS_RETRY_AFTER_MAX_SECONDS);
+}
+
+/**
+ * Clamps an untrusted count to a finite non-negative safe integer (`0` for non-finite or negative values) (#11654).
+ */
+export function clampOpenActionsCount(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  const floored = Math.floor(value);
+  return Number.isSafeInteger(floored) && floored > 0 ? floored : 0;
+}
+
+function isValidCalendarDate(year: number, month: number, day: number): boolean {
+  if (year < 1970 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return false;
+  }
+  const ms = Date.UTC(year, month - 1, day);
+  if (!Number.isFinite(ms)) return false;
+  const probe = new Date(ms);
+  return (
+    probe.getUTCFullYear() === year &&
+    probe.getUTCMonth() + 1 === month &&
+    probe.getUTCDate() === day
+  );
+}
+
+/**
+ * Validates and formats an Open Actions date (`whenDate` or `heldAt`), returning `''` for
+ * non-string, blank, invalid calendar (e.g. `2026-02-31`), out-of-range, or unparseable inputs (#11654).
+ */
+export function formatOpenActionsDate(value: unknown, locale: Locale): string {
+  const cleaned = sanitizeHermesDisplayLine(value);
+  if (cleaned.length === 0) return '';
+  const ymd = OPEN_ACTIONS_YMD_RE.exec(cleaned);
+  if (ymd?.[1] && ymd[2] && ymd[3]) {
+    const year = Number(ymd[1]);
+    const month = Number(ymd[2]);
+    const day = Number(ymd[3]);
+    if (!isValidCalendarDate(year, month, day)) return '';
+    return sanitizeHermesDisplayLine(formatDateShort(cleaned, locale));
+  }
+  const iso = OPEN_ACTIONS_ISO_DATETIME_RE.exec(cleaned);
+  if (iso?.[1] && iso[2] && iso[3] && iso[4] && iso[5]) {
+    const year = Number(iso[1]);
+    const month = Number(iso[2]);
+    const day = Number(iso[3]);
+    if (!isValidCalendarDate(year, month, day)) return '';
+    const hour = Number(iso[4]);
+    const minute = Number(iso[5]);
+    const second = iso[6] !== undefined ? Number(iso[6]) : 0;
+    if (hour > 23 || minute > 59 || second > 59) return '';
+    if (iso[9] !== undefined) {
+      const offsetHour = Number(iso[9]);
+      const offsetMinute = iso[10] !== undefined ? Number(iso[10]) : 0;
+      if (offsetHour > 23 || offsetMinute > 59) return '';
+    }
+    const parsed = new Date(cleaned);
+    if (!Number.isFinite(parsed.getTime())) return '';
+    const formatted = sanitizeHermesDisplayLine(formatDateShort(cleaned, locale));
+    return formatted.toLowerCase() === 'invalid date' ? '' : formatted;
+  }
+  return '';
+}
+
+function purgeOpenActionsScopeQueries(
+  targetQc: Pick<ReturnType<typeof useQueryClient>, 'removeQueries'>,
+  scope: { serverUrl: string; orgSlug: string },
+): void {
+  if (
+    typeof scope.serverUrl !== 'string' ||
+    scope.serverUrl.trim().length === 0 ||
+    typeof scope.orgSlug !== 'string' ||
+    scope.orgSlug.trim().length === 0
+  ) {
+    return;
+  }
+  if (typeof targetQc.removeQueries !== 'function') return;
+  try {
+    clearRevokedMeetingsQueries(targetQc, {
+      serverUrl: scope.serverUrl,
+      orgSlug: scope.orgSlug,
+    });
+  } catch {
+    // Never block teardown or session switches on query cache removal errors.
+  }
+}
 
 export interface OpenActionsQueryScope {
   openActionsPrefix: readonly ['meetings', 'open-actions', string, string, string];
@@ -105,15 +234,17 @@ export function isOpenActionsRevocationReason(
 }
 
 /**
- * Fail-closed user binding: rejects missing/blank userId or an unbound session (`boundUserId === null`).
+ * Fail-closed user binding: rejects missing/blank userId or an unbound session (`boundUserId === null`),
+ * comparing trimmed non-empty user IDs (#10526, #11654).
  */
-export function isOpenActionsBoundUser(boundUserId: string | null, userId: string | null): boolean {
-  return (
-    typeof userId === 'string' &&
-    userId.trim().length > 0 &&
-    typeof boundUserId === 'string' &&
-    boundUserId === userId
-  );
+export function isOpenActionsBoundUser(
+  boundUserId: string | null | undefined,
+  userId: string | null | undefined,
+): boolean {
+  if (typeof boundUserId !== 'string' || typeof userId !== 'string') return false;
+  const trimmedBound = boundUserId.trim();
+  const trimmedUser = userId.trim();
+  return trimmedBound.length > 0 && trimmedUser.length > 0 && trimmedBound === trimmedUser;
 }
 
 /**
@@ -295,14 +426,24 @@ function OpenActionCard(props: {
 
   const isAccepted = state.isAccepted || acceptedLocally;
   const dismissible = canDismissOpenAction(row, role);
-  const whoText = typeof row.who === 'string' ? row.who.trim() : '';
-  const whenText = typeof row.when === 'string' ? row.when.trim() : '';
-  const titleText = typeof row.title === 'string' ? row.title.trim() : '';
-  const dueLabel = row.whenDate ? formatDateShort(row.whenDate, locale) : whenText;
+  const whoText = sanitizeHermesDisplayLine(row.who);
+  const whenText = sanitizeHermesDisplayLine(row.when);
+  const titleText = sanitizeHermesDisplayLine(row.title);
+  const meetingTitleText = sanitizeHermesDisplayLine(row.meetingTitle);
+  const assigneeSeatText = sanitizeHermesDisplayLine(row.assigneeSeat);
+  const dueLabel = formatOpenActionsDate(row.whenDate, locale) || whenText;
+  const heldAtLabel = formatOpenActionsDate(row.heldAt, locale);
+  const meetingLabel =
+    meetingTitleText && heldAtLabel
+      ? `${meetingTitleText} (${heldAtLabel})`
+      : meetingTitleText || heldAtLabel;
   const preselectedSeat =
     state.preselectedSeatId
       ? state.offeredSeats.find((s) => s.id === state.preselectedSeatId) ?? null
       : null;
+  const preselectedSeatTitle = preselectedSeat
+    ? sanitizeHermesDisplayLine(preselectedSeat.title)
+    : '';
 
   return (
     <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
@@ -325,12 +466,20 @@ function OpenActionCard(props: {
         {row.flags.includes('asked_aloud') ? (
           <Badge label={t('meetings.detail.flagAskedAloud')} tone="info" />
         ) : null}
-        {row.links.map((link, idx) => (
-          <Badge key={`${row.id}-lnk-${link.kind}-${link.id}-${idx}`} label={link.name} tone="info" />
-        ))}
+        {row.links.map((link, idx) => {
+          const cleanLinkName = sanitizeHermesDisplayLine(link.name);
+          if (cleanLinkName.length === 0) return null;
+          return (
+            <Badge
+              key={`${row.id}-lnk-${link.kind}-${link.id}-${idx}`}
+              label={cleanLinkName}
+              tone="info"
+            />
+          );
+        })}
       </View>
 
-      <Text style={[styles.cardTitle, { color: palette.text }]}>{row.title}</Text>
+      <Text style={[styles.cardTitle, { color: palette.text }]}>{titleText}</Text>
 
       {whoText ? (
         <Text style={[styles.meta, { color: palette.muted }]}>
@@ -338,9 +487,9 @@ function OpenActionCard(props: {
         </Text>
       ) : null}
 
-      {isAccepted && row.assigneeSeat ? (
+      {isAccepted && assigneeSeatText ? (
         <Text style={[styles.meta, { color: palette.muted }]}>
-          {t('meetings.detail.seatLabel', { seat: row.assigneeSeat })}
+          {t('meetings.detail.seatLabel', { seat: assigneeSeatText })}
         </Text>
       ) : null}
 
@@ -352,7 +501,9 @@ function OpenActionCard(props: {
 
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={t('meetings.openActions.openMeeting', { title: row.meetingTitle })}
+        accessibilityLabel={sanitizeHermesDisplayLine(
+          t('meetings.openActions.openMeeting', { title: meetingTitleText }),
+        )}
         onPress={() => onOpenMeeting(row.meetingId)}
         style={{
           minHeight: 48,
@@ -363,9 +514,7 @@ function OpenActionCard(props: {
         }}
       >
         <Text style={[styles.meta, { color: palette.primary, fontWeight: '600' }]}>
-          {row.heldAt
-            ? `${row.meetingTitle} (${formatDateShort(row.heldAt, locale)})`
-            : row.meetingTitle}
+          {meetingLabel}
         </Text>
       </Pressable>
 
@@ -377,22 +526,28 @@ function OpenActionCard(props: {
         ) : (
           <View style={{ gap: 8, marginTop: 2 }}>
             {preselectedSeat ? (
-              <Text style={[styles.meta, { color: palette.text }]}>
-                {t('meetings.detail.seatLabel', { seat: preselectedSeat.title })}
-              </Text>
+              preselectedSeatTitle ? (
+                <Text style={[styles.meta, { color: palette.text }]}>
+                  {t('meetings.detail.seatLabel', { seat: preselectedSeatTitle })}
+                </Text>
+              ) : null
             ) : state.selectableSeats.length > 0 ? (
               <View style={{ gap: 6 }}>
                 <Text style={[styles.meta, { color: palette.muted }]}>{t('meetings.detail.pickSeatHint')}</Text>
                 <View style={styles.actionsRow}>
-                  {state.selectableSeats.map((seat) => (
-                    <ChoiceChip
-                      key={seat.id}
-                      label={seat.title}
-                      selected={selectedSeatId === seat.id}
-                      disabled={anyBusy}
-                      onPress={() => setSelectedSeatId(seat.id)}
-                    />
-                  ))}
+                  {state.selectableSeats.map((seat) => {
+                    const cleanSeatTitle = sanitizeHermesDisplayLine(seat.title);
+                    if (cleanSeatTitle.length === 0) return null;
+                    return (
+                      <ChoiceChip
+                        key={seat.id}
+                        label={cleanSeatTitle}
+                        selected={selectedSeatId === seat.id}
+                        disabled={anyBusy}
+                        onPress={() => setSelectedSeatId(seat.id)}
+                      />
+                    );
+                  })}
                 </View>
               </View>
             ) : (
@@ -402,7 +557,9 @@ function OpenActionCard(props: {
             <View style={styles.actionsRow}>
               <PrimaryButton
                 label={acceptBusy ? t('meetings.detail.accepting') : t('meetings.detail.acceptButton')}
-                accessibilityLabel={t('meetings.detail.acceptA11y', { title: row.title })}
+                accessibilityLabel={sanitizeHermesDisplayLine(
+                  t('meetings.detail.acceptA11y', { title: titleText }),
+                )}
                 busy={acceptBusy}
                 disabled={anyBusy || !selectedSeatId || titleText.length === 0}
                 onPress={() => onAccept(row, selectedSeatId)}
@@ -410,7 +567,9 @@ function OpenActionCard(props: {
               {dismissible ? (
                 <SecondaryButton
                   label={dismissBusy ? t('meetings.openActions.dismissing') : t('meetings.openActions.dismissButton')}
-                  accessibilityLabel={t('meetings.openActions.dismissA11y', { title: row.title })}
+                  accessibilityLabel={sanitizeHermesDisplayLine(
+                    t('meetings.openActions.dismissA11y', { title: titleText }),
+                  )}
                   busy={dismissBusy}
                   disabled={anyBusy}
                   onPress={() => onDismiss(row)}
@@ -422,8 +581,14 @@ function OpenActionCard(props: {
       ) : null}
 
       {feedback ? (
-        <Banner tone={feedback.tone === 'danger' ? 'danger' : 'info'}>
-          <Body tone={feedback.tone === 'danger' ? 'danger' : 'normal'}>{feedback.text}</Body>
+        <Banner
+          tone={feedback.tone === 'danger' ? 'danger' : 'info'}
+          accessibilityRole={feedback.tone === 'danger' ? 'alert' : 'summary'}
+          accessibilityLiveRegion="polite"
+        >
+          <Body tone={feedback.tone === 'danger' ? 'danger' : 'normal'}>
+            {sanitizeHermesDisplayLine(feedback.text)}
+          </Body>
         </Banner>
       ) : null}
     </View>
@@ -438,7 +603,10 @@ function OpenFocusPanel(props: {
 }) {
   const { answer, locale, onOpenMeeting, onClose } = props;
   const palette = usePalette();
-  const skippedContacts = Math.max(0, answer.rows - answer.offered);
+  const safeRows = clampOpenActionsCount(answer.rows);
+  const safeOffered = clampOpenActionsCount(answer.offered);
+  const safeDropped = clampOpenActionsCount(answer.dropped);
+  const skippedContacts = Math.max(0, safeRows - safeOffered);
 
   return (
     <View
@@ -471,64 +639,72 @@ function OpenFocusPanel(props: {
         <Body tone="muted">{t('meetings.openActions.focus.none')}</Body>
       ) : (
         <View style={{ gap: 8 }}>
-          {answer.picks.map((pick, index) => (
-            <View
-              key={pick.id}
-              style={[
-                styles.card,
-                {
-                  padding: 12,
-                  borderColor: palette.border,
-                  backgroundColor: palette.background,
-                  gap: 6,
-                },
-              ]}
-            >
-              <View style={styles.actionsRow}>
-                {pick.overdue ? (
-                  <Badge label={t('meetings.openActions.overdueBadge')} tone="danger" />
-                ) : null}
-                {!pick.assigned ? (
-                  <Badge label={t('meetings.openActions.unassignedBadge')} tone="warn" />
-                ) : null}
-              </View>
-              <Text style={[styles.cardTitle, { color: palette.text }]}>
-                {`${index + 1}. ${pick.title}`}
-              </Text>
-              {pick.whenDate ? (
-                <Text style={[styles.meta, { color: pick.overdue ? palette.danger : palette.muted }]}>
-                  {t('meetings.openActions.focus.dueDate', {
-                    date: formatDateShort(pick.whenDate, locale),
-                  })}
-                </Text>
-              ) : null}
-              {pick.reason ? (
-                <Text style={[styles.body, { color: palette.text }]}>{pick.reason}</Text>
-              ) : null}
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t('meetings.openActions.openMeeting', { title: pick.meetingTitle })}
-                onPress={() => onOpenMeeting(pick.meetingId)}
-                style={{
-                  minHeight: 48,
-                  minWidth: 48,
-                  justifyContent: 'center',
-                  alignSelf: 'flex-start',
-                  paddingVertical: 4,
-                }}
+          {answer.picks.map((pick, index) => {
+            const pickTitle = sanitizeHermesDisplayLine(pick.title);
+            const pickDueDate = formatOpenActionsDate(pick.whenDate, locale);
+            const pickReason = sanitizeHermesDisplayLine(pick.reason);
+            const pickMeetingTitle = sanitizeHermesDisplayLine(pick.meetingTitle);
+            return (
+              <View
+                key={pick.id}
+                style={[
+                  styles.card,
+                  {
+                    padding: 12,
+                    borderColor: palette.border,
+                    backgroundColor: palette.background,
+                    gap: 6,
+                  },
+                ]}
               >
-                <Text style={[styles.meta, { color: palette.primary, fontWeight: '600' }]}>
-                  {pick.meetingTitle}
+                <View style={styles.actionsRow}>
+                  {pick.overdue ? (
+                    <Badge label={t('meetings.openActions.overdueBadge')} tone="danger" />
+                  ) : null}
+                  {!pick.assigned ? (
+                    <Badge label={t('meetings.openActions.unassignedBadge')} tone="warn" />
+                  ) : null}
+                </View>
+                <Text style={[styles.cardTitle, { color: palette.text }]}>
+                  {`${index + 1}. ${pickTitle}`}
                 </Text>
-              </Pressable>
-            </View>
-          ))}
+                {pickDueDate ? (
+                  <Text style={[styles.meta, { color: pick.overdue ? palette.danger : palette.muted }]}>
+                    {t('meetings.openActions.focus.dueDate', {
+                      date: pickDueDate,
+                    })}
+                  </Text>
+                ) : null}
+                {pickReason ? (
+                  <Text style={[styles.body, { color: palette.text }]}>{pickReason}</Text>
+                ) : null}
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={sanitizeHermesDisplayLine(
+                    t('meetings.openActions.openMeeting', { title: pickMeetingTitle }),
+                  )}
+                  onPress={() => onOpenMeeting(pick.meetingId)}
+                  style={{
+                    minHeight: 48,
+                    minWidth: 48,
+                    justifyContent: 'center',
+                    alignSelf: 'flex-start',
+                    paddingVertical: 4,
+                  }}
+                >
+                  <Text style={[styles.meta, { color: palette.primary, fontWeight: '600' }]}>
+                    {pickMeetingTitle}
+                  </Text>
+                </Pressable>
+              </View>
+            );
+          })}
         </View>
       )}
 
       {answer.more ? (
         <Text style={[styles.meta, { color: palette.muted }]}>
-          {t('meetings.openActions.focus.more', { count: String(answer.rows) })}
+          {t('meetings.openActions.focus.more', { count: String(safeRows) })}
         </Text>
       ) : null}
       {skippedContacts > 0 ? (
@@ -536,9 +712,9 @@ function OpenFocusPanel(props: {
           {t('meetings.openActions.focus.contactSkipped', { count: String(skippedContacts) })}
         </Text>
       ) : null}
-      {answer.dropped > 0 ? (
+      {safeDropped > 0 ? (
         <Text style={[styles.meta, { color: palette.muted }]}>
-          {t('meetings.openActions.focus.dropped', { count: String(answer.dropped) })}
+          {t('meetings.openActions.focus.dropped', { count: String(safeDropped) })}
         </Text>
       ) : null}
       <Text style={[styles.meta, { color: palette.muted }]}>
@@ -618,7 +794,17 @@ export function OpenActionsView(props: OpenActionsViewProps) {
   const dismissAlertSeqRef = useRef(0);
   const refreshingRef = useRef(false);
   const refreshSeqRef = useRef(0);
+  const loadingMoreRef = useRef(false);
+  const loadMoreSeqRef = useRef(0);
   const scopeRef = useRef(currentScope);
+  const qcRef = useRef(qc);
+  const onAllCountChangeRef = useRef(onAllCountChange);
+  const prevScopeRef = useRef({
+    scope: currentScope,
+    serverUrl,
+    orgSlug,
+    userId: userId ?? '',
+  });
   const revokedKeyRef = useRef<string | null>(null);
   const debouncerRef = useRef(createMeetingSearchDebouncer(MEETING_SEARCH_DEBOUNCE_MS));
 
@@ -642,6 +828,8 @@ export function OpenActionsView(props: OpenActionsViewProps) {
     dismissAlertOpenRef.current = false;
     refreshSeqRef.current += 1;
     refreshingRef.current = false;
+    loadMoreSeqRef.current += 1;
+    loadingMoreRef.current = false;
     setOwnerScope('all');
     setOverdueOnly(false);
     setRawQuery('');
@@ -662,6 +850,11 @@ export function OpenActionsView(props: OpenActionsViewProps) {
   }, []);
 
   useEffect(() => {
+    qcRef.current = qc;
+    onAllCountChangeRef.current = onAllCountChange;
+  }, [qc, onAllCountChange]);
+
+  useEffect(() => {
     mountedRef.current = true;
     const debouncer = debouncerRef.current;
     return () => {
@@ -677,15 +870,36 @@ export function OpenActionsView(props: OpenActionsViewProps) {
       dismissAlertOpenRef.current = false;
       refreshSeqRef.current += 1;
       refreshingRef.current = false;
+      loadMoreSeqRef.current += 1;
+      loadingMoreRef.current = false;
     };
   }, []);
 
   useEffect(() => {
+    const prev = prevScopeRef.current;
+    const scopeChanged =
+      prev.scope !== currentScope ||
+      prev.serverUrl !== serverUrl ||
+      prev.orgSlug !== orgSlug ||
+      prev.userId !== (userId ?? '');
+    if (scopeChanged) {
+      purgeOpenActionsScopeQueries(qcRef.current, {
+        serverUrl: prev.serverUrl,
+        orgSlug: prev.orgSlug,
+      });
+      onAllCountChangeRef.current?.(null);
+      prevScopeRef.current = {
+        scope: currentScope,
+        serverUrl,
+        orgSlug,
+        userId: userId ?? '',
+      };
+    }
     scopeRef.current = currentScope;
     revokedKeyRef.current = null;
     setRevokedReason(null);
     wipeViewLocalState();
-  }, [currentScope, wipeViewLocalState]);
+  }, [currentScope, serverUrl, orgSlug, userId, wipeViewLocalState]);
 
   useEffect(() => {
     return session.subscribe(() => {
@@ -702,6 +916,8 @@ export function OpenActionsView(props: OpenActionsViewProps) {
       });
       if (!stillValid) {
         wipeViewLocalState();
+        purgeOpenActionsScopeQueries(qcRef.current, { serverUrl, orgSlug });
+        onAllCountChangeRef.current?.(null);
       }
     });
   }, [serverUrl, orgSlug, userId, wipeViewLocalState]);
@@ -751,7 +967,8 @@ export function OpenActionsView(props: OpenActionsViewProps) {
 
   function clearRevokedScopeCacheAndQueries(): void {
     void Promise.resolve(meetingsCache.clearScope({ serverUrl, orgSlug, userId })).catch(() => undefined);
-    clearRevokedMeetingsQueries(qc, { serverUrl, orgSlug });
+    purgeOpenActionsScopeQueries(qc, { serverUrl, orgSlug });
+    onAllCountChangeRef.current?.(null);
   }
 
   const sessionBound = isActiveBoundSession();
@@ -798,7 +1015,7 @@ export function OpenActionsView(props: OpenActionsViewProps) {
       const startEpoch = meetingsCache.epoch();
       const activeScope = currentScope;
       if (!isSameTenantEpoch(activeScope, startEpoch)) {
-        throw new Error('stale-session');
+        throw createStaleSessionError();
       }
       const outcome = await loadOpenActionItems(
         {
@@ -821,13 +1038,13 @@ export function OpenActionsView(props: OpenActionsViewProps) {
       );
 
       if (signal.aborted || !isSameTenantEpoch(activeScope, startEpoch)) {
-        throw new Error('stale-session');
+        throw createStaleSessionError();
       }
 
       if (!outcome.ok) {
         throw Object.assign(new Error(outcome.reason), {
           reason: outcome.reason,
-          retryAfterSeconds: outcome.retryAfterSeconds ?? null,
+          retryAfterSeconds: clampOpenActionsRetryAfterSeconds(outcome.retryAfterSeconds),
         });
       }
 
@@ -854,7 +1071,7 @@ export function OpenActionsView(props: OpenActionsViewProps) {
 
   useEffect(() => {
     const err = actionsQuery.error;
-    if (err && isOpenActionsRevocationReason(err.reason)) {
+    if (err && !isStaleOpenActionsSessionError(err) && isOpenActionsRevocationReason(err.reason)) {
       const key = `${currentScope}:${err.reason}`;
       if (revokedKeyRef.current !== key) {
         revokedKeyRef.current = key;
@@ -884,7 +1101,13 @@ export function OpenActionsView(props: OpenActionsViewProps) {
     wipeViewLocalState,
   ]);
 
-  const errorReason = actionsQuery.isError ? (actionsQuery.error.reason ?? null) : null;
+  const isStaleQueryError =
+    actionsQuery.isError && isStaleOpenActionsSessionError(actionsQuery.error);
+  const hasDisplayableQueryError = actionsQuery.isError && !isStaleQueryError;
+  const errorReason = hasDisplayableQueryError ? (actionsQuery.error?.reason ?? null) : null;
+  const queryRetryAfter = hasDisplayableQueryError
+    ? clampOpenActionsRetryAfterSeconds(actionsQuery.error?.retryAfterSeconds)
+    : null;
   const isViewer = role === 'viewer' || errorReason === 'viewer';
   const isModuleDisabled = errorReason === 'module-disabled' || revokedReason === 'module-disabled';
   const isForbidden = errorReason === 'auth' || revokedReason === 'auth';
@@ -921,12 +1144,15 @@ export function OpenActionsView(props: OpenActionsViewProps) {
   const wordsCount = useMemo(() => countOpenActionsSearchWords(rawQuery), [rawQuery]);
 
   useEffect(() => {
-    if (role === 'viewer' || !sessionBound) {
+    if (role === 'viewer' || !sessionBound || revokedReason !== null) {
       onAllCountChange?.(null);
       return;
     }
     if (actionsQuery.isError) {
-      const reason = actionsQuery.error.reason;
+      if (isStaleOpenActionsSessionError(actionsQuery.error)) {
+        return;
+      }
+      const reason = actionsQuery.error?.reason;
       if (reason === 'module-disabled' || reason === 'auth' || reason === 'viewer') {
         onAllCountChange?.(null);
       }
@@ -934,13 +1160,23 @@ export function OpenActionsView(props: OpenActionsViewProps) {
     }
     if (hasQueryFilters) return;
     if (firstPageResult) {
-      onAllCountChange?.(firstPageResult.totalOpen);
+      onAllCountChange?.(clampOpenActionsCount(firstPageResult.totalOpen));
     }
-  }, [role, sessionBound, hasQueryFilters, actionsQuery.isError, actionsQuery.error, firstPageResult, onAllCountChange]);
+  }, [
+    role,
+    sessionBound,
+    revokedReason,
+    hasQueryFilters,
+    actionsQuery.isError,
+    actionsQuery.error,
+    firstPageResult,
+    onAllCountChange,
+  ]);
 
   function formatOutcomeError(outcome: { reason: MeetingActionFailureReason; retryAfterSeconds?: number | null }): string {
-    return outcome.reason === 'rate-limited' && outcome.retryAfterSeconds
-      ? t('meetings.detail.error.rateLimitedWait', { seconds: String(outcome.retryAfterSeconds) })
+    const retryAfter = clampOpenActionsRetryAfterSeconds(outcome.retryAfterSeconds);
+    return outcome.reason === 'rate-limited' && retryAfter !== null
+      ? t('meetings.detail.error.rateLimitedWait', { seconds: String(retryAfter) })
       : t(safeMeetingErrorKey(outcome.reason));
   }
 
@@ -1175,9 +1411,10 @@ export function OpenActionsView(props: OpenActionsViewProps) {
       }
     };
     try {
+      const safeTitle = sanitizeHermesDisplayLine(row.title);
       Alert.alert(
         t('meetings.openActions.dismissConfirmTitle'),
-        t('meetings.openActions.dismissConfirmBody', { title: row.title }),
+        t('meetings.openActions.dismissConfirmBody', { title: safeTitle }),
         [
           {
             text: t('meetings.openActions.dismissCancel'),
@@ -1314,6 +1551,34 @@ export function OpenActionsView(props: OpenActionsViewProps) {
     }
   }
 
+  function handleLoadMore() {
+    if (
+      !mountedRef.current ||
+      blockedList ||
+      !actionsQuery.hasNextPage ||
+      actionsQuery.isFetchingNextPage ||
+      loadingMoreRef.current ||
+      !isActiveBoundSession()
+    ) {
+      return;
+    }
+    const seq = ++loadMoreSeqRef.current;
+    loadingMoreRef.current = true;
+    try {
+      void Promise.resolve(actionsQuery.fetchNextPage())
+        .catch(() => undefined)
+        .finally(() => {
+          if (loadMoreSeqRef.current === seq) {
+            loadingMoreRef.current = false;
+          }
+        });
+    } catch {
+      if (loadMoreSeqRef.current === seq) {
+        loadingMoreRef.current = false;
+      }
+    }
+  }
+
   async function handleRunOpenFocus() {
     if (
       !mountedRef.current ||
@@ -1371,9 +1636,10 @@ export function OpenActionsView(props: OpenActionsViewProps) {
           if (shouldClearOpenFocusAnswerOnFailure(outcome.reason)) {
             setFocusAnswer(null);
           }
+          const retryAfter = clampOpenActionsRetryAfterSeconds(outcome.retryAfterSeconds);
           setFocusError(
-            outcome.reason === 'rate-limited' && outcome.retryAfterSeconds
-              ? t('meetings.detail.error.rateLimitedWait', { seconds: String(outcome.retryAfterSeconds) })
+            outcome.reason === 'rate-limited' && retryAfter !== null
+              ? t('meetings.detail.error.rateLimitedWait', { seconds: String(retryAfter) })
               : outcome.reason === 'rate-limited' ||
                   outcome.reason === 'kernel-step-up' ||
                   outcome.reason === 'ai-budget' ||
@@ -1554,16 +1820,20 @@ export function OpenActionsView(props: OpenActionsViewProps) {
                         selected={selectedPartyId === null}
                         onPress={() => setSelectedPartyId(null)}
                       />
-                      {partyOptions.map((option) => (
-                        <ChoiceChip
-                          key={option.id}
-                          label={option.name}
-                          selected={selectedPartyId === option.id}
-                          onPress={() =>
-                            setSelectedPartyId((prev) => (prev === option.id ? null : option.id))
-                          }
-                        />
-                      ))}
+                      {partyOptions.map((option) => {
+                        const cleanName = sanitizeHermesDisplayLine(option.name);
+                        if (cleanName.length === 0) return null;
+                        return (
+                          <ChoiceChip
+                            key={option.id}
+                            label={cleanName}
+                            selected={selectedPartyId === option.id}
+                            onPress={() =>
+                              setSelectedPartyId((prev) => (prev === option.id ? null : option.id))
+                            }
+                          />
+                        );
+                      })}
                     </View>
                   </View>
                 ) : null}
@@ -1579,16 +1849,20 @@ export function OpenActionsView(props: OpenActionsViewProps) {
                         selected={selectedDealId === null}
                         onPress={() => setSelectedDealId(null)}
                       />
-                      {dealOptions.map((option) => (
-                        <ChoiceChip
-                          key={option.id}
-                          label={option.name}
-                          selected={selectedDealId === option.id}
-                          onPress={() =>
-                            setSelectedDealId((prev) => (prev === option.id ? null : option.id))
-                          }
-                        />
-                      ))}
+                      {dealOptions.map((option) => {
+                        const cleanName = sanitizeHermesDisplayLine(option.name);
+                        if (cleanName.length === 0) return null;
+                        return (
+                          <ChoiceChip
+                            key={option.id}
+                            label={cleanName}
+                            selected={selectedDealId === option.id}
+                            onPress={() =>
+                              setSelectedDealId((prev) => (prev === option.id ? null : option.id))
+                            }
+                          />
+                        );
+                      })}
                     </View>
                   </View>
                 ) : null}
@@ -1604,16 +1878,20 @@ export function OpenActionsView(props: OpenActionsViewProps) {
                         selected={selectedProjectId === null}
                         onPress={() => setSelectedProjectId(null)}
                       />
-                      {projectOptions.map((option) => (
-                        <ChoiceChip
-                          key={option.id}
-                          label={option.name}
-                          selected={selectedProjectId === option.id}
-                          onPress={() =>
-                            setSelectedProjectId((prev) => (prev === option.id ? null : option.id))
-                          }
-                        />
-                      ))}
+                      {projectOptions.map((option) => {
+                        const cleanName = sanitizeHermesDisplayLine(option.name);
+                        if (cleanName.length === 0) return null;
+                        return (
+                          <ChoiceChip
+                            key={option.id}
+                            label={cleanName}
+                            selected={selectedProjectId === option.id}
+                            onPress={() =>
+                              setSelectedProjectId((prev) => (prev === option.id ? null : option.id))
+                            }
+                          />
+                        );
+                      })}
                     </View>
                   </View>
                 ) : null}
@@ -1686,7 +1964,7 @@ export function OpenActionsView(props: OpenActionsViewProps) {
                 ) : null}
 
                 {focusError ? (
-                  <Banner tone="danger">
+                  <Banner tone="danger" accessibilityRole="alert" accessibilityLiveRegion="polite">
                     <Body tone="danger">{focusError}</Body>
                   </Banner>
                 ) : null}
@@ -1703,15 +1981,19 @@ export function OpenActionsView(props: OpenActionsViewProps) {
                   />
                 ) : null}
 
-                {firstPageResult && !blockedList && !actionsQuery.isError ? (
+                {firstPageResult && !blockedList && !hasDisplayableQueryError ? (
                   <View style={styles.actionsRow}>
                     <Badge
-                      label={t('meetings.openActions.totalCount', { count: String(firstPageResult.totalOpen) })}
+                      label={t('meetings.openActions.totalCount', {
+                        count: String(clampOpenActionsCount(firstPageResult.totalOpen)),
+                      })}
                       tone="info"
                     />
-                    {firstPageResult.overdueCount > 0 ? (
+                    {clampOpenActionsCount(firstPageResult.overdueCount) > 0 ? (
                       <Badge
-                        label={t('meetings.openActions.overdueCount', { count: String(firstPageResult.overdueCount) })}
+                        label={t('meetings.openActions.overdueCount', {
+                          count: String(clampOpenActionsCount(firstPageResult.overdueCount)),
+                        })}
                         tone="warn"
                       />
                     ) : null}
@@ -1721,7 +2003,11 @@ export function OpenActionsView(props: OpenActionsViewProps) {
             ) : null}
 
             {bannerNotice ? (
-              <Banner tone={bannerNotice.tone}>
+              <Banner
+                tone={bannerNotice.tone}
+                accessibilityRole="alert"
+                accessibilityLiveRegion="polite"
+              >
                 <Body tone={bannerNotice.tone === 'danger' ? 'danger' : 'normal'}>
                   {bannerNotice.text}
                 </Body>
@@ -1729,27 +2015,27 @@ export function OpenActionsView(props: OpenActionsViewProps) {
             ) : null}
 
             {isViewer ? (
-              <Banner tone="info">
+              <Banner tone="info" accessibilityRole="alert" accessibilityLiveRegion="polite">
                 <Body tone="muted">{t('meetings.openActions.viewerReadOnly')}</Body>
               </Banner>
             ) : isModuleDisabled ? (
-              <Banner tone="warn">
+              <Banner tone="warn" accessibilityRole="alert" accessibilityLiveRegion="polite">
                 <Body tone="warning">{t('meetings.moduleDisabled')}</Body>
               </Banner>
             ) : isForbidden ? (
-              <Banner tone="warn">
+              <Banner tone="warn" accessibilityRole="alert" accessibilityLiveRegion="polite">
                 <Body tone="warning">{t('meetings.detail.error.forbidden')}</Body>
               </Banner>
             ) : isOffline ? (
-              <Banner tone="warn">
+              <Banner tone="warn" accessibilityRole="alert" accessibilityLiveRegion="polite">
                 <Body tone="warning">{t('meetings.openActions.offlineBanner')}</Body>
               </Banner>
-            ) : actionsQuery.isError ? (
-              <Banner tone="danger">
+            ) : hasDisplayableQueryError ? (
+              <Banner tone="danger" accessibilityRole="alert" accessibilityLiveRegion="polite">
                 <Body tone="danger">
-                  {errorReason === 'rate-limited' && actionsQuery.error.retryAfterSeconds
+                  {errorReason === 'rate-limited' && queryRetryAfter !== null
                     ? t('meetings.detail.error.rateLimitedWait', {
-                        seconds: String(actionsQuery.error.retryAfterSeconds),
+                        seconds: String(queryRetryAfter),
                       })
                     : errorReason === 'rate-limited' || errorReason === 'kernel-step-up'
                       ? t(safeMeetingErrorKey(errorReason))
@@ -1782,20 +2068,22 @@ export function OpenActionsView(props: OpenActionsViewProps) {
                 }
                 busy={actionsQuery.isFetchingNextPage}
                 disabled={actionsQuery.isFetchingNextPage}
-                onPress={() => {
-                  if (actionsQuery.isFetchingNextPage || !isActiveBoundSession()) return;
-                  void actionsQuery.fetchNextPage();
-                }}
+                onPress={handleLoadMore}
               />
             </View>
           ) : undefined
         }
         renderItem={({ item }) => {
           if (item.kind === 'header') {
+            const headerTitle = sanitizeHermesDisplayLine(item.title);
+            const headerSubtitle = sanitizeHermesDisplayLine(item.subtitle);
+            const headerCount = clampOpenActionsCount(item.count);
             return item.meetingId ? (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={t('meetings.openActions.openMeeting', { title: item.title })}
+                accessibilityLabel={sanitizeHermesDisplayLine(
+                  t('meetings.openActions.openMeeting', { title: headerTitle }),
+                )}
                 onPress={() => onOpenMeeting(item.meetingId!)}
                 style={{
                   minHeight: 48,
@@ -1806,19 +2094,19 @@ export function OpenActionsView(props: OpenActionsViewProps) {
               >
                 <View style={styles.row}>
                   <Text style={[styles.sectionTitle, { color: palette.primary, flex: 1 }]}>
-                    {item.subtitle ? `${item.title} (${item.subtitle})` : item.title}
+                    {headerSubtitle ? `${headerTitle} (${headerSubtitle})` : headerTitle}
                   </Text>
                   <Badge
-                    label={t('meetings.openActions.groupCount', { count: String(item.count) })}
+                    label={t('meetings.openActions.groupCount', { count: String(headerCount) })}
                     tone="info"
                   />
                 </View>
               </Pressable>
             ) : (
               <View style={[styles.row, { paddingVertical: 4 }]}>
-                <SectionHeading>{item.title}</SectionHeading>
+                <SectionHeading>{headerTitle}</SectionHeading>
                 <Badge
-                  label={t('meetings.openActions.groupCount', { count: String(item.count) })}
+                  label={t('meetings.openActions.groupCount', { count: String(headerCount) })}
                   tone="info"
                 />
               </View>

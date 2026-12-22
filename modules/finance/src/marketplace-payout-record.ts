@@ -19,6 +19,7 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, type QueryContext } from '@ludy/kernel-runtime';
 import { refuseChangedBooksFirst, stampBooks } from './books-stamp.ts';
 import { assertUsableAccounts } from './accounts.ts';
+import { orgBookCurrency } from './book-currency.ts';
 import { bankLineStates, findBankLine, lockBankLine, type StoredBankLine } from './bank-match.ts';
 import { journalVoucherTitle } from './domain/journal-voucher.ts';
 import { checkJournalVoucherLines, postJournalVoucher } from './journal-voucher.ts';
@@ -302,6 +303,9 @@ export function createMarketplacePayoutCommands(options: { maps?: Maps } = {}) {
     access: REQUESTERS,
     writes: [],
     handler: async (ctx, input) => {
+      if ((await orgBookCurrency(ctx)) !== 'VND') {
+        throw new DomainError('MARKETPLACE_REQUIRES_VND', 422, 'Hạch toán tiền sàn trả hiện chỉ hỗ trợ tổ chức dùng đồng tiền cơ sở VND');
+      }
       const built = await buildPayout(ctx, maps, input.settlementId, input.bankLineId, false, input.adjustments ?? []);
       await assertUsableAccounts(ctx, built.proposal.lines.map((l) => l.account), { legalEntityId: built.legalEntityId, date: built.date });
       await refusePendingSettlementPayout(ctx, built.settlementId);
@@ -320,6 +324,9 @@ export function createMarketplacePayoutCommands(options: { maps?: Maps } = {}) {
     proposalKind: JOURNAL_VOUCHER_KIND,
     handler: async (ctx, { payload }) => {
       if (!ctx.proposalId) throw new DomainError('FORBIDDEN', 403, 'Lệnh này chỉ chạy qua đề xuất đã duyệt');
+      if ((await orgBookCurrency(ctx)) !== 'VND') {
+        throw new DomainError('MARKETPLACE_REQUIRES_VND', 422, 'Hạch toán tiền sàn trả hiện chỉ hỗ trợ tổ chức dùng đồng tiền cơ sở VND');
+      }
       // The entry is built again from the stored settlement and bank line, in the approver's context, and the stored proposal must equal it: a proposal row not written by the preparer (raw SQL) cannot
       // post lines the settlement does not hold, nor into another entity, nor settle a line the transfer does not match.
       // The stored classification is an input, so it is not compared with itself: buildPayout checks it against the stored lines again (exact amounts, one kind per line, no household), and the entry it builds is

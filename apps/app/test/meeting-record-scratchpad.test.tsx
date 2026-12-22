@@ -330,6 +330,16 @@ describe('MeetingRecordPage live scratchpad & prep context (#6547)', () => {
     await waitUntil(() => root.querySelector('[data-testid="scratchpad-saved"]') !== null, 'saved notice');
   });
 
+  it('refuses text whose typed length is past the limit even when its composed form fits, since the autosave sends it as typed (#11608)', async () => {
+    const root = await mount(<MeetingRecordPage />, 'en');
+    const area = root.querySelector('[data-testid="scratchpad-textarea"]')!;
+    await act(async () => {
+      typeTextarea(area, '\u1ebf'.normalize('NFD').repeat(3000));
+    });
+    expect(root.textContent).toContain(catalog('en').meetings.record.scratchpad.limitReached.replace('{max}', '6000'));
+    expect(root.textContent).not.toContain('9000');
+  });
+
   it('flushes dirty scratchpad notes on Stop without interrupting stop()', async () => {
     const root = await mount(<MeetingRecordPage />, 'vi');
     const area = root.querySelector('[data-testid="scratchpad-textarea"]')!;

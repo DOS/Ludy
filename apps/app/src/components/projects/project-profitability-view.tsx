@@ -308,6 +308,7 @@ export function ProjectProfitabilityView({
         unbilledWip: t('profitability.columns.unbilledWip'),
         recognizedRevenue: t('profitability.columns.recognizedRevenue'),
         laborCost: t('profitability.columns.laborCost'),
+        materialCost: t('profitability.columns.materialCost'),
         directExpense: t('profitability.columns.directExpense'),
         totalCost: t('profitability.columns.totalCost'),
         netProfit: t('profitability.columns.netProfit'),
@@ -564,10 +565,29 @@ export function ProjectProfitabilityView({
                                 {formatProfitabilityMoney(bucket.totalCostAmount, bucket.currency, locale)}
                               </p>
                               <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
-                                {t('profitability.kpi.costSplit', {
-                                  labor: formatProfitabilityMoney(bucket.laborCostAmount, bucket.currency, locale),
-                                  expense: formatProfitabilityMoney(bucket.directExpenseAmount, bucket.currency, locale),
-                                })}
+                                {bucket.materialCostAmount !== undefined &&
+                                money(bucket.materialCostAmount).greaterThan(0)
+                                  ? t('profitability.kpi.costSplitWithMaterials', {
+                                      labor: formatProfitabilityMoney(bucket.laborCostAmount, bucket.currency, locale),
+                                      materials: formatProfitabilityMoney(
+                                        bucket.materialCostAmount,
+                                        bucket.currency,
+                                        locale,
+                                      ),
+                                      expense: formatProfitabilityMoney(
+                                        bucket.directExpenseAmount,
+                                        bucket.currency,
+                                        locale,
+                                      ),
+                                    })
+                                  : t('profitability.kpi.costSplit', {
+                                      labor: formatProfitabilityMoney(bucket.laborCostAmount, bucket.currency, locale),
+                                      expense: formatProfitabilityMoney(
+                                        bucket.directExpenseAmount,
+                                        bucket.currency,
+                                        locale,
+                                      ),
+                                    })}
                               </p>
                             </div>
 
@@ -763,6 +783,9 @@ export function ProjectProfitabilityView({
                                 {t('profitability.columns.unbilledWip')}
                               </TableHead>
                               <TableHead scope="col" className="text-right">
+                                {t('profitability.columns.materialCost')}
+                              </TableHead>
+                              <TableHead scope="col" className="text-right">
                                 {t('profitability.columns.totalCost')}
                               </TableHead>
                               <TableHead scope="col" className="text-right">
@@ -798,6 +821,12 @@ export function ProjectProfitabilityView({
                                   </TableCell>
                                   <TableCell className="text-right tabular-nums">
                                     {formatProfitabilityMoney(row.unbilledWipAmount, row.currency, locale)}
+                                  </TableCell>
+                                  <TableCell
+                                    className="text-right tabular-nums"
+                                    data-testid={`profitability-client-material-${rowKey}`}
+                                  >
+                                    {formatProfitabilityMoney(row.materialCostAmount ?? '0', row.currency, locale)}
                                   </TableCell>
                                   <TableCell className="text-right tabular-nums">
                                     {formatProfitabilityMoney(row.totalCostAmount, row.currency, locale)}
@@ -853,6 +882,9 @@ export function ProjectProfitabilityView({
                               {t('profitability.columns.unbilledWip')}
                             </TableHead>
                             <TableHead scope="col" className="text-right">
+                              {t('profitability.columns.materialCost')}
+                            </TableHead>
+                            <TableHead scope="col" className="text-right">
                               {t('profitability.columns.totalCost')}
                             </TableHead>
                             <TableHead scope="col" className="text-right">
@@ -900,6 +932,12 @@ export function ProjectProfitabilityView({
                                 </TableCell>
                                 <TableCell className="text-right tabular-nums">
                                   {formatProfitabilityMoney(row.unbilledWipAmount, row.currency, locale)}
+                                </TableCell>
+                                <TableCell
+                                  className="text-right tabular-nums"
+                                  data-testid={`profitability-project-material-${row.projectId}`}
+                                >
+                                  {formatProfitabilityMoney(row.materialCostAmount ?? '0', row.currency, locale)}
                                 </TableCell>
                                 <TableCell className="text-right tabular-nums">
                                   {formatProfitabilityMoney(row.totalCostAmount, row.currency, locale)}

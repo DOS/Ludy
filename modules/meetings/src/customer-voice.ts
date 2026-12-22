@@ -27,14 +27,16 @@ import {
   type CustomerVoiceMeeting,
   type CustomerVoiceStatus,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { vyReason } from './ask.ts';
 import { dayAfter, vnDay, vnDayStart } from './retention.ts';
 import { isSummaryEnabled } from './summary-run.ts';
 import { countNeedle, lineWords, needleOf, type Needle } from './tracker-count.ts';
-import { ROLES, userOf } from './transcript.ts';
+import { ROLES, clockNow, stripUnsafeUnicode, userOf } from './transcript.ts';
 
 export const CUSTOMER_VOICE_FEATURE = 'meetings.customer_voice';
+export const CUSTOMER_VOICE_START_LOCK_PREFIX = 'meetings.customer_voice.start';
+export const CUSTOMER_VOICE_DECISIONS_SCAN_MAX = 500;
 
 // Candidate customer meetings are scanned in keyset-paginated batches so published rows with blank/headings-only
 // summaries and no usable action items do not starve the 40-meeting cap or falsely flip `cut`.
@@ -42,15 +44,56 @@ const MEETING_BATCH_SIZE = CUSTOMER_VOICE_MEETINGS_MAX + 1;
 const MAX_MEETING_BATCHES = 20;
 const TERMS_MAX = 20;
 const SQL_WS = ' \t\r\n';
+const MIN_VALID_DATE_MS = Date.parse('0001-01-01T00:00:00Z');
+// Keep the +7h Vietnam offset inside 9999-12-31 so downstream vnDay never overflows.
+const MAX_VALID_DATE_MS = Date.parse('9999-12-31T16:59:59.999Z');
+// Strip variation selectors (U+FE00..U+FE0F, U+E0100..U+E01EF), invisible Hangul/Mongolian/Braille fillers,
+// and Mongolian free variation selectors (U+180B..U+180D kept outside [...] for lint) in addition to stripUnsafeUnicode.
+const EXTRA_INVISIBLE_RE = /(?:[\u115f\u1160\u180e\u180f\u2800\u3164\uffa0]|[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]|\u180b|\u180c|\u180d)+/gu;
+
+/** Strips lone surrogates, controls, BiDi/zero-width invisibles, tags, variation selectors, and invisible fillers, then composes NFC and trims. */
+export function cleanCustomerVoiceText(raw: string): string {
+  return stripUnsafeUnicode(raw).replace(EXTRA_INVISIBLE_RE, '').normalize('NFC').trim();
+}
+
+/** Formats a DB timestamp as ISO 8601 without throwing RangeError on invalid/NaN or out-of-range values. */
+export function safeCustomerVoiceIsoTimestamp(raw: unknown): string {
+  if (raw instanceof Date) {
+    const ms = raw.getTime();
+    return Number.isFinite(ms) && ms >= MIN_VALID_DATE_MS && ms <= MAX_VALID_DATE_MS ? raw.toISOString() : '';
+  }
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const parsed = new Date(raw);
+    const ms = parsed.getTime();
+    return Number.isFinite(ms) && ms >= MIN_VALID_DATE_MS && ms <= MAX_VALID_DATE_MS ? parsed.toISOString() : '';
+  }
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const parsed = new Date(raw);
+    const ms = parsed.getTime();
+    return Number.isFinite(ms) && ms >= MIN_VALID_DATE_MS && ms <= MAX_VALID_DATE_MS ? parsed.toISOString() : '';
+  }
+  return '';
+}
+
+/** Canonical case-folded advisory lock key serializing concurrent `meetings.customer_voice.start` calls per (org, user). */
+export function customerVoiceStartLockKey(orgId: string, userId: string): string {
+  return `${CUSTOMER_VOICE_START_LOCK_PREFIX}:${orgId.toLowerCase()}:${userId.toLowerCase()}`;
+}
+
+async function lockCustomerVoiceStart(trx: QueryContext['trx'], orgId: string, userId: string): Promise<void> {
+  const key = customerVoiceStartLockKey(orgId, userId);
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`.execute(trx);
+}
 
 // One sentence of a published summary: a heading line ("## Tóm tắt") is no sentence, and the markers in front of a line (a bullet, a dash, a quote mark, a list number, several of them: "- 1. foo") are taken off, a line with nothing
 // left is dropped. Anchored, and the loop is bounded.
 const LEADING_MARKS = /^(?:[\s\p{Pd}\u2022\u00b7*>]+|\d{1,2}[.)]\s+)/u;
 const HEADING_LINE = /^\s*#{1,6}(?:\s|$)/u;
-function summarySentences(summary: string): string[] {
+export function summarySentences(summary: string): string[] {
   return summary
     .split(/\r?\n+/u)
-    .filter((line) => !HEADING_LINE.test(line))
+    .map((line) => cleanCustomerVoiceText(line))
+    .filter((line) => line !== '' && !HEADING_LINE.test(line))
     .map((line) => {
       let text = line;
       for (let pass = 0; pass < 4; pass += 1) {
@@ -63,7 +106,18 @@ function summarySentences(summary: string): string[] {
     .filter((line) => line !== '');
 }
 
-const asStrings = (value: unknown): string[] => (Array.isArray(value) ? (value as unknown[]).filter((d): d is string => typeof d === 'string' && d.trim() !== '') : []);
+export function asStrings(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const limit = Math.min(value.length, CUSTOMER_VOICE_DECISIONS_SCAN_MAX);
+  const out: string[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    const entry = value[i];
+    if (typeof entry !== 'string') continue;
+    const cleaned = cleanCustomerVoiceText(entry);
+    if (cleaned !== '') out.push(cleaned);
+  }
+  return out;
+}
 
 export const customerVoiceFacts = defineQuery({
   name: 'meetings.customer_voice.facts',
@@ -73,7 +127,7 @@ export const customerVoiceFacts = defineQuery({
   handler: async (ctx): Promise<CustomerVoiceFacts> => {
     userOf(ctx.actor);
     // The window is Vietnam calendar days, as the digest's is: "30 days" is today and the 29 days before it, from the start of that day.
-    const now = new Date();
+    const now = clockNow(ctx);
     const since = new Date(vnDayStart(dayAfter(now, -(CUSTOMER_VOICE_DAYS - 1))));
     const todayVn = vnDay(now);
     const out: CustomerVoiceMeeting[] = [];
@@ -178,8 +232,10 @@ export const customerVoiceFacts = defineQuery({
           .limit(TERMS_MAX)
           .execute();
         tracked = terms.flatMap((t) => {
-          const target = needleOf(t.term);
-          return target === null ? [] : [{ term: t.term, target }];
+          const term = cleanCustomerVoiceText(t.term);
+          if (term === '') return [];
+          const target = needleOf(term);
+          return target === null ? [] : [{ term, target }];
         });
       }
 
@@ -216,7 +272,7 @@ export const customerVoiceFacts = defineQuery({
           itemsCut.add(item.meeting_id);
           continue;
         }
-        const trimmed = item.title.trim();
+        const trimmed = cleanCustomerVoiceText(item.title);
         // Defense-in-depth: also drop unflagged action items that fail the current contact-detail rule, while keeping summary and decisions for downstream factsHeldBack.
         if (trimmed === '' || holdsContactDetail(item.title) || holdsContactDetail(trimmed)) continue;
         const list = itemsOf.get(item.meeting_id);
@@ -226,6 +282,7 @@ export const customerVoiceFacts = defineQuery({
 
       let overflowed = false;
       for (const meeting of batch) {
+        const decisionsOverflowed = Array.isArray(meeting.decisions) && meeting.decisions.length > CUSTOMER_VOICE_DECISIONS_SCAN_MAX;
         const decisions = asStrings(meeting.decisions);
         const summary = summarySentences(meeting.summary);
         // Decisions first (what was agreed), then what the minutes say, then what was asked to be done: the cap keeps the first of them.
@@ -239,7 +296,7 @@ export const customerVoiceFacts = defineQuery({
         // The tracked words are counted over everything the meeting's published minutes say, not only the facts Vy may be given (the code-only list is the core, and a cap on facts is no reason to miss a word).
         const hits = hitsOf(all, tracked);
         if (facts.length === 0 && hits.length === 0) {
-          if (out.length < CUSTOMER_VOICE_MEETINGS_MAX && (all.length > CUSTOMER_VOICE_FACTS_PER_MEETING_MAX || itemsCut.has(meeting.id))) cut = true;
+          if (out.length < CUSTOMER_VOICE_MEETINGS_MAX && (all.length > CUSTOMER_VOICE_FACTS_PER_MEETING_MAX || itemsCut.has(meeting.id) || decisionsOverflowed)) cut = true;
           continue;
         }
         if (out.length >= CUSTOMER_VOICE_MEETINGS_MAX) {
@@ -247,11 +304,11 @@ export const customerVoiceFacts = defineQuery({
           overflowed = true;
           break;
         }
-        if (all.length > CUSTOMER_VOICE_FACTS_PER_MEETING_MAX || itemsCut.has(meeting.id)) cut = true;
+        if (all.length > CUSTOMER_VOICE_FACTS_PER_MEETING_MAX || itemsCut.has(meeting.id) || decisionsOverflowed) cut = true;
         out.push({
           meetingId: meeting.id,
-          title: meeting.title,
-          startedAt: new Date(meeting.held_at).toISOString(),
+          title: cleanCustomerVoiceText(meeting.title),
+          startedAt: safeCustomerVoiceIsoTimestamp(meeting.held_at),
           facts,
           hits,
         });
@@ -307,7 +364,10 @@ export const customerVoiceStart = defineCommand({
   sideEffect: 'internal',
   access: ROLES,
   handler: async (ctx) => {
-    userOf(ctx.actor);
+    const userId = userOf(ctx.actor);
+    if (!isSummaryEnabled()) throw new DomainError('CUSTOMER_VOICE_OFF', 422, 'Vy rolling up what customers said is not turned on here');
+    await lockCustomerVoiceStart(ctx.trx, ctx.orgId, userId);
+    // Re-check under the advisory lock so a toggle while waiting cannot start a run.
     if (!isSummaryEnabled()) throw new DomainError('CUSTOMER_VOICE_OFF', 422, 'Vy rolling up what customers said is not turned on here');
     const started = await ctx.run<{ runId: string }>('kernel.member_vy.run.start', { feature: CUSTOMER_VOICE_FEATURE, subjectType: CUSTOMER_VOICE_FEATURE, subjectId: randomUUID() });
     ctx.audit({ runId: started.runId });

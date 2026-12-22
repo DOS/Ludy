@@ -4,6 +4,7 @@
 // person edited, and the voucher lines each statement line makes. Every amount is a decimal string and every sum goes
 // through decimal.js; no JS number ever holds money.
 import { Decimal } from '@ludy/l10n-vn';
+import { accountFor, isInternationalRegime } from './account-map.ts';
 import type { BankMultiMatchProblem } from '@ludy/kernel-contract';
 import { canonical, minorUnits } from './money.ts';
 
@@ -211,8 +212,14 @@ export function voucherLinesFor(
   inflow: boolean,
   invoices: readonly MultiMatchOpenInvoice[],
   allocations: readonly MultiMatchAllocation[],
+  regime?: string,
 ): VoucherLineDraft[] {
-  const account = inflow ? '131' : '331';
+  const account =
+    regime && isInternationalRegime(regime)
+      ? accountFor(regime, inflow ? 'accounts_receivable' : 'accounts_payable')
+      : inflow
+        ? '131'
+        : '331';
   const byId = new Map(invoices.map((i) => [i.id.toLowerCase(), i]));
   const verb = inflow ? 'Thu tiền' : 'Trả tiền';
   const out: VoucherLineDraft[] = [];

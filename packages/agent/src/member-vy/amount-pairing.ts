@@ -9,6 +9,7 @@
 //     shares fewer words with every figure clause of the source is another thing's and is left to the set check.
 // Linear in the length of the texts: each clause is split once and the amounts are read for the best clause only.
 import { amountsDisagree } from './translation-amounts.ts';
+import { safeNormalize } from '../mark-run-cap.ts';
 
 const CLAUSE_BREAKS = /[;\n]|[.!?,](?=\s|$)|\s(?:và|and)\s/gu;
 const WORD = /\p{L}{2,}/gu;
@@ -32,13 +33,13 @@ function wordsOf(clause: string): Set<string> {
 
 /** Built once per source: whether a text writes an amount next to a thing of the source whose clause holds another amount ("giá thiết bị 50 triệu" where the source says 80 triệu for it). */
 export function amountPairingGuard(source: string): (text: string) => boolean {
-  const figured = clausesOf(source.normalize('NFKC'))
+  const figured = clausesOf(safeNormalize(source, 'NFKC'))
     .filter((c) => /\d/.test(c))
     .slice(0, MAX_CLAUSES)
     .map((clause) => ({ clause, words: wordsOf(clause) }));
   if (figured.length === 0) return () => false;
   return (text) => {
-    for (const clause of clausesOf(text.normalize('NFKC')).slice(0, MAX_CLAUSES)) {
+    for (const clause of clausesOf(safeNormalize(text, 'NFKC')).slice(0, MAX_CLAUSES)) {
       if (!/\d/.test(clause)) continue;
       const words = wordsOf(clause);
       let best = 0;

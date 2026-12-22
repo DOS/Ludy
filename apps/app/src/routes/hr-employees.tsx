@@ -6,7 +6,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useRouter } from '@tanstack/react-router';
 import { startTransition, useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode, type Ref } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import {
   HR_DEPARTMENT_CODE_MAX,
   HR_DEPARTMENT_NAME_MAX,
@@ -26,6 +26,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
@@ -110,7 +111,9 @@ import {
 } from '../components/hr/hr-employee-peek-sheet.tsx';
 import { DataTable, Empty, ErrorText, fieldControl, FieldError, focusFirstInvalid, LoadError, MoneyText, PageCanvas, PageHeader, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { client, errorMessage, orpc } from '../lib/api.ts';
+import type { Locale } from '../i18n/locale.ts';
+import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { useHrCurrency } from '../lib/hr-currency.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { messengerObjectThreadPath } from '../lib/messenger.ts';
 import { useListPeekNav, isInteractiveRowTarget } from '../lib/list-peek-nav.ts';
@@ -530,7 +533,7 @@ export function DepartmentsSection({
                   {d.activeEmployees}
                 </TableCell>
                 <TableCell data-label={t('departments.activeBaseWageTotal')} className={NUM} data-testid="hr-department-wage-total">
-                  {f.money(d.activeBaseWageTotal, 'VND')}
+                  {f.money(d.activeBaseWageTotal)}
                 </TableCell>
                 <TableCell className="text-right">
                   {d.archivedAt === null && (
@@ -587,6 +590,10 @@ export function AddForm({
   onSaved,
   departments,
   entities,
+  members = [],
+  linkedUserIds,
+  memberLinksLoaded = true,
+  initialMember = null,
   inSheet = false,
   nameInputRef,
 }: {
@@ -594,6 +601,10 @@ export function AddForm({
   onSaved?: (() => void) | undefined;
   departments?: readonly HrDepartmentView[] | undefined;
   entities?: readonly LegalEntity[] | undefined;
+  members?: readonly OrgMemberOption[] | undefined;
+  linkedUserIds?: ReadonlySet<string> | undefined;
+  memberLinksLoaded?: boolean | undefined;
+  initialMember?: OrgMemberOption | null | undefined;
   inSheet?: boolean | undefined;
   nameInputRef?: Ref<HTMLInputElement> | undefined;
 }) {
@@ -610,10 +621,25 @@ export function AddForm({
   });
   const entityList = entities ?? entitiesQuery.data ?? [];
   const defaultEntityId = entityList.find((x) => x.isDefault)?.id ?? entityList[0]?.id ?? '';
+  const selectableMembers = memberLinksLoaded
+    ? members.filter((m) => m.role !== 'viewer' && !linkedUserIds?.has(m.userId))
+    : [];
+  const memberOptions =
+    initialMember &&
+    initialMember.role !== 'viewer' &&
+    !(memberLinksLoaded && linkedUserIds?.has(initialMember.userId)) &&
+    !selectableMembers.some((m) => m.userId === initialMember.userId)
+      ? [initialMember, ...selectableMembers]
+      : selectableMembers;
+  const initialAutoName = initialMember?.displayName?.trim() ?? '';
+  const [linkedUserId, setLinkedUserId] = useState(initialMember?.userId ?? '');
+  const [autoFilledMemberName, setAutoFilledMemberName] = useState(initialAutoName);
+  const effectiveLinkedUserId =
+    linkedUserId && memberOptions.some((m) => m.userId === linkedUserId) ? linkedUserId : '';
   const [legalEntityId, setLegalEntityId] = useState('');
   const targetEntityId = legalEntityId || defaultEntityId;
   const entityDepartments = filterDepartmentsForEntity(departments ?? deptQuery.data ?? [], targetEntityId || null);
-  const [name, setName] = useState('');
+  const [name, setName] = useState(initialAutoName);
   const [departmentId, setDepartmentId] = useState('');
   const [jobTitle, setJobTitle] = useState('');
   const [payFunctionManual, setPayFunctionManual] = useState(false);
@@ -629,16 +655,31 @@ export function AddForm({
   const [workPermitNumber, setWorkPermitNumber] = useState('');
   const [workPermitExpiresOn, setWorkPermitExpiresOn] = useState('');
   const [terms, setTerms] = useState(blankTerms);
-  const contractErrors = previewContractCheck(terms).filter((item) => item.severity === 'error');
+  const addFormCurrency = useHrCurrency();
+  const addFormLocale: Locale = useLocale() === 'vi' ? 'vi' : 'en';
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreDetailsRef = useRef<HTMLDivElement>(null);
+  const contractErrors = previewContractCheck(terms, addFormCurrency, addFormLocale).filter((item) => item.severity === 'error');
   const fields = useFieldErrors<'taxCode' | 'insuranceNumber' | 'workPermitNumber'>((field) => {
     if (field === 'taxCode') return idNumberOk(tax) ? null : t('taxCodeInvalid');
     if (field === 'insuranceNumber') return idNumberOk(insurance) ? null : t('insuranceNumberInvalid');
     return !isForeign || workPermitExempt || workPermitNumberOk(workPermitNumber) ? null : t('workPermitNumberInvalid');
   });
+  const handleLinkedMemberChange = (nextUserId: string) => {
+    setLinkedUserId(nextUserId);
+    const picked = memberOptions.find((m) => m.userId === nextUserId);
+    const nextAutoName = picked?.displayName?.trim() ?? '';
+    const trimmedCurrent = name.trim();
+    if (trimmedCurrent === '' || (autoFilledMemberName !== '' && trimmedCurrent === autoFilledMemberName)) {
+      setName(nextAutoName);
+    }
+    setAutoFilledMemberName(nextAutoName);
+  };
   const save = useMutation({
     mutationFn: () =>
       client.hr.payroll.employees.add({
         displayName: name.trim(),
+        ...(effectiveLinkedUserId ? { userId: effectiveLinkedUserId } : {}),
         ...(targetEntityId ? { legalEntityId: targetEntityId } : {}),
         ...(departmentId ? { departmentId } : {}),
         ...(jobTitle.trim() ? { jobTitle: jobTitle.trim() } : {}),
@@ -653,7 +694,7 @@ export function AddForm({
         workPermitExempt: isForeign ? workPermitExempt : false,
         ...(isForeign && !workPermitExempt && workPermitNumber.trim() ? { workPermitNumber: workPermitNumber.trim() } : {}),
         ...(isForeign && !workPermitExempt && workPermitExpiresOn ? { workPermitExpiresOn } : {}),
-        employment: buildEmploymentPayload(terms),
+        employment: buildEmploymentPayload(terms, addFormCurrency, addFormLocale),
       }),
     onSuccess: async () => {
       const createdName = name.trim();
@@ -664,19 +705,53 @@ export function AddForm({
     },
     onError: (err) => {
       toast(errorMessage(err), 'error');
+      if (effectiveLinkedUserId) {
+        const errObj = err as { code?: unknown; data?: { code?: unknown } } | null;
+        const code = typeof errObj?.code === 'string' ? errObj.code : typeof errObj?.data?.code === 'string' ? errObj.data.code : null;
+        if (code === 'HR_MEMBER_ALREADY_LINKED' || code === 'HR_MEMBER_NOT_FOUND' || code === 'HR_MEMBER_ROLE_VIEWER') {
+          setLinkedUserId('');
+          setAutoFilledMemberName('');
+        }
+        if (code === 'HR_MEMBER_NOT_FOUND' || code === 'HR_MEMBER_ROLE_VIEWER') {
+          void queryClient.invalidateQueries({ queryKey: orpc.org.get.key() });
+        }
+        void queryClient.invalidateQueries({ queryKey: orpc.hr.payroll.employees.linkSummary.key() });
+      }
     },
   });
   const id = 'hr-add';
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (name.trim() === '' || !termsValid(terms) || contractErrors.length > 0 || save.isPending) return;
-    if (!fields.checkAll(['taxCode', 'insuranceNumber', 'workPermitNumber']) || hasInvalidDate(event.currentTarget)) {
-      focusFirstInvalid(event.currentTarget);
+    if (name.trim() === '' || !termsValid(terms, addFormCurrency, addFormLocale) || contractErrors.length > 0 || save.isPending) return;
+    const tier2FieldsOk = fields.checkAll(['taxCode', 'insuranceNumber', 'workPermitNumber']);
+    if (!tier2FieldsOk || hasInvalidDate(event.currentTarget)) {
+      const needsTier2Open =
+        !tier2FieldsOk || Boolean(moreDetailsRef.current && hasInvalidDate(moreDetailsRef.current));
+      if (needsTier2Open) {
+        setMoreOpen(true);
+      }
+      const form = event.currentTarget;
+      const focusedNow = focusFirstInvalid(form);
+      if ((!focusedNow || (needsTier2Open && !moreOpen)) && typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+          focusFirstInvalid(form);
+        });
+      }
       return;
     }
     save.mutate();
   };
-  const saveDisabled = name.trim() === '' || !termsValid(terms) || contractErrors.length > 0;
+  const saveDisabled = name.trim() === '' || !termsValid(terms, addFormCurrency, addFormLocale) || contractErrors.length > 0;
+  const moreFilledCount = [
+    address.trim(),
+    identity.trim(),
+    account.trim(),
+    bank,
+    birth,
+    tax.trim(),
+    insurance.trim(),
+    isForeign ? '1' : '',
+  ].filter(Boolean).length;
   const entitiesLoadError =
     entities === undefined && entitiesQuery.isError ? (
       <LoadError error={entitiesQuery.error} refetch={entitiesQuery.refetch} isFetching={entitiesQuery.isFetching} />
@@ -686,16 +761,40 @@ export function AddForm({
       <div className={inSheet ? undefined : 'mt-3'}>
         <HrIdOcrAutofill
           mode="admin"
+          compact
           onApplyDraft={(draft) => {
             if (draft.displayName) setName(draft.displayName);
             if (draft.address) setAddress(draft.address);
             if (draft.idNumber) setIdentity(draft.idNumber);
             if (draft.birthDate) setBirth(draft.birthDate);
             if (draft.socialInsuranceNo) setInsurance(draft.socialInsuranceNo);
+            if (draft.address || draft.idNumber || draft.birthDate || draft.socialInsuranceNo) {
+              setMoreOpen(true);
+            }
           }}
         />
       </div>
       <div className={inSheet ? 'grid gap-3 sm:grid-cols-2' : 'mt-3 grid gap-3 sm:grid-cols-2'}>
+        {memberOptions.length > 0 && (
+          <div className="space-y-1 sm:col-span-2">
+            <Label htmlFor={`${id}-linked-member`}>{t('linkedMember')}</Label>
+            <NativeSelect
+              id={`${id}-linked-member`}
+              className={`w-full max-w-full ${PHONE_SELECT_TARGET}`}
+              value={effectiveLinkedUserId}
+              onChange={(e) => handleLinkedMemberChange(e.target.value)}
+              data-testid="hr-add-linked-member"
+            >
+              <NativeSelectOption value="">{t('noLinkedMember')}</NativeSelectOption>
+              {memberOptions.map((member) => (
+                <NativeSelectOption key={member.userId} value={member.userId}>
+                  {memberOptionLabel(member)}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+            <p className="text-xs text-muted-foreground">{t('addLinkedMemberHint')}</p>
+          </div>
+        )}
         <div className="space-y-1">
           <Label htmlFor={`${id}-name`}>{t('name')}</Label>
           <Input
@@ -760,122 +859,143 @@ export function AddForm({
             data-testid="hr-add-job-title"
           />
         </div>
-        <div className="space-y-1">
-          <Label htmlFor={`${id}-address`}>{t('address')}</Label>
-          <Input id={`${id}-address`} value={address} maxLength={500} onChange={(e) => setAddress(e.target.value)} />
-        </div>
-        <div className="space-y-1">
-          <Label htmlFor={`${id}-identity`}>{t('identityNumber')}</Label>
-          <Input id={`${id}-identity`} value={identity} maxLength={30} autoComplete="off" onChange={(e) => setIdentity(e.target.value)} />
-        </div>
-        <div className="space-y-1">
-          <Label htmlFor={`${id}-account`}>{t('accountNumber')}</Label>
-          <Input id={`${id}-account`} value={account} maxLength={34} autoComplete="off" onChange={(e) => setAccount(e.target.value)} />
-        </div>
-        <div className="space-y-1">
-          <Label htmlFor={`${id}-bank`}>{t('bankName')}</Label>
-          <BankSelect id={`${id}-bank`} value={bank} onChange={setBank} />
-        </div>
-        <div className="space-y-1">
-          <Label htmlFor={`${id}-birth`}>{t('birthDate')}</Label>
-          <DateInput id={`${id}-birth`} min="1900-01-01" max={vietnamToday()} value={birth} onChange={(v) => setBirth(v)} />
-        </div>
-        <div className="space-y-1">
-          <Label htmlFor={`${id}-tax`}>{t('taxCode')}</Label>
-          <Input
-            {...fieldControl(`${id}-tax`, { error: Boolean(fields.of('taxCode')) })}
-            value={tax}
-            inputMode="numeric"
-            maxLength={20}
-            autoComplete="off"
-            onChange={(e) => {
-              setTax(e.target.value);
-              fields.edit('taxCode');
-            }}
-            onBlur={(e) => fields.blur('taxCode', e.target.value)}
-          />
-          <FieldError id={`${id}-tax`}>{fields.of('taxCode')}</FieldError>
-        </div>
-        <div className="space-y-1">
-          <Label htmlFor={`${id}-insurance`}>{t('insuranceNumber')}</Label>
-          <Input
-            {...fieldControl(`${id}-insurance`, { error: Boolean(fields.of('insuranceNumber')) })}
-            value={insurance}
-            inputMode="numeric"
-            maxLength={20}
-            autoComplete="off"
-            onChange={(e) => {
-              setInsurance(e.target.value);
-              fields.edit('insuranceNumber');
-            }}
-            onBlur={(e) => fields.blur('insuranceNumber', e.target.value)}
-          />
-          <FieldError id={`${id}-insurance`}>{fields.of('insuranceNumber')}</FieldError>
-        </div>
-        <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm sm:col-span-2">
-          <Checkbox
-            checked={isForeign}
-            onCheckedChange={(checked) => {
-              const next = Boolean(checked);
-              setIsForeign(next);
-              if (!next) fields.edit('workPermitNumber');
-            }}
-            data-testid="hr-add-is-foreign"
-          />
-          {t('isForeignWorker')}
-        </label>
-        {isForeign && (
-          <div className="grid gap-3 rounded-md bg-muted/30 p-3 sm:col-span-2 sm:grid-cols-2" data-testid="hr-add-foreign-section">
-            <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm sm:col-span-2">
-              <Checkbox
-                checked={workPermitExempt}
-                onCheckedChange={(checked) => {
-                  setWorkPermitExempt(Boolean(checked));
-                  fields.edit('workPermitNumber');
-                }}
-                data-testid="hr-add-work-permit-exempt"
-              />
-              {t('workPermitExempt')}
-            </label>
-            {!workPermitExempt && (
-              <>
-                <div className="space-y-1">
-                  <Label htmlFor={`${id}-work-permit-number`}>{t('workPermitNumber')}</Label>
-                  <Input
-                    {...fieldControl(`${id}-work-permit-number`, { error: Boolean(fields.of('workPermitNumber')) })}
-                    value={workPermitNumber}
-                    maxLength={30}
-                    autoComplete="off"
-                    onChange={(e) => {
-                      setWorkPermitNumber(e.target.value);
-                      fields.edit('workPermitNumber');
-                    }}
-                    onBlur={(e) => fields.blur('workPermitNumber', e.target.value)}
-                    data-testid="hr-add-work-permit-number"
-                  />
-                  <FieldError id={`${id}-work-permit-number`}>{fields.of('workPermitNumber')}</FieldError>
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor={`${id}-work-permit-expires`}>{t('workPermitExpiresOn')}</Label>
-                  <DateInput
-                    id={`${id}-work-permit-expires`}
-                    value={workPermitExpiresOn}
-                    onChange={(v) => setWorkPermitExpiresOn(v)}
-                    data-testid="hr-add-work-permit-expires"
-                  />
-                </div>
-              </>
-            )}
-          </div>
-        )}
         <TermsFields
           id={id}
+          progressive
           value={terms}
           onChange={(patch) => {
             if (patch.payFunction !== undefined) setPayFunctionManual(true);
             setTerms((s) => ({ ...s, ...patch }));
           }}
         />
+      </div>
+      <div ref={moreDetailsRef} className={!inSheet ? 'mt-3' : undefined}>
+        <DisclosureCard
+          title={t('addMoreDetailsTitle')}
+          summary={t('addMoreDetailsHint')}
+          badge={
+            moreFilledCount > 0 ? (
+              <Badge variant="secondary" data-testid="hr-add-more-count">
+                {moreFilledCount}
+              </Badge>
+            ) : undefined
+          }
+          open={moreOpen}
+          onOpenChange={setMoreOpen}
+          keepMounted
+          data-testid="hr-add-more-details"
+        >
+          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="space-y-1">
+            <Label htmlFor={`${id}-address`}>{t('address')}</Label>
+            <Input id={`${id}-address`} value={address} maxLength={500} onChange={(e) => setAddress(e.target.value)} />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor={`${id}-identity`}>{t('identityNumber')}</Label>
+            <Input id={`${id}-identity`} value={identity} maxLength={30} autoComplete="off" onChange={(e) => setIdentity(e.target.value)} />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor={`${id}-account`}>{t('accountNumber')}</Label>
+            <Input id={`${id}-account`} value={account} maxLength={34} autoComplete="off" onChange={(e) => setAccount(e.target.value)} />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor={`${id}-bank`}>{t('bankName')}</Label>
+            <BankSelect id={`${id}-bank`} variant="combobox" value={bank} onChange={setBank} />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor={`${id}-birth`}>{t('birthDate')}</Label>
+            <DateInput id={`${id}-birth`} min="1900-01-01" max={vietnamToday()} value={birth} onChange={(v) => setBirth(v)} />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor={`${id}-tax`}>{t('taxCode')}</Label>
+            <Input
+              {...fieldControl(`${id}-tax`, { error: Boolean(fields.of('taxCode')) })}
+              value={tax}
+              inputMode="numeric"
+              maxLength={20}
+              autoComplete="off"
+              onChange={(e) => {
+                setTax(e.target.value);
+                fields.edit('taxCode');
+              }}
+              onBlur={(e) => fields.blur('taxCode', e.target.value)}
+            />
+            <FieldError id={`${id}-tax`}>{fields.of('taxCode')}</FieldError>
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor={`${id}-insurance`}>{t('insuranceNumber')}</Label>
+            <Input
+              {...fieldControl(`${id}-insurance`, { error: Boolean(fields.of('insuranceNumber')) })}
+              value={insurance}
+              inputMode="numeric"
+              maxLength={20}
+              autoComplete="off"
+              onChange={(e) => {
+                setInsurance(e.target.value);
+                fields.edit('insuranceNumber');
+              }}
+              onBlur={(e) => fields.blur('insuranceNumber', e.target.value)}
+            />
+            <FieldError id={`${id}-insurance`}>{fields.of('insuranceNumber')}</FieldError>
+          </div>
+          <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm sm:col-span-2">
+            <Checkbox
+              checked={isForeign}
+              onCheckedChange={(checked) => {
+                const next = Boolean(checked);
+                setIsForeign(next);
+                if (!next) fields.edit('workPermitNumber');
+              }}
+              data-testid="hr-add-is-foreign"
+            />
+            {t('isForeignWorker')}
+          </label>
+          {isForeign && (
+            <div className="grid gap-3 rounded-md bg-muted/30 p-3 sm:col-span-2 sm:grid-cols-2" data-testid="hr-add-foreign-section">
+              <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm sm:col-span-2">
+                <Checkbox
+                  checked={workPermitExempt}
+                  onCheckedChange={(checked) => {
+                    setWorkPermitExempt(Boolean(checked));
+                    fields.edit('workPermitNumber');
+                  }}
+                  data-testid="hr-add-work-permit-exempt"
+                />
+                {t('workPermitExempt')}
+              </label>
+              {!workPermitExempt && (
+                <>
+                  <div className="space-y-1">
+                    <Label htmlFor={`${id}-work-permit-number`}>{t('workPermitNumber')}</Label>
+                    <Input
+                      {...fieldControl(`${id}-work-permit-number`, { error: Boolean(fields.of('workPermitNumber')) })}
+                      value={workPermitNumber}
+                      maxLength={30}
+                      autoComplete="off"
+                      onChange={(e) => {
+                        setWorkPermitNumber(e.target.value);
+                        fields.edit('workPermitNumber');
+                      }}
+                      onBlur={(e) => fields.blur('workPermitNumber', e.target.value)}
+                      data-testid="hr-add-work-permit-number"
+                    />
+                    <FieldError id={`${id}-work-permit-number`}>{fields.of('workPermitNumber')}</FieldError>
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor={`${id}-work-permit-expires`}>{t('workPermitExpiresOn')}</Label>
+                    <DateInput
+                      id={`${id}-work-permit-expires`}
+                      value={workPermitExpiresOn}
+                      onChange={(v) => setWorkPermitExpiresOn(v)}
+                      data-testid="hr-add-work-permit-expires"
+                    />
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+          </div>
+        </DisclosureCard>
       </div>
       <p className={inSheet ? 'text-xs text-muted-foreground' : 'mt-2 text-xs text-muted-foreground'}>{t('sealedHint')}</p>
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
@@ -1490,6 +1610,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
   const t = useTranslations('hrEmployees');
   const tc = useTranslations('common');
   const f = useFormat();
+  const pageCurrency = useHrCurrency();
   const signEnabled = useSignAppEnabled();
   const [activeTab, setActiveTab] = useState<HrEmployeesTab>(() =>
     typeof window !== 'undefined' && typeof window.location?.search === 'string'
@@ -1537,6 +1658,13 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
     }),
     ...ONCE,
   });
+  // Unfiltered, all-status employee totalCount (scoped to caller's legal entities) + visible linkedUserIds
+  // (no directory filter or 200-row cap) so banner, AddForm picker, and 0-employee onboarding stay consistent.
+  const linkSummaryQuery = useQuery({
+    ...orpc.hr.payroll.employees.linkSummary.queryOptions(),
+    ...ONCE,
+    enabled: manager,
+  });
   // Unfiltered active employee roster for Approvals tab workbenches so Directory tab filters
   // never hide employees from commission manual entry or employee-scoped commission plans.
   const commissionEmployeesQuery = useQuery({
@@ -1554,7 +1682,16 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
       }
     | undefined;
   const [adding, setAdding] = useState(() => readEmployeesSearchTarget().actionNew);
+  const [addInitialMember, setAddInitialMember] = useState<OrgMemberOption | null>(null);
   const [bulkOpen, setBulkOpen] = useState(false);
+  const openAddSheet = useCallback((member: OrgMemberOption | null = null) => {
+    setAddInitialMember(member);
+    setAdding(true);
+  }, []);
+  const closeAddSheet = useCallback(() => {
+    setAdding(false);
+    setAddInitialMember(null);
+  }, []);
   const addNameRef = useRef<HTMLInputElement>(null);
   const directoryListRef = useRef<HTMLDivElement>(null);
   const lastOpenerRef = useRef<HTMLElement | null>(null);
@@ -1716,6 +1853,8 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
   useEffect(() => {
     if (orgResetEpoch.epoch === 0) return;
     skipAutoPromoteIdRef.current = null;
+    setAdding(false);
+    setAddInitialMember(null);
     setPinnedEmployeeId(null);
     setScrollToStaffExpenses(false);
     setScrollToCommissions(false);
@@ -1755,10 +1894,12 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
         closeEmployeePeek();
         setBulkOpen(false);
         setRenewalTarget(null);
+        setAddInitialMember(null);
         setAdding(true);
         stripSearchParams(['action']);
       } else if (target.employeeId) {
         setAdding(false);
+        setAddInitialMember(null);
         setBulkOpen(false);
         setRenewalTarget(null);
         setActiveTab('directory');
@@ -1845,6 +1986,53 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
     setRenewalTarget(mode ? { employeeId, mode } : { employeeId });
   };
   const activeEmployeeCount = allRows.filter((r) => r.status === 'active').length;
+  const linkSummary =
+    linkSummaryQuery.data && !Array.isArray(linkSummaryQuery.data) ? linkSummaryQuery.data : null;
+  const linkedUserIdsReady = !manager || linkSummary !== null;
+  const linkedUserIds = new Set<string>(linkSummary ? linkSummary.linkedUserIds : []);
+  const unlinkedMembers = linkedUserIdsReady
+    ? members.filter((m) => m.role !== 'viewer' && !linkedUserIds.has(m.userId))
+    : [];
+  const canShowUnlinkedBanner = manager && linkedUserIdsReady && unlinkedMembers.length > 0;
+  const isTrueZeroEmpty =
+    !list.isPending &&
+    !list.error &&
+    allRows.length === 0 &&
+    visibleDepartmentFilter === '' &&
+    focusFilter === '' &&
+    !showEnded &&
+    pinnedEmployeeId === null &&
+    (!manager || (linkSummary !== null && linkSummary.totalCount === 0));
+  const renderUnlinkedMembersBanner = () => (
+    <div
+      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/25 px-3 py-2.5 text-xs"
+      data-testid="hr-unlinked-members-banner"
+    >
+      <span className="font-medium text-foreground">
+        {t('unlinkedMembersBanner', { count: String(unlinkedMembers.length) })}
+      </span>
+      <div className="flex flex-wrap items-center gap-1.5">
+        {unlinkedMembers.slice(0, 5).map((member) => (
+          <Button
+            key={member.userId}
+            type="button"
+            variant="outline"
+            size="sm"
+            className={PHONE_TARGET}
+            onClick={() => openAddSheet(member)}
+            data-testid={`hr-quick-add-member-${member.userId}`}
+          >
+            + {member.displayName?.trim() || member.email}
+          </Button>
+        ))}
+        {unlinkedMembers.length > 5 && (
+          <span className="text-xs text-muted-foreground" data-testid="hr-unlinked-members-overflow">
+            {t('unlinkedMembersMore', { count: String(unlinkedMembers.length - 5) })}
+          </span>
+        )}
+      </div>
+    </div>
+  );
   return (
     <PageCanvas>
       <PageHeader
@@ -1866,7 +2054,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
             <Button
               className={PHONE_TARGET}
               onClick={() => {
-                setAdding(true);
+                openAddSheet(null);
               }}
               data-testid="hr-employee-new"
             >
@@ -1879,44 +2067,53 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
       {manager && (entitiesQuery.isError || entitiesQuery.error) && (
         <LoadError error={entitiesQuery.error} refetch={entitiesQuery.refetch} isFetching={entitiesQuery.isFetching} />
       )}
+      {manager && (linkSummaryQuery.isError || linkSummaryQuery.error) && (
+        <LoadError
+          error={linkSummaryQuery.error}
+          refetch={linkSummaryQuery.refetch}
+          isFetching={linkSummaryQuery.isFetching}
+        />
+      )}
 
-      <StatStrip columns={4} data-testid="hr-employees-stat-strip">
-        <StatCard
-          density="compact"
-          label={t('title')}
-          value={f.number(activeEmployeeCount)}
-        />
-        <StatCard
-          density="compact"
-          label={t('departments.title')}
-          value={f.number(activeDepartments.length)}
-        />
-        <StatCard
-          density="compact"
-          label={t('renewal.filterExpiringBtn')}
-          value={f.number(expiringCount)}
-          active={activeTab === 'directory' && focusFilter === 'expiring'}
-          onClick={() => {
-            startTransition(() => {
-              setActiveTab('directory');
-              setFocusFilter((cur) => (cur === 'expiring' ? '' : 'expiring'));
-            });
-          }}
-        />
-        <StatCard
-          density="compact"
-          label={t('tabs.directory')}
-          value={f.number(rows.length)}
-          active={activeTab === 'directory' && focusFilter === '' && visibleDepartmentFilter === ''}
-          onClick={() => {
-            startTransition(() => {
-              setActiveTab('directory');
-              setFocusFilter('');
-              setDepartmentFilter('');
-            });
-          }}
-        />
-      </StatStrip>
+      {!isTrueZeroEmpty && (
+        <StatStrip columns={4} data-testid="hr-employees-stat-strip">
+          <StatCard
+            density="compact"
+            label={t('title')}
+            value={f.number(activeEmployeeCount)}
+          />
+          <StatCard
+            density="compact"
+            label={t('departments.title')}
+            value={f.number(activeDepartments.length)}
+          />
+          <StatCard
+            density="compact"
+            label={t('renewal.filterExpiringBtn')}
+            value={f.number(expiringCount)}
+            active={activeTab === 'directory' && focusFilter === 'expiring'}
+            onClick={() => {
+              startTransition(() => {
+                setActiveTab('directory');
+                setFocusFilter((cur) => (cur === 'expiring' ? '' : 'expiring'));
+              });
+            }}
+          />
+          <StatCard
+            density="compact"
+            label={t('tabs.directory')}
+            value={f.number(rows.length)}
+            active={activeTab === 'directory' && focusFilter === '' && visibleDepartmentFilter === ''}
+            onClick={() => {
+              startTransition(() => {
+                setActiveTab('directory');
+                setFocusFilter('');
+                setDepartmentFilter('');
+              });
+            }}
+          />
+        </StatStrip>
+      )}
 
       <Tabs
         value={effectiveTab}
@@ -1994,6 +2191,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
               </div>
             </div>
           )}
+          {!isTrueZeroEmpty && canShowUnlinkedBanner && renderUnlinkedMembersBanner()}
           <Card className="block gap-0 py-0 [&>div:last-child]:rounded-none [&>div:last-child]:border-0" data-testid="hr-employees-table-card">
             <FilterBar
               variant="embedded"
@@ -2050,21 +2248,41 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
                 <LoadError error={list.error} refetch={list.refetch} isFetching={list.isFetching} />
               </div>
             ) : rows.length === 0 ? (
-              <div className="p-4">
-                <Empty
-                  title={t('empty')}
-                  hint={t('emptyHint')}
-                  action={
-                    <Button type="button" className={PHONE_TARGET} onClick={() => setAdding(true)} data-testid="hr-employee-empty-new">
-                      {t('new')}
-                    </Button>
-                  }
-                  compact
-                />
-              </div>
+              isTrueZeroEmpty ? (
+                <div className="space-y-4 p-6" data-testid="hr-employees-zero-onboarding">
+                  <Empty
+                    title={t('empty')}
+                    hint={canShowUnlinkedBanner ? t('emptyOnboardingHint') : t('emptyHint')}
+                    action={
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        <Button type="button" className={PHONE_TARGET} onClick={() => openAddSheet(null)} data-testid="hr-employee-empty-new">
+                          {t('new')}
+                        </Button>
+                        <Button type="button" variant="outline" className={PHONE_TARGET} onClick={() => setBulkOpen(true)} data-testid="hr-employee-empty-bulk">
+                          {t('bulkButton')}
+                        </Button>
+                      </div>
+                    }
+                  />
+                  {canShowUnlinkedBanner && renderUnlinkedMembersBanner()}
+                </div>
+              ) : (
+                <div className="p-4">
+                  <Empty
+                    title={t('empty')}
+                    hint={t('emptyHint')}
+                    action={
+                      <Button type="button" className={PHONE_TARGET} onClick={() => openAddSheet(null)} data-testid="hr-employee-empty-new">
+                        {t('new')}
+                      </Button>
+                    }
+                    compact
+                  />
+                </div>
+              )
             ) : (
               <div ref={directoryListRef} className="[&>div]:rounded-none [&>div]:border-0">
-                <DataTable stacked head={[t('name'), t('departmentAndTitle'), t('contractType'), t('region'), t('baseWage'), '']} numeric={[4]}>
+                <DataTable stacked head={[t('name'), t('departmentAndTitle'), t('contractType'), t('region'), t('baseWage', { currency: pageCurrency }), '']} numeric={[4]}>
                   {rows.map((r) => {
                     const deptLabel = [r.departmentName, r.jobTitle].filter(Boolean).join(' - ');
                     const showQuickRenew = hasRenewalAlert(r);
@@ -2116,7 +2334,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
                         </TableCell>
                         <TableCell data-label={t('contractType')}>{r.current ? t(`contracts.${r.current.contractType}`) : '-'}</TableCell>
                         <TableCell data-label={t('region')}>{r.current ? t('regionOption', { region: r.current.region }) : '-'}</TableCell>
-                        <TableCell data-label={t('baseWage')} className={NUM}>
+                        <TableCell data-label={t('baseWage', { currency: pageCurrency })} className={NUM}>
                           {r.current ? <MoneyText>{formatPaySummary(t, f, r.current)}</MoneyText> : '-'}
                         </TableCell>
                         <TableCell className="text-right">
@@ -2155,7 +2373,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
               </div>
             )}
           </Card>
-          {manager && (
+          {manager && !isTrueZeroEmpty && (
             <BelowFoldSection minHeightPx={560}>
               <HrActionFeedPanel
                 entities={entities}
@@ -2163,7 +2381,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
               />
             </BelowFoldSection>
           )}
-          {manager && (
+          {manager && !isTrueZeroEmpty && (
             <BelowFoldSection minHeightPx={480}>
               <HrProbationQueuePanel
                 entities={entities}
@@ -2173,7 +2391,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
               />
             </BelowFoldSection>
           )}
-          {manager && (
+          {manager && !isTrueZeroEmpty && (
             <BelowFoldSection minHeightPx={480}>
               <HrContractLifecyclePanel
                 entities={entities}
@@ -2183,7 +2401,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
               />
             </BelowFoldSection>
           )}
-          {manager && (
+          {manager && !isTrueZeroEmpty && (
             <BelowFoldSection minHeightPx={760}>
               <HrContractConversionHubPanel
                 entities={entities}
@@ -2194,7 +2412,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
               />
             </BelowFoldSection>
           )}
-          {manager && (
+          {manager && !isTrueZeroEmpty && (
             <BelowFoldSection minHeightPx={680}>
               <HrOffboardingPackCard
                 orgSlug={org.data?.slug ?? ''}
@@ -2202,7 +2420,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
               />
             </BelowFoldSection>
           )}
-          {manager && (
+          {manager && !isTrueZeroEmpty && (
             <BelowFoldSection minHeightPx={760}>
               <HrOffboardingHubPanel
                 entities={entities}
@@ -2212,7 +2430,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
               />
             </BelowFoldSection>
           )}
-          {manager && (
+          {manager && !isTrueZeroEmpty && (
             <BelowFoldSection minHeightPx={520}>
               <HrTeamDirectoryWorkspace mode="manager" entities={entities} />
             </BelowFoldSection>
@@ -2303,7 +2521,13 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
         onClose={closeEmployeePeek}
       />
 
-      <Sheet open={adding} onOpenChange={setAdding}>
+      <Sheet
+        open={adding}
+        onOpenChange={(next) => {
+          setAdding(next);
+          if (!next) setAddInitialMember(null);
+        }}
+      >
         <SheetContent
           side="right"
           className="sm:max-w-2xl"
@@ -2314,13 +2538,18 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
         >
           {adding && (
             <AddForm
+              key={addInitialMember?.userId ?? 'blank'}
               inSheet
               nameInputRef={addNameRef}
               departments={activeDepartments}
               entities={entities}
-              onClose={() => setAdding(false)}
+              members={members}
+              linkedUserIds={linkedUserIds}
+              memberLinksLoaded={linkedUserIdsReady}
+              initialMember={addInitialMember}
+              onClose={closeAddSheet}
               onSaved={() => {
-                setAdding(false);
+                closeAddSheet();
                 setActiveTab('directory');
               }}
             />

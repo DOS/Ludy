@@ -95,11 +95,29 @@ export async function runAskBooksEntry(
   switch (entry) {
     case 'profit_loss': {
       const statements = await query<FinancialStatements>('finance.statements.period', { period: period.value, ...entity });
+      if (statements.international) {
+        const is = statements.international.incomeStatement;
+        return {
+          ...base,
+          period: alignedPeriod(period, statements.period, today),
+          figures: [
+            figure('revenue', money(is.netRevenue).toFixed()),
+            figure('cost_of_goods', money(is.costOfGoodsSold).toFixed()),
+            figure('profit_before_tax', money(is.profitBeforeTax).toFixed()),
+            figure('profit_after_tax', money(is.netIncome).toFixed()),
+          ],
+          notes: [],
+        };
+      }
       const lines = statements.b02.lines;
       return { ...base, period: alignedPeriod(period, statements.period, today), figures: [figure('revenue', lineAmount(lines, '10')), figure('cost_of_goods', lineAmount(lines, '11')), figure('profit_before_tax', lineAmount(lines, '50')), figure('profit_after_tax', lineAmount(lines, '60'))], notes: [] };
     }
     case 'cash_balance': {
       const statements = await query<FinancialStatements>('finance.statements.period', { period: period.value, ...entity });
+      if (statements.international) {
+        const cashAmount = statements.international.balanceSheet.currentAssets.lines.find((l) => l.key === 'cash_and_equivalents')?.amount ?? '0';
+        return { ...base, period: alignedPeriod(period, statements.period, today), figures: [figure('cash', money(cashAmount).toFixed())], notes: [] };
+      }
       return { ...base, period: alignedPeriod(period, statements.period, today), figures: [figure('cash', lineAmount(statements.b01.lines, '110'))], notes: [] };
     }
     case 'receivables_top':

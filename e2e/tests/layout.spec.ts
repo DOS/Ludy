@@ -46,13 +46,13 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   const notificationsLinkX = Math.round((await topBar.getByTestId('topbar-notifications-link').boundingBox())?.x ?? -1);
   const railSettingsY = Math.round((await appRail.getByTestId('rail-settings-link').boundingBox())?.y ?? -1);
 
-  // A deep link opens with its app selected in AppRail and its 192px contextual sidebar, keeping 0px chrome shift.
+  // A deep link opens with its app selected in AppRail and its 256px contextual sidebar (#11740), keeping 0px chrome shift.
   await page.goto(`/${slug}/journal`);
   await expect(topBar.getByTestId('topbar-vy-btn')).toBeInViewport();
   await expect(appRail.getByRole('link', { name: 'Tài chính' })).toBeVisible();
   await expect(toggleBtn).toBeVisible();
   await expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
-  await expect.poll(sidebarWidth).toBe(192);
+  await expect.poll(sidebarWidth).toBe(256);
   expect(Math.round((await appRail.getByRole('link', { name: 'Tài chính' }).boundingBox())?.y ?? -1)).toBe(switcherY);
   expect(Math.round((await topBar.getByTestId('topbar-notifications-link').boundingBox())?.x ?? -1)).toBe(notificationsLinkX);
   expect(Math.round((await appRail.getByTestId('rail-settings-link').boundingBox())?.y ?? -1)).toBe(railSettingsY);
@@ -68,7 +68,7 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await expect(toggleBtn).toBeFocused();
   await page.keyboard.press('[');
   await expect(ledgerLink).toBeVisible();
-  await expect.poll(sidebarWidth).toBe(192);
+  await expect.poll(sidebarWidth).toBe(256);
 
   // Activating the collapse toggle keeps keyboard focus on the toggle button and persists across reload (#4519, #7972).
   await toggleBtn.focus();
@@ -88,7 +88,7 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await quickInput.evaluate((el) => (el as HTMLElement).blur());
   await page.keyboard.press('[');
   await expect(desktopSidebar.getByRole('link', { name: 'Việc', exact: true })).toBeVisible();
-  await expect.poll(sidebarWidth).toBe(192);
+  await expect.poll(sidebarWidth).toBe(256);
   await page.goto(`/${slug}/journal`);
 
   // On a 1366x768 laptop no app's menu scrolls.
@@ -114,7 +114,7 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
       links.add(urlPath);
       continue;
     }
-    await expect.poll(sidebarWidth).toBe(192);
+    await expect.poll(sidebarWidth).toBe(256);
     await unfoldMore(desktopSidebar);
     for (const container of [topBar, desktopSidebar]) {
       for (const path of await container

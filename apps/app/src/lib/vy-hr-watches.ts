@@ -10,6 +10,7 @@ export const HR_WATCH_ID_PREFIX = 'hr-watch:';
 
 const READY_FOR_REVIEW = new Set<HrActionFeedItem['category']>([
   'draft_payroll_runs',
+  'global_payroll_draft_open',
   'open_appraisal_cycles',
   'pli_01_window',
   'kiosk_anomaly_review',
@@ -30,7 +31,11 @@ export function hrWatchStatus(
   item: Pick<HrActionFeedItem, 'category' | 'bucket'> & { severity?: HrActionFeedItem['severity'] | undefined },
 ): TaskStatus {
   if (READY_FOR_REVIEW.has(item.category)) return 'readyForReview';
-  if (item.category === 'petty_cash_cap_warning') {
+  if (
+    item.category === 'petty_cash_cap_warning' ||
+    item.category === 'payroll_budget_overrun' ||
+    item.category === 'hiring_budget_alert'
+  ) {
     return item.severity === 'critical' ? 'needsInput' : 'tracking';
   }
   if (
@@ -38,7 +43,8 @@ export function hrWatchStatus(
     item.category === 'kiosk_offline_pending' ||
     item.category === 'staff_expense_pending' ||
     item.category === 'commission_pending_approval' ||
-    item.category === 'commission_clawback_review'
+    item.category === 'commission_clawback_review' ||
+    item.category === 'global_payroll_missing_payout_details'
   ) {
     return 'needsInput';
   }
@@ -70,9 +76,20 @@ export interface HrWatchLabels {
   openStep: string;
 }
 
-export function hrWatchHref(item: Pick<HrActionFeedItem, 'href' | 'tabHint'>): string | null {
+export function hrWatchHref(
+  item: Pick<HrActionFeedItem, 'href' | 'tabHint'> & {
+    category?: HrActionFeedItem['category'] | undefined;
+  },
+): string | null {
   const base = safeHrHref(item.href);
   if (base === null) return null;
+  if (
+    (base === '/hr/payroll' && item.tabHint === 'global_close') ||
+    item.category === 'global_payroll_draft_open' ||
+    item.category === 'global_payroll_missing_payout_details'
+  ) {
+    return safeHrHref('/hr/payroll?tab=global_close');
+  }
   if (base === '/hr/attendance' && item.tabHint === 'shifts') {
     return safeHrHref('/hr/attendance?tab=shifts');
   }
@@ -96,6 +113,15 @@ export function hrWatchHref(item: Pick<HrActionFeedItem, 'href' | 'tabHint'>): s
   }
   if (base === '/hr/my' && item.tabHint === 'commissions') {
     return safeHrHref('/hr/my?tab=commissions');
+  }
+  if (base === '/hr/payroll' && item.tabHint === 'budget') {
+    return safeHrHref('/hr/payroll?tab=budget');
+  }
+  if (base === '/hr/recruiting' && (item.tabHint === 'headcount_slots' || item.tabHint === 'budget')) {
+    return safeHrHref('/hr/recruiting?tab=headcount_slots');
+  }
+  if (base === '/hr/my' && item.tabHint === 'headcount_slots') {
+    return safeHrHref('/hr/my?tab=headcount_slots');
   }
   return base;
 }

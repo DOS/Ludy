@@ -6,6 +6,7 @@ import type { LudyClient } from '@ludy/client';
 import type { QueryClient } from '@tanstack/react-query';
 import { formatMoney, type Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
+import { formatHrMoneyOrZero } from './currency.ts';
 import {
   classifyHrActionError,
   vietnamTodayDate,
@@ -326,9 +327,7 @@ export function formatBranchLaborVnd(
   locale: Locale,
   currency = 'VND',
 ): string {
-  const code = currency.trim().toUpperCase() || 'VND';
-  const formatted = formatMoney(raw, code, locale);
-  return formatted.length > 0 ? formatted : formatMoney('0', code, locale);
+  return formatHrMoneyOrZero(raw, currency, locale);
 }
 
 export function branchCoverageTone(params: {

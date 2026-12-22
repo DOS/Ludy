@@ -8,6 +8,7 @@
 // log keeps a hash of it. What the channel's readers get is what the recorder read: the title, the date, the summary, the decisions and the action items (title, owner as said, date), and a link
 // back that only readers of the meeting can open. Never the transcript, the audio, the video or an attendee's contact details.
 import { z } from 'zod';
+import { INVISIBLE_PATTERN } from './invisible-chars.ts';
 import { followupClean } from './meeting-followup.ts';
 import { ITEM_TITLE_MAX, ITEMS_PER_MEETING_MAX, RESULT_DECISION_MAX, RESULT_DECISIONS_MAX, RESULT_SUMMARY_MAX, zMeetingLanguage } from './meetings.ts';
 import { zId } from './schemas.ts';
@@ -26,19 +27,190 @@ export const CHAT_CHANNELS_MAX = 20;
 export const CHAT_POSTS_PER_MEETING_PER_DAY = 6;
 // The rendered text of a message, in characters. Slack takes more and Teams about 28 KB of card; this stays well under both [unverified, see the runbook] so a long summary is refused before any call.
 export const CHAT_MESSAGE_MAX_CHARS = 12_000;
+// The meeting link back attached by the API route (zChatPostCommand.link / zChatBody.link).
+export const CHAT_LINK_MAX = 500;
+const CHAT_TITLE_MAX = 200;
 const CHAT_WHO_MAX = 200;
 const CHAT_WHEN_MAX = 100;
+const MAX_ARRAY_SCAN = 10_000;
+
+const ISO_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const INVISIBLE_RE = new RegExp(INVISIBLE_PATTERN, 'gu');
+const INVISIBLE_TEST_RE = new RegExp(INVISIBLE_PATTERN, 'u');
+const VARIATION_RE = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/gu;
+const VARIATION_TEST_RE = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/u;
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !safeIsArray(value);
+}
+
+function readProp(target: unknown, key: string): unknown {
+  if (!isRecord(target)) return undefined;
+  try {
+    return target[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function readString(target: unknown, key: string): string {
+  const value = readProp(target, key);
+  return typeof value === 'string' ? value : '';
+}
+
+function readArray(target: unknown, key: string): readonly unknown[] {
+  const value = readProp(target, key);
+  if (!safeIsArray(value)) return [];
+  let len: number;
+  try {
+    len = value.length;
+  } catch {
+    return [];
+  }
+  if (typeof len !== 'number' || !Number.isFinite(len) || len <= 0) return [];
+  const limit = Math.min(Math.floor(len), MAX_ARRAY_SCAN);
+  const out: unknown[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    try {
+      out.push(value[i]);
+    } catch {
+      // Skip throwing element getter safely.
+    }
+  }
+  return out;
+}
+
+function safeLang(value: unknown): 'vi' | 'en' {
+  return value === 'en' ? 'en' : 'vi';
+}
+
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (isHighSurrogate(code)) {
+      if (i + 1 >= value.length || !isLowSurrogate(value.charCodeAt(i + 1))) return true;
+      i += 1;
+    } else if (isLowSurrogate(code)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function stripLoneSurrogates(value: string): string {
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (isHighSurrogate(code)) {
+      if (i + 1 < value.length && isLowSurrogate(value.charCodeAt(i + 1))) {
+        out += value.slice(i, i + 2);
+        i += 1;
+      }
+      continue;
+    }
+    if (isLowSurrogate(code)) continue;
+    out += value[i] as string;
+  }
+  return out;
+}
+
+// Hermes-safe explicit combining-mark ranges (no Unicode property-escape regexes).
+function isCombiningMarkCode(code: number): boolean {
+  return (
+    (code >= 0x0300 && code <= 0x036f) ||
+    (code >= 0x1ab0 && code <= 0x1aff) ||
+    (code >= 0x1dc0 && code <= 0x1dff) ||
+    (code >= 0x20d0 && code <= 0x20ff) ||
+    (code >= 0xfe20 && code <= 0xfe2f)
+  );
+}
+
+function isCombiningMarkChar(ch: string | undefined): boolean {
+  if (ch === undefined || ch === '') return false;
+  return isCombiningMarkCode(ch.codePointAt(0) ?? -1);
+}
+
+function parseIsoDay(value: unknown): { year: string; month: string; day: string; raw: string } | null {
+  if (typeof value !== 'string') return null;
+  const match = ISO_DAY_RE.exec(value);
+  if (match === null) return null;
+  const yearStr = match[1] as string;
+  const monthStr = match[2] as string;
+  const dayStr = match[3] as string;
+  const year = Number(yearStr);
+  const month = Number(monthStr);
+  const day = Number(dayStr);
+  if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const isLeap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const daysInMonth = month === 2 ? (isLeap ? 29 : 28) : month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31;
+  if (day > daysInMonth) return null;
+  return { year: yearStr, month: monthStr, day: dayStr, raw: value };
+}
+
+function isValidIsoDay(value: unknown): value is string {
+  return parseIsoDay(value) !== null;
+}
+
+function cleanText(value: unknown, oneLine: boolean): string {
+  if (typeof value !== 'string' || value === '') return '';
+  return followupClean(value, oneLine);
+}
+
+function sanitizeChatLink(link: unknown): string {
+  if (typeof link !== 'string' || link === '') return '';
+  return stripLoneSurrogates(link).replace(INVISIBLE_RE, '').replace(VARIATION_RE, '').trim();
+}
+
+const zChatLink = z
+  .string()
+  .max(CHAT_LINK_MAX)
+  .regex(/^https:\/\/\S+$/)
+  .refine((v) => !INVISIBLE_TEST_RE.test(v) && !VARIATION_TEST_RE.test(v) && !hasLoneSurrogate(v), 'Link cannot contain control, BiDi, invisible, or lone surrogate characters')
+  .nullable();
+
+const zCodePointString = (min: number, max: number) =>
+  z
+    .string()
+    .min(min)
+    .max(max * 2)
+    .refine((value) => Array.from(value).length <= max, `At most ${max} characters`);
+
+const zChatChannelLabel = z
+  .string()
+  // Reject controls, BiDi, invisible chars, and lone surrogates; allow U+200D (ZWJ) inside joined emoji while still rejecting ZWJ/variation-selector-only labels below.
+  .refine((v) => !INVISIBLE_TEST_RE.test(v.replace(/\u200d/g, '')) && !hasLoneSurrogate(v), 'Channel label cannot contain control, BiDi, invisible, or lone surrogate characters')
+  .trim()
+  .min(1)
+  .max(CHAT_LABEL_MAX * 2)
+  .refine((v) => Array.from(v).length <= CHAT_LABEL_MAX, `Channel label must be at most ${CHAT_LABEL_MAX} characters`)
+  .refine((v) => v.replace(/\u200d/g, '').replace(VARIATION_RE, '').trim().length > 0, 'Channel label must contain visible characters');
 
 export const zChatMessage = z.strictObject({
   v: z.literal(1),
   lang: zMeetingLanguage,
-  title: z.string().min(1).max(200),
-  // The meeting's day in Vietnam time, yyyy-mm-dd.
-  day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  summary: z.string().max(RESULT_SUMMARY_MAX),
-  decisions: z.array(z.string().min(1).max(RESULT_DECISION_MAX)).max(RESULT_DECISIONS_MAX),
+  title: zCodePointString(1, CHAT_TITLE_MAX),
+  // The meeting's day in Vietnam time, yyyy-mm-dd (real Gregorian calendar date).
+  day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((value) => isValidIsoDay(value), 'Invalid Gregorian calendar date'),
+  summary: zCodePointString(0, RESULT_SUMMARY_MAX),
+  decisions: z.array(zCodePointString(1, RESULT_DECISION_MAX)).max(RESULT_DECISIONS_MAX),
   items: z
-    .array(z.strictObject({ title: z.string().min(1).max(ITEM_TITLE_MAX), who: z.string().max(CHAT_WHO_MAX), when: z.string().max(CHAT_WHEN_MAX) }))
+    .array(z.strictObject({ title: zCodePointString(1, ITEM_TITLE_MAX), who: zCodePointString(0, CHAT_WHO_MAX), when: zCodePointString(0, CHAT_WHEN_MAX) }))
     .max(ITEMS_PER_MEETING_MAX),
 });
 export type ChatMessage = z.infer<typeof zChatMessage>;
@@ -49,22 +221,68 @@ export interface ChatFacts {
   items: ReadonlyArray<{ title: string; who: string; when: string }>;
 }
 
-const cut = (text: string, max: number) => Array.from(text).slice(0, max).join('');
+function cut(text: string, max: number): string {
+  if (max <= 0 || text === '') return '';
+  const points = Array.from(text);
+  if (points.length <= max) return text.trimEnd();
+  let end = max;
+  // Never split a combining-mark cluster or leave trailing combining marks after a cut.
+  if (isCombiningMarkChar(points[end])) {
+    while (end > 0 && isCombiningMarkChar(points[end - 1])) end -= 1;
+    if (end > 0) end -= 1;
+  }
+  while (end > 0) {
+    let k = end;
+    while (k > 0 && isCombiningMarkChar(points[k - 1])) k -= 1;
+    if (k < end && (k === 0 || (points[k - 1] ?? '').trim() === '')) {
+      end = k;
+      continue;
+    }
+    if ((points[end - 1] ?? '').trim() === '') {
+      end -= 1;
+      continue;
+    }
+    break;
+  }
+  return points.slice(0, end).join('').trimEnd();
+}
 
 // The message of a meeting's published facts, in the form the server stores and sends: Unicode NFKC, no format or control characters (followupClean), cut to the limits above. The same call in the module
 // (to hash it) and in the app (to show it) gives the same value, so what the recorder reads is what is hashed and sent.
 export function buildChatMessage(input: { lang: 'vi' | 'en'; title: string; day: string; facts: ChatFacts }): ChatMessage {
+  const lang = safeLang(readProp(input, 'lang'));
+  const title = cut(cleanText(readProp(input, 'title'), true), CHAT_TITLE_MAX) || '-';
+  const rawDay = readString(input, 'day').trim();
+  const day = isValidIsoDay(rawDay) ? rawDay : '';
+  const facts = readProp(input, 'facts');
+  const summary = cut(cleanText(readProp(facts, 'summary'), false), RESULT_SUMMARY_MAX);
+  const decisions: string[] = [];
+  for (const entry of readArray(facts, 'decisions')) {
+    if (decisions.length >= RESULT_DECISIONS_MAX) break;
+    if (typeof entry !== 'string') continue;
+    const cleaned = cut(cleanText(entry, true), RESULT_DECISION_MAX);
+    if (cleaned !== '') decisions.push(cleaned);
+  }
+  const items: ChatMessage['items'] = [];
+  for (const entry of readArray(facts, 'items')) {
+    if (items.length >= ITEMS_PER_MEETING_MAX) break;
+    if (!isRecord(entry)) continue;
+    const itemTitle = cut(cleanText(readProp(entry, 'title'), true), ITEM_TITLE_MAX);
+    if (itemTitle === '') continue;
+    items.push({
+      title: itemTitle,
+      who: cut(cleanText(readProp(entry, 'who'), true), CHAT_WHO_MAX),
+      when: cut(cleanText(readProp(entry, 'when'), true), CHAT_WHEN_MAX),
+    });
+  }
   return {
     v: 1,
-    lang: input.lang,
-    title: cut(followupClean(input.title, true), 200) || '-',
-    day: input.day,
-    summary: cut(followupClean(input.facts.summary, false), RESULT_SUMMARY_MAX),
-    decisions: input.facts.decisions.map((d) => cut(followupClean(d, true), RESULT_DECISION_MAX)).filter((d) => d !== '').slice(0, RESULT_DECISIONS_MAX),
-    items: input.facts.items
-      .map((i) => ({ title: cut(followupClean(i.title, true), ITEM_TITLE_MAX), who: cut(followupClean(i.who, true), CHAT_WHO_MAX), when: cut(followupClean(i.when, true), CHAT_WHEN_MAX) }))
-      .filter((i) => i.title !== '')
-      .slice(0, ITEMS_PER_MEETING_MAX),
+    lang,
+    title,
+    day,
+    summary,
+    decisions,
+    items,
   };
 }
 
@@ -74,38 +292,79 @@ const LABELS = {
 } as const;
 
 export function chatMessageLabels(lang: 'vi' | 'en') {
-  return LABELS[lang];
+  return LABELS[safeLang(lang)];
 }
 
 // The day as people write it in Vietnam and in English texts.
-function dayText(lang: 'vi' | 'en', day: string): string {
-  return lang === 'vi' ? `${day.slice(8, 10)}/${day.slice(5, 7)}/${day.slice(0, 4)}` : day;
+function dayText(lang: 'vi' | 'en', day: unknown): string {
+  const parsed = parseIsoDay(day);
+  if (parsed === null) return '';
+  return safeLang(lang) === 'vi' ? `${parsed.day}/${parsed.month}/${parsed.year}` : parsed.raw;
 }
 
 export function chatItemLine(item: ChatMessage['items'][number]): string {
-  const tail = [item.who, item.when].filter((s) => s !== '').join(', ');
-  return tail === '' ? item.title : `${item.title} (${tail})`;
+  const title = readString(item, 'title');
+  if (title === '') return '';
+  const who = readString(item, 'who');
+  const when = readString(item, 'when');
+  const tail = [who, when].filter((s) => s !== '').join(', ');
+  return tail === '' ? title : `${title} (${tail})`;
 }
 
 // The plain text of the message, as the recorder reads it in the dialog. The link is the address a reader opens; it is not part of the hashed message.
 export function chatMessageText(message: ChatMessage, link: string | null): string {
-  const l = LABELS[message.lang];
-  const parts: string[] = [`${message.title}`, dayText(message.lang, message.day)];
-  if (message.summary !== '') parts.push('', l.summary, message.summary);
-  if (message.decisions.length > 0) parts.push('', l.decisions, ...message.decisions.map((d) => `• ${d}`));
-  if (message.items.length > 0) parts.push('', l.items, ...message.items.map((i) => `• ${chatItemLine(i)}`));
-  if (link) parts.push('', `${l.link}: ${link}`);
+  const lang = safeLang(readProp(message, 'lang'));
+  const l = LABELS[lang];
+  const title = readString(message, 'title');
+  const day = dayText(lang, readProp(message, 'day'));
+  const summary = readString(message, 'summary');
+  const decisions = readArray(message, 'decisions').filter((d): d is string => typeof d === 'string' && d !== '');
+  const itemLines = readArray(message, 'items')
+    .map((i) => chatItemLine(i as ChatMessage['items'][number]))
+    .filter((line) => line !== '');
+  const parts: string[] = [];
+  if (title !== '') parts.push(title);
+  if (day !== '') parts.push(day);
+  if (summary !== '') {
+    if (parts.length > 0) parts.push('');
+    parts.push(l.summary, summary);
+  }
+  if (decisions.length > 0) {
+    if (parts.length > 0) parts.push('');
+    parts.push(l.decisions, ...decisions.map((d) => `• ${d}`));
+  }
+  if (itemLines.length > 0) {
+    if (parts.length > 0) parts.push('');
+    parts.push(l.items, ...itemLines.map((line) => `• ${line}`));
+  }
+  const cleanLink = sanitizeChatLink(link);
+  if (cleanLink !== '') {
+    if (parts.length > 0) parts.push('');
+    parts.push(`${l.link}: ${cleanLink}`);
+  }
   return parts.join('\n');
 }
 
-/** Whether the rendered message is too long to post (CHAT_MESSAGE_MAX_CHARS, link included as 300 characters). */
+const CHAT_LINK_PLACEHOLDER = `https://${'x'.repeat(CHAT_LINK_MAX - 8)}`;
+
+/** Whether the rendered message is too long to post (CHAT_MESSAGE_MAX_CHARS, link included as CHAT_LINK_MAX characters). */
 export function chatMessageTooLong(message: ChatMessage): boolean {
-  return Array.from(chatMessageText(message, 'x'.repeat(300))).length > CHAT_MESSAGE_MAX_CHARS;
+  return Array.from(chatMessageText(message, CHAT_LINK_PLACEHOLDER)).length > CHAT_MESSAGE_MAX_CHARS;
 }
 
 // The bytes the hash is taken over: the message's keys in a fixed order, so the module and a test agree whatever the order of the object they hold.
 export function chatMessageCanonical(message: ChatMessage): string {
-  return JSON.stringify([message.v, message.lang, message.title, message.day, message.summary, message.decisions, message.items.map((i) => [i.title, i.who, i.when])]);
+  const rawV = readProp(message, 'v');
+  const v = typeof rawV === 'number' && Number.isFinite(rawV) ? rawV : 1;
+  const lang = safeLang(readProp(message, 'lang'));
+  const title = readString(message, 'title');
+  const day = readString(message, 'day');
+  const summary = readString(message, 'summary');
+  const decisions = readArray(message, 'decisions').filter((d): d is string => typeof d === 'string');
+  const items = readArray(message, 'items')
+    .filter((i) => isRecord(i))
+    .map((i) => [readString(i, 'title'), readString(i, 'who'), readString(i, 'when')]);
+  return JSON.stringify([v, lang, title, day, summary, decisions, items]);
 }
 
 // ---------------------------------------------------------------------------
@@ -115,7 +374,7 @@ export function chatMessageCanonical(message: ChatMessage): string {
 export const zChatChannelSaveCall = z.strictObject({
   id: zId.optional(),
   kind: zMeetingChatKind,
-  label: z.string().trim().min(1).max(CHAT_LABEL_MAX),
+  label: zChatChannelLabel,
   url: z.string().trim().min(1).max(CHAT_URL_MAX),
 });
 export type ChatChannelSaveCall = z.infer<typeof zChatChannelSaveCall>;
@@ -124,7 +383,7 @@ export type ChatChannelSaveCall = z.infer<typeof zChatChannelSaveCall>;
 export const zChatChannelSave = z.strictObject({
   id: zId,
   kind: zMeetingChatKind,
-  label: z.string().trim().min(1).max(CHAT_LABEL_MAX),
+  label: zChatChannelLabel,
   host: z.string().regex(/^[a-z0-9][a-z0-9.-]{0,251}[a-z0-9]$/),
   keyId: z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/),
   envelope: z.string().min(1).max(8192),
@@ -195,11 +454,7 @@ export const zChatPostCommand = z.strictObject({
   channelId: zId,
   factsKey: z.string().regex(/^[0-9a-f]{64}$/),
   confirmRepeat: z.boolean(),
-  link: z
-    .string()
-    .max(500)
-    .regex(/^https:\/\/\S+$/)
-    .nullable(),
+  link: zChatLink,
 });
 // The answer to the click: the post is queued, the worker's job sends it.
 export const zChatPosted = z.strictObject({ postId: zId, state: z.literal('queued') });
@@ -207,11 +462,7 @@ export type ChatPosted = z.infer<typeof zChatPosted>;
 
 // What the body of a queued post is: the message and the link back (the database's chat_body_ok checks the same shape).
 export const zChatBody = zChatMessage.extend({
-  link: z
-    .string()
-    .max(500)
-    .regex(/^https:\/\/\S+$/)
-    .nullable(),
+  link: zChatLink,
 });
 export type ChatBody = z.infer<typeof zChatBody>;
 

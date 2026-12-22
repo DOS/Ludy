@@ -755,6 +755,17 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectPortalNotificationDraft: async (draftInput) => ({
+      output: {
+        subject:
+          draftInput.channel === 'email'
+            ? 'Mời Quý khách duyệt hạng mục Giao diện trang chủ v2 (Dự án Triển khai Website Bán hàng)'
+            : null,
+        bodyText:
+          'Kính gửi Quý khách, hạng mục Giao diện trang chủ v2 (hạn 24/12/2026) đã sẵn sàng trên Cổng khách hàng Minh Anh. Mời Quý khách xem và xác nhận duyệt giúp đội ngũ.',
+      },
+      usage: zeroUsage,
+    }),
     teamworkMobileDailyBrief: async () => ({
       output: {
         bullets: [
@@ -838,6 +849,70 @@ function createStubRuntime() {
             rationale: 'Ra soat chung tu khoan 5.000.000 VND da qua 7 ngay de gui duyet.',
           },
         ],
+      },
+      usage: zeroUsage,
+    }),
+    projectCostControlAudit: async () => ({
+      output: {
+        summary:
+          'Du an Thi cong gian hang SME co 1 khoan tam ung TK 141 dang mo 4.000.000 VND qua han 10 ngay va phoi nhiem chi phi 11.000.000 VND vuot ngân sách 1.000.000 VND.',
+        highlights: [
+          'Khoan tam ung 4.000.000 VND cua Tran Van Hung da mo 19 ngay va chua lien ket TK 141.',
+          'Phieu xuat vat tu Khung nhom gian hang 5.000.000 VND van dang dung don gia tam tinh.',
+        ],
+        recommendedActions: [
+          {
+            kind: 'follow_up_overdue_advance',
+            priority: 'high',
+            flagCode: 'OVERDUE_CASH_ADVANCE',
+            citedAdvanceIds: ['01900000-0000-7000-8000-000000000994'],
+            citedMaterialIssueIds: [],
+            citedExpenseIds: [],
+            label: 'Don doc hoan ung TK 141 qua han',
+            rationale: 'Ra soat khoan 4.000.000 VND da qua han 10 ngay de nguoi phu trach phe duyet hoan ung.',
+          },
+        ],
+        verifiedFlagCodes: [
+          'OVERDUE_CASH_ADVANCE',
+          'ADVANCE_EXPOSURE_MARGIN_EROSION',
+          'PROVISIONAL_MATERIAL_COST',
+          'UNLINKED_FINANCE_ADVANCE',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    projectImportAssist: async () => ({
+      output: {
+        summary:
+          'Đã gợi ý ghép 4 cột và 2 trạng thái; lưu ý 1 việc trùng tiêu đề và 2 dòng quá hạn cần rà soát.',
+        columnMappings: [
+          { columnIndex: 0, field: 'title', confidence: 'high', reason: 'Cột tiêu đề công việc chính.' },
+          { columnIndex: 1, field: 'status', confidence: 'high', reason: 'Cột trạng thái tiến độ.' },
+          { columnIndex: 2, field: 'due_date', confidence: 'high', reason: 'Cột hạn hoàn thành.' },
+          { columnIndex: 3, field: 'priority', confidence: 'high', reason: 'Cột mức độ ưu tiên.' },
+        ],
+        statusMappings: [
+          { statusIndex: 0, targetStatus: 'in_review', confidence: 'high', reason: 'Đang chờ khách hàng duyệt.' },
+          { statusIndex: 1, targetStatus: 'in_progress', confidence: 'high', reason: 'Công việc đang triển khai.' },
+        ],
+        cleanupNotes: [
+          { kind: 'duplicate_titles', severity: 'warn', message: 'Phát hiện 1 đầu việc trùng tiêu đề cần kiểm tra.' },
+          { kind: 'overdue_tasks', severity: 'warn', message: 'Phát hiện 2 dòng quá hạn cần rà soát.' },
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    projectVoiceCapture: async () => ({
+      output: {
+        target: 'project_task',
+        projectId: '01900000-0000-7000-8000-000000000996',
+        listId: null,
+        title: 'Gui bao gia cho khach du an Gian hang Q4',
+        description: 'Kiem tra vat tu va chot don gia truoc khi gui.',
+        dueOn: '2026-12-23',
+        dueTime: '09:00',
+        priority: 'urgent',
+        checklist: ['Kiem tra vat tu', 'Chot don gia'],
       },
       usage: zeroUsage,
     }),
@@ -1644,6 +1719,35 @@ function createStubRuntime() {
         ],
         nextActions: [
           'Quản lý đối chiếu công nợ 131 và duyệt thu hồi trước khi đồng bộ bảng lương nháp.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    hrBudgetBrief: async () => ({
+      output: {
+        summary:
+          'Kỳ 2026-12: quỹ lương cam kết đạt 215.000.000 đồng (107,5% hạn mức) và tỷ lệ quỹ lương trên doanh thu đạt 43,0% vượt mục tiêu 35,0%.',
+        highlights: [
+          'D1 đạt 115.000.000 đồng (115,0% hạn mức ngân sách).',
+          'B1 đạt 84.000.000 đồng (93,33% hạn mức ngân sách).',
+          'Tháng 2027-01 có đỉnh chi 380.000.000 đồng (tăng 165.000.000 đồng).',
+        ],
+        nextActions: [
+          'Quản trị viên rà soát hạn mức và chuẩn bị nguồn tiền cho tháng 2027-01.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    hrGlobalPayrollBrief: async () => ({
+      output: {
+        summary:
+          'Payroll run 2026-10 (USD): gross 10000.00 USD, voluntary deductions 1000.00 USD, net 9000.00 USD across 2 employees.',
+        highlights: [
+          'E2 is missing sealed bank payout details before CSV export.',
+          'E1 net pay shifted by 35.00% versus 2026-09 (4000.00 USD to 5400.00 USD).',
+        ],
+        nextActions: [
+          'Owner or admin should verify E1 variance and add payout details for E2 before approving.',
         ],
       },
       usage: zeroUsage,

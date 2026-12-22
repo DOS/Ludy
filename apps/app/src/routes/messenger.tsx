@@ -2,7 +2,7 @@
 // Ludy Messenger Phase 2B Web UI (/$slug/messenger, #9639, Refs #9274):
 // channels (public/private), 1:1 DMs, object-linked threads, 1-click inline Approval Cards,
 // optimistic send + rollback, real-time SSE refresh, and @Vy inline composer (Vy-only, DESIGN.md 1.1).
-import { useInfiniteQuery, useMutation, useQuery, type InfiniteData } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
@@ -19,20 +19,24 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { cn } from '@ludy/ui/lib/utils';
 import { MessengerChannelSidebar } from '../components/messenger/channel-sidebar.tsx';
+import { DESKTOP_SUB_SIDEBAR_LG_WIDTH_CLASS } from '../lib/sidebar-rail.ts';
 import { CreateChannelDialog } from '../components/messenger/create-channel-dialog.tsx';
 import { MessengerComposer } from '../components/messenger/message-composer.tsx';
 import { MessengerMessageItem } from '../components/messenger/message-item.tsx';
+import { MessengerWebhooksPanel } from '../components/messenger/messenger-webhooks-panel.tsx';
 import { MessengerVyThreadPackagerDialog } from '../components/messenger/messenger-vy-thread-packager-dialog.tsx';
 import { SaveMessengerThreadNoteDialog } from '../components/messenger/save-thread-note-dialog.tsx';
 import { StartDmDialog, type MessengerOrgMember } from '../components/messenger/start-dm-dialog.tsx';
 import { TaskFromMessengerMessageDialog } from '../components/messenger/task-from-message-dialog.tsx';
 import { MessengerThreadPanel } from '../components/messenger/thread-panel.tsx';
-import { ErrorText, RowsSkeleton, ScreenTitle } from '../components/ui.tsx';
+import { ErrorText, ScreenTitle } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { createOrgScopedKeepPreviousData, getCacheEpoch } from '../lib/cache-epoch.ts';
 import { useNotesAppEnabled, useProjectsAppEnabled } from '../lib/cross-app-modules.ts';
 import {
@@ -63,6 +67,7 @@ export function MessengerPage() {
   const search = useSearch({ strict: false }) as MessengerSearch;
   const navigate = useNavigate();
   const t = useTranslations('messenger');
+  const tc = useTranslations('common');
   const f = useFormat();
   const gmName = COWORKER_ROSTER.gm;
 
@@ -104,8 +109,16 @@ export function MessengerPage() {
     },
   });
 
+  const activeQueryClient = useQueryClient();
+  const keepPreviousOrgData = useMemo(
+    () => createOrgScopedKeepPreviousData(activeQueryClient, slug, getCurrentOrg),
+    [activeQueryClient, slug],
+  );
+
   const channelsQuery = useQuery({
     ...channelsQueryOptions,
+    staleTime: 30_000,
+    placeholderData: keepPreviousOrgData,
     refetchInterval: pollEvery(live, 20_000, SAFETY_POLL_MS),
   });
 
@@ -116,6 +129,8 @@ export function MessengerPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [createChannelOpen, setCreateChannelOpen] = useState(false);
   const [startDmOpen, setStartDmOpen] = useState(false);
+  const [webhooksOpen, setWebhooksOpen] = useState(false);
+  const [composerPrefill, setComposerPrefill] = useState<{ text: string; seq: number } | null>(null);
   const [taskDialogMessage, setTaskDialogMessage] = useState<MessengerMessageView | null>(null);
   const [saveNoteState, setSaveNoteState] = useState<{ open: boolean; rootMessageId?: string | undefined }>({
     open: false,
@@ -488,7 +503,7 @@ export function MessengerPage() {
 
   return (
     <div
-      className="flex h-[calc(100dvh-3.5rem)] min-h-0 flex-col overflow-hidden bg-background"
+      className="flex h-[calc(100dvh-3.75rem)] min-h-0 flex-col overflow-hidden bg-background md:h-[calc(100dvh-3rem)]"
       data-testid="messenger-page"
     >
       <ScreenTitle name={t('title')} />
@@ -509,7 +524,8 @@ export function MessengerPage() {
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div
           className={cn(
-            'min-h-0 w-full shrink-0 lg:block lg:w-72',
+            'min-h-0 w-full shrink-0 lg:block',
+            DESKTOP_SUB_SIDEBAR_LG_WIDTH_CLASS,
             effectiveMobilePane === 'channels' ? 'block' : 'hidden',
           )}
         >
@@ -522,6 +538,7 @@ export function MessengerPage() {
             onOpenCreateChannel={() => setCreateChannelOpen(true)}
             onOpenStartDm={() => setStartDmOpen(true)}
             canCreateChannel={canCreateChannel}
+            isPending={channelsQuery.isPending}
           />
         </div>
 
@@ -600,6 +617,20 @@ export function MessengerPage() {
                       <span className="hidden sm:inline">{t('vyPackager.trigger')}</span>
                     </Button>
                   ) : null}
+                  {(role === 'owner' || role === 'admin') && activeChannel.kind !== 'dm' ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setWebhooksOpen(true)}
+                      aria-label={t('channel.webhooks')}
+                      className="min-h-11 gap-1 px-2.5 text-xs motion-reduce:transition-none md:min-h-8"
+                      data-testid="messenger-channel-webhooks-trigger"
+                    >
+                      <span className="hidden sm:inline">{t('channel.webhooks')}</span>
+                      <span className="sm:hidden">Apps</span>
+                    </Button>
+                  ) : null}
                   {canSaveNote ? (
                     <Button
                       type="button"
@@ -625,11 +656,23 @@ export function MessengerPage() {
               </header>
 
               <div
-                className="min-h-0 flex-1 overflow-y-auto px-3 py-3 lg:px-4"
+                className="app-shell-scroll min-h-0 flex-1 overflow-y-auto px-3 py-3 lg:px-4"
                 data-testid="messenger-timeline"
               >
                 {messagesQuery.isPending ? (
-                  <RowsSkeleton />
+                  <div aria-busy="true" data-testid="messenger-timeline-skeleton" className="space-y-4 py-2">
+                    <span className="sr-only">{tc('loading')}</span>
+                    {[0, 1, 2, 3, 4].map((i) => (
+                      <div key={i} className="flex items-start gap-3">
+                        <Skeleton className="size-8 shrink-0 rounded-full" />
+                        <div className="min-w-0 flex-1 space-y-2">
+                          <Skeleton className="h-3.5 w-36" />
+                          <Skeleton className="h-4 w-4/5 max-w-md" />
+                          <Skeleton className="h-4 w-2/3 max-w-sm" />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 ) : messagesQuery.error ? (
                   <div className="space-y-2 p-4">
                     <ErrorText>{errorMessage(messagesQuery.error)}</ErrorText>
@@ -708,6 +751,11 @@ export function MessengerPage() {
                                   : t('live.approvalRejected', { title }),
                               )
                             }
+                            onAppCardReplyPrompt={(promptText) => {
+                              if (!activeChannel || !canSend) return;
+                              // Prefill composer so the member explicitly reviews and sends untrusted card prompt text.
+                              setComposerPrefill((prev) => ({ text: promptText, seq: (prev?.seq ?? 0) + 1 }));
+                            }}
                           />
                         ))}
                       </div>
@@ -725,6 +773,7 @@ export function MessengerPage() {
                 aiStatus={aiAvailability.status}
                 disabled={!canSend}
                 sending={sendMessage.isPending}
+                prefillDraft={composerPrefill}
                 onSend={(body) =>
                   sendMessage.mutateAsync({
                     channelId: activeChannel.id,
@@ -837,6 +886,14 @@ export function MessengerPage() {
         currentUserId={currentUserId}
         onOpened={(channel) => handleSelectChannel(channel.id)}
       />
+
+      {activeChannel && (role === 'owner' || role === 'admin') && activeChannel.kind !== 'dm' ? (
+        <MessengerWebhooksPanel
+          open={webhooksOpen}
+          onOpenChange={setWebhooksOpen}
+          channel={activeChannel}
+        />
+      ) : null}
 
       {activeChannel && projectsEnabled ? (
         <TaskFromMessengerMessageDialog

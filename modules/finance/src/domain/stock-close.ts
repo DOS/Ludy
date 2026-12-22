@@ -7,7 +7,14 @@
 import type { StockCostingMethod } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
 import { minorUnits } from './money.ts';
-import { monthFiguresWithLayers, type CostMove, type FifoLayer, type MonthFigures, type OpeningBalance } from './stock-cost.ts';
+import {
+  monthFiguresWithLayers,
+  type CostMove,
+  type FifoLayer,
+  type MonthFigures,
+  type OpeningBalance,
+  type PriorMoveReturnState,
+} from './stock-cost.ts';
 
 // The advisory lock every writer of a move of an entity takes shared and a close takes alone, so a close reads every move that committed before it and none is written meanwhile.
 export const stockMoveLockKey = (orgId: string, legalEntityId: string): string => `ludy_finance.stock_move:${orgId}:${legalEntityId}`;
@@ -28,6 +35,10 @@ export interface CloseItem {
   opening?: OpeningBalance | undefined;
   // Remaining FIFO layers from the last closed month, when closing under 'fifo'.
   openingLayers?: readonly FifoLayer[] | undefined;
+  // Closed-period unit costs of earlier moves referenced by returns/reversals in `moves`.
+  priorMoveUnitCosts?: ReadonlyMap<string, string> | undefined;
+  // Cumulative closed-period returns already booked against earlier moves referenced by returns in `moves`.
+  priorMoveReturns?: ReadonlyMap<string, PriorMoveReturnState> | undefined;
 }
 
 export interface CloseItemFigures extends MonthFigures {
@@ -71,6 +82,7 @@ export function closeMonth(
   month: string,
   method: StockCostingMethod = 'monthly_weighted_average',
   bookCurrency = 'VND',
+  cogsAccount: string = COGS_ACCOUNT,
 ): CloseResult {
   const scale = minorUnits(bookCurrency.trim().toUpperCase());
   const figured: CloseItemFigures[] = [];
@@ -81,6 +93,12 @@ export function closeMonth(
       method,
       ...(item.opening ? { opening: item.opening } : {}),
       ...(item.openingLayers ? { openingLayers: item.openingLayers } : {}),
+      ...(item.priorMoveUnitCosts && item.priorMoveUnitCosts.size > 0
+        ? { priorMoveUnitCosts: item.priorMoveUnitCosts }
+        : {}),
+      ...(item.priorMoveReturns && item.priorMoveReturns.size > 0
+        ? { priorMoveReturns: item.priorMoveReturns }
+        : {}),
     });
     if (res === null) continue;
     if (res.unpricedMove) unpricedIds.add(item.itemId);
@@ -95,10 +113,21 @@ export function closeMonth(
     });
   }
   const negative = figured.filter((f) => money(f.closingQuantity).lessThan(0)).map((f) => ({ itemId: f.itemId, code: f.code, name: f.name, closingQuantity: f.closingQuantity }));
-  // An item is unpriced when it had a move with no value in the month and nothing to price it at.
+  // An item is unpriced when it had a move with no value in the month and nothing to price it at
+  // (excluding a fully cancelled move pair such as an empty-stock FIFO issue immediately voided,
+  // where `unpricedMove` is false and out/closing are all zero).
   const moved = new Set(items.filter((i) => i.moves.some((m) => m.sourceType !== 'transfer' && m.value === null && m.date.slice(0, 7) === month)).map((i) => i.itemId));
   const unpriced = figured
-    .filter((f) => (f.unitCost === null && moved.has(f.itemId)) || unpricedIds.has(f.itemId))
+    .filter((f) => {
+      if (unpricedIds.has(f.itemId)) return true;
+      if (f.unitCost !== null || !moved.has(f.itemId)) return false;
+      const allZero =
+        money(f.outQuantity).isZero() &&
+        money(f.outValue).isZero() &&
+        money(f.closingQuantity).isZero() &&
+        money(f.closingValue).isZero();
+      return !allZero;
+    })
     .map((f) => ({ itemId: f.itemId, code: f.code, name: f.name, outQuantity: f.outQuantity }));
   // What left each stock account: positive is cost out of it (credit), negative is cost back into it (debit).
   const byAccount = new Map<string, ReturnType<typeof money>>();
@@ -111,7 +140,7 @@ export function closeMonth(
     net = net.plus(amount);
     lines.push(amount.greaterThan(0) ? { account, debit: '0', credit: plain(amount) } : { account, debit: plain(amount.negated()), credit: '0' });
   }
-  if (!net.isZero()) lines.push(net.greaterThan(0) ? { account: COGS_ACCOUNT, debit: plain(net), credit: '0' } : { account: COGS_ACCOUNT, debit: '0', credit: plain(net.negated()) });
+  if (!net.isZero()) lines.push(net.greaterThan(0) ? { account: cogsAccount, debit: plain(net), credit: '0' } : { account: cogsAccount, debit: '0', credit: plain(net.negated()) });
   const total = lines.reduce((sum, l) => sum.plus(money(l.debit)), money(0));
   return { costingMethod: method, items: figured, negative, unpriced, lines, total: plain(total) };
 }

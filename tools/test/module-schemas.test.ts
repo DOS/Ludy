@@ -271,6 +271,8 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   'apps/kernel/src/projects-work-order-link.ts': { modules: ['projects'], why: 'the orgless external subcontractor work-order magic-link view, attachment upload, and tainted submission routes (ludy_projects.work_order_public_* definers behind publicPageAllowed, #11031), registered only when projects is installed (http.ts)' },
   'apps/kernel/src/sign-hook.ts': { modules: ['sign'], why: 'the minute sweep of queued eSign outbound webhooks (#4440): the worker-only ludy_sign.webhook_open definer lists queued deliveries, worked and scheduled only when sign is installed (worker.ts)' },
   'apps/kernel/src/email-hook.ts': { modules: ['email'], why: 'the minute sweep of queued External Email API v1.1 outbound webhooks (#10370): the worker-only ludy_email.webhook_open definer lists queued deliveries, worked and scheduled only when email is installed (worker.ts)' },
+  'apps/kernel/src/messenger-hook.ts': { modules: ['messenger'], why: 'the minute sweep of queued Messenger outbound webhooks (#11757): the worker-only ludy_messenger.outgoing_webhook_open definer lists queued deliveries, worked and scheduled only when messenger is installed (worker.ts)' },
+  'apps/kernel/src/messenger-incoming-webhook.ts': { modules: ['messenger'], why: 'public channel-scoped Messenger incoming webhook ingress route (POST /api/messenger/webhooks/:hookKey, #11757): resolves hashed hookKey via ludy_messenger.incoming_webhook_resolve and posts via ludy_messenger.incoming_webhook_post, mounted only when messenger is installed (http.ts)' },
   'apps/kernel/src/sign-anchor.ts': { modules: ['sign'], why: 'the post-seal hash anchoring sweep (ADR-0069, #9230): the worker-only ludy_sign.anchor_sweep_candidates definer lists eligible sealed envelopes, worked and scheduled only when sign is installed and a non-none provider is configured (worker.ts)' },
   'apps/kernel/src/sign-bulk-worker.ts': { modules: ['sign'], why: 'eSign bulk-send fan-out worker and stale batch cleanup sweep, worked and scheduled only when sign is installed (worker.ts)' },
   'apps/kernel/src/sign-worker.ts': { modules: ['sign'], why: 'the eSign PDF inspect/seal workers and sweeps, worked and scheduled only when sign is installed (worker.ts)' },
@@ -281,6 +283,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   'apps/kernel/src/balance-confirm-link.ts': {
     modules: ['finance'],
     why: 'orgless public Finance online balance-confirmation link routes (#9888, Wave 5B-1): calls ludy_finance.balance_confirmation_public_view and balance_confirmation_public_respond behind publicPageAllowed, registered only when finance is installed (http.ts)',
+  },
+  'apps/kernel/src/partner-api-v1.ts': {
+    modules: ['finance'],
+    why: "Accounting Partner Connect /partner/v1/* HTTP edge (#11760, ADR-0070): verifies OAuth 2.1 partner access tokens, enforces org_app_on(org_id, 'finance') and finance entitlement, and records every authenticated partner request through ludy_finance.partner_access_audit_record only when finance is installed (http.ts)",
   },
   'apps/kernel/src/period-balance.ts': { modules: ['finance'], why: 'the period balance reconciliation, worked and scheduled only when finance is installed (worker.ts)' },
   'apps/kernel/src/public-page-gate.ts': {

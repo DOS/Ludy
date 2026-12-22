@@ -1,0 +1,498 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Settings > Accounting Partners management card (#11761, Refs #11267, ADR-0070):
+// displays active and ended OAuth 2.1 partner grants with 1-click instant revoke,
+// an immutable access audit log viewer filterable by grant, and configured directory
+// partner cards when ACCOUNTING_PARTNER_DIRECTORY_JSON is set (strictly neutral when unset).
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { useId, useMemo, useState } from 'react';
+import { useTranslations } from 'use-intl';
+import type { PartnerGrantListItem, PartnerScope } from '@ludy/kernel-contract';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
+import { Card } from '@ludy/ui/components/card';
+import { CopyField } from '@ludy/ui/components/copy-field';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@ludy/ui/components/dialog';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import {
+  Table,
+  TableBody,
+  TableCaption,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@ludy/ui/components/table';
+import { useFormat } from '../../i18n/provider.tsx';
+import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import { serverOrigin } from '../../lib/api-base.ts';
+import { getConfig } from '../../lib/auth.ts';
+import { ErrorText, RowsSkeleton } from '../ui.tsx';
+
+export interface PartnerSettingsMember {
+  userId: string;
+  displayName: string | null;
+  email: string;
+}
+
+const SCOPE_KEY: Record<PartnerScope, 'read' | 'dossier' | 'docRequest' | 'propose'> = {
+  'finance:partner:read': 'read',
+  'finance:partner:dossier': 'dossier',
+  'finance:partner:doc-request': 'docRequest',
+  'finance:partner:propose': 'propose',
+};
+
+export function isPartnerGrantActive(grant: Pick<PartnerGrantListItem, 'revokedAt' | 'expiresAt'>, nowMs: number = Date.now()): boolean {
+  if (grant.revokedAt !== null) return false;
+  if (grant.expiresAt !== null && Date.parse(grant.expiresAt) <= nowMs) return false;
+  return true;
+}
+
+function partnerInitials(name: string): string {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return 'AP';
+  if (words.length === 1) return words[0]!.slice(0, 2).toUpperCase();
+  return `${words[0]![0] ?? ''}${words[1]![0] ?? ''}`.toUpperCase();
+}
+
+export function AccountingPartnerSettingsCard({
+  canManage,
+  members,
+}: {
+  canManage: boolean;
+  members: readonly PartnerSettingsMember[];
+}) {
+  const t = useTranslations('accountingPartnerSettings');
+  const f = useFormat();
+  const auditFilterId = useId();
+  const [revokeTarget, setRevokeTarget] = useState<PartnerGrantListItem | null>(null);
+  const [auditOpen, setAuditOpen] = useState(false);
+  const [auditGrantId, setAuditGrantId] = useState<string>('');
+  const [auditLimit, setAuditLimit] = useState<number>(50);
+
+  const directory = useQuery(orpc.financePartnerConnect.partnerDirectory.queryOptions({ input: {} }));
+  const grants = useQuery({
+    ...orpc.financePartnerConnect.partnerGrantList.queryOptions({ input: {} }),
+    enabled: canManage,
+  });
+  const audit = useQuery({
+    ...orpc.financePartnerConnect.partnerAuditList.queryOptions({
+      input: {
+        ...(auditGrantId !== '' ? { grantId: auditGrantId } : {}),
+        limit: auditLimit,
+      },
+    }),
+    enabled: canManage && auditOpen,
+  });
+
+  const revoke = useMutation(
+    orpc.financePartnerConnect.partnerGrantRevoke.mutationOptions({
+      onSuccess: () => {
+        setRevokeTarget(null);
+        void queryClient.invalidateQueries({ queryKey: orpc.financePartnerConnect.key() });
+      },
+      onError: () => {
+        void queryClient.invalidateQueries({ queryKey: orpc.financePartnerConnect.key() });
+      },
+    }),
+  );
+
+  const memberNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const member of members) {
+      map.set(member.userId, member.displayName?.trim() || member.email);
+    }
+    return map;
+  }, [members]);
+
+  const grantList = grants.data ?? [];
+  const grantNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const grant of grantList) {
+      map.set(grant.id, grant.clientName);
+    }
+    return map;
+  }, [grantList]);
+  const activeGrants = grantList.filter((grant) => isPartnerGrantActive(grant));
+  const endedGrants = grantList.filter((grant) => !isPartnerGrantActive(grant));
+  const directoryPartners = directory.data?.partners ?? [];
+  let oauthEnabled = false;
+  try {
+    oauthEnabled = getConfig().mcpEnabled === true;
+  } catch {
+    oauthEnabled = false;
+  }
+  const discoveryOrigin = typeof window === 'undefined' ? '' : serverOrigin();
+  const discoveryUrl = discoveryOrigin ? `${discoveryOrigin}/.well-known/oauth-protected-resource/partner` : '/.well-known/oauth-protected-resource/partner';
+
+  return (
+    <Card padding="md" className="block space-y-5" data-testid="accounting-partner-settings-card">
+      <div className="space-y-1">
+        <h2 className="text-sm font-semibold text-foreground">{t('title')}</h2>
+        <p className="text-sm text-subtle-foreground">{t('subtitle')}</p>
+        {!canManage && <p className="text-xs text-muted-foreground">{t('ownerAdminOnly')}</p>}
+      </div>
+
+      {canManage && (
+        <section className="space-y-3" aria-labelledby="accounting-partner-grants-heading" data-testid="accounting-partner-grants-section">
+          <h3 id="accounting-partner-grants-heading" className="text-sm font-medium text-foreground">
+            {t('grantsTitle')}
+          </h3>
+          {grants.isPending && <RowsSkeleton rows={2} />}
+          {grants.error && <ErrorText>{errorMessage(grants.error)}</ErrorText>}
+          {grants.data && activeGrants.length === 0 && (
+            <p className="rounded-lg border border-dashed p-3 text-sm text-muted-foreground" data-testid="accounting-partner-grants-empty">
+              {t('noActiveGrants')}
+            </p>
+          )}
+          {activeGrants.length > 0 && (
+            <ul className="space-y-3" data-testid="accounting-partner-active-grants">
+              {activeGrants.map((grant) => {
+                const consentedByName = memberNameById.get(grant.consentedBy) ?? t('formerMember');
+                return (
+                  <li
+                    key={grant.id}
+                    className="space-y-2.5 rounded-lg border p-3.5 text-sm"
+                    data-testid="accounting-partner-grant-row"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium text-foreground">{grant.clientName}</span>
+                          <Badge variant={grant.directoryPartnerId ? 'secondary' : 'outline'}>
+                            {grant.directoryPartnerId ? t('verifiedBadge') : t('selfDeclaredBadge')}
+                          </Badge>
+                          <Badge variant="outline">
+                            {grant.expiresAt ? t('expiresBadge', { at: f.dateTime(grant.expiresAt) }) : t('continuousBadge')}
+                          </Badge>
+                        </div>
+                        <p className="text-xs text-subtle-foreground">
+                          {t('grantMeta', {
+                            by: consentedByName,
+                            lastUsed: grant.lastUsedAt ? t('lastUsed', { at: f.dateTime(grant.lastUsedAt) }) : t('neverUsed'),
+                          })}
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="destructive"
+                        className="max-md:min-h-11"
+                        aria-label={t('revokeOf', { name: grant.clientName })}
+                        data-testid="accounting-partner-revoke-trigger"
+                        onClick={() => {
+                          revoke.reset();
+                          setRevokeTarget(grant);
+                        }}
+                      >
+                        {t('revoke')}
+                      </Button>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5" aria-label={t('scopesLabel')}>
+                      {grant.scopes.map((scope) => (
+                        <Badge key={scope} variant="outline">
+                          {t(`scopes.${SCOPE_KEY[scope]}`)}
+                        </Badge>
+                      ))}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+
+          {endedGrants.length > 0 && (
+            <DisclosureCard title={t('endedTitle', { count: endedGrants.length })} data-testid="accounting-partner-ended-grants">
+              <ul className="space-y-2 text-sm">
+                {endedGrants.map((grant) => {
+                  const statusLabel = grant.revokedAt ? t('revokedBadge') : t('expiredBadge');
+                  return (
+                    <li key={grant.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-2.5">
+                      <div className="min-w-0 space-y-0.5">
+                        <span className="font-medium text-foreground">{grant.clientName}</span>
+                        <p className="text-xs text-subtle-foreground">
+                          {grant.revokedAt
+                            ? t('revokedAt', { at: f.dateTime(grant.revokedAt) })
+                            : grant.expiresAt
+                              ? t('expiredAt', { at: f.dateTime(grant.expiresAt) })
+                              : statusLabel}
+                        </p>
+                      </div>
+                      <Badge variant="outline">{statusLabel}</Badge>
+                    </li>
+                  );
+                })}
+              </ul>
+            </DisclosureCard>
+          )}
+        </section>
+      )}
+
+      {canManage && (
+        <DisclosureCard
+          title={t('auditTitle')}
+          open={auditOpen}
+          onOpenChange={setAuditOpen}
+          data-testid="accounting-partner-audit-section"
+        >
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              <div className="space-y-1">
+                <label htmlFor={auditFilterId} className="block text-xs font-medium text-foreground">
+                  {t('auditFilterLabel')}
+                </label>
+                <NativeSelect
+                  id={auditFilterId}
+                  className="max-w-xs text-xs max-md:min-h-11"
+                  data-testid="accounting-partner-audit-filter"
+                  value={auditGrantId}
+                  onChange={(e) => {
+                    setAuditGrantId(e.target.value);
+                    setAuditLimit(50);
+                  }}
+                >
+                  <NativeSelectOption value="">{t('auditFilterAll')}</NativeSelectOption>
+                  {grantList.map((grant) => (
+                    <NativeSelectOption key={grant.id} value={grant.id}>
+                      {`${grant.clientName} (${f.date(grant.createdAt)})`}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="max-md:min-h-11"
+                disabled={audit.isFetching}
+                onClick={() => void audit.refetch()}
+              >
+                {t('auditRefresh')}
+              </Button>
+            </div>
+            {audit.isPending && <RowsSkeleton rows={3} />}
+            {audit.error && <ErrorText>{errorMessage(audit.error)}</ErrorText>}
+            {audit.data && audit.data.length === 0 && (
+              <p className="text-sm text-muted-foreground" data-testid="accounting-partner-audit-empty">
+                {t('auditEmpty')}
+              </p>
+            )}
+            {audit.data && audit.data.length > 0 && (
+              <div className="rounded-lg border">
+                <Table className="text-xs">
+                  <TableCaption className="sr-only">{t('auditTitle')}</TableCaption>
+                  <TableHeader>
+                    <TableRow className="bg-muted/40">
+                      <TableHead scope="col">{t('auditColumns.time')}</TableHead>
+                      <TableHead scope="col">{t('auditColumns.partner')}</TableHead>
+                      <TableHead scope="col">{t('auditColumns.endpoint')}</TableHead>
+                      <TableHead scope="col">{t('auditColumns.scope')}</TableHead>
+                      <TableHead scope="col">{t('auditColumns.status')}</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {audit.data.map((row) => (
+                      <TableRow key={row.id} data-testid="accounting-partner-audit-row">
+                        <TableCell className="text-xs text-subtle-foreground">{f.dateTime(row.createdAt)}</TableCell>
+                        <TableCell className="text-xs font-medium text-foreground">
+                          {grantNameById.get(row.grantId) ?? row.clientId}
+                        </TableCell>
+                        <TableCell className="font-mono text-xs text-foreground">
+                          {row.httpMethod} {row.endpoint}
+                        </TableCell>
+                        <TableCell className="text-xs text-subtle-foreground">
+                          {row.scopeUsed ? t(`scopes.${SCOPE_KEY[row.scopeUsed]}`) : t('auditNoScope')}
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant={row.httpStatus >= 400 ? 'warning' : 'outline'}>{row.httpStatus}</Badge>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
+            {audit.data && audit.data.length >= auditLimit && auditLimit < 200 && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="max-md:min-h-11"
+                onClick={() => setAuditLimit((prev) => Math.min(200, prev + 50))}
+              >
+                {t('auditLoadMore')}
+              </Button>
+            )}
+          </div>
+        </DisclosureCard>
+      )}
+
+      <section className="space-y-3" aria-labelledby="accounting-partner-directory-heading" data-testid="accounting-partner-directory-section">
+        <h3 id="accounting-partner-directory-heading" className="text-sm font-medium text-foreground">
+          {t('directoryTitle')}
+        </h3>
+        {directory.isPending && <RowsSkeleton rows={1} />}
+        {directory.error && <ErrorText>{errorMessage(directory.error)}</ErrorText>}
+        {directory.data && directoryPartners.length > 0 && (
+          <div className="space-y-3">
+            {!oauthEnabled && (
+              <div
+                role="status"
+                className="space-y-1 rounded-lg border border-dashed bg-muted/20 p-3 text-xs"
+                data-testid="accounting-partner-oauth-disabled-notice"
+              >
+                <p className="font-medium text-foreground">{t('oauthDisabledTitle')}</p>
+                <p className="text-subtle-foreground">{t('oauthDisabledHint')}</p>
+              </div>
+            )}
+            <ul className="space-y-3" data-testid="accounting-partner-directory-list">
+              {directoryPartners.map((partner) => (
+                <li
+                  key={partner.id}
+                  className="space-y-3 rounded-lg border p-3.5 text-sm"
+                  data-testid="accounting-partner-directory-card"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="flex min-w-0 items-start gap-3">
+                      <span
+                        aria-hidden="true"
+                        className="inline-flex size-10 shrink-0 items-center justify-center rounded-lg border bg-muted/40 text-xs font-semibold text-foreground"
+                      >
+                        {partnerInitials(partner.name)}
+                      </span>
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium text-foreground">{partner.name}</span>
+                          {partner.recommended && <Badge variant="secondary">{t('recommendedBadge')}</Badge>}
+                        </div>
+                        <p className="text-xs font-medium text-foreground/80">{partner.tagline}</p>
+                        <p className="text-xs text-subtle-foreground">{partner.description}</p>
+                      </div>
+                    </div>
+                    {oauthEnabled ? (
+                      <a
+                        href={partner.authorizeInitiateUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className={buttonVariants({ variant: 'default', size: 'sm', className: 'max-md:min-h-11' })}
+                        aria-label={t('connectOf', { name: partner.name })}
+                        data-testid="accounting-partner-connect-link"
+                      >
+                        {t('connect')}
+                      </a>
+                    ) : (
+                      <Button
+                        type="button"
+                        variant="default"
+                        size="sm"
+                        disabled
+                        className="max-md:min-h-11"
+                        aria-label={t('connectOf', { name: partner.name })}
+                        data-testid="accounting-partner-connect-disabled"
+                      >
+                        {t('connect')}
+                      </Button>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-subtle-foreground">
+                    <a
+                      href={partner.websiteUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="underline underline-offset-2 hover:text-foreground max-md:inline-flex max-md:min-h-11 max-md:items-center"
+                    >
+                      {t('websiteLink', { name: partner.name })}
+                    </a>
+                    <a
+                      href={partner.privacyUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="underline underline-offset-2 hover:text-foreground max-md:inline-flex max-md:min-h-11 max-md:items-center"
+                    >
+                      {t('privacyLink', { name: partner.name })}
+                    </a>
+                    <a
+                      href={partner.supportUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="underline underline-offset-2 hover:text-foreground max-md:inline-flex max-md:min-h-11 max-md:items-center"
+                    >
+                      {t('supportLink', { name: partner.name })}
+                    </a>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {directory.data && directoryPartners.length === 0 && (
+          <div className="space-y-2 rounded-lg border border-dashed p-3.5 text-sm" data-testid="accounting-partner-directory-empty">
+            {oauthEnabled ? (
+              <>
+                <p className="font-medium text-foreground">{t('neutralEmptyTitle')}</p>
+                <p className="text-xs text-subtle-foreground">{t('neutralEmptyHint')}</p>
+                <CopyField value={discoveryUrl} copyLabel={t('copyDiscoveryUrl')} copiedLabel={t('copied')} />
+              </>
+            ) : (
+              <>
+                <p className="font-medium text-foreground">{t('oauthDisabledTitle')}</p>
+                <p className="text-xs text-subtle-foreground">{t('oauthDisabledHint')}</p>
+              </>
+            )}
+          </div>
+        )}
+      </section>
+
+      <Dialog
+        open={revokeTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !revoke.isPending) {
+            setRevokeTarget(null);
+            revoke.reset();
+          }
+        }}
+      >
+        <DialogContent variant="destructive" closeLabel={t('cancel')} data-testid="accounting-partner-revoke-dialog">
+          <DialogHeader>
+            <DialogTitle>{t('revokeDialogTitle', { name: revokeTarget?.clientName ?? '' })}</DialogTitle>
+            <DialogDescription>{t('revokeDialogBody')}</DialogDescription>
+          </DialogHeader>
+          {revoke.error && <ErrorText>{errorMessage(revoke.error)}</ErrorText>}
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              className="max-md:min-h-11"
+              disabled={revoke.isPending}
+              onClick={() => {
+                setRevokeTarget(null);
+                revoke.reset();
+              }}
+            >
+              {t('cancel')}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              className="max-md:min-h-11"
+              loading={revoke.isPending}
+              data-testid="accounting-partner-revoke-confirm"
+              onClick={() => {
+                if (revokeTarget) revoke.mutate({ grantId: revokeTarget.id });
+              }}
+            >
+              {t('revokeConfirm')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </Card>
+  );
+}

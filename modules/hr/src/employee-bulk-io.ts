@@ -1116,7 +1116,7 @@ export const employeeBulkCommit = defineCommand({
   access: MANAGERS,
   permission: 'hr.payroll.run',
   writes: [
-    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employee', [...EMPLOYEE_COLUMNS, 'user_id']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employee', EMPLOYEE_COLUMNS),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employment', EMPLOYMENT_COLUMNS),
   ],
   handler: async (ctx, input): Promise<HrBulkImportCommitResult> => {

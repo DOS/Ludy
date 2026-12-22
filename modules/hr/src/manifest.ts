@@ -295,7 +295,7 @@ export const hrManifest = defineModule({
       ),
       // Contractor service payouts and PIT 10%/20% withholding records (#7406 Stage 16a schema; payout commands in S16-2).
       contractor_payout: columns(
-        ['org_id', 'id', 'legal_entity_id', 'contractor_id', 'payout_month', 'payout_date', 'cost_function', 'exemption_commitment_id', 'split_payment_warning', 'status', 'approved_by', 'approved_at', 'paid_on', 'payment_method', 'finance_proposal_id', 'created_by', 'created_at', 'updated_at'],
+        ['org_id', 'id', 'legal_entity_id', 'contractor_id', 'payout_month', 'payout_date', 'cost_function', 'exemption_commitment_id', 'split_payment_warning', 'status', 'approved_by', 'approved_at', 'paid_on', 'payment_method', 'finance_proposal_id', 'created_by', 'created_at', 'updated_at', 'currency', 'localization_pack'],
         {
           description: 'pii',
           gross_amount: 'sensitive',
@@ -434,6 +434,48 @@ export const hrManifest = defineModule({
       employment_letter_request: columns(
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'requester_user_id', 'letter_kind', 'include_salary', 'status', 'decided_by', 'decided_at', 'sign_envelope_id', 'pdf_file_id', 'created_by', 'created_at', 'updated_at'],
         { purpose: 'pii', decision_note: 'pii' },
+      ),
+      // Global Mode voluntary payroll deduction rules per legal entity or employee (#11624 Stage 40 S40-1): strict owner/admin-only direct table access; amounts stay internal and omitted from ctx.audit.
+      global_deduction_rule: columns(
+        [
+          'org_id',
+          'id',
+          'legal_entity_id',
+          'code',
+          'kind',
+          'calc_mode',
+          'flat_amount',
+          'rate_pct',
+          'currency',
+          'applies_to_all',
+          'employee_id',
+          'active',
+          'created_by',
+          'created_at',
+          'updated_at',
+        ],
+        { label: 'pii', note: 'pii' },
+      ),
+      // Approved headcount budget lines per legal entity / department / work location (#11135 Stage 39D S39D-1): strict owner/admin-only direct table access; raw VND columns stay internal and omitted from ctx.audit.
+      headcount_budget_line: columns(
+        [
+          'org_id',
+          'id',
+          'legal_entity_id',
+          'fiscal_year',
+          'scope_type',
+          'department_id',
+          'work_location_id',
+          'role_title',
+          'approved_headcount',
+          'planned_monthly_gross_vnd',
+          'planned_start_month',
+          'status',
+          'created_by',
+          'created_at',
+          'updated_at',
+        ],
+        { note: 'pii' },
       ),
       // Standardized 3-to-5-criterion interview scorecards (#5383 Stage 7F): owners/admins only; notes cleared on candidate PDPL erase.
       interview_booking_link: columns(
@@ -666,6 +708,28 @@ export const hrManifest = defineModule({
           floater_cost_borrowed_vnd: 'sensitive',
         },
       ),
+      // Annual and monthly payroll budget caps per legal entity / department / work location (#11135 Stage 39D S39D-1): strict owner/admin-only direct table access; raw VND columns stay internal and omitted from ctx.audit.
+      payroll_budget_plan: columns(
+        [
+          'org_id',
+          'id',
+          'legal_entity_id',
+          'fiscal_year',
+          'period_month',
+          'scope_type',
+          'department_id',
+          'work_location_id',
+          'payroll_cap_vnd',
+          'target_revenue_vnd',
+          'target_payroll_pct_of_revenue',
+          'employer_burden_included',
+          'status',
+          'created_by',
+          'created_at',
+          'updated_at',
+        ],
+        { note: 'pii' },
+      ),
       payroll_dependent: columns(['org_id', 'id', 'legal_entity_id', 'employee_id', 'relation', 'registered_on', 'ended_on', 'created_by', 'created_at'], {
         display_name: 'pii',
         birth_date: 'pii',
@@ -715,7 +779,7 @@ export const hrManifest = defineModule({
         breakdown: 'sensitive',
         note: 'sensitive',
       }),
-      payroll_run: columns(['org_id', 'id', 'legal_entity_id', 'month', 'status', 'working_days', 'approved_by', 'approved_at', 'created_by', 'created_at', 'updated_at'], { approval: 'sensitive' }),
+      payroll_run: columns(['org_id', 'id', 'legal_entity_id', 'month', 'status', 'working_days', 'approved_by', 'approved_at', 'created_by', 'created_at', 'updated_at', 'currency', 'localization_pack'], { approval: 'sensitive' }),
       // Link-only PDPL-safe payslip and 03/TNCN notification email delivery log (#2539 Stage 10A): zero salary columns; masked hint/error metadata scrubbed on PDPL employee erase.
       payslip_email_delivery: columns(
         ['org_id', 'id', 'legal_entity_id', 'run_id', 'employee_id', 'notice_kind', 'status', 'mail_message_id', 'provider_message_id', 'error_code', 'queued_at', 'sent_at', 'failed_at', 'sent_by', 'created_by', 'created_at', 'updated_at'],
@@ -936,6 +1000,10 @@ export const hrManifest = defineModule({
     { type: 'hr.employee_profile_change_request', table: 'employee_profile_change_request', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.employee_recognition_discipline', table: 'employee_recognition_discipline', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.employment_letter_request', table: 'employment_letter_request', legalEntityScoped: true, audit: 'command' },
+    // Global Mode voluntary payroll deduction rules (#11624 Stage 40 S40-1).
+    { type: 'hr.global_deduction_rule', table: 'global_deduction_rule', legalEntityScoped: true, audit: 'command' },
+    // Approved headcount budget lines (#11135 Stage 39D S39D-1).
+    { type: 'hr.headcount_budget_line', table: 'headcount_budget_line', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.interview_booking_link', table: 'interview_booking_link', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.interview_scorecard', table: 'interview_scorecard', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.job_offer', table: 'job_offer', legalEntityScoped: true, audit: 'command' },
@@ -959,6 +1027,8 @@ export const hrManifest = defineModule({
     { type: 'hr.payroll_bank_template', table: 'payroll_bank_template', legalEntityScoped: true, audit: 'command' },
     // Multi-branch payroll cost & cross-branch floater allocations (#10359 Stage 39A).
     { type: 'hr.payroll_branch_allocation', table: 'payroll_branch_allocation', legalEntityScoped: true, audit: 'command' },
+    // Annual and monthly payroll budget caps (#11135 Stage 39D S39D-1).
+    { type: 'hr.payroll_budget_plan', table: 'payroll_budget_plan', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.payroll_dependent', table: 'payroll_dependent', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.payroll_employee', table: 'payroll_employee', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.payroll_leave_entry', table: 'payroll_leave_entry', legalEntityScoped: true, audit: 'command' },

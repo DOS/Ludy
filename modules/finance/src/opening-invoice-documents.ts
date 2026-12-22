@@ -5,6 +5,7 @@
 // them after the invoices of the books and the balance settles them first.
 import { sql } from 'kysely';
 import type { QueryContext } from '@ludy/kernel-runtime';
+import { prefixConditionSql } from './account-prefix-sql.ts';
 import type { PayableDocument } from './domain/cash-forecast.ts';
 import type { SaleInvoice } from './domain/payment-reminder.ts';
 
@@ -45,9 +46,10 @@ export async function openingInvoiceDocuments(
   entity: string,
   side: 'receivable' | 'payable',
   partyIds: readonly string[],
-  options: { asOf?: string | undefined; limit: number },
+  options: { asOf?: string | undefined; limit: number; accountPrefix?: string | undefined },
 ): Promise<OpeningInvoiceDocument[]> {
   if (partyIds.length === 0 || options.limit <= 0) return [];
+  const accountPrefix = options.accountPrefix ?? (side === 'receivable' ? '131' : '331');
   const kept = sql<string>`coalesce(x.duplicate_of, x.id)`;
   const rows = await ctx.trx
     .selectFrom('ludy_finance.opening_invoice as o')
@@ -65,7 +67,7 @@ export async function openingInvoiceDocuments(
         ? sql<boolean>`not exists (select 1 from ludy_finance.journal_entry r where r.org_id = e.org_id and r.reverses_entry_id = e.id)`
         : sql<boolean>`not exists (select 1 from ludy_finance.journal_entry r where r.org_id = e.org_id and r.reverses_entry_id = e.id and r.entry_date <= ${options.asOf}::date)`,
     )
-    .where('l.account_code', 'like', side === 'receivable' ? '131%' : '331%')
+    .where(prefixConditionSql(sql.ref('l.account_code'), accountPrefix))
     .where(sql<boolean>`${kept} = ANY(${sql.val([...partyIds])}::uuid[])`)
     .$if(options.asOf !== undefined, (q) => q.where('e.entry_date', '<=', options.asOf ?? '').where('o.issue_date', '<=', options.asOf ?? ''))
     .orderBy('o.issue_date', 'desc')

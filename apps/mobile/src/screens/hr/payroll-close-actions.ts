@@ -13,6 +13,7 @@ import {
 import {
   buildAttendancePayPreviewInput,
   buildBranchPayrollCostInput,
+  buildGlobalPayrollBriefInput,
   buildPayrollCloseHubAiStatusInput,
   buildPayrollCloseHubAuditInput,
   buildPayrollCloseHubReadInput,
@@ -24,6 +25,8 @@ import {
   type HrAttendancePayPreviewResult,
   type HrBankFileSummary,
   type HrBranchPayrollCostResult,
+  type HrGlobalPayrollAiStatusResult,
+  type HrGlobalPayrollBriefResult,
   type HrPayrollCloseHubAiStatus,
   type HrPayrollCloseHubAuditResult,
   type HrPayrollCloseHubResult,
@@ -167,6 +170,43 @@ export async function loadHrPayrollVietQrList(
   if (!built.ok) return { ok: false, reason: built.reason };
   try {
     const value = await deps.client.hr.payroll.vietqrList(built.payload);
+    return { ok: true, value };
+  } catch (error) {
+    return mapPayrollCloseError(error, deps.onKernelError);
+  }
+}
+
+export async function loadHrGlobalPayrollAiStatus(
+  deps: PayrollCloseActionDeps,
+  role?: OrgRole,
+): Promise<PayrollCloseActionOutcome<HrGlobalPayrollAiStatusResult>> {
+  if (role !== undefined && !canAccessPayrollClose(role)) {
+    return { ok: false, reason: 'forbidden' };
+  }
+  const blocked = guardGateAndNetwork<HrGlobalPayrollAiStatusResult>(deps);
+  if (blocked) return blocked;
+  try {
+    const value = await deps.client.hr.payroll.globalAiStatus({});
+    return { ok: true, value };
+  } catch (error) {
+    return mapPayrollCloseError(error, deps.onKernelError);
+  }
+}
+
+export async function runHrGlobalPayrollBrief(
+  deps: PayrollCloseActionDeps,
+  params: { runId: string; lang: Locale },
+  role?: OrgRole,
+): Promise<PayrollCloseActionOutcome<HrGlobalPayrollBriefResult>> {
+  if (role !== undefined && !canAccessPayrollClose(role)) {
+    return { ok: false, reason: 'forbidden' };
+  }
+  const blocked = guardGateAndNetwork<HrGlobalPayrollBriefResult>(deps);
+  if (blocked) return blocked;
+  const built = buildGlobalPayrollBriefInput(params);
+  if (!built.ok) return { ok: false, reason: built.reason };
+  try {
+    const value = await deps.client.hr.payroll.globalBrief(built.payload);
     return { ok: true, value };
   } catch (error) {
     return mapPayrollCloseError(error, deps.onKernelError);

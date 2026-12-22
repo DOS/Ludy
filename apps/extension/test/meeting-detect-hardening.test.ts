@@ -9,7 +9,9 @@ import {
   detectActiveMeetingTab,
   diagnoseActiveTabCapture,
   extractLiveMeetingTitle,
+  requiredHostOriginForDetected,
   scrapeLiveMeetingTitle,
+  type DetectedMeeting,
   type LiveTitleExtractionApis,
   type MeetingPlatform,
 } from '../src/meeting-detect.ts';
@@ -83,8 +85,11 @@ describe('scrapeLiveMeetingTitle vm.runInNewContext self-containment (#10718)', 
     const serialized = scrapeLiveMeetingTitle.toString();
     for (const outerSymbol of [
       'TITLE_MAX',
+      'RAW_TEXT_MAX_LEN',
       'CONTROL_CHARS',
       'FORMAT_CHARS',
+      'INVISIBLE_FILLER_CHARS',
+      'UNSAFE_URL_CHARS',
       'LONE_SURROGATE_OR_OBJ_RE',
       'COMBINING_MARK_RE',
       'UNREAD_PREFIX_RE',
@@ -101,6 +106,11 @@ describe('scrapeLiveMeetingTitle vm.runInNewContext self-containment (#10718)', 
       'GENERIC_ZOOM_TITLES',
       'GENERIC_TEAMS_TITLES',
       'RESTRICTED_SCHEMES',
+      'isMeetingPlatform',
+      'readStringProp',
+      'readNumberProp',
+      'parseSafeUrl',
+      'detectActiveMeetingFromParsedUrl',
       'normalizeRoomText',
       'prevCodePointLen',
       'truncateRoomText',
@@ -571,5 +581,391 @@ describe('Edge Add-ons restriction and defensive extractLiveMeetingTitle API gua
         scripting: boundScripting,
       }),
     ).toBe('BD Meeting');
+  });
+});
+
+describe('getter guards on tab, detected, and executeScript payloads (#11412)', () => {
+  it('fails closed without throwing on nullish, primitive, and throwing-getter tab/detected inputs', async () => {
+    for (const nonObj of [null, undefined, 42, 'https://meet.google.com/upq-uhaz-ibm', true]) {
+      expect(diagnoseActiveTabCapture(nonObj as unknown as { url?: string })).toBe('unknown');
+      expect(detectActiveMeetingTab(nonObj as unknown as { url?: string })).toBeNull();
+      expect(requiredHostOriginForDetected(nonObj as unknown as DetectedMeeting)).toBeNull();
+      expect(
+        await extractLiveMeetingTitle(nonObj as unknown as { id?: number; url?: string }, {
+          permissions: { contains: async () => true },
+          scripting: { executeScript: async () => [{ result: 'Should Not Run' }] },
+        }),
+      ).toBeNull();
+    }
+
+    const throwingUrlTab = {
+      id: 7,
+      get url(): string {
+        throw new Error('hostile tab.url getter');
+      },
+    };
+    expect(diagnoseActiveTabCapture(throwingUrlTab)).toBe('unknown');
+    expect(detectActiveMeetingTab(throwingUrlTab)).toBeNull();
+
+    let calledPerms = false;
+    let calledScript = false;
+    const apis: LiveTitleExtractionApis = {
+      permissions: {
+        contains: async () => {
+          calledPerms = true;
+          return true;
+        },
+      },
+      scripting: {
+        executeScript: async () => {
+          calledScript = true;
+          return [{ result: 'Should Not Run' }];
+        },
+      },
+    };
+    expect(await extractLiveMeetingTitle(throwingUrlTab, apis)).toBeNull();
+
+    const throwingIdTab = {
+      url: 'https://meet.google.com/upq-uhaz-ibm',
+      get id(): number {
+        throw new Error('hostile tab.id getter');
+      },
+    };
+    expect(await extractLiveMeetingTitle(throwingIdTab, apis)).toBeNull();
+    expect(calledPerms).toBe(false);
+    expect(calledScript).toBe(false);
+
+    // Non-meeting tab short-circuits before touching tab.id.
+    let idReadOnNonMeeting = false;
+    const nonMeetingTab = {
+      url: 'https://example.com/docs',
+      get id(): number {
+        idReadOnNonMeeting = true;
+        return 7;
+      },
+    };
+    expect(await extractLiveMeetingTitle(nonMeetingTab, apis)).toBeNull();
+    expect(idReadOnNonMeeting).toBe(false);
+
+    // Stateful tab.url getter is read only once in diagnoseActiveTabCapture.
+    let urlReads = 0;
+    const singleReadTab = {
+      get url(): string {
+        urlReads += 1;
+        if (urlReads > 1) throw new Error('second read not allowed');
+        return 'https://meet.google.com/upq-uhaz-ibm';
+      },
+    };
+    expect(diagnoseActiveTabCapture(singleReadTab)).toBe('meeting');
+    expect(urlReads).toBe(1);
+
+    const throwingDetectedUrl = {
+      platform: 'google_meet',
+      roomCode: 'upq-uhaz-ibm',
+      get url(): string {
+        throw new Error('hostile detected.url getter');
+      },
+    } as unknown as DetectedMeeting;
+    expect(requiredHostOriginForDetected(throwingDetectedUrl)).toBeNull();
+
+    const throwingDetectedPlatform = {
+      url: 'https://meet.google.com/upq-uhaz-ibm',
+      roomCode: 'upq-uhaz-ibm',
+      get platform(): MeetingPlatform {
+        throw new Error('hostile detected.platform getter');
+      },
+    } as unknown as DetectedMeeting;
+    expect(requiredHostOriginForDetected(throwingDetectedPlatform)).toBeNull();
+  });
+
+  it('guards malformed and throwing-getter executeScript result payloads without throwing', async () => {
+    const tab = { id: 11, url: 'https://meet.google.com/upq-uhaz-ibm' };
+
+    const throwingResultEntry = {
+      get result(): unknown {
+        throw new Error('hostile result getter');
+      },
+    };
+    const throwingIndexArray: Array<{ result?: unknown }> = [];
+    Object.defineProperty(throwingIndexArray, 0, {
+      enumerable: true,
+      get() {
+        throw new Error('hostile results[0] getter');
+      },
+    });
+    throwingIndexArray.length = 1;
+
+    for (const payload of [
+      [null],
+      [undefined],
+      ['raw-string'],
+      [123],
+      [throwingResultEntry],
+      throwingIndexArray,
+    ]) {
+      expect(
+        await extractLiveMeetingTitle(tab, {
+          permissions: { contains: async () => true },
+          scripting: {
+            executeScript: async () => payload as unknown as Array<{ result?: unknown }>,
+          },
+        }),
+      ).toBeNull();
+    }
+  });
+});
+
+describe('URL control-character, format-char, and invisible-filler rejection (#11412)', () => {
+  it('rejects raw C0/C1 controls, \\p{Cf}, and invisible fillers before new URL(...) in all URL entrypoints', async () => {
+    const smuggledUrls = [
+      'https://meet.goo\tgle.com/upq-uhaz-ibm',
+      'https://meet.google.com/upq-\nuhaz-ibm',
+      'https://meet.google.com/upq-\ruhaz-ibm',
+      '\thttps://meet.google.com/upq-uhaz-ibm',
+      'https://meet.google.com/upq-uhaz-ibm\n',
+      '\u0000https://meet.google.com/upq-uhaz-ibm',
+      'https://meet.google.com/upq-uhaz-ibm\u007F',
+      'https://meet.google.com/upq-uhaz-ibm\u0085',
+      'https://meet.google.com/\u200Bupq-uhaz-ibm',
+      '\uFEFFhttps://meet.google.com/upq-uhaz-ibm',
+      'https://meet.google.com/\u202Eupq-uhaz-ibm',
+      'https://meet.google.com/upq-uhaz-ibm\u034F',
+      'https://meet.google.com/upq-uhaz-ibm\u115F',
+      'https://meet.google.com/upq-uhaz-ibm\u1160',
+      'https://meet.google.com/upq-uhaz-ibm\u2800',
+      'https://meet.google.com/upq-uhaz-ibm\u3164',
+      'https://meet.google.com/upq-uhaz-ibm\uFFA0',
+      'chrome\t://extensions',
+      'chrome://extensions\r\n',
+    ];
+
+    for (const badUrl of smuggledUrls) {
+      expect(diagnoseActiveTabCapture({ url: badUrl })).toBe('unknown');
+      expect(detectActiveMeetingTab({ url: badUrl })).toBeNull();
+      expect(requiredHostOriginForDetected({ platform: 'google_meet', roomCode: 'upq-uhaz-ibm', url: badUrl })).toBeNull();
+
+      let calledPerms = false;
+      expect(
+        await extractLiveMeetingTitle(
+          { id: 5, url: badUrl },
+          {
+            permissions: {
+              contains: async () => {
+                calledPerms = true;
+                return true;
+              },
+            },
+            scripting: { executeScript: async () => [{ result: 'Should Not Run' }] },
+          },
+        ),
+      ).toBeNull();
+      expect(calledPerms).toBe(false);
+    }
+  });
+});
+
+describe('Unicode invisible fillers stripping and parity (#11412)', () => {
+  it('rejects filler-only ghost titles and disguised room codes/generic labels in both cleaner and isolated scraper', () => {
+    const fillerOnly = [
+      '\u034F',
+      '\u115F',
+      '\u1160',
+      '\u2800',
+      '\u3164',
+      '\uFFA0',
+      ' \u3164 \u2800 \u034F \u200B ',
+      '\u3164\u3164\u3164',
+      '\u2800\u2800',
+      '7:59 PM | \u3164\u2800\u034F',
+    ];
+    for (const platform of ['google_meet', 'zoom', 'teams'] as const) {
+      for (const raw of fillerOnly) {
+        expect(cleanExtractedRoomTitle(platform, raw)).toBeNull();
+        expect(runIsolatedScraper(platform, {}, raw)).toBeNull();
+      }
+    }
+
+    const disguisedMeet = [
+      'abc-\u034Fdefg-hij',
+      'upq-\u3164uhaz-\u2800ibm',
+      'Meet\u034F - upq-\u034Fuhaz-ibm',
+      'Google\u034F Meet',
+      'Ready\u034F to join?',
+      'Mọi người'.normalize('NFD').replace(/\u0323/, '\u034F\u0323'),
+    ];
+    for (const raw of disguisedMeet) {
+      expect(cleanExtractedRoomTitle('google_meet', raw)).toBeNull();
+      expect(runIsolatedScraper('google_meet', {}, raw)).toBeNull();
+    }
+
+    expect(cleanExtractedRoomTitle('zoom', 'Zoom\u034F Workplace')).toBeNull();
+    expect(runIsolatedScraper('zoom', {}, 'Zoom\u034F Workplace')).toBeNull();
+    expect(cleanExtractedRoomTitle('teams', 'Chat\u034F | Alice | Microsoft Teams')).toBeNull();
+    expect(runIsolatedScraper('teams', {}, 'Chat\u034F | Alice | Microsoft Teams')).toBeNull();
+
+    // Valid titles strip invisible fillers cleanly and preserve 200 UTF-16 unit truncation parity.
+    const mixedTitle = `Họp \u3164kế \u034Fhoạch \u2800Q4`;
+    expect(cleanExtractedRoomTitle('google_meet', mixedTitle)).toBe('Họp kế hoạch Q4');
+    expect(runIsolatedScraper('google_meet', {}, mixedTitle)).toBe('Họp kế hoạch Q4');
+
+    const fillerBeforeSplitEmoji = `\u034F\u3164${'B'.repeat(199)}\uD83D\uDE80tail`;
+    expect(cleanExtractedRoomTitle('google_meet', fillerBeforeSplitEmoji)).toBe('B'.repeat(199));
+    expect(runIsolatedScraper('google_meet', {}, fillerBeforeSplitEmoji)).toBe('B'.repeat(199));
+  });
+});
+
+describe('bounded raw text scans for multi-megabyte inputs and DOM nodes (#11412)', () => {
+  it('bounds multi-megabyte titles and DOM text nodes before regex/NFC while preserving valid <= 200-unit titles', () => {
+    const twoMbTitle = 'A'.repeat(2_000_000);
+    expect(cleanExtractedRoomTitle('google_meet', twoMbTitle)).toBe('A'.repeat(200));
+    expect(runIsolatedScraper('google_meet', {}, twoMbTitle)).toBe('A'.repeat(200));
+
+    const validWithTwoMbWhitespace = `Họp giao ban quý 4${' '.repeat(2_000_000)}`;
+    expect(cleanExtractedRoomTitle('google_meet', validWithTwoMbWhitespace)).toBe('Họp giao ban quý 4');
+    expect(runIsolatedScraper('google_meet', {}, validWithTwoMbWhitespace)).toBe('Họp giao ban quý 4');
+
+    // Multi-megabyte childNodes text accumulation in readSafeText is bounded and preserves valid prefix.
+    const multiMbHeading = makeEl({
+      tagName: 'H1',
+      textContent: 'ignored-when-childNodes-present',
+      childNodes: [
+        { nodeType: 3, textContent: 'Q4 Product Review' },
+        { nodeType: 3, textContent: ' '.repeat(2_000_000) },
+        { nodeType: 3, textContent: 'Should Not Append' },
+      ],
+    });
+    expect(
+      runIsolatedScraper('google_meet', {
+        'h1, h2, [role="heading"]': [multiMbHeading],
+      }),
+    ).toBe('Q4 Product Review');
+
+    // Multi-megabyte fallback textContent (no childNodes) is bounded cleanly and preserves 200-unit truncation.
+    const fallbackTwoMbHeading = makeEl({
+      tagName: 'H1',
+      textContent: `${'C'.repeat(199)}\uD83D\uDE80${'x'.repeat(2_000_000)}`,
+    });
+    const scrapedFallback = runIsolatedScraper('zoom', {
+      '[data-testid="meeting-topic"], .meeting-topic, #meeting-topic, [class*="meeting-info"] h1, [class*="meeting-info"] h2, h1, h2, [role="heading"]': [
+        fallbackTwoMbHeading,
+      ],
+    });
+    expect(scrapedFallback).toBe('C'.repeat(199));
+    expect(scrapedFallback!.isWellFormed()).toBe(true);
+
+    // Huge filler-only payload fails closed cleanly without hanging.
+    const twoMbFillers = '\u3164'.repeat(2_000_000);
+    expect(cleanExtractedRoomTitle('teams', twoMbFillers)).toBeNull();
+    expect(runIsolatedScraper('teams', {}, twoMbFillers)).toBeNull();
+  });
+});
+
+describe('unknown runtime platform fail-closed and hostile DOM safety (#11412)', () => {
+  it('returns null for unknown runtime platform values instead of falling through to Teams', () => {
+    for (const badPlatform of ['slack', 'webex', '', '__proto__', null, undefined, 123]) {
+      expect(cleanExtractedRoomTitle(badPlatform as unknown as MeetingPlatform, 'Q4 Sync | Microsoft Teams')).toBeNull();
+      expect(runIsolatedScraper(badPlatform as unknown as MeetingPlatform, {}, 'Q4 Sync | Microsoft Teams')).toBeNull();
+      expect(
+        requiredHostOriginForDetected({
+          platform: badPlatform as unknown as MeetingPlatform,
+          roomCode: null,
+          url: 'https://teams.microsoft.com/l/meetup-join/19%3ameeting_1/0',
+        }),
+      ).toBeNull();
+    }
+  });
+
+  it('survives throwing document.querySelectorAll, throwing document.title, and missing document in isolated VM', () => {
+    const serialized = scrapeLiveMeetingTitle.toString();
+
+    // 1. Both document.querySelectorAll and document.title throw -> returns null without throwing.
+    const hostileBothDoc = {
+      get title(): string {
+        throw new Error('hostile document.title getter');
+      },
+      querySelectorAll(): never {
+        throw new Error('hostile document.querySelectorAll');
+      },
+    };
+    for (const platform of ['google_meet', 'zoom', 'teams'] as const) {
+      const fn = runInNewContext(`(${serialized})`, {
+        window: { innerWidth: 1280, innerHeight: 800 },
+        document: hostileBothDoc,
+      }) as (p: MeetingPlatform) => string | null;
+      expect(fn(platform)).toBeNull();
+    }
+
+    // 2. document.querySelectorAll throws, document.title is valid -> falls back cleanly to document.title.
+    const qsaThrowsDoc = {
+      title: 'Sprint Review - Google Meet',
+      querySelectorAll(): never {
+        throw new Error('querySelectorAll blocked');
+      },
+    };
+    const fnQsaThrows = runInNewContext(`(${serialized})`, {
+      window: { innerWidth: 1280, innerHeight: 800 },
+      document: qsaThrowsDoc,
+    }) as (p: MeetingPlatform) => string | null;
+    expect(fnQsaThrows('google_meet')).toBe('Sprint Review');
+
+    // 3. document.querySelectorAll returns null or hostile ArrayLike with throwing element getter; document.title throws.
+    const hostileList = {
+      length: 2,
+      get 0(): MockElement {
+        throw new Error('hostile list[0]');
+      },
+      1: makeEl({ tagName: 'H1', textContent: 'Recovered Heading' }),
+    };
+    const fnHostileList = runInNewContext(`(${serialized})`, {
+      window: { innerWidth: 1280, innerHeight: 800 },
+      document: {
+        get title(): string {
+          throw new Error('hostile title');
+        },
+        querySelectorAll: (sel: string) => (sel === 'h1, h2, [role="heading"]' ? hostileList : null),
+      },
+    }) as (p: MeetingPlatform) => string | null;
+    expect(fnHostileList('google_meet')).toBe('Recovered Heading');
+
+    // 4. Missing document global -> returns null cleanly without throwing.
+    const fnNoDoc = runInNewContext(`(${serialized})`, {}) as (p: MeetingPlatform) => string | null;
+    expect(fnNoDoc('google_meet')).toBeNull();
+
+    // 5. Hostile ArrayLike with unsafe length (>= 2**54) and sparse/throwing childNodes stay strictly bounded.
+    const hugeLengthList = { length: 1e20 };
+    const sparseChildNodes = { length: 1_000_000_000 };
+    const throwingChildNodes = new Proxy({ length: 1_000_000 }, {
+      get(target, prop) {
+        if (prop === 'length') return target.length;
+        throw new Error('hostile childNodes[i]');
+      },
+    });
+    const hostileFooter = makeEl({
+      tagName: 'FOOTER',
+      querySelectorAll: () => hugeLengthList as unknown as MockElement[],
+    });
+    const sparseHeading = makeEl({
+      tagName: 'H1',
+      textContent: 'Should Stay Bounded',
+      childNodes: sparseChildNodes as unknown as MockNode[],
+    });
+    const throwingHeading = makeEl({
+      tagName: 'H1',
+      textContent: 'Should Stay Bounded 2',
+      childNodes: throwingChildNodes as unknown as MockNode[],
+    });
+    const fnHugeLength = runInNewContext(`(${serialized})`, {
+      window: { innerWidth: 1280, innerHeight: 800 },
+      document: {
+        title: 'Meet - upq-uhaz-ibm',
+        querySelectorAll: (sel: string) => {
+          if (sel.includes('footer')) return [hostileFooter];
+          if (sel === 'span, div, p, button') return hugeLengthList;
+          if (sel === 'h1, h2, [role="heading"]') return [sparseHeading, throwingHeading];
+          return [];
+        },
+      },
+    }) as (p: MeetingPlatform) => string | null;
+    expect(fnHugeLength('google_meet')).toBeNull();
   });
 });

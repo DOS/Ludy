@@ -15,6 +15,7 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
+import { InternationalStatementsPanel } from '../components/finance/international-statements-panel.tsx';
 import {
   StatementDrilldownSheet,
   StatementVarianceCommentaryCard,
@@ -27,7 +28,7 @@ import { Tt58BooksPanel } from '../components/tt58-books-panel.tsx';
 import { Tt58StatementsPanel } from '../components/tt58-statements-panel.tsx';
 import { YearArchivePanel } from '../components/year-archive.tsx';
 import { DataTable, Empty, ErrorText, LoadError, MoneyText, Notice, PageCanvas, PageHeader, TableSkeleton, TOTAL_RULE } from '../components/ui.tsx';
-import { useFormat } from '../i18n/provider.tsx';
+import { useFormat, useOrgCurrency } from '../i18n/provider.tsx';
 import { apiFetch, errorMessage, getCurrentOrg, orpc } from '../lib/api.ts';
 import { effectiveFiscalYearEndMonth, exportQuery } from '../lib/legal-entity-choice.ts';
 import { withSearch } from '../lib/search.ts';
@@ -371,6 +372,7 @@ export function StatementTable({
 }) {
   const t = useTranslations('ledger');
   const f = useFormat();
+  const bookCurrency = useOrgCurrency();
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const tableHead = [
     t('columns.item'),
@@ -455,7 +457,7 @@ export function StatementTable({
                       className={cn(NUM, varianceAmountToneClass(lineVariance.direction))}
                       data-testid={`statement-delta-vnd-${statement ?? 'line'}-${line.code}`}
                     >
-                      <MoneyText>{formatDeltaMoney(lineVariance.deltaVnd, locale, 'VND')}</MoneyText>
+                      <MoneyText>{formatDeltaMoney(lineVariance.deltaVnd, locale, bookCurrency)}</MoneyText>
                     </TableCell>
                     <TableCell className={NUM}>
                       <VariancePctBadge
@@ -731,8 +733,9 @@ function B09NotesSection({ notes, from, to }: { notes: B09Data; from: string; to
   );
 }
 
-function Statements({ period }: { period: string }) {
+function Statements({ period, isGlobalOrg }: { period: string; isGlobalOrg: boolean }) {
   const t = useTranslations('ledger');
+  const tg = useTranslations('globalBooks');
   const f = useFormat();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const entity = useChosenEntity();
@@ -740,7 +743,7 @@ function Statements({ period }: { period: string }) {
   const drilldownTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [activeDrilldown, setActiveDrilldown] = useState<StatementDrilldownTarget | null>(null);
   const statementYear = Number(period.slice(0, 4));
-  const checkTt58 = entity.ready && Number.isInteger(statementYear) && statementYear >= 2026;
+  const checkTt58 = !isGlobalOrg && entity.ready && Number.isInteger(statementYear) && statementYear >= 2026;
   const tt58Query = useQuery({
     ...orpc.tt58.statements.queryOptions({ input: { year: statementYear, legalEntityId: entity.legalEntityId } }),
     enabled: checkTt58,
@@ -750,13 +753,21 @@ function Statements({ period }: { period: string }) {
     ...orpc.ledger.statements.queryOptions({ input: { period, legalEntityId: entity.legalEntityId } }),
     enabled: entity.ready && (!checkTt58 || (!tt58Query.isPending && !tt58Active)),
   });
+  const globalEffectiveQuery = useQuery({
+    ...orpc.booksRegime.effective.queryOptions({
+      input: entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {},
+    }),
+    enabled: isGlobalOrg && entity.ready && Boolean(query.data) && !query.data?.international,
+  });
   const exportXlsx = useMutation({
     mutationFn: async () => {
       const response = await apiFetch(`/api/export/statements.xlsx?${exportQuery({ period }, entity.legalEntityId)}`);
       const url = URL.createObjectURL(await response.blob());
       const a = document.createElement('a');
       a.href = url;
-      a.download = t('statementsFile', { period, org: getCurrentOrg() ?? 'org' });
+      a.download = query.data?.international
+        ? tg('statements.exportFile', { period, org: getCurrentOrg() ?? 'org' })
+        : t('statementsFile', { period, org: getCurrentOrg() ?? 'org' });
       a.click();
       URL.revokeObjectURL(url);
     },
@@ -786,6 +797,61 @@ function Statements({ period }: { period: string }) {
   if (query.error) return <LoadError error={query.error} refetch={query.refetch} isFetching={query.isFetching} />;
   const data = query.data;
   if (!data) return null;
+  if (data.international) {
+    const chosenEntityName =
+      entity.entities.find((e) => e.id === entity.legalEntityId)?.name ??
+      entity.entities.find((e) => e.isDefault)?.name ??
+      getCurrentOrg() ??
+      undefined;
+    return (
+      <InternationalStatementsPanel
+        international={data.international}
+        period={data.period}
+        orgName={chosenEntityName}
+        mixedCharts={data.mixedCharts === true}
+        onExportExcel={() => exportXlsx.mutate()}
+        isExportingExcel={exportXlsx.isPending}
+        exportExcelError={exportXlsx.error ? errorMessage(exportXlsx.error) : null}
+      />
+    );
+  }
+  if (isGlobalOrg) {
+    if (globalEffectiveQuery.isPending) return <TableSkeleton columns={4} />;
+    if (globalEffectiveQuery.error) {
+      return (
+        <LoadError
+          error={globalEffectiveQuery.error}
+          refetch={globalEffectiveQuery.refetch}
+          isFetching={globalEffectiveQuery.isFetching}
+        />
+      );
+    }
+    if (globalEffectiveQuery.data?.locked) {
+      return (
+        <Empty
+          title={tg('statements.lockedLegacyTitle')}
+          hint={tg('statements.lockedLegacyHint')}
+        />
+      );
+    }
+    return (
+      <Empty
+        title={tg('statements.notConfiguredTitle')}
+        hint={tg('statements.notConfiguredHint')}
+        action={
+          <Link
+            to="/$slug/settings/accounting"
+            params={{ slug }}
+            hash="books-regime"
+            className={cn(buttonVariants({ variant: 'outline' }), 'min-h-11')}
+            data-testid="intl-statements-setup-link"
+          >
+            {tg('statements.notConfiguredAction')}
+          </Link>
+        }
+      />
+    );
+  }
   const { startOfYear } = data.comparison;
   // The forms are B01-DNN and B02-DNN under Circular 133 and B 01-DN and B 02-DN under Circular 99.
   const tt99 = data.regime === 'tt99';
@@ -1010,9 +1076,8 @@ export function LedgerPage() {
     setSearch({ period: key === defaultKey ? undefined : key });
   };
   const years = choice.kind === 'year' ? ledgerYearOptions(undefined, fyEndMonth) : yearOptions();
-  const visibleLedgerTabs = isGlobalOrg ? LEDGER_TABS.filter((id) => id !== 'statements') : LEDGER_TABS;
-  const requestedTab: LedgerTab = search.report ?? 'trialBalance';
-  const tab: LedgerTab = isGlobalOrg && requestedTab === 'statements' ? 'trialBalance' : requestedTab;
+  const visibleLedgerTabs = LEDGER_TABS;
+  const tab: LedgerTab = search.report ?? 'trialBalance';
   const setTab = (next: LedgerTab) => setSearch({ report: next === 'trialBalance' ? undefined : next });
   const picked = search.account ?? null;
   const setPicked = (account: string) => setSearch({ account });
@@ -1237,7 +1302,7 @@ export function LedgerPage() {
           )}
         </TabsContent>
         <TabsContent value="statements" className="accounting-below-fold mt-4">
-          <Statements period={period} />
+          <Statements period={period} isGlobalOrg={isGlobalOrg} />
         </TabsContent>
         {/* Locking a month and archiving a year are the end of a period, not a report (#3602): their own tab, so a lock is not a card under the trial balance. */}
         <TabsContent value="closing" className="accounting-below-fold mt-4">

@@ -169,6 +169,7 @@ export interface ProjectTodayExpenseRow {
   voucherHandoffStatus: ProjectExpenseVoucherHandoffStatus;
   financeVoucherProposalId: string | null;
   financeInvoiceDraftId: string | null;
+  isAdvanceLinked?: boolean | undefined;
 }
 
 export interface ProjectTodayMilestoneBillingRow {
@@ -224,6 +225,9 @@ export interface ProjectTodayBudgetRow {
   laborCostAmount?: string | undefined;
   expenseTotalAmount?: string | undefined;
   expenseCount?: number | undefined;
+  materialCostAmount?: string | undefined;
+  materialIssueCount?: number | undefined;
+  hasProvisionalMaterialCost?: boolean | undefined;
   hasExplicitCostRate?: boolean | undefined;
 }
 
@@ -330,6 +334,9 @@ export function projectsTodayItemsOf(
           laborCostAmount: budgetRow.laborCostAmount ?? '0',
           expenseTotalAmount: budgetRow.expenseTotalAmount ?? '0',
           expenseCount: budgetRow.expenseCount ?? 0,
+          materialCostAmount: budgetRow.materialCostAmount ?? '0',
+          materialIssueCount: budgetRow.materialIssueCount ?? 0,
+          hasProvisionalMaterialCost: budgetRow.hasProvisionalMaterialCost ?? false,
           hasExplicitCostRate: budgetRow.hasExplicitCostRate ?? false,
         },
       );
@@ -757,6 +764,7 @@ export function projectsTodayItemsOf(
 
       if (
         financeActive &&
+        !expRow.isAdvanceLinked &&
         expRow.voucherHandoffStatus === 'none' &&
         expRow.financeVoucherProposalId === null
       ) {
@@ -1391,7 +1399,16 @@ export const projectsToday = defineQuery({
     );
     const expenseConditionExpr = financeActive
       ? sql<boolean>`(
-          (pe.voucher_handoff_status = 'none' AND pe.finance_voucher_proposal_id IS NULL)
+          (
+            pe.voucher_handoff_status = 'none'
+            AND pe.finance_voucher_proposal_id IS NULL
+            AND NOT EXISTS (
+              SELECT 1
+              FROM ludy_projects.project_cash_advance_settlement pcas
+              WHERE pcas.org_id = pe.org_id
+                AND pcas.expense_id = pe.id
+            )
+          )
           OR (pe.billable IS TRUE AND pe.billed_at IS NULL AND pe.finance_invoice_draft_id IS NULL)
         )`
       : sql<boolean>`(pe.billable IS TRUE AND pe.billed_at IS NULL AND pe.finance_invoice_draft_id IS NULL)`;
@@ -1479,6 +1496,9 @@ export const projectsToday = defineQuery({
         has_explicit_cost_rate: boolean;
         expense_count: number;
         expense_total_amount: string;
+        material_issue_count: number;
+        material_cost_amount: string;
+        has_provisional_material_cost: boolean;
       }>`
         SELECT
           p.id AS project_id,
@@ -1494,7 +1514,10 @@ export const projectsToday = defineQuery({
           COALESCE(agg.labor_cost_amount, 0)::text AS labor_cost_amount,
           COALESCE(agg.has_explicit_cost_rate, false) AS has_explicit_cost_rate,
           COALESCE(exp.expense_count, 0)::int AS expense_count,
-          COALESCE(exp.expense_total_amount, 0)::text AS expense_total_amount
+          COALESCE(exp.expense_total_amount, 0)::text AS expense_total_amount,
+          COALESCE(mat.material_issue_count, 0)::int AS material_issue_count,
+          COALESCE(mat.material_cost_amount, 0)::text AS material_cost_amount,
+          COALESCE(mat.has_provisional_material_cost, false) AS has_provisional_material_cost
         FROM ludy_projects.project p
         LEFT JOIN LATERAL (
           SELECT
@@ -1543,6 +1566,25 @@ export const projectsToday = defineQuery({
             AND pe.project_id = p.id
             AND pe.currency = p.budget_currency
         ) exp ON TRUE
+        LEFT JOIN LATERAL (
+          SELECT
+            pg_catalog.count(*)::int AS material_issue_count,
+            COALESCE(
+              pg_catalog.sum(
+                pg_catalog.round(GREATEST(0::numeric, pmi.quantity - pmi.returned_quantity) * pmi.unit_cost, 4)
+              ),
+              0
+            ) AS material_cost_amount,
+            COALESCE(
+              pg_catalog.bool_or(pmi.unit_cost_provisional AND (pmi.quantity - pmi.returned_quantity) > 0),
+              false
+            ) AS has_provisional_material_cost
+          FROM ludy_projects.project_material_issue pmi
+          WHERE pmi.org_id = p.org_id
+            AND pmi.project_id = p.id
+            AND pmi.currency = p.budget_currency
+            AND pmi.status <> 'voided'
+        ) mat ON TRUE
         WHERE p.org_id = ${ctx.orgId}::uuid
           AND NOT p.is_template
           AND p.status = 'active'
@@ -1776,6 +1818,7 @@ export const projectsToday = defineQuery({
         voucher_handoff_status: string;
         finance_voucher_proposal_id: string | null;
         finance_invoice_draft_id: string | null;
+        is_advance_linked: boolean;
       }>`
         SELECT
           pe.id AS expense_id,
@@ -1788,7 +1831,13 @@ export const projectsToday = defineQuery({
           pe.incurred_on::text AS incurred_on,
           pe.voucher_handoff_status,
           pe.finance_voucher_proposal_id,
-          pe.finance_invoice_draft_id
+          pe.finance_invoice_draft_id,
+          EXISTS (
+            SELECT 1
+            FROM ludy_projects.project_cash_advance_settlement pcas
+            WHERE pcas.org_id = pe.org_id
+              AND pcas.expense_id = pe.id
+          ) AS is_advance_linked
         FROM ludy_projects.project_expense pe
         JOIN ludy_projects.project p
           ON p.org_id = pe.org_id
@@ -2078,6 +2127,9 @@ export const projectsToday = defineQuery({
       laborCostAmount: r.labor_cost_amount ?? '0',
       expenseTotalAmount: r.expense_total_amount ?? '0',
       expenseCount: Number(r.expense_count ?? 0),
+      materialCostAmount: r.material_cost_amount ?? '0',
+      materialIssueCount: Number(r.material_issue_count ?? 0),
+      hasProvisionalMaterialCost: Boolean(r.has_provisional_material_cost),
       hasExplicitCostRate: Boolean(r.has_explicit_cost_rate),
     }));
 
@@ -2148,6 +2200,7 @@ export const projectsToday = defineQuery({
       voucherHandoffStatus: r.voucher_handoff_status as ProjectExpenseVoucherHandoffStatus,
       financeVoucherProposalId: r.finance_voucher_proposal_id,
       financeInvoiceDraftId: r.finance_invoice_draft_id,
+      isAdvanceLinked: Boolean(r.is_advance_linked),
     }));
 
     const portalDocRequestRows: ProjectTodayPortalDocRequestRow[] = portalDocRequestRes.rows

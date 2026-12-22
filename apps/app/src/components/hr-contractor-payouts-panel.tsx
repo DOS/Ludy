@@ -3,11 +3,12 @@
 // monthly split-payment warning, MFA-gated VietQR drawer, and TT133/TT99 Finance posting trigger.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useMemo, useState, type FormEvent } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import {
   HR_CONTRACTOR_POSTING_PAYABLES,
   HR_CONTRACTOR_PAYOUT_PAYMENT_METHODS,
   HR_PAY_FUNCTIONS,
+  isGlobalPack,
   vietnamToday,
   type HrContractorPayoutPaymentMethod,
   type HrContractorPayoutStatus,
@@ -20,7 +21,7 @@ import {
   type HrPayFunction,
   type LegalEntity,
 } from '@ludy/kernel-contract';
-import { computeContractorPit, money, sum } from '@ludy/l10n-vn';
+import { computeContractorPit, computeGlobalContractorPayout, money, sum } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -32,7 +33,9 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { StepUpPrompt } from './two-factor.tsx';
 import { CodeText, DataTable, Empty, ErrorText, MoneyText, Notice, TableSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
+import type { Locale } from '../i18n/locale.ts';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
+import { normalizeHrCurrencyInput, sanitizeHrMoneyInput, useHrCurrency } from '../lib/hr-currency.ts';
 import { safeQrSvgPath } from '../lib/qr-svg.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
@@ -71,6 +74,7 @@ export function HrContractorPayoutsPanel({
   initialPostingOverride,
   initialFormOpenOverride,
   initialGrossAmountOverride,
+  isGlobalPack: isGlobalPackProp,
 }: {
   contractors: readonly HrContractorSummary[];
   entities: readonly LegalEntity[];
@@ -81,10 +85,19 @@ export function HrContractorPayoutsPanel({
   initialPostingOverride?: HrContractorPostingResult | null | undefined;
   initialFormOpenOverride?: boolean | undefined;
   initialGrossAmountOverride?: string | undefined;
+  isGlobalPack?: boolean | undefined;
 }) {
   const t = useTranslations('hrPayroll.contractors');
   const common = useTranslations('common');
   const f = useFormat();
+  const orgCurrency = useHrCurrency();
+  const locale: Locale = useLocale() === 'vi' ? 'vi' : 'en';
+  const orgQ = useQuery({
+    ...orpc.org.get.queryOptions(),
+    enabled: isGlobalPackProp === undefined,
+    ...ONCE,
+  });
+  const isGlobalOrg = isGlobalPackProp ?? isGlobalPack(orgQ.data);
 
   const activeContractors = useMemo(
     () => contractors.filter((c) => c.status === 'active' && !c.erased),
@@ -187,13 +200,32 @@ export function HrContractorPayoutsPanel({
     await queryClient.invalidateQueries({ queryKey: orpc.hr.contractors.key() });
   };
 
+  const normalizedGross = isGlobalOrg
+    ? normalizeHrCurrencyInput(grossAmount, orgCurrency, locale)
+    : grossAmount.trim();
+  const grossValid = isGlobalOrg
+    ? normalizedGross !== '' && !/^0+(?:\.0+)?$/.test(normalizedGross)
+    : isPositiveWholeVnd(grossAmount);
+
   const livePreview = useMemo(() => {
-    if (
-      !selectedContractor ||
-      !isPositiveWholeVnd(grossAmount) ||
-      !/^\d{4}-\d{2}-\d{2}$/.test(payoutDate) ||
-      previewSourcePayouts === null
-    ) {
+    if (!selectedContractor || !grossValid || !/^\d{4}-\d{2}-\d{2}$/.test(payoutDate)) {
+      return null;
+    }
+    if (isGlobalOrg) {
+      try {
+        const res = computeGlobalContractorPayout({
+          grossAmount: normalizedGross,
+          currency: orgCurrency,
+        });
+        return {
+          ...res,
+          monthlyCumulativeGross: res.grossAmount,
+        };
+      } catch {
+        return null;
+      }
+    }
+    if (previewSourcePayouts === null) {
       return null;
     }
     const targetMonth = payoutDate.slice(0, 7);
@@ -214,13 +246,13 @@ export function HrContractorPayoutsPanel({
       selectedContractor.activeCommitmentYears.includes(taxYear);
 
     return computeContractorPit({
-      grossAmount: grossAmount.trim(),
+      grossAmount: normalizedGross,
       residencyStatus: selectedContractor.residencyStatus,
       hasTaxCode: selectedContractor.hasTaxCode,
       activeCommitmentId: hasExemption ? 'preview-08-ck-tncn' : null,
       existingMonthlyNonVoidGross,
     });
-  }, [selectedContractor, grossAmount, payoutDate, previewSourcePayouts]);
+  }, [selectedContractor, grossValid, normalizedGross, payoutDate, previewSourcePayouts, isGlobalOrg, orgCurrency]);
 
   const createM = useMutation({
     mutationFn: () =>
@@ -229,7 +261,7 @@ export function HrContractorPayoutsPanel({
         payoutDate,
         description: description.trim(),
         costFunction,
-        grossAmount: grossAmount.trim(),
+        grossAmount: normalizedGross,
         paymentMethod,
         ...(notes.trim() !== '' ? { notes: notes.trim() } : {}),
       }),
@@ -308,7 +340,7 @@ export function HrContractorPayoutsPanel({
 
   const handleCreateSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (!resolvedContractorId || !description.trim() || !isPositiveWholeVnd(grossAmount) || !payoutDate) {
+    if (!resolvedContractorId || !description.trim() || !grossValid || !payoutDate) {
       setFormValidationError(t('payouts.invalidInput'));
       return;
     }
@@ -341,8 +373,12 @@ export function HrContractorPayoutsPanel({
     <section className="mt-8 border-t border-border pt-6" data-testid="hr-contractor-payouts-panel">
       <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h3 className="text-base font-semibold text-foreground">{t('payouts.title')}</h3>
-          <p className="mt-1 text-sm text-muted-foreground">{t('payouts.subtitle')}</p>
+          <h3 className="text-base font-semibold text-foreground">
+            {isGlobalOrg ? t('payouts.globalTitle') : t('payouts.title')}
+          </h3>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {isGlobalOrg ? t('payouts.globalSubtitle') : t('payouts.subtitle')}
+          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Label htmlFor="hr-ctv-payout-month-filter" className="sr-only">
@@ -442,10 +478,12 @@ export function HrContractorPayoutsPanel({
               <Label htmlFor="hr-ctv-payout-gross">{t('payouts.grossLabel')}</Label>
               <Input
                 id="hr-ctv-payout-gross"
-                inputMode="numeric"
+                inputMode={isGlobalOrg ? 'decimal' : 'numeric'}
                 className={PHONE_INPUT_TARGET}
                 value={grossAmount}
-                onChange={(e) => setGrossAmount(e.target.value)}
+                onChange={(e) =>
+                  setGrossAmount(isGlobalOrg ? sanitizeHrMoneyInput(e.target.value) : e.target.value)
+                }
                 data-testid="hr-ctv-payout-gross-input"
               />
             </div>
@@ -512,7 +550,9 @@ export function HrContractorPayoutsPanel({
                 className="rounded-lg border border-border bg-muted/30 p-3 text-xs sm:col-span-2"
                 data-testid="hr-ctv-payout-live-preview"
               >
-                <div className="font-semibold text-foreground">{t('payouts.previewTitle')}</div>
+                <div className="font-semibold text-foreground">
+                  {isGlobalOrg ? t('payouts.globalPreviewTitle') : t('payouts.previewTitle')}
+                </div>
                 <div className="mt-2 grid gap-2 sm:grid-cols-3">
                   <div>
                     <span className="text-muted-foreground">{t('payouts.pitRateLabel')}: </span>
@@ -528,13 +568,13 @@ export function HrContractorPayoutsPanel({
                   <div>
                     <span className="text-muted-foreground">{t('payouts.pitAmountLabel')}: </span>
                     <span className="font-semibold tabular-nums text-foreground">
-                      {f.money(livePreview.pitAmount, 'VND')}
+                      {f.money(livePreview.pitAmount)}
                     </span>
                   </div>
                   <div>
                     <span className="text-muted-foreground">{t('payouts.netAmountLabel')}: </span>
                     <span className="font-semibold tabular-nums text-foreground">
-                      {f.money(livePreview.netAmount, 'VND')}
+                      {f.money(livePreview.netAmount)}
                     </span>
                   </div>
                 </div>
@@ -544,7 +584,7 @@ export function HrContractorPayoutsPanel({
                     data-testid="hr-ctv-payout-split-warning-preview"
                   >
                     {t('payouts.splitWarningHint', {
-                      cumulative: f.money(livePreview.monthlyCumulativeGross, 'VND'),
+                      cumulative: f.money(livePreview.monthlyCumulativeGross),
                     })}
                   </p>
                 )}
@@ -730,7 +770,10 @@ export function HrContractorPayoutsPanel({
       ) : !initialPayoutsOverride && payoutsQ.error ? (
         <ErrorText>{errorMessage(payoutsQ.error)}</ErrorText>
       ) : payouts.length === 0 ? (
-        <Empty title={t('payouts.emptyTitle')} hint={t('payouts.emptyHint')} />
+        <Empty
+          title={t('payouts.emptyTitle')}
+          hint={isGlobalOrg ? t('payouts.globalEmptyHint') : t('payouts.emptyHint')}
+        />
       ) : (
         <DataTable
           head={[
@@ -773,16 +816,16 @@ export function HrContractorPayoutsPanel({
                 </div>
               </TableCell>
               <TableCell className="tabular-nums" data-label={t('payouts.grossLabel')}>
-                {f.money(p.grossAmount, 'VND')}
+                {f.money(p.grossAmount, p.currency)}
               </TableCell>
               <TableCell className="tabular-nums" data-label={t('payouts.pitAmountLabel')}>
-                <div>{f.money(p.pitAmount, 'VND')}</div>
+                <div>{f.money(p.pitAmount, p.currency)}</div>
                 <div className="text-xs text-muted-foreground">
                   {money(p.pitRate).times(100).toFixed(0)}%
                 </div>
               </TableCell>
               <TableCell className="font-semibold tabular-nums" data-label={t('payouts.netAmountLabel')}>
-                {f.money(p.netAmount, 'VND')}
+                {f.money(p.netAmount, p.currency)}
               </TableCell>
               <TableCell data-label={t('filterStatus')}>
                 <Badge variant={PAYOUT_STATUS_VARIANT[p.status]} data-testid={`hr-ctv-payout-status-${p.id}`}>
@@ -819,7 +862,9 @@ export function HrContractorPayoutsPanel({
                       </Button>
                     </>
                   )}
-                  {(p.status === 'approved' || p.status === 'paid') && (
+                  {(p.status === 'approved' || p.status === 'paid') &&
+                    (p.localizationPack ?? (isGlobalOrg ? 'global' : 'vn')) === 'vn' &&
+                    (p.currency ?? orgCurrency).toUpperCase() === 'VND' && (
                     <Button
                       type="button"
                       variant="outline"
@@ -970,8 +1015,8 @@ export function HrContractorPayoutsPanel({
                   <CodeText>{line.account}</CodeText>
                   <MoneyText>
                     {line.debit !== '0'
-                      ? `${t('payouts.debitShort')}: ${f.money(line.debit, 'VND')}`
-                      : `${t('payouts.creditShort')}: ${f.money(line.credit, 'VND')}`}
+                      ? `${t('payouts.debitShort')}: ${f.money(line.debit, postingResult.currency)}`
+                      : `${t('payouts.creditShort')}: ${f.money(line.credit, postingResult.currency)}`}
                   </MoneyText>
                 </div>
               ))}

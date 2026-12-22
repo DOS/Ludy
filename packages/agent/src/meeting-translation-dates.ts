@@ -8,6 +8,7 @@
 // month first, so it is 25 November (#7173). A day or month of zero, a day past 31 and a dash pair with no year ("5-10 người") are no date.
 // The check only says what it can see: a translation date that no source date holds, or a weekday the source does not hold, when each text has one. A date or weekday the translation leaves out is the
 // digit rule's to find, and a form this file cannot read is silent. Linear scans and bounded patterns only: the text is a model's, and no pattern runs more than linearly on it.
+import { safeNormalize } from './mark-run-cap.ts';
 
 export interface DateMention {
   day: number;
@@ -65,7 +66,7 @@ const mention = (day: string, month: number, year: string | undefined): DateMent
 
 /** The dates a text writes, in the order of the forms (numeric, Vietnamese, English), as (day, month, year). NFKC, so full-width digits read as digits. */
 export function datesIn(rawText: string, readOrder = false): DateMention[] {
-  const text = rawText.normalize('NFKC');
+  const text = safeNormalize(rawText, 'NFKC');
   const found: DateMention[] = [];
   for (const m of text.matchAll(NUMERIC)) {
     if (m[1] !== undefined) {
@@ -103,7 +104,7 @@ const SUNDAY_VI = /(?<![\p{L}\p{N}])chủ {1,3}nhật(?![\p{L}\p{N}])/u;
 
 /** The weekdays a text writes as indexes (Monday 1 to Sunday 7), from Vietnamese ("thứ hai", "thứ 2", "chủ nhật") and English (full names). */
 export function weekdaysIn(rawText: string): Set<number> {
-  const text = rawText.normalize('NFKC').toLowerCase();
+  const text = safeNormalize(rawText, 'NFKC').toLowerCase();
   const found = new Set<number>();
   for (const m of text.matchAll(ENGLISH_WEEKDAY)) found.add(ENGLISH_WEEKDAYS[m[1] as string] as number);
   for (const m of text.matchAll(VIETNAMESE_WEEKDAY)) {
@@ -132,10 +133,23 @@ export function datesOrWeekdaysDiffer(source: string, translation: string): bool
  * (the digit rules already look at figures), and a form this file cannot read is silent, so a line is refused only for the swap a reader cannot see.
  */
 export function swappedDateGuard(source: string): (line: string, strictWeekday?: boolean) => boolean {
-  const written = datesIn(source);
-  const sourceDays = weekdaysIn(source);
+  return swappedDateGuardOver(heldDatesOf(source));
+}
+
+/** (#11460) The dates and weekdays of a source, read once: for guards that share a source (the recorder's notes) and add their own (the cited lines). */
+export interface HeldDates {
+  readonly written: readonly DateMention[];
+  readonly days: ReadonlySet<number>;
+}
+export function heldDatesOf(source: string): HeldDates {
+  return { written: datesIn(source), days: weekdaysIn(source) };
+}
+
+/** The same check as `swappedDateGuard`, over what several sources hold (each read once, by `heldDatesOf`). A date or a weekday that no single source writes is not held: the sources are not joined. */
+export function swappedDateGuardOver(...held: readonly HeldDates[]): (line: string, strictWeekday?: boolean) => boolean {
+  const written = held.flatMap((h) => h.written);
+  const sourceDays = new Set<number>(held.flatMap((h) => [...h.days]));
   const has = (day: number, month: number): boolean => written.some((w) => w.day === day && w.month === month);
-  // `strictWeekday` is for an item's "when", which the meetings module turns into a due date: a weekday in it that the source does not write is refused even when the source writes no weekday at all.
   return (line, strictWeekday = false) => {
     if (written.length > 0 && datesIn(line).some((d) => d.day !== d.month && !has(d.day, d.month) && has(d.month, d.day))) return true;
     return (sourceDays.size > 0 || strictWeekday) && [...weekdaysIn(line)].some((day) => !sourceDays.has(day));

@@ -21,6 +21,7 @@ import { datesOrWeekdaysDiffer } from '../meeting-translation-dates.ts';
 import { negationFlippedAgainst } from '../translation-negation.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
+import { safeNormalize } from '../mark-run-cap.ts';
 
 const CATCH_UP_LINES_MAX = 5;
 const CATCH_UP_LINE_MIN = 3;
@@ -91,7 +92,7 @@ function hasNegativeSignMismatch(textNorm: string, citedNorm: string): boolean {
 }
 
 function numbersGrounded(text: string, citedText: string): boolean {
-  if (hasForeignDecimalDigits(text.normalize('NFKC'), citedText.normalize('NFKC'))) return false;
+  if (hasForeignDecimalDigits(safeNormalize(text, 'NFKC'), safeNormalize(citedText, 'NFKC'))) return false;
   const textNorm = toAsciiDigitsAndMinus(text);
   const citedNorm = toAsciiDigitsAndMinus(citedText);
   if (hasNegativeSignMismatch(textNorm, citedNorm)) return false;

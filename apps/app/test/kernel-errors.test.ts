@@ -23,6 +23,21 @@ const NOT_SHOWN: Record<string, string> = {
   CONVERSATION_MERGE_INVALID: 'conversation merge',
   // Projects automation recursion depth guard (#6621) runs inside background system dispatch, never called by SPA screens.
   PROJECT_AUTOMATION_DEPTH_EXCEEDED: 'projects automation',
+  // Accounting Partner Connect Slice 1 (#11699, ADR-0070): backend-only slice; Settings -> Accounting Partner UI (Slice 3) will word this code.
+  PARTNER_GRANT_NOT_FOUND: 'accounting partner connect slice 1',
+  // Messenger Incoming Webhook public HTTP ingress (#11757): external callers only, never returned to SPA screens.
+  INVALID_PAYLOAD: 'messenger incoming webhook http ingress',
+  UNAUTHORIZED: 'messenger incoming webhook http ingress',
+  // Accounting Partner Connect Slice 2 (#11760, ADR-0070): /partner/v1/* answers external accounting partner software, never the SPA.
+  AMOUNT_MISMATCH: 'accounting partner api v1',
+  BANK_ACCOUNT_MISMATCH: 'accounting partner api v1',
+  CURRENCY_MISMATCH: 'accounting partner api v1',
+  DOCUMENT_REQUEST_CONFLICT: 'accounting partner api v1',
+  INVALID_AMOUNT: 'accounting partner api v1',
+  ORG_NOT_FOUND: 'accounting partner api v1',
+  PARTNER_GRANT_INVALID: 'accounting partner api v1',
+  VOUCHER_DATE_OUT_OF_WINDOW: 'accounting partner api v1',
+  VOUCHER_TYPE_MISMATCH: 'accounting partner api v1',
   // External OIDC org sync (#8036, ADR-0068): internal sync/webhook guard, never called directly by SPA screens.
   EXTERNAL_LINK_NOT_FOUND: 'external org sync',
   // User-actor guard on finance intake commands (#7989): SPA callers always authenticate as user actors; only system/agent actors hit this guard.
@@ -168,7 +183,6 @@ const NOT_SHOWN: Record<string, string> = {
   // eSign worker (#3323, #3554): system-only seal and CA worker commands/queries.
   SIGN_INVALID_SEALED_FILE: 'sign worker',
   SIGN_INVALID_CERTIFICATE_FILE: 'sign worker',
-  SIGN_CA_CONNECTION_DISABLED: 'sign worker',
   SIGN_CA_CONNECTION_OWNER_LEFT: 'sign worker',
   SIGN_CA_INVALID_PADES_FILE: 'sign worker',
   SIGN_CA_REQUEST_NOT_FOUND: 'sign worker',

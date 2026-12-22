@@ -2,6 +2,7 @@
 // A name the model added (#7138): a capitalised word in the middle of a sentence that neither the source text nor the fixed list holds. The translation (#3184) wrote this check first
 // and still flags with it; the summary and the enhanced notes use it too, so one definition of "a name nobody said" serves the member's Vy features that write text from a transcript.
 // It is a code check on a model's text, not a judgement: a hit is a mark or a removed line the feature decides, never a block of the whole draft.
+import { safeNormalize } from './mark-run-cap.ts';
 
 // Edge trimming by index, never by a pattern with an alternation of two unbounded runs (that one is quadratic on a long run of punctuation, and the text is a model's). Linear in the token.
 const WORD_CHAR = /^[\p{L}\p{N}]$/u;
@@ -30,15 +31,15 @@ const TIME_SHORT = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun', 'jan', 'feb
 const TITLE_WORDS = ['mr', 'ms', 'mrs', 'ông', 'bà', 'anh', 'chị', 'em'];
 export const KNOWN_WORDS = new Set<string>([...EN_TIME, ...VI_TIME, ...EN_PLACE, ...VI_PLACE, ...TITLE_WORDS]);
 
-export const norm = (word: string): string => word.normalize('NFC').toLowerCase();
-export const wordsOf = (text: string): string[] => text.normalize('NFC').split(/[^\p{L}\p{N}]+/u).filter((w) => w !== '');
+export const norm = (word: string): string => safeNormalize(word, 'NFC').toLowerCase();
+export const wordsOf = (text: string): string[] => safeNormalize(text, 'NFC').split(/[^\p{L}\p{N}]+/u).filter((w) => w !== '');
 
 // The capitalised words that sit in the middle of a sentence (not the first word of the text or of a sentence), not all-capitals (an acronym a language writes the same way
 // or adds), as written.
 export function midSentenceCapitals(text: string): string[] {
   const out: string[] = [];
   let atStart = true;
-  for (const token of text.normalize('NFC').split(/\s+/)) {
+  for (const token of safeNormalize(text, 'NFC').split(/\s+/)) {
     if (token === '') continue;
     const bare = trimEdges(token, () => false, () => false);
     if (bare !== '' && !atStart) {
@@ -70,7 +71,7 @@ const CLOSING_QUOTE_AT_END = /["”»’]\W*$/u;
 function proseWords(text: string, startsSentence = true, separatorsStartSegment = false): { mid: string[]; start: string[] } {
   const out: string[] = [];
   const starts: string[] = [];
-  text.normalize('NFC').split('\n').forEach((line, index) => {
+  safeNormalize(text, 'NFC').split('\n').forEach((line, index) => {
     let atStart = index === 0 ? startsSentence : true;
     let leading = true;
     for (const token of line.split(/\s+/)) {
@@ -113,7 +114,7 @@ const GIVEN_NAMES = new Set<string>([
 const PRODUCT_WORDS = new Set<string>(['ludy', 'vy']);
 
 // A word with its tone marks and its crossbar on đ taken off, lower case: "Hằng" and "Hang" are the same word here, so a model or a speech engine that dropped the marks is not an invented name.
-const fold = (word: string): string => norm(word).normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/g, 'd');
+const fold = (word: string): string => safeNormalize(norm(word), 'NFD').replace(/\p{M}/gu, '').replace(/đ/g, 'd');
 const unmarked = (word: string): boolean => fold(word) === norm(word);
 
 export interface NameGuardOptions {
@@ -132,11 +133,29 @@ export interface NameGuardOptions {
 }
 
 /**
+ * (#11460) The words of sources that many guards share (the recorder's notes, the speaker labels, the glossary), read once: `nameGuard(sources, options, base)` then reads only its own sources and asks the base for the rest, with
+ * the same answers as `nameGuard([...sources, ...baseSources], options)`. Not for `gatedKnown`.
+ */
+export interface NameBase {
+  readonly seen: ReadonlySet<string>;
+  readonly seenFolded: ReadonlySet<string> | null;
+  readonly seenUnmarked: ReadonlySet<string> | null;
+}
+export function nameBaseOf(sources: readonly string[], options: NameGuardOptions = {}): NameBase {
+  const seen = new Set(sources.flatMap((source) => wordsOf(source)).map(norm));
+  return {
+    seen,
+    seenFolded: options.foldMarks ? new Set([...seen].map(fold)) : null,
+    seenUnmarked: options.foldMarks ? new Set(sources.filter((source) => unmarked(source)).flatMap((source) => wordsOf(source)).map(norm)) : null,
+  };
+}
+
+/**
  * A check for one set of source texts, built once and run on each line of the model's text: whether the line has a capitalised mid-sentence word that no source holds and the fixed list
  * does not know. The sources are every text the answer may draw a name from (the transcript, the speaker labels, the attendees, the glossary terms, the person's own notes).
  */
-export function nameGuard(sources: readonly string[], options: NameGuardOptions = {}): (text: string) => boolean {
-  const known = wordKnown(sources, options);
+export function nameGuard(sources: readonly string[], options: NameGuardOptions = {}, base?: NameBase): (text: string) => boolean {
+  const known = wordKnown(sources, options, base);
   const gated = options.gatedKnown === true;
   const prose = options.prose === true;
   const startsSentence = options.firstWordCounts !== true;
@@ -149,11 +168,16 @@ export function nameGuard(sources: readonly string[], options: NameGuardOptions 
 }
 
 // Whether a word is one the sources hold or the fixed list lets through, with the options' folds: what nameGuard and the Title Case check below both ask of a word.
-function wordKnown(sources: readonly string[], options: NameGuardOptions): (word: string) => boolean {
+function wordKnown(sources: readonly string[], options: NameGuardOptions, base?: NameBase): (word: string) => boolean {
+  if (base !== undefined && options.gatedKnown === true) throw new Error('a name base cannot be used with gatedKnown');
   const seen = new Set(sources.flatMap((source) => wordsOf(source)).map(norm));
   const seenFolded = options.foldMarks ? new Set([...seen].map(fold)) : null;
   // The words of a source that has no tone mark anywhere (a transcript or notes typed without marks): the only words a model's marked spelling may be matched to by their letters.
   const seenUnmarked = options.foldMarks ? new Set(sources.filter((source) => unmarked(source)).flatMap((source) => wordsOf(source)).map(norm)) : null;
+  // (#11460) The words of sources read once for many guards (a name base): a word is known when the sources of this guard or the base hold it.
+  const inSeen = (w: string): boolean => seen.has(w) || (base?.seen.has(w) ?? false);
+  const inFolded = (w: string): boolean => (seenFolded?.has(w) ?? false) || (base?.seenFolded?.has(w) ?? false);
+  const inUnmarked = (w: string): boolean => (seenUnmarked?.has(w) ?? false) || (base?.seenUnmarked?.has(w) ?? false);
   const prose = options.prose === true;
   const gated = options.gatedKnown === true;
   // With `gatedKnown`: a Vietnamese time word passes when a source holds a day or month word (either language, short or whole) or a digit, a Vietnamese place syllable when a source holds a place word of either
@@ -166,9 +190,9 @@ function wordKnown(sources: readonly string[], options: NameGuardOptions): (word
   const listed = (w: string): boolean => (gated ? alwaysWords.has(w) || gatedWords.has(w) : KNOWN_WORDS.has(w));
   return (word) => {
     const w = norm(word);
-    if (seen.has(w) || listed(w) || (prose && PRODUCT_WORDS.has(w))) return true;
+    if (inSeen(w) || listed(w) || (prose && PRODUCT_WORDS.has(w))) return true;
     if (seenFolded === null || seenUnmarked === null) return false;
-    return (unmarked(word) && seenFolded.has(fold(word))) || seenUnmarked.has(fold(word));
+    return (unmarked(word) && inFolded(fold(word))) || inUnmarked(fold(word));
   };
 }
 

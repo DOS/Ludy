@@ -13,6 +13,7 @@ import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 import { linkGuardFor } from './link-guard.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
+import { safeNormalize } from '../mark-run-cap.ts';
 
 export const CHAPTER_LIMITS = {
   // Equal to CHAPTERS_MAX and CHAPTER_TITLE_MAX of the contract (this package cannot import it): the module's schema refuses more.
@@ -140,7 +141,7 @@ export function checkChapters(raw: string, segments: readonly SummarySegment[], 
     const baseTitle = cleanChapterTitle(entry.title);
     const title = glossary.length === 0 ? baseTitle : cleanChapterTitle(spellGlossary(baseTitle, glossary));
     const figures = numbersIn(title);
-    const digits = title.normalize('NFKC').replace(/[^\p{Nd}]/gu, '').length;
+    const digits = safeNormalize(title, 'NFKC').replace(/[^\p{Nd}]/gu, '').length;
     if (
       !Number.isInteger(second) ||
       !anchors.has(second) ||

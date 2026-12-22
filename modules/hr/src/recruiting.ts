@@ -15,7 +15,7 @@ import {
   HR_INTERVIEW_BOOKING_PAGE_PATH,
   HR_PDPL_CONSENT_VERSION,
   auditValue,
-  isVietnamHoliday,
+  isEffectiveHoliday,
   tableWrite,
   weekdayOf,
   zHrCandidateAdd,
@@ -89,6 +89,7 @@ import {
   resolveEntity,
   userOf,
 } from './employees.ts';
+import { orgIncludeVietnamHolidays } from './holidays.ts';
 import { hrManifest } from './manifest.ts';
 import {
   computeSuggestedProbationEndOn,
@@ -482,7 +483,12 @@ async function loadOpeningForCandidate(ctx: CommandContext, openingId: string, e
   return opening;
 }
 
-function workingWindowsInRange(hours: WorkingHours, fromMs: number, toMs: number): InterviewInterval[] {
+function workingWindowsInRange(
+  hours: WorkingHours,
+  fromMs: number,
+  toMs: number,
+  includeVietnamDefaults = true,
+): InterviewInterval[] {
   if (toMs <= fromMs) return [];
   const out: InterviewInterval[] = [];
   let date = zonedDate(hours.timeZone, fromMs - DAY_MS);
@@ -492,7 +498,7 @@ function workingWindowsInRange(hours: WorkingHours, fromMs: number, toMs: number
     return new Date(Date.UTC(y, m - 1, d) + DAY_MS).toISOString().slice(0, 10);
   };
   for (let guard = 0; date <= lastDate && guard < CALENDAR_RANGE_MAX_DAYS + 3; guard++, date = nextDate(date)) {
-    if (isVietnamHoliday(date)) continue;
+    if (isEffectiveHoliday(date, undefined, includeVietnamDefaults)) continue;
     const weekday = weekdayOf(date);
     const dayWindows = hours.windows.filter((w) => w.weekday === weekday).sort((a, b) => a.start - b.start);
     for (const w of dayWindows) {
@@ -1258,8 +1264,11 @@ export async function computeInterviewSlots(
     throw new DomainError('VALIDATION', 422, 'Khoảng tìm lịch phỏng vấn tối đa 31 ngày');
   }
   const { hours, saved } = await workingHoursOf(ctx, targetUserId);
-  const busy = await busyOf(ctx, targetUserId, new Date(fromMs - DAY_MS), new Date(toMs + DAY_MS), input.exceptEventId);
-  const workingWindows = workingWindowsInRange(hours, fromMs, toMs);
+  const [busy, includeVietnamDefaults] = await Promise.all([
+    busyOf(ctx, targetUserId, new Date(fromMs - DAY_MS), new Date(toMs + DAY_MS), input.exceptEventId),
+    orgIncludeVietnamHolidays(ctx.trx, ctx.orgId),
+  ]);
+  const workingWindows = workingWindowsInRange(hours, fromMs, toMs, includeVietnamDefaults);
   const busyIntervals: InterviewInterval[] = busy.map((b) => ({
     startIso: new Date(b.start).toISOString(),
     endIso: new Date(b.end).toISOString(),

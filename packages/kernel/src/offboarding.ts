@@ -459,6 +459,9 @@ export const EXPORT_TABLES = {
   'projects.project_automation_proposal': { from: 'ludy_projects.project_automation_proposal', omit: [] },
   'projects.project_automation_rule': { from: 'ludy_projects.project_automation_rule', omit: [] },
   'projects.project_automation_run': { from: 'ludy_projects.project_automation_run', omit: [] },
+  'projects.project_budget_line': { from: 'ludy_projects.project_budget_line', omit: [] },
+  'projects.project_cash_advance': { from: 'ludy_projects.project_cash_advance', omit: [] },
+  'projects.project_cash_advance_settlement': { from: 'ludy_projects.project_cash_advance_settlement', omit: [] },
   'projects.project_change_order': { from: 'ludy_projects.project_change_order', omit: ['decided_by_email_hash'] },
   'projects.project_column': { from: 'ludy_projects.project_column', omit: [] },
   'projects.project_comms_channel': { from: 'ludy_projects.project_comms_channel', omit: [] },
@@ -483,6 +486,8 @@ export const EXPORT_TABLES = {
   'projects.project_handover_pack': { from: 'ludy_projects.project_handover_pack', omit: [] },
   'projects.project_issue_template': { from: 'ludy_projects.project_issue_template', omit: [] },
   'projects.project_label': { from: 'ludy_projects.project_label', omit: [] },
+  'projects.project_material_issue': { from: 'ludy_projects.project_material_issue', omit: [] },
+  'projects.project_material_return': { from: 'ludy_projects.project_material_return', omit: [] },
   'projects.project_member': { from: 'ludy_projects.project_member', omit: [] },
   'projects.project_meta_field': { from: 'ludy_projects.project_meta_field', omit: [] },
   'projects.project_meta_field_value': { from: 'ludy_projects.project_meta_field_value', omit: [] },
@@ -516,6 +521,8 @@ export const EXPORT_TABLES = {
   'sign.brand_settings': { from: 'ludy_sign.brand_settings', omit: [] },
   'sign.messaging_delivery': { from: 'ludy_sign.messaging_delivery', omit: [] },
   'sign.messaging_settings': { from: 'ludy_sign.messaging_settings', omit: ['sms_credential_ciphertext'] },
+  'sign.org_seal_config': { from: 'ludy_sign.org_seal_config', omit: ['credential_ciphertext'] },
+  'sign.template_catalog_source': { from: 'ludy_sign.template_catalog_source', omit: ['credential_ciphertext'] },
   'sign.reminder_settings': { from: 'ludy_sign.reminder_settings', omit: [] },
   'sign.deposit_profile': { from: 'ludy_sign.deposit_profile', omit: [] },
   'sign.envelope': {
@@ -563,6 +570,10 @@ export const EXPORT_TABLES = {
   'sign.signer': {
     from: '(SELECT s.* FROM ludy_sign.signer s WHERE ludy_sign.is_exportable_envelope_id(s.org_id, s.envelope_id))',
     omit: ['signer_ip_hash'],
+  },
+  'sign.signer_page_view': {
+    from: '(SELECT spv.* FROM ludy_sign.signer_page_view spv WHERE ludy_sign.is_exportable_envelope_id(spv.org_id, spv.envelope_id))',
+    omit: [],
   },
   'sign.field': {
     from: '(SELECT f.* FROM ludy_sign.field f WHERE ludy_sign.is_exportable_envelope_id(f.org_id, f.envelope_id))',
@@ -906,6 +917,9 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.staff_expense_claim': { from: 'ludy_hr.staff_expense_claim', omit: [] },
   'hr.commission_plan': { from: 'ludy_hr.commission_plan', omit: [] },
   'hr.commission_statement_line': { from: 'ludy_hr.commission_statement_line', omit: [] },
+  'hr.payroll_budget_plan': { from: 'ludy_hr.payroll_budget_plan', omit: [] },
+  'hr.headcount_budget_line': { from: 'ludy_hr.headcount_budget_line', omit: [] },
+  'hr.global_deduction_rule': { from: 'ludy_hr.global_deduction_rule', omit: [] },
   'hr.contract_addendum': { from: 'ludy_hr.contract_addendum', omit: [] },
   'hr.employee_asset_handover': { from: 'ludy_hr.employee_asset_handover', omit: [] },
   'hr.employee_certificate': { from: 'ludy_hr.employee_certificate', omit: [] },

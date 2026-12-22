@@ -42,6 +42,23 @@ export {
   signMessagingQueries,
   type SignMessagingDeliveryReadResult,
 } from './messaging.ts';
+export {
+  SIGN_SEAL_EXPIRY_WARNING_DAYS,
+  buildDeterministicSealExplanation,
+  classifySealCertExpiry,
+  signSealConfigCommands,
+  signSealConfigQueries,
+  type SignSealConfigSystemRecord,
+} from './seal-config.ts';
+export {
+  normalizeCatalogBaseUrl,
+  renderExternalCatalogTemplatePdf,
+  signTemplateCatalogCommands,
+  signTemplateCatalogQueries,
+  type ExternalCatalogPreplacedField,
+  type RenderedExternalCatalogPdf,
+  type SignTemplateCatalogFetchSourceRecord,
+} from './template-catalog.ts';
 export { signManifest } from './manifest.ts';
 export {
   applyEnvelopeVisibilityFilter,

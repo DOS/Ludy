@@ -29,42 +29,85 @@ export interface ActionItemTriageCounts {
 
 const ISO_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const WHITESPACE_RE = /[\r\n\t\v\f\u0085\u2028\u2029\p{White_Space}]+/gu;
-const CONTROL_OR_BIDI_RE = /[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/gu;
-const CANONICAL_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Strip C0/C1 controls, Unicode format/zero-width/BiDi chars (\p{Cf}), and blank invisible fillers.
+const CONTROL_OR_INVISIBLE_RE =
+  /[\p{Cc}\p{Cf}\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180E\u2800\u3164\uFFA0]+/gu;
+const RAW_UUID_PATTERN =
+  /(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])/gi;
+const RAW_UUID_EMAIL_PATTERN =
+  /(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])@[^\s),;]+/gi;
+const PAREN_UUID_PATTERN =
+  /\(\s*[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])(?:@[^\s)]+)?\s*\)/gi;
 
-function cleanInline(value: string): string {
+function isObjectRecord(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isActionItemTriageBucket(value: unknown): boolean {
+  return (
+    value === 'all' ||
+    value === 'pending' ||
+    value === 'mine' ||
+    value === 'overdue' ||
+    value === 'assigned'
+  );
+}
+
+function cleanInline(value: unknown): string {
   if (typeof value !== 'string' || value.length === 0) return '';
   return value
     .toWellFormed()
     .replace(WHITESPACE_RE, ' ')
-    .replace(CONTROL_OR_BIDI_RE, '')
+    .replace(CONTROL_OR_INVISIBLE_RE, '')
+    .replace(/ {2,}/g, ' ')
+    .normalize('NFC')
+    .trim();
+}
+
+function scrubRawUuidsFromLine(cleanedLine: string): string {
+  if (cleanedLine === '') return '';
+  return cleanedLine
+    .replace(PAREN_UUID_PATTERN, '')
+    .replace(RAW_UUID_EMAIL_PATTERN, '')
+    .replace(RAW_UUID_PATTERN, '')
     .replace(/ {2,}/g, ' ')
     .trim();
 }
 
-function cleanMultiline(value: string | null | undefined): string {
+function cleanInlineNoUuid(value: unknown): string {
+  return scrubRawUuidsFromLine(cleanInline(value));
+}
+
+function cleanMultilineNoUuid(value: unknown): string {
   if (typeof value !== 'string' || value.length === 0) return '';
-  return value
+  const lines = value
     .toWellFormed()
     .replace(/\r\n?|\u0085|\u2028|\u2029/g, '\n')
     .split('\n')
-    .map((line) => cleanInline(line))
-    .join('\n')
-    .trim();
+    .map((line) => scrubRawUuidsFromLine(cleanInline(line)));
+  let start = 0;
+  while (start < lines.length && lines[start] === '') start += 1;
+  let end = lines.length - 1;
+  while (end >= start && lines[end] === '') end -= 1;
+  return start <= end ? lines.slice(start, end + 1).join('\n') : '';
 }
 
-function normalizeUserId(value: string | null | undefined): string {
-  return typeof value === 'string' ? value.trim().toLowerCase() : '';
-}
-
-function isRawUuid(value: string): boolean {
-  return CANONICAL_UUID_RE.test(value);
+function normalizeUserId(value: unknown): string {
+  return cleanInline(value).toLowerCase();
 }
 
 function safeNonUuidLabel(value: unknown): string {
-  if (typeof value !== 'string') return '';
-  const cleaned = cleanInline(value);
-  return cleaned !== '' && !isRawUuid(cleaned) ? cleaned : '';
+  return cleanInlineNoUuid(value);
+}
+
+function buildNormalizedIdSet(ids: unknown): ReadonlySet<string> | null {
+  if (!(ids instanceof Set) || ids.size === 0) return null;
+  const normalized = new Set<string>();
+  for (const id of ids) {
+    const key = normalizeUserId(id);
+    if (key !== '') normalized.add(key);
+  }
+  return normalized.size > 0 ? normalized : null;
 }
 
 /** True when `value` is a canonical `YYYY-MM-DD` string representing a real Gregorian calendar date. */
@@ -92,10 +135,12 @@ function resolveValidToday(today?: string): string {
 }
 
 function indexMembersByUserId(
-  members: readonly ActionItemMemberLike[],
+  members: readonly ActionItemMemberLike[] | null | undefined,
 ): ReadonlyMap<string, ActionItemMemberLike> {
   const map = new Map<string, ActionItemMemberLike>();
+  if (!Array.isArray(members)) return map;
   for (const member of members) {
+    if (!isObjectRecord(member)) continue;
     const key = normalizeUserId(member.userId);
     if (key !== '' && !map.has(key)) {
       map.set(key, member);
@@ -105,7 +150,7 @@ function indexMembersByUserId(
 }
 
 function resolveMemberDisplay(member: ActionItemMemberLike | undefined): string {
-  if (!member) return '';
+  if (member === undefined || !isObjectRecord(member)) return '';
   return safeNonUuidLabel(member.displayName) || safeNonUuidLabel(member.email);
 }
 
@@ -114,11 +159,12 @@ function resolveAssigneeFromLookup(
   findMember: (normalizedUserId: string) => ActionItemMemberLike | undefined,
   resolveMemberLabel?: (userId: string, fallback: string) => string,
 ): string {
+  if (!isObjectRecord(item)) return '';
   const spoken = safeNonUuidLabel(item.who);
   const normalizedUserId = normalizeUserId(item.whoUserId);
   if (normalizedUserId !== '') {
     const found = findMember(normalizedUserId);
-    if (resolveMemberLabel) {
+    if (typeof resolveMemberLabel === 'function') {
       try {
         const resolved = safeNonUuidLabel(resolveMemberLabel(found ? found.userId : normalizedUserId, spoken));
         if (resolved !== '') return resolved;
@@ -134,26 +180,31 @@ function resolveAssigneeFromLookup(
 
 /** True when an action item is still suggested/unaccepted and waiting to be turned into a task. */
 export function isActionItemPending(item: Pick<ActionItemView, 'status'>): boolean {
-  return item.status === 'suggested';
+  return isObjectRecord(item) && item.status === 'suggested';
 }
 
 /** True when an action item has already been accepted into a team task. */
 export function isActionItemAssigned(item: Pick<ActionItemView, 'status'>): boolean {
-  return item.status === 'accepted';
+  return isObjectRecord(item) && item.status === 'accepted';
 }
 
 function isActionItemMineNormalized(
   item: Pick<ActionItemView, 'status' | 'whoUserId'>,
   normalizedViewerId: string,
 ): boolean {
-  return normalizedViewerId !== '' && item.status !== 'dismissed' && normalizeUserId(item.whoUserId) === normalizedViewerId;
+  return (
+    isObjectRecord(item) &&
+    normalizedViewerId !== '' &&
+    item.status !== 'dismissed' &&
+    normalizeUserId(item.whoUserId) === normalizedViewerId
+  );
 }
 
 function isActionItemOverdueOnValidDay(
   item: Pick<ActionItemView, 'status' | 'whenDate'>,
   validToday: string,
 ): boolean {
-  if (item.status === 'dismissed') return false;
+  if (!isObjectRecord(item) || item.status === 'dismissed') return false;
   const due = typeof item.whenDate === 'string' ? item.whenDate.trim() : '';
   return isValidIsoDay(due) && due < validToday;
 }
@@ -171,7 +222,7 @@ export function isActionItemOverdue(
   item: Pick<ActionItemView, 'status' | 'whenDate'>,
   today: string = vietnamToday(),
 ): boolean {
-  if (item.status === 'dismissed') return false;
+  if (!isObjectRecord(item) || item.status === 'dismissed') return false;
   const due = typeof item.whenDate === 'string' ? item.whenDate.trim() : '';
   if (!isValidIsoDay(due)) return false;
   return due < resolveValidToday(today);
@@ -184,6 +235,7 @@ export function matchesActionItemBucket(
   currentUserId: string | null | undefined,
   today: string = vietnamToday(),
 ): boolean {
+  if (!isObjectRecord(item)) return false;
   switch (bucket) {
     case 'all':
       return true;
@@ -195,6 +247,8 @@ export function matchesActionItemBucket(
       return isActionItemOverdue(item, today);
     case 'assigned':
       return isActionItemAssigned(item);
+    default:
+      return false;
   }
 }
 
@@ -204,21 +258,26 @@ export function summarizeActionItems(
   currentUserId: string | null | undefined,
   today: string = vietnamToday(),
 ): ActionItemTriageCounts {
+  if (!Array.isArray(items)) {
+    return { all: 0, pending: 0, mine: 0, overdue: 0, assigned: 0, dismissed: 0, active: 0, assignedPercent: 0 };
+  }
   const viewerId = normalizeUserId(currentUserId);
   const effectiveToday = resolveValidToday(today);
+  let all = 0;
   let pending = 0;
   let mine = 0;
   let overdue = 0;
   let assigned = 0;
   let dismissed = 0;
   for (const item of items) {
+    if (!isObjectRecord(item)) continue;
+    all += 1;
     if (item.status === 'suggested') pending += 1;
     else if (item.status === 'accepted') assigned += 1;
     else if (item.status === 'dismissed') dismissed += 1;
     if (isActionItemMineNormalized(item, viewerId)) mine += 1;
     if (isActionItemOverdueOnValidDay(item, effectiveToday)) overdue += 1;
   }
-  const all = items.length;
   const active = pending + assigned;
   const assignedPercent = active > 0 ? Math.round((assigned / active) * 100) : dismissed > 0 && dismissed === all ? 100 : 0;
   return { all, pending, mine, overdue, assigned, dismissed, active, assignedPercent };
@@ -241,13 +300,28 @@ export function filterActionItems<T extends Pick<ActionItemView, 'id' | 'status'
   items: readonly T[],
   options: FilterActionItemsOptions,
 ): readonly T[] {
+  if (!Array.isArray(items) || !isObjectRecord(options)) return [];
   const { bucket } = options;
-  if (bucket === 'all') return items;
-  const editing = options.editingItemIds;
+  if (!isActionItemTriageBucket(bucket)) return [];
+  if (bucket === 'all') {
+    let allValid = true;
+    for (let i = 0; i < items.length; i += 1) {
+      if (!isObjectRecord(items[i])) {
+        allValid = false;
+        break;
+      }
+    }
+    return allValid ? items : items.filter((item) => isObjectRecord(item));
+  }
+  const normalizedEditing = buildNormalizedIdSet(options.editingItemIds);
   const viewerId = bucket === 'mine' ? normalizeUserId(options.currentUserId) : '';
   const validToday = bucket === 'overdue' ? resolveValidToday(options.today) : '';
   return items.filter((item) => {
-    if (editing !== undefined && editing.has(item.id)) return true;
+    if (!isObjectRecord(item)) return false;
+    if (normalizedEditing !== null) {
+      const itemId = normalizeUserId(item.id);
+      if (itemId !== '' && normalizedEditing.has(itemId)) return true;
+    }
     switch (bucket) {
       case 'pending':
         return isActionItemPending(item);
@@ -257,6 +331,8 @@ export function filterActionItems<T extends Pick<ActionItemView, 'id' | 'status'
         return isActionItemOverdueOnValidDay(item, validToday);
       case 'assigned':
         return isActionItemAssigned(item);
+      default:
+        return false;
     }
   });
 }
@@ -267,9 +343,11 @@ export function resolveActionItemAssignee(
   members: readonly ActionItemMemberLike[] = [],
   resolveMemberLabel?: (userId: string, fallback: string) => string,
 ): string {
+  const safeMembers = Array.isArray(members) ? members : [];
   return resolveAssigneeFromLookup(
     item,
-    (normalizedUserId) => members.find((member) => normalizeUserId(member.userId) === normalizedUserId),
+    (normalizedUserId) =>
+      safeMembers.find((member) => isObjectRecord(member) && normalizeUserId(member.userId) === normalizedUserId),
     resolveMemberLabel,
   );
 }
@@ -278,11 +356,12 @@ function formatDueText(
   item: Pick<ActionItemView, 'when' | 'whenDate'>,
   lang: MeetingLanguage,
 ): string | null {
+  if (!isObjectRecord(item)) return null;
   const iso = typeof item.whenDate === 'string' ? item.whenDate.trim() : '';
   if (isValidIsoDay(iso)) {
     return lang === 'vi' ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}` : iso;
   }
-  const spoken = cleanInline(item.when);
+  const spoken = cleanInlineNoUuid(item.when);
   return spoken !== '' ? spoken : null;
 }
 
@@ -304,10 +383,12 @@ export function selectCopyableChecklistItems<
     tainted?: boolean | undefined;
   },
 >(items: readonly T[], options: { isRecorder?: boolean | undefined } = {}): T[] {
-  const isRecorder = options.isRecorder === true;
+  if (!Array.isArray(items)) return [];
+  const isRecorder = isObjectRecord(options) && options.isRecorder === true;
   return items.filter((item) => {
+    if (!isObjectRecord(item)) return false;
     if (item.status === 'dismissed') return false;
-    if (cleanInline(item.title) === '') return false;
+    if (cleanInlineNoUuid(item.title) === '') return false;
     if (!isRecorder && item.stage !== undefined && item.stage !== 'published') {
       return false;
     }
@@ -330,18 +411,22 @@ export function formatActionChecklistPlainText(
   })[],
   options: FormatActionChecklistOptions = {},
 ): string {
-  const copyable = selectCopyableChecklistItems(items, { isRecorder: options.isRecorder });
+  if (!Array.isArray(items)) return '';
+  const safeOptions: FormatActionChecklistOptions = isObjectRecord(options) ? options : {};
+  const copyable = selectCopyableChecklistItems(items, { isRecorder: safeOptions.isRecorder });
   if (copyable.length === 0) return '';
-  const lang: MeetingLanguage = options.language === 'en' ? 'en' : 'vi';
+  const lang: MeetingLanguage = safeOptions.language === 'en' ? 'en' : 'vi';
   const duePrefix = lang === 'en' ? 'Due' : 'Hạn';
-  const memberMap = indexMembersByUserId(options.members ?? []);
+  const memberMap = indexMembersByUserId(safeOptions.members);
   const findMember = (normalizedUserId: string) => memberMap.get(normalizedUserId);
+  const resolveLabel = typeof safeOptions.resolveMemberLabel === 'function' ? safeOptions.resolveMemberLabel : undefined;
   const lines: string[] = [];
 
   for (const item of copyable) {
-    const title = cleanInline(item.title);
+    const title = cleanInlineNoUuid(item.title);
+    if (title === '') continue;
     const meta: string[] = [];
-    const assignee = resolveAssigneeFromLookup(item, findMember, options.resolveMemberLabel);
+    const assignee = resolveAssigneeFromLookup(item, findMember, resolveLabel);
     if (assignee !== '') meta.push(assignee);
     const due = formatDueText(item, lang);
     if (due !== null) meta.push(`${duePrefix} ${due}`);
@@ -351,11 +436,13 @@ export function formatActionChecklistPlainText(
   return lines.join('\n');
 }
 
-function hasSummaryContent(result: Pick<NonNullable<MeetingResults['published']>, 'summary' | 'decisions'> | null): boolean {
-  return (
-    result !== null &&
-    (cleanInline(result.summary) !== '' || result.decisions.some((decision) => cleanInline(decision) !== ''))
-  );
+function hasSummaryContent(
+  result: Pick<NonNullable<MeetingResults['published']>, 'summary' | 'decisions'> | null | undefined,
+): boolean {
+  if (result === null || result === undefined || !isObjectRecord(result)) return false;
+  if (cleanMultilineNoUuid(result.summary) !== '') return true;
+  if (!Array.isArray(result.decisions)) return false;
+  return result.decisions.some((decision) => cleanInlineNoUuid(decision) !== '');
 }
 
 function toMinutesCopyItems(
@@ -363,18 +450,23 @@ function toMinutesCopyItems(
   members: readonly ActionItemMemberLike[],
   resolveMemberLabel?: (userId: string, fallback: string) => string,
 ): MinutesCopyItem[] {
-  if (items.length === 0) return [];
+  if (!Array.isArray(items) || items.length === 0) return [];
   const memberMap = indexMembersByUserId(members);
   const findMember = (normalizedUserId: string) => memberMap.get(normalizedUserId);
-  return items.map((item) => {
+  const out: MinutesCopyItem[] = [];
+  for (const item of items) {
+    if (!isObjectRecord(item)) continue;
+    const title = cleanInlineNoUuid(item.title);
+    if (title === '') continue;
     const iso = typeof item.whenDate === 'string' ? item.whenDate.trim() : '';
-    return {
-      title: cleanInline(item.title),
+    out.push({
+      title,
       who: resolveAssigneeFromLookup(item, findMember, resolveMemberLabel),
-      when: cleanInline(item.when),
+      when: cleanInlineNoUuid(item.when),
       whenDate: isValidIsoDay(iso) ? iso : null,
-    };
-  });
+    });
+  }
+  return out;
 }
 
 export interface BuildResultsMinutesPlainTextInput {
@@ -394,42 +486,74 @@ export interface BuildResultsMinutesPlainTextInput {
  * Reuses `formatMinutesPlainText` and never exposes unreviewed AI drafts or raw user UUIDs.
  */
 export function buildResultsMinutesPlainText(input: BuildResultsMinutesPlainTextInput): string {
-  const members = input.members ?? [];
-  const publishedItems = input.items.filter(
-    (item) => item.stage === 'published' && item.status !== 'dismissed' && cleanInline(item.title) !== '',
+  if (!isObjectRecord(input)) return '';
+  const members = Array.isArray(input.members) ? input.members : [];
+  const items = Array.isArray(input.items) ? input.items : [];
+  const published = isObjectRecord(input.published) ? input.published : null;
+  const draft = isObjectRecord(input.draft) ? input.draft : null;
+  const resolveLabel = typeof input.resolveMemberLabel === 'function' ? input.resolveMemberLabel : undefined;
+
+  const publishedItems = items.filter(
+    (item) =>
+      isObjectRecord(item) &&
+      item.stage === 'published' &&
+      item.status !== 'dismissed' &&
+      cleanInlineNoUuid(item.title) !== '',
   );
-  const hasPublished = hasSummaryContent(input.published) || publishedItems.length > 0;
+  const hasPublished = hasSummaryContent(published) || publishedItems.length > 0;
 
   if (hasPublished) {
+    const publishedDecisions =
+      published !== null && Array.isArray(published.decisions)
+        ? published.decisions.map((decision) => cleanInlineNoUuid(decision)).filter((d) => d !== '')
+        : [];
     return formatMinutesPlainText({
-      title: cleanInline(input.title),
+      title: cleanInlineNoUuid(input.title),
       language: input.language,
       published: true,
-      summary: input.published ? cleanMultiline(input.published.summary) : null,
-      decisions: (input.published?.decisions ?? []).map((decision) => cleanInline(decision)).filter((d) => d !== ''),
-      items: toMinutesCopyItems(publishedItems, members, input.resolveMemberLabel),
+      summary: published !== null ? cleanMultilineNoUuid(published.summary) : null,
+      decisions: publishedDecisions,
+      items: toMinutesCopyItems(publishedItems, members, resolveLabel),
     });
   }
 
   if (input.isRecorder !== true) return '';
 
-  const draftItems = input.items.filter(
-    (item) => item.stage === 'draft' && item.status !== 'dismissed' && cleanInline(item.title) !== '',
+  const draftItems = items.filter(
+    (item) =>
+      isObjectRecord(item) &&
+      item.stage === 'draft' &&
+      item.status !== 'dismissed' &&
+      cleanInlineNoUuid(item.title) !== '',
   );
-  const hasDraft = hasSummaryContent(input.draft) || draftItems.length > 0;
+  const hasDraft = hasSummaryContent(draft) || draftItems.length > 0;
   if (!hasDraft) return '';
 
-  // Match MeetingQuickShare / SaveSummaryAsNote AI-taint gate: unreviewed Vy drafts must be reviewed first.
-  if (input.draft?.tainted || input.items.some((item) => item.stage === 'draft' && item.tainted)) {
+  // Match MeetingQuickShare / SaveSummaryAsNote AI-taint gate: unreviewed Vy drafts must be reviewed first,
+  // while already-dismissed draft items no longer block copying a clean reviewed draft.
+  if (
+    draft?.tainted === true ||
+    items.some(
+      (item) =>
+        isObjectRecord(item) &&
+        item.stage === 'draft' &&
+        item.status !== 'dismissed' &&
+        item.tainted === true,
+    )
+  ) {
     return '';
   }
 
+  const draftDecisions =
+    draft !== null && Array.isArray(draft.decisions)
+      ? draft.decisions.map((decision) => cleanInlineNoUuid(decision)).filter((d) => d !== '')
+      : [];
   return formatMinutesPlainText({
-    title: cleanInline(input.title),
+    title: cleanInlineNoUuid(input.title),
     language: input.language,
     published: false,
-    summary: input.draft ? cleanMultiline(input.draft.summary) : null,
-    decisions: (input.draft?.decisions ?? []).map((decision) => cleanInline(decision)).filter((d) => d !== ''),
-    items: toMinutesCopyItems(draftItems, members, input.resolveMemberLabel),
+    summary: draft !== null ? cleanMultilineNoUuid(draft.summary) : null,
+    decisions: draftDecisions,
+    items: toMinutesCopyItems(draftItems, members, resolveLabel),
   });
 }

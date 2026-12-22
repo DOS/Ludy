@@ -544,6 +544,69 @@ suite('eSign Slice 13a: quote table instantiate, CRM prefill, and redline diff (
     expect(orderPrefill.quoteTotals?.grandTotal).toBe('12960000');
     expect(orderPrefill.values.order_number).toBe(accepted.orderNumber);
 
+    // USD quote and accepted USD sales order preserve 2-decimal cents and currency (#11194).
+    const usdDraft = await rt.execute<Quote>(
+      'crm.quote.save',
+      {
+        dealId: deal.id,
+        currency: 'USD',
+        lines: [
+          {
+            kind: 'item',
+            description: 'Advisory seat',
+            unit: 'seat',
+            quantity: '3',
+            unitPrice: '10.50',
+            discountPercent: '0',
+            vatRate: '0%',
+          },
+        ],
+      },
+      { actor: asUser(orgA.member), orgId: orgA.orgId },
+    );
+    const usdSent = await rt.execute<QuoteSent>(
+      'crm.quote.send',
+      { quoteId: usdDraft.id, version: usdDraft.version, via: 'link' },
+      { actor: asUser(orgA.member), orgId: orgA.orgId },
+    );
+    const usdQuotePrefill = await prefillSignTemplateVariables({
+      ai: aiOffPort,
+      runtime: rt,
+      orgId: orgA.orgId,
+      actor: asUser(orgA.member),
+      input: { templateId: tplA.templateId, crmQuoteId: usdSent.quote.id },
+      meter: noMeter,
+    });
+    expect(usdQuotePrefill.quoteTotals).toEqual({
+      subtotal: '31.50',
+      vatAmount: '0.00',
+      grandTotal: '31.50',
+      rowCount: 1,
+      currency: 'USD',
+    });
+    expect(usdQuotePrefill.values.items_grand_total).toBe('31.50');
+
+    const usdAccepted = await rt.execute<QuoteDecided>(
+      'crm.quote.accept',
+      { quoteId: usdSent.quote.id, version: usdSent.quote.version },
+      { actor: asUser(orgA.member), orgId: orgA.orgId },
+    );
+    const usdOrderPrefill = await prefillSignTemplateVariables({
+      ai: aiOffPort,
+      runtime: rt,
+      orgId: orgA.orgId,
+      actor: asUser(orgA.member),
+      input: { templateId: tplA.templateId, crmSalesOrderId: usdAccepted.orderId! },
+      meter: noMeter,
+    });
+    expect(usdOrderPrefill.quoteTotals).toEqual({
+      subtotal: '31.50',
+      vatAmount: '0.00',
+      grandTotal: '31.50',
+      rowCount: 1,
+      currency: 'USD',
+    });
+
     // Cross-org isolation: orgB cannot read orgA's quote or sales order.
     await expect(
       prefillSignTemplateVariables({

@@ -35,7 +35,7 @@ const dec = (value: unknown): string => String(value).replace(/(\.\d*?)0+$/, '$1
 // The page cursor of deals and quotes carries created_at to the microsecond (#5188).
 const MICRO_ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
 const DEAL_KEYS = ['amount', 'closedAt', 'createdAt', 'currency', 'expectedClose', 'followUp', 'id', 'lostReason', 'ownerUserId', 'partyId', 'partyName', 'referredByOrigin', 'referredByPartyId', 'stageId', 'stageKind', 'tainted', 'title', 'updatedAt', 'version'].sort();
-const QUOTE_KEYS = ['createdAt', 'dealId', 'dealTitle', 'expired', 'firstViewedAt', 'id', 'lineCount', 'number', 'partyId', 'partyName', 'revision', 'sentAt', 'sentVia', 'status', 'subtotal', 'tainted', 'total', 'updatedAt', 'validUntil', 'vatAmount', 'version'].sort();
+const QUOTE_KEYS = ['createdAt', 'currency', 'dealId', 'dealTitle', 'expired', 'firstViewedAt', 'id', 'lineCount', 'number', 'partyId', 'partyName', 'paymentPaidAt', 'paymentProposedAt', 'paymentStatus', 'revision', 'sentAt', 'sentVia', 'status', 'subtotal', 'tainted', 'total', 'updatedAt', 'validUntil', 'vatAmount', 'version'].sort();
 const QUOTE_FULL_KEYS = [...QUOTE_KEYS, 'acceptedAt', 'acceptedByName', 'acceptedNote', 'buyer', 'lines', 'notes', 'terms'].sort();
 const LINE_KEYS = ['amount', 'description', 'discountPercent', 'kind', 'lineNo', 'optional', 'quantity', 'selected', 'unit', 'unitPrice', 'vatAmount', 'vatRate'];
 const BOOKING_KEYS = ['consentProven', 'contactVerified', 'deal', 'endsAt', 'eventType', 'guest', 'id', 'meetingState', 'noShowAt', 'partyId', 'rebookInvitedAt', 'sourceTrust', 'startsAt', 'status', 'tainted', 'timeZone', 'znsSends'].sort();

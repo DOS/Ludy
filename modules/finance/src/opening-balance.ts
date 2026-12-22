@@ -20,8 +20,8 @@ import { zOpeningBalanceImport, type OpeningBalanceImport } from '@ludy/kernel-c
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { chartOfAccounts } from './accounts.ts';
 import { orgBookCurrency } from './book-currency.ts';
-import { dayAfter, lockBooks } from './books.ts';
-import { OPENING_BALANCE_SOURCE, checkOpeningBalance, type LedgerFacts, type OpeningCheck, type OpeningParty } from './domain/opening-balance.ts';
+import { booksOn, dayAfter, lockBooks, regimeOf } from './books.ts';
+import { OPENING_BALANCE_SOURCE, checkOpeningBalance, isReceivableOpeningAccount, type LedgerFacts, type OpeningCheck, type OpeningParty } from './domain/opening-balance.ts';
 import { postNewEntry } from './ledger.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { upsertParty } from './record.ts';
@@ -92,12 +92,14 @@ export async function openingEntryInForce(ctx: QueryContext, legalEntityId: stri
 // The accounts are those of the chart the entity keeps its books under the day AFTER the date of the balances (#1403): they are the trial balance as at the end of that date, which the next day's entries
 // carry on, and the database picks the chart of an opening entry the same way (20270403010000). An entity that starts TT99 books on 1 January opens its balances as at 31 December on TT99 accounts.
 async function check(ctx: QueryContext, input: OpeningBalanceImport, legalEntityId: string): Promise<OpeningCheck> {
-  const [chart, facts, bookCurrency] = await Promise.all([
-    chartOfAccounts(ctx, { legalEntityId, date: dayAfter(input.asOf) }),
+  const effectiveDate = dayAfter(input.asOf);
+  const [chart, facts, bookCurrency, books] = await Promise.all([
+    chartOfAccounts(ctx, { legalEntityId, date: effectiveDate }),
     ledgerFacts(ctx, legalEntityId),
     orgBookCurrency(ctx),
+    booksOn(ctx, legalEntityId, effectiveDate),
   ]);
-  return checkOpeningBalance(input, chart, facts, bookCurrency);
+  return checkOpeningBalance(input, chart, facts, bookCurrency, regimeOf(books));
 }
 
 export const openingBalancePreview = defineQuery({
@@ -145,7 +147,9 @@ export const openingBalancePost = defineCommand({
         noBalances: preview.errors.includes('NO_BALANCES'),
       });
     }
-    // The customers and vendors of the 131 and 331 rows (#689), found or created like an invoice's party: a
+    const books = await booksOn(ctx, legalEntityId, dayAfter(input.asOf));
+    const regime = regimeOf(books);
+    // The customers and vendors of the AR and AP rows (#689), found or created like an invoice's party: a
     // receivable's party as a customer, a payable's as a vendor. One lookup per distinct party.
     const partyIds = new Map<string, string>();
     const partyOf = async (accountCode: string, party: OpeningParty | null): Promise<string | null> => {
@@ -153,7 +157,7 @@ export const openingBalancePost = defineCommand({
       const key = party.taxCode ? `t:${party.taxCode}` : `n:${party.name.toLocaleLowerCase('vi')}`;
       let id = partyIds.get(key);
       if (!id) {
-        id = await upsertParty(ctx, { ...party, address: null, email: null, phone: null }, accountCode.startsWith('131') ? 'sale' : 'purchase');
+        id = await upsertParty(ctx, { ...party, address: null, email: null, phone: null }, isReceivableOpeningAccount(accountCode, regime) ? 'sale' : 'purchase');
         partyIds.set(key, id);
       }
       return id;

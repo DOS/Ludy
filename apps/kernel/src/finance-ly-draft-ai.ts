@@ -22,6 +22,7 @@ export async function runLyActionDraftTier2Ai(
     readonly prompt: string;
     readonly todayIso: string;
     readonly language: 'vi' | 'en';
+    readonly currency?: string | undefined;
   },
 ): Promise<LyActionDraftAiResult> {
   if (!ai.reader) {
@@ -36,6 +37,7 @@ export async function runLyActionDraftTier2Ai(
       prompt: input.prompt,
       todayIso: input.todayIso,
       language: input.language,
+      ...(input.currency ? { currency: input.currency } : {}),
     });
   } finally {
     ticket.release();

@@ -44,6 +44,10 @@ export const HR_ACTION_FEED_CATEGORIES = [
   'petty_cash_cap_warning',
   'commission_pending_approval',
   'commission_clawback_review',
+  'payroll_budget_overrun',
+  'hiring_budget_alert',
+  'global_payroll_draft_open',
+  'global_payroll_missing_payout_details',
 ] as const;
 export type HrActionFeedCategory = (typeof HR_ACTION_FEED_CATEGORIES)[number];
 
@@ -76,6 +80,10 @@ export const HR_ACTION_FEED_ITEM_IDS = [
   'petty-cash-cap-warning',
   'commission-pending-approval',
   'commission-clawback-review',
+  'payroll-budget-overrun',
+  'hiring-budget-alert',
+  'global-payroll-draft-open',
+  'global-payroll-missing-payout-details',
 ] as const;
 export type HrActionFeedItemId = (typeof HR_ACTION_FEED_ITEM_IDS)[number];
 
@@ -108,6 +116,10 @@ export const HR_ACTION_FEED_BRIEF_KEYS = [
   'pettyCashCapWarning',
   'commissionPendingApproval',
   'commissionClawbackReview',
+  'payrollBudgetOverrun',
+  'hiringBudgetAlert',
+  'globalPayrollDraftOpen',
+  'globalPayrollMissingPayoutDetails',
 ] as const;
 export type HrActionFeedBriefKey = (typeof HR_ACTION_FEED_BRIEF_KEYS)[number];
 

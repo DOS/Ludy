@@ -682,6 +682,7 @@ describe('MeetingInsightsView hardening (#10742)', () => {
 
     // Reset back to active bound user and verify removeMeetingTrackerTerm fencing on unmount.
     unmountDriver();
+    seedOrgQueries(queryState.qc, ORG_A, USER_1);
     runtimeMock.boundUserId = USER_1;
     runtimeMock.cacheEpoch = 1;
     runtimeMock.reportKernelError.mockClear();
@@ -859,21 +860,38 @@ describe('MeetingInsightsView hardening (#10742)', () => {
     await flushAsync();
 
     tree = renderInsights(props);
-    const filterAfter = findElement(
-      tree,
-      (el) =>
-        el.type === 'TextInput' &&
-        el.props.accessibilityLabel === MESSAGES.vi['meetings.insights.trackers.filterLabel'],
-    );
+    // Session unbind purges all 5 Insights caches immediately so trackerWeek (and filterLabel) unmounts (#11577).
+    expect(
+      queryState.qc.getQueryData(['meetings', 'tracker-week', SERVER, ORG_A, USER_1, 0]),
+    ).toBeUndefined();
+    expect(
+      findOptionalElement(
+        tree,
+        (el) =>
+          el.type === 'TextInput' &&
+          el.props.accessibilityLabel === MESSAGES.vi['meetings.insights.trackers.filterLabel'],
+      ),
+    ).toBeNull();
     const addAfter = findElement(
       tree,
       (el) =>
         el.type === 'TextInput' &&
         el.props.accessibilityLabel === MESSAGES.vi['meetings.insights.trackers.addLabel'],
     );
-    expect(filterAfter.props.value).toBe('');
     expect(addAfter.props.value).toBe('');
     expect(findBannerTexts(tree)).toEqual([]);
+
+    // Re-bind and re-seed to confirm the termFilter draft state itself was cleared to ''.
+    runtimeMock.boundUserId = USER_1;
+    seedOrgQueries(queryState.qc, ORG_A, USER_1);
+    tree = renderInsights(props);
+    const filterAfterRebind = findElement(
+      tree,
+      (el) =>
+        el.type === 'TextInput' &&
+        el.props.accessibilityLabel === MESSAGES.vi['meetings.insights.trackers.filterLabel'],
+    );
+    expect(filterAfterRebind.props.value).toBe('');
 
     // Now test isReadOnly prop transition (false -> true -> false) resetting in-flight locks.
     unmountDriver();
@@ -1264,6 +1282,7 @@ describe('MeetingInsightsView hardening (#10742)', () => {
 
     // 4. Info and danger mutation feedback banners -> polite live region (+ alert role on danger).
     unmountDriver();
+    seedOrgQueries(queryState.qc, ORG_A, USER_1);
     queryState.errors.clear();
     let tree = renderInsights(baseProps());
     (

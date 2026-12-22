@@ -75,6 +75,19 @@ export const SIGN_ENVELOPE_TABLE = columns([
   'updated_at',
 ]);
 
+export const SIGN_SIGNER_PAGE_VIEW_TABLE = columns([
+  'org_id',
+  'id',
+  'envelope_id',
+  'signer_id',
+  'page_number',
+  'view_count',
+  'dwell_ms',
+  'last_viewed_at',
+  'created_at',
+  'updated_at',
+]);
+
 export const SIGN_ENVELOPE_ANCHOR_RECEIPT_TABLE = columns([
   'org_id',
   'id',
@@ -756,6 +769,26 @@ export const signManifest = defineModule({
         'created_at',
         'updated_at',
       ]),
+      org_seal_config: columns([
+        'org_id',
+        'id',
+        'mode',
+        'enabled',
+        'label',
+        'csc_base_url',
+        'csc_credential_id',
+        'credential_key_id',
+        'credential_ciphertext',
+        'credential_hint',
+        'cert_subject',
+        'cert_issuer',
+        'cert_serial',
+        'cert_valid_from',
+        'cert_valid_until',
+        'updated_by',
+        'created_at',
+        'updated_at',
+      ]),
       org_stamp: SIGN_ORG_STAMP_TABLE,
       playbook_check: columns([
         'org_id',
@@ -783,6 +816,7 @@ export const signManifest = defineModule({
       ]),
       reminder_settings: SIGN_REMINDER_SETTINGS_TABLE,
       signer: SIGN_SIGNER_TABLE,
+      signer_page_view: SIGN_SIGNER_PAGE_VIEW_TABLE,
       signing_event: SIGN_EVENT_TABLE,
       signing_otp: columns(
         [
@@ -840,6 +874,24 @@ export const signManifest = defineModule({
         'updated_at',
       ]),
       template_approver: SIGN_TEMPLATE_APPROVER_TABLE,
+      template_catalog_source: columns(
+        [
+          'org_id',
+          'id',
+          'name',
+          'base_url',
+          'enabled',
+          'credential_key_id',
+          'credential_hint',
+          'created_by',
+          'updated_by',
+          'created_at',
+          'updated_at',
+        ],
+        {
+          credential_ciphertext: 'sensitive',
+        },
+      ),
       template_direct_link: columns(
         [
           'org_id',
@@ -851,6 +903,7 @@ export const signManifest = defineModule({
           'max_uses',
           'uses_count',
           'expires_at',
+          'intake_schema_json',
           'revoked_at',
           'revoked_by',
           'last_rotated_at',
@@ -960,6 +1013,7 @@ export const signManifest = defineModule({
     { type: 'sign.playbook_check', table: 'playbook_check', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.playbook_rule', table: 'playbook_rule', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.template', table: 'template', legalEntityScoped: false, audit: 'command' },
+    { type: 'sign.template_catalog_source', table: 'template_catalog_source', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.webhook', table: 'webhook', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.webhook_delivery', table: 'webhook_delivery', legalEntityScoped: false, audit: 'command' },
   ],

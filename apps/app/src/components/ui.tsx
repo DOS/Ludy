@@ -39,7 +39,7 @@ export function PageCanvas({
   children: ReactNode;
 }) {
   return (
-    <div data-slot="page-canvas" data-variant={variant} className={cn(PAGE_CANVAS_VARIANTS[variant], className)}>
+    <div data-slot="page-canvas" data-variant={variant} className={cn('min-w-0', PAGE_CANVAS_VARIANTS[variant], className)}>
       {children}
     </div>
   );
@@ -389,24 +389,24 @@ function HeaderSkeleton() {
   );
 }
 
-// While a whole page loads (DESIGN.md §5.3, #2005): its header and, below it, a table, a list of cards or a two-column
-// grid of cards (a settings page), so no page waits behind a lone spinner.
+// While a whole page loads (DESIGN.md §5.3, #2005, #11741): its header and, below it, a table, a list of cards or a
+// single-column stack of settings cards matching SettingsFrame's `max-w-4xl` rhythm so loading never shifts tracks.
 export function PageSkeleton({ body = 'table', columns }: { body?: 'table' | 'list' | 'cards'; columns?: number }) {
   return (
-    <div>
+    <PageCanvas>
       <HeaderSkeleton />
       {body === 'table' ? (
         <TableSkeleton {...(columns ? { columns } : {})} />
       ) : body === 'list' ? (
         <ListSkeleton />
       ) : (
-        <div className="grid gap-6 lg:grid-cols-2">
-          {[0, 1, 2, 3].map((i) => (
-            <CardSkeleton key={i} />
+        <div className="grid max-w-4xl gap-6">
+          {[0, 1, 2].map((i) => (
+            <CardSkeleton key={i} className="min-h-36" />
           ))}
         </div>
       )}
-    </div>
+    </PageCanvas>
   );
 }
 
@@ -533,7 +533,7 @@ export function DataTable({ head, numeric = [], foot, stacked = false, stickyFir
       <Table
         stickyFirstCol={stickyFirstCol}
         className={cn(fit ? 'min-w-0' : 'min-w-[640px]', '[&_td]:whitespace-normal print:min-w-0', stacked && STACKED)}
-        container={{ ref: scroller, className: cn('max-h-[max(24rem,calc(100dvh-10rem))] overflow-y-auto print:max-h-none print:overflow-visible', stacked && 'max-sm:max-h-none max-sm:overflow-visible', scrollFade && !scrolledToEnd && 'accounting-table-scroll-fade'), tabIndex: scrolls ? 0 : undefined }}
+        container={{ ref: scroller, className: cn('app-shell-scroll max-h-[max(24rem,calc(100dvh-10rem))] overflow-y-auto print:max-h-none print:overflow-visible', stacked && 'max-sm:max-h-none max-sm:overflow-visible', scrollFade && !scrolledToEnd && 'accounting-table-scroll-fade'), tabIndex: scrolls ? 0 : undefined }}
       >
         {/* The rule under the header is a shadow: a collapsed border does not move with a sticky row. */}
         <TableHeader ref={header} className="sticky top-0 z-10 bg-muted [&_th]:bg-muted [&_th]:shadow-[inset_0_-1px_0_var(--color-border)] [&_tr]:border-b-0">

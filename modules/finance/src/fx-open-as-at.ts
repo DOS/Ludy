@@ -5,10 +5,13 @@
 // date and not reversed by then (settledFxAmountsByDocument's rule), the party's 131 (sales) or 331 (purchases) balance up to the date is still positive, no supplier payment of it was paid by then, and no exactly-matching
 // VND voucher posted by then settles it. Whole remaining foreign and VND amounts only, as for a settlement.
 import { sql, type RawBuilder, type SqlBool } from 'kysely';
+import type { AccountingRegime } from '@ludy/kernel-contract';
 import type { QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { orgBookCurrency } from './book-currency.ts';
+import { booksOn, regimeOf } from './books.ts';
+import { accountFor, isInternationalRegime } from './domain/account-map.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { canonical } from './domain/money.ts';
 
@@ -60,12 +63,24 @@ interface Row {
 /** The open foreign-currency invoices of one entity and direction on `asOf` (YYYY-MM-DD), oldest first, at most `limit`; `more` says there are others past it. */
 export async function loadOpenForeignInvoicesAsAt(
   ctx: QueryContext,
-  options: { legalEntityId: string; direction: 'purchase' | 'sale'; asOf: string; limit: number; bookCurrency?: string | undefined },
+  options: {
+    legalEntityId: string;
+    direction: 'purchase' | 'sale';
+    asOf: string;
+    limit: number;
+    bookCurrency?: string | undefined;
+    regime?: AccountingRegime | undefined;
+  },
 ): Promise<{ invoices: OpenAsAt[]; more: boolean }> {
   const { legalEntityId, direction, asOf, limit } = options;
   const bookCurrency = (options.bookCurrency ?? (await orgBookCurrency(ctx))).trim().toUpperCase();
+  const regime = options.regime ?? regimeOf(await booksOn(ctx, legalEntityId, asOf));
   const expectedVoucherTypes = direction === 'sale' ? ['cash_receipt', 'bank_credit'] : ['cash_payment', 'bank_debit'];
-  const accountPrefix = direction === 'sale' ? '131' : '331';
+  const accountPrefix = isInternationalRegime(regime)
+    ? accountFor(regime, direction === 'sale' ? 'accounts_receivable' : 'accounts_payable')
+    : direction === 'sale'
+      ? '131'
+      : '331';
   const sideBalance = direction === 'sale' ? sql`coalesce(pg_catalog.sum(l.debit - l.credit), 0)` : sql`coalesce(pg_catalog.sum(l.credit - l.debit), 0)`;
   const { rows } = await sql<Row>`
     WITH fx_settled AS (

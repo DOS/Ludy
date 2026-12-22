@@ -8,8 +8,10 @@
 import {
   cashRootOf,
   isInflow,
+  isInternationalRegime,
   levelOneAccount,
   needsParty,
+  type AccountingRegime,
   type CashVoucherProposal,
   type VoucherFxSettlement,
   type VoucherLine,
@@ -17,7 +19,11 @@ import {
   type VoucherType,
 } from '@ludy/kernel-contract';
 import { money, sum, toMoney, type JournalLineDraft } from '@ludy/l10n-vn';
+import { accountFor } from './account-map.ts';
 import { FX_GAIN_ACCOUNT } from './foreign-currency.ts';
+
+export const isFxGainAccount = (account: string | null | undefined): boolean =>
+  account === FX_GAIN_ACCOUNT || account === accountFor('us_gaap', 'fx_gain');
 
 export const VOUCHER_SOURCE = 'finance.cash_voucher';
 
@@ -49,18 +55,36 @@ export function voucherTotal(lines: readonly Pick<VoucherLine, 'amount'>[]): str
 }
 
 // The problems of a voucher, in a fixed order, before any account is looked up.
-export function voucherProblems(voucher: {
-  type: VoucherType;
-  cashAccount: string;
-  partyId: string | null;
-  lines: ReadonlyArray<VoucherLine & { fxSettlement?: unknown }>;
-}): VoucherProblem[] {
+export function voucherProblems(
+  voucher: {
+    type: VoucherType;
+    cashAccount: string;
+    partyId: string | null;
+    lines: ReadonlyArray<VoucherLine & { fxSettlement?: unknown }>;
+  },
+  regime?: AccountingRegime,
+): VoucherProblem[] {
   const problems: VoucherProblem[] = [];
-  if (levelOneAccount(voucher.cashAccount) !== cashRootOf(voucher.type)) problems.push('CASH_ACCOUNT_TYPE');
+  const intl = regime !== undefined && isInternationalRegime(regime);
+  const expectedCash = cashRootOf(voucher.type, regime);
+  const cashOk = intl
+    ? voucher.cashAccount === expectedCash || voucher.cashAccount.startsWith(`${expectedCash}.`)
+    : levelOneAccount(voucher.cashAccount) === expectedCash;
+  if (!cashOk) problems.push('CASH_ACCOUNT_TYPE');
   if (voucher.lines.some((l) => l.account === voucher.cashAccount)) problems.push('LINE_IS_CASH_ACCOUNT');
-  if (voucher.partyId === null && voucher.lines.some((l) => needsParty(l.account))) problems.push('PARTY_REQUIRED');
-  const expectedFxRoot = isInflow(voucher.type) ? '131' : '331';
-  if (voucher.lines.some((l) => l.fxSettlement !== undefined && levelOneAccount(l.account) !== expectedFxRoot)) {
+  if (voucher.partyId === null && voucher.lines.some((l) => needsParty(l.account, regime))) problems.push('PARTY_REQUIRED');
+  const expectedFxRoot = intl
+    ? accountFor(regime, isInflow(voucher.type) ? 'accounts_receivable' : 'accounts_payable')
+    : isInflow(voucher.type)
+      ? '131'
+      : '331';
+  if (
+    voucher.lines.some(
+      (l) =>
+        l.fxSettlement !== undefined &&
+        (intl ? l.account !== expectedFxRoot : levelOneAccount(l.account) !== expectedFxRoot),
+    )
+  ) {
     problems.push('FX_SETTLEMENT_ACCOUNT');
   }
   if (money(voucherTotal(voucher.lines)).greaterThan(MAX_TOTAL)) problems.push('TOTAL_TOO_LARGE');
@@ -73,7 +97,7 @@ function lineMemo(line: VoucherLine, description: string): string {
 }
 
 function fxDiffMemo(fx: VoucherFxSettlement): string {
-  const kind = fx.fxDiffAccount === FX_GAIN_ACCOUNT ? 'Lãi chênh lệch tỷ giá' : 'Lỗ chênh lệch tỷ giá';
+  const kind = isFxGainAccount(fx.fxDiffAccount) ? 'Lãi chênh lệch tỷ giá' : 'Lỗ chênh lệch tỷ giá';
   return `${kind} HĐ ${fx.invoiceSeries}/${fx.invoiceNumber} (${fx.currency} ${fx.foreignAmount}, tỷ giá ${fx.settlementRate} vs ${fx.bookRate})`.slice(0, 300);
 }
 
@@ -126,7 +150,7 @@ export function buildVoucherJournalEntries(
       },
     ];
     if (fx.fxDiffAccount && money(fx.fxDiffVnd).greaterThan(0)) {
-      const isGain = fx.fxDiffAccount === FX_GAIN_ACCOUNT;
+      const isGain = isFxGainAccount(fx.fxDiffAccount);
       out.push({
         accountCode: fx.fxDiffAccount,
         debit: isGain ? '0' : fx.fxDiffVnd,

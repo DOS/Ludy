@@ -84,6 +84,12 @@ export interface QuickShareReadiness {
 }
 
 const ISO_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ISO_DATE_PREFIX_RE = /^(\d{4}-\d{2}-\d{2})(?:$|[Tt\s])/;
+const INVISIBLE_CHARS_RE = /[\p{Cf}\u034F\u115F\u1160\u180E\u3164\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}]/gu;
+const RAW_UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+const SCRUBBED_UUID_SENTINEL = '\uFFF9';
+const EM_DASH_RE = /\u2014/g;
+const HORIZONTAL_WHITESPACE_RE = /[\t\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]+/g;
 
 const DIGEST_TASK_STATUS_LABELS: Record<'vi' | 'en', Record<string, string>> = {
   vi: {
@@ -100,29 +106,183 @@ const DIGEST_TASK_STATUS_LABELS: Record<'vi' | 'en', Record<string, string>> = {
   },
 };
 
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function safeProp(obj: unknown, key: string): unknown {
+  if (!isObjectRecord(obj)) return undefined;
+  try {
+    return obj[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function safeArray<T>(items: unknown): T[] {
+  if (!Array.isArray(items)) return [];
+  let len: number;
+  try {
+    len = items.length;
+  } catch {
+    return [];
+  }
+  const out: T[] = [];
+  for (let i = 0; i < len; i += 1) {
+    try {
+      out.push(items[i] as T);
+    } catch {
+      // Skip elements whose getter throws.
+    }
+  }
+  return out;
+}
+
+function safeRecordEntries<T>(items: unknown): T[] {
+  if (!Array.isArray(items)) return [];
+  let len: number;
+  try {
+    len = items.length;
+  } catch {
+    return [];
+  }
+  const out: T[] = [];
+  for (let i = 0; i < len; i += 1) {
+    let entry: unknown;
+    try {
+      entry = items[i];
+    } catch {
+      continue;
+    }
+    if (isObjectRecord(entry)) {
+      out.push(entry as T);
+    }
+  }
+  return out;
+}
+
 function scrubLoneSurrogates(value: string): string {
   const stripped = value.replace(/\p{Cs}/gu, '');
   return typeof stripped.toWellFormed === 'function' ? stripped.toWellFormed() : stripped;
 }
 
-function cleanInline(value: string): string {
+function cleanInline(value: unknown): string {
   if (typeof value !== 'string' || value === '') return '';
   return scrubLoneSurrogates(value)
-    .replace(/\p{Cf}/gu, '')
+    .replace(INVISIBLE_CHARS_RE, '')
     .replace(/[\u0085\u2028\u2029\s]+/gu, ' ')
     .replace(/\p{Cc}/gu, '')
+    .normalize('NFC')
     .replace(/ {2,}/g, ' ')
     .trim();
 }
 
-function cleanMultiline(value: string): string {
+function cleanMultiline(value: unknown): string {
   if (typeof value !== 'string' || value === '') return '';
   const lines = scrubLoneSurrogates(value)
+    .replace(INVISIBLE_CHARS_RE, '')
     .replace(/\r\n?|\u0085|\u2028|\u2029/g, '\n')
-    .replace(/\t/g, ' ')
-    .replace(/(?!\n)[\p{Cc}\p{Cf}]/gu, '')
+    .replace(HORIZONTAL_WHITESPACE_RE, ' ')
+    .replace(/(?!\n)\p{Cc}/gu, '')
+    .normalize('NFC')
     .split('\n')
     .map((line) => line.trim());
+  let start = 0;
+  let end = lines.length;
+  while (start < end && lines[start] === '') start += 1;
+  while (end > start && lines[end - 1] === '') end -= 1;
+  if (start >= end) return '';
+  return lines
+    .slice(start, end)
+    .map((line, index) => (index === 0 || line === '' ? line : `  ${line}`))
+    .join('\n');
+}
+
+function normalizeIdToken(value: unknown): string {
+  if (typeof value !== 'string' || value === '') return '';
+  return scrubLoneSurrogates(value)
+    .replace(INVISIBLE_CHARS_RE, '')
+    .replace(/\p{Cc}/gu, '')
+    .trim()
+    .toLowerCase();
+}
+
+function isEnclosureUuidFiller(ch: string): boolean {
+  return ch === ',' || ch === ';' || ch.trim() === '';
+}
+
+function collapseSentinelEnclosures(text: string): string {
+  const out: string[] = [];
+  const stack: Array<{ open: '(' | '['; outIdx: number; hasSentinel: boolean; hasOther: boolean }> = [];
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i] ?? '';
+    if (ch === '(' || ch === '[') {
+      stack.push({ open: ch, outIdx: out.length, hasSentinel: false, hasOther: false });
+      out.push(ch);
+      continue;
+    }
+    if (ch === ')' || ch === ']') {
+      const expectedOpen = ch === ')' ? '(' : '[';
+      const top = stack[stack.length - 1];
+      if (top !== undefined && top.open === expectedOpen) {
+        stack.pop();
+        if (top.hasSentinel && !top.hasOther) {
+          out.length = top.outIdx;
+          out.push(SCRUBBED_UUID_SENTINEL);
+          const parent = stack[stack.length - 1];
+          if (parent !== undefined) parent.hasSentinel = true;
+        } else {
+          out.push(ch);
+          const parent = stack[stack.length - 1];
+          if (parent !== undefined) parent.hasOther = true;
+        }
+      } else {
+        out.push(ch);
+        if (top !== undefined) top.hasOther = true;
+      }
+      continue;
+    }
+    out.push(ch);
+    const top = stack[stack.length - 1];
+    if (top !== undefined) {
+      if (ch === SCRUBBED_UUID_SENTINEL) top.hasSentinel = true;
+      else if (!isEnclosureUuidFiller(ch)) top.hasOther = true;
+    }
+  }
+  return out.join('');
+}
+
+function scrubUuidTokens(strippedText: string): string {
+  if (strippedText === '') return '';
+  let out = strippedText;
+  for (;;) {
+    const marked = out.replace(RAW_UUID_RE, SCRUBBED_UUID_SENTINEL);
+    if (marked === out) return out;
+    out = collapseSentinelEnclosures(marked)
+      .replace(/([([])[\t ]*\uFFF9[\t ]*/g, '$1')
+      .replace(/[\t ]*\uFFF9[\t ]*([)\]])/g, '$1')
+      .replaceAll(SCRUBBED_UUID_SENTINEL, '');
+  }
+}
+
+function scrubDigestLine(line: string): string {
+  if (line === '') return '';
+  return scrubUuidTokens(line)
+    .replace(EM_DASH_RE, ' - ')
+    .replace(/ {2,}/g, ' ')
+    .trim();
+}
+
+function cleanDigestInline(value: unknown): string {
+  const clean = cleanInline(value);
+  if (clean === '') return '';
+  return scrubDigestLine(clean);
+}
+
+function cleanDigestMultiline(value: unknown): string {
+  const clean = cleanMultiline(value);
+  if (clean === '') return '';
+  const lines = clean.split('\n').map((line) => scrubDigestLine(line));
   let start = 0;
   let end = lines.length;
   while (start < end && lines[start] === '') start += 1;
@@ -154,7 +314,16 @@ function parseStrictIsoDay(raw: string): { year: string; month: string; day: str
   return { year: yearStr, month: monthStr, day: dayStr };
 }
 
-function formatDay(day: string, locale: 'vi' | 'en'): string {
+function extractValidIsoTimestamp(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const clean = cleanInline(raw);
+  if (clean === '') return null;
+  const match = ISO_DATE_PREFIX_RE.exec(clean);
+  if (!match || parseStrictIsoDay(match[1]!) === null) return null;
+  return Number.isFinite(Date.parse(clean)) ? clean : null;
+}
+
+function formatDay(day: unknown, locale: 'vi' | 'en'): string {
   const clean = cleanInline(day);
   if (clean === '') return '';
   const parsed = parseStrictIsoDay(clean);
@@ -164,14 +333,20 @@ function formatDay(day: string, locale: 'vi' | 'en'): string {
     : `${parsed.year}-${parsed.month}-${parsed.day}`;
 }
 
-function formatTimestampDay(iso: string, locale: 'vi' | 'en'): string {
-  if (typeof iso !== 'string' || iso === '' || !Number.isFinite(Date.parse(iso))) return '';
-  const day = vnDateOf(iso);
-  return day !== '' ? formatDay(day, locale) : '';
+function formatTimestampDay(iso: unknown, locale: 'vi' | 'en'): string {
+  const validIso = extractValidIsoTimestamp(iso);
+  if (validIso === null) return '';
+  let day: string;
+  try {
+    day = vnDateOf(validIso);
+  } catch {
+    return '';
+  }
+  return typeof day === 'string' && day !== '' ? formatDay(day, locale) : '';
 }
 
-function formatDigestTaskStatus(status: string, locale: 'vi' | 'en'): string {
-  const cleanStatus = cleanInline(status);
+function formatDigestTaskStatus(status: unknown, locale: 'vi' | 'en'): string {
+  const cleanStatus = cleanDigestInline(status);
   if (cleanStatus === '') return '';
   const labels = locale === 'en' ? DIGEST_TASK_STATUS_LABELS.en : DIGEST_TASK_STATUS_LABELS.vi;
   if (Object.hasOwn(labels, cleanStatus)) {
@@ -182,39 +357,42 @@ function formatDigestTaskStatus(status: string, locale: 'vi' | 'en'): string {
 
 function resolveMemberName(
   members: readonly OpenActionMemberLike[],
-  userId: string,
-  fallback: string,
+  userId: unknown,
+  fallback: unknown,
 ): string {
-  const needle = typeof userId === 'string' ? userId.trim().toLowerCase() : '';
+  const needle = normalizeIdToken(userId);
   if (needle !== '' && Array.isArray(members)) {
-    for (const member of members) {
-      if (!member || typeof member.userId !== 'string') continue;
-      if (member.userId.trim().toLowerCase() !== needle) continue;
-      const displayName = typeof member.displayName === 'string' ? cleanInline(member.displayName) : '';
+    for (const member of safeRecordEntries<OpenActionMemberLike>(members)) {
+      const memberUserId = normalizeIdToken(safeProp(member, 'userId'));
+      if (memberUserId === '' || memberUserId !== needle) continue;
+      const displayName = cleanDigestInline(safeProp(member, 'displayName'));
       if (displayName !== '') return displayName;
-      const email = typeof member.email === 'string' ? cleanInline(member.email) : '';
+      const email = cleanDigestInline(safeProp(member, 'email'));
       if (email !== '') return email;
       break;
     }
   }
-  return cleanInline(fallback);
+  return cleanDigestInline(fallback);
 }
 
 function resolveDigestOwner(
   item: SeriesOpenItem,
   members: readonly OpenActionMemberLike[],
 ): string {
-  const whoUserId = typeof item.whoUserId === 'string' ? item.whoUserId.trim() : '';
+  if (!isObjectRecord(item)) return '';
+  const whoUserId = normalizeIdToken(safeProp(item, 'whoUserId'));
+  const who = safeProp(item, 'who');
+  const assigneeSeat = safeProp(item, 'assigneeSeat');
   if (whoUserId !== '') {
-    return resolveMemberName(members, whoUserId, item.who) || cleanInline(item.assigneeSeat ?? '');
+    return resolveMemberName(members, whoUserId, who) || cleanDigestInline(assigneeSeat);
   }
-  return cleanInline(item.assigneeSeat ?? '') || cleanInline(item.who);
+  return cleanDigestInline(assigneeSeat) || cleanDigestInline(who);
 }
 
 function matchesSearchHaystack(haystack: string, trimmedQuery: string, terms: readonly string[]): boolean {
   if (trimmedQuery === '') return true;
   if (terms.length === 0) {
-    return foldWord(haystack).includes(foldWord(trimmedQuery));
+    return foldWord(cleanInline(haystack)).includes(foldWord(trimmedQuery));
   }
   const words = foldSegmentWords(haystack);
   if (words.length === 0) return false;
@@ -222,6 +400,69 @@ function matchesSearchHaystack(haystack: string, trimmedQuery: string, terms: re
     if (!words.some((word) => word.startsWith(term))) return false;
   }
   return true;
+}
+
+function parseFactNumber(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  const floored = Math.floor(value);
+  return floored >= 1 ? floored : null;
+}
+
+function safeBriefLines(facts: BriefFacts): readonly BriefLine[] {
+  try {
+    return briefLines(facts);
+  } catch {
+    try {
+      const previous = safeProp(facts, 'previous');
+      const customer = safeProp(facts, 'customer');
+      const supplier = safeProp(facts, 'supplier');
+      const receivable = safeProp(facts, 'receivable');
+      const sign = safeProp(facts, 'sign');
+      const normalized: BriefFacts = {
+        previous: isObjectRecord(previous) ? (previous as BriefFacts['previous']) : null,
+        decisions: safeArray<unknown>(safeProp(facts, 'decisions')).filter(
+          (d): d is string => typeof d === 'string',
+        ),
+        items: safeRecordEntries<SeriesOpenItem>(safeProp(facts, 'items')),
+        customer: isObjectRecord(customer) ? (customer as BriefFacts['customer']) : null,
+        deals: safeRecordEntries<BriefFacts['deals'][number]>(safeProp(facts, 'deals')),
+        supplier: isObjectRecord(supplier) ? (supplier as BriefFacts['supplier']) : null,
+        receivable: isObjectRecord(receivable) ? (receivable as BriefFacts['receivable']) : null,
+        sign: isObjectRecord(sign) ? (sign as BriefFacts['sign']) : null,
+        empty: Boolean(safeProp(facts, 'empty')),
+      };
+      return briefLines(normalized);
+    } catch {
+      return [];
+    }
+  }
+}
+
+function collectValidExcludedIndices(excludedIndices: unknown, limit: number): Set<number> {
+  const excluded = new Set<number>();
+  if (limit <= 0 || excludedIndices === null || excludedIndices === undefined) {
+    return excluded;
+  }
+  let iteratorFn: unknown;
+  try {
+    iteratorFn = (excludedIndices as { [Symbol.iterator]?: unknown })[Symbol.iterator];
+  } catch {
+    return excluded;
+  }
+  if (typeof iteratorFn !== 'function') {
+    return excluded;
+  }
+  try {
+    for (const index of excludedIndices as Iterable<unknown>) {
+      if (typeof index === 'number' && Number.isInteger(index) && index >= 0 && index < limit) {
+        excluded.add(index);
+        if (excluded.size >= limit) break;
+      }
+    }
+  } catch {
+    // Ignore malformed or throwing iterables and keep already-collected valid indices.
+  }
+  return excluded;
 }
 
 /** Sanitizes a brief scope token so `brief-fact-${scope}-${n}` is always a valid unique DOM id. */
@@ -252,12 +493,15 @@ export function isBriefSectionVisible(section: BriefSectionKind, filter: BriefFi
   if (filter === 'all') return true;
   if (filter === 'decisions') return section === 'decisions';
   if (filter === 'items') return section === 'items';
-  return (
-    section === 'deals' ||
-    section === 'supplier' ||
-    section === 'receivable' ||
-    section === 'sign'
-  );
+  if (filter === 'commercial') {
+    return (
+      section === 'deals' ||
+      section === 'supplier' ||
+      section === 'receivable' ||
+      section === 'sign'
+    );
+  }
+  return false;
 }
 
 /** Computes deterministic section and triage-bucket counts for `BriefBody`. */
@@ -265,7 +509,21 @@ export function countBriefSections(
   facts: BriefFacts,
   precomputedLines?: readonly BriefLine[],
 ): BriefSectionCounts {
-  const lines = precomputedLines ?? briefLines(facts);
+  if (!isObjectRecord(facts)) {
+    return {
+      all: 0,
+      decisions: 0,
+      items: 0,
+      commercial: 0,
+      sectionCount: 0,
+      triageGroupCount: 0,
+    };
+  }
+  const lines = Array.isArray(precomputedLines)
+    ? safeRecordEntries<BriefLine>(precomputedLines)
+    : precomputedLines == null
+      ? safeBriefLines(facts)
+      : [];
   let decisions = 0;
   let items = 0;
   let deals = 0;
@@ -274,7 +532,8 @@ export function countBriefSections(
   let sign = 0;
 
   for (const line of lines) {
-    switch (line.kind) {
+    if (!isObjectRecord(line)) continue;
+    switch (safeProp(line, 'kind')) {
       case 'decision':
         decisions += 1;
         break;
@@ -299,9 +558,9 @@ export function countBriefSections(
     }
   }
 
-  const hasSupplier = facts.supplier !== null && supplier > 0;
-  const hasReceivable = facts.receivable !== null && receivable > 0;
-  const hasSign = facts.sign !== null && sign > 0;
+  const hasSupplier = isObjectRecord(safeProp(facts, 'supplier')) && supplier > 0;
+  const hasReceivable = isObjectRecord(safeProp(facts, 'receivable')) && receivable > 0;
+  const hasSign = isObjectRecord(safeProp(facts, 'sign')) && sign > 0;
   const commercial = deals + (hasSupplier ? supplier : 0) + (hasReceivable ? receivable : 0) + (hasSign ? sign : 0);
 
   const sectionCount =
@@ -327,17 +586,20 @@ export function countBriefSections(
 
 /** Computes deterministic weekly digest summary counts (meetings, decisions, open items). */
 export function countDigestSummary(facts: DigestFacts): DigestSummaryCounts {
+  if (!isObjectRecord(facts)) {
+    return { meetings: 0, decisions: 0, open: 0, total: 0 };
+  }
   let decisions = 0;
   let open = 0;
   let meetings = 0;
   let seen = 0;
 
-  const rawMeetings = Array.isArray(facts?.meetings) ? facts.meetings : [];
+  const rawMeetings = safeArray<unknown>(safeProp(facts, 'meetings'));
   for (const meeting of rawMeetings) {
-    if (!meeting) continue;
+    if (!isObjectRecord(meeting)) continue;
     let meetingFacts = 0;
-    const rawDecisions = Array.isArray(meeting.decisions) ? meeting.decisions : [];
-    const rawItems = Array.isArray(meeting.items) ? meeting.items : [];
+    const rawDecisions = safeArray<unknown>(safeProp(meeting, 'decisions'));
+    const rawItems = safeArray<unknown>(safeProp(meeting, 'items'));
     for (let i = 0; i < rawDecisions.length; i += 1) {
       if (seen >= DIGEST_LINES_MAX) break;
       seen += 1;
@@ -371,24 +633,32 @@ export function filterDigestMeetings(
   facts: DigestFacts,
   options: FilterDigestOptions,
 ): FilteredDigestResult {
-  const members = Array.isArray(options.members) ? options.members : [];
-  const trimmedQuery = typeof options.query === 'string' ? options.query.trim() : '';
+  if (!isObjectRecord(facts)) {
+    return { meetings: [], visibleFacts: 0, totalFacts: 0 };
+  }
+  const safeOptions = isObjectRecord(options) ? options : null;
+  const rawMembers = safeProp(safeOptions, 'members');
+  const members = Array.isArray(rawMembers) ? (rawMembers as readonly OpenActionMemberLike[]) : [];
+  const trimmedQuery = cleanInline(safeProp(safeOptions, 'query'));
   const terms = trimmedQuery !== '' ? parseSearchTerms(trimmedQuery) : [];
-  const wantDecisions = options.kind === 'all' || options.kind === 'decision';
-  const wantOpen = options.kind === 'all' || options.kind === 'open';
+  const rawKind = safeProp(safeOptions, 'kind');
+  const kind = rawKind === undefined ? 'all' : rawKind;
+  const wantDecisions = kind === 'all' || kind === 'decision';
+  const wantOpen = kind === 'all' || kind === 'open';
 
   const filteredMeetings: FilteredDigestMeeting[] = [];
   let n = 0;
   let visibleFacts = 0;
 
-  const rawMeetings = Array.isArray(facts?.meetings) ? facts.meetings : [];
-  for (const meeting of rawMeetings) {
-    if (!meeting) continue;
+  const rawMeetings = safeArray<unknown>(safeProp(facts, 'meetings'));
+  for (const rawMeeting of rawMeetings) {
+    if (!isObjectRecord(rawMeeting)) continue;
+    const meeting = rawMeeting as unknown as DigestMeeting;
     const keptDecisions: NumberedDigestDecision[] = [];
     const keptItems: NumberedDigestItem[] = [];
-    const rawDecisions = Array.isArray(meeting.decisions) ? meeting.decisions : [];
-    const rawItems = Array.isArray(meeting.items) ? meeting.items : [];
-    const meetingTitle = typeof meeting.title === 'string' ? meeting.title : '';
+    const rawDecisions = safeArray<unknown>(safeProp(meeting, 'decisions'));
+    const rawItems = safeArray<unknown>(safeProp(meeting, 'items'));
+    const meetingTitle = cleanInline(safeProp(meeting, 'title'));
 
     for (const decision of rawDecisions) {
       if (n >= DIGEST_LINES_MAX) break;
@@ -397,23 +667,24 @@ export function filterDigestMeetings(
       const decisionText = typeof decision === 'string' ? decision : '';
       if (
         trimmedQuery === '' ||
-        matchesSearchHaystack(`${meetingTitle} ${decisionText}`, trimmedQuery, terms)
+        matchesSearchHaystack(`${meetingTitle} ${cleanInline(decisionText)}`, trimmedQuery, terms)
       ) {
         keptDecisions.push({ n, text: decisionText });
         visibleFacts += 1;
       }
     }
 
-    for (const item of rawItems) {
+    for (const rawItem of rawItems) {
       if (n >= DIGEST_LINES_MAX) break;
       n += 1;
-      if (!wantOpen || !item) continue;
+      if (!wantOpen || !isObjectRecord(rawItem)) continue;
+      const item = rawItem as unknown as SeriesOpenItem;
       if (trimmedQuery === '') {
         keptItems.push({ n, item });
         visibleFacts += 1;
       } else {
         const owner = resolveDigestOwner(item, members);
-        const itemTitle = typeof item.title === 'string' ? item.title : '';
+        const itemTitle = cleanInline(safeProp(item, 'title'));
         const haystack = owner !== '' ? `${meetingTitle} ${itemTitle} ${owner}` : `${meetingTitle} ${itemTitle}`;
         if (matchesSearchHaystack(haystack, trimmedQuery, terms)) {
           keptItems.push({ n, item });
@@ -446,42 +717,56 @@ export interface FormatFilteredDigestOptions {
 }
 
 function formatFilteredOpenItem(
-  n: number,
+  n: unknown,
   item: SeriesOpenItem,
   locale: 'vi' | 'en',
   members: readonly OpenActionMemberLike[],
 ): string | null {
+  if (!isObjectRecord(item)) return null;
   const openLabel = locale === 'en' ? 'Open' : 'Còn dở';
   const unassignedLabel = locale === 'en' ? 'Unassigned' : 'Chưa giao';
   const duePrefix = locale === 'en' ? 'Due' : 'Hạn';
-  const title = cleanMultiline(item.title);
+  const title = cleanDigestMultiline(safeProp(item, 'title'));
   if (title === '') return null;
   const meta: string[] = [];
   const owner = resolveDigestOwner(item, members);
   if (owner !== '') meta.push(owner);
-  if (item.assigned) {
-    if (typeof item.taskStatus === 'string') {
-      const statusLabel = formatDigestTaskStatus(item.taskStatus, locale);
+  if (safeProp(item, 'assigned')) {
+    const taskStatus = safeProp(item, 'taskStatus');
+    if (typeof taskStatus === 'string') {
+      const statusLabel = formatDigestTaskStatus(taskStatus, locale);
       if (statusLabel !== '') meta.push(statusLabel);
     }
   } else {
     meta.push(unassignedLabel);
   }
-  const rawDue =
-    item.due != null
-      ? typeof item.due === 'string' && Number.isFinite(Date.parse(item.due))
-        ? briefItemDue(item)
-        : null
-      : item.whenDate;
+  const due = safeProp(item, 'due');
+  const whenDate = safeProp(item, 'whenDate');
+  let rawDue: string | null = null;
+  if (due != null) {
+    const validDue = extractValidIsoTimestamp(due);
+    if (validDue !== null) {
+      try {
+        rawDue = briefItemDue({
+          due: validDue,
+          whenDate: typeof whenDate === 'string' ? whenDate : null,
+        });
+      } catch {
+        rawDue = null;
+      }
+    }
+  } else if (typeof whenDate === 'string') {
+    rawDue = whenDate;
+  }
   if (typeof rawDue === 'string') {
     const formattedDue = formatDay(rawDue, locale);
     if (formattedDue !== '') {
       meta.push(`${duePrefix}: ${formattedDue}`);
     }
   }
-  return meta.length > 0
-    ? `- [${n}] ${openLabel}: ${title} (${meta.join(' | ')})`
-    : `- [${n}] ${openLabel}: ${title}`;
+  const factNo = parseFactNumber(n);
+  const prefix = factNo !== null ? `- [${factNo}] ${openLabel}:` : `- ${openLabel}:`;
+  return meta.length > 0 ? `${prefix} ${title} (${meta.join(' | ')})` : `${prefix} ${title}`;
 }
 
 /**
@@ -493,9 +778,12 @@ export function formatFilteredDigestPlainText(
   filteredMeetings: readonly FilteredDigestMeeting[],
   options: FormatFilteredDigestOptions = {},
 ): string {
-  if (!Array.isArray(filteredMeetings) || filteredMeetings.length === 0) return '';
-  const locale = options.locale === 'en' ? 'en' : 'vi';
-  const members = Array.isArray(options.members) ? options.members : [];
+  const safeEntries = safeArray<unknown>(filteredMeetings);
+  if (safeEntries.length === 0) return '';
+  const safeOptions = isObjectRecord(options) ? options : null;
+  const locale = safeProp(safeOptions, 'locale') === 'en' ? 'en' : 'vi';
+  const rawMembers = safeProp(safeOptions, 'members');
+  const members = Array.isArray(rawMembers) ? (rawMembers as readonly OpenActionMemberLike[]) : [];
   const safeDays =
     typeof days === 'number' && Number.isFinite(days) && Math.floor(days) > 0
       ? Math.floor(days)
@@ -510,26 +798,36 @@ export function formatFilteredDigestPlainText(
   const sections: string[] = [header];
   let meetingNum = 0;
 
-  for (const entry of filteredMeetings) {
-    if (!entry || !entry.meeting) continue;
+  for (const entry of safeEntries) {
+    if (!isObjectRecord(entry)) continue;
+    const meeting = safeProp(entry, 'meeting');
+    if (!isObjectRecord(meeting)) continue;
     const factLines: string[] = [];
-    const decisions = Array.isArray(entry.decisions) ? entry.decisions : [];
-    const items = Array.isArray(entry.items) ? entry.items : [];
+    const decisions = safeArray<unknown>(safeProp(entry, 'decisions'));
+    const items = safeArray<unknown>(safeProp(entry, 'items'));
     for (const decision of decisions) {
-      if (!decision) continue;
-      const text = cleanMultiline(decision.text);
+      if (!isObjectRecord(decision)) continue;
+      const text = cleanDigestMultiline(safeProp(decision, 'text'));
       if (text === '') continue;
-      factLines.push(`- [${decision.n}] ${decisionLabel}: ${text}`);
+      const factNo = parseFactNumber(safeProp(decision, 'n'));
+      factLines.push(factNo !== null ? `- [${factNo}] ${decisionLabel}: ${text}` : `- ${decisionLabel}: ${text}`);
     }
     for (const entryItem of items) {
-      if (!entryItem || !entryItem.item) continue;
-      const formatted = formatFilteredOpenItem(entryItem.n, entryItem.item, locale, members);
+      if (!isObjectRecord(entryItem)) continue;
+      const item = safeProp(entryItem, 'item');
+      if (!isObjectRecord(item)) continue;
+      const formatted = formatFilteredOpenItem(
+        safeProp(entryItem, 'n'),
+        item as unknown as SeriesOpenItem,
+        locale,
+        members,
+      );
       if (formatted !== null) factLines.push(formatted);
     }
     if (factLines.length > 0) {
       meetingNum += 1;
-      const day = formatTimestampDay(entry.meeting.startedAt, locale);
-      const title = cleanInline(entry.meeting.title) || fallbackTitle;
+      const day = formatTimestampDay(safeProp(meeting, 'startedAt'), locale);
+      const title = cleanDigestInline(safeProp(meeting, 'title')) || fallbackTitle;
       const meetingHeader = day !== '' ? `${meetingNum}. ${title} (${day})` : `${meetingNum}. ${title}`;
       sections.push([meetingHeader, ...factLines].join('\n'));
     }
@@ -547,12 +845,57 @@ export function selectNextMeetingAgendaItems(
   items: readonly string[],
   excludedIndices: ReadonlySet<number>,
 ): string[] {
-  if (excludedIndices.size === 0) return [...items];
-  const out: string[] = [];
-  for (let i = 0; i < items.length; i += 1) {
-    if (!excludedIndices.has(i)) out.push(items[i]!);
+  const safeItems = safeArray<unknown>(items);
+  if (safeItems.length === 0) return [];
+
+  let hasIterator = false;
+  if (excludedIndices !== null && excludedIndices !== undefined) {
+    try {
+      hasIterator = typeof (excludedIndices as { [Symbol.iterator]?: unknown })[Symbol.iterator] === 'function';
+    } catch {
+      hasIterator = false;
+    }
   }
-  return out;
+
+  if (hasIterator) {
+    const excluded = collectValidExcludedIndices(excludedIndices, safeItems.length);
+    if (excluded.size === 0) {
+      return safeItems.filter((item): item is string => typeof item === 'string');
+    }
+    const out: string[] = [];
+    for (let i = 0; i < safeItems.length; i += 1) {
+      if (!excluded.has(i) && typeof safeItems[i] === 'string') {
+        out.push(safeItems[i] as string);
+      }
+    }
+    return out;
+  }
+
+  let hasFn: unknown;
+  if (excludedIndices !== null && excludedIndices !== undefined) {
+    try {
+      hasFn = (excludedIndices as { has?: unknown }).has;
+    } catch {
+      hasFn = undefined;
+    }
+  }
+  if (typeof hasFn === 'function') {
+    const out: string[] = [];
+    for (let i = 0; i < safeItems.length; i += 1) {
+      let isExcluded = false;
+      try {
+        isExcluded = Boolean((hasFn as (this: unknown, value: number) => unknown).call(excludedIndices, i));
+      } catch {
+        isExcluded = false;
+      }
+      if (!isExcluded && typeof safeItems[i] === 'string') {
+        out.push(safeItems[i] as string);
+      }
+    }
+    return out;
+  }
+
+  return safeItems.filter((item): item is string => typeof item === 'string');
 }
 
 /** Computes live `selected / total` counts and whether all items are currently selected. */
@@ -562,14 +905,7 @@ export function countSelectedAgendaItems(
 ): { selected: number; total: number; allSelected: boolean } {
   const safeTotal =
     typeof total === 'number' && Number.isFinite(total) && total > 0 ? Math.floor(total) : 0;
-  let excludedValid = 0;
-  if (safeTotal > 0 && excludedIndices && typeof excludedIndices[Symbol.iterator] === 'function') {
-    for (const index of excludedIndices) {
-      if (typeof index === 'number' && Number.isInteger(index) && index >= 0 && index < safeTotal) {
-        excludedValid += 1;
-      }
-    }
-  }
+  const excludedValid = collectValidExcludedIndices(excludedIndices, safeTotal).size;
   const selected = Math.max(0, safeTotal - excludedValid);
   return {
     selected,
@@ -582,13 +918,25 @@ export function countSelectedAgendaItems(
 export function getQuickShareReadiness(
   results: Pick<MeetingResults, 'published' | 'draft' | 'items'>,
 ): QuickShareReadiness {
-  const publishedItems = results.items.filter((i) => i.stage === 'published');
-  const hasPublishedAny = results.published !== null || publishedItems.length > 0;
+  if (!isObjectRecord(results)) {
+    return { stage: 'draft', decisionCount: 0, itemCount: 0, hasSummary: false };
+  }
+  const rawItems = safeRecordEntries<{ stage?: unknown }>(safeProp(results, 'items'));
+  const publishedRaw = safeProp(results, 'published');
+  const draftRaw = safeProp(results, 'draft');
+  const published = isObjectRecord(publishedRaw) ? publishedRaw : null;
+  const draft = isObjectRecord(draftRaw) ? draftRaw : null;
+  const publishedItemsCount = rawItems.filter((item) => safeProp(item, 'stage') === 'published').length;
+  const hasPublishedAny = published !== null || publishedItemsCount > 0;
   const stage: 'published' | 'draft' = hasPublishedAny ? 'published' : 'draft';
-  const activeResult = stage === 'published' ? results.published : results.draft;
-  const decisionCount = (activeResult?.decisions ?? []).filter((d) => d.trim() !== '').length;
-  const itemCount = results.items.filter((i) => i.stage === stage).length;
-  const hasSummary = Boolean(activeResult?.summary && activeResult.summary.trim() !== '');
+  const activeResult = stage === 'published' ? published : draft;
+  const rawDecisions = safeArray<unknown>(safeProp(activeResult, 'decisions'));
+  const decisionCount = rawDecisions.filter((d) => cleanInline(d) !== '').length;
+  const itemCount =
+    stage === 'published'
+      ? publishedItemsCount
+      : rawItems.filter((item) => safeProp(item, 'stage') === 'draft').length;
+  const hasSummary = cleanInline(safeProp(activeResult, 'summary')) !== '';
   return {
     stage,
     decisionCount,
@@ -606,7 +954,14 @@ export function execCopyFallback(
   text: string,
   textarea?: HTMLTextAreaElement | null,
 ): boolean {
-  if (typeof text !== 'string' || text === '' || typeof document === 'undefined' || typeof document.execCommand !== 'function') {
+  if (typeof text !== 'string' || text === '' || typeof document === 'undefined' || document === null) {
+    return false;
+  }
+  let execCommand: Document['execCommand'];
+  try {
+    if (typeof document.execCommand !== 'function') return false;
+    execCommand = document.execCommand;
+  } catch {
     return false;
   }
   if (textarea) {
@@ -614,60 +969,66 @@ export function execCopyFallback(
       textarea.focus?.();
       textarea.select?.();
       textarea.setSelectionRange?.(0, text.length);
-      return document.execCommand('copy') === true;
+      return execCommand.call(document, 'copy') === true;
     } catch {
       return false;
     }
   }
-  if (typeof document.createElement !== 'function' || !document.body || typeof document.body.appendChild !== 'function') {
-    return false;
-  }
-  const previouslyFocused = document.activeElement as
-    | (Element & { focus?: () => void; isConnected?: boolean })
-    | null
-    | undefined;
-  const temp = document.createElement('textarea');
-  temp.value = text;
-  temp.readOnly = true;
-  temp.setAttribute?.('aria-hidden', 'true');
-  temp.tabIndex = -1;
-  if (temp.style) {
-    temp.style.position = 'fixed';
-    temp.style.opacity = '0';
-    temp.style.pointerEvents = 'none';
-  }
+
+  let body: HTMLElement | null = null;
+  let previouslyFocused: (Element & { focus?: () => void; isConnected?: boolean }) | null | undefined;
+  let temp: HTMLTextAreaElement | null = null;
   let appended = false;
+
   try {
-    document.body.appendChild(temp);
+    if (typeof document.createElement !== 'function') return false;
+    body = document.body;
+    if (!body || typeof body.appendChild !== 'function') return false;
+    previouslyFocused = document.activeElement as
+      | (Element & { focus?: () => void; isConnected?: boolean })
+      | null
+      | undefined;
+    temp = document.createElement('textarea');
+    if (!temp) return false;
+    temp.value = text;
+    temp.readOnly = true;
+    temp.setAttribute?.('aria-hidden', 'true');
+    temp.tabIndex = -1;
+    if (temp.style) {
+      temp.style.position = 'fixed';
+      temp.style.opacity = '0';
+      temp.style.pointerEvents = 'none';
+    }
+    body.appendChild(temp);
     appended = true;
     temp.focus?.();
     temp.select?.();
     temp.setSelectionRange?.(0, text.length);
-    return document.execCommand('copy') === true;
+    return execCommand.call(document, 'copy') === true;
   } catch {
     return false;
   } finally {
-    if (appended) {
+    if (appended && temp) {
       try {
         if (typeof temp.remove === 'function') {
           temp.remove();
         } else if (temp.parentNode && typeof temp.parentNode.removeChild === 'function') {
           temp.parentNode.removeChild(temp);
-        } else if (typeof document.body.removeChild === 'function') {
-          document.body.removeChild(temp);
+        } else if (body && typeof body.removeChild === 'function') {
+          body.removeChild(temp);
         }
       } catch {
         // Ignore cleanup errors if the temporary node was already detached.
       }
-    }
-    if (
-      previouslyFocused &&
-      previouslyFocused !== temp &&
-      previouslyFocused.isConnected !== false &&
-      typeof previouslyFocused.focus === 'function'
-    ) {
       try {
-        previouslyFocused.focus();
+        if (
+          previouslyFocused &&
+          previouslyFocused !== temp &&
+          previouslyFocused.isConnected !== false &&
+          typeof previouslyFocused.focus === 'function'
+        ) {
+          previouslyFocused.focus();
+        }
       } catch {
         // Ignore focus restoration errors on non-focusable or detached elements.
       }
