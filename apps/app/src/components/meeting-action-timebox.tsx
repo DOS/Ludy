@@ -4,7 +4,10 @@
 // conflict-free working slots (works with AI off), warns on manual overlaps/VN holidays, and writes only on confirm.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import {
+  TODO_DURATION_MAX,
+  TODO_DURATION_MIN,
   addTodoLocalDays,
+  isRealCalendarDate,
   zonedDate,
   zonedInstant,
   type NoteMeetingHandoffActionItemTodo,
@@ -18,7 +21,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { DateInput, datesBlockSave } from './date-input.tsx';
 import { TimeInput } from './time-input.tsx';
-import { ErrorText } from './ui.tsx';
+import { ErrorText, retryFocus, retryLoad } from './ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { isModuleOff } from '../lib/errors.ts';
 import {
@@ -37,11 +40,13 @@ import { buildMyWorkCalendarHref } from '../lib/my-work-prefs.ts';
 import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
-const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const HM_TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+const DEFAULT_DUE_TIME = '09:00';
+const DEFAULT_DURATION_MINUTES = 30;
 const LOOKAHEAD_DAYS = 7;
 // Stay strictly below CALENDAR_RANGE_MAX_DAYS (120) so orpc.calendar.get never rejects the window.
 const MAX_PREFERRED_AHEAD_DAYS = 60;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 export interface MeetingActionTimeboxProps {
   meetingId: string;
@@ -53,24 +58,104 @@ export interface MeetingActionTimeboxProps {
   onTodoUpdated?: ((next: NoteMeetingHandoffActionItemTodo) => void) | undefined;
 }
 
-function buildRangeBounds(days: readonly string[], timeZone: string): { from: string; to: string } {
-  const first = days[0] ?? zonedDate(timeZone, Date.now());
-  const last = days[days.length - 1] ?? first;
-  return {
-    from: new Date(zonedInstant(timeZone, first, 0)).toISOString(),
-    to: new Date(zonedInstant(timeZone, addTodoLocalDays(last, 1), 0)).toISOString(),
-  };
+function isValidIsoDay(value: string | null | undefined): value is string {
+  return typeof value === 'string' && isRealCalendarDate(value);
 }
 
+function isValidDueTime(value: string | null | undefined): value is string {
+  return typeof value === 'string' && HM_TIME_RE.test(value);
+}
+
+/** One line of display text: no control, bidi, zero-width or lone surrogate characters, in NFC. */
+export function sanitizeInlineText(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ')
+    .replace(/[\p{Cf}\p{Cs}]/gu, '')
+    .normalize('NFC')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** A whole number of minutes the kernel accepts (`zTodoDurationMinutes`); anything not a positive number reads as 30. */
+export function normalizeDurationMinutes(value: number | null | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return DEFAULT_DURATION_MINUTES;
+  return Math.max(TODO_DURATION_MIN, Math.min(TODO_DURATION_MAX, Math.round(value)));
+}
+
+/** The instants that cover `days`. Days that are not on the calendar are skipped, so a bad date never throws. */
+export function buildRangeBounds(days: readonly string[], timeZone: string): { from: string; to: string } {
+  const realDays = days.filter(isValidIsoDay);
+  const first = realDays[0] ?? zonedDate(timeZone, Date.now());
+  const last = realDays[realDays.length - 1] ?? first;
+  const from = zonedInstant(timeZone, first, 0);
+  const to = zonedInstant(timeZone, addTodoLocalDays(last, 1), 0);
+  const safeFrom = Number.isFinite(from) ? from : Date.now();
+  const safeTo = Number.isFinite(to) && to > safeFrom ? to : safeFrom + DAY_MS;
+  return { from: new Date(safeFrom).toISOString(), to: new Date(safeTo).toISOString() };
+}
+
+/** `08/06 09:30 (60m)`; empty when the date or the time is not a real one. */
 export function formatScheduledTimeboxLabel(
   dueOn: string,
   dueTime: string,
   durationMinutes: number | null | undefined,
   locale: 'vi' | 'en',
 ): string {
+  if (!isValidIsoDay(dueOn) || !isValidDueTime(dueTime)) return '';
   const dayShort = formatDayBucketShort(dueOn, locale);
-  const mins = durationMinutes ?? 30;
+  const mins = normalizeDurationMinutes(durationMinutes);
   return locale === 'en' ? `${dayShort} ${dueTime} (${mins}m)` : `${dayShort} ${dueTime} (${mins}p)`;
+}
+
+const SCHEDULE_ERROR_COPY = {
+  vi: { warning: 'Chưa đọc được hết lịch của bạn, nên khung giờ có thể bị trùng.', retry: 'Thử lại' },
+  en: { warning: 'Part of your schedule could not be read, so a slot may overlap something.', retry: 'Try again' },
+} as const;
+
+// A schedule source that failed to load. The retry takes the focus back when it fails again, as `LoadError` does.
+function ScheduleLoadError({
+  errors,
+  refetch,
+  isFetching,
+  locale,
+}: {
+  errors: readonly unknown[];
+  refetch: () => unknown;
+  isFetching: boolean;
+  locale: 'vi' | 'en';
+}) {
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (retryFocus.pending && !isFetching) {
+      retryFocus.pending = false;
+      button.current?.focus();
+    }
+  }, [isFetching]);
+  const copy = SCHEDULE_ERROR_COPY[locale];
+  const messages = [...new Set(errors.map((error) => errorMessage(error)))];
+  return (
+    <div data-testid="timebox-schedule-error">
+      <ErrorText>
+        <p>{copy.warning}</p>
+        {messages.map((message) => (
+          <p key={message}>{message}</p>
+        ))}
+        <Button
+          ref={button}
+          type="button"
+          size="sm"
+          variant="outline"
+          loading={isFetching}
+          className="mt-2 justify-self-start max-md:min-h-11"
+          data-testid="timebox-schedule-retry"
+          onClick={() => void retryLoad(refetch)}
+        >
+          {copy.retry}
+        </Button>
+      </ErrorText>
+    </div>
+  );
 }
 
 interface ScopedTodoOverride {
@@ -85,6 +170,7 @@ interface ActiveActionToken {
 }
 
 interface ScheduleMutationVars {
+  readonly slug: string;
   readonly scope: string;
   readonly epoch: number;
   readonly meetingId: string;
@@ -98,6 +184,7 @@ interface ScheduleMutationVars {
 }
 
 interface ClearMutationVars {
+  readonly slug: string;
   readonly scope: string;
   readonly epoch: number;
   readonly todo: NoteMeetingHandoffActionItemTodo;
@@ -115,7 +202,8 @@ export function MeetingActionTimebox({
   const t = useTranslations('meetings.results.timebox');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const timeZone = useMemo(() => browserTimeZone(), []);
-  const scope = `${meetingId}:${actionItemId}`;
+  const orgSlug = slug ?? '';
+  const scope = `${orgSlug}:${meetingId}:${actionItemId}`;
 
   const [openScope, setOpenScope] = useState<string | null>(null);
   const [localOverride, setLocalOverride] = useState<ScopedTodoOverride | null>(null);
@@ -125,6 +213,8 @@ export function MeetingActionTimebox({
   const mountedRef = useRef(false);
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
+  const slugRef = useRef(orgSlug);
+  slugRef.current = orgSlug;
   const prevScopeRef = useRef(scope);
   const prevRedactedEpochRef = useRef(redactedEpoch);
   const actionEpochRef = useRef(0);
@@ -167,18 +257,20 @@ export function MeetingActionTimebox({
   const today = zonedDate(timeZone, Date.now());
   const maxPreferredDay = addTodoLocalDays(today, MAX_PREFERRED_AHEAD_DAYS);
   const boundedPreferredDay =
-    preferredDueOn && ISO_DAY_RE.test(preferredDueOn) && preferredDueOn >= today && preferredDueOn <= maxPreferredDay
+    isValidIsoDay(preferredDueOn) && preferredDueOn >= today && preferredDueOn <= maxPreferredDay
       ? preferredDueOn
       : null;
 
   const defaultDay =
-    effectiveTodo?.dueOn && ISO_DAY_RE.test(effectiveTodo.dueOn)
-      ? effectiveTodo.dueOn
-      : boundedPreferredDay ?? today;
+    isValidIsoDay(effectiveTodo?.dueOn) ? effectiveTodo.dueOn : boundedPreferredDay ?? today;
 
   const [dueOn, setDueOn] = useState(defaultDay);
-  const [dueTime, setDueTime] = useState(effectiveTodo?.dueTime ?? '09:00');
-  const [durationMinutes, setDurationMinutes] = useState<number>(effectiveTodo?.durationMinutes ?? 30);
+  const [dueTime, setDueTime] = useState(
+    isValidDueTime(effectiveTodo?.dueTime) ? effectiveTodo.dueTime : DEFAULT_DUE_TIME,
+  );
+  const [durationMinutes, setDurationMinutes] = useState<number>(() =>
+    normalizeDurationMinutes(effectiveTodo?.durationMinutes),
+  );
   const [hasEditedForm, setHasEditedForm] = useState(false);
   const hasEditedFormRef = useRef(false);
   hasEditedFormRef.current = hasEditedForm;
@@ -187,7 +279,7 @@ export function MeetingActionTimebox({
     const days: string[] = [];
     const seen = new Set<string>();
     const add = (d: string) => {
-      if (ISO_DAY_RE.test(d) && !seen.has(d)) {
+      if (isValidIsoDay(d) && !seen.has(d)) {
         seen.add(d);
         days.push(d);
       }
@@ -198,14 +290,14 @@ export function MeetingActionTimebox({
     if (boundedPreferredDay) {
       add(boundedPreferredDay);
     }
-    if (ISO_DAY_RE.test(dueOn) && dueOn >= today && dueOn <= maxPreferredDay) {
+    if (isValidIsoDay(dueOn) && dueOn >= today && dueOn <= maxPreferredDay) {
       add(dueOn);
     }
     return days.sort();
   }, [today, maxPreferredDay, boundedPreferredDay, dueOn]);
 
   const rangeBounds = useMemo(() => buildRangeBounds(scanDays, timeZone), [scanDays, timeZone]);
-  const dueOnOutsidePrimaryWindow = open && ISO_DAY_RE.test(dueOn) && !scanDays.includes(dueOn);
+  const dueOnOutsidePrimaryWindow = open && isValidIsoDay(dueOn) && !scanDays.includes(dueOn);
   const extraDayBounds = useMemo(
     () => (dueOnOutsidePrimaryWindow ? buildRangeBounds([dueOn], timeZone) : null),
     [dueOnOutsidePrimaryWindow, dueOn, timeZone],
@@ -240,6 +332,20 @@ export function MeetingActionTimebox({
     staleTime: 30_000,
     retry: (count, error) => !isModuleOff(error) && count < 1,
   });
+
+  // A switched-off module has nothing to overlap with; any other failure leaves a gap the user must hear about.
+  const failedScheduleQueries = [
+    calendarQuery,
+    // Outside the extra day this query reads the primary window's key, so its error is the primary's.
+    ...(dueOnOutsidePrimaryWindow ? [extraDayCalendarQuery] : []),
+    agendaQuery,
+    openTodosQuery,
+  ].filter((query) => query.error !== null && !isModuleOff(query.error));
+  const isScheduleLoading =
+    calendarQuery.isPending ||
+    agendaQuery.isPending ||
+    openTodosQuery.isPending ||
+    (dueOnOutsidePrimaryWindow && extraDayCalendarQuery.isPending);
 
   const mergedDays = useMemo(() => {
     if (!dueOnOutsidePrimaryWindow) return scanDays;
@@ -309,12 +415,12 @@ export function MeetingActionTimebox({
       setHasEditedForm(false);
     }
     setDueOn(
-      effectiveDueOn && ISO_DAY_RE.test(effectiveDueOn)
+      isValidIsoDay(effectiveDueOn)
         ? effectiveDueOn
         : boundedPreferredDay ?? today,
     );
-    setDueTime(effectiveDueTime ?? '09:00');
-    setDurationMinutes(effectiveDurationMinutes ?? 30);
+    setDueTime(isValidDueTime(effectiveDueTime) ? effectiveDueTime : DEFAULT_DUE_TIME);
+    setDurationMinutes(normalizeDurationMinutes(effectiveDurationMinutes));
   }, [open, effectiveDueOn, effectiveDueTime, effectiveDurationMinutes, boundedPreferredDay, today]);
 
   // Pre-fill the first conflict-free slot for unscheduled items until the user edits manually.
@@ -342,6 +448,9 @@ export function MeetingActionTimebox({
 
   const isCurrentAction = (vars: { readonly scope: string; readonly epoch: number }): boolean =>
     mountedRef.current && scopeRef.current === vars.scope && actionEpochRef.current === vars.epoch;
+
+  // The caches belong to the org on screen: an answer for the org the user has left must not refetch this one's.
+  const isCurrentOrg = (vars: { readonly slug: string }): boolean => slugRef.current === vars.slug;
 
   const scheduleMutation = useMutation({
     mutationFn: async (vars: ScheduleMutationVars) => {
@@ -372,6 +481,10 @@ export function MeetingActionTimebox({
           timeZone: vars.timeZone,
           calendarEventId: null,
         };
+        // Requests carry the org on screen, so the second step would reach the wrong org after a switch.
+        if (!isCurrentOrg(vars)) {
+          throw new Error('Organization changed before the to-do was scheduled');
+        }
       }
 
       try {
@@ -396,7 +509,9 @@ export function MeetingActionTimebox({
         };
       } catch (error) {
         if (createdTodo !== null) {
-          void queryClient.invalidateQueries({ queryKey: orpc.notes.key() });
+          if (isCurrentOrg(vars)) {
+            void queryClient.invalidateQueries({ queryKey: orpc.notes.key() });
+          }
           // If the user switched items or reopened the popover mid-flight, skip UI writes and rely on
           // cache invalidation + server-side idempotency of fromMeetingActionItem per (org, owner, action item).
           if (isCurrentAction(vars)) {
@@ -408,6 +523,7 @@ export function MeetingActionTimebox({
       }
     },
     onSuccess: (next, vars) => {
+      if (!isCurrentOrg(vars)) return;
       void queryClient.invalidateQueries({ queryKey: orpc.notes.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.notes.meetingHandoffState.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.calendar.get.key() });
@@ -417,7 +533,8 @@ export function MeetingActionTimebox({
       toast(t('scheduledToast', { time: `${formatDayBucketShort(next.dueOn, locale)} ${next.dueTime}` }), 'success');
       setOpenScope(null);
     },
-    onError: () => {
+    onError: (_error, vars) => {
+      if (!isCurrentOrg(vars)) return;
       void queryClient.invalidateQueries({ queryKey: orpc.notes.meetingHandoffState.key() });
     },
     onSettled: (_data, _error, vars) => {
@@ -451,6 +568,7 @@ export function MeetingActionTimebox({
       };
     },
     onSuccess: (next, vars) => {
+      if (!isCurrentOrg(vars)) return;
       void queryClient.invalidateQueries({ queryKey: orpc.notes.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.notes.meetingHandoffState.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.calendar.get.key() });
@@ -460,7 +578,8 @@ export function MeetingActionTimebox({
       toast(t('clearedToast'), 'success');
       setOpenScope(null);
     },
-    onError: () => {
+    onError: (_error, vars) => {
+      if (!isCurrentOrg(vars)) return;
       void queryClient.invalidateQueries({ queryKey: orpc.notes.meetingHandoffState.key() });
     },
     onSettled: (_data, _error, vars) => {
@@ -492,12 +611,12 @@ export function MeetingActionTimebox({
     hasEditedFormRef.current = false;
     setHasEditedForm(false);
     setDueOn(
-      savedTodo?.dueOn && ISO_DAY_RE.test(savedTodo.dueOn)
+      isValidIsoDay(savedTodo?.dueOn)
         ? savedTodo.dueOn
         : boundedPreferredDay ?? today,
     );
-    setDueTime(savedTodo?.dueTime ?? '09:00');
-    setDurationMinutes(savedTodo?.durationMinutes ?? 30);
+    setDueTime(isValidDueTime(savedTodo?.dueTime) ? savedTodo.dueTime : DEFAULT_DUE_TIME);
+    setDurationMinutes(normalizeDurationMinutes(savedTodo?.durationMinutes));
     resetScheduleMutation();
     resetClearMutation();
   }, [
@@ -560,6 +679,7 @@ export function MeetingActionTimebox({
     setInFlightByScope((cur) => ({ ...cur, [scope]: token }));
     resetScheduleMutation();
     clearMutation.mutate({
+      slug: orgSlug,
       scope,
       epoch: nextEpoch,
       todo: { ...effectiveTodo },
@@ -568,7 +688,7 @@ export function MeetingActionTimebox({
 
   const handleConfirm = (buttonEl: Element) => {
     if (datesBlockSave(buttonEl)) return;
-    if (!ISO_DAY_RE.test(dueOn) || !HM_TIME_RE.test(dueTime) || isMutating || inFlightRef.current.has(scope)) return;
+    if (!isValidIsoDay(dueOn) || !isValidDueTime(dueTime) || isMutating || inFlightRef.current.has(scope)) return;
     const nextEpoch = actionEpochRef.current + 1;
     actionEpochRef.current = nextEpoch;
     const token: ActiveActionToken = { scope, epoch: nextEpoch, kind: 'schedule' };
@@ -577,6 +697,7 @@ export function MeetingActionTimebox({
     setInFlightByScope((cur) => ({ ...cur, [scope]: token }));
     resetClearMutation();
     scheduleMutation.mutate({
+      slug: orgSlug,
       scope,
       epoch: nextEpoch,
       meetingId,
@@ -585,12 +706,12 @@ export function MeetingActionTimebox({
       revision: effectiveTodo?.revision,
       dueOn,
       dueTime,
-      durationMinutes,
+      durationMinutes: normalizeDurationMinutes(durationMinutes),
       timeZone,
     });
   };
 
-  const canConfirm = ISO_DAY_RE.test(dueOn) && HM_TIME_RE.test(dueTime) && !isMutating;
+  const canConfirm = isValidIsoDay(dueOn) && isValidDueTime(dueTime) && !isMutating;
   const hasConflictWarning =
     conflicts.holiday !== null || conflicts.reasons.length > 0 || conflicts.overlapsTodoCount > 0;
 
@@ -606,7 +727,11 @@ export function MeetingActionTimebox({
 
   const conflictLabels: string[] = [];
   if (conflicts.holiday) {
-    conflictLabels.push(t('conflictHoliday', { name: conflicts.holiday.name }));
+    conflictLabels.push(
+      t('conflictHoliday', {
+        name: sanitizeInlineText(conflicts.holiday.name) || formatDayBucketShort(dueOn, locale),
+      }),
+    );
   }
   for (const reason of conflicts.reasons) {
     if (reason === 'meeting') conflictLabels.push(t('conflictMeeting'));
@@ -638,7 +763,7 @@ export function MeetingActionTimebox({
           effectiveTodo.dueTime,
           effectiveTodo.durationMinutes,
           locale,
-        )
+        ) || null
       : null;
 
   return (
@@ -675,7 +800,7 @@ export function MeetingActionTimebox({
 
           <div className="space-y-1.5">
             <span className="block text-xs font-medium text-muted-foreground">{t('suggestedHeading')}</span>
-            {calendarQuery.isPending || agendaQuery.isPending || openTodosQuery.isPending ? (
+            {isScheduleLoading ? (
               <p className="text-xs text-muted-foreground">{t('loadingSlots')}</p>
             ) : suggestedSlots.length > 0 ? (
               <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('suggestedHeading')}>
@@ -688,6 +813,7 @@ export function MeetingActionTimebox({
                       size="sm"
                       variant={selected ? 'default' : 'outline'}
                       aria-pressed={selected}
+                      disabled={isMutating}
                       className="h-auto px-2 py-1 text-xs max-md:min-h-11"
                       data-testid="timebox-suggested-slot"
                       onClick={() => {
@@ -716,6 +842,7 @@ export function MeetingActionTimebox({
                   size="sm"
                   variant={durationMinutes === minutes ? 'default' : 'outline'}
                   aria-pressed={durationMinutes === minutes}
+                  disabled={isMutating}
                   className="h-8 px-2.5 text-xs max-md:min-h-11"
                   data-testid={`timebox-duration-${minutes}`}
                   onClick={() => setDurationMinutes(minutes)}
@@ -732,6 +859,7 @@ export function MeetingActionTimebox({
               <DateInput
                 aria-label={t('dateLabel')}
                 value={dueOn}
+                disabled={isMutating}
                 onChange={(nextDay) => {
                   setDueOn(nextDay);
                   setHasEditedForm(true);
@@ -743,6 +871,7 @@ export function MeetingActionTimebox({
               <TimeInput
                 aria-label={t('startTimeLabel')}
                 value={dueTime}
+                disabled={isMutating}
                 onChange={(nextTime) => {
                   setDueTime(nextTime);
                   setHasEditedForm(true);
@@ -751,9 +880,19 @@ export function MeetingActionTimebox({
             </label>
           </div>
 
+          {failedScheduleQueries.length > 0 && (
+            <ScheduleLoadError
+              errors={failedScheduleQueries.map((query) => query.error)}
+              refetch={() => Promise.all(failedScheduleQueries.map((query) => query.refetch()))}
+              isFetching={failedScheduleQueries.some((query) => query.isFetching)}
+              locale={locale}
+            />
+          )}
+
           {hasConflictWarning && (
             <div
               role="status"
+              aria-live="polite"
               className="rounded-md border border-warning/40 bg-warning/10 px-2.5 py-2 text-xs text-warning"
               data-testid="timebox-conflict-warning"
             >
