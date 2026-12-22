@@ -82,6 +82,24 @@ describe('a count of the brief\'s code that no labelled line proves is dropped, 
     }
   });
 
+  it('drops a claim when one of two cited lines of its own kind proves it and the other contradicts it (a contradiction always drops)', () => {
+    for (const form of forms('Còn 2 người chưa ký.')) {
+      expect(briefFiguresPaired(form, [SIGN(1, 3), SIGN(0, 5)], undefined, ['sign_contract', 'sign_contract']), form).toBe(false);
+      expect(briefFiguresPaired(form, [SIGN(0, 5), SIGN(1, 3)], undefined, ['sign_contract', 'sign_contract']), form).toBe(false);
+    }
+    for (const form of forms('Còn 2 hóa đơn chưa quá hạn.')) {
+      expect(briefFiguresPaired(form, [receivable(3, 1), receivable(5, 1)], undefined, ['customer_receivable', 'customer_receivable']), form).toBe(false);
+      expect(briefFiguresPaired(form, [receivable(5, 1), receivable(3, 1)], undefined, ['customer_receivable', 'customer_receivable']), form).toBe(false);
+    }
+    for (const form of forms('Tổng 3 hóa đơn chưa trả.')) {
+      expect(briefFiguresPaired(form, [PAYABLE(3), PAYABLE(4)], undefined, ['supplier_payable', 'supplier_payable']), form).toBe(false);
+      expect(briefFiguresPaired(form, [PAYABLE(4), PAYABLE(3)], undefined, ['supplier_payable', 'supplier_payable']), form).toBe(false);
+    }
+    const answer = (text: string, cites: number[]): string => JSON.stringify({ sentences: [{ text, cites }] });
+    const facts = [{ kind: 'sign_contract', text: SIGN(1, 3), typed: ['Công ty A', 'Hợp đồng bơ'] }, { kind: 'sign_contract', text: SIGN(0, 5), typed: ['Công ty A', 'Hợp đồng bơ'] }];
+    expect(checkBrief(answer('Còn 2 người chưa ký.', [1, 2]), facts).sentences.length).toBe(0);
+  });
+
   it('drops a near quote: the words of a person with another count, or another wording with the same count', () => {
     const human = decision('Còn 2 hóa đơn chưa quá hạn, cần nhắc khách');
     for (const sentence of ['Còn 3 hóa đơn chưa quá hạn.', 'Còn 22 hóa đơn chưa quá hạn.', 'Còn 1 hóa đơn chưa quá hạn.', 'Tổng 2 hóa đơn mở.', '2 invoices not overdue.', 'Có 2 hóa đơn mở, chưa quá hạn.']) {

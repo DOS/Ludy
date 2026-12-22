@@ -47,6 +47,7 @@ describe('a proven count is kept, a quote of a person is read as before, the res
     const others: ReadonlyArray<readonly [string, string]> = [
       [receivable(1, 0), 'customer_receivable'],
       ['eSign contract for Công ty A: Hợp đồng bơ (sent; signed: 1 of 2; expires: 2026-12-31)', 'sign_contract'],
+      ['Confirmed obligation for Công ty A: Hợp đồng bơ (value: 100 VND; 2 pending obligations (1 overdue))', 'sign_obligation'],
     ];
     for (const sentence of ['Nhà cung cấp còn 3 hóa đơn chưa trả.', 'Nhà cung cấp có 3 hóa đơn chưa trả.']) {
       for (const [other, kind] of others) {

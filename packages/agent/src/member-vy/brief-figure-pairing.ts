@@ -337,10 +337,10 @@ function unprovenClaimDrops(sentenceText: string, citedTexts: readonly string[],
   const claim = codeCountClaim(sentenceText);
   if (claim === null) return false;
   const own = citedTexts.flatMap((cited, at) => (kinds[at] !== undefined && claim.kinds.includes(kinds[at]!) && builtByBriefLines(cited, kinds[at]) ? [at] : []));
-  // A line of the wording's own kind is cited: the sentence is not dropped here when that ONE line proves it by itself (the shapes want exactly one labelled line, so a second labelled line cited beside it hid the proof); the later readers still judge it, so this
-  // never keeps more than they do. When no own-kind line proves it, it is a claim the line does not hold: dropped, a quote or not.
+  // A line of the wording's own kind is cited: the sentence is not dropped here when EVERY cited own-kind line proves it by itself (the shapes want exactly one labelled line, so a second labelled line cited beside it hid the proof); this only skips the early drop,
+  // the later readers still judge the sentence, so it never keeps more than they do. One own-kind line that does not prove it is a contradiction (two contracts, one proves and one contradicts): the claim always drops, a quote or not.
   if (own.length > 0) {
-    return !own.some((at) => {
+    return !own.every((at) => {
       const alone = [citedTexts[at] as string];
       const pieces = [typedPieces?.[at]];
       const kind = [kinds[at]];
