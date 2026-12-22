@@ -65,12 +65,14 @@ const CLOCK_TIME_RE = /(?<![\p{L}\p{N}_-])(?:[01]?\d|2[0-3]):[0-5]\d(?:\s*(?:am|
 const VN_CLOCK_TIME_RE =
   /(?<![\p{L}\p{N}_-])(?:[01]?\d|2[0-3])\s*(?:h|giờ|gio)(?:[0-5]\d(?:p|phút|phut)?)?(?:\s*[-–]\s*(?:[01]?\d|2[0-3])\s*(?:h|giờ|gio)(?:[0-5]\d(?:p|phút|phut)?)?)?(?![\p{L}\p{N}_])/giu;
 const VN_PHONE_RE = /(?<![\p{L}\p{N}_])(?:\+84|84|0)(?:[35789])(?:[.\s-]?\d){8}(?![\p{L}\p{N}_])/gu;
+// Standalone short hotlines MUST carry a separator (`1900 1234`, `1800-1234`) so ungrouped prices like
+// `18000000` or `19000000` are never masked; unseparated `18001234` is only stripped after a hotline cue below.
 const VN_HOTLINE_SHORT_RE =
-  /(?<![\p{L}\p{N}_])1[89]00[\s.-]?\d{4,6}(?![\p{L}\p{N}_]|\s*(?:k|tr|triệu|trieu|nghìn|nghin|ngàn|ngan|tỷ|ty|đồng|dong|vnđ|vnd|usd|eur|đ|₫|\$|\/))/giu;
-// Require >= 9 digits without thousands-grouping dots and forbid any trailing currency/money/per-unit cue
-// so phrases like "giá Zalo 199.000 đồng" are never masked as a phone or account number.
+  /(?<![\p{L}\p{N}_])1[89]00[\s.-]\d{4,6}(?![\p{L}\p{N}_]|\s*(?:k|tr|triệu|trieu|nghìn|nghin|ngàn|ngan|tỷ|ty|đồng|dong|vnđ|vnd|usd|eur|đ|₫|\$|\/))/giu;
+// Require a phone/hotline/account cue and forbid thousands-grouping dots or any trailing currency/money/per-unit cue
+// so phrases like "giá Zalo 199.000 đồng" or "giá 18000000" are never masked.
 const CUED_HOTLINE_OR_ACCOUNT_RE =
-  /(?<![\p{L}\p{N}_])(?:hotline|tổng\s+đài|tong\s+dai|sđt|sdt|điện\s+thoại|dien\s+thoai|tel|phone|zalo|stk|số\s+tài\s+khoản|so\s+tai\s+khoan|tài\s+khoản|tai\s+khoan|account(?:\s+no\.?|\s+number)?|mst|mã\s+số\s+thuế|ma\s+so\s+thue)\s*[:#-]?\s*(?:\+?\d(?:[\s-]?\d){8,23})(?![\p{L}\p{N}_.,]|\s*(?:k|tr|triệu|trieu|nghìn|nghin|ngàn|ngan|tỷ|ty|đồng|dong|vnđ|vnd|usd|eur|đ|₫|\$|\/))/giu;
+  /(?<![\p{L}\p{N}_])(?:hotline|tổng\s+đài|tong\s+dai|gọi|goi|sđt|sdt|điện\s+thoại|dien\s+thoai|tel|phone|zalo|stk|số\s+tài\s+khoản|so\s+tai\s+khoan|tài\s+khoản|tai\s+khoan|account(?:\s+no\.?|\s+number)?|mst|mã\s+số\s+thuế|ma\s+so\s+thue)\s*[:#-]?\s*(?:1[89]00[\s-]?\d{4,6}|\+?\d(?:[\s-]?\d){8,23})(?![\p{L}\p{N}_.,]|\s*(?:k|tr|triệu|trieu|nghìn|nghin|ngàn|ngan|tỷ|ty|đồng|dong|vnđ|vnd|usd|eur|đ|₫|\$|\/))/giu;
 const REF_CODE_RE = /(?<![\p{L}\p{N}_])(?:#\d{2,10}|(?:BG|DH|SO|HD|INV|QT|SKU|PO)[-/]\d[\dA-Za-z-]{1,24})(?![\p{L}\p{N}_])/giu;
 const HAS_VI_DIACRITICS_RE = /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]/i;
 
@@ -157,9 +159,9 @@ const SPELLED_STOCK_AMOUNT_RE = new RegExp(
   `(?<![\\p{L}\\p{N}_])${SPELLED_STOCK_CUE}\\s+(?:(?:khoảng|khoang|tầm|tam|chỉ|chi|gần|gan|hơn|hon|about)\\s+)?${SPELLED_NUM_WORD}(?:\\s+${SPELLED_NUM_WORD}){0,5}\\s+${SPELLED_QTY_UNIT}(?![\\p{L}\\p{N}_])`,
   'giu',
 );
-// Catches unitless multi-word spelled stock counts ("Cốc hiện còn hai mươi ạ").
+// Catches unitless spelled stock counts ("Cốc hiện còn hai mươi ạ", "Cốc còn mười ạ").
 const SPELLED_STOCK_UNITLESS_RE = new RegExp(
-  `(?<![\\p{L}\\p{N}_])${SPELLED_STOCK_CUE}\\s+(?:(?:khoảng|khoang|tầm|tam|chỉ|chi|gần|gan|hơn|hon|about)\\s+)?${SPELLED_NUM_WORD}(?:\\s+${SPELLED_NUM_WORD}){1,5}(?![\\p{L}\\p{N}_])`,
+  `(?<![\\p{L}\\p{N}_])${SPELLED_STOCK_CUE}\\s+(?:(?:khoảng|khoang|tầm|tam|chỉ|chi|gần|gan|hơn|hon|about)\\s+)?(?:${SPELLED_NUM_WORD}(?:\\s+${SPELLED_NUM_WORD}){1,5}|${SPELLED_NUM_WORD}(?=\\s*(?:(?:ạ|nhé|nha|luôn|thôi)(?![\\p{L}\\p{N}_])|[,;.\\n!?]|$)))(?![\\p{L}\\p{N}_])`,
   'giu',
 );
 
@@ -233,7 +235,28 @@ const QUANTITY_UNITS = new Set([
   'cái', 'cai', 'chiếc', 'chiec', 'hộp', 'hop', 'thùng', 'thung', 'bộ', 'bo', 'túi', 'tui',
   'chai', 'lon', 'gói', 'goi', 'cuộn', 'cuon', 'kg', 'g', 'gr', 'gram', 'lít', 'lit', 'l',
   'ml', 'mét', 'met', 'm', 'sp', 'pcs', 'pc', 'unit', 'units', 'item', 'items', 'bag', 'bags', 'box', 'boxes',
+  'kiện', 'kien', 'lốc', 'loc', 'két', 'ket', 'vỉ', 'vi', 'tạ', 'ta', 'tấn', 'tan', 'yến', 'yen',
+  'lạng', 'lang', 'bịch', 'bich', 'bao', 'cặp', 'cap', 'đôi', 'doi', 'set', 'lọ', 'lo', 'hũ', 'hu',
+  'ống', 'ong', 'tuýp', 'tuyp', 'can', 'bình', 'binh', 'thanh', 'tờ', 'to', 'tấm', 'tam', 'viên', 'vien',
+  'khay', 'bó', 'bo', 'cây', 'cay', 'quyển', 'quyen', 'cuốn', 'cuon', 'carton', 'pack', 'case', 'pallet', 'ton', 'tonne',
 ]);
+
+// Particles, pronouns, prepositions, and connectors that can legally follow a bare stock count without being a unit
+// (e.g. "còn 12.5 ạ", "còn 12.5 tại kho", "còn 12.5 cho anh"). Any other word after a stock number or `một`/`per`
+// is treated as an explicit unit so unknown units (`kiện`, `lốc`, `tấn`, `pallet`, etc.) fail closed against the item's unit.
+const NON_UNIT_FOLLOW_WORDS = new Set([
+  'a', 'ạ', 'nhe', 'nhé', 'nha', 'nhi', 'nhỉ', 'luon', 'luôn', 'thoi', 'thôi', 'ngay', 'roi', 'rồi', 'nua', 'nữa',
+  'tai', 'tại', 'o', 'ở', 'trong', 'tren', 'trên', 'duoi', 'dưới', 'cho', 'cua', 'của', 'voi', 'với', 'tu', 'từ',
+  'den', 'đến', 've', 'về', 'sau', 'truoc', 'trước', 'khi', 'neu', 'nếu', 'de', 'để', 'ma', 'mà', 'thi', 'thì',
+  'la', 'là', 'va', 'và', 'hay', 'hoac', 'hoặc', 'nhung', 'nhưng', 'nen', 'nên', 'vi', 'vì', 'do', 'bởi', 'boi',
+  'chut', 'chút', 'it', 'ít', 'lan', 'lần', 'cach', 'cách', 'phan', 'phần', 'ben', 'bên', 'so', 'số', 'vai', 'vài',
+  'anh', 'chi', 'chị', 'em', 'ban', 'bạn', 'shop', 'khach', 'khách', 'minh', 'mình', 'kho', 'hien', 'hiện',
+  'nay', 'này', 'kia', 'day', 'đây', 'gia', 'giá', 'con', 'còn', 'co', 'có', 'khong', 'không', 'chua', 'chưa',
+  'in', 'at', 'on', 'for', 'of', 'to', 'from', 'with', 'and', 'or', 'left', 'now', 'only', 'available',
+]);
+
+const DISCOUNT_CUE_BEFORE_RE =
+  /(?:giảm(?:\s+giá)?|giam(?:\s+gia)?|chiết\s+khấu|chiet\s+khau|sale|off|discount|ưu\s+đãi|uu\s+dai|khuyến\s+mãi|khuyen\s+mai)\s*(?:tới|toi|đến|den|lên\s+đến|len\s+den|thêm|them|ngay|còn|con|up\s+to)?\s*$/iu;
 
 const PRICE_CONTEXT_BEFORE_RE = /(?:giá(?:\s+bán|\s+hiện\s+tại|\s+gần\s+nhất|\s+niêm\s+yết)?|gia(?:\s+ban|\s+hien\s+tai|\s+gan\s+nhat)?|đơn\s+giá|don\s+gia|price|unit\s+price)\s*(?:là|la|khoảng|khoang|tầm|tam|từ|tu|:)?\s*$/iu;
 const STOCK_CONTEXT_BEFORE_RE = /(?:hiện\s+còn|hien\s+con|đang\s+còn|dang\s+con|còn\s+lại|con\s+lai|còn|con|tồn\s+kho|ton\s+kho|tồn|ton|sẵn|san|in\s+stock|on\s+hand|kho\s+còn|kho\s+con)\s*(?:khoảng|khoang|tầm|tam|từ|tu|:)?\s*$/iu;
@@ -268,7 +291,8 @@ const ATTACHED_CUE_FIGURE_RE =
 
 const NEXT_WORD_RE = /^\s+([\p{L}]+)/u;
 const TRAILING_CURRENCY_RE = /^\s*(vnđ|vnd|usd|eur|đồng|dong|\$|₫|đ)(?![\p{L}\p{N}_])/iu;
-const PER_UNIT_AFTER_EXTRACT_RE = /^\s*(?:\/\s*(?:1\s+)?|(?:một|mot|per)\s+)([\p{L}]+)(?![\p{L}\p{N}_])/iu;
+const PER_UNIT_SLASH_EXTRACT_RE = /^\s*\/\s*(?:1\s+)?([\p{L}]+)(?![\p{L}\p{N}_])/iu;
+const PER_UNIT_WORD_EXTRACT_RE = /^\s*(?:một|mot|per)\s+([\p{L}]+)(?![\p{L}\p{N}_])/iu;
 const NUMERIC_SKU_RE = /^\d{3,40}$/;
 const NUMERIC_SKU_CUE_BEFORE_RE = /(?:^|[\s,;.(])(?:mã|ma|sku)(?:\s+(?:sp|sản\s+phẩm|san\s+pham|hàng|hang))?\s*[:#-]?\s*$/iu;
 const THOUSANDS_GROUPED_RE = /^-?\d{1,3}(?:[.,]\d{3})+(?:[.,]\d+)?$/;
@@ -468,6 +492,11 @@ function stripDurationRanges(text: string, items: readonly VerifiedReplyItemSour
 }
 
 function stripNonFigureTokens(text: string, items: readonly VerifiedReplyItemSource[] = []): string {
+  const maskUnlessPriceCue = (match: string, offset: number, full: string): string => {
+    const before = full.slice(Math.max(0, offset - 32), offset);
+    if (PRICE_CONTEXT_BEFORE_RE.test(before)) return match;
+    return maskLengthPreserving(match);
+  };
   return stripDurationRanges(text, items)
     .replace(URL_RE, maskLengthPreserving)
     .replace(UUID_RE, maskLengthPreserving)
@@ -477,8 +506,8 @@ function stripNonFigureTokens(text: string, items: readonly VerifiedReplyItemSou
     .replace(YEAR_WITH_CUE_RE, maskLengthPreserving)
     .replace(CLOCK_TIME_RE, maskLengthPreserving)
     .replace(VN_CLOCK_TIME_RE, maskLengthPreserving)
-    .replace(CUED_HOTLINE_OR_ACCOUNT_RE, maskLengthPreserving)
-    .replace(VN_HOTLINE_SHORT_RE, maskLengthPreserving)
+    .replace(CUED_HOTLINE_OR_ACCOUNT_RE, maskUnlessPriceCue)
+    .replace(VN_HOTLINE_SHORT_RE, maskUnlessPriceCue)
     .replace(VN_PHONE_RE, maskLengthPreserving)
     .replace(REF_CODE_RE, maskLengthPreserving);
 }
@@ -709,18 +738,37 @@ interface ExtractedFigure {
   cueDriven: boolean;
 }
 
+function isNonUnitFollowWord(word: string): boolean {
+  const lower = word.trim().toLowerCase();
+  const folded = foldDiacritics(word).trim().toLowerCase();
+  return NON_UNIT_FOLLOW_WORDS.has(lower) || NON_UNIT_FOLLOW_WORDS.has(folded);
+}
+
 function extractPerUnitAfter(
   after: string,
   itemUnits: ReadonlySet<string>,
   itemUnitsFolded: ReadonlySet<string>,
 ): string | null {
-  const m = PER_UNIT_AFTER_EXTRACT_RE.exec(after);
-  if (!m?.[1]) return null;
-  const raw = m[1].trim();
-  const lower = raw.toLowerCase();
-  const folded = foldDiacritics(raw).toLowerCase();
-  if (itemUnits.has(lower) || itemUnitsFolded.has(folded) || QUANTITY_UNITS.has(lower) || QUANTITY_UNITS.has(folded)) {
-    return raw;
+  // Any word after `/` or `/1 ` (e.g. `/kiện`, `/pallet`, `/lốc`) is always an explicit unit so unknown units fail closed.
+  const slashMatch = PER_UNIT_SLASH_EXTRACT_RE.exec(after);
+  if (slashMatch?.[1]) {
+    const raw = slashMatch[1].trim();
+    if (!isNonUnitFollowWord(raw) || itemUnits.has(raw.toLowerCase()) || itemUnitsFolded.has(foldDiacritics(raw).toLowerCase())) {
+      return raw;
+    }
+  }
+  // After `một`/`per`, treat any word as an explicit unit unless it is an allowlisted particle/connector or duration.
+  const wordMatch = PER_UNIT_WORD_EXTRACT_RE.exec(after);
+  if (wordMatch?.[1]) {
+    const raw = wordMatch[1].trim();
+    const lower = raw.toLowerCase();
+    const folded = foldDiacritics(raw).toLowerCase();
+    if (itemUnits.has(lower) || itemUnitsFolded.has(folded) || QUANTITY_UNITS.has(lower) || QUANTITY_UNITS.has(folded)) {
+      return raw;
+    }
+    if (!isNonUnitFollowWord(raw) && !DURATION_UNITS.has(lower) && !DURATION_UNITS.has(folded)) {
+      return raw;
+    }
   }
   return null;
 }
@@ -864,7 +912,8 @@ function extractFiguresFromClause(
           cueDriven: true,
         });
       } else {
-        const cueBefore = PRICE_CONTEXT_BEFORE_RE.test(before) || STOCK_CONTEXT_BEFORE_RE.test(before);
+        const isDiscountPercent = suffixLower === '%' && DISCOUNT_CUE_BEFORE_RE.test(before);
+        const cueBefore = PRICE_CONTEXT_BEFORE_RE.test(before) || STOCK_CONTEXT_BEFORE_RE.test(before) || isDiscountPercent;
         out.push({
           raw,
           start: idx,
@@ -948,6 +997,14 @@ function extractFiguresFromClause(
       if (!isStockBefore && isUnitAfter && ORDER_QTY_BEFORE_RE.test(before)) {
         continue;
       }
+      // After a stock cue, any non-particle word following the number (e.g. `kiện`, `lốc`, `két`, `vỉ`, `tạ`, `tấn`,
+      // or an unlisted packaging word) is captured as `explicitUnit` so unit mismatches fail closed.
+      const stockExplicitUnit =
+        isUnitAfter && nextWord
+          ? nextWord
+          : isStockBefore && nextWord && !isNonUnitFollowWord(nextWord)
+            ? nextWord
+            : null;
       out.push({
         raw,
         start: idx,
@@ -955,7 +1012,7 @@ function extractFiguresFromClause(
         kind: 'stock',
         candidates,
         explicitCurrency: null,
-        explicitUnit: isUnitAfter && nextWord ? nextWord : null,
+        explicitUnit: stockExplicitUnit,
         nonItemMoneyKind: 'none',
         thousandsGrouped,
         largeBareNumber: false,
@@ -1580,14 +1637,37 @@ export async function evaluateReplyItemGrounding(
     if (preClauses.some((c) => c.figures.length > 0)) {
       const { financeAvailable, rows, truncated } = await loadAllActiveStockRows(query);
       if (financeAvailable && rows.length > 0) {
+        const hasUnexemptCandidate = (savedPrices: readonly SavedReplyPriceEntry[]): boolean =>
+          preClauses.some(({ clauseWords, figures }) =>
+            figures.some((fig) => {
+              if (isExemptBySavedReply(fig, clauseWords, savedPrices, [])) return false;
+              if (fig.kind === 'stock' || fig.kind === 'in_stock_claim') return true;
+              if (fig.kind === 'unrecognized') return fig.cueDriven;
+              if (fig.kind === 'price') return fig.nonItemMoneyKind === 'none';
+              if (fig.kind === 'bare' && (fig.thousandsGrouped || fig.largeBareNumber)) {
+                return fig.nonItemMoneyKind === 'none';
+              }
+              return false;
+            }),
+          );
         if (truncated) {
+          if (hasUnexemptCandidate([])) {
+            return {
+              checkStatus: 'missing_source',
+              matchedCount: 0,
+              verifiedItems: [],
+              unmatched: [],
+              stockPromise,
+              blocked: true,
+            };
+          }
           return {
-            checkStatus: 'missing_source',
+            checkStatus: 'not_applicable',
             matchedCount: 0,
             verifiedItems: [],
             unmatched: [],
             stockPromise,
-            blocked: true,
+            blocked: stockPromise !== null,
           };
         }
         const bareItems = toBareItems(rows);
@@ -1618,19 +1698,7 @@ export async function evaluateReplyItemGrounding(
           // No item named: fail closed on any unexempt price figure, thousands-grouped or large bare price
           // ("Dạ 199.000 ạ", "Dạ 199000 ạ"), stock count, qualitative in-stock claim, or cue-driven unrecognized/spelled
           // token, while letting ordinary non-item replies (business hours, distances, hotlines, bank accounts, totals) pass.
-          const hasUnexemptPriceOrStock = preClauses.some(({ clauseWords, figures }) =>
-            figures.some((fig) => {
-              if (isExemptBySavedReply(fig, clauseWords, savedReplyPrices, [])) return false;
-              if (fig.kind === 'stock' || fig.kind === 'in_stock_claim') return true;
-              if (fig.kind === 'unrecognized') return fig.cueDriven;
-              if (fig.kind === 'price') return fig.nonItemMoneyKind === 'none';
-              if (fig.kind === 'bare' && (fig.thousandsGrouped || fig.largeBareNumber)) {
-                return fig.nonItemMoneyKind === 'none';
-              }
-              return false;
-            }),
-          );
-          if (hasUnexemptPriceOrStock) {
+          if (hasUnexemptCandidate(savedReplyPrices)) {
             return {
               checkStatus: 'missing_source',
               matchedCount: 0,

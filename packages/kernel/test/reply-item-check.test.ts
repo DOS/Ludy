@@ -735,5 +735,38 @@ describe('reply-item-check (#6821)', () => {
     );
     expect(itemWithTotalBad.checkStatus).toBe('mismatch');
     expect(itemWithTotalBad.blocked).toBe(true);
+
+    // 22. Unknown and trade units (`kiện`, `lốc`, `két`, `vỉ`, `tạ`, `tấn`, `pallet`) fail closed on both price and stock;
+    // prices 18000000 / 19000000 are NEVER masked as hotlines; single-word unitless spelled stock ("Cốc còn mười ạ")
+    // and unsupported discount percentages ("giảm 50%") fail closed.
+    const kgItem: VerifiedReplyItemSource = { ...COFFEE, unit: 'kg' };
+    for (const badUnitMsg of [
+      'Cà phê Arabica 500g giá 250.000đ/kiện ạ.',
+      'Cà phê Arabica 500g giá 250.000đ một lốc ạ.',
+      'Cà phê Arabica 500g giá 250.000đ/pallet ạ.',
+      'Cà phê Arabica 500g còn 12.5 két ạ.',
+      'Cà phê Arabica 500g còn 12.5 vỉ ạ.',
+      'Cà phê Arabica 500g còn 12.5 tạ ạ.',
+    ]) {
+      expect(checkReplyItemFigures(badUnitMsg, [COFFEE]).status, badUnitMsg).toBe('mismatch');
+    }
+    expect(checkReplyItemFigures('Cà phê Arabica 500g còn 12.5 tấn ạ.', [kgItem]).status).toBe('mismatch');
+
+    for (const hotlineRangePrice of [
+      'Cà phê Arabica 500g giá 18000000 ạ.',
+      'Cà phê Arabica 500g giá 19000000 ạ.',
+    ]) {
+      const res = await evaluateReplyItemGrounding(hotlineRangePrice, [COFFEE_ID], fullCatalogQuery);
+      expect(res.checkStatus, hotlineRangePrice).toBe('mismatch');
+      expect(res.blocked, hotlineRangePrice).toBe(true);
+    }
+
+    const singleSpelledStock = await evaluateReplyItemGrounding('Cốc còn mười ạ', [CUP_ID], fullCatalogQuery);
+    expect(singleSpelledStock.checkStatus).toBe('mismatch');
+    expect(singleSpelledStock.blocked).toBe(true);
+
+    const discountPercentBad = checkReplyItemFigures('Cà phê Arabica 500g giá 250.000đ, giảm 50% ạ.', [COFFEE]);
+    expect(discountPercentBad.status).toBe('mismatch');
+    expect(discountPercentBad.unmatched).toEqual(['50%']);
   });
 });
