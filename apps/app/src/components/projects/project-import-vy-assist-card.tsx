@@ -61,6 +61,7 @@ export interface ProjectImportVyAssistCardProps {
   onApplyMapping: (patch: ProjectImportVyAssistApplyPatch) => void;
   importSessionKey?: string | undefined;
   initialResult?: ProjectImportAssistResult | null | undefined;
+  disabled?: boolean | undefined;
 }
 
 const ALLOWED_FIELD_SET: ReadonlySet<string> = new Set(PROJECT_IMPORT_ASSIST_FIELDS);
@@ -250,6 +251,7 @@ export function ProjectImportVyAssistCard({
   onApplyMapping,
   importSessionKey,
   initialResult = null,
+  disabled = false,
 }: ProjectImportVyAssistCardProps) {
   const t = useTranslations('projects.importVyAssist');
   const locale: 'vi' | 'en' = useLocale() === 'en' ? 'en' : 'vi';
@@ -340,7 +342,7 @@ export function ProjectImportVyAssistCard({
   );
 
   const handleRun = () => {
-    if (runAssist.isPending || sanitized.headers.length === 0) return;
+    if (disabled || runAssist.isPending || sanitized.headers.length === 0) return;
     setActionError(null);
     setApplied(false);
     runAssist.mutate({
@@ -358,7 +360,7 @@ export function ProjectImportVyAssistCard({
   };
 
   const handleApply = () => {
-    if (!result) return;
+    if (disabled || !result) return;
     const allowedHeaderSet = new Set(sanitized.headers);
     const allowedStatusKeySet = new Set(sanitized.distinctStatuses);
 
@@ -413,7 +415,7 @@ export function ProjectImportVyAssistCard({
           size="sm"
           variant={activeResult ? 'outline' : 'default'}
           className="min-h-11 shrink-0 gap-1.5 px-3"
-          disabled={runAssist.isPending || sanitized.headers.length === 0}
+          disabled={disabled || runAssist.isPending || sanitized.headers.length === 0}
           onClick={handleRun}
           data-testid={
             activeResult ? 'project-import-vy-assist-refresh' : 'project-import-vy-assist-run'
@@ -659,6 +661,7 @@ export function ProjectImportVyAssistCard({
                 size="sm"
                 variant="outline"
                 className="min-h-11 px-3"
+                disabled={disabled}
                 onClick={handleDismiss}
                 data-testid="project-import-vy-assist-dismiss"
               >
@@ -669,6 +672,7 @@ export function ProjectImportVyAssistCard({
                 size="sm"
                 variant="default"
                 className="min-h-11 px-4"
+                disabled={disabled}
                 onClick={handleApply}
                 data-testid="project-import-vy-assist-apply"
               >

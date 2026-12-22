@@ -247,6 +247,12 @@ describe('ProjectImportVyAssistCard UI & i18n (#11628)', () => {
       'utf8',
     );
     expect(agentsRouteSrc).toContain("'projects_import_assist'");
+
+    const dialogSrc = readFileSync(
+      join(import.meta.dirname, '..', 'src', 'components', 'projects', 'project-import-dialog.tsx'),
+      'utf8',
+    );
+    expect(dialogSrc).toContain('ProjectImportVyAssistCard');
   });
 
   it('redacts emails, phones, URLs, and UUIDs client-side while preserving dates, column alignment, and capping bounds', () => {

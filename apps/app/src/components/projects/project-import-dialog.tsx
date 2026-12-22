@@ -65,6 +65,7 @@ import {
 import { PHONE_TARGET } from '../../lib/touch-target.ts';
 import { refreshProjectQueries } from '../project-task-dialog.tsx';
 import { ErrorText } from '../ui.tsx';
+import { ProjectImportVyAssistCard } from './project-import-vy-assist-card.tsx';
 
 type Step = 'upload' | 'map' | 'summary';
 
@@ -660,17 +661,34 @@ function ProjectImportDialogBody({
 
             {source.kind === 'tabular' &&
               source.headers.length > 0 &&
-              step2AssistSlot?.({
-                format: source.format,
-                headers: source.headers,
-                sampleRows: source.rows.slice(0, 5),
-                distinctStatuses: preview.distinctStatuses,
-                duplicateCount: preview.duplicateCount,
-                overdueCount: preview.overdueCount,
-                columnMapping,
-                statusMapping,
-                onApplyMapping: handleApplyAssistMapping,
-              })}
+              (step2AssistSlot ? (
+                step2AssistSlot({
+                  format: source.format,
+                  headers: source.headers,
+                  sampleRows: source.rows.slice(0, 5),
+                  distinctStatuses: preview.distinctStatuses,
+                  duplicateCount: preview.duplicateCount,
+                  overdueCount: preview.overdueCount,
+                  columnMapping,
+                  statusMapping,
+                  onApplyMapping: handleApplyAssistMapping,
+                })
+              ) : (
+                <ProjectImportVyAssistCard
+                  format={source.format}
+                  headers={source.headers}
+                  sampleRows={source.rows.slice(0, 5)}
+                  distinctStatuses={preview.distinctStatuses}
+                  duplicateCount={preview.duplicateCount}
+                  overdueCount={preview.overdueCount}
+                  totalRowCount={source.rows.length}
+                  columnMapping={columnMapping}
+                  statusMapping={statusMapping}
+                  onApplyMapping={handleApplyAssistMapping}
+                  importSessionKey={`${mode}:${targetProjectId ?? ''}:${sourceLabel}:${source.format}`}
+                  disabled={importMutation.isPending}
+                />
+              ))}
 
             {source.kind === 'tabular' && source.headers.length > 0 && (
               <section aria-label={t('import.map.columnsHeading')} className="space-y-2.5">
