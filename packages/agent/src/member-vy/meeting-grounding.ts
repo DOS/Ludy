@@ -396,9 +396,9 @@ const KG_CONTEXT_NARROW =
 // A line break after the weight word, when the next line goes on in lower case, is no end of the phrase on the cited side ("hai kí" + line break + "hiệu" must not ground "hai kg"): the lines are read each on its own, so a mark is put in front of
 // the break. A line that ends with the weight and is followed by a line that starts with a capital, a digit or a bullet is an independent line (the facts a sentence cites are joined by a line break): its weight stands (the Codex review of #11528). Declared
 // residual: "kí" + line break + a capitalised "Hiệu" reads as a weight.
-const KG_BEFORE_BREAK_RE = /(?<![\p{L}\p{N}])(kí[ \t]*lô|kílô|kilôgam|kilogam|kilô|kí|ký)([\s\p{Cf}\u3164]*[\r\n\u2028\u2029])/giu;
+const KG_BEFORE_BREAK_RE = /(?<![\p{L}\p{N}])(kí[ \t]*lô|kílô|kilôgam|kilogam|kilô|kí|ký)([\s\p{Cf}\u115f\u1160\u3164\uffa0]*[\r\n\u2028\u2029])/giu;
 // (an `i` flag makes \p{Ll} match capitals too, so the case of the next line is looked at on its own)
-const LOWER_CASE_NEXT_RE = /^[\s\p{Cf}\u3164]*\p{Ll}/u;
+const LOWER_CASE_NEXT_RE = /^[\s\p{Cf}\u115f\u1160\u3164\uffa0]*\p{Ll}/u;
 const markWeightBeforeBreak = (text: string): string =>
   text.replace(KG_BEFORE_BREAK_RE, (whole: string, word: string, brk: string, at: number) => (LOWER_CASE_NEXT_RE.test(text.slice(at + whole.length)) ? `${word} \u00b7${brk}` : whole));
 // (#11537, #11531) On the CITED side (each line on its own) a weight word ("kí", "kilô", ... and "ký") is read as a weight only in the narrow context ("hai ký tự" and "hai kí hiệu" ground no "hai kg"). A word out of that context is masked ("kíx"); see citedLineNumbers.
@@ -435,19 +435,22 @@ const NUMBER_END = `(?:${COUNT_UNIT}|vnd|vnđ|usd|eur|${NUMBER_RUN_WORD})(?![\\p
 const END_MARK = '[^\\p{L}\\p{N}\\p{M}\\p{Cf}\\s]';
 // A mark ends a number only when it is followed by a blank or the end of the text, so a joining mark ("tỉ-lệ", "tỉ/giá", "tỉ…lệ", "tư-vấn") or an opening bracket in front of a letter ("tỉ (lệ)") does not: the word goes on. Sticky: read
 // from `lastIndex` in the text itself, never in a cut of it (a run of marks longer than a window must not look like the end).
-const NUMBER_ENDS_RE = new RegExp(`\\s*[\\p{M}\\p{Cf}]*\\s*(?:$|${END_MARK}+(?=\\s|$)|\\p{N}|${NUMBER_END})`, 'iuy');
+const NUMBER_ENDS_RE = new RegExp(`\\s*(?:$|[^\\p{L}\\p{N}\\s]+(?=\\s|$)|\\p{N}|${NUMBER_END})`, 'iuy');
+// The CITED text's reading of the same (#11517): the mark is a plain mark (END_MARK), and a variation selector or a combining mark in front of it is skipped. The sentence's side keeps the reading above, so that a sentence that says "năm tỉ" + a stray selector + a blank is still checked as the number it says.
+const CITED_NUMBER_ENDS_RE = new RegExp(`\\s*[\\p{M}\\p{Cf}]*\\s*(?:$|${END_MARK}+(?=\\s|$)|\\p{N}|${NUMBER_END})`, 'iuy');
 // Scanned forward from the number word (a lookbehind over a long row of blanks would be quadratic). "tỉ mỉ" (also "tỉ, mỉ") is meticulous, no number.
-const TI_AFTER_NUMBER_RE = new RegExp(`(?<![\\p{L}\\p{N}])(${NUMBER_WORD_BEFORE}\\s+)tỉ(?![\\p{L}\\p{N}])(?![\\s,]+mỉ)(?=\\s*[\\p{M}\\p{Cf}]*\\s*(?:$|${END_MARK}+(?=\\s|$)|\\p{N}|${NUMBER_END}))`, 'giu');
+const TI_AFTER_NUMBER_RE = new RegExp(`(?<![\\p{L}\\p{N}])(${NUMBER_WORD_BEFORE}\\s+)tỉ(?![\\p{L}\\p{N}])(?![\\s,]+mỉ)(?=\\s*(?:$|[^\\p{L}\\p{N}\\s]+(?=\\s|$)|\\p{N}|${NUMBER_END}))`, 'giu');
+const CITED_TI_AFTER_NUMBER_RE = new RegExp(`(?<![\\p{L}\\p{N}])(${NUMBER_WORD_BEFORE}\\s+)tỉ(?![\\p{L}\\p{N}])(?![\\s,]+mỉ)(?=\\s*[\\p{M}\\p{Cf}]*\\s*(?:$|${END_MARK}+(?=\\s|$)|\\p{N}|${NUMBER_END}))`, 'giu');
 // (#11396) The CITED text's "tỉ" before a function word (a preposition, a conjunction, a particle: "Chi hai tỉ cho thiết bị") is "tỷ" too, so an honest sentence "hai tỷ" for it is kept. A whitelist of function words that start no ratio compound ("tỉ lệ", "tỉ giá",
 // "tỉ trọng", "tỉ suất", "tỉ số", "tỉ khối", "tỉ mỉ"): any other word after "tỉ" stays "tỉ", so a cited "thứ năm tỉ giá" does not ground "năm tỷ". Applied to the cited side only (the sentence's side reads a leftover "tỉ" as "tỷ" already).
 const TI_FUNCTION_WORDS = 'cho|để|vào|từ|của|trên|dưới|với|và|hoặc|nữa|thôi|rồi|nhé|ạ';
 const TI_BEFORE_FUNCTION_RE = new RegExp(`(?<![\\p{L}\\p{N}])(${NUMBER_WORD_BEFORE}\\s+)tỉ(?![\\p{L}\\p{N}])(?=\\s+(?:${TI_FUNCTION_WORDS})(?![\\p{L}\\p{N}]))`, 'giu');
 const TI_MI_RE = /(?<![\p{L}\p{N}])tỉ[\s,]+mỉ(?![\p{L}\p{N}])/giu;
 // The scan of `numberWordsIn` reads "tỷ" and "ngàn" but not "tỉ", so the text is given one spelling of those two before it is scanned ("tỉ" only right after a number and where it ends the number).
-const oneSpellingText = (text: string): string => text.replace(TI_AFTER_NUMBER_RE, '$1tỷ').replace(/(?<![\p{L}])ngàn(?![\p{L}])/giu, 'nghìn');
+const oneSpellingText = (text: string, cited = false): string => text.replace(cited ? CITED_TI_AFTER_NUMBER_RE : TI_AFTER_NUMBER_RE, '$1tỷ').replace(/(?<![\p{L}])ngàn(?![\p{L}])/giu, 'nghìn');
 // The cited text's spelling: the same, and a "tỉ" before a function word is "tỷ" (#11396). The lines read by `spokenNumbersIn` get ONLY the function-word rewrite, never `oneSpellingText` (that one works on the raw text, where a hidden
 // character before a blank would look like the end of a number: a cited "năm tỉ\u200b giá" must not become "năm tỷ").
-const citedSpellingText = (text: string): string => oneSpellingText(text).replace(TI_BEFORE_FUNCTION_RE, '$1tỷ');
+const citedSpellingText = (text: string): string => oneSpellingText(text, true).replace(TI_BEFORE_FUNCTION_RE, '$1tỷ');
 // What a unit may be followed by is looked at in a window, never in the rest of the text (a long text with many numbers would be quadratic).
 const UNIT_WINDOW = 40;
 const HIDDEN_RE = /(?![\t\n\r])\p{Cc}|\p{Cf}|[\u{E0000}-\u{E007F}]/gu;
@@ -455,7 +458,7 @@ const HIDDEN_RE = /(?![\t\n\r])\p{Cc}|\p{Cf}|[\u{E0000}-\u{E007F}]/gu;
 const BLANK_RE = /\u2800/gu;
 
 /** The numbers a text writes in Vietnamese words, one string each: a run of number words ("ba mươi triệu"), and a lone digit word with the count unit that follows it ("sáu phần trăm"). Lower case, single spaces, one spelling per word. */
-export function spokenNumbersIn(text: string): string[] {
+export function spokenNumbersIn(text: string, cited = false): string[] {
   // An invisible filler or a zero-width or format character between two words ("hai mươi" + U+3164 or U+200B + "triệu") is a blank, so that it cannot hide a number from the comparison; blanks are then one space, so that a
   // long row of them cannot push a unit out of its window. "tỉ mỉ" (meticulous) is one word, no number.
   const read = text
@@ -480,8 +483,9 @@ export function spokenNumbersIn(text: string): string[] {
     if (to === raw.length && to - from > 1 && raw[to - 1] === 'năm' && YEAR_AFTER_SCALE.has(raw[to - 2] as string) && TIME_WORD_AFTER_RE.test(read.slice((m.index ?? 0) + m[0].length, (m.index ?? 0) + m[0].length + UNIT_WINDOW))) to -= 1;
     const end = (m.index ?? 0) + m[0].length;
     // The last word of the number is followed by the text after the run (a trailing "linh" or "lẻ" that was cut off is a number word too): it is spelled as a number only where the number ends there.
-    NUMBER_ENDS_RE.lastIndex = end;
-    const endsHere = to < raw.length || NUMBER_ENDS_RE.test(read);
+    const endsRe = cited ? CITED_NUMBER_ENDS_RE : NUMBER_ENDS_RE;
+    endsRe.lastIndex = end;
+    const endsHere = to < raw.length || endsRe.test(read);
     const words = raw.slice(from, to).map((word, i, all) => {
       const last = i === all.length - 1;
       // "mốt" right after "mươi" is "một" whatever follows ("hai mươi mốt khách" is 21); "tỉ" and "tư" are a number only where it ends ("hai mươi tư vấn viên").
@@ -505,10 +509,10 @@ export function spokenNumbersIn(text: string): string[] {
 const withoutWeights = (keys: string[]): string[] => keys.filter((key) => !key.endsWith(' kg'));
 const onlyWeights = (keys: string[]): string[] => keys.filter((key) => key.endsWith(' kg'));
 const citedLineNumbers = (raw: string): string[] => {
-  const line = raw.replace(INVISIBLE_FILLER_RE, ' ').normalize('NFKC').replace(INVISIBLE_FILLER_RE, ' ').replace(KI_LO_RE, 'kilô');
+  const line = raw.normalize('NFKC').replace(KI_LO_RE, 'kilô');
   const out: string[] = [];
   for (const variant of [line, line.replace(TI_BEFORE_FUNCTION_RE, '$1tỷ')]) {
-    out.push(...withoutWeights(spokenNumbersIn(variant)), ...onlyWeights(spokenNumbersIn(variant.replace(KG_UNGUARDED_RE, '$1x'))));
+    out.push(...withoutWeights(spokenNumbersIn(variant, true)), ...onlyWeights(spokenNumbersIn(variant.replace(INVISIBLE_FILLER_RE, ' ').replace(KG_UNGUARDED_RE, '$1x'), true)));
   }
   return out;
 };
@@ -522,7 +526,7 @@ export function numberWordsGrounded(text: string, citedText: string): boolean {
   if (said.length === 0) return true;
   // The cited text is a list of lines (the facts a sentence cites are joined by a line break): a number never runs from one line into the next ("Ngân sách ba triệu" and "Hai người phụ trách" are not "ba triệu hai"). The
   // sentence side is read as one text, so that a line break written into a sentence cannot split a number it says.
-  const held = new Set([...numberWordsIn(citedSpellingText(citedText)), ...markWeightBeforeBreak(citedText.replace(INVISIBLE_FILLER_RE, ' ').normalize('NFKC')).split(LINE_BREAK_RE).flatMap(citedLineNumbers)]);
+  const held = new Set([...numberWordsIn(citedSpellingText(citedText)), ...markWeightBeforeBreak(citedText.normalize('NFKC')).split(LINE_BREAK_RE).flatMap(citedLineNumbers)]);
   // A number of the sentence that ends in "tỉ" left as it is (the word after it is not one that ends a number: "Chi hai tỉ cho thiết bị") is the number the cited text writes with "tỷ" as well as the one it writes with "tỉ". Only
   // the sentence's side reads it so: a cited "thứ năm tỉ giá" is no "năm tỷ", and a sentence that says "năm tỷ" is not grounded by it.
   return said.every((w) => held.has(w) || (w.endsWith(' tỉ') && held.has(`${w.slice(0, -2)}tỷ`)));
