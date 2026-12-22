@@ -274,6 +274,29 @@ describe('meeting grounding checks', () => {
   it.todo('compares a number written in digits with the same number written in words, both ways ("Giảm 6 phần trăm" for "sáu phần trăm", "Hai mươi triệu" for "20 triệu"), a number split by a comma or quotes, units not on the list (tấn, tiếng, usd, khách), multipliers and fractions ("gấp ba", "hai phần ba") and English number words #9396');
   it.todo('compares a lone "một" and the nouns a sentence counts by itself ("một người" for "hai người", "ba việc" for two items) #9396');
 
+  it('reads a cited "tỉ" followed by hidden characters in linear time (#11517)', () => {
+    const timed = (cited: string): number => {
+      const from = Date.now();
+      numberWordsGrounded('Có năm tỷ.', cited);
+      return Date.now() - from;
+    };
+    // a run of U+FEFF (a blank and a format character at once), of blanks, of selectors, and of a selector and a blank in turn, between "tỉ" and the next word
+    for (const cited of [`Có năm tỉ${'\uFEFF'.repeat(2000)}x`, `Có năm tỉ${' '.repeat(80000)}x`, `Có năm tỉ${'\uFE0F'.repeat(80000)}x`, `Có năm tỉ${'\uFE0F '.repeat(40000)}x`]) {
+      expect(timed(cited)).toBeLessThan(1000);
+    }
+  });
+
+  it('keeps what a stray variation selector, combining mark or filler leaves honest (#11517)', () => {
+    // a mark after the stray character still ends the number, and a stray character at the very end of the text is skipped
+    expect(numberWordsGrounded('Doanh thu năm tỷ.', 'Doanh thu năm tỉ\ufe0f.')).toBe(true);
+    expect(numberWordsGrounded('Doanh thu năm tỷ.', 'Doanh thu năm tỉ\u0301')).toBe(true);
+    // a weight stays a weight with a Hangul filler in the line, and a decomposed or full-width "ký" ends a line like "ký"
+    expect(numberWordsGrounded('Giao hai kg gạo.', 'Có hai ký\u3164 gạo.')).toBe(true);
+    expect(numberWordsGrounded('Giao hai kg gạo.', 'Có hai ký\u3164.')).toBe(true);
+    expect(numberWordsGrounded('Giao hai kg gạo.', 'Giao hai ky\u0301\nGiao vào sáng mai.')).toBe(true);
+    expect(numberWordsGrounded('Giao hai kg gạo.', 'Giao hai \uff4b\u00fd\nGiao vào sáng mai.')).toBe(true);
+  });
+
   it('reads weekdays and relative dates by their letters, with or without accents, and leaves other words alone', () => {
     expect(dayWordsIn('Gửi trước thứ Sáu hoặc thu sau, không muộn hơn tuần tới.')).toEqual(['thu sau', 'thu sau', 'tuan toi']);
     expect(dayWordsIn('Chốt hôm nay, họp lại ngày mai và cuối tuần.')).toEqual(['hom nay', 'ngay mai', 'cuoi tuan']);

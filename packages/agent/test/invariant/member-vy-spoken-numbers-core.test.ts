@@ -102,6 +102,14 @@ const CHANGED: ReadonlyArray<readonly [sentence: string, cited: string]> = [
   ["Mua hai kg gạo.", "Mật khẩu hai kí năm kí hiệu mới."],
   ["Mua hai kg gạo.", "Có hai ky\u0301 tự."],
   ["Mua hai kg gạo.", "Có hai \uff4b\u00fd tự."],
+  // (#11517) a Hangul filler after "ký" is a blank, so the weight context of the word after it decides; a decomposed or full-width "ký" before a line break is marked like "ký"
+  ["Giao hai kg gạo.", "Có hai ký\u3164 tự mới."],
+  ["Giao hai kg gạo.", "Có hai ký\u1160 tự."],
+  ["Giao hai kg gạo.", "Có hai ký\uffa0 tên."],
+  ["Giao hai kg gạo.", "Có hai ký\u115f hiệu."],
+  ["Giao hai kg gạo.", "Có hai ky\u0301\nhiệu."],
+  ["Giao hai kg gạo.", "Có hai \uff4b\u00fd\nhiệu."],
+  ["Giao hai kg gạo.", "Có hai ky\u0301\u2028hiệu."],
   // "tỉ" left as it is in a sentence is the cited "tỷ" of the same words and no other number
   ['Chi hai tỉ cho thiết bị.', 'Chi ba tỷ cho thiết bị.'],
   ['Cần hai tỉ để mua máy.', 'Cần hai mươi tỷ để mua máy.'],
@@ -144,6 +152,17 @@ const CHANGED: ReadonlyArray<readonly [sentence: string, cited: string]> = [
   ['Doanh thu năm tỷ.', 'Thứ năm tỉ\u200b giá tăng mạnh.'],
   ['Doanh thu hai tỷ.', 'Thứ hai tỉ \u200blệ tăng.'],
   ['Doanh thu năm tỷ.', 'Thứ năm tỉ\u2800 giá tăng mạnh.'],
+  // (#11517) a variation selector or a combining mark after "tỉ" is part of the word that goes on, no mark that ends the number
+  ['Doanh thu năm tỷ.', 'Thứ năm tỉ\ufe0f giá tăng mạnh.'],
+  ['Doanh thu năm tỷ.', 'Thứ năm tỉ\u0301 giá tăng mạnh.'],
+  ['Doanh thu năm tỷ.', 'Thứ năm tỉ\u0300 giá tăng mạnh.'],
+  ['Doanh thu năm tỷ.', 'Thứ năm tỉ \ufe0f giá tăng mạnh.'],
+  // a selector or a combining mark GLUED to the word that goes on is part of that word, no end of the number
+  ['Có năm tỷ.', 'Có năm tỉ\ufe0fhai trăm'],
+  ['Có năm tỷ.', 'Có năm tỉ\u0301ba'],
+  ['Có năm tỷ.', 'Có năm tỉ\u0301năm'],
+  ['Có 5 tỷ.', 'Có năm tỉ\ufe0fhai trăm'],
+  ['Có 5 tỷ.', 'Có năm tỉ\u0301ba'],
   ['Doanh thu hai tỷ.', 'Thứ hai tỉ \u2800lệ tăng.'],
   ['Doanh thu năm tỷ.', 'Thứ năm tỉ\u3164 giá tăng mạnh.'],
   ['Doanh thu hai tỷ.', 'Thứ hai tỉ \u3164lệ tăng.'],
