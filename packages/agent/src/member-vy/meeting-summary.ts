@@ -676,6 +676,9 @@ export function checkEnhanced(
   const noteAmounts = notes.flatMap((n) => amountsIn(n));
   // The amounts of a cited line, read once however many seconds cite it (the scope of each second holds the same lines).
   const lineAmounts = new Map<SummarySegment, string[]>();
+  // A turn the transcriber split in two ("Tổng là 120" | "triệu đồng.") says its amount across the cut: the lines of a scope that holds several are also read as one text, in the order of the transcript (#11291: they are the cited
+  // line and the same speaker's contiguous neighbours).
+  const amountsAcross = (lines: readonly SummarySegment[]): string[] => (lines.length < 2 ? [] : amountsIn([...lines].sort((a, b) => (segmentIndex.get(a) ?? 0) - (segmentIndex.get(b) ?? 0)).map((line) => line.text).join(' ')));
   const amountsOfLine = (line: SummarySegment): string[] => {
     const held = lineAmounts.get(line);
     if (held !== undefined) return held;
@@ -720,7 +723,7 @@ export function checkEnhanced(
       },
       // Each text is scanned on its own: a scale word at the end of one line and a money word at the start of the next are not one phrase (the scan reads across white space, a newline included).
       hasMoneyScaleWords: notesHaveMoneyScaleWords || citedTexts.some((t) => hasUngroundedMoneyOrScaleWords(t)),
-      amountsHeld: new Set([...scopeLines.flatMap((line) => amountsOfLine(line)), ...noteAmounts]),
+      amountsHeld: new Set([...scopeLines.flatMap((line) => amountsOfLine(line)), ...amountsAcross(scopeLines), ...noteAmounts]),
       lines: scopeLines,
     };
     scopes.set(second, scope);

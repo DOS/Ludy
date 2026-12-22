@@ -56,6 +56,13 @@ describe('an added line that repeats an amount of the cited lines is kept', () =
     expect(kept([seg(0, 20, 'Lan', 'Chi phí mỗi năm hai triệu đồng.')], 'Chi phí là hai triệu đồng.')).toEqual(['Chi phí là hai triệu đồng.']);
   });
 
+  it('keeps an amount that a split turn of the same speaker says across the cut', () => {
+    const talk = [seg(0, 10, 'Lan', 'Tổng là 120'), seg(10, 20, 'Lan', 'triệu đồng.')];
+    expect(kept(talk, 'Tổng là 120 triệu đồng.')).toEqual(['Tổng là 120 triệu đồng.']);
+    // The cut is no way to say another figure: the neighbour's own amounts are read as before.
+    expect(kept(talk, 'Tổng là 12 triệu đồng.')).toEqual([]);
+  });
+
   it('keeps an amount that the same speaker\'s neighbour of the cited line says', () => {
     const talk = [seg(0, 10, 'Nam', 'Em gửi báo giá cho khách A.'), seg(10, 20, 'Nam', 'Tổng là 120 triệu đồng, trong hai mươi ngày.')];
     expect(kept(talk, 'Tổng là 120 triệu đồng.', 5)).toEqual(['Tổng là 120 triệu đồng.']);
