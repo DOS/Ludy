@@ -1374,7 +1374,6 @@ export const partnerDocumentRequestCreate = defineCommand({
       idempotency_key: payload.idempotencyKey,
       partner_grant_id: grant.grantId,
     });
-    await ctx.activity('finance.document_request', reqRow.id, 'document_request.created', 'Partner created document request');
 
     return {
       request: {

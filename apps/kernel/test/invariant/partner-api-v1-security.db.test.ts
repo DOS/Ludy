@@ -485,7 +485,7 @@ suite('Accounting Partner Connect Slice 2 /partner/v1/* security invariants (#11
         description: 'Partner draft adjustment entry',
         lines: [
           { lineNo: 1, accountCode: '6422', debit: '500000', credit: '0', memo: 'Office supplies' },
-          { lineNo: 2, accountCode: '1111', debit: '0', credit: '500000', memo: 'Cash payment' },
+          { lineNo: 2, accountCode: '111', debit: '0', credit: '500000', memo: 'Cash payment' },
         ],
       }),
     });

@@ -187,7 +187,8 @@ interface AuthenticatedPartnerContext {
   actor: UserActor;
 }
 
-export function mountPartnerApiV1(app: Hono, deps: PartnerApiV1Deps): void {
+// oxlint-disable-next-line typescript/no-explicit-any
+export function mountPartnerApiV1(app: Hono<any>, deps: PartnerApiV1Deps): void {
   const ipLimiter = deps.ipLimiter ?? new RateLimiter({ perMinute: PARTNER_API_IP_PER_MINUTE });
   const grantLimiter = deps.grantLimiter ?? new RateLimiter({ perMinute: PARTNER_API_GRANT_PER_MINUTE });
   const accountAccess = createAccountEmailAccess(deps.config.AUTH_ALLOWED_EMAILS);
