@@ -455,7 +455,7 @@ export function HrAttendancePayPanel({
             </div>
 
             <div className="space-y-1">
-              <Label htmlFor="hr-att-pol-amount">{t('policyBonusAmount')}</Label>
+              <Label htmlFor="hr-att-pol-amount">{t('policyBonusAmount', { currency: orgCurrency })}</Label>
               <Input
                 id="hr-att-pol-amount"
                 className={PHONE_TARGET}

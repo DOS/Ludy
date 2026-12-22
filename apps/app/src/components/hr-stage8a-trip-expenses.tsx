@@ -267,13 +267,19 @@ export function HrSelfTripExpensesCard() {
     },
   });
 
+  const normalizedExpenseAmount = normalizeAmountString(amount.trim(), orgCurrency, locale);
+  const expenseAmountValid =
+    /^\d{1,12}(\.\d{1,2})?$/.test(normalizedExpenseAmount) &&
+    !/^0+(?:\.0+)?$/.test(normalizedExpenseAmount);
+  const expenseAmountInvalid = amount.trim() !== '' && !expenseAmountValid;
+
   const submitExpense = useMutation({
     mutationFn: (saveAsDraft: boolean) =>
       client.hr.self.businessTripExpenses.submit({
         tripRequestId: selectedTripId,
         category,
         expenseOn,
-        amount: normalizeAmountString(amount.trim(), orgCurrency, locale),
+        amount: normalizedExpenseAmount,
         ...(vendorName.trim() ? { vendorName: vendorName.trim() } : {}),
         ...(invoiceNumber.trim() ? { invoiceNumber: invoiceNumber.trim() } : {}),
         ...(description.trim() ? { description: description.trim() } : {}),
@@ -378,7 +384,7 @@ export function HrSelfTripExpensesCard() {
 
   const handleSubmitForm = (e: FormEvent) => {
     e.preventDefault();
-    if (!selectedTripId) return;
+    if (!selectedTripId || !expenseAmountValid) return;
     submitExpense.mutate(false);
   };
 
@@ -532,16 +538,28 @@ export function HrSelfTripExpensesCard() {
             </div>
 
             <div className="space-y-1">
-              <Label htmlFor="trip-exp-amount">{t('amountLabel')}</Label>
+              <Label htmlFor="trip-exp-amount">{t('amountLabel', { currency: orgCurrency })}</Label>
               <Input
                 id="trip-exp-amount"
                 inputMode="decimal"
                 value={amount}
+                aria-invalid={expenseAmountInvalid || undefined}
+                aria-describedby={expenseAmountInvalid ? 'trip-exp-amount-error' : undefined}
                 onChange={(e) => setAmount(sanitizeHrMoneyInput(e.target.value))}
                 required
                 className={PHONE_TARGET}
                 data-testid="hr-self-trip-expense-amount"
               />
+              {expenseAmountInvalid && (
+                <p
+                  id="trip-exp-amount-error"
+                  role="alert"
+                  className="text-xs text-destructive"
+                  data-testid="hr-self-trip-expense-amount-error"
+                >
+                  {t('amountInvalid')}
+                </p>
+              )}
             </div>
 
             <div className="space-y-1">
@@ -598,7 +616,7 @@ export function HrSelfTripExpensesCard() {
             <Button
               type="submit"
               loading={submitExpense.isPending && submitExpense.variables === false}
-              disabled={submitExpense.isPending || !selectedTripId || !amount.trim()}
+              disabled={submitExpense.isPending || !selectedTripId || !expenseAmountValid}
               className={PHONE_TARGET}
               data-testid="hr-self-trip-expense-submit"
             >
@@ -608,7 +626,7 @@ export function HrSelfTripExpensesCard() {
               type="button"
               variant="outline"
               loading={submitExpense.isPending && submitExpense.variables === true}
-              disabled={submitExpense.isPending || !selectedTripId || !amount.trim()}
+              disabled={submitExpense.isPending || !selectedTripId || !expenseAmountValid}
               className={PHONE_TARGET}
               onClick={() => submitExpense.mutate(true)}
               data-testid="hr-self-trip-expense-save-draft"

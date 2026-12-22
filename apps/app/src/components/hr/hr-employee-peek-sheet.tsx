@@ -421,7 +421,7 @@ export function TermsFields({
 
   const baseWageField = value.payBasis === 'monthly' ? (
     <div className="space-y-1">
-      <Label htmlFor={`${id}-wage`}>{t('baseWage')}</Label>
+      <Label htmlFor={`${id}-wage`}>{t('baseWage', { currency: orgCurrency })}</Label>
       <Input id={`${id}-wage`} value={value.baseWage} inputMode="decimal" maxLength={24} onChange={(e) => onChange({ baseWage: sanitizeHrMoneyInput(e.target.value) })} />
     </div>
   ) : null;
@@ -429,7 +429,7 @@ export function TermsFields({
   const hourlyFields = value.payBasis === 'hourly' ? (
     <>
       <div className="space-y-1">
-        <Label htmlFor={`${id}-hourly-rate`}>{t('hourlyRate')}</Label>
+        <Label htmlFor={`${id}-hourly-rate`}>{t('hourlyRate', { currency: orgCurrency })}</Label>
         <Input
           id={`${id}-hourly-rate`}
           value={value.hourlyRate}
@@ -470,7 +470,7 @@ export function TermsFields({
 
   const pieceRateField = value.payBasis === 'piece_rate' ? (
     <div className="space-y-1">
-      <Label htmlFor={`${id}-piece-rate`}>{t('pieceRate')}</Label>
+      <Label htmlFor={`${id}-piece-rate`}>{t('pieceRate', { currency: orgCurrency })}</Label>
       <Input
         id={`${id}-piece-rate`}
         value={value.pieceRate}
@@ -588,7 +588,7 @@ export function TermsFields({
             />
           </div>
           <div className="space-y-1">
-            <Label htmlFor={`${id}-probation-wage`}>{t('probationWage')}</Label>
+            <Label htmlFor={`${id}-probation-wage`}>{t('probationWage', { currency: orgCurrency })}</Label>
             <Input
               id={`${id}-probation-wage`}
               value={value.probationWage}
@@ -1691,10 +1691,10 @@ export function Detail({
         stacked
         head={
           e.erased
-            ? [t('effectiveFrom'), t('contractType'), t('contractTermCol'), t('probationCol'), t('region'), t('baseWage')]
+            ? [t('effectiveFrom'), t('contractType'), t('contractTermCol'), t('probationCol'), t('region'), t('baseWage', { currency: detailCurrency })]
             : signEnabled
-              ? [t('effectiveFrom'), t('contractType'), t('contractTermCol'), t('probationCol'), t('region'), t('baseWage'), t('sign.column'), '']
-              : [t('effectiveFrom'), t('contractType'), t('contractTermCol'), t('probationCol'), t('region'), t('baseWage'), '']
+              ? [t('effectiveFrom'), t('contractType'), t('contractTermCol'), t('probationCol'), t('region'), t('baseWage', { currency: detailCurrency }), t('sign.column'), '']
+              : [t('effectiveFrom'), t('contractType'), t('contractTermCol'), t('probationCol'), t('region'), t('baseWage', { currency: detailCurrency }), '']
         }
         numeric={[5]}
       >
@@ -1708,7 +1708,7 @@ export function Detail({
               <TableCell data-label={t('contractTermCol')}>{formatContractTermSummary(t, f, row)}</TableCell>
               <TableCell data-label={t('probationCol')}>{formatProbationSummary(t, f, row)}</TableCell>
               <TableCell data-label={t('region')}>{t('regionOption', { region: row.region })}</TableCell>
-              <TableCell data-label={t('baseWage')} className={HR_NUM_CELL}>
+              <TableCell data-label={t('baseWage', { currency: detailCurrency })} className={HR_NUM_CELL}>
                 {formatPaySummary(t, f, row)}
                 {row.payBasis !== 'monthly' && (
                   <Badge className="ml-2" variant="secondary">

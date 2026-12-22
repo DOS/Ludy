@@ -33,6 +33,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { DateInput } from './date-input.tsx';
 import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
+import { useHrCurrency } from '../lib/hr-currency.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
@@ -262,6 +263,7 @@ export function HrSelfStaffExpensesCard({
   const tFilter = useTranslations('hrEmployees.stage39bExpenses');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const f = useFormat();
+  const orgCurrency = useHrCurrency();
   const receiptInputId = useId();
   const fileRef = useRef<HTMLInputElement | null>(null);
   const formSessionRef = useRef(0);
@@ -788,13 +790,13 @@ export function HrSelfStaffExpensesCard({
             </div>
 
             <div className="space-y-1">
-              <Label htmlFor="staff-exp-amount">{t('amountLabel')}</Label>
+              <Label htmlFor="staff-exp-amount">{t('amountLabel', { currency: orgCurrency })}</Label>
               <Input
                 id="staff-exp-amount"
                 inputMode="decimal"
                 value={amount}
                 onChange={(e) => setAmount(e.target.value.replace(/[^0-9.,\s]/g, ''))}
-                placeholder="150000"
+                placeholder={orgCurrency === 'VND' ? '150000' : undefined}
                 required
                 className={PHONE_TARGET}
                 data-testid="hr-self-staff-expense-amount"

@@ -158,15 +158,14 @@ const { HrGlobalPayrollClosePanel } = await import(
 const { HrHolidayCalendarPanel } = await import(
   '../src/components/hr-stage11a-holiday-ot-panels.tsx'
 );
-const { HrRecurringAllowancesPanel, computePerWorkedDayAllowancePreview } = await import(
-  '../src/components/hr-stage8c-panels.tsx'
-);
+const { HrKpiCommissionsPanel, HrRecurringAllowancesPanel, computePerWorkedDayAllowancePreview } =
+  await import('../src/components/hr-stage8c-panels.tsx');
 const {
   buildAnnualOrgBudgetUpsertInput,
   buildSeedBaselineInput,
   keptMonthlyCapFromSeedResult,
 } = await import('../src/components/hr-payroll-budget-planner-panel.tsx');
-const { blankTerms, buildEmploymentPayload, termsValid } = await import(
+const { TermsFields, blankTerms, buildEmploymentPayload, termsValid } = await import(
   '../src/components/hr/hr-employee-peek-sheet.tsx'
 );
 const {
@@ -691,6 +690,36 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
       expect(html).not.toContain('data-testid="hr-payroll-gl-reconcile-card"');
       expect(html).not.toContain('VND');
       expect(html).not.toContain('₫');
+
+      // Draft Global USD sheet & Add Employee TermsFields also render USD labels with zero VND leaks
+      const draftUsdSheet = makeSheet('global', 'USD');
+      draftUsdSheet.run.status = 'draft';
+      cache.current.setQueryData(['hr', 'payroll', 'runs', 'sheet', { runId: RUN_USD }], draftUsdSheet);
+      const draftHtml = renderUi(
+        <Sheet
+          runId={RUN_USD}
+          approvedRuns={[]}
+          onBack={() => undefined}
+          orgSlug="acme-us"
+          isOwnerOrAdmin={true}
+          isGlobalOrg={true}
+          orgCurrency="USD"
+          onOpenDeductionRules={() => undefined}
+        />,
+        { locale: 'en', currency: 'USD' },
+      );
+      expect(draftHtml).toContain('Amount (USD)');
+      expect(draftHtml).not.toContain('VND');
+      expect(draftHtml).not.toContain('₫');
+
+      const termsHtml = renderUi(
+        <TermsFields id="add-emp-usd" value={blankTerms()} onChange={() => undefined} defaultExpanded={true} />,
+        { locale: 'en', currency: 'USD' },
+      );
+      expect(termsHtml).toContain('Base wage (USD per month)');
+      expect(termsHtml).toContain('Probation wage (USD per month)');
+      expect(termsHtml).not.toContain('VND');
+      expect(termsHtml).not.toContain('₫');
     });
 
     it('preserves 100% Vietnam (vn) payroll sheet UX including bank export & VietQR', () => {
@@ -964,6 +993,63 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
       };
       expect(termsValid(viUsdHourly, 'USD', 'vi')).toBe(true);
       expect(buildEmploymentPayload(viUsdHourly, 'USD', 'vi').hourlyRate).toBe('25.75');
+    });
+
+    it('enables HrKpiCommissionsPanel submit for valid grouped en and vi amounts and disables invalid vi dot-decimals', async () => {
+      const domHarness = createScopedDomHarness();
+      const body = domHarness.installScopedDom();
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
+
+      const renderKpi = () => (
+        <QueryClientProvider client={cache.current}>
+          <I18nProvider>
+            <OrgCurrencyProvider currency="USD">
+              <HrKpiCommissionsPanel
+                legalEntityId={LE_ID}
+                month="2026-12"
+                draft={true}
+                employees={[{ id: EMP_1, name: 'Alice Morgan' }]}
+                entriesOverride={[]}
+              />
+            </OrgCurrencyProvider>
+          </I18nProvider>
+        </QueryClientProvider>
+      );
+
+      const typeAmount = async (next: string) => {
+        const input = container.querySelector('[data-testid="hr-kpi-amount"]');
+        if (!input) throw new Error('Expected KPI amount input');
+        await act(async () => {
+          input.value = next;
+          input.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+          input.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+        });
+      };
+
+      try {
+        setActiveLocale('en');
+        await act(async () => {
+          root.render(renderKpi());
+        });
+        expect(container.querySelector('[data-testid="hr-kpi-submit"]')?.disabled).toBe(true);
+        await typeAmount('1,500');
+        expect(container.querySelector('[data-testid="hr-kpi-submit"]')?.disabled).toBe(false);
+
+        // Switch to Vietnamese locale: 1.500,50 is valid, 1500.50 is invalid
+        await act(async () => {
+          setActiveLocale('vi');
+          root.render(renderKpi());
+        });
+        await typeAmount('1.500,50');
+        expect(container.querySelector('[data-testid="hr-kpi-submit"]')?.disabled).toBe(false);
+        await typeAmount('1500.50');
+        expect(container.querySelector('[data-testid="hr-kpi-submit"]')?.disabled).toBe(true);
+      } finally {
+        await domHarness.teardownScopedDom();
+      }
     });
 
     it('parses AdjustForm signed, grouped, and decimal amounts in en and vi locales without misreading separators', () => {

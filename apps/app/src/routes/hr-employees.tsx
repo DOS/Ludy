@@ -1610,6 +1610,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
   const t = useTranslations('hrEmployees');
   const tc = useTranslations('common');
   const f = useFormat();
+  const pageCurrency = useHrCurrency();
   const signEnabled = useSignAppEnabled();
   const [activeTab, setActiveTab] = useState<HrEmployeesTab>(() =>
     typeof window !== 'undefined' && typeof window.location?.search === 'string'
@@ -2281,7 +2282,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
               )
             ) : (
               <div ref={directoryListRef} className="[&>div]:rounded-none [&>div]:border-0">
-                <DataTable stacked head={[t('name'), t('departmentAndTitle'), t('contractType'), t('region'), t('baseWage'), '']} numeric={[4]}>
+                <DataTable stacked head={[t('name'), t('departmentAndTitle'), t('contractType'), t('region'), t('baseWage', { currency: pageCurrency }), '']} numeric={[4]}>
                   {rows.map((r) => {
                     const deptLabel = [r.departmentName, r.jobTitle].filter(Boolean).join(' - ');
                     const showQuickRenew = hasRenewalAlert(r);
@@ -2333,7 +2334,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
                         </TableCell>
                         <TableCell data-label={t('contractType')}>{r.current ? t(`contracts.${r.current.contractType}`) : '-'}</TableCell>
                         <TableCell data-label={t('region')}>{r.current ? t('regionOption', { region: r.current.region }) : '-'}</TableCell>
-                        <TableCell data-label={t('baseWage')} className={NUM}>
+                        <TableCell data-label={t('baseWage', { currency: pageCurrency })} className={NUM}>
                           {r.current ? <MoneyText>{formatPaySummary(t, f, r.current)}</MoneyText> : '-'}
                         </TableCell>
                         <TableCell className="text-right">

@@ -459,7 +459,7 @@ export function HrSelfAdvanceTripCards({
               />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="adv-amount">{t('advanceAmountLabel')}</Label>
+              <Label htmlFor="adv-amount">{t('advanceAmountLabel', { currency: orgCurrency })}</Label>
               <Input
                 id="adv-amount"
                 inputMode="decimal"
@@ -811,7 +811,7 @@ export function HrSelfAdvanceTripCards({
                       ? [{ label: th('peek.department'), value: activeSelfAdvance.departmentName }]
                       : []),
                     { label: th('peek.status'), value: t(`statuses.${activeSelfAdvance.status}`) },
-                    { label: t('advanceAmountLabel'), value: f.money(activeSelfAdvance.amount), money: true },
+                    { label: t('advanceAmountLabel', { currency: orgCurrency }), value: f.money(activeSelfAdvance.amount), money: true },
                     { label: t('advanceMonthLabel'), value: activeSelfAdvance.month, mono: true },
                     ...(activeSelfAdvance.reason ? [{ label: th('peek.reason'), value: activeSelfAdvance.reason, span2: true }] : []),
                   ]}
@@ -896,7 +896,7 @@ export function HrSelfAdvanceTripCards({
               />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="trip-allowance">{t('tripAllowanceLabel')}</Label>
+              <Label htmlFor="trip-allowance">{t('tripAllowanceLabel', { currency: orgCurrency })}</Label>
               <Input
                 id="trip-allowance"
                 inputMode="decimal"
@@ -1063,7 +1063,7 @@ export function HrSelfAdvanceTripCards({
                   { label: th('peek.employee'), value: activeSelfTrip.employeeName },
                   { label: th('peek.status'), value: t(`statuses.${activeSelfTrip.status}`) },
                   { label: t('tripDestinationLabel'), value: activeSelfTrip.destination ?? '-' },
-                  { label: t('tripAllowanceLabel'), value: f.money(activeSelfTrip.estimatedAllowance), money: true },
+                  { label: t('tripAllowanceLabel', { currency: orgCurrency }), value: f.money(activeSelfTrip.estimatedAllowance), money: true },
                   { label: t('tripStartLabel'), value: f.date(activeSelfTrip.startOn), mono: true },
                   { label: t('tripEndLabel'), value: f.date(activeSelfTrip.endOn), mono: true },
                   ...(activeSelfTrip.purpose ? [{ label: th('peek.reason'), value: activeSelfTrip.purpose, span2: true }] : []),
@@ -1821,7 +1821,7 @@ export function HrPayrollAdjustmentsPanel(props: {
             </NativeSelect>
           </div>
           <div className="space-y-1">
-            <Label htmlFor="adj-amount">{t('amountLabel')}</Label>
+            <Label htmlFor="adj-amount">{t('amountLabel', { currency: orgCurrency })}</Label>
             <Input
               id="adj-amount"
               inputMode="decimal"
@@ -1980,7 +1980,7 @@ export function HrPayrollAdjustmentsPanel(props: {
             { label: th('peek.employee'), value: activeAdj.employeeName },
             { label: th('peek.status'), value: t(`statuses.${activeAdj.status}`) },
             { label: t('kindLabel'), value: t(`kinds.${activeAdj.kind}`) },
-            { label: t('amountLabel'), value: f.money(activeAdj.amount), money: true },
+            { label: t('amountLabel', { currency: orgCurrency }), value: f.money(activeAdj.amount), money: true },
             ...(activeAdj.reason ? [{ label: th('peek.reason'), value: activeAdj.reason, span2: true }] : []),
           ]}
           extraContent={

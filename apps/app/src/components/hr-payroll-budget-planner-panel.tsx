@@ -1669,16 +1669,18 @@ export function HrPayrollBudgetPlannerPanel({
               ]}
               numeric={[1, 2, 3, 4, 5, 6, 7, 8, 9]}
               foot={(() => {
-                const totalActiveGross = data.months
-                  .reduce((acc, m) => acc.plus(money(m.activeGrossVnd)), money(0))
-                  .toFixed(0);
-                const totalOffersAndPlannedGross = data.months
-                  .reduce(
+                const totalActiveGross = roundBudgetMoney(
+                  data.months.reduce((acc, m) => acc.plus(money(m.activeGrossVnd)), money(0)),
+                  budgetScale,
+                );
+                const totalOffersAndPlannedGross = roundBudgetMoney(
+                  data.months.reduce(
                     (acc, m) =>
                       acc.plus(money(m.committedOfferGrossVnd)).plus(money(m.plannedHireGrossVnd)),
                     money(0),
-                  )
-                  .toFixed(0);
+                  ),
+                  budgetScale,
+                );
                 return (
                   <TableRow data-testid="hr-budget-timeline-totals">
                     <TableCell className="font-semibold">{t('timeline.totalsRow')}</TableCell>
@@ -1728,9 +1730,10 @@ export function HrPayrollBudgetPlannerPanel({
               })()}
             >
               {data.months.map((m) => {
-                const offersAndPlannedGross = money(m.committedOfferGrossVnd)
-                  .plus(money(m.plannedHireGrossVnd))
-                  .toFixed(0);
+                const offersAndPlannedGross = roundBudgetMoney(
+                  money(m.committedOfferGrossVnd).plus(money(m.plannedHireGrossVnd)),
+                  budgetScale,
+                );
                 const hasTetCliff = m.isTetPayoutMonth || money(m.tetPayoutCliffVnd).greaterThan(0);
                 return (
                   <TableRow

@@ -456,7 +456,9 @@ export function HrRecurringAllowancesPanel({
 
             <div className="space-y-1">
               <Label htmlFor="hr-allow-amount">
-                {calcBasis === 'per_worked_day' ? t('allowanceDailyAmount') : t('allowanceAmount')}
+                {calcBasis === 'per_worked_day'
+                  ? t('allowanceDailyAmount', { currency: orgCurrency })
+                  : t('allowanceAmount', { currency: orgCurrency })}
               </Label>
               <Input
                 id="hr-allow-amount"
@@ -822,7 +824,7 @@ export function HrKpiCommissionsPanel({
               </div>
 
               <div className="space-y-1">
-                <Label htmlFor={`hr-kpi-amount-${month}`}>{t('kpiAmount')}</Label>
+                <Label htmlFor={`hr-kpi-amount-${month}`}>{t('kpiAmount', { currency: kpiOrgCurrency })}</Label>
                 <Input
                   id={`hr-kpi-amount-${month}`}
                   className={PHONE_TARGET}
@@ -864,7 +866,7 @@ export function HrKpiCommissionsPanel({
                 size="sm"
                 className={PHONE_TARGET}
                 loading={createMut.isPending}
-                disabled={!selectedEmpId || !amountOk(amount)}
+                disabled={!selectedEmpId || !kpiAmountValid}
                 data-testid="hr-kpi-submit"
               >
                 {t('kpiAddBtn')}
@@ -1111,7 +1113,7 @@ export function HrRaiseSimulatorPanel({
               >
                 {HR_RAISE_MODES.map((m) => (
                   <NativeSelectOption key={m} value={m}>
-                    {m === 'percent' ? t('simModePercent') : t('simModeAmount')}
+                    {m === 'percent' ? t('simModePercent') : t('simModeAmount', { currency: raiseOrgCurrency })}
                   </NativeSelectOption>
                 ))}
               </NativeSelect>
@@ -1119,7 +1121,7 @@ export function HrRaiseSimulatorPanel({
 
             <div className="space-y-1">
               <Label htmlFor="hr-sim-value">
-                {defaultMode === 'percent' ? t('simValuePercent') : t('simValueAmount')}
+                {defaultMode === 'percent' ? t('simValuePercent') : t('simValueAmount', { currency: raiseOrgCurrency })}
               </Label>
               <Input
                 id="hr-sim-value"

@@ -60,6 +60,7 @@ import {
 } from './hr-contract-sign-handoff.tsx';
 import { ErrorText, LoadError, TableSkeleton } from './ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
+import { useHrCurrency } from '../lib/hr-currency.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
@@ -376,6 +377,7 @@ export function HrContractRenewalDrawer({
   const t = useTranslations('hrEmployees');
   const tr = useTranslations('hrEmployees.renewal');
   const f = useFormat();
+  const orgCurrency = useHrCurrency();
   const { locale } = useLocaleSetting();
   const { slug = '' } = useParams({ strict: false }) as { slug?: string };
   const navigate = useNavigate();
@@ -853,7 +855,7 @@ export function HrContractRenewalDrawer({
 
                 {(form.payBasis === 'monthly' || (form.baseWage.trim() !== '' && form.baseWage.trim() !== '0')) && (
                   <div className="space-y-1">
-                    <Label htmlFor={`${uid}-base-wage`}>{t('baseWage')}</Label>
+                    <Label htmlFor={`${uid}-base-wage`}>{t('baseWage', { currency: orgCurrency })}</Label>
                     <Input
                       id={`${uid}-base-wage`}
                       inputMode="numeric"
@@ -870,7 +872,7 @@ export function HrContractRenewalDrawer({
                 {form.payBasis === 'hourly' && (
                   <>
                     <div className="space-y-1">
-                      <Label htmlFor={`${uid}-hourly-rate`}>{t('hourlyRate')}</Label>
+                      <Label htmlFor={`${uid}-hourly-rate`}>{t('hourlyRate', { currency: orgCurrency })}</Label>
                       <Input
                         id={`${uid}-hourly-rate`}
                         inputMode="decimal"
@@ -899,7 +901,7 @@ export function HrContractRenewalDrawer({
 
                 {form.payBasis === 'piece_rate' && (
                   <div className="space-y-1">
-                    <Label htmlFor={`${uid}-piece-rate`}>{t('pieceRate')}</Label>
+                    <Label htmlFor={`${uid}-piece-rate`}>{t('pieceRate', { currency: orgCurrency })}</Label>
                     <Input
                       id={`${uid}-piece-rate`}
                       inputMode="decimal"
