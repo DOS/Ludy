@@ -758,13 +758,13 @@ describe('MeetingRedactionModal hardening (#10468)', () => {
     expect(modalElement(tree).props['visible']).toBe(false);
     expect(queryHarness.registered?.enabled).toBe(false);
 
-    // Valid userId opens modal, but unbound session (boundUserId === null) fails closed on read and write
+    // Valid userId with unbound session (boundUserId === null) stays closed, keeps query disabled, and fails closed on read and write
     runtimeHarness.boundUserId = null;
     queryHarness.state.data = makeCandidatesData();
     queryHarness.state.dataUpdatedAt = 100;
     tree = driver.rerender({ userId: USER_1 });
-    expect(modalElement(tree).props['visible']).toBe(true);
-    expect(queryHarness.registered?.enabled).toBe(true);
+    expect(modalElement(tree).props['visible']).toBe(false);
+    expect(queryHarness.registered?.enabled).toBe(false);
 
     let thrown: unknown = null;
     try {
