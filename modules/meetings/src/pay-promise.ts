@@ -32,26 +32,83 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { vyReason } from './ask.ts';
-import { vnDay } from './retention.ts';
+import { dayAfter, vnDay } from './retention.ts';
 import { isSummaryEnabled } from './summary-run.ts';
-import { ROLES, openMeeting, userOf } from './transcript.ts';
+import { ROLES, clockNow, openMeeting, stripUnsafeUnicode } from './transcript.ts';
 
 export const PAY_PROMISE_FEATURE = 'meetings.pay_promise';
+export const PAY_PROMISE_START_LOCK_PREFIX = 'meetings.pay_promise.start';
 
 interface KeptPartyRow {
   kept_id: string;
   kept_name: string;
 }
 
-const DAY_MS = 86_400_000;
 const ITEMS_READ_MAX = 300;
 const LINKED_PARTIES_SCAN_MAX = 60;
-const COLLECTION_GET_CONCURRENCY = 5;
+const COLLECTION_DEGRADE_CODES = new Set<string>([
+  'PARTY_NOT_FOUND',
+  'NOT_FOUND',
+  SIGNAL_PARTIAL_VIEW_CODE,
+  'FORBIDDEN',
+  'MODULE_OFF',
+]);
 const EMPTY = (meetingId: string): PayPromiseCheckOutput => ({ meetingId, parties: [], proposal: null });
 
-async function requireRecorder(trx: QueryContext['trx'], orgId: string, meetingId: string, userId: string) {
-  const meeting = await openMeeting(trx, orgId, meetingId);
-  if (meeting.recorder_user_id !== userId) {
+/** Require a direct authenticated user actor, rejecting system/agent actors, blank userId, and delegated MCP grants. */
+export function requireDirectPayPromiseUser(actor: QueryContext['actor']): string {
+  if (actor.type !== 'user' || actor.mcp) {
+    throw new DomainError('FORBIDDEN', 403, 'Only authenticated members can perform this action');
+  }
+  const userId = typeof actor.userId === 'string' ? actor.userId.trim() : '';
+  if (userId === '') {
+    throw new DomainError('FORBIDDEN', 403, 'Only authenticated members can perform this action');
+  }
+  return userId;
+}
+
+/** Canonical case-folded advisory lock key serializing concurrent `meetings.pay_promise.start` calls per (org, meeting). */
+export function payPromiseStartLockKey(orgId: string, meetingId: string): string {
+  return `${PAY_PROMISE_START_LOCK_PREFIX}:${orgId.trim().toLowerCase()}:${meetingId.trim().toLowerCase()}`;
+}
+
+async function lockPayPromiseStart(trx: QueryContext['trx'], orgId: string, meetingId: string): Promise<void> {
+  const key = payPromiseStartLockKey(orgId, meetingId);
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`.execute(trx);
+}
+
+/** Maps a non-null `vyReason(ctx)` refusal to the pay-promise DomainError code and HTTP status (fail closed). */
+export function assertPayPromiseVyAllowed(reason: 'off' | 'forbidden' | 'paused' | 'budget' | null): void {
+  if (reason === null) return;
+  if (reason === 'off') throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
+  if (reason === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'You do not have permission to use Vy');
+  if (reason === 'paused' || reason === 'budget') {
+    throw new DomainError('AI_BUDGET_EXHAUSTED', 422, 'Vy is paused or out of monthly AI budget');
+  }
+  throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
+}
+
+function safeMeetingDay(startedAt: unknown, createdAt: unknown, fallbackNow: Date): string {
+  for (const raw of [startedAt, createdAt]) {
+    const candidate = raw instanceof Date ? raw : typeof raw === 'string' && raw.trim() !== '' ? new Date(raw) : null;
+    if (candidate && Number.isFinite(candidate.getTime())) {
+      try {
+        return vnDay(candidate);
+      } catch {
+        // Fall through to next timestamp candidate.
+      }
+    }
+  }
+  return vnDay(fallbackNow);
+}
+
+function safeNonNegativeInt(value: unknown): number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+}
+
+async function requireRecorder(trx: QueryContext['trx'], orgId: string, meetingId: string, userId: string, now: Date) {
+  const meeting = await openMeeting(trx, orgId, meetingId, now);
+  if (meeting.recorder_user_id.toLowerCase() !== userId.toLowerCase()) {
     throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can check payment promises for this meeting');
   }
   return meeting;
@@ -61,6 +118,7 @@ async function loadPublishedPayPromiseLines(
   trx: QueryContext['trx'],
   orgId: string,
   meetingId: string,
+  now: Date,
 ): Promise<{ meetingDay: string; language: 'vi' | 'en'; lines: PayPromiseLineInput[] } | null> {
   const meetingRow = await trx
     .selectFrom('ludy_meetings.meeting')
@@ -97,23 +155,26 @@ async function loadPublishedPayPromiseLines(
   const decisionScanLimit = Math.min(decisions.length, RESULT_DECISIONS_MAX);
   for (let i = 0; i < decisionScanLimit; i += 1) {
     const entry = decisions[i];
-    if (typeof entry === 'string' && entry.trim() !== '') {
-      lines.push({ sourceKind: 'decision', sourceIndex: i, itemId: null, text: entry });
-    }
+    if (typeof entry !== 'string') continue;
+    const text = stripUnsafeUnicode(entry);
+    if (text === '') continue;
+    lines.push({ sourceKind: 'decision', sourceIndex: i, itemId: null, text });
   }
   for (const item of publishedItems) {
-    if (item.title.trim() === '') continue;
+    const text = stripUnsafeUnicode(item.title);
+    if (text === '') continue;
+    const whenDrafted = typeof item.when_drafted === 'string' ? stripUnsafeUnicode(item.when_drafted) : item.when_drafted;
     lines.push({
       sourceKind: 'action_item',
       sourceIndex: null,
       itemId: item.id,
-      text: item.title,
-      whenDrafted: item.when_drafted,
+      text,
+      whenDrafted,
     });
   }
 
   return {
-    meetingDay: vnDay(meetingRow.started_at ?? meetingRow.created_at),
+    meetingDay: safeMeetingDay(meetingRow.started_at, meetingRow.created_at, now),
     language: meetingRow.language === 'en' ? 'en' : 'vi',
     lines,
   };
@@ -144,9 +205,17 @@ async function loadLinkedOverdueParties(
     LIMIT ${LINKED_PARTIES_SCAN_MAX}
   `.execute(ctx.trx);
 
-  const keptList = resolvedRows
-    .map((r) => ({ partyId: r.kept_id, name: r.kept_name.trim() }))
-    .filter((p) => p.name !== '');
+  const keptList: Array<{ partyId: string; name: string }> = [];
+  const seenPartyIds = new Set<string>();
+  for (const r of resolvedRows) {
+    const partyId = r.kept_id.trim();
+    const partyKey = partyId.toLowerCase();
+    if (partyKey === '' || seenPartyIds.has(partyKey)) continue;
+    const name = stripUnsafeUnicode(r.kept_name);
+    if (name === '') continue;
+    seenPartyIds.add(partyKey);
+    keptList.push({ partyId, name });
+  }
   if (keptList.length === 0) return { parties: [], overdueInvoiceCount: 0 };
 
   const overdueParties: Array<{ partyId: string; name: string }> = [];
@@ -175,14 +244,18 @@ async function loadLinkedOverdueParties(
     const overdueOpenCountByParty = new Map<string, number>();
     for (const item of summaryRes.value.items) {
       if (hasPositiveDecimalAmount(item.overdueAmount)) {
-        overdueOpenCountByParty.set(item.partyId, item.openCount);
+        const key = item.partyId.trim().toLowerCase();
+        if (key !== '') {
+          overdueOpenCountByParty.set(key, safeNonNegativeInt(item.openCount));
+        }
       }
     }
     for (const party of chunkParties) {
-      const openCount = overdueOpenCountByParty.get(party.partyId);
+      const openCount = overdueOpenCountByParty.get(party.partyId.toLowerCase());
       if (openCount === undefined) continue;
       overdueParties.push(party);
-      overdueInvoiceCount += openCount;
+      const nextCount = overdueInvoiceCount + openCount;
+      overdueInvoiceCount = Number.isSafeInteger(nextCount) ? nextCount : Number.MAX_SAFE_INTEGER;
       if (overdueParties.length >= PAY_PROMISE_PARTIES_MAX) break;
     }
   }
@@ -190,36 +263,33 @@ async function loadLinkedOverdueParties(
   const boundedOverdueParties = overdueParties.slice(0, PAY_PROMISE_PARTIES_MAX);
   if (boundedOverdueParties.length === 0) return { parties: [], overdueInvoiceCount: 0 };
 
+  // Run sequentially on the shared ctx.trx transaction client (never Promise.all on a single pg client).
   const pausedByParty = new Map<string, string | null>();
-  for (let offset = 0; offset < boundedOverdueParties.length; offset += COLLECTION_GET_CONCURRENCY) {
-    const batch = boundedOverdueParties.slice(offset, offset + COLLECTION_GET_CONCURRENCY);
-    const settled = await Promise.all(
-      batch.map(async (party) => {
-        try {
-          const colRes = await ctx.query<{ partyId: string; pausedUntil: string | null }>('finance.customer_collection.get', {
-            partyId: party.partyId,
-          });
-          return [party.partyId, colRes.status === 'ok' ? colRes.value.pausedUntil : null] as const;
-        } catch (error) {
-          if (
-            error instanceof DomainError &&
-            (error.code === 'PARTY_NOT_FOUND' || error.code === 'FORBIDDEN' || error.code === 'MODULE_OFF')
-          ) {
-            return [party.partyId, null] as const;
-          }
-          throw error;
+  for (const party of boundedOverdueParties) {
+    const partyKey = party.partyId.toLowerCase();
+    let pausedUntil: string | null = null;
+    try {
+      const colRes = await ctx.query<{ partyId: string; pausedUntil: string | null }>('finance.customer_collection.get', {
+        partyId: party.partyId,
+      });
+      if (colRes.status === 'ok') {
+        const returnedKey = typeof colRes.value.partyId === 'string' && colRes.value.partyId.trim() !== '' ? colRes.value.partyId.trim().toLowerCase() : partyKey;
+        if (returnedKey === partyKey) {
+          pausedUntil = colRes.value.pausedUntil ?? null;
         }
-      }),
-    );
-    for (const [partyId, pausedUntil] of settled) {
-      pausedByParty.set(partyId, pausedUntil);
+      }
+    } catch (error) {
+      if (!(error instanceof DomainError && COLLECTION_DEGRADE_CODES.has(error.code))) {
+        throw error;
+      }
     }
+    pausedByParty.set(partyKey, pausedUntil);
   }
 
   const parties: PayPromiseParty[] = boundedOverdueParties.map((party) => ({
     partyId: party.partyId,
     name: party.name,
-    pausedUntil: pausedByParty.get(party.partyId) ?? null,
+    pausedUntil: pausedByParty.get(party.partyId.toLowerCase()) ?? null,
   }));
 
   return { parties, overdueInvoiceCount };
@@ -232,21 +302,21 @@ export const payPromiseCheck = defineQuery({
   sensitive: true,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<PayPromiseCheckOutput> => {
-    const userId = userOf(ctx.actor);
-    await requireRecorder(ctx.trx, ctx.orgId, input.meetingId, userId);
+    const userId = requireDirectPayPromiseUser(ctx.actor);
+    const now = clockNow(ctx);
+    await requireRecorder(ctx.trx, ctx.orgId, input.meetingId, userId, now);
 
-    const loaded = await loadPublishedPayPromiseLines(ctx.trx, ctx.orgId, input.meetingId);
+    const loaded = await loadPublishedPayPromiseLines(ctx.trx, ctx.orgId, input.meetingId, now);
     if (!loaded || loaded.lines.length === 0) return EMPTY(input.meetingId);
-
-    const now = new Date();
-    const proposal = detectPayPromise(loaded.lines, {
-      meetingDay: loaded.meetingDay,
-      today: vnDay(now),
-      maxDay: vnDay(new Date(now.getTime() + PAY_PROMISE_PAUSE_MAX_DAYS * DAY_MS)),
-    });
 
     const { parties } = await loadLinkedOverdueParties(ctx, input.meetingId);
     if (parties.length === 0) return EMPTY(input.meetingId);
+
+    const proposal = detectPayPromise(loaded.lines, {
+      meetingDay: loaded.meetingDay,
+      today: vnDay(now),
+      maxDay: dayAfter(now, PAY_PROMISE_PAUSE_MAX_DAYS),
+    });
 
     return zPayPromiseCheckOutput.parse({ meetingId: input.meetingId, parties, proposal });
   },
@@ -257,9 +327,14 @@ export const payPromiseStatus = defineQuery({
   input: zSummaryRef,
   access: ROLES,
   handler: async (ctx, input) => {
-    const userId = userOf(ctx.actor);
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    const reason = meeting.recorder_user_id !== userId ? ('not_recorder' as const) : await vyReason(ctx);
+    const userId = requireDirectPayPromiseUser(ctx.actor);
+    const now = clockNow(ctx);
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
+    const reason = !isSummaryEnabled()
+      ? ('off' as const)
+      : meeting.recorder_user_id.toLowerCase() !== userId.toLowerCase()
+        ? ('not_recorder' as const)
+        : await vyReason(ctx);
     return zSummaryStatus.parse({ meetingId: input.meetingId, enabled: reason === null, reason });
   },
 });
@@ -271,14 +346,14 @@ export const payPromiseFacts = defineQuery({
   sensitive: true,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<PayPromiseFacts> => {
-    const userId = userOf(ctx.actor);
-    await requireRecorder(ctx.trx, ctx.orgId, input.meetingId, userId);
+    const userId = requireDirectPayPromiseUser(ctx.actor);
+    const now = clockNow(ctx);
+    await requireRecorder(ctx.trx, ctx.orgId, input.meetingId, userId, now);
 
-    const now = new Date();
     const today = vnDay(now);
-    const maxDay = vnDay(new Date(now.getTime() + PAY_PROMISE_PAUSE_MAX_DAYS * DAY_MS));
+    const maxDay = dayAfter(now, PAY_PROMISE_PAUSE_MAX_DAYS);
 
-    const loaded = await loadPublishedPayPromiseLines(ctx.trx, ctx.orgId, input.meetingId);
+    const loaded = await loadPublishedPayPromiseLines(ctx.trx, ctx.orgId, input.meetingId, now);
     if (!loaded || loaded.lines.length === 0) {
       return zPayPromiseFacts.parse({
         meetingDay: loaded?.meetingDay ?? today,
@@ -330,9 +405,20 @@ export const payPromiseStart = defineCommand({
   access: ROLES,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
-    const userId = userOf(ctx.actor);
+    const userId = requireDirectPayPromiseUser(ctx.actor);
+    const now = clockNow(ctx);
+    // Pre-gate deployment switch, meeting/recorder access, and Vy availability before taking the advisory lock.
     if (!isSummaryEnabled()) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
-    await requireRecorder(ctx.trx, ctx.orgId, input.meetingId, userId);
+    await requireRecorder(ctx.trx, ctx.orgId, input.meetingId, userId, now);
+    assertPayPromiseVyAllowed(await vyReason(ctx));
+
+    await lockPayPromiseStart(ctx.trx, ctx.orgId, input.meetingId);
+
+    // Re-verify under the advisory lock that the meeting still exists, has unexpired text retention, belongs to the caller, and Vy is still allowed.
+    if (!isSummaryEnabled()) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
+    await requireRecorder(ctx.trx, ctx.orgId, input.meetingId, userId, clockNow(ctx));
+    assertPayPromiseVyAllowed(await vyReason(ctx));
+
     const started = await ctx.run<{ runId: string }>('kernel.member_vy.run.start', {
       feature: PAY_PROMISE_FEATURE,
       subjectType: PAY_PROMISE_FEATURE,
