@@ -51,10 +51,11 @@ function aiBadgeVariant(state: HrGlReconcileAiState): 'brand' | 'warning' | 'sec
 function formatSignedVnd(
   formatMoney: (value: string | null | undefined, currency?: string) => string,
   amount: string,
+  currency?: string,
 ): string {
   const dec = money(amount);
-  if (dec.isZero()) return formatMoney('0', 'VND');
-  const absFormatted = formatMoney(dec.abs().toFixed(), 'VND');
+  if (dec.isZero()) return formatMoney('0', currency);
+  const absFormatted = formatMoney(dec.abs().toFixed(), currency);
   return dec.isNegative() ? `-${absFormatted}` : `+${absFormatted}`;
 }
 
@@ -416,13 +417,13 @@ export function HrPayrollGlReconcilePanel({
             <StatCard
               density="compact"
               label={t('kpi.expectedAccrued')}
-              value={<MoneyText>{f.money(data.totals.expectedAccrued, 'VND')}</MoneyText>}
+              value={<MoneyText>{f.money(data.totals.expectedAccrued)}</MoneyText>}
               data-testid="hr-gl-reconcile-kpi-expected"
             />
             <StatCard
               density="compact"
               label={t('kpi.glCredit')}
-              value={<MoneyText>{f.money(data.totals.glPeriodCredit, 'VND')}</MoneyText>}
+              value={<MoneyText>{f.money(data.totals.glPeriodCredit)}</MoneyText>}
               data-testid="hr-gl-reconcile-kpi-gl-credit"
             />
             <StatCard
@@ -434,7 +435,7 @@ export function HrPayrollGlReconcilePanel({
             <StatCard
               density="compact"
               label={t('kpi.unpaidRemaining')}
-              value={<MoneyText>{f.money(data.totals.unpaidRemaining, 'VND')}</MoneyText>}
+              value={<MoneyText>{f.money(data.totals.unpaidRemaining)}</MoneyText>}
               data-testid="hr-gl-reconcile-kpi-unpaid"
             />
           </StatStrip>
@@ -465,19 +466,19 @@ export function HrPayrollGlReconcilePanel({
                     </TableCell>
                     <TableCell data-label={t('cols.kind')}>{t(accountKindKey(row.kind))}</TableCell>
                     <TableCell data-label={t('cols.expectedAccrued')} className={NUM}>
-                      <MoneyText>{f.money(row.expectedAccrued, 'VND')}</MoneyText>
+                      <MoneyText>{f.money(row.expectedAccrued)}</MoneyText>
                     </TableCell>
                     <TableCell data-label={t('cols.glCredit')} className={NUM}>
-                      <MoneyText>{f.money(row.glPeriodCredit, 'VND')}</MoneyText>
+                      <MoneyText>{f.money(row.glPeriodCredit)}</MoneyText>
                     </TableCell>
                     <TableCell data-label={t('cols.glDebit')} className={NUM}>
-                      <MoneyText>{f.money(row.glPeriodDebit, 'VND')}</MoneyText>
+                      <MoneyText>{f.money(row.glPeriodDebit)}</MoneyText>
                     </TableCell>
                     <TableCell data-label={t('cols.accrualDelta')} className={NUM}>
                       <MoneyText>{formatSignedVnd(f.money, row.accrualDelta)}</MoneyText>
                     </TableCell>
                     <TableCell data-label={t('cols.unpaidRemaining')} className={NUM}>
-                      <MoneyText>{f.money(row.unpaidRemaining, 'VND')}</MoneyText>
+                      <MoneyText>{f.money(row.unpaidRemaining)}</MoneyText>
                     </TableCell>
                     <TableCell data-label={t('cols.status')}>
                       <Badge variant={statusBadgeVariant(row.status)}>
@@ -511,19 +512,19 @@ export function HrPayrollGlReconcilePanel({
               <div className="rounded-md bg-background/80 p-2.5">
                 <dt className="text-xs text-muted-foreground">{t('pitTieOut.quarterExpected')}</dt>
                 <dd className="mt-1 font-medium tabular-nums">
-                  <MoneyText>{f.money(data.pitTieOut.quarterExpectedPit, 'VND')}</MoneyText>
+                  <MoneyText>{f.money(data.pitTieOut.quarterExpectedPit)}</MoneyText>
                 </dd>
               </div>
               <div className="rounded-md bg-background/80 p-2.5">
                 <dt className="text-xs text-muted-foreground">{t('pitTieOut.quarterGlCredit')}</dt>
                 <dd className="mt-1 font-medium tabular-nums">
-                  <MoneyText>{f.money(data.pitTieOut.quarterGl3335Credit, 'VND')}</MoneyText>
+                  <MoneyText>{f.money(data.pitTieOut.quarterGl3335Credit)}</MoneyText>
                 </dd>
               </div>
               <div className="rounded-md bg-background/80 p-2.5">
                 <dt className="text-xs text-muted-foreground">{t('pitTieOut.quarterGlDebit')}</dt>
                 <dd className="mt-1 font-medium tabular-nums">
-                  <MoneyText>{f.money(data.pitTieOut.quarterGl3335Debit, 'VND')}</MoneyText>
+                  <MoneyText>{f.money(data.pitTieOut.quarterGl3335Debit)}</MoneyText>
                 </dd>
               </div>
               <div className="rounded-md bg-background/80 p-2.5">
@@ -537,8 +538,8 @@ export function HrPayrollGlReconcilePanel({
             <p className="text-xs text-muted-foreground">
               {t('pitTieOut.monthSummary', {
                 month: data.month,
-                expected: f.money(data.pitTieOut.monthExpectedPit, 'VND'),
-                glCredit: f.money(data.pitTieOut.monthGl3335Credit, 'VND'),
+                expected: f.money(data.pitTieOut.monthExpectedPit),
+                glCredit: f.money(data.pitTieOut.monthGl3335Credit),
                 delta: formatSignedVnd(f.money, data.pitTieOut.monthDelta),
               })}
               {' | '}

@@ -627,6 +627,7 @@ describe('Projects Wave 36A Slice 3: @Vy Work Order Brief & Delivery Audit UI (#
       projectId: PROJECT_A,
       taskId: null,
       milestoneId: null,
+      budgetLineId: null,
       vendorKind: 'person',
       vendorPartyId: null,
       vendorName: 'Nguyen Minh Anh',

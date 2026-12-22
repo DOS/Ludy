@@ -28,7 +28,8 @@ function sources(dir: string, skipTests = false): string[] {
 // transcribeAudio is the adapter's own HTTP call to the transcription endpoint (transcribe.ts): it is a model call too. A
 // definition (`function transcribeAudio(`) is not a call.
 // streamExternalAgentTurn is the external agent chat gateway's SSE turn call (external-agent-http.ts): metered too.
-const CALL = '(?:generateText|generateObject|streamText|streamObject|embed|embedMany|generateImage|generateSpeech|transcribe|transcribeAudio|streamExternalAgentTurn)';
+// runExternalMcpToolCall is the external MCP read-only tool call for Vy (external-mcp-client.ts): metered too.
+const CALL = '(?:generateText|generateObject|streamText|streamObject|embed|embedMany|generateImage|generateSpeech|transcribe|transcribeAudio|streamExternalAgentTurn|runExternalMcpToolCall)';
 const MODEL_CALL = new RegExp(`(?<!function )\\b${CALL}\\s*\\(`, 'g');
 // The call is a thunk that may take the meter's `sent` callback and may make it before the model call: `() => CALL(`, `(sent) => CALL(`, or `(sent) => { ...; return CALL(` (a block of at most 600 characters without a brace).
 const METERED_CALL = new RegExp(`\\bmetered\\(\\s*'([a-z][a-z0-9_.]*)',\\s*\\(\\s*(?:sent)?\\s*\\)\\s*=>\\s*(?:\\{[^}]{0,600}?\\breturn\\s+)?${CALL}\\(`, 'g');

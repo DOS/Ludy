@@ -76,9 +76,20 @@ export interface HrWatchLabels {
   openStep: string;
 }
 
-export function hrWatchHref(item: Pick<HrActionFeedItem, 'href' | 'tabHint'>): string | null {
+export function hrWatchHref(
+  item: Pick<HrActionFeedItem, 'href' | 'tabHint'> & {
+    category?: HrActionFeedItem['category'] | undefined;
+  },
+): string | null {
   const base = safeHrHref(item.href);
   if (base === null) return null;
+  if (
+    (base === '/hr/payroll' && item.tabHint === 'global_close') ||
+    item.category === 'global_payroll_draft_open' ||
+    item.category === 'global_payroll_missing_payout_details'
+  ) {
+    return safeHrHref('/hr/payroll?tab=global_close');
+  }
   if (base === '/hr/attendance' && item.tabHint === 'shifts') {
     return safeHrHref('/hr/attendance?tab=shifts');
   }
@@ -105,9 +116,6 @@ export function hrWatchHref(item: Pick<HrActionFeedItem, 'href' | 'tabHint'>): s
   }
   if (base === '/hr/payroll' && item.tabHint === 'budget') {
     return safeHrHref('/hr/payroll?tab=budget');
-  }
-  if (base === '/hr/payroll' && item.tabHint === 'global_close') {
-    return safeHrHref('/hr/payroll?tab=global_close');
   }
   if (base === '/hr/recruiting' && (item.tabHint === 'headcount_slots' || item.tabHint === 'budget')) {
     return safeHrHref('/hr/recruiting?tab=headcount_slots');

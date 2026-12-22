@@ -162,15 +162,15 @@ export function HrSelfAttendancePayCard({
               </div>
               <p className="text-xs text-muted-foreground">
                 {bonus.qualified
-                  ? t('awardedSummary', { amount: f.money(bonus.awardedAmount, 'VND') })
-                  : t('forfeitedSummary', { amount: f.money(bonus.bonusAmount, 'VND') })}
+                  ? t('awardedSummary', { amount: f.money(bonus.awardedAmount) })
+                  : t('forfeitedSummary', { amount: f.money(bonus.bonusAmount) })}
               </p>
             </div>
 
             <div className="text-right">
               <p className="text-xs text-muted-foreground">{t('bonusAmountLabel')}</p>
               <p className="text-base font-semibold text-foreground">
-                <MoneyText>{f.money(bonus.bonusAmount, 'VND')}</MoneyText>
+                <MoneyText>{f.money(bonus.bonusAmount)}</MoneyText>
               </p>
             </div>
           </div>
@@ -281,7 +281,7 @@ export function HrSelfAttendancePayCard({
             <div className="text-right text-xs">
               <span className="text-muted-foreground">{t('perDayTotalLabel')}: </span>
               <span className="font-semibold text-foreground">
-                <MoneyText>{f.money(data.perWorkedDayTotals.accruedTotal, 'VND')}</MoneyText>
+                <MoneyText>{f.money(data.perWorkedDayTotals.accruedTotal)}</MoneyText>
               </span>
             </div>
           </div>
@@ -296,8 +296,8 @@ export function HrSelfAttendancePayCard({
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="tabular-nums text-muted-foreground">
                     {t('mealCapUsage', {
-                      used: f.money(data.perWorkedDayTotals.mealTaxExemptUsed, 'VND'),
-                      limit: f.money(data.perWorkedDayTotals.mealCapMonthlyLimit, 'VND'),
+                      used: f.money(data.perWorkedDayTotals.mealTaxExemptUsed),
+                      limit: f.money(data.perWorkedDayTotals.mealCapMonthlyLimit),
                     })}
                   </span>
                   {data.perWorkedDayTotals.mealCapExceeded && (
@@ -327,10 +327,10 @@ export function HrSelfAttendancePayCard({
               <p className="text-muted-foreground">
                 {data.perWorkedDayTotals.mealCapExceeded
                   ? t('mealCapExceededHint', {
-                      taxable: f.money(mealTaxableAmount, 'VND'),
+                      taxable: f.money(mealTaxableAmount),
                     })
                   : t('mealCapRemainingHint', {
-                      remaining: f.money(data.perWorkedDayTotals.mealCapRemaining, 'VND'),
+                      remaining: f.money(data.perWorkedDayTotals.mealCapRemaining),
                     })}
               </p>
             </div>
@@ -363,18 +363,18 @@ export function HrSelfAttendancePayCard({
                   </div>
                 </TableCell>
                 <TableCell data-label={t('colDailyRate')} className={NUM}>
-                  <MoneyText>{f.money(item.dailyRate, 'VND')}</MoneyText>
+                  <MoneyText>{f.money(item.dailyRate)}</MoneyText>
                 </TableCell>
                 <TableCell data-label={t('colEffectiveDays')} className={NUM}>
                   {item.effectiveDays}
                 </TableCell>
                 <TableCell data-label={t('colAccrued')} className={`${NUM} font-medium`}>
-                  <MoneyText>{f.money(item.accruedAmount, 'VND')}</MoneyText>
+                  <MoneyText>{f.money(item.accruedAmount)}</MoneyText>
                 </TableCell>
                 <TableCell data-label={t('colPitSplit')} className="text-xs text-muted-foreground">
                   {t('pitSplitCell', {
-                    exempt: f.money(item.taxExemptAmount, 'VND'),
-                    taxable: f.money(item.taxableAmount, 'VND'),
+                    exempt: f.money(item.taxExemptAmount),
+                    taxable: f.money(item.taxableAmount),
                   })}
                 </TableCell>
               </TableRow>

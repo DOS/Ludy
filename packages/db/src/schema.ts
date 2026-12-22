@@ -466,6 +466,36 @@ export type ExternalCallTable = Refine<
   }
 >;
 
+// Pillar 3 External MCP Connectors (#11758).
+export const EXTERNAL_MCP_AUTH_MODES = ['none', 'bearer', 'oauth_bearer'] as const;
+export type ExternalMcpAuthMode = (typeof EXTERNAL_MCP_AUTH_MODES)[number];
+export const EXTERNAL_MCP_SERVER_STATUSES = ['pending', 'connected', 'error', 'disabled'] as const;
+export type ExternalMcpServerStatus = (typeof EXTERNAL_MCP_SERVER_STATUSES)[number];
+export const EXTERNAL_MCP_TOOL_ACCESS_MODES = ['read_only', 'approval_required'] as const;
+export type ExternalMcpToolAccessMode = (typeof EXTERNAL_MCP_TOOL_ACCESS_MODES)[number];
+export const EXTERNAL_MCP_PROPOSAL_STATUSES = ['pending', 'approved', 'rejected', 'executed', 'failed', 'unknown'] as const;
+export type ExternalMcpProposalStatus = (typeof EXTERNAL_MCP_PROPOSAL_STATUSES)[number];
+
+export type ExternalMcpServerTable = Refine<
+  G.KernelExternalMcpServerTable,
+  {
+    auth_mode: Generated<ExternalMcpAuthMode>;
+    status: Generated<ExternalMcpServerStatus>;
+  }
+>;
+export type ExternalMcpToolTable = Refine<
+  G.KernelExternalMcpToolTable,
+  {
+    access_mode: Generated<ExternalMcpToolAccessMode>;
+  }
+>;
+export type ExternalMcpActionProposalTable = Refine<
+  G.KernelExternalMcpActionProposalTable,
+  {
+    status: Generated<ExternalMcpProposalStatus>;
+  }
+>;
+
 // Outbound mail (Email plan §3.2-3.3, #538): one row per mail, and the addresses an org must not mail.
 export const MAIL_STREAMS = ['system', 'transactional', 'marketing'] as const;
 export const MAIL_STATUSES = ['queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'suppressed', 'failed', 'ambiguous'] as const;
@@ -3886,6 +3916,40 @@ export type ProjectsProjectMaterialReturnTable = Refine<
   }
 >;
 
+export const PROJECT_BUDGET_LINE_CATEGORIES = [
+  'materials',
+  'subcontractor',
+  'labor',
+  'equipment',
+  'travel',
+  'software',
+  'overhead',
+  'other',
+] as const;
+export type ProjectBudgetLineCategory = (typeof PROJECT_BUDGET_LINE_CATEGORIES)[number];
+
+export const PROJECT_BUDGET_LINE_SOURCE_KINDS = [
+  'manual',
+  'crm_quote',
+  'change_order',
+  'csv_import',
+  'template',
+] as const;
+export type ProjectBudgetLineSourceKind = (typeof PROJECT_BUDGET_LINE_SOURCE_KINDS)[number];
+
+export const PROJECT_BUDGET_LINE_STATUSES = ['active', 'locked', 'archived'] as const;
+export type ProjectBudgetLineStatus = (typeof PROJECT_BUDGET_LINE_STATUSES)[number];
+
+export type ProjectsProjectBudgetLineTable = Refine<
+  G.ProjectsProjectBudgetLineTable,
+  {
+    category: ProjectBudgetLineCategory;
+    currency: Generated<ProjectBudgetCurrency>;
+    source_kind: Generated<ProjectBudgetLineSourceKind>;
+    status: Generated<ProjectBudgetLineStatus>;
+  }
+>;
+
 export const PORTAL_UPDATE_STATUSES = ['draft', 'published'] as const;
 export type PortalUpdateStatus = (typeof PORTAL_UPDATE_STATUSES)[number];
 
@@ -4825,6 +4889,7 @@ type Refined = Tables<{
   'ludy_projects.project_automation_proposal': ProjectsProjectAutomationProposalTable;
   'ludy_projects.project_automation_rule': ProjectsProjectAutomationRuleTable;
   'ludy_projects.project_automation_run': ProjectsProjectAutomationRunTable;
+  'ludy_projects.project_budget_line': ProjectsProjectBudgetLineTable;
   'ludy_projects.project_calendar_feed': G.ProjectsProjectCalendarFeedTable;
   'ludy_projects.project_cash_advance': ProjectsProjectCashAdvanceTable;
   'ludy_projects.project_cash_advance_settlement': ProjectsProjectCashAdvanceSettlementTable;
@@ -4945,6 +5010,9 @@ type Refined = Tables<{
   'ludy_kernel.conversation_draft': ConversationDraftTable;
   'ludy_kernel.conversation_note': ConversationNoteTable;
   'ludy_kernel.external_call': ExternalCallTable;
+  'ludy_kernel.external_mcp_action_proposal': ExternalMcpActionProposalTable;
+  'ludy_kernel.external_mcp_server': ExternalMcpServerTable;
+  'ludy_kernel.external_mcp_tool': ExternalMcpToolTable;
   'ludy_kernel.activity': ActivityTable;
   'ludy_kernel.member_availability': MemberAvailabilityTable;
   'ludy_kernel.member_permission_override': MemberPermissionOverrideTable;

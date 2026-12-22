@@ -106,9 +106,7 @@ describe('briefFiguresPaired with count labels: the honest wordings stay', () =>
     ['Khách sạn Biển Xanh còn 2 hóa đơn mở, cần nhắc khách sớm.', RECEIVABLE],
     ['Khách sạn Biển Xanh có 1 hóa đơn quá hạn, cần nhắc.', RECEIVABLE],
     ['Nghĩa vụ đã xác nhận trị giá 120.000.000 VND, còn 2 việc chờ: giao bơ trước tám giờ.', OBLIGATION],
-    // a number the title writes, with a wording that is not on the list, is left to the other rules
-    ['Hợp đồng 2 bên cung cấp bơ, 1 trên 3 người đã ký.', SIGN_TITLE],
-    ['Hợp đồng 2 bên cung cấp bơ.', SIGN_TITLE],
+    // (the title quoted as written with its number is kept only with the typed pieces of the cited fact: "keeps the honest counts of a fact whose name or title writes numbers", and the #11547 tests below; with none it is dropped)
   ];
   it.each(KEPT.map(([text, fact]) => [text, fact] as const))('keeps "%s"', (text, fact) => {
     expect(briefFiguresPaired(text, [fact])).toBe(true);
@@ -343,7 +341,176 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
   });
   // Taken out of honestShape (the PO's reviewer found false keeps: a sum over two facts, a name that prefixes another fact's name, a supplier read as a customer, a title with no obligation in it); a new shape must bind to ONE cited fact, #11571.
   it.todo('keeps "Nghĩa vụ có cả 2 người đã ký." for a signing line of 2 of 2 whose title is an obligation #11571');
-  it.todo('keeps "Khách có tổng 2 hóa đơn." and "Tổng 2 hóa đơn mở." for one cited receivable that holds 2 open invoices #11571');
+  describe('the receivable total: "Tổng N hóa đơn [mở]" and "Khách có|còn tổng N hóa đơn [mở]" (#11571)', () => {
+    // The line as `briefLines` writes it ("Customer receivable[ for <name>]: <totals>[; +K other currencies]; N open invoices[; N overdue; ...]"); the typed piece is the name.
+    const receivable = (name: string, open: number, overdue = 0, other = 0) => ({
+      text: `Customer receivable${name === '' ? '' : ` for ${name}`}: 12.000.000 VND${other > 0 ? `; +${other} other ${other === 1 ? 'currency' : 'currencies'}` : ''}; ${open} open ${open === 1 ? 'invoice' : 'invoices'}${overdue > 0 ? `; ${overdue} overdue; overdue: 8.000.000 VND; oldest overdue due: 2026-10-30` : ''}; last paid: 2026-09-15`,
+      typed: name === '' ? [] : [name],
+    });
+    // both tone-mark spellings of "hóa" ("hoá" puts the mark on the a); the state word "mở" is required
+    const SHAPES = (n: number) => [`Tổng ${n} hóa đơn mở.`, `Tổng ${n} hoá đơn mở.`, `Khách có tổng ${n} hóa đơn mở.`, `Khách còn tổng ${n} hoá đơn mở.`, `khách có tổng ${n} hóa đơn mở`];
+    // a bare total may be read as all invoices, paid ones included, which the brief does not know: dropped
+    const BARE = (n: number) => [`Tổng ${n} hóa đơn.`, `Tổng ${n} hoá đơn.`, `Khách có tổng ${n} hóa đơn.`, `Khách còn tổng ${n} hoá đơn.`];
+    const NEAR = (n: number) => [`Tổng ${n} hóa đơn quá hạn.`, `Có tổng ${n} hóa đơn mở.`, `Tổng ${n} hóa đơn chưa trả.`, `Khách có tổng ${n} hóa đơn nợ.`, `Tổng ${n} nghĩa vụ.`, `Tổng ${n} người ký.`, `Khách sạn Biển Xanh có tổng ${n} hóa đơn mở.`, `Tổng ${n} hóa đơn mở, 1 quá hạn.`];
+
+    it('keeps the shapes for one cited receivable that holds N open invoices, typed or not', () => {
+      for (const fact of [receivable('Khách sạn Biển Xanh', 2), receivable('Khách sạn Biển Xanh', 2, 1, 1), receivable('', 2)]) {
+        for (const text of SHAPES(2)) {
+          expect(briefFiguresPaired(text, [fact.text], [fact.typed]), text).toBe(true);
+          expect(briefFiguresPaired(text, [fact.text]), text).toBe(true);
+        }
+      }
+    });
+
+    it('keeps a closing full stop or exclamation mark, a blank before it, and drops a question (it makes no claim)', () => {
+      const fact = receivable('Khách sạn Biển Xanh', 2);
+      for (const text of ['Tổng 2 hóa đơn mở', 'Tổng 2 hóa đơn mở.', 'Tổng 2 hóa đơn mở!', 'Tổng 2 hóa đơn mở .']) expect(briefFiguresPaired(text, [fact.text], [fact.typed]), text).toBe(true);
+      for (const text of ['Tổng 2 hóa đơn mở?', 'Tổng 2 hóa đơn mở?!', 'Tổng 2 hóa đơn mở ?', 'Khách có tổng 2 hóa đơn mở?', 'Tổng 2 hóa đơn mở..', 'Tổng 2 hóa đơn mở.!']) expect(briefFiguresPaired(text, [fact.text], [fact.typed]), text).toBe(false);
+    });
+
+    it('drops the other counts, the wordings that are not the shapes, and every shape for a fact that is not one receivable', () => {
+      const fact = receivable('Khách sạn Biển Xanh', 2, 1);
+      for (const text of [...SHAPES(1), ...SHAPES(3), ...NEAR(2), ...BARE(2)]) expect(briefFiguresPaired(text, [fact.text], [fact.typed]), text).toBe(false);
+      // the count of overdue invoices is no total of open invoices
+      for (const text of SHAPES(1)) expect(briefFiguresPaired(text, [fact.text], [fact.typed]), text).toBe(false);
+      const payable = { text: 'Supplier payable for Công ty Bột Sạch: 36.500.000 VND; 2 unpaid bills; since 2026-10-02', typed: ['Công ty Bột Sạch'] };
+      for (const text of SHAPES(2)) {
+        // "khách" is a customer: a supplier payable is not a receivable, and two cited facts leave the verdict to the other readers (a sum over two facts)
+        expect(briefFiguresPaired(text, [payable.text], [payable.typed]), text).toBe(false);
+        expect(briefFiguresPaired(text, [fact.text, receivable('Công ty An', 2).text], [fact.typed, ['Công ty An']]), text).toBe(false);
+        expect(briefFiguresPaired(text, [fact.text, payable.text], [fact.typed, payable.typed]), text).toBe(false);
+      }
+    });
+
+    it('never reads the count from a name: a name that writes the grammar or a figure labels nothing', () => {
+      for (const name of ['Bơ (3 open invoices)', 'Bơ; 3 open invoices', 'X: 3 open invoices; Y']) {
+        const fact = receivable(name, 2);
+        for (const text of SHAPES(3)) {
+          expect(briefFiguresPaired(text, [fact.text], [fact.typed]), `${name} / ${text}`).toBe(false);
+          expect(briefFiguresPaired(text, [fact.text]), `${name} / ${text}`).toBe(false);
+        }
+        // the honest count of the same line: kept with the typed name, dropped (fail closed) without it
+        for (const text of SHAPES(2)) {
+          expect(briefFiguresPaired(text, [fact.text], [fact.typed]), `${name} / ${text}`).toBe(true);
+          expect(briefFiguresPaired(text, [fact.text]), `${name} / ${text}`).toBe(false);
+        }
+      }
+      // a name with a figure and no typed piece: not a receivable of this shape (fail closed), with the piece it is
+      const numbered = receivable('Công ty 3', 2);
+      expect(briefFiguresPaired('Tổng 2 hóa đơn mở.', [numbered.text])).toBe(false);
+      expect(briefFiguresPaired('Tổng 2 hóa đơn mở.', [numbered.text], [numbered.typed])).toBe(true);
+      // a typed piece that does not match its line is a caller that does not match: dropped
+      expect(briefFiguresPaired('Tổng 2 hóa đơn mở.', [numbered.text], [['Công ty khác']])).toBe(false);
+    });
+
+    it('reads the label that code wrote last: a name that spells totals and a count label is followed by the real one (review of #11811)', () => {
+      for (const name of ['X: 5 VND; 3 open invoices; Y', 'X: 5 VND; 3 open invoices; last paid: 2026-01-01; Y', 'X: 5 VND; 3 open invoices; 3 overdue; overdue', 'X: 1 VND; 3 open invoices']) {
+        const fact = receivable(name, 2);
+        for (const text of SHAPES(3)) {
+          expect(briefFiguresPaired(text, [fact.text]), `${name} / ${text}`).toBe(false);
+          expect(briefFiguresPaired(text, [fact.text], [fact.typed]), `${name} / ${text}`).toBe(false);
+        }
+        // the honest count of the same line: kept with the typed name, dropped without it (the line is ambiguous)
+        for (const text of SHAPES(2)) {
+          expect(briefFiguresPaired(text, [fact.text], [fact.typed]), `${name} / ${text}`).toBe(true);
+          expect(briefFiguresPaired(text, [fact.text]), `${name} / ${text}`).toBe(false);
+        }
+      }
+    });
+
+    it('matches the oracle on a grid: it keeps a sentence of the shapes exactly when the one cited receivable holds N open invoices', () => {
+      let kept = 0;
+      for (const name of ['Khách sạn Biển Xanh', 'Bơ (3 open invoices)', 'overdue', '']) {
+        for (let open = 1; open <= 6; open++) {
+          for (const overdue of [0, 1, open]) {
+            for (const other of [0, 2]) {
+              const fact = receivable(name, open, overdue, other);
+              for (let n = 0; n <= 8; n++) {
+                for (const text of SHAPES(n)) {
+                  const got = briefFiguresPaired(text, [fact.text], [fact.typed]);
+                  if (got) kept += 1;
+                  expect(got, `${text} | ${fact.text}`).toBe(n === open);
+                }
+              }
+            }
+          }
+        }
+      }
+      expect(kept).toBeGreaterThan(0);
+    });
+  });
+  describe('the payable total: "Tổng N hóa đơn chưa trả" and "Nhà cung cấp có|còn [tổng] N hóa đơn chưa trả" (#11571)', () => {
+    // The line as `briefLines` writes it ("Supplier payable[ for <name>]: <totals>[; +K other currencies]; N unpaid bills[; since <date>]"); the typed piece is the name.
+    const payable = (name: string, unpaid: number, other = 0) => ({
+      text: `Supplier payable${name === '' ? '' : ` for ${name}`}: 36.500.000 VND${other > 0 ? `; +${other} other ${other === 1 ? 'currency' : 'currencies'}` : ''}; ${unpaid} unpaid ${unpaid === 1 ? 'bill' : 'bills'}; since 2026-10-02`,
+      typed: name === '' ? [] : [name],
+    });
+    const SHAPES = (n: number) => [`Tổng ${n} hóa đơn chưa trả.`, `Tổng ${n} hoá đơn chưa thanh toán.`, `Nhà cung cấp có tổng ${n} hóa đơn chưa trả.`, `Nhà cung cấp còn tổng ${n} hoá đơn chưa trả.`, `Nhà cung cấp còn ${n} hóa đơn chưa trả.`, `nhà cung cấp có ${n} hóa đơn chưa thanh toán`];
+    // the state word is required and "khách" is a customer (a name before the sentence is a later shape: dev's own reader already judges it)
+    const NEAR = (n: number) => [`Tổng ${n} hóa đơn.`, `Khách có tổng ${n} hóa đơn chưa trả.`, `Nhà cung cấp có tổng ${n} hóa đơn mở.`, `Tổng ${n} hóa đơn quá hạn.`, `Tổng ${n} nghĩa vụ chưa trả.`, `Tổng ${n} hóa đơn chưa trả, 1 quá hạn.`];
+
+    it('drops a question (it makes no claim)', () => {
+      const fact = payable('Công ty Bột Sạch', 3);
+      for (const text of ['Tổng 3 hóa đơn chưa trả.', 'Tổng 3 hóa đơn chưa trả!', 'Tổng 3 hóa đơn chưa trả .']) expect(briefFiguresPaired(text, [fact.text], [fact.typed]), text).toBe(true);
+      for (const text of ['Tổng 3 hóa đơn chưa trả?', 'Tổng 3 hóa đơn chưa trả?!', 'Nhà cung cấp có tổng 3 hóa đơn chưa trả?']) expect(briefFiguresPaired(text, [fact.text], [fact.typed]), text).toBe(false);
+    });
+
+    it('keeps the shapes for one cited supplier payable that holds N unpaid bills, typed or not', () => {
+      for (const fact of [payable('Công ty Bột Sạch', 3), payable('Công ty Bột Sạch', 3, 1), payable('', 3)]) {
+        for (const text of SHAPES(3)) {
+          expect(briefFiguresPaired(text, [fact.text], [fact.typed]), text).toBe(true);
+          expect(briefFiguresPaired(text, [fact.text]), text).toBe(true);
+        }
+      }
+    });
+
+    it('drops the other counts, the near-miss wordings, and every shape for a fact that is not one payable', () => {
+      const fact = payable('Công ty Bột Sạch', 3);
+      for (const text of [...SHAPES(2), ...SHAPES(4), ...NEAR(3)]) expect(briefFiguresPaired(text, [fact.text], [fact.typed]), text).toBe(false);
+      const receivable = { text: 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 3 open invoices; last paid: 2026-09-15', typed: ['Khách sạn Biển Xanh'] };
+      // the wordings with "tổng" only: "Nhà cung cấp còn N hóa đơn chưa trả" is judged by dev's own reader, which this shape does not change
+      for (const text of SHAPES(3).filter((one) => /tổng/iu.test(one))) {
+        // a receivable is no payable, and two cited facts leave the verdict to the other readers (a sum over two facts)
+        expect(briefFiguresPaired(text, [receivable.text], [receivable.typed]), text).toBe(false);
+        expect(briefFiguresPaired(text, [fact.text, payable('Công ty An', 3).text], [fact.typed, ['Công ty An']]), text).toBe(false);
+        expect(briefFiguresPaired(text, [fact.text, receivable.text], [fact.typed, receivable.typed]), text).toBe(false);
+      }
+    });
+
+    it('never reads the count from a name', () => {
+      for (const name of ['Bơ (3 unpaid bills)', 'Bơ; 3 unpaid bills', 'X: 3 unpaid bills; Y']) {
+        const fact = payable(name, 5);
+        for (const text of SHAPES(3)) expect(briefFiguresPaired(text, [fact.text], [fact.typed]), `${name} / ${text}`).toBe(false);
+        for (const text of SHAPES(5)) expect(briefFiguresPaired(text, [fact.text], [fact.typed]), `${name} / ${text}`).toBe(true);
+        // untyped: the "Tổng" wordings, which only this shape keeps, fail closed (the wordings of dev's own reader are judged by it, #11771)
+        for (const text of SHAPES(5).filter((one) => /^tổng/iu.test(one))) expect(briefFiguresPaired(text, [fact.text]), `${name} / ${text}`).toBe(false);
+        for (const text of SHAPES(3).filter((one) => /^tổng/iu.test(one))) expect(briefFiguresPaired(text, [fact.text]), `${name} / ${text}`).toBe(false);
+      }
+    });
+
+    it('reads the label that code wrote last: a name that spells totals and a count label is followed by the real one', () => {
+      for (const name of ['X: 5 VND; 3 unpaid bills; Y', 'X: 5 VND; 3 unpaid bills; since 2026-01-01; Y', 'X: 1 VND; 3 unpaid bills']) {
+        const fact = payable(name, 5);
+        for (const text of SHAPES(3)) expect(briefFiguresPaired(text, [fact.text], [fact.typed]), `${name} / ${text}`).toBe(false);
+        for (const text of SHAPES(5)) expect(briefFiguresPaired(text, [fact.text], [fact.typed]), `${name} / ${text}`).toBe(true);
+        for (const text of SHAPES(3).filter((one) => /^tổng/iu.test(one))) expect(briefFiguresPaired(text, [fact.text]), `${name} / ${text}`).toBe(false);
+        for (const text of SHAPES(5).filter((one) => /^tổng/iu.test(one))) expect(briefFiguresPaired(text, [fact.text]), `${name} / ${text}`).toBe(false);
+      }
+    });
+
+    it('matches the oracle on a grid: it keeps a sentence of the shapes exactly when the one cited payable holds N unpaid bills', () => {
+      for (const name of ['Công ty Bột Sạch', 'Bơ (3 unpaid bills)', 'unpaid', '']) {
+        for (let unpaid = 1; unpaid <= 7; unpaid++) {
+          for (const other of [0, 2]) {
+            const fact = payable(name, unpaid, other);
+            for (let n = 0; n <= 9; n++) {
+              for (const text of SHAPES(n)) expect(briefFiguresPaired(text, [fact.text], [fact.typed]), `${text} | ${fact.text}`).toBe(n === unpaid);
+            }
+          }
+        }
+      }
+    });
+  });
   it.todo('keeps the honest sentences that dev drops and that none of the shapes of honestShape names (a new shape is added with a reviewer, an oracle and a grid) #11571');
   it('keeps "Hợp đồng có tổng 2 người ký (1 đã ký)." for a signing line of 1 of 2, and drops the parenthesis that is not a signing count of the fact (#11539)', () => {
     const ONE_OF_TWO = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng bơ (in progress; signed: 1 of 2; expires: 2026-12-05)';
@@ -458,9 +625,74 @@ describe('a count of people with a tail that is not on the list (#11547)', () =>
     expect(briefFiguresPaired('Có 3 người tham gia họp.', [TITLE_2, MINUTES])).toBe(true);
   });
 
-  // A figure right after one of the four title heads (hợp đồng, phụ lục, biên bản, thỏa thuận) that STARTS the sentence is read as the title quoted as written, so the false sentences of that family are still kept (as dev keeps them, #11547): "Hợp đồng 2 bên sẽ ký.",
-  // "Biên bản 2 đối tác sẽ ký." and "Phụ lục 2 vị chưa ký." (signed 1 of 2, title "Hợp đồng 2 bên ..."), with every counting word (người, bên, vị, thành viên, đối tác) and every tail ("sẽ ký", "chưa ký", "không ký", ...).
-  it.todo('drops a count of people after a title head that starts the sentence, for every counting word and tail, without dropping the title quoted as it is written #11547');
+  // A figure right after one of the four title heads (hợp đồng, phụ lục, biên bản, thỏa thuận) that STARTS the sentence is the title quoted as written only when the clause is a verbatim prefix of a piece a person typed in a cited
+  // fact (or starts with the whole title): "Hợp đồng 2 bên sẽ ký." is a claim, whatever the head and the counting word. With no typed piece nothing is a quote (fail closed).
+  const TYPED_2 = [['Tiệm Bánh Nắng Mai', 'Hợp đồng 2 bên cung cấp bơ']] as const;
+  const keptTyped = (text: string): boolean => briefFiguresPaired(text, [TITLE_2], TYPED_2);
+  it('drops a count of people after a title head that starts the sentence, for every counting word and tail, without dropping the title quoted as it is written', () => {
+    for (const head of ['Hợp đồng', 'Phụ lục', 'Biên bản', 'Thỏa thuận']) {
+      for (const word of ['người', 'bên', 'vị', 'thành viên', 'đối tác']) {
+        for (const tail of ['sẽ ký', 'không ký', 'sắp ký', 'sẽ tham gia', 'đang xem xét']) {
+          const text = `${head} 2 ${word} ${tail}.`;
+          expect(keptTyped(text), `typed: ${text}`).toBe(false);
+          expect(briefFiguresPaired(text, [TITLE_2]), `untyped: ${text}`).toBe(false);
+        }
+      }
+    }
+    // the title as typed, a shorter quote of its start, and the whole title followed by more words are the title quoted
+    expect(keptTyped('Hợp đồng 2 bên cung cấp bơ.')).toBe(true);
+    expect(keptTyped('Hợp đồng 2 bên cung cấp.')).toBe(true);
+    expect(keptTyped('Hợp đồng 2 bên cung cấp bơ, 1 trên 2 người đã ký.')).toBe(true);
+    expect(keptTyped('"Hợp đồng 2 bên cung cấp bơ" có 1 người đã ký.')).toBe(true);
+    // only a TITLE is quoted: a customer (or any party) named like a title head, with the title of the contract something else, quotes nothing
+    const NAMED = 'eSign contract for Hợp đồng 2 bên: Hợp đồng cung cấp bơ (in progress; signed: 0 of 3; expires: 2026-12-05)';
+    expect(briefFiguresPaired('Hợp đồng 2 bên sẽ ký.', [NAMED], [['Hợp đồng 2 bên', 'Hợp đồng cung cấp bơ']])).toBe(false);
+    expect(briefFiguresPaired('Hợp đồng 2 bên sẽ ký.', [NAMED], [['Hợp đồng 2 bên']])).toBe(false);
+    // a receivable's party name is never a quote either
+    const RECEIVABLE_NAMED = 'Customer receivable for Hợp đồng 2 bên: 12.000.000 VND; 3 open invoices; 1 overdue; overdue: 8.000.000 VND';
+    expect(briefFiguresPaired('Hợp đồng 2 bên sẽ ký.', [RECEIVABLE_NAMED], [['Hợp đồng 2 bên']])).toBe(false);
+    // a misquote, a head that does not start the clause, and a quote cut at a letter are claims
+    expect(keptTyped('Hợp đồng 2 bên cung cấp sữa sẽ ký.')).toBe(false);
+    expect(keptTyped('Theo hợp đồng 2 bên cung cấp bơ, có 2 người sẽ ký.')).toBe(false);
+    expect(keptTyped('Có hợp đồng 2 bên sẽ ký.')).toBe(false);
+    // no typed piece, no quote: the same title is dropped (fail closed)
+    expect(briefFiguresPaired('Hợp đồng 2 bên cung cấp bơ.', [TITLE_2])).toBe(false);
+    expect(briefFiguresPaired('Hợp đồng 2 bên cung cấp bơ.', [TITLE_2], [undefined])).toBe(false);
+  });
+
+  // A title with a date in the middle: the clause is read without its days, so the typed title is compared without its days too (#11547).
+  it('keeps a typed title with a date in the middle quoted as written and drops a claim or a misquote after it', () => {
+    const DATED = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng 2 bên ngày 01/12/2026 cung cấp bơ (in progress; signed: 1 of 2; expires: 2026-12-05)';
+    const TYPED_DATED = [['Tiệm Bánh Nắng Mai', 'Hợp đồng 2 bên ngày 01/12/2026 cung cấp bơ']] as const;
+    const kept = (text: string): boolean => briefFiguresPaired(text, [DATED], TYPED_DATED);
+    expect(kept('Hợp đồng 2 bên ngày 01/12/2026 cung cấp bơ.')).toBe(true);
+    expect(kept('Hợp đồng 2 bên ngày 01/12/2026 cung cấp.')).toBe(true);
+    expect(kept('Hợp đồng 2 bên ngày 01/12/2026 cung cấp bơ, 1 trên 2 người đã ký.')).toBe(true);
+    // a date between the words, at the start or at the end: the title quoted as typed (date included) is the title; the same words with the date left out or moved are not
+    for (const title of ['Hợp đồng 2 01/12/2026 bên cung cấp bơ', 'Hợp đồng 01/12/2026 2 bên cung cấp bơ', 'Hợp đồng 2 bên 01/12/2026 cung cấp bơ']) {
+      const fact = `eSign contract for Tiệm Bánh Nắng Mai: ${title} (in progress; signed: 1 of 2; expires: 2026-12-05)`;
+      const typed = [['Tiệm Bánh Nắng Mai', title]] as const;
+      expect(briefFiguresPaired(`${title}.`, [fact], typed), `verbatim: ${title}`).toBe(true);
+      expect(briefFiguresPaired('Hợp đồng 2 bên cung cấp bơ.', [fact], typed), `date left out: ${title}`).toBe(false);
+      expect(briefFiguresPaired('Hợp đồng 2 bên sẽ ký.', [fact], typed), `head claim: ${title}`).toBe(false);
+    }
+    // a claim after the head, a misquote and a quote with another date are not the title
+    expect(kept('Hợp đồng 2 bên ngày 01/12/2026 sẽ ký.')).toBe(false);
+    expect(kept('Hợp đồng 2 bên ngày 01/12/2026 cung cấp sữa sẽ ký.')).toBe(false);
+    expect(kept('Hợp đồng 2 bên sẽ ký.')).toBe(false);
+    // another date than the title's is not the title
+    expect(kept('Hợp đồng 2 bên ngày 02/12/2026 cung cấp bơ.')).toBe(false);
+    // no typed piece, no quote (fail closed)
+    expect(briefFiguresPaired('Hợp đồng 2 bên ngày 01/12/2026 cung cấp bơ.', [DATED])).toBe(false);
+    // a title that ENDS in a date would shrink to its bare head once the day is stripped, so it stays as typed: a claim that starts with the head is a claim
+    // (a date at the start, the end or BETWEEN the words of a title is never taken out of the quote: the clause is compared with the title as typed, dates in place)
+    for (const title of ['Hợp đồng 2 bên 01/12/2026', 'Hợp đồng 2 bên (01/12/2026)', 'Hợp đồng 2 bên - 2026-12-01', 'Hợp đồng 2 bên ngày 01/12/2026', '01/12/2026 Hợp đồng 2 bên', '2026-12-01 - Hợp đồng 2 bên', 'Hợp đồng 2 bên 01/12 02/12 03/12', 'Hợp đồng 2 01/12/2026 bên', 'Hợp đồng 01/12/2026 2 bên', 'Hợp đồng 2 bên 01/12/2026 x']) {
+      const fact = `eSign contract for Tiệm Bánh Nắng Mai: ${title} (in progress; signed: 1 of 2; expires: 2026-12-05)`;
+      for (const claim of ['Hợp đồng 2 bên sẽ ký.', 'Hợp đồng 2 bên cùng ký.', 'Hợp đồng 2 bên ngày sẽ ký.', 'Hợp đồng 2 bên x sẽ ký.']) {
+        expect(briefFiguresPaired(claim, [fact], [['Tiệm Bánh Nắng Mai', title]]), `${title} | ${claim}`).toBe(false);
+      }
+    }
+  });
 
   it('keeps the honest counts of signing', () => {
     expect(briefFiguresPaired('Có 1 người đã ký.', [TITLE_2])).toBe(true);
@@ -473,8 +705,15 @@ describe('a count of people with a tail that is not on the list (#11547)', () =>
     expect(sentenceCountsOf('Có 2 người đã ký')[0]?.people).toBeUndefined();
     expect(sentenceCountsOf('Có 2 hóa đơn mới')[0]?.people).toBeUndefined();
     for (const text of ['Với 2 người sẽ ký', 'Có tới 2 người sẽ ký', 'Có 2 vị sẽ ký', 'Có 2 thành viên sẽ ký', 'Có 2 đối tác sẽ ký']) expect(sentenceCountsOf(text)[0]?.people).toBe(true);
-    // a figure right after the head noun of a title is the title quoted as written
-    expect(sentenceCountsOf('Hợp đồng 2 bên cung cấp bơ')[0]?.people).toBeUndefined();
+    // a figure right after the head noun of a title is the title quoted as written only when a typed piece says so
+    expect(sentenceCountsOf('Hợp đồng 2 bên cung cấp bơ', false, ['Hợp đồng 2 bên cung cấp bơ'])[0]?.people).toBeUndefined();
+    expect(sentenceCountsOf('Hợp đồng 2 bên cung cấp bơ')[0]?.people).toBe(true);
+    expect(sentenceCountsOf('Hợp đồng 2 bên sẽ ký', false, ['Hợp đồng 2 bên cung cấp bơ'])[0]?.people).toBe(true);
+    // a quote that stops inside a word is no quote, also when the letter after it is outside the BMP (a pair of surrogates, U+20000)
+    expect(sentenceCountsOf('Hợp đồng 2 bên cung cấp', false, ['Hợp đồng 2 bên cung cấp\u{20000}bơ'])[0]?.people).toBe(true);
+    expect(sentenceCountsOf('Hợp đồng 2 bên cung cấp', false, ['Hợp đồng 2 bên cung cấp bơ'])[0]?.people).toBeUndefined();
+    expect(sentenceCountsOf('Hợp đồng 2 bên cung cấp bơ\u{20000}', false, ['Hợp đồng 2 bên cung cấp bơ'])[0]?.people).toBe(true);
+    expect(sentenceCountsOf('Hợp đồng 2 bên cung cấp bơ', false, [])[0]?.people).toBe(true);
   });
 });
 

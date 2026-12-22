@@ -1,6 +1,7 @@
 export * from './schemas.ts';
 export * from './localization-pack.ts';
 export * from './org-api-keys.ts';
+export * from './external-mcp.ts';
 export * from './analytics.ts';
 export * from './messenger.ts';
 export * from './contact-detail.ts';
@@ -413,6 +414,7 @@ export * from './projects-client-delivery-brief.ts';
 export * from './projects-esign-handoff.ts';
 export * from './capitalization-guard.ts';
 export * from './projects-portal-cash-csat.ts';
+export * from './projects-budget-lines.ts';
 export * from './accounting-standards.ts';
 export * from './accounting-partner-connect.ts';
 export * from './country-presets.ts';

@@ -351,12 +351,12 @@ export function HrExecutiveDashboard({
                   )}
                 </div>
                 <p className="mt-1 text-xl font-semibold tabular-nums text-foreground">
-                  {f.money(data.kpis.payrollEmployerCostTotal, 'VND')}
+                  {f.money(data.kpis.payrollEmployerCostTotal)}
                 </p>
                 <p className="mt-1 text-xs text-subtle-foreground">
                   {t('kpiPayrollMeta', {
-                    gross: f.money(data.kpis.payrollGrossTotal, 'VND'),
-                    net: f.money(data.kpis.payrollNetTotal, 'VND'),
+                    gross: f.money(data.kpis.payrollGrossTotal),
+                    net: f.money(data.kpis.payrollNetTotal),
                   })}
                 </p>
               </Card>
@@ -364,7 +364,7 @@ export function HrExecutiveDashboard({
               <Card padding="sm" className="min-w-0" data-testid="hr-exec-kpi-leave">
                 <p className="text-xs text-muted-foreground">{t('kpiLeaveLiability')}</p>
                 <p className="mt-1 text-xl font-semibold tabular-nums text-foreground">
-                  {f.money(data.kpis.leaveLiabilityAmount, 'VND')}
+                  {f.money(data.kpis.leaveLiabilityAmount)}
                 </p>
                 <p className="mt-1 text-xs text-subtle-foreground">
                   {t('kpiLeaveMeta', {
@@ -389,7 +389,7 @@ export function HrExecutiveDashboard({
                           {dept.departmentId === null ? t('unassignedDept') : dept.departmentName}
                         </span>
                         <span className="tabular-nums text-muted-foreground">
-                          {f.money(dept.windowEmployerCost, 'VND')} ({dept.activeHeadcount})
+                          {f.money(dept.windowEmployerCost)} ({dept.activeHeadcount})
                         </span>
                       </div>
                       <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
@@ -480,9 +480,9 @@ export function HrExecutiveDashboard({
                         <TableCell>{p.month}</TableCell>
                         <TableCell>{p.departmentId === null ? t('unassignedDept') : p.departmentName}</TableCell>
                         <TableCell className={NUM}>{p.headcount}</TableCell>
-                        <TableCell className={NUM}>{f.money(p.gross, 'VND')}</TableCell>
-                        <TableCell className={NUM}>{f.money(p.net, 'VND')}</TableCell>
-                        <TableCell className={NUM}>{f.money(p.employerCost, 'VND')}</TableCell>
+                        <TableCell className={NUM}>{f.money(p.gross)}</TableCell>
+                        <TableCell className={NUM}>{f.money(p.net)}</TableCell>
+                        <TableCell className={NUM}>{f.money(p.employerCost)}</TableCell>
                       </TableRow>
                     ))}
                   </DataTable>

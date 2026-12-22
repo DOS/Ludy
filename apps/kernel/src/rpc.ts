@@ -30,6 +30,13 @@ import { runSocialListeningAiTriage } from './social-listening-ai.ts';
 import { getRuntimeExtractClient, runHrIdOcrAutofill } from './hr-id-ocr.ts';
 import { hrReceiptOcrAi, runHrReceiptOcrAutofill, runHrStaffExpenseOcrAutofill } from './hr-receipt-ocr.ts';
 import { RateLimiter } from './rate-limit.ts';
+import {
+  decideAndExecuteExternalMcpProposal,
+  dispatchExternalMcpToolForVy,
+  invokeExternalMcpReadTool,
+  testAndDiscoverExternalMcp,
+  upsertExternalMcpServer,
+} from './external-mcp.ts';
 import { fetchChannelAvatarDataUrl } from './channel-avatar-fetch.ts';
 import { dispatchMessengerVyMention, type MessengerVyResponder } from './messenger-vy.ts';
 import { sandboxAdPlatform, sandboxWriteLogin, type AdPlatform } from '@ludy/ad-platform';
@@ -55,7 +62,7 @@ import {
   type SignSealConfigSystemRecord,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignSealConfigView, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
+import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignLinkBreakdown, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignSealConfigView, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
 import type {
   ContactProfileExtractSourceOutput,
   CrmEnrichmentApplyOutput,
@@ -8076,6 +8083,64 @@ export function createRpcHandler(
         }),
       ),
     },
+    // Pillar 3 External MCP Connectors client for org workspaces (#11758).
+    externalMcp: {
+      listServers: os.externalMcp.listServers.handler(({ context }) =>
+        inOrg(context, (orgId, actor) => runtime.query('kernel.external_mcp.server.list', {}, { actor, orgId })),
+      ),
+      upsertServer: os.externalMcp.upsertServer.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) =>
+          upsertExternalMcpServer({ runtime, broker: channels?.broker ?? null }, orgId, actor, input),
+        ),
+      ),
+      removeServer: os.externalMcp.removeServer.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => runtime.execute('kernel.external_mcp.server.remove', input, { actor, orgId })),
+      ),
+      testAndDiscover: os.externalMcp.testAndDiscover.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) =>
+          testAndDiscoverExternalMcp({ runtime, broker: channels?.broker ?? null }, orgId, actor, input.serverId),
+        ),
+      ),
+      updateTool: os.externalMcp.updateTool.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => runtime.execute('kernel.external_mcp.tool.update', input, { actor, orgId })),
+      ),
+      listProposals: os.externalMcp.listProposals.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) =>
+          runtime.query('kernel.external_mcp.proposal.list', { status: input?.status ?? 'all' }, { actor, orgId }),
+        ),
+      ),
+      proposeAction: os.externalMcp.proposeAction.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => runtime.execute('kernel.external_mcp.action.propose', input, { actor, orgId })),
+      ),
+      decideProposal: os.externalMcp.decideProposal.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) =>
+          decideAndExecuteExternalMcpProposal({ runtime, broker: channels?.broker ?? null }, orgId, actor, input),
+        ),
+      ),
+      resolveStaleProposal: os.externalMcp.resolveStaleProposal.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => runtime.execute('kernel.external_mcp.action.resolve_stale', input, { actor, orgId })),
+      ),
+      invokeReadTool: os.externalMcp.invokeReadTool.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) =>
+          invokeExternalMcpReadTool(
+            { runtime, broker: channels?.broker ?? null, meter: aiMeter ? aiMeter(actor) : null },
+            orgId,
+            actor,
+            input,
+          ),
+        ),
+      ),
+      dispatchForVy: os.externalMcp.dispatchForVy.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) =>
+          dispatchExternalMcpToolForVy(
+            { runtime, broker: channels?.broker ?? null, meter: aiMeter ? aiMeter(actor) : null },
+            orgId,
+            actor,
+            input,
+          ),
+        ),
+      ),
+    },
     // The org's legal entities (#1278): owners and admins.
     legalEntities: {
       list: os.legalEntities.list.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.legal_entity.list', {}, { actor, orgId }))),
@@ -12300,6 +12365,24 @@ export function createRpcHandler(
       campaigns: os.email.campaigns.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.campaign.list', input, { actor, orgId }))),
       campaign: os.email.campaign.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.campaign.get', input, { actor, orgId }))),
       campaignAnalytics: os.email.campaignAnalytics.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.campaign.analytics', input, { actor, orgId }))),
+      campaignLinkAnalytics: os.email.campaignLinkAnalytics.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => runtime.query('email.campaign.link_analytics', input, { actor, orgId })),
+      ),
+      suppressions: os.email.suppressions.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => runtime.query('email.suppression.list', input, { actor, orgId })),
+      ),
+      addSuppression: os.email.addSuppression.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.suppression.add', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      removeSuppression: os.email.removeSuppression.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.suppression.remove', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
       createCampaign: os.email.createCampaign.handler(({ context, input }) =>
         inEmail(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
@@ -12601,6 +12684,18 @@ export function createRpcHandler(
           }
           let summaryResult: Awaited<ReturnType<NonNullable<Pick<EmailWriter, 'summarizeCampaign'>['summarizeCampaign']>>>;
           try {
+            let clickedLinksCount = 0;
+            let topLinkClicks: number[] = [];
+            if (detail.analytics.clickTrackingEnabled && detail.analytics.totalClicks > 0) {
+              const breakdown = await runtime.query<EmailCampaignLinkBreakdown>(
+                'email.campaign.link_analytics',
+                { id: input.campaignId },
+                { actor, orgId },
+              );
+              const positive = breakdown.links.filter((link) => link.totalClicks > 0);
+              clickedLinksCount = positive.length;
+              topLinkClicks = positive.slice(0, 3).map((link) => link.totalClicks);
+            }
             summaryResult = await emailWriter.summarizeCampaign({
               campaignName: detail.campaign.name,
               status: detail.campaign.status,
@@ -12614,6 +12709,12 @@ export function createRpcHandler(
               unsubscribedCount: detail.analytics.unsubscribedCount,
               clickTrackingEnabled: detail.analytics.clickTrackingEnabled,
               totalClicks: detail.analytics.totalClicks,
+              ...(detail.analytics.clickTrackingEnabled && topLinkClicks.length > 0
+                ? {
+                    clickedLinksCount,
+                    topLinkClicks,
+                  }
+                : {}),
               openTrackingEnabled: detail.analytics.openTrackingEnabled,
               openCount: detail.analytics.openCount,
               ...(detail.analytics.ab
@@ -15846,6 +15947,24 @@ export function createRpcHandler(
         ),
         syncFinanceCosts: os.projects.materials.syncFinanceCosts.handler(
           projectsCommand('projects.material.sync_finance_costs'),
+        ),
+      },
+      budgetLines: {
+        list: os.projects.budgetLines.list.handler(projectsQuery('projects.budget_line.list')),
+        varianceSummary: os.projects.budgetLines.varianceSummary.handler(
+          projectsQuery('projects.budget_line.variance_summary'),
+        ),
+        create: os.projects.budgetLines.create.handler(projectsCommand('projects.budget_line.create')),
+        update: os.projects.budgetLines.update.handler(projectsCommand('projects.budget_line.update')),
+        delete: os.projects.budgetLines.delete.handler(projectsCommand('projects.budget_line.delete')),
+        bulkUpsert: os.projects.budgetLines.bulkUpsert.handler(
+          projectsCommand('projects.budget_line.bulk_upsert'),
+        ),
+        reorder: os.projects.budgetLines.reorder.handler(
+          projectsCommand('projects.budget_line.reorder'),
+        ),
+        batchAssign: os.projects.budgetLines.batchAssign.handler(
+          projectsCommand('projects.budget_line.batch_assign'),
         ),
       },
       costControl: {

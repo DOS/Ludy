@@ -334,6 +334,9 @@ export interface LudyKernelSchema {
   'ludy_kernel.conversation_setting': KernelConversationSettingTable;
   'ludy_kernel.currency': KernelCurrencyTable;
   'ludy_kernel.external_call': KernelExternalCallTable;
+  'ludy_kernel.external_mcp_action_proposal': KernelExternalMcpActionProposalTable;
+  'ludy_kernel.external_mcp_server': KernelExternalMcpServerTable;
+  'ludy_kernel.external_mcp_tool': KernelExternalMcpToolTable;
   'ludy_kernel.extraction': KernelExtractionTable;
   'ludy_kernel.file': KernelFileTable;
   'ludy_kernel.file_upload': KernelFileUploadTable;
@@ -481,6 +484,7 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_automation_proposal': ProjectsProjectAutomationProposalTable;
   'ludy_projects.project_automation_rule': ProjectsProjectAutomationRuleTable;
   'ludy_projects.project_automation_run': ProjectsProjectAutomationRunTable;
+  'ludy_projects.project_budget_line': ProjectsProjectBudgetLineTable;
   'ludy_projects.project_calendar_feed': ProjectsProjectCalendarFeedTable;
   'ludy_projects.project_cash_advance': ProjectsProjectCashAdvanceTable;
   'ludy_projects.project_cash_advance_settlement': ProjectsProjectCashAdvanceSettlementTable;
@@ -6588,6 +6592,64 @@ export interface KernelExternalCallTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_kernel.external_mcp_action_proposal */
+export interface KernelExternalMcpActionProposalTable {
+  org_id: string;
+  id: Generated<string>;
+  server_id: string;
+  tool_name: string;
+  arguments: ColumnType<unknown, string | undefined, string>;
+  summary: string;
+  tainted: Generated<boolean>;
+  status: Generated<string>;
+  proposed_by: string;
+  decided_by: string | null;
+  decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  decision_note: string | null;
+  executed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  result_preview: string | null;
+  error_message: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_kernel.external_mcp_server */
+export interface KernelExternalMcpServerTable {
+  org_id: string;
+  id: Generated<string>;
+  name: string;
+  server_url: string;
+  auth_mode: Generated<string>;
+  auth_header_name: Generated<string>;
+  masked_token_suffix: string | null;
+  enabled: Generated<boolean>;
+  status: Generated<string>;
+  last_tested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  last_error: string | null;
+  protocol_version: string | null;
+  server_info: ColumnType<unknown, string | undefined, string>;
+  created_by: string;
+  updated_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_kernel.external_mcp_tool */
+export interface KernelExternalMcpToolTable {
+  org_id: string;
+  id: Generated<string>;
+  server_id: string;
+  tool_name: string;
+  description: Generated<string>;
+  input_schema: ColumnType<unknown, string | undefined, string>;
+  annotations: ColumnType<unknown, string | undefined, string>;
+  enabled: Generated<boolean>;
+  access_mode: Generated<string>;
+  discovered_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_kernel.extraction */
 export interface KernelExtractionTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -8697,6 +8759,33 @@ export interface ProjectsProjectAutomationRunTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_projects.project_budget_line */
+export interface ProjectsProjectBudgetLineTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  code: string;
+  name: string;
+  category: string;
+  unit: string | null;
+  planned_quantity: string | null;
+  planned_unit_rate: string | null;
+  planned_amount: string;
+  revised_amount: string;
+  currency: Generated<string>;
+  milestone_id: string | null;
+  change_order_id: string | null;
+  source_kind: Generated<string>;
+  source_quote_line_no: number | null;
+  alert_threshold_pct: Generated<number>;
+  status: Generated<string>;
+  sort_order: Generated<number>;
+  note: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_projects.project_calendar_feed */
 export interface ProjectsProjectCalendarFeedTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -8757,6 +8846,7 @@ export interface ProjectsProjectCashAdvanceTable {
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  budget_line_id: string | null;
 }
 
 /** ludy_projects.project_change_order */
@@ -8981,6 +9071,7 @@ export interface ProjectsProjectExpenseTable {
   voucher_handoff_status: Generated<string>;
   finance_voucher_proposal_id: string | null;
   finance_invoice_draft_id: string | null;
+  budget_line_id: string | null;
 }
 
 /** ludy_projects.project_goal_link */
@@ -9115,6 +9206,7 @@ export interface ProjectsProjectMaterialIssueTable {
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  budget_line_id: string | null;
 }
 
 /** ludy_projects.project_material_return */
@@ -9425,6 +9517,7 @@ export interface ProjectsProjectWorkOrderTable {
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  budget_line_id: string | null;
 }
 
 /** ludy_projects.roadmap_announcement */

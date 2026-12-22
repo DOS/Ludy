@@ -264,6 +264,28 @@ export {
   projectMaterialUpdateManual,
 };
 import {
+  projectBudgetLineBatchAssign,
+  projectBudgetLineBulkUpsert,
+  projectBudgetLineCommands,
+  projectBudgetLineCreate,
+  projectBudgetLineDelete,
+  projectBudgetLineList,
+  projectBudgetLineQueries,
+  projectBudgetLineReorder,
+  projectBudgetLineUpdate,
+  projectBudgetLineVarianceSummary,
+} from './budget-lines.ts';
+export {
+  projectBudgetLineBatchAssign,
+  projectBudgetLineBulkUpsert,
+  projectBudgetLineCreate,
+  projectBudgetLineDelete,
+  projectBudgetLineList,
+  projectBudgetLineReorder,
+  projectBudgetLineUpdate,
+  projectBudgetLineVarianceSummary,
+};
+import {
   projectCostControlAuditQueries,
   projectCostControlAuditSource,
   type ProjectCostControlAuditSource,
@@ -1315,6 +1337,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectWorkOrderCommands,
   ...projectCashAdvanceCommands,
   ...projectMaterialCommands,
+  ...projectBudgetLineCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -1403,6 +1426,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectWorkOrderAuditQueries,
   ...projectCashAdvanceQueries,
   ...projectMaterialQueries,
+  ...projectBudgetLineQueries,
   ...projectCostControlAuditQueries,
   ...projectImportAssistQueries,
   ...projectVoiceCaptureQueries,

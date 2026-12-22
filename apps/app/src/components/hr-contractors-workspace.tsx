@@ -6,6 +6,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   HR_CONTRACTOR_RESIDENCY_STATUSES,
+  isGlobalPack,
   vietnamToday,
   type HrContractorAiCheckResult,
   type HrContractorDetail,
@@ -942,6 +943,7 @@ export function HrContractorsWorkspace({
         entities={entities}
         defaultEntityId={defaultEntityId}
         selectedContractorId={selectedId}
+        isGlobalPack={isGlobalPack(orgQ.data)}
         initialPayoutsOverride={initialPayoutsOverride}
         initialVietQrOverride={initialVietQrOverride}
         initialPostingOverride={initialPostingOverride}

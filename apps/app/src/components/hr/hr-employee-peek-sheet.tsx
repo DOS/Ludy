@@ -2,7 +2,7 @@
 // Linear-style right-side Employee Peek Drawer and extracted Detail view for /hr/employees (#9514).
 import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { startTransition, useEffect, useRef, useState, type FormEvent } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import {
   HR_CONTRACT_FORMS,
   HR_CONTRACT_TYPES,
@@ -64,7 +64,14 @@ import { DateInput, datesBlockSave, hasInvalidDate } from '../date-input.tsx';
 import { EmployeeDetailSkeleton } from './hr-skeletons.tsx';
 import { DataTable, ErrorText, fieldControl, FieldError, focusFirstInvalid, LoadError, PeekSheet, useFieldErrors } from '../ui.tsx';
 import { useFormat } from '../../i18n/provider.tsx';
+import type { Locale } from '../../i18n/locale.ts';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../../lib/api.ts';
+import {
+  normalizeHrCurrencyInput,
+  normalizeHrRateInput,
+  sanitizeHrMoneyInput,
+  useHrCurrency,
+} from '../../lib/hr-currency.ts';
 import type { ListPeekNav } from '../../lib/list-peek-nav.ts';
 import { scrollBehavior } from '../../lib/media.ts';
 import { toast } from '../../lib/toast.ts';
@@ -121,13 +128,33 @@ export const blankTerms = (): TermsState => ({
 
 export const idNumberOk = (v: string) => v.trim() === '' || /^(\d{10}|\d{12})$/.test(v.trim());
 export const workPermitNumberOk = (v: string) => v.trim() === '' || /^[A-Za-z0-9][A-Za-z0-9 ./-]{3,29}$/.test(v.trim());
-const wageOk = (v: string) => /^\d{1,16}(\.\d{1,2})?$/.test(v);
+const wageOk = (v: string) => /^\d{1,16}(\.\d{1,4})?$/.test(v);
 const positiveWageOk = (v: string) => wageOk(v) && /[1-9]/.test(v);
+const parseTermsMoney = (raw: string, currency?: string, locale?: Locale): string => {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (currency && locale) return normalizeHrCurrencyInput(trimmed, currency, locale);
+  return trimmed;
+};
+const parseTermsRate = (raw: string, locale?: Locale): string => {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (locale) return normalizeHrRateInput(trimmed, locale, 4);
+  return trimmed;
+};
 export const scheduledHoursOk = (v: string) => v.trim() === '' || isValidScheduledHoursPerDay(v);
-export function termsValid(terms: TermsState): boolean {
-  if (terms.payBasis === 'hourly') return positiveWageOk(terms.hourlyRate) && scheduledHoursOk(terms.scheduledHoursPerDay);
-  if (terms.payBasis === 'piece_rate') return positiveWageOk(terms.pieceRate);
-  return wageOk(terms.baseWage);
+export function termsValid(terms: TermsState, currency?: string, locale?: Locale): boolean {
+  const probationRaw = terms.probationWage.trim();
+  if (probationRaw !== '' && !wageOk(parseTermsMoney(probationRaw, currency, locale))) {
+    return false;
+  }
+  if (terms.payBasis === 'hourly') {
+    return positiveWageOk(parseTermsRate(terms.hourlyRate, locale)) && scheduledHoursOk(terms.scheduledHoursPerDay);
+  }
+  if (terms.payBasis === 'piece_rate') {
+    return positiveWageOk(parseTermsRate(terms.pieceRate, locale));
+  }
+  return wageOk(parseTermsMoney(terms.baseWage, currency, locale));
 }
 
 function hasContractDetails(terms: TermsState): boolean {
@@ -142,20 +169,27 @@ function hasContractDetails(terms: TermsState): boolean {
   );
 }
 
-export function buildEmploymentPayload(terms: TermsState): HrEmploymentTerms {
+export function buildEmploymentPayload(
+  terms: TermsState,
+  currency?: string,
+  locale?: Locale,
+): HrEmploymentTerms {
   const termMonthsRaw = terms.termMonths.trim();
-  const probationWageRaw = terms.probationWage.trim();
+  const probationWageParsed = parseTermsMoney(terms.probationWage, currency, locale);
+  const baseWageParsed = parseTermsMoney(terms.baseWage, currency, locale);
+  const hourlyRateParsed = parseTermsRate(terms.hourlyRate, locale);
+  const pieceRateParsed = parseTermsRate(terms.pieceRate, locale);
   const scheduledHoursRaw = terms.scheduledHoursPerDay.trim();
   return {
     effectiveFrom: terms.effectiveFrom,
     contractType: terms.contractType,
     region: terms.region,
-    baseWage: terms.payBasis === 'monthly' ? terms.baseWage : '0',
+    baseWage: terms.payBasis === 'monthly' ? baseWageParsed : '0',
     payFunction: terms.payFunction,
     payBasis: terms.payBasis,
-    ...(terms.payBasis === 'hourly' && terms.hourlyRate.trim() !== '' ? { hourlyRate: terms.hourlyRate.trim() } : {}),
+    ...(terms.payBasis === 'hourly' && hourlyRateParsed !== '' ? { hourlyRate: hourlyRateParsed } : {}),
     ...(terms.payBasis === 'hourly' && scheduledHoursRaw !== '' ? { scheduledHoursPerDay: scheduledHoursRaw } : {}),
-    ...(terms.payBasis === 'piece_rate' && terms.pieceRate.trim() !== '' ? { pieceRate: terms.pieceRate.trim() } : {}),
+    ...(terms.payBasis === 'piece_rate' && pieceRateParsed !== '' ? { pieceRate: pieceRateParsed } : {}),
     taxResident: terms.taxResident,
     ...(terms.contractForm !== '' ? { contractForm: terms.contractForm } : {}),
     ...(termMonthsRaw !== '' ? { termMonths: Number(termMonthsRaw) } : {}),
@@ -163,7 +197,7 @@ export function buildEmploymentPayload(terms: TermsState): HrEmploymentTerms {
     ...(terms.fixedTermSequence !== '' ? { fixedTermSequence: Number(terms.fixedTermSequence) } : {}),
     ...(terms.probationRoleTier !== '' ? { probationRoleTier: terms.probationRoleTier } : {}),
     ...(terms.probationEndOn !== '' ? { probationEndOn: terms.probationEndOn } : {}),
-    ...(probationWageRaw !== '' ? { probationWage: probationWageRaw } : {}),
+    ...(probationWageParsed !== '' ? { probationWage: probationWageParsed } : {}),
   };
 }
 
@@ -174,7 +208,11 @@ function autoEndDateFor(terms: TermsState): string | null {
   return deriveFixedTermEndDateIso(terms.effectiveFrom, Number(raw));
 }
 
-export function previewContractCheck(terms: TermsState): LaborContractFinding[] {
+export function previewContractCheck(
+  terms: TermsState,
+  currency?: string,
+  locale?: Locale,
+): LaborContractFinding[] {
   if (!hasContractDetails(terms)) return [];
   const termMonthsRaw = terms.termMonths.trim();
   const parsedTermMonths =
@@ -188,10 +226,11 @@ export function previewContractCheck(terms: TermsState): LaborContractFinding[] 
     terms.probationRoleTier !== '' || terms.probationEndOn !== '' || terms.probationWage.trim() !== '';
   const contractualWage =
     terms.payBasis === 'hourly'
-      ? terms.hourlyRate
+      ? parseTermsRate(terms.hourlyRate, locale)
       : terms.payBasis === 'piece_rate'
-        ? terms.pieceRate
-        : terms.baseWage;
+        ? parseTermsRate(terms.pieceRate, locale)
+        : parseTermsMoney(terms.baseWage, currency, locale);
+  const probationWage = parseTermsMoney(terms.probationWage, currency, locale);
   const result = checkLaborContractTerms({
     contractKind: terms.contractType === 'none' ? 'under_one_month' : terms.contractType,
     ...(terms.contractForm !== '' ? { form: terms.contractForm } : {}),
@@ -205,7 +244,7 @@ export function previewContractCheck(terms: TermsState): LaborContractFinding[] 
           roleTier: terms.probationRoleTier,
           startDate: terms.effectiveFrom,
           endDate: terms.probationEndOn !== '' ? terms.probationEndOn : null,
-          wage: terms.probationWage.trim() !== '' ? terms.probationWage.trim() : null,
+          wage: probationWage !== '' ? probationWage : null,
         }
       : null,
   });
@@ -240,15 +279,15 @@ function formatContractAlert(t: ReturnType<typeof useTranslations<'hrEmployees'>
 
 export function formatPaySummary(t: ReturnType<typeof useTranslations<'hrEmployees'>>, f: ReturnType<typeof useFormat>, row: HrEmploymentView): string {
   if (row.payBasis === 'hourly') {
-    const base = t('hourlyRateUnit', { rate: f.money(row.hourlyRate ?? '0', 'VND') });
+    const base = t('hourlyRateUnit', { rate: f.money(row.hourlyRate ?? '0') });
     if (row.scheduledHoursPerDay !== null) {
       const hours = row.scheduledHoursPerDay.replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1');
       return t('hourlyRateWithSchedule', { base, hours });
     }
     return base;
   }
-  if (row.payBasis === 'piece_rate') return t('pieceRateUnit', { rate: f.money(row.pieceRate ?? '0', 'VND') });
-  return f.money(row.baseWage, 'VND');
+  if (row.payBasis === 'piece_rate') return t('pieceRateUnit', { rate: f.money(row.pieceRate ?? '0') });
+  return f.money(row.baseWage);
 }
 
 export function ContractAlertBadges({
@@ -290,7 +329,7 @@ function formatProbationSummary(t: ReturnType<typeof useTranslations<'hrEmployee
   const parts: string[] = [];
   if (row.probationRoleTier !== null) parts.push(t(`probationTiersShort.${row.probationRoleTier}`));
   if (row.probationEndOn !== null) parts.push(f.date(row.probationEndOn));
-  if (row.probationWage !== null) parts.push(f.money(row.probationWage, 'VND'));
+  if (row.probationWage !== null) parts.push(f.money(row.probationWage));
   return parts.length > 0 ? parts.join(' - ') : '-';
 }
 
@@ -331,8 +370,11 @@ export function TermsFields({
 }) {
   const t = useTranslations('hrEmployees');
   const f = useFormat();
+  const orgCurrency = useHrCurrency();
+  const locale: Locale = useLocale() === 'vi' ? 'vi' : 'en';
+  const currencyUnitLabel = locale === 'vi' && orgCurrency === 'VND' ? 'đ' : orgCurrency;
   const [expanded, setExpanded] = useState(defaultExpanded);
-  const findings = previewContractCheck(value);
+  const findings = previewContractCheck(value, orgCurrency, locale);
   const errors = findings.filter((item) => item.severity === 'error');
   const warnings = findings.filter((item) => item.severity === 'warning');
   const derivedEnd = autoEndDateFor(value);
@@ -386,22 +428,22 @@ export function TermsFields({
 
   const baseWageField = value.payBasis === 'monthly' ? (
     <div className="space-y-1">
-      <Label htmlFor={`${id}-wage`}>{t('baseWage')}</Label>
-      <Input id={`${id}-wage`} value={value.baseWage} inputMode="numeric" maxLength={19} onChange={(e) => onChange({ baseWage: e.target.value.replace(/[^\d.]/g, '') })} />
+      <Label htmlFor={`${id}-wage`}>{t('baseWage', { currency: currencyUnitLabel })}</Label>
+      <Input id={`${id}-wage`} value={value.baseWage} inputMode="decimal" maxLength={24} onChange={(e) => onChange({ baseWage: sanitizeHrMoneyInput(e.target.value) })} />
     </div>
   ) : null;
 
   const hourlyFields = value.payBasis === 'hourly' ? (
     <>
       <div className="space-y-1">
-        <Label htmlFor={`${id}-hourly-rate`}>{t('hourlyRate')}</Label>
+        <Label htmlFor={`${id}-hourly-rate`}>{t('hourlyRate', { currency: currencyUnitLabel })}</Label>
         <Input
           id={`${id}-hourly-rate`}
           value={value.hourlyRate}
           inputMode="decimal"
-          maxLength={19}
+          maxLength={24}
           className="max-md:min-h-11"
-          onChange={(e) => onChange({ hourlyRate: e.target.value.replace(/[^\d.]/g, '') })}
+          onChange={(e) => onChange({ hourlyRate: sanitizeHrMoneyInput(e.target.value) })}
           data-testid="hr-terms-hourly-rate"
         />
       </div>
@@ -435,13 +477,13 @@ export function TermsFields({
 
   const pieceRateField = value.payBasis === 'piece_rate' ? (
     <div className="space-y-1">
-      <Label htmlFor={`${id}-piece-rate`}>{t('pieceRate')}</Label>
+      <Label htmlFor={`${id}-piece-rate`}>{t('pieceRate', { currency: currencyUnitLabel })}</Label>
       <Input
         id={`${id}-piece-rate`}
         value={value.pieceRate}
         inputMode="decimal"
-        maxLength={19}
-        onChange={(e) => onChange({ pieceRate: e.target.value.replace(/[^\d.]/g, '') })}
+        maxLength={24}
+        onChange={(e) => onChange({ pieceRate: sanitizeHrMoneyInput(e.target.value) })}
         data-testid="hr-terms-piece-rate"
       />
     </div>
@@ -553,13 +595,13 @@ export function TermsFields({
             />
           </div>
           <div className="space-y-1">
-            <Label htmlFor={`${id}-probation-wage`}>{t('probationWage')}</Label>
+            <Label htmlFor={`${id}-probation-wage`}>{t('probationWage', { currency: currencyUnitLabel })}</Label>
             <Input
               id={`${id}-probation-wage`}
               value={value.probationWage}
-              inputMode="numeric"
-              maxLength={19}
-              onChange={(e) => onChange({ probationWage: e.target.value.replace(/[^\d.]/g, '') })}
+              inputMode="decimal"
+              maxLength={24}
+              onChange={(e) => onChange({ probationWage: sanitizeHrMoneyInput(e.target.value) })}
             />
           </div>
         </div>
@@ -1250,6 +1292,8 @@ export function Detail({
 }) {
   const t = useTranslations('hrEmployees');
   const f = useFormat();
+  const detailCurrency = useHrCurrency();
+  const detailLocale: Locale = useLocale() === 'vi' ? 'vi' : 'en';
   const signEnabled = useSignAppEnabled();
   // The opened numbers are not kept in the cache once the card closes (gcTime 0).
   const q = useQuery({ ...orpc.hr.payroll.employees.get.queryOptions({ input: { employeeId } }), ...HR_ONCE, gcTime: 0 });
@@ -1377,7 +1421,11 @@ export function Detail({
   });
   const addTerms = useMutation(
     run(
-      () => client.hr.payroll.employments.add({ employeeId, ...buildEmploymentPayload(terms) }),
+      () =>
+        client.hr.payroll.employments.add({
+          employeeId,
+          ...buildEmploymentPayload(terms, detailCurrency, detailLocale),
+        }),
       t('toast.termsAdded'),
       () => setTerms(blankTerms()),
     ),
@@ -1392,7 +1440,7 @@ export function Detail({
       toast(errorMessage(err), 'error');
     },
   });
-  const contractErrors = previewContractCheck(terms).filter((item) => item.severity === 'error');
+  const contractErrors = previewContractCheck(terms, detailCurrency, detailLocale).filter((item) => item.severity === 'error');
   const addDependent = useMutation(
     run(
       () =>
@@ -1650,10 +1698,10 @@ export function Detail({
         stacked
         head={
           e.erased
-            ? [t('effectiveFrom'), t('contractType'), t('contractTermCol'), t('probationCol'), t('region'), t('baseWage')]
+            ? [t('effectiveFrom'), t('contractType'), t('contractTermCol'), t('probationCol'), t('region'), t('baseWage', { currency: detailCurrency })]
             : signEnabled
-              ? [t('effectiveFrom'), t('contractType'), t('contractTermCol'), t('probationCol'), t('region'), t('baseWage'), t('sign.column'), '']
-              : [t('effectiveFrom'), t('contractType'), t('contractTermCol'), t('probationCol'), t('region'), t('baseWage'), '']
+              ? [t('effectiveFrom'), t('contractType'), t('contractTermCol'), t('probationCol'), t('region'), t('baseWage', { currency: detailCurrency }), t('sign.column'), '']
+              : [t('effectiveFrom'), t('contractType'), t('contractTermCol'), t('probationCol'), t('region'), t('baseWage', { currency: detailCurrency }), '']
         }
         numeric={[5]}
       >
@@ -1667,7 +1715,7 @@ export function Detail({
               <TableCell data-label={t('contractTermCol')}>{formatContractTermSummary(t, f, row)}</TableCell>
               <TableCell data-label={t('probationCol')}>{formatProbationSummary(t, f, row)}</TableCell>
               <TableCell data-label={t('region')}>{t('regionOption', { region: row.region })}</TableCell>
-              <TableCell data-label={t('baseWage')} className={HR_NUM_CELL}>
+              <TableCell data-label={t('baseWage', { currency: detailCurrency })} className={HR_NUM_CELL}>
                 {formatPaySummary(t, f, row)}
                 {row.payBasis !== 'monthly' && (
                   <Badge className="ml-2" variant="secondary">
@@ -1740,7 +1788,7 @@ export function Detail({
         <div className="grid gap-3 sm:grid-cols-4" data-date-block>
           <TermsFields id="hr-terms" value={terms} onChange={(patch) => setTerms((s) => ({ ...s, ...patch }))} />
           <div className="sm:col-span-4">
-            <Button className={HR_PHONE_TARGET} loading={addTerms.isPending} disabled={!termsValid(terms) || contractErrors.length > 0} onClick={(ev) => { if (!datesBlockSave(ev.currentTarget)) addTerms.mutate(); }} data-testid="hr-terms-add">
+            <Button className={HR_PHONE_TARGET} loading={addTerms.isPending} disabled={!termsValid(terms, detailCurrency, detailLocale) || contractErrors.length > 0} onClick={(ev) => { if (!datesBlockSave(ev.currentTarget)) addTerms.mutate(); }} data-testid="hr-terms-add">
               {t('addTerms')}
             </Button>
             <span className="ml-2 text-xs text-muted-foreground">{t('termsHint')}</span>

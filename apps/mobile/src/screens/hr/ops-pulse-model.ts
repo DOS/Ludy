@@ -7,6 +7,7 @@ import type { MessageKey, Translate } from '../../i18n.ts';
 import { formatDateShort, formatMoney, type Locale } from '../approvals/format.ts';
 import { readErrorCodeAndStatus } from '../approvals/model.ts';
 import type { OrgRole } from '../conversations/model.ts';
+import { formatHrMoneyOrZero, normalizeHrCurrency, resolveHrCurrency } from './currency.ts';
 import {
   classifyHrActionError,
   formatDecimalString,
@@ -532,9 +533,12 @@ export function formatExecutiveVnd(
   locale: Locale = 'vi',
   currency = 'VND',
 ): string {
-  const code = currency.trim().toUpperCase() || 'VND';
-  const formatted = formatMoney(raw, code, locale);
-  return formatted || formatMoney('0', code, locale);
+  const code = normalizeHrCurrency(currency);
+  if (code === 'VND') {
+    const formatted = formatMoney(raw, 'VND', locale);
+    return formatted || formatMoney('0', 'VND', locale);
+  }
+  return formatHrMoneyOrZero(raw, code, locale);
 }
 
 export function formatExecutiveDecimal(raw: string | null | undefined, locale: Locale = 'vi'): string {
@@ -599,13 +603,15 @@ export function buildDeterministicExecutiveDigest(
   dashboard: HrExecutiveDashboardResult,
   locale: Locale,
   reason: Exclude<HrExecutiveDigestAiReason, 'ok'> = 'off',
+  orgBaseCurrency?: string | null,
 ): HrExecutiveDigestResult {
   const vi = locale === 'vi';
+  const currency = resolveHrCurrency(orgBaseCurrency);
   const k = dashboard.kpis;
-  const employerCost = formatExecutiveVnd(k.payrollEmployerCostTotal, locale);
-  const gross = formatExecutiveVnd(k.payrollGrossTotal, locale);
-  const net = formatExecutiveVnd(k.payrollNetTotal, locale);
-  const leaveAmount = formatExecutiveVnd(k.leaveLiabilityAmount, locale);
+  const employerCost = formatExecutiveVnd(k.payrollEmployerCostTotal, locale, currency);
+  const gross = formatExecutiveVnd(k.payrollGrossTotal, locale, currency);
+  const net = formatExecutiveVnd(k.payrollNetTotal, locale, currency);
+  const leaveAmount = formatExecutiveVnd(k.leaveLiabilityAmount, locale, currency);
   const leaveDays = formatExecutiveDecimal(k.remainingLeaveDaysTotal, locale);
   const turnover = formatExecutivePct(k.turnoverRatePct, locale);
 
@@ -643,7 +649,7 @@ export function buildDeterministicExecutiveDigest(
           ? 'Chưa phân phòng ban'
           : 'Unassigned department'
         : first.departmentName;
-    const deptCost = formatExecutiveVnd(first.windowEmployerCost, locale);
+    const deptCost = formatExecutiveVnd(first.windowEmployerCost, locale, currency);
     highlights.push(
       vi
         ? `Đơn vị đang theo dõi ${dashboard.departments.length} phòng ban; phòng ban đầu bảng (${deptLabel}, ${first.activeHeadcount} nhân sự) có tổng chi phí DN ${dashboard.windowMonths} tháng là ${deptCost}.`
