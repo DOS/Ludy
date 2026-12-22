@@ -18,7 +18,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
-import { FX_CURRENCIES, defaultFxDate, emptyFxRow, fxItemsOf, fxRatesOf, type FxRowDraft } from '../lib/fx-revaluation.ts';
+import { defaultFxDate, emptyFxRow, fxCurrenciesFor, fxItemsOf, fxRatesOf, type FxRowDraft } from '../lib/fx-revaluation.ts';
 import { fxRevaluationVoucher, fxVoucherToJournalCopy, postedFxRevaluation } from '../lib/fx-revaluation-voucher.ts';
 import type { JournalCopy } from '../lib/journal-voucher.ts';
 import { canEnterVoucher } from '../lib/vouchers.ts';
@@ -29,7 +29,7 @@ import { ErrorText } from './ui.tsx';
 const FIELD = 'min-h-11 md:min-h-8';
 
 // The worksheet of a read: the rule and where the difference goes, the rows, the totals and what the rule leaves out.
-function FxRevaluationTable({ data, excluded, onToggle }: { data: FxRevaluation; excluded: ReadonlySet<string>; onToggle: (documentId: string) => void }) {
+function FxRevaluationTable({ data, bookCurrency, excluded, onToggle }: { data: FxRevaluation; bookCurrency: string; excluded: ReadonlySet<string>; onToggle: (documentId: string) => void }) {
   const t = useTranslations('financeOverview.fx');
   const f = useFormat();
   const outcome = (r: FxRevaluationRow) => (r.excluded ? t('excludedBadge') : t(`outcome.${r.outcome}`));
@@ -57,9 +57,9 @@ function FxRevaluationTable({ data, excluded, onToggle }: { data: FxRevaluation;
               <TableHead scope="col" className="py-2 pr-3 pl-0 font-medium text-subtle-foreground">{t('col.item')}</TableHead>
               <TableHead scope="col" className="py-2 pr-3 pl-0 font-medium text-subtle-foreground">{t('col.account')}</TableHead>
               <TableHead scope="col" className="py-2 pr-3 pl-0 text-right font-medium text-subtle-foreground">{t('col.foreign')}</TableHead>
-              <TableHead scope="col" className="py-2 pr-3 pl-0 text-right font-medium text-subtle-foreground">{t('col.book')}</TableHead>
-              <TableHead scope="col" className="py-2 pr-3 pl-0 text-right font-medium text-subtle-foreground">{t('col.revalued')}</TableHead>
-              <TableHead scope="col" className="py-2 pr-3 pl-0 text-right font-medium text-subtle-foreground">{t('col.difference')}</TableHead>
+              <TableHead scope="col" className="py-2 pr-3 pl-0 text-right font-medium text-subtle-foreground">{t('col.book', { bookCurrency })}</TableHead>
+              <TableHead scope="col" className="py-2 pr-3 pl-0 text-right font-medium text-subtle-foreground">{t('col.revalued', { bookCurrency })}</TableHead>
+              <TableHead scope="col" className="py-2 pr-3 pl-0 text-right font-medium text-subtle-foreground">{t('col.difference', { bookCurrency })}</TableHead>
               <TableHead scope="col" className="py-2 px-0 font-medium text-subtle-foreground">{t('col.outcome')}</TableHead>
             </TableRow>
           </TableHeader>
@@ -114,9 +114,10 @@ function FxRevaluationTable({ data, excluded, onToggle }: { data: FxRevaluation;
   );
 }
 
-function RowEditor({ index, row, bad, onChange, onRemove }: { index: number; row: FxRowDraft; bad: boolean; onChange: (row: FxRowDraft) => void; onRemove: () => void }) {
+function RowEditor({ index, row, bookCurrency, bad, onChange, onRemove }: { index: number; row: FxRowDraft; bookCurrency: string; bad: boolean; onChange: (row: FxRowDraft) => void; onRemove: () => void }) {
   const t = useTranslations('financeOverview.fx');
   const id = `fx-row-${index}`;
+  const currencies = fxCurrenciesFor(bookCurrency);
   return (
     <div className="flex flex-wrap items-end gap-2" data-testid="fx-typed-row">
       <div>
@@ -126,7 +127,7 @@ function RowEditor({ index, row, bad, onChange, onRemove }: { index: number; row
       <div>
         <Label htmlFor={`${id}-currency`} className="text-xs">{t('typed.currency')}</Label>
         <NativeSelect id={`${id}-currency`} className={`${FIELD} w-24`} value={row.currency} onChange={(e) => onChange({ ...row, currency: e.target.value })}>
-          {FX_CURRENCIES.map((c) => (
+          {currencies.map((c) => (
             <NativeSelectOption key={c} value={c}>{c}</NativeSelectOption>
           ))}
         </NativeSelect>
@@ -136,8 +137,8 @@ function RowEditor({ index, row, bad, onChange, onRemove }: { index: number; row
         <Input id={`${id}-foreign`} className={`${FIELD} w-36`} inputMode="decimal" autoComplete="off" value={row.foreign} aria-invalid={bad} onChange={(e) => onChange({ ...row, foreign: e.target.value })} />
       </div>
       <div>
-        <Label htmlFor={`${id}-book`} className="text-xs">{t('typed.book')}</Label>
-        <Input id={`${id}-book`} className={`${FIELD} w-40`} inputMode="numeric" autoComplete="off" value={row.book} aria-invalid={bad} onChange={(e) => onChange({ ...row, book: e.target.value })} />
+        <Label htmlFor={`${id}-book`} className="text-xs">{t('typed.book', { bookCurrency })}</Label>
+        <Input id={`${id}-book`} className={`${FIELD} w-40`} inputMode="decimal" autoComplete="off" value={row.book} aria-invalid={bad} onChange={(e) => onChange({ ...row, book: e.target.value })} />
       </div>
       <div>
         <Label htmlFor={`${id}-label`} className="text-xs">{t('typed.label')}</Label>
@@ -183,7 +184,8 @@ export function FxRevaluationCard({ slug, legalEntityId, ready, today = new Date
   const { rates, invalid: badRates } = fxRatesOf(rateTexts);
   const { items, invalid: badRows } = fxItemsOf(drafts, bookCurrency);
   const dateOk = /^\d{4}-\d{2}-\d{2}$/.test(asOf);
-  const canAsk = Boolean(org.data) && dateOk && badRates.length === 0 && badRows.length === 0;
+  const inputsValid = dateOk && badRates.length === 0 && badRows.length === 0;
+  const canAsk = Boolean(org.data) && inputsValid;
   const input = { ...asked, ...(legalEntityId ? { legalEntityId } : {}) };
   const read = useQuery({ ...orpc.financeFxRevaluation.get.queryOptions({ input }), enabled: ready, retry: false });
   const data = read.data;
@@ -225,7 +227,7 @@ export function FxRevaluationCard({ slug, legalEntityId, ready, today = new Date
           </div>
           {(data?.currencies ?? []).map((c) => (
             <div key={c.currency}>
-              <Label htmlFor={`fx-rate-${c.currency}`} className="text-xs">{t('rateFor', { currency: c.currency })}</Label>
+              <Label htmlFor={`fx-rate-${c.currency}`} className="text-xs">{t('rateFor', { currency: c.currency, bookCurrency })}</Label>
               <Input
                 id={`fx-rate-${c.currency}`}
                 className={`${FIELD} w-40`}
@@ -238,14 +240,14 @@ export function FxRevaluationCard({ slug, legalEntityId, ready, today = new Date
             </div>
           ))}
         </div>
-        <p id="fx-bank-hint" className="mt-1 text-xs text-subtle-foreground">{t('rateHint')}</p>
+        <p id="fx-bank-hint" className="mt-1 text-xs text-subtle-foreground">{t('rateHint', { bookCurrency })}</p>
         <div className="mt-3 space-y-2" data-testid="fx-typed">
           <p className="text-xs font-medium">{t('typed.title')}</p>
-          <p className="text-xs text-subtle-foreground">{t('typed.hint')}</p>
+          <p className="text-xs text-subtle-foreground">{t(data && isInternationalRegime(data.regime) ? 'typed.hintIntl' : 'typed.hint', { bookCurrency })}</p>
           {drafts.map((row, index) => (
-            <RowEditor key={row.id} index={index} row={row} bad={badRows.includes(index)} onChange={(next) => setDrafts(drafts.map((d, i) => (i === index ? next : d)))} onRemove={() => setDrafts(drafts.filter((_, i) => i !== index))} />
+            <RowEditor key={row.id} index={index} row={row} bookCurrency={bookCurrency} bad={badRows.includes(index)} onChange={(next) => setDrafts(drafts.map((d, i) => (i === index ? next : d)))} onRemove={() => setDrafts(drafts.filter((_, i) => i !== index))} />
           ))}
-          <Button type="button" variant="outline" className="min-h-11 md:min-h-8" onClick={() => setDrafts([...drafts, emptyFxRow()])}>
+          <Button type="button" variant="outline" className="min-h-11 md:min-h-8" onClick={() => setDrafts([...drafts, emptyFxRow(bookCurrency)])}>
             {t('typed.add')}
           </Button>
         </div>
@@ -253,13 +255,14 @@ export function FxRevaluationCard({ slug, legalEntityId, ready, today = new Date
           <Button type="button" className="min-h-11 md:min-h-8" disabled={!canAsk || read.isFetching} onClick={() => ask()} data-testid="fx-work-out">
             {t('workOut')}
           </Button>
-          {!canAsk && <span className="ml-3 text-xs text-destructive" role="alert">{t('invalidInput')}</span>}
+          {!inputsValid && <span className="ml-3 text-xs text-destructive" role="alert">{t('invalidInput')}</span>}
         </div>
         {read.isError && <ErrorText>{errorMessage(read.error)}</ErrorText>}
         {data && (
           <div className="mt-4">
             <FxRevaluationTable
               data={data}
+              bookCurrency={bookCurrency}
               excluded={excluded}
               onToggle={(id) => {
                 const next = new Set(excluded);

@@ -4,10 +4,16 @@
 import { CURRENCY_MINOR_UNITS, type FxRevaluationInput } from '@ludy/kernel-contract';
 import { defaultCloseYear } from './year-end.ts';
 
-// The foreign currencies the books know (VND is the book currency), in code order.
-export const FX_CURRENCIES: readonly string[] = Object.keys(CURRENCY_MINOR_UNITS)
-  .filter((c) => c !== 'VND')
-  .sort();
+// Foreign currencies excluding the org's book currency, in code order.
+export function fxCurrenciesFor(bookCurrency = 'VND'): readonly string[] {
+  const normalized = bookCurrency.trim().toUpperCase();
+  return Object.keys(CURRENCY_MINOR_UNITS)
+    .filter((c) => c !== normalized)
+    .sort();
+}
+
+// Default foreign currencies for a VND book, in code order.
+export const FX_CURRENCIES: readonly string[] = fxCurrenciesFor('VND');
 
 // The reporting date the worksheet opens on: the last day of the year the year-end checklist is normally for.
 export const defaultFxDate = (today: Date, fiscalYearEndMonth = 12): string => {
@@ -58,19 +64,23 @@ export interface FxRowDraft {
 }
 
 let nextRowId = 0;
-export const emptyFxRow = (): FxRowDraft => ({ id: `fx-row-${(nextRowId += 1)}`, account: '', currency: 'USD', label: '', foreign: '', book: '' });
+export const emptyFxRow = (bookCurrency = 'VND'): FxRowDraft => {
+  const normalized = bookCurrency.trim().toUpperCase();
+  return { id: `fx-row-${(nextRowId += 1)}`, account: '', currency: normalized === 'USD' ? 'EUR' : 'USD', label: '', foreign: '', book: '' };
+};
 
 const blank = (r: FxRowDraft) => r.account.trim() === '' && r.foreign.trim() === '' && r.book.trim() === '' && r.label.trim() === '';
 
 /** The drafts as request items; `invalid` lists the indexes of the rows that are not complete and right (a row left empty is ignored). */
 export function fxItemsOf(drafts: readonly FxRowDraft[], bookCurrency = 'VND'): { items: NonNullable<FxRevaluationInput['items']>; invalid: number[] } {
+  const allowedCurrencies = fxCurrenciesFor(bookCurrency);
   const items: NonNullable<FxRevaluationInput['items']> = [];
   const invalid: number[] = [];
   drafts.forEach((r, index) => {
     if (blank(r)) return;
     const foreign = fxForeign(r.foreign);
     const book = r.book.trim() === '' ? undefined : fxBook(r.book, bookCurrency);
-    if (!ACCOUNT.test(r.account.trim()) || !FX_CURRENCIES.includes(r.currency) || foreign === null || book === null) {
+    if (!ACCOUNT.test(r.account.trim()) || !allowedCurrencies.includes(r.currency) || foreign === null || book === null) {
       invalid.push(index);
       return;
     }
