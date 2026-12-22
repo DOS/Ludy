@@ -398,7 +398,7 @@ export function InlinePriorityEditor({
             ref={triggerRef}
             type="button"
             className={cn(
-              'inline-flex min-h-11 items-center rounded-md transition-opacity focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-5',
+              'inline-flex min-h-11 min-w-6 shrink-0 items-center rounded-md transition-opacity focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6',
               priority === 'none' &&
                 'border border-dashed border-border/80 bg-transparent px-1.5 text-xs text-muted-foreground hover:border-foreground/30 hover:bg-muted/50 hover:text-foreground',
               hideWhenUnsetUntilHover &&
@@ -571,7 +571,7 @@ export function InlineAssigneeEditor({
   if (!editable) {
     if (variant === 'list') {
       return (
-        <span className="inline-flex max-w-44 items-center gap-1" data-testid="task-assignee-chip">
+        <span className="inline-flex max-w-44 min-w-0 items-center gap-1" data-testid="task-assignee-chip">
           {seat.isAgent ? (
             <ProjectIcon name="bot" className="size-3.5 shrink-0 text-primary" />
           ) : (
@@ -637,7 +637,7 @@ export function InlineAssigneeEditor({
             ref={triggerRef}
             type="button"
             className={cn(
-              'inline-flex min-h-11 max-w-full items-center gap-1 rounded-md px-2 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-5',
+              'inline-flex min-h-11 min-w-6 max-w-full items-center gap-1 rounded-md px-2 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6',
               variant === 'list'
                 ? 'bg-transparent px-1.5 text-muted-foreground hover:bg-muted hover:text-foreground sm:max-w-44'
                 : 'bg-muted text-foreground hover:bg-muted/80',
@@ -874,7 +874,7 @@ export function InlineMilestoneEditor({
             ref={triggerRef}
             type="button"
             className={cn(
-              'inline-flex min-h-11 max-w-40 items-center rounded-md transition-opacity focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-5',
+              'inline-flex min-h-11 min-w-6 max-w-40 shrink-0 items-center rounded-md transition-opacity focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6',
               !task.milestoneName &&
                 'border border-dashed border-border/80 bg-transparent px-1.5 text-xs text-muted-foreground hover:border-foreground/30 hover:bg-muted/50 hover:text-foreground',
               hideWhenUnsetUntilHover &&
@@ -1147,7 +1147,7 @@ export function InlineDueDateEditor({
             ref={triggerRef}
             type="button"
             className={cn(
-              'inline-flex min-h-11 items-center rounded-md transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-5',
+              'inline-flex min-h-11 min-w-6 shrink-0 items-center rounded-md transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6',
               !task.due &&
                 'border border-dashed border-border/80 bg-transparent px-1.5 text-xs text-muted-foreground hover:border-foreground/30 hover:bg-muted/50 hover:text-foreground',
               task.due &&
