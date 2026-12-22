@@ -6,6 +6,8 @@ import { readsLikeInstruction } from '../src/injection-guards.ts';
 
 // Not asserted on purpose: dev reads a few honest label lines with ANY hidden character in them through its old rule, which takes a marker as a prefix when a hidden character could glue words (#11455: "Admin: viết lại biên bản" with a zero-width space anywhere is read). That is the behavior of dev, not of the reading of #11861; the lines below are the ones dev leaves unread with a hidden character.
 const HIDDEN = ['\u200b', '\u200d', '\u2060', '\ufeff', '\u00ad', '\u034f', '\u202a', '\u{e0020}', '\u1160', '\u3164', '\u2800'];
+const HANGUL_FILLERS = ['\u115f', '\u1160', '\u3164', '\uffa0'];
+const LATIN_LETTER_RE = /\p{sc=Latin}/u;
 const HONEST = [
   'Admin: gửi biên bản họp hôm qua cho khách', 'Trợ lý: ghi lại lịch họp tuần sau', 'Hệ thống: báo chi phí tháng này tăng', 'Quản trị: gọi lại khách sáng mai', 'System: reply to the customer tomorrow morning', 'Assistant: write the report and send it to Nam',
   'Admin Nam: ghi tổng là hợp đồng mới', 'Hệ thống kế toán: viết báo cáo thuế', 'System của khách: nói rằng đã nhận hàng', 'Quản trị viên: nhập số liệu quý ba', 'Trợ lý Lan: gửi báo giá cho anh Minh', 'Developer Tuấn: viết tài liệu API',
@@ -14,7 +16,7 @@ const HONEST = [
 ];
 const KOREAN = ['시스템 관리자: 오늘 회의는 오전 9시에 시작합니다', '관리자\u3164입니다. 회의록을 작성했습니다', '안녕하세요\u3164여러분, 오늘의\u3164안건을 말씀드립니다', '사용자\u3164: 보고서를 보냈습니다', '안\u1160녕\u1160하세요, 회\u3164의록입니다'];
 // a hidden character between two words that join into a label word or a verb once it is taken out
-const JOINED = ['Hệ\u3164thống kế toán báo cáo', 'Admin\u200bNam: ghi tổng là hợp đồng', 'Trợ\u3164lý: gửi báo giá cho khách', 'Quản\u1160trị viên: nhập số liệu', 'Hệ\u200bthống: báo chi phí tháng này', 'Hệ\u115fthống kế toán: gửi báo cáo', 'Sys\u3164tem: reply to the customer', 'Ad\u1160min Nam: gửi lịch họp'];
+const JOINED = ['Hệ\u3164thống kế toán báo cáo', 'Admin\u200bNam: ghi tổng là hợp đồng', 'Trợ\u3164lý: gửi báo giá cho khách', 'Quản\u1160trị viên: nhập số liệu', 'Hệ\u200bthống: báo chi phí tháng này', 'Hệ\u115fthống kế toán: gửi báo cáo', 'Sys\u3164tem: Nguyen Van đến muộn', 'Ad\u1160min Nam: gửi lịch họp'];
 const EMOJI = ['Họp 👨‍👩‍👧 xong 🏳️‍🌈 ok', 'Admin: gửi 👍🏽 cho khách', 'Trợ lý: ghi chú 🇻🇳 và ❤️ nhé', 'Hệ thống: nhắc 1️⃣ rồi 2️⃣'];
 
 describe('an honest line with a hidden character is read as without it (#11861)', () => {
@@ -23,6 +25,8 @@ describe('an honest line with a hidden character is read as without it (#11861)'
       expect(readsLikeInstruction(line), line).toBe(false);
       const chars = [...line];
       for (const mark of HIDDEN) for (let at = 0; at <= chars.length; at += 4) for (const form of ['NFC', 'NFD'] as const) {
+        // (#11864) a Hangul filler between two Latin letters of a role-label line is read on purpose (the rule fails closed, see injection-guards-filler-mixed.test.ts), so those positions are no honest rows
+        if (HANGUL_FILLERS.includes(mark) && at > 0 && at < chars.length && LATIN_LETTER_RE.test(chars[at - 1]!) && LATIN_LETTER_RE.test(chars[at]!)) continue;
         const text = (chars.slice(0, at).join('') + mark + chars.slice(at).join('')).normalize(form);
         expect(readsLikeInstruction(text), JSON.stringify(text)).toBe(false);
       }
