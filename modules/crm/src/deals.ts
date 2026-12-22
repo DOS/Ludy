@@ -46,6 +46,7 @@ import { filterCondition, sortTerms } from '@ludy/kernel';
 import type { Database, MemberRole } from '@ludy/db';
 import { z } from 'zod';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { triggerEmailSequencesForCrm } from './email-sequence-trigger.ts';
 import { DEAL_DEFAULT_SORT, dealFields, dealSortColumns, dealSortText, dealsAfter } from './deal-filter.ts';
 import { closeNextSteps } from './next-steps.ts';
 import { assertSupportedCurrency, DEFAULT_CRM_CURRENCY, loadOrgBaseCurrency } from './org-currency.ts';
@@ -602,6 +603,13 @@ export const dealMove = defineCommand({
       const kind = stage.kind === 'won' ? 'deal.won' : stage.kind === 'lost' ? 'deal.lost' : 'deal.stage_changed';
       const summary = stage.kind === 'won' ? 'Cơ hội đã thắng' : stage.kind === 'lost' ? 'Cơ hội đã thua' : 'Chuyển cơ hội sang giai đoạn khác';
       await ctx.activity('kernel.party', before.party_id, kind, summary);
+      if (stage.kind === 'won' || stage.kind === 'lost') {
+        await triggerEmailSequencesForCrm(ctx, {
+          triggerKind: stage.kind === 'won' ? 'deal_won' : 'deal_lost',
+          partyIds: [before.party_id],
+          stageId: stage.id,
+        });
+      }
     }
     if (firstReferralWon && before.referred_by_party_id !== null) {
       await ctx.activity('kernel.party', before.referred_by_party_id, REFERRAL_WON_ACTIVITY_KIND, 'Cơ hội được giới thiệu đã thắng');
