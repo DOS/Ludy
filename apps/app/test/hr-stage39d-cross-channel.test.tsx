@@ -987,21 +987,14 @@ describe('HR Stage 39D S39D-5 Web cross-channel verification (#11139)', () => {
       { href: '/hoa-mai/hr/payroll?tab=budget' },
     ]);
 
-    // 2. Cross-org switch to 'sen-hong' resets href prefix cleanly to /sen-hong/... (never leaking /hoa-mai/)
-    await domHarness.teardownScopedDom();
-    state.qc.clear();
+    // 2. Cross-org switch to 'sen-hong' on the SAME mounted root and QueryClient updates deep-link prefix immediately
+    //    (never leaking /hoa-mai/) and replaces watches when org B's feed loads.
     state.navigated = [];
     state.slug = 'sen-hong';
     state.hrActionFeed = { items: [mgrHiringWatch] };
 
-    const bodyOrgB = domHarness.installScopedDom();
-    const containerOrgB = new FakeDomNode(1, 'div');
-    bodyOrgB.appendChild(containerOrgB);
-    const rootOrgB = createRoot(containerOrgB as unknown as Element);
-    domHarness.setMountedRoot(rootOrgB);
-
     await act(async () => {
-      rootOrgB.render(
+      root.render(
         <QueryClientProvider client={state.qc}>
           <I18nProvider>
             <VyWorkspacePage />
@@ -1009,13 +1002,26 @@ describe('HR Stage 39D S39D-5 Web cross-channel verification (#11139)', () => {
         </QueryClientProvider>,
       );
     });
+    // Even before actionFeed refetches, clicking an existing watch on the same mounted tree uses the new /sen-hong/ slug
+    const sameMountButtons = container.querySelectorAll('[data-testid="vy-rail-hr-watch"]');
+    expect(sameMountButtons.length).toBeGreaterThanOrEqual(1);
+    await act(async () => {
+      sameMountButtons[0]!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(state.navigated[0]?.href?.startsWith('/sen-hong/')).toBe(true);
+
+    // Refetching org B's feed on the same QueryClient replaces org A's 2 watches with org B's 1 manager watch
+    state.navigated = [];
+    await act(async () => {
+      await state.qc.invalidateQueries({ queryKey: ['hr', 'today', 'actionFeed'] });
+    });
     for (let i = 0; i < 30; i += 1) {
-      if (containerOrgB.querySelectorAll('[data-testid="vy-rail-hr-watch"]').length === 1) break;
+      if (container.querySelectorAll('[data-testid="vy-rail-hr-watch"]').length === 1) break;
       await act(async () => {
         await Promise.resolve();
       });
     }
-    const orgBButtons = containerOrgB.querySelectorAll('[data-testid="vy-rail-hr-watch"]');
+    const orgBButtons = container.querySelectorAll('[data-testid="vy-rail-hr-watch"]');
     expect(orgBButtons).toHaveLength(1);
     await act(async () => {
       orgBButtons[0]!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
@@ -1050,6 +1056,9 @@ describe('HR Stage 39D S39D-5 Web cross-channel verification (#11139)', () => {
         await Promise.resolve();
       });
     }
+    expect(state.qc.getQueryState(['hr', 'today', 'actionFeed', { windowDays: 30 }])?.status).toBe(
+      'error',
+    );
     expect(container403.querySelectorAll('[data-testid="vy-rail-hr-watch"]')).toHaveLength(0);
 
     // 4. AI/Vy off (canUseVy = false) still renders deterministic HR budget watches
@@ -1165,9 +1174,9 @@ describe('HR Stage 39D S39D-5 Web cross-channel verification (#11139)', () => {
         },
       },
       {
-        name: 'errors.stage39d',
-        viObj: Object.fromEntries(errorCodes.map((c) => [c, viMessages.errors[c]])),
-        enObj: Object.fromEntries(errorCodes.map((c) => [c, enMessages.errors[c]])),
+        name: 'kernelErrors.codes.stage39d',
+        viObj: Object.fromEntries(errorCodes.map((c) => [c, viMessages.kernelErrors.codes[c]])),
+        enObj: Object.fromEntries(errorCodes.map((c) => [c, enMessages.kernelErrors.codes[c]])),
       },
     ];
 

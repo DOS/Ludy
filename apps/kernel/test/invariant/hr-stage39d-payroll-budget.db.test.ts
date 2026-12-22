@@ -1511,7 +1511,9 @@ suite('HR Stage 39D S39D-1 Payroll Budget Security Invariants (#11135)', () => {
     expect(cappedSim.simulation.incrementalMonthlyCashCostVnd).toBe(
       pureExpected.incrementalMonthlyCashCostVnd,
     );
-    expect(cappedSim.simulation.effectiveBurdenRatePct).toBe(pureExpected.effectiveBurdenRatePct);
+    expect(cappedSim.simulation.effectiveBurdenRatePct).toBe(
+      pureExpected.burdenBreakdown.effectiveBurdenRatePct,
+    );
   }, 60_000);
 
   it('Wave 2: keeps hr.budget.advisory_check strictly non-blocking so over-budget warnings never block opening a job_opening or approving a payroll_run', async () => {
@@ -1774,9 +1776,11 @@ suite('HR Stage 39D S39D-1 Payroll Budget Security Invariants (#11135)', () => {
     expect(AI_FEATURES['hr.budget_brief']).toBe('hr');
 
     const o = await setupMultiRoleOrg('w2-ly-vy-sec');
+    // Digit-free secret employee name so model-output PII leak check is strictly isolated from numeric grounding checks.
+    const secretEmpName = 'Hoang Thi Bi Mat';
     await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
       legalEntityId: o.legalEntityId,
-      displayName: 'Hoang Thi Bi Mat 39D5',
+      displayName: secretEmpName,
       departmentId: o.deptAId,
       homeLocationId: o.locQ1Id,
       employment: {
@@ -1835,7 +1839,7 @@ suite('HR Stage 39D S39D-1 Payroll Budget Security Invariants (#11135)', () => {
       'cash_cliff_60d',
     ]);
     expect(aiOffBrief.checks.every((c) => c.llmCost === 0)).toBe(true);
-    expect(aiOffBrief.summary).not.toContain('Hoang Thi Bi Mat 39D5');
+    expect(aiOffBrief.summary).not.toContain(secretEmpName);
     expect(aiOffBrief.summary).not.toContain('Ky thuat San pham');
     expect(aiOffBrief.summary).not.toContain('Chi nhanh Quan 1');
 
@@ -1847,6 +1851,9 @@ suite('HR Stage 39D S39D-1 Payroll Budget Security Invariants (#11135)', () => {
       tetPayoutMonth: '2027-01',
       lang: 'vi',
     });
+    expect(sourceData.forbiddenTerms).toContain(secretEmpName);
+    expect(sourceData.forbiddenTerms).toContain('Ky thuat San pham');
+    expect(sourceData.forbiddenTerms).toContain('Chi nhanh Quan 1');
     const pureChecks = evaluateBudgetDeterministicChecks({
       orgStatus: sourceData.source.summary.orgStatus,
       overBudgetScopeCount: sourceData.source.summary.overBudgetScopeCount,
@@ -1857,7 +1864,7 @@ suite('HR Stage 39D S39D-1 Payroll Budget Security Invariants (#11135)', () => {
     });
     expect(pureChecks).toEqual(aiOffBrief.checks);
 
-    // 2. PayrollPromptLeakError rejects invalid employee alias (E1) and employee PII in prompt
+    // 2. PayrollPromptLeakError rejects invalid employee alias (E1) AND catches forbidden-term leaks on valid payloads
     expect(() =>
       buildBudgetBriefPrompt(
         {
@@ -1880,21 +1887,13 @@ suite('HR Stage 39D S39D-1 Payroll Budget Security Invariants (#11135)', () => {
       buildBudgetBriefPrompt(
         {
           language: 'vi',
-          source: {
-            ...sourceData.source,
-            departmentScopes: [
-              {
-                ...sourceData.source.departmentScopes[0]!,
-                scopeAlias: 'Hoang Thi Bi Mat 39D5',
-              },
-            ],
-          },
+          source: sourceData.source,
         },
-        sourceData.forbiddenTerms,
+        ['2026-12'],
       ),
     ).toThrow(PayrollPromptLeakError);
 
-    // 3. Metered AI brief passes strictly D1..Dn / B1..Bn aliases and refuses model output PII leaks
+    // 3. Metered AI brief passes strictly D1..Dn / B1..Bn aliases, succeeds on clean output (control), and refuses model output PII leaks
     const meterCalls: string[] = [];
     const stubMeter: AiMeter = {
       admit: async (call) => {
@@ -1905,7 +1904,7 @@ suite('HR Stage 39D S39D-1 Payroll Budget Security Invariants (#11135)', () => {
       },
     };
 
-    const leakRefusedRes = await generateHrBudgetBrief(
+    const cleanControlRes = await generateHrBudgetBrief(
       hrBudgetAi(
         {
           hrBudgetBrief: async (briefInput, opts) =>
@@ -1914,12 +1913,12 @@ suite('HR Stage 39D S39D-1 Payroll Budget Security Invariants (#11135)', () => {
               generate: async ({ prompt }) => {
                 expect(prompt).toContain('D1');
                 expect(prompt).toContain('B1');
-                expect(prompt).not.toContain('Hoang Thi Bi Mat 39D5');
+                expect(prompt).not.toContain(secretEmpName);
                 expect(prompt).not.toContain('Ky thuat San pham');
                 expect(prompt).not.toContain('Chi nhanh Quan 1');
                 return metered('hr.budget_brief', async () => ({
                   output: {
-                    summary: 'Nhan vien Hoang Thi Bi Mat 39D5 lam vuot quy luong.',
+                    summary: 'Quy luong dang vuot han muc da thiet lap trong ky hien tai.',
                     highlights: ['D1 vuot han muc.'],
                     nextActions: ['Kiem tra lai ngan sach.'],
                   },
@@ -1937,11 +1936,46 @@ suite('HR Stage 39D S39D-1 Payroll Budget Security Invariants (#11135)', () => {
       { legalEntityId: o.legalEntityId, startMonth: '2026-12', horizonMonths: 6, lang: 'vi' },
       stubMeter,
     );
+    expect(cleanControlRes.ai).toEqual({ ok: true, reason: 'ok' });
+    expect(cleanControlRes.tainted).toBe(true);
+    expect(cleanControlRes.humanApprovalRequired).toBe(true);
+
+    const leakRefusedRes = await generateHrBudgetBrief(
+      hrBudgetAi(
+        {
+          hrBudgetBrief: async (briefInput, opts) =>
+            askBudgetBrief(briefInput, {
+              ...opts,
+              generate: async () =>
+                metered('hr.budget_brief', async () => ({
+                  output: {
+                    summary: `Nhan vien ${secretEmpName} lam vuot quy luong.`,
+                    highlights: ['D1 vuot han muc.'],
+                    nextActions: ['Kiem tra lai ngan sach.'],
+                  },
+                  usage: { inputTokens: 80, outputTokens: 30 },
+                })),
+            }),
+        },
+        new DraftBudget(),
+      ),
+      budgetPortsFor(o.orgId, o.owner),
+      rt,
+      o.orgId,
+      asMfa(o.owner),
+      { legalEntityId: o.legalEntityId, startMonth: '2026-12', horizonMonths: 6, lang: 'vi' },
+      stubMeter,
+    );
     expect(leakRefusedRes.ai).toEqual({ ok: false, reason: 'refused' });
     expect(leakRefusedRes.tainted).toBe(true);
     expect(leakRefusedRes.humanApprovalRequired).toBe(true);
-    expect(leakRefusedRes.summary).not.toContain('Hoang Thi Bi Mat 39D5');
-    expect(meterCalls).toEqual(['admit:hr.budget_brief', 'record:hr.budget_brief']);
+    expect(leakRefusedRes.summary).not.toContain(secretEmpName);
+    expect(meterCalls).toEqual([
+      'admit:hr.budget_brief',
+      'record:hr.budget_brief',
+      'admit:hr.budget_brief',
+      'record:hr.budget_brief',
+    ]);
 
     // Budget exhausted degrades cleanly to deterministic fallback
     const exhaustedMeter: AiMeter = {
@@ -1995,7 +2029,7 @@ suite('HR Stage 39D S39D-1 Payroll Budget Security Invariants (#11135)', () => {
     const ownerFeedJson = JSON.stringify(ownerFeed);
     expect(ownerFeedJson).not.toContain('40000000');
     expect(ownerFeedJson).not.toContain('35000000');
-    expect(ownerFeedJson).not.toContain('Hoang Thi Bi Mat 39D5');
+    expect(ownerFeedJson).not.toContain(secretEmpName);
 
     // L1 dept manager receives ONLY hiring-budget-alert (/hr/my headcount_slots), NEVER payroll-budget-overrun
     const mgrFeed = await o.query<HrActionFeedResult>(o.deptMgrA, 'hr.action_feed', { now: nowIso });
@@ -2009,7 +2043,7 @@ suite('HR Stage 39D S39D-1 Payroll Budget Security Invariants (#11135)', () => {
     const mgrFeedJson = JSON.stringify(mgrFeed);
     expect(mgrFeedJson).not.toContain('40000000');
     expect(mgrFeedJson).not.toContain('35000000');
-    expect(mgrFeedJson).not.toContain('Hoang Thi Bi Mat 39D5');
+    expect(mgrFeedJson).not.toContain(secretEmpName);
 
     // Plain member & viewer see neither watch
     const viewerFeed = await o.query<HrActionFeedResult>(o.viewer, 'hr.action_feed', { now: nowIso });
