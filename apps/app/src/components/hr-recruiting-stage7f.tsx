@@ -36,6 +36,7 @@ import { Skeleton } from '@ludy/ui/components/skeleton';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText, Notice } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
+import { useHrCurrency } from '../lib/hr-currency.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { toast } from '../lib/toast.ts';
@@ -672,6 +673,7 @@ export function JobOffersPanel({
   const tCommon = useTranslations('hrRecruiting');
   const tIntlCommon = useTranslations('common');
   const f = useFormat();
+  const orgCurrency = useHrCurrency();
   const uid = useId();
 
   const offersQuery = useQuery(
@@ -908,7 +910,7 @@ export function JobOffersPanel({
               </NativeSelect>
             </div>
             <div className="space-y-1">
-              <Label htmlFor={`${uid}-base`}>{t('offeredBaseWageLabel')}</Label>
+              <Label htmlFor={`${uid}-base`}>{t('offeredBaseWageLabel', { currency: orgCurrency })}</Label>
               <Input
                 id={`${uid}-base`}
                 inputMode="numeric"
@@ -919,7 +921,7 @@ export function JobOffersPanel({
               />
             </div>
             <div className="space-y-1">
-              <Label htmlFor={`${uid}-allow`}>{t('allowancesWageLabel')}</Label>
+              <Label htmlFor={`${uid}-allow`}>{t('allowancesWageLabel', { currency: orgCurrency })}</Label>
               <Input
                 id={`${uid}-allow`}
                 inputMode="numeric"
@@ -929,7 +931,7 @@ export function JobOffersPanel({
               />
             </div>
             <div className="space-y-1">
-              <Label htmlFor={`${uid}-prob-wage`}>{t('probationWageLabel')}</Label>
+              <Label htmlFor={`${uid}-prob-wage`}>{t('probationWageLabel', { currency: orgCurrency })}</Label>
               <Input
                 id={`${uid}-prob-wage`}
                 inputMode="numeric"

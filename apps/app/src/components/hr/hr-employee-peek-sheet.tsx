@@ -127,12 +127,12 @@ export const blankTerms = (): TermsState => ({
 
 export const idNumberOk = (v: string) => v.trim() === '' || /^(\d{10}|\d{12})$/.test(v.trim());
 export const workPermitNumberOk = (v: string) => v.trim() === '' || /^[A-Za-z0-9][A-Za-z0-9 ./-]{3,29}$/.test(v.trim());
-const wageOk = (v: string) => /^\d{1,16}(\.\d{1,2})?$/.test(v);
+const wageOk = (v: string) => /^\d{1,16}(\.\d{1,4})?$/.test(v);
 const positiveWageOk = (v: string) => wageOk(v) && /[1-9]/.test(v);
 const parseTermsMoney = (raw: string, currency?: string, locale?: Locale): string => {
   const trimmed = raw.trim();
   if (!trimmed) return '';
-  if (currency && locale) return normalizeHrCurrencyInput(trimmed, currency, locale, 2);
+  if (currency && locale) return normalizeHrCurrencyInput(trimmed, currency, locale);
   return trimmed;
 };
 export const scheduledHoursOk = (v: string) => v.trim() === '' || isValidScheduledHoursPerDay(v);

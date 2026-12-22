@@ -60,13 +60,39 @@ import {
 } from './hr-contract-sign-handoff.tsx';
 import { ErrorText, LoadError, TableSkeleton } from './ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
-import { useHrCurrency } from '../lib/hr-currency.ts';
+import type { Locale } from '../i18n/locale.ts';
+import {
+  formatHrCanonicalForLocale,
+  normalizeHrCurrencyInput,
+  sanitizeHrMoneyInput,
+  useHrCurrency,
+} from '../lib/hr-currency.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 const PHONE_TARGET = 'max-md:min-h-11';
-const WAGE_RE = /^\d{1,16}(\.\d{1,2})?$/;
-const POSITIVE_WAGE_RE = /^(?:0\.\d*[1-9]\d*|[1-9]\d*(\.\d{1,2})?)$/;
+const WAGE_RE = /^\d{1,16}(\.\d{1,4})?$/;
+const POSITIVE_WAGE_RE = /^(?:0\.\d*[1-9]\d*|[1-9]\d*(\.\d{1,4})?)$/;
+
+function parseRenewalMoney(
+  raw: string,
+  currency?: string,
+  locale?: Locale,
+  unchangedRaw?: string,
+): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (currency && locale) {
+    const parsed = normalizeHrCurrencyInput(trimmed, currency, locale);
+    if (parsed !== '') return parsed;
+    if (unchangedRaw !== undefined && trimmed === unchangedRaw.trim()) {
+      const canonical = locale === 'vi' ? trimmed.replace(',', '.') : trimmed;
+      if (WAGE_RE.test(canonical)) return canonical;
+    }
+    return '';
+  }
+  return trimmed;
+}
 
 export interface RenewalFormState {
   mode: HrContractRenewalMode;
@@ -89,8 +115,12 @@ export interface RenewalFormState {
   art20ExceptionNote: string;
 }
 
-export function buildRenewalFormState(preview: HrContractRenewalPreviewResult): RenewalFormState {
+export function buildRenewalFormState(
+  preview: HrContractRenewalPreviewResult,
+  locale?: Locale,
+): RenewalFormState {
   const s = preview.suggested;
+  const fmt = (v: string) => (locale ? formatHrCanonicalForLocale(v, locale) : v);
   return {
     mode: s.mode,
     effectiveFrom: s.effectiveFrom,
@@ -102,9 +132,9 @@ export function buildRenewalFormState(preview: HrContractRenewalPreviewResult): 
     region: s.region,
     payFunction: s.payFunction,
     payBasis: s.payBasis,
-    baseWage: s.baseWage,
-    hourlyRate: s.hourlyRate ?? '',
-    pieceRate: s.pieceRate ?? '',
+    baseWage: fmt(s.baseWage),
+    hourlyRate: s.hourlyRate ? fmt(s.hourlyRate) : '',
+    pieceRate: s.pieceRate ? fmt(s.pieceRate) : '',
     scheduledHoursPerDay: s.scheduledHoursPerDay ?? '',
     taxResident: s.taxResident,
     useArt20Exception: false,
@@ -127,6 +157,9 @@ export interface LocalRenewalValidation {
 export function evaluateLocalRenewalState(
   form: RenewalFormState,
   preview: Pick<HrContractRenewalPreviewResult, 'current' | 'art20' | 'isForeign'>,
+  currency?: string,
+  locale?: Locale,
+  initial?: Pick<RenewalFormState, 'baseWage' | 'hourlyRate' | 'pieceRate'> | null,
 ): LocalRenewalValidation {
   const effectiveNotNewer = Boolean(preview.current && form.effectiveFrom <= preview.current.effectiveFrom);
   const scheduledHoursInvalid =
@@ -134,13 +167,17 @@ export function evaluateLocalRenewalState(
     form.scheduledHoursPerDay.trim() !== '' &&
     !isValidScheduledHoursPerDay(form.scheduledHoursPerDay);
 
+  const parsedBaseWage = parseRenewalMoney(form.baseWage, currency, locale, initial?.baseWage);
+  const parsedHourlyRate = parseRenewalMoney(form.hourlyRate, currency, locale, initial?.hourlyRate);
+  const parsedPieceRate = parseRenewalMoney(form.pieceRate, currency, locale, initial?.pieceRate);
+
   const wageInvalid =
     (form.payBasis === 'hourly'
-      ? !POSITIVE_WAGE_RE.test(form.hourlyRate.trim())
+      ? !POSITIVE_WAGE_RE.test(parsedHourlyRate)
       : form.payBasis === 'piece_rate'
-        ? !POSITIVE_WAGE_RE.test(form.pieceRate.trim())
-        : !WAGE_RE.test(form.baseWage.trim())) ||
-    (form.baseWage.trim() !== '' && !WAGE_RE.test(form.baseWage.trim()));
+        ? !POSITIVE_WAGE_RE.test(parsedPieceRate)
+        : !WAGE_RE.test(parsedBaseWage)) ||
+    (form.baseWage.trim() !== '' && !WAGE_RE.test(parsedBaseWage));
 
   const termMonthsNum =
     form.termMonths.trim() === ''
@@ -157,10 +194,10 @@ export function evaluateLocalRenewalState(
 
   const contractualWage =
     form.payBasis === 'hourly'
-      ? form.hourlyRate.trim()
+      ? parsedHourlyRate
       : form.payBasis === 'piece_rate'
-        ? form.pieceRate.trim()
-        : form.baseWage.trim();
+        ? parsedPieceRate
+        : parsedBaseWage;
 
   const isMidTermProbationConversion =
     form.mode === 'probation_conversion' &&
@@ -239,6 +276,9 @@ export function buildRenewCommandInput(
   employeeId: string,
   form: RenewalFormState,
   expectedLatestEmploymentId?: string | null,
+  currency?: string,
+  locale?: Locale,
+  initial?: Pick<RenewalFormState, 'baseWage' | 'hourlyRate' | 'pieceRate'> | null,
 ): HrContractRenewInput {
   const termMonthsRaw = form.termMonths.trim();
   const termMonthsNum = termMonthsRaw !== '' && /^\d+$/.test(termMonthsRaw) ? Number(termMonthsRaw) : null;
@@ -249,6 +289,9 @@ export function buildRenewCommandInput(
         ? deriveFixedTermEndDateIso(form.effectiveFrom, termMonthsNum)
         : null;
   const scheduledRaw = form.scheduledHoursPerDay.trim();
+  const parsedBaseWage = parseRenewalMoney(form.baseWage, currency, locale, initial?.baseWage);
+  const parsedHourlyRate = parseRenewalMoney(form.hourlyRate, currency, locale, initial?.hourlyRate);
+  const parsedPieceRate = parseRenewalMoney(form.pieceRate, currency, locale, initial?.pieceRate);
 
   return {
     employeeId,
@@ -256,11 +299,11 @@ export function buildRenewCommandInput(
     effectiveFrom: form.effectiveFrom,
     contractType: form.contractType,
     region: form.region,
-    baseWage: form.baseWage.trim() || '0',
+    baseWage: parsedBaseWage || '0',
     payFunction: form.payFunction,
     payBasis: form.payBasis,
-    hourlyRate: form.payBasis === 'hourly' ? form.hourlyRate.trim() : null,
-    pieceRate: form.payBasis === 'piece_rate' ? form.pieceRate.trim() : null,
+    hourlyRate: form.payBasis === 'hourly' ? parsedHourlyRate : null,
+    pieceRate: form.payBasis === 'piece_rate' ? parsedPieceRate : null,
     scheduledHoursPerDay: form.payBasis === 'hourly' && scheduledRaw !== '' ? scheduledRaw : null,
     taxResident: form.taxResident,
     contractForm: form.contractForm === '' ? null : form.contractForm,
@@ -405,9 +448,9 @@ export function HrContractRenewalDrawer({
   const [createdEmployment, setCreatedEmployment] = useState<HrEmploymentView | null>(null);
   const handoffAttemptRef = useRef<HrContractSignHandoffAttempt | null>(null);
 
-  const form: RenewalFormState | null =
-    formState ??
-    (open && preview && preview.employeeId === employeeId ? buildRenewalFormState(preview) : null);
+  const initialSuggestedForm: RenewalFormState | null =
+    open && preview && preview.employeeId === employeeId ? buildRenewalFormState(preview, locale) : null;
+  const form: RenewalFormState | null = formState ?? initialSuggestedForm;
 
   const activeDraftSignature =
     open && employeeId && form ? renewalDraftSignature(employeeId, form) : null;
@@ -429,18 +472,18 @@ export function HrContractRenewalDrawer({
     }
     if (preview && scopeKey && seededScope !== scopeKey && preview.employeeId === employeeId) {
       setSeededScope(scopeKey);
-      setFormState(buildRenewalFormState(preview));
+      setFormState(buildRenewalFormState(preview, locale));
       setLyCheckState(null);
       setCreatedEmployment(null);
       handoffAttemptRef.current = null;
     }
-  }, [open, preview, scopeKey, seededScope, employeeId]);
+  }, [open, preview, scopeKey, seededScope, employeeId, locale]);
 
   const patchForm = (patch: Partial<RenewalFormState>) => {
     setFormState((prevState) => {
       const prev =
         prevState ??
-        (open && preview && preview.employeeId === employeeId ? buildRenewalFormState(preview) : null);
+        (open && preview && preview.employeeId === employeeId ? buildRenewalFormState(preview, locale) : null);
       if (!prev) return prev;
       let next = { ...prev, ...patch };
       if (patch.mode !== undefined && patch.mode !== prev.mode && preview) {
@@ -526,9 +569,15 @@ export function HrContractRenewalDrawer({
             ? Number(form.fixedTermSequence)
             : null,
         payBasis: form.payBasis,
-        baseWage: form.baseWage.trim() || '0',
-        hourlyRate: form.payBasis === 'hourly' ? form.hourlyRate.trim() : null,
-        pieceRate: form.payBasis === 'piece_rate' ? form.pieceRate.trim() : null,
+        baseWage: parseRenewalMoney(form.baseWage, orgCurrency, locale, initialSuggestedForm?.baseWage) || '0',
+        hourlyRate:
+          form.payBasis === 'hourly'
+            ? parseRenewalMoney(form.hourlyRate, orgCurrency, locale, initialSuggestedForm?.hourlyRate)
+            : null,
+        pieceRate:
+          form.payBasis === 'piece_rate'
+            ? parseRenewalMoney(form.pieceRate, orgCurrency, locale, initialSuggestedForm?.pieceRate)
+            : null,
         scheduledHoursPerDay:
           form.payBasis === 'hourly' && form.scheduledHoursPerDay.trim() !== ''
             ? form.scheduledHoursPerDay.trim()
@@ -556,7 +605,14 @@ export function HrContractRenewalDrawer({
       if (!employeeId || !preview || !form) throw new Error(tr('missingFormState'));
       let employmentView = createdEmployment;
       if (!employmentView) {
-        const renewPayload = buildRenewCommandInput(employeeId, form, preview.current?.id ?? null);
+        const renewPayload = buildRenewCommandInput(
+          employeeId,
+          form,
+          preview.current?.id ?? null,
+          orgCurrency,
+          locale,
+          initialSuggestedForm,
+        );
         const res = await client.hr.contract.renew(renewPayload);
         if (!res.employmentId) {
           throw new Error(tr('createTermsFailed'));
@@ -621,7 +677,10 @@ export function HrContractRenewalDrawer({
     },
   });
 
-  const validation = preview && form ? evaluateLocalRenewalState(form, preview) : null;
+  const validation =
+    preview && form
+      ? evaluateLocalRenewalState(form, preview, orgCurrency, locale, initialSuggestedForm)
+      : null;
   const busy = submitMutation.isPending;
 
   return (
@@ -858,12 +917,12 @@ export function HrContractRenewalDrawer({
                     <Label htmlFor={`${uid}-base-wage`}>{t('baseWage', { currency: orgCurrency })}</Label>
                     <Input
                       id={`${uid}-base-wage`}
-                      inputMode="numeric"
-                      maxLength={19}
+                      inputMode="decimal"
+                      maxLength={24}
                       className={PHONE_TARGET}
                       disabled={busy || Boolean(createdEmployment)}
                       value={form.baseWage}
-                      onChange={(ev) => patchForm({ baseWage: ev.target.value.replace(/[^\d.]/g, '') })}
+                      onChange={(ev) => patchForm({ baseWage: sanitizeHrMoneyInput(ev.target.value) })}
                       data-testid="hr-renewal-base-wage"
                     />
                   </div>
@@ -876,11 +935,11 @@ export function HrContractRenewalDrawer({
                       <Input
                         id={`${uid}-hourly-rate`}
                         inputMode="decimal"
-                        maxLength={19}
+                        maxLength={24}
                         className={PHONE_TARGET}
                         disabled={busy || Boolean(createdEmployment)}
                         value={form.hourlyRate}
-                        onChange={(ev) => patchForm({ hourlyRate: ev.target.value.replace(/[^\d.]/g, '') })}
+                        onChange={(ev) => patchForm({ hourlyRate: sanitizeHrMoneyInput(ev.target.value) })}
                         data-testid="hr-renewal-hourly-rate"
                       />
                     </div>
@@ -905,11 +964,11 @@ export function HrContractRenewalDrawer({
                     <Input
                       id={`${uid}-piece-rate`}
                       inputMode="decimal"
-                      maxLength={19}
+                      maxLength={24}
                       className={PHONE_TARGET}
                       disabled={busy || Boolean(createdEmployment)}
                       value={form.pieceRate}
-                      onChange={(ev) => patchForm({ pieceRate: ev.target.value.replace(/[^\d.]/g, '') })}
+                      onChange={(ev) => patchForm({ pieceRate: sanitizeHrMoneyInput(ev.target.value) })}
                       data-testid="hr-renewal-piece-rate"
                     />
                   </div>

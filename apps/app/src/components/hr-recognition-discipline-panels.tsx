@@ -36,6 +36,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText, TableSkeleton } from './ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
+import { useHrCurrency } from '../lib/hr-currency.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
@@ -117,6 +118,7 @@ function RecognitionDisciplineForm({
   onCancel: () => void;
 }) {
   const t = useTranslations('hrEmployees.recognitionDiscipline');
+  const orgCurrency = useHrCurrency();
   const today = vietnamToday();
   const [employeeId, setEmployeeId] = useState(fixedEmployeeId ?? employeeOptions?.[0]?.id ?? '');
   const [entryKind, setEntryKind] = useState<HrRecognitionDisciplineKind>('recognition');
@@ -295,7 +297,7 @@ function RecognitionDisciplineForm({
       ) : (
         <>
           <div className="space-y-1">
-            <Label htmlFor={`hr-rd-bonus-${formId}`}>{t('spotBonusLabel')}</Label>
+            <Label htmlFor={`hr-rd-bonus-${formId}`}>{t('spotBonusLabel', { currency: orgCurrency })}</Label>
             <Input
               id={`hr-rd-bonus-${formId}`}
               className={PHONE_TARGET}
@@ -511,6 +513,7 @@ function RecognitionDisciplineRowActions({
   onChanged: () => Promise<void> | void;
 }) {
   const t = useTranslations('hrEmployees.recognitionDiscipline');
+  const orgCurrency = useHrCurrency();
   const [bonusAmt, setBonusAmt] = useState(item.spotBonusAmount ?? '');
   const [bonusMonth, setBonusMonth] = useState(item.adjustmentMonth ?? currentMonthVn());
   const [revokeReason, setRevokeReason] = useState('');
@@ -601,7 +604,7 @@ function RecognitionDisciplineRowActions({
       {linkBonusTargetId === item.id && (
         <div className="flex flex-wrap items-end gap-2 rounded border bg-muted/20 p-2" data-testid="hr-rd-link-bonus-box">
           <div className="space-y-1">
-            <Label htmlFor={`hr-rd-link-amt-${item.id}`}>{t('spotBonusLabel')}</Label>
+            <Label htmlFor={`hr-rd-link-amt-${item.id}`}>{t('spotBonusLabel', { currency: orgCurrency })}</Label>
             <Input
               id={`hr-rd-link-amt-${item.id}`}
               className={`w-36 ${PHONE_TARGET}`}

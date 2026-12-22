@@ -168,6 +168,9 @@ const {
 const { TermsFields, blankTerms, buildEmploymentPayload, termsValid } = await import(
   '../src/components/hr/hr-employee-peek-sheet.tsx'
 );
+const { buildRenewCommandInput, buildRenewalFormState, evaluateLocalRenewalState } = await import(
+  '../src/components/hr-contract-renewal-drawer.tsx'
+);
 const {
   HrPayrollContent,
   Sheet,
@@ -993,6 +996,84 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
       };
       expect(termsValid(viUsdHourly, 'USD', 'vi')).toBe(true);
       expect(buildEmploymentPayload(viUsdHourly, 'USD', 'vi').hourlyRate).toBe('25.75');
+
+      // 3-decimal KWD wages are accepted up to backend zHrWage scale
+      const kwdTerms = {
+        ...blankTerms(),
+        baseWage: '1500.125',
+      };
+      expect(termsValid(kwdTerms, 'KWD', 'en')).toBe(true);
+      expect(buildEmploymentPayload(kwdTerms, 'KWD', 'en').baseWage).toBe('1500.125');
+
+      // Contract renewal drawer parses vi + USD 1500,50 -> 1500.50 without 100x inflation and keeps KWD 3 dp
+      const previewStub = {
+        employeeId: EMP_1,
+        displayName: 'Alice Morgan',
+        legalEntityId: LE_ID,
+        departmentName: null,
+        jobTitle: null,
+        isForeign: false,
+        current: {
+          id: '00000000-0000-7000-8000-000000009999',
+          effectiveFrom: '2026-01-01',
+          contractType: 'fixed_term' as const,
+          region: 'I' as const,
+          baseWage: '1500.00',
+          payFunction: 'admin' as const,
+          payBasis: 'monthly' as const,
+          hourlyRate: null,
+          pieceRate: null,
+          scheduledHoursPerDay: null,
+          taxResident: true,
+          contractForm: 'electronic' as const,
+          termMonths: 12,
+          contractEndOn: '2026-12-31',
+          fixedTermSequence: 1,
+          probationRoleTier: null,
+          probationEndOn: null,
+          probationWage: null,
+        },
+        latestProbationReview: null,
+        art20: {
+          consecutiveFixedTermCount: 1,
+          mustConvertToIndefinite: false,
+          nextFixedTermSequence: 2,
+          activeContractStartDate: '2026-01-01',
+          activeFixedTermEndOn: '2026-12-31',
+        },
+        suggested: {
+          mode: 'contract_renewal' as const,
+          effectiveFrom: '2027-01-01',
+          contractType: 'fixed_term' as const,
+          contractForm: 'electronic' as const,
+          termMonths: 12,
+          contractEndOn: '2027-12-31',
+          fixedTermSequence: 2,
+          region: 'I' as const,
+          payFunction: 'admin' as const,
+          payBasis: 'monthly' as const,
+          baseWage: '1500.00',
+          hourlyRate: null,
+          pieceRate: null,
+          scheduledHoursPerDay: null,
+          taxResident: true,
+        },
+      };
+      const viRenewalForm = buildRenewalFormState(previewStub as never, 'vi');
+      expect(viRenewalForm.baseWage).toBe('1500,00');
+      const editedViRenewal = { ...viRenewalForm, baseWage: '1500,50' };
+      const viRenewalVal = evaluateLocalRenewalState(editedViRenewal, previewStub, 'USD', 'vi', viRenewalForm);
+      expect(viRenewalVal.wageInvalid).toBe(false);
+      expect(
+        buildRenewCommandInput(EMP_1, editedViRenewal, previewStub.current.id, 'USD', 'vi', viRenewalForm)
+          .baseWage,
+      ).toBe('1500.50');
+
+      const kwdRenewal = { ...viRenewalForm, baseWage: '1500.125' };
+      expect(evaluateLocalRenewalState(kwdRenewal, previewStub, 'KWD', 'en').wageInvalid).toBe(false);
+      expect(buildRenewCommandInput(EMP_1, kwdRenewal, previewStub.current.id, 'KWD', 'en').baseWage).toBe(
+        '1500.125',
+      );
     });
 
     it('enables HrKpiCommissionsPanel submit for valid grouped en and vi amounts and disables invalid vi dot-decimals', async () => {

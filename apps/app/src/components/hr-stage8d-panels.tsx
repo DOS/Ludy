@@ -35,6 +35,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { StepUpPrompt } from './two-factor.tsx';
 import { Empty, ErrorText, LoadError, TableSkeleton } from './ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
+import { useHrCurrency } from '../lib/hr-currency.ts';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
@@ -95,6 +96,7 @@ export function HrOffboardingPanel({
   const t = useTranslations('hrStage8d.offboarding');
   const ta = useTranslations('hrEmployees.assets');
   const f = useFormat();
+  const orgCurrency = useHrCurrency();
   const { locale } = useLocaleSetting();
   const lang = locale === 'en' ? 'en' : 'vi';
 
@@ -736,7 +738,7 @@ export function HrOffboardingPanel({
                 </NativeSelect>
               </div>
               <div className="space-y-1">
-                <Label htmlFor={`offb-amt-${employeeId}`}>{t('taskAmountLabel')}</Label>
+                <Label htmlFor={`offb-amt-${employeeId}`}>{t('taskAmountLabel', { currency: orgCurrency })}</Label>
                 <Input
                   id={`offb-amt-${employeeId}`}
                   className={PHONE_TARGET}

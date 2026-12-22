@@ -291,7 +291,7 @@ export function HrHireSimulatorDrawer({
           <form id={`${uid}-form`} onSubmit={handleSubmit} className="space-y-4">
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <Label htmlFor={`${uid}-gross`}>{t('grossLabel')}</Label>
+                <Label htmlFor={`${uid}-gross`}>{t('grossLabel', { currency: simCurrency })}</Label>
                 <div className="flex flex-wrap gap-1">
                   {grossPresets.map((preset) => (
                     <Button

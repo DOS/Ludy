@@ -1229,7 +1229,7 @@ export function HrPayrollBudgetPlannerPanel({
             <form onSubmit={handleSaveCapSubmit} className="grid gap-3 border-t border-border pt-3 sm:grid-cols-3">
               <div className="space-y-1">
                 <Label htmlFor={`${uid}-target-rev`} className="text-xs">
-                  {t('onboarding.targetRevenueLabel')}
+                  {t('onboarding.targetRevenueLabel', { currency: activeBudgetCurrency })}
                 </Label>
                 <Input
                   id={`${uid}-target-rev`}
@@ -1265,7 +1265,7 @@ export function HrPayrollBudgetPlannerPanel({
               </div>
               <div className="space-y-1">
                 <Label htmlFor={`${uid}-manual-cap`} className="text-xs">
-                  {t('onboarding.manualCapLabel')}
+                  {t('onboarding.manualCapLabel', { currency: activeBudgetCurrency })}
                 </Label>
                 <Input
                   id={`${uid}-manual-cap`}

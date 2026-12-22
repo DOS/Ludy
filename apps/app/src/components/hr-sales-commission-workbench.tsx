@@ -2634,7 +2634,7 @@ export function HrSalesCommissionWorkbench({
               <>
                 <div className="space-y-1">
                   <Label htmlFor="hr-comm-manual-gross" className="text-xs">
-                    {t('manualGrossRevenueLabel')}
+                    {t('manualGrossRevenueLabel', { currency: commOrgCurrency })}
                   </Label>
                   <Input
                     id="hr-comm-manual-gross"
@@ -2726,7 +2726,7 @@ export function HrSalesCommissionWorkbench({
             {manualLineKind === 'adjustment' && (
               <div className="space-y-1">
                 <Label htmlFor="hr-comm-manual-amount" className="text-xs">
-                  {t('manualAdjustmentAmountLabel')}
+                  {t('manualAdjustmentAmountLabel', { currency: commOrgCurrency })}
                 </Label>
                 <Input
                   id="hr-comm-manual-amount"
