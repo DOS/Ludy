@@ -810,5 +810,51 @@ describe('reply-item-check (#6821)', () => {
     );
     expect(sellerDeliveryZeroStock.checkStatus).toBe('mismatch');
     expect(sellerDeliveryZeroStock.blocked).toBe(true);
+
+    // 24. "ngay" ("right away") and "giỏ" ("basket") are NEVER stripped as "ngày"/"giờ"; quantified in-stock claims
+    // ("còn nhiều hàng", "còn rất nhiều hàng", "còn vài trăm cái") and main-clause conditionals ("Nếu anh cần thì Cốc
+    // còn hàng") fail closed at zero stock; "hoặc" joins items; cross-sentence order totals and "250.000đ 1 túi" work.
+    for (const [phrase, cid] of [
+      ['Cốc hiện còn 500 ngay tại shop ạ.', CUP_ID],
+      ['Cốc chỉ 199.000 ngay hôm nay ạ.', CUP_ID],
+      ['Cốc còn 500 giỏ ạ.', CUP_ID],
+      ['Cốc vẫn còn nhiều hàng ạ.', CUP_ID],
+      ['Cốc còn rất nhiều hàng ạ.', CUP_ID],
+      ['Cốc còn vài trăm cái ạ.', CUP_ID],
+      ['Nếu anh cần thì Cốc còn hàng ạ.', CUP_ID],
+    ] as const) {
+      const cRes = await evaluateReplyItemGrounding(phrase, [cid], fullCatalogQuery);
+      expect(cRes.checkStatus, `cited: ${phrase}`).toBe('mismatch');
+      expect(cRes.blocked, `cited: ${phrase}`).toBe(true);
+      const uRes = await evaluateReplyItemGrounding(phrase, undefined, fullCatalogQuery);
+      expect(uRes.checkStatus, `uncited: ${phrase}`).toBe('mismatch');
+      expect(uRes.blocked, `uncited: ${phrase}`).toBe(true);
+    }
+
+    const orJoinedMismatch = checkReplyItemFigures(
+      'Cà phê Arabica 500g hoặc Trà xanh hữu cơ đều giá 180.000đ ạ.',
+      [COFFEE, TEA],
+    );
+    expect(orJoinedMismatch.status).toBe('mismatch');
+
+    const crossSentenceTotalBad = await evaluateReplyItemGrounding(
+      'Anh đặt 2 túi Cà phê Arabica 500g ạ. Tổng cộng 199.000đ ạ.',
+      [COFFEE_ID],
+      fullCatalogQuery,
+    );
+    expect(crossSentenceTotalBad.checkStatus).toBe('mismatch');
+    expect(crossSentenceTotalBad.blocked).toBe(true);
+
+    const crossSentenceTotalOk = await evaluateReplyItemGrounding(
+      'Anh đặt 2 túi Cà phê Arabica 500g ạ. Tổng cộng 500.000đ ạ.',
+      [COFFEE_ID],
+      fullCatalogQuery,
+    );
+    expect(crossSentenceTotalOk.checkStatus).toBe('verified');
+    expect(crossSentenceTotalOk.blocked).toBe(false);
+
+    const spaceOneUnitOk = checkReplyItemFigures('Cà phê Arabica 500g giá 250.000đ 1 túi ạ.', [COFFEE]);
+    expect(spaceOneUnitOk.status).toBe('verified');
+    expect(spaceOneUnitOk.checkedCount).toBe(1);
   });
 });
