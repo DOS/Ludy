@@ -1104,13 +1104,56 @@ suite('standalone TK 141 employee advances & expense claims (#10102, Wave 5C-B1)
       ),
     ).rejects.toMatchObject({ code: 'ADVANCE_NOT_FOUND' });
 
-    const fullRefundResult = (await requestAndApprove(o, 'finance.advance_request.refund_approve', {
+    // Pending refund proposal populates kernel.inbox.get.advanceRefund and blocks a concurrent refund proposal.
+    const { proposalId: pendingRefundPropId } = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      {
+        command: 'finance.advance_request.refund_approve',
+        input: {
+          advanceId: advFull.id,
+          refundDate: '2026-10-03',
+          amount: '4000000',
+          receiptAccount: '1111',
+          note: 'Hoàn quỹ 100% do hủy chuyến công tác',
+        },
+      },
+      { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const refundDetail = await rt.query<{
+      total: string | null;
+      issueDate: string | null;
+      advanceRefund?: { advanceId: string; amount: string; receiptAccount: string } | null;
+    } | null>('kernel.inbox.get', { id: pendingRefundPropId }, { actor: asMfa(o.owner), orgId: o.orgId });
+    expect(refundDetail?.total).toBe('4000000');
+    expect(refundDetail?.issueDate).toBe('2026-10-03');
+    expect(refundDetail?.advanceRefund).toMatchObject({
       advanceId: advFull.id,
-      refundDate: '2026-10-03',
       amount: '4000000',
       receiptAccount: '1111',
-      note: 'Hoàn quỹ 100% do hủy chuyến công tác',
-    })) as { advance: EmployeeAdvanceView; voucherId: string; journalEntryId: string; voucherCode: string };
+    });
+
+    await expect(
+      rt.execute(
+        'kernel.proposal.request',
+        {
+          command: 'finance.advance_request.refund_approve',
+          input: {
+            advanceId: advFull.id,
+            refundDate: '2026-10-03',
+            amount: '1000000',
+            receiptAccount: '1111',
+          },
+        },
+        { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'ADVANCE_SETTLEMENT_PENDING' });
+
+    const fullRefundResult = (await rt.execute(
+      'kernel.proposal.approve',
+      { id: pendingRefundPropId, revision: 1 },
+      { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    )) as { advance: EmployeeAdvanceView; voucherId: string; journalEntryId: string; voucherCode: string };
 
     expect(fullRefundResult.advance.status).toBe('settled');
     expect(fullRefundResult.advance.settledAmount).toBe('4000000');
