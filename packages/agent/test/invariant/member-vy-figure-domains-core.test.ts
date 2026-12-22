@@ -19,6 +19,11 @@ const RECEIVABLE_2_2 = 'Customer receivable for Khách sạn Biển Xanh: 12.000
 const PAYABLE_2 = 'Supplier payable for Tiệm Bánh Nắng Mai: 36.500.000 VND; 2 unpaid bills; since 2026-10-02';
 const OBLIGATION_2 = 'Confirmed obligation for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (value: 120.000.000 VND; 2 pending obligations (2 overdue); Giao bơ trước tám giờ due 2026-12-01)';
 
+// a title that writes the same number as the total ("2 bên"): the fail closed readings must not pass through it
+const SIGN_FREE = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng 2 bên cung cấp bơ (in progress; signed: 1 of 2; expires: 2026-12-05)';
+
+const SIGN_1_3 = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (in progress; signed: 1 of 3; expires: 2026-12-05)';
+
 const SIGN_1_1 = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ (completed; signed: 1 of 1; completed: 2026-12-20)';
 
 const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = [
@@ -42,6 +47,27 @@ const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = 
   // the total of "tổng" ends at the next count, and its own tail before that must still be signing words alone
   ['Hợp đồng có tổng 2 người sẽ ký (1 đã ký).', [SIGN]],
   ['Hợp đồng có tổng 2 người ký (2 đã ký).', [SIGN]],
+  // a figure after the counting word of a total does not end its tail, whatever the second count says of the others who have not signed (the review of #11401)
+  ['Có tổng 2 người ký (2 chưa ký).', [SIGN_DONE]],
+  ['Có tổng 2 người ký 2 chưa ký.', [SIGN_DONE]],
+  ['Hợp đồng có tổng 3 người ký (1 chưa ký).', [SIGN_1_3]],
+  ['Hợp đồng có tổng 3 người ký (2 chờ ký).', [SIGN_1_3]],
+  ['Hợp đồng có tổng 3 người ký (2 đang chờ).', [SIGN_1_3]],
+  ['Hợp đồng có tổng 3 người ký (2 vẫn chưa ký).', [SIGN_1_3]],
+  ['Hợp đồng có tổng 3 người ký (2 không ký).', [SIGN_1_3]],
+  ['Hợp đồng có tổng 3 người ký (2 từ chối ký).', [SIGN_1_3]],
+  ['Hợp đồng có tổng 3 người ký (2 sẽ ký).', [SIGN_1_3]],
+  // the fail closed readings of a total of people drop even when the title writes the same number (the Codex review of #11401)
+  ['Hợp đồng có tổng 2 người đã ký rồi.', [SIGN_FREE]],
+  ['Hợp đồng có tổng 2 người ký không.', [SIGN_FREE]],
+  ['Hợp đồng có tổng 2 người sẽ ký.', [SIGN_FREE]],
+  ['Hợp đồng có tổng 2 người tham gia.', [SIGN_FREE]],
+  ['Có tổng 2 người chưa ký.', [SIGN_FREE]],
+  ['Hợp đồng có tổng 2 người còn lại chưa ký.', [SIGN_FREE]],
+  // a word of signing after a count of invoices goes on about the invoices: the receivable does not write it of them
+  ['Có 2 hóa đơn mở nhưng đều đã ký.', [RECEIVABLE]],
+  ['Có 2 hóa đơn mở nhưng đã ký.', [RECEIVABLE]],
+  ['Có 2 hóa đơn mở, đều đã ký.', [RECEIVABLE]],
   ['Có 1 hóa đơn quá hạn.', [OBLIGATION]],
   ['Còn 2 hóa đơn chờ.', [OBLIGATION]],
   ['Hợp đồng có 1 hóa đơn đã ký.', [SIGN]],

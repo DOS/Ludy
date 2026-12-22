@@ -264,6 +264,11 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
     'Còn 2 quá hạn, để là nghĩa vụ.',
   ]) it.todo(`${text} is dropped against an obligation and a receivable (a noun that is not on the list; #11407)`);
 
+  // False drops (fail closed), tracked in #11539: an honest sentence that dev keeps.
+  it.todo('keeps "Có 1 nghĩa vụ xuất hóa đơn quá hạn." for an obligation line whose task is "Xuất hóa đơn" (two head nouns in one window are not both what the 1 counts) #11539');
+  it.todo('keeps "Hợp đồng có tổng 2 người ký (1 đã ký)." for a signing line of 1 of 2 (the tail of a total may stop at a figure only when the stretch after it passes the signing allow-list: "(2 chưa ký)", "(2 sẽ ký)" must still drop) #11539');
+  it.todo('keeps "Nghĩa vụ có tổng 2 người ký (1 đã ký)." for a signing line of 1 of 2 (the tail of a count with a set-aside title noun ends at the next figure too) #11539');
+
   it('does not let a head noun of a contract title narrow a count of people', () => {
     const TITLED = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng xuất hóa đơn (in progress; signed: 1 of 2; expires: 2026-12-05)';
     expect(briefFiguresPaired('Hợp đồng xuất hóa đơn có 1 người đã ký.', [TITLED])).toBe(true);
@@ -280,10 +285,8 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
     expect(briefFiguresPaired('Nghĩa vụ có cả 2 người đã ký.', [SIGNED_2_OF_2])).toBe(true);
     expect(briefFiguresPaired('Hợp đồng xuất hóa đơn có tổng 2 người ký.', [SIGNED_2_OF_2])).toBe(true);
     expect(briefFiguresPaired('Có tổng 2 người đã.', [SIGNED_2_OF_2])).toBe(false);
-    // the total of a "tổng" ends where the next count begins: a parenthesis with its own count is judged as a count of its own (the Codex review of #11401)
+    // a figure after the counting word of a total does not end its tail: the whole clause is read (fail closed; the honest "tổng 2 người ký (1 đã ký)" is a false drop, #11539)
     const IN_PROGRESS = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng bơ (in progress; signed: 1 of 2; expires: 2026-12-05)';
-    expect(briefFiguresPaired('Hợp đồng có tổng 2 người ký (1 đã ký).', [IN_PROGRESS])).toBe(true);
-    expect(briefFiguresPaired('Hợp đồng có tổng 2 người (1 đã ký).', [IN_PROGRESS])).toBe(true);
     expect(briefFiguresPaired('Hợp đồng có tổng 2 người ký (2 đã ký).', [IN_PROGRESS])).toBe(false);
     expect(briefFiguresPaired('Hợp đồng có tổng 2 người sẽ ký (1 đã ký).', [IN_PROGRESS])).toBe(false);
     expect(briefFiguresPaired('Hợp đồng có tổng 2 người ký (1 quá hạn).', [IN_PROGRESS])).toBe(false);
@@ -312,7 +315,7 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
     expect(sentenceCountsOf('Có 1 người đã ký')[0]?.subjects).toEqual([]);
     // only a title noun BEFORE the figure of a count that is only a count of signing is ignored; a count with a class of documents, and a noun after the counting word, keep their subjects
     expect(sentenceCountsOf('Hợp đồng xuất hóa đơn có 1 người đã ký')[0]?.subjects).toEqual([]);
-    expect(sentenceCountsOf('Hóa đơn có 1 người quá hạn')[0]).toEqual({ value: '1', classes: ['unknown'], subjects: [] });
+    expect(sentenceCountsOf('Hóa đơn có 1 người quá hạn')[0]).toEqual({ value: '1', classes: ['blocked'], subjects: [] });
     expect(sentenceCountsOf('Có 2 người quá hạn hóa đơn')[0]?.subjects).toEqual(['invoices']);
     expect(sentenceCountsOf('Có 2 người có nghĩa vụ quá hạn')[0]?.subjects).toEqual(['obligations']);
     expect(sentenceCountsOf('Có 1 người đã ký hợp đồng xuất hóa đơn')[0]?.subjects).toEqual(['invoices']);
