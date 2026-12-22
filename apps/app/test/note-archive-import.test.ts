@@ -230,12 +230,12 @@ describe('Wave 37D Slice 1 (#11750): fail-closed archive security guards', () =>
   });
 
   it('enforces shared 40 MiB inflation budget across multi-file DOCX drops', async () => {
-    // 11 DOCX files x 4 MiB each = 44 MiB total inflated > 40 MiB cap, while raw zip bytes stay tiny.
-    const bigText = 'A'.repeat(4 * 1024 * 1024);
+    // 11 DOCX files x 4 MiB inflated XML (comment-padded so body stays tiny) = 44 MiB > 40 MiB cap.
+    const bigComment = 'A'.repeat(4 * 1024 * 1024);
     const docx = buildZip([
       {
         name: 'word/document.xml',
-        data: enc.encode(`<w:document><w:body><w:p><w:r><w:t>${bigText}</w:t></w:r></w:p></w:body></w:document>`),
+        data: enc.encode(`<w:document><w:body><!--${bigComment}--><w:p><w:r><w:t>Hello</w:t></w:r></w:p></w:body></w:document>`),
         method: 8,
         declaredSize: 100,
       },
@@ -249,12 +249,13 @@ describe('Wave 37D Slice 1 (#11750): fail-closed archive security guards', () =>
     if (!res.ok) expect(res.code).toBe('INFLATED_TOO_LARGE');
   });
 
-  it('strips uppercase, unquoted, and entity-encoded remote images and unsafe schemes without quadratic stalls', () => {
+  it('strips uppercase, unquoted, and entity-encoded remote images and unsafe schemes without quadratic stalls, while preserving inline code', () => {
     const adversarial =
       '<img SRC="https://tracker.example/upper.gif" alt="Upper" /> ' +
       '<img src=https://tracker.example/unquoted.gif alt=Unquoted> ' +
       '![ent](&#104;ttps://tracker.example/ent.png) ' +
       '[bad](javascript&#58;alert(1)) ' +
+      '`<img src="https://example.com/code.png">` ' +
       '['.repeat(5000);
     const res = normalizeImportedMarkdown(adversarial, 'Security.md');
     expect(res.ok).toBe(true);
@@ -264,6 +265,7 @@ describe('Wave 37D Slice 1 (#11750): fail-closed archive security guards', () =>
     expect(res.note.body).not.toContain('javascript');
     expect(res.note.body).toContain('[Image: Upper]');
     expect(res.note.body).toContain('[Image: Unquoted]');
+    expect(res.note.body).toContain('`<img src="https://example.com/code.png">`');
   });
 });
 

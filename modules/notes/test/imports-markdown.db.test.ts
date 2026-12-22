@@ -246,7 +246,7 @@ suite('notes.note.import_markdown on PostgreSQL 17 (#11750)', () => {
 
     // Agent actor rejected 403
     await expect(
-      exec(o1, 'notes.note.import_markdown', payload, { type: 'agent', agentId: 'gm', runId: randomUUID() }),
+      exec(o1, 'notes.note.import_markdown', payload, { type: 'agent', agentId: randomUUID(), runId: randomUUID() }),
     ).rejects.toMatchObject({
       status: 403,
     });

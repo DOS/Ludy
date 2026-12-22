@@ -1363,48 +1363,6 @@ function wikilinkCompatibleTitle(title: string): string | null {
   return cleaned.length > 0 ? cleaned : null;
 }
 
-function stripRawHtmlRemoteImages(line: string): { line: string; stripped: number } {
-  const lower = line.toLowerCase();
-  if (!lower.includes('<img')) return { line, stripped: 0 };
-  let out = '';
-  let pos = 0;
-  let stripped = 0;
-  while (pos < line.length) {
-    const idx = lower.indexOf('<img', pos);
-    if (idx < 0) {
-      out += line.slice(pos);
-      break;
-    }
-    const nextChar = line.charAt(idx + 4);
-    if (nextChar && !/[\s/>]/.test(nextChar)) {
-      out += line.slice(pos, idx + 4);
-      pos = idx + 4;
-      continue;
-    }
-    const gt = line.indexOf('>', idx + 4);
-    if (gt < 0) {
-      out += line.slice(pos);
-      break;
-    }
-    const tagBody = line.slice(idx + 4, gt);
-    const attrs = scanTagAttrs(tagBody, { lowerCaseKeys: true, allowUnquoted: true });
-    const src = attrs.get('src') ?? attrs.get('data-src') ?? '';
-    if (isRemoteImageUrl(src) || isUnsafeSchemeUrl(src)) {
-      out += line.slice(pos, idx);
-      stripped += 1;
-      const alt = cleanSingleLine(attrs.get('alt') ?? '', 120);
-      if (alt && !/^https?:\/\//i.test(alt)) {
-        out += `[Image: ${alt.replace(/[[\]]/g, '')}]`;
-      }
-      pos = gt + 1;
-    } else {
-      out += line.slice(pos, gt + 1);
-      pos = gt + 1;
-    }
-  }
-  return { line: out, stripped };
-}
-
 const MAX_MD_LINK_LABEL_LEN = 512;
 const MAX_MD_LINK_TARGET_LEN = 2048;
 
@@ -1432,32 +1390,30 @@ function rewriteMarkdownLinksAndImages(
       continue;
     }
 
-    const htmlCleaned = stripRawHtmlRemoteImages(rawLine);
-    let line = htmlCleaned.line;
-    strippedRemoteImages += htmlCleaned.stripped;
-
-    const lastCloseBracket = line.lastIndexOf('](');
-    const lastCloseParen = lastCloseBracket >= 0 ? line.lastIndexOf(')') : -1;
-    if (lastCloseBracket < 0 || lastCloseParen <= lastCloseBracket + 1) {
-      lines[lineIdx] = line;
+    const lowerRaw = rawLine.toLowerCase();
+    const hasImgTag = lowerRaw.includes('<img');
+    const lastCloseBracket = rawLine.lastIndexOf('](');
+    const lastCloseParen = lastCloseBracket >= 0 ? rawLine.lastIndexOf(')') : -1;
+    const hasLinkOrMdImg = lastCloseBracket >= 0 && lastCloseParen > lastCloseBracket + 1;
+    if (!hasImgTag && !hasLinkOrMdImg) {
       continue;
     }
 
     let out = '';
     let i = 0;
-    while (i < line.length) {
-      if (i > lastCloseBracket) {
-        out += line.slice(i);
+    while (i < rawLine.length) {
+      if (!hasImgTag && i > lastCloseBracket) {
+        out += rawLine.slice(i);
         break;
       }
-      const ch = line.charAt(i);
+      const ch = rawLine.charAt(i);
       if (ch === '`') {
         let ticks = 1;
-        while (i + ticks < line.length && line.charAt(i + ticks) === '`') ticks += 1;
+        while (i + ticks < rawLine.length && rawLine.charAt(i + ticks) === '`') ticks += 1;
         const delim = '`'.repeat(ticks);
-        const close = line.indexOf(delim, i + ticks);
+        const close = rawLine.indexOf(delim, i + ticks);
         if (close >= 0) {
-          out += line.slice(i, close + ticks);
+          out += rawLine.slice(i, close + ticks);
           i = close + ticks;
           continue;
         }
@@ -1466,25 +1422,46 @@ function rewriteMarkdownLinksAndImages(
         continue;
       }
 
-      const isImage = ch === '!' && line.charAt(i + 1) === '[';
-      const isLink = ch === '[' && line.charAt(i + 1) !== '[';
+      if (hasImgTag && ch === '<' && lowerRaw.startsWith('<img', i)) {
+        const nextChar = rawLine.charAt(i + 4);
+        if (!nextChar || /[\s/>]/.test(nextChar)) {
+          const gt = rawLine.indexOf('>', i + 4);
+          if (gt >= 0) {
+            const tagBody = rawLine.slice(i + 4, gt);
+            const attrs = scanTagAttrs(tagBody, { lowerCaseKeys: true, allowUnquoted: true });
+            const src = attrs.get('src') ?? attrs.get('data-src') ?? '';
+            if (isRemoteImageUrl(src) || isUnsafeSchemeUrl(src)) {
+              strippedRemoteImages += 1;
+              const alt = cleanSingleLine(attrs.get('alt') ?? '', 120);
+              if (alt && !/^https?:\/\//i.test(alt)) {
+                out += `[Image: ${alt.replace(/[[\]]/g, '')}]`;
+              }
+              i = gt + 1;
+              continue;
+            }
+          }
+        }
+      }
+
+      const isImage = hasLinkOrMdImg && ch === '!' && rawLine.charAt(i + 1) === '[';
+      const isLink = hasLinkOrMdImg && ch === '[' && rawLine.charAt(i + 1) !== '[';
       if (isImage || isLink) {
         const bracketStart = isImage ? i + 1 : i;
-        const labelLimit = Math.min(line.length, bracketStart + 1 + MAX_MD_LINK_LABEL_LEN);
+        const labelLimit = Math.min(rawLine.length, bracketStart + 1 + MAX_MD_LINK_LABEL_LEN);
         let closeBracket = -1;
         for (let k = bracketStart + 1; k < labelLimit; k += 1) {
-          if (line.charAt(k) === ']') {
+          if (rawLine.charAt(k) === ']') {
             closeBracket = k;
             break;
           }
         }
-        if (closeBracket > bracketStart && line.charAt(closeBracket + 1) === '(') {
+        if (closeBracket > bracketStart && rawLine.charAt(closeBracket + 1) === '(') {
           // Find matching ')' within bounded target length to stay O(n) on adversarial lines.
           let depth = 1;
           let p = closeBracket + 2;
           const targetLimit = Math.min(lastCloseParen + 1, closeBracket + 2 + MAX_MD_LINK_TARGET_LEN);
           while (p < targetLimit && depth > 0) {
-            const pc = line.charAt(p);
+            const pc = rawLine.charAt(p);
             if (pc === '\\' && p + 1 < targetLimit) {
               p += 2;
               continue;
@@ -1494,8 +1471,8 @@ function rewriteMarkdownLinksAndImages(
             if (depth > 0) p += 1;
           }
           if (depth === 0) {
-            const label = line.slice(bracketStart + 1, closeBracket);
-            const rawTarget = line.slice(closeBracket + 2, p).trim();
+            const label = rawLine.slice(bracketStart + 1, closeBracket);
+            const rawTarget = rawLine.slice(closeBracket + 2, p).trim();
             const targetUrl = (rawTarget.startsWith('<') && rawTarget.includes('>')
               ? rawTarget.slice(1, rawTarget.indexOf('>'))
               : rawTarget.split(/\s+/)[0]) ?? '';
@@ -1545,8 +1522,7 @@ function rewriteMarkdownLinksAndImages(
       i += 1;
     }
 
-    line = out;
-    lines[lineIdx] = line;
+    lines[lineIdx] = out;
   }
 
   return {
