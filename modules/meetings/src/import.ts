@@ -246,6 +246,8 @@ async function lockImportMeeting(
 // record it, so every row of it), and a meeting that is not theirs or not there is not "empty" for them. The row is locked for the rest of the transaction first: a child row (a note, a link, an
 // agenda link) takes a key-share lock on it, so one added in another tab waits until this command ends instead of slipping in between the check and the delete.
 async function isEmptyOwnMeeting(trx: Trx, orgId: string, userId: string, meetingId: string): Promise<boolean> {
+  // The media lock before the row, as every writer of a meeting's media and the delete that follows take them, so none of them deadlocks with this.
+  await lockMeetingMedia({ trx, orgId }, meetingId);
   const row = await trx
     .selectFrom('ludy_meetings.meeting')
     .select(['recorder_user_id', 'created_at', 'updated_at'])

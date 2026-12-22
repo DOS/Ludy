@@ -663,6 +663,7 @@ describe('Req 4: sorted lock order in meetingImportDiscardEmpty and finite times
     expect(result).toEqual({ removed: 3 });
     expect(h.forUpdateMeetingIds).toEqual([MEETING_A, MEETING_B, MEETING_C]);
     expect(h.deletedMeetingIds).toEqual([MEETING_A, MEETING_B, MEETING_C]);
+    expect(h.events.indexOf('lock_meeting_media')).toBe(h.events.indexOf(`lock_empty_meeting:${MEETING_A}`) - 1);
     expect(h.audits).toEqual([{ recordingId: null, connectionId: CONNECTION_ID, removed: 3 }]);
   });
 

@@ -28,6 +28,7 @@ import {
   meetingGet,
   meetingList,
   meetingMediaMeta,
+  meetingOwnerDelete,
   meetingReaderAdd,
   meetingReaderRemove,
   meetingRecordingNow,
@@ -92,7 +93,7 @@ interface MockState {
   written?: boolean;
   video?: Row;
   agenda?: Row[];
-  media?: Row[];
+  audio?: Row[];
 }
 
 function setup(state: MockState, now: Date) {
@@ -103,8 +104,9 @@ function setup(state: MockState, now: Date) {
   const answer = (text: string): Row[] => {
     if (text.includes('pg_advisory_xact_lock')) return [];
     if (text.includes('UPDATE ludy_meetings.meeting\n') || text.startsWith('delete from "ludy_meetings"."meeting" ')) return state.written === false ? [] : [{ id: MEETING_ID }];
+    if (text.includes('meeting_owner_delete')) return [{ deleted: true }];
     if (text.includes('AS recorded')) return [{ recorded: state.recorded ?? false }];
-    if (text.includes('AS has_audio')) return state.media ?? [];
+    if (text.includes('FROM ludy_meetings.audio_segment a ')) return state.audio ?? [];
     if (text.includes('is_meeting_reader')) return [{ ok: true }];
     if (text.includes('media_key_read')) return [{ key_id: 'key', wrapped_key: Buffer.from('00', 'hex') }];
     if (text.includes('"ludy_kernel"."file"')) return [file];
@@ -237,11 +239,18 @@ describe('meetings.meeting.recording_stopped (#11445)', () => {
   it.each([
     ['already has an end', { meeting: [meetingRow({ ended_at: BEFORE_MIDNIGHT })] }],
     ['already has a recording', { recorded: true }],
-    ['lost its row before the update', { written: false }],
   ] satisfies Array<[string, MockState]>)('reports no change when the meeting %s', async (_name, state) => {
     const m = setup(state, BEFORE_MIDNIGHT);
     await expect(stop(m)).resolves.toEqual({ meetingId: MEETING_ID, ended: false });
     expect(m.audits).toEqual([{ meetingId: MEETING_ID, changed: false }]);
+  });
+});
+
+describe('a meeting purged between the check and the write (#11445)', () => {
+  it('is not found, never reported as ended', async () => {
+    const m = setup({ written: false }, BEFORE_MIDNIGHT);
+    await expect(meetingRecordingStopped.handler(m.command, { meetingId: MEETING_ID })).rejects.toMatchObject(NOT_FOUND);
+    expect(m.audits).toEqual([]);
   });
 });
 
@@ -254,6 +263,13 @@ describe('meetings.meeting.delete (#11445)', () => {
     expect(at('media_key_shred')).toBeGreaterThan(at('pg_advisory_xact_lock'));
     expect(at('delete from "ludy_meetings"."meeting" ')).toBeGreaterThan(at('media_key_shred'));
     expect(m.audits).toEqual([{ meetingId: MEETING_ID, shredded: true, mailPayloads: 0 }]);
+  });
+
+  it('takes the same locks in the same order for the owner, before the shred', async () => {
+    const m = setup({}, BEFORE_MIDNIGHT);
+    await expect(meetingOwnerDelete.handler(m.command, { meetingId: MEETING_ID })).resolves.toEqual({ meetingId: MEETING_ID, shredded: true });
+    const shred = m.executed.findIndex((q) => q.sql.includes('media_key_shred'));
+    expect(m.executed.slice(0, shred).map((q) => q.parameters[0])).toEqual([`meetings.live:${ORG_ID}:${MEETING_ID}`, `meetings.followup:${ORG_ID}:${MEETING_ID}`, `meetings.dy_bundle:${ORG_ID}:${MEETING_ID}`]);
   });
 
   it('refuses before the shred when the meeting was deleted while it waited', async () => {
@@ -320,7 +336,7 @@ describe('bounded media reads (#11445)', () => {
   it('lists by EXISTS, and names the platform of the latest event that has one', async () => {
     const m = setup(
       {
-        media: [{ meeting_id: MEETING_ID, has_audio: true, has_video: false }],
+        audio: [{ meeting_id: MEETING_ID }],
         agenda: [
           { meeting_id: MEETING_ID, join_url: null },
           { meeting_id: MEETING_ID, join_url: 'https://meet.google.com/abc-defg-hij' },
@@ -345,6 +361,8 @@ describe('detectMediaContainer (#11445)', () => {
   it.each([
     ['MPEG 1 layer III', bytes(0xff, 0xfb, 0x90, 0x64), 'audio/mpeg'],
     ['MPEG 2 layer III', bytes(0xff, 0xf3, 0x40, 0xc4), 'audio/mpeg'],
+    ['AAC in MPEG 4 ADTS frames', bytes(0xff, 0xf1, 0x50, 0x80), 'audio/mpeg'],
+    ['AAC in MPEG 2 ADTS frames', bytes(0xff, 0xf9, 0x50, 0x80), 'audio/mpeg'],
     ['ID3', bytes(0x49, 0x44, 0x33, 0x04), 'audio/mpeg'],
     ['WebM', bytes(0x1a, 0x45, 0xdf, 0xa3), 'audio/webm'],
     ['MP4', bytes(0, 0, 0, 0x20, 0x66, 0x74, 0x79, 0x70), 'audio/mp4'],
@@ -357,7 +375,8 @@ describe('detectMediaContainer (#11445)', () => {
   it.each([
     ['only 0xFF bytes', new Uint8Array(12).fill(0xff)],
     ['the reserved MPEG version', bytes(0xff, 0xeb, 0x90)],
-    ['the reserved layer', bytes(0xff, 0xf9, 0x90)],
+    ['the reserved layer', bytes(0xff, 0xe1, 0x90)],
+    ['an unknown AAC sampling rate', bytes(0xff, 0xf1, 0x7c)],
     ['the invalid bitrate', bytes(0xff, 0xfb, 0xf0)],
     ['the reserved sample rate', bytes(0xff, 0xfb, 0x9c)],
   ])('refuses %s', (_name, head) => {

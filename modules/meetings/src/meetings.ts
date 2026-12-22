@@ -207,6 +207,10 @@ export function detectMediaContainer(bytes: Uint8Array, kind: 'audio' | 'video')
     ) {
       return 'audio/mpeg';
     }
+    // AAC in ADTS frames (the 12-bit sync, layer 0, a known sampling rate): an .aac recording is offered by the app and has always been stored under this type.
+    if (bytes[0] === 0xff && (b1 & 0xf6) === 0xf0 && ((b2 >> 2) & 0x0f) < 13) {
+      return 'audio/mpeg';
+    }
   }
   return null;
 }
@@ -532,7 +536,7 @@ export const meetingRecordingStopped = defineCommand({
     const { rows: held } = await sql<{ recorded: boolean }>`
       SELECT EXISTS (SELECT 1 FROM ludy_meetings.audio_segment WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${meetingId}::uuid)
           OR EXISTS (SELECT 1 FROM ludy_meetings.meeting_video WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${meetingId}::uuid) AS recorded`.execute(ctx.trx);
-    let changed = held[0]?.recorded !== true && current.ended_at === null;
+    const changed = held[0]?.recorded !== true && current.ended_at === null;
     if (changed) {
       // Never before the start, whatever the two clocks say (GREATEST and LEAST skip a null start).
       const length = input.lengthSeconds === undefined || current.started_at === null ? null : input.lengthSeconds;
@@ -543,8 +547,8 @@ export const meetingRecordingStopped = defineCommand({
             updated_at = ${ctx.now}::timestamptz
         WHERE org_id = ${ctx.orgId}::uuid AND id = ${meetingId}::uuid AND ended_at IS NULL
         RETURNING id`.execute(ctx.trx);
-      // A delete that takes no media lock (the owner's, the retention purge) can still win: what was not written is not reported.
-      changed = ended.length > 0;
+      // The retention purge takes no media lock, so it can still win: the meeting is then not found.
+      if (ended.length === 0) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
     }
     ctx.audit({ meetingId, changed, ...(input.reason !== undefined ? { reason: input.reason } : {}) });
     return zMeetingRecordingStoppedDone.parse({ meetingId, ended: changed });
@@ -591,7 +595,7 @@ export const meetingDelete = defineCommand({
       .where('id', '=', meetingId)
       .returning('id')
       .executeTakeFirst();
-    // The owner's delete and the retention purge do not take the media lock, so the row itself has the last word; the refusal rolls back the lines above.
+    // The retention purge does not take the media lock, so the row itself has the last word; the refusal rolls back the lines above.
     if (!deleted) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
 
     ctx.audit({ meetingId, shredded: true, mailPayloads });
@@ -609,21 +613,25 @@ export const meetingOwnerDelete = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
     userOf(ctx.actor);
-    await sql`SELECT ludy_meetings.media_key_shred(${ctx.orgId}::uuid, ${input.meetingId}::uuid)`.execute(ctx.trx);
+    const meetingId = input.meetingId.toLowerCase();
+    // The same locks in the same order as the recorder's delete above, before the shred locks the key rows, so the two cannot deadlock.
+    await lockMeetingMedia(ctx, meetingId);
+    await lockFollowup(ctx, meetingId);
+    await lockDyBundleMeeting(ctx.trx, ctx.orgId, meetingId, 'write');
+    await sql`SELECT ludy_meetings.media_key_shred(${ctx.orgId}::uuid, ${meetingId}::uuid)`.execute(ctx.trx);
     // The follow-up mails hold a copy of the shared text: it goes with the meeting (#3016). A meeting that does not exist has none, and the delete below then says so.
-    const mailPayloads = await dropFollowupPayloads(ctx, input.meetingId);
-    await lockDyBundleMeeting(ctx.trx, ctx.orgId, input.meetingId, 'write');
+    const mailPayloads = await dropFollowupPayloads(ctx, meetingId);
 
     const { rows } = await sql<{ deleted: boolean }>`
-      SELECT ludy_meetings.meeting_owner_delete(${ctx.orgId}::uuid, ${input.meetingId}::uuid) AS deleted
+      SELECT ludy_meetings.meeting_owner_delete(${ctx.orgId}::uuid, ${meetingId}::uuid) AS deleted
     `.execute(ctx.trx);
 
     if (!rows[0]?.deleted) {
       throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
     }
 
-    ctx.audit({ meetingId: input.meetingId, shredded: true, complianceOwnerDelete: true, mailPayloads });
-    return { meetingId: input.meetingId, shredded: true };
+    ctx.audit({ meetingId, shredded: true, complianceOwnerDelete: true, mailPayloads });
+    return { meetingId, shredded: true };
   },
 });
 
@@ -929,14 +937,19 @@ export const meetingList = defineQuery({
     const readersMap = new Map(readers.map((r) => [r.meeting_id, Number(r.count)]));
 
     // Which meetings of the page have a recording: EXISTS stops at the first row of each, so a recording of many segments is not read whole.
-    const mediaMeetings = await sql<{ meeting_id: string; has_audio: boolean; has_video: boolean }>`
-      SELECT m.id AS meeting_id,
-             EXISTS (SELECT 1 FROM ludy_meetings.audio_segment a WHERE a.org_id = ${ctx.orgId}::uuid AND a.meeting_id = m.id) AS has_audio,
-             EXISTS (SELECT 1 FROM ludy_meetings.meeting_video v WHERE v.org_id = ${ctx.orgId}::uuid AND v.meeting_id = m.id) AS has_video
+    const audioMeetings = await sql<{ meeting_id: string }>`
+      SELECT m.id AS meeting_id
       FROM pg_catalog.unnest(${meetingIds}::uuid[]) AS m(id)
+      WHERE EXISTS (SELECT 1 FROM ludy_meetings.audio_segment a WHERE a.org_id = ${ctx.orgId}::uuid AND a.meeting_id = m.id)
     `.execute(ctx.trx);
-    const audioSet = new Set(mediaMeetings.rows.filter((m) => m.has_audio).map((m) => m.meeting_id));
-    const videoSet = new Set(mediaMeetings.rows.filter((m) => m.has_video).map((m) => m.meeting_id));
+    const audioSet = new Set(audioMeetings.rows.map((a) => a.meeting_id));
+
+    const videoMeetings = await sql<{ meeting_id: string }>`
+      SELECT m.id AS meeting_id
+      FROM pg_catalog.unnest(${meetingIds}::uuid[]) AS m(id)
+      WHERE EXISTS (SELECT 1 FROM ludy_meetings.meeting_video v WHERE v.org_id = ${ctx.orgId}::uuid AND v.meeting_id = m.id)
+    `.execute(ctx.trx);
+    const videoSet = new Set(videoMeetings.rows.map((v) => v.meeting_id));
 
     // transcript_segment_read RESTRICTIVE RLS ensures recorders see drafts/published while readers only see published.
     // EXISTS stops at the first visible segment per meeting instead of evaluating RLS on every row.
