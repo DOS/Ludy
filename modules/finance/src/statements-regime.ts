@@ -3,6 +3,8 @@
 // applies to every posting). `mixedCharts` says that some part the statement shows was booked under another chart: the period itself, or a comparison column, starts or ends under a regime other than the period's last day's. A chart can
 // change only on the first day of a fiscal year, so a month never straddles a change; a quarter, a year and the columns can. The statement is then read with the period-end map from the raw balances (B02 reads account prefixes),
 // and the answer says so; it is a note, not a refusal.
+import { sql } from 'kysely';
+import { isAccountingRegime, type AccountingRegime } from '@ludy/kernel-contract';
 import type { QueryContext } from '@ludy/kernel-runtime';
 import { booksOnDate, type BooksRow } from './domain/expense-variance.ts';
 import type { StatementsRegime } from './domain/tt99-reports.ts';
@@ -10,6 +12,11 @@ import type { StatementsRegime } from './domain/tt99-reports.ts';
 export interface StatementsBooks {
   regime: StatementsRegime;
   mixedCharts: boolean;
+}
+
+export interface EffectiveBooks {
+  regime: AccountingRegime;
+  chartVersion: string;
 }
 
 /** The regime of a statement and whether it mixes charts. `spans` are the periods the statement shows (its own and the comparison columns'), each as its first and last day. Pure. */
@@ -39,4 +46,42 @@ async function booksOf(ctx: QueryContext, legalEntityId: string): Promise<BooksR
 
 export async function statementsBooks(ctx: QueryContext, legalEntityId: string, to: string, spans: ReadonlyArray<{ from: string; to: string }>): Promise<StatementsBooks> {
   return statementsBooksOf(await booksOf(ctx, legalEntityId), to, spans);
+}
+
+/** Resolves the effective accounting regime and chart version for a legal entity on a date via ludy_finance.effective_books(). */
+export async function effectiveBooksRegime(
+  ctx: QueryContext,
+  legalEntityId: string,
+  onDate?: string | null,
+): Promise<EffectiveBooks> {
+  const { rows } = await sql<{ regime: string; chart_version: string }>`
+    SELECT eb.regime, eb.chart_version
+    FROM ludy_finance.effective_books(${ctx.orgId}::uuid, ${legalEntityId}::uuid, ${onDate ?? null}::date) AS eb
+  `.execute(ctx.trx);
+  const row = rows[0];
+  const regime: AccountingRegime = row && isAccountingRegime(row.regime) ? row.regime : 'tt133';
+  return { regime, chartVersion: row?.chart_version ?? '2026.1' };
+}
+
+/** Checks whether any period span crosses a regime change in legal_entity_books relative to activeRegime. */
+export async function hasMixedChartSpans(
+  ctx: QueryContext,
+  legalEntityId: string,
+  activeRegime: AccountingRegime,
+  spans: ReadonlyArray<{ from: string; to: string }>,
+): Promise<boolean> {
+  const rows = await booksOf(ctx, legalEntityId);
+  const regimeOn = (date: string): AccountingRegime => {
+    let best: BooksRow | null = null;
+    for (const row of rows) {
+      if (row.effectiveFrom <= date && (best === null || row.effectiveFrom > best.effectiveFrom)) best = row;
+    }
+    return best && isAccountingRegime(best.regime) ? best.regime : 'tt133';
+  };
+  return spans.some(
+    (span) =>
+      regimeOn(span.from) !== activeRegime ||
+      regimeOn(span.to) !== activeRegime ||
+      rows.some((row) => row.effectiveFrom > span.from && row.effectiveFrom <= span.to && row.regime !== activeRegime),
+  );
 }

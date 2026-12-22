@@ -13,7 +13,13 @@ import { bookCurrency } from './payment-reminders.ts';
 
 // Who the entity owes on 331 as of `today`: the credit minus the debit per supplier (a party and the parties marked as its duplicates are one), positive balances only, the largest first, at most `limit`.
 // Lines that name no party are not here: see partylessPayables.
-export async function payableParties(ctx: QueryContext, entity: string, today: string, limit: number): Promise<Array<{ partyId: string; balance: string }>> {
+export async function payableParties(
+  ctx: QueryContext,
+  entity: string,
+  today: string,
+  limit: number,
+  accountPrefix: string = PAYABLE_ACCOUNT,
+): Promise<Array<{ partyId: string; balance: string }>> {
   const kept = sql<string>`coalesce(x.duplicate_of, x.id)`;
   const rows = await ctx.trx
     .selectFrom('ludy_finance.journal_line as l')
@@ -23,7 +29,7 @@ export async function payableParties(ctx: QueryContext, entity: string, today: s
     .select(sql<string>`sum(l.credit - l.debit)`.as('balance'))
     .where('l.org_id', '=', ctx.orgId)
     .where('l.legal_entity_id', '=', entity)
-    .where(prefixConditionSql(sql.ref('l.account_code'), PAYABLE_ACCOUNT))
+    .where(prefixConditionSql(sql.ref('l.account_code'), accountPrefix))
     .where('j.entry_date', '<=', today)
     .groupBy(kept)
     .having(sql<boolean>`sum(l.credit - l.debit) > 0`)
@@ -36,14 +42,19 @@ export async function payableParties(ctx: QueryContext, entity: string, today: s
 
 // The 331 lines that name no party (a manual journal), netted: credit minus debit, a decimal string that may be negative. A credit is a debt no invoice can cover (counted on day 0); a debit is a payment
 // already made (the cash has left), so it lowers what is owed to the suppliers, the largest first (the books do not say which one it paid).
-export async function partylessPayables(ctx: QueryContext, entity: string, today: string): Promise<string> {
+export async function partylessPayables(
+  ctx: QueryContext,
+  entity: string,
+  today: string,
+  accountPrefix: string = PAYABLE_ACCOUNT,
+): Promise<string> {
   const row = await ctx.trx
     .selectFrom('ludy_finance.journal_line as l')
     .innerJoin('ludy_finance.journal_entry as j', (join) => join.onRef('j.org_id', '=', 'l.org_id').onRef('j.id', '=', 'l.entry_id'))
     .select(sql<string | null>`sum(l.credit - l.debit)`.as('balance'))
     .where('l.org_id', '=', ctx.orgId)
     .where('l.legal_entity_id', '=', entity)
-    .where(prefixConditionSql(sql.ref('l.account_code'), PAYABLE_ACCOUNT))
+    .where(prefixConditionSql(sql.ref('l.account_code'), accountPrefix))
     .where('l.party_id', 'is', null)
     .where('j.entry_date', '<=', today)
     .executeTakeFirst();
@@ -52,7 +63,14 @@ export async function partylessPayables(ctx: QueryContext, entity: string, today
 
 // The purchase invoices still in the books (not voided) of these suppliers, newest first, at most `limit`; then, in the room that is left, the invoices entered behind the opening balance of 331 (#6898): the oldest
 // documents of a supplier, with the due date the person gave or none (the forecast's terms rule then dates it, flagged as an estimate).
-export async function purchaseDocuments(ctx: QueryContext, entity: string, asOf: string, partyIds: readonly string[], limit: number): Promise<Array<PayableDocument & { partyId: string }>> {
+export async function purchaseDocuments(
+  ctx: QueryContext,
+  entity: string,
+  asOf: string,
+  partyIds: readonly string[],
+  limit: number,
+  accountPrefix?: string,
+): Promise<Array<PayableDocument & { partyId: string }>> {
   if (partyIds.length === 0) return [];
   const kept = sql<string>`coalesce(x.duplicate_of, x.id)`;
   const rows = await ctx.trx
@@ -88,7 +106,11 @@ export async function purchaseDocuments(ctx: QueryContext, entity: string, asOf:
       ...(fx ? { settledBookVnd: canonical(fx.settledBookVnd) } : {}),
     };
   });
-  const opening = await openingInvoiceDocuments(ctx, entity, 'payable', partyIds, { asOf, limit: limit - documents.length });
+  const opening = await openingInvoiceDocuments(ctx, entity, 'payable', partyIds, {
+    asOf,
+    limit: limit - documents.length,
+    accountPrefix,
+  });
   const openingCurrency = opening.length > 0 ? await bookCurrency(ctx) : undefined;
   // Newest first overall (the allocator sorts by date itself; the order is kept as the function says it): the books' invoices, then the opening ones, each already newest first, merged by date.
   return [

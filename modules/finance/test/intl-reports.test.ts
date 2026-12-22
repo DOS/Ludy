@@ -805,5 +805,110 @@ describe('International Financial Statements domain builders (#11394)', () => {
       expect(eurCf.balanced).toBe(true);
       expect(eurCf.diff).toBe('0');
     });
+
+    it('routes custom 3xxx equity sub-accounts (e.g. 3005) to financing equity cash flows', () => {
+      const cf = buildInternationalCashFlowDirect(
+        'us_gaap',
+        '0',
+        [
+          {
+            entryId: 'equity-sub-in',
+            reversal: false,
+            lines: [
+              { accountCode: '1010', debit: '100', credit: '0' },
+              { accountCode: '3005', debit: '0', credit: '100' },
+            ],
+          },
+          {
+            entryId: 'equity-sub-out',
+            reversal: false,
+            lines: [
+              { accountCode: '3005', debit: '25', credit: '0' },
+              { accountCode: '1010', debit: '0', credit: '25' },
+            ],
+          },
+        ],
+        { currency: 'USD' },
+      );
+
+      expect(lineByKey(cf.financing.lines, 'fin_proceeds_equity').amount).toBe('100');
+      expect(lineByKey(cf.financing.lines, 'fin_repayment_equity').amount).toBe('-25');
+      expect(lineByKey(cf.operating.lines, 'op_other_receipts').amount).toBe('0');
+      expect(lineByKey(cf.operating.lines, 'op_other_payments').amount).toBe('0');
+      expect(cf.financing.total).toBe('75');
+      expect(cf.closingCash).toBe('75');
+      expect(cf.balanced).toBe(true);
+    });
+
+    it('allocates sub-cent multi-way splits using largest-remainder without flipping signs', () => {
+      const cf = buildInternationalCashFlowDirect(
+        'us_gaap',
+        '0',
+        [
+          {
+            entryId: 'sub-cent-4way',
+            reversal: false,
+            lines: [
+              { accountCode: '1010', debit: '0.02', credit: '0' },
+              { accountCode: '6200', debit: '0.02', credit: '0' },
+              { accountCode: '1100', debit: '0', credit: '0.01' },
+              { accountCode: '7000', debit: '0', credit: '0.01' },
+              { accountCode: '3000', debit: '0', credit: '0.01' },
+              { accountCode: '2500', debit: '0', credit: '0.01' },
+            ],
+          },
+        ],
+        { currency: 'USD' },
+      );
+
+      const shares = [
+        lineByKey(cf.operating.lines, 'op_receipts_customers').amount,
+        lineByKey(cf.operating.lines, 'op_interest_dividends_received').amount,
+        lineByKey(cf.financing.lines, 'fin_proceeds_equity').amount,
+        lineByKey(cf.financing.lines, 'fin_proceeds_borrowings').amount,
+      ];
+      for (const share of shares) {
+        expect(money(share).greaterThanOrEqualTo(0)).toBe(true);
+      }
+      expect(cf.netChangeInCash).toBe('0.02');
+      expect(cf.closingCash).toBe('0.02');
+      expect(cf.balanced).toBe(true);
+    });
+
+    it('nets non-cash COGS and inventory pairs inside combined cash-sale vouchers', () => {
+      const cf = buildInternationalCashFlowDirect(
+        'us_gaap',
+        '500',
+        [
+          {
+            entryId: 'cash-sale-with-cogs',
+            reversal: false,
+            lines: [
+              { accountCode: '1010', debit: '120', credit: '0' },
+              { accountCode: '5000', debit: '80', credit: '0' },
+              { accountCode: '4000', debit: '0', credit: '120' },
+              { accountCode: '1200', debit: '0', credit: '80' },
+            ],
+          },
+          {
+            entryId: 'cash-return-with-cogs',
+            reversal: false,
+            lines: [
+              { accountCode: '4100', debit: '30', credit: '0' },
+              { accountCode: '1200', debit: '20', credit: '0' },
+              { accountCode: '1010', debit: '0', credit: '30' },
+              { accountCode: '5000', debit: '0', credit: '20' },
+            ],
+          },
+        ],
+        { currency: 'USD' },
+      );
+
+      expect(lineByKey(cf.operating.lines, 'op_receipts_customers').amount).toBe('90');
+      expect(lineByKey(cf.operating.lines, 'op_payments_suppliers').amount).toBe('0');
+      expect(cf.operating.total).toBe('90');
+      expect(cf.closingCash).toBe('590');
+      expect(cf.balanced).toBe(true);
+    });
   });
 });

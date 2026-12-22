@@ -159,7 +159,7 @@ export async function buildStatementsWorkbook(
   const tt99 = statements.regime === 'tt99';
   // The form's own name: B01-DNN / B02-DNN under Circular 133, B 01-DN / B 02-DN under Circular 99.
   const form = tt99 ? 'DN' : 'DNN';
-  const totals = b01For(statements.regime ?? 'tt133');
+  const totals = b01For(tt99 ? 'tt99' : 'tt133');
   const currency = (statements.currency ?? 'VND').trim().toUpperCase();
   const b01 = statementSheet(
     workbook,

@@ -7,12 +7,15 @@
 import { sql, type SelectQueryBuilder } from 'kysely';
 import { z } from 'zod';
 import type { Database, MemberRole } from '@ludy/db';
-import { zAccountCode, zId, zLedgerPeriod } from '@ludy/kernel-contract';
+import { isInternationalRegime, zAccountCode, zId, zLedgerPeriod, type AccountingRegime } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { prefixConditionSql } from './account-prefix-sql.ts';
 import { mergeChart, type OrgAccountRow, type Tt133AccountRow } from './accounts.ts';
 import type { BookExportUnit } from './book-export-chrome.ts';
+import { accountFor } from './domain/account-map.ts';
 import { fiscalYearEndMonthForPeriod } from './fiscal-year.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
+import { effectiveBooksRegime } from './statements-regime.ts';
 import {
   PAYABLE_ACCOUNT,
   RECEIVABLE_ACCOUNT,
@@ -64,6 +67,7 @@ export interface LedgerBook extends LedgerReport {
 
 interface LedgerData {
   period: LedgerPeriod;
+  regime: AccountingRegime;
   chart: ChartAccount[];
   opening: OpeningBalance[];
   lines: PeriodLine[];
@@ -101,8 +105,15 @@ type OpeningBranch = SelectQueryBuilder<Database, never, OpeningRow>;
 // non-131/331 accounts read the monthly rollup `period_balance_delta`, while 131/331 read `journal_line` by party
 // (with duplicate parties folded onto the kept party), in one UNION ALL query so it stays inside the single snapshot statement (#365).
 // When `accounts` is given (one account's ledger, #8172), only the matching branches and account codes are queried.
-function openingBalances(ctx: QueryContext, legalEntityId: string, beforeDate: string, accounts?: readonly string[]): OpeningBranch {
+function openingBalances(
+  ctx: QueryContext,
+  legalEntityId: string,
+  beforeDate: string,
+  accounts?: readonly string[],
+  partyPrefixes: readonly [string, string] = [RECEIVABLE_ACCOUNT, PAYABLE_ACCOUNT],
+): OpeningBranch {
   const kept = sql<string | null>`COALESCE(dp.duplicate_of, l.party_id)`;
+  const [arPrefix, apPrefix] = partyPrefixes;
 
   const nonPartyBranch = (codes?: readonly string[]): OpeningBranch => {
     let q = ctx.trx
@@ -119,12 +130,14 @@ function openingBalances(ctx: QueryContext, legalEntityId: string, beforeDate: s
     if (codes !== undefined) {
       q = q.where(sql<boolean>`d.account_code COLLATE pg_catalog.ucs_basic IN (${sql.join(codes)})`);
     } else {
-      q = q.where(sql<boolean>`d.account_code NOT LIKE '131%'`).where(sql<boolean>`d.account_code NOT LIKE '331%'`);
+      q = q
+        .where(sql<boolean>`NOT (${prefixConditionSql(sql.ref('d.account_code'), arPrefix)})`)
+        .where(sql<boolean>`NOT (${prefixConditionSql(sql.ref('d.account_code'), apPrefix)})`);
     }
     return q.groupBy('d.account_code') as unknown as OpeningBranch;
   };
 
-  const partyBranch = (prefix: '131' | '331', upper: '132' | '332', codes?: readonly string[]): OpeningBranch => {
+  const partyBranch = (prefix: string, codes?: readonly string[]): OpeningBranch => {
     let q = ctx.trx
       .selectFrom('ludy_finance.journal_line as l')
       .innerJoin('ludy_finance.journal_entry as j', (join) => join.onRef('j.org_id', '=', 'l.org_id').onRef('j.id', '=', 'l.entry_id'))
@@ -137,10 +150,7 @@ function openingBalances(ctx: QueryContext, legalEntityId: string, beforeDate: s
     if (codes !== undefined) {
       q = q.where(sql<boolean>`l.account_code COLLATE pg_catalog.ucs_basic IN (${sql.join(codes)})`);
     } else {
-      q = q
-        .where(sql<boolean>`l.account_code COLLATE pg_catalog.ucs_basic >= ${sql.lit(prefix)}`)
-        .where(sql<boolean>`l.account_code COLLATE pg_catalog.ucs_basic < ${sql.lit(upper)}`)
-        .where('l.account_code', 'like', sql.lit(`${prefix}%`));
+      q = q.where(prefixConditionSql(sql.ref('l.account_code'), prefix));
     }
     return q
       .where('j.org_id', '=', ctx.orgId)
@@ -150,22 +160,22 @@ function openingBalances(ctx: QueryContext, legalEntityId: string, beforeDate: s
   };
 
   if (accounts === undefined) {
-    return nonPartyBranch().unionAll(partyBranch('131', '132')).unionAll(partyBranch('331', '332'));
+    return nonPartyBranch().unionAll(partyBranch(arPrefix)).unionAll(partyBranch(apPrefix));
   }
 
   const nonPartyCodes: string[] = [];
   const receivableCodes: string[] = [];
   const payableCodes: string[] = [];
   for (const code of accounts) {
-    if (code.startsWith('131')) receivableCodes.push(code);
-    else if (code.startsWith('331')) payableCodes.push(code);
+    if (code.startsWith(arPrefix)) receivableCodes.push(code);
+    else if (code.startsWith(apPrefix)) payableCodes.push(code);
     else nonPartyCodes.push(code);
   }
 
   const branches: OpeningBranch[] = [];
   if (nonPartyCodes.length > 0) branches.push(nonPartyBranch(nonPartyCodes));
-  if (receivableCodes.length > 0) branches.push(partyBranch('131', '132', receivableCodes));
-  if (payableCodes.length > 0) branches.push(partyBranch('331', '332', payableCodes));
+  if (receivableCodes.length > 0) branches.push(partyBranch(arPrefix, receivableCodes));
+  if (payableCodes.length > 0) branches.push(partyBranch(apPrefix, payableCodes));
 
   if (branches.length === 0) {
     return ctx.trx
@@ -189,17 +199,35 @@ function openingBalances(ctx: QueryContext, legalEntityId: string, beforeDate: s
 // those of one legal entity (#1280); the chart and the parties are the org's.
 async function loadLedgerData(ctx: QueryContext, periodText: string, legalEntityId: string, fiscalYearEndMonth?: number, accounts?: readonly string[]): Promise<LedgerData> {
   const period = ledgerPeriod(periodText, fiscalYearEndMonth ?? (await fiscalYearEndMonthForPeriod(ctx, periodText, legalEntityId)));
-  // The org's whole chart (#319): the TT133 accounts and the org's sub-accounts, inactive ones included (posted lines
-  // may name them). A sub-account's parent is its parent_code, so it rolls up into its parent like a TT133 account.
-  const tt133 = ctx.trx.selectFrom('ludy_finance.account').select(['code', 'name', 'parent_code']);
-  const own = ctx.trx.selectFrom('ludy_finance.org_account').select(['code', 'name', 'parent_code', 'root_code', 'active']).where('org_id', '=', ctx.orgId);
+  const eff = await effectiveBooksRegime(ctx, legalEntityId, period.to);
+  const isIntl = isInternationalRegime(eff.regime);
+  const partyPrefixes: readonly [string, string] = isIntl
+    ? [accountFor(eff.regime, 'accounts_receivable'), accountFor(eff.regime, 'accounts_payable')]
+    : [RECEIVABLE_ACCOUNT, PAYABLE_ACCOUNT];
+
+  // The org's whole chart (#319): international entities read their seeded 4-digit chart_account;
+  // Vietnam entities read TT133 accounts + org_account sub-accounts (inactive ones included).
+  const tt133 = isIntl
+    ? ctx.trx
+        .selectFrom('ludy_finance.chart_account')
+        .select(['code', 'name', 'parent_code'])
+        .where('regime', '=', eff.regime)
+        .where('version', '=', eff.chartVersion)
+    : ctx.trx.selectFrom('ludy_finance.account').select(['code', 'name', 'parent_code']);
+  const own = isIntl
+    ? ctx.trx
+        .selectFrom('ludy_finance.org_account')
+        .select(['code', 'name', 'parent_code', 'root_code', 'active'])
+        .where('org_id', '=', ctx.orgId)
+        .where(sql<boolean>`false`)
+    : ctx.trx.selectFrom('ludy_finance.org_account').select(['code', 'name', 'parent_code', 'root_code', 'active']).where('org_id', '=', ctx.orgId);
 
   // A line of a party marked as a duplicate (#887) counts under the party kept.
   const kept = sql<string | null>`COALESCE(dp.duplicate_of, l.party_id)`;
 
-  // The opening balance: the debits and credits of every entry dated before the period, per account (and per party for 131/331).
+  // The opening balance: the debits and credits of every entry dated before the period, per account (and per party for AR/AP).
   // One account's ledger (#8172): only the balances of that account and its sub-accounts are summed.
-  const opening = openingBalances(ctx, legalEntityId, period.from, accounts);
+  const opening = openingBalances(ctx, legalEntityId, period.from, accounts, partyPrefixes);
 
   // The period's lines in posting order; the purchase invoice an entry records gives its reference. The aggregate
   // below orders them again, which is what guarantees the order; sorting here first keeps that second sort cheap.
@@ -298,6 +326,7 @@ async function loadLedgerData(ctx: QueryContext, periodText: string, legalEntity
 
   return {
     period,
+    regime: eff.regime,
     chart,
     opening: data.opening.map((o) => ({ accountCode: o.account_code, partyId: o.party_id, debit: o.debit ?? '0', credit: o.credit ?? '0' })),
     lines: data.lines.map(([id, entryDate, description, reversesEntryId, invoiceSeries, invoiceNumber, lineNo, accountCode, partyId, debit, credit]) => ({
@@ -317,11 +346,13 @@ async function loadLedgerData(ctx: QueryContext, periodText: string, legalEntity
 }
 
 function report(data: LedgerData): LedgerReport {
+  const arAccount = isInternationalRegime(data.regime) ? accountFor(data.regime, 'accounts_receivable') : RECEIVABLE_ACCOUNT;
+  const apAccount = isInternationalRegime(data.regime) ? accountFor(data.regime, 'accounts_payable') : PAYABLE_ACCOUNT;
   return {
     period: data.period,
-    trialBalance: trialBalance(data.chart, data.opening, data.lines),
-    receivables: partyLedger(data.chart, data.opening, data.lines, RECEIVABLE_ACCOUNT, data.parties),
-    payables: partyLedger(data.chart, data.opening, data.lines, PAYABLE_ACCOUNT, data.parties),
+    trialBalance: trialBalance(data.chart, data.opening, data.lines, [arAccount, apAccount]),
+    receivables: partyLedger(data.chart, data.opening, data.lines, arAccount, data.parties, 'receivable'),
+    payables: partyLedger(data.chart, data.opening, data.lines, apAccount, data.parties, 'payable'),
   };
 }
 
@@ -378,7 +409,19 @@ function accountCodesWithin(chart: readonly ChartAccount[], accountCode: string)
 }
 
 // The org's chart as loadLedgerData reads it (the TT133 accounts and the org's sub-accounts, inactive ones included), read on its own to find which accounts the ledger of one account covers.
-async function chartOf(ctx: QueryContext): Promise<ChartAccount[]> {
+async function chartOf(ctx: QueryContext, legalEntityId: string, onDate: string): Promise<ChartAccount[]> {
+  const eff = await effectiveBooksRegime(ctx, legalEntityId, onDate);
+  if (isInternationalRegime(eff.regime)) {
+    const rows = await ctx.trx
+      .selectFrom('ludy_finance.chart_account')
+      .select(['code', 'name', 'parent_code'])
+      .where('regime', '=', eff.regime)
+      .where('version', '=', eff.chartVersion)
+      .execute();
+    return rows
+      .map((a) => ({ code: a.code, name: a.name, parentCode: a.parent_code }))
+      .sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0));
+  }
   const tt133 = await ctx.trx.selectFrom('ludy_finance.account').select(['code', 'name', 'parent_code']).execute();
   const own = await ctx.trx.selectFrom('ludy_finance.org_account').select(['code', 'name', 'parent_code', 'root_code', 'active']).where('org_id', '=', ctx.orgId).execute();
   return [...mergeChart(tt133, own).values()].map((a) => ({ code: a.code, name: a.name, parentCode: a.parentCode })).sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0));
@@ -390,7 +433,9 @@ const sameCodes = (a: readonly string[], b: readonly string[]) => a.length === b
 // the statement returns the chart again; if the two differ (an account was added between them) the read is repeated with the set the statement saw, so the figures are never those of a stale set. After three
 // tries it falls back to the whole period, which is always right.
 async function loadAccountData(ctx: QueryContext, period: string, legalEntityId: string, accountCode: string): Promise<LedgerData> {
-  let codes = accountCodesWithin(await chartOf(ctx), accountCode);
+  const fyEndMonth = await fiscalYearEndMonthForPeriod(ctx, period, legalEntityId);
+  const { to } = ledgerPeriod(period, fyEndMonth);
+  let codes = accountCodesWithin(await chartOf(ctx, legalEntityId, to), accountCode);
   if (codes === null) throw unknownAccount(accountCode);
   for (let attempt = 0; attempt < 3; attempt++) {
     const data = await loadLedgerData(ctx, period, legalEntityId, undefined, codes);

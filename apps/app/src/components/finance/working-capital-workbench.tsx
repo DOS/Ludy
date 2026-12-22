@@ -686,7 +686,13 @@ export function WorkingCapitalWorkbench({
             <h2 className="text-base font-semibold text-foreground">{t('title')}</h2>
             {data ? (
               <Badge variant="outline" className="font-mono text-xs">
-                {t(`regimeLabel.${data.regime}`)}
+                {data.regime === 'tt133' || data.regime === 'tt99'
+                  ? t(`regimeLabel.${data.regime}`)
+                  : data.regime === 'us_gaap'
+                    ? 'US GAAP'
+                    : data.regime === 'uk_gaap'
+                      ? 'UK GAAP'
+                      : 'IFRS for SMEs'}
               </Badge>
             ) : null}
           </div>
