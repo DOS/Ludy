@@ -336,7 +336,7 @@ export const externalMcpServerUpsert = defineCommand({
     } else {
       const existing = await ctx.trx
         .selectFrom('ludy_kernel.external_mcp_server')
-        .select(['id', 'server_url', 'masked_token_suffix', 'status', 'enabled'])
+        .select(['id', 'server_url', 'auth_mode', 'auth_header_name', 'masked_token_suffix', 'status', 'enabled'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.serverId)
         .forUpdate()
@@ -345,6 +345,14 @@ export const externalMcpServerUpsert = defineCommand({
         throw new DomainError('EXTERNAL_MCP_SERVER_NOT_FOUND', 404, 'Không tìm thấy máy chủ MCP ngoài');
       }
       originChanged = new URL(input.serverUrl).href !== new URL(existing.server_url).href;
+      const headerChanged =
+        input.authMode !== 'none' &&
+        input.authHeaderName.toLowerCase() !== existing.auth_header_name.toLowerCase();
+      const credentialChanged =
+        Boolean(input.sealedCredential) ||
+        (Boolean(input.clearToken) && existing.masked_token_suffix !== null) ||
+        input.authMode !== existing.auth_mode ||
+        headerChanged;
       const enabled = input.enabled ?? existing.enabled;
       const nextSuffix =
         input.authMode === 'none' || input.clearToken
@@ -378,13 +386,15 @@ export const externalMcpServerUpsert = defineCommand({
           .where('org_id', '=', ctx.orgId)
           .where('server_id', '=', input.serverId)
           .execute();
+      }
+      if (originChanged || credentialChanged) {
         await ctx.trx
           .updateTable('ludy_kernel.external_mcp_action_proposal')
           .set({
             status: 'rejected',
             decided_by: userId,
             decided_at: now,
-            decision_note: 'Server URL origin changed',
+            decision_note: originChanged ? 'Server URL origin changed' : 'Server credentials changed',
             updated_at: now,
           })
           .where('org_id', '=', ctx.orgId)
