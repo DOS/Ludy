@@ -69,6 +69,25 @@ export function withoutTypedPieces(factText: string, typed: readonly string[]): 
   return { text: text + factText.slice(at), free };
 }
 
+/**
+ * The TITLE pieces among the typed pieces of a fact line (#11547): a title sits right after the ": " that code writes after the party ("eSign contract for <name>: <title> (...)"), a party name after "for ", a pending item inside the
+ * parenthesis. Only a title can be quoted by a clause that starts with a title head, so a customer or supplier named "Hợp đồng 2 bên" quotes nothing. Pieces are found in order as in `withoutTypedPieces`; a piece that cannot be
+ * found gives no title at all (fail closed). Linear.
+ */
+export function typedTitlesOf(factText: string, typed: readonly string[] | undefined): string[] {
+  if (typed === undefined || typed.length > MAX_TYPED_PIECES || typed.some((piece) => piece.length > MAX_TYPED_CHARS)) return [];
+  const titles: string[] = [];
+  let at = 0;
+  for (const piece of typed) {
+    if (piece === '') continue;
+    const found = factText.indexOf(piece, at);
+    if (found < 0) return [];
+    if (found >= 2 && factText.slice(found - 2, found) === ': ') titles.push(piece);
+    at = found + piece.length;
+  }
+  return titles;
+}
+
 /** The labelled counts of a fact (text without its dates), or null when the fact writes none of the labels: such a fact is left to the other rules. Linear. */
 export function labelledFactOf(factText: string): LabelledFact | null {
   const text = safeNormalize(factText, 'NFKC').trimStart();

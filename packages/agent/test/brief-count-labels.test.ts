@@ -417,6 +417,13 @@ describe('a count of people with a tail that is not on the list (#11547)', () =>
     expect(keptTyped('Hợp đồng 2 bên cung cấp.')).toBe(true);
     expect(keptTyped('Hợp đồng 2 bên cung cấp bơ, 1 trên 2 người đã ký.')).toBe(true);
     expect(keptTyped('"Hợp đồng 2 bên cung cấp bơ" có 1 người đã ký.')).toBe(true);
+    // only a TITLE is quoted: a customer (or any party) named like a title head, with the title of the contract something else, quotes nothing
+    const NAMED = 'eSign contract for Hợp đồng 2 bên: Hợp đồng cung cấp bơ (in progress; signed: 0 of 3; expires: 2026-12-05)';
+    expect(briefFiguresPaired('Hợp đồng 2 bên sẽ ký.', [NAMED], [['Hợp đồng 2 bên', 'Hợp đồng cung cấp bơ']])).toBe(false);
+    expect(briefFiguresPaired('Hợp đồng 2 bên sẽ ký.', [NAMED], [['Hợp đồng 2 bên']])).toBe(false);
+    // a receivable's party name is never a quote either
+    const RECEIVABLE_NAMED = 'Customer receivable for Hợp đồng 2 bên: 12.000.000 VND; 3 open invoices; 1 overdue; overdue: 8.000.000 VND';
+    expect(briefFiguresPaired('Hợp đồng 2 bên sẽ ký.', [RECEIVABLE_NAMED], [['Hợp đồng 2 bên']])).toBe(false);
     // a misquote, a head that does not start the clause, and a quote cut at a letter are claims
     expect(keptTyped('Hợp đồng 2 bên cung cấp sữa sẽ ký.')).toBe(false);
     expect(keptTyped('Theo hợp đồng 2 bên cung cấp bơ, có 2 người sẽ ký.')).toBe(false);
