@@ -578,7 +578,7 @@ describe('recent-meetings StorageArea guards, scan bounds, and collection input 
     // Raw item array with > 200 entries stops scanning at 200.
     let readBeyondItemBound = false;
     const validKey = 'https://app.ludy.vn|https://api.ludy.vn|org-items|tok-items';
-    const rawItems: unknown[] = Array.from<unknown>({ length: 250 }, () => null);
+    const rawItems: unknown[] = Array.from({ length: 250 }, (): unknown => null);
     Object.defineProperty(rawItems, 200, {
       enumerable: true,
       get() {
