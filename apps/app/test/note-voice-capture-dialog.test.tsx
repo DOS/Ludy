@@ -420,12 +420,12 @@ describe('NoteVoiceCaptureDialog mounted UI, zero auto-spend, fallback, stalenes
       clickNode(recordBtn);
     });
     expect(instances).toHaveLength(1);
-    expect(instances[0]!.lang).toBe('vi-VN');
+    expect(instances[0]?.lang).toBe('vi-VN');
     expect(recordBtn?.getAttribute('aria-pressed')).toBe('true');
 
     // Emit live final + interim dictation results.
     await act(async () => {
-      instances[0]!.onresult?.({
+      instances[0]?.onresult?.({
         results: {
           length: 2,
           0: { isFinal: true, length: 1, 0: { transcript: 'Chốt giá bán mới cho tháng sau.' } },
@@ -445,7 +445,7 @@ describe('NoteVoiceCaptureDialog mounted UI, zero auto-spend, fallback, stalenes
     await act(async () => {
       clickNode(recordBtn);
     });
-    expect(instances[0]!.stopped).toBe(true);
+    expect(instances[0]?.stopped).toBe(true);
 
     const enBtn = container.querySelector('[data-testid="note-voice-lang-en"]');
     await act(async () => {
@@ -455,7 +455,7 @@ describe('NoteVoiceCaptureDialog mounted UI, zero auto-spend, fallback, stalenes
       clickNode(recordBtn);
     });
     expect(instances).toHaveLength(2);
-    expect(instances[1]!.lang).toBe('en-US');
+    expect(instances[1]?.lang).toBe('en-US');
 
     // Closing dialog while listening disposes recognition cleanly.
     await act(async () => {
@@ -471,8 +471,8 @@ describe('NoteVoiceCaptureDialog mounted UI, zero auto-spend, fallback, stalenes
         ),
       );
     });
-    expect(instances[1]!.aborted).toBe(true);
-    expect(instances[1]!.onresult).toBeNull();
+    expect(instances[1]?.aborted).toBe(true);
+    expect(instances[1]?.onresult).toBeNull();
   });
 
   it('gracefully falls back to manual/paste transcript input when Web Speech API is unavailable', async () => {
@@ -520,10 +520,10 @@ describe('NoteVoiceCaptureDialog mounted UI, zero auto-spend, fallback, stalenes
 
     expect(testState.proposeSpy).not.toHaveBeenCalled();
     expect(testState.noteCreateSpy).toHaveBeenCalledTimes(1);
-    const [payload] = testState.noteCreateSpy.mock.calls[0]!;
-    expect(payload.visibility).toBe('private');
-    expect(payload.tainted).toBe(false);
-    expect(typeof payload.idempotencyKey).toBe('string');
+    const payload = testState.noteCreateSpy.mock.calls[0]?.[0];
+    expect(payload?.visibility).toBe('private');
+    expect(payload?.tainted).toBe(false);
+    expect(typeof payload?.idempotencyKey).toBe('string');
     expect(onSaved).toHaveBeenCalledWith({
       mode: 'create',
       noteId: CREATED_NOTE_ID,
@@ -566,7 +566,7 @@ describe('NoteVoiceCaptureDialog mounted UI, zero auto-spend, fallback, stalenes
     });
 
     expect(testState.proposeSpy).toHaveBeenCalledTimes(1);
-    expect(testState.proposeSpy.mock.calls[0]![0]).toMatchObject({
+    expect(testState.proposeSpy.mock.calls[0]?.[0]).toMatchObject({
       format: 'txt',
       language: 'vi',
       transcript: 'Chốt giao hàng sáng thứ sáu, cần gửi phiếu xuất kho.',
@@ -587,7 +587,7 @@ describe('NoteVoiceCaptureDialog mounted UI, zero auto-spend, fallback, stalenes
       submitForm(container);
     });
     expect(testState.noteCreateSpy).toHaveBeenCalledTimes(1);
-    expect(testState.noteCreateSpy.mock.calls[0]![0].tainted).toBe(true);
+    expect(testState.noteCreateSpy.mock.calls[0]?.[0]?.tainted).toBe(true);
   });
 
   it('blocks @Vy calls cleanly when AI is off/over-budget/forbidden and preserves manual edits on runtime deterministic fallback', async () => {
@@ -741,15 +741,15 @@ describe('NoteVoiceCaptureDialog mounted UI, zero auto-spend, fallback, stalenes
       submitForm(container);
     });
     expect(testState.noteCreateSpy).toHaveBeenCalledTimes(1);
-    const firstKey = testState.noteCreateSpy.mock.calls[0]![0].idempotencyKey;
+    const firstKey = testState.noteCreateSpy.mock.calls[0]?.[0]?.idempotencyKey;
     expect(typeof firstKey).toBe('string');
 
     await act(async () => {
       submitForm(container);
     });
     expect(testState.noteCreateSpy).toHaveBeenCalledTimes(2);
-    expect(testState.noteCreateSpy.mock.calls[1]![0].idempotencyKey).toBe(firstKey);
-    expect(testState.noteCreateSpy.mock.calls[1]![0].visibility).toBe('org');
+    expect(testState.noteCreateSpy.mock.calls[1]?.[0]?.idempotencyKey).toBe(firstKey);
+    expect(testState.noteCreateSpy.mock.calls[1]?.[0]?.visibility).toBe('org');
 
     // Re-open in append mode to append into the active note cleanly via notes.get + notes.update.
     const beforeAppend = vi.fn(async () => undefined);
@@ -822,11 +822,11 @@ describe('NoteVoiceCaptureDialog mounted UI, zero auto-spend, fallback, stalenes
     expect(beforeAppend).toHaveBeenCalledTimes(1);
     expect(testState.noteGetSpy).toHaveBeenCalledWith({ noteId: ACTIVE_NOTE_ID }, 'org-a');
     expect(testState.noteUpdateSpy).toHaveBeenCalledTimes(1);
-    const [updatePayload] = testState.noteUpdateSpy.mock.calls[0]!;
-    expect(updatePayload.noteId).toBe(ACTIVE_NOTE_ID);
-    expect(updatePayload.revision).toBe(4);
-    expect(String(updatePayload.body)).toContain('Nội dung mới nhất từ máy chủ');
-    expect(String(updatePayload.body)).toContain('Bổ sung ý kiến khách hàng.');
+    const updatePayload = testState.noteUpdateSpy.mock.calls[0]?.[0];
+    expect(updatePayload?.noteId).toBe(ACTIVE_NOTE_ID);
+    expect(updatePayload?.revision).toBe(4);
+    expect(String(updatePayload?.body)).toContain('Nội dung mới nhất từ máy chủ');
+    expect(String(updatePayload?.body)).toContain('Bổ sung ý kiến khách hàng.');
     expect(onSaved).toHaveBeenLastCalledWith({
       mode: 'append',
       noteId: ACTIVE_NOTE_ID,
@@ -931,7 +931,7 @@ describe('NoteVoiceCaptureDialog mounted UI, zero auto-spend, fallback, stalenes
     });
     expect(testState.noteUpdateSpy).not.toHaveBeenCalled();
     expect(testState.noteCreateSpy).toHaveBeenCalledTimes(1);
-    expect(testState.noteCreateSpy.mock.calls[0]![0].tainted).toBe(true);
+    expect(testState.noteCreateSpy.mock.calls[0]?.[0]?.tainted).toBe(true);
   });
 
   it('prevents silent speech loss on dictate -> edit body -> resume dictation -> sync append -> save', async () => {
@@ -954,7 +954,7 @@ describe('NoteVoiceCaptureDialog mounted UI, zero auto-spend, fallback, stalenes
       clickNode(recordBtn);
     });
     await act(async () => {
-      instances[0]!.onresult?.({
+      instances[0]?.onresult?.({
         results: { length: 1, 0: { isFinal: true, length: 1, 0: { transcript: 'Gửi bao giá khách.' } } },
       });
     });
@@ -970,7 +970,7 @@ describe('NoteVoiceCaptureDialog mounted UI, zero auto-spend, fallback, stalenes
       clickNode(recordBtn);
     });
     await act(async () => {
-      instances[1]!.onresult?.({
+      instances[1]?.onresult?.({
         results: { length: 1, 0: { isFinal: true, length: 1, 0: { transcript: 'Gọi xác nhận lúc 5 giờ.' } } },
       });
     });
@@ -1003,16 +1003,16 @@ describe('NoteVoiceCaptureDialog mounted UI, zero auto-spend, fallback, stalenes
       submitForm(container);
     });
     expect(testState.noteCreateSpy).toHaveBeenCalledTimes(1);
-    const savedBody = String(testState.noteCreateSpy.mock.calls[0]![0].body);
+    const savedBody = String(testState.noteCreateSpy.mock.calls[0]?.[0]?.body);
     expect(savedBody).toContain('Gửi báo giá khách hàng.');
     expect(savedBody).toContain('Gọi xác nhận lúc 5 giờ.');
   });
 
-  it('avoids duplicating an appended section when retrying after a dropped update response', async () => {
-    const expectedCombined = 'Nội dung cũ\n\n---\n\n## Ghi chú bổ sung\n\nGhi chú bổ sung.';
+  it('avoids duplicating an appended section when retrying after a dropped update response (even with concurrent edits)', async () => {
+    const expectedCombined = 'Nội dung cũ (đã thêm ghi chú từ tab khác)\n\n---\n\n## Ghi chú bổ sung\n\nGhi chú bổ sung.';
     testState.noteGetSpy
       .mockResolvedValueOnce({ id: ACTIVE_NOTE_ID, revision: 3, body: 'Nội dung cũ' })
-      .mockResolvedValueOnce({ id: ACTIVE_NOTE_ID, revision: 4, body: expectedCombined });
+      .mockResolvedValueOnce({ id: ACTIVE_NOTE_ID, revision: 5, body: expectedCombined });
     testState.noteUpdateSpy.mockRejectedValueOnce(new Error('Dropped response after commit'));
 
     const onSaved = vi.fn();
@@ -1107,7 +1107,13 @@ describe('NoteVoiceCaptureDialog mounted UI, zero auto-spend, fallback, stalenes
     });
     expect(container.querySelector('[data-testid="note-voice-sync-append-btn"]')).toBeNull();
 
-    // Cancel with unsaved draft prompts confirmation instead of immediately closing.
+    // Cancel with unsaved draft prompts confirmation and keeps blocking repeated Cancel clicks until explicit Discard.
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="note-voice-cancel-btn"]'));
+    });
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="note-voice-discard-confirm"]')).not.toBeNull();
+
     await act(async () => {
       clickNode(container.querySelector('[data-testid="note-voice-cancel-btn"]'));
     });

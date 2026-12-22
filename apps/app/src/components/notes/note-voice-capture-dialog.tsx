@@ -114,6 +114,7 @@ interface AppendAttemptState {
   signature: string;
   baseRevision: number;
   combinedBody: string;
+  appendChunk: string;
 }
 
 function resolveVoiceBlockedReason(
@@ -592,12 +593,12 @@ export function NoteVoiceCaptureDialog({
           body: vars.payloadBody,
         });
         const prevAttempt = appendAttemptRef.current;
-        // If a prior retry committed on the server before a dropped response, avoid appending a duplicate section.
+        // If a prior retry committed on the server before a dropped response (even if another edit happened elsewhere), avoid duplicating.
         if (
           prevAttempt &&
           prevAttempt.signature === attemptSignature &&
           latest.revision > prevAttempt.baseRevision &&
-          latest.body === prevAttempt.combinedBody
+          (latest.body === prevAttempt.combinedBody || latest.body.includes(prevAttempt.appendChunk))
         ) {
           return { ...vars, aborted: false as const, noteId: vars.targetActiveNoteId };
         }
@@ -613,6 +614,7 @@ export function NoteVoiceCaptureDialog({
           signature: attemptSignature,
           baseRevision: latest.revision,
           combinedBody,
+          appendChunk,
         };
         await api.notes.update({
           noteId: vars.targetActiveNoteId,
@@ -1019,6 +1021,7 @@ export function NoteVoiceCaptureDialog({
       return;
     }
 
+    setConfirmDiscardOpen(false);
     submittingRef.current = true;
     saveMutation.mutate({
       sessionId: activeSessionRef.current,
@@ -1043,7 +1046,7 @@ export function NoteVoiceCaptureDialog({
   const handleDialogOpenChange = (nextOpen: boolean) => {
     if (!nextOpen) {
       if (isSaving) return;
-      if (hasUnsavedDraft && !confirmDiscardOpen) {
+      if (hasUnsavedDraft) {
         setConfirmDiscardOpen(true);
         return;
       }
@@ -1508,7 +1511,9 @@ export function NoteVoiceCaptureDialog({
                   type="button"
                   size="sm"
                   variant="destructive"
+                  disabled={isSaving}
                   onClick={() => {
+                    if (isSaving) return;
                     setConfirmDiscardOpen(false);
                     onOpenChange(false);
                   }}
