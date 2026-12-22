@@ -569,6 +569,14 @@ describe('the status of an eSign contract in a brief sentence (#11775)', () => {
     expect(contractStatusHolds('Hợp đồng bơ đã quá hạn.', [contract('Bơ', DONE), late])).toBe(false);
   });
 
+  it('reads "hết hiệu lực" with its day as the day it ends, and a review before signing as no signature', () => {
+    const ends = ['Hợp đồng bơ hết hiệu lực ngày 2026-12-05.', 'Hợp đồng bơ hết hiệu lực từ 2026-12-05.', 'Đến 2026-12-05 hợp đồng bơ hết hiệu lực.', 'Hợp đồng bơ đã được rà soát trước khi ký.'];
+    all(ends, [contract('Bơ', NOBODY)], true);
+    all(['Hợp đồng bơ đã hết hiệu lực ngày 2026-12-05.', 'Hợp đồng bơ hết hiệu lực.', 'Hợp đồng bơ không còn hiệu lực.', 'Hợp đồng bơ đã được hai bên ký.'], [contract('Bơ', NOBODY)], false);
+    const late = { text: 'Confirmed obligation for Tiệm Bánh Nắng Mai: Bơ (Thanh toán đợt 1 due 2026-12-10 overdue)', title: 'Bơ', typed: [PARTY, 'Bơ'] };
+    expect(contractStatusHolds('Hợp đồng bơ có thanh toán đợt 1 đã quá hạn.', [contract('Bơ', DONE), late])).toBe(true);
+  });
+
   it('stays fast on a repeated wording and refuses a text no brief holds', () => {
     const facts = [contract('Hợp đồng bơ', DONE), contract('Hợp đồng sữa', NOBODY)];
     const start = performance.now();

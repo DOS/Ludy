@@ -65,7 +65,7 @@ const re = (body: string): RegExp => new RegExp(`${L}(?:${body})${R}`, 'gu');
 const CLAIMS: readonly (readonly [Claim, RegExp])[] = [
   ['done', re('(?:đã )?(?:được )?(?:hoàn tất|hoàn thành)|(?:đã|xem như|coi như|chưa) xong|(?:đã )?có hiệu lực|(?:is|was|been|has|already|now|fully) (?:completed|complete|finalized|finalised)')],
   // "đã được hai bên ký" is a signature; "đã được gửi cho khách ký" is not.
-  ['signed', re('(?:đã )?(?:được )?ký (?:xong|hết|đủ|đầy đủ|trọn vẹn|thành công)|(?:đã|được) ký|ký rồi|đã (?:có |nhận |thu )?(?:đầy )?đủ (?:\\S+ )?chữ ký|(?:đã|vừa)(?: (?:chính thức|kịp(?: thời)?|sớm|vừa|mới|thực sự|cuối cùng|cùng|nhanh chóng)){1,2} ký|vừa ký|đã có chữ ký của (?:khách|đối tác|bên|phía|mình|chúng ta|\uf000)|đã có chữ ký của (?:cả )?(?:hai|các|mọi) (?:bên|người)|đã được(?: (?!(?:gửi|chuyển|đưa|trình|nhắc|mời|để|chờ|đợi)(?!\\p{L}))\\S+){1,4} ký|(?:is|was|been|has|already|now|fully) signed')],
+  ['signed', re('(?:đã )?(?:được )?ký (?:xong|hết|đủ|đầy đủ|trọn vẹn|thành công)|(?:đã|được) ký|ký rồi|đã (?:có |nhận |thu )?(?:đầy )?đủ (?:\\S+ )?chữ ký|(?:đã|vừa)(?: (?:chính thức|kịp(?: thời)?|sớm|vừa|mới|thực sự|cuối cùng|cùng|nhanh chóng)){1,2} ký|vừa ký|đã có chữ ký của (?:khách|đối tác|bên|phía|mình|chúng ta|\uf000)|đã có chữ ký của (?:cả )?(?:hai|các|mọi) (?:bên|người)|đã được(?: (?!(?:gửi|chuyển|đưa|trình|nhắc|mời|để|chờ|đợi|trước|khi|sẵn)(?!\\p{L}))\\S+){1,4} ký|(?:is|was|been|has|already|now|fully) signed')],
   ['open', re('(?:chờ|đợi)(?: (?!(?:sau|từ|khi|kể)(?!\\p{L}))\\S+){0,4} ký|đang (?:(?:được|trong quá trình|(?:ở|trong) (?:bước|giai đoạn)) )?ký|ký dở|dở dang|đang tiến hành(?= ?$| ký)|thiếu (?:\\S+ ){0,2}chữ ký|in progress|(?:awaiting|pending)(?: \\S+){0,2} signatures?')],
   ['cancelled', re('(?:đã|(?<!chuẩn )bị|được)(?: (?!(?:chuẩn|đề nghị|yêu cầu|muốn|định|dọa|đòi|xin|hỏi|bàn|thảo luận|xem xét|cân nhắc)(?!\\p{L}))\\S+){0,2} (?:hủy|chấm dứt|từ chối|thu hồi|vô hiệu)|hủy rồi|vô hiệu|(?:hủy|hủy bỏ|chấm dứt|từ chối)(?: ký)? hợp đồng|từ chối ký|(?:is|was|been|has) (?:cancelled|canceled|voided|declined|terminated)')],
   ['expired', re('(?:đã|(?<!chuẩn )bị) (?:hết|quá)(?: thời)? hạn|(?:hết|quá) hạn(?: ký)? rồi|(?:hết|quá) hạn(?: ký)?(?= ?$)|hết hiệu lực|không còn hiệu lực|(?:is|was|been|has|already) expired')],
@@ -122,6 +122,8 @@ const PARTY_MARK = '\uf000';
 // A date, so that its digits are not read as a count of signers.
 const DATE_MARK = '\uf001';
 const DATE_BEFORE = /\uf001(?: (?:là|thì))?(?: ngày)? ?$/u;
+// "hết hiệu lực từ ngày 2026-12-05".
+const DATE_AFTER = /^ (?:(?:vào|từ|kể từ|sau|đến) )?(?:ngày )?\uf001/u;
 // "trước ngày hết hạn", "nguy cơ hết hạn", "kẻo hợp đồng bơ bị hết hạn": the day it will expire, or the risk of it.
 const NOT_EXPIRED_YET = /(?<!\p{L})(?:(?:ngày|thời điểm|thời hạn|mốc) |(?:nguy cơ|rủi ro|tránh|kẻo)(?: \S+){0,4} ?)$/u;
 // "ngày 2026-12-05 hợp đồng bơ hết hạn": the date opens the clause.
@@ -151,7 +153,7 @@ const BOTH_SIGNERS = new RegExp(`${SIGNER}(?: (?!(?:ký|đã|chưa|đang|chờ|�
 // "việc gửi hợp đồng cho khách (đã hoàn thành)": a task is the subject up to the verb; "việc chuẩn bị đã xong nên hợp đồng ..." has a new one.
 const TASK_SUBJECT = /^ ?(?:công )?việc (?!ký)(?:(?!(?:đã|xong|nên|vì|do|mà|để|thì|nhưng|khiến|làm|giúp)(?!\p{L}))\S+ )*$/u;
 // "nghĩa vụ thanh toán theo hợp đồng đã quá hạn" beside a fact code marked overdue: the obligation or the payment is late, the contract has not expired.
-const LATE_SUBJECT = /(?:(?<!\p{L})(?:nghĩa vụ|khoản|công nợ|hóa đơn)|^ ?(?:việc )?thanh toán)(?: (?!(?:vì|do|bởi|tại|mà|nên|khi|thì|là|để)(?!\p{L}))\S+)* ?$/u;
+const LATE_SUBJECT = /(?:(?<!\p{L})(?:nghĩa vụ|khoản|công nợ|hóa đơn)|(?:^ ?|(?<!\p{L})(?:có|còn) )(?:việc )?thanh toán)(?: (?!(?:vì|do|bởi|tại|mà|nên|khi|thì|là|để)(?!\p{L}))\S+)* ?$/u;
 const OVERDUE = /(?<!(?<!\d)0 )(?<!\p{L})overdue(?!\p{L})/u;
 // "hợp đồng bơ khách đã ký": the signer right before the verb; "hợp đồng với khách đã ký" speaks of the contract.
 const NEXT_SIGNER = /(?<!(?:với|của|cho|giữa)(?: bên)? )(?<!\p{L})(?:khách(?: hàng)?|đối tác|bên mình) $/u;
@@ -216,7 +218,7 @@ function claimsOf(clause: string, { someSigned = false, oneSide = true, onSigner
         continue;
       }
       // "đến 2026-12-05 hết hạn", "2026-12-05 là ngày hết hạn": the date it will expire.
-      if (/^hết hạn(?: ký)?$/u.test(match[0]) && (DATE_BEFORE.test(before) || DATE_FIRST.test(before))) continue;
+      if (/^(?:hết hạn(?: ký)?|hết hiệu lực|không còn hiệu lực)$/u.test(match[0]) && !past && (DATE_BEFORE.test(before) || DATE_FIRST.test(before) || DATE_AFTER.test(after))) continue;
       if (wording === 'expired' && !past && NOT_EXPIRED_YET.test(before)) continue;
       // "còn 2 hóa đơn quá hạn", "có 3 việc quá hạn": not the contract, unless it is the subject.
       if (match[0].startsWith('quá hạn') && (before.search(CONTRACT_WORD) < 0 || LATE_SUBJECT.test(before))) continue;
