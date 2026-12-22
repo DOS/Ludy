@@ -8,8 +8,9 @@ import { cleanPdfText, signContractFonts } from './pdf/fonts.ts';
 import { SIGN_PDF_A4_HEIGHT, SIGN_PDF_A4_WIDTH, SignPdfDocument, type SignPdfImageInput } from './pdf/writer.ts';
 
 const MAX_IMAGE_DIM = 16_384;
-const MAX_JPEG_PIXELS = 25_000_000;
-const MAX_PNG_PIXELS = 16_000_000;
+const MAX_JPEG_PIXELS = 64_000_000;
+const MAX_PNG_PIXELS = 8_000_000;
+const MAX_TOTAL_PNG_PIXELS_PER_PDF = 24_000_000;
 const MAX_PNG_INFLATED_BYTES = 32 * 1024 * 1024;
 const PNG_MAGIC = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
 
@@ -135,7 +136,10 @@ function paethPredictor(a: number, b: number, c: number): number {
   return c;
 }
 
-export function decodePngToRgb(bytes: Uint8Array): {
+export function decodePngToRgb(
+  bytes: Uint8Array,
+  maxPixels: number = MAX_PNG_PIXELS,
+): {
   readonly width: number;
   readonly height: number;
   readonly data: Uint8Array;
@@ -190,7 +194,7 @@ export function decodePngToRgb(bytes: Uint8Array): {
         height < 1 ||
         width > MAX_IMAGE_DIM ||
         height > MAX_IMAGE_DIM ||
-        width * height > MAX_PNG_PIXELS ||
+        width * height > Math.min(MAX_PNG_PIXELS, maxPixels) ||
         compression !== 0 ||
         filter !== 0 ||
         interlace !== 0 ||
@@ -318,7 +322,11 @@ export function decodePngToRgb(bytes: Uint8Array): {
   return { width, height, data: rgb };
 }
 
-function decodeAttachmentImage(contentType: string, bytes: Uint8Array): SignPdfImageInput | null {
+function decodeAttachmentImage(
+  contentType: string,
+  bytes: Uint8Array,
+  remainingPngPixels: number,
+): SignPdfImageInput | null {
   if (contentType === 'image/jpeg') {
     const header = parseJpegHeader(bytes);
     if (!header) return null;
@@ -331,7 +339,8 @@ function decodeAttachmentImage(contentType: string, bytes: Uint8Array): SignPdfI
     };
   }
   if (contentType === 'image/png') {
-    const decoded = decodePngToRgb(bytes);
+    if (remainingPngPixels <= 0) return null;
+    const decoded = decodePngToRgb(bytes, remainingPngPixels);
     if (!decoded) return null;
     return {
       kind: 'rgb',
@@ -391,6 +400,7 @@ export function buildWatermarkedKycAuditPdf(input: WatermarkedKycAuditPdfInput):
     return doc.toBytes();
   }
 
+  let remainingPngPixels = MAX_TOTAL_PNG_PIXELS_PER_PDF;
   for (let i = 0; i < attachments.length; i += 1) {
     const att = attachments[i]!;
     const page = doc.addPage();
@@ -463,7 +473,10 @@ export function buildWatermarkedKycAuditPdf(input: WatermarkedKycAuditPdfInput):
       lineWidth: 0.8,
     });
 
-    const decoded = decodeAttachmentImage(att.contentType, att.bytes);
+    const decoded = decodeAttachmentImage(att.contentType, att.bytes, remainingPngPixels);
+    if (decoded && decoded.kind === 'rgb') {
+      remainingPngPixels = Math.max(0, remainingPngPixels - decoded.width * decoded.height);
+    }
     if (decoded) {
       const pad = 12;
       const availW = contentW - pad * 2;

@@ -1883,7 +1883,7 @@ export async function proposeEnvelopeKycCheck(
     const expectedEntityName =
       params.expectedEntityName !== undefined
         ? params.expectedEntityName
-        : (source.contractCompanyName ?? source.obligationCounterpartyName);
+        : (source.obligationCounterpartyName ?? source.contractCompanyName);
     const expectedTaxCode =
       params.expectedTaxCode !== undefined
         ? params.expectedTaxCode

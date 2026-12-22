@@ -222,26 +222,22 @@ async function buildAndRespondZip(
         locale: 'vi',
         attachments: kycImageAttachments,
       });
-      if (watermarkedPdf.byteLength > remainingRawBytes) {
-        throw new DomainError(
-          'SIGN_DOSSIER_TOO_LARGE',
-          413,
-          'Tổng dung lượng hồ sơ nén vượt quá giới hạn 150 MiB; hãy thu hẹp bộ lọc',
-        );
+      // Optional derived evidence PDF: omit gracefully if including it would push a valid ZIP past the 150 MiB cap.
+      if (watermarkedPdf.byteLength <= remainingRawBytes) {
+        remainingRawBytes -= watermarkedPdf.byteLength;
+        const pdfEntryPath =
+          data.mode === 'bundle'
+            ? `${item.folderName}/attachments/kyc-attachments-watermarked.pdf`
+            : 'attachments/kyc-attachments-watermarked.pdf';
+        entries.push({ name: pdfEntryPath, data: watermarkedPdf, compression: 'store' });
+        fileManifest.push({
+          path: pdfEntryPath,
+          sha256: sha256Hex(watermarkedPdf),
+          sizeBytes: watermarkedPdf.byteLength,
+          envelopeId: item.envelopeId,
+          kind: 'kyc_watermarked_pdf',
+        });
       }
-      remainingRawBytes -= watermarkedPdf.byteLength;
-      const pdfEntryPath =
-        data.mode === 'bundle'
-          ? `${item.folderName}/attachments/kyc-attachments-watermarked.pdf`
-          : 'attachments/kyc-attachments-watermarked.pdf';
-      entries.push({ name: pdfEntryPath, data: watermarkedPdf, compression: 'store' });
-      fileManifest.push({
-        path: pdfEntryPath,
-        sha256: sha256Hex(watermarkedPdf),
-        sizeBytes: watermarkedPdf.byteLength,
-        envelopeId: item.envelopeId,
-        kind: 'kyc_watermarked_pdf',
-      });
     }
   }
 
@@ -446,11 +442,30 @@ async function handleSignEnvelopeKycAuditPdf(
             'Tổng dung lượng ảnh đính kèm vượt quá giới hạn xuất',
           );
         }
-        const bytes = await readVerified(
-          deps.store,
-          { key: file.storageKey, generation: file.generation, sha256: file.sha256 },
-          remainingRawBytes,
-        );
+        let bytes: Uint8Array;
+        try {
+          bytes = await readVerified(
+            deps.store,
+            { key: file.storageKey, generation: file.generation, sha256: file.sha256 },
+            remainingRawBytes,
+          );
+        } catch (error) {
+          if (error instanceof BlobTooLargeError) {
+            throw new DomainError(
+              'SIGN_DOSSIER_TOO_LARGE',
+              413,
+              'Tổng dung lượng ảnh đính kèm vượt quá giới hạn xuất',
+            );
+          }
+          throw error;
+        }
+        if (bytes.byteLength > remainingRawBytes) {
+          throw new DomainError(
+            'SIGN_DOSSIER_TOO_LARGE',
+            413,
+            'Tổng dung lượng ảnh đính kèm vượt quá giới hạn xuất',
+          );
+        }
         remainingRawBytes -= bytes.byteLength;
         attachments.push({
           filename: file.filename,
@@ -470,6 +485,13 @@ async function handleSignEnvelopeKycAuditPdf(
         locale,
         attachments,
       });
+      if (pdfBytes.byteLength > SIGN_DOSSIER_MAX_RAW_BYTES) {
+        throw new DomainError(
+          'SIGN_DOSSIER_TOO_LARGE',
+          413,
+          'Dung lượng PDF chứng từ KYC vượt quá giới hạn xuất',
+        );
+      }
 
       const certOrId = sanitizeZipSegment(
         item.readiness.certificateCode ?? parsedId.data.slice(0, 8),

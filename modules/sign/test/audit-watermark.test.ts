@@ -212,17 +212,30 @@ describe('KYC Audit PDF watermark helpers (#11873)', () => {
 });
 
 describe('Contract-field KYC consistency check & confidential AI exclusion (#11873)', () => {
-  it('extracts MST, CCCD, and company name from contract fields without mutating any field', () => {
-    const extracted = extractContractKycExpectations([
-      { fieldKey: 'party_b_company', label: 'Tên công ty bên B', valueText: 'Công ty TNHH Minh Anh' },
-      { fieldKey: 'party_b_mst', label: 'Mã số thuế', valueText: '0312345678' },
-      { fieldKey: 'signer_cccd', label: 'Số CCCD', valueText: '079099123456' },
-    ]);
+  it('extracts MST, CCCD, and company name from signer-scoped contract fields without misclassifying party B metadata or truncating 12/13-digit numbers', () => {
+    const extracted = extractContractKycExpectations(
+      [
+        { signerId: 'signer-a', fieldKey: 'party_a_mst', label: 'Mã số thuế bên A', valueText: '0109999999' },
+        { signerId: 'signer-a', fieldKey: 'party_a_cccd', label: 'Số CCCD bên A', valueText: '001099000001' },
+        { signerId: 'signer-b', fieldKey: 'party_b_rep', label: 'Họ tên & chức vụ Bên B', valueText: 'Nguyễn Văn An, Giám đốc' },
+        { signerId: 'signer-b', fieldKey: 'party_b_addr', label: 'Địa chỉ bên B', valueText: '123 Lê Lợi, Quận 1' },
+        { signerId: 'signer-b', fieldKey: 'party_b_mst', label: 'Mã số thuế bên B', valueText: '0312345678001' },
+        { signerId: 'signer-b', fieldKey: 'party_b_company', label: 'Tên công ty bên B', valueText: 'Công ty TNHH Minh Anh' },
+        { signerId: 'signer-b', fieldKey: 'signer_cccd', label: 'Số CCCD', valueText: '079099123456' },
+      ],
+      'signer-b',
+    );
     expect(extracted).toEqual({
-      taxCode: '0312345678',
+      taxCode: '0312345678-001',
       nationalId: '079099123456',
       companyName: 'Công ty TNHH Minh Anh',
     });
+
+    // A 12-digit personal ID inside an MST field must not be truncated into a 10-digit MST.
+    const twelveDigitInMst = extractContractKycExpectations([
+      { fieldKey: 'mst', label: 'MST', valueText: '079099123456' },
+    ]);
+    expect(twelveDigitInMst.taxCode).toBeNull();
   });
 
   it('flags CCCD mismatch against contract field using masked last-4 digits in findings', () => {

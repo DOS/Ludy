@@ -4036,7 +4036,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                             )}
                             <p
                               className="text-xs font-medium text-primary"
-                              data-testid={`ceremony-attachment-watermark-hint-${field.id}`}
+                              data-testid={`ceremony-attachment-inline-watermark-hint-${field.id}`}
                             >
                               {t('attachmentWatermarkShortNote')}
                             </p>

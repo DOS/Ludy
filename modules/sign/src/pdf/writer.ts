@@ -183,7 +183,21 @@ export class SignPdfDocument {
   private readonly fonts: SignPdfFontSet;
   private readonly info: SignPdfInfo;
   private readonly used = new Map<SignPdfFontFace, UsedFont>();
-  private readonly images: SignPdfImageInput[] = [];
+  private readonly images: Array<
+    | {
+        readonly kind: 'jpeg';
+        readonly width: number;
+        readonly height: number;
+        readonly colorSpace: 'DeviceGray' | 'DeviceRGB' | 'DeviceCMYK';
+        readonly data: Uint8Array;
+      }
+    | {
+        readonly kind: 'rgb_flate';
+        readonly width: number;
+        readonly height: number;
+        readonly compressed: Buffer;
+      }
+  > = [];
   private readonly alphas = new Map<string, { readonly index: number; readonly opacity: number }>();
 
   constructor(fonts: SignPdfFontSet, info: SignPdfInfo = {}) {
@@ -204,7 +218,18 @@ export class SignPdfDocument {
         return entry.index;
       },
       (img) => {
-        this.images.push(img);
+        if (img.kind === 'rgb') {
+          // Compress decoded RGB buffers immediately at fast level 1 so raw buffers are released right away.
+          const rawBuf = Buffer.from(img.data.buffer, img.data.byteOffset, img.data.byteLength);
+          this.images.push({
+            kind: 'rgb_flate',
+            width: img.width,
+            height: img.height,
+            compressed: deflateSync(rawBuf, { level: 1 }),
+          });
+        } else {
+          this.images.push(img);
+        }
         return this.images.length;
       },
       (opacity) => {
@@ -277,8 +302,8 @@ export class SignPdfDocument {
     }
 
     for (const img of this.images) {
-      const rawBuf = Buffer.from(img.data.buffer, img.data.byteOffset, img.data.byteLength);
       if (img.kind === 'jpeg') {
+        const rawBuf = Buffer.from(img.data.buffer, img.data.byteOffset, img.data.byteLength);
         add(
           rawStream(
             `/Type /XObject /Subtype /Image /Width ${img.width} /Height ${img.height} /ColorSpace /${img.colorSpace} /BitsPerComponent 8 /Filter /DCTDecode`,
@@ -287,9 +312,9 @@ export class SignPdfDocument {
         );
       } else {
         add(
-          stream(
-            `/Type /XObject /Subtype /Image /Width ${img.width} /Height ${img.height} /ColorSpace /DeviceRGB /BitsPerComponent 8`,
-            rawBuf,
+          rawStream(
+            `/Type /XObject /Subtype /Image /Width ${img.width} /Height ${img.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode`,
+            img.compressed,
           ),
         );
       }
