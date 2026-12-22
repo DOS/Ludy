@@ -188,7 +188,7 @@ export const QUEUES = {
   // Created by the eSign core migration (20270104060000): PDF inspection, sealing, overdue expiration, and OTP/token cleanup (#3323).
   signPdfInspect: 'sign-pdf-inspect',
   signPdfSeal: 'sign-pdf-seal',
-  // Created by the eSign CSC seal queue migration (20270604190000): dedicated opt-in BYO CSC Cloud HSM sealing queue (#11801, #11286).
+  // Created by the eSign CSC seal queue migration (20270604200000): dedicated opt-in BYO CSC Cloud HSM sealing queue (#11801, #11286).
   signPdfSealCsc: 'sign-pdf-seal-csc',
   signCaReconcile: 'sign-ca-reconcile',
   signExpireSweep: 'sign-expire-sweep',
