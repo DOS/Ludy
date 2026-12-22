@@ -33,14 +33,14 @@ export const fxForeign = (text: string): string | null => {
   return FOREIGN.test(value) ? value : null;
 };
 
-/** A typed book value in the org's book currency: whole units strip grouping dots/commas (VND); decimal currencies preserve the decimal dot (e.g. 115.50 USD). Empty stays null (the ledger's balance is then used). */
+/** A typed book value in the org's book currency: whole units strip grouping dots/commas (VND); decimal currencies require a dot decimal and reject commas (matching fxRate/fxForeign). Empty stays null (the ledger's balance is then used). */
 export const fxBook = (text: string, bookCurrency = 'VND'): string | null => {
   const units = CURRENCY_MINOR_UNITS[bookCurrency.toUpperCase()] ?? 0;
   if (units === 0) {
     const value = text.replace(/[\s.,]/g, '');
     return value !== '' && WHOLE.test(value) ? value : null;
   }
-  const value = text.replace(/[\s,]/g, '');
+  const value = text.replace(/\s+/g, '');
   if (value === '' || !DECIMAL_BOOK.test(value)) return null;
   const dot = value.indexOf('.');
   if (dot !== -1 && value.length - dot - 1 > units) return null;

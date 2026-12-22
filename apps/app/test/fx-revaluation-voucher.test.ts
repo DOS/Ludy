@@ -340,26 +340,36 @@ describe('fxVoucherToJournalCopy', () => {
 });
 
 describe('international regimes (us_gaap / uk_gaap / ifrs_sme, #11800)', () => {
-  it('posts 1100/2000 (including fractional USD differences) directly to 7050 (FX Gain) and 7150 (FX Loss) and enforces party on 1100/2000', () => {
+  it('posts 1100/2000 directly to 7050 (FX Gain) and 7150 (FX Loss), fails closed on fractional differences, and enforces party on 1100/2000', () => {
     const v = view(
       [
-        row({ account: '1100', side: 'asset', partyId: P1, difference: '50.25' }),
-        row({ account: '2000', side: 'liability', partyId: P2, difference: '-30.10' }),
+        row({ account: '1100', side: 'asset', partyId: P1, difference: '50' }),
+        row({ account: '2000', side: 'liability', partyId: P2, difference: '-30' }),
       ],
       { regime: 'us_gaap', destination: 'intl_direct', currencies: [{ currency: 'EUR', rate: '1.1' }] },
     );
     expect(lines(v)).toEqual([
-      ['1100', P1, '50.25', ''],
-      ['2000', P2, '', '30.1'],
-      ['7050', '', '', '50.25'],
-      ['7150', '', '30.1', ''],
+      ['1100', P1, '50', ''],
+      ['2000', P2, '', '30'],
+      ['7050', '', '', '50'],
+      ['7150', '', '30', ''],
     ]);
+    expect(balanced(v)).toBe(true);
     const built = build(v);
     expect(built.ok && built.voucher.description).toContain('US GAAP');
 
-    // fxBook preserves decimals for USD/EUR/GBP while stripping grouping dots for zero-decimal VND.
+    // Fractional differences remain safely blocked while the general journal voucher form is whole-unit only.
+    const fractional = build(
+      view([row({ account: '1100', side: 'asset', partyId: P1, difference: '50.25' })], {
+        regime: 'us_gaap',
+        destination: 'intl_direct',
+      }),
+    );
+    expect(fractional).toEqual({ ok: false, block: 'not_whole' });
+
+    // fxBook preserves dot decimals for USD/EUR/GBP, rejects decimal commas, and strips grouping dots for zero-decimal VND.
     expect(fxBook('115.50', 'USD')).toBe('115.50');
-    expect(fxBook('1,115.50', 'USD')).toBe('1115.50');
+    expect(fxBook('115,50', 'USD')).toBeNull();
     expect(fxBook('1.500.000', 'VND')).toBe('1500000');
 
     // Missing party on international AR (1100) is blocked.

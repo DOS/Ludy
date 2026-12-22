@@ -39,7 +39,6 @@ export type FxVoucherBlock = 'needs_rate' | 'truncated' | 'nothing_to_post' | 't
 export type FxVoucherResult = { ok: true; voucher: FxVoucherStart } | { ok: false; block: FxVoucherBlock };
 
 const WHOLE = /^-?\d+$/;
-const DECIMAL_DIFF = /^-?\d+(\.\d{1,4})?$/;
 
 interface Group {
   account: string;
@@ -81,8 +80,8 @@ export function fxRevaluationVoucher(view: FxRevaluation, options: { body: strin
   if (view.needsRate > 0) return { ok: false, block: 'needs_rate' };
   const live = view.rows.filter((r): r is FxRevaluationRow & { difference: string } => !r.excluded && r.difference !== null);
   const intl = isInternationalRegime(view.regime);
-  const amountPattern = intl ? DECIMAL_DIFF : WHOLE;
-  if (live.some((r) => !amountPattern.test(r.difference))) return { ok: false, block: 'not_whole' };
+  // Keep blocking fractional differences until the general journal voucher form supports multi-currency decimals (prevents VND grouping mis-parse of 3-decimal currencies like KWD/BHD).
+  if (live.some((r) => !WHOLE.test(r.difference))) return { ok: false, block: 'not_whole' };
   const counted = live.filter((r) => !money(r.difference).isZero());
   if (counted.length === 0) return { ok: false, block: 'nothing_to_post' };
 

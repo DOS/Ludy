@@ -183,7 +183,7 @@ export function FxRevaluationCard({ slug, legalEntityId, ready, today = new Date
   const { rates, invalid: badRates } = fxRatesOf(rateTexts);
   const { items, invalid: badRows } = fxItemsOf(drafts, bookCurrency);
   const dateOk = /^\d{4}-\d{2}-\d{2}$/.test(asOf);
-  const canAsk = dateOk && badRates.length === 0 && badRows.length === 0;
+  const canAsk = Boolean(org.data) && dateOk && badRates.length === 0 && badRows.length === 0;
   const input = { ...asked, ...(legalEntityId ? { legalEntityId } : {}) };
   const read = useQuery({ ...orpc.financeFxRevaluation.get.queryOptions({ input }), enabled: ready, retry: false });
   const data = read.data;
