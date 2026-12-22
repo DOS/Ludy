@@ -11,7 +11,7 @@
 import { amountPairingGuard } from './amount-pairing.ts';
 import { figuresIn, sameFigure, type Figure } from './meeting-ask.ts';
 import * as base from './brief-count-labels-base.ts';
-import { countsAgreeWith, eSignTail, isContractClause, labelledFactOfTyped, orphanClassesOf, orphanSubjectsOf, sentenceCountsOf, spokenCountsAsDigits, type LabelledFact, type SentenceCount } from './brief-count-labels.ts';
+import { countsAgreeWith, eSignTail, isContractClause, labelledFactOfTyped, withoutTypedPieces, orphanClassesOf, orphanSubjectsOf, sentenceCountsOf, spokenCountsAsDigits, type LabelledFact, type SentenceCount } from './brief-count-labels.ts';
 import { safeNormalize } from '../mark-run-cap.ts';
 
 // A date as people write it: "2026-12-01", "01/12/2026" or "1/12" (day first, as Vietnamese write it; the year may be left out).
@@ -134,7 +134,10 @@ function hasAtMostOneDistinctiveToken(leader: FactInfo, others: readonly FactInf
  * pieces of a fact a person typed: the count labels of a fact are read from the words code wrote around them only (#11333).
  */
 export function briefFiguresPaired(sentenceText: string, citedTexts: readonly string[], typedPieces?: ReadonlyArray<readonly string[] | undefined>): boolean {
-  if (!figuresPaired(sentenceText, citedTexts) || !countLabelsAgree(sentenceText, citedTexts, typedPieces)) return false;
+  if (!figuresPaired(sentenceText, citedTexts)) return false;
+  // An exact shape bound to ONE cited receivable (#11571): it carries its own binding to the fact and reads the count from the words code wrote, so it does not need the reading of the count labels.
+  if (honestReceivableTotal(sentenceText, citedTexts, typedPieces)) return true;
+  if (!countLabelsAgree(sentenceText, citedTexts, typedPieces)) return false;
   // The readings of #11388 may keep, beyond what the count-label reader of dev keeps, only the exact shapes of `honestShape`; everywhere else the verdict is also the one of dev's reader (drops only, by construction).
   return honestShape(sentenceText, citedTexts) || honestContractClause(sentenceText, citedTexts) || countLabelsAgreeBase(sentenceText, citedTexts, typedPieces);
 }
@@ -142,7 +145,7 @@ export function briefFiguresPaired(sentenceText: string, citedTexts: readonly st
 // The shapes of sentence that the readings of #11388 exist for, written out in full: one clause, anchored on the whole normalized sentence, only the tokens named here (no free words, no negator, no other subject, no tail, no
 // name before the sentence), and only where EXACTLY ONE labelled fact is cited: with two or more cited facts a number can belong to another fact than the one the sentence is about, and the verdict is dev's alone. A sentence
 // of one of these shapes that the reader of #11388 keeps is kept even where the reader of dev drops it; any other sentence needs both. Three shapes: a number, a noun and a listed state ("Còn 1 nghĩa vụ quá hạn."), a state
-// with the head noun after it ("Còn 1 quá hạn, là nghĩa vụ.") and a number of people who signed in the spelling "kí" ("Hợp đồng có 1 người đã kí."). The shapes "Nghĩa vụ có cả N người đã ký." and "Tổng N hóa đơn mở." and the optional name before the sentence were taken out (they kept false sentences: a sum
+// with the head noun after it ("Còn 1 quá hạn, là nghĩa vụ.") and a number of people who signed in the spelling "kí" ("Hợp đồng có 1 người đã kí."). The shapes "Nghĩa vụ có cả N người đã ký." and "Tổng N hóa đơn mở." and the optional name before the sentence were taken out ("Tổng N hóa đơn mở." came back as `honestReceivableTotal`, bound to one receivable, #11571) (they kept false sentences: a sum
 // over two facts, a name that is the prefix of another fact's name, a supplier read as a customer, a title with no obligation in it); a new one must bind to a single cited fact, bind a name to the fact that holds N, bind
 // "khách" to receivables and require the noun to appear in the title (#11571).
 const HONEST_SHAPES: readonly RegExp[] = [
@@ -156,6 +159,31 @@ export function honestShape(sentenceText: string, citedTexts: readonly string[])
   if (citedTexts.filter((cited) => base.labelledFactOf(withoutDays(cited)) !== null).length !== 1) return false;
   const text = safeNormalize(sentenceText, 'NFC').trim().toLowerCase().replace(/[.!?]+$/u, '').replace(/\s+/gu, ' ');
   return HONEST_SHAPES.some((shape) => shape.test(text));
+}
+
+// The receivable total of #11571: "Tổng N hóa đơn [mở]." and "Khách có|còn tổng N hóa đơn [mở]." for EXACTLY ONE cited labelled fact, a customer receivable that holds N open invoices (`briefLines`:
+// "Customer receivable[ for <name>]: <totals>[; +K other currencies]; N open invoices[; ...]"). "Khách" binds to a customer receivable only (a supplier payable, an eSign line or an obligation never holds it), the sentence has no name
+// (a name prefix is the business of a later shape), and N is read from the words code wrote: the customer's name is taken out first when its typed piece is passed, and without the piece a name with a figure or a
+// separator in it is no receivable of this shape (fail closed), so no name can write the count.
+const RECEIVABLE_TOTAL = /^(?:khách (?:có|còn) )?tổng (?<n>\d{1,4}) hóa đơn(?: mở)?$/u;
+const RECEIVABLE_OPEN = /^Customer receivable(?: for\s*[^:;()\d]{0,100})?: [^;]*(?:; \+\d{1,4} other currenc(?:y|ies))?; (?<n>\d{1,4}) open invoices?(?:; |$)/u;
+export function honestReceivableTotal(sentenceText: string, citedTexts: readonly string[], typedPieces?: ReadonlyArray<readonly string[] | undefined>): boolean {
+  // The sentence first (a short text), the cited facts only for a sentence of the shape.
+  const text = safeNormalize(sentenceText, 'NFC').trim().toLowerCase().replace(/[.!?]+$/u, '').replace(/\s+/gu, ' ');
+  const match = RECEIVABLE_TOTAL.exec(text);
+  if (match === null) return false;
+  const labelled = citedTexts.map((cited, at) => ({ cited, at })).filter(({ cited }) => base.labelledFactOf(withoutDays(cited)) !== null);
+  if (labelled.length !== 1) return false;
+  const { cited, at } = labelled[0]!;
+  const pieces = typedPieces?.[at];
+  let line = cited;
+  if (pieces !== undefined && pieces.length > 0) {
+    const taken = withoutTypedPieces(cited, pieces);
+    if (taken === null) return false;
+    line = taken.text;
+  }
+  const open = RECEIVABLE_OPEN.exec(safeNormalize(withoutDays(line), 'NFKC'));
+  return open !== null && String(Number(open.groups!.n)) === String(Number(match.groups!.n));
 }
 
 // The sentence shape of #11555: "<name> còn|có N hóa đơn mở|quá hạn, hợp đồng đã ký xong." or "... quá hạn và hợp đồng đã ký xong." for EXACTLY two cited labelled facts, a customer receivable of that very name that holds N in that state and a completed eSign contract (signed M of M),
