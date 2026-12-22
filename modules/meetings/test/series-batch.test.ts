@@ -1,8 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import {
+  DummyDriver,
+  Kysely,
+  PostgresAdapter,
+  PostgresIntrospector,
+  PostgresQueryCompiler,
+  type CompiledQuery,
+  type DatabaseConnection,
+  type Driver,
+  type QueryResult,
+  type Transaction,
+} from 'kysely';
 import { describe, expect, it } from 'vitest';
+import type { Database } from '@ludy/db';
 import { SERIES_ITEMS_MAX, SERIES_TASK_STATUSES } from '@ludy/kernel-contract';
 import { DomainError } from '@ludy/kernel-runtime';
-import { openItemsOf, openItemsOfBatch, seriesCardItemsOf, seriesOpenItems, seriesSet } from '../src/series.ts';
+import { SERIES_ITEMS_SQL_BOUND, openItemsOf, openItemsOfBatch, seriesCardItemsOf, seriesOpenItems, seriesSet } from '../src/series.ts';
 
 interface FakeRow {
   meeting_id: string;
@@ -10,7 +23,7 @@ interface FakeRow {
   title: string;
   who_drafted: string;
   who_parsed: string | null;
-  when_drafted: string | null;
+  when_drafted: string;
   when_parsed: string | null;
   status: string;
   task_id: string | null;
@@ -21,46 +34,39 @@ interface FakeRow {
 }
 
 function makeFakeTrx(rows: FakeRow[]) {
-  let executeCalls = 0;
-  let orderBys = 0;
-  const whereClauses: unknown[] = [];
-  const eb = Object.assign((col: string, op: string, val: unknown) => ({ col, op, val }), {
-    or: (exprs: unknown[]) => ({ or: exprs }),
-  });
-  const builder = {
-    leftJoin() {
-      return builder;
+  const queries: CompiledQuery[] = [];
+  const conn: DatabaseConnection = {
+    executeQuery: async <R>(compiled: CompiledQuery): Promise<QueryResult<R>> => {
+      queries.push(compiled);
+      return { rows: rows as unknown as R[] };
     },
-    select() {
-      return builder;
-    },
-    where(...args: unknown[]) {
-      if (args.length === 1 && typeof args[0] === 'function') {
-        whereClauses.push((args[0] as (expr: typeof eb) => unknown)(eb));
-      } else {
-        whereClauses.push(args);
-      }
-      return builder;
-    },
-    orderBy() {
-      orderBys += 1;
-      return builder;
-    },
-    async execute() {
-      executeCalls += 1;
-      return rows;
-    },
+    streamQuery: (() => {
+      throw new Error('streamQuery not implemented');
+    }) as DatabaseConnection['streamQuery'],
   };
-  const trx = {
-    selectFrom() {
-      return builder;
+  const baseDriver = new DummyDriver();
+  const driver: Driver = {
+    ...baseDriver,
+    init: async () => undefined,
+    acquireConnection: async () => conn,
+    beginTransaction: async () => undefined,
+    commitTransaction: async () => undefined,
+    rollbackTransaction: async () => undefined,
+    releaseConnection: async () => undefined,
+    destroy: async () => undefined,
+  };
+  const db = new Kysely<Database>({
+    dialect: {
+      createAdapter: () => new PostgresAdapter(),
+      createIntrospector: (k) => new PostgresIntrospector(k),
+      createQueryCompiler: () => new PostgresQueryCompiler(),
+      createDriver: () => driver,
     },
-  } as unknown as Parameters<typeof openItemsOfBatch>[0];
+  });
   return {
-    trx,
-    getExecuteCalls: () => executeCalls,
-    getOrderBys: () => orderBys,
-    getWhereClauses: () => whereClauses,
+    trx: db as unknown as Transaction<Database>,
+    queries,
+    getExecuteCalls: () => queries.length,
   };
 }
 
@@ -103,7 +109,10 @@ describe('openItemsOfBatch (#6546)', () => {
     const map = await openItemsOfBatch(fake.trx, 'org-1', [m1, m2, m1]);
 
     expect(fake.getExecuteCalls()).toBe(1);
-    expect(fake.getOrderBys()).toBe(4);
+    const sqlText = fake.queries[0]!.sql.toLowerCase().replace(/\s+/g, ' ');
+    expect(sqlText).toContain('row_number() over ( partition by i.meeting_id order by i.transcript_seconds, i.created_at, i.id )');
+    expect(sqlText).toContain('order by meeting_id, rn');
+    expect(fake.queries[0]!.parameters).toContain(SERIES_ITEMS_SQL_BOUND);
     expect(map.get(m1)).toEqual([
       {
         id: 'i-open-1',
@@ -196,82 +205,67 @@ describe('openItemsOfBatch (#6546)', () => {
     expect(items[0]?.id).toBe('i-1');
   });
 
-  it('pushes open task-status filtering into SQL while preserving null status for unaccepted and RLS-hidden items (#10145)', async () => {
+  it('pushes open task-status filtering and per-meeting row bound into SQL while preserving null status for unaccepted and RLS-hidden items (#10145, #11469)', async () => {
     const m1 = '00000000-0000-4000-8000-000000000006';
     const fake = makeFakeTrx([]);
     await openItemsOfBatch(fake.trx, 'org-1', [m1]);
-    expect(fake.getWhereClauses()).toContainEqual({
-      or: [
-        { col: 't.status', op: 'is', val: null },
-        { col: 't.status', op: 'in', val: [...SERIES_TASK_STATUSES] },
-      ],
-    });
+    expect(fake.queries).toHaveLength(1);
+    const compiled = fake.queries[0]!;
+    const sqlText = compiled.sql.toLowerCase().replace(/\s+/g, ' ');
+    expect(sqlText).toContain('(t.status is null or t.status = any($3::text[]))');
+    expect(sqlText).toContain('where rn <= $4');
+    expect(compiled.parameters).toContainEqual([...SERIES_TASK_STATUSES]);
+    expect(compiled.parameters).toContain(SERIES_ITEMS_SQL_BOUND);
   });
 });
 
 interface RecordedQuery {
   kind: 'select' | 'update';
-  table: string;
-  wheres: unknown[][];
-  orderBys: unknown[][];
+  sql: string;
+  parameters: readonly unknown[];
   forUpdate: boolean;
-  setValues?: Record<string, unknown>;
 }
 
-function makeSeriesTrx(plan: { takeFirst?: unknown[]; execute?: unknown[][] }) {
+function makeSeriesTrx(plan: { responses: unknown[][] }) {
   const calls: RecordedQuery[] = [];
-  const takeFirstQueue = [...(plan.takeFirst ?? [])];
-  const executeQueue = [...(plan.execute ?? [])];
+  const queue = [...plan.responses];
 
-  const makeBuilder = (kind: 'select' | 'update', table: string) => {
-    const entry: RecordedQuery = { kind, table, wheres: [], orderBys: [], forUpdate: false };
-    calls.push(entry);
-    const builder = {
-      leftJoin() {
-        return builder;
-      },
-      select() {
-        return builder;
-      },
-      set(values: Record<string, unknown>) {
-        entry.setValues = values;
-        return builder;
-      },
-      where(...args: unknown[]) {
-        entry.wheres.push(args);
-        return builder;
-      },
-      orderBy(...args: unknown[]) {
-        entry.orderBys.push(args);
-        return builder;
-      },
-      limit() {
-        return builder;
-      },
-      forUpdate() {
-        entry.forUpdate = true;
-        return builder;
-      },
-      async executeTakeFirst() {
-        return takeFirstQueue.shift();
-      },
-      async execute() {
-        return executeQueue.shift() ?? [];
-      },
-    };
-    return builder;
+  const conn: DatabaseConnection = {
+    executeQuery: async <R>(compiled: CompiledQuery): Promise<QueryResult<R>> => {
+      const normalized = compiled.sql.toLowerCase().replace(/\s+/g, ' ');
+      calls.push({
+        kind: normalized.startsWith('update') ? 'update' : 'select',
+        sql: compiled.sql,
+        parameters: compiled.parameters,
+        forUpdate: normalized.includes('for update'),
+      });
+      return { rows: (queue.shift() ?? []) as R[] };
+    },
+    streamQuery: (() => {
+      throw new Error('streamQuery not implemented');
+    }) as DatabaseConnection['streamQuery'],
   };
-
-  const trx = {
-    selectFrom(table: string) {
-      return makeBuilder('select', table);
+  const baseDriver = new DummyDriver();
+  const driver: Driver = {
+    ...baseDriver,
+    init: async () => undefined,
+    acquireConnection: async () => conn,
+    beginTransaction: async () => undefined,
+    commitTransaction: async () => undefined,
+    rollbackTransaction: async () => undefined,
+    releaseConnection: async () => undefined,
+    destroy: async () => undefined,
+  };
+  const db = new Kysely<Database>({
+    dialect: {
+      createAdapter: () => new PostgresAdapter(),
+      createIntrospector: (k) => new PostgresIntrospector(k),
+      createQueryCompiler: () => new PostgresQueryCompiler(),
+      createDriver: () => driver,
     },
-    updateTable(table: string) {
-      return makeBuilder('update', table);
-    },
-  } as unknown as Parameters<typeof openItemsOfBatch>[0];
+  });
 
-  return { trx, calls };
+  return { trx: db as unknown as Transaction<Database>, calls };
 }
 
 describe('seriesSet and seriesOpenItems hardening (#10145)', () => {
@@ -296,9 +290,9 @@ describe('seriesSet and seriesOpenItems hardening (#10145)', () => {
 
   it('throws typed 404 MEETING_NOT_FOUND instead of 500 NoResultError when current meeting vanishes in seriesOpenItems', async () => {
     const { trx } = makeSeriesTrx({
-      takeFirst: [
-        { id: mHigh, recorder_user_id: recorderId, text_day: null },
-        undefined,
+      responses: [
+        [{ id: mHigh, recorder_user_id: recorderId, text_day: null }],
+        [],
       ],
     });
     const err = await seriesOpenItems.handler(makeQueryCtx(trx), { meetingId: mHigh }).catch((e: unknown) => e);
@@ -308,12 +302,12 @@ describe('seriesSet and seriesOpenItems hardening (#10145)', () => {
 
   it('normalizes string timestamps in seriesOpenItems without throwing on .toISOString()', async () => {
     const { trx } = makeSeriesTrx({
-      takeFirst: [
-        { id: mHigh, recorder_user_id: recorderId, text_day: null },
-        { series_id: existingSeries, at: '2026-12-08T08:00:00Z' },
-        { id: mLow, title: 'Họp tuần trước', at: '2026-12-01T08:00:00Z' },
+      responses: [
+        [{ id: mHigh, recorder_user_id: recorderId, text_day: null }],
+        [{ series_id: existingSeries, at: '2026-12-08T08:00:00Z' }],
+        [{ id: mLow, title: 'Họp tuần trước', at: '2026-12-01T08:00:00Z' }],
+        [],
       ],
-      execute: [[]],
     });
     const result = await seriesOpenItems.handler(makeQueryCtx(trx), { meetingId: mHigh });
     expect(result).toEqual({
@@ -327,14 +321,12 @@ describe('seriesSet and seriesOpenItems hardening (#10145)', () => {
   it('locks both meetings in ascending id order FOR UPDATE, normalizes string timestamps, and only updates rows whose series_id changed', async () => {
     const audits: unknown[] = [];
     const { trx, calls } = makeSeriesTrx({
-      takeFirst: [
-        { id: mHigh, recorder_user_id: recorderId, text_day: null },
-        { id: mLow, recorder_user_id: recorderId, text_day: null },
-      ],
-      execute: [
+      responses: [
+        [{ id: mHigh, recorder_user_id: recorderId, text_day: null }],
+        [{ id: mLow, recorder_user_id: recorderId, text_day: null }],
         [
-          { id: mLow, series_id: existingSeries, at: '2026-12-01T08:00:00Z' },
-          { id: mHigh, series_id: null, at: '2026-12-08T08:00:00Z' },
+          { id: mLow, series_id: existingSeries, recorder_user_id: recorderId, text_day: null, at: '2026-12-01T08:00:00Z' },
+          { id: mHigh, series_id: null, recorder_user_id: recorderId, text_day: null, at: '2026-12-08T08:00:00Z' },
         ],
         [],
       ],
@@ -345,23 +337,22 @@ describe('seriesSet and seriesOpenItems hardening (#10145)', () => {
     expect(res).toEqual({ meetingId: mHigh, inSeries: true });
     const lockCall = calls.find((c) => c.kind === 'select' && c.forUpdate);
     expect(lockCall).toBeDefined();
-    expect(lockCall?.wheres).toContainEqual(['id', 'in', [mLow, mHigh]]);
-    expect(lockCall?.orderBys).toContainEqual(['id', 'asc']);
+    expect(lockCall?.sql.toLowerCase().replaceAll('"', '')).toContain('order by id asc for update');
+    expect(lockCall?.parameters).toEqual([orgId, mLow, mHigh]);
 
     const updates = calls.filter((c) => c.kind === 'update');
     expect(updates).toHaveLength(1);
-    expect(updates[0]?.setValues).toEqual({ series_id: existingSeries });
-    expect(updates[0]?.wheres).toContainEqual(['id', '=', mHigh]);
+    expect(updates[0]?.parameters).toEqual([existingSeries, orgId, mHigh]);
     expect(audits).toEqual([{ meetingId: mHigh, previousMeetingId: mLow, inSeries: true }]);
   });
 
   it('throws typed 404 MEETING_NOT_FOUND instead of false 422 SERIES_ORDER when a meeting disappears before the lock', async () => {
     const { trx } = makeSeriesTrx({
-      takeFirst: [
-        { id: mHigh, recorder_user_id: recorderId, text_day: null },
-        { id: mLow, recorder_user_id: recorderId, text_day: null },
+      responses: [
+        [{ id: mHigh, recorder_user_id: recorderId, text_day: null }],
+        [{ id: mLow, recorder_user_id: recorderId, text_day: null }],
+        [{ id: mHigh, series_id: null, recorder_user_id: recorderId, text_day: null, at: '2026-12-08T08:00:00Z' }],
       ],
-      execute: [[{ id: mHigh, series_id: null, at: '2026-12-08T08:00:00Z' }]],
     });
     const err = await seriesSet.handler(makeCmdCtx(trx), { meetingId: mHigh, previousMeetingId: mLow }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(DomainError);
@@ -370,9 +361,9 @@ describe('seriesSet and seriesOpenItems hardening (#10145)', () => {
 
   it('locks input.meetingId FOR UPDATE when leaving a series and throws 404 if missing', async () => {
     const { trx, calls } = makeSeriesTrx({
-      takeFirst: [
-        { id: mHigh, recorder_user_id: recorderId, text_day: null },
-        undefined,
+      responses: [
+        [{ id: mHigh, recorder_user_id: recorderId, text_day: null }],
+        [],
       ],
     });
     const err = await seriesSet.handler(makeCmdCtx(trx), { meetingId: mHigh, previousMeetingId: null }).catch((e: unknown) => e);

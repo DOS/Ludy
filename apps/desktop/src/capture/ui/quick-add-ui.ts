@@ -31,60 +31,188 @@ const MAX_ORG_SLUG_CP = 80;
 const MAX_SCOPE_PART_CP = 256;
 const MAX_ACCELERATOR_LABEL_CP = 64;
 const MAX_ERROR_TEXT_CP = 280;
+const MAX_TIME_ZONE_CP = 64;
+const DEFAULT_TIME_ZONE = 'Asia/Ho_Chi_Minh';
 const CONTROL_WHITESPACE_RE = /[\t\n\r\v\f\u0085\u2028\u2029]+/g;
-const CONTROL_AND_BIDI_RE = /[\p{Cc}\p{Cs}\u00AD\u061C\u200B\u200C\u200E\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]+/gu;
-const EDGE_ZWJ_RE = /(?:^|\s)\u200D+|\u200D+(?=\s|$)/gu;
+const CONTROL_AND_BIDI_RE =
+  /(?:(?!\u200D)[\p{Cc}\p{Cf}\p{Cs}\u034F\u115F\u1160\u180E\u2061-\u2064\u3164\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}])+/gu;
+const NON_EMOJI_ZWJ_RE =
+  /(?<![\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F])\u200D+|\u200D+(?!\p{Extended_Pictographic})/gu;
+const COMBINING_OR_JOINER_CP_RE = /^(?:\p{M}|\u200D|\uFE0E|\uFE0F|\p{Emoji_Modifier})$/u;
+const TIME_ZONE_SAFE_RE = /^[A-Za-z0-9._+-]+(?:\/[A-Za-z0-9._+-]+)*$/;
 
 const activeDisposersByWindow = new WeakMap<object, () => void>();
 const activeDisposersByDocument = new WeakMap<object, () => void>();
 
-export function sanitizeUiText(raw: unknown, maxCodePoints = 200): string {
-  if (typeof raw !== 'string') return '';
-  const clean = raw
+let cachedGraphemeSegmenter: Intl.Segmenter | null | undefined;
+
+type OwnReadResult =
+  | { readonly ok: true; readonly found: true; readonly value: unknown }
+  | { readonly ok: true; readonly found: false; readonly value: undefined }
+  | { readonly ok: false; readonly found: false; readonly value: undefined };
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object') return false;
+  try {
+    if (Array.isArray(value)) return false;
+    const proto: unknown = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function readOwnSafe(obj: object, key: string): OwnReadResult {
+  try {
+    if (!Object.hasOwn(obj, key)) {
+      return { ok: true, found: false, value: undefined };
+    }
+    return { ok: true, found: true, value: (obj as Record<string, unknown>)[key] };
+  } catch {
+    return { ok: false, found: false, value: undefined };
+  }
+}
+
+function getGraphemeSegmenter(): Intl.Segmenter | null {
+  if (cachedGraphemeSegmenter !== undefined) return cachedGraphemeSegmenter;
+  try {
+    if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+      cachedGraphemeSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+    } else {
+      cachedGraphemeSegmenter = null;
+    }
+  } catch {
+    cachedGraphemeSegmenter = null;
+  }
+  return cachedGraphemeSegmenter;
+}
+
+function countCodePoints(text: string): number {
+  let count = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) i += 1;
+    }
+    count += 1;
+  }
+  return count;
+}
+
+function stripInvisibleUiText(raw: string): string {
+  return raw
     .replace(CONTROL_WHITESPACE_RE, ' ')
     .replace(CONTROL_AND_BIDI_RE, '')
-    .replace(EDGE_ZWJ_RE, ' ')
+    .replace(NON_EMOJI_ZWJ_RE, '')
+    .normalize('NFC')
     .replace(/\s+/gu, ' ')
     .trim();
-  if (clean.length === 0) return '';
+}
+
+function clampByGraphemeClusters(clean: string, limit: number): string {
+  if (clean.length <= limit) return clean;
+  const segmenter = getGraphemeSegmenter();
+  if (segmenter) {
+    let out = '';
+    let usedCodePoints = 0;
+    for (const { segment } of segmenter.segment(clean)) {
+      const segCodePoints = countCodePoints(segment);
+      if (usedCodePoints + segCodePoints > limit) break;
+      out += segment;
+      usedCodePoints += segCodePoints;
+    }
+    return out.replace(/\u200D+$/u, '').trimEnd();
+  }
+  const codePoints = Array.from(clean);
+  if (codePoints.length <= limit) return clean;
+  let end = limit;
+  while (
+    end > 0 &&
+    end < codePoints.length &&
+    (COMBINING_OR_JOINER_CP_RE.test(codePoints[end]!) || codePoints[end - 1] === '\u200D')
+  ) {
+    end -= 1;
+  }
+  return codePoints.slice(0, end).join('').replace(/\u200D+$/u, '').trimEnd();
+}
+
+export function sanitizeUiText(raw: unknown, maxCodePoints = 200): string {
+  if (typeof raw !== 'string') return '';
   if (typeof maxCodePoints !== 'number' || !Number.isFinite(maxCodePoints)) return '';
   const limit = Math.floor(maxCodePoints);
   if (limit <= 0) return '';
-  const codePoints = Array.from(clean);
-  if (codePoints.length <= limit) return clean;
-  return codePoints.slice(0, limit).join('').replace(/\u200D+$/u, '').trimEnd();
+  const clean = stripInvisibleUiText(raw);
+  if (clean.length === 0) return '';
+  return clampByGraphemeClusters(clean, limit);
 }
 
 export function normalizeQuickAddState(raw: unknown): QuickAddViewState | null {
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const obj = raw as Record<string, unknown>;
-  if (typeof obj.notesEnabled !== 'boolean') return null;
-  if (obj.orgSlug !== null && obj.orgSlug !== undefined && typeof obj.orgSlug !== 'string') return null;
-  if (obj.serverHost !== null && obj.serverHost !== undefined && typeof obj.serverHost !== 'string') return null;
-  if (obj.userId !== null && obj.userId !== undefined && typeof obj.userId !== 'string') return null;
-  if (obj.acceleratorLabel !== null && obj.acceleratorLabel !== undefined && typeof obj.acceleratorLabel !== 'string') {
+  if (!isPlainObject(raw)) return null;
+  const notesEnabledRead = readOwnSafe(raw, 'notesEnabled');
+  const orgSlugRead = readOwnSafe(raw, 'orgSlug');
+  const serverHostRead = readOwnSafe(raw, 'serverHost');
+  const userIdRead = readOwnSafe(raw, 'userId');
+  const acceleratorLabelRead = readOwnSafe(raw, 'acceleratorLabel');
+  if (
+    !notesEnabledRead.ok ||
+    !orgSlugRead.ok ||
+    !serverHostRead.ok ||
+    !userIdRead.ok ||
+    !acceleratorLabelRead.ok
+  ) {
     return null;
   }
 
-  const orgSlugClean = sanitizeUiText(obj.orgSlug, MAX_ORG_SLUG_CP);
-  const serverHostClean = sanitizeUiText(obj.serverHost, MAX_SCOPE_PART_CP).toLowerCase();
-  const userIdClean = sanitizeUiText(obj.userId, MAX_SCOPE_PART_CP);
-  const acceleratorLabel = sanitizeUiText(obj.acceleratorLabel, MAX_ACCELERATOR_LABEL_CP);
+  const rawNotesEnabled = notesEnabledRead.value;
+  const rawOrgSlug = orgSlugRead.value;
+  const rawServerHost = serverHostRead.value;
+  const rawUserId = userIdRead.value;
+  const rawAcceleratorLabel = acceleratorLabelRead.value;
+
+  if (typeof rawNotesEnabled !== 'boolean') return null;
+  if (rawOrgSlug !== null && rawOrgSlug !== undefined && typeof rawOrgSlug !== 'string') return null;
+  if (rawServerHost !== null && rawServerHost !== undefined && typeof rawServerHost !== 'string') return null;
+  if (rawUserId !== null && rawUserId !== undefined && typeof rawUserId !== 'string') return null;
+  if (
+    rawAcceleratorLabel !== null &&
+    rawAcceleratorLabel !== undefined &&
+    typeof rawAcceleratorLabel !== 'string'
+  ) {
+    return null;
+  }
+
+  const orgSlugClean = sanitizeUiText(rawOrgSlug, MAX_ORG_SLUG_CP);
+  const serverHostClean = sanitizeUiText(rawServerHost, MAX_SCOPE_PART_CP).toLowerCase();
+  const userIdClean = sanitizeUiText(rawUserId, MAX_SCOPE_PART_CP);
+  const acceleratorLabel = sanitizeUiText(rawAcceleratorLabel, MAX_ACCELERATOR_LABEL_CP);
 
   return {
     orgSlug: orgSlugClean.length > 0 ? orgSlugClean : null,
     serverHost: serverHostClean.length > 0 ? serverHostClean : null,
     userId: userIdClean.length > 0 ? userIdClean : null,
-    notesEnabled: obj.notesEnabled,
+    notesEnabled: rawNotesEnabled,
     acceleratorLabel,
   };
 }
 
-function browserTimeZone(): string {
+export function browserTimeZone(): string {
   try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Ho_Chi_Minh';
+    const raw = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (typeof raw !== 'string') return DEFAULT_TIME_ZONE;
+    const clean = stripInvisibleUiText(raw);
+    if (
+      clean.length === 0 ||
+      countCodePoints(clean) > MAX_TIME_ZONE_CP ||
+      clean.includes('..') ||
+      !TIME_ZONE_SAFE_RE.test(clean)
+    ) {
+      return DEFAULT_TIME_ZONE;
+    }
+    Intl.DateTimeFormat('en-US', { timeZone: clean });
+    return clean;
   } catch {
-    return 'Asia/Ho_Chi_Minh';
+    return DEFAULT_TIME_ZONE;
   }
 }
 
@@ -95,11 +223,26 @@ function isImeComposing(ev: KeyboardEvent): boolean {
 export function scopeKeyFor(
   state: Pick<QuickAddViewState, 'orgSlug' | 'serverHost' | 'userId'> | null | undefined,
 ): string | null {
-  if (!state || typeof state !== 'object') return null;
-  const orgSlug = sanitizeUiText(state.orgSlug, MAX_ORG_SLUG_CP);
+  if (!isPlainObject(state)) return null;
+  const orgSlugRead = readOwnSafe(state, 'orgSlug');
+  const serverHostRead = readOwnSafe(state, 'serverHost');
+  const userIdRead = readOwnSafe(state, 'userId');
+  if (!orgSlugRead.ok || !serverHostRead.ok || !userIdRead.ok) return null;
+  if (typeof orgSlugRead.value !== 'string') return null;
+  if (
+    serverHostRead.value !== null &&
+    serverHostRead.value !== undefined &&
+    typeof serverHostRead.value !== 'string'
+  ) {
+    return null;
+  }
+  if (userIdRead.value !== null && userIdRead.value !== undefined && typeof userIdRead.value !== 'string') {
+    return null;
+  }
+  const orgSlug = sanitizeUiText(orgSlugRead.value, MAX_ORG_SLUG_CP);
   if (!orgSlug) return null;
-  const serverHost = sanitizeUiText(state.serverHost, MAX_SCOPE_PART_CP).toLowerCase();
-  const userId = sanitizeUiText(state.userId, MAX_SCOPE_PART_CP);
+  const serverHost = sanitizeUiText(serverHostRead.value, MAX_SCOPE_PART_CP).toLowerCase();
+  const userId = sanitizeUiText(userIdRead.value, MAX_SCOPE_PART_CP);
   return JSON.stringify([serverHost, orgSlug, userId]);
 }
 
@@ -116,8 +259,19 @@ export function bootQuickAddUi(): () => void {
   if (typeof window === 'undefined' || typeof document === 'undefined') return noop;
   const win = window;
   const doc = document;
-  const bridge = (win as unknown as { ludyDesktopBridge?: QuickAddBridge }).ludyDesktopBridge;
-  if (!bridge || typeof bridge !== 'object') return noop;
+  if (!win || typeof win !== 'object' || !doc || typeof doc !== 'object') return noop;
+  const bridgeRead = readOwnSafe(win as unknown as object, 'ludyDesktopBridge');
+  if (!bridgeRead.ok || !bridgeRead.found || !isPlainObject(bridgeRead.value)) return noop;
+  const bridgeObj = bridgeRead.value;
+  const readBridgeFn = <T extends (...args: never[]) => unknown>(key: string): T | null => {
+    const read = readOwnSafe(bridgeObj, key);
+    return read.ok && read.found && typeof read.value === 'function' ? (read.value as T) : null;
+  };
+  const quickAddInitFn = readBridgeFn<QuickAddBridge['quickAddInit']>('quickAddInit');
+  const quickAddSubmitFn = readBridgeFn<QuickAddBridge['quickAddSubmit']>('quickAddSubmit');
+  const quickAddCloseFn = readBridgeFn<QuickAddBridge['quickAddClose']>('quickAddClose');
+  const quickAddOpenSettingsFn = readBridgeFn<QuickAddBridge['quickAddOpenSettings']>('quickAddOpenSettings');
+  const onQuickAddStateFn = readBridgeFn<QuickAddBridge['onQuickAddState']>('onQuickAddState');
 
   const contextEl = doc.getElementById('quick-add-context');
   const reconnectWarning = doc.getElementById('reconnect-warning');
@@ -251,12 +405,17 @@ export function bootQuickAddUi(): () => void {
   };
 
   const flagFieldError = (msg: string) => {
-    const lower = msg.toLowerCase();
+    const lower = msg.normalize('NFC').toLowerCase();
     let target: HTMLElement = titleInput;
-    if (kind === 'todo' && lower.includes('ngày hạn')) target = dueOnInput;
-    else if (kind === 'todo' && lower.includes('giờ hạn')) target = dueTimeInput;
-    else if (kind === 'note' && lower.includes('thẻ')) target = tagsInput;
-    else if (lower.includes('nội dung') || lower.includes('chi tiết')) target = bodyInput;
+    if (kind === 'todo' && lower.includes('ngày hạn')) {
+      target = dueOnInput;
+    } else if (kind === 'todo' && lower.includes('giờ hạn')) {
+      target = dueTimeInput.disabled ? dueOnInput : dueTimeInput;
+    } else if (kind === 'note' && lower.includes('thẻ')) {
+      target = tagsInput;
+    } else if (lower.includes('nội dung') || lower.includes('chi tiết')) {
+      target = bodyInput;
+    }
     target.setAttribute?.('aria-invalid', 'true');
     if (!(target as { disabled?: boolean }).disabled) {
       target.focus?.();
@@ -379,13 +538,24 @@ export function bootQuickAddUi(): () => void {
   const closeWindow = () => {
     if (disposed) return;
     clearPendingClose();
-    if (typeof bridge.quickAddClose === 'function') {
-      safeInvokeVoid(() => bridge.quickAddClose());
+    if (quickAddCloseFn) {
+      safeInvokeVoid(() => quickAddCloseFn.call(bridgeObj));
     }
   };
 
   const selectByArrow = (event: KeyboardEvent) => {
-    if (disposed || isFormLocked() || event.repeat || composing || isImeComposing(event)) return;
+    if (
+      disposed ||
+      isFormLocked() ||
+      event.repeat ||
+      composing ||
+      isImeComposing(event) ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey
+    ) {
+      return;
+    }
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'ArrowUp' || event.key === 'ArrowDown') {
       event.preventDefault();
       const next = kind === 'note' ? 'todo' : 'note';
@@ -428,8 +598,8 @@ export function bootQuickAddUi(): () => void {
   const onCancelClick = () => closeWindow();
   const onOpenSettingsClick = () => {
     if (disposed) return;
-    if (typeof bridge.quickAddOpenSettings === 'function') {
-      safeInvokeVoid(() => bridge.quickAddOpenSettings());
+    if (quickAddOpenSettingsFn) {
+      safeInvokeVoid(() => quickAddOpenSettingsFn.call(bridgeObj));
     }
   };
 
@@ -440,7 +610,7 @@ export function bootQuickAddUi(): () => void {
     setError(null);
     clearStatus();
 
-    if (titleInput.value.trim().length === 0) {
+    if (stripInvisibleUiText(titleInput.value).length === 0) {
       const msg = 'Hãy nhập tiêu đề trước khi lưu.';
       setError(msg);
       titleInput.setAttribute?.('aria-invalid', 'true');
@@ -472,10 +642,10 @@ export function bootQuickAddUi(): () => void {
     syncInputLock();
     let fieldErrorToFlag: string | null = null;
     try {
-      if (typeof bridge.quickAddSubmit !== 'function') {
+      if (!quickAddSubmitFn) {
         throw new Error('MISSING_QUICK_ADD_SUBMIT');
       }
-      const result = await bridge.quickAddSubmit({
+      const result: unknown = await quickAddSubmitFn.call(bridgeObj, {
         kind: submittedKind,
         title: submittedTitle,
         body: submittedBody,
@@ -485,9 +655,12 @@ export function bootQuickAddUi(): () => void {
         timeZone: browserTimeZone(),
       });
       if (disposed || submitEpoch !== stateEpoch) return;
-      const ok = Boolean(result && typeof result === 'object' && result.ok === true);
+      const isPlainResult = isPlainObject(result);
+      const okRead = isPlainResult ? readOwnSafe(result, 'ok') : null;
+      const ok = Boolean(okRead && okRead.ok && okRead.found && okRead.value === true);
       if (!ok) {
-        const rawErr = result && typeof result === 'object' ? (result as { error?: unknown }).error : undefined;
+        const errRead = isPlainResult && okRead?.ok ? readOwnSafe(result, 'error') : null;
+        const rawErr = errRead && errRead.ok && errRead.found ? errRead.value : undefined;
         const msg = sanitizeUiText(rawErr, MAX_ERROR_TEXT_CP) || 'Không lưu được, hãy thử lại.';
         setError(msg);
         fieldErrorToFlag = msg;
@@ -506,8 +679,8 @@ export function bootQuickAddUi(): () => void {
         closeTimer = setTimeout(() => {
           closeTimer = null;
           if (disposed || submitEpoch !== stateEpoch) return;
-          if (typeof bridge.quickAddClose === 'function') {
-            safeInvokeVoid(() => bridge.quickAddClose());
+          if (quickAddCloseFn) {
+            safeInvokeVoid(() => quickAddCloseFn.call(bridgeObj));
           }
         }, 1200);
       }
@@ -522,13 +695,14 @@ export function bootQuickAddUi(): () => void {
         submitBtn.textContent = 'Lưu vào Ludy';
         syncKindLock();
         syncInputLock();
+        const activeEl = doc.activeElement;
         if (fieldErrorToFlag) {
           flagFieldError(fieldErrorToFlag);
         } else if (
           !savedOk &&
           notesEnabledState &&
           !initFailed &&
-          (!doc.activeElement || doc.activeElement === doc.body)
+          (!activeEl || activeEl === doc.body || activeEl === submitBtn)
         ) {
           titleInput.focus?.();
         }
@@ -551,9 +725,10 @@ export function bootQuickAddUi(): () => void {
   const onWindowKeydown = (event: KeyboardEvent) => {
     if (disposed || event.repeat || composing || isImeComposing(event)) return;
     if (event.key === 'Escape') {
+      if (busy || event.ctrlKey || event.metaKey || event.altKey) return;
       event.preventDefault();
       closeWindow();
-    } else if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+    } else if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key === 'Enter') {
       event.preventDefault();
       if (!busy && !savedOk && notesEnabledState && !initFailed && !submitBtn.disabled) {
         triggerFormSubmit();
@@ -672,9 +847,9 @@ export function bootQuickAddUi(): () => void {
   win.addEventListener?.('pagehide', dispose);
   win.addEventListener?.('beforeunload', dispose);
 
-  if (typeof bridge.onQuickAddState === 'function') {
+  if (onQuickAddStateFn) {
     try {
-      const unsub = bridge.onQuickAddState((rawState) => {
+      const unsub = onQuickAddStateFn.call(bridgeObj, (rawState) => {
         if (disposed) return;
         const state = normalizeQuickAddState(rawState);
         if (!state) return;
@@ -713,10 +888,10 @@ export function bootQuickAddUi(): () => void {
 
   let initPromise: Promise<QuickAddViewState | null>;
   try {
-    if (typeof bridge.quickAddInit !== 'function') {
+    if (!quickAddInitFn) {
       initPromise = Promise.reject(new Error('MISSING_QUICK_ADD_INIT'));
     } else {
-      initPromise = Promise.resolve(bridge.quickAddInit());
+      initPromise = Promise.resolve(quickAddInitFn.call(bridgeObj));
     }
   } catch (err) {
     initPromise = Promise.reject(err);

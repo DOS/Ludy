@@ -6,7 +6,7 @@
 // Pure and linear: no model, no I/O.
 import { dayWordsGrounded } from '../day-words.ts';
 import { INVISIBLE_FILLER_RE, hasObfuscatedContactOrLink, numberWordsIn, readsLikeInstruction, stripInvisibleFormat } from '../injection-guards.ts';
-import { quotedPhrases, squashSpaces, withoutQuotedPhrases } from './meeting-ask.ts';
+import { quotesGrounded, withoutQuotedPhrases } from './quoted-phrases.ts';
 import { inventsLink } from './link-guard.ts';
 import { contactsIn } from './meeting-translation.ts';
 
@@ -363,15 +363,8 @@ function joinedHeld(texts: readonly string[], holds: (text: string) => boolean, 
   return held;
 }
 
-/** Whether every phrase a sentence puts in quotation marks is, word for word (case, width and spacing aside), in one of the cited texts. */
-export function quotesGrounded(text: string, cited: readonly string[]): boolean {
-  const haystack = cited.map(squashSpaces);
-  for (const phrase of quotedPhrases(text)) {
-    const needle = squashSpaces(phrase);
-    if (needle === '' || !haystack.some((line) => line.includes(needle))) return false;
-  }
-  return true;
-}
+// `quotesGrounded` lives in quoted-phrases.ts (a leaf module, #9406); the old name stays exported from here.
+export { quotesGrounded };
 
 // ---- #9390: the Vietnamese numbers in words, as a whole. `numberWordsIn` reads the scale words ("trăm", "mươi", "triệu"), a few units after a digit word ("hai ngày", "chín giờ") and English number words, one
 // match each, so two different numbers that share their scale words matched alike: "hai mươi triệu" for the cited "ba mươi triệu", "bảy phần trăm" for "sáu phần trăm" and "ba chuyến" for "hai chuyến"
