@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // UI & print-builder unit tests for International Financial Statements Excel/PDF export (#11830, Refs #11253).
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
 import type { InternationalAccountingRegime, InternationalStatementsPayload } from '@ludy/kernel-contract';
-import { InternationalStatementsPanel } from '../src/components/finance/international-statements-panel.tsx';
 import { catalog } from '../src/i18n/runtime.ts';
 import {
   buildInternationalStatementsPrintHtml,
@@ -12,6 +12,19 @@ import {
   internationalStatementsPrintFilename,
   sameOriginStylesheetHrefs,
 } from '../src/lib/intl-statements-print.ts';
+
+vi.mock('../src/lib/api.ts', () => ({
+  orpc: {
+    chart: {
+      get: {
+        queryOptions: () => ({ queryKey: ['chart'], queryFn: async () => ({ agents: [] }) }),
+      },
+    },
+  },
+  errorMessage: (e: unknown) => String(e),
+}));
+
+const { InternationalStatementsPanel } = await import('../src/components/finance/international-statements-panel.tsx');
 
 function makePayload(regime: InternationalAccountingRegime, currency: string): InternationalStatementsPayload {
   const titles: Record<InternationalAccountingRegime, { bsEn: string; bsVi: string; isEn: string; isVi: string }> = {
@@ -185,10 +198,13 @@ function makePayload(regime: InternationalAccountingRegime, currency: string): I
 }
 
 function renderPanel(ui: import('react').ReactElement, locale: 'en' | 'vi'): string {
+  const qc = new QueryClient();
   return renderToStaticMarkup(
-    <IntlProvider locale={locale} messages={catalog(locale)}>
-      {ui}
-    </IntlProvider>,
+    <QueryClientProvider client={qc}>
+      <IntlProvider locale={locale} messages={catalog(locale)}>
+        {ui}
+      </IntlProvider>
+    </QueryClientProvider>,
   );
 }
 

@@ -4,7 +4,12 @@
 // and Vietnam TT133/TT99 non-regression; Refs #11830, #11253).
 import ExcelJS from 'exceljs';
 import { describe, expect, it } from 'vitest';
-import type { InternationalAccountingRegime, InternationalStatementsPayload } from '@ludy/kernel-contract';
+import type {
+  InternationalAccountingRegime,
+  InternationalStatementsPayload,
+  IntlReportLineOut,
+  IntlReportSectionOut,
+} from '@ludy/kernel-contract';
 import {
   buildStatementsWorkbook,
   currencyMoneyCell,
@@ -21,11 +26,35 @@ import {
   buildInternationalCashFlowDirect,
   buildInternationalIncomeStatement,
   type IntlAccountBalance,
+  type IntlReportLine,
+  type IntlReportSection,
 } from '../src/domain/intl-reports.ts';
 import { DRAFT_NOTICE } from '../src/statements-export.ts';
 import { expectExcelSheetNames } from './sheet-names.ts';
 
 const NO_COMPARISON: FinancialStatements['comparison'] = { startOfYear: null, lastYear: null, previous: null };
+
+function toLineOut(l: IntlReportLine): IntlReportLineOut {
+  return {
+    key: l.key,
+    labelEn: l.labelEn,
+    labelVi: l.labelVi,
+    amount: l.amount,
+    ...(l.contra !== undefined ? { contra: l.contra } : {}),
+    ...(l.total !== undefined ? { total: l.total } : {}),
+    ...(l.accountCodes !== undefined ? { accountCodes: [...l.accountCodes] } : {}),
+  };
+}
+
+function toSectionOut(s: IntlReportSection): IntlReportSectionOut {
+  return {
+    key: s.key,
+    labelEn: s.labelEn,
+    labelVi: s.labelVi,
+    lines: s.lines.map(toLineOut),
+    total: s.total,
+  };
+}
 
 function makeIntlStatements(
   regime: InternationalAccountingRegime,
@@ -70,13 +99,25 @@ function makeIntlStatements(
     currency,
     balanceSheet: {
       ...bs,
+      currentAssets: toSectionOut(bs.currentAssets),
+      nonCurrentAssets: toSectionOut(bs.nonCurrentAssets),
+      currentLiabilities: toSectionOut(bs.currentLiabilities),
+      nonCurrentLiabilities: toSectionOut(bs.nonCurrentLiabilities),
+      equity: toSectionOut(bs.equity),
       unmapped: options.unmapped ?? [],
     },
     incomeStatement: {
       ...is,
+      lines: is.lines.map(toLineOut),
       unmapped: [],
     },
-    cashFlow: cf,
+    cashFlow: {
+      ...cf,
+      operating: toSectionOut(cf.operating),
+      investing: toSectionOut(cf.investing),
+      financing: toSectionOut(cf.financing),
+      summaryLines: cf.summaryLines.map(toLineOut),
+    },
   };
 
   return {
