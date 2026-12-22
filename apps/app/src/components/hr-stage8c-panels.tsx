@@ -1369,7 +1369,7 @@ export function HrRaiseSimulatorPanel({
                             className={PHONE_TARGET}
                             aria-label={`${t('simApplyBtn')}: ${row.employeeName}`}
                             loading={applyMut.isPending && applyMut.variables?.employeeId === row.employeeId}
-                            disabled={raiseHasDecimals || !isRaised || !dateValid || applyMut.isPending}
+                            disabled={raiseHasDecimals || customInvalid || !isRaised || !dateValid || applyMut.isPending}
                             title={raiseHasDecimals ? t('simApplyDecimalUnsupported', { currency: raiseOrgCurrency }) : undefined}
                             onClick={() =>
                               applyMut.mutate({

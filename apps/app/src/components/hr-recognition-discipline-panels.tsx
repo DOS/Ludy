@@ -150,8 +150,9 @@ function RecognitionDisciplineForm({
     Boolean(issuedOn) &&
     Boolean(employeeId) &&
     !invalidHearingDate &&
-    spotBonusValid &&
-    (!createPayrollAdjustment || (hasBonus && /^\d{4}-(0[1-9]|1[0-2])$/.test(adjustmentMonth.trim())));
+    (isDiscipline ||
+      (spotBonusValid &&
+        (!createPayrollAdjustment || (hasBonus && /^\d{4}-(0[1-9]|1[0-2])$/.test(adjustmentMonth.trim())))));
 
   const saveMut = useMutation({
     mutationFn: async () => {

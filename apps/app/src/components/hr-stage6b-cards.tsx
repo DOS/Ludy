@@ -240,7 +240,7 @@ export function HrSelfAdvanceTripCards({
 
   // Salary advance state
   const [advMonth, setAdvMonth] = useState(currentMonth);
-  const [advAmount, setAdvAmount] = useHrCurrencyDefault((c) => (c === 'VND' ? '1000000' : ''));
+  const [advAmount, setAdvAmount, resetAdvAmount] = useHrCurrencyDefault((c) => (c === 'VND' ? '1000000' : ''));
   const [advInstallmentMonths, setAdvInstallmentMonths] = useState('1');
   const [advReasonKind, setAdvReasonKind] = useState<HrSalaryAdvanceReasonKind>('general');
   const [advReason, setAdvReason] = useState('');
@@ -252,11 +252,15 @@ export function HrSelfAdvanceTripCards({
   useEffect(() => {
     if (!prefill) return;
     setAdvMonth(prefill.month);
-    setAdvAmount(formatHrCanonicalForLocale(prefill.amount, locale));
+    if (orgCurrency !== 'VND' && prefill.aiDrafted) {
+      resetAdvAmount('');
+    } else {
+      setAdvAmount(formatHrCanonicalForLocale(prefill.amount, locale, orgCurrency));
+    }
     setAdvInstallmentMonths(String(prefill.installmentMonths));
     setAdvReasonKind(prefill.advanceReasonKind);
     setAdvReason(prefill.reason);
-  }, [prefill, locale]);
+  }, [prefill, locale, orgCurrency]);
 
   // Business trip state
   const [tripDestination, setTripDestination] = useState('');

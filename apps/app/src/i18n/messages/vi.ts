@@ -10450,6 +10450,7 @@ export const vi = {
         previewOvertimeMeta: 'Ngày {date} · {hours} giờ · {dayType}',
         previewCorrectionMeta: 'Ngày {date} · {kind}',
         previewSalaryAdvanceMeta: 'Tháng {month} · {amount} · {months} kỳ',
+        previewSalaryAdvanceMetaNoAmount: 'Tháng {month} · {months} kỳ (nhập số tiền trên biểu mẫu)',
         nightShiftChip: 'Làm đêm (22:00 - 06:00)',
         compOffChip: 'Quy đổi sang nghỉ bù',
         compOffLeaveChip: 'Dùng quỹ nghỉ bù',

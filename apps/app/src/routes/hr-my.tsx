@@ -473,6 +473,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
   const t = useTranslations('hrMy');
   const th = useTranslations('hrEmployees');
   const f = useFormat();
+  const pageOrgCurrency = useOrgCurrency();
   const teamListRef = useRef<HTMLUListElement>(null);
   const today = vietnamToday();
   const [activeTab, setActiveTab] = useState<HrMyTab>(() => {
@@ -723,7 +724,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
   const handleApplySalaryAdvanceDraft = (draft: HrSelfSalaryAdvancePrefill) => {
     setAdvancePrefill({
       month: draft.month,
-      amount: draft.amount,
+      amount: pageOrgCurrency === 'VND' ? draft.amount : '',
       installmentMonths: draft.installmentMonths,
       advanceReasonKind: draft.advanceReasonKind,
       reason: draft.reason,

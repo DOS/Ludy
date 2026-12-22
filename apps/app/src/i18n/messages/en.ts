@@ -10429,6 +10429,7 @@ export const en = {
         previewOvertimeMeta: 'Date {date} · {hours} h · {dayType}',
         previewCorrectionMeta: 'Date {date} · {kind}',
         previewSalaryAdvanceMeta: 'Month {month} · {amount} · {months} installment(s)',
+        previewSalaryAdvanceMetaNoAmount: 'Month {month} · {months} installment(s) (enter amount on form)',
         nightShiftChip: 'Night shift (22:00 - 06:00)',
         compOffChip: 'Credit to comp-off balance',
         compOffLeaveChip: 'Use comp-off leave',

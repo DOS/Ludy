@@ -170,6 +170,7 @@ const { HrSalesCommissionWorkbench } = await import(
 const { HrContractorPayoutsPanel } = await import(
   '../src/components/hr-contractor-payouts-panel.tsx'
 );
+const { HrSelfCoworkerCard } = await import('../src/components/hr-self-coworker-card.tsx');
 const {
   buildAnnualOrgBudgetUpsertInput,
   buildSeedBaselineInput,
@@ -1323,6 +1324,58 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
       expect(normalizeHrCurrencyInput(formatHrCanonicalForLocale('1500.50', 'vi', 'USD'), 'USD', 'vi', 2)).toBe(
         '1500.50',
       );
+    });
+
+    it('omits VND-scale Ly salary-advance draft amount in USD orgs and prefills blank amount on apply', async () => {
+      const domHarness = createScopedDomHarness();
+      const body = domHarness.installScopedDom();
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
+
+      const applied: Array<{ amount: string; month: string }> = [];
+      try {
+        setActiveLocale('en');
+        await act(async () => {
+          root.render(
+            <QueryClientProvider client={cache.current}>
+              <I18nProvider>
+                <OrgCurrencyProvider currency="USD">
+                  <HrSelfCoworkerCard
+                    linked={true}
+                    onApplyLeave={() => undefined}
+                    onApplyOvertime={() => undefined}
+                    onApplySalaryAdvance={(d) => applied.push({ amount: d.amount, month: d.month })}
+                    initialDraftResult={{
+                      ai: 'used',
+                      tainted: true,
+                      draft: {
+                        kind: 'salary_advance',
+                        month: '2026-12',
+                        amount: '1000000',
+                        installmentMonths: 2,
+                        advanceReasonKind: 'general',
+                        reason: 'Travel deposit',
+                      },
+                    } as never}
+                  />
+                </OrgCurrencyProvider>
+              </I18nProvider>
+            </QueryClientProvider>,
+          );
+        });
+        expect(container.textContent).not.toContain('1,000,000');
+        expect(container.textContent).toContain('enter amount on form');
+        const applyBtn = container.querySelector('[data-testid="hr-my-ly-apply-salary-advance"]');
+        expect(applyBtn).toBeTruthy();
+        await act(async () => {
+          applyBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        });
+        expect(applied).toEqual([{ amount: '', month: '2026-12' }]);
+      } finally {
+        await domHarness.teardownScopedDom();
+      }
     });
 
     it('enables HrKpiCommissionsPanel submit for valid grouped en and vi amounts and disables invalid vi dot-decimals', async () => {
