@@ -10,8 +10,11 @@ import { NOTES_BODY_MAX, type Highlight } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { ErrorText } from './ui.tsx';
-import { clock } from './meeting-transcript.tsx';
+import { cleanTranscriptText, clock } from './meeting-transcript.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { getCacheEpoch } from '../lib/cache-epoch.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
+import { readLiveOrgSlug } from '../lib/notes-cache-guard.ts';
 import {
   appendHighlightLinesToNotes,
   copyText,
@@ -30,12 +33,41 @@ const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as cons
 // The lines of a mark shown in the list before "and N more".
 const SHOWN_LINES = 3;
 
-const refreshMeetingHighlights = (targetMeetingId: string) =>
-  queryClient.invalidateQueries({
+const MAX_ERROR_DEPTH = 6;
+const MAX_ERROR_NODES = 32;
+const ERROR_WRAPPER_KEYS = ['data', 'cause', 'error', 'response'] as const;
+
+type OrgFence = {
+  orgScope: string;
+  cacheEpoch: number;
+};
+
+function readOrgScope(): string {
+  const live = readLiveOrgSlug();
+  const slug = live !== undefined ? live : getCurrentOrg();
+  return typeof slug === 'string' ? slug.trim() : '';
+}
+
+function captureOrgFence(): OrgFence {
+  return {
+    orgScope: readOrgScope(),
+    cacheEpoch: getCacheEpoch(queryClient),
+  };
+}
+
+function isSameOrgFence(origin: OrgFence): boolean {
+  return readOrgScope() === origin.orgScope && getCacheEpoch(queryClient) === origin.cacheEpoch;
+}
+
+const refreshMeetingHighlights = (targetMeetingId: string, origin: OrgFence) => {
+  if (!isSameOrgFence(origin)) return;
+  return queryClient.invalidateQueries({
     queryKey: orpc.meetings.highlight.list.queryOptions({ input: { meetingId: targetMeetingId } }).queryKey,
   });
+};
 
-const refreshMeetingNotes = (targetMeetingId: string) => {
+const refreshMeetingNotes = (targetMeetingId: string, origin: OrgFence) => {
+  if (!isSameOrgFence(origin)) return;
   void queryClient.invalidateQueries({
     queryKey: orpc.meetings.results.notesGet.queryOptions({ input: { meetingId: targetMeetingId } }).queryKey,
   });
@@ -44,16 +76,68 @@ const refreshMeetingNotes = (targetMeetingId: string) => {
   });
 };
 
-const refreshMeetingNotesOnly = (targetMeetingId: string) => {
+const refreshMeetingNotesOnly = (targetMeetingId: string, origin: OrgFence) => {
+  if (!isSameOrgFence(origin)) return;
   void queryClient.invalidateQueries({
     queryKey: orpc.meetings.results.notesGet.queryOptions({ input: { meetingId: targetMeetingId } }).queryKey,
   });
 };
 
-function isNotesStaleError(error: unknown): boolean {
-  const err = error as { code?: unknown; data?: { code?: unknown } | null } | null;
-  if (err?.code === 'NOTES_STALE' || err?.data?.code === 'NOTES_STALE') return true;
-  return error instanceof Error && error.message === 'NOTES_STALE';
+function readFieldSafely(value: object, key: string): unknown {
+  try {
+    return (value as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function safeErrorMessage(err: unknown): string {
+  try {
+    return errorMessage(err);
+  } catch {
+    return errorMessage(null);
+  }
+}
+
+/** Detects NOTES_STALE across direct and nested oRPC data/cause/error/response wrappers with bounded depth and getter safety. */
+export function isNotesStaleError(error: unknown): boolean {
+  if (typeof error === 'string') return error.trim() === 'NOTES_STALE';
+  if (error === null || (typeof error !== 'object' && typeof error !== 'function')) return false;
+  const seen = new Set<object>();
+  const queue: Array<{ node: object; depth: number }> = [{ node: error, depth: 0 }];
+  for (let head = 0; head < queue.length && seen.size < MAX_ERROR_NODES; head += 1) {
+    const current = queue[head]!;
+    if (seen.has(current.node)) continue;
+    seen.add(current.node);
+
+    const code = readFieldSafely(current.node, 'code');
+    if (typeof code === 'string' && code.trim() === 'NOTES_STALE') return true;
+    const message = readFieldSafely(current.node, 'message');
+    if (typeof message === 'string' && message.trim() === 'NOTES_STALE') return true;
+
+    if (current.depth >= MAX_ERROR_DEPTH) continue;
+    for (const key of ERROR_WRAPPER_KEYS) {
+      const child = readFieldSafely(current.node, key);
+      if (typeof child === 'string' && child.trim() === 'NOTES_STALE') return true;
+      if (child !== null && (typeof child === 'object' || typeof child === 'function') && !seen.has(child)) {
+        queue.push({ node: child, depth: current.depth + 1 });
+      }
+    }
+  }
+  return false;
+}
+
+function safeHighlightSecond(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null;
+  return value === 0 ? 0 : value;
+}
+
+function cleanHighlightDisplayText(value: unknown): string {
+  return typeof value === 'string' ? cleanTranscriptText(value) : '';
+}
+
+function cleanSingleLineText(value: unknown): string {
+  return typeof value === 'string' ? cleanTranscriptText(value).replace(/\s+/gu, ' ') : '';
 }
 
 type SaveNotesFeedback =
@@ -62,7 +146,7 @@ type SaveNotesFeedback =
 
 type SaveNotesOutcome =
   | { kind: 'saved'; highlightId: string; body: string; updatedAt: string | null }
-  | { kind: 'alreadySaved' | 'tooLong' | 'empty'; highlightId: string };
+  | { kind: 'alreadySaved' | 'tooLong' | 'empty' | 'aborted'; highlightId: string };
 
 export function CopyButton({
   text,
@@ -84,11 +168,15 @@ export function CopyButton({
   testId?: string;
 }) {
   const t = useTranslations('meetings.highlights');
+  const orgScope = readOrgScope();
+  const cacheEpoch = getCacheEpoch(queryClient);
   const [status, setStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
   const mountedRef = useRef(true);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const seqRef = useRef(0);
   const copyInFlightRef = useRef(false);
+  const originRef = useRef<OrgFence>({ orgScope, cacheEpoch });
+  originRef.current = { orgScope, cacheEpoch };
 
   useEffect(() => {
     seqRef.current += 1;
@@ -98,7 +186,7 @@ export function CopyButton({
       timerRef.current = null;
     }
     setStatus('idle');
-  }, [text]);
+  }, [text, orgScope, cacheEpoch]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -133,6 +221,10 @@ export function CopyButton({
         {...(testId ? { 'data-testid': testId } : {})}
         onClick={() => {
           if (disabled || text === '' || copyInFlightRef.current) return;
+          const origin = captureOrgFence();
+          if (origin.orgScope !== originRef.current.orgScope || origin.cacheEpoch !== originRef.current.cacheEpoch) {
+            return;
+          }
           copyInFlightRef.current = true;
           const seq = ++seqRef.current;
           if (timerRef.current !== null) {
@@ -151,7 +243,7 @@ export function CopyButton({
                 copyInFlightRef.current = false;
               }
             }
-            if (!mountedRef.current || seqRef.current !== seq) return;
+            if (!mountedRef.current || seqRef.current !== seq || !isSameOrgFence(origin)) return;
             if (timerRef.current !== null) {
               clearTimeout(timerRef.current);
               timerRef.current = null;
@@ -159,7 +251,7 @@ export function CopyButton({
             if (ok) {
               setStatus('copied');
               timerRef.current = setTimeout(() => {
-                if (!mountedRef.current || seqRef.current !== seq) return;
+                if (!mountedRef.current || seqRef.current !== seq || !isSameOrgFence(origin)) return;
                 setStatus('idle');
                 timerRef.current = null;
               }, 2000);
@@ -183,18 +275,40 @@ export function CopyButton({
   );
 }
 
-export function MeetingHighlights({
-  meetingId,
-  isRecorder,
-  onJump,
-  onNotesSaved,
-}: {
+type MeetingHighlightsProps = {
   meetingId: string;
   isRecorder: boolean;
   onJump: (seconds: number) => void;
   onNotesSaved?: (saved: { body: string; updatedAt: string | null }) => void;
+};
+
+// Keyed by org and cache epoch so scope, errors, save feedback, and CopyButton state reset cleanly on org switch.
+export function MeetingHighlights(props: MeetingHighlightsProps) {
+  const orgScope = readOrgScope();
+  const cacheEpoch = getCacheEpoch(queryClient);
+  return (
+    <MeetingHighlightsInner
+      key={`${orgScope}\0${cacheEpoch}`}
+      {...props}
+      originOrg={orgScope}
+      originCacheEpoch={cacheEpoch}
+    />
+  );
+}
+
+function MeetingHighlightsInner({
+  meetingId,
+  isRecorder,
+  onJump,
+  onNotesSaved,
+  originOrg,
+  originCacheEpoch,
+}: MeetingHighlightsProps & {
+  originOrg: string;
+  originCacheEpoch: number;
 }) {
   const t = useTranslations('meetings.highlights');
+  const mountOrigin = useMemo<OrgFence>(() => ({ orgScope: originOrg, cacheEpoch: originCacheEpoch }), [originOrg, originCacheEpoch]);
   const list = useHighlights(meetingId);
   const transcript = useQuery({ ...orpc.meetings.transcript.get.queryOptions({ input: { meetingId } }), ...READ_ONCE });
   const [scope, setScope] = useState<HighlightScope>('all');
@@ -230,14 +344,18 @@ export function MeetingHighlights({
       highlightId: string;
       targetMeetingId: string;
       seq: number;
+      origin: OrgFence;
     }) => orpc.meetings.highlight.remove.call({ meetingId: targetMeetingId, highlightId }),
     onSettled: (_data, _err, vars) => {
-      if (meetingIdRef.current === vars.targetMeetingId && vars.seq === removeSeqRef.current) {
+      if (isSameOrgFence(vars.origin) && meetingIdRef.current === vars.targetMeetingId && vars.seq === removeSeqRef.current) {
         removeInFlightRef.current = false;
       }
     },
     onSuccess: (_res, vars) => {
-      void refreshMeetingHighlights(vars.targetMeetingId);
+      if (!isSameOrgFence(vars.origin)) {
+        return;
+      }
+      void refreshMeetingHighlights(vars.targetMeetingId, vars.origin);
       if (!mountedRef.current || meetingIdRef.current !== vars.targetMeetingId || vars.seq !== removeSeqRef.current) {
         return;
       }
@@ -245,7 +363,12 @@ export function MeetingHighlights({
       setSaveFeedback((prev) => (prev?.highlightId === vars.highlightId ? null : prev));
     },
     onError: (err, vars) => {
-      if (!mountedRef.current || meetingIdRef.current !== vars.targetMeetingId || vars.seq !== removeSeqRef.current) {
+      if (
+        !mountedRef.current ||
+        !isSameOrgFence(vars.origin) ||
+        meetingIdRef.current !== vars.targetMeetingId ||
+        vars.seq !== removeSeqRef.current
+      ) {
         return;
       }
       setError(err);
@@ -257,23 +380,33 @@ export function MeetingHighlights({
       highlight,
       formattedLines,
       targetMeetingId,
+      origin,
     }: {
       highlight: Highlight;
       formattedLines: string[];
       targetMeetingId: string;
       seq: number;
+      origin: OrgFence;
     }): Promise<SaveNotesOutcome> => {
       if (formattedLines.length === 0) {
         return { kind: 'empty', highlightId: highlight.id };
       }
+      if (!isSameOrgFence(origin)) {
+        return { kind: 'aborted', highlightId: highlight.id };
+      }
       const notes = await orpc.meetings.results.notesGet.call({ meetingId: targetMeetingId });
+      if (!isSameOrgFence(origin)) {
+        return { kind: 'aborted', highlightId: highlight.id };
+      }
       const appended = appendHighlightLinesToNotes(notes.body, formattedLines, NOTES_BODY_MAX);
       if (!appended.ok) {
         return { kind: appended.reason === 'too_long' ? 'tooLong' : 'empty', highlightId: highlight.id };
       }
       const notesQueryKey = orpc.meetings.results.notesGet.queryOptions({ input: { meetingId: targetMeetingId } }).queryKey;
       if (appended.addedCount === 0) {
-        queryClient.setQueryData(notesQueryKey, notes);
+        if (isSameOrgFence(origin)) {
+          queryClient.setQueryData(notesQueryKey, notes);
+        }
         return { kind: 'alreadySaved', highlightId: highlight.id };
       }
       // Pass the fresh updatedAt stamp as basedOn so concurrent edits are refused with NOTES_STALE instead of overwritten (#5786, #9701).
@@ -283,17 +416,24 @@ export function MeetingHighlights({
         basedOn: notes.updatedAt,
       });
       const savedBody = done.saved ? appended.body : '';
-      queryClient.setQueryData(notesQueryKey, { meetingId: targetMeetingId, body: savedBody, updatedAt: done.updatedAt });
-      refreshMeetingNotes(targetMeetingId);
+      if (isSameOrgFence(origin)) {
+        queryClient.setQueryData(notesQueryKey, { meetingId: targetMeetingId, body: savedBody, updatedAt: done.updatedAt });
+        refreshMeetingNotes(targetMeetingId, origin);
+      }
       return { kind: 'saved', highlightId: highlight.id, body: savedBody, updatedAt: done.updatedAt };
     },
     onSettled: (_data, _err, vars) => {
-      if (meetingIdRef.current === vars.targetMeetingId && vars.seq === saveSeqRef.current) {
+      if (isSameOrgFence(vars.origin) && meetingIdRef.current === vars.targetMeetingId && vars.seq === saveSeqRef.current) {
         saveInFlightRef.current = false;
       }
     },
     onSuccess: (outcome, vars) => {
-      if (!mountedRef.current || meetingIdRef.current !== vars.targetMeetingId || vars.seq !== saveSeqRef.current) {
+      if (
+        !mountedRef.current ||
+        !isSameOrgFence(vars.origin) ||
+        meetingIdRef.current !== vars.targetMeetingId ||
+        vars.seq !== saveSeqRef.current
+      ) {
         return;
       }
       if (outcome.kind === 'saved') {
@@ -307,16 +447,21 @@ export function MeetingHighlights({
     },
     onError: (err, vars) => {
       const stale = isNotesStaleError(err);
-      if (stale) {
-        refreshMeetingNotesOnly(vars.targetMeetingId);
+      if (stale && isSameOrgFence(vars.origin)) {
+        refreshMeetingNotesOnly(vars.targetMeetingId, vars.origin);
       }
-      if (!mountedRef.current || meetingIdRef.current !== vars.targetMeetingId || vars.seq !== saveSeqRef.current) {
+      if (
+        !mountedRef.current ||
+        !isSameOrgFence(vars.origin) ||
+        meetingIdRef.current !== vars.targetMeetingId ||
+        vars.seq !== saveSeqRef.current
+      ) {
         return;
       }
       if (stale) {
         setSaveFeedback({ highlightId: vars.highlight.id, kind: 'stale' });
       } else {
-        setSaveFeedback({ highlightId: vars.highlight.id, kind: 'error', message: errorMessage(err) });
+        setSaveFeedback({ highlightId: vars.highlight.id, kind: 'error', message: safeErrorMessage(err) });
       }
     },
   });
@@ -343,12 +488,17 @@ export function MeetingHighlights({
   const savePending = saveToNotes.isPending && saveToNotes.variables?.targetMeetingId === meetingId;
   const removePending = remove.isPending && remove.variables?.targetMeetingId === meetingId;
 
-  const highlights = useMemo(() => (list.error || !list.data ? [] : list.data.highlights), [list.error, list.data]);
+  const highlights = useMemo(() => {
+    if (list.error || !list.data) return [];
+    if (typeof list.data.meetingId === 'string' && list.data.meetingId !== meetingId) return [];
+    return Array.isArray(list.data.highlights) ? list.data.highlights : [];
+  }, [list.error, list.data, meetingId]);
   // A failed transcript read shows the marks by their time alone, never lines of an earlier read.
-  const segments = useMemo(
-    () => (transcript.error ? [] : (transcript.data?.segments ?? [])),
-    [transcript.error, transcript.data?.segments],
-  );
+  const segments = useMemo(() => {
+    if (transcript.error || !transcript.data) return [];
+    if (typeof transcript.data.meetingId === 'string' && transcript.data.meetingId !== meetingId) return [];
+    return Array.isArray(transcript.data.segments) ? transcript.data.segments : [];
+  }, [transcript.error, transcript.data, meetingId]);
   const scopeCounts = useMemo(() => countHighlightsByScope(highlights), [highlights]);
   const visibleHighlights = useMemo(() => filterHighlightsByScope(highlights, scope), [highlights, scope]);
   const bulkCopyText = useMemo(
@@ -437,8 +587,15 @@ export function MeetingHighlights({
                 isRecorder && lines.length > 0
                   ? lines.map((line) => formatHighlightNoteLine(line)).filter((line) => line !== '')
                   : [];
-              const time = h.endSeconds > h.startSeconds ? `${clock(h.startSeconds)} - ${clock(h.endSeconds)}` : clock(h.startSeconds);
-              const who = h.mine ? t('you') : (h.markedBy ?? t('aMember'));
+              const validStart = safeHighlightSecond(h.startSeconds);
+              const validEnd = safeHighlightSecond(h.endSeconds);
+              const safeStart = validStart ?? 0;
+              const time =
+                validStart !== null && validEnd !== null && validEnd > validStart
+                  ? `${clock(safeStart)} - ${clock(validEnd)}`
+                  : clock(safeStart);
+              const cleanedMarkedBy = cleanSingleLineText(h.markedBy);
+              const who = h.mine ? t('you') : cleanedMarkedBy !== '' ? cleanedMarkedBy : t('aMember');
               const itemFeedback = saveFeedback?.highlightId === h.id ? saveFeedback : null;
               const statusText =
                 itemFeedback?.kind === 'saved'
@@ -459,9 +616,12 @@ export function MeetingHighlights({
                   <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                     <button
                       type="button"
-                      className="font-mono underline max-md:inline-flex max-md:min-h-11 max-md:items-center max-md:px-1"
+                      className="font-mono underline max-md:inline-flex max-md:min-h-11 max-md:min-w-11 max-md:items-center max-md:px-1"
                       aria-label={t('jump', { time })}
-                      onClick={() => onJump(h.startSeconds)}
+                      disabled={validStart === null}
+                      onClick={() => {
+                        if (validStart !== null) onJump(validStart);
+                      }}
                     >
                       {time}
                     </button>
@@ -471,12 +631,16 @@ export function MeetingHighlights({
                     <p className="text-xs text-muted-foreground">{t('noLines')}</p>
                   ) : (
                     <div className="space-y-0.5">
-                      {shown.map((l) => (
-                        <p key={`${l.id}`} className="whitespace-pre-wrap">
-                          <span className="font-medium">{l.speakerLabel}: </span>
-                          {l.text}
-                        </p>
-                      ))}
+                      {shown.map((l) => {
+                        const speaker = cleanSingleLineText(l.speakerLabel);
+                        const lineText = cleanHighlightDisplayText(l.text);
+                        return (
+                          <p key={`${l.id}`} className="whitespace-pre-wrap">
+                            {speaker !== '' && <span className="font-medium">{speaker}: </span>}
+                            {lineText}
+                          </p>
+                        );
+                      })}
                       {lines.length > shown.length && (
                         <p className="text-xs text-muted-foreground">{t('moreLines', { count: lines.length - shown.length })}</p>
                       )}
@@ -495,7 +659,7 @@ export function MeetingHighlights({
                         loading={savePending && saveToNotes.variables?.highlight.id === h.id}
                         disabled={savePending}
                         onClick={() => {
-                          if (saveInFlightRef.current || savePending) return;
+                          if (saveInFlightRef.current || savePending || !isSameOrgFence(mountOrigin)) return;
                           saveInFlightRef.current = true;
                           const seq = ++saveSeqRef.current;
                           setError(null);
@@ -505,6 +669,7 @@ export function MeetingHighlights({
                             formattedLines: formattedNoteLines,
                             targetMeetingId: meetingId,
                             seq,
+                            origin: mountOrigin,
                           });
                         }}
                       >
@@ -521,11 +686,11 @@ export function MeetingHighlights({
                         loading={removePending && remove.variables?.highlightId === h.id}
                         disabled={removePending}
                         onClick={() => {
-                          if (removeInFlightRef.current || removePending) return;
+                          if (removeInFlightRef.current || removePending || !isSameOrgFence(mountOrigin)) return;
                           removeInFlightRef.current = true;
                           const seq = ++removeSeqRef.current;
                           setError(null);
-                          remove.mutate({ highlightId: h.id, targetMeetingId: meetingId, seq });
+                          remove.mutate({ highlightId: h.id, targetMeetingId: meetingId, seq, origin: mountOrigin });
                         }}
                       >
                         {t('remove')}
