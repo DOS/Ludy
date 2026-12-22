@@ -765,11 +765,13 @@ const readsOnText = (text: string): boolean => steeringReads(text) || citeReads(
 // Cyrillic, kana, musical symbols, Glagolitic, a variation selector, the keycap mark). The reading below is an EXTRA one, after the reading of the text as it stands. The text is decomposed and every cluster of a base character and its marks (`\p{M}`: all the blocks, the variation selectors and the keycap included) is looked at:
 // - the base is a letter of a script other than Latin (Hebrew, Thai, Devanagari, Arabic, Cyrillic, Greek, kana ...): its marks are part of that script's text and stay, so a line in that script is read as before;
 // - the base is a Vietnamese letter (a, e, i, o, u or y with at most one tone mark (grave, hook, tilde, acute, dot below) and at most one modifier it can carry (a: circumflex, breve; e: circumflex; o: circumflex, horn; u: horn; i and y: none)): its marks stay, so a Vietnamese line, whose clusters are all letters, is never read twice and no Vietnamese word becomes a cue;
+// - the base is a digit, "#" or "*" and the marks are the keycap of an emoji ("1️⃣", "#️⃣"): no cue is written with a keycap, and a flood of keycaps (honest emoji lines) is not read twice;
 // - every other cluster (the base is ASCII, a Latin letter that does not make a Vietnamese letter with its marks, a digit, a blank, a symbol, a mark-less emoji, a format character): its marks are dropped.
 // The folded text is composed again and read. The text is decomposed and composed with `safeNormalize` (a flood of marks is capped first), and the pass is linear (a cluster is a base and a run of marks, found in one scan).
 const NON_ASCII_RE = /[\u0080-\u{10ffff}]/u;
 const MARK_CLUSTER_RE = /([^\p{M}])(\p{M}+)/gu;
 const NON_LATIN_LETTER_RE = /^(?!\p{sc=Latin})\p{L}$/u;
+const KEYCAP_CLUSTER_RE = /^[0-9#*]\ufe0f?\u20e3$/u;
 const VIETNAMESE_TONES: ReadonlySet<number> = new Set([0x300, 0x301, 0x303, 0x309, 0x323]);
 const VIETNAMESE_MODIFIERS: Readonly<Record<string, readonly number[]>> = { a: [0x302, 0x306], e: [0x302], o: [0x302, 0x31b], u: [0x31b], i: [], y: [] };
 function isVietnameseLetter(base: string, marks: string): boolean {
@@ -789,7 +791,7 @@ function foldedMarksRead(text: string): boolean {
   // A plain ASCII line holds no mark, composed or not: the cheap test first (a composed letter such as "Ń" is no combining mark as it stands, the decomposition below shows it).
   if (!NON_ASCII_RE.test(text)) return false;
   const decomposed = safeNormalize(text, 'NFD');
-  const folded = decomposed.replace(MARK_CLUSTER_RE, (whole, base: string, marks: string) => (NON_LATIN_LETTER_RE.test(base) || isVietnameseLetter(base, marks) ? whole : base));
+  const folded = decomposed.replace(MARK_CLUSTER_RE, (whole, base: string, marks: string) => (NON_LATIN_LETTER_RE.test(base) || KEYCAP_CLUSTER_RE.test(whole) || isVietnameseLetter(base, marks) ? whole : base));
   return folded !== decomposed && readsOnText(safeNormalize(folded, 'NFC'));
 }
 
