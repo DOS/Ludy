@@ -313,6 +313,31 @@ describe('Project Import Cleanup & Smart Mapping Assistant (@Vy, #11628)', () =>
     expect(viMap['Nhãn']).toBe('labels');
     expect(viMap['Người phụ trách']).toBe('assignee');
     expect(viMap['Danh sách kiểm tra']).toBe('checklist');
+
+    // Ambiguous assignment/completion dates before Hạn hoàn thành must not hijack due_date,
+    // client-redacted markers still increment piiRedactedCount, and zero-width header keys survive.
+    const ambiguous = buildDeterministicProjectImportAssist(
+      makeInput({
+        locale: 'vi',
+        headers: ['Tên việc', 'Ngày giao', 'Ngày hoàn thành', 'Hạn hoàn thành', 'Status\u200B'],
+        sampleRows: [
+          ['Thiết kế UI', '2026-11-01', '2026-11-05', '2026-12-20', '[REDACTED_EMAIL]'],
+          ['Kiểm thử', '2026-11-02', '2026-11-06', '2026-12-22', '[REDACTED_PHONE]'],
+        ],
+        distinctStatuses: ['Đang làm\u200B'],
+        duplicateCount: 0,
+        overdueCount: 0,
+      }),
+    );
+    const ambMap = Object.fromEntries(ambiguous.columnMappings.map((c) => [c.header, c.field]));
+    expect(ambMap['Ngày giao']).toBe('ignore');
+    expect(ambMap['Ngày hoàn thành']).toBe('ignore');
+    expect(ambMap['Hạn hoàn thành']).toBe('due_date');
+    expect(ambMap['Status\u200B']).toBe('status');
+    expect(ambiguous.statusMappings[0]?.rawStatus).toBe('Đang làm\u200B');
+    expect(ambiguous.statusMappings[0]?.targetStatus).toBe('in_progress');
+    expect(ambiguous.piiRedactedCount).toBe(2);
+    expect(ambiguous.cleanupNotes.some((n) => n.kind === 'pii_redacted')).toBe(true);
   });
 
   it('escapes prompt fences and names strictly closed enums in instructions', () => {

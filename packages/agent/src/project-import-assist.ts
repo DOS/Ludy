@@ -243,7 +243,7 @@ const STATUS_VALUE_HINTS_RE =
   /^(?:todo|to do|backlog|open|new|in progress|in_progress|doing|wip|in review|in_review|review|qa|testing|done|completed|closed|can lam|chua lam|dang lam|dang thuc hien|cho duyet|doi khach duyet|xong|hoan thanh)$/i;
 
 function normalizeFold(raw: string): string {
-  return raw
+  return stripInvisibleFormat(stripStealthControls(raw))
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[đĐ]/g, 'd')
@@ -252,6 +252,8 @@ function normalizeFold(raw: string): string {
     .replace(/\s+/g, ' ')
     .trim();
 }
+
+const PRE_REDACTED_PII_RE = /\[REDACTED_(?:EMAIL|PHONE)\]/g;
 
 function scrubCellForPrompt(raw: string, maxLen: number): { text: string; redacted: number } {
   const base = stripInvisibleFormat(stripStealthControls(raw)).replace(
@@ -262,7 +264,7 @@ function scrubCellForPrompt(raw: string, maxLen: number): { text: string; redact
   if (!trimmed) return { text: '', redacted: 0 };
 
   let text = trimmed;
-  let redacted = 0;
+  let redacted = (text.match(PRE_REDACTED_PII_RE) ?? []).length;
 
   text = text.replace(EMAIL_GLOBAL_RE, () => {
     redacted += 1;
@@ -323,13 +325,14 @@ export function sanitizeProjectImportAssistInput(
 
   const boundedHeaders = input.headers.slice(0, PROJECT_IMPORT_ASSIST_MAX_HEADERS);
   for (let i = 0; i < boundedHeaders.length; i += 1) {
-    const cleanedKey = stripInvisibleFormat(stripStealthControls(String(boundedHeaders[i] ?? ''))).trim().slice(
+    const rawKey = String(boundedHeaders[i] ?? '').trim().slice(
       0,
       PROJECT_IMPORT_ASSIST_MAX_HEADER_CHARS,
     );
-    if (!cleanedKey || seenHeaders.has(cleanedKey)) continue;
-    seenHeaders.add(cleanedKey);
-    headers.push(cleanedKey);
+    const cleanedKey = stripInvisibleFormat(stripStealthControls(rawKey)).trim();
+    if (!cleanedKey || seenHeaders.has(rawKey)) continue;
+    seenHeaders.add(rawKey);
+    headers.push(rawKey);
     keptIndices.push(i);
     const scrubbed = scrubCellForPrompt(cleanedKey, PROJECT_IMPORT_ASSIST_MAX_HEADER_CHARS);
     piiRedactedCount += scrubbed.redacted;
@@ -352,13 +355,14 @@ export function sanitizeProjectImportAssistInput(
   const promptStatuses: string[] = [];
   const seenStatuses = new Set<string>();
   for (const rawStatus of input.distinctStatuses.slice(0, PROJECT_IMPORT_ASSIST_MAX_STATUSES)) {
-    const cleanedKey = stripInvisibleFormat(stripStealthControls(String(rawStatus ?? ''))).trim().slice(
+    const rawKey = String(rawStatus ?? '').trim().slice(
       0,
       PROJECT_IMPORT_ASSIST_MAX_STATUS_CHARS,
     );
-    if (!cleanedKey || seenStatuses.has(cleanedKey)) continue;
-    seenStatuses.add(cleanedKey);
-    distinctStatuses.push(cleanedKey);
+    const cleanedKey = stripInvisibleFormat(stripStealthControls(rawKey)).trim();
+    if (!cleanedKey || seenStatuses.has(rawKey)) continue;
+    seenStatuses.add(rawKey);
+    distinctStatuses.push(rawKey);
     const scrubbed = scrubCellForPrompt(cleanedKey, PROJECT_IMPORT_ASSIST_MAX_STATUS_CHARS);
     piiRedactedCount += scrubbed.redacted;
     promptStatuses.push(scrubbed.text || `status_${distinctStatuses.length}`);
@@ -392,7 +396,7 @@ function containsWholePhrase(foldedText: string, phrase: string): boolean {
 }
 
 const NON_DEADLINE_DATE_HEADER_RE =
-  /\b(?:created|completed|modified|updated|start|started|begin|opened|closed|ngay tao|ngay cap nhat|ngay bat dau|ngay khoi tao|ngay sua)\b/;
+  /\b(?:created|completed|modified|updated|start|started|begin|opened|closed|ngay tao|ngay cap nhat|ngay bat dau|ngay khoi tao|ngay sua|ngay giao|ngay hoan thanh)\b/;
 
 const ASSIGNEE_EMAIL_EXACT_SET: ReadonlySet<string> = new Set([
   'assignee email',
@@ -512,11 +516,9 @@ const COLUMN_ALIAS_RULES: readonly AliasRule<Exclude<ProjectImportFieldAgent, 'i
       'han giao',
       'ngay het han',
       'ngay den han',
-      'ngay giao',
-      'ngay hoan thanh',
       'ngay deadline',
     ],
-    contains: ['due date', 'deadline', 'han chot', 'han hoan thanh', 'ngay het han', 'ngay den han', 'ngay giao'],
+    contains: ['due date', 'deadline', 'han chot', 'han hoan thanh', 'ngay het han', 'ngay den han'],
   },
   {
     value: 'assignee',
