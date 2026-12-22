@@ -1004,7 +1004,7 @@ export function OrgLayout() {
             className={cn(
               'mx-auto w-full min-w-0 flex-1 outline-none print:max-w-none print:p-0',
               fullBleed ? 'max-w-none px-0 py-0' : 'max-w-6xl px-4 py-6 md:px-8 md:py-8',
-              !fullBleed && !isVyDockHiddenPath(pathname) && 'md:pb-20',
+              showVyDock && !fullBleed && 'md:pb-20',
             )}
           >
             <OrgLeftNotice />
