@@ -197,6 +197,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
     projectId,
     projectName,
     canManageFallback,
+    canWriteFallback,
     locale,
     todayIso,
     isOfflineOrReadOnly,
@@ -339,8 +340,10 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
     onKernelErrorRef.current?.(err);
   }, []);
 
-  // Respect live server permissions once loaded; use fallback only before first load completes.
-  const canManage = snapshot ? snapshot.canManage : canManageFallback;
+  // Respect live server permissions once loaded; require both canManage and canWrite (archived projects have canWrite=false).
+  const canManage = snapshot
+    ? snapshot.canManage && snapshot.canWrite
+    : canManageFallback && canWriteFallback;
   const financeEnabled = snapshot?.financeEnabled ?? false;
   const canDirectStockWrite = snapshot?.canDirectStockWrite ?? false;
   const projectCurrency: CachedFieldOpsCurrency = snapshot?.projectCurrency ?? 'VND';
@@ -1292,8 +1295,10 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
     }
     const targetProjectId = projectId;
     const slotKey = `mat:return:${mat.id}`;
+    // Always pass an explicit boolean for finance_stock so the server's default (`syncFinanceStock !== false`)
+    // never silently reverses a posted Finance stock move when the user did not opt in.
     const effectiveSync =
-      mat.sourceKind === 'finance_stock' && canDirectStockWrite ? matSyncStock : undefined;
+      mat.sourceKind === 'finance_stock' ? canDirectStockWrite && matSyncStock : undefined;
     const fingerprint = JSON.stringify({
       projectId: targetProjectId,
       issueId: mat.id,
@@ -1968,7 +1973,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
               financeEnabled &&
               adv.financeAdvanceId !== null &&
               adv.unbridgedReceiptCount > 0;
-            const canAct = canManage && (isOpenOrPartial || canBridgeSettled);
+            const canAct = canManage && adv.canManage && (isOpenOrPartial || canBridgeSettled);
             const financeAdvanceReadyForSettlement =
               adv.financeAdvanceId !== null &&
               (!adv.financeAdvanceStatus ||
@@ -2815,7 +2820,9 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
             const isExpanded = expandedMatId === mat.id;
             const returnBusy = busyKeys.has(`mat:return:${mat.id}`);
             const canReturn =
-              canManage && (mat.status === 'issued' || mat.status === 'partially_returned');
+              canManage &&
+              mat.canManage &&
+              (mat.status === 'issued' || mat.status === 'partially_returned');
             const canVoid = mat.status === 'issued';
 
             return (

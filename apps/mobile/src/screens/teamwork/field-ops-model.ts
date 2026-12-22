@@ -1160,7 +1160,8 @@ export async function loadProjectFieldOpsFromServer(input: {
   const projectCurrency: CachedFieldOpsCurrency =
     caData?.projectCurrency ?? matData?.projectCurrency ?? 'VND';
   const canManage = Boolean(caData?.canManageProject || matData?.canManageProject);
-  const canWrite = Boolean(caData?.canWrite || matData?.canWrite || canManage);
+  // Never OR with canManage: archived projects keep canManageProject=true while canWrite=false.
+  const canWrite = Boolean(caData?.canWrite || matData?.canWrite);
   const canDirectStockWrite = Boolean(matData?.canDirectStockWrite);
   const financeEnabled = Boolean(liveFinanceEnabled ?? woData?.financeEnabled ?? false);
 
@@ -1252,8 +1253,22 @@ export function mergePartialFieldOpsSnapshot(
   sectionErrors: FieldOpsSectionErrors,
 ): CachedProjectFieldOpsSnapshot {
   if (!previous || previous.projectId !== incoming.projectId) return incoming;
+  const bothCurrencySourcesFailed = sectionErrors.cashAdvances && sectionErrors.materials;
+  const bothFinanceFlagSourcesFailed = sectionErrors.workOrders && sectionErrors.cashAdvances;
   return {
     ...incoming,
+    projectCurrency: bothCurrencySourcesFailed
+      ? previous.projectCurrency
+      : incoming.projectCurrency,
+    bookCurrency: incoming.bookCurrency ?? previous.bookCurrency,
+    canManage: bothCurrencySourcesFailed ? previous.canManage : incoming.canManage,
+    canWrite: bothCurrencySourcesFailed ? previous.canWrite : incoming.canWrite,
+    canDirectStockWrite: sectionErrors.materials
+      ? previous.canDirectStockWrite
+      : incoming.canDirectStockWrite,
+    financeEnabled: bothFinanceFlagSourcesFailed
+      ? previous.financeEnabled
+      : incoming.financeEnabled,
     workOrders: sectionErrors.workOrders ? previous.workOrders : incoming.workOrders,
     workOrdersTotal: sectionErrors.workOrders ? previous.workOrdersTotal : incoming.workOrdersTotal,
     workOrdersSummary: sectionErrors.workOrders

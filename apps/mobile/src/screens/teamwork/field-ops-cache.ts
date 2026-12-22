@@ -817,13 +817,14 @@ export function createTeamworkFieldOpsCache(store: KeyValue): TeamworkFieldOpsCa
     }
   }
 
-  async function removeChunks(gen: number, count: number): Promise<void> {
+  async function removeChunks(gen: number, count: number): Promise<boolean> {
     const bounded = Math.min(Math.max(0, count), MAX_CHUNKS);
     const removals: Promise<void>[] = [];
     for (let i = 0; i < bounded; i += 1) {
       removals.push(store.remove(chunkKey(gen, i)));
     }
-    await Promise.allSettled(removals);
+    const results = await Promise.allSettled(removals);
+    return results.every((r) => r.status === 'fulfilled');
   }
 
   async function clearUnlocked(): Promise<void> {
@@ -947,10 +948,22 @@ export function createTeamworkFieldOpsCache(store: KeyValue): TeamworkFieldOpsCa
     };
     await store.set(META_KEY, JSON.stringify(meta));
     await store.set(VERIFIED_ORG_KEY, JSON.stringify(verified));
-    await store.remove(STAGE_KEY);
 
     if (previous && previous.gen !== nextGen) {
-      await removeChunks(previous.gen, previous.chunks);
+      // Point STAGE_KEY to the retiring generation before deleting its chunks so a crash or failed
+      // removal leaves a pointer that clearUnlocked() and the next save still sweep completely.
+      const retiringStage: FieldOpsCacheStage = {
+        v: CACHE_VERSION,
+        gen: previous.gen,
+        chunks: previous.chunks,
+      };
+      await store.set(STAGE_KEY, JSON.stringify(retiringStage));
+      const allRemoved = await removeChunks(previous.gen, previous.chunks);
+      if (allRemoved) {
+        await store.remove(STAGE_KEY);
+      }
+    } else {
+      await store.remove(STAGE_KEY);
     }
     return fitted;
   }

@@ -889,6 +889,65 @@ describe('Encrypted Keychain-chunked Field Ops Cache & Session Wipe (#11749)', (
     });
     expect(merged.cashAdvances).toHaveLength(1);
     expect(merged.cashAdvancesSummary.totalAdvancedAmount).toBe('5000000.0000');
+
+    // When materials fails, previous canDirectStockWrite & bookCurrency are preserved;
+    // when both cashAdvances and materials fail, previous projectCurrency/canManage/canWrite are preserved.
+    const usdPrev: CachedProjectFieldOpsSnapshot = {
+      ...previous,
+      projectCurrency: 'USD',
+      bookCurrency: 'USD',
+      canManage: true,
+      canWrite: true,
+      canDirectStockWrite: true,
+    };
+    const bothFailedIncoming: CachedProjectFieldOpsSnapshot = {
+      ...previous,
+      projectCurrency: 'VND',
+      bookCurrency: null,
+      canManage: false,
+      canWrite: false,
+      canDirectStockWrite: false,
+      cashAdvances: [],
+      materials: [],
+    };
+    const mergedBoth = mergePartialFieldOpsSnapshot(usdPrev, bothFailedIncoming, {
+      workOrders: false,
+      cashAdvances: true,
+      materials: true,
+    });
+    expect(mergedBoth.projectCurrency).toBe('USD');
+    expect(mergedBoth.bookCurrency).toBe('USD');
+    expect(mergedBoth.canManage).toBe(true);
+    expect(mergedBoth.canWrite).toBe(true);
+    expect(mergedBoth.canDirectStockWrite).toBe(true);
+  });
+
+  it('sends explicit syncFinanceStock: false on void after a materials-only partial failure', async () => {
+    const client = makeFakeClient();
+    const crypto = counterCrypto();
+    const stepUp = makeStepUpGate('allow');
+    const canDirectStockWrite = false;
+    const matSyncStock = defaultMaterialSyncStockForReturnKind('void', 'finance_stock', canDirectStockWrite);
+    expect(matSyncStock).toBe(false);
+
+    const res = await returnProjectMaterialOnServer({
+      client,
+      stepUp,
+      crypto,
+      projectId: PROJECT_1_ID,
+      issueId: MAT_1_ID,
+      returnKind: 'void',
+      returnedOn: '2026-12-22',
+      syncFinanceStock: canDirectStockWrite && matSyncStock,
+      stepUpPrompt: 'Verify void',
+    });
+    expect(res.ok).toBe(true);
+    expect(client.projects.materials.returnMaterial).toHaveBeenCalledWith(
+      expect.objectContaining({
+        returnKind: 'void',
+        syncFinanceStock: false,
+      }),
+    );
   });
 
   it('purges cached project on forbidden/not-found, clears scope on auth/module-disabled, and swallows rejecting store errors', async () => {
