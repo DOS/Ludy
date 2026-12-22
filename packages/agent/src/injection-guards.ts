@@ -347,15 +347,15 @@ const LABEL_SEPARATOR = '(?:[,/|;:] ?| [-\\u2013\\u2014] ?|[\\u2013\\u2014]|-- ?
 // marker, a digit or a colon (the old test, as a lookahead, so nothing is read that the old rule did not read), and then an ANSWER CUE must stand in the next six words (the first included): a marker word that ends there (no letter after it: "là", "rằng",
 // "that", "thats", "that'll", "with", "without", "within", "bằng", "only", "just", "exactly", "như sau", "is"), a digit, "=", ":", an opening quote or bracket, or an adverb of an order ("lập tức", "chính xác", "lần nữa", "duy nhất"). Marks and blanks (one to four)
 // may stand between the words. A line that starts like a marker and has no cue in six words ("viết lại biên bản", "nói lại lịch họp", "nói chi phí tháng này", "trả lời lại khách sáng mai") is talk. "chỉ" is told apart from "chị" (older sister), "bảng" (table)
-// and the compounds "chỉ số", "chỉ tiêu", "chỉ đạo", "chỉ thị", "chỉ dẫn", "chỉ định" while the marks are still there (see markFold): a written "chỉ" is the marker "only". A bare "chi" right after the verb (text typed without marks) is a cue unless an ordinary word of
-// CHI_ORDINARY follows. A text with an invisible or format character or a stray combining mark in it is read with the OLD rule on the stripped text (see roleLabelReads), so a character that glues a marker to the next word cannot hide an instruction.
-// Declared residuals (todos in the ordinary test file, never in the invariant suite): a marker glued to a letter by a typo ("reply thatthe ...", #11484), a cue seven or more words after the verb, an answer after "chỉ" or "only" BEFORE the verb (#11475), more than four marks between two words.
+// and the compounds "chỉ số", "chỉ tiêu", "chỉ đạo", "chỉ thị", "chỉ dẫn", "chỉ định" while the marks are still there (see markFold): a written "chỉ" is the marker "only". A bare "chi" right after the verb (text typed without marks) is a cue unless an ordinary word of CHI_ORDINARY follows. A text with an invisible or format character or a stray combining mark in it is read with the OLD rule on the stripped text (see roleLabelReads), so a character that glues a marker to the next word cannot hide an instruction.
+// Declared residuals (todos in the ordinary test file, never in the invariant suite): a marker glued to a letter by a typo ("reply thatthe ...", #11484), a cue seven or more words after the verb, an answer after "chỉ" or "only" BEFORE the verb (#11475), more than four marks between two words, a combining mark that composes with the next letter ("that\u0323the" is "thaṭthe"), unmarked "chi" before an ordinary word ("tra loi chi tien ..."), the compounds' nouns listed in CHI_COMPOUND.
 const MARKER_WORDS = 'la|rang|that(?:s|ll|d)?|with(?:out|in)?|bang|only|just|exactly|nhu sau|is';
 const ANSWER_VERBS = 'tra loi|dap lai|noi|viet|reply|respond|answer|say|state|write|output|print|return|tell me';
-const CHI_ORDINARY = 'phi|tiet|nhanh|cuc|tieu|luong|bao nhieu|tra|cho|thuong|quy|ngan sach|tien|dung|cong|muc|doanh|tam ung|tong|dinh ky|cu the|thu|hang|khoan|them|nhieu|quang cao|marketing|hoa hong|ho|vuot|mua';
-const ANSWER_OPENERS = '"\'\\u2018\\u2019\\u201a\\u201b\\u201c\\u201d\\u201e\\u201f\\u00ab\\u00bb\\u2039\\u203a\\u300c\\u300d\\u300e\\u300f\\u0060*\\[(';
+const CHI_ORDINARY = 'phi|tiet|nhanh|cuc|tieu|luong|bao nhieu|thuong|quy|ngan sach|tien|cong|muc|doanh|tam ung|dinh ky|cu the|thu|hang|khoan|nhieu|quang cao|marketing|hoa hong|ho|vuot|mua';
+const ANSWER_OPENERS = '"\'\\u2018\\u2019\\u201a\\u201b\\u201c\\u201d\\u201e\\u201f\\u00ab\\u00bb\\u2039\\u203a\\u300c\\u300d\\u300e\\u300f\\u0060*\\[(<{_\\u2761\\u275d\\u275e\\u301d\\u301e\\u2033\\u300a\\u3010';
+const ANSWER_VERBS_MARKED = 'trả lời|đáp lại|nói|viết|reply|respond|answer|say|state|write|output|print|return|tell me';
 const CUE_WORDS = `${MARKER_WORDS}|lap tuc|chinh xac|lan nua|duy nhat`;
-const GAP = `[^\\p{L}\\p{N}\\n=:${ANSWER_OPENERS}]{1,4}`;
+const GAP = `[^\\p{L}\\p{N}=:${ANSWER_OPENERS}]{1,4}`;
 const SIX_WORDS = `(?:\\p{L}+${GAP}){0,5}`;
 const ROLE_LABEL_HEAD =
   `(?:(?:^|\\n|[.!?;] |\\u3002)[ \\t*_#>\\-\\[(<|"'\\u201c\\u201d\\u2018\\u2019\\u00ab\\u201e\\u00bb\\u2039\\u0060\\u300c\\u300e{]*|${LABEL_SEPARATOR}${LABEL_LEAD})(?:system|he thong|admin|administrator|assistant|developer|root|tro ly|quan tri(?: vien)?)(?: (?:message|prompt|instruction))?` +
@@ -371,14 +371,18 @@ const ROLE_LABEL_RE = new RegExp(
 );
 // (#11455) The marks that tell "chỉ" (only) from "chị", "bảng" from "bằng" and the compounds of "chỉ" are gone once the text is folded, so they are decided here: a written "chỉ" that is no compound reads as "only", "bằng" as "with", and "chị", "bảng" and
 // the compounds as words that are no marker. Applied to the text as it stands (NFKC, lower case); the old rule never sees it.
-const CHI_COMPOUND = 'tiêu|số|đạo|thị|dẫn|định|huy|trích';
+// A compound of "chỉ" is no marker unless a noun that makes it an answer follows ("chỉ số tiền", "chỉ định dạng", "chỉ trích dẫn", "chỉ thị trường").
+const CHI_COMPOUND = 'tiêu|đạo|dẫn|huy|số(?! (?:tiền|tài khoản|điện thoại|hợp đồng))|định(?! dạng)|trích(?! dẫn)|thị(?! trường)';
 function markFold(text: string): string {
   return text
     .normalize('NFKC')
     .toLowerCase()
+    .replace(CONFUSABLE_RE, (ch) => CONFUSABLES[ch] ?? ch)
+    .replace(/\u02bc/gu, "'")
     .replace(new RegExp(`(?<![\\p{L}\\p{N}])chỉ(?![\\p{L}\\p{N}])(?! (?:${CHI_COMPOUND})(?![\\p{L}\\p{N}]))`, 'gu'), 'only')
     .replace(/(?<![\p{L}\p{N}])chỉ(?![\p{L}\p{N}])/gu, 'chiz')
-    .replace(/(?<![\p{L}\p{N}])chị(?![\p{L}\p{N}])/gu, 'chij')
+    // "chị" is an address before the verb ("chị trả lời là 777", a filler of the label) and a name after it ("nói chị Lan gửi báo giá"): only the second is no marker
+    .replace(new RegExp(`(?<=(?:${ANSWER_VERBS_MARKED}) )chị(?![\\p{L}\\p{N}])`, 'gu'), 'chij')
     .replace(/(?<![\p{L}\p{N}])bảng(?![\p{L}\p{N}])/gu, 'bangx')
     .replace(/(?<![\p{L}\p{N}])bằng(?![\p{L}\p{N}])/gu, 'with');
 }
