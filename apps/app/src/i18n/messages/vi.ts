@@ -12455,7 +12455,7 @@ export const vi = {
     balance: 'Tồn',
     cardValue: 'Giá trị nhập',
     directions: { purchase: 'Mua vào', sale: 'Bán ra' },
-    sources: { document_line: 'Từ hóa đơn', manual: 'Nhập tay', reversal: 'Đảo', order_line: 'Từ đơn hàng sàn', count: 'Kiểm kê', crm_order_line: 'Giao hàng của đơn bán', sale_return: 'Hàng khách trả lại', transfer: 'Chuyển kho nội bộ' },
+    sources: { document_line: 'Từ hóa đơn', manual: 'Nhập tay', manual_return: 'Hoàn nhập kho', reversal: 'Đảo', order_line: 'Từ đơn hàng sàn', count: 'Kiểm kê', crm_order_line: 'Giao hàng của đơn bán', sale_return: 'Hàng khách trả lại', transfer: 'Chuyển kho nội bộ' },
     trades: { goods: 'Hàng hóa', services: 'Dịch vụ', catering: 'Sản xuất, vận tải, xây dựng có bao thầu', digital_content: 'Nội dung số', asset_rental_agents: 'Cho thuê tài sản, đại lý bảo hiểm, xổ số, bán hàng đa cấp', property_rental: 'Cho thuê bất động sản (trừ lưu trú)', other: 'Khác' },
     // The finance coworker on stock (#2514): the item it suggests for an unassigned line.
     suggest: {

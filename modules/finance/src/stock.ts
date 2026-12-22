@@ -56,6 +56,8 @@ export interface StockMoveWrite {
     | { type: 'crm_order_line'; orderId: string; lineNo: number }
     // A partial return of the goods of a sale (#3712): a stock-in of the same item that names the sale's stock-out it gives back; an undo is a reversal of it.
     | { type: 'sale_return'; returnOfMoveId: string }
+    // A partial or full return of a manual stock-out (#11659, e.g. project material return): a stock-in linked to the outbound manual move.
+    | { type: 'manual_return'; returnOfMoveId: string }
     // An inter-warehouse stock transfer (#7041): paired out (-qty) and in (+qty) moves written together on confirmation.
     | { type: 'transfer'; transferLineId: string; side: 'out' | 'in' };
 }
@@ -186,7 +188,8 @@ export async function writeStockMovesBatch(ctx: CommandContext, moves: readonly 
       crm_order_line_no: move.source.type === 'crm_order_line' ? move.source.lineNo : null,
       amount: move.source.type === 'count' ? move.source.amount : move.source.type === 'manual' && move.source.opening ? move.source.amount : null,
       reverses_move_id: move.source.type === 'reversal' ? move.source.reversesMoveId : null,
-      return_of_move_id: move.source.type === 'sale_return' ? move.source.returnOfMoveId : null,
+      return_of_move_id:
+        move.source.type === 'sale_return' || move.source.type === 'manual_return' ? move.source.returnOfMoveId : null,
       is_opening: move.source.type === 'manual' && move.source.opening === true,
       warehouse_id: move.warehouseId ?? null,
       lot_id: move.lotId ?? null,
@@ -431,22 +434,129 @@ export const stockMoveRecord = defineCommand({
   handler: async (ctx, input): Promise<{ id: string }> => {
     const item = await loadItem(ctx, input.itemId);
     if (!item.active) throw new DomainError('STOCK_ITEM_INACTIVE', 409, 'Mặt hàng này đã ngừng sử dụng');
-    const warehouseId = await resolveWarehouseId(ctx, item.legal_entity_id, input.warehouseId);
-    const lotId = await validateLotForItem(ctx, item, input.lotId);
-    const id = await writeStockMove(ctx, {
-      itemId: item.id,
-      date: input.date,
-      quantity: plainQuantity(input.quantity),
-      warehouseId,
-      lotId,
-      source: { type: 'manual' },
-    });
+    let warehouseId: string | null;
+    let lotId: string | null;
+    let source: StockMoveWrite['source'] = { type: 'manual' };
+
+    if (input.returnOfMoveId) {
+      if (!money(input.quantity).greaterThan(0)) {
+        throw new DomainError('STOCK_RETURN_POSITIVE_REQUIRED', 422, 'Số lượng hoàn nhập kho phải lớn hơn 0');
+      }
+      // Take the same advisory lock stockMoveReverse and stock_move_return_guard acquire so
+      // concurrent partial returns and reversals of the original stock-out serialize strictly (#11659).
+      await lockSaleReturns(ctx, input.returnOfMoveId);
+      const orig = await ctx.trx
+        .selectFrom('ludy_finance.stock_move')
+        .select(['id', 'item_id', 'legal_entity_id', 'quantity', 'source_type', 'is_opening', 'warehouse_id', 'lot_id', 'move_date'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.returnOfMoveId)
+        .executeTakeFirst();
+      if (!orig) {
+        throw new DomainError('STOCK_MOVE_NOT_FOUND', 404, 'Không tìm thấy phát sinh kho gốc');
+      }
+      if (
+        orig.item_id !== item.id ||
+        orig.legal_entity_id !== item.legal_entity_id ||
+        orig.source_type !== 'manual' ||
+        orig.is_opening ||
+        !money(orig.quantity).isNegative()
+      ) {
+        throw new DomainError(
+          'STOCK_RETURN_INVALID_ORIGINAL',
+          409,
+          'Chỉ ghi nhận hoàn nhập cho phát sinh xuất kho thủ công cùng mặt hàng và pháp nhân',
+        );
+      }
+      const origMoveDate = typeof orig.move_date === 'string' ? orig.move_date : new Date(orig.move_date).toISOString().slice(0, 10);
+      if (input.date < origMoveDate) {
+        throw new DomainError('STOCK_RETURN_BEFORE_ORIGINAL', 422, 'Ngày hoàn nhập kho không được trước ngày phát sinh xuất gốc');
+      }
+      if (input.warehouseId !== undefined && input.warehouseId !== null) {
+        const resolved = await resolveWarehouseId(ctx, item.legal_entity_id, input.warehouseId);
+        if (resolved !== orig.warehouse_id) {
+          throw new DomainError(
+            'STOCK_RETURN_WAREHOUSE_MISMATCH',
+            409,
+            'Kho hoàn nhập không khớp với kho của phát sinh xuất gốc',
+          );
+        }
+        warehouseId = resolved;
+      } else {
+        // Validate inherited warehouse through the same active/entity guard as explicit warehouseId.
+        warehouseId = await resolveWarehouseId(ctx, item.legal_entity_id, orig.warehouse_id);
+      }
+      const requestedLotId = input.lotId !== undefined && input.lotId !== null ? input.lotId : orig.lot_id;
+      if (orig.lot_id !== null && requestedLotId !== orig.lot_id) {
+        throw new DomainError('STOCK_RETURN_LOT_MISMATCH', 409, 'Lô hàng hoàn nhập không khớp với lô của phát sinh xuất gốc');
+      }
+      lotId = await validateLotForItem(ctx, item, requestedLotId);
+      const reversed = await ctx.trx
+        .selectFrom('ludy_finance.stock_move')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('reverses_move_id', '=', orig.id)
+        .executeTakeFirst();
+      if (reversed) {
+        throw new DomainError('STOCK_RETURN_REVERSED', 409, 'Lần xuất này đã được đảo nên không ghi nhận hàng trả lại nữa');
+      }
+      const returnedSoFar = (await liveReturnsOf(ctx, orig.id)).reduce((sum, r) => sum.plus(r.quantity), money('0'));
+      const left = money(orig.quantity).negated().minus(returnedSoFar);
+      if (money(input.quantity).greaterThan(left)) {
+        throw new DomainError(
+          'STOCK_RETURN_EXCEEDS',
+          409,
+          `Số lượng trả lại vượt quá số còn trả được (${plainQuantity(left.toFixed())})`,
+          { returnable: plainQuantity(left.toFixed()) },
+        );
+      }
+      source = { type: 'manual_return', returnOfMoveId: orig.id };
+    } else {
+      warehouseId = await resolveWarehouseId(ctx, item.legal_entity_id, input.warehouseId);
+      lotId = await validateLotForItem(ctx, item, input.lotId);
+    }
+
+    let id: string;
+    try {
+      id = await writeStockMove(ctx, {
+        itemId: item.id,
+        date: input.date,
+        quantity: plainQuantity(input.quantity),
+        warehouseId,
+        lotId,
+        source,
+      });
+    } catch (error) {
+      if (pgCode(error) === '23514' && /STOCK_RETURN_EXCEEDS/.test(pgMessage(error))) {
+        throw new DomainError('STOCK_RETURN_EXCEEDS', 409, 'Số lượng trả lại vượt quá số còn trả được');
+      }
+      if (pgCode(error) === '23514' && /STOCK_RETURN_REVERSED/.test(pgMessage(error))) {
+        throw new DomainError('STOCK_RETURN_REVERSED', 409, 'Lần xuất này đã được đảo nên không ghi nhận hàng trả lại nữa');
+      }
+      if (pgCode(error) === '23514' && /STOCK_RETURN_WAREHOUSE_MISMATCH/.test(pgMessage(error))) {
+        throw new DomainError('STOCK_RETURN_WAREHOUSE_MISMATCH', 409, 'Kho hoàn nhập không khớp với kho của phát sinh xuất gốc');
+      }
+      if (pgCode(error) === '23514' && /STOCK_RETURN_LOT_MISMATCH/.test(pgMessage(error))) {
+        throw new DomainError('STOCK_RETURN_LOT_MISMATCH', 409, 'Lô hàng hoàn nhập không khớp với lô của phát sinh xuất gốc');
+      }
+      if (pgCode(error) === '23514' && /STOCK_RETURN_BEFORE_ORIGINAL/.test(pgMessage(error))) {
+        throw new DomainError('STOCK_RETURN_BEFORE_ORIGINAL', 422, 'Ngày hoàn nhập kho không được trước ngày phát sinh xuất gốc');
+      }
+      if (pgCode(error) === '23514' && /STOCK_RETURN_INVALID_ORIGINAL/.test(pgMessage(error))) {
+        throw new DomainError(
+          'STOCK_RETURN_INVALID_ORIGINAL',
+          409,
+          'Chỉ ghi nhận hoàn nhập cho phát sinh xuất kho thủ công cùng mặt hàng và pháp nhân',
+        );
+      }
+      throw error;
+    }
     ctx.audit({
       moveId: id,
       itemId: item.id,
       legalEntityId: item.legal_entity_id,
       ...(warehouseId ? { warehouseId } : {}),
       ...(lotId ? { lotId } : {}),
+      ...(input.returnOfMoveId ? { returnOfMoveId: input.returnOfMoveId } : {}),
       quantity: plainQuantity(input.quantity),
     });
     return { id };
@@ -484,7 +594,8 @@ export const stockMoveReverse = defineCommand({
     if (move.source_type === 'order_line') throw new DomainError('STOCK_MOVE_ORDER_LINE', 409, 'Phát sinh này đến từ đơn hàng sàn nên không đảo riêng được; hãy bỏ gán dòng đơn hàng đó, hoặc, nếu hàng đã về, xác nhận "hàng đã về" ở việc cần làm để nhập lại kho');
     const done = await ctx.trx.selectFrom('ludy_finance.stock_move').select('id').where('org_id', '=', ctx.orgId).where('reverses_move_id', '=', move.id).executeTakeFirst();
     if (done) throw new DomainError('STOCK_MOVE_REVERSED', 409, 'Phát sinh kho này đã được đảo');
-    // The returns of a sale come back first (the database holds the same rule): reversing the sale under them would put the returned pieces back twice.
+    // The returns of a sale or a manual stock-out come back first (the database holds the same rule):
+    // reversing the original stock-out under them would put the returned pieces back twice.
     if ((await liveReturnsOf(ctx, move.id)).length > 0) throw new DomainError('STOCK_MOVE_HAS_RETURN', 409, 'Lần xuất này đã có hàng trả lại; hãy đảo các lần trả lại trước');
     // Two reversals at once: the second meets the unique index (a move is reversed once), and the move rows cannot be locked here (the tenant role only reads and inserts).
     try {
@@ -500,6 +611,9 @@ export const stockMoveReverse = defineCommand({
       return { id };
     } catch (error) {
       if (pgCode(error) === '23505') throw new DomainError('STOCK_MOVE_REVERSED', 409, 'Phát sinh kho này đã được đảo');
+      if (pgCode(error) === '23514' && /STOCK_MOVE_HAS_RETURN/.test(pgMessage(error))) {
+        throw new DomainError('STOCK_MOVE_HAS_RETURN', 409, 'Lần xuất này đã có hàng trả lại; hãy đảo các lần trả lại trước');
+      }
       throw error;
     }
   },
@@ -571,14 +685,14 @@ export const stockItemList = defineQuery({
   },
 });
 
-// The returns of a sale move that are still live (not undone by a reversal): their ids, quantities, and warehouses, oldest first.
+// The returns of a sale or manual stock-out move that are still live (not undone by a reversal): their ids, quantities, and warehouses, oldest first.
 export async function liveReturnsOf(ctx: Ctx, moveId: string): Promise<Array<{ id: string; itemId: string; quantity: string; date: string; warehouseId: string | null; lotId: string | null }>> {
   const rows = await ctx.trx
     .selectFrom('ludy_finance.stock_move as q')
     .select(['q.id', 'q.item_id', 'q.quantity', 'q.move_date', 'q.warehouse_id', 'q.lot_id'])
     .where('q.org_id', '=', ctx.orgId)
     .where('q.return_of_move_id', '=', moveId)
-    .where('q.source_type', '=', 'sale_return')
+    .where('q.source_type', 'in', ['sale_return', 'manual_return'])
     .where((eb) => eb.not(eb.exists(eb.selectFrom('ludy_finance.stock_move as r').select('r.id').whereRef('r.org_id', '=', 'q.org_id').whereRef('r.reverses_move_id', '=', 'q.id'))))
     .orderBy('q.id')
     .execute();
@@ -683,9 +797,9 @@ export const stockMoveList = defineQuery({
       .selectFrom('ludy_finance.stock_move as m')
       .select(['m.id', 'm.item_id', 'm.legal_entity_id', 'm.warehouse_id', 'm.lot_id', 'm.move_date', 'm.quantity', 'm.source_type', 'm.document_id', 'm.line_no', 'm.reverses_move_id', 'm.return_of_move_id', 'm.is_opening'])
       .select((eb) => eb.exists(eb.selectFrom('ludy_finance.stock_move as r').select('r.id').whereRef('r.org_id', '=', 'm.org_id').whereRef('r.reverses_move_id', '=', 'm.id')).as('reversed'))
-      // What the live returns (not undone) of this move already took back; only a sale move has any.
+      // What the live returns (not undone) of this move already took back (sale_return or manual_return).
       .select(
-        sql<string>`(SELECT COALESCE(SUM(q.quantity), 0) FROM ludy_finance.stock_move q WHERE q.org_id = m.org_id AND q.return_of_move_id = m.id AND q.source_type = 'sale_return'
+        sql<string>`(SELECT COALESCE(SUM(q.quantity), 0) FROM ludy_finance.stock_move q WHERE q.org_id = m.org_id AND q.return_of_move_id = m.id AND q.source_type IN ('sale_return', 'manual_return')
           AND NOT EXISTS (SELECT 1 FROM ludy_finance.stock_move r WHERE r.org_id = q.org_id AND r.reverses_move_id = q.id))`.as('returned'),
       )
       .where('m.org_id', '=', ctx.orgId)

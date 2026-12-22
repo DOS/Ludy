@@ -34,7 +34,7 @@ export interface StockCostMoveRow {
   warehouse_id: string | null;
   move_date: string;
   quantity: string;
-  source_type: 'document_line' | 'manual' | 'reversal' | 'order_line' | 'count' | 'crm_order_line' | 'sale_return' | 'transfer';
+  source_type: 'document_line' | 'manual' | 'manual_return' | 'reversal' | 'order_line' | 'count' | 'crm_order_line' | 'sale_return' | 'transfer';
   document_id: string | null;
   line_no: number | null;
   reverses_move_id: string | null;

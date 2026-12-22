@@ -767,12 +767,18 @@ export const projectMaterialFinanceCatalog = defineQuery({
           limit: 500,
         });
         if (movesRes.status === 'ok' && movesRes.value.length > 0) {
+          const returnedOutIds = new Set(
+            movesRes.value
+              .filter((m) => m.source === 'manual_return' && !m.reversed && m.returnOfMoveId !== null)
+              .map((m) => m.returnOfMoveId as string),
+          );
           const candidates = movesRes.value.filter(
             (m) =>
               money(m.quantity).isNegative() &&
               !m.reversed &&
               !m.isOpening &&
-              m.source === 'manual',
+              m.source === 'manual' &&
+              !returnedOutIds.has(m.id),
           );
           if (candidates.length > 0) {
             const candidateIds = candidates.map((m) => m.id);
@@ -1136,6 +1142,13 @@ export const projectMaterialLinkFinanceMove = defineCommand({
         'PROJECT_MATERIAL_FINANCE_MOVE_INVALID_SOURCE',
         422,
         'Chỉ có thể liên kết phiếu xuất kho thủ công (không liên kết tồn đầu kỳ, hóa đơn bán hàng, chuyển kho hay bút toán đảo)',
+      );
+    }
+    if (moves.some((m) => m.source === 'manual_return' && !m.reversed && m.returnOfMoveId === move.id)) {
+      throw new DomainError(
+        'PROJECT_MATERIAL_FINANCE_MOVE_HAS_RETURN',
+        409,
+        'Phát sinh xuất kho này đã có hoàn nhập một phần bên Tài chính nên không thể liên kết nguyên phiếu',
       );
     }
 
@@ -1562,6 +1575,7 @@ export const projectMaterialReturn = defineCommand({
           quantity: returnQtyPlain,
           ...(existing.finance_warehouse_id ? { warehouseId: existing.finance_warehouse_id } : {}),
           ...(lotId ? { lotId } : {}),
+          ...(existing.finance_stock_move_id ? { returnOfMoveId: existing.finance_stock_move_id } : {}),
         });
         financeReturnMoveId = inbound.id;
       }

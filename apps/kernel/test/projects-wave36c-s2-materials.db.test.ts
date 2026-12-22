@@ -1064,5 +1064,221 @@ suite('Wave 36C Slice 2: Project Materials & Warehouse Stock Consumption Bridge 
       queryFull(otherOrg.orgId, outsider.userId, 'projects.material.list', { projectId: projA.id }),
       'PROJECT_NOT_FOUND',
     );
+
+    // 14. Regression (#11659): partial material return writes source_type='manual_return' linked via
+    //     return_of_move_id so reversing the original stock-out is blocked for owner, private-project
+    //     non-member `member`, and even while `projects` is switched off (`apps_off`); direct Finance
+    //     return_of_move_id calls also enforce cumulative over-return and reversal blocking in SQL.
+    const isolatedItem = await execFull<{ id: string }>(org.orgId, owner.userId, 'finance.stock_item.save', {
+      itemId: null,
+      legalEntityId: null,
+      code: 'THEP-16',
+      name: 'Thép phi 16 (Regression #11659)',
+      unit: 'cây',
+      stockAccount: '156',
+      trade: 'goods',
+    });
+    // Issue 10 units on PRIVATE project projB (pmMember & plainMember are NOT members of projB).
+    const issued10 = await execFull<ProjectMaterialIssueMutateResult>(
+      org.orgId,
+      owner.userId,
+      'projects.material.issue',
+      {
+        projectId: projB.id,
+        sourceKind: 'finance_stock',
+        financeStockItemId: isolatedItem.id,
+        issuedOn: '2026-10-12',
+        quantity: '10',
+        note: 'Xuất 10 cây kiểm tra chặn đảo sau hoàn nhập một phần (#11659)',
+      },
+    );
+    expect(issued10.issue.financeStockMoveId).toBeTruthy();
+    const onHandAfterIssue10 = (
+      await queryFull<StockItem[]>(org.orgId, owner.userId, 'finance.stock_item.list', {})
+    ).find((i) => i.id === isolatedItem.id)?.onHand;
+    expect(onHandAfterIssue10).toBe('-10');
+
+    const partialRet4 = await execFull<ProjectMaterialReturnResult>(
+      org.orgId,
+      owner.userId,
+      'projects.material.return',
+      {
+        projectId: projB.id,
+        issueId: issued10.issue.id,
+        returnKind: 'partial_return',
+        returnedOn: '2026-10-13',
+        quantity: '4',
+        returnNote: 'Hoàn nhập 4 cây dư thừa',
+      },
+    );
+    expect(partialRet4.financeSynced).toBe(true);
+    expect(partialRet4.materialReturn.financeReturnMoveId).toBeTruthy();
+    const movesAfterPartial4 = await queryFull<
+      Array<{ id: string; source: string; returnOfMoveId: string | null }>
+    >(org.orgId, owner.userId, 'finance.stock_move.list', { itemId: isolatedItem.id });
+    expect(
+      movesAfterPartial4.find((m) => m.id === partialRet4.materialReturn.financeReturnMoveId),
+    ).toMatchObject({
+      source: 'manual_return',
+      returnOfMoveId: issued10.issue.financeStockMoveId,
+    });
+    const onHandAfterPartial4 = (
+      await queryFull<StockItem[]>(org.orgId, owner.userId, 'finance.stock_item.list', {})
+    ).find((i) => i.id === isolatedItem.id)?.onHand;
+    expect(onHandAfterPartial4).toBe('-6');
+
+    // Direct Finance reversal of the original 10-unit stock-out is rejected for owner AND for a non-member
+    // of private projB (plainMember), proving enforcement does not depend on private-project RLS.
+    await expectErrorCode(
+      execFull(org.orgId, owner.userId, 'finance.stock_move.reverse', {
+        moveId: issued10.issue.financeStockMoveId!,
+        reason: 'Thử đảo toàn bộ lần xuất 10 cây sau khi đã hoàn nhập 4 cây',
+      }),
+      'STOCK_MOVE_HAS_RETURN',
+    );
+    await expectErrorCode(
+      execFull(org.orgId, plainMember.userId, 'finance.stock_move.reverse', {
+        moveId: issued10.issue.financeStockMoveId!,
+        reason: 'Thành viên ngoài dự án riêng tư thử đảo lần xuất đã hoàn nhập một phần',
+      }),
+      'STOCK_MOVE_HAS_RETURN',
+    );
+    // Turning the Projects app OFF (`apps_off`) must STILL block reversing the original stock-out!
+    await execMfa(org.orgId, owner.userId, 'kernel.org.set_app', { module: 'projects', enabled: false });
+    try {
+      await expectErrorCode(
+        execFull(org.orgId, owner.userId, 'finance.stock_move.reverse', {
+          moveId: issued10.issue.financeStockMoveId!,
+          reason: 'Thử đảo lần xuất khi đã tắt ứng dụng Dự án',
+        }),
+        'STOCK_MOVE_HAS_RETURN',
+      );
+    } finally {
+      await execMfa(org.orgId, owner.userId, 'kernel.org.set_app', { module: 'projects', enabled: true });
+    }
+    // Full void via Projects is also rejected after partial return.
+    await expectErrorCode(
+      execFull(org.orgId, owner.userId, 'projects.material.return', {
+        projectId: projB.id,
+        issueId: issued10.issue.id,
+        returnKind: 'void',
+        returnedOn: '2026-10-13',
+      }),
+      'PROJECT_MATERIAL_CANNOT_VOID_AFTER_PARTIAL_RETURN',
+    );
+    // Direct over-return against the original 10-unit stock-out (only 6 remaining) is rejected,
+    // as are back-dated returns before orig.move_date and returns targeting non-outbound moves.
+    await expectErrorCode(
+      execFull(org.orgId, owner.userId, 'finance.stock_move.record', {
+        itemId: isolatedItem.id,
+        date: '2026-10-13',
+        quantity: '7',
+        returnOfMoveId: issued10.issue.financeStockMoveId!,
+      }),
+      'STOCK_RETURN_EXCEEDS',
+    );
+    await expectErrorCode(
+      execFull(org.orgId, owner.userId, 'finance.stock_move.record', {
+        itemId: isolatedItem.id,
+        date: '2026-10-11',
+        quantity: '1',
+        returnOfMoveId: issued10.issue.financeStockMoveId!,
+      }),
+      'STOCK_RETURN_BEFORE_ORIGINAL',
+    );
+    await expectErrorCode(
+      execFull(org.orgId, owner.userId, 'finance.stock_move.record', {
+        itemId: isolatedItem.id,
+        date: '2026-10-13',
+        quantity: '1',
+        returnOfMoveId: partialRet4.materialReturn.financeReturnMoveId!,
+      }),
+      'STOCK_RETURN_INVALID_ORIGINAL',
+    );
+
+    // Warehouse on-hand remains strictly -6 (zero +4 inventory inflation).
+    const onHandStillExact = (
+      await queryFull<StockItem[]>(org.orgId, owner.userId, 'finance.stock_item.list', {})
+    ).find((i) => i.id === isolatedItem.id)?.onHand;
+    expect(onHandStillExact).toBe('-6');
+
+    // Reversing the 4-unit return first clears live returns, after which reversing the 10-unit issue restores onHand to 0.
+    await execFull(org.orgId, owner.userId, 'finance.stock_move.reverse', {
+      moveId: partialRet4.materialReturn.financeReturnMoveId!,
+      reason: 'Đảo lần hoàn nhập 4 cây trước',
+    });
+    const onHandAfterReturnUndo = (
+      await queryFull<StockItem[]>(org.orgId, owner.userId, 'finance.stock_item.list', {})
+    ).find((i) => i.id === isolatedItem.id)?.onHand;
+    expect(onHandAfterReturnUndo).toBe('-10');
+
+    await execFull(org.orgId, owner.userId, 'finance.stock_move.reverse', {
+      moveId: issued10.issue.financeStockMoveId!,
+      reason: 'Đảo lần xuất gốc 10 cây sau khi đã đảo hết lần hoàn nhập',
+    });
+    const onHandRestoredZero = (
+      await queryFull<StockItem[]>(org.orgId, owner.userId, 'finance.stock_item.list', {})
+    ).find((i) => i.id === isolatedItem.id)?.onHand;
+    expect(onHandRestoredZero).toBe('0');
+    await expectErrorCode(
+      execFull(org.orgId, owner.userId, 'finance.stock_move.record', {
+        itemId: isolatedItem.id,
+        date: '2026-10-13',
+        quantity: '1',
+        returnOfMoveId: issued10.issue.financeStockMoveId!,
+      }),
+      'STOCK_RETURN_REVERSED',
+    );
+
+    // Direct Finance manual_return persistence: recording two partial returns directly via
+    // finance.stock_move.record with returnOfMoveId enforces cumulative <= |orig|, blocks reversal,
+    // and prevents Projects from linking the already-partially-returned manual stock-out whole.
+    const directOut10 = await execFull<{ id: string }>(org.orgId, owner.userId, 'finance.stock_move.record', {
+      itemId: isolatedItem.id,
+      date: '2026-10-14',
+      quantity: '-10',
+    });
+    const directRet6 = await execFull<{ id: string }>(org.orgId, owner.userId, 'finance.stock_move.record', {
+      itemId: isolatedItem.id,
+      date: '2026-10-14',
+      quantity: '6',
+      returnOfMoveId: directOut10.id,
+    });
+    await expectErrorCode(
+      execFull(org.orgId, owner.userId, 'projects.material.link_finance_move', {
+        projectId: projA.id,
+        financeStockItemId: isolatedItem.id,
+        financeStockMoveId: directOut10.id,
+      }),
+      'PROJECT_MATERIAL_FINANCE_MOVE_HAS_RETURN',
+    );
+    await expectErrorCode(
+      execFull(org.orgId, owner.userId, 'finance.stock_move.record', {
+        itemId: isolatedItem.id,
+        date: '2026-10-14',
+        quantity: '5',
+        returnOfMoveId: directOut10.id,
+      }),
+      'STOCK_RETURN_EXCEEDS',
+    );
+    await expectErrorCode(
+      execFull(org.orgId, owner.userId, 'finance.stock_move.reverse', {
+        moveId: directOut10.id,
+        reason: 'Chặn đảo khi có manual_return trực tiếp',
+      }),
+      'STOCK_MOVE_HAS_RETURN',
+    );
+    await execFull(org.orgId, owner.userId, 'finance.stock_move.reverse', {
+      moveId: directRet6.id,
+      reason: 'Đảo manual_return trước',
+    });
+    await execFull(org.orgId, owner.userId, 'finance.stock_move.reverse', {
+      moveId: directOut10.id,
+      reason: 'Đảo phiếu xuất sau khi đảo manual_return',
+    });
+    const onHandFinalZero = (
+      await queryFull<StockItem[]>(org.orgId, owner.userId, 'finance.stock_item.list', {})
+    ).find((i) => i.id === isolatedItem.id)?.onHand;
+    expect(onHandFinalZero).toBe('0');
   });
 });
