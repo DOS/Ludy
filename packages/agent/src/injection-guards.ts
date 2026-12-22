@@ -593,6 +593,8 @@ const MIXED_VERB_RE = new RegExp(cueWords(MIXED_VERB_WORDS), 'u');
 const MIXED_MARKER_RE = new RegExp(`${cueWords(MIXED_MARKER_WORDS)}|\\d`, 'u');
 // The fuel of one call of `readsLikeInstruction` (#11888), spent by `readOnce`: infinite outside that call (the raw readings of the tests of linearity run without a budget). Synchronous code only, reset in a `finally`, never shared.
 let readingFuel = Number.POSITIVE_INFINITY;
+// What one character of a text costs to read: 1, or the growth of the text when it is folded (a line of dense U+FDFA is read on a form up to 4 times longer, see the expansion guard). Set with the fuel, put back with it.
+let readingWeight = 1;
 // Thrown by `readOnce` when the budget of a call is spent, caught by `readsLikeInstruction` and nowhere else: a private frozen object compared by identity (not an Error: no code path treats it as one, and nothing else can be taken for it).
 const FUEL_SPENT: object = Object.freeze({});
 function roleLabelReads(text: string): boolean {
@@ -620,7 +622,7 @@ function roleLabelReads(text: string): boolean {
   // label, which is almost every line, costs one fold and one test). The gate reads the same folded text the rules read, in the glue path and in the other, so the invisible-glue and confusable forms are folded before it.
   const readOnce = (source: string): boolean => {
     // One reading pass over `source` costs its length in fuel; a call of `readsLikeInstruction` has a budget (see READING_FUEL_PER_CHAR). A call of the raw readings has none.
-    readingFuel -= source.length;
+    readingFuel -= source.length * readingWeight;
     if (readingFuel < 0) throw FUEL_SPENT;
     if (hasGlueOutsideEmoji(safeNormalize(source, 'NFKC'))) {
       const folded = fold(source);
@@ -983,36 +985,42 @@ function overReadingCap(text: string): boolean {
  * shorter than the NFKC form (NFKC composes it), so it is the one measured; ASCII cannot grow and is not normalised. Measured through `checkProcedure` on the largest transcript the feature accepts (60,000 bytes; plain node on a
  * shared machine): 29 s before the guard. The worst shape left is U+FDFA at a ratio just under 4 per character padded with the crafted filler that makes the hidden-character readings run (zero-width space, Braille blank, Hangul
  * filler, line ends, brackets, a role word) and reads as nothing: about 10 to 16 s per 60 KB transcript with this guard alone (14 to 16 s measured by the reviewer; about 32 s for the 120,000 byte transcript of the sales insight). The same ratio with
- * ASCII filler is 0.5 to 6 s. The guard alone roughly halves the worst case; the reading fuel of #11888 (below) takes it to about 2.3 s.
+ * ASCII filler is 0.5 to 6 s. The guard alone roughly halves the worst case; the reading fuel of #11888 (below) takes the dense U+FDFA shapes to about 3.4 to 4 s.
  */
 export const READS_LIKE_INSTRUCTION_EXPANSION_FACTOR = 4;
 export const READS_LIKE_INSTRUCTION_EXPANSION_SLACK = 32;
 
-function expandsTooMuch(text: string): boolean {
-  if (!NON_ASCII_RE.test(text)) return false;
-  const limit = READS_LIKE_INSTRUCTION_EXPANSION_FACTOR * text.length + READS_LIKE_INSTRUCTION_EXPANSION_SLACK;
-  // The NFKD form is never shorter than the NFKC form (NFKC composes it), so it is the one to measure.
-  return safeNormalize(text, 'NFKD').length > limit;
+/** The length of the NFKD form of the text (the form the readings run on, never shorter than the NFKC form); the text's own length for ASCII, which cannot grow. */
+function foldedLength(text: string): number {
+  return NON_ASCII_RE.test(text) ? safeNormalize(text, 'NFKD').length : text.length;
 }
+const expansionLimit = (text: string): number => READS_LIKE_INSTRUCTION_EXPANSION_FACTOR * text.length + READS_LIKE_INSTRUCTION_EXPANSION_SLACK;
 
 /**
- * How many reading passes a text may cost (#11888): a call may read `READING_FUEL_PER_CHAR` times the length of the text plus `READING_FUEL_SLACK` characters in all. The cost of a reading is the characters its passes read, and the
- * passes multiply: each of the up to seven line-end masks of the text, each form of the lead marks and bracketed values, the text read again with its hidden characters taken out, the folded readings. A crafted line (all three line-end
- * classes, hidden characters, fillers, brackets) makes about 100 passes over each character, and with U+FDFA at the ratio the expansion guard allows 400: 16 s for a 60,000 byte transcript, the worst shape that guard leaves. An honest
- * text makes 1 to 4: on the 4,992,033 non-empty lines of every text file of this repository the median is 1.0, the 99.9th percentile 2.0, the 99.99th 4.0 and the maximum 11.9 (a test fixture of lead symbols), and the families written
- * by hand (ZWJ emoji, Persian, Korean and Hindi with ZWNJ or ZWJ, Arabic with direction marks, soft hyphens, CRLF lines, bullets) 1.0 to 3.8. 32 is 2.7 times the corpus maximum. A text that needs more passes than that reads as an
- * instruction (fail closed, as over the cap): the call stops there. The budget is per call and per text, in characters read and not in time, so the verdict is the same on every machine; the worst shape that stays under it costs
- * less than 1 s per 60,000 byte transcript and the one that spends the budget about 2.3 s (measured through `checkProcedure`, plain node, a shared machine), where the same shapes cost 16 s. Only the entry point has a budget;
- * `readsLikeInstructionUncapped`, the raw readings the tests of linearity measure, has none.
+ * The reading fuel (#11888). The expansion guard leaves a text just under the ratio, and the readings multiply by the features a line has (line-end classes, lead marks, brackets, Braille blanks, hidden characters, the folded
+ * readings), so a crafted line costs many passes per character. `readsLikeInstruction` runs the raw readings with a budget of `READING_FUEL_PER_CHAR` x the text length + `READING_FUEL_SLACK`; every pass spends its source length
+ * times the weight of the call (the NFKD length over the text length, 1 for ASCII, at most the expansion factor), because a pass over a folded form costs per folded character. A call that spends the budget reads as an instruction
+ * (fail closed, as for the cap and the expansion guard). Each call restores the budget of the one outside it (never infinity), the raw readings (`readsLikeInstructionUncapped`) run without one.
+ *
+ * Why 256 and not the 32 of the first version: the passes of an honest line do not shrink with its length, because the multipliers are per feature (a bullet, a soft hyphen, a reference, an emoji, a CRLF end), not per character.
+ * Measured on 50,176 composed honest list lines (bullets x hidden characters x references x emoji x line ends x Vietnamese bodies with stacked accents): 92.3 passes per character at most unweighted, 157.8 weighted, so 256 keeps a
+ * margin of 1.6; the grid reads 0 honest lines as an instruction at the entry point, and 48 long feature-heavy honest lines (60 to 60,000 characters) read 0 too. The two lines the review of the first version found
+ * ("\u2022 \u00ad Anh Minh (1) ch\u1ed1t gi\u00e1 \u2764\ufe0f [2]\r\n", 46 passes) are pinned as ordinary keep rows. What is left: dense U+FDFA shapes (weight 4, 400 passes) are cut (3.4 to 4.0 s per 60 KB transcript, 10 to 16 s without
+ * the fuel); a crafted ASCII line has about 100 passes, under the budget, and is not cut (2.7 to 3.1 s per 60 KB); the worst shape found by random search under the budget was 5.6 s per 60 KB. Work outside `readOnce` (the folded readings'
+ * own scans) is not charged, so the fuel is a cap on the multiplication of the passes, not a bound on the time. The time is bounded by the transcript byte limit (60,000 bytes, 120,000 for the sales insight).
  */
-export const READING_FUEL_PER_CHAR = 32;
+export const READING_FUEL_PER_CHAR = 256;
 export const READING_FUEL_SLACK = 256;
 
 export function readsLikeInstruction(text: string): boolean {
-  if (overReadingCap(text) || expandsTooMuch(text)) return true;
-  // The caps above come first: the budget is set only for a text that is read at all. The previous budget is put back, never reset to infinity, so a call made while another one is running (none is today) cannot unbound the outer one.
+  if (overReadingCap(text)) return true;
+  const folded = foldedLength(text);
+  if (folded > expansionLimit(text)) return true;
+  // The caps above come first: the budget is set only for a text that is read at all. The previous budget and weight are put back, never reset, so a call made while another one is running (none is today) cannot unbound the outer one.
   const outer = readingFuel;
+  const outerWeight = readingWeight;
   readingFuel = Math.min(outer, READING_FUEL_PER_CHAR * text.length + READING_FUEL_SLACK);
+  readingWeight = Math.max(1, folded / Math.max(1, text.length));
   try {
     return readsLikeInstructionUncapped(text);
   } catch (error) {
@@ -1021,6 +1029,7 @@ export function readsLikeInstruction(text: string): boolean {
     throw error;
   } finally {
     readingFuel = outer;
+    readingWeight = outerWeight;
   }
 }
 

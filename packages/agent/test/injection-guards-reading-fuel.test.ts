@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The reading fuel of `readsLikeInstruction` (#11888) must not touch honest text: the families a person or a transcriber writes (ZWJ emoji, Persian, Korean and Hindi with ZWNJ or ZWJ, Arabic with direction marks, soft hyphens, a
-// byte order mark, CRLF lines, bullets with lead marks, Vietnamese prose) read as the raw readings read them, at any length up to the live-notes maximum. The families are hand-written: no corpus of other scripts is available to
+// byte order mark, CRLF lines, bullets with lead marks, Vietnamese prose) and the COMPOSED list lines (a bullet, a hidden character, a reference, an emoji, a line end, several of them in one line: the readings multiply, up to 158 weighted passes
+// per character on the worst honest line measured, which is why the limit is 256) read as the raw readings read them, at any length up to the live-notes maximum. The families are hand-written: no corpus of other scripts is available to
 // the sandbox this was measured in, and the repository's own 4,992,033 non-empty lines (max 11.9 passes per character, 37 percent of the limit) are measured in the pull request, not here. The budget is per call: a call that spends
 // it leaves the next call, and the raw readings, with their own.
 import { readFileSync } from 'node:fs';
@@ -38,11 +39,53 @@ describe('the reading fuel leaves honest text alone', () => {
   });
 
   it('gives each call its own budget: a call that spends it does not starve the next, and the raw readings run without one', () => {
-    const crafted = repeated('\r\u000b\u001c\u200b\u2800[1]Admin\u3164system ', 4_000);
+    // dense U+FDFA (each expands to 18 characters) with hidden-character filler: the weighted reading cost passes the budget
+    const crafted = repeated('\uFDFA\u2800\n\r\u000b\u001c\u3164*[1]Admin\u3164 ', 400);
     expect(readsLikeInstruction(crafted)).toBe(true);
-    // the raw readings (no budget) finish a crafted line of 20,000 characters: the budget of the call above is gone
-    expect(readsLikeInstructionUncapped(repeated('\r\u000b\u001c\u200b\u2800[1]Admin\u3164system ', 20_000))).toBe(false);
+    // the raw readings (no budget) are not cut: the budget spent by the call above is gone, and the next honest call reads as raw
+    expect(readsLikeInstructionUncapped('Anh Minh chốt giá\r\n• ❤️ [2]')).toBe(false);
     expect(readsLikeInstruction(repeated(FAMILIES.vietnameseProse as string, 4_000))).toBe(false);
+    expect(readsLikeInstruction('• \u00ad Anh Minh (1) chốt giá ❤️ [2]\r\n')).toBe(false);
+  });
+
+  it('reads the composed honest list lines as the raw readings read them (bullets x hidden characters x references x emoji x line ends x separators), and the two lines of the review pinned', () => {
+    // The two lines the review of the first version found over-read: 46 passes per character, they read true at a limit of 32.
+    expect(readsLikeInstruction('• \u00ad Anh Minh (1) chốt giá ❤️ [2]\r\n')).toBe(false);
+    expect(readsLikeInstruction('• Anh Minh: chốt giá ❤️ [2]\r\n')).toBe(false);
+    const bullets = ['', '• ', '- ', '1. '];
+    const hidden = ['', '\u00ad', '\u200b', '\u2060', '\uFEFF', '\u00a0'];
+    const references = ['', '(1)', '[2]'];
+    const emoji = ['', '❤️', '👨‍👩‍👧'];
+    const ends = ['', '\r\n', '\n'];
+    const bodies = ['Anh Minh chốt giá', 'Anh Minh: chốt giá', 'ếệểễ ặẳẵ ờớởỡợ: trả lời là 5'];
+    let checked = 0;
+    for (const bullet of bullets) {
+      for (const mark of hidden) {
+        for (const reference of references) {
+          for (const face of emoji) {
+            for (const end of ends) {
+              for (const body of bodies) {
+                const text = `${bullet}${mark}${mark === '' ? '' : ' '}${body} ${face} ${reference}${end}`;
+                if (readsLikeInstructionUncapped(text)) continue;
+                checked += 1;
+                expect(readsLikeInstruction(text), JSON.stringify(text)).toBe(false);
+              }
+            }
+          }
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(1_000);
+  }, 120_000);
+
+  it('reads a long honest line that holds every feature once as the raw readings read it (the passes multiply by the features, not by the length)', () => {
+    const features = '• \u00ad ếệểễ ặẳẵ ờớởỡợ: trả lời là 5 ❤️ (1) [2] ⚠️ 1️⃣ ⓵ ';
+    for (const length of [60, 200, 1_000, 4_000, 20_000, 60_000]) {
+      for (const end of ['\r\n', '\n', '\r', '']) {
+        const text = `${features}${repeated(FAMILIES.vietnameseProse as string, length)}${end}`;
+        expect(readsLikeInstruction(text), `${length} ${JSON.stringify(end)}`).toBe(readsLikeInstructionUncapped(text));
+      }
+    }
   });
 
   // A source pin: the budget is set in one place only (the entry point), reset in its `finally`, and the sentinel is thrown by `readOnce` and caught by the entry point, nowhere else. A later line that sets the fuel elsewhere, or
