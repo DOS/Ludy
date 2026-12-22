@@ -281,13 +281,16 @@ const { PortalZnsSettingsDialog } = await import('../src/components/projects/por
 const PROJECT_1 = '00000000-0000-4000-8000-000000000011';
 const LINK_1 = '00000000-0000-4000-8000-000000000101';
 const PARTY_1 = '00000000-0000-4000-8000-000000000201';
+const PARTY_2 = '00000000-0000-4000-8000-000000000202';
 const TARGET_1 = '00000000-0000-4000-8000-000000000301';
 const NOTIF_1 = '00000000-0000-4000-8000-000000000401';
 const NOTIF_2 = '00000000-0000-4000-8000-000000000402';
 const CONN_1 = '00000000-0000-4000-8000-000000000501';
 const CONSENT_1 = '00000000-0000-4000-8000-000000000601';
 const HASH_EMAIL = 'a'.repeat(64);
+const HASH_EMAIL_2 = 'c'.repeat(64);
 const HASH_PHONE = 'b'.repeat(64);
+const HASH_PHONE_2 = 'd'.repeat(64);
 
 const domHarness = createScopedDomHarness(() => {
   rpcControls.currentOrg = 'demo-org';
@@ -328,6 +331,11 @@ function findByTestId(root: FakeDomNode, testId: string): FakeDomNode | null {
   return root.querySelector(`[data-testid="${testId}"]`);
 }
 
+function getSelectedOptionValue(select: FakeDomNode | null): string | undefined {
+  if (!select) return undefined;
+  return (select.options.find((o) => o.selected) ?? select.options[0])?.value;
+}
+
 function renderSsr(locale: 'vi' | 'en', node: React.ReactElement): string {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return renderToStaticMarkup(
@@ -342,7 +350,7 @@ function renderSsr(locale: 'vi' | 'en', node: React.ReactElement): string {
 function mountNode(
   node: React.ReactElement,
   locale: 'vi' | 'en' = 'vi',
-): { container: FakeDomNode; unmount: () => Promise<void> } {
+): { container: FakeDomNode; rerender: (nextNode: React.ReactElement) => void; unmount: () => Promise<void> } {
   domHarness.installScopedDom();
   (globalThis.window as unknown as Record<string, unknown>).open = (
     url: string,
@@ -361,17 +369,21 @@ function mountNode(
       mutations: { retry: false },
     },
   });
-  act(() => {
-    root.render(
-      <QueryClientProvider client={qc}>
-        <IntlProvider locale={locale} messages={catalog(locale)}>
-          {node}
-        </IntlProvider>
-      </QueryClientProvider>,
-    );
-  });
+  const renderWithProviders = (el: React.ReactElement) => {
+    act(() => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <IntlProvider locale={locale} messages={catalog(locale)}>
+            {el}
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+  };
+  renderWithProviders(node);
   return {
     container,
+    rerender: renderWithProviders,
     unmount: async () => {
       await act(async () => {
         root.unmount();
@@ -1075,6 +1087,290 @@ describe('Wave 36B Slice 2 PortalNotificationComposeDialog (tabs, ZNS preview, M
 
     expect(findByTestId(mounted.container, 'portal-notify-no-email-recipients')).not.toBeNull();
     expect(findByTestId(mounted.container, 'portal-notify-custom-email-input')).toBeNull();
+
+    await mounted.unmount();
+  });
+
+  it('fails closed when the selected email recipient disappears on refetch and never silently falls back to contact #1 (#11551)', async () => {
+    const contact1 = makeEmailRecipient({
+      partyName: 'Công ty Minh Anh',
+      recipientHash: HASH_EMAIL,
+      recipientMasked: 'k***@minhanh.vn',
+    });
+    const contact2 = makeEmailRecipient({
+      partyId: PARTY_2,
+      partyName: 'Kế toán Minh Anh',
+      recipientHash: HASH_EMAIL_2,
+      recipientMasked: 'b***@minhanh.vn',
+    });
+    const baseProps = {
+      open: true,
+      onOpenChange: () => undefined,
+      mode: 'create' as const,
+      projectId: PROJECT_1,
+      projectName: 'Website Minh Anh',
+      portalLinkId: LINK_1,
+      portalLabel: 'Cổng chính',
+      isOrgAdmin: false,
+      fixedTarget: {
+        targetKind: 'portal_update' as const,
+        targetId: TARGET_1,
+        title: 'Cập nhật tuần 4',
+      },
+      znsEnabled: false,
+      settings: makeSettings({ znsEnabled: false, canManage: false, canManageZns: false }),
+    };
+
+    const mounted = mountNode(
+      <PortalNotificationComposeDialog {...baseProps} recipients={[contact1, contact2]} />,
+    );
+
+    const select = findByTestId(mounted.container, 'portal-notify-email-recipient-select');
+    expect(select).not.toBeNull();
+    expect(getSelectedOptionValue(select)).toBe(HASH_EMAIL);
+    expect(findByTestId(mounted.container, 'portal-notify-email-recipient-missing-alert')).toBeNull();
+
+    // User explicitly picks contact #2.
+    await act(async () => {
+      setInputValue(select!, HASH_EMAIL_2);
+    });
+    expect(getSelectedOptionValue(select)).toBe(HASH_EMAIL_2);
+    expect(findByTestId(mounted.container, 'portal-notify-resolved-email-recipient')?.textContent).toContain(
+      'b***@minhanh.vn',
+    );
+
+    // Refetch removes contact #2 (only contact #1 remains).
+    mounted.rerender(<PortalNotificationComposeDialog {...baseProps} recipients={[contact1]} />);
+
+    // Must fail closed: contact #1 is NOT silently selected, inline alert renders, submit is disabled and blocked.
+    const selectAfterRefetch = findByTestId(mounted.container, 'portal-notify-email-recipient-select');
+    expect(getSelectedOptionValue(selectAfterRefetch)).toBe('');
+    expect(selectAfterRefetch?.options.find((o) => o.value === HASH_EMAIL)?.selected).toBe(false);
+    expect(selectAfterRefetch?.getAttribute('aria-invalid')).toBe('true');
+    expect(findByTestId(mounted.container, 'portal-notify-resolved-email-recipient')).toBeNull();
+
+    const missingAlert = findByTestId(mounted.container, 'portal-notify-email-recipient-missing-alert');
+    expect(missingAlert).not.toBeNull();
+    expect(missingAlert?.getAttribute('role')).toBe('alert');
+    expect(missingAlert?.getAttribute('aria-live')).toBe('assertive');
+    expect(missingAlert?.textContent).toContain('không còn trong danh sách');
+
+    const submitBtn = findByTestId(mounted.container, 'portal-notify-submit-btn');
+    expect(submitBtn?.hasAttribute('disabled')).toBe(true);
+
+    // Programmatic/Enter form submit MUST also refuse to send to contact #1.
+    const form = mounted.container.querySelector('form');
+    expect(form).not.toBeNull();
+    await act(async () => {
+      submitForm(form!);
+    });
+    expect(rpcControls.createAndSendCalls).toHaveLength(0);
+
+    // Explicitly selecting contact #1 clears the warning, re-enables submit, and sends cleanly to contact #1.
+    await act(async () => {
+      setInputValue(selectAfterRefetch!, HASH_EMAIL);
+    });
+    expect(findByTestId(mounted.container, 'portal-notify-email-recipient-missing-alert')).toBeNull();
+    expect(getSelectedOptionValue(selectAfterRefetch)).toBe(HASH_EMAIL);
+    expect(findByTestId(mounted.container, 'portal-notify-submit-btn')?.hasAttribute('disabled')).toBe(false);
+
+    await act(async () => {
+      submitForm(form!);
+    });
+    expect(rpcControls.createAndSendCalls).toHaveLength(1);
+    expect(rpcControls.createAndSendCalls[0]?.channel).toBe('email');
+    expect(rpcControls.createAndSendCalls[0]?.recipientHash).toBe(HASH_EMAIL);
+
+    await mounted.unmount();
+  });
+
+  it('initializes default recipients once on async load and fails closed on subsequent email/ZNS recipient removal (#11551)', async () => {
+    const contact1 = makeEmailRecipient({
+      recipientHash: HASH_EMAIL,
+      recipientMasked: 'k***@minhanh.vn',
+    });
+    const contact2 = makeEmailRecipient({
+      partyId: PARTY_2,
+      partyName: 'Kế toán Minh Anh',
+      recipientHash: HASH_EMAIL_2,
+      recipientMasked: 'b***@minhanh.vn',
+    });
+    const baseEmailProps = {
+      open: true,
+      onOpenChange: () => undefined,
+      mode: 'approve' as const,
+      projectId: PROJECT_1,
+      projectName: 'Website Minh Anh',
+      portalLinkId: LINK_1,
+      portalLabel: 'Cổng chính',
+      isOrgAdmin: false,
+      pendingNotification: makeNotification({
+        channel: 'email',
+        recipientMasked: 'b***@minhanh.vn',
+      }),
+      znsEnabled: false,
+      settings: makeSettings({ znsEnabled: false, canManage: false, canManageZns: false }),
+    };
+
+    // Start with empty recipients (async query still loading), then populate with [contact1, contact2].
+    const emailMount = mountNode(<PortalNotificationComposeDialog {...baseEmailProps} recipients={[]} />);
+    expect(findByTestId(emailMount.container, 'portal-notify-submit-btn')?.hasAttribute('disabled')).toBe(true);
+    expect(findByTestId(emailMount.container, 'portal-notify-email-recipient-missing-alert')).toBeNull();
+
+    emailMount.rerender(
+      <PortalNotificationComposeDialog {...baseEmailProps} recipients={[contact1, contact2]} />,
+    );
+    expect(findByTestId(emailMount.container, 'portal-notify-email-recipient-select')?.value).toBe(HASH_EMAIL_2);
+    expect(findByTestId(emailMount.container, 'portal-notify-submit-btn')?.hasAttribute('disabled')).toBe(false);
+
+    // Refetch removes the staged contact #2 -> approve mode must also fail closed and refuse approveSend.
+    emailMount.rerender(<PortalNotificationComposeDialog {...baseEmailProps} recipients={[contact1]} />);
+    expect(findByTestId(emailMount.container, 'portal-notify-email-recipient-select')?.value).toBe('');
+    expect(findByTestId(emailMount.container, 'portal-notify-email-recipient-missing-alert')).not.toBeNull();
+    expect(findByTestId(emailMount.container, 'portal-notify-submit-btn')?.hasAttribute('disabled')).toBe(true);
+    const emailForm = emailMount.container.querySelector('form');
+    await act(async () => {
+      submitForm(emailForm!);
+    });
+    expect(rpcControls.approveSendCalls).toHaveLength(0);
+
+    // Explicitly picking contact #1 allows approveSend with contact #1's recipientHash.
+    const approveSelect = findByTestId(emailMount.container, 'portal-notify-email-recipient-select');
+    await act(async () => {
+      setInputValue(approveSelect!, HASH_EMAIL);
+    });
+    await act(async () => {
+      submitForm(emailForm!);
+    });
+    expect(rpcControls.approveSendCalls).toHaveLength(1);
+    expect(rpcControls.approveSendCalls[0]?.recipientHash).toBe(HASH_EMAIL);
+    await emailMount.unmount();
+
+    // ZNS channel: async load locks onto party #1 once; if party #1 disappears and party #2 replaces it, fail closed.
+    const provenParty1 = makePartyRecipient({
+      partyId: PARTY_1,
+      partyName: 'Công ty Minh Anh',
+      recipientHash: HASH_PHONE,
+      znsConsent: {
+        proven: true,
+        revoked: false,
+        validPhone: true,
+        phoneLast3: '678',
+        consentSource: 'portal_manual',
+        consentVersion: PORTAL_ZNS_CONSENT_VERSION,
+      },
+    });
+    const provenParty2 = makePartyRecipient({
+      partyId: PARTY_2,
+      partyName: 'Đối tác khác',
+      recipientHash: HASH_PHONE_2,
+      znsConsent: {
+        proven: true,
+        revoked: false,
+        validPhone: true,
+        phoneLast3: '999',
+        consentSource: 'portal_manual',
+        consentVersion: PORTAL_ZNS_CONSENT_VERSION,
+      },
+    });
+    const znsBaseProps = {
+      open: true,
+      onOpenChange: () => undefined,
+      mode: 'create' as const,
+      initialChannel: 'zns' as const,
+      projectId: PROJECT_1,
+      projectName: 'Website Minh Anh',
+      portalLinkId: LINK_1,
+      portalLabel: 'Cổng chính',
+      isOrgAdmin: false,
+      fixedTarget: {
+        targetKind: 'portal_update' as const,
+        targetId: TARGET_1,
+        title: 'Cập nhật tuần 4',
+      },
+      znsEnabled: true,
+      settings: makeSettings({ znsEnabled: true, znsUpdateTemplateId: '310101', canManage: true }),
+    };
+
+    const znsMount = mountNode(<PortalNotificationComposeDialog {...znsBaseProps} recipients={[]} />);
+    expect(findByTestId(znsMount.container, 'portal-notify-submit-btn')?.hasAttribute('disabled')).toBe(true);
+
+    znsMount.rerender(<PortalNotificationComposeDialog {...znsBaseProps} recipients={[provenParty1]} />);
+    expect(findByTestId(znsMount.container, 'portal-notify-zns-blocked-alert')).toBeNull();
+    expect(findByTestId(znsMount.container, 'portal-notify-submit-btn')?.hasAttribute('disabled')).toBe(false);
+
+    // Refetch swaps party #1 out for party #2 -> must fail closed instead of silently sending ZNS to party #2.
+    znsMount.rerender(<PortalNotificationComposeDialog {...znsBaseProps} recipients={[provenParty2]} />);
+    expect(findByTestId(znsMount.container, 'portal-notify-zns-blocked-alert')).not.toBeNull();
+    expect(findByTestId(znsMount.container, 'portal-notify-submit-btn')?.hasAttribute('disabled')).toBe(true);
+    const znsForm = znsMount.container.querySelector('form');
+    await act(async () => {
+      submitForm(znsForm!);
+    });
+    expect(rpcControls.createAndSendCalls).toHaveLength(0);
+    await znsMount.unmount();
+  });
+
+  it('preserves exact staged recipient in approve mode when multiple allowlist contacts share a masked email (#11551)', async () => {
+    const colliding1 = makeEmailRecipient({
+      partyId: null,
+      partyName: null,
+      recipientHash: HASH_EMAIL,
+      recipientMasked: 'k***@minhanh.vn',
+    });
+    const colliding2 = makeEmailRecipient({
+      partyId: null,
+      partyName: null,
+      recipientHash: HASH_EMAIL_2,
+      recipientMasked: 'k***@minhanh.vn',
+    });
+    const mounted = mountNode(
+      <PortalNotificationComposeDialog
+        open
+        onOpenChange={() => undefined}
+        mode="approve"
+        projectId={PROJECT_1}
+        projectName="Website Minh Anh"
+        portalLinkId={LINK_1}
+        portalLabel="Cổng chính"
+        isOrgAdmin={false}
+        pendingNotification={makeNotification({
+          channel: 'email',
+          recipientMasked: 'k***@minhanh.vn',
+        })}
+        recipients={[colliding1, colliding2]}
+        znsEnabled={false}
+        settings={makeSettings({ znsEnabled: false, canManage: false, canManageZns: false })}
+      />,
+    );
+
+    const select = findByTestId(mounted.container, 'portal-notify-email-recipient-select');
+    expect(select).not.toBeNull();
+    expect(select?.value).toBe('');
+    expect(findByTestId(mounted.container, 'portal-notify-email-recipient-missing-alert')).toBeNull();
+    expect(findByTestId(mounted.container, 'portal-notify-resolved-email-recipient')?.textContent).toContain(
+      'k***@minhanh.vn',
+    );
+    expect(findByTestId(mounted.container, 'portal-notify-submit-btn')?.hasAttribute('disabled')).toBe(false);
+
+    // Untouched submit preserves the server-side staged recipient_hash by omitting recipientHash.
+    const form = mounted.container.querySelector('form');
+    expect(form).not.toBeNull();
+    await act(async () => {
+      submitForm(form!);
+    });
+    expect(rpcControls.approveSendCalls).toHaveLength(1);
+    expect(rpcControls.approveSendCalls[0]?.recipientHash).toBeUndefined();
+
+    // Explicitly selecting a colliding contact sends its explicit recipientHash.
+    await act(async () => {
+      setInputValue(select!, HASH_EMAIL_2);
+    });
+    await act(async () => {
+      submitForm(form!);
+    });
+    expect(rpcControls.approveSendCalls).toHaveLength(2);
+    expect(rpcControls.approveSendCalls[1]?.recipientHash).toBe(HASH_EMAIL_2);
 
     await mounted.unmount();
   });

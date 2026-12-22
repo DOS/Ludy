@@ -83,13 +83,13 @@ export function OtherRateVat({ invoices, slug }: { invoices: Invoice[]; slug: st
   const hasUnreadable = invoices.some((d) => d.otherRate !== 'khac');
   return (
     <section role="alert" data-testid="vat-other-rate" className="rounded-md border border-warning p-3 text-sm">
-      <p className="font-medium text-warning">{t('otherVat.title', { amount: f.money(total), count: f.number(invoices.length) })}</p>
+      <p className="font-medium text-warning">{t('otherVat.title', { amount: f.money(total, 'VND'), count: f.number(invoices.length) })}</p>
       {hasUnreadable && <p className="mt-1 text-muted-foreground">{t('otherVat.fixUnreadableInfo')}</p>}
       {hasKhac && <p className="mt-1 text-muted-foreground">{t('otherVat.fixKhacInfo')}</p>}
       <ul className="mt-2 space-y-1">
         {invoices.map((d) => (
           <li key={d.id} className="text-foreground">
-            <span className="font-mono text-xs">{d.series ? `${d.series}-` : ''}{d.number}</span> · {f.date(d.issueDate)} · {d.partyName} · {f.money(otherRateVatOf(d))}
+            <span className="font-mono text-xs">{d.series ? `${d.series}-` : ''}{d.number}</span> · {f.date(d.issueDate)} · {d.partyName} · {f.money(otherRateVatOf(d), 'VND')}
             {d.otherRate === 'khac' && <span className="ml-1 text-xs text-subtle-foreground">{t('otherVat.khacTag')}</span>}
           </li>
         ))}
@@ -140,8 +140,8 @@ export function InvoiceTable({ invoices, partyLabel, pageSize = VAT_INVOICE_PAGE
                 )}
               </TableCell>
               <TableCell data-label={t('columns.rate')} className="text-muted-foreground">{t(`rates.${rate.rate}`)}</TableCell>
-              <TableCell data-label={t('columns.taxable')} className={`${NUM} text-foreground`}>{f.money(rate.taxable)}</TableCell>
-              <TableCell data-label={t('columns.vat')} className={`${NUM} text-foreground`}>{f.money(rate.vat)}</TableCell>
+              <TableCell data-label={t('columns.taxable')} className={`${NUM} text-foreground`}>{f.money(rate.taxable, 'VND')}</TableCell>
+              <TableCell data-label={t('columns.vat')} className={`${NUM} text-foreground`}>{f.money(rate.vat, 'VND')}</TableCell>
               <TableCell>
                 {i === 0 && (
                   <div className="flex flex-wrap gap-1">
@@ -283,10 +283,10 @@ export function SupplementaryItems({ data }: { data: Pick<VatReport, 'supplement
           {t('supplementary.title', { count: f.number(data.supplementary.documents.length) })}
         </h2>
         <InfoPopover label={t('supplementary.title', { count: f.number(data.supplementary.documents.length) })} side="bottom" align="start">
-          {t('supplementary.hintInfo', { vat: f.money(data.supplementary.totals.vat) })}
+          {t('supplementary.hintInfo', { vat: f.money(data.supplementary.totals.vat, 'VND') })}
         </InfoPopover>
       </div>
-      <p className="mb-2 text-sm text-muted-foreground">{t('supplementary.hint', { vat: f.money(data.supplementary.totals.vat) })}</p>
+      <p className="mb-2 text-sm text-muted-foreground">{t('supplementary.hint', { vat: f.money(data.supplementary.totals.vat, 'VND') })}</p>
       <InvoiceTable invoices={data.supplementary.documents} partyLabel={t('columns.buyer')} />
     </section>
   );
@@ -310,7 +310,7 @@ export function LateSales({ data }: { data: Pick<VatReport, 'lateSales'> }) {
             <TableCell data-label={t('columns.buyer')} className="text-foreground">{sale.partyName}</TableCell>
             <TableCell data-label={t('lateSales.saleDate')} className="text-muted-foreground tabular-nums">{f.date(sale.saleDate)}</TableCell>
             <TableCell data-label={t('lateSales.originalPeriod')} className="text-foreground">{sale.originalPeriod}</TableCell>
-            <TableCell data-label={t('columns.vat')} className={`${NUM} text-foreground`}>{f.money(sale.vatAmount)}</TableCell>
+            <TableCell data-label={t('columns.vat')} className={`${NUM} text-foreground`}>{f.money(sale.vatAmount, 'VND')}</TableCell>
             <TableCell>
               <Badge variant="warning">{sale.supplementary ? t('lateSales.supplementary') : t('lateSales.counted')}</Badge>
             </TableCell>
@@ -378,7 +378,7 @@ function PaymentVoucherPicker({
         <NativeSelectOption value="">{t('noVoucher')}</NativeSelectOption>
         {options.map((v) => (
           <NativeSelectOption key={v.id} value={v.id}>
-            {`${v.code} · ${f.date(v.date)} · ${f.money(v.amount)}`}
+            {`${v.code} · ${f.date(v.date)} · ${f.money(v.amount, 'VND')}`}
           </NativeSelectOption>
         ))}
       </NativeSelect>
@@ -492,8 +492,8 @@ export function PaymentChecks({ data, canMark, legalEntityId }: { data: VatRepor
                     {doc && <span className="block text-xs text-subtle-foreground">{f.date(doc.issueDate)}</span>}
                   </TableCell>
                   <TableCell data-label={t('columns.seller')} className="text-foreground">{doc?.partyName ?? ''}</TableCell>
-                  <TableCell data-label={t('columns.total')} className={NUM}>{f.money(item.total)}</TableCell>
-                  <TableCell data-label={t('columns.vat')} className={NUM}>{f.money(item.vatAmount)}</TableCell>
+                  <TableCell data-label={t('columns.total')} className={NUM}>{f.money(item.total, 'VND')}</TableCell>
+                  <TableCell data-label={t('columns.vat')} className={NUM}>{f.money(item.vatAmount, 'VND')}</TableCell>
                   <TableCell data-label={t('columns.method')} className="text-muted-foreground">{item.paymentMethod ?? t('methodMissing')}</TableCell>
                   <TableCell>
                     <Badge variant={item.mark?.outcome === 'paid_by_bank' ? 'success' : 'warning'}>{status(item)}</Badge>
@@ -553,7 +553,7 @@ export function PaymentChecks({ data, canMark, legalEntityId }: { data: VatRepor
             })}
           </DataTable>
           <p className="mt-2 text-sm text-muted-foreground">
-            {t('summary', { atRisk: f.money(checks.vatAtRisk), notDeductible: f.money(checks.notDeductibleVat), unchecked: checks.unchecked })}
+            {t('summary', { atRisk: f.money(checks.vatAtRisk, 'VND'), notDeductible: f.money(checks.notDeductibleVat, 'VND'), unchecked: checks.unchecked })}
           </p>
         </>
       }
@@ -599,13 +599,13 @@ function CarryForward({ data, text, onChange }: { data: VatReport; text: string;
       {value === null && <ErrorText>{t('invalid')}</ErrorText>}
       {previous ? (
         <p className="mt-2 text-sm text-muted-foreground">
-          {t('fromPrevious', { period: periodLabel(previous.period), amount: f.money(previous.carriedOut), date: f.date(previous.markedAt.slice(0, 10)) })}
+          {t('fromPrevious', { period: periodLabel(previous.period), amount: f.money(previous.carriedOut, 'VND'), date: f.date(previous.markedAt.slice(0, 10)) })}
         </p>
       ) : (
         <p className="mt-2 text-sm text-warning">{t('missing', { periods: lookedFor.map(periodLabel).join(t('or')) })}</p>
       )}
       {previous?.source === 'computed' && <p className="mt-1 text-sm text-warning">{t('fromComputed', { period: periodLabel(previous.period) })}</p>}
-      {value !== null && value !== amount && <p className="mt-1 text-xs text-subtle-foreground">{t('edited', { amount: f.money(amount) })}</p>}
+      {value !== null && value !== amount && <p className="mt-1 text-xs text-subtle-foreground">{t('edited', { amount: f.money(amount, 'VND') })}</p>}
       <p className="mt-1 text-xs text-subtle-foreground">{t('note')}</p>
     </section>
   );
@@ -673,7 +673,7 @@ export function FiledReturn({
       {filed ? (
         <>
           <p className="text-sm text-foreground">
-            {t('done', { date: f.date(filed.markedAt.slice(0, 10)), c22: f.money(filed.carriedIn), c25: f.money(filed.deductible), c43: f.money(filed.carriedOut) })}
+            {t('done', { date: f.date(filed.markedAt.slice(0, 10)), c22: f.money(filed.carriedIn, 'VND'), c25: f.money(filed.deductible, 'VND'), c43: f.money(filed.carriedOut, 'VND') })}
           </p>
           {filed.source === 'computed' && <p className="mt-1 text-sm text-warning">{t('computedNote')}</p>}
         </>
@@ -765,13 +765,13 @@ export function LedgerTie({ period, tie, slug }: { period: VatReport['period']; 
           <TableRow key={key} data-testid={`vat-ledger-tie-${key}`}>
             <TableCell className="text-foreground">{t(`rows.${key}`, { account })}</TableCell>
             <TableCell data-label={t('columns.working')} className={`${NUM} text-muted-foreground`}>
-              {f.money(line.working)}
+              {f.money(line.working, 'VND')}
             </TableCell>
             <TableCell data-label={t('columns.ledger')} className={`${NUM} text-muted-foreground`}>
-              {f.money(line.ledger)}
+              {f.money(line.ledger, 'VND')}
             </TableCell>
             <TableCell data-label={t('columns.difference')} className={`${NUM} font-medium ${isZeroAmount(line.difference) ? 'text-foreground' : 'text-warning'}`}>
-              {isZeroAmount(line.difference) ? t('match') : f.money(line.difference)}
+              {isZeroAmount(line.difference) ? t('match') : f.money(line.difference, 'VND')}
             </TableCell>
           </TableRow>
         ))}
@@ -829,7 +829,7 @@ export function VatOffsetPanel({ slug, period, legalEntityId }: { slug: string; 
       <p className="text-xs text-subtle-foreground">{t('intro')}</p>
       {check?.filed && check.carriedOut !== null && (
         <div data-testid="vat-offset-check" data-differs={check.differs ? 'true' : 'false'} className="space-y-1 text-xs">
-          <p className="text-muted-foreground">{t('check.line', { after: f.money(check.inputAfter), carried: f.money(check.carriedOut) })}</p>
+          <p className="text-muted-foreground">{t('check.line', { after: f.money(check.inputAfter, 'VND'), carried: f.money(check.carriedOut, 'VND') })}</p>
           {check.differs && (
             <p role="status" className="text-warning">
               {t('check.differs')}
@@ -878,7 +878,7 @@ export function ResultStrip({
         <div>
           <p className="text-xs font-medium text-muted-foreground">{t(result?.kind ?? 'carried')}</p>
           <p className="mt-1 text-3xl font-semibold tabular-nums whitespace-nowrap text-foreground" data-testid="vat-strip-result" data-kind={result?.kind ?? 'unknown'}>
-            {result ? f.money(result.amount) : '-'}
+            {result ? f.money(result.amount, 'VND') : '-'}
           </p>
         </div>
         <div className="md:shrink-0 [&>*]:w-full md:[&>*]:w-auto">{action}</div>
@@ -888,7 +888,7 @@ export function ResultStrip({
           label={t('inputVat')}
           value={
             <span className="text-base font-medium whitespace-nowrap" data-testid="vat-strip-input">
-              {f.money(amountOf('24'))}
+              {f.money(amountOf('24'), 'VND')}
             </span>
           }
           className="p-3"
@@ -897,7 +897,7 @@ export function ResultStrip({
           label={t('outputVat')}
           value={
             <span className="text-base font-medium whitespace-nowrap" data-testid="vat-strip-output">
-              {f.money(amountOf('35'))}
+              {f.money(amountOf('35'), 'VND')}
             </span>
           }
           className="p-3"
@@ -924,8 +924,8 @@ export function ResultStrip({
           className="p-3"
         />
       </StatStrip>
-      <p className="mt-3 text-xs text-subtle-foreground">{data.filed ? t('basisFiled') : t('basis', { amount: f.money(suggested25) })}</p>
-      {!data.filed && fileDeduct25 !== suggested25 && <p className="mt-1 text-xs text-warning">{t('fileNote', { amount: f.money(fileDeduct25) })}</p>}
+      <p className="mt-3 text-xs text-subtle-foreground">{data.filed ? t('basisFiled') : t('basis', { amount: f.money(suggested25, 'VND') })}</p>
+      {!data.filed && fileDeduct25 !== suggested25 && <p className="mt-1 text-xs text-warning">{t('fileNote', { amount: f.money(fileDeduct25, 'VND') })}</p>}
     </section>
   );
 }
@@ -1136,7 +1136,7 @@ export function VatPage() {
                         {indicator.label}
                         {locale === 'en' && INDICATOR_GLOSS[indicator.code] && <span className="block text-xs text-subtle-foreground">{INDICATOR_GLOSS[indicator.code]}</span>}
                       </TableCell>
-                      <TableCell className={`${NUM} font-medium text-foreground`}>{f.money(indicator.amount)}</TableCell>
+                      <TableCell className={`${NUM} font-medium text-foreground`}>{f.money(indicator.amount, 'VND')}</TableCell>
                     </TableRow>
                   ))}
                 </DataTable>
@@ -1145,7 +1145,7 @@ export function VatPage() {
                     <OtherRateVat invoices={otherVatInvoices} slug={slug} />
                   </div>
                 ) : (
-                  !isZeroAmount(otherSales) && <p className="mt-2 text-sm text-warning">{t('otherSales', { amount: f.money(otherSales) })}</p>
+                  !isZeroAmount(otherSales) && <p className="mt-2 text-sm text-warning">{t('otherSales', { amount: f.money(otherSales, 'VND') })}</p>
                 )}
               </section>
 
@@ -1166,19 +1166,19 @@ export function VatPage() {
                   foot={
                     <TableRow>
                       <TableCell className="text-foreground">{t('total')}</TableCell>
-                      <TableCell className={NUM}>{f.money(data.output.totals.taxable)}</TableCell>
-                      <TableCell className={NUM}>{f.money(data.output.totals.vat)}</TableCell>
-                      <TableCell className={NUM}>{f.money(data.input.totals.taxable)}</TableCell>
-                      <TableCell className={NUM}>{f.money(data.input.totals.vat)}</TableCell>
+                      <TableCell className={NUM}>{f.money(data.output.totals.taxable, 'VND')}</TableCell>
+                      <TableCell className={NUM}>{f.money(data.output.totals.vat, 'VND')}</TableCell>
+                      <TableCell className={NUM}>{f.money(data.input.totals.taxable, 'VND')}</TableCell>
+                      <TableCell className={NUM}>{f.money(data.input.totals.vat, 'VND')}</TableCell>
                     </TableRow>
                   }>
                   {rateRows.map(({ input, output }) => (
                     <TableRow key={input.rate}>
                       <TableCell className="text-foreground">{t(`rates.${input.rate}`)}</TableCell>
-                      <TableCell className={NUM}>{f.money(output?.taxable ?? '0')}</TableCell>
-                      <TableCell className={NUM}>{f.money(output?.vat ?? '0')}</TableCell>
-                      <TableCell className={NUM}>{f.money(input.taxable)}</TableCell>
-                      <TableCell className={NUM}>{f.money(input.vat)}</TableCell>
+                      <TableCell className={NUM}>{f.money(output?.taxable ?? '0', 'VND')}</TableCell>
+                      <TableCell className={NUM}>{f.money(output?.vat ?? '0', 'VND')}</TableCell>
+                      <TableCell className={NUM}>{f.money(input.taxable, 'VND')}</TableCell>
+                      <TableCell className={NUM}>{f.money(input.vat, 'VND')}</TableCell>
                     </TableRow>
                   ))}
                 </DataTable>
@@ -1224,7 +1224,7 @@ export function VatPage() {
                   <NativeSelect aria-label={t('xmlDeduct')} className="mt-1.5 w-full max-w-md" value={deduct} onChange={(e) => setDeduct(e.target.value as DeductChoice)}>
                     {DEDUCT_CHOICES.map((c) => (
                       <NativeSelectOption key={c} value={c}>
-                        {c === 'suggested' ? t('xmlDeductSuggested', { amount: f.money(data.paymentChecks.suggested25) }) : t(c === 'all' ? 'xmlDeductAll' : 'xmlDeductNone')}
+                        {c === 'suggested' ? t('xmlDeductSuggested', { amount: f.money(data.paymentChecks.suggested25, 'VND') }) : t(c === 'all' ? 'xmlDeductAll' : 'xmlDeductNone')}
                       </NativeSelectOption>
                     ))}
                   </NativeSelect>

@@ -39,7 +39,7 @@ function DepositCandidate({
           {t('candidate', {
             title: candidate.title,
             memo: candidate.memoToken,
-            amount: f.money(candidate.amount),
+            amount: f.money(candidate.amount, 'VND'),
           })}
         </span>
         <Badge variant="secondary">{t(`reason.${candidate.reason}`)}</Badge>

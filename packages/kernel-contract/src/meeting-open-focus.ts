@@ -66,38 +66,287 @@ export type OpenFocusAnswer = z.infer<typeof zOpenFocusAnswer>;
 // The pure code both sides use
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
 
-// The text as the model would be given it: on one line (a no-break space, a zero-width space and the like become a plain space), in NFKC (a full-width digit becomes the digit). A contact detail that only shows once
-// the text is flattened ("0901" and a no-break space and "234 567") must be found before it is sent, so the contact rule reads this form as well as the text as stored.
-const sentForm = (value: string): string => openFocusFlat(value).normalize('NFKC');
-const holdsContact = (value: string): boolean => holdsContactDetail(value) || holdsContactDetail(sentForm(value));
+const DAY_RE = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/u;
+const DAY_MS = 86_400_000;
+const MAX_FLAGS_SCAN = 256;
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !safeIsArray(value);
+}
+
+function readProp(target: unknown, key: string): { ok: true; value: unknown } | { ok: false } {
+  if (!isRecord(target)) return { ok: false };
+  try {
+    return { ok: true, value: target[key] };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+// Hermes-safe whitespace classifier (ASCII whitespace, C1 NEL, Unicode Zs/Zl/Zp).
+function isWhitespaceCode(code: number): boolean {
+  if (code === 0x20 || (code >= 0x09 && code <= 0x0d)) return true;
+  if (code < 0x80) return false;
+  return (
+    code === 0x0085 ||
+    code === 0x00a0 ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000
+  );
+}
+
+function isNonWhitespaceControl(code: number): boolean {
+  return (code < 0x20 && (code < 0x09 || code > 0x0d)) || (code >= 0x7f && code <= 0x9f && code !== 0x85);
+}
+
+// Hermes-safe classifier for zero-width, BiDi, invisible filler, and tag format characters.
+// Stripped instead of turned into spaces so invisible chars inside an email/URL/phone cannot bypass `holdsContact`.
+function isStrippedInvisibleCode(code: number): boolean {
+  if (code >= 0xe0000 && code <= 0xe007f) return true;
+  if (
+    code === 0x00ad ||
+    code === 0x034f ||
+    code === 0x061c ||
+    code === 0x06dd ||
+    code === 0x070f ||
+    code === 0x0890 ||
+    code === 0x0891 ||
+    code === 0x08e2 ||
+    code === 0x115f ||
+    code === 0x1160 ||
+    (code >= 0x180b && code <= 0x180e) ||
+    (code >= 0x200b && code <= 0x200f) ||
+    (code >= 0x202a && code <= 0x202e) ||
+    (code >= 0x2060 && code <= 0x206f) ||
+    code === 0x2800 ||
+    code === 0x3164 ||
+    code === 0xfeff ||
+    code === 0xffa0 ||
+    (code >= 0xfff9 && code <= 0xfffb)
+  ) {
+    return true;
+  }
+  return (
+    (code >= 0x0600 && code <= 0x0605) ||
+    code === 0x110bd ||
+    code === 0x110cd ||
+    (code >= 0x13430 && code <= 0x1343f) ||
+    (code >= 0x1bca0 && code <= 0x1bca3) ||
+    (code >= 0x1d173 && code <= 0x1d17a)
+  );
+}
+
+function isCombiningMarkCode(code: number): boolean {
+  return (
+    (code >= 0x0300 && code <= 0x036f) ||
+    (code >= 0x0483 && code <= 0x0489) ||
+    (code >= 0x0591 && code <= 0x05bd) ||
+    code === 0x05bf ||
+    code === 0x05c1 ||
+    code === 0x05c2 ||
+    code === 0x05c4 ||
+    code === 0x05c5 ||
+    code === 0x05c7 ||
+    (code >= 0x0610 && code <= 0x061a) ||
+    (code >= 0x064b && code <= 0x065f) ||
+    code === 0x0670 ||
+    (code >= 0x06d6 && code <= 0x06dc) ||
+    (code >= 0x06df && code <= 0x06e4) ||
+    code === 0x06e7 ||
+    code === 0x06e8 ||
+    (code >= 0x06ea && code <= 0x06ed) ||
+    code === 0x0e31 ||
+    (code >= 0x0e34 && code <= 0x0e3a) ||
+    (code >= 0x0e47 && code <= 0x0e4e) ||
+    (code >= 0x1ab0 && code <= 0x1aff) ||
+    (code >= 0x1dc0 && code <= 0x1dff) ||
+    (code >= 0x20d0 && code <= 0x20ff) ||
+    (code >= 0xfe00 && code <= 0xfe0f) ||
+    (code >= 0xfe20 && code <= 0xfe2f) ||
+    (code >= 0xe0100 && code <= 0xe01ef)
+  );
+}
+
+// Untruncated Hermes-safe flattening: strips invisible fillers/BiDi/non-whitespace controls/lone surrogates,
+// collapses Unicode whitespace/line/paragraph separators to single ASCII spaces, trims, and normalizes NFC.
+function sanitizeOpenFocusText(value: string): string {
+  if (typeof value !== 'string' || value.length === 0) return '';
+  let out = '';
+  let needSpace = false;
+  let hasOutput = false;
+  for (let i = 0; i < value.length; i += 1) {
+    const unit = value.charCodeAt(i);
+    if (isHighSurrogate(unit)) {
+      if (i + 1 < value.length) {
+        const low = value.charCodeAt(i + 1);
+        if (isLowSurrogate(low)) {
+          const cp = ((unit - 0xd800) << 10) + (low - 0xdc00) + 0x10000;
+          i += 1;
+          if (isStrippedInvisibleCode(cp)) continue;
+          if (needSpace) {
+            out += ' ';
+            needSpace = false;
+          }
+          out += value.slice(i - 1, i + 1);
+          hasOutput = true;
+        }
+      }
+      continue;
+    }
+    if (isLowSurrogate(unit)) continue;
+    if (isWhitespaceCode(unit)) {
+      if (hasOutput) needSpace = true;
+      continue;
+    }
+    if (isNonWhitespaceControl(unit) || isStrippedInvisibleCode(unit)) continue;
+    if (needSpace) {
+      out += ' ';
+      needSpace = false;
+    }
+    out += value[i] as string;
+    hasOutput = true;
+  }
+  return out.normalize('NFC');
+}
+
+function sliceCodePointsSafe(nfcText: string, maxChars: number): string {
+  if (maxChars <= 0 || nfcText.length === 0) return '';
+  const chars = Array.from(nfcText);
+  if (chars.length <= maxChars) return nfcText;
+  let end = maxChars;
+  const nextCp = chars[end]?.codePointAt(0) ?? -1;
+  if (isCombiningMarkCode(nextCp)) {
+    while (end > 0) {
+      const prevCp = chars[end - 1]?.codePointAt(0) ?? -1;
+      end -= 1;
+      if (!isCombiningMarkCode(prevCp)) break;
+    }
+  }
+  while (end > 0 && chars[end - 1] === ' ') end -= 1;
+  return chars.slice(0, end).join('');
+}
+
+// Check raw text, untruncated stripped/collapsed NFC form, untruncated NFKC form, and the sliced sent form (when truncated)
+// so invisible fillers, full-width characters, or contacts past TITLE_CHARS can never slip past `openFocusEligible`.
+const holdsContact = (value: string): boolean => {
+  if (typeof value !== 'string') return true;
+  if (holdsContactDetail(value)) return true;
+  const clean = sanitizeOpenFocusText(value);
+  if (clean !== value && holdsContactDetail(clean)) return true;
+  const nfkc = clean.normalize('NFKC');
+  if (nfkc !== clean && holdsContactDetail(nfkc)) return true;
+  const flat = sliceCodePointsSafe(clean, TITLE_CHARS);
+  if (flat !== clean) {
+    if (holdsContactDetail(flat)) return true;
+    const flatNfkc = flat.normalize('NFKC');
+    if (flatNfkc !== flat && flatNfkc !== nfkc && holdsContactDetail(flatNfkc)) return true;
+  }
+  return false;
+};
+
+// Reads and validates eligibility fields once so a stateful getter cannot return clean text on the check and PII on the emit.
+function readEligibleTitle(row: unknown): { ok: true; title: string } | { ok: false } {
+  const flagsProp = readProp(row, 'flags');
+  if (!flagsProp.ok || !safeIsArray(flagsProp.value)) return { ok: false };
+  let flagsLen: number;
+  try {
+    flagsLen = flagsProp.value.length;
+  } catch {
+    return { ok: false };
+  }
+  if (typeof flagsLen !== 'number' || !Number.isFinite(flagsLen) || flagsLen < 0 || flagsLen > MAX_FLAGS_SCAN) return { ok: false };
+  const limit = Math.floor(flagsLen);
+  for (let i = 0; i < limit; i += 1) {
+    let flag: unknown;
+    try {
+      flag = flagsProp.value[i];
+    } catch {
+      return { ok: false };
+    }
+    if (flag === 'contact_in_title') return { ok: false };
+  }
+
+  const titleProp = readProp(row, 'title');
+  const whoProp = readProp(row, 'who');
+  const whenProp = readProp(row, 'when');
+  if (
+    !titleProp.ok ||
+    !whoProp.ok ||
+    !whenProp.ok ||
+    typeof titleProp.value !== 'string' ||
+    typeof whoProp.value !== 'string' ||
+    typeof whenProp.value !== 'string'
+  ) {
+    return { ok: false };
+  }
+  if (holdsContact(titleProp.value) || holdsContact(whoProp.value) || holdsContact(whenProp.value)) return { ok: false };
+  return { ok: true, title: titleProp.value };
+}
 
 /**
- * Whether a row may be given to the model: no flag on its title, and no link, email address or phone number in its title, owner or due text, read as stored and read as it would be sent (flattened, NFKC), so a no-break
- * or zero-width space inside a number cannot hide it.
+ * Whether a row may be given to the model: no flag on its title, and no link, email address or phone number in its title, owner or due text, read as stored and read as it would be sent (stripped, flattened, NFKC, untruncated),
+ * so a no-break, zero-width or BiDi character inside a contact detail cannot hide it. Fails closed on malformed rows or throwing getters.
  */
 export function openFocusEligible(row: Pick<OpenActionItemRow, 'flags' | 'title' | 'who' | 'when'>): boolean {
-  return !row.flags.includes('contact_in_title') && !holdsContact(row.title) && !holdsContact(row.who) && !holdsContact(row.when);
+  return readEligibleTitle(row).ok;
 }
 
 export type OpenFocusDue = 'overdue' | 'this_week' | 'later' | 'none';
 
-const dayNumber = (date: string): number => {
-  const [y = 0, m = 1, d = 1] = date.split('-').map(Number);
-  return Math.floor(Date.UTC(y, m - 1, d) / 86_400_000);
-};
+function parseGregorianDayNumber(date: unknown): number | null {
+  if (typeof date !== 'string' || !DAY_RE.test(date)) return null;
+  const year = Number(date.slice(0, 4));
+  const month = Number(date.slice(5, 7));
+  const day = Number(date.slice(8, 10));
+  if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const probe = new Date(0);
+  probe.setUTCFullYear(year, month - 1, day);
+  const at = probe.getTime();
+  if (!Number.isFinite(at)) return null;
+  if (probe.getUTCFullYear() !== year || probe.getUTCMonth() !== month - 1 || probe.getUTCDate() !== day) return null;
+  return Math.floor(at / DAY_MS);
+}
 
 /**
- * Where a row stands against `today` (a Vietnam calendar day, YYYY-MM-DD): `overdue` (the list says so, or its day is before today), `this_week` (today or one of the next six days), `later`, or `none` (no day).
+ * Where a row stands against `today` (a Vietnam calendar day, YYYY-MM-DD): `overdue` (the list says so, or its valid day is before today), `this_week` (today or one of the next six days), `later`, or `none` (no valid day).
  */
 export function openFocusDue(row: Pick<OpenActionItemRow, 'overdue' | 'whenDate'>, today: string): OpenFocusDue {
-  if (row.whenDate === null) return row.overdue ? 'overdue' : 'none';
-  const days = dayNumber(row.whenDate) - dayNumber(today);
-  if (row.overdue || days < 0) return 'overdue';
+  const overdueProp = readProp(row, 'overdue');
+  const overdue = overdueProp.ok && overdueProp.value === true;
+  if (overdue) return 'overdue';
+  const whenDateProp = readProp(row, 'whenDate');
+  if (!whenDateProp.ok || typeof whenDateProp.value !== 'string') return 'none';
+  const whenDay = parseGregorianDayNumber(whenDateProp.value);
+  const todayDay = parseGregorianDayNumber(today);
+  if (whenDay === null || todayDay === null) return 'none';
+  const days = whenDay - todayDay;
+  if (days < 0) return 'overdue';
   return days <= 6 ? 'this_week' : 'later';
 }
 
-/** A row's text on one line, no control character, at most TITLE_CHARS characters. */
-export const openFocusFlat = (value: string): string => Array.from(value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, ' ').trim()).slice(0, TITLE_CHARS).join('');
+/** A row's text on one line, invisible fillers/controls/lone surrogates stripped, normalized NFC, at most TITLE_CHARS characters. */
+export const openFocusFlat = (value: string): string => sliceCodePointsSafe(sanitizeOpenFocusText(value), TITLE_CHARS);
 
 export interface OpenFocusLine {
   // Counting from 1: the number a pick names.
@@ -114,10 +363,56 @@ export interface OpenFocusLine {
  * pick can only be a row the caller reads. Only the title, the day, where the row stands and whether anyone holds it are given: no owner or due text, no meeting, no link, no person.
  */
 export function openFocusLines(rows: readonly OpenActionItemRow[], today: string): OpenFocusLine[] {
-  return rows
-    .slice(0, OPEN_FOCUS_ROWS_MAX)
-    .filter(openFocusEligible)
-    .map((row, index) => ({ n: index + 1, id: row.id, title: openFocusFlat(row.title), due: row.whenDate, state: openFocusDue(row, today), assigned: row.assigned }));
+  if (!safeIsArray(rows)) return [];
+  let len: number;
+  try {
+    len = rows.length;
+  } catch {
+    return [];
+  }
+  if (typeof len !== 'number' || !Number.isFinite(len) || len <= 0) return [];
+
+  const limit = Math.min(Math.floor(len), OPEN_FOCUS_ROWS_MAX);
+  const lines: OpenFocusLine[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    let row: unknown;
+    try {
+      row = rows[i];
+    } catch {
+      continue;
+    }
+    const eligible = readEligibleTitle(row);
+    if (!eligible.ok) continue;
+
+    const idProp = readProp(row, 'id');
+    const whenDateProp = readProp(row, 'whenDate');
+    const overdueProp = readProp(row, 'overdue');
+    const assignedProp = readProp(row, 'assigned');
+    if (
+      !idProp.ok ||
+      !whenDateProp.ok ||
+      !overdueProp.ok ||
+      !assignedProp.ok ||
+      typeof idProp.value !== 'string' ||
+      (whenDateProp.value !== null && typeof whenDateProp.value !== 'string') ||
+      typeof overdueProp.value !== 'boolean' ||
+      typeof assignedProp.value !== 'boolean'
+    ) {
+      continue;
+    }
+
+    const validDue = typeof whenDateProp.value === 'string' && parseGregorianDayNumber(whenDateProp.value) !== null ? whenDateProp.value : null;
+    const state = openFocusDue({ overdue: overdueProp.value, whenDate: validDue }, today);
+    lines.push({
+      n: lines.length + 1,
+      id: idProp.value,
+      title: openFocusFlat(eligible.title),
+      due: validDue,
+      state,
+      assigned: assignedProp.value,
+    });
+  }
+  return lines;
 }
 
 /** One row as a pick, with Vy's reason (or none for the code order). */
@@ -135,32 +430,109 @@ export function openFocusPickOf(row: OpenActionItemRow, reason: string | null): 
   };
 }
 
+function safePickOf(row: unknown, reason: string | null): OpenFocusPick | null {
+  const idProp = readProp(row, 'id');
+  const meetingIdProp = readProp(row, 'meetingId');
+  const meetingTitleProp = readProp(row, 'meetingTitle');
+  const heldAtProp = readProp(row, 'heldAt');
+  const titleProp = readProp(row, 'title');
+  const whenDateProp = readProp(row, 'whenDate');
+  const overdueProp = readProp(row, 'overdue');
+  const assignedProp = readProp(row, 'assigned');
+  if (
+    !idProp.ok ||
+    !meetingIdProp.ok ||
+    !meetingTitleProp.ok ||
+    !heldAtProp.ok ||
+    !titleProp.ok ||
+    !whenDateProp.ok ||
+    !overdueProp.ok ||
+    !assignedProp.ok ||
+    typeof idProp.value !== 'string' ||
+    typeof meetingIdProp.value !== 'string' ||
+    typeof meetingTitleProp.value !== 'string' ||
+    typeof heldAtProp.value !== 'string' ||
+    typeof titleProp.value !== 'string' ||
+    (whenDateProp.value !== null && typeof whenDateProp.value !== 'string') ||
+    typeof overdueProp.value !== 'boolean' ||
+    typeof assignedProp.value !== 'boolean'
+  ) {
+    return null;
+  }
+  return {
+    id: idProp.value,
+    meetingId: meetingIdProp.value,
+    meetingTitle: meetingTitleProp.value,
+    heldAt: heldAtProp.value,
+    title: titleProp.value,
+    whenDate: whenDateProp.value,
+    overdue: overdueProp.value,
+    assigned: assignedProp.value,
+    reason,
+  };
+}
+
 /**
  * The code order of the first OPEN_FOCUS_ROWS_MAX rows: overdue first (the longest overdue first), then the nearest due date, then the rows with no date; at every step a row nobody holds comes before one somebody
  * holds, and rows that still tie keep the list's order. The first OPEN_FOCUS_PICKS_MAX are the fallback the button shows with AI off. Pure; the rows are not changed.
  */
 export function openFocusRanked(rows: readonly OpenActionItemRow[], today: string): OpenActionItemRow[] {
-  const group = (row: OpenActionItemRow): number => {
-    const due = openFocusDue(row, today);
-    return due === 'overdue' ? 0 : due === 'none' ? 2 : 1;
-  };
-  return rows
-    .slice(0, OPEN_FOCUS_ROWS_MAX)
-    .map((row, index) => ({ row, index, group: group(row) }))
-    .sort((a, b) => {
-      if (a.group !== b.group) return a.group - b.group;
-      const aDue = a.row.whenDate ?? '';
-      const bDue = b.row.whenDate ?? '';
-      if (aDue !== bDue) return aDue < bDue ? -1 : 1;
-      if (a.row.assigned !== b.row.assigned) return a.row.assigned ? 1 : -1;
-      return a.index - b.index;
-    })
-    .map((entry) => entry.row);
+  if (!safeIsArray(rows)) return [];
+  let len: number;
+  try {
+    len = rows.length;
+  } catch {
+    return [];
+  }
+  if (typeof len !== 'number' || !Number.isFinite(len) || len <= 0) return [];
+
+  const limit = Math.min(Math.floor(len), OPEN_FOCUS_ROWS_MAX);
+  const entries: Array<{ row: OpenActionItemRow; index: number; group: number; dueKey: string; assigned: boolean }> = [];
+  for (let i = 0; i < limit; i += 1) {
+    let row: unknown;
+    try {
+      row = rows[i];
+    } catch {
+      continue;
+    }
+    const overdueProp = readProp(row, 'overdue');
+    const whenDateProp = readProp(row, 'whenDate');
+    const assignedProp = readProp(row, 'assigned');
+    if (
+      !overdueProp.ok ||
+      !whenDateProp.ok ||
+      !assignedProp.ok ||
+      typeof overdueProp.value !== 'boolean' ||
+      (whenDateProp.value !== null && typeof whenDateProp.value !== 'string') ||
+      typeof assignedProp.value !== 'boolean'
+    ) {
+      continue;
+    }
+    const validDue = typeof whenDateProp.value === 'string' && parseGregorianDayNumber(whenDateProp.value) !== null ? whenDateProp.value : null;
+    const due = openFocusDue({ overdue: overdueProp.value, whenDate: validDue }, today);
+    const group = due === 'overdue' ? 0 : due === 'none' ? 2 : 1;
+    const dueKey = due !== 'none' && validDue !== null ? validDue : '';
+    entries.push({ row: row as OpenActionItemRow, index: i, group, dueKey, assigned: assignedProp.value });
+  }
+
+  entries.sort((a, b) => {
+    if (a.group !== b.group) return a.group - b.group;
+    if (a.dueKey !== b.dueKey) return a.dueKey < b.dueKey ? -1 : 1;
+    if (a.assigned !== b.assigned) return a.assigned ? 1 : -1;
+    return a.index - b.index;
+  });
+  return entries.map((entry) => entry.row);
 }
 
 /** The code-built top five: the first OPEN_FOCUS_PICKS_MAX of `openFocusRanked`, with no reason. */
 export function openFocusFallback(rows: readonly OpenActionItemRow[], today: string): OpenFocusPick[] {
-  return openFocusRanked(rows, today)
-    .slice(0, OPEN_FOCUS_PICKS_MAX)
-    .map((row) => openFocusPickOf(row, null));
+  const ranked = openFocusRanked(rows, today);
+  const picks: OpenFocusPick[] = [];
+  for (const row of ranked) {
+    const pick = safePickOf(row, null);
+    if (pick === null) continue;
+    picks.push(pick);
+    if (picks.length >= OPEN_FOCUS_PICKS_MAX) break;
+  }
+  return picks;
 }

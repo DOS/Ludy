@@ -132,10 +132,23 @@ export function datesOrWeekdaysDiffer(source: string, translation: string): bool
  * (the digit rules already look at figures), and a form this file cannot read is silent, so a line is refused only for the swap a reader cannot see.
  */
 export function swappedDateGuard(source: string): (line: string, strictWeekday?: boolean) => boolean {
-  const written = datesIn(source);
-  const sourceDays = weekdaysIn(source);
+  return swappedDateGuardOver(heldDatesOf(source));
+}
+
+/** (#11460) The dates and weekdays of a source, read once: for guards that share a source (the recorder's notes) and add their own (the cited lines). */
+export interface HeldDates {
+  readonly written: readonly DateMention[];
+  readonly days: ReadonlySet<number>;
+}
+export function heldDatesOf(source: string): HeldDates {
+  return { written: datesIn(source), days: weekdaysIn(source) };
+}
+
+/** The same check as `swappedDateGuard`, over what several sources hold (each read once, by `heldDatesOf`). A date or a weekday that no single source writes is not held: the sources are not joined. */
+export function swappedDateGuardOver(...held: readonly HeldDates[]): (line: string, strictWeekday?: boolean) => boolean {
+  const written = held.flatMap((h) => h.written);
+  const sourceDays = new Set<number>(held.flatMap((h) => [...h.days]));
   const has = (day: number, month: number): boolean => written.some((w) => w.day === day && w.month === month);
-  // `strictWeekday` is for an item's "when", which the meetings module turns into a due date: a weekday in it that the source does not write is refused even when the source writes no weekday at all.
   return (line, strictWeekday = false) => {
     if (written.length > 0 && datesIn(line).some((d) => d.day !== d.month && !has(d.day, d.month) && has(d.month, d.day))) return true;
     return (sourceDays.size > 0 || strictWeekday) && [...weekdaysIn(line)].some((day) => !sourceDays.has(day));
