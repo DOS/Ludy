@@ -71,7 +71,7 @@ const STATUS_WORDS: ReadonlySet<string> = new Set(
 );
 
 // The words just before a wording that take it back ("chưa hoàn tất"), put it in the future ("cần hoàn tất", "sắp hết hạn") or in a condition ("sau khi ký xong"; "trong khi" sets no condition).
-const NEGATED = /(?<!\p{L})(?:chưa|không|chẳng|chả|not|never)(?: \S+){0,2} ?$/u;
+const NEGATED = /(?<!\p{L})(?:chưa|không(?! (?:những|chỉ)(?!\p{L}))|chẳng|chả|not(?! only)|never)(?: \S+){0,2} ?$/u;
 const AHEAD = /(?<!\p{L})(?:sẽ|sắp|cần|phải|để|dự kiến|hạn|chờ|đợi|nhằm|muốn|kịp|mong|hãy|nên|gần(?! đây)|có thể|tránh|kẻo|will|must|to be)(?: \S+){0,2} ?$/u;
 // A reminder, a goal or a question ("nhắc khách hoàn tất ký hợp đồng", "mục tiêu là hoàn tất"), in closed shapes only: "như đã nhắc" and "đã sớm hoàn tất" are none.
 const TO_DO = /^ ?(?:(?:cần|nên|hãy) )?(?:nhắc|đề nghị) (?:khách(?: hàng)?|đối tác|hai bên|các bên) (?:sớm )?$|(?<!\p{L})mục tiêu là (?:sớm )?$|(?<!\p{L})để (?:khách(?: hàng)?|đối tác|hai bên|các bên) sớm $|(?<!\p{L})hỏi (?:khách(?: hàng)?|đối tác) về việc $/u;
@@ -104,6 +104,11 @@ const PARTIAL_AFTER = /^ (?:(?:một|1) (?:phần|bên|người)|bởi|(?:(?:ở
 // Not when the words after the verb or in it say it is everybody ("đã ký bởi cả hai", "ký đủ bởi hai phía"), or name a second signer after "và" ("đã ký bởi bên A và bên B") who is not said to be still waiting.
 const EVERY_AFTER = /(?<!\p{L})(?:cả|đủ|tất cả|mọi|các|toàn bộ|đôi|hai|lẫn|cùng|đầy đủ|hết|trọn vẹn|toàn thể|everyone|both|all)(?!\p{L})/u;
 const SECOND_SIGNER = /(?<!\p{L})ký(?: xong)? (?:bởi|(?:ở |từ )?(?:phía|bên))(?: \S+){1,5} và (?!(?:\S+ ){0,4}(?:chưa|đang|chờ|đợi|sẽ|cần|còn|vẫn)(?!\p{L}))/u;
+// Two signers joined before the verb ("khách và bên mình đã ký"), read on the whole sentence because a clause ends at "và"; "khách đã ký và bên mình chưa ký" is not one.
+const SIGNER = '(?:\uf000|(?<!\\p{L})(?:khách|bên|đối tác|công ty|mình|chúng ta|anh|chị|ông|bà|sếp|giám đốc)(?!\\p{L}))';
+const BOTH_SIGNERS = new RegExp(`${SIGNER}(?: (?!(?:ký|đã|chưa|đang|chờ|đợi)(?!\\p{L}))\\S+){0,3} (?:và|cùng|với) ${SIGNER}(?: (?!(?:ký|chưa|đang|chờ|đợi|và)(?!\\p{L}))\\S+){0,5} ký(?!\\p{L})`, 'u');
+// "việc gửi hợp đồng cho khách (đã hoàn thành)": a task is the subject up to the verb; "việc chuẩn bị đã xong nên hợp đồng ..." has a new one.
+const TASK_SUBJECT = /^ ?(?:công )?việc (?!ký)(?:(?!(?:đã|xong|nên|vì|do|mà|để|thì|nhưng|khiến|làm|giúp)(?!\p{L}))\S+ )*$/u;
 // "nghĩa vụ thanh toán theo hợp đồng đã quá hạn" beside a fact code marked overdue: the obligation or the payment is late, the contract has not expired.
 const LATE_SUBJECT = /(?<!\p{L})(?:nghĩa vụ|khoản|công nợ|hóa đơn)(?: (?!(?:vì|do|bởi|tại|mà|nên|khi|thì|là|để)(?!\p{L}))\S+)* ?$/u;
 const OVERDUE = /(?<!(?<!\d)0 )(?<!\p{L})overdue(?!\p{L})/u;
@@ -119,7 +124,7 @@ interface Said {
   words: string;
 }
 
-/** What a clause says of the contract. `someSigned`: whether the line counts a signature, so that one signer may have signed. `overdue`: whether another cited fact is overdue. `obligation`: whether a confirmed obligation is cited. `oneSide`: whether the signer named after the verb may be the only one. `isOther` tells a "hoàn tất" of something else ("đã hoàn thành việc gửi hợp đồng"). */
+/** What a clause says of the contract. `someSigned`: whether the line counts a signature, so that one signer may have signed. `overdue`: whether another cited fact is overdue. `obligation`: whether a confirmed obligation is cited. `oneSide`: whether the signer a clause names may be the only one the sentence says signed. `isOther` tells a "hoàn tất" of something else ("đã hoàn thành việc gửi hợp đồng"). */
 function claimsOf(clause: string, someSigned: boolean, isOther: (before: string, after: string) => boolean = () => false, overdue = false, oneSide = true, obligation = false): Said[] {
   const claims: Said[] = [];
   for (const [wording, pattern] of CLAIMS) {
@@ -150,8 +155,8 @@ function claimsOf(clause: string, someSigned: boolean, isOther: (before: string,
       }
       if (claim === 'cancelled' && !past && CANCEL_TALK.test(before)) continue;
       if (unfinished && COUNTED.test(after)) continue;
-      if (claim === 'signed' && someSigned) {
-        if (oneSide && PARTIAL_AFTER.test(after) && !EVERY_AFTER.test(match[0] + after)) continue;
+      if (claim === 'signed' && someSigned && oneSide && !/(?<!\p{L})đều(?!\p{L})/u.test(before)) {
+        if (PARTIAL_AFTER.test(after) && !EVERY_AFTER.test(match[0] + after)) continue;
         // The subject is what stands between the last "hợp đồng" and the verb, with a signer named inside the wording ("đã được khách ký").
         const from = [...before.matchAll(CONTRACT_WORD)].at(-1)?.index;
         const subject = before.slice(from ?? 0) + match[0];
@@ -253,7 +258,9 @@ export function contractStatusHolds(sentenceText: string, cited: readonly Contra
   // "hoàn thành việc gửi hợp đồng", "việc gửi hợp đồng đã hoàn thành", "hoàn thành báo giá" beside a fact about a quote: something else is complete.
   const isOther = (before: string, after: string): boolean => {
     if (others.length === 0 || SIGNING_AFTER.test(after)) return false;
-    if (/^ (?:công )?việc (?!ký)/u.test(after) || /^ ?(?:công )?việc (?!ký)/u.test(before)) return true;
+    if (/^ (?:công )?việc (?!ký)/u.test(after) || TASK_SUBJECT.test(before)) return true;
+    // "hợp đồng bơ đã hoàn thành đúng hạn": the contract is the subject, whatever word another fact shares.
+    if (before.search(CONTRACT_WORD) >= 0) return false;
     const next = /^ ([\p{L}\p{N}]+)/u.exec(after)?.[1];
     return next !== undefined && !STATUS_WORDS.has(next) && otherWords.has(next);
   };
@@ -272,7 +279,7 @@ export function contractStatusHolds(sentenceText: string, cited: readonly Contra
     });
   const overdue = others.some((other) => OVERDUE.test(other.text));
   const obligation = others.some((other) => other.text.startsWith('confirmed obligation'));
-  const oneSide = !SECOND_SIGNER.test(text);
+  const oneSide = !SECOND_SIGNER.test(text) && !BOTH_SIGNERS.test(text);
   let subject: readonly Contract[] | null = others.length === 0 ? contracts : null;
   let every = false;
   let listed: readonly Contract[] = [];

@@ -270,10 +270,32 @@ describe('the status of an eSign contract in a brief sentence (#11775)', () => {
     all(['Hợp đồng bơ đến 2026-12-05 đã hết hạn.'], [contract('Bơ', NOBODY)], false);
   });
 
+  it('keeps the contract as the subject whatever word another fact shares', () => {
+    const decision: Fact = { kind: 'decision', text: 'Decision of the last meeting: Giao hàng đúng hạn sau cuộc họp giữa tháng.' };
+    all(
+      ['Hợp đồng bơ đã hoàn thành đúng hạn.', 'Hợp đồng bơ đã hoàn tất giữa hai bên.', 'Hợp đồng đã hoàn tất sau cuộc họp.', 'Việc chuẩn bị đã xong nên hợp đồng bơ đã hoàn tất.'],
+      [contract('Bơ', NOBODY), decision],
+      false,
+    );
+    all(['Hợp đồng bơ đã hoàn thành đúng hạn.'], [contract('Bơ', DONE), decision], true);
+  });
+
+  it('reads two signers joined before the verb as everybody', () => {
+    const both = ['Khách và bên mình đều đã ký xong hợp đồng.', 'Khách và bên mình đã ký hợp đồng.', `${PARTY} và bên mình đã ký xong.`];
+    all(both, [contract('Bơ', ONE)], false);
+    all(both, [contract('Bơ', DONE)], true);
+    all(['Khách đã ký và bên mình chưa ký.', 'Khách đã ký hợp đồng và bên mình đang chờ ký.'], [contract('Bơ', ONE)], true);
+  });
+
+  it('does not read "not only" as a negation', () => {
+    all(['Hợp đồng không chỉ đã hoàn tất.', 'Hợp đồng không những đã hoàn tất mà còn có hiệu lực sớm.'], [contract('Bơ', DONE)], true);
+    all(['Hợp đồng không chỉ đã hoàn tất.', 'Hợp đồng không những đã hoàn tất mà còn có hiệu lực sớm.'], [contract('Bơ', NOBODY)], false);
+  });
+
   it('stays fast on a repeated wording and refuses a text no brief holds', () => {
     const facts = [contract('Hợp đồng bơ', DONE), contract('Hợp đồng sữa', NOBODY)];
     const start = performance.now();
-    for (const word of ['đã ', 'chờ a ', 'hai ', 'hợp đồng ', 'bị a ', 'đã ký xong ', 'khi thì ']) contractStatusHolds(word.repeat(300), facts);
+    for (const word of ['đã ', 'chờ a ', 'hai ', 'hợp đồng ', 'bị a ', 'đã ký xong ', 'khi thì ', 'khách và ', 'việc a ', 'nghĩa vụ ']) contractStatusHolds(word.repeat(300), facts);
     expect(performance.now() - start).toBeLessThan(5000);
     expect(contractStatusHolds('a '.repeat(2000), facts)).toBe(false);
   });
