@@ -96,19 +96,20 @@ const UNAMBIGUOUS_STOCK_PROMISE_PATTERNS: readonly RegExp[] = [
   /\b100%\s*(?:con|co\s+san|co\s+du)\s+hang\b/gi,
   /\b(?:con\s+hang|co\s+hang|co\s+san(?:\s+hang)?|co\s+du\s+hang|san\s+hang|in\s+stock)\s+100%(?![\p{L}\p{N}_])/giu,
   /\bgiu\s+hang\s+(?:chac\s+chan|dam\s+bao|cam\s+ket|cam\s+doan)\b/gi,
-  /\b(?:guaranteed|definitely|certainly|always|100%)\s+(?:to\s+be\s+)?in\s+stock\b/gi,
-  /\b(?:guarantee|promise|assure)\s+(?:that\s+)?(?:it\s+is\s+|we\s+have\s+)?(?:in\s+stock|stock|availability)\b/gi,
+  /\b(?:guaranteed|definitely|certainly|always|100%)\s+(?:to\s+be\s+)?(?:in\s+stock|available)\b/gi,
+  /\b(?:guarantee|promise|assure)\s+(?:that\s+)?(?:it\s+is\s+|we\s+have\s+|this\s+is\s+)?(?:in\s+stock|stock|availability|available)\b/gi,
   /\b(?:stock|availability)\s+guaranteed\b/gi,
+  /\b(?:khong\s+bao\s+gio\s+het\s+hang|never\s+(?:be\s+|run\s+)?out\s+of\s+stock)\b/gi,
 ];
 
 // Clause-level bidirectional promise detection (catches subjects between verb and availability such as
 // "Dạ đảm bảo bên em còn hàng ạ", "Đảm bảo bên em có hàng", "Chắc chắn Cà phê Arabica 500g còn hàng ạ",
-// "We guarantee this coffee is in stock", and reversed "Còn hàng chắc chắn ạ"). `100%` is matched only adjacent
-// to availability phrases above so phrases like "100% nguyên chất, còn hàng" are not falsely flagged.
+// "We guarantee this coffee is in stock", and reversed or cross-comma "Còn hàng ạ, em đảm bảo luôn nhé").
+// `100%` is matched only adjacent to availability phrases above so phrases like "100% nguyên chất, còn hàng" are not falsely flagged.
 const PROMISE_VERB_IN_CLAUSE_RE =
   /\b(?:dam\s+bao|cam\s+ket|cam\s+doan|hua|chac\s+chan|bao\s+dam|khang\s+dinh|guaranteed|guarantee|promise|assure|definitely|certainly|always)\b/gi;
 const AVAILABILITY_IN_CLAUSE_RE = new RegExp(
-  `\\b(?:con\\s+hang\\b|co\\s+hang\\b|co\\s+${SAN_STOCK_WORD_FOLDED}(?:\\s+hang\\b)?|co\\s+du\\s+hang\\b|san\\s+hang\\b|in\\s+stock\\b|on\\s+hand\\b|con\\s+${NON_DURATION_QTY_FOLDED})`,
+  `\\b(?:con\\s+hang\\b|co\\s+hang\\b|co\\s+${SAN_STOCK_WORD_FOLDED}(?:\\s+hang\\b)?|co\\s+du\\s+hang\\b|san\\s+hang\\b|in\\s+stock\\b|on\\s+hand\\b|available\\b|khong(?:\\s+(?:bao\\s+gio|lo|so|the|co\\s+chuyen))?\\s+het\\s+hang\\b|(?:never|won't|will\\s+not)\\s+(?:be\\s+|run\\s+)?out\\s+of\\s+stock\\b|con\\s+${NON_DURATION_QTY_FOLDED})`,
   'gi',
 );
 
@@ -131,10 +132,10 @@ const CONDITIONAL_OR_QUESTION_BEFORE_STOCK_RE =
   /(?:^|[\s,;.\n!?])(?:neu|if|whether|lieu)\s+(?:[^,;.\n!?]{0,18}\s)?$/i;
 
 // Qualitative availability claims checked against `onHand > 0` ("còn hàng", "còn nhiều hàng", "còn rất nhiều hàng",
-// "có hàng", "có đủ hàng", "có sẵn", "sẵn hàng", "in stock", "on hand", "available", plus diacritic-strict bare
-// "vẫn còn ạ" / "vẫn có ạ" / "còn nhiều ạ").
+// "có hàng", "có đủ hàng", "có sẵn", "sẵn hàng", "không hết hàng", "chưa hết hàng", "in stock", "on hand",
+// "available", "never/won't be out of stock", plus diacritic-strict bare "vẫn còn ạ" / "vẫn có ạ" / "còn nhiều ạ").
 const IN_STOCK_CLAIM_RE =
-  /(?<![\p{L}\p{N}_])(?:(?:còn|con|có|co)\s+(?:(?:(?:rất|rat)\s+)?(?:nhiều|nhieu)|ít|it|một\s+ít|mot\s+it|đủ|du|sẵn|san|vài|vai|mấy|may)?\s*(?:hàng|hang)|có\s+sẵn|co\s+san|sẵn\s+hàng|san\s+hang|đang\s+sẵn(?:\s+(?:hàng|hang))?|dang\s+san(?:\s+(?:hàng|hang))?|in\s+stock|on\s+hand|available)(?![\p{L}\p{N}_])/giu;
+  /(?<![\p{L}\p{N}_])(?:(?:còn|con|có|co)\s+(?:(?:(?:rất|rat)\s+)?(?:nhiều|nhieu)|ít|it|một\s+ít|mot\s+it|đủ|du|sẵn|san|vài|vai|mấy|may)?\s*(?:hàng|hang)|có\s+sẵn|co\s+san|sẵn\s+hàng|san\s+hang|đang\s+sẵn(?:\s+(?:hàng|hang))?|dang\s+san(?:\s+(?:hàng|hang))?|(?:không|khong|chưa|chua)(?:\s+(?:bao\s+giờ|bao\s+gio|lo|sợ|so|thể|the|có\s+chuyện|co\s+chuyen))?\s+(?:hết|het)\s+(?:hàng|hang)|(?:never|won't|will\s+not)\s+(?:be\s+|run\s+)?out\s+of\s+stock|in\s+stock|on\s+hand|available)(?![\p{L}\p{N}_])/giu;
 const BARE_IN_STOCK_DIACRITIC_RE =
   /(?<![\p{L}\p{N}_])(?:(?:(?:hiện|đang|vẫn)\s+)?còn(?:\s+(?:nhiều|rất\s+nhiều|ít|một\s+ít))?|(?:vẫn|hiện)\s+có)(?=\s*(?:(?:anh|chị|em|bạn|mình)\s+)?(?:(?:ạ|nhé|nha)(?![\p{L}\p{N}_])|[,;.\n!?]|$))/giu;
 
@@ -331,6 +332,8 @@ const PRICE_QUALIFIER_WORDS = new Set([
   'tham', 'khao', 'zalo', 'da', 'la', 'chi', 'khoang', 'tam', 'tu', 'ban', 'sale', 'tot', 're', 'cao', 'thap',
 ]);
 const PRICE_BEFORE_PER_UNIT_ONE_RE = /(?:đ|₫|vnđ|vnd|đồng|dong|usd|eur|\$|(?:\d(?:k|tr|triệu|trieu|nghìn|nghin|ngàn|ngan)))\s*$/iu;
+const PRICE_AFTER_PER_UNIT_ONE_RE =
+  /^\s+[\p{L}]+\s+(?:(?:(?:giá|gia|đơn\s+giá|don\s+gia)(?:\s+(?:là|la|chỉ|chi|khoảng|khoang|tầm|tam|:))?|(?:là|la|chỉ|chi|:))\s*(?:(?:vnđ|vnd|usd|eur|\$|₫)\s*)?\d|(?:vnđ|vnd|usd|eur|\$|₫)\s*\d|\d[\d.,]*\s*(?:k|tr|triệu|trieu|nghìn|nghin|ngàn|ngan|tỷ|ty|vnđ|vnd|đồng|dong|usd|eur|đ|₫))/iu;
 const NUMERIC_SKU_RE = /^\d{3,40}$/;
 const NUMERIC_SKU_CUE_BEFORE_RE = /(?:^|[\s,;.(])(?:mã|ma|sku)(?:\s+(?:sp|sản\s+phẩm|san\s+pham|hàng|hang))?\s*[:#-]?\s*$/iu;
 const THOUSANDS_GROUPED_RE = /^-?\d{1,3}(?:[.,]\d{3})+(?:[.,]\d+)?$/;
@@ -469,17 +472,22 @@ export function detectStockAvailabilityPromise(body: string): string | null {
     return bm[0].trim().slice(0, 100);
   }
 
-  // Clause-level bidirectional check: promise verb + stock availability phrase in either order within one clause
-  // (never splitting inside decimal numbers like `12.5`), including diacritic-strict bare `còn` ("đảm bảo bên em vẫn còn ạ").
-  const rawClauses = normalized.split(/(?:[,;\n!?]+|(?<!\d)\.(?!\d))+/);
-  for (const rawClause of rawClauses) {
-    const trimmedRaw = rawClause.trim();
+  // Sentence-level bidirectional check: pair promise verb + stock availability phrase in either order within a
+  // sentence (including across commas, e.g. "còn hàng ạ, em đảm bảo luôn nhé" or "It's in stock, guaranteed")
+  // bounded by the 96-char span limit, evaluating negation/conditionals inside each match's own comma segment.
+  const commaSegBefore = (s: string, pos: number): string => {
+    const segStart = s.lastIndexOf(',', pos) + 1;
+    return s.slice(Math.max(segStart, pos - 32), pos);
+  };
+  const rawSentences = normalized.split(/(?:[;\n!?]+|(?<!\d)\.(?!\d))+/);
+  for (const rawSentence of rawSentences) {
+    const trimmedRaw = rawSentence.trim();
     if (trimmedRaw === '') continue;
     const trimmed = foldDiacritics(trimmedRaw);
     const verbs: Array<{ text: string; start: number; end: number }> = [];
     for (const vm of trimmed.matchAll(PROMISE_VERB_IN_CLAUSE_RE)) {
       const start = vm.index ?? 0;
-      const before = trimmed.slice(Math.max(0, start - 32), start);
+      const before = commaSegBefore(trimmed, start);
       if (NEGATION_BEFORE_PROMISE_RE.test(before)) continue;
       verbs.push({ text: vm[0], start, end: start + vm[0].length });
     }
@@ -488,7 +496,7 @@ export function detectStockAvailabilityPromise(body: string): string | null {
     for (const am of trimmed.matchAll(AVAILABILITY_IN_CLAUSE_RE)) {
       const start = am.index ?? 0;
       const end = start + am[0].length;
-      const before = trimmed.slice(Math.max(0, start - 32), start);
+      const before = commaSegBefore(trimmed, start);
       if (NEGATION_BEFORE_PROMISE_RE.test(before)) continue;
       if (CONDITIONAL_OR_QUESTION_BEFORE_STOCK_RE.test(before)) continue;
       const after = trimmed.slice(end, Math.min(trimmed.length, end + 24)).toLowerCase();
@@ -506,7 +514,7 @@ export function detectStockAvailabilityPromise(body: string): string | null {
       for (const bmClause of trimmedRaw.matchAll(BARE_IN_STOCK_DIACRITIC_RE)) {
         const bStart = bmClause.index ?? 0;
         const bEnd = bStart + bmClause[0].length;
-        const beforeBare = foldDiacritics(trimmedRaw.slice(Math.max(0, bStart - 32), bStart));
+        const beforeBare = foldDiacritics(commaSegBefore(trimmedRaw, bStart));
         if (NEGATION_BEFORE_PROMISE_RE.test(beforeBare)) continue;
         if (CONDITIONAL_OR_QUESTION_BEFORE_STOCK_RE.test(beforeBare)) continue;
         for (const v of verbs) {
@@ -1193,8 +1201,16 @@ function extractFiguresFromClause(
       nextWordFolded !== undefined &&
       (itemUnits.has(nextWordLower) || itemUnitsFolded.has(nextWordFolded) || QUANTITY_UNITS.has(nextWordLower) || QUANTITY_UNITS.has(nextWordFolded));
 
-    // Skip per-unit denominator `1` immediately after `/` or after a price ("250.000đ/1 túi", "250.000đ 1 túi").
-    if (numPart.trim() === '1' && isUnitAfter && (before.trimEnd().endsWith('/') || PRICE_BEFORE_PER_UNIT_ONE_RE.test(before))) {
+    // Skip per-unit denominator `1` immediately after `/` or a price ("250.000đ/1 túi", "250.000đ 1 túi"),
+    // or directly before a price cue/amount ("1 túi giá 250.000đ", "1 túi 250.000đ") when not preceded by a stock/order cue
+    // (the price's `extractPerUnitBefore` still enforces the unit check).
+    if (
+      numPart.trim() === '1' &&
+      isUnitAfter &&
+      (before.trimEnd().endsWith('/') ||
+        PRICE_BEFORE_PER_UNIT_ONE_RE.test(before) ||
+        (!STOCK_CONTEXT_BEFORE_RE.test(before) && !ORDER_QTY_BEFORE_RE.test(before) && PRICE_AFTER_PER_UNIT_ONE_RE.test(after)))
+    ) {
       continue;
     }
 

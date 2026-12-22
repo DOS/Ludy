@@ -1022,5 +1022,39 @@ describe('reply-item-check (#6821)', () => {
     expect(detectStockAvailabilityPromise('Em hứa với anh là còn hàng ạ')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Em không cam đoan còn hàng ạ')).toBeNull();
     expect(detectStockAvailabilityPromise('Em không dám hứa còn hàng ạ')).toBeNull();
+
+    // 33. Cross-comma promise pairing (both orders), `available` guarantees, negated out-of-stock promises/claims
+    // (at zero and positive stock), and leading `1 <unit>` per-unit price phrasing (`1 túi giá 250.000đ`).
+    for (const crossCommaPromise of [
+      'Cà phê Arabica 500g còn hàng ạ, em đảm bảo luôn nhé',
+      'Cà phê Arabica 500g còn 12.5 túi ạ, em cam kết ạ',
+      'Em đảm bảo, Cà phê Arabica 500g còn hàng ạ',
+      "It's in stock, guaranteed",
+      'We guarantee it is available',
+      'Definitely available',
+      'Always available',
+      'Đảm bảo không hết hàng ạ',
+      'Cam kết không bao giờ hết hàng ạ',
+      'Bên em không bao giờ hết hàng ạ',
+      'We never run out of stock',
+    ]) {
+      expect(detectStockAvailabilityPromise(crossCommaPromise), crossCommaPromise).not.toBeNull();
+    }
+    expect(
+      detectStockAvailabilityPromise('Cà phê Arabica 500g còn hàng ạ, nhưng bên em không đảm bảo còn hàng cho đến khi anh chốt đơn.'),
+    ).toBeNull();
+    expect(detectStockAvailabilityPromise('We cannot guarantee it is available.')).toBeNull();
+    expect(detectStockAvailabilityPromise('Bên em không cam kết không hết hàng ạ.')).toBeNull();
+
+    const negatedOutOfStockZero = checkReplyItemFigures('Cốc đảm bảo không hết hàng ạ.', [cupZeroSource]);
+    expect(negatedOutOfStockZero.status).toBe('mismatch');
+    expect(negatedOutOfStockZero.stockPromise).not.toBeNull();
+    const negatedOutOfStockClaimZero = checkReplyItemFigures('Cốc không hết hàng đâu ạ.', [cupZeroSource]);
+    expect(negatedOutOfStockClaimZero.status).toBe('mismatch');
+    const negatedOutOfStockPos = checkReplyItemFigures('Cà phê Arabica 500g đảm bảo không hết hàng ạ.', [COFFEE]);
+    expect(negatedOutOfStockPos.stockPromise).not.toBeNull();
+
+    expect(checkReplyItemFigures('Cà phê Arabica 500g 1 túi giá 250.000đ ạ.', [COFFEE]).status).toBe('verified');
+    expect(checkReplyItemFigures('Cà phê Arabica 500g 1 thùng giá 250.000đ ạ.', [COFFEE]).status).toBe('mismatch');
   });
 });
