@@ -111,17 +111,17 @@ export function summarizeHeadcountSlots(
   let activeHeadcount = 0;
   let openJobOpeningCount = 0;
   let remainingSlots = 0;
-  let hasFullOrExceeded = false;
 
   for (const bucket of primaryBuckets) {
     approvedHeadcount += bucket.approvedHeadcount;
     activeHeadcount += bucket.activeHeadcount;
     openJobOpeningCount += bucket.openJobOpeningCount;
     remainingSlots += bucket.remainingSlots;
-    if (bucket.remainingSlots <= 0) {
-      hasFullOrExceeded = true;
-    }
   }
+
+  // Evaluate full/exceeded status across ALL visible scopes so a full branch or department
+  // is never masked by positive remaining slots in a broader/parallel scope.
+  const hasFullOrExceeded = allBuckets.some((bucket) => bucket.remainingSlots <= 0);
 
   return {
     approvedHeadcount,
@@ -347,13 +347,20 @@ export function HrHeadcountQuotaStrip({
             {t('fiscalYearBadge', { year: String(data?.fiscalYear ?? resolvedYear) })}
           </Badge>
           {slots.length > 0 && (
-            <Badge variant={slotBadgeVariant(summary.remainingSlots)} data-testid="hr-headcount-quota-status">
-              {summary.remainingSlots < 0
-                ? t('statusExceeded', { count: String(Math.abs(summary.remainingSlots)) })
-                : summary.remainingSlots === 0
-                  ? t('statusFull')
-                  : t('statusRemaining', { count: String(summary.remainingSlots) })}
-            </Badge>
+            <>
+              <Badge variant={slotBadgeVariant(summary.remainingSlots)} data-testid="hr-headcount-quota-status">
+                {summary.remainingSlots < 0
+                  ? t('statusExceeded', { count: String(Math.abs(summary.remainingSlots)) })
+                  : summary.remainingSlots === 0
+                    ? t('statusFull')
+                    : t('statusRemaining', { count: String(summary.remainingSlots) })}
+              </Badge>
+              {summary.remainingSlots > 0 && summary.hasFullOrExceeded && (
+                <Badge variant="warning" data-testid="hr-headcount-quota-scope-alert">
+                  {t('statusSomeScopesFull')}
+                </Badge>
+              )}
+            </>
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -629,16 +636,14 @@ export function HrOpeningBudgetAdvisoryBanner({
   const slotsData = slotsOverride ?? managerSlotsQ.data;
   if (!slotsData || slotsData.slots.length === 0) return null;
 
+  // Match backend `budgetAdvisoryCheck` scope rules strictly:
+  // when a department is chosen, match that department (or fall back to org-wide slots);
+  // when no department is chosen, match ONLY org-wide slots (never sum unrelated department/branch slots).
   const matchingSlots = departmentId
     ? slotsData.slots.filter((s) => s.departmentId === departmentId)
     : slotsData.slots.filter((s) => s.scopeType === 'org');
   const fallbackOrgSlots = departmentId ? slotsData.slots.filter((s) => s.scopeType === 'org') : [];
-  const effectiveSlots =
-    matchingSlots.length > 0
-      ? matchingSlots
-      : departmentId
-        ? fallbackOrgSlots
-        : slotsData.slots;
+  const effectiveSlots = matchingSlots.length > 0 ? matchingSlots : fallbackOrgSlots;
   if (effectiveSlots.length === 0) return null;
   const summary = summarizeHeadcountSlots(effectiveSlots);
   const remainingAfter = summary.remainingSlots - 1;

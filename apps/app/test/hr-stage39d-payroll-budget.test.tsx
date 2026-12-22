@@ -879,6 +879,68 @@ describe('HR Stage 39D S39D-3: Payroll Budget Planner, +1 Hire Simulator, Headco
       expect(managerAdvisoryHtml).not.toMatch(/VND|₫|gross|salary|payrollCap|lương/i);
     }
 
+    // Manager opening advisory with NO department selected and NO org-scope slots returns ''
+    // (never sums unrelated department/branch slots).
+    expect(
+      renderWithLocale(
+        <HrOpeningBudgetAdvisoryBanner isOwnerOrAdmin={false} departmentId={null} slotsOverride={slots} />,
+        'vi',
+      ),
+    ).toBe('');
+
+    // When department has remaining slots (2 left) but a branch is full (0 left),
+    // summarizeHeadcountSlots flags hasFullOrExceeded=true across all scopes and renders warning badge.
+    const deptOkBranchFull = makeHeadcountSlots({
+      slots: [
+        {
+          id: SLOT_1,
+          legalEntityId: LE_ID,
+          fiscalYear: 2026,
+          scopeType: 'department',
+          departmentId: DEPT_SALES,
+          departmentName: 'Kinh doanh',
+          workLocationId: null,
+          workLocationName: null,
+          roleTitle: 'Chuyên viên kinh doanh',
+          approvedHeadcount: 4,
+          activeHeadcount: 2,
+          openJobOpeningCount: 0,
+          remainingSlots: 2,
+          plannedStartMonth: null,
+          status: 'active',
+        },
+        {
+          id: SLOT_2,
+          legalEntityId: LE_ID,
+          fiscalYear: 2026,
+          scopeType: 'work_location',
+          departmentId: null,
+          departmentName: null,
+          workLocationId: BRANCH_HCM,
+          workLocationName: 'Chi nhánh Q1',
+          roleTitle: 'Cửa hàng phó',
+          approvedHeadcount: 2,
+          activeHeadcount: 2,
+          openJobOpeningCount: 0,
+          remainingSlots: 0,
+          plannedStartMonth: null,
+          status: 'active',
+        },
+      ],
+    });
+    expect(summarizeHeadcountSlots(deptOkBranchFull.slots)).toEqual({
+      approvedHeadcount: 4,
+      activeHeadcount: 2,
+      openJobOpeningCount: 0,
+      remainingSlots: 2,
+      hasFullOrExceeded: true,
+    });
+    const mixedAlertHtml = renderWithLocale(
+      <HrHeadcountQuotaStrip enabled={true} dataOverride={deptOkBranchFull} />,
+      'en',
+    );
+    expect(mixedAlertHtml).toContain('data-testid="hr-headcount-quota-scope-alert"');
+
     // Manager opening advisory for a department with no configured headcount slot (and no org slot) hides cleanly
     // instead of misattributing another department's quota.
     expect(
@@ -1075,6 +1137,7 @@ describe('HR Stage 39D S39D-3: Payroll Budget Planner, +1 Hire Simulator, Headco
       targetRevEdited: false,
       targetPctEdited: false,
       existingPlan: {
+        payrollCapVnd: '900000000',
         targetRevenueVnd: '3600000000',
         targetPayrollPctOfRevenue: '40',
         employerBurdenIncluded: false,
@@ -1097,6 +1160,28 @@ describe('HR Stage 39D S39D-3: Payroll Budget Planner, +1 Hire Simulator, Headco
       sourceKind: 'manual_cap',
     });
 
+    // Editing ONLY targetRevenueVnd on an existing plan with NO targetPayrollPctOfRevenue preserves
+    // the exact stored annual cap verbatim (even when not divisible by 12, never wiping cap to '0').
+    const revenueOnlyEditNoPct = buildAnnualOrgBudgetUpsertInput({
+      legalEntityId: LE_ID,
+      fiscalYear: 2026,
+      manualMonthlyCapVnd: '',
+      targetMonthlyRevenueVnd: '400000000',
+      targetPayrollPctOfRevenue: '',
+      manualCapEdited: false,
+      targetRevEdited: true,
+      targetPctEdited: false,
+      existingPlan: {
+        payrollCapVnd: '1000000000',
+        targetRevenueVnd: '3600000000',
+        targetPayrollPctOfRevenue: null,
+        employerBurdenIncluded: true,
+        note: null,
+      },
+    });
+    expect(revenueOnlyEditNoPct.payload.payrollCapVnd).toBe('1000000000');
+    expect(revenueOnlyEditNoPct.payload.targetRevenueVnd).toBe('4800000000');
+
     // Target-only edit on an existing plan (changing 25% -> 20% while prefilled cap was 75M) derives new 60M cap
     const targetOnlyEdit = buildAnnualOrgBudgetUpsertInput({
       legalEntityId: LE_ID,
@@ -1108,6 +1193,7 @@ describe('HR Stage 39D S39D-3: Payroll Budget Planner, +1 Hire Simulator, Headco
       targetRevEdited: false,
       targetPctEdited: true,
       existingPlan: {
+        payrollCapVnd: '900000000',
         targetRevenueVnd: '3600000000',
         targetPayrollPctOfRevenue: '25',
         employerBurdenIncluded: true,
@@ -1140,6 +1226,7 @@ describe('HR Stage 39D S39D-3: Payroll Budget Planner, +1 Hire Simulator, Headco
       targetRevEdited: true,
       targetPctEdited: true,
       existingPlan: {
+        payrollCapVnd: '900000000',
         targetRevenueVnd: '3600000000',
         targetPayrollPctOfRevenue: '25',
         employerBurdenIncluded: true,

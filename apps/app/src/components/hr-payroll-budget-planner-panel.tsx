@@ -48,6 +48,7 @@ import {
 import { DataTable, Empty, ErrorText, LoadError, MoneyText, Notice, TableSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
@@ -136,7 +137,11 @@ export function buildAnnualOrgBudgetUpsertInput(params: {
   existingPlan?:
     | Pick<
         HrBudgetPlanView,
-        'targetRevenueVnd' | 'targetPayrollPctOfRevenue' | 'employerBurdenIncluded' | 'note'
+        | 'payrollCapVnd'
+        | 'targetRevenueVnd'
+        | 'targetPayrollPctOfRevenue'
+        | 'employerBurdenIncluded'
+        | 'note'
       >
     | null
     | undefined;
@@ -161,21 +166,45 @@ export function buildAnnualOrgBudgetUpsertInput(params: {
     ? targetPct
     : targetPct || existing?.targetPayrollPctOfRevenue || '';
 
-  const deriveFromRatio =
-    (targetRevEdited || targetPctEdited) &&
-    !manualCapEdited &&
-    effectiveMonthlyRev !== '' &&
-    effectiveTargetPct !== '';
+  const hasFullRatio = effectiveMonthlyRev !== '' && effectiveTargetPct !== '';
+  const deriveFromRatio = (targetRevEdited || targetPctEdited) && !manualCapEdited && hasFullRatio;
 
-  const sourceKind: 'manual_cap' | 'target_revenue_pct' =
-    deriveFromRatio || !manualCap ? 'target_revenue_pct' : 'manual_cap';
+  let sourceKind: 'manual_cap' | 'target_revenue_pct';
+  let monthlyCapDecimal: ReturnType<typeof money>;
+  let annualCapVnd: string;
 
-  const monthlyCapDecimal =
-    sourceKind === 'manual_cap'
-      ? money(manualCap).toDecimalPlaces(0)
-      : money(effectiveMonthlyRev).times(money(effectiveTargetPct)).div(100).toDecimalPlaces(0);
-
-  const annualCapVnd = monthlyCapDecimal.times(12).toFixed(0);
+  if (manualCapEdited && manualCap !== '') {
+    sourceKind = 'manual_cap';
+    monthlyCapDecimal = money(manualCap).toDecimalPlaces(0);
+    annualCapVnd = monthlyCapDecimal.times(12).toFixed(0);
+  } else if (deriveFromRatio) {
+    sourceKind = 'target_revenue_pct';
+    monthlyCapDecimal = money(effectiveMonthlyRev)
+      .times(money(effectiveTargetPct))
+      .div(100)
+      .toDecimalPlaces(0);
+    annualCapVnd = monthlyCapDecimal.times(12).toFixed(0);
+  } else if (existing?.payrollCapVnd) {
+    // Preserve the exact stored annual cap when neither manual cap nor a complete ratio was edited.
+    sourceKind = 'manual_cap';
+    annualCapVnd = existing.payrollCapVnd;
+    monthlyCapDecimal = money(existing.payrollCapVnd).div(12).toDecimalPlaces(0);
+  } else if (manualCap !== '') {
+    sourceKind = 'manual_cap';
+    monthlyCapDecimal = money(manualCap).toDecimalPlaces(0);
+    annualCapVnd = monthlyCapDecimal.times(12).toFixed(0);
+  } else if (hasFullRatio) {
+    sourceKind = 'target_revenue_pct';
+    monthlyCapDecimal = money(effectiveMonthlyRev)
+      .times(money(effectiveTargetPct))
+      .div(100)
+      .toDecimalPlaces(0);
+    annualCapVnd = monthlyCapDecimal.times(12).toFixed(0);
+  } else {
+    sourceKind = 'manual_cap';
+    monthlyCapDecimal = money(0);
+    annualCapVnd = '0';
+  }
 
   let resolvedTargetRev: string | null | undefined;
   if (targetRevEdited) {
@@ -434,6 +463,8 @@ export function HrPayrollBudgetPlannerPanel({
   const t = useTranslations('hrPayroll.budgetPlanner');
   const f = useFormat();
   const locale = useLocale() === 'en' ? 'en' : 'vi';
+  const coworkerNames = useCoworkerNames();
+  const financeName = coworkerNames.finance;
   const uid = useId();
 
   const [startMonth, setStartMonth] = useState(
@@ -500,7 +531,16 @@ export function HrPayrollBudgetPlannerPanel({
     if (briefOverride === undefined) {
       setBriefResult(null);
     }
-  }, [activeLegalEntityId, startMonth, horizonMonths, includeTetAccrual, briefOverride]);
+  }, [
+    activeLegalEntityId,
+    startMonth,
+    horizonMonths,
+    includeTetAccrual,
+    includeUnionFee,
+    includePendingOffers,
+    includePlannedHeadcount,
+    briefOverride,
+  ]);
 
   // Keep headcount planned start month aligned to the active fiscal year when startMonth changes years.
   useEffect(() => {
@@ -746,7 +786,7 @@ export function HrPayrollBudgetPlannerPanel({
         departmentId: scopeType === 'department' ? hcDeptId : null,
         workLocationId: scopeType === 'work_location' ? hcBranchId : null,
         roleTitle: hcRoleTitle.trim(),
-        approvedHeadcount: Number.parseInt(hcApprovedCount.trim(), 10),
+        approvedHeadcount: Number(hcApprovedCount.trim()),
         ...(cleanGross ? { plannedMonthlyGrossVnd: cleanGross } : {}),
         ...(MONTH_RE.test(hcPlannedMonth) ? { plannedStartMonth: hcPlannedMonth } : {}),
       });
@@ -869,7 +909,7 @@ export function HrPayrollBudgetPlannerPanel({
     revenueInputValid &&
     pctInputValid &&
     manualCapInputValid &&
-    (hasManualCapInput || (hasRevenueInput && hasPctInput));
+    (hasManualCapInput || (hasRevenueInput && hasPctInput) || Boolean(existingAnnualOrgPlan));
 
   const derivedMonthlyCapPreview =
     (targetRevEdited || targetPctEdited) &&
@@ -881,13 +921,14 @@ export function HrPayrollBudgetPlannerPanel({
       ? money(cleanRevenue).times(money(cleanPct)).div(100).toDecimalPlaces(0).toFixed(0)
       : null;
 
-  const parsedHcCount = Number.parseInt(hcApprovedCount.trim(), 10);
+  const trimmedHcCount = hcApprovedCount.trim();
+  const parsedHcCount = /^\d+$/.test(trimmedHcCount) ? Number(trimmedHcCount) : Number.NaN;
   const hcGrossValid =
     hcPlannedGross.trim() === '' ||
     NON_NEGATIVE_MONEY_RE.test(normalizeBudgetMoneyInput(hcPlannedGross, locale));
   const canSaveHeadcount =
     hcRoleTitle.trim().length > 0 &&
-    Number.isInteger(parsedHcCount) &&
+    Number.isSafeInteger(parsedHcCount) &&
     parsedHcCount >= 0 &&
     parsedHcCount <= 10000 &&
     hcGrossValid;
@@ -963,6 +1004,7 @@ export function HrPayrollBudgetPlannerPanel({
               type="button"
               size="sm"
               className={PHONE_TARGET}
+              disabled={!monthValid}
               onClick={() => setSimulatorOpen(true)}
               data-testid="hr-budget-open-simulator"
             >
@@ -1296,12 +1338,16 @@ export function HrPayrollBudgetPlannerPanel({
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="text-sm font-semibold text-foreground">{t('ly.title')}</h3>
+                  <h3 className="text-sm font-semibold text-foreground">
+                    {t('ly.title', { finance: financeName })}
+                  </h3>
                   <Badge variant="outline" data-testid="hr-budget-ly-llm-zero">
                     {t('ly.deterministicBadge')}
                   </Badge>
                 </div>
-                <p className="text-xs text-muted-foreground">{t('ly.subtitle')}</p>
+                <p className="text-xs text-muted-foreground">
+                  {t('ly.subtitle', { finance: financeName })}
+                </p>
               </div>
               <Button
                 type="button"
@@ -1312,7 +1358,9 @@ export function HrPayrollBudgetPlannerPanel({
                 onClick={() => briefMut.mutate()}
                 data-testid="hr-budget-ly-brief-btn"
               >
-                {briefMut.isPending ? t('ly.generatingBriefBtn') : t('ly.generateBriefBtn')}
+                {briefMut.isPending
+                  ? t('ly.generatingBriefBtn')
+                  : t('ly.generateBriefBtn', { finance: financeName })}
               </Button>
             </div>
 
@@ -1363,7 +1411,9 @@ export function HrPayrollBudgetPlannerPanel({
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-xs font-semibold text-foreground">{t('ly.briefHeading')}</span>
+                    <span className="text-xs font-semibold text-foreground">
+                      {t('ly.briefHeading', { finance: financeName })}
+                    </span>
                     {activeBrief.tainted && (
                       <Badge variant="proposal" data-testid="hr-budget-ly-tainted-badge">
                         {t('ly.taintedBadge')}
@@ -1374,6 +1424,12 @@ export function HrPayrollBudgetPlannerPanel({
                     {t(`ly.aiReasons.${activeBrief.ai.reason}`)}
                   </Badge>
                 </div>
+
+                {(!includeUnionFee || !includePendingOffers || !includePlannedHeadcount) && (
+                  <p className="text-xs text-muted-foreground" data-testid="hr-budget-ly-baseline-scope-note">
+                    {t('ly.baselineScopeNote')}
+                  </p>
+                )}
 
                 {!activeBrief.ai.ok && (
                   <p className="text-xs text-muted-foreground" data-testid="hr-budget-ly-fallback-note">

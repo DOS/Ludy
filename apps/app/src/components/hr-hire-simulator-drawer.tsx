@@ -186,8 +186,9 @@ export function HrHireSimulatorDrawer({
 
   const normalizedGross = normalizeBudgetMoneyInput(grossInput, locale);
   const grossValid = normalizedGross !== '' && NON_NEGATIVE_MONEY_RE.test(normalizedGross);
-  const parsedCount = Number.parseInt(countInput.trim(), 10);
-  const countValid = Number.isInteger(parsedCount) && parsedCount >= 1 && parsedCount <= 1000;
+  const trimmedCount = countInput.trim();
+  const parsedCount = /^\d+$/.test(trimmedCount) ? Number(trimmedCount) : Number.NaN;
+  const countValid = Number.isSafeInteger(parsedCount) && parsedCount >= 1 && parsedCount <= 1000;
 
   const normalizedOtherBurn = otherBurnInput.trim() === '' ? '' : normalizeBudgetMoneyInput(otherBurnInput, locale);
   const otherBurnValid =
