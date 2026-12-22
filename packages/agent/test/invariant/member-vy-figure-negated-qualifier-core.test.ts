@@ -60,4 +60,15 @@ describe('a negated qualifier is no qualifier of the count', () => {
     }
     for (const line of ['Không có 1 nghĩa vụ quá hạn.', 'Chưa có 1 nghĩa vụ quá hạn.']) for (const form of forms(line)) expect(briefFiguresPaired(form, [OBLIGATION]), form).toBe(false);
   });
+
+  // A people word exempts a count from the rule in front of the figure only when a signing word follows it (#11848): "vị trí", "bên hóa đơn", "vị khách", "thành viên quá hạn" are no signers.
+  it('drops a negator in front of a count that a people word names but no signing word follows ("vị trí", "bên hóa đơn", "vị khách", "thành viên", "đối tác")', () => {
+    const ALL_OVERDUE = 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 2 open invoices; 2 overdue; overdue: 8.000.000 VND; oldest overdue due: 2026-10-30';
+    for (const line of ['Không có 2 thành viên quá hạn.', 'Không có 2 đối tác quá hạn.', 'Không có 2 vị khách quá hạn.', 'Chưa có 2 bên hóa đơn quá hạn.', 'Chưa có 2 vị trí hóa đơn quá hạn.', 'Chưa có 2 vị trí quá hạn.']) {
+      for (const form of forms(line)) expect(briefFiguresPaired(form, [ALL_OVERDUE]), form).toBe(false);
+    }
+    for (const line of ['Không có 1 thành viên quá hạn.', 'Không có 1 vị khách quá hạn.', 'Chưa có 1 vị trí quá hạn.']) {
+      for (const form of forms(line)) for (const fact of [RECEIVABLE, OBLIGATION]) expect(briefFiguresPaired(form, [fact]), form).toBe(false);
+    }
+  });
 });
