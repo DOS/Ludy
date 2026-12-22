@@ -260,10 +260,7 @@ const PENDING_TABLES = new Set<string>([
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
   // #9580 (Phase 2A Ludy Messenger core, step 0 #9581 -> step 1; Refs #9274): ludy_messenger.channel, channel_member, message, message_reaction, and read_cursor graduated to active RLS checks.
-  // #11757 (Messenger Pillar 2, step 0): MACHINERY incoming/outgoing webhooks and outbound delivery logs. Land before their tables.
-  'ludy_messenger.incoming_webhook',
-  'ludy_messenger.outgoing_webhook',
-  'ludy_messenger.outgoing_webhook_delivery',
+  // #11757 (Messenger Pillar 2, graduated from Step 0 #11777): ludy_messenger.incoming_webhook, outgoing_webhook, and outgoing_webhook_delivery graduated to active MACHINERY RLS checks.
   // #7656 (the metadata of a member's own notes): ludy_notes.note_meta graduated to active RLS checks.
   // #8344 (Wave 17A Slice 2, step 0 -> Slice 2): ludy_notes.note_share_link and ludy_notes.note_share_otp graduated to active RLS checks.
   // #6748 / #6749 Step 0 -> #6752 (Wave 14A Slice 3, ADR-0067): ludy_notes.todo_feed graduated to active RLS checks.
