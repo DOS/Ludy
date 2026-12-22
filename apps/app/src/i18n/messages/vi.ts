@@ -31868,6 +31868,7 @@ export const vi = {
         unassignedBadge: '{count} việc chưa ghép được người (sẽ để trống)',
         overdueBadge: '{count} việc đã quá hạn',
         rejectedBadge: '{count} dòng bị bỏ qua',
+        columnsTruncatedNotice: 'Nguồn có {total} cột. Chỉ tạo tối đa {max} cột bảng đầu tiên; các công việc ở cột còn lại vẫn giữ nguyên trạng thái đã ghép.',
       },
       preview: {
         cappedNotice: 'Đang hiển thị {shown} trong tổng số {total} công việc sẵn sàng nhập.',
@@ -31919,6 +31920,7 @@ export const vi = {
         unassignedFallback: 'Để trống người làm',
         skippedRows: 'Dòng bị bỏ qua',
         rejectsListTitle: 'Danh sách {count} dòng không được nhập',
+        rejectsCappedNotice: 'Đang hiển thị {shown} trong tổng số {total} dòng bị bỏ qua. Tải CSV dòng bỏ qua để xem đầy đủ.',
         downloadRejects: 'Tải CSV dòng bỏ qua',
         reasonColumn: 'Lý do',
       },

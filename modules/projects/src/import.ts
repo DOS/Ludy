@@ -330,13 +330,6 @@ export const projectImport = defineCommand({
 
     for (const rawTask of input.tasks) {
       const title = rawTask.title.trim();
-      const titleKey = projectImportTitleKey(title);
-      if (input.skipDuplicates && seenTitleKeys.has(titleKey)) {
-        skippedDuplicates += 1;
-        rejectedRows.push({ rowNo: rawTask.rowNo, title, reasonCode: 'DUPLICATE_TITLE' });
-        continue;
-      }
-      seenTitleKeys.add(titleKey);
 
       let dueIso: string | null = null;
       if (rawTask.dueOn !== undefined && rawTask.dueOn !== null) {
@@ -347,6 +340,14 @@ export const projectImport = defineCommand({
         }
         dueIso = dt.toISOString();
       }
+
+      const titleKey = projectImportTitleKey(title);
+      if (input.skipDuplicates && seenTitleKeys.has(titleKey)) {
+        skippedDuplicates += 1;
+        rejectedRows.push({ rowNo: rawTask.rowNo, title, reasonCode: 'DUPLICATE_TITLE' });
+        continue;
+      }
+      seenTitleKeys.add(titleKey);
 
       let assigneePositionId: string | null = null;
       let assigneeUserId: string | null = null;

@@ -222,6 +222,16 @@ export function inferImportTaskStatus(raw: string | null | undefined): ProjectIm
   const folded = foldProjectImportHeader(raw);
   if (!folded) return 'todo';
 
+  // Guard negated forms (VI/EN) before checking positive completion or progress words
+  // so statuses like "Chưa hoàn thành", "Not done", "Not completed", or "Undone" stay "todo".
+  if (
+    /^(chua|khong|not|non)\b/.test(folded) ||
+    /^(undone|incomplete|incompleted|unfinished|unstarted|unresolved|unclosed)$/.test(folded) ||
+    /\b(chua|khong|not)\s+(hoan thanh|xong|done|completed|complete|finished|started)\b/.test(folded)
+  ) {
+    return 'todo';
+  }
+
   if (
     folded === 'done' ||
     folded === 'completed' ||
@@ -238,9 +248,7 @@ export function inferImportTaskStatus(raw: string | null | undefined): ProjectIm
     folded === 'dong' ||
     folded === 'true' ||
     folded === 'yes' ||
-    folded.includes('hoan thanh') ||
-    folded.includes('done') ||
-    folded.includes('completed')
+    /\b(hoan thanh|da xong|done|completed|finished)\b/.test(folded)
   ) {
     return 'done';
   }
@@ -259,9 +267,7 @@ export function inferImportTaskStatus(raw: string | null | undefined): ProjectIm
     folded === 'kiem tra' ||
     folded === 'duyet' ||
     folded === 'nghiem thu' ||
-    folded.includes('review') ||
-    folded.includes('cho duyet') ||
-    folded.includes('nghiem thu')
+    /\b(review|cho duyet|nghiem thu)\b/.test(folded)
   ) {
     return 'in_review';
   }
@@ -281,10 +287,7 @@ export function inferImportTaskStatus(raw: string | null | undefined): ProjectIm
     folded === 'dang xu ly' ||
     folded === 'dang cho' ||
     folded === 'trien khai' ||
-    folded.includes('in progress') ||
-    folded.includes('doing') ||
-    folded.includes('dang lam') ||
-    folded.includes('dang thuc hien')
+    /\b(in progress|doing|dang lam|dang thuc hien)\b/.test(folded)
   ) {
     return 'in_progress';
   }
@@ -930,21 +933,30 @@ export function parseTrelloBoardJson(
   if (activeLists.length > PROJECT_IMPORT_MAX_COLUMNS) {
     warnings.push(`COLUMNS_TRUNCATED:${activeLists.length}`);
   }
-  const keptLists = activeLists.slice(0, PROJECT_IMPORT_MAX_COLUMNS);
-  const listById = new Map<string, { name: string; status: ProjectImportStatus; order: number }>();
+  const listById = new Map<
+    string,
+    { name: string; status: ProjectImportStatus; order: number; inCappedColumns: boolean }
+  >();
   const columns: ProjectImportColumnSpec[] = [];
   const seenColNames = new Set<string>();
 
-  keptLists.forEach((l, order) => {
+  // Record every active list in listById so cards in lists beyond the 12-column cap still
+  // retain their inferred status and rawStatusLabel (falling back to a matching status column).
+  activeLists.forEach((l, order) => {
+    const inCappedColumns = order < PROJECT_IMPORT_MAX_COLUMNS;
     let colName = l.name;
-    const baseKey = colName.toLowerCase();
-    if (seenColNames.has(baseKey)) {
-      colName = cleanSingleLine(`${colName} ${order + 1}`, PROJECT_IMPORT_COLUMN_NAME_MAX);
+    if (inCappedColumns) {
+      const baseKey = colName.toLowerCase();
+      if (seenColNames.has(baseKey)) {
+        colName = cleanSingleLine(`${colName} ${order + 1}`, PROJECT_IMPORT_COLUMN_NAME_MAX);
+      }
+      seenColNames.add(colName.toLowerCase());
     }
-    seenColNames.add(colName.toLowerCase());
     const status = inferImportTaskStatus(colName);
-    listById.set(l.id, { name: colName, status, order });
-    columns.push({ name: colName, taskStatus: status, color: defaultColumnColorForStatus(status) });
+    listById.set(l.id, { name: colName, status, order, inCappedColumns });
+    if (inCappedColumns) {
+      columns.push({ name: colName, taskStatus: status, color: defaultColumnColorForStatus(status) });
+    }
   });
 
   // 2. Labels lookup (by id and name), capped at 50.
@@ -1088,7 +1100,7 @@ export function parseTrelloBoardJson(
       description,
       status: dueComplete ? 'done' : (listInfo?.status ?? 'todo'),
       rawStatusLabel: dueComplete ? 'Done' : (listInfo?.name ?? null),
-      columnName: listInfo?.name ?? null,
+      columnName: listInfo?.inCappedColumns ? listInfo.name : null,
       dueOn,
       priority: 'none',
       labels: cardLabels,
@@ -1394,17 +1406,6 @@ export function buildProjectTasksFromTable(params: {
       continue;
     }
 
-    const titleKey = projectImportTitleKey(title);
-    if (seenTitles.has(titleKey)) {
-      duplicateCount += 1;
-      if (skipDuplicates) {
-        rejectedRows.push({ rowNo, title, reasonCode: 'DUPLICATE_TITLE' });
-        continue;
-      }
-    } else {
-      seenTitles.add(titleKey);
-    }
-
     const rawDue = pick(cells, 'dueOn');
     const normalizedDue = normalizeImportDueDate(rawDue);
     if (rawDue && normalizedDue === null) {
@@ -1413,10 +1414,21 @@ export function buildProjectTasksFromTable(params: {
     }
     const dueOn = normalizedDue && normalizedDue !== '' ? normalizedDue : null;
 
+    const titleKey = projectImportTitleKey(title);
+    if (seenTitles.has(titleKey)) {
+      duplicateCount += 1;
+      if (skipDuplicates) {
+        rejectedRows.push({ rowNo, title, reasonCode: 'DUPLICATE_TITLE' });
+        continue;
+      }
+    }
+
     if (tasks.length >= PROJECT_IMPORT_MAX_TASKS) {
       rejectedRows.push({ rowNo, title, reasonCode: 'BATCH_LIMIT_EXCEEDED' });
       continue;
     }
+
+    seenTitles.add(titleKey);
 
     const rawColumn = cleanSingleLine(pick(cells, 'column'), PROJECT_IMPORT_COLUMN_NAME_MAX) || null;
     const rawStatus = cleanSingleLine(pick(cells, 'status'), PROJECT_IMPORT_COLUMN_NAME_MAX) || null;

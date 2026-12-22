@@ -243,6 +243,14 @@ describe('Wave 36D Slice 1: Project Migration Importer pure parsers & bounds (#1
     expect(built.overdueCount).toBe(1);
 
     expect(inferImportTaskStatus('Đã hoàn thành')).toBe('done');
+    expect(inferImportTaskStatus('Chưa hoàn thành')).toBe('todo');
+    expect(inferImportTaskStatus('Chưa xong')).toBe('todo');
+    expect(inferImportTaskStatus('Not done')).toBe('todo');
+    expect(inferImportTaskStatus('Not completed')).toBe('todo');
+    expect(inferImportTaskStatus('Undone')).toBe('todo');
+    expect(inferImportTaskStatus('Incomplete')).toBe('todo');
+    expect(inferImportTaskStatus('In progress')).toBe('in_progress');
+    expect(inferImportTaskStatus('In review')).toBe('in_review');
     expect(normalizeImportPriority('P0')).toBe('urgent');
     expect(normalizeImportDueDate('15 May 2026')).toBe('2026-05-15');
     expect(normalizeImportDueDate('2026-02-31')).toBeNull();
@@ -316,12 +324,35 @@ describe('Wave 36D Slice 1: Project Migration Importer pure parsers & bounds (#1
     const fileFail = parseProjectImportText(oversizedFile, { filename: 'huge.csv' });
     expect(fileFail).toMatchObject({ ok: false, code: 'FILE_TOO_LARGE' });
 
-    // > 200 tasks and > 12 columns in Trello JSON
-    const manyLists = Array.from({ length: 15 }, (_, i) => ({ id: `l${i}`, name: `Col ${i}`, closed: false, pos: i }));
+    // Invalid due date on row 1 must not poison duplicate-title tracking for valid row 2
+    const dedupeAfterInvalidDue = buildProjectTasksFromTable({
+      headers: ['Title', 'Due Date'],
+      rows: [
+        ['Finalize contract', '99/99/2026'],
+        ['Finalize contract', '2026-06-20'],
+      ],
+      columnMapping: { Title: 'title', 'Due Date': 'dueOn' },
+      statusMapping: {},
+      skipDuplicates: true,
+      todayIso: '2026-06-01',
+    });
+    expect(dedupeAfterInvalidDue.tasks).toHaveLength(1);
+    expect(dedupeAfterInvalidDue.tasks[0]!.dueOn).toBe('2026-06-20');
+    expect(dedupeAfterInvalidDue.rejectedRows).toEqual([
+      { rowNo: 1, title: 'Finalize contract', reasonCode: 'INVALID_DUE_DATE', detail: '99/99/2026' },
+    ]);
+
+    // > 200 tasks and > 12 columns in Trello JSON, including a "Done" list past position 12
+    const manyLists = Array.from({ length: 15 }, (_, i) => ({
+      id: `l${i}`,
+      name: i === 13 ? 'Done' : `Col ${i}`,
+      closed: false,
+      pos: i,
+    }));
     const manyLabels = Array.from({ length: 60 }, (_, i) => ({ id: `lb${i}`, name: `Tag${i}`, color: 'blue' }));
     const manyCards = Array.from({ length: 205 }, (_, i) => ({
       id: `c${i}`,
-      idList: 'l0',
+      idList: i === 0 ? 'l13' : 'l0',
       name: `Task ${i + 1}`,
       closed: false,
       pos: i,
@@ -335,18 +366,37 @@ describe('Wave 36D Slice 1: Project Migration Importer pure parsers & bounds (#1
         lists: manyLists,
         labels: manyLabels,
         cards: manyCards,
-        checklists: [{ id: 'cl1', idCard: 'c0', name: 'Many', checkItems: manyCheckItems }],
+        checklists: [{ id: 'cl1', idCard: 'c1', name: 'Many', checkItems: manyCheckItems }],
       }),
       { filename: 'big.json' },
     );
     expect(trelloRes.ok).toBe(true);
     if (!trelloRes.ok || trelloRes.kind !== 'structured') throw new Error('expected trello result');
+    expect(trelloRes.warnings).toContain('COLUMNS_TRUNCATED:15');
     expect(trelloRes.columns).toHaveLength(PROJECT_IMPORT_MAX_COLUMNS);
     expect(trelloRes.labels).toHaveLength(PROJECT_IMPORT_MAX_LABELS);
     expect(trelloRes.tasks).toHaveLength(PROJECT_IMPORT_MAX_TASKS);
     expect(trelloRes.tasks[0]!.labels).toHaveLength(PROJECT_IMPORT_MAX_TASK_LABELS);
     expect(trelloRes.tasks[0]!.checklist).toHaveLength(PROJECT_IMPORT_MAX_CHECKLIST_STEPS);
     expect(trelloRes.rejectedRows.filter((r) => r.reasonCode === 'BATCH_LIMIT_EXCEEDED')).toHaveLength(5);
+
+    // Card in 14th list ("Done", beyond the 12-column cap) preserves status='done' and rawStatusLabel='Done'
+    const truncatedListCard = parseProjectImportText(
+      JSON.stringify({
+        name: 'Board 15 Lists',
+        lists: manyLists,
+        cards: [{ id: 'c-done', idList: 'l13', name: 'Shipped item', closed: false, pos: 1 }],
+      }),
+      { filename: 'board15.json' },
+    );
+    expect(truncatedListCard.ok).toBe(true);
+    if (!truncatedListCard.ok || truncatedListCard.kind !== 'structured') {
+      throw new Error('expected trello result');
+    }
+    expect(truncatedListCard.warnings).toContain('COLUMNS_TRUNCATED:15');
+    expect(truncatedListCard.tasks[0]!.status).toBe('done');
+    expect(truncatedListCard.tasks[0]!.rawStatusLabel).toBe('Done');
+    expect(truncatedListCard.tasks[0]!.columnName).toBeNull();
 
     expect(parseImportLabelsCell(Array.from({ length: 15 }, (_, i) => `L${i}`).join(','))).toHaveLength(
       PROJECT_IMPORT_MAX_TASK_LABELS,

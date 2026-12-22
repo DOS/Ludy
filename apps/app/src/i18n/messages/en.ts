@@ -31844,6 +31844,7 @@ export const en = {
         unassignedBadge: '{count} unmatched assignees (left unassigned)',
         overdueBadge: '{count} overdue tasks',
         rejectedBadge: '{count} skipped rows',
+        columnsTruncatedNotice: 'Source has {total} columns. Only the first {max} board columns will be created; tasks from the remaining columns keep their mapped status.',
       },
       preview: {
         cappedNotice: 'Showing {shown} of {total} tasks ready to import.',
@@ -31895,6 +31896,7 @@ export const en = {
         unassignedFallback: 'Unassigned fallback',
         skippedRows: 'Skipped rows',
         rejectsListTitle: '{count} skipped or rejected rows',
+        rejectsCappedNotice: 'Showing first {shown} of {total} skipped rows. Download the rejects CSV for the full list.',
         downloadRejects: 'Download rejects CSV',
         reasonColumn: 'Reason',
       },

@@ -5,6 +5,7 @@
 // Step 3: Import summary stats, rejected/skipped rows list, and formula-safe rejects CSV download.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import {
+  PROJECT_IMPORT_MAX_COLUMNS,
   PROJECT_IMPORT_MAX_TASKS,
   PROJECT_IMPORT_STATUSES,
   PROJECT_IMPORT_TABULAR_FIELDS,
@@ -159,6 +160,17 @@ function ProjectImportDialogBody({
   const [memberMapping, setMemberMapping] = useState<Record<string, string>>({});
   const [skipDuplicates, setSkipDuplicates] = useState(true);
   const [summary, setSummary] = useState<CombinedImportSummary | null>(null);
+
+  const columnsTruncatedTotal = useMemo(() => {
+    if (!source) return null;
+    for (const w of source.warnings) {
+      if (w.startsWith('COLUMNS_TRUNCATED:')) {
+        const n = Number(w.slice('COLUMNS_TRUNCATED:'.length));
+        if (Number.isFinite(n) && n > PROJECT_IMPORT_MAX_COLUMNS) return n;
+      }
+    }
+    return null;
+  }, [source]);
 
   const seatsQuery = useQuery({
     ...orpc.projects.importSeats.queryOptions({
@@ -630,6 +642,19 @@ function ProjectImportDialogBody({
               </div>
             )}
 
+            {columnsTruncatedTotal !== null && (
+              <div
+                role="status"
+                data-testid="project-import-columns-truncated-warning"
+                className="rounded-lg border border-warning/40 bg-warning/10 px-3.5 py-2.5 text-xs text-foreground"
+              >
+                {t('import.map.columnsTruncatedNotice', {
+                  total: columnsTruncatedTotal,
+                  max: PROJECT_IMPORT_MAX_COLUMNS,
+                })}
+              </div>
+            )}
+
             {source.kind === 'tabular' &&
               source.headers.length > 0 &&
               step2AssistSlot?.({
@@ -970,7 +995,7 @@ function ProjectImportDialogBody({
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {summary.allRejectedRows.map((row, idx) => (
+                      {summary.allRejectedRows.slice(0, PREVIEW_ROW_CAP).map((row, idx) => (
                         <TableRow key={`${row.rowNo}-${row.reasonCode}-${idx}`}>
                           <TableCell className="px-2.5 py-2 tabular-nums text-muted-foreground">
                             {row.rowNo}
@@ -988,6 +1013,14 @@ function ProjectImportDialogBody({
                     </TableBody>
                   </Table>
                 </div>
+                {summary.allRejectedRows.length > PREVIEW_ROW_CAP && (
+                  <p className="text-xs text-muted-foreground">
+                    {t('import.summary.rejectsCappedNotice', {
+                      shown: PREVIEW_ROW_CAP,
+                      total: summary.allRejectedRows.length,
+                    })}
+                  </p>
+                )}
               </div>
             )}
           </div>
