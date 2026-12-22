@@ -35,6 +35,7 @@ import { Runtime } from '@ludy/kernel-runtime';
 import {
   projectsCommands,
   projectsQueries,
+  stripBoqAdvisorPii,
   type ProjectBoqAdvisorInputsSource,
 } from '@ludy/mod-projects';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
@@ -648,5 +649,52 @@ suite('Projects Wave 37A Slice 3: Metered @Vy BOQ Starter & Variance/Re-Tagging 
     expect(truncatedSource.truncated).toBe(true);
     expect(truncatedSource.untaggedItems.length).toBe(50);
     expect(truncatedSource.metrics.untaggedItemCount).toBe(52);
+
+    // 5. Regression: stripBoqAdvisorPii preserves Vietnamese cost titles like "Chi Phí Nhân Công"
+    // while still redacting unaccented person names like "Chi Nguyen Thi Lan".
+    expect(stripBoqAdvisorPii('Chi Phí Nhân Công')).toBe('Chi Phí Nhân Công');
+    expect(stripBoqAdvisorPii('Chi Phi Van Chuyen')).toBe('Chi Phi Van Chuyen');
+    expect(stripBoqAdvisorPii('Chi Nguyen Thi Lan 0912345678')).not.toContain('Nguyen Thi Lan');
+    expect(stripBoqAdvisorPii('Chi Nguyen Thi Lan 0912345678')).not.toContain('0912345678');
+
+    // 6. Regression: unmatched unallocated cost item emits manual-review retag action (never false "no unallocated cost pool").
+    const unmatchedProject = await exec<{ projectId: string }>(
+      orgId,
+      owner.userId,
+      'projects.project.create',
+      {
+        name: 'Unmatched Unallocated Check',
+        budgetAmount: '10000000',
+        budgetCurrency: 'VND',
+      },
+    );
+    await exec(orgId, owner.userId, 'projects.budget_line.create', {
+      projectId: unmatchedProject.projectId,
+      code: 'BOQ-SW',
+      name: 'Ban quyen phan mem',
+      category: 'software',
+      plannedAmount: '10000000',
+    });
+    await exec(orgId, owner.userId, 'projects.expense.create', {
+      projectId: unmatchedProject.projectId,
+      category: 'travel',
+      title: 'Taxi da thanh toan',
+      incurredOn: today,
+      amount: '500000',
+    });
+    const unmatchedSource = await query<ProjectBoqAdvisorInputsSource>(
+      orgId,
+      owner.userId,
+      'projects.budget_line.advisor_inputs',
+      { projectId: unmatchedProject.projectId, mode: 'variance_retag', locale: 'en' },
+    );
+    expect(unmatchedSource.flags.map((f) => f.code)).toContain('UNALLOCATED_COST_POOL');
+    expect(unmatchedSource.deterministicRetagSuggestions).toEqual([]);
+    expect(unmatchedSource.deterministicRecommendedActions.map((a) => a.kind)).toContain(
+      'retag_unallocated_costs',
+    );
+    expect(unmatchedSource.deterministicRecommendedActions.map((a) => a.kind)).not.toContain(
+      'keep_monitoring',
+    );
   });
 });

@@ -121,7 +121,7 @@ const STANDALONE_LEADING_ZERO_TAX_RE = /(?<![\p{L}\p{N}.-])0\d{9}(?![\p{L}\p{N}-
 const PERSON_LABEL_RE =
   /(?<![\p{L}\p{N}])(?:người\s+nhận|nguoi\s+nhan|người\s+liên\s+hệ|nguoi\s+lien\s+he|liên\s+hệ|lien\s+he|nhân\s+sự|nhan\s+su|khách\s+hàng|khach\s+hang|contact|recipient|assignee)\s*[:-]\s*[\p{Lu}][\p{L}]+(?:\s+[\p{Lu}][\p{L}]+){1,3}/gu;
 const HONORIFIC_PERSON_RE =
-  /(?<![\p{L}\p{N}])(?:Mr\.?|Mrs\.?|Ms\.?|Dr\.?|Anh|Chị|Chi|Ông|Ong|Bà|Ba)\s+[\p{Lu}][\p{L}]+(?:\s+[\p{Lu}][\p{L}]+){1,3}/gu;
+  /(?<![\p{L}\p{N}])(?:Mr\.?|Mrs\.?|Ms\.?|Dr\.?|Anh|Chị|Chi(?!\s+Ph[íi](?![\p{L}]))|Ông|Ong|Bà|Ba)\s+[\p{Lu}][\p{L}]+(?:\s+[\p{Lu}][\p{L}]+){1,3}/gu;
 const VN_FULL_NAME_RE =
   /(?<![\p{L}\p{N}])(?:Nguyễn|Nguyen|Trần|Tran|Lê|Le|Phạm|Pham|Hoàng|Hoang|Huỳnh|Huynh|Phan|Vũ|Vu|Võ|Vo|Đặng|Dang|Bùi|Bui|Đỗ|Do|Hồ|Ho|Ngô|Ngo|Dương|Duong|Lý|Ly)\s+[\p{Lu}][\p{L}]+(?:\s+[\p{Lu}][\p{L}]+){1,2}(?![\p{L}\p{N}])/gu;
 const REDACTED_MULTI_RE = /(?:\[REDACTED\]\s*){2,}/g;
@@ -216,7 +216,9 @@ const CATEGORY_KEYWORDS: Record<ProjectBudgetLineCategoryContract, readonly stri
     'xi mang',
     'gach',
     'cat',
-    'da',
+    'da xay dung',
+    'da op lat',
+    'da granite',
     'go',
     'son',
     'mica',
@@ -966,12 +968,20 @@ function buildDeterministicRecommendedActions(args: {
       citedBudgetLineIds: [],
       label:
         locale === 'en'
-          ? 'Review and apply proposed starter BOQ lines'
-          : 'Rà soát và áp dụng danh sách hạng mục dự toán BOQ khởi tạo',
+          ? mode === 'starter'
+            ? 'Review and apply proposed starter BOQ lines'
+            : 'Run BOQ starter to set up project budget lines'
+          : mode === 'starter'
+            ? 'Rà soát và áp dụng danh sách hạng mục dự toán BOQ khởi tạo'
+            : 'Chạy chế độ khởi tạo BOQ để thiết lập hạng mục dự toán',
       rationale:
         locale === 'en'
-          ? `Prepared ${starterRowCount} starter BOQ rows for manual confirmation before saving.`
-          : `Đã chuẩn bị ${starterRowCount} hạng mục dự toán khởi tạo để quản lý kiểm tra trước khi lưu.`,
+          ? mode === 'starter'
+            ? `Prepared ${starterRowCount} starter BOQ rows for manual confirmation before saving.`
+            : 'No BOQ lines exist yet; run the BOQ starter mode to generate proposed lines for review.'
+          : mode === 'starter'
+            ? `Đã chuẩn bị ${starterRowCount} hạng mục dự toán khởi tạo để quản lý kiểm tra trước khi lưu.`
+            : 'Dự án chưa có hạng mục BOQ; hãy chạy chế độ gợi ý BOQ khởi tạo để lập danh sách dự toán.',
     });
   }
 
@@ -1008,6 +1018,21 @@ function buildDeterministicRecommendedActions(args: {
         locale === 'en'
           ? `${retagCount} untagged cost items matched active BOQ lines and are ready for manager approval.`
           : `Có ${retagCount} khoản chi phí chưa gắn mã khớp với hạng mục BOQ đang hoạt động để quản lý duyệt gán.`,
+    });
+  } else if (unallocFlag) {
+    actions.push({
+      kind: 'retag_unallocated_costs',
+      priority: 'medium',
+      flagCode: 'UNALLOCATED_COST_POOL',
+      citedBudgetLineIds: [],
+      label:
+        locale === 'en'
+          ? 'Review unallocated project costs manually'
+          : 'Rà soát thủ công các khoản chi phí chưa gắn hạng mục BOQ',
+      rationale:
+        locale === 'en'
+          ? `${unallocFlag.count} unallocated cost items had no automatic BOQ match; assign them manually or add a matching BOQ line.`
+          : `Có ${unallocFlag.count} khoản chi phí chưa gắn mã chưa khớp tự động với hạng mục BOQ hiện có; hãy gán thủ công hoặc bổ sung hạng mục phù hợp.`,
     });
   }
 
