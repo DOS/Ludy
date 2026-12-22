@@ -73,6 +73,7 @@ import {
   defaultMaterialSyncStockForReturnKind,
   formatMoneyInputPrefill,
   formatQuantityCompact,
+  formatQuantityInputPrefill,
   issueProjectMaterialOnServer,
   loadMaterialFinanceCatalogFromServer,
   loadProjectFieldOpsFromServer,
@@ -298,6 +299,12 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
   activeProjectIdRef.current = projectId;
   const snapshotRef = useRef<CachedProjectFieldOpsSnapshot | null>(snapshot);
   snapshotRef.current = snapshot;
+  const expandedWoIdRef = useRef<string | null>(expandedWoId);
+  expandedWoIdRef.current = expandedWoId;
+  const expandedCaIdRef = useRef<string | null>(expandedCaId);
+  expandedCaIdRef.current = expandedCaId;
+  const expandedMatIdRef = useRef<string | null>(expandedMatId);
+  expandedMatIdRef.current = expandedMatId;
 
   const lockRef = useRef(createFieldOpsActionLock());
   const woAcceptIncurredOnByIdRef = useRef<Map<string, string>>(new Map());
@@ -624,7 +631,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
     }
     setExpandedWoId(wo.id);
     setWoAcceptAmount(
-      formatMoneyInputPrefill(wo.latestClaimedAmount ?? wo.agreedAmount, wo.currency),
+      formatMoneyInputPrefill(wo.latestClaimedAmount ?? wo.agreedAmount, wo.currency, locale),
     );
     setWoAcceptVat(wo.vatRate);
     setWoAcceptCreatePayable(financeEnabled && wo.currency === 'VND');
@@ -691,7 +698,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
     }
     const rawNet =
       woAcceptAmount.trim() ||
-      formatMoneyInputPrefill(wo.latestClaimedAmount ?? wo.agreedAmount, wo.currency);
+      formatMoneyInputPrefill(wo.latestClaimedAmount ?? wo.agreedAmount, wo.currency, locale);
     const amountCheck = validatePositiveMoneyInput(rawNet, wo.currency, {
       maxIntDigits: 12,
       locale,
@@ -700,9 +707,9 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       setFeedback({ tone: 'warn', text: t('teamwork.fieldOps.validation.invalidAmount') });
       return;
     }
-    const effectiveNet = amountCheck.value;
-    const preview = computeWorkOrderVatAndGross(effectiveNet, woAcceptVat, wo.currency, locale);
-    const displayAmount = formatMoney(preview?.gross ?? effectiveNet, wo.currency, locale);
+    const canonicalNet = amountCheck.value;
+    const preview = computeWorkOrderVatAndGross(rawNet, woAcceptVat, wo.currency, locale);
+    const displayAmount = formatMoney(preview?.gross ?? canonicalNet, wo.currency, locale);
     const requestPayable = financeEnabled && woAcceptCreatePayable;
     const createVendor = requestPayable && !wo.hasVendorParty && woCreateVendorIfMissing;
 
@@ -722,7 +729,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
             const fingerprint = JSON.stringify({
               projectId: targetProjectId,
               workOrderId: wo.id,
-              effectiveNet,
+              canonicalNet,
               vat: woAcceptVat,
               incurredOn,
               billable: woAcceptBillable,
@@ -744,7 +751,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                 projectId: targetProjectId,
                 workOrderId: wo.id,
                 currency: wo.currency,
-                acceptedAmount: effectiveNet,
+                acceptedAmount: rawNet,
                 vatRate: woAcceptVat,
                 incurredOn,
                 billable: woAcceptBillable,
@@ -785,7 +792,9 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                   }),
                 });
               }
-              setExpandedWoId(null);
+              if (expandedWoIdRef.current === wo.id) {
+                setExpandedWoId(null);
+              }
               await loadData({ isRefresh: true, preserveFeedback: true });
             });
           },
@@ -833,8 +842,10 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
         tone: 'info',
         text: t('teamwork.fieldOps.wo.revisionSentFeedback', { title: wo.title }),
       });
-      setWoDecisionNote('');
-      setExpandedWoId(null);
+      if (expandedWoIdRef.current === wo.id) {
+        setWoDecisionNote('');
+        setExpandedWoId(null);
+      }
       await loadData({ isRefresh: true, preserveFeedback: true });
     });
   }
@@ -954,11 +965,13 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
         tone: 'info',
         text: t('teamwork.fieldOps.ca.settledFeedback', { recipient: advance.recipientName }),
       });
-      setSettleTitle('');
-      setSettleVendor('');
-      setSettleAmount('');
-      setSettleNote('');
-      setSettleBillable(false);
+      if (expandedCaIdRef.current === advance.id) {
+        setSettleTitle('');
+        setSettleVendor('');
+        setSettleAmount('');
+        setSettleNote('');
+        setSettleBillable(false);
+      }
       await loadData({ isRefresh: true, preserveFeedback: true });
     });
   }
@@ -1008,8 +1021,10 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
         tone: 'info',
         text: t('teamwork.fieldOps.ca.returnedFeedback', { recipient: advance.recipientName }),
       });
-      setReturnAmount('');
-      setReturnNote('');
+      if (expandedCaIdRef.current === advance.id) {
+        setReturnAmount('');
+        setReturnNote('');
+      }
       await loadData({ isRefresh: true, preserveFeedback: true });
     });
   }
@@ -1079,6 +1094,9 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
     const fingerprint = JSON.stringify({
       projectId: targetProjectId,
       advanceId: advance.id,
+      settlementCount: advance.settlementCount,
+      unbridgedReceiptCount: advance.unbridgedReceiptCount,
+      settledExpenseAmount: advance.settledExpenseAmount,
       expenseAccount: caExpenseAccount.trim().toUpperCase(),
       paymentMethod: caPaymentMethod,
       fxRate: needsFx ? caFxRate.trim() : '',
@@ -1321,9 +1339,11 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
         tone: 'info',
         text: t('teamwork.fieldOps.mat.returnedFeedback', { item: mat.itemName }),
       });
-      setMatReturnQty('');
-      setMatReturnNote('');
-      setExpandedMatId(null);
+      if (expandedMatIdRef.current === mat.id) {
+        setMatReturnQty('');
+        setMatReturnNote('');
+        setExpandedMatId(null);
+      }
       await loadData({ isRefresh: true, preserveFeedback: true });
     });
   }
@@ -1387,7 +1407,11 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
             const vatPreview = isExpanded
               ? computeWorkOrderVatAndGross(
                   woAcceptAmount.trim() ||
-                    formatMoneyInputPrefill(wo.latestClaimedAmount ?? wo.agreedAmount, wo.currency),
+                    formatMoneyInputPrefill(
+                      wo.latestClaimedAmount ?? wo.agreedAmount,
+                      wo.currency,
+                      locale,
+                    ),
                   woAcceptVat,
                   wo.currency,
                   locale,
@@ -2030,7 +2054,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                           setSettleDate(todayIso);
                           setReturnDate(todayIso);
                           setReturnAmount(
-                            formatMoneyInputPrefill(adv.openRemainingAmount, adv.currency),
+                            formatMoneyInputPrefill(adv.openRemainingAmount, adv.currency, locale),
                           );
                           setReturnNote('');
                           setCaFxRate('');
@@ -2848,7 +2872,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                           setExpandedMatId(mat.id);
                           setMatReturnKind('partial_return');
                           setMatReturnDate(todayIso);
-                          setMatReturnQty(formatQuantityCompact(mat.netQuantity));
+                          setMatReturnQty(formatQuantityInputPrefill(mat.netQuantity, locale));
                           setMatReturnNote('');
                           setMatSyncStock(
                             defaultMaterialSyncStockForReturnKind(

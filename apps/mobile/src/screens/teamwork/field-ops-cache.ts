@@ -149,7 +149,7 @@ export interface CachedProjectFieldOpsSnapshot {
   projectId: string;
   projectName: string;
   projectCurrency: CachedFieldOpsCurrency;
-  bookCurrency: string;
+  bookCurrency: string | null;
   savedAt: number;
   canManage: boolean;
   canWrite: boolean;
@@ -627,7 +627,7 @@ export function sanitizeProjectFieldOpsSnapshot(
     projectCurrency: sanitizeCurrency(p.projectCurrency),
     bookCurrency: isNonEmptyString(p.bookCurrency)
       ? p.bookCurrency.trim().toUpperCase().slice(0, 8)
-      : 'VND',
+      : null,
     savedAt: typeof p.savedAt === 'number' && Number.isFinite(p.savedAt) ? p.savedAt : Date.now(),
     canManage: p.canManage === true,
     canWrite: p.canWrite === true,

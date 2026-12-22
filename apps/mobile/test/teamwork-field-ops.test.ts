@@ -31,6 +31,7 @@ import {
   defaultMaterialSyncStockForReturnKind,
   formatMoneyInputPrefill,
   formatQuantityCompact,
+  formatQuantityInputPrefill,
   issueProjectMaterialOnServer,
   loadMaterialFinanceCatalogFromServer,
   loadProjectFieldOpsFromServer,
@@ -570,8 +571,26 @@ describe('Pure BigInt decimal-string money & quantity arithmetic (#11749)', () =
       vat: '0',
       gross: '15000000',
     });
-    expect(formatMoneyInputPrefill('5000000.0000', 'VND')).toBe('5000000');
-    expect(formatMoneyInputPrefill('125.5000', 'USD')).toBe('125.5');
+    expect(formatMoneyInputPrefill('5000000.0000', 'VND', 'vi')).toBe('5000000');
+    expect(formatMoneyInputPrefill('125.5000', 'USD', 'en')).toBe('125.5');
+    // Vietnamese round-trip prefills for 3-decimal quantities and FX amounts never self-reject
+    const viQtyPrefill = formatQuantityInputPrefill('12.125000', 'vi');
+    expect(viQtyPrefill).toBe('12,125');
+    expect(validatePositiveQuantityInput(viQtyPrefill, 'vi')).toEqual({
+      ok: true,
+      value: '12.125',
+    });
+    const viUsdPrefill = formatMoneyInputPrefill('125.1250', 'USD', 'vi');
+    expect(viUsdPrefill).toBe('125,125');
+    expect(validatePositiveMoneyInput(viUsdPrefill, 'USD', { locale: 'vi' })).toEqual({
+      ok: true,
+      value: '125.125',
+    });
+    expect(computeWorkOrderVatAndGross(viUsdPrefill, '10%', 'USD', 'vi')).toEqual({
+      net: '125.125',
+      vat: '12.51',
+      gross: '137.635',
+    });
     expect(formatQuantityCompact('12.500000')).toBe('12.5');
     expect(formatQuantityCompact('5.000000')).toBe('5');
     expect(parseDecimalToScaledBigInt('not-a-number', 4)).toBeNull();

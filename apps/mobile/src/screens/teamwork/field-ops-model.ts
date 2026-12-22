@@ -498,12 +498,13 @@ export function computeWorkOrderVatAndGross(
 }
 
 /**
- * Formats a server decimal string for clean editable TextInput prefill
- * (e.g., VND '5000000.0000' -> '5000000', FX '125.5000' -> '125.5').
+ * Formats a server decimal string for clean editable TextInput prefill in the active locale
+ * (e.g., VND '5000000.0000' -> '5000000'; FX '125.1250' -> '125,125' in vi or '125.125' in en).
  */
 export function formatMoneyInputPrefill(
   raw: string | null | undefined,
   currency: CachedFieldOpsCurrency = 'VND',
+  locale: Locale = 'vi',
 ): string {
   if (!raw) return '';
   const parsed = parseDecimalToScaledBigInt(raw, 4);
@@ -512,7 +513,20 @@ export function formatMoneyInputPrefill(
     const rounded = ((parsed + 5_000n) / 10_000n) * 10_000n;
     return formatScaledBigInt(rounded, 4);
   }
-  return formatScaledBigInt(parsed, 4);
+  const canonical = formatScaledBigInt(parsed, 4);
+  return locale === 'vi' ? canonical.replace('.', ',') : canonical;
+}
+
+/**
+ * Formats a server decimal quantity string for editable TextInput prefill in the active locale
+ * (e.g., '12.125000' -> '12,125' in vi so it round-trips cleanly through Vietnamese decimal validation).
+ */
+export function formatQuantityInputPrefill(
+  raw: string | null | undefined,
+  locale: Locale = 'vi',
+): string {
+  const canonical = formatQuantityCompact(raw);
+  return locale === 'vi' ? canonical.replace('.', ',') : canonical;
 }
 
 /**
@@ -1150,11 +1164,25 @@ export async function loadProjectFieldOpsFromServer(input: {
   const canDirectStockWrite = Boolean(matData?.canDirectStockWrite);
   const financeEnabled = Boolean(liveFinanceEnabled ?? woData?.financeEnabled ?? false);
 
+  // If no advance is linked to Finance yet, resolve the tenant's true bookCurrency best-effort from financeCatalog.
+  if (!detectedBookCurrency && financeEnabled) {
+    try {
+      const catProbe = await input.client.projects.materials.financeCatalog({
+        projectId: input.projectId,
+      });
+      if (catProbe.bookCurrency) {
+        detectedBookCurrency = catProbe.bookCurrency;
+      }
+    } catch {
+      // Best-effort bookCurrency discovery; fall back to null if unavailable.
+    }
+  }
+
   const snapshot: CachedProjectFieldOpsSnapshot = {
     projectId: input.projectId,
     projectName: input.projectName,
     projectCurrency,
-    bookCurrency: detectedBookCurrency ?? 'VND',
+    bookCurrency: detectedBookCurrency,
     savedAt,
     canManage,
     canWrite,
