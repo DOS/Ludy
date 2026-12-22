@@ -107,6 +107,13 @@ function aiStateToNoticeKey(state: ProjectVoiceCaptureAiState): VoiceAiNoticeKey
   }
 }
 
+function isBrowserOnline(): boolean {
+  if (typeof navigator === 'undefined' || typeof navigator.onLine !== 'boolean') {
+    return true;
+  }
+  return navigator.onLine;
+}
+
 type VoiceDirtyField =
   | 'target'
   | 'project'
@@ -214,7 +221,6 @@ export function VoiceTaskCaptureSheet({
 
   function markFieldDirty(field: VoiceDirtyField) {
     dirtyFieldsRef.current.add(field);
-    requestSeqRef.current += 1;
   }
 
   // Read-only context query: zero AI spend on mount, fetches caller-scoped writable projects/lists.
@@ -444,8 +450,9 @@ export function VoiceTaskCaptureSheet({
     session.start(transcript);
   }
 
-  // Optional on-demand @Vy structuring mutation (ZERO auto-spend on mount)
+  // Optional on-demand @Vy structuring mutation (ZERO auto-spend on mount; networkMode: 'always' avoids offline lock)
   const structureMutation = useMutation({
+    networkMode: 'always',
     mutationFn: async (vars: {
       seq: number;
       org: string | null;
@@ -526,6 +533,10 @@ export function VoiceTaskCaptureSheet({
   function handleAskVyStructure() {
     const trimmed = transcript.trim();
     if (!trimmed || speechState === 'listening' || structureMutation.isPending) return;
+    if (!isBrowserOnline()) {
+      setVyError(t('offlineError'));
+      return;
+    }
     const seq = ++requestSeqRef.current;
     setVyError(null);
     structureMutation.mutate({
@@ -537,8 +548,9 @@ export function VoiceTaskCaptureSheet({
     });
   }
 
-  // Human-confirmed creation mutation (ZERO auto-create; stable idempotencyKey per unchanged draft)
+  // Human-confirmed creation mutation (ZERO auto-create; stable idempotencyKey per unchanged draft; networkMode: 'always' avoids offline lock)
   const confirmMutation = useMutation({
+    networkMode: 'always',
     mutationFn: async (vars: {
       idempotencyKey: string;
       org: string | null;
@@ -663,6 +675,10 @@ export function VoiceTaskCaptureSheet({
     }
     if (target === 'project_task' && !projectId) {
       setSubmitError(t('projectRequiredError'));
+      return;
+    }
+    if (!isBrowserOnline()) {
+      setSubmitError(t('offlineError'));
       return;
     }
     setSubmitError(null);
@@ -1192,7 +1208,6 @@ export function VoiceTaskCaptureSheet({
                   markFieldDirty('description');
                 } else {
                   dirtyFieldsRef.current.delete('description');
-                  requestSeqRef.current += 1;
                 }
                 setDescription(next);
               }}

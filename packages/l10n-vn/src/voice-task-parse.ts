@@ -111,6 +111,22 @@ function normalizeLookup(text: string): string {
     .replace(/\s+/g, ' ');
 }
 
+function normalizeAccentSensitive(text: string): string {
+  return text
+    .normalize('NFC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
+function hasNonAsciiDiacritics(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) > 127) return true;
+  }
+  return false;
+}
+
 function escapeRegExp(raw: string): string {
   return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -380,7 +396,9 @@ function matchCandidateHint(
     };
   }
 
-  // Pass 2: best-effort exact candidate name match in text (keeps title intact when no explicit cue)
+  // Pass 2: best-effort exact candidate name match in text (keeps title intact when no explicit cue).
+  // When the matched transcript slice contains Vietnamese diacritics, require accent-sensitive equality so
+  // unrelated words ("bạn"/"bàn" vs "Bán", "khó" vs "Kho") never hijack target routing.
   for (const cand of normalizedCandidates) {
     if (cand.norm.length < 3) continue;
     const wordsPattern = cand.norm.split(' ').map(escapeRegExp).join('[^\\p{L}\\p{N}]+');
@@ -391,6 +409,12 @@ function matchCandidateHint(
     const endFoldedPos = m.index + m[0].length - 1;
     const endIdx = toOrigEnd[endFoldedPos] ?? text.length;
     const matchedText = text.slice(startIdx, endIdx).trim();
+    if (
+      hasNonAsciiDiacritics(matchedText) &&
+      normalizeAccentSensitive(matchedText) !== normalizeAccentSensitive(cand.name)
+    ) {
+      continue;
+    }
     return {
       match: { id: cand.id, name: cand.name, matchedText },
       cleanedText: text,
@@ -422,7 +446,7 @@ const VOICE_PRIORITY_RULES_COMMON: readonly PriorityRule[] = [
     projectPriority: 'urgent',
   },
   {
-    re: /(?:^|(?<=[\s,.;:(]))gấp(?=$|[\s,.;:!?)])(?!\s+(?:đôi|ba|bốn|năm|rưỡi|bội|lần|mấy|nhiều|\d|quần|áo|giấy|chăn|mền|gọn|lại|khúc|nếp)(?![\p{L}\p{N}]))/iu,
+    re: /(?:^|(?<=[\s,.;:(]))gấp(?=$|[\s,.;:!?)])(?!\s+(?:đôi|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười|trăm|rưỡi|bội|lần|mấy|nhiều|\d+(?:[.,]\d+)?|quần|áo|giấy|chăn|mền|gọn|lại|khúc|nếp)(?![\p{L}\p{N}]))/iu,
     todoPriority: 1,
     projectPriority: 'urgent',
   },

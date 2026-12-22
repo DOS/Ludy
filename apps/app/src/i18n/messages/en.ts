@@ -38674,6 +38674,7 @@ export const en = {
       createdToast: 'Created "{title}".',
       titleRequiredError: 'Enter a task title before confirming.',
       projectRequiredError: 'Select a project before creating a project task.',
+      offlineError: 'You are offline. Your draft stays intact here; try again once reconnected.',
     },
     costControlAudit: {
       title: 'Cash advance & material cost control with {gm}',

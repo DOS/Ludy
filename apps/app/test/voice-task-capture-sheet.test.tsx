@@ -1040,6 +1040,79 @@ describe('VoiceTaskCaptureSheet SSR, DOM, staleness guards, and VI/EN parity (#1
       expect(container.querySelector('[data-testid="voice-capture-step-0"]')?.value).toBe(
         'Bước người dùng tự thêm',
       );
+
+      // 6. Editing a field mid-@Vy request preserves that field while still merging untouched AI fields
+      const midFieldDeferred = createDeferred<ProjectVoiceCaptureResult>();
+      state.handlers.set('projects.voiceCapture.structure', () => midFieldDeferred.promise);
+      await act(async () => {
+        root.render(renderForOrg('org-c'));
+      });
+      await act(async () => {
+        setFieldValue(transcriptEl, 'Chuẩn bị tài liệu');
+      });
+      await act(async () => {
+        vyBtn.click();
+      });
+      await act(async () => {
+        setFieldValue(descInput, 'Ghi chú gõ giữa chừng');
+      });
+      await act(async () => {
+        midFieldDeferred.resolve({
+          agent: 'gm',
+          operation: 'projects.voice_capture',
+          locale: 'vi',
+          timeZone: 'Asia/Ho_Chi_Minh',
+          draft: {
+            target: 'project_task',
+            projectId: PROJ_1,
+            projectName: 'Gian hàng Q4',
+            listId: null,
+            listName: null,
+            title: 'Vy Merged Title',
+            description: 'Vy Note Should Not Replace User Note',
+            dueOn: '2026-12-28',
+            dueTime: null,
+            todoPriority: 2,
+            projectPriority: 'high',
+            checklist: ['Vy Step A'],
+          },
+          notesEnabled: true,
+          canCreateTodo: true,
+          canCreateProjectTask: true,
+          projects: [{ id: PROJ_1, name: 'Gian hàng Q4' }],
+          lists: [],
+          source: 'ai',
+          aiState: 'used',
+          tainted: true,
+          humanApprovalRequired: true,
+        });
+        await Promise.resolve();
+      });
+      expect(titleInput.value).toBe('Vy Merged Title');
+      expect(descInput.value).toBe('Ghi chú gõ giữa chừng');
+
+      // 7. Confirming offline shows inline error without locking sheet, preserves draft, and allows closing
+      const origNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        writable: true,
+        value: { onLine: false },
+      });
+      try {
+        const confirmBtn = container.querySelector('[data-testid="voice-capture-confirm-btn"]')!;
+        await act(async () => {
+          confirmBtn.click();
+        });
+        expect(container.querySelector('[data-testid="voice-capture-submit-error"]')).not.toBeNull();
+        expect(titleInput.value).toBe('Vy Merged Title');
+        expect(titleInput.getAttribute('disabled')).toBeNull();
+      } finally {
+        if (origNavDesc) {
+          Object.defineProperty(globalThis, 'navigator', origNavDesc);
+        } else {
+          delete (globalThis as Record<string, unknown>).navigator;
+        }
+      }
     } finally {
       if (origSpeech === undefined) {
         delete (globalThis as Record<string, unknown>).SpeechRecognition;

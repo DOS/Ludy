@@ -98,7 +98,7 @@ describe('parseVoiceTaskTranscript (#11627)', () => {
       expect(neg.title.toLowerCase(), phrase).not.toMatch(/\b(?:không|chưa|not)\s*$/u);
     }
 
-    // Diacritic-free "gap" (= gặp, meet) and multiplier "gấp đôi" / "gấp 3 lần" must not be misparsed as urgent or low
+    // Diacritic-free "gap" (= gặp, meet) and multipliers ("gấp đôi", "gấp 3 lần", "gấp 10 lần", "gấp hai lần", "gấp mười lần") must not be misparsed
     for (const nonUrgent of [
       'Mai 9h gap khach hang',
       'Anh Minh can gap khach hang',
@@ -106,6 +106,9 @@ describe('parseVoiceTaskTranscript (#11627)', () => {
       'Anh Minh khong gap khach hang',
       'Tăng doanh số gấp đôi',
       'Tăng công suất gấp 3 lần',
+      'Tăng doanh số gấp 10 lần',
+      'Tăng sản lượng gấp hai lần',
+      'Tăng đơn hàng gấp mười lần',
     ]) {
       const parsed = parseVoiceTaskTranscript(nonUrgent, {
         now: NOW_VN,
@@ -244,6 +247,27 @@ describe('parseVoiceTaskTranscript (#11627)', () => {
       projects: punctuatedProjects,
     });
     expect(ampMatch.projectHint?.id).toBe(punctuatedProjects[1]!.id);
+
+    // Accented Vietnamese words ("khó", "bạn") must NOT hijack an unrelated project ("Kho", "Bán") without an explicit cue
+    const shortAccentProjects = [
+      { id: '77777777-7777-4777-8777-777777777777', name: 'Kho' },
+      { id: '88888888-8888-4888-8888-888888888888', name: 'Bán' },
+    ];
+    const noHijackKho = parseVoiceTaskTranscript('Việc này hơi khó cần xem lại', {
+      now: NOW_VN,
+      timezone: 'Asia/Ho_Chi_Minh',
+      projects: shortAccentProjects,
+    });
+    expect(noHijackKho.projectHint).toBeNull();
+    expect(noHijackKho.suggestedTarget).toBe('todo');
+
+    const noHijackBan = parseVoiceTaskTranscript('Gặp bạn uống cà phê chiều nay', {
+      now: NOW_VN,
+      timezone: 'Asia/Ho_Chi_Minh',
+      projects: shortAccentProjects,
+    });
+    expect(noHijackBan.projectHint).toBeNull();
+    expect(noHijackBan.suggestedTarget).toBe('todo');
   });
 
   it('supports diacritic-free Vietnamese cues, bullet lists, and Vietnam timezone day rollover', () => {

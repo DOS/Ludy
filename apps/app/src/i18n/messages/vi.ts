@@ -38698,6 +38698,7 @@ export const vi = {
       createdToast: 'Đã tạo "{title}".',
       titleRequiredError: 'Hãy nhập tiêu đề việc trước khi xác nhận.',
       projectRequiredError: 'Hãy chọn dự án trước khi tạo công việc dự án.',
+      offlineError: 'Đang ngoại tuyến. Bản nháp vẫn được giữ nguyên trên màn hình, hãy thử lại khi có mạng.',
     },
     costControlAudit: {
       title: 'Kiểm soát tạm ứng & vật tư cùng {gm}',
