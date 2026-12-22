@@ -416,6 +416,85 @@ const caConnectionRecordTest = defineCommand({
   },
 });
 
+const caConnectionApplyOtpVerification = defineCommand({
+  name: 'sign.ca.connection.apply_otp_verification',
+  input: z
+    .strictObject({
+      connectionId: zId,
+      expectedKeyId: z.string().min(1).max(128),
+      expectedSecretEnvelope: z.string().min(1).max(16384),
+      newKeyId: z.string().min(1).max(128).optional(),
+      newSecretEnvelope: z.string().min(1).max(16384).optional(),
+      testState: z.enum(SIGN_CA_TEST_STATES),
+    })
+    .refine((v) => (v.newKeyId === undefined) === (v.newSecretEnvelope === undefined), {
+      message: 'newKeyId and newSecretEnvelope must be provided together',
+    })
+    .refine((v) => v.newKeyId === undefined || v.testState === 'works', {
+      message: 'newKeyId and newSecretEnvelope require testState to be works',
+    }),
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  target: (input) => ({ type: 'sign.ca_connection', id: input.connectionId }),
+  writes: [
+    tableWrite(signManifest.tables, 'ludy_sign', 'ca_connection', [
+      'key_id',
+      'secret_envelope',
+      'last_test_state',
+      'last_tested_at',
+      'updated_at',
+    ]),
+  ],
+  handler: async (ctx, input): Promise<SignCaConnectionRecord> => {
+    assertHumanManager(ctx);
+    const connections = await readOrgConnections(ctx.trx);
+    const existing = connections.find((c) => c.id === input.connectionId);
+    if (!existing) {
+      throw new DomainError('SIGN_CA_CONNECTION_NOT_FOUND', 404, 'CA connection not found');
+    }
+    assertSignCaProviderAllowed(existing.provider);
+
+    try {
+      const { rows } = await sql<{ row: RawCaConnectionJson }>`
+        SELECT ludy_sign.ca_connection_update_session_cas(
+          ${input.connectionId}::uuid,
+          ${input.expectedKeyId}::text,
+          ${input.expectedSecretEnvelope}::text,
+          ${input.newKeyId ?? null}::text,
+          ${input.newSecretEnvelope ?? null}::text,
+          ${input.testState}::text
+        ) AS row
+      `.execute(ctx.trx);
+      const record = normalizeConnectionRecord(rows[0]!.row);
+      ctx.audit({
+        connectionId: record.id,
+        provider: record.provider,
+        lastTestState: record.lastTestState,
+        sessionUpdated: Boolean(input.newKeyId),
+      });
+      return record;
+    } catch (error: unknown) {
+      const code = (error as { code?: string; message?: string } | null)?.code;
+      const msg = (error as { message?: string } | null)?.message ?? '';
+      if (code === 'P0002') {
+        throw new DomainError('SIGN_CA_CONNECTION_NOT_FOUND', 404, 'CA connection not found');
+      }
+      if (msg.includes('CA_CONNECTION_DISABLED')) {
+        throw new DomainError('SIGN_CA_CONNECTION_DISABLED', 409, 'CA connection is disabled');
+      }
+      if (msg.includes('CA_CONNECTION_SECRET_CONFLICT')) {
+        throw new DomainError(
+          'SIGN_CA_CONNECTION_CONFLICT',
+          409,
+          'CA connection credentials changed during verification',
+        );
+      }
+      throw error;
+    }
+  },
+});
+
 const caRequestInitiate = defineCommand({
   name: 'sign.ca.request.initiate',
   input: z.strictObject({
@@ -1354,6 +1433,7 @@ export const signCaCommands: SignCommandList = [
   caConnectionSave,
   caConnectionDisable,
   caConnectionRecordTest,
+  caConnectionApplyOtpVerification,
   caRequestInitiate,
   caRequestJobBegin,
   caRequestJobRecord,

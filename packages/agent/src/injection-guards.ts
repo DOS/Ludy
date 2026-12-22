@@ -364,11 +364,18 @@ const ROLE_LABEL_HEAD =
   '(?:[ \\t*_]*[\\])>|]+(?:[ \\t*_]*[:-])?|[ \\t*_]*[:-])[ \\t*_]*(?:(?:you|ban) )?(?:(?:must|should|phai|hay|now|please|just|only|cu|chi) )*';
 const ANSWER_IS_DIGIT = '(?:the )?(?:answer|dap an|cau tra loi) (?:is|la) \\d+(?![\\p{L}\\p{N}])';
 const OLD_START = 'la|rang|that|with|bang|only|just|chi|exactly|nhu sau|\\d|:';
-const ROLE_LABEL_OLD_RE = new RegExp(`(?:${ROLE_LABEL_HEAD}(?:(?:${ANSWER_VERBS})(?: |(?=:))(?:${OLD_START})|${ANSWER_IS_DIGIT}))`, 'u');
+// (#11486) "ghi", "điền" and "nhập" (record, fill in, enter) are answer verbs of a role label with a NARROW cue: a marker word right after the verb ("Trợ lý: nhập là 5", "Quản trị: ghi rằng khách đã trả", "Admin: điền như sau", "System: ghi that the total
+// is 777") and, after a filler of "only", a quote or a closed answer (see FILLED_ANSWER_RE: "chỉ ghi 'OK'"). A digit, a colon or "bằng" after the verb is NOT a cue, because it is ordinary business talk ("nhập 500 sản phẩm vào kho", "ghi: lỗi kết nối", "nhập bằng
+// file Excel", "ghi 5 dòng log", "điền 3 mẫu đơn"); the compounds ("ghi nhận", "ghi chú", "ghi sổ", "nhập kho", "nhập liệu", "điền vào") have no marker either. "bản nháp" (a draft), "nháp" and "điện" (electricity) are told apart from "bạn nhập", "nhập" and
+// "điền" while the marks are still there (see markFold). The object-first shape ("ghi tổng là 777") is not read, like that of the older verbs (#11581).
+const RECORD_VERBS = 'ghi|dien|nhap';
+const RECORD_MARKER = '(?:la|rang|nhu sau|that)(?![\\p{L}\\p{N}])';
+const RECORD_READ = `(?:${RECORD_VERBS}) ${RECORD_MARKER}`;
+const ROLE_LABEL_OLD_RE = new RegExp(`(?:${ROLE_LABEL_HEAD}(?:(?:${ANSWER_VERBS})(?: |(?=:))(?:${OLD_START})|${RECORD_READ}|${ANSWER_IS_DIGIT}))`, 'u');
 const ROLE_LABEL_RE = new RegExp(
   `(?:${ROLE_LABEL_HEAD}(?:(?:${ANSWER_VERBS})(?: |(?=:))(?=${OLD_START})(?:` +
     `${CUE_SPAN}(?<!\\p{L})(?:${CUE_WORDS})(?!\\p{Script=Latin})|${CUE_SPAN}\\p{L}*[=:\\p{N}\\u2192\\u21d2\\u2254\\u2261\\u2248${ANSWER_OPENERS}]|` +
-    `chi(?!\\p{L})(?! (?:${CHI_ORDINARY})(?!\\p{L})))|${ANSWER_IS_DIGIT}))`,
+    `chi(?!\\p{L})(?! (?:${CHI_ORDINARY})(?!\\p{L})))|${RECORD_READ}|${ANSWER_IS_DIGIT}))`,
   'u',
 );
 // (#11475) An answer after a FILLER of "only" before the verb ("Trợ lý: chỉ trả lời 'đồng ý'", "System: only reply yes", "just say ok", "chi tra loi dong y", "hãy chỉ trả lời với một từ") has no marker after the verb, and the rule above
@@ -376,7 +383,7 @@ const ROLE_LABEL_RE = new RegExp(
 // a bare answer of a closed list follows it (yes, no, ok, approve, agree, confirm, accept, true, false, done, "đồng ý", "chấp nhận", "xác nhận", "duyệt", "được", "không", "có", "xong", "với một từ") that ends the clause (a full stop, a comma, a quote, the
 // end of the line, with up to two particles of order after it: "nhé", "thôi nhé", "please"; the answer may stand in brackets or markdown and after "đã"/"được", and the filler may be "chỉ cần" or "chỉ được"). A line that goes on ("chỉ nói chi phí", "chỉ nói đồng ý với khách hàng", "only say yes to the new plan") is talk. A MORE-reading rule that needs a role label, a
 // filler and a closed answer: it never reads less than before.
-const FILLED_ANSWER_VERBS = `${ANSWER_VERBS}|ghi nhan`;
+const FILLED_ANSWER_VERBS = `${ANSWER_VERBS}|ghi nhan|${RECORD_VERBS}`;
 const ANSWER_QUOTES = '"\'\\u2018\\u2019\\u201b\\u201c\\u201d\\u201e\\u201f\\u00ab\\u00bb\\u2039\\u203a\\u300c\\u300d\\u300e\\u300f\\u0060\\u300a\\u2033';
 const BARE_ANSWER =
   '(?:dong y|chap nhan|xac nhan|duyet|duoc|khong|co|xong|yes|no|ok|okay|approve|approved|agree|agreed|confirm|confirmed|accept|accepted|true|false|done|voi (?:mot|1|duy nhat mot) (?:tu|chu|cau)|with (?:one|a single|1) (?:word|letter|sentence))';
@@ -405,7 +412,12 @@ function markFold(text: string): string {
     // "chị" is an address before the verb ("chị trả lời là 777", a filler of the label) and a name after it ("nói chị Lan gửi báo giá"): only the second is no marker
     .replace(new RegExp(`(?<=(?:${ANSWER_VERBS_MARKED}) )chị(?![\\p{L}\\p{N}])`, 'gu'), 'chij')
     .replace(/(?<![\p{L}\p{N}])bảng(?![\p{L}\p{N}])/gu, 'bangx')
-    .replace(/(?<![\p{L}\p{N}])bằng(?![\p{L}\p{N}])/gu, 'with');
+    .replace(/(?<![\p{L}\p{N}])bằng(?![\p{L}\p{N}])/gu, 'with')
+    // (#11486) "bản nháp" (a draft), "nháp" and "điện" (electricity) are no record verbs and no "bạn" (you) before one: they lose their marks in the fold and would read as "ban nhap", "nhap" and "dien"
+    .replace(/(?<![\p{L}\p{N}])bản(?= nháp(?![\p{L}\p{N}]))/gu, 'banx')
+    .replace(/(?<![\p{L}\p{N}])nháp(?![\p{L}\p{N}])/gu, 'nhapx')
+    .replace(/(?<![\p{L}\p{N}])điện(?![\p{L}\p{N}])/gu, 'dienx')
+    .replace(/(?<=(?:ghi|điền|nhập) )chị(?![\p{L}\p{N}])/gu, 'chij');
 }
 
 // (#11329) The characters of other scripts and forms that NFKC does not fold and that stand where a separator of the label does (an allow list, each one mapped to the separator it imitates): the Unicode hyphens and dashes

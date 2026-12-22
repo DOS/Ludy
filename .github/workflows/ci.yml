@@ -23,6 +23,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       docs_only: ${{ steps.docs.outputs.docs_only }}
+      skip_web: ${{ steps.paths.outputs.skip_web }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,8 +52,26 @@ jobs:
             echo "docs_only=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # The checks run in parallel jobs (#1041, #5169, #9387): lint, generated database types and web build run in `static`,
-  # typecheck in `typecheck` across three parallel parts, unit tests in `unit` across five parallel shards, the database
+      # Base-controlled path fast-paths (#11457): skip the 4 Marketing site jobs on PRs that touch no marketing-site
+      # paths, root manifests/lockfile, or marketing CI files. Fail closed without a base copy.
+      - name: Path fast-paths (classifier from base)
+        id: paths
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = pull_request ] && git cat-file -e 'HEAD^1:tools/ci/path-fast-paths.mjs' 2>/dev/null; then
+            git show 'HEAD^1:tools/ci/path-fast-paths.mjs' > "$RUNNER_TEMP/path-fast-paths.mjs"
+            GITHUB_EVENT_NAME="$EVENT" node "$RUNNER_TEMP/path-fast-paths.mjs"
+          else
+            echo "skip_web=false: not a pull request, or the base has no tools/ci/path-fast-paths.mjs yet"
+            echo "skip_web=false" >> "$GITHUB_OUTPUT"
+            echo "invariant_only=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # The checks run in parallel jobs (#1041, #5169, #9387, #11457): lint, generated database types and web build run in `static`,
+  # typecheck in `typecheck` across three parallel parts, unit tests in `unit` across eight parallel shards, the database
   # tests in `db` split in eighteen balanced shards plus a heavy-files job, and `check` below, the required
   # "Lint, typecheck, test", passes only when every one of them passed.
   static:
@@ -172,18 +191,18 @@ jobs:
             *) echo "::error::Unknown typecheck part: $PART"; exit 1 ;;
           esac
 
-  # Unit tests split across five parallel shards (#5169, #9059, #10667) so they stay well under the 30-minute runner limit
+  # Unit tests split across eight parallel shards (#5169, #9059, #10667, #11457) so every shard finishes in <= 9 minutes
   # without competing with the web app build or the typecheck parts. No PostgreSQL service is needed here; only S3 tests use MinIO.
   unit:
     needs: [changes]
     if: needs.changes.outputs.docs_only != 'true'
-    name: Unit tests (shard ${{ matrix.shard }} of 5)
+    name: Unit tests (shard ${{ matrix.shard }} of 8)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -218,7 +237,7 @@ jobs:
         env:
           LUDY_TEST_S3_URL: http://ludy-ci:ludy-ci-minio@127.0.0.1:9000/ludy-test
           SHARD: ${{ matrix.shard }}
-        run: pnpm exec vitest run --project unit --shard="$SHARD/5" --maxWorkers=2
+        run: pnpm exec vitest run --project unit --shard="$SHARD/8" --maxWorkers=2
 
   # The database tests ran one file at a time and took 17 minutes in one job (#1041); since #9386 the `db` project runs two
   # files at once and the files that touch cluster-wide state run one at a time after it, in `db-serial`
@@ -456,7 +475,7 @@ jobs:
   # 20-minute limit.
   web:
     needs: [changes]
-    if: needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.skip_web != 'true'
     name: Marketing site (${{ matrix.part.name }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -710,7 +729,7 @@ jobs:
       - name: Load the unpacked extension in Chromium
         run: pnpm --filter @ludy/extension test:e2e -- --trace off
 
-  # The required check: it passes only when the static job, all three typecheck parts, all five unit test shards, knip, the marketing site, the extension, every database part, the shared-database
+  # The required check: it passes only when the static job, all three typecheck parts, all eight unit test shards, knip, the marketing site (unless skipped by skip_web), the extension, every database part, the shared-database
   # invariants, the Supabase image (T17), the kernel, extract, media and bot images (T12), the split stack (T7), the backup drill and MCP conformance passed, so a
   # failed, cancelled or skipped part fails it (#3974: before, a red T12 or T17 job blocked neither a merge nor a release).
   check:
@@ -724,6 +743,7 @@ jobs:
         env:
           CHANGES: ${{ needs.changes.result }}
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          SKIP_WEB: ${{ needs.changes.outputs.skip_web }}
           STATIC: ${{ needs.static.result }}
           TYPECHECK: ${{ needs.typecheck.result }}
           UNIT: ${{ needs.unit.result }}
@@ -742,7 +762,7 @@ jobs:
           MCP: ${{ needs.mcp-conformance.result }}
         run: |
           set -euo pipefail
-          echo "docs-only change: $CHANGES, docs_only: ${DOCS_ONLY:-<unset>}"
+          echo "docs-only change: $CHANGES, docs_only: ${DOCS_ONLY:-<unset>}, skip_web: ${SKIP_WEB:-<unset>}"
           test "$CHANGES" = success
           # A docs-only pull request (#9454) skipped every part below on purpose.
           if [ "$DOCS_ONLY" = true ]; then
@@ -751,9 +771,15 @@ jobs:
           fi
           echo "static: $STATIC, typecheck: $TYPECHECK, unit: $UNIT, knip: $KNIP, marketing site: $WEB, database tests: $DB, media: $MEDIA, extension: $EXTENSION"
           echo "shared-mode invariants: $SHARED, Supabase image: $SUPABASE, kernel image: $KERNEL, extract image: $EXTRACT, bot image: $BOT, split stack: $SPLIT, backup drill: $BACKUP, MCP conformance: $MCP"
-          for result in "$STATIC" "$TYPECHECK" "$UNIT" "$KNIP" "$WEB" "$DB" "$MEDIA" "$EXTENSION" "$SHARED" "$SUPABASE" "$KERNEL" "$EXTRACT" "$BOT" "$SPLIT" "$BACKUP" "$MCP"; do
+          for result in "$STATIC" "$TYPECHECK" "$UNIT" "$KNIP" "$DB" "$MEDIA" "$EXTENSION" "$SHARED" "$SUPABASE" "$KERNEL" "$EXTRACT" "$BOT" "$SPLIT" "$BACKUP" "$MCP"; do
             test "$result" = success
           done
+          if [ "$SKIP_WEB" = true ]; then
+            echo "Marketing site skipped (tools/ci/path-fast-paths.mjs): no marketing-site paths changed."
+            test "$WEB" = skipped || test "$WEB" = success
+          else
+            test "$WEB" = success
+          fi
 
   # The migrations and the definer hardening guard (External-tenant gate T17) on the Supabase Postgres image that
   # hosted Supabase runs (issue #179): its extensions, its roles and the supautils hooks, with migrations run as

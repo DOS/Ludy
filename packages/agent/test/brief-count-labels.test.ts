@@ -320,8 +320,9 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
     // only a title noun BEFORE the figure of a count that is only a count of signing is ignored; a count with a class of documents, and a noun after the counting word, keep their subjects
     expect(sentenceCountsOf('Hợp đồng xuất hóa đơn có 1 người đã ký')[0]?.subjects).toEqual([]);
     expect(sentenceCountsOf('Hóa đơn có 1 người quá hạn')[0]).toEqual({ value: '1', classes: ['blocked'], subjects: [] });
-    expect(sentenceCountsOf('Có 2 người quá hạn hóa đơn')[0]?.subjects).toEqual(['invoices']);
-    expect(sentenceCountsOf('Có 2 người có nghĩa vụ quá hạn')[0]?.subjects).toEqual(['obligations']);
+    // a count of people under a class of documents is of no kind of fact, a noun after the counting word included (#11454)
+    expect(sentenceCountsOf('Có 2 người quá hạn hóa đơn')[0]).toEqual({ value: '2', classes: ['blocked'], subjects: [] });
+    expect(sentenceCountsOf('Có 2 người có nghĩa vụ quá hạn')[0]).toEqual({ value: '2', classes: ['blocked'], subjects: [] });
     expect(sentenceCountsOf('Có 1 người đã ký hợp đồng xuất hóa đơn')[0]?.subjects).toEqual(['invoices']);
   });
 

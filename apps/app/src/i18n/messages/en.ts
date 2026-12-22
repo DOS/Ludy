@@ -46043,6 +46043,8 @@ export const en = {
       SIGN_TEMPLATE_NOT_FOUND: 'Signing template not found.',
       SIGN_TEMPLATE_NOT_INSPECTED: 'The source PDF must pass inspection before activating this template.',
       SIGN_UNKNOWN_ROLE_KEY: 'Recipient references an unknown template role key.',
+      SIGN_CA_CONNECTION_CONFLICT: 'Digital signature CA credentials changed during verification. Reload settings and try again.',
+      SIGN_CA_CONNECTION_DISABLED: 'This digital signature CA connection is disabled.',
       SIGN_CA_CONNECTION_NOT_FOUND: 'Digital signature CA connection not found.',
       SIGN_CA_CREDENTIALS_REQUIRED: 'Enter the required credentials for the selected CA provider.',
       SIGN_CA_NOT_CONFIGURED: 'Configure and enable an active CA connection in CA Settings first.',
@@ -51049,6 +51051,7 @@ export const en = {
       },
       ca: {
         connection: {
+          apply_otp_verification: 'Apply a verified 2FA OTP session to a CA provider connection',
           disable: 'Disable a CA connection and wipe its stored credentials',
           lookup_id: 'Look up an existing CA provider connection identifier',
           record_test: 'Record the result of a CA provider connection check',

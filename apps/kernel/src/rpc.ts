@@ -38,10 +38,9 @@ import {
   renderStarterContractPdf,
   renderVnSmeStarterPdf,
   validateSignaturePngBase64,
-  type SealedCaConnectionSecret,
   type SignSealConfigSystemRecord,
 } from '@ludy/mod-sign';
-import { SANDBOX_CA_SECRET, createSandboxCaAdapter, verifyMisaTwoFactorOtpSession } from '@ludy/sign';
+import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
 import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignSealConfigView, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
 import type {
   ContactProfileExtractSourceOutput,
@@ -16802,73 +16801,15 @@ export function createRpcHandler(
             if (!conn || conn.provider !== 'misa_wesign') {
               throw new DomainError('SIGN_CA_CONNECTION_NOT_FOUND', 404, 'Không tìm thấy kết nối MISA eSign');
             }
-            const broker = channels?.broker;
-            if (!broker || broker.id === 'none') {
-              throw new DomainError(
-                'BROKER_NOT_CONFIGURED',
-                503,
-                'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)',
-              );
+            if (conn.status !== 'active') {
+              throw new DomainError('SIGN_CA_CONNECTION_DISABLED', 409, 'Kết nối MISA eSign đang tắt');
             }
-            const sealedSecret = await runtime.query<SealedCaConnectionSecret>(
-              'sign.ca.connection.secret',
-              { connectionId: conn.id },
-              { actor: { type: 'system', component: 'sign.ca.verify_misa_otp' }, orgId },
-            );
-            const rawSecret = broker.open(
-              {
-                keyId: sealedSecret.keyId,
-                envelope: Buffer.from(sealedSecret.secretEnvelope, 'base64'),
-              },
-              {
-                orgId,
-                provider: 'sign_ca:misa_wesign',
-                externalAccountId: conn.id,
-              },
-            );
-            const verified = await verifyMisaTwoFactorOtpSession(
-              rawSecret,
-              input.otp,
-              input.challengeId ? { challengeId: input.challengeId } : {},
-            );
-            let recordedState = verified.state;
-            if (verified.state === 'works' && verified.updatedSecret) {
-              // Optimistic concurrency guard: only persist sessionToken if the stored secret was not rotated mid-flight.
-              const latestSecret = await runtime.query<SealedCaConnectionSecret>(
-                'sign.ca.connection.secret',
-                { connectionId: conn.id },
-                { actor: { type: 'system', component: 'sign.ca.verify_misa_otp' }, orgId },
-              );
-              if (
-                latestSecret.keyId === sealedSecret.keyId &&
-                latestSecret.secretEnvelope === sealedSecret.secretEnvelope
-              ) {
-                const resealed = broker.seal(verified.updatedSecret, {
-                  orgId,
-                  provider: 'sign_ca:misa_wesign',
-                  externalAccountId: conn.id,
-                });
-                await runtime.execute<SignCaConnectionRecord>(
-                  'sign.ca.connection.save',
-                  {
-                    id: conn.id,
-                    provider: 'misa_wesign',
-                    label: conn.label,
-                    certRef: conn.certRef,
-                    status: conn.status,
-                    keyId: resealed.keyId,
-                    secretEnvelope: resealed.envelope.toString('base64'),
-                  },
-                  { actor, orgId },
-                );
-              } else {
-                recordedState = 'signing_needs_person';
-              }
-            }
-            return runtime.execute<SignCaConnectionRecord>(
-              'sign.ca.connection.record_test',
-              { connectionId: conn.id, state: recordedState },
-              { actor, orgId },
+            // Worker-only secret boundary (#11552, follow-up #11585): ludy_app must never call
+            // worker-only ca_connection_secret_get or perform live MISA OTP calls in the API process.
+            throw new DomainError(
+              'SIGN_CA_PROVIDER_NOT_READY',
+              503,
+              'Live MISA eSign 2FA OTP verification runs through the background worker once #62 is enabled',
             );
           }),
         ),
