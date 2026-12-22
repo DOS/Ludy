@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The written amounts of the lines Vy adds to typed notes (#11460): an amount the cited lines say is kept, in digits or in words, and from a neighbour of the cited line. The security side (an amount the scope does not say is dropped) is in invariant/member-vy-enhanced-amounts-core.test.ts.
+import { describe, expect, it } from 'vitest';
+import { checkEnhanced, type SummarySegment } from '../src/member-vy/meeting-summary.ts';
+import { amountsIn } from '../src/member-vy/money-amounts.ts';
+
+const seg = (startSeconds: number, endSeconds: number, speakerLabel: string, text: string): SummarySegment => ({ startSeconds, endSeconds, speakerLabel, text });
+const json = (value: unknown) => JSON.stringify(value);
+
+const kept = (segments: SummarySegment[], text: string, seconds = 5): string[] => {
+  try {
+    const out = checkEnhanced(json({ sections: [{ key: 'all', lines: [{ note: 1 }, { text, seconds }] }] }), segments, ['báo giá khách A']);
+    return (out.enhanced.sections[0] as { lines: Array<{ own: boolean; text: string }> }).lines.filter((l) => !l.own).map((l) => l.text);
+  } catch (error) {
+    if ((error as { code?: string }).code === 'SUMMARY_EMPTY') return [];
+    throw error;
+  }
+};
+
+describe('amountsIn', () => {
+  it('reads each figure with the scale word after it, and nothing else', () => {
+    expect(amountsIn('Tổng là 120 triệu đồng.')).toEqual(['120 triệu']);
+    expect(amountsIn('Tổng là hai mươi triệu một năm.')).toEqual(['hai mươi triệu']);
+    expect(amountsIn('một triệu hai trăm nghìn đồng')).toEqual(['một triệu', 'hai trăm nghìn']);
+    expect(amountsIn('1,5 Tỉ và 3 ngàn')).toEqual(['1.5 tỷ', '3 nghìn']);
+    expect(amountsIn('Có 12 người, tỷ lệ cao, triệu phú, hai bên')).toEqual([]);
+  });
+});
+
+describe('an added line that repeats an amount of the cited lines is kept', () => {
+  it('keeps an amount in digits and in words, as the cited line says it', () => {
+    expect(kept([seg(0, 20, 'Lan', 'Tổng là 120 triệu đồng.')], 'Tổng là 120 triệu đồng.')).toEqual(['Tổng là 120 triệu đồng.']);
+    expect(kept([seg(0, 20, 'Lan', 'Tổng là hai mươi triệu đồng.')], 'Tổng là hai mươi triệu đồng.')).toEqual(['Tổng là hai mươi triệu đồng.']);
+  });
+
+  it('keeps an amount that the same speaker\'s neighbour of the cited line says', () => {
+    const talk = [seg(0, 10, 'Nam', 'Em gửi báo giá cho khách A.'), seg(10, 20, 'Nam', 'Tổng là 120 triệu đồng, trong hai mươi ngày.')];
+    expect(kept(talk, 'Tổng là 120 triệu đồng.', 5)).toEqual(['Tổng là 120 triệu đồng.']);
+  });
+});

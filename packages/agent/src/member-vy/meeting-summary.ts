@@ -21,6 +21,7 @@ import { privateText, revealPrivateText, type PrivateText } from '../private-tex
 import { nameGuard } from '../added-names.ts';
 import { citedLinesAt, citedScopeLines, everyLineEchoes } from './cited-lines.ts';
 import { linkGuardFor } from './link-guard.ts';
+import { amountsIn } from './money-amounts.ts';
 import { quotesGroundedIn, squashSpaces } from './quoted-phrases.ts';
 import { GLOSSARY_LINE, glossaryData, glossaryTerms, spellGlossary } from './glossary.ts';
 import { swappedDateGuard } from '../meeting-translation-dates.ts';
@@ -588,6 +589,7 @@ interface CitedScope {
   quotesHeld: (text: string) => boolean;
   linkInvented: (text: string) => boolean;
   hasMoneyScaleWords: boolean;
+  amountsHeld: ReadonlySet<string>;
   // The lines the scope is made of (the cited lines and their kept neighbours), for the checks that read the words around the moment (#11291).
   lines: SummarySegment[];
 }
@@ -671,6 +673,7 @@ export function checkEnhanced(
   // the names of the people of the meeting and the organization's own words, not claims). One scope per second, built once: the notes' figures and words are read once.
   const noteNumbers = notes.flatMap((n) => numbersIn(n));
   const noteText = notes.join('\n');
+  const noteAmounts = notes.flatMap((n) => amountsIn(n));
   const glossaryText = glossary.join('\n');
   const squashedNotes = notes.map(squashSpaces);
   const notesHaveMoneyScaleWords = notes.some((n) => hasUngroundedMoneyOrScaleWords(n));
@@ -708,6 +711,7 @@ export function checkEnhanced(
       },
       // Each text is scanned on its own: a scale word at the end of one line and a money word at the start of the next are not one phrase (the scan reads across white space, a newline included).
       hasMoneyScaleWords: notesHaveMoneyScaleWords || citedTexts.some((t) => hasUngroundedMoneyOrScaleWords(t)),
+      amountsHeld: new Set([...citedTexts.flatMap((t) => amountsIn(t)), ...noteAmounts]),
       lines: scopeLines,
     };
     scopes.set(second, scope);
@@ -724,7 +728,9 @@ export function checkEnhanced(
       // (#9406) What is quoted, a link-like word and a scale or money word are also read per line, as drops only (enhanced notes had no quotation check before; the link and money checks of the whole transcript below stay).
       !scope.quotesHeld(text) ||
       scope.linkInvented(text) ||
-      (!scope.hasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(text))
+      (!scope.hasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(text)) ||
+      // (#11460) A written amount (a figure and its scale word, "mười triệu", "12 triệu") of the line must be one of the cited lines or the notes: a money or scale word anywhere in them is not enough.
+      amountsIn(text).some((a) => !scope.amountsHeld.has(a))
     );
   };
   // What an added line may repeat letter for letter of a link-like word (#8965): the transcript, the recorder's own notes and the glossary.
