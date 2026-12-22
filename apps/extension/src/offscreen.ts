@@ -114,7 +114,15 @@ function extractCaptureHeld(raw: unknown): CaptureHeld | undefined {
   const since = readOwn(raw, 'since');
   const own = readOwn(raw, 'own');
   if (kind !== 'extension' && kind !== 'app' && kind !== 'desktop') return undefined;
-  if (typeof since !== 'string' || since.length === 0 || since.length > MAX_HELD_SINCE_LENGTH) return undefined;
+  if (
+    typeof since !== 'string' ||
+    since.length === 0 ||
+    since.length > MAX_HELD_SINCE_LENGTH ||
+    /\s/u.test(since) ||
+    /[\p{Cc}\p{Cf}\p{Cs}]/u.test(since)
+  ) {
+    return undefined;
+  }
   return { kind, since, ...(own === true ? { own: true as const } : {}) };
 }
 

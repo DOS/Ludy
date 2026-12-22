@@ -159,6 +159,18 @@ describe('live-notes-session hardening (#11556)', () => {
     expect(() => formatSessionLiveNotesForCopy(revokedArray)).not.toThrow();
     expect(formatSessionLiveNotesForCopy(revokedArray)).toBe('');
 
+    // Hostile array Proxies returning unsafe/non-Uint32 length (> 0xffff_ffff, e.g. 1e20) fail closed without looping.
+    for (const badLength of [1e20, Number.MAX_SAFE_INTEGER + 2, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const badLenProxy = new Proxy([] as LiveNoteSessionEntry[], {
+        get(target, prop, receiver) {
+          if (prop === 'length') return badLength;
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      expect(readSessionLiveNotes({ meetingId: MEETING_ID, entries: badLenProxy }, MEETING_ID)).toEqual([]);
+      expect(formatSessionLiveNotesForCopy(badLenProxy)).toBe('');
+    }
+
     // formatSessionLiveNotesForCopy snapshots elapsedSeconds once before sorting and tolerates throwing getters.
     let elapsedReads = 0;
     const toctouEntry = {
@@ -224,26 +236,27 @@ describe('live-notes-session hardening (#11556)', () => {
   });
 
   it('strips Unicode variation selectors so variation-selector-only notes are empty and cannot stack quick tags', () => {
-    const vsOnly = '\u180B\u180C\u180D\uFE00\uFE0E\uFE0F\u{E0100}\u{E01EF}';
+    const vsOnly = '\u180B\u180C\u180D\u180F\uFE00\uFE0E\uFE0F\u{E0100}\u{E01EF}';
     expect(cleanQuickNoteText(vsOnly)).toBe('');
-    expect(cleanQuickNoteText(`Chốt\uFE0F giá\u180B 15tr\u{E0100}`)).toBe('Chốt giá 15tr');
+    expect(cleanQuickNoteText(`Chốt\uFE0F giá\u180B\u180F 15tr\u{E0100}`)).toBe('Chốt giá 15tr');
 
     // Variation selectors around or inside quick tags must still match and replace without stacking.
     const obfuscated = [
       '\uFE0F[Decision]\uFE0F Finalize scope',
-      '\u{E0100}[\u180BDecision\uFE00]\u{E01EF} Finalize scope',
+      '\u{E0100}[\u180BDecision\u180F\uFE00]\u{E01EF} Finalize scope',
       '[Quyết\uFE0F định]\u180C Finalize scope',
       '[Decision]\uFE0F',
       '[Decision]\u{E0100}',
+      '[Decision]\u180F',
     ];
     for (const input of obfuscated.slice(0, 3)) {
       expect(detectLiveNoteQuickTagId(input, 'en')).toBe('decision');
       expect(applyLiveNoteQuickTagPrefix(input, 'action', 'en')).toBe('[Action] Finalize scope');
     }
-    expect(detectLiveNoteQuickTagId(obfuscated[3]!, 'en')).toBe('decision');
-    expect(applyLiveNoteQuickTagPrefix(obfuscated[3]!, 'action', 'en')).toBe('[Action] ');
-    expect(detectLiveNoteQuickTagId(obfuscated[4]!, 'en')).toBe('decision');
-    expect(applyLiveNoteQuickTagPrefix(obfuscated[4]!, 'action', 'en')).toBe('[Action] ');
+    for (const bareTag of obfuscated.slice(3)) {
+      expect(detectLiveNoteQuickTagId(bareTag, 'en')).toBe('decision');
+      expect(applyLiveNoteQuickTagPrefix(bareTag, 'action', 'en')).toBe('[Action] ');
+    }
   });
 
   it('bounds and sanitizes normalizeMeetingId, deep-freezes LIVE_NOTE_QUICK_TAGS, validates mm/ss 00..59, and sanitizes fallback tags', async () => {
@@ -352,10 +365,15 @@ describe('offscreen hardening (#11556)', () => {
     expect(sanitizeLostTitle(`${'\u200B'.repeat(250_000)}late-suffix`)).toBe('');
 
     // Boundary surrogate pair at raw cap (4096) never produces a lone surrogate or U+FFFD.
-    const surrogateAtCap = `${'A'.repeat(4095)}\uD83D\uDE80tail`;
-    const capped = sanitizeLostTitle(surrogateAtCap);
-    expect(capped).toBe('A'.repeat(200));
-    expect(capped.isWellFormed()).toBe(true);
+    const splitAtCap = `${'\u200B'.repeat(4095)}\uD83D\uDE80tail`;
+    const cappedSplit = sanitizeLostTitle(splitAtCap);
+    expect(cappedSplit).toBe('');
+    expect(cappedSplit.isWellFormed()).toBe(true);
+
+    const intactAtCap = `${'\u200B'.repeat(4094)}\uD83D\uDE80tail`;
+    const cappedIntact = sanitizeLostTitle(intactAtCap);
+    expect(cappedIntact).toBe('\uD83D\uDE80');
+    expect(cappedIntact.isWellFormed()).toBe(true);
   });
 
   it('validates onLost reason, protects capture-status/start/stop from throwing getters, and never spreads untrusted done objects', async () => {

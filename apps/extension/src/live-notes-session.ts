@@ -116,7 +116,9 @@ function safeArrayLength(value: unknown): number | null {
   try {
     if (!Array.isArray(value)) return null;
     const length = value.length;
-    return typeof length === 'number' && Number.isFinite(length) && length >= 0 ? Math.floor(length) : null;
+    return typeof length === 'number' && Number.isInteger(length) && length >= 0 && length <= 0xffff_ffff
+      ? length
+      : null;
   } catch {
     return null;
   }
@@ -139,7 +141,7 @@ function isInvisibleFillerCode(code: number): boolean {
     code === 0x034f ||
     code === 0x115f ||
     code === 0x1160 ||
-    (code >= 0x180b && code <= 0x180d) ||
+    (code >= 0x180b && code <= 0x180f) ||
     code === 0x2800 ||
     code === 0x3164 ||
     (code >= 0xfe00 && code <= 0xfe0f) ||
