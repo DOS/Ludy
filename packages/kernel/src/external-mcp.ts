@@ -160,6 +160,7 @@ const zDiscoveredToolInput = z.object({
 
 const zRecordDiscoveryCmdInput = z.object({
   serverId: zId,
+  expectedServerUrl: zHttpsUrl,
   status: zExternalMcpServerStatus,
   protocolVersion: z.string().max(64).nullable().default(null),
   serverInfo: z.record(z.string(), z.unknown()).default({}),
@@ -432,12 +433,20 @@ export const externalMcpServerRecordDiscovery = defineCommand({
     const userId = assertHumanUser(ctx, 'Chỉ chủ sở hữu hoặc quản trị viên mới kiểm tra được máy chủ MCP ngoài');
     const existing = await ctx.trx
       .selectFrom('ludy_kernel.external_mcp_server')
-      .select(['id'])
+      .select(['id', 'server_url'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.serverId)
+      .forUpdate()
       .executeTakeFirst();
     if (!existing) {
       throw new DomainError('EXTERNAL_MCP_SERVER_NOT_FOUND', 404, 'Không tìm thấy máy chủ MCP ngoài');
+    }
+    if (new URL(existing.server_url).href !== new URL(input.expectedServerUrl).href) {
+      throw new DomainError(
+        'EXTERNAL_MCP_SERVER_CHANGED',
+        409,
+        'Địa chỉ máy chủ MCP đã thay đổi trong lúc kiểm tra, vui lòng thử lại',
+      );
     }
     const now = new Date();
     await ctx.trx

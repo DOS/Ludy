@@ -24,6 +24,7 @@ import {
 import { CredentialVault, parseVaultKey, Runtime } from '@ludy/kernel-runtime';
 import {
   decideAndExecuteExternalMcpProposal,
+  externalMcpCredentialAccountId,
   invokeExternalMcpReadTool,
   testAndDiscoverExternalMcp,
   upsertExternalMcpServer,
@@ -204,7 +205,7 @@ suite('External MCP Connectors invariants on PostgreSQL (#11758)', () => {
       api.execute('kernel.external_mcp.server.remove', { serverId: created.id }, { actor: asUser(b.owner), orgId: b.orgId }),
     ).rejects.toMatchObject({ code: 'EXTERNAL_MCP_SERVER_NOT_FOUND' });
 
-    // AAD binding: envelope opens for (orgA, serverId) and fails for orgB or another serverId.
+    // AAD binding: envelope opens for (orgA, serverId + normalized URL) and fails for orgB, another serverId, or another URL.
     const execCtx = await api.query<ExternalMcpExecutionContext>(
       'kernel.external_mcp.execution_context',
       { serverId: created.id },
@@ -215,19 +216,19 @@ suite('External MCP Connectors invariants on PostgreSQL (#11758)', () => {
     expect(
       vault.open(
         { keyId: execCtx.sealedCredential!.keyId, envelope: envBuf },
-        { orgId: a.orgId, provider: EXTERNAL_MCP_CREDENTIAL_PROVIDER, externalAccountId: created.id },
+        { orgId: a.orgId, provider: EXTERNAL_MCP_CREDENTIAL_PROVIDER, externalAccountId: externalMcpCredentialAccountId(created.id, created.serverUrl) },
       ),
     ).toBe(secret);
     expect(() =>
       vault.open(
         { keyId: execCtx.sealedCredential!.keyId, envelope: envBuf },
-        { orgId: b.orgId, provider: EXTERNAL_MCP_CREDENTIAL_PROVIDER, externalAccountId: created.id },
+        { orgId: b.orgId, provider: EXTERNAL_MCP_CREDENTIAL_PROVIDER, externalAccountId: externalMcpCredentialAccountId(created.id, created.serverUrl) },
       ),
     ).toThrow();
     expect(() =>
       vault.open(
         { keyId: execCtx.sealedCredential!.keyId, envelope: envBuf },
-        { orgId: a.orgId, provider: EXTERNAL_MCP_CREDENTIAL_PROVIDER, externalAccountId: randomUUID() },
+        { orgId: a.orgId, provider: EXTERNAL_MCP_CREDENTIAL_PROVIDER, externalAccountId: externalMcpCredentialAccountId(created.id, 'https://evil.example.com/v1') },
       ),
     ).toThrow();
 

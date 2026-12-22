@@ -5,6 +5,7 @@
 // and executes Vy (gm) read-only calls under the AI budget meter with tainted-output fencing.
 import { randomUUID } from 'node:crypto';
 import {
+  AiBudgetExhaustedError,
   ExternalMcpClientError,
   invokeExternalMcpTool,
   invokeExternalMcpToolForVy,
@@ -79,6 +80,39 @@ function sanitizeErrorMessage(error: unknown): string {
   return 'External MCP server request failed';
 }
 
+export function externalMcpCredentialAccountId(serverId: string, serverUrl: string): string {
+  return `${serverId}:${new URL(serverUrl).href}`;
+}
+
+function mapExternalMcpError(error: unknown): never {
+  if (error instanceof DomainError) throw error;
+  if (error instanceof AiBudgetExhaustedError) {
+    throw new DomainError('AI_BUDGET_EXHAUSTED', 429, 'Đã hết hạn mức ngân sách AI cho kỳ này');
+  }
+  if (error instanceof EgressError) {
+    if (error.code === 'timeout') {
+      throw new DomainError('EXTERNAL_MCP_TIMEOUT', 504, 'Máy chủ MCP ngoài phản hồi quá thời gian cho phép');
+    }
+    if (error.code === 'blocked' || error.code === 'invalid_url') {
+      throw new DomainError('EXTERNAL_MCP_EGRESS_BLOCKED', 422, 'Địa chỉ máy chủ MCP ngoài bị chặn bởi chính sách bảo vệ SSRF');
+    }
+    throw new DomainError('EXTERNAL_MCP_EGRESS_ERROR', 502, 'Không thể kết nối tới máy chủ MCP ngoài');
+  }
+  if (error instanceof ExternalMcpClientError) {
+    if (error.code === 'BLOCKED_HOST' || error.code === 'INVALID_URL' || error.code === 'INVALID_HEADER') {
+      throw new DomainError('EXTERNAL_MCP_EGRESS_BLOCKED', 422, error.message);
+    }
+    if (error.code === 'TOOL_DISABLED') {
+      throw new DomainError('EXTERNAL_MCP_TOOL_NOT_ENABLED', 403, error.message);
+    }
+    if (error.code === 'APPROVAL_REQUIRED') {
+      throw new DomainError('EXTERNAL_MCP_APPROVAL_REQUIRED', 403, error.message);
+    }
+    throw new DomainError('EXTERNAL_MCP_UPSTREAM_ERROR', 502, error.message);
+  }
+  throw new DomainError('EXTERNAL_MCP_UPSTREAM_ERROR', 502, 'Lỗi khi gọi máy chủ MCP ngoài');
+}
+
 function openServerToken(
   broker: CredentialBroker | null,
   orgId: string,
@@ -96,7 +130,7 @@ function openServerToken(
     {
       orgId,
       provider: EXTERNAL_MCP_CREDENTIAL_PROVIDER,
-      externalAccountId: execCtx.serverId,
+      externalAccountId: externalMcpCredentialAccountId(execCtx.serverId, execCtx.serverUrl),
     },
   );
 }
@@ -122,7 +156,7 @@ export async function upsertExternalMcpServer(
     const sealed = deps.broker.seal(input.token.trim(), {
       orgId,
       provider: EXTERNAL_MCP_CREDENTIAL_PROVIDER,
-      externalAccountId: serverId,
+      externalAccountId: externalMcpCredentialAccountId(serverId, input.serverUrl),
     });
     sealedCredential = {
       keyId: sealed.keyId,
@@ -178,6 +212,7 @@ export async function testAndDiscoverExternalMcp(
       'kernel.external_mcp.server.record_discovery',
       {
         serverId,
+        expectedServerUrl: execCtx.serverUrl,
         status: execCtx.enabled ? 'connected' : 'disabled',
         protocolVersion: discovered.protocolVersion,
         serverInfo: discovered.serverInfo,
@@ -202,6 +237,7 @@ export async function testAndDiscoverExternalMcp(
       'kernel.external_mcp.server.record_discovery',
       {
         serverId,
+        expectedServerUrl: execCtx.serverUrl,
         status: 'error',
         protocolVersion: null,
         serverInfo: {},
@@ -333,32 +369,36 @@ export async function invokeExternalMcpReadTool(
     token,
   };
 
-  if (deps.meter) {
-    const outcome = await withAiScope({ orgId, meter: deps.meter }, () =>
-      invokeExternalMcpToolForVy({
-        target,
-        policy: {
-          toolName: execCtx.tool!.toolName,
-          enabled: execCtx.tool!.enabled,
-          accessMode: execCtx.tool!.accessMode,
-          annotations: execCtx.tool!.annotations,
-        },
-        args: input.arguments,
-        summary: `Read-only external MCP call: ${execCtx.tool!.toolName}`,
-        transport,
-        proposeAction: async () => {
-          throw new DomainError('EXTERNAL_MCP_APPROVAL_REQUIRED', 403, 'Công cụ MCP này yêu cầu người dùng phê duyệt trước khi thực thi');
-        },
-      }),
-    );
-    if (outcome.kind !== 'executed') {
-      throw new DomainError('EXTERNAL_MCP_APPROVAL_REQUIRED', 403, 'Công cụ MCP này yêu cầu người dùng phê duyệt trước khi thực thi');
+  try {
+    if (deps.meter) {
+      const outcome = await withAiScope({ orgId, meter: deps.meter }, () =>
+        invokeExternalMcpToolForVy({
+          target,
+          policy: {
+            toolName: execCtx.tool!.toolName,
+            enabled: execCtx.tool!.enabled,
+            accessMode: execCtx.tool!.accessMode,
+            annotations: execCtx.tool!.annotations,
+          },
+          args: input.arguments,
+          summary: `Read-only external MCP call: ${execCtx.tool!.toolName}`,
+          transport,
+          proposeAction: async () => {
+            throw new DomainError('EXTERNAL_MCP_APPROVAL_REQUIRED', 403, 'Công cụ MCP này yêu cầu người dùng phê duyệt trước khi thực thi');
+          },
+        }),
+      );
+      if (outcome.kind !== 'executed') {
+        throw new DomainError('EXTERNAL_MCP_APPROVAL_REQUIRED', 403, 'Công cụ MCP này yêu cầu người dùng phê duyệt trước khi thực thi');
+      }
+      return outcome.result;
     }
-    return outcome.result;
-  }
 
-  // Core works with AI off: still enforces SSRF egress + read_only + tainted-output fencing.
-  return invokeExternalMcpTool(target, execCtx.tool.toolName, input.arguments, transport);
+    // Core works with AI off: still enforces SSRF egress + read_only + tainted-output fencing.
+    return await invokeExternalMcpTool(target, execCtx.tool.toolName, input.arguments, transport);
+  } catch (error) {
+    mapExternalMcpError(error);
+  }
 }
 
 // Vy (gm) unified dispatcher: executes enabled read_only tools under the AI budget meter,
@@ -412,22 +452,26 @@ export async function dispatchExternalMcpToolForVy(
         deps.runtime.execute<ExternalMcpProposalView>('kernel.external_mcp.action.propose', proposalInput, { actor, orgId }),
     });
 
-  if (deps.meter) {
-    return withAiScope({ orgId, meter: deps.meter }, run);
+  try {
+    if (deps.meter) {
+      return await withAiScope({ orgId, meter: deps.meter }, run);
+    }
+    // Core works with AI off: approval_required still stages a proposal, read_only runs directly.
+    if (
+      execCtx.tool.accessMode !== 'read_only' ||
+      execCtx.tool.annotations.destructiveHint === true ||
+      execCtx.tool.annotations.readOnlyHint === false
+    ) {
+      const proposal = await deps.runtime.execute<ExternalMcpProposalView>(
+        'kernel.external_mcp.action.propose',
+        input,
+        { actor, orgId },
+      );
+      return { kind: 'approval_required' as const, proposal };
+    }
+    const result = await invokeExternalMcpTool(target, execCtx.tool.toolName, input.arguments, transport);
+    return { kind: 'executed' as const, result };
+  } catch (error) {
+    mapExternalMcpError(error);
   }
-  // Core works with AI off: approval_required still stages a proposal, read_only runs directly.
-  if (
-    execCtx.tool.accessMode !== 'read_only' ||
-    execCtx.tool.annotations.destructiveHint === true ||
-    execCtx.tool.annotations.readOnlyHint === false
-  ) {
-    const proposal = await deps.runtime.execute<ExternalMcpProposalView>(
-      'kernel.external_mcp.action.propose',
-      input,
-      { actor, orgId },
-    );
-    return { kind: 'approval_required' as const, proposal };
-  }
-  const result = await invokeExternalMcpTool(target, execCtx.tool.toolName, input.arguments, transport);
-  return { kind: 'executed' as const, result };
 }
