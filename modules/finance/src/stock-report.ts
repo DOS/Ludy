@@ -376,8 +376,10 @@ async function resolvePriorMoveUnitCostsInternal(
 
   const missingRefIds = new Set<string>();
   for (const m of moves) {
-    if (m.value !== null || m.is_transfer_move || !money(m.quantity).greaterThan(0)) continue;
-    const refId = m.return_of_move_id ?? m.reverses_move_id;
+    if (m.value !== null || m.is_transfer_move) continue;
+    const refId = money(m.quantity).greaterThan(0)
+      ? (m.return_of_move_id ?? m.reverses_move_id)
+      : m.reverses_move_id;
     if (refId && !presentIds.has(refId)) {
       missingRefIds.add(refId);
     }

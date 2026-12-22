@@ -498,5 +498,77 @@ describe('the cost of a closed month', () => {
     );
     expect(fullRevCancel.unpriced).toEqual([]);
     expect(fullRevCancel.items[0]).toMatchObject({ closingQuantity: '0', closingValue: '0', outValue: '-1000' });
+
+    // 7) Voiding a cross-period return nets strictly to zero across all 3 methods (no phantom COGS),
+    //    even when opening stock has a completely different unit cost (100 vs return cost 10).
+    for (const method of ['monthly_weighted_average', 'moving_average', 'fifo'] as const) {
+      const returnThenVoid = closeMonth(
+        [
+          item(
+            'A',
+            [
+              { id: 'm2-ret-5', date: '2026-11-05', quantity: '5', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-10' },
+              { id: 'm2-void-5', date: '2026-11-06', quantity: '-5', value: null, sourceType: 'reversal', reversesMoveId: 'm2-ret-5' },
+            ],
+            {
+              opening: { quantity: '10', value: '1000' },
+              ...(method === 'fifo'
+                ? { openingLayers: [{ sourceDate: '2026-10-01', sourceMoveId: 'm1-p', remainingQuantity: '10', unitCost: '100', remainingValue: '1000' }] }
+                : {}),
+              priorMoveUnitCosts: new Map([['m1-10', '10']]),
+            },
+          ),
+        ],
+        '2026-11',
+        method,
+      );
+      expect(returnThenVoid.unpriced).toEqual([]);
+      expect(returnThenVoid.lines).toEqual([]);
+      expect(returnThenVoid.items[0]).toMatchObject({
+        outQuantity: '0',
+        outValue: '0',
+        closingQuantity: '10',
+        closingValue: '1000',
+        unitCost: '100',
+      });
+
+      // Fully voided return on an empty pool also closes cleanly at 0 (not STOCK_CLOSE_UNPRICED).
+      const emptyPoolVoid = closeMonth(
+        [
+          item(
+            'A',
+            [
+              { id: 'm2-ret-5', date: '2026-11-05', quantity: '5', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-10' },
+              { id: 'm2-void-5', date: '2026-11-05', quantity: '-5', value: null, sourceType: 'reversal', reversesMoveId: 'm2-ret-5' },
+            ],
+            { opening: { quantity: '0', value: '0' }, priorMoveUnitCosts: new Map([['m1-10', '10']]) },
+          ),
+        ],
+        '2026-11',
+        method,
+      );
+      expect(emptyPoolVoid.unpriced).toEqual([]);
+      expect(emptyPoolVoid.lines).toEqual([]);
+      expect(emptyPoolVoid.items[0]).toMatchObject({
+        outQuantity: '0',
+        outValue: '0',
+        closingQuantity: '0',
+        closingValue: '0',
+      });
+    }
+
+    // 8) Empty-stock FIFO issue immediately voided closes cleanly with zero unpriced items.
+    const emptyFifoShortfallVoid = closeMonth(
+      [
+        item('A', [
+          { id: 'm2-out-5', date: '2026-11-05', quantity: '-5', value: null },
+          { id: 'm2-rev-5', date: '2026-11-05', quantity: '5', value: null, sourceType: 'reversal', reversesMoveId: 'm2-out-5' },
+        ]),
+      ],
+      '2026-11',
+      'fifo',
+    );
+    expect(emptyFifoShortfallVoid.unpriced).toEqual([]);
+    expect(emptyFifoShortfallVoid.lines).toEqual([]);
   });
 });
