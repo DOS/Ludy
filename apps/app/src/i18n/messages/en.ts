@@ -698,6 +698,7 @@ export const en = {
     taintedBadge: 'External data',
     approve: 'Approve & Run',
     reject: 'Reject',
+    markStaleUnknown: 'Mark outcome unknown',
     proposalStatus: {
       pending: 'Pending',
       approved: 'Approved',

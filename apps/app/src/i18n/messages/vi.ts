@@ -720,6 +720,7 @@ export const vi = {
     taintedBadge: 'Dữ liệu ngoài',
     approve: 'Duyệt & Chạy',
     reject: 'Từ chối',
+    markStaleUnknown: 'Đánh dấu không rõ kết quả',
     proposalStatus: {
       pending: 'Chờ duyệt',
       approved: 'Đã duyệt',

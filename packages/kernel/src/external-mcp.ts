@@ -126,10 +126,30 @@ const zSealedEnvelope = z.object({
   envelope: z.string().min(1).max(32768),
 });
 
+const RESERVED_AUTH_HEADERS = new Set([
+  'host',
+  'connection',
+  'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+  'accept',
+  'accept-encoding',
+  'content-type',
+  'content-length',
+]);
+
 const zHeaderName = z
   .string()
   .trim()
-  .regex(/^[A-Za-z][A-Za-z0-9-]{0,63}$/);
+  .regex(/^[A-Za-z][A-Za-z0-9-]{0,63}$/)
+  .refine((name) => {
+    const lower = name.toLowerCase();
+    return !RESERVED_AUTH_HEADERS.has(lower) && !lower.startsWith('mcp-') && !lower.startsWith('proxy-');
+  }, 'Reserved HTTP header name is not allowed');
 
 const zHttpsUrl = z
   .string()
@@ -866,6 +886,82 @@ export const externalMcpActionRecordResult = defineCommand({
   },
 });
 
+export const externalMcpActionResolveStale = defineCommand({
+  name: 'kernel.external_mcp.action.resolve_stale',
+  input: z.object({
+    proposalId: zId,
+    note: z.string().trim().max(500).optional(),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  writes: [
+    tableWrite(EXTERNAL_MCP_TABLES, 'ludy_kernel', 'external_mcp_action_proposal', [
+      'status',
+      'error_message',
+      'updated_at',
+    ]),
+  ],
+  handler: async (ctx, input): Promise<ExternalMcpProposalView> => {
+    assertHumanUser(ctx, 'Chỉ chủ sở hữu hoặc quản trị viên mới xử lý được đề xuất bị treo');
+    const existing = await ctx.trx
+      .selectFrom('ludy_kernel.external_mcp_action_proposal')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.proposalId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) {
+      throw new DomainError('EXTERNAL_MCP_PROPOSAL_NOT_FOUND', 404, 'Không tìm thấy đề xuất hành động MCP ngoài');
+    }
+    if (existing.status !== 'approved') {
+      throw new DomainError('EXTERNAL_MCP_PROPOSAL_NOT_APPROVED', 409, 'Chỉ đề xuất đang ở trạng thái đã duyệt mới cần chốt lại kết quả');
+    }
+    const server = await ctx.trx
+      .selectFrom('ludy_kernel.external_mcp_server')
+      .select(['id', 'name'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.server_id)
+      .executeTakeFirst();
+    const now = new Date();
+    const message = (
+      input.note ||
+      'Approved execution did not record a final result; marked unknown without retrying. Verify on the remote MCP server.'
+    ).slice(0, 500);
+    const updated = await ctx.trx
+      .updateTable('ludy_kernel.external_mcp_action_proposal')
+      .set({
+        status: 'unknown',
+        error_message: message,
+        updated_at: now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.proposalId)
+      .where('status', '=', 'approved')
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    return {
+      id: updated.id,
+      serverId: updated.server_id,
+      serverName: server?.name ?? '',
+      toolName: updated.tool_name,
+      arguments: asRecord(updated.arguments),
+      summary: updated.summary,
+      tainted: true,
+      status: updated.status,
+      proposedBy: updated.proposed_by,
+      decidedBy: updated.decided_by,
+      decidedAt: toIsoOrNull(updated.decided_at),
+      decisionNote: updated.decision_note,
+      executedAt: toIsoOrNull(updated.executed_at),
+      resultPreview: updated.result_preview,
+      errorMessage: updated.error_message,
+      createdAt: toIso(updated.created_at),
+    };
+  },
+});
+
 export const externalMcpServerList = defineQuery({
   name: 'kernel.external_mcp.server.list',
   input: z.object({}),
@@ -1091,6 +1187,7 @@ export const externalMcpCommands: CommandDef<any, any>[] = [
   externalMcpActionPropose,
   externalMcpActionDecide,
   externalMcpActionRecordResult,
+  externalMcpActionResolveStale,
 ];
 
 export const externalMcpQueries: QueryDef<any, any>[] = [

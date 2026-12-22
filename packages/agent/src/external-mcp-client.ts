@@ -196,14 +196,17 @@ export function parseMcpJsonRpcBody(contentType: string | null, bodyText: string
   }
   const isSse = (contentType ?? '').toLowerCase().includes('text/event-stream');
   if (isSse) {
-    const dataLines = trimmed
-      .split(/\r?\n/)
-      .filter((line) => line.startsWith('data:'))
-      .map((line) => line.slice(5).trim())
-      .filter((line) => line.length > 0 && line !== '[DONE]');
-    for (let i = dataLines.length - 1; i >= 0; i -= 1) {
+    const blocks = trimmed.split(/\r?\n\r?\n/);
+    for (let i = blocks.length - 1; i >= 0; i -= 1) {
+      const payload = blocks[i]!
+        .split(/\r?\n/)
+        .filter((line) => line.startsWith('data:'))
+        .map((line) => line.slice(5).replace(/^ /, ''))
+        .join('\n')
+        .trim();
+      if (!payload || payload === '[DONE]') continue;
       try {
-        const parsed = JSON.parse(dataLines[i]!) as JsonRpcEnvelope;
+        const parsed = JSON.parse(payload) as JsonRpcEnvelope;
         if (parsed && typeof parsed === 'object' && ('result' in parsed || 'error' in parsed)) {
           return parsed;
         }

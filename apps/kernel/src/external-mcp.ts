@@ -279,23 +279,6 @@ export async function decideAndExecuteExternalMcpProposal(
     return decided;
   }
 
-  const execCtx = await deps.runtime.query<ExternalMcpExecutionContext>(
-    'kernel.external_mcp.execution_context',
-    { serverId: decided.serverId, toolName: decided.toolName, requireManager: true },
-    { actor, orgId },
-  );
-  if (!execCtx.enabled || !execCtx.tool || !execCtx.tool.enabled) {
-    return deps.runtime.execute<ExternalMcpProposalView>(
-      'kernel.external_mcp.action.record_result',
-      {
-        proposalId: decided.id,
-        outcome: 'failed',
-        resultPreview: null,
-        errorMessage: 'External MCP server or tool is no longer enabled',
-      },
-      { actor, orgId },
-    );
-  }
   const transport = deps.transport ?? defaultTransport();
 
   let dispatched = false;
@@ -303,6 +286,14 @@ export async function decideAndExecuteExternalMcpProposal(
   let caughtError: unknown = null;
 
   try {
+    const execCtx = await deps.runtime.query<ExternalMcpExecutionContext>(
+      'kernel.external_mcp.execution_context',
+      { serverId: decided.serverId, toolName: decided.toolName, requireManager: true },
+      { actor, orgId },
+    );
+    if (!execCtx.enabled || !execCtx.tool || !execCtx.tool.enabled) {
+      throw new DomainError('EXTERNAL_MCP_TOOL_NOT_ENABLED', 403, 'External MCP server or tool is no longer enabled');
+    }
     const token = openServerToken(deps.broker, orgId, execCtx);
     output = await invokeExternalMcpTool(
       {

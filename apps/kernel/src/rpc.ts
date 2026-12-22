@@ -8116,6 +8116,9 @@ export function createRpcHandler(
           decideAndExecuteExternalMcpProposal({ runtime, broker: channels?.broker ?? null }, orgId, actor, input),
         ),
       ),
+      resolveStaleProposal: os.externalMcp.resolveStaleProposal.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => runtime.execute('kernel.external_mcp.action.resolve_stale', input, { actor, orgId })),
+      ),
       invokeReadTool: os.externalMcp.invokeReadTool.handler(({ context, input }) =>
         inOrg(context, (orgId, actor) =>
           invokeExternalMcpReadTool(

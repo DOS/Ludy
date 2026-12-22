@@ -146,21 +146,35 @@ suite('External MCP Connectors invariants on PostgreSQL (#11758)', () => {
       `);
       expect(proposalDeletes.rows).toEqual([]);
 
-      // All 3 secret definers are SECURITY DEFINER with pinned search_path and EXECUTE for ludy_app alone.
-      const definers = await c.query<{ sig: string; secdef: boolean; proconfig: string[] | null }>(`
+      // All 7 secret definers (3 app + 4 worker reseal) are SECURITY DEFINER with pinned search_path and exact EXECUTE ACLs.
+      const definers = await c.query<{ sig: string; secdef: boolean; proconfig: string[] | null; grantees: string[] }>(`
         SELECT (n.nspname || '.' || p.proname || '(' || pg_catalog.oidvectortypes(p.proargtypes) || ')') AS sig,
                p.prosecdef AS secdef,
-               p.proconfig
+               p.proconfig,
+               COALESCE(
+                 ARRAY(
+                   SELECT r.rolname::text
+                   FROM pg_catalog.pg_roles r
+                   WHERE r.rolname IN ('ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant')
+                     AND pg_catalog.has_function_privilege(r.oid, p.oid, 'EXECUTE')
+                   ORDER BY r.rolname
+                 ),
+                 ARRAY[]::text[]
+               ) AS grantees
         FROM pg_catalog.pg_proc p
         JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
         WHERE n.nspname = 'ludy_kernel'
-          AND p.proname IN ('external_mcp_secret_put', 'external_mcp_secret_get', 'external_mcp_secret_drop')
+          AND p.proname LIKE 'external_mcp_secret_%'
         ORDER BY 1
       `);
-      expect(definers.rows.map((r) => r.sig)).toEqual([
-        'ludy_kernel.external_mcp_secret_drop(uuid)',
-        'ludy_kernel.external_mcp_secret_get(uuid)',
-        'ludy_kernel.external_mcp_secret_put(uuid, text, bytea)',
+      expect(definers.rows.map((r) => `${r.sig} -> ${r.grantees.join(',')}`)).toEqual([
+        'ludy_kernel.external_mcp_secret_drop(uuid) -> ludy_app',
+        'ludy_kernel.external_mcp_secret_get(uuid) -> ludy_app',
+        'ludy_kernel.external_mcp_secret_key_counts() -> ludy_worker',
+        'ludy_kernel.external_mcp_secret_put(uuid, text, bytea) -> ludy_app',
+        'ludy_kernel.external_mcp_secret_reseal(uuid, uuid, text, text, text, bytea) -> ludy_worker',
+        'ludy_kernel.external_mcp_secret_reseal_due(text, integer, timestamp with time zone, uuid) -> ludy_worker',
+        'ludy_kernel.external_mcp_secret_reseal_get(uuid, uuid) -> ludy_worker',
       ]);
       for (const row of definers.rows) {
         expect(row.secdef).toBe(true);

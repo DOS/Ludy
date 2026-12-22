@@ -19,10 +19,30 @@ export const EXTERNAL_MCP_PROPOSAL_STATUSES = ['pending', 'approved', 'rejected'
 export type ExternalMcpProposalStatus = (typeof EXTERNAL_MCP_PROPOSAL_STATUSES)[number];
 export const zExternalMcpProposalStatus = z.enum(EXTERNAL_MCP_PROPOSAL_STATUSES);
 
+const RESERVED_AUTH_HEADERS = new Set([
+  'host',
+  'connection',
+  'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+  'accept',
+  'accept-encoding',
+  'content-type',
+  'content-length',
+]);
+
 const zHeaderName = z
   .string()
   .trim()
-  .regex(/^[A-Za-z][A-Za-z0-9-]{0,63}$/, 'Invalid HTTP header name');
+  .regex(/^[A-Za-z][A-Za-z0-9-]{0,63}$/, 'Invalid HTTP header name')
+  .refine((name) => {
+    const lower = name.toLowerCase();
+    return !RESERVED_AUTH_HEADERS.has(lower) && !lower.startsWith('mcp-') && !lower.startsWith('proxy-');
+  }, 'Reserved HTTP header name is not allowed');
 
 const zHttpsServerUrl = z
   .string()

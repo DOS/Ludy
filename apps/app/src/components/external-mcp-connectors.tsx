@@ -127,6 +127,16 @@ export function ExternalMcpConnectorsCard({ canManage }: { canManage: boolean })
     }),
   );
 
+  const resolveStaleMutation = useMutation(
+    orpc.externalMcp.resolveStaleProposal.mutationOptions({
+      onSuccess: () => {
+        setActionError(null);
+        invalidateAll();
+      },
+      onError: (err) => setActionError(errorMessage(err)),
+    }),
+  );
+
   const startAdd = () => {
     setActionError(null);
     setEditingId(null);
@@ -557,12 +567,26 @@ export function ExternalMcpConnectorsCard({ canManage }: { canManage: boolean })
                     key={proposal.id}
                     className="space-y-1 rounded-md border border-border/60 bg-background px-3 py-2 text-xs"
                   >
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-medium text-foreground">{proposal.serverName}</span>
-                      <code className="text-subtle-foreground">{proposal.toolName}</code>
-                      <Badge variant={proposal.status === 'failed' || proposal.status === 'unknown' ? 'destructive' : 'secondary'}>
-                        {t(`proposalStatus.${proposal.status}`)}
-                      </Badge>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium text-foreground">{proposal.serverName}</span>
+                        <code className="text-subtle-foreground">{proposal.toolName}</code>
+                        <Badge variant={proposal.status === 'failed' || proposal.status === 'unknown' ? 'destructive' : 'secondary'}>
+                          {t(`proposalStatus.${proposal.status}`)}
+                        </Badge>
+                      </div>
+                      {canManage && proposal.status === 'approved' && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="min-h-11"
+                          disabled={resolveStaleMutation.isPending}
+                          onClick={() => resolveStaleMutation.mutate({ proposalId: proposal.id })}
+                        >
+                          {t('markStaleUnknown')}
+                        </Button>
+                      )}
                     </div>
                     {proposal.errorMessage && (
                       <p className="text-destructive" role="alert">

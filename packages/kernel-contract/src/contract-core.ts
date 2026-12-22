@@ -496,6 +496,9 @@ export const coreContractParts = {
       .output(z.array(zExternalMcpProposalView)),
     proposeAction: oc.input(zExternalMcpActionProposeInput).output(zExternalMcpProposalView),
     decideProposal: oc.input(zExternalMcpActionDecideInput).output(zExternalMcpProposalView),
+    resolveStaleProposal: oc
+      .input(z.object({ proposalId: zId, note: z.string().trim().max(500).optional() }))
+      .output(zExternalMcpProposalView),
     invokeReadTool: oc.input(zExternalMcpReadInvokeInput).output(zExternalMcpTaintedToolResult),
   },
 };
