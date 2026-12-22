@@ -10,7 +10,7 @@
 //     fact when it supplies the complementary kind (a date after a figure, or a figure after a date).
 import { amountPairingGuard } from './amount-pairing.ts';
 import { figuresIn, sameFigure, type Figure } from './meeting-ask.ts';
-import { countsAgreeWith, keepSameDomain, labelledFactOf, orphanClassesOf, orphanSubjectsOf, sentenceCountsOf, spokenCountsAsDigits, type LabelledFact, type SentenceCount } from './brief-count-labels.ts';
+import { countsAgreeWith, keepSameDomain, labelledFactOfTyped, orphanClassesOf, orphanSubjectsOf, sentenceCountsOf, spokenCountsAsDigits, type LabelledFact, type SentenceCount } from './brief-count-labels.ts';
 
 // A date as people write it: "2026-12-01", "01/12/2026" or "1/12" (day first, as Vietnamese write it; the year may be left out).
 const DATE = /(?<![\d./-])(?:\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{2,4}|\d{1,2}\/\d{1,2})(?![\d/]|-\d)/gu;
@@ -128,10 +128,11 @@ function hasAtMostOneDistinctiveToken(leader: FactInfo, others: readonly FactInf
  * cited fact that owns it.
  *
  * The figure rules proper (`figuresPaired`, unchanged since before #9403) read the sentence AS WRITTEN. The count labels (#9403) are a second pass that can only drop more: it reads a rewrite of the sentence (counts in words as
- * digits) and the labelled facts, and never feeds the rewrite to the figure rules, whose subject words and clauses would change with it.
+ * digits) and the labelled facts, and never feeds the rewrite to the figure rules, whose subject words and clauses would change with it. `typedPieces` (one list for each cited text, as `BriefLine.typed` gives it) are the
+ * pieces of a fact a person typed: the count labels of a fact are read from the words code wrote around them only (#11333).
  */
-export function briefFiguresPaired(sentenceText: string, citedTexts: readonly string[]): boolean {
-  return figuresPaired(sentenceText, citedTexts) && countLabelsAgree(sentenceText, citedTexts);
+export function briefFiguresPaired(sentenceText: string, citedTexts: readonly string[], typedPieces?: ReadonlyArray<readonly string[] | undefined>): boolean {
+  return figuresPaired(sentenceText, citedTexts) && countLabelsAgree(sentenceText, citedTexts, typedPieces);
 }
 
 function figuresPaired(sentenceText: string, citedTexts: readonly string[]): boolean {
@@ -318,11 +319,11 @@ function sureLeaders(clauseNoDays: string, clauseFigures: readonly Figure[], cla
  * Whether the counts of a sentence are the counts that the labelled facts it cites give to those labels. Only adds drops. A count in words next to a wording of the labels is read as a digit here (and only here). A clause is judged
  * against the labelled facts that hold it: the ones its leader is sure of when there is such a leader, every one of them otherwise; a fact that is not labelled does not excuse them.
  */
-function countLabelsAgree(sentenceText: string, citedTexts: readonly string[]): boolean {
-  const facts: LabelFact[] = citedTexts.map((text) => {
+function countLabelsAgree(sentenceText: string, citedTexts: readonly string[], typedPieces?: ReadonlyArray<readonly string[] | undefined>): boolean {
+  const facts: LabelFact[] = citedTexts.map((text, index) => {
     const noDays = withoutDays(text);
     const figures = figuresIn(noDays);
-    return { noDays, days: daysIn(text), figures, figureCounts: countFigures(figures), tokens: subjectTokens(noDays), swapped: amountPairingGuard(noDays), labelled: labelledFactOf(noDays) };
+    return { noDays, days: daysIn(text), figures, figureCounts: countFigures(figures), tokens: subjectTokens(noDays), swapped: amountPairingGuard(noDays), labelled: labelledFactOfTyped(text, typedPieces?.[index], withoutDays) };
   });
   if (!facts.some((f) => f.labelled !== null)) return true;
   const parts = spokenCountsAsDigits(sentenceText).normalize('NFKC').split(CLAUSE_SEP);

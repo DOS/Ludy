@@ -34,6 +34,8 @@ export interface BriefFactInput {
   text: string;
   // For an open item, a deal and an eSign contract: the title a person typed, as it sits in `text` (given by the code that wrote the line, never found by parsing it). Not sent to the model.
   title?: string | undefined;
+  // For a payable, a receivable, an eSign contract and a confirmed obligation: every piece of `text` a person typed (a name, a title), in the order they sit in `text` (`BriefLine.typed`). Not sent to the model.
+  typed?: readonly string[] | undefined;
 }
 
 export type BriefErrorCode = 'BRIEF_UNPARSABLE' | 'BRIEF_NOTHING' | 'BRIEF_TOO_LONG';
@@ -53,8 +55,16 @@ export class BriefError extends Error {
  * (12 January, not 1 December); the figures left once the dates are taken out of the sentence must be written in a
  * cited fact once its dates are taken out too; and each clause's figures and dates must stay with the fact they belong to.
  */
-function figuresHold(sentence: CheckedSentence, groundedIn: (n: number) => string): boolean {
-  return briefFiguresPaired(sentence.text, sentence.cites.map(groundedIn));
+function figuresHold(sentence: CheckedSentence, groundedIn: (n: number) => string, facts: readonly { text: string; typed?: readonly string[] | undefined }[]): boolean {
+  // The typed pieces of a fact are pieces of its own text: a fact that grounds a different text (an instruction-like one) has none to take out.
+  return briefFiguresPaired(
+    sentence.text,
+    sentence.cites.map(groundedIn),
+    sentence.cites.map((n) => {
+      const fact = facts[n - 1] as { text: string; typed?: readonly string[] | undefined };
+      return groundedIn(n) === fact.text ? fact.typed : undefined;
+    }),
+  );
 }
 
 /**
@@ -68,7 +78,7 @@ function wordsHold(sentence: CheckedSentence, groundedIn: (n: number) => string,
 }
 
 // `kind` is any string a caller holds (a fact read from JSON has no narrower type): the check knows the kinds it reads and treats every other as a record.
-type BriefCheckedFact = AskLine & { kind?: string | undefined; title?: string | undefined };
+type BriefCheckedFact = AskLine & { kind?: string | undefined; title?: string | undefined; typed?: readonly string[] | undefined };
 
 // The kinds whose line code writes around a title a person typed whole: `Open item: <title> (<parts>)`, `Open deal for X: <title> (<parts>)`, `eSign contract for X: <title> (<parts>)`, `Confirmed obligation for X:
 // <title> (<parts>)` (and the digest's `<title> (<parts>)` for an item). The line carries the title as a field of its own (`title`, given by the code that wrote the line, never found by cutting the line, which a parenthesis in a
@@ -186,7 +196,7 @@ export function checkBrief(raw: string, facts: readonly BriefCheckedFact[], opti
     if (text === undefined) honest.set(n, (text = groundingText(facts[n - 1] as BriefCheckedFact)));
     return text;
   };
-  const sound = checked.sentences.filter((s) => s.text.length <= BRIEF_LIMITS.sentenceChars && figuresHold(s, groundedIn) && wordsHold(s, groundedIn, options.pageWords ?? ''));
+  const sound = checked.sentences.filter((s) => s.text.length <= BRIEF_LIMITS.sentenceChars && figuresHold(s, groundedIn, facts) && wordsHold(s, groundedIn, options.pageWords ?? ''));
   const kept = sound.slice(0, BRIEF_LIMITS.sentences);
   return { sentences: kept, dropped: Math.min(checked.dropped + (checked.sentences.length - kept.length), ASK_LIMITS.droppedMax) };
 }

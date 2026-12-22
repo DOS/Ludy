@@ -308,6 +308,11 @@ export const briefItemOwner = (item: { who: string; whoUserId: string | null; as
 /** The day an open item is due, as the page shows it and the model is given it: the live task's due day when it has one (it is what the task says now), else the day said in the meeting. */
 export const briefItemDue = (item: { due: string | null; whenDate: string | null }): string | null => (item.due !== null ? vnDateOf(item.due) : item.whenDate);
 const oneLine = (value: string, max: number): string => Array.from(value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, ' ').trim()).slice(0, max).join('');
+// The piece of a line a person typed, as `oneLine` writes it into the line: none when it is empty or absent (the line writes nothing of it, or writes the empty text).
+const typedPieces = (value: string | null | undefined, max: number): string[] => {
+  const piece = value === null || value === undefined ? '' : oneLine(value, max);
+  return piece === '' ? [] : [piece];
+};
 // A decimal string with the integer part grouped by dots, the way amounts are written here ("15.000.000"); a fraction of zeros is dropped and any other fraction kept as it is. No arithmetic.
 export function groupedAmount(amount: string): string {
   const [whole = '0', fraction = ''] = amount.split('.');
@@ -321,7 +326,26 @@ const STATUS_TEXT: Record<string, string> = { todo: 'to do', in_progress: 'in pr
  * The model is given exactly these lines, a sentence cites their numbers, and the page lists the same lines: so a citation can only name a fact the member can see. Pure.
  */
 export function briefLines(facts: BriefFacts): BriefLine[] {
-  const lines: Omit<BriefLine, 'n'>[] = [];
+  return builtLines(facts).map((built, index) => {
+    const line = { ...built };
+    delete line.typed;
+    return { ...line, n: index + 1 };
+  });
+}
+
+/**
+ * For each line of `briefLines`, in the same order, the pieces of its text a person typed (#11333), or undefined for a line that has none: for a payable, a receivable, an eSign contract and a confirmed obligation, the party's
+ * name, the contract or obligation title and the titles of its pending items, each as it sits in the line's `text`, in the order they sit there. These lines write counts in a fixed grammar ("signed: A of B", "N open invoices",
+ * "N overdue"...) and a name or a title that writes the same words must label no count: the check of a sentence reads the labels from what code wrote around these pieces. Server side only (kept out of `BriefLine`, which the
+ * page and the mobile app build the same): the checks of the brief take it, the model is never given it. Pure.
+ */
+export function briefTypedPieces(facts: BriefFacts): Array<string[] | undefined> {
+  return builtLines(facts).map((line) => line.typed);
+}
+
+// The lines of a brief before they are numbered, with the typed pieces of the ones that have them.
+function builtLines(facts: BriefFacts): Array<Omit<BriefLine, 'n'> & { typed?: string[] }> {
+  const lines: Array<Omit<BriefLine, 'n'> & { typed?: string[] }> = [];
   if (facts.previous) {
     const source: BriefSource = { type: 'meeting', id: facts.previous.meetingId };
     for (const decision of facts.decisions) lines.push({ kind: 'decision', text: `Decision of the last meeting: ${oneLine(decision, TEXT_CHARS)}`, source });
@@ -355,7 +379,7 @@ export function briefLines(facts: BriefFacts): BriefLine[] {
         `${facts.supplier.payableCount} unpaid ${facts.supplier.payableCount === 1 ? 'bill' : 'bills'}`,
         ...(facts.supplier.oldestPayableDate !== null ? [`since ${facts.supplier.oldestPayableDate}`] : []),
       ];
-      lines.push({ kind: 'supplier_payable', text: `Supplier payable${who}: ${parts.join('; ')}`, source: supplierSource });
+      lines.push({ kind: 'supplier_payable', text: `Supplier payable${who}: ${parts.join('; ')}`, typed: typedPieces(facts.customer?.name, 100), source: supplierSource });
     }
     for (const bill of facts.supplier.recentBills.slice(0, BRIEF_BILLS_MAX)) {
       const num = oneLine(bill.number, 60);
@@ -387,7 +411,7 @@ export function briefLines(facts: BriefFacts): BriefLine[] {
         ...(facts.receivable.oldestOverdueDate !== null ? [`oldest overdue due: ${facts.receivable.oldestOverdueDate}`] : []),
         ...(facts.receivable.lastPaidDate !== null ? [`last paid: ${facts.receivable.lastPaidDate}`] : []),
       ];
-      lines.push({ kind: 'customer_receivable', text: `Customer receivable${who}: ${parts.join('; ')}`, source: receivableSource });
+      lines.push({ kind: 'customer_receivable', text: `Customer receivable${who}: ${parts.join('; ')}`, typed: typedPieces(facts.customer?.name, 100), source: receivableSource });
     }
     for (const inv of facts.receivable.recentInvoices.slice(0, BRIEF_INVOICES_MAX)) {
       const num = oneLine(inv.number, 60);
@@ -416,6 +440,7 @@ export function briefLines(facts: BriefFacts): BriefLine[] {
         kind: 'sign_contract',
         text: `eSign contract${who}: ${title} (${parts.join('; ')})`,
         title,
+        typed: [...typedPieces(facts.customer?.name, 100), ...typedPieces(contract.title, TEXT_CHARS)],
         source: { type: 'envelope', id: contract.id },
       });
     }
@@ -438,18 +463,21 @@ export function briefLines(facts: BriefFacts): BriefLine[] {
           `${obl.pendingCount} pending ${obl.pendingCount === 1 ? 'obligation' : 'obligations'}${obl.overdueCount > 0 ? ` (${obl.overdueCount} overdue)` : ''}`,
         );
       }
+      const typedItems: string[] = [];
       for (const item of obl.pendingItems.slice(0, BRIEF_SIGN_OBLIGATION_ITEMS_MAX)) {
         const due = item.dueDate !== null ? ` due ${item.dueDate}${item.overdue ? ' overdue' : ''}` : '';
         parts.push(`${oneLine(item.title, 100)}${due}`);
+        typedItems.push(...typedPieces(item.title, 100));
       }
       const title = oneLine(obl.title, TEXT_CHARS);
       lines.push({
         kind: 'sign_obligation',
         text: `Confirmed obligation${who}: ${title} (${parts.length > 0 ? parts.join('; ') : 'confirmed'})`,
         title,
+        typed: [...typedPieces(facts.customer?.name, 100), ...typedPieces(obl.title, TEXT_CHARS), ...typedItems],
         source: { type: 'envelope', id: obl.envelopeId },
       });
     }
   }
-  return lines.slice(0, BRIEF_LINES_MAX).map((line, index) => ({ ...line, n: index + 1 }));
+  return lines.slice(0, BRIEF_LINES_MAX);
 }

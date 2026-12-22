@@ -68,6 +68,7 @@ import { RecordingStoppedNote } from '../components/recording-stopped.tsx';
 import { Empty, ErrorText, PageCanvas, ScreenTitle } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, errorMessage, fetchVideoTicket, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
+import { getCacheEpoch } from '../lib/cache-epoch.ts';
 import { isImeComposing } from '../lib/ime.ts';
 import { isMeetingDetailTab, parseMeetingDetailTab, syncMeetingDetailTabUrl, type MeetingDetailTab } from '../lib/meeting-detail-tab.ts';
 import { useMediaQuery } from '../lib/media.ts';
@@ -81,74 +82,318 @@ import '../styles/meetings-detail-ux.css';
 
 const LG_DESKTOP_QUERY = '(min-width: 64rem)';
 
-const CONSENT_KEYS = { told_at_start: 'toldAtStart', in_invite: 'inInvite', in_writing: 'inWriting', in_call_chat: 'inCallChat', platform_notice: 'platformNotice' } as const;
+const CONSENT_KEYS = {
+  told_at_start: 'toldAtStart',
+  in_invite: 'inInvite',
+  in_writing: 'inWriting',
+  in_call_chat: 'inCallChat',
+  platform_notice: 'platformNotice',
+} as const;
 
-const STATUS_VARIANTS: Record<string, 'default' | 'secondary' | 'outline' | 'destructive'> = {
+export type KnownConsentMethodKey = (typeof CONSENT_KEYS)[keyof typeof CONSENT_KEYS];
+
+const STATUS_KEYS = {
+  ready: 'ready',
+  processing: 'processing',
+  completed: 'completed',
+  error: 'error',
+} as const;
+
+export type KnownMeetingStatus = keyof typeof STATUS_KEYS;
+
+const STATUS_VARIANTS: Record<KnownMeetingStatus, 'default' | 'secondary' | 'outline' | 'destructive'> = {
   ready: 'default',
   completed: 'default',
   processing: 'secondary',
   error: 'destructive',
 };
 
+export const ROADMAP_QUOTE_EXCERPT_MAX = 1000;
+const EXCERPT_FORMAT_CHARS_RE = /\p{Cf}/gu;
+const EXCERPT_WHITESPACE_RE = /\s+/gu;
+
+export function resolveMeetingStatus(status: unknown): {
+  key: KnownMeetingStatus | null;
+  variant: 'default' | 'secondary' | 'outline' | 'destructive';
+} {
+  if (typeof status === 'string' && Object.hasOwn(STATUS_KEYS, status)) {
+    const key = status as KnownMeetingStatus;
+    return { key, variant: STATUS_VARIANTS[key] };
+  }
+  return { key: null, variant: 'outline' };
+}
+
+export function resolveConsentMethodKey(method: unknown): KnownConsentMethodKey | null {
+  if (typeof method === 'string' && Object.hasOwn(CONSENT_KEYS, method)) {
+    return CONSENT_KEYS[method as keyof typeof CONSENT_KEYS];
+  }
+  return null;
+}
+
+/** Formats a meeting date string only when it parses as a real, finite calendar date/timestamp. */
+export function formatSafeMeetingDate(
+  value: unknown,
+  formatter: (iso: string) => string,
+): string {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (trimmed === '') return '';
+  const isoDatePrefix = /^(\d{4})-(\d{2})-(\d{2})(?:$|T|\s)/.exec(trimmed);
+  if (isoDatePrefix) {
+    const y = Number(isoDatePrefix[1]);
+    const m = Number(isoDatePrefix[2]);
+    const d = Number(isoDatePrefix[3]);
+    if (y < 1 || m < 1 || m > 12 || d < 1 || d > 31) return '';
+    const check = new Date(Date.UTC(y, m - 1, d));
+    if (check.getUTCFullYear() !== y || check.getUTCMonth() !== m - 1 || check.getUTCDate() !== d) {
+      return '';
+    }
+    if (trimmed.length > 10 && !Number.isFinite(Date.parse(trimmed))) {
+      return '';
+    }
+  } else if (!Number.isFinite(Date.parse(trimmed))) {
+    return '';
+  }
+  try {
+    const formatted = formatter(trimmed);
+    return typeof formatted === 'string' ? formatted : '';
+  } catch {
+    return '';
+  }
+}
+
+function isExcerptWhitespaceControl(code: number): boolean {
+  return (
+    code === 0x09 ||
+    code === 0x0a ||
+    code === 0x0b ||
+    code === 0x0c ||
+    code === 0x0d ||
+    code === 0x85 ||
+    code === 0x2028 ||
+    code === 0x2029
+  );
+}
+
+function isExcerptStrippedBmpChar(code: number): boolean {
+  return (
+    code <= 0x1f ||
+    (code >= 0x7f && code <= 0x9f) ||
+    code === 0x034f ||
+    code === 0x115f ||
+    code === 0x1160 ||
+    (code >= 0x180b && code <= 0x180e) ||
+    code === 0x2800 ||
+    code === 0x3164 ||
+    code === 0xffa0
+  );
+}
+
+function stripExcerptSurrogatesAndControls(text: string): string {
+  if (text.length === 0) return '';
+  let out = '';
+  let chunkStart = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < text.length ? text.charCodeAt(i + 1) : -1;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        // Strip Unicode Tag characters (U+E0000..U+E007F).
+        if (code === 0xdb40 && next >= 0xdc00 && next <= 0xdc7f) {
+          out += text.slice(chunkStart, i);
+          chunkStart = i + 2;
+        }
+        i += 1;
+        continue;
+      }
+      out += text.slice(chunkStart, i);
+      chunkStart = i + 1;
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      out += text.slice(chunkStart, i);
+      chunkStart = i + 1;
+      continue;
+    }
+    if (isExcerptWhitespaceControl(code)) {
+      out += `${text.slice(chunkStart, i)} `;
+      chunkStart = i + 1;
+      continue;
+    }
+    if (isExcerptStrippedBmpChar(code)) {
+      out += text.slice(chunkStart, i);
+      chunkStart = i + 1;
+    }
+  }
+  if (chunkStart === 0) return text;
+  return out + text.slice(chunkStart);
+}
+
+/**
+ * Sanitizes RoadmapSignalModal quoteExcerpt by stripping C0/C1 controls, BiDi/format and invisible chars,
+ * normalizing NFC, and slicing at Unicode code-point boundaries without splitting UTF-16 surrogate pairs.
+ */
+export function sanitizeRoadmapQuoteExcerpt(
+  raw: unknown,
+  maxChars: number = ROADMAP_QUOTE_EXCERPT_MAX,
+): string | null {
+  if (typeof raw !== 'string' || raw.length === 0) return null;
+  const cleaned = stripExcerptSurrogatesAndControls(raw)
+    .replace(EXCERPT_FORMAT_CHARS_RE, '')
+    .normalize('NFC')
+    .replace(EXCERPT_WHITESPACE_RE, ' ')
+    .trim();
+  if (cleaned === '') return null;
+  const limit = Number.isFinite(maxChars) && maxChars > 0 ? Math.floor(maxChars) : ROADMAP_QUOTE_EXCERPT_MAX;
+  let out = '';
+  let codePoints = 0;
+  for (const cp of cleaned) {
+    if (codePoints >= limit || out.length + cp.length > limit) break;
+    out += cp;
+    codePoints += 1;
+  }
+  const trimmed = out.trimEnd();
+  return trimmed === '' ? null : trimmed;
+}
+
+/** Filters org members eligible for Add Reader: excludes viewers, existing readers, and the recorder (case-insensitive UUID). */
+export function eligibleMeetingReaderMembers<T extends { userId: string; role?: string | null | undefined }>(
+  orgMembers: readonly T[],
+  existingReaderIds: readonly string[],
+  recorderUserId: string | null | undefined,
+): T[] {
+  const excludedIds = new Set<string>();
+  for (const readerId of existingReaderIds) {
+    if (typeof readerId === 'string' && readerId.trim() !== '') {
+      excludedIds.add(readerId.trim().toLowerCase());
+    }
+  }
+  if (typeof recorderUserId === 'string' && recorderUserId.trim() !== '') {
+    excludedIds.add(recorderUserId.trim().toLowerCase());
+  }
+  return orgMembers.filter((m) => {
+    if (typeof m.userId !== 'string' || m.userId.trim() === '') return false;
+    if (m.role === 'viewer') return false;
+    return !excludedIds.has(m.userId.trim().toLowerCase());
+  });
+}
+
 export function canRenameMeeting(isRecorder: boolean, orgRole: string | undefined): boolean {
   return isRecorder && Boolean(orgRole && orgRole !== 'viewer');
 }
 
+type RenameMutationVars = {
+  targetMeetingId: string;
+  title: string;
+  scopeKey: string;
+  epoch: number;
+  seq: number;
+  cacheEpoch: number;
+};
+
 export function MeetingTitleRename({
   meetingId,
+  orgSlug,
   title,
   canRename,
 }: {
   meetingId: string;
+  orgSlug?: string;
   title: string;
   canRename: boolean;
 }) {
   const t = useTranslations('meetings.detail');
+  const scopeKey = orgSlug ? `${orgSlug}:${meetingId}` : `${meetingId}`;
   const [renaming, setRenaming] = useState(false);
   const [titleDraft, setTitleDraft] = useState(title);
   const [validationError, setValidationError] = useState<string | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const mountedRef = useRef(true);
+  const activeScopeRef = useRef(scopeKey);
+  activeScopeRef.current = scopeKey;
+  const scopeEpochRef = useRef(0);
+  const renameSeqRef = useRef(0);
   const wasRenamingRef = useRef(false);
   const wasRenamePendingRef = useRef(false);
   const renameInFlightRef = useRef(false);
-  const prevRef = useRef({ meetingId, title });
+  const prevRef = useRef({ scopeKey, meetingId, title });
   const errorId = useId();
 
-  const renameMutation = useMutation({
-    mutationFn: (nextTitle: string) => orpc.meetings.rename.call({ meetingId, title: nextTitle }),
-    onSettled: () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
       renameInFlightRef.current = false;
+    };
+  }, []);
+
+  const renameMutation = useMutation({
+    mutationFn: ({ targetMeetingId, title: nextTitle }: RenameMutationVars) =>
+      orpc.meetings.rename.call({ meetingId: targetMeetingId, title: nextTitle }),
+    onSettled: (_data, _err, vars) => {
+      if (
+        renameSeqRef.current === vars.seq &&
+        activeScopeRef.current === vars.scopeKey &&
+        scopeEpochRef.current === vars.epoch
+      ) {
+        renameInFlightRef.current = false;
+      }
     },
-    onSuccess: (res) => {
-      const savedTitle = typeof res?.title === 'string' ? res.title : cleanTemplateText(titleDraft);
-      prevRef.current = { meetingId, title: savedTitle };
+    onSuccess: (res, vars) => {
+      const savedTitle = typeof res?.title === 'string' ? res.title : vars.title;
+      if (getCacheEpoch(queryClient) === vars.cacheEpoch) {
+        queryClient.setQueryData<MeetingDetail>(
+          orpc.meetings.get.queryOptions({ input: { meetingId: vars.targetMeetingId } }).queryKey,
+          (old) => (old ? { ...old, title: savedTitle } : old),
+        );
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.get.key({ input: { meetingId: vars.targetMeetingId } }) });
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.list.key() });
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.actionItems.openList.key() });
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.redactCandidates.key({ input: { meetingId: vars.targetMeetingId } }) });
+      }
+      if (
+        !mountedRef.current ||
+        activeScopeRef.current !== vars.scopeKey ||
+        scopeEpochRef.current !== vars.epoch ||
+        getCacheEpoch(queryClient) !== vars.cacheEpoch
+      ) {
+        return;
+      }
+      prevRef.current = { scopeKey: vars.scopeKey, meetingId: vars.targetMeetingId, title: savedTitle };
       setTitleDraft(savedTitle);
       setValidationError(null);
       setRenaming(false);
-      queryClient.setQueryData<MeetingDetail>(
-        orpc.meetings.get.queryOptions({ input: { meetingId } }).queryKey,
-        (old) => (old ? { ...old, title: savedTitle } : old),
-      );
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.get.key() });
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.list.key() });
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.actionItems.openList.key() });
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.redactCandidates.key({ input: { meetingId } }) });
       toast(t('renamed'), 'success');
     },
   });
+  const renameResetRef = useRef(renameMutation.reset);
+  renameResetRef.current = renameMutation.reset;
 
   useEffect(() => {
     const prev = prevRef.current;
-    if (prev.meetingId !== meetingId || prev.title !== title) {
+    const scopeChanged = prev.scopeKey !== scopeKey || prev.meetingId !== meetingId;
+    if (scopeChanged || prev.title !== title) {
+      if (scopeChanged) {
+        scopeEpochRef.current += 1;
+        renameInFlightRef.current = false;
+        wasRenamePendingRef.current = false;
+      }
       wasRenamingRef.current = false;
-      prevRef.current = { meetingId, title };
+      prevRef.current = { scopeKey, meetingId, title };
       setTitleDraft(title);
       setValidationError(null);
       setRenaming(false);
-      renameMutation.reset();
+      renameResetRef.current();
     }
-  }, [meetingId, title, renameMutation.reset]);
+  }, [scopeKey, meetingId, title]);
+
+  const isRenameScopeMatch =
+    renameMutation.variables?.scopeKey === scopeKey &&
+    renameMutation.variables?.epoch === scopeEpochRef.current;
+  const activeRenamePending = renameMutation.isPending && isRenameScopeMatch;
+  const activeRenameError = renameMutation.error && isRenameScopeMatch ? renameMutation.error : null;
 
   useEffect(() => {
     if (renaming) {
@@ -161,15 +406,15 @@ export function MeetingTitleRename({
   }, [renaming]);
 
   useEffect(() => {
-    if (renameMutation.isPending) {
+    if (activeRenamePending) {
       wasRenamePendingRef.current = true;
     } else if (wasRenamePendingRef.current) {
       wasRenamePendingRef.current = false;
-      if (renameMutation.error && renaming) {
+      if (activeRenameError && renaming) {
         inputRef.current?.focus();
       }
     }
-  }, [renameMutation.isPending, renameMutation.error, renaming]);
+  }, [activeRenamePending, activeRenameError, renaming]);
 
   if (!canRename) return null;
 
@@ -180,8 +425,8 @@ export function MeetingTitleRename({
     validationError ??
     (isTooLong
       ? t('renameTooLong', { max: String(MEETING_TITLE_MAX) })
-      : renameMutation.error
-        ? errorMessage(renameMutation.error)
+      : activeRenameError
+        ? errorMessage(activeRenameError)
         : null);
 
   const openRename = () => {
@@ -192,7 +437,7 @@ export function MeetingTitleRename({
   };
 
   const cancelRename = () => {
-    if (renameMutation.isPending) return;
+    if (activeRenamePending || renameInFlightRef.current) return;
     setTitleDraft(title);
     setValidationError(null);
     renameMutation.reset();
@@ -200,7 +445,7 @@ export function MeetingTitleRename({
   };
 
   const submitRename = () => {
-    if (renameMutation.isPending || renameInFlightRef.current) return;
+    if (activeRenamePending || renameInFlightRef.current) return;
     if (isEmpty) {
       setValidationError(t('renameEmpty'));
       inputRef.current?.focus();
@@ -217,7 +462,15 @@ export function MeetingTitleRename({
       return;
     }
     renameInFlightRef.current = true;
-    renameMutation.mutate(cleaned);
+    const seq = ++renameSeqRef.current;
+    renameMutation.mutate({
+      targetMeetingId: meetingId,
+      title: cleaned,
+      scopeKey,
+      epoch: scopeEpochRef.current,
+      seq,
+      cacheEpoch: getCacheEpoch(queryClient),
+    });
   };
 
   if (!renaming) {
@@ -247,7 +500,7 @@ export function MeetingTitleRename({
         submitRename();
       }}
       onKeyDown={(e) => {
-        if (e.key === 'Escape' && !isImeComposing(e) && !renameMutation.isPending) {
+        if (e.key === 'Escape' && !isImeComposing(e) && !activeRenamePending && !renameInFlightRef.current) {
           e.preventDefault();
           e.stopPropagation();
           cancelRename();
@@ -259,13 +512,13 @@ export function MeetingTitleRename({
         aria-label={t('renameInputLabel')}
         value={titleDraft}
         maxLength={MEETING_TITLE_MAX + 50}
-        disabled={renameMutation.isPending}
+        disabled={activeRenamePending}
         aria-invalid={Boolean(errorText) || undefined}
         {...(errorText ? { 'aria-describedby': errorId } : {})}
         onChange={(e) => {
           setTitleDraft(e.target.value);
           if (validationError) setValidationError(null);
-          if (renameMutation.error) renameMutation.reset();
+          if (activeRenameError) renameMutation.reset();
         }}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 && !isImeComposing(e)) {
@@ -279,8 +532,8 @@ export function MeetingTitleRename({
       <Button
         type="submit"
         size="sm"
-        loading={renameMutation.isPending}
-        disabled={isEmpty || isTooLong || renameMutation.isPending}
+        loading={activeRenamePending}
+        disabled={isEmpty || isTooLong || activeRenamePending}
         className="max-md:min-h-11"
         data-testid="meeting-rename-save"
       >
@@ -290,7 +543,7 @@ export function MeetingTitleRename({
         type="button"
         size="sm"
         variant="ghost"
-        disabled={renameMutation.isPending}
+        disabled={activeRenamePending}
         onClick={cancelRename}
         className="max-md:min-h-11"
         data-testid="meeting-rename-cancel"
@@ -379,6 +632,7 @@ export function MeetingDetailSkeleton({ label }: { label: string }) {
 }
 
 interface MeetingSyncedMediaColumnProps {
+  slug: string;
   id: string;
   meeting: MeetingDetail;
   seg: string | undefined;
@@ -410,6 +664,7 @@ interface MeetingSyncedMediaColumnProps {
 
 // Localizes 4Hz playback state updates inside the synced media column so primary summary/follow-up tabs do not re-render on timeupdate ticks (#9221).
 function MeetingSyncedMediaColumn({
+  slug,
   id,
   meeting,
   seg,
@@ -450,7 +705,7 @@ function MeetingSyncedMediaColumn({
   useEffect(() => {
     setCurrentTimeSeconds(null);
     setIsMediaPlaying(false);
-  }, [id]);
+  }, [slug, id]);
 
   useEffect(() => {
     if (externalSeek) {
@@ -625,6 +880,30 @@ export function MeetingDetailPage() {
   const { slug, id } = useParams({ strict: false }) as { slug: string; id: string };
   // A search hit names the transcript line to open at (L2, #2589).
   const { seg } = useSearch({ strict: false }) as { seg?: string };
+  const scopeKey = `${slug}:${id}`;
+  const mountedRef = useRef(true);
+  const activeScopeRef = useRef(scopeKey);
+  activeScopeRef.current = scopeKey;
+  const scopeEpochRef = useRef(0);
+  const deleteInFlightRef = useRef(false);
+  const addReaderInFlightRef = useRef(false);
+  const removeReaderInFlightRef = useRef(false);
+  const deleteSeqRef = useRef(0);
+  const addReaderSeqRef = useRef(0);
+  const removeReaderSeqRef = useRef(0);
+  const readerSelectId = useId();
+  const readerNameIdPrefix = useId();
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      deleteInFlightRef.current = false;
+      addReaderInFlightRef.current = false;
+      removeReaderInFlightRef.current = false;
+    };
+  }, []);
 
   const [activeTab, setActiveTab] = useState<MeetingDetailTab>(() => {
     try {
@@ -683,7 +962,7 @@ export function MeetingDetailPage() {
     setRoadmapSignalOpen(false);
     const search = typeof window !== 'undefined' ? window.location.search : '';
     setActiveTab(parseMeetingDetailTab(search, seg));
-  }, [id, seg]);
+  }, [slug, id, seg]);
   // The speed of the recording player (#4816), remembered in this browser; a browser resets it when a source loads, so it is applied again then.
   const [rate, setRate] = useState<PlaybackRate>(() => readStoredRate());
   const pickRate = (next: PlaybackRate) => {
@@ -776,9 +1055,15 @@ export function MeetingDetailPage() {
     canQueryRedactCandidates({ isRecorder, hasAnyPublished, hasAnyDraftSurface });
   const redactCandidatesQuery = useRedactCandidatesQuery(id, canHaveDraftRedactions);
 
+  const hasMeetingError = Boolean(meetingQuery.error);
+  const normalizedRouteId = typeof id === 'string' ? id.toLowerCase() : '';
+  const mediaMeetingId = !hasMeetingError && meeting && meeting.id.toLowerCase() === normalizedRouteId ? meeting.id : null;
+  const mediaHasAudio = Boolean(mediaMeetingId && meeting?.hasAudio);
+  const mediaHasVideo = Boolean(mediaMeetingId && meeting?.hasVideo);
+
   useEffect(() => {
     let active = true;
-    // A new meeting starts clean: no player on a revoked URL, no error of the last one.
+    // A new org, meeting, or access revocation starts clean: no player on a revoked URL, no error of the last one.
     setAudioUrl(null);
     setVideoUrl(null);
     setAudioError(null);
@@ -789,16 +1074,23 @@ export function MeetingDetailPage() {
     let localVideoPlayer: VideoTicketPlayer | null = null;
     const audioController = new AbortController();
 
+    if (!mediaMeetingId || hasMeetingError) {
+      return () => {
+        active = false;
+        audioController.abort();
+      };
+    }
+
     // Video is fetched after the audio finishes: the server allows one large transfer per member at a time.
     const loadVideo = () => {
       if (!active) return;
-      if (!meeting?.hasVideo) return;
+      if (!mediaHasVideo) return;
       setVideoLoading(true);
       setVideoError(null);
       // No download into memory: a ticket, then the <video> streams ranges from the kernel by itself.
       const player = createVideoTicketPlayer({
-        fetchTicket: () => fetchVideoTicket(meeting.id),
-        urlFor: (ticket) => videoStreamUrl(meeting.id, ticket),
+        fetchTicket: () => fetchVideoTicket(mediaMeetingId),
+        urlFor: (ticket) => videoStreamUrl(mediaMeetingId, ticket),
         element: () => videoRef.current,
         onFailure: (err) => {
           if (active) setVideoError(err instanceof Error && err.message === 'VIDEO_TICKET_INVALID' ? t('detail.videoPlayFailed') : errorMessage(err));
@@ -819,10 +1111,10 @@ export function MeetingDetailPage() {
         });
     };
 
-    if (meeting?.hasAudio) {
+    if (mediaHasAudio) {
       setAudioLoading(true);
       setAudioError(null);
-      apiFetch(`/api/meetings/${meeting.id}/audio`, { signal: audioController.signal })
+      apiFetch(`/api/meetings/${mediaMeetingId}/audio`, { signal: audioController.signal })
         .then((res) => (active ? res.blob() : null))
         .then((blob) => {
           if (active && blob) {
@@ -840,7 +1132,7 @@ export function MeetingDetailPage() {
         });
     }
 
-    if (!meeting?.hasAudio) loadVideo();
+    if (!mediaHasAudio) loadVideo();
 
     return () => {
       active = false;
@@ -851,68 +1143,186 @@ export function MeetingDetailPage() {
       }
       if (createdAudioUrl) URL.revokeObjectURL(createdAudioUrl);
     };
-  }, [meeting?.id, meeting?.hasAudio, meeting?.hasVideo]);
+  }, [slug, id, mediaMeetingId, mediaHasAudio, mediaHasVideo, hasMeetingError]);
 
-  // Leaving a meeting drops a pending owner deletion, its step-up prompt, and transient redaction state.
-  useEffect(() => {
-    setPendingOwnerDeleteId(null);
-    setDeleteOpen(false);
-    setRedactionOpen(false);
-    setLastRedacted(null);
-    setDoneOrigin(null);
-    setRedactedEpoch(0);
-  }, [id]);
+  type DetailMutationScope = {
+    targetMeetingId: string;
+    slug: string;
+    scopeKey: string;
+    epoch: number;
+    seq: number;
+    cacheEpoch: number;
+  };
+
+  const isCurrentDetailScope = (vars: DetailMutationScope): boolean =>
+    mountedRef.current &&
+    activeScopeRef.current === vars.scopeKey &&
+    scopeEpochRef.current === vars.epoch &&
+    getCacheEpoch(queryClient) === vars.cacheEpoch;
 
   const deleteMutation = useMutation({
-    mutationFn: () => orpc.meetings.delete.call({ meetingId: id }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.key() });
-      toast(t('detail.deleted'), 'success');
-      void navigate({ to: '/$slug/meetings', params: { slug } });
+    mutationFn: (vars: DetailMutationScope) =>
+      orpc.meetings.delete.call({ meetingId: vars.targetMeetingId }),
+    onSettled: (_data, _err, vars) => {
+      if (
+        deleteSeqRef.current === vars.seq &&
+        activeScopeRef.current === vars.scopeKey &&
+        scopeEpochRef.current === vars.epoch
+      ) {
+        deleteInFlightRef.current = false;
+      }
     },
-    onError: (err) => {
+    onSuccess: (_res, vars) => {
+      if (getCacheEpoch(queryClient) === vars.cacheEpoch) {
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.key() });
+      }
+      if (!isCurrentDetailScope(vars)) return;
+      toast(t('detail.deleted'), 'success');
+      void navigate({ to: '/$slug/meetings', params: { slug: vars.slug } });
+    },
+    onError: (err, vars) => {
+      if (!isCurrentDetailScope(vars)) return;
       toast(errorMessage(err), 'error');
     },
   });
 
   const ownerDeleteMutation = useMutation({
-    mutationFn: (meetingId: string) => orpc.meetings.ownerDelete.call({ meetingId }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.key() });
-      toast(t('detail.ownerDeleted'), 'success');
-      void navigate({ to: '/$slug/meetings', params: { slug } });
+    mutationFn: (vars: DetailMutationScope) =>
+      orpc.meetings.ownerDelete.call({ meetingId: vars.targetMeetingId }),
+    onSettled: (_data, _err, vars) => {
+      if (
+        deleteSeqRef.current === vars.seq &&
+        activeScopeRef.current === vars.scopeKey &&
+        scopeEpochRef.current === vars.epoch
+      ) {
+        deleteInFlightRef.current = false;
+      }
     },
-    onError: (err) => {
+    onSuccess: (_res, vars) => {
+      if (getCacheEpoch(queryClient) === vars.cacheEpoch) {
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.key() });
+      }
+      if (!isCurrentDetailScope(vars)) return;
+      setPendingOwnerDeleteId(null);
+      toast(t('detail.ownerDeleted'), 'success');
+      void navigate({ to: '/$slug/meetings', params: { slug: vars.slug } });
+    },
+    onError: (err, vars) => {
+      if (!isCurrentDetailScope(vars)) return;
       // A fresh second factor is asked for below, and the same request is repeated once it is verified.
       if (!isStepUpRequired(err)) toast(errorMessage(err), 'error');
     },
   });
 
   const addReaderMutation = useMutation({
-    mutationFn: (userId: string) =>
-      orpc.meetings.readers.add.call({ meetingId: id, userId }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.key() });
+    mutationFn: (vars: DetailMutationScope & { userId: string }) =>
+      orpc.meetings.readers.add.call({ meetingId: vars.targetMeetingId, userId: vars.userId }),
+    onSettled: (_data, _err, vars) => {
+      if (
+        addReaderSeqRef.current === vars.seq &&
+        activeScopeRef.current === vars.scopeKey &&
+        scopeEpochRef.current === vars.epoch
+      ) {
+        addReaderInFlightRef.current = false;
+      }
+    },
+    onSuccess: (_res, vars) => {
+      if (getCacheEpoch(queryClient) === vars.cacheEpoch) {
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.get.key({ input: { meetingId: vars.targetMeetingId } }) });
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.list.key() });
+      }
+      if (!isCurrentDetailScope(vars)) return;
       setNewReaderUserId('');
       setReaderError(null);
       toast(t('detail.readerAdded'), 'success');
     },
-    onError: (err) => {
+    onError: (err, vars) => {
+      if (!isCurrentDetailScope(vars)) return;
       setReaderError(errorMessage(err));
     },
   });
 
   const removeReaderMutation = useMutation({
-    mutationFn: (userId: string) =>
-      orpc.meetings.readers.remove.call({ meetingId: id, userId }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.key() });
+    mutationFn: (vars: DetailMutationScope & { userId: string }) =>
+      orpc.meetings.readers.remove.call({ meetingId: vars.targetMeetingId, userId: vars.userId }),
+    onSettled: (_data, _err, vars) => {
+      if (
+        removeReaderSeqRef.current === vars.seq &&
+        activeScopeRef.current === vars.scopeKey &&
+        scopeEpochRef.current === vars.epoch
+      ) {
+        removeReaderInFlightRef.current = false;
+      }
+    },
+    onSuccess: (_res, vars) => {
+      if (getCacheEpoch(queryClient) === vars.cacheEpoch) {
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.get.key({ input: { meetingId: vars.targetMeetingId } }) });
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.list.key() });
+      }
+      if (!isCurrentDetailScope(vars)) return;
       toast(t('detail.readerRemoved'), 'success');
     },
-    onError: (err) => {
+    onError: (err, vars) => {
+      if (!isCurrentDetailScope(vars)) return;
       toast(errorMessage(err), 'error');
     },
   });
+
+  const deleteResetRef = useRef(deleteMutation.reset);
+  deleteResetRef.current = deleteMutation.reset;
+  const ownerDeleteResetRef = useRef(ownerDeleteMutation.reset);
+  ownerDeleteResetRef.current = ownerDeleteMutation.reset;
+  const addReaderResetRef = useRef(addReaderMutation.reset);
+  addReaderResetRef.current = addReaderMutation.reset;
+  const removeReaderResetRef = useRef(removeReaderMutation.reset);
+  removeReaderResetRef.current = removeReaderMutation.reset;
+
+  // Leaving a meeting or switching orgs drops reader draft/errors, pending owner deletion, step-up prompt, redaction state, and active mutation state.
+  const lastScopeRef = useRef(scopeKey);
+  useEffect(() => {
+    if (lastScopeRef.current === scopeKey) return;
+    lastScopeRef.current = scopeKey;
+    scopeEpochRef.current += 1;
+    deleteInFlightRef.current = false;
+    addReaderInFlightRef.current = false;
+    removeReaderInFlightRef.current = false;
+    setNewReaderUserId('');
+    setReaderError(null);
+    setPendingOwnerDeleteId(null);
+    setDeleteOpen(false);
+    setRedactionOpen(false);
+    setLastRedacted(null);
+    setDoneOrigin(null);
+    setRedactedEpoch(0);
+    deleteResetRef.current();
+    ownerDeleteResetRef.current();
+    addReaderResetRef.current();
+    removeReaderResetRef.current();
+  }, [scopeKey]);
+
+  const isDeletePending =
+    deleteMutation.isPending &&
+    deleteMutation.variables?.scopeKey === scopeKey &&
+    deleteMutation.variables?.epoch === scopeEpochRef.current;
+  const isOwnerDeletePending =
+    ownerDeleteMutation.isPending &&
+    ownerDeleteMutation.variables?.scopeKey === scopeKey &&
+    ownerDeleteMutation.variables?.epoch === scopeEpochRef.current;
+  const activeOwnerDeleteError =
+    ownerDeleteMutation.error &&
+    ownerDeleteMutation.variables?.scopeKey === scopeKey &&
+    ownerDeleteMutation.variables?.epoch === scopeEpochRef.current
+      ? ownerDeleteMutation.error
+      : null;
+  const isAddReaderPending =
+    addReaderMutation.isPending &&
+    addReaderMutation.variables?.scopeKey === scopeKey &&
+    addReaderMutation.variables?.epoch === scopeEpochRef.current;
+  const isRemoveReaderPending =
+    removeReaderMutation.isPending &&
+    removeReaderMutation.variables?.scopeKey === scopeKey &&
+    removeReaderMutation.variables?.epoch === scopeEpochRef.current;
+  const removingReaderUserId = isRemoveReaderPending ? removeReaderMutation.variables?.userId : undefined;
 
   if (meetingQuery.isPending && !meetingQuery.error) {
     return <MeetingDetailSkeleton label={tc('loading')} />;
@@ -931,9 +1341,44 @@ export function MeetingDetailPage() {
 
   const handleAddReader = (e: FormEvent) => {
     e.preventDefault();
-    if (!newReaderUserId.trim()) return;
-    addReaderMutation.mutate(newReaderUserId.trim());
+    const trimmedUserId = newReaderUserId.trim();
+    if (!trimmedUserId || addReaderInFlightRef.current || isAddReaderPending) return;
+    addReaderInFlightRef.current = true;
+    const seq = ++addReaderSeqRef.current;
+    addReaderMutation.mutate({
+      targetMeetingId: meeting.id,
+      userId: trimmedUserId,
+      slug,
+      scopeKey,
+      epoch: scopeEpochRef.current,
+      seq,
+      cacheEpoch: getCacheEpoch(queryClient),
+    });
   };
+
+  const handleRemoveReader = (readerUserId: string) => {
+    if (removeReaderInFlightRef.current || isRemoveReaderPending) return;
+    removeReaderInFlightRef.current = true;
+    const seq = ++removeReaderSeqRef.current;
+    removeReaderMutation.mutate({
+      targetMeetingId: meeting.id,
+      userId: readerUserId,
+      slug,
+      scopeKey,
+      epoch: scopeEpochRef.current,
+      seq,
+      cacheEpoch: getCacheEpoch(queryClient),
+    });
+  };
+
+  const eligibleReaderMembers = eligibleMeetingReaderMembers(orgMembers, meeting.readers, meeting.recorderUserId);
+  const statusInfo = resolveMeetingStatus(meeting.status);
+  const consentMethodKey = resolveConsentMethodKey(meeting.consentMethod);
+  const createdAtLabel = formatSafeMeetingDate(meeting.createdAt, f.date);
+  const consentConfirmedAtLabel = formatSafeMeetingDate(meeting.consentConfirmedAt, f.date);
+  const roadmapQuoteExcerpt = sanitizeRoadmapQuoteExcerpt(
+    resultsData?.published?.summary || (meeting.isRecorder ? resultsData?.draft?.summary : '') || '',
+  );
 
   const showMediaAndTranscript = activeTab === 'summary' || activeTab === 'transcript';
   const showLinks = activeTab === 'summary' || activeTab === 'settings';
@@ -953,7 +1398,7 @@ export function MeetingDetailPage() {
         <EntityHeaderBar
           className="static z-auto mb-6 max-w-full rounded-xl border border-border px-4 py-2.5 md:px-6 [&>div:first-child]:max-w-full [&>div:first-child]:flex-wrap [&>div:first-child>div]:min-w-0 [&>div:first-child>div]:max-w-full [&>div:first-child>div]:shrink"
           title={meeting.title}
-          {...(allowManualRename ? { badge: <MeetingTitleRename key={`title-rename-${id}`} meetingId={meeting.id} title={meeting.title} canRename={allowManualRename} /> } : {})}
+          {...(allowManualRename ? { badge: <MeetingTitleRename key={`title-rename-${slug}-${id}`} meetingId={meeting.id} orgSlug={slug} title={meeting.title} canRename={allowManualRename} /> } : {})}
           tabs={
             <TabsList variant="line" className="h-auto w-full max-w-full flex-wrap justify-start" aria-label={t('detail.tabs.label')}>
               <TabsTrigger value="summary" data-testid="meeting-detail-tab-summary" className="flex-none max-sm:whitespace-normal">
@@ -994,11 +1439,11 @@ export function MeetingDetailPage() {
                 </Button>
               )}
               {meeting.isRecorder ? (
-                <Button variant="destructive" size="sm" onClick={() => setDeleteOpen(true)}>
+                <Button type="button" variant="destructive" size="sm" className="max-md:min-h-11" onClick={() => setDeleteOpen(true)}>
                   {t('detail.delete')}
                 </Button>
               ) : isOwner ? (
-                <Button variant="destructive" size="sm" onClick={() => setDeleteOpen(true)}>
+                <Button type="button" variant="destructive" size="sm" className="max-md:min-h-11" onClick={() => setDeleteOpen(true)}>
                   {t('detail.ownerDelete')}
                 </Button>
               ) : null}
@@ -1008,23 +1453,35 @@ export function MeetingDetailPage() {
 
         <div className="min-w-0 space-y-6">
           <div className="flex flex-wrap items-center gap-2">
-            <Badge variant={STATUS_VARIANTS[meeting.status] ?? 'outline'}>{t(`status.${meeting.status}`)}</Badge>
+            <Badge variant={statusInfo.variant}>{statusInfo.key ? t(`status.${statusInfo.key}`) : '-'}</Badge>
             <Badge variant="outline">
               {meeting.visibility === 'org' ? t('badgeOrg') : t('badgeAttendees')}
             </Badge>
             {orgQuery.data && (
               <p className="text-xs text-muted-foreground">
-                {t('detail.recordedBy', { user: memberLabel(orgMembers, meeting.recorderUserId, t('results.unknownMember')), date: f.date(meeting.createdAt) })}
+                {t('detail.recordedBy', { user: memberLabel(orgMembers, meeting.recorderUserId, t('results.unknownMember')), date: createdAtLabel })}
               </p>
             )}
           </div>
 
           {/* Next to the header, so the owner sees it right after the confirm dialog closes; its code field takes the focus. */}
-          {ownerDeleteMutation.error && isStepUpRequired(ownerDeleteMutation.error) && pendingOwnerDeleteId === id && (
+          {activeOwnerDeleteError && isStepUpRequired(activeOwnerDeleteError) && pendingOwnerDeleteId?.toLowerCase() === normalizedRouteId && (
             <div className="mb-4">
               <StepUpPrompt
                 action={t('detail.ownerDeleteVerify')}
-                onVerified={() => ownerDeleteMutation.mutate(pendingOwnerDeleteId)}
+                onVerified={() => {
+                  if (!pendingOwnerDeleteId || deleteInFlightRef.current || isOwnerDeletePending) return;
+                  deleteInFlightRef.current = true;
+                  const seq = ++deleteSeqRef.current;
+                  ownerDeleteMutation.mutate({
+                    targetMeetingId: pendingOwnerDeleteId,
+                    slug,
+                    scopeKey,
+                    epoch: scopeEpochRef.current,
+                    seq,
+                    cacheEpoch: getCacheEpoch(queryClient),
+                  });
+                }}
                 onCancel={() => {
                   ownerDeleteMutation.reset();
                   setPendingOwnerDeleteId(null);
@@ -1041,12 +1498,7 @@ export function MeetingDetailPage() {
                 sourceType: 'meetings.meeting',
                 sourceId: meeting.id,
                 sourceLabel: meeting.title,
-                quoteExcerpt:
-                  (
-                    resultsData?.published?.summary ||
-                    (meeting.isRecorder ? resultsData?.draft?.summary : '') ||
-                    ''
-                  ).slice(0, 1000) || null,
+                quoteExcerpt: roadmapQuoteExcerpt,
               }}
             />
           )}
@@ -1241,7 +1693,7 @@ export function MeetingDetailPage() {
                 <CardContent className="space-y-2 text-xs">
                   <div>
                     <span className="font-semibold text-muted-foreground">{t('detail.consentMethodLabel')}: </span>
-                    <span>{t(`form.${CONSENT_KEYS[meeting.consentMethod]}`)}</span>
+                    <span>{consentMethodKey ? t(`form.${consentMethodKey}`) : '-'}</span>
                   </div>
                   <div>
                     <span className="font-semibold text-muted-foreground">{t('detail.consentNoticeVersion')}: </span>
@@ -1249,7 +1701,7 @@ export function MeetingDetailPage() {
                   </div>
                   <div>
                     <span className="font-semibold text-muted-foreground">{t('detail.consentConfirmedAt')}: </span>
-                    <span>{f.date(meeting.consentConfirmedAt)}</span>
+                    <span>{consentConfirmedAtLabel}</span>
                   </div>
                   <div>
                     <span className="font-semibold text-muted-foreground">{t('detail.audioRetention')}: </span>
@@ -1273,19 +1725,28 @@ export function MeetingDetailPage() {
                   <CardContent className="space-y-4">
                     {meeting.isRecorder && (
                       <form onSubmit={handleAddReader} className="space-y-1">
-                        <Label htmlFor="reader-user-id">{t('detail.readerUserId')}</Label>
+                        <Label htmlFor={readerSelectId}>{t('detail.readerUserId')}</Label>
                         <div className="flex gap-2">
-                          <NativeSelect id="reader-user-id" value={newReaderUserId} onChange={(e) => setNewReaderUserId(e.target.value)} className="text-xs">
+                          <NativeSelect
+                            id={readerSelectId}
+                            value={newReaderUserId}
+                            onChange={(e) => setNewReaderUserId(e.target.value)}
+                            className="text-xs max-md:min-h-11"
+                          >
                             <option value="">{t('detail.readerUserIdPlaceholder')}</option>
-                            {orgMembers
-                              .filter((m) => !meeting.readers.includes(m.userId))
-                              .map((m) => (
-                                <option key={m.userId} value={m.userId}>
-                                  {memberLabel(orgMembers, m.userId, t('results.unknownMember'))}
-                                </option>
-                              ))}
+                            {eligibleReaderMembers.map((m) => (
+                              <option key={m.userId} value={m.userId}>
+                                {memberLabel(orgMembers, m.userId, t('results.unknownMember'))}
+                              </option>
+                            ))}
                           </NativeSelect>
-                          <Button type="submit" size="sm" disabled={!newReaderUserId.trim()} loading={addReaderMutation.isPending}>
+                          <Button
+                            type="submit"
+                            size="sm"
+                            className="max-md:min-h-11"
+                            disabled={!newReaderUserId.trim() || isAddReaderPending}
+                            loading={isAddReaderPending}
+                          >
                             {t('detail.addReader')}
                           </Button>
                         </div>
@@ -1294,24 +1755,28 @@ export function MeetingDetailPage() {
                     {readerError && <ErrorText>{readerError}</ErrorText>}
 
                     <ul className="divide-y text-xs">
-                      {meeting.readers.map((readerUserId) => (
-                        <li key={readerUserId} className="flex items-center justify-between py-2">
-                          <span id={`reader-name-${readerUserId}`}>{memberLabel(orgMembers, readerUserId, t('results.unknownMember'))}</span>
-                          {meeting.isRecorder && (
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              className="text-destructive hover:bg-destructive/10"
-                              aria-describedby={`reader-name-${readerUserId}`}
-                              loading={removeReaderMutation.isPending && removeReaderMutation.variables === readerUserId}
-                              disabled={removeReaderMutation.isPending}
-                              onClick={() => removeReaderMutation.mutate(readerUserId)}
-                            >
-                              {t('detail.removeReader')}
-                            </Button>
-                          )}
-                        </li>
-                      ))}
+                      {meeting.readers.map((readerUserId, readerIndex) => {
+                        const readerNameId = `${readerNameIdPrefix}-${readerIndex}`;
+                        return (
+                          <li key={readerUserId} className="flex items-center justify-between py-2">
+                            <span id={readerNameId}>{memberLabel(orgMembers, readerUserId, t('results.unknownMember'))}</span>
+                            {meeting.isRecorder && (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="text-destructive hover:bg-destructive/10 max-md:min-h-11"
+                                aria-describedby={readerNameId}
+                                loading={isRemoveReaderPending && removingReaderUserId === readerUserId}
+                                disabled={isRemoveReaderPending}
+                                onClick={() => handleRemoveReader(readerUserId)}
+                              >
+                                {t('detail.removeReader')}
+                              </Button>
+                            )}
+                          </li>
+                        );
+                      })}
                     </ul>
                   </CardContent>
                 </Card>
@@ -1337,6 +1802,7 @@ export function MeetingDetailPage() {
 
           {/* Secondary column: sticky synced mini-player, native media players, transcript, and talk time */}
           <MeetingSyncedMediaColumn
+            slug={slug}
             id={id}
             meeting={meeting}
             seg={seg}
@@ -1372,6 +1838,7 @@ export function MeetingDetailPage() {
 
           {meeting.isRecorder && (
             <DraftRedactionDialog
+              key={`draft-redaction-${slug}-${id}`}
               meetingId={id}
               open={redactionOpen}
               onOpenChange={setRedactionOpen}
@@ -1386,6 +1853,7 @@ export function MeetingDetailPage() {
               }}
               doneRef={doneRef}
               onRedacted={(result) => {
+                if (!mountedRef.current || activeScopeRef.current !== scopeKey) return;
                 setLastRedacted(result);
                 setDoneOrigin(nudgeOrigin);
                 setRedactedEpoch((n) => n + 1);
@@ -1405,11 +1873,23 @@ export function MeetingDetailPage() {
             confirm={meeting.isRecorder ? t('detail.deleteButton') : t('detail.ownerDeleteConfirm')}
             destructive
             onConfirm={() => {
+              if (deleteInFlightRef.current || isDeletePending || isOwnerDeletePending) return;
+              const seq = ++deleteSeqRef.current;
+              const vars: DetailMutationScope = {
+                targetMeetingId: meeting.id,
+                slug,
+                scopeKey,
+                epoch: scopeEpochRef.current,
+                seq,
+                cacheEpoch: getCacheEpoch(queryClient),
+              };
               if (meeting.isRecorder) {
-                deleteMutation.mutate();
+                deleteInFlightRef.current = true;
+                deleteMutation.mutate(vars);
               } else if (isOwner) {
+                deleteInFlightRef.current = true;
                 setPendingOwnerDeleteId(meeting.id);
-                ownerDeleteMutation.mutate(meeting.id);
+                ownerDeleteMutation.mutate(vars);
               }
             }}
           />

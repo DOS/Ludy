@@ -8347,6 +8347,8 @@ export const en = {
         'petty-cash-cap-warning': 'Branch petty-cash monthly caps approaching or exceeded',
         'commission-pending-approval': 'Sales commission statements awaiting approval',
         'commission-clawback-review': 'Sales commission clawbacks awaiting review',
+        'payroll-budget-overrun': 'Payroll budget approaching or exceeding cap',
+        'hiring-budget-alert': 'Hiring headcount plan slots full or exceeded',
       },
       brief: {
         probationOverdue: '{count, plural, one {# employee is} other {# employees are}} past probation end date (since {date}).',
@@ -8377,6 +8379,8 @@ export const en = {
         pettyCashCapWarning: '{count, plural, one {# branch petty-cash cap bucket has} other {# branch petty-cash cap buckets have}} reached at least 80% or exceeded the monthly warning threshold.',
         commissionPendingApproval: '{count, plural, one {# sales commission statement line is} other {# sales commission statement lines are}} waiting for review and approval.',
         commissionClawbackReview: '{count, plural, one {# sales commission clawback line is} other {# sales commission clawback lines are}} waiting for review before payroll sync.',
+        payrollBudgetOverrun: '{count, plural, one {# payroll budget scope has} other {# payroll budget scopes have}} reached at least 90% or exceeded the monthly cap.',
+        hiringBudgetAlert: '{count, plural, one {# hiring headcount scope has} other {# hiring headcount scopes have}} reached or exceeded approved headcount slots.',
       },
     },
   },
@@ -30760,6 +30764,7 @@ export const en = {
       hr_attendance_pay_brief: 'Summarize attendance bonus, per-day allowances, and branch labor cost shifts (aliases E1..En, B1..Bn only)',
       hr_staff_expense_brief: 'Summarize staff expense duplicate receipts, monthly soft caps, and VAT invoice flags (aliases E1..En, B1..Bn only)',
       hr_commission_brief: 'Summarize sales commission unpaid AR 131 risks, clawbacks, and pool margin spikes (aliases E1..En, O1..On only)',
+      hr_budget_brief: 'Summarize payroll budget vs actuals, Payroll % of Revenue, and 60-day cash outflow cliffs (aliases D1..Dn, B1..Bn only)',
       today_brief: "Vy's daily brief on Home",
       today_weekly: "Vy's \"This week\" on Home",
       kernel_coworker_chat: 'Interactive coworker chat via external agent gateway',
@@ -43317,6 +43322,7 @@ export const en = {
       HR_BUDGET_BASELINE_SOURCE_REQUIRED: 'No approved payroll run is available as a baseline; enter target revenue and payroll ratio (%) or an expected monthly cap',
       HR_BUDGET_SLOTS_FORBIDDEN: 'Only administrators or active department and branch managers can view headcount budget slots',
       HR_BUDGET_AMOUNT_OVERFLOW: 'The computed payroll cap or target revenue exceeds the maximum supported amount',
+      HR_BUDGET_RULE_UNAVAILABLE: 'No statutory payroll/insurance rule set is in force for the selected period (supported from 2026-01)',
       HR_RAISE_BELOW_MINIMUM_WAGE: 'The new base wage is below the applicable regional minimum wage',
       HOUSEHOLD_NOT_HOUSEHOLD: 'Only a legal entity that is a household business can have a household profile',
       HOUSEHOLD_PROFILE_METHOD: 'The tax group and the personal income tax method do not fit: group 1 has no method, group 2 is a percentage of revenue or income, group 3 is income',
@@ -47348,6 +47354,16 @@ export const en = {
         rollup_to_payroll: 'Roll monthly attendance worked days, overtime, and night hours into a draft pay run',
       },
       budget: {
+        advisory_check: 'Run a non-blocking payroll cap and headcount budget advisory check',
+        ai_status: 'Check whether AI coworking is enabled for AI coworker payroll budget summaries',
+        brief: {
+          audit: 'Record an audit entry for an AI coworker payroll budget summary (metadata only, no amounts or PII)',
+          read: 'Read pseudonymized payroll budget metrics for AI coworker executive summary generation',
+        },
+        export_xlsx: 'Export a 3-sheet Excel workbook for budget vs actual, committed pipeline, and 3/6/12-month cash outflow',
+        forecast: {
+          get: 'View 3/6/12-month payroll cash-outflow forecast, payroll-to-revenue ratio, and budget variance',
+        },
         headcount: {
           archive: 'Archive a headcount budget line',
           list: 'List approved headcount budget lines for a fiscal year',
@@ -47360,6 +47376,7 @@ export const en = {
           seed_baseline: 'Seed baseline payroll budget plans from the latest approved payroll run or target revenue ratio',
           upsert: 'Create or update a payroll budget plan by organization, department, or branch',
         },
+        simulate_hire: 'Simulate the monthly cost, statutory employer burden, and cash runway impact of hiring one employee',
       },
       kiosk: {
         device: {

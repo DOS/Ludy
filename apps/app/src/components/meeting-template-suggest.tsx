@@ -45,6 +45,11 @@ function cancelFocusRafHandle(ref: { current: number | null }): void {
   }
 }
 
+// The recorder's template select in the results panel (`TemplatePicker`). Its id is made per render, so it is found by its data attribute.
+function focusTemplateSelect(): void {
+  document.body.querySelector<HTMLElement>('[data-minutes-template-select]')?.focus();
+}
+
 export function MeetingTemplateSuggest(props: {
   meetingId: string;
   isRecorder: boolean;
@@ -169,7 +174,7 @@ function MeetingTemplateSuggestInner({
       // The card is gone with the "general" type: the focus goes to the picker that now shows the new type.
       scheduleFocus(() => {
         if (mountedRef.current && vars.targetMeetingId === meetingIdRef.current) {
-          document.getElementById('minutes-template')?.focus();
+          focusTemplateSelect();
         }
       });
     },
@@ -240,7 +245,7 @@ function MeetingTemplateSuggestInner({
     setTakeError(null);
     scheduleFocus(() => {
       if (mountedRef.current && targetMeetingId === meetingIdRef.current) {
-        document.getElementById('minutes-template')?.focus();
+        focusTemplateSelect();
       }
     });
   };

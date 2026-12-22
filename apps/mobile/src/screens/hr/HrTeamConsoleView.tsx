@@ -48,8 +48,10 @@ import {
   type HrShiftCoverageBranchGapsResult,
   type SalaryFreeBranchSummary,
 } from './branch-coverage-model.ts';
+import { purgeHeadcountSlotsQueries } from './budget-forecast-model.ts';
 import { purgeCommissionApprovalQueries } from './commission-model.ts';
 import { HrCommissionApprovalSection } from './HrCommissionApprovalSection.tsx';
+import { HrHeadcountSlotsCard } from './HrHeadcountSlotsCard.tsx';
 import { HrKioskOfflineQueueSection } from './HrKioskOfflineQueueSection.tsx';
 import { HrStaffExpenseApprovalSection } from './HrStaffExpenseApprovalSection.tsx';
 import { purgeStaffExpenseApprovalQueries } from './staff-expense-model.ts';
@@ -342,6 +344,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
   const [kioskOfflineRefreshSignal, setKioskOfflineRefreshSignal] = useState(0);
   const [staffExpenseRefreshSignal, setStaffExpenseRefreshSignal] = useState(0);
   const [commissionRefreshSignal, setCommissionRefreshSignal] = useState(0);
+  const [headcountSlotsRefreshSignal, setHeadcountSlotsRefreshSignal] = useState(0);
   const [categoryFilter, setCategoryFilter] = useState<TeamQueueCategoryFilter>('all');
   const [readinessFilter, setReadinessFilter] = useState<TeamQueueReadinessFilter>('all');
   const [selectedCoverageDate, setSelectedCoverageDate] = useState<string | null>(null);
@@ -434,12 +437,14 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
     setAdviseResult(null);
     purgeStaffExpenseApprovalQueries(qc);
     purgeCommissionApprovalQueries(qc);
+    purgeHeadcountSlotsQueries(qc);
   }, [serverUrl, orgSlug, userId, qc]);
 
   useEffect(() => {
     if (!isActiveTab) {
       purgeStaffExpenseApprovalQueries(qc);
       purgeCommissionApprovalQueries(qc);
+      purgeHeadcountSlotsQueries(qc);
     }
   }, [isActiveTab, qc]);
 
@@ -798,6 +803,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
     setKioskOfflineRefreshSignal((prev) => prev + 1);
     setStaffExpenseRefreshSignal((prev) => prev + 1);
     setCommissionRefreshSignal((prev) => prev + 1);
+    setHeadcountSlotsRefreshSignal((prev) => prev + 1);
     void consoleQuery.refetch();
     void teamBranchSummaryQuery.refetch();
     void teamBranchGapsQuery.refetch();
@@ -1486,6 +1492,20 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
             );
           })()}
         </View>
+      ) : null}
+
+      {!isReadOnly && !consoleErrorReason ? (
+        <HrHeadcountSlotsCard
+          serverUrl={serverUrl}
+          orgSlug={orgSlug}
+          userId={userId}
+          role={role}
+          departmentId={selectedDepartmentId}
+          isActive={isActiveTab}
+          isReadOnly={isReadOnly}
+          refreshSignal={headcountSlotsRefreshSignal}
+          onScopeRevoked={onScopeRevoked}
+        />
       ) : null}
 
       {!isReadOnly && !consoleErrorReason ? (

@@ -8368,6 +8368,8 @@ export const vi = {
         'petty-cash-cap-warning': 'Hạn mức chi phí định kỳ chi nhánh gần hoặc vượt ngưỡng',
         'commission-pending-approval': 'Dòng sao kê hoa hồng bán hàng chờ duyệt',
         'commission-clawback-review': 'Khoản thu hồi hoa hồng (clawback) chờ rà soát',
+        'payroll-budget-overrun': 'Quỹ lương tiệm cận hoặc vượt hạn mức ngân sách',
+        'hiring-budget-alert': 'Định biên tuyển dụng đã đầy hoặc vượt chỉ tiêu',
       },
       brief: {
         probationOverdue: '{count, plural, other {# nhân sự đã quá hạn kết thúc thử việc (từ {date}).}}',
@@ -8398,6 +8400,8 @@ export const vi = {
         pettyCashCapWarning: '{count, plural, other {Có # nhóm hạn mức chi phí tháng tại chi nhánh đạt từ 80% hoặc vượt ngưỡng cảnh báo.}}',
         commissionPendingApproval: '{count, plural, other {Có # dòng sao kê hoa hồng bán hàng đang chờ kiểm tra và phê duyệt.}}',
         commissionClawbackReview: '{count, plural, other {Có # khoản thu hồi hoa hồng (clawback) đang chờ rà soát trước khi đồng bộ bảng lương.}}',
+        payrollBudgetOverrun: '{count, plural, other {Có # phạm vi quỹ lương đạt từ 90% hoặc vượt hạn mức ngân sách tháng.}}',
+        hiringBudgetAlert: '{count, plural, other {Có # phạm vi định biên tuyển dụng đã đầy hoặc vượt số suất được duyệt.}}',
       },
     },
   },
@@ -30783,6 +30787,7 @@ export const vi = {
       hr_attendance_pay_brief: 'Tóm tắt thưởng chuyên cần, phụ cấp theo ngày công và biến động lương chi nhánh (chỉ mã ẩn danh E1..En, B1..Bn)',
       hr_staff_expense_brief: 'Tóm tắt kiểm tra trùng hóa đơn, hạn mức chi phí tháng và chứng từ VAT cho khoản hoàn ứng nhân sự (chỉ mã ẩn danh E1..En, B1..Bn)',
       hr_commission_brief: 'Tóm tắt kiểm tra rủi ro đơn chưa thu tiền 131, khoản thu hồi (clawback) và biến động quỹ hoa hồng (chỉ mã ẩn danh E1..En, O1..On)',
+      hr_budget_brief: 'Tóm tắt ngân sách quỹ lương, tỷ lệ quỹ lương trên doanh thu và đỉnh chi tiền mặt 60 ngày (chỉ mã ẩn danh D1..Dn, B1..Bn)',
       today_brief: 'Bản tin hằng ngày của Vy trên Tổng quan',
       today_weekly: 'Mục "Tuần này" của Vy trên Tổng quan',
       kernel_coworker_chat: 'Trò chuyện với cộng sự AI qua cổng agent bên ngoài',
@@ -43342,6 +43347,7 @@ export const vi = {
       HR_BUDGET_BASELINE_SOURCE_REQUIRED: 'Chưa có kỳ lương đã duyệt để lấy định mức gốc; hãy nhập doanh thu mục tiêu và tỷ lệ quỹ lương (%) hoặc hạn mức tháng dự kiến',
       HR_BUDGET_SLOTS_FORBIDDEN: 'Chỉ quản trị viên hoặc quản lý phòng ban, chi nhánh đang hoạt động mới xem được định biên nhân sự',
       HR_BUDGET_AMOUNT_OVERFLOW: 'Số tiền hạn mức quỹ lương hoặc doanh thu mục tiêu sau khi nhân hệ số vượt giới hạn cho phép',
+      HR_BUDGET_RULE_UNAVAILABLE: 'Chưa có bộ quy tắc lương và bảo hiểm áp dụng cho kỳ đã chọn (hỗ trợ từ tháng 2026-01)',
       HR_RAISE_BELOW_MINIMUM_WAGE: 'Mức lương cơ bản mới thấp hơn mức lương tối thiểu vùng hiện hành',
       HOUSEHOLD_NOT_HOUSEHOLD: 'Chỉ pháp nhân là hộ kinh doanh mới có hồ sơ hộ kinh doanh',
       HOUSEHOLD_PROFILE_METHOD: 'Nhóm thuế và phương pháp tính thuế thu nhập cá nhân không khớp nhau: nhóm 1 không có phương pháp, nhóm 2 theo tỷ lệ trên doanh thu hoặc theo thu nhập, nhóm 3 theo thu nhập',
@@ -47372,6 +47378,16 @@ export const vi = {
         rollup_to_payroll: 'Tổng hợp ngày công, nghỉ không lương, giờ làm thêm và giờ đêm từ chấm công vào bảng lương nháp',
       },
       budget: {
+        advisory_check: 'Kiểm tra tham vấn tác động quỹ lương và định biên nhân sự (không chặn thao tác)',
+        ai_status: 'Xem trạng thái bật/tắt AI của cộng sự AI cho phân tích ngân sách lương',
+        brief: {
+          audit: 'Ghi nhận nhật ký tóm tắt ngân sách lương của cộng sự AI (chỉ lưu siêu dữ liệu không có số tiền hoặc PII)',
+          read: 'Đọc dữ liệu tổng hợp đã ẩn danh cho bản tóm tắt ngân sách lương của cộng sự AI',
+        },
+        export_xlsx: 'Xuất bảng tính Excel 3 trang đối chiếu ngân sách lương, cam kết tuyển dụng và dự báo dòng tiền 3/6/12 tháng',
+        forecast: {
+          get: 'Xem dự báo dòng tiền lương 3/6/12 tháng, tỷ lệ lương trên doanh thu và biến động ngân sách',
+        },
         headcount: {
           archive: 'Lưu trữ dòng định biên nhân sự trong kế hoạch quỹ lương',
           list: 'Xem danh sách dòng định biên nhân sự theo kế hoạch quỹ lương',
@@ -47384,6 +47400,7 @@ export const vi = {
           seed_baseline: 'Khởi tạo nhanh kế hoạch quỹ lương gốc từ kỳ lương đã duyệt hoặc tỷ lệ doanh thu mục tiêu',
           upsert: 'Tạo hoặc cập nhật kế hoạch quỹ lương theo tổ chức, phòng ban hoặc chi nhánh',
         },
+        simulate_hire: 'Mô phỏng chi phí tuyển thêm 1 nhân sự, gánh nặng bảo hiểm và tác động dòng tiền',
       },
       kiosk: {
         device: {

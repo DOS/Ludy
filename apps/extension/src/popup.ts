@@ -278,7 +278,20 @@ let agendaPrepRead: { key: string; promise: Promise<AgendaPrep | null> } | null 
 let agendaRefreshing = false;
 let agendaRefreshSeq = 0;
 let activeAgendaScopeKey = '';
+const COLLAPSED_PREP_IDS_MAX = 64;
 const collapsedPrepIds = new Set<string>();
+const inFlightPrepCopyKeys = new Map<string, number>();
+let prepCopyLockSeq = 0;
+
+function recordCollapsedPrepId(agendaId: string): void {
+  if (collapsedPrepIds.has(agendaId)) {
+    collapsedPrepIds.delete(agendaId);
+  } else if (collapsedPrepIds.size >= COLLAPSED_PREP_IDS_MAX) {
+    const oldest = collapsedPrepIds.values().next().value;
+    if (oldest !== undefined) collapsedPrepIds.delete(oldest);
+  }
+  collapsedPrepIds.add(agendaId);
+}
 let linkTargetsRead: { key: string; promise: Promise<MeetingLinkTargets | null> } | null = null;
 let serverModules: { apiAddress: string; promise: Promise<readonly string[] | null> } | null = null;
 // Set when the org refused the standard 1-click consent method (A2 #3160, #9906): reveals the written-consent box for
@@ -286,7 +299,12 @@ let serverModules: { apiAddress: string; promise: Promise<readonly string[] | nu
 let strictOrg = false;
 const CONFIG_DISCOVERY_TIMEOUT_MS = 3_000;
 const MAX_DATE_MS = 8_640_000_000_000_000;
+const MAX_CLOCK_MS = 86_400 * 1000;
 const TITLE_MAX_CODE_POINTS = 200;
+const NOTICE_ERROR_MAX_CODE_POINTS = 240;
+const ISO_YMD_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ISO_TIMESTAMP_DATE_RE =
+  /^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|[+-](\d{2}):?(\d{2}))?$/i;
 // Strips control, bidi override/isolate, lone-surrogate, and invisible spoofing characters (including \p{Cf} ZWJ/ZWNJ)
 // before untrusted strings reach DOM text or aria-label attributes.
 const UNTRUSTED_INVISIBLE_OR_CONTROL_RE =
@@ -329,9 +347,68 @@ export function sanitizeFillTitle(raw: string): string {
   return codePoints.slice(0, TITLE_MAX_CODE_POINTS).join('').trimEnd();
 }
 
+function sanitizeNoticeErrorMessage(raw: unknown, fallback: string): string {
+  const normalized = sanitizeDisplayTitle(raw);
+  if (!normalized) return fallback;
+  const codePoints = Array.from(normalized);
+  if (codePoints.length <= NOTICE_ERROR_MAX_CODE_POINTS) return normalized;
+  return codePoints.slice(0, NOTICE_ERROR_MAX_CODE_POINTS).join('').trimEnd() || fallback;
+}
+
+function parseValidDueOn(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  const match = ISO_YMD_DATE_RE.exec(trimmed);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const check = new Date(0);
+  check.setUTCFullYear(year, month - 1, day);
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
+function isValidPrepDueDate(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (parseValidDueOn(trimmed) !== null) return true;
+  const match = ISO_TIMESTAMP_DATE_RE.exec(trimmed);
+  if (!match?.[1] || parseValidDueOn(match[1]) === null) return false;
+  const hour = Number(match[2]);
+  const minute = Number(match[3]);
+  const second = match[4] === undefined ? 0 : Number(match[4]);
+  if (hour > 23 || minute > 59 || second > 59) return false;
+  if (match[5] !== undefined && match[6] !== undefined) {
+    const offsetHour = Number(match[5]);
+    const offsetMinute = Number(match[6]);
+    if (offsetHour > 23 || offsetMinute > 59) return false;
+  }
+  const parsedMs = Date.parse(trimmed);
+  return Number.isFinite(parsedMs) && vietnamTodayIso(parsedMs) !== '';
+}
+
+function openExtensionTab(url: string): void {
+  try {
+    const created = chrome.tabs?.create?.({ url });
+    if (created && typeof (created as PromiseLike<unknown>).then === 'function') {
+      void Promise.resolve(created).catch(() => undefined);
+    }
+  } catch {
+    // Ignore synchronous tab-open errors (restricted window, missing tabs API, or transient browser failure).
+  }
+}
+
 function formatSafeClock(elapsedMs: number): string {
   if (typeof elapsedMs !== 'number' || !Number.isFinite(elapsedMs) || elapsedMs <= 0) return '00:00';
-  return formatClock(elapsedMs);
+  return formatClock(Math.min(MAX_CLOCK_MS, elapsedMs));
 }
 const STOP_NOTICES = new Set<string>([T.uploaded, T.uploadFailed, T.stopFailed, T.recordingIdle]);
 // Cache definitive non-owned checks per popup open so secondary re-renders never re-query the same meetingId (#4725, #10009).
@@ -355,6 +432,7 @@ const recentManualRefreshingAccounts = new Set<string>();
 const pendingForceRecentRefresh = new Set<string>();
 let recentRefreshSeq = 0;
 let recentCopyOpSeq = 0;
+let recentCopyInFlightToken: number | null = null;
 let activeRecentAccountKey: string | null = null;
 let recentFilter: RecentMeetingFilterId = 'all';
 let liveNotesMeetingId: string | null = null;
@@ -384,6 +462,7 @@ function resetAgendaState(): void {
   agendaRead = null;
   agendaPrepRead = null;
   collapsedPrepIds.clear();
+  inFlightPrepCopyKeys.clear();
   activeAgendaScopeKey = '';
   agendaRefreshing = false;
   agendaRefreshSeq += 1;
@@ -396,6 +475,7 @@ function resetRecentRefreshState(): void {
   pendingForceRecentRefresh.clear();
   recentRefreshSeq += 1;
   recentCopyOpSeq += 1;
+  recentCopyInFlightToken = null;
   activeRecentAccountKey = null;
   recentFilter = 'all';
 }
@@ -1696,6 +1776,7 @@ async function notesView(
   const isNote = captureDraft.kind === 'note';
 
   const modeNoteBtn = h('button', {
+    type: 'button',
     id: 'mode-note',
     class: isNote ? 'active-tab' : undefined,
     'aria-pressed': isNote ? 'true' : 'false',
@@ -1703,6 +1784,7 @@ async function notesView(
     onclick: () => void ((captureDraft.kind = 'note'), (scopeState.status = ''), (notice = ''), render()),
   }, T.captureModeNote);
   const modeTodoBtn = h('button', {
+    type: 'button',
     id: 'mode-todo',
     class: !isNote ? 'active-tab' : undefined,
     'aria-pressed': !isNote ? 'true' : 'false',
@@ -1752,6 +1834,8 @@ async function notesView(
     const dueInput = h('input', {
       type: 'date',
       id: 'capture-due',
+      min: '0001-01-01',
+      max: '9999-12-31',
       value: captureDraft.dueOn,
       disabled: notesBusy,
     });
@@ -1762,14 +1846,16 @@ async function notesView(
     );
   }
 
-  const sourceChip = captureDraft.sourceUrl
+  const safeSourceUrl = captureDraft.sourceUrl ? sanitizeDisplayTitle(captureDraft.sourceUrl) : '';
+  const sourceChip = safeSourceUrl
     ? h(
         'div',
         { class: 'source-chip', id: 'capture-source' },
-        h('span', {}, T.captureSourceLabel.replace('{url}', captureDraft.sourceUrl)),
+        h('span', {}, T.captureSourceLabel.replace('{url}', () => safeSourceUrl)),
         h(
           'button',
           {
+            type: 'button',
             id: 'capture-source-clear',
             class: 'btn-ghost btn-sm',
             disabled: notesBusy,
@@ -1813,12 +1899,14 @@ async function notesView(
               'div',
               { class: 'clipper-actions' },
               h('button', {
+                type: 'button',
                 class: 'primary btn-sm',
                 id: 'clip-now',
                 disabled: notesBusy,
                 onclick: () => void clipCurrentPage(state, orgId, token, 'save'),
               }, T.clipNowButton),
               h('button', {
+                type: 'button',
                 class: 'btn-secondary btn-sm',
                 id: 'clip-fill',
                 disabled: notesBusy,
@@ -1842,6 +1930,7 @@ async function notesView(
       sourceChip,
       takeNoticeBanner(),
       h('button', {
+        type: 'button',
         class: 'primary btn-block',
         id: 'capture-save',
         disabled: notesBusy,
@@ -1917,6 +2006,27 @@ async function toggleWebClipper(enable: boolean, apiAddress: string, orgId: stri
   }
 }
 
+function matchesCaptureAccountScope(
+  current: ActiveAccountScope | null,
+  state: State,
+  orgId: string,
+): boolean {
+  if (
+    current === null ||
+    current.appAddress !== state.appAddress ||
+    current.apiAddress !== state.apiAddress ||
+    current.orgId !== orgId
+  ) {
+    return false;
+  }
+  const expectedAcc = Object.hasOwn(state.accounts, orgId) ? state.accounts[orgId] : undefined;
+  if (!expectedAcc) return false;
+  if (expectedAcc.tokenId !== undefined && current.tokenId !== expectedAcc.tokenId) {
+    return false;
+  }
+  return true;
+}
+
 async function clipCurrentPage(state: State, orgId: string, token: string, action: 'save' | 'fill'): Promise<void> {
   const started = captureDrafts.beginOp(state.apiAddress, orgId);
   if (!started) return;
@@ -1956,6 +2066,15 @@ async function clipCurrentPage(state: State, orgId: string, token: string, actio
       scope.status = T.clipFilled;
       return;
     }
+    const currentScope = await readActiveAccountScope();
+    if (!op.isLive()) return;
+    if (!matchesCaptureAccountScope(currentScope, state, orgId)) {
+      scope.status = '';
+      if (currentScope === null && op.isActive()) {
+        notice = T.captureSaveFailed;
+      }
+      return;
+    }
     const client = createClient(state.apiAddress, token);
     await client.clipNote({
       title: captured.clip.title,
@@ -1967,7 +2086,13 @@ async function clipCurrentPage(state: State, orgId: string, token: string, actio
   } catch (error) {
     if (!op.isLive()) return;
     scope.status = '';
-    if (op.isActive()) notice = error instanceof LudyError ? error.message : T.captureSaveFailed;
+    const currentScope = await readActiveAccountScope();
+    if (op.isActive() && (currentScope === null || matchesCaptureAccountScope(currentScope, state, orgId))) {
+      notice =
+        error instanceof LudyError
+          ? sanitizeNoticeErrorMessage(error.message, T.captureSaveFailed)
+          : T.captureSaveFailed;
+    }
   } finally {
     op.end();
     await render().catch(() => undefined);
@@ -1978,10 +2103,18 @@ async function saveQuickCapture(state: State, orgId: string, token: string): Pro
   const scopeState = captureDrafts.get(state.apiAddress, orgId);
   if (scopeState.busy) return;
   const sent = { ...scopeState.draft };
-  const title = sent.title.trim();
+  const title = sanitizeDisplayTitle(sent.title);
   if (!title) {
     scopeState.status = '';
     notice = T.captureTitleRequired;
+    await render().catch(() => undefined);
+    return;
+  }
+  const rawDueOn = sent.kind === 'todo' ? sent.dueOn.trim() : '';
+  const validDueOn = rawDueOn === '' ? null : parseValidDueOn(rawDueOn);
+  if (sent.kind === 'todo' && rawDueOn !== '' && validDueOn === null) {
+    scopeState.status = '';
+    notice = T.blockers.invalid;
     await render().catch(() => undefined);
     return;
   }
@@ -1992,6 +2125,15 @@ async function saveQuickCapture(state: State, orgId: string, token: string): Pro
   scope.status = T.captureSaving;
   try {
     await render();
+    const currentScope = await readActiveAccountScope();
+    if (!op.isLive()) return;
+    if (!matchesCaptureAccountScope(currentScope, state, orgId)) {
+      scope.status = '';
+      if (currentScope === null && op.isActive()) {
+        notice = T.captureSaveFailed;
+      }
+      return;
+    }
     const client = createClient(state.apiAddress, token);
     if (sent.kind === 'note') {
       await client.clipNote({
@@ -2010,7 +2152,7 @@ async function saveQuickCapture(state: State, orgId: string, token: string): Pro
       await client.quickCaptureTodo({
         title,
         details: sent.details,
-        dueOn: sent.dueOn || null,
+        dueOn: validDueOn,
         sourceUrl: sent.sourceUrl,
       });
       if (!op.isLive()) return;
@@ -2023,7 +2165,13 @@ async function saveQuickCapture(state: State, orgId: string, token: string): Pro
   } catch (error) {
     if (!op.isLive()) return;
     scope.status = '';
-    if (op.isActive()) notice = error instanceof LudyError ? error.message : T.captureSaveFailed;
+    const currentScope = await readActiveAccountScope();
+    if (op.isActive() && (currentScope === null || matchesCaptureAccountScope(currentScope, state, orgId))) {
+      notice =
+        error instanceof LudyError
+          ? sanitizeNoticeErrorMessage(error.message, T.captureSaveFailed)
+          : T.captureSaveFailed;
+    }
   } finally {
     op.end();
     await render().catch(() => undefined);
@@ -2520,7 +2668,7 @@ async function meetingsView(
                 type: 'button',
                 class: 'btn-secondary readiness-action',
                 id: 'readiness-mic-allow',
-                onclick: () => void chrome.tabs.create({ url: chrome.runtime.getURL('mic.html') }).catch(() => undefined),
+                onclick: () => openExtensionTab(chrome.runtime.getURL('mic.html')),
               },
               T.readinessMicAllow,
             )
@@ -2745,13 +2893,21 @@ async function recentMeetingsView(state: State, me: Me, token: string, onMount: 
   });
 
   const copyRecentLink = async (url: string): Promise<void> => {
+    if (recentCopyInFlightToken !== null) return;
     const opSeq = ++recentCopyOpSeq;
+    recentCopyInFlightToken = opSeq;
     let copied = false;
     try {
-      await navigator.clipboard.writeText(url);
-      copied = true;
+      if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') {
+        await navigator.clipboard.writeText(url);
+        copied = true;
+      }
     } catch {
       copied = false;
+    } finally {
+      if (recentCopyInFlightToken === opSeq) {
+        recentCopyInFlightToken = null;
+      }
     }
     if (opSeq !== recentCopyOpSeq || activeRecentAccountKey !== accountKey || !copyStatusEl.isConnected) return;
     copyStatusEl.textContent = copied ? T.recentLinkCopied : T.recentLinkCopyFailed;
@@ -2767,8 +2923,12 @@ async function recentMeetingsView(state: State, me: Me, token: string, onMount: 
       typeof item.lengthSeconds === 'number' && Number.isFinite(item.lengthSeconds) && item.lengthSeconds > 0
         ? item.lengthSeconds * 1000
         : Number.NaN;
-    const durationText = Number.isFinite(durationMs) && durationMs > 0 ? formatClock(durationMs) : '';
+    const durationText = Number.isFinite(durationMs) && durationMs > 0 ? formatSafeClock(durationMs) : '';
     const metaParts = [durationText, timeText].filter(Boolean).join(' · ');
+    const safeStatus =
+      typeof item.status === 'string' && Object.hasOwn(T.recentStatus, item.status)
+        ? item.status
+        : 'uploaded';
     return h(
       'li',
       { class: 'recent-item', 'data-meeting-id': item.meetingId },
@@ -2779,7 +2939,7 @@ async function recentMeetingsView(state: State, me: Me, token: string, onMount: 
         h(
           'div',
           { class: 'recent-meta' },
-          h('span', { class: `recent-pill recent-pill--${item.status}` }, T.recentStatus[item.status]),
+          h('span', { class: `recent-pill recent-pill--${safeStatus}` }, T.recentStatus[safeStatus]),
           metaParts ? h('span', {}, metaParts) : null,
         ),
       ),
@@ -2803,7 +2963,7 @@ async function recentMeetingsView(state: State, me: Me, token: string, onMount: 
                 type: 'button',
                 class: 'btn-secondary btn-sm recent-open',
                 'aria-label': `${T.recentOpen}: ${safeTitle}`,
-                onclick: () => void chrome.tabs.create({ url: openUrl }).catch(() => undefined),
+                onclick: () => openExtensionTab(openUrl),
               },
               T.recentOpen,
             ),
@@ -2948,7 +3108,10 @@ function renderAgendaPrepCard(
   agendaScopeKey: string,
   initialOpen: boolean,
 ): Node {
-  const prevDate = formatPrepShortDate(item.previousMeetingDate);
+  const prevDate =
+    typeof item.previousMeetingDate === 'string' && isValidPrepDueDate(item.previousMeetingDate)
+      ? formatPrepShortDate(item.previousMeetingDate)
+      : '';
   const safePrevTitle = sanitizeDisplayTitle(item.previousMeetingTitle);
   const prepAriaTitle = safePrevTitle || T.agendaUntitled;
   const fromTarget = safePrevTitle
@@ -2957,17 +3120,17 @@ function renderAgendaPrepCard(
       : safePrevTitle
     : prevDate || T.agendaUntitled;
   const fromLine = T.agendaPrepFrom.replace('{title}', () => fromTarget);
-  const visibleActions = item.openActions
-    .slice(0, 3)
+  const visibleActions = (Array.isArray(item.openActions) ? item.openActions : [])
     .map((action) => ({
-      title: sanitizeDisplayTitle(action.title),
-      dueDate: action.dueDate?.trim() || null,
+      title: sanitizeDisplayTitle(action?.title),
+      dueDate: typeof action?.dueDate === 'string' ? action.dueDate.trim() || null : null,
     }))
-    .filter((action) => action.title !== '');
-  const visibleDecisions = item.decisions
-    .slice(0, 3)
+    .filter((action) => action.title !== '')
+    .slice(0, 3);
+  const visibleDecisions = (Array.isArray(item.decisions) ? item.decisions : [])
     .map((decision) => sanitizeDisplayTitle(decision))
-    .filter((decision) => decision !== '');
+    .filter((decision) => decision !== '')
+    .slice(0, 3);
   const countSummary = formatAgendaPrepCounts(
     { openActions: visibleActions, decisions: visibleDecisions },
     {
@@ -2985,7 +3148,9 @@ function renderAgendaPrepCard(
   });
   let cardCopyOpSeq = 0;
   const cardAgendaEpoch = agendaRefreshSeq;
+  const prepCopyKey = `${agendaScopeKey}\0${item.agendaId}`;
   const copyPrepBrief = async (): Promise<void> => {
+    if (inFlightPrepCopyKeys.has(prepCopyKey)) return;
     const payload = formatAgendaPrepForCopy(
       item,
       {
@@ -3000,12 +3165,20 @@ function renderAgendaPrepCard(
     );
     if (!payload) return;
     const opSeq = ++cardCopyOpSeq;
+    const lockToken = ++prepCopyLockSeq;
+    inFlightPrepCopyKeys.set(prepCopyKey, lockToken);
     let copied = false;
     try {
-      await navigator.clipboard.writeText(payload);
-      copied = true;
+      if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') {
+        await navigator.clipboard.writeText(payload);
+        copied = true;
+      }
     } catch {
       copied = false;
+    } finally {
+      if (inFlightPrepCopyKeys.get(prepCopyKey) === lockToken) {
+        inFlightPrepCopyKeys.delete(prepCopyKey);
+      }
     }
     if (
       opSeq !== cardCopyOpSeq ||
@@ -3054,12 +3227,14 @@ function renderAgendaPrepCard(
               'ul',
               { class: 'agenda-prep-list' },
               ...visibleActions.map((action) => {
-                const overdue = isPrepActionOverdue(action.dueDate, todayIso);
+                const formattedDue =
+                  action.dueDate && isValidPrepDueDate(action.dueDate) ? formatPrepShortDate(action.dueDate) : '';
+                const overdue = formattedDue !== '' && isPrepActionOverdue(action.dueDate, todayIso);
                 return h(
                   'li',
                   { class: overdue ? 'agenda-prep-row is-overdue' : 'agenda-prep-row' },
                   h('span', { class: 'agenda-prep-text' }, action.title),
-                  action.dueDate
+                  formattedDue !== ''
                     ? h(
                         'span',
                         { class: 'agenda-prep-due-group' },
@@ -3067,7 +3242,7 @@ function renderAgendaPrepCard(
                         h(
                           'span',
                           { class: overdue ? 'agenda-prep-due is-overdue' : 'agenda-prep-due' },
-                          T.agendaPrepDue.replace('{date}', () => formatPrepShortDate(action.dueDate!)),
+                          T.agendaPrepDue.replace('{date}', () => formattedDue),
                         ),
                       )
                     : null,
@@ -3108,7 +3283,7 @@ function renderAgendaPrepCard(
                 type: 'button',
                 class: 'btn-secondary btn-sm agenda-prep-open',
                 'aria-label': `${T.agendaPrepOpen}: ${prepAriaTitle}`,
-                onclick: () => void chrome.tabs.create({ url: openUrl }).catch(() => undefined),
+                onclick: () => openExtensionTab(openUrl),
               },
               T.agendaPrepOpen,
             )
@@ -3119,7 +3294,7 @@ function renderAgendaPrepCard(
   );
   details.addEventListener('toggle', () => {
     if (details.open) collapsedPrepIds.delete(item.agendaId);
-    else collapsedPrepIds.add(item.agendaId);
+    else recordCollapsedPrepId(item.agendaId);
   });
   return details;
 }

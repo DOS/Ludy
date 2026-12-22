@@ -12,7 +12,12 @@ import { styles, usePalette } from '../../ui/theme.ts';
 import type { Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
 import { purgeOpsBranchCostQueries } from './branch-coverage-model.ts';
+import {
+  canViewBudgetForecast,
+  purgeBudgetForecastQueries,
+} from './budget-forecast-model.ts';
 import { purgeCommissionApprovalQueries } from './commission-model.ts';
+import { HrBudgetForecastCard } from './HrBudgetForecastCard.tsx';
 import { HrCommissionApprovalSection } from './HrCommissionApprovalSection.tsx';
 import { HrOpsPulseSection } from './HrOpsPulseSection.tsx';
 import { HrPayrollCloseSection } from './HrPayrollCloseSection.tsx';
@@ -129,6 +134,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
   useEffect(() => {
     if (!canAccessOps || !isActiveTab) {
       purgePayrollCloseQueries(qc);
+      purgeBudgetForecastQueries(qc);
       purgeStaffExpenseApprovalQueries(qc);
       purgeCommissionApprovalQueries(qc);
     }
@@ -154,6 +160,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
   function handleSelectPill(next: HrOpsPill) {
     if (activePill === 'pulse' && next !== 'pulse') {
       purgeOpsBranchCostQueries(qc);
+      purgeBudgetForecastQueries(qc);
       purgeStaffExpenseApprovalQueries(qc);
       purgeCommissionApprovalQueries(qc);
     }
@@ -193,6 +200,18 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
 
       {activePill === 'pulse' ? (
         <View style={{ gap: 10 }}>
+          {canViewBudgetForecast(role) ? (
+            <HrBudgetForecastCard
+              serverUrl={serverUrl}
+              orgSlug={orgSlug}
+              userId={userId}
+              role={role}
+              locale={locale}
+              isActive={isActiveTab && activePill === 'pulse'}
+              isReadOnly={isReadOnly}
+              onScopeRevoked={onScopeRevoked}
+            />
+          ) : null}
           <HrStaffExpenseApprovalSection
             serverUrl={serverUrl}
             orgSlug={orgSlug}

@@ -26,7 +26,7 @@ export function mediaExtension(contentType: string, kind: 'audio' | 'video'): st
 
 /** The advisory lock every writer of a meeting's live pieces and of its final media takes first (#3118): a piece, an upload and an assembly never run side by side. */
 export async function lockMeetingMedia(ctx: Pick<CommandContext, 'trx' | 'orgId'>, meetingId: string): Promise<void> {
-  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`meetings.live:${ctx.orgId}:${meetingId}`}, 0))`.execute(ctx.trx);
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`meetings.live:${ctx.orgId}:${meetingId.toLowerCase()}`}, 0))`.execute(ctx.trx);
 }
 
 /**
