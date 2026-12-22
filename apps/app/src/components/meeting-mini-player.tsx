@@ -26,7 +26,91 @@ import '../styles/meetings-detail-ux.css';
 
 export const SEEK_STEP_SECONDS = 10;
 export const TIME_UPDATE_THROTTLE_MS = 250;
+export const MAX_TIME_UPDATE_THROTTLE_MS = 60_000;
 export const CHAPTER_MARKER_MIN_GAP_PERCENT = 1.5;
+
+const FORMAT_CHARS_RE = /\p{Cf}/gu;
+const WHITESPACE_RE = /\s+/gu;
+
+function isWhitespaceControl(code: number): boolean {
+  return (
+    code === 0x09 ||
+    code === 0x0a ||
+    code === 0x0b ||
+    code === 0x0c ||
+    code === 0x0d ||
+    code === 0x85 ||
+    code === 0x2028 ||
+    code === 0x2029
+  );
+}
+
+function isStrippedBmpChar(code: number): boolean {
+  return (
+    code <= 0x1f ||
+    (code >= 0x7f && code <= 0x9f) ||
+    code === 0x034f ||
+    code === 0x115f ||
+    code === 0x1160 ||
+    (code >= 0x180b && code <= 0x180e) ||
+    code === 0x2800 ||
+    code === 0x3164 ||
+    code === 0xffa0
+  );
+}
+
+/**
+ * Strips lone UTF-16 surrogates, Unicode Tags (U+E0000..U+E007F), C0/C1 controls, and invisible fillers,
+ * turning whitespace controls and line separators into ASCII spaces so chapter text stays single-line.
+ */
+function stripLoneSurrogatesAndControls(text: string): string {
+  if (text.length === 0) return '';
+  let out = '';
+  let chunkStart = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < text.length ? text.charCodeAt(i + 1) : -1;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        if (code === 0xdb40 && next >= 0xdc00 && next <= 0xdc7f) {
+          out += text.slice(chunkStart, i);
+          chunkStart = i + 2;
+        }
+        i += 1;
+        continue;
+      }
+      out += text.slice(chunkStart, i);
+      chunkStart = i + 1;
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      out += text.slice(chunkStart, i);
+      chunkStart = i + 1;
+      continue;
+    }
+    if (isWhitespaceControl(code)) {
+      out += `${text.slice(chunkStart, i)} `;
+      chunkStart = i + 1;
+      continue;
+    }
+    if (isStrippedBmpChar(code)) {
+      out += text.slice(chunkStart, i);
+      chunkStart = i + 1;
+    }
+  }
+  if (chunkStart === 0) return text;
+  return out + text.slice(chunkStart);
+}
+
+/** Sanitizes chapter identifiers/titles onto a single NFC-normalized line free of C0/C1, BiDi, and invisible chars. */
+function sanitizeMiniPlayerText(value: unknown): string {
+  if (typeof value !== 'string' || value.length === 0) return '';
+  return stripLoneSurrogatesAndControls(value)
+    .replace(FORMAT_CHARS_RE, '')
+    .normalize('NFC')
+    .replace(WHITESPACE_RE, ' ')
+    .trim();
+}
 
 export interface MiniPlayerChapter {
   id: string;
@@ -47,48 +131,76 @@ export function selectVisibleMiniPlayerChapters(
   isRecorder: boolean,
   meetingId?: string,
 ): MiniPlayerChapter[] {
-  if (!chaptersData) return [];
-  if (meetingId !== undefined && chaptersData.meetingId !== meetingId) return [];
-  const source = isRecorder && chaptersData.draft.length > 0 ? chaptersData.draft : chaptersData.published;
-  return source.map((chapter) => ({
-    id: chapter.id,
-    title: chapter.title,
-    startSeconds: chapter.startSeconds,
-  }));
+  if (!chaptersData || typeof chaptersData !== 'object') return [];
+  if (meetingId !== undefined) {
+    if (typeof meetingId !== 'string' || typeof chaptersData.meetingId !== 'string') return [];
+    const expectedId = meetingId.trim().toLowerCase();
+    const payloadId = chaptersData.meetingId.trim().toLowerCase();
+    if (!expectedId || payloadId !== expectedId) return [];
+  }
+  const draft = Array.isArray(chaptersData.draft) ? chaptersData.draft : [];
+  const published = Array.isArray(chaptersData.published) ? chaptersData.published : [];
+  const source = isRecorder && draft.length > 0 ? draft : published;
+  const out: MiniPlayerChapter[] = [];
+  const seenIds = new Set<string>();
+  for (const chapter of source) {
+    if (!chapter || typeof chapter !== 'object') continue;
+    if (typeof chapter.id !== 'string' || typeof chapter.title !== 'string') continue;
+    if (typeof chapter.startSeconds !== 'number' || !Number.isFinite(chapter.startSeconds) || chapter.startSeconds < 0) {
+      continue;
+    }
+    const id = sanitizeMiniPlayerText(chapter.id);
+    const title = sanitizeMiniPlayerText(chapter.title);
+    if (!id || !title || seenIds.has(id)) continue;
+    seenIds.add(id);
+    out.push({
+      id,
+      title,
+      startSeconds: chapter.startSeconds === 0 ? 0 : chapter.startSeconds,
+    });
+  }
+  return out;
 }
 
 /**
  * Normalizes chapter items into a clean, strictly increasing list by `startSeconds`,
- * dropping invalid timestamps, empty titles, out-of-range starts (when duration is known), and duplicates.
+ * dropping invalid timestamps, empty/invisible titles, out-of-range starts (when duration is known),
+ * duplicate timestamps, and duplicate chapter IDs.
  */
 export function normalizeMiniPlayerChapters(
   chapters: readonly MiniPlayerChapter[] | undefined,
   durationSeconds?: number | null,
 ): MiniPlayerChapter[] {
-  if (!chapters || chapters.length === 0) return [];
+  if (!Array.isArray(chapters) || chapters.length === 0) return [];
   const hasDuration =
-    durationSeconds !== undefined &&
-    durationSeconds !== null &&
+    typeof durationSeconds === 'number' &&
     Number.isFinite(durationSeconds) &&
     durationSeconds > 0;
   const indexed: Array<{ chapter: MiniPlayerChapter; index: number }> = [];
   for (let i = 0; i < chapters.length; i += 1) {
     const item = chapters[i];
-    if (!item) continue;
-    const title = item.title.trim();
-    if (!title) continue;
-    if (!Number.isFinite(item.startSeconds) || item.startSeconds < 0) continue;
+    if (!item || typeof item !== 'object') continue;
+    if (typeof item.id !== 'string' || typeof item.title !== 'string') continue;
+    const id = sanitizeMiniPlayerText(item.id);
+    const title = sanitizeMiniPlayerText(item.title);
+    if (!id || !title) continue;
+    if (typeof item.startSeconds !== 'number' || !Number.isFinite(item.startSeconds) || item.startSeconds < 0) {
+      continue;
+    }
     if (hasDuration && item.startSeconds > durationSeconds) continue;
     indexed.push({
-      chapter: { id: item.id, title, startSeconds: item.startSeconds },
+      chapter: { id, title, startSeconds: item.startSeconds === 0 ? 0 : item.startSeconds },
       index: i,
     });
   }
   indexed.sort((a, b) => a.chapter.startSeconds - b.chapter.startSeconds || a.index - b.index);
   const deduped: MiniPlayerChapter[] = [];
+  const seenIds = new Set<string>();
   for (const entry of indexed) {
     const prev = deduped[deduped.length - 1];
     if (prev && prev.startSeconds === entry.chapter.startSeconds) continue;
+    if (seenIds.has(entry.chapter.id)) continue;
+    seenIds.add(entry.chapter.id);
     deduped.push(entry.chapter);
   }
   return deduped;
@@ -124,8 +236,8 @@ export function findActiveChapterIndex(
   chapters: readonly MiniPlayerChapter[],
   currentSeconds: number | null,
 ): number {
-  if (chapters.length === 0) return -1;
-  if (currentSeconds === null || !Number.isFinite(currentSeconds) || currentSeconds < 0) return -1;
+  if (!Array.isArray(chapters) || chapters.length === 0) return -1;
+  if (typeof currentSeconds !== 'number' || !Number.isFinite(currentSeconds) || currentSeconds < 0) return -1;
   for (let i = chapters.length - 1; i >= 0; i -= 1) {
     const chapter = chapters[i];
     if (chapter && currentSeconds >= chapter.startSeconds) {
@@ -144,8 +256,9 @@ export function resolveChapterStepTarget(
   currentSeconds: number | null,
   direction: 'prev' | 'next',
 ): MiniPlayerChapter | null {
-  if (chapters.length === 0) return null;
-  const current = currentSeconds !== null && Number.isFinite(currentSeconds) && currentSeconds >= 0 ? currentSeconds : 0;
+  if (!Array.isArray(chapters) || chapters.length === 0) return null;
+  const current =
+    typeof currentSeconds === 'number' && Number.isFinite(currentSeconds) && currentSeconds >= 0 ? currentSeconds : 0;
   const activeIdx = findActiveChapterIndex(chapters, current);
   if (direction === 'prev') {
     if (activeIdx <= 0) return null;
@@ -466,6 +579,10 @@ export function createTimeUpdateThrottler(
   onEmit: (seconds: number) => void,
   intervalMs = TIME_UPDATE_THROTTLE_MS,
 ): TimeUpdateThrottler {
+  const safeIntervalMs =
+    typeof intervalMs === 'number' && Number.isFinite(intervalMs) && intervalMs >= 0
+      ? Math.min(intervalMs, MAX_TIME_UPDATE_THROTTLE_MS)
+      : TIME_UPDATE_THROTTLE_MS;
   let lastEmitAt = -Infinity;
   let pendingSeconds: number | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -481,15 +598,19 @@ export function createTimeUpdateThrottler(
     clearTimer();
     pendingSeconds = null;
     lastEmitAt = Date.now();
-    onEmit(seconds);
+    try {
+      onEmit(seconds === 0 ? 0 : seconds);
+    } catch {
+      // Isolate callback throws so timer state stays consistent and subsequent updates keep emitting.
+    }
   };
 
   return {
     push(seconds: number) {
-      if (!Number.isFinite(seconds) || seconds < 0) return;
+      if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return;
       const now = Date.now();
       const elapsed = now - lastEmitAt;
-      if (elapsed >= intervalMs) {
+      if (!Number.isFinite(elapsed) || elapsed < 0 || elapsed >= safeIntervalMs) {
         emitNow(seconds);
         return;
       }
@@ -500,11 +621,11 @@ export function createTimeUpdateThrottler(
           if (pendingSeconds !== null) {
             emitNow(pendingSeconds);
           }
-        }, Math.max(0, intervalMs - elapsed));
+        }, Math.max(0, safeIntervalMs - elapsed));
       }
     },
     flush(seconds: number) {
-      if (!Number.isFinite(seconds) || seconds < 0) return;
+      if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return;
       emitNow(seconds);
     },
     cancel() {
@@ -566,6 +687,7 @@ export function MeetingMiniPlayer({
   const [durationSeconds, setDurationSeconds] = useState<number>(0);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const sectionRef = useRef<HTMLElement | null>(null);
+  const shortcutsToggleRef = useRef<HTMLButtonElement | null>(null);
   const activeElementRef = useRef<HTMLMediaElement | null>(null);
   const throttlerRef = useRef<TimeUpdateThrottler | null>(null);
   const onTimeChangeRef = useRef(onTimeChange);
@@ -682,13 +804,21 @@ export function MeetingMiniPlayer({
     }
   };
 
+  const closeShortcutsAndRestoreFocus = () => {
+    setShortcutsOpen(false);
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    if (activeEl && sectionRef.current?.contains(activeEl)) {
+      shortcutsToggleRef.current?.focus({ preventScroll: true });
+    }
+  };
+
   const shortcutHandlersRef = useRef({
     togglePlayback,
     stepBy,
     stepChapter,
     stepRate,
     toggleFollow: () => onAutoFollowChange(!autoFollow),
-    closeShortcuts: () => setShortcutsOpen(false),
+    closeShortcuts: closeShortcutsAndRestoreFocus,
     hasChapters: playableChapters.length > 0,
     shortcutsOpen,
   });
@@ -698,7 +828,7 @@ export function MeetingMiniPlayer({
     stepChapter,
     stepRate,
     toggleFollow: () => onAutoFollowChange(!autoFollow),
-    closeShortcuts: () => setShortcutsOpen(false),
+    closeShortcuts: closeShortcutsAndRestoreFocus,
     hasChapters: playableChapters.length > 0,
     shortcutsOpen,
   };
@@ -762,6 +892,7 @@ export function MeetingMiniPlayer({
   useEffect(() => {
     if (!hasAudioSource && !hasVideoSource) {
       setDurationSeconds(0);
+      setShortcutsOpen(false);
       activeElementRef.current = null;
       return;
     }
@@ -769,12 +900,22 @@ export function MeetingMiniPlayer({
     const audioEl = audioRef.current;
     const videoEl = videoRef.current;
     const elements = [audioEl, videoEl].filter((el): el is HTMLMediaElement => el !== null);
-    if (elements.length === 0) return;
+    if (elements.length === 0) {
+      setDurationSeconds(0);
+      activeElementRef.current = null;
+      return;
+    }
+    if (activeElementRef.current && !elements.includes(activeElementRef.current)) {
+      activeElementRef.current = null;
+    }
 
     const throttler = createTimeUpdateThrottler((seconds) => {
       onTimeChangeRef.current(seconds);
     }, TIME_UPDATE_THROTTLE_MS);
     throttlerRef.current = throttler;
+
+    const hasValidDuration = (el: HTMLMediaElement | null | undefined): el is HTMLMediaElement =>
+      Boolean(el && Number.isFinite(el.duration) && el.duration > 0);
 
     const pickDriver = (preferred?: HTMLMediaElement | null): HTMLMediaElement | undefined => {
       const playing = elements.find(isActivelyPlaying);
@@ -782,14 +923,18 @@ export function MeetingMiniPlayer({
       if (activeElementRef.current && elements.includes(activeElementRef.current)) {
         return activeElementRef.current;
       }
-      return preferred ?? audioEl ?? videoEl ?? undefined;
+      if (preferred && elements.includes(preferred)) {
+        return preferred;
+      }
+      return elements.find(hasValidDuration) ?? audioEl ?? videoEl ?? undefined;
     };
 
     const syncDuration = (el: HTMLMediaElement | undefined) => {
-      if (!el) return;
-      if (Number.isFinite(el.duration) && el.duration > 0) {
-        setDurationSeconds(el.duration);
+      if (!el || !hasValidDuration(el)) {
+        setDurationSeconds(0);
+        return;
       }
+      setDurationSeconds(el.duration);
     };
 
     const handlePlay = (el: HTMLMediaElement) => {
@@ -835,10 +980,36 @@ export function MeetingMiniPlayer({
     };
 
     const handleMetadata = (el: HTMLMediaElement) => {
-      if (pickDriver(el) !== el) return;
-      syncDuration(el);
-      if (Number.isFinite(el.currentTime) && el.currentTime > 0) {
-        throttler.flush(el.currentTime);
+      const currentDriver = pickDriver();
+      if (hasValidDuration(el)) {
+        if (pickDriver(el) !== el) return;
+        syncDuration(el);
+        if (Number.isFinite(el.currentTime) && el.currentTime > 0) {
+          throttler.flush(el.currentTime);
+        }
+        return;
+      }
+      if (currentDriver === el || !hasValidDuration(currentDriver)) {
+        setDurationSeconds(0);
+      }
+    };
+
+    const handleEmptied = (el: HTMLMediaElement) => {
+      const currentDriver = pickDriver();
+      const wasActive = activeElementRef.current === el;
+      const otherPlaying = elements.find((candidate) => candidate !== el && isActivelyPlaying(candidate));
+      if (otherPlaying) {
+        syncDuration(otherPlaying);
+        return;
+      }
+      if (wasActive || currentDriver === el) {
+        throttler.cancel();
+        if (wasActive) {
+          onPlayingChangeRef.current(false);
+        }
+        setDurationSeconds(0);
+      } else if (!hasValidDuration(currentDriver)) {
+        setDurationSeconds(0);
       }
     };
 
@@ -850,6 +1021,7 @@ export function MeetingMiniPlayer({
       const onSeeked = () => handleSeeked(el);
       const onLoadedMetadata = () => handleMetadata(el);
       const onDurationChange = () => handleMetadata(el);
+      const onEmptied = () => handleEmptied(el);
 
       el.addEventListener('play', onPlay);
       el.addEventListener('pause', onPause);
@@ -858,8 +1030,7 @@ export function MeetingMiniPlayer({
       el.addEventListener('seeked', onSeeked);
       el.addEventListener('loadedmetadata', onLoadedMetadata);
       el.addEventListener('durationchange', onDurationChange);
-
-      handleMetadata(el);
+      el.addEventListener('emptied', onEmptied);
 
       return () => {
         el.removeEventListener('play', onPlay);
@@ -869,8 +1040,15 @@ export function MeetingMiniPlayer({
         el.removeEventListener('seeked', onSeeked);
         el.removeEventListener('loadedmetadata', onLoadedMetadata);
         el.removeEventListener('durationchange', onDurationChange);
+        el.removeEventListener('emptied', onEmptied);
       };
     });
+
+    const initialDriver = pickDriver();
+    syncDuration(initialDriver);
+    if (initialDriver && Number.isFinite(initialDriver.currentTime) && initialDriver.currentTime > 0) {
+      throttler.flush(initialDriver.currentTime);
+    }
 
     return () => {
       throttler.cancel();
@@ -1076,6 +1254,7 @@ export function MeetingMiniPlayer({
           <PlaybackSpeed rate={rate} onChange={onRateChange} />
           <div className="flex flex-wrap items-center gap-1.5">
             <Button
+              ref={shortcutsToggleRef}
               type="button"
               size="sm"
               variant={shortcutsOpen ? 'secondary' : 'ghost'}
