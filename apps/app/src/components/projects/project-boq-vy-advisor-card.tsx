@@ -1,0 +1,649 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Wave 37A Slice 3 (#11828): On-demand metered @Vy BOQ Starter and Line-Level Variance /
+// Batch Re-Tagging Advisor card.
+// Zero auto-spend on mount: executes orpc.projects.budgetLines.vyAdvise strictly on explicit
+// user click (Starter BOQ or Variance & Re-Tagging). Clicking Apply pre-populates S2 BOQ import
+// or batch-assign dialogs for explicit human confirmation with zero automatic DB writes.
+// Strictly Vy (gm) only, fenced against org/project/cache-epoch staleness, decimal.js money
+// formatting, semantic tokens, >= 44px (min-h-11) mobile targets, accessible table regions.
+import { useMutation } from '@tanstack/react-query';
+import type {
+  ProjectBoqAdvisorActionKind,
+  ProjectBoqAdvisorAiState,
+  ProjectBoqAdvisorConfidence,
+  ProjectBoqAdvisorFlagCode,
+  ProjectBoqAdvisorMode,
+  ProjectBoqAdvisorPriority,
+  ProjectBoqAdvisorResult,
+  ProjectBoqAdvisorRetagSuggestion,
+  ProjectBoqAdvisorSeverity,
+  ProjectBoqAdvisorStarterRow,
+  ProjectBudgetLineAssignKind,
+  ProjectBudgetLineCategoryContract,
+} from '@ludy/kernel-contract';
+import { money } from '@ludy/l10n-vn';
+import { useEffect, useRef, useState } from 'react';
+import { useLocale, useTranslations } from 'use-intl';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { Card } from '@ludy/ui/components/card';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@ludy/ui/components/table';
+import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import { getCacheEpoch } from '../../lib/cache-epoch.ts';
+import { captureCurrentOrg, isSameOrgContext } from '../../lib/project-optimistic.ts';
+import { formatDecimalMoney } from '../../lib/projects-time.ts';
+import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
+import { ErrorText, RowsSkeleton } from '../ui.tsx';
+
+export interface ProjectBoqVyAdvisorCardProps {
+  projectId: string;
+  hasBudgetLines?: boolean | undefined;
+  onApplyStarterRows?: ((rows: ProjectBoqAdvisorStarterRow[]) => void) | undefined;
+  onApplyRetagSuggestions?:
+    | ((suggestions: ProjectBoqAdvisorRetagSuggestion[]) => void)
+    | undefined;
+  initialResult?: ProjectBoqAdvisorResult | null | undefined;
+  disabled?: boolean | undefined;
+}
+
+function formatMoneyAmount(raw: string, currency: string, locale: 'vi' | 'en'): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return `0 ${currency}`;
+  try {
+    const val = money(trimmed);
+    const sign = val.isNegative() ? '-' : '';
+    const absStr = val.abs().toFixed(currency === 'VND' ? 0 : 2);
+    return `${sign}${formatDecimalMoney(absStr, locale)} ${currency}`;
+  } catch {
+    return `${trimmed} ${currency}`;
+  }
+}
+
+function flagSeverityVariant(
+  severity: ProjectBoqAdvisorSeverity,
+): 'destructive' | 'warning' | 'secondary' {
+  if (severity === 'critical') return 'destructive';
+  if (severity === 'warn') return 'warning';
+  return 'secondary';
+}
+
+function priorityVariant(
+  priority: ProjectBoqAdvisorPriority,
+): 'destructive' | 'warning' | 'secondary' {
+  if (priority === 'high') return 'destructive';
+  if (priority === 'medium') return 'warning';
+  return 'secondary';
+}
+
+function confidenceVariant(
+  confidence: ProjectBoqAdvisorConfidence,
+): 'success' | 'warning' | 'secondary' {
+  if (confidence === 'high') return 'success';
+  if (confidence === 'medium') return 'warning';
+  return 'secondary';
+}
+
+type AiNoticeKey =
+  | 'stateOff'
+  | 'statePaused'
+  | 'stateForbidden'
+  | 'stateBudget'
+  | 'stateBusy'
+  | 'stateRefused'
+  | 'stateUnavailable';
+
+function aiStateNoticeKey(aiState: ProjectBoqAdvisorAiState): AiNoticeKey | null {
+  switch (aiState) {
+    case 'off':
+      return 'stateOff';
+    case 'paused':
+      return 'statePaused';
+    case 'forbidden':
+      return 'stateForbidden';
+    case 'budget':
+      return 'stateBudget';
+    case 'busy':
+      return 'stateBusy';
+    case 'refused':
+      return 'stateRefused';
+    case 'unavailable':
+      return 'stateUnavailable';
+    default:
+      return null;
+  }
+}
+
+const FLAG_LABEL_KEYS: Record<ProjectBoqAdvisorFlagCode, `flags.${ProjectBoqAdvisorFlagCode}`> = {
+  LINE_OVER_BUDGET: 'flags.LINE_OVER_BUDGET',
+  LINE_NEAR_THRESHOLD: 'flags.LINE_NEAR_THRESHOLD',
+  COMMITTED_EXPOSURE_SPIKE: 'flags.COMMITTED_EXPOSURE_SPIKE',
+  UNALLOCATED_COST_POOL: 'flags.UNALLOCATED_COST_POOL',
+  BUDGET_ALLOCATION_MISMATCH: 'flags.BUDGET_ALLOCATION_MISMATCH',
+  NO_BUDGET_LINES: 'flags.NO_BUDGET_LINES',
+};
+
+const ACTION_KIND_KEYS: Record<
+  ProjectBoqAdvisorActionKind,
+  `actionKinds.${ProjectBoqAdvisorActionKind}`
+> = {
+  create_starter_boq: 'actionKinds.create_starter_boq',
+  retag_unallocated_costs: 'actionKinds.retag_unallocated_costs',
+  review_overrun_lines: 'actionKinds.review_overrun_lines',
+  review_warning_lines: 'actionKinds.review_warning_lines',
+  review_committed_exposure: 'actionKinds.review_committed_exposure',
+  reconcile_project_budget: 'actionKinds.reconcile_project_budget',
+  keep_monitoring: 'actionKinds.keep_monitoring',
+};
+
+const CATEGORY_KEYS: Record<
+  ProjectBudgetLineCategoryContract,
+  `categories.${ProjectBudgetLineCategoryContract}`
+> = {
+  materials: 'categories.materials',
+  subcontractor: 'categories.subcontractor',
+  labor: 'categories.labor',
+  equipment: 'categories.equipment',
+  travel: 'categories.travel',
+  software: 'categories.software',
+  overhead: 'categories.overhead',
+  other: 'categories.other',
+};
+
+const ITEM_KIND_KEYS: Record<
+  ProjectBudgetLineAssignKind,
+  `itemKinds.${ProjectBudgetLineAssignKind}`
+> = {
+  expense: 'itemKinds.expense',
+  material_issue: 'itemKinds.material_issue',
+  work_order: 'itemKinds.work_order',
+  cash_advance: 'itemKinds.cash_advance',
+};
+
+export function ProjectBoqVyAdvisorCard({
+  projectId,
+  hasBudgetLines = false,
+  onApplyStarterRows,
+  onApplyRetagSuggestions,
+  initialResult = null,
+  disabled = false,
+}: ProjectBoqVyAdvisorCardProps) {
+  const t = useTranslations('projects.boqVyAdvisor');
+  const locale: 'vi' | 'en' = useLocale() === 'en' ? 'en' : 'vi';
+
+  const activeProjectIdRef = useRef(projectId);
+  activeProjectIdRef.current = projectId;
+  const prevProjectIdRef = useRef(projectId);
+  const requestSeqRef = useRef(0);
+
+  const [result, setResult] = useState<ProjectBoqAdvisorResult | null>(initialResult);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [appliedNotice, setAppliedNotice] = useState<string | null>(null);
+
+  const runAdvisor = useMutation(
+    orpc.projects.budgetLines.vyAdvise.mutationOptions({
+      onMutate: () => {
+        const seq = requestSeqRef.current + 1;
+        requestSeqRef.current = seq;
+        return {
+          originOrg: captureCurrentOrg(),
+          originProjectId: activeProjectIdRef.current,
+          originEpoch: getCacheEpoch(queryClient),
+          seq,
+        };
+      },
+      onSuccess: (res, _vars, context) => {
+        const originOrg = context?.originOrg;
+        const originProjectId = context?.originProjectId ?? '';
+        const originEpoch = context?.originEpoch ?? getCacheEpoch(queryClient);
+        const seq = context?.seq ?? requestSeqRef.current;
+        if (
+          requestSeqRef.current !== seq ||
+          !isSameOrgContext(originOrg) ||
+          (originProjectId !== '' && activeProjectIdRef.current !== originProjectId) ||
+          getCacheEpoch(queryClient) !== originEpoch
+        ) {
+          return;
+        }
+        setResult(res);
+        setActionError(null);
+        setAppliedNotice(null);
+      },
+      onError: (err, _vars, context) => {
+        const originOrg = context?.originOrg;
+        const originProjectId = context?.originProjectId ?? '';
+        const originEpoch = context?.originEpoch ?? getCacheEpoch(queryClient);
+        const seq = context?.seq ?? requestSeqRef.current;
+        if (
+          requestSeqRef.current !== seq ||
+          !isSameOrgContext(originOrg) ||
+          (originProjectId !== '' && activeProjectIdRef.current !== originProjectId) ||
+          getCacheEpoch(queryClient) !== originEpoch
+        ) {
+          return;
+        }
+        setActionError(errorMessage(err));
+      },
+    }),
+  );
+
+  useEffect(() => {
+    if (prevProjectIdRef.current !== projectId) {
+      prevProjectIdRef.current = projectId;
+      requestSeqRef.current += 1;
+      setResult(null);
+      setActionError(null);
+      setAppliedNotice(null);
+    }
+  }, [projectId]);
+
+  const handleRun = (mode: ProjectBoqAdvisorMode) => {
+    if (disabled || runAdvisor.isPending) return;
+    setActionError(null);
+    setAppliedNotice(null);
+    runAdvisor.mutate({ projectId, mode, locale });
+  };
+
+  const activeResult =
+    result && result.projectId === projectId && result.locale === locale ? result : null;
+  const noticeKey = activeResult ? aiStateNoticeKey(activeResult.aiState) : null;
+  const currency = activeResult?.metrics.currency ?? 'VND';
+
+  const handleApplyStarter = () => {
+    if (!activeResult || activeResult.starterRows.length === 0 || !onApplyStarterRows) return;
+    onApplyStarterRows(activeResult.starterRows);
+    setAppliedNotice(
+      t('appliedStarterNotice', { count: String(activeResult.starterRows.length) }),
+    );
+  };
+
+  const handleApplyRetag = () => {
+    if (!activeResult || activeResult.retagSuggestions.length === 0 || !onApplyRetagSuggestions) {
+      return;
+    }
+    onApplyRetagSuggestions(activeResult.retagSuggestions);
+    setAppliedNotice(
+      t('appliedRetagNotice', { count: String(activeResult.retagSuggestions.length) }),
+    );
+  };
+
+  return (
+    <Card padding="md" className="space-y-4" data-testid="project-boq-vy-advisor-card">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <ProjectIcon name="sparkles" className="text-proposal" />
+            <h3 className="text-sm font-semibold text-foreground">{t('title')}</h3>
+          </div>
+          <p className="text-xs text-muted-foreground">{t('subtitle')}</p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant={hasBudgetLines ? 'outline' : 'default'}
+            className="min-h-11 shrink-0 gap-1.5 px-3"
+            disabled={disabled || runAdvisor.isPending}
+            onClick={() => handleRun('starter')}
+            data-testid="project-boq-vy-run-starter"
+          >
+            <ProjectIcon name="sparkles" />
+            <span>{runAdvisor.isPending ? t('loadingBtn') : t('starterBtn')}</span>
+          </Button>
+
+          <Button
+            type="button"
+            size="sm"
+            variant={hasBudgetLines ? 'default' : 'outline'}
+            className="min-h-11 shrink-0 gap-1.5 px-3"
+            disabled={disabled || runAdvisor.isPending}
+            onClick={() => handleRun('variance_retag')}
+            data-testid="project-boq-vy-run-variance"
+          >
+            <ProjectIcon name="sparkles" />
+            <span>{runAdvisor.isPending ? t('loadingBtn') : t('varianceBtn')}</span>
+          </Button>
+        </div>
+      </div>
+
+      {actionError && (
+        <ErrorText data-testid="project-boq-vy-error">{actionError}</ErrorText>
+      )}
+
+      {!activeResult && !runAdvisor.isPending && (
+        <p className="text-xs text-muted-foreground" data-testid="project-boq-vy-idle">
+          {t('idleHint')}
+        </p>
+      )}
+
+      {runAdvisor.isPending && !activeResult && (
+        <div data-testid="project-boq-vy-loading">
+          <RowsSkeleton rows={3} />
+        </div>
+      )}
+
+      {activeResult && (
+        <ProposalSurface
+          as="section"
+          proposed={activeResult.source === 'ai'}
+          className="space-y-4"
+          data-testid="project-boq-vy-surface"
+          data-advisor-mode={activeResult.mode}
+          data-advisor-source={activeResult.source}
+          data-advisor-ai-state={activeResult.aiState}
+        >
+          <CoworkerAttribution
+            coworker="gm"
+            title={
+              activeResult.mode === 'starter'
+                ? t('surfaceTitleStarter')
+                : t('surfaceTitleVariance')
+            }
+            titleAs="h3"
+            badgeLabel={activeResult.source === 'ai' ? t('badgeAi') : t('badgeDeterministic')}
+            badgeVariant={activeResult.source === 'ai' ? 'proposal' : 'secondary'}
+            badgeTestId="project-boq-vy-source-badge"
+            source={t('humanApprovalNote')}
+          />
+
+          {noticeKey && (
+            <div
+              role="status"
+              className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
+              data-testid="project-boq-vy-state-notice"
+            >
+              {t(noticeKey)}
+            </div>
+          )}
+
+          {activeResult.truncated && (
+            <div
+              role="status"
+              className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning"
+              data-testid="project-boq-vy-truncated"
+            >
+              {t('truncatedNotice')}
+            </div>
+          )}
+
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm text-foreground" data-testid="project-boq-vy-summary">
+                {activeResult.summary}
+              </p>
+              <Badge variant="outline" className="tabular-nums text-xs">
+                {t('asOfLabel', { date: activeResult.asOfDate })}
+              </Badge>
+            </div>
+
+            {activeResult.highlights.length > 0 && (
+              <div className="space-y-1.5">
+                <h4 className="text-xs font-semibold text-muted-foreground">
+                  {t('highlightsHeading')}
+                </h4>
+                <ul
+                  className="list-disc space-y-1 pl-5 text-xs text-foreground"
+                  data-testid="project-boq-vy-highlights"
+                >
+                  {activeResult.highlights.map((item, idx) => (
+                    <li key={idx}>{item}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-2" data-testid="project-boq-vy-flags">
+            <h4 className="text-xs font-semibold text-muted-foreground">
+              {t('flagsHeading', { count: String(activeResult.flags.length) })}
+            </h4>
+            {activeResult.flags.length === 0 ? (
+              <p className="text-xs text-muted-foreground" data-testid="project-boq-vy-no-flags">
+                {t('noFlagsNotice')}
+              </p>
+            ) : (
+              <ul className="flex flex-wrap gap-2">
+                {activeResult.flags.map((flag) => (
+                  <li key={flag.code}>
+                    <Badge
+                      variant={flagSeverityVariant(flag.severity)}
+                      className="h-auto py-1 text-xs"
+                      data-testid={`project-boq-vy-flag-${flag.code}`}
+                    >
+                      <span>{t(FLAG_LABEL_KEYS[flag.code])}</span>
+                      <span className="tabular-nums opacity-80">({flag.count})</span>
+                      {flag.amount && (
+                        <span className="tabular-nums opacity-90">
+                          {formatMoneyAmount(flag.amount, currency, locale)}
+                        </span>
+                      )}
+                    </Badge>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          {activeResult.mode === 'starter' && activeResult.starterRows.length > 0 && (
+            <div className="space-y-2" data-testid="project-boq-vy-starter-section">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-xs font-semibold text-muted-foreground">
+                  {t('starterTableHeading', { count: String(activeResult.starterRows.length) })}
+                </h4>
+                {onApplyStarterRows && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="default"
+                    className="min-h-11 shrink-0 px-3"
+                    onClick={handleApplyStarter}
+                    data-testid="project-boq-vy-apply-starter"
+                  >
+                    {t('applyStarterBtn', { count: String(activeResult.starterRows.length) })}
+                  </Button>
+                )}
+              </div>
+              <div className="rounded-lg border border-border bg-background/80">
+                <Table
+                  className="min-w-[640px] text-xs"
+                  container={{
+                    tabIndex: 0,
+                    role: 'region',
+                    'aria-label': t('starterTableRegionLabel'),
+                  }}
+                >
+                  <TableHeader>
+                    <TableRow className="bg-muted/40 text-muted-foreground">
+                      <TableHead className="px-3 py-2 text-xs font-medium">{t('colCode')}</TableHead>
+                      <TableHead className="px-3 py-2 text-xs font-medium">{t('colName')}</TableHead>
+                      <TableHead className="px-3 py-2 text-xs font-medium">
+                        {t('colCategory')}
+                      </TableHead>
+                      <TableHead className="px-3 py-2 text-xs font-medium">{t('colUnit')}</TableHead>
+                      <TableHead className="px-3 py-2 text-right text-xs font-medium">
+                        {t('colPlanned')}
+                      </TableHead>
+                      <TableHead className="px-3 py-2 text-right text-xs font-medium">
+                        {t('colThreshold')}
+                      </TableHead>
+                      <TableHead className="px-3 py-2 text-xs font-medium">
+                        {t('colRationale')}
+                      </TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {activeResult.starterRows.map((row) => (
+                      <TableRow key={row.code} className="align-top">
+                        <TableCell className="px-3 py-2 font-mono font-medium whitespace-nowrap">
+                          {row.code}
+                        </TableCell>
+                        <TableCell className="px-3 py-2 whitespace-normal font-medium text-foreground">
+                          {row.name}
+                        </TableCell>
+                        <TableCell className="px-3 py-2 whitespace-nowrap">
+                          <Badge variant="outline" className="text-xs">
+                            {t(CATEGORY_KEYS[row.category])}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="px-3 py-2 whitespace-nowrap text-muted-foreground">
+                          {row.unit ?? '-'}
+                        </TableCell>
+                        <TableCell className="px-3 py-2 text-right whitespace-nowrap tabular-nums font-medium">
+                          {formatMoneyAmount(row.plannedAmount, currency, locale)}
+                        </TableCell>
+                        <TableCell className="px-3 py-2 text-right whitespace-nowrap tabular-nums text-muted-foreground">
+                          {row.alertThresholdPct}%
+                        </TableCell>
+                        <TableCell className="px-3 py-2 whitespace-normal text-muted-foreground">
+                          {row.rationale}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            </div>
+          )}
+
+          {activeResult.mode === 'variance_retag' && (
+            <div className="space-y-2" data-testid="project-boq-vy-retag-section">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-xs font-semibold text-muted-foreground">
+                  {t('retagTableHeading', {
+                    count: String(activeResult.retagSuggestions.length),
+                  })}
+                </h4>
+                {onApplyRetagSuggestions && activeResult.retagSuggestions.length > 0 && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="default"
+                    className="min-h-11 shrink-0 px-3"
+                    onClick={handleApplyRetag}
+                    data-testid="project-boq-vy-apply-retag"
+                  >
+                    {t('applyRetagBtn', {
+                      count: String(activeResult.retagSuggestions.length),
+                    })}
+                  </Button>
+                )}
+              </div>
+
+              {activeResult.retagSuggestions.length === 0 ? (
+                <p className="text-xs text-muted-foreground" data-testid="project-boq-vy-no-retag">
+                  {t('noRetagNotice')}
+                </p>
+              ) : (
+                <div className="rounded-lg border border-border bg-background/80">
+                  <Table
+                    className="min-w-[640px] text-xs"
+                    container={{
+                      tabIndex: 0,
+                      role: 'region',
+                      'aria-label': t('retagTableRegionLabel'),
+                    }}
+                  >
+                    <TableHeader>
+                      <TableRow className="bg-muted/40 text-muted-foreground">
+                        <TableHead className="px-3 py-2 text-xs font-medium">
+                          {t('colItemKind')}
+                        </TableHead>
+                        <TableHead className="px-3 py-2 text-xs font-medium">
+                          {t('colItemLabel')}
+                        </TableHead>
+                        <TableHead className="px-3 py-2 text-right text-xs font-medium">
+                          {t('colItemAmount')}
+                        </TableHead>
+                        <TableHead className="px-3 py-2 text-xs font-medium">
+                          {t('colSuggestedLine')}
+                        </TableHead>
+                        <TableHead className="px-3 py-2 text-xs font-medium">
+                          {t('colConfidence')}
+                        </TableHead>
+                        <TableHead className="px-3 py-2 text-xs font-medium">
+                          {t('colReason')}
+                        </TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {activeResult.retagSuggestions.map((s) => (
+                        <TableRow key={`${s.itemKind}:${s.itemId}`} className="align-top">
+                          <TableCell className="px-3 py-2 whitespace-nowrap">
+                            <Badge variant="outline" className="text-xs">
+                              {t(ITEM_KIND_KEYS[s.itemKind])}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="px-3 py-2 whitespace-normal font-medium text-foreground">
+                            {s.itemLabel}
+                          </TableCell>
+                          <TableCell className="px-3 py-2 text-right whitespace-nowrap tabular-nums">
+                            {formatMoneyAmount(s.itemAmount, currency, locale)}
+                          </TableCell>
+                          <TableCell className="px-3 py-2 whitespace-normal">
+                            <span className="font-mono font-medium">{s.suggestedBudgetLineCode}</span>{' '}
+                            <span className="text-muted-foreground">{s.suggestedBudgetLineName}</span>
+                          </TableCell>
+                          <TableCell className="px-3 py-2 whitespace-nowrap">
+                            <Badge variant={confidenceVariant(s.confidence)} className="text-xs">
+                              {t(`confidence.${s.confidence}`)}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="px-3 py-2 whitespace-normal text-muted-foreground">
+                            {s.reason}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
+            </div>
+          )}
+
+          {appliedNotice && (
+            <div
+              role="status"
+              className="rounded-lg border border-success/40 bg-success/10 px-3 py-2 text-xs text-success"
+              data-testid="project-boq-vy-applied-notice"
+            >
+              {appliedNotice}
+            </div>
+          )}
+
+          {activeResult.recommendedActions.length > 0 && (
+            <div className="space-y-2" data-testid="project-boq-vy-actions">
+              <h4 className="text-xs font-semibold text-muted-foreground">{t('actionsHeading')}</h4>
+              <ul className="space-y-2">
+                {activeResult.recommendedActions.map((action, idx) => (
+                  <li
+                    key={`${action.kind}-${idx}`}
+                    className="rounded-lg border border-border bg-background/80 p-3 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge variant={priorityVariant(action.priority)} className="text-xs">
+                        {t(`priority.${action.priority}`)}
+                      </Badge>
+                      <Badge variant="outline" className="text-xs">
+                        {t(ACTION_KIND_KEYS[action.kind])}
+                      </Badge>
+                      <span className="font-medium text-foreground">{action.label}</span>
+                    </div>
+                    <p className="mt-1 text-muted-foreground">{action.rationale}</p>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </ProposalSurface>
+      )}
+    </Card>
+  );
+}
