@@ -437,8 +437,26 @@ suite('Accounting Partner Connect Slice 2 /partner/v1/* product flow (#11760, AD
     const taxPage2 = zPartnerTaxSnapshotsResponse.parse(await taxPage2Res.json());
     expect(taxPage2.items.length).toBe(1);
     const bothTax = [...taxPage1.items, ...taxPage2.items];
-    expect(bothTax.some((t) => t.taxType === 'vat' && t.period === '2026-05' && t.outputTax === '250000' && t.netPayable === '100000')).toBe(true);
-    expect(bothTax.some((t) => t.taxType === 'cit' && t.period === '2026-Q2' && t.netPayable === '2000000')).toBe(true);
+    expect(
+      bothTax.some(
+        (t) =>
+          t.taxType === 'vat' &&
+          t.period === '2026-05' &&
+          t.taxableBase === null &&
+          t.outputTax === '250000' &&
+          t.netPayable === '100000',
+      ),
+    ).toBe(true);
+    expect(
+      bothTax.some(
+        (t) =>
+          t.taxType === 'cit' &&
+          t.period === '2026-Q2' &&
+          t.taxableBase === null &&
+          t.outputTax === '2000000' &&
+          t.netPayable === '2000000',
+      ),
+    ).toBe(true);
 
     // 6. GET /partner/v1/sync/delta
     const deltaRes = await fetch(`${base}/partner/v1/sync/delta?limit=50`, { headers: authHeaders() });
@@ -571,5 +589,38 @@ suite('Accounting Partner Connect Slice 2 /partner/v1/* product flow (#11760, AD
     expect(auditRows.length).toBeGreaterThanOrEqual(13);
     expect(auditRows.some((r) => r.endpoint === '/partner/v1/proposals/journal' && r.http_status === 201)).toBe(true);
     expect(auditRows.some((r) => r.endpoint === '/partner/v1/proposals/reconciliation' && r.http_status === 201)).toBe(true);
+  });
+
+  it('returns real taxableBase when present in brief_snapshot and null when unavailable', async () => {
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_finance.owner_tax_confirmation (org_id, legal_entity_id, period, ledger_fingerprint, brief_sha256, brief_snapshot, confirmed_by, risk_level)
+         VALUES ($1, $2, '2026-06', $3, $4, '{"vat":{"taxableBase":"2500000.00","outputVat":"250000","inputVat":"150000","carriedIn":"0","deductible":"150000","ledger3331Balance":"100000","ledger133Balance":"0","payable":"100000"},"cit":{"householdExempt":false,"quarter":"2026-Q3","ratePercent":"20","taxableBase":"10000000","estimatedQuarter":"2000000","ledger3334Balance":"2000000","payable":"2000000"}}'::jsonb, $5, 'R2')`,
+        [orgId, legalEntityId, 'c'.repeat(64), 'd'.repeat(64), ownerUserId],
+      );
+    });
+
+    const vatRes = await fetch(`${base}/partner/v1/tax/snapshots?period=2026-06&taxType=vat`, { headers: authHeaders() });
+    expect(vatRes.status).toBe(200);
+    const vatDto = zPartnerTaxSnapshotsResponse.parse(await vatRes.json());
+    expect(vatDto.items).toHaveLength(1);
+    expect(vatDto.items[0]!.taxableBase).toBe('2500000');
+    expect(vatDto.items[0]!.outputTax).toBe('250000');
+    expect(vatDto.items[0]!.netPayable).toBe('100000');
+
+    const citRes = await fetch(`${base}/partner/v1/tax/snapshots?period=2026-Q3&taxType=cit`, { headers: authHeaders() });
+    expect(citRes.status).toBe(200);
+    const citDto = zPartnerTaxSnapshotsResponse.parse(await citRes.json());
+    expect(citDto.items).toHaveLength(1);
+    expect(citDto.items[0]!.taxableBase).toBe('10000000');
+    expect(citDto.items[0]!.outputTax).toBe('2000000');
+    expect(citDto.items[0]!.netPayable).toBe('2000000');
+
+    // Original 2026-05 confirmation without taxableBase still returns null, never fabricated "0".
+    const legacyRes = await fetch(`${base}/partner/v1/tax/snapshots?period=2026-05&taxType=vat`, { headers: authHeaders() });
+    expect(legacyRes.status).toBe(200);
+    const legacyDto = zPartnerTaxSnapshotsResponse.parse(await legacyRes.json());
+    expect(legacyDto.items).toHaveLength(1);
+    expect(legacyDto.items[0]!.taxableBase).toBeNull();
   });
 });

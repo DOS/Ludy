@@ -416,11 +416,43 @@ describe('Grant, Audit, and /partner/v1/* DTO schemas', () => {
             netPayable: '6000000',
             calculatedAt: isoNow,
           },
+          {
+            id: uuid2,
+            taxType: 'cit',
+            period: '2026-Q4',
+            currency: 'VND',
+            taxableBase: null,
+            outputTax: '2000000',
+            inputTax: '0',
+            netPayable: '2000000',
+            calculatedAt: isoNow,
+          },
         ],
         nextCursor: null,
         hasMore: false,
       }).success,
     ).toBe(true);
+
+    // JS number for nullable taxableBase must still be rejected.
+    expect(
+      zPartnerTaxSnapshotsResponse.safeParse({
+        items: [
+          {
+            id: uuid1,
+            taxType: 'vat',
+            period: '2026-Q4',
+            currency: 'VND',
+            taxableBase: 100000000,
+            outputTax: '10000000',
+            inputTax: '4000000',
+            netPayable: '6000000',
+            calculatedAt: isoNow,
+          },
+        ],
+        nextCursor: null,
+        hasMore: false,
+      }).success,
+    ).toBe(false);
 
     expect(
       zPartnerSyncDeltaResponse.safeParse({
