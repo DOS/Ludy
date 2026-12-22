@@ -878,7 +878,7 @@ export const recordPurchase = defineCommand({
     }
 
     // The accounts a user chose on this revision teach the vendor's or customer's learned rules (#1399, #1452), when posting under TT133 (#1403).
-    const learned = !learnsRules(postingRegime) ? [] : await learnFromApproval(ctx, { direction, partyId, documentId: document.id, lines });
+    const learned = !learnsRules(postingRegime) ? [] : await learnFromApproval(ctx, { direction, partyId, documentId: document.id, lines, regime: effectiveRegime });
 
     ctx.audit({
       direction,

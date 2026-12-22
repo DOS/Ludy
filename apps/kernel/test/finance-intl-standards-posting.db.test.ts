@@ -188,13 +188,11 @@ suite('International Accounting Standards Slice 3: regime-aware posting engine &
       baseCurrency: 'USD',
     });
     // Set own tax code so sales invoices (seller = 0309876546) are recognized as direction = 'sale'
-    await withAdmin(async (c) => {
-      await c.query('UPDATE ludy_kernel.legal_entity SET tax_code = $1 WHERE org_id = $2 AND id = $3', [
-        '0309876546',
-        orgId,
-        entityId,
-      ]);
-    });
+    await rt.execute(
+      'kernel.org.set_tax_code',
+      { taxCode: '0309876546' },
+      { actor: asMfa(ownerId), orgId, idempotencyKey: randomUUID() },
+    );
 
     // Member is refused from configuring global books (owner/admin only)
     await expect(

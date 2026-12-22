@@ -17,14 +17,13 @@
 // and the lookup reads at most LEARNED_RULE_LIMIT rules of each scope.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { isRevenueAccount, zAccountCode, zDocumentDirection, zId, type CategorizationRule, type DocumentDirection } from '@ludy/kernel-contract';
+import { isRevenueAccount, vietnamToday, zAccountCode, zDocumentDirection, zId, type CategorizationRule, type DocumentDirection } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { descriptionRuleText, keywordRuleText, money, type LearnedRule, type ProposedLine } from '@ludy/l10n-vn';
 import { assertUsableAccounts } from './accounts.ts';
 import { booksOn, regimeOf } from './books.ts';
 import { isInternationalRegime } from './domain/account-map.ts';
-import { databaseToday } from './period-lock.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -89,11 +88,10 @@ export async function rulesForSuggestion(
   partyId: string | null,
   legalEntityId: string,
   direction: DocumentDirection = 'purchase',
+  books?: { regime: string; version: string },
 ): Promise<LearnedRule[]> {
   const sale = direction === 'sale';
-  const today = await databaseToday(ctx.trx);
-  const books = await booksOn(ctx, legalEntityId, today);
-  const regime = regimeOf(books);
+  const regime = books?.regime;
   const normalizedPartyId = normalizeOptionalPartyId(partyId);
   const load = async (vendor: boolean) => {
     if (vendor && normalizedPartyId === null) return [];
@@ -105,7 +103,7 @@ export async function rulesForSuggestion(
       .where('r.direction', '=', direction)
       .where(({ or, exists, selectFrom }) =>
         or([
-          isInternationalRegime(regime)
+          books && regime && isInternationalRegime(regime)
             ? exists(
                 selectFrom('ludy_finance.chart_account as ac')
                   .select('ac.code')
@@ -169,6 +167,7 @@ export async function learnFromApproval(
     partyId: string;
     documentId: string;
     lines: ReadonlyArray<Pick<ProposedLine, 'lineNo' | 'description' | 'amount' | 'account' | 'reason' | 'accountRule'>>;
+    regime?: string | undefined;
   },
 ): Promise<Array<{ ruleId: string; lineNo: number; account: string; created: boolean }>> {
   if (ctx.actor.type !== 'user') return [];
@@ -176,18 +175,11 @@ export async function learnFromApproval(
   if (normalizedPartyId === null) return [];
   const direction = input.direction ?? 'purchase';
   const sale = direction === 'sale';
-  const docRow = await ctx.trx
-    .selectFrom('ludy_finance.purchase_document')
-    .select(['legal_entity_id', 'invoice_date'])
-    .where('org_id', '=', ctx.orgId)
-    .where('id', '=', input.documentId)
-    .executeTakeFirst();
-  const learnRegime = docRow
-    ? regimeOf(await booksOn(ctx, docRow.legal_entity_id, docRow.invoice_date))
-    : undefined;
+  const chosen = userChosenLines(input.lines);
+  if (chosen.length === 0) return [];
   const byText = new Map<string, (typeof input.lines)[number]>();
-  for (const line of userChosenLines(input.lines)) {
-    if (isRevenueAccount(line.account, learnRegime) !== sale) continue;
+  for (const line of chosen) {
+    if (isRevenueAccount(line.account, input.regime) !== sale) continue;
     const text = descriptionRuleText(line.description);
     if (text === null) continue;
     const kept = byText.get(text);
@@ -309,7 +301,7 @@ export const createCategorizationRule = defineCommand({
     }
     const sale = input.direction === 'sale';
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
-    const today = await databaseToday(ctx.trx);
+    const today = vietnamToday();
     const ruleRegime = regimeOf(await booksOn(ctx, legalEntityId, today));
     // Purchase rules never propose revenue accounts; sales rules propose only revenue accounts (#430, #1452).
     if (!sale && isRevenueAccount(input.accountCode, ruleRegime)) {

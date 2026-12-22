@@ -341,7 +341,7 @@ export const purchaseLookup = defineQuery({
     const books = input.issueDate ? await booksOn(ctx, entityId, input.issueDate) : undefined;
     const stamped = books && (sale || !isTt133Books(books)) ? books : undefined;
     let vendorDefault = rule?.debit_account ?? null;
-    let learnedRules = await rulesForSuggestion(ctx, ruleParty?.id ?? null, entityId, sale ? 'sale' : 'purchase');
+    let learnedRules = await rulesForSuggestion(ctx, ruleParty?.id ?? null, entityId, sale ? 'sale' : 'purchase', books);
     if (books && input.issueDate && !isTt133Books(books)) {
       // The vendor default and the learned rules were made under TT133, whose chart is org-wide; only those naming an account the entity's chart has, and means the same by, are offered (#1403).
       const asked = [...new Set([...(vendorDefault ? [vendorDefault] : []), ...learnedRules.map((r) => r.account)])];
