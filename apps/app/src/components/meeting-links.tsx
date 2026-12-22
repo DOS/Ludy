@@ -849,6 +849,7 @@ function MeetingLinksInner({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [retryingLinks, setRetryingLinks] = useState(false);
+  const [lastLinksError, setLastLinksError] = useState<unknown>(null);
   const [copying, setCopying] = useState(false);
   const busyRef = useRef(false);
   const removingRef = useRef(false);
@@ -979,6 +980,7 @@ function MeetingLinksInner({
     const targetMeetingId = meetingIdRef.current;
     const reqId = ++retryLinksReqRef.current;
     retryingLinksRef.current = true;
+    setLastLinksError((prev: unknown) => links.error ?? prev);
     setRetryingLinks(true);
     let pending: Promise<unknown>;
     try {
@@ -1000,6 +1002,16 @@ function MeetingLinksInner({
       }
     });
   };
+  useEffect(() => {
+    if (links.isError) {
+      setLastLinksError(links.error);
+    } else if (links.data !== undefined && !links.isFetching) {
+      setLastLinksError(null);
+    }
+  }, [links.isError, links.error, links.data, links.isFetching]);
+  // Keep the error box and locked Retry button mounted while a retry refetch is in flight.
+  const activeLinksError = links.isError ? links.error : retryingLinks ? lastLinksError : null;
+  const showLinksError = activeLinksError !== null;
   const data: readonly MeetingLink[] = links.data ?? EMPTY_LINKS;
   const partyIds = useMemo(() => data.filter((l) => l.kind === 'party').map((l) => l.targetId), [data]);
   const linkedPartyIds = useMemo(() => new Set(partyIds), [partyIds]);
@@ -1071,9 +1083,9 @@ function MeetingLinksInner({
         )}
       </CardHeader>
       <CardContent className="space-y-4">
-        {links.isError && (
+        {showLinksError && (
           <div className="space-y-2" data-testid="meeting-links-error">
-            <ErrorText>{errorMessage(links.error)}</ErrorText>
+            <ErrorText>{errorMessage(activeLinksError)}</ErrorText>
             <Button
               type="button"
               size="sm"
@@ -1088,7 +1100,7 @@ function MeetingLinksInner({
             </Button>
           </div>
         )}
-        {!links.isLoading && !links.isError && data.length === 0 && (
+        {!links.isLoading && !showLinksError && data.length === 0 && (
           <p className="text-xs text-muted-foreground">{t('links.none')}</p>
         )}
         <ul className="divide-y text-xs">

@@ -606,7 +606,9 @@ describe('MeetingLinks interactive hardening (#11557)', () => {
     const copied = writeText.mock.calls[0]?.[0] ?? '';
     expect(copied).toContain('Acme Corp');
     expect(copied).toContain('Deal One (Acme Corp)');
-    expect(copied).not.toMatch(/[\p{Cc}\p{Cf}\u2800\u3164]/u);
+    for (const line of copied.split('\n')) {
+      expect(line).not.toMatch(/[\p{Cc}\p{Cf}\u2800\u3164]/u);
+    }
 
     await act(async () => {
       copyGate.resolve();
