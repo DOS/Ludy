@@ -568,7 +568,7 @@ export function ProcedureResult({
           type="button"
           size="sm"
           variant="outline"
-          className="max-md:min-h-11"
+          className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50 max-md:min-h-11"
           // Stays focusable while it is off, so a keyboard user does not lose their place for the moment a copy takes.
           focusableWhenDisabled
           disabled={copying || visibleSteps.length === 0}
