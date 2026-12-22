@@ -176,6 +176,9 @@ describe('count labels: open gaps (#11333)', () => {
   it.todo('drops "2 người đã ký" when a user-typed title writes the label grammar itself ("... signed: 2 of 2 ...") #11333');
   it.todo('drops a count with a wording that is not on the list when the free text of the same fact writes the same number ("cả 2 bên đều chốt" for "signed: 1 of 3" with a title that says "2 bên") #11333');
   it.todo('reads a lone "một" before a wording as a count ("một hóa đơn quá hạn" for 2 overdue), it is also the article #11333');
+  // False drops of an honest sentence (never a keep beyond the untyped reading): the typed piece is cut at its first occurrence in the text, which can be inside a word code wrote. #11502
+  it.todo('keeps "Mới có 1 người đã ký." for an eSign contract whose customer is named "Sign" (the cut lands inside "eSign") #11502');
+  it.todo('keeps "Còn 2 nghĩa vụ chờ xử lý, 1 quá hạn." for a confirmed obligation titled "overdue" (the cut lands inside "(1 overdue)") #11502');
 });
 
 describe('the pieces a person typed (#11333)', () => {
