@@ -22,7 +22,7 @@ import type { Db } from '@ludy/db';
 import { MCP_SCOPE_IDS, MCP_WRITE_SCOPE_IDS } from '@ludy/kernel-contract';
 import { createAccountEmailAccess } from './auth-access.ts';
 import type { Config } from './config.ts';
-import { oauthAdapterFor } from './oauth-adapter.ts';
+import { oauthAdapterFor, keyHash } from './oauth-adapter.ts';
 
 export const MCP_SCOPE = MCP_SCOPE_IDS[0];
 // The private read scope of a member-bound grant (#7647): own tasks, own published meetings/action items, and own note metadata (never note body or transcripts). Never part of a company grant and off by default unless ticked.
@@ -33,6 +33,26 @@ export const MCP_DRAFT_SCOPE = MCP_SCOPE_IDS[2];
 export const MCP_COMPANY_SCOPES = [MCP_SCOPE, ...MCP_WRITE_SCOPE_IDS] as const;
 // Every scope this server offers a client: the read scope, the member private read scope, and the write scopes (each optional scope is a choice the person makes on the consent page, off by default; ADR-0051 decision 11, #7647).
 export const MCP_OFFERED_SCOPES = [MCP_SCOPE, MCP_MEMBER_READ_SCOPE, ...MCP_WRITE_SCOPE_IDS] as const;
+// Accounting Partner Connect scopes (#11699, ADR-0070): strictly isolated from MCP scopes and bound to ${PUBLIC_URL}/partner/v1.
+export const PARTNER_READ_SCOPE = 'finance:partner:read';
+export const PARTNER_DOSSIER_SCOPE = 'finance:partner:dossier';
+export const PARTNER_DOC_REQUEST_SCOPE = 'finance:partner:doc-request';
+export const PARTNER_PROPOSE_SCOPE = 'finance:partner:propose';
+export const PARTNER_OPTIONAL_SCOPES = [PARTNER_DOSSIER_SCOPE, PARTNER_DOC_REQUEST_SCOPE, PARTNER_PROPOSE_SCOPE] as const;
+export const PARTNER_OFFERED_SCOPES = [PARTNER_READ_SCOPE, ...PARTNER_OPTIONAL_SCOPES] as const;
+const MCP_SCOPE_SET: ReadonlySet<string> = new Set(MCP_OFFERED_SCOPES);
+const PARTNER_SCOPE_SET: ReadonlySet<string> = new Set(PARTNER_OFFERED_SCOPES);
+
+function classifyScopes(raw: unknown): { hasMcp: boolean; hasPartner: boolean } {
+  const tokens = typeof raw === 'string' ? raw.split(/\s+/).filter((s) => s.length > 0) : [];
+  let hasMcp = false;
+  let hasPartner = false;
+  for (const token of tokens) {
+    if (MCP_SCOPE_SET.has(token)) hasMcp = true;
+    if (PARTNER_SCOPE_SET.has(token)) hasPartner = true;
+  }
+  return { hasMcp, hasPartner };
+}
 export const ACCESS_TOKEN_SECONDS = 600;
 const CODE_SECONDS = 60;
 const REFRESH_SECONDS = 30 * 24 * 3600;
@@ -58,18 +78,24 @@ export interface AccessTokenClaims {
 
 export interface OauthServer {
   readonly provider: Provider;
-  // The issuer and the one resource, as the metadata names them.
+  // The issuer and the two isolated resources (MCP and Accounting Partner Connect), as the metadata names them.
   readonly issuer: string;
   readonly resource: string;
-  // Verifies an access token (signature, issuer, audience, expiry and the claims), or null for every refusal alike. It does not look at the
-  // grant: the endpoint does, in the database, right after.
+  readonly partnerResource: string;
+  // Verifies an MCP access token (signature, issuer, /mcp audience, expiry and claims), or null for every refusal alike.
   verifyAccessToken(token: string): Promise<AccessTokenClaims | null>;
+  // Verifies an Accounting Partner Connect access token (signature, issuer, /partner/v1 audience, expiry and claims), or null.
+  verifyPartnerAccessToken(token: string): Promise<AccessTokenClaims | null>;
 }
 
 const trimSlash = (url: string): string => url.replace(/\/+$/, '');
 
 export function mcpResourceOf(config: Pick<Config, 'PUBLIC_URL'>): string {
   return `${trimSlash(config.PUBLIC_URL)}/mcp`;
+}
+
+export function partnerResourceOf(config: Pick<Config, 'PUBLIC_URL'>): string {
+  return `${trimSlash(config.PUBLIC_URL)}/partner/v1`;
 }
 
 // The public half of the signing keys: what the provider publishes and what the endpoint verifies with.
@@ -90,6 +116,7 @@ async function publicKeySet(privateSet: JSONWebKeySet): Promise<JSONWebKeySet> {
 export async function createOauthServer(config: Config, run: RunDb): Promise<OauthServer> {
   const issuer = trimSlash(config.PUBLIC_URL);
   const resource = mcpResourceOf(config);
+  const partnerResource = partnerResourceOf(config);
   const privateSet = JSON.parse(config.OAUTH_JWKS ?? '{"keys":[]}') as JSONWebKeySet;
   const publicSet = await publicKeySet(privateSet);
   const verifyKeys = createLocalJWKSet(publicSet);
@@ -107,7 +134,7 @@ export async function createOauthServer(config: Config, run: RunDb): Promise<Oau
     // `ludy.read` and the write scopes (`ludy.social.draft`, `ludy.engage.write`, `ludy.ads.draft`) are the resource server's scopes (getResourceServerInfo) and are listed here too, because the provider accepts a scope in a client's
     // registration or request only from this list, and the official MCP client registers with the scope the resource metadata advertises. The consent grants it
     // as a resource scope and also as a scope of the provider (see mcp-endpoint.ts), so an authorization that names it does not loop back to the consent page.
-    scopes: ['openid', ...MCP_OFFERED_SCOPES],
+    scopes: ['openid', ...MCP_OFFERED_SCOPES, ...PARTNER_OFFERED_SCOPES],
     claims: {},
     // Public clients only: a client holds no secret, so nothing to steal from its registration.
     clientAuthMethods: ['none'],
@@ -162,10 +189,26 @@ export async function createOauthServer(config: Config, run: RunDb): Promise<Oau
       clientIdMetadataDocument: { enabled: true, ack: 'draft-02' },
       resourceIndicators: {
         enabled: true,
-        defaultResource: async () => resource,
+        defaultResource: async (ctx) => {
+          const rawScope = typeof ctx.oidc?.params?.scope === 'string' ? ctx.oidc.params.scope : '';
+          const { hasMcp, hasPartner } = classifyScopes(rawScope);
+          if (hasMcp && hasPartner) throw new errors.InvalidScope('MCP and accounting partner scopes cannot be mixed', rawScope);
+          return hasPartner ? partnerResource : resource;
+        },
         useGrantedResource: async () => true,
-        getResourceServerInfo: async (_ctx, indicator) => {
-          if (indicator !== resource) throw new errors.InvalidTarget();
+        getResourceServerInfo: async (ctx, indicator) => {
+          if (indicator !== resource && indicator !== partnerResource) throw new errors.InvalidTarget();
+          const rawScope = typeof ctx.oidc?.params?.scope === 'string' ? ctx.oidc.params.scope : '';
+          const { hasMcp, hasPartner } = classifyScopes(rawScope);
+          if (hasMcp && hasPartner) throw new errors.InvalidScope('MCP and accounting partner scopes cannot be mixed', rawScope);
+          if (indicator === resource && hasPartner) throw new errors.InvalidScope('accounting partner scopes require the partner resource', rawScope);
+          if (indicator === partnerResource && hasMcp) throw new errors.InvalidScope('MCP scopes cannot be requested for the accounting partner resource', rawScope);
+          if (indicator === partnerResource) {
+            if ((ctx.oidc?.route === 'authorization' || rawScope !== '') && !rawScope.split(/\s+/).includes(PARTNER_READ_SCOPE)) {
+              throw new errors.InvalidScope('accounting partner requests must include finance:partner:read', rawScope);
+            }
+            return { scope: PARTNER_OFFERED_SCOPES.join(' '), audience: partnerResource, accessTokenTTL: ACCESS_TOKEN_SECONDS, accessTokenFormat: 'jwt', jwt: { sign: { alg: 'ES256' } } };
+          }
           return { scope: MCP_OFFERED_SCOPES.join(' '), audience: resource, accessTokenTTL: ACCESS_TOKEN_SECONDS, accessTokenFormat: 'jwt', jwt: { sign: { alg: 'ES256' } } };
         },
       },
@@ -202,9 +245,18 @@ export async function createOauthServer(config: Config, run: RunDb): Promise<Oau
         const { rows } = await run((db) =>
           sql<{ email: string | null }>`SELECT ludy_kernel.mcp_grant_account_email(g.grant_id) AS email FROM ludy_kernel.mcp_grant_for_oauth(${grantId}::text) g`.execute(db),
         );
-        if (rows[0]) {
+        const partnerEmailRows =
+          rows.length > 0
+            ? []
+            : (
+                await run((db) =>
+                  sql<{ email: string | null }>`SELECT ludy_kernel.partner_grant_account_email(g.grant_id) AS email FROM ludy_kernel.partner_grant_for_oauth(${grantId}::text) g`.execute(db),
+                )
+              ).rows;
+        const emailRow = rows[0] ?? partnerEmailRows[0];
+        if (emailRow) {
           try {
-            accountAccess(rows[0].email);
+            accountAccess(emailRow.email);
           } catch {
             return undefined;
           }
@@ -217,6 +269,66 @@ export async function createOauthServer(config: Config, run: RunDb): Promise<Oau
     extraTokenClaims: async (_ctx, token) => {
       const grantId = (token as { grantId?: string }).grantId;
       if (!grantId) throw new errors.InvalidGrant('no grant');
+      const aud = (token as { aud?: string | string[] }).aud;
+      const isPartner = aud === partnerResource || (Array.isArray(aud) && aud.includes(partnerResource));
+      const isMcp = aud === resource || (Array.isArray(aud) && aud.includes(resource));
+      if (isPartner && isMcp) throw new errors.InvalidGrant('mixed audience is not allowed');
+      if (isPartner) {
+        const { rows } = await run((db) =>
+          sql<{ grant_id: string; org_id: string; user_id: string; client_id: string; expires_at: Date | null }>`
+            SELECT grant_id, org_id, user_id, client_id, expires_at FROM ludy_kernel.partner_grant_for_oauth(${grantId}::text)
+          `.execute(db),
+        );
+        const row = rows[0];
+        if (!row) throw new errors.InvalidGrant('the partner grant is no longer valid');
+        if (row.expires_at !== null && new Date(row.expires_at).getTime() <= Date.now()) {
+          throw new errors.InvalidGrant('the partner grant has expired');
+        }
+        if (accountAccess) {
+          const { rows: owner } = await run((db) =>
+            sql<{ email: string | null }>`SELECT ludy_kernel.partner_grant_account_email(${row.grant_id}::uuid) AS email`.execute(db),
+          );
+          try {
+            accountAccess(owner[0]?.email);
+          } catch {
+            throw new errors.InvalidGrant('the account is not allowed to use this deployment');
+          }
+        }
+        if (row.expires_at === null) {
+          // Continuous partner grants remain active until explicitly revoked: verify grant ownership and advance exp before save(),
+          // then re-check live standing so a concurrent revoke cannot leave a resurrected provider grant.
+          const liveGrant = await provider.Grant.find(grantId);
+          if (liveGrant && liveGrant.accountId === row.user_id && liveGrant.clientId === row.client_id) {
+            liveGrant.exp = Math.floor(Date.now() / 1000) + GRANT_SECONDS;
+            await liveGrant.save();
+            const { rows: stillLive } = await run((db) =>
+              sql<{ grant_id: string }>`SELECT grant_id FROM ludy_kernel.partner_grant_for_oauth(${grantId}::text)`.execute(db),
+            );
+            if (!stillLive[0]) {
+              await liveGrant.destroy().catch(() => undefined);
+              throw new errors.InvalidGrant('the partner grant is no longer valid');
+            }
+            // Also renew any dynamically registered Client record so continuous grants do not lapse at 400 days.
+            const clientHash = keyHash(row.client_id);
+            const { rows: clientRows } = await run((db) =>
+              sql<{ payload: unknown }>`SELECT payload FROM ludy_kernel.oauth_record_find('Client'::text, ${clientHash}::bytea)`.execute(db),
+            );
+            if (clientRows[0]) {
+              await run((db) =>
+                sql`SELECT ludy_kernel.oauth_record_upsert(
+                  'Client'::text,
+                  ${clientHash}::bytea,
+                  ${JSON.stringify(clientRows[0]!.payload)}::jsonb,
+                  NULL::text,
+                  NULL::text,
+                  pg_catalog.clock_timestamp() + interval '399 days'
+                )`.execute(db),
+              );
+            }
+          }
+        }
+        return { [GRANT_CLAIM]: row.grant_id, [ORG_CLAIM]: row.org_id };
+      }
       const { rows } = await run((db) =>
         sql<{ grant_id: string; org_id: string }>`SELECT grant_id, org_id FROM ludy_kernel.mcp_grant_for_oauth(${grantId}::text)`.execute(db),
       );
@@ -250,14 +362,30 @@ export async function createOauthServer(config: Config, run: RunDb): Promise<Oau
       const grantId = payload[GRANT_CLAIM];
       const orgId = payload[ORG_CLAIM];
       const clientId = payload.client_id;
-      const scope = typeof payload.scope === 'string' ? payload.scope.split(' ') : [];
+      const scope = typeof payload.scope === 'string' ? payload.scope.split(/\s+/).filter((s) => s.length > 0) : [];
       if (typeof grantId !== 'string' || typeof orgId !== 'string' || typeof clientId !== 'string' || typeof payload.sub !== 'string') return null;
-      if (!scope.includes(MCP_SCOPE)) return null;
+      if (!scope.includes(MCP_SCOPE) || scope.some((s) => PARTNER_SCOPE_SET.has(s))) return null;
       return { grantId, orgId, clientId, userId: payload.sub, scopes: scope.filter((s) => (MCP_SCOPE_IDS as readonly string[]).includes(s)) };
     } catch {
       return null;
     }
   }
 
-  return { provider, issuer, resource, verifyAccessToken };
+  async function verifyPartnerAccessToken(token: string): Promise<AccessTokenClaims | null> {
+    try {
+      const { payload, protectedHeader } = await jwtVerify(token, verifyKeys, { issuer, audience: partnerResource, algorithms: ['ES256'], typ: 'at+jwt' });
+      void protectedHeader;
+      const grantId = payload[GRANT_CLAIM];
+      const orgId = payload[ORG_CLAIM];
+      const clientId = payload.client_id;
+      const scope = typeof payload.scope === 'string' ? payload.scope.split(/\s+/).filter((s) => s.length > 0) : [];
+      if (typeof grantId !== 'string' || typeof orgId !== 'string' || typeof clientId !== 'string' || typeof payload.sub !== 'string') return null;
+      if (!scope.includes(PARTNER_READ_SCOPE) || scope.some((s) => MCP_SCOPE_SET.has(s))) return null;
+      return { grantId, orgId, clientId, userId: payload.sub, scopes: scope.filter((s) => PARTNER_SCOPE_SET.has(s)) };
+    } catch {
+      return null;
+    }
+  }
+
+  return { provider, issuer, resource, partnerResource, verifyAccessToken, verifyPartnerAccessToken };
 }

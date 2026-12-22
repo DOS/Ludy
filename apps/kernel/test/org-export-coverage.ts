@@ -20,6 +20,8 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_kernel.subject_key': "the org's wrapped subject keys (ADR-0017): key material, useless outside the deployment",
   'ludy_kernel.agent_grant': 'the access grants of AI clients: credential-bearing, readable only through definer functions, ended when the org closes',
   'ludy_kernel.agent_grant_wake': 'the wake-up webhooks of those grants, with their sealed secrets: credential-bearing, definer-only',
+  'ludy_kernel.partner_grant': 'OAuth 2.1 accounting partner access grants: credential-linked integration state ended when the org closes (#11699)',
+  'ludy_finance.partner_access_audit': 'append-only partner API access audit log: kept with the books for compliance and viewed via dedicated audit export, not mixed into general org snapshots (#11699)',
   'ludy_kernel.api_key': 'scoped unified org REST API key hashes (key_sha256): definer-only credentials (#10368)',
   // Private to one member by row security (no owner or admin path): the snapshot reads as the system context, which would give the owner what the app never shows them.
   'ludy_kernel.notification': "private to its member: a member's own notifications are readable by that member alone",
