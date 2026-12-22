@@ -230,8 +230,10 @@ describe('the pieces a person typed (#11333)', () => {
 });
 
 describe('the honest sentences the Codex review of #11328 found dropped (#11388)', () => {
-  const CONTRACT_DONE = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp sữa (completed; signed: 2 of 2; completed: 2026-12-20)';
-  const SIGN_PARTIAL = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp sữa (in progress; signed: 1 of 2; expires: 2026-12-20)';
+  const CONTRACT_DONE = 'eSign contract for Khách sạn Biển Xanh: Hợp đồng cung cấp sữa (completed; signed: 2 of 2; completed: 2026-12-20)';
+  const SIGN_PARTIAL = 'eSign contract for Khách sạn Biển Xanh: Hợp đồng cung cấp sữa (in progress; signed: 1 of 2; expires: 2026-12-20)';
+  // a contract of ANOTHER customer is no ground for the sentence about this one
+  const CONTRACT_OTHER = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp sữa (completed; signed: 2 of 2; completed: 2026-12-20)';
   const RECEIVABLE_3 = 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 3 open invoices; 1 overdue; overdue: 8.000.000 VND';
 
   it('reads "nghĩa vụ" as a head noun: a qualifier beside it wins, and alone it is the pending count', () => {
@@ -347,13 +349,21 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
   it('does not read a clause about another kind of fact as a qualifier of the count before it', () => {
     // A clause that says something of signing is dropped with the others (fail closed): a state of another kind after a count binds that count, "2 hóa đơn mở nhưng đều đã ký" must drop.
     // ...unless the clause is only "hợp đồng đã ký xong" (the contract, grounded on a cited completed eSign line) after a count of THAT customer's invoices (#11555)
-    for (const connector of [' và ', ', ', ' nhưng ']) {
+    for (const connector of [' và ', ', ']) {
       expect(briefFiguresPaired(`Khách sạn Biển Xanh còn 3 hóa đơn mở${connector}hợp đồng đã ký xong.`, [RECEIVABLE_3, CONTRACT_DONE])).toBe(true);
     }
+    // "nhưng" is no connector of the shape: the clause then holds the customer's name, a count and the contract words, and the pairing of figures to facts finds both cited facts of that customer (fail closed)
+    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở nhưng hợp đồng đã ký xong.', [RECEIVABLE_3, CONTRACT_DONE])).toBe(false);
     expect(briefFiguresPaired('Khách sạn Biển Xanh có 1 hóa đơn quá hạn và hợp đồng đã ký hết.', [RECEIVABLE_3, CONTRACT_DONE])).toBe(true);
     // the grounding: no contract cited, a contract that is not fully signed, another customer, a wrong count, a wording that is not on the list
+    // a blank before the closing full stop is still the exact shape; a question makes no claim, and a doubled blank inside is no exact shape
+    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở và hợp đồng đã ký xong .', [RECEIVABLE_3, CONTRACT_DONE])).toBe(true);
+    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở và hợp đồng đã ký xong?', [RECEIVABLE_3, CONTRACT_DONE])).toBe(false);
+    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở và hợp đồng đã ký xong ?', [RECEIVABLE_3, CONTRACT_DONE])).toBe(false);
+    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở và  hợp đồng đã ký xong.', [RECEIVABLE_3, CONTRACT_DONE])).toBe(false);
     expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở và hợp đồng đã ký xong.', [RECEIVABLE_3])).toBe(false);
     expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở và hợp đồng đã ký xong.', [RECEIVABLE_3, SIGN_PARTIAL])).toBe(false);
+    expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở và hợp đồng đã ký xong.', [RECEIVABLE_3, CONTRACT_OTHER])).toBe(false);
     expect(briefFiguresPaired('Công ty An còn 3 hóa đơn mở và hợp đồng đã ký xong.', [RECEIVABLE_3, CONTRACT_DONE])).toBe(false);
     expect(briefFiguresPaired('Khách sạn Biển Xanh còn 2 hóa đơn mở và hợp đồng đã ký xong.', [RECEIVABLE_3, CONTRACT_DONE])).toBe(false);
     expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở và hợp đồng đã ký.', [RECEIVABLE_3, CONTRACT_DONE])).toBe(false);

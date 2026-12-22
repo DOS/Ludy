@@ -153,17 +153,17 @@ const HONEST_SHAPES: readonly RegExp[] = [
 export function honestShape(sentenceText: string, citedTexts: readonly string[]): boolean {
   // The labelled facts are counted by the reader's own predicate (the one that gives a text its labels), not by a pattern of the kind: a text the reader labels always counts.
   if (citedTexts.filter((cited) => base.labelledFactOf(withoutDays(cited)) !== null).length !== 1) return false;
-  const text = sentenceText.normalize('NFC').trim().toLowerCase().replace(/[.!?]+$/u, '').replace(/\s+/gu, ' ');
+  const text = sentenceText.normalize('NFC').trim().toLowerCase().replace(/\s*[.!]$/u, '');
   return HONEST_SHAPES.some((shape) => shape.test(text));
 }
 
-// The sentence shape of #11555: "<name> còn|có N hóa đơn mở|quá hạn, và|nhưng hợp đồng đã ký xong." for EXACTLY two cited labelled facts, a customer receivable of that very name that holds N in that state and a completed eSign contract (signed M of M),
+// The sentence shape of #11555: "<name> còn|có N hóa đơn mở|quá hạn, hợp đồng đã ký xong." or "... quá hạn và hợp đồng đã ký xong." for EXACTLY two cited labelled facts, a customer receivable of that very name that holds N in that state and a completed eSign contract (signed M of M),
 // the two the sentence talks about. The clause about the contract has to be grounded on a cited contract line: with no such line the sentence does not pass (#11546), and a contract that is not fully signed does not make it true.
-const CONTRACT_CLAUSE = /^(?<name>[^\d:]{1,80}?) (?:còn|có) (?<n>\d{1,4}) hóa đơn (?<state>mở|quá hạn)(?:, | và | nhưng )hợp đồng (?:đã ký xong|đã ký hết|ký xong)$/u;
+const CONTRACT_CLAUSE = /^(?<name>[^\d:]{1,80}?) (?:còn|có) (?<n>\d{1,4}) hóa đơn (?<state>mở|quá hạn)(?:, | và )hợp đồng (?:đã ký xong|đã ký hết|ký xong)$/u;
 export function honestContractClause(sentenceText: string, citedTexts: readonly string[]): boolean {
   const labelled = citedTexts.filter((cited) => base.labelledFactOf(withoutDays(cited)) !== null);
   if (labelled.length !== 2) return false;
-  const text = sentenceText.normalize('NFC').trim().toLowerCase().replace(/[.!?]+$/u, '').replace(/\s+/gu, ' ');
+  const text = sentenceText.normalize('NFC').trim().toLowerCase().replace(/\s*[.!]$/u, '');
   const match = CONTRACT_CLAUSE.exec(text);
   if (match === null) return false;
   const { name, n, state } = match.groups as { name: string; n: string; state: string };
@@ -175,7 +175,11 @@ export function honestContractClause(sentenceText: string, citedTexts: readonly 
   if (who === null || who[1]!.toLowerCase().replace(/\s+/gu, ' ') !== name) return false;
   const held = state === 'mở' ? /(?:^|; )(\d+) open invoices(?:;|$)/u.exec(receivable) : /(?:^|; )(\d+) overdue(?:;|$)/u.exec(receivable);
   if (held === null || String(Number(held[1])) !== String(Number(n))) return false;
-  const done = /\(completed; signed: (\d+) of (\d+);/u.exec(withoutDays(contracts[0]!));
+  const contract = withoutDays(contracts[0]!).normalize('NFC');
+  // The eSign line is of the very customer of the receivable (defence in depth: a brief that cites two customers must not borrow the other one's signed contract).
+  const signer = /^eSign contract for ([^:]+): /u.exec(contract);
+  if (signer === null || signer[1]!.toLowerCase().replace(/\s+/gu, ' ') !== name) return false;
+  const done = /\(completed; signed: (\d+) of (\d+);/u.exec(contract);
   return done !== null && done[1] === done[2] && Number(done[1]) >= 1;
 }
 
