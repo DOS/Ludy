@@ -8,6 +8,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import {
   sanitizePublicPaymentCollection,
   type PublicPaymentCollectionView,
+  type PublicQuoteVietQr,
   type QuoteDocument,
   type SignPublicDepositSummary,
   type SignPublicInstallmentItem,
@@ -225,6 +226,59 @@ describe('Tingee cross-app public quote and eSign deposit UI (#9534, #6822)', ()
     const fallbackHtml = renderQuote('vi', baseQuoteDoc({ paymentCollection: null }));
     expect(fallbackHtml).not.toContain('data-testid="quote-payment-collection"');
     expect(fallbackHtml).toContain('VCB 0071001234567');
+  });
+
+  it('renders local VND VietQR with unique transfer code on public QuoteDocumentPage, hides it on non-VND quotes, and switches to paid badge once confirmed (#6822)', () => {
+    const vietQr: PublicQuoteVietQr = {
+      status: 'pending',
+      transferCode: 'LDYQABCD2345',
+      amount: '1100000',
+      currency: 'VND',
+      bankCode: 'VCB',
+      accountNumber: '0071001234567',
+      qrData: '00020101021238570010A00000072701270006970436011300710012345670208QRIBFTTA5303704540711000005802VN62160812LDYQABCD23456304ABCD',
+      paidAt: null,
+    };
+
+    const htmlVi = renderQuote('vi', baseQuoteDoc({ currency: 'VND', vietQr }));
+    expect(htmlVi).toContain('data-testid="quote-vietqr"');
+    expect(htmlVi).toContain('Thanh toán chuyển khoản VietQR');
+    expect(htmlVi).toContain('data-testid="quote-vietqr-svg"');
+    expect(htmlVi).toContain('LDYQABCD2345');
+    expect(htmlVi).toContain('0071001234567');
+    expect(htmlVi).not.toContain('Hỏi Dy');
+    expect(htmlVi).not.toContain('Hỏi Ly');
+
+    const htmlEn = renderQuote('en', baseQuoteDoc({ currency: 'VND', vietQr }));
+    expect(htmlEn).toContain('VietQR bank transfer');
+    expect(htmlEn).toContain('LDYQABCD2345');
+
+    // Non-VND (USD) quotes MUST NEVER render VND VietQR even if a vietQr object were present.
+    const usdHtml = renderQuote('en', baseQuoteDoc({ currency: 'USD', vietQr }));
+    expect(usdHtml).not.toContain('data-testid="quote-vietqr"');
+    expect(usdHtml).not.toContain('data-testid="quote-vietqr-svg"');
+
+    // Paid VND quote shows paid badge + date and hides pending QR SVG.
+    const paidHtml = renderQuote(
+      'vi',
+      baseQuoteDoc({
+        currency: 'VND',
+        paymentStatus: 'paid',
+        paymentPaidAt: '2026-12-18T08:00:00.000Z',
+        vietQr: {
+          ...vietQr,
+          status: 'paid',
+          bankCode: null,
+          accountNumber: null,
+          qrData: null,
+          paidAt: '2026-12-18T08:00:00.000Z',
+        },
+      }),
+    );
+    expect(paidHtml).toContain('data-testid="quote-vietqr"');
+    expect(paidHtml).toContain('Đã thanh toán');
+    expect(paidHtml).toContain('data-testid="quote-vietqr-paid-at"');
+    expect(paidHtml).not.toContain('data-testid="quote-vietqr-svg"');
   });
 
   it('renders Tingee payment link, VA, and automatic paid state on SignCeremonyDepositCard and PublicInstallmentScheduleCard', () => {

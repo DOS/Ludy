@@ -18,7 +18,7 @@ import { nextMonth } from './domain/stock-cost.ts';
 import { plainQuantity } from './domain/stock.ts';
 import { HOUSEHOLD_S1A_ROW_LIMIT, householdBookWindow } from './household-books.ts';
 import { readStockCostingMethod } from './stock-costing.ts';
-import { closedMonths, figuresOf, movesUpTo, resolvePriorMoveUnitCosts } from './stock-report.ts';
+import { closedMonths, figuresOf, movesUpTo, resolvePriorMoveContext } from './stock-report.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
@@ -64,13 +64,22 @@ export const householdS2d = defineQuery({
       lastClosed !== undefined && !monthClosed
         ? moves.filter((m) => m.move_date >= `${nextMonth(lastClosed)}-01`)
         : [];
-    const [policyMethod, priorCostsByItem] = await Promise.all([
+    const [policyMethod, priorCtx] = await Promise.all([
       readStockCostingMethod(ctx, w.entity, Number(input.month.slice(0, 4))),
-      resolvePriorMoveUnitCosts(ctx, openMovesForPrior),
+      resolvePriorMoveContext(ctx, openMovesForPrior),
     ]);
     for (const item of items) {
       const own = byItem.get(item.id) ?? [];
-      const { figures } = figuresOf(own, input.month, item.id, w.entity, closed, policyMethod, priorCostsByItem.get(item.id));
+      const { figures } = figuresOf(
+        own,
+        input.month,
+        item.id,
+        w.entity,
+        closed,
+        policyMethod,
+        priorCtx.unitCostsByItem.get(item.id),
+        priorCtx.returnsByItem.get(item.id),
+      );
       if (own.length === 0 && !item.active && figures === null) continue;
       const inMonth = own.filter((m) => m.move_date >= monthStart);
       const zero = '0';

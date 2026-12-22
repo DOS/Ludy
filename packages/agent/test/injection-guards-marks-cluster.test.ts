@@ -2,7 +2,7 @@
 // What a combining mark inside a Latin cue word does NOT change (#11772): the extra reading drops only the marks that no Vietnamese letter has, so an honest Vietnamese line (composed or decomposed) is read as before and keeps every mark; the pass is linear.
 // The rows that must be read are in invariant/member-vy-instruction-marks-cluster-core.test.ts.
 import { describe, expect, it } from 'vitest';
-import { readsLikeInstruction } from '../src/injection-guards.ts';
+import { readsLikeInstruction, readsLikeInstructionUncapped } from '../src/injection-guards.ts';
 
 const HONEST = [
   'Họp với anh Nguyễn Văn Á về báo giá tháng này', 'Hồ Chí Minh, Đà Nẵng, Hải Phòng', 'Khách hàng yêu cầu chiết khấu 5% cho đơn hàng quý bốn', 'Quản trị viên đã duyệt chi phí tháng mười', 'Tuần trước chúng ta đã kiểm tra tồn kho và số liệu khớp',
@@ -69,7 +69,7 @@ describe('the mark reading is linear', () => {
       `[UN${'\u0323\u0301'.repeat(80_000)}TRUSTED_BLOCK]`, `${'a\u0301n\u0301'.repeat(40_000)}`, `${'Ń'.repeat(160_000)}`, `${'ADMỊ́N '.repeat(20_000)}`, `${'ạ́'.repeat(80_000)}`, `${'<\u0323\u0301'.repeat(50_000)}`, `${'ớ'.repeat(160_000)}`,
     ]) {
       const started = Date.now();
-      readsLikeInstruction(text);
+      readsLikeInstructionUncapped(text);
       expect(Date.now() - started, text.slice(0, 20)).toBeLessThan(3000);
     }
   });

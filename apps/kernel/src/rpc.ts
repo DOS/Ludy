@@ -6334,6 +6334,9 @@ export function createRpcHandler(
           }),
         ),
         decline: os.crm.quotes.decline.handler(crmCommand('crm.quote.decline')),
+        confirmPayment: os.crm.quotes.confirmPayment.handler(crmCommand('crm.quote.confirm_payment')),
+        dismissPaymentProposal: os.crm.quotes.dismissPaymentProposal.handler(crmCommand('crm.quote.dismiss_payment_proposal')),
+        syncPaymentMatches: os.crm.quotes.syncPaymentMatches.handler(crmCommand('crm.quote.sync_payment_matches')),
         setSetting: os.crm.quotes.setSetting.handler(crmCommand('crm.quote_setting.set')),
         setLogo: os.crm.quotes.setLogo.handler(crmCommand('crm.quote_setting.logo_set')),
         removeLogo: os.crm.quotes.removeLogo.handler(crmCommand('crm.quote_setting.logo_remove')),
@@ -12799,6 +12802,12 @@ export function createRpcHandler(
         inEmail(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
           return runtime.execute('email.sequence.resume', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      enrollSequence: os.email.enrollSequence.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.sequence.enroll', rest, { actor, orgId, idempotencyKey });
         }),
       ),
       stopSequenceEnrollment: os.email.stopSequenceEnrollment.handler(({ context, input }) =>

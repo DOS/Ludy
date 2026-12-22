@@ -638,7 +638,7 @@ export const projectHandoverEmailEnrollOptions = defineQuery({
     }
 
     const [seqLookup, topicLookup] = await Promise.all([
-      ctx.query<EmailSequenceList>('email.sequence.list', { status: 'active' }),
+      ctx.query<EmailSequenceList>('email.sequence.list', { status: 'active', triggerKind: 'topic_subscribed' }),
       ctx.query<EmailTopicList>('email.topic.list', {}),
     ]);
     if (seqLookup.status !== 'ok' || topicLookup.status !== 'ok') {
@@ -650,13 +650,14 @@ export const projectHandoverEmailEnrollOptions = defineQuery({
       };
     }
 
-    // Only R2-approved active sequences on non-archived topics whose approved content matches current content are enrollable.
+    // Only R2-approved active topic_subscribed sequences on non-archived topics whose approved content matches current content are enrollable via topic opt-in.
     const liveTopicIds = new Set(
       topicLookup.value.topics.filter((t) => t.archivedAt === null).map((t) => t.id),
     );
     const approvedSequences = seqLookup.value.sequences.filter(
       (s) =>
         s.status === 'active' &&
+        s.triggerKind === 'topic_subscribed' &&
         s.approvedContentHash !== null &&
         s.approvedContentHash === s.currentContentHash &&
         liveTopicIds.has(s.topicId),

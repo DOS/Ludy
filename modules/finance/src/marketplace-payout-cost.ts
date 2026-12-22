@@ -8,7 +8,7 @@ import type { QueryContext } from '@ludy/kernel-runtime';
 import { suggestOrderLostCost } from './domain/marketplace-payout-cost.ts';
 import { nextMonth } from './domain/stock-cost.ts';
 import { readStockCostingMethod } from './stock-costing.ts';
-import { closedMonths, figuresOf, movesUpTo, resolvePriorMoveUnitCosts, type StockCostMoveRow } from './stock-report.ts';
+import { closedMonths, figuresOf, movesUpTo, resolvePriorMoveContext, type PriorMoveContext, type StockCostMoveRow } from './stock-report.ts';
 
 interface ShipMoveRow {
   settlement_line_id: string;
@@ -78,7 +78,7 @@ export async function suggestCompensationCosts(
     ]);
     const last = closed.lastByEntity.get(bucket.legalEntityId);
     const byItem = new Map<string, StockCostMoveRow[]>();
-    let priorCostsByItem = new Map<string, Map<string, string>>();
+    let priorCtx: PriorMoveContext = { unitCostsByItem: new Map(), returnsByItem: new Map() };
     if (last !== bucket.month) {
       const from = last === undefined ? undefined : `${nextMonth(last)}-01`;
       const moves = await movesUpTo(ctx, bucket.month, { legalEntityId: bucket.legalEntityId, itemIds, ...(from ? { from } : {}) });
@@ -88,11 +88,20 @@ export async function suggestCompensationCosts(
         else byItem.set(move.item_id, [move]);
       }
       if (last !== undefined) {
-        priorCostsByItem = await resolvePriorMoveUnitCosts(ctx, moves);
+        priorCtx = await resolvePriorMoveContext(ctx, moves);
       }
     }
     for (const itemId of itemIds) {
-      const { figures } = figuresOf(byItem.get(itemId) ?? [], bucket.month, itemId, bucket.legalEntityId, closed, policyMethod, priorCostsByItem.get(itemId));
+      const { figures } = figuresOf(
+        byItem.get(itemId) ?? [],
+        bucket.month,
+        itemId,
+        bucket.legalEntityId,
+        closed,
+        policyMethod,
+        priorCtx.unitCostsByItem.get(itemId),
+        priorCtx.returnsByItem.get(itemId),
+      );
       unitCostByItemMonth.set(`${itemId}:${bucket.month}`, figures?.unitCost ?? null);
     }
   }

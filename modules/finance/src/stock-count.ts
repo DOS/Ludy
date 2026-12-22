@@ -46,7 +46,7 @@ import { databaseToday, dateLabel, periodLockedThrough } from './period-lock.ts'
 import { writeStockMovesBatch, type StockMoveWrite } from './stock.ts';
 import { readStockCostingMethod } from './stock-costing.ts';
 import { validateLotForItem } from './stock-lot.ts';
-import { closedMonths, costOf, movesUpTo, resolvePriorMoveUnitCosts } from './stock-report.ts';
+import { closedMonths, costOf, movesUpTo, resolvePriorMoveContext } from './stock-report.ts';
 import { loadWarehouseForRead, resolveWarehouseId } from './stock-warehouse.ts';
 
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -195,7 +195,10 @@ async function bookFigures(
   const last = closed.lastByEntity.get(legalEntityId);
   const method = await readStockCostingMethod(ctx, legalEntityId, Number(month.slice(0, 4)));
   const moves = (await movesUpTo(ctx, month, { legalEntityId, ...(last === undefined ? {} : { from: `${nextMonth(last)}-01` }) })).filter((m) => m.move_date <= countDate);
-  const priorCostsByItem = last !== undefined ? await resolvePriorMoveUnitCosts(ctx, moves) : new Map<string, Map<string, string>>();
+  const priorCtx =
+    last !== undefined
+      ? await resolvePriorMoveContext(ctx, moves)
+      : { unitCostsByItem: new Map(), returnsByItem: new Map() };
   const byItem = new Map<string, typeof moves>();
   for (const move of moves) {
     const bucket = byItem.get(move.item_id);
@@ -223,7 +226,8 @@ async function bookFigures(
     const opening = snapshot ? { quantity: snapshot.closing_quantity, value: snapshot.closing_value } : undefined;
     const openingLayers = method === 'fifo' && last !== undefined ? closed.layers.get(itemId) : undefined;
     const entityQuantity = own.reduce((sum, m) => sum.plus(money(m.quantity)), money(snapshot ? snapshot.closing_quantity : '0'));
-    const priorForItem = priorCostsByItem.get(itemId);
+    const priorForItem = priorCtx.unitCostsByItem.get(itemId);
+    const priorReturnsForItem = priorCtx.returnsByItem.get(itemId);
     const hasPriorReturns = priorForItem !== undefined && priorForItem.size > 0;
     const inMonthIds = new Set(own.filter((m) => m.move_date.slice(0, 7) === month).map((m) => m.id));
     const hasCrossPeriodReturn =
@@ -239,6 +243,7 @@ async function bookFigures(
       ...(opening ? { opening } : {}),
       ...(openingLayers ? { openingLayers } : {}),
       ...(hasPriorReturns ? { priorMoveUnitCosts: priorForItem } : {}),
+      ...(priorReturnsForItem && priorReturnsForItem.size > 0 ? { priorMoveReturns: priorReturnsForItem } : {}),
     });
     // When cross-period returns (whether the prior month is closed or still open) sit in an open FIFO
     // or moving-average month alongside different-cost layers, value stock-count differences at on-hand

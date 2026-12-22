@@ -1241,6 +1241,21 @@ export const zInboxAdvanceRequestPreview = z.object({
 });
 export type InboxAdvanceRequestPreview = z.infer<typeof zInboxAdvanceRequestPreview>;
 
+// Safe preview for a return-only TK 141 employee advance cash refund proposal (kind finance.advance_refund, #11438).
+export const zInboxAdvanceRefundPreview = z.object({
+  advanceId: zId,
+  legalEntityId: zId,
+  partyId: zId,
+  partyName: z.string().min(1).max(300),
+  date: zLocalDate,
+  amount: zMoney,
+  total: zMoney,
+  currency: zBaseCurrency,
+  receiptAccount: zAccountCode,
+  note: z.string().min(1).max(300),
+});
+export type InboxAdvanceRefundPreview = z.infer<typeof zInboxAdvanceRefundPreview>;
+
 export const zInboxExpenseClaimLyFlag = z.object({
   code: z.enum(['non_cash_vat_risk_5m', 'missing_vat_invoice', 'overdue_advance_141']),
   severity: z.enum(['warning', 'blocker']),
@@ -1288,6 +1303,8 @@ export const zInboxDetail = zInboxItem.extend({
   supplierPayment: zInboxSupplierPaymentPreview.nullable().optional(),
   // Standalone TK 141 employee advance request (kind finance.advance_request, #10103, Wave 5C-B2); null for any other kind.
   advanceRequest: zInboxAdvanceRequestPreview.nullable().optional(),
+  // Return-only TK 141 employee advance cash refund (kind finance.advance_refund, #11438); null for any other kind.
+  advanceRefund: zInboxAdvanceRefundPreview.nullable().optional(),
   // Standalone expense claim / advance settlement (kind finance.expense_claim, #10103, Wave 5C-B2); null for any other kind.
   expenseClaim: zInboxExpenseClaimPreview.nullable().optional(),
   // The ask of an AI coworker in an Engage line (a reply, a quote, a booking change, a post, an ad change), for its card; null for every other proposal.

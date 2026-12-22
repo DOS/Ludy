@@ -47,10 +47,12 @@ export const crmWakeFacts = defineQuery({
     // A company grant's alone: the CRM's whole book is the owner's and admin's, so a member-bound grant (and a member) has no way in.
     if (ctx.actor.type !== 'user' || ctx.actor.mcp?.kind === 'member') throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty hoặc chủ sở hữu, quản trị viên mới dùng được truy vấn này');
     const now = new Date();
+    const todayVn = vietnamToday(now);
     const tomorrow = vietnamToday(new Date(now.getTime() + DAY_MS));
     const from = new Date(`${tomorrow}T00:00:00${VIETNAM_OFFSET}`);
     const to = new Date(from.getTime() + DAY_MS);
     const raisedSince = new Date(now.getTime() - 7 * DAY_MS);
+    const overdueSince = vietnamToday(new Date(now.getTime() - ENGAGE_WAKE_LOOKBACK_DAYS * DAY_MS));
 
     const steps = await sql<{ step_id: string; deal_id: string; since_on: string; amount: string; currency: string }>`
       SELECT n.id AS step_id, n.deal_id, n.since_on::text AS since_on, d.amount::text AS amount, d.currency
@@ -94,6 +96,45 @@ export const crmWakeFacts = defineQuery({
           })
         : [];
 
+    const paidQuotes = await sql<{ quote_id: string; deal_id: string; paid_on: string; amount: string; currency: string }>`
+      SELECT q.id AS quote_id,
+             q.deal_id,
+             (q.payment_paid_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS paid_on,
+             pg_catalog.trim_scale(COALESCE(q.payment_paid_amount, q.total))::text AS amount,
+             q.currency
+      FROM ludy_crm.quote q
+      WHERE q.org_id = ${ctx.orgId}::uuid
+        AND q.status IN ('sent', 'accepted')
+        AND q.payment_status = 'paid'
+        AND q.payment_paid_at IS NOT NULL
+        AND q.payment_paid_at >= ${raisedSince}::timestamptz
+      ORDER BY q.payment_paid_at DESC, q.id
+      LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}`.execute(ctx.trx);
+
+    const overdueQuotes = await sql<{ quote_id: string; deal_id: string; valid_until: string; amount: string; currency: string }>`
+      SELECT q.id AS quote_id,
+             q.deal_id,
+             q.valid_until::text AS valid_until,
+             pg_catalog.trim_scale(q.total)::text AS amount,
+             q.currency
+      FROM ludy_crm.quote q
+      JOIN ludy_crm.deal d ON d.org_id = q.org_id AND d.id = q.deal_id
+      WHERE q.org_id = ${ctx.orgId}::uuid
+        AND q.status IN ('sent', 'accepted')
+        AND q.payment_status = 'unpaid'
+        AND q.valid_until < ${todayVn}::date
+        AND q.valid_until >= ${overdueSince}::date
+        AND (d.closed_at IS NULL OR q.status = 'accepted')
+        AND NOT (
+          q.status = 'accepted'
+          AND EXISTS (
+            SELECT 1 FROM ludy_crm.sales_order o
+            WHERE o.org_id = q.org_id AND o.quote_id = q.id AND o.status = 'cancelled'
+          )
+        )
+      ORDER BY q.valid_until DESC, q.id
+      LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}`.execute(ctx.trx);
+
     // Held to the contract before it leaves: ids, days, channel enum and an amount; never names, titles or messages.
     return zEngageWakeCrm.parse({
       quoteSteps: steps.rows.map((r) => ({ stepId: r.step_id, dealId: r.deal_id, sinceOn: r.since_on, dealAmount: r.amount, currency: r.currency })),
@@ -105,6 +146,20 @@ export const crmWakeFacts = defineQuery({
         conversationId: q.conversationId,
         channel: q.channel,
         lastContactOn: q.lastContactOn,
+      })),
+      quotesPaid: paidQuotes.rows.map((r) => ({
+        quoteId: r.quote_id,
+        dealId: r.deal_id,
+        paidOn: r.paid_on,
+        amount: r.amount,
+        currency: r.currency,
+      })),
+      quotesOverdue: overdueQuotes.rows.map((r) => ({
+        quoteId: r.quote_id,
+        dealId: r.deal_id,
+        validUntil: r.valid_until,
+        amount: r.amount,
+        currency: r.currency,
       })),
     });
   },

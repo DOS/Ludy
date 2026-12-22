@@ -1670,6 +1670,19 @@ export interface CrmQuoteTable {
   accepted_idempotency_key: ColumnType<string | null, string | null, NotGranted>;
   currency: Generated<string>;
   sent_localization_pack: string | null;
+  payment_code: string | null;
+  payment_status: Generated<string>;
+  payment_proposed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  payment_proposed_source: string | null;
+  payment_proposed_ref_id: string | null;
+  payment_proposed_amount: string | null;
+  payment_dismissed_source: string | null;
+  payment_dismissed_ref_id: string | null;
+  payment_paid_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  payment_paid_by: string | null;
+  payment_paid_source: string | null;
+  payment_paid_ref_id: string | null;
+  payment_paid_amount: string | null;
 }
 
 /** ludy_crm.rep_style_profile */
@@ -2126,6 +2139,7 @@ export interface EmailSequenceTable {
   utm_medium: string | null;
   utm_campaign: string | null;
   utm_content: string | null;
+  trigger_config: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_email.signup_form */

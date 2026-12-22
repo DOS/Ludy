@@ -1650,9 +1650,20 @@ export type CrmDealTable = Refine<G.CrmDealTable, { actor_origin: Generated<Acto
 export const QUOTE_STATUSES = ['draft', 'sent', 'accepted', 'declined', 'superseded'] as const;
 export const QUOTE_SENT_VIA = ['link', 'email'] as const;
 export const QUOTE_LINE_KINDS = ['item', 'text'] as const;
+export const QUOTE_PAYMENT_STATUSES = ['unpaid', 'proposed', 'paid'] as const;
+export const QUOTE_PAYMENT_PROPOSED_SOURCES = ['bank_feed', 'payment_collection'] as const;
+export const QUOTE_PAYMENT_PAID_SOURCES = ['bank_feed', 'payment_collection', 'manual'] as const;
 export type CrmQuoteTable = Refine<
   G.CrmQuoteTable,
-  { status: Generated<(typeof QUOTE_STATUSES)[number]>; sent_via: (typeof QUOTE_SENT_VIA)[number] | null; actor_origin: Generated<ActorOrigin> }
+  {
+    status: Generated<(typeof QUOTE_STATUSES)[number]>;
+    sent_via: (typeof QUOTE_SENT_VIA)[number] | null;
+    actor_origin: Generated<ActorOrigin>;
+    payment_status: Generated<(typeof QUOTE_PAYMENT_STATUSES)[number]>;
+    payment_proposed_source: (typeof QUOTE_PAYMENT_PROPOSED_SOURCES)[number] | null;
+    payment_dismissed_source: (typeof QUOTE_PAYMENT_PROPOSED_SOURCES)[number] | null;
+    payment_paid_source: (typeof QUOTE_PAYMENT_PAID_SOURCES)[number] | null;
+  }
 >;
 export type CrmQuoteLineTable = Refine<G.CrmQuoteLineTable, { kind: (typeof QUOTE_LINE_KINDS)[number]; actor_origin: Generated<ActorOrigin> }>;
 // The sales order of an accepted quote (#2696, ADR-0050): confirmed until a person cancels it; a person records how the customer's yes arrived.
@@ -2188,7 +2199,7 @@ export const EMAIL_AB_PHASES = ['test', 'remainder'] as const;
 export type EmailAbPhase = (typeof EMAIL_AB_PHASES)[number];
 export const EMAIL_LINK_AB_VARIANTS = ['', 'A', 'B', 'winner'] as const;
 export type EmailLinkAbVariant = (typeof EMAIL_LINK_AB_VARIANTS)[number];
-export const EMAIL_SEQUENCE_TRIGGER_KINDS = ['topic_subscribed'] as const;
+export const EMAIL_SEQUENCE_TRIGGER_KINDS = ['topic_subscribed', 'tag_added', 'deal_won', 'deal_lost', 'manual_api'] as const;
 export type EmailSequenceTriggerKind = (typeof EMAIL_SEQUENCE_TRIGGER_KINDS)[number];
 export const EMAIL_SEQUENCE_STATUSES = ['draft', 'pending_approval', 'active', 'paused', 'archived'] as const;
 export type EmailSequenceStatus = (typeof EMAIL_SEQUENCE_STATUSES)[number];
