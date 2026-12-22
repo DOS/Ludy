@@ -115,6 +115,20 @@ interface AppendAttemptState {
   baseRevision: number;
   combinedBody: string;
   appendChunk: string;
+  baseChunkOccurrences: number;
+}
+
+function countOccurrences(haystack: string, needle: string): number {
+  if (!needle) return 0;
+  let count = 0;
+  let pos = 0;
+  while (true) {
+    const idx = haystack.indexOf(needle, pos);
+    if (idx === -1) break;
+    count += 1;
+    pos = idx + needle.length;
+  }
+  return count;
 }
 
 function resolveVoiceBlockedReason(
@@ -598,12 +612,14 @@ export function NoteVoiceCaptureDialog({
           body: vars.payloadBody,
         });
         const prevAttempt = appendAttemptRef.current;
-        // If a prior retry committed on the server before a dropped response (even if another edit happened elsewhere), avoid duplicating.
+        // Treat retry as already committed ONLY when the exact combined body matches OR a strictly new
+        // occurrence of appendChunk appeared after baseRevision (never fooled by pre-existing text + tag bump).
         if (
           prevAttempt &&
           prevAttempt.signature === attemptSignature &&
           latest.revision > prevAttempt.baseRevision &&
-          (latest.body === prevAttempt.combinedBody || latest.body.includes(prevAttempt.appendChunk))
+          (latest.body === prevAttempt.combinedBody ||
+            countOccurrences(latest.body, prevAttempt.appendChunk) > prevAttempt.baseChunkOccurrences)
         ) {
           return { ...vars, aborted: false as const, noteId: vars.targetActiveNoteId };
         }
@@ -620,6 +636,7 @@ export function NoteVoiceCaptureDialog({
           baseRevision: latest.revision,
           combinedBody,
           appendChunk,
+          baseChunkOccurrences: countOccurrences(latest.body, appendChunk),
         };
         await api.notes.update({
           noteId: vars.targetActiveNoteId,

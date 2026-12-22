@@ -1068,7 +1068,7 @@ describe('NoteVoiceCaptureDialog mounted UI, zero auto-spend, fallback, stalenes
     expect(testState.noteUpdateSpy).toHaveBeenCalledTimes(1);
     expect(container.querySelector('[data-testid="note-voice-save-error"]')).not.toBeNull();
 
-    // Retry sees latest server body already matches combinedBody at revision 4 -> succeeds without a 2nd update.
+    // Retry sees latest server body already matches combinedBody at revision 5 -> succeeds without a 2nd update.
     await act(async () => {
       submitForm(container);
     });
@@ -1080,6 +1080,53 @@ describe('NoteVoiceCaptureDialog mounted UI, zero auto-spend, fallback, stalenes
       visibility: 'private',
       notebookId: null,
     });
+  });
+
+  it('does not falsely skip retry when note already contained identical chunk text before a concurrent non-body revision bump', async () => {
+    const preExisting = '## Ghi chú bổ sung\n\nGhi chú bổ sung.';
+    testState.noteGetSpy
+      .mockResolvedValueOnce({ id: ACTIVE_NOTE_ID, revision: 3, body: preExisting })
+      .mockResolvedValueOnce({ id: ACTIVE_NOTE_ID, revision: 4, body: preExisting });
+    testState.noteUpdateSpy
+      .mockRejectedValueOnce(new Error('NOTE_REVISION_CONFLICT'))
+      .mockResolvedValueOnce({ noteId: ACTIVE_NOTE_ID, revision: 5 });
+
+    const { container } = await mount(
+      <NoteVoiceCaptureDialog
+        open
+        onOpenChange={vi.fn()}
+        slug="org-a"
+        notebooks={[]}
+        activeNote={{
+          id: ACTIVE_NOTE_ID,
+          title: 'Ghi chú đang mở',
+          revision: 3,
+          body: preExisting,
+          editable: true,
+        }}
+      />,
+      'vi',
+    );
+
+    await act(async () => {
+      setFieldValue(container.querySelector('[data-testid="note-voice-transcript"]')!, 'Ghi chú bổ sung.');
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="note-voice-mode-append"]'));
+    });
+
+    // First attempt conflicts (e.g. another tab updated a tag, bumping rev 3 -> 4 without adding a 2nd chunk).
+    await act(async () => {
+      submitForm(container);
+    });
+    expect(testState.noteUpdateSpy).toHaveBeenCalledTimes(1);
+
+    // Retry sees chunk count stayed 1 (not > baseChunkOccurrences=1), so it MUST call notes.update again at rev 4.
+    await act(async () => {
+      submitForm(container);
+    });
+    expect(testState.noteUpdateSpy).toHaveBeenCalledTimes(2);
+    expect(testState.noteUpdateSpy.mock.calls[1]?.[0]?.revision).toBe(4);
   });
 
   it('hides sync-append on mid-text corrections or deletions, blocks Append on tainted active notes, and confirms before discarding unsaved drafts', async () => {
