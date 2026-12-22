@@ -90,9 +90,55 @@ function isHorizontalWhitespaceControl(code: number): boolean {
   return code === 0x09 || code === 0x0b || code === 0x0c;
 }
 
-function scrubHermesText(raw: string, preserveNewlines: boolean): string {
+function isEmojiOrSymbolCodePoint(cp: number): boolean {
+  if (isUnicodeControlOrFormat(cp)) return false;
+  return (
+    (cp >= 0x2194 && cp <= 0x2bff) ||
+    cp === 0x3030 ||
+    cp === 0x303d ||
+    cp === 0x3297 ||
+    cp === 0x3299 ||
+    cp >= 0x1f000
+  );
+}
+
+function isKeycapBase(cp: number): boolean {
+  return (cp >= 0x30 && cp <= 0x39) || cp === 0x23 || cp === 0x2a;
+}
+
+function peekCodePoint(raw: string, index: number): number | null {
+  if (index >= raw.length) return null;
+  const code = raw.charCodeAt(index);
+  if (code >= 0xd800 && code <= 0xdbff) {
+    if (index + 1 < raw.length) {
+      const next = raw.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        return 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+      }
+    }
+    return null;
+  }
+  if (code >= 0xdc00 && code <= 0xdfff) return null;
+  return code;
+}
+
+function scrubHermesText(
+  raw: string,
+  preserveNewlines: boolean,
+  preserveEmojiSequences = false,
+): string {
   let out = '';
   let chunkStart = 0;
+  let prevIsEmojiBase = false;
+  let prevCanJoinZwj = false;
+  let prevIsKeycapBase = false;
+
+  const resetEmojiContext = () => {
+    prevIsEmojiBase = false;
+    prevCanJoinZwj = false;
+    prevIsKeycapBase = false;
+  };
+
   for (let i = 0; i < raw.length; i += 1) {
     const code = raw.charCodeAt(i);
     if (code >= 0xd800 && code <= 0xdbff) {
@@ -103,6 +149,12 @@ function scrubHermesText(raw: string, preserveNewlines: boolean): string {
           if (isUnicodeControlOrFormat(cp)) {
             if (i > chunkStart) out += raw.slice(chunkStart, i);
             chunkStart = i + 2;
+            resetEmojiContext();
+          } else {
+            const emoji = isEmojiOrSymbolCodePoint(cp);
+            prevIsEmojiBase = emoji;
+            prevCanJoinZwj = emoji;
+            prevIsKeycapBase = false;
           }
           i += 1;
           continue;
@@ -110,14 +162,35 @@ function scrubHermesText(raw: string, preserveNewlines: boolean): string {
       }
       if (i > chunkStart) out += raw.slice(chunkStart, i);
       chunkStart = i + 1;
+      resetEmojiContext();
       continue;
     }
     if (code >= 0xdc00 && code <= 0xdfff) {
       if (i > chunkStart) out += raw.slice(chunkStart, i);
       chunkStart = i + 1;
+      resetEmojiContext();
       continue;
     }
+    if (preserveEmojiSequences) {
+      if (
+        code === 0xfe0f &&
+        (prevIsEmojiBase || (prevIsKeycapBase && peekCodePoint(raw, i + 1) === 0x20e3))
+      ) {
+        prevCanJoinZwj = prevIsEmojiBase;
+        prevIsEmojiBase = false;
+        prevIsKeycapBase = false;
+        continue;
+      }
+      if (code === 0x200d && prevCanJoinZwj) {
+        const nextCp = peekCodePoint(raw, i + 1);
+        if (nextCp !== null && isEmojiOrSymbolCodePoint(nextCp)) {
+          resetEmojiContext();
+          continue;
+        }
+      }
+    }
     if (isLineBreakCode(code)) {
+      resetEmojiContext();
       if (preserveNewlines) {
         if (code === 0x0a) {
           continue;
@@ -136,15 +209,22 @@ function scrubHermesText(raw: string, preserveNewlines: boolean): string {
       continue;
     }
     if (isHorizontalWhitespaceControl(code)) {
+      resetEmojiContext();
       if (i > chunkStart) out += raw.slice(chunkStart, i);
       out += ' ';
       chunkStart = i + 1;
       continue;
     }
     if (isUnicodeControlOrFormat(code)) {
+      resetEmojiContext();
       if (i > chunkStart) out += raw.slice(chunkStart, i);
       chunkStart = i + 1;
+      continue;
     }
+    const emoji = isEmojiOrSymbolCodePoint(code);
+    prevIsEmojiBase = emoji;
+    prevCanJoinZwj = emoji;
+    prevIsKeycapBase = isKeycapBase(code);
   }
   const cleaned =
     chunkStart === 0 ? raw : chunkStart < raw.length ? out + raw.slice(chunkStart) : out;
@@ -200,7 +280,7 @@ export function sanitizeChatRecapTitle(raw: unknown): string | undefined {
  */
 export function sanitizeChatRecapDraftForAction(raw: unknown): string {
   if (typeof raw !== 'string' || raw.length === 0) return '';
-  return scrubHermesText(raw, true).trim();
+  return scrubHermesText(raw, true, true).trim();
 }
 
 /**

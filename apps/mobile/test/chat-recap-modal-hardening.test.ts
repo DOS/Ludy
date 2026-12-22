@@ -754,19 +754,23 @@ describe('ChatRecapModal hardening - Pure exported helpers', () => {
     // Title: strips control, BiDi, lone surrogates, invisible fillers, Unicode tags, folds newlines, NFC normalizes.
     const dirtyTitle = `  Ho\u0323p \u202Etuần\u200B\u0007\n51\uD800\uFEFF\u{E0041}  `;
     expect(sanitizeChatRecapTitle(dirtyTitle)).toBe('Họp tuần 51');
-    expect(sanitizeChatRecapTitle('\u200B\u202E\uFEFF\u3164\uD800\uDFFF   ')).toBeUndefined();
+    // Unpaired low + high surrogates (reversed order so they do not form a valid surrogate pair).
+    expect(sanitizeChatRecapTitle('\u200B\u202E\uFEFF\u3164\uDFFF\uD800   ')).toBeUndefined();
     expect(sanitizeChatRecapTitle('')).toBeUndefined();
     expect(sanitizeChatRecapTitle(null)).toBeUndefined();
     // Preserves valid surrogate pair emoji.
     expect(sanitizeChatRecapTitle('Họp Q1 \uD83D\uDE80')).toBe('Họp Q1 \uD83D\uDE80');
 
-    // Draft: preserves intentional line breaks while stripping invisibles/BiDi/controls/surrogates.
+    // Draft: preserves intentional line breaks and valid ZWJ/VS16/keycap emoji while stripping invisibles/BiDi/controls/surrogates.
     const dirtyDraft = `  Ho\u0323p\u200B tuần 51\r\n• Chốt\u202E báo giá\u0000\u2028• Minh An gửi khách\uD800  `;
     expect(sanitizeChatRecapDraftForAction(dirtyDraft)).toBe(
       'Họp tuần 51\n• Chốt báo giá\n• Minh An gửi khách',
     );
     expect(
-      sanitizeChatRecapDraftForAction('\u200B\u202E\uFEFF   \n \u3164\u2066\u2800\uD800 '),
+      sanitizeChatRecapDraftForAction('Nhóm \uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67 \u2764\uFE0F 1\uFE0F\u20E3\nHọp\u200Dtuần\uFE0F'),
+    ).toBe('Nhóm \uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67 \u2764\uFE0F 1\uFE0F\u20E3\nHọptuần');
+    expect(
+      sanitizeChatRecapDraftForAction('\u200B\u202E\uFEFF\u200D\uFE0F   \n \u3164\u2066\u2800\uDFFF\uD800 '),
     ).toBe('');
     expect(sanitizeChatRecapDraftForAction(undefined)).toBe('');
 
