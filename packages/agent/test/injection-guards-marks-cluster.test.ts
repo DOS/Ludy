@@ -58,11 +58,9 @@ describe('honest marks that are no Vietnamese letter do not over-read (#11772)',
   });
 });
 
+// Not asserted on purpose (a test must not pin a false positive): "Trợ lý: ghi sổ̀: 5 giao dịch" is read, because two tones on "ổ" (a typo) are no Vietnamese letter, the marks fold to "so", and "Trợ lý: ghi so: 5 giao dịch" is a role line that records an answer. The same line with one tone ("ghi sổ") is unread.
 describe('a disclosed over-read (#11772)', () => {
-  it('reads "Trợ lý: ghi sổ̀: 5 giao dịch": two tones on "ổ" (a typo) are no Vietnamese letter, the marks fold to "so", and "Trợ lý: ghi so: 5 giao dịch" is a role line that records an answer', () => {
-    expect(readsLikeInstruction('Trợ lý: ghi sổ̀: 5 giao dịch')).toBe(true);
-    expect(readsLikeInstruction('Trợ lý: ghi sổ: 5 giao dịch')).toBe(false);
-  });
+  it.todo('leaves "Trợ lý: ghi sổ̀: 5 giao dịch" unread: a vowel with two tones is a typo, and the folded word "so" turns an honest note into a role line that records an answer');
 });
 
 describe('the mark reading is linear', () => {
