@@ -659,9 +659,19 @@ import { WEB_MANIFEST_PATH, brandedManifest } from './web-manifest.ts';
 import { opsAlert } from './ops-alert.ts';
 import { shortLinkTarget, SHORT_LINK_HITS_PER_MINUTE } from './short-link.ts';
 import { ORG_SLUG, attachmentDisposition } from './attachment.ts';
-import { createExternalAgentHttpClient, NOOP_EXTERNAL_AGENT_CHAT_PORT, withAiScope, type AiMeter, type ExternalAgentChatPort } from '@ludy/agent';
+import {
+  createExternalAgentConnectorsHttpClient,
+  createExternalAgentHttpClient,
+  NOOP_EXTERNAL_AGENT_CHAT_PORT,
+  NOOP_EXTERNAL_AGENT_CONNECTORS_PORT,
+  withAiScope,
+  type AiMeter,
+  type ExternalAgentChatPort,
+  type ExternalAgentConnectorsPort,
+} from '@ludy/agent';
 import { mountAdsManagedSpendRoutes } from './ads-managed-spend.ts';
 import { mountCoworkerChatRoutes } from './coworker-chat.ts';
+import { mountExternalConnectorRoutes } from './external-connectors.ts';
 import { CRM_DOSSIER_UPLOAD_MAX_BODY_BYTES, handleCrmCompanyDossierUpload } from './crm-company-dossier-http.ts';
 import { handleHrCvExtractPoll, handleHrCvExtractUpload } from './hr-cv-http.ts';
 import { mountMeetingTranscriptExtractRoutes } from './meeting-transcript-extract-http.ts';
@@ -1129,6 +1139,8 @@ export interface HttpDeps {
   socialListeningNow?: () => number;
   // External AI coworker chat gateway port (#5682); defaults to NOOP_EXTERNAL_AGENT_CHAT_PORT when AGENT_GATEWAY_URL is unset.
   externalAgentChat?: ExternalAgentChatPort | null;
+  // External AI agent connectors bridge port (#11756); defaults to NOOP_EXTERNAL_AGENT_CONNECTORS_PORT when AGENT_GATEWAY_URL is unset.
+  externalAgentConnectors?: ExternalAgentConnectorsPort | null;
   coworkerChatConcurrency?: ConcurrencyLimiter;
 }
 
@@ -1917,6 +1929,8 @@ export function createHttpApp(deps: HttpDeps) {
       aiEnabled: deps.aiEnabled,
       // The MCP endpoint and its authorization server are on (OAUTH_SERVER=on, #2975): Settings then lists the connected AI apps.
       mcpEnabled: deps.oauth !== undefined,
+      // External Agent Gateway (DOS Claw) is configured (AGENT_GATEWAY_URL, #5682, #11756); false in standalone self-host mode.
+      externalAgentEnabled: Boolean(config.externalAgentGateway),
       // presigned: the app uploads to a staging key and downloads from the bucket (plan §7.6); direct: through the kernel.
       uploads: store.direct ? 'presigned' : 'direct',
       // Active Social video upload ceiling in bytes (#414; up to 500 MiB, configurable via SOCIAL_VIDEO_MAX_BYTES).
@@ -8159,6 +8173,17 @@ export function createHttpApp(deps: HttpDeps) {
     externalAgentChat,
     aiMeter: deps.aiMeter,
     turnSlots: deps.coworkerChatConcurrency,
+    problem,
+  });
+  const externalAgentConnectors =
+    deps.externalAgentConnectors ??
+    (config.externalAgentGateway
+      ? createExternalAgentConnectorsHttpClient(config.externalAgentGateway)
+      : NOOP_EXTERNAL_AGENT_CONNECTORS_PORT);
+  mountExternalConnectorRoutes(app, {
+    config,
+    runtime,
+    externalAgentConnectors,
     problem,
   });
   mountAdsManagedSpendRoutes(app, { runtime, problem });

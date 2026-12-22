@@ -370,6 +370,21 @@ export function SettingsConnectionsPage() {
     <SettingsFrame>
       {({ org, canManage, modules }) => (
         <>
+          {/* Unified Integrations Hub & DOS Claw Connectors bridge (#11756). */}
+          <Card padding="md" className="flex-row flex-wrap items-center justify-between gap-3" data-testid="settings-integrations-hub-card">
+            <div className="min-w-0 flex-1 space-y-1">
+              <h2 className="text-sm font-semibold text-foreground">{root('integrationsHub.title')}</h2>
+              <p className="text-sm text-subtle-foreground">{root('integrationsHub.settingsCardHint')}</p>
+            </div>
+            <Link
+              to="/$slug/settings/integrations"
+              params={{ slug: org.slug }}
+              className={buttonVariants({ variant: 'outline', size: 'lg' })}
+              data-testid="settings-integrations-hub-link"
+            >
+              {root('integrationsHub.openHub')}
+            </Link>
+          </Card>
           {/* The bank feed (ADR-0039, #2099) and the e-invoice provider (ADR-0044, #2501), each only where the deployment offers one or the org has one connected. */}
           {modules.includes('finance') && (
             <IntegrationsSection
