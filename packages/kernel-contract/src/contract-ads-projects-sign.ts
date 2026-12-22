@@ -101,6 +101,12 @@ import {
   zProjectCostControlSummaryResult,
 } from './projects-cost-control.ts';
 import {
+  zProjectVoiceCaptureContextInput,
+  zProjectVoiceCaptureContextResult,
+  zProjectVoiceCaptureInput,
+  zProjectVoiceCaptureResult,
+} from './projects-voice-capture.ts';
+import {
   zProjectEsignHandoffVyDraftInput,
   zProjectEsignHandoffVyDraftResult,
 } from './projects-esign-handoff.ts';
@@ -2296,6 +2302,14 @@ export const projectsContract = {
     vyAudit: oc
       .input(zProjectCostControlAuditInput)
       .output(zProjectCostControlAuditResult),
+  },
+  voiceCapture: {
+    context: oc
+      .input(zProjectVoiceCaptureContextInput)
+      .output(zProjectVoiceCaptureContextResult),
+    structure: oc
+      .input(zProjectVoiceCaptureInput)
+      .output(zProjectVoiceCaptureResult),
   },
 };
 
