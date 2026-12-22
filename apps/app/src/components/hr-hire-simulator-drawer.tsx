@@ -123,12 +123,10 @@ export function HrHireSimulatorDrawer({
   const tCommon = useTranslations('common');
   const f = useFormat();
   const orgCurrency = useHrCurrency();
-  const simCurrency = result?.currency ?? orgCurrency;
-  const grossPresets = hrGrossSalaryPresets(simCurrency);
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const uid = useId();
 
-  const [grossInput, setGrossInput] = useState('15000000');
+  const [grossInput, setGrossInput] = useState(() => hrGrossSalaryPresets(orgCurrency)[1] ?? '15000000');
   const [countInput, setCountInput] = useState('1');
   const [region, setRegion] = useState<HrBudgetRegion>('I');
   const [insured, setInsured] = useState(true);
@@ -140,6 +138,8 @@ export function HrHireSimulatorDrawer({
   const [otherBurnInput, setOtherBurnInput] = useState('');
   const [manualCashInput, setManualCashInput] = useState('');
   const [result, setResult] = useState<HrBudgetSimulateHireResult | null>(resultOverride ?? null);
+  const simCurrency = result?.currency ?? orgCurrency;
+  const grossPresets = hrGrossSalaryPresets(simCurrency);
   const simSeqRef = useRef(0);
   const prevScopeRef = useRef({ legalEntityId, month });
   const prevInputsRef = useRef<string | null>(null);

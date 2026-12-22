@@ -72,6 +72,7 @@ import { StepUpPrompt } from '../components/two-factor.tsx';
 import { CodeText, DataTable, Empty, ErrorText, LoadError, MoneyText, Notice, PageCanvas, PageHeader, TableSkeleton, TOTAL_RULE } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { downloadBase64File, normalizeHrCurrency, useHrCurrency } from '../lib/hr-currency.ts';
 import { expenseReimbursementOf, splitBonusAndRetroPay } from '../lib/hr-payslip.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -577,17 +578,21 @@ export function Payslip({
   const [pdfDownloadedName, setPdfDownloadedName] = useState<string | null>(null);
   const q = useQuery({ ...orpc.hr.payroll.lines.payslip.queryOptions({ input: { lineId } }), ...ONCE });
   const downloadPdf = useMutation({
-    mutationFn: async () => {
-      const res = await client.hr.payroll.lines.payslipPdf({ lineId });
-      downloadBase64File(res.filename, res.contentType, res.pdfBase64);
-      return res;
+    mutationFn: () => client.hr.payroll.lines.payslipPdf({ lineId }),
+    onMutate: () => {
+      setPdfDownloadedName(null);
+      return { startedOrg: getCurrentOrg() };
     },
-    onMutate: () => setPdfDownloadedName(null),
-    onSuccess: (res) => {
+    onSuccess: (res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      downloadBase64File(res.filename, res.contentType, res.pdfBase64);
       setPdfDownloadedName(res.filename);
       toast(t('payslipPdfDownloaded', { filename: res.filename }), 'success');
     },
-    onError: (err) => toast(errorMessage(err), 'error'),
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(errorMessage(err), 'error');
+    },
   });
   if (q.isPending) return <TableSkeleton columns={2} rows={4} />;
   if (q.error) return <LoadError error={q.error} refetch={q.refetch} isFetching={q.isFetching} />;
@@ -931,7 +936,7 @@ export function Settlement({ runId, isGlobal = false }: { runId: string; isGloba
   });
   const s = state.data;
   const visiblePaymentKinds = isGlobal
-    ? PAYROLL_PAYMENT_KINDS.filter((kind) => kind === 'net_pay' || kind === 'pit')
+    ? PAYROLL_PAYMENT_KINDS.filter((kind) => kind === 'net_pay' || kind === 'tax')
     : PAYROLL_PAYMENT_KINDS;
   return (
     <Card id="hr-payroll-settlement" tabIndex={-1} padding="md" className="mt-6 block outline-none print:hidden" aria-label={t('settleTitle')} data-testid="hr-settlement">
@@ -2085,7 +2090,7 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
   const list = useQuery({ ...orpc.hr.payroll.runs.list.queryOptions({ input: { limit: 24 } }), ...ONCE });
   const entitiesQ = useQuery({ ...orpc.legalEntities.list.queryOptions(), ...ONCE });
   const employeesQ = useQuery({
-    ...orpc.hr.employees.list.queryOptions({ input: { includeInactive: false } }),
+    ...orpc.hr.payroll.employees.list.queryOptions({ input: { status: 'active' } }),
     enabled: deductionRulesOpen && isOwnerOrAdmin,
     ...ONCE,
   });
@@ -2391,6 +2396,7 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
             <div className="space-y-6">
               {isGlobalOrg && (
                 <HrGlobalPayrollClosePanel
+                  key={latestRun?.id ?? 'none'}
                   id="hr-global-payroll-close"
                   runId={latestRun?.id ?? null}
                   month={latestRun?.month}
@@ -2560,7 +2566,7 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
           isOwnerOrAdmin={isOwnerOrAdmin}
           legalEntityId={openRunSummary?.legalEntityId ?? entities[0]?.id}
           currency={openRunSummary?.currency ?? orgCurrency}
-          employees={(employeesQ.data ?? []).map((emp) => ({ id: emp.id, name: emp.fullName }))}
+          employees={(employeesQ.data ?? []).map((emp) => ({ id: emp.id, name: emp.displayName }))}
           onChanged={refresh}
         />
       )}

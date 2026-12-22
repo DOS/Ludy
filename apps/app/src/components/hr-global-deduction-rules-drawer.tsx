@@ -211,9 +211,9 @@ export function HrGlobalDeductionRulesDrawer({
     mutationFn: (payload: HrGlobalDeductionRuleUpsert) =>
       client.hr.globalDeduction.rule.upsert(payload),
     onMutate: () => ({ startedOrg: getCurrentOrg() }),
-    onSuccess: async (_res, _vars, context) => {
+    onSuccess: async (_res, vars, context) => {
       if (context && context.startedOrg !== getCurrentOrg()) return;
-      const wasEdit = Boolean(draft.id);
+      const wasEdit = Boolean(vars.id);
       setDraft(emptyGlobalDeductionDraft());
       setValidationErrorKey(null);
       toast(wasEdit ? t('toastUpdated') : t('toastCreated'), 'success');

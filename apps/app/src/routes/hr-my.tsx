@@ -213,17 +213,21 @@ export function SelfPayslipDetail({
   });
 
   const pdfDownloadMut = useMutation({
-    mutationFn: async () => {
-      const res = await client.hr.self.payslips.pdf({ lineId });
-      downloadBase64File(res.filename, res.contentType, res.pdfBase64);
-      return res;
+    mutationFn: () => client.hr.self.payslips.pdf({ lineId }),
+    onMutate: () => {
+      setPdfNotice(null);
+      return { startedOrg: getCurrentOrg() };
     },
-    onMutate: () => setPdfNotice(null),
-    onSuccess: (res) => {
+    onSuccess: (res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      downloadBase64File(res.filename, res.contentType, res.pdfBase64);
       setPdfNotice(res.filename);
       toast(t('payslips.pdfDownloaded', { filename: res.filename }), 'success');
     },
-    onError: (err) => toast(errorMessage(err), 'error'),
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(errorMessage(err), 'error');
+    },
   });
 
   if (q.isPending) return <TableSkeleton columns={2} rows={4} />;

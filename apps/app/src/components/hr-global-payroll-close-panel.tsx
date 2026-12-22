@@ -18,7 +18,7 @@ import type {
   HrGlobalPayrollBriefResult,
   HrGlobalPayrollCheckCode,
   HrGlobalPayrollDeterministicCheck,
-  HrPayrollSettlement,
+  PayrollSettlement,
 } from '@ludy/kernel-contract';
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -66,7 +66,7 @@ export interface HrGlobalPayrollClosePanelProps {
   /** Optional overrides for SSR and unit tests. */
   briefOverride?: HrGlobalPayrollBriefResult | undefined;
   aiStatusOverride?: HrGlobalPayrollAiStatusResult | undefined;
-  settlementOverride?: HrPayrollSettlement | undefined;
+  settlementOverride?: PayrollSettlement | undefined;
   csvResultOverride?: HrBankFileCsvExportResult | undefined;
 }
 
@@ -123,7 +123,7 @@ export function HrGlobalPayrollClosePanel({
   const [downloadedPdfName, setDownloadedPdfName] = useState<string | null>(null);
   const [glIdempotencyKey, setGlIdempotencyKey] = useState(() => crypto.randomUUID());
 
-  const isApproved = runStatus === 'approved' || runStatus === 'paid';
+  const isApproved = runStatus !== undefined && runStatus !== 'draft';
 
   const aiStatusQ = useQuery({
     ...orpc.hr.payroll.globalAiStatus.queryOptions({ input: {} }),
@@ -150,17 +150,14 @@ export function HrGlobalPayrollClosePanel({
   });
 
   const payslipPdfMut = useMutation({
-    mutationFn: async (lineId: string) => {
-      const res = await client.hr.payroll.lines.payslipPdf({ lineId });
-      downloadBase64File(res.filename, res.contentType, res.pdfBase64);
-      return res;
-    },
+    mutationFn: (lineId: string) => client.hr.payroll.lines.payslipPdf({ lineId }),
     onMutate: () => {
       setDownloadedPdfName(null);
       return { startedOrg: getCurrentOrg() };
     },
     onSuccess: (res, _vars, context) => {
       if (context && context.startedOrg !== getCurrentOrg()) return;
+      downloadBase64File(res.filename, res.contentType, res.pdfBase64);
       setDownloadedPdfName(res.filename);
       toast(t('payslipPdfDownloaded', { filename: res.filename }), 'success');
     },
@@ -171,15 +168,13 @@ export function HrGlobalPayrollClosePanel({
   });
 
   const csvExportMut = useMutation({
-    mutationFn: async () => {
+    mutationFn: () => {
       if (!runId) throw new Error('missing runId');
       const trimmedNote = paymentNote.trim();
-      const res = await client.hr.payroll.bankFileExportCsv({
+      return client.hr.payroll.bankFileExportCsv({
         runId,
         ...(trimmedNote !== '' ? { paymentNote: trimmedNote } : {}),
       });
-      downloadTextFile(res.filename, res.contentType, res.csv);
-      return res;
     },
     onMutate: () => {
       setCsvResult(null);
@@ -187,6 +182,7 @@ export function HrGlobalPayrollClosePanel({
     },
     onSuccess: (res, _vars, context) => {
       if (context && context.startedOrg !== getCurrentOrg()) return;
+      downloadTextFile(res.filename, res.contentType, res.csv);
       setCsvResult(res);
       toast(t('csvExportSuccessToast', { filename: res.filename }), 'success');
     },
@@ -219,6 +215,8 @@ export function HrGlobalPayrollClosePanel({
       toast(errorMessage(err), 'error');
     },
   });
+
+  if (!isOwnerOrAdmin) return null;
 
   const aiStatus = aiStatusOverride ?? aiStatusQ.data;
   const brief = briefOverride ?? briefMut.data ?? null;

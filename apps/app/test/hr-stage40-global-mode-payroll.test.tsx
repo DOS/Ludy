@@ -18,10 +18,10 @@ import type {
   HrActionFeedItem,
   HrGlobalDeductionRuleListResult,
   HrGlobalPayrollBriefResult,
-  HrPayrollSettlement,
   HrPayslip,
   HrRunSheet,
   HrRunSummary,
+  PayrollSettlement,
 } from '@ludy/kernel-contract';
 import { en as enMessages } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
@@ -245,6 +245,7 @@ function makeGlobalPayslip(currency: 'USD' | 'JPY'): HrPayslip {
     figures: {
       gross: isJpy ? '500000' : '5000.00',
       employeeInsurance: '0',
+      taxableIncome: isJpy ? '500000' : '5000.00',
       pit: isJpy ? '50000' : '500.00',
       net: isJpy ? '450000' : '4500.00',
       employerInsurance: '0',
@@ -277,6 +278,7 @@ function makeSheet(pack: 'global' | 'vn', currency: string): HrRunSheet {
       month: '2026-12',
       status: 'approved',
       workingDays: '22',
+      approvedAt: '2026-12-20T00:00:00Z',
       employerName: isGlobal ? 'Acme Global Inc.' : 'Cong ty TNHH Minh Phat',
       currency,
       localizationPack: pack,
@@ -289,6 +291,7 @@ function makeSheet(pack: 'global' | 'vn', currency: string): HrRunSheet {
     totals: {
       gross: isGlobal ? '5000.00' : '25000000',
       employeeInsurance: isGlobal ? '0' : '2625000',
+      taxableIncome: isGlobal ? '5000.00' : '11375000',
       pit: isGlobal ? '500.00' : '850000',
       net: isGlobal ? '4500.00' : '21525000',
       employerInsurance: isGlobal ? '0' : '5375000',
@@ -307,10 +310,10 @@ function makeSheet(pack: 'global' | 'vn', currency: string): HrRunSheet {
         refusal: null,
         note: null,
         adjustsMonth: null,
-        exceededAnnualDays: null,
         figures: {
           gross: isGlobal ? '5000.00' : '25000000',
           employeeInsurance: isGlobal ? '0' : '2625000',
+          taxableIncome: isGlobal ? '5000.00' : '11375000',
           pit: isGlobal ? '500.00' : '850000',
           net: isGlobal ? '4500.00' : '21525000',
           employerInsurance: isGlobal ? '0' : '5375000',
@@ -493,13 +496,14 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
 
   describe('3. HrGlobalPayrollClosePanel: PDF, step-up CSV, GL posting, Ly 3 badges & #1210', () => {
     it('renders USD run badge, English PDF, CSV export, GL posting, and Ly 3 checks (AI-on & AI-off, zero Ask Ly)', () => {
-      const settlement: HrPayrollSettlement = {
+      const settlement: PayrollSettlement = {
+        runId: RUN_USD,
         posting: { status: 'pending', proposalId: PROPOSAL_1 },
         payments: {
           net_pay: { status: 'none', proposalId: null },
-          social_insurance: { status: 'none', proposalId: null },
-          pit: { status: 'none', proposalId: null },
-          union_fee: { status: 'none', proposalId: null },
+          insurance: { status: 'none', proposalId: null },
+          tax: { status: 'none', proposalId: null },
+          union: { status: 'none', proposalId: null },
         },
       };
       for (const aiOn of [true, false]) {
@@ -552,6 +556,22 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
         // #1210 Vy-only rule: strictly zero Ask Ly / Hỏi Ly / chatbot / assistant labels
         expect(html).not.toMatch(/Ask Ly|Hỏi Ly|chatbot|assistant/i);
       }
+
+      // Fail-closed for non-admin
+      const memberHtml = renderUi(
+        <HrGlobalPayrollClosePanel
+          runId={RUN_USD}
+          month="2026-12"
+          runStatus="approved"
+          currency="USD"
+          orgSlug="acme-us"
+          isOwnerOrAdmin={false}
+          briefOverride={makeGlobalBrief(true)}
+          settlementOverride={settlement}
+        />,
+        { locale: 'en', currency: 'USD' },
+      );
+      expect(memberHtml).toBe('');
     });
   });
 
@@ -610,12 +630,16 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
         legalEntityId: LE_ID,
         month: '2026-12',
         status: 'draft',
+        workingDays: '22',
+        approvedAt: null,
         lines: 3,
+        refused: 0,
         currency: 'JPY',
         localizationPack: 'global',
         totals: {
           gross: '1500000',
           employeeInsurance: '0',
+          taxableIncome: '1500000',
           pit: '150000',
           net: '1350000',
           employerInsurance: '0',
