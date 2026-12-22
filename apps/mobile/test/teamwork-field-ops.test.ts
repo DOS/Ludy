@@ -1,0 +1,1077 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit tests for Wave 37B Slice 2 (#11749): Mobile Project Field Ops
+// (Subcontractor Work Orders, TK 141 Cash Advances, Warehouse/Manual Project Materials),
+// pure BigInt decimal-string math, StepUpGate / MFA recovery, encrypted scoped cache & wipe wiring,
+// single-flight action locking, and VI/EN i18n/hygiene invariants.
+
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import type { SessionState } from '../src/auth/session.ts';
+import type { StepUpGate } from '../src/auth/step-up.ts';
+import { MESSAGES } from '../src/i18n.ts';
+import { disconnectDeviceAndWipe, wipeLocalMobileData } from '../src/screens/account/model.ts';
+import {
+  MAX_CACHED_FIELD_OPS_PROJECTS,
+  MAX_FIELD_OPS_CACHE_CHUNK_BYTES,
+  bindFieldOpsCacheSessionWipe,
+  createTeamworkFieldOpsCache,
+  sanitizeProjectFieldOpsSnapshot,
+  type CachedProjectFieldOpsSnapshot,
+} from '../src/screens/teamwork/field-ops-cache.ts';
+import {
+  acceptWorkOrderOnServer,
+  auditWorkOrderSubmissionOnServer,
+  compareDecimalStrings,
+  computeWorkOrderVatAndGross,
+  createCashAdvanceOnServer,
+  createFieldOpsActionLock,
+  formatQuantityCompact,
+  issueProjectMaterialOnServer,
+  loadMaterialFinanceCatalogFromServer,
+  loadProjectFieldOpsFromServer,
+  multiplyQtyByUnitCost,
+  normalizeFieldOpsError,
+  parseDecimalToScaledBigInt,
+  proposeFinanceCashAdvanceOnServer,
+  proposeFinanceCashAdvanceSettlementOnServer,
+  recordCashAdvanceReturnOnServer,
+  requestWorkOrderRevisionOnServer,
+  returnProjectMaterialOnServer,
+  settleCashAdvanceExpenseOnServer,
+  subtractDecimalStrings,
+  sumDecimalMoneyStrings,
+  validateAccountCodeInput,
+  validateFieldOpsExchangeRate,
+  validateLocalDateYmd,
+  validateNonNegativeMoneyInput,
+  validatePositiveMoneyInput,
+  validatePositiveQuantityInput,
+  type FieldOpsClient,
+} from '../src/screens/teamwork/field-ops-model.ts';
+import { TEAMWORK_MESSAGES_EN, TEAMWORK_MESSAGES_VI } from '../src/screens/teamwork/i18n-teamwork.ts';
+import { SERVER, counterCrypto, memoryStore } from './helpers.ts';
+
+const ORG_A_ID = '01950000-0000-7000-8000-00000000000a';
+const ORG_B_ID = '01950000-0000-7000-8000-00000000000b';
+const USER_1_ID = '01950000-0000-7000-8000-000000000011';
+const USER_2_ID = '01950000-0000-7000-8000-000000000022';
+const PROJECT_1_ID = '01950000-0000-7000-8000-000000000501';
+const WO_1_ID = '01950000-0000-7000-8000-000000000601';
+const CA_1_ID = '01950000-0000-7000-8000-000000000701';
+const MAT_1_ID = '01950000-0000-7000-8000-000000000801';
+const STOCK_1_ID = '01950000-0000-7000-8000-000000000901';
+const WH_1_ID = '01950000-0000-7000-8000-000000000951';
+
+const encoder = new TextEncoder();
+
+function makeStepUpGate(
+  outcome: 'allow' | 'biometric' | 'kernel-step-up' | 'server-mfa-cancelled' | 'server-mfa-account-mismatch' | 'server-mfa-failed' = 'allow',
+): StepUpGate {
+  return {
+    confirm: vi.fn(async () => outcome === 'allow'),
+    run: vi.fn(async (_prompt, action) => {
+      if (outcome !== 'allow') {
+        return { ok: false, reason: outcome } as const;
+      }
+      return { ok: true, value: await action() } as const;
+    }),
+    reset: vi.fn(),
+  };
+}
+
+function makeProjectSnapshot(
+  projectId = PROJECT_1_ID,
+  savedAt = 1_770_000_000_000,
+): CachedProjectFieldOpsSnapshot {
+  return {
+    projectId,
+    projectName: 'Site Renovation Alpha',
+    projectCurrency: 'VND',
+    savedAt,
+    canManage: true,
+    canWrite: true,
+    canDirectStockWrite: true,
+    financeEnabled: true,
+    workOrders: [
+      {
+        id: WO_1_ID,
+        projectId,
+        vendorName: 'Tran Electrical Co',
+        vendorKind: 'company',
+        title: 'Main electrical panel wiring',
+        agreedAmount: '15000000.0000',
+        currency: 'VND',
+        vatRate: '10%',
+        dueOn: '2026-12-30',
+        status: 'submitted',
+        acceptedAmount: null,
+        acceptedVatAmount: null,
+        payableStatus: 'none',
+        financeProposalId: null,
+        latestRoundNo: 1,
+        latestClaimedAmount: '15000000.0000',
+        pitReminderRequired: false,
+        updatedAt: '2026-12-20T09:00:00Z',
+      },
+    ],
+    workOrdersTotal: 1,
+    workOrdersSummary: {
+      totalCount: 1,
+      openCount: 1,
+      submittedCount: 1,
+      acceptedCount: 0,
+      agreedTotalByCurrency: { VND: '15000000.0000' },
+      acceptedTotalByCurrency: {},
+    },
+    workOrdersTruncated: false,
+    cashAdvances: [
+      {
+        id: CA_1_ID,
+        projectId,
+        recipientName: 'Nguyen Van An',
+        advanceDate: '2026-12-15',
+        dueDate: '2026-12-28',
+        amount: '5000000.0000',
+        settledExpenseAmount: '2000000.0000',
+        returnedCashAmount: '0.0000',
+        overspendReimbursedAmount: '0.0000',
+        openRemainingAmount: '3000000.0000',
+        currency: 'VND',
+        purpose: 'Site materials phase 1',
+        status: 'partially_settled',
+        isOverdue: false,
+        financeAdvanceId: null,
+        financeAdvanceProposalId: null,
+        financeAdvanceStatus: null,
+        financeAdvanceProposalStatus: null,
+        settlementCount: 1,
+        unbridgedReceiptCount: 1,
+        unbridgedCashReturnCount: 0,
+        canManage: true,
+        updatedAt: '2026-12-20T09:00:00Z',
+      },
+    ],
+    cashAdvancesTotal: 1,
+    cashAdvancesSummary: {
+      totalAdvancedAmount: '5000000.0000',
+      totalSettledExpenseAmount: '2000000.0000',
+      totalReturnedCashAmount: '0.0000',
+      totalOverspendAmount: '0.0000',
+      openAdvanceAmount: '3000000.0000',
+      openAdvanceCount: 1,
+      overdueOpenCount: 0,
+    },
+    cashAdvancesTruncated: false,
+    materials: [
+      {
+        id: MAT_1_ID,
+        projectId,
+        sourceKind: 'manual',
+        itemCode: 'CAB-25',
+        itemName: 'Cadivi 2.5 Cable',
+        unit: 'm',
+        issuedOn: '2026-12-18',
+        quantity: '100.000000',
+        returnedQuantity: '10.000000',
+        netQuantity: '90.000000',
+        unitCost: '15000.0000',
+        unitCostProvisional: false,
+        netCostAmount: '1350000.0000',
+        currency: 'VND',
+        status: 'partially_returned',
+        returnCount: 1,
+        canManage: true,
+        updatedAt: '2026-12-20T09:00:00Z',
+      },
+    ],
+    materialsTotal: 1,
+    materialsSummary: {
+      totalIssuedCount: 1,
+      activeIssueCount: 1,
+      totalNetCostAmount: '1350000.0000',
+      provisionalCount: 0,
+      hasProvisionalCost: false,
+      manualCount: 1,
+      financeStockCount: 0,
+    },
+    materialsTruncated: false,
+  };
+}
+
+function makeFakeClient(overrides?: {
+  workOrders?: Partial<FieldOpsClient['projects']['workOrders']>;
+  cashAdvances?: Partial<FieldOpsClient['projects']['cashAdvances']>;
+  materials?: Partial<FieldOpsClient['projects']['materials']>;
+}): FieldOpsClient {
+  const snap = makeProjectSnapshot();
+  return {
+    projects: {
+      workOrders: {
+        list: vi.fn(async () => ({
+          projectId: PROJECT_1_ID,
+          items: snap.workOrders.map((wo) => ({
+            ...wo,
+            taskId: null,
+            milestoneId: null,
+            vendorPartyId: null,
+            vendorContact: 'secret@vendor.test',
+            vendorTaxCode: '0109998888',
+            scopeMd: 'Detailed private scope',
+            acceptedAt: null,
+            acceptedBy: null,
+            expenseId: null,
+            hasActiveLink: true,
+            linkExpiresAt: null,
+            linkRevokedAt: null,
+            createdBy: USER_1_ID,
+            createdAt: wo.updatedAt,
+          })),
+          total: 1,
+          summary: snap.workOrdersSummary,
+          financeEnabled: true,
+        })),
+        get: vi.fn(async () => ({
+          workOrder: {
+            ...snap.workOrders[0]!,
+            taskId: null,
+            milestoneId: null,
+            vendorPartyId: null,
+            vendorContact: null,
+            vendorTaxCode: null,
+            scopeMd: null,
+            acceptedAt: null,
+            acceptedBy: null,
+            expenseId: null,
+            hasActiveLink: true,
+            linkExpiresAt: null,
+            linkRevokedAt: null,
+            createdBy: USER_1_ID,
+            createdAt: '2026-12-20T09:00:00Z',
+            submissions: [],
+            unattachedAttachments: [],
+            financeProposalLive: null,
+            financeEnabled: true,
+          },
+        })),
+        accept: vi.fn(async () => ({
+          workOrder: {
+            ...snap.workOrders[0]!,
+            status: 'accepted' as const,
+            taskId: null,
+            milestoneId: null,
+            vendorPartyId: null,
+            vendorContact: null,
+            vendorTaxCode: null,
+            scopeMd: null,
+            acceptedAmount: '15000000.0000',
+            acceptedVatAmount: '1500000.0000',
+            acceptedAt: '2026-12-22T10:00:00Z',
+            acceptedBy: USER_1_ID,
+            expenseId: '01950000-0000-7000-8000-000000000e01',
+            financeProposalId: '01950000-0000-7000-8000-000000000f01',
+            payableStatus: 'proposal_pending' as const,
+            hasActiveLink: false,
+            linkExpiresAt: null,
+            linkRevokedAt: null,
+            createdBy: USER_1_ID,
+            createdAt: '2026-12-20T09:00:00Z',
+          },
+          expenseId: '01950000-0000-7000-8000-000000000e01',
+          netAmount: '15000000.0000',
+          vatAmount: '1500000.0000',
+          grossTotal: '16500000.0000',
+          financeProposalId: '01950000-0000-7000-8000-000000000f01',
+          payableStatus: 'proposal_pending' as const,
+          financeFallbackReason: null,
+          pitReminderRequired: false,
+        })),
+        requestRevision: vi.fn(async () => ({
+          workOrder: {
+            ...snap.workOrders[0]!,
+            status: 'revision_requested' as const,
+            taskId: null,
+            milestoneId: null,
+            vendorPartyId: null,
+            vendorContact: null,
+            vendorTaxCode: null,
+            scopeMd: null,
+            acceptedAt: null,
+            acceptedBy: null,
+            expenseId: null,
+            hasActiveLink: true,
+            linkExpiresAt: null,
+            linkRevokedAt: null,
+            createdBy: USER_1_ID,
+            createdAt: '2026-12-20T09:00:00Z',
+          },
+        })),
+        auditSubmission: vi.fn(async () => ({
+          projectId: PROJECT_1_ID,
+          workOrderId: WO_1_ID,
+          submissionId: '01950000-0000-7000-8000-000000000611',
+          roundNo: 1,
+          asOfDate: '2026-12-22',
+          locale: 'vi' as const,
+          agent: 'gm' as const,
+          operation: 'projects.work_order_audit' as const,
+          overallRisk: 'healthy' as const,
+          metrics: {
+            currency: 'VND' as const,
+            vendorKind: 'company' as const,
+            vatRate: '10%' as const,
+            agreedAmount: '15000000.0000',
+            claimedAmount: '15000000.0000',
+            effectiveAmount: '15000000.0000',
+            amountDelta: '0.0000',
+            amountDeltaDirection: 'exact' as const,
+            deliverableUrlCount: 1,
+            attachmentCount: 2,
+            dueOn: '2026-12-30',
+            submittedOn: '2026-12-20',
+            daysLate: 0,
+            pitReminderRequired: false,
+            scopeCharCount: 120,
+            summaryCharCount: 40,
+            hasBankInfo: true,
+          },
+          flags: [],
+          summary: 'Deterministic check passed with exact claimed amount.',
+          highlights: ['Claimed matches agreed amount.'],
+          checklistFindings: [],
+          source: 'deterministic' as const,
+          aiState: 'off' as const,
+          aiUnavailable: true,
+          fallbackReason: 'off' as const,
+          tainted: true as const,
+          humanApprovalRequired: true as const,
+        })),
+        ...overrides?.workOrders,
+      },
+      cashAdvances: {
+        list: vi.fn(async () => ({
+          projectId: PROJECT_1_ID,
+          projectCurrency: 'VND' as const,
+          items: snap.cashAdvances.map((ca) => ({
+            ...ca,
+            taskId: null,
+            milestoneId: null,
+            recipientUserId: null,
+            recipientPartyId: null,
+            note: null,
+            createdBy: USER_1_ID,
+            createdByDisplayName: 'Site Manager',
+            createdAt: ca.updatedAt,
+          })),
+          totalCount: 1,
+          hasMore: false,
+          summary: snap.cashAdvancesSummary,
+          linkedExpenseIds: [],
+          canManageProject: true,
+          canWrite: true,
+          marginSummary: {} as never,
+        })),
+        liveFinanceStatus: vi.fn(async () => ({
+          projectId: PROJECT_1_ID,
+          financeEnabled: true,
+          items: [
+            {
+              advanceId: CA_1_ID,
+              financeAdvanceId: null,
+              financeAdvanceStatus: null,
+              financeAdvanceAmount: null,
+              financeAdvanceSettledAmount: null,
+              financeAdvanceRemainingAmount: null,
+              financeAdvanceCurrency: null,
+              financeAdvanceProposalId: '01950000-0000-7000-8000-000000000f11',
+              financeAdvanceProposalStatus: 'pending' as const,
+              financeAdvanceDecisionNote: null,
+              financePayoutVoucherId: null,
+              financePayoutJournalEntryId: null,
+              settlementClaims: [],
+            },
+          ],
+        })),
+        create: vi.fn(async (arg) => ({
+          advance: {
+            ...snap.cashAdvances[0]!,
+            recipientName: arg.recipientName ?? 'Recipient',
+            amount: arg.amount,
+            taskId: null,
+            milestoneId: null,
+            recipientUserId: null,
+            recipientPartyId: null,
+            note: arg.note ?? null,
+            createdBy: USER_1_ID,
+            createdByDisplayName: 'Site Manager',
+            createdAt: '2026-12-22T10:00:00Z',
+          },
+          marginSummary: {} as never,
+        })),
+        settleExpense: vi.fn(async () => ({
+          advance: {} as never,
+          settlement: {} as never,
+          expense: {} as never,
+          marginSummary: {} as never,
+        })),
+        recordCashReturn: vi.fn(async () => ({
+          advance: {} as never,
+          settlement: {} as never,
+          marginSummary: {} as never,
+        })),
+        proposeFinanceAdvance: vi.fn(async () => ({
+          advance: {} as never,
+          financeAdvanceId: '01950000-0000-7000-8000-000000000a11',
+          proposalId: '01950000-0000-7000-8000-000000000f12',
+          bookAmount: '5000000.0000',
+          bookCurrency: 'VND' as const,
+          exchangeRate: null,
+          marginSummary: {} as never,
+        })),
+        proposeFinanceSettlement: vi.fn(async () => ({
+          advance: {} as never,
+          settlements: [],
+          claimId: '01950000-0000-7000-8000-000000000c11',
+          proposalId: '01950000-0000-7000-8000-000000000f13',
+          bookAmount: '2000000.0000',
+          bookCurrency: 'VND' as const,
+          exchangeRate: null,
+          marginSummary: {} as never,
+        })),
+        ...overrides?.cashAdvances,
+      },
+      materials: {
+        list: vi.fn(async () => ({
+          projectId: PROJECT_1_ID,
+          projectCurrency: 'VND' as const,
+          items: snap.materials.map((m) => ({
+            ...m,
+            taskId: null,
+            milestoneId: null,
+            financeStockItemId: null,
+            financeWarehouseId: null,
+            financeStockMoveId: null,
+            financeProposalId: null,
+            note: null,
+            createdBy: USER_1_ID,
+            createdByDisplayName: 'Site Manager',
+            createdAt: m.updatedAt,
+          })),
+          totalCount: 1,
+          hasMore: false,
+          summary: snap.materialsSummary,
+          canManageProject: true,
+          canWrite: true,
+          canDirectStockWrite: true,
+          marginSummary: {} as never,
+        })),
+        financeCatalog: vi.fn(async () => ({
+          projectId: PROJECT_1_ID,
+          projectCurrency: 'VND' as const,
+          financeEnabled: true,
+          bookCurrency: 'VND' as const,
+          canDirectStockWrite: true,
+          month: '2026-12',
+          items: [
+            {
+              id: STOCK_1_ID,
+              legalEntityId: ORG_A_ID,
+              code: 'CEM-01',
+              name: 'Portland Cement',
+              unit: 'bag',
+              stockAccount: '152',
+              onHand: '45.000000',
+              unitCost: '95000.0000',
+              provisional: false,
+              costingMethod: 'weighted_avg' as const,
+              trackLots: false,
+            },
+          ],
+          warehouses: [
+            {
+              id: WH_1_ID,
+              legalEntityId: ORG_A_ID,
+              code: 'MAIN',
+              name: 'Main Warehouse',
+              isDefault: true,
+              active: true,
+              persisted: true,
+            },
+          ],
+          outboundMoves: [],
+        })),
+        issue: vi.fn(async () => ({
+          issue: {
+            ...snap.materials[0]!,
+            taskId: null,
+            milestoneId: null,
+            financeStockItemId: null,
+            financeWarehouseId: null,
+            financeStockMoveId: null,
+            financeProposalId: null,
+            note: null,
+            createdBy: USER_1_ID,
+            createdByDisplayName: 'Site Manager',
+            createdAt: '2026-12-22T10:00:00Z',
+          },
+          marginSummary: {} as never,
+        })),
+        returnMaterial: vi.fn(async () => ({
+          issue: {} as never,
+          materialReturn: {} as never,
+          financeSynced: true,
+          marginSummary: {} as never,
+        })),
+        ...overrides?.materials,
+      },
+    },
+  };
+}
+
+describe('Pure BigInt decimal-string money & quantity arithmetic (#11749)', () => {
+  it('avoids floating-point drift on decimal sums, subtractions, products, and VAT previews', () => {
+    expect(sumDecimalMoneyStrings(['0.1', '0.2'])).toBe('0.3');
+    expect(sumDecimalMoneyStrings(['999999999999.9999', '0.0001'])).toBe('1000000000000');
+    expect(subtractDecimalStrings('5000000.0000', '1999999.7500')).toBe('3000000.25');
+    expect(compareDecimalStrings('10.500000', '10.5', 6)).toBe(0);
+    expect(compareDecimalStrings('90.000001', '90', 6)).toBe(1);
+    expect(multiplyQtyByUnitCost('2.5', '150000.25')).toBe('375000.625');
+    expect(multiplyQtyByUnitCost('0.333333', '100')).toBe('33.3333');
+    expect(computeWorkOrderVatAndGross('15000000', '8%')).toEqual({
+      net: '15000000',
+      vat: '1200000',
+      gross: '16200000',
+    });
+    expect(computeWorkOrderVatAndGross('15000000', 'KCT')).toEqual({
+      net: '15000000',
+      vat: '0',
+      gross: '15000000',
+    });
+    expect(formatQuantityCompact('12.500000')).toBe('12.5');
+    expect(formatQuantityCompact('5.000000')).toBe('5');
+    expect(parseDecimalToScaledBigInt('not-a-number', 4)).toBeNull();
+  });
+
+  it('validates amounts, quantities, exchange rates, dates, and accounting codes strictly', () => {
+    expect(validatePositiveMoneyInput('1500000.25').ok).toBe(true);
+    expect(validatePositiveMoneyInput('0').ok).toBe(false);
+    expect(validatePositiveMoneyInput('-500').ok).toBe(false);
+    expect(validateNonNegativeMoneyInput('0').ok).toBe(true);
+    expect(validatePositiveQuantityInput('0.000001').ok).toBe(true);
+    expect(validatePositiveQuantityInput('0').ok).toBe(false);
+    expect(validateFieldOpsExchangeRate('25400.5').ok).toBe(true);
+    expect(validateFieldOpsExchangeRate('0').ok).toBe(false);
+    expect(validateLocalDateYmd('2026-12-22').ok).toBe(true);
+    expect(validateLocalDateYmd('2026-02-30').ok).toBe(false);
+    expect(validateAccountCodeInput('1111').ok).toBe(true);
+    expect(validateAccountCodeInput('1121.VCB').ok).toBe(true);
+    expect(validateAccountCodeInput('bad code!').ok).toBe(false);
+  });
+});
+
+describe('Single-flight action lock (#11749)', () => {
+  it('blocks duplicate concurrent keys while allowing distinct actions', () => {
+    const lock = createFieldOpsActionLock();
+    expect(lock.tryAcquire('wo:accept:1')).toBe(true);
+    expect(lock.tryAcquire('wo:accept:1')).toBe(false);
+    expect(lock.isBusy('wo:accept:1')).toBe(true);
+    expect(lock.tryAcquire('ca:create')).toBe(true);
+    expect(lock.hasAnyBusy()).toBe(true);
+    lock.release('wo:accept:1');
+    expect(lock.isBusy('wo:accept:1')).toBe(false);
+    expect(lock.tryAcquire('wo:accept:1')).toBe(true);
+  });
+});
+
+describe('Encrypted Keychain-chunked Field Ops Cache & Session Wipe (#11749)', () => {
+  it('enforces strict (serverUrl, orgId, userId) scoping, chunks within Keychain byte limit, and strips sensitive fields', async () => {
+    const store = memoryStore();
+    const cache = createTeamworkFieldOpsCache(store);
+    const snap = makeProjectSnapshot();
+
+    // Inject sensitive fields onto raw object to verify sanitizer strips them.
+    const dirty = {
+      ...snap,
+      workOrders: [
+        {
+          ...snap.workOrders[0]!,
+          bankInfo: { bankName: 'VCB', accountNumber: '0123456789', accountHolder: 'Vendor' },
+          vendorContact: 'private@vendor.vn',
+          vendorTaxCode: '0101234567',
+          magicUrl: 'https://app.ludy.vn/-/work-order#secret',
+        },
+      ],
+    };
+    const sanitized = sanitizeProjectFieldOpsSnapshot(dirty);
+    expect(sanitized).not.toBeNull();
+    const serializedSanitized = JSON.stringify(sanitized);
+    expect(serializedSanitized).not.toContain('0123456789');
+    expect(serializedSanitized).not.toContain('private@vendor.vn');
+    expect(serializedSanitized).not.toContain('0101234567');
+    expect(serializedSanitized).not.toContain('work-order#secret');
+
+    const saved = await cache.saveProject(
+      { serverUrl: SERVER, orgId: ORG_A_ID, orgSlug: 'org-a', userId: USER_1_ID },
+      snap,
+    );
+    expect(saved?.projects).toHaveLength(1);
+
+    for (const value of store.data.values()) {
+      expect(encoder.encode(value).length).toBeLessThanOrEqual(MAX_FIELD_OPS_CACHE_CHUNK_BYTES);
+    }
+
+    // Matching scope loads cleanly
+    const loaded = await cache.loadProject(
+      { serverUrl: SERVER, orgId: ORG_A_ID, userId: USER_1_ID },
+      PROJECT_1_ID,
+    );
+    expect(loaded?.projectId).toBe(PROJECT_1_ID);
+
+    // Wrong org, wrong user, wrong server all return null
+    expect(
+      await cache.loadProject({ serverUrl: SERVER, orgId: ORG_B_ID, userId: USER_1_ID }, PROJECT_1_ID),
+    ).toBeNull();
+    expect(
+      await cache.loadProject({ serverUrl: SERVER, orgId: ORG_A_ID, userId: USER_2_ID }, PROJECT_1_ID),
+    ).toBeNull();
+    expect(
+      await cache.loadProject(
+        { serverUrl: 'https://other.ludy.vn', orgId: ORG_A_ID, userId: USER_1_ID },
+        PROJECT_1_ID,
+      ),
+    ).toBeNull();
+
+    // Verified slug lookup works only for matching user/slug
+    const bySlug = await cache.loadByVerifiedSlug(SERVER, 'org-a', USER_1_ID);
+    expect(bySlug?.orgId).toBe(ORG_A_ID);
+    expect(await cache.loadByVerifiedSlug(SERVER, 'org-b', USER_1_ID)).toBeNull();
+    expect(await cache.loadByVerifiedSlug(SERVER, 'org-a', USER_2_ID)).toBeNull();
+  });
+
+  it('enforces bounded LRU retention and epoch fencing against stale writes after clear()', async () => {
+    const store = memoryStore();
+    const cache = createTeamworkFieldOpsCache(store);
+    const scope = { serverUrl: SERVER, orgId: ORG_A_ID, orgSlug: 'org-a', userId: USER_1_ID };
+
+    for (let i = 1; i <= MAX_CACHED_FIELD_OPS_PROJECTS + 2; i += 1) {
+      const pid = `01950000-0000-7000-8000-00000000050${i}`;
+      await cache.saveProject(scope, makeProjectSnapshot(pid, 1_770_000_000_000 + i * 1000));
+    }
+    const full = await cache.load(scope);
+    expect(full?.projects).toHaveLength(MAX_CACHED_FIELD_OPS_PROJECTS);
+
+    const epochBeforeClear = cache.epoch();
+    await cache.clear();
+    expect(store.data.size).toBe(0);
+
+    // Stale write with old epoch must be dropped
+    const staleRes = await cache.saveProject(scope, makeProjectSnapshot(), {
+      expectedEpoch: epochBeforeClear,
+    });
+    expect(staleRes).toBeNull();
+    expect(store.data.size).toBe(0);
+  });
+
+  it('wipes cache automatically on org switch and sign-out via bindFieldOpsCacheSessionWipe', async () => {
+    let currentState: SessionState = {
+      status: 'active',
+      serverUrl: SERVER,
+      orgSlug: 'org-a',
+    };
+    let currentUserId: string | null = USER_1_ID;
+    const listeners = new Set<() => void>();
+    const fakeSession = {
+      state: () => currentState,
+      boundUserId: () => currentUserId,
+      subscribe: (fn: () => void) => {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+    };
+    const clearSpy = vi.fn(async () => undefined);
+    const unsub = bindFieldOpsCacheSessionWipe(fakeSession, { clear: clearSpy });
+
+    // Org switch wipes cache
+    currentState = { status: 'active', serverUrl: SERVER, orgSlug: 'org-b' };
+    listeners.forEach((fn) => fn());
+    expect(clearSpy).toHaveBeenCalledTimes(1);
+
+    // Sign out wipes cache
+    currentState = { status: 'signed-out', notice: null };
+    currentUserId = null;
+    listeners.forEach((fn) => fn());
+    expect(clearSpy).toHaveBeenCalledTimes(2);
+
+    unsub();
+  });
+});
+
+describe('Field Ops RPC Loaders, Idempotency Keys, AI-Off Safety, & Step-Up MFA (#11749)', () => {
+  it('loads Work Orders, Cash Advances (+ liveFinanceStatus), and Materials with zero AI auto-spend', async () => {
+    const client = makeFakeClient();
+    const res = await loadProjectFieldOpsFromServer({
+      client,
+      projectId: PROJECT_1_ID,
+      projectName: 'Site Renovation Alpha',
+    });
+
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.partial).toBe(false);
+    expect(res.value.workOrders).toHaveLength(1);
+    expect(res.value.cashAdvances).toHaveLength(1);
+    expect(res.value.cashAdvances[0]?.financeAdvanceProposalStatus).toBe('pending');
+    expect(res.value.materials).toHaveLength(1);
+    expect(client.projects.workOrders.auditSubmission).not.toHaveBeenCalled();
+  });
+
+  it('runs on-demand auditSubmission only when explicitly invoked and works when AI is off', async () => {
+    const client = makeFakeClient();
+    const res = await auditWorkOrderSubmissionOnServer({
+      client,
+      projectId: PROJECT_1_ID,
+      workOrderId: WO_1_ID,
+      locale: 'vi',
+    });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.value.source).toBe('deterministic');
+    expect(res.value.aiState).toBe('off');
+    expect(res.value.humanApprovalRequired).toBe(true);
+  });
+
+  it('guards Finance handoffs and R2 material writes with StepUpGate and always sends idempotencyKey', async () => {
+    const client = makeFakeClient();
+    const crypto = counterCrypto();
+    const stepUpAllow = makeStepUpGate('allow');
+    const stepUpCancel = makeStepUpGate('biometric');
+    const stepUpKernelMfa = makeStepUpGate('kernel-step-up');
+
+    // Work Order accept with Finance payable proposal uses StepUpGate + idempotencyKey
+    const woAccept = await acceptWorkOrderOnServer({
+      client,
+      stepUp: stepUpAllow,
+      crypto,
+      projectId: PROJECT_1_ID,
+      workOrderId: WO_1_ID,
+      acceptedAmount: '15000000',
+      vatRate: '10%',
+      createFinancePayableProposal: true,
+      stepUpPrompt: 'Verify accept',
+    });
+    expect(woAccept.ok).toBe(true);
+    expect(stepUpAllow.run).toHaveBeenCalledTimes(1);
+    expect(client.projects.workOrders.accept).toHaveBeenCalledWith(
+      expect.objectContaining({
+        idempotencyKey: expect.stringMatching(/^[0-9a-f-]{36}$/i),
+      }),
+    );
+
+    // Request revision requires note and sends idempotencyKey
+    expect(
+      (
+        await requestWorkOrderRevisionOnServer({
+          client,
+          crypto,
+          projectId: PROJECT_1_ID,
+          workOrderId: WO_1_ID,
+          decisionNote: '   ',
+        })
+      ).ok,
+    ).toBe(false);
+    const revOk = await requestWorkOrderRevisionOnServer({
+      client,
+      crypto,
+      projectId: PROJECT_1_ID,
+      workOrderId: WO_1_ID,
+      decisionNote: 'Missing test report photo',
+    });
+    expect(revOk.ok).toBe(true);
+    expect(client.projects.workOrders.requestRevision).toHaveBeenCalledWith(
+      expect.objectContaining({
+        decisionNote: 'Missing test report photo',
+        idempotencyKey: expect.stringMatching(/^[0-9a-f-]{36}$/i),
+      }),
+    );
+
+    // Cash advance create, settleExpense, recordCashReturn all send idempotencyKey
+    const caCreate = await createCashAdvanceOnServer({
+      client,
+      crypto,
+      projectId: PROJECT_1_ID,
+      recipientName: 'Le Minh',
+      advanceDate: '2026-12-22',
+      amount: '3000000',
+      currency: 'VND',
+      purpose: 'Site consumables',
+    });
+    expect(caCreate.ok).toBe(true);
+    expect(client.projects.cashAdvances.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        idempotencyKey: expect.stringMatching(/^[0-9a-f-]{36}$/i),
+      }),
+    );
+
+    const caSettle = await settleCashAdvanceExpenseOnServer({
+      client,
+      crypto,
+      projectId: PROJECT_1_ID,
+      advanceId: CA_1_ID,
+      category: 'equipment',
+      title: 'Drill bits',
+      incurredOn: '2026-12-22',
+      amount: '450000',
+    });
+    expect(caSettle.ok).toBe(true);
+    expect(client.projects.cashAdvances.settleExpense).toHaveBeenCalledWith(
+      expect.objectContaining({
+        idempotencyKey: expect.stringMatching(/^[0-9a-f-]{36}$/i),
+      }),
+    );
+
+    const caReturn = await recordCashAdvanceReturnOnServer({
+      client,
+      crypto,
+      projectId: PROJECT_1_ID,
+      advanceId: CA_1_ID,
+      returnedOn: '2026-12-22',
+      amount: '550000',
+    });
+    expect(caReturn.ok).toBe(true);
+    expect(client.projects.cashAdvances.recordCashReturn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        idempotencyKey: expect.stringMatching(/^[0-9a-f-]{36}$/i),
+      }),
+    );
+
+    // Cash advance Finance handoffs go through StepUpGate
+    const propAdvCancelled = await proposeFinanceCashAdvanceOnServer({
+      client,
+      stepUp: stepUpCancel,
+      crypto,
+      projectId: PROJECT_1_ID,
+      advanceId: CA_1_ID,
+      stepUpPrompt: 'Verify advance',
+    });
+    expect(propAdvCancelled).toEqual({
+      ok: false,
+      kind: 'step-up-cancelled',
+      code: 'biometric',
+      message: null,
+    });
+    expect(client.projects.cashAdvances.proposeFinanceAdvance).not.toHaveBeenCalled();
+
+    const propSettleMfa = await proposeFinanceCashAdvanceSettlementOnServer({
+      client,
+      stepUp: stepUpKernelMfa,
+      crypto,
+      projectId: PROJECT_1_ID,
+      advanceId: CA_1_ID,
+      stepUpPrompt: 'Verify settlement',
+    });
+    expect(propSettleMfa).toEqual({
+      ok: false,
+      kind: 'mfa',
+      code: 'STEP_UP_REQUIRED',
+      message: null,
+    });
+
+    // R2 Material issue (manual + finance_stock) & returnMaterial require StepUpGate + idempotencyKey
+    const matCatalog = await loadMaterialFinanceCatalogFromServer({
+      client,
+      projectId: PROJECT_1_ID,
+    });
+    expect(matCatalog.ok).toBe(true);
+
+    const matIssueManual = await issueProjectMaterialOnServer({
+      client,
+      stepUp: stepUpAllow,
+      crypto,
+      projectId: PROJECT_1_ID,
+      sourceKind: 'manual',
+      issuedOn: '2026-12-22',
+      quantity: '12.5',
+      itemName: 'PVC Pipe',
+      unit: 'm',
+      unitCost: '22000',
+      stepUpPrompt: 'Verify issue',
+    });
+    expect(matIssueManual.ok).toBe(true);
+    expect(client.projects.materials.issue).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourceKind: 'manual',
+        idempotencyKey: expect.stringMatching(/^[0-9a-f-]{36}$/i),
+      }),
+    );
+
+    const matIssueStock = await issueProjectMaterialOnServer({
+      client,
+      stepUp: stepUpAllow,
+      crypto,
+      projectId: PROJECT_1_ID,
+      sourceKind: 'finance_stock',
+      issuedOn: '2026-12-22',
+      quantity: '5',
+      financeStockItemId: STOCK_1_ID,
+      financeWarehouseId: WH_1_ID,
+      stepUpPrompt: 'Verify stock issue',
+    });
+    expect(matIssueStock.ok).toBe(true);
+
+    // Partial return exceeding net quantity is rejected client-side using BigInt comparison
+    const matReturnTooMuch = await returnProjectMaterialOnServer({
+      client,
+      stepUp: stepUpAllow,
+      crypto,
+      projectId: PROJECT_1_ID,
+      issueId: MAT_1_ID,
+      returnKind: 'partial_return',
+      returnedOn: '2026-12-22',
+      quantity: '91',
+      maxNetQuantity: '90.000000',
+      stepUpPrompt: 'Verify return',
+    });
+    expect(matReturnTooMuch).toEqual({
+      ok: false,
+      kind: 'validation',
+      code: 'QUANTITY_EXCEEDS_NET',
+      message: null,
+    });
+    expect(client.projects.materials.returnMaterial).not.toHaveBeenCalled();
+
+    const matReturnOk = await returnProjectMaterialOnServer({
+      client,
+      stepUp: stepUpAllow,
+      crypto,
+      projectId: PROJECT_1_ID,
+      issueId: MAT_1_ID,
+      returnKind: 'partial_return',
+      returnedOn: '2026-12-22',
+      quantity: '15.5',
+      maxNetQuantity: '90.000000',
+      stepUpPrompt: 'Verify return',
+    });
+    expect(matReturnOk.ok).toBe(true);
+    expect(client.projects.materials.returnMaterial).toHaveBeenCalledWith(
+      expect.objectContaining({
+        returnKind: 'partial_return',
+        quantity: '15.5',
+        idempotencyKey: expect.stringMatching(/^[0-9a-f-]{36}$/i),
+      }),
+    );
+  });
+
+  it('blocks all mutations cleanly when offline and maps MFA / StepUp errors', async () => {
+    const client = makeFakeClient();
+    const crypto = counterCrypto();
+    const stepUp = makeStepUpGate('allow');
+
+    const offlineIssue = await issueProjectMaterialOnServer({
+      client,
+      stepUp,
+      crypto,
+      projectId: PROJECT_1_ID,
+      sourceKind: 'manual',
+      issuedOn: '2026-12-22',
+      quantity: '1',
+      itemName: 'Tape',
+      unit: 'roll',
+      unitCost: '10000',
+      stepUpPrompt: 'Verify',
+      isOffline: true,
+    });
+    expect(offlineIssue.ok).toBe(false);
+    if (!offlineIssue.ok) expect(offlineIssue.kind).toBe('offline');
+    expect(client.projects.materials.issue).not.toHaveBeenCalled();
+
+    const onKernelError = vi.fn();
+    const mfaErr = Object.assign(new Error('step up required'), {
+      code: 'STEP_UP_REQUIRED',
+      status: 403,
+    });
+    const norm = normalizeFieldOpsError(mfaErr, onKernelError);
+    expect(norm.kind).toBe('mfa');
+    expect(onKernelError).toHaveBeenCalledWith(mfaErr);
+  });
+});
+
+describe('Wipe wiring, hygiene, touch targets, and VI/EN i18n parity (#11749)', () => {
+  it('wipes teamworkFieldOpsCache in wipeLocalMobileData and disconnectDeviceAndWipe', async () => {
+    const clearTeamworkFieldOpsCache = vi.fn(async () => undefined);
+    const deps = {
+      clearQueryCache: vi.fn(),
+      clearApprovalsCache: vi.fn(async () => undefined),
+      clearContactsCache: vi.fn(async () => undefined),
+      clearConversationsCache: vi.fn(async () => undefined),
+      clearMeetingsCache: vi.fn(async () => undefined),
+      clearCaptureQueue: vi.fn(async () => undefined),
+      clearTeamworkFieldOpsCache,
+      clearDeploymentAi: vi.fn(),
+    };
+    await wipeLocalMobileData(deps);
+    expect(clearTeamworkFieldOpsCache).toHaveBeenCalledTimes(1);
+
+    await disconnectDeviceAndWipe({
+      ...deps,
+      signOut: vi.fn(async () => undefined),
+    });
+    expect(clearTeamworkFieldOpsCache).toHaveBeenCalledTimes(2);
+  });
+
+  it('wires teamworkFieldOpsCache, ProjectFieldOpsSheet, and obeys all mobile hygiene & touch-target rules', () => {
+    const root = join(import.meta.dirname, '..', 'src');
+    const runtimeSrc = readFileSync(join(root, 'runtime.ts'), 'utf8');
+    const appSrc = readFileSync(join(root, 'App.tsx'), 'utf8');
+    const privacySrc = readFileSync(join(root, 'screens', 'account', 'AccountPrivacyScreen.tsx'), 'utf8');
+    const pulseSrc = readFileSync(join(root, 'screens', 'teamwork', 'ProjectsPulseView.tsx'), 'utf8');
+    const workspaceSrc = readFileSync(join(root, 'screens', 'teamwork', 'TeamworkWorkspaceScreen.tsx'), 'utf8');
+    const cacheSrc = readFileSync(join(root, 'screens', 'teamwork', 'field-ops-cache.ts'), 'utf8');
+    const modelSrc = readFileSync(join(root, 'screens', 'teamwork', 'field-ops-model.ts'), 'utf8');
+    const sheetSrc = readFileSync(join(root, 'screens', 'teamwork', 'ProjectFieldOpsSheet.tsx'), 'utf8');
+
+    expect(runtimeSrc).toContain('createTeamworkFieldOpsCache(secureKeyValue)');
+    expect(runtimeSrc).toContain('bindFieldOpsCacheSessionWipe(session, teamworkFieldOpsCache)');
+    expect(appSrc).toContain('void teamworkFieldOpsCache.clear()');
+    expect(appSrc).toContain('clearTeamworkFieldOpsCache: () => teamworkFieldOpsCache.clear()');
+    expect(privacySrc).toContain('clearTeamworkFieldOpsCache: () => teamworkFieldOpsCache.clear()');
+    expect(pulseSrc).toContain('onOpenFieldOps');
+    expect(workspaceSrc).toContain('<ProjectFieldOpsSheet');
+    expect(sheetSrc).toContain('minHeight: 48');
+
+    for (const src of [cacheSrc, modelSrc, sheetSrc]) {
+      expect(src).not.toMatch(/\bconsole\.(log|info|debug|warn|error|trace)\b/);
+      expect(src).not.toMatch(/AsyncStorage|async-storage|MMKV|WebView|Linking\.openURL/);
+      expect(src).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+      expect(src).not.toMatch(/[\u2014\u2013]/);
+      expect(src).not.toMatch(/parseFloat\s*\(|Number\s*\(/);
+      expect(src).not.toMatch(/trợ lý|assistant/i);
+    }
+  });
+
+  it('maintains strict VI/EN i18n parity for teamwork.fieldOps.* with zero em/en dashes and zero assistant wording', () => {
+    const viKeys = Object.keys(TEAMWORK_MESSAGES_VI).filter((k) =>
+      k.startsWith('teamwork.fieldOps.'),
+    );
+    const enKeys = Object.keys(TEAMWORK_MESSAGES_EN).filter((k) =>
+      k.startsWith('teamwork.fieldOps.'),
+    );
+    expect(viKeys.length).toBeGreaterThanOrEqual(80);
+    expect(enKeys).toEqual(viKeys);
+
+    const placeholders = (text: string) =>
+      [...text.matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]).sort();
+    for (const key of viKeys) {
+      const viText = MESSAGES.vi[key as keyof typeof MESSAGES.vi];
+      const enText = MESSAGES.en[key as keyof typeof MESSAGES.en];
+      expect(viText.trim().length, `empty vi ${key}`).toBeGreaterThan(0);
+      expect(enText.trim().length, `empty en ${key}`).toBeGreaterThan(0);
+      expect(placeholders(viText), `placeholders ${key}`).toEqual(placeholders(enText));
+      expect(viText, `em/en dash vi ${key}`).not.toMatch(/[\u2014\u2013]/);
+      expect(enText, `em/en dash en ${key}`).not.toMatch(/[\u2014\u2013]/);
+      expect(viText, `assistant wording vi ${key}`).not.toMatch(/trợ lý|assistant/i);
+      expect(enText, `assistant wording en ${key}`).not.toMatch(/trợ lý|assistant/i);
+      expect(viText, `coworker chat vi ${key}`).not.toMatch(/Hỏi\s+(Ly|Uy|Dy|My|Ty)/i);
+      expect(enText, `coworker chat en ${key}`).not.toMatch(/Ask\s+(Ly|Uy|Dy|My|Ty)/i);
+    }
+  });
+});

@@ -1,0 +1,2648 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Mobile Project Field Ops Sheet (Wave 37B Slice 2, issue #11749):
+// Segmented tabs for Subcontractor Work Orders (R1 + on-demand @Vy audit),
+// Cash Advances TK 141 (R1 + idempotent settlements & Finance handoffs),
+// and Warehouse / Manual Project Materials (R2 StepUpGate protected issue & return).
+// Works 100% with AI off; offline mode renders scoped Keychain-cached read-only snapshot and blocks writes.
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import type { StepUpGate } from '../../auth/step-up.ts';
+import { t, teamworkFieldOpsCache, stepUp as runtimeStepUp } from '../../runtime.ts';
+import { deviceCrypto } from '../../platform/crypto.ts';
+import {
+  Badge,
+  Banner,
+  Body,
+  CheckboxRow,
+  ChoiceChip,
+  DangerButton,
+  PrimaryButton,
+  SecondaryButton,
+  SectionHeading,
+} from '../../ui/parts.tsx';
+import { styles, usePalette } from '../../ui/theme.ts';
+import {
+  formatDateShort,
+  formatDateTimeShort,
+  formatMoney,
+  type Locale,
+  type RandomBytesPort,
+} from '../approvals/format.ts';
+import type { TeamworkFeedbackBanner } from './MyWorkMobileView.tsx';
+import type {
+  CachedFieldOpsCashAdvance,
+  CachedFieldOpsCurrency,
+  CachedFieldOpsMaterial,
+  CachedFieldOpsWorkOrder,
+  CachedMaterialSourceKind,
+  CachedProjectFieldOpsSnapshot,
+  CachedWorkOrderVatRate,
+  TeamworkFieldOpsCache,
+} from './field-ops-cache.ts';
+import {
+  FIELD_OPS_CURRENCIES,
+  FIELD_OPS_EXPENSE_CATEGORIES,
+  MAX_ADVANCE_PURPOSE_LEN,
+  MAX_EXPENSE_NOTE_LEN,
+  MAX_EXPENSE_TITLE_LEN,
+  MAX_FIELD_OPS_NOTE_LEN,
+  MAX_MATERIAL_CODE_LEN,
+  MAX_MATERIAL_NAME_LEN,
+  MAX_MATERIAL_UNIT_LEN,
+  MAX_RECIPIENT_NAME_LEN,
+  MAX_VENDOR_NAME_LEN,
+  MAX_WORK_ORDER_DECISION_NOTE_LEN,
+  WORK_ORDER_VAT_RATES,
+  acceptWorkOrderOnServer,
+  auditWorkOrderSubmissionOnServer,
+  cashAdvanceProposalStatusLabelKey,
+  cashAdvanceStatusLabelKey,
+  cashAdvanceStatusTone,
+  computeWorkOrderVatAndGross,
+  createCashAdvanceOnServer,
+  createFieldOpsActionLock,
+  formatQuantityCompact,
+  issueProjectMaterialOnServer,
+  loadMaterialFinanceCatalogFromServer,
+  loadProjectFieldOpsFromServer,
+  loadWorkOrderDetailFromServer,
+  materialSourceLabelKey,
+  materialStatusLabelKey,
+  materialStatusTone,
+  multiplyQtyByUnitCost,
+  proposeFinanceCashAdvanceOnServer,
+  proposeFinanceCashAdvanceSettlementOnServer,
+  recordCashAdvanceReturnOnServer,
+  requestWorkOrderRevisionOnServer,
+  returnProjectMaterialOnServer,
+  settleCashAdvanceExpenseOnServer,
+  workOrderPayableLabelKey,
+  workOrderStatusLabelKey,
+  workOrderStatusTone,
+  type FieldOpsActionOutcome,
+  type FieldOpsClient,
+  type FieldOpsExpenseCategory,
+  type FieldOpsPaymentMethod,
+  type FieldOpsTab,
+  type MaterialFinanceCatalogApiResult,
+  type MaterialReturnKind,
+  type WorkOrderAuditSubmissionApiResult,
+  type WorkOrderGetApiResult,
+} from './field-ops-model.ts';
+import { expenseCategoryLabelKey } from './manager-approvals-model.ts';
+
+export interface ProjectFieldOpsTarget {
+  projectId: string;
+  projectName: string;
+  canManage: boolean;
+  canWrite: boolean;
+}
+
+export interface ProjectFieldOpsSheetProps {
+  client: FieldOpsClient;
+  serverUrl: string;
+  orgId: string | null;
+  orgSlug: string;
+  userId: string | null;
+  projectId: string;
+  projectName: string;
+  canManageFallback: boolean;
+  canWriteFallback: boolean;
+  locale: Locale;
+  todayIso: string;
+  isOfflineOrReadOnly: boolean;
+  verifyingMfa?: boolean;
+  mfaFeedback?: string | null;
+  refreshToken?: number;
+  stepUp?: StepUpGate;
+  crypto?: RandomBytesPort;
+  cache?: TeamworkFieldOpsCache;
+  isScopeStillActive?: () => boolean;
+  onVerifyMfa?: () => void;
+  onKernelError?: (error: unknown) => void;
+  onBack: () => void;
+}
+
+function mapValidationCodeToText(code: string | null): string {
+  switch (code) {
+    case 'INVALID_AMOUNT':
+      return t('teamwork.fieldOps.validation.invalidAmount');
+    case 'INVALID_UNIT_COST':
+      return t('teamwork.fieldOps.validation.invalidUnitCost');
+    case 'INVALID_QUANTITY':
+      return t('teamwork.fieldOps.validation.invalidQuantity');
+    case 'QUANTITY_EXCEEDS_NET':
+      return t('teamwork.fieldOps.validation.quantityExceedsNet');
+    case 'INVALID_DATE':
+    case 'INVALID_DUE_DATE':
+      return t('teamwork.fieldOps.validation.invalidDate');
+    case 'INVALID_EXCHANGE_RATE':
+      return t('teamwork.fieldOps.validation.invalidExchangeRate');
+    case 'INVALID_ACCOUNT':
+      return t('teamwork.fieldOps.validation.invalidAccount');
+    case 'STOCK_ITEM_REQUIRED':
+      return t('teamwork.fieldOps.validation.selectStockItem');
+    case 'INVALID_DECISION_NOTE':
+      return t('teamwork.fieldOps.wo.revisionNoteRequired');
+    default:
+      return t('teamwork.fieldOps.validation.requiredFields');
+  }
+}
+
+export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
+  const {
+    client,
+    serverUrl,
+    orgId,
+    orgSlug,
+    userId,
+    projectId,
+    projectName,
+    canManageFallback,
+    canWriteFallback,
+    locale,
+    todayIso,
+    isOfflineOrReadOnly,
+    verifyingMfa = false,
+    mfaFeedback = null,
+    refreshToken = 0,
+    stepUp = runtimeStepUp,
+    crypto = deviceCrypto,
+    cache = teamworkFieldOpsCache,
+    isScopeStillActive,
+    onVerifyMfa,
+    onKernelError,
+    onBack,
+  } = props;
+
+  const palette = usePalette();
+  const [activeTab, setActiveTab] = useState<FieldOpsTab>('work-orders');
+  const [snapshot, setSnapshot] = useState<CachedProjectFieldOpsSnapshot | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [partialWarning, setPartialWarning] = useState(false);
+  const [errorText, setErrorText] = useState<string | null>(null);
+  const [needsMfa, setNeedsMfa] = useState(false);
+  const [feedback, setFeedback] = useState<TeamworkFeedbackBanner | null>(null);
+  const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(() => new Set());
+
+  // Work Order detail + forms
+  const [expandedWoId, setExpandedWoId] = useState<string | null>(null);
+  const [woDetailById, setWoDetailById] = useState<
+    Record<string, WorkOrderGetApiResult['workOrder']>
+  >({});
+  const [loadingWoDetailId, setLoadingWoDetailId] = useState<string | null>(null);
+  const [woAuditById, setWoAuditById] = useState<
+    Record<string, WorkOrderAuditSubmissionApiResult>
+  >({});
+  const [woAcceptAmount, setWoAcceptAmount] = useState('');
+  const [woAcceptVat, setWoAcceptVat] = useState<CachedWorkOrderVatRate>('KCT');
+  const [woAcceptCreatePayable, setWoAcceptCreatePayable] = useState(true);
+  const [woAcceptBillable, setWoAcceptBillable] = useState(false);
+  const [woDecisionNote, setWoDecisionNote] = useState('');
+
+  // Cash Advance forms
+  const [newCaOpen, setNewCaOpen] = useState(false);
+  const [caRecipient, setCaRecipient] = useState('');
+  const [caAmount, setCaAmount] = useState('');
+  const [caCurrency, setCaCurrency] = useState<CachedFieldOpsCurrency>('VND');
+  const [caDate, setCaDate] = useState(todayIso);
+  const [caDueDate, setCaDueDate] = useState('');
+  const [caPurpose, setCaPurpose] = useState('');
+  const [caNote, setCaNote] = useState('');
+  const [expandedCaId, setExpandedCaId] = useState<string | null>(null);
+  const [settleCat, setSettleCat] = useState<FieldOpsExpenseCategory>('contractor');
+  const [settleTitle, setSettleTitle] = useState('');
+  const [settleVendor, setSettleVendor] = useState('');
+  const [settleDate, setSettleDate] = useState(todayIso);
+  const [settleAmount, setSettleAmount] = useState('');
+  const [settleBillable, setSettleBillable] = useState(false);
+  const [settleNote, setSettleNote] = useState('');
+  const [returnDate, setReturnDate] = useState(todayIso);
+  const [returnAmount, setReturnAmount] = useState('');
+  const [returnNote, setReturnNote] = useState('');
+  const [caPayoutAccount, setCaPayoutAccount] = useState('1111');
+  const [caExpenseAccount, setCaExpenseAccount] = useState('6422');
+  const [caPaymentMethod, setCaPaymentMethod] = useState<FieldOpsPaymentMethod>('cash');
+  const [caFxRate, setCaFxRate] = useState('');
+
+  // Materials forms
+  const [newMatOpen, setNewMatOpen] = useState(false);
+  const [matSourceKind, setMatSourceKind] = useState<CachedMaterialSourceKind>('manual');
+  const [matName, setMatName] = useState('');
+  const [matCode, setMatCode] = useState('');
+  const [matUnit, setMatUnit] = useState('');
+  const [matQty, setMatQty] = useState('');
+  const [matUnitCost, setMatUnitCost] = useState('');
+  const [matDate, setMatDate] = useState(todayIso);
+  const [matNote, setMatNote] = useState('');
+  const [matFxRate, setMatFxRate] = useState('');
+  const [catalogSearch, setCatalogSearch] = useState('');
+  const [catalog, setCatalog] = useState<MaterialFinanceCatalogApiResult | null>(null);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [selectedStockItemId, setSelectedStockItemId] = useState<string | null>(null);
+  const [selectedWarehouseId, setSelectedWarehouseId] = useState<string | null>(null);
+  const [expandedMatId, setExpandedMatId] = useState<string | null>(null);
+  const [matReturnKind, setMatReturnKind] = useState<MaterialReturnKind>('partial_return');
+  const [matReturnDate, setMatReturnDate] = useState(todayIso);
+  const [matReturnQty, setMatReturnQty] = useState('');
+  const [matReturnNote, setMatReturnNote] = useState('');
+  const [matSyncStock, setMatSyncStock] = useState(true);
+
+  const lockRef = useRef(createFieldOpsActionLock());
+  const loadSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const canStillApply = useCallback((): boolean => {
+    if (!mountedRef.current) return false;
+    if (isScopeStillActive && !isScopeStillActive()) return false;
+    return true;
+  }, [isScopeStillActive]);
+
+  const syncBusySet = useCallback(() => {
+    setBusyKeys(lockRef.current.lockedKeys());
+  }, []);
+
+  const canManage = snapshot ? snapshot.canManage || canManageFallback : canManageFallback;
+  const canWrite = snapshot ? snapshot.canWrite || canWriteFallback || canManage : canWriteFallback;
+  const financeEnabled = snapshot?.financeEnabled ?? false;
+  const canDirectStockWrite = snapshot?.canDirectStockWrite ?? false;
+  const projectCurrency: CachedFieldOpsCurrency = snapshot?.projectCurrency ?? 'VND';
+
+  const loadData = useCallback(
+    async (opts?: { isRefresh?: boolean; preserveFeedback?: boolean }) => {
+      const seq = (loadSeqRef.current += 1);
+      if (opts?.isRefresh) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+      }
+      if (!opts?.preserveFeedback) {
+        setFeedback(null);
+      }
+      setErrorText(null);
+      setNeedsMfa(false);
+      setPartialWarning(false);
+
+      // 1. Hydrate scoped read-only cache first for immediate offline resilience.
+      if (userId) {
+        let cachedProj: CachedProjectFieldOpsSnapshot | null = null;
+        if (orgId) {
+          cachedProj = await cache.loadProject({ serverUrl, orgId, userId }, projectId);
+        } else {
+          const allCached = await cache.loadByVerifiedSlug(serverUrl, orgSlug, userId);
+          cachedProj = allCached?.projects.find((p) => p.projectId === projectId) ?? null;
+        }
+        if (canStillApply() && loadSeqRef.current === seq && cachedProj) {
+          setSnapshot((prev) => prev ?? cachedProj);
+        }
+      }
+
+      if (isOfflineOrReadOnly) {
+        if (canStillApply() && loadSeqRef.current === seq) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+        return;
+      }
+
+      // 2. Fetch live server data (zero AI auto-spend; auditSubmission is never invoked here).
+      const startEpoch = cache.epoch();
+      const res = await loadProjectFieldOpsFromServer({
+        client,
+        projectId,
+        projectName,
+        savedAt: Date.now(),
+        onKernelError,
+      });
+
+      if (!canStillApply() || loadSeqRef.current !== seq) return;
+
+      if (!res.ok) {
+        if (res.kind === 'mfa') {
+          setNeedsMfa(true);
+          setErrorText(t('teamwork.error.mfa'));
+        } else if (res.kind === 'auth') {
+          setErrorText(t('teamwork.error.auth'));
+        } else if (res.kind === 'forbidden') {
+          setErrorText(t('teamwork.error.forbidden'));
+        } else if (res.kind === 'module-disabled') {
+          setErrorText(t('teamwork.projects.moduleOff'));
+        } else if (res.kind !== 'offline') {
+          setErrorText(t('teamwork.fieldOps.errorGeneric'));
+        }
+        setLoading(false);
+        setRefreshing(false);
+        return;
+      }
+
+      setSnapshot(res.value);
+      setPartialWarning(res.partial);
+      setCaCurrency(res.value.projectCurrency);
+      if (orgId && userId) {
+        await cache.saveProject(
+          { serverUrl, orgId, orgSlug, userId },
+          res.value,
+          { expectedEpoch: startEpoch },
+        );
+      }
+      if (canStillApply() && loadSeqRef.current === seq) {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [
+      cache,
+      canStillApply,
+      client,
+      isOfflineOrReadOnly,
+      onKernelError,
+      orgId,
+      orgSlug,
+      projectId,
+      projectName,
+      serverUrl,
+      userId,
+    ],
+  );
+
+  useEffect(() => {
+    setSnapshot(null);
+    setExpandedWoId(null);
+    setWoDetailById({});
+    setWoAuditById({});
+    setExpandedCaId(null);
+    setExpandedMatId(null);
+    setCatalog(null);
+    setSelectedStockItemId(null);
+    void loadData({ isRefresh: false });
+  }, [projectId, serverUrl, orgId, userId, refreshToken, loadData]);
+
+  function handleActionFailure<T>(
+    outcome: Extract<FieldOpsActionOutcome<T>, { ok: false }>,
+  ): void {
+    if (outcome.kind === 'offline') {
+      setFeedback({ tone: 'warn', text: t('teamwork.fieldOps.offlineWriteBlocked') });
+      return;
+    }
+    if (outcome.kind === 'step-up-cancelled') {
+      setFeedback({ tone: 'warn', text: t('teamwork.fieldOps.stepUpCancelled') });
+      return;
+    }
+    if (outcome.kind === 'step-up-account-mismatch') {
+      setFeedback({ tone: 'danger', text: t('teamwork.fieldOps.stepUpAccountMismatch') });
+      return;
+    }
+    if (outcome.kind === 'step-up-failed') {
+      setFeedback({ tone: 'danger', text: t('teamwork.fieldOps.stepUpFailed') });
+      return;
+    }
+    if (outcome.kind === 'mfa') {
+      setNeedsMfa(true);
+      setFeedback({ tone: 'danger', text: t('stepUp.kernel') });
+      return;
+    }
+    if (outcome.kind === 'auth') {
+      setFeedback({ tone: 'danger', text: t('teamwork.error.auth') });
+      return;
+    }
+    if (outcome.kind === 'forbidden') {
+      setFeedback({ tone: 'danger', text: t('teamwork.error.forbidden') });
+      return;
+    }
+    if (outcome.kind === 'conflict') {
+      setFeedback({ tone: 'warn', text: t('teamwork.fieldOps.conflictFeedback') });
+      void loadData({ isRefresh: true, preserveFeedback: true });
+      return;
+    }
+    if (outcome.kind === 'validation') {
+      setFeedback({ tone: 'warn', text: mapValidationCodeToText(outcome.code) });
+      return;
+    }
+    setFeedback({
+      tone: 'danger',
+      text: outcome.message?.trim() || t('teamwork.fieldOps.actionFailed'),
+    });
+  }
+
+  async function withSingleFlight(key: string, fn: () => Promise<void>): Promise<void> {
+    if (!lockRef.current.tryAcquire(key)) return;
+    syncBusySet();
+    try {
+      await fn();
+    } finally {
+      lockRef.current.release(key);
+      if (mountedRef.current) syncBusySet();
+    }
+  }
+
+  async function handleInspectWorkOrder(wo: CachedFieldOpsWorkOrder) {
+    if (expandedWoId === wo.id) {
+      setExpandedWoId(null);
+      return;
+    }
+    setExpandedWoId(wo.id);
+    setWoAcceptAmount(wo.latestClaimedAmount ?? wo.agreedAmount);
+    setWoAcceptVat(wo.vatRate);
+    setWoAcceptCreatePayable(financeEnabled && wo.currency === 'VND');
+    setWoAcceptBillable(false);
+    setWoDecisionNote('');
+
+    if (isOfflineOrReadOnly) return;
+    setLoadingWoDetailId(wo.id);
+    const res = await loadWorkOrderDetailFromServer({
+      client,
+      projectId,
+      workOrderId: wo.id,
+      isOffline: isOfflineOrReadOnly,
+      onKernelError,
+    });
+    if (!canStillApply()) return;
+    setLoadingWoDetailId((cur) => (cur === wo.id ? null : cur));
+    if (res.ok) {
+      setWoDetailById((prev) => ({ ...prev, [wo.id]: res.value.workOrder }));
+    } else if (res.kind !== 'offline') {
+      handleActionFailure(res);
+    }
+  }
+
+  async function handleAuditWorkOrder(wo: CachedFieldOpsWorkOrder) {
+    if (isOfflineOrReadOnly) {
+      setFeedback({ tone: 'warn', text: t('teamwork.fieldOps.offlineWriteBlocked') });
+      return;
+    }
+    const actionKey = `wo:audit:${wo.id}`;
+    await withSingleFlight(actionKey, async () => {
+      const res = await auditWorkOrderSubmissionOnServer({
+        client,
+        projectId,
+        workOrderId: wo.id,
+        locale,
+        isOffline: isOfflineOrReadOnly,
+        onKernelError,
+      });
+      if (!canStillApply()) return;
+      if (!res.ok) {
+        handleActionFailure(res);
+        return;
+      }
+      setWoAuditById((prev) => ({ ...prev, [wo.id]: res.value }));
+    });
+  }
+
+  function confirmAcceptWorkOrder(wo: CachedFieldOpsWorkOrder) {
+    if (isOfflineOrReadOnly) {
+      setFeedback({ tone: 'warn', text: t('teamwork.fieldOps.offlineWriteBlocked') });
+      return;
+    }
+    const effectiveNet = woAcceptAmount.trim() || wo.latestClaimedAmount || wo.agreedAmount;
+    const preview = computeWorkOrderVatAndGross(effectiveNet, woAcceptVat);
+    const displayAmount = formatMoney(preview?.gross ?? effectiveNet, wo.currency, locale);
+
+    Alert.alert(
+      t('teamwork.fieldOps.wo.acceptConfirmTitle'),
+      t('teamwork.fieldOps.wo.acceptConfirmBody', { title: wo.title, amount: displayAmount }),
+      [
+        { text: t('teamwork.action.rescheduleClose'), style: 'cancel' },
+        {
+          text: t('teamwork.fieldOps.wo.acceptConfirmAction'),
+          onPress: () => {
+            void withSingleFlight(`wo:accept:${wo.id}`, async () => {
+              const res = await acceptWorkOrderOnServer({
+                client,
+                stepUp,
+                crypto,
+                projectId,
+                workOrderId: wo.id,
+                acceptedAmount: effectiveNet,
+                vatRate: woAcceptVat,
+                incurredOn: todayIso,
+                billable: woAcceptBillable,
+                decisionNote: woDecisionNote,
+                createFinancePayableProposal: financeEnabled && woAcceptCreatePayable,
+                stepUpPrompt: t('teamwork.fieldOps.wo.acceptStepUpPrompt', { title: wo.title }),
+                isOffline: isOfflineOrReadOnly,
+                onKernelError,
+              });
+              if (!canStillApply()) return;
+              if (!res.ok) {
+                handleActionFailure(res);
+                return;
+              }
+              setFeedback({
+                tone: 'info',
+                text: t('teamwork.fieldOps.wo.acceptedFeedback', {
+                  title: wo.title,
+                  gross: formatMoney(res.value.grossTotal, wo.currency, locale),
+                }),
+              });
+              setExpandedWoId(null);
+              await loadData({ isRefresh: true, preserveFeedback: true });
+            });
+          },
+        },
+      ],
+    );
+  }
+
+  async function handleRequestRevision(wo: CachedFieldOpsWorkOrder) {
+    if (isOfflineOrReadOnly) {
+      setFeedback({ tone: 'warn', text: t('teamwork.fieldOps.offlineWriteBlocked') });
+      return;
+    }
+    await withSingleFlight(`wo:revise:${wo.id}`, async () => {
+      const res = await requestWorkOrderRevisionOnServer({
+        client,
+        crypto,
+        projectId,
+        workOrderId: wo.id,
+        decisionNote: woDecisionNote,
+        isOffline: isOfflineOrReadOnly,
+        onKernelError,
+      });
+      if (!canStillApply()) return;
+      if (!res.ok) {
+        handleActionFailure(res);
+        return;
+      }
+      setFeedback({
+        tone: 'info',
+        text: t('teamwork.fieldOps.wo.revisionSentFeedback', { title: wo.title }),
+      });
+      setWoDecisionNote('');
+      setExpandedWoId(null);
+      await loadData({ isRefresh: true, preserveFeedback: true });
+    });
+  }
+
+  async function handleCreateCashAdvance() {
+    if (isOfflineOrReadOnly) {
+      setFeedback({ tone: 'warn', text: t('teamwork.fieldOps.offlineWriteBlocked') });
+      return;
+    }
+    await withSingleFlight('ca:create', async () => {
+      const res = await createCashAdvanceOnServer({
+        client,
+        crypto,
+        projectId,
+        recipientName: caRecipient,
+        advanceDate: caDate,
+        dueDate: caDueDate || undefined,
+        amount: caAmount,
+        currency: caCurrency,
+        purpose: caPurpose,
+        note: caNote,
+        isOffline: isOfflineOrReadOnly,
+        onKernelError,
+      });
+      if (!canStillApply()) return;
+      if (!res.ok) {
+        handleActionFailure(res);
+        return;
+      }
+      setFeedback({
+        tone: 'info',
+        text: t('teamwork.fieldOps.ca.createdFeedback', {
+          recipient: res.value.advance.recipientName,
+        }),
+      });
+      setCaRecipient('');
+      setCaAmount('');
+      setCaPurpose('');
+      setCaNote('');
+      setCaDueDate('');
+      setNewCaOpen(false);
+      await loadData({ isRefresh: true, preserveFeedback: true });
+    });
+  }
+
+  async function handleSettleExpense(advance: CachedFieldOpsCashAdvance) {
+    if (isOfflineOrReadOnly) {
+      setFeedback({ tone: 'warn', text: t('teamwork.fieldOps.offlineWriteBlocked') });
+      return;
+    }
+    await withSingleFlight(`ca:settle:${advance.id}`, async () => {
+      const res = await settleCashAdvanceExpenseOnServer({
+        client,
+        crypto,
+        projectId,
+        advanceId: advance.id,
+        category: settleCat,
+        title: settleTitle,
+        vendorName: settleVendor,
+        incurredOn: settleDate,
+        amount: settleAmount,
+        billable: settleBillable,
+        note: settleNote,
+        isOffline: isOfflineOrReadOnly,
+        onKernelError,
+      });
+      if (!canStillApply()) return;
+      if (!res.ok) {
+        handleActionFailure(res);
+        return;
+      }
+      setFeedback({
+        tone: 'info',
+        text: t('teamwork.fieldOps.ca.settledFeedback', { recipient: advance.recipientName }),
+      });
+      setSettleTitle('');
+      setSettleVendor('');
+      setSettleAmount('');
+      setSettleNote('');
+      await loadData({ isRefresh: true, preserveFeedback: true });
+    });
+  }
+
+  async function handleRecordCashReturn(advance: CachedFieldOpsCashAdvance) {
+    if (isOfflineOrReadOnly) {
+      setFeedback({ tone: 'warn', text: t('teamwork.fieldOps.offlineWriteBlocked') });
+      return;
+    }
+    await withSingleFlight(`ca:return:${advance.id}`, async () => {
+      const res = await recordCashAdvanceReturnOnServer({
+        client,
+        crypto,
+        projectId,
+        advanceId: advance.id,
+        returnedOn: returnDate,
+        amount: returnAmount,
+        note: returnNote,
+        isOffline: isOfflineOrReadOnly,
+        onKernelError,
+      });
+      if (!canStillApply()) return;
+      if (!res.ok) {
+        handleActionFailure(res);
+        return;
+      }
+      setFeedback({
+        tone: 'info',
+        text: t('teamwork.fieldOps.ca.returnedFeedback', { recipient: advance.recipientName }),
+      });
+      setReturnAmount('');
+      setReturnNote('');
+      await loadData({ isRefresh: true, preserveFeedback: true });
+    });
+  }
+
+  async function handleProposeFinanceAdvance(advance: CachedFieldOpsCashAdvance) {
+    if (isOfflineOrReadOnly) {
+      setFeedback({ tone: 'warn', text: t('teamwork.fieldOps.offlineWriteBlocked') });
+      return;
+    }
+    await withSingleFlight(`ca:proposeAdv:${advance.id}`, async () => {
+      const res = await proposeFinanceCashAdvanceOnServer({
+        client,
+        stepUp,
+        crypto,
+        projectId,
+        advanceId: advance.id,
+        payoutAccount: caPayoutAccount,
+        exchangeRate: advance.currency !== 'VND' ? caFxRate : undefined,
+        stepUpPrompt: t('teamwork.fieldOps.ca.proposeAdvancePrompt', {
+          recipient: advance.recipientName,
+          amount: formatMoney(advance.amount, advance.currency, locale),
+        }),
+        isOffline: isOfflineOrReadOnly,
+        onKernelError,
+      });
+      if (!canStillApply()) return;
+      if (!res.ok) {
+        handleActionFailure(res);
+        return;
+      }
+      setFeedback({
+        tone: 'info',
+        text: t('teamwork.fieldOps.ca.proposeAdvanceFeedback'),
+      });
+      await loadData({ isRefresh: true, preserveFeedback: true });
+    });
+  }
+
+  async function handleProposeFinanceSettlement(advance: CachedFieldOpsCashAdvance) {
+    if (isOfflineOrReadOnly) {
+      setFeedback({ tone: 'warn', text: t('teamwork.fieldOps.offlineWriteBlocked') });
+      return;
+    }
+    await withSingleFlight(`ca:proposeSettle:${advance.id}`, async () => {
+      const res = await proposeFinanceCashAdvanceSettlementOnServer({
+        client,
+        stepUp,
+        crypto,
+        projectId,
+        advanceId: advance.id,
+        expenseAccount: caExpenseAccount,
+        paymentMethod: caPaymentMethod,
+        exchangeRate: advance.currency !== 'VND' ? caFxRate : undefined,
+        stepUpPrompt: t('teamwork.fieldOps.ca.proposeSettlementPrompt', {
+          recipient: advance.recipientName,
+        }),
+        isOffline: isOfflineOrReadOnly,
+        onKernelError,
+      });
+      if (!canStillApply()) return;
+      if (!res.ok) {
+        handleActionFailure(res);
+        return;
+      }
+      setFeedback({
+        tone: 'info',
+        text: t('teamwork.fieldOps.ca.proposeSettlementFeedback'),
+      });
+      await loadData({ isRefresh: true, preserveFeedback: true });
+    });
+  }
+
+  const loadFinanceCatalog = useCallback(
+    async (searchText?: string) => {
+      if (isOfflineOrReadOnly) return;
+      setCatalogLoading(true);
+      const res = await loadMaterialFinanceCatalogFromServer({
+        client,
+        projectId,
+        search: searchText,
+        isOffline: isOfflineOrReadOnly,
+        onKernelError,
+      });
+      if (!canStillApply()) return;
+      setCatalogLoading(false);
+      if (res.ok) {
+        setCatalog(res.value);
+        const defaultWh = res.value.warehouses.find((w) => w.isDefault && w.id)?.id ?? null;
+        setSelectedWarehouseId((cur) => cur ?? defaultWh);
+      } else {
+        setCatalog(null);
+      }
+    },
+    [canStillApply, client, isOfflineOrReadOnly, onKernelError, projectId],
+  );
+
+  async function handleIssueMaterial() {
+    if (isOfflineOrReadOnly) {
+      setFeedback({ tone: 'warn', text: t('teamwork.fieldOps.offlineWriteBlocked') });
+      return;
+    }
+    const selectedStock =
+      matSourceKind === 'finance_stock'
+        ? catalog?.items.find((item) => item.id === selectedStockItemId) ?? null
+        : null;
+    const itemLabel = selectedStock?.name ?? (matName.trim() || 'material');
+    const unitLabel = selectedStock?.unit ?? (matUnit.trim() || 'unit');
+
+    await withSingleFlight('mat:issue', async () => {
+      const res = await issueProjectMaterialOnServer({
+        client,
+        stepUp,
+        crypto,
+        projectId,
+        sourceKind: matSourceKind,
+        issuedOn: matDate,
+        quantity: matQty,
+        currency: projectCurrency,
+        itemCode: matSourceKind === 'manual' ? matCode : undefined,
+        itemName: matSourceKind === 'manual' ? matName : undefined,
+        unit: matSourceKind === 'manual' ? matUnit : undefined,
+        unitCost: matSourceKind === 'manual' ? matUnitCost : undefined,
+        financeStockItemId: matSourceKind === 'finance_stock' ? (selectedStockItemId ?? '') : undefined,
+        financeWarehouseId: matSourceKind === 'finance_stock' ? selectedWarehouseId : undefined,
+        exchangeRate:
+          matSourceKind === 'finance_stock' &&
+          catalog &&
+          catalog.projectCurrency !== catalog.bookCurrency
+            ? matFxRate
+            : undefined,
+        note: matNote,
+        stepUpPrompt: t('teamwork.fieldOps.mat.issueStepUpPrompt', {
+          qty: matQty.trim() || '0',
+          unit: unitLabel,
+          item: itemLabel,
+        }),
+        isOffline: isOfflineOrReadOnly,
+        onKernelError,
+      });
+      if (!canStillApply()) return;
+      if (!res.ok) {
+        handleActionFailure(res);
+        return;
+      }
+      setFeedback({
+        tone: 'info',
+        text: t('teamwork.fieldOps.mat.issuedFeedback', { item: res.value.issue.itemName }),
+      });
+      setMatName('');
+      setMatCode('');
+      setMatUnit('');
+      setMatQty('');
+      setMatUnitCost('');
+      setMatNote('');
+      setSelectedStockItemId(null);
+      setNewMatOpen(false);
+      await loadData({ isRefresh: true, preserveFeedback: true });
+    });
+  }
+
+  async function handleReturnMaterial(mat: CachedFieldOpsMaterial) {
+    if (isOfflineOrReadOnly) {
+      setFeedback({ tone: 'warn', text: t('teamwork.fieldOps.offlineWriteBlocked') });
+      return;
+    }
+    await withSingleFlight(`mat:return:${mat.id}`, async () => {
+      const res = await returnProjectMaterialOnServer({
+        client,
+        stepUp,
+        crypto,
+        projectId,
+        issueId: mat.id,
+        returnKind: matReturnKind,
+        returnedOn: matReturnDate,
+        quantity: matReturnKind === 'partial_return' ? matReturnQty : undefined,
+        maxNetQuantity: mat.netQuantity,
+        returnNote: matReturnNote,
+        syncFinanceStock:
+          mat.sourceKind === 'finance_stock' && canDirectStockWrite ? matSyncStock : undefined,
+        stepUpPrompt: t('teamwork.fieldOps.mat.returnStepUpPrompt', { item: mat.itemName }),
+        isOffline: isOfflineOrReadOnly,
+        onKernelError,
+      });
+      if (!canStillApply()) return;
+      if (!res.ok) {
+        handleActionFailure(res);
+        return;
+      }
+      setFeedback({
+        tone: 'info',
+        text: t('teamwork.fieldOps.mat.returnedFeedback', { item: mat.itemName }),
+      });
+      setMatReturnQty('');
+      setMatReturnNote('');
+      setExpandedMatId(null);
+      await loadData({ isRefresh: true, preserveFeedback: true });
+    });
+  }
+
+  const manualEstimatedTotal = useMemo(() => {
+    if (matSourceKind !== 'manual') return null;
+    return multiplyQtyByUnitCost(matQty, matUnitCost);
+  }, [matSourceKind, matQty, matUnitCost]);
+
+  const workOrders = snapshot?.workOrders ?? [];
+  const cashAdvances = snapshot?.cashAdvances ?? [];
+  const materials = snapshot?.materials ?? [];
+
+  function renderWorkOrdersTab() {
+    const summary = snapshot?.workOrdersSummary;
+    return (
+      <View style={{ gap: 10 }}>
+        {summary ? (
+          <View
+            style={[
+              styles.card,
+              { backgroundColor: palette.surface, borderColor: palette.border },
+            ]}
+          >
+            <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+              {t('teamwork.fieldOps.wo.summary', {
+                open: String(summary.openCount),
+                submitted: String(summary.submittedCount),
+                accepted: String(summary.acceptedCount),
+              })}
+            </Text>
+          </View>
+        ) : null}
+
+        {workOrders.length === 0 ? (
+          <View
+            style={[
+              styles.card,
+              { backgroundColor: palette.surface, borderColor: palette.border },
+            ]}
+          >
+            <Text style={[styles.cardTitle, { color: palette.text }]}>
+              {t('teamwork.fieldOps.wo.emptyTitle')}
+            </Text>
+            <Body tone="muted">{t('teamwork.fieldOps.wo.emptyBody')}</Body>
+          </View>
+        ) : (
+          workOrders.map((wo) => {
+            const isExpanded = expandedWoId === wo.id;
+            const detail = woDetailById[wo.id] ?? null;
+            const audit = woAuditById[wo.id] ?? null;
+            const auditBusy = busyKeys.has(`wo:audit:${wo.id}`);
+            const acceptBusy = busyKeys.has(`wo:accept:${wo.id}`);
+            const reviseBusy = busyKeys.has(`wo:revise:${wo.id}`);
+            const vatPreview = isExpanded
+              ? computeWorkOrderVatAndGross(
+                  woAcceptAmount.trim() || wo.latestClaimedAmount || wo.agreedAmount,
+                  woAcceptVat,
+                )
+              : null;
+
+            return (
+              <View
+                key={wo.id}
+                style={[
+                  styles.card,
+                  { backgroundColor: palette.surface, borderColor: palette.border },
+                ]}
+              >
+                <Text style={[styles.cardTitle, { color: palette.text }]}>{wo.title}</Text>
+                <View style={styles.actionsRow}>
+                  <Badge
+                    label={t(workOrderStatusLabelKey(wo.status))}
+                    tone={workOrderStatusTone(wo.status)}
+                  />
+                  <Badge
+                    label={
+                      wo.vendorKind === 'company'
+                        ? t('teamwork.fieldOps.wo.vendorKind.company')
+                        : t('teamwork.fieldOps.wo.vendorKind.person')
+                    }
+                    tone="info"
+                  />
+                  {wo.payableStatus !== 'none' ? (
+                    <Badge label={t(workOrderPayableLabelKey(wo.payableStatus))} tone="info" />
+                  ) : null}
+                  {wo.pitReminderRequired ? (
+                    <Badge label={t('teamwork.fieldOps.wo.pitBadge')} tone="warn" />
+                  ) : null}
+                </View>
+
+                <Text style={[styles.meta, { color: palette.muted }]}>{wo.vendorName}</Text>
+                <Text style={[styles.meta, { color: palette.text }]}>
+                  {t('teamwork.fieldOps.wo.agreedAmount', {
+                    amount: formatMoney(wo.agreedAmount, wo.currency, locale),
+                  })}
+                </Text>
+                {wo.latestClaimedAmount ? (
+                  <Text style={[styles.meta, { color: palette.warning }]}>
+                    {t('teamwork.fieldOps.wo.claimedAmount', {
+                      amount: formatMoney(wo.latestClaimedAmount, wo.currency, locale),
+                    })}
+                  </Text>
+                ) : null}
+                {wo.acceptedAmount ? (
+                  <Text style={[styles.meta, { color: palette.success }]}>
+                    {t('teamwork.fieldOps.wo.acceptedAmount', {
+                      amount: formatMoney(wo.acceptedAmount, wo.currency, locale),
+                    })}
+                  </Text>
+                ) : null}
+                {wo.dueOn ? (
+                  <Text style={[styles.meta, { color: palette.muted }]}>
+                    {t('teamwork.item.dueOn', { date: formatDateShort(wo.dueOn, locale) })}
+                  </Text>
+                ) : null}
+
+                <View style={styles.actionsRow}>
+                  <SecondaryButton
+                    label={
+                      isExpanded
+                        ? t('teamwork.fieldOps.wo.hideDetail')
+                        : t('teamwork.fieldOps.wo.inspect')
+                    }
+                    expanded={isExpanded}
+                    onPress={() => void handleInspectWorkOrder(wo)}
+                  />
+                </View>
+
+                {isExpanded ? (
+                  <View
+                    style={{
+                      borderTopWidth: 1,
+                      borderTopColor: palette.border,
+                      paddingTop: 10,
+                      gap: 10,
+                    }}
+                  >
+                    {loadingWoDetailId === wo.id ? (
+                      <View style={styles.row}>
+                        <ActivityIndicator
+                          accessibilityLabel={t('teamwork.fieldOps.wo.loadingDetail')}
+                        />
+                        <Text style={[styles.meta, { color: palette.muted }]}>
+                          {t('teamwork.fieldOps.wo.loadingDetail')}
+                        </Text>
+                      </View>
+                    ) : detail ? (
+                      <View style={{ gap: 8 }}>
+                        <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+                          {t('teamwork.fieldOps.wo.submissionsHeading', {
+                            count: String(detail.submissions.length),
+                          })}
+                        </Text>
+                        {detail.submissions.length === 0 ? (
+                          <Text style={[styles.meta, { color: palette.muted }]}>
+                            {t('teamwork.fieldOps.wo.noSubmissions')}
+                          </Text>
+                        ) : (
+                          detail.submissions.slice(0, 3).map((sub) => (
+                            <View
+                              key={sub.id}
+                              style={{
+                                borderWidth: 1,
+                                borderColor: palette.border,
+                                borderRadius: 8,
+                                padding: 10,
+                                gap: 4,
+                                backgroundColor: palette.background,
+                              }}
+                            >
+                              <View style={styles.actionsRow}>
+                                <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+                                  {t('teamwork.fieldOps.wo.roundLabel', {
+                                    round: String(sub.roundNo),
+                                    amount: formatMoney(sub.claimedAmount, wo.currency, locale),
+                                  })}
+                                </Text>
+                                <Badge label={t('teamwork.fieldOps.wo.taintedBadge')} tone="warn" />
+                              </View>
+                              {sub.deliveryNote ? (
+                                <Text style={[styles.body, { color: palette.text }]}>
+                                  {sub.deliveryNote}
+                                </Text>
+                              ) : null}
+                              <Text style={[styles.meta, { color: palette.muted }]}>
+                                {t('teamwork.fieldOps.wo.attachmentsMeta', {
+                                  files: String(sub.attachments.length),
+                                  links: String(sub.deliverableLinks.length),
+                                })}
+                              </Text>
+                            </View>
+                          ))
+                        )}
+                      </View>
+                    ) : null}
+
+                    {/* Optional on-demand @Vy audit (explicit tap only, zero auto-spend, works with AI off) */}
+                    {wo.latestRoundNo > 0 ? (
+                      <View style={{ gap: 8 }}>
+                        <SecondaryButton
+                          label={
+                            auditBusy
+                              ? t('teamwork.fieldOps.wo.auditRunning')
+                              : t('teamwork.fieldOps.wo.auditTrigger')
+                          }
+                          accessibilityLabel={t('teamwork.fieldOps.wo.auditA11y', {
+                            title: wo.title,
+                          })}
+                          busy={auditBusy}
+                          disabled={isOfflineOrReadOnly || auditBusy}
+                          onPress={() => void handleAuditWorkOrder(wo)}
+                        />
+                        {audit ? (
+                          <Banner
+                            tone={
+                              audit.overallRisk === 'critical'
+                                ? 'danger'
+                                : audit.overallRisk === 'warn'
+                                  ? 'warn'
+                                  : 'info'
+                            }
+                          >
+                            <View style={styles.actionsRow}>
+                              <Badge
+                                label={
+                                  audit.source === 'ai'
+                                    ? t('teamwork.fieldOps.wo.auditSourceAi')
+                                    : t('teamwork.fieldOps.wo.auditSourceDeterministic')
+                                }
+                                tone="info"
+                              />
+                              <Badge
+                                label={
+                                  audit.overallRisk === 'critical'
+                                    ? t('teamwork.fieldOps.wo.auditRisk.critical')
+                                    : audit.overallRisk === 'warn'
+                                      ? t('teamwork.fieldOps.wo.auditRisk.warn')
+                                      : t('teamwork.fieldOps.wo.auditRisk.healthy')
+                                }
+                                tone={
+                                  audit.overallRisk === 'critical'
+                                    ? 'danger'
+                                    : audit.overallRisk === 'warn'
+                                      ? 'warn'
+                                      : 'success'
+                                }
+                              />
+                            </View>
+                            <Body>{audit.summary}</Body>
+                            {audit.flags.map((flag, idx) => (
+                              <Text
+                                key={`${flag.code}-${idx}`}
+                                style={[styles.meta, { color: palette.text }]}
+                              >
+                                {`- ${flag.detail}`}
+                              </Text>
+                            ))}
+                            <Text style={[styles.meta, { color: palette.muted }]}>
+                              {t('teamwork.fieldOps.wo.auditTaintedNotice')}
+                            </Text>
+                          </Banner>
+                        ) : null}
+                      </View>
+                    ) : null}
+
+                    {/* Manager Acceptance & Request Revision actions */}
+                    {canManage && wo.status === 'submitted' ? (
+                      <View style={{ gap: 8 }}>
+                        <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+                          {t('teamwork.fieldOps.wo.acceptHeading')}
+                        </Text>
+                        <Text style={[styles.meta, { color: palette.muted }]}>
+                          {t('teamwork.fieldOps.wo.acceptedAmountLabel', {
+                            currency: wo.currency,
+                          })}
+                        </Text>
+                        <TextInput
+                          style={[
+                            styles.input,
+                            {
+                              color: palette.text,
+                              borderColor: palette.border,
+                              backgroundColor: palette.background,
+                              minHeight: 48,
+                            },
+                          ]}
+                          value={woAcceptAmount}
+                          onChangeText={setWoAcceptAmount}
+                          keyboardType="decimal-pad"
+                          editable={!isOfflineOrReadOnly && !acceptBusy}
+                          accessibilityLabel={t('teamwork.fieldOps.wo.acceptedAmountLabel', {
+                            currency: wo.currency,
+                          })}
+                        />
+
+                        <Text style={[styles.meta, { color: palette.muted }]}>
+                          {t('teamwork.fieldOps.wo.vatRateLabel')}
+                        </Text>
+                        <View style={styles.actionsRow}>
+                          {WORK_ORDER_VAT_RATES.map((rate) => (
+                            <ChoiceChip
+                              key={rate}
+                              label={rate}
+                              selected={woAcceptVat === rate}
+                              disabled={isOfflineOrReadOnly || acceptBusy}
+                              onPress={() => setWoAcceptVat(rate)}
+                            />
+                          ))}
+                        </View>
+
+                        {vatPreview ? (
+                          <Text style={[styles.meta, { color: palette.text }]}>
+                            {t('teamwork.fieldOps.wo.vatPreview', {
+                              net: formatMoney(vatPreview.net, wo.currency, locale),
+                              vat: formatMoney(vatPreview.vat, wo.currency, locale),
+                              gross: formatMoney(vatPreview.gross, wo.currency, locale),
+                            })}
+                          </Text>
+                        ) : null}
+
+                        {financeEnabled ? (
+                          <CheckboxRow
+                            label={t('teamwork.fieldOps.wo.createPayableLabel')}
+                            checked={woAcceptCreatePayable}
+                            disabled={isOfflineOrReadOnly || acceptBusy}
+                            onToggle={() => setWoAcceptCreatePayable((prev) => !prev)}
+                          />
+                        ) : null}
+
+                        <CheckboxRow
+                          label={t('teamwork.fieldOps.wo.billableLabel')}
+                          checked={woAcceptBillable}
+                          disabled={isOfflineOrReadOnly || acceptBusy}
+                          onToggle={() => setWoAcceptBillable((prev) => !prev)}
+                        />
+
+                        <Text style={[styles.meta, { color: palette.muted }]}>
+                          {t('teamwork.fieldOps.wo.decisionNoteLabel')}
+                        </Text>
+                        <TextInput
+                          style={[
+                            styles.input,
+                            {
+                              color: palette.text,
+                              borderColor: palette.border,
+                              backgroundColor: palette.background,
+                              minHeight: 48,
+                            },
+                          ]}
+                          value={woDecisionNote}
+                          onChangeText={setWoDecisionNote}
+                          placeholder={t('teamwork.fieldOps.wo.decisionNotePlaceholder')}
+                          placeholderTextColor={palette.muted}
+                          multiline
+                          maxLength={MAX_WORK_ORDER_DECISION_NOTE_LEN}
+                          editable={!isOfflineOrReadOnly && !acceptBusy && !reviseBusy}
+                          accessibilityLabel={t('teamwork.fieldOps.wo.decisionNoteLabel')}
+                        />
+
+                        <View style={styles.actionsRow}>
+                          <PrimaryButton
+                            label={t('teamwork.fieldOps.wo.acceptAction')}
+                            busy={acceptBusy}
+                            disabled={isOfflineOrReadOnly || acceptBusy || reviseBusy}
+                            onPress={() => confirmAcceptWorkOrder(wo)}
+                          />
+                          <DangerButton
+                            label={t('teamwork.fieldOps.wo.requestRevisionAction')}
+                            busy={reviseBusy}
+                            disabled={isOfflineOrReadOnly || acceptBusy || reviseBusy}
+                            onPress={() => void handleRequestRevision(wo)}
+                          />
+                        </View>
+                      </View>
+                    ) : null}
+                  </View>
+                ) : null}
+              </View>
+            );
+          })
+        )}
+      </View>
+    );
+  }
+
+  function renderCashAdvancesTab() {
+    const summary = snapshot?.cashAdvancesSummary;
+    const creating = busyKeys.has('ca:create');
+    return (
+      <View style={{ gap: 10 }}>
+        {summary ? (
+          <View
+            style={[
+              styles.card,
+              { backgroundColor: palette.surface, borderColor: palette.border },
+            ]}
+          >
+            <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+              {t('teamwork.fieldOps.ca.summary', {
+                advanced: formatMoney(summary.totalAdvancedAmount, projectCurrency, locale),
+                openAmount: formatMoney(summary.openAdvanceAmount, projectCurrency, locale),
+                openCount: String(summary.openAdvanceCount),
+              })}
+            </Text>
+            {summary.overdueOpenCount > 0 ? (
+              <Text style={[styles.meta, { color: palette.danger }]}>
+                {t('teamwork.fieldOps.ca.overdueCount', {
+                  count: String(summary.overdueOpenCount),
+                })}
+              </Text>
+            ) : null}
+          </View>
+        ) : null}
+
+        {canManage ? (
+          <View style={{ gap: 8 }}>
+            <SecondaryButton
+              label={
+                newCaOpen
+                  ? t('teamwork.fieldOps.ca.closeForm')
+                  : t('teamwork.fieldOps.ca.newTrigger')
+              }
+              expanded={newCaOpen}
+              disabled={isOfflineOrReadOnly}
+              onPress={() => setNewCaOpen((prev) => !prev)}
+            />
+            {newCaOpen ? (
+              <View
+                style={[
+                  styles.card,
+                  { backgroundColor: palette.surface, borderColor: palette.border },
+                ]}
+              >
+                <Text style={[styles.meta, { color: palette.muted }]}>
+                  {t('teamwork.fieldOps.ca.recipientLabel')}
+                </Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    {
+                      color: palette.text,
+                      borderColor: palette.border,
+                      backgroundColor: palette.background,
+                      minHeight: 48,
+                    },
+                  ]}
+                  value={caRecipient}
+                  onChangeText={setCaRecipient}
+                  placeholder={t('teamwork.fieldOps.ca.recipientPlaceholder')}
+                  placeholderTextColor={palette.muted}
+                  maxLength={MAX_RECIPIENT_NAME_LEN}
+                  editable={!isOfflineOrReadOnly && !creating}
+                  accessibilityLabel={t('teamwork.fieldOps.ca.recipientLabel')}
+                />
+
+                <Text style={[styles.meta, { color: palette.muted }]}>
+                  {t('teamwork.fieldOps.ca.currencyLabel')}
+                </Text>
+                <View style={styles.actionsRow}>
+                  {FIELD_OPS_CURRENCIES.map((cur) => (
+                    <ChoiceChip
+                      key={cur}
+                      label={cur}
+                      selected={caCurrency === cur}
+                      disabled={isOfflineOrReadOnly || creating}
+                      onPress={() => setCaCurrency(cur)}
+                    />
+                  ))}
+                </View>
+
+                <Text style={[styles.meta, { color: palette.muted }]}>
+                  {t('teamwork.fieldOps.ca.amountLabel', { currency: caCurrency })}
+                </Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    {
+                      color: palette.text,
+                      borderColor: palette.border,
+                      backgroundColor: palette.background,
+                      minHeight: 48,
+                    },
+                  ]}
+                  value={caAmount}
+                  onChangeText={setCaAmount}
+                  placeholder={t('teamwork.fieldOps.ca.amountPlaceholder')}
+                  placeholderTextColor={palette.muted}
+                  keyboardType="decimal-pad"
+                  editable={!isOfflineOrReadOnly && !creating}
+                  accessibilityLabel={t('teamwork.fieldOps.ca.amountLabel', {
+                    currency: caCurrency,
+                  })}
+                />
+
+                <Text style={[styles.meta, { color: palette.muted }]}>
+                  {t('teamwork.fieldOps.ca.dateLabel')}
+                </Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    {
+                      color: palette.text,
+                      borderColor: palette.border,
+                      backgroundColor: palette.background,
+                      minHeight: 48,
+                    },
+                  ]}
+                  value={caDate}
+                  onChangeText={setCaDate}
+                  editable={!isOfflineOrReadOnly && !creating}
+                  accessibilityLabel={t('teamwork.fieldOps.ca.dateLabel')}
+                />
+
+                <Text style={[styles.meta, { color: palette.muted }]}>
+                  {t('teamwork.fieldOps.ca.dueDateLabel')}
+                </Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    {
+                      color: palette.text,
+                      borderColor: palette.border,
+                      backgroundColor: palette.background,
+                      minHeight: 48,
+                    },
+                  ]}
+                  value={caDueDate}
+                  onChangeText={setCaDueDate}
+                  placeholder="YYYY-MM-DD"
+                  placeholderTextColor={palette.muted}
+                  editable={!isOfflineOrReadOnly && !creating}
+                  accessibilityLabel={t('teamwork.fieldOps.ca.dueDateLabel')}
+                />
+
+                <Text style={[styles.meta, { color: palette.muted }]}>
+                  {t('teamwork.fieldOps.ca.purposeLabel')}
+                </Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    {
+                      color: palette.text,
+                      borderColor: palette.border,
+                      backgroundColor: palette.background,
+                      minHeight: 48,
+                    },
+                  ]}
+                  value={caPurpose}
+                  onChangeText={setCaPurpose}
+                  placeholder={t('teamwork.fieldOps.ca.purposePlaceholder')}
+                  placeholderTextColor={palette.muted}
+                  maxLength={MAX_ADVANCE_PURPOSE_LEN}
+                  editable={!isOfflineOrReadOnly && !creating}
+                  accessibilityLabel={t('teamwork.fieldOps.ca.purposeLabel')}
+                />
+
+                <Text style={[styles.meta, { color: palette.muted }]}>
+                  {t('teamwork.fieldOps.ca.noteLabel')}
+                </Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    {
+                      color: palette.text,
+                      borderColor: palette.border,
+                      backgroundColor: palette.background,
+                      minHeight: 48,
+                    },
+                  ]}
+                  value={caNote}
+                  onChangeText={setCaNote}
+                  maxLength={MAX_FIELD_OPS_NOTE_LEN}
+                  editable={!isOfflineOrReadOnly && !creating}
+                  accessibilityLabel={t('teamwork.fieldOps.ca.noteLabel')}
+                />
+
+                <PrimaryButton
+                  label={t('teamwork.fieldOps.ca.createSubmit')}
+                  busy={creating}
+                  disabled={isOfflineOrReadOnly || creating}
+                  onPress={() => void handleCreateCashAdvance()}
+                />
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+
+        {cashAdvances.length === 0 ? (
+          <View
+            style={[
+              styles.card,
+              { backgroundColor: palette.surface, borderColor: palette.border },
+            ]}
+          >
+            <Text style={[styles.cardTitle, { color: palette.text }]}>
+              {t('teamwork.fieldOps.ca.emptyTitle')}
+            </Text>
+            <Body tone="muted">{t('teamwork.fieldOps.ca.emptyBody')}</Body>
+          </View>
+        ) : (
+          cashAdvances.map((adv) => {
+            const isExpanded = expandedCaId === adv.id;
+            const settleBusy = busyKeys.has(`ca:settle:${adv.id}`);
+            const returnBusy = busyKeys.has(`ca:return:${adv.id}`);
+            const proposeAdvBusy = busyKeys.has(`ca:proposeAdv:${adv.id}`);
+            const proposeSettleBusy = busyKeys.has(`ca:proposeSettle:${adv.id}`);
+            const canAct = adv.status === 'open' || adv.status === 'partially_settled';
+            const unbridgedCount = adv.unbridgedReceiptCount + adv.unbridgedCashReturnCount;
+
+            return (
+              <View
+                key={adv.id}
+                style={[
+                  styles.card,
+                  {
+                    backgroundColor: palette.surface,
+                    borderColor: adv.isOverdue ? palette.danger : palette.border,
+                  },
+                ]}
+              >
+                <Text style={[styles.cardTitle, { color: palette.text }]}>{adv.recipientName}</Text>
+                <Text style={[styles.body, { color: palette.text }]}>{adv.purpose}</Text>
+
+                <View style={styles.actionsRow}>
+                  <Badge
+                    label={t(cashAdvanceStatusLabelKey(adv.status))}
+                    tone={cashAdvanceStatusTone(adv.status)}
+                  />
+                  {adv.isOverdue ? (
+                    <Badge label={t('teamwork.fieldOps.ca.overdueBadge')} tone="danger" />
+                  ) : null}
+                  {adv.financeAdvanceProposalStatus ? (
+                    <Badge
+                      label={t(cashAdvanceProposalStatusLabelKey(adv.financeAdvanceProposalStatus))}
+                      tone={
+                        adv.financeAdvanceProposalStatus === 'executed'
+                          ? 'success'
+                          : adv.financeAdvanceProposalStatus === 'rejected' ||
+                              adv.financeAdvanceProposalStatus === 'failed'
+                            ? 'danger'
+                            : 'info'
+                      }
+                    />
+                  ) : null}
+                </View>
+
+                <Text style={[styles.meta, { color: palette.muted }]}>
+                  {t('teamwork.fieldOps.ca.amountsLine', {
+                    amount: formatMoney(adv.amount, adv.currency, locale),
+                    settled: formatMoney(adv.settledExpenseAmount, adv.currency, locale),
+                    returned: formatMoney(adv.returnedCashAmount, adv.currency, locale),
+                  })}
+                </Text>
+                <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+                  {t('teamwork.fieldOps.ca.remainingLine', {
+                    remaining: formatMoney(adv.openRemainingAmount, adv.currency, locale),
+                  })}
+                </Text>
+                {adv.dueDate ? (
+                  <Text style={[styles.meta, { color: palette.muted }]}>
+                    {t('teamwork.item.dueOn', { date: formatDateShort(adv.dueDate, locale) })}
+                  </Text>
+                ) : null}
+
+                {canAct && (canWrite || canManage) ? (
+                  <View style={styles.actionsRow}>
+                    <SecondaryButton
+                      label={
+                        isExpanded
+                          ? t('teamwork.fieldOps.wo.hideDetail')
+                          : t('teamwork.fieldOps.ca.manageActions')
+                      }
+                      expanded={isExpanded}
+                      disabled={isOfflineOrReadOnly}
+                      onPress={() => {
+                        if (isExpanded) {
+                          setExpandedCaId(null);
+                        } else {
+                          setExpandedCaId(adv.id);
+                          setSettleDate(todayIso);
+                          setReturnDate(todayIso);
+                          setReturnAmount(adv.openRemainingAmount);
+                          setCaFxRate('');
+                        }
+                      }}
+                    />
+                  </View>
+                ) : null}
+
+                {isExpanded ? (
+                  <View
+                    style={{
+                      borderTopWidth: 1,
+                      borderTopColor: palette.border,
+                      paddingTop: 10,
+                      gap: 10,
+                    }}
+                  >
+                    {/* Settle Expense Receipt */}
+                    {canWrite ? (
+                      <View style={{ gap: 6 }}>
+                        <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+                          {t('teamwork.fieldOps.ca.settleHeading')}
+                        </Text>
+                        <Text style={[styles.meta, { color: palette.muted }]}>
+                          {t('teamwork.fieldOps.ca.categoryLabel')}
+                        </Text>
+                        <View style={styles.actionsRow}>
+                          {FIELD_OPS_EXPENSE_CATEGORIES.map((cat) => (
+                            <ChoiceChip
+                              key={cat}
+                              label={t(expenseCategoryLabelKey(cat))}
+                              selected={settleCat === cat}
+                              disabled={isOfflineOrReadOnly || settleBusy}
+                              onPress={() => setSettleCat(cat)}
+                            />
+                          ))}
+                        </View>
+                        <TextInput
+                          style={[
+                            styles.input,
+                            {
+                              color: palette.text,
+                              borderColor: palette.border,
+                              backgroundColor: palette.background,
+                              minHeight: 48,
+                            },
+                          ]}
+                          value={settleTitle}
+                          onChangeText={setSettleTitle}
+                          placeholder={t('teamwork.fieldOps.ca.expenseTitlePlaceholder')}
+                          placeholderTextColor={palette.muted}
+                          maxLength={MAX_EXPENSE_TITLE_LEN}
+                          editable={!isOfflineOrReadOnly && !settleBusy}
+                          accessibilityLabel={t('teamwork.fieldOps.ca.expenseTitleLabel')}
+                        />
+                        <TextInput
+                          style={[
+                            styles.input,
+                            {
+                              color: palette.text,
+                              borderColor: palette.border,
+                              backgroundColor: palette.background,
+                              minHeight: 48,
+                            },
+                          ]}
+                          value={settleVendor}
+                          onChangeText={setSettleVendor}
+                          placeholder={t('teamwork.fieldOps.ca.vendorPlaceholder')}
+                          placeholderTextColor={palette.muted}
+                          maxLength={MAX_VENDOR_NAME_LEN}
+                          editable={!isOfflineOrReadOnly && !settleBusy}
+                          accessibilityLabel={t('teamwork.fieldOps.ca.vendorPlaceholder')}
+                        />
+                        <TextInput
+                          style={[
+                            styles.input,
+                            {
+                              color: palette.text,
+                              borderColor: palette.border,
+                              backgroundColor: palette.background,
+                              minHeight: 48,
+                            },
+                          ]}
+                          value={settleAmount}
+                          onChangeText={setSettleAmount}
+                          placeholder={t('teamwork.fieldOps.ca.amountPlaceholder')}
+                          placeholderTextColor={palette.muted}
+                          keyboardType="decimal-pad"
+                          editable={!isOfflineOrReadOnly && !settleBusy}
+                          accessibilityLabel={t('teamwork.fieldOps.ca.amountLabel', {
+                            currency: adv.currency,
+                          })}
+                        />
+                        <TextInput
+                          style={[
+                            styles.input,
+                            {
+                              color: palette.text,
+                              borderColor: palette.border,
+                              backgroundColor: palette.background,
+                              minHeight: 48,
+                            },
+                          ]}
+                          value={settleDate}
+                          onChangeText={setSettleDate}
+                          editable={!isOfflineOrReadOnly && !settleBusy}
+                          accessibilityLabel={t('teamwork.fieldOps.ca.dateLabel')}
+                        />
+                        <CheckboxRow
+                          label={t('teamwork.fieldOps.wo.billableLabel')}
+                          checked={settleBillable}
+                          disabled={isOfflineOrReadOnly || settleBusy}
+                          onToggle={() => setSettleBillable((prev) => !prev)}
+                        />
+                        <TextInput
+                          style={[
+                            styles.input,
+                            {
+                              color: palette.text,
+                              borderColor: palette.border,
+                              backgroundColor: palette.background,
+                              minHeight: 48,
+                            },
+                          ]}
+                          value={settleNote}
+                          onChangeText={setSettleNote}
+                          placeholder={t('teamwork.fieldOps.ca.noteLabel')}
+                          placeholderTextColor={palette.muted}
+                          maxLength={MAX_EXPENSE_NOTE_LEN}
+                          editable={!isOfflineOrReadOnly && !settleBusy}
+                          accessibilityLabel={t('teamwork.fieldOps.ca.noteLabel')}
+                        />
+                        <PrimaryButton
+                          label={t('teamwork.fieldOps.ca.settleSubmit')}
+                          busy={settleBusy}
+                          disabled={isOfflineOrReadOnly || settleBusy}
+                          onPress={() => void handleSettleExpense(adv)}
+                        />
+                      </View>
+                    ) : null}
+
+                    {/* Record Unused Cash Return */}
+                    {canManage ? (
+                      <View
+                        style={{
+                          borderTopWidth: 1,
+                          borderTopColor: palette.border,
+                          paddingTop: 8,
+                          gap: 6,
+                        }}
+                      >
+                        <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+                          {t('teamwork.fieldOps.ca.returnHeading')}
+                        </Text>
+                        <TextInput
+                          style={[
+                            styles.input,
+                            {
+                              color: palette.text,
+                              borderColor: palette.border,
+                              backgroundColor: palette.background,
+                              minHeight: 48,
+                            },
+                          ]}
+                          value={returnAmount}
+                          onChangeText={setReturnAmount}
+                          placeholder={t('teamwork.fieldOps.ca.amountPlaceholder')}
+                          placeholderTextColor={palette.muted}
+                          keyboardType="decimal-pad"
+                          editable={!isOfflineOrReadOnly && !returnBusy}
+                          accessibilityLabel={t('teamwork.fieldOps.ca.amountLabel', {
+                            currency: adv.currency,
+                          })}
+                        />
+                        <TextInput
+                          style={[
+                            styles.input,
+                            {
+                              color: palette.text,
+                              borderColor: palette.border,
+                              backgroundColor: palette.background,
+                              minHeight: 48,
+                            },
+                          ]}
+                          value={returnDate}
+                          onChangeText={setReturnDate}
+                          editable={!isOfflineOrReadOnly && !returnBusy}
+                          accessibilityLabel={t('teamwork.fieldOps.ca.dateLabel')}
+                        />
+                        <TextInput
+                          style={[
+                            styles.input,
+                            {
+                              color: palette.text,
+                              borderColor: palette.border,
+                              backgroundColor: palette.background,
+                              minHeight: 48,
+                            },
+                          ]}
+                          value={returnNote}
+                          onChangeText={setReturnNote}
+                          placeholder={t('teamwork.fieldOps.ca.noteLabel')}
+                          placeholderTextColor={palette.muted}
+                          maxLength={MAX_FIELD_OPS_NOTE_LEN}
+                          editable={!isOfflineOrReadOnly && !returnBusy}
+                          accessibilityLabel={t('teamwork.fieldOps.ca.noteLabel')}
+                        />
+                        <SecondaryButton
+                          label={t('teamwork.fieldOps.ca.returnSubmit')}
+                          busy={returnBusy}
+                          disabled={isOfflineOrReadOnly || returnBusy}
+                          onPress={() => void handleRecordCashReturn(adv)}
+                        />
+                      </View>
+                    ) : null}
+
+                    {/* Finance Handoff Proposals (Step-Up Protected) */}
+                    {canManage && financeEnabled ? (
+                      <View
+                        style={{
+                          borderTopWidth: 1,
+                          borderTopColor: palette.border,
+                          paddingTop: 8,
+                          gap: 6,
+                        }}
+                      >
+                        <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+                          {t('teamwork.fieldOps.ca.financeHeading')}
+                        </Text>
+                        {adv.currency !== 'VND' ? (
+                          <>
+                            <Text style={[styles.meta, { color: palette.muted }]}>
+                              {t('teamwork.fieldOps.ca.fxRateLabel', { currency: adv.currency })}
+                            </Text>
+                            <TextInput
+                              style={[
+                                styles.input,
+                                {
+                                  color: palette.text,
+                                  borderColor: palette.border,
+                                  backgroundColor: palette.background,
+                                  minHeight: 48,
+                                },
+                              ]}
+                              value={caFxRate}
+                              onChangeText={setCaFxRate}
+                              placeholder={t('teamwork.fieldOps.ca.fxRatePlaceholder')}
+                              placeholderTextColor={palette.muted}
+                              keyboardType="decimal-pad"
+                              editable={!isOfflineOrReadOnly && !proposeAdvBusy && !proposeSettleBusy}
+                              accessibilityLabel={t('teamwork.fieldOps.ca.fxRateLabel', {
+                                currency: adv.currency,
+                              })}
+                            />
+                          </>
+                        ) : null}
+
+                        {!adv.financeAdvanceId && !adv.financeAdvanceProposalId ? (
+                          <>
+                            <Text style={[styles.meta, { color: palette.muted }]}>
+                              {t('teamwork.fieldOps.ca.payoutAccountLabel')}
+                            </Text>
+                            <TextInput
+                              style={[
+                                styles.input,
+                                {
+                                  color: palette.text,
+                                  borderColor: palette.border,
+                                  backgroundColor: palette.background,
+                                  minHeight: 48,
+                                },
+                              ]}
+                              value={caPayoutAccount}
+                              onChangeText={setCaPayoutAccount}
+                              editable={!isOfflineOrReadOnly && !proposeAdvBusy}
+                              accessibilityLabel={t('teamwork.fieldOps.ca.payoutAccountLabel')}
+                            />
+                            <PrimaryButton
+                              label={t('teamwork.fieldOps.ca.proposeAdvance')}
+                              busy={proposeAdvBusy}
+                              disabled={isOfflineOrReadOnly || proposeAdvBusy}
+                              onPress={() => void handleProposeFinanceAdvance(adv)}
+                            />
+                          </>
+                        ) : null}
+
+                        {unbridgedCount > 0 ? (
+                          <>
+                            <Text style={[styles.meta, { color: palette.muted }]}>
+                              {t('teamwork.fieldOps.ca.expenseAccountLabel')}
+                            </Text>
+                            <TextInput
+                              style={[
+                                styles.input,
+                                {
+                                  color: palette.text,
+                                  borderColor: palette.border,
+                                  backgroundColor: palette.background,
+                                  minHeight: 48,
+                                },
+                              ]}
+                              value={caExpenseAccount}
+                              onChangeText={setCaExpenseAccount}
+                              editable={!isOfflineOrReadOnly && !proposeSettleBusy}
+                              accessibilityLabel={t('teamwork.fieldOps.ca.expenseAccountLabel')}
+                            />
+                            <View style={styles.actionsRow}>
+                              <ChoiceChip
+                                label={t('teamwork.fieldOps.ca.paymentMethod.cash')}
+                                selected={caPaymentMethod === 'cash'}
+                                disabled={isOfflineOrReadOnly || proposeSettleBusy}
+                                onPress={() => setCaPaymentMethod('cash')}
+                              />
+                              <ChoiceChip
+                                label={t('teamwork.fieldOps.ca.paymentMethod.bank')}
+                                selected={caPaymentMethod === 'bank'}
+                                disabled={isOfflineOrReadOnly || proposeSettleBusy}
+                                onPress={() => setCaPaymentMethod('bank')}
+                              />
+                            </View>
+                            <PrimaryButton
+                              label={t('teamwork.fieldOps.ca.proposeSettlement', {
+                                count: String(unbridgedCount),
+                              })}
+                              busy={proposeSettleBusy}
+                              disabled={isOfflineOrReadOnly || proposeSettleBusy}
+                              onPress={() => void handleProposeFinanceSettlement(adv)}
+                            />
+                          </>
+                        ) : null}
+                      </View>
+                    ) : null}
+                  </View>
+                ) : null}
+              </View>
+            );
+          })
+        )}
+      </View>
+    );
+  }
+
+  function renderMaterialsTab() {
+    const summary = snapshot?.materialsSummary;
+    const issuing = busyKeys.has('mat:issue');
+    return (
+      <View style={{ gap: 10 }}>
+        {summary ? (
+          <View
+            style={[
+              styles.card,
+              { backgroundColor: palette.surface, borderColor: palette.border },
+            ]}
+          >
+            <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+              {t('teamwork.fieldOps.mat.summary', {
+                active: String(summary.activeIssueCount),
+                netCost: formatMoney(summary.totalNetCostAmount, projectCurrency, locale),
+              })}
+            </Text>
+            {summary.hasProvisionalCost ? (
+              <Text style={[styles.meta, { color: palette.warning }]}>
+                {t('teamwork.fieldOps.mat.provisionalWarning', {
+                  count: String(summary.provisionalCount),
+                })}
+              </Text>
+            ) : null}
+          </View>
+        ) : null}
+
+        {canWrite ? (
+          <View style={{ gap: 8 }}>
+            <SecondaryButton
+              label={
+                newMatOpen
+                  ? t('teamwork.fieldOps.ca.closeForm')
+                  : t('teamwork.fieldOps.mat.newTrigger')
+              }
+              expanded={newMatOpen}
+              disabled={isOfflineOrReadOnly}
+              onPress={() => {
+                const nextOpen = !newMatOpen;
+                setNewMatOpen(nextOpen);
+                if (nextOpen && matSourceKind === 'finance_stock' && !catalog) {
+                  void loadFinanceCatalog(catalogSearch);
+                }
+              }}
+            />
+
+            {newMatOpen ? (
+              <View
+                style={[
+                  styles.card,
+                  { backgroundColor: palette.surface, borderColor: palette.border },
+                ]}
+              >
+                <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+                  {t('teamwork.fieldOps.mat.issueHeading')}
+                </Text>
+
+                <View style={styles.actionsRow}>
+                  <ChoiceChip
+                    label={t('teamwork.fieldOps.mat.source.manual')}
+                    selected={matSourceKind === 'manual'}
+                    disabled={isOfflineOrReadOnly || issuing}
+                    onPress={() => setMatSourceKind('manual')}
+                  />
+                  <ChoiceChip
+                    label={t('teamwork.fieldOps.mat.source.financeStock')}
+                    selected={matSourceKind === 'finance_stock'}
+                    disabled={isOfflineOrReadOnly || issuing}
+                    onPress={() => {
+                      setMatSourceKind('finance_stock');
+                      if (!catalog) void loadFinanceCatalog(catalogSearch);
+                    }}
+                  />
+                </View>
+
+                {matSourceKind === 'manual' ? (
+                  <>
+                    <Text style={[styles.meta, { color: palette.muted }]}>
+                      {t('teamwork.fieldOps.mat.itemNameLabel')}
+                    </Text>
+                    <TextInput
+                      style={[
+                        styles.input,
+                        {
+                          color: palette.text,
+                          borderColor: palette.border,
+                          backgroundColor: palette.background,
+                          minHeight: 48,
+                        },
+                      ]}
+                      value={matName}
+                      onChangeText={setMatName}
+                      placeholder={t('teamwork.fieldOps.mat.itemNamePlaceholder')}
+                      placeholderTextColor={palette.muted}
+                      maxLength={MAX_MATERIAL_NAME_LEN}
+                      editable={!isOfflineOrReadOnly && !issuing}
+                      accessibilityLabel={t('teamwork.fieldOps.mat.itemNameLabel')}
+                    />
+                    <Text style={[styles.meta, { color: palette.muted }]}>
+                      {t('teamwork.fieldOps.mat.itemCodeLabel')}
+                    </Text>
+                    <TextInput
+                      style={[
+                        styles.input,
+                        {
+                          color: palette.text,
+                          borderColor: palette.border,
+                          backgroundColor: palette.background,
+                          minHeight: 48,
+                        },
+                      ]}
+                      value={matCode}
+                      onChangeText={setMatCode}
+                      maxLength={MAX_MATERIAL_CODE_LEN}
+                      editable={!isOfflineOrReadOnly && !issuing}
+                      accessibilityLabel={t('teamwork.fieldOps.mat.itemCodeLabel')}
+                    />
+                    <Text style={[styles.meta, { color: palette.muted }]}>
+                      {t('teamwork.fieldOps.mat.unitLabel')}
+                    </Text>
+                    <TextInput
+                      style={[
+                        styles.input,
+                        {
+                          color: palette.text,
+                          borderColor: palette.border,
+                          backgroundColor: palette.background,
+                          minHeight: 48,
+                        },
+                      ]}
+                      value={matUnit}
+                      onChangeText={setMatUnit}
+                      placeholder={t('teamwork.fieldOps.mat.unitPlaceholder')}
+                      placeholderTextColor={palette.muted}
+                      maxLength={MAX_MATERIAL_UNIT_LEN}
+                      editable={!isOfflineOrReadOnly && !issuing}
+                      accessibilityLabel={t('teamwork.fieldOps.mat.unitLabel')}
+                    />
+                    <Text style={[styles.meta, { color: palette.muted }]}>
+                      {t('teamwork.fieldOps.mat.unitCostLabel', { currency: projectCurrency })}
+                    </Text>
+                    <TextInput
+                      style={[
+                        styles.input,
+                        {
+                          color: palette.text,
+                          borderColor: palette.border,
+                          backgroundColor: palette.background,
+                          minHeight: 48,
+                        },
+                      ]}
+                      value={matUnitCost}
+                      onChangeText={setMatUnitCost}
+                      keyboardType="decimal-pad"
+                      editable={!isOfflineOrReadOnly && !issuing}
+                      accessibilityLabel={t('teamwork.fieldOps.mat.unitCostLabel', {
+                        currency: projectCurrency,
+                      })}
+                    />
+                  </>
+                ) : (
+                  <View style={{ gap: 8 }}>
+                    <View style={styles.row}>
+                      <TextInput
+                        style={[
+                          styles.input,
+                          {
+                            flex: 1,
+                            color: palette.text,
+                            borderColor: palette.border,
+                            backgroundColor: palette.background,
+                            minHeight: 48,
+                          },
+                        ]}
+                        value={catalogSearch}
+                        onChangeText={setCatalogSearch}
+                        placeholder={t('teamwork.fieldOps.mat.catalogSearchPlaceholder')}
+                        placeholderTextColor={palette.muted}
+                        editable={!isOfflineOrReadOnly && !catalogLoading}
+                        accessibilityLabel={t('teamwork.fieldOps.mat.catalogSearchPlaceholder')}
+                      />
+                      <SecondaryButton
+                        label={t('teamwork.refresh')}
+                        busy={catalogLoading}
+                        disabled={isOfflineOrReadOnly || catalogLoading}
+                        onPress={() => void loadFinanceCatalog(catalogSearch)}
+                      />
+                    </View>
+
+                    {catalogLoading ? (
+                      <View style={styles.row}>
+                        <ActivityIndicator
+                          accessibilityLabel={t('teamwork.fieldOps.mat.catalogLoading')}
+                        />
+                        <Text style={[styles.meta, { color: palette.muted }]}>
+                          {t('teamwork.fieldOps.mat.catalogLoading')}
+                        </Text>
+                      </View>
+                    ) : !catalog || !catalog.financeEnabled ? (
+                      <Body tone="warning">{t('teamwork.fieldOps.mat.catalogUnavailable')}</Body>
+                    ) : catalog.items.length === 0 ? (
+                      <Body tone="muted">{t('teamwork.fieldOps.mat.catalogEmpty')}</Body>
+                    ) : (
+                      <View style={{ gap: 6 }}>
+                        {catalog.warehouses.filter((w) => w.active && w.id).length > 0 ? (
+                          <View style={{ gap: 4 }}>
+                            <Text style={[styles.meta, { color: palette.muted }]}>
+                              {t('teamwork.fieldOps.mat.warehouseLabel')}
+                            </Text>
+                            <View style={styles.actionsRow}>
+                              {catalog.warehouses
+                                .filter((w) => w.active && w.id)
+                                .slice(0, 6)
+                                .map((wh) => (
+                                  <ChoiceChip
+                                    key={wh.id ?? wh.code}
+                                    label={wh.name}
+                                    selected={selectedWarehouseId === wh.id}
+                                    onPress={() => setSelectedWarehouseId(wh.id)}
+                                  />
+                                ))}
+                            </View>
+                          </View>
+                        ) : null}
+
+                        {catalog.items.slice(0, 12).map((item) => {
+                          const selected = selectedStockItemId === item.id;
+                          return (
+                            <Pressable
+                              key={item.id}
+                              accessibilityRole="button"
+                              accessibilityState={{ selected }}
+                              accessibilityLabel={`${item.code} ${item.name}`}
+                              onPress={() => setSelectedStockItemId(item.id)}
+                              style={{
+                                minHeight: 48,
+                                borderWidth: 1,
+                                borderRadius: 8,
+                                padding: 10,
+                                gap: 2,
+                                borderColor: selected ? palette.primary : palette.border,
+                                backgroundColor: selected ? palette.badgeBg : palette.background,
+                              }}
+                            >
+                              <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+                                {`${item.code} - ${item.name}`}
+                              </Text>
+                              <Text style={[styles.meta, { color: palette.muted }]}>
+                                {t('teamwork.fieldOps.mat.catalogItemMeta', {
+                                  onHand: formatQuantityCompact(item.onHand),
+                                  unit: item.unit,
+                                  cost: item.unitCost
+                                    ? formatMoney(item.unitCost, catalog.bookCurrency, locale)
+                                    : '-',
+                                })}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+
+                        {catalog.projectCurrency !== catalog.bookCurrency ? (
+                          <>
+                            <Text style={[styles.meta, { color: palette.muted }]}>
+                              {t('teamwork.fieldOps.ca.fxRateLabel', {
+                                currency: catalog.projectCurrency,
+                              })}
+                            </Text>
+                            <TextInput
+                              style={[
+                                styles.input,
+                                {
+                                  color: palette.text,
+                                  borderColor: palette.border,
+                                  backgroundColor: palette.background,
+                                  minHeight: 48,
+                                },
+                              ]}
+                              value={matFxRate}
+                              onChangeText={setMatFxRate}
+                              placeholder={t('teamwork.fieldOps.ca.fxRatePlaceholder')}
+                              placeholderTextColor={palette.muted}
+                              keyboardType="decimal-pad"
+                              editable={!isOfflineOrReadOnly && !issuing}
+                              accessibilityLabel={t('teamwork.fieldOps.ca.fxRateLabel', {
+                                currency: catalog.projectCurrency,
+                              })}
+                            />
+                          </>
+                        ) : null}
+                      </View>
+                    )}
+                  </View>
+                )}
+
+                <Text style={[styles.meta, { color: palette.muted }]}>
+                  {t('teamwork.fieldOps.mat.quantityLabel')}
+                </Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    {
+                      color: palette.text,
+                      borderColor: palette.border,
+                      backgroundColor: palette.background,
+                      minHeight: 48,
+                    },
+                  ]}
+                  value={matQty}
+                  onChangeText={setMatQty}
+                  placeholder={t('teamwork.fieldOps.mat.quantityPlaceholder')}
+                  placeholderTextColor={palette.muted}
+                  keyboardType="decimal-pad"
+                  editable={!isOfflineOrReadOnly && !issuing}
+                  accessibilityLabel={t('teamwork.fieldOps.mat.quantityLabel')}
+                />
+
+                {manualEstimatedTotal ? (
+                  <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+                    {t('teamwork.fieldOps.mat.estimatedTotal', {
+                      total: formatMoney(manualEstimatedTotal, projectCurrency, locale),
+                    })}
+                  </Text>
+                ) : null}
+
+                <Text style={[styles.meta, { color: palette.muted }]}>
+                  {t('teamwork.fieldOps.ca.dateLabel')}
+                </Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    {
+                      color: palette.text,
+                      borderColor: palette.border,
+                      backgroundColor: palette.background,
+                      minHeight: 48,
+                    },
+                  ]}
+                  value={matDate}
+                  onChangeText={setMatDate}
+                  editable={!isOfflineOrReadOnly && !issuing}
+                  accessibilityLabel={t('teamwork.fieldOps.ca.dateLabel')}
+                />
+
+                <Text style={[styles.meta, { color: palette.muted }]}>
+                  {t('teamwork.fieldOps.ca.noteLabel')}
+                </Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    {
+                      color: palette.text,
+                      borderColor: palette.border,
+                      backgroundColor: palette.background,
+                      minHeight: 48,
+                    },
+                  ]}
+                  value={matNote}
+                  onChangeText={setMatNote}
+                  maxLength={MAX_FIELD_OPS_NOTE_LEN}
+                  editable={!isOfflineOrReadOnly && !issuing}
+                  accessibilityLabel={t('teamwork.fieldOps.ca.noteLabel')}
+                />
+
+                <PrimaryButton
+                  label={t('teamwork.fieldOps.mat.issueSubmit')}
+                  busy={issuing}
+                  disabled={isOfflineOrReadOnly || issuing}
+                  onPress={() => void handleIssueMaterial()}
+                />
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+
+        {materials.length === 0 ? (
+          <View
+            style={[
+              styles.card,
+              { backgroundColor: palette.surface, borderColor: palette.border },
+            ]}
+          >
+            <Text style={[styles.cardTitle, { color: palette.text }]}>
+              {t('teamwork.fieldOps.mat.emptyTitle')}
+            </Text>
+            <Body tone="muted">{t('teamwork.fieldOps.mat.emptyBody')}</Body>
+          </View>
+        ) : (
+          materials.map((mat) => {
+            const isExpanded = expandedMatId === mat.id;
+            const returnBusy = busyKeys.has(`mat:return:${mat.id}`);
+            const canReturn =
+              canManage && (mat.status === 'issued' || mat.status === 'partially_returned');
+
+            return (
+              <View
+                key={mat.id}
+                style={[
+                  styles.card,
+                  { backgroundColor: palette.surface, borderColor: palette.border },
+                ]}
+              >
+                <Text style={[styles.cardTitle, { color: palette.text }]}>
+                  {mat.itemCode ? `[${mat.itemCode}] ${mat.itemName}` : mat.itemName}
+                </Text>
+                <View style={styles.actionsRow}>
+                  <Badge
+                    label={t(materialStatusLabelKey(mat.status))}
+                    tone={materialStatusTone(mat.status)}
+                  />
+                  <Badge label={t(materialSourceLabelKey(mat.sourceKind))} tone="info" />
+                  {mat.unitCostProvisional ? (
+                    <Badge label={t('teamwork.fieldOps.mat.provisionalBadge')} tone="warn" />
+                  ) : null}
+                </View>
+
+                <Text style={[styles.meta, { color: palette.text }]}>
+                  {t('teamwork.fieldOps.mat.qtyLine', {
+                    issued: formatQuantityCompact(mat.quantity),
+                    unit: mat.unit,
+                    returned: formatQuantityCompact(mat.returnedQuantity),
+                    net: formatQuantityCompact(mat.netQuantity),
+                  })}
+                </Text>
+                <Text style={[styles.meta, { color: palette.muted }]}>
+                  {t('teamwork.fieldOps.mat.costLine', {
+                    unitCost: formatMoney(mat.unitCost, mat.currency, locale),
+                    netCost: formatMoney(mat.netCostAmount, mat.currency, locale),
+                  })}
+                </Text>
+
+                {canReturn ? (
+                  <View style={styles.actionsRow}>
+                    <SecondaryButton
+                      label={
+                        isExpanded
+                          ? t('teamwork.fieldOps.wo.hideDetail')
+                          : t('teamwork.fieldOps.mat.returnTrigger')
+                      }
+                      expanded={isExpanded}
+                      disabled={isOfflineOrReadOnly}
+                      onPress={() => {
+                        if (isExpanded) {
+                          setExpandedMatId(null);
+                        } else {
+                          setExpandedMatId(mat.id);
+                          setMatReturnKind('partial_return');
+                          setMatReturnDate(todayIso);
+                          setMatReturnQty(formatQuantityCompact(mat.netQuantity));
+                          setMatReturnNote('');
+                          setMatSyncStock(mat.sourceKind === 'finance_stock' && canDirectStockWrite);
+                        }
+                      }}
+                    />
+                  </View>
+                ) : null}
+
+                {isExpanded ? (
+                  <View
+                    style={{
+                      borderTopWidth: 1,
+                      borderTopColor: palette.border,
+                      paddingTop: 10,
+                      gap: 8,
+                    }}
+                  >
+                    <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+                      {t('teamwork.fieldOps.mat.returnHeading')}
+                    </Text>
+                    <View style={styles.actionsRow}>
+                      <ChoiceChip
+                        label={t('teamwork.fieldOps.mat.returnKind.partial')}
+                        selected={matReturnKind === 'partial_return'}
+                        disabled={isOfflineOrReadOnly || returnBusy}
+                        onPress={() => setMatReturnKind('partial_return')}
+                      />
+                      <ChoiceChip
+                        label={t('teamwork.fieldOps.mat.returnKind.full')}
+                        selected={matReturnKind === 'full_return'}
+                        disabled={isOfflineOrReadOnly || returnBusy}
+                        onPress={() => setMatReturnKind('full_return')}
+                      />
+                      <ChoiceChip
+                        label={t('teamwork.fieldOps.mat.returnKind.void')}
+                        selected={matReturnKind === 'void'}
+                        disabled={isOfflineOrReadOnly || returnBusy}
+                        onPress={() => setMatReturnKind('void')}
+                      />
+                    </View>
+
+                    {matReturnKind === 'partial_return' ? (
+                      <>
+                        <Text style={[styles.meta, { color: palette.muted }]}>
+                          {t('teamwork.fieldOps.mat.returnQtyLabel', {
+                            max: formatQuantityCompact(mat.netQuantity),
+                            unit: mat.unit,
+                          })}
+                        </Text>
+                        <TextInput
+                          style={[
+                            styles.input,
+                            {
+                              color: palette.text,
+                              borderColor: palette.border,
+                              backgroundColor: palette.background,
+                              minHeight: 48,
+                            },
+                          ]}
+                          value={matReturnQty}
+                          onChangeText={setMatReturnQty}
+                          keyboardType="decimal-pad"
+                          editable={!isOfflineOrReadOnly && !returnBusy}
+                          accessibilityLabel={t('teamwork.fieldOps.mat.returnQtyLabel', {
+                            max: formatQuantityCompact(mat.netQuantity),
+                            unit: mat.unit,
+                          })}
+                        />
+                      </>
+                    ) : null}
+
+                    <TextInput
+                      style={[
+                        styles.input,
+                        {
+                          color: palette.text,
+                          borderColor: palette.border,
+                          backgroundColor: palette.background,
+                          minHeight: 48,
+                        },
+                      ]}
+                      value={matReturnDate}
+                      onChangeText={setMatReturnDate}
+                      editable={!isOfflineOrReadOnly && !returnBusy}
+                      accessibilityLabel={t('teamwork.fieldOps.ca.dateLabel')}
+                    />
+
+                    <TextInput
+                      style={[
+                        styles.input,
+                        {
+                          color: palette.text,
+                          borderColor: palette.border,
+                          backgroundColor: palette.background,
+                          minHeight: 48,
+                        },
+                      ]}
+                      value={matReturnNote}
+                      onChangeText={setMatReturnNote}
+                      placeholder={t('teamwork.fieldOps.ca.noteLabel')}
+                      placeholderTextColor={palette.muted}
+                      maxLength={MAX_FIELD_OPS_NOTE_LEN}
+                      editable={!isOfflineOrReadOnly && !returnBusy}
+                      accessibilityLabel={t('teamwork.fieldOps.ca.noteLabel')}
+                    />
+
+                    {mat.sourceKind === 'finance_stock' && canDirectStockWrite ? (
+                      <CheckboxRow
+                        label={t('teamwork.fieldOps.mat.syncStockLabel')}
+                        checked={matSyncStock}
+                        disabled={isOfflineOrReadOnly || returnBusy}
+                        onToggle={() => setMatSyncStock((prev) => !prev)}
+                      />
+                    ) : null}
+
+                    <DangerButton
+                      label={t('teamwork.fieldOps.mat.returnSubmit')}
+                      busy={returnBusy}
+                      disabled={isOfflineOrReadOnly || returnBusy}
+                      onPress={() => void handleReturnMaterial(mat)}
+                    />
+                  </View>
+                ) : null}
+              </View>
+            );
+          })
+        )}
+      </View>
+    );
+  }
+
+  return (
+    <ScrollView
+      style={styles.scrollContainer}
+      contentContainerStyle={styles.scrollContent}
+      refreshControl={
+        <RefreshControl
+          refreshing={refreshing}
+          onRefresh={() => void loadData({ isRefresh: true })}
+          tintColor={palette.primary}
+        />
+      }
+    >
+      <View style={styles.row}>
+        <SecondaryButton
+          label={t('teamwork.fieldOps.back')}
+          accessibilityLabel={t('teamwork.fieldOps.back')}
+          onPress={onBack}
+        />
+        {!isOfflineOrReadOnly ? (
+          <SecondaryButton
+            label={t('teamwork.refresh')}
+            disabled={loading || refreshing}
+            onPress={() => void loadData({ isRefresh: true })}
+          />
+        ) : null}
+      </View>
+
+      <View
+        style={[styles.card, { backgroundColor: palette.surface, borderColor: palette.border }]}
+      >
+        <Text style={[styles.meta, { color: palette.muted }]}>{projectName}</Text>
+        <SectionHeading>{t('teamwork.fieldOps.title')}</SectionHeading>
+      </View>
+
+      {feedback ? (
+        <Banner tone={feedback.tone}>
+          <Body
+            tone={
+              feedback.tone === 'danger'
+                ? 'danger'
+                : feedback.tone === 'warn'
+                  ? 'warning'
+                  : 'normal'
+            }
+          >
+            {feedback.text}
+          </Body>
+        </Banner>
+      ) : null}
+
+      {isOfflineOrReadOnly ? (
+        <Banner tone="warn">
+          <Body tone="warning">
+            {snapshot
+              ? t('teamwork.fieldOps.offlineBanner', {
+                  time: formatDateTimeShort(snapshot.savedAt, locale),
+                })
+              : t('teamwork.fieldOps.offlineNoCache')}
+          </Body>
+        </Banner>
+      ) : null}
+
+      {partialWarning ? (
+        <Banner tone="warn">
+          <Body tone="warning">{t('teamwork.fieldOps.partialWarning')}</Body>
+        </Banner>
+      ) : null}
+
+      {needsMfa ? (
+        <Banner tone="danger">
+          <Body tone="danger">{errorText ?? t('stepUp.kernel')}</Body>
+          {mfaFeedback ? <Body tone="warning">{mfaFeedback}</Body> : null}
+          {onVerifyMfa ? (
+            <PrimaryButton
+              label={verifyingMfa ? t('stepUp.verifying') : t('stepUp.verifyButton')}
+              busy={verifyingMfa}
+              onPress={onVerifyMfa}
+            />
+          ) : null}
+        </Banner>
+      ) : null}
+
+      {loading && !snapshot ? (
+        <View style={{ alignItems: 'center', paddingVertical: 28, gap: 8 }}>
+          <ActivityIndicator accessibilityLabel={t('teamwork.fieldOps.loading')} />
+          <Text style={[styles.meta, { color: palette.muted }]}>
+            {t('teamwork.fieldOps.loading')}
+          </Text>
+        </View>
+      ) : errorText && !snapshot && !needsMfa ? (
+        <Banner tone="danger">
+          <Body tone="danger">{errorText}</Body>
+          {!isOfflineOrReadOnly ? (
+            <PrimaryButton
+              label={t('teamwork.refresh')}
+              onPress={() => void loadData({ isRefresh: true })}
+            />
+          ) : null}
+        </Banner>
+      ) : (
+        <>
+          <View style={styles.actionsRow} accessibilityRole="tablist">
+            <ChoiceChip
+              accessibilityRole="tab"
+              label={t('teamwork.fieldOps.tab.workOrders', {
+                count: String(workOrders.length),
+              })}
+              selected={activeTab === 'work-orders'}
+              onPress={() => setActiveTab('work-orders')}
+            />
+            <ChoiceChip
+              accessibilityRole="tab"
+              label={t('teamwork.fieldOps.tab.cashAdvances', {
+                count: String(cashAdvances.length),
+              })}
+              selected={activeTab === 'cash-advances'}
+              onPress={() => setActiveTab('cash-advances')}
+            />
+            <ChoiceChip
+              accessibilityRole="tab"
+              label={t('teamwork.fieldOps.tab.materials', {
+                count: String(materials.length),
+              })}
+              selected={activeTab === 'materials'}
+              onPress={() => setActiveTab('materials')}
+            />
+          </View>
+
+          {activeTab === 'work-orders'
+            ? renderWorkOrdersTab()
+            : activeTab === 'cash-advances'
+              ? renderCashAdvancesTab()
+              : renderMaterialsTab()}
+
+          {snapshot && !isOfflineOrReadOnly ? (
+            <Text style={[styles.meta, { color: palette.muted }]}>
+              {t('teamwork.fieldOps.cachedHint', {
+                time: formatDateTimeShort(snapshot.savedAt, locale),
+              })}
+            </Text>
+          ) : null}
+        </>
+      )}
+
+      <Text style={[styles.meta, { color: palette.muted }]}>{t('teamwork.fieldOps.aiOffHint')}</Text>
+    </ScrollView>
+  );
+}

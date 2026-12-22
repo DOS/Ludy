@@ -1,0 +1,1515 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Pure domain model, BigInt decimal-string money & quantity arithmetic (zero JS float math),
+// contract-aligned input validators, single-flight action lock, StepUpGate / MFA recovery wrappers,
+// and strongly-typed LudyClient RPC helpers for Mobile Project Field Ops (issue #11749).
+
+import {
+  isMfaRequired,
+  isOrgAccessRevoked,
+  isStepUpRequired,
+  isUnauthenticated,
+  type LudyClient,
+} from '@ludy/client';
+import type { StepUpGate } from '../../auth/step-up.ts';
+import type { MessageKey } from '../../i18n.ts';
+import { createIdempotencyKey, type Locale, type RandomBytesPort } from '../approvals/format.ts';
+import { isLikelyNetworkError, readErrorCodeAndStatus } from '../approvals/model.ts';
+import {
+  MAX_CACHED_CASH_ADVANCES,
+  MAX_CACHED_MATERIALS,
+  MAX_CACHED_WORK_ORDERS,
+  type CachedCashAdvanceProposalStatus,
+  type CachedCashAdvanceStatus,
+  type CachedFieldOpsCashAdvance,
+  type CachedFieldOpsCurrency,
+  type CachedFieldOpsMaterial,
+  type CachedFieldOpsWorkOrder,
+  type CachedMaterialSourceKind,
+  type CachedMaterialStatus,
+  type CachedProjectFieldOpsSnapshot,
+  type CachedWorkOrderPayableStatus,
+  type CachedWorkOrderStatus,
+  type CachedWorkOrderVatRate,
+} from './field-ops-cache.ts';
+import type { TeamworkErrorKind } from './model.ts';
+
+export const FIELD_OPS_TABS = ['work-orders', 'cash-advances', 'materials'] as const;
+export type FieldOpsTab = (typeof FIELD_OPS_TABS)[number];
+
+export const FIELD_OPS_CURRENCIES: readonly CachedFieldOpsCurrency[] = ['VND', 'USD', 'EUR'];
+export const WORK_ORDER_VAT_RATES: readonly CachedWorkOrderVatRate[] = [
+  'KCT',
+  '0%',
+  '5%',
+  '8%',
+  '10%',
+];
+export const MATERIAL_RETURN_KINDS = ['partial_return', 'full_return', 'void'] as const;
+export type MaterialReturnKind = (typeof MATERIAL_RETURN_KINDS)[number];
+
+export type FieldOpsExpenseCategory = Parameters<
+  LudyClient['projects']['cashAdvances']['settleExpense']
+>[0]['category'];
+export const FIELD_OPS_EXPENSE_CATEGORIES: readonly FieldOpsExpenseCategory[] = [
+  'contractor',
+  'equipment',
+  'travel',
+  'software',
+  'ads',
+  'other',
+];
+
+export type FieldOpsPaymentMethod = NonNullable<
+  Parameters<LudyClient['projects']['cashAdvances']['proposeFinanceSettlement']>[0]['paymentMethod']
+>;
+
+export const FIELD_OPS_LIST_LIMIT = 50;
+export const FIELD_OPS_LIVE_FINANCE_MAX = 50;
+export const MAX_WORK_ORDER_DECISION_NOTE_LEN = 2000;
+export const MAX_RECIPIENT_NAME_LEN = 120;
+export const MAX_ADVANCE_PURPOSE_LEN = 500;
+export const MAX_EXPENSE_TITLE_LEN = 200;
+export const MAX_EXPENSE_NOTE_LEN = 1000;
+export const MAX_VENDOR_NAME_LEN = 120;
+export const MAX_MATERIAL_CODE_LEN = 64;
+export const MAX_MATERIAL_NAME_LEN = 200;
+export const MAX_MATERIAL_UNIT_LEN = 40;
+export const MAX_FIELD_OPS_NOTE_LEN = 2000;
+
+export type WorkOrderListApiResult = Awaited<ReturnType<LudyClient['projects']['workOrders']['list']>>;
+export type WorkOrderGetApiResult = Awaited<ReturnType<LudyClient['projects']['workOrders']['get']>>;
+export type WorkOrderAcceptApiResult = Awaited<
+  ReturnType<LudyClient['projects']['workOrders']['accept']>
+>;
+export type WorkOrderRequestRevisionApiResult = Awaited<
+  ReturnType<LudyClient['projects']['workOrders']['requestRevision']>
+>;
+export type WorkOrderAuditSubmissionApiResult = Awaited<
+  ReturnType<LudyClient['projects']['workOrders']['auditSubmission']>
+>;
+
+export type CashAdvanceListApiResult = Awaited<
+  ReturnType<LudyClient['projects']['cashAdvances']['list']>
+>;
+export type CashAdvanceLiveFinanceStatusApiResult = Awaited<
+  ReturnType<LudyClient['projects']['cashAdvances']['liveFinanceStatus']>
+>;
+export type CashAdvanceCreateApiResult = Awaited<
+  ReturnType<LudyClient['projects']['cashAdvances']['create']>
+>;
+export type CashAdvanceSettleExpenseApiResult = Awaited<
+  ReturnType<LudyClient['projects']['cashAdvances']['settleExpense']>
+>;
+export type CashAdvanceRecordCashReturnApiResult = Awaited<
+  ReturnType<LudyClient['projects']['cashAdvances']['recordCashReturn']>
+>;
+export type CashAdvanceProposeFinanceAdvanceApiResult = Awaited<
+  ReturnType<LudyClient['projects']['cashAdvances']['proposeFinanceAdvance']>
+>;
+export type CashAdvanceProposeFinanceSettlementApiResult = Awaited<
+  ReturnType<LudyClient['projects']['cashAdvances']['proposeFinanceSettlement']>
+>;
+
+export type MaterialListApiResult = Awaited<ReturnType<LudyClient['projects']['materials']['list']>>;
+export type MaterialFinanceCatalogApiResult = Awaited<
+  ReturnType<LudyClient['projects']['materials']['financeCatalog']>
+>;
+export type MaterialIssueApiResult = Awaited<ReturnType<LudyClient['projects']['materials']['issue']>>;
+export type MaterialReturnApiResult = Awaited<
+  ReturnType<LudyClient['projects']['materials']['returnMaterial']>
+>;
+
+export interface FieldOpsClient {
+  projects: {
+    workOrders: Pick<
+      LudyClient['projects']['workOrders'],
+      'list' | 'get' | 'accept' | 'requestRevision' | 'auditSubmission'
+    >;
+    cashAdvances: Pick<
+      LudyClient['projects']['cashAdvances'],
+      | 'list'
+      | 'liveFinanceStatus'
+      | 'create'
+      | 'settleExpense'
+      | 'recordCashReturn'
+      | 'proposeFinanceAdvance'
+      | 'proposeFinanceSettlement'
+    >;
+    materials: Pick<
+      LudyClient['projects']['materials'],
+      'list' | 'financeCatalog' | 'issue' | 'returnMaterial'
+    >;
+  };
+}
+
+export type FieldOpsErrorKind =
+  | TeamworkErrorKind
+  | 'step-up-cancelled'
+  | 'step-up-account-mismatch'
+  | 'step-up-failed'
+  | 'validation';
+
+export type FieldOpsActionOutcome<T> =
+  | { ok: true; value: T }
+  | { ok: false; kind: FieldOpsErrorKind; code: string | null; message: string | null };
+
+export type FieldOpsLoadOutcome =
+  | {
+      ok: true;
+      value: CachedProjectFieldOpsSnapshot;
+      partial: boolean;
+      partialFailureCount: number;
+    }
+  | { ok: false; kind: TeamworkErrorKind; code: string | null; message: string | null };
+
+export interface FieldOpsActionLock {
+  isBusy(key: string): boolean;
+  tryAcquire(key: string): boolean;
+  release(key: string): void;
+  hasAnyBusy(): boolean;
+  lockedKeys(): ReadonlySet<string>;
+}
+
+export function createFieldOpsActionLock(): FieldOpsActionLock {
+  const active = new Set<string>();
+  return {
+    isBusy(key: string): boolean {
+      return active.has(key);
+    },
+    tryAcquire(key: string): boolean {
+      const k = key.trim();
+      if (!k || active.has(k)) return false;
+      active.add(k);
+      return true;
+    },
+    release(key: string): void {
+      active.delete(key.trim());
+    },
+    hasAnyBusy(): boolean {
+      return active.size > 0;
+    },
+    lockedKeys(): ReadonlySet<string> {
+      return new Set(active);
+    },
+  };
+}
+
+// ============================================================================
+// Pure BigInt decimal-string money & quantity arithmetic (ZERO JS float math)
+// ============================================================================
+
+const DECIMAL_SIGNED_RE = /^([+-])?(\d+)(?:\.(\d+))?$/;
+const POSITIVE_MONEY_4_RE =
+  /^(?:0\.(?:[1-9]\d{0,3}|0[1-9]\d{0,2}|00[1-9]\d?|000[1-9])|[1-9]\d{0,13}(?:\.\d{1,4})?)$/;
+const NON_NEGATIVE_MONEY_4_RE = /^(?:0|[1-9]\d{0,13})(?:\.\d{1,4})?$/;
+const POSITIVE_QTY_6_RE =
+  /^(?:0\.(?:[1-9]\d{0,5}|0[1-9]\d{0,4}|00[1-9]\d{0,3}|000[1-9]\d{0,2}|0000[1-9]\d?|00000[1-9])|[1-9]\d{0,13}(?:\.\d{1,6})?)$/;
+const POSITIVE_FX_RATE_6_RE =
+  /^(?:0\.(?:[1-9]\d{0,5}|0[1-9]\d{0,4}|00[1-9]\d{0,3}|000[1-9]\d{0,2}|0000[1-9]\d?|00000[1-9])|[1-9]\d{0,9}(?:\.\d{1,6})?)$/;
+const ACCOUNT_CODE_RE = /^[0-9]{3,8}(?:\.[A-Za-z0-9_-]{1,12})?$/;
+const YMD_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+function pow10BigInt(digits: number): bigint {
+  let factor = 1n;
+  for (let i = 0; i < digits; i += 1) {
+    factor *= 10n;
+  }
+  return factor;
+}
+
+/**
+ * Parses a decimal string into a scaled BigInt (`10^scaleDigits`) using half-up rounding if extra decimals exist.
+ * Never converts monetary or quantity strings through JS floating-point `number`.
+ */
+export function parseDecimalToScaledBigInt(raw: string, scaleDigits = 4): bigint | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const match = DECIMAL_SIGNED_RE.exec(trimmed);
+  if (!match) return null;
+  const sign = match[1] === '-' ? -1n : 1n;
+  const intPart = match[2] ?? '0';
+  const fracPart = match[3] ?? '';
+  const factor = pow10BigInt(scaleDigits);
+
+  let scaledFrac = 0n;
+  if (fracPart.length === 0) {
+    scaledFrac = 0n;
+  } else if (fracPart.length <= scaleDigits) {
+    scaledFrac = BigInt(fracPart.padEnd(scaleDigits, '0'));
+  } else {
+    const head = fracPart.slice(0, scaleDigits);
+    const nextDigit = fracPart.charCodeAt(scaleDigits) - 48;
+    scaledFrac = BigInt(head) + (nextDigit >= 5 ? 1n : 0n);
+  }
+
+  return sign * (BigInt(intPart) * factor + scaledFrac);
+}
+
+/**
+ * Formats a scaled BigInt (`10^scaleDigits`) back to a normalized decimal string (trimming trailing fractional zeros).
+ */
+export function formatScaledBigInt(scaled: bigint, scaleDigits = 4): string {
+  if (scaled === 0n) return '0';
+  const negative = scaled < 0n;
+  const abs = negative ? -scaled : scaled;
+  const factor = pow10BigInt(scaleDigits);
+  const intPart = abs / factor;
+  const fracPart = abs % factor;
+  const sign = negative ? '-' : '';
+  if (fracPart === 0n) {
+    return `${sign}${intPart.toString()}`;
+  }
+  const fracText = fracPart.toString().padStart(scaleDigits, '0').replace(/0+$/, '');
+  return `${sign}${intPart.toString()}.${fracText}`;
+}
+
+export function compareDecimalStrings(a: string, b: string, scaleDigits = 4): -1 | 0 | 1 | null {
+  const left = parseDecimalToScaledBigInt(a, scaleDigits);
+  const right = parseDecimalToScaledBigInt(b, scaleDigits);
+  if (left === null || right === null) return null;
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
+}
+
+export function sumDecimalMoneyStrings(values: readonly string[]): string {
+  let total = 0n;
+  for (const raw of values) {
+    const parsed = parseDecimalToScaledBigInt(raw, 4);
+    if (parsed !== null) total += parsed;
+  }
+  return formatScaledBigInt(total, 4);
+}
+
+export function subtractDecimalStrings(
+  a: string,
+  b: string,
+  scaleDigits = 4,
+): string | null {
+  const left = parseDecimalToScaledBigInt(a, scaleDigits);
+  const right = parseDecimalToScaledBigInt(b, scaleDigits);
+  if (left === null || right === null) return null;
+  return formatScaledBigInt(left - right, scaleDigits);
+}
+
+/**
+ * Exact BigInt multiplication of material quantity (scale 10^6) and unit cost (scale 10^4),
+ * rounded half-up to 4 decimal places. Zero JS Number float math.
+ */
+export function multiplyQtyByUnitCost(quantityRaw: string, unitCostRaw: string): string | null {
+  const qty = parseDecimalToScaledBigInt(quantityRaw, 6);
+  const unitCost = parseDecimalToScaledBigInt(unitCostRaw, 4);
+  if (qty === null || unitCost === null || qty < 0n || unitCost < 0n) return null;
+  // product has scale 10^10; divide by 10^6 with half-up rounding to get scale 10^4.
+  const product = qty * unitCost;
+  const divisor = 1_000_000n;
+  const rounded = (product + divisor / 2n) / divisor;
+  return formatScaledBigInt(rounded, 4);
+}
+
+/**
+ * Exact BigInt VAT and gross total preview for subcontractor work order acceptance.
+ */
+export function computeWorkOrderVatAndGross(
+  netRaw: string,
+  vatRate: CachedWorkOrderVatRate,
+): { net: string; vat: string; gross: string } | null {
+  const netScaled = parseDecimalToScaledBigInt(netRaw, 4);
+  if (netScaled === null || netScaled <= 0n) return null;
+  const ratePct =
+    vatRate === '10%' ? 10n : vatRate === '8%' ? 8n : vatRate === '5%' ? 5n : 0n;
+  const vatScaled = (netScaled * ratePct + 50n) / 100n;
+  const grossScaled = netScaled + vatScaled;
+  return {
+    net: formatScaledBigInt(netScaled, 4),
+    vat: formatScaledBigInt(vatScaled, 4),
+    gross: formatScaledBigInt(grossScaled, 4),
+  };
+}
+
+/**
+ * Formats a decimal quantity string compactly without floating-point conversion.
+ */
+export function formatQuantityCompact(raw: string | null | undefined): string {
+  if (!raw) return '0';
+  const trimmed = raw.trim();
+  const parsed = parseDecimalToScaledBigInt(trimmed, 6);
+  if (parsed === null) return trimmed;
+  return formatScaledBigInt(parsed, 6);
+}
+
+// ============================================================================
+// Contract-aligned validators (Hermes-safe, ASCII control-char check, zero \p{})
+// ============================================================================
+
+function hasDisallowedControlChars(raw: string): boolean {
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code === 0x09 || code === 0x0a || code === 0x0d) continue;
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+export type TextValidationResult =
+  | { ok: true; value: string }
+  | { ok: false; reason: 'empty' | 'too_long' | 'control_chars'; max?: number };
+
+export function validateRequiredText(raw: string, maxLen: number): TextValidationResult {
+  if (hasDisallowedControlChars(raw)) return { ok: false, reason: 'control_chars' };
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return { ok: false, reason: 'empty' };
+  if (trimmed.length > maxLen) return { ok: false, reason: 'too_long', max: maxLen };
+  return { ok: true, value: trimmed };
+}
+
+export function validateOptionalText(
+  raw: string,
+  maxLen: number,
+): { ok: true; value: string | undefined } | { ok: false; reason: 'too_long' | 'control_chars'; max?: number } {
+  if (hasDisallowedControlChars(raw)) return { ok: false, reason: 'control_chars' };
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return { ok: true, value: undefined };
+  if (trimmed.length > maxLen) return { ok: false, reason: 'too_long', max: maxLen };
+  return { ok: true, value: trimmed };
+}
+
+export function validatePositiveMoneyInput(
+  raw: string,
+): { ok: true; value: string } | { ok: false; reason: 'invalid' } {
+  const cleaned = raw.trim().replace(/\s+/g, '');
+  if (!POSITIVE_MONEY_4_RE.test(cleaned)) return { ok: false, reason: 'invalid' };
+  return { ok: true, value: cleaned };
+}
+
+export function validateNonNegativeMoneyInput(
+  raw: string,
+): { ok: true; value: string } | { ok: false; reason: 'invalid' } {
+  const cleaned = raw.trim().replace(/\s+/g, '');
+  if (!NON_NEGATIVE_MONEY_4_RE.test(cleaned)) return { ok: false, reason: 'invalid' };
+  return { ok: true, value: cleaned };
+}
+
+export function validatePositiveQuantityInput(
+  raw: string,
+): { ok: true; value: string } | { ok: false; reason: 'invalid' } {
+  const cleaned = raw.trim().replace(/\s+/g, '');
+  if (!POSITIVE_QTY_6_RE.test(cleaned)) return { ok: false, reason: 'invalid' };
+  return { ok: true, value: cleaned };
+}
+
+export function validateFieldOpsExchangeRate(
+  raw: string,
+): { ok: true; value: string } | { ok: false; reason: 'invalid' } {
+  const cleaned = raw.trim().replace(/\s+/g, '');
+  if (!POSITIVE_FX_RATE_6_RE.test(cleaned)) return { ok: false, reason: 'invalid' };
+  return { ok: true, value: cleaned };
+}
+
+export function validateAccountCodeInput(
+  raw: string,
+): { ok: true; value: string } | { ok: false; reason: 'invalid' } {
+  const trimmed = raw.trim();
+  if (!ACCOUNT_CODE_RE.test(trimmed)) return { ok: false, reason: 'invalid' };
+  return { ok: true, value: trimmed };
+}
+
+export function validateLocalDateYmd(
+  raw: string,
+): { ok: true; value: string } | { ok: false; reason: 'invalid' } {
+  const trimmed = raw.trim();
+  const match = YMD_RE.exec(trimmed);
+  if (!match) return { ok: false, reason: 'invalid' };
+  const year = parseInt(match[1] ?? '0', 10);
+  const month = parseInt(match[2] ?? '0', 10);
+  const day = parseInt(match[3] ?? '0', 10);
+  if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return { ok: false, reason: 'invalid' };
+  }
+  const probe = new Date(Date.UTC(year, month - 1, day));
+  if (
+    Number.isNaN(probe.getTime()) ||
+    probe.getUTCFullYear() !== year ||
+    probe.getUTCMonth() + 1 !== month ||
+    probe.getUTCDate() !== day
+  ) {
+    return { ok: false, reason: 'invalid' };
+  }
+  return { ok: true, value: trimmed };
+}
+
+// ============================================================================
+// Label & tone helpers
+// ============================================================================
+
+export function workOrderStatusLabelKey(status: CachedWorkOrderStatus): MessageKey {
+  switch (status) {
+    case 'draft':
+      return 'teamwork.fieldOps.wo.status.draft';
+    case 'sent':
+      return 'teamwork.fieldOps.wo.status.sent';
+    case 'submitted':
+      return 'teamwork.fieldOps.wo.status.submitted';
+    case 'revision_requested':
+      return 'teamwork.fieldOps.wo.status.revisionRequested';
+    case 'accepted':
+      return 'teamwork.fieldOps.wo.status.accepted';
+    case 'cancelled':
+      return 'teamwork.fieldOps.wo.status.cancelled';
+  }
+}
+
+export function workOrderStatusTone(
+  status: CachedWorkOrderStatus,
+): 'info' | 'warn' | 'danger' | 'success' {
+  switch (status) {
+    case 'accepted':
+      return 'success';
+    case 'submitted':
+    case 'revision_requested':
+      return 'warn';
+    case 'cancelled':
+      return 'danger';
+    default:
+      return 'info';
+  }
+}
+
+export function workOrderPayableLabelKey(status: CachedWorkOrderPayableStatus): MessageKey {
+  switch (status) {
+    case 'proposal_pending':
+      return 'teamwork.fieldOps.wo.payable.proposalPending';
+    case 'manual_recorded':
+      return 'teamwork.fieldOps.wo.payable.manualRecorded';
+    default:
+      return 'teamwork.fieldOps.wo.payable.none';
+  }
+}
+
+export function cashAdvanceStatusLabelKey(status: CachedCashAdvanceStatus): MessageKey {
+  switch (status) {
+    case 'open':
+      return 'teamwork.fieldOps.ca.status.open';
+    case 'partially_settled':
+      return 'teamwork.fieldOps.ca.status.partiallySettled';
+    case 'settled':
+      return 'teamwork.fieldOps.ca.status.settled';
+    case 'cancelled':
+      return 'teamwork.fieldOps.ca.status.cancelled';
+  }
+}
+
+export function cashAdvanceStatusTone(
+  status: CachedCashAdvanceStatus,
+): 'info' | 'warn' | 'danger' | 'success' {
+  switch (status) {
+    case 'settled':
+      return 'success';
+    case 'partially_settled':
+      return 'warn';
+    case 'cancelled':
+      return 'danger';
+    default:
+      return 'info';
+  }
+}
+
+export function cashAdvanceProposalStatusLabelKey(
+  status: CachedCashAdvanceProposalStatus,
+): MessageKey {
+  switch (status) {
+    case 'pending':
+      return 'teamwork.fieldOps.financeStatus.pending';
+    case 'approved':
+      return 'teamwork.fieldOps.financeStatus.approved';
+    case 'executed':
+      return 'teamwork.fieldOps.financeStatus.executed';
+    case 'rejected':
+      return 'teamwork.fieldOps.financeStatus.rejected';
+    case 'failed':
+      return 'teamwork.fieldOps.financeStatus.failed';
+    case 'cancelled':
+      return 'teamwork.fieldOps.financeStatus.cancelled';
+    case 'expired':
+      return 'teamwork.fieldOps.financeStatus.expired';
+  }
+}
+
+export function materialStatusLabelKey(status: CachedMaterialStatus): MessageKey {
+  switch (status) {
+    case 'issued':
+      return 'teamwork.fieldOps.mat.status.issued';
+    case 'partially_returned':
+      return 'teamwork.fieldOps.mat.status.partiallyReturned';
+    case 'fully_returned':
+      return 'teamwork.fieldOps.mat.status.fullyReturned';
+    case 'voided':
+      return 'teamwork.fieldOps.mat.status.voided';
+  }
+}
+
+export function materialStatusTone(
+  status: CachedMaterialStatus,
+): 'info' | 'warn' | 'danger' | 'success' {
+  switch (status) {
+    case 'issued':
+      return 'info';
+    case 'partially_returned':
+      return 'warn';
+    case 'fully_returned':
+      return 'success';
+    case 'voided':
+      return 'danger';
+  }
+}
+
+export function materialSourceLabelKey(source: CachedMaterialSourceKind): MessageKey {
+  return source === 'finance_stock'
+    ? 'teamwork.fieldOps.mat.source.financeStock'
+    : 'teamwork.fieldOps.mat.source.manual';
+}
+
+// ============================================================================
+// Error normalization & Step-Up MFA wrapper
+// ============================================================================
+
+export function normalizeFieldOpsError(
+  error: unknown,
+  onKernelError?: (err: unknown) => void,
+): { ok: false; kind: TeamworkErrorKind; code: string | null; message: string | null } {
+  const { code, status, message } = readErrorCodeAndStatus(error);
+  if (isMfaRequired(error) || isStepUpRequired(error)) {
+    onKernelError?.(error);
+    return { ok: false, kind: 'mfa', code, message };
+  }
+  if (isUnauthenticated(error) || isOrgAccessRevoked(error)) {
+    onKernelError?.(error);
+    return { ok: false, kind: 'auth', code, message };
+  }
+  if (
+    code === 'MODULE_OFF' ||
+    code === 'MODULE_DISABLED' ||
+    (status === 404 && (code === 'NOT_ENABLED' || code === 'APP_DISABLED'))
+  ) {
+    return { ok: false, kind: 'module-disabled', code, message };
+  }
+  if (status === 403 || code === 'FORBIDDEN' || code === 'ROLE_FORBIDDEN' || code === 'NOT_ELIGIBLE') {
+    return { ok: false, kind: 'forbidden', code, message };
+  }
+  if (status === 404 || code === 'NOT_FOUND') {
+    return { ok: false, kind: 'not-found', code, message };
+  }
+  if (
+    status === 409 ||
+    code === 'CONFLICT' ||
+    code === 'STALE_REVISION' ||
+    code === 'REVISION_MISMATCH' ||
+    code === 'INVALID_STATE' ||
+    code === 'INSUFFICIENT_STOCK'
+  ) {
+    return { ok: false, kind: 'conflict', code, message };
+  }
+  if (isLikelyNetworkError(error)) {
+    return { ok: false, kind: 'offline', code, message };
+  }
+  return { ok: false, kind: 'generic', code, message };
+}
+
+async function runWithStepUp<T>(input: {
+  stepUp: StepUpGate;
+  prompt: string;
+  action: () => Promise<T>;
+  isOffline?: boolean;
+  onKernelError?: (err: unknown) => void;
+}): Promise<FieldOpsActionOutcome<T>> {
+  if (input.isOffline) {
+    return { ok: false, kind: 'offline', code: 'OFFLINE', message: null };
+  }
+  try {
+    const stepped = await input.stepUp.run(input.prompt, input.action);
+    if (!stepped.ok) {
+      if (stepped.reason === 'biometric' || stepped.reason === 'server-mfa-cancelled') {
+        return { ok: false, kind: 'step-up-cancelled', code: stepped.reason, message: null };
+      }
+      if (stepped.reason === 'server-mfa-account-mismatch') {
+        return {
+          ok: false,
+          kind: 'step-up-account-mismatch',
+          code: stepped.reason,
+          message: null,
+        };
+      }
+      if (stepped.reason === 'server-mfa-failed') {
+        return { ok: false, kind: 'step-up-failed', code: stepped.reason, message: null };
+      }
+      return { ok: false, kind: 'mfa', code: 'STEP_UP_REQUIRED', message: null };
+    }
+    return { ok: true, value: stepped.value };
+  } catch (error) {
+    return normalizeFieldOpsError(error, input.onKernelError);
+  }
+}
+
+// ============================================================================
+// Server Loaders (read-only; zero AI auto-spend on mount)
+// ============================================================================
+
+export async function loadProjectFieldOpsFromServer(input: {
+  client: FieldOpsClient;
+  projectId: string;
+  projectName: string;
+  savedAt?: number;
+  onKernelError?: (err: unknown) => void;
+}): Promise<FieldOpsLoadOutcome> {
+  const savedAt = input.savedAt ?? Date.now();
+  const [woRes, caRes, matRes] = await Promise.allSettled([
+    input.client.projects.workOrders.list({
+      projectId: input.projectId,
+      limit: FIELD_OPS_LIST_LIMIT,
+      offset: 0,
+    }),
+    input.client.projects.cashAdvances.list({
+      projectId: input.projectId,
+      limit: FIELD_OPS_LIST_LIMIT,
+      offset: 0,
+    }),
+    input.client.projects.materials.list({
+      projectId: input.projectId,
+      limit: FIELD_OPS_LIST_LIMIT,
+      offset: 0,
+    }),
+  ]);
+
+  const failures: Array<{ ok: false; kind: TeamworkErrorKind; code: string | null; message: string | null }> = [];
+  if (woRes.status === 'rejected') failures.push(normalizeFieldOpsError(woRes.reason, input.onKernelError));
+  if (caRes.status === 'rejected') failures.push(normalizeFieldOpsError(caRes.reason, input.onKernelError));
+  if (matRes.status === 'rejected') failures.push(normalizeFieldOpsError(matRes.reason, input.onKernelError));
+
+  // Hard session / MFA / module failures abort immediately.
+  const hardFailure = failures.find(
+    (f) => f.kind === 'auth' || f.kind === 'mfa' || f.kind === 'module-disabled',
+  );
+  if (hardFailure && failures.length === 3) {
+    return hardFailure;
+  }
+  if (failures.length === 3) {
+    const first = failures[0];
+    return first ?? { ok: false, kind: 'generic', code: null, message: null };
+  }
+  const authOrMfa = failures.find((f) => f.kind === 'auth' || f.kind === 'mfa');
+  if (authOrMfa) return authOrMfa;
+
+  const woData = woRes.status === 'fulfilled' ? woRes.value : null;
+  const caData = caRes.status === 'fulfilled' ? caRes.value : null;
+  const matData = matRes.status === 'fulfilled' ? matRes.value : null;
+
+  let liveFinanceByAdvanceId = new Map<
+    string,
+    {
+      financeAdvanceStatus: string | null;
+      financeAdvanceProposalStatus: CachedCashAdvanceProposalStatus | null;
+    }
+  >();
+  let liveFinanceEnabled: boolean | null = null;
+
+  if (caData && caData.items.length > 0) {
+    const advanceIds = caData.items.slice(0, FIELD_OPS_LIVE_FINANCE_MAX).map((item) => item.id);
+    try {
+      const live = await input.client.projects.cashAdvances.liveFinanceStatus({
+        projectId: input.projectId,
+        advanceIds,
+      });
+      liveFinanceEnabled = live.financeEnabled;
+      liveFinanceByAdvanceId = new Map(
+        live.items.map((row) => [
+          row.advanceId,
+          {
+            financeAdvanceStatus: row.financeAdvanceStatus,
+            financeAdvanceProposalStatus: row.financeAdvanceProposalStatus,
+          },
+        ]),
+      );
+    } catch (error) {
+      const normalized = normalizeFieldOpsError(error, input.onKernelError);
+      if (normalized.kind === 'auth' || normalized.kind === 'mfa') {
+        return normalized;
+      }
+      // Best-effort live finance enrichment: degrade gracefully without blocking core field ops.
+    }
+  }
+
+  const workOrders: CachedFieldOpsWorkOrder[] = (woData?.items ?? [])
+    .slice(0, MAX_CACHED_WORK_ORDERS)
+    .map((item) => ({
+      id: item.id,
+      projectId: item.projectId,
+      vendorName: item.vendorName,
+      vendorKind: item.vendorKind,
+      title: item.title,
+      agreedAmount: item.agreedAmount,
+      currency: item.currency,
+      vatRate: item.vatRate,
+      dueOn: item.dueOn,
+      status: item.status,
+      acceptedAmount: item.acceptedAmount,
+      acceptedVatAmount: item.acceptedVatAmount,
+      payableStatus: item.payableStatus,
+      financeProposalId: item.financeProposalId,
+      latestRoundNo: item.latestRoundNo,
+      latestClaimedAmount: item.latestClaimedAmount,
+      pitReminderRequired: item.pitReminderRequired,
+      updatedAt: item.updatedAt,
+    }));
+
+  const cashAdvances: CachedFieldOpsCashAdvance[] = (caData?.items ?? [])
+    .slice(0, MAX_CACHED_CASH_ADVANCES)
+    .map((item) => {
+      const live = liveFinanceByAdvanceId.get(item.id);
+      return {
+        id: item.id,
+        projectId: item.projectId,
+        recipientName: item.recipientName,
+        advanceDate: item.advanceDate,
+        dueDate: item.dueDate,
+        amount: item.amount,
+        settledExpenseAmount: item.settledExpenseAmount,
+        returnedCashAmount: item.returnedCashAmount,
+        overspendReimbursedAmount: item.overspendReimbursedAmount,
+        openRemainingAmount: item.openRemainingAmount,
+        currency: item.currency,
+        purpose: item.purpose,
+        status: item.status,
+        isOverdue: item.isOverdue,
+        financeAdvanceId: item.financeAdvanceId,
+        financeAdvanceProposalId: item.financeAdvanceProposalId,
+        financeAdvanceStatus: live?.financeAdvanceStatus ?? null,
+        financeAdvanceProposalStatus: live?.financeAdvanceProposalStatus ?? null,
+        settlementCount: item.settlementCount,
+        unbridgedReceiptCount: item.unbridgedReceiptCount,
+        unbridgedCashReturnCount: item.unbridgedCashReturnCount,
+        canManage: item.canManage,
+        updatedAt: item.updatedAt,
+      };
+    });
+
+  const materials: CachedFieldOpsMaterial[] = (matData?.items ?? [])
+    .slice(0, MAX_CACHED_MATERIALS)
+    .map((item) => ({
+      id: item.id,
+      projectId: item.projectId,
+      sourceKind: item.sourceKind,
+      itemCode: item.itemCode,
+      itemName: item.itemName,
+      unit: item.unit,
+      issuedOn: item.issuedOn,
+      quantity: item.quantity,
+      returnedQuantity: item.returnedQuantity,
+      netQuantity: item.netQuantity,
+      unitCost: item.unitCost,
+      unitCostProvisional: item.unitCostProvisional,
+      netCostAmount: item.netCostAmount,
+      currency: item.currency,
+      status: item.status,
+      returnCount: item.returnCount,
+      canManage: item.canManage,
+      updatedAt: item.updatedAt,
+    }));
+
+  const projectCurrency: CachedFieldOpsCurrency =
+    caData?.projectCurrency ?? matData?.projectCurrency ?? 'VND';
+  const canManage = Boolean(caData?.canManageProject || matData?.canManageProject);
+  const canWrite = Boolean(caData?.canWrite || matData?.canWrite || canManage);
+  const canDirectStockWrite = Boolean(matData?.canDirectStockWrite);
+  const financeEnabled = Boolean(liveFinanceEnabled ?? woData?.financeEnabled ?? false);
+
+  const snapshot: CachedProjectFieldOpsSnapshot = {
+    projectId: input.projectId,
+    projectName: input.projectName,
+    projectCurrency,
+    savedAt,
+    canManage,
+    canWrite,
+    canDirectStockWrite,
+    financeEnabled,
+    workOrders,
+    workOrdersTotal: woData?.total ?? workOrders.length,
+    workOrdersSummary: woData?.summary ?? {
+      totalCount: workOrders.length,
+      openCount: 0,
+      submittedCount: 0,
+      acceptedCount: 0,
+      agreedTotalByCurrency: {},
+      acceptedTotalByCurrency: {},
+    },
+    workOrdersTruncated: Boolean(woData && woData.total > workOrders.length),
+    cashAdvances,
+    cashAdvancesTotal: caData?.totalCount ?? cashAdvances.length,
+    cashAdvancesSummary: caData?.summary ?? {
+      totalAdvancedAmount: '0',
+      totalSettledExpenseAmount: '0',
+      totalReturnedCashAmount: '0',
+      totalOverspendAmount: '0',
+      openAdvanceAmount: '0',
+      openAdvanceCount: 0,
+      overdueOpenCount: 0,
+    },
+    cashAdvancesTruncated: Boolean(
+      caData && (caData.hasMore || caData.totalCount > cashAdvances.length),
+    ),
+    materials,
+    materialsTotal: matData?.totalCount ?? materials.length,
+    materialsSummary: matData?.summary ?? {
+      totalIssuedCount: materials.length,
+      activeIssueCount: 0,
+      totalNetCostAmount: '0',
+      provisionalCount: 0,
+      hasProvisionalCost: false,
+      manualCount: 0,
+      financeStockCount: 0,
+    },
+    materialsTruncated: Boolean(
+      matData && (matData.hasMore || matData.totalCount > materials.length),
+    ),
+  };
+
+  return {
+    ok: true,
+    value: snapshot,
+    partial: failures.length > 0,
+    partialFailureCount: failures.length,
+  };
+}
+
+export async function loadWorkOrderDetailFromServer(input: {
+  client: Pick<FieldOpsClient, 'projects'>;
+  projectId: string;
+  workOrderId: string;
+  isOffline?: boolean;
+  onKernelError?: (err: unknown) => void;
+}): Promise<FieldOpsActionOutcome<WorkOrderGetApiResult>> {
+  if (input.isOffline) {
+    return { ok: false, kind: 'offline', code: 'OFFLINE', message: null };
+  }
+  try {
+    const value = await input.client.projects.workOrders.get({
+      projectId: input.projectId,
+      workOrderId: input.workOrderId,
+    });
+    return { ok: true, value };
+  } catch (error) {
+    return normalizeFieldOpsError(error, input.onKernelError);
+  }
+}
+
+export async function loadMaterialFinanceCatalogFromServer(input: {
+  client: Pick<FieldOpsClient, 'projects'>;
+  projectId: string;
+  search?: string;
+  warehouseId?: string;
+  isOffline?: boolean;
+  onKernelError?: (err: unknown) => void;
+}): Promise<FieldOpsActionOutcome<MaterialFinanceCatalogApiResult>> {
+  if (input.isOffline) {
+    return { ok: false, kind: 'offline', code: 'OFFLINE', message: null };
+  }
+  const trimmedSearch = input.search?.trim();
+  const trimmedWh = input.warehouseId?.trim();
+  try {
+    const value = await input.client.projects.materials.financeCatalog({
+      projectId: input.projectId,
+      ...(trimmedSearch ? { search: trimmedSearch } : {}),
+      ...(trimmedWh ? { warehouseId: trimmedWh } : {}),
+    });
+    return { ok: true, value };
+  } catch (error) {
+    return normalizeFieldOpsError(error, input.onKernelError);
+  }
+}
+
+// ============================================================================
+// Work Orders Mutations (R1 + on-demand AI audit + Step-Up for Finance handoff)
+// ============================================================================
+
+export async function acceptWorkOrderOnServer(input: {
+  client: Pick<FieldOpsClient, 'projects'>;
+  stepUp: StepUpGate;
+  crypto: RandomBytesPort;
+  projectId: string;
+  workOrderId: string;
+  acceptedAmount?: string;
+  vatRate?: CachedWorkOrderVatRate;
+  deductibleVat?: boolean;
+  incurredOn?: string;
+  billable?: boolean;
+  decisionNote?: string;
+  createFinancePayableProposal: boolean;
+  stepUpPrompt: string;
+  isOffline?: boolean;
+  idempotencyKey?: string;
+  onKernelError?: (err: unknown) => void;
+}): Promise<FieldOpsActionOutcome<WorkOrderAcceptApiResult>> {
+  if (input.isOffline) {
+    return { ok: false, kind: 'offline', code: 'OFFLINE', message: null };
+  }
+  let validAmount: string | undefined;
+  if (input.acceptedAmount !== undefined && input.acceptedAmount.trim().length > 0) {
+    const check = validatePositiveMoneyInput(input.acceptedAmount);
+    if (!check.ok) {
+      return { ok: false, kind: 'validation', code: 'INVALID_AMOUNT', message: null };
+    }
+    validAmount = check.value;
+  }
+  let validDate: string | undefined;
+  if (input.incurredOn !== undefined && input.incurredOn.trim().length > 0) {
+    const dateCheck = validateLocalDateYmd(input.incurredOn);
+    if (!dateCheck.ok) {
+      return { ok: false, kind: 'validation', code: 'INVALID_DATE', message: null };
+    }
+    validDate = dateCheck.value;
+  }
+  const noteCheck = validateOptionalText(input.decisionNote ?? '', MAX_WORK_ORDER_DECISION_NOTE_LEN);
+  if (!noteCheck.ok) {
+    return { ok: false, kind: 'validation', code: 'INVALID_NOTE', message: null };
+  }
+
+  const idempotencyKey = input.idempotencyKey ?? createIdempotencyKey(input.crypto);
+  const execute = () =>
+    input.client.projects.workOrders.accept({
+      projectId: input.projectId,
+      workOrderId: input.workOrderId,
+      ...(validAmount ? { acceptedAmount: validAmount } : {}),
+      ...(input.vatRate ? { vatRate: input.vatRate } : {}),
+      deductibleVat: input.deductibleVat === true,
+      ...(validDate ? { incurredOn: validDate } : {}),
+      billable: input.billable === true,
+      ...(noteCheck.value !== undefined ? { decisionNote: noteCheck.value } : {}),
+      createFinancePayableProposal: input.createFinancePayableProposal,
+      createVendorPartyIfMissing: false,
+      idempotencyKey,
+    });
+
+  if (input.createFinancePayableProposal) {
+    return runWithStepUp({
+      stepUp: input.stepUp,
+      prompt: input.stepUpPrompt,
+      action: execute,
+      isOffline: input.isOffline,
+      onKernelError: input.onKernelError,
+    });
+  }
+  try {
+    return { ok: true, value: await execute() };
+  } catch (error) {
+    return normalizeFieldOpsError(error, input.onKernelError);
+  }
+}
+
+export async function requestWorkOrderRevisionOnServer(input: {
+  client: Pick<FieldOpsClient, 'projects'>;
+  crypto: RandomBytesPort;
+  projectId: string;
+  workOrderId: string;
+  decisionNote: string;
+  isOffline?: boolean;
+  idempotencyKey?: string;
+  onKernelError?: (err: unknown) => void;
+}): Promise<FieldOpsActionOutcome<WorkOrderRequestRevisionApiResult>> {
+  if (input.isOffline) {
+    return { ok: false, kind: 'offline', code: 'OFFLINE', message: null };
+  }
+  const noteCheck = validateRequiredText(input.decisionNote, MAX_WORK_ORDER_DECISION_NOTE_LEN);
+  if (!noteCheck.ok) {
+    return { ok: false, kind: 'validation', code: 'INVALID_DECISION_NOTE', message: null };
+  }
+  const idempotencyKey = input.idempotencyKey ?? createIdempotencyKey(input.crypto);
+  try {
+    const value = await input.client.projects.workOrders.requestRevision({
+      projectId: input.projectId,
+      workOrderId: input.workOrderId,
+      decisionNote: noteCheck.value,
+      idempotencyKey,
+    });
+    return { ok: true, value };
+  } catch (error) {
+    return normalizeFieldOpsError(error, input.onKernelError);
+  }
+}
+
+/**
+ * On-demand @Vy pre-acceptance audit. ONLY invoked on explicit manager tap (zero auto-spend on mount).
+ * Works 100% when AI is off (returns deterministic checks with source: 'deterministic').
+ */
+export async function auditWorkOrderSubmissionOnServer(input: {
+  client: Pick<FieldOpsClient, 'projects'>;
+  projectId: string;
+  workOrderId: string;
+  submissionId?: string;
+  locale: Locale;
+  isOffline?: boolean;
+  onKernelError?: (err: unknown) => void;
+}): Promise<FieldOpsActionOutcome<WorkOrderAuditSubmissionApiResult>> {
+  if (input.isOffline) {
+    return { ok: false, kind: 'offline', code: 'OFFLINE', message: null };
+  }
+  try {
+    const value = await input.client.projects.workOrders.auditSubmission({
+      projectId: input.projectId,
+      workOrderId: input.workOrderId,
+      ...(input.submissionId ? { submissionId: input.submissionId } : {}),
+      locale: input.locale,
+    });
+    return { ok: true, value };
+  } catch (error) {
+    return normalizeFieldOpsError(error, input.onKernelError);
+  }
+}
+
+// ============================================================================
+// Cash Advances (TK 141) Mutations (R1 + idempotencyKey + Step-Up on Finance)
+// ============================================================================
+
+export async function createCashAdvanceOnServer(input: {
+  client: Pick<FieldOpsClient, 'projects'>;
+  crypto: RandomBytesPort;
+  projectId: string;
+  recipientName: string;
+  advanceDate: string;
+  dueDate?: string;
+  amount: string;
+  currency?: CachedFieldOpsCurrency;
+  purpose: string;
+  note?: string;
+  isOffline?: boolean;
+  idempotencyKey?: string;
+  onKernelError?: (err: unknown) => void;
+}): Promise<FieldOpsActionOutcome<CashAdvanceCreateApiResult>> {
+  if (input.isOffline) {
+    return { ok: false, kind: 'offline', code: 'OFFLINE', message: null };
+  }
+  const recipientCheck = validateRequiredText(input.recipientName, MAX_RECIPIENT_NAME_LEN);
+  if (!recipientCheck.ok) {
+    return { ok: false, kind: 'validation', code: 'INVALID_RECIPIENT', message: null };
+  }
+  const purposeCheck = validateRequiredText(input.purpose, MAX_ADVANCE_PURPOSE_LEN);
+  if (!purposeCheck.ok) {
+    return { ok: false, kind: 'validation', code: 'INVALID_PURPOSE', message: null };
+  }
+  const amountCheck = validatePositiveMoneyInput(input.amount);
+  if (!amountCheck.ok) {
+    return { ok: false, kind: 'validation', code: 'INVALID_AMOUNT', message: null };
+  }
+  const dateCheck = validateLocalDateYmd(input.advanceDate);
+  if (!dateCheck.ok) {
+    return { ok: false, kind: 'validation', code: 'INVALID_DATE', message: null };
+  }
+  let validDue: string | undefined;
+  if (input.dueDate !== undefined && input.dueDate.trim().length > 0) {
+    const dueCheck = validateLocalDateYmd(input.dueDate);
+    if (!dueCheck.ok) {
+      return { ok: false, kind: 'validation', code: 'INVALID_DUE_DATE', message: null };
+    }
+    validDue = dueCheck.value;
+  }
+  const noteCheck = validateOptionalText(input.note ?? '', MAX_FIELD_OPS_NOTE_LEN);
+  if (!noteCheck.ok) {
+    return { ok: false, kind: 'validation', code: 'INVALID_NOTE', message: null };
+  }
+
+  const idempotencyKey = input.idempotencyKey ?? createIdempotencyKey(input.crypto);
+  try {
+    const value = await input.client.projects.cashAdvances.create({
+      projectId: input.projectId,
+      recipientName: recipientCheck.value,
+      advanceDate: dateCheck.value,
+      ...(validDue ? { dueDate: validDue } : {}),
+      amount: amountCheck.value,
+      ...(input.currency ? { currency: input.currency } : {}),
+      purpose: purposeCheck.value,
+      ...(noteCheck.value !== undefined ? { note: noteCheck.value } : {}),
+      idempotencyKey,
+    });
+    return { ok: true, value };
+  } catch (error) {
+    return normalizeFieldOpsError(error, input.onKernelError);
+  }
+}
+
+export async function settleCashAdvanceExpenseOnServer(input: {
+  client: Pick<FieldOpsClient, 'projects'>;
+  crypto: RandomBytesPort;
+  projectId: string;
+  advanceId: string;
+  category: FieldOpsExpenseCategory;
+  title: string;
+  vendorName?: string;
+  incurredOn: string;
+  amount: string;
+  billable?: boolean;
+  note?: string;
+  isOffline?: boolean;
+  idempotencyKey?: string;
+  onKernelError?: (err: unknown) => void;
+}): Promise<FieldOpsActionOutcome<CashAdvanceSettleExpenseApiResult>> {
+  if (input.isOffline) {
+    return { ok: false, kind: 'offline', code: 'OFFLINE', message: null };
+  }
+  const titleCheck = validateRequiredText(input.title, MAX_EXPENSE_TITLE_LEN);
+  if (!titleCheck.ok) {
+    return { ok: false, kind: 'validation', code: 'INVALID_TITLE', message: null };
+  }
+  const vendorCheck = validateOptionalText(input.vendorName ?? '', MAX_VENDOR_NAME_LEN);
+  if (!vendorCheck.ok) {
+    return { ok: false, kind: 'validation', code: 'INVALID_VENDOR', message: null };
+  }
+  const dateCheck = validateLocalDateYmd(input.incurredOn);
+  if (!dateCheck.ok) {
+    return { ok: false, kind: 'validation', code: 'INVALID_DATE', message: null };
+  }
+  const amountCheck = validatePositiveMoneyInput(input.amount);
+  if (!amountCheck.ok) {
+    return { ok: false, kind: 'validation', code: 'INVALID_AMOUNT', message: null };
+  }
+  const noteCheck = validateOptionalText(input.note ?? '', MAX_EXPENSE_NOTE_LEN);
+  if (!noteCheck.ok) {
+    return { ok: false, kind: 'validation', code: 'INVALID_NOTE', message: null };
+  }
+
+  const idempotencyKey = input.idempotencyKey ?? createIdempotencyKey(input.crypto);
+  try {
+    const value = await input.client.projects.cashAdvances.settleExpense({
+      projectId: input.projectId,
+      advanceId: input.advanceId,
+      category: input.category,
+      title: titleCheck.value,
+      ...(vendorCheck.value !== undefined ? { vendorName: vendorCheck.value } : {}),
+      incurredOn: dateCheck.value,
+      amount: amountCheck.value,
+      billable: input.billable === true,
+      ...(noteCheck.value !== undefined ? { note: noteCheck.value } : {}),
+      idempotencyKey,
+    });
+    return { ok: true, value };
+  } catch (error) {
+    return normalizeFieldOpsError(error, input.onKernelError);
+  }
+}
+
+export async function recordCashAdvanceReturnOnServer(input: {
+  client: Pick<FieldOpsClient, 'projects'>;
+  crypto: RandomBytesPort;
+  projectId: string;
+  advanceId: string;
+  returnedOn: string;
+  amount: string;
+  note?: string;
+  isOffline?: boolean;
+  idempotencyKey?: string;
+  onKernelError?: (err: unknown) => void;
+}): Promise<FieldOpsActionOutcome<CashAdvanceRecordCashReturnApiResult>> {
+  if (input.isOffline) {
+    return { ok: false, kind: 'offline', code: 'OFFLINE', message: null };
+  }
+  const dateCheck = validateLocalDateYmd(input.returnedOn);
+  if (!dateCheck.ok) {
+    return { ok: false, kind: 'validation', code: 'INVALID_DATE', message: null };
+  }
+  const amountCheck = validatePositiveMoneyInput(input.amount);
+  if (!amountCheck.ok) {
+    return { ok: false, kind: 'validation', code: 'INVALID_AMOUNT', message: null };
+  }
+  const noteCheck = validateOptionalText(input.note ?? '', MAX_FIELD_OPS_NOTE_LEN);
+  if (!noteCheck.ok) {
+    return { ok: false, kind: 'validation', code: 'INVALID_NOTE', message: null };
+  }
+
+  const idempotencyKey = input.idempotencyKey ?? createIdempotencyKey(input.crypto);
+  try {
+    const value = await input.client.projects.cashAdvances.recordCashReturn({
+      projectId: input.projectId,
+      advanceId: input.advanceId,
+      returnedOn: dateCheck.value,
+      amount: amountCheck.value,
+      ...(noteCheck.value !== undefined ? { note: noteCheck.value } : {}),
+      idempotencyKey,
+    });
+    return { ok: true, value };
+  } catch (error) {
+    return normalizeFieldOpsError(error, input.onKernelError);
+  }
+}
+
+export async function proposeFinanceCashAdvanceOnServer(input: {
+  client: Pick<FieldOpsClient, 'projects'>;
+  stepUp: StepUpGate;
+  crypto: RandomBytesPort;
+  projectId: string;
+  advanceId: string;
+  payoutAccount?: string;
+  exchangeRate?: string;
+  stepUpPrompt: string;
+  isOffline?: boolean;
+  idempotencyKey?: string;
+  onKernelError?: (err: unknown) => void;
+}): Promise<FieldOpsActionOutcome<CashAdvanceProposeFinanceAdvanceApiResult>> {
+  let payoutAccount = '1111';
+  if (input.payoutAccount !== undefined && input.payoutAccount.trim().length > 0) {
+    const acct = validateAccountCodeInput(input.payoutAccount);
+    if (!acct.ok) {
+      return { ok: false, kind: 'validation', code: 'INVALID_ACCOUNT', message: null };
+    }
+    payoutAccount = acct.value;
+  }
+  let validRate: string | undefined;
+  if (input.exchangeRate !== undefined && input.exchangeRate.trim().length > 0) {
+    const fx = validateFieldOpsExchangeRate(input.exchangeRate);
+    if (!fx.ok) {
+      return { ok: false, kind: 'validation', code: 'INVALID_EXCHANGE_RATE', message: null };
+    }
+    validRate = fx.value;
+  }
+
+  const idempotencyKey = input.idempotencyKey ?? createIdempotencyKey(input.crypto);
+  return runWithStepUp({
+    stepUp: input.stepUp,
+    prompt: input.stepUpPrompt,
+    isOffline: input.isOffline,
+    onKernelError: input.onKernelError,
+    action: () =>
+      input.client.projects.cashAdvances.proposeFinanceAdvance({
+        projectId: input.projectId,
+        advanceId: input.advanceId,
+        payoutAccount,
+        ...(validRate ? { exchangeRate: validRate } : {}),
+        idempotencyKey,
+      }),
+  });
+}
+
+export async function proposeFinanceCashAdvanceSettlementOnServer(input: {
+  client: Pick<FieldOpsClient, 'projects'>;
+  stepUp: StepUpGate;
+  crypto: RandomBytesPort;
+  projectId: string;
+  advanceId: string;
+  expenseAccount?: string;
+  paymentMethod?: FieldOpsPaymentMethod;
+  exchangeRate?: string;
+  stepUpPrompt: string;
+  isOffline?: boolean;
+  idempotencyKey?: string;
+  onKernelError?: (err: unknown) => void;
+}): Promise<FieldOpsActionOutcome<CashAdvanceProposeFinanceSettlementApiResult>> {
+  let expenseAccount = '6422';
+  if (input.expenseAccount !== undefined && input.expenseAccount.trim().length > 0) {
+    const acct = validateAccountCodeInput(input.expenseAccount);
+    if (!acct.ok) {
+      return { ok: false, kind: 'validation', code: 'INVALID_ACCOUNT', message: null };
+    }
+    expenseAccount = acct.value;
+  }
+  let validRate: string | undefined;
+  if (input.exchangeRate !== undefined && input.exchangeRate.trim().length > 0) {
+    const fx = validateFieldOpsExchangeRate(input.exchangeRate);
+    if (!fx.ok) {
+      return { ok: false, kind: 'validation', code: 'INVALID_EXCHANGE_RATE', message: null };
+    }
+    validRate = fx.value;
+  }
+
+  const idempotencyKey = input.idempotencyKey ?? createIdempotencyKey(input.crypto);
+  return runWithStepUp({
+    stepUp: input.stepUp,
+    prompt: input.stepUpPrompt,
+    isOffline: input.isOffline,
+    onKernelError: input.onKernelError,
+    action: () =>
+      input.client.projects.cashAdvances.proposeFinanceSettlement({
+        projectId: input.projectId,
+        advanceId: input.advanceId,
+        expenseAccount,
+        paymentMethod: input.paymentMethod ?? 'cash',
+        acknowledgeNonCashVatRisk: false,
+        ...(validRate ? { exchangeRate: validRate } : {}),
+        idempotencyKey,
+      }),
+  });
+}
+
+// ============================================================================
+// Materials Mutations (R2: ALWAYS guarded by StepUpGate + idempotencyKey)
+// ============================================================================
+
+export async function issueProjectMaterialOnServer(input: {
+  client: Pick<FieldOpsClient, 'projects'>;
+  stepUp: StepUpGate;
+  crypto: RandomBytesPort;
+  projectId: string;
+  sourceKind: CachedMaterialSourceKind;
+  issuedOn: string;
+  quantity: string;
+  currency?: CachedFieldOpsCurrency;
+  itemCode?: string;
+  itemName?: string;
+  unit?: string;
+  unitCost?: string;
+  financeStockItemId?: string;
+  financeWarehouseId?: string | null;
+  exchangeRate?: string;
+  note?: string;
+  stepUpPrompt: string;
+  isOffline?: boolean;
+  idempotencyKey?: string;
+  onKernelError?: (err: unknown) => void;
+}): Promise<FieldOpsActionOutcome<MaterialIssueApiResult>> {
+  const dateCheck = validateLocalDateYmd(input.issuedOn);
+  if (!dateCheck.ok) {
+    return { ok: false, kind: 'validation', code: 'INVALID_DATE', message: null };
+  }
+  const qtyCheck = validatePositiveQuantityInput(input.quantity);
+  if (!qtyCheck.ok) {
+    return { ok: false, kind: 'validation', code: 'INVALID_QUANTITY', message: null };
+  }
+  const noteCheck = validateOptionalText(input.note ?? '', MAX_FIELD_OPS_NOTE_LEN);
+  if (!noteCheck.ok) {
+    return { ok: false, kind: 'validation', code: 'INVALID_NOTE', message: null };
+  }
+
+  let validRate: string | undefined;
+  if (input.exchangeRate !== undefined && input.exchangeRate.trim().length > 0) {
+    const fx = validateFieldOpsExchangeRate(input.exchangeRate);
+    if (!fx.ok) {
+      return { ok: false, kind: 'validation', code: 'INVALID_EXCHANGE_RATE', message: null };
+    }
+    validRate = fx.value;
+  }
+
+  const idempotencyKey = input.idempotencyKey ?? createIdempotencyKey(input.crypto);
+
+  if (input.sourceKind === 'finance_stock') {
+    const stockId = input.financeStockItemId?.trim() ?? '';
+    if (!stockId) {
+      return { ok: false, kind: 'validation', code: 'STOCK_ITEM_REQUIRED', message: null };
+    }
+    const whId = input.financeWarehouseId?.trim() || null;
+    return runWithStepUp({
+      stepUp: input.stepUp,
+      prompt: input.stepUpPrompt,
+      isOffline: input.isOffline,
+      onKernelError: input.onKernelError,
+      action: () =>
+        input.client.projects.materials.issue({
+          projectId: input.projectId,
+          sourceKind: 'finance_stock',
+          issuedOn: dateCheck.value,
+          quantity: qtyCheck.value,
+          financeStockItemId: stockId,
+          ...(whId ? { financeWarehouseId: whId } : {}),
+          ...(validRate ? { exchangeRate: validRate } : {}),
+          ...(noteCheck.value !== undefined ? { note: noteCheck.value } : {}),
+          idempotencyKey,
+        }),
+    });
+  }
+
+  const nameCheck = validateRequiredText(input.itemName ?? '', MAX_MATERIAL_NAME_LEN);
+  if (!nameCheck.ok) {
+    return { ok: false, kind: 'validation', code: 'INVALID_ITEM_NAME', message: null };
+  }
+  const unitCheck = validateRequiredText(input.unit ?? '', MAX_MATERIAL_UNIT_LEN);
+  if (!unitCheck.ok) {
+    return { ok: false, kind: 'validation', code: 'INVALID_UNIT', message: null };
+  }
+  const costCheck = validateNonNegativeMoneyInput(input.unitCost ?? '');
+  if (!costCheck.ok) {
+    return { ok: false, kind: 'validation', code: 'INVALID_UNIT_COST', message: null };
+  }
+  const codeCheck = validateOptionalText(input.itemCode ?? '', MAX_MATERIAL_CODE_LEN);
+  if (!codeCheck.ok) {
+    return { ok: false, kind: 'validation', code: 'INVALID_ITEM_CODE', message: null };
+  }
+
+  return runWithStepUp({
+    stepUp: input.stepUp,
+    prompt: input.stepUpPrompt,
+    isOffline: input.isOffline,
+    onKernelError: input.onKernelError,
+    action: () =>
+      input.client.projects.materials.issue({
+        projectId: input.projectId,
+        sourceKind: 'manual',
+        issuedOn: dateCheck.value,
+        quantity: qtyCheck.value,
+        ...(input.currency ? { currency: input.currency } : {}),
+        ...(codeCheck.value !== undefined ? { itemCode: codeCheck.value } : {}),
+        itemName: nameCheck.value,
+        unit: unitCheck.value,
+        unitCost: costCheck.value,
+        ...(noteCheck.value !== undefined ? { note: noteCheck.value } : {}),
+        idempotencyKey,
+      }),
+  });
+}
+
+export async function returnProjectMaterialOnServer(input: {
+  client: Pick<FieldOpsClient, 'projects'>;
+  stepUp: StepUpGate;
+  crypto: RandomBytesPort;
+  projectId: string;
+  issueId: string;
+  returnKind: MaterialReturnKind;
+  returnedOn: string;
+  quantity?: string;
+  maxNetQuantity?: string;
+  returnNote?: string;
+  syncFinanceStock?: boolean;
+  stepUpPrompt: string;
+  isOffline?: boolean;
+  idempotencyKey?: string;
+  onKernelError?: (err: unknown) => void;
+}): Promise<FieldOpsActionOutcome<MaterialReturnApiResult>> {
+  const dateCheck = validateLocalDateYmd(input.returnedOn);
+  if (!dateCheck.ok) {
+    return { ok: false, kind: 'validation', code: 'INVALID_DATE', message: null };
+  }
+  const noteCheck = validateOptionalText(input.returnNote ?? '', MAX_FIELD_OPS_NOTE_LEN);
+  if (!noteCheck.ok) {
+    return { ok: false, kind: 'validation', code: 'INVALID_NOTE', message: null };
+  }
+
+  let validQty: string | undefined;
+  if (input.returnKind === 'partial_return') {
+    const qtyCheck = validatePositiveQuantityInput(input.quantity ?? '');
+    if (!qtyCheck.ok) {
+      return { ok: false, kind: 'validation', code: 'INVALID_QUANTITY', message: null };
+    }
+    if (input.maxNetQuantity) {
+      const cmp = compareDecimalStrings(qtyCheck.value, input.maxNetQuantity, 6);
+      if (cmp === null || cmp > 0) {
+        return { ok: false, kind: 'validation', code: 'QUANTITY_EXCEEDS_NET', message: null };
+      }
+    }
+    validQty = qtyCheck.value;
+  }
+
+  const idempotencyKey = input.idempotencyKey ?? createIdempotencyKey(input.crypto);
+  return runWithStepUp({
+    stepUp: input.stepUp,
+    prompt: input.stepUpPrompt,
+    isOffline: input.isOffline,
+    onKernelError: input.onKernelError,
+    action: () =>
+      input.client.projects.materials.returnMaterial({
+        projectId: input.projectId,
+        issueId: input.issueId,
+        returnKind: input.returnKind,
+        returnedOn: dateCheck.value,
+        ...(validQty ? { quantity: validQty } : {}),
+        ...(noteCheck.value !== undefined ? { returnNote: noteCheck.value } : {}),
+        ...(input.syncFinanceStock !== undefined
+          ? { syncFinanceStock: input.syncFinanceStock }
+          : {}),
+        idempotencyKey,
+      }),
+  });
+}

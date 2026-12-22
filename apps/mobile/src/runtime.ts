@@ -46,6 +46,11 @@ import {
   type TeamworkManagerApprovalsCache,
 } from './screens/teamwork/manager-approvals-cache.ts';
 import {
+  bindFieldOpsCacheSessionWipe,
+  createTeamworkFieldOpsCache,
+  type TeamworkFieldOpsCache,
+} from './screens/teamwork/field-ops-cache.ts';
+import {
   createTeamworkProjectsCache,
   type TeamworkProjectsCache,
 } from './screens/teamwork/projects-cache.ts';
@@ -76,6 +81,7 @@ export const teamworkCache: TeamworkCache = createTeamworkCache(secureKeyValue);
 export const teamworkBriefCache: TeamworkBriefCache = createTeamworkBriefCache(secureKeyValue);
 export const teamworkEodCache: TeamworkEodCache = createTeamworkEodCache(secureKeyValue);
 export const teamworkProjectsCache: TeamworkProjectsCache = createTeamworkProjectsCache(secureKeyValue);
+export const teamworkFieldOpsCache: TeamworkFieldOpsCache = createTeamworkFieldOpsCache(secureKeyValue);
 export const teamworkManagerApprovalsCache: TeamworkManagerApprovalsCache =
   createTeamworkManagerApprovalsCache(secureKeyValue);
 export const teamworkSopCache: TeamworkSopCache = createTeamworkSopCache(secureKeyValue);
@@ -138,6 +144,8 @@ export const session = createSessionManager({
     if (state.status === 'active') await revokeCurrentSession(state.serverUrl, accessToken);
   },
 });
+
+bindFieldOpsCacheSessionWipe(session, teamworkFieldOpsCache);
 
 export const stepUp = createStepUpGate({
   localAuth: deviceLocalAuth,

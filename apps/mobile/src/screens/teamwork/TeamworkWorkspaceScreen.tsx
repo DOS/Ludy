@@ -134,6 +134,10 @@ import {
 } from './projects-model.ts';
 import type { QueuedTaskPhotoItem } from './photo-queue.ts';
 import { TaskDetailSheet } from './TaskDetailSheet.tsx';
+import {
+  ProjectFieldOpsSheet,
+  type ProjectFieldOpsTarget,
+} from './ProjectFieldOpsSheet.tsx';
 import type { EnqueueTaskPhotoControllerResult } from './task-photo-uploader.ts';
 import {
   appendChecklistStep,
@@ -334,6 +338,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     task: CachedProjectBoardTask;
     canWrite: boolean;
   } | null>(null);
+  const [fieldOpsTarget, setFieldOpsTarget] = useState<ProjectFieldOpsTarget | null>(null);
+  const [fieldOpsRefreshToken, setFieldOpsRefreshToken] = useState(0);
   const [taskDetailData, setTaskDetailData] = useState<TaskDetailData | null>(null);
   const [taskDetailLoading, setTaskDetailLoading] = useState(false);
   const [taskDetailRefreshing, setTaskDetailRefreshing] = useState(false);
@@ -463,6 +469,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       setTimerConflict(null);
       setTimeFeedback(null);
       setSelectedTaskTarget(null);
+      setFieldOpsTarget(null);
       setTaskDetailData(null);
       selectedTaskTargetRef.current = null;
       taskDetailDataRef.current = null;
@@ -1869,6 +1876,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         }
       }
       setManagerApprovalsNeedsMfa(false);
+      if (fieldOpsTarget) {
+        setFieldOpsRefreshToken((v) => v + 1);
+      }
       await Promise.all([
         myWorkQuery.refetch(),
         alertsQuery.refetch(),
@@ -6451,6 +6461,28 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               </View>
             </Banner>
           </View>
+        ) : fieldOpsTarget ? (
+          <ProjectFieldOpsSheet
+            client={client}
+            serverUrl={serverUrl}
+            orgId={effectiveOrgId}
+            orgSlug={orgSlug}
+            userId={userId}
+            projectId={fieldOpsTarget.projectId}
+            projectName={fieldOpsTarget.projectName}
+            canManageFallback={fieldOpsTarget.canManage}
+            canWriteFallback={fieldOpsTarget.canWrite}
+            locale={locale}
+            todayIso={todayIso}
+            isOfflineOrReadOnly={projectsOfflineOrReadOnly}
+            verifyingMfa={verifyingMfa}
+            mfaFeedback={mfaFeedback}
+            refreshToken={fieldOpsRefreshToken}
+            isScopeStillActive={isScopeStillActive}
+            onVerifyMfa={() => void handleVerifyMfa()}
+            onKernelError={(err) => void session.reportKernelError(err)}
+            onBack={() => setFieldOpsTarget(null)}
+          />
         ) : selectedTaskTarget ? (
           <TaskDetailSheet
             locale={locale}
@@ -6555,15 +6587,21 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             onSelectProject={(projectId) => {
               setProjectsFeedback(null);
               setSelectedTaskTarget(null);
+              setFieldOpsTarget(null);
               setSelectedProjectId(projectId);
             }}
             onBackToProjectsList={() => {
               setProjectsFeedback(null);
               setSelectedTaskTarget(null);
+              setFieldOpsTarget(null);
               setSelectedProjectId(null);
             }}
             onOpenApprovals={onOpenApprovals}
             onOpenTimeLog={handleOpenTimeLog}
+            onOpenFieldOps={(target) => {
+              setSelectedTaskTarget(null);
+              setFieldOpsTarget(target);
+            }}
             onOpenTaskDetail={handleOpenTaskDetail}
             onToggleTaskStatus={(projectId, task) =>
               void handleUpdateProjectTaskStatus(
