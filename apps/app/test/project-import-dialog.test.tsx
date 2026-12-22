@@ -105,6 +105,12 @@ vi.mock('../src/lib/api.ts', async () => {
             };
           };
         }
+        if (prop === 'mutationOptions') {
+          return (opts: Record<string, unknown> = {}) => ({
+            ...opts,
+            mutationFn: async () => ({}),
+          });
+        }
         if (prop === 'queryKey' || prop === 'key') {
           return (opts?: { input?: unknown }) => (opts?.input === undefined ? path : [...path, opts.input]);
         }
@@ -126,6 +132,7 @@ vi.mock('../src/lib/api.ts', async () => {
     },
     queryClient: state.client,
     errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
+    getCurrentOrg: () => 'org-a',
   };
 });
 
@@ -326,7 +333,12 @@ describe('ProjectImportDialog & browser .xlsx reader (#11625)', () => {
                     data-testid="mock-vy-assist-apply"
                     onClick={() =>
                       args.onApplyMapping({
-                        columnMapping: { 'Custom Col': 'priority' },
+                        columnMapping: {
+                          'Custom Col': 'priority',
+                          'Custom Date': 'due_date',
+                          'Custom Group': 'section',
+                          'Extra Ignored': 'ignore',
+                        },
                         statusMapping: { 'Đang chạy': 'in_progress' },
                       })
                     }
@@ -346,9 +358,9 @@ describe('ProjectImportDialog & browser .xlsx reader (#11625)', () => {
     const pasteArea = findByTestId(host, 'project-import-paste-input');
     expect(pasteArea).not.toBeNull();
     const tsv = [
-      'Tên việc\tTrạng thái\tCustom Col\tNgười phụ trách',
-      'Xây dựng trang chủ\tĐang chạy\tCao\tlan@example.com',
-      'Hoàn tất tài liệu\tXong\tThấp\t',
+      'Tên việc\tTrạng thái\tCustom Col\tNgười phụ trách\tCustom Date\tCustom Group\tExtra Ignored',
+      'Xây dựng trang chủ\tĐang chạy\tCao\tlan@example.com\t2026-12-28\tSprint 1\tmeta-1',
+      'Hoàn tất tài liệu\tXong\tThấp\t\t2026-12-30\tSprint 2\tmeta-2',
     ].join('\n');
 
     await act(async () => {
@@ -366,7 +378,15 @@ describe('ProjectImportDialog & browser .xlsx reader (#11625)', () => {
     // Step 2: verify step2AssistSlot received exact typed args and apply mapping patch
     expect(capturedSlotArgs).not.toBeNull();
     expect(capturedSlotArgs!.format).toBe('paste');
-    expect(capturedSlotArgs!.headers).toEqual(['Tên việc', 'Trạng thái', 'Custom Col', 'Người phụ trách']);
+    expect(capturedSlotArgs!.headers).toEqual([
+      'Tên việc',
+      'Trạng thái',
+      'Custom Col',
+      'Người phụ trách',
+      'Custom Date',
+      'Custom Group',
+      'Extra Ignored',
+    ]);
     expect(capturedSlotArgs!.sampleRows).toHaveLength(2);
     expect(capturedSlotArgs!.distinctStatuses).toContain('Đang chạy');
 
@@ -377,6 +397,9 @@ describe('ProjectImportDialog & browser .xlsx reader (#11625)', () => {
     });
     await flush();
     expect(capturedSlotArgs!.columnMapping['Custom Col']).toBe('priority');
+    expect(capturedSlotArgs!.columnMapping['Custom Date']).toBe('dueOn');
+    expect(capturedSlotArgs!.columnMapping['Custom Group']).toBe('column');
+    expect(capturedSlotArgs!.columnMapping['Extra Ignored']).toBe('');
     expect(capturedSlotArgs!.statusMapping['Đang chạy']).toBe('in_progress');
 
     // Fill project name and submit
@@ -401,6 +424,9 @@ describe('ProjectImportDialog & browser .xlsx reader (#11625)', () => {
     expect(call.tasks[0]!.priority).toBe('high');
     expect(call.tasks[0]!.status).toBe('in_progress');
     expect(call.tasks[0]!.assigneePositionId).toBe(SEAT_ID);
+    expect(call.tasks[0]!.dueOn).toBe('2026-12-28');
+    expect(call.columns?.some((c) => c.name === 'Sprint 1')).toBe(true);
+    expect(call.tasks[0]!.labels).toContain('Sprint 1');
 
     // Step 3: summary tiles and rejects CSV download button visible
     expect(findByTestId(host, 'project-import-stat-imported')?.textContent).toBe('2');
@@ -412,5 +438,42 @@ describe('ProjectImportDialog & browser .xlsx reader (#11625)', () => {
       doneBtn!.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
     });
     expect(onImported).toHaveBeenCalledTimes(1);
+  });
+
+  it('mounts default ProjectImportVyAssistCard in Step 2 without step2AssistSlot and without auto-spend', async () => {
+    const body = domHarness.installScopedDom();
+    const host = new FakeDomNode(1, 'div');
+    body.appendChild(host);
+    activeRoot = createRoot(host as unknown as Element);
+
+    await act(async () => {
+      activeRoot!.render(
+        <QueryClientProvider client={state.client}>
+          <I18nProvider>
+            <ProjectImportDialog open={true} onOpenChange={() => undefined} mode="new" />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    const pasteArea = findByTestId(host, 'project-import-paste-input');
+    expect(pasteArea).not.toBeNull();
+    await act(async () => {
+      setFakeInputValue(pasteArea!, 'Đầu việc\tTiến độ\nThiết kế UI\tĐang làm');
+    });
+    await flush();
+
+    await act(async () => {
+      findByTestId(host, 'project-import-parse-paste')!.dispatchEvent({
+        type: 'click',
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await flush();
+
+    expect(findByTestId(host, 'project-import-vy-assist-card')).not.toBeNull();
+    expect(findByTestId(host, 'project-import-vy-assist-run')).not.toBeNull();
   });
 });
