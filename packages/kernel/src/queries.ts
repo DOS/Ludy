@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { sql } from 'kysely';
 import {
+  ADVANCE_REFUND_KIND,
   ADVANCE_REQUEST_KIND,
   ANOMALY_CHECK_PREFIX,
   DEPRECIATION_COMMAND,
@@ -10,6 +11,7 @@ import {
   NAMED_COWORKER_KEYS,
   SUPPLIER_PAYMENT_KIND,
   VOUCHER_KIND,
+  zAdvanceRefundProposalPayload,
   zAdvanceRequestProposalPayload,
   zCashVoucherProposal,
   zDepreciationProposal,
@@ -229,6 +231,12 @@ function parseAdvanceRequest(kind: string, raw: unknown): AdvanceRequestProposal
   return result.success ? result.data : null;
 }
 
+function parseAdvanceRefund(kind: string, raw: unknown) {
+  if (kind !== ADVANCE_REFUND_KIND) return null;
+  const result = zAdvanceRefundProposalPayload.safeParse(raw);
+  return result.success ? result.data : null;
+}
+
 function parseExpenseClaim(kind: string, raw: unknown): ExpenseClaimProposalPayload | null {
   if (kind !== EXPENSE_CLAIM_KIND) return null;
   const result = zExpenseClaimProposalPayload.safeParse(raw);
@@ -285,6 +293,7 @@ const ENTITY_NAMING_KINDS: ReadonlySet<string> = new Set([
   VOUCHER_KIND,
   JOURNAL_VOUCHER_KIND,
   ADVANCE_REQUEST_KIND,
+  ADVANCE_REFUND_KIND,
   EXPENSE_CLAIM_KIND,
 ]);
 
@@ -330,6 +339,7 @@ function toInboxItem(row: {
   const cashVoucher = parseVoucher(row.kind, row.payload);
   const supplierPayment = parseSupplierPayment(row.kind, row.payload);
   const advanceRequest = parseAdvanceRequest(row.kind, row.payload);
+  const advanceRefund = parseAdvanceRefund(row.kind, row.payload);
   const expenseClaim = parseExpenseClaim(row.kind, row.payload);
   const voucher = cashVoucher ?? (parsedJournalVoucher !== undefined ? parsedJournalVoucher : parseJournalVoucher(row.kind, row.command ?? null, row.payload));
   // An invoice's checks, or the warnings a payment voucher carries (#2419).
@@ -345,8 +355,8 @@ function toInboxItem(row: {
     buyerName: direction === 'sale' ? (payload?.buyer.name ?? null) : null,
     // The legal entity the revision names (#1543), else the proposal's own (#1764), as the list gives it (#1625).
     legalEntityId: revisionLegalEntity(row.kind, payloadKey(row.payload, 'legalEntityId'), row.legal_entity_id),
-    total: payload?.invoice.total ?? voucher?.total ?? supplierPayment?.amount ?? advanceRequest?.total ?? expenseClaim?.total ?? null,
-    issueDate: payload?.invoice.issueDate ?? voucher?.date ?? advanceRequest?.date ?? expenseClaim?.date ?? null,
+    total: payload?.invoice.total ?? voucher?.total ?? supplierPayment?.amount ?? advanceRequest?.total ?? advanceRefund?.total ?? expenseClaim?.total ?? null,
+    issueDate: payload?.invoice.issueDate ?? voucher?.date ?? advanceRequest?.date ?? advanceRefund?.date ?? expenseClaim?.date ?? null,
     failedChecks: countChecks(checks, 'fail'),
     warnChecks: countChecks(checks, 'warn'),
     anomalyChecks: checks.filter((c) => c.id.startsWith(ANOMALY_CHECK_PREFIX)).length,
@@ -534,8 +544,8 @@ export const inboxList = defineQuery({
         sql<string | null>`left(payload ->> 'legalEntityId', 64)`.as('named_entity'),
         'legal_entity_id',
         // A voucher (#327), general journal voucher (#888), employee advance request, and expense claim (#10103) keep their total and date at the top of their payload; a supplier payment keeps its amount at the top too (#5121).
-        sql<string | null>`left(CASE WHEN kind IN (${VOUCHER_KIND}, ${JOURNAL_VOUCHER_KIND}, ${ADVANCE_REQUEST_KIND}, ${EXPENSE_CLAIM_KIND}) THEN payload ->> 'total' WHEN kind = ${SUPPLIER_PAYMENT_KIND} THEN payload ->> 'amount' ELSE payload #>> '{invoice,total}' END, 30)`.as('total'),
-        sql<string | null>`left(CASE WHEN kind IN (${VOUCHER_KIND}, ${JOURNAL_VOUCHER_KIND}, ${ADVANCE_REQUEST_KIND}, ${EXPENSE_CLAIM_KIND}) THEN payload ->> 'date' ELSE payload #>> '{invoice,issueDate}' END, 10)`.as('issue_date'),
+        sql<string | null>`left(CASE WHEN kind IN (${VOUCHER_KIND}, ${JOURNAL_VOUCHER_KIND}, ${ADVANCE_REQUEST_KIND}, ${ADVANCE_REFUND_KIND}, ${EXPENSE_CLAIM_KIND}) THEN payload ->> 'total' WHEN kind = ${SUPPLIER_PAYMENT_KIND} THEN payload ->> 'amount' ELSE payload #>> '{invoice,total}' END, 30)`.as('total'),
+        sql<string | null>`left(CASE WHEN kind IN (${VOUCHER_KIND}, ${JOURNAL_VOUCHER_KIND}, ${ADVANCE_REQUEST_KIND}, ${ADVANCE_REFUND_KIND}, ${EXPENSE_CLAIM_KIND}) THEN payload ->> 'date' ELSE payload #>> '{invoice,issueDate}' END, 10)`.as('issue_date'),
         // The requesting agent's name, read in the same org under the agent table's own row security (no cross-org read).
         sql<string | null>`(SELECT a.display_name FROM ludy_kernel.agent a WHERE a.org_id = ludy_kernel.proposal.org_id AND a.id = ludy_kernel.proposal.requested_by_agent)`.as('agent_name'),
         countChecksSql('fail').as('failed_checks'),
@@ -848,6 +858,7 @@ export const inboxGet = defineQuery({
           }
         : null,
       advanceRequest: parseAdvanceRequest(row.kind, row.payload),
+      advanceRefund: parseAdvanceRefund(row.kind, row.payload),
       expenseClaim: parseExpenseClaim(row.kind, row.payload),
       // The text an AI coworker proposes may be a reply in a thread this reader may not read (a private message, an email): only the people who approve it, owners and admins, who read every thread, see it.
       engage: engage,

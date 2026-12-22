@@ -9,6 +9,7 @@ import type {
   ExpenseClaimLinePaymentMethodContract,
   ExpenseClaimStatusContract,
   ExpenseClaimView,
+  InboxAdvanceRefundPreview,
   InboxAdvanceRequestPreview,
 } from '@ludy/kernel-contract';
 import { Decimal, money } from '@ludy/l10n-vn';
@@ -370,6 +371,13 @@ export function previewAdvanceJournalLines(advance: Pick<InboxAdvanceRequestPrev
   return [
     { account: ADVANCE_ACCOUNT_CODE, debit: advance.amount, credit: '0' },
     { account: advance.payoutAccount, debit: '0', credit: advance.amount },
+  ];
+}
+
+export function previewAdvanceRefundJournalLines(refund: Pick<InboxAdvanceRefundPreview, 'amount' | 'receiptAccount'>): AdvanceJournalPreviewLine[] {
+  return [
+    { account: refund.receiptAccount, debit: refund.amount, credit: '0' },
+    { account: ADVANCE_ACCOUNT_CODE, debit: '0', credit: refund.amount },
   ];
 }
 

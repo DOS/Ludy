@@ -153,8 +153,9 @@ const PROPOSAL_COMMANDS = new Set([
   'finance.supplier_payment.record',
   // The settlement of an approved supplier payment (#3700 S3c): records a bank voucher that names the payment and moves it to paid.
   'finance.supplier_payment.settle.record',
-  // Standalone TK 141 employee advance disbursement and expense claim / settlement (#10102, Wave 5C-B1): posts to the ledger under lockBooks.
+  // Standalone TK 141 employee advance disbursement, cash refund (#11438), and expense claim / settlement (#10102, Wave 5C-B1): posts to the ledger under lockBooks.
   'finance.advance_request.approve',
+  'finance.advance_request.refund_approve',
   'finance.expense_claim.approve',
   // Accounting Partner Connect Slice 2 reconciliation proposal apply (#11760, ADR-0070): links bank line to posted bank voucher after human approval.
   'finance.partner_reconciliation.apply',
@@ -1149,7 +1150,7 @@ export const BULK_ITEM_REFUSALS: ReadonlySet<string> = new Set([
 // The proposals approved one at a time, never in a batch: what opens the way to spend on an ad platform (ADR-0043 point 1,
 // #2294). The approver reads what changes on its own card, and one stale item must not decide the rest. A batch refuses them
 // item by item with BULK_NOT_ALLOWED, without running them.
-const SINGLE_APPROVAL_COMMANDS = ['ads.write.enable', 'ads.account.enable_write', 'ads.cap.set', 'ads.autoboost.enable', 'ads.launches.unblock', 'ads.campaign.launch', 'ads.object.resume', 'ads.budget.raise', 'ads.schedule.extend', 'finance.einvoice.issue', 'finance.supplier_payment.record', 'finance.supplier_payment.settle.record', 'finance.partner_reconciliation.apply', ...ENGAGE_PROPOSALS.map((p) => p.command)];
+const SINGLE_APPROVAL_COMMANDS = ['ads.write.enable', 'ads.account.enable_write', 'ads.cap.set', 'ads.autoboost.enable', 'ads.launches.unblock', 'ads.campaign.launch', 'ads.object.resume', 'ads.budget.raise', 'ads.schedule.extend', 'finance.einvoice.issue', 'finance.supplier_payment.record', 'finance.supplier_payment.settle.record', 'finance.partner_reconciliation.apply', 'finance.advance_request.refund_approve', ...ENGAGE_PROPOSALS.map((p) => p.command)];
 
 // Whether a nested approval's error refuses only that item.
 export function isBulkItemRefusal(error: unknown): error is DomainError {

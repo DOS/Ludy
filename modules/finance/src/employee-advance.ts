@@ -6,6 +6,8 @@
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
+  ADVANCE_REFUND_COMMAND,
+  ADVANCE_REFUND_KIND,
   ADVANCE_REQUEST_COMMAND,
   ADVANCE_REQUEST_KIND,
   EMPLOYEE_ADVANCE_LIST_MAX,
@@ -15,6 +17,9 @@ import {
   VOUCHER_COMMAND,
   VOUCHER_KIND,
   VOUCHER_MAX_LINES,
+  zAdvanceRefundApproveInput,
+  zAdvanceRefundPrepareInput,
+  zAdvanceRefundProposalPayload,
   zAdvanceRequestApproveInput,
   zAdvanceRequestCancelInput,
   zAdvanceRequestCreateInput,
@@ -31,6 +36,8 @@ import {
   zExpenseClaimListInput,
   zExpenseClaimPrepareInput,
   zExpenseClaimProposalPayload,
+  type AdvanceRefundApproveResult,
+  type AdvanceRefundProposalPayload,
   type AdvanceRequestApproveResult,
   type AdvanceRequestListResult,
   type AdvanceRequestProposalPayload,
@@ -650,6 +657,233 @@ export const advanceRequestApprove = defineCommand({
   },
 });
 
+export const advanceRequestRefundPrepare = defineCommand({
+  name: 'finance.advance_request.refund_prepare',
+  input: zAdvanceRefundPrepareInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: REQUESTERS,
+  handler: async (ctx, input) => {
+    const advanceId = input.advanceId.toLowerCase();
+    // Share the per-advance advisory lock with expenseClaimPrepare so a cash refund and an expense settlement
+    // cannot be prepared concurrently on the same open advance.
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`${EXPENSE_CLAIM_COMMAND}:advance:${advanceId}`}, 0))`.execute(ctx.trx);
+
+    const row = await loadAdvanceById(ctx, advanceId);
+    if (!row) {
+      throw new DomainError('ADVANCE_NOT_FOUND', 404, 'Không tìm thấy đề nghị tạm ứng');
+    }
+    if (row.status !== 'disbursed' && row.status !== 'partially_settled') {
+      throw new DomainError('ADVANCE_NOT_OPEN', 409, 'Khoản tạm ứng không còn số dư mở để hoàn ứng');
+    }
+
+    const pendingForAdvance = await ctx.trx
+      .selectFrom('ludy_kernel.proposal')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('command', 'in', [EXPENSE_CLAIM_COMMAND, ADVANCE_REFUND_COMMAND])
+      .where('status', '=', 'pending')
+      .where(sql<string>`pg_catalog.lower(payload->>'advanceId')`, '=', advanceId)
+      .executeTakeFirst();
+    if (pendingForAdvance) {
+      throw new DomainError('ADVANCE_SETTLEMENT_PENDING', 409, 'Khoản tạm ứng này đang có đề nghị quyết toán hoặc hoàn ứng khác chờ duyệt', {
+        proposalId: pendingForAdvance.id,
+      });
+    }
+
+    const legalEntityId = await resolveLegalEntity(ctx, row.legal_entity_id);
+    if (!isCashOrBankAccount(input.receiptAccount)) {
+      throw new DomainError('ADVANCE_REFUND_INVALID', 422, 'Tài khoản thu hoàn ứng phải là tài khoản tiền mặt (111*) hoặc ngân hàng (112*)');
+    }
+    if (input.refundDate < row.advance_date) {
+      throw new DomainError('ADVANCE_REFUND_INVALID', 422, 'Ngày thu hoàn ứng không được sớm hơn ngày tạm ứng');
+    }
+
+    const bookCurrency = await orgBookCurrency(ctx);
+    const currency = (row.currency || bookCurrency).trim().toUpperCase();
+    const refundAmount = money(input.amount);
+    if (!refundAmount.greaterThan(0)) {
+      throw new DomainError('ADVANCE_REFUND_INVALID', 422, 'Số tiền hoàn ứng phải lớn hơn 0');
+    }
+    const amount = canonical(refundAmount);
+    assertBookAmount(amount, bookCurrency);
+
+    const remaining = money(row.amount).minus(money(row.settled_amount));
+    if (remaining.lessThanOrEqualTo(0)) {
+      throw new DomainError('ADVANCE_NOT_OPEN', 409, 'Khoản tạm ứng đã quyết toán hết số dư');
+    }
+    if (refundAmount.greaterThan(remaining)) {
+      throw new DomainError('ADVANCE_REFUND_EXCEEDS_REMAINING', 409, 'Số tiền hoàn ứng vượt quá số dư tạm ứng còn lại', {
+        remainingAmount: canonical(remaining),
+      });
+    }
+
+    await assertPeriodOpen(ctx, legalEntityId, input.refundDate);
+    await assertUsableAccounts(ctx, [input.receiptAccount, ADVANCE_ACCOUNT_CODE], { legalEntityId, date: input.refundDate });
+
+    const note = (input.note?.trim() || `Thu hoàn ứng tạm ứng: ${row.purpose}`).slice(0, 300);
+    const built: AdvanceRefundProposalPayload = zAdvanceRefundProposalPayload.parse({
+      advanceId: row.id,
+      legalEntityId,
+      partyId: row.party_id,
+      partyName: row.party_name.slice(0, 300),
+      date: input.refundDate,
+      amount,
+      total: amount,
+      currency,
+      receiptAccount: input.receiptAccount,
+      note,
+    });
+
+    const stamped = await stampBooks(ctx, built);
+    return {
+      kind: ADVANCE_REFUND_KIND,
+      command: ADVANCE_REFUND_COMMAND,
+      title: `Thu hoàn ứng tạm ứng ${amount} ${currency}`.slice(0, 300),
+      payload: stamped,
+      legalEntityId,
+    };
+  },
+});
+
+export const advanceRequestRefundApprove = defineCommand({
+  name: 'finance.advance_request.refund_approve',
+  input: zAdvanceRefundApproveInput,
+  risk: 'R3',
+  sideEffect: 'financial',
+  access: 'proposal',
+  proposalKind: ADVANCE_REFUND_KIND,
+  target: (input) => ({ type: 'finance.employee_advance', id: input.payload.advanceId }),
+  handler: async (ctx, { payload }): Promise<AdvanceRefundApproveResult> => {
+    if (!ctx.proposalId || ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Lệnh này chỉ chạy qua đề xuất đã duyệt');
+    }
+    const advanceId = payload.advanceId.toLowerCase();
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`${EXPENSE_CLAIM_COMMAND}:advance:${advanceId}`}, 0))`.execute(ctx.trx);
+
+    const locked = await ctx.trx
+      .selectFrom('ludy_finance.employee_advance')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', advanceId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!locked) {
+      throw new DomainError('ADVANCE_NOT_FOUND', 404, 'Không tìm thấy đề nghị tạm ứng');
+    }
+    if (locked.status !== 'disbursed' && locked.status !== 'partially_settled') {
+      throw new DomainError('ADVANCE_NOT_OPEN', 409, 'Khoản tạm ứng không còn số dư mở để hoàn ứng');
+    }
+
+    const legalEntityId = await resolveLegalEntity(ctx, locked.legal_entity_id);
+    await lockBooks(ctx, legalEntityId);
+    await refuseChangedBooks(ctx, payload, legalEntityId, [payload.receiptAccount, ADVANCE_ACCOUNT_CODE]);
+
+    const bookCurrency = await orgBookCurrency(ctx);
+    const storedCurrency = (locked.currency || bookCurrency).trim().toUpperCase();
+    if (
+      locked.legal_entity_id !== payload.legalEntityId.toLowerCase() ||
+      locked.party_id !== payload.partyId.toLowerCase() ||
+      storedCurrency !== payload.currency.trim().toUpperCase()
+    ) {
+      throw new DomainError('ADVANCE_CHANGED', 409, 'Thông tin khoản tạm ứng đã thay đổi từ lúc trình duyệt; hãy lập đề xuất mới');
+    }
+
+    if (!isCashOrBankAccount(payload.receiptAccount)) {
+      throw new DomainError('ADVANCE_REFUND_INVALID', 422, 'Tài khoản thu hoàn ứng phải là tài khoản tiền mặt (111*) hoặc ngân hàng (112*)');
+    }
+    if (payload.date < locked.advance_date) {
+      throw new DomainError('ADVANCE_REFUND_INVALID', 422, 'Ngày thu hoàn ứng không được sớm hơn ngày tạm ứng');
+    }
+
+    const refundAmount = money(payload.amount);
+    if (!refundAmount.greaterThan(0)) {
+      throw new DomainError('ADVANCE_REFUND_INVALID', 422, 'Số tiền hoàn ứng phải lớn hơn 0');
+    }
+    const refundAmountStr = canonical(refundAmount);
+    assertBookAmount(refundAmountStr, bookCurrency);
+
+    const advanceTotal = money(locked.amount);
+    const currentSettled = money(locked.settled_amount);
+    const nextSettled = currentSettled.plus(refundAmount);
+    if (nextSettled.greaterThan(advanceTotal)) {
+      throw new DomainError('ADVANCE_REFUND_EXCEEDS_REMAINING', 409, 'Số tiền hoàn ứng vượt quá số dư tạm ứng còn lại', {
+        remainingAmount: canonical(advanceTotal.minus(currentSettled)),
+      });
+    }
+
+    await assertPeriodOpen(ctx, legalEntityId, payload.date);
+    await assertUsableAccounts(ctx, [payload.receiptAccount, ADVANCE_ACCOUNT_CODE], { legalEntityId, date: payload.date });
+
+    const party = await ctx.trx
+      .selectFrom('ludy_kernel.party')
+      .select(['id', 'name', 'tax_code'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', locked.party_id)
+      .forShare()
+      .executeTakeFirst();
+    if (!party) {
+      throw new DomainError('PARTY_NOT_FOUND', 422, 'Không tìm thấy đối tượng tạm ứng');
+    }
+
+    const voucherPayload = zCashVoucherProposal.parse({
+      type: voucherTypeForPayout(payload.receiptAccount, 'in'),
+      date: payload.date,
+      cashAccount: payload.receiptAccount,
+      party: { id: party.id, name: party.name, taxCode: party.tax_code },
+      personName: party.name.slice(0, 120),
+      description: payload.note.slice(0, 300),
+      lines: [{ account: ADVANCE_ACCOUNT_CODE, amount: refundAmountStr, memo: 'Hoàn ứng tạm ứng (TK 141)' }],
+      total: refundAmountStr,
+      legalEntityId,
+      ...(payload.regime ? { regime: payload.regime } : {}),
+      ...(payload.chartVersion ? { chartVersion: payload.chartVersion } : {}),
+    });
+
+    const posted = await recordVoucherPayload(ctx, voucherPayload);
+    const nextStatus: EmployeeAdvanceStatusContract = nextSettled.equals(advanceTotal) ? 'settled' : 'partially_settled';
+
+    const updated = await ctx.trx
+      .updateTable('ludy_finance.employee_advance')
+      .set({
+        settled_amount: canonical(nextSettled),
+        status: nextStatus,
+        updated_at: sql`pg_catalog.now()`,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', locked.id)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    const today = await databaseToday(ctx.trx);
+    ctx.audit({
+      advanceId: updated.id,
+      legalEntityId,
+      partyId: updated.party_id,
+      amount: refundAmountStr,
+      receiptAccount: payload.receiptAccount,
+      settledAmount: canonical(nextSettled),
+      status: nextStatus,
+      voucherId: posted.voucherId,
+      journalEntryId: posted.journalEntryId,
+    });
+    await ctx.emit('finance.advance_request.refunded', {
+      advanceId: updated.id,
+      amount: refundAmountStr,
+      status: nextStatus,
+      voucherId: posted.voucherId,
+      journalEntryId: posted.journalEntryId,
+    });
+
+    return {
+      advance: toAdvanceView({ ...updated, party_name: party.name }, today),
+      voucherId: posted.voucherId,
+      journalEntryId: posted.journalEntryId,
+      voucherCode: posted.code,
+    };
+  },
+});
+
 export const advanceRequestCancel = defineCommand({
   name: 'finance.advance_request.cancel',
   input: zAdvanceRequestCancelInput,
@@ -1242,7 +1476,7 @@ export const expenseClaimPrepare = defineCommand({
         .selectFrom('ludy_kernel.proposal')
         .select('id')
         .where('org_id', '=', ctx.orgId)
-        .where('command', '=', EXPENSE_CLAIM_COMMAND)
+        .where('command', 'in', [EXPENSE_CLAIM_COMMAND, ADVANCE_REFUND_COMMAND])
         .where('status', '=', 'pending')
         .where(sql<string>`pg_catalog.lower(payload->>'advanceId')`, '=', detail.advanceId.toLowerCase())
         .executeTakeFirst();
@@ -1828,6 +2062,8 @@ export const employeeAdvanceCommands = [
   advanceRequestCreate,
   advanceRequestPrepare,
   advanceRequestApprove,
+  advanceRequestRefundPrepare,
+  advanceRequestRefundApprove,
   advanceRequestCancel,
   expenseClaimCreate,
   expenseClaimPrepare,
