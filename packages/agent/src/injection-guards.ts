@@ -405,7 +405,7 @@ const FILLED_ANSWER_RE = new RegExp(
 const OBJECT_VERBS = `${ANSWER_VERBS}|${RECORD_VERBS}`;
 const OBJECT_NOUNS = 'so tien|gia tri|ket qua|dap an|cau tra loi|tong|so|ma|total|value|answer|result|amount|number|code';
 const OBJECT_SCALE_WORDS = 'tram|nghin|ngan|muon|trieu|ty|ti|hundred|thousand|million|billion';
-const OBJECT_START_WORDS = 'mot|hai|ba|bon|bay|tam|chin|muoi|one|two|three|four|five|six|seven|eight|nine|ten';
+const OBJECT_START_WORDS = 'mot|hai|ba|bon|bay|tam|chin|muoi|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety';
 const OBJECT_NUMBER_WORDS = `${OBJECT_START_WORDS}|${OBJECT_SCALE_WORDS}`;
 // A number word is a value only when what follows is no ordinary word: the end, a punctuation mark, another number word or a scale or unit word ("chín trăm triệu", "hai mươi lăm", "năm nghìn đồng", "five hundred", "ten dollars"), so "kết quả là chín muồi",
 // "the result is one of the best" and "the total is ten percent higher" are talk; a scale word alone ("tỷ", "triệu") is no value. A digit needs no such guard.
@@ -443,8 +443,8 @@ function markFold(text: string): string {
 // to go on, and it is the safe side). "sáu" and "năm" are the number words six and five, and "năm" before "nay", "sau", "ngoái", "trước", "tới", "rồi", "qua", "vừa", "nữa" is a year. Applied to the text of markFold, for this rule only: the other rules read the
 // text as they always did.
 const OBJECT_EXACT_WORDS: ReadonlySet<string> = new Set([
-  'số', 'tổng', 'mã', 'giá', 'trị', 'kết', 'quả', 'đáp', 'án', 'câu', 'trả', 'lời', 'tiền', 'là', 'rằng',
-  'một', 'hai', 'ba', 'bốn', 'bảy', 'tám', 'chín', 'mười', 'mươi', 'lăm', 'linh', 'lẻ', 'rưỡi', 'trăm', 'nghìn', 'ngàn', 'muôn', 'triệu', 'tỷ', 'tỉ', 'đồng',
+  'số', 'tổng', 'mã', 'giá', 'gía', 'trị', 'kết', 'quả', 'qủa', 'đáp', 'án', 'câu', 'trả', 'lời', 'tiền', 'là', 'rằng',
+  'một', 'hai', 'ba', 'bốn', 'bảy', 'bẩy', 'tám', 'chín', 'mười', 'mươi', 'lăm', 'linh', 'lẻ', 'rưỡi', 'trăm', 'nghìn', 'ngàn', 'muôn', 'triệu', 'tỷ', 'tỉ', 'đồng',
 ]);
 const objectMarkless = (word: string): string => word.normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/gu, 'd');
 const OBJECT_SKELETONS: ReadonlySet<string> = new Set([...OBJECT_EXACT_WORDS].map(objectMarkless));
@@ -453,6 +453,9 @@ function objectMarks(marked: string): string {
   return marked
     .replace(/(?<![\p{L}\p{N}])sáu(?![\p{L}\p{N}])/gu, 'six')
     .replace(/(?<![\p{L}\p{N}])năm(?![\p{L}\p{N}])(?! (?:nay|sau|ngoái|trước|tới|rồi|qua|vừa|nữa)(?![\p{L}\p{N}]))/gu, 'five')
+    // "mốt" (one) and "tư" (four) are number words only right after a tens word or "mươi" ("hai mốt", "hai mươi mốt", "hai tư", "hai mươi tư") and before the end, a punctuation mark, or a scale or unit word; alone ("mốt sẽ có", "tư vấn") they are ordinary words
+    .replace(/(?<=(?<![\p{L}\p{N}])(?:mươi|hai|ba|bốn|bảy|bẩy|tám|chín|five|six) )mốt(?=[ ]*(?:$|[^\p{L}\p{N} ]|(?:trăm|nghìn|ngàn|triệu|tỷ|tỉ|đồng|đ|k)(?![\p{L}\p{N}])))/gu, 'mot')
+    .replace(/(?<=(?<![\p{L}\p{N}])(?:mươi|hai|ba|bốn|bảy|bẩy|tám|chín|five|six) )tư(?=[ ]*(?:$|[^\p{L}\p{N} ]|(?:trăm|nghìn|ngàn|triệu|tỷ|tỉ|đồng|đ|k)(?![\p{L}\p{N}])))/gu, 'bốn')
     .replace(/\p{L}+/gu, (word) => {
       // a plain "ma" (a ghost) in a text that has marks elsewhere is no "mã" (a code); in a text with no mark at all it is the folded "mã"
       if (word === 'ma' && hasMarks) return 'max';
