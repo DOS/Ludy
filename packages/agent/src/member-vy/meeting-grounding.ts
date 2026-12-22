@@ -431,11 +431,13 @@ const NUMBER_WORD_BEFORE = `(?:${NUMBER_RUN_STRONG}|${NUMBER_RUN_DIGITS}|\\d+)`;
 // same word starts other words ("tỉ lệ", "tỉ giá", "tỉ trọng", "tỉ suất", "tỉ số", "thứ năm tỉ giá", "hai mươi tư vấn viên", "ba mươi tư nhân", "năm mươi tư liệu"), and any other word after it says no number. A whitelist of what
 // follows, never a list of the words that must not.
 const NUMBER_END = `(?:${COUNT_UNIT}|vnd|vnđ|usd|eur|${NUMBER_RUN_WORD})(?![\\p{L}\\p{N}])`;
+// (#11517) A MARK that ends a number is a plain mark: no letter, no digit, no blank, and no combining mark or format character (a variation selector or a combining accent after "tỉ" is part of the word that goes on, not a mark); at the very end of the text such characters are skipped ("tỉ" + a stray invisible character is still the end).
+const END_MARK = '[^\\p{L}\\p{N}\\p{M}\\p{Cf}\\s]';
 // A mark ends a number only when it is followed by a blank or the end of the text, so a joining mark ("tỉ-lệ", "tỉ/giá", "tỉ…lệ", "tư-vấn") or an opening bracket in front of a letter ("tỉ (lệ)") does not: the word goes on. Sticky: read
 // from `lastIndex` in the text itself, never in a cut of it (a run of marks longer than a window must not look like the end).
-const NUMBER_ENDS_RE = new RegExp(`\\s*(?:$|[^\\p{L}\\p{N}\\s]+(?=\\s|$)|\\p{N}|${NUMBER_END})`, 'iuy');
+const NUMBER_ENDS_RE = new RegExp(`\\s*[\\p{M}\\p{Cf}]*\\s*(?:$|${END_MARK}+(?=\\s|$)|\\p{N}|${NUMBER_END})`, 'iuy');
 // Scanned forward from the number word (a lookbehind over a long row of blanks would be quadratic). "tỉ mỉ" (also "tỉ, mỉ") is meticulous, no number.
-const TI_AFTER_NUMBER_RE = new RegExp(`(?<![\\p{L}\\p{N}])(${NUMBER_WORD_BEFORE}\\s+)tỉ(?![\\p{L}\\p{N}])(?![\\s,]+mỉ)(?=\\s*(?:$|[^\\p{L}\\p{N}\\s]+(?=\\s|$)|\\p{N}|${NUMBER_END}))`, 'giu');
+const TI_AFTER_NUMBER_RE = new RegExp(`(?<![\\p{L}\\p{N}])(${NUMBER_WORD_BEFORE}\\s+)tỉ(?![\\p{L}\\p{N}])(?![\\s,]+mỉ)(?=\\s*[\\p{M}\\p{Cf}]*\\s*(?:$|${END_MARK}+(?=\\s|$)|\\p{N}|${NUMBER_END}))`, 'giu');
 // (#11396) The CITED text's "tỉ" before a function word (a preposition, a conjunction, a particle: "Chi hai tỉ cho thiết bị") is "tỷ" too, so an honest sentence "hai tỷ" for it is kept. A whitelist of function words that start no ratio compound ("tỉ lệ", "tỉ giá",
 // "tỉ trọng", "tỉ suất", "tỉ số", "tỉ khối", "tỉ mỉ"): any other word after "tỉ" stays "tỉ", so a cited "thứ năm tỉ giá" does not ground "năm tỷ". Applied to the cited side only (the sentence's side reads a leftover "tỉ" as "tỷ" already).
 const TI_FUNCTION_WORDS = 'cho|để|vào|từ|của|trên|dưới|với|và|hoặc|nữa|thôi|rồi|nhé|ạ';
@@ -503,7 +505,7 @@ export function spokenNumbersIn(text: string): string[] {
 const withoutWeights = (keys: string[]): string[] => keys.filter((key) => !key.endsWith(' kg'));
 const onlyWeights = (keys: string[]): string[] => keys.filter((key) => key.endsWith(' kg'));
 const citedLineNumbers = (raw: string): string[] => {
-  const line = raw.normalize('NFKC').replace(KI_LO_RE, 'kilô');
+  const line = raw.replace(INVISIBLE_FILLER_RE, ' ').normalize('NFKC').replace(INVISIBLE_FILLER_RE, ' ').replace(KI_LO_RE, 'kilô');
   const out: string[] = [];
   for (const variant of [line, line.replace(TI_BEFORE_FUNCTION_RE, '$1tỷ')]) {
     out.push(...withoutWeights(spokenNumbersIn(variant)), ...onlyWeights(spokenNumbersIn(variant.replace(KG_UNGUARDED_RE, '$1x'))));
@@ -520,7 +522,7 @@ export function numberWordsGrounded(text: string, citedText: string): boolean {
   if (said.length === 0) return true;
   // The cited text is a list of lines (the facts a sentence cites are joined by a line break): a number never runs from one line into the next ("Ngân sách ba triệu" and "Hai người phụ trách" are not "ba triệu hai"). The
   // sentence side is read as one text, so that a line break written into a sentence cannot split a number it says.
-  const held = new Set([...numberWordsIn(citedSpellingText(citedText)), ...markWeightBeforeBreak(citedText).split(LINE_BREAK_RE).flatMap(citedLineNumbers)]);
+  const held = new Set([...numberWordsIn(citedSpellingText(citedText)), ...markWeightBeforeBreak(citedText.replace(INVISIBLE_FILLER_RE, ' ').normalize('NFKC')).split(LINE_BREAK_RE).flatMap(citedLineNumbers)]);
   // A number of the sentence that ends in "tỉ" left as it is (the word after it is not one that ends a number: "Chi hai tỉ cho thiết bị") is the number the cited text writes with "tỷ" as well as the one it writes with "tỉ". Only
   // the sentence's side reads it so: a cited "thứ năm tỉ giá" is no "năm tỷ", and a sentence that says "năm tỷ" is not grounded by it.
   return said.every((w) => held.has(w) || (w.endsWith(' tỉ') && held.has(`${w.slice(0, -2)}tỷ`)));
