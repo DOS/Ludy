@@ -320,6 +320,57 @@ describe('the status of an eSign contract in a brief sentence (#11775)', () => {
     expect(contractStatusHolds('Hợp đồng đã được 0 trên 2 người ký.', [contract('Bơ', NOBODY)])).toBe(true);
   });
 
+  it('reads "being completed" and "about to" as not there yet', () => {
+    const underWay = ['Hợp đồng bơ đang hoàn tất.', 'Hợp đồng bơ đang được hoàn tất.', 'Hợp đồng đang trong quá trình hoàn tất.', 'Hợp đồng đang hoàn thành việc ký.', 'Hợp đồng bơ chuẩn bị hoàn tất.'];
+    all(underWay, [contract('Bơ', NOBODY)], true);
+    all(underWay, [contract('Bơ', DONE)], false);
+    all(['Hợp đồng đã hoàn tất, đang hoàn tất thanh toán.'], [contract('Bơ', DONE)], true);
+    all(['Hợp đồng bơ chuẩn bị hết hạn 2026-12-05.', 'Hợp đồng bơ chuẩn bị hết hạn.'], [contract('Bơ', NOBODY)], true);
+    all(['Hợp đồng bơ bị hết hạn.', 'Việc chuẩn bị đã xong, hợp đồng bơ đã hết hạn.'], [contract('Bơ', NOBODY)], false);
+  });
+
+  it('does not take an opening topic for the first contract of a list', () => {
+    const two = [contract('Hợp đồng bơ', DONE), contract('Hợp đồng sữa', NOBODY)];
+    all(['Về hợp đồng, hợp đồng bơ đã hoàn tất, hợp đồng sữa đang chờ ký.'], two, true);
+    all(['Về hợp đồng, hợp đồng bơ đang chờ ký, hợp đồng sữa đã hoàn tất.', 'Về hợp đồng, hợp đồng bơ và hợp đồng sữa đã hoàn tất.'], two, false);
+  });
+
+  it('does not read an obligation that is still due as an open contract', () => {
+    const due: Fact = { kind: 'sign_obligation', text: `Confirmed obligation for ${PARTY}: Bơ (Thanh toán đợt 1 due 2026-12-10)`, title: 'Bơ', typed: [PARTY, 'Bơ', 'Thanh toán đợt 1'] };
+    all(['Nghĩa vụ thanh toán đợt 1 của hợp đồng bơ cần hoàn thành trước 2026-12-10.', 'Nghĩa vụ thanh toán của hợp đồng bơ đang hoàn thành.'], [contract('Bơ', DONE), due], true);
+    all(['Hợp đồng bơ cần hoàn thành trước 2026-12-10.'], [contract('Bơ', DONE), due], false);
+  });
+
+  it('takes a word before the verb for a signer only when a cited fact names it', () => {
+    all(['Cuối cùng đã ký xong hợp đồng bơ.', 'Về cơ bản đã ký xong hợp đồng bơ.', 'Nhanh chóng đã ký xong hợp đồng bơ.'], [contract('Bơ', ONE)], false);
+    all(['Cuối cùng đã ký xong hợp đồng bơ.', 'Về cơ bản đã ký xong hợp đồng bơ.'], [contract('Bơ', DONE)], true);
+    all(['Nắng Mai đã ký hợp đồng bơ.', 'Nhà cung cấp đã ký hợp đồng bơ.'], [contract('Bơ', ONE)], true);
+  });
+
+  it('reads "in effect" as complete, and one of several contracts as one', () => {
+    const effect = ['Hợp đồng bơ đang có hiệu lực.', 'Hợp đồng hiện đang có hiệu lực.'];
+    all(effect, [contract('Bơ', DONE)], true);
+    all(effect, [contract('Bơ', NOBODY)], false);
+    const one = ['Có hai hợp đồng: một đã hoàn tất, một đang chờ ký.', 'Một trong hai hợp đồng đã hoàn tất.', 'Trong hai hợp đồng, một đã hoàn tất và một đang chờ ký.'];
+    all(one, [contract('Hợp đồng bơ', DONE), contract('Hợp đồng sữa', NOBODY)], true);
+    all(one, [contract('Hợp đồng bơ', NOBODY), contract('Hợp đồng sữa', NOBODY)], false);
+  });
+
+  it('does not read the day or the risk of an expiry as an expired contract', () => {
+    all(['Cần ký hợp đồng bơ trước ngày hết hạn.', 'Hợp đồng bơ đang chờ ký, cần lưu ý ngày hết hạn.', 'Hợp đồng bơ chưa ký, có nguy cơ bị hết hạn.', 'Cần ký sớm kẻo hợp đồng bơ bị hết hạn.', 'Cần theo dõi việc hoàn tất hợp đồng bơ.', 'Mục tiêu cuộc họp là hoàn tất hợp đồng bơ.'], [contract('Bơ', NOBODY)], true);
+    all(['Hợp đồng bơ đã hoàn tất, cần theo dõi ngày hết hạn.'], [contract('Bơ', DONE)], true);
+    all(['Đến ngày hẹn hợp đồng bơ đã hết hạn.'], [contract('Bơ', NOBODY)], false);
+  });
+
+  it('reads "all signatures collected" and "in the middle of signing"', () => {
+    const collected = ['Hợp đồng bơ đã đủ chữ ký.', 'Hợp đồng bơ đã có đủ chữ ký.', 'Hợp đồng bơ đã nhận đủ chữ ký.', 'Hợp đồng bơ đã có chữ ký của cả hai bên.', 'Cả hai bên đều ký rồi.'];
+    all(collected, [contract('Bơ', NOBODY)], false);
+    all(collected, [contract('Bơ', ONE)], false);
+    all(collected, [contract('Bơ', DONE)], true);
+    all(['Hợp đồng bơ đang trong quá trình ký.', 'Hợp đồng bơ đang ở bước ký.'], [contract('Bơ', DONE)], false);
+    all(['Hợp đồng bơ đang trong quá trình ký.', 'Hợp đồng bơ chưa đủ chữ ký.'], [contract('Bơ', NOBODY)], true);
+  });
+
   it('stays fast on a repeated wording and refuses a text no brief holds', () => {
     const facts = [contract('Hợp đồng bơ', DONE), contract('Hợp đồng sữa', NOBODY)];
     const start = performance.now();

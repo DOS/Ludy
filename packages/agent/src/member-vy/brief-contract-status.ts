@@ -60,10 +60,10 @@ const re = (body: string): RegExp => new RegExp(`${L}(?:${body})${R}`, 'gu');
 const CLAIMS: readonly (readonly [Claim, RegExp])[] = [
   ['done', re('(?:đã )?(?:được )?(?:hoàn tất|hoàn thành)|(?:đã|xem như|coi như|chưa) xong|(?:đã )?có hiệu lực|(?:is|was|been|has|already|now|fully) (?:completed|complete|finalized|finalised)')],
   // "đã được hai bên ký" is a signature; "đã được gửi cho khách ký" is not.
-  ['signed', re('(?:đã )?(?:được )?ký (?:xong|hết|đủ|đầy đủ|trọn vẹn|thành công)|(?:đã|được) ký|đã được(?: (?!(?:gửi|chuyển|đưa|trình|nhắc|mời|để|chờ|đợi)(?!\\p{L}))\\S+){1,4} ký|(?:is|was|been|has|already|now|fully) signed')],
-  ['open', re('(?:chờ|đợi)(?: \\S+){0,4} ký|đang (?:được )?ký|ký dở|dở dang|đang tiến hành(?= ?$| ký)|thiếu (?:\\S+ ){0,2}chữ ký|in progress|(?:awaiting|pending)(?: \\S+){0,2} signatures?')],
-  ['cancelled', re('(?:đã|bị|được)(?: \\S+){0,2} (?:hủy|chấm dứt|từ chối|thu hồi|vô hiệu)|hủy rồi|vô hiệu|(?:hủy|hủy bỏ|chấm dứt|từ chối)(?: ký)? hợp đồng|từ chối ký|(?:is|was|been|has) (?:cancelled|canceled|voided|declined|terminated)')],
-  ['expired', re('(?:đã|bị) (?:hết|quá)(?: thời)? hạn|(?:hết|quá) hạn(?: ký)? rồi|hết hạn(?: ký)?(?= ?$)|hết hiệu lực|không còn hiệu lực|(?:is|was|been|has|already) expired')],
+  ['signed', re('(?:đã )?(?:được )?ký (?:xong|hết|đủ|đầy đủ|trọn vẹn|thành công)|(?:đã|được) ký|ký rồi|đã (?:có |nhận |thu )?đủ (?:\\S+ )?chữ ký|đã có chữ ký của (?:cả )?(?:hai|các|mọi) (?:bên|người)|đã được(?: (?!(?:gửi|chuyển|đưa|trình|nhắc|mời|để|chờ|đợi)(?!\\p{L}))\\S+){1,4} ký|(?:is|was|been|has|already|now|fully) signed')],
+  ['open', re('(?:chờ|đợi)(?: \\S+){0,4} ký|đang (?:(?:được|trong quá trình|(?:ở|trong) (?:bước|giai đoạn)) )?ký|ký dở|dở dang|đang tiến hành(?= ?$| ký)|thiếu (?:\\S+ ){0,2}chữ ký|in progress|(?:awaiting|pending)(?: \\S+){0,2} signatures?')],
+  ['cancelled', re('(?:đã|(?<!chuẩn )bị|được)(?: (?!chuẩn(?!\\p{L}))\\S+){0,2} (?:hủy|chấm dứt|từ chối|thu hồi|vô hiệu)|hủy rồi|vô hiệu|(?:hủy|hủy bỏ|chấm dứt|từ chối)(?: ký)? hợp đồng|từ chối ký|(?:is|was|been|has) (?:cancelled|canceled|voided|declined|terminated)')],
+  ['expired', re('(?:đã|(?<!chuẩn )bị) (?:hết|quá)(?: thời)? hạn|(?:hết|quá) hạn(?: ký)? rồi|hết hạn(?: ký)?(?= ?$)|hết hiệu lực|không còn hiệu lực|(?:is|was|been|has|already) expired')],
 ];
 
 // The words the wordings above are made of, and words no title is told apart by: a title or a name made of these only is never taken out of a sentence, and none of them names a contract.
@@ -74,9 +74,12 @@ const STATUS_WORDS: ReadonlySet<string> = new Set(
 
 // The words just before a wording that take it back ("chưa hoàn tất"), put it in the future ("cần hoàn tất", "sắp hết hạn") or in a condition ("sau khi ký xong"; "trong khi" sets no condition).
 const NEGATED = /(?<!\p{L})(?:chưa|không(?! (?:những|chỉ)(?!\p{L}))|chẳng|chả|not(?! only)|never)(?: \S+){0,2} ?$/u;
-const AHEAD = /(?<!\p{L})(?:sẽ|sắp|cần|phải|để|dự kiến|(?<!(?:dài|ngắn|trung|thời|đúng) )hạn|chờ|đợi|nhằm|muốn|kịp|mong|hãy|nên|gần(?! đây)|có thể|tránh|kẻo|will|must|to be)(?: \S+){0,2} ?$/u;
+const AHEAD = /(?<!\p{L})(?:sẽ|sắp|cần|phải|để|dự kiến|(?<!(?:dài|ngắn|trung|thời|đúng) )hạn|chờ|đợi|nhằm|muốn|kịp|mong|hãy|nên|gần(?! đây)|chuẩn bị|có thể|tránh|kẻo|will|must|to be)(?: \S+){0,2} ?$/u;
+// "đang hoàn tất", "đang được hoàn tất", "đang trong quá trình hoàn tất": not complete yet, unless it is another thing of the contract that is being completed ("đang hoàn tất thanh toán").
+const UNDER_WAY = /(?<!\p{L})đang(?: (?:được|dần|gấp rút|(?:trong|ở) (?:quá trình|giai đoạn)))* ?$/u;
+const OTHER_THING = /^ (?:(?:nốt|các|những|việc|phần|thủ tục|hồ sơ) )*(?:thanh toán|giao hàng|bàn giao|nghiệm thu|báo giá|nghĩa vụ|hóa đơn|triển khai)(?!\p{L})/u;
 // A reminder, a goal or a question ("nhắc khách hoàn tất ký hợp đồng", "mục tiêu là hoàn tất"), in closed shapes only: "như đã nhắc" and "đã sớm hoàn tất" are none.
-const TO_DO = /^ ?(?:(?:cần|nên|hãy) )?(?:nhắc|đề nghị) (?:khách(?: hàng)?|đối tác|hai bên|các bên) (?:sớm )?$|(?<!\p{L})mục tiêu là (?:sớm )?$|(?<!\p{L})để (?:khách(?: hàng)?|đối tác|hai bên|các bên) sớm $|(?<!\p{L})hỏi (?:khách(?: hàng)?|đối tác) về việc $/u;
+const TO_DO = /^ ?(?:(?:cần|nên|hãy) )?(?:nhắc|đề nghị) (?:khách(?: hàng)?|đối tác|hai bên|các bên) (?:sớm )?$|(?<!\p{L})mục tiêu (?:(?:cuộc họp|buổi họp|của \S+|lần này) ){0,2}là (?:sớm )?$|(?<!\p{L})(?:theo dõi|thúc đẩy|hỗ trợ) việc $|(?<!\p{L})để (?:khách(?: hàng)?|đối tác|hai bên|các bên) sớm $|(?<!\p{L})hỏi (?:khách(?: hàng)?|đối tác) về việc $/u;
 const CONDITION = /(?<!\p{L})(?:nếu|(?<!trong )khi(?! (?:đó|ấy|này)(?!\p{L}))|if|when|once|until|after|before)(?: \S+){0,3} ?$|(?<!\p{L})(?:nếu|(?<!trong )khi(?! (?:đó|ấy|này)(?!\p{L}))) .* thì /u;
 // "sau khi họp hợp đồng đã hoàn tất": the event is over and the contract starts the main clause; "sau khi hợp đồng đã hoàn tất" is still a condition.
 const AFTER_EVENT = /(?<!\p{L})sau khi (?:(?!(?:cả|hai|các|mọi|toàn|tất|nào|những|hợp)(?!\p{L}))[^\s\ue000-\uefff]+ ){1,3}(?:hợp đồng|[\ue000-\uefff])/u;
@@ -96,11 +99,13 @@ const PARTY_MARK = '\uf000';
 // A date, so that its digits are not read as a count of signers.
 const DATE_MARK = '\uf001';
 const DATE_BEFORE = /\uf001(?: (?:là|thì))?(?: ngày)? ?$/u;
+// "trước ngày hết hạn", "nguy cơ hết hạn", "kẻo hợp đồng bơ bị hết hạn": the day it will expire, or the risk of it.
+const NOT_EXPIRED_YET = /(?<!\p{L})(?:(?:ngày|thời điểm|thời hạn|mốc) |(?:nguy cơ|rủi ro|tránh|kẻo)(?: \S+){0,4} ?)$/u;
 const DATES = /\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{4})?(?!\d)/gu;
 
 // Someone who signs, as the subject of "ký": one of the signers having signed says nothing of the contract ("mới 1 bên ký xong") when the line counts a signature, all of them does ("cả hai bên đã ký xong").
 const EVERY_SIGNER = /(?<!\p{L})(?:cả|đủ|tất cả|mọi|các|toàn bộ|đôi|(?<!(?:trên|trong) )hai) ?(?:\S+ ){0,2}(?:bên|người|chữ ký)(?!\p{L})/u;
-const SOME_SIGNER = /(?<!(?:với|của|cho|giữa) )(?:\d|\uf000|(?<!\p{L})(?:người|bên|anh|chị|ông|bà|khách|đối tác|công ty|giám đốc|sếp|phần|mình|chúng ta|nhóm|một|hai|ba|bốn|năm)(?!\p{L}))/u;
+const SOME_SIGNER = /(?<!(?:với|của|cho|giữa) )(?:\d|\uf000|(?<!\p{L})(?:người|bên|anh|chị|ông|bà|khách|đối tác|công ty|nhà cung cấp|giám đốc|sếp|phần|mình|chúng ta|nhóm|một|hai|ba|bốn|năm)(?!\p{L}))/u;
 // Beside a contract as the subject, only a count of signers is a signer: "hợp đồng phần mềm đã ký xong" and "hợp đồng với bên đối tác đã ký xong" speak of the contract.
 const COUNTED_SIGNER = /(?<![\p{L}\d])(?:\d+ ?|(?:một|hai|ba|bốn|năm) )(?:bên|người|chữ ký)(?!\p{L})/u;
 // The same after the verb: "đã ký một phần", "đã ký bởi khách hàng", "đã ký ở phía khách".
@@ -119,7 +124,7 @@ const OVERDUE = /(?<!(?<!\d)0 )(?<!\p{L})overdue(?!\p{L})/u;
 // "hợp đồng bơ khách đã ký": the signer right before the verb; "hợp đồng với khách đã ký" speaks of the contract.
 const NEXT_SIGNER = /(?<!(?:với|của|cho|giữa)(?: bên)? )(?<!\p{L})(?:khách(?: hàng)?|đối tác|bên mình) $/u;
 // Words before a verb that name nobody ("hiện đã ký xong").
-const ADVERBS: ReadonlySet<string> = new Set('hiện tại nay vẫn nhìn chung mới vừa trước đó đây sau thực tế vậy như thế cũng đều tất cả mọi thứ thì đến giờ hôm qua tuần tháng trong khi now currently already'.split(' '));
+const ADVERBS: ReadonlySet<string> = new Set('hiện tại nay vẫn nhìn chung mới vừa trước đó đây sau thực tế vậy như thế cũng đều tất cả mọi thứ thì đến giờ hôm qua tuần tháng trong khi cuối cùng cơ bản rốt cuộc coi xem về phía now currently already finally basically'.split(' '));
 const CONTRACT_WORD = /(?<!\p{L})(?:hợp đồng|contracts?|esign)(?!\p{L})|[\ue000-\uefff]/gu;
 
 const wordsIn = (text: string): Set<string> => new Set(text.match(/[\p{L}\p{N}]+/gu) ?? []);
@@ -130,8 +135,24 @@ interface Said {
   words: string;
 }
 
-/** What a clause says of the contract. `someSigned`: whether the line counts a signature, so that one signer may have signed. `overdue`: whether another cited fact is overdue. `obligation`: whether a confirmed obligation is cited. `oneSide`: whether the signer a clause names may be the only one the sentence says signed. `isOther` tells a "hoàn tất" of something else ("đã hoàn thành việc gửi hợp đồng"). */
-function claimsOf(clause: string, someSigned: boolean, isOther: (before: string, after: string) => boolean = () => false, overdue = false, oneSide = true, obligation = false): Said[] {
+/** What the facts of a sentence tell the reader of one of its clauses. */
+interface Reading {
+  /** The line counts a signature, so that one signer may have signed. */
+  someSigned?: boolean;
+  /** The signer a clause names may be the only one the sentence says signed. */
+  oneSide?: boolean;
+  /** A word a cited fact gives as part of a name ("Bách đã ký hợp đồng"). */
+  isName?: (word: string) => boolean;
+  /** Tells a "hoàn tất" of something else ("đã hoàn thành việc gửi hợp đồng"). */
+  isOther?: (before: string, after: string) => boolean;
+  /** Another cited fact is overdue. */
+  overdue?: boolean;
+  /** A confirmed obligation is cited. */
+  obligation?: boolean;
+}
+
+/** What a clause says of the contract. */
+function claimsOf(clause: string, { someSigned = false, oneSide = true, isName = () => false, isOther = () => false, overdue = false, obligation = false }: Reading = {}): Said[] {
   const claims: Said[] = [];
   for (const [wording, pattern] of CLAIMS) {
     for (const match of clause.matchAll(pattern)) {
@@ -141,10 +162,17 @@ function claimsOf(clause: string, someSigned: boolean, isOther: (before: string,
       const claim: Claim = wording === 'done' && (SIGNING_AFTER.test(after) || SIGNING_BEFORE.test(before)) ? 'signed' : wording;
       const unfinished = claim === 'done' || claim === 'signed';
       if (wording === 'done' && isOther(before, after)) continue;
-      // "nghĩa vụ thanh toán theo hợp đồng chưa hoàn thành": the obligation is open, not the contract.
-      if (obligation && wording === 'done' && (match[0].startsWith('chưa ') || NEGATED.test(before)) && LATE_SUBJECT.test(before.replace(/ chưa(?: được)? ?$/u, ''))) continue;
+      const underWay = wording === 'done' && !past && match[0].includes('hoàn t') && UNDER_WAY.test(before);
+      // "nghĩa vụ thanh toán theo hợp đồng chưa hoàn thành", "... cần hoàn thành trước ...": the obligation is open, not the contract.
+      const unmet = match[0].startsWith('chưa ') || NEGATED.test(before) || underWay || (!past && (AHEAD.test(before) || DEADLINE.test(after)));
+      if (obligation && wording === 'done' && unmet && LATE_SUBJECT.test(before)) continue;
+      if (underWay) {
+        if (!OTHER_THING.test(after)) claims.push({ claim: 'open', words: match[0] });
+        continue;
+      }
       // "đến 2026-12-05 hết hạn", "2026-12-05 là ngày hết hạn": the date it will expire.
       if (/^hết hạn(?: ký)?$/u.test(match[0]) && DATE_BEFORE.test(before)) continue;
+      if (wording === 'expired' && !past && NOT_EXPIRED_YET.test(before)) continue;
       if (overdue && match[0].includes('quá hạn') && LATE_SUBJECT.test(before)) continue;
       if (match[0].startsWith('chưa ') || NEGATED.test(before)) {
         if (unfinished) claims.push({ claim: 'open', words: match[0] });
@@ -170,8 +198,8 @@ function claimsOf(clause: string, someSigned: boolean, isOther: (before: string,
         const subject = before.slice(from ?? 0) + match[0];
         const signer =
           from === undefined
-            ? // A word of its own is a person ("Bách đã ký hợp đồng").
-              SOME_SIGNER.test(subject) || [...wordsIn(before)].some((word) => !STATUS_WORDS.has(word) && !ADVERBS.has(word))
+            ? // A name a cited fact holds is a person ("Bách đã ký hợp đồng"); any other word is not ("cuối cùng đã ký xong").
+              SOME_SIGNER.test(subject) || [...wordsIn(before)].some((word) => !STATUS_WORDS.has(word) && !ADVERBS.has(word) && isName(word))
             : COUNTED_SIGNER.test(subject) || NEXT_SIGNER.test(before) || SOME_SIGNER.test(match[0]);
         if (!EVERY_SIGNER.test(subject) && signer) continue;
       }
@@ -192,7 +220,6 @@ const supports = (contract: Contract, claim: Claim): boolean => {
   if (claim === 'open' || claim === 'missing') return contract.status === 'in progress' || contract.status === 'sent';
   return false;
 };
-
 
 /**
  * Whether a typed piece may be taken out of a sentence before its status is read, so that a title such as "Hợp đồng hoàn thành công trình" is not read as a status. A piece that states a status itself ("đã hoàn tất", "Hợp đồng
@@ -223,6 +250,8 @@ const GOES_ON = /^ ?(?:đã|đang|vẫn|hiện|bị|chưa|được|cũng|nay|m�
 // A clause that says something of its subject; one that does not is the first part of a list ("hợp đồng bơ và hợp đồng sữa đã hoàn tất").
 const PREDICATE = /[\d\uf001]|(?<!\p{L})(?:đã|đang|chưa|còn|có|hết|sẽ|sắp|cần|phải|bị|được|chờ|đợi|là|ký|trị giá|is|has|was)(?!\p{L})/u;
 const ALL_OF_THEM = /(?<!\p{L})(?:cả|đều|các|tất cả|mọi|những|toàn bộ|both|all|(?:hai|ba|2|3) hợp đồng)(?!\p{L})/u;
+// "một trong hai hợp đồng đã hoàn tất", "có hai hợp đồng: một đã hoàn tất, một đang chờ ký": one of them, whatever the clause before said of all of them; "một bên" is a signer.
+const ONE_OF_THEM = /(?<!\p{L})(?:một|1|one) (?:trong|of) (?:\S+ ){0,2}(?:hợp đồng|contracts)(?!\p{L})|(?:^|(?<!\p{L})gồm) ?(?:một|1|one)(?: (?:hợp đồng|cái|bản))? (?=(?:đã|đang|chưa|còn|vẫn|bị|được|chờ|is|has)(?!\p{L}))/u;
 
 /**
  * Whether every status a sentence gives a contract is the status of a cited eSign contract line, read from the line's code-written tail. A sentence that cites no such line is not looked at. A clause that names one of several
@@ -233,14 +262,18 @@ export function contractStatusHolds(sentenceText: string, cited: readonly Contra
   const contracts: Contract[] = [];
   const others: { text: string; title: string }[] = [];
   const parties = new Set<string>();
+  // The words of a party, and the words another fact writes with a capital: the ones that may name who signed.
+  const nameWords = new Set<string>();
   for (const fact of cited) {
     const contract = contractOf(fact);
     if (contract === null) {
       const other = fold(fact.text);
+      for (const word of safeNormalize(fact.text, 'NFC').match(/(?<![\p{L}\p{N}])\p{Lu}[\p{L}\p{N}]*/gu) ?? []) nameWords.add(fold(word));
       if (other !== '') others.push({ text: other, title: fold(fact.title ?? '') });
       continue;
     }
     contracts.push(contract);
+    for (const word of wordsIn(fold(fact.typed?.[0] ?? fact.text.slice(LINE_START.length, fact.text.indexOf(':'))))) nameWords.add(word);
     for (const piece of fact.typed ?? []) if (fold(piece) !== contract.title) parties.add(fold(piece));
   }
   if (contracts.length === 0) return true;
@@ -285,7 +318,7 @@ export function contractStatusHolds(sentenceText: string, cited: readonly Contra
         const words = wordsIn(clause);
         return (claim === 'done' || claim === 'signed') && [...wordsIn(other.title)].some((word) => !STATUS_WORDS.has(word) && words.has(word));
       }
-      return other.text.split(CLAUSE_END).some((part) => part.search(CONTRACT_WORD) >= 0 && part.includes(wording) && claimsOf(part, false).some((said) => said.claim === claim));
+      return other.text.split(CLAUSE_END).some((part) => part.search(CONTRACT_WORD) >= 0 && part.includes(wording) && claimsOf(part).some((said) => said.claim === claim));
     });
   const overdue = others.some((other) => OVERDUE.test(other.text));
   const obligation = others.some((other) => other.text.startsWith('confirmed obligation'));
@@ -310,9 +343,10 @@ export function contractStatusHolds(sentenceText: string, cited: readonly Contra
     const held = subject;
     const inList = listed.length > 0;
     // An empty clause or an aside ("hợp đồng bơ, và hợp đồng sữa ...") does not end a list.
-    listed = PREDICATE.test(clause) ? [] : about ? held : listed;
-    for (const said of claimsOf(clause, held.some((c) => c.signed > 0), isOther, overdue, oneSide, obligation)) {
-      if (every ? held.every((c) => supports(c, said.claim)) : held.some((c) => supports(c, said.claim))) continue;
+    // Nor is an opening topic that names none of them ("về hợp đồng, hợp đồng bơ ...") the first item of one.
+    listed = PREDICATE.test(clause) ? [] : named.length > 0 ? held : listed;
+    for (const said of claimsOf(clause, { someSigned: held.some((c) => c.signed > 0), oneSide, isName: (word) => nameWords.has(word), isOther, overdue, obligation })) {
+      if (every && !ONE_OF_THEM.test(clause) ? held.every((c) => supports(c, said.claim)) : held.some((c) => supports(c, said.claim))) continue;
       if (named.length > 0 || inList || !saidElsewhere(clause, said)) return false;
     }
   }
