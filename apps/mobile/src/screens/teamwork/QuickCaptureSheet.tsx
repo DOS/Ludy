@@ -856,6 +856,17 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
   const aiHintKey = voiceAiResult ? voiceAiStateHintKey(voiceAiResult.aiState) : null;
   const speechStatusText = resolveSpeechStatusText(speechState);
   const speechBusy = speechState === 'starting' || speechState === 'listening';
+  const voiceTodoUsesOnlineRpc =
+    voiceTarget === 'todo' &&
+    !isOfflineOrReadOnly &&
+    Boolean(onSubmitVoiceOnlineTodo) &&
+    (voiceListId.trim().length > 0 ||
+      voiceChecklist.some((s) => s.trim().length > 0) ||
+      newStepText.trim().length > 0 ||
+      (voiceDueOn.trim().length > 0 && voiceDueTime.trim().length > 0));
+  const voiceNeedsOfflineScope =
+    !canSaveOffline &&
+    (voiceTarget === 'note' || (voiceTarget === 'todo' && !voiceTodoUsesOnlineRpc));
   const voiceConfirmDisabled =
     submitting ||
     voiceAiStructuring ||
@@ -863,8 +874,8 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
     (voiceTarget === 'project_task'
       ? isOfflineOrReadOnly || !canCreateProjectTask || writableProjects.length === 0
       : voiceTarget === 'note'
-        ? !canCreateNote || (!canSaveOffline && isOfflineOrReadOnly)
-        : !canCreateTodo || (!canSaveOffline && isOfflineOrReadOnly));
+        ? !canCreateNote || !canSaveOffline
+        : !canCreateTodo || voiceNeedsOfflineScope);
 
   return (
     <ScrollView
@@ -900,7 +911,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
         />
       </View>
 
-      {!canSaveOffline && mode === 'form' ? (
+      {(!canSaveOffline && mode === 'form') || (mode === 'voice' && voiceNeedsOfflineScope) ? (
         <Banner tone="warn">
           <Body tone="warning">{t('teamwork.capture.syncScopeRequired')}</Body>
         </Banner>
