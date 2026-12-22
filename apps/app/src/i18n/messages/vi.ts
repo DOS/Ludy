@@ -51311,6 +51311,7 @@ export const vi = {
       seal_config: {
         get: 'Xem cấu hình chứng thư niêm phong PDF của tổ chức',
         system_get: 'Đọc cấu hình chứng thư niêm phong PDF để đóng dấu hồ sơ (hệ thống)',
+        admin_sealed_get: 'Đọc cấu hình chứng thư niêm phong PDF đã mã hóa để chủ sở hữu hoặc quản trị viên cập nhật',
         upsert: 'Cập nhật cấu hình chứng thư niêm phong PDF của tổ chức',
         disable: 'Tắt chứng thư niêm phong PDF BYO và về chế độ tự ký mặc định',
       },
