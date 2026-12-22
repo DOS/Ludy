@@ -423,13 +423,18 @@ export function NoteVoiceCaptureDialog({
   const applyDeterministicDraft = (nextTranscript: string, lang: TranscriptLanguage) => {
     const trimmed = nextTranscript.trim();
     const prevProv = aiProvenanceRef.current;
-    const nextAiTitle = titleDirtyRef.current ? prevProv.title : false;
-    const nextAiBody = bodyDirtyRef.current ? prevProv.body : false;
-    updateAiProvenance({ title: nextAiTitle, body: nextAiBody });
+    // Preserve both hand-edited fields and unedited @Vy-structured fields across transcript changes;
+    // only an explicit "Replace draft from transcript" action clears AI provenance and overwrites them.
+    const retainTitle = titleDirtyRef.current || prevProv.title;
+    const retainBody = bodyDirtyRef.current || prevProv.body;
+    updateAiProvenance({
+      title: retainTitle ? prevProv.title : false,
+      body: retainBody ? prevProv.body : false,
+    });
 
     if (!trimmed) {
       setFallbackReason(null);
-      if (!bodyDirtyRef.current) {
+      if (!retainBody) {
         setDecisionCount(0);
         setActionItemCount(0);
         setBody('');
@@ -438,17 +443,17 @@ export function NoteVoiceCaptureDialog({
       } else {
         setDraftOutOfSync(transcriptAtBodySyncRef.current.trim().length > 0);
       }
-      if (!titleDirtyRef.current) setTitle('');
+      if (!retainTitle) setTitle('');
       return;
     }
 
     const todayIso = zonedDate(browserTimeZone(), Date.now());
     const draft = buildVoiceNoteDeterministicDraft(trimmed, lang, todayIso);
     setFallbackReason(null);
-    if (!titleDirtyRef.current) {
+    if (!retainTitle) {
       setTitle(draft.title);
     }
-    if (!bodyDirtyRef.current) {
+    if (!retainBody) {
       setBody(draft.body);
       setDecisionCount(draft.decisions.length);
       setActionItemCount(draft.actionItems.length);
@@ -910,6 +915,7 @@ export function NoteVoiceCaptureDialog({
     if (isListening || isBusy) return;
     titleDirtyRef.current = false;
     bodyDirtyRef.current = false;
+    updateAiProvenance({ title: false, body: false });
     draftVersionRef.current += 1;
     noteCreateKeyRef.current = null;
     appendAttemptRef.current = null;

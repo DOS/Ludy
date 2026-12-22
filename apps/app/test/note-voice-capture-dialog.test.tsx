@@ -885,11 +885,31 @@ describe('NoteVoiceCaptureDialog mounted UI, zero auto-spend, fallback, stalenes
     expect(container.querySelector('[data-testid="note-voice-mode-create"]')?.getAttribute('aria-pressed')).toBe('true');
     expect(container.querySelector('[data-testid="note-voice-append-ai-notice"]')).not.toBeNull();
 
-    // Cutting and pasting back both AI fields must NOT clear AI provenance or re-enable Append.
+    // Clearing title after @Vy structuring and changing transcript must STILL keep AI provenance and show sync banner.
     const titleEl = container.querySelector('[data-testid="note-voice-title-input"]')!;
     const bodyEl = container.querySelector('[data-testid="note-voice-body-input"]')!;
     const savedTitle = titleEl.value;
     const savedAiBody = bodyEl.value;
+    await act(async () => {
+      setFieldValue(titleEl, 'Tạm sửa');
+    });
+    await act(async () => {
+      setFieldValue(titleEl, '');
+    });
+    await act(async () => {
+      setFieldValue(
+        container.querySelector('[data-testid="note-voice-transcript"]')!,
+        'Bản ghi gốc ban đầu. Thêm câu kiểm tra.',
+      );
+    });
+    expect(container.querySelector('[data-testid="note-voice-proposal-surface"]')?.getAttribute('data-source')).toBe(
+      'ai',
+    );
+    expect(container.querySelector('[data-testid="note-voice-mode-append"]')?.disabled).toBe(true);
+    expect(container.querySelector('[data-testid="note-voice-sync-banner"]')).not.toBeNull();
+    expect(bodyEl.value).toBe(savedAiBody);
+
+    // Restoring title and cutting/pasting back both AI fields must NOT clear AI provenance or re-enable Append.
     await act(async () => {
       setFieldValue(titleEl, '');
       setFieldValue(bodyEl, '');
