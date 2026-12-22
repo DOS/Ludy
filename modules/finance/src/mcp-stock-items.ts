@@ -56,6 +56,7 @@ export const mcpFinanceStockItems = defineQuery({
       .select(['m.org_id', 'm.item_id'])
       .select(sql<string>`coalesce(pg_catalog.sum(m.quantity), 0)::text`.as('on_hand'))
       .where('m.org_id', '=', ctx.orgId)
+      .$if(Boolean(input.itemIds?.length), (qb) => qb.where('m.item_id', 'in', input.itemIds as string[]))
       .groupBy(['m.org_id', 'm.item_id'])
       .as('agg');
 

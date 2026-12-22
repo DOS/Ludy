@@ -310,7 +310,7 @@ export function EngageProposalCard({ engage, kind, status, superseded = false, c
   const itemMismatchTokens = itemCheckEntry?.value.startsWith('mismatch:') ? itemCheckEntry.value.slice('mismatch:'.length).trim() : null;
   const itemMissingSource = itemCheckEntry?.value === 'missing_source';
   const stockPromisePhrase = engage.about.find((a) => a.label === 'stockPromiseFlag')?.value ?? null;
-  const itemFlagged = itemMismatchTokens !== null || itemMissingSource || stockPromisePhrase !== null;
+  const itemFlagged = status === 'pending' && (itemMismatchTokens !== null || itemMissingSource || stockPromisePhrase !== null);
   const threadId = engage.fields.find((f) => f.key === 'conversationId' && UUID_TEXT.test(f.value))?.value;
   const shownFields = engage.fields.filter((f) => !hiddenId(f));
   const shownAbout = engage.about.filter(

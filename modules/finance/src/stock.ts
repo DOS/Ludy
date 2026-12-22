@@ -631,6 +631,7 @@ export const stockItemList = defineQuery({
       .select(sql<number>`pg_catalog.count(*)::int`.as('moves'))
       .where('m.org_id', '=', ctx.orgId)
       .$if(Boolean(input.legalEntityId), (qb) => qb.where('m.legal_entity_id', '=', input.legalEntityId as string))
+      .$if(Boolean(input.ids?.length), (qb) => qb.where('m.item_id', 'in', input.ids as string[]))
       .groupBy(['m.org_id', 'm.item_id'])
       .as('agg');
 

@@ -1246,7 +1246,7 @@ export const mcpItemsList = defineQuery({
     const stock = stockRes.value as FinanceStockPortResult;
     const prices = await loadLastSoldPrices(
       ctx,
-      stock.items.map((item) => ({ id: item.id, name: item.name })),
+      stock.items.map((item) => ({ id: item.id, name: item.name, unit: item.unit })),
     );
 
     const items: McpItemRow[] = stock.items.map((item) => {

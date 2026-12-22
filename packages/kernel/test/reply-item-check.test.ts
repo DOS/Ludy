@@ -27,50 +27,59 @@ const TEA: VerifiedReplyItemSource = {
   sku: 'TRA-XANH',
   name: 'Trà xanh hữu cơ',
   unit: 'hộp',
+  onHand: '4',
+  lastSoldPrice: '180000',
+  currency: 'VND',
+};
+
+const UNPRICED_TEA: VerifiedReplyItemSource = {
+  ...TEA,
   onHand: '0',
   lastSoldPrice: null,
   currency: null,
 };
 
 describe('reply-item-check (#6821)', () => {
-  it('detects Vietnamese and English stock-availability promises (with and without diacritics)', () => {
+  it('detects affirmative Vietnamese and English stock-availability promises while allowing negated disclaimers', () => {
     expect(detectStockAvailabilityPromise('Dạ đảm bảo còn hàng cho anh nhé')).not.toBeNull();
+    expect(detectStockAvailabilityPromise('Dạ đảm\u200B bảo còn hàng cho anh nhé')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Dam bao con hang luon a')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Bên em chắc chắn còn 12 túi ạ')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Cam kết có hàng khi anh đặt')).not.toBeNull();
-    expect(detectStockAvailabilityPromise('Sản phẩm này luôn có sẵn tại shop')).not.toBeNull();
+    expect(detectStockAvailabilityPromise('Sản phẩm này luôn còn hàng tại shop')).not.toBeNull();
     expect(detectStockAvailabilityPromise('This item is guaranteed in stock for you.')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Definitely in stock right now!')).not.toBeNull();
 
-    // Provisional stock phrasing must NOT trigger the promise flag.
+    // Negated caveats, non-stock phrasing, and provisional stock wording must NOT trigger the promise flag.
+    expect(detectStockAvailabilityPromise('Em luôn còn nhớ lời anh dặn ạ.')).toBeNull();
+    expect(detectStockAvailabilityPromise('Bên em luôn có sẵn nhân viên tư vấn ạ.')).toBeNull();
+    expect(detectStockAvailabilityPromise('Bên em không đảm bảo còn hàng cho đến khi anh chốt đơn ạ.')).toBeNull();
+    expect(detectStockAvailabilityPromise('Hiện bên em chưa chắc chắn còn hàng vào ngày mai ạ.')).toBeNull();
+    expect(detectStockAvailabilityPromise('We cannot guarantee availability until checkout.')).toBeNull();
+    expect(detectStockAvailabilityPromise('Stock is not guaranteed in stock after today.')).toBeNull();
     expect(detectStockAvailabilityPromise('Hiện tại trong kho đang còn 12.5 túi tại thời điểm kiểm tra ạ.')).toBeNull();
-    expect(detectStockAvailabilityPromise('Dạ hiện tại còn hàng ạ, số lượng tồn kho có thể thay đổi trước khi chốt đơn.')).toBeNull();
   });
 
-  it('verifies grounded prices and decimal stock quantities while ignoring embedded product specs, dates, times, phones, and ref codes', () => {
+  it('verifies grounded prices, compound shorthands, and decimal stock while allowing delivery durations, dates, times, phones, and ref codes', () => {
     const body =
       'Chào anh, Cà phê Arabica 500g (mã CF-500) hiện còn 12,5 túi tại thời điểm kiểm tra lúc 14:30 ngày 22/12/2026. ' +
-      'Giá bán gần nhất là 250.000đ (250k). Đơn mẫu #1234, hotline 0901234567.';
+      'Giá bán gần nhất là 250.000đ (250k), giao trong 2 ngày. Đơn mẫu #1234, hotline 0901234567.';
     const res = checkReplyItemFigures(body, [COFFEE]);
     expect(res.status).toBe('verified');
     expect(res.unmatched).toEqual([]);
-    expect(res.checkedCount).toBe(3); // 12,5 + 250.000đ + 250k
+    expect(res.checkedCount).toBe(3); // 12,5 + 250.000đ + 250k (2 ngày is a delivery duration)
     expect(res.stockPromise).toBeNull();
   });
 
-  it('flags mismatched price or stock figures with exact unmatched tokens', () => {
-    const res = checkReplyItemFigures('Cà phê Arabica 500g hiện còn 20 túi, giá 199.000đ/túi ạ.', [COFFEE]);
-    expect(res.status).toBe('mismatch');
-    expect(res.unmatched).toEqual(['20', '199.000đ']);
-  });
+  it('parses attached units (`50kg`, `50túi`), compound shorthand (`1tr5`), and full currency words (`199.000đồng`) and fails closed on mismatches', () => {
+    const attached = checkReplyItemFigures('Hiện còn 50kg, 50túi, giá 1tr5 và 199.000đồng ạ.', [COFFEE]);
+    expect(attached.status).toBe('mismatch');
+    expect(attached.unmatched).toEqual(['50kg', '50túi', '1tr5', '199.000đồng']);
 
-  it('flags invented price when item has null lastSoldPrice', () => {
-    const res = checkReplyItemFigures('Trà xanh hữu cơ hiện còn 0 hộp, giá 120k ạ.', [TEA]);
-    expect(res.status).toBe('mismatch');
-    expect(res.unmatched).toEqual(['120k']);
-  });
+    const weirdSuffix = checkReplyItemFigures('Hiện còn 50xyz ạ.', [COFFEE]);
+    expect(weirdSuffix.status).toBe('mismatch');
+    expect(weirdSuffix.unmatched).toEqual(['50xyz']);
 
-  it('matches Vietnamese million/thousand shorthand accurately with Decimal', () => {
     const bigItem: VerifiedReplyItemSource = {
       id: COFFEE_ID,
       sku: 'MAY-01',
@@ -80,10 +89,49 @@ describe('reply-item-check (#6821)', () => {
       lastSoldPrice: '1500000',
       currency: 'VND',
     };
-    const res = checkReplyItemFigures('Máy pha cà phê còn 3 cái, giá 1,5 triệu (1.5tr / 1.500.000 VNĐ) ạ.', [bigItem]);
-    expect(res.status).toBe('verified');
-    expect(res.unmatched).toEqual([]);
-    expect(res.checkedCount).toBe(4);
+    const compoundOk = checkReplyItemFigures('Máy pha cà phê còn 3cái, giá 1tr5 (1,5 triệu / 1.500.000đồng) ạ.', [bigItem]);
+    expect(compoundOk.status).toBe('verified');
+    expect(compoundOk.checkedCount).toBe(4);
+  });
+
+  it('enforces figure type (stock vs price), currency match, and per-item attribution', () => {
+    // Swapped stock and price on a single item: stock=12.5, price=250000 -> "còn 250000 túi, giá 12.5đ" MUST fail.
+    const swappedType = checkReplyItemFigures('Cà phê Arabica 500g hiện còn 250000 túi, giá 12.5đ ạ.', [COFFEE]);
+    expect(swappedType.status).toBe('mismatch');
+    expect(swappedType.unmatched).toEqual(['250000', '12.5đ']);
+
+    // `250.000đ` must NOT match `onHand: '250'` as a decimal 250.
+    const highStockItem: VerifiedReplyItemSource = { ...COFFEE, onHand: '250', lastSoldPrice: '100000' };
+    const dotVnd = checkReplyItemFigures('Giá 250.000đ ạ.', [highStockItem]);
+    expect(dotVnd.status).toBe('mismatch');
+    expect(dotVnd.unmatched).toEqual(['250.000đ']);
+
+    // Currency mismatch: `250.000 USD` must NOT match `250000 VND`.
+    const wrongCurrency = checkReplyItemFigures('Giá 250.000 USD ạ.', [COFFEE]);
+    expect(wrongCurrency.status).toBe('mismatch');
+    expect(wrongCurrency.unmatched).toEqual(['250.000 USD']);
+
+    // Two cited items with swapped prices MUST fail.
+    const swappedItems = checkReplyItemFigures(
+      'Cà phê Arabica 500g còn 12.5 túi, giá 180.000đ. Trà xanh hữu cơ còn 4 hộp, giá 250.000đ.',
+      [COFFEE, TEA],
+    );
+    expect(swappedItems.status).toBe('mismatch');
+    expect(swappedItems.unmatched).toEqual(['180.000đ', '250.000đ']);
+
+    // Two cited items with correct per-item figures pass.
+    const alignedItems = checkReplyItemFigures(
+      'Cà phê Arabica 500g còn 12.5 túi, giá 250.000đ. Trà xanh hữu cơ còn 4 hộp, giá 180.000đ.',
+      [COFFEE, TEA],
+    );
+    expect(alignedItems.status).toBe('verified');
+    expect(alignedItems.checkedCount).toBe(4);
+  });
+
+  it('flags invented price when item has null lastSoldPrice', () => {
+    const res = checkReplyItemFigures('Trà xanh hữu cơ hiện còn 0 hộp, giá 120k ạ.', [UNPRICED_TEA]);
+    expect(res.status).toBe('mismatch');
+    expect(res.unmatched).toEqual(['120k']);
   });
 
   it('blocks when citedItemIds are provided but Finance is off or an item is missing', async () => {
@@ -105,7 +153,7 @@ describe('reply-item-check (#6821)', () => {
     expect(missingRes.blocked).toBe(true);
   });
 
-  it('runs defense-in-depth grounding when citedItemIds is omitted for stock cues or mentioned items, without false-flagging ordinary replies', async () => {
+  it('blocks uncited price/stock replies in orgs with active stock items without false-flagging ordinary replies', async () => {
     const mockQuery: QueryContext['query'] = async (name) => {
       if (name === 'finance.stock_item.list') {
         return { status: 'ok', value: [{ id: COFFEE_ID, code: COFFEE.sku, name: COFFEE.name, unit: COFFEE.unit, onHand: COFFEE.onHand }] as never };
@@ -114,9 +162,15 @@ describe('reply-item-check (#6821)', () => {
     };
 
     expect(hasStockQuantityOrPriceCue('Hiện còn 50 túi trong kho')).toBe(true);
+    expect(hasStockQuantityOrPriceCue('Dạ giá 199k ạ')).toBe(true);
     expect(hasStockQuantityOrPriceCue('Hẹn anh lúc 10:00 ngày 22/12 nhé')).toBe(false);
 
-    // Omitted citedItemIds + fabricated stock count -> flagged and blocked.
+    // Omitted citedItemIds + fabricated price without item name -> fails closed as missing_source!
+    const unattributedPrice = await evaluateReplyItemGrounding('Dạ giá 199k ạ', undefined, mockQuery);
+    expect(unattributedPrice.checkStatus).toBe('missing_source');
+    expect(unattributedPrice.blocked).toBe(true);
+
+    // Omitted citedItemIds + mentioned item with wrong figures -> mismatch!
     const ungrounded = await evaluateReplyItemGrounding('Cà phê Arabica 500g hiện còn 50 túi, giá 200k ạ', undefined, mockQuery);
     expect(ungrounded.checkStatus).toBe('mismatch');
     expect(ungrounded.unmatched).toEqual(['50', '200k']);

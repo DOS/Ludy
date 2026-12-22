@@ -57,6 +57,7 @@ export async function engageAboutOf(
   command: string,
   payload: unknown,
   query?: QueryContext['query'],
+  proposalStatus: string = 'pending',
 ): Promise<About> {
   if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return [];
   const p = payload as Record<string, unknown>;
@@ -64,7 +65,7 @@ export async function engageAboutOf(
     case 'kernel.conversation.reply_approved':
     case 'kernel.conversation.reply_privately_approved':
     case 'kernel.conversation.hide_approved':
-      return conversationAbout(trx, orgId, p, command, query);
+      return conversationAbout(trx, orgId, p, command, query, proposalStatus);
     case 'kernel.conversation.follow_up_approved':
       return followUpAbout(trx, orgId, p);
     case 'kernel.conversation.request_info_approved':
@@ -132,6 +133,7 @@ async function conversationAbout(
   p: Record<string, unknown>,
   command = '',
   query?: QueryContext['query'],
+  proposalStatus: string = 'pending',
 ): Promise<About> {
   const messageId = idOf(p.messageId);
   const conversationId = idOf(p.conversationId);
@@ -157,6 +159,7 @@ async function conversationAbout(
   push(out, command === 'kernel.conversation.reply_privately_approved' ? 'targetComment' : 'customerMessage', row.said, 600);
   if (command === 'kernel.conversation.reply_approved' && typeof p.lastSeenSeq === 'number' && row.last_seq !== null && String(p.lastSeenSeq) !== row.last_seq) push(out, 'conversationMoved', 'yes');
   if (
+    proposalStatus === 'pending' &&
     (command === 'kernel.conversation.reply_approved' || command === 'kernel.conversation.reply_privately_approved') &&
     typeof p.body === 'string'
   ) {

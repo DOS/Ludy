@@ -44,9 +44,10 @@ suite('who reaches crm.mcp.items_list and finance.mcp.stock_items, and reply app
   let dbIds: DbIdentifiers | undefined;
   const pools: pg.Pool[] = [];
   let rt: Runtime;
+  let workerRt: Runtime;
 
   const asUser = (userId: string): UserActor => ({ type: 'user', userId, aal: 'aal1' });
-  const asSystem = (job: string) => ({ type: 'system' as const, job });
+  const asApprover = (userId: string): UserActor => ({ type: 'user', userId, aal: 'aal2', mfaAt: Math.floor(Date.now() / 1000) });
 
   const queryAdmin = async <T extends pg.QueryResultRow>(text: string, params: unknown[] = []) => {
     const c = createDbClient({ connectionString: adminUrl }, dbIds);
@@ -113,16 +114,22 @@ suite('who reaches crm.mcp.items_list and finance.mcp.stock_items, and reply app
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const appUrl = new URL(adminUrl);
     appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     appUrl.password = 'test-app-pw';
     const appPool = createDbPool({ connectionString: appUrl.toString(), max: 4 }, dbIds);
-    pools.push(appPool);
-    rt = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register({
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+    const workerPool = createDbPool({ connectionString: workerUrl.toString(), max: 2 }, dbIds);
+    pools.push(appPool, workerPool);
+    const registered = {
       commands: [...kernelCommands, ...crmCommands, ...financeCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...financeQueries],
-    });
+    };
+    rt = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register(registered);
+    workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register(registered);
   }, 120_000);
 
   afterAll(async () => {
@@ -182,9 +189,9 @@ suite('who reaches crm.mcp.items_list and finance.mcp.stock_items, and reply app
       [a.orgId, dealA, partyA, stageA, a.owner],
     );
     await queryAdmin(
-      `INSERT INTO ludy_crm.quote (org_id, id, deal_id, party_id, number, revision, status, valid_until, currency, subtotal, vat_amount, total, sent_at, created_by, updated_by)
-       VALUES ($1, $2, $3, $4, 'BG-2026-0001', 1, 'sent', '2026-12-31', 'VND', 220000, 0, 220000, now() - interval '2 days', $5, $5)`,
-      [a.orgId, quoteA, dealA, partyA, a.owner],
+      `INSERT INTO ludy_crm.quote (org_id, id, deal_id, party_id, issuer_entity_id, number, revision, status, valid_until, currency, subtotal, vat_amount, total, sent_at, sent_via, buyer_name, seller_name, created_by, updated_by)
+       VALUES ($1, $2, $3, $4, $5, 'BG-2026-0001', 1, 'sent', '2026-12-31', 'VND', 220000, 0, 220000, now() - interval '2 days', 'link', 'Khách Hàng A', 'Org A', $6, $6)`,
+      [a.orgId, quoteA, dealA, partyA, a.entityId, a.owner],
     );
     await queryAdmin(
       `INSERT INTO ludy_crm.quote_line (org_id, id, quote_id, line_no, kind, description, unit, quantity, unit_price, discount_percent, vat_rate, amount, vat_amount, stock_item_id)
@@ -192,9 +199,9 @@ suite('who reaches crm.mcp.items_list and finance.mcp.stock_items, and reply app
       [a.orgId, randomUUID(), quoteA, itemA1],
     );
     await queryAdmin(
-      `INSERT INTO ludy_crm.sales_order (org_id, id, number, quote_id, deal_id, party_id, order_date, currency, status, subtotal, vat_amount, total, buyer_name, created_by, updated_by)
-       VALUES ($1, $2, 'DH-2026-0001', $3, $4, $5, '2026-12-10', 'VND', 'confirmed', 250000, 0, 250000, 'Khách Hàng A', $6, $6)`,
-      [a.orgId, orderA, quoteA, dealA, partyA, a.owner],
+      `INSERT INTO ludy_crm.sales_order (org_id, id, number, quote_id, deal_id, party_id, issuer_entity_id, order_date, currency, status, subtotal, vat_amount, total, buyer_name, created_by, updated_by)
+       VALUES ($1, $2, 'DH-2026-0001', $3, $4, $5, $6, '2026-12-10', 'VND', 'confirmed', 250000, 0, 250000, 'Khách Hàng A', $7, $7)`,
+      [a.orgId, orderA, quoteA, dealA, partyA, a.entityId, a.owner],
     );
     await queryAdmin(
       `INSERT INTO ludy_crm.sales_order_line (org_id, id, order_id, line_no, kind, description, unit, quantity, unit_price, discount_percent, vat_rate, amount, vat_amount, stock_item_id)
@@ -205,17 +212,19 @@ suite('who reaches crm.mcp.items_list and finance.mcp.stock_items, and reply app
     const engageGrant = await a.grant(a.owner, ['ludy.read', 'ludy.engage.write'], 'company');
     const adminEngageGrant = await a.grant(a.admin, ['ludy.read', 'ludy.engage.write'], 'company');
     const readOnlyGrant = await a.grant(a.owner, ['ludy.read'], 'company');
-    const memberBoundGrant = await a.grant(a.owner, ['ludy.read', 'ludy.engage.write'], 'member');
+    // Member-bound grants may only hold read scopes in DB (`agent_grant_scopes_ck`); test both valid read-only member grant and spoofed write scope claim.
+    const memberBoundGrant = await a.grant(a.owner, ['ludy.read'], 'member');
     const memberRoleGrant = await a.grant(a.member, ['ludy.read', 'ludy.engage.write'], 'company');
     const viewerRoleGrant = await a.grant(a.viewer, ['ludy.read', 'ludy.engage.write'], 'company');
 
     const ownerEngage = a.actor(a.owner, engageGrant, ['ludy.read', 'ludy.engage.write'], 'company');
     const adminEngage = a.actor(a.admin, adminEngageGrant, ['ludy.read', 'ludy.engage.write'], 'company');
 
-    // 1. Both queries strictly refuse read-only, member-bound, member/viewer role, empty-scope, and browser sessions.
+    // 1. Both queries strictly refuse read-only, member-bound (valid and spoofed), member/viewer role, empty-scope, and browser sessions.
     for (const qName of ['finance.mcp.stock_items', 'crm.mcp.items_list'] as const) {
       expect((await refusal(rt.query(qName, {}, { actor: a.actor(a.owner, readOnlyGrant, ['ludy.read'], 'company'), orgId: a.orgId }))).status, `${qName} read-only`).toBe(403);
-      expect((await refusal(rt.query(qName, {}, { actor: a.actor(a.owner, memberBoundGrant, ['ludy.read', 'ludy.engage.write'], 'member'), orgId: a.orgId }))).status, `${qName} member-bound`).toBe(403);
+      expect((await refusal(rt.query(qName, {}, { actor: a.actor(a.owner, memberBoundGrant, ['ludy.read'], 'member'), orgId: a.orgId }))).status, `${qName} member-bound`).toBe(403);
+      expect((await refusal(rt.query(qName, {}, { actor: a.actor(a.owner, memberBoundGrant, ['ludy.read', 'ludy.engage.write'], 'member'), orgId: a.orgId }))).status, `${qName} member-bound spoofed`).toBe(403);
       expect((await refusal(rt.query(qName, {}, { actor: a.actor(a.member, memberRoleGrant, ['ludy.read', 'ludy.engage.write'], 'company'), orgId: a.orgId }))).status, `${qName} member role`).toBeGreaterThanOrEqual(401);
       expect((await refusal(rt.query(qName, {}, { actor: a.actor(a.viewer, viewerRoleGrant, ['ludy.read', 'ludy.engage.write'], 'company'), orgId: a.orgId }))).status, `${qName} viewer role`).toBeGreaterThanOrEqual(401);
       expect((await refusal(rt.query(qName, {}, { actor: a.actor(a.owner, engageGrant, [], 'company'), orgId: a.orgId }))).status, `${qName} empty scope`).toBe(403);
@@ -297,7 +306,7 @@ suite('who reaches crm.mcp.items_list and finance.mcp.stock_items, and reply app
         text,
         at: '2026-12-22T08:00:00.000Z',
       };
-      await rt.execute('kernel.conversation.ingest', { connectionId: connId, events: [ev] }, { actor: asSystem('conversations'), orgId: a.orgId });
+      await workerRt.execute('kernel.conversation.ingest', { connectionId: connId, events: [ev] }, { actor: { type: 'system', component: 'conversations' }, orgId: a.orgId });
       const rows = await queryAdmin<{ id: string }>(
         'SELECT id::text AS id FROM ludy_kernel.conversation WHERE org_id = $1 AND channel_connection_id = $2 AND external_thread_id = $3',
         [a.orgId, connId, ext],
@@ -314,7 +323,18 @@ suite('who reaches crm.mcp.items_list and finance.mcp.stock_items, and reply app
     );
     const badDetail = await rt.query<{ engage: EngageProposalView | null }>('kernel.inbox.get', { id: badProp.proposalId }, { actor: asUser(a.admin), orgId: a.orgId });
     expect(badDetail.engage?.about).toContainEqual({ label: 'itemFiguresCheck', value: 'mismatch:50, 199.000đ' });
-    expect((await refusal(rt.execute('kernel.proposal.approve', { id: badProp.proposalId, revision: 1 }, { actor: asUser(a.admin), orgId: a.orgId }))).code).toBe('REPLY_ITEM_CHECK_FAILED');
+    expect((await refusal(rt.execute('kernel.proposal.approve', { id: badProp.proposalId, revision: 1 }, { actor: asApprover(a.admin), orgId: a.orgId }))).code).toBe('REPLY_ITEM_CHECK_FAILED');
+
+    // Cross-org citedItemIds (item belonging to Org B) -> fails closed as missing_source and blocks approval.
+    const convForeign = await makeThread('Hàng này còn không?');
+    const foreignProp = await rt.execute<{ proposalId: string }>(
+      'kernel.conversation.reply_approved',
+      { payload: { conversationId: convForeign, body: 'Dạ còn 99 cái ạ', lastSeenSeq: 1, citedItemIds: [itemB1] } },
+      { actor: ownerEngage, orgId: a.orgId },
+    );
+    const foreignDetail = await rt.query<{ engage: EngageProposalView | null }>('kernel.inbox.get', { id: foreignProp.proposalId }, { actor: asUser(a.admin), orgId: a.orgId });
+    expect(foreignDetail.engage?.about).toContainEqual({ label: 'itemFiguresCheck', value: 'missing_source' });
+    expect((await refusal(rt.execute('kernel.proposal.approve', { id: foreignProp.proposalId, revision: 1 }, { actor: asApprover(a.admin), orgId: a.orgId }))).code).toBe('REPLY_ITEM_CHECK_FAILED');
 
     // 5b. Stock-availability promise ("đảm bảo còn hàng") -> red flag AND blocked even with grounded numbers or omitted citedItemIds.
     const convPromise = await makeThread('Cho mình hỏi cà phê còn không?');
@@ -325,7 +345,7 @@ suite('who reaches crm.mcp.items_list and finance.mcp.stock_items, and reply app
     );
     const promiseDetail = await rt.query<{ engage: EngageProposalView | null }>('kernel.inbox.get', { id: promiseProp.proposalId }, { actor: asUser(a.admin), orgId: a.orgId });
     expect(promiseDetail.engage?.about.some((entry) => entry.label === 'stockPromiseFlag')).toBe(true);
-    expect((await refusal(rt.execute('kernel.proposal.approve', { id: promiseProp.proposalId, revision: 1 }, { actor: asUser(a.admin), orgId: a.orgId }))).code).toBe('REPLY_ITEM_CHECK_FAILED');
+    expect((await refusal(rt.execute('kernel.proposal.approve', { id: promiseProp.proposalId, revision: 1 }, { actor: asApprover(a.admin), orgId: a.orgId }))).code).toBe('REPLY_ITEM_CHECK_FAILED');
 
     const convPromiseOmitted = await makeThread('Hàng có sẵn không shop?');
     const omittedPromiseProp = await rt.execute<{ proposalId: string }>(
@@ -335,7 +355,7 @@ suite('who reaches crm.mcp.items_list and finance.mcp.stock_items, and reply app
     );
     const omittedPromiseDetail = await rt.query<{ engage: EngageProposalView | null }>('kernel.inbox.get', { id: omittedPromiseProp.proposalId }, { actor: asUser(a.admin), orgId: a.orgId });
     expect(omittedPromiseDetail.engage?.about.some((entry) => entry.label === 'stockPromiseFlag')).toBe(true);
-    expect((await refusal(rt.execute('kernel.proposal.approve', { id: omittedPromiseProp.proposalId, revision: 1 }, { actor: asUser(a.admin), orgId: a.orgId }))).code).toBe('REPLY_ITEM_CHECK_FAILED');
+    expect((await refusal(rt.execute('kernel.proposal.approve', { id: omittedPromiseProp.proposalId, revision: 1 }, { actor: asApprover(a.admin), orgId: a.orgId }))).code).toBe('REPLY_ITEM_CHECK_FAILED');
 
     // 5c. Grounded reply citing exact stock and lastSoldPrice without availability promise -> verified on card AND approval sends once!
     const convGood = await makeThread('Cà phê 500g giá sao shop?');
@@ -347,7 +367,7 @@ suite('who reaches crm.mcp.items_list and finance.mcp.stock_items, and reply app
     const goodDetail = await rt.query<{ engage: EngageProposalView | null }>('kernel.inbox.get', { id: goodProp.proposalId }, { actor: asUser(a.admin), orgId: a.orgId });
     expect(goodDetail.engage?.about).toContainEqual({ label: 'itemFiguresCheck', value: 'verified:2' });
     expect(goodDetail.engage?.about.some((entry) => entry.label === 'stockPromiseFlag')).toBe(false);
-    await rt.execute('kernel.proposal.approve', { id: goodProp.proposalId, revision: 1 }, { actor: asUser(a.admin), orgId: a.orgId });
+    await rt.execute('kernel.proposal.approve', { id: goodProp.proposalId, revision: 1 }, { actor: asApprover(a.admin), orgId: a.orgId });
     const sentGood = await queryAdmin<{ n: number }>("SELECT count(*)::int AS n FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2 AND direction = 'out'", [a.orgId, convGood]);
     expect(sentGood[0]?.n).toBe(1);
 

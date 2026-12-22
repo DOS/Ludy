@@ -19,6 +19,7 @@ export const CRM_ITEM_PRICES_BATCH_MAX = 200;
 export interface ItemPriceRef {
   id: string;
   name: string;
+  unit?: string | undefined;
 }
 
 export interface LastSoldPrice {
@@ -26,15 +27,33 @@ export interface LastSoldPrice {
   currency: string;
 }
 
-const normalizeNameKey = (name: string): string => name.trim().toLowerCase();
+const normalizeKey = (value: string): string => value.trim().toLowerCase();
 
 /**
- * Resolves the latest customer-facing unit price and currency per stock item from CRM records in 2 bounded queries (zero N+1).
+ * Returns normalized item names that uniquely identify a single item in the requested batch.
+ * Prevents cross-item price leakage when two distinct SKUs share the same name with different specs or units.
+ */
+function uniqueNameKeys(items: readonly ItemPriceRef[]): Set<string> {
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    const key = normalizeKey(item.name);
+    if (key !== '') counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const unique = new Set<string>();
+  for (const [key, count] of counts) {
+    if (count === 1) unique.add(key);
+  }
+  return unique;
+}
+
+/**
+ * Resolves the latest customer-facing unit price and currency per stock item from CRM records using bounded
+ * `DISTINCT ON` SQL queries (at most 1 row per item per stage; zero N+1, zero full-history scans).
  * Precedence per item:
  *   1. Latest confirmed sales order line matched by `stock_item_id`
- *   2. Latest confirmed sales order line matched by exact trimmed case-insensitive `description = item.name`
- *   3. Latest accepted or sent quote line (selected = true) matched by `stock_item_id`
- *   4. Latest accepted or sent quote line (selected = true) matched by exact trimmed case-insensitive `description = item.name`
+ *   2. Latest confirmed sales order line with `stock_item_id IS NULL` matched by unique trimmed case-insensitive `description` (and unit when present)
+ *   3. Latest accepted or sent quote line (`selected = true`) matched by `stock_item_id`
+ *   4. Latest accepted or sent quote line (`selected = true`, `stock_item_id IS NULL`) matched by unique trimmed case-insensitive `description` (and unit when present)
  */
 export async function loadLastSoldPrices(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
@@ -43,20 +62,17 @@ export async function loadLastSoldPrices(
   const out = new Map<string, LastSoldPrice>();
   if (items.length === 0) return out;
 
+  const uniqueNames = uniqueNameKeys(items);
   const itemIds = [...new Set(items.map((i) => i.id))];
-  const lowerNames = [...new Set(items.map((i) => normalizeNameKey(i.name)).filter((n) => n !== ''))];
 
-  const orderById = new Map<string, LastSoldPrice>();
-  const orderByName = new Map<string, LastSoldPrice>();
-
-  const { rows: orderRows } = await sql<{
-    stock_item_id: string | null;
-    norm_desc: string;
+  // 1. Confirmed sales order lines linked by stock_item_id (latest 1 row per stock_item_id).
+  const { rows: orderIdRows } = await sql<{
+    stock_item_id: string;
     unit_price: string;
     currency: string;
   }>`
-    SELECT l.stock_item_id::text AS stock_item_id,
-           pg_catalog.lower(pg_catalog.btrim(l.description)) AS norm_desc,
+    SELECT DISTINCT ON (l.stock_item_id)
+           l.stock_item_id::text AS stock_item_id,
            l.unit_price::text AS unit_price,
            o.currency AS currency
     FROM ludy_crm.sales_order_line l
@@ -67,45 +83,71 @@ export async function loadLastSoldPrices(
       AND o.status = 'confirmed'
       AND l.kind = 'item'
       AND l.unit_price IS NOT NULL
-      AND (
-        l.stock_item_id = ANY(${itemIds}::uuid[])
-        OR pg_catalog.lower(pg_catalog.btrim(l.description)) = ANY(${lowerNames}::text[])
-      )
-    ORDER BY o.order_date DESC, o.confirmed_at DESC, o.id DESC, l.line_no DESC
+      AND l.stock_item_id = ANY(${itemIds}::uuid[])
+    ORDER BY l.stock_item_id, o.order_date DESC, o.confirmed_at DESC, o.id DESC, l.line_no DESC
   `.execute(ctx.trx);
 
-  for (const r of orderRows) {
-    const price: LastSoldPrice = { unitPrice: money(r.unit_price).toFixed(), currency: r.currency };
-    if (r.stock_item_id && !orderById.has(r.stock_item_id)) {
-      orderById.set(r.stock_item_id, price);
-    }
-    if (r.norm_desc && !orderByName.has(r.norm_desc)) {
-      orderByName.set(r.norm_desc, price);
+  for (const r of orderIdRows) {
+    out.set(r.stock_item_id, { unitPrice: money(r.unit_price).toFixed(), currency: r.currency });
+  }
+
+  // 2. Confirmed sales order free-text lines (`stock_item_id IS NULL`) for still-unmatched items with unique names.
+  const orderMissingByName = items.filter((i) => !out.has(i.id) && uniqueNames.has(normalizeKey(i.name)));
+  if (orderMissingByName.length > 0) {
+    const names = [...new Set(orderMissingByName.map((i) => normalizeKey(i.name)))];
+    const { rows: orderNameRows } = await sql<{
+      norm_desc: string;
+      norm_unit: string | null;
+      unit_price: string;
+      currency: string;
+    }>`
+      SELECT DISTINCT ON (pg_catalog.lower(pg_catalog.btrim(l.description)), pg_catalog.lower(pg_catalog.btrim(COALESCE(l.unit, ''))))
+             pg_catalog.lower(pg_catalog.btrim(l.description)) AS norm_desc,
+             CASE WHEN l.unit IS NULL OR pg_catalog.btrim(l.unit) = '' THEN NULL ELSE pg_catalog.lower(pg_catalog.btrim(l.unit)) END AS norm_unit,
+             l.unit_price::text AS unit_price,
+             o.currency AS currency
+      FROM ludy_crm.sales_order_line l
+      INNER JOIN ludy_crm.sales_order o
+        ON o.org_id = l.org_id
+       AND o.id = l.order_id
+      WHERE l.org_id = ${ctx.orgId}::uuid
+        AND o.status = 'confirmed'
+        AND l.kind = 'item'
+        AND l.stock_item_id IS NULL
+        AND l.unit_price IS NOT NULL
+        AND pg_catalog.lower(pg_catalog.btrim(l.description)) = ANY(${names}::text[])
+      ORDER BY pg_catalog.lower(pg_catalog.btrim(l.description)),
+               pg_catalog.lower(pg_catalog.btrim(COALESCE(l.unit, ''))),
+               o.order_date DESC,
+               o.confirmed_at DESC,
+               o.id DESC,
+               l.line_no DESC
+    `.execute(ctx.trx);
+
+    for (const item of orderMissingByName) {
+      const nameKey = normalizeKey(item.name);
+      const unitKey = item.unit ? normalizeKey(item.unit) : null;
+      const exactUnit = unitKey ? orderNameRows.find((r) => r.norm_desc === nameKey && r.norm_unit === unitKey) : undefined;
+      const untypedUnit = orderNameRows.find((r) => r.norm_desc === nameKey && r.norm_unit === null);
+      const matched = exactUnit ?? untypedUnit;
+      if (matched) {
+        out.set(item.id, { unitPrice: money(matched.unit_price).toFixed(), currency: matched.currency });
+      }
     }
   }
 
-  for (const item of items) {
-    const matched = orderById.get(item.id) ?? orderByName.get(normalizeNameKey(item.name));
-    if (matched) out.set(item.id, matched);
-  }
+  const missingAfterOrders = items.filter((i) => !out.has(i.id));
+  if (missingAfterOrders.length === 0) return out;
 
-  const missing = items.filter((i) => !out.has(i.id));
-  if (missing.length === 0) return out;
-
-  const missingIds = [...new Set(missing.map((i) => i.id))];
-  const missingNames = [...new Set(missing.map((i) => normalizeNameKey(i.name)).filter((n) => n !== ''))];
-
-  const quoteById = new Map<string, LastSoldPrice>();
-  const quoteByName = new Map<string, LastSoldPrice>();
-
-  const { rows: quoteRows } = await sql<{
-    stock_item_id: string | null;
-    norm_desc: string;
+  // 3. Accepted/sent quote lines linked by stock_item_id (latest 1 row per stock_item_id).
+  const missingIds = [...new Set(missingAfterOrders.map((i) => i.id))];
+  const { rows: quoteIdRows } = await sql<{
+    stock_item_id: string;
     unit_price: string;
     currency: string;
   }>`
-    SELECT l.stock_item_id::text AS stock_item_id,
-           pg_catalog.lower(pg_catalog.btrim(l.description)) AS norm_desc,
+    SELECT DISTINCT ON (l.stock_item_id)
+           l.stock_item_id::text AS stock_item_id,
            l.unit_price::text AS unit_price,
            q.currency AS currency
     FROM ludy_crm.quote_line l
@@ -117,36 +159,69 @@ export async function loadLastSoldPrices(
       AND l.kind = 'item'
       AND l.selected = true
       AND l.unit_price IS NOT NULL
-      AND (
-        l.stock_item_id = ANY(${missingIds}::uuid[])
-        OR pg_catalog.lower(pg_catalog.btrim(l.description)) = ANY(${missingNames}::text[])
-      )
-    ORDER BY (CASE WHEN q.status = 'accepted' THEN 0 ELSE 1 END) ASC,
-             pg_catalog.coalesce(q.decided_at, q.sent_at, q.created_at) DESC,
+      AND l.stock_item_id = ANY(${missingIds}::uuid[])
+    ORDER BY l.stock_item_id,
+             (CASE WHEN q.status = 'accepted' THEN 0 ELSE 1 END) ASC,
+             COALESCE(q.decided_at, q.sent_at, q.created_at) DESC,
              q.id DESC,
              l.line_no DESC
   `.execute(ctx.trx);
 
-  for (const r of quoteRows) {
-    const price: LastSoldPrice = { unitPrice: money(r.unit_price).toFixed(), currency: r.currency };
-    if (r.stock_item_id && !quoteById.has(r.stock_item_id)) {
-      quoteById.set(r.stock_item_id, price);
-    }
-    if (r.norm_desc && !quoteByName.has(r.norm_desc)) {
-      quoteByName.set(r.norm_desc, price);
-    }
+  for (const r of quoteIdRows) {
+    out.set(r.stock_item_id, { unitPrice: money(r.unit_price).toFixed(), currency: r.currency });
   }
 
-  for (const item of missing) {
-    const matched = quoteById.get(item.id) ?? quoteByName.get(normalizeNameKey(item.name));
-    if (matched) out.set(item.id, matched);
+  // 4. Accepted/sent quote free-text lines (`stock_item_id IS NULL`) for still-unmatched items with unique names.
+  const quoteMissingByName = missingAfterOrders.filter((i) => !out.has(i.id) && uniqueNames.has(normalizeKey(i.name)));
+  if (quoteMissingByName.length > 0) {
+    const names = [...new Set(quoteMissingByName.map((i) => normalizeKey(i.name)))];
+    const { rows: quoteNameRows } = await sql<{
+      norm_desc: string;
+      norm_unit: string | null;
+      unit_price: string;
+      currency: string;
+    }>`
+      SELECT DISTINCT ON (pg_catalog.lower(pg_catalog.btrim(l.description)), pg_catalog.lower(pg_catalog.btrim(COALESCE(l.unit, ''))))
+             pg_catalog.lower(pg_catalog.btrim(l.description)) AS norm_desc,
+             CASE WHEN l.unit IS NULL OR pg_catalog.btrim(l.unit) = '' THEN NULL ELSE pg_catalog.lower(pg_catalog.btrim(l.unit)) END AS norm_unit,
+             l.unit_price::text AS unit_price,
+             q.currency AS currency
+      FROM ludy_crm.quote_line l
+      INNER JOIN ludy_crm.quote q
+        ON q.org_id = l.org_id
+       AND q.id = l.quote_id
+      WHERE l.org_id = ${ctx.orgId}::uuid
+        AND q.status IN ('accepted', 'sent')
+        AND l.kind = 'item'
+        AND l.selected = true
+        AND l.stock_item_id IS NULL
+        AND l.unit_price IS NOT NULL
+        AND pg_catalog.lower(pg_catalog.btrim(l.description)) = ANY(${names}::text[])
+      ORDER BY pg_catalog.lower(pg_catalog.btrim(l.description)),
+               pg_catalog.lower(pg_catalog.btrim(COALESCE(l.unit, ''))),
+               (CASE WHEN q.status = 'accepted' THEN 0 ELSE 1 END) ASC,
+               COALESCE(q.decided_at, q.sent_at, q.created_at) DESC,
+               q.id DESC,
+               l.line_no DESC
+    `.execute(ctx.trx);
+
+    for (const item of quoteMissingByName) {
+      const nameKey = normalizeKey(item.name);
+      const unitKey = item.unit ? normalizeKey(item.unit) : null;
+      const exactUnit = unitKey ? quoteNameRows.find((r) => r.norm_desc === nameKey && r.norm_unit === unitKey) : undefined;
+      const untypedUnit = quoteNameRows.find((r) => r.norm_desc === nameKey && r.norm_unit === null);
+      const matched = exactUnit ?? untypedUnit;
+      if (matched) {
+        out.set(item.id, { unitPrice: money(matched.unit_price).toFixed(), currency: matched.currency });
+      }
+    }
   }
 
   return out;
 }
 
 export const zCrmItemsLastSoldPricesInput = z.strictObject({
-  items: z.array(z.strictObject({ id: zId, name: z.string().max(300) })).max(CRM_ITEM_PRICES_BATCH_MAX),
+  items: z.array(z.strictObject({ id: zId, name: z.string().max(300), unit: z.string().max(40).optional() })).max(CRM_ITEM_PRICES_BATCH_MAX),
 });
 
 /**
