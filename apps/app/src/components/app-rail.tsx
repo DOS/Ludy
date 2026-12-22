@@ -30,7 +30,7 @@ const RAIL_ITEM_CLASS: Record<RailLayout, string> = {
   // Mobile drawer: icon only, 44px targets; the names are in the menu beside it.
   icon: 'min-h-[44px] min-w-[44px] justify-center',
   // Collapsed desktop rail: the icon with its name underneath (#11755).
-  stacked: 'h-12 w-full flex-col justify-center gap-0.5 focus-visible:ring-inset',
+  stacked: 'h-11 w-full flex-col justify-center gap-0.5 focus-visible:ring-inset',
   // Expanded desktop rail.
   row: 'h-10 w-full gap-3 px-2.5',
 };
@@ -134,7 +134,7 @@ export function AppRail({
         className={cn(
           'flex flex-1 flex-col gap-1',
           !isDrawer && 'min-h-0 overflow-y-auto',
-          isDrawer ? 'items-center' : isCollapsed ? 'px-0.5 py-2 [scrollbar-width:none]' : 'p-2',
+          isDrawer ? 'items-center' : isCollapsed ? 'gap-0.5 px-0.5 py-2 [scrollbar-width:none]' : 'p-2',
         )}
       >
         <Tooltip>
@@ -284,7 +284,7 @@ export function AppRail({
       </div>
 
       {!isDrawer && (
-        <div className={cn('flex shrink-0 flex-col gap-1 border-t border-sidebar-border/60', isCollapsed ? 'px-0.5 py-2' : 'p-2')}>
+        <div className={cn('flex shrink-0 flex-col gap-1 border-t border-sidebar-border/60', isCollapsed ? 'gap-0.5 px-0.5 py-2' : 'p-2')}>
           {ADMIN_ITEMS.map((item) => {
             const label = t(item.label);
             if (item.to !== '/$slug/settings') {
