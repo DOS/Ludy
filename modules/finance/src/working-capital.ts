@@ -743,7 +743,7 @@ export async function financeWorkingCapitalWorkbench(
   const supplierIds = suppliers.map((s) => s.partyId);
   const candidateIds = notStarted ? [] : selectWatchlistCandidateIds(arCustomers);
   const [probedDocs, supplierNames, customerCosting] = await Promise.all([
-    purchaseDocuments(ctx, entity, asOf, supplierIds, CASH_FORECAST_DOCUMENTS_MAX + 1),
+    purchaseDocuments(ctx, entity, asOf, supplierIds, CASH_FORECAST_DOCUMENTS_MAX + 1, apPrefix),
     readPartyNames(ctx, supplierIds),
     notStarted
       ? Promise.resolve([] as CustomerCostingOverlayInput[])

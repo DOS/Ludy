@@ -29,6 +29,7 @@ import {
   type AccountingRegime,
   type InternationalAccountingRegime,
   type InternationalStatementsPayload,
+  type IntlReportLineOut,
   type StatementLineDrilldown,
   type StatementLineDrilldownAccount,
   type StatementLineDrilldownVoucher,
@@ -62,6 +63,8 @@ import {
   type InternationalBalanceSheet,
   type InternationalCashFlowDirect,
   type InternationalIncomeStatement,
+  type IntlCashFlowEntry,
+  type IntlReportLine,
   type IntlReportSection,
 } from './domain/intl-reports.ts';
 import { ledgerPeriod, trialBalance, type LedgerPeriod, type PeriodLine, type TrialBalance } from './domain/ledger-reports.ts';
@@ -283,8 +286,8 @@ export function balances(
       }
       if (nonParty.excludeParty) {
         deltaQuery = deltaQuery
-          .where(sql<boolean>`NOT ${prefixConditionSql(sql.ref('d.account_code'), partyPrefixes[0])}`)
-          .where(sql<boolean>`NOT ${prefixConditionSql(sql.ref('d.account_code'), partyPrefixes[1])}`);
+          .where(sql<boolean>`NOT (${prefixConditionSql(sql.ref('d.account_code'), partyPrefixes[0])})`)
+          .where(sql<boolean>`NOT (${prefixConditionSql(sql.ref('d.account_code'), partyPrefixes[1])})`);
       }
       branches.push(deltaQuery.groupBy('d.account_code') as unknown as BalanceBranch);
 
@@ -312,8 +315,8 @@ export function balances(
         }
         if (nonParty.excludeParty) {
           partialQuery = partialQuery
-            .where(sql<boolean>`NOT ${prefixConditionSql(sql.ref('jl.account_code'), partyPrefixes[0])}`)
-            .where(sql<boolean>`NOT ${prefixConditionSql(sql.ref('jl.account_code'), partyPrefixes[1])}`);
+            .where(sql<boolean>`NOT (${prefixConditionSql(sql.ref('jl.account_code'), partyPrefixes[0])})`)
+            .where(sql<boolean>`NOT (${prefixConditionSql(sql.ref('jl.account_code'), partyPrefixes[1])})`);
         }
         branches.push(partialQuery.groupBy('jl.account_code') as unknown as BalanceBranch);
       }
@@ -411,7 +414,7 @@ export function balances(
 }
 
 type Part = 'b01' | 'b02' | 'start' | 'last_year' | 'previous';
-type RawCashLine = [string, boolean, string, string, string];
+type RawCashLine = [string, boolean, string, string, string, boolean?];
 type RawB09Row = { account_code: string; party_id: string | null; debit: string | null; credit: string | null };
 type RawB09Party = { id: string; name: string; tax_code: string | null };
 
@@ -428,15 +431,15 @@ interface SnapshotResult {
 
 const emptySplit = (): Record<Part, BalanceRow[]> => ({ b01: [], b02: [], start: [], last_year: [], previous: [] });
 
-function groupCashEntries(raw: ReadonlyArray<RawCashLine>): CashFlowEntry[] {
-  const byId = new Map<string, CashFlowEntry>();
-  for (const [entryId, reversal, accountCode, debit, credit] of raw) {
+function groupCashEntries(raw: ReadonlyArray<RawCashLine>): IntlCashFlowEntry[] {
+  const byId = new Map<string, { entryId: string; reversal: boolean; fxRevaluation?: boolean; lines: CashFlowEntry['lines'][number][] }>();
+  for (const [entryId, reversal, accountCode, debit, credit, fxRevaluation] of raw) {
     let entry = byId.get(entryId);
     if (!entry) {
-      entry = { entryId, reversal, lines: [] };
+      entry = { entryId, reversal, ...(fxRevaluation ? { fxRevaluation: true } : {}), lines: [] };
       byId.set(entryId, entry);
     }
-    (entry.lines as CashFlowEntry['lines'][number][]).push({ accountCode, debit, credit });
+    entry.lines.push({ accountCode, debit, credit });
   }
   return [...byId.values()];
 }
@@ -499,9 +502,9 @@ const cashEntriesSql = (
   to: string,
   cashPrefixes: readonly string[] = ['111', '112'],
 ) => sql<RawCashLine[]>`(
-  SELECT COALESCE(json_agg(json_build_array(r.entry_id, r.reversal, r.account_code, r.debit, r.credit) ORDER BY r.entry_id, r.line_no), '[]'::json)
+  SELECT COALESCE(json_agg(json_build_array(r.entry_id, r.reversal, r.account_code, r.debit, r.credit, r.fx_revaluation) ORDER BY r.entry_id, r.line_no), '[]'::json)
   FROM (
-    SELECT j.id::text AS entry_id, (j.reverses_entry_id IS NOT NULL) AS reversal, l.line_no, l.account_code, l.debit::text AS debit, l.credit::text AS credit
+    SELECT j.id::text AS entry_id, (j.reverses_entry_id IS NOT NULL) AS reversal, (j.source_type = 'finance.fx_revaluation') AS fx_revaluation, l.line_no, l.account_code, l.debit::text AS debit, l.credit::text AS credit
     FROM ludy_finance.journal_entry j
     JOIN ludy_finance.journal_line l ON l.org_id = j.org_id AND l.entry_id = j.id
     WHERE j.org_id = ${ctx.orgId}
@@ -673,6 +676,18 @@ async function statementSnapshot(
 }
 
 const amountsOf = (lines: ReportLine[]): ColumnAmounts => Object.fromEntries(lines.map((line) => [line.code, line.amount]));
+
+function toIntlLineOut(l: IntlReportLine): IntlReportLineOut {
+  return {
+    key: l.key,
+    labelEn: l.labelEn,
+    labelVi: l.labelVi,
+    amount: l.amount,
+    ...(l.contra !== undefined ? { contra: l.contra } : {}),
+    ...(l.total !== undefined ? { total: l.total } : {}),
+    ...(l.accountCodes !== undefined ? { accountCodes: [...l.accountCodes] } : {}),
+  };
+}
 
 function flattenIntlSectionLines(section: IntlReportSection, totalKey: string): StatementLine[] {
   return [
@@ -850,29 +865,29 @@ async function readStatements(
         ...intlBs,
         currentAssets: {
           ...intlBs.currentAssets,
-          lines: intlBs.currentAssets.lines.map((l) => ({ ...l, ...(l.accountCodes ? { accountCodes: [...l.accountCodes] } : {}) })),
+          lines: intlBs.currentAssets.lines.map(toIntlLineOut),
         },
         nonCurrentAssets: {
           ...intlBs.nonCurrentAssets,
-          lines: intlBs.nonCurrentAssets.lines.map((l) => ({ ...l, ...(l.accountCodes ? { accountCodes: [...l.accountCodes] } : {}) })),
+          lines: intlBs.nonCurrentAssets.lines.map(toIntlLineOut),
         },
         currentLiabilities: {
           ...intlBs.currentLiabilities,
-          lines: intlBs.currentLiabilities.lines.map((l) => ({ ...l, ...(l.accountCodes ? { accountCodes: [...l.accountCodes] } : {}) })),
+          lines: intlBs.currentLiabilities.lines.map(toIntlLineOut),
         },
         nonCurrentLiabilities: {
           ...intlBs.nonCurrentLiabilities,
-          lines: intlBs.nonCurrentLiabilities.lines.map((l) => ({ ...l, ...(l.accountCodes ? { accountCodes: [...l.accountCodes] } : {}) })),
+          lines: intlBs.nonCurrentLiabilities.lines.map(toIntlLineOut),
         },
         equity: {
           ...intlBs.equity,
-          lines: intlBs.equity.lines.map((l) => ({ ...l, ...(l.accountCodes ? { accountCodes: [...l.accountCodes] } : {}) })),
+          lines: intlBs.equity.lines.map(toIntlLineOut),
         },
         unmapped: bsUnmapped,
       },
       incomeStatement: {
         ...intlIs,
-        lines: intlIs.lines.map((l) => ({ ...l, ...(l.accountCodes ? { accountCodes: [...l.accountCodes] } : {}) })),
+        lines: intlIs.lines.map(toIntlLineOut),
         unmapped: isUnmapped,
       },
       ...(intlCf
@@ -881,17 +896,17 @@ async function readStatements(
               ...intlCf,
               operating: {
                 ...intlCf.operating,
-                lines: intlCf.operating.lines.map((l) => ({ ...l, ...(l.accountCodes ? { accountCodes: [...l.accountCodes] } : {}) })),
+                lines: intlCf.operating.lines.map(toIntlLineOut),
               },
               investing: {
                 ...intlCf.investing,
-                lines: intlCf.investing.lines.map((l) => ({ ...l, ...(l.accountCodes ? { accountCodes: [...l.accountCodes] } : {}) })),
+                lines: intlCf.investing.lines.map(toIntlLineOut),
               },
               financing: {
                 ...intlCf.financing,
-                lines: intlCf.financing.lines.map((l) => ({ ...l, ...(l.accountCodes ? { accountCodes: [...l.accountCodes] } : {}) })),
+                lines: intlCf.financing.lines.map(toIntlLineOut),
               },
-              summaryLines: intlCf.summaryLines.map((l) => ({ ...l, ...(l.accountCodes ? { accountCodes: [...l.accountCodes] } : {}) })),
+              summaryLines: intlCf.summaryLines.map(toIntlLineOut),
             },
           }
         : {}),

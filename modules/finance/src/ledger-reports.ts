@@ -131,8 +131,8 @@ function openingBalances(
       q = q.where(sql<boolean>`d.account_code COLLATE pg_catalog.ucs_basic IN (${sql.join(codes)})`);
     } else {
       q = q
-        .where(sql<boolean>`NOT ${prefixConditionSql(sql.ref('d.account_code'), arPrefix)}`)
-        .where(sql<boolean>`NOT ${prefixConditionSql(sql.ref('d.account_code'), apPrefix)}`);
+        .where(sql<boolean>`NOT (${prefixConditionSql(sql.ref('d.account_code'), arPrefix)})`)
+        .where(sql<boolean>`NOT (${prefixConditionSql(sql.ref('d.account_code'), apPrefix)})`);
     }
     return q.groupBy('d.account_code') as unknown as OpeningBranch;
   };

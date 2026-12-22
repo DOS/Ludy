@@ -63,7 +63,14 @@ export async function partylessPayables(
 
 // The purchase invoices still in the books (not voided) of these suppliers, newest first, at most `limit`; then, in the room that is left, the invoices entered behind the opening balance of 331 (#6898): the oldest
 // documents of a supplier, with the due date the person gave or none (the forecast's terms rule then dates it, flagged as an estimate).
-export async function purchaseDocuments(ctx: QueryContext, entity: string, asOf: string, partyIds: readonly string[], limit: number): Promise<Array<PayableDocument & { partyId: string }>> {
+export async function purchaseDocuments(
+  ctx: QueryContext,
+  entity: string,
+  asOf: string,
+  partyIds: readonly string[],
+  limit: number,
+  accountPrefix?: string,
+): Promise<Array<PayableDocument & { partyId: string }>> {
   if (partyIds.length === 0) return [];
   const kept = sql<string>`coalesce(x.duplicate_of, x.id)`;
   const rows = await ctx.trx
@@ -99,7 +106,11 @@ export async function purchaseDocuments(ctx: QueryContext, entity: string, asOf:
       ...(fx ? { settledBookVnd: canonical(fx.settledBookVnd) } : {}),
     };
   });
-  const opening = await openingInvoiceDocuments(ctx, entity, 'payable', partyIds, { asOf, limit: limit - documents.length });
+  const opening = await openingInvoiceDocuments(ctx, entity, 'payable', partyIds, {
+    asOf,
+    limit: limit - documents.length,
+    accountPrefix,
+  });
   const openingCurrency = opening.length > 0 ? await bookCurrency(ctx) : undefined;
   // Newest first overall (the allocator sorts by date itself; the order is kept as the function says it): the books' invoices, then the opening ones, each already newest first, merged by date.
   return [

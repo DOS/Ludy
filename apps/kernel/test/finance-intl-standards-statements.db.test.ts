@@ -502,6 +502,19 @@ suite('International Accounting Standards Slice 4B: Statements, Ledger & Regime-
       { accountCode: '632', debit: '20000000', credit: '0' },
       { accountCode: '156', debit: '0', credit: '20000000' },
     ]);
+    // TT133 B01 maps balance-sheet accounts 1xx..4xx; close P&L into 911 -> 4212 (B02 excludes 911 entries).
+    await postEntry(vnOrg.orgId, vnOrg.entityId, '2026-06-30', 'Ket chuyen doanh thu', [
+      { accountCode: '5111', debit: '50000000', credit: '0' },
+      { accountCode: '911', debit: '0', credit: '50000000' },
+    ]);
+    await postEntry(vnOrg.orgId, vnOrg.entityId, '2026-06-30', 'Ket chuyen gia von', [
+      { accountCode: '911', debit: '20000000', credit: '0' },
+      { accountCode: '632', debit: '0', credit: '20000000' },
+    ]);
+    await postEntry(vnOrg.orgId, vnOrg.entityId, '2026-06-30', 'Ket chuyen lai lo', [
+      { accountCode: '911', debit: '30000000', credit: '0' },
+      { accountCode: '4212', debit: '0', credit: '30000000' },
+    ]);
 
     const scope = { actor: asMfa(ownerId), orgId: vnOrg.orgId };
 

@@ -123,7 +123,7 @@ async function financeAging(ctx: QueryContext, input: FinanceAgingInput): Promis
       unnamedPaid = unnamedPaid.minus(take);
       return { partyId: supplier.partyId, balance: new Decimal(supplier.balance).minus(take).toFixed() };
     });
-    const probed = await purchaseDocuments(ctx, entity, asOf, suppliers.map((s) => s.partyId), CASH_FORECAST_DOCUMENTS_MAX + 1);
+    const probed = await purchaseDocuments(ctx, entity, asOf, suppliers.map((s) => s.partyId), CASH_FORECAST_DOCUMENTS_MAX + 1, apPrefix);
     if (probed.length > CASH_FORECAST_DOCUMENTS_MAX) truncated = true;
     const documents = probed.slice(0, CASH_FORECAST_DOCUMENTS_MAX);
     const names = await partyNames(ctx, suppliers.map((s) => s.partyId));

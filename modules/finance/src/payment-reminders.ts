@@ -190,7 +190,11 @@ export async function loadCustomers(ctx: QueryContext, entity: string, today: st
   // The invoices entered behind an opening balance (#6898) are the oldest documents of a customer: they take what room the bound leaves after the invoices of the books (one row more than the room tells the bound was hit),
   // and the balance settles them first.
   const room = bounds?.documents !== undefined ? openingRoom(bounds.documents, shownInvoiceRows.length) : undefined;
-  const openingRead = await openingInvoiceDocuments(ctx, entity, 'receivable', ids, { asOf: bounds?.entriesTo, limit: room === undefined ? Number.MAX_SAFE_INTEGER : room + 1 });
+  const openingRead = await openingInvoiceDocuments(ctx, entity, 'receivable', ids, {
+    asOf: bounds?.entriesTo,
+    limit: room === undefined ? Number.MAX_SAFE_INTEGER : room + 1,
+    accountPrefix: bounds?.accountPrefix,
+  });
   const { kept: openingRows, hit } = room === undefined ? { kept: openingRead, hit: false } : withinRoom(openingRead, room);
   if (hit && bounds?.seen && bounds.documents !== undefined) bounds.seen.documents = bounds.documents + 1;
   const openingByParty = new Map<string, SaleInvoice[]>();
