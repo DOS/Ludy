@@ -543,7 +543,7 @@ export function AddressField({ address, canManage }: { address: string | null; c
       <dt className="text-subtle-foreground">{t('address')}</dt>
       {editing ? (
         <form onSubmit={submit} aria-label={t('address')} className="mt-1 flex flex-wrap items-center gap-2">
-          <Input value={value} onChange={(e) => setValue(e.target.value)} maxLength={500} aria-label={t('address')} className="w-full min-w-0 flex-1 sm:min-w-64" />
+          <Input value={value} onChange={(e) => setValue(e.target.value)} maxLength={500} aria-label={t('address')} className="min-w-0 basis-full sm:min-w-64 sm:flex-1" />
           <Button loading={save.isPending} type="submit" size="sm">
             {t('addressSave')}
           </Button>
@@ -600,7 +600,7 @@ export function ContactEmailField({ email, canManage }: { email: string | null; 
       <dt className="text-subtle-foreground">{t('contactEmail')}</dt>
       {editing ? (
         <form onSubmit={submit} aria-label={t('contactEmail')} className="mt-1 flex flex-wrap items-center gap-2">
-          <Input type="email" value={value} onChange={(e) => setValue(e.target.value)} maxLength={320} aria-label={t('contactEmail')} className="w-full min-w-0 flex-1 sm:min-w-64" />
+          <Input type="email" value={value} onChange={(e) => setValue(e.target.value)} maxLength={320} aria-label={t('contactEmail')} className="min-w-0 basis-full sm:min-w-64 sm:flex-1" />
           <Button loading={save.isPending} type="submit" size="sm">
             {t('contactEmailSave')}
           </Button>

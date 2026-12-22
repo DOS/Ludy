@@ -79,7 +79,7 @@ function EntityForm({
         </p>
       )}
       <div className="flex flex-wrap gap-2">
-        <NativeSelect className="w-full min-w-0 flex-1 sm:min-w-48" value={draft.kind} onChange={(e) => set('kind', e.target.value as LegalEntityKind)} aria-label={t('kind')}>
+        <NativeSelect className="min-w-0 basis-full sm:min-w-48 sm:flex-1" value={draft.kind} onChange={(e) => set('kind', e.target.value as LegalEntityKind)} aria-label={t('kind')}>
           {LEGAL_ENTITY_KINDS.map((k) => (
             <NativeSelectOption key={k} value={k}>
               {t(`kinds.${k}`)}
