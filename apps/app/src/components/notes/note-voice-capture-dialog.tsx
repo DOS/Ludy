@@ -206,10 +206,19 @@ function extractTranscriptDelta(previousTranscript: string, currentTranscript: s
   if (curr.startsWith(prev)) {
     return curr.slice(prev.length).trim();
   }
-  return curr;
+  let shared = 0;
+  const limit = Math.min(prev.length, curr.length);
+  while (shared < limit && prev[shared] === curr[shared]) {
+    shared += 1;
+  }
+  if (shared === 0) return curr;
+  const prefix = curr.slice(0, shared);
+  const boundary = Math.max(prefix.lastIndexOf(' '), prefix.lastIndexOf('\n'));
+  const cutAt = boundary >= 0 ? boundary + 1 : shared;
+  return curr.slice(cutAt).trim() || curr;
 }
 
-/** Formats a deterministic or @Vy-structured voice capture into clean Markdown bounded by NOTE_BODY_MAX. */
+/** Formats a deterministic or @Vy-structured voice capture into clean Markdown. */
 export function formatVoiceNoteMarkdown(params: {
   summary: string;
   bullets: readonly string[];
@@ -236,35 +245,48 @@ export function formatVoiceNoteMarkdown(params: {
   }
 
   const sections: string[] = [];
-  const hasRichStructure =
-    params.fromAi || cleanDecisions.length > 0 || cleanActions.length > 0 || cleanBullets.length > 1;
-
-  if (!hasRichStructure) {
+  if (!params.fromAi) {
+    // Deterministic mode always preserves 100% of the raw transcript without clipping to 300 chars.
     const rawTrim = params.rawTranscript.replace(/\u2014/g, ' ').trim();
-    if (rawTrim) {
-      sections.push(rawTrim);
-    } else if (summaryTrim) {
-      sections.push(summaryTrim);
+    const hasExtractedExtras = cleanDecisions.length > 0 || cleanActions.length > 0;
+    if (!hasExtractedExtras) {
+      if (rawTrim) sections.push(rawTrim);
+      else if (summaryTrim) sections.push(summaryTrim);
+    } else {
+      if (rawTrim) {
+        sections.push(`${isEn ? '## Transcript' : '## Nội dung ghi âm'}\n${rawTrim}`);
+      }
+      if (cleanDecisions.length > 0) {
+        sections.push(
+          `${isEn ? '## Decisions' : '## Quyết định'}\n${cleanDecisions.map((d) => `- ${d}`).join('\n')}`,
+        );
+      }
+      if (cleanActions.length > 0) {
+        sections.push(
+          `${isEn ? '## Action items' : '## Công việc cần làm'}\n${cleanActions.join('\n')}`,
+        );
+      }
     }
-  } else {
-    if (summaryTrim) {
-      sections.push(`${isEn ? '## Summary' : '## Tóm tắt'}\n${summaryTrim}`);
-    }
-    if (cleanBullets.length > 0) {
-      sections.push(
-        `${isEn ? '## Key points' : '## Nội dung chính'}\n${cleanBullets.map((b) => `- ${b}`).join('\n')}`,
-      );
-    }
-    if (cleanDecisions.length > 0) {
-      sections.push(
-        `${isEn ? '## Decisions' : '## Quyết định'}\n${cleanDecisions.map((d) => `- ${d}`).join('\n')}`,
-      );
-    }
-    if (cleanActions.length > 0) {
-      sections.push(
-        `${isEn ? '## Action items' : '## Công việc cần làm'}\n${cleanActions.join('\n')}`,
-      );
-    }
+    return sections.join('\n\n');
+  }
+
+  if (summaryTrim) {
+    sections.push(`${isEn ? '## Summary' : '## Tóm tắt'}\n${summaryTrim}`);
+  }
+  if (cleanBullets.length > 0) {
+    sections.push(
+      `${isEn ? '## Key points' : '## Nội dung chính'}\n${cleanBullets.map((b) => `- ${b}`).join('\n')}`,
+    );
+  }
+  if (cleanDecisions.length > 0) {
+    sections.push(
+      `${isEn ? '## Decisions' : '## Quyết định'}\n${cleanDecisions.map((d) => `- ${d}`).join('\n')}`,
+    );
+  }
+  if (cleanActions.length > 0) {
+    sections.push(
+      `${isEn ? '## Action items' : '## Công việc cần làm'}\n${cleanActions.join('\n')}`,
+    );
   }
 
   const full = sections.join('\n\n');
@@ -365,6 +387,8 @@ export function NoteVoiceCaptureDialog({
   const [decisionCount, setDecisionCount] = useState(0);
   const [actionItemCount, setActionItemCount] = useState(0);
   const [draftOutOfSync, setDraftOutOfSync] = useState(false);
+  const draftOutOfSyncRef = useRef(false);
+  draftOutOfSyncRef.current = draftOutOfSync;
 
   const canAppendActive = Boolean(activeNote && activeNote.editable);
   const canAppendCurrentDraft = canAppendActive && !hasAiContent;
@@ -788,6 +812,7 @@ export function NoteVoiceCaptureDialog({
   const rawByteCount = useMemo(() => (open ? measureUtf8Bytes(rawTranscript) : 0), [open, rawTranscript]);
   const isTranscriptOverLimit =
     rawByteCount > NOTE_TRANSCRIPT_MAX_BYTES || rawTranscript.length > NOTE_TRANSCRIPT_MAX_CHARS;
+  const isBodyOverLimit = body.length > NOTE_BODY_MAX;
   const isListening = speechState === 'listening';
   const isStructuring = proposeMutation.isPending;
   const isSaving = saveMutation.isPending;
@@ -835,14 +860,13 @@ export function NoteVoiceCaptureDialog({
         }
       },
       onTranscript: ({ combinedTranscript, interimTranscript }) => {
-        const clipped = sliceSurrogateSafe(combinedTranscript, NOTE_TRANSCRIPT_MAX_CHARS);
         draftVersionRef.current += 1;
         noteCreateKeyRef.current = null;
         appendAttemptRef.current = null;
         setInterimText(interimTranscript);
-        setRawTranscript(clipped);
+        setRawTranscript(combinedTranscript);
         setStructureError(null);
-        applyDeterministicRef.current(clipped, captureLangAtStart);
+        applyDeterministicRef.current(combinedTranscript, captureLangAtStart);
       },
     });
     sessionRef.current = session;
@@ -851,15 +875,14 @@ export function NoteVoiceCaptureDialog({
 
   const handleTranscriptChange = (nextRaw: string) => {
     if (isListening || isBusy) return;
-    const clipped = sliceSurrogateSafe(nextRaw, NOTE_TRANSCRIPT_MAX_CHARS);
     draftVersionRef.current += 1;
     noteCreateKeyRef.current = null;
     appendAttemptRef.current = null;
-    setRawTranscript(clipped);
+    setRawTranscript(nextRaw);
     setStructureError(null);
     setValidationError(null);
     setSaveError(null);
-    applyDeterministicRef.current(clipped, captureLanguage);
+    applyDeterministicRef.current(nextRaw, captureLanguage);
   };
 
   const handleSyncAppendNewSpeech = () => {
@@ -868,7 +891,7 @@ export function NoteVoiceCaptureDialog({
     if (delta) {
       const existing = body.trimEnd();
       const merged = existing ? `${existing}\n\n${delta}` : delta;
-      setBody(sliceSurrogateSafe(merged, NOTE_BODY_MAX));
+      setBody(merged);
       bodyDirtyRef.current = true;
     }
     transcriptAtBodySyncRef.current = rawTranscript;
@@ -1020,6 +1043,7 @@ export function NoteVoiceCaptureDialog({
     !isBusy &&
     !draftOutOfSync &&
     !isTranscriptOverLimit &&
+    !isBodyOverLimit &&
     (body.trim().length > 0 || rawTranscript.trim().length > 0) &&
     ((saveMode === 'append' && canAppendCurrentDraft) || title.trim().length > 0);
 
@@ -1280,16 +1304,13 @@ export function NoteVoiceCaptureDialog({
                   value={title}
                   maxLength={NOTE_TITLE_MAX}
                   required={saveMode === 'create'}
-                  disabled={isBusy}
+                  disabled={isBusy || isListening}
                   placeholder={t('titlePlaceholder')}
                   aria-invalid={(submitAttempted && saveMode === 'create' && title.trim().length === 0) || undefined}
                   onChange={(e) => {
                     const nextVal = e.target.value;
                     draftVersionRef.current += 1;
                     titleDirtyRef.current = nextVal.trim().length > 0;
-                    if (nextVal.trim().length === 0 && aiProvenanceRef.current.title) {
-                      updateAiProvenance({ ...aiProvenanceRef.current, title: false });
-                    }
                     noteCreateKeyRef.current = null;
                     appendAttemptRef.current = null;
                     setTitle(nextVal);
@@ -1308,17 +1329,17 @@ export function NoteVoiceCaptureDialog({
                   id={`${idPrefix}-body`}
                   rows={6}
                   value={body}
-                  disabled={isBusy}
+                  disabled={isBusy || isListening}
+                  aria-invalid={isBodyOverLimit || undefined}
                   placeholder={t('bodyPlaceholder')}
                   onChange={(e) => {
                     const nextVal = e.target.value;
                     draftVersionRef.current += 1;
-                    bodyDirtyRef.current = nextVal.trim().length > 0;
-                    transcriptAtBodySyncRef.current = rawTranscriptRef.current;
-                    setDraftOutOfSync(false);
-                    if (nextVal.trim().length === 0 && aiProvenanceRef.current.body) {
-                      updateAiProvenance({ ...aiProvenanceRef.current, body: false });
+                    // Capture sync baseline only on clean -> dirty transition while in sync; never clear an active out-of-sync warning.
+                    if (!bodyDirtyRef.current && !draftOutOfSyncRef.current) {
+                      transcriptAtBodySyncRef.current = rawTranscriptRef.current;
                     }
+                    bodyDirtyRef.current = nextVal.trim().length > 0;
                     noteCreateKeyRef.current = null;
                     appendAttemptRef.current = null;
                     setBody(nextVal);
@@ -1436,6 +1457,8 @@ export function NoteVoiceCaptureDialog({
             )}
           </div>
 
+          {isTranscriptOverLimit && <ErrorText>{t('errors.transcriptTooLong')}</ErrorText>}
+          {!isTranscriptOverLimit && isBodyOverLimit && <ErrorText>{t('errors.bodyTooLong')}</ErrorText>}
           {validationError !== null && <ErrorText>{validationError}</ErrorText>}
           {saveError !== null && (
             <Alert

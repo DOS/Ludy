@@ -307,9 +307,18 @@ describe('Deterministic voice-to-note draft helpers (#11783)', () => {
     expect(viDraft.title).toContain('Chốt phương án');
     expect(viDraft.decisions.length).toBeGreaterThanOrEqual(1);
     expect(viDraft.actionItems.length).toBeGreaterThanOrEqual(1);
+    expect(viDraft.body).toContain('## Nội dung ghi âm');
     expect(viDraft.body).toContain('## Quyết định');
     expect(viDraft.body).toContain('## Công việc cần làm');
     expect(viDraft.body).not.toContain('\u2014');
+
+    // Long single-line dictation (>300 chars) containing an action word must preserve 100% of dictated text.
+    const longTail = 'Chi tiết cuối cùng của đoạn ghi âm dài hơn 300 ký tự không được bị cắt mất.';
+    const longSpeech = `Chúng ta cần kiểm tra lại toàn bộ báo giá và tiến độ giao hàng. ${'Ghi chú bổ sung chi tiết thực tế tại công trình. '.repeat(8)}${longTail}`;
+    expect(longSpeech.length).toBeGreaterThan(400);
+    const longDraft = buildVoiceNoteDeterministicDraft(longSpeech, 'vi', '2026-12-22');
+    expect(longDraft.body).toContain(longTail);
+    expect(longDraft.body).toContain('## Công việc cần làm');
 
     const enSimple = buildVoiceNoteDeterministicDraft('Remember to call Minh at 3pm', 'en', '2026-12-22');
     expect(enSimple.title).toBe('Remember to call Minh at 3pm');
@@ -868,8 +877,25 @@ describe('NoteVoiceCaptureDialog mounted UI, zero auto-spend, fallback, stalenes
     expect(container.querySelector('[data-testid="note-voice-mode-create"]')?.getAttribute('aria-pressed')).toBe('true');
     expect(container.querySelector('[data-testid="note-voice-append-ai-notice"]')).not.toBeNull();
 
-    // Edit 1 character in the AI-populated body, then tweak the transcript -> AI taint must NOT be stripped.
+    // Cutting and pasting back both AI fields must NOT clear AI provenance or re-enable Append.
+    const titleEl = container.querySelector('[data-testid="note-voice-title-input"]')!;
     const bodyEl = container.querySelector('[data-testid="note-voice-body-input"]')!;
+    const savedTitle = titleEl.value;
+    const savedAiBody = bodyEl.value;
+    await act(async () => {
+      setFieldValue(titleEl, '');
+      setFieldValue(bodyEl, '');
+    });
+    await act(async () => {
+      setFieldValue(titleEl, savedTitle);
+      setFieldValue(bodyEl, savedAiBody);
+    });
+    expect(container.querySelector('[data-testid="note-voice-proposal-surface"]')?.getAttribute('data-source')).toBe(
+      'ai',
+    );
+    expect(container.querySelector('[data-testid="note-voice-mode-append"]')?.disabled).toBe(true);
+
+    // Edit 1 character in the AI-populated body, then tweak the transcript -> AI taint must NOT be stripped.
     await act(async () => {
       setFieldValue(bodyEl, `${bodyEl.value}!`);
     });
@@ -948,12 +974,19 @@ describe('NoteVoiceCaptureDialog mounted UI, zero auto-spend, fallback, stalenes
     expect(container.querySelector('[data-testid="note-voice-sync-banner"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="note-voice-save-btn"]')?.disabled).toBe(true);
 
+    // Typing another character in body while the banner is showing must NOT dismiss the banner or lose new speech.
+    await act(async () => {
+      setFieldValue(container.querySelector('[data-testid="note-voice-body-input"]')!, 'Gửi báo giá khách hàng.');
+    });
+    expect(container.querySelector('[data-testid="note-voice-sync-banner"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="note-voice-save-btn"]')?.disabled).toBe(true);
+
     // Append new speech into the manually corrected body and save.
     await act(async () => {
       clickNode(container.querySelector('[data-testid="note-voice-sync-append-btn"]'));
     });
     expect(container.querySelector('[data-testid="note-voice-sync-banner"]')).toBeNull();
-    expect(container.querySelector('[data-testid="note-voice-body-input"]')?.value).toContain('Gửi báo giá khách.');
+    expect(container.querySelector('[data-testid="note-voice-body-input"]')?.value).toContain('Gửi báo giá khách hàng.');
     expect(container.querySelector('[data-testid="note-voice-body-input"]')?.value).toContain(
       'Gọi xác nhận lúc 5 giờ.',
     );
@@ -963,7 +996,7 @@ describe('NoteVoiceCaptureDialog mounted UI, zero auto-spend, fallback, stalenes
     });
     expect(testState.noteCreateSpy).toHaveBeenCalledTimes(1);
     const savedBody = String(testState.noteCreateSpy.mock.calls[0]![0].body);
-    expect(savedBody).toContain('Gửi báo giá khách.');
+    expect(savedBody).toContain('Gửi báo giá khách hàng.');
     expect(savedBody).toContain('Gọi xác nhận lúc 5 giờ.');
   });
 
