@@ -16,7 +16,7 @@
 //   - Pure TypeScript, ReDoS-safe, zero AI calls, zero cross-module SQL; manual human replies (AI off) never enter this gate.
 import { plainLine } from '@ludy/kernel-contract';
 import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
-import { Decimal } from '@ludy/l10n-vn';
+import { type DecimalValue, Decimal } from '@ludy/l10n-vn';
 
 export interface VerifiedReplyItemSource {
   id: string;
@@ -877,7 +877,7 @@ function matchesPriceOnItem(
   candidates: readonly string[],
   explicitCurrency: 'VND' | 'USD' | 'EUR' | null,
   explicitUnit: string | null,
-  orderQtyContext?: { qty: Decimal; unit: string | null; multiply: boolean } | null,
+  orderQtyContext?: { qty: DecimalValue; unit: string | null; multiply: boolean } | null,
 ): boolean {
   if (item.lastSoldPrice === null) return false;
   if (!unitMatchesItem(item, explicitUnit)) return false;
@@ -946,7 +946,7 @@ interface ExtractedFigure {
   end: number;
   kind: 'price' | 'stock' | 'order_qty' | 'in_stock_claim' | 'out_of_stock_claim' | 'bare' | 'unrecognized';
   candidates: string[];
-  explicitCurrency: 'VND' | 'USD' | 'EUR' | null;
+  explicitCurrency: 'VND' | 'USD' | 'EUR' | 'OTHER' | null;
   explicitUnit: string | null;
   /** True when explicitly worded as a per-unit price (`đơn giá`, `giá bán`, `mỗi <unit>`, `/túi`) so an earlier order qty never multiplies it. */
   isUnitPriceCue: boolean;
@@ -1645,7 +1645,7 @@ function extractFiguresFromClause(
 function figureMatchesTargets(
   fig: ExtractedFigure,
   targets: readonly VerifiedReplyItemSource[],
-  orderQtyContext?: { qty: Decimal; unit: string | null; multiply: boolean } | null,
+  orderQtyContext?: { qty: DecimalValue; unit: string | null; multiply: boolean } | null,
 ): boolean {
   if (targets.length === 0 || fig.kind === 'unrecognized' || fig.kind === 'order_qty') return false;
   if (fig.kind === 'in_stock_claim') {
@@ -1726,7 +1726,7 @@ function isExemptBySavedReply(
   clauseWords: ReadonlySet<string>,
   savedPrices: readonly SavedReplyPriceEntry[] | undefined,
   boundTargets: readonly VerifiedReplyItemSource[],
-  orderQtyContext?: { qty: Decimal; unit: string | null; multiply: boolean } | null,
+  orderQtyContext?: { qty: DecimalValue; unit: string | null; multiply: boolean } | null,
 ): boolean {
   // Saved replies NEVER exempt stock counts, in-stock claims, unrecognized tokens, or order totals (`tổng cộng`).
   if (!savedPrices || savedPrices.length === 0) return false;
@@ -1858,11 +1858,11 @@ export function checkReplyItemFigures(
   let checkedCount = 0;
 
   let activeItems: readonly VerifiedReplyItemSource[] = items;
-  let activeOrderQty: { qty: Decimal; unit: string | null; itemIds: ReadonlySet<string> } | null = null;
+  let activeOrderQty: { qty: DecimalValue; unit: string | null; itemIds: ReadonlySet<string> } | null = null;
   const orderQtyAppliesTo = (
-    oq: { qty: Decimal; unit: string | null; itemIds: ReadonlySet<string> } | null,
+    oq: { qty: DecimalValue; unit: string | null; itemIds: ReadonlySet<string> } | null,
     targets: readonly VerifiedReplyItemSource[],
-  ): { qty: Decimal; unit: string | null } | null => {
+  ): { qty: DecimalValue; unit: string | null } | null => {
     if (!oq || targets.length === 0 || targets.length !== oq.itemIds.size) return null;
     return targets.every((t) => oq.itemIds.has(t.id)) ? { qty: oq.qty, unit: oq.unit } : null;
   };
@@ -1876,7 +1876,7 @@ export function checkReplyItemFigures(
     let mentionCursor = 0;
     let lastMentionEnd = -1;
     let sawFigureSinceLastMention = true;
-    let clauseOrderQty: { qty: Decimal; unit: string | null; itemIds: ReadonlySet<string> } | null = activeOrderQty;
+    let clauseOrderQty: { qty: DecimalValue; unit: string | null; itemIds: ReadonlySet<string> } | null = activeOrderQty;
 
     for (const fig of figures) {
       // Advance item mentions that appear before this figure in the clause.
