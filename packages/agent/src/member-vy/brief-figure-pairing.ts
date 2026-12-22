@@ -309,35 +309,114 @@ export const honestNotOverdue = (sentenceText: string, citedTexts: readonly stri
 // an invoice number "5 open invoices") is not judged against the labelled counts, so the same wording was kept over a count no line of the builder gives. On the brief path (`kinds` known) such a claim that no shape proves is therefore dropped, with two cases kept as
 // dev has them: (a) no labelled line of the wording's own kind is cited AND (b) the sentence is an exact normalised quote of a cited unlabelled line (a person wrote those words, the sentence repeats them: the reader of dev decides). A claim that contradicts a cited
 // labelled line of its own kind always drops. The generic wordings of `honestShape` ("Có 2 hóa đơn mở.") are not claims here: a person's line legitimately grounds those words, and the reader of dev judges them against the labelled lines.
-type CodeCountClaim = { readonly kinds: readonly string[] };
+// (#11893) What counts as the claim, and as a quote of a person's line, is read a little wider than the exact wordings, and only so as to drop more. (1) A near variant of a claim wording is a claim too: the same words with closing marks ("!!", "..", "…", "?", ";", a full-width
+// stop), wrapped in brackets or quotes or after a list mark, with a prefix that only says who or when ("Khách còn…", "Hiện còn…", "Tổng cộng…"), with full-width characters (NFKC) or with a stray combining mark left after composition, and "mở và chưa quá hạn" for "mở, chưa quá hạn". A variant is
+// proved or dropped as its plain form is (`CodeCountClaim.reading`); it is never kept by this reader, so a variant that a labelled line proves still goes on to the readers of dev, and one that no labelled line proves is dropped unless it is a quote. A count in words ("hai hóa đơn") is not read.
+// (2) A quote is no quote when the cited line puts the words under a negation or a condition (in the clause before them: "Không đúng là còn 2 …", "Nếu còn 2 … thì …", "Công ty khác còn 2 …"), when a consequence word or a question follows them in the same clause
+// ("… thì giảm giá", "…?"), or when a combining mark follows them (a letter that is not the last one of its word).
+type CodeCountClaim = { readonly kinds: readonly string[]; readonly reading: string };
 const CODE_COUNT_CLAIMS: ReadonlyArray<{ readonly sentence: RegExp; readonly kinds: readonly string[] }> = [
   ...NOT_OVERDUE_SHAPES.map(({ shape }) => ({ sentence: shape, kinds: ['customer_receivable'] as readonly string[] })),
   { sentence: FACT_TOTALS[0]!.sentence, kinds: ['customer_receivable'] },
   { sentence: FACT_TOTALS[1]!.sentence, kinds: ['supplier_payable'] },
 ];
 const SIGNING_CLAIM_KINDS: readonly string[] = ['sign_contract'];
-const normalisedClaim = (text: string): string => safeNormalize(text, 'NFC').trim().toLowerCase().replace(/\s+/gu, ' ').replace(/ ?[.!]?$/u, '');
+const CLAIM_WRAPS: ReadonlyArray<readonly [string, string]> = [['(', ')'], ['[', ']'], ['"', '"'], ['\u201c', '\u201d'], ['\u00ab', '\u00bb'], ["'", "'"]];
+const CLAIM_PREFIX = /^(?:hiện tại|hiện nay|hiện|khách|tổng cộng|nhìn chung) /u;
+// The sentence with its marks and wrapping taken off (NFKC or NFC, lower case, one blank between words): the words a person would be said to have written.
+function peelClaim(text: string, form: 'NFC' | 'NFKC' = 'NFKC'): string {
+  let peeled = safeNormalize(text, form).toLowerCase().replace(/\s+/gu, ' ').trim();
+  for (let round = 0; round < 8; round += 1) {
+    const before = peeled;
+    peeled = peeled.replace(/^[\s\-\u2013\u2014*\u2022>\u00b7]+/u, '').replace(/[\s.!?;:\u2026,\u3001\u3002]+$/u, '');
+    const wrap = CLAIM_WRAPS.find(([open, close]) => peeled.length >= 2 && peeled.startsWith(open) && peeled.endsWith(close));
+    if (wrap !== undefined) peeled = peeled.slice(wrap[0].length, peeled.length - wrap[1].length);
+    if (peeled === before) break;
+  }
+  return peeled;
+}
+const withAlias = (form: string): string =>
+  form.replace(/(h(?:óa|oá) đơn mở) và (chưa quá hạn)$/u, '$1 $2').replace(/(open invoices?),? and (not overdue)$/u, '$1, $2');
+// The plain forms a peeled sentence may be read as: without a stray combining mark, "tổng cộng" for "tổng", then without each prefix in turn, each with the alias of the "mở và chưa quá hạn" wording.
+function claimReadings(peeled: string): string[] {
+  const readings: string[] = [];
+  const add = (form: string): void => {
+    if (!readings.includes(form)) readings.push(form);
+  };
+  for (const start of [peeled, peeled.replace(/tổng cộng(?= \d)/gu, 'tổng')]) {
+    let form = start.replace(/\p{M}/gu, '');
+    for (let depth = 0; depth < 3; depth += 1) {
+      add(form);
+      add(withAlias(form));
+      const next = form.replace(CLAIM_PREFIX, '');
+      if (next === form) break;
+      form = next;
+    }
+  }
+  return readings;
+}
 // The quote is compared with both spellings of "hóa"/"hoá" read as one, as the shapes read them (the claim wordings take either).
 const foldTone = (text: string): string => text.replace(/o\u00e1/gu, '\u00f3a');
 function codeCountClaim(sentenceText: string): CodeCountClaim | null {
-  const text = normalisedClaim(sentenceText);
-  for (const { sentence, kinds } of CODE_COUNT_CLAIMS) if (sentence.test(text)) return { kinds };
-  for (const shape of SIGNING_SHAPES) if (shape.test(text)) return { kinds: SIGNING_CLAIM_KINDS };
+  // A claim wording is short: a long text is no claim (and is not read, which bounds the work). The length is that of the text after NFC with its blanks collapsed and trimmed (the reading of dev, `checkSentenceBase`), so padding with any blank cannot hide a claim.
+  if (safeNormalize(sentenceText, 'NFC').replace(/\s+/gu, ' ').trim().length > 240) return null;
+  const quote = peelClaim(sentenceText);
+  if (quote === '') return null;
+  for (const reading of claimReadings(quote)) {
+    for (const { sentence, kinds } of CODE_COUNT_CLAIMS) if (sentence.test(reading)) return { kinds, reading };
+    for (const shape of SIGNING_SHAPES) if (shape.test(reading)) return { kinds: SIGNING_CLAIM_KINDS, reading };
+  }
   return null;
 }
-// Whether the whole normalised sentence is written in a cited line that no label reads (a decision, an item, a deal, an invoice, a bill: the words of a person or of a line with no count label), as a run of whole words.
+const claimWord = (alternatives: string): RegExp => new RegExp(`(?<![\\p{L}\\p{N}\\p{M}])(?:${alternatives})(?![\\p{L}\\p{N}\\p{M}])`, 'u');
+// A word before the quote, in its clause, that makes it a thing said under a negation, a condition, a doubt or of another party; a word after it that makes it the condition of a consequence or a question.
+const QUOTE_NEGATED_BEFORE = claimWord(
+  "không|chẳng|chả|đừng|chưa chắc|chưa rõ|chưa hẳn|chưa biết|chưa xác nhận|nếu|giả sử|giả như|giả dụ|trừ khi|hễ|miễn là|liệu|khác|sai|nhầm|not|no|never|if|unless|whether|other|wrong|cannot|\\p{L}+n['\u2019]t",
+);
+const QUOTE_CONSEQUENCE_AFTER = claimWord('thì|then|hay không|phải không|đúng không|or not');
+// A clause ends at a stop, a comma, a semicolon, a colon, a mark of question or exclamation, a bracket or a bar (a decimal point or comma between two digits is none).
+const CLAUSE_END = /(?<![\p{N}])[,.]|[,.](?![\p{N}])|[;:!?\u2026\u3002\uff0c\uff1b\uff01\uff1f()[\]{}|]/gu;
+// How far from the quote a word is looked for in its clause: a clause longer than this is read by its last (before) and first (after) characters only, which bounds the work for each quote whatever the line.
+const CLAUSE_WINDOW = 200;
+// Whether the quote at `at` in the line is said plainly: the clause before it holds no negation or condition, the clause after it no consequence word and no question, and no combining mark follows it. `ends` are the clause ends of the whole line in
+// order (read once for the line), `from` is where to look for the first one that is not before `at`: the pointer only moves forward with the quote, so the line is read once.
+function quotedPlainly(line: string, ends: ReadonlyArray<{ readonly at: number; readonly length: number }>, state: { before: number; after: number }, at: number, quote: string): boolean {
+  while (state.before < ends.length && ends[state.before]!.at + ends[state.before]!.length <= at) state.before += 1;
+  const clauseStart = state.before === 0 ? 0 : ends[state.before - 1]!.at + ends[state.before - 1]!.length;
+  if (QUOTE_NEGATED_BEFORE.test(line.slice(Math.max(clauseStart, at - CLAUSE_WINDOW), at))) return false;
+  const quoteEnd = at + quote.length;
+  state.after = Math.max(state.after, state.before);
+  while (state.after < ends.length && ends[state.after]!.at < quoteEnd) state.after += 1;
+  const end = state.after < ends.length ? ends[state.after]! : null;
+  const clause = line.slice(quoteEnd, Math.min(end === null ? line.length : end.at, quoteEnd + CLAUSE_WINDOW));
+  if (QUOTE_CONSEQUENCE_AFTER.test(clause)) return false;
+  return end === null || (line[end.at] !== '?' && line[end.at] !== '\uff1f');
+}
+const WORD_OR_MARK = /[\p{L}\p{N}\p{M}]/u;
+// Whether `quote` is a run of whole words of `line` that the line says plainly.
+function quotedIn(line: string, quote: string): boolean {
+  let at = line.indexOf(quote);
+  if (at === -1) return false;
+  const ends = [...line.matchAll(CLAUSE_END)].map((found) => ({ at: found.index ?? 0, length: found[0].length }));
+  const state = { before: 0, after: 0 };
+  for (; at !== -1; at = line.indexOf(quote, at + 1)) {
+    const before = at === 0 ? '' : (line[at - 1] as string);
+    const after = line[at + quote.length] ?? '';
+    if (!WORD_OR_MARK.test(before) && !WORD_OR_MARK.test(after) && quotedPlainly(line, ends, state, at, quote)) return true;
+  }
+  return false;
+}
+// Whether the whole sentence (its words, marks off) is written in a cited line that no label reads (a decision, an item, a deal, an invoice, a bill: the words of a person or of a line with no count label), as a run of whole words that the line says plainly.
+// The words are compared as dev compared them (NFC on both sides); a sentence that holds a compatibility character (a full-width digit) is also compared with the line in NFKC, which is how a person who wrote the same full-width words is quoted. A plain sentence is never
+// compared with a line in NFKC (a full-width line would then quote an ASCII sentence that dev drops).
 function quotesUnlabelledLine(sentenceText: string, citedTexts: readonly string[]): boolean {
-  const quote = foldTone(normalisedClaim(sentenceText));
-  if (quote === '') return false;
+  const exact = foldTone(peelClaim(sentenceText, 'NFC'));
+  const compat = foldTone(peelClaim(sentenceText, 'NFKC'));
+  if (exact === '' && compat === '') return false;
   return citedTexts.some((cited) => {
     if (base.labelledFactOf(withoutDays(cited)) !== null) return false;
-    const line = foldTone(safeNormalize(cited, 'NFC').toLowerCase().replace(/\s+/gu, ' '));
-    for (let at = line.indexOf(quote); at !== -1; at = line.indexOf(quote, at + 1)) {
-      const before = at === 0 ? '' : (line[at - 1] as string);
-      const after = line[at + quote.length] ?? '';
-      if (!/[\p{L}\p{N}]/u.test(before) && !/[\p{L}\p{N}]/u.test(after)) return true;
-    }
-    return false;
+    if (exact !== '' && quotedIn(foldTone(safeNormalize(cited, 'NFC').toLowerCase().replace(/\s+/gu, ' ')), exact)) return true;
+    return compat !== '' && compat !== exact && quotedIn(foldTone(safeNormalize(cited, 'NFKC').toLowerCase().replace(/\s+/gu, ' ')), compat);
   });
 }
 // A claim that no shape proved: dropped unless it cites no labelled line of its own kind and quotes an unlabelled line.
@@ -352,7 +431,7 @@ function unprovenClaimDrops(sentenceText: string, citedTexts: readonly string[],
       const alone = [citedTexts[at] as string];
       const pieces = [typedPieces?.[at]];
       const kind = [kinds[at]];
-      return honestNotOverdue(sentenceText, alone, pieces, kind) || honestFactTotal(sentenceText, alone, pieces, kind) || honestSigningCounts(sentenceText, alone, kind);
+      return honestNotOverdue(claim.reading, alone, pieces, kind) || honestFactTotal(claim.reading, alone, pieces, kind) || honestSigningCounts(claim.reading, alone, kind);
     });
   }
   return !quotesUnlabelledLine(sentenceText, citedTexts);
