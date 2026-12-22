@@ -187,12 +187,46 @@ export function stateOf(inputs: Record<string, unknown>, locale: Locale = 'en'):
     },
   };
 }
-const parseLineMoney = (raw: string, currency?: string, locale?: Locale): string =>
-  currency && locale ? normalizeHrCurrencyInput(raw, currency, locale) : raw;
-const lineMoneyOk = (raw: string, currency?: string, locale?: Locale): boolean =>
-  currency && locale ? normalizeHrCurrencyInput(raw, currency, locale) !== '' : amountOk(raw);
+const parseLineMoney = (
+  raw: string,
+  currency?: string,
+  locale?: Locale,
+  unchangedRaw?: string,
+): string => {
+  if (currency && locale) {
+    const parsed = normalizeHrCurrencyInput(raw, currency, locale);
+    if (parsed !== '') return parsed;
+    if (unchangedRaw !== undefined && raw === unchangedRaw) {
+      const canonical = locale === 'vi' ? raw.replace(',', '.') : raw;
+      if (amountOk(canonical)) return canonical;
+    }
+    return '';
+  }
+  return raw;
+};
+const lineMoneyOk = (
+  raw: string,
+  currency?: string,
+  locale?: Locale,
+  unchangedRaw?: string,
+): boolean => {
+  if (currency && locale) {
+    if (normalizeHrCurrencyInput(raw, currency, locale) !== '') return true;
+    if (unchangedRaw !== undefined && raw === unchangedRaw) {
+      const canonical = locale === 'vi' ? raw.replace(',', '.') : raw;
+      return amountOk(canonical);
+    }
+    return false;
+  }
+  return amountOk(raw);
+};
 
-export const inputsOf = (s: InputsState, currency?: string, locale?: Locale): HrPayrollInputs =>
+export const inputsOf = (
+  s: InputsState,
+  currency?: string,
+  locale?: Locale,
+  initial?: InputsState,
+): HrPayrollInputs =>
   ({
     ...s.rest,
     unpaidLeaveDays: s.unpaidLeaveDays,
@@ -201,30 +235,82 @@ export const inputsOf = (s: InputsState, currency?: string, locale?: Locale): Hr
     daysNotEmployed: s.daysNotEmployed,
     workedHours: s.workedHours === '' ? null : s.workedHours,
     pieceCount: s.pieceCount === '' ? null : s.pieceCount,
-    bonus: parseLineMoney(s.bonus, currency, locale),
-    retroPay: parseLineMoney(s.retroPay, currency, locale),
-    expenseReimbursement: parseLineMoney(s.expenseReimbursement, currency, locale),
-    advance: parseLineMoney(s.advance, currency, locale),
-    offsetDeduction: parseLineMoney(s.offsetDeduction, currency, locale),
+    bonus: parseLineMoney(s.bonus, currency, locale, initial?.bonus),
+    retroPay: parseLineMoney(s.retroPay, currency, locale, initial?.retroPay),
+    expenseReimbursement: parseLineMoney(
+      s.expenseReimbursement,
+      currency,
+      locale,
+      initial?.expenseReimbursement,
+    ),
+    advance: parseLineMoney(s.advance, currency, locale, initial?.advance),
+    offsetDeduction: parseLineMoney(s.offsetDeduction, currency, locale, initial?.offsetDeduction),
     nightHours: s.nightHours,
     contractTermMonths: s.contractTermMonths === '' ? null : Number(s.contractTermMonths),
     overtime: s.overtime,
     allowances: s.allowances.map((a) => ({
       ...a,
-      amount: parseLineMoney(a.amount, currency, locale),
+      amount: parseLineMoney(
+        a.amount,
+        currency,
+        locale,
+        initial?.allowances.find((orig) => orig.amount === a.amount)?.amount,
+      ),
     })),
     deductions: s.deductions.map((d) => ({
       ...d,
-      amount: parseLineMoney(d.amount, currency, locale),
+      amount: parseLineMoney(
+        d.amount,
+        currency,
+        locale,
+        initial?.deductions.find((orig) => orig.amount === d.amount)?.amount,
+      ),
     })),
   }) as HrPayrollInputs;
 const dayOk = (v: string) => /^\d{1,2}(\.\d)?$/.test(v);
 const bhxhDayOk = (v: string) => /^\d{1,2}(\.\d{1,2})?$/.test(v);
 const hoursOk = (v: string) => /^\d{1,3}(\.\d{1,2})?$/.test(v);
 const workUnitsOk = (v: string) => /^\d{1,7}(\.\d{1,2})?$/.test(v);
-export const formOk = (s: InputsState, currency?: string, locale?: Locale) =>
-  dayOk(s.unpaidLeaveDays) && bhxhDayOk(s.sicknessBhxhDays) && bhxhDayOk(s.maternityBhxhDays) && dayOk(s.daysNotEmployed) && (s.workedHours === '' || hoursOk(s.workedHours)) && (s.pieceCount === '' || workUnitsOk(s.pieceCount)) && lineMoneyOk(s.bonus, currency, locale) && lineMoneyOk(s.retroPay, currency, locale) && lineMoneyOk(s.expenseReimbursement, currency, locale) && lineMoneyOk(s.advance, currency, locale) && lineMoneyOk(s.offsetDeduction, currency, locale) && hoursOk(s.nightHours) && (s.contractTermMonths === '' || /^\d{1,2}$/.test(s.contractTermMonths)) &&
-  s.overtime.every((o) => hoursOk(o.hours)) && s.allowances.every((a) => a.label.trim() !== '' && lineMoneyOk(a.amount, currency, locale)) && s.deductions.every((d) => d.label.trim() !== '' && lineMoneyOk(d.amount, currency, locale));
+export const formOk = (
+  s: InputsState,
+  currency?: string,
+  locale?: Locale,
+  initial?: InputsState,
+) =>
+  dayOk(s.unpaidLeaveDays) &&
+  bhxhDayOk(s.sicknessBhxhDays) &&
+  bhxhDayOk(s.maternityBhxhDays) &&
+  dayOk(s.daysNotEmployed) &&
+  (s.workedHours === '' || hoursOk(s.workedHours)) &&
+  (s.pieceCount === '' || workUnitsOk(s.pieceCount)) &&
+  lineMoneyOk(s.bonus, currency, locale, initial?.bonus) &&
+  lineMoneyOk(s.retroPay, currency, locale, initial?.retroPay) &&
+  lineMoneyOk(s.expenseReimbursement, currency, locale, initial?.expenseReimbursement) &&
+  lineMoneyOk(s.advance, currency, locale, initial?.advance) &&
+  lineMoneyOk(s.offsetDeduction, currency, locale, initial?.offsetDeduction) &&
+  hoursOk(s.nightHours) &&
+  (s.contractTermMonths === '' || /^\d{1,2}$/.test(s.contractTermMonths)) &&
+  s.overtime.every((o) => hoursOk(o.hours)) &&
+  s.allowances.every(
+    (a) =>
+      a.label.trim() !== '' &&
+      lineMoneyOk(
+        a.amount,
+        currency,
+        locale,
+        initial?.allowances.find((orig) => orig.amount === a.amount)?.amount,
+      ),
+  ) &&
+  s.deductions.every(
+    (d) =>
+      d.label.trim() !== '' &&
+      lineMoneyOk(
+        d.amount,
+        currency,
+        locale,
+        initial?.deductions.find((orig) => orig.amount === d.amount)?.amount,
+      ),
+  );
 
 export { expenseReimbursementOf, splitBonusAndRetroPay };
 
@@ -314,8 +400,9 @@ export function buildLineInputsUpdatePayload(
   initialOvertime: readonly InputsState['overtime'][number][],
   currency?: string,
   locale?: Locale,
+  initial?: InputsState,
 ): Omit<HrPayrollInputs, 'overtime'> & { overtime?: HrPayrollInputs['overtime'] } {
-  const full = inputsOf(s, currency, locale);
+  const full = inputsOf(s, currency, locale, initial);
   if (overtimeEntriesEqual(s.overtime, initialOvertime)) {
     const { overtime: _overtime, ...rest } = full;
     return rest;
@@ -343,13 +430,13 @@ export function InputsForm({
   const t = useTranslations('hrPayroll');
   const locale: Locale = useLocale() === 'vi' ? 'vi' : 'en';
   const activeCurrency = useHrCurrency(currencyProp);
-  const [initialOvertime] = useState(() => stateOf(line.inputs, locale).overtime);
-  const [s, setS] = useState(() => stateOf(line.inputs, locale));
+  const [initialState] = useState(() => stateOf(line.inputs, locale));
+  const [s, setS] = useState(() => initialState);
   const save = useMutation({
     mutationFn: () =>
       client.hr.payroll.lines.setInputs({
         lineId: line.id,
-        inputs: buildLineInputsUpdatePayload(s, initialOvertime, activeCurrency, locale),
+        inputs: buildLineInputsUpdatePayload(s, initialState.overtime, activeCurrency, locale, initialState),
       }),
     onSuccess: async () => {
       await refresh();
@@ -372,25 +459,37 @@ export function InputsForm({
       | 'nightHours'
       | 'contractTermMonths',
     label: string,
-  ) => (
-    <div className="space-y-1">
-      <Label htmlFor={`in-${line.id}-${key}`}>{label}</Label>
-      <Input
-        id={`in-${line.id}-${key}`}
-        value={s[key]}
-        inputMode="decimal"
-        onChange={(e) =>
-          setS({
-            ...s,
-            [key]: LINE_MONEY_KEYS.has(key)
-              ? sanitizeHrMoneyInput(e.target.value)
-              : normalizePayrollNumericInput(e.target.value),
-          })
-        }
-        data-testid={`hr-input-${key}`}
-      />
-    </div>
-  );
+  ) => {
+    const isMoneyKey = LINE_MONEY_KEYS.has(key);
+    const moneyInvalid =
+      isMoneyKey && !lineMoneyOk(s[key], activeCurrency, locale, initialState[key]);
+    return (
+      <div className="space-y-1">
+        <Label htmlFor={`in-${line.id}-${key}`}>{label}</Label>
+        <Input
+          id={`in-${line.id}-${key}`}
+          value={s[key]}
+          inputMode="decimal"
+          aria-invalid={moneyInvalid || undefined}
+          aria-describedby={moneyInvalid ? `in-${line.id}-${key}-err` : undefined}
+          onChange={(e) =>
+            setS({
+              ...s,
+              [key]: isMoneyKey
+                ? sanitizeHrMoneyInput(e.target.value)
+                : normalizePayrollNumericInput(e.target.value),
+            })
+          }
+          data-testid={`hr-input-${key}`}
+        />
+        {moneyInvalid && (
+          <p id={`in-${line.id}-${key}-err`} role="alert" className="text-xs text-destructive">
+            {t('globalDeductionRules.validation.flatAmount')}
+          </p>
+        )}
+      </div>
+    );
+  };
   return (
     <div className="mt-3 space-y-3 border-t pt-3" data-testid="hr-inputs-form">
       <div className="grid gap-3 sm:grid-cols-3">
@@ -435,55 +534,71 @@ export function InputsForm({
       </fieldset>
       <fieldset className="space-y-2">
         <legend className="text-sm font-medium">{t('in.allowances')}</legend>
-        {s.allowances.map((a, i) => (
-          <div key={i} className="flex flex-wrap items-center gap-2">
-            <Input aria-label={t('in.label')} className="w-40" value={a.label} maxLength={120} onChange={(e) => setS({ ...s, allowances: s.allowances.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)) })} />
-            <Input aria-label={t('in.amount')} className="w-32" value={a.amount} inputMode="decimal" onChange={(e) => setS({ ...s, allowances: s.allowances.map((x, j) => (j === i ? { ...x, amount: sanitizeHrMoneyInput(e.target.value) } : x)) })} />
-            <NativeSelect aria-label={t('in.allowanceType')} value={a.type} onChange={(e) => setS({ ...s, allowances: s.allowances.map((x, j) => (j === i ? { ...x, type: e.target.value as typeof a.type } : x)) })}>
-              {HR_ALLOWANCE_TYPES.map((k) => (
-                <NativeSelectOption key={k} value={k}>
-                  {t(`allowanceType.${k}`)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-            <label className="flex min-h-11 cursor-pointer items-center gap-1.5 text-xs">
-              <Checkbox checked={a.namedInContract} onCheckedChange={(checked) => setS({ ...s, allowances: s.allowances.map((x, j) => (j === i ? { ...x, namedInContract: Boolean(checked) } : x)) })} />
-              {t('in.named')}
-            </label>
-            <Button variant="ghost" size="sm" onClick={() => setS({ ...s, allowances: s.allowances.filter((_, j) => j !== i) })}>
-              {t('remove')}
-            </Button>
-          </div>
-        ))}
+        {s.allowances.map((a, i) => {
+          const invalidAmt = !lineMoneyOk(
+            a.amount,
+            activeCurrency,
+            locale,
+            initialState.allowances.find((orig) => orig.amount === a.amount)?.amount,
+          );
+          return (
+            <div key={i} className="flex flex-wrap items-center gap-2">
+              <Input aria-label={t('in.label')} className="w-40" value={a.label} maxLength={120} onChange={(e) => setS({ ...s, allowances: s.allowances.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)) })} />
+              <Input aria-label={t('in.amount')} aria-invalid={invalidAmt || undefined} className="w-32" value={a.amount} inputMode="decimal" onChange={(e) => setS({ ...s, allowances: s.allowances.map((x, j) => (j === i ? { ...x, amount: sanitizeHrMoneyInput(e.target.value) } : x)) })} />
+              <NativeSelect aria-label={t('in.allowanceType')} value={a.type} onChange={(e) => setS({ ...s, allowances: s.allowances.map((x, j) => (j === i ? { ...x, type: e.target.value as typeof a.type } : x)) })}>
+                {HR_ALLOWANCE_TYPES.map((k) => (
+                  <NativeSelectOption key={k} value={k}>
+                    {t(`allowanceType.${k}`)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+              <label className="flex min-h-11 cursor-pointer items-center gap-1.5 text-xs">
+                <Checkbox checked={a.namedInContract} onCheckedChange={(checked) => setS({ ...s, allowances: s.allowances.map((x, j) => (j === i ? { ...x, namedInContract: Boolean(checked) } : x)) })} />
+                {t('in.named')}
+              </label>
+              <Button variant="ghost" size="sm" onClick={() => setS({ ...s, allowances: s.allowances.filter((_, j) => j !== i) })}>
+                {t('remove')}
+              </Button>
+            </div>
+          );
+        })}
         <Button variant="outline" size="sm" onClick={() => setS({ ...s, allowances: [...s.allowances, { label: '', amount: '0', type: 'other', namedInContract: false }] })}>
           {t('in.addAllowance')}
         </Button>
       </fieldset>
       <fieldset className="space-y-2">
         <legend className="text-sm font-medium">{t('in.deductions')}</legend>
-        {s.deductions.map((d, i) => (
-          <div key={i} className="flex flex-wrap items-center gap-2">
-            <Input aria-label={t('in.label')} className="w-40" value={d.label} maxLength={100} onChange={(e) => setS({ ...s, deductions: s.deductions.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)) })} />
-            <Input aria-label={t('in.amount')} className="w-32" value={d.amount} inputMode="decimal" onChange={(e) => setS({ ...s, deductions: s.deductions.map((x, j) => (j === i ? { ...x, amount: sanitizeHrMoneyInput(e.target.value) } : x)) })} />
-            <NativeSelect aria-label={t('in.deductionKind')} value={d.kind} onChange={(e) => setS({ ...s, deductions: s.deductions.map((x, j) => (j === i ? { ...x, kind: e.target.value as typeof d.kind } : x)) })}>
-              {HR_DEDUCTION_KINDS.map((k) => (
-                <NativeSelectOption key={k} value={k}>
-                  {t(`deductionKind.${k}`)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-            <Button variant="ghost" size="sm" onClick={() => setS({ ...s, deductions: s.deductions.filter((_, j) => j !== i) })}>
-              {t('remove')}
-            </Button>
-          </div>
-        ))}
+        {s.deductions.map((d, i) => {
+          const invalidAmt = !lineMoneyOk(
+            d.amount,
+            activeCurrency,
+            locale,
+            initialState.deductions.find((orig) => orig.amount === d.amount)?.amount,
+          );
+          return (
+            <div key={i} className="flex flex-wrap items-center gap-2">
+              <Input aria-label={t('in.label')} className="w-40" value={d.label} maxLength={100} onChange={(e) => setS({ ...s, deductions: s.deductions.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)) })} />
+              <Input aria-label={t('in.amount')} aria-invalid={invalidAmt || undefined} className="w-32" value={d.amount} inputMode="decimal" onChange={(e) => setS({ ...s, deductions: s.deductions.map((x, j) => (j === i ? { ...x, amount: sanitizeHrMoneyInput(e.target.value) } : x)) })} />
+              <NativeSelect aria-label={t('in.deductionKind')} value={d.kind} onChange={(e) => setS({ ...s, deductions: s.deductions.map((x, j) => (j === i ? { ...x, kind: e.target.value as typeof d.kind } : x)) })}>
+                {HR_DEDUCTION_KINDS.map((k) => (
+                  <NativeSelectOption key={k} value={k}>
+                    {t(`deductionKind.${k}`)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+              <Button variant="ghost" size="sm" onClick={() => setS({ ...s, deductions: s.deductions.filter((_, j) => j !== i) })}>
+                {t('remove')}
+              </Button>
+            </div>
+          );
+        })}
         <Button variant="outline" size="sm" onClick={() => setS({ ...s, deductions: [...s.deductions, { label: '', kind: 'other', amount: '0' }] })}>
           {t('in.addDeduction')}
         </Button>
       </fieldset>
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
       <div className="flex gap-2">
-        <Button loading={save.isPending} disabled={!formOk(s, activeCurrency, locale)} onClick={() => save.mutate()} data-testid="hr-inputs-save">
+        <Button loading={save.isPending} disabled={!formOk(s, activeCurrency, locale, initialState)} onClick={() => save.mutate()} data-testid="hr-inputs-save">
           {t('saveInputs')}
         </Button>
         <Button variant="ghost" onClick={onDone}>

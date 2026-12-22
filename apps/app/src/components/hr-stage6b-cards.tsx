@@ -345,6 +345,11 @@ export function HrSelfAdvanceTripCards({
     onSuccess: invalidateHr,
   });
 
+  const normalizedTripAllowance =
+    tripAllowance.trim() === '' ? '0' : normalizeHrCurrencyInput(tripAllowance, orgCurrency, locale, 2);
+  const tripAllowanceValid =
+    tripAllowance.trim() === '' || /^\d{1,12}(\.\d{1,2})?$/.test(normalizedTripAllowance);
+
   const submitTrip = useMutation({
     mutationFn: () =>
       client.hr.self.businessTrips.submit({
@@ -352,7 +357,7 @@ export function HrSelfAdvanceTripCards({
         purpose: tripPurpose.trim(),
         startOn: tripStartOn,
         endOn: tripEndOn,
-        estimatedAllowance: tripAllowance.trim() || '0',
+        estimatedAllowance: normalizedTripAllowance,
       }),
     onSuccess: async (res) => {
       setTripLastSubmit(res);
@@ -896,7 +901,8 @@ export function HrSelfAdvanceTripCards({
                 id="trip-allowance"
                 inputMode="decimal"
                 value={tripAllowance}
-                onChange={(e) => setTripAllowance(normalizeAmount(e.target.value))}
+                aria-invalid={!tripAllowanceValid || undefined}
+                onChange={(e) => setTripAllowance(sanitizeHrMoneyInput(e.target.value))}
                 className={PHONE_TARGET}
                 data-testid="hr-self-trip-allowance"
               />
@@ -940,7 +946,7 @@ export function HrSelfAdvanceTripCards({
                 type="submit"
                 size="sm"
                 loading={submitTrip.isPending}
-                disabled={tripDestination.trim() === '' || tripPurpose.trim() === ''}
+                disabled={tripDestination.trim() === '' || tripPurpose.trim() === '' || !tripAllowanceValid}
                 className={PHONE_TARGET}
                 data-testid="hr-self-trip-submit"
               >

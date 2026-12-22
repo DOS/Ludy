@@ -158,7 +158,17 @@ const { HrGlobalPayrollClosePanel } = await import(
 const { HrHolidayCalendarPanel } = await import(
   '../src/components/hr-stage11a-holiday-ot-panels.tsx'
 );
-const { HrRecurringAllowancesPanel } = await import('../src/components/hr-stage8c-panels.tsx');
+const { HrRecurringAllowancesPanel, computePerWorkedDayAllowancePreview } = await import(
+  '../src/components/hr-stage8c-panels.tsx'
+);
+const {
+  buildAnnualOrgBudgetUpsertInput,
+  buildSeedBaselineInput,
+  keptMonthlyCapFromSeedResult,
+} = await import('../src/components/hr-payroll-budget-planner-panel.tsx');
+const { blankTerms, buildEmploymentPayload, termsValid } = await import(
+  '../src/components/hr/hr-employee-peek-sheet.tsx'
+);
 const {
   HrPayrollContent,
   Sheet,
@@ -830,6 +840,110 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
       // Contract-capped 2-decimal endpoints reject 3-decimal KWD inputs instead of silently dropping to 0
       expect(normalizeHrCurrencyInput('100.125', 'KWD', 'en', 2)).toBe('');
       expect(normalizeHrCurrencyInput('100.12', 'KWD', 'en', 2)).toBe('100.12');
+
+      // Unchanged stored fractional VND allowance stays valid when editing an unrelated field
+      const vndInitial = stateOf(
+        { bonus: '0', allowances: [{ label: 'Meal', amount: '1234.5', type: 'lunch', namedInContract: true }] },
+        'vi',
+      );
+      expect(vndInitial.allowances[0]?.amount).toBe('1234,5');
+      const vndEdited = { ...vndInitial, bonus: '500.000' };
+      expect(formOk(vndEdited, 'VND', 'vi', vndInitial)).toBe(true);
+      const vndPayload = inputsOf(vndEdited, 'VND', 'vi', vndInitial);
+      expect(vndPayload.bonus).toBe('500000');
+      expect(vndPayload.allowances[0]?.amount).toBe('1234.5');
+    });
+
+    it('preserves currency minor units in budget planner payloads (USD 2 dp, JPY 0 dp) and per-worked-day previews', () => {
+      // USD monthly cap with cents: 5000.50 * 12 = 60006.00 (not 5001 * 12 = 60012)
+      const usdCap = buildAnnualOrgBudgetUpsertInput({
+        fiscalYear: 2026,
+        currency: 'USD',
+        manualMonthlyCapVnd: '5000.50',
+        manualCapEdited: true,
+      });
+      expect(usdCap.monthlyCapVnd).toBe('5000.50');
+      expect(usdCap.payload.payrollCapVnd).toBe('60006.00');
+
+      // USD target revenue + ratio preserves cents
+      const usdRatio = buildAnnualOrgBudgetUpsertInput({
+        fiscalYear: 2026,
+        currency: 'USD',
+        targetMonthlyRevenueVnd: '20001.50',
+        targetPayrollPctOfRevenue: '25',
+        targetRevEdited: true,
+        targetPctEdited: true,
+      });
+      expect(usdRatio.monthlyCapVnd).toBe('5000.38');
+      expect(usdRatio.payload.payrollCapVnd).toBe('60004.56');
+      expect(usdRatio.payload.targetRevenueVnd).toBe('240018.00');
+
+      // Prefill & seed baseline keep USD cents
+      expect(
+        keptMonthlyCapFromSeedResult(
+          {
+            baselineMonthlyCapVnd: '0',
+            plans: [{ periodMonth: null, payrollCapVnd: '60006.00' } as never],
+            currency: 'USD',
+          },
+          'USD',
+        ),
+      ).toBe('5000.50');
+      expect(
+        buildSeedBaselineInput({
+          fiscalYear: 2026,
+          currency: 'USD',
+          existingPlan: {
+            targetRevenueVnd: '240018.00',
+            targetPayrollPctOfRevenue: '25',
+            employerBurdenIncluded: true,
+            note: null,
+          },
+        }).targetMonthlyRevenueVnd,
+      ).toBe('20001.50');
+
+      // JPY rounds to 0 decimal places
+      const jpyCap = buildAnnualOrgBudgetUpsertInput({
+        fiscalYear: 2026,
+        currency: 'JPY',
+        manualMonthlyCapVnd: '500000',
+        manualCapEdited: true,
+      });
+      expect(jpyCap.monthlyCapVnd).toBe('500000');
+      expect(jpyCap.payload.payrollCapVnd).toBe('6000000');
+
+      // Per-worked-day allowance preview uses currency minorUnits (5.25 * 26 = 136.50, not 137)
+      const perDayUsd = computePerWorkedDayAllowancePreview({
+        code: 'lunch',
+        dailyRateStr: '5.25',
+        dailyExemptStr: '',
+        standardWorkingDaysStr: '26',
+        prorateCapDaysStr: '',
+        refMonth: '2026-12',
+        minorUnits: 2,
+      });
+      expect(perDayUsd.valid).toBe(true);
+      expect(perDayUsd.estimatedMonthlyTotal).toBe('136.50');
+    });
+
+    it('parses employee terms wage inputs in vi locale for USD orgs without 100x inflation', () => {
+      const viUsdTerms = {
+        ...blankTerms(),
+        baseWage: '1.500,50',
+        probationWage: '1.275,40',
+      };
+      expect(termsValid(viUsdTerms, 'USD', 'vi')).toBe(true);
+      const payload = buildEmploymentPayload(viUsdTerms, 'USD', 'vi');
+      expect(payload.baseWage).toBe('1500.50');
+      expect(payload.probationWage).toBe('1275.40');
+
+      const viUsdHourly = {
+        ...blankTerms(),
+        payBasis: 'hourly' as const,
+        hourlyRate: '25,75',
+      };
+      expect(termsValid(viUsdHourly, 'USD', 'vi')).toBe(true);
+      expect(buildEmploymentPayload(viUsdHourly, 'USD', 'vi').hourlyRate).toBe('25.75');
     });
 
     it('parses AdjustForm signed, grouped, and decimal amounts in en and vi locales without misreading separators', () => {

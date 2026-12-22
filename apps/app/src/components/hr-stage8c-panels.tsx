@@ -124,6 +124,7 @@ export function computePerWorkedDayAllowancePreview(args: {
   standardWorkingDaysStr: string;
   prorateCapDaysStr: string;
   refMonth: string;
+  minorUnits?: number | undefined;
 }): PerWorkedDayAllowancePreview {
   const capInfo = resolveRecurringAllowanceCap(args.code, args.refMonth, PAYROLL_RULES);
   const workedDays = prorateCapDaysOk(args.standardWorkingDaysStr) ? args.standardWorkingDaysStr : '26';
@@ -179,6 +180,7 @@ export function computePerWorkedDayAllowancePreview(args: {
     prorateCapDays: capTrimmed === '' ? null : capTrimmed,
     month: args.refMonth,
     rules: PAYROLL_RULES,
+    minorUnits: args.minorUnits ?? 0,
   });
 
   return {
@@ -286,6 +288,7 @@ export function HrRecurringAllowancesPanel({
     standardWorkingDaysStr: standardWorkingDays,
     prorateCapDaysStr: prorateCapDays,
     refMonth,
+    minorUnits: hrCurrencyMinorUnits(orgCurrency),
   });
   const capDaysInvalid =
     calcBasis === 'per_worked_day' && prorateCapDays.trim() !== '' && !prorateCapDaysOk(prorateCapDays.trim());
@@ -701,12 +704,17 @@ export function HrKpiCommissionsPanel({
 }) {
   const t = useTranslations('hrPayroll.stage8c');
   const f = useFormat();
+  const kpiOrgCurrency = useHrCurrency();
+  const kpiLocale: Locale = useLocale() === 'vi' ? 'vi' : 'en';
 
   const [employeeId, setEmployeeId] = useState(employees[0]?.id ?? '');
   const [kind, setKind] = useState<HrKpiCommissionKind>('kpi_bonus');
   const [amount, setAmount] = useState('');
   const [title, setTitle] = useState('');
   const [note, setNote] = useState('');
+  const normalizedKpiAmount = normalizeHrCurrencyInput(amount, kpiOrgCurrency, kpiLocale, 2);
+  const kpiAmountValid = amountOk(normalizedKpiAmount);
+  const kpiAmountInvalid = amount.trim() !== '' && !kpiAmountValid;
 
   const listQ = useQuery({
     ...orpc.hr.payroll.kpiCommissions.list.queryOptions({
@@ -728,7 +736,7 @@ export function HrKpiCommissionsPanel({
         employeeId: selectedEmpId,
         periodMonth: month,
         kind,
-        amount,
+        amount: normalizedKpiAmount,
         ...(title.trim() ? { title: title.trim() } : {}),
         ...(note.trim() ? { note: note.trim() } : {}),
       }),
@@ -760,7 +768,7 @@ export function HrKpiCommissionsPanel({
 
   const handleCreate = (event: FormEvent) => {
     event.preventDefault();
-    if (!draft || !selectedEmpId || !amountOk(amount) || createMut.isPending) return;
+    if (!draft || !selectedEmpId || !kpiAmountValid || createMut.isPending) return;
     createMut.mutate();
   };
 
@@ -820,7 +828,8 @@ export function HrKpiCommissionsPanel({
                   className={PHONE_TARGET}
                   inputMode="decimal"
                   value={amount}
-                  onChange={(e) => setAmount(normalizeNumeric(e.target.value))}
+                  aria-invalid={kpiAmountInvalid || undefined}
+                  onChange={(e) => setAmount(sanitizeHrMoneyInput(e.target.value))}
                   data-testid="hr-kpi-amount"
                 />
               </div>
@@ -991,13 +1000,23 @@ export function HrRaiseSimulatorPanel({
   const [appliedIds, setAppliedIds] = useState<Record<string, boolean>>({});
   const [impact, setImpact] = useState<HrRaiseImpactResult | null>(impactOverride ?? null);
 
-  const validDefault = defaultMode === 'percent' ? percentOk(defaultValue) : nonNegAmountOk(defaultValue);
+  const normalizedDefaultValue =
+    defaultMode === 'percent'
+      ? defaultValue
+      : normalizeHrCurrencyInput(defaultValue, raiseOrgCurrency, locale, 2);
+  const validDefault =
+    defaultMode === 'percent' ? percentOk(defaultValue) : nonNegAmountOk(normalizedDefaultValue);
+  const defaultValueInvalid = defaultValue.trim() !== '' && !validDefault;
   const overridesList: HrRaiseOverrideItem[] = useMemo(
     () =>
-      Object.entries(overridesByEmp)
-        .filter(([, ov]) => (ov.mode === 'percent' ? percentOk(ov.value) : nonNegAmountOk(ov.value)))
-        .map(([empId, ov]) => ({ employeeId: empId, mode: ov.mode, value: ov.value })),
-    [overridesByEmp],
+      Object.entries(overridesByEmp).flatMap(([empId, ov]) => {
+        if (ov.mode === 'percent') {
+          return percentOk(ov.value) ? [{ employeeId: empId, mode: ov.mode, value: ov.value }] : [];
+        }
+        const parsed = normalizeHrCurrencyInput(ov.value, raiseOrgCurrency, locale, 2);
+        return nonNegAmountOk(parsed) ? [{ employeeId: empId, mode: ov.mode, value: parsed }] : [];
+      }),
+    [overridesByEmp, raiseOrgCurrency, locale],
   );
 
   const simQ = useQuery({
@@ -1005,7 +1024,7 @@ export function HrRaiseSimulatorPanel({
       input: {
         month,
         defaultMode,
-        defaultValue: validDefault ? defaultValue : '0',
+        defaultValue: validDefault ? normalizedDefaultValue : '0',
         ...(legalEntityId ? { legalEntityId } : {}),
         ...(overridesList.length > 0 ? { overrides: overridesList } : {}),
       },
@@ -1019,7 +1038,7 @@ export function HrRaiseSimulatorPanel({
       client.hr.payroll.raiseSimulator.impactSummary({
         month,
         defaultMode,
-        defaultValue: validDefault ? defaultValue : '0',
+        defaultValue: validDefault ? normalizedDefaultValue : '0',
         lang: locale,
         ...(legalEntityId ? { legalEntityId } : {}),
         ...(overridesList.length > 0 ? { overrides: overridesList } : {}),
@@ -1107,8 +1126,13 @@ export function HrRaiseSimulatorPanel({
                 className={PHONE_TARGET}
                 inputMode="decimal"
                 value={defaultValue}
+                aria-invalid={defaultValueInvalid || undefined}
                 onChange={(e) => {
-                  setDefaultValue(normalizeNumeric(e.target.value));
+                  setDefaultValue(
+                    defaultMode === 'percent'
+                      ? normalizeNumeric(e.target.value)
+                      : sanitizeHrMoneyInput(e.target.value),
+                  );
                   setImpact(null);
                 }}
                 data-testid="hr-sim-value"
@@ -1242,6 +1266,12 @@ export function HrRaiseSimulatorPanel({
               >
                 {sim.rows.map((row) => {
                   const custom = overridesByEmp[row.employeeId];
+                  const customInvalid =
+                    custom !== undefined &&
+                    custom.value.trim() !== '' &&
+                    (custom.mode === 'percent'
+                      ? !percentOk(custom.value)
+                      : !nonNegAmountOk(normalizeHrCurrencyInput(custom.value, raiseOrgCurrency, locale, 2)));
                   const isRaised = money(row.deltaBaseWage).greaterThan(0);
                   const dateValid = /^\d{4}-\d{2}-\d{2}$/.test(effectiveFrom) && effectiveFrom > row.latestEffectiveFrom;
                   const alreadyApplied = appliedIds[row.employeeId] === true;
@@ -1255,14 +1285,20 @@ export function HrRaiseSimulatorPanel({
                         <div className="mt-1 flex items-center gap-1">
                           <Input
                             aria-label={t('simOverrideLabel', { name: row.employeeName })}
-                            className={`w-28 text-xs ${PHONE_TARGET}`}
+                            aria-invalid={customInvalid || undefined}
+                            className={`w-28 text-xs ${customInvalid ? 'border-destructive ' : ''}${PHONE_TARGET}`}
                             inputMode="decimal"
                             placeholder={
-                              defaultMode === 'percent' ? `${defaultValue}%` : f.money(defaultValue || '0')
+                              defaultMode === 'percent'
+                                ? `${defaultValue}%`
+                                : f.money(validDefault ? normalizedDefaultValue : '0')
                             }
                             value={custom?.value ?? ''}
                             onChange={(e) => {
-                              const val = normalizeNumeric(e.target.value);
+                              const val =
+                                defaultMode === 'percent'
+                                  ? normalizeNumeric(e.target.value)
+                                  : sanitizeHrMoneyInput(e.target.value);
                               setOverridesByEmp((prev) => {
                                 if (!val) {
                                   const copy = { ...prev };

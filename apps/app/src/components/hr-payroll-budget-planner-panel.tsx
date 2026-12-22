@@ -49,6 +49,11 @@ import { DataTable, Empty, ErrorText, LoadError, MoneyText, Notice, TableSkeleto
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
+import {
+  formatHrCanonicalForLocale,
+  hrCurrencyMinorUnits,
+  useHrCurrency,
+} from '../lib/hr-currency.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
@@ -124,9 +129,16 @@ export function revenueSourceBadgeVariant(
  * - Explicitly clearing a previously saved target sends `null` instead of silently restoring the old value.
  * - Preserves untouched saved targets, `employerBurdenIncluded`, and `note` from `existingPlan`.
  */
+const budgetScaleFor = (currency?: string | null): number =>
+  Math.min(hrCurrencyMinorUnits(currency), 2);
+
+const roundBudgetMoney = (dec: ReturnType<typeof money>, scale: number): string =>
+  scale === 0 ? dec.toDecimalPlaces(0).toFixed(0) : dec.toDecimalPlaces(scale).toFixed(scale);
+
 export function buildAnnualOrgBudgetUpsertInput(params: {
   legalEntityId?: string | undefined;
   fiscalYear: number;
+  currency?: string | null | undefined;
   manualMonthlyCapVnd?: string | undefined;
   targetMonthlyRevenueVnd?: string | undefined;
   targetPayrollPctOfRevenue?: string | undefined;
@@ -149,6 +161,7 @@ export function buildAnnualOrgBudgetUpsertInput(params: {
   monthlyCapVnd: string;
   sourceKind: 'manual_cap' | 'target_revenue_pct';
 } {
+  const scale = budgetScaleFor(params.currency);
   const manualCap = params.manualMonthlyCapVnd?.trim() || '';
   const targetRev = params.targetMonthlyRevenueVnd?.trim() || '';
   const targetPct = params.targetPayrollPctOfRevenue?.trim() || '';
@@ -158,7 +171,7 @@ export function buildAnnualOrgBudgetUpsertInput(params: {
   const targetPctEdited = params.targetPctEdited ?? Boolean(targetPct);
 
   const existingMonthlyRev = existing?.targetRevenueVnd
-    ? money(existing.targetRevenueVnd).div(12).toDecimalPlaces(0).toFixed(0)
+    ? roundBudgetMoney(money(existing.targetRevenueVnd).div(12), scale)
     : '';
   const effectiveMonthlyRev = targetRevEdited ? targetRev : targetRev || existingMonthlyRev;
   const effectiveTargetPct = targetPctEdited
@@ -177,31 +190,31 @@ export function buildAnnualOrgBudgetUpsertInput(params: {
 
   if (manualCapEdited && manualCap !== '') {
     sourceKind = 'manual_cap';
-    monthlyCapDecimal = money(manualCap).toDecimalPlaces(0);
-    annualCapVnd = monthlyCapDecimal.times(12).toFixed(0);
+    monthlyCapDecimal = money(manualCap).toDecimalPlaces(scale);
+    annualCapVnd = roundBudgetMoney(monthlyCapDecimal.times(12), scale);
   } else if (deriveFromRatio) {
     sourceKind = 'target_revenue_pct';
     monthlyCapDecimal = money(effectiveMonthlyRev)
       .times(money(effectiveTargetPct))
       .div(100)
-      .toDecimalPlaces(0);
-    annualCapVnd = monthlyCapDecimal.times(12).toFixed(0);
+      .toDecimalPlaces(scale);
+    annualCapVnd = roundBudgetMoney(monthlyCapDecimal.times(12), scale);
   } else if (existing?.payrollCapVnd) {
     // Preserve the exact stored annual cap when neither manual cap nor a complete ratio was edited.
     sourceKind = 'manual_cap';
     annualCapVnd = existing.payrollCapVnd;
-    monthlyCapDecimal = money(existing.payrollCapVnd).div(12).toDecimalPlaces(0);
+    monthlyCapDecimal = money(existing.payrollCapVnd).div(12).toDecimalPlaces(scale);
   } else if (manualCap !== '') {
     sourceKind = 'manual_cap';
-    monthlyCapDecimal = money(manualCap).toDecimalPlaces(0);
-    annualCapVnd = monthlyCapDecimal.times(12).toFixed(0);
+    monthlyCapDecimal = money(manualCap).toDecimalPlaces(scale);
+    annualCapVnd = roundBudgetMoney(monthlyCapDecimal.times(12), scale);
   } else if (hasFullRatio) {
     sourceKind = 'target_revenue_pct';
     monthlyCapDecimal = money(effectiveMonthlyRev)
       .times(money(effectiveTargetPct))
       .div(100)
-      .toDecimalPlaces(0);
-    annualCapVnd = monthlyCapDecimal.times(12).toFixed(0);
+      .toDecimalPlaces(scale);
+    annualCapVnd = roundBudgetMoney(monthlyCapDecimal.times(12), scale);
   } else {
     sourceKind = 'manual_cap';
     monthlyCapDecimal = money(0);
@@ -210,7 +223,9 @@ export function buildAnnualOrgBudgetUpsertInput(params: {
 
   let resolvedTargetRev: string | null | undefined;
   if (targetRevEdited) {
-    resolvedTargetRev = targetRev ? money(targetRev).toDecimalPlaces(0).times(12).toFixed(0) : null;
+    resolvedTargetRev = targetRev
+      ? roundBudgetMoney(money(targetRev).toDecimalPlaces(scale).times(12), scale)
+      : null;
   } else if (existing?.targetRevenueVnd !== undefined && existing.targetRevenueVnd !== null) {
     resolvedTargetRev = existing.targetRevenueVnd;
   }
@@ -240,7 +255,7 @@ export function buildAnnualOrgBudgetUpsertInput(params: {
       employerBurdenIncluded,
       ...(note !== undefined ? { note } : {}),
     },
-    monthlyCapVnd: monthlyCapDecimal.toFixed(0),
+    monthlyCapVnd: roundBudgetMoney(monthlyCapDecimal, scale),
     sourceKind,
   };
 }
@@ -251,14 +266,18 @@ export function buildAnnualOrgBudgetUpsertInput(params: {
  * proposed baseline while `plans[0].payrollCapVnd` holds the kept annual (or monthly) cap.
  */
 export function keptMonthlyCapFromSeedResult(
-  res: Pick<HrBudgetPlanSeedBaselineResult, 'plans' | 'baselineMonthlyCapVnd'>,
+  res: Pick<HrBudgetPlanSeedBaselineResult, 'plans' | 'baselineMonthlyCapVnd'> & {
+    currency?: string | null | undefined;
+  },
+  currencyOverride?: string | null,
 ): string {
+  const scale = budgetScaleFor(currencyOverride ?? res.currency);
   const existing = res.plans[0];
   if (!existing) return res.baselineMonthlyCapVnd;
   if (existing.periodMonth === null) {
-    return money(existing.payrollCapVnd).div(12).toDecimalPlaces(0).toFixed(0);
+    return roundBudgetMoney(money(existing.payrollCapVnd).div(12), scale);
   }
-  return money(existing.payrollCapVnd).toDecimalPlaces(0).toFixed(0);
+  return roundBudgetMoney(money(existing.payrollCapVnd), scale);
 }
 
 /**
@@ -270,6 +289,7 @@ export function keptMonthlyCapFromSeedResult(
 export function buildSeedBaselineInput(params: {
   legalEntityId?: string | undefined;
   fiscalYear: number;
+  currency?: string | null | undefined;
   overwriteExisting?: boolean | undefined;
   targetMonthlyRevenueVnd?: string | undefined;
   targetPayrollPctOfRevenue?: string | undefined;
@@ -282,9 +302,10 @@ export function buildSeedBaselineInput(params: {
     | null
     | undefined;
 }): HrBudgetPlanSeedBaseline {
+  const scale = budgetScaleFor(params.currency);
   const existing = params.existingPlan ?? null;
   const existingMonthlyRev = existing?.targetRevenueVnd
-    ? money(existing.targetRevenueVnd).div(12).toDecimalPlaces(0).toFixed(0)
+    ? roundBudgetMoney(money(existing.targetRevenueVnd).div(12), scale)
     : undefined;
   const formMonthlyRev = params.targetMonthlyRevenueVnd?.trim() || undefined;
   const formTargetPct = params.targetPayrollPctOfRevenue?.trim() || undefined;
@@ -464,6 +485,7 @@ export function HrPayrollBudgetPlannerPanel({
 }: HrPayrollBudgetPlannerPanelProps) {
   const t = useTranslations('hrPayroll.budgetPlanner');
   const f = useFormat();
+  const orgCurrency = useHrCurrency();
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const uid = useId();
 
@@ -618,6 +640,8 @@ export function HrPayrollBudgetPlannerPanel({
   });
 
   const data = forecastOverride ?? forecastQ.data;
+  const activeBudgetCurrency = data?.currency ?? orgCurrency;
+  const budgetScale = budgetScaleFor(activeBudgetCurrency);
   const plansData = plansOverride ?? plansQ.data;
   const plansReady =
     plansOverride !== undefined ||
@@ -636,11 +660,17 @@ export function HrPayrollBudgetPlannerPanel({
     if (capFormDirty) return;
     if (existingAnnualOrgPlan) {
       setManualCapInput(
-        money(existingAnnualOrgPlan.payrollCapVnd).div(12).toDecimalPlaces(0).toFixed(0),
+        formatHrCanonicalForLocale(
+          roundBudgetMoney(money(existingAnnualOrgPlan.payrollCapVnd).div(12), budgetScale),
+          locale,
+        ),
       );
       setTargetRevenueInput(
         existingAnnualOrgPlan.targetRevenueVnd
-          ? money(existingAnnualOrgPlan.targetRevenueVnd).div(12).toDecimalPlaces(0).toFixed(0)
+          ? formatHrCanonicalForLocale(
+              roundBudgetMoney(money(existingAnnualOrgPlan.targetRevenueVnd).div(12), budgetScale),
+              locale,
+            )
           : '',
       );
       setTargetPctInput(existingAnnualOrgPlan.targetPayrollPctOfRevenue ?? '');
@@ -649,7 +679,7 @@ export function HrPayrollBudgetPlannerPanel({
       setTargetRevenueInput('');
       setTargetPctInput('');
     }
-  }, [existingAnnualOrgPlan, capFormDirty]);
+  }, [existingAnnualOrgPlan, capFormDirty, budgetScale, locale]);
 
   const refreshBudgetQueries = async () => {
     briefSeqRef.current += 1;
@@ -683,6 +713,7 @@ export function HrPayrollBudgetPlannerPanel({
         buildSeedBaselineInput({
           legalEntityId: activeLegalEntityId || undefined,
           fiscalYear,
+          currency: activeBudgetCurrency,
           overwriteExisting: opts?.overwriteExisting ?? false,
           targetMonthlyRevenueVnd:
             normalizedRevenue && NON_NEGATIVE_MONEY_RE.test(normalizedRevenue)
@@ -736,6 +767,7 @@ export function HrPayrollBudgetPlannerPanel({
       const { payload, monthlyCapVnd, sourceKind } = buildAnnualOrgBudgetUpsertInput({
         legalEntityId: activeLegalEntityId || undefined,
         fiscalYear,
+        currency: activeBudgetCurrency,
         manualMonthlyCapVnd: cleanManualCap || undefined,
         targetMonthlyRevenueVnd: cleanRevenue || undefined,
         targetPayrollPctOfRevenue: cleanPct || undefined,
@@ -922,7 +954,7 @@ export function HrPayrollBudgetPlannerPanel({
     pctInputValid &&
     cleanRevenue !== '' &&
     cleanPct !== ''
-      ? money(cleanRevenue).times(money(cleanPct)).div(100).toDecimalPlaces(0).toFixed(0)
+      ? roundBudgetMoney(money(cleanRevenue).times(money(cleanPct)).div(100), budgetScale)
       : null;
 
   const trimmedHcCount = hcApprovedCount.trim();
@@ -1131,7 +1163,10 @@ export function HrPayrollBudgetPlannerPanel({
                     })
                   : t('seedKeptExisting', {
                       year: String(seedNotice.fiscalYear),
-                      keptCap: f.money(keptMonthlyCapFromSeedResult(seedNotice), seedNotice.currency),
+                      keptCap: f.money(
+                        keptMonthlyCapFromSeedResult(seedNotice, seedNotice.currency ?? activeBudgetCurrency),
+                        seedNotice.currency,
+                      ),
                       proposedCap: f.money(seedNotice.baselineMonthlyCapVnd),
                       source: t(`baselineSources.${seedNotice.sourceKind}`),
                     })}

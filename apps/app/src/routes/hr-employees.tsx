@@ -6,7 +6,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useRouter } from '@tanstack/react-router';
 import { startTransition, useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode, type Ref } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import {
   HR_DEPARTMENT_CODE_MAX,
   HR_DEPARTMENT_NAME_MAX,
@@ -111,7 +111,9 @@ import {
 } from '../components/hr/hr-employee-peek-sheet.tsx';
 import { DataTable, Empty, ErrorText, fieldControl, FieldError, focusFirstInvalid, LoadError, MoneyText, PageCanvas, PageHeader, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
+import type { Locale } from '../i18n/locale.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { useHrCurrency } from '../lib/hr-currency.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { messengerObjectThreadPath } from '../lib/messenger.ts';
 import { useListPeekNav, isInteractiveRowTarget } from '../lib/list-peek-nav.ts';
@@ -653,9 +655,11 @@ export function AddForm({
   const [workPermitNumber, setWorkPermitNumber] = useState('');
   const [workPermitExpiresOn, setWorkPermitExpiresOn] = useState('');
   const [terms, setTerms] = useState(blankTerms);
+  const addFormCurrency = useHrCurrency();
+  const addFormLocale: Locale = useLocale() === 'vi' ? 'vi' : 'en';
   const [moreOpen, setMoreOpen] = useState(false);
   const moreDetailsRef = useRef<HTMLDivElement>(null);
-  const contractErrors = previewContractCheck(terms).filter((item) => item.severity === 'error');
+  const contractErrors = previewContractCheck(terms, addFormCurrency, addFormLocale).filter((item) => item.severity === 'error');
   const fields = useFieldErrors<'taxCode' | 'insuranceNumber' | 'workPermitNumber'>((field) => {
     if (field === 'taxCode') return idNumberOk(tax) ? null : t('taxCodeInvalid');
     if (field === 'insuranceNumber') return idNumberOk(insurance) ? null : t('insuranceNumberInvalid');
@@ -690,7 +694,7 @@ export function AddForm({
         workPermitExempt: isForeign ? workPermitExempt : false,
         ...(isForeign && !workPermitExempt && workPermitNumber.trim() ? { workPermitNumber: workPermitNumber.trim() } : {}),
         ...(isForeign && !workPermitExempt && workPermitExpiresOn ? { workPermitExpiresOn } : {}),
-        employment: buildEmploymentPayload(terms),
+        employment: buildEmploymentPayload(terms, addFormCurrency, addFormLocale),
       }),
     onSuccess: async () => {
       const createdName = name.trim();
@@ -718,7 +722,7 @@ export function AddForm({
   const id = 'hr-add';
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (name.trim() === '' || !termsValid(terms) || contractErrors.length > 0 || save.isPending) return;
+    if (name.trim() === '' || !termsValid(terms, addFormCurrency, addFormLocale) || contractErrors.length > 0 || save.isPending) return;
     const tier2FieldsOk = fields.checkAll(['taxCode', 'insuranceNumber', 'workPermitNumber']);
     if (!tier2FieldsOk || hasInvalidDate(event.currentTarget)) {
       const needsTier2Open =
@@ -737,7 +741,7 @@ export function AddForm({
     }
     save.mutate();
   };
-  const saveDisabled = name.trim() === '' || !termsValid(terms) || contractErrors.length > 0;
+  const saveDisabled = name.trim() === '' || !termsValid(terms, addFormCurrency, addFormLocale) || contractErrors.length > 0;
   const moreFilledCount = [
     address.trim(),
     identity.trim(),

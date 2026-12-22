@@ -4,7 +4,7 @@
 // (`HrManagerTripExpensesCard`).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import {
   HR_RECEIPT_OCR_ALLOWED_MIMES,
   HR_RECEIPT_OCR_MAX_BYTES,
@@ -29,8 +29,15 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
+import type { Locale } from '../i18n/locale.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { useHrCurrencyDefault } from '../lib/hr-currency.ts';
+import {
+  formatHrCanonicalForLocale,
+  normalizeHrCurrencyInput,
+  sanitizeHrMoneyInput,
+  useHrCurrency,
+  useHrCurrencyDefault,
+} from '../lib/hr-currency.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
@@ -49,7 +56,10 @@ const EXPENSE_STATUS_BADGE: Record<
 
 const invalidateHr = () => queryClient.invalidateQueries({ queryKey: orpc.hr.key() });
 
-const normalizeAmountString = (raw: string) => raw.replaceAll(',', '.').replace(/[^\d.]/g, '');
+const normalizeAmountString = (raw: string, currency?: string, locale?: Locale) =>
+  currency && locale
+    ? normalizeHrCurrencyInput(raw, currency, locale, 2)
+    : raw.replaceAll(',', '.').replace(/[^\d.]/g, '');
 
 export function countFormDuplicateMatches(
   form: {
@@ -59,9 +69,11 @@ export function countFormDuplicateMatches(
     receiptSha256: string | null;
   },
   items: readonly HrTripExpenseView[],
+  currency?: string,
+  locale?: Locale,
 ): number {
   const normInv = form.invoiceNumber.trim().toLowerCase();
-  const cleanedAmount = normalizeAmountString(form.amount.trim());
+  const cleanedAmount = normalizeAmountString(form.amount.trim(), currency, locale);
   let parsedAmount: ReturnType<typeof money> | null = null;
   if (/^\d{1,12}(\.\d{1,2})?$/.test(cleanedAmount)) {
     try {
@@ -95,17 +107,21 @@ export function countFormDuplicateMatches(
   return matchedIds.size;
 }
 
-function buildDuplicateProbeInput(form: {
-  linked: boolean;
-  hasApprovedTrips: boolean;
-  invoiceNumber: string;
-  amount: string;
-  expenseOn: string;
-  receiptSha256: string | null;
-}): HrSelfTripExpenseDuplicateCheck | null {
+function buildDuplicateProbeInput(
+  form: {
+    linked: boolean;
+    hasApprovedTrips: boolean;
+    invoiceNumber: string;
+    amount: string;
+    expenseOn: string;
+    receiptSha256: string | null;
+  },
+  currency?: string,
+  locale?: Locale,
+): HrSelfTripExpenseDuplicateCheck | null {
   if (!form.linked || !form.hasApprovedTrips) return null;
   if (!/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(form.expenseOn)) return null;
-  const cleanedAmount = normalizeAmountString(form.amount.trim());
+  const cleanedAmount = normalizeAmountString(form.amount.trim(), currency, locale);
   if (!/^\d{1,12}(\.\d{1,2})?$/.test(cleanedAmount) || /^0+(\.0+)?$/.test(cleanedAmount)) {
     return null;
   }
@@ -167,6 +183,8 @@ function inferReceiptMimeType(file: File): HrReceiptOcrAllowedMime | null {
 export function HrSelfTripExpensesCard() {
   const t = useTranslations('hrMy.stage8a');
   const f = useFormat();
+  const orgCurrency = useHrCurrency();
+  const locale: Locale = useLocale() === 'vi' ? 'vi' : 'en';
   const receiptInputId = useId();
   const fileRef = useRef<HTMLInputElement | null>(null);
 
@@ -237,7 +255,7 @@ export function HrSelfTripExpensesCard() {
         setOcrSuggested(true);
         setCategory(draft.category);
         if (draft.expenseOn) setExpenseOn(draft.expenseOn);
-        if (draft.amount) setAmount(draft.amount);
+        if (draft.amount) setAmount(formatHrCanonicalForLocale(draft.amount, locale));
         if (draft.vendorName) setVendorName(draft.vendorName);
         if (draft.invoiceNumber) setInvoiceNumber(draft.invoiceNumber);
         if (draft.description) setDescription(draft.description);
@@ -255,7 +273,7 @@ export function HrSelfTripExpensesCard() {
         tripRequestId: selectedTripId,
         category,
         expenseOn,
-        amount: normalizeAmountString(amount.trim()),
+        amount: normalizeAmountString(amount.trim(), orgCurrency, locale),
         ...(vendorName.trim() ? { vendorName: vendorName.trim() } : {}),
         ...(invoiceNumber.trim() ? { invoiceNumber: invoiceNumber.trim() } : {}),
         ...(description.trim() ? { description: description.trim() } : {}),
@@ -303,16 +321,22 @@ export function HrSelfTripExpensesCard() {
       receiptSha256: receipt?.sha256 ?? null,
     },
     items,
+    orgCurrency,
+    locale,
   );
 
-  const probeInput = buildDuplicateProbeInput({
-    linked,
-    hasApprovedTrips: approvedTrips.length > 0,
-    invoiceNumber,
-    amount,
-    expenseOn,
-    receiptSha256: receipt?.sha256 ?? null,
-  });
+  const probeInput = buildDuplicateProbeInput(
+    {
+      linked,
+      hasApprovedTrips: approvedTrips.length > 0,
+      invoiceNumber,
+      amount,
+      expenseOn,
+      receiptSha256: receipt?.sha256 ?? null,
+    },
+    orgCurrency,
+    locale,
+  );
   const probeKey = probeInput ? JSON.stringify(probeInput) : '';
   const [debouncedProbe, setDebouncedProbe] = useState<HrSelfTripExpenseDuplicateCheck | null>(probeInput);
 
@@ -513,7 +537,7 @@ export function HrSelfTripExpensesCard() {
                 id="trip-exp-amount"
                 inputMode="decimal"
                 value={amount}
-                onChange={(e) => setAmount(e.target.value)}
+                onChange={(e) => setAmount(sanitizeHrMoneyInput(e.target.value))}
                 required
                 className={PHONE_TARGET}
                 data-testid="hr-self-trip-expense-amount"
