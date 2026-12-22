@@ -38,42 +38,191 @@ export const MAX_RETRIES_CAP = 10;
 export const MAX_BASE_BACKOFF_MS = 30_000;
 export const MAX_BACKOFF_DELAY_MS = 60_000;
 export const MAX_DEFERRED_CAP = 500;
+export const LIVE_NOTE_ELAPSED_MAX = 3_599_999;
+export const LIVE_NOTE_TEXT_MAX_CODE_POINTS = 500;
+export const LIVE_NOTE_ERROR_CODE_MAX = 64;
+export const LIVE_NOTE_UPDATED_AT_MAX = 64;
+
+const UNSAFE_UNICODE_RE =
+  /(?:[\p{Cc}\p{Cf}\u00AD\u061C\u115F\u1160\u180B-\u180E\u200B-\u200F\u2028\u2029\u202A-\u202E\u2060-\u2069\u2800\u3164\uFEFF\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}]|\u034F|\u17B4|\u17B5)+/gu;
+
+type PropertyReadResult = { readonly ok: true; readonly value: unknown } | { readonly ok: false };
+
+function readPropertySafe(obj: object, key: string): PropertyReadResult {
+  try {
+    return { ok: true, value: (obj as Record<string, unknown>)[key] };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function stripLoneSurrogates(raw: string): string {
+  let out = '';
+  let start = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < raw.length) {
+        const next = raw.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          i += 1;
+          continue;
+        }
+      }
+      out += raw.slice(start, i);
+      start = i + 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      out += raw.slice(start, i);
+      start = i + 1;
+    }
+  }
+  return start === 0 ? raw : out + raw.slice(start);
+}
+
+function clampCodePoints(text: string, maxCodePoints: number): string {
+  if (maxCodePoints <= 0 || text.length === 0) return '';
+  // Fast path: UTF-16 code-unit length is always >= Unicode code-point count.
+  if (text.length <= maxCodePoints) return text;
+  let count = 0;
+  let i = 0;
+  while (i < text.length && count < maxCodePoints) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 2;
+        count += 1;
+        continue;
+      }
+    }
+    i += 1;
+    count += 1;
+  }
+  return i >= text.length ? text : text.slice(0, i);
+}
+
+function sanitizeLiveNoteText(raw: string): string {
+  const cleaned = stripLoneSurrogates(raw).replace(UNSAFE_UNICODE_RE, '').normalize('NFC');
+  return clampCodePoints(cleaned, LIVE_NOTE_TEXT_MAX_CODE_POINTS);
+}
+
+function sanitizeBoundedToken(raw: string, maxCodePoints: number): string {
+  const cleaned = stripLoneSurrogates(raw).replace(UNSAFE_UNICODE_RE, '').normalize('NFC').trim();
+  return clampCodePoints(cleaned, maxCodePoints).trimEnd();
+}
 
 function isAbortError(error: unknown): boolean {
   if (error === null || typeof error !== 'object') return false;
-  try {
-    const candidate = error as { name?: unknown; code?: unknown };
-    return candidate.name === 'AbortError' || candidate.code === 'ABORT_ERR';
-  } catch {
-    return false;
-  }
+  const nameRead = readPropertySafe(error, 'name');
+  if (nameRead.ok && nameRead.value === 'AbortError') return true;
+  const codeRead = readPropertySafe(error, 'code');
+  return codeRead.ok && codeRead.value === 'ABORT_ERR';
 }
 
 function isTimeoutError(error: unknown): boolean {
   if (error === null || typeof error !== 'object') return false;
+  const nameRead = readPropertySafe(error, 'name');
+  return nameRead.ok && nameRead.value === 'TimeoutError';
+}
+
+interface ApiErrorInfo {
+  status: number;
+  code: string;
+}
+
+interface ClassifiedLiveNoteError {
+  transient: boolean;
+  code: string;
+  status: number | null;
+}
+
+function isDesktopApiErrorInstance(error: unknown): error is DesktopApiError {
   try {
-    return (error as { name?: unknown }).name === 'TimeoutError';
+    return error instanceof DesktopApiError;
   } catch {
     return false;
   }
 }
 
-export function isTransientLiveNoteError(error: unknown): boolean {
-  if (error instanceof DesktopApiError) {
-    return error.status === 0 || error.status === 408 || error.status === 429 || (error.status >= 500 && error.status <= 599);
+function isValidApiStatus(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && (value === 0 || (value >= 100 && value <= 599));
+}
+
+function isTransientApiStatus(status: number): boolean {
+  return status === 0 || status === 408 || status === 429 || (status >= 500 && status <= 599);
+}
+
+function fallbackApiErrorCode(status: number): string {
+  return status >= 100 && status <= 599 ? 'HTTP_ERROR' : 'NETWORK_ERROR';
+}
+
+function readApiErrorInfo(error: unknown): ApiErrorInfo | null {
+  if (error === null || typeof error !== 'object') return null;
+
+  if (isDesktopApiErrorInstance(error)) {
+    const statusRead = readPropertySafe(error, 'status');
+    const codeRead = readPropertySafe(error, 'code');
+    const status =
+      statusRead.ok && typeof statusRead.value === 'number' && Number.isFinite(statusRead.value)
+        ? statusRead.value
+        : -1;
+    const sanitizedCode =
+      codeRead.ok && typeof codeRead.value === 'string'
+        ? sanitizeBoundedToken(codeRead.value, LIVE_NOTE_ERROR_CODE_MAX)
+        : '';
+    return { status, code: sanitizedCode.length > 0 ? sanitizedCode : fallbackApiErrorCode(status) };
   }
-  if (isAbortError(error)) return false;
-  return true;
+
+  if (isAbortError(error)) return null;
+
+  const nameRead = readPropertySafe(error, 'name');
+  const name = nameRead.ok && typeof nameRead.value === 'string' ? nameRead.value : null;
+  if (name === 'TypeError' || name === 'TimeoutError') {
+    return null;
+  }
+
+  const statusRead = readPropertySafe(error, 'status');
+  if (!statusRead.ok || !isValidApiStatus(statusRead.value)) {
+    return null;
+  }
+
+  const codeRead = readPropertySafe(error, 'code');
+  const sanitizedCode =
+    codeRead.ok && typeof codeRead.value === 'string'
+      ? sanitizeBoundedToken(codeRead.value, LIVE_NOTE_ERROR_CODE_MAX)
+      : '';
+  if (name === 'DesktopApiError') {
+    return {
+      status: statusRead.value,
+      code: sanitizedCode.length > 0 ? sanitizedCode : fallbackApiErrorCode(statusRead.value),
+    };
+  }
+  if (sanitizedCode.length > 0) {
+    return { status: statusRead.value, code: sanitizedCode };
+  }
+  return null;
 }
 
-function errorCodeOf(error: unknown): string {
-  if (error instanceof DesktopApiError) return error.code;
-  if (isTimeoutError(error)) return 'TIMEOUT';
-  return 'NETWORK_ERROR';
+function classifyLiveNoteError(error: unknown): ClassifiedLiveNoteError {
+  const apiInfo = readApiErrorInfo(error);
+  if (apiInfo !== null) {
+    return {
+      transient: isTransientApiStatus(apiInfo.status),
+      code: apiInfo.code,
+      status: apiInfo.status >= 0 ? apiInfo.status : null,
+    };
+  }
+  if (isAbortError(error)) {
+    return { transient: false, code: 'NETWORK_ERROR', status: null };
+  }
+  if (isTimeoutError(error)) {
+    return { transient: true, code: 'TIMEOUT', status: null };
+  }
+  return { transient: true, code: 'NETWORK_ERROR', status: null };
 }
 
-function errorStatusOf(error: unknown): number | null {
-  return error instanceof DesktopApiError ? error.status : null;
+export function isTransientLiveNoteError(error: unknown): boolean {
+  return classifyLiveNoteError(error).transient;
 }
 
 function isTerminalSessionError(status: number | null): boolean {
@@ -100,33 +249,37 @@ function computeRetryDelayMs(baseBackoffMs: number, attempt: number): number {
 
 function extractUpdatedAt(res: unknown): string {
   if (res === null || typeof res !== 'object') return '';
-  try {
-    const value = (res as { updatedAt?: unknown }).updatedAt;
-    return typeof value === 'string' ? value : '';
-  } catch {
-    return '';
-  }
+  const read = readPropertySafe(res, 'updatedAt');
+  if (!read.ok || typeof read.value !== 'string') return '';
+  return sanitizeBoundedToken(read.value, LIVE_NOTE_UPDATED_AT_MAX);
 }
 
 function snapshotLiveNoteEntry(entry: LiveNoteEntry): LiveNoteEntry {
   if (entry === null || typeof entry !== 'object') {
     return { elapsedSeconds: 0, isBookmark: false };
   }
-  const rawElapsed = (entry as { elapsedSeconds?: unknown }).elapsedSeconds;
+  const elapsedRead = readPropertySafe(entry, 'elapsedSeconds');
+  const rawElapsed = elapsedRead.ok ? elapsedRead.value : undefined;
   const elapsedSeconds =
-    typeof rawElapsed === 'number' && Number.isFinite(rawElapsed) && rawElapsed > 0 ? Math.floor(rawElapsed) : 0;
-  const rawText = (entry as { text?: unknown }).text;
+    typeof rawElapsed === 'number' && Number.isFinite(rawElapsed) && rawElapsed > 0
+      ? Math.min(LIVE_NOTE_ELAPSED_MAX, Math.floor(rawElapsed))
+      : 0;
+  const textRead = readPropertySafe(entry, 'text');
   let text: string | undefined;
-  if (typeof rawText === 'string') {
-    text = rawText;
-  } else if (rawText !== undefined && rawText !== null) {
-    try {
-      text = String(rawText);
-    } catch {
-      text = '';
+  if (textRead.ok) {
+    const rawText = textRead.value;
+    if (typeof rawText === 'string') {
+      text = sanitizeLiveNoteText(rawText);
+    } else if (rawText !== undefined && rawText !== null) {
+      try {
+        text = sanitizeLiveNoteText(String(rawText));
+      } catch {
+        text = '';
+      }
     }
   }
-  const isBookmark = Boolean((entry as { isBookmark?: unknown }).isBookmark);
+  const bookmarkRead = readPropertySafe(entry, 'isBookmark');
+  const isBookmark = bookmarkRead.ok ? Boolean(bookmarkRead.value) : false;
   return text !== undefined ? { elapsedSeconds, text, isBookmark } : { elapsedSeconds, isBookmark };
 }
 
@@ -219,16 +372,51 @@ interface SendAttemptResult {
 }
 
 export function createLiveNoteQueue(options: LiveNoteQueueOptions): LiveNoteQueue {
-  const maxRetries = normalizeNonNegativeInt(options.maxRetries, DEFAULT_MAX_RETRIES, MAX_RETRIES_CAP);
-  const baseBackoffMs = normalizeNonNegativeInt(options.baseBackoffMs, DEFAULT_BASE_BACKOFF_MS, MAX_BASE_BACKOFF_MS);
-  const maxDeferred = normalizeNonNegativeInt(options.maxDeferred, DEFAULT_MAX_DEFERRED, MAX_DEFERRED_CAP);
-  const sleep = options.sleep ?? defaultSleep;
+  const optionsObj = options !== null && typeof options === 'object' ? (options as object) : null;
+  const readOption = (key: string): unknown => {
+    if (!optionsObj) return undefined;
+    const read = readPropertySafe(optionsObj, key);
+    return read.ok ? read.value : undefined;
+  };
+
+  const rawMaxRetries = readOption('maxRetries');
+  const rawBaseBackoffMs = readOption('baseBackoffMs');
+  const rawMaxDeferred = readOption('maxDeferred');
+  const rawSend = readOption('send');
+  const rawSleep = readOption('sleep');
+  const rawOnSaved = readOption('onSaved');
+  const rawOnError = readOption('onError');
+
+  const maxRetries = normalizeNonNegativeInt(
+    typeof rawMaxRetries === 'number' ? rawMaxRetries : undefined,
+    DEFAULT_MAX_RETRIES,
+    MAX_RETRIES_CAP,
+  );
+  const baseBackoffMs = normalizeNonNegativeInt(
+    typeof rawBaseBackoffMs === 'number' ? rawBaseBackoffMs : undefined,
+    DEFAULT_BASE_BACKOFF_MS,
+    MAX_BASE_BACKOFF_MS,
+  );
+  const maxDeferred = normalizeNonNegativeInt(
+    typeof rawMaxDeferred === 'number' ? rawMaxDeferred : undefined,
+    DEFAULT_MAX_DEFERRED,
+    MAX_DEFERRED_CAP,
+  );
+  const sendFn: LiveNoteQueueOptions['send'] | null =
+    typeof rawSend === 'function' ? (rawSend as LiveNoteQueueOptions['send']) : null;
+  const sleep: NonNullable<LiveNoteQueueOptions['sleep']> =
+    typeof rawSleep === 'function' ? (rawSleep as NonNullable<LiveNoteQueueOptions['sleep']>) : defaultSleep;
+  const onSavedFn: NonNullable<LiveNoteQueueOptions['onSaved']> | null =
+    typeof rawOnSaved === 'function' ? (rawOnSaved as NonNullable<LiveNoteQueueOptions['onSaved']>) : null;
+  const onErrorFn: NonNullable<LiveNoteQueueOptions['onError']> | null =
+    typeof rawOnError === 'function' ? (rawOnError as NonNullable<LiveNoteQueueOptions['onError']>) : null;
 
   let cleared = false;
   let clearedDroppedCount = 0;
   let haltedErrorCode: string | null = null;
   let activeFlushInProgress = false;
   let inRetryDeferredPass = false;
+  let drainingDeferredCount = 0;
   const queueAbort = new AbortController();
   let tail: Promise<void> = Promise.resolve();
   let inFlightCount = 0;
@@ -241,16 +429,18 @@ export function createLiveNoteQueue(options: LiveNoteQueueOptions): LiveNoteQueu
   }
 
   function safeOnSaved(entry: LiveNoteEntry, updatedAt: string): void {
+    if (!onSavedFn) return;
     try {
-      options.onSaved?.({ ...entry }, updatedAt);
+      onSavedFn({ ...entry }, updatedAt);
     } catch {
       // Isolate UI listener errors so a callback throw never retries a saved note or aborts the queue.
     }
   }
 
   function safeOnError(code: string, status: number | null): void {
+    if (!onErrorFn) return;
     try {
-      options.onError?.(code, status);
+      onErrorFn(code, status);
     } catch {
       // Isolate UI listener errors so a callback throw never aborts queue processing.
     }
@@ -282,9 +472,16 @@ export function createLiveNoteQueue(options: LiveNoteQueueOptions): LiveNoteQueu
           terminalSessionError: true,
         };
       }
+      if (!sendFn) {
+        safeOnError('INVALID_CONFIG', null);
+        return {
+          outcome: { ok: false, elapsedSeconds: entry.elapsedSeconds, code: 'INVALID_CONFIG', transient: false },
+          terminalSessionError: false,
+        };
+      }
       let res: unknown;
       try {
-        res = await options.send({ ...entry }, signal);
+        res = await sendFn({ ...entry }, signal);
       } catch (error) {
         if (cleared || signal?.aborted) {
           return {
@@ -292,9 +489,7 @@ export function createLiveNoteQueue(options: LiveNoteQueueOptions): LiveNoteQueu
             terminalSessionError: false,
           };
         }
-        const transient = isTransientLiveNoteError(error);
-        const code = errorCodeOf(error);
-        const status = errorStatusOf(error);
+        const { transient, code, status } = classifyLiveNoteError(error);
         if (!transient || attempt >= retries) {
           const terminalSessionError = isTerminalSessionError(status);
           if (terminalSessionError && haltedErrorCode === null) {
@@ -346,33 +541,40 @@ export function createLiveNoteQueue(options: LiveNoteQueueOptions): LiveNoteQueu
     try {
       while (deferred.length > 0 && !cleared && !signal?.aborted) {
         const next = deferred.shift()!;
-        const { outcome, terminalSessionError } = await sendWithRetry(next, retries, signal);
-        if (outcome.ok) {
-          flushed += 1;
-        } else if (terminalSessionError) {
-          // Session revoked/expired (401/403) or meeting deleted (404): latch halt, drop current and remaining items.
-          if (!cleared && haltedErrorCode === null) {
-            haltedErrorCode = outcome.code;
+        drainingDeferredCount += 1;
+        let shouldBreak = false;
+        try {
+          const { outcome, terminalSessionError } = await sendWithRetry(next, retries, signal);
+          if (outcome.ok) {
+            flushed += 1;
+          } else if (terminalSessionError) {
+            // Session revoked/expired (401/403) or meeting deleted (404): latch halt, drop current and remaining items.
+            if (!cleared && haltedErrorCode === null) {
+              haltedErrorCode = outcome.code;
+            }
+            dropped += 1 + (cleared ? (consumeCleared ? consumeClearedDroppedCount() : 0) : deferred.length);
+            deferred.length = 0;
+            stoppedOnTerminalError = true;
+            terminalErrorCode = outcome.code;
+            shouldBreak = true;
+          } else if (outcome.transient && !cleared && !signal?.aborted) {
+            // Put remaining items back in order and stop this pass on persistent outage.
+            deferred.unshift(next);
+            lastTransientCode = outcome.code;
+            dropped += deferred.length;
+            stoppedOnOutage = true;
+            shouldBreak = true;
+          } else if (!cleared && signal?.aborted) {
+            // Flush signal aborted mid-request: keep unconfirmed item in deferred and report remaining items as un-flushed.
+            deferred.unshift(next);
+            shouldBreak = true;
+          } else {
+            dropped += 1;
           }
-          dropped += 1 + (cleared ? (consumeCleared ? consumeClearedDroppedCount() : 0) : deferred.length);
-          deferred.length = 0;
-          stoppedOnTerminalError = true;
-          terminalErrorCode = outcome.code;
-          break;
-        } else if (outcome.transient && !cleared && !signal?.aborted) {
-          // Put remaining items back in order and stop this pass on persistent outage.
-          deferred.unshift(next);
-          lastTransientCode = outcome.code;
-          dropped += deferred.length;
-          stoppedOnOutage = true;
-          break;
-        } else if (!cleared && signal?.aborted) {
-          // Flush signal aborted mid-request: keep unconfirmed item in deferred and report remaining items as un-flushed.
-          deferred.unshift(next);
-          break;
-        } else {
-          dropped += 1;
+        } finally {
+          drainingDeferredCount = Math.max(0, drainingDeferredCount - 1);
         }
+        if (shouldBreak) break;
       }
       if (!stoppedOnOutage && !stoppedOnTerminalError && (cleared || signal?.aborted)) {
         dropped += cleared ? (consumeCleared ? consumeClearedDroppedCount() : 0) : deferred.length;
@@ -586,7 +788,7 @@ export function createLiveNoteQueue(options: LiveNoteQueueOptions): LiveNoteQueu
 
   function pendingCount(): number {
     if (cleared) return 0;
-    return inFlightCount + deferred.length;
+    return inFlightCount + deferred.length + drainingDeferredCount;
   }
 
   return { enqueue, flush, clear, pendingCount };
