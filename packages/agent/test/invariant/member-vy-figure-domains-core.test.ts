@@ -114,6 +114,15 @@ const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = 
   ['Có 1 hóa đơn quá hạn.', [OBLIGATION]],
   ['Còn 2 hóa đơn chờ.', [OBLIGATION]],
   ['Hợp đồng có 1 hóa đơn đã ký.', [SIGN]],
+  // a count of PEOPLE under a class of documents is no count of those documents, with or without a head noun or a noun after the counting word (#11454)
+  ['Có 1 người quá hạn.', [OBLIGATION]],
+  ['Còn 1 bên quá hạn.', [OBLIGATION]],
+  ['Có 1 chữ ký quá hạn.', [OBLIGATION]],
+  ['Có 1 người mở.', [OBLIGATION_1]],
+  ['Có 1 người quá hạn.', [RECEIVABLE]],
+  ['Nghĩa vụ có 1 người quá hạn.', [OBLIGATION]],
+  ['Có 1 người quá hạn hóa đơn.', [RECEIVABLE]],
+  ['Có 1 người có nghĩa vụ quá hạn.', [OBLIGATION]],
   // a clause of the same kind of fact still labels the count before it
   ['Khách sạn Biển Xanh có 2 hóa đơn mở, quá hạn.', [RECEIVABLE]],
   ['Khách sạn Biển Xanh có 2 hóa đơn mở nhưng quá hạn.', [RECEIVABLE]],
