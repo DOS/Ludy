@@ -191,6 +191,17 @@ describe('meeting grounding checks', () => {
       expect(numberWordsGrounded('Giao hai kg gạo.', ok), ok).toBe(true);
     }
   });
+  // The cited lines are independent facts joined by a line break (meeting-procedure, meeting-notes-minutes): a line that ends with the weight and no mark keeps it when the next line starts with a capital, a digit or a bullet (the Codex review of #11528);
+  // a next line that goes on in lower case ("kí" + break + "hiệu") is part of the word.
+  it('keeps a weight at the end of an independent cited line, and not one that runs into the next word (#11448)', () => {
+    expect(numberWordsGrounded('Giao hai kilogam.', 'Giao hai kilogam\nGiao vào sáng mai.')).toBe(true);
+    expect(numberWordsGrounded('Giao hai kg.', 'Giao hai kí\n- Giao vào sáng mai.')).toBe(true);
+    expect(numberWordsGrounded('Giao hai kg.', 'Giao hai kí\n3 người đi cùng.')).toBe(true);
+    expect(numberWordsGrounded('Giao hai kg.', 'Giao hai ký\nGiao vào sáng mai.')).toBe(true);
+    expect(numberWordsGrounded('Giao hai kg gạo.', 'Có hai kí\nhiệu mới.')).toBe(false);
+    expect(numberWordsGrounded('Giao hai kg gạo.', 'Có hai kí\u200b\nhiệu mới.')).toBe(false);
+  });
+  it.todo('does not read "kí" + line break + a capitalised "Hiệu" as a weight: the next line starts with a capital, so it is read as an independent line (#11537)');
 
   it('reads each cited line on its own: a number never runs from one line into the next (#9390, Codex review)', () => {
     expect(numberWordsGrounded('Ngân sách ba triệu.', 'Ngân sách ba triệu\nHai người phụ trách')).toBe(true);

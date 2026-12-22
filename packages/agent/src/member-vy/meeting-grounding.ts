@@ -383,8 +383,14 @@ const NUMBER_RUN_WORD = `(?:${NUMBER_RUN_STRONG}|${NUMBER_RUN_DIGITS}|${NUMBER_R
 // and a cited "hai kí tự" must not ground "hai kg" any more than a sentence "tám kí tự" (a password length) may be dropped as a weight. ("ký" and "kg" keep dev's reading: no guard.)
 const KG_GOODS = 'gạo|thịt|cá|rau|đường|cà phê|muối|bột|trái cây|hoa quả|thức ăn|hàng|sữa|trà|dầu|than|xi măng|thép|nhựa|giấy|vải|hạt|đậu|bánh|tôm|mực|bò|heo|gà|lúa|ngô|khoai|cam|xoài|chuối';
 const KG_AFTER = `(?=\\s*(?:$|[.!?;:…)\\]"”]+(?=\\s|$)|,\\s*(?:\\p{N}|${NUMBER_RUN_WORD}(?![\\p{L}\\p{N}]))|\\p{N}|(?:rưỡi|${KG_GOODS})(?![\\p{L}\\p{N}])))`;
-// A line break after the weight word is no end of the phrase on the cited side ("hai kí" + line break + "hiệu" must not ground "hai kg"): the lines are read each on its own, so a mark is put in front of the break.
+// A line break after the weight word, when the next line goes on in lower case, is no end of the phrase on the cited side ("hai kí" + line break + "hiệu" must not ground "hai kg"): the lines are read each on its own, so a mark is put in front of
+// the break. A line that ends with the weight and is followed by a line that starts with a capital, a digit or a bullet is an independent line (the facts a sentence cites are joined by a line break): its weight stands (the Codex review of #11528). Declared
+// residual: "kí" + line break + a capitalised "Hiệu" reads as a weight.
 const KG_BEFORE_BREAK_RE = /(?<![\p{L}\p{N}])(kí[ \t]*lô|kílô|kilôgam|kilogam|kilô|kí)([\s\p{Cf}\u3164]*[\r\n\u2028\u2029])/giu;
+// (an `i` flag makes \p{Ll} match capitals too, so the case of the next line is looked at on its own)
+const LOWER_CASE_NEXT_RE = /^[\s\p{Cf}\u3164]*\p{Ll}/u;
+const markWeightBeforeBreak = (text: string): string =>
+  text.replace(KG_BEFORE_BREAK_RE, (whole: string, word: string, brk: string, at: number) => (LOWER_CASE_NEXT_RE.test(text.slice(at + whole.length)) ? `${word} \u00b7${brk}` : whole));
 const KG_WORD = `(?:kílô|kilôgam|kilogam|kilô|kí)${KG_AFTER}`;
 // What a lone digit word may count: a percent, a weight, a trip, people and things sold or used, and the units of time and money numberWordsIn already reads. Not the nouns a sentence enumerates by itself
 // ("hai cuộc họp", "ba việc", "hai khoản", "một bản"): a digest or a brief counts those without a fact saying the count, and a check on them would drop honest sentences. Not "bên", "số", "mẹ", "nay" (no unit).
@@ -488,7 +494,7 @@ export function numberWordsGrounded(text: string, citedText: string): boolean {
   if (said.length === 0) return true;
   // The cited text is a list of lines (the facts a sentence cites are joined by a line break): a number never runs from one line into the next ("Ngân sách ba triệu" and "Hai người phụ trách" are not "ba triệu hai"). The
   // sentence side is read as one text, so that a line break written into a sentence cannot split a number it says.
-  const held = new Set([...numberWordsIn(citedSpellingText(citedText)), ...citedText.replace(KG_BEFORE_BREAK_RE, '$1 \u00b7$2').split(LINE_BREAK_RE).flatMap((line) => [...spokenNumbersIn(line), ...spokenNumbersIn(line.replace(TI_BEFORE_FUNCTION_RE, '$1tỷ'))])]);
+  const held = new Set([...numberWordsIn(citedSpellingText(citedText)), ...markWeightBeforeBreak(citedText).split(LINE_BREAK_RE).flatMap((line) => [...spokenNumbersIn(line), ...spokenNumbersIn(line.replace(TI_BEFORE_FUNCTION_RE, '$1tỷ'))])]);
   // A number of the sentence that ends in "tỉ" left as it is (the word after it is not one that ends a number: "Chi hai tỉ cho thiết bị") is the number the cited text writes with "tỷ" as well as the one it writes with "tỉ". Only
   // the sentence's side reads it so: a cited "thứ năm tỉ giá" is no "năm tỷ", and a sentence that says "năm tỷ" is not grounded by it.
   return said.every((w) => held.has(w) || (w.endsWith(' tỉ') && held.has(`${w.slice(0, -2)}tỷ`)));
