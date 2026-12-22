@@ -208,35 +208,41 @@ export function honestFactTotal(sentenceText: string, citedTexts: readonly strin
 }
 
 // The signing counts of #11571 / #11539: sentences that count the people who have not signed, which the line never writes (it holds "signed: A of B"): "Còn U người chưa ký.", "Hợp đồng có tổng B người ký (U chưa ký).",
-// "Có A người đã ký, U người chưa ký." (with "chờ ký" for "chưa ký", "và" for the comma). They are kept only for EXACTLY ONE cited labelled fact that is an eSign contract line, the counts read from the tail code writes at the END
+// "Có A người đã ký, U người chưa ký." ("và" for the comma; "chờ ký" is not read: an invariant row of the figure-domains suite pins "(2 chờ ký)" as dropped, and changing an invariant is a Step 0 of its own). They are kept only for EXACTLY ONE cited labelled fact that is an eSign contract line, the counts read from the tail code writes at the END
 // of the line (`eSignTail`, the last parenthesis: no title can write it), and only when the sentence's counts are the line's: signed A, total B, not signed U = B - A. The state words are required. A question is no sentence of
 // the shape (only one closing "." or "!" after at most one blank is stripped). Every figure of the sentence is one of the counts of the shape (anchored regexes: no date, amount or second count may stand beside them).
 const SIGNING_SHAPES: ReadonlyArray<RegExp> = [
-  /^(?:còn |có )?(?<u>\d{1,4}) người (?:chưa ký|chờ ký)$/u,
-  /^(?:hợp đồng )?có tổng (?<t>\d{1,4}) người ký \((?<u>\d{1,4}) (?:chưa ký|chờ ký)\)$/u,
-  /^có (?<s>\d{1,4}) người đã ký(?:, | và )(?<u>\d{1,4}) người (?:chưa ký|chờ ký)$/u,
+  /^(?:còn |có )?(?<u>\d{1,4}) người chưa ký$/u,
+  /^(?:hợp đồng )?có tổng (?<t>\d{1,4}) người ký \((?<u>\d{1,4}) chưa ký\)$/u,
+  /^có (?<s>\d{1,4}) người đã ký(?:, | và )(?<u>\d{1,4}) người chưa ký$/u,
 ];
-export function honestSigningCounts(sentenceText: string, citedTexts: readonly string[]): boolean {
+/**
+ * The signing counts of a sentence (see `SIGNING_SHAPES`) for its ONE cited eSign line, or null: the index (in `citedTexts`) of that line and the count of people who have not signed, B - A, which the sentence writes and the
+ * line does not. Every other condition of the shapes is checked here (one labelled fact, an eSign tail, a status the brief writes, the sentence's counts are the line's arithmetic).
+ */
+export function signingCountsOf(sentenceText: string, citedTexts: readonly string[]): { at: number; unsigned: string } | null {
   const text = safeNormalize(sentenceText, 'NFC').trim().toLowerCase().replace(/\s+/gu, ' ').replace(/ ?[.!]?$/u, '');
   let found: RegExpExecArray | null = null;
   for (const shape of SIGNING_SHAPES) {
     found = shape.exec(text);
     if (found !== null) break;
   }
-  if (found === null) return false;
-  const labelled = citedTexts.filter((cited) => base.labelledFactOf(withoutDays(cited)) !== null);
-  if (labelled.length !== 1) return false;
-  const tail = eSignTail(safeNormalize(withoutDays(labelled[0]!), 'NFKC'));
-  if (tail === null) return false;
+  if (found === null) return null;
+  const labelled = citedTexts.map((cited, at) => ({ cited, at })).filter(({ cited }) => base.labelledFactOf(withoutDays(cited)) !== null);
+  if (labelled.length !== 1) return null;
+  const tail = eSignTail(safeNormalize(withoutDays(labelled[0]!.cited), 'NFKC'));
+  if (tail === null) return null;
   // The statuses the brief can write for a contract are "sent", "in progress" and "completed" (`zBriefSignContract`; the query of party-brief-summary reads no other). The shape binds to those only: a line with any other
   // status (draft, declined, voided, expired, none) is no pending claim, so "chưa ký" drops there. A completed contract has no one left to sign.
-  if (tail.status !== 'sent' && tail.status !== 'in progress' && tail.status !== 'completed') return false;
+  if (tail.status !== 'sent' && tail.status !== 'in progress' && tail.status !== 'completed') return null;
   const signed = Number(tail.signed);
   const total = Number(tail.total);
-  if (total < 1 || signed > total || (tail.status === 'completed' && signed !== total)) return false;
+  if (total < 1 || signed > total || (tail.status === 'completed' && signed !== total)) return null;
   const { s, t, u } = found.groups as { s?: string; t?: string; u: string };
-  return Number(u) === total - signed && (s === undefined || Number(s) === signed) && (t === undefined || Number(t) === total);
+  if (Number(u) !== total - signed || (s !== undefined && Number(s) !== signed) || (t !== undefined && Number(t) !== total)) return null;
+  return { at: labelled[0]!.at, unsigned: String(total - signed) };
 }
+export const honestSigningCounts = (sentenceText: string, citedTexts: readonly string[]): boolean => signingCountsOf(sentenceText, citedTexts) !== null;
 
 // The sentence shape of #11555: "<name> còn|có N hóa đơn mở|quá hạn, hợp đồng đã ký xong." or "... quá hạn và hợp đồng đã ký xong." for EXACTLY two cited labelled facts, a customer receivable of that very name that holds N in that state and a completed eSign contract (signed M of M),
 // the two the sentence talks about. The clause about the contract has to be grounded on a cited contract line: with no such line the sentence does not pass (#11546), and a contract that is not fully signed does not make it true.

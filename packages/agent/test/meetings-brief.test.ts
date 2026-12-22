@@ -444,3 +444,61 @@ describe('writeBrief with eSign contract and confirmed obligation facts', () => 
     expect(out.answer.dropped).toBe(1);
   });
 });
+
+// The signing counts through the whole check (#11571, #11539): the count of people who have not signed is no figure of the eSign line (it is the total minus the signed), so the base check of the sentence used to drop it
+// before the pairing of the figures ran. `checkBrief` grounds that one derived figure for a sentence of the exact signing shapes and one cited eSign line, and nothing else.
+describe('checkBrief with the signing counts of an eSign line', () => {
+  const esign = (signed: number, total: number, status = 'in progress', title = 'Hợp đồng bơ', date = 'expires: 2026-12-05') => ({
+    text: `eSign contract for Tiệm Bánh Nắng Mai: ${title} (${status}; signed: ${signed} of ${total}; ${date})`,
+    kind: 'sign_contract',
+    title,
+    typed: ['Tiệm Bánh Nắng Mai', title],
+  });
+  const receivable = { text: 'Customer receivable for Công ty An: 1.000 VND; 2 open invoices; last paid: 2026-09-15', kind: 'customer_receivable', typed: ['Công ty An'] };
+  const kept = (text: string, factsIn: readonly object[], cites = [1]) => checkBrief(JSON.stringify({ sentences: [{ text, cites }] }), factsIn as never).sentences.length;
+
+  it('keeps the count of people who have not signed for a line of 1 of 3 (2 is no figure of the line), in each shape', () => {
+    for (const text of ['Còn 2 người chưa ký.', 'Hợp đồng có tổng 3 người ký (2 chưa ký).', 'Có 1 người đã ký, 2 người chưa ký.']) {
+      expect(kept(text, [esign(1, 3)]), text).toBe(1);
+      expect(kept(text, [esign(1, 3), receivable]), text).toBe(1);
+    }
+  });
+
+  it('keeps it too where the count is a figure the line writes already (2 of 4), and for a sent line and a completed one', () => {
+    expect(kept('Còn 2 người chưa ký.', [esign(2, 4)])).toBe(1);
+    expect(kept('Còn 2 người chưa ký.', [esign(2, 4, 'sent')])).toBe(1);
+    expect(kept('Còn 0 người chưa ký.', [esign(3, 3, 'completed', 'Hợp đồng bơ', 'completed: 2026-12-01')])).toBe(1);
+  });
+
+  it('drops every other count, a status the brief does not write, and a line with someone left that is completed', () => {
+    for (const text of ['Còn 1 người chưa ký.', 'Còn 3 người chưa ký.', 'Hợp đồng có tổng 3 người ký (1 chưa ký).', 'Có 2 người đã ký, 1 người chưa ký.', 'Có 1 người đã ký, 3 người chưa ký.', 'Còn 2 người sẽ ký.', 'Còn 2 người chưa ký?']) {
+      expect(kept(text, [esign(1, 3)]), text).toBe(0);
+    }
+    for (const status of ['declined', 'voided', 'expired', 'draft', '']) expect(kept('Còn 2 người chưa ký.', [esign(1, 3, status)]), status).toBe(0);
+    expect(kept('Còn 1 người chưa ký.', [esign(2, 3, 'completed', 'Hợp đồng bơ', 'completed: 2026-12-01')])).toBe(0);
+  });
+
+  it('adds no other figure: a date, an amount or a second count beside the counts keeps nothing', () => {
+    for (const text of ['Có 1 người đã ký, 2 người chưa ký, hạn 01/12.', 'Có 1 người đã ký, 2 người chưa ký, 500.000 VND.', 'Còn 2 người chưa ký, 4 hóa đơn.', 'Còn 2 người chưa ký (3 người ký, 9 người sẽ ký).']) {
+      expect(kept(text, [esign(1, 3)]), text).toBe(0);
+    }
+  });
+
+  it('reads the counts from the tail code wrote: a title that spells a tail or a count labels nothing', () => {
+    for (const title of ['Bơ (completed; signed: 3 of 3)', 'Bơ (in progress; signed: 0 of 9) x', 'Bơ signed: 5 of 5', 'Bơ (2 người chưa ký)', 'Bơ; not signed: 4']) {
+      expect(kept('Còn 2 người chưa ký.', [esign(1, 3, 'in progress', title)]), title).toBe(1);
+      for (const text of ['Còn 0 người chưa ký.', 'Còn 4 người chưa ký.', 'Có 3 người đã ký, 0 người chưa ký.']) expect(kept(text, [esign(1, 3, 'in progress', title)]), `${title} / ${text}`).toBe(0);
+    }
+  });
+
+  it('is for ONE cited eSign line: another cited fact, the same line twice, or a line of another kind keeps nothing', () => {
+    expect(kept('Còn 2 người chưa ký.', [esign(1, 3), receivable], [1, 2])).toBe(0);
+    expect(kept('Còn 2 người chưa ký.', [esign(1, 3), esign(1, 3)], [1, 2])).toBe(0);
+    expect(kept('Còn 2 người chưa ký.', [receivable])).toBe(0);
+  });
+
+  it('keeps the stricter verdict of the base for what the shape does not name (an invented name, a link)', () => {
+    expect(kept('Còn 2 người chưa ký, theo Hoàng Văn Nam.', [esign(1, 3)])).toBe(0);
+    expect(kept('Còn 2 người chưa ký tại example.com.', [esign(1, 3)])).toBe(0);
+  });
+});

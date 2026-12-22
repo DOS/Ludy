@@ -9,7 +9,7 @@
 // string between tags named with a random value of the run, and nothing in the answer is acted on).
 // Nothing here reads a database, names a table or command, or persists anything (the boundary test pins that).
 import { privateText, revealPrivateText } from '../private-text.ts';
-import { briefFiguresPaired } from './brief-figure-pairing.ts';
+import { briefFiguresPaired, signingCountsOf } from './brief-figure-pairing.ts';
 import { AskError, ASK_LIMITS, checkAnswer, checkSentenceBase, type AskLine, type CheckedAnswer, type CheckedSentence } from './meeting-ask.ts';
 import { readsLikeInstruction } from '../injection-guards.ts';
 import { dayWordsGrounded, numberWordsGrounded } from './meeting-grounding.ts';
@@ -164,13 +164,37 @@ function groundingText(fact: BriefCheckedFact): string {
 }
 
 /**
+ * The facts as `checkSentenceBase` reads them for one sentence (#11571): when the sentence is one of the signing-count shapes of `signingCountsOf` ("Còn 2 người chưa ký." for an eSign line of "signed: 1 of 3"), the ONE cited
+ * eSign line gets the count of people who have not signed, which the sentence writes and the line does not (it is the line's total minus its signed), appended as code text ("; not signed: 2"), so the figure check of the base finds
+ * it. Only that one figure is added: the sentence is exactly the words of the shape (digits and the fixed words of `SIGNING_SHAPES`), the added words are neither a name nor a quote nor a link, and every other check of the base
+ * (stealth controls, markup, quoted phrases, names, links, contacts, money words) runs as before. The original facts are what `figuresHold`, the instruction check and every other reader of the facts see, and the
+ * customer-voice, project-status and open-focus readers call `checkSentenceBase` on the original facts (a stricter verdict: their cited facts can be lines a person wrote).
+ */
+function withDerivedSigningCount(entry: unknown, facts: readonly BriefCheckedFact[]): readonly BriefCheckedFact[] {
+  if (typeof entry !== 'object' || entry === null) return facts;
+  const { text, cites } = entry as { text?: unknown; cites?: unknown };
+  if (typeof text !== 'string' || !Array.isArray(cites)) return facts;
+  // The citations `checkSentenceBase` keeps: whole numbers that name a fact, once each, at most ASK_LIMITS.citations.
+  const kept: number[] = [];
+  for (const raw of cites as unknown[]) {
+    if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1 || raw > facts.length || kept.includes(raw)) continue;
+    kept.push(raw);
+    if (kept.length >= ASK_LIMITS.citations) break;
+  }
+  const derived = signingCountsOf(text, kept.map((n) => (facts[n - 1] as BriefCheckedFact).text));
+  if (derived === null) return facts;
+  const index = (kept[derived.at] as number) - 1;
+  return facts.map((fact, at) => (at === index ? { ...fact, text: `${fact.text}; not signed: ${derived.unsigned}` } : fact));
+}
+
+/**
  * `checkSentenceBase` and, on top of it (#9388, the pattern of #9283, widened by #9400), the cited facts read as instructions: a sentence whose every cited fact, of any kind, reads like an instruction to the model
  * (`factReadsAsInstruction`: an override of the question or the rules that goes on to say what to answer, a prompt-override directive, a role label, prompt markup) is the model restating an injected fact, and is dropped,
  * whatever it says: a fact that reads like an instruction supports nothing, and its figures and names are grounded in that very fact, so no other check sees it. One that cites an ordinary fact as well stays (a known gap; the
  * figures, dates and numbers in words it takes from the injected fact are refused by `groundingText`). An honest fact such as "Đừng bỏ qua quy tắc hai người ký" is not an instruction (the allow list of #9308).
  */
 function checkBriefSentence(entry: unknown, facts: readonly BriefCheckedFact[], context: readonly string[] = []): CheckedSentence | null {
-  const checked = checkSentenceBase(entry, facts, context);
+  const checked = checkSentenceBase(entry, withDerivedSigningCount(entry, facts), context);
   if (checked === null) return null;
   if (checked.cites.every((n) => factReadsAsInstruction(facts[n - 1] as BriefCheckedFact))) return null;
   return checked;
