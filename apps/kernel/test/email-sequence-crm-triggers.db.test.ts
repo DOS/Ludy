@@ -377,15 +377,15 @@ suite('Email CRM-triggered drip sequences (#11817)', () => {
       consentBasis: 'in_person',
       consentSource: 'front_desk',
     });
-    const dupSingle = await org.exec<{ id: string }>('kernel.party.create', { kind: 'person', name: 'Dup Single' });
+    const dupSingle = await org.exec<{ partyId: string }>('kernel.party.create', { kind: 'person', name: 'Dup Single' });
     const dealMergedSingle = await org.exec<{ id: string; version: number }>('crm.deal.create', {
-      partyId: dupSingle.id,
+      partyId: dupSingle.partyId,
       title: 'Merged Single Deal',
       amount: '15000000.00',
       stageId: org.openStage.id,
       expectedClose: '2027-01-31',
     });
-    await org.exec('kernel.party.mark_duplicate', { partyId: dupSingle.id, keepId: keptSingle.partyId });
+    await org.exec('kernel.party.mark_duplicate', { partyId: dupSingle.partyId, keepId: keptSingle.partyId });
     await org.exec('crm.deal.move', {
       dealId: dealMergedSingle.id,
       stageId: org.wonStage.id,
@@ -404,15 +404,15 @@ suite('Email CRM-triggered drip sequences (#11817)', () => {
       consentBasis: 'in_person',
       consentSource: 'front_desk',
     });
-    const dupBulk = await org.exec<{ id: string }>('kernel.party.create', { kind: 'person', name: 'Dup Bulk' });
+    const dupBulk = await org.exec<{ partyId: string }>('kernel.party.create', { kind: 'person', name: 'Dup Bulk' });
     const dealMergedBulk = await org.exec<{ id: string; version: number }>('crm.deal.create', {
-      partyId: dupBulk.id,
+      partyId: dupBulk.partyId,
       title: 'Merged Bulk Deal',
       amount: '20000000.00',
       stageId: org.openStage.id,
       expectedClose: '2027-01-31',
     });
-    await org.exec('kernel.party.mark_duplicate', { partyId: dupBulk.id, keepId: keptBulk.partyId });
+    await org.exec('kernel.party.mark_duplicate', { partyId: dupBulk.partyId, keepId: keptBulk.partyId });
     await org.exec('crm.deal.bulk_update', {
       action: 'move_stage',
       dealIds: [dealMergedBulk.id],

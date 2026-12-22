@@ -2447,6 +2447,8 @@ export const emailSequenceEnrollForCrmTrigger = defineCommand({
       .where('s.approved_by', 'is not', null)
       .where('s.approved_at', 'is not', null)
       .where('tp.archived_at', 'is', null)
+      .orderBy('s.id', 'asc')
+      .forShare('s')
       .execute();
 
     if (candidates.length === 0) {

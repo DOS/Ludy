@@ -71,6 +71,22 @@ interface StepDraft {
 let seqStepIdCounter = 0;
 const nextStepId = () => `seq-step-${++seqStepIdCounter}`;
 
+function makeUuid(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  if (typeof globalThis.crypto?.getRandomValues === 'function') {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 16; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
+  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 const DELAY_PRESETS = [
   { hours: 0, key: 'delayImmediate' },
   { hours: 72, key: 'preset3d' },
@@ -364,6 +380,12 @@ export function EmailSequencesPanel({
   const [aiLang, setAiLang] = useState<EmailTemplateLocale>(effectivePack === 'global' ? 'en' : 'vi');
   const [rejectReason, setRejectReason] = useState('');
   const [enrollContactId, setEnrollContactId] = useState('');
+  const [enrollContactSearch, setEnrollContactSearch] = useState('');
+
+  useEffect(() => {
+    setEnrollContactId('');
+    setEnrollContactSearch('');
+  }, [selectedId]);
 
   const listQuery = useQuery(orpc.email.sequences.queryOptions({ input: {} }));
   const marketingStatusQuery = useQuery({
@@ -375,16 +397,22 @@ export function EmailSequencesPanel({
     enabled: Boolean(selectedId),
   });
   const detailForContacts = detailQuery.data;
+  const trimmedEnrollSearch = enrollContactSearch.trim();
   const eligibleContactsQuery = useQuery({
     ...orpc.email.contacts.queryOptions({
       input: {
         topicId: detailForContacts?.topicId,
         status: 'subscribed',
+        ...(trimmedEnrollSearch ? { query: trimmedEnrollSearch } : {}),
         limit: 100,
       },
     }),
     enabled: active && detailForContacts?.status === 'active' && Boolean(detailForContacts.topicId),
   });
+  const eligibleEnrollContacts = (eligibleContactsQuery.data?.contacts ?? []).filter(
+    (c) => !c.suppressed && c.erasedAt === null && c.valueNorm,
+  );
+  const selectedEnrollContactValid = eligibleEnrollContacts.some((c) => c.id === enrollContactId);
 
   const createMutation = useMutation({
     ...orpc.email.createSequence.mutationOptions(),
@@ -913,34 +941,41 @@ export function EmailSequencesPanel({
                     <h4 className="text-sm font-medium text-foreground">{t('enrollmentsHeading')}</h4>
                     {detail.status === 'active' && (
                       <div className="flex flex-wrap items-center gap-2">
+                        <Input
+                          type="search"
+                          aria-label={t('manualEnrollSearchLabel')}
+                          placeholder={t('manualEnrollSearchPlaceholder')}
+                          className="min-h-[44px] w-48"
+                          value={enrollContactSearch}
+                          onChange={(e) => setEnrollContactSearch(e.target.value)}
+                          data-testid="email-sequence-enroll-search"
+                        />
                         <NativeSelect
                           aria-label={t('manualEnrollContactLabel')}
                           className="min-h-[44px] min-w-[200px]"
-                          value={enrollContactId}
+                          value={selectedEnrollContactValid ? enrollContactId : ''}
                           onChange={(e) => setEnrollContactId(e.target.value)}
                           data-testid="email-sequence-enroll-select"
                         >
                           <NativeSelectOption value="">{t('manualEnrollPlaceholder')}</NativeSelectOption>
-                          {(eligibleContactsQuery.data?.contacts ?? [])
-                            .filter((c) => !c.suppressed && c.erasedAt === null && c.valueNorm)
-                            .map((c) => (
-                              <NativeSelectOption key={c.id} value={c.id}>
-                                {c.partyName ? `${c.partyName} (${c.valueNorm})` : c.valueNorm}
-                              </NativeSelectOption>
-                            ))}
+                          {eligibleEnrollContacts.map((c) => (
+                            <NativeSelectOption key={c.id} value={c.id}>
+                              {c.partyName ? `${c.partyName} (${c.valueNorm})` : c.valueNorm}
+                            </NativeSelectOption>
+                          ))}
                         </NativeSelect>
                         <Button
                           type="button"
                           variant="outline"
                           size="sm"
                           className={TOUCH_BUTTON}
-                          disabled={enrollMutation.isPending || !enrollContactId}
+                          disabled={enrollMutation.isPending || !selectedEnrollContactValid}
                           onClick={() => {
-                            if (!enrollContactId) return;
+                            if (!selectedEnrollContactValid) return;
                             enrollMutation.mutate({
                               sequenceId: detail.id,
                               contactPointId: enrollContactId,
-                              idempotencyKey: crypto.randomUUID(),
+                              idempotencyKey: makeUuid(),
                             });
                           }}
                           data-testid="email-sequence-enroll-button"
