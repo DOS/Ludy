@@ -231,9 +231,10 @@ export const stockUnassigned = defineQuery({
             OR l.debit_account IN (SELECT o.code FROM ludy_finance.org_account AS o WHERE o.org_id = l.org_id AND o.root_code = ${STOCK_GOODS_ACCOUNT.purchase})
             OR (
               EXISTS (
-                SELECT 1 FROM ludy_finance.books AS b
+                SELECT 1 FROM ludy_finance.legal_entity_books AS b
                  WHERE b.org_id = l.org_id
                    AND b.legal_entity_id = d.legal_entity_id
+                   AND b.effective_from <= d.invoice_date
                    AND b.regime IN ('us_gaap', 'uk_gaap', 'ifrs_sme')
               )
               AND (
@@ -300,11 +301,16 @@ export const stockAssign = defineCommand({
       .executeTakeFirst();
     if (made) throw new DomainError('STOCK_LINE_ASSIGNED', 409, 'Dòng này đã được gán cho một mặt hàng');
     const account = line.direction === 'sale' ? line.credit_account : line.debit_account;
+    const invoiceDate = isoDate(line.invoice_date);
     const goods =
       account === null
         ? new Set<string>()
-        : await goodsAccounts(ctx, line.direction, [account], { legalEntityId: line.legal_entity_id, date: isoDate(line.invoice_date) });
-    const onDefaultSale = line.direction === 'sale' && account === STOCK_SALE_DEFAULT_ACCOUNT;
+        : await goodsAccounts(ctx, line.direction, [account], { legalEntityId: line.legal_entity_id, date: invoiceDate });
+    const lineRegime = regimeOf(await booksOn(ctx, line.legal_entity_id, invoiceDate));
+    const intlDefaultSaleAccount = isInternationalRegime(lineRegime) ? accountFor(lineRegime, 'operating_revenue') : null;
+    const onDefaultSale =
+      line.direction === 'sale' &&
+      (account === STOCK_SALE_DEFAULT_ACCOUNT || (intlDefaultSaleAccount !== null && account === intlDefaultSaleAccount));
     if (account === null || !(goods.has(account) || onDefaultSale) || line.correction_kind === 'adjustment' || !money(line.amount).greaterThan(0)) {
       throw new DomainError('STOCK_LINE_NOT_GOODS', 422, 'Chỉ dòng hàng hóa mới gán được vào kho');
     }

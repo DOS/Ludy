@@ -61,6 +61,7 @@ import {
   VOUCHER_LABELS,
   VOUCHER_SOURCE,
   buildVoucherJournalEntries,
+  isFxGainAccount,
   voucherEntryDescription,
   voucherProblems,
   voucherTitle,

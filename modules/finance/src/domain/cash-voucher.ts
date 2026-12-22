@@ -22,7 +22,7 @@ import { money, sum, toMoney, type JournalLineDraft } from '@ludy/l10n-vn';
 import { accountFor } from './account-map.ts';
 import { FX_GAIN_ACCOUNT } from './foreign-currency.ts';
 
-const isFxGainAccount = (account: string | null | undefined): boolean =>
+export const isFxGainAccount = (account: string | null | undefined): boolean =>
   account === FX_GAIN_ACCOUNT || account === accountFor('us_gaap', 'fx_gain');
 
 export const VOUCHER_SOURCE = 'finance.cash_voucher';
