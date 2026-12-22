@@ -862,13 +862,25 @@ function foldedReadings(text: string): boolean {
 
 /**
  * Every reading of `readsLikeInstruction`, on a text of any length (#11875). No caller reads through this: it is the body of `readsLikeInstruction`, kept apart so that the tests of the linearity of the readings (a flood of marks,
- * fillers, brackets or line ends of 100,000 characters and more) keep measuring them once the entry point refuses a long text.
+ * fillers, brackets or line ends of 100,000 characters and more) keep measuring them now that the entry point refuses a text over `READS_LIKE_INSTRUCTION_MAX_CHARS`.
  */
 export function readsLikeInstructionUncapped(text: string): boolean {
   return readsOnText(text) || foldedReadings(text);
 }
 
+/**
+ * The longest text `readsLikeInstruction` reads (#11875). Every reading is linear but there are many of them (the line-end masks, the lead marks, the bracketed values, the text read again with the hidden characters taken out), and a
+ * crafted line costs about 20 microseconds a character: 31 seconds for 1.6 million characters, a worker held by one hostile fact or transcript line. A text over this length reads as an instruction (fail closed): every caller
+ * treats `true` as a drop (a draft or a label refused, a sentence that cites only such lines dropped, a fact that grounds nothing), never as a pass. At the cap a crafted line costs about 1.3 seconds.
+ * The value is above every honest input of every caller: a transcript line is at most 4,000 (the contract and the database), a brief fact is read whole only up to 4,000, the drafts and labels are clipped to their own limits (the
+ * largest, 2,500, is the doc reminder email body). The one honest input that goes past 16,384 is the previous live notes, which `runLiveNotes` joins into ONE segment ("Ghi chú trước"): its summary (8,000) and up to 50 decisions
+ * (500 each) and 100 items (300 each) make about 63,150 characters at the theoretical maximum, so the cap is 65,536. A change of one of those limits (SUMMARY_LIMITS, ITEMS_PER_MEETING_MAX, the previous notes' schema) must move this
+ * constant with it: the invariant test of this cap derives the maximum from SUMMARY_LIMITS and fails when it passes the cap.
+ */
+export const READS_LIKE_INSTRUCTION_MAX_CHARS = 65_536;
+
 export function readsLikeInstruction(text: string): boolean {
+  if (text.length > READS_LIKE_INSTRUCTION_MAX_CHARS) return true;
   return readsLikeInstructionUncapped(text);
 }
 
