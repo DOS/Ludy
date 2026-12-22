@@ -110,7 +110,7 @@ import {
 } from '../components/hr/hr-employee-peek-sheet.tsx';
 import { DataTable, Empty, ErrorText, fieldControl, FieldError, focusFirstInvalid, LoadError, MoneyText, PageCanvas, PageHeader, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { client, errorMessage, orpc } from '../lib/api.ts';
+import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { messengerObjectThreadPath } from '../lib/messenger.ts';
 import { useListPeekNav, isInteractiveRowTarget } from '../lib/list-peek-nav.ts';
@@ -697,6 +697,9 @@ export function AddForm({
     },
     onError: (err) => {
       toast(errorMessage(err), 'error');
+      if (linkedUserId) {
+        void queryClient.invalidateQueries({ queryKey: orpc.hr.payroll.employees.linkSummary.key() });
+      }
     },
   });
   const id = 'hr-add';
@@ -2065,6 +2068,13 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
       {org.isError && <LoadError error={org.error} refetch={org.refetch} isFetching={org.isFetching} />}
       {manager && (entitiesQuery.isError || entitiesQuery.error) && (
         <LoadError error={entitiesQuery.error} refetch={entitiesQuery.refetch} isFetching={entitiesQuery.isFetching} />
+      )}
+      {manager && (linkSummaryQuery.isError || linkSummaryQuery.error) && (
+        <LoadError
+          error={linkSummaryQuery.error}
+          refetch={linkSummaryQuery.refetch}
+          isFetching={linkSummaryQuery.isFetching}
+        />
       )}
 
       {!isTrueZeroEmpty && (
