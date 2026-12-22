@@ -182,9 +182,14 @@ export function honestFactTotal(sentenceText: string, citedTexts: readonly strin
   // The sentence first (a short text), the cited facts only for a sentence of one of the shapes.
   // Only one closing full stop or exclamation mark, after at most one blank, as #11736 does: a question ("?", "?!") makes no claim and is no sentence of a shape.
   const text = safeNormalize(sentenceText, 'NFC').trim().toLowerCase().replace(/\s+/gu, ' ').replace(/ ?[.!]?$/u, '');
-  const shape = FACT_TOTALS.find(({ sentence }) => sentence.test(text));
+  let n = '';
+  const shape = FACT_TOTALS.find(({ sentence }) => {
+    const found = sentence.exec(text);
+    if (found === null) return false;
+    n = found.groups!.n!;
+    return true;
+  });
   if (shape === undefined) return false;
-  const n = shape.sentence.exec(text)!.groups!.n!;
   const labelled = citedTexts.map((cited, at) => ({ cited, at })).filter(({ cited }) => base.labelledFactOf(withoutDays(cited)) !== null);
   if (labelled.length !== 1) return false;
   const { cited, at } = labelled[0]!;
