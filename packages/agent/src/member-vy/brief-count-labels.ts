@@ -71,7 +71,8 @@ export function withoutTypedPieces(factText: string, typed: readonly string[]): 
 
 /**
  * The TITLE pieces among the typed pieces of a fact line (#11547): a title sits right after the ": " that code writes after the party ("eSign contract for <name>: <title> (...)"), a party name after "for ", a pending item inside the
- * parenthesis. Only a title can be quoted by a clause that starts with a title head, so a customer or supplier named "Hợp đồng 2 bên" quotes nothing. Pieces are found in order as in `withoutTypedPieces`; a piece that cannot be
+ * parenthesis. Only a title can be quoted by a clause that starts with a title head, so a customer or supplier named "Hợp đồng 2 bên" quotes nothing. "Title" here means a typed piece right after ": ", which also covers the other typed values
+ * that code writes after ": " (an owner, a stage, a bill number): a bill numbered like a title head would quote it, which is implausible and narrower than reading every typed piece (a known residual, #11547). Pieces are found in order as in `withoutTypedPieces`; a piece that cannot be
  * found gives no title at all (fail closed). Linear.
  */
 export function typedTitlesOf(factText: string, typed: readonly string[] | undefined): string[] {
