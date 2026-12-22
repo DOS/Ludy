@@ -88,7 +88,7 @@ export function MessengerThreadPanel({
   const tObj = useTranslations('messenger.objectTypes');
   const tCh = useTranslations('messenger.channel');
   const tVyPackager = useTranslations('messenger.vyPackager');
-  const [replyPrefill, setReplyPrefill] = useState<{ text: string; nonce: number } | null>(null);
+  const [replyPrefill, setReplyPrefill] = useState<{ text: string; seq: number } | null>(null);
 
   const threadQueryOptions = orpc.messenger.messageList.queryOptions({
     input: { channelId, parentMessageId: parentMessage.id, limit: 100 },
@@ -236,7 +236,7 @@ export function MessengerThreadPanel({
             onDeleteMessage={onDeleteMessage}
             onApprovalDecided={onApprovalDecided}
             onAppCardReplyPrompt={(promptText) =>
-              setReplyPrefill((prev) => ({ text: promptText, nonce: (prev?.nonce ?? 0) + 1 }))
+              setReplyPrefill((prev) => ({ text: promptText, seq: (prev?.seq ?? 0) + 1 }))
             }
           />
         </div>
@@ -287,7 +287,7 @@ export function MessengerThreadPanel({
         aiStatus={aiStatus}
         disabled={!canSend}
         sending={sendReply.isPending}
-        prefill={replyPrefill}
+        prefillDraft={replyPrefill}
         testIdPrefix="messenger-thread-composer"
         onSend={(body) =>
           sendReply.mutateAsync({
