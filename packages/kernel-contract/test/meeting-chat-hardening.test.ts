@@ -395,14 +395,14 @@ describe('link budget parity (CHAT_LINK_MAX = 500) and link sanitization (#11507
 
 describe('combining-mark and whitespace-safe cut() and channel label hygiene (#11507)', () => {
   it('trims trailing whitespace and backs off split combining-mark clusters without breaking surrogate pairs', () => {
-    // Trailing whitespace exposed by slicing at 200.
+    // Trailing whitespace exposed by slicing at 200 (after followupClean collapses internal whitespace to one space).
     const trailingSpace = buildChatMessage({
       lang: 'vi',
-      title: `${'a'.repeat(198)}   extra`,
+      title: `${'a'.repeat(199)} extra`,
       day: '2026-11-13',
       facts: { summary: '', decisions: [], items: [] },
     });
-    expect(trailingSpace.title).toBe('a'.repeat(198));
+    expect(trailingSpace.title).toBe('a'.repeat(199));
 
     // Split combining-mark cluster at boundary across all explicit Hermes-safe Unicode ranges.
     const marks = ['\u0301', '\u1ab0', '\u1dc0', '\u20d0', '\ufe20'];
@@ -434,7 +434,7 @@ describe('combining-mark and whitespace-safe cut() and channel label hygiene (#1
     expect(emojiCombining.title).toBe('a'.repeat(199));
     expect(hasLoneSurrogate(emojiCombining.title)).toBe(false);
 
-    // Pure surrogate pairs still slice cleanly to 200 code points.
+    // Pure surrogate pairs still slice cleanly to 200 code points and validate under zChatMessage.
     const emojiOnly = buildChatMessage({
       lang: 'vi',
       title: '😀'.repeat(250),
@@ -443,6 +443,8 @@ describe('combining-mark and whitespace-safe cut() and channel label hygiene (#1
     });
     expect(emojiOnly.title).toBe('😀'.repeat(200));
     expect(hasLoneSurrogate(emojiOnly.title)).toBe(false);
+    expect(zChatMessage.safeParse(emojiOnly).success).toBe(true);
+    expect(zChatMessage.safeParse({ ...emojiOnly, title: '😀'.repeat(201) }).success).toBe(false);
 
     // Adversarial all-combining-mark title falls back to '-'.
     const allCombining = buildChatMessage({
@@ -469,8 +471,8 @@ describe('combining-mark and whitespace-safe cut() and channel label hygiene (#1
       envelope: 'AQID',
     });
 
-    // Valid labels (including trimmed spaces and emoji with variation selector).
-    for (const okLabel of ['Kênh #hop-giao-ban', '  Nhóm Kinh doanh  ', '⚠️ Cảnh báo', 'a'.repeat(CHAT_LABEL_MAX)]) {
+    // Valid labels (including trimmed spaces, variation-selector emoji, ZWJ joined emoji, and astral code-point cap).
+    for (const okLabel of ['Kênh #hop-giao-ban', '  Nhóm Kinh doanh  ', '⚠️ Cảnh báo', '👩‍💻 Dev', 'a'.repeat(CHAT_LABEL_MAX), '😀'.repeat(CHAT_LABEL_MAX)]) {
       const callParsed = zChatChannelSaveCall.safeParse(callOf(okLabel));
       const saveParsed = zChatChannelSave.safeParse(saveOf(okLabel));
       expect(callParsed.success).toBe(true);
@@ -485,6 +487,8 @@ describe('combining-mark and whitespace-safe cut() and channel label hygiene (#1
       '\u00a0',
       '\u200B',
       '  \u200B  ',
+      '\u200D',
+      '  \u200D  ',
       '\uFEFF',
       '\u2800',
       '\u3164',
@@ -511,6 +515,7 @@ describe('combining-mark and whitespace-safe cut() and channel label hygiene (#1
       'Kênh\ud800Mới',
       'Kênh\udc00Mới',
       'a'.repeat(CHAT_LABEL_MAX + 1),
+      '😀'.repeat(CHAT_LABEL_MAX + 1),
     ];
     for (const badLabel of badLabels) {
       expect(zChatChannelSaveCall.safeParse(callOf(badLabel)).success).toBe(false);

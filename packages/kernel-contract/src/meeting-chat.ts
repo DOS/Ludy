@@ -184,24 +184,33 @@ const zChatLink = z
   .refine((v) => !INVISIBLE_TEST_RE.test(v) && !VARIATION_TEST_RE.test(v) && !hasLoneSurrogate(v), 'Link cannot contain control, BiDi, invisible, or lone surrogate characters')
   .nullable();
 
+const zCodePointString = (min: number, max: number) =>
+  z
+    .string()
+    .min(min)
+    .max(max * 2)
+    .refine((value) => Array.from(value).length <= max, `At most ${max} characters`);
+
 const zChatChannelLabel = z
   .string()
-  .refine((v) => !INVISIBLE_TEST_RE.test(v) && !hasLoneSurrogate(v), 'Channel label cannot contain control, BiDi, invisible, or lone surrogate characters')
+  // Reject controls, BiDi, invisible chars, and lone surrogates; allow U+200D (ZWJ) inside joined emoji while still rejecting ZWJ/variation-selector-only labels below.
+  .refine((v) => !INVISIBLE_TEST_RE.test(v.replace(/\u200d/g, '')) && !hasLoneSurrogate(v), 'Channel label cannot contain control, BiDi, invisible, or lone surrogate characters')
   .trim()
   .min(1)
-  .max(CHAT_LABEL_MAX)
-  .refine((v) => v.replace(VARIATION_RE, '').trim().length > 0, 'Channel label must contain visible characters');
+  .max(CHAT_LABEL_MAX * 2)
+  .refine((v) => Array.from(v).length <= CHAT_LABEL_MAX, `Channel label must be at most ${CHAT_LABEL_MAX} characters`)
+  .refine((v) => v.replace(/\u200d/g, '').replace(VARIATION_RE, '').trim().length > 0, 'Channel label must contain visible characters');
 
 export const zChatMessage = z.strictObject({
   v: z.literal(1),
   lang: zMeetingLanguage,
-  title: z.string().min(1).max(CHAT_TITLE_MAX),
+  title: zCodePointString(1, CHAT_TITLE_MAX),
   // The meeting's day in Vietnam time, yyyy-mm-dd (real Gregorian calendar date).
   day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((value) => isValidIsoDay(value), 'Invalid Gregorian calendar date'),
-  summary: z.string().max(RESULT_SUMMARY_MAX),
-  decisions: z.array(z.string().min(1).max(RESULT_DECISION_MAX)).max(RESULT_DECISIONS_MAX),
+  summary: zCodePointString(0, RESULT_SUMMARY_MAX),
+  decisions: z.array(zCodePointString(1, RESULT_DECISION_MAX)).max(RESULT_DECISIONS_MAX),
   items: z
-    .array(z.strictObject({ title: z.string().min(1).max(ITEM_TITLE_MAX), who: z.string().max(CHAT_WHO_MAX), when: z.string().max(CHAT_WHEN_MAX) }))
+    .array(z.strictObject({ title: zCodePointString(1, ITEM_TITLE_MAX), who: zCodePointString(0, CHAT_WHO_MAX), when: zCodePointString(0, CHAT_WHEN_MAX) }))
     .max(ITEMS_PER_MEETING_MAX),
 });
 export type ChatMessage = z.infer<typeof zChatMessage>;
