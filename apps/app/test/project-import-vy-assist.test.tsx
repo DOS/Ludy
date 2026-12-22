@@ -253,6 +253,8 @@ describe('ProjectImportVyAssistCard UI & i18n (#11628)', () => {
       'utf8',
     );
     expect(dialogSrc).toContain('ProjectImportVyAssistCard');
+    expect(dialogSrc).toContain("field === 'due_date'");
+    expect(dialogSrc).toContain("field === 'section'");
   });
 
   it('redacts emails, phones, URLs, and UUIDs client-side while preserving dates, column alignment, and capping bounds', () => {
@@ -287,7 +289,7 @@ describe('ProjectImportVyAssistCard UI & i18n (#11628)', () => {
         distinctStatuses={['Đợi khách duyệt', 'Đang làm dở']}
         duplicateCount={1}
         overdueCount={0}
-        columnMapping={{ 'Đầu việc': 'ignore' }}
+        columnMapping={{ 'Đầu việc': 'ignore', 'Tiến độ': 'column', 'Người phụ trách': 'dueOn' }}
         statusMapping={{}}
         onApplyMapping={() => undefined}
         initialResult={SAMPLE_AI_RESULT}
@@ -299,6 +301,8 @@ describe('ProjectImportVyAssistCard UI & i18n (#11628)', () => {
     expect(htmlAi).toContain('role="region"');
     expect(htmlAi).toContain('tabindex="0"');
     expect(htmlAi).toContain('Áp dụng gợi ý vào Bước 2');
+    expect(htmlAi).toContain('Nhóm / Phần');
+    expect(htmlAi).toContain('Hạn hoàn thành');
 
     for (const reason of ['off', 'paused', 'forbidden', 'budget', 'busy', 'refused'] as const) {
       const htmlFallback = renderSsr(
@@ -397,6 +401,32 @@ describe('ProjectImportVyAssistCard UI & i18n (#11628)', () => {
         'Đang làm dở': 'in_progress',
       },
     });
+    expect(findByTestId(container, 'project-import-vy-assist-applied')).not.toBeNull();
+
+    // Preview-derived duplicateCount / overdueCount / distinctStatuses changing after Apply
+    // must NOT reset the Vy proposal surface or applied confirmation.
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.client}>
+          <IntlProvider locale="vi" messages={catalog('vi')}>
+            <ProjectImportVyAssistCard
+              format="csv"
+              headers={['Đầu việc', 'Tiến độ', 'Người phụ trách']}
+              sampleRows={[
+                ['Việc 1', 'Đợi khách duyệt', 'secret.person@acme.test / 0912345678'],
+              ]}
+              distinctStatuses={['Đợi khách duyệt', 'Đang làm dở', 'Mới']}
+              duplicateCount={0}
+              overdueCount={3}
+              columnMapping={{ 'Đầu việc': 'title', 'Tiến độ': 'status', 'Người phụ trách': 'assignee' }}
+              statusMapping={{ 'Đợi khách duyệt': 'in_review', 'Đang làm dở': 'in_progress' }}
+              onApplyMapping={(patch) => appliedPatches.push(patch)}
+            />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+    expect(findByTestId(container, 'project-import-vy-assist-surface')).not.toBeNull();
     expect(findByTestId(container, 'project-import-vy-assist-applied')).not.toBeNull();
 
     await act(async () => {

@@ -152,6 +152,7 @@ function ProjectImportDialogBody({
   const [pasteText, setPasteText] = useState('');
   const [sourceLabel, setSourceLabel] = useState('');
   const [source, setSource] = useState<ProjectImportSourceData | null>(null);
+  const [sourceRevision, setSourceRevision] = useState(0);
   const [clientError, setClientError] = useState<ProjectImportClientErrorCode | null>(null);
 
   const [projectName, setProjectName] = useState('');
@@ -203,6 +204,7 @@ function ProjectImportDialogBody({
     (nextSource: ProjectImportSourceData, label: string) => {
       setSource(nextSource);
       setSourceLabel(label);
+      setSourceRevision((rev) => rev + 1);
       setClientError(null);
       setSummary(null);
       if (mode === 'new') {
@@ -256,7 +258,14 @@ function ProjectImportDialogBody({
       statusMapping?: Record<string, ProjectImportStatus>;
     }) => {
       if (patch.columnMapping && source?.kind === 'tabular') {
-        setColumnMapping((prev) => applyColumnMappingPatch(source.headers, prev, patch.columnMapping!));
+        const normalizedPatch: Record<string, string> = {};
+        for (const [header, field] of Object.entries(patch.columnMapping)) {
+          if (field === 'due_date') normalizedPatch[header] = 'dueOn';
+          else if (field === 'section') normalizedPatch[header] = 'column';
+          else if (field === 'ignore') normalizedPatch[header] = '';
+          else normalizedPatch[header] = field;
+        }
+        setColumnMapping((prev) => applyColumnMappingPatch(source.headers, prev, normalizedPatch));
       }
       if (patch.statusMapping) {
         setStatusMapping((prev) => {
@@ -685,7 +694,7 @@ function ProjectImportDialogBody({
                   columnMapping={columnMapping}
                   statusMapping={statusMapping}
                   onApplyMapping={handleApplyAssistMapping}
-                  importSessionKey={`${mode}:${targetProjectId ?? ''}:${sourceLabel}:${source.format}`}
+                  importSessionKey={`${mode}:${targetProjectId ?? ''}:${sourceRevision}:${sourceLabel}:${source.format}`}
                   disabled={importMutation.isPending}
                 />
               ))}

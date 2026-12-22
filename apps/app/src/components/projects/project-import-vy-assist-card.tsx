@@ -226,8 +226,10 @@ function currentFieldDisplay(
   raw: string | undefined,
   t: ReturnType<typeof useTranslations<'projects.importVyAssist'>>,
 ): string {
-  if (!raw || !ALLOWED_FIELD_SET.has(raw)) return t('fields.ignore');
-  return t(FIELD_LABEL_KEYS[raw as ProjectImportAssistField]);
+  const normalized =
+    raw === 'dueOn' ? 'due_date' : raw === 'column' ? 'section' : raw;
+  if (!normalized || !ALLOWED_FIELD_SET.has(normalized)) return t('fields.ignore');
+  return t(FIELD_LABEL_KEYS[normalized as ProjectImportAssistField]);
 }
 
 function currentStatusDisplay(
@@ -263,11 +265,8 @@ export function ProjectImportVyAssistCard({
         format,
         locale,
         headers.join('\u0001'),
-        distinctStatuses.join('\u0001'),
-        String(duplicateCount),
-        String(overdueCount),
       ].join('\u0002'),
-    [importSessionKey, format, locale, headers, distinctStatuses, duplicateCount, overdueCount],
+    [importSessionKey, format, locale, headers],
   );
 
   const activeSessionRef = useRef(sessionSignature);
