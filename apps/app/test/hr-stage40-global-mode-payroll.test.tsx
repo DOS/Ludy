@@ -173,6 +173,7 @@ const {
   HrPayrollContent,
   Sheet,
   Payslip,
+  InputsForm,
   resolvePayrollTabParam,
   stateOf,
   inputsOf,
@@ -852,6 +853,25 @@ describe('Stage 40 S40-3 (#11629): Web Global Mode HR & Multi-Currency Core Payr
       const vndPayload = inputsOf(vndEdited, 'VND', 'vi', vndInitial);
       expect(vndPayload.bonus).toBe('500000');
       expect(vndPayload.allowances[0]?.amount).toBe('1234.5');
+
+      // InputsForm renders interpolated validation message in both en and vi when an amount is invalid
+      const invalidLine = {
+        ...makeSheet('global', 'USD').lines[0]!,
+        inputs: { bonus: 'invalid', advance: '0' },
+      };
+      const enErrHtml = renderUi(
+        <InputsForm line={invalidLine} currency="USD" onDone={() => undefined} />,
+        { locale: 'en', currency: 'USD' },
+      );
+      expect(enErrHtml).toContain('Enter a valid non-negative amount in USD (max 2 decimal places).');
+      expect(enErrHtml).not.toContain('hrPayroll.globalDeductionRules.validation.flatAmount');
+
+      const viErrHtml = renderUi(
+        <InputsForm line={invalidLine} currency="USD" onDone={() => undefined} />,
+        { locale: 'vi', currency: 'USD' },
+      );
+      expect(viErrHtml).toContain('Nhập số tiền không âm hợp lệ theo USD (tối đa 2 chữ số thập phân).');
+      expect(viErrHtml).not.toContain('hrPayroll.globalDeductionRules.validation.flatAmount');
     });
 
     it('preserves currency minor units in budget planner payloads (USD 2 dp, JPY 0 dp) and per-worked-day previews', () => {

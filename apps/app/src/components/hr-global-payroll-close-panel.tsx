@@ -10,7 +10,7 @@
 // Strictly obeys #1210 (DESIGN.md 1.1): zero "Ask Ly" / "Hỏi Ly" buttons, zero coworker chat drawers.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import type {
   HrBankFileCsvExportResult,
@@ -148,6 +148,17 @@ export function HrGlobalPayrollClosePanel({
       toast(errorMessage(err), 'error');
     },
   });
+
+  // Reset Ly's cached check badges whenever the run's status or line figures change so stale "clear" badges never linger.
+  const runFingerprint = `${runId ?? ''}|${runStatus ?? ''}|${lines.map((l) => `${l.id}:${l.status}:${l.net ?? ''}`).join(',')}`;
+  const prevFingerprintRef = useRef(runFingerprint);
+  const resetBriefRef = useRef(briefMut.reset);
+  resetBriefRef.current = briefMut.reset;
+  useEffect(() => {
+    if (prevFingerprintRef.current === runFingerprint) return;
+    prevFingerprintRef.current = runFingerprint;
+    resetBriefRef.current();
+  }, [runFingerprint]);
 
   const payslipPdfMut = useMutation({
     mutationFn: (lineId: string) => client.hr.payroll.lines.payslipPdf({ lineId }),

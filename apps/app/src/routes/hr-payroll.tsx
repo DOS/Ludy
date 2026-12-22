@@ -76,6 +76,7 @@ import { getCurrentOrg } from '../lib/http-fetch.ts';
 import {
   downloadBase64File,
   formatHrCanonicalForLocale,
+  hrCurrencyMinorUnits,
   normalizeHrCurrency,
   normalizeHrCurrencyInput,
   normalizeHrSignedCurrencyInput,
@@ -484,7 +485,10 @@ export function InputsForm({
         />
         {moneyInvalid && (
           <p id={`in-${line.id}-${key}-err`} role="alert" className="text-xs text-destructive">
-            {t('globalDeductionRules.validation.flatAmount')}
+            {t('globalDeductionRules.validation.flatAmount', {
+              currency: activeCurrency,
+              decimals: String(hrCurrencyMinorUnits(activeCurrency)),
+            })}
           </p>
         )}
       </div>
