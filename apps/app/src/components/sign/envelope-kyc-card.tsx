@@ -83,7 +83,9 @@ function KycSlotRow({
   const [expectedTaxCode, setExpectedTaxCode] = useState(findings?.expectedTaxCode ?? '');
   const [idQrOrText, setIdQrOrText] = useState('');
   const [manualNote, setManualNote] = useState(findings?.manualNote ?? '');
-  const [dirtyInputs, setDirtyInputs] = useState(false);
+  const [entityDirty, setEntityDirty] = useState(false);
+  const [taxCodeDirty, setTaxCodeDirty] = useState(false);
+  const [noteDirty, setNoteDirty] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null);
   const [aiNoticeKey, setAiNoticeKey] = useState<AiNoticeKey | null>(null);
@@ -92,11 +94,24 @@ function KycSlotRow({
   const isImage = slot.contentType === 'image/png' || slot.contentType === 'image/jpeg';
 
   useEffect(() => {
-    if (dirtyInputs) return;
-    setExpectedEntity(findings?.expectedEntityName ?? slot.obligationCounterpartyName ?? '');
-    setExpectedTaxCode(findings?.expectedTaxCode ?? '');
-    setManualNote(findings?.manualNote ?? '');
-  }, [dirtyInputs, findings?.expectedEntityName, findings?.expectedTaxCode, findings?.manualNote, slot.obligationCounterpartyName]);
+    if (!entityDirty) {
+      setExpectedEntity(findings?.expectedEntityName ?? slot.obligationCounterpartyName ?? '');
+    }
+    if (!taxCodeDirty) {
+      setExpectedTaxCode(findings?.expectedTaxCode ?? '');
+    }
+    if (!noteDirty) {
+      setManualNote(findings?.manualNote ?? '');
+    }
+  }, [
+    entityDirty,
+    taxCodeDirty,
+    noteDirty,
+    findings?.expectedEntityName,
+    findings?.expectedTaxCode,
+    findings?.manualNote,
+    slot.obligationCounterpartyName,
+  ]);
 
   useEffect(() => {
     if (!previewOpen || !isImage) {
@@ -148,14 +163,15 @@ function KycSlotRow({
       return signApi.runKycDeterministic({
         envelopeId,
         fieldId: slot.fieldId,
-        ...(dirtyInputs || trimmedEntity ? { expectedEntityName: trimmedEntity || null } : {}),
-        ...(dirtyInputs || trimmedTaxCode ? { expectedTaxCode: trimmedTaxCode || null } : {}),
+        ...(entityDirty || trimmedEntity ? { expectedEntityName: trimmedEntity || null } : {}),
+        ...(taxCodeDirty || trimmedTaxCode ? { expectedTaxCode: trimmedTaxCode || null } : {}),
         ...(idQrOrText.trim() ? { idQrOrText: idQrOrText.trim() } : {}),
         ...(pages !== undefined ? { attachmentPages: pages } : {}),
       });
     },
     onSuccess: async () => {
-      setDirtyInputs(false);
+      setEntityDirty(false);
+      setTaxCodeDirty(false);
       toast(t('kyc.deterministicDoneToast'));
       await invalidateKyc();
     },
@@ -174,8 +190,8 @@ function KycSlotRow({
       return signApi.analyzeKycWithVy({
         envelopeId,
         fieldId: slot.fieldId,
-        ...(dirtyInputs || trimmedEntity ? { expectedEntityName: trimmedEntity || null } : {}),
-        ...(dirtyInputs || trimmedTaxCode ? { expectedTaxCode: trimmedTaxCode || null } : {}),
+        ...(entityDirty || trimmedEntity ? { expectedEntityName: trimmedEntity || null } : {}),
+        ...(taxCodeDirty || trimmedTaxCode ? { expectedTaxCode: trimmedTaxCode || null } : {}),
         ...(pages && pages.length > 0 ? { attachmentPages: pages } : {}),
       });
     },
@@ -191,7 +207,8 @@ function KycSlotRow({
       } else if (res.ai === 'failed' || res.ai === 'not_ready') {
         setAiNoticeKey('aiFailedNotice');
       } else {
-        setDirtyInputs(false);
+        setEntityDirty(false);
+        setTaxCodeDirty(false);
         setAiNoticeKey(null);
       }
       await invalidateKyc();
@@ -214,7 +231,9 @@ function KycSlotRow({
       });
     },
     onSuccess: async (saved) => {
-      setDirtyInputs(false);
+      setEntityDirty(false);
+      setTaxCodeDirty(false);
+      setNoteDirty(false);
       toast(saved.status === 'matched' ? t('kyc.confirmedMatchedToast') : t('kyc.confirmedMismatchToast'));
       await invalidateKyc();
     },
@@ -301,7 +320,7 @@ function KycSlotRow({
               className="h-8 text-xs max-md:min-h-11"
               onChange={(e) => {
                 setExpectedEntity(e.target.value);
-                setDirtyInputs(true);
+                setEntityDirty(true);
               }}
             />
           </div>
@@ -316,7 +335,7 @@ function KycSlotRow({
               className="h-8 font-mono text-xs max-md:min-h-11"
               onChange={(e) => {
                 setExpectedTaxCode(e.target.value);
-                setDirtyInputs(true);
+                setTaxCodeDirty(true);
               }}
             />
           </div>
@@ -570,7 +589,7 @@ function KycSlotRow({
               className="h-8 text-xs max-md:min-h-11"
               onChange={(e) => {
                 setManualNote(e.target.value);
-                setDirtyInputs(true);
+                setNoteDirty(true);
               }}
             />
           </div>

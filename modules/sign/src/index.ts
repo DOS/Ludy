@@ -366,6 +366,7 @@ export {
   type SignKycSource,
 } from './kyc.ts';
 export {
+  SIGN_KYC_PDF_MAX_PNG_PIXELS,
   buildWatermarkedKycAuditPdf,
   decodePngToRgb,
   formatKycWatermarkText,

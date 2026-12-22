@@ -10,7 +10,7 @@ import { SIGN_PDF_A4_HEIGHT, SIGN_PDF_A4_WIDTH, SignPdfDocument, type SignPdfIma
 const MAX_IMAGE_DIM = 16_384;
 const MAX_JPEG_PIXELS = 64_000_000;
 const MAX_PNG_PIXELS = 8_000_000;
-const MAX_TOTAL_PNG_PIXELS_PER_PDF = 24_000_000;
+export const SIGN_KYC_PDF_MAX_PNG_PIXELS = 24_000_000;
 const MAX_PNG_INFLATED_BYTES = 32 * 1024 * 1024;
 const PNG_MAGIC = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
 
@@ -30,6 +30,7 @@ export interface WatermarkedKycAuditPdfInput {
   readonly signingDateIso: string;
   readonly locale?: 'vi' | 'en' | undefined;
   readonly attachments: readonly WatermarkedKycAttachmentInput[];
+  readonly pngPixelBudget?: { remaining: number } | undefined;
 }
 
 export function normalizeKycContractRef(certificateCode: string | null | undefined, envelopeId: string): string {
@@ -400,7 +401,7 @@ export function buildWatermarkedKycAuditPdf(input: WatermarkedKycAuditPdfInput):
     return doc.toBytes();
   }
 
-  let remainingPngPixels = MAX_TOTAL_PNG_PIXELS_PER_PDF;
+  const pngPixelBudget = input.pngPixelBudget ?? { remaining: SIGN_KYC_PDF_MAX_PNG_PIXELS };
   for (let i = 0; i < attachments.length; i += 1) {
     const att = attachments[i]!;
     const page = doc.addPage();
@@ -473,9 +474,9 @@ export function buildWatermarkedKycAuditPdf(input: WatermarkedKycAuditPdfInput):
       lineWidth: 0.8,
     });
 
-    const decoded = decodeAttachmentImage(att.contentType, att.bytes, remainingPngPixels);
+    const decoded = decodeAttachmentImage(att.contentType, att.bytes, pngPixelBudget.remaining);
     if (decoded && decoded.kind === 'rgb') {
-      remainingPngPixels = Math.max(0, remainingPngPixels - decoded.width * decoded.height);
+      pngPixelBudget.remaining = Math.max(0, pngPixelBudget.remaining - decoded.width * decoded.height);
     }
     if (decoded) {
       const pad = 12;

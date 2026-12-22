@@ -125,7 +125,7 @@ function extractExpectationsFromFieldList(
       (labelNorm && CONTRACT_CCCD_FIELD_RE.test(labelNorm))
     ) {
       const digits = rawVal.replace(/\D+/g, '');
-      if (digits.length >= 9 && digits.length <= 12) {
+      if (digits.length === 9 || digits.length === 12) {
         nationalIds.add(digits);
       }
     } else if (
@@ -538,7 +538,7 @@ export function evaluateDeterministicKycAttachment(input: DeterministicKycEvalIn
       ? stripFormatControl(input.expectedNationalId).replace(/\D+/g, '')
       : '';
     if (extractedNationalIds.length > 0) {
-      if (expectedNationalIdDigits.length >= 9) {
+      if (expectedNationalIdDigits.length === 12) {
         const matchedId = extractedNationalIds.find((id) => id === expectedNationalIdDigits) ?? null;
         deterministicChecks.push({
           category: 'national_id',
@@ -548,6 +548,14 @@ export function evaluateDeterministicKycAttachment(input: DeterministicKycEvalIn
           detail: matchedId
             ? 'Detected CCCD number matches contract field.'
             : 'Detected CCCD number differs from contract field; verify before countersigning.',
+        });
+      } else if (expectedNationalIdDigits.length === 9) {
+        deterministicChecks.push({
+          category: 'national_id',
+          status: 'needs_review',
+          extractedValue: maskIdNumberLast4(extractedNationalIds[0]!),
+          expectedValue: maskIdNumberLast4(expectedNationalIdDigits),
+          detail: 'Contract lists a 9-digit CMND while attachment contains a 12-digit CCCD; confirm manually.',
         });
       } else {
         deterministicChecks.push({
@@ -617,17 +625,30 @@ export function evaluateDeterministicKycAttachment(input: DeterministicKycEvalIn
         ? stripFormatControl(input.expectedNationalId).replace(/\D+/g, '')
         : '';
       const rawParsedDigits = parsedIdDoc?.idNumber ? stripFormatControl(parsedIdDoc.idNumber).replace(/\D+/g, '') : '';
-      if (expectedNationalIdDigits.length >= 9 && rawParsedDigits.length >= 9) {
-        const idMatches = rawParsedDigits === expectedNationalIdDigits;
-        deterministicChecks.push({
-          category: 'national_id',
-          status: idMatches ? 'matched' : 'mismatch',
-          extractedValue: maskedIdNumber,
-          expectedValue: maskIdNumberLast4(expectedNationalIdDigits),
-          detail: idMatches
-            ? 'CCCD/CMND number from ID QR/text matches contract field.'
-            : 'CCCD/CMND number from ID QR/text differs from contract field; verify before countersigning.',
-        });
+      if (
+        (expectedNationalIdDigits.length === 9 || expectedNationalIdDigits.length === 12) &&
+        (rawParsedDigits.length === 9 || rawParsedDigits.length === 12)
+      ) {
+        if (expectedNationalIdDigits.length !== rawParsedDigits.length) {
+          deterministicChecks.push({
+            category: 'national_id',
+            status: 'needs_review',
+            extractedValue: maskedIdNumber,
+            expectedValue: maskIdNumberLast4(expectedNationalIdDigits),
+            detail: 'Contract and ID QR/text use different CMND (9-digit) vs CCCD (12-digit) formats; confirm manually.',
+          });
+        } else {
+          const idMatches = rawParsedDigits === expectedNationalIdDigits;
+          deterministicChecks.push({
+            category: 'national_id',
+            status: idMatches ? 'matched' : 'mismatch',
+            extractedValue: maskedIdNumber,
+            expectedValue: maskIdNumberLast4(expectedNationalIdDigits),
+            detail: idMatches
+              ? 'CCCD/CMND number from ID QR/text matches contract field.'
+              : 'CCCD/CMND number from ID QR/text differs from contract field; verify before countersigning.',
+          });
+        }
       } else {
         deterministicChecks.push({
           category: 'national_id',

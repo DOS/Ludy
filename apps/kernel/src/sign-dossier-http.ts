@@ -22,6 +22,7 @@ import {
   type Runtime,
 } from '@ludy/kernel-runtime';
 import {
+  SIGN_KYC_PDF_MAX_PNG_PIXELS,
   buildAuditDossierCsv,
   buildAuditDossierReadme,
   buildAuditReadinessJson,
@@ -154,6 +155,7 @@ async function buildAndRespondZip(
     kind: 'readiness_json',
   });
 
+  const pngPixelBudget = { remaining: SIGN_KYC_PDF_MAX_PNG_PIXELS };
   for (const item of data.items) {
     const kycImageAttachments: WatermarkedKycAttachmentInput[] = [];
     for (const file of item.files) {
@@ -221,6 +223,7 @@ async function buildAndRespondZip(
         signingDateIso: item.readiness.completedAt ?? item.readiness.sentAt ?? data.generatedAt,
         locale: 'vi',
         attachments: kycImageAttachments,
+        pngPixelBudget,
       });
       // Optional derived evidence PDF: omit gracefully if including it would push a valid ZIP past the 150 MiB cap.
       if (watermarkedPdf.byteLength <= remainingRawBytes) {
