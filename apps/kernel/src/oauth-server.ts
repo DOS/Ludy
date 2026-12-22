@@ -22,7 +22,7 @@ import type { Db } from '@ludy/db';
 import { MCP_SCOPE_IDS, MCP_WRITE_SCOPE_IDS } from '@ludy/kernel-contract';
 import { createAccountEmailAccess } from './auth-access.ts';
 import type { Config } from './config.ts';
-import { oauthAdapterFor } from './oauth-adapter.ts';
+import { oauthAdapterFor, keyHash } from './oauth-adapter.ts';
 
 export const MCP_SCOPE = MCP_SCOPE_IDS[0];
 // The private read scope of a member-bound grant (#7647): own tasks, own published meetings/action items, and own note metadata (never note body or transcripts). Never part of a company grant and off by default unless ticked.
@@ -204,7 +204,7 @@ export async function createOauthServer(config: Config, run: RunDb): Promise<Oau
           if (indicator === resource && hasPartner) throw new errors.InvalidScope('accounting partner scopes require the partner resource', rawScope);
           if (indicator === partnerResource && hasMcp) throw new errors.InvalidScope('MCP scopes cannot be requested for the accounting partner resource', rawScope);
           if (indicator === partnerResource) {
-            if (rawScope !== '' && !rawScope.split(/\s+/).includes(PARTNER_READ_SCOPE)) {
+            if ((ctx.oidc?.route === 'authorization' || rawScope !== '') && !rawScope.split(/\s+/).includes(PARTNER_READ_SCOPE)) {
               throw new errors.InvalidScope('accounting partner requests must include finance:partner:read', rawScope);
             }
             return { scope: PARTNER_OFFERED_SCOPES.join(' '), audience: partnerResource, accessTokenTTL: ACCESS_TOKEN_SECONDS, accessTokenFormat: 'jwt', jwt: { sign: { alg: 'ES256' } } };
@@ -307,6 +307,23 @@ export async function createOauthServer(config: Config, run: RunDb): Promise<Oau
             if (!stillLive[0]) {
               await liveGrant.destroy().catch(() => undefined);
               throw new errors.InvalidGrant('the partner grant is no longer valid');
+            }
+            // Also renew any dynamically registered Client record so continuous grants do not lapse at 400 days.
+            const clientHash = keyHash(row.client_id);
+            const { rows: clientRows } = await run((db) =>
+              sql<{ payload: unknown }>`SELECT payload FROM ludy_kernel.oauth_record_find('Client'::text, ${clientHash}::bytea)`.execute(db),
+            );
+            if (clientRows[0]) {
+              await run((db) =>
+                sql`SELECT ludy_kernel.oauth_record_upsert(
+                  'Client'::text,
+                  ${clientHash}::bytea,
+                  ${JSON.stringify(clientRows[0]!.payload)}::jsonb,
+                  NULL::text,
+                  NULL::text,
+                  pg_catalog.clock_timestamp() + interval '399 days'
+                )`.execute(db),
+              );
             }
           }
         }

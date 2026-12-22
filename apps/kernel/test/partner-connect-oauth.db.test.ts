@@ -513,7 +513,7 @@ suite('Accounting Partner Connect Slice 1 OAuth 2.1, isolation, revoke and audit
     expect(contVerify.rows).toHaveLength(1);
     expect(contVerify.rows[0]?.expires_at).toBeNull();
 
-    // Move the continuous grant's oauth_record Grant row close to expiry and verify refresh extends both payload.exp and expires_at by ~90 days.
+    // Move both the continuous grant's Grant row and dynamic Client row close to expiry and verify refresh extends both.
     const soonEpoch = Math.floor(Date.now() / 1000) + 300;
     const oauthGrantId = (
       await admin((c) =>
@@ -532,6 +532,13 @@ suite('Accounting Partner Connect Slice 1 OAuth 2.1, isolation, revoke and audit
         [soonEpoch, oauthGrantId],
       ),
     );
+    const clientKeyHash = createHash('sha256').update(continuous.clientId, 'utf8').digest();
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_kernel.oauth_record SET expires_at = to_timestamp($1::bigint) WHERE model = 'Client' AND key_hash = $2`,
+        [soonEpoch, clientKeyHash],
+      ),
+    );
     const contRefresh = await refreshToken(continuous.clientId, continuous.refresh, partnerResource);
     expect(contRefresh.status, JSON.stringify(contRefresh.body)).toBe(200);
     const renewedGrant = (
@@ -545,6 +552,16 @@ suite('Accounting Partner Connect Slice 1 OAuth 2.1, isolation, revoke and audit
     expect(renewedGrant).toBeDefined();
     expect(Number(renewedGrant!.exp)).toBeGreaterThan(soonEpoch + 80 * 24 * 3600);
     expect(renewedGrant!.expires_at.getTime()).toBeGreaterThan(Date.now() + 80 * 24 * 3600 * 1000);
+    const renewedClient = (
+      await admin((c) =>
+        c.query<{ expires_at: Date }>(
+          `SELECT expires_at FROM ludy_kernel.oauth_record WHERE model = 'Client' AND key_hash = $1`,
+          [clientKeyHash],
+        ),
+      )
+    ).rows[0];
+    expect(renewedClient).toBeDefined();
+    expect(renewedClient!.expires_at.getTime()).toBeGreaterThan(Date.now() + 390 * 24 * 3600 * 1000);
 
     const timed = await connectPartner('ownerA', orgA.orgId, {
       requestedScope: 'finance:partner:read',

@@ -608,18 +608,23 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
   }
 
   // coworker is chosen strictly by the consenting owner or admin in the POST body (never read from OAuth authorize query params, #8293).
-  const zConsent = z.strictObject({
-    decision: z.enum(['approve', 'deny']),
-    orgId: z.uuid().optional(),
-    kind: z.enum(['company', 'member']).default('company'),
-    draft: z.boolean().default(false),
-    writes: z.array(z.enum(MCP_WRITE_SCOPE_IDS)).max(MCP_WRITE_SCOPE_IDS.length).default([]),
-    memberRead: z.boolean().default(false),
-    coworker: zGrantCoworkerKey.nullable().optional().default(null),
-    partnerScopes: z.array(z.enum(PARTNER_OFFERED_SCOPES)).max(PARTNER_OFFERED_SCOPES.length).optional(),
-    duration: z.enum(['30d', 'continuous']).optional(),
-    directoryPartnerId: z.string().trim().min(1).max(120).nullable().optional(),
-  });
+  const zConsent = z
+    .strictObject({
+      decision: z.enum(['approve', 'deny']),
+      orgId: z.uuid().optional(),
+      kind: z.enum(['company', 'member']).default('company'),
+      draft: z.boolean().default(false),
+      writes: z.array(z.enum(MCP_WRITE_SCOPE_IDS)).max(MCP_WRITE_SCOPE_IDS.length).default([]),
+      memberRead: z.boolean().default(false),
+      coworker: zGrantCoworkerKey.nullable().optional().default(null),
+      partnerScopes: z.array(z.enum(PARTNER_OFFERED_SCOPES)).max(PARTNER_OFFERED_SCOPES.length).optional(),
+      duration: z.enum(['30d', 'continuous']).optional(),
+      directoryPartnerId: z.string().trim().min(1).max(120).nullable().optional(),
+    })
+    .refine((data) => data.decision === 'deny' || data.orgId !== undefined, {
+      message: 'Hãy chọn tổ chức',
+      path: ['orgId'],
+    });
   app.post('/oauth/interaction/:uid/consent', bodyLimit({ maxSize: MAX_CONSENT_BODY_BYTES }), async (c) => {
     noStore(c);
     try {
