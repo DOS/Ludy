@@ -414,7 +414,24 @@ describe('BYO PDF Document Sealing boundary (#11286)', () => {
         sourceSha256,
         completedAtIso,
       },
-      signers: [],
+      signers: [
+        {
+          id: '01900000-0000-7000-8000-0000000000ee',
+          routing_order: 1,
+          signer_role: 'signer',
+          role_label: 'Signer',
+          name: 'Test Signer',
+          email: 'signer@example.test',
+          delivery_mode: 'email',
+          require_email_otp: false,
+          status: 'signed',
+          signed_at: completedAtIso,
+          otp_verified_at: null,
+          signature_kind: 'type',
+          signer_ip_hash: null,
+          created_at: completedAtIso,
+        },
+      ],
       fields: [],
       events: [
         {
