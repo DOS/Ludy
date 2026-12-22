@@ -24,6 +24,7 @@ import {
   type ConversationInboundRecordedEvent,
   type Deal,
   type DyBundleApproveOutput,
+  type DyBundleFacts,
   type DyBundleListOutput,
   type PipelineStage,
 } from '@ludy/kernel-contract';
@@ -2164,5 +2165,208 @@ suite('event-driven Dy pre-staged action bundles (#9313)', () => {
           AND indexname = 'dy_action_bundle_org_status_created_idx'`,
     );
     expect(idx).toHaveLength(1);
+  });
+
+  it('propagates deal.currency and quote.currency through dyBundleEvaluate and dyBundleGenerateSource on meeting_published and deal_inbound paths (#11656)', async () => {
+    const o = await setupOrg();
+    const customerId = await o.party('Anh Khoa Global', 'khoa-usd@khach.test');
+    const usdDeal = await o.exec<Deal>(o.owner, 'crm.deal.create', {
+      partyId: customerId,
+      title: 'US Advisory Retainer',
+      amount: '1250.50',
+      currency: 'USD',
+      expectedClose: '2027-01-31',
+    });
+    expect(usdDeal.currency).toBe('USD');
+
+    const usdQuoteId = randomUUID();
+    await rows(
+      `INSERT INTO ludy_crm.quote (
+         org_id, id, deal_id, party_id, valid_until, created_by, status, number, sent_at, sent_via,
+         currency, subtotal, vat_amount, total, sent_pdf_sha256
+       ) VALUES ($1, $2, $3, $4, '2027-01-31', $5, 'sent', 'BG-2026-USD1', now(), 'link', 'USD', 500.00, 0, 500.00, $6)`,
+      [o.orgId, usdQuoteId, usdDeal.id, customerId, o.owner, 'a'.repeat(64)],
+    );
+
+    const meetingId = randomUUID();
+    await rows(
+      `INSERT INTO ludy_meetings.meeting (
+         org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id,
+         visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at,
+         consent_notice_version, audio_retention_date, text_retention_date
+       ) VALUES ($1, $2, 'US Scope Review', 'vi', now() - interval '2 hours', now() - interval '1 hour', 900, $3,
+                 'org', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 20, current_date + 365)`,
+      [o.orgId, meetingId, o.owner],
+    );
+    await rows(
+      `INSERT INTO ludy_meetings.meeting_link (org_id, meeting_id, deal_id, created_by) VALUES ($1, $2, $3, $4)`,
+      [o.orgId, meetingId, usdDeal.id, o.owner],
+    );
+
+    const nowIso = new Date().toISOString();
+    const evalMeeting = await worker.query<{
+      outcome: string;
+      candidates: Array<{ bundleKey: string; facts: DyBundleFacts }>;
+    }>(
+      'crm.dy_bundle.evaluate',
+      {
+        sourceKind: 'meeting_published',
+        meetingId,
+        sourceOccurredAt: nowIso,
+        dealIds: [usdDeal.id],
+        title: 'US Scope Review',
+        heldOn: '2026-12-20',
+        summary: 'Agreed to follow up on the USD quote.',
+        decisions: ['Send updated scope'],
+        actionItems: ['Follow up on quote'],
+      },
+      { actor: { type: 'system', component: 'crm.dy_bundle.eval' }, orgId: o.orgId },
+    );
+    expect(evalMeeting.outcome).toBe('ready');
+    expect(evalMeeting.candidates).toHaveLength(1);
+    expect(evalMeeting.candidates[0]!.facts.deal.currency).toBe('USD');
+    expect(evalMeeting.candidates[0]!.facts.quote?.currency).toBe('USD');
+
+    const genSourceMeeting = await worker.query<{ ready: boolean; facts: DyBundleFacts | null }>(
+      'crm.dy_bundle.generate_source',
+      {
+        bundleKey: evalMeeting.candidates[0]!.bundleKey,
+        sourceKind: 'meeting_published',
+        sourceId: meetingId,
+        dealId: usdDeal.id,
+        partyId: customerId,
+        conversationId: null,
+        sourceOccurredAt: nowIso,
+        meeting: {
+          title: 'US Scope Review',
+          heldOn: '2026-12-20',
+          summary: 'Agreed to follow up on the USD quote.',
+          decisions: ['Send updated scope'],
+          actionItems: ['Follow up on quote'],
+        },
+      },
+      { actor: { type: 'system', component: 'crm.dy_bundle.generate' }, orgId: o.orgId },
+    );
+    expect(genSourceMeeting.ready).toBe(true);
+    expect(genSourceMeeting.facts?.deal.currency).toBe('USD');
+    expect(genSourceMeeting.facts?.quote?.currency).toBe('USD');
+
+    // Inbound path: create verified direct thread linked to customerId + usdDeal.
+    const convId = randomUUID();
+    const identId = randomUUID();
+    const msgId = randomUUID();
+    await rows(
+      `INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name)
+       VALUES ($1, $2, 'facebook_page', 'fb-khoa-usd', 'Anh Khoa Global')`,
+      [o.orgId, identId],
+    );
+    await rows(
+      `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, party_id, party_linked_by, sender_unverified, status)
+       VALUES ($1, $2, $3, 'direct', 'th-khoa-usd', $4, $5, 'person', false, 'open')`,
+      [o.orgId, convId, o.fbConn, identId, customerId],
+    );
+    await rows(
+      `INSERT INTO ludy_kernel.conversation_message (org_id, id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, received_at, author_kind, body, sender_verified, tainted)
+       VALUES ($1, $2, $3, $4, 'direct', 1, 'in', now(), now(), 'contact', 'Cho anh xem lai bao gia BG-2026-USD1 nhe.', true, true)`,
+      [o.orgId, msgId, convId, o.fbConn],
+    );
+
+    const evalInbound = await worker.query<{
+      outcome: string;
+      candidates: Array<{ bundleKey: string; facts: DyBundleFacts }>;
+    }>(
+      'crm.dy_bundle.evaluate',
+      {
+        sourceKind: 'deal_inbound',
+        conversationId: convId,
+        messageId: msgId,
+        kind: 'direct',
+        provider: 'facebook_page',
+        partyId: customerId,
+        occurredAt: nowIso,
+        isAutoReply: false,
+        fromBot: false,
+        senderVerified: true,
+        isHistorySync: false,
+      },
+      { actor: { type: 'system', component: 'crm.dy_bundle.eval' }, orgId: o.orgId },
+    );
+    expect(evalInbound.outcome).toBe('ready');
+    expect(evalInbound.candidates).toHaveLength(1);
+    expect(evalInbound.candidates[0]!.facts.deal.currency).toBe('USD');
+    expect(evalInbound.candidates[0]!.facts.quote?.currency).toBe('USD');
+
+    const genSourceInbound = await worker.query<{ ready: boolean; facts: DyBundleFacts | null }>(
+      'crm.dy_bundle.generate_source',
+      {
+        bundleKey: evalInbound.candidates[0]!.bundleKey,
+        sourceKind: 'deal_inbound',
+        sourceId: msgId,
+        dealId: usdDeal.id,
+        partyId: customerId,
+        conversationId: convId,
+        sourceOccurredAt: nowIso,
+      },
+      { actor: { type: 'system', component: 'crm.dy_bundle.generate' }, orgId: o.orgId },
+    );
+    expect(genSourceInbound.ready).toBe(true);
+    expect(genSourceInbound.facts?.deal.currency).toBe('USD');
+    expect(genSourceInbound.facts?.quote?.currency).toBe('USD');
+
+    // End-to-end worker generation: model outputting "500 đồng" for USD quote fails closed to fallback;
+    // model outputting "500 USD" / "1,250.50 USD" passes grounding and stages AI bundle.
+    const wrongUnitWriter = new DyBundleWriter(AI_CONFIG, async () => ({
+      output: {
+        dealNoteSummary: 'Bao gia BG-2026-USD1 tong 500 đồng cho Anh Khoa Global.',
+        dealNextStep: 'Gui lai bao gia',
+        replySubject: null,
+        replyBody: 'Chao Anh Khoa Global, bao gia BG-2026-USD1 tong 500 đồng nhe.',
+        taskTitle: 'Gui bao gia BG-2026-USD1',
+        taskDescription: null,
+      },
+      usage: { inputTokens: 80, outputTokens: 40 },
+    }));
+    const fallbackRes = await runDyBundleGenerate(
+      { runtime: worker, dyBundleWriter: wrongUnitWriter, meter: systemMeter(worker, {}) },
+      {
+        orgId: o.orgId,
+        bundleKey: `builtin:deal_inbound:${msgId}:${usdDeal.id}:wrong-unit`,
+        sourceKind: 'deal_inbound',
+        sourceId: msgId,
+        dealId: usdDeal.id,
+        partyId: customerId,
+        conversationId: convId,
+        sourceOccurredAt: nowIso,
+      },
+    );
+    expect(fallbackRes).toEqual({ outcome: 'staged_fallback', created: true });
+
+    // Clear debounce row so a fresh AI run with valid USD units stages cleanly.
+    await rows(`DELETE FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND deal_id = $2`, [o.orgId, usdDeal.id]);
+    const validUsdWriter = new DyBundleWriter(AI_CONFIG, async () => ({
+      output: {
+        dealNoteSummary: 'Co hoi 1,250.50 USD va bao gia BG-2026-USD1 tong 500 USD cho Anh Khoa Global.',
+        dealNextStep: 'Gui lai bao gia BG-2026-USD1 cho khach',
+        replySubject: null,
+        replyBody: 'Chao Anh Khoa Global, ben minh gui lai bao gia BG-2026-USD1 tong 500 USD de anh xem qua nhe.',
+        taskTitle: 'Gui bao gia BG-2026-USD1 cho Anh Khoa Global',
+        taskDescription: 'Dinh kem bao gia BG-2026-USD1 gia tri 500 USD.',
+      },
+      usage: { inputTokens: 80, outputTokens: 40 },
+    }));
+    const aiRes = await runDyBundleGenerate(
+      { runtime: worker, dyBundleWriter: validUsdWriter, meter: systemMeter(worker, {}) },
+      {
+        orgId: o.orgId,
+        bundleKey: `builtin:deal_inbound:${msgId}:${usdDeal.id}:valid-usd`,
+        sourceKind: 'deal_inbound',
+        sourceId: msgId,
+        dealId: usdDeal.id,
+        partyId: customerId,
+        conversationId: convId,
+        sourceOccurredAt: nowIso,
+      },
+    );
+    expect(aiRes).toEqual({ outcome: 'staged_ai', created: true });
   });
 });

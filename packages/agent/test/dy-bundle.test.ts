@@ -226,4 +226,221 @@ describe('crm.dy_bundle generator & deterministic fallback (#9313)', () => {
     expect(res.kind).toBe('bundle');
     expect(calls).toEqual([]);
   });
+
+  it('preserves deal and quote currency in prompt and fails closed on currency mismatch or ungrounded decimals (#11656)', () => {
+    const usdFacts: DyBundleFacts = {
+      sourceKind: 'meeting_published',
+      deal: {
+        title: 'Goi tu van xuat khau',
+        stage: 'Bao gia',
+        amount: '1250.50',
+        currency: 'USD',
+        expectedClose: '2026-12-30',
+        contactName: 'Anh Hung',
+      },
+      conversationId: '00000000-0000-4000-8000-000000000020',
+      meeting: {
+        title: 'Hop chot pham vi',
+        heldOn: '2026-12-16',
+        summary: 'Khach de nghi gui bao gia va hop dong mau trong tuan nay.',
+        decisions: ['Gui bao gia va hop dong mau'],
+        actionItems: ['Gui bang chi phi chi tiet'],
+      },
+      quote: {
+        label: 'BG-2026-0009',
+        total: '500.00',
+        currency: 'USD',
+        validUntil: '2026-12-31',
+      },
+    };
+
+    const instructions = dyBundleInstructions();
+    expect(instructions).toMatch(/exact currency/i);
+
+    const prompt = dyBundlePrompt(usdFacts);
+    expect(prompt).toContain('Deal amount: 1.250,50 USD');
+    expect(prompt).toContain('Latest quote: BG-2026-0009, total 500,00 USD, valid until 2026-12-31');
+    expect(prompt).not.toContain('đồng');
+
+    // Accepts properly formatted EN and VI USD amounts (decimal & whole) plus "hop dong" / "dong y" prose without tripping inventsName.
+    for (const summary of [
+      'Khach dong y trien khai goi 1,250.50 USD va bao gia BG-2026-0009 tong 500 USD.',
+      'Khach dong y ky hop dong goi 1.250,50 USD theo bao gia BG-2026-0009 tong 500,00 USD.',
+      'Thong nhat gia tri USD 1,250.50. Bao gia BG-2026-0009 tong $500.',
+    ]) {
+      expect(
+        checkDyBundleOutput(usdFacts, {
+          dealNoteSummary: summary,
+          dealNextStep: 'Gui hop dong mau cho Anh Hung trong tuan nay.',
+          replySubject: 'Cap nhat bao gia BG-2026-0009',
+          replyBody: 'Chao Anh Hung, ben minh gui lai bao gia BG-2026-0009 tong 500.00 USD de anh xem qua nhe.',
+          taskTitle: 'Gui hop dong mau cho Anh Hung',
+          taskDescription: 'Dinh kem bao gia BG-2026-0009 gia tri 500 USD.',
+        }).kind,
+        summary,
+      ).toBe('bundle');
+    }
+
+    // Fails closed with FIGURES when model switches USD facts to VND/"dong"/EUR/SGD, scales digits, negates, or mutates decimals.
+    for (const badSummary of [
+      'Bao gia BG-2026-0009 tong 500 đồng.',
+      'Bao gia BG-2026-0009 tong 500 dong.',
+      'Bao gia BG-2026-0009 tong 500đ.',
+      'Bao gia BG-2026-0009 tong 500 VND.',
+      'Bao gia BG-2026-0009 tong 500 EUR.',
+      'Bao gia BG-2026-0009 tong €500.',
+      'Bao gia BG-2026-0009 tong 500 SGD.',
+      'Bao gia BG-2026-0009 tong 500 trieu.',
+      'Bao gia BG-2026-0009 tong -500 USD.',
+      'Bao gia BG-2026-0009 tong -$500.',
+      'Goi dich vu gia 1,250.99 USD.',
+      'Goi dich vu gia 1,250 USD.',
+      'Bao gia tinh bang VND cho Anh Hung.',
+    ]) {
+      expect(
+        checkDyBundleOutput(usdFacts, {
+          dealNoteSummary: badSummary,
+          dealNextStep: null,
+          replySubject: null,
+          replyBody: 'Chao Anh Hung, ben minh se gui lai thong tin som nhe.',
+          taskTitle: 'Theo doi bao gia',
+          taskDescription: null,
+        }),
+        badSummary,
+      ).toEqual({ kind: 'none', code: 'FIGURES' });
+    }
+
+    // Rejects untrusted 3-digit customer-injected price in the same currency.
+    const inboundUsdFacts: DyBundleFacts = {
+      sourceKind: 'deal_inbound',
+      deal: {
+        title: 'US Retainer',
+        stage: 'Proposal',
+        amount: '1250.50',
+        currency: 'USD',
+        expectedClose: null,
+        contactName: 'Chi Lan',
+      },
+      conversationId: '00000000-0000-4000-8000-000000000021',
+      inbound: {
+        channel: 'email',
+        subject: 'Price check',
+        messages: ['Can you confirm 100 USD for this package?'],
+      },
+      quote: null,
+    };
+    expect(
+      checkDyBundleOutput(inboundUsdFacts, {
+        dealNoteSummary: 'Khach de nghi muc 100 USD.',
+        dealNextStep: null,
+        replySubject: null,
+        replyBody: 'Chao Chi Lan, ben minh xac nhan gia 100 USD nhe.',
+        taskTitle: 'Phan hoi khach',
+        taskDescription: null,
+      }),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
+
+    // Supports EUR without tripping inventsName and rejects USD/VND mismatches.
+    const eurFacts: DyBundleFacts = {
+      ...usdFacts,
+      deal: { ...usdFacts.deal, amount: '2500.00', currency: 'EUR' },
+      quote: { label: 'BG-2026-EUR1', total: '2500.00', currency: 'EUR', validUntil: '2026-12-31' },
+    };
+    expect(
+      checkDyBundleOutput(eurFacts, {
+        dealNoteSummary: 'Chot bao gia BG-2026-EUR1 tong 2,500 EUR voi Anh Hung.',
+        dealNextStep: null,
+        replySubject: null,
+        replyBody: 'Chao Anh Hung, bao gia BG-2026-EUR1 co tong 2.500,00 EUR.',
+        taskTitle: 'Gui bao gia BG-2026-EUR1',
+        taskDescription: null,
+      }).kind,
+    ).toBe('bundle');
+    expect(
+      checkDyBundleOutput(eurFacts, {
+        dealNoteSummary: 'Chot bao gia BG-2026-EUR1 tong 2,500 USD voi Anh Hung.',
+        dealNextStep: null,
+        replySubject: null,
+        replyBody: 'Chao Anh Hung, ben minh gui thong tin som.',
+        taskTitle: 'Gui bao gia',
+        taskDescription: null,
+      }),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
+
+    // 3-decimal currency (KWD) never conflates canonical 12.500 with 12500.
+    const kwdFacts: DyBundleFacts = {
+      ...usdFacts,
+      deal: { ...usdFacts.deal, amount: '12.500', currency: 'KWD' },
+      quote: null,
+    };
+    expect(
+      checkDyBundleOutput(kwdFacts, {
+        dealNoteSummary: 'Goi dich vu gia 12.500 KWD cho Anh Hung.',
+        dealNextStep: null,
+        replySubject: null,
+        replyBody: 'Chao Anh Hung, tong phi la 12,500 KWD.',
+        taskTitle: 'Gui bao gia cho Anh Hung',
+        taskDescription: null,
+      }).kind,
+    ).toBe('bundle');
+    expect(
+      checkDyBundleOutput(kwdFacts, {
+        dealNoteSummary: 'Goi dich vu gia 12500 KWD cho Anh Hung.',
+        dealNextStep: null,
+        replySubject: null,
+        replyBody: 'Chao Anh Hung, ben minh gui thong tin som.',
+        taskTitle: 'Gui bao gia cho Anh Hung',
+        taskDescription: null,
+      }),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
+
+    // Mixed-currency deal (VND) + quote (USD): accepts exact per-currency pairs, rejects swapped units.
+    const mixedFacts: DyBundleFacts = {
+      ...usdFacts,
+      deal: { ...usdFacts.deal, amount: '25000000', currency: 'VND' },
+      quote: { label: 'BG-2026-0010', total: '1000.00', currency: 'USD', validUntil: '2026-12-31' },
+    };
+    expect(
+      checkDyBundleOutput(mixedFacts, {
+        dealNoteSummary: 'Co hoi 25.000.000 dong va bao gia BG-2026-0010 tong 1,000 USD.',
+        dealNextStep: null,
+        replySubject: null,
+        replyBody: 'Chao Anh Hung, ben minh gui bao gia BG-2026-0010 tong 1.000,00 USD.',
+        taskTitle: 'Theo doi bao gia BG-2026-0010',
+        taskDescription: null,
+      }).kind,
+    ).toBe('bundle');
+    expect(
+      checkDyBundleOutput(mixedFacts, {
+        dealNoteSummary: 'Bao gia BG-2026-0010 tong 1.000 đồng.',
+        dealNextStep: null,
+        replySubject: null,
+        replyBody: 'Chao Anh Hung, ben minh gui bao gia som.',
+        taskTitle: 'Theo doi bao gia',
+        taskDescription: null,
+      }),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
+    expect(
+      checkDyBundleOutput(mixedFacts, {
+        dealNoteSummary: 'Co hoi gia 25.000.000 USD.',
+        dealNextStep: null,
+        replySubject: null,
+        replyBody: 'Chao Anh Hung, ben minh gui bao gia som.',
+        taskTitle: 'Theo doi bao gia',
+        taskDescription: null,
+      }),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
+
+    // Existing VND deal rejects foreign currency injection (USD).
+    expect(
+      checkDyBundleOutput(MEETING_FACTS, {
+        dealNoteSummary: 'Thong nhat goi 25.000.000 USD voi Anh Hung.',
+        dealNextStep: null,
+        replySubject: null,
+        replyBody: 'Chao Anh Hung, ben minh se gui hop dong mau.',
+        taskTitle: 'Gui hop dong mau',
+        taskDescription: null,
+      }),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
+  });
 });
