@@ -1275,4 +1275,120 @@ suite('HR Stage 40 S40-2 Global payroll engines, multi-currency GL, PDF, CSV, Ly
     expect(vnPdfRes.filename).toMatch(/^phieu-luong-2026-10-.*\.pdf$/);
     expect(Buffer.from(vnPdfRes.pdfBase64, 'base64').subarray(0, 8).toString('ascii')).toBe('%PDF-1.7');
   });
+
+  it('rejects global payroll runApprove with HR_RUN_STALE when voluntary deduction rules change with identical net total (#11833)', async () => {
+    const o = await setupOrg(
+      'us-stale-rules',
+      { countryCode: 'US', localizationPack: 'global', baseCurrency: 'USD' },
+      'us_gaap',
+    );
+
+    await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'Staleness Check Staff',
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        baseWage: '5000.00',
+        region: 'I',
+      },
+    });
+
+    const ruleA = await o.exec<{ ruleId: string }>(o.owner, 'hr.globalDeduction.rule.upsert', {
+      legalEntityId: o.legalEntityId,
+      code: 'DENTAL',
+      label: 'Dental Plan',
+      kind: 'benefit_deduction',
+      calcMode: 'flat',
+      flatAmount: '10.00',
+      appliesToAll: true,
+    });
+    const ruleB = await o.exec<{ ruleId: string }>(o.owner, 'hr.globalDeduction.rule.upsert', {
+      legalEntityId: o.legalEntityId,
+      code: 'VISION',
+      label: 'Vision Plan',
+      kind: 'benefit_deduction',
+      calcMode: 'flat',
+      flatAmount: '20.00',
+      appliesToAll: true,
+    });
+
+    const run = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', { month: '2026-10' });
+    const initialSheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: run.runId });
+    expect(initialSheet.lines).toHaveLength(1);
+    expect(money(initialSheet.lines[0]!.figures!.net).equals(money('4970.00'))).toBe(true);
+
+    // Swap 10 + 20 USD -> 15 + 15 USD: identical total deduction (30.00 USD) and identical net (4970.00 USD).
+    await o.exec(o.owner, 'hr.globalDeduction.rule.upsert', {
+      id: ruleA.ruleId,
+      legalEntityId: o.legalEntityId,
+      code: 'DENTAL',
+      label: 'Dental Plan',
+      kind: 'benefit_deduction',
+      calcMode: 'flat',
+      flatAmount: '15.00',
+      appliesToAll: true,
+    });
+    await o.exec(o.owner, 'hr.globalDeduction.rule.upsert', {
+      id: ruleB.ruleId,
+      legalEntityId: o.legalEntityId,
+      code: 'VISION',
+      label: 'Vision Plan',
+      kind: 'benefit_deduction',
+      calcMode: 'flat',
+      flatAmount: '15.00',
+      appliesToAll: true,
+    });
+
+    // Approving without recalculation must fail with HR_RUN_STALE (409) even though net total is unchanged.
+    await expect(
+      o.exec(o.owner, 'hr.payroll.run.approve', {
+        runId: run.runId,
+        fingerprint: initialSheet.fingerprint,
+        acceptFlags: true,
+      }),
+    ).rejects.toMatchObject({ code: 'HR_RUN_STALE', status: 409 });
+
+    // Recalculate so stored breakdown reflects 15 + 15 USD; approving with the old sheet fingerprint must fail with HR_RUN_CHANGED.
+    await o.exec(o.owner, 'hr.payroll.run.recalculate', { runId: run.runId });
+    await expect(
+      o.exec(o.owner, 'hr.payroll.run.approve', {
+        runId: run.runId,
+        fingerprint: initialSheet.fingerprint,
+        acceptFlags: true,
+      }),
+    ).rejects.toMatchObject({ code: 'HR_RUN_CHANGED', status: 409 });
+
+    // Renaming a rule label with identical amount also triggers HR_RUN_STALE until recalculated.
+    const midSheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: run.runId });
+    await o.exec(o.owner, 'hr.globalDeduction.rule.upsert', {
+      id: ruleA.ruleId,
+      legalEntityId: o.legalEntityId,
+      code: 'DENTAL',
+      label: 'Dental Plus Plan',
+      kind: 'benefit_deduction',
+      calcMode: 'flat',
+      flatAmount: '15.00',
+      appliesToAll: true,
+    });
+    await expect(
+      o.exec(o.owner, 'hr.payroll.run.approve', {
+        runId: run.runId,
+        fingerprint: midSheet.fingerprint,
+        acceptFlags: true,
+      }),
+    ).rejects.toMatchObject({ code: 'HR_RUN_STALE', status: 409 });
+
+    // After recalculating and reviewing the updated sheet with unchanged rules, approval succeeds.
+    await o.exec(o.owner, 'hr.payroll.run.recalculate', { runId: run.runId });
+    const finalSheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: run.runId });
+    expect(money(finalSheet.lines[0]!.figures!.net).equals(money('4970.00'))).toBe(true);
+    await expect(
+      o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.approve', {
+        runId: run.runId,
+        fingerprint: finalSheet.fingerprint,
+        acceptFlags: true,
+      }),
+    ).resolves.toMatchObject({ runId: run.runId });
+  });
 });
