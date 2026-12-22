@@ -362,7 +362,7 @@ suite('HR Stage 40 S40-2 Global payroll engines, multi-currency GL, PDF, CSV, Ly
     expect(typeof aiStatus.aiStopped).toBe('boolean');
 
     const briefPorts = {
-      read: (input: { runId: string; lang?: 'vi' | 'en' }) =>
+      read: (input: { runId: string; lang?: 'vi' | 'en' | undefined }) =>
         o.query<HrGlobalPayrollBriefSourceData>(o.owner, 'hr.globalPayroll.brief.read', input),
       isAiStopped: async () => true,
       record: (auditInput: {
