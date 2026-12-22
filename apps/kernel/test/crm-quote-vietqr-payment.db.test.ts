@@ -271,6 +271,9 @@ suite('crm quote VietQR payment code, deterministic bank-feed proposal, human-on
     expect(proposedQuote.paymentProposedSource).toBe('bank_feed');
     expect(proposedQuote.paymentProposedAmount).toBe('3300000');
     expect(proposedQuote.paymentPaidAt).toBeNull();
+    // While an exact payment match is pending human confirmation (`proposed`), public page hides live QR so customer is not asked to pay twice.
+    const proposedDoc = (await quoteView(rt, { token: link.token })) as QuoteDocument;
+    expect(proposedDoc.vietQr).toBeUndefined();
 
     // 4. Non-human actors (system, MCP grant) CANNOT confirm paid at command level OR SQL trigger level.
     await expect(
@@ -337,11 +340,43 @@ suite('crm quote VietQR payment code, deterministic bank-feed proposal, human-on
     expect(paidDoc.paymentStatus).toBe('paid');
     expect(paidDoc.vietQr).toMatchObject({ status: 'paid', transferCode: code, qrData: null });
 
-    // Paid quote refuses revise and decline at command level.
+    // Paid quote refuses revise and decline at command level, while still allowing staff to record acceptance & create the sales order.
     await expect(o.exec(o.member, 'crm.quote.revise', { quoteId: quote.id })).rejects.toMatchObject({ code: 'QUOTE_ALREADY_PAID' });
     await expect(
       o.exec(o.member, 'crm.quote.decline', { quoteId: quote.id, version: paid.version, reason: 'Khách đổi ý' }),
     ).rejects.toMatchObject({ code: 'QUOTE_ALREADY_PAID' });
+    const acceptedPaid = await o.exec<{ quoteId: string; status: string; orderId: string; orderNumber: string }>(
+      o.member,
+      'crm.quote.accept',
+      { quoteId: quote.id, version: paid.version },
+    );
+    expect(acceptedPaid.status).toBe('accepted');
+    expect(acceptedPaid.orderId).toBeTruthy();
+    const afterAcceptPaid = await o.query<Quote>(o.member, 'crm.quote.get', { quoteId: quote.id });
+    expect(afterAcceptPaid.status).toBe('accepted');
+    expect(afterAcceptPaid.paymentStatus).toBe('paid');
+    expect(afterAcceptPaid.paymentPaidAmount).toBe('3300000');
+
+    // A sent quote with a `proposed` payment match can also be accepted by staff without losing its staged proposal.
+    const propAcceptQuote = await o.createAndSendQuote('VND');
+    await o.addBankLine(`CK ${propAcceptQuote.quote.paymentCode}`, '3300000');
+    await worker.execute<QuoteSyncPaymentMatchesResult>(
+      'crm.quote.sync_payment_matches',
+      { quoteId: propAcceptQuote.quote.id },
+      { actor: SYSTEM, orgId: o.orgId },
+    );
+    const propBeforeAccept = await o.query<Quote>(o.member, 'crm.quote.get', { quoteId: propAcceptQuote.quote.id });
+    expect(propBeforeAccept.paymentStatus).toBe('proposed');
+    const acceptedProp = await o.exec<{ quoteId: string; status: string; orderId: string }>(
+      o.member,
+      'crm.quote.accept',
+      { quoteId: propAcceptQuote.quote.id, version: propBeforeAccept.version },
+    );
+    expect(acceptedProp.status).toBe('accepted');
+    expect(acceptedProp.orderId).toBeTruthy();
+    const propAfterAccept = await o.query<Quote>(o.member, 'crm.quote.get', { quoteId: propAcceptQuote.quote.id });
+    expect(propAfterAccept.paymentStatus).toBe('proposed');
+    expect(propAfterAccept.paymentProposedAmount).toBe('3300000');
 
     // Direct SQL as human user trying to tamper with another column while marking paid is refused.
     const humanClient = await pool.connect();

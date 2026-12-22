@@ -414,7 +414,8 @@ BEGIN
             THEN pg_catalog.to_char(v_quote.payment_paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
             ELSE NULL END
         );
-      ELSIF NOT v_order_cancelled
+      ELSIF v_quote.payment_status = 'unpaid'
+        AND NOT v_order_cancelled
         AND NOT v_has_partial_collection
         AND v_quote.issuer_entity_id IS NOT NULL
         AND (v_quote.status = 'accepted' OR v_quote.valid_until IS NULL OR v_quote.valid_until >= v_today) THEN
