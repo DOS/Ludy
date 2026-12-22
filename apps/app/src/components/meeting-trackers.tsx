@@ -2,9 +2,9 @@
 // Keyword trackers (#4818, plan docs/plan/meetings.md L22): on a meeting's page a card of the tracked words that came up in it (how often, and the times of the lines, each a button that takes the
 // transcript and the player there), and on the meetings page a weekly tool: the hits across the meetings the person reads, and, for an owner or an admin, the list of tracked words with add and
 // remove. The counts are worked out by the kernel from the lines the person may read (a reader the published lines), so nothing here reads a line; no AI, nothing stored but the words an owner chose.
-import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { TRACKER_TERMS_MAX, TRACKER_WEEKS_BACK_MAX } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
@@ -14,6 +14,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { ErrorText } from './ui.tsx';
 import { clock } from './meeting-transcript.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { createOrgScopedKeepPreviousData, getCacheEpoch } from '../lib/cache-epoch.ts';
 import {
   copyInsightsText,
   filterTrackerTerms,
@@ -74,10 +75,11 @@ export const transcriptReread = (prev: TrackerMark | null, meetingId: string, up
 export const TRACKER_TERM_MAX_CHARS = 40;
 
 // Characters that must never appear in a tracked term or rendered tracker label/title: controls, BiDi overrides/isolates,
-// zero-width and invisible format marks, Hangul/Braille invisible fillers, tag chars, and lone surrogates.
+// zero-width and invisible format marks, Hangul/Braille invisible fillers, rogue tag chars, and lone surrogates.
+// Valid emoji ZWJ sequences (e.g. family emoji) and subdivision flag tag sequences (e.g. England flag) stay intact.
 const LINE_BREAK_OR_SPACE_CTRL_RE = /[\t\n\r\v\f\u0085\u2028\u2029]+/gu;
-const TRACKER_INVISIBLE_RE =
-  /[\p{Cc}\p{Cf}\p{Cs}\u115F\u1160\u17B4\u17B5\u180B-\u180F\u2800\u3164\uFFA0\u{E0000}-\u{E007F}]|\u034F/gu;
+const TRACKER_SANITIZE_RE =
+  /(\u{1F3F4}[\u{E0030}-\u{E0039}\u{E0061}-\u{E007A}]{2,6}\u{E007F})|((?!\u200D)\p{Cf}|(?<!\p{Extended_Pictographic}\uFE0F?)\u200D|\u200D(?!\p{Extended_Pictographic})|\p{Cc}|\p{Cs}|[\u115F\u1160\u17B4\u17B5\u180B-\u180F\u2800\u3164\uFFA0\u{E0000}-\u{E007F}]|\u034F)/gu;
 const VARIATION_SELECTORS_RE = /[\uFE00-\uFE0F]/gu;
 const WHITESPACE_RUN_RE = /\s+/gu;
 
@@ -86,7 +88,7 @@ export const sanitizeTrackerText = (raw: string): string => {
   if (typeof raw !== 'string' || raw === '') return '';
   const cleaned = raw
     .replace(LINE_BREAK_OR_SPACE_CTRL_RE, ' ')
-    .replace(TRACKER_INVISIBLE_RE, '')
+    .replace(TRACKER_SANITIZE_RE, (_match, emojiTagSeq: string | undefined) => emojiTagSeq ?? '')
     .normalize('NFC')
     .replace(WHITESPACE_RUN_RE, ' ')
     .trim();
@@ -127,12 +129,13 @@ type AlertSetVars = {
   on: boolean;
   language: 'en' | 'vi';
   orgSlug: string;
+  cacheEpoch: number;
   epoch: number;
   reqId: number;
 };
 
 /** The member's own switch for the alert when a tracked word comes up in a new meeting they read (#4873): off by default, theirs alone, no AI. A failed save shows its message and leaves the switch where it was. */
-function AlertSwitch({ scopeSlug }: { scopeSlug: string }) {
+function AlertSwitch({ scopeSlug, activeOrgRef }: { scopeSlug: string; activeOrgRef: RefObject<string> }) {
   const t = useTranslations('meetings.trackers');
   // The mail follows the language of the app the member turned the alert on in.
   const language: 'en' | 'vi' = useLocale() === 'en' ? 'en' : 'vi';
@@ -171,11 +174,14 @@ function AlertSwitch({ scopeSlug }: { scopeSlug: string }) {
 
   const isCurrentScope = (orgSlug: string, epoch: number) =>
     mountedRef.current && activeSlugRef.current === orgSlug && scopeEpochRef.current === epoch;
+  const isSameOrgCache = (orgSlug: string, cacheEpoch: number) =>
+    activeOrgRef.current === orgSlug && getCacheEpoch(queryClient) === cacheEpoch;
 
   const set = useMutation({
     mutationFn: ({ on, language: lang }: AlertSetVars) => orpc.meetings.tracker.alertSet.call({ on, language: lang }),
     onSuccess: (_data, vars) => {
-      if (!isCurrentScope(vars.orgSlug, vars.epoch)) return;
+      // Keep the 5-minute READ_ONCE cache fresh when the member navigates within the same org, but never invalidate after an org switch.
+      if (!isSameOrgCache(vars.orgSlug, vars.cacheEpoch)) return;
       return queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.alertGet.key() });
     },
     onError: (error, vars) => {
@@ -210,6 +216,7 @@ function AlertSwitch({ scopeSlug }: { scopeSlug: string }) {
               on: e.target.checked,
               language,
               orgSlug: activeSlugRef.current,
+              cacheEpoch: getCacheEpoch(queryClient),
               epoch: scopeEpochRef.current,
               reqId,
             });
@@ -350,6 +357,7 @@ export function MeetingTrackerHits({ meetingId, onJump, redactedEpoch = 0 }: { m
 type AddTermVars = {
   term: string;
   orgSlug: string;
+  cacheEpoch: number;
   epoch: number;
   reqId: number;
 };
@@ -357,6 +365,7 @@ type AddTermVars = {
 type RemoveTermVars = {
   termId: string;
   orgSlug: string;
+  cacheEpoch: number;
   epoch: number;
 };
 
@@ -366,7 +375,7 @@ type TermFailure = {
 };
 
 // The owner's and the admin's list of tracked words, with add and remove.
-function TermEditor({ scopeSlug }: { scopeSlug: string }) {
+function TermEditor({ scopeSlug, activeOrgRef }: { scopeSlug: string; activeOrgRef: RefObject<string> }) {
   const t = useTranslations('meetings.trackers');
   const tc = useTranslations('common');
   const editorId = useId();
@@ -391,6 +400,9 @@ function TermEditor({ scopeSlug }: { scopeSlug: string }) {
   const retryingListRef = useRef(false);
   const retryListReqRef = useRef(0);
   const [retryingList, setRetryingList] = useState(false);
+  const [lastListError, setLastListError] = useState<unknown>(null);
+  const listRetryBtnRef = useRef<HTMLButtonElement | null>(null);
+  const focusListRetryRef = useRef(false);
   const composingRef = useRef(false);
 
   useEffect(() => {
@@ -402,6 +414,7 @@ function TermEditor({ scopeSlug }: { scopeSlug: string }) {
       retryListReqRef.current += 1;
       addingRef.current = false;
       retryingListRef.current = false;
+      focusListRetryRef.current = false;
       removingRef.current = new Set();
     };
   }, []);
@@ -414,25 +427,46 @@ function TermEditor({ scopeSlug }: { scopeSlug: string }) {
       retryListReqRef.current += 1;
       addingRef.current = false;
       retryingListRef.current = false;
+      focusListRetryRef.current = false;
       removingRef.current = new Set();
       composingRef.current = false;
       setTerm('');
       setAdding(false);
       setRemoving(new Set());
       setRetryingList(false);
+      setLastListError(null);
       setFailureState(null);
     }
   }, [scopeSlug]);
 
+  useEffect(() => {
+    if (list.error) {
+      setLastListError(list.error);
+    } else if (list.data !== undefined) {
+      setLastListError(null);
+    }
+  }, [list.error, list.data]);
+
+  useEffect(() => {
+    if (focusListRetryRef.current && !retryingList && !list.isFetching) {
+      focusListRetryRef.current = false;
+      if (list.isError) listRetryBtnRef.current?.focus();
+    }
+  }, [retryingList, list.isFetching, list.isError]);
+
   const isCurrentScope = (orgSlug: string, epoch: number) =>
     mountedRef.current && activeSlugRef.current === orgSlug && scopeEpochRef.current === epoch;
+  const isSameOrgCache = (orgSlug: string, cacheEpoch: number) =>
+    activeOrgRef.current === orgSlug && getCacheEpoch(queryClient) === cacheEpoch;
 
   const add = useMutation({
     mutationFn: ({ term: submitted }: AddTermVars) => orpc.meetings.tracker.add.call({ term: submitted }),
     onSuccess: (_data, vars) => {
-      if (!isCurrentScope(vars.orgSlug, vars.epoch)) return;
-      // A word typed while this one was saving stays.
-      setTerm((cur) => (trackerTermToAdd(cur) === vars.term ? '' : cur));
+      if (isCurrentScope(vars.orgSlug, vars.epoch)) {
+        // A word typed while this one was saving stays.
+        setTerm((cur) => (trackerTermToAdd(cur) === vars.term ? '' : cur));
+      }
+      if (!isSameOrgCache(vars.orgSlug, vars.cacheEpoch)) return;
       return refreshAll();
     },
     onError: (error, vars) => {
@@ -455,7 +489,7 @@ function TermEditor({ scopeSlug }: { scopeSlug: string }) {
   const remove = useMutation({
     mutationFn: ({ termId }: RemoveTermVars) => orpc.meetings.tracker.remove.call({ termId }),
     onSuccess: (_data, vars) => {
-      if (!isCurrentScope(vars.orgSlug, vars.epoch)) return;
+      if (!isSameOrgCache(vars.orgSlug, vars.cacheEpoch)) return;
       return refreshAll();
     },
     onError: (error, vars) => {
@@ -473,6 +507,8 @@ function TermEditor({ scopeSlug }: { scopeSlug: string }) {
     const targetEpoch = scopeEpochRef.current;
     const reqId = ++retryListReqRef.current;
     retryingListRef.current = true;
+    focusListRetryRef.current = true;
+    setLastListError((prev: unknown) => list.error ?? prev);
     setRetryingList(true);
     let pending: Promise<unknown>;
     try {
@@ -489,14 +525,18 @@ function TermEditor({ scopeSlug }: { scopeSlug: string }) {
       }
     });
   };
-  if (list.isError) {
+  // Keep the error box and its Retry button mounted while a retry from an empty cache is in flight, so the editor never flashes 0/20 or drops focus.
+  const activeListError = list.error ?? (retryingList ? lastListError : null);
+  const showFullListError = list.data === undefined && (list.isError || (retryingList && activeListError !== null));
+  if (showFullListError) {
     return (
       <section className="space-y-2" aria-labelledby={headingId} data-testid="tracker-words-error">
         <h3 id={headingId} className="text-sm font-medium">
           {t('title')}
         </h3>
-        <ErrorText>{errorMessage(list.error)}</ErrorText>
+        <ErrorText>{errorMessage(activeListError)}</ErrorText>
         <Button
+          ref={listRetryBtnRef}
           type="button"
           size="sm"
           variant="outline"
@@ -529,6 +569,7 @@ function TermEditor({ scopeSlug }: { scopeSlug: string }) {
     add.mutate({
       term: toAdd,
       orgSlug: activeSlugRef.current,
+      cacheEpoch: getCacheEpoch(queryClient),
       epoch: scopeEpochRef.current,
       reqId,
     });
@@ -541,6 +582,7 @@ function TermEditor({ scopeSlug }: { scopeSlug: string }) {
     remove.mutate({
       termId,
       orgSlug: activeSlugRef.current,
+      cacheEpoch: getCacheEpoch(queryClient),
       epoch: scopeEpochRef.current,
     });
   };
@@ -552,6 +594,24 @@ function TermEditor({ scopeSlug }: { scopeSlug: string }) {
       <p id={hintId} className="text-xs text-muted-foreground">
         {t('words.hint')}
       </p>
+      {list.isError && list.data !== undefined && (
+        <div className="space-y-2" data-testid="tracker-words-error">
+          <ErrorText>{errorMessage(list.error)}</ErrorText>
+          <Button
+            ref={listRetryBtnRef}
+            type="button"
+            size="sm"
+            variant="outline"
+            className="max-md:min-h-11"
+            loading={retryingList || list.isFetching}
+            disabled={retryingList || list.isFetching}
+            onClick={retryList}
+            data-testid="tracker-list-retry"
+          >
+            {tc('retry')}
+          </Button>
+        </div>
+      )}
       {terms.length > 0 && (
         <ul className="flex flex-wrap gap-2" data-testid="tracker-words">
           {terms.map((w) => {
@@ -628,12 +688,14 @@ export function TrackersWeek({ slug }: { slug: string }) {
   const [weeksBack, setWeeksBack] = useState(0);
   const [termFilter, setTermFilter] = useState('');
   const [retryingWeek, setRetryingWeek] = useState(false);
+  const [lastWeekError, setLastWeekError] = useState<unknown>(null);
   // Reset org-scoped state synchronously on slug switch so the first render of the new org never queries the previous org's weeksBack.
   if (prevSlug !== slug) {
     setPrevSlug(slug);
     setWeeksBack(0);
     setTermFilter('');
     setRetryingWeek(false);
+    setLastWeekError(null);
   }
   const composingRef = useRef(false);
   const copy = useCopyFeedback(copyInsightsText);
@@ -649,6 +711,8 @@ export function TrackersWeek({ slug }: { slug: string }) {
   const prevWeeksBackRef = useRef(safeWeeksBack);
   const retryingWeekRef = useRef(false);
   const retryWeekReqRef = useRef(0);
+  const weekRetryBtnRef = useRef<HTMLButtonElement | null>(null);
+  const focusWeekRetryRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -657,6 +721,7 @@ export function TrackersWeek({ slug }: { slug: string }) {
       weekScopeEpochRef.current += 1;
       retryWeekReqRef.current += 1;
       retryingWeekRef.current = false;
+      focusWeekRetryRef.current = false;
     };
   }, []);
 
@@ -666,6 +731,7 @@ export function TrackersWeek({ slug }: { slug: string }) {
       weekScopeEpochRef.current += 1;
       retryWeekReqRef.current += 1;
       retryingWeekRef.current = false;
+      focusWeekRetryRef.current = false;
       composingRef.current = false;
       resetCopy();
     }
@@ -677,18 +743,43 @@ export function TrackersWeek({ slug }: { slug: string }) {
       weekScopeEpochRef.current += 1;
       retryWeekReqRef.current += 1;
       retryingWeekRef.current = false;
+      focusWeekRetryRef.current = false;
       composingRef.current = false;
       setTermFilter('');
       setRetryingWeek(false);
+      setLastWeekError(null);
       resetCopy();
     }
   }, [safeWeeksBack, resetCopy]);
 
   const orgQuery = useQuery(orpc.org.get.queryOptions());
   const canEdit = orgQuery.data?.role === 'owner' || orgQuery.data?.role === 'admin';
-  const week = useQuery({ ...orpc.meetings.tracker.week.queryOptions({ input: { weeksBack: safeWeeksBack } }), ...READ_ONCE, placeholderData: keepPreviousData });
+  const orgScopedKeepPrevious = useMemo(() => createOrgScopedKeepPreviousData(queryClient, slug), [slug]);
+  const week = useQuery({
+    ...orpc.meetings.tracker.week.queryOptions({ input: { weeksBack: safeWeeksBack } }),
+    ...READ_ONCE,
+    placeholderData: orgScopedKeepPrevious,
+  });
+
+  useEffect(() => {
+    if (week.error) {
+      setLastWeekError(week.error);
+    } else if (week.data !== undefined && !week.isPlaceholderData) {
+      setLastWeekError(null);
+    }
+  }, [week.error, week.data, week.isPlaceholderData]);
+
+  useEffect(() => {
+    if (focusWeekRetryRef.current && !retryingWeek && !week.isFetching) {
+      focusWeekRetryRef.current = false;
+      if (week.error) weekRetryBtnRef.current?.focus();
+    }
+  }, [retryingWeek, week.isFetching, week.error]);
+
+  // Keep the error alert and its Retry button mounted while a retry is in flight so focus and busy state are preserved.
+  const activeWeekError = week.error ?? (retryingWeek ? lastWeekError : null);
   // The week asked for failed: the earlier week's hits never show (or copy) under its error (#10078).
-  const data = week.error ? undefined : week.data;
+  const data = activeWeekError ? undefined : week.data;
   // Still the earlier week while the chosen one loads: shown, marked busy, not copyable.
   const stale = week.isPlaceholderData;
   const showFilter = Boolean(data && data.tracked > 0 && data.terms.length >= 2);
@@ -712,6 +803,8 @@ export function TrackersWeek({ slug }: { slug: string }) {
     const targetEpoch = weekScopeEpochRef.current;
     const reqId = ++retryWeekReqRef.current;
     retryingWeekRef.current = true;
+    focusWeekRetryRef.current = true;
+    setLastWeekError((prev: unknown) => week.error ?? prev);
     setRetryingWeek(true);
     let pending: Promise<unknown>;
     try {
@@ -759,10 +852,11 @@ export function TrackersWeek({ slug }: { slug: string }) {
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
-        {week.error ? (
+        {activeWeekError ? (
           <div className="space-y-2" data-testid="trackers-week-error">
-            <ErrorText>{errorMessage(week.error)}</ErrorText>
+            <ErrorText>{errorMessage(activeWeekError)}</ErrorText>
             <Button
+              ref={weekRetryBtnRef}
               type="button"
               size="sm"
               variant="outline"
@@ -868,8 +962,8 @@ export function TrackersWeek({ slug }: { slug: string }) {
             {data.cut && <p className="text-xs text-muted-foreground">{t('cut')}</p>}
           </section>
         )}
-        {canEdit && <TermEditor key={slug} scopeSlug={slug} />}
-        <AlertSwitch key={slug} scopeSlug={slug} />
+        {canEdit && <TermEditor key={slug} scopeSlug={slug} activeOrgRef={activeSlugRef} />}
+        <AlertSwitch key={slug} scopeSlug={slug} activeOrgRef={activeSlugRef} />
       </CardContent>
     </Card>
   );

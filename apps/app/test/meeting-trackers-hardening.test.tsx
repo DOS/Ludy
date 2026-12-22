@@ -249,11 +249,15 @@ describe('meeting-trackers pure helpers (#11523)', () => {
     expect(trackerTermToAdd('a\u0301'.repeat(40))).toBe('á'.repeat(40));
     expect(trackerTermToAdd('a\u0301'.repeat(41))).toBeNull();
 
-    // Preserves 40-emoji count and plain-text characters while stripping BiDi/controls/fillers.
+    // Preserves 40-emoji count, ZWJ emoji sequences, subdivision flags, and plain-text characters while stripping BiDi/controls/fillers and rogue tag chars.
     expect(trackerTermToAdd('😀'.repeat(40))).toBe('😀'.repeat(40));
     expect(trackerTermToAdd('😀'.repeat(41))).toBeNull();
     expect(trackerTermToAdd('\u202Egiá\u200B  hợp\nđồng\u3164')).toBe('giá hợp đồng');
     expect(sanitizeTrackerText('<img src=x onerror=alert(1)>')).toBe('<img src=x onerror=alert(1)>');
+    expect(sanitizeTrackerText('Họp 👨\u200D👩\u200D👧 và 🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}')).toBe(
+      'Họp 👨\u200D👩\u200D👧 và 🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}',
+    );
+    expect(sanitizeTrackerText('a\u200Db \u{E0061}\u{E0062}\u{E007F}')).toBe('ab');
   });
 
   it('clamps weeksBack to 0..TRACKER_WEEKS_BACK_MAX and filters invalid hit seconds', () => {
@@ -417,7 +421,7 @@ describe('MeetingTrackerHits and TrackersWeek DOM hardening (#11523)', () => {
     expect(container.querySelector('[data-testid="tracker-alert-label"]')?.querySelector('input')?.disabled).toBe(false);
   });
 
-  it('ignores late mutation settlements after unmount', async () => {
+  it('still invalidates same-org cache on save after unmount while ignoring component state updates', async () => {
     seedWeekCache({ role: 'owner' });
     const addDef = deferred<unknown>();
     const alertDef = deferred<unknown>();
@@ -453,7 +457,11 @@ describe('MeetingTrackerHits and TrackersWeek DOM hardening (#11523)', () => {
     alertDef.resolve({});
     await settle();
 
-    expect(state.invalidatedKeys).toEqual([]);
+    // Same-org unmount still invalidates READ_ONCE caches so returning within 5 minutes shows the saved state.
+    expect(state.invalidatedKeys).toEqual([
+      JSON.stringify(['meetings', 'tracker']),
+      JSON.stringify(['meetings', 'tracker', 'alertGet']),
+    ]);
   });
 
   it('displays localized Vietnamese alerts for nested oRPC error codes and wires aria-invalid / aria-describedby', async () => {
@@ -649,7 +657,7 @@ describe('MeetingTrackerHits and TrackersWeek DOM hardening (#11523)', () => {
     expect(weekRetryBtn.className).toContain('max-md:min-h-11');
     expect(container.querySelector('[data-testid="trackers-week-error"]')?.querySelector('[role="alert"]')?.textContent).toContain('week failed');
 
-    // Rapid double-click on each retry button sends exactly one refetch.
+    // Rapid double-click on each retry button sends exactly one refetch and keeps the error box mounted (never flashing 0/20).
     listFetches = 0;
     weekFetches = 0;
     await act(async () => {
@@ -660,6 +668,12 @@ describe('MeetingTrackerHits and TrackersWeek DOM hardening (#11523)', () => {
     });
     expect(listFetches).toBe(1);
     expect(weekFetches).toBe(1);
+    const pendingListError = container.querySelector('[data-testid="tracker-words-error"]');
+    expect(pendingListError).not.toBeNull();
+    expect(pendingListError?.textContent).not.toContain('0/20');
+    expect(container.querySelector('[data-testid="tracker-list-retry"]')?.disabled).toBe(true);
+    expect(container.querySelector('[data-testid="trackers-week-error"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="trackers-week-retry"]')?.disabled).toBe(true);
 
     // Resolving both retries recovers the editor and week hits.
     listDef.resolve(SAMPLE_TERMS);
@@ -670,6 +684,27 @@ describe('MeetingTrackerHits and TrackersWeek DOM hardening (#11523)', () => {
     expect(container.querySelector('[data-testid="tracker-words"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="trackers-week-error"]')).toBeNull();
     expect(container.querySelectorAll('[data-testid="trackers-term"]')).toHaveLength(2);
+  });
+
+  it('keeps loaded TermEditor terms and form visible when a background list refetch fails', async () => {
+    seedWeekCache({ role: 'owner' });
+    state.client
+      .getQueryCache()
+      .build(state.client, { queryKey: ['meetings', 'tracker', 'list'] })
+      .setState({ data: SAMPLE_TERMS, error: new Error('refresh failed'), status: 'error', fetchStatus: 'idle' } as never);
+
+    const { container } = await mountNode(() => (
+      <QueryClientProvider client={state.client}>
+        <IntlProvider locale="vi" messages={catalog('vi')}>
+          <TrackersWeek slug="acme" />
+        </IntlProvider>
+      </QueryClientProvider>
+    ));
+
+    expect(container.querySelector('[data-testid="tracker-words-error"]')?.textContent).toContain('refresh failed');
+    expect(container.querySelector('[data-testid="tracker-list-retry"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="tracker-words"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="tracker-term-input"]')).not.toBeNull();
   });
 
   it('generates unique useId() heading IDs across multiple TermEditor instances and preserves 44px mobile touch targets', async () => {
