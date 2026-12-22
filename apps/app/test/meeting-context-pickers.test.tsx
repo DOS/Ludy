@@ -598,8 +598,12 @@ describe('MeetingContextPickers mounted hardening (#11691)', () => {
 
     // Hold the retry refetch on a deferred promise and fire two synchronous clicks: retryingRef blocks duplicate refetch.
     const callsBeforeRetry = state.calls.projectsList.length;
-    const retryDeferred = makeDeferred<{ projects: unknown[] }>();
-    state.projectsListQueue.push({ deferred: retryDeferred });
+    expect(callsBeforeRetry).toBe(2);
+    const failedRetryDeferred = makeDeferred<{ projects: unknown[] }>();
+    state.projectsListQueue.push(
+      { deferred: failedRetryDeferred },
+      { error: new Error('Still unavailable') },
+    );
 
     await act(async () => {
       clickNode(retryBtn);
@@ -607,8 +611,30 @@ describe('MeetingContextPickers mounted hardening (#11691)', () => {
     });
     expect(state.calls.projectsList.length).toBe(callsBeforeRetry + 1);
 
+    // Alert and busy Retry button remain mounted while retrying a never-loaded failed query.
+    expect(container.querySelector('[role="alert"]')).not.toBeNull();
+    const busyRetryBtn = container.querySelector('[data-testid="bad-ctx-1-retry"]')!;
+    expect(busyRetryBtn).not.toBeNull();
+    expect(busyRetryBtn.disabled).toBe(true);
+    expect(busyRetryBtn.getAttribute('aria-busy')).toBe('true');
+
+    // A failed retry re-enables the Retry button so the user can recover on the next click.
     await act(async () => {
-      retryDeferred.resolve({ projects: [{ id: PROJECT_A1, name: 'Alpha ERP' }] });
+      failedRetryDeferred.reject(new Error('Still unavailable'));
+      await Promise.resolve();
+    });
+    await waitUntil(() => {
+      const btn = container.querySelector('[data-testid="bad-ctx-1-retry"]');
+      return btn !== null && btn.disabled === false;
+    }, 'retry button re-enabled after failed retry');
+
+    const okRetryDeferred = makeDeferred<{ projects: unknown[] }>();
+    state.projectsListQueue.push({ deferred: okRetryDeferred });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="bad-ctx-1-retry"]')!);
+    });
+    await act(async () => {
+      okRetryDeferred.resolve({ projects: [{ id: PROJECT_A1, name: 'Alpha ERP' }] });
       await Promise.resolve();
     });
 
@@ -617,5 +643,52 @@ describe('MeetingContextPickers mounted hardening (#11691)', () => {
       'retry recovered projects and cleared alert',
     );
     expect(state.aiCalls).toBe(0);
+  });
+
+  it('derives inline alert from per-field error without loadError and releases lock when custom retry rejects', async () => {
+    const rejectDeferred = makeDeferred<void>();
+    const retrySpy = vi.fn(() => rejectDeferred.promise);
+    const { container } = await mountNode(
+      <MeetingContextPickers
+        value={{ projectId: '', partyId: '', dealId: '' }}
+        onChange={() => undefined}
+        data={{
+          projectsVisible: true,
+          partiesVisible: false,
+          dealsVisible: false,
+          projects: [],
+          parties: [],
+          deals: [],
+          projectsError: new Error('Direct field error'),
+          retry: retrySpy,
+        }}
+        idPrefix="direct-context"
+      />,
+      'en',
+    );
+
+    const alert = container.querySelector('[role="alert"]')!;
+    expect(alert).not.toBeNull();
+    expect(alert.textContent).toContain('Direct field error');
+    const alertId = alert.getAttribute('id');
+    expect(alertId).toBeTruthy();
+    expect(container.querySelector('select#direct-context-project')?.getAttribute('aria-describedby')).toBe(alertId);
+
+    const retryBtn = container.querySelector('[data-testid="direct-context-retry"]')!;
+    await act(async () => {
+      clickNode(retryBtn);
+      clickNode(retryBtn);
+    });
+    expect(retrySpy).toHaveBeenCalledTimes(1);
+    expect(retryBtn.disabled).toBe(true);
+
+    await act(async () => {
+      rejectDeferred.reject(new Error('retry boom'));
+      await Promise.resolve();
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="direct-context-retry"]')?.disabled === false,
+      'custom retry lock released after rejection',
+    );
   });
 });

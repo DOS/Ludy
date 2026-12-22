@@ -57,6 +57,7 @@ export interface MeetingContextData extends MeetingContextAvailability {
   partiesError?: unknown;
   dealsError?: unknown;
   isRetrying?: boolean;
+  scopeKey?: string;
   retry?: () => Promise<void>;
 }
 
@@ -362,13 +363,17 @@ export function useMeetingContextData(value: MeetingContextValue, enabled = true
     partiesVisible && contactsQuery.isError && !isModuleOffError(contactsQuery.error) ? contactsQuery.error : null;
   const dealsError =
     dealsVisible && dealsQuery.isError && !isModuleOffError(dealsQuery.error) ? dealsQuery.error : null;
-  const loadError = projectsError ?? partiesError ?? dealsError;
 
   const mountedRef = useRef(true);
   const retryingRef = useRef(false);
   const retryTokenRef = useRef(0);
   const retryScopeRef = useRef(scopeKey);
-  const [retryingScope, setRetryingScope] = useState<string | null>(null);
+  const [retrySnapshot, setRetrySnapshot] = useState<{
+    scopeKey: string;
+    projectsError: unknown;
+    partiesError: unknown;
+    dealsError: unknown;
+  } | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -384,51 +389,68 @@ export function useMeetingContextData(value: MeetingContextValue, enabled = true
       retryScopeRef.current = scopeKey;
       retryTokenRef.current += 1;
       retryingRef.current = false;
-      setRetryingScope(null);
+      setRetrySnapshot(null);
     }
   }, [scopeKey]);
 
+  const activeRetrySnapshot = retrySnapshot !== null && retrySnapshot.scopeKey === scopeKey ? retrySnapshot : null;
+  const effectiveProjectsError = projectsVisible ? (projectsError ?? activeRetrySnapshot?.projectsError ?? null) : null;
+  const effectivePartiesError = partiesVisible ? (partiesError ?? activeRetrySnapshot?.partiesError ?? null) : null;
+  const effectiveDealsError = dealsVisible ? (dealsError ?? activeRetrySnapshot?.dealsError ?? null) : null;
+  const loadError = effectiveProjectsError ?? effectivePartiesError ?? effectiveDealsError;
+
   const retryStateRef = useRef({
-    projectsError,
-    partiesError,
-    dealsError,
+    projectsError: effectiveProjectsError,
+    partiesError: effectivePartiesError,
+    dealsError: effectiveDealsError,
     refetchProjects: projectsQuery.refetch,
     refetchContacts: contactsQuery.refetch,
     refetchDeals: dealsQuery.refetch,
   });
   retryStateRef.current = {
-    projectsError,
-    partiesError,
-    dealsError,
+    projectsError: effectiveProjectsError,
+    partiesError: effectivePartiesError,
+    dealsError: effectiveDealsError,
     refetchProjects: projectsQuery.refetch,
     refetchContacts: contactsQuery.refetch,
     refetchDeals: dealsQuery.refetch,
   };
 
   const retry = useCallback(async () => {
+    if (readActiveOrgSlug() !== activeOrg || getCacheEpoch(qc) !== cacheEpoch) return;
     if (retryingRef.current && retryScopeRef.current === scopeKey) return;
     const latest = retryStateRef.current;
-    const tasks: Array<Promise<unknown>> = [];
-    if (latest.projectsError !== null) tasks.push(latest.refetchProjects());
-    if (latest.partiesError !== null) tasks.push(latest.refetchContacts());
-    if (latest.dealsError !== null) tasks.push(latest.refetchDeals());
-    if (tasks.length === 0) return;
+    const hasProjectsErr = latest.projectsError !== null;
+    const hasPartiesErr = latest.partiesError !== null;
+    const hasDealsErr = latest.dealsError !== null;
+    if (!hasProjectsErr && !hasPartiesErr && !hasDealsErr) return;
 
     const token = (retryTokenRef.current += 1);
     retryScopeRef.current = scopeKey;
     retryingRef.current = true;
-    if (mountedRef.current) setRetryingScope(scopeKey);
+    if (mountedRef.current) {
+      setRetrySnapshot({
+        scopeKey,
+        projectsError: latest.projectsError,
+        partiesError: latest.partiesError,
+        dealsError: latest.dealsError,
+      });
+    }
     try {
+      const tasks: Array<Promise<unknown>> = [];
+      if (hasProjectsErr) tasks.push(Promise.resolve().then(() => latest.refetchProjects()));
+      if (hasPartiesErr) tasks.push(Promise.resolve().then(() => latest.refetchContacts()));
+      if (hasDealsErr) tasks.push(Promise.resolve().then(() => latest.refetchDeals()));
       await Promise.allSettled(tasks);
     } finally {
       if (retryTokenRef.current === token) {
         retryingRef.current = false;
         if (mountedRef.current) {
-          setRetryingScope((prev) => (prev === scopeKey ? null : prev));
+          setRetrySnapshot((prev) => (prev !== null && prev.scopeKey === scopeKey ? null : prev));
         }
       }
     }
-  }, [scopeKey]);
+  }, [activeOrg, cacheEpoch, qc, scopeKey]);
 
   return {
     projectsVisible,
@@ -438,10 +460,11 @@ export function useMeetingContextData(value: MeetingContextValue, enabled = true
     parties,
     deals,
     loadError,
-    projectsError,
-    partiesError,
-    dealsError,
-    isRetrying: retryingScope === scopeKey,
+    projectsError: effectiveProjectsError,
+    partiesError: effectivePartiesError,
+    dealsError: effectiveDealsError,
+    isRetrying: activeRetrySnapshot !== null,
+    scopeKey,
     retry,
   };
 }
@@ -488,7 +511,7 @@ export function MeetingContextPickers({
     retryTokenRef.current += 1;
     retryingRef.current = false;
     setLocalRetrying(false);
-  }, [data.retry]);
+  }, [data.scopeKey]);
 
   const rawFallback = sanitizeContextText(t('record.context.selectedFallback'));
   const fallbackLabel = rawFallback !== '' ? rawFallback : '...';
@@ -504,16 +527,26 @@ export function MeetingContextPickers({
   const selectedPartyId = normalizePrefillId(value?.partyId);
   const selectedDealId = normalizePrefillId(value?.dealId);
 
-  const visibleLoadError =
+  const visibleProjectsError =
+    projectsVisible && data.projectsError !== undefined && data.projectsError !== null && !isModuleOffError(data.projectsError)
+      ? data.projectsError
+      : null;
+  const visiblePartiesError =
+    partiesVisible && data.partiesError !== undefined && data.partiesError !== null && !isModuleOffError(data.partiesError)
+      ? data.partiesError
+      : null;
+  const visibleDealsError =
+    dealsVisible && data.dealsError !== undefined && data.dealsError !== null && !isModuleOffError(data.dealsError)
+      ? data.dealsError
+      : null;
+  const rawLoadError =
     data.loadError !== undefined && data.loadError !== null && !isModuleOffError(data.loadError) ? data.loadError : null;
-  const hasLoadError = visibleLoadError !== null;
-  const projectsHasError =
-    data.projectsError !== undefined && data.projectsError !== null && !isModuleOffError(data.projectsError);
-  const partiesHasError =
-    data.partiesError !== undefined && data.partiesError !== null && !isModuleOffError(data.partiesError);
-  const dealsHasError =
-    data.dealsError !== undefined && data.dealsError !== null && !isModuleOffError(data.dealsError);
-  const errorText = hasLoadError ? safeErrorText(visibleLoadError) : '';
+  const visibleLoadError = rawLoadError ?? visibleProjectsError ?? visiblePartiesError ?? visibleDealsError;
+  const errorText = visibleLoadError !== null ? safeErrorText(visibleLoadError) : '';
+  const hasLoadError = visibleLoadError !== null && errorText !== '';
+  const projectsHasError = hasLoadError && visibleProjectsError !== null;
+  const partiesHasError = hasLoadError && visiblePartiesError !== null;
+  const dealsHasError = hasLoadError && visibleDealsError !== null;
   const isRetrying = Boolean(data.isRetrying) || localRetrying;
 
   const safeLockedHint = sanitizeContextText(lockedHint);
@@ -534,12 +567,14 @@ export function MeetingContextPickers({
       }
       return;
     }
-    void pending.finally(() => {
-      if (retryTokenRef.current === token) {
-        retryingRef.current = false;
-        if (mountedRef.current) setLocalRetrying(false);
-      }
-    });
+    void pending
+      .catch(() => undefined)
+      .finally(() => {
+        if (retryTokenRef.current === token) {
+          retryingRef.current = false;
+          if (mountedRef.current) setLocalRetrying(false);
+        }
+      });
   };
 
   const gridClass = columns === 2 ? 'grid min-w-0 gap-3 sm:grid-cols-2' : 'grid min-w-0 gap-3 sm:grid-cols-3';
