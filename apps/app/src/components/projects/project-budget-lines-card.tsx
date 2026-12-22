@@ -490,20 +490,54 @@ function ProjectBudgetLineFormDialog({
     };
 
     if (editingLine) {
+      const initial = initialLineDraft(editingLine);
+      const qtyChanged = qty !== initial.plannedQuantity.trim();
+      const rateChanged = rate !== initial.plannedUnitRate.trim();
+      const plannedChanged = planned !== initial.plannedAmount.trim();
+      const revisedChanged = revised !== initial.revisedAmount.trim();
+      const canRecomputeFromQtyRate =
+        (qtyChanged || rateChanged) && !plannedChanged && qty !== '' && rate !== '';
+
+      const patch: {
+        code?: string;
+        name?: string;
+        category?: ProjectBudgetLineCategoryContract;
+        unit?: string | null;
+        plannedQuantity?: string | null;
+        plannedUnitRate?: string | null;
+        plannedAmount?: string;
+        revisedAmount?: string;
+        alertThresholdPct?: number;
+        note?: string | null;
+      } = {};
+
+      if (code !== initial.code.trim()) patch.code = code;
+      if (name !== initial.name.trim()) patch.name = name;
+      if (draft.category !== initial.category) patch.category = draft.category;
+      if (unit !== initial.unit.trim()) patch.unit = unit === '' ? null : unit;
+      if (qtyChanged) patch.plannedQuantity = qty === '' ? null : qty;
+      if (rateChanged) patch.plannedUnitRate = rate === '' ? null : rate;
+      if (plannedChanged && planned !== '' && !canRecomputeFromQtyRate) {
+        patch.plannedAmount = planned;
+      }
+      if (revisedChanged && revised !== '') {
+        patch.revisedAmount = revised;
+      }
+      if (alertThresholdPct !== editingLine.alertThresholdPct) {
+        patch.alertThresholdPct = alertThresholdPct;
+      }
+      if (note !== initial.note.trim()) patch.note = note === '' ? null : note;
+
+      if (Object.keys(patch).length === 0) {
+        onOpenChange(false);
+        return;
+      }
+
       updateMutation.mutate(
         {
           projectId,
           budgetLineId: editingLine.id,
-          code,
-          name,
-          category: draft.category,
-          unit: unit === '' ? null : unit,
-          plannedQuantity: qty === '' ? null : qty,
-          plannedUnitRate: rate === '' ? null : rate,
-          ...(planned !== '' ? { plannedAmount: planned } : {}),
-          ...(revised !== '' ? { revisedAmount: revised } : {}),
-          alertThresholdPct,
-          note: note === '' ? null : note,
+          ...patch,
           idempotencyKey: idempotencyRef.current.current(),
         },
         { onSuccess },
@@ -1624,6 +1658,7 @@ export function ProjectBudgetLinesCard({
             }}
             projectId={projectId}
             projectCurrency={effectiveCurrency}
+            existingLines={allLines}
             initialRows={importSeedRows}
           />
 

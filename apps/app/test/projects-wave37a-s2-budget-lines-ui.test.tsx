@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Wave 37A Slice 2 (#11827): Mounted DOM, SSR, and pure unit tests for:
-//   - ProjectBudgetLinesCard (6-KPI strip, 5-state variance pills, filters, reorder, archive, advisorSlot)
+//   - ProjectBudgetLinesCard (6-KPI strip, 5-state variance pills, filters, reorder, changed-field edit patch, advisorSlot)
 //   - Formula-safe Export CSV (UTF-8 BOM) & Export XLSX (writeWorkbook + readFirstSheet round-trip)
-//   - ProjectBudgetLineImportDialog (TSV/CSV paste, Vietnamese/English headers, macro/formula refusal, bulkUpsert)
-//   - ProjectBudgetLineBatchAssignDialog (lazy mount, 4-kind untagged list, batchAssign)
+//   - ProjectBudgetLineImportDialog (TSV/CSV paste, VI/EN template round-trip, canonical XLSX numbers,
+//     partial re-import field preservation, multi-row stable removals, macro/formula refusal, bulkUpsert)
+//   - ProjectBudgetLineBatchAssignDialog (lazy mount, paginated untagged list, batchAssign)
 //   - Optional BOQ line pickers & code badges across Expenses, Materials (+ >200 cursor sync loop),
 //     Work Orders, Cash Advances (create/edit/settle), CRM Kickoff, and Change Order Apply
 //   - VI/EN i18n parity, zero em/en dashes, zero "trợ lý"/"assistant" wording, min-h-11 mobile targets.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
+  PROJECT_EXPENSE_LIST_LIMIT,
   type ProjectBudgetLine,
   type ProjectBudgetLineVarianceItem,
   type ProjectBudgetLineVarianceSummaryResult,
@@ -47,6 +49,7 @@ const rpcState = vi.hoisted(() => ({
   materialsList: [] as ProjectMaterialIssue[],
   workOrdersList: [] as ProjectWorkOrderItem[],
   cashAdvancesList: [] as ProjectCashAdvance[],
+  updateLineCalls: [] as Array<Record<string, unknown>>,
   bulkUpsertCalls: [] as Array<Record<string, unknown>>,
   batchAssignCalls: [] as Array<Record<string, unknown>>,
   reorderCalls: [] as Array<Record<string, unknown>>,
@@ -135,10 +138,14 @@ vi.mock('../src/lib/api.ts', async () => {
                   return {
                     projectId: PROJECT_ID,
                     projectCurrency: 'VND',
+                    defaultHourlyCostRate: null,
                     expenses: rpcState.expensesList,
                     totalCount: rpcState.expensesList.length,
+                    hasMore: false,
+                    canManageProject: true,
+                    canWrite: true,
                     marginSummary: sampleMarginSummary(),
-                  } satisfies Partial<ProjectExpenseListResult>;
+                  } satisfies ProjectExpenseListResult;
                 }
                 if (fullPath === 'projects.materials.list') {
                   return {
@@ -169,12 +176,14 @@ vi.mock('../src/lib/api.ts', async () => {
                     items: rpcState.workOrdersList,
                     total: rpcState.workOrdersList.length,
                     summary: {
+                      totalCount: rpcState.workOrdersList.length,
                       openCount: rpcState.workOrdersList.length,
                       submittedCount: 0,
                       acceptedCount: 0,
+                      agreedTotalByCurrency: { VND: '0.0000', USD: '0.0000', EUR: '0.0000' },
                       acceptedTotalByCurrency: { VND: '0.0000', USD: '0.0000', EUR: '0.0000' },
                     },
-                  } satisfies Partial<ProjectWorkOrderListResult>;
+                  } satisfies ProjectWorkOrderListResult;
                 }
                 if (fullPath === 'projects.cashAdvances.list') {
                   return {
@@ -184,14 +193,15 @@ vi.mock('../src/lib/api.ts', async () => {
                     totalCount: rpcState.cashAdvancesList.length,
                     hasMore: false,
                     summary: {
-                      totalAdvanceCount: rpcState.cashAdvancesList.length,
-                      openAdvanceCount: rpcState.cashAdvancesList.length,
-                      overdueOpenCount: 0,
-                      totalDisbursedAmount: '2000000.0000',
+                      totalAdvancedAmount: '2000000.0000',
                       totalSettledExpenseAmount: '0.0000',
                       totalReturnedCashAmount: '0.0000',
+                      totalOverspendAmount: '0.0000',
                       openAdvanceAmount: '2000000.0000',
+                      openAdvanceCount: rpcState.cashAdvancesList.length,
+                      overdueOpenCount: 0,
                     },
+                    linkedExpenseIds: [],
                     canManageProject: true,
                     canWrite: true,
                     marginSummary: sampleMarginSummary(),
@@ -211,6 +221,10 @@ vi.mock('../src/lib/api.ts', async () => {
             return {
               ...opts,
               mutationFn: async (input: Record<string, unknown>) => {
+                if (fullPath === 'projects.budgetLines.update') {
+                  rpcState.updateLineCalls.push(input);
+                  return { line: sampleBudgetLineItem() };
+                }
                 if (fullPath === 'projects.budgetLines.bulkUpsert') {
                   rpcState.bulkUpsertCalls.push(input);
                   return {
@@ -287,8 +301,11 @@ const {
 } = await import('../src/components/projects/project-budget-lines-card.tsx');
 const {
   ProjectBudgetLineImportDialog,
+  buildBudgetLineTemplateXlsx,
+  normalizeImportNumericString,
   parseBudgetLineImportMatrix,
   parseDelimitedText,
+  sheetRowsToCellMatrix,
   sheetRowsToMatrix,
 } = await import('../src/components/projects/project-budget-line-import-dialog.tsx');
 const { ProjectBudgetLineBatchAssignDialog } = await import(
@@ -509,6 +526,7 @@ beforeEach(() => {
   rpcState.materialsList = [];
   rpcState.workOrdersList = [];
   rpcState.cashAdvancesList = [];
+  rpcState.updateLineCalls = [];
   rpcState.bulkUpsertCalls = [];
   rpcState.batchAssignCalls = [];
   rpcState.reorderCalls = [];
@@ -609,13 +627,13 @@ describe('Wave 37A Slice 2: ProjectBudgetLinesCard & 5-state variance pills (#11
     expect(viHtml).toContain('min-h-11');
   });
 
-  it('triggers projects.budgetLines.reorder when clicking move-down on an active line', async () => {
+  it('triggers projects.budgetLines.reorder on move-down and sends only changed fields when editing a line', async () => {
     const body = domHarness.installScopedDom();
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
 
     const lines = [
-      sampleBudgetLineItem({ id: LINE_1_ID, code: 'BOQ-01', sortOrder: 0 }),
+      sampleBudgetLineItem({ id: LINE_1_ID, code: 'BOQ-01', sortOrder: 0, note: 'Ghi chú cũ' }),
       sampleBudgetLineItem({ id: LINE_2_ID, code: 'BOQ-02', sortOrder: 1 }),
     ];
     const summary = sampleVarianceSummary(lines);
@@ -648,6 +666,35 @@ describe('Wave 37A Slice 2: ProjectBudgetLinesCard & 5-state variance pills (#11
 
     expect(rpcState.reorderCalls).toHaveLength(1);
     expect(rpcState.reorderCalls[0]?.orderedIds).toEqual([LINE_2_ID, LINE_1_ID]);
+
+    // Open Edit dialog and change only the name: plannedAmount and revisedAmount must be omitted!
+    const editBtn = container.querySelector(`[data-testid="budget-line-edit-${LINE_1_ID}"]`);
+    expect(editBtn).not.toBeNull();
+    await act(async () => {
+      editBtn!.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+      await flushAsync();
+    });
+
+    const nameInput = container.querySelector('[data-testid="budget-line-name-input"]');
+    expect(nameInput).not.toBeNull();
+    await act(async () => {
+      nameInput!.value = 'Dây cáp điện nâng cấp';
+      nameInput!.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+      nameInput!.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+      await flushAsync();
+    });
+
+    const form = container.querySelector('[data-testid="budget-line-form-dialog"] form');
+    expect(form).not.toBeNull();
+    await act(async () => {
+      form!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await flushAsync();
+    });
+
+    expect(rpcState.updateLineCalls).toHaveLength(1);
+    expect(rpcState.updateLineCalls[0]?.name).toBe('Dây cáp điện nâng cấp');
+    expect('plannedAmount' in (rpcState.updateLineCalls[0] ?? {})).toBe(false);
+    expect('revisedAmount' in (rpcState.updateLineCalls[0] ?? {})).toBe(false);
   });
 });
 
@@ -710,26 +757,99 @@ describe('Wave 37A Slice 2: Formula-safe CSV & XLSX Export (#11827)', () => {
 });
 
 describe('Wave 37A Slice 2: ProjectBudgetLineImportDialog & Client-Side XLSX Guards (#11827)', () => {
-  it('parses pasted Excel TSV with Vietnamese headers/categories, detects duplicate codes, and refuses macro/formula workbooks', async () => {
+  it('preserves canonical decimals (1.125, 0.500), handles VI/EN template round-trip, omits absent columns on partial re-import, and refuses macro/formula workbooks', async () => {
+    // Canonical numbers & pasted decimals never inflate 1000x
+    expect(normalizeImportNumericString('1.125', true)).toBe('1.125');
+    expect(normalizeImportNumericString('1.125', false)).toBe('1.125');
+    expect(normalizeImportNumericString('0.500', false)).toBe('0.500');
+    expect(normalizeImportNumericString('0,500', false)).toBe('0.500');
+    expect(normalizeImportNumericString('1.500.000', false)).toBe('1500000');
+    expect(normalizeImportNumericString('12,500,000', false)).toBe('12500000');
+    expect(normalizeImportNumericString('500.000,25', false)).toBe('500000.25');
+
+    // Vietnamese headers including "Dự toán gốc" & "Cảnh báo %" + "Công tác / Di chuyển"
     const tsv = [
       'Mã\tTên hạng mục\tNhóm chi phí\tĐVT\tKhối lượng\tĐơn giá\tDự toán gốc\tCảnh báo %\tGhi chú',
-      'BOQ-01\tDây điện\tVật tư\tcuộn\t10\t500.000\t\t80\tĐợt 1',
+      'BOQ-01\tDây điện\tVật tư\tcuộn\t10\t1.500.000\t\t80\tĐợt 1',
       'BOQ-02\tThi công điện\tThầu phụ\tgói\t\t\t12,500,000\t90\t',
+      'BOQ-03\tChi phí đi lại\tCông tác / Di chuyển\tlượt\t\t\t2.000.000\t85\t',
       'boq-01\tTrùng mã\tKhác\t\t\t\t1000000\t\t',
     ].join('\n');
 
     const rows = parseBudgetLineImportMatrix(parseDelimitedText(tsv));
-    expect(rows).toHaveLength(3);
+    expect(rows).toHaveLength(4);
     expect(rows[0]?.errors).toEqual([]);
     expect(rows[0]?.category).toBe('materials');
-    expect(rows[0]?.resolvedPlannedAmount).toBe('5000000.0000');
+    expect(rows[0]?.resolvedPlannedAmount).toBe('15000000.0000');
     expect(rows[1]?.errors).toEqual([]);
     expect(rows[1]?.category).toBe('subcontractor');
     expect(rows[1]?.resolvedPlannedAmount).toBe('12500000.0000');
-    expect(rows[2]?.errors).toContain('duplicateCode');
+    expect(rows[1]?.alertThresholdPct).toBe(90);
+    expect(rows[2]?.errors).toEqual([]);
+    expect(rows[2]?.category).toBe('travel');
+    expect(rows[2]?.resolvedPlannedAmount).toBe('2000000.0000');
+    expect(rows[3]?.errors).toContain('duplicateCode');
 
-    // Macro workbook is rejected by readFirstSheet(..., { refuseMacros: true, refuseFormulas: true })
+    // Partial re-import (Code, Name, Planned amount only) omits absent columns & inherits existing category
+    const partialCsv = ['Code,Line name,Planned amount', 'BOQ-01,Updated name,9000000'].join('\n');
+    const partialRows = parseBudgetLineImportMatrix(parseDelimitedText(partialCsv), {
+      existingLines: [{ code: 'BOQ-01', category: 'equipment' }],
+    });
+    expect(partialRows).toHaveLength(1);
+    expect(partialRows[0]?.errors).toEqual([]);
+    expect(partialRows[0]?.item?.category).toBe('equipment');
+    expect('unit' in (partialRows[0]?.item ?? {})).toBe(false);
+    expect('note' in (partialRows[0]?.item ?? {})).toBe(false);
+    expect('plannedQuantity' in (partialRows[0]?.item ?? {})).toBe(false);
+    expect('alertThresholdPct' in (partialRows[0]?.item ?? {})).toBe(false);
+
+    // Template XLSX round-trip in both VI and EN
+    for (const lang of ['vi', 'en'] as const) {
+      const msg = lang === 'vi' ? viMessages.projects.budgetLines : en.projects.budgetLines;
+      const tplBytes = buildBudgetLineTemplateXlsx({
+        sheetName: msg.import.templateSheetName,
+        headers: [
+          msg.columns.code,
+          msg.columns.name,
+          msg.columns.category,
+          msg.columns.unit,
+          msg.columns.quantity,
+          msg.columns.unitRate,
+          msg.columns.plannedAmount,
+          msg.columns.threshold,
+          msg.columns.note,
+        ],
+        sampleRow: ['BOQ-T1', 'Gói mẫu', 'materials', 'tấn', '1.125', '1000000', '', '75', ''],
+      });
+      const sheet = await readFirstSheet(tplBytes, { refuseMacros: true, refuseFormulas: true });
+      const parsedTpl = parseBudgetLineImportMatrix(sheetRowsToCellMatrix(sheet));
+      expect(parsedTpl).toHaveLength(1);
+      expect(parsedTpl[0]?.errors).toEqual([]);
+      expect(parsedTpl[0]?.plannedQuantity).toBe('1.125');
+      expect(parsedTpl[0]?.resolvedPlannedAmount).toBe('1125000.0000');
+      expect(parsedTpl[0]?.alertThresholdPct).toBe(75);
+    }
+
+    // Numeric XLSX cell 1.125 preserved via sheetRowsToCellMatrix
     const encoder = new TextEncoder();
+    const numericXlsx = zipStored([
+      {
+        name: 'xl/worksheets/sheet1.xml',
+        data: encoder.encode(
+          '<worksheet><sheetData>' +
+            '<row r="1"><c r="A1" t="inlineStr"><is><t>Code</t></is></c><c r="B1" t="inlineStr"><is><t>Line name</t></is></c><c r="C1" t="inlineStr"><is><t>Quantity</t></is></c><c r="D1" t="inlineStr"><is><t>Unit rate</t></is></c></row>' +
+            '<row r="2"><c r="A2" t="inlineStr"><is><t>BOQ-N1</t></is></c><c r="B2" t="inlineStr"><is><t>Thép</t></is></c><c r="C2" t="n"><v>1.125</v></c><c r="D2" t="n"><v>2000000</v></c></row>' +
+            '</sheetData></worksheet>',
+        ),
+      },
+    ]);
+    const numericSheet = await readFirstSheet(numericXlsx, { refuseMacros: true, refuseFormulas: true });
+    const numericParsed = parseBudgetLineImportMatrix(sheetRowsToCellMatrix(numericSheet));
+    expect(numericParsed).toHaveLength(1);
+    expect(numericParsed[0]?.plannedQuantity).toBe('1.125');
+    expect(numericParsed[0]?.resolvedPlannedAmount).toBe('2250000.0000');
+
+    // Macro workbook is rejected
     const macroZip = zipStored([
       { name: 'xl/vbaProject.bin', data: encoder.encode('macro') },
       { name: 'xl/worksheets/sheet1.xml', data: encoder.encode('<worksheet><sheetData/></worksheet>') },
@@ -738,7 +858,7 @@ describe('Wave 37A Slice 2: ProjectBudgetLineImportDialog & Client-Side XLSX Gua
       readFirstSheet(macroZip, { refuseMacros: true, refuseFormulas: true }),
     ).rejects.toMatchObject({ name: 'XlsxError', reason: 'macro' } satisfies Partial<XlsxError>);
 
-    // Formula workbook is rejected by readFirstSheet(..., { refuseMacros: true, refuseFormulas: true })
+    // Formula workbook is rejected
     const formulaZip = zipStored([
       {
         name: 'xl/worksheets/sheet1.xml',
@@ -752,7 +872,7 @@ describe('Wave 37A Slice 2: ProjectBudgetLineImportDialog & Client-Side XLSX Gua
     ).rejects.toMatchObject({ name: 'XlsxError', reason: 'formula' } satisfies Partial<XlsxError>);
   });
 
-  it('submits valid seeded rows to projects.budgetLines.bulkUpsert', async () => {
+  it('keeps stable source row indices across two consecutive removals and submits remaining canonical seeded rows', async () => {
     const body = domHarness.installScopedDom();
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
@@ -769,18 +889,34 @@ describe('Wave 37A Slice 2: ProjectBudgetLineImportDialog & Client-Side XLSX Gua
             projectId={PROJECT_ID}
             projectCurrency="VND"
             initialRows={[
+              { code: 'BOQ-01', name: 'Dòng 1', category: 'materials', plannedAmount: '1000000' },
+              { code: 'BOQ-02', name: 'Dòng 2', category: 'materials', plannedAmount: '2000000' },
               {
-                code: 'BOQ-01',
-                name: 'Cáp điện',
+                code: 'BOQ-03',
+                name: 'Dòng 3',
                 category: 'materials',
-                unit: 'cuộn',
-                plannedQuantity: '10',
-                plannedUnitRate: '500000',
+                plannedQuantity: '1.125',
+                plannedUnitRate: '1000000',
               },
             ]}
           />,
         ),
       );
+      await flushAsync();
+    });
+
+    // Row 2 (BOQ-01) and Row 3 (BOQ-02) removed consecutively; Row 4 (BOQ-03) stays intact
+    const removeRow2 = container.querySelector('[data-testid="budget-line-import-remove-2"]');
+    expect(removeRow2).not.toBeNull();
+    await act(async () => {
+      removeRow2!.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+      await flushAsync();
+    });
+
+    const removeRow3 = container.querySelector('[data-testid="budget-line-import-remove-3"]');
+    expect(removeRow3).not.toBeNull();
+    await act(async () => {
+      removeRow3!.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
       await flushAsync();
     });
 
@@ -793,8 +929,10 @@ describe('Wave 37A Slice 2: ProjectBudgetLineImportDialog & Client-Side XLSX Gua
     });
 
     expect(rpcState.bulkUpsertCalls).toHaveLength(1);
-    expect(rpcState.bulkUpsertCalls[0]?.projectId).toBe(PROJECT_ID);
-    expect(rpcState.bulkUpsertCalls[0]?.items).toHaveLength(1);
+    const items = rpcState.bulkUpsertCalls[0]?.items as Array<Record<string, unknown>>;
+    expect(items).toHaveLength(1);
+    expect(items[0]?.code).toBe('BOQ-03');
+    expect(items[0]?.plannedQuantity).toBe('1.125');
   });
 });
 
@@ -936,6 +1074,7 @@ describe('Wave 37A Slice 2: Cost Line Pickers, Badges & Material Sync Cursor Loo
     const expenseList: ProjectExpenseListResult = {
       projectId: PROJECT_ID,
       projectCurrency: 'VND',
+      defaultHourlyCostRate: null,
       expenses: [
         {
           id: EXPENSE_1_ID,
@@ -962,10 +1101,19 @@ describe('Wave 37A Slice 2: Cost Line Pickers, Badges & Material Sync Cursor Loo
         },
       ],
       totalCount: 1,
+      hasMore: false,
+      canManageProject: true,
+      canWrite: true,
       marginSummary: sampleMarginSummary(),
     };
     rpcState.queryClient.setQueryData(
-      ['orpc', 'projects', 'expenses', 'list', { projectId: PROJECT_ID, limit: 50, offset: 0 }],
+      [
+        'orpc',
+        'projects',
+        'expenses',
+        'list',
+        { projectId: PROJECT_ID, limit: PROJECT_EXPENSE_LIST_LIMIT, offset: 0 },
+      ],
       expenseList,
     );
     const expHtml = renderToStaticMarkup(
@@ -1068,16 +1216,19 @@ describe('Wave 37A Slice 2: Cost Line Pickers, Badges & Material Sync Cursor Loo
       vatRate: 'KCT',
       dueOn: '2026-10-20',
       status: 'sent',
-      pitReminderRequired: true,
+      acceptedAmount: null,
+      acceptedVatAmount: null,
+      acceptedAt: null,
+      acceptedBy: null,
+      expenseId: null,
+      financeProposalId: null,
+      payableStatus: 'none',
       hasActiveLink: true,
       linkExpiresAt: '2026-11-01T00:00:00Z',
-      acceptedAmount: null,
-      acceptedAt: null,
+      linkRevokedAt: null,
+      latestRoundNo: 0,
       latestClaimedAmount: null,
-      latestSubmissionAt: null,
-      payableStatus: 'none',
-      financeProposalId: null,
-      linkedExpenseId: null,
+      pitReminderRequired: true,
       createdBy: null,
       createdAt: '2026-10-05T00:00:00Z',
       updatedAt: '2026-10-05T00:00:00Z',
@@ -1096,9 +1247,11 @@ describe('Wave 37A Slice 2: Cost Line Pickers, Badges & Material Sync Cursor Loo
             items: [woItem],
             total: 1,
             summary: {
+              totalCount: 1,
               openCount: 1,
               submittedCount: 0,
               acceptedCount: 0,
+              agreedTotalByCurrency: { VND: '4000000.0000', USD: '0.0000', EUR: '0.0000' },
               acceptedTotalByCurrency: { VND: '0.0000', USD: '0.0000', EUR: '0.0000' },
             },
           }}
@@ -1174,14 +1327,15 @@ describe('Wave 37A Slice 2: Cost Line Pickers, Badges & Material Sync Cursor Loo
             totalCount: 1,
             hasMore: false,
             summary: {
-              totalAdvanceCount: 1,
-              openAdvanceCount: 1,
-              overdueOpenCount: 0,
-              totalDisbursedAmount: '2000000.0000',
+              totalAdvancedAmount: '2000000.0000',
               totalSettledExpenseAmount: '0.0000',
               totalReturnedCashAmount: '0.0000',
+              totalOverspendAmount: '0.0000',
               openAdvanceAmount: '2000000.0000',
+              openAdvanceCount: 1,
+              overdueOpenCount: 0,
             },
+            linkedExpenseIds: [],
             canManageProject: true,
             canWrite: true,
             marginSummary: sampleMarginSummary(),
@@ -1220,7 +1374,11 @@ describe('Wave 37A Slice 2: Cost Line Pickers, Badges & Material Sync Cursor Loo
                 quantity: '1',
                 unit: 'gói',
                 unitPrice: '20000000.00',
+                discountPercent: '0',
+                vatRate: 'KCT',
                 amount: '20000000.00',
+                vatAmount: '0.00',
+                stockItemId: null,
                 selected: true,
               },
             ],

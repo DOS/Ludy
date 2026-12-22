@@ -36483,6 +36483,7 @@ export const en = {
       budgetLineLabel: 'BOQ budget line (optional)',
       budgetLineNoneOption: 'No budget line (untagged)',
       budgetLineLinkedFallback: 'BOQ line',
+      syncCostsPartialNotice: 'Synced {updated} material issue(s) ({finalized} finalized); {remaining} provisional item(s) still remain. Click sync again to continue.',
     },
     cashAdvances: {
       sectionTitle: 'Project cash advances (TK 141)',
@@ -36724,6 +36725,7 @@ export const en = {
       budgetLineLabel: 'BOQ budget line (optional)',
       budgetLineNoneOption: 'No budget line (untagged)',
       budgetLineLinkedFallback: 'BOQ line',
+      syncCostsPartialNotice: 'Synced {updated} material issue(s) ({finalized} finalized); {remaining} provisional item(s) still remain. Click sync again to continue.',
     },
     budgetLines: {
       sectionTitle: 'BOQ / Cost budget lines',
@@ -36907,6 +36909,7 @@ export const en = {
         selectedCount: 'Selected {count}/{max}',
         submittingBtn: 'Assigning...',
         confirmBtn: 'Assign {count} item(s)',
+        cappedNotice: 'Showing untagged items from the newest {max} records per cost type. Assign these first to load older items.',
       },
     },
     workOrders: {

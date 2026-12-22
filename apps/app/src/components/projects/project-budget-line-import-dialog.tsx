@@ -16,6 +16,7 @@ import {
   PROJECT_BUDGET_LINE_NOTE_MAX,
   PROJECT_BUDGET_LINE_UNIT_MAX,
   type ProjectBudgetCurrency,
+  type ProjectBudgetLine,
   type ProjectBudgetLineBulkUpsertItem,
   type ProjectBudgetLineBulkUpsertResult,
   type ProjectBudgetLineCategoryContract,
@@ -65,6 +66,11 @@ const POSITIVE_QTY_6_RE =
   /^(?:0\.(?:[1-9]\d{0,5}|0[1-9]\d{0,4}|00[1-9]\d{0,3}|000[1-9]\d{0,2}|0000[1-9]\d?|00000[1-9])|[1-9]\d{0,13}(?:\.\d{1,6})?)$/;
 const NON_NEGATIVE_MONEY_4_RE = /^(?:0|[1-9]\d{0,13})(?:\.\d{1,4})?$/;
 
+export interface ImportCell {
+  value: string;
+  isCanonicalNumber?: boolean | undefined;
+}
+
 export interface BudgetLineSeedRow {
   code: string;
   name: string;
@@ -93,6 +99,8 @@ export type BudgetLineImportRowErrorKey =
   | 'noteTooLong';
 
 export interface ParsedBudgetLineImportRow {
+  /** Stable 1-based row index in the original input matrix (preserved across row removals). */
+  sourceRowIndex: number;
   rowIndex: number;
   code: string;
   name: string;
@@ -172,7 +180,6 @@ const HEADER_ALIASES: Readonly<Record<string, ImportColumnKey>> = {
   qty: 'plannedQuantity',
   quantity: 'plannedQuantity',
   'planned quantity': 'plannedQuantity',
-  planned_quantity: 'plannedQuantity',
   kl: 'plannedQuantity',
   'khoi luong': 'plannedQuantity',
   'so luong': 'plannedQuantity',
@@ -180,22 +187,21 @@ const HEADER_ALIASES: Readonly<Record<string, ImportColumnKey>> = {
   'unit rate': 'plannedUnitRate',
   'unit price': 'plannedUnitRate',
   'planned unit rate': 'plannedUnitRate',
-  planned_unit_rate: 'plannedUnitRate',
   'don gia': 'plannedUnitRate',
   amount: 'plannedAmount',
   total: 'plannedAmount',
   budget: 'plannedAmount',
   planned: 'plannedAmount',
   'planned amount': 'plannedAmount',
-  planned_amount: 'plannedAmount',
   'du toan': 'plannedAmount',
+  'du toan goc': 'plannedAmount',
   'thanh tien': 'plannedAmount',
   'gia tri': 'plannedAmount',
   'gia tri du toan': 'plannedAmount',
+  alert: 'alertThresholdPct',
   threshold: 'alertThresholdPct',
   'alert threshold': 'alertThresholdPct',
   'alert threshold pct': 'alertThresholdPct',
-  alert_threshold_pct: 'alertThresholdPct',
   'nguong canh bao': 'alertThresholdPct',
   'canh bao': 'alertThresholdPct',
   note: 'note',
@@ -224,6 +230,8 @@ const CATEGORY_ALIASES: Readonly<Record<string, ProjectBudgetLineCategoryContrac
   travel: 'travel',
   'cong tac': 'travel',
   'di lai': 'travel',
+  'di chuyen': 'travel',
+  'cong tac / di chuyen': 'travel',
   'van chuyen': 'travel',
   software: 'software',
   'phan mem': 'software',
@@ -239,9 +247,10 @@ const CATEGORY_SET = new Set<string>(PROJECT_BUDGET_LINE_CATEGORIES_CONTRACT);
 
 export function resolveImportCategory(
   raw: string,
+  fallbackCategory: ProjectBudgetLineCategoryContract = 'other',
 ): { category: ProjectBudgetLineCategoryContract; valid: boolean } {
   const trimmed = raw.trim();
-  if (trimmed === '') return { category: 'other', valid: true };
+  if (trimmed === '') return { category: fallbackCategory, valid: true };
   const lower = trimmed.toLowerCase();
   if (CATEGORY_SET.has(lower)) {
     return { category: lower as ProjectBudgetLineCategoryContract, valid: true };
@@ -249,28 +258,40 @@ export function resolveImportCategory(
   const normalized = stripDiacriticsLower(trimmed).replace(/\s+/g, ' ');
   const mapped = CATEGORY_ALIASES[normalized];
   if (mapped) return { category: mapped, valid: true };
-  return { category: 'other', valid: false };
+  return { category: fallbackCategory, valid: false };
 }
 
 /**
- * Normalizes a pasted/uploaded numeric string (supporting grouped thousands such as
- * "1,500,000" or "1 500 000" and plain decimals such as "12.5") without float conversion.
+ * Normalizes a numeric cell without JS float conversion and without silently inflating
+ * canonical decimals such as "1.125" or "0.500" by 1000x.
+ * - Canonical numbers (XLSX numeric cells or seeded rows) are preserved verbatim.
+ * - Pasted text only strips unambiguous grouping separators (multi-group thousands such as
+ *   "1,500,000" / "1.500.000", or mixed separators such as "1,500.25" / "500.000,25").
  */
-export function normalizeImportNumericString(raw: string): string {
+export function normalizeImportNumericString(raw: string, isCanonicalNumber = false): string {
   const compact = raw.trim().replace(/\s+/g, '');
   if (compact === '') return '';
-  // Comma-grouped integers/decimals like 1,500,000 or 1,500,000.25
-  if (/^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(compact)) {
+  if (isCanonicalNumber) return compact;
+
+  // Multi-group comma thousands ("12,500,000" or "12,500,000.25") or comma thousands with dot decimal ("1,500.25")
+  if (
+    /^[1-9]\d{0,2}(?:,\d{3}){2,}(?:\.\d+)?$/.test(compact) ||
+    /^[1-9]\d{0,2}(?:,\d{3})+\.\d+$/.test(compact)
+  ) {
     return compact.replaceAll(',', '');
   }
-  // Dot-grouped integers with comma decimal like 1.500.000 or 1.500.000,25 (Vietnamese Excel locale)
-  if (/^\d{1,3}(?:\.\d{3})+(?:,\d+)?$/.test(compact)) {
+  // Multi-group dot thousands ("1.500.000" or "1.500.000,25") or dot thousands with comma decimal ("500.000,25")
+  if (
+    /^[1-9]\d{0,2}(?:\.\d{3}){2,}(?:,\d+)?$/.test(compact) ||
+    /^[1-9]\d{0,2}(?:\.\d{3})+,\d+$/.test(compact)
+  ) {
     return compact.replaceAll('.', '').replace(',', '.');
   }
-  // Single comma decimal like 12,5
-  if (/^\d+,\d+$/.test(compact)) {
+  // Unambiguous single comma decimal ("0,500", "12,5", "12,25", "12,1234")
+  if (/^0,\d+$/.test(compact) || /^[1-9]\d*,(?:\d{1,2}|\d{4,})$/.test(compact)) {
     return compact.replace(',', '.');
   }
+  // Single dot decimals ("1.125", "0.500", "500.00") remain canonical decimals.
   return compact;
 }
 
@@ -343,9 +364,9 @@ export function parseDelimitedText(rawText: string): string[][] {
   return rows.filter((r) => r.some((c) => c.trim() !== ''));
 }
 
-export function sheetRowsToMatrix(sheetRows: SheetRows): string[][] {
+export function sheetRowsToCellMatrix(sheetRows: SheetRows): ImportCell[][] {
   const rowNumbers = [...sheetRows.keys()].sort((a, b) => a - b);
-  const matrix: string[][] = [];
+  const matrix: ImportCell[][] = [];
   for (const rowNo of rowNumbers) {
     const cellMap = sheetRows.get(rowNo);
     if (!cellMap || cellMap.size === 0) continue;
@@ -353,28 +374,48 @@ export function sheetRowsToMatrix(sheetRows: SheetRows): string[][] {
     for (const col of cellMap.keys()) {
       if (col > maxCol) maxCol = col;
     }
-    const rowValues: string[] = [];
+    const rowValues: ImportCell[] = [];
     for (let c = 0; c <= maxCol; c += 1) {
       const cell = cellMap.get(c);
       if (!cell) {
-        rowValues.push('');
+        rowValues.push({ value: '' });
       } else if (cell.kind === 'number' && cell.pad !== undefined && /^\d+$/.test(cell.value)) {
-        rowValues.push(cell.value.padStart(cell.pad, '0'));
+        rowValues.push({ value: cell.value.padStart(cell.pad, '0'), isCanonicalNumber: false });
       } else {
-        rowValues.push(cell.value);
+        rowValues.push({ value: cell.value, isCanonicalNumber: cell.kind === 'number' });
       }
     }
-    if (rowValues.some((v) => v.trim() !== '')) {
+    if (rowValues.some((v) => v.value.trim() !== '')) {
       matrix.push(rowValues);
     }
   }
   return matrix;
 }
 
-function detectHeaderColumnMap(firstRow: readonly string[]): Map<ImportColumnKey, number> | null {
+export function sheetRowsToMatrix(sheetRows: SheetRows): string[][] {
+  return sheetRowsToCellMatrix(sheetRows).map((row) => row.map((cell) => cell.value));
+}
+
+function toCellMatrix(
+  matrix: readonly (readonly (string | ImportCell)[])[],
+): ImportCell[][] {
+  return matrix.map((row) =>
+    row.map((cell) => (typeof cell === 'string' ? { value: cell } : cell)),
+  );
+}
+
+function normalizeHeaderCell(raw: string): string {
+  return stripDiacriticsLower(raw)
+    .replaceAll('%', '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function detectHeaderColumnMap(firstRow: readonly ImportCell[]): Map<ImportColumnKey, number> | null {
   const map = new Map<ImportColumnKey, number>();
   for (let i = 0; i < firstRow.length; i += 1) {
-    const normalized = stripDiacriticsLower(firstRow[i] ?? '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+    const normalized = normalizeHeaderCell(firstRow[i]?.value ?? '');
     const key = HEADER_ALIASES[normalized];
     if (key && !map.has(key)) {
       map.set(key, i);
@@ -386,54 +427,88 @@ function detectHeaderColumnMap(firstRow: readonly string[]): Map<ImportColumnKey
   return null;
 }
 
-export function parseBudgetLineImportMatrix(
-  matrix: readonly (readonly string[])[],
-): ParsedBudgetLineImportRow[] {
-  const nonEmpty = matrix.filter((row) => row.some((c) => c.trim() !== ''));
-  if (nonEmpty.length === 0) return [];
+export interface ParseBudgetLineImportOptions {
+  existingLines?: readonly Pick<ProjectBudgetLine, 'code' | 'category'>[] | undefined;
+  removedSourceRowIndices?: ReadonlySet<number> | undefined;
+}
 
-  const headerMap = detectHeaderColumnMap(nonEmpty[0]!);
+export function parseBudgetLineImportMatrix(
+  rawMatrix: readonly (readonly (string | ImportCell)[])[],
+  options: ParseBudgetLineImportOptions = {},
+): ParsedBudgetLineImportRow[] {
+  const cellMatrix = toCellMatrix(rawMatrix).filter((row) =>
+    row.some((c) => c.value.trim() !== ''),
+  );
+  if (cellMatrix.length === 0) return [];
+
+  const headerMap = detectHeaderColumnMap(cellMatrix[0]!);
   const startIdx = headerMap ? 1 : 0;
+
   const colIndexOf = (key: ImportColumnKey): number => {
     if (headerMap) return headerMap.get(key) ?? -1;
     return DEFAULT_COLUMN_ORDER.indexOf(key);
   };
 
-  const cellAt = (row: readonly string[], key: ImportColumnKey): string => {
+  const existingCategoryByLowerCode = new Map<string, ProjectBudgetLineCategoryContract>();
+  for (const line of options.existingLines ?? []) {
+    existingCategoryByLowerCode.set(line.code.trim().toLowerCase(), line.category);
+  }
+
+  const readCell = (row: readonly ImportCell[], key: ImportColumnKey): { present: boolean; cell: ImportCell } => {
     const idx = colIndexOf(key);
-    if (idx < 0 || idx >= row.length) return '';
-    return (row[idx] ?? '').trim();
+    if (idx < 0) return { present: false, cell: { value: '' } };
+    if (idx >= row.length) {
+      // If a header explicitly declared this column, missing trailing cells are blank cells in that column.
+      return { present: headerMap !== null, cell: { value: '' } };
+    }
+    return { present: true, cell: row[idx]! };
   };
 
-  const seenCodes = new Map<string, number>();
+  const seenCodes = new Set<string>();
   const parsed: ParsedBudgetLineImportRow[] = [];
 
-  for (let i = startIdx; i < nonEmpty.length; i += 1) {
-    const row = nonEmpty[i]!;
-    const rowIndex = i + 1;
-    const code = cellAt(row, 'code');
-    const name = cellAt(row, 'name');
-    const rawCategory = cellAt(row, 'category');
-    const unit = cellAt(row, 'unit');
-    const plannedQuantity = normalizeImportNumericString(cellAt(row, 'plannedQuantity'));
-    const plannedUnitRate = normalizeImportNumericString(cellAt(row, 'plannedUnitRate'));
-    const plannedAmount = normalizeImportNumericString(cellAt(row, 'plannedAmount'));
-    const rawThreshold = cellAt(row, 'alertThresholdPct');
-    const note = cellAt(row, 'note');
+  for (let i = startIdx; i < cellMatrix.length; i += 1) {
+    const sourceRowIndex = i + 1;
+    if (options.removedSourceRowIndices?.has(sourceRowIndex)) continue;
+
+    const row = cellMatrix[i]!;
+    const code = readCell(row, 'code').cell.value.trim();
+    const name = readCell(row, 'name').cell.value.trim();
+    const categoryRead = readCell(row, 'category');
+    const rawCategory = categoryRead.cell.value.trim();
+    const unitRead = readCell(row, 'unit');
+    const unit = unitRead.cell.value.trim();
+    const qtyRead = readCell(row, 'plannedQuantity');
+    const plannedQuantity = normalizeImportNumericString(
+      qtyRead.cell.value,
+      qtyRead.cell.isCanonicalNumber === true,
+    );
+    const rateRead = readCell(row, 'plannedUnitRate');
+    const plannedUnitRate = normalizeImportNumericString(
+      rateRead.cell.value,
+      rateRead.cell.isCanonicalNumber === true,
+    );
+    const amountRead = readCell(row, 'plannedAmount');
+    const plannedAmount = normalizeImportNumericString(
+      amountRead.cell.value,
+      amountRead.cell.isCanonicalNumber === true,
+    );
+    const thresholdRead = readCell(row, 'alertThresholdPct');
+    const rawThreshold = thresholdRead.cell.value.trim();
+    const noteRead = readCell(row, 'note');
+    const note = noteRead.cell.value.trim();
 
     const errors: BudgetLineImportRowErrorKey[] = [];
+    const lowerCode = code.toLowerCase();
 
     if (code === '') {
       errors.push('codeRequired');
     } else if (code.length > PROJECT_BUDGET_LINE_CODE_MAX) {
       errors.push('codeTooLong');
+    } else if (seenCodes.has(lowerCode)) {
+      errors.push('duplicateCode');
     } else {
-      const lowerCode = code.toLowerCase();
-      if (seenCodes.has(lowerCode)) {
-        errors.push('duplicateCode');
-      } else {
-        seenCodes.set(lowerCode, parsed.length);
-      }
+      seenCodes.add(lowerCode);
     }
 
     if (name === '') {
@@ -442,7 +517,10 @@ export function parseBudgetLineImportMatrix(
       errors.push('nameTooLong');
     }
 
-    const catResult = resolveImportCategory(rawCategory);
+    const existingCat = existingCategoryByLowerCode.get(lowerCode) ?? 'other';
+    const catResult = categoryRead.present
+      ? resolveImportCategory(rawCategory, existingCat)
+      : { category: existingCat, valid: true };
     if (!catResult.valid) {
       errors.push('invalidCategory');
     }
@@ -487,6 +565,7 @@ export function parseBudgetLineImportMatrix(
     }
 
     let alertThresholdPct = PROJECT_BUDGET_LINE_ALERT_THRESHOLD_DEFAULT;
+    let hasExplicitThreshold = false;
     if (rawThreshold !== '') {
       const cleanedPct = rawThreshold.replace(/%$/, '').trim();
       if (!/^\d+$/.test(cleanedPct)) {
@@ -501,6 +580,7 @@ export function parseBudgetLineImportMatrix(
           errors.push('invalidThreshold');
         } else {
           alertThresholdPct = n;
+          hasExplicitThreshold = true;
         }
       }
     }
@@ -509,28 +589,35 @@ export function parseBudgetLineImportMatrix(
       errors.push('noteTooLong');
     }
 
+    // Omit optional fields whose column was absent in the import source so re-importing partial
+    // spreadsheets preserves existing line metadata instead of wiping it with null.
     const item: ProjectBudgetLineBulkUpsertItem | null =
       errors.length === 0
         ? {
             code,
             name,
             category: catResult.category,
-            ...(unit !== '' ? { unit } : { unit: null }),
-            ...(plannedQuantity !== '' ? { plannedQuantity } : { plannedQuantity: null }),
-            ...(plannedUnitRate !== '' ? { plannedUnitRate } : { plannedUnitRate: null }),
+            ...(unitRead.present ? { unit: unit !== '' ? unit : null } : {}),
+            ...(qtyRead.present
+              ? { plannedQuantity: plannedQuantity !== '' ? plannedQuantity : null }
+              : {}),
+            ...(rateRead.present
+              ? { plannedUnitRate: plannedUnitRate !== '' ? plannedUnitRate : null }
+              : {}),
             ...(plannedAmount !== ''
               ? { plannedAmount }
               : resolvedPlannedAmount !== null && (plannedQuantity === '' || plannedUnitRate === '')
                 ? { plannedAmount: resolvedPlannedAmount }
                 : {}),
             sourceKind: 'csv_import',
-            alertThresholdPct,
-            ...(note !== '' ? { note } : { note: null }),
+            ...(hasExplicitThreshold ? { alertThresholdPct } : {}),
+            ...(noteRead.present ? { note: note !== '' ? note : null } : {}),
           }
         : null;
 
     parsed.push({
-      rowIndex,
+      sourceRowIndex,
+      rowIndex: sourceRowIndex,
       code,
       name,
       category: catResult.category,
@@ -550,34 +637,44 @@ export function parseBudgetLineImportMatrix(
   return parsed;
 }
 
+export function seedRowsToCellMatrix(rows: readonly BudgetLineSeedRow[]): ImportCell[][] {
+  const header: ImportCell[] = [
+    { value: 'code' },
+    { value: 'name' },
+    { value: 'category' },
+    { value: 'unit' },
+    { value: 'planned_quantity' },
+    { value: 'planned_unit_rate' },
+    { value: 'planned_amount' },
+    { value: 'alert_threshold_pct' },
+    { value: 'note' },
+  ];
+  const body: ImportCell[][] = rows.map((row) => [
+    { value: row.code },
+    { value: row.name },
+    { value: row.category },
+    { value: row.unit ?? '' },
+    { value: row.plannedQuantity ?? '', isCanonicalNumber: true },
+    { value: row.plannedUnitRate ?? '', isCanonicalNumber: true },
+    { value: row.plannedAmount ?? '', isCanonicalNumber: true },
+    {
+      value: row.alertThresholdPct !== undefined ? String(row.alertThresholdPct) : '',
+      isCanonicalNumber: true,
+    },
+    { value: row.note ?? '' },
+  ]);
+  return [header, ...body];
+}
+
 export function seedRowsToDelimitedText(rows: readonly BudgetLineSeedRow[]): string {
-  const header = [
-    'code',
-    'name',
-    'category',
-    'unit',
-    'planned_quantity',
-    'planned_unit_rate',
-    'planned_amount',
-    'alert_threshold_pct',
-    'note',
-  ].join('\t');
-  const lines = rows.map((row) =>
-    [
-      row.code,
-      row.name,
-      row.category,
-      row.unit ?? '',
-      row.plannedQuantity ?? '',
-      row.plannedUnitRate ?? '',
-      row.plannedAmount ?? '',
-      row.alertThresholdPct !== undefined ? String(row.alertThresholdPct) : '',
-      row.note ?? '',
-    ]
-      .map((cell) => cell.replaceAll('\t', ' ').replace(/\r?\n/g, ' '))
-      .join('\t'),
-  );
-  return [header, ...lines].join('\n');
+  const matrix = seedRowsToCellMatrix(rows);
+  return matrix
+    .map((row) =>
+      row
+        .map((cell) => cell.value.replaceAll('\t', ' ').replace(/\r?\n/g, ' '))
+        .join('\t'),
+    )
+    .join('\n');
 }
 
 export function buildBudgetLineTemplateXlsx(labels: {
@@ -617,11 +714,27 @@ function downloadBinary(filename: string, data: Uint8Array, mimeType: string): v
   }
 }
 
+type XlsxReadErrorKey =
+  | 'import.errors.tooLarge'
+  | 'import.errors.macroRefused'
+  | 'import.errors.formulaRefused'
+  | 'import.errors.unsupportedFile'
+  | 'import.errors.notXlsx';
+
+const XLSX_ERROR_KEY_MAP: Readonly<Record<XlsxError['reason'], XlsxReadErrorKey>> = {
+  too_large: 'import.errors.tooLarge',
+  macro: 'import.errors.macroRefused',
+  formula: 'import.errors.formulaRefused',
+  unsupported: 'import.errors.unsupportedFile',
+  not_xlsx: 'import.errors.notXlsx',
+};
+
 export interface ProjectBudgetLineImportDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   projectId: string;
   projectCurrency: ProjectBudgetCurrency;
+  existingLines?: readonly Pick<ProjectBudgetLine, 'code' | 'category'>[] | undefined;
   initialRows?: readonly BudgetLineSeedRow[] | null | undefined;
   onImported?: ((result: ProjectBudgetLineBulkUpsertResult) => void) | undefined;
 }
@@ -630,6 +743,7 @@ function ProjectBudgetLineImportDialogContent({
   onOpenChange,
   projectId,
   projectCurrency,
+  existingLines,
   initialRows,
   onImported,
 }: Omit<ProjectBudgetLineImportDialogProps, 'open'>) {
@@ -645,7 +759,10 @@ function ProjectBudgetLineImportDialogContent({
   const [rawText, setRawText] = useState<string>(() =>
     initialRows && initialRows.length > 0 ? seedRowsToDelimitedText(initialRows) : '',
   );
-  const [uploadedMatrix, setUploadedMatrix] = useState<string[][] | null>(null);
+  const [seededMatrix, setSeededMatrix] = useState<ImportCell[][] | null>(() =>
+    initialRows && initialRows.length > 0 ? seedRowsToCellMatrix(initialRows) : null,
+  );
+  const [uploadedMatrix, setUploadedMatrix] = useState<ImportCell[][] | null>(null);
   const [uploadedFilename, setUploadedFilename] = useState<string | null>(null);
   const [removedRowIndices, setRemovedRowIndices] = useState<ReadonlySet<number>>(() => new Set());
   const [readError, setReadError] = useState<string | null>(null);
@@ -665,25 +782,23 @@ function ProjectBudgetLineImportDialogContent({
     setReadError(null);
     if (initialRows && initialRows.length > 0) {
       setRawText(seedRowsToDelimitedText(initialRows));
+      setSeededMatrix(seedRowsToCellMatrix(initialRows));
     } else {
       setRawText('');
+      setSeededMatrix(null);
     }
   }, [projectId, initialRows]);
 
   const bulkUpsertMutation = useMutation(orpc.projects.budgetLines.bulkUpsert.mutationOptions());
 
   const parsedRows = useMemo(() => {
-    const matrix = uploadedMatrix ?? parseDelimitedText(rawText);
-    const allRows = parseBudgetLineImportMatrix(matrix);
-    if (removedRowIndices.size === 0) return allRows;
-    // Re-parse without removed rows so duplicate-code errors clear automatically.
-    const headerMap = matrix.length > 0 ? detectHeaderColumnMap(matrix[0]!) : null;
-    const keptMatrix = matrix.filter((_row, idx) => {
-      if (headerMap && idx === 0) return true;
-      return !removedRowIndices.has(idx + 1);
+    const sourceMatrix: readonly (readonly (string | ImportCell)[])[] =
+      uploadedMatrix ?? seededMatrix ?? parseDelimitedText(rawText);
+    return parseBudgetLineImportMatrix(sourceMatrix, {
+      existingLines,
+      removedSourceRowIndices: removedRowIndices,
     });
-    return parseBudgetLineImportMatrix(keptMatrix);
-  }, [uploadedMatrix, rawText, removedRowIndices]);
+  }, [uploadedMatrix, seededMatrix, rawText, existingLines, removedRowIndices]);
 
   const validRows = useMemo(
     () => parsedRows.filter((row) => row.item !== null),
@@ -722,23 +837,23 @@ function ProjectBudgetLineImportDialogContent({
       const isTextName = /\.(csv|tsv|txt)$/i.test(file.name);
       const isXlsxName = /\.xlsx$/i.test(file.name);
 
-      let matrix: string[][];
+      let matrix: ImportCell[][];
       if (isXlsxName || (isZip && !isTextName)) {
         const sheet = await readFirstSheet(bytes, { refuseMacros: true, refuseFormulas: true });
-        matrix = sheetRowsToMatrix(sheet);
+        matrix = sheetRowsToCellMatrix(sheet);
       } else if (isZip) {
         try {
           const sheet = await readFirstSheet(bytes, { refuseMacros: true, refuseFormulas: true });
-          matrix = sheetRowsToMatrix(sheet);
+          matrix = sheetRowsToCellMatrix(sheet);
         } catch (err) {
           if (err instanceof XlsxError && err.reason === 'not_xlsx') {
-            matrix = parseDelimitedText(new TextDecoder('utf-8').decode(bytes));
+            matrix = toCellMatrix(parseDelimitedText(new TextDecoder('utf-8').decode(bytes)));
           } else {
             throw err;
           }
         }
       } else {
-        matrix = parseDelimitedText(new TextDecoder('utf-8').decode(bytes));
+        matrix = toCellMatrix(parseDelimitedText(new TextDecoder('utf-8').decode(bytes)));
       }
 
       if (!mountedRef.current || mySeq !== selectionSeqRef.current) return;
@@ -749,18 +864,12 @@ function ProjectBudgetLineImportDialogContent({
       idempotencyRef.current.rotate();
       setUploadedFilename(file.name);
       setUploadedMatrix(matrix);
+      setSeededMatrix(null);
       setRemovedRowIndices(new Set());
     } catch (err) {
       if (!mountedRef.current || mySeq !== selectionSeqRef.current) return;
       if (err instanceof XlsxError) {
-        const keyMap: Record<XlsxError['reason'], string> = {
-          too_large: 'import.errors.tooLarge',
-          macro: 'import.errors.macroRefused',
-          formula: 'import.errors.formulaRefused',
-          unsupported: 'import.errors.unsupportedFile',
-          not_xlsx: 'import.errors.notXlsx',
-        };
-        setReadError(t(keyMap[err.reason]));
+        setReadError(t(XLSX_ERROR_KEY_MAP[err.reason]));
       } else {
         setReadError(t('import.errors.unreadableFile'));
       }
@@ -935,6 +1044,7 @@ function ProjectBudgetLineImportDialogContent({
               onChange={(e) => {
                 setReadError(null);
                 idempotencyRef.current.rotate();
+                setSeededMatrix(null);
                 setRemovedRowIndices(new Set());
                 setRawText(e.target.value);
               }}
@@ -1015,9 +1125,12 @@ function ProjectBudgetLineImportDialogContent({
                 </TableHeader>
                 <TableBody className="tabular-nums">
                   {parsedRows.map((row) => (
-                    <TableRow key={row.rowIndex} data-testid={`budget-line-import-row-${row.rowIndex}`}>
+                    <TableRow
+                      key={row.sourceRowIndex}
+                      data-testid={`budget-line-import-row-${row.sourceRowIndex}`}
+                    >
                       <TableCell className="px-2.5 py-1.5 text-muted-foreground">
-                        {row.rowIndex}
+                        {row.sourceRowIndex}
                       </TableCell>
                       <TableCell className="px-2.5 py-1.5 font-medium text-foreground">
                         {row.code || '-'}
@@ -1050,11 +1163,12 @@ function ProjectBudgetLineImportDialogContent({
                           variant="ghost"
                           size="sm"
                           className="min-h-11 px-2 text-xs text-muted-foreground hover:text-destructive md:min-h-8"
+                          data-testid={`budget-line-import-remove-${row.sourceRowIndex}`}
                           onClick={() => {
                             idempotencyRef.current.rotate();
                             setRemovedRowIndices((prev) => {
                               const next = new Set(prev);
-                              next.add(row.rowIndex);
+                              next.add(row.sourceRowIndex);
                               return next;
                             });
                           }}
@@ -1108,6 +1222,7 @@ export function ProjectBudgetLineImportDialog(props: ProjectBudgetLineImportDial
           onOpenChange={props.onOpenChange}
           projectId={props.projectId}
           projectCurrency={props.projectCurrency}
+          existingLines={props.existingLines}
           initialRows={props.initialRows}
           onImported={props.onImported}
         />

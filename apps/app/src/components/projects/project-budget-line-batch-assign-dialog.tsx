@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Wave 37A Slice 2 (#11827): Bulk-assign untagged Expenses, Materials, Work Orders, and Cash Advances
 // to a selected Project BOQ Budget Line via projects.budget_line.batch_assign.
-// Strict lazy mount: fires zero queries while closed.
+// Strict lazy mount: fires zero queries while closed; paginates across pages so older untagged
+// items remain reachable and displays a cap notice if a source exceeds the client page window.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import {
   PROJECT_BUDGET_LINE_ASSIGN_KINDS,
@@ -14,6 +15,7 @@ import {
 } from '@ludy/kernel-contract';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
+import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -34,6 +36,17 @@ import { captureCurrentOrg, isSameOrgContext } from '../../lib/project-optimisti
 import { PROJECT_WEEKLY_STATUS_QUERY_PREFIX } from '../../lib/projects.ts';
 import { createTimeEntryIdempotencyTracker } from '../../lib/projects-time.ts';
 import { ErrorText, RowsSkeleton } from '../ui.tsx';
+
+const PAGE_LIMIT = 100;
+const MAX_PAGES_PER_KIND = 5;
+
+const OPEN_WORK_ORDER_STATUSES = new Set([
+  'draft',
+  'sent',
+  'submitted',
+  'revision_requested',
+]);
+const OPEN_CASH_ADVANCE_STATUSES = new Set(['open', 'partially_settled']);
 
 export interface BudgetLineBatchAssignSuggestion {
   kind: ProjectBudgetLineAssignKind;
@@ -61,8 +74,135 @@ interface UntaggedCostItem {
   currency: ProjectBudgetCurrency;
 }
 
+interface UntaggedLoadResult {
+  items: UntaggedCostItem[];
+  capped: boolean;
+}
+
 function itemSelectionKey(kind: ProjectBudgetLineAssignKind, id: string): string {
   return `${kind}:${id}`;
+}
+
+async function fetchPaginatedUntaggedCosts(projectId: string): Promise<UntaggedLoadResult> {
+  const items: UntaggedCostItem[] = [];
+  let capped = false;
+
+  // 1. Expenses
+  for (let page = 0; page < MAX_PAGES_PER_KIND; page += 1) {
+    const offset = page * PAGE_LIMIT;
+    const res = await queryClient.fetchQuery(
+      orpc.projects.expenses.list.queryOptions({
+        input: { projectId, limit: PAGE_LIMIT, offset },
+      }),
+    );
+    const rows = Array.isArray(res?.expenses) ? res.expenses : [];
+    for (const exp of rows) {
+      if (exp.budgetLineId === null) {
+        items.push({
+          key: itemSelectionKey('expense', exp.id),
+          kind: 'expense',
+          id: exp.id,
+          title: exp.title,
+          date: exp.incurredOn,
+          amount: exp.amount,
+          currency: exp.currency,
+        });
+      }
+    }
+    const more = Boolean(res?.hasMore) || offset + rows.length < (res?.totalCount ?? 0);
+    if (!more || rows.length === 0) break;
+    if (page === MAX_PAGES_PER_KIND - 1) capped = true;
+  }
+
+  // 2. Materials
+  for (let page = 0; page < MAX_PAGES_PER_KIND; page += 1) {
+    const offset = page * PAGE_LIMIT;
+    const res = await queryClient.fetchQuery(
+      orpc.projects.materials.list.queryOptions({
+        input: { projectId, limit: PAGE_LIMIT, offset },
+      }),
+    );
+    const rows = Array.isArray(res?.items) ? res.items : [];
+    for (const mat of rows) {
+      if (mat.budgetLineId === null && mat.status !== 'voided') {
+        items.push({
+          key: itemSelectionKey('material_issue', mat.id),
+          kind: 'material_issue',
+          id: mat.id,
+          title: mat.itemCode ? `${mat.itemCode} - ${mat.itemName}` : mat.itemName,
+          date: mat.issuedOn,
+          amount: mat.netCostAmount,
+          currency: mat.currency,
+        });
+      }
+    }
+    const more = Boolean(res?.hasMore) || offset + rows.length < (res?.totalCount ?? 0);
+    if (!more || rows.length === 0) break;
+    if (page === MAX_PAGES_PER_KIND - 1) capped = true;
+  }
+
+  // 3. Open Work Orders (active commitments only; accepted WOs already produce an Expense row)
+  for (let page = 0; page < MAX_PAGES_PER_KIND; page += 1) {
+    const offset = page * PAGE_LIMIT;
+    const res = await queryClient.fetchQuery(
+      orpc.projects.workOrders.list.queryOptions({
+        input: { projectId, limit: PAGE_LIMIT, offset },
+      }),
+    );
+    const rows = Array.isArray(res?.items) ? res.items : [];
+    for (const wo of rows) {
+      if (wo.budgetLineId === null && OPEN_WORK_ORDER_STATUSES.has(wo.status)) {
+        items.push({
+          key: itemSelectionKey('work_order', wo.id),
+          kind: 'work_order',
+          id: wo.id,
+          title: `${wo.title} (${wo.vendorName})`,
+          date: wo.dueOn ?? wo.createdAt.slice(0, 10),
+          amount: wo.agreedAmount,
+          currency: wo.currency,
+        });
+      }
+    }
+    const more = offset + rows.length < (res?.total ?? 0);
+    if (!more || rows.length === 0) break;
+    if (page === MAX_PAGES_PER_KIND - 1) capped = true;
+  }
+
+  // 4. Open Cash Advances (active open exposure only; settled advances have 0 remaining exposure)
+  for (let page = 0; page < MAX_PAGES_PER_KIND; page += 1) {
+    const offset = page * PAGE_LIMIT;
+    const res = await queryClient.fetchQuery(
+      orpc.projects.cashAdvances.list.queryOptions({
+        input: { projectId, limit: PAGE_LIMIT, offset },
+      }),
+    );
+    const rows = Array.isArray(res?.items) ? res.items : [];
+    for (const adv of rows) {
+      if (adv.budgetLineId === null && OPEN_CASH_ADVANCE_STATUSES.has(adv.status)) {
+        items.push({
+          key: itemSelectionKey('cash_advance', adv.id),
+          kind: 'cash_advance',
+          id: adv.id,
+          title: `${adv.purpose} (${adv.recipientName})`,
+          date: adv.advanceDate,
+          amount: adv.openRemainingAmount,
+          currency: adv.currency,
+        });
+      }
+    }
+    const more = Boolean(res?.hasMore) || offset + rows.length < (res?.totalCount ?? 0);
+    if (!more || rows.length === 0) break;
+    if (page === MAX_PAGES_PER_KIND - 1) capped = true;
+  }
+
+  const deduped = new Map<string, UntaggedCostItem>();
+  for (const item of items) {
+    if (!deduped.has(item.key)) deduped.set(item.key, item);
+  }
+  return {
+    items: [...deduped.values()].sort((a, b) => b.date.localeCompare(a.date)),
+    capped,
+  };
 }
 
 function ProjectBudgetLineBatchAssignDialogContent({
@@ -134,101 +274,20 @@ function ProjectBudgetLineBatchAssignDialogContent({
     }
   }, [projectId, initialTargetLineId, initialSuggestions]);
 
-  const expensesQuery = useQuery({
-    ...orpc.projects.expenses.list.queryOptions({
-      input: { projectId, limit: 100, offset: 0 },
-    }),
-    enabled: projectId !== '',
-    retry: false,
-  });
-
-  const materialsQuery = useQuery({
-    ...orpc.projects.materials.list.queryOptions({
-      input: { projectId, limit: 100, offset: 0 },
-    }),
-    enabled: projectId !== '',
-    retry: false,
-  });
-
-  const workOrdersQuery = useQuery({
-    ...orpc.projects.workOrders.list.queryOptions({
-      input: { projectId, limit: 100, offset: 0 },
-    }),
-    enabled: projectId !== '',
-    retry: false,
-  });
-
-  const cashAdvancesQuery = useQuery({
-    ...orpc.projects.cashAdvances.list.queryOptions({
-      input: { projectId, limit: 100, offset: 0 },
-    }),
+  const untaggedQuery = useQuery<UntaggedLoadResult>({
+    queryKey: ['projects', 'budgetLines', 'batchAssignUntagged', projectId],
+    queryFn: () => fetchPaginatedUntaggedCosts(projectId),
     enabled: projectId !== '',
     retry: false,
   });
 
   const batchAssignMutation = useMutation(orpc.projects.budgetLines.batchAssign.mutationOptions());
 
-  const untaggedItems = useMemo<UntaggedCostItem[]>(() => {
-    const items: UntaggedCostItem[] = [];
-    for (const exp of expensesQuery.data?.expenses ?? []) {
-      if (exp.budgetLineId === null) {
-        items.push({
-          key: itemSelectionKey('expense', exp.id),
-          kind: 'expense',
-          id: exp.id,
-          title: exp.title,
-          date: exp.incurredOn,
-          amount: exp.amount,
-          currency: exp.currency,
-        });
-      }
-    }
-    for (const mat of materialsQuery.data?.items ?? []) {
-      if (mat.budgetLineId === null && mat.status !== 'voided') {
-        items.push({
-          key: itemSelectionKey('material_issue', mat.id),
-          kind: 'material_issue',
-          id: mat.id,
-          title: mat.itemCode ? `${mat.itemCode} - ${mat.itemName}` : mat.itemName,
-          date: mat.issuedOn,
-          amount: mat.netCostAmount,
-          currency: mat.currency,
-        });
-      }
-    }
-    for (const wo of workOrdersQuery.data?.items ?? []) {
-      if (wo.budgetLineId === null && wo.status !== 'cancelled') {
-        items.push({
-          key: itemSelectionKey('work_order', wo.id),
-          kind: 'work_order',
-          id: wo.id,
-          title: `${wo.title} (${wo.vendorName})`,
-          date: wo.dueOn ?? wo.createdAt.slice(0, 10),
-          amount: wo.acceptedAmount ?? wo.agreedAmount,
-          currency: wo.currency,
-        });
-      }
-    }
-    for (const adv of cashAdvancesQuery.data?.items ?? []) {
-      if (adv.budgetLineId === null && adv.status !== 'cancelled') {
-        items.push({
-          key: itemSelectionKey('cash_advance', adv.id),
-          kind: 'cash_advance',
-          id: adv.id,
-          title: `${adv.purpose} (${adv.recipientName})`,
-          date: adv.advanceDate,
-          amount: adv.openRemainingAmount,
-          currency: adv.currency,
-        });
-      }
-    }
-    return items.sort((a, b) => b.date.localeCompare(a.date));
-  }, [
-    expensesQuery.data?.expenses,
-    materialsQuery.data?.items,
-    workOrdersQuery.data?.items,
-    cashAdvancesQuery.data?.items,
-  ]);
+  const untaggedItems = useMemo<UntaggedCostItem[]>(
+    () => untaggedQuery.data?.items ?? [],
+    [untaggedQuery.data?.items],
+  );
+  const isCapped = untaggedQuery.data?.capped === true;
 
   const visibleItems = useMemo(
     () => (kindFilter === '' ? untaggedItems : untaggedItems.filter((item) => item.kind === kindFilter)),
@@ -252,18 +311,6 @@ function ProjectBudgetLineBatchAssignDialogContent({
     }
     return out;
   }, [selectedKeys, untaggedKeyMap]);
-
-  const isLoading =
-    expensesQuery.isPending ||
-    materialsQuery.isPending ||
-    workOrdersQuery.isPending ||
-    cashAdvancesQuery.isPending;
-
-  const loadError =
-    expensesQuery.error ??
-    materialsQuery.error ??
-    workOrdersQuery.error ??
-    cashAdvancesQuery.error;
 
   const toggleItem = (key: string, checked: boolean) => {
     idempotencyRef.current.rotate();
@@ -324,6 +371,9 @@ function ProjectBudgetLineBatchAssignDialogContent({
           if (getCacheEpoch(queryClient) !== originEpoch || !isSameOrgContext(originLiveOrg)) return;
           idempotencyRef.current.rotate();
           void queryClient.invalidateQueries({ queryKey: orpc.projects.key() });
+          void queryClient.invalidateQueries({
+            queryKey: ['projects', 'budgetLines', 'batchAssignUntagged', projectId],
+          });
           void queryClient.invalidateQueries({ queryKey: PROJECT_WEEKLY_STATUS_QUERY_PREFIX });
           onAssigned?.(res);
           if (mountedRef.current) {
@@ -391,9 +441,17 @@ function ProjectBudgetLineBatchAssignDialogContent({
           </div>
         </div>
 
-        {loadError && <ErrorText>{errorMessage(loadError)}</ErrorText>}
+        {isCapped && (
+          <Alert className="border-warning/40 bg-warning/10" data-testid="batch-assign-capped-notice">
+            <AlertDescription className="text-xs text-foreground">
+              {t('batchAssign.cappedNotice', { max: String(PAGE_LIMIT * MAX_PAGES_PER_KIND) })}
+            </AlertDescription>
+          </Alert>
+        )}
 
-        {isLoading ? (
+        {untaggedQuery.error && <ErrorText>{errorMessage(untaggedQuery.error)}</ErrorText>}
+
+        {untaggedQuery.isPending ? (
           <RowsSkeleton rows={3} />
         ) : visibleItems.length === 0 ? (
           <p className="rounded-lg border border-border bg-muted/20 p-4 text-xs text-muted-foreground" data-testid="batch-assign-empty">

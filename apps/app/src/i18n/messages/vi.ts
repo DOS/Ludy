@@ -36507,6 +36507,7 @@ export const vi = {
       budgetLineLabel: 'Hạng mục dự toán (tùy chọn)',
       budgetLineNoneOption: 'Không gắn hạng mục dự toán',
       budgetLineLinkedFallback: 'Hạng mục BOQ',
+      syncCostsPartialNotice: 'Đã đồng bộ {updated} phiếu vật tư ({finalized} chốt đơn giá); còn {remaining} phiếu giá tạm tính. Hãy bấm đồng bộ lại để tiếp tục.',
     },
     cashAdvances: {
       sectionTitle: 'Tạm ứng dự án (TK 141)',
@@ -36748,6 +36749,7 @@ export const vi = {
       budgetLineLabel: 'Hạng mục dự toán (tùy chọn)',
       budgetLineNoneOption: 'Không gắn hạng mục dự toán',
       budgetLineLinkedFallback: 'Hạng mục BOQ',
+      syncCostsPartialNotice: 'Đã đồng bộ {updated} phiếu vật tư ({finalized} chốt đơn giá); còn {remaining} phiếu giá tạm tính. Hãy bấm đồng bộ lại để tiếp tục.',
     },
     budgetLines: {
       sectionTitle: 'Bảng dự toán chi phí (BOQ)',
@@ -36931,6 +36933,7 @@ export const vi = {
         selectedCount: 'Đã chọn {count}/{max}',
         submittingBtn: 'Đang gán...',
         confirmBtn: 'Gán {count} mục',
+        cappedNotice: 'Đang hiển thị các mục chưa phân loại trong {max} bản ghi mới nhất của mỗi loại chi phí. Hãy gán đợt này trước để tải tiếp các mục cũ hơn.',
       },
     },
     workOrders: {

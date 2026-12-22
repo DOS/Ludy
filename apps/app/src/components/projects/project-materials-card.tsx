@@ -922,23 +922,38 @@ export function ProjectMaterialsCard({
       getCacheEpoch(queryClient) !== originEpoch ||
       !isSameOrgContext(originLiveOrg);
 
+    let completedBatches = 0;
     try {
       const res = await runMaterialFinanceCostSyncLoop(
-        (batchInput) => syncCostsMutation.mutateAsync(batchInput),
+        async (batchInput) => {
+          const batchRes = await syncCostsMutation.mutateAsync(batchInput);
+          completedBatches += 1;
+          return batchRes;
+        },
         { projectId, exchangeRate, isCancelled },
       );
       if (isCancelled()) return;
       setSyncRateOpen(false);
       setSyncRateInput('');
       setSyncNotice(
-        t('syncCostsDoneNotice', {
-          updated: String(res.updatedCount),
-          finalized: String(res.finalizedCount),
-        }),
+        res.stoppedEarly && res.remainingProvisionalCount > 0
+          ? t('syncCostsPartialNotice', {
+              updated: String(res.updatedCount),
+              finalized: String(res.finalizedCount),
+              remaining: String(res.remainingProvisionalCount),
+            })
+          : t('syncCostsDoneNotice', {
+              updated: String(res.updatedCount),
+              finalized: String(res.finalizedCount),
+            }),
       );
       resetPagination();
       invalidateMaterialQueries();
     } catch (err) {
+      if (completedBatches > 0 && !isCancelled()) {
+        resetPagination();
+        invalidateMaterialQueries();
+      }
       if (mountedRef.current) {
         setSyncError(errorMessage(err));
       }
