@@ -481,7 +481,7 @@ export function EmailSuppressionsCard() {
       onSuccess: async () => {
         setLiftTarget(null);
         setLiftReason('');
-        if ((listQuery.data?.suppressions.length ?? 0) <= 1 && offset > 0) {
+        if (listQuery.data && listQuery.data.suppressions.length <= 1 && offset > 0) {
           setOffset((prev) => Math.max(0, prev - EMAIL_SUPPRESSION_DEFAULT_LIMIT));
         }
         toast(t('liftedToast'));

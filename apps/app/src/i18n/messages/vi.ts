@@ -47404,6 +47404,7 @@ export const vi = {
         dispatch: 'Xếp hàng và gửi lô người nhận chiến dịch email',
         event_settled: 'Ghi nhận sự kiện gửi thư chiến dịch và kiểm tra ngưỡng bảo vệ',
         get: 'Xem chi tiết chiến dịch email, phê duyệt và người nhận',
+        link_analytics: 'Xem bảng xếp hạng lượt nhấp theo từng liên kết trong chiến dịch',
         list: 'Xem danh sách chiến dịch email',
         mail_settled: 'Ghi nhận kết quả gửi của một thư chiến dịch',
         pause: 'Tạm dừng chiến dịch email đang lên lịch hoặc đang gửi',
@@ -47420,6 +47421,11 @@ export const vi = {
       },
       consent: {
         history: 'Xem nhật ký đồng ý của một điểm liên hệ email',
+      },
+      suppression: {
+        list: 'Xem danh sách chặn gửi email của tổ chức',
+        add: 'Thêm thủ công địa chỉ vào danh sách chặn gửi email',
+        remove: 'Bỏ chặn thủ công một địa chỉ trong danh sách chặn email',
       },
       guard: {
         evaluate: 'Đánh giá tỷ lệ báo rác và trả lại trong 7 ngày trượt',

@@ -1291,14 +1291,19 @@ export const emailCampaignLinkAnalytics = defineQuery({
          WHERE org_id = ${ctx.orgId}::uuid
            AND campaign_id = ${campaign.id}::uuid
          GROUP BY target_url
+      ),
+      totals AS (
+        SELECT COALESCE(pg_catalog.sum(clicks), 0)::bigint AS total_clicks
+          FROM grouped
       )
       SELECT
-        target_url,
-        clicks::text AS click_count,
-        last_clicked_at,
-        COALESCE(pg_catalog.sum(clicks) OVER (), 0)::text AS campaign_total_clicks
-        FROM grouped
-       ORDER BY clicks DESC, target_url ASC
+        g.target_url,
+        g.clicks::text AS click_count,
+        g.last_clicked_at,
+        t.total_clicks::text AS campaign_total_clicks
+        FROM grouped g
+        CROSS JOIN totals t
+       ORDER BY g.clicks DESC, g.target_url ASC
        LIMIT 200`.execute(ctx.trx);
 
     const totalClicks = Number(linkRows[0]?.campaign_total_clicks ?? '0');

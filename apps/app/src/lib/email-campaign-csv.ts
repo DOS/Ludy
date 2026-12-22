@@ -152,12 +152,13 @@ function csvRow(cells: readonly (string | number | null | undefined)[]): string 
 export function buildCampaignMetricsCsv(
   detail: Pick<EmailCampaignDetail, 'campaign' | 'analytics'>,
   overrides?: Partial<CampaignMetricsCsvLabels>,
+  rankedLinksOverride?: readonly RankedCampaignLinkRow[],
 ): string {
   const L: CampaignMetricsCsvLabels = { ...DEFAULT_CSV_LABELS, ...overrides };
   const { campaign, analytics } = detail;
   const deliveryBase = analytics.sentCount;
   const engagementBase = analytics.deliveredCount > 0 ? analytics.deliveredCount : analytics.sentCount;
-  const rankedLinks = aggregateRankedCampaignLinks(analytics.links, analytics.totalClicks);
+  const rankedLinks = rankedLinksOverride ?? aggregateRankedCampaignLinks(analytics.links, analytics.totalClicks);
 
   // Uniform 5-column RFC-4180 layout across both summary and per-link sections so strict CSV parsers never reject row-width mismatches.
   const lines: string[] = [

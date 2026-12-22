@@ -378,6 +378,11 @@ export function EmailCampaignsPanel({
     refetchInterval: (q) =>
       q.state.data?.campaign.status === 'sending' || q.state.data?.campaign.status === 'scheduled' ? 5000 : false,
   });
+  const linkAnalyticsQuery = useQuery({
+    ...orpc.email.campaignLinkAnalytics.queryOptions({ input: { id: selectedId ?? '' } }),
+    enabled: Boolean(selectedId),
+    staleTime: 30_000,
+  });
   const approvedCampaign =
     canManage && detailQuery.data?.campaign.status === 'approved' ? detailQuery.data.campaign : null;
   const sendTimeSuggestionQuery = useQuery({
@@ -2763,38 +2768,52 @@ export function EmailCampaignsPanel({
                         className={TOUCH_BUTTON}
                         data-testid="email-campaign-export-csv-btn"
                         onClick={() => {
-                          const csv = buildCampaignMetricsCsv(detail, {
-                            sectionCol: t('csv.sectionCol'),
-                            metricCol: t('csv.metricCol'),
-                            valueCol: t('csv.valueCol'),
-                            detailCol: t('csv.detailCol'),
-                            timestampCol: t('csv.timestampCol'),
-                            summarySection: t('csv.summarySection'),
-                            linksSection: t('csv.linksSection'),
-                            campaignName: t('csv.campaignName'),
-                            campaignId: t('csv.campaignId'),
-                            status: t('csv.status'),
-                            sentAt: t('csv.sentAt'),
-                            sent: t('csv.sent'),
-                            delivered: t('analyticsDelivered'),
-                            bounced: t('analyticsBounced'),
-                            hardBounced: t('csv.hardBounced'),
-                            softBounced: t('csv.softBounced'),
-                            complaints: t('analyticsComplaints'),
-                            unsubscribes: t('analyticsUnsubscribes'),
-                            replies: t('analyticsReplies'),
-                            clickTracking: t('csv.clickTracking'),
-                            totalClicks: t('analyticsClicks'),
-                            openTracking: t('csv.openTracking'),
-                            opensDirectional: t('analyticsOpens'),
-                            enabled: t('csv.enabled'),
-                            disabled: t('csv.disabled'),
-                            linksRankCol: t('colLinkRank'),
-                            linksUrlCol: t('colLinkUrl'),
-                            linksClicksCol: t('colLinkClicks'),
-                            linksShareCol: t('colLinkShare'),
-                            linksLastClickedCol: t('colLinkLastClicked'),
-                          });
+                          const csvRankedLinks =
+                            linkAnalyticsQuery.data && linkAnalyticsQuery.data.campaignId === detail.campaign.id
+                              ? linkAnalyticsQuery.data.links.map((l) => ({
+                                  rank: l.rank,
+                                  url: l.url,
+                                  totalClicks: l.totalClicks,
+                                  clickShare: l.clickShare,
+                                  lastClickedAt: l.lastClickedAt,
+                                }))
+                              : undefined;
+                          const csv = buildCampaignMetricsCsv(
+                            detail,
+                            {
+                              sectionCol: t('csv.sectionCol'),
+                              metricCol: t('csv.metricCol'),
+                              valueCol: t('csv.valueCol'),
+                              detailCol: t('csv.detailCol'),
+                              timestampCol: t('csv.timestampCol'),
+                              summarySection: t('csv.summarySection'),
+                              linksSection: t('csv.linksSection'),
+                              campaignName: t('csv.campaignName'),
+                              campaignId: t('csv.campaignId'),
+                              status: t('csv.status'),
+                              sentAt: t('csv.sentAt'),
+                              sent: t('csv.sent'),
+                              delivered: t('analyticsDelivered'),
+                              bounced: t('analyticsBounced'),
+                              hardBounced: t('csv.hardBounced'),
+                              softBounced: t('csv.softBounced'),
+                              complaints: t('analyticsComplaints'),
+                              unsubscribes: t('analyticsUnsubscribes'),
+                              replies: t('analyticsReplies'),
+                              clickTracking: t('csv.clickTracking'),
+                              totalClicks: t('analyticsClicks'),
+                              openTracking: t('csv.openTracking'),
+                              opensDirectional: t('analyticsOpens'),
+                              enabled: t('csv.enabled'),
+                              disabled: t('csv.disabled'),
+                              linksRankCol: t('colLinkRank'),
+                              linksUrlCol: t('colLinkUrl'),
+                              linksClicksCol: t('colLinkClicks'),
+                              linksShareCol: t('colLinkShare'),
+                              linksLastClickedCol: t('colLinkLastClicked'),
+                            },
+                            csvRankedLinks,
+                          );
                           const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
                           const url = URL.createObjectURL(blob);
                           const a = document.createElement('a');
@@ -2803,7 +2822,7 @@ export function EmailCampaignsPanel({
                           document.body.appendChild(a);
                           a.click();
                           a.remove();
-                          URL.revokeObjectURL(url);
+                          setTimeout(() => URL.revokeObjectURL(url), 100);
                           toast(t('exportCsvToast'));
                         }}
                       >
@@ -2885,7 +2904,16 @@ export function EmailCampaignsPanel({
                   )}
 
                   {(() => {
-                    const rankedLinks = aggregateRankedCampaignLinks(detail.analytics.links, detail.analytics.totalClicks);
+                    const rankedLinks =
+                      linkAnalyticsQuery.data && linkAnalyticsQuery.data.campaignId === detail.campaign.id
+                        ? linkAnalyticsQuery.data.links.map((l) => ({
+                            rank: l.rank,
+                            url: l.url,
+                            totalClicks: l.totalClicks,
+                            clickShare: l.clickShare,
+                            lastClickedAt: l.lastClickedAt,
+                          }))
+                        : aggregateRankedCampaignLinks(detail.analytics.links, detail.analytics.totalClicks);
                     if (!detail.analytics.clickTrackingEnabled && rankedLinks.length === 0) {
                       return (
                         <p
@@ -2933,7 +2961,7 @@ export function EmailCampaignsPanel({
                                   <TableCell className="text-xs font-medium text-muted-foreground tabular-nums">
                                     #{link.rank}
                                   </TableCell>
-                                  <TableCell className="max-w-xs truncate font-mono text-xs" title={link.url}>
+                                  <TableCell className="max-w-xs truncate font-mono text-xs">
                                     {link.url}
                                   </TableCell>
                                   <TableCell className="text-xs font-medium tabular-nums">{link.totalClicks}</TableCell>

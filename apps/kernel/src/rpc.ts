@@ -12682,20 +12682,20 @@ export function createRpcHandler(
               { retryAfterSeconds: ticket.retryAfterSeconds },
             );
           }
-          let clickedLinksCount = 0;
-          let topLinkClicks: number[] = [];
-          if (detail.analytics.clickTrackingEnabled && detail.analytics.totalClicks > 0) {
-            const breakdown = await runtime.query<EmailCampaignLinkBreakdown>(
-              'email.campaign.link_analytics',
-              { id: input.campaignId },
-              { actor, orgId },
-            );
-            const positive = breakdown.links.filter((link) => link.totalClicks > 0);
-            clickedLinksCount = positive.length;
-            topLinkClicks = positive.slice(0, 3).map((link) => link.totalClicks);
-          }
           let summaryResult: Awaited<ReturnType<NonNullable<Pick<EmailWriter, 'summarizeCampaign'>['summarizeCampaign']>>>;
           try {
+            let clickedLinksCount = 0;
+            let topLinkClicks: number[] = [];
+            if (detail.analytics.clickTrackingEnabled && detail.analytics.totalClicks > 0) {
+              const breakdown = await runtime.query<EmailCampaignLinkBreakdown>(
+                'email.campaign.link_analytics',
+                { id: input.campaignId },
+                { actor, orgId },
+              );
+              const positive = breakdown.links.filter((link) => link.totalClicks > 0);
+              clickedLinksCount = positive.length;
+              topLinkClicks = positive.slice(0, 3).map((link) => link.totalClicks);
+            }
             summaryResult = await emailWriter.summarizeCampaign({
               campaignName: detail.campaign.name,
               status: detail.campaign.status,

@@ -265,7 +265,7 @@ describe('EmailSuppressionsView UI (#11818)', () => {
       />,
     );
     expect(emptySecondPageHtml).toContain('data-testid="email-suppression-prev-btn"');
-    expect(emptySecondPageHtml).not.toContain('data-testid="email-suppression-prev-btn" disabled');
+    expect(emptySecondPageHtml).not.toMatch(/disabled=""[^>]*data-testid="email-suppression-prev-btn"|data-testid="email-suppression-prev-btn"[^>]*disabled/);
 
     const maxOffsetHtml = renderWithIntl(
       'en',

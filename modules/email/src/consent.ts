@@ -3000,7 +3000,7 @@ export const emailSuppressionRemove = defineCommand({
       .where('id', '=', row.id)
       .where('lifted_at', 'is', null)
       .execute();
-    ctx.audit({ suppressionId: row.id, scope: row.scope, reason: row.reason });
+    ctx.audit({ suppressionId: row.id, scope: row.scope, suppressionReason: row.reason });
     return {
       id: row.id,
       lifted: true,

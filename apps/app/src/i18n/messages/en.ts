@@ -47379,6 +47379,7 @@ export const en = {
         dispatch: 'Queue and dispatch a batch of campaign recipients',
         event_settled: 'Record a campaign deliverability event and check guard thresholds',
         get: 'Read an email campaign, approvals, and recipients',
+        link_analytics: 'Read ranked per-URL click analytics for an email campaign',
         list: 'List email campaigns',
         mail_settled: 'Record the send outcome of a campaign message',
         pause: 'Pause a scheduled or sending email campaign',
@@ -47395,6 +47396,11 @@ export const en = {
       },
       consent: {
         history: 'View the consent log of an email contact point',
+      },
+      suppression: {
+        list: 'List active email suppressions for the organization',
+        add: 'Manually suppress an email address for the organization',
+        remove: 'Lift a manual email suppression for the organization',
       },
       guard: {
         evaluate: 'Evaluate 7-day rolling marketing bounce and complaint rates',
