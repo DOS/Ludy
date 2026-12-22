@@ -14759,7 +14759,7 @@ export const vi = {
       pickFiles: 'Chọn tệp từ máy',
       changeFiles: 'Chọn tệp khác',
       selectedMultiFiles: 'Đã chọn {count, number} tệp',
-      fileHint: 'Tối đa 25 MB, 500 tệp con, 5 MB mỗi tệp và 40 MB tổng sau giải nén. Ghi chú nhập vào luôn là riêng tư.',
+      fileHint: 'Tối đa 25 MB, 500 tệp con, 5 MB mỗi tệp ghi chú và 40 MB tổng dữ liệu đọc. Ghi chú nhập vào luôn là riêng tư.',
       parsing: 'Đang đọc và kiểm tra an toàn trên trình duyệt...',
       previewHeading: 'Xem trước trước khi nhập',
       summaryNotes: '{count, number} ghi chú sẽ nhập',

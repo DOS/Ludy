@@ -243,10 +243,7 @@ function normalizeAndValidateEntryPath(rawBytes: Uint8Array, utf8Flag: boolean):
   return { ok: true, path: cleaned };
 }
 
-export function readArchiveEntries(
-  bytes: Uint8Array,
-  options: { allowSingleNestedZipCap?: boolean } = {},
-): { ok: true; entries: ArchiveEntry[] } | NoteArchiveImportFailure {
+export function readArchiveEntries(bytes: Uint8Array): { ok: true; entries: ArchiveEntry[] } | NoteArchiveImportFailure {
   if (bytes.byteLength === 0) return fail('EMPTY_FILE', 'Archive is empty');
   if (bytes.byteLength > MAX_ARCHIVE_BYTES) return fail('ARCHIVE_TOO_LARGE', 'Archive exceeds 25 MiB limit');
   if (bytes.byteLength < 22) return fail('INVALID_ARCHIVE', 'File is too small to be a ZIP archive');
@@ -301,7 +298,6 @@ export function readArchiveEntries(
 
   const entries: ArchiveEntry[] = [];
   let at = cdOffset;
-  let declaredTotalInflated = 0;
 
   for (let i = 0; i < totalEntries; i += 1) {
     if (at + 46 > cdOffset + cdSize || view.getUint32(at, true) !== SIG_CENTRAL) {
@@ -338,19 +334,6 @@ export function readArchiveEntries(
     const rawNameBytes = bytes.subarray(at + 46, at + 46 + nameLength);
     const validatedPath = normalizeAndValidateEntryPath(rawNameBytes, (flags & 0x0800) !== 0);
     if (!validatedPath.ok) return validatedPath;
-
-    const isNestedZipCandidate =
-      options.allowSingleNestedZipCap === true &&
-      !validatedPath.path.endsWith('/') &&
-      fileExtensionOf(validatedPath.path) === '.zip';
-    const perEntryCap = isNestedZipCandidate ? MAX_ARCHIVE_BYTES : MAX_ENTRY_BYTES;
-    if (size > perEntryCap) {
-      return fail('ENTRY_TOO_LARGE', 'Archive entry exceeds uncompressed size limit');
-    }
-    declaredTotalInflated += size;
-    if (declaredTotalInflated > MAX_TOTAL_INFLATED_BYTES) {
-      return fail('INFLATED_TOO_LARGE', 'Archive exceeds 40 MiB total uncompressed limit');
-    }
 
     if (localOffset + 30 > bytes.byteLength || view.getUint32(localOffset, true) !== SIG_LOCAL) {
       return fail('INVALID_ARCHIVE', 'Corrupt ZIP local file header');
@@ -394,6 +377,12 @@ async function inflateArchiveEntry(
   budget: InflateBudget,
   maxEntryBytes = MAX_ENTRY_BYTES,
 ): Promise<{ ok: true; data: Uint8Array } | NoteArchiveImportFailure> {
+  if (entry.size > maxEntryBytes) {
+    return fail('ENTRY_TOO_LARGE', 'Archive entry exceeds uncompressed size limit');
+  }
+  if (budget.totalInflated + entry.size > MAX_TOTAL_INFLATED_BYTES) {
+    return fail('INFLATED_TOO_LARGE', 'Archive exceeds 40 MiB total uncompressed limit');
+  }
   const compressed = bytes.subarray(entry.dataOffset, entry.dataOffset + entry.compressedSize);
   if (entry.method === 0) {
     if (compressed.byteLength > maxEntryBytes) {
@@ -1191,8 +1180,12 @@ function extractFrontmatter(rawText: string): MarkdownMeta {
       readingTagList = false;
     }
     if (/^\s*-\s+/.test(line)) {
-      if (preservingCurrentList) preservedLines.push(line);
-      continue;
+      if (preservingCurrentList) {
+        preservedLines.push(line);
+        continue;
+      }
+      // Orphan bullet list inside `---` block indicates prose, not YAML frontmatter; keep full text intact.
+      return { title: null, tags: [], createdAt: null, updatedAt: null, body: normalized };
     }
     preservingCurrentList = false;
     const kvMatch = /^([A-Za-z_][\w-]*)\s*:(.*)$/.exec(line);
@@ -1635,7 +1628,7 @@ export async function unpackNotionArchive(
   depth = 0,
   budget: InflateBudget = { totalInflated: 0 },
 ): Promise<NoteArchiveUnpackResult> {
-  const entriesRes = readArchiveEntries(bytes, { allowSingleNestedZipCap: depth === 0 });
+  const entriesRes = readArchiveEntries(bytes);
   if (!entriesRes.ok) return entriesRes;
 
   const fileEntries = entriesRes.entries.filter((e) => !e.isDirectory && !isIgnoredArchivePath(e.name));
@@ -1655,13 +1648,6 @@ export async function unpackNotionArchive(
     const innerInflated = await inflateArchiveEntry(bytes, nestedZipEntries[0]!, budget, MAX_ARCHIVE_BYTES);
     if (!innerInflated.ok) return innerInflated;
     return unpackNotionArchive(innerInflated.data, depth + 1, budget);
-  }
-
-  // Reject any non-wrapper oversized .zip entries that exceeded MAX_ENTRY_BYTES.
-  for (const zipEntry of nestedZipEntries) {
-    if (zipEntry.size > MAX_ENTRY_BYTES) {
-      return fail('ENTRY_TOO_LARGE', 'Archive entry exceeds 5 MiB uncompressed limit');
-    }
   }
 
   if (mdOrCsvEntries.length === 0) {

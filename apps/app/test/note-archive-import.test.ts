@@ -12,6 +12,7 @@ import { en as enMessages } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import {
   createEmptyResumeState,
+  isDefiniteClientRejection,
   resolveStableBatchKeys,
   runChunkedArchiveImport,
 } from '../src/components/notes/note-archive-import-dialog.tsx';
@@ -491,6 +492,39 @@ describe('Wave 37D Slice 1 (#11750): DOCX, Notion ZIP, CSV, and Markdown convers
       expect(meetingCard.note.body).toContain('Decision: ship');
       expect(meetingCard.note.body).toContain('Action items below.');
     }
+
+    // Valid date + unrecognized key + orphan bullet list inside `---` block keeps the entire document intact.
+    const proseBulletsCard = normalizeImportedMarkdown(
+      '---\nDate: 2026-05-01\nAttendees: An\n- Budget approved\n---\nBody',
+      'BoardNotes.md',
+    );
+    expect(proseBulletsCard.ok).toBe(true);
+    if (proseBulletsCard.ok) {
+      expect(proseBulletsCard.note.body).toContain('- Budget approved');
+      expect(proseBulletsCard.note.body).toContain('Attendees: An');
+      expect(proseBulletsCard.note.body).toContain('Body');
+    }
+
+    // Skipped binary assets > 5 MiB inside Notion ZIP do not block importing the Markdown notes.
+    const bigPng = new Uint8Array(MAX_ENTRY_BYTES + 1024);
+    const zipWithLargeMedia = buildZip([
+      { name: 'Docs/Guide 0123456789abcdef0123456789abcdef.md', data: enc.encode('# Guide\nReady') },
+      { name: 'Docs/large-banner.png', data: bigPng, method: 8 },
+    ]);
+    const mediaRes = await unpackNotionArchive(zipWithLargeMedia);
+    expect(mediaRes.ok).toBe(true);
+    if (mediaRes.ok) {
+      expect(mediaRes.notes).toHaveLength(1);
+      expect(mediaRes.warnings).toEqual(expect.arrayContaining([{ kind: 'skipped_assets', count: 1 }]));
+    }
+
+    // Retry option lock helper treats 4xx (except 408/429) as definite rejections and network/5xx as ambiguous.
+    expect(isDefiniteClientRejection({ status: 422 })).toBe(true);
+    expect(isDefiniteClientRejection({ status: 400 })).toBe(true);
+    expect(isDefiniteClientRejection({ status: 408 })).toBe(false);
+    expect(isDefiniteClientRejection({ status: 429 })).toBe(false);
+    expect(isDefiniteClientRejection({ status: 502 })).toBe(false);
+    expect(isDefiniteClientRejection(new Error('Failed to fetch'))).toBe(false);
 
     // Obsidian frontmatter with recognized + unrecognized keys extracts title/tags AND preserves extra metadata.
     const obsidianDoc = normalizeImportedMarkdown(

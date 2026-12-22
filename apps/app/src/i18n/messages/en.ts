@@ -14738,7 +14738,7 @@ export const en = {
       pickFiles: 'Choose files',
       changeFiles: 'Choose different files',
       selectedMultiFiles: '{count, number} files selected',
-      fileHint: 'Up to 25 MB archive, 500 entries, 5 MB per entry, and 40 MB total uncompressed. Imported notes always stay private.',
+      fileHint: 'Up to 25 MB archive, 500 entries, 5 MB per text entry, and 40 MB total inflated text. Imported notes always stay private.',
       parsing: 'Unpacking and running safety checks in your browser...',
       previewHeading: 'Dry-run preview',
       summaryNotes: '{count, plural, one {# note ready to import} other {# notes ready to import}}',

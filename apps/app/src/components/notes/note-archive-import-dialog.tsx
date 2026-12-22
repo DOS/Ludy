@@ -139,6 +139,14 @@ export async function runChunkedArchiveImport(params: {
   };
 }
 
+export function isDefiniteClientRejection(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const record = error as { status?: unknown; statusCode?: unknown; data?: { status?: unknown } | null };
+  const rawStatus = record.status ?? record.statusCode ?? record.data?.status;
+  if (typeof rawStatus !== 'number' || !Number.isFinite(rawStatus)) return false;
+  return rawStatus >= 400 && rawStatus < 500 && rawStatus !== 408 && rawStatus !== 429;
+}
+
 interface ArchiveUploadVars {
   originSlug: string;
   originEpoch: number;
@@ -245,6 +253,7 @@ export function NoteArchiveImportDialog(props: NoteArchiveImportDialogProps) {
   const [skipDuplicates, setSkipDuplicates] = useState(false);
   const [batchProgress, setBatchProgress] = useState<{ current: number; total: number } | null>(null);
   const [committedNotesCount, setCommittedNotesCount] = useState(0);
+  const [optionsLockedForRetry, setOptionsLockedForRetry] = useState(false);
 
   useEffect(() => {
     const opening = props.open && !prevOpen.current;
@@ -260,6 +269,7 @@ export function NoteArchiveImportDialog(props: NoteArchiveImportDialogProps) {
       setSkipDuplicates(false);
       setBatchProgress(null);
       setCommittedNotesCount(0);
+      setOptionsLockedForRetry(false);
       batchKeysRef.current = null;
       resumeStateRef.current = createEmptyResumeState();
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -334,11 +344,13 @@ export function NoteArchiveImportDialog(props: NoteArchiveImportDialogProps) {
       );
       resumeStateRef.current = createEmptyResumeState();
       setCommittedNotesCount(0);
+      setOptionsLockedForRetry(false);
       props.onOpenChange(false);
       props.onImported(r, { targetNotebookId: outcome.targetNotebookId });
     },
-    onError: () => {
+    onError: (err) => {
       setBatchProgress(null);
+      setOptionsLockedForRetry(!isDefiniteClientRejection(err));
     },
   });
 
@@ -349,6 +361,7 @@ export function NoteArchiveImportDialog(props: NoteArchiveImportDialogProps) {
     setUnpacked(null);
     setBatchProgress(null);
     setCommittedNotesCount(0);
+    setOptionsLockedForRetry(false);
     resumeStateRef.current = createEmptyResumeState();
     batchKeysRef.current = null;
 
@@ -488,7 +501,7 @@ export function NoteArchiveImportDialog(props: NoteArchiveImportDialogProps) {
             <NativeSelect
               id={targetSelectId}
               value={targetValue}
-              disabled={upload.isPending}
+              disabled={upload.isPending || optionsLockedForRetry}
               data-testid="archive-import-target-select"
               onChange={(e) => setTargetValue(e.target.value)}
               className="min-h-11 w-full"
@@ -507,7 +520,7 @@ export function NoteArchiveImportDialog(props: NoteArchiveImportDialogProps) {
             <Checkbox
               id={skipDupId}
               checked={skipDuplicates}
-              disabled={upload.isPending}
+              disabled={upload.isPending || optionsLockedForRetry}
               data-testid="archive-import-skip-duplicates"
               onCheckedChange={(checked) => setSkipDuplicates(checked === true)}
             />
