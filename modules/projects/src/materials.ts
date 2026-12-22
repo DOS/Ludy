@@ -489,6 +489,22 @@ async function readFinanceStockCard(
   return res.status === 'ok' ? res.value : null;
 }
 
+// Prefers the exact per-move unit cost (FIFO layer / moving average) from `finance.stock.card`
+// for the linked `financeStockMoveId`, falling back to the card's monthly unit cost only when
+// the move is absent from the card or the card row omits `unitCost`.
+function resolveCardMoveUnitCost(
+  card: StockCard,
+  financeStockMoveId: string | null | undefined,
+): string | null {
+  if (financeStockMoveId) {
+    const moveRow = card.moves.find((m) => m.id === financeStockMoveId);
+    if (moveRow && moveRow.unitCost !== undefined) {
+      return moveRow.unitCost;
+    }
+  }
+  return card.unitCost;
+}
+
 // ---------------------------------------------------------------------------
 // Queries
 // ---------------------------------------------------------------------------
@@ -940,8 +956,9 @@ export const projectMaterialIssue = defineCommand({
       }
 
       const card = effectiveCard ?? preCard;
+      const bookUnitCost = resolveCardMoveUnitCost(card, recorded.id);
       const converted = convertBookUnitCostToProjectCurrency(
-        card.unitCost,
+        bookUnitCost,
         currency,
         bookCurrency,
         input.exchangeRate,
@@ -953,7 +970,7 @@ export const projectMaterialIssue = defineCommand({
       itemName = sliceUtf16Safe(card.item.name.trim(), PROJECT_MATERIAL_ITEM_NAME_MAX);
       unit = sliceUtf16Safe(card.item.unit.trim(), PROJECT_MATERIAL_UNIT_MAX);
       unitCost = converted.unitCost;
-      unitCostProvisional = card.provisional || card.unitCost === null;
+      unitCostProvisional = card.provisional || bookUnitCost === null;
     }
 
     const inserted = await ctx.trx
@@ -1157,8 +1174,9 @@ export const projectMaterialLinkFinanceMove = defineCommand({
       throw new DomainError('STOCK_ITEM_NOT_FOUND', 404, 'Không tìm thấy mặt hàng này trong kho Tài chính');
     }
 
+    const bookUnitCost = resolveCardMoveUnitCost(card, move.id);
     const converted = convertBookUnitCostToProjectCurrency(
-      card.unitCost,
+      bookUnitCost,
       currency,
       bookCurrency,
       input.exchangeRate,
@@ -1187,7 +1205,7 @@ export const projectMaterialLinkFinanceMove = defineCommand({
           quantity: quantityFixed,
           returned_quantity: '0',
           unit_cost: converted.unitCost,
-          unit_cost_provisional: card.provisional || card.unitCost === null,
+          unit_cost_provisional: card.provisional || bookUnitCost === null,
           currency,
           status: 'issued',
           note,
@@ -1751,6 +1769,7 @@ export const projectMaterialSyncFinanceCosts = defineCommand({
     const { rows: targetRows } = await sql<{
       id: string;
       finance_stock_item_id: string | null;
+      finance_stock_move_id: string | null;
       issued_on: string;
       unit_cost: string;
       unit_cost_provisional: boolean;
@@ -1759,6 +1778,7 @@ export const projectMaterialSyncFinanceCosts = defineCommand({
       SELECT
         pmi.id,
         pmi.finance_stock_item_id,
+        pmi.finance_stock_move_id,
         pmi.issued_on::text AS issued_on,
         pmi.unit_cost::text AS unit_cost,
         pmi.unit_cost_provisional,
@@ -1800,13 +1820,18 @@ export const projectMaterialSyncFinanceCosts = defineCommand({
       if (!row.finance_stock_item_id) continue;
       const cacheKey = `${row.finance_stock_item_id}::${row.issued_on.slice(0, 7)}`;
       const card = cardCache.get(cacheKey);
-      if (!card || (card.unitCost === null && card.provisional)) {
+      if (!card) {
+        if (row.unit_cost_provisional) stillProvisionalCount += 1;
+        continue;
+      }
+      const bookUnitCost = resolveCardMoveUnitCost(card, row.finance_stock_move_id);
+      if (bookUnitCost === null) {
         if (row.unit_cost_provisional) stillProvisionalCount += 1;
         continue;
       }
 
       const converted = convertBookUnitCostToProjectCurrency(
-        card.unitCost,
+        bookUnitCost,
         row.currency as ProjectBudgetCurrency,
         bookCurrency,
         input.exchangeRate,

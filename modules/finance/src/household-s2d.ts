@@ -14,9 +14,11 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 import { money, sum, toMoney } from '@ludy/l10n-vn';
 import { pickInForce } from './domain/household-rules.ts';
+import { nextMonth } from './domain/stock-cost.ts';
 import { plainQuantity } from './domain/stock.ts';
 import { HOUSEHOLD_S1A_ROW_LIMIT, householdBookWindow } from './household-books.ts';
-import { closedMonths, figuresOf, movesUpTo } from './stock-report.ts';
+import { readStockCostingMethod } from './stock-costing.ts';
+import { closedMonths, figuresOf, movesUpTo, resolvePriorMoveUnitCosts } from './stock-report.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
@@ -56,10 +58,19 @@ export const householdS2d = defineQuery({
     // The audit row of an export caps the rows it records, so a month with more moves than the other books allow is refused here, before any file is built.
     if (moves.filter((m) => m.move_date >= monthStart).length > HOUSEHOLD_S1A_ROW_LIMIT) throw new DomainError('EXPORT_TOO_LARGE', 422, 'Quá nhiều dòng trong một kỳ; hãy chọn kỳ ngắn hơn');
     // The month is closed when the entity closed it: every item then comes from what the close stored.
-    const monthClosed = closed.lastByEntity.get(w.entity) === input.month;
+    const lastClosed = closed.lastByEntity.get(w.entity);
+    const monthClosed = lastClosed === input.month;
+    const openMovesForPrior =
+      lastClosed !== undefined && !monthClosed
+        ? moves.filter((m) => m.move_date >= `${nextMonth(lastClosed)}-01`)
+        : [];
+    const [policyMethod, priorCostsByItem] = await Promise.all([
+      readStockCostingMethod(ctx, w.entity, Number(input.month.slice(0, 4))),
+      resolvePriorMoveUnitCosts(ctx, openMovesForPrior),
+    ]);
     for (const item of items) {
       const own = byItem.get(item.id) ?? [];
-      const { figures } = figuresOf(own, input.month, item.id, w.entity, closed);
+      const { figures } = figuresOf(own, input.month, item.id, w.entity, closed, policyMethod, priorCostsByItem.get(item.id));
       if (own.length === 0 && !item.active && figures === null) continue;
       const inMonth = own.filter((m) => m.move_date >= monthStart);
       const zero = '0';
