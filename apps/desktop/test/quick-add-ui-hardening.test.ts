@@ -799,7 +799,7 @@ describe('quick-add-ui hardening (#11423)', () => {
       fileURLToPath(new URL('../src/capture/ui/quick-add-ui.ts', import.meta.url)),
       'utf8',
     );
-    expect(quickAddSrc.split('\n')[0]).toBe('// SPDX-License-Identifier: AGPL-3.0-only');
+    expect(quickAddSrc.split(/\r?\n/)[0]).toBe('// SPDX-License-Identifier: AGPL-3.0-only');
     expect(quickAddSrc).not.toContain('\u2014');
     expect(quickAddSrc).not.toMatch(/Hỏi\s+(?:Ly|Uy|Dy|My|Ty)/i);
     expect(stripTypeScriptTypes(quickAddSrc, { mode: 'strip' })).not.toMatch(/\bimport\s+[^'"]*['"]/);
