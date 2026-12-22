@@ -33,36 +33,115 @@ const AUDIO_BITS_PER_SECOND = 64_000;
 const VIDEO_BITS_PER_SECOND = 1_500_000;
 const AUDIO_CONTEXT_RESUME_TIMEOUT_MS = 1_500;
 const STOP_EVENT_TIMEOUT_MS = 5_000;
+const MAX_STOP_EVENT_TIMEOUT_MS = 60_000;
 const MAX_HELD_SINCE_LENGTH = 64;
 const MAX_IDENTIFIER_LENGTH = 256;
+const MAX_RAW_TEXT_SCAN_UNITS = 4_096;
 const MAX_BUFFERED_STARTUP_CHUNKS = 32;
 const MAX_BUFFERED_STARTUP_BYTES = 16 * 1024 * 1024;
 const MAX_UPLOAD_ERROR_MESSAGE_CHARS = 240;
 const DEFAULT_UPLOAD_ERROR_MESSAGE = 'Không tải lên được';
 // Strips C0/C1 controls (\p{Cc}), format/bidi/zero-width chars (\p{Cf}), lone UTF-16 surrogates (\p{Cs}),
-// combining grapheme joiner (\u034F), Mongolian vowel separator (\u180E), line/paragraph separators (\u2028-\u2029),
+// combining grapheme joiner (\u034F), Hangul fillers (\u115F, \u1160, \u3164, \uFFA0),
+// Mongolian vowel separator (\u180E), line/paragraph separators (\u2028-\u2029), Braille blank (\u2800),
+// variation selectors (\uFE00-\uFE0F, \u{E0100}-\u{E01EF}, via \p{Variation_Selector}),
 // interlinear annotations (\uFFF9-\uFFFB), and Unicode Tags (\u{E0000}-\u{E007F}).
-const DISALLOWED_TEXT_CHAR_TEST_RE = /[\p{Cc}\p{Cf}\p{Cs}\u034F\u180E\u2028\u2029\uFFF9-\uFFFB\u{E0000}-\u{E007F}]/u;
-const DISALLOWED_TEXT_CHARS_RE = /[\p{Cc}\p{Cf}\p{Cs}\u034F\u180E\u2028\u2029\uFFF9-\uFFFB\u{E0000}-\u{E007F}]+/gu;
+const DISALLOWED_TEXT_CHAR_TEST_RE =
+  /(?:[\p{Cc}\p{Cf}\p{Cs}\u034F\u115F\u1160\u180E\u2028\u2029\u2800\u3164\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}]|\p{Variation_Selector})/u;
+// Strips all disallowed characters except U+200D (ZWJ), which is filtered next so interior emoji ZWJ sequences stay intact.
+const DISALLOWED_TEXT_CHARS_RE =
+  /(?:[\p{Cc}\p{Cs}\u034F\u115F\u1160\u180E\u2028\u2029\u2800\u3164\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}]|\p{Variation_Selector}|(?!\u200D)\p{Cf})+/gu;
+const NON_EMOJI_ZWJ_RE =
+  /(?<!(?:\p{Extended_Pictographic}|\p{Emoji_Modifier}))\u200D|\u200D(?!\p{Extended_Pictographic})/gu;
+const LEADING_COMBINING_MARK_RE = /^\p{M}/u;
+const TRAILING_COMBINING_MARK_RE = /\p{M}+$/u;
 const ISO_TIMESTAMP_RE =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|([+-])(\d{2}):?(\d{2}))$/i;
 
+let cachedGraphemeSegmenter: Intl.Segmenter | null | undefined;
+
+function getGraphemeSegmenter(): Intl.Segmenter | null {
+  if (typeof Intl === 'undefined' || typeof Intl.Segmenter !== 'function') {
+    return null;
+  }
+  if (cachedGraphemeSegmenter === undefined) {
+    cachedGraphemeSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+  }
+  return cachedGraphemeSegmenter;
+}
+
+function countCodePoints(text: string): number {
+  let count = 0;
+  for (let i = 0; i < text.length; i += (text.codePointAt(i) ?? 0) > 0xffff ? 2 : 1) {
+    count += 1;
+  }
+  return count;
+}
+
+function boundRawText(raw: string, maxRawUnits = MAX_RAW_TEXT_SCAN_UNITS): string {
+  if (raw.length <= maxRawUnits) return raw;
+  let end = maxRawUnits;
+  const prev = raw.charCodeAt(end - 1);
+  const next = raw.charCodeAt(end);
+  if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+    end -= 1;
+  }
+  return raw.slice(0, end);
+}
+
 function sanitizeSingleLineText(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  return raw
+  return boundRawText(raw)
     .replace(/[\r\n\t\u2028\u2029]+/g, ' ')
     .replace(DISALLOWED_TEXT_CHARS_RE, '')
+    .replace(NON_EMOJI_ZWJ_RE, '')
+    .normalize('NFC')
     .replace(/\s+/gu, ' ')
     .trim();
 }
 
 function truncateCodePoints(text: string, maxCodePoints: number): string {
+  if (maxCodePoints <= 0 || text.length === 0) return '';
+  const segmenter = getGraphemeSegmenter();
+  if (segmenter !== null) {
+    let out = '';
+    let usedCodePoints = 0;
+    for (const { segment } of segmenter.segment(text)) {
+      const segCodePoints = countCodePoints(segment);
+      if (usedCodePoints + segCodePoints > maxCodePoints) {
+        return out.trimEnd();
+      }
+      out += segment;
+      usedCodePoints += segCodePoints;
+    }
+    return out;
+  }
+  // Fallback when Intl.Segmenter is unavailable: avoid splitting trailing combining marks or a ZWJ sequence.
   let count = 0;
   let index = 0;
   while (index < text.length) {
     const step = (text.codePointAt(index) ?? 0) > 0xffff ? 2 : 1;
     if (count + 1 > maxCodePoints) {
-      return text.slice(0, index).trimEnd();
+      let slice = text.slice(0, index);
+      if (LEADING_COMBINING_MARK_RE.test(text.slice(index))) {
+        slice = slice.replace(TRAILING_COMBINING_MARK_RE, '');
+        if (slice.length > 0) {
+          const last = slice.charCodeAt(slice.length - 1);
+          const dropLen =
+            slice.length >= 2 &&
+            last >= 0xdc00 &&
+            last <= 0xdfff &&
+            slice.charCodeAt(slice.length - 2) >= 0xd800 &&
+            slice.charCodeAt(slice.length - 2) <= 0xdbff
+              ? 2
+              : 1;
+          slice = slice.slice(0, slice.length - dropLen);
+        }
+      }
+      while (slice.endsWith('\u200D')) {
+        slice = slice.slice(0, -1);
+      }
+      return slice.trimEnd();
     }
     count += 1;
     index += step;
@@ -72,7 +151,7 @@ function truncateCodePoints(text: string, maxCodePoints: number): string {
 
 function normalizeOrgId(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
-  if (DISALLOWED_TEXT_CHAR_TEST_RE.test(raw)) return null;
+  if (raw.length > MAX_RAW_TEXT_SCAN_UNITS || DISALLOWED_TEXT_CHAR_TEST_RE.test(raw)) return null;
   const trimmed = raw.trim();
   if (trimmed.length === 0 || trimmed.length > MAX_IDENTIFIER_LENGTH || /\s/.test(trimmed)) return null;
   return trimmed;
@@ -98,7 +177,52 @@ function sanitizeUploadErrorText(raw: unknown): string {
 }
 
 function formatUploadErrorMessage(error: unknown): string {
-  return sanitizeUploadErrorText(error instanceof Error ? error.message : '');
+  let rawMessage: unknown = '';
+  try {
+    if (error instanceof Error) {
+      rawMessage = error.message;
+    }
+  } catch {
+    rawMessage = '';
+  }
+  return sanitizeUploadErrorText(rawMessage);
+}
+
+function safeErrorName(error: unknown): string {
+  try {
+    if (error instanceof Error) {
+      const name: unknown = error.name;
+      if (typeof name === 'string') return name;
+    }
+  } catch {
+    return 'Error';
+  }
+  return typeof error;
+}
+
+type OwnPropRead =
+  | { ok: true; present: true; value: unknown }
+  | { ok: true; present: false; value: undefined }
+  | { ok: false };
+
+function isRecordObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) return false;
+  try {
+    return !Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function readOwnProp(record: Record<string, unknown>, key: string): OwnPropRead {
+  try {
+    if (!Object.hasOwn(record, key)) {
+      return { ok: true, present: false, value: undefined };
+    }
+    return { ok: true, present: true, value: record[key] };
+  } catch {
+    return { ok: false };
+  }
 }
 
 function safeTimestamp(readNow: () => number): number {
@@ -123,8 +247,21 @@ function hasAsciiControlChar(value: string): boolean {
 }
 
 function parseIsoSince(raw: unknown): string | null {
-  if (typeof raw !== 'string' || raw.length > MAX_HELD_SINCE_LENGTH || hasAsciiControlChar(raw)) return null;
-  const trimmed = raw.trim();
+  if (
+    typeof raw !== 'string' ||
+    raw.length === 0 ||
+    raw.length > MAX_HELD_SINCE_LENGTH ||
+    hasAsciiControlChar(raw) ||
+    DISALLOWED_TEXT_CHAR_TEST_RE.test(raw)
+  ) {
+    return null;
+  }
+  // Allow only printable ASCII (including ASCII space padding); reject non-ASCII whitespace such as NBSP or \u3000.
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) return null;
+  }
+  const trimmed = raw.replace(/^ +| +$/g, '');
   if (trimmed.length === 0) return null;
   const match = ISO_TIMESTAMP_RE.exec(trimmed);
   if (!match) return null;
@@ -134,7 +271,7 @@ function parseIsoSince(raw: unknown): string | null {
   const hour = Number(match[4]);
   const minute = Number(match[5]);
   const second = match[6] === undefined ? 0 : Number(match[6]);
-  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return null;
+  if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return null;
   if (match[7] !== undefined) {
     const tzHour = Number(match[8]);
     const tzMinute = Number(match[9]);
@@ -220,15 +357,16 @@ export type Failure = 'title' | 'consentMethod' | 'consentAgreed' | 'consentPoli
 
 // What the refusal says of the capture that holds the call: a kind and a time, or null when it says something else.
 export function heldOf(details: unknown): CaptureHeld | null {
-  if (typeof details !== 'object' || details === null || Array.isArray(details)) return null;
-  const record = details as Record<string, unknown>;
-  const kind = Object.hasOwn(record, 'kind') ? record.kind : undefined;
-  const rawSince = Object.hasOwn(record, 'since') ? record.since : undefined;
-  const own = Object.hasOwn(record, 'own') ? record.own : undefined;
+  if (!isRecordObject(details)) return null;
+  const kindProp = readOwnProp(details, 'kind');
+  const sinceProp = readOwnProp(details, 'since');
+  const ownProp = readOwnProp(details, 'own');
+  if (!kindProp.ok || !sinceProp.ok || !ownProp.ok) return null;
+  const kind = kindProp.value;
   if (kind !== 'extension' && kind !== 'app' && kind !== 'desktop') return null;
-  const since = parseIsoSince(rawSince);
+  const since = parseIsoSince(sinceProp.value);
   if (since === null) return null;
-  return { kind, since, ...(own === true ? { own: true as const } : {}) };
+  return { kind, since, ...(ownProp.value === true ? { own: true as const } : {}) };
 }
 
 export interface Running {
@@ -249,26 +387,253 @@ export interface Running {
 }
 
 function warnMarkStoppedFailure(err: unknown): void {
-  const code =
-    typeof err === 'object' &&
-    err !== null &&
-    'code' in err &&
-    (typeof err.code === 'string' || typeof err.code === 'number')
-      ? err.code
-      : undefined;
+  let code: string | number | undefined;
+  try {
+    if (typeof err === 'object' && err !== null && 'code' in err) {
+      const rawCode = (err as { code?: unknown }).code;
+      if (typeof rawCode === 'string' || typeof rawCode === 'number') {
+        code = rawCode;
+      }
+    }
+  } catch {
+    code = undefined;
+  }
   console.warn('[clipper] markStopped retry failed', {
-    name: err instanceof Error ? err.name : typeof err,
+    name: safeErrorName(err),
     ...(code !== undefined ? { code } : {}),
   });
 }
 
+interface RawParamsSnapshot {
+  address: unknown;
+  token: unknown;
+  orgId: unknown;
+  uploads: unknown;
+  title: unknown;
+  consentMethod: unknown;
+  consentAgreed: unknown;
+  keepVideo: unknown;
+  liveNotes: unknown;
+  summaryTemplate: unknown;
+  language: unknown;
+  visibility: unknown;
+  streamId: unknown;
+  joinUrl: unknown;
+  projectId: unknown;
+  partyId: unknown;
+}
+
+function snapshotRawParams(params: unknown): RawParamsSnapshot | null {
+  if (!isRecordObject(params)) return null;
+  const addressProp = readOwnProp(params, 'address');
+  const tokenProp = readOwnProp(params, 'token');
+  const orgIdProp = readOwnProp(params, 'orgId');
+  const uploadsProp = readOwnProp(params, 'uploads');
+  const titleProp = readOwnProp(params, 'title');
+  const consentMethodProp = readOwnProp(params, 'consentMethod');
+  const consentAgreedProp = readOwnProp(params, 'consentAgreed');
+  const keepVideoProp = readOwnProp(params, 'keepVideo');
+  const liveNotesProp = readOwnProp(params, 'liveNotes');
+  const summaryTemplateProp = readOwnProp(params, 'summaryTemplate');
+  const languageProp = readOwnProp(params, 'language');
+  const visibilityProp = readOwnProp(params, 'visibility');
+  const streamIdProp = readOwnProp(params, 'streamId');
+  const joinUrlProp = readOwnProp(params, 'joinUrl');
+  const projectIdProp = readOwnProp(params, 'projectId');
+  const partyIdProp = readOwnProp(params, 'partyId');
+  if (
+    !addressProp.ok ||
+    !tokenProp.ok ||
+    !orgIdProp.ok ||
+    !uploadsProp.ok ||
+    !titleProp.ok ||
+    !consentMethodProp.ok ||
+    !consentAgreedProp.ok ||
+    !keepVideoProp.ok ||
+    !liveNotesProp.ok ||
+    !summaryTemplateProp.ok ||
+    !languageProp.ok ||
+    !visibilityProp.ok ||
+    !streamIdProp.ok ||
+    !joinUrlProp.ok ||
+    !projectIdProp.ok ||
+    !partyIdProp.ok
+  ) {
+    return null;
+  }
+  return {
+    address: addressProp.value,
+    token: tokenProp.value,
+    orgId: orgIdProp.value,
+    uploads: uploadsProp.value,
+    title: titleProp.value,
+    consentMethod: consentMethodProp.value,
+    consentAgreed: consentAgreedProp.value,
+    keepVideo: keepVideoProp.value,
+    liveNotes: liveNotesProp.value,
+    summaryTemplate: summaryTemplateProp.value,
+    language: languageProp.value,
+    visibility: visibilityProp.value,
+    streamId: streamIdProp.value,
+    joinUrl: joinUrlProp.value,
+    projectId: projectIdProp.value,
+    partyId: partyIdProp.value,
+  };
+}
+
+interface RawDepsSnapshot {
+  store: unknown;
+  client: unknown;
+  getTabStream: unknown;
+  getMicStream: unknown;
+  now: unknown;
+  hasStopTimeoutMs: boolean;
+  stopTimeoutMs: unknown;
+}
+
+function snapshotRawDeps(deps: unknown): RawDepsSnapshot | null {
+  if (!isRecordObject(deps)) return null;
+  const storeProp = readOwnProp(deps, 'store');
+  const clientProp = readOwnProp(deps, 'client');
+  const getTabStreamProp = readOwnProp(deps, 'getTabStream');
+  const getMicStreamProp = readOwnProp(deps, 'getMicStream');
+  const nowProp = readOwnProp(deps, 'now');
+  const stopTimeoutMsProp = readOwnProp(deps, 'stopTimeoutMs');
+  if (
+    !storeProp.ok ||
+    !clientProp.ok ||
+    !getTabStreamProp.ok ||
+    !getMicStreamProp.ok ||
+    !nowProp.ok ||
+    !stopTimeoutMsProp.ok
+  ) {
+    return null;
+  }
+  return {
+    store: storeProp.value,
+    client: clientProp.value,
+    getTabStream: getTabStreamProp.value,
+    getMicStream: getMicStreamProp.value,
+    now: nowProp.value,
+    hasStopTimeoutMs: stopTimeoutMsProp.present && stopTimeoutMsProp.value !== undefined,
+    stopTimeoutMs: stopTimeoutMsProp.value,
+  };
+}
+
+function snapshotStore(rawStore: unknown): ChunkStore | null {
+  if (!isRecordObject(rawStore)) return null;
+  const putProp = readOwnProp(rawStore, 'put');
+  const appendProp = readOwnProp(rawStore, 'append');
+  const listProp = readOwnProp(rawStore, 'list');
+  const chunksProp = readOwnProp(rawStore, 'chunks');
+  const removeProp = readOwnProp(rawStore, 'remove');
+  if (!putProp.ok || !appendProp.ok || !listProp.ok || !chunksProp.ok || !removeProp.ok) return null;
+  if (
+    typeof putProp.value !== 'function' ||
+    typeof appendProp.value !== 'function' ||
+    typeof listProp.value !== 'function' ||
+    typeof chunksProp.value !== 'function' ||
+    typeof removeProp.value !== 'function'
+  ) {
+    return null;
+  }
+  const put = putProp.value as ChunkStore['put'];
+  const append = appendProp.value as ChunkStore['append'];
+  const list = listProp.value as ChunkStore['list'];
+  const chunks = chunksProp.value as ChunkStore['chunks'];
+  const remove = removeProp.value as ChunkStore['remove'];
+  return {
+    put: (meta) => put.call(rawStore, meta),
+    append: (id, seq, chunk) => append.call(rawStore, id, seq, chunk),
+    list: (scope) => list.call(rawStore, scope),
+    chunks: (id) => chunks.call(rawStore, id),
+    remove: (id) => remove.call(rawStore, id),
+  };
+}
+
+function snapshotUploadStore(deps: unknown): ChunkStore | null {
+  if (!isRecordObject(deps)) return null;
+  const storeProp = readOwnProp(deps, 'store');
+  if (!storeProp.ok || !storeProp.present || !isRecordObject(storeProp.value)) return null;
+  const rawStore = storeProp.value;
+  const chunksProp = readOwnProp(rawStore, 'chunks');
+  const removeProp = readOwnProp(rawStore, 'remove');
+  if (!chunksProp.ok || !removeProp.ok) return null;
+  if (typeof chunksProp.value !== 'function' || typeof removeProp.value !== 'function') return null;
+  const chunks = chunksProp.value as ChunkStore['chunks'];
+  const remove = removeProp.value as ChunkStore['remove'];
+  return {
+    put: async () => undefined,
+    append: async () => undefined,
+    list: async () => [],
+    chunks: (id) => chunks.call(rawStore, id),
+    remove: (id) => remove.call(rawStore, id),
+  };
+}
+
 export async function startCapture(params: CaptureParams, deps: CaptureDeps = browserDeps()): Promise<{ ok: true; running: Running } | { ok: false; reason: Failure; held?: CaptureHeld }> {
-  const normalizedTitle = sanitizeSingleLineText(params.title);
-  const blocker = consentBlocker({ title: normalizedTitle, consentMethod: params.consentMethod, consentAgreed: params.consentAgreed });
+  const rawParams = snapshotRawParams(params);
+  if (rawParams === null) return { ok: false, reason: 'setup' };
+  const rawDeps = snapshotRawDeps(deps);
+  if (rawDeps === null) return { ok: false, reason: 'setup' };
+  const normalizedTitle = sanitizeSingleLineText(rawParams.title);
+  const blocker = consentBlocker({
+    title: normalizedTitle,
+    consentMethod: rawParams.consentMethod as string,
+    consentAgreed: rawParams.consentAgreed as boolean,
+  });
   if (blocker) return { ok: false, reason: blocker };
-  const orgId = normalizeOrgId(params.orgId);
+  const consentMethod = rawParams.consentMethod as ConsentMethod;
+  const orgId = normalizeOrgId(rawParams.orgId);
   if (orgId === null) return { ok: false, reason: 'setup' };
-  const safeNow = (): number => safeTimestamp(() => deps.now());
+  if (
+    typeof rawParams.address !== 'string' ||
+    typeof rawParams.token !== 'string' ||
+    (rawParams.uploads !== 'presigned' && rawParams.uploads !== 'direct') ||
+    typeof rawParams.keepVideo !== 'boolean' ||
+    typeof rawParams.liveNotes !== 'boolean'
+  ) {
+    return { ok: false, reason: 'setup' };
+  }
+  const optionalStrings = [
+    rawParams.summaryTemplate,
+    rawParams.language,
+    rawParams.visibility,
+    rawParams.joinUrl,
+    rawParams.projectId,
+    rawParams.partyId,
+  ];
+  if (optionalStrings.some((value) => value !== undefined && typeof value !== 'string')) {
+    return { ok: false, reason: 'setup' };
+  }
+  const address = rawParams.address;
+  const token = rawParams.token;
+  const uploads = rawParams.uploads;
+  const keepVideo = rawParams.keepVideo;
+  const liveNotes = rawParams.liveNotes;
+  const streamId = rawParams.streamId;
+  const summaryTemplate = rawParams.summaryTemplate as BuiltInSummaryTemplate | undefined;
+  const language = rawParams.language as MeetingLanguage | undefined;
+  const visibility = rawParams.visibility as MeetingVisibility | undefined;
+  const joinUrl = rawParams.joinUrl as string | undefined;
+  const projectId = rawParams.projectId as string | undefined;
+  const partyId = rawParams.partyId as string | undefined;
+  const store = snapshotStore(rawDeps.store);
+  if (
+    store === null ||
+    typeof rawDeps.client !== 'function' ||
+    typeof rawDeps.getTabStream !== 'function' ||
+    typeof rawDeps.getMicStream !== 'function' ||
+    typeof rawDeps.now !== 'function'
+  ) {
+    return { ok: false, reason: 'setup' };
+  }
+  const clientFactory = rawDeps.client as CaptureDeps['client'];
+  const getTabStream = rawDeps.getTabStream as CaptureDeps['getTabStream'];
+  const getMicStream = rawDeps.getMicStream as CaptureDeps['getMicStream'];
+  const readNow = rawDeps.now as CaptureDeps['now'];
+  const hasStopTimeoutMs = rawDeps.hasStopTimeoutMs;
+  const safeNow = (): number => safeTimestamp(() => readNow());
   const isTypeSupported = (t: string): boolean => {
     if (typeof MediaRecorder !== 'function' || typeof MediaRecorder.isTypeSupported !== 'function') return false;
     try {
@@ -279,7 +644,7 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
   };
   let plan: ReturnType<typeof capturePlan>;
   try {
-    plan = capturePlan({ streamId: params.streamId, keepVideo: params.keepVideo, isTypeSupported });
+    plan = capturePlan({ streamId: streamId as string, keepVideo, isTypeSupported });
   } catch {
     return { ok: false, reason: 'setup' };
   }
@@ -288,14 +653,17 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
   }
   let client: Client;
   try {
-    client = deps.client(params.address, params.token);
+    client = clientFactory(address, token);
   } catch {
+    return { ok: false, reason: 'setup' };
+  }
+  if (!isRecordObject(client)) {
     return { ok: false, reason: 'setup' };
   }
   const clock = createClock();
   const stopTimeoutMs =
-    typeof deps.stopTimeoutMs === 'number' && Number.isFinite(deps.stopTimeoutMs)
-      ? Math.max(0, deps.stopTimeoutMs)
+    typeof rawDeps.stopTimeoutMs === 'number' && Number.isFinite(rawDeps.stopTimeoutMs)
+      ? Math.min(MAX_STOP_EVENT_TIMEOUT_MS, Math.max(0, rawDeps.stopTimeoutMs))
       : STOP_EVENT_TIMEOUT_MS;
   const cleanups: Array<() => void> = [];
   const stopStreamTracks = (mediaStream: { getTracks?: () => Array<{ stop(): void }> } | null | undefined): void => {
@@ -362,10 +730,10 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
     return false;
   };
   const prepared = await prepareCapture<MediaStream & { getTracks(): MediaStreamTrack[] }, MediaRecorder>({
-    openStore: async () => void (await deps.store.list(orgId)),
+    openStore: async () => void (await store.list(orgId)),
     async getStream() {
       try {
-        const tab = await deps.getTabStream(plan.tabConstraints);
+        const tab = await getTabStream(plan.tabConstraints);
         tabStream = tab;
         const onTabTrackEnded = (): void => {
           fireLost('tab_closed');
@@ -393,7 +761,7 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
         if (isSetupLost()) {
           throw new Error('tab capture ended');
         }
-        const rawMic = await deps.getMicStream();
+        const rawMic = await getMicStream();
         const rawMicAudioTracks =
           rawMic && typeof rawMic.getAudioTracks === 'function' ? rawMic.getAudioTracks() : [];
         let mic: MediaStream | null = null;
@@ -485,15 +853,15 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
         await client.createMeeting({
           title: normalizedTitle,
           keepVideo: effectiveKind === 'video',
-          consentMethod: params.consentMethod,
+          consentMethod,
           consentNoticeVersion: RECORDING_NOTICE.version,
-          liveNotes: params.liveNotes,
-          ...(params.summaryTemplate ? { summaryTemplate: params.summaryTemplate } : {}),
-          ...(params.language ? { language: params.language } : {}),
-          ...(params.visibility ? { visibility: params.visibility } : {}),
-          ...(params.joinUrl ? { joinUrl: params.joinUrl } : {}),
-          ...(params.projectId ? { projectId: params.projectId } : {}),
-          ...(params.partyId ? { partyId: params.partyId } : {}),
+          liveNotes,
+          ...(summaryTemplate ? { summaryTemplate } : {}),
+          ...(language ? { language } : {}),
+          ...(visibility ? { visibility } : {}),
+          ...(joinUrl ? { joinUrl } : {}),
+          ...(projectId ? { projectId } : {}),
+          ...(partyId ? { partyId } : {}),
         })
       ).meetingId;
       return createdMeetingId;
@@ -517,7 +885,7 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
       const defaultMime = effectiveKind === 'video' ? 'video/webm' : 'audio/webm';
       sessionStartedAt = safeNow();
       return beginRecording(
-        deps.store,
+        store,
         {
           id: crypto.randomUUID(),
           scope: orgId,
@@ -534,7 +902,7 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
         },
       );
     },
-    abortBegin: (writer) => deps.store.remove(writer.meta().id),
+    abortBegin: (writer) => store.remove(writer.meta().id),
     wakeLock: async () => null,
     unmounted: () => isSetupLost(),
   });
@@ -550,19 +918,37 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
       }
       await client.recordingStopped({ meetingId: createdMeetingId, reason: currentLost() ?? 'unknown', lengthSeconds: 0 }).catch(() => undefined);
     }
-    if (prepared.status === 'failed' && prepared.reason === 'setup' && prepared.error instanceof LudyError && prepared.error.code === 'CONSENT_METHOD_NOT_ALLOWED') return { ok: false, reason: 'consentPolicy' };
-    // Another capture of this call exists (ADR-0055 slice 1, #4123): no meeting was made, and the person is told which kind of client holds it and since when.
-    if (prepared.status === 'failed' && prepared.reason === 'setup' && prepared.error instanceof LudyError && prepared.error.code === 'CAPTURE_ALREADY_RUNNING') {
-      const held = heldOf(prepared.error.details);
-      return { ok: false, reason: 'captureRunning', ...(held ? { held } : {}) };
-    }
-    if (
-      prepared.status === 'failed' &&
-      prepared.reason === 'setup' &&
-      prepared.error instanceof LudyError &&
-      (prepared.error.code === 'LINK_TARGET_NOT_FOUND' || prepared.error.code === 'PROJECT_LINK_UNAVAILABLE')
-    ) {
-      return { ok: false, reason: 'linkTarget' };
+    if (prepared.status === 'failed' && prepared.reason === 'setup') {
+      let isLudyError = false;
+      try {
+        isLudyError = prepared.error instanceof LudyError;
+      } catch {
+        isLudyError = false;
+      }
+      if (isLudyError) {
+        const ludyError = prepared.error as LudyError;
+        let errCode: unknown;
+        try {
+          errCode = ludyError.code;
+        } catch {
+          errCode = undefined;
+        }
+        if (errCode === 'CONSENT_METHOD_NOT_ALLOWED') return { ok: false, reason: 'consentPolicy' };
+        // Another capture of this call exists (ADR-0055 slice 1, #4123): no meeting was made, and the person is told which kind of client holds it and since when.
+        if (errCode === 'CAPTURE_ALREADY_RUNNING') {
+          let details: unknown;
+          try {
+            details = ludyError.details;
+          } catch {
+            details = undefined;
+          }
+          const held = heldOf(details);
+          return { ok: false, reason: 'captureRunning', ...(held ? { held } : {}) };
+        }
+        if (errCode === 'LINK_TARGET_NOT_FOUND' || errCode === 'PROJECT_LINK_UNAVAILABLE') {
+          return { ok: false, reason: 'linkTarget' };
+        }
+      }
     }
     return { ok: false, reason: prepared.status === 'aborted' ? 'setup' : prepared.reason };
   }
@@ -672,7 +1058,7 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
   const syncWriterMimeType = async (mimeType: string): Promise<void> => {
     if (!mimeType || mimeType === activeWriter.meta().mimeType || activeWriter.meta().chunkCount > 0) return;
     activeWriter = await beginRecording(
-      deps.store,
+      store,
       {
         id: activeWriter.meta().id,
         scope: orgId,
@@ -711,7 +1097,7 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
     lostListeners.length = 0;
     // Wait for any in-flight chunk writes to settle before deleting the recording so late writes cannot recreate orphan rows.
     await pendingWrites.catch(() => undefined);
-    await deps.store.remove(activeWriter.meta().id).catch(() => undefined);
+    await store.remove(activeWriter.meta().id).catch(() => undefined);
     try {
       void Promise.resolve(client.captureHeartbeat({ meetingId, end: true })).catch(() => undefined);
     } catch {
@@ -873,11 +1259,11 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
   let live: ReturnType<typeof startLiveCapture> = null;
   try {
     live = startLiveCapture({
-      enabled: params.liveNotes,
+      enabled: liveNotes,
       makeRecorder: () => createBrowserLiveRecorder(stream),
       send: (piece) => client.sendLiveChunk({ meetingId, ...piece }),
-      now: () => deps.now(),
-      ...(deps.stopTimeoutMs !== undefined ? { stopGraceMs: stopTimeoutMs } : {}),
+      now: () => readNow(),
+      ...(hasStopTimeoutMs ? { stopGraceMs: stopTimeoutMs } : {}),
     });
   } catch {
     live = null;
@@ -1083,7 +1469,7 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
             // Once devices have stopped, stop() must never throw and strand offscreen `current` on bookkeeping errors (#4725).
             await activeWriter.touch(clock.elapsedMs(safeNow())).catch(() => undefined);
             // The live pieces are refused once the final recording is stored, so they finish (or give up) first.
-            const uploaded = await uploadAfterLive(live, () => uploadSaved(deps, client, params.uploads, activeWriter.meta())).catch(
+            const uploaded = await uploadAfterLive(live, () => uploadSaved({ store }, client, uploads, activeWriter.meta())).catch(
               (err) => ({ ok: false as const, message: formatUploadErrorMessage(err) }),
             );
             return {
@@ -1114,26 +1500,88 @@ const stopReasonOf = (meta: RecordingMeta): { stopReason?: RecordingStopReason }
   return stopReason ? { stopReason } : {};
 };
 
+interface ReportEndedMetaSnapshot {
+  meetingId: string;
+  stopped: unknown;
+  elapsedMs: unknown;
+}
+
+function snapshotReportEndedMeta(meta: unknown): ReportEndedMetaSnapshot | null {
+  if (!isRecordObject(meta)) return null;
+  const meetingIdProp = readOwnProp(meta, 'meetingId');
+  if (!meetingIdProp.ok || !meetingIdProp.present || !isValidIdentifier(meetingIdProp.value)) return null;
+  const stoppedProp = readOwnProp(meta, 'stopped');
+  const elapsedMsProp = readOwnProp(meta, 'elapsedMs');
+  if (!stoppedProp.ok || !elapsedMsProp.ok) return null;
+  return {
+    meetingId: meetingIdProp.value,
+    stopped: stoppedProp.value,
+    elapsedMs: elapsedMsProp.value,
+  };
+}
+
+function snapshotUploadMeta(meta: unknown): RecordingMeta | null {
+  if (!isRecordObject(meta)) return null;
+  const idProp = readOwnProp(meta, 'id');
+  const meetingIdProp = readOwnProp(meta, 'meetingId');
+  const kindProp = readOwnProp(meta, 'kind');
+  const mimeTypeProp = readOwnProp(meta, 'mimeType');
+  const elapsedMsProp = readOwnProp(meta, 'elapsedMs');
+  const stoppedProp = readOwnProp(meta, 'stopped');
+  if (
+    !idProp.ok ||
+    !meetingIdProp.ok ||
+    !kindProp.ok ||
+    !mimeTypeProp.ok ||
+    !elapsedMsProp.ok ||
+    !stoppedProp.ok
+  ) {
+    return null;
+  }
+  if (
+    !idProp.present ||
+    !meetingIdProp.present ||
+    !kindProp.present ||
+    !isValidIdentifier(idProp.value) ||
+    !isValidIdentifier(meetingIdProp.value) ||
+    (kindProp.value !== 'audio' && kindProp.value !== 'video')
+  ) {
+    return null;
+  }
+  const mimeType = typeof mimeTypeProp.value === 'string' ? mimeTypeProp.value : '';
+  const elapsedMs = typeof elapsedMsProp.value === 'number' ? elapsedMsProp.value : 0;
+  return {
+    id: idProp.value,
+    scope: '',
+    meetingId: meetingIdProp.value,
+    title: '',
+    kind: kindProp.value,
+    mimeType,
+    startedAt: 0,
+    elapsedMs,
+    chunkCount: 0,
+    updatedAt: 0,
+    ...(stoppedProp.present && (stoppedProp.value === 'user' || isRecordingStopReason(stoppedProp.value))
+      ? { stopped: stoppedProp.value }
+      : {}),
+  };
+}
+
 // The recording ended and no media reached the server: tell it, best effort, so the app's recording chip lets go at once (#3196). A stop the member asked
 // for carries no code; any other carries its code ('unknown' when nobody saw it end). Never throws: the server ignores it when a recording exists.
 export async function reportEnded(client: Client, meta: RecordingMeta): Promise<void> {
-  if (
-    typeof meta !== 'object' ||
-    meta === null ||
-    Array.isArray(meta) ||
-    !Object.hasOwn(meta, 'meetingId') ||
-    !isValidIdentifier(meta.meetingId)
-  ) {
-    return;
-  }
-  const reason = stopReasonForUpload(meta);
+  const snap = snapshotReportEndedMeta(meta);
+  if (snap === null) return;
+  const reason = stopReasonForUpload(
+    snap.stopped === 'user' || isRecordingStopReason(snap.stopped) ? { stopped: snap.stopped } : {},
+  );
   // The server takes at most a day (a longer one would be refused and the report lost); non-finite values default to 0.
   const lengthSeconds =
-    typeof meta.elapsedMs === 'number' && Number.isFinite(meta.elapsedMs)
-      ? Math.min(24 * 3600, Math.max(0, Math.round(meta.elapsedMs / 1000)))
+    typeof snap.elapsedMs === 'number' && Number.isFinite(snap.elapsedMs)
+      ? Math.min(24 * 3600, Math.max(0, Math.round(snap.elapsedMs / 1000)))
       : 0;
   try {
-    await client.recordingStopped({ meetingId: meta.meetingId, ...(reason ? { reason } : {}), lengthSeconds });
+    await client.recordingStopped({ meetingId: snap.meetingId, ...(reason ? { reason } : {}), lengthSeconds });
   } catch {
     // Best-effort end report: never throw into upload or recovery callers.
   }
@@ -1141,36 +1589,44 @@ export async function reportEnded(client: Client, meta: RecordingMeta): Promise<
 
 // The saved recording to the meeting; the device copy goes only after the server has it.
 export async function uploadSaved(deps: Pick<CaptureDeps, 'store'>, client: Client, uploads: 'presigned' | 'direct', meta: RecordingMeta): Promise<{ ok: true } | { ok: false; message: string }> {
-  if (
-    typeof meta !== 'object' ||
-    meta === null ||
-    Array.isArray(meta) ||
-    !Object.hasOwn(meta, 'id') ||
-    !Object.hasOwn(meta, 'meetingId') ||
-    !isValidIdentifier(meta.id) ||
-    !isValidIdentifier(meta.meetingId)
-  ) {
+  const snapMeta = snapshotUploadMeta(meta);
+  if (snapMeta === null || (uploads !== 'presigned' && uploads !== 'direct')) {
+    return { ok: false, message: DEFAULT_UPLOAD_ERROR_MESSAGE };
+  }
+  const store = snapshotUploadStore(deps);
+  if (store === null) {
     return { ok: false, message: DEFAULT_UPLOAD_ERROR_MESSAGE };
   }
   try {
-    const recording = await assembleRecording(deps.store, meta);
+    const recording = await assembleRecording(store, snapMeta);
     if (!recording) {
-      await deps.store.remove(meta.id).catch(() => undefined);
-      await reportEnded(client, meta);
+      try {
+        await store.remove(snapMeta.id);
+      } catch {
+        // Ignore best-effort cleanup failure for an empty recording.
+      }
+      await reportEnded(client, snapMeta);
       return { ok: false, message: 'Không có âm thanh nào được lưu' };
     }
-    await client.uploadMedia({ meetingId: meta.meetingId, kind: meta.kind, file: recording.file, lengthSeconds: recording.lengthSeconds, uploads, ...stopReasonOf(meta) });
+    await client.uploadMedia({
+      meetingId: snapMeta.meetingId,
+      kind: snapMeta.kind,
+      file: recording.file,
+      lengthSeconds: recording.lengthSeconds,
+      uploads,
+      ...stopReasonOf(snapMeta),
+    });
     try {
-      await deps.store.remove(meta.id);
+      await store.remove(snapMeta.id);
     } catch (error) {
       console.warn('[clipper] post-upload local store cleanup failed', {
-        name: error instanceof Error ? error.name : typeof error,
+        name: safeErrorName(error),
       });
     }
     return { ok: true };
   } catch (error) {
     // The copy stays on the device for a retry, but the recording itself is over.
-    await reportEnded(client, meta);
+    await reportEnded(client, snapMeta);
     return { ok: false, message: formatUploadErrorMessage(error) };
   }
 }
