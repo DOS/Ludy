@@ -1773,17 +1773,27 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
               </View>
             </View>
 
-            {variance.drivers.length > 0 ? (
-              <View style={styles.actionsRow}>
-                {variance.drivers.map((driver) => (
-                  <Badge
-                    key={driver}
-                    tone="info"
-                    label={t(varianceDriverMessageKey(driver))}
-                  />
-                ))}
-              </View>
-            ) : null}
+            {(() => {
+              const visibleDrivers = isGlobalScreen
+                ? variance.drivers.filter((driver) => driver !== 'insurance_changed')
+                : variance.drivers;
+              if (visibleDrivers.length === 0) return null;
+              return (
+                <View style={styles.actionsRow}>
+                  {visibleDrivers.map((driver) => (
+                    <Badge
+                      key={driver}
+                      tone="info"
+                      label={t(
+                        isGlobalScreen && driver === 'pit_changed'
+                          ? 'hr.payslips.global.variance.drivers.pit_changed'
+                          : varianceDriverMessageKey(driver),
+                      )}
+                    />
+                  ))}
+                </View>
+              );
+            })()}
 
             <SecondaryButton
               label={

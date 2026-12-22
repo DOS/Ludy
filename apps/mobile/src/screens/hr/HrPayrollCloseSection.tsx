@@ -1871,7 +1871,7 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
                   </Text>
                 ))}
               </View>
-              <Badge tone="info" label={t('hr.payrollClose.ly.privacyBadge')} />
+              <Badge tone="info" label={t('hr.payrollClose.global.ly.privacyBadge')} />
               {globalAiStatusQuery.data?.aiStopped ? (
                 <Body tone="muted">{t('hr.payrollClose.ly.aiStoppedHint')}</Body>
               ) : globalAiStatusQuery.data?.aiBudgetSpent ? (

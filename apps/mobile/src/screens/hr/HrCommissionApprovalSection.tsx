@@ -851,6 +851,7 @@ export function HrCommissionApprovalSection(props: HrCommissionApprovalSectionPr
             <Banner tone="warn">
               <Body tone="warning">
                 {t('hr.commission.approval.art102Notice', {
+                  zero: formatCommissionMoney('0', locale, currency),
                   carryover: formatCommissionMoney(summary.carryoverClawbackVnd, locale, currency),
                 })}
               </Body>

@@ -1115,10 +1115,19 @@ describe('Stage 40 S40-4: 5-Trigger Cache Purge for Global Payroll Queries', () 
     expect(workspaceSrc).toContain('isOrgDetailPending');
     expect(workspaceSrc).toContain('orgDetailErrorReason');
     expect(workspaceSrc).toContain('orgDetailQuery.refetch()');
+    expect(payrollCloseSrc).toContain('hr.payrollClose.global.ly.privacyBadge');
+    expect(payrollCloseSrc).toContain('hr.payrollClose.ly.privacyBadge');
     // MFA step-up banner must render outside the VietQR-only branch so Global Mode can recover from kernel-step-up
     expect(payrollCloseSrc.indexOf('{showMfaBanner ?')).toBeLessThan(
       payrollCloseSrc.indexOf('{showVietQr ?'),
     );
+
+    const payslipsSrc = readFileSync(
+      join(MOBILE_ROOT, 'src/screens/hr/HrPayslipsView.tsx'),
+      'utf8',
+    );
+    expect(payslipsSrc).toContain('hr.payslips.global.variance.drivers.pit_changed');
+    expect(payslipsSrc).toContain("driver !== 'insurance_changed'");
   });
 });
 

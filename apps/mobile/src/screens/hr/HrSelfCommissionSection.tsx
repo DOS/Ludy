@@ -629,6 +629,7 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
             <Banner tone="warn">
               <Body tone="warning">
                 {t('hr.commission.self.art102Banner', {
+                  zero: formatCommissionMoney('0', locale, currency),
                   carryover: formatCommissionMoney(summary.carryoverClawbackVnd, locale, currency),
                 })}
               </Body>

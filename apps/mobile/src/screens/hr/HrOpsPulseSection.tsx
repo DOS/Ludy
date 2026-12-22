@@ -821,8 +821,11 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
 
   const handleUnlockBranchCost = useCallback(() => {
     if (!canRevealBranchCost || opsForbidden || isReadOnly) return;
-    void branchCostGate.unlock(costScopeKey, t('hr.ops.branchCoverage.cost.unlockPrompt'));
-  }, [canRevealBranchCost, opsForbidden, isReadOnly, branchCostGate, costScopeKey]);
+    void branchCostGate.unlock(
+      costScopeKey,
+      t('hr.ops.branchCoverage.cost.unlockPrompt', { currency }),
+    );
+  }, [canRevealBranchCost, opsForbidden, isReadOnly, branchCostGate, costScopeKey, currency]);
 
   const handleHideBranchCost = useCallback(() => {
     branchCostGate.lock('user-hide');
@@ -1430,7 +1433,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
                     >
                       <View style={styles.row}>
                         <Text style={[styles.cardTitle, { color: palette.text, flex: 1 }]}>
-                          {t('hr.ops.branchCoverage.cost.title')}
+                          {t('hr.ops.branchCoverage.cost.title', { currency })}
                         </Text>
                         <Badge
                           tone="info"
@@ -1441,7 +1444,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
                       {!isBranchCostUnlocked ? (
                         <View style={{ gap: 8 }}>
                           <Body tone="muted">
-                            {t('hr.ops.branchCoverage.cost.lockedNotice')}
+                            {t('hr.ops.branchCoverage.cost.lockedNotice', { currency })}
                           </Body>
                           {branchCostGateState.lastError ? (
                             <Banner tone="warn">
@@ -1458,7 +1461,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
                             label={
                               branchCostGateState.status === 'unlocking'
                                 ? t('hr.ops.branchCoverage.cost.unlocking')
-                                : t('hr.ops.branchCoverage.cost.unlockButton')
+                                : t('hr.ops.branchCoverage.cost.unlockButton', { currency })
                             }
                             busy={branchCostGateState.status === 'unlocking'}
                             disabled={isReadOnly || branchCostGateState.status === 'unlocking'}
