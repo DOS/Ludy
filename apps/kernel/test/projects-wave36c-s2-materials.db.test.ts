@@ -1494,5 +1494,198 @@ suite('Wave 36C Slice 2: Project Materials & Warehouse Stock Consumption Bridge 
     expect(lowDetail.issue.unitCostProvisional).toBe(false);
     expect(highDetail.issue.unitCost).toBe('150000.0000');
     expect(highDetail.issue.unitCostProvisional).toBe(false);
+
+    // Requirement 2 (#11700): Non-void projects.material.return in Month 2 (2026-02) after exhausted
+    // closed Month 1 (closing_quantity = 0) links via manual_return + return_of_move_id and closes
+    // Month 2 cleanly at projLow's exact 100,000 FIFO cost (Dr 156 400,000 / Cr 632 400,000, zero STOCK_CLOSE_UNPRICED).
+    const m2Return = await execFull<ProjectMaterialReturnResult>(
+      fifoOrg.orgId,
+      owner.userId,
+      'projects.material.return',
+      {
+        projectId: projLow,
+        issueId: issueLow.issue.id,
+        returnKind: 'partial_return',
+        returnedOn: '2026-02-05',
+        quantity: '4',
+        returnNote: 'Hoàn nhập 4 cuộn thừa sau kỳ đóng kho hết tồn (#11700)',
+      },
+    );
+    expect(m2Return.financeSynced).toBe(true);
+    expect(m2Return.materialReturn.financeReturnMoveId).toBeTruthy();
+    expect(m2Return.issue.netCostAmount).toBe('600000.0000');
+
+    const closePropM2 = await execFull<{ proposalId: string }>(
+      fifoOrg.orgId,
+      member.userId,
+      'kernel.proposal.request',
+      {
+        command: 'finance.stock.close_period',
+        input: { month: '2026-02', legalEntityId: entityId },
+      },
+    );
+    const closeDetailM2 = await queryFull<{ revision: number }>(
+      fifoOrg.orgId,
+      owner.userId,
+      'kernel.inbox.get',
+      { id: closePropM2.proposalId },
+    );
+    const closedM2 = await execMfa<{ journalEntryId: string; periodId: string }>(
+      fifoOrg.orgId,
+      owner.userId,
+      'kernel.proposal.approve',
+      {
+        id: closePropM2.proposalId,
+        revision: closeDetailM2.revision,
+      },
+    );
+    const glM2 = await adminQuery<{ account_code: string; debit: string; credit: string }>(
+      'SELECT account_code, debit::bigint::text AS debit, credit::bigint::text AS credit FROM ludy_finance.journal_line WHERE org_id = $1 AND entry_id = $2 ORDER BY account_code',
+      [fifoOrg.orgId, closedM2.journalEntryId],
+    );
+    expect(glM2).toEqual([
+      { account_code: '156', debit: '400000', credit: '0' },
+      { account_code: '632', debit: '0', credit: '400000' },
+    ]);
+    const layersM2 = await adminQuery<{ source_move_id: string | null; remaining_quantity: string; remaining_value: string }>(
+      'SELECT source_move_id::text AS source_move_id, remaining_quantity::text AS remaining_quantity, remaining_value::text AS remaining_value FROM ludy_finance.stock_period_layer WHERE org_id = $1 AND period_id = $2',
+      [fifoOrg.orgId, closedM2.periodId],
+    );
+    expect(layersM2).toHaveLength(1);
+    expect(layersM2[0]?.source_move_id).toBe(m2Return.materialReturn.financeReturnMoveId);
+    expect(Number(layersM2[0]?.remaining_quantity)).toBe(4);
+    expect(Number(layersM2[0]?.remaining_value)).toBe(400000);
+
+    // Same end-to-end closed-exhausted-month projects.material.return under default monthly_weighted_average.
+    const wOwner = await person('wavg-owner');
+    const wMember = await person('wavg-member');
+    const wOrg = await createOrg(rtFull, asUser(wOwner.userId), 'WAVG Closed Return Org');
+    await inviteAndJoin(wOrg.orgId, wOwner.userId, wMember, 'member');
+    const [wLe] = await adminQuery<{ id: string }>(
+      'SELECT id::text AS id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1',
+      [wOrg.orgId],
+    );
+    const wEntityId = wLe!.id;
+    const [wSupplier] = await adminQuery<{ id: string }>(
+      "INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, 'NCC WAVG', 'organization') RETURNING id::text AS id",
+      [wOrg.orgId],
+    );
+    const wItem = await execFull<{ id: string }>(wOrg.orgId, wOwner.userId, 'finance.stock_item.save', {
+      itemId: null,
+      legalEntityId: wEntityId,
+      code: 'GACH-WAVG',
+      name: 'Gạch WAVG (#11700)',
+      unit: 'hộp',
+      stockAccount: '156',
+      trade: 'goods',
+    });
+    {
+      const client = new pg.Client({ connectionString: adminUrl });
+      await client.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query('SET LOCAL session_replication_role = replica');
+        const { rows: docs } = await client.query<{ id: string }>(
+          `INSERT INTO ludy_finance.purchase_document (org_id, legal_entity_id, party_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total, direction)
+           VALUES ($1, $2, $3, 'WW', '000001', '2026-01-02', '1000000', 0, '1000000', 'purchase') RETURNING id::text AS id`,
+          [wOrg.orgId, wEntityId, wSupplier!.id],
+        );
+        const docId = docs[0]!.id;
+        await client.query(
+          `INSERT INTO ludy_finance.purchase_line (org_id, legal_entity_id, document_id, line_no, description, unit, quantity, amount, debit_account)
+           VALUES ($1, $2, $3, 1, 'Gạch WAVG', 'hộp', '10', '1000000', '156')`,
+          [wOrg.orgId, wEntityId, docId],
+        );
+        await client.query(
+          `INSERT INTO ludy_finance.stock_move (org_id, legal_entity_id, item_id, move_date, quantity, source_type, document_id, line_no, line_attempt)
+           VALUES ($1, $2, $3, '2026-01-02', '10', 'document_line', $4, 1, 1)`,
+          [wOrg.orgId, wEntityId, wItem.id, docId],
+        );
+        await client.query('COMMIT');
+      } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+      } finally {
+        await client.end();
+      }
+    }
+    const wProj = (
+      await execFull<{ projectId: string }>(wOrg.orgId, wOwner.userId, 'projects.project.create', {
+        name: 'WAVG Closed Return Project',
+        billingMode: 'fixed_fee',
+        budgetCurrency: 'VND',
+        budgetAmount: '2000000',
+      })
+    ).projectId;
+    const wIssue = await execFull<ProjectMaterialIssueMutateResult>(
+      wOrg.orgId,
+      wOwner.userId,
+      'projects.material.issue',
+      {
+        projectId: wProj,
+        sourceKind: 'finance_stock',
+        financeStockItemId: wItem.id,
+        issuedOn: '2026-01-10',
+        quantity: '10',
+      },
+    );
+    const wClose1 = await execFull<{ proposalId: string }>(
+      wOrg.orgId,
+      wMember.userId,
+      'kernel.proposal.request',
+      { command: 'finance.stock.close_period', input: { month: '2026-01', legalEntityId: wEntityId } },
+    );
+    const wDetail1 = await queryFull<{ revision: number }>(
+      wOrg.orgId,
+      wOwner.userId,
+      'kernel.inbox.get',
+      { id: wClose1.proposalId },
+    );
+    await execMfa(wOrg.orgId, wOwner.userId, 'kernel.proposal.approve', {
+      id: wClose1.proposalId,
+      revision: wDetail1.revision,
+    });
+
+    const wRet = await execFull<ProjectMaterialReturnResult>(
+      wOrg.orgId,
+      wOwner.userId,
+      'projects.material.return',
+      {
+        projectId: wProj,
+        issueId: wIssue.issue.id,
+        returnKind: 'partial_return',
+        returnedOn: '2026-02-06',
+        quantity: '3',
+        returnNote: 'Hoàn nhập 3 hộp thừa sau kỳ đóng bình quân hết tồn (#11700)',
+      },
+    );
+    expect(wRet.financeSynced).toBe(true);
+
+    const wClose2 = await execFull<{ proposalId: string }>(
+      wOrg.orgId,
+      wMember.userId,
+      'kernel.proposal.request',
+      { command: 'finance.stock.close_period', input: { month: '2026-02', legalEntityId: wEntityId } },
+    );
+    const wDetail2 = await queryFull<{ revision: number }>(
+      wOrg.orgId,
+      wOwner.userId,
+      'kernel.inbox.get',
+      { id: wClose2.proposalId },
+    );
+    const wClosed2 = await execMfa<{ journalEntryId: string }>(
+      wOrg.orgId,
+      wOwner.userId,
+      'kernel.proposal.approve',
+      { id: wClose2.proposalId, revision: wDetail2.revision },
+    );
+    const wGl2 = await adminQuery<{ account_code: string; debit: string; credit: string }>(
+      'SELECT account_code, debit::bigint::text AS debit, credit::bigint::text AS credit FROM ludy_finance.journal_line WHERE org_id = $1 AND entry_id = $2 ORDER BY account_code',
+      [wOrg.orgId, wClosed2.journalEntryId],
+    );
+    expect(wGl2).toEqual([
+      { account_code: '156', debit: '300000', credit: '0' },
+      { account_code: '632', debit: '0', credit: '300000' },
+    ]);
   });
 });
