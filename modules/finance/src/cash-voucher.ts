@@ -964,15 +964,15 @@ export const cashVouchers = defineQuery({
       const fxList = voucher.fx_settlements ?? [];
       const fxSettle = fxList.find((fx) => fx.settlementJournalLineNo === l.line_no);
       const fxDiff = fxList.find((fx) => fx.diffJournalLineNo === l.line_no);
-      if (fxSettle && ((inflow && fxSettle.fxDiffAccount === '635') || (!inflow && fxSettle.fxDiffAccount === '515'))) {
+      if (fxSettle && fxSettle.fxDiffAccount !== null && ((inflow && !isFxGainAccount(fxSettle.fxDiffAccount)) || (!inflow && isFxGainAccount(fxSettle.fxDiffAccount)))) {
         // Pair the cash/bank account strictly for actual paid/received cash so bank turnover is never inflated.
         list.push({ lineNo: l.line_no, account: l.account_code, amount: canonical(money(fxSettle.paidVnd)), memo: l.memo });
-      } else if (fxDiff && !inflow && fxDiff.fxDiffAccount === '515') {
-        // Offset payment FX gain directly between 331 and 515 with zero cash-account movement.
-        list.push({ lineNo: l.line_no, account: l.account_code, amount: canonical(money(fxDiff.fxDiffVnd)), memo: l.memo, debitAccount: fxDiff.accountCode, creditAccount: '515' });
-      } else if (fxDiff && inflow && fxDiff.fxDiffAccount === '635') {
-        // Offset receipt FX loss directly between 635 and 131 with zero cash-account movement.
-        list.push({ lineNo: l.line_no, account: l.account_code, amount: canonical(money(fxDiff.fxDiffVnd)), memo: l.memo, debitAccount: '635', creditAccount: fxDiff.accountCode });
+      } else if (fxDiff && !inflow && fxDiff.fxDiffAccount !== null && isFxGainAccount(fxDiff.fxDiffAccount)) {
+        // Offset payment FX gain directly between AP (331/2000) and FX gain (515/7050) with zero cash-account movement.
+        list.push({ lineNo: l.line_no, account: l.account_code, amount: canonical(money(fxDiff.fxDiffVnd)), memo: l.memo, debitAccount: fxDiff.accountCode, creditAccount: fxDiff.fxDiffAccount });
+      } else if (fxDiff && inflow && fxDiff.fxDiffAccount !== null && !isFxGainAccount(fxDiff.fxDiffAccount)) {
+        // Offset receipt FX loss directly between FX loss (635/7150) and AR (131/1100) with zero cash-account movement.
+        list.push({ lineNo: l.line_no, account: l.account_code, amount: canonical(money(fxDiff.fxDiffVnd)), memo: l.memo, debitAccount: fxDiff.fxDiffAccount, creditAccount: fxDiff.accountCode });
       } else {
         const isDebit = money(l.debit).greaterThan(0);
         const side = isDebit ? 'debit' : 'credit';

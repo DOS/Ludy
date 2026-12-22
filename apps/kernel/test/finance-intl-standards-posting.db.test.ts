@@ -286,12 +286,12 @@ suite('International Accounting Standards Slice 3: regime-aware posting engine &
       }
       return rt.execute<{ documentId: string; journalEntryId: string }>(
         'kernel.proposal.approve',
-        { id: proposalId, revision, acceptFailedChecks: true },
+        { id: proposalId, revision, acceptFailedChecks: true, acceptUnverifiedSignature: true },
         { actor: asMfa(adminUserId), orgId, idempotencyKey: randomUUID() },
       );
     };
 
-    // 2. Domestic USD purchase invoice -> posts to 6200, 1150, 2000
+    // 2. Domestic USD purchase invoice -> posts to 6100, 6200, 1150, 2000
     const usdInv = await recordInvoice('us-dom.xml', invoiceXml({ num: 'US01', currency: 'USD', rate: '1', date: '2025-03-10' }));
     const usdLines = await withAdmin(async (c) =>
       (
@@ -301,7 +301,7 @@ suite('International Accounting Standards Slice 3: regime-aware posting engine &
         )
       ).rows,
     );
-    expect(usdLines.map((l) => l.account_code)).toEqual(['6200', '1150', '2000']);
+    expect(usdLines.map((l) => l.account_code)).toEqual(['6100', '6200', '1150', '2000']);
 
     // 3. Foreign EUR purchase invoice at rate 1.10 -> settled via bank_debit on 1010 at rate 1.15 -> FX loss on 7150
     const eurInv = await recordInvoice('us-eur.xml', invoiceXml({ num: 'EU01', currency: 'EUR', rate: '1', date: '2025-03-15' }), '1.10');
@@ -380,7 +380,7 @@ suite('International Accounting Standards Slice 3: regime-aware posting engine &
         bankAccount: '1010',
         filename: 'us-bank-2025-04.csv',
         rows: [
-          { rowNo: 1, date: '2025-04-05', description: 'Wire payment US01', debit: '198', credit: '', balance: '9574.80', reference: 'WIRE-US01' },
+          { rowNo: 1, date: '2025-04-05', description: 'Wire payment US01', moneyIn: '', moneyOut: '198', balance: '9574.80', reference: 'WIRE-US01' },
         ],
       },
       { actor: asMfa(memberId), orgId, idempotencyKey: randomUUID() },

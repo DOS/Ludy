@@ -448,7 +448,7 @@ export const booksEffective = defineQuery({
     const regime = regimeOf(books);
     const countryPreset = getCountryFinancePreset(locale.countryCode);
     const fiscalYearEndMonth =
-      entityRow?.kind === 'household' ? 12 : (profileRow?.fiscal_year_end_month ?? countryPreset.fiscalYearEndMonth);
+      entityRow?.kind === 'household' ? 12 : (profileRow?.fiscal_year_end_month ?? 12);
     const locked = Boolean(entryRow) || Boolean(pendingRow);
     const availableRegimes =
       locale.localizationPack === 'global' ? [...INTERNATIONAL_ACCOUNTING_REGIMES] : [...VN_ACCOUNTING_REGIMES];

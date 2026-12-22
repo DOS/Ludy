@@ -931,28 +931,32 @@ export const bankFeeSettlementCandidates = defineQuery({
     // re-validate exact per-line-date open amounts under advisory locks before proposing or posting.
     const maxDate = validLines.reduce((max, l) => (l.value_date > max ? l.value_date : max), validLines[0]!.value_date);
     const lockedThrough = await periodLockedThrough(ctx, legalEntityId);
+    const books = await booksOn(ctx, legalEntityId, maxDate);
+    const regime = regimeOf(books);
+    const arPrefix = isInternationalRegime(regime) ? accountFor(regime, 'accounts_receivable') : '131';
+    const apPrefix = isInternationalRegime(regime) ? accountFor(regime, 'accounts_payable') : '331';
     const resolvedFee = await resolveFeeAccount(ctx, legalEntityId, maxDate);
     const feeAccountSource: 'learned' | 'default' = resolvedFee.source === 'learned' ? 'learned' : 'default';
 
-    // Single batched read of parties with open 131 or 331 balances in this legal entity (deterministic ORDER BY).
+    // Single batched read of parties with open AR or AP balances in this legal entity (deterministic ORDER BY).
     const { rows: balanceRows } = await sql<{
       party_group_id: string;
       open131: string;
       open331: string;
     }>`
       SELECT coalesce(p.duplicate_of, p.id)::text AS party_group_id,
-             coalesce(pg_catalog.sum(CASE WHEN ${prefixConditionSql(sql.ref('l.account_code'), '131')} THEN l.debit - l.credit ELSE 0 END), 0)::text AS open131,
-             coalesce(pg_catalog.sum(CASE WHEN ${prefixConditionSql(sql.ref('l.account_code'), '331')} THEN l.credit - l.debit ELSE 0 END), 0)::text AS open331
+             coalesce(pg_catalog.sum(CASE WHEN ${prefixConditionSql(sql.ref('l.account_code'), arPrefix)} THEN l.debit - l.credit ELSE 0 END), 0)::text AS open131,
+             coalesce(pg_catalog.sum(CASE WHEN ${prefixConditionSql(sql.ref('l.account_code'), apPrefix)} THEN l.credit - l.debit ELSE 0 END), 0)::text AS open331
         FROM ludy_finance.journal_line l
         JOIN ludy_finance.journal_entry e ON e.org_id = l.org_id AND e.id = l.entry_id
         JOIN ludy_kernel.party p ON p.org_id = l.org_id AND p.id = l.party_id
        WHERE l.org_id = ${ctx.orgId}::uuid
          AND l.legal_entity_id = ${legalEntityId}::uuid
-         AND (${prefixConditionSql(sql.ref('l.account_code'), '131')} OR ${prefixConditionSql(sql.ref('l.account_code'), '331')})
+         AND (${prefixConditionSql(sql.ref('l.account_code'), arPrefix)} OR ${prefixConditionSql(sql.ref('l.account_code'), apPrefix)})
          AND e.entry_date <= ${maxDate}::date
        GROUP BY coalesce(p.duplicate_of, p.id)
-      HAVING coalesce(pg_catalog.sum(CASE WHEN ${prefixConditionSql(sql.ref('l.account_code'), '131')} THEN l.debit - l.credit ELSE 0 END), 0) > 0
-          OR coalesce(pg_catalog.sum(CASE WHEN ${prefixConditionSql(sql.ref('l.account_code'), '331')} THEN l.credit - l.debit ELSE 0 END), 0) > 0
+      HAVING coalesce(pg_catalog.sum(CASE WHEN ${prefixConditionSql(sql.ref('l.account_code'), arPrefix)} THEN l.debit - l.credit ELSE 0 END), 0) > 0
+          OR coalesce(pg_catalog.sum(CASE WHEN ${prefixConditionSql(sql.ref('l.account_code'), apPrefix)} THEN l.credit - l.debit ELSE 0 END), 0) > 0
        ORDER BY coalesce(p.duplicate_of, p.id) ASC
        LIMIT ${CANDIDATE_OPEN_PARTIES_MAX + 1}`.execute(ctx.trx);
 
@@ -1146,6 +1150,7 @@ export const bankFeeSettlementCandidates = defineQuery({
           feeAccount: resolvedFee.account,
           invoiceSeries: doc.series,
           invoiceNumber: doc.number,
+          regime,
         });
         if (built.ok) {
           lineMatches.push({ doc, plan: built.plan });

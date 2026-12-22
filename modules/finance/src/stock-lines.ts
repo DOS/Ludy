@@ -49,15 +49,13 @@ async function goodsAccounts(
   if (books) {
     const regime = regimeOf(await booksOn(ctx, books.legalEntityId, books.date));
     if (isInternationalRegime(regime)) {
-      const allowed =
-        direction === 'purchase'
-          ? new Set([
-              accountFor(regime, 'inventory_merchandise'),
-              accountFor(regime, 'inventory_raw_materials'),
-              accountFor(regime, 'inventory_wip'),
-              accountFor(regime, 'inventory_finished_goods'),
-            ])
-          : new Set([accountFor(regime, 'operating_revenue')]);
+      if (direction === 'sale') return new Set();
+      const allowed = new Set([
+        accountFor(regime, 'inventory_merchandise'),
+        accountFor(regime, 'inventory_raw_materials'),
+        accountFor(regime, 'inventory_wip'),
+        accountFor(regime, 'inventory_finished_goods'),
+      ]);
       return new Set(codes.filter((c) => allowed.has(c)));
     }
   }
@@ -121,8 +119,11 @@ export async function postDocumentStock(
     legalEntityId: document.legalEntityId,
     date: document.date,
   });
-  // A sale line still on the default 511 moves stock when its text names an item, so the defaults work with no setup; it is never counted as unassigned.
-  const onDefaultSale = (line: PostedLine) => document.direction === 'sale' && line.account === STOCK_SALE_DEFAULT_ACCOUNT;
+  const regime = regimeOf(await booksOn(ctx, document.legalEntityId, document.date));
+  const intlDefaultSaleAccount = isInternationalRegime(regime) ? accountFor(regime, 'operating_revenue') : null;
+  // A sale line still on the default revenue account (511 in VN, 4000 in international regimes) moves stock when its text names an item, so the defaults work with no setup; it is never counted as unassigned.
+  const onDefaultSale = (line: PostedLine) =>
+    document.direction === 'sale' && (line.account === STOCK_SALE_DEFAULT_ACCOUNT || (intlDefaultSaleAccount !== null && line.account === intlDefaultSaleAccount));
   const candidates = withQuantity.filter(({ line }) => goods.has(line.account) || onDefaultSale(line));
   if (candidates.length === 0) return { moved: 0, unassigned: 0 };
   const keys = [...new Set(candidates.map(({ line }) => normalizeAlias(line.description)).filter((key) => key !== ''))];
@@ -225,7 +226,22 @@ export const stockUnassigned = defineQuery({
       .where(
         sql<boolean>`CASE WHEN d.direction = 'sale'
           THEN (l.credit_account = ${STOCK_GOODS_ACCOUNT.sale} OR l.credit_account IN (SELECT o.code FROM ludy_finance.org_account AS o WHERE o.org_id = l.org_id AND o.root_code = ${STOCK_GOODS_ACCOUNT.sale}))
-          ELSE (l.debit_account = ${STOCK_GOODS_ACCOUNT.purchase} OR l.debit_account IN (SELECT o.code FROM ludy_finance.org_account AS o WHERE o.org_id = l.org_id AND o.root_code = ${STOCK_GOODS_ACCOUNT.purchase}))
+          ELSE (
+            l.debit_account = ${STOCK_GOODS_ACCOUNT.purchase}
+            OR l.debit_account IN (SELECT o.code FROM ludy_finance.org_account AS o WHERE o.org_id = l.org_id AND o.root_code = ${STOCK_GOODS_ACCOUNT.purchase})
+            OR (
+              EXISTS (
+                SELECT 1 FROM ludy_finance.books AS b
+                 WHERE b.org_id = l.org_id
+                   AND b.legal_entity_id = d.legal_entity_id
+                   AND b.regime IN ('us_gaap', 'uk_gaap', 'ifrs_sme')
+              )
+              AND (
+                l.debit_account IN ('1200', '1210', '1220', '1230')
+                OR l.debit_account IN (SELECT o.code FROM ludy_finance.org_account AS o WHERE o.org_id = l.org_id AND o.root_code IN ('1200', '1210', '1220', '1230'))
+              )
+            )
+          )
         END`,
       );
     if (legalEntityId) query = query.where('d.legal_entity_id', '=', legalEntityId);

@@ -778,13 +778,38 @@ export async function extractAndPropose(
     if (buyerCheck) checks.push(buyerCheck);
   }
   const rawLines = sale ? bookableSaleLines(booked, lookup.learnedRules ?? []) : bookableLines(booked, lookup.vendorDefault, lookup.learnedRules ?? [], lookup.regime);
-  const lines =
-    sale && lookup.regime && isInternationalRegime(lookup.regime)
-      ? rawLines.map((line) => ({
-          ...line,
-          account: line.account && !line.account.startsWith('511') ? line.account : accountFor(lookup.regime!, 'revenue_sales'),
-        }))
-      : rawLines;
+  const intlRegime = lookup.regime && isInternationalRegime(lookup.regime) ? lookup.regime : null;
+  const mapBuiltinIntlAccount = (account: string): string => {
+    if (!intlRegime || !account) return account;
+    switch (account) {
+      case '6421':
+        return accountFor(intlRegime, 'selling_expense');
+      case '6422':
+        return accountFor(intlRegime, 'admin_expense');
+      case '156':
+        return accountFor(intlRegime, 'inventory_merchandise');
+      case '152':
+        return accountFor(intlRegime, 'inventory_raw_materials');
+      case '153':
+        return accountFor(intlRegime, 'operating_expense');
+      case '211':
+        return accountFor(intlRegime, 'fixed_assets');
+      default:
+        return account;
+    }
+  };
+  const lines = intlRegime
+    ? rawLines.map((line) => ({
+        ...line,
+        account: sale
+          ? line.account && !line.account.startsWith('511')
+            ? line.account
+            : accountFor(intlRegime, 'operating_revenue')
+          : line.accountRule?.source === 'builtin'
+            ? mapBuiltinIntlAccount(line.account)
+            : line.account,
+      }))
+    : rawLines;
   if (lines.length === 0) return fail('Hóa đơn không có dòng hàng hóa, dịch vụ để hạch toán', checks);
   // A purchase line no rule matched has no account yet (#2091): a warning names those lines, and recording refuses them
   // until a reviewer picks the account. A sale's lines are all revenue, so it has none. Nothing is added when every
