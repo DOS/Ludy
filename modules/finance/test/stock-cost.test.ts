@@ -472,5 +472,61 @@ describe('FIFO costing and layer carry-over (#7039)', () => {
     );
     expect(negPool?.unpricedMove).toBe(true);
     expect(negPool?.figures.unitCost).toBeNull();
+
+    // Cross-period returns at a different cost from current stock must NOT distort display unitCost
+    // (nor produce a negative unitCost) while keeping exact outValue / closingValue for GL COGS.
+    for (const method of ['fifo', 'moving_average'] as const) {
+      // Case 1: Opening 10 @ 200,000, issue 10, return 9 @ 10,000 from closed Month 1.
+      // Net outQty = 1, outVal = 1,910,000, closing = 9 @ 90,000; display unitCost stays 200,000 (never 1,910,000).
+      const highToLow = monthFiguresWithMoveCosts(
+        [
+          { id: 'm2-out', date: '2026-11-02', quantity: '-10', value: null },
+          { id: 'm2-ret', date: '2026-11-05', quantity: '9', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-cheap' },
+        ],
+        '2026-11',
+        {
+          method,
+          scale: 0,
+          opening: { quantity: '10', value: '2000000' },
+          ...(method === 'fifo'
+            ? { openingLayers: [{ sourceDate: '2026-10-20', sourceMoveId: 'm1-p', remainingQuantity: '10', unitCost: '200000', remainingValue: '2000000' }] }
+            : {}),
+          priorMoveUnitCosts: new Map([['m1-cheap', '10000']]),
+        },
+      );
+      expect(highToLow?.unpricedMove).toBe(false);
+      expect(highToLow?.figures).toMatchObject({
+        outQuantity: '1',
+        outValue: '1910000',
+        closingQuantity: '9',
+        closingValue: '90000',
+        unitCost: '200000',
+      });
+
+      // Case 2: Buy 10 @ 10,000, issue 5, return 4 @ 100,000 from closed Month 1.
+      // Net outQty = 1, outVal = -350,000, closing = 9 @ 450,000; display unitCost stays 10,000 (never -350,000).
+      const lowToHigh = monthFiguresWithMoveCosts(
+        [
+          { id: 'm2-p', date: '2026-11-01', quantity: '10', value: '100000' },
+          { id: 'm2-out', date: '2026-11-02', quantity: '-5', value: null },
+          { id: 'm2-ret', date: '2026-11-05', quantity: '4', value: null, sourceType: 'manual_return', returnOfMoveId: 'm1-expensive' },
+        ],
+        '2026-11',
+        {
+          method,
+          scale: 0,
+          opening: { quantity: '0', value: '0' },
+          priorMoveUnitCosts: new Map([['m1-expensive', '100000']]),
+        },
+      );
+      expect(lowToHigh?.unpricedMove).toBe(false);
+      expect(lowToHigh?.figures).toMatchObject({
+        outQuantity: '1',
+        outValue: '-350000',
+        closingQuantity: '9',
+        closingValue: '450000',
+        unitCost: '10000',
+      });
+    }
   });
 });

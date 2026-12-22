@@ -352,6 +352,61 @@ suite('stock costing methods (#7039)', () => {
       { account_code: '156', debit: '400000', credit: '0' },
       { account_code: '632', debit: '0', credit: '400000' },
     ]);
+
+    // Weighted-average full precision on large repeating-decimal return (3,000,000 units for 4,000,000 VND -> exact 4,000,000 restored).
+    const oPrec = await org();
+    const pItem = await makeItem(oPrec, 'WAVG-PREC');
+    await valuedMove(oPrec, pItem, '2026-01-02', '3000000', '4000000');
+    const pOut = await outMove(oPrec, pItem, '2026-01-10', '3000000');
+    const { proposalId: pProp1 } = await askClose(oPrec, '2026-01');
+    await approveClose(oPrec, pProp1);
+    await rows(
+      "INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type, reverses_move_id) VALUES ($1, $2, '2026-02-05', '3000000', 'reversal', $3)",
+      [oPrec.orgId, pItem, pOut],
+    );
+    const { proposalId: pProp2 } = await askClose(oPrec, '2026-02');
+    const pClosed2 = await approveClose(oPrec, pProp2);
+    const pGl2 = await rows<{ account_code: string; debit: string; credit: string }>(
+      'SELECT account_code, debit::bigint::text AS debit, credit::bigint::text AS credit FROM ludy_finance.journal_line WHERE org_id = $1 AND entry_id = $2 ORDER BY account_code',
+      [oPrec.orgId, pClosed2.journalEntryId],
+    );
+    expect(pGl2).toEqual([
+      { account_code: '156', debit: '4000000', credit: '0' },
+      { account_code: '632', debit: '0', credit: '4000000' },
+    ]);
+
+    // Stock count after a cross-period FIFO return whose cost differs from current stock uses on-hand
+    // average cost (90,000 / 9 = 10,000), never the distorted net ratio 1,910,000.
+    const oCount = await org();
+    await execute<StockCostingView>(oCount, 'finance.stock_costing.set', { fiscalYear: 2026, method: 'fifo' });
+    const cItem = await makeItem(oCount, 'FIFO-COUNT');
+    await valuedMove(oCount, cItem, '2026-01-02', '9', '90000');
+    const cheapOut = await outMove(oCount, cItem, '2026-01-05', '9');
+    await valuedMove(oCount, cItem, '2026-01-20', '10', '2000000');
+    const { proposalId: cProp1 } = await askClose(oCount, '2026-01');
+    await approveClose(oCount, cProp1);
+
+    // Month 2: issue the 10 @ 200,000, then return the 9 @ 10,000 from closed Month 1.
+    await outMove(oCount, cItem, '2026-02-02', '10');
+    await rows(
+      "INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type, reverses_move_id) VALUES ($1, $2, '2026-02-05', '9', 'reversal', $3)",
+      [oCount.orgId, cItem, cheapOut],
+    );
+    const cReport2 = await query<StockReportRow[]>(oCount, 'finance.stock.report', { month: '2026-02', legalEntityId: oCount.entityId });
+    expect(cReport2.find((r) => r.itemId === cItem)).toMatchObject({
+      closingQuantity: '9',
+      closingValue: '90000',
+      unitCost: '200000',
+    });
+    const cPreview = await query<Array<{ itemId: string; bookQuantity: string; averageCost: string | null }>>(
+      oCount,
+      'finance.stock_count.preview',
+      { legalEntityId: oCount.entityId, countDate: '2026-02-10' },
+    );
+    expect(cPreview.find((r) => r.itemId === cItem)).toMatchObject({
+      bookQuantity: '9',
+      averageCost: '10000',
+    });
   });
 
   it('enforces cross-org tenant isolation on legalEntityId', async () => {

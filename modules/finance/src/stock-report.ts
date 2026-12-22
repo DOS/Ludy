@@ -429,9 +429,18 @@ async function resolvePriorMoveUnitCostsInternal(
     if (origMethod === 'monthly_weighted_average') {
       for (const [itemId, refMoveIds] of group.items) {
         const snap = closedAtOrig.snapshots.get(itemId);
-        if (snap && snap.unit_cost !== null) {
-          // Keep full stored precision (numeric(28, 10)) for internal cross-period return accounting.
-          const unitCost = plain(snap.unit_cost);
+        if (!snap) continue;
+        // Derive full-precision unit cost from the closed snapshot pool when non-empty so large
+        // repeating-decimal cross-period returns lose 0 minor units; fall back to stored unit_cost for zero-pool months.
+        const poolQty = money(snap.opening_quantity).plus(money(snap.in_quantity));
+        let unitCost: string | null = null;
+        if (poolQty.greaterThan(0)) {
+          const text = money(snap.opening_value).plus(money(snap.in_value)).dividedBy(poolQty).toFixed();
+          unitCost = text === '-0' ? '0' : text;
+        } else if (snap.unit_cost !== null) {
+          unitCost = plain(snap.unit_cost);
+        }
+        if (unitCost !== null) {
           for (const refMoveId of refMoveIds) setCost(itemId, refMoveId, unitCost);
         }
       }

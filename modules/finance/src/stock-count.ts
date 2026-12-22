@@ -224,13 +224,25 @@ async function bookFigures(
     const openingLayers = method === 'fifo' && last !== undefined ? closed.layers.get(itemId) : undefined;
     const entityQuantity = own.reduce((sum, m) => sum.plus(money(m.quantity)), money(snapshot ? snapshot.closing_quantity : '0'));
     const priorForItem = priorCostsByItem.get(itemId);
-    const average =
-      monthFigures(own.map(costOf), month, {
-        method,
-        ...(opening ? { opening } : {}),
-        ...(openingLayers ? { openingLayers } : {}),
-        ...(priorForItem && priorForItem.size > 0 ? { priorMoveUnitCosts: priorForItem } : {}),
-      })?.unitCost ?? null;
+    const hasPriorReturns = priorForItem !== undefined && priorForItem.size > 0;
+    const fig = monthFigures(own.map(costOf), month, {
+      method,
+      ...(opening ? { opening } : {}),
+      ...(openingLayers ? { openingLayers } : {}),
+      ...(hasPriorReturns ? { priorMoveUnitCosts: priorForItem } : {}),
+    });
+    // When cross-period returns priced at a prior period's cost sit in an open FIFO or moving-average
+    // month alongside different-cost layers, value stock-count differences at on-hand average cost
+    // (closingValue / closingQuantity) so a shortage never writes off more than the goods on hand are worth.
+    let average: string | null = fig?.unitCost ?? null;
+    if (hasPriorReturns && method !== 'monthly_weighted_average' && fig) {
+      const closingQty = money(fig.closingQuantity);
+      const closingVal = money(fig.closingValue);
+      if (closingQty.greaterThan(0) && closingVal.greaterThanOrEqualTo(0)) {
+        const text = closingVal.dividedBy(closingQty).toDecimalPlaces(6).toFixed();
+        average = text === '-0' ? '0' : text;
+      }
+    }
     const bookQuantity = whQtyByItem ? (whQtyByItem.get(itemId) ?? '0') : entityQuantity.toFixed();
     figures.set(itemId, { bookQuantity, averageCost: average });
   }
