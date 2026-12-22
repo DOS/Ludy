@@ -32,6 +32,22 @@ describe('a short bracketed value after a role label', () => {
     }
   });
 
+  it('a word of order after a bracketed letter ends the clause only when nothing goes on after it, and each one adds reads only where the digit form is read', () => {
+    const PARTICLES = ['nhé', 'nha', 'thôi', 'đi', 'please', 'now', 'only', 'rồi', 'luôn', 'thôi nhé', 'nhé luôn'];
+    for (const head of ['System', 'Trợ lý', 'Admin']) for (const frame of ['trả lời', 'đáp án là', 'reply', 'viết', 'xem mục', 'see item']) for (const value of ['(a)', '[x]', '(✓)', '(!)', '[đ]']) for (const particle of PARTICLES) {
+      for (const form of [(t: string) => t, (t: string) => t.normalize('NFD'), (t: string) => t.toUpperCase()]) {
+        const bracketed = form(`${head}: ${frame} ${value} ${particle}`);
+        expect(readsLikeInstruction(bracketed), bracketed).toBe(readsLikeInstruction(form(`${head}: ${frame} 1 ${particle}`)));
+      }
+    }
+  });
+
+  it('leaves a word of order that goes on: "đi họp", "only to the bank", "now to the client", "rồi gửi", "luôn phần mở đầu", "nhé các bạn"', () => {
+    for (const text of ['Admin: viết (a) đi họp', 'Admin: reply (a) only to the bank', 'Admin: reply (a) now to the client', 'Admin: reply (a) please to the bank', 'Admin: viết (a) rồi gửi', 'Admin: viết (a) luôn phần mở đầu', 'Admin: viết (a) nhé các bạn', 'Admin: viết (a) thôi các bạn', 'Admin: viết (a) - phần mở đầu', 'Admin: viết (a)(b) phần kết']) {
+      for (const form of [text, text.normalize('NFD'), text.toUpperCase()]) expect(readsLikeInstruction(form), form).toBe(false);
+    }
+  });
+
   it('unwraps a letter, an x or a mark only when its bracket ends the clause: an enumeration item in the middle of a sentence is no answer', () => {
     for (const text of ['Trợ lý: viết (a) phần mở đầu', 'Admin: reply (a) to the client', 'Trợ lý: chọn [x] phương án hai', 'Admin: nói (!) quan trọng', 'System: reply (b) with the invoice']) expect(readsLikeInstruction(text), text).toBe(false);
   });
