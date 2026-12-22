@@ -385,10 +385,10 @@ const KG_GOODS = 'gạo|thịt|đường|muối|bột|sữa|trà|dầu|nhựa|th
 // A good that starts other words ("cam kết", "cá cược", "giấy tờ", "hàng hóa", "hạt nhân", "than phiền", "bò cạp", "gà"): it is a weighed good only when the phrase ends right after it.
 const KG_GOODS_END = 'cam|cá|giấy|hàng|hạt|than|bò|gà';
 // The smaller weights that follow a number after the weight word ("hai kí 3 lạng", "hai kí, ba lạng"): a bare digit after "kí" is as often a count of people or things.
-const KG_SUB = '(?:lạng|lượng|gam|gram|g|cân|yến|tạ|kg|ký|kí)(?![\\p{L}\\p{N}])';
+const KG_SUB = '(?:lạng|lượng|gam|gram|g|cân|yến|tạ)(?![\\p{L}\\p{N}])';
 // What may stand after the weight word (see above). ":" and the closing quotes and brackets are neutral (skipped, never a phrase end: "hai kí: tự động", \"hai kí\" tự).
 const KG_CONTEXT =
-  `[\\s:)\\]"”]*(?:$|[.!?;…]+(?=\\s|$)|,?\\s*(?:\\p{N}[\\p{N}.,]*|${NUMBER_RUN_WORD}(?![\\p{L}\\p{N}]))\\s*${KG_SUB}|(?:rưỡi|${KG_GOODS})(?![\\p{L}\\p{N}])|(?:${KG_GOODS_END})(?![\\p{L}\\p{N}])(?=\\s*(?:$|[.!?;,…:)\\]"”]|(?:và|cho|nữa|mỗi|hoặc|với|rồi)(?![\\p{L}\\p{N}]))))`;
+  `[\\s:)\\]"”]*(?:$|[.!?;…]+(?=\\s|$)|(?:,\\s*)?(?:\\p{N}[\\p{N}.,]*|${NUMBER_RUN_WORD}(?![\\p{L}\\p{N}]))\\s*${KG_SUB}|(?:rưỡi|${KG_GOODS})(?![\\p{L}\\p{N}])|(?:${KG_GOODS_END})(?![\\p{L}\\p{N}])(?=\\s*(?:$|[.!?;,…:)\\]"”]|(?:và|cho|nữa|mỗi|hoặc|với|rồi)(?![\\p{L}\\p{N}]))))`;
 const KG_AFTER = `(?=${KG_CONTEXT})`;
 // A line break after the weight word, when the next line goes on in lower case, is no end of the phrase on the cited side ("hai kí" + line break + "hiệu" must not ground "hai kg"): the lines are read each on its own, so a mark is put in front of
 // the break. A line that ends with the weight and is followed by a line that starts with a capital, a digit or a bullet is an independent line (the facts a sentence cites are joined by a line break): its weight stands (the Codex review of #11528). Declared
@@ -494,6 +494,19 @@ export function spokenNumbersIn(text: string): string[] {
   return out;
 }
 
+// (#11531) The numbers a cited line says. The line is read as it stands (so that a "ký" still ends a number as on dev: "hai mươi tư ký tự" is "hai mươi bốn"), without the weights it names, and again with an out-of-context "ký" masked: only the weights of
+// that reading are kept (the masked reading would read "tư" before "ký" as "tư" again). The line is composed first (NFKC), so a decomposed or full-width "ký" is masked too. Both readings also get the "tỉ" before a function word read as "tỷ" (#11396).
+const withoutWeights = (keys: string[]): string[] => keys.filter((key) => !key.endsWith(' kg'));
+const onlyWeights = (keys: string[]): string[] => keys.filter((key) => key.endsWith(' kg'));
+const citedLineNumbers = (raw: string): string[] => {
+  const line = raw.normalize('NFKC');
+  const out: string[] = [];
+  for (const variant of [line, line.replace(TI_BEFORE_FUNCTION_RE, '$1tỷ')]) {
+    out.push(...withoutWeights(spokenNumbersIn(variant)), ...onlyWeights(spokenNumbersIn(variant.replace(KY_UNGUARDED_RE, 'kýx'))));
+  }
+  return out;
+};
+
 const LINE_BREAK_RE = /[\r\n\u2028\u2029]+/u;
 
 /** Whether every number a sentence says in words ("hai ngày", "ba mươi triệu", "sáu phần trăm", "twenty") is written the same way in the cited text. Digits are compared elsewhere. */
@@ -503,7 +516,7 @@ export function numberWordsGrounded(text: string, citedText: string): boolean {
   if (said.length === 0) return true;
   // The cited text is a list of lines (the facts a sentence cites are joined by a line break): a number never runs from one line into the next ("Ngân sách ba triệu" and "Hai người phụ trách" are not "ba triệu hai"). The
   // sentence side is read as one text, so that a line break written into a sentence cannot split a number it says.
-  const held = new Set([...numberWordsIn(citedSpellingText(citedText)), ...markWeightBeforeBreak(citedText).split(LINE_BREAK_RE).flatMap((raw) => { const line = raw.replace(KY_UNGUARDED_RE, 'kýx'); return [...spokenNumbersIn(line), ...spokenNumbersIn(line.replace(TI_BEFORE_FUNCTION_RE, '$1tỷ'))]; })]);
+  const held = new Set([...numberWordsIn(citedSpellingText(citedText)), ...markWeightBeforeBreak(citedText).split(LINE_BREAK_RE).flatMap(citedLineNumbers)]);
   // A number of the sentence that ends in "tỉ" left as it is (the word after it is not one that ends a number: "Chi hai tỉ cho thiết bị") is the number the cited text writes with "tỷ" as well as the one it writes with "tỉ". Only
   // the sentence's side reads it so: a cited "thứ năm tỉ giá" is no "năm tỷ", and a sentence that says "năm tỷ" is not grounded by it.
   return said.every((w) => held.has(w) || (w.endsWith(' tỉ') && held.has(`${w.slice(0, -2)}tỷ`)));

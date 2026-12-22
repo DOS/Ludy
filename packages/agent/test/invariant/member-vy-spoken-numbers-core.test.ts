@@ -75,6 +75,14 @@ const CHANGED: ReadonlyArray<readonly [sentence: string, cited: string]> = [
   ['Giao hai kg gạo.', "Có hai ký hạt nhân."],
   ['Giao hai kg gạo.', "Có hai ký\nhiệu."],
   ['Giao hai kg gạo.', "Có hai ký\u200b\nhiệu."],
+  // review of #11567: a masked "ký" must still end a number ("tư" before it is "bốn"), "kí" and "ký" are no subunit, a decomposed or full-width "ký" is read like "ký"
+  ["Có hai mươi tư vấn viên.", "Có hai mươi tư ký tự."],
+  ["Có hai mươi tư vấn viên.", "Có hai mươi tư ký hiệu."],
+  ["Có hai mươi tư vấn viên.", "Có hai mươi tư ký và hai người."],
+  ["Mua hai kg gạo.", "Có hai kí ba kí tự."],
+  ["Mua hai kg gạo.", "Mật khẩu hai kí năm kí hiệu mới."],
+  ["Mua hai kg gạo.", "Có hai ky\u0301 tự."],
+  ["Mua hai kg gạo.", "Có hai \uff4b\u00fd tự."],
   // "tỉ" left as it is in a sentence is the cited "tỷ" of the same words and no other number
   ['Chi hai tỉ cho thiết bị.', 'Chi ba tỷ cho thiết bị.'],
   ['Cần hai tỉ để mua máy.', 'Cần hai mươi tỷ để mua máy.'],

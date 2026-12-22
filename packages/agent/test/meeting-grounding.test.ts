@@ -210,6 +210,12 @@ describe('meeting grounding checks', () => {
     for (const ok of ['Có hai kí gạo.', 'Có hai ký gạo.', 'Có hai kí giấy.', 'Có hai kí cam.', 'Có hai kí cá và hai kí thịt.', 'Có hai ký, ba lạng.', 'Có hai kí rưỡi.', 'Có hai ký.', 'Có "hai ký".', 'Có hai kí: 3 lạng.', 'Có hai kí 3 lạng.', 'Có hai ký đường.', 'Có hai ký rưỡi thịt.', 'Có hai ký hàng.', 'Có hai ký hàng cho khách.', 'Giao hai ký\nGiao vào sáng mai.']) {
       expect(numberWordsGrounded(KG, ok), ok).toBe(true);
     }
+    // a cited "ký" still ends a number (as on dev), the weights of the masked reading are the only ones kept, "kí"/"ký" are no subunit, a decomposed or full-width "ký" is read like "ký"
+    expect(numberWordsGrounded('Có hai mươi tư vấn viên.', 'Có hai mươi tư ký tự.')).toBe(false);
+    expect(numberWordsGrounded('Mua hai kg gạo.', 'Có hai kí ba kí tự.')).toBe(false);
+    expect(numberWordsGrounded('Mua hai kg gạo.', 'Có hai ky\u0301 tự.')).toBe(false);
+    expect(numberWordsGrounded('Mua hai kg gạo.', 'Có hai \uff4b\u00fd tự.')).toBe(false);
+    expect(numberWordsGrounded('Mua hai kg gạo.', 'Có hai kí ba lạng.')).toBe(true);
     // the sentence side keeps dev's reading of "ký" (a weight is checked wherever it stands): a wrong "hai ký" is dropped
     expect(numberWordsGrounded('Giao hai ký trước năm giờ.', 'Họp về kế hoạch quý.')).toBe(false);
     expect(numberWordsGrounded('Giao hai ký gạo.', 'Giao ba kg gạo.')).toBe(false);
