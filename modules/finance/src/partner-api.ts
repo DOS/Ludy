@@ -180,14 +180,26 @@ function committedBeforeInFlight(alias: string) {
 
 const zDeltaCursor = z.strictObject({
   x: z.string().regex(/^\d{1,10}$/),
+  t: z.enum(['voucher', 'bank_line', 'document_request', 'proposal_decision']),
+  c: z.enum(['created', 'updated', 'voided']),
   id: z.uuid(),
 });
 
-function encodeDeltaCursor(xid: string, id: string): string {
-  return Buffer.from(JSON.stringify({ x: xid, id }), 'utf8').toString('base64url');
+function encodeDeltaCursor(
+  xid: string,
+  entityType: PartnerDeltaEntityType,
+  changeType: 'created' | 'updated' | 'voided',
+  id: string,
+): string {
+  return Buffer.from(JSON.stringify({ x: xid, t: entityType, c: changeType, id }), 'utf8').toString('base64url');
 }
 
-function decodeDeltaCursor(raw: string): { xid: string; id: string } {
+function decodeDeltaCursor(raw: string): {
+  xid: string;
+  entityType: PartnerDeltaEntityType;
+  changeType: 'created' | 'updated' | 'voided';
+  id: string;
+} {
   try {
     const parsed = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as unknown;
     const result = zDeltaCursor.safeParse(parsed);
@@ -198,7 +210,7 @@ function decodeDeltaCursor(raw: string): { xid: string; id: string } {
     if (!Number.isSafeInteger(n) || n < 0 || n > 4_294_967_295) {
       throw new DomainError('INVALID_CURSOR', 400, 'Invalid pagination cursor');
     }
-    return { xid: result.data.x, id: result.data.id };
+    return { xid: result.data.x, entityType: result.data.t, changeType: result.data.c, id: result.data.id };
   } catch (err) {
     if (err instanceof DomainError) throw err;
     throw new DomainError('INVALID_CURSOR', 400, 'Invalid pagination cursor');
@@ -921,6 +933,77 @@ export const partnerSyncDeltaList = defineQuery({
         UNION ALL
 
         SELECT
+          'bank_line'::text AS entity_type,
+          cv.bank_line_id AS entity_id,
+          'updated'::text AS change_type,
+          rev.created_at AS occurred_at,
+          rev.xmin::text::bigint AS row_xid
+        FROM ludy_finance.journal_entry rev
+        JOIN ludy_finance.journal_entry orig
+          ON orig.org_id = rev.org_id AND orig.id = rev.reverses_entry_id
+        JOIN ludy_finance.cash_voucher cv
+          ON cv.org_id = orig.org_id AND cv.id = orig.source_id
+        WHERE rev.org_id = ${ctx.orgId}::uuid
+          AND orig.source_type = ${VOUCHER_SOURCE}
+          AND cv.bank_line_id IS NOT NULL
+          AND ${committedBeforeInFlight('rev')}
+
+        UNION ALL
+
+        SELECT
+          'bank_line'::text AS entity_type,
+          cv.counter_bank_line_id AS entity_id,
+          'updated'::text AS change_type,
+          rev.created_at AS occurred_at,
+          rev.xmin::text::bigint AS row_xid
+        FROM ludy_finance.journal_entry rev
+        JOIN ludy_finance.journal_entry orig
+          ON orig.org_id = rev.org_id AND orig.id = rev.reverses_entry_id
+        JOIN ludy_finance.cash_voucher cv
+          ON cv.org_id = orig.org_id AND cv.id = orig.source_id
+        WHERE rev.org_id = ${ctx.orgId}::uuid
+          AND orig.source_type = ${VOUCHER_SOURCE}
+          AND cv.counter_bank_line_id IS NOT NULL
+          AND ${committedBeforeInFlight('rev')}
+
+        UNION ALL
+
+        SELECT
+          'bank_line'::text AS entity_type,
+          blvl.bank_line_id AS entity_id,
+          'updated'::text AS change_type,
+          rev.created_at AS occurred_at,
+          rev.xmin::text::bigint AS row_xid
+        FROM ludy_finance.journal_entry rev
+        JOIN ludy_finance.journal_entry orig
+          ON orig.org_id = rev.org_id AND orig.id = rev.reverses_entry_id
+        JOIN ludy_finance.bank_line_voucher_link blvl
+          ON blvl.org_id = orig.org_id AND blvl.voucher_id = orig.source_id AND blvl.unlinked_at IS NULL
+        WHERE rev.org_id = ${ctx.orgId}::uuid
+          AND orig.source_type = ${VOUCHER_SOURCE}
+          AND ${committedBeforeInFlight('rev')}
+
+        UNION ALL
+
+        SELECT
+          'bank_line'::text AS entity_type,
+          jv.payout_bank_line_id AS entity_id,
+          'updated'::text AS change_type,
+          rev.created_at AS occurred_at,
+          rev.xmin::text::bigint AS row_xid
+        FROM ludy_finance.journal_entry rev
+        JOIN ludy_finance.journal_entry orig
+          ON orig.org_id = rev.org_id AND orig.id = rev.reverses_entry_id
+        JOIN ludy_finance.journal_voucher jv
+          ON jv.org_id = orig.org_id AND jv.id = orig.source_id
+        WHERE rev.org_id = ${ctx.orgId}::uuid
+          AND orig.source_type = ${JOURNAL_VOUCHER_SOURCE}
+          AND jv.payout_bank_line_id IS NOT NULL
+          AND ${committedBeforeInFlight('rev')}
+
+        UNION ALL
+
+        SELECT
           'document_request'::text AS entity_type,
           dr.id AS entity_id,
           CASE WHEN dr.updated_at > dr.created_at THEN 'updated'::text ELSE 'created'::text END AS change_type,
@@ -943,6 +1026,16 @@ export const partnerSyncDeltaList = defineQuery({
           AND p.policy_flags @> ARRAY[${PARTNER_PROPOSAL_FLAG}, ${clientFlag}]::text[]
           AND p.decided_at IS NOT NULL
           AND ${committedBeforeInFlight('p')}
+      ),
+      deduped AS (
+        SELECT
+          row_xid,
+          entity_type,
+          change_type,
+          entity_id,
+          pg_catalog.max(occurred_at) AS occurred_at
+        FROM delta_events
+        GROUP BY row_xid, entity_type, change_type, entity_id
       )
       SELECT
         entity_type,
@@ -950,16 +1043,24 @@ export const partnerSyncDeltaList = defineQuery({
         change_type,
         occurred_at,
         row_xid::text AS row_xid
-      FROM delta_events
-      WHERE (${cursor?.xid ?? null}::bigint IS NULL OR (row_xid, entity_id) > (${cursor?.xid ?? null}::bigint, ${cursor?.id ?? null}::uuid))
-      ORDER BY row_xid ASC, entity_id ASC
+      FROM deduped
+      WHERE (
+        ${cursor?.xid ?? null}::bigint IS NULL
+        OR (row_xid, entity_type, change_type, entity_id) > (
+          ${cursor?.xid ?? null}::bigint,
+          ${cursor?.entityType ?? null}::text,
+          ${cursor?.changeType ?? null}::text,
+          ${cursor?.id ?? null}::uuid
+        )
+      )
+      ORDER BY row_xid ASC, entity_type ASC, change_type ASC, entity_id ASC
       LIMIT ${limit + 1}
     `.execute(ctx.trx);
 
     const hasMore = rows.length > limit;
     const page = hasMore ? rows.slice(0, limit) : rows;
     const events: PartnerSyncDeltaEvent[] = page.map((r) => ({
-      cursor: encodeDeltaCursor(r.row_xid, r.entity_id),
+      cursor: encodeDeltaCursor(r.row_xid, r.entity_type, r.change_type, r.entity_id),
       entityType: r.entity_type,
       entityId: r.entity_id,
       changeType: r.change_type,
