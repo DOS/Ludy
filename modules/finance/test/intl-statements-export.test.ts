@@ -6,7 +6,6 @@ import ExcelJS from 'exceljs';
 import { describe, expect, it } from 'vitest';
 import type { InternationalAccountingRegime, InternationalStatementsPayload } from '@ludy/kernel-contract';
 import {
-  buildInternationalStatementsPrintHtml,
   buildStatementsWorkbook,
   currencyMoneyCell,
   formatCurrencyDecimal,
@@ -134,6 +133,8 @@ describe('International Financial Statements Export (#11830)', () => {
     expect(allBsText).not.toContain('B01-DNN');
     expect(allBsText).not.toContain('Thông tư 133');
     expect(allBsText).toContain("Stockholders' Equity");
+    // Equity total row appears once (not duplicated).
+    expect(bsRows.filter((r) => r[0] === "Total Stockholders' Equity")).toHaveLength(1);
 
     // Verify 2-decimal USD numFmt on numeric cells.
     const cashRowIdx = bsRows.findIndex((r) => String(r[0]).trim() === 'Cash and Cash Equivalents');
@@ -222,8 +223,8 @@ describe('International Financial Statements Export (#11830)', () => {
     expect(formatCurrencyDecimal('500000', 'JPY')).toBe('500,000');
   });
 
-  it('neutralizes Excel formula injection (=, +, -, @, \\t, \\r) on org/entity/account text cells', async () => {
-    for (const prefix of ['=', '+', '-', '@', '\t', '\r']) {
+  it('neutralizes Excel formula injection (=, +, -, @, \\t, \\r, \\n) on org/entity/account text cells', async () => {
+    for (const prefix of ['=', '+', '-', '@', '\t', '\r', '\n']) {
       expect(sanitizeSpreadsheetText(`${prefix}HYPERLINK("http://evil.example")`)).toBe(
         `'${prefix}HYPERLINK("http://evil.example")`,
       );
@@ -265,42 +266,6 @@ describe('International Financial Statements Export (#11830)', () => {
         });
       });
     }
-  });
-
-  it('builds audit-ready printable PDF/HTML for US GAAP, UK GAAP, and IFRS for SMEs (KWD 3-decimal) with HTML escaping', () => {
-    const kwdStmt = makeIntlStatements('ifrs_sme', 'KWD', {
-      unmapped: [{ accountCode: '9999', accountName: '<b>Suspicious</b>', partyName: null, amount: '12.3' }],
-    });
-    const htmlEn = buildInternationalStatementsPrintHtml(
-      kwdStmt.international!,
-      { period: '2026-Q1', from: '2026-01-01', to: '2026-03-31' },
-      '<script>alert(1)</script> Corp',
-      { locale: 'en' },
-    );
-    expect(htmlEn).toContain('<!DOCTYPE html>');
-    expect(htmlEn).toContain('@media print');
-    expect(htmlEn).toContain('IFRS for SMEs');
-    expect(htmlEn).toContain('Statement of Financial Position');
-    expect(htmlEn).toContain('Statement of Comprehensive Income');
-    expect(htmlEn).toContain('Statement of Cash Flows (Direct Method)');
-    expect(htmlEn).toContain('1,250.500');
-    expect(htmlEn).toContain('250.125');
-    expect(htmlEn).toContain('12.300 KWD');
-    expect(htmlEn).toContain('&lt;script&gt;alert(1)&lt;/script&gt; Corp');
-    expect(htmlEn).toContain('&lt;b&gt;Suspicious&lt;/b&gt;');
-    expect(htmlEn).not.toContain('<script>');
-    expect(htmlEn).not.toContain('B01-DNN');
-
-    const htmlVi = buildInternationalStatementsPrintHtml(
-      kwdStmt.international!,
-      { period: '2026-Q1', from: '2026-01-01', to: '2026-03-31' },
-      'Công ty Quốc tế',
-      { locale: 'vi' },
-    );
-    expect(htmlVi).toContain('lang="vi"');
-    expect(htmlVi).toContain('Báo cáo tình hình tài chính (IFRS for SMEs)');
-    expect(htmlVi).toContain('Người lập biểu');
-    expect(htmlVi).toContain('1,250.500');
   });
 
   it('keeps Vietnam TT133 and TT99 Excel exports 100% unchanged (non-regression)', async () => {

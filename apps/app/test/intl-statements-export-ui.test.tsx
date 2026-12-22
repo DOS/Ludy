@@ -10,6 +10,7 @@ import {
   buildInternationalStatementsPrintHtml,
   formatIntlPrintAmount,
   internationalStatementsPrintFilename,
+  sameOriginStylesheetHrefs,
 } from '../src/lib/intl-statements-print.ts';
 
 function makePayload(regime: InternationalAccountingRegime, currency: string): InternationalStatementsPayload {
@@ -232,23 +233,50 @@ describe('InternationalStatementsPanel Export UI (#11830)', () => {
     expect(viHtml).not.toContain('Hỏi Ly');
   });
 
-  it('builds print-ready HTML with exact currency decimals (USD, GBP, KWD 3-decimal) and safe escaping', () => {
+  it('builds CSP-safe print-ready HTML with same-origin stylesheets, exact currency decimals, mixedCharts warning, and XSS escaping', () => {
     expect(formatIntlPrintAmount('1250.5', 'KWD')).toBe('1,250.500');
     expect(formatIntlPrintAmount('15000.25', 'USD')).toBe('15,000.25');
     expect(formatIntlPrintAmount('500000', 'JPY')).toBe('500,000');
+
+    const filtered = sameOriginStylesheetHrefs(
+      ['https://app.ludy.vn/assets/index.css', 'https://evil.example/a.css', 'javascript:alert(1)', '/assets/print.css'],
+      'https://app.ludy.vn',
+    );
+    expect(filtered).toEqual(['https://app.ludy.vn/assets/index.css', 'https://app.ludy.vn/assets/print.css']);
 
     const html = buildInternationalStatementsPrintHtml({
       international: makePayload('ifrs_sme', 'KWD'),
       period: { period: '2026-Q1', from: '2026-01-01', to: '2026-03-31' },
       orgName: '<img src=x onerror=alert(1)> Co.',
+      mixedCharts: true,
       locale: 'en',
       printHint: 'Print to PDF',
+      stylesheetHrefs: filtered,
     });
+    expect(html).toContain('<link rel="stylesheet" href="https://app.ludy.vn/assets/index.css">');
+    expect(html).toContain('print:hidden');
+    expect(html).toContain('tabular-nums');
     expect(html).toContain('IFRS for SMEs');
     expect(html).toContain('1,250.500');
     expect(html).toContain('250.125');
+    expect(html).toContain('different chart of accounts');
+    // Equity total row appears once (not duplicated).
+    expect(html.match(/Total Equity/g)?.length).toBe(1);
     expect(html).toContain('&lt;img src=x onerror=alert(1)&gt; Co.');
     expect(html).not.toContain('<img ');
+
+    const htmlVi = buildInternationalStatementsPrintHtml({
+      international: makePayload('uk_gaap', 'GBP'),
+      period: { period: '2026-Q1', from: '2026-01-01', to: '2026-03-31' },
+      orgName: 'Thames Trading Ltd',
+      mixedCharts: true,
+      locale: 'vi',
+      printHint: 'In ra PDF',
+    });
+    expect(htmlVi).toContain('lang="vi"');
+    expect(htmlVi).toContain('Báo cáo lãi lỗ (UK GAAP)');
+    expect(htmlVi).toContain('Người lập biểu');
+    expect(htmlVi).toContain('hệ thống tài khoản khác');
     expect(internationalStatementsPrintFilename('uk_gaap', '2026-Q1', 'Thames Ltd.')).toBe(
       'financial-statements-uk-gaap-2026-q1-thames-ltd.html',
     );

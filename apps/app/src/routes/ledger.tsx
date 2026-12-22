@@ -798,11 +798,17 @@ function Statements({ period, isGlobalOrg }: { period: string; isGlobalOrg: bool
   const data = query.data;
   if (!data) return null;
   if (data.international) {
+    const chosenEntityName =
+      entity.entities.find((e) => e.id === entity.legalEntityId)?.name ??
+      entity.entities.find((e) => e.isDefault)?.name ??
+      getCurrentOrg() ??
+      undefined;
     return (
       <InternationalStatementsPanel
         international={data.international}
         period={data.period}
-        orgName={data.unit?.name ?? getCurrentOrg() ?? undefined}
+        orgName={chosenEntityName}
+        mixedCharts={data.mixedCharts === true}
         onExportExcel={() => exportXlsx.mutate()}
         isExportingExcel={exportXlsx.isPending}
         exportExcelError={exportXlsx.error ? errorMessage(exportXlsx.error) : null}

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regime-aware international financial statements Excel (.xlsx) and printable PDF/HTML export
+// Regime-aware international financial statements Excel (.xlsx) export
 // for US GAAP (us_gaap), UK GAAP (uk_gaap), and IFRS for SMEs (ifrs_sme) (Refs #11830, #11253).
 // Preserves exact book-currency decimal precision (0, 2, or 3 decimals) via decimal.js (@ludy/l10n-vn)
 // and neutralizes spreadsheet formula injection (=, +, -, @, \t, \r, \n) on every text cell.
@@ -12,8 +12,6 @@ import {
   type InternationalBalanceSheetOut,
   type InternationalCashFlowDirectOut,
   type InternationalIncomeStatementOut,
-  type InternationalStatementsPayload,
-  type IntlReportLineOut,
   type IntlReportSectionOut,
   type IntlUnmappedRowOut,
   type StatementVarianceMap,
@@ -261,7 +259,7 @@ function appendLineRow(
   options: {
     key: string;
     label: string;
-    accounts?: readonly string[];
+    accounts?: readonly string[] | undefined;
     amount: string;
     bold?: boolean;
     indent?: boolean;
@@ -270,7 +268,7 @@ function appendLineRow(
   comparisons: readonly IntlComparisonColumn[],
 ): void {
   const row = sheet.addRow([]);
-  setSafeText(row.getCell('label'), options.indent ? `  ${options.label}` : options.label);
+  setSafeText(row.getCell('label'), options.indent ? `  ${sanitizeSpreadsheetText(options.label)}` : options.label);
   setSafeText(row.getCell('accounts'), options.accounts && options.accounts.length > 0 ? options.accounts.join(', ') : '');
   setCurrencyMoney(row.getCell('amount'), options.amount, currency);
   comparisons.forEach((c, i) => {
@@ -289,6 +287,7 @@ function appendSection(
   totalKey: string,
   currency: string,
   comparisons: readonly IntlComparisonColumn[],
+  includeTotal = true,
 ): void {
   const heading = sheet.addRow([]);
   setSafeText(heading.getCell('label'), section.labelEn);
@@ -310,17 +309,19 @@ function appendSection(
     );
   }
 
-  appendLineRow(
-    sheet,
-    {
-      key: totalKey,
-      label: `Total ${section.labelEn}`,
-      amount: section.total,
-      bold: true,
-    },
-    currency,
-    comparisons,
-  );
+  if (includeTotal) {
+    appendLineRow(
+      sheet,
+      {
+        key: totalKey,
+        label: `Total ${section.labelEn}`,
+        amount: section.total,
+        bold: true,
+      },
+      currency,
+      comparisons,
+    );
+  }
 }
 
 function appendUnmappedRows(
@@ -396,7 +397,7 @@ function buildBalanceSheetWorksheet(
     comparisons,
   );
 
-  appendSection(sheet, bs.equity, 'total_equity', currency, comparisons);
+  appendSection(sheet, bs.equity, 'total_equity', currency, comparisons, false);
   appendLineRow(
     sheet,
     { key: 'total_equity', label: bs.totalLabels.totalEquity.en, amount: bs.totalEquity, bold: true },
@@ -721,290 +722,4 @@ export async function buildInternationalStatementsWorkbook(
   }
 
   return new Uint8Array(await workbook.xlsx.writeBuffer());
-}
-
-function escapeHtml(value: string | null | undefined): string {
-  return (value ?? '')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-}
-
-function renderHtmlSectionRows(section: IntlReportSectionOut, currency: string, locale: 'en' | 'vi'): string {
-  const isEn = locale === 'en';
-  const sectionLabel = isEn ? section.labelEn : section.labelVi;
-  const totalLabel = isEn ? `Total ${sectionLabel}` : `Cộng ${sectionLabel}`;
-  const lineRows = section.lines
-    .map((line: IntlReportLineOut) => {
-      const label = isEn ? line.labelEn : line.labelVi;
-      const codes = line.accountCodes && line.accountCodes.length > 0 ? line.accountCodes.join(', ') : '';
-      const cls = line.total ? ' class="subtotal"' : '';
-      return `<tr${cls}><td class="indent">${escapeHtml(label)}</td><td class="mono">${escapeHtml(codes)}</td><td class="num">${escapeHtml(formatCurrencyDecimal(line.amount, currency))}</td></tr>`;
-    })
-    .join('\n');
-  return [
-    `<tr class="section-head"><td colspan="3">${escapeHtml(sectionLabel)}</td></tr>`,
-    lineRows,
-    `<tr class="subtotal"><td>${escapeHtml(totalLabel)}</td><td></td><td class="num">${escapeHtml(formatCurrencyDecimal(section.total, currency))}</td></tr>`,
-  ].join('\n');
-}
-
-function renderHtmlUnmapped(unmapped: readonly IntlUnmappedRowOut[], currency: string, locale: 'en' | 'vi'): string {
-  if (unmapped.length === 0) return '';
-  const heading =
-    locale === 'en'
-      ? 'Accounts not yet mapped to a statement line'
-      : 'Các tài khoản chưa ánh xạ vào chỉ tiêu báo cáo';
-  const items = unmapped
-    .map((u) => {
-      const desc = [u.accountName, u.partyName].filter(Boolean).join(', ');
-      return `<li><span class="mono">${escapeHtml(u.accountCode)}</span>${desc ? ` ${escapeHtml(desc)}` : ''}: <span class="num">${escapeHtml(formatCurrencyDecimal(u.amount, currency))} ${escapeHtml(currency)}</span></li>`;
-    })
-    .join('\n');
-  return `<div class="warning-box"><strong>${escapeHtml(heading)}</strong><ul>${items}</ul></div>`;
-}
-
-export interface InternationalPrintHtmlOptions {
-  readonly locale?: 'en' | 'vi';
-  readonly unit?: BookExportUnit;
-  readonly printHint?: string;
-}
-
-/**
- * Builds a clean, audit-ready, print-optimized HTML document (for browser Print / Save as PDF)
- * for US GAAP, UK GAAP, and IFRS for SMEs financial statements.
- */
-export function buildInternationalStatementsPrintHtml(
-  international: InternationalStatementsPayload,
-  period: { period?: string; from: string; to: string },
-  orgName: string,
-  options: InternationalPrintHtmlOptions = {},
-): string {
-  const locale: 'en' | 'vi' = options.locale === 'vi' ? 'vi' : 'en';
-  const isEn = locale === 'en';
-  const meta = ACCOUNTING_STANDARD_META[international.regime];
-  const currency = international.currency.trim().toUpperCase();
-  const resolvedUnit = resolveBookUnit(options.unit, orgName);
-  const entityName = resolvedUnit.name ?? orgName;
-  const { balanceSheet: bs, incomeStatement: is, cashFlow: cf } = international;
-  const pick = (pair: { en: string; vi: string }) => (isEn ? pair.en : pair.vi);
-
-  const periodRange = period.period ? `${period.period} (${period.from} to ${period.to})` : `${period.from} to ${period.to}`;
-  const periodRangeVi = period.period ? `${period.period} (${period.from} đến ${period.to})` : `${period.from} đến ${period.to}`;
-
-  const copy = isEn
-    ? {
-        docTitle: `${meta.displayLabel} Financial Statements - ${entityName}`,
-        printHint:
-          options.printHint ??
-          'Use your browser Print dialog (Ctrl+P / Cmd+P) and choose "Save as PDF" to save an audit-ready PDF copy.',
-        draftNotice: intlDraftNotice(international.regime, currency),
-        entityLabel: 'Entity',
-        taxIdLabel: 'Tax ID',
-        addressLabel: 'Address',
-        standardLabel: 'Accounting Standard',
-        currencyLabel: 'Book Currency',
-        periodLabel: 'Reporting Period',
-        asOf: `As of ${period.to}`,
-        forPeriod: `For the period ${periodRange}`,
-        colLine: 'Line Item',
-        colAccounts: 'Accounts',
-        colAmount: `Amount (${currency})`,
-        balanced: 'Balanced',
-        outOfBalance: (diff: string) => `Out of balance (diff ${formatCurrencyDecimal(diff, currency)} ${currency})`,
-        sigDate: INTL_SIGNATURE_DATE_LINE,
-        sigRoles: INTL_SIGNATURE_ROLES,
-        sigHints: INTL_SIGNATURE_HINTS,
-      }
-    : {
-        docTitle: `Báo cáo tài chính ${meta.displayLabel} - ${entityName}`,
-        printHint:
-          options.printHint ??
-          'Dùng hộp thoại In của trình duyệt (Ctrl+P / Cmd+P) và chọn "Lưu dưới dạng PDF" để lưu bản PDF hoàn chỉnh.',
-        draftNotice: `BẢN NHÁP: Báo cáo tài chính lập theo chuẩn mực ${meta.displayLabel} bằng đơn vị tiền tệ ${currency}. Kiểm tra cùng kế toán trước khi nộp bên ngoài.`,
-        entityLabel: 'Đơn vị',
-        taxIdLabel: 'Mã số thuế',
-        addressLabel: 'Địa chỉ',
-        standardLabel: 'Chuẩn mực kế toán',
-        currencyLabel: 'Đồng tiền hạch toán',
-        periodLabel: 'Kỳ báo cáo',
-        asOf: `Tại ngày ${period.to}`,
-        forPeriod: `Kỳ ${periodRangeVi}`,
-        colLine: 'Chỉ tiêu',
-        colAccounts: 'Tài khoản',
-        colAmount: `Số tiền (${currency})`,
-        balanced: 'Cân đối',
-        outOfBalance: (diff: string) => `Chênh lệch (${formatCurrencyDecimal(diff, currency)} ${currency})`,
-        sigDate: 'Ngày ..... tháng ..... năm .....',
-        sigRoles: ['Người lập biểu', 'Kế toán trưởng', 'Người đại diện theo pháp luật'] as const,
-        sigHints: ['(Ký, họ tên)', '(Ký, họ tên)', '(Ký, họ tên, đóng dấu)'] as const,
-      };
-
-  const bsTitle = isEn ? bs.titleEn : bs.titleVi;
-  const isTitle = isEn ? is.titleEn : is.titleVi;
-  const cfTitle = cf ? (isEn ? cf.titleEn : cf.titleVi) : '';
-
-  const bsHtml = `
-<section class="statement">
-  <div class="statement-head">
-    <div>
-      <h2>${escapeHtml(bsTitle)}</h2>
-      <p class="sub">${escapeHtml(copy.asOf)}</p>
-    </div>
-    <span class="badge ${bs.balanced ? 'badge-ok' : 'badge-warn'}">${escapeHtml(bs.balanced ? copy.balanced : copy.outOfBalance(bs.diff))}</span>
-  </div>
-  ${renderHtmlUnmapped(bs.unmapped, currency, locale)}
-  <table>
-    <thead><tr><th>${escapeHtml(copy.colLine)}</th><th class="w-acct">${escapeHtml(copy.colAccounts)}</th><th class="num w-amt">${escapeHtml(copy.colAmount)}</th></tr></thead>
-    <tbody>
-      ${renderHtmlSectionRows(bs.currentAssets, currency, locale)}
-      ${renderHtmlSectionRows(bs.nonCurrentAssets, currency, locale)}
-      <tr class="grand-total"><td>${escapeHtml(pick(bs.totalLabels.totalAssets))}</td><td></td><td class="num">${escapeHtml(formatCurrencyDecimal(bs.totalAssets, currency))}</td></tr>
-      ${renderHtmlSectionRows(bs.currentLiabilities, currency, locale)}
-      ${renderHtmlSectionRows(bs.nonCurrentLiabilities, currency, locale)}
-      <tr class="grand-total"><td>${escapeHtml(pick(bs.totalLabels.totalLiabilities))}</td><td></td><td class="num">${escapeHtml(formatCurrencyDecimal(bs.totalLiabilities, currency))}</td></tr>
-      ${renderHtmlSectionRows(bs.equity, currency, locale)}
-      <tr class="grand-total"><td>${escapeHtml(pick(bs.totalLabels.totalEquity))}</td><td></td><td class="num">${escapeHtml(formatCurrencyDecimal(bs.totalEquity, currency))}</td></tr>
-      <tr class="grand-total"><td>${escapeHtml(pick(bs.totalLabels.totalLiabilitiesAndEquity))}</td><td></td><td class="num">${escapeHtml(formatCurrencyDecimal(bs.totalLiabilitiesAndEquity, currency))}</td></tr>
-    </tbody>
-  </table>
-</section>`;
-
-  const isRows = is.lines
-    .map((line) => {
-      const label = isEn ? line.labelEn : line.labelVi;
-      const codes = line.accountCodes && line.accountCodes.length > 0 ? line.accountCodes.join(', ') : '';
-      const cls = line.total ? ' class="grand-total"' : '';
-      return `<tr${cls}><td>${escapeHtml(label)}</td><td class="mono">${escapeHtml(codes)}</td><td class="num">${escapeHtml(formatCurrencyDecimal(line.amount, currency))}</td></tr>`;
-    })
-    .join('\n');
-
-  const isHtml = `
-<section class="statement page-break">
-  <div class="statement-head">
-    <div>
-      <h2>${escapeHtml(isTitle)}</h2>
-      <p class="sub">${escapeHtml(copy.forPeriod)}</p>
-    </div>
-  </div>
-  ${renderHtmlUnmapped(is.unmapped, currency, locale)}
-  <table>
-    <thead><tr><th>${escapeHtml(copy.colLine)}</th><th class="w-acct">${escapeHtml(copy.colAccounts)}</th><th class="num w-amt">${escapeHtml(copy.colAmount)}</th></tr></thead>
-    <tbody>
-      ${isRows}
-    </tbody>
-  </table>
-</section>`;
-
-  const cfHtml = cf
-    ? `
-<section class="statement page-break">
-  <div class="statement-head">
-    <div>
-      <h2>${escapeHtml(cfTitle)}</h2>
-      <p class="sub">${escapeHtml(copy.forPeriod)}</p>
-    </div>
-    <span class="badge ${cf.balanced ? 'badge-ok' : 'badge-warn'}">${escapeHtml(cf.balanced ? copy.balanced : copy.outOfBalance(cf.diff))}</span>
-  </div>
-  <table>
-    <thead><tr><th>${escapeHtml(copy.colLine)}</th><th class="w-acct">${escapeHtml(copy.colAccounts)}</th><th class="num w-amt">${escapeHtml(copy.colAmount)}</th></tr></thead>
-    <tbody>
-      ${renderHtmlSectionRows(cf.operating, currency, locale)}
-      ${renderHtmlSectionRows(cf.investing, currency, locale)}
-      ${renderHtmlSectionRows(cf.financing, currency, locale)}
-      ${cf.summaryLines
-        .map((line) => {
-          const label = isEn ? line.labelEn : line.labelVi;
-          const codes = line.accountCodes && line.accountCodes.length > 0 ? line.accountCodes.join(', ') : '';
-          const cls = line.total ? ' class="grand-total"' : '';
-          return `<tr${cls}><td>${escapeHtml(label)}</td><td class="mono">${escapeHtml(codes)}</td><td class="num">${escapeHtml(formatCurrencyDecimal(line.amount, currency))}</td></tr>`;
-        })
-        .join('\n')}
-    </tbody>
-  </table>
-</section>`
-    : '';
-
-  const metaRows = [
-    `<dt>${escapeHtml(copy.entityLabel)}</dt><dd><strong>${escapeHtml(entityName)}</strong></dd>`,
-    ...(resolvedUnit.taxCode ? [`<dt>${escapeHtml(copy.taxIdLabel)}</dt><dd>${escapeHtml(resolvedUnit.taxCode)}</dd>`] : []),
-    ...(resolvedUnit.address ? [`<dt>${escapeHtml(copy.addressLabel)}</dt><dd>${escapeHtml(resolvedUnit.address)}</dd>`] : []),
-    `<dt>${escapeHtml(copy.standardLabel)}</dt><dd>${escapeHtml(meta.displayLabel)}</dd>`,
-    `<dt>${escapeHtml(copy.periodLabel)}</dt><dd>${escapeHtml(isEn ? periodRange : periodRangeVi)}</dd>`,
-    `<dt>${escapeHtml(copy.currencyLabel)}</dt><dd class="mono">${escapeHtml(currency)}</dd>`,
-  ].join('\n');
-
-  return `<!DOCTYPE html>
-<html lang="${locale}">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${escapeHtml(copy.docTitle)}</title>
-<style>
-@page { size: A4; margin: 14mm; }
-* { box-sizing: border-box; }
-body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #111827; background: #ffffff; margin: 0; padding: 20px; font-size: 12px; line-height: 1.45; }
-.hint { border: 1px dashed #9ca3af; background: #f9fafb; padding: 8px 12px; margin-bottom: 14px; border-radius: 6px; font-size: 12px; }
-.draft { border: 1px solid #f59e0b; background: #fffbeb; color: #92400e; padding: 8px 12px; margin-bottom: 16px; border-radius: 6px; font-weight: 600; }
-header { border-bottom: 2px solid #111827; padding-bottom: 12px; margin-bottom: 20px; }
-header h1 { margin: 0 0 8px; font-size: 18px; }
-dl.meta { display: grid; grid-template-columns: 150px 1fr; gap: 3px 12px; margin: 0; }
-dl.meta dt { color: #4b5563; }
-dl.meta dd { margin: 0; }
-section.statement { margin-bottom: 24px; }
-.statement-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 8px; }
-.statement-head h2 { margin: 0; font-size: 15px; }
-.sub { margin: 2px 0 0; color: #4b5563; font-size: 11px; }
-.badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
-.badge-ok { background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; }
-.badge-warn { background: #fffbeb; color: #92400e; border: 1px solid #fcd34d; }
-.warning-box { border: 1px solid #fcd34d; background: #fffbeb; color: #92400e; padding: 8px 10px; margin-bottom: 10px; border-radius: 6px; }
-.warning-box ul { margin: 4px 0 0; padding-left: 18px; }
-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-th, td { border-bottom: 1px solid #e5e7eb; padding: 5px 8px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
-thead th { background: #f3f4f6; border-top: 1px solid #9ca3af; border-bottom: 1px solid #9ca3af; font-weight: 600; }
-.w-acct { width: 18%; }
-.w-amt { width: 24%; }
-.indent { padding-left: 20px; }
-.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; color: #4b5563; }
-.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-tr.section-head td { background: #f9fafb; font-weight: 600; padding-top: 8px; }
-tr.subtotal td { font-weight: 600; border-top: 1px solid #9ca3af; }
-tr.grand-total td { font-weight: 700; border-top: 1.5px solid #111827; border-bottom: 2px solid #111827; background: #f9fafb; }
-footer.signatures { margin-top: 28px; page-break-inside: avoid; }
-footer.signatures .date { text-align: right; font-style: italic; margin-bottom: 12px; }
-footer.signatures .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; text-align: center; }
-footer.signatures .role { font-weight: 600; }
-footer.signatures .sig-hint { font-style: italic; color: #6b7280; font-size: 11px; margin-top: 2px; }
-@media print {
-  body { padding: 0; }
-  .hint { display: none; }
-  .page-break { page-break-before: always; }
-}
-</style>
-</head>
-<body>
-<div class="hint">${escapeHtml(copy.printHint)}</div>
-<div class="draft">${escapeHtml(copy.draftNotice)}</div>
-<header>
-  <h1>${escapeHtml(copy.docTitle)}</h1>
-  <dl class="meta">
-    ${metaRows}
-  </dl>
-</header>
-${bsHtml}
-${isHtml}
-${cfHtml}
-<footer class="signatures">
-  <div class="date">${escapeHtml(copy.sigDate)}</div>
-  <div class="grid">
-    <div><div class="role">${escapeHtml(copy.sigRoles[0])}</div><div class="sig-hint">${escapeHtml(copy.sigHints[0])}</div></div>
-    <div><div class="role">${escapeHtml(copy.sigRoles[1])}</div><div class="sig-hint">${escapeHtml(copy.sigHints[1])}</div></div>
-    <div><div class="role">${escapeHtml(copy.sigRoles[2])}</div><div class="sig-hint">${escapeHtml(copy.sigHints[2])}</div></div>
-  </div>
-</footer>
-</body>
-</html>`;
 }

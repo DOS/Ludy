@@ -490,7 +490,6 @@ export { buildVat01Xml, invoicesWithOtherRateVat, xmlCarryForward, type Vat01Xml
 export { buildLedgerWorkbook } from './ledger-export.ts';
 export { buildStatementsWorkbook } from './statements-export.ts';
 export {
-  buildInternationalStatementsPrintHtml,
   buildInternationalStatementsWorkbook,
   currencyMinorUnits,
   currencyMoneyCell,
@@ -502,7 +501,6 @@ export {
   INTL_SIGNATURE_ROW_COUNT,
   intlDraftNotice,
   sanitizeSpreadsheetText,
-  type InternationalPrintHtmlOptions,
 } from './intl-statements-export.ts';
 export { buildStatementsHtkkXml, type StatementsFiling } from './statements-htkk.ts';
 export * from './domain/statements-htkk-xml.ts';

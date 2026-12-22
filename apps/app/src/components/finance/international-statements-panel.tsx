@@ -25,6 +25,7 @@ import {
   buildInternationalStatementsPrintHtml,
   internationalStatementsPrintFilename,
   openPrintableInternationalStatements,
+  sameOriginStylesheetHrefs,
 } from '../../lib/intl-statements-print.ts';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { DataTable, ErrorText, MoneyText, TOTAL_RULE } from '../ui.tsx';
@@ -34,10 +35,11 @@ const NUM = 'text-right tabular-nums';
 export interface InternationalStatementsPanelProps {
   international: InternationalStatementsPayload;
   period: { from: string; to: string; period?: string };
-  orgName?: string;
-  onExportExcel?: () => void;
-  isExportingExcel?: boolean;
-  exportExcelError?: string | null;
+  orgName?: string | undefined;
+  mixedCharts?: boolean | undefined;
+  onExportExcel?: (() => void) | undefined;
+  isExportingExcel?: boolean | undefined;
+  exportExcelError?: string | null | undefined;
 }
 
 function BalanceStatusBadge({
@@ -339,6 +341,7 @@ export function InternationalStatementsPanel({
   international,
   period,
   orgName,
+  mixedCharts = false,
   onExportExcel,
   isExportingExcel = false,
   exportExcelError = null,
@@ -351,12 +354,22 @@ export function InternationalStatementsPanel({
   const [pdfFallbackNotice, setPdfFallbackNotice] = useState(false);
 
   const handleExportPdf = () => {
+    const rawHrefs =
+      typeof document !== 'undefined'
+        ? Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"][href]')).map((el) => el.href)
+        : [];
+    const stylesheetHrefs = sameOriginStylesheetHrefs(
+      rawHrefs,
+      typeof window !== 'undefined' ? window.location.origin : null,
+    );
     const html = buildInternationalStatementsPrintHtml({
       international,
       period,
-      ...(orgName ? { orgName } : {}),
+      orgName,
+      mixedCharts,
       locale,
       printHint: t('statements.pdfPrintHint'),
+      stylesheetHrefs,
     });
     const filename = internationalStatementsPrintFilename(
       international.regime,
