@@ -36,7 +36,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, hasFreshMfa, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
-import { formatMoney2, znsMonthKey } from './booking-zns.ts';
+import { formatMoney2, formatOrderAmountDisplay, znsMonthKey } from './booking-zns.ts';
 
 const STAFF: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const ALL_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -138,9 +138,40 @@ function formatVndDisplay(raw: string): string {
   return `${formatMoney2(money(raw))} VND`;
 }
 
-function formatOrderAmountDisplay(raw: string, currency: string | null | undefined): string {
-  const code = (currency ?? 'VND').trim().toUpperCase() || 'VND';
-  return `${formatMoney2(money(raw))} ${code}`;
+export function buildWhatsAppTemplateBodyParams(input: {
+  noticeType: WhatsAppTemplateNoticeType;
+  paramMap: unknown;
+  customerName: string;
+  businessName: string;
+  bookingTime?: string;
+  bookingTitle?: string;
+  orderNumber?: string;
+  orderTotal?: string | null;
+  orderCurrency?: string | null;
+  orderDate?: string;
+  receiptAmountVnd?: string | null;
+  receiptDate?: string | null;
+}): string[] {
+  const orderNumber = (input.orderNumber ?? '').trim();
+  const fieldValues: Record<WhatsAppTemplateParamSource, string> = {
+    customer_name: input.customerName,
+    business_name: input.businessName,
+    booking_time: input.bookingTime ?? '',
+    booking_title: (input.bookingTitle ?? '').trim(),
+    order_number: orderNumber,
+    order_total: input.orderTotal ? formatOrderAmountDisplay(input.orderTotal, input.orderCurrency) : '',
+    order_date: input.orderDate ?? '',
+    payment_amount: input.receiptAmountVnd ? formatVndDisplay(input.receiptAmountVnd) : '',
+    payment_date: input.receiptDate ?? '',
+    receipt_reference: orderNumber,
+  };
+  const paramMap = parseParamMap(input.paramMap, input.noticeType);
+  const orderedKeys = Object.keys(paramMap).sort((a, b) => Number(a) - Number(b));
+  return orderedKeys.map((k) => {
+    const src = paramMap[k] as WhatsAppTemplateParamSource;
+    const val = (fieldValues[src] ?? '').trim();
+    return (val || '-').slice(0, 250);
+  });
 }
 
 function formatVnDate(date: Date): string {
@@ -1117,30 +1148,20 @@ export const whatsappTemplateSendRead = defineQuery({
         ? row.order_date.slice(0, 10)
         : new Date(row.order_date).toISOString().slice(0, 10)
       : '';
-    const orderTotal = row.order_total ? formatOrderAmountDisplay(row.order_total, row.order_currency) : '';
-    const paymentAmount = row.receipt_amount_vnd ? formatVndDisplay(row.receipt_amount_vnd) : '';
-    const paymentDate = row.receipt_date ?? '';
     const customerName = (row.booking_visitor_name ?? row.order_buyer_name ?? party.name ?? 'Quý khách').trim() || 'Quý khách';
-
-    const fieldValues: Record<WhatsAppTemplateParamSource, string> = {
-      customer_name: customerName,
-      business_name: row.business_name,
-      booking_time: bookingTime,
-      booking_title: (row.booking_title ?? '').trim(),
-      order_number: (row.order_number ?? '').trim(),
-      order_total: orderTotal,
-      order_date: orderDate,
-      payment_amount: paymentAmount,
-      payment_date: paymentDate,
-      receipt_reference: (row.order_number ?? '').trim(),
-    };
-
-    const paramMap = parseParamMap(row.param_map, row.notice_type);
-    const orderedKeys = Object.keys(paramMap).sort((a, b) => Number(a) - Number(b));
-    const bodyParams = orderedKeys.map((k) => {
-      const src = paramMap[k] as WhatsAppTemplateParamSource;
-      const val = (fieldValues[src] ?? '').trim();
-      return (val || '-').slice(0, 250);
+    const bodyParams = buildWhatsAppTemplateBodyParams({
+      noticeType: row.notice_type,
+      paramMap: row.param_map,
+      customerName,
+      businessName: row.business_name,
+      bookingTime,
+      bookingTitle: row.booking_title ?? '',
+      orderNumber: row.order_number ?? '',
+      orderTotal: row.order_total,
+      orderCurrency: row.order_currency,
+      orderDate,
+      receiptAmountVnd: row.receipt_amount_vnd,
+      receiptDate: row.receipt_date,
     });
 
     return {

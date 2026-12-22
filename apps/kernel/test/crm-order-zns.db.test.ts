@@ -332,6 +332,7 @@ suite('Zalo ZNS order notices within the shared monthly cap (#8178)', () => {
       phone: FULL_PHONE_A_NORM,
       templateData: {
         order_code: 'DH-2026-0003',
+        total: '500000 VND',
         shop: 'Shop A',
       },
     });
