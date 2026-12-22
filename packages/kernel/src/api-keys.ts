@@ -312,12 +312,10 @@ const orgApiKeyRevoke = defineCommand({
   sideEffect: 'internal',
   access: MANAGERS,
   target: (input) => ({ type: 'kernel.api_key', id: input.apiKeyId }),
-  writes: [
-    tableWrite(API_KEY_TABLES, 'ludy_kernel', 'api_key', [
-      'revoked_at',
-      'updated_at',
-    ]),
-  ],
+  // Strictly human-manager-only (no agent execution or approval). Omit `writes` because
+  // `ludy_kernel.api_key_revoke(uuid)` cascades to cancel scheduled `email.api_v1` rows in
+  // `ludy_kernel.mail_message` and refund quota in `ludy_email.api_daily_usage` (#11819),
+  // while `@ludy/kernel` cannot import `@ludy/mod-email` manifests.
   handler: async (ctx, input): Promise<OrgApiKeyRecord> => {
     assertHumanManager(ctx);
     try {
