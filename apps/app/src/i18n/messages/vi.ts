@@ -44315,6 +44315,12 @@ export const vi = {
       HR_BUDGET_AMOUNT_OVERFLOW: 'Số tiền hạn mức quỹ lương hoặc doanh thu mục tiêu sau khi nhân hệ số vượt giới hạn cho phép',
       HR_BUDGET_RULE_UNAVAILABLE: 'Chưa có bộ quy tắc lương và bảo hiểm áp dụng cho kỳ đã chọn (hỗ trợ từ tháng 2026-01)',
       HR_RAISE_BELOW_MINIMUM_WAGE: 'Mức lương cơ bản mới thấp hơn mức lương tối thiểu vùng hiện hành',
+      HR_GLOBAL_DEDUCTION_RULE_NOT_FOUND: 'Không tìm thấy quy tắc khấu trừ này',
+      HR_GLOBAL_DEDUCTION_RULE_DUPLICATE: 'Đã có quy tắc khấu trừ đang hoạt động với cùng mã và phạm vi áp dụng',
+      HR_GLOBAL_DEDUCTION_EMPLOYEE_INVALID: 'Nhân viên không tồn tại, đã xóa dữ liệu hoặc không thuộc pháp nhân này',
+      HR_GLOBAL_DEDUCTION_AMOUNT_PRECISION: 'Số tiền cố định vượt quá số chữ số thập phân mà tiền tệ của tổ chức hỗ trợ',
+      HR_GLOBAL_DEDUCTION_RULE_LIMIT_EXCEEDED: 'Số quy tắc khấu trừ đang hoạt động vượt giới hạn tối đa cho một kỳ lương',
+      HR_GLOBAL_PAYROLL_NOT_ENABLED: 'Bảng lương và chi trả cộng tác viên chế độ toàn cầu chưa được bật trong phiên bản này',
       HOUSEHOLD_NOT_HOUSEHOLD: 'Chỉ pháp nhân là hộ kinh doanh mới có hồ sơ hộ kinh doanh',
       HOUSEHOLD_PROFILE_METHOD: 'Nhóm thuế và phương pháp tính thuế thu nhập cá nhân không khớp nhau: nhóm 1 không có phương pháp, nhóm 2 theo tỷ lệ trên doanh thu hoặc theo thu nhập, nhóm 3 theo thu nhập',
       HOUSEHOLD_PROFILE_DATE: 'Ngày hiệu lực không hợp lệ',
@@ -48357,6 +48363,13 @@ export const vi = {
       },
     },
     hr: {
+      globalDeduction: {
+        rule: {
+          archive: 'Lưu trữ quy tắc khấu trừ lương toàn cầu',
+          list: 'Xem danh sách quy tắc khấu trừ lương toàn cầu',
+          upsert: 'Tạo hoặc cập nhật quy tắc khấu trừ lương toàn cầu',
+        },
+      },
       addendum: {
         ai_status: 'Kiểm tra trạng thái AI trước khi rà soát phụ lục hợp đồng',
         check: {

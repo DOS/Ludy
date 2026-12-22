@@ -130,6 +130,13 @@ import {
   zHrHeadcountSlotList,
   zHrHeadcountSlotListResult,
 } from './hr-stage39d.ts';
+import {
+  zHrGlobalDeductionRuleActionResult,
+  zHrGlobalDeductionRuleArchive,
+  zHrGlobalDeductionRuleList,
+  zHrGlobalDeductionRuleListResult,
+  zHrGlobalDeductionRuleUpsert,
+} from './hr-stage40.ts';
 import { z } from 'zod';
 import {
   zContact,
@@ -2080,6 +2087,13 @@ export const hrContract = {
     exportXlsx: oc.input(zHrBudgetExportXlsxAsk).output(zHrBudgetExportXlsxResult),
     brief: oc.input(zHrBudgetBriefAsk).output(zHrBudgetBriefResult),
     aiStatus: oc.input(zHrBudgetAiStatusAsk).output(zHrBudgetAiStatusResult),
+  },
+  globalDeduction: {
+    rule: {
+      list: oc.input(zHrGlobalDeductionRuleList).output(zHrGlobalDeductionRuleListResult),
+      upsert: oc.input(zHrGlobalDeductionRuleUpsert).output(zHrGlobalDeductionRuleActionResult),
+      archive: oc.input(zHrGlobalDeductionRuleArchive).output(zHrGlobalDeductionRuleActionResult),
+    },
   },
   probation: {
     preview: oc.input(zHrProbationPreviewAsk).output(zHrProbationPreviewResult),

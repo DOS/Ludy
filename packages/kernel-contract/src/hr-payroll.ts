@@ -3,7 +3,7 @@
 // the month's inputs (typed, or copied from last month where they recur) and the figures and breakdown the calculator of @ludy/l10n-vn produced from them, stored as facts. A draft run
 // changes; an approved one never does (a correction is an adjustment line in a later run). Owners and admins only, and every read is a sensitive query.
 import { z } from 'zod';
-import { zAccountCode, zCashVoucherProposal, zId, zJournalVoucherProposal, zLocalDate } from './schemas.ts';
+import { zAccountCode, zCashVoucherProposal, zId, zJournalVoucherProposal, zLocalDate, zLocalizationPack } from './schemas.ts';
 import {
   HR_LEAVE_CATEGORIES,
   leaveBaselineMeetsCategoryFloor,
@@ -306,6 +306,8 @@ export const zHrRunSummary = z.object({
   month: z.string(),
   status: z.enum(HR_RUN_STATUSES),
   workingDays: z.string(),
+  currency: z.string().optional(),
+  localizationPack: zLocalizationPack.optional(),
   lines: z.number().int(),
   refused: z.number().int(),
   totals: zHrRunFigures,
@@ -367,6 +369,8 @@ export const zHrRunSheet = z.object({
     month: z.string(),
     status: z.enum(HR_RUN_STATUSES),
     workingDays: z.string(),
+    currency: z.string().optional(),
+    localizationPack: zLocalizationPack.optional(),
     approvedAt: z.string().nullable(),
   }),
   lines: z.array(zHrLineView),
@@ -389,6 +393,8 @@ export const zHrPayslip = z.object({
   runId: zId,
   month: z.string(),
   status: z.enum(HR_RUN_STATUSES),
+  currency: z.string().optional(),
+  localizationPack: zLocalizationPack.optional(),
   employerName: z.string(),
   employeeName: z.string(),
   figures: zHrRunFigures,
@@ -401,7 +407,7 @@ export type HrPayslip = z.infer<typeof zHrPayslip>;
 // (kernel.proposal.request with command `finance.payroll_posting.record`); the server builds every line from the frozen run, so the request carries nothing else. An owner or an admin
 // approves it like any posting (R3, four-eyes, fresh second factor).
 export const PAYROLL_POSTING_COMMAND = 'finance.payroll_posting.record';
-export const PAYROLL_REGIMES = ['tt133', 'tt99'] as const;
+export const PAYROLL_REGIMES = ['tt133', 'tt99', 'us_gaap', 'uk_gaap', 'ifrs_sme'] as const;
 export const zHrPostingRequest = z.strictObject({ runId: zId });
 export type HrPostingRequest = z.infer<typeof zHrPostingRequest>;
 // The proposal (kind finance.journal_voucher, shown as one) with the run it posts, the month, the chart it follows and whether the accountant has confirmed the account map yet.

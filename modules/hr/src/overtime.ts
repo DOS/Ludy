@@ -42,7 +42,7 @@ import { money } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { lockEmployeeErasure, MANAGERS, resolveEntity, userOf } from './employees.ts';
 import { creditOvertimeToCompOff } from './comp-off.ts';
-import { loadHolidayOverrides } from './holidays.ts';
+import { loadHolidayOverrides, orgIncludeVietnamHolidays } from './holidays.ts';
 import { assertL1Authority, assertNotSelfApprover, resolveSelfEmployee, selfNotLinked, STAFF_ROLES } from './leave-requests.ts';
 import { hrManifest } from './manifest.ts';
 import { isoDate as iso } from './payroll-dates.ts';
@@ -1254,9 +1254,10 @@ export const selfOvertimePreview = defineQuery({
     const month = parsed.workDate.slice(0, 7);
     const reqHours = money(parsed.hours);
 
-    const [settings, overrides, monthRows, ytdTotals, shiftHoursMap] = await Promise.all([
+    const [settings, overrides, includeVietnamDefaults, monthRows, ytdTotals, shiftHoursMap] = await Promise.all([
       readOvertimeSettings(ctx.trx, ctx.orgId),
       loadHolidayOverrides(ctx.trx, ctx.orgId, emp.legal_entity_id, parsed.workDate, parsed.workDate),
+      orgIncludeVietnamHolidays(ctx.trx, ctx.orgId),
       ctx.trx
         .selectFrom('ludy_hr.overtime_request')
         .select(['work_date', 'hours'])
@@ -1279,11 +1280,13 @@ export const selfOvertimePreview = defineQuery({
       }
     }
 
-    const dayKind = resolveEffectiveDayKind(parsed.workDate, overrides);
+    const dayKind = resolveEffectiveDayKind(parsed.workDate, overrides, includeVietnamDefaults);
     const resolvedDayType: HrOvertimeDayType =
       dayKind === 'holiday' ? 'holiday' : dayKind === 'weekly_rest_day' ? 'weekend' : 'weekday';
     const override = overrides.find((o) => o.overrideDate === parsed.workDate);
-    const statutory = vietnamHolidays(Number(year)).find((h) => h.date === parsed.workDate);
+    const statutory = includeVietnamDefaults
+      ? vietnamHolidays(Number(year)).find((h) => h.date === parsed.workDate)
+      : undefined;
     const holidayLabel = override ? override.label : statutory ? statutory.name : null;
 
     const projectedYtd = ytdTotals.activeHours.plus(reqHours);
@@ -1300,7 +1303,7 @@ export const selfOvertimePreview = defineQuery({
       workDate: parsed.workDate,
       year,
       resolvedDayType,
-      isHolidayOverride: isEffectiveHoliday(parsed.workDate, overrides) && Boolean(override),
+      isHolidayOverride: isEffectiveHoliday(parsed.workDate, overrides, includeVietnamDefaults) && Boolean(override),
       isCompensatoryWorkday: override?.kind === 'compensatory_workday',
       holidayLabel,
       monthHoursTotal: formatHoursString(monthTotal),

@@ -37,7 +37,7 @@ import { money, toMoney } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { assertSufficientCompOffForLeaveRequest, debitLeaveFromCompOff } from './comp-off.ts';
 import { lockEmployeeErasure, MANAGERS, memberLabel, userOf } from './employees.ts';
-import { loadHolidayOverrides } from './holidays.ts';
+import { loadHolidayOverrides, orgIncludeVietnamHolidays } from './holidays.ts';
 import { erasedError, evaluateLeaveBalanceSummary, loadEmployeeForLeave, validateMonthlyLeaveBounds } from './leave.ts';
 import { hrManifest } from './manifest.ts';
 import { isoDate as iso } from './payroll-dates.ts';
@@ -494,8 +494,17 @@ export const selfLeaveRequestSubmit = defineCommand({
       overlapCount = Number(rows[0]?.n ?? 0);
     }
 
-    const holidayOverrides = await loadHolidayOverrides(ctx.trx, ctx.orgId, emp.legal_entity_id, input.startOn, input.endOn);
-    const workdaySummary = countEffectiveLeaveWorkdays(input.startOn, input.endOn, holidayOverrides, 'mon_sat');
+    const [holidayOverrides, includeVietnamDefaults] = await Promise.all([
+      loadHolidayOverrides(ctx.trx, ctx.orgId, emp.legal_entity_id, input.startOn, input.endOn),
+      orgIncludeVietnamHolidays(ctx.trx, ctx.orgId),
+    ]);
+    const workdaySummary = countEffectiveLeaveWorkdays(
+      input.startOn,
+      input.endOn,
+      holidayOverrides,
+      'mon_sat',
+      includeVietnamDefaults,
+    );
 
     const saved = await ctx.trx
       .insertInto('ludy_hr.leave_request')
@@ -1243,11 +1252,12 @@ export const workloadAvailability = defineQuery({
       });
     }
 
+    const includeVietnamDefaults = await orgIncludeVietnamHolidays(ctx.trx, ctx.orgId);
     const startYear = Number(input.startOn.slice(0, 4));
     const endYear = Number(input.endOn.slice(0, 4));
     const holidays: HrWorkloadHoliday[] = [];
     for (let year = startYear; year <= endYear; year += 1) {
-      for (const entry of listEffectiveHolidaysForYear(year, overrideEntries)) {
+      for (const entry of listEffectiveHolidaysForYear(year, overrideEntries, { includeVietnamDefaults })) {
         if (entry.date < input.startOn || entry.date > input.endOn) continue;
         holidays.push({
           date: entry.date,

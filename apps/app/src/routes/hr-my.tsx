@@ -90,6 +90,19 @@ const NUM = 'text-right tabular-nums';
 const PHONE_SELECT_TARGET = 'max-md:min-h-11 [&_select]:max-md:min-h-11';
 const PHONE_INPUT_TARGET = 'max-md:min-h-11';
 
+export function computeSelfLeaveSpanMetrics(
+  startOn: string,
+  endOn: string,
+  overrides: Parameters<typeof countEffectiveLeaveWorkdays>[2],
+  isGlobalOrg: boolean,
+  orgPackReady = true,
+) {
+  if (!orgPackReady || !startOn || !endOn || endOn < startOn || startOn.slice(0, 7) !== endOn.slice(0, 7)) {
+    return null;
+  }
+  return countEffectiveLeaveWorkdays(startOn, endOn, overrides, 'mon_sat', !isGlobalOrg);
+}
+
 export function isValidSelfLeaveDays(kind: HrLeaveRequestKind, raw: string): boolean {
   if (!/^\d{1,3}(\.\d{1,2})?$/.test(raw)) return false;
   if (kind === 'unpaid_leave' && !HR_UNPAID_LEAVE_PRECISION_RE.test(raw)) return false;
@@ -530,13 +543,11 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
     onSuccess: refreshSelf,
   });
 
+  const orgPackReady = orgDetailQ.data?.slug === slug;
   const sameMonth = startOn.slice(0, 7) === endOn.slice(0, 7);
   const leaveSpanMetrics = useMemo(
-    () =>
-      startOn && endOn && endOn >= startOn && sameMonth
-        ? countEffectiveLeaveWorkdays(startOn, endOn, selfHolidaysQ.data?.overrides)
-        : null,
-    [startOn, endOn, sameMonth, selfHolidaysQ.data?.overrides],
+    () => computeSelfLeaveSpanMetrics(startOn, endOn, selfHolidaysQ.data?.overrides, isGlobalOrg, orgPackReady),
+    [startOn, endOn, selfHolidaysQ.data?.overrides, isGlobalOrg, orgPackReady],
   );
 
   useEffect(() => {

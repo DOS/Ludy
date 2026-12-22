@@ -44290,6 +44290,12 @@ export const en = {
       HR_BUDGET_AMOUNT_OVERFLOW: 'The computed payroll cap or target revenue exceeds the maximum supported amount',
       HR_BUDGET_RULE_UNAVAILABLE: 'No statutory payroll/insurance rule set is in force for the selected period (supported from 2026-01)',
       HR_RAISE_BELOW_MINIMUM_WAGE: 'The new base wage is below the applicable regional minimum wage',
+      HR_GLOBAL_DEDUCTION_RULE_NOT_FOUND: 'This global deduction rule was not found',
+      HR_GLOBAL_DEDUCTION_RULE_DUPLICATE: 'An active global deduction rule already exists with this code and scope',
+      HR_GLOBAL_DEDUCTION_EMPLOYEE_INVALID: 'The selected employee does not exist, was erased, or belongs to another legal entity',
+      HR_GLOBAL_DEDUCTION_AMOUNT_PRECISION: 'The fixed deduction amount has more decimal places than the organization currency supports',
+      HR_GLOBAL_DEDUCTION_RULE_LIMIT_EXCEEDED: 'Active global deduction rules exceed the maximum supported per payroll run',
+      HR_GLOBAL_PAYROLL_NOT_ENABLED: 'Global Mode payroll runs and contractor payouts are not yet enabled in this release',
       HOUSEHOLD_NOT_HOUSEHOLD: 'Only a legal entity that is a household business can have a household profile',
       HOUSEHOLD_PROFILE_METHOD: 'The tax group and the personal income tax method do not fit: group 1 has no method, group 2 is a percentage of revenue or income, group 3 is income',
       HOUSEHOLD_PROFILE_DATE: 'The effective date is not valid',
@@ -48333,6 +48339,13 @@ export const en = {
       },
     },
     hr: {
+      globalDeduction: {
+        rule: {
+          archive: 'Archive a global payroll deduction rule',
+          list: 'List global payroll deduction rules',
+          upsert: 'Create or update a global payroll deduction rule',
+        },
+      },
       addendum: {
         ai_status: 'Check AI availability before reviewing a contract addendum',
         check: {

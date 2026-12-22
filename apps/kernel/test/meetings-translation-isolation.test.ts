@@ -451,6 +451,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_sign_org_seal_config.sql',
       // #11385 (Projects Wave 36C Slice 1): org_purge restates the full table list adding ludy_projects.project_cash_advance_settlement, project_cash_advance, project_material_return, and project_material_issue ahead of ludy_projects.project_expense and ludy_projects.project, preserving the meetings translation policy intact.
       'ludy_projects_cash_advance_materials.sql',
+      // #11624 (HR Stage 40 S40-1): org_purge restates the full table list adding ludy_hr.global_deduction_rule ahead of ludy_hr.payroll_employee and ludy_kernel.legal_entity, preserving the meetings translation policy intact.
+      'ludy_hr_stage40_global_mode_payroll.sql',
     ]);
   });
 });
