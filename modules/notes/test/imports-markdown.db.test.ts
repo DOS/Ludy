@@ -336,4 +336,44 @@ suite('notes.note.import_markdown on PostgreSQL 17 (#11750)', () => {
     const nbList = await query<{ notebooks: NotebookSummary[] }>(o, 'notes.notebook.list', {}, asUser(o.owner));
     expect(nbList.notebooks).toHaveLength(1); // Transaction rolled back on NOTEBOOKS_MAX failure.
   });
+
+  it('preserves cross-batch forward [[Wikilinks]] across two batches when a note has both an in-batch and a forward link', async () => {
+    const o = await createTestOrg();
+
+    // Batch 1 contains Note A linking to BOTH Note B (in Batch 1) and Note C (arriving in Batch 2).
+    const batch1 = await exec<MarkdownImportResult>(
+      o,
+      'notes.note.import_markdown',
+      {
+        sourceKind: 'notion_zip',
+        notes: [
+          { title: 'CrossBatch A', body: 'Links to [[CrossBatch B]] and [[CrossBatch C]].', tags: [] },
+          { title: 'CrossBatch B', body: 'Sibling in batch 1.', tags: [] },
+        ],
+      },
+      asUser(o.member),
+    );
+    const noteAId = batch1.noteIds[0]!;
+    const noteBId = batch1.noteIds[1]!;
+
+    // Batch 2 imports Note C.
+    const batch2 = await exec<MarkdownImportResult>(
+      o,
+      'notes.note.import_markdown',
+      {
+        sourceKind: 'notion_zip',
+        notes: [{ title: 'CrossBatch C', body: 'Arrived in batch 2, back to [[CrossBatch A]].', tags: [] }],
+      },
+      asUser(o.member),
+    );
+    const noteCId = batch2.noteIds[0]!;
+
+    // Because Note A had an unresolved forward link during Batch 1, its linked_note_ids stayed empty
+    // so read-time fallback resolves BOTH CrossBatch B and CrossBatch C once Batch 2 commits.
+    const outgoingA = await query<NoteSummary[]>(o, 'notes.note.outgoing_links', { noteId: noteAId }, asUser(o.member));
+    expect(outgoingA.map((n) => n.id).sort()).toEqual([noteBId, noteCId].sort());
+
+    const backlinksC = await query<NoteSummary[]>(o, 'notes.note.backlinks', { noteId: noteCId }, asUser(o.member));
+    expect(backlinksC.map((n) => n.id)).toEqual([noteAId]);
+  });
 });

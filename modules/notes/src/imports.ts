@@ -648,10 +648,14 @@ export const noteImportMarkdown = defineCommand({
     }
 
     // Batched wikilink resolution for imported notes containing [[Page Title]] links (zero N+1).
+    // Only persist linked_note_ids when every non-self link in a note resolves completely; if any link
+    // is unresolved (e.g. a forward link to a later import batch), leave linked_note_ids empty so the
+    // read-time fallback in notebooks.ts resolves all links once later batches commit.
     const parsedByNote: Array<{ id: string; links: ReturnType<typeof extractWikiLinks> }> = [];
     const wantedIds = new Set<string>();
     const wantedTitles = new Set<string>();
     const MAX_BATCH_WIKI_LOOKUP = 1000;
+    let lookupCapped = false;
     for (const entry of insertedEntries) {
       if (!entry.body.includes('[[')) continue;
       const links = extractWikiLinks(entry.body);
@@ -659,10 +663,17 @@ export const noteImportMarkdown = defineCommand({
       parsedByNote.push({ id: entry.id, links });
       for (const link of links) {
         if (link.noteId !== undefined) {
-          if (wantedIds.size < MAX_BATCH_WIKI_LOOKUP) wantedIds.add(link.noteId.toLowerCase());
+          const lowerId = link.noteId.toLowerCase();
+          if (!wantedIds.has(lowerId)) {
+            if (wantedIds.size < MAX_BATCH_WIKI_LOOKUP) wantedIds.add(lowerId);
+            else lookupCapped = true;
+          }
         } else {
           const norm = normalizeWikiTitle(link.title);
-          if (norm.length > 0 && wantedTitles.size < MAX_BATCH_WIKI_LOOKUP) wantedTitles.add(norm);
+          if (norm.length > 0 && !wantedTitles.has(norm)) {
+            if (wantedTitles.size < MAX_BATCH_WIKI_LOOKUP) wantedTitles.add(norm);
+            else lookupCapped = true;
+          }
         }
       }
     }
@@ -706,17 +717,23 @@ export const noteImportMarkdown = defineCommand({
         const selfId = item.id.toLowerCase();
         const resolved: string[] = [];
         const seen = new Set<string>();
+        let hasUnresolvedLink = lookupCapped;
         for (const link of item.links) {
+          if (link.noteId !== undefined && link.noteId.toLowerCase() === selfId) continue;
           const matched =
             link.noteId !== undefined
               ? byId.get(link.noteId.toLowerCase())
               : byTitle.get(normalizeWikiTitle(link.title));
-          if (!matched || matched.toLowerCase() === selfId || seen.has(matched)) continue;
+          if (!matched) {
+            hasUnresolvedLink = true;
+            break;
+          }
+          if (matched.toLowerCase() === selfId || seen.has(matched)) continue;
+          if (resolved.length >= NOTE_LINKS_MAX) break;
           seen.add(matched);
           resolved.push(matched);
-          if (resolved.length >= NOTE_LINKS_MAX) break;
         }
-        if (resolved.length > 0) {
+        if (!hasUnresolvedLink && resolved.length > 0) {
           linkUpdates.push({ id: item.id, linked_note_ids: resolved });
         }
       }

@@ -316,6 +316,33 @@ describe('Wave 37D Slice 1 (#11750): DOCX, Notion ZIP, CSV, and Markdown convers
     expect(res.note.body).toContain('| Bước | Phụ trách \\| Ghi chú |\n| --- | --- |\n| 1 | HR |');
   });
 
+  it('preserves outer paragraph text around nested DOCX text boxes and skips mc:Fallback duplicates', () => {
+    const txbxXml = `<?xml version="1.0" encoding="UTF-8"?>
+      <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">
+        <w:body>
+          <w:p>
+            <w:r><w:t xml:space="preserve">Before box </w:t></w:r>
+            <w:r>
+              <mc:AlternateContent>
+                <mc:Choice Requires="wps">
+                  <w:drawing><w:txbxContent><w:p><w:r><w:t>Callout content</w:t></w:r></w:p></w:txbxContent></w:drawing>
+                </mc:Choice>
+                <mc:Fallback>
+                  <w:pict><w:txbxContent><w:p><w:r><w:t>Callout content</w:t></w:r></w:p></w:txbxContent></w:pict>
+                </mc:Fallback>
+              </mc:AlternateContent>
+            </w:r>
+            <w:r><w:t>after box</w:t></w:r>
+          </w:p>
+        </w:body>
+      </w:document>`;
+    const converted = convertDocxDocumentToMarkdown(txbxXml);
+    expect(converted.ok).toBe(true);
+    if (!converted.ok) return;
+    expect(converted.markdown).toContain('Before box after box');
+    expect(converted.markdown.match(/Callout content/g)).toHaveLength(1);
+  });
+
   it('unpacks Notion ZIP: strips 32-hex IDs, maps folders to notebooks, rewrites .md links to [[Wikilinks]], converts CSV, and strips remote tracking images', async () => {
     const idA = '0123456789abcdef0123456789abcdef';
     const idB = 'fedcba9876543210fedcba9876543210';
@@ -438,6 +465,31 @@ describe('Wave 37D Slice 1 (#11750): DOCX, Notion ZIP, CSV, and Markdown convers
     if (single.ok) {
       expect(single.note.title).toBe('Quick Note');
       expect(single.note.body).toBe('Hello world');
+    }
+
+    // Leading horizontal rule (`---`) with prose must not be dropped as YAML frontmatter.
+    const hrDoc = normalizeImportedMarkdown('---\nFirst section prose here.\n---\nSecond section.', 'RuleDoc.md');
+    expect(hrDoc.ok).toBe(true);
+    if (hrDoc.ok) {
+      expect(hrDoc.note.body).toContain('First section prose here.');
+      expect(hrDoc.note.body).toContain('Second section.');
+    }
+
+    // Links to titles containing brackets/pipes stay as Markdown links rather than producing broken [[wikilinks]].
+    const bracketMulti = await unpackImportedFiles([
+      {
+        name: 'Index.md',
+        bytes: enc.encode('Check [Draft Plan](./Q1%20%5BDraft%5D.md).'),
+      },
+      {
+        name: 'Q1 [Draft].md',
+        bytes: enc.encode('Draft details'),
+      },
+    ]);
+    expect(bracketMulti.ok).toBe(true);
+    if (bracketMulti.ok) {
+      expect(bracketMulti.convertedWikilinks).toBe(0);
+      expect(bracketMulti.notes[0]?.body).toContain('[Draft Plan](./Q1%20%5BDraft%5D.md)');
     }
   });
 

@@ -698,79 +698,85 @@ export function convertDocxDocumentToMarkdown(
   let firstHeading: string | null = null;
 
   let inBody = !documentText.includes('<w:body') && !documentText.includes('<body');
+  let skipFallbackDepth = 0;
   let tableDepth = 0;
   let tableRows: string[][] = [];
   let currentRow: string[] | null = null;
   let currentCellLines: string[] | null = null;
 
-  let inParagraph = false;
-  let inParagraphProps = false;
-  let inNumProps = false;
-  let paragraphHeading = 0;
-  let paragraphIsList = false;
-  let paragraphListLevel = 0;
-  let paragraphNumId: string | null = null;
-  let paragraphBuf: string[] = [];
+  interface RunFrame {
+    inRunProps: boolean;
+    bold: boolean;
+    italic: boolean;
+    buf: string[];
+    inText: boolean;
+  }
 
-  let inRun = false;
-  let inRunProps = false;
-  let runBold = false;
-  let runItalic = false;
-  let runBuf: string[] = [];
-  let inText = false;
+  interface ParagraphFrame {
+    inParagraphProps: boolean;
+    inNumProps: boolean;
+    heading: number;
+    isList: boolean;
+    listLevel: number;
+    numId: string | null;
+    buf: string[];
+    runStack: RunFrame[];
+  }
 
-  const flushRun = () => {
-    if (runBuf.length > 0) {
-      paragraphBuf.push(wrapInlineRun(runBuf.join(''), runBold, runItalic));
-      runBuf = [];
+  const paragraphStack: ParagraphFrame[] = [];
+
+  const currentParagraph = (): ParagraphFrame | undefined => paragraphStack[paragraphStack.length - 1];
+  const currentRun = (): RunFrame | undefined => {
+    const p = currentParagraph();
+    return p ? p.runStack[p.runStack.length - 1] : undefined;
+  };
+
+  const flushRun = (p: ParagraphFrame) => {
+    const r = p.runStack.pop();
+    if (!r) return;
+    if (r.buf.length > 0) {
+      p.buf.push(wrapInlineRun(r.buf.join(''), r.bold, r.italic));
     }
-    inRun = false;
-    inRunProps = false;
-    runBold = false;
-    runItalic = false;
-    inText = false;
   };
 
   const flushParagraph = () => {
-    flushRun();
-    const raw = paragraphBuf.join('').replace(/[ \t]+\n/g, '\n').trim();
-    paragraphBuf = [];
+    const p = paragraphStack.pop();
+    if (!p) return;
+    while (p.runStack.length > 0) flushRun(p);
+    const raw = p.buf.join('').replace(/[ \t]+\n/g, '\n').trim();
     if (raw.length > 0) {
-      if (tableDepth > 0 && currentCellLines !== null) {
+      if (paragraphStack.length > 0) {
+        // Nested paragraph (for example inside w:txbxContent): emit cleanly as a standalone block without clobbering the outer paragraph.
+        blocks.push(raw);
+      } else if (tableDepth > 0 && currentCellLines !== null) {
         currentCellLines.push(raw);
-      } else if (paragraphHeading > 0) {
+      } else if (p.heading > 0) {
         if (firstHeading === null) {
           firstHeading = cleanSingleLine(raw.replace(/[*_`]/g, ''), NOTE_TITLE_MAX) || null;
         }
-        blocks.push(`${'#'.repeat(paragraphHeading)} ${raw}`);
-      } else if (paragraphIsList) {
-        const indent = '  '.repeat(Math.min(Math.max(paragraphListLevel, 0), 4));
-        const ordered = paragraphNumId !== null && orderedByNumId.get(paragraphNumId) === true;
+        blocks.push(`${'#'.repeat(p.heading)} ${raw}`);
+      } else if (p.isList) {
+        const indent = '  '.repeat(Math.min(Math.max(p.listLevel, 0), 4));
+        const ordered = p.numId !== null && orderedByNumId.get(p.numId) === true;
         blocks.push(`${indent}${ordered ? '1.' : '-'} ${raw}`);
       } else {
         blocks.push(raw);
       }
     }
-    inParagraph = false;
-    inParagraphProps = false;
-    inNumProps = false;
-    paragraphHeading = 0;
-    paragraphIsList = false;
-    paragraphListLevel = 0;
-    paragraphNumId = null;
   };
 
   let pos = 0;
   while (pos < documentText.length) {
     const lt = documentText.indexOf('<', pos);
+    const activeRun = skipFallbackDepth === 0 && inBody ? currentRun() : undefined;
     if (lt < 0) {
-      if (inBody && inText && inRun) {
-        runBuf.push(stripControlChars(decodeEntityChars(documentText.slice(pos)), true));
+      if (activeRun && activeRun.inText) {
+        activeRun.buf.push(stripControlChars(decodeEntityChars(documentText.slice(pos)), true));
       }
       break;
     }
-    if (lt > pos && inBody && inText && inRun) {
-      runBuf.push(stripControlChars(decodeEntityChars(documentText.slice(pos, lt)), true));
+    if (lt > pos && activeRun && activeRun.inText) {
+      activeRun.buf.push(stripControlChars(decodeEntityChars(documentText.slice(pos, lt)), true));
     }
     if (documentText.startsWith('<!--', lt)) {
       const end = documentText.indexOf('-->', lt + 4);
@@ -780,8 +786,8 @@ export function convertDocxDocumentToMarkdown(
     if (documentText.startsWith('<![CDATA[', lt)) {
       const end = documentText.indexOf(']]>', lt + 9);
       if (end < 0) break;
-      if (inBody && inText && inRun) {
-        runBuf.push(stripControlChars(documentText.slice(lt + 9, end), true));
+      if (activeRun && activeRun.inText) {
+        activeRun.buf.push(stripControlChars(documentText.slice(lt + 9, end), true));
       }
       pos = end + 3;
       continue;
@@ -804,6 +810,13 @@ export function convertDocxDocumentToMarkdown(
     }
     const tag = localTagName(spaceIdx < 0 ? body : body.slice(0, spaceIdx));
     const attrText = spaceIdx < 0 ? '' : body.slice(spaceIdx + 1);
+
+    if (tag === 'fallback') {
+      if (!isClose && !selfClose) skipFallbackDepth += 1;
+      else if (isClose && skipFallbackDepth > 0) skipFallbackDepth -= 1;
+      continue;
+    }
+    if (skipFallbackDepth > 0) continue;
 
     if (tag === 'body') {
       inBody = !isClose && !selfClose;
@@ -831,84 +844,95 @@ export function convertDocxDocumentToMarkdown(
       }
       if (tag === 'p') {
         if (!selfClose) {
-          inParagraph = true;
-          paragraphHeading = 0;
-          paragraphIsList = false;
-          paragraphListLevel = 0;
-          paragraphNumId = null;
-          paragraphBuf = [];
+          paragraphStack.push({
+            inParagraphProps: false,
+            inNumProps: false,
+            heading: 0,
+            isList: false,
+            listLevel: 0,
+            numId: null,
+            buf: [],
+            runStack: [],
+          });
         }
         continue;
       }
-      if (!inParagraph) continue;
+      const p = currentParagraph();
+      if (!p) continue;
       if (tag === 'ppr' && !selfClose) {
-        inParagraphProps = true;
+        p.inParagraphProps = true;
         continue;
       }
-      if (inParagraphProps) {
+      if (p.inParagraphProps) {
         if (tag === 'pstyle') {
           const val = scanTagAttrs(attrText).get('val') ?? '';
           const level = headingLevelFromStyle(val);
-          if (level > 0) paragraphHeading = level;
+          if (level > 0) p.heading = level;
         } else if (tag === 'numpr') {
-          paragraphIsList = true;
-          if (!selfClose) inNumProps = true;
-        } else if (inNumProps && tag === 'ilvl') {
+          p.isList = true;
+          if (!selfClose) p.inNumProps = true;
+        } else if (p.inNumProps && tag === 'ilvl') {
           const parsed = Number.parseInt(scanTagAttrs(attrText).get('val') ?? '0', 10);
-          if (Number.isFinite(parsed) && parsed >= 0) paragraphListLevel = parsed;
-        } else if (inNumProps && tag === 'numid') {
+          if (Number.isFinite(parsed) && parsed >= 0) p.listLevel = parsed;
+        } else if (p.inNumProps && tag === 'numid') {
           const val = scanTagAttrs(attrText).get('val');
-          if (val && val !== '0') paragraphNumId = val;
-          else if (val === '0') paragraphIsList = false;
+          if (val && val !== '0') p.numId = val;
+          else if (val === '0') p.isList = false;
         }
         continue;
       }
       if (tag === 'r' && !selfClose) {
-        inRun = true;
-        inRunProps = false;
-        runBold = false;
-        runItalic = false;
-        runBuf = [];
+        p.runStack.push({
+          inRunProps: false,
+          bold: false,
+          italic: false,
+          buf: [],
+          inText: false,
+        });
         continue;
       }
-      if (inRun && tag === 'rpr' && !selfClose) {
-        inRunProps = true;
+      const r = p.runStack[p.runStack.length - 1];
+      if (!r) continue;
+      if (tag === 'rpr' && !selfClose) {
+        r.inRunProps = true;
         continue;
       }
-      if (inRunProps) {
+      if (r.inRunProps) {
         if (tag === 'b') {
           const val = (scanTagAttrs(attrText).get('val') ?? 'true').toLowerCase();
-          runBold = val !== '0' && val !== 'false';
+          r.bold = val !== '0' && val !== 'false';
         } else if (tag === 'i') {
           const val = (scanTagAttrs(attrText).get('val') ?? 'true').toLowerCase();
-          runItalic = val !== '0' && val !== 'false';
+          r.italic = val !== '0' && val !== 'false';
         }
         continue;
       }
-      if (inRun && tag === 't' && !selfClose) {
-        inText = true;
+      if (tag === 't' && !selfClose) {
+        r.inText = true;
         continue;
       }
-      if (inRun && (tag === 'br' || tag === 'cr')) {
-        runBuf.push('\n');
+      if (tag === 'br' || tag === 'cr') {
+        r.buf.push('\n');
         continue;
       }
-      if (inRun && tag === 'tab') {
-        runBuf.push(' ');
+      if (tag === 'tab') {
+        r.buf.push(' ');
         continue;
       }
     } else {
-      if (tag === 't') {
-        inText = false;
-      } else if (tag === 'rpr') {
-        inRunProps = false;
-      } else if (tag === 'r' && inRun) {
-        flushRun();
-      } else if (tag === 'numpr') {
-        inNumProps = false;
-      } else if (tag === 'ppr') {
-        inParagraphProps = false;
-      } else if (tag === 'p' && inParagraph) {
+      const p = currentParagraph();
+      const r = p ? p.runStack[p.runStack.length - 1] : undefined;
+      if (tag === 't' && r) {
+        r.inText = false;
+      } else if (tag === 'rpr' && r) {
+        r.inRunProps = false;
+      } else if (tag === 'r' && p && p.runStack.length > 0) {
+        flushRun(p);
+      } else if (tag === 'numpr' && p) {
+        p.inNumProps = false;
+      } else if (tag === 'ppr' && p) {
+        p.inParagraphProps = false;
+      } else if (tag === 'p' && paragraphStack.length > 0) {
         flushParagraph();
       } else if (tag === 'tc' && tableDepth === 1 && currentRow !== null) {
         currentRow.push((currentCellLines ?? []).join(' '));
@@ -1121,6 +1145,7 @@ function extractFrontmatter(rawText: string): MarkdownMeta {
   let createdAt: string | null = null;
   let updatedAt: string | null = null;
   let readingTagList = false;
+  let recognizedKeyCount = 0;
 
   const unquote = (val: string) => {
     const t = val.trim();
@@ -1131,6 +1156,7 @@ function extractFrontmatter(rawText: string): MarkdownMeta {
   };
 
   for (const line of headerLines) {
+    if (line.trim() === '') continue;
     if (readingTagList) {
       const listMatch = /^\s*-\s+(.+)$/.exec(line);
       if (listMatch) {
@@ -1139,13 +1165,22 @@ function extractFrontmatter(rawText: string): MarkdownMeta {
       }
       readingTagList = false;
     }
-    const colon = line.indexOf(':');
-    if (colon <= 0) continue;
-    const key = line.slice(0, colon).trim().toLowerCase();
-    const rawVal = line.slice(colon + 1).trim();
+    if (/^\s*-\s+/.test(line)) {
+      // List item under another YAML key (e.g. aliases); still valid YAML frontmatter syntax.
+      continue;
+    }
+    const kvMatch = /^([A-Za-z_][\w-]*)\s*:(.*)$/.exec(line);
+    if (!kvMatch) {
+      // Ordinary prose between horizontal rules (`---`) is not YAML frontmatter; keep full text intact.
+      return { title: null, tags: [], createdAt: null, updatedAt: null, body: normalized };
+    }
+    const key = (kvMatch[1] as string).toLowerCase();
+    const rawVal = (kvMatch[2] as string).trim();
     if (key === 'title' && rawVal) {
       title = cleanSingleLine(unquote(rawVal), NOTE_TITLE_MAX) || null;
+      recognizedKeyCount += 1;
     } else if (key === 'tags' || key === 'tag') {
+      recognizedKeyCount += 1;
       if (!rawVal) {
         readingTagList = true;
       } else if (rawVal.startsWith('[') && rawVal.endsWith(']')) {
@@ -1161,9 +1196,15 @@ function extractFrontmatter(rawText: string): MarkdownMeta {
       }
     } else if ((key === 'created' || key === 'created_at' || key === 'createdat' || key === 'date') && rawVal) {
       createdAt = sanitizeIsoTimestamp(unquote(rawVal));
+      recognizedKeyCount += 1;
     } else if ((key === 'updated' || key === 'updated_at' || key === 'updatedat') && rawVal) {
       updatedAt = sanitizeIsoTimestamp(unquote(rawVal));
+      recognizedKeyCount += 1;
     }
+  }
+
+  if (recognizedKeyCount === 0) {
+    return { title: null, tags: [], createdAt: null, updatedAt: null, body: normalized };
   }
 
   return {
@@ -1259,8 +1300,10 @@ function isUnsafeSchemeUrl(rawTarget: string): boolean {
   return /^(?:javascript|vbscript|data):/i.test(compact);
 }
 
-function sanitizeWikilinkTitle(title: string): string {
-  return cleanSingleLine(title.replace(/[[\]|]/g, ' '), NOTE_TITLE_MAX);
+function wikilinkCompatibleTitle(title: string): string | null {
+  if (/[[\]|]/.test(title)) return null;
+  const cleaned = cleanSingleLine(title, NOTE_TITLE_MAX);
+  return cleaned.length > 0 ? cleaned : null;
 }
 
 function stripRawHtmlRemoteImages(line: string): { line: string; stripped: number } {
@@ -1426,8 +1469,8 @@ function rewriteMarkdownLinksAndImages(
                   }
                 }
                 if (matchedTitle !== undefined) {
-                  const safeTitle = sanitizeWikilinkTitle(matchedTitle);
-                  if (safeTitle) {
+                  const safeTitle = wikilinkCompatibleTitle(matchedTitle);
+                  if (safeTitle !== null) {
                     out += `[[${safeTitle}]]`;
                     convertedWikilinks += 1;
                     i = p + 1;
