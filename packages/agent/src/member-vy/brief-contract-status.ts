@@ -31,7 +31,10 @@ const fold = (text: string): string =>
     .replace(/[\p{Cf}\p{Co}]/gu, '')
     .replace(/huỷ/gu, 'hủy')
     .replace(/(?<!\p{L})kí(?!\p{L})/gu, 'ký')
+    .replace(/hoá(?!\p{L})/gu, 'hóa')
     .replace(/\s+/gu, ' ')
+    // The "bị" of "thiết bị" and "trang bị" is no passive.
+    .replace(/(?<!\p{L})(thiết|trang) bị(?!\p{L})/gu, '$1bị')
     // "HĐ" is a contract, but an invoice in "số HĐ", "xuất HĐ" and "2 HĐ".
     .replace(/(?<!(?:số|xuất|lập|\d) )(?<!\p{L})hđ(?!\p{L})/gu, 'hợp đồng')
     // "đăng ký", "ký quỹ" and "ký gửi" sign nothing: written as one word, they are read as none of the wordings.
@@ -89,13 +92,13 @@ const CAUSAL = /(?<!\p{L})nên (?=(?:hợp đồng|khách|đối tác|hai bên|c
 const OTHER_VERB = /(?<!\p{L})(?:nên|vì|do|ký(?: (?:xong|kết))?|hoàn tất|hoàn thành|thanh toán|trả lời|phản hồi|gia hạn) /gu;
 const CONDITION = /(?<!\p{L})(?:nếu|(?<!trong )khi(?! (?:đó|ấy|này)(?!\p{L}))|if|when|once|until|after|before)(?: \S+){0,3} ?$|(?<!\p{L})(?:nếu|(?<!trong )khi(?! (?:đó|ấy|này)(?!\p{L}))) .* thì /u;
 // "sau khi họp hợp đồng đã hoàn tất": the event is over and the contract starts the main clause; "sau khi hợp đồng đã hoàn tất" is still a condition.
-const AFTER_EVENT = /(?<!\p{L})sau khi (?:(?!(?:cả|hai|các|mọi|toàn|tất|nào|những|hợp)(?!\p{L}))[^\s\ue000-\uefff]+ ){1,3}(?:hợp đồng|[\ue000-\uefff])/u;
+const AFTER_EVENT = /(?<!\p{L})sau khi (?:(?!(?:cả|hai|các|mọi|toàn|tất|nào|những|hợp)(?!\p{L}))[^\s\ue000-\uefff]+ ){1,3}(?:hợp đồng|[\ue000-\uefff])|(?<!\p{L})sau khi (?:(?!(?:cả|hai|các|mọi|toàn|tất|nào|những|hợp)(?!\p{L}))[^\s\ue000-\uefff]+ ){1,8}thì (?:hợp đồng|[\ue000-\uefff])/u;
 const CONDITION_AFTER = /^(?: \S+){0,3} (?:nếu|(?<!(?:trong|sau) )khi|if|when|once)(?!\p{L})/u;
 // "hoàn tất trước ngày ...": a deadline; "hoàn tất 1 trên 2 chữ ký": a count, which the count labels check.
 const DEADLINE = /^ (?!trước (?:thời )?hạn)(?:(?:\S+ ){0,2}|(?:(?:việc )?ký (?:kết )?)?(?:hợp đồng |[\ue000-\uefff] )(?:\S+ ){0,4})trước(?!\p{L})/u;
 const PAST_BEFORE = /(?<!\p{L})(?:đã|vừa)(?: (?:chính thức|kịp(?: thời)?|sớm|vừa|mới|thực sự|cuối cùng|cùng|đều|cơ bản|nhanh chóng|gần đây)){0,2} $/u;
 // "0 trên 2 người đã ký": a count before the verb, which the count labels check too.
-const COUNT_BEFORE = /(?<!\d)\d+ trên \d+ (?:người|bên|chữ ký)(?: đã)? $/u;
+const COUNT_BEFORE = /(?<!\d)\d+ (?:trên|trong|of) \d+ (?:người|bên|chữ ký)(?: đã)? $/u;
 // "phí hủy hợp đồng", "điều khoản chấm dứt hợp đồng", "khách dọa hủy hợp đồng": talk of a cancellation, not one.
 const CANCEL_TALK = /(?<!\p{L})(?:phí|điều khoản|quyền|đề nghị|yêu cầu|muốn|định|dọa|đòi|xin|hỏi|bàn|thảo luận|xem xét|cân nhắc|việc|thủ tục|nguy cơ|rủi ro|về)(?: \S+)? ?$/u;
 const COUNTED = /^(?: được)?[ :]*\d{1,4} ?(?:(?:trên|trong|of)(?!\p{L})|\/|(?:bên|người|chữ ký|phần)(?!\p{L}))/u;

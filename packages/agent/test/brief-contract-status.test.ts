@@ -463,6 +463,17 @@ describe('the status of an eSign contract in a brief sentence (#11775)', () => {
     all(['Hợp đồng chưa có chữ ký nào.', 'Các bên đều chưa ký.'], [contract('Bơ', NOBODY)], true);
   });
 
+  it('reads "thiết bị", "hoá đơn", a long event and "0 trong 2"', () => {
+    const gear = contract('Cung cấp thiết bị', NOBODY);
+    all(['Hợp đồng cung cấp thiết bị hết hạn 2026-12-05.', 'Hợp đồng cung cấp thiết bị chưa bị hủy.'], [gear], true);
+    all(['Hợp đồng cung cấp thiết bị đã hết hạn.', 'Hợp đồng cung cấp thiết bị bị hủy.'], [gear], false);
+    all(['Sau khi khách thanh toán thì hợp đồng đã hoàn tất.'], [contract('Bơ', NOBODY)], false);
+    all(['Sau khi hợp đồng đã hoàn tất thì giao hàng.'], [contract('Bơ', NOBODY)], true);
+    const late: Fact = { kind: 'receivable', text: `Overdue receivable from ${PARTY}: 1 overdue invoice`, typed: [PARTY] };
+    for (const word of ['Hoá đơn', 'Hóa đơn']) expect(contractStatusHolds(`${word} của hợp đồng đã quá hạn.`, [contract('Bơ', NOBODY), late])).toBe(true);
+    expect(contractStatusHolds('Hợp đồng đang chờ ký, 0 trong 2 người đã ký.', [contract('Bơ', NOBODY)])).toBe(true);
+  });
+
   it('stays fast on a repeated wording and refuses a text no brief holds', () => {
     const facts = [contract('Hợp đồng bơ', DONE), contract('Hợp đồng sữa', NOBODY)];
     const start = performance.now();
