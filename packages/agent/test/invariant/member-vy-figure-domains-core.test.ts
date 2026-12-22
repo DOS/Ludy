@@ -36,6 +36,12 @@ const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = 
   ['Có 2 nghĩa vụ chưa trả.', [RECEIVABLE]],
   ['Có 2 nghĩa vụ chưa trả.', [PAYABLE_3]],
   ['Hợp đồng có 1 nghĩa vụ đã ký.', [SIGN]],
+  // "1 trên 2" counts what its head noun counts: a pair of signers is no pair of obligations (the Codex review of #11401)
+  ['Hợp đồng có 1 trên 2 nghĩa vụ đã ký.', [SIGN]],
+  ['Nghĩa vụ có 1 trên 2 nghĩa vụ đã ký.', [SIGN]],
+  // the total of "tổng" ends at the next count, and its own tail before that must still be signing words alone
+  ['Hợp đồng có tổng 2 người sẽ ký (1 đã ký).', [SIGN]],
+  ['Hợp đồng có tổng 2 người ký (2 đã ký).', [SIGN]],
   ['Có 1 hóa đơn quá hạn.', [OBLIGATION]],
   ['Còn 2 hóa đơn chờ.', [OBLIGATION]],
   ['Hợp đồng có 1 hóa đơn đã ký.', [SIGN]],

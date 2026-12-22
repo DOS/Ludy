@@ -278,8 +278,13 @@ function peopleCounted(tokens: readonly Token[], at: number): boolean {
 // "đợi", "còn chờ", "ở bên kia vẫn chưa ký") says something else of the people, and the whole clause is read, past a "còn" or a "nhưng". An allow-list, not a list of the words that must not.
 // "kí" is left out: the wordings of the list read folded text, where "kí" is "ki", not "ky", so "đã kí" never gets the class of signing; fail closed (a follow-up of its own).
 const SIGNING_TAIL = new Set(['ký', 'đã', 'đều', 'cùng']);
-function signingTailOnly(tokens: readonly Token[], from: number): boolean {
+function signingTailOnly(tokens: readonly Token[], from: number, endsAtFigure: boolean): boolean {
   let end = tokens.length;
+  // The tail of a total that "tổng" alone makes ends where the next count begins ("tổng 2 người ký (1 đã ký)": the 1 is judged as a count of its own, with its own wording). A count whose title noun is set aside keeps the whole clause
+  // as its tail: its parenthesis stays a drop, as before (every keep of this rule is one that the parent also makes).
+  for (let k = from; endsAtFigure && k < end; k += 1) {
+    if (tokens[k]!.figure) end = k;
+  }
   while (end > from && /^[,;.!?]$/u.test(tokens[end - 1]!.raw)) end -= 1;
   if (end === from) return true;
   let signs = false;
@@ -349,7 +354,7 @@ function around(tokens: readonly Token[], i: number, afterFrom: number, quantifi
   // A count of people under a class of documents ("Hợp đồng xuất hóa đơn có tổng 2 người quá hạn") with a head noun in front is not read as a count of those documents: it is of no kind of fact (fail closed).
   if (people && !signingOnly && own.some(titleNoun)) return { classes: ['unknown'], subjects: [] };
   // A total of people ("tổng 2 người") read as the total of the signers, or a count of people whose title noun is set aside, needs a tail of nothing or of signing words alone with "ký" in it: any other tail is of no kind of fact (fail closed).
-  if (people && !near && signingOnly && (own.some((hit) => hit.weak === true) || own.some(titleNoun)) && !signingTailOnly(tokens, afterFrom + peopleWordLength(tokens, afterFrom))) return { classes: ['unknown'], subjects: [] };
+  if (people && !near && signingOnly && (own.some((hit) => hit.weak === true) || own.some(titleNoun)) && !signingTailOnly(tokens, afterFrom + peopleWordLength(tokens, afterFrom), !own.some(titleNoun))) return { classes: ['unknown'], subjects: [] };
   let subjects = [...new Set([...own.filter((hit) => hit.subject !== undefined && !(titleNoun(hit) && signingOnly)).map((hit) => hit.subject as Subject), ...orphanSubjects])];
   const signing = (cls: SentenceClass): boolean => cls === 'signed' || cls === 'signing' || cls === 'all_signed';
   if (quantifier && [...classes].some(signing) && ALL_BEFORE.some((words) => words.every((word, k) => tokens[i - words.length + k]?.text === word && !tokens[i - words.length + k]!.figure))) {
@@ -419,12 +424,15 @@ export function sentenceCountsOf(clause: string): SentenceCount[] {
     for (const connector of FRACTION_CONNECTORS) {
       const next = i + 1 + connector.length;
       if (connector.every((word, k) => tokens[i + 1 + k] !== undefined && !tokens[i + 1 + k]!.figure && !tokens[i + 1 + k]!.barrier && tokens[i + 1 + k]!.text === word) && tokens[next]?.count === true) {
-        const classes = classAround(tokens, i, next + 1, false);
+        const found = around(tokens, i, next + 1, false);
+        const classes = found.classes;
         const family = (cls: SentenceClass): boolean => cls === 'signed' || cls === 'all_signed' || cls === 'signers' || cls === 'signing';
         const pair = classes.some(family);
         const others = classes.filter((cls) => !family(cls));
-        out.push({ value: noZeros(token.text), classes: pair ? ['signed', ...others] : ['unknown'], subjects: [] });
-        out.push({ value: noZeros(tokens[next]!.text), classes: pair ? ['signers', ...others] : ['unknown'], subjects: [] });
+        // The head nouns of the window say what the pair counts: "1 trên 2 nghĩa vụ đã ký" is a pair of obligations, not of signers, so both numbers keep them (and the fact is asked to count that kind of thing).
+        const subjects = pair ? found.subjects : [];
+        out.push({ value: noZeros(token.text), classes: pair ? ['signed', ...others] : ['unknown'], subjects });
+        out.push({ value: noZeros(tokens[next]!.text), classes: pair ? ['signers', ...others] : ['unknown'], subjects });
         taken.add(next);
         return;
       }

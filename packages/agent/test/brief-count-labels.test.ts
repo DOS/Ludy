@@ -280,6 +280,17 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
     expect(briefFiguresPaired('Nghĩa vụ có cả 2 người đã ký.', [SIGNED_2_OF_2])).toBe(true);
     expect(briefFiguresPaired('Hợp đồng xuất hóa đơn có tổng 2 người ký.', [SIGNED_2_OF_2])).toBe(true);
     expect(briefFiguresPaired('Có tổng 2 người đã.', [SIGNED_2_OF_2])).toBe(false);
+    // the total of a "tổng" ends where the next count begins: a parenthesis with its own count is judged as a count of its own (the Codex review of #11401)
+    const IN_PROGRESS = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng bơ (in progress; signed: 1 of 2; expires: 2026-12-05)';
+    expect(briefFiguresPaired('Hợp đồng có tổng 2 người ký (1 đã ký).', [IN_PROGRESS])).toBe(true);
+    expect(briefFiguresPaired('Hợp đồng có tổng 2 người (1 đã ký).', [IN_PROGRESS])).toBe(true);
+    expect(briefFiguresPaired('Hợp đồng có tổng 2 người ký (2 đã ký).', [IN_PROGRESS])).toBe(false);
+    expect(briefFiguresPaired('Hợp đồng có tổng 2 người sẽ ký (1 đã ký).', [IN_PROGRESS])).toBe(false);
+    expect(briefFiguresPaired('Hợp đồng có tổng 2 người ký (1 quá hạn).', [IN_PROGRESS])).toBe(false);
+    // "1 trên 2" keeps the head noun of its window: a pair of people, not of obligations
+    expect(briefFiguresPaired('Hợp đồng có 1 trên 2 người đã ký.', [IN_PROGRESS])).toBe(true);
+    expect(briefFiguresPaired('Hợp đồng có 1 trên 2 nghĩa vụ đã ký.', [IN_PROGRESS])).toBe(false);
+    expect(sentenceCountsOf('Hợp đồng có 1 trên 2 nghĩa vụ đã ký').map((count) => count.subjects)).toEqual([['obligations'], ['obligations']]);
     // "kí" folds to "ki", which the wordings do not read as signing: fail closed
     expect(briefFiguresPaired('Nghĩa vụ có tổng 2 người đã kí.', [SIGNED_2_OF_2])).toBe(false);
     expect(briefFiguresPaired('Nghĩa vụ có 2 người ký không.', [SIGNED_2_OF_2])).toBe(false);
