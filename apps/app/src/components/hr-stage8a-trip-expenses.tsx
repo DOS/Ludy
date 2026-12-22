@@ -4,7 +4,7 @@
 // (`HrManagerTripExpensesCard`).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import {
   HR_RECEIPT_OCR_ALLOWED_MIMES,
   HR_RECEIPT_OCR_MAX_BYTES,
@@ -29,7 +29,15 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
+import type { Locale } from '../i18n/locale.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import {
+  formatHrCanonicalForLocale,
+  normalizeHrCurrencyInput,
+  sanitizeHrMoneyInput,
+  useHrCurrency,
+  useHrCurrencyDefault,
+} from '../lib/hr-currency.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
@@ -48,7 +56,10 @@ const EXPENSE_STATUS_BADGE: Record<
 
 const invalidateHr = () => queryClient.invalidateQueries({ queryKey: orpc.hr.key() });
 
-const normalizeAmountString = (raw: string) => raw.replaceAll(',', '.').replace(/[^\d.]/g, '');
+const normalizeAmountString = (raw: string, currency?: string, locale?: Locale) =>
+  currency && locale
+    ? normalizeHrCurrencyInput(raw, currency, locale, 2)
+    : raw.replaceAll(',', '.').replace(/[^\d.]/g, '');
 
 export function countFormDuplicateMatches(
   form: {
@@ -58,9 +69,11 @@ export function countFormDuplicateMatches(
     receiptSha256: string | null;
   },
   items: readonly HrTripExpenseView[],
+  currency?: string,
+  locale?: Locale,
 ): number {
   const normInv = form.invoiceNumber.trim().toLowerCase();
-  const cleanedAmount = normalizeAmountString(form.amount.trim());
+  const cleanedAmount = normalizeAmountString(form.amount.trim(), currency, locale);
   let parsedAmount: ReturnType<typeof money> | null = null;
   if (/^\d{1,12}(\.\d{1,2})?$/.test(cleanedAmount)) {
     try {
@@ -94,17 +107,21 @@ export function countFormDuplicateMatches(
   return matchedIds.size;
 }
 
-function buildDuplicateProbeInput(form: {
-  linked: boolean;
-  hasApprovedTrips: boolean;
-  invoiceNumber: string;
-  amount: string;
-  expenseOn: string;
-  receiptSha256: string | null;
-}): HrSelfTripExpenseDuplicateCheck | null {
+function buildDuplicateProbeInput(
+  form: {
+    linked: boolean;
+    hasApprovedTrips: boolean;
+    invoiceNumber: string;
+    amount: string;
+    expenseOn: string;
+    receiptSha256: string | null;
+  },
+  currency?: string,
+  locale?: Locale,
+): HrSelfTripExpenseDuplicateCheck | null {
   if (!form.linked || !form.hasApprovedTrips) return null;
   if (!/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(form.expenseOn)) return null;
-  const cleanedAmount = normalizeAmountString(form.amount.trim());
+  const cleanedAmount = normalizeAmountString(form.amount.trim(), currency, locale);
   if (!/^\d{1,12}(\.\d{1,2})?$/.test(cleanedAmount) || /^0+(\.0+)?$/.test(cleanedAmount)) {
     return null;
   }
@@ -166,13 +183,15 @@ function inferReceiptMimeType(file: File): HrReceiptOcrAllowedMime | null {
 export function HrSelfTripExpensesCard() {
   const t = useTranslations('hrMy.stage8a');
   const f = useFormat();
+  const orgCurrency = useHrCurrency();
+  const locale: Locale = useLocale() === 'vi' ? 'vi' : 'en';
   const receiptInputId = useId();
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   const [tripRequestId, setTripRequestId] = useState('');
   const [category, setCategory] = useState<HrTripExpenseCategory>('transport');
   const [expenseOn, setExpenseOn] = useState(() => vietnamToday());
-  const [amount, setAmount] = useState('350000');
+  const [amount, setAmount] = useHrCurrencyDefault((c) => (c === 'VND' ? '350000' : ''));
   const [vendorName, setVendorName] = useState('');
   const [invoiceNumber, setInvoiceNumber] = useState('');
   const [description, setDescription] = useState('');
@@ -236,7 +255,7 @@ export function HrSelfTripExpensesCard() {
         setOcrSuggested(true);
         setCategory(draft.category);
         if (draft.expenseOn) setExpenseOn(draft.expenseOn);
-        if (draft.amount) setAmount(draft.amount);
+        if (draft.amount) setAmount(formatHrCanonicalForLocale(draft.amount, locale));
         if (draft.vendorName) setVendorName(draft.vendorName);
         if (draft.invoiceNumber) setInvoiceNumber(draft.invoiceNumber);
         if (draft.description) setDescription(draft.description);
@@ -248,13 +267,19 @@ export function HrSelfTripExpensesCard() {
     },
   });
 
+  const normalizedExpenseAmount = normalizeAmountString(amount.trim(), orgCurrency, locale);
+  const expenseAmountValid =
+    /^\d{1,12}(\.\d{1,2})?$/.test(normalizedExpenseAmount) &&
+    !/^0+(?:\.0+)?$/.test(normalizedExpenseAmount);
+  const expenseAmountInvalid = amount.trim() !== '' && !expenseAmountValid;
+
   const submitExpense = useMutation({
     mutationFn: (saveAsDraft: boolean) =>
       client.hr.self.businessTripExpenses.submit({
         tripRequestId: selectedTripId,
         category,
         expenseOn,
-        amount: normalizeAmountString(amount.trim()),
+        amount: normalizedExpenseAmount,
         ...(vendorName.trim() ? { vendorName: vendorName.trim() } : {}),
         ...(invoiceNumber.trim() ? { invoiceNumber: invoiceNumber.trim() } : {}),
         ...(description.trim() ? { description: description.trim() } : {}),
@@ -302,16 +327,22 @@ export function HrSelfTripExpensesCard() {
       receiptSha256: receipt?.sha256 ?? null,
     },
     items,
+    orgCurrency,
+    locale,
   );
 
-  const probeInput = buildDuplicateProbeInput({
-    linked,
-    hasApprovedTrips: approvedTrips.length > 0,
-    invoiceNumber,
-    amount,
-    expenseOn,
-    receiptSha256: receipt?.sha256 ?? null,
-  });
+  const probeInput = buildDuplicateProbeInput(
+    {
+      linked,
+      hasApprovedTrips: approvedTrips.length > 0,
+      invoiceNumber,
+      amount,
+      expenseOn,
+      receiptSha256: receipt?.sha256 ?? null,
+    },
+    orgCurrency,
+    locale,
+  );
   const probeKey = probeInput ? JSON.stringify(probeInput) : '';
   const [debouncedProbe, setDebouncedProbe] = useState<HrSelfTripExpenseDuplicateCheck | null>(probeInput);
 
@@ -353,7 +384,7 @@ export function HrSelfTripExpensesCard() {
 
   const handleSubmitForm = (e: FormEvent) => {
     e.preventDefault();
-    if (!selectedTripId) return;
+    if (!selectedTripId || !expenseAmountValid) return;
     submitExpense.mutate(false);
   };
 
@@ -367,9 +398,9 @@ export function HrSelfTripExpensesCard() {
         {linked && (
           <p className="text-xs text-muted-foreground tabular-nums" data-testid="hr-self-trip-expense-totals">
             {t('totalsSummary', {
-              draft: f.money(totals.draftTotal, 'VND'),
-              submitted: f.money(totals.submittedTotal, 'VND'),
-              approved: f.money(totals.approvedTotal, 'VND'),
+              draft: f.money(totals.draftTotal),
+              submitted: f.money(totals.submittedTotal),
+              approved: f.money(totals.approvedTotal),
             })}
           </p>
         )}
@@ -469,8 +500,8 @@ export function HrSelfTripExpensesCard() {
                       destination: tr.destination ?? '-',
                       start: tr.startOn,
                       end: tr.endOn,
-                      reimbursed: f.money(tr.reimbursedApprovedTotal, 'VND'),
-                      allowance: f.money(tr.estimatedAllowance, 'VND'),
+                      reimbursed: f.money(tr.reimbursedApprovedTotal),
+                      allowance: f.money(tr.estimatedAllowance),
                     })}
                   </NativeSelectOption>
                 ))}
@@ -507,16 +538,28 @@ export function HrSelfTripExpensesCard() {
             </div>
 
             <div className="space-y-1">
-              <Label htmlFor="trip-exp-amount">{t('amountLabel')}</Label>
+              <Label htmlFor="trip-exp-amount">{t('amountLabel', { currency: orgCurrency })}</Label>
               <Input
                 id="trip-exp-amount"
                 inputMode="decimal"
                 value={amount}
-                onChange={(e) => setAmount(e.target.value)}
+                aria-invalid={expenseAmountInvalid || undefined}
+                aria-describedby={expenseAmountInvalid ? 'trip-exp-amount-error' : undefined}
+                onChange={(e) => setAmount(sanitizeHrMoneyInput(e.target.value))}
                 required
                 className={PHONE_TARGET}
                 data-testid="hr-self-trip-expense-amount"
               />
+              {expenseAmountInvalid && (
+                <p
+                  id="trip-exp-amount-error"
+                  role="alert"
+                  className="text-xs text-destructive"
+                  data-testid="hr-self-trip-expense-amount-error"
+                >
+                  {t('amountInvalid')}
+                </p>
+              )}
             </div>
 
             <div className="space-y-1">
@@ -573,7 +616,7 @@ export function HrSelfTripExpensesCard() {
             <Button
               type="submit"
               loading={submitExpense.isPending && submitExpense.variables === false}
-              disabled={submitExpense.isPending || !selectedTripId || !amount.trim()}
+              disabled={submitExpense.isPending || !selectedTripId || !expenseAmountValid}
               className={PHONE_TARGET}
               data-testid="hr-self-trip-expense-submit"
             >
@@ -583,7 +626,7 @@ export function HrSelfTripExpensesCard() {
               type="button"
               variant="outline"
               loading={submitExpense.isPending && submitExpense.variables === true}
-              disabled={submitExpense.isPending || !selectedTripId || !amount.trim()}
+              disabled={submitExpense.isPending || !selectedTripId || !expenseAmountValid}
               className={PHONE_TARGET}
               onClick={() => submitExpense.mutate(true)}
               data-testid="hr-self-trip-expense-save-draft"
@@ -619,7 +662,7 @@ export function HrSelfTripExpensesCard() {
                 <div className="space-y-0.5">
                   <div className="font-medium">
                     {t(`categories.${item.category}`)} | {item.expenseOn} |{' '}
-                    <span className="tabular-nums">{f.money(item.amount, 'VND')}</span>
+                    <span className="tabular-nums">{f.money(item.amount)}</span>
                   </div>
                   <p className="text-xs text-muted-foreground">
                     {item.tripDestination ?? '-'}
@@ -807,9 +850,9 @@ export function HrManagerTripExpensesCard(props: { legalEntityId?: string | unde
         <div className="flex flex-wrap items-center gap-3">
           <p className="text-xs text-muted-foreground tabular-nums" data-testid="hr-trip-expense-totals">
             {t('totalsSummary', {
-              submitted: f.money(totals.submittedTotal, 'VND'),
-              approved: f.money(totals.approvedTotal, 'VND'),
-              rejected: f.money(totals.rejectedTotal, 'VND'),
+              submitted: f.money(totals.submittedTotal),
+              approved: f.money(totals.approvedTotal),
+              rejected: f.money(totals.rejectedTotal),
             })}
           </p>
           <div className={`flex items-center gap-2 ${PHONE_SELECT_TARGET}`}>
@@ -863,7 +906,7 @@ export function HrManagerTripExpensesCard(props: { legalEntityId?: string | unde
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="font-medium">
                     {item.employeeName} | {tm(`categories.${item.category}`)} | {item.expenseOn} |{' '}
-                    <span className="tabular-nums">{f.money(item.amount, 'VND')}</span>
+                    <span className="tabular-nums">{f.money(item.amount)}</span>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     {item.duplicateWarning && (
@@ -900,7 +943,7 @@ export function HrManagerTripExpensesCard(props: { legalEntityId?: string | unde
                       destination: item.tripDestination ?? '-',
                       start: item.tripStartOn,
                       end: item.tripEndOn,
-                      allowance: f.money(item.tripEstimatedAllowance, 'VND'),
+                      allowance: f.money(item.tripEstimatedAllowance),
                     })}
                   </p>
                   {(item.vendorName || item.invoiceNumber || item.description) && (

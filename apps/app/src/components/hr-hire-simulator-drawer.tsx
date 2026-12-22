@@ -31,6 +31,12 @@ import {
 import { ErrorText, MoneyText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage } from '../lib/api.ts';
+import {
+  hrCurrencyMinorUnits,
+  hrGrossSalaryPresets,
+  useHrCurrency,
+  useHrCurrencyDefault,
+} from '../lib/hr-currency.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
@@ -38,15 +44,20 @@ const PHONE_INPUT = 'max-md:min-h-11';
 const PHONE_SELECT = 'max-md:min-h-11 [&_select]:max-md:min-h-11';
 const NON_NEGATIVE_MONEY_RE = /^\d{1,16}(\.\d{1,2})?$/;
 
-const QUICK_GROSS_PRESETS = ['10000000', '15000000', '25000000', '40000000'] as const;
-
-/** Normalizes localized VND money strings (Vietnamese or English grouping) to canonical dot-decimal format. */
-export function normalizeBudgetMoneyInput(raw: string, locale: 'vi' | 'en' = 'vi'): string {
+/** Normalizes localized money strings (Vietnamese or English grouping) to canonical dot-decimal format. */
+export function normalizeBudgetMoneyInput(
+  raw: string,
+  locale: 'vi' | 'en' = 'vi',
+  maxDecimals = 2,
+): string {
   const compact = raw.trim().replace(/\s+/g, '');
   if (!compact || !/^[\d.,]+$/.test(compact)) return '';
 
-  if (/^\d+\.\d{1,2}$/.test(compact) && !(locale === 'vi' && /^\d{1,3}\.\d{3}$/.test(compact))) {
-    return compact;
+  if (maxDecimals > 0) {
+    const decimalRe = new RegExp(`^\\d+\\.\\d{1,${maxDecimals}}$`);
+    if (decimalRe.test(compact) && !(locale === 'vi' && /^\d{1,3}\.\d{3}$/.test(compact))) {
+      return compact;
+    }
   }
 
   const groupSep = locale === 'vi' ? '.' : ',';
@@ -71,19 +82,22 @@ export function normalizeBudgetMoneyInput(raw: string, locale: 'vi' | 'en' = 'vi
   const cleanInteger = integerPart.replaceAll(groupSep, '');
   if (!/^\d+$/.test(cleanInteger)) return '';
   if (decimalPart !== undefined) {
-    if (decimalPart.length === 0 || !/^\d{1,2}$/.test(decimalPart)) return '';
+    if (maxDecimals <= 0 || decimalPart.length === 0) return '';
+    const fracRe = new RegExp(`^\\d{1,${maxDecimals}}$`);
+    if (!fracRe.test(decimalPart)) return '';
     return `${cleanInteger}.${decimalPart}`;
   }
   return cleanInteger;
 }
 
 export function formatSignedVnd(
-  formatMoney: (value: string, currency: string) => string,
+  formatMoney: (value: string, currency?: string) => string,
   value: string,
+  currency?: string,
 ): string {
   const amount = money(value);
-  if (amount.isZero()) return formatMoney('0', 'VND');
-  const formatted = formatMoney(value, 'VND');
+  if (amount.isZero()) return formatMoney('0', currency);
+  const formatted = formatMoney(value, currency);
   return amount.greaterThan(0) ? `+${formatted}` : formatted;
 }
 
@@ -122,10 +136,13 @@ export function HrHireSimulatorDrawer({
   const t = useTranslations('hrPayroll.budgetPlanner.simulator');
   const tCommon = useTranslations('common');
   const f = useFormat();
+  const orgCurrency = useHrCurrency();
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const uid = useId();
 
-  const [grossInput, setGrossInput] = useState('15000000');
+  const [grossInput, setGrossInput] = useHrCurrencyDefault(
+    (c) => hrGrossSalaryPresets(c)[1] ?? '',
+  );
   const [countInput, setCountInput] = useState('1');
   const [region, setRegion] = useState<HrBudgetRegion>('I');
   const [insured, setInsured] = useState(true);
@@ -137,6 +154,8 @@ export function HrHireSimulatorDrawer({
   const [otherBurnInput, setOtherBurnInput] = useState('');
   const [manualCashInput, setManualCashInput] = useState('');
   const [result, setResult] = useState<HrBudgetSimulateHireResult | null>(resultOverride ?? null);
+  const simCurrency = result?.currency ?? orgCurrency;
+  const grossPresets = hrGrossSalaryPresets(simCurrency);
   const simSeqRef = useRef(0);
   const prevScopeRef = useRef({ legalEntityId, month });
   const prevInputsRef = useRef<string | null>(null);
@@ -203,18 +222,22 @@ export function HrHireSimulatorDrawer({
     manualCashInput,
   ]);
 
-  const normalizedGross = normalizeBudgetMoneyInput(grossInput, locale);
+  // Cap at both the active currency minor units and zHrBudgetNonNegativeMoney (max 2 decimal places).
+  const maxMoneyDecimals = Math.min(hrCurrencyMinorUnits(simCurrency), 2);
+  const normalizedGross = normalizeBudgetMoneyInput(grossInput, locale, maxMoneyDecimals);
   const grossValid = normalizedGross !== '' && NON_NEGATIVE_MONEY_RE.test(normalizedGross);
   const trimmedCount = countInput.trim();
   const parsedCount = /^\d+$/.test(trimmedCount) ? Number(trimmedCount) : Number.NaN;
   const countValid = Number.isSafeInteger(parsedCount) && parsedCount >= 1 && parsedCount <= 1000;
 
-  const normalizedOtherBurn = otherBurnInput.trim() === '' ? '' : normalizeBudgetMoneyInput(otherBurnInput, locale);
+  const normalizedOtherBurn =
+    otherBurnInput.trim() === '' ? '' : normalizeBudgetMoneyInput(otherBurnInput, locale, maxMoneyDecimals);
   const otherBurnValid =
     otherBurnInput.trim() === '' ||
     (normalizedOtherBurn !== '' && NON_NEGATIVE_MONEY_RE.test(normalizedOtherBurn));
 
-  const normalizedManualCash = manualCashInput.trim() === '' ? '' : normalizeBudgetMoneyInput(manualCashInput, locale);
+  const normalizedManualCash =
+    manualCashInput.trim() === '' ? '' : normalizeBudgetMoneyInput(manualCashInput, locale, maxMoneyDecimals);
   const manualCashValid =
     manualCashInput.trim() === '' ||
     (normalizedManualCash !== '' && NON_NEGATIVE_MONEY_RE.test(normalizedManualCash));
@@ -272,9 +295,9 @@ export function HrHireSimulatorDrawer({
           <form id={`${uid}-form`} onSubmit={handleSubmit} className="space-y-4">
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <Label htmlFor={`${uid}-gross`}>{t('grossLabel')}</Label>
+                <Label htmlFor={`${uid}-gross`}>{t('grossLabel', { currency: simCurrency })}</Label>
                 <div className="flex flex-wrap gap-1">
-                  {QUICK_GROSS_PRESETS.map((preset) => (
+                  {grossPresets.map((preset) => (
                     <Button
                       key={preset}
                       type="button"
@@ -284,7 +307,7 @@ export function HrHireSimulatorDrawer({
                       onClick={() => setGrossInput(preset)}
                       data-testid={`hr-hire-sim-preset-${preset}`}
                     >
-                      {f.money(preset, 'VND')}
+                      {f.money(preset, simCurrency)}
                     </Button>
                   ))}
                 </div>
@@ -512,31 +535,31 @@ export function HrHireSimulatorDrawer({
                 <div>
                   <dt className="text-xs text-muted-foreground">{t('perHireGross')}</dt>
                   <dd className="font-medium tabular-nums">
-                    <MoneyText>{f.money(sim.perHireMonthlyGrossVnd, 'VND')}</MoneyText>
+                    <MoneyText>{f.money(sim.perHireMonthlyGrossVnd, simCurrency)}</MoneyText>
                   </dd>
                 </div>
                 <div>
                   <dt className="text-xs text-muted-foreground">{t('perHireBurden')}</dt>
                   <dd className="font-medium tabular-nums" data-testid="hr-hire-sim-burden">
-                    <MoneyText>{f.money(sim.perHireEmployerBurdenVnd, 'VND')}</MoneyText>
+                    <MoneyText>{f.money(sim.perHireEmployerBurdenVnd, simCurrency)}</MoneyText>
                   </dd>
                   <p className="text-xs text-muted-foreground tabular-nums">
                     {t('burdenBreakdown', {
-                      insurance: f.money(sim.employerInsuranceTotalVnd, 'VND'),
-                      union: f.money(sim.unionFeeEmployerVnd, 'VND'),
+                      insurance: f.money(sim.employerInsuranceTotalVnd, simCurrency),
+                      union: f.money(sim.unionFeeEmployerVnd, simCurrency),
                     })}
                   </p>
                 </div>
                 <div>
                   <dt className="text-xs text-muted-foreground">{t('perHireTetAccrual')}</dt>
                   <dd className="font-medium tabular-nums" data-testid="hr-hire-sim-tet-accrual">
-                    <MoneyText>{f.money(sim.perHireTetAccrualVnd, 'VND')}</MoneyText>
+                    <MoneyText>{f.money(sim.perHireTetAccrualVnd, simCurrency)}</MoneyText>
                   </dd>
                 </div>
                 <div>
                   <dt className="text-xs text-muted-foreground">{t('perHireMonthlyAccrued')}</dt>
                   <dd className="font-semibold tabular-nums text-foreground">
-                    <MoneyText>{f.money(sim.perHireMonthlyAccruedCostVnd, 'VND')}</MoneyText>
+                    <MoneyText>{f.money(sim.perHireMonthlyAccruedCostVnd, simCurrency)}</MoneyText>
                   </dd>
                 </div>
               </dl>
@@ -547,26 +570,26 @@ export function HrHireSimulatorDrawer({
                     {t('incrementalMonthlyCash', { count: String(sim.count) })}
                   </dt>
                   <dd className="font-semibold tabular-nums text-foreground" data-testid="hr-hire-sim-monthly-impact">
-                    <MoneyText>{f.money(sim.incrementalMonthlyCashCostVnd, 'VND')}</MoneyText>
+                    <MoneyText>{f.money(sim.incrementalMonthlyCashCostVnd, simCurrency)}</MoneyText>
                   </dd>
                 </div>
                 <div>
                   <dt className="text-xs text-muted-foreground">{t('incrementalAnnualCash')}</dt>
                   <dd className="font-semibold tabular-nums text-foreground" data-testid="hr-hire-sim-annual-impact">
-                    <MoneyText>{f.money(sim.incrementalAnnualCashCostVnd, 'VND')}</MoneyText>
+                    <MoneyText>{f.money(sim.incrementalAnnualCashCostVnd, simCurrency)}</MoneyText>
                   </dd>
                 </div>
                 <div>
                   <dt className="text-xs text-muted-foreground">{t('projectedMonthlyTotal')}</dt>
                   <dd className="font-medium tabular-nums">
-                    <MoneyText>{f.money(sim.projectedMonthlyPayrollCostVnd, 'VND')}</MoneyText>
+                    <MoneyText>{f.money(sim.projectedMonthlyPayrollCostVnd, simCurrency)}</MoneyText>
                   </dd>
                 </div>
                 <div>
                   <dt className="text-xs text-muted-foreground">{t('budgetImpactAfter')}</dt>
                   <dd className="font-medium tabular-nums">
                     {sim.budgetVarianceAfterVnd !== null ? (
-                      <MoneyText>{formatSignedVnd(f.money, sim.budgetVarianceAfterVnd)}</MoneyText>
+                      <MoneyText>{formatSignedVnd(f.money, sim.budgetVarianceAfterVnd, simCurrency)}</MoneyText>
                     ) : (
                       <span className="text-muted-foreground">{t('noBudgetCapSet')}</span>
                     )}

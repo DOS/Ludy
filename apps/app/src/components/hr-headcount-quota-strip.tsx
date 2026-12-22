@@ -620,8 +620,8 @@ export function HrOpeningBudgetAdvisoryBanner({
           {data.hasConfiguredBudget && data.budgetCapVnd !== null && (
             <p className="tabular-nums">
               {t('adminCapSummary', {
-                projected: f.money(data.projectedTotalPayrollVnd, 'VND'),
-                cap: f.money(data.budgetCapVnd, 'VND'),
+                projected: f.money(data.projectedTotalPayrollVnd),
+                cap: f.money(data.budgetCapVnd),
                 variance:
                   data.varianceVnd !== null ? formatSignedVnd(f.money, data.varianceVnd) : '-',
               })}

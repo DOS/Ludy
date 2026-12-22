@@ -305,7 +305,7 @@ export function HrDepartmentCostPanel({
               <Card className="min-w-0 p-3" data-testid="hr-dept-cost-kpi-total">
                 <p className="text-xs text-muted-foreground">{t('kpiTotalPersonnelCost')}</p>
                 <p className="mt-1 text-xl font-semibold tabular-nums text-foreground">
-                  {f.money(data.totals.totalPersonnelCost, 'VND')}
+                  {f.money(data.totals.totalPersonnelCost)}
                 </p>
                 <p className="mt-1 text-xs text-subtle-foreground">
                   {t('kpiRunsMeta', {
@@ -318,7 +318,7 @@ export function HrDepartmentCostPanel({
               <Card className="min-w-0 p-3" data-testid="hr-dept-cost-kpi-gross">
                 <p className="text-xs text-muted-foreground">{t('kpiGrossPay')}</p>
                 <p className="mt-1 text-xl font-semibold tabular-nums text-foreground">
-                  {f.money(data.totals.grossPay, 'VND')}
+                  {f.money(data.totals.grossPay)}
                 </p>
                 <p className="mt-1 text-xs text-subtle-foreground">
                   {t('kpiEmployeesMeta', {
@@ -331,12 +331,12 @@ export function HrDepartmentCostPanel({
               <Card className="min-w-0 p-3" data-testid="hr-dept-cost-kpi-employer-ins">
                 <p className="text-xs text-muted-foreground">{t('kpiEmployerInsUnion')}</p>
                 <p className="mt-1 text-xl font-semibold tabular-nums text-foreground">
-                  {f.money(totalEmployerInsAndUnion, 'VND')}
+                  {f.money(totalEmployerInsAndUnion)}
                 </p>
                 <p className="mt-1 text-xs text-subtle-foreground">
                   {t('kpiEmployerInsMeta', {
-                    ins: f.money(data.totals.employerSocialInsurance, 'VND'),
-                    union: f.money(data.totals.employerUnionFee, 'VND'),
+                    ins: f.money(data.totals.employerSocialInsurance),
+                    union: f.money(data.totals.employerUnionFee),
                   })}
                 </p>
               </Card>
@@ -344,7 +344,7 @@ export function HrDepartmentCostPanel({
               <Card className="min-w-0 p-3" data-testid="hr-dept-cost-kpi-trips">
                 <p className="text-xs text-muted-foreground">{t('kpiTripExpenses')}</p>
                 <p className="mt-1 text-xl font-semibold tabular-nums text-foreground">
-                  {f.money(data.totals.approvedTripExpenses, 'VND')}
+                  {f.money(data.totals.approvedTripExpenses)}
                 </p>
                 <p className="mt-1 text-xs text-subtle-foreground">{t('kpiTripExpensesHint')}</p>
               </Card>
@@ -384,37 +384,37 @@ export function HrDepartmentCostPanel({
                             {data.totals.employeeCount}
                           </TableCell>
                           <TableCell data-label={t('colBasePay')} className={`${NUM} font-semibold`}>
-                            {f.money(data.totals.baseAndWorkPay, 'VND')}
+                            {f.money(data.totals.baseAndWorkPay)}
                           </TableCell>
                           <TableCell data-label={t('colAllowances')} className={`${NUM} font-semibold`}>
-                            {f.money(data.totals.allowances, 'VND')}
+                            {f.money(data.totals.allowances)}
                           </TableCell>
                           <TableCell data-label={t('colOvertime')} className={`${NUM} font-semibold`}>
-                            {f.money(data.totals.overtimePay, 'VND')}
+                            {f.money(data.totals.overtimePay)}
                           </TableCell>
                           <TableCell data-label={t('colBonuses')} className={`${NUM} font-semibold`}>
-                            {f.money(data.totals.bonusesAndCommissions, 'VND')}
+                            {f.money(data.totals.bonusesAndCommissions)}
                           </TableCell>
                           <TableCell data-label={t('colOtherGross')} className={`${NUM} font-semibold`}>
-                            {f.money(data.totals.otherGrossPay, 'VND')}
+                            {f.money(data.totals.otherGrossPay)}
                           </TableCell>
                           <TableCell data-label={t('colGross')} className={`${NUM} font-semibold`}>
-                            {f.money(data.totals.grossPay, 'VND')}
+                            {f.money(data.totals.grossPay)}
                           </TableCell>
                           <TableCell data-label={t('colEmployerIns')} className={`${NUM} font-semibold`}>
-                            {f.money(data.totals.employerSocialInsurance, 'VND')}
+                            {f.money(data.totals.employerSocialInsurance)}
                           </TableCell>
                           <TableCell data-label={t('colEmployerUnion')} className={`${NUM} font-semibold`}>
-                            {f.money(data.totals.employerUnionFee, 'VND')}
+                            {f.money(data.totals.employerUnionFee)}
                           </TableCell>
                           <TableCell data-label={t('colEmployerCost')} className={`${NUM} font-semibold`}>
-                            {f.money(data.totals.employerCost, 'VND')}
+                            {f.money(data.totals.employerCost)}
                           </TableCell>
                           <TableCell data-label={t('colTripExpenses')} className={`${NUM} font-semibold`}>
-                            {f.money(data.totals.approvedTripExpenses, 'VND')}
+                            {f.money(data.totals.approvedTripExpenses)}
                           </TableCell>
                           <TableCell data-label={t('colTotalCost')} className={`${NUM} font-semibold`}>
-                            {f.money(data.totals.totalPersonnelCost, 'VND')}
+                            {f.money(data.totals.totalPersonnelCost)}
                           </TableCell>
                         </TableRow>
                       }
@@ -431,37 +431,37 @@ export function HrDepartmentCostPanel({
                             {d.employeeCount}
                           </TableCell>
                           <TableCell data-label={t('colBasePay')} className={NUM}>
-                            {f.money(d.baseAndWorkPay, 'VND')}
+                            {f.money(d.baseAndWorkPay)}
                           </TableCell>
                           <TableCell data-label={t('colAllowances')} className={NUM}>
-                            {f.money(d.allowances, 'VND')}
+                            {f.money(d.allowances)}
                           </TableCell>
                           <TableCell data-label={t('colOvertime')} className={NUM}>
-                            {f.money(d.overtimePay, 'VND')}
+                            {f.money(d.overtimePay)}
                           </TableCell>
                           <TableCell data-label={t('colBonuses')} className={NUM}>
-                            {f.money(d.bonusesAndCommissions, 'VND')}
+                            {f.money(d.bonusesAndCommissions)}
                           </TableCell>
                           <TableCell data-label={t('colOtherGross')} className={NUM}>
-                            {f.money(d.otherGrossPay, 'VND')}
+                            {f.money(d.otherGrossPay)}
                           </TableCell>
                           <TableCell data-label={t('colGross')} className={NUM}>
-                            {f.money(d.grossPay, 'VND')}
+                            {f.money(d.grossPay)}
                           </TableCell>
                           <TableCell data-label={t('colEmployerIns')} className={NUM}>
-                            {f.money(d.employerSocialInsurance, 'VND')}
+                            {f.money(d.employerSocialInsurance)}
                           </TableCell>
                           <TableCell data-label={t('colEmployerUnion')} className={NUM}>
-                            {f.money(d.employerUnionFee, 'VND')}
+                            {f.money(d.employerUnionFee)}
                           </TableCell>
                           <TableCell data-label={t('colEmployerCost')} className={NUM}>
-                            {f.money(d.employerCost, 'VND')}
+                            {f.money(d.employerCost)}
                           </TableCell>
                           <TableCell data-label={t('colTripExpenses')} className={NUM}>
-                            {f.money(d.approvedTripExpenses, 'VND')}
+                            {f.money(d.approvedTripExpenses)}
                           </TableCell>
                           <TableCell data-label={t('colTotalCost')} className={`${NUM} font-medium`}>
-                            {f.money(d.totalPersonnelCost, 'VND')}
+                            {f.money(d.totalPersonnelCost)}
                           </TableCell>
                         </TableRow>
                       ))}
@@ -492,13 +492,13 @@ export function HrDepartmentCostPanel({
                             <TableCell className="font-semibold">{t('fnTotalLabel')}</TableCell>
                             <TableCell className="text-muted-foreground">-</TableCell>
                             <TableCell data-label={t('colGross')} className={`${NUM} font-semibold`}>
-                              {f.money(data.totals.grossPay, 'VND')}
+                              {f.money(data.totals.grossPay)}
                             </TableCell>
                             <TableCell data-label={t('colFnInsUnion')} className={`${NUM} font-semibold`}>
-                              {f.money(totalEmployerInsAndUnion, 'VND')}
+                              {f.money(totalEmployerInsAndUnion)}
                             </TableCell>
                             <TableCell data-label={t('colEmployerCost')} className={`${NUM} font-semibold`}>
-                              {f.money(data.totals.employerCost, 'VND')}
+                              {f.money(data.totals.employerCost)}
                             </TableCell>
                           </TableRow>
                         }
@@ -512,13 +512,13 @@ export function HrDepartmentCostPanel({
                               {fnRow.accountCode}
                             </TableCell>
                             <TableCell data-label={t('colGross')} className={NUM}>
-                              {f.money(fnRow.grossPay, 'VND')}
+                              {f.money(fnRow.grossPay)}
                             </TableCell>
                             <TableCell data-label={t('colFnInsUnion')} className={NUM}>
-                              {f.money(fnRow.employerInsuranceAndUnion, 'VND')}
+                              {f.money(fnRow.employerInsuranceAndUnion)}
                             </TableCell>
                             <TableCell data-label={t('colEmployerCost')} className={`${NUM} font-medium`}>
-                              {f.money(fnRow.totalPersonnelCost, 'VND')}
+                              {f.money(fnRow.totalPersonnelCost)}
                             </TableCell>
                           </TableRow>
                         ))}

@@ -81,10 +81,11 @@ function blockerBadgeVariant(code: HrOffboardingBlockerCode): 'destructive' | 'w
 function formatNetVnd(
   formatMoney: (value: string | null | undefined, currency?: string) => string,
   amount: string,
+  currency?: string,
 ): string {
   const dec = money(amount);
-  if (dec.isZero()) return formatMoney('0', 'VND');
-  const absFormatted = formatMoney(dec.abs().toFixed(), 'VND');
+  if (dec.isZero()) return formatMoney('0', currency);
+  const absFormatted = formatMoney(dec.abs().toFixed(), currency);
   return dec.isNegative() ? `-${absFormatted}` : absFormatted;
 }
 
@@ -212,7 +213,7 @@ export function HrOffboardingHubPanel({
     onSuccess: async (res) => {
       const msg = t('syncNotice', {
         month: res.month,
-        amount: f.money(res.syncedTotalAmount, 'VND'),
+        amount: f.money(res.syncedTotalAmount),
       });
       setActionNotice(msg);
       const invalidation = queryClient.invalidateQueries({ queryKey: orpc.hr.key() });
@@ -503,17 +504,17 @@ export function HrOffboardingHubPanel({
                       </TableCell>
                       <TableCell data-label={t('cols.leavePayout')} className={NUM}>
                         <div className="space-y-0.5">
-                          <MoneyText>{f.money(row.leavePayoutEstimate, 'VND')}</MoneyText>
+                          <MoneyText>{f.money(row.leavePayoutEstimate)}</MoneyText>
                           <p className="text-xs text-muted-foreground tabular-nums">
                             {t('leaveDaysUnit', { days: row.unusedLeaveDays })}
                           </p>
                         </div>
                       </TableCell>
                       <TableCell data-label={t('cols.severance')} className={NUM}>
-                        <MoneyText>{f.money(row.severanceEstimate, 'VND')}</MoneyText>
+                        <MoneyText>{f.money(row.severanceEstimate)}</MoneyText>
                       </TableCell>
                       <TableCell data-label={t('cols.advanceClawback')} className={NUM}>
-                        <MoneyText>{f.money(row.openAdvanceClawbackTotal, 'VND')}</MoneyText>
+                        <MoneyText>{f.money(row.openAdvanceClawbackTotal)}</MoneyText>
                       </TableCell>
                       <TableCell data-label={t('cols.totalNetPayable')} className={`${NUM} font-semibold`}>
                         <MoneyText>{formatNetVnd(f.money, row.totalNetPayable)}</MoneyText>
