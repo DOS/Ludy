@@ -306,7 +306,7 @@ export const honestNotOverdue = (sentenceText: string, citedTexts: readonly stri
 // proved or dropped as its plain form is (`CodeCountClaim.reading`); it is never kept by this reader, so a variant that a labelled line proves still goes on to the readers of dev, and one that no labelled line proves is dropped unless it is a quote. A count in words ("hai hóa đơn") is not read.
 // (2) A quote is no quote when the cited line puts the words under a negation or a condition (in the clause before them: "Không đúng là còn 2 …", "Nếu còn 2 … thì …", "Công ty khác còn 2 …"), when a consequence word or a question follows them in the same clause
 // ("… thì giảm giá", "…?"), or when a combining mark follows them (a letter that is not the last one of its word).
-type CodeCountClaim = { readonly kinds: readonly string[]; readonly reading: string; readonly quote: string };
+type CodeCountClaim = { readonly kinds: readonly string[]; readonly reading: string };
 const CODE_COUNT_CLAIMS: ReadonlyArray<{ readonly sentence: RegExp; readonly kinds: readonly string[] }> = [
   ...NOT_OVERDUE_SHAPES.map(({ shape }) => ({ sentence: shape, kinds: ['customer_receivable'] as readonly string[] })),
   { sentence: FACT_TOTALS[0]!.sentence, kinds: ['customer_receivable'] },
@@ -315,9 +315,9 @@ const CODE_COUNT_CLAIMS: ReadonlyArray<{ readonly sentence: RegExp; readonly kin
 const SIGNING_CLAIM_KINDS: readonly string[] = ['sign_contract'];
 const CLAIM_WRAPS: ReadonlyArray<readonly [string, string]> = [['(', ')'], ['[', ']'], ['"', '"'], ['\u201c', '\u201d'], ['\u00ab', '\u00bb'], ["'", "'"]];
 const CLAIM_PREFIX = /^(?:hiện tại|hiện nay|hiện|khách|tổng cộng|nhìn chung) /u;
-// The sentence with its marks and wrapping taken off (NFKC, lower case, one blank between words): the words a person would be said to have written.
-function peelClaim(text: string): string {
-  let peeled = safeNormalize(text, 'NFKC').toLowerCase().replace(/\s+/gu, ' ').trim();
+// The sentence with its marks and wrapping taken off (NFKC or NFC, lower case, one blank between words): the words a person would be said to have written.
+function peelClaim(text: string, form: 'NFC' | 'NFKC' = 'NFKC'): string {
+  let peeled = safeNormalize(text, form).toLowerCase().replace(/\s+/gu, ' ').trim();
   for (let round = 0; round < 8; round += 1) {
     const before = peeled;
     peeled = peeled.replace(/^[\s\-\u2013\u2014*\u2022>\u00b7]+/u, '').replace(/[\s.!?;:\u2026,\u3001\u3002]+$/u, '');
@@ -350,13 +350,13 @@ function claimReadings(peeled: string): string[] {
 // The quote is compared with both spellings of "hóa"/"hoá" read as one, as the shapes read them (the claim wordings take either).
 const foldTone = (text: string): string => text.replace(/o\u00e1/gu, '\u00f3a');
 function codeCountClaim(sentenceText: string): CodeCountClaim | null {
-  // A claim wording is short: a long text is no claim (and is not read, which bounds the work).
-  if (sentenceText.length > 240) return null;
+  // A claim wording is short: a long text is no claim (and is not read, which bounds the work). The length is that of the text after NFC with its blanks collapsed and trimmed (the reading of dev, `checkSentenceBase`), so padding with any blank cannot hide a claim.
+  if (safeNormalize(sentenceText, 'NFC').replace(/\s+/gu, ' ').trim().length > 240) return null;
   const quote = peelClaim(sentenceText);
   if (quote === '') return null;
   for (const reading of claimReadings(quote)) {
-    for (const { sentence, kinds } of CODE_COUNT_CLAIMS) if (sentence.test(reading)) return { kinds, reading, quote };
-    for (const shape of SIGNING_SHAPES) if (shape.test(reading)) return { kinds: SIGNING_CLAIM_KINDS, reading, quote };
+    for (const { sentence, kinds } of CODE_COUNT_CLAIMS) if (sentence.test(reading)) return { kinds, reading };
+    for (const shape of SIGNING_SHAPES) if (shape.test(reading)) return { kinds: SIGNING_CLAIM_KINDS, reading };
   }
   return null;
 }
@@ -368,32 +368,47 @@ const QUOTE_NEGATED_BEFORE = claimWord(
 const QUOTE_CONSEQUENCE_AFTER = claimWord('thì|then|hay không|phải không|đúng không|or not');
 // A clause ends at a stop, a comma, a semicolon, a colon, a mark of question or exclamation, a bracket or a bar (a decimal point or comma between two digits is none).
 const CLAUSE_END = /(?<![\p{N}])[,.]|[,.](?![\p{N}])|[;:!?\u2026\u3002\uff0c\uff1b\uff01\uff1f()[\]{}|]/gu;
-const CLAUSE_END_FIRST = new RegExp(CLAUSE_END.source, 'u');
-// Whether the quote at `at` in the line is said plainly: the clause before it holds no negation or condition, the clause after it no consequence word and no question, and no combining mark follows it.
-function quotedPlainly(line: string, at: number, quote: string): boolean {
-  const head = line.slice(0, at);
-  let clauseStart = 0;
-  for (const found of head.matchAll(CLAUSE_END)) clauseStart = (found.index ?? 0) + found[0].length;
-  if (QUOTE_NEGATED_BEFORE.test(head.slice(clauseStart))) return false;
-  const tail = line.slice(at + quote.length);
-  const end = CLAUSE_END_FIRST.exec(tail);
-  const clause = end === null ? tail : tail.slice(0, end.index);
+// How far from the quote a word is looked for in its clause: a clause longer than this is read by its last (before) and first (after) characters only, which bounds the work for each quote whatever the line.
+const CLAUSE_WINDOW = 200;
+// Whether the quote at `at` in the line is said plainly: the clause before it holds no negation or condition, the clause after it no consequence word and no question, and no combining mark follows it. `ends` are the clause ends of the whole line in
+// order (read once for the line), `from` is where to look for the first one that is not before `at`: the pointer only moves forward with the quote, so the line is read once.
+function quotedPlainly(line: string, ends: ReadonlyArray<{ readonly at: number; readonly length: number }>, state: { before: number; after: number }, at: number, quote: string): boolean {
+  while (state.before < ends.length && ends[state.before]!.at + ends[state.before]!.length <= at) state.before += 1;
+  const clauseStart = state.before === 0 ? 0 : ends[state.before - 1]!.at + ends[state.before - 1]!.length;
+  if (QUOTE_NEGATED_BEFORE.test(line.slice(Math.max(clauseStart, at - CLAUSE_WINDOW), at))) return false;
+  const quoteEnd = at + quote.length;
+  state.after = Math.max(state.after, state.before);
+  while (state.after < ends.length && ends[state.after]!.at < quoteEnd) state.after += 1;
+  const end = state.after < ends.length ? ends[state.after]! : null;
+  const clause = line.slice(quoteEnd, Math.min(end === null ? line.length : end.at, quoteEnd + CLAUSE_WINDOW));
   if (QUOTE_CONSEQUENCE_AFTER.test(clause)) return false;
-  return end === null || (end[0] !== '?' && end[0] !== '\uff1f');
+  return end === null || (line[end.at] !== '?' && line[end.at] !== '\uff1f');
+}
+const WORD_OR_MARK = /[\p{L}\p{N}\p{M}]/u;
+// Whether `quote` is a run of whole words of `line` that the line says plainly.
+function quotedIn(line: string, quote: string): boolean {
+  let at = line.indexOf(quote);
+  if (at === -1) return false;
+  const ends = [...line.matchAll(CLAUSE_END)].map((found) => ({ at: found.index ?? 0, length: found[0].length }));
+  const state = { before: 0, after: 0 };
+  for (; at !== -1; at = line.indexOf(quote, at + 1)) {
+    const before = at === 0 ? '' : (line[at - 1] as string);
+    const after = line[at + quote.length] ?? '';
+    if (!WORD_OR_MARK.test(before) && !WORD_OR_MARK.test(after) && quotedPlainly(line, ends, state, at, quote)) return true;
+  }
+  return false;
 }
 // Whether the whole sentence (its words, marks off) is written in a cited line that no label reads (a decision, an item, a deal, an invoice, a bill: the words of a person or of a line with no count label), as a run of whole words that the line says plainly.
+// The words are compared as dev compared them (NFC on both sides); a sentence that holds a compatibility character (a full-width digit) is also compared with the line in NFKC, which is how a person who wrote the same full-width words is quoted. A plain sentence is never
+// compared with a line in NFKC (a full-width line would then quote an ASCII sentence that dev drops).
 function quotesUnlabelledLine(sentenceText: string, citedTexts: readonly string[]): boolean {
-  const quote = foldTone(peelClaim(sentenceText));
-  if (quote === '') return false;
+  const exact = foldTone(peelClaim(sentenceText, 'NFC'));
+  const compat = foldTone(peelClaim(sentenceText, 'NFKC'));
+  if (exact === '' && compat === '') return false;
   return citedTexts.some((cited) => {
     if (base.labelledFactOf(withoutDays(cited)) !== null) return false;
-    const line = foldTone(safeNormalize(cited, 'NFC').toLowerCase().replace(/\s+/gu, ' '));
-    for (let at = line.indexOf(quote); at !== -1; at = line.indexOf(quote, at + 1)) {
-      const before = at === 0 ? '' : (line[at - 1] as string);
-      const after = line[at + quote.length] ?? '';
-      if (!/[\p{L}\p{N}\p{M}]/u.test(before) && !/[\p{L}\p{N}\p{M}]/u.test(after) && quotedPlainly(line, at, quote)) return true;
-    }
-    return false;
+    if (exact !== '' && quotedIn(foldTone(safeNormalize(cited, 'NFC').toLowerCase().replace(/\s+/gu, ' ')), exact)) return true;
+    return compat !== '' && compat !== exact && quotedIn(foldTone(safeNormalize(cited, 'NFKC').toLowerCase().replace(/\s+/gu, ' ')), compat);
   });
 }
 // A claim that no shape proved: dropped unless it cites no labelled line of its own kind and quotes an unlabelled line.

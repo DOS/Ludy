@@ -50,6 +50,49 @@ describe('a near variant of a claim wording is a claim: a count that only an unl
     }
   });
 
+  it('drops a claim wording padded with blanks, whatever blank and wherever it stands (the length is judged after the blanks are collapsed, as dev reads the text; 240 characters is the cap)', () => {
+    const human = decision('giữ hợp đồng 2 năm, 2 triệu');
+    const blanks = [' ', '\u00a0', '\u3000', '\ufeff', '\u2003', '\u2028', '\n', '\t'];
+    for (const sentence of ['Còn 2 hóa đơn chưa quá hạn.', 'Tổng 3 hóa đơn mở.', 'Còn 2 người chưa ký.', '2 invoices not overdue.', 'Khách có tổng 3 hóa đơn mở.']) {
+      for (const blank of blanks) {
+        const pad = blank.repeat(300);
+        const between = sentence.split(' ').join(blank.repeat(120));
+        for (const text of [`${sentence}${pad}`, `${pad}${sentence}`, `${pad}${sentence}${pad}`, between, between.normalize('NFD')]) {
+          expect(briefFiguresPaired(text, [human], undefined, ['decision']), JSON.stringify(blank)).toBe(false);
+        }
+      }
+    }
+  });
+
+  it('judges the length of a plain sentence at the boundary: a wording of 240 characters after the blanks are collapsed is read, and one blank more or less around it does not change that', () => {
+    const human = decision('giữ hợp đồng 2 năm, 2 triệu');
+    for (const sentence of ['Còn 2 hóa đơn chưa quá hạn.', 'Tổng 3 hóa đơn mở.']) {
+      for (const pad of [0, 1, 2, 5, 100, 241, 5000]) {
+        expect(briefFiguresPaired(`${' '.repeat(pad)}${sentence}${'\u3000'.repeat(pad)}`, [human], undefined, ['decision']), `${pad}`).toBe(false);
+      }
+    }
+  });
+
+  it('drops an ASCII sentence over a line that writes the same words in full-width digits (the words are compared as dev compared them)', () => {
+    for (const [sentence, line] of [
+      ['Còn 2 hóa đơn chưa quá hạn.', decision('Còn ２ hóa đơn chưa quá hạn')],
+      ['Tổng 3 hóa đơn mở.', decision('Tổng ３ hóa đơn mở')],
+      ['Còn 2 người chưa ký.', decision('Còn ２ người chưa ký cần nhắc')],
+    ] as const) {
+      for (const form of forms(sentence)) expect(briefFiguresPaired(form, [line], undefined, ['decision']), `${form} | ${line}`).toBe(false);
+    }
+  });
+
+  it('judges a long line in linear time: a line of 150,000 characters of negated quotes, with nothing that ends a clause, is dropped (not minutes of work)', () => {
+    const quotes = 'không đúng là còn 2 hóa đơn chưa quá hạn '.repeat(3750);
+    expect(quotes.length).toBeGreaterThan(150000);
+    expect(briefFiguresPaired('Còn 2 hóa đơn chưa quá hạn.', [decision(quotes)], undefined, ['decision'])).toBe(false);
+    const withStops = 'không đúng là còn 2 hóa đơn chưa quá hạn; '.repeat(3750);
+    expect(briefFiguresPaired('Còn 2 hóa đơn chưa quá hạn.', [decision(withStops)], undefined, ['decision'])).toBe(false);
+    const questions = 'còn 2 hóa đơn chưa quá hạn thì giảm giá '.repeat(3750);
+    expect(briefFiguresPaired('Còn 2 hóa đơn chưa quá hạn.', [decision(questions)], undefined, ['decision'])).toBe(false);
+  });
+
   it('drops every variant of every wording over a line of another kind that holds its figure, with no labelled line (K 2..4, four kinds of unlabelled line)', () => {
     for (let k = 2; k <= 4; k += 1) {
       const lines: ReadonlyArray<readonly [string, string]> = [
