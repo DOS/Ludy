@@ -52,7 +52,7 @@ curl -sS -X POST "https://app.ludy.vn/api/v1/sign/envelopes/<envelope-uuid>/send
   -H "Authorization: Bearer $LUDY_SIGN_API_KEY"
 ```
 
-### Download sealed PDF or audit certificate
+### Download sealed PDF or audit certificate (JSON)
 
 ```bash
 # Sealed PDF
@@ -60,10 +60,10 @@ curl -sS -L "https://app.ludy.vn/api/v1/sign/envelopes/<envelope-uuid>/sealed" \
   -H "Authorization: Bearer $LUDY_SIGN_API_KEY" \
   -o sealed.pdf
 
-# Audit certificate PDF
+# Audit certificate (JSON)
 curl -sS -L "https://app.ludy.vn/api/v1/sign/envelopes/<envelope-uuid>/certificate" \
   -H "Authorization: Bearer $LUDY_SIGN_API_KEY" \
-  -o certificate.pdf
+  -o certificate.json
 ```
 
 ---
@@ -74,32 +74,45 @@ Enable iframe embedding under **eSign -> Settings -> API Keys -> Embedded signin
 
 > Note on browser bundling: `@ludy/sign` is a workspace package in this AGPL monorepo. The browser embed helpers (`createLudySignEmbed`, `buildLudySignEmbedUrl`, `listenLudySignEmbedEvents`, `verifyLudySignPostMessage`) live in `packages/sign/src/embed.ts` with zero `node:*` imports and zero external dependencies, so external portals outside this monorepo can bundle `embed.ts` directly without Node polyfills.
 
-### Option A: Mount and listen with `createLudySignEmbed`
+### Option A: Self-contained browser embed (external portals, zero bundler polyfills)
+
+For external portals outside the Ludy monorepo, embed the sandboxed iframe directly with strict `event.origin` and `event.source` verification (no npm package or Node polyfills required):
 
 ```ts
-import { createLudySignEmbed } from '@ludy/sign';
+const LUDY_ORIGIN = 'https://app.ludy.vn';
+const iframe = document.createElement('iframe');
+iframe.src = `${LUDY_ORIGIN}/-/sign?embed=1&org=your-org#<one-time-signing-token>`;
+iframe.setAttribute(
+  'sandbox',
+  'allow-scripts allow-same-origin allow-forms allow-popups allow-downloads',
+);
+iframe.referrerPolicy = 'no-referrer';
+iframe.style.cssText = 'width:100%;height:720px;border:0';
+document.getElementById('sign-container')!.appendChild(iframe);
 
-const embed = createLudySignEmbed({
-  container: document.getElementById('sign-container')!,
-  baseUrl: 'https://app.ludy.vn',
-  orgSlug: 'your-org',
-  token: '<one-time-signing-token>',
-  onReady: () => console.log('Ceremony ready'),
-  onSigned: () => console.log('Document signed'),
-  onDeclined: () => console.log('Signer declined'),
-  onError: (evt) => console.error('Ceremony error', evt.status),
-});
+function onMessage(event: MessageEvent) {
+  if (event.origin !== LUDY_ORIGIN || event.source !== iframe.contentWindow) return;
+  if (event.data?.type === 'ludy:sign:ready') console.log('Ceremony ready');
+  if (event.data?.type === 'ludy:sign:signed') console.log('Document signed');
+  if (event.data?.type === 'ludy:sign:declined') console.log('Signer declined');
+  if (event.data?.type === 'ludy:sign:error') console.error('Ceremony error', event.data.status);
+}
 
-// Always clean up the message listener and iframe on unmount:
-// embed.destroy();
+window.addEventListener('message', onMessage);
+// Always clean up on unmount:
+// window.removeEventListener('message', onMessage);
+// iframe.remove();
 ```
 
-### Option B: Attach origin-verified listener to your own `<iframe>`
+### Option B: TypeScript helpers from `packages/sign/src/embed.ts` (zero `node:*` imports)
 
-If your React, Vue, or Next.js app renders the `<iframe>` itself using `buildLudySignEmbedUrl`, attach `listenLudySignEmbedEvents`:
+Inside the Ludy monorepo (or by copying `packages/sign/src/embed.ts` directly into your browser app), use `createLudySignEmbed` or `buildLudySignEmbedUrl` + `listenLudySignEmbedEvents`:
 
 ```ts
-import { buildLudySignEmbedUrl, listenLudySignEmbedEvents } from '@ludy/sign';
+import {
+  buildLudySignEmbedUrl,
+  listenLudySignEmbedEvents,
+} from './packages/sign/src/embed.ts';
 
 const { url, origin } = buildLudySignEmbedUrl({
   baseUrl: 'https://app.ludy.vn',
@@ -167,7 +180,7 @@ app.post(
       return res.status(401).json({ error: result.reason });
     }
 
-    // Deduplicate using result.eventId (Ludy-Event-Id) before processing.
+    // Deduplicate using the HMAC-authenticated body result.eventId (verified to match Ludy-Event-Id).
     const event = JSON.parse((req.body as Buffer).toString('utf8'));
     console.log('Verified eSign webhook:', result.eventId, event.eventType);
 

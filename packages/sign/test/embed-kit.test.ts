@@ -185,7 +185,7 @@ describe('verifyLudySignWebhookSignature', () => {
       headers: {
         'Ludy-Signature': signature,
         'Ludy-Timestamp': String(nowSeconds),
-        'Ludy-Event-Id': 'evt_001',
+        'Ludy-Event-Id': '00000000-0000-4000-8000-000000000001',
       },
       nowSeconds: nowSeconds + 45,
     });
@@ -193,9 +193,25 @@ describe('verifyLudySignWebhookSignature', () => {
     expect(result).toEqual({
       ok: true,
       timestamp: nowSeconds,
-      eventId: 'evt_001',
+      eventId: '00000000-0000-4000-8000-000000000001',
       matchedSignature: signature,
     });
+  });
+
+  it('rejects a tampered Ludy-Event-Id header that does not match the signed body eventId', () => {
+    const signature = computeLudySignWebhookSignature(SAMPLE_SECRET, nowSeconds, SAMPLE_BODY);
+    const result = verifyLudySignWebhookSignature({
+      rawBody: SAMPLE_BODY,
+      secret: SAMPLE_SECRET,
+      headers: {
+        'Ludy-Signature': signature,
+        'Ludy-Timestamp': String(nowSeconds),
+        'Ludy-Event-Id': 'tampered-replay-event-id',
+      },
+      nowSeconds,
+    });
+
+    expect(result).toEqual({ ok: false, reason: 'event_id_mismatch' });
   });
 
   it('supports dual-secret rotation headers (v1=<new>,v1=<previous>) and raw Uint8Array bodies', () => {
@@ -217,7 +233,7 @@ describe('verifyLudySignWebhookSignature', () => {
     expect(verified).toEqual({
       ok: true,
       timestamp: nowSeconds,
-      eventId: null,
+      eventId: '00000000-0000-4000-8000-000000000001',
       matchedSignature: prevSig,
     });
   });
@@ -241,14 +257,14 @@ describe('verifyLudySignWebhookSignature', () => {
       headers: new Headers({
         'Ludy-Signature': sig,
         'Ludy-Timestamp': String(nowSeconds),
-        'Ludy-Event-Id': 'evt_fetch_ok',
+        'Ludy-Event-Id': '00000000-0000-4000-8000-000000000001',
       }),
       nowSeconds,
     });
     expect(verifiedFetch).toEqual({
       ok: true,
       timestamp: nowSeconds,
-      eventId: 'evt_fetch_ok',
+      eventId: '00000000-0000-4000-8000-000000000001',
       matchedSignature: sig,
     });
 

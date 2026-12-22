@@ -48,7 +48,8 @@ export type LudySignWebhookFailureReason =
   | 'timestamp_out_of_range'
   | 'missing_signature'
   | 'invalid_signature_format'
-  | 'signature_mismatch';
+  | 'signature_mismatch'
+  | 'event_id_mismatch';
 
 export interface VerifyLudySignWebhookOptions {
   /** Exact raw request body bytes (string or Uint8Array) before JSON parsing. */
@@ -281,11 +282,32 @@ export function verifyLudySignWebhookSignature(
     return { ok: false, reason: 'signature_mismatch' };
   }
 
-  const eventId = options.eventIdHeader?.trim() || extracted?.eventId || null;
+  let signedEventId: string | null = null;
+  try {
+    const parsedBody = JSON.parse(bodyBuffer.toString('utf8')) as unknown;
+    if (
+      typeof parsedBody === 'object' &&
+      parsedBody !== null &&
+      typeof (parsedBody as Record<string, unknown>).eventId === 'string'
+    ) {
+      const candidateId = ((parsedBody as Record<string, unknown>).eventId as string).trim();
+      if (candidateId.length > 0) {
+        signedEventId = candidateId;
+      }
+    }
+  } catch {
+    // Non-JSON raw bodies are still HMAC-verified, with no authenticated body eventId.
+  }
+
+  const headerEventId = options.eventIdHeader?.trim() || extracted?.eventId || null;
+  if (signedEventId !== null && headerEventId !== null && headerEventId !== signedEventId) {
+    return { ok: false, reason: 'event_id_mismatch' };
+  }
+
   return {
     ok: true,
     timestamp: parsedTimestamp,
-    eventId,
+    eventId: signedEventId,
     matchedSignature,
   };
 }

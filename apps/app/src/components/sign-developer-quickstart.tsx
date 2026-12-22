@@ -21,28 +21,36 @@ export interface SignDeveloperQuickstartCardProps {
 
 const SAFE_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 
-function resolveSafeEmbedBaseUrl(): string {
-  if (typeof window !== 'undefined' && typeof window.location?.origin === 'string') {
-    if (window.location.origin.startsWith('https://')) {
-      return window.location.origin;
-    }
+export function resolveSafeEmbedBaseUrl(origin?: string | null): string {
+  const candidate =
+    origin !== undefined
+      ? origin
+      : typeof window !== 'undefined' && typeof window.location?.origin === 'string'
+        ? window.location.origin
+        : null;
+  if (typeof candidate === 'string' && candidate.startsWith('https://')) {
+    return candidate.replace(/\/+$/, '');
   }
   return 'https://<your-ludy-host>';
 }
 
-function resolveSafeApiBaseUrl(): string {
-  if (typeof window !== 'undefined' && typeof window.location?.origin === 'string') {
-    if (
-      window.location.origin.startsWith('https://') ||
-      window.location.origin.startsWith('http://')
-    ) {
-      return window.location.origin;
-    }
+export function resolveSafeApiBaseUrl(origin?: string | null): string {
+  const candidate =
+    origin !== undefined
+      ? origin
+      : typeof window !== 'undefined' && typeof window.location?.origin === 'string'
+        ? window.location.origin
+        : null;
+  if (
+    typeof candidate === 'string' &&
+    (candidate.startsWith('https://') || candidate.startsWith('http://'))
+  ) {
+    return candidate.replace(/\/+$/, '');
   }
   return 'https://<your-ludy-host>';
 }
 
-function resolveSafeSlug(orgSlug: string | null | undefined): string {
+export function resolveSafeSlug(orgSlug: string | null | undefined): string {
   const trimmed = orgSlug?.trim().toLowerCase() ?? '';
   return SAFE_SLUG_RE.test(trimmed) ? trimmed : 'your-org';
 }
@@ -52,24 +60,29 @@ export function buildSignDeveloperQuickstartSnippets(options: {
   apiBaseUrl: string;
   orgSlug: string;
 }): Record<SignQuickstartSnippetTab, string> {
-  const { embedBaseUrl, apiBaseUrl, orgSlug } = options;
+  const embedBaseUrl = resolveSafeEmbedBaseUrl(options.embedBaseUrl);
+  const apiBaseUrl = resolveSafeApiBaseUrl(options.apiBaseUrl);
+  const orgSlug = resolveSafeSlug(options.orgSlug);
 
   const embed = [
-    "import { createLudySignEmbed } from '@ludy/sign';",
+    '// Self-contained zero-dependency browser embed (no Node polyfills required).',
+    '// Inside the Ludy monorepo, you can also import createLudySignEmbed from packages/sign/src/embed.ts.',
+    `const LUDY_ORIGIN = '${embedBaseUrl}';`,
+    "const iframe = document.createElement('iframe');",
+    `iframe.src = \`\${LUDY_ORIGIN}/-/sign?embed=1&org=${orgSlug}#<one-time-signing-token>\`;`,
+    "iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-popups allow-downloads');",
+    "iframe.referrerPolicy = 'no-referrer';",
+    "iframe.style.cssText = 'width:100%;height:720px;border:0';",
+    "document.getElementById('sign-container')!.appendChild(iframe);",
     '',
-    'const embed = createLudySignEmbed({',
-    "  container: document.getElementById('sign-container')!,",
-    `  baseUrl: '${embedBaseUrl}',`,
-    `  orgSlug: '${orgSlug}',`,
-    "  token: '<one-time-signing-token>',",
-    "  onReady: () => console.log('Ceremony ready'),",
-    "  onSigned: () => console.log('Document signed'),",
-    "  onDeclined: () => console.log('Signer declined'),",
-    "  onError: (evt) => console.error('Embed error', evt.status),",
-    '});',
-    '',
-    '// Clean up listener and iframe when unmounting:',
-    '// embed.destroy();',
+    'function onMessage(event: MessageEvent) {',
+    '  if (event.origin !== LUDY_ORIGIN || event.source !== iframe.contentWindow) return;',
+    "  if (event.data?.type === 'ludy:sign:signed') console.log('Document signed');",
+    "  if (event.data?.type === 'ludy:sign:declined') console.log('Signer declined');",
+    "  if (event.data?.type === 'ludy:sign:error') console.error('Embed error', event.data.status);",
+    '}',
+    "window.addEventListener('message', onMessage);",
+    "// On unmount: window.removeEventListener('message', onMessage); iframe.remove();",
   ].join('\n');
 
   const webhook = [
@@ -86,7 +99,7 @@ export function buildSignDeveloperQuickstartSnippets(options: {
     'if (!result.ok) {',
     '  return res.status(401).json({ error: result.reason });',
     '}',
-    '// Deduplicate deliveries using result.eventId (Ludy-Event-Id).',
+    '// Deduplicate deliveries using the HMAC-authenticated body result.eventId.',
     'res.status(200).json({ ok: true });',
   ].join('\n');
 
