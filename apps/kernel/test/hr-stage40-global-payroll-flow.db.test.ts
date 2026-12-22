@@ -1168,5 +1168,27 @@ suite('HR Stage 40 S40-2 Global payroll engines, multi-currency GL, PDF, CSV, Ly
     });
     expect(kwSettlement.syncedUnusedLeaveAmount).toBe('384.615');
     expect(kwSettlement.syncedSeveranceAmount).toBe('0');
+
+    // 8d. KWD 3-decimal line.inputs.set (retroPay, advance) succeeds cleanly.
+    await kwOrg.exec(kwOrg.owner, 'hr.payroll.line.inputs.set', {
+      runId: kwRun.runId,
+      lineId: kwLine.id,
+      inputs: {
+        retroPay: '1.234',
+        advance: '2.345',
+      },
+    });
+    const kwAfterEdit = await kwOrg.query<HrRunSheet>(kwOrg.owner, 'hr.payroll.run.sheet', { runId: kwRun.runId });
+    expect(kwAfterEdit.lines[0]?.inputs.retroPay).toBe('1.234');
+    expect(kwAfterEdit.lines[0]?.inputs.advance).toBe('2.345');
+
+    // 9. VND-only sales commission sync is refused on USD runs (422) and does not block USD run approval.
+    await expect(
+      o.exec(o.owner, 'hr.commission.sync_payroll', {
+        legalEntityId: o.legalEntityId,
+        periodMonth: '2026-11',
+        runId: run13.runId,
+      }),
+    ).rejects.toMatchObject({ code: 'HR_POSTING_REQUIRES_VND', status: 422 });
   });
 });

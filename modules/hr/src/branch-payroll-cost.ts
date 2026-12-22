@@ -62,6 +62,13 @@ export interface WeightedBucketInput {
   weight: DecimalValue;
 }
 
+// `ludy_hr.payroll_branch_allocation` stores monetary columns as `numeric(16, 2)` (Stage 39A schema);
+// cap branch storage minor units at 2 so 0-dp (VND/JPY) and 2-dp (USD/EUR/GBP) keep exact precision
+// and 3-dp currencies (KWD/BHD) reconcile cleanly against stored scale-2 snapshots without false drift.
+function branchStorageMinorUnits(currency: string): number {
+  return Math.min(2, payrollCurrencyMinorUnits(currency));
+}
+
 function formatBranchMoney(value: DecimalValue, minorUnits: number): string {
   return minorUnits > 0 ? formatPayrollAmount(value, minorUnits) : toMoney(value);
 }
@@ -623,7 +630,7 @@ async function computeLiveRunBranchAllocation(
           .where('id', '=', run.id)
           .executeTakeFirst(),
   ]);
-  const runMinorUnits = payrollCurrencyMinorUnits(runCurrencyRow?.currency ?? 'VND');
+  const runMinorUnits = branchStorageMinorUnits(runCurrencyRow?.currency ?? 'VND');
 
   const activeLocations = locationRows.filter((l) => l.archived_at === null);
   const locationsById = new Map(
@@ -911,6 +918,7 @@ async function loadPriorMonthBranchSnapshot(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   legalEntityId: string,
   month: string,
+  currentCurrency: string,
 ): Promise<{
   month: string;
   runId: string;
@@ -924,12 +932,13 @@ async function loadPriorMonthBranchSnapshot(
     .where('org_id', '=', ctx.orgId)
     .where('legal_entity_id', '=', legalEntityId)
     .where('month', '=', prevMonth)
+    .where('currency', '=', currentCurrency)
     .where('status', '<>', 'draft')
     .orderBy('created_at', 'desc')
     .limit(1)
     .executeTakeFirst();
   if (!prevRun) return null;
-  const prevMinorUnits = payrollCurrencyMinorUnits(prevRun.currency);
+  const prevMinorUnits = branchStorageMinorUnits(prevRun.currency);
 
   const stored = await ctx.trx
     .selectFrom('ludy_hr.payroll_branch_allocation')
@@ -1091,7 +1100,7 @@ async function computeBranchPayrollCostReport(
     };
   }
   const runCurrency = run.currency;
-  const runMinorUnits = payrollCurrencyMinorUnits(runCurrency);
+  const runMinorUnits = branchStorageMinorUnits(runCurrency);
 
   const storedRows = await ctx.trx
     .selectFrom('ludy_hr.payroll_branch_allocation')
@@ -1210,7 +1219,7 @@ async function computeBranchPayrollCostReport(
         }))
     : liveCalc!.allocation.buckets;
 
-  const priorSnapshot = await loadPriorMonthBranchSnapshot(ctx, legalEntityId, run.month);
+  const priorSnapshot = await loadPriorMonthBranchSnapshot(ctx, legalEntityId, run.month, runCurrency);
 
   const labelFor = (locId: string | null) => {
     if (locId === null) {
@@ -1342,11 +1351,11 @@ async function computeBranchPayrollCostReport(
     .where('status', '=', 'calculated')
     .executeTakeFirst();
   const runEmployeeCount = Number(runLineAgg?.cnt ?? 0);
-  const rawRunEmployerCost = safeMoney(runLineAgg?.sum_employer_cost);
+  const roundedRunEmployerCost = nonNegVnd(safeMoney(runLineAgg?.sum_employer_cost), runMinorUnits);
   const runGrossVnd = formatBranchMoney(nonNegVnd(safeMoney(runLineAgg?.sum_gross), runMinorUnits), runMinorUnits);
   const runNetVnd = formatBranchMoney(nonNegVnd(safeMoney(runLineAgg?.sum_net), runMinorUnits), runMinorUnits);
-  const runEmployerCostVnd = formatBranchMoney(nonNegVnd(rawRunEmployerCost, runMinorUnits), runMinorUnits);
-  const driftVnd = formatBranchMoney(totEmpCost.minus(rawRunEmployerCost).toDecimalPlaces(runMinorUnits), runMinorUnits);
+  const runEmployerCostVnd = formatBranchMoney(roundedRunEmployerCost, runMinorUnits);
+  const driftVnd = formatBranchMoney(totEmpCost.minus(roundedRunEmployerCost).toDecimalPlaces(runMinorUnits), runMinorUnits);
 
   const deterministicChecks: HrAttendancePayDeterministicCheck[] = [];
   if (spikeAliases.length > 0) {
@@ -1454,9 +1463,9 @@ export async function computeBranchCostSpikeCountForEntity(
       .limit(1)
       .executeTakeFirst(),
   ]);
-  if (!curRun || !prevRun) return 0;
-  const curMinor = payrollCurrencyMinorUnits(curRun.currency);
-  const prevMinor = payrollCurrencyMinorUnits(prevRun.currency);
+  if (!curRun || !prevRun || curRun.currency !== prevRun.currency) return 0;
+  const curMinor = branchStorageMinorUnits(curRun.currency);
+  const prevMinor = branchStorageMinorUnits(prevRun.currency);
 
   const [curStored, prevStored] = await Promise.all([
     ctx.trx

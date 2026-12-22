@@ -153,6 +153,15 @@ export const contractorPostingSubmit = defineCommand({
       );
     }
 
+    const stampedPack = eligible[0]!.localization_pack;
+    if (eligible.some((r) => r.localization_pack !== stampedPack)) {
+      throw new DomainError(
+        'HR_POSTING_CURRENCY_MISMATCH',
+        422,
+        'Cannot post a single contractor batch mixing Vietnam and Global Mode payouts; post each pack separately',
+      );
+    }
+
     const defaultGlobalRegime = (): PayrollRegime => {
       const country = (tenantLocale.country_code ?? '').trim().toUpperCase();
       if (country === 'US') return 'us_gaap';
@@ -161,7 +170,7 @@ export const contractorPostingSubmit = defineCommand({
     };
 
     let regime: PayrollRegime =
-      tenantLocale.localization_pack === 'global' ? defaultGlobalRegime() : 'tt133';
+      stampedPack === 'global' ? defaultGlobalRegime() : 'tt133';
     if (ctx.installed('finance')) {
       try {
         const res = await ctx.tryRun<{ regime: string; chartVersion: string }>(
@@ -188,7 +197,7 @@ export const contractorPostingSubmit = defineCommand({
 
     const isVnRegime = regime === 'tt133' || regime === 'tt99';
     if (
-      (tenantLocale.localization_pack === 'vn' || isVnRegime) &&
+      (stampedPack === 'vn' || isVnRegime) &&
       tenantLocale.base_currency !== 'VND'
     ) {
       throw new DomainError(
@@ -197,7 +206,7 @@ export const contractorPostingSubmit = defineCommand({
         'Hạch toán chi trả cộng tác viên sang Tài chính hiện chỉ hỗ trợ tổ chức dùng đồng tiền cơ sở VND',
       );
     }
-    if (tenantLocale.localization_pack === 'global' && isVnRegime) {
+    if (stampedPack === 'global' && isVnRegime) {
       throw new DomainError(
         'HR_POSTING_MISMATCH',
         422,
@@ -224,11 +233,11 @@ export const contractorPostingSubmit = defineCommand({
 
     const monthLabel = `${input.payoutMonth.slice(5, 7)}/${input.payoutMonth.slice(0, 4)}`;
     const description =
-      tenantLocale.localization_pack === 'global'
+      stampedPack === 'global'
         ? `Contractor payout accrual ${monthLabel} (${eligible.length} payout(s))`
         : `Hạch toán chi trả cộng tác viên tháng ${monthLabel} (${eligible.length} khoản)`;
     const regulatoryNote =
-      tenantLocale.localization_pack === 'global'
+      stampedPack === 'global'
         ? `International accounting map (${regime}). Human approval in Inbox is required before posting to the general ledger.`
         : HR_CONTRACTOR_POSTING_REGULATORY_NOTE;
 
@@ -272,7 +281,7 @@ export const contractorPostingSubmit = defineCommand({
       postingDate,
       regime,
       currency: tenantLocale.base_currency,
-      localizationPack: tenantLocale.localization_pack,
+      localizationPack: stampedPack,
       payableAccount: built.payableAccount,
       payoutCount: eligible.length,
       grossTotal: built.grossTotal,

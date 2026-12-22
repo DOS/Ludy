@@ -9,7 +9,6 @@ import {
   leaveBaselineMeetsCategoryFloor,
   zHrAnnualLeaveBaseline,
   zHrLaborRuleRef,
-  zHrWage,
 } from './hr.ts';
 import { HR_VN_BANK_PRESET_CODES, type HrVnBankPresetCode } from './hr-bank-template.ts';
 
@@ -146,13 +145,13 @@ const zHrLineInputsEdit = zHrPayrollInputsObject
     maternityBhxhFromLedger: z.boolean().nullable().optional(),
     overtime: z.array(zHrOvertimeEntry).max(30).optional(),
     overtimeFromRequests: z.boolean().nullable().optional(),
-    retroPay: zHrWage.optional(),
+    retroPay: zHrPayrollAmount.optional(),
     retroPayFromAdjustments: z.boolean().nullable().optional(),
-    expenseReimbursement: zHrWage.optional(),
+    expenseReimbursement: zHrPayrollAmount.optional(),
     expenseReimbursementFromExpenses: z.boolean().nullable().optional(),
-    advance: zHrWage.optional(),
+    advance: zHrPayrollAmount.optional(),
     advanceFromRequests: z.boolean().nullable().optional(),
-    offsetDeduction: zHrWage.optional(),
+    offsetDeduction: zHrPayrollAmount.optional(),
     offsetFromAdjustments: z.boolean().nullable().optional(),
   })
   .refine(

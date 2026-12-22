@@ -1274,7 +1274,7 @@ export async function loadApprovedKpiByEmployee(
   employeeIds: readonly string[],
   legalEntityId: string,
   month: string,
-  options?: { commissionRunId?: string },
+  options?: { commissionRunId?: string; currency?: string },
 ): Promise<Map<string, Stage8cApprovedKpiSummary>> {
   const result = new Map<string, Stage8cApprovedKpiSummary>();
   if (employeeIds.length === 0) return result;
@@ -1296,9 +1296,11 @@ export async function loadApprovedKpiByEmployee(
     result.set(row.employee_id, current);
   }
 
-  // Stage 39C (#10856): fold explicitly synced approved sales commission lines (single-shot stamped
-  // with payroll_run_id by hr.commission.sync_payroll) into kpiCommission, floored at 0 VND per
-  // employee under VN Labor Code Art. 102 so excess clawback never reduces base salary or Stage 8C KPI.
+  // Stage 39C (#10856): sales commissions are strictly VND-only (`sales-commission.ts`), so skip folding
+  // VND commission statements into non-VND runs to prevent currency unit confusion.
+  if (options?.currency !== undefined && options.currency !== 'VND') {
+    return result;
+  }
   let commissionQuery = ctx.trx
     .selectFrom('ludy_hr.commission_statement_line')
     .select(['id', 'employee_id', 'commission_amount_vnd'])
@@ -1607,7 +1609,7 @@ export const runOpen = defineCommand({
       .returning('id')
       .executeTakeFirstOrThrow();
     const people = await peopleOf(ctx, entity.id, input.month);
-    // Last month's pay lines of the same entity, for what recurs.
+    // Last month's pay lines of the same entity, currency, and localization pack, for what recurs.
     const before = await ctx.trx
       .selectFrom('ludy_hr.payroll_line as l')
       .innerJoin('ludy_hr.payroll_run as r', (join) => join.onRef('r.org_id', '=', 'l.org_id').onRef('r.id', '=', 'l.run_id'))
@@ -1615,6 +1617,8 @@ export const runOpen = defineCommand({
       .where('l.org_id', '=', ctx.orgId)
       .where('r.legal_entity_id', '=', entity.id)
       .where('r.month', '=', previousMonth(input.month))
+      .where('r.currency', '=', tenant.base_currency)
+      .where('r.localization_pack', '=', tenant.localization_pack)
       .where('l.kind', '=', 'pay')
       .execute();
     const lastInputs = new Map(before.map((b) => [b.employee_id, { employment_id: b.employment_id, inputs: b.inputs }]));
@@ -1642,7 +1646,9 @@ export const runOpen = defineCommand({
       workedDaysByEmployee: openWorkedDaysByEmployee,
       currency: tenant.base_currency,
     });
-    const approvedKpiByEmployee = await loadApprovedKpiByEmployee(ctx, personIds, entity.id, input.month);
+    const approvedKpiByEmployee = await loadApprovedKpiByEmployee(ctx, personIds, entity.id, input.month, {
+      currency: tenant.base_currency,
+    });
     const globalRules = await loadGlobalRulesForRun(
       ctx,
       { legal_entity_id: entity.id, localization_pack: tenant.localization_pack },
@@ -1776,6 +1782,7 @@ export const runRecalculate = defineCommand({
     });
     const approvedKpiByEmployee = await loadApprovedKpiByEmployee(ctx, personIds, run.legal_entity_id, run.month, {
       commissionRunId: run.id,
+      currency: run.currency,
     });
     const globalRules = await loadGlobalRulesForRun(ctx, run, personIds);
     const linkedAdvIds: string[] = [];
@@ -3125,6 +3132,7 @@ export const runSyncStage8c = defineCommand({
     });
     const kpiByEmployee = await loadApprovedKpiByEmployee(ctx, paidEmployeeIds, payRun.legal_entity_id, payRun.month, {
       commissionRunId: payRun.id,
+      currency: payRun.currency,
     });
     const globalRules = await loadGlobalRulesForRun(ctx, payRun, paidEmployeeIds);
     const updates: { lineId: string; employmentId: string; inputs: HrPayrollInputs; figures: LineFigures }[] = [];
@@ -3224,6 +3232,7 @@ export async function syncEmployeeDraftPayrollStage8c(
   });
   const kpiByEmployee = await loadApprovedKpiByEmployee(ctx, [employeeId], legalEntityId, month, {
     commissionRunId: payRun.id,
+    currency: payRun.currency,
   });
   const s8c = syncStage8cInputs(parsed, catalogByEmployee.get(employeeId), kpiByEmployee.get(employeeId));
   await linkSyncedStage8cRun(ctx, payRun.id, s8c.kpiEntryIds);
@@ -3275,14 +3284,14 @@ export async function syncDraftPayrollCommissionsForRun(
   const targetRun = runId
     ? await ctx.trx
         .selectFrom('ludy_hr.payroll_run')
-        .select(['id', 'legal_entity_id', 'month', 'status', 'working_days'])
+        .select(['id', 'legal_entity_id', 'month', 'status', 'working_days', 'currency'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', runId)
         .forUpdate()
         .executeTakeFirst()
     : await ctx.trx
         .selectFrom('ludy_hr.payroll_run')
-        .select(['id', 'legal_entity_id', 'month', 'status', 'working_days'])
+        .select(['id', 'legal_entity_id', 'month', 'status', 'working_days', 'currency'])
         .where('org_id', '=', ctx.orgId)
         .where('legal_entity_id', '=', legalEntityId)
         .where('month', '=', periodMonth)
@@ -3305,6 +3314,13 @@ export async function syncDraftPayrollCommissionsForRun(
       'HR_RUN_NOT_DRAFT',
       409,
       'Kỳ lương đã duyệt, đã trả hoặc đã khóa nên không thể đồng bộ hoa hồng',
+    );
+  }
+  if (targetRun.currency !== 'VND') {
+    throw new DomainError(
+      'HR_POSTING_REQUIRES_VND',
+      422,
+      'Sales commission payroll sync currently supports VND payroll runs only',
     );
   }
 
@@ -3799,7 +3815,7 @@ export const runApprove = defineCommand({
     }
     const paidEmployeeIds = [...paidNow];
     const unsyncedCommissions =
-      paidEmployeeIds.length > 0
+      run.currency === 'VND' && paidEmployeeIds.length > 0
         ? await ctx.trx
             .selectFrom('ludy_hr.commission_statement_line')
             .select((eb) => eb.fn.count<string>('id').as('cnt'))

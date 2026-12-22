@@ -769,6 +769,7 @@ export const budgetPlanSeedBaseline = defineCommand({
       .select(['id', 'month'])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', legalEntityId)
+      .where('currency', '=', tenantLocale.baseCurrency)
       .where('status', 'in', [...LOCKED_RUN_STATUSES])
       .orderBy('month', 'desc')
       .orderBy('id', 'desc')
@@ -781,6 +782,7 @@ export const budgetPlanSeedBaseline = defineCommand({
         .select(['id'])
         .where('org_id', '=', ctx.orgId)
         .where('legal_entity_id', '=', legalEntityId)
+        .where('currency', '=', tenantLocale.baseCurrency)
         .where('status', 'in', [...LOCKED_RUN_STATUSES])
         .where('month', '=', latestRun.month)
         .execute();
