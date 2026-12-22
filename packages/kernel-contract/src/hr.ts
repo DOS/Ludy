@@ -208,6 +208,7 @@ export const zHrBankCode = z.string().regex(/^[A-Z0-9]{2,12}$/, 'bank code: 2 to
 
 export const zHrEmployeeAdd = z.strictObject({
   displayName: zName,
+  userId: zId.optional(),
   address: zAddress.optional(),
   phone: zPhone.optional(),
   emergencyContact: zEmergencyContact.optional(),

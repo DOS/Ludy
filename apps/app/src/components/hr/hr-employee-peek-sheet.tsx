@@ -320,11 +320,13 @@ export function TermsFields({
   value,
   onChange,
   defaultExpanded = false,
+  progressive = false,
 }: {
   id: string;
   value: TermsState;
   onChange: (patch: Partial<TermsState>) => void;
   defaultExpanded?: boolean;
+  progressive?: boolean;
 }) {
   const t = useTranslations('hrEmployees');
   const f = useFormat();
@@ -335,6 +337,312 @@ export function TermsFields({
   const derivedEnd = autoEndDateFor(value);
   const scheduledHoursInvalid =
     value.scheduledHoursPerDay.trim() !== '' && !scheduledHoursOk(value.scheduledHoursPerDay);
+
+  const regionField = (
+    <div className="space-y-1">
+      <Label htmlFor={`${id}-region`}>{t('region')}</Label>
+      <NativeSelect id={`${id}-region`} className="w-full max-w-full" value={value.region} onChange={(e) => onChange({ region: e.target.value as HrRegion })}>
+        {HR_REGIONS.map((k) => (
+          <NativeSelectOption key={k} value={k}>
+            {t('regionOption', { region: k })}
+          </NativeSelectOption>
+        ))}
+      </NativeSelect>
+    </div>
+  );
+
+  const payFunctionField = (
+    <div className="space-y-1">
+      <Label htmlFor={`${id}-function`}>{t('payFunction')}</Label>
+      <NativeSelect id={`${id}-function`} className="w-full max-w-full" value={value.payFunction} onChange={(e) => onChange({ payFunction: e.target.value as HrPayFunction })}>
+        {HR_PAY_FUNCTIONS.map((k) => (
+          <NativeSelectOption key={k} value={k}>
+            {t(`payFunctions.${k}`)}
+          </NativeSelectOption>
+        ))}
+      </NativeSelect>
+    </div>
+  );
+
+  const payBasisField = (
+    <div className="space-y-1">
+      <Label htmlFor={`${id}-pay-basis`}>{t('payBasis')}</Label>
+      <NativeSelect
+        id={`${id}-pay-basis`}
+        className="w-full max-w-full"
+        value={value.payBasis}
+        onChange={(e) => onChange({ payBasis: e.target.value as HrPayBasis })}
+        data-testid="hr-terms-pay-basis"
+      >
+        {HR_PAY_BASES.map((k) => (
+          <NativeSelectOption key={k} value={k}>
+            {t(`payBases.${k}`)}
+          </NativeSelectOption>
+        ))}
+      </NativeSelect>
+    </div>
+  );
+
+  const baseWageField = value.payBasis === 'monthly' ? (
+    <div className="space-y-1">
+      <Label htmlFor={`${id}-wage`}>{t('baseWage')}</Label>
+      <Input id={`${id}-wage`} value={value.baseWage} inputMode="numeric" maxLength={19} onChange={(e) => onChange({ baseWage: e.target.value.replace(/[^\d.]/g, '') })} />
+    </div>
+  ) : null;
+
+  const hourlyFields = value.payBasis === 'hourly' ? (
+    <>
+      <div className="space-y-1">
+        <Label htmlFor={`${id}-hourly-rate`}>{t('hourlyRate')}</Label>
+        <Input
+          id={`${id}-hourly-rate`}
+          value={value.hourlyRate}
+          inputMode="decimal"
+          maxLength={19}
+          className="max-md:min-h-11"
+          onChange={(e) => onChange({ hourlyRate: e.target.value.replace(/[^\d.]/g, '') })}
+          data-testid="hr-terms-hourly-rate"
+        />
+      </div>
+      <div className="space-y-1">
+        <Label htmlFor={`${id}-scheduled-hours`}>{t('scheduledHoursPerDay')}</Label>
+        <Input
+          id={`${id}-scheduled-hours`}
+          value={value.scheduledHoursPerDay}
+          inputMode="decimal"
+          maxLength={6}
+          placeholder={t('scheduledHoursPerDayPlaceholder')}
+          aria-invalid={scheduledHoursInvalid || undefined}
+          aria-describedby={
+            scheduledHoursInvalid
+              ? `${id}-scheduled-hours-error ${id}-scheduled-hours-hint`
+              : `${id}-scheduled-hours-hint`
+          }
+          className="max-md:min-h-11"
+          onChange={(e) => onChange({ scheduledHoursPerDay: e.target.value.replace(/[^\d.]/g, '') })}
+          data-testid="hr-terms-scheduled-hours"
+        />
+        <FieldError id={`${id}-scheduled-hours`}>
+          {scheduledHoursInvalid ? t('scheduledHoursPerDayError') : null}
+        </FieldError>
+        <p id={`${id}-scheduled-hours-hint`} className="text-xs text-muted-foreground">
+          {t('scheduledHoursPerDayHint')}
+        </p>
+      </div>
+    </>
+  ) : null;
+
+  const pieceRateField = value.payBasis === 'piece_rate' ? (
+    <div className="space-y-1">
+      <Label htmlFor={`${id}-piece-rate`}>{t('pieceRate')}</Label>
+      <Input
+        id={`${id}-piece-rate`}
+        value={value.pieceRate}
+        inputMode="decimal"
+        maxLength={19}
+        onChange={(e) => onChange({ pieceRate: e.target.value.replace(/[^\d.]/g, '') })}
+        data-testid="hr-terms-piece-rate"
+      />
+    </div>
+  ) : null;
+
+  const taxResidentField = (
+    <div className="space-y-1">
+      <Label htmlFor={`${id}-tax-resident`}>{t('taxResidency')}</Label>
+      <NativeSelect
+        id={`${id}-tax-resident`}
+        className="w-full max-w-full"
+        value={value.taxResident ? 'resident' : 'non_resident'}
+        onChange={(e) => onChange({ taxResident: e.target.value === 'resident' })}
+        data-testid="hr-terms-tax-resident"
+      >
+        <NativeSelectOption value="resident">{t('taxResidencyOptions.resident')}</NativeSelectOption>
+        <NativeSelectOption value="non_resident">{t('taxResidencyOptions.non_resident')}</NativeSelectOption>
+      </NativeSelect>
+    </div>
+  );
+
+  const contractDetailsSection = (
+    <div className="sm:col-span-full space-y-2">
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className={HR_PHONE_TARGET}
+        aria-expanded={expanded}
+        aria-pressed={expanded}
+        onClick={() => setExpanded((v) => !v)}
+        data-testid="hr-contract-details-toggle"
+      >
+        {t('contractDetailsToggle')}
+      </Button>
+      {expanded && (
+        <div className="grid gap-3 rounded-md bg-muted/30 p-3 sm:grid-cols-3" data-testid="hr-contract-details-panel">
+          <div className="space-y-1">
+            <Label htmlFor={`${id}-contract-form`}>{t('contractForm')}</Label>
+            <NativeSelect
+              id={`${id}-contract-form`}
+              value={value.contractForm}
+              onChange={(e) => onChange({ contractForm: e.target.value as HrContractForm | '' })}
+            >
+              <NativeSelectOption value="">{t('contractFormUnset')}</NativeSelectOption>
+              {HR_CONTRACT_FORMS.map((k) => (
+                <NativeSelectOption key={k} value={k}>
+                  {t(`contractForms.${k}`)}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor={`${id}-term-months`}>{t('termMonths')}</Label>
+            <Input
+              id={`${id}-term-months`}
+              value={value.termMonths}
+              inputMode="numeric"
+              maxLength={2}
+              onChange={(e) => onChange({ termMonths: e.target.value.replace(/\D/g, '') })}
+            />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor={`${id}-contract-end`}>{t('contractEndOn')}</Label>
+            <DateInput
+              id={`${id}-contract-end`}
+              value={value.contractEndOn}
+              onChange={(v) => onChange({ contractEndOn: v })}
+            />
+            {derivedEnd && (
+              <p className="text-xs text-muted-foreground" data-testid="hr-contract-auto-end">
+                {t('autoContractEndHint', { date: f.date(derivedEnd) })}
+              </p>
+            )}
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor={`${id}-fixed-seq`}>{t('fixedTermSequence')}</Label>
+            <NativeSelect
+              id={`${id}-fixed-seq`}
+              value={value.fixedTermSequence}
+              onChange={(e) => onChange({ fixedTermSequence: e.target.value as '' | '1' | '2' })}
+            >
+              <NativeSelectOption value="">{t('sequenceUnset')}</NativeSelectOption>
+              <NativeSelectOption value="1">{t('sequenceOptions.1')}</NativeSelectOption>
+              <NativeSelectOption value="2">{t('sequenceOptions.2')}</NativeSelectOption>
+            </NativeSelect>
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor={`${id}-probation-tier`}>{t('probationRoleTier')}</Label>
+            <NativeSelect
+              id={`${id}-probation-tier`}
+              value={value.probationRoleTier}
+              onChange={(e) => onChange({ probationRoleTier: e.target.value as HrProbationRoleTier | '' })}
+            >
+              <NativeSelectOption value="">{t('probationRoleUnset')}</NativeSelectOption>
+              {HR_PROBATION_ROLE_TIERS.map((k) => (
+                <NativeSelectOption key={k} value={k}>
+                  {t(`probationTiers.${k}`)}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor={`${id}-probation-end`}>{t('probationEndOn')}</Label>
+            <DateInput
+              id={`${id}-probation-end`}
+              value={value.probationEndOn}
+              onChange={(v) => onChange({ probationEndOn: v })}
+            />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor={`${id}-probation-wage`}>{t('probationWage')}</Label>
+            <Input
+              id={`${id}-probation-wage`}
+              value={value.probationWage}
+              inputMode="numeric"
+              maxLength={19}
+              onChange={(e) => onChange({ probationWage: e.target.value.replace(/[^\d.]/g, '') })}
+            />
+          </div>
+        </div>
+      )}
+      {errors.length > 0 && (
+        <div className="space-y-1" data-testid="hr-contract-validation-errors">
+          {errors.map((item, index) => (
+            <ErrorText key={`${item.code}-${index}`}>{t(`contractCheck.findings.${item.code}`)}</ErrorText>
+          ))}
+        </div>
+      )}
+      {warnings.length > 0 && (
+        <div className="space-y-1 text-xs text-warning" data-testid="hr-contract-validation-warnings">
+          {warnings.map((item, index) => (
+            <p key={`${item.code}-${index}`}>{t(`contractCheck.findings.${item.code}`)}</p>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+
+  if (progressive) {
+    const defaultsSummary = [
+      t('regionOption', { region: value.region }),
+      t(`payFunctions.${value.payFunction}`),
+      t(`payBases.${value.payBasis}`),
+      value.taxResident ? t('taxResidencyShort.resident') : t('taxResidencyShort.non_resident'),
+    ].join(' · ');
+
+    return (
+      <>
+        <div className="space-y-1">
+          <Label htmlFor={`${id}-from`}>{t('effectiveFrom')}</Label>
+          <DateInput id={`${id}-from`} value={value.effectiveFrom} onChange={(v) => onChange({ effectiveFrom: v })} />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor={`${id}-contract`}>{t('contractType')}</Label>
+          <NativeSelect id={`${id}-contract`} className="w-full max-w-full" value={value.contractType} onChange={(e) => onChange({ contractType: e.target.value as HrContractType })}>
+            {HR_CONTRACT_TYPES.map((k) => (
+              <NativeSelectOption key={k} value={k}>
+                {t(`contracts.${k}`)}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </div>
+        {baseWageField}
+        {contractDetailsSection}
+        <details
+          className="group sm:col-span-full rounded-lg border border-border/70 bg-muted/20 px-3 py-2"
+          data-testid="hr-add-payroll-defaults"
+        >
+          <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 text-xs font-medium text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring md:min-h-8 [&::-webkit-details-marker]:hidden">
+            <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span>{t('payrollDefaultsTitle')}</span>
+              <span className="font-normal text-muted-foreground" data-testid="hr-add-payroll-defaults-summary">
+                {defaultsSummary}
+              </span>
+            </span>
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={2}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </summary>
+          <div className="mt-3 grid gap-3 border-t border-border/60 pt-3 sm:grid-cols-2">
+            {regionField}
+            {payFunctionField}
+            {payBasisField}
+            {taxResidentField}
+            {hourlyFields}
+            {pieceRateField}
+          </div>
+        </details>
+      </>
+    );
+  }
+
   return (
     <>
       <div className="space-y-1">
@@ -351,230 +659,14 @@ export function TermsFields({
           ))}
         </NativeSelect>
       </div>
-      <div className="space-y-1">
-        <Label htmlFor={`${id}-region`}>{t('region')}</Label>
-        <NativeSelect id={`${id}-region`} className="w-full max-w-full" value={value.region} onChange={(e) => onChange({ region: e.target.value as HrRegion })}>
-          {HR_REGIONS.map((k) => (
-            <NativeSelectOption key={k} value={k}>
-              {t('regionOption', { region: k })}
-            </NativeSelectOption>
-          ))}
-        </NativeSelect>
-      </div>
-      <div className="space-y-1">
-        <Label htmlFor={`${id}-function`}>{t('payFunction')}</Label>
-        <NativeSelect id={`${id}-function`} className="w-full max-w-full" value={value.payFunction} onChange={(e) => onChange({ payFunction: e.target.value as HrPayFunction })}>
-          {HR_PAY_FUNCTIONS.map((k) => (
-            <NativeSelectOption key={k} value={k}>
-              {t(`payFunctions.${k}`)}
-            </NativeSelectOption>
-          ))}
-        </NativeSelect>
-      </div>
-      <div className="space-y-1">
-        <Label htmlFor={`${id}-pay-basis`}>{t('payBasis')}</Label>
-        <NativeSelect
-          id={`${id}-pay-basis`}
-          className="w-full max-w-full"
-          value={value.payBasis}
-          onChange={(e) => onChange({ payBasis: e.target.value as HrPayBasis })}
-          data-testid="hr-terms-pay-basis"
-        >
-          {HR_PAY_BASES.map((k) => (
-            <NativeSelectOption key={k} value={k}>
-              {t(`payBases.${k}`)}
-            </NativeSelectOption>
-          ))}
-        </NativeSelect>
-      </div>
-      {value.payBasis === 'monthly' && (
-        <div className="space-y-1">
-          <Label htmlFor={`${id}-wage`}>{t('baseWage')}</Label>
-          <Input id={`${id}-wage`} value={value.baseWage} inputMode="numeric" maxLength={19} onChange={(e) => onChange({ baseWage: e.target.value.replace(/[^\d.]/g, '') })} />
-        </div>
-      )}
-      {value.payBasis === 'hourly' && (
-        <>
-          <div className="space-y-1">
-            <Label htmlFor={`${id}-hourly-rate`}>{t('hourlyRate')}</Label>
-            <Input
-              id={`${id}-hourly-rate`}
-              value={value.hourlyRate}
-              inputMode="decimal"
-              maxLength={19}
-              className="max-md:min-h-11"
-              onChange={(e) => onChange({ hourlyRate: e.target.value.replace(/[^\d.]/g, '') })}
-              data-testid="hr-terms-hourly-rate"
-            />
-          </div>
-          <div className="space-y-1">
-            <Label htmlFor={`${id}-scheduled-hours`}>{t('scheduledHoursPerDay')}</Label>
-            <Input
-              id={`${id}-scheduled-hours`}
-              value={value.scheduledHoursPerDay}
-              inputMode="decimal"
-              maxLength={6}
-              placeholder={t('scheduledHoursPerDayPlaceholder')}
-              aria-invalid={scheduledHoursInvalid || undefined}
-              aria-describedby={
-                scheduledHoursInvalid
-                  ? `${id}-scheduled-hours-error ${id}-scheduled-hours-hint`
-                  : `${id}-scheduled-hours-hint`
-              }
-              className="max-md:min-h-11"
-              onChange={(e) => onChange({ scheduledHoursPerDay: e.target.value.replace(/[^\d.]/g, '') })}
-              data-testid="hr-terms-scheduled-hours"
-            />
-            <FieldError id={`${id}-scheduled-hours`}>
-              {scheduledHoursInvalid ? t('scheduledHoursPerDayError') : null}
-            </FieldError>
-            <p id={`${id}-scheduled-hours-hint`} className="text-xs text-muted-foreground">
-              {t('scheduledHoursPerDayHint')}
-            </p>
-          </div>
-        </>
-      )}
-      {value.payBasis === 'piece_rate' && (
-        <div className="space-y-1">
-          <Label htmlFor={`${id}-piece-rate`}>{t('pieceRate')}</Label>
-          <Input
-            id={`${id}-piece-rate`}
-            value={value.pieceRate}
-            inputMode="decimal"
-            maxLength={19}
-            onChange={(e) => onChange({ pieceRate: e.target.value.replace(/[^\d.]/g, '') })}
-            data-testid="hr-terms-piece-rate"
-          />
-        </div>
-      )}
-      <div className="space-y-1">
-        <Label htmlFor={`${id}-tax-resident`}>{t('taxResidency')}</Label>
-        <NativeSelect
-          id={`${id}-tax-resident`}
-          className="w-full max-w-full"
-          value={value.taxResident ? 'resident' : 'non_resident'}
-          onChange={(e) => onChange({ taxResident: e.target.value === 'resident' })}
-          data-testid="hr-terms-tax-resident"
-        >
-          <NativeSelectOption value="resident">{t('taxResidencyOptions.resident')}</NativeSelectOption>
-          <NativeSelectOption value="non_resident">{t('taxResidencyOptions.non_resident')}</NativeSelectOption>
-        </NativeSelect>
-      </div>
-      <div className="sm:col-span-full space-y-2">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className={HR_PHONE_TARGET}
-          aria-expanded={expanded}
-          aria-pressed={expanded}
-          onClick={() => setExpanded((v) => !v)}
-          data-testid="hr-contract-details-toggle"
-        >
-          {t('contractDetailsToggle')}
-        </Button>
-        {expanded && (
-          <div className="grid gap-3 rounded-md bg-muted/30 p-3 sm:grid-cols-3" data-testid="hr-contract-details-panel">
-            <div className="space-y-1">
-              <Label htmlFor={`${id}-contract-form`}>{t('contractForm')}</Label>
-              <NativeSelect
-                id={`${id}-contract-form`}
-                value={value.contractForm}
-                onChange={(e) => onChange({ contractForm: e.target.value as HrContractForm | '' })}
-              >
-                <NativeSelectOption value="">{t('contractFormUnset')}</NativeSelectOption>
-                {HR_CONTRACT_FORMS.map((k) => (
-                  <NativeSelectOption key={k} value={k}>
-                    {t(`contractForms.${k}`)}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor={`${id}-term-months`}>{t('termMonths')}</Label>
-              <Input
-                id={`${id}-term-months`}
-                value={value.termMonths}
-                inputMode="numeric"
-                maxLength={2}
-                onChange={(e) => onChange({ termMonths: e.target.value.replace(/\D/g, '') })}
-              />
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor={`${id}-contract-end`}>{t('contractEndOn')}</Label>
-              <DateInput
-                id={`${id}-contract-end`}
-                value={value.contractEndOn}
-                onChange={(v) => onChange({ contractEndOn: v })}
-              />
-              {derivedEnd && (
-                <p className="text-xs text-muted-foreground" data-testid="hr-contract-auto-end">
-                  {t('autoContractEndHint', { date: f.date(derivedEnd) })}
-                </p>
-              )}
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor={`${id}-fixed-seq`}>{t('fixedTermSequence')}</Label>
-              <NativeSelect
-                id={`${id}-fixed-seq`}
-                value={value.fixedTermSequence}
-                onChange={(e) => onChange({ fixedTermSequence: e.target.value as '' | '1' | '2' })}
-              >
-                <NativeSelectOption value="">{t('sequenceUnset')}</NativeSelectOption>
-                <NativeSelectOption value="1">{t('sequenceOptions.1')}</NativeSelectOption>
-                <NativeSelectOption value="2">{t('sequenceOptions.2')}</NativeSelectOption>
-              </NativeSelect>
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor={`${id}-probation-tier`}>{t('probationRoleTier')}</Label>
-              <NativeSelect
-                id={`${id}-probation-tier`}
-                value={value.probationRoleTier}
-                onChange={(e) => onChange({ probationRoleTier: e.target.value as HrProbationRoleTier | '' })}
-              >
-                <NativeSelectOption value="">{t('probationRoleUnset')}</NativeSelectOption>
-                {HR_PROBATION_ROLE_TIERS.map((k) => (
-                  <NativeSelectOption key={k} value={k}>
-                    {t(`probationTiers.${k}`)}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor={`${id}-probation-end`}>{t('probationEndOn')}</Label>
-              <DateInput
-                id={`${id}-probation-end`}
-                value={value.probationEndOn}
-                onChange={(v) => onChange({ probationEndOn: v })}
-              />
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor={`${id}-probation-wage`}>{t('probationWage')}</Label>
-              <Input
-                id={`${id}-probation-wage`}
-                value={value.probationWage}
-                inputMode="numeric"
-                maxLength={19}
-                onChange={(e) => onChange({ probationWage: e.target.value.replace(/[^\d.]/g, '') })}
-              />
-            </div>
-          </div>
-        )}
-        {errors.length > 0 && (
-          <div className="space-y-1" data-testid="hr-contract-validation-errors">
-            {errors.map((item, index) => (
-              <ErrorText key={`${item.code}-${index}`}>{t(`contractCheck.findings.${item.code}`)}</ErrorText>
-            ))}
-          </div>
-        )}
-        {warnings.length > 0 && (
-          <div className="space-y-1 text-xs text-warning" data-testid="hr-contract-validation-warnings">
-            {warnings.map((item, index) => (
-              <p key={`${item.code}-${index}`}>{t(`contractCheck.findings.${item.code}`)}</p>
-            ))}
-          </div>
-        )}
-      </div>
+      {regionField}
+      {payFunctionField}
+      {payBasisField}
+      {baseWageField}
+      {hourlyFields}
+      {pieceRateField}
+      {taxResidentField}
+      {contractDetailsSection}
     </>
   );
 }

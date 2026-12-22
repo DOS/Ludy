@@ -6597,6 +6597,12 @@ export const vi = {
     createdToast: 'Đã thêm nhân viên {name}.',
     empty: 'Chưa có nhân viên',
     emptyHint: 'Thêm người đầu tiên với họ tên và lương cơ bản.',
+    emptyOnboardingHint: 'Bắt đầu bằng cách thêm nhân viên đầu tiên, nhập nhanh từ Excel/CSV, hoặc chọn thành viên đã có tài khoản bên dưới.',
+    addMoreDetailsTitle: 'Thông tin bổ sung (CCCD, ngân hàng, thuế, BHXH)',
+    addMoreDetailsHint: 'Có thể điền sau hoặc tự điền qua OCR',
+    payrollDefaultsTitle: 'Mặc định tính lương & thuế',
+    unlinkedMembersBanner: '{count} thành viên tổ chức chưa có hồ sơ nhân viên. Bấm để tạo nhanh:',
+    unlinkedMembersMore: '+{count} thành viên khác (chọn trong biểu mẫu Thêm nhân viên)',
     showEnded: 'Hiện cả người đã nghỉ',
     ended: 'Đã nghỉ',
     open: 'Mở',
@@ -6728,8 +6734,11 @@ export const vi = {
     },
     ocr: {
       title: 'Tự động điền từ ảnh/PDF CCCD hoặc sổ BHXH',
+      compactTitle: 'Quét CCCD / BHXH để tự điền',
       pdplNotice: 'Xử lý ngoại tuyến hoàn toàn trong bộ nhớ của dịch vụ trích xuất nội bộ, không gửi ra internet và không lưu ảnh gốc lên máy chủ (Luật BVDLCN 91/2025/QH15).',
+      pdplInfoLabel: 'Thông tin bảo mật xử lý ngoại tuyến OCR',
       uploadButton: 'Quét CCCD / BHXH (PDF, PNG, JPEG, WebP)',
+      compactUploadButton: 'Chọn ảnh / PDF',
       scanning: 'Đang đọc tài liệu ngoại tuyến...',
       unavailableNotice: 'Dịch vụ OCR ngoại tuyến đang tắt hoặc chưa sẵn sàng. Bạn vẫn có thể nhập thông tin thủ công bình thường.',
       noTextNotice: 'Không đọc được chữ hoặc mã QR từ tệp này. Vui lòng nhập thông tin thủ công bên dưới.',
@@ -6774,6 +6783,7 @@ export const vi = {
     linkedMember: 'Tài khoản thành viên',
     noLinkedMember: '(Chưa liên kết tài khoản)',
     linkedMemberHint: 'Cho phép nhân viên tự xem phiếu lương đã duyệt, số dư phép năm và gửi đơn xin nghỉ tại Cổng nhân viên.',
+    addLinkedMemberHint: 'Tùy chọn: chọn thành viên để tự động điền họ tên và liên kết Cổng nhân viên ngay khi tạo. Để trống nếu nhân viên chưa có tài khoản.',
     address: 'Địa chỉ',
     identityNumber: 'Số căn cước / hộ chiếu',
     accountNumber: 'Số tài khoản ngân hàng',
@@ -6828,6 +6838,10 @@ export const vi = {
     taxResidencyOptions: {
       resident: 'Cá nhân cư trú (biểu lũy tiến)',
       non_resident: 'Cá nhân không cư trú (thuế suất 20%)',
+    },
+    taxResidencyShort: {
+      resident: 'Cư trú thuế',
+      non_resident: 'Không cư trú (20%)',
     },
     payFunction: 'Bộ phận hạch toán',
     payFunctions: {

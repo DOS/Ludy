@@ -12,6 +12,7 @@ import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const apiSpies = vi.hoisted(() => ({
   addEmployee: vi.fn(),
+  ocrAutofill: vi.fn(),
 }));
 
 const cache = vi.hoisted(() => ({
@@ -71,7 +72,7 @@ vi.mock('../src/lib/api.ts', async () => {
             end: vi.fn(),
             finalization: vi.fn(),
             erase: vi.fn(),
-            ocrAutofill: vi.fn(),
+            ocrAutofill: apiSpies.ocrAutofill,
           },
           employments: { add: vi.fn() },
           dependents: { add: vi.fn(), end: vi.fn() },
@@ -474,6 +475,7 @@ describe('HR /hr/employees Add Employee Sheet & directory-first layout (#9271)',
     cache.current.clear();
     apiSpies.addEmployee.mockReset();
     apiSpies.addEmployee.mockResolvedValue({ employeeId: EMP_ID });
+    apiSpies.ocrAutofill.mockReset();
     for (const item of currentToasts()) dismissToast(item.id);
     setActiveLocale('vi');
   });
@@ -494,7 +496,11 @@ describe('HR /hr/employees Add Employee Sheet & directory-first layout (#9271)',
     }
   });
 
-  async function mountPage(initialTab: 'directory' | 'records' | 'approvals' | 'settings' = 'directory', employees: HrEmployeeSummary[] = [SAMPLE_SUMMARY]) {
+  async function mountPage(
+    initialTab: 'directory' | 'records' | 'approvals' | 'settings' = 'directory',
+    employees: HrEmployeeSummary[] = [SAMPLE_SUMMARY],
+    members: Array<{ userId: string; displayName: string | null; email: string; role: string }> = [],
+  ) {
     if (!savedLocation) {
       savedLocation = {
         had: 'location' in globalThis,
@@ -508,7 +514,7 @@ describe('HR /hr/employees Add Employee Sheet & directory-first layout (#9271)',
     doc.onchange = null;
     doc.querySelectorAll = (selector: string) => body.querySelectorAll(selector);
     doc.querySelector = (selector: string) => body.querySelector(selector);
-    cache.current.setQueryData(['org', 'get'], { orgId: '00000000-0000-7000-8000-000000000001', role: 'owner', name: 'Công ty TNHH Ludy', members: [] });
+    cache.current.setQueryData(['org', 'get'], { orgId: '00000000-0000-7000-8000-000000000001', role: 'owner', name: 'Công ty TNHH Ludy', members });
     cache.current.setQueryData(['org', 'apps'], { apps: [] });
     cache.current.setQueryData(['legalEntities', 'list'], [SAMPLE_ENTITY]);
     cache.current.setQueryData(['hr', 'departments', 'list', { includeArchived: false }], []);
@@ -716,5 +722,175 @@ describe('HR /hr/employees Add Employee Sheet & directory-first layout (#9271)',
       await new Promise<void>((resolve) => setTimeout(resolve, 15));
     });
     expect(container.querySelector('[data-slot="sheet-content"][data-testid="hr-employee-detail"]')).toBeNull();
+  });
+
+  it('links an org member in AddForm (auto-filling name and sending userId) and omits userId when unlinked (#11743)', async () => {
+    const memberA = {
+      userId: '00000000-0000-7000-8000-000000000701',
+      displayName: 'Lê Minh Khôi',
+      email: 'khoi@example.com',
+      role: 'member',
+    };
+    const memberViewer = {
+      userId: '00000000-0000-7000-8000-000000000702',
+      displayName: 'Người Xem',
+      email: 'viewer@example.com',
+      role: 'viewer',
+    };
+    const { container } = await mountPage('directory', [SAMPLE_SUMMARY], [memberA, memberViewer]);
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="hr-employee-new"]')!);
+    });
+    const sheetForm = container.querySelector('[data-slot="sheet-content"][data-testid="hr-employee-form"]')!;
+    const memberSelect = sheetForm.querySelector('[data-testid="hr-add-linked-member"]')!;
+    expect(memberSelect).toBeTruthy();
+    // Viewer must not appear as a linkable member option.
+    expect(memberSelect.textContent).toContain('Lê Minh Khôi');
+    expect(memberSelect.textContent).not.toContain('Người Xem');
+
+    // Selecting memberA auto-fills #hr-add-name and submits userId.
+    await act(async () => {
+      valueSetter.call(memberSelect, memberA.userId);
+      memberSelect.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+    expect(sheetForm.querySelector('#hr-add-name')?.value).toBe('Lê Minh Khôi');
+    await typeInto(sheetForm.querySelector('#hr-add-wage'), '16000000');
+
+    await act(async () => {
+      sheetForm.querySelector('#hr-add-employee-form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await waitUntil(() => apiSpies.addEmployee.mock.calls.length === 1, 'add employee with linked member');
+    expect(apiSpies.addEmployee).toHaveBeenCalledWith(
+      expect.objectContaining({
+        displayName: 'Lê Minh Khôi',
+        userId: memberA.userId,
+      }),
+    );
+
+    // Reopen without picking a member -> submits without userId.
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="hr-employee-new"]')!);
+    });
+    const secondSheet = container.querySelector('[data-slot="sheet-content"][data-testid="hr-employee-form"]')!;
+    await typeInto(secondSheet.querySelector('#hr-add-name'), 'Nhân Viên Không Tài Khoản');
+    await typeInto(secondSheet.querySelector('#hr-add-wage'), '12000000');
+    await act(async () => {
+      secondSheet.querySelector('#hr-add-employee-form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await waitUntil(() => apiSpies.addEmployee.mock.calls.length === 2, 'add unlinked employee');
+    const secondPayload = apiSpies.addEmployee.mock.calls[1]?.[0] as Record<string, unknown>;
+    expect(secondPayload.displayName).toBe('Nhân Viên Không Tài Khoản');
+    expect('userId' in secondPayload).toBe(false);
+  });
+
+  it('shows unlinked org members quick-add banner and opens AddForm pre-selected with that member (#11743)', async () => {
+    const memberA = {
+      userId: '00000000-0000-7000-8000-000000000711',
+      displayName: 'Phạm Thu Hà',
+      email: 'ha@example.com',
+      role: 'admin',
+    };
+    const { container } = await mountPage('directory', [], [memberA]);
+
+    const banner = container.querySelector('[data-testid="hr-unlinked-members-banner"]');
+    expect(banner).toBeTruthy();
+    const quickBtn = container.querySelector(`[data-testid="hr-quick-add-member-${memberA.userId}"]`)!;
+    expect(quickBtn).toBeTruthy();
+
+    await act(async () => {
+      clickNode(quickBtn);
+    });
+    const sheetForm = container.querySelector('[data-slot="sheet-content"][data-testid="hr-employee-form"]')!;
+    expect(sheetForm).toBeTruthy();
+    expect(sheetForm.querySelector('[data-testid="hr-add-linked-member"]')?.value).toBe(memberA.userId);
+    expect(sheetForm.querySelector('#hr-add-name')?.value).toBe('Phạm Thu Hà');
+  });
+
+  it('hides all-zero StatStrip and operational queue panels on true 0-employee empty state while keeping primary + bulk CTAs, and shows them once populated (#11743)', async () => {
+    const emptyMount = await mountPage('directory', []);
+    expect(emptyMount.container.querySelector('[data-testid="hr-employees-stat-strip"]')).toBeNull();
+    expect(emptyMount.container.querySelector('[data-testid="hr-action-feed-panel"]')).toBeNull();
+    expect(emptyMount.container.querySelector('[data-testid="hr-probation-queue-panel"]')).toBeNull();
+    expect(emptyMount.container.querySelector('[data-testid="hr-contract-lifecycle-panel"]')).toBeNull();
+    expect(emptyMount.container.querySelector('[data-testid="hr-contract-conversion-hub-panel"]')).toBeNull();
+    expect(emptyMount.container.querySelector('[data-testid="hr-offboarding-pack-card"]')).toBeNull();
+    expect(emptyMount.container.querySelector('[data-testid="hr-offboarding-hub-panel"]')).toBeNull();
+    expect(emptyMount.container.querySelector('[data-testid="hr-team-directory-panel"]')).toBeNull();
+    expect(emptyMount.container.querySelector('[data-testid="hr-employee-empty-new"]')).toBeTruthy();
+    expect(emptyMount.container.querySelector('[data-testid="hr-employee-empty-bulk"]')).toBeTruthy();
+    await domHarness.teardownScopedDom();
+
+    const populatedMount = await mountPage('directory', [SAMPLE_SUMMARY]);
+    expect(populatedMount.container.querySelector('[data-testid="hr-employees-stat-strip"]')).toBeTruthy();
+    expect(populatedMount.container.querySelector('[data-testid="hr-action-feed-panel"]')).toBeTruthy();
+  });
+
+  it('renders Tier-2 details collapsed by default in AddForm and auto-opens on Tier-2 validation failure or OCR draft apply (#11743)', async () => {
+    apiSpies.ocrAutofill.mockResolvedValue({
+      available: true,
+      draft: {
+        documentKind: 'cccd',
+        format: 'qr',
+        detectedFieldCount: 2,
+        displayName: 'Nguyễn Văn OCR',
+        idNumber: '079091001234',
+        birthDate: '1991-05-20',
+        address: null,
+        socialInsuranceNo: null,
+      },
+    });
+    const { container } = await mountPage('directory', [SAMPLE_SUMMARY]);
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="hr-employee-new"]')!);
+    });
+    const sheetForm = container.querySelector('[data-slot="sheet-content"][data-testid="hr-employee-form"]')!;
+    const details = sheetForm.querySelector('[data-testid="hr-add-more-details"]')!;
+    expect(details).toBeTruthy();
+    expect(details.hasAttribute('open')).toBe(false);
+    expect(sheetForm.querySelector('[data-testid="hr-add-payroll-defaults"]')).toBeTruthy();
+    expect(sheetForm.querySelector('[data-testid="hr-bank-combobox-trigger"]')).toBeTruthy();
+
+    // Trigger Tier-2 validation failure on #hr-add-tax -> auto-opens details.
+    await typeInto(sheetForm.querySelector('#hr-add-name'), 'Trần Kiểm Tra');
+    await typeInto(sheetForm.querySelector('#hr-add-wage'), '15000000');
+    await typeInto(sheetForm.querySelector('#hr-add-tax'), '123');
+    await act(async () => {
+      sheetForm.querySelector('#hr-add-employee-form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    expect(details.hasAttribute('open')).toBe(true);
+    expect(apiSpies.addEmployee).not.toHaveBeenCalled();
+
+    // Close and reopen fresh to verify OCR draft apply also auto-opens Tier 2.
+    await act(async () => {
+      clickNode(sheetForm.querySelector('[data-testid="hr-employee-cancel"]')!);
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="hr-employee-new"]')!);
+    });
+    const freshSheet = container.querySelector('[data-slot="sheet-content"][data-testid="hr-employee-form"]')!;
+    const freshDetails = freshSheet.querySelector('[data-testid="hr-add-more-details"]')!;
+    expect(freshDetails.hasAttribute('open')).toBe(false);
+
+    const fileInput = freshSheet.querySelector('[data-testid="hr-id-ocr-input"]')! as unknown as FakeDomNode & { files?: unknown[] };
+    fileInput.files = [
+      {
+        name: 'cccd.png',
+        type: 'image/png',
+        size: 16,
+        arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+      },
+    ];
+    await act(async () => {
+      fileInput.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+    await waitUntil(() => freshSheet.querySelector('[data-testid="hr-id-ocr-apply"]') !== null, 'OCR draft apply button');
+    await act(async () => {
+      clickNode(freshSheet.querySelector('[data-testid="hr-id-ocr-apply"]')!);
+    });
+    expect(freshDetails.hasAttribute('open')).toBe(true);
+    expect(freshSheet.querySelector('#hr-add-name')?.value).toBe('Nguyễn Văn OCR');
+    expect(freshSheet.querySelector('#hr-add-identity')?.value).toBe('079091001234');
   });
 });
