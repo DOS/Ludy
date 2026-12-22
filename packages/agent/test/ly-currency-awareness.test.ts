@@ -452,7 +452,7 @@ describe('Ly currency awareness (#11184)', () => {
     expect(invPrompt).toContain('glInventoryGrossVnd=1.234');
     expect(invPrompt).not.toContain('glInventoryGrossVnd=1234');
 
-    const stubConfig: AiConfig = { baseUrl: 'http://127.0.0.1:0', apiKey: 'test', model: 'test' };
+    const stubConfig: AiConfig = { baseURL: 'http://127.0.0.1:0', apiKey: 'test', model: 'test' };
     const acceptedCoworker = new InventoryHealthCommentaryCoworker(stubConfig, async () => ({
       output: { summary: 'For 2026-07, review gross inventory of 1.234 BHD and net inventory of 1.000 BHD.' },
     }));
