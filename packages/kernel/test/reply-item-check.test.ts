@@ -54,6 +54,9 @@ describe('reply-item-check (#6821)', () => {
     expect(detectStockAvailabilityPromise('Dạ đảm bảo còn ạ')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Dạ đảm bảo có đủ hàng cho anh nhé')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Dạ đảm bảo với anh là còn hàng ạ')).not.toBeNull();
+    expect(detectStockAvailabilityPromise('Dạ đảm bảo bên em còn hàng ạ')).not.toBeNull();
+    expect(detectStockAvailabilityPromise('Chắc chắn Cà phê Arabica 500g còn hàng ạ')).not.toBeNull();
+    expect(detectStockAvailabilityPromise('Còn hàng chắc chắn ạ')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Chắc chắn là còn hàng ạ')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Cam kết có hàng khi anh đặt')).not.toBeNull();
     expect(detectStockAvailabilityPromise('Sản phẩm này luôn còn hàng tại shop')).not.toBeNull();
@@ -67,6 +70,8 @@ describe('reply-item-check (#6821)', () => {
     expect(detectStockAvailabilityPromise('Bên em không đảm bảo còn 12.5 túi khi anh đặt muộn ạ.')).toBeNull();
     expect(detectStockAvailabilityPromise('Hiện bên em chưa chắc chắn còn hàng vào ngày mai ạ.')).toBeNull();
     expect(detectStockAvailabilityPromise('Chắc chắn con bạn sẽ thích sản phẩm này ạ.')).toBeNull();
+    expect(detectStockAvailabilityPromise('Cam kết có sản phẩm chính hãng 100% ạ.')).toBeNull();
+    expect(detectStockAvailabilityPromise('Đảm bảo có 12 tháng bảo hành chính hãng ạ.')).toBeNull();
     expect(detectStockAvailabilityPromise('We cannot guarantee availability until checkout.')).toBeNull();
     expect(detectStockAvailabilityPromise('Stock is not guaranteed in stock after today.')).toBeNull();
     expect(detectStockAvailabilityPromise('Hiện tại trong kho đang còn 12.5 túi tại thời điểm kiểm tra ạ.')).toBeNull();
@@ -611,5 +616,34 @@ describe('reply-item-check (#6821)', () => {
     const barcodeOk = checkReplyItemFigures('Mã 8934567 hiện còn 12.5 túi, giá 250.000đ ạ.', [barcodeItem]);
     expect(barcodeOk.status).toBe('verified');
     expect(barcodeOk.checkedCount).toBe(2);
+
+    // 17. Forward binding for `in_stock_claim` and `price` before item name (catches zero-stock Cốc and swapped Tea price).
+    const cupZeroSource: VerifiedReplyItemSource = { id: CUP_ID, sku: 'COC-01', name: 'Cốc', unit: 'cái', onHand: '0', lastSoldPrice: '50000', currency: 'VND' };
+    const forwardInStockZero = checkReplyItemFigures(
+      'Cà phê Arabica 500g giá 250.000đ, bên em cũng có sẵn Cốc ạ.',
+      [COFFEE, cupZeroSource],
+    );
+    expect(forwardInStockZero.status).toBe('mismatch');
+    expect(forwardInStockZero.unmatched).toContain('có sẵn');
+
+    const forwardSwappedPrice = checkReplyItemFigures(
+      'Cà phê Arabica 500g giá 250.000đ, giá 250.000đ cho Trà xanh hữu cơ ạ.',
+      [COFFEE, TEA],
+    );
+    expect(forwardSwappedPrice.status).toBe('mismatch');
+    expect(forwardSwappedPrice.unmatched).toEqual(['250.000đ']);
+
+    // 18. Ordinary non-item replies (business hours, `14h30`, `5km`, `1900 1234` hotline, bank account) are NOT blocked in orgs with active stock items.
+    for (const ordinaryMsg of [
+      'Dạ shop mở cửa từ 8h đến 21h ạ.',
+      'Hẹn anh 14h30 nhé.',
+      'Shop cách trung tâm 5km ạ.',
+      'Anh gọi hotline 1900 1234 giúp shop ạ.',
+      'Anh chuyển khoản vào STK 0123456789 giúp em ạ.',
+    ]) {
+      const res = await evaluateReplyItemGrounding(ordinaryMsg, undefined, fullCatalogQuery);
+      expect(res.checkStatus, ordinaryMsg).toBe('not_applicable');
+      expect(res.blocked, ordinaryMsg).toBe(false);
+    }
   });
 });

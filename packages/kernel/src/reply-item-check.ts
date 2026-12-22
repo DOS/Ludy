@@ -61,17 +61,25 @@ const SHORT_DATE_WITH_CUE_RE =
   /(?<![\p{L}\p{N}_-])(?:ngày|ngay|day|date)\s+(?:0?[1-9]|[12]\d|3[01])[/-](?:0?[1-9]|1[0-2])(?![\p{L}\p{N}_]|[.,]\d|\s*(?:triệu|trieu|tỷ|ty|nghìn|ngàn|nghin|ngan|tr|k|m|b|vnđ|vnd|đồng|dong|usd|eur|đ|₫|d|cái|cai|chiếc|chiec|hộp|hop|thùng|thung|bộ|bo|túi|tui|chai|lon|gói|goi|kg|g|lít|lit|l|pcs|units?|items?)(?![\p{L}\p{N}_]))/giu;
 const YEAR_WITH_CUE_RE = /(?<![\p{L}\p{N}_-])(?:năm|nam|year)\s+(?:19|20)\d{2}(?![\p{L}\p{N}_])/giu;
 const CLOCK_TIME_RE = /(?<![\p{L}\p{N}_-])(?:[01]?\d|2[0-3]):[0-5]\d(?:\s*(?:am|pm|giờ|gio|h))?(?![\p{L}\p{N}_])/giu;
+// Vietnamese clock times and business-hour ranges (`8h`, `21h`, `14h30`, `8h-21h`, `8h00`).
+const VN_CLOCK_TIME_RE =
+  /(?<![\p{L}\p{N}_-])(?:[01]?\d|2[0-3])\s*(?:h|giờ|gio)(?:[0-5]\d(?:p|phút|phut)?)?(?:\s*[-–]\s*(?:[01]?\d|2[0-3])\s*(?:h|giờ|gio)(?:[0-5]\d(?:p|phút|phut)?)?)?(?![\p{L}\p{N}_])/giu;
 const VN_PHONE_RE = /(?<![\p{L}\p{N}_])(?:\+84|84|0)(?:[35789])(?:[.\s-]?\d){8}(?![\p{L}\p{N}_])/gu;
+const VN_HOTLINE_SHORT_RE = /(?<![\p{L}\p{N}_])1[89]00[\s.-]?\d{4,6}(?![\p{L}\p{N}_])/gu;
+const CUED_HOTLINE_OR_ACCOUNT_RE =
+  /(?<![\p{L}\p{N}_])(?:hotline|tổng\s+đài|tong\s+dai|sđt|sdt|điện\s+thoại|dien\s+thoai|tel|phone|zalo|stk|số\s+tài\s+khoản|so\s+tai\s+khoan|tài\s+khoản|tai\s+khoan|account(?:\s+no\.?|\s+number)?|mst|mã\s+số\s+thuế|ma\s+so\s+thue)\s*[:#-]?\s*(?:\+?\d[\d.\s-]{4,24}\d)(?![\p{L}\p{N}_])/giu;
 const REF_CODE_RE = /(?<![\p{L}\p{N}_])(?:#\d{2,10}|(?:BG|DH|SO|HD|INV|QT|SKU|PO)[-/]\d[\dA-Za-z-]{1,24})(?![\p{L}\p{N}_])/giu;
 const HAS_VI_DIACRITICS_RE = /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]/i;
 
 const RECIPIENT_GAP_FOLDED = '(?:(?:voi|cho)\\s+(?:anh|chi|ban|khach|quy\\s+khach|em)\\s+)?';
 const RECIPIENT_GAP_DIACRITIC = '(?:(?:với|voi|cho)\\s+(?:anh|chị|chi|bạn|ban|khách|khach|quý\\s+khách|quy\\s+khach|em)\\s+)?';
+const NON_DURATION_QTY_FOLDED = '\\d+(?:[.,]\\d+)?(?!\\s*(?:ngay|gio|phut|tuan|thang|nam|days?|hours?|mins?|minutes?|weeks?|months?|years?)\\b)';
 
 // Unambiguous stock-availability or quantity-guarantee phrases (always checked on diacritic-folded text).
+// Trailing word boundaries prevent matching "có sản phẩm" (`san` prefix) and duration lookahead excludes "có 12 tháng bảo hành".
 const UNAMBIGUOUS_STOCK_PROMISE_PATTERNS: readonly RegExp[] = [
   new RegExp(
-    `\\b(?:dam\\s+bao|cam\\s+ket|chac\\s+chan|bao\\s+dam|khang\\s+dinh)\\s+${RECIPIENT_GAP_FOLDED}(?:(?:la|rang)\\s+)?(?:van\\s+|se\\s+|luon\\s+)?(?:con\\s+(?:hang|san|so\\s+luong|\\d)|(?:co\\s+du|co|du)\\s+(?:hang|san|so\\s+luong|\\d))`,
+    `\\b(?:dam\\s+bao|cam\\s+ket|chac\\s+chan|bao\\s+dam|khang\\s+dinh)\\s+${RECIPIENT_GAP_FOLDED}(?:(?:la|rang)\\s+)?(?:van\\s+|se\\s+|luon\\s+)?(?:con\\s+(?:(?:hang|san|so\\s+luong)\\b|${NON_DURATION_QTY_FOLDED})|(?:co\\s+du|co|du)\\s+(?:(?:hang|san|so\\s+luong)\\b|${NON_DURATION_QTY_FOLDED}))`,
     'gi',
   ),
   /\bluon\s+(?:con|co\s+san|co\s+du)\s+(?:hang|so\s+luong)\b/gi,
@@ -82,6 +90,14 @@ const UNAMBIGUOUS_STOCK_PROMISE_PATTERNS: readonly RegExp[] = [
   /\b(?:guarantee|promise|assure)\s+(?:that\s+)?(?:it\s+is\s+|we\s+have\s+)?(?:in\s+stock|stock|availability)\b/gi,
   /\b(?:stock|availability)\s+guaranteed\b/gi,
 ];
+
+// Clause-level bidirectional promise detection (catches subjects between verb and availability such as
+// "Dạ đảm bảo bên em còn hàng ạ", "Chắc chắn Cà phê Arabica 500g còn hàng ạ", and reversed "Còn hàng chắc chắn ạ").
+const PROMISE_VERB_IN_CLAUSE_RE = /\b(?:dam\s+bao|cam\s+ket|chac\s+chan|bao\s+dam|khang\s+dinh|guaranteed|definitely|certainly|100%)\b/gi;
+const AVAILABILITY_IN_CLAUSE_RE = new RegExp(
+  `\\b(?:con\\s+hang|co\\s+san(?:\\s+hang)?|co\\s+du\\s+hang|san\\s+hang|in\\s+stock|on\\s+hand|con\\s+${NON_DURATION_QTY_FOLDED})\\b`,
+  'gi',
+);
 
 // Bare "còn" promise without a following noun/number (e.g. "đảm bảo còn ạ", "đảm bảo với anh là còn").
 // Checked with strict diacritic `còn` whenever the body carries Vietnamese diacritics so "chắc chắn con bạn sẽ thích" never triggers.
@@ -346,6 +362,37 @@ export function detectStockAvailabilityPromise(body: string): string | null {
     return bm[0].trim().slice(0, 100);
   }
 
+  // Clause-level bidirectional check: promise verb + stock availability phrase in either order within one comma/sentence clause.
+  for (const clause of folded.split(/[,;.\n!?]+/)) {
+    const trimmed = clause.trim();
+    if (trimmed === '') continue;
+    const verbs: Array<{ text: string; start: number; end: number }> = [];
+    for (const vm of trimmed.matchAll(PROMISE_VERB_IN_CLAUSE_RE)) {
+      const start = vm.index ?? 0;
+      const before = trimmed.slice(Math.max(0, start - 32), start);
+      if (NEGATION_BEFORE_PROMISE_RE.test(before)) continue;
+      verbs.push({ text: vm[0], start, end: start + vm[0].length });
+    }
+    if (verbs.length === 0) continue;
+
+    for (const am of trimmed.matchAll(AVAILABILITY_IN_CLAUSE_RE)) {
+      const start = am.index ?? 0;
+      const end = start + am[0].length;
+      const before = trimmed.slice(Math.max(0, start - 32), start);
+      if (NEGATION_BEFORE_PROMISE_RE.test(before)) continue;
+      if (CONDITIONAL_OR_QUESTION_BEFORE_STOCK_RE.test(before)) continue;
+      const after = trimmed.slice(end, Math.min(trimmed.length, end + 24)).toLowerCase();
+      if (/^co\s+san$/i.test(am[0]) && /^\s+(?:nhan\s+vien|tu\s+van|lich|mau|file|ban\s+ve|video|hinh|anh)\b/.test(after)) continue;
+      for (const v of verbs) {
+        const spanStart = Math.min(v.start, start);
+        const spanEnd = Math.max(v.end, end);
+        if (spanEnd - spanStart <= 96) {
+          return trimmed.slice(spanStart, spanEnd).trim().slice(0, 100);
+        }
+      }
+    }
+  }
+
   return null;
 }
 
@@ -384,6 +431,9 @@ function stripNonFigureTokens(text: string, items: readonly VerifiedReplyItemSou
     .replace(SHORT_DATE_WITH_CUE_RE, maskLengthPreserving)
     .replace(YEAR_WITH_CUE_RE, maskLengthPreserving)
     .replace(CLOCK_TIME_RE, maskLengthPreserving)
+    .replace(VN_CLOCK_TIME_RE, maskLengthPreserving)
+    .replace(CUED_HOTLINE_OR_ACCOUNT_RE, maskLengthPreserving)
+    .replace(VN_HOTLINE_SHORT_RE, maskLengthPreserving)
     .replace(VN_PHONE_RE, maskLengthPreserving)
     .replace(REF_CODE_RE, maskLengthPreserving);
 }
@@ -610,6 +660,8 @@ interface ExtractedFigure {
   nonItemMoneyContext: boolean;
   thousandsGrouped: boolean;
   largeBareNumber: boolean;
+  /** True when the figure/token was triggered by an explicit price/stock cue (used to avoid false-blocking ordinary uncited replies like "cách 5km"). */
+  cueDriven: boolean;
 }
 
 function extractPerUnitAfter(
@@ -669,6 +721,7 @@ function extractFiguresFromClause(
           nonItemMoneyContext,
           thousandsGrouped: false,
           largeBareNumber: false,
+          cueDriven: true,
         });
       }
       continue;
@@ -714,6 +767,7 @@ function extractFiguresFromClause(
           nonItemMoneyContext,
           thousandsGrouped,
           largeBareNumber: false,
+          cueDriven: true,
         });
       }
       continue;
@@ -743,8 +797,10 @@ function extractFiguresFromClause(
           nonItemMoneyContext: false,
           thousandsGrouped,
           largeBareNumber: false,
+          cueDriven: true,
         });
       } else {
+        const cueBefore = PRICE_CONTEXT_BEFORE_RE.test(before) || STOCK_CONTEXT_BEFORE_RE.test(before);
         out.push({
           raw,
           start: idx,
@@ -756,6 +812,7 @@ function extractFiguresFromClause(
           nonItemMoneyContext: false,
           thousandsGrouped,
           largeBareNumber: false,
+          cueDriven: cueBefore || perUnitAfter !== null,
         });
       }
       continue;
@@ -801,6 +858,7 @@ function extractFiguresFromClause(
         nonItemMoneyContext,
         thousandsGrouped,
         largeBareNumber: false,
+        cueDriven: true,
       });
     } else if (isStockBefore || isUnitAfter) {
       out.push({
@@ -814,6 +872,7 @@ function extractFiguresFromClause(
         nonItemMoneyContext: false,
         thousandsGrouped,
         largeBareNumber: false,
+        cueDriven: true,
       });
     } else {
       const largeBareNumber = candidates.some((c) => {
@@ -834,6 +893,7 @@ function extractFiguresFromClause(
         nonItemMoneyContext,
         thousandsGrouped,
         largeBareNumber,
+        cueDriven: perUnitAfter !== null || trailingCurrency !== null,
       });
     }
   }
@@ -854,6 +914,7 @@ function extractFiguresFromClause(
       nonItemMoneyContext: false,
       thousandsGrouped: false,
       largeBareNumber: false,
+      cueDriven: true,
     });
   }
 
@@ -874,6 +935,7 @@ function extractFiguresFromClause(
         nonItemMoneyContext: false,
         thousandsGrouped: false,
         largeBareNumber: false,
+        cueDriven: true,
       });
     }
   }
@@ -912,6 +974,7 @@ function extractFiguresFromClause(
       nonItemMoneyContext: false,
       thousandsGrouped: false,
       largeBareNumber: false,
+      cueDriven: true,
     });
   }
 
@@ -936,6 +999,7 @@ function extractFiguresFromClause(
         nonItemMoneyContext: false,
         thousandsGrouped: false,
         largeBareNumber: false,
+        cueDriven: true,
       });
     }
   }
@@ -1062,6 +1126,30 @@ function isQuantityDirectlyBeforeItem(gap: string, itemUnitsFolded: ReadonlySet<
   return words.every((w) => w === 'cua' || w === 'of' || QUANTITY_UNITS.has(w) || itemUnitsFolded.has(w));
 }
 
+const FORWARD_AVAIL_CONNECTORS = new Set(['san', 'pham', 'sp', 'mau', 'ma', 'mon', 'loai', 'hang', 'cho', 'cua', 'la', 'for', 'of', 'the', 'item', 'product']);
+const FORWARD_PRICE_CONNECTORS = new Set(['cho', 'cua', 'la', 'ma', 'san', 'pham', 'sp', 'mau', 'mon', 'loai', 'for', 'of', 'per', 'mot']);
+
+/** True when `gap` between an `in_stock_claim` ("có sẵn") and the following item mention is only whitespace or a short connector. */
+function isAvailabilityDirectlyBeforeItem(gap: string): boolean {
+  if (/[,;.\n!?\d]/.test(gap)) return false;
+  const words = foldDiacritics(gap).toLowerCase().trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return true;
+  if (words.length > 3) return false;
+  return words.every((w) => FORWARD_AVAIL_CONNECTORS.has(w));
+}
+
+/** True when `gap` between a `price` figure and the following item mention is an explicit forward connector ("cho", "của", "/túi cho"). */
+function isPriceDirectlyBeforeItem(gap: string, itemUnitsFolded: ReadonlySet<string>): boolean {
+  if (/[,;.\n!?]/.test(gap)) return false;
+  const trimmed = gap.replace(/^\s*\/\s*(?:1\s+)?/, '').trim();
+  if (trimmed === '' || /\d/.test(trimmed)) return false;
+  const words = foldDiacritics(trimmed).toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0 || words.length > 4) return false;
+  const hasExplicitConnector = words.some((w) => w === 'cho' || w === 'cua' || w === 'la' || w === 'for' || w === 'of');
+  if (!hasExplicitConnector) return false;
+  return words.every((w) => FORWARD_PRICE_CONNECTORS.has(w) || QUANTITY_UNITS.has(w) || itemUnitsFolded.has(w));
+}
+
 /**
  * Deterministically verifies every price, stock figure, qualitative in-stock claim, and spelled-out amount in `body`
  * against the verified `onHand` and `lastSoldPrice` values of `items`, returning `'no_figures'` (never `'verified'`)
@@ -1111,13 +1199,17 @@ export function checkReplyItemFigures(
         mentionCursor += 1;
       }
 
-      // If a quantity/stock figure appears immediately BEFORE an item mention ("12.5 túi Cà phê Arabica 500g"),
-      // bind it to that following item mention.
+      // If a quantity/stock figure, qualitative in-stock claim, or price figure appears immediately BEFORE an item mention
+      // ("12.5 túi Cà phê Arabica 500g", "có sẵn Cốc", "giá 250.000đ cho Trà xanh hữu cơ"), bind it forward to that item.
       let figTargets = currentTargets;
-      if (fig.kind === 'stock' && mentionCursor < mentions.length) {
+      if (mentionCursor < mentions.length) {
         const nextMention = mentions[mentionCursor]!;
         const gapToNext = clause.slice(fig.end, nextMention.start);
-        if (isQuantityDirectlyBeforeItem(gapToNext, itemUnitsFolded)) {
+        const bindsForward =
+          (fig.kind === 'stock' && isQuantityDirectlyBeforeItem(gapToNext, itemUnitsFolded)) ||
+          (fig.kind === 'in_stock_claim' && isAvailabilityDirectlyBeforeItem(gapToNext)) ||
+          (fig.kind === 'price' && isPriceDirectlyBeforeItem(gapToNext, itemUnitsFolded));
+        if (bindsForward) {
           const sameSpanItems = mentions
             .slice(mentionCursor)
             .filter((m) => m.start === nextMention.start && m.end === nextMention.end)
@@ -1421,14 +1513,18 @@ export async function evaluateReplyItemGrounding(
             };
           }
         } else {
-          // No item named: fail closed on any unexempt price figure, stock count, spelled-out amount, or
-          // qualitative in-stock claim unless covered by strict saved-reply or fee/deposit/total context.
+          // No item named: fail closed on any unexempt price figure, stock count, qualitative in-stock claim,
+          // cue-driven unrecognized/spelled-out token, or cued/per-unit bare price ("Dạ 199.000 một túi ạ"),
+          // while letting ordinary non-item replies (business hours, distances like "cách 5km", hotlines, bank accounts) pass.
           const hasUnexemptPriceOrStock = preClauses.some(({ clauseWords, figures }) =>
             figures.some((fig) => {
               if (isExemptBySavedReply(fig, clauseWords, savedReplyPrices, [])) return false;
-              if (fig.kind === 'stock' || fig.kind === 'in_stock_claim' || fig.kind === 'unrecognized') return true;
+              if (fig.kind === 'stock' || fig.kind === 'in_stock_claim') return true;
+              if (fig.kind === 'unrecognized') return fig.cueDriven;
               if (fig.kind === 'price') return !fig.nonItemMoneyContext;
-              if (fig.kind === 'bare' && (fig.thousandsGrouped || fig.largeBareNumber)) return !fig.nonItemMoneyContext;
+              if (fig.kind === 'bare' && (fig.thousandsGrouped || fig.largeBareNumber)) {
+                return !fig.nonItemMoneyContext && (fig.cueDriven || fig.explicitUnit !== null);
+              }
               return false;
             }),
           );
